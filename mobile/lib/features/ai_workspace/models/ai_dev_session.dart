@@ -280,13 +280,17 @@ class CodeExecutor {
 class CodeExecutorOption {
   final String value;
   final String label;
+  final List<String>? efforts;
 
-  const CodeExecutorOption({required this.value, required this.label});
+  const CodeExecutorOption({required this.value, required this.label, this.efforts});
 
   factory CodeExecutorOption.fromJson(Map<String, dynamic> json) {
     return CodeExecutorOption(
       value: (json['value'] ?? '').toString(),
       label: (json['label'] ?? json['value'] ?? '').toString(),
+      efforts: json['efforts'] is List
+          ? (json['efforts'] as List).whereType<String>().toList()
+          : null,
     );
   }
 }

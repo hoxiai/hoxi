@@ -178,35 +178,10 @@ class HoxiCatalogApprovalAdapter {
   static const List<CodeExecutorOption> defaultReasoningEfforts =
       CodeModelCatalog.defaultReasoningEfforts;
 
-  static List<CodeExecutorOption> extractRunnerReasoningEfforts(
-    List<dynamic> rawModels, {
-    required List<CodeExecutorOption> fallback,
-  }) {
-    final seen = <String>{};
-    for (final raw in rawModels.whereType<Map>()) {
-      final efforts = raw['efforts'];
-      if (efforts is List) {
-        for (final item in efforts) {
-          final v = item.toString().trim().toLowerCase();
-          if (v.isNotEmpty) seen.add(v);
-        }
-      }
-    }
-    if (seen.isEmpty) return fallback;
-    const labels = {
-      'low': 'Low',
-      'medium': 'Medium',
-      'high': 'High',
-      'xhigh': 'XHigh',
-      'max': 'Max',
-    };
-    final ordered = <CodeExecutorOption>[];
-    for (final key in const ['low', 'medium', 'high', 'xhigh', 'max']) {
-      if (seen.contains(key)) {
-        ordered.add(CodeExecutorOption(value: key, label: labels[key] ?? key));
-      }
-    }
-    return ordered.isEmpty ? fallback : ordered;
+  static List<String>? _modelEfforts(Map<dynamic, dynamic> model) {
+    final raw = model['efforts'];
+    if (raw is List) return raw.whereType<String>().toList();
+    return model['reasoning'] == false ? const [] : null;
   }
 
   Future<List<CodeProject>> getProjects(
@@ -375,6 +350,7 @@ class HoxiCatalogApprovalAdapter {
                 (m) => CodeExecutorOption(
                   value: (m['id'] ?? '').toString(),
                   label: (m['name'] ?? m['id'] ?? '').toString(),
+                  efforts: _modelEfforts(m),
                 ),
               )
               .where((o) => o.value.isNotEmpty)
@@ -408,10 +384,7 @@ class HoxiCatalogApprovalAdapter {
                 ? const ['safe_auto', 'manual', 'full_auto']
                 : const ['safe_auto', 'full_auto'],
             modelOptions: models,
-            reasoningEfforts: extractRunnerReasoningEfforts(
-              rawModels,
-              fallback: spec.fallbackEfforts,
-            ),
+            reasoningEfforts: spec.fallbackEfforts,
           );
         }
       } catch (_) {}
@@ -479,6 +452,7 @@ class HoxiCatalogApprovalAdapter {
           final option = CodeExecutorOption(
             value: value,
             label: '$provName · $modelName',
+            efforts: _modelEfforts(model),
           );
           if (provId.toLowerCase() == 'opencode') {
             builtInOpenCodeModels.add(option);
@@ -514,7 +488,6 @@ class HoxiCatalogApprovalAdapter {
       ],
       approvalPolicies: const ['safe_auto', 'manual', 'full_auto'],
       modelOptions: openCodeModels,
-      reasoningEfforts: defaultReasoningEfforts,
     );
 
     final executors = <CodeExecutor>[

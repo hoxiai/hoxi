@@ -43,11 +43,13 @@ class CodeModelSelection {
     required this.model,
     this.executorId,
     this.reasoningEffort,
+    this.effortOnly = false,
   });
 
   final String model;
   final String? executorId;
   final String? reasoningEffort;
+  final bool effortOnly;
 }
 
 class CodeModelCatalog {
@@ -233,25 +235,6 @@ class CodeModelCatalog {
         ? raw
         : fallbackOptionsForExecutor(executor?.id ?? executorIdHint);
     final trimmedCurrent = currentModel.trim();
-    if (trimmedCurrent.isEmpty ||
-        base.any((option) => option.value == trimmedCurrent)) {
-      return base;
-    }
-    return [
-      CodeExecutorOption(value: trimmedCurrent, label: trimmedCurrent),
-      ...base,
-    ];
-  }
-
-  static List<CodeExecutorOption> effectiveReasoningEfforts(
-    CodeExecutor? executor, {
-    String currentEffort = '',
-  }) {
-    final raw = executor?.reasoningEfforts ?? const <CodeExecutorOption>[];
-    final base = raw.isNotEmpty
-        ? raw
-        : defaultReasoningEfforts;
-    final trimmedCurrent = currentEffort.trim();
     if (trimmedCurrent.isEmpty ||
         base.any((option) => option.value == trimmedCurrent)) {
       return base;

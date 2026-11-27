@@ -5,6 +5,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/vendor_colors.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_model_catalog.dart';
+import '../../models/code_reasoning_effort.dart';
 
 part 'code_model_selector_widgets.dart';
 
@@ -202,6 +203,7 @@ class CodeModelSelectorSheet extends StatefulWidget {
     this.executorIdHint = '',
     this.showReasoningEffort = true,
     this.allowCrossExecutorSelection = true,
+    this.applyEffortImmediately = false,
   });
 
   final List<CodeExecutor> executors;
@@ -211,6 +213,7 @@ class CodeModelSelectorSheet extends StatefulWidget {
   final String executorIdHint;
   final bool showReasoningEffort;
   final bool allowCrossExecutorSelection;
+  final bool applyEffortImmediately;
 
   static Future<CodeModelSelection?> show(
     BuildContext context, {
@@ -221,6 +224,7 @@ class CodeModelSelectorSheet extends StatefulWidget {
     String executorIdHint = '',
     bool showReasoningEffort = true,
     bool allowCrossExecutorSelection = true,
+    bool applyEffortImmediately = false,
   }) {
     return showModalBottomSheet<CodeModelSelection>(
       context: context,
@@ -235,6 +239,7 @@ class CodeModelSelectorSheet extends StatefulWidget {
         executorIdHint: executorIdHint,
         showReasoningEffort: showReasoningEffort,
         allowCrossExecutorSelection: allowCrossExecutorSelection,
+        applyEffortImmediately: applyEffortImmediately,
       ),
     );
   }
@@ -253,7 +258,7 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
   @override
   void initState() {
     super.initState();
-    _effort = widget.selectedEffort.trim();
+    _effort = CodeReasoningEffort.clamp(widget.selectedEffort, _activeEfforts);
     _customModelController.text = widget.selectedModel.trim();
   }
 
@@ -265,15 +270,33 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
   }
 
   void setEffortValue(String value) {
+    if (widget.applyEffortImmediately) {
+      Navigator.of(context).pop(
+        CodeModelSelection(model: widget.selectedModel, reasoningEffort: value, effortOnly: true),
+      );
+      return;
+    }
     setState(() => _effort = value);
   }
+
+  String get _activeExecutorId => widget.selectedExecutor?.id ?? widget.executorIdHint.trim();
+
+  List<CodeExecutorOption> _effortsFor(String model, String executorId) {
+    final executor = widget.executors.where((item) => item.id == executorId).firstOrNull ??
+        (widget.selectedExecutor?.id == executorId ? widget.selectedExecutor : null);
+    return CodeReasoningEffort.forModel(model, executor: executor, executorId: executorId);
+  }
+
+  List<CodeExecutorOption> get _activeEfforts => _effortsFor(widget.selectedModel, _activeExecutorId);
 
   void _selectModel(String modelValue, {String? executorId}) {
     Navigator.of(context).pop(
       CodeModelSelection(
         model: modelValue.trim(),
         executorId: executorId,
-        reasoningEffort: _effort,
+        reasoningEffort: widget.showReasoningEffort
+            ? CodeReasoningEffort.clamp(_effort, _effortsFor(modelValue, executorId ?? _activeExecutorId))
+            : null,
       ),
     );
   }
@@ -329,10 +352,7 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
           item.executorName.toLowerCase().contains(query);
     }).toList();
 
-    final effortOptions = CodeModelCatalog.effectiveReasoningEfforts(
-      widget.selectedExecutor,
-      currentEffort: _effort,
-    );
+    final effortOptions = _activeEfforts;
     final currentModelTrimmed = widget.selectedModel.trim();
     final activeExecId =
         widget.selectedExecutor?.id ?? widget.executorIdHint.trim();

@@ -15,6 +15,7 @@ import '../models/code_execution_run_detail.dart';
 import '../models/code_git_review.dart';
 import '../models/code_memory_entry.dart';
 import '../models/code_model_catalog.dart';
+import '../models/code_reasoning_effort.dart';
 import '../models/code_project_terminal_session.dart';
 import '../models/code_quality_check.dart';
 import '../models/code_session_flow.dart';
@@ -572,7 +573,9 @@ class HoxiWorkspaceAdapter {
         ? clientRequestId.trim()
         : _nextClientRequestId('prompt', sessionId);
     final modelPayload = _buildPromptModelPayload(ref.runtime, ref.modelId);
-    final effort = ref.reasoningEffort.trim();
+    final executor = _catalogAdapter.cachedExecutors.where((item) => item.id == ref.runtime).firstOrNull;
+    final effort = CodeReasoningEffort.clamp(ref.reasoningEffort,
+      CodeReasoningEffort.forModel(ref.modelId, executor: executor, executorId: ref.runtime));
     final parts = <Map<String, dynamic>>[];
     if (command.trim().isNotEmpty || (attachments == null || attachments.isEmpty)) {
       parts.add({'type': 'text', 'text': command});

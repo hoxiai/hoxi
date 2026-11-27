@@ -7,6 +7,7 @@ import '../../../../core/l10n/l10n.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_model_catalog.dart';
+import '../../models/code_reasoning_effort.dart';
 import '../controllers/ai_workspace_controller.dart';
 import '../widgets/code_approval_reject_notice.dart';
 import '../widgets/code_model_selector_sheet.dart';
@@ -164,7 +165,10 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
           ),
         );
       }
-      final effort = _reasoningEffort.trim();
+      final effort = CodeReasoningEffort.clamp(
+        _reasoningEffort,
+        CodeReasoningEffort.forModel(effectiveModel, executor: executor),
+      );
       if (effort.isNotEmpty) {
         try {
           await controller.updateSessionModel(reasoningEffort: effort);
@@ -270,10 +274,11 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
       availableExecutors,
       fallbackSession: fallbackSession,
     );
-    final effortOptions = CodeModelCatalog.effectiveReasoningEfforts(
-      selectedExecutor,
-      currentEffort: _reasoningEffort,
+    final effortOptions = CodeReasoningEffort.forModel(
+      currentModelValue,
+      executor: selectedExecutor,
     );
+    final currentEffort = CodeReasoningEffort.clamp(_reasoningEffort, effortOptions);
     final canSubmit = !state.isActionLoading &&
         selectedProjectId != null &&
         selectedExecutor != null &&
@@ -439,7 +444,7 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                         label: Text(
                           context.l10n.codeWsSessionSettingsEffortDefault,
                         ),
-                        selected: _reasoningEffort.isEmpty,
+                        selected: currentEffort.isEmpty,
                         onSelected: (_) {
                           setState(() => _reasoningEffort = '');
                         },
@@ -448,7 +453,7 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                         ChoiceChip(
                           key: ValueKey('session_effort_${option.value}'),
                           label: Text(option.label),
-                          selected: _reasoningEffort == option.value,
+                          selected: currentEffort == option.value,
                           onSelected: (_) {
                             setState(() => _reasoningEffort = option.value);
                           },

@@ -7,10 +7,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/agentcli"
 )
 
 // modelCatalog is the read-only model list served by GET /api/hoxi/provider/models.
-// It is built field by field from provider and model ids/names only, so API
+// It is built from ids/names and canonical reasoning capabilities only, so API
 // keys, base URLs, headers and other provider options can never leak through
 // it; this is the only model listing the remote tunnel exposes.
 type modelCatalog struct {
@@ -27,8 +29,66 @@ type modelCatalogProvider struct {
 }
 
 type modelCatalogModel struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Efforts *[]string `json:"efforts,omitempty"` // Empty means reasoning is not selectable; absent means unknown.
+}
+
+func catalogModelEfforts(primary, fallback map[string]interface{}) *[]string {
+	for _, model := range []map[string]interface{}{primary, fallback} {
+		if entries, ok := model["efforts"].([]interface{}); ok {
+			var raw []string
+			for _, entry := range entries {
+				if effort, ok := entry.(string); ok {
+					raw = append(raw, effort)
+				}
+			}
+			if efforts := agentcli.NormalizeEffortList(raw); len(efforts) > 0 {
+				return &efforts
+			}
+			if len(entries) == 0 {
+				return &[]string{}
+			}
+		}
+	}
+	for _, model := range []map[string]interface{}{primary, fallback} {
+		caps, _ := model["capabilities"].(map[string]interface{})
+		reasoning, ok := caps["reasoning"].(bool)
+		if !ok {
+			reasoning, ok = model["reasoning"].(bool)
+		}
+		if ok {
+			if !reasoning {
+				return &[]string{}
+			}
+			break
+		}
+	}
+	variants := make(map[string]interface{})
+	for _, model := range []map[string]interface{}{fallback, primary} {
+		if entries, ok := model["variants"].(map[string]interface{}); ok {
+			for key, entry := range entries {
+				if effort := agentcli.NormalizeEffortName(key); effort != "" {
+					variants[effort] = entry
+				}
+			}
+		}
+	}
+	if len(variants) == 0 {
+		return nil
+	}
+	var enabled []string
+	for effort, entry := range variants {
+		options, _ := entry.(map[string]interface{})
+		if disabled, _ := options["disabled"].(bool); !disabled {
+			enabled = append(enabled, effort)
+		}
+	}
+	efforts := agentcli.NormalizeEffortList(enabled)
+	if efforts == nil {
+		efforts = []string{}
+	}
+	return &efforts
 }
 
 func (g *Service) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
@@ -210,8 +270,9 @@ func mergeCatalogProvider(pid string, primary, fallback map[string]interface{}, 
 		mPrimary, _ := primaryModels[mid].(map[string]interface{})
 		mFallback, _ := fallbackModels[mid].(map[string]interface{})
 		prov.Models = append(prov.Models, modelCatalogModel{
-			ID:   mid,
-			Name: catalogName(mPrimary, catalogName(mFallback, mid)),
+			ID:      mid,
+			Name:    catalogName(mPrimary, catalogName(mFallback, mid)),
+			Efforts: catalogModelEfforts(mPrimary, mFallback),
 		})
 	}
 	for mid := range primaryModels {
@@ -245,7 +306,7 @@ func catalogProvider(pid string, p map[string]interface{}, keep map[string]inter
 			}
 		}
 		m, _ := v.(map[string]interface{})
-		prov.Models = append(prov.Models, modelCatalogModel{ID: mid, Name: catalogName(m, mid)})
+		prov.Models = append(prov.Models, modelCatalogModel{ID: mid, Name: catalogName(m, mid), Efforts: catalogModelEfforts(m, nil)})
 	}
 	if len(prov.Models) == 0 {
 		return modelCatalogProvider{}, false

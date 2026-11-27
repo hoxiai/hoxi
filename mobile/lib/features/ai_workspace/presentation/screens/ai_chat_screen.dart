@@ -17,7 +17,7 @@ import '../../../../shared/navigation/feature_route_registry.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/chat_message.dart';
 import '../../models/code_instruction_options.dart';
-import '../../models/code_model_catalog.dart';
+import '../../models/code_reasoning_effort.dart';
 import '../../models/session_context_label.dart';
 import '../controllers/ai_workspace_controller.dart';
 import '../widgets/ai_approval_prompt.dart';
@@ -355,6 +355,11 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
             state.latestInstruction?.status == 'failed' ||
             state.latestInstruction?.status == 'cancelled');
     final modelText = session?.providerModel.trim() ?? '';
+    final sessionExecutor = state.executors.where((item) => item.id == session?.agentName).firstOrNull;
+    final composerEffort = CodeReasoningEffort.clamp(
+      session?.reasoningEffort ?? '',
+      CodeReasoningEffort.forModel(modelText, executor: sessionExecutor, executorId: session?.agentName ?? ''),
+    );
     final composerModelLabel = session == null
         ? ''
         : (modelText.isNotEmpty ? modelText.split('/').last : session.agentName.trim());
@@ -685,7 +690,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
             options: _instructionOptions,
             onOptionsChanged: (options) => setState(() => _instructionOptions = options),
             modelLabel: composerModelLabel,
-            reasoningEffort: session?.reasoningEffort ?? '',
+            reasoningEffort: composerEffort,
             onSelectModel: _openModelSelector,
             pendingImageDataUrl: _pendingImageDataUrl,
             onClearPendingImage: () => setState(() => _pendingImageDataUrl = null),

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ func assertCatalogSanitized(t *testing.T, raw []byte) modelCatalog {
 			t.Fatalf("catalog leaked %q: %s", secret, raw)
 		}
 	}
-	allowed := map[string]bool{"source": true, "providers": true, "id": true, "name": true, "models": true}
+	allowed := map[string]bool{"source": true, "providers": true, "id": true, "name": true, "models": true, "efforts": true}
 	var walk func(v any)
 	walk = func(v any) {
 		switch x := v.(type) {
@@ -57,7 +58,7 @@ func seedCatalogConfig(t *testing.T, homeDir, workspaceDir string) {
 			"custom-oai": {
 				"name": "Custom OAI",
 				"options": {"apiKey": "sk-hoxi-key", "baseURL": "https://secret.example/v1", "headers": {"X-Secret-Header": "1"}},
-				"models": {"gpt-4o": {"name": "GPT-4o"}}
+			"models": {"gpt-4o": {"name": "GPT-4o", "variants": {"max": {"disabled": true}, "high": {"apiKey": "sk-hoxi-key"}}}}
 			}
 		}
 	}`), 0o644)
@@ -83,7 +84,7 @@ func TestModelCatalogFromEngineIsSanitized(t *testing.T) {
 			"all": [
 				{"id": "custom-oai", "name": "Custom OAI", "key": "sk-engine-key",
 				 "options": {"apiKey": "sk-engine-opt", "baseURL": "https://secret.example/v1"},
-				 "models": {"gpt-4o": {"name": "GPT-4o", "options": {"apiKey": "sk-engine-opt"}}, "gpt-3.5": {"name": "GPT-3.5"}}},
+				 "models": {"gpt-4o": {"name": "GPT-4o", "options": {"apiKey": "sk-engine-opt"}, "variants": {"medium": {}, "max": {}, "sk-engine-key": {}}}, "gpt-3.5": {"name": "GPT-3.5"}}},
 				{"id": "anthropic", "name": "Anthropic", "env": ["ANTHROPIC_API_KEY"], "key": "sk-engine-key",
 				 "models": {"claude-sonnet": {"id": "claude-sonnet", "name": "Claude Sonnet", "cost": {"input": 3}}}},
 				{"id": "unconnected", "name": "Unconnected", "models": {"x": {"name": "X"}}}
@@ -112,6 +113,9 @@ func TestModelCatalogFromEngineIsSanitized(t *testing.T) {
 	if p := got.Providers[1]; p.ID != "custom-oai" || len(p.Models) != 1 || p.Models[0].ID != "gpt-4o" {
 		t.Fatalf("unexpected custom-oai entry: %+v", p)
 	}
+	if efforts := got.Providers[1].Models[0].Efforts; efforts == nil || !reflect.DeepEqual(*efforts, []string{"medium", "high"}) {
+		t.Fatalf("unexpected sanitized efforts in %s", rec.Body.String())
+	}
 
 	if rec := doMuxReq(t, mux, http.MethodPost, "/api/hoxi/provider/models", nil); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST provider/models = %d, want 405", rec.Code)
@@ -133,11 +137,32 @@ func TestModelCatalogFallsBackToSanitizedConfig(t *testing.T) {
 	if got.Source != "config" || len(got.Providers) != 2 {
 		t.Fatalf("unexpected config catalog: %+v", got)
 	}
-	if p := got.Providers[0]; p.ID != "custom-oai" || p.Name != "Custom OAI" || p.Models[0] != (modelCatalogModel{ID: "gpt-4o", Name: "GPT-4o"}) {
+	if p := got.Providers[0]; p.ID != "custom-oai" || p.Name != "Custom OAI" || len(p.Models) != 1 || p.Models[0].ID != "gpt-4o" || p.Models[0].Name != "GPT-4o" || p.Models[0].Efforts == nil || !reflect.DeepEqual(*p.Models[0].Efforts, []string{"high"}) {
 		t.Fatalf("unexpected custom-oai entry: %+v", p)
 	}
-	if p := got.Providers[1]; p.ID != "imported" || p.Name != "imported" || p.Models[0] != (modelCatalogModel{ID: "m1", Name: "m1"}) {
+	if p := got.Providers[1]; p.ID != "imported" || p.Name != "imported" || len(p.Models) != 1 || p.Models[0].ID != "m1" || p.Models[0].Name != "m1" {
 		t.Fatalf("unexpected imported entry: %+v", p)
+	}
+}
+
+func TestModelCatalogDistinguishesUnsupportedAndUnknownEfforts(t *testing.T) {
+	models := map[string]interface{}{
+		"text-only":  map[string]interface{}{"capabilities": map[string]interface{}{"reasoning": false}},
+		"configured": map[string]interface{}{"efforts": []interface{}{"MAX", "low", "max", "sk-engine-key"}},
+		"unknown":    map[string]interface{}{},
+	}
+	prov, _ := catalogProvider("custom", map[string]interface{}{"models": models}, nil)
+	body, err := json.Marshal(prov)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"efforts":["low","max"]`, `"efforts":[]`, `{"id":"unknown","name":"unknown"}`} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("missing %s in %s", want, body)
+		}
+	}
+	if strings.Contains(string(body), "sk-engine-key") {
+		t.Fatalf("raw effort leaked: %s", body)
 	}
 }
 

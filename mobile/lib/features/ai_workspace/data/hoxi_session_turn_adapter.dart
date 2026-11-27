@@ -712,7 +712,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       final keepTitle = prev != null && prev.title.trim().isNotEmpty &&
           (prev.hasLocalTitleOverride || (!isPlaceholderSessionTitle(prev.title) && isPlaceholderSessionTitle(title)));
       final keepModel = prev != null && prev.modelId.isNotEmpty && (prev.hasLocalModelOverride || modelId.isEmpty);
-      final keepEffort = prev != null && prev.reasoningEffort.isNotEmpty && (prev.hasLocalEffortOverride || rawEffort.isEmpty);
+      final keepEffort = prev != null && (prev.hasLocalEffortOverride || (prev.reasoningEffort.isNotEmpty && rawEffort.isEmpty));
       final resolvedTitle = keepTitle ? prev.title : title, resolvedModelId = keepModel ? prev.modelId : modelId;
       final resolvedRuntime = keepModel && prev.runtime.isNotEmpty
           ? prev.runtime
@@ -734,7 +734,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
         diffDeletions: hasDiff ? diffStats.deletions : (prev?.diffDeletions ?? 0),
         hasLocalTitleOverride: (prev?.hasLocalTitleOverride ?? false) && title.trim() != prev!.title.trim(),
         hasLocalModelOverride: prev?.hasLocalModelOverride ?? false,
-        hasLocalEffortOverride: keepEffort, createdAt: createdAt, updatedAt: updatedAt ?? prev?.updatedAt,
+        hasLocalEffortOverride: prev?.hasLocalEffortOverride ?? false, createdAt: createdAt, updatedAt: updatedAt ?? prev?.updatedAt,
       );
       _sessionsById[intId] = nextRef;
       builtByHoxiId[hoxiId] = _toDevSession(intId, nextRef, stage: stage, approvalPolicy: approvalPolicy);

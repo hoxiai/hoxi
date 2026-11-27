@@ -105,7 +105,7 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
         executorId: executorId,
         reasoningEffort: reasoningEffort,
       );
-      if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
+      if (!ref.mounted || !nodeRequest.isCurrent(_repo) || state.currentSession?.id != session.id) return false;
       final effectiveModel = updated.providerModel.trim().isNotEmpty
           ? updated.providerModel.trim()
           : (model ?? '').trim();
@@ -122,7 +122,7 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
       _replaceSession(updated);
       return true;
     } catch (error) {
-      if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
+      if (!ref.mounted || !nodeRequest.isCurrent(_repo) || state.currentSession?.id != session.id) return false;
       state = state.copyWith(errorMessage: '会话模型更新失败：$error');
       return false;
     }

@@ -164,11 +164,15 @@ extension _AiChatScreenActions on _AiChatScreenState {
   Future<void> _openModelSelector() async {
     final session = ref.read(aiWorkspaceControllerProvider).currentSession;
     if (session == null) return;
+    final node = StorageService.activeNodeContext;
+    bool isCurrent() =>
+        StorageService.isCurrentNode(node) &&
+        ref.read(aiWorkspaceControllerProvider).currentSession?.id == session.id;
     dismissChatKeyboard(context);
     final executors = await ref
         .read(aiWorkspaceControllerProvider.notifier)
         .ensureExecutorsLoaded();
-    if (!mounted) return;
+    if (!mounted || !isCurrent()) return;
     final executor = executors
         .where((item) => item.id == session.agentName)
         .firstOrNull;
@@ -180,23 +184,16 @@ extension _AiChatScreenActions on _AiChatScreenState {
       selectedEffort: session.reasoningEffort,
       executorIdHint: session.agentName,
       allowCrossExecutorSelection: true,
+      applyEffortImmediately: true,
     );
-    if (selection == null || !mounted) return;
-    final updated = await ref
+    if (selection == null || !mounted || !isCurrent()) return;
+    await ref
         .read(aiWorkspaceControllerProvider.notifier)
         .updateSessionModel(
-          model: selection.model,
-          executorId: selection.executorId,
+          model: selection.effortOnly ? null : selection.model,
+          executorId: selection.effortOnly ? null : selection.executorId,
           reasoningEffort: selection.reasoningEffort,
         );
-    if (updated && selection.model.trim().isNotEmpty) {
-      unawaited(
-        CodeModelCatalog.saveLastSelection(
-          model: selection.model,
-          executorId: selection.executorId ?? session.agentName,
-        ),
-      );
-    }
   }
 
   Future<void> _pickImage(ImageSource source) async {

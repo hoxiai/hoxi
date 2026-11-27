@@ -57,6 +57,7 @@ extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _EffortSegmentButton(
+                      key: const ValueKey('sheet_effort_default'),
                       label: context.l10n.codeWsSessionSettingsEffortDefault,
                       selected: _effort.isEmpty,
                       onTap: () => setEffortValue(''),
