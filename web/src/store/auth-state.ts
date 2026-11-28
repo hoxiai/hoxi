@@ -33,6 +33,7 @@ export interface DesktopAuthState {
   user: AuthUserProfile | null;
   expiresAt: string | null;
   serverBaseUrl: string;
+  siteBaseUrl: string;
   lastCheckedAt: string | null;
   error: string | null;
   member: DesktopMemberState;
@@ -62,6 +63,7 @@ export const [desktopAuth, setDesktopAuth] = createStore<DesktopAuthState>({
   user: null,
   expiresAt: null,
   serverBaseUrl: "https://hoxi.ai",
+  siteBaseUrl: "",
   lastCheckedAt: null,
   error: null,
   member: { ...DEFAULT_MEMBER_STATE },
@@ -337,10 +339,67 @@ export async function performDesktopCheckin(): Promise<MemberCheckinStatus | nul
   }
 }
 
+const OFFICIAL_SERVER_ORIGINS = new Set([
+  "https://hoxi.ai",
+  "https://www.hoxi.ai",
+  "https://hoxi.work",
+  "https://www.hoxi.work",
+]);
+
+function normalizeOrigin(raw: string): string {
+  return raw.trim().replace(/\/+$/, "");
+}
+
+export function isOfficialAuthServer(baseUrl: string): boolean {
+  const normalized = normalizeOrigin(baseUrl).toLowerCase();
+  return OFFICIAL_SERVER_ORIGINS.has(normalized);
+}
+
+export function isCustomAuthServer(baseUrl: string): boolean {
+  const normalized = normalizeOrigin(baseUrl);
+  return normalized !== "" && !isOfficialAuthServer(normalized);
+}
+
 export function resolveOfficialWebURL(path: string): string {
-  const base = (desktopAuth.serverBaseUrl || "https://hoxi.ai").replace(/\/+$/, "");
+  const base = normalizeOrigin(desktopAuth.siteBaseUrl || desktopAuth.serverBaseUrl || "https://hoxi.ai");
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   return `${base}${cleanPath}`;
+}
+
+export function resolveOfficialAuthURL(path: string): string {
+  const base = normalizeOrigin(desktopAuth.serverBaseUrl || desktopAuth.siteBaseUrl || "https://hoxi.ai");
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  return `${base}${cleanPath}`;
+}
+
+export function resolveOfficialHostLabel(): string {
+  const base = normalizeOrigin(desktopAuth.siteBaseUrl || desktopAuth.serverBaseUrl || "https://hoxi.ai");
+  try {
+    return new URL(base).host || "hoxi.ai";
+  } catch {
+    return "hoxi.ai";
+  }
+}
+
+export function resolveOfficialMcpURL(): string {
+  return resolveOfficialAuthURL("/api/mcp");
+}
+
+export function resolveOfficialGatewayBaseURL(): string {
+  const base = normalizeOrigin(desktopAuth.serverBaseUrl || desktopAuth.siteBaseUrl || "https://hoxi.ai");
+  try {
+    const parsed = new URL(base);
+    const host = parsed.hostname.toLowerCase();
+    if (!host) return "https://api.hoxi.ai/v1";
+    if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") {
+      return `${parsed.origin}/v1`;
+    }
+    const bareHost = host.startsWith("www.") ? host.slice(4) : host;
+    const apiHost = bareHost.startsWith("api.") ? bareHost : `api.${bareHost}`;
+    return `${parsed.protocol}//${apiHost}/v1`;
+  } catch {
+    return "https://api.hoxi.ai/v1";
+  }
 }
 
 export async function openDesktopPortalPage(target: PortalTarget): Promise<void> {
@@ -350,7 +409,7 @@ export async function openDesktopPortalPage(target: PortalTarget): Promise<void>
     const fallbackUrl =
       target === "feedback"
         ? "https://github.com/hoxiai/hoxi/issues"
-        : resolveOfficialWebURL(`/user/${target}`);
+        : resolveOfficialAuthURL(`/user/${target}`);
     openExternalBrowserURL(fallbackUrl);
   }
 }
@@ -382,6 +441,7 @@ export async function refreshAuthStatus(): Promise<AuthStatusSnapshot | null> {
       user: snap.user || null,
       expiresAt: snap.expiresAt || null,
       serverBaseUrl: snap.serverBaseUrl,
+      siteBaseUrl: snap.siteBaseUrl || "",
       lastCheckedAt: new Date().toISOString(),
       error: null,
     });

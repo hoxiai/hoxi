@@ -29,6 +29,7 @@ type AuthStatusSnapshot struct {
 	User           *UserProfile `json:"user,omitempty"`
 	ExpiresAt      string       `json:"expiresAt,omitempty"`
 	ServerBaseURL  string       `json:"serverBaseUrl"`
+	SiteBaseURL    string       `json:"siteBaseUrl,omitempty"`
 	LastVerifiedAt string       `json:"lastVerifiedAt,omitempty"`
 }
 

@@ -115,7 +115,7 @@ func Run(distFS fs.FS) {
 	exePath, _ := os.Executable()
 	identity := ResolveIdentity(BuildVariant, exePath)
 	telemetry.SetDefaultEnabled(identity.Variant == "release")
-	if identity.Variant == "dev" && strings.TrimSpace(os.Getenv("HOXI_SERVER_URL")) == "" {
+	if identity.Variant == "dev" && strings.TrimSpace(os.Getenv("HOXI_SERVER_URL")) == "" && strings.TrimSpace(os.Getenv("HOXI_REGION")) == "" {
 		if conn, err := net.DialTimeout("tcp", hoxipaths.DefaultDevServerHostPort, 150*time.Millisecond); err == nil {
 			_ = conn.Close()
 			_ = os.Setenv("HOXI_SERVER_URL", hoxipaths.DefaultDevServerBaseURL)

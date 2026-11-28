@@ -154,3 +154,90 @@ func TestDefaultWorkspaceDir(t *testing.T) {
 		}
 	}
 }
+
+func TestRegionAuthDecouplingAndOfficialOrigins(t *testing.T) {
+	prevRegion, prevAuth := DefaultServerRegion, DefaultAuthBaseURL
+	t.Cleanup(func() {
+		DefaultServerRegion = prevRegion
+		DefaultAuthBaseURL = prevAuth
+	})
+	DefaultServerRegion = ""
+	DefaultAuthBaseURL = ""
+	t.Setenv("HOXI_SERVER_URL", "")
+	t.Setenv("HOXI_AUTH_URL", "")
+	t.Setenv("HOXI_REGION", "")
+
+	if got := ServerBaseURL(); got != DefaultServerBaseURL {
+		t.Fatalf("default ServerBaseURL() = %q, want %q", got, DefaultServerBaseURL)
+	}
+	if got := AuthBaseURL(); got != DefaultServerBaseURL {
+		t.Fatalf("default AuthBaseURL() = %q, want %q", got, DefaultServerBaseURL)
+	}
+
+	// CN region selects hoxi.work for both site and auth by default.
+	t.Setenv("HOXI_REGION", "cn")
+	if got := ServerBaseURL(); got != DefaultCNServerBaseURL {
+		t.Fatalf("HOXI_REGION=cn ServerBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
+	}
+	if got := AuthBaseURL(); got != DefaultCNServerBaseURL {
+		t.Fatalf("HOXI_REGION=cn AuthBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
+	}
+
+	// Dedicated HOXI_AUTH_URL decouples account auth from the regional site endpoint.
+	t.Setenv("HOXI_AUTH_URL", "https://hoxi.ai/")
+	if got := ServerBaseURL(); got != DefaultCNServerBaseURL {
+		t.Fatalf("split ServerBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
+	}
+	if got := AuthBaseURL(); got != DefaultServerBaseURL {
+		t.Fatalf("split AuthBaseURL() = %q, want %q", got, DefaultServerBaseURL)
+	}
+
+	// Build-time CN region + dedicated auth default works when env overrides are unset,
+	// while explicit HOXI_SERVER_URL keeps local dev co-located when HOXI_AUTH_URL is unset.
+	t.Setenv("HOXI_REGION", "")
+	t.Setenv("HOXI_AUTH_URL", "")
+	DefaultServerRegion = "zh-CN"
+	DefaultAuthBaseURL = "https://hoxi.ai"
+	if got := ServerBaseURL(); got != DefaultCNServerBaseURL {
+		t.Fatalf("build CN ServerBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
+	}
+	if got := AuthBaseURL(); got != DefaultServerBaseURL {
+		t.Fatalf("build split AuthBaseURL() = %q, want %q", got, DefaultServerBaseURL)
+	}
+	t.Setenv("HOXI_SERVER_URL", "http://127.0.0.1:5400/")
+	if got := ServerBaseURL(); got != "http://127.0.0.1:5400" {
+		t.Fatalf("dev ServerBaseURL() = %q, want http://127.0.0.1:5400", got)
+	}
+	if got := AuthBaseURL(); got != "http://127.0.0.1:5400" {
+		t.Fatalf("dev AuthBaseURL() = %q, want http://127.0.0.1:5400", got)
+	}
+
+	for _, allowed := range []string{
+		"https://hoxi.ai",
+		"https://www.hoxi.ai/",
+		"https://hoxi.work",
+		"https://www.hoxi.work/",
+		"HTTPS://HOXI.WORK:443",
+	} {
+		if !IsOfficialServerBaseURL(allowed) {
+			t.Fatalf("expected %q to be recognized as an official server origin", allowed)
+		}
+	}
+	for _, denied := range []string{
+		"",
+		"http://hoxi.work",
+		"http://hoxi.ai",
+		"http://127.0.0.1:5400",
+		"https://hoxi.work.evil.com",
+		"https://hoxi.ai.evil.com",
+		"https://hoxi.work/path",
+		"https://hoxi.work?foo=bar",
+		"https://hoxi.work:8443",
+		"https://user@hoxi.work",
+		"https://custom.example",
+	} {
+		if IsOfficialServerBaseURL(denied) {
+			t.Fatalf("expected %q to be rejected as an official server origin", denied)
+		}
+	}
+}

@@ -157,10 +157,14 @@ func (s *MarketplaceService) List(ctx context.Context, forceRefresh bool) (Marke
 		}
 		out = append(out, entry)
 	}
+	sourceHost := "hoxi.ai"
+	if parsed, parseErr := url.Parse(s.baseURL); parseErr == nil && parsed.Hostname() != "" {
+		sourceHost = parsed.Hostname()
+	}
 	return MarketplaceResponse{
 		Skills: out,
 		Source: s.baseURL,
-		CacheHint: "The catalog is metadata published by hoxi.ai. " +
+		CacheHint: "The catalog is metadata published by " + sourceHost + ". " +
 			"Installing downloads SKILL.md, verifies its SHA-256 digest and writes it to ~/.hoxi/skills.",
 	}, nil
 }
@@ -362,7 +366,11 @@ func marketplaceHostAllowed(host, baseURL string) bool {
 	if isLoopbackHost(host) {
 		return true
 	}
-	for _, candidate := range []string{baseURL, hoxipaths.ServerBaseURL(), hoxipaths.DefaultServerBaseURL} {
+	if hoxipaths.IsOfficialServerBaseURL("https://" + host) {
+		return true
+	}
+	candidates := append([]string{baseURL, hoxipaths.ServerBaseURL(), hoxipaths.AuthBaseURL()}, hoxipaths.OfficialServerBaseURLs()...)
+	for _, candidate := range candidates {
 		raw := strings.TrimSpace(candidate)
 		if raw == "" {
 			continue

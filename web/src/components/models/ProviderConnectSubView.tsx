@@ -25,6 +25,7 @@ import {
   openProviderModal,
   probeProviderModel,
   providerMcpOAuthState,
+  resolveOfficialGatewayBaseURL,
   workspace,
 } from "../../store/workspace";
 import { ProviderIcon } from "../icons";
@@ -102,7 +103,7 @@ export function ProviderConnectView(props: {
         providerID: props.provider.id,
         providerName: props.provider.name || gw?.name || "Hoxi Gateway",
         siteURL: gw?.url,
-        baseURL: baseURL().trim() || gw?.baseUrl || "https://api.hoxi.ai/v1",
+        baseURL: baseURL().trim() || gw?.baseUrl || resolveOfficialGatewayBaseURL(),
         recommendedModels: gw?.recommendedModels,
       });
       if (res) {

@@ -430,6 +430,7 @@ func (g *Service) resolveMCPOAuthSiteOrigin(ctx context.Context, rawSiteURL, raw
 	}
 	addCandidate(rawSiteURL)
 	addCandidate(rawBaseURL)
+	addCandidate(hoxipaths.AuthBaseURL())
 	addCandidate(hoxipaths.ServerBaseURL())
 	if len(candidates) == 0 {
 		return ""

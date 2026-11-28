@@ -12,12 +12,19 @@ import {
   desktopUserPlan,
   formatMemberPoints,
   formatMemberPointsRange,
+  isCustomAuthServer,
+  isOfficialAuthServer,
   logoutDesktopAccount,
   performDesktopCheckin,
   refreshAuthStatus,
   refreshDesktopMember,
   refreshDesktopMemberAfterTurn,
   refreshDesktopMemberIfStale,
+  resolveOfficialAuthURL,
+  resolveOfficialGatewayBaseURL,
+  resolveOfficialHostLabel,
+  resolveOfficialMcpURL,
+  resolveOfficialWebURL,
   sessionLastTurnUsedOfficialModel,
   setDesktopAuth,
   startDesktopAuthorization,
@@ -547,6 +554,59 @@ describe("desktop authorization start and cancel flow", () => {
       assertEqual(desktopAuth.error, null);
     } finally {
       authAPI.getStatus = origStatus;
+    }
+  });
+});
+
+describe("official domain helpers (hoxi.ai & hoxi.work)", () => {
+  it("recognizes both hoxi.ai and hoxi.work as official auth servers", () => {
+    for (const url of [
+      "https://hoxi.ai",
+      "https://www.hoxi.ai/",
+      "https://hoxi.work",
+      "https://www.hoxi.work/",
+    ]) {
+      assertEqual(isOfficialAuthServer(url), true);
+      assertEqual(isCustomAuthServer(url), false);
+    }
+    for (const custom of [
+      "http://127.0.0.1:5400",
+      "http://hoxi.work",
+      "https://hoxi.work.evil.com",
+      "https://custom.example",
+    ]) {
+      assertEqual(isOfficialAuthServer(custom), false);
+      assertEqual(isCustomAuthServer(custom), true);
+    }
+    assertEqual(isCustomAuthServer(""), false);
+  });
+
+  it("derives site, auth, MCP, and gateway URLs for unified and split hoxi.work deployments", () => {
+    const prevServer = desktopAuth.serverBaseUrl;
+    const prevSite = desktopAuth.siteBaseUrl;
+    try {
+      setDesktopAuth({ serverBaseUrl: "https://hoxi.work", siteBaseUrl: "" });
+      assertEqual(resolveOfficialHostLabel(), "hoxi.work");
+      assertEqual(resolveOfficialWebURL("/legal/privacy-zh.html"), "https://hoxi.work/legal/privacy-zh.html");
+      assertEqual(resolveOfficialAuthURL("/user/billing"), "https://hoxi.work/user/billing");
+      assertEqual(resolveOfficialMcpURL(), "https://hoxi.work/api/mcp");
+      assertEqual(resolveOfficialGatewayBaseURL(), "https://api.hoxi.work/v1");
+
+      // Split mode: Chinese site on hoxi.work while unified auth runs on hoxi.ai.
+      setDesktopAuth({ serverBaseUrl: "https://hoxi.ai", siteBaseUrl: "https://hoxi.work" });
+      assertEqual(resolveOfficialHostLabel(), "hoxi.work");
+      assertEqual(resolveOfficialWebURL("/legal/terms-zh.html"), "https://hoxi.work/legal/terms-zh.html");
+      assertEqual(resolveOfficialAuthURL("/user/account"), "https://hoxi.ai/user/account");
+      assertEqual(resolveOfficialMcpURL(), "https://hoxi.ai/api/mcp");
+      assertEqual(resolveOfficialGatewayBaseURL(), "https://api.hoxi.ai/v1");
+
+      // Local IPv4 / IPv6 loopback dev servers keep origin + /v1.
+      setDesktopAuth({ serverBaseUrl: "http://127.0.0.1:5400", siteBaseUrl: "" });
+      assertEqual(resolveOfficialGatewayBaseURL(), "http://127.0.0.1:5400/v1");
+      setDesktopAuth({ serverBaseUrl: "http://[::1]:5400", siteBaseUrl: "" });
+      assertEqual(resolveOfficialGatewayBaseURL(), "http://[::1]:5400/v1");
+    } finally {
+      setDesktopAuth({ serverBaseUrl: prevServer, siteBaseUrl: prevSite });
     }
   });
 });

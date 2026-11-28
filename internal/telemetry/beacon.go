@@ -69,54 +69,66 @@ func newInstallID() string {
 }
 
 // ReportLaunch 上报一次启动事件。首次启动（新 installId）上报 event=install，其余为 launch。
-// 已登录设备会附带设备令牌，便于服务端关联到用户；上报失败仅记日志。
+// 已登录设备会附带对应服务端的设备令牌，便于服务端关联到用户；上报失败仅记日志。
 func ReportLaunch(logger *slog.Logger) {
 	if !Enabled() {
 		return
 	}
 	go func() {
-		id, created, err := LoadOrCreateInstallID()
-		if err != nil && logger != nil {
-			logger.Warn("telemetry install id persistence failed", "error", err)
-		}
-
-		eventName := "launch"
-		if created {
-			eventName = "install"
-		}
-
-		serverURL := hoxipaths.ServerBaseURL()
-		osName := hoxipaths.NormalizedPlatform(runtime.GOOS)
-		archName := hoxipaths.NormalizedArch(runtime.GOARCH)
-
-		payload, _ := json.Marshal(Event{
-			Event:     eventName,
-			InstallID: id,
-			Package:   "desktop",
-			OS:        osName,
-			Arch:      archName,
-			Version:   buildinfo.Version,
-		})
-
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/hoxi/client-events", bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", buildinfo.UserAgent())
-		if stored, loadErr := auth.NewTokenStore().Load(); loadErr == nil && stored != nil && stored.DeviceToken != "" {
+		sendLaunchBeacon(ctx, &http.Client{Timeout: requestTimeout}, hoxipaths.ServerBaseURL(), auth.NewTokenStore(), logger)
+	}()
+}
+
+func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string, store *auth.TokenStore, logger *slog.Logger) {
+	id, created, err := LoadOrCreateInstallID()
+	if err != nil && logger != nil {
+		logger.Warn("telemetry install id persistence failed", "error", err)
+	}
+
+	eventName := "launch"
+	if created {
+		eventName = "install"
+	}
+
+	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if serverURL == "" {
+		serverURL = hoxipaths.ServerBaseURL()
+	}
+	osName := hoxipaths.NormalizedPlatform(runtime.GOOS)
+	archName := hoxipaths.NormalizedArch(runtime.GOARCH)
+
+	payload, _ := json.Marshal(Event{
+		Event:     eventName,
+		InstallID: id,
+		Package:   "desktop",
+		OS:        osName,
+		Arch:      archName,
+		Version:   buildinfo.Version,
+	})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/hoxi/client-events", bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
+	if store != nil {
+		if stored, loadErr := store.LoadForServer(serverURL); loadErr == nil && stored != nil && stored.DeviceToken != "" {
 			req.Header.Set("Authorization", "Bearer "+stored.DeviceToken)
 		}
+	}
 
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			if logger != nil {
-				logger.Warn("telemetry report failed", "error", err)
-			}
-			return
+	if client == nil {
+		client = &http.Client{Timeout: requestTimeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("telemetry report failed", "error", err)
 		}
-		_ = resp.Body.Close()
-	}()
+		return
+	}
+	_ = resp.Body.Close()
 }

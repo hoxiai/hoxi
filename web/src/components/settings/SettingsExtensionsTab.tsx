@@ -6,6 +6,7 @@ import {
   closeSettingsModal,
   deleteMcpServer,
   fetchGlobalConfig,
+  resolveOfficialMcpURL,
   saveMcpServer,
   setWorkspace,
 } from "../../store/workspace";
@@ -134,7 +135,7 @@ export function SettingsExtensionsTab() {
               placeholder={
                 mcpType() === "local"
                   ? "npx -y @modelcontextprotocol/server-filesystem ."
-                  : "https://hoxi.ai/api/mcp"
+                  : resolveOfficialMcpURL()
               }
               value={mcpTarget()}
               onInput={(e) => setMcpTarget(e.currentTarget.value)}

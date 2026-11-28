@@ -58,6 +58,11 @@ export function setPairingShortCodeRelayUrl(url: string): void {
   writeStoredRelayUrl(next);
 }
 
+const RETIRED_DEFAULT_SHORT_CODE_RELAYS = new Set([
+  "https://link.hoxi.ai",
+  "https://link.hoxi.work",
+]);
+
 function applyDefaultShortCodeRelay(defaultRelay: string): { shortCodeRelayUrl?: string } {
   const next = defaultRelay.trim().replace(/\/+$/, "");
   if (!next) return {};
@@ -65,7 +70,7 @@ function applyDefaultShortCodeRelay(defaultRelay: string): { shortCodeRelayUrl?:
   if (!current) {
     return { shortCodeRelayUrl: next };
   }
-  if (current.toLowerCase() === "https://link.hoxi.ai" && current.toLowerCase() !== next.toLowerCase()) {
+  if (RETIRED_DEFAULT_SHORT_CODE_RELAYS.has(current.toLowerCase()) && current.toLowerCase() !== next.toLowerCase()) {
     writeStoredRelayUrl(next);
     return { shortCodeRelayUrl: next };
   }

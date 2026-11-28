@@ -16,6 +16,7 @@ import {
   clearSkillInstallNotice,
   installSkillFromMarketplace,
   loadSkillMarketplace,
+  resolveOfficialHostLabel,
   skillsStore,
 } from "../../store/workspace";
 
@@ -284,7 +285,7 @@ export default function SkillsMarketplaceView() {
         <span>
           {skillsStore.marketplaceSource
             ? hostOf(skillsStore.marketplaceSource)
-            : "hoxi.ai"}
+            : resolveOfficialHostLabel()}
         </span>
       </div>
     </div>

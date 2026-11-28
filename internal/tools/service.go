@@ -55,7 +55,7 @@ func (s *Service) baseURL() string {
 			return u
 		}
 	}
-	return hoxipaths.ServerBaseURL()
+	return hoxipaths.AuthBaseURL()
 }
 
 func (s *Service) deviceToken() string {

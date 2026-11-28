@@ -9,6 +9,7 @@ import {
   MASKED_SECRET,
   openProviderModal,
   probeProviderModel,
+  resolveOfficialGatewayBaseURL,
   saveCustomProvider,
   setWorkspace,
   workspace,
@@ -397,7 +398,7 @@ export default function CustomEndpointTab() {
                   ? "https://generativelanguage.googleapis.com/v1beta"
                   : npmPkg() === "@ai-sdk/anthropic"
                   ? "https://api.anthropic.com/v1"
-                  : "https://api.hoxi.ai/v1"
+                  : resolveOfficialGatewayBaseURL()
               }
               value={baseURL()}
               onInput={(e) => {

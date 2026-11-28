@@ -90,10 +90,12 @@ func (s *TokenStore) Load() (*StoredAuth, error) {
 	return nil, nil
 }
 
-// LoadForServer 读取指定服务端的设备凭证，避免 dev (127.0.0.1:5400) 与正式环境 (https://hoxi.ai) 互相串用或误删。
+// LoadForServer 读取指定服务端的设备凭证，避免 dev (127.0.0.1:5400) 与正式环境互相串用或误删。
+// 官方主域名（如 https://hoxi.ai 与 https://hoxi.work）共用同一套 Hoxi 账号体系，切换官方域名时可无缝复用凭证。
 func (s *TokenStore) LoadForServer(baseURL string) (*StoredAuth, error) {
 	normBase := normalizeServerBaseURL(baseURL)
 	defaultBase := normalizeServerBaseURL(hoxipaths.DefaultServerBaseURL)
+	isOfficial := hoxipaths.IsOfficialServerBaseURL(normBase)
 
 	s.mu.Lock()
 	file, err := s.readPersistedLocked()
@@ -110,11 +112,21 @@ func (s *TokenStore) LoadForServer(baseURL string) (*StoredAuth, error) {
 		return &copied, nil
 	}
 
+	if isOfficial {
+		if shared := findSharedOfficialCredential(file.ByServer, normBase); shared != nil {
+			copied := *shared
+			copied.ServerBaseURL = normBase
+			return &copied, nil
+		}
+	}
+
 	if file.DeviceToken == "" {
 		return nil, nil
 	}
 	topServer := strings.TrimRight(strings.TrimSpace(file.ServerBaseURL), "/")
-	if (topServer != "" && topServer == normBase) || (topServer == "" && normBase == defaultBase) {
+	if (topServer != "" && topServer == normBase) ||
+		(topServer == "" && (normBase == defaultBase || isOfficial)) ||
+		(isOfficial && hoxipaths.IsOfficialServerBaseURL(topServer)) {
 		return &StoredAuth{
 			DeviceToken:    file.DeviceToken,
 			User:           file.User,
@@ -124,6 +136,39 @@ func (s *TokenStore) LoadForServer(baseURL string) (*StoredAuth, error) {
 		}, nil
 	}
 	return nil, nil
+}
+
+func findSharedOfficialCredential(byServer map[string]*StoredAuth, targetBase string) *StoredAuth {
+	if len(byServer) == 0 {
+		return nil
+	}
+	var (
+		best    *StoredAuth
+		bestKey string
+	)
+	for k, entry := range byServer {
+		if entry == nil || entry.DeviceToken == "" || !hoxipaths.IsOfficialServerBaseURL(k) {
+			continue
+		}
+		if best == nil {
+			best = entry
+			bestKey = k
+			continue
+		}
+		if entry.LastVerifiedAt.After(best.LastVerifiedAt) {
+			best = entry
+			bestKey = k
+			continue
+		}
+		if entry.LastVerifiedAt.Equal(best.LastVerifiedAt) {
+			if k == targetBase || (bestKey != targetBase && k == hoxipaths.DefaultServerBaseURL) ||
+				(bestKey != targetBase && bestKey != hoxipaths.DefaultServerBaseURL && k < bestKey) {
+				best = entry
+				bestKey = k
+			}
+		}
+	}
+	return best
 }
 
 // Save 将设备凭证安全原子持久化到磁盘
@@ -136,6 +181,7 @@ func (s *TokenStore) Save(auth *StoredAuth) error {
 }
 
 // SaveForServer 按服务端隔离保存设备凭证，同时保留其他服务端的已登录凭证。
+// 对共享账号体系的官方域名（hoxi.ai / hoxi.work），保存新凭证时会清理同属官方域的旧副本，避免切域回退到旧账号。
 func (s *TokenStore) SaveForServer(baseURL string, auth *StoredAuth) error {
 	if auth == nil || auth.DeviceToken == "" {
 		return errors.New("cannot save empty auth credentials")
@@ -143,6 +189,7 @@ func (s *TokenStore) SaveForServer(baseURL string, auth *StoredAuth) error {
 
 	normBase := normalizeServerBaseURL(baseURL)
 	defaultBase := normalizeServerBaseURL(hoxipaths.DefaultServerBaseURL)
+	isOfficial := hoxipaths.IsOfficialServerBaseURL(normBase)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -173,12 +220,20 @@ func (s *TokenStore) SaveForServer(baseURL string, auth *StoredAuth) error {
 		}
 	}
 
+	if isOfficial {
+		for k := range file.ByServer {
+			if k != normBase && hoxipaths.IsOfficialServerBaseURL(k) {
+				delete(file.ByServer, k)
+			}
+		}
+	}
+
 	entry := *auth
 	entry.ServerBaseURL = normBase
 	file.ByServer[normBase] = &entry
 
 	topServer := strings.TrimRight(strings.TrimSpace(file.ServerBaseURL), "/")
-	if normBase == defaultBase || file.DeviceToken == "" || topServer == normBase {
+	if normBase == defaultBase || isOfficial || file.DeviceToken == "" || topServer == normBase {
 		file.DeviceToken = entry.DeviceToken
 		file.User = entry.User
 		file.ExpiresAt = entry.ExpiresAt
@@ -205,10 +260,12 @@ func (s *TokenStore) Clear() error {
 	return nil
 }
 
-// ClearForServer 仅清理指定服务端（或指定 token）的本地凭据，不误删其他环境（如正式环境 https://hoxi.ai）的凭据。
+// ClearForServer 仅清理指定服务端（或指定 token）的本地凭据，不误删其他环境（如 dev 或自定义服务端）的凭据。
+// 官方共享账号域（hoxi.ai / hoxi.work）登出时同步清理同属官方域的凭据，防止切域后自动复活已登出账号。
 func (s *TokenStore) ClearForServer(baseURL string, token ...string) error {
 	normBase := normalizeServerBaseURL(baseURL)
 	defaultBase := normalizeServerBaseURL(hoxipaths.DefaultServerBaseURL)
+	isOfficial := hoxipaths.IsOfficialServerBaseURL(normBase)
 	targetToken := ""
 	if len(token) > 0 {
 		targetToken = strings.TrimSpace(token[0])
@@ -235,6 +292,13 @@ func (s *TokenStore) ClearForServer(baseURL string, token ...string) error {
 
 	if file.ByServer != nil {
 		delete(file.ByServer, normBase)
+		if isOfficial {
+			for k := range file.ByServer {
+				if hoxipaths.IsOfficialServerBaseURL(k) {
+					delete(file.ByServer, k)
+				}
+			}
+		}
 		if targetToken != "" {
 			for k, v := range file.ByServer {
 				if v != nil && v.DeviceToken == targetToken {
@@ -246,7 +310,8 @@ func (s *TokenStore) ClearForServer(baseURL string, token ...string) error {
 
 	topServer := strings.TrimRight(strings.TrimSpace(file.ServerBaseURL), "/")
 	if (topServer != "" && topServer == normBase) ||
-		(topServer == "" && normBase == defaultBase) ||
+		(topServer == "" && (normBase == defaultBase || isOfficial)) ||
+		(isOfficial && hoxipaths.IsOfficialServerBaseURL(topServer)) ||
 		(targetToken != "" && file.DeviceToken == targetToken) {
 		file.DeviceToken = ""
 		file.User = UserProfile{}
@@ -275,6 +340,12 @@ func (s *TokenStore) ClearForServer(baseURL string, token ...string) error {
 			file.ExpiresAt = fallback.ExpiresAt
 			file.LastVerifiedAt = fallback.LastVerifiedAt
 			file.ServerBaseURL = fallback.ServerBaseURL
+		} else if official := findSharedOfficialCredential(file.ByServer, defaultBase); official != nil {
+			file.DeviceToken = official.DeviceToken
+			file.User = official.User
+			file.ExpiresAt = official.ExpiresAt
+			file.LastVerifiedAt = official.LastVerifiedAt
+			file.ServerBaseURL = official.ServerBaseURL
 		} else {
 			for k, candidate := range file.ByServer {
 				if candidate != nil && candidate.DeviceToken != "" {

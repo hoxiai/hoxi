@@ -43,7 +43,7 @@ func classifyUpdateSource(rawURL string) string {
 	switch {
 	case host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com"):
 		return string(DownloadSourceGlobal)
-	case host == "cdn.hoxi.dev":
+	case host == "cdn.hoxi.dev" || host == "cdn.hoxi.work":
 		return string(DownloadSourceCDN)
 	case strings.HasPrefix(host, "dl.") || strings.HasPrefix(host, "cdn."):
 		return string(DownloadSourceCDN)
@@ -61,7 +61,14 @@ func isOfficialHoxiReleaseOrigin(rawURL string) bool {
 	if host == "github.com" {
 		return strings.HasPrefix(strings.ToLower(u.Path), "/hoxiai/hoxi/releases/download/")
 	}
-	return host == "cdn.hoxi.dev" || host == "hoxi.ai" || host == "hoxi.dev"
+	switch host {
+	case "cdn.hoxi.dev", "dl.hoxi.dev", "hoxi.dev",
+		"hoxi.ai", "www.hoxi.ai", "cdn.hoxi.ai", "dl.hoxi.ai",
+		"hoxi.work", "www.hoxi.work", "cdn.hoxi.work", "dl.hoxi.work":
+		return true
+	default:
+		return false
+	}
 }
 
 func deriveOfficialMirrors(version, assetName string) (cdnURL, githubURL string) {
@@ -153,7 +160,8 @@ func resolveArchiveCandidates(
 	}
 	hasExplicitAccelerated := strings.TrimSpace(res.Mirrors.CN) != "" || strings.TrimSpace(res.Mirrors.CDN) != ""
 	canDeriveOfficial := primaryNorm == "" || isOfficialHoxiReleaseOrigin(primaryNorm) ||
-		isOfficialHoxiReleaseOrigin(res.Mirrors.Global) || isOfficialHoxiReleaseOrigin(res.Mirrors.CDN)
+		isOfficialHoxiReleaseOrigin(res.Mirrors.Global) || isOfficialHoxiReleaseOrigin(res.Mirrors.CDN) ||
+		isOfficialHoxiReleaseOrigin(res.Mirrors.CN)
 	derivedCDN, derivedGitHub := "", ""
 	if canDeriveOfficial {
 		derivedCDN, derivedGitHub = deriveOfficialMirrors(res.LatestVersion, assetName)

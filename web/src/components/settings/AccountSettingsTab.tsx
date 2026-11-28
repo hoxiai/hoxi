@@ -30,6 +30,7 @@ import {
   desktopUserInitial,
   desktopUserPlan,
   formatMemberPoints,
+  isCustomAuthServer,
   logoutDesktopAccount,
   openDesktopPortalPage,
   openProviderModal,
@@ -41,11 +42,6 @@ import {
 } from "../../store/workspace";
 import { Spinner } from "../icons";
 import { HelpTip, SettingGroup, SettingRow } from "./setting-controls";
-
-function isCustomAuthServer(baseUrl: string): boolean {
-  const normalized = baseUrl.trim().replace(/\/+$/, "").toLowerCase();
-  return normalized !== "" && normalized !== "https://hoxi.ai" && normalized !== "https://www.hoxi.ai";
-}
 
 const actionRowClass =
   "w-full flex items-center justify-between gap-3 px-5 py-3 text-left text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer";

@@ -19,6 +19,7 @@ export interface AuthStatusSnapshot {
   user?: AuthUserProfile;
   expiresAt?: string;
   serverBaseUrl: string;
+  siteBaseUrl?: string;
   lastVerifiedAt?: string;
 }
 

@@ -180,6 +180,10 @@ describe("lan pairing code", () => {
       await loadPairingCode();
       assertEqual(pairing.shortCodeRelayUrl, "https://relay.hoxi.example");
 
+      setPairingShortCodeRelayUrl("https://link.hoxi.work/");
+      await loadPairingCode();
+      assertEqual(pairing.shortCodeRelayUrl, "https://relay.hoxi.example");
+
       setPairingShortCodeRelayUrl("https://selfhosted.example");
       await loadPairingCode();
       assertEqual(pairing.shortCodeRelayUrl, "https://selfhosted.example");

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
@@ -58,6 +59,9 @@ func (g *Service) persistMCPOAuthProvisioning(
 	resolvedBaseURL := strings.TrimSpace(baseURL)
 	if resolvedBaseURL == "" {
 		resolvedBaseURL = strings.TrimSpace(sess.hintBaseURL)
+	}
+	if resolvedBaseURL == "" {
+		resolvedBaseURL = deriveGatewayAPIBaseURLFromSite(hoxipaths.ServerBaseURL())
 	}
 	if resolvedBaseURL == "" {
 		resolvedBaseURL = "https://api.hoxi.ai/v1"

@@ -15,14 +15,17 @@
 package hoxipaths
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 const (
-	// DefaultServerBaseURL is the canonical Hoxi cloud endpoint when HOXI_SERVER_URL is unset.
+	// DefaultServerBaseURL is the canonical international Hoxi cloud endpoint when HOXI_SERVER_URL is unset.
 	DefaultServerBaseURL = "https://hoxi.ai"
+	// DefaultCNServerBaseURL is the canonical Chinese-region Hoxi cloud endpoint.
+	DefaultCNServerBaseURL = "https://hoxi.work"
 	// DefaultDevServerBaseURL is the local hoxi.ai dev server endpoint on 127.0.0.1:5400
 	// preferred by Hoxi Dev when running locally.
 	DefaultDevServerBaseURL = "http://127.0.0.1:5400"
@@ -45,6 +48,16 @@ const (
 	// (for example cloudflared for a Cloudflare Tunnel) forwards remote requests
 	// to. It must stay on loopback: the pairing token still gates every request.
 	DefaultRemoteIngressAddr = "127.0.0.1:5418"
+)
+
+var (
+	// DefaultServerRegion optionally pins a packaged build to a regional cloud
+	// endpoint (e.g. "cn" -> https://hoxi.work) via -ldflags -X.
+	DefaultServerRegion = ""
+	// DefaultAuthBaseURL optionally pins a packaged build to a dedicated account
+	// auth origin (e.g. "https://hoxi.ai") while public site/update/catalog
+	// traffic uses ServerBaseURL(). Ignored when HOXI_SERVER_URL overrides host.
+	DefaultAuthBaseURL = ""
 )
 
 var protectedStateFiles = []string{
@@ -118,12 +131,76 @@ func Join(elem ...string) string {
 	return join(Home(), elem...)
 }
 
-// ServerBaseURL returns the configured Hoxi server base URL without a trailing slash.
+func resolveRegionServerBaseURL(region string) string {
+	switch strings.ToLower(strings.TrimSpace(region)) {
+	case "cn", "zh", "zh-cn", "zh_cn", "china":
+		return DefaultCNServerBaseURL
+	case "global", "intl", "en", "en-us", "en_us":
+		return DefaultServerBaseURL
+	default:
+		return ""
+	}
+}
+
+// ServerBaseURL returns the configured Hoxi site/cloud server base URL without
+// a trailing slash. Precedence: HOXI_SERVER_URL > HOXI_REGION > build default > https://hoxi.ai.
 func ServerBaseURL() string {
 	if custom := strings.TrimRight(env("HOXI_SERVER_URL"), "/"); custom != "" {
 		return custom
 	}
+	if byEnvRegion := resolveRegionServerBaseURL(env("HOXI_REGION")); byEnvRegion != "" {
+		return byEnvRegion
+	}
+	if byBuildRegion := resolveRegionServerBaseURL(DefaultServerRegion); byBuildRegion != "" {
+		return byBuildRegion
+	}
 	return DefaultServerBaseURL
+}
+
+// AuthBaseURL returns the configured Hoxi account/auth server base URL without
+// a trailing slash. When HOXI_AUTH_URL is unset, an explicit HOXI_SERVER_URL
+// override wins (so local dev/self-hosted servers keep auth co-located),
+// followed by build-time DefaultAuthBaseURL, then ServerBaseURL().
+func AuthBaseURL() string {
+	if custom := strings.TrimRight(env("HOXI_AUTH_URL"), "/"); custom != "" {
+		return custom
+	}
+	if customServer := strings.TrimRight(env("HOXI_SERVER_URL"), "/"); customServer != "" {
+		return customServer
+	}
+	if buildAuth := strings.TrimRight(strings.TrimSpace(DefaultAuthBaseURL), "/"); buildAuth != "" {
+		return buildAuth
+	}
+	return ServerBaseURL()
+}
+
+// OfficialServerBaseURLs returns the canonical official Hoxi origins that share
+// the unified Hoxi account system.
+func OfficialServerBaseURLs() []string {
+	return []string{DefaultServerBaseURL, DefaultCNServerBaseURL}
+}
+
+// IsOfficialServerBaseURL reports whether raw is a clean HTTPS origin for an
+// official Hoxi domain (hoxi.ai / www.hoxi.ai / hoxi.work / www.hoxi.work).
+func IsOfficialServerBaseURL(raw string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "hoxi.ai", "www.hoxi.ai", "hoxi.work", "www.hoxi.work":
+		return true
+	default:
+		return false
+	}
 }
 
 // NormalizedPlatform maps runtime.GOOS values to Hoxi API platform names.

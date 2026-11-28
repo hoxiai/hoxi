@@ -393,3 +393,45 @@ func TestDownloadFileRejectsMismatchedContentRangeStartAndRecoversCleanly(t *tes
 		t.Fatalf("recovered payload mismatch: err=%v len=%d", err, len(got))
 	}
 }
+
+func TestOfficialHoxiWorkReleaseOriginsAndMirrorDerivation(t *testing.T) {
+	t.Parallel()
+
+	for _, allowed := range []string{
+		"https://hoxi.work/downloads/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://www.hoxi.work/downloads/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://cdn.hoxi.work/hoxi-desktop/v0.7.8/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://dl.hoxi.work/hoxi-desktop/v0.7.8/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://cdn.hoxi.dev/hoxi-desktop/v0.7.8/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://hoxi.ai/downloads/Hoxi-0.7.8-darwin-arm64.dmg",
+	} {
+		if !isOfficialHoxiReleaseOrigin(allowed) {
+			t.Fatalf("expected %q to be an official release origin", allowed)
+		}
+	}
+	for _, denied := range []string{
+		"https://hoxi.work.evil.com/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://evil.example/Hoxi-0.7.8-darwin-arm64.dmg",
+		"https://github.com/other/repo/releases/download/v0.7.8/Hoxi.dmg",
+	} {
+		if isOfficialHoxiReleaseOrigin(denied) {
+			t.Fatalf("expected %q to be rejected as an official release origin", denied)
+		}
+	}
+
+	if got := classifyUpdateSource("https://cdn.hoxi.work/hoxi-desktop/v0.7.8/Hoxi-0.7.8-darwin-arm64.dmg"); got != string(DownloadSourceCDN) {
+		t.Fatalf("classifyUpdateSource(cdn.hoxi.work) = %q, want %q", got, DownloadSourceCDN)
+	}
+
+	arch := darwinReleaseArch()
+	cnDMG := "https://cdn.hoxi.work/hoxi-desktop/v0.7.8/Hoxi-0.7.8-darwin-" + arch + ".dmg"
+	ghDMG := "https://github.com/hoxiai/hoxi/releases/download/v0.7.8/Hoxi-0.7.8-darwin-" + arch + ".dmg"
+	cands := resolveDarwinDMGCandidates(&UpdateCheckResult{
+		LatestVersion: "0.7.8",
+		DownloadURL:   cnDMG,
+		Mirrors:       UpdateMirrors{CN: cnDMG},
+	}, DownloadSourceAuto)
+	if len(cands) != 2 || cands[0].URL != cnDMG || cands[1].URL != ghDMG {
+		t.Fatalf("expected hoxi.work CN mirror + derived GitHub fallback, got %+v", cands)
+	}
+}

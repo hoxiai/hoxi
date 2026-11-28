@@ -35,6 +35,7 @@ type Service struct {
 	store         *TokenStore
 	logger        *slog.Logger
 	serverBaseURL string
+	siteBaseURL   string
 	httpClient    *http.Client
 
 	current       *StoredAuth
@@ -68,7 +69,8 @@ func NewService(logger *slog.Logger) *Service {
 	svc := &Service{
 		store:         NewTokenStore(),
 		logger:        logger,
-		serverBaseURL: hoxipaths.ServerBaseURL(),
+		serverBaseURL: hoxipaths.AuthBaseURL(),
+		siteBaseURL:   hoxipaths.ServerBaseURL(),
 		launchBrowser: launch,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
@@ -89,6 +91,15 @@ func NewService(logger *slog.Logger) *Service {
 func (s *Service) ServerBaseURL() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.serverBaseURL
+}
+
+func (s *Service) SiteBaseURL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.siteBaseURL != "" {
+		return s.siteBaseURL
+	}
 	return s.serverBaseURL
 }
 
@@ -146,9 +157,13 @@ func (s *Service) SetServerBaseURL(urlStr string) {
 	defer s.mu.Unlock()
 	baseURL := strings.TrimRight(urlStr, "/")
 	if s.serverBaseURL != baseURL {
+		prev := s.serverBaseURL
 		s.cancelPendingLocked()
 		s.generation++
 		s.serverBaseURL = baseURL
+		if s.siteBaseURL == "" || s.siteBaseURL == prev {
+			s.siteBaseURL = baseURL
+		}
 		if stored, err := s.store.LoadForServer(baseURL); err == nil {
 			s.current = stored
 		} else {
@@ -161,9 +176,14 @@ func (s *Service) Snapshot() AuthStatusSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	siteBase := s.siteBaseURL
+	if siteBase == "" {
+		siteBase = s.serverBaseURL
+	}
 	snap := AuthStatusSnapshot{
 		IsLoggedIn:    s.current != nil && s.current.DeviceToken != "",
 		ServerBaseURL: s.serverBaseURL,
+		SiteBaseURL:   siteBase,
 	}
 	if s.pending != nil && time.Now().Before(s.pending.expiresAt) && s.pending.ctx.Err() == nil {
 		snap.IsAuthorizing = true

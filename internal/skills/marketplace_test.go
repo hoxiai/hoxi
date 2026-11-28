@@ -162,6 +162,8 @@ func TestMarketplaceRejectsInvalidSlugsAndHosts(t *testing.T) {
 		"http://evil.example.com/skill.md",
 		"file:///etc/passwd",
 		"https://hoxi.ai.evil.com/skill.md",
+		"https://hoxi.work.evil.com/skill.md",
+		"http://hoxi.work/skills/demo-skill/SKILL.md",
 	} {
 		if _, err := sanitizeMarketplaceSkill(MarketplaceSkill{
 			Slug:          "demo-skill",
@@ -170,6 +172,14 @@ func TestMarketplaceRejectsInvalidSlugsAndHosts(t *testing.T) {
 		}); err == nil {
 			t.Fatalf("contentUrl %q should be rejected", rawURL)
 		}
+	}
+
+	if _, err := sanitizeMarketplaceSkill(MarketplaceSkill{
+		Slug:          "demo-skill",
+		ContentURL:    "https://hoxi.work/skills/demo-skill/SKILL.md",
+		ContentSHA256: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatalf("expected official https://hoxi.work skill host to be allowed, got %v", err)
 	}
 
 	cleaned, err := sanitizeMarketplaceSkill(MarketplaceSkill{
