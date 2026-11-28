@@ -211,7 +211,7 @@ export function deriveCompanionSnapshot(nowMs = Date.now()): CompanionSnapshot {
 
   let todayTokens = 0;
   try {
-    todayTokens = computeDailyDevPulseStats().totalTokens || 0;
+    todayTokens = computeDailyDevPulseStats(new Date(nowMs)).totalTokens || 0;
   } catch {
     todayTokens = 0;
   }

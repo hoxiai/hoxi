@@ -227,7 +227,7 @@ func (s *Service) CollectGitDailyStatsCtx(ctx context.Context, targets []GitTarg
 	res.CommittedFiles = len(committedFileSet)
 
 	uncommAdd, uncommDel, uncommittedFileSet, branch, truncated := s.collectDeduplicatedUncommitted(
-		ctx, targets, results, sideBranchesByRepo, committedFilesByRepo,
+		ctx, targets, results, sideBranchesByRepo, committedFilesByRepo, startOfToday,
 	)
 	res.UncommittedAdditions += uncommAdd
 	res.UncommittedDeletions += uncommDel
@@ -295,7 +295,7 @@ func (s *Service) CollectGitHistoryCtx(ctx context.Context, targets []GitTarget,
 	if includeToday {
 		todayKey := todayStart.Format("2006-01-02")
 		uncommAdd, uncommDel, uncommittedFileSet, _, _ := s.collectDeduplicatedUncommitted(
-			ctx, targets, results, sideBranchesByRepo, committedFilesByRepo,
+			ctx, targets, results, sideBranchesByRepo, committedFilesByRepo, todayStart,
 		)
 		if uncommAdd > 0 || uncommDel > 0 || len(uncommittedFileSet) > 0 {
 			target := day(todayKey)

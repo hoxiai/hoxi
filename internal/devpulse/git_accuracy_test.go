@@ -289,3 +289,90 @@ func TestResolveGitTargetsSkipsDismissedDirectoriesAndMapsLinkedWorktree(t *test
 		t.Fatalf("explicit query for dismissed repo should still resolve, got %+v", explicit)
 	}
 }
+
+func TestCollectGitDailyStatsAndHistoryIgnorePriorDayUncommittedChanges(t *testing.T) {
+	repo := t.TempDir()
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	yesterdayTime := todayStart.Add(-12 * time.Hour)
+	yesterday := yesterdayTime.Format(time.RFC3339)
+
+	runTestGit(t, repo, yesterday, "init", "-q", "-b", "main")
+	if err := os.MkdirAll(filepath.Join(repo, "stale_del_dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "today_del_dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedFiles := map[string]string{
+		"stale_mod.go":          "package main\nvar stale = 1\n",
+		"today_mod.go":          "package main\nvar today = 1\n",
+		"stale_del_dir/old.go":  "package old\nvar o1 = 1\nvar o2 = 2\n",
+		"today_del_dir/gone.go": "package gone\nvar g1 = 1\nvar g2 = 2\n",
+	}
+	for rel, content := range seedFiles {
+		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(rel)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runTestGit(t, repo, yesterday, "add", ".")
+	runTestGit(t, repo, yesterday, "commit", "-q", "-m", "seed yesterday")
+
+	// Stale uncommitted changes left over from yesterday: must NOT count today.
+	staleModPath := filepath.Join(repo, "stale_mod.go")
+	if err := os.WriteFile(staleModPath, []byte("package main\nvar stale = 999\nvar staleExtra = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleModPath, yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+	staleUntrackedPath := filepath.Join(repo, "stale_untracked.go")
+	if err := os.WriteFile(staleUntrackedPath, []byte("package main\nvar u1 = 1\nvar u2 = 2\nvar u3 = 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleUntrackedPath, yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo, "stale_del_dir", "old.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(repo, "stale_del_dir"), yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Today's uncommitted changes: tracked edit (+1/-1), untracked file (+2/0),
+	// and deleted tracked file (0/-3).
+	if err := os.WriteFile(filepath.Join(repo, "today_mod.go"), []byte("package main\nvar today = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "today_untracked.go"), []byte("package main\nvar fresh = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo, "today_del_dir", "gone.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(&realGitPulseSource{})
+	targets := []GitTarget{{Dir: repo, RepoRoot: repo}}
+
+	var stats DailyPulseResponse
+	svc.CollectGitDailyStats(targets, todayStart, &stats)
+	if stats.UncommittedAdditions != 3 || stats.UncommittedDeletions != 4 || stats.UncommittedFiles != 3 || stats.ChangedFiles != 3 {
+		t.Fatalf("daily stats included stale uncommitted changes or missed today's: %+v", stats)
+	}
+
+	byDate := map[string]*HistoryDay{}
+	dayFn := func(key string) *HistoryDay {
+		if d, ok := byDate[key]; ok {
+			return d
+		}
+		d := &HistoryDay{Date: key}
+		byDate[key] = d
+		return d
+	}
+	svc.CollectGitHistory(targets, todayStart.AddDate(0, 0, -1), todayStart.AddDate(0, 0, 1), todayStart, dayFn)
+	todayRow := byDate[todayStart.Format("2006-01-02")]
+	if todayRow == nil || todayRow.Additions != 3 || todayRow.Deletions != 4 || todayRow.Files != 3 {
+		t.Fatalf("history today row disagrees on stale uncommitted filtering: %+v", todayRow)
+	}
+}

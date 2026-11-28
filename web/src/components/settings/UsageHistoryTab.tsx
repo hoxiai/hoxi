@@ -6,6 +6,7 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } fro
 import { ChevronRight, RefreshCw, X } from "lucide-solid";
 import { t } from "../../i18n";
 import {
+  clearUsageHistoryCache,
   loadUsageHistory,
   selectUsageCustomRange,
   selectUsageDays,
@@ -217,8 +218,23 @@ export default function UsageHistoryTab() {
 
   onMount(() => {
     void loadUsageHistory(usageSelection());
-    const timer = window.setInterval(() => setTodayDate(toDateInput(new Date())), 60_000);
-    onCleanup(() => window.clearInterval(timer));
+    const checkDayRollover = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const next = toDateInput(new Date());
+      if (next !== todayDate()) {
+        setTodayDate(next);
+        clearUsageHistoryCache();
+        void loadUsageHistory(usageSelection(), false);
+      }
+    };
+    const timer = window.setInterval(checkDayRollover, 60_000);
+    window.addEventListener("focus", checkDayRollover);
+    document.addEventListener("visibilitychange", checkDayRollover);
+    onCleanup(() => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", checkDayRollover);
+      document.removeEventListener("visibilitychange", checkDayRollover);
+    });
   });
 
   const isOverview = () => usageSelection().kind === "overview";
@@ -230,15 +246,18 @@ export default function UsageHistoryTab() {
   const detailDays = createMemo(() => {
     const all = usageHistory();
     const range = detailRange();
-    if (range === "today") return all.filter((day) => day.date === todayDate());
+    const today = todayDate();
+    if (range === "today") return all.filter((day) => day.date === today);
+    const [year, month, dayNum] = today.split("-").map(Number);
+    const base = new Date(year, (month || 1) - 1, dayNum || 1);
     if (range === "yesterday") {
-      const yesterday = toDateInput(addCalendarDays(new Date(), -1));
+      const yesterday = toDateInput(addCalendarDays(base, -1));
       return all.filter((day) => day.date === yesterday);
     }
     const start = toDateInput(
-      range === "week" ? startOfWeek(new Date()) : new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+      range === "week" ? startOfWeek(base) : new Date(base.getFullYear(), base.getMonth(), 1)
     );
-    return all.filter((day) => day.date >= start && day.date <= todayDate());
+    return all.filter((day) => day.date >= start && day.date <= today);
   });
   const detailTotals = createMemo(() => usageHistoryTotals(detailDays()));
   const periodModels = createMemo(() => usageHistoryModels(detailDays()));

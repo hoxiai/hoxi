@@ -1,10 +1,12 @@
-import { createMemo, Index, onMount, Show } from "solid-js";
+import { createMemo, Index, onCleanup, onMount, Show } from "solid-js";
 import { BarChart3, ChevronRight } from "lucide-solid";
 import {
   computeDailyDevPulseStats,
+  msUntilNextLocalMidnight,
   openDiffInInspector,
   openSettingsModal,
   refreshDailyDevPulse,
+  syncDailyPulseDay,
 } from "../../store/workspace";
 import { ProviderIcon } from "../icons";
 import { t } from "../../i18n";
@@ -29,7 +31,34 @@ export default function DevPulseContent(props: { onNavigate: () => void }) {
   );
 
   onMount(() => {
+    syncDailyPulseDay();
     void refreshDailyDevPulse(false);
+
+    let midnightTimer: number | undefined;
+    const scheduleMidnight = () => {
+      window.clearTimeout(midnightTimer);
+      midnightTimer = window.setTimeout(() => {
+        syncDailyPulseDay();
+        void refreshDailyDevPulse(false);
+        scheduleMidnight();
+      }, msUntilNextLocalMidnight() + 50);
+    };
+    const onWake = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (syncDailyPulseDay()) {
+        void refreshDailyDevPulse(false);
+      }
+      scheduleMidnight();
+    };
+
+    scheduleMidnight();
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    onCleanup(() => {
+      window.clearTimeout(midnightTimer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    });
   });
 
   return (

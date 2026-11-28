@@ -554,6 +554,7 @@ export type {
 } from "./platform-api";
 
 export interface GitDailyPulseResponse {
+  dateKey?: string;
   todayCommits: number;
   committedAdditions: number;
   committedDeletions: number;

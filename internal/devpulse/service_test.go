@@ -179,6 +179,9 @@ func TestDailyPulseAndHistoryInProcessSQLite(t *testing.T) {
 
 	svc := NewService(&stubPulseSource{})
 	pulse := mustDailyPulse(t, svc, true)
+	if pulse.DateKey != startOfToday.Format("2006-01-02") {
+		t.Fatalf("pulse DateKey = %q, want %q", pulse.DateKey, startOfToday.Format("2006-01-02"))
+	}
 	if pulse.DbSessionsCount != 1 || pulse.DbTurnsCount != 1 || pulse.DbTotalTokens != 2050 {
 		t.Fatalf("unexpected pulse counts: %+v", pulse)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type uncommittedItem struct {
@@ -22,7 +23,56 @@ type uncommittedItem struct {
 	contentHash string
 }
 
-func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUncommittedScan, budget *untrackedBudget) ([]uncommittedItem, string) {
+func isPathWithinDir(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// isUncommittedPathModifiedSince reports whether an uncommitted tracked diff
+// entry in workDir was modified on or after since (typically local midnight).
+// When the file was deleted from disk, it checks the nearest existing ancestor
+// directory inside workDir whose mtime updates on unlink.
+func isUncommittedPathModifiedSince(workDir, relPath string, since time.Time) bool {
+	if since.IsZero() {
+		return true
+	}
+	cleanWorkDir := filepath.Clean(workDir)
+	full := filepath.Join(cleanWorkDir, filepath.FromSlash(relPath))
+	if !isPathWithinDir(full, cleanWorkDir) {
+		return false
+	}
+	info, err := os.Lstat(full)
+	if err == nil {
+		return !info.ModTime().Before(since)
+	}
+	if !os.IsNotExist(err) {
+		return false
+	}
+	dir := filepath.Dir(full)
+	for isPathWithinDir(dir, cleanWorkDir) {
+		dInfo, statErr := os.Stat(dir)
+		if statErr == nil {
+			return !dInfo.ModTime().Before(since)
+		}
+		if !os.IsNotExist(statErr) {
+			return false
+		}
+		if dir == cleanWorkDir {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+	return false
+}
+
+func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUncommittedScan, budget *untrackedBudget, since time.Time) ([]uncommittedItem, string) {
 	if repoRoot == "" {
 		repoRoot = workDir
 	}
@@ -31,6 +81,9 @@ func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUn
 	if scan.diffOut != "" {
 		for _, st := range parseGitNumstatOutput(scan.diffOut) {
 			if _, seen := seenInWorktree[st.path]; seen {
+				continue
+			}
+			if !isUncommittedPathModifiedSince(workDir, st.path, since) {
 				continue
 			}
 			seenInWorktree[st.path] = struct{}{}
@@ -45,12 +98,35 @@ func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUn
 			})
 		}
 	}
+	cleanWorkDir := filepath.Clean(workDir)
 	for _, rel := range scan.untrackedFiles {
 		rel = unquoteGitPath(rel)
 		if rel == "" || strings.HasSuffix(rel, "/") || isGeneratedOrLockFile(rel) {
 			continue
 		}
 		if _, seen := seenInWorktree[rel]; seen {
+			continue
+		}
+		full := filepath.Join(cleanWorkDir, filepath.FromSlash(rel))
+		if !isPathWithinDir(full, cleanWorkDir) {
+			continue
+		}
+		info, err := os.Lstat(full)
+		if err != nil {
+			if !since.IsZero() {
+				continue
+			}
+			seenInWorktree[rel] = struct{}{}
+			items = append(items, uncommittedItem{
+				targetIdx: targetIdx,
+				dir:       workDir,
+				repoRoot:  repoRoot,
+				file:      rel,
+				untracked: true,
+			})
+			continue
+		}
+		if !since.IsZero() && info.ModTime().Before(since) {
 			continue
 		}
 		seenInWorktree[rel] = struct{}{}
@@ -61,14 +137,12 @@ func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUn
 			file:      rel,
 			untracked: true,
 		}
-		if budget.truncated || budget.readCount >= maxUntrackedFilesToCount {
-			budget.truncated = true
+		if info.IsDir() {
 			items = append(items, item)
 			continue
 		}
-		full := filepath.Join(workDir, filepath.FromSlash(rel))
-		info, err := os.Lstat(full)
-		if err != nil || info.IsDir() {
+		if budget.truncated || budget.readCount >= maxUntrackedFilesToCount {
+			budget.truncated = true
 			items = append(items, item)
 			continue
 		}
@@ -119,13 +193,14 @@ func (s *Service) collectDeduplicatedUncommitted(
 	results []gitTargetRunResult,
 	sideBranchesByRepo map[string][]sideBranchRef,
 	committedFilesByRepo map[string]map[string]struct{},
+	since time.Time,
 ) (additions, deletions int, uncommittedFileSet map[string]struct{}, branch string, truncated bool) {
 	uncommittedFileSet = make(map[string]struct{})
 	var budget untrackedBudget
 	var allItems []uncommittedItem
 
 	for i, t := range targets {
-		items, br := extractUncommittedItems(i, t.Dir, t.RepoRoot, results[i].uncommitted, &budget)
+		items, br := extractUncommittedItems(i, t.Dir, t.RepoRoot, results[i].uncommitted, &budget, since)
 		allItems = append(allItems, items...)
 		if branch == "" && br != "" {
 			branch = br

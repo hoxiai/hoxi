@@ -57,7 +57,8 @@ type DailyTurnTokens struct {
 }
 
 type DailyPulseResponse struct {
-	TodayCommits       int `json:"todayCommits"`
+	DateKey            string `json:"dateKey,omitempty"`
+	TodayCommits       int    `json:"todayCommits"`
 	CommittedAdditions int `json:"committedAdditions"`
 	CommittedDeletions int `json:"committedDeletions"`
 	CommittedFiles     int `json:"committedFiles"`
@@ -163,9 +164,10 @@ type pulseEntry struct {
 }
 
 type pulseFlight struct {
-	wg  sync.WaitGroup
-	res DailyPulseResponse
-	err error
+	wg             sync.WaitGroup
+	startOfTodayMs int64
+	res            DailyPulseResponse
+	err            error
 }
 
 type usageFlight struct {
@@ -300,7 +302,7 @@ func (s *Service) DailyPulse(dir, sessionID string, forced bool) (DailyPulseResp
 			s.mu.Unlock()
 			return res, nil
 		}
-		if flight, ok := s.inflight[cacheKey]; ok {
+		if flight, ok := s.inflight[cacheKey]; ok && flight.startOfTodayMs == startOfTodayMs {
 			s.mu.Unlock()
 			flight.wg.Wait()
 			return cloneDailyPulseResponse(flight.res), flight.err
@@ -308,7 +310,7 @@ func (s *Service) DailyPulse(dir, sessionID string, forced bool) (DailyPulseResp
 	}
 	var flight *pulseFlight
 	if !forced {
-		flight = &pulseFlight{}
+		flight = &pulseFlight{startOfTodayMs: startOfTodayMs}
 		flight.wg.Add(1)
 		s.inflight[cacheKey] = flight
 	}
@@ -316,6 +318,7 @@ func (s *Service) DailyPulse(dir, sessionID string, forced bool) (DailyPulseResp
 	s.mu.Unlock()
 
 	res := DailyPulseResponse{
+		DateKey:  startOfToday.Format("2006-01-02"),
 		DbModels: []DailyModelStat{},
 	}
 
@@ -343,7 +346,7 @@ func (s *Service) DailyPulse(dir, sessionID string, forced bool) (DailyPulseResp
 		}
 	}
 	cachedRes := cloneDailyPulseResponse(res)
-	if cur, ok := s.entries[cacheKey]; err == nil && (forced || !ok || cur.startOfTodayMs != startOfTodayMs || !cur.at.After(computeStartedAt)) {
+	if cur, ok := s.entries[cacheKey]; err == nil && (!ok || startOfTodayMs > cur.startOfTodayMs || (startOfTodayMs == cur.startOfTodayMs && (forced || !cur.at.After(computeStartedAt)))) {
 		s.entries[cacheKey] = pulseEntry{
 			at:             computeStartedAt,
 			startOfTodayMs: startOfTodayMs,
@@ -354,7 +357,9 @@ func (s *Service) DailyPulse(dir, sessionID string, forced bool) (DailyPulseResp
 	if flight != nil {
 		flight.res = cachedRes
 		flight.err = err
-		delete(s.inflight, cacheKey)
+		if s.inflight[cacheKey] == flight {
+			delete(s.inflight, cacheKey)
+		}
 		flight.wg.Done()
 	}
 	s.mu.Unlock()
@@ -439,7 +444,7 @@ func (s *Service) collectDailyUsage(now time.Time, startOfTodayMs int64, forced 
 
 	cachedUsage := cloneDailyPulseResponse(usage)
 	s.mu.Lock()
-	if err == nil && (forced || s.usageStartMs != startOfTodayMs || !s.usageAt.After(computeStartedAt)) {
+	if err == nil && (startOfTodayMs > s.usageStartMs || (startOfTodayMs == s.usageStartMs && (forced || !s.usageAt.After(computeStartedAt)))) {
 		s.usageAt = computeStartedAt
 		s.usageStartMs = startOfTodayMs
 		s.usageKey = sourceKey

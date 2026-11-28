@@ -49,14 +49,25 @@ export interface DailyDevPulseStats {
   unpricedModels: string[];
 }
 
+export function getDateKeyForDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export function getStartOfDayMs(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
 export function getTodayDateKey(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return getDateKeyForDate(new Date());
 }
 
 export function getStartOfTodayMs(): number {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return getStartOfDayMs(new Date());
+}
+
+export function msUntilNextLocalMidnight(now = new Date()): number {
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return Math.max(1000, nextMidnight.getTime() - now.getTime());
 }
 
 function normalizeTs(ts?: number): number {
@@ -76,7 +87,7 @@ export function isModelPriceKnown(modelID: string): boolean {
   return resolveUsdPriceSpec(modelID) !== undefined;
 }
 
-const [gitDailyPulse, setGitDailyPulse] = createSignal<GitDailyPulseResponse>({
+const EMPTY_GIT_DAILY_PULSE: GitDailyPulseResponse = {
   todayCommits: 0,
   committedAdditions: 0,
   committedDeletions: 0,
@@ -84,14 +95,38 @@ const [gitDailyPulse, setGitDailyPulse] = createSignal<GitDailyPulseResponse>({
   uncommittedAdditions: 0,
   uncommittedDeletions: 0,
   uncommittedFiles: 0,
-});
+};
+
+const [gitDailyPulse, setGitDailyPulse] = createSignal<GitDailyPulseResponse>(EMPTY_GIT_DAILY_PULSE);
+const [pulseDateKey, setPulseDateKey] = createSignal("");
+const [currentDayKey, setCurrentDayKey] = createSignal(getTodayDateKey());
 const [syncingPulse, setSyncingPulse] = createSignal(false);
 
 let pulseInFlight = false;
 let pulseGeneration = 0;
 let lastPulseSignature = "";
 
+/**
+ * Syncs the reactive local day key and clears cached pulse data from a prior
+ * calendar day. Returns true when the local date rolled over.
+ */
+export function syncDailyPulseDay(now = new Date()): boolean {
+  const nextKey = getDateKeyForDate(now);
+  const changed = nextKey !== currentDayKey();
+  if (changed) {
+    setCurrentDayKey(nextKey);
+  }
+  const loadedKey = pulseDateKey();
+  if (loadedKey && loadedKey !== nextKey) {
+    lastPulseSignature = "";
+    setPulseDateKey("");
+    setGitDailyPulse(EMPTY_GIT_DAILY_PULSE);
+  }
+  return changed;
+}
+
 export async function refreshDailyDevPulse(manual = false): Promise<void> {
+  syncDailyPulseDay();
   if (pulseInFlight && !manual) return;
   const gen = ++pulseGeneration;
   pulseInFlight = true;
@@ -101,9 +136,21 @@ export async function refreshDailyDevPulse(manual = false): Promise<void> {
     const res = await hoxiAPI.getGitDailyPulse(undefined, undefined, manual);
     if (gen !== pulseGeneration) return;
     if (res) {
+      const todayKey = getTodayDateKey();
+      syncDailyPulseDay();
+      const resDateKey = res.dateKey || todayKey;
+      if (resDateKey !== todayKey) {
+        // Response belonged to a prior day (request straddled local midnight);
+        // discard it so yesterday's totals never leak into today.
+        lastPulseSignature = "";
+        setPulseDateKey("");
+        setGitDailyPulse(EMPTY_GIT_DAILY_PULSE);
+        return;
+      }
       const sig = JSON.stringify(res);
-      if (sig !== lastPulseSignature) {
+      if (sig !== lastPulseSignature || pulseDateKey() !== resDateKey) {
         lastPulseSignature = sig;
+        setPulseDateKey(resDateKey);
         setGitDailyPulse(res);
       }
     }
@@ -121,10 +168,13 @@ export function isDailyPulseSyncing(): boolean {
   return syncingPulse();
 }
 
-export function computeDailyDevPulseStats(): DailyDevPulseStats {
-  const todayKey = getTodayDateKey();
-  const startOfToday = getStartOfTodayMs();
-  const pulse = gitDailyPulse();
+export function computeDailyDevPulseStats(now = new Date()): DailyDevPulseStats {
+  // Subscribe to the reactive local day signal so memos reset cleanly at midnight.
+  void currentDayKey();
+  const todayKey = getDateKeyForDate(now);
+  const startOfToday = getStartOfDayMs(now);
+  const loadedKey = pulseDateKey();
+  const pulse = loadedKey && loadedKey !== todayKey ? EMPTY_GIT_DAILY_PULSE : gitDailyPulse();
 
   let inputTokens = pulse.dbInputTokens || 0;
   let outputTokens = pulse.dbOutputTokens || 0;
