@@ -64,11 +64,40 @@ func TestSortedReadyBlocksDependentTasks(t *testing.T) {
 		{ID: "c", Status: StatusQueued},
 		{ID: "d", Status: StatusQueued, DependsOn: []string{"c"}},
 	}}
-	ready := sortedReady(&plan)
+	ready, blockedAny := sortedReady(&plan)
+	if !blockedAny {
+		t.Fatal("expected blockedAny = true when dependent transitions to blocked")
+	}
 	if len(ready) != 1 || plan.Tasks[ready[0]].ID != "c" {
 		t.Fatalf("unexpected ready tasks: %#v", ready)
 	}
 	if plan.Tasks[1].Status != StatusBlocked {
 		t.Fatalf("dependent task should be blocked: %#v", plan.Tasks[1])
+	}
+}
+
+func TestSortedReadyPropagatesBlockedTransitively(t *testing.T) {
+	// Place downstream tasks before their upstream prerequisites to verify
+	// fixed-point propagation does not depend on task slice ordering.
+	plan := Plan{Tasks: []TaskState{
+		{ID: "c", Status: StatusQueued, DependsOn: []string{"b"}},
+		{ID: "b", Status: StatusQueued, DependsOn: []string{"a"}},
+		{ID: "a", Status: StatusFailed},
+	}}
+	ready, blockedAny := sortedReady(&plan)
+	if !blockedAny {
+		t.Fatal("expected blockedAny = true")
+	}
+	if len(ready) != 0 {
+		t.Fatalf("expected no ready tasks, got %#v", ready)
+	}
+	for _, id := range []string{"b", "c"} {
+		if got := taskByID(plan, id).Status; got != StatusBlocked {
+			t.Fatalf("task %s status = %s, want blocked", id, got)
+		}
+	}
+	// Calling sortedReady again after propagation should report no new blocks.
+	if _, again := sortedReady(&plan); again {
+		t.Fatal("expected blockedAny = false on subsequent pass with no new blocks")
 	}
 }
