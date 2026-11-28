@@ -506,18 +506,22 @@ func (m *worktreeManager) Apply(sessionID, mode string) error {
 }
 
 func (m *worktreeManager) ApplyWithMessage(sessionID, mode, message string) error {
+	return m.applyWithReview(sessionID, mode, message, nil)
+}
+
+func (m *worktreeManager) applyWithReview(sessionID, mode, message string, expected *mergeReview) error {
 	sessionID = sanitizeSessionID(sessionID)
 	m.roots.Lock()
 	guard := m.roots.applyGuard
 	m.roots.Unlock()
-	apply := func() error { return m.apply(sessionID, mode, message) }
+	apply := func() error { return m.apply(sessionID, mode, message, expected) }
 	if guard != nil {
 		return guard(sessionID, apply)
 	}
 	return apply()
 }
 
-func (m *worktreeManager) apply(sessionID, mode, message string) error {
+func (m *worktreeManager) apply(sessionID, mode, message string, expected *mergeReview) error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	sessionID = sanitizeSessionID(sessionID)
@@ -545,6 +549,9 @@ func (m *worktreeManager) apply(sessionID, mode, message string) error {
 	}
 	if branch, err := runGit(meta.Directory, "symbolic-ref", "--short", "HEAD"); err == nil {
 		meta.Branch = branch
+	}
+	if expected != nil && !expected.matches(m.rootDir, meta.Directory) {
+		return errMergeReviewChanged
 	}
 
 	snapshotMsg := ""
@@ -577,7 +584,15 @@ func (m *worktreeManager) apply(sessionID, mode, message string) error {
 		if mergeMsg == "" {
 			mergeMsg = "Merge hoxi session " + sessionID
 		}
-		if _, err := runGit(m.rootDir, "merge", "--no-ff", "-m", appendHoxiCoAuthorFor(meta.Directory, mergeMsg), meta.Branch); err != nil {
+		source := meta.Branch
+		if expected != nil {
+			var err error
+			source, err = expected.sourceForMerge(m.rootDir, meta.Directory)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := runGit(m.rootDir, "merge", "--no-ff", "-m", appendHoxiCoAuthorFor(meta.Directory, mergeMsg), source); err != nil {
 			if postMergeHead, postErr := runGit(m.rootDir, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); postErr == nil && strings.TrimSpace(postMergeHead) != "" {
 				_, _ = runGit(m.rootDir, "merge", "--abort")
 			}

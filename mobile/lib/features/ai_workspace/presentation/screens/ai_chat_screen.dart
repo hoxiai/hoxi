@@ -18,8 +18,10 @@ import '../../models/ai_dev_session.dart';
 import '../../models/chat_message.dart';
 import '../../models/code_instruction_options.dart';
 import '../../models/code_reasoning_effort.dart';
+import '../../models/code_sandbox_merge.dart';
 import '../../models/session_context_label.dart';
 import '../controllers/ai_workspace_controller.dart';
+import '../controllers/code_sandbox_merge_controller.dart';
 import '../controllers/workspace_screen_visibility.dart';
 import '../widgets/ai_approval_prompt.dart';
 import '../widgets/ai_chat_message_item.dart';
@@ -31,6 +33,7 @@ import '../widgets/ai_timeline_panel.dart';
 import '../widgets/code_delivery_card.dart';
 import '../widgets/code_flow_card.dart';
 import '../widgets/code_model_selector_sheet.dart';
+import '../widgets/code_sandbox_merge_card.dart';
 import '../widgets/code_session_initializing_banner.dart';
 import '../widgets/code_instruction_composer.dart';
 import '../widgets/hoxi_session_skeleton.dart';
@@ -77,6 +80,8 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
   String? _pendingImageDataUrl;
   List<LocalPickedDocument> _pendingDocuments = const [];
   List<String> _attachedFiles = const [];
+  SandboxMergeTurn? _dismissedSandboxMerge;
+  bool _sandboxMergeInProgress = false;
   late final AiWorkspaceController _workspaceController;
 
   void _updateScreenState(VoidCallback fn) {
@@ -131,6 +136,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
   void didChangeAppLifecycleState(AppLifecycleState lifecycleState) {
     if (lifecycleState == AppLifecycleState.resumed) {
       unawaited(_workspaceController.resumeConversationStream());
+      _refreshSandboxMerge();
     } else if (lifecycleState == AppLifecycleState.inactive ||
         lifecycleState == AppLifecycleState.paused ||
         lifecycleState == AppLifecycleState.detached) {
@@ -309,6 +315,21 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
     final state = ref.watch(aiWorkspaceControllerProvider);
     final controller = ref.read(aiWorkspaceControllerProvider.notifier);
     final session = state.currentSession;
+    final nodeGeneration = ref.watch(activeNodeGenerationProvider);
+    final isHoxi = StorageService.isActiveHoxi;
+    final mergeTurn = isHoxi ? sandboxMergeTurn(state, nodeGeneration) : null;
+    AsyncValue<CodeSandboxMergeStatus>? mergeStatus;
+    if (mergeTurn != null && mergeTurn != _dismissedSandboxMerge) {
+      final provider = codeSandboxMergeStatusProvider(mergeTurn);
+      mergeStatus = ref.watch(provider);
+      ref.listen(provider, (previous, next) {
+        if (_stickToBottom &&
+            next.asData?.value.hasUnmergedWork == true &&
+            previous?.asData?.value.hasUnmergedWork != true) {
+          _scrollToBottom(force: false);
+        }
+      });
+    }
 
     ref.listen(aiWorkspaceControllerProvider, (previous, next) {
       _syncConvoyPollTimer(next.hasActiveConvoyOrSubagent);
@@ -377,11 +398,11 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
         (session.isolationMode == 'multi_worktree' ||
             session.isolationMode == 'worktree' ||
             (session.sourceWorkDir.isNotEmpty && session.worktreeBranch.isNotEmpty));
-    final showDeliveryCard =
-        (isManagedSession && state.changedFiles.isNotEmpty) ||
-        state.delivery != null ||
-        state.isDeliveryLoading ||
-        (state.deliveryError?.trim().isNotEmpty ?? false);
+    final showDeliveryCard = !isHoxi &&
+        ((isManagedSession && state.changedFiles.isNotEmpty) ||
+            state.delivery != null ||
+            state.isDeliveryLoading ||
+            (state.deliveryError?.trim().isNotEmpty ?? false));
     final parentSession = session?.isChildSession == true
         ? state.sessions
               .where((s) => s.id == session!.parentSessionId || s.subagents.any((sub) => sub.id == session.id))
@@ -391,7 +412,6 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
         session != null &&
         (state.convoyPlans.isNotEmpty || state.subagents.isNotEmpty || session.subagents.isNotEmpty);
 
-    ref.watch(activeNodeGenerationProvider);
     final workAppLabel = widget.workAppName?.trim() ?? '';
     final isWorkAppMode = workAppLabel.isNotEmpty;
     final projectName = isWorkAppMode
@@ -642,6 +662,10 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                   },
                                 ),
                               ),
+                              if (mergeTurn != null && mergeStatus != null)
+                                SliverToBoxAdapter(
+                                  child: _buildSandboxMergeCard(mergeTurn, mergeStatus),
+                                ),
                               if (queuedPrompts.isNotEmpty)
                                 SliverToBoxAdapter(
                                   child: AiQueuedPromptsList(

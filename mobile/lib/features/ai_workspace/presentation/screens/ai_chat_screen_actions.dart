@@ -64,9 +64,9 @@ extension _AiChatScreenActions on _AiChatScreenState {
   void _openGitReview() {
     final session = ref.read(aiWorkspaceControllerProvider).currentSession;
     if (session == null) return;
-    Navigator.of(context).push(
+    Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => CodeGitReviewScreen(session: session)),
-    );
+    ).then((_) => _refreshSandboxMerge());
   }
 
   void _openFileDiff(String path) {
@@ -304,6 +304,82 @@ extension _AiChatScreenActions on _AiChatScreenState {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(context.l10n.codeWsStopSuccess)));
+  }
+
+  void _refreshSandboxMerge() {
+    if (!mounted || !StorageService.isActiveHoxi) return;
+    final turn = sandboxMergeTurn(
+      ref.read(aiWorkspaceControllerProvider),
+      StorageService.nodeGeneration.value,
+    );
+    if (turn != null && turn != _dismissedSandboxMerge) {
+      ref.invalidate(codeSandboxMergeStatusProvider(turn));
+    }
+  }
+
+  Widget _buildSandboxMergeCard(
+    SandboxMergeTurn turn,
+    AsyncValue<CodeSandboxMergeStatus> status,
+  ) {
+    final worktree = status.asData?.value;
+    if (status.isLoading ||
+        (!status.hasError && worktree?.hasUnmergedWork != true)) {
+      return const SizedBox.shrink();
+    }
+    return CodeSandboxMergeCard(
+      worktree: worktree,
+      busy: _sandboxMergeInProgress,
+      onDismiss: () => _updateScreenState(() => _dismissedSandboxMerge = turn),
+      onRetry: _refreshSandboxMerge,
+      onMerge: worktree != null && worktree.canMerge
+          ? () => _confirmSandboxMerge(turn, worktree)
+          : null,
+    );
+  }
+
+  Future<void> _confirmSandboxMerge(
+    SandboxMergeTurn turn,
+    CodeSandboxMergeStatus status,
+  ) async {
+    final controller = ref.read(codeSandboxMergeControllerProvider);
+    final review = status.review;
+    if (review == null || _sandboxMergeInProgress || !controller.isCurrent(turn)) {
+      return;
+    }
+    _updateScreenState(() => _sandboxMergeInProgress = true);
+    try {
+      final message = await showCodeSandboxMergeDialog(context, status, review);
+      if (message == null || !mounted) return;
+      final route = ModalRoute.of(context);
+      final outcome = await controller.confirm(
+        turn, status, message,
+        isScreenCurrent: () => mounted && route?.isCurrent == true,
+      );
+      if (!mounted || route?.isCurrent != true ||
+          !controller.isCurrent(turn) || outcome == SandboxMergeOutcome.stale) {
+        return;
+      }
+      final String notice;
+      if (outcome == SandboxMergeOutcome.merged) {
+        _updateScreenState(() => _dismissedSandboxMerge = turn);
+        notice = context.l10n.codeWsSandboxMergeSuccess(review.target.branch);
+        unawaited(_workspaceController.refreshCurrentSession());
+      } else {
+        _refreshSandboxMerge();
+        notice = context.l10n.codeWsSandboxMergeChanged;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+    } catch (error) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true || !controller.isCurrent(turn)) {
+        return;
+      }
+      _refreshSandboxMerge();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(context.l10n.codeWsSandboxMergeError(error.toString())),
+      ));
+    } finally {
+      _updateScreenState(() => _sandboxMergeInProgress = false);
+    }
   }
 
   Future<void> _confirmDelivery() async {

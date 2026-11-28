@@ -906,6 +906,70 @@ class AppLocalizationsEn extends AppLocalizations {
   String get codeWsDeliveryTitle => 'Unified delivery';
 
   @override
+  String codeWsSandboxMergeTitle(String branch) {
+    return 'Sandbox task finished — merge into $branch?';
+  }
+
+  @override
+  String codeWsSandboxMergeSummary(String branch, int files, int commits) {
+    String _temp0 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files uncommitted files',
+      one: '1 uncommitted file',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      commits,
+      locale: localeName,
+      other: '$commits commits ahead',
+      one: '1 commit ahead',
+    );
+    return 'Branch $branch · $_temp0 · $_temp1';
+  }
+
+  @override
+  String get codeWsSandboxMergeAction => 'Merge and commit';
+
+  @override
+  String get codeWsSandboxMergeDescription =>
+      'This merges the sandbox changes into the desktop repository. It keeps the sandbox and does not push to the remote. To exit the sandbox, use the desktop app.';
+
+  @override
+  String get codeWsSandboxMergeMessage => 'Commit message (optional)';
+
+  @override
+  String get codeWsSandboxMergeConfirm => 'Confirm merge';
+
+  @override
+  String codeWsSandboxMergeSuccess(String branch) {
+    return 'Merged into $branch. Sandbox kept; nothing was pushed.';
+  }
+
+  @override
+  String get codeWsSandboxMergeChanged =>
+      'The worktree or target changed. Review the updated status before merging.';
+
+  @override
+  String get codeWsSandboxMergeStatusError =>
+      'Could not check the sandbox status';
+
+  @override
+  String get codeWsSandboxMergeUpdateDesktop =>
+      'Update Hoxi Desktop to merge from your phone';
+
+  @override
+  String get codeWsSandboxMergeUnavailable =>
+      'Check the sandbox and target branches on desktop before merging';
+
+  @override
+  String get codeWsSandboxMergeRetry => 'Check again';
+
+  @override
+  String codeWsSandboxMergeError(String error) {
+    return 'Could not confirm the merge: $error';
+  }
+
+  @override
   String get codeWsDeliveryEmpty =>
       'Merge this session into the project branch and push it through the managed delivery flow.';
 

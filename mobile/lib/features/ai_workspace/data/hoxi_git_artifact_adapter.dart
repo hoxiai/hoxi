@@ -8,6 +8,7 @@ import '../models/code_execution_run_detail.dart';
 import '../models/code_git_review.dart';
 import '../models/code_memory_entry.dart';
 import '../models/code_quality_check.dart';
+import '../models/code_sandbox_merge.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_workspace_file.dart';
 import 'hoxi_request_ledger_helper.dart';
@@ -683,28 +684,32 @@ class HoxiGitArtifactAdapter {
     );
   }
 
-  Future<CodeDeliveryReview> getDeliveryReview(HoxiSessionTarget ref) async {
-    final status = await getGitStatus(ref);
-    return CodeDeliveryReview.fromJson({
-      'reviewReady': status.hasChanges,
-      'reviewRevision': DateTime.now().millisecondsSinceEpoch.toString(),
-      'files': status.files,
-      'additions': status.totalAdditions,
-      'deletions': status.totalDeletions,
-    });
-  }
-
-  Future<CodeDeliveryJob> startDelivery(
-    int sessionId,
-    HoxiSessionTarget ref,
-  ) async {
+  Future<Map<String, dynamic>> applyWorktree(HoxiSessionTarget ref, {
+    String message = '',
+    SandboxMergeReview? review,
+  }) async {
     final res = await _apiClient.post<Map<String, dynamic>>(
       '/api/hoxi/worktree/apply',
       queryParameters: {'directory': ref.directory},
-      data: {'sessionID': ref.hoxiId, 'mode': 'merge'},
+      data: {
+        'sessionID': ref.hoxiId,
+        'mode': 'merge',
+        if (message.isNotEmpty) 'message': message,
+        if (review != null) 'mergeReview': {
+          'source': {'branch': review.source.branch, 'commit': review.source.commit},
+          'target': {'branch': review.target.branch, 'commit': review.target.commit},
+        },
+      },
     );
-    final resultCommit =
-        (res.data?['commitHash'] ?? res.data?['commit'] ?? '').toString();
+    if (res.data?['ok'] != true) {
+      throw const FormatException('Missing worktree merge acknowledgement');
+    }
+    return res.data!;
+  }
+
+  Future<CodeDeliveryJob> startDelivery(int sessionId, HoxiSessionTarget ref) async {
+    final result = await applyWorktree(ref);
+    final resultCommit = (result['commitHash'] ?? result['commit'] ?? '').toString();
     return CodeDeliveryJob.fromJson({
       'id': sessionId,
       'sessionId': sessionId,

@@ -3,6 +3,7 @@ package worktree
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -62,9 +63,19 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		if !m.checkSessionDirectory(w, sessionID, dir) {
 			return
 		}
-		st, err := m.scoped(dir, sessionID).StatusWithExtraDirs(sessionID, q["extraDir"])
+		scoped := m.scoped(dir, sessionID)
+		st, err := scoped.StatusWithExtraDirs(sessionID, q["extraDir"])
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if q.Get("mergeReview") == "true" {
+			review, ahead := scoped.describeMerge(st)
+			writeJSON(w, http.StatusOK, struct {
+				worktreeStatus
+				Review *mergeReview `json:"mergeReview"`
+				Ahead  int          `json:"mergeAhead"`
+			}{st, review, ahead})
 			return
 		}
 		writeJSON(w, http.StatusOK, st)
@@ -101,10 +112,11 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 			return
 		}
 		var body struct {
-			SessionID string `json:"sessionID"`
-			Mode      string `json:"mode"`
-			Message   string `json:"message"`
-			Directory string `json:"directory"`
+			SessionID string       `json:"sessionID"`
+			Mode      string       `json:"mode"`
+			Message   string       `json:"message"`
+			Directory string       `json:"directory"`
+			Review    *mergeReview `json:"mergeReview"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -114,7 +126,15 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		if !m.checkSessionDirectory(w, body.SessionID, body.Directory, r.URL.Query().Get("directory")) {
 			return
 		}
-		if err := m.scoped(dir, body.SessionID).ApplyWithMessage(body.SessionID, body.Mode, body.Message); err != nil {
+		if body.Review != nil && (body.Mode != "merge" || !body.Review.valid()) {
+			writeJSONError(w, http.StatusBadRequest, "invalid merge review")
+			return
+		}
+		if err := m.scoped(dir, body.SessionID).applyWithReview(body.SessionID, body.Mode, body.Message, body.Review); err != nil {
+			if errors.Is(err, errMergeReviewChanged) {
+				writeCodedJSONError(w, http.StatusConflict, "merge_review_changed", err.Error())
+				return
+			}
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

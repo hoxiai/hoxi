@@ -16,6 +16,7 @@ import '../models/code_git_review.dart';
 import '../models/code_memory_entry.dart';
 import '../models/code_model_catalog.dart';
 import '../models/code_reasoning_effort.dart';
+import '../models/code_sandbox_merge.dart';
 import '../models/code_project_terminal_session.dart';
 import '../models/code_quality_check.dart';
 import '../models/code_session_flow.dart';
@@ -30,6 +31,7 @@ import 'hoxi_git_artifact_adapter.dart';
 
 part 'hoxi_session_turn_adapter.dart';
 part 'hoxi_session_list_adapter.dart';
+part 'hoxi_sandbox_merge_adapter.dart';
 
 /// Hoxi 节点协议适配器
 /// 将 Hoxi Gateway (/api/hoxi/* 及 OpenCode 接口) 转换为移动端现有的领域模型
@@ -762,13 +764,6 @@ class HoxiWorkspaceAdapter {
       'additions': status.totalAdditions,
       'deletions': status.totalDeletions,
     });
-  }
-
-  Future<CodeDeliveryJob> startDelivery(int sessionId) async {
-    final ref = await _resolveSessionRef(sessionId);
-    final job = await _gitAdapter.startDelivery(sessionId, ref.toTarget());
-    _deliveriesBySessionId[sessionId] = job;
-    return job;
   }
 
   Future<CodeSessionFlow> getSessionFlow(int sessionId) async => _gitAdapter.getSessionFlow();

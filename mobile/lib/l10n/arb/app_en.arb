@@ -371,6 +371,53 @@
   "codeWsRunDetailNoOutput": "No structured execution output",
   "codeWsRunDetailNoRawOutput": "No raw logs available",
   "codeWsDeliveryTitle": "Unified delivery",
+  "codeWsSandboxMergeTitle": "Sandbox task finished — merge into {branch}?",
+  "@codeWsSandboxMergeTitle": {
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      }
+    }
+  },
+  "codeWsSandboxMergeSummary": "Branch {branch} · {files, plural, one{1 uncommitted file} other{{files} uncommitted files}} · {commits, plural, one{1 commit ahead} other{{commits} commits ahead}}",
+  "@codeWsSandboxMergeSummary": {
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      },
+      "files": {
+        "type": "int"
+      },
+      "commits": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsSandboxMergeAction": "Merge and commit",
+  "codeWsSandboxMergeDescription": "This merges the sandbox changes into the desktop repository. It keeps the sandbox and does not push to the remote. To exit the sandbox, use the desktop app.",
+  "codeWsSandboxMergeMessage": "Commit message (optional)",
+  "codeWsSandboxMergeConfirm": "Confirm merge",
+  "codeWsSandboxMergeSuccess": "Merged into {branch}. Sandbox kept; nothing was pushed.",
+  "@codeWsSandboxMergeSuccess": {
+    "placeholders": {
+      "branch": {
+        "type": "String"
+      }
+    }
+  },
+  "codeWsSandboxMergeChanged": "The worktree or target changed. Review the updated status before merging.",
+  "codeWsSandboxMergeStatusError": "Could not check the sandbox status",
+  "codeWsSandboxMergeUpdateDesktop": "Update Hoxi Desktop to merge from your phone",
+  "codeWsSandboxMergeUnavailable": "Check the sandbox and target branches on desktop before merging",
+  "codeWsSandboxMergeRetry": "Check again",
+  "codeWsSandboxMergeError": "Could not confirm the merge: {error}",
+  "@codeWsSandboxMergeError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "codeWsDeliveryEmpty": "Merge this session into the project branch and push it through the managed delivery flow.",
   "codeWsDeliveryUnavailable": "This session has no managed worktree. Create a project session with Git Worktree support.",
   "codeWsDeliveryStart": "Start delivery",

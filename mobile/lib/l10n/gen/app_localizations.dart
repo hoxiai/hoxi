@@ -1718,6 +1718,84 @@ abstract class AppLocalizations {
   /// **'Unified delivery'**
   String get codeWsDeliveryTitle;
 
+  /// No description provided for @codeWsSandboxMergeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sandbox task finished — merge into {branch}?'**
+  String codeWsSandboxMergeTitle(String branch);
+
+  /// No description provided for @codeWsSandboxMergeSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch {branch} · {files, plural, one{1 uncommitted file} other{{files} uncommitted files}} · {commits, plural, one{1 commit ahead} other{{commits} commits ahead}}'**
+  String codeWsSandboxMergeSummary(String branch, int files, int commits);
+
+  /// No description provided for @codeWsSandboxMergeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Merge and commit'**
+  String get codeWsSandboxMergeAction;
+
+  /// No description provided for @codeWsSandboxMergeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'This merges the sandbox changes into the desktop repository. It keeps the sandbox and does not push to the remote. To exit the sandbox, use the desktop app.'**
+  String get codeWsSandboxMergeDescription;
+
+  /// No description provided for @codeWsSandboxMergeMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Commit message (optional)'**
+  String get codeWsSandboxMergeMessage;
+
+  /// No description provided for @codeWsSandboxMergeConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm merge'**
+  String get codeWsSandboxMergeConfirm;
+
+  /// No description provided for @codeWsSandboxMergeSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged into {branch}. Sandbox kept; nothing was pushed.'**
+  String codeWsSandboxMergeSuccess(String branch);
+
+  /// No description provided for @codeWsSandboxMergeChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The worktree or target changed. Review the updated status before merging.'**
+  String get codeWsSandboxMergeChanged;
+
+  /// No description provided for @codeWsSandboxMergeStatusError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check the sandbox status'**
+  String get codeWsSandboxMergeStatusError;
+
+  /// No description provided for @codeWsSandboxMergeUpdateDesktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Update Hoxi Desktop to merge from your phone'**
+  String get codeWsSandboxMergeUpdateDesktop;
+
+  /// No description provided for @codeWsSandboxMergeUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the sandbox and target branches on desktop before merging'**
+  String get codeWsSandboxMergeUnavailable;
+
+  /// No description provided for @codeWsSandboxMergeRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Check again'**
+  String get codeWsSandboxMergeRetry;
+
+  /// No description provided for @codeWsSandboxMergeError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not confirm the merge: {error}'**
+  String codeWsSandboxMergeError(String error);
+
   /// No description provided for @codeWsDeliveryEmpty.
   ///
   /// In en, this message translates to:

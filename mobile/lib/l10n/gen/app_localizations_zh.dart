@@ -850,6 +850,54 @@ class AppLocalizationsZh extends AppLocalizations {
   String get codeWsDeliveryTitle => '统一交付';
 
   @override
+  String codeWsSandboxMergeTitle(String branch) {
+    return '沙盒任务已完成 — 是否合并回 $branch？';
+  }
+
+  @override
+  String codeWsSandboxMergeSummary(String branch, int files, int commits) {
+    return '分支 $branch · $files 个未提交文件 · 领先 $commits 个提交';
+  }
+
+  @override
+  String get codeWsSandboxMergeAction => '合并并提交';
+
+  @override
+  String get codeWsSandboxMergeDescription =>
+      '将沙盒改动合入桌面端的项目仓库。此操作保留沙盒，不会推送到远端。如需退出沙盒，请在桌面端操作。';
+
+  @override
+  String get codeWsSandboxMergeMessage => '提交说明（可选）';
+
+  @override
+  String get codeWsSandboxMergeConfirm => '确认合并';
+
+  @override
+  String codeWsSandboxMergeSuccess(String branch) {
+    return '已合并到 $branch，沙盒已保留，未推送到远端';
+  }
+
+  @override
+  String get codeWsSandboxMergeChanged => '工作树或目标分支已变化，请核对更新后的状态再合并';
+
+  @override
+  String get codeWsSandboxMergeStatusError => '无法检查沙盒状态';
+
+  @override
+  String get codeWsSandboxMergeUpdateDesktop => '请更新 Hoxi 桌面端后再从手机合并';
+
+  @override
+  String get codeWsSandboxMergeUnavailable => '请先在桌面端检查沙盒分支和目标分支';
+
+  @override
+  String get codeWsSandboxMergeRetry => '重新检查';
+
+  @override
+  String codeWsSandboxMergeError(String error) {
+    return '未能确认合并结果：$error';
+  }
+
+  @override
   String get codeWsDeliveryEmpty => '将当前会话变更合并到项目主分支并统一推送。';
 
   @override
