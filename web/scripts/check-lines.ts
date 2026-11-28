@@ -372,6 +372,16 @@ for (const file of files) {
       console.error(`  ✗ [gateway plane violation] ${rel} must not call raw upstream paths ('/session', '/event', '/permission', '/project', '/pty', '/agent', '/command', '/lsp'); route through '/api/hoxi/*'.`);
       violations++;
     }
+    if (rel.startsWith("work/web/components/")) {
+      if (/\blocalStorage\b/.test(content)) {
+        console.error(`  ✗ [layering violation] ${rel} must not access localStorage directly in components/; move persistence into work/web/store/.`);
+        violations++;
+      }
+      if (/\bEvents(?:On|Off)\s*\(|\bwindow\b[^\n]*\.runtime\b/.test(content)) {
+        console.error(`  ✗ [layering violation] ${rel} must not access Wails window.runtime or EventsOn/EventsOff directly in components/; route through services/ and store/.`);
+        violations++;
+      }
+    }
     if (rel.startsWith("work/web/store/")) {
       if (!/^[a-z0-9-]+\.ts$/.test(baseName)) {
         console.error(`  ✗ [naming violation] ${rel} must use lowercase kebab-case.ts filename.`);

@@ -206,16 +206,41 @@ async function activateTab(link, tabID) {
 }
 
 async function attachTab(link, tabID, title = "", url = "") {
-  await chrome.debugger.attach({ tabId: tabID }, "1.3");
-  await chrome.debugger.sendCommand({ tabId: tabID }, "Page.enable");
-  await chrome.debugger.sendCommand({ tabId: tabID }, "Network.enable");
-  await chrome.debugger.sendCommand({ tabId: tabID }, "Runtime.enable");
-  const frame = await chrome.debugger.sendCommand({ tabId: tabID }, "Page.getFrameTree");
-  const mainFrame = frame?.frameTree?.frame?.id;
-  link.tabs.set(tabID, { id: String(tabID), title, url, mainFrame });
-  if (mainFrame) setTabMainFrame(link, tabID, mainFrame);
-  if (link.tabID === tabID) link.mainFrame = mainFrame;
-  if (link.viewport) await applyViewport(link, tabID);
+  if (!link || link.closed || current !== link) throw new Error("Chrome connection ended");
+  if (link.tabs.has(tabID)) return;
+  if (!link.attachingTabs) link.attachingTabs = new Map();
+  if (link.attachingTabs.has(tabID)) return link.attachingTabs.get(tabID);
+  const task = (async () => {
+    let attached = false;
+    try {
+      await chrome.debugger.attach({ tabId: tabID }, "1.3");
+      attached = true;
+      if (link.closed || current !== link) throw new Error("Chrome connection ended");
+      await chrome.debugger.sendCommand({ tabId: tabID }, "Page.enable");
+      await chrome.debugger.sendCommand({ tabId: tabID }, "Network.enable");
+      await chrome.debugger.sendCommand({ tabId: tabID }, "Runtime.enable");
+      const frame = await chrome.debugger.sendCommand({ tabId: tabID }, "Page.getFrameTree");
+      if (link.closed || current !== link) throw new Error("Chrome connection ended");
+      const mainFrame = frame?.frameTree?.frame?.id;
+      link.tabs.set(tabID, { id: String(tabID), title, url, mainFrame });
+      if (mainFrame) setTabMainFrame(link, tabID, mainFrame);
+      if (link.tabID === tabID) link.mainFrame = mainFrame;
+      if (link.viewport) {
+        await applyViewport(link, tabID);
+        if (link.closed || current !== link) throw new Error("Chrome connection ended");
+      }
+    } catch (error) {
+      cleanupTabState(link, tabID);
+      if (attached) {
+        try { await chrome.debugger.detach({ tabId: tabID }); } catch { /* already detached */ }
+      }
+      throw error;
+    } finally {
+      link.attachingTabs.delete(tabID);
+    }
+  })();
+  link.attachingTabs.set(tabID, task);
+  return task;
 }
 
 async function measureFullPageHeight(tabID, viewport) {
@@ -258,7 +283,10 @@ async function disconnect(link = current) {
   link.closed = true;
   clearInterval(link.heartbeat);
   link.socket?.close();
-  const ids = link.tabs ? [...link.tabs.keys()] : [link.tabID];
+  const ids = new Set(link.tabs ? link.tabs.keys() : [link.tabID]);
+  if (link.attachingTabs) {
+    for (const id of link.attachingTabs.keys()) ids.add(id);
+  }
   for (const id of ids) {
     try { await chrome.debugger.detach({ tabId: id }); } catch { /* already detached */ }
   }
@@ -539,9 +567,11 @@ async function connect(code, tabID) {
     rootTabID: tabID,
     tabID,
     tabs: new Map(),
+    attachingTabs: new Map(),
     diagnostics: new Map(),
     diagnosticRequests: new Map(),
     navigations: new Map(),
+    queue: Promise.resolve(),
     socket: null,
     heartbeat: null,
   };
@@ -555,7 +585,6 @@ async function connect(code, tabID) {
       link.socket = socket;
       const timer = setTimeout(() => { reject(new Error("Hoxi handshake timed out")); socket.close(); }, 6000);
       let connected = false;
-      let queue = Promise.resolve();
       // Features tell Hoxi which actions this extension version understands.
       socket.onopen = () => socket.send(JSON.stringify({ token, features: ["pointer", "zoom", "navigation", "clipboard", "developer", "viewport"] }));
       socket.onerror = () => reject(new Error("Cannot reach local Hoxi"));
@@ -571,7 +600,7 @@ async function connect(code, tabID) {
           link.heartbeat = setInterval(() => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ heartbeat: true })); }, 20000);
           resolve(); return;
         }
-        queue = queue.then(async () => {
+        link.queue = link.queue.then(async () => {
           try { const result = await execute(link, JSON.parse(event.data)); if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ result })); }
           catch (error) { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ error: error.message })); }
         });
@@ -601,15 +630,27 @@ if (typeof chrome !== "undefined") {
     void handleDebuggerDetach(current, source.tabId);
   });
   chrome.tabs?.onCreated?.addListener(tab => {
-    if (!current || current.closed || !tab?.id || !tab.openerTabId || !current.tabs.has(tab.openerTabId)) return;
+    const link = current;
+    if (!link || link.closed || !tab?.id || !tab.openerTabId || !link.tabs.has(tab.openerTabId)) return;
+    // Ignore background tabs opened manually by the user (e.g. Cmd/Ctrl+Click);
+    // only auto-follow active child/popup tabs opened from a linked tab.
+    if (tab.active === false) return;
+    if (link.tabs.has(tab.id) || link.attachingTabs?.has(tab.id)) return;
     const nextURL = tab.pendingUrl || tab.url || "about:blank";
     if (!allowedURL(nextURL)) return;
-    void attachTab(current, tab.id, tab.title || "", nextURL).then(() => {
-      if (current && !current.closed && current.tabs.has(tab.id)) {
-        current.tabID = tab.id;
-        current.mainFrame = current.tabs.get(tab.id)?.mainFrame;
+    void attachTab(link, tab.id, tab.title || "", nextURL).then(() => {
+      const switchTab = () => {
+        if (current === link && !link.closed && link.tabs.has(tab.id)) {
+          link.tabID = tab.id;
+          link.mainFrame = link.tabs.get(tab.id)?.mainFrame;
+        }
+      };
+      if (link.queue) {
+        link.queue = link.queue.then(switchTab, switchTab);
+      } else {
+        switchTab();
       }
-    }).catch(() => { /* ignore restricted tab */ });
+    }).catch(() => { /* ignore restricted or cancelled tab */ });
   });
   chrome.debugger?.onEvent?.addListener((source, method, params) => {
     if (current && !current.closed && current.tabs?.has(source.tabId)) {

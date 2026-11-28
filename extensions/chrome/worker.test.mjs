@@ -368,3 +368,96 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
     globalThis.WebSocket = oldSocket;
   }
 });
+
+test("worker detaches orphaned tabs on disconnect-during-attach and ignores background tabs", async () => {
+  const oldChrome = globalThis.chrome, oldSocket = globalThis.WebSocket;
+  let onMessage, onCreated;
+  const attached = new Set(), detached = [], sockets = [];
+  let releaseAttach11, releasePageEnable12;
+  const tabMeta = new Map([
+    [10, { id: 10, title: "Root", url: "https://example.com", frame: "f10" }],
+    [11, { id: 11, title: "Late Attach", url: "https://example.com/late", frame: "f11" }],
+    [12, { id: 12, title: "Slow Enable", url: "https://example.com/slow", frame: "f12" }],
+    [13, { id: 13, title: "Background", url: "https://example.com/bg", frame: "f13" }],
+  ]);
+  globalThis.chrome = {
+    runtime: { id: "hoxi-test", getURL: path => `chrome-extension://hoxi-test/${path}`,
+      onMessage: { addListener: fn => { onMessage = fn; } } },
+    debugger: {
+      attach: async target => {
+        if (target.tabId === 11) {
+          await new Promise(resolve => { releaseAttach11 = resolve; });
+        }
+        attached.add(target.tabId);
+      },
+      detach: async target => {
+        attached.delete(target.tabId);
+        detached.push(target.tabId);
+      },
+      onDetach: { addListener: () => {} },
+      onEvent: { addListener: () => {} },
+      sendCommand: async (target, method) => {
+        if (target.tabId === 12 && method === "Page.enable") {
+          await new Promise(resolve => { releasePageEnable12 = resolve; });
+        }
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: tabMeta.get(target.tabId)?.frame || "f" } } };
+        if (method === "Runtime.evaluate") {
+          const info = tabMeta.get(target.tabId) || { url: "https://example.com", title: "Tab" };
+          return { result: { value: { url: info.url, title: info.title } } };
+        }
+        return {};
+      },
+    },
+    tabs: {
+      get: async id => tabMeta.get(id),
+      onCreated: { addListener: fn => { onCreated = fn; } },
+    },
+  };
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    constructor(url) {
+      this.url = url;
+      sockets.push(this);
+      setTimeout(() => this.onopen(), 0);
+    }
+    send(text) {
+      const data = JSON.parse(text);
+      if (data.token) queueMicrotask(() => this.onmessage({ data: '{"connected":true}' }));
+      else this.sent.push(data);
+    }
+    close() { if (this.readyState !== 3) { this.readyState = 3; this.onclose?.(); } }
+  }
+  globalThis.WebSocket = Socket;
+  const sender = { id: "hoxi-test", url: "chrome-extension://hoxi-test/popup.html" };
+  const message = data => new Promise(resolve => onMessage(data, sender, resolve));
+  try {
+    await import(`./worker.js?test=${Date.now() + 2}`);
+    const code = Buffer.from(`http://127.0.0.1:5420/api/hoxi/browser/extension#${"c".repeat(64)}`).toString("base64url");
+    assert.deepEqual(await message({ type: "connect", code, tabID: 10 }), { ok: true });
+
+    // Background tab opened by user (active: false) must not attach or steal active tabID.
+    onCreated({ id: 13, openerTabId: 10, active: false, url: "https://example.com/bg", title: "Background" });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(attached.has(13), false);
+
+    // Start attaching two foreground tabs that stall during attach / Page.enable, then disconnect mid-flight.
+    onCreated({ id: 11, openerTabId: 10, active: true, url: "https://example.com/late", title: "Late Attach" });
+    onCreated({ id: 12, openerTabId: 10, active: true, url: "https://example.com/slow", title: "Slow Enable" });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(attached.has(12), true);
+
+    assert.deepEqual(await message({ type: "disconnect" }), { ok: true });
+    releaseAttach11();
+    releasePageEnable12();
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(attached.size, 0, `expected all tabs detached after disconnect race, still attached: ${[...attached]}`);
+    assert.ok(detached.includes(10) && detached.includes(11) && detached.includes(12));
+  } finally {
+    await message({ type: "disconnect" });
+    globalThis.chrome = oldChrome;
+    globalThis.WebSocket = oldSocket;
+  }
+});

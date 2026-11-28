@@ -59,9 +59,9 @@ type DailyTurnTokens struct {
 type DailyPulseResponse struct {
 	DateKey            string `json:"dateKey,omitempty"`
 	TodayCommits       int    `json:"todayCommits"`
-	CommittedAdditions int `json:"committedAdditions"`
-	CommittedDeletions int `json:"committedDeletions"`
-	CommittedFiles     int `json:"committedFiles"`
+	CommittedAdditions int    `json:"committedAdditions"`
+	CommittedDeletions int    `json:"committedDeletions"`
+	CommittedFiles     int    `json:"committedFiles"`
 	// ChangedFiles is the union of committed and uncommitted paths, so a file
 	// both committed and still dirty today is counted once.
 	ChangedFiles         int `json:"changedFiles,omitempty"`

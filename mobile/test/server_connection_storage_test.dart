@@ -216,12 +216,12 @@ void main() {
 
     final tunnelNotFound = DioException(
       requestOptions: RequestOptions(
-        path: 'https://relay.node.hoxi.work/api/tunnel/hoxi-nodes/9/proxy/api/hoxi/sessions',
+        path: 'https://relay.example.com/api/tunnel/hoxi-nodes/9/proxy/api/hoxi/sessions',
       ),
       type: DioExceptionType.badResponse,
       response: Response(
         requestOptions: RequestOptions(
-          path: 'https://relay.node.hoxi.work/api/tunnel/hoxi-nodes/9/proxy/api/hoxi/sessions',
+          path: 'https://relay.example.com/api/tunnel/hoxi-nodes/9/proxy/api/hoxi/sessions',
         ),
         statusCode: 404,
       ),

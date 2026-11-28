@@ -31,26 +31,7 @@ func isPathWithinDir(path, root string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// isUncommittedPathModifiedSince reports whether an uncommitted tracked diff
-// entry in workDir was modified on or after since (typically local midnight).
-// When the file was deleted from disk, it checks the nearest existing ancestor
-// directory inside workDir whose mtime updates on unlink.
-func isUncommittedPathModifiedSince(workDir, relPath string, since time.Time) bool {
-	if since.IsZero() {
-		return true
-	}
-	cleanWorkDir := filepath.Clean(workDir)
-	full := filepath.Join(cleanWorkDir, filepath.FromSlash(relPath))
-	if !isPathWithinDir(full, cleanWorkDir) {
-		return false
-	}
-	info, err := os.Lstat(full)
-	if err == nil {
-		return !info.ModTime().Before(since)
-	}
-	if !os.IsNotExist(err) {
-		return false
-	}
+func isAncestorDirModifiedSince(cleanWorkDir, full string, since time.Time) bool {
 	dir := filepath.Dir(full)
 	for isPathWithinDir(dir, cleanWorkDir) {
 		dInfo, statErr := os.Stat(dir)
@@ -72,6 +53,42 @@ func isUncommittedPathModifiedSince(workDir, relPath string, since time.Time) bo
 	return false
 }
 
+// isUncommittedPathModifiedSince reports whether an uncommitted tracked diff
+// entry in workDir was modified on or after since (typically local midnight).
+// When the file was deleted from disk or renamed via git mv (which preserves
+// file mtime while updating parent directory mtimes), it checks the nearest
+// existing ancestor directory inside workDir.
+func isUncommittedPathModifiedSince(workDir, relPath, oldPath string, since time.Time) bool {
+	if since.IsZero() {
+		return true
+	}
+	cleanWorkDir := filepath.Clean(workDir)
+	full := filepath.Join(cleanWorkDir, filepath.FromSlash(relPath))
+	if !isPathWithinDir(full, cleanWorkDir) {
+		return false
+	}
+	info, err := os.Lstat(full)
+	if err == nil {
+		if !info.ModTime().Before(since) {
+			return true
+		}
+		if oldPath != "" {
+			if isAncestorDirModifiedSince(cleanWorkDir, full, since) {
+				return true
+			}
+			oldFull := filepath.Join(cleanWorkDir, filepath.FromSlash(oldPath))
+			if isPathWithinDir(oldFull, cleanWorkDir) && isAncestorDirModifiedSince(cleanWorkDir, oldFull, since) {
+				return true
+			}
+		}
+		return false
+	}
+	if !os.IsNotExist(err) {
+		return false
+	}
+	return isAncestorDirModifiedSince(cleanWorkDir, full, since)
+}
+
 func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUncommittedScan, budget *untrackedBudget, since time.Time) ([]uncommittedItem, string) {
 	if repoRoot == "" {
 		repoRoot = workDir
@@ -83,7 +100,7 @@ func extractUncommittedItems(targetIdx int, workDir, repoRoot string, scan gitUn
 			if _, seen := seenInWorktree[st.path]; seen {
 				continue
 			}
-			if !isUncommittedPathModifiedSince(workDir, st.path, since) {
+			if !isUncommittedPathModifiedSince(workDir, st.path, st.oldPath, since) {
 				continue
 			}
 			seenInWorktree[st.path] = struct{}{}

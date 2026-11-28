@@ -193,69 +193,147 @@ func decodeUTF16BEHexString(hx string) string {
 	return decodeUTF16BEBytes(raw)
 }
 
+func isPDFWhitespace(b byte) bool {
+	return b == 0 || b == '\t' || b == '\n' || b == '\f' || b == '\r' || b == ' '
+}
+
+func isPDFDelimiter(b byte) bool {
+	switch b {
+	case '(', ')', '<', '>', '[', ']', '{', '}', '/', '%':
+		return true
+	default:
+		return false
+	}
+}
+
+func skipPDFComment(buf []byte, i int) int {
+	for i < len(buf) && buf[i] != '\n' && buf[i] != '\r' {
+		i++
+	}
+	return i
+}
+
+func skipPDFLiteralString(buf []byte, start int) int {
+	depth := 1
+	i := start + 1
+	for i < len(buf) && depth > 0 {
+		switch buf[i] {
+		case '\\':
+			i += 2
+			continue
+		case '(':
+			depth++
+		case ')':
+			depth--
+		}
+		i++
+	}
+	if i > len(buf) {
+		return len(buf)
+	}
+	return i
+}
+
+func skipPDFHexString(buf []byte, start int) int {
+	end := bytes.IndexByte(buf[start+1:], '>')
+	if end < 0 {
+		return len(buf)
+	}
+	return start + 1 + end + 1
+}
+
 func extractPDFTextObjects(content []byte, ctx *pdfTextContext, out *strings.Builder) {
-	rest := content
-	for {
-		bt := bytes.Index(rest, []byte("BT"))
-		if bt < 0 {
-			return
-		}
-		rest = rest[bt+2:]
-		et := bytes.Index(rest, []byte("ET"))
-		var block []byte
-		if et >= 0 {
-			block = rest[:et]
-			rest = rest[et+2:]
-		} else {
-			block = rest
-			rest = nil
-		}
-		var line strings.Builder
-		i := 0
-		for i < len(block) {
-			switch block[i] {
-			case '(':
-				lit, next := parsePDFLiteralString(block, i, ctx.winAnsi)
-				i = next
-				line.WriteString(lit)
-			case '<':
-				if i+1 < len(block) && block[i+1] == '<' {
-					// Skip PDF dictionary inside BT..ET if present.
-					closeDict := bytes.Index(block[i+2:], []byte(">>"))
-					if closeDict >= 0 {
-						i += closeDict + 4
-					} else {
-						i += 2
-					}
-					continue
-				}
-				decoded, next := parsePDFHexString(block, i, ctx)
-				i = next
-				line.WriteString(decoded)
-			case '\n', '\r':
-				i++
-			case 'T':
-				if i+1 < len(block) && (block[i+1] == 'd' || block[i+1] == 'D' || block[i+1] == '*') {
-					if line.Len() > 0 {
-						out.WriteString(strings.TrimSpace(line.String()))
-						out.WriteByte('\n')
-						line.Reset()
-					}
-					i += 2
-					continue
-				}
-				i++
-			default:
-				i++
-			}
-		}
+	var line strings.Builder
+	flushLine := func() {
 		if s := strings.TrimSpace(line.String()); s != "" {
 			out.WriteString(s)
 			out.WriteByte('\n')
 		}
-		if len(rest) == 0 {
-			return
+		line.Reset()
+	}
+
+	inText := false
+	dictDepth := 0
+	for i := 0; i < len(content); {
+		b := content[i]
+		if isPDFWhitespace(b) {
+			i++
+			continue
 		}
+		switch b {
+		case '%':
+			i = skipPDFComment(content, i+1)
+			continue
+		case '(':
+			if inText && dictDepth == 0 {
+				lit, next := parsePDFLiteralString(content, i, ctx.winAnsi)
+				i = next
+				line.WriteString(lit)
+			} else {
+				i = skipPDFLiteralString(content, i)
+			}
+			continue
+		case '<':
+			if i+1 < len(content) && content[i+1] == '<' {
+				dictDepth++
+				i += 2
+				continue
+			}
+			if inText && dictDepth == 0 {
+				decoded, next := parsePDFHexString(content, i, ctx)
+				i = next
+				line.WriteString(decoded)
+			} else {
+				i = skipPDFHexString(content, i)
+			}
+			continue
+		case '>':
+			if i+1 < len(content) && content[i+1] == '>' {
+				if dictDepth > 0 {
+					dictDepth--
+				}
+				i += 2
+				continue
+			}
+			i++
+			continue
+		case '/':
+			i++
+			for i < len(content) && !isPDFWhitespace(content[i]) && !isPDFDelimiter(content[i]) {
+				i++
+			}
+			continue
+		case '[', ']', '{', '}', ')':
+			i++
+			continue
+		}
+
+		start := i
+		for i < len(content) && !isPDFWhitespace(content[i]) && !isPDFDelimiter(content[i]) {
+			i++
+		}
+		if dictDepth > 0 {
+			continue
+		}
+		tok := content[start:i]
+		if !inText {
+			if bytes.Equal(tok, []byte("BT")) {
+				inText = true
+			}
+			continue
+		}
+		switch {
+		case bytes.Equal(tok, []byte("ET")):
+			flushLine()
+			inText = false
+		case bytes.Equal(tok, []byte("Td")), bytes.Equal(tok, []byte("TD")), bytes.Equal(tok, []byte("T*")):
+			if line.Len() > 0 {
+				flushLine()
+			}
+		}
+	}
+	if inText {
+		flushLine()
 	}
 }
 

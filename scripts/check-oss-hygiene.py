@@ -71,6 +71,11 @@ PRIVATE_KEY_HEADER_RE = re.compile(
     r'-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----'
 )
 
+FORBIDDEN_INTERNAL_REF_RE = re.compile(
+    r'(?:node|relay)\.hoxi\.work|hoxi\.work-package|\bhoxi-pro\b|workcatalog|workapps',
+    re.IGNORECASE,
+)
+
 PERSONAL_HOME_RE = re.compile(
     r'(?:/Users/|C:(?:\\|/)Users(?:\\|/))([A-Za-z0-9._-]+)(?:/|\\)'
 )
@@ -153,7 +158,14 @@ def scan_repo(root: Path, use_git: bool = True) -> tuple[int, list[str]]:
 
         scanned_text += 1
         test_file = is_test_or_fixture(rel)
+        is_self = rel == 'scripts/check-oss-hygiene.py'
         for idx, line in enumerate(content.splitlines(), 1):
+            if not is_self:
+                ref_match = FORBIDDEN_INTERNAL_REF_RE.search(line)
+                if ref_match:
+                    violations.append(
+                        f'{rel}:{idx}: forbidden internal reference "{ref_match.group(0)}" -> {line.strip()[:120]}'
+                    )
             if not test_file and PRIVATE_KEY_HEADER_RE.search(line):
                 violations.append(f'{rel}:{idx}: private key PEM block detected')
             if not test_file:

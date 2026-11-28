@@ -370,3 +370,44 @@ func TestVerifyMergeRefusalPreservesUnrelatedInProgressMerge(t *testing.T) {
 		t.Fatalf("Hoxi refusal aborted unrelated pre-existing merge: MERGE_HEAD before=%q after=%q err=%v", strings.TrimSpace(beforeHead), strings.TrimSpace(afterHead), afterErr)
 	}
 }
+
+func TestMergeWorkingStatePreservesTargetIndexAndStaging(t *testing.T) {
+	t.Parallel()
+	dirs := newMergeFixture(t, "a", "b", "c")
+	// Add two tracked files to base commit so target can hold one staged edit and one intentionally unstaged edit.
+	reviewTestWrite(t, filepath.Join(dirs["repo"], "staged.txt"), "base-staged\n")
+	reviewTestWrite(t, filepath.Join(dirs["repo"], "unstaged.txt"), "base-unstaged\n")
+	reviewTestGit(t, dirs["repo"], "add", "staged.txt", "unstaged.txt")
+	reviewTestGit(t, dirs["repo"], "commit", "-q", "-m", "add staging fixtures")
+	for _, name := range []string{"a", "b", "c"} {
+		reviewTestGit(t, dirs[name], "reset", "--hard", "main")
+	}
+
+	// Target has one explicitly staged file and one intentionally unstaged edit.
+	reviewTestWrite(t, filepath.Join(dirs["c"], "staged.txt"), "user-staged-edit\n")
+	reviewTestGit(t, dirs["c"], "add", "staged.txt")
+	reviewTestWrite(t, filepath.Join(dirs["c"], "unstaged.txt"), "user-unstaged-edit\n")
+
+	// Two leaf worktrees modify different regions of f.txt.
+	reviewTestWrite(t, filepath.Join(dirs["a"], "f.txt"), "a\nB-from-a\nc\nd\ne\nf\ng\n")
+	reviewTestWrite(t, filepath.Join(dirs["b"], "f.txt"), "a\nb\nc\nd\ne\nF-from-b\ng\n")
+
+	if err := MergeWorkingState(dirs["c"], dirs["a"], dirs["b"]); err != nil {
+		t.Fatalf("MergeWorkingState: %v", err)
+	}
+	if got := readMergeFile(t, filepath.Join(dirs["c"], "f.txt")); got != "a\nB-from-a\nc\nd\ne\nF-from-b\ng\n" {
+		t.Fatalf("merged f.txt = %q", got)
+	}
+	if got := readMergeFile(t, filepath.Join(dirs["c"], "unstaged.txt")); got != "user-unstaged-edit\n" {
+		t.Fatalf("unstaged.txt altered: %q", got)
+	}
+	// Real git index must contain ONLY staged.txt; neither unstaged.txt nor f.txt should be auto-staged.
+	if cached := reviewTestGit(t, dirs["c"], "diff", "--cached", "--name-only"); cached != "staged.txt" {
+		t.Fatalf("target git staging area was polluted: cached=%q, want %q", cached, "staged.txt")
+	}
+	// Both f.txt and unstaged.txt must appear as unstaged working-tree diffs.
+	wtDiff := reviewTestGit(t, dirs["c"], "diff", "--name-only")
+	if !strings.Contains(wtDiff, "f.txt") || !strings.Contains(wtDiff, "unstaged.txt") {
+		t.Fatalf("expected f.txt and unstaged.txt in unstaged diff, got:\n%s", wtDiff)
+	}
+}

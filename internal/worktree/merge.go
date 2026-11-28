@@ -341,7 +341,14 @@ func pruneEmptyParents(repoRoot, dir string) {
 	}
 }
 
-func collectMergeWorkingStatePaths(dstDir string, srcDirs ...string) ([]string, error) {
+type preparedMergeSource struct {
+	srcDir         string
+	patch          string
+	untrackedFiles []PortableUntrackedFile
+}
+
+func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMergeSource, []string, error) {
+	var sources []preparedMergeSource
 	var paths []string
 	dstHead, _ := runGit(dstDir, "rev-parse", "--verify", "HEAD")
 	dstHead = strings.TrimSpace(dstHead)
@@ -358,46 +365,65 @@ func collectMergeWorkingStatePaths(dstDir string, srcDirs ...string) ([]string, 
 		}
 		diffNames, err := runGitRaw(src, "diff", "--name-only", "--no-renames", "-z", diffBase)
 		if err != nil {
-			return nil, fmt.Errorf("read changes in %s: %w", src, err)
+			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
 		}
 		if diffNames != "" {
 			paths = append(paths, strings.Split(diffNames, "\x00")...)
 		}
-		srcRoot, err := runGit(src, "rev-parse", "--show-toplevel")
+		patch, err := runGitRaw(src, "diff", "--binary", "--full-index", diffBase)
 		if err != nil {
-			return nil, err
+			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
 		}
-		paths = append(paths, collectBoundedUntrackedFiles(strings.TrimSpace(srcRoot), "", nil, maxDiffUntrackedFiles)...)
+		snap, err := CapturePortableSnapshot(src)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, uf := range snap.UntrackedFiles {
+			if uf.RelPath != "" {
+				paths = append(paths, uf.RelPath)
+			}
+		}
+		sources = append(sources, preparedMergeSource{
+			srcDir:         src,
+			patch:          patch,
+			untrackedFiles: snap.UntrackedFiles,
+		})
 	}
-	return paths, nil
+	return sources, paths, nil
 }
 
 // MergeWorkingState folds the uncommitted changes of each source worktree into
 // dstDir, in order. Sources and target must share history (sibling worktrees of
 // one repository). Changes already present in the target, such as those a
 // source inherited from an earlier source, merge cleanly through a three-way
-// apply. On any conflict the target is restored and ErrMergeConflict returned,
-// unlike TransferWorkingState, which skips hunks that do not apply.
+// apply using an isolated scratch index so dstDir's real git staging area is
+// never polluted. On any conflict the target is restored and ErrMergeConflict
+// returned, unlike TransferWorkingState, which skips hunks that do not apply.
 func MergeWorkingState(dstDir string, srcDirs ...string) error {
 	dstDir = strings.TrimSpace(dstDir)
 	if dstDir == "" {
 		return errors.New("target directory is required")
 	}
-	touchedPaths, err := collectMergeWorkingStatePaths(dstDir, srcDirs...)
+	sources, touchedPaths, err := prepareMergeWorkingSources(dstDir, srcDirs...)
 	if err != nil {
 		return err
+	}
+	if len(sources) == 0 {
+		return nil
 	}
 	tx, err := beginWorkingTreeTransaction(dstDir, touchedPaths)
 	if err != nil {
 		return err
 	}
 	defer tx.Close()
-	for _, src := range srcDirs {
-		src = strings.TrimSpace(src)
-		if src == "" || filepath.Clean(src) == filepath.Clean(dstDir) {
-			continue
+	scratchIndex := filepath.Join(tx.tmpDir, "merge.index")
+	if tx.indexExisted {
+		if err := copyFileExact(tx.indexBackupPath, scratchIndex, 0o600); err != nil {
+			return fmt.Errorf("prepare scratch merge index: %w", err)
 		}
-		if err := mergeOneWorkingState(src, dstDir); err != nil {
+	}
+	for _, src := range sources {
+		if err := applyPreparedMergeSource(src, dstDir, tx.repoRoot, scratchIndex); err != nil {
 			if restoreErr := tx.Rollback(); restoreErr != nil {
 				return fmt.Errorf("%w (restore failed: %v)", err, restoreErr)
 			}
@@ -408,31 +434,13 @@ func MergeWorkingState(dstDir string, srcDirs ...string) error {
 	return nil
 }
 
-func mergeOneWorkingState(srcDir, dstDir string) error {
-	diffBase := "HEAD"
-	if dstHead, headErr := runGit(dstDir, "rev-parse", "--verify", "HEAD"); headErr == nil && strings.TrimSpace(dstHead) != "" {
-		if mb, mbErr := runGit(srcDir, "merge-base", "HEAD", strings.TrimSpace(dstHead)); mbErr == nil && strings.TrimSpace(mb) != "" {
-			diffBase = strings.TrimSpace(mb)
+func applyPreparedMergeSource(src preparedMergeSource, dstDir, dstRoot, scratchIndex string) error {
+	if strings.TrimSpace(src.patch) != "" {
+		if err := applyThreeWayWithIndex(dstDir, scratchIndex, src.patch); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrMergeConflict, filepath.Base(src.srcDir), err)
 		}
 	}
-	patch, err := runGitRaw(srcDir, "diff", "--binary", "--full-index", diffBase)
-	if err != nil {
-		return fmt.Errorf("read changes in %s: %w", srcDir, err)
-	}
-	if strings.TrimSpace(patch) != "" {
-		if err := applyThreeWay(dstDir, patch); err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrMergeConflict, filepath.Base(srcDir), err)
-		}
-	}
-	snap, err := CapturePortableSnapshot(srcDir)
-	if err != nil {
-		return err
-	}
-	dstRoot, err := runGit(dstDir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return err
-	}
-	for _, file := range snap.UntrackedFiles {
+	for _, file := range src.untrackedFiles {
 		rel := filepath.Clean(filepath.FromSlash(file.RelPath))
 		if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
 			continue
@@ -440,7 +448,7 @@ func mergeOneWorkingState(srcDir, dstDir string) error {
 		target := filepath.Join(dstRoot, rel)
 		if existing, readErr := os.ReadFile(target); readErr == nil {
 			if !bytes.Equal(existing, file.Data) {
-				return fmt.Errorf("%w: %s: both sides created %s", ErrMergeConflict, filepath.Base(srcDir), file.RelPath)
+				return fmt.Errorf("%w: %s: both sides created %s", ErrMergeConflict, filepath.Base(src.srcDir), file.RelPath)
 			}
 			continue
 		}
@@ -454,16 +462,33 @@ func mergeOneWorkingState(srcDir, dstDir string) error {
 	return nil
 }
 
-// applyThreeWay applies patch with --3way, which needs the index to match the
-// working tree for the touched paths, so the index is synced first.
-func applyThreeWay(dir, patch string) error {
-	if _, err := runGit(dir, "add", "-u"); err != nil {
-		return err
+func gitEnvWithIndex(indexPath string) []string {
+	base := nonInteractiveGitEnv()
+	env := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "GIT_INDEX_FILE=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_INDEX_FILE="+indexPath)
+}
+
+// applyThreeWayWithIndex applies patch with --3way --index against an isolated
+// temporary GIT_INDEX_FILE so the real staging area of dir is never modified.
+func applyThreeWayWithIndex(dir, scratchIndex, patch string) error {
+	env := gitEnvWithIndex(scratchIndex)
+	addCtx, addCancel := context.WithTimeout(context.Background(), gitCommandTimeout)
+	defer addCancel()
+	addCmd := subproc.CommandContext(addCtx, "git", "-C", dir, "add", "-u")
+	addCmd.Env = env
+	if output, err := addCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
 	defer cancel()
-	cmd := subproc.CommandContext(ctx, "git", "-c", "core.autocrlf=false", "-C", dir, "apply", "--3way", "--whitespace=nowarn", "-")
-	cmd.Env = nonInteractiveGitEnv()
+	cmd := subproc.CommandContext(ctx, "git", "-c", "core.autocrlf=false", "-C", dir, "apply", "--3way", "--index", "--whitespace=nowarn", "-")
+	cmd.Env = env
 	cmd.Stdin = strings.NewReader(patch)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)

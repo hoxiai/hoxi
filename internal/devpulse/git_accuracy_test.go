@@ -376,3 +376,53 @@ func TestCollectGitDailyStatsAndHistoryIgnorePriorDayUncommittedChanges(t *testi
 		t.Fatalf("history today row disagrees on stale uncommitted filtering: %+v", todayRow)
 	}
 }
+
+func TestCollectGitDailyStatsCountsTodayGitMvDespitePreservedFileMtime(t *testing.T) {
+	repo := t.TempDir()
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	yesterdayTime := todayStart.Add(-12 * time.Hour)
+	yesterday := yesterdayTime.Format(time.RFC3339)
+
+	runTestGit(t, repo, yesterday, "init", "-q", "-b", "main")
+	for _, dir := range []string{"today_mv", "stale_mv"} {
+		if err := os.MkdirAll(filepath.Join(repo, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	todaySrc := filepath.Join(repo, "today_mv", "old.go")
+	staleSrc := filepath.Join(repo, "stale_mv", "old.go")
+	for _, p := range []string{todaySrc, staleSrc} {
+		if err := os.WriteFile(p, []byte("package mv\nvar x = 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runTestGit(t, repo, yesterday, "add", ".")
+	runTestGit(t, repo, yesterday, "commit", "-q", "-m", "seed mv")
+
+	// Backdate both files so neither file's own mtime is today.
+	if err := os.Chtimes(todaySrc, yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleSrc, yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Perform a rename today (preserves file mtime, updates today_mv dir mtime).
+	runTestGit(t, repo, now.Format(time.RFC3339), "mv", "today_mv/old.go", "today_mv/renamed.go")
+	// Perform a stale rename whose file and directory mtimes are both yesterday.
+	runTestGit(t, repo, yesterday, "mv", "stale_mv/old.go", "stale_mv/renamed.go")
+	if err := os.Chtimes(filepath.Join(repo, "stale_mv", "renamed.go"), yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(repo, "stale_mv"), yesterdayTime, yesterdayTime); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(&realGitPulseSource{})
+	var stats DailyPulseResponse
+	svc.CollectGitDailyStats([]GitTarget{{Dir: repo, RepoRoot: repo}}, todayStart, &stats)
+	if stats.UncommittedFiles != 1 || stats.ChangedFiles != 1 {
+		t.Fatalf("expected only today's git mv counted (1 file), got %+v", stats)
+	}
+}
