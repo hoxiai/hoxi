@@ -80,6 +80,27 @@ func (c *ShortCodeClaim) ensureRequestID(origin, code string, now time.Time) (st
 	return c.requestID, nil
 }
 
+// newShortCodeTransport creates a dedicated HTTP/1.1 transport without cloning
+// http.DefaultTransport. In Go 1.25+, DefaultTransport.Clone initializes and
+// copies TLSClientConfig.NextProtos=["h2","http/1.1"]; disabling HTTP/2 via
+// ForceAttemptHTTP2=false + empty TLSNextProto without clearing NextProtos
+// causes TLS ALPN to negotiate h2 while reading with the HTTP/1.x parser.
+func newShortCodeTransport(loopback bool) *http.Transport {
+	t := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: shortCodeHTTPTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		DisableKeepAlives:     true,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   shortCodeHTTPTimeout,
+		ExpectContinueTimeout: time.Second,
+		TLSNextProto:          map[string]func(string, *tls.Conn) http.RoundTripper{},
+	}
+	if loopback {
+		t.Proxy = nil
+	}
+	return t
+}
+
 // ShortCodeClient talks to a v1 6-digit pairing ticket exchange over HTTPS
 // (or literal loopback HTTP for local testing).
 type ShortCodeClient struct {
@@ -111,14 +132,7 @@ func NewShortCodeClient(origin string, transport http.RoundTripper, now func() t
 	}
 	base.Path = "/"
 	if transport == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.DisableKeepAlives = true
-		t.ForceAttemptHTTP2 = false
-		t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-		if loopback {
-			t.Proxy = nil
-		}
-		transport = t
+		transport = newShortCodeTransport(loopback)
 	}
 	if now == nil {
 		now = time.Now

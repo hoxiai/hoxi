@@ -273,18 +273,22 @@ ServerConnection buildAddressSwitchedServerConnection(
   final trimmedNext = nextUrl.trim();
   List<NodeTransport> updatedTransports = base.transports;
   if (base.isHoxi && trimmedNext.isNotEmpty) {
+    String kindFor(String candidate) {
+      for (final t in base.transports) {
+        if (t.url == candidate) return t.kind;
+      }
+      return isHoxiRelayUrl(candidate) ? 'relay' : 'lan';
+    }
+
     if (updatedTransports.isNotEmpty || base.url != trimmedNext) {
       updatedTransports = NodeTransport.ordered([
-        NodeTransport(
-          url: trimmedNext,
-          kind: isHoxiRelayUrl(trimmedNext) ? 'relay' : 'lan',
-        ),
+        NodeTransport(url: trimmedNext, kind: kindFor(trimmedNext)),
         for (final t in updatedTransports)
           if (!isRetiredHoxiRelayUrl(t.url)) t,
         if (base.url.trim().isNotEmpty && !isRetiredHoxiRelayUrl(base.url))
           NodeTransport(
             url: base.url.trim(),
-            kind: isHoxiRelayUrl(base.url) ? 'relay' : 'lan',
+            kind: kindFor(base.url.trim()),
           ),
       ]);
     }

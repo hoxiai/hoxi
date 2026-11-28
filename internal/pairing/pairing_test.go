@@ -3,6 +3,8 @@ package pairing
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net"
@@ -567,4 +569,88 @@ func TestPairingCodeAndShortCodeIncludeRelayDeviceID(t *testing.T) {
 	if ticket.RelayDeviceID != "dev_abc123" {
 		t.Fatalf("ShortCodeTicket().RelayDeviceID = %q, want dev_abc123", ticket.RelayDeviceID)
 	}
+}
+
+func TestShortCodeTransportDoesNotNegotiateHTTP2OverTLS(t *testing.T) {
+	// Warm up DefaultTransport so its TLSClientConfig.NextProtos includes "h2".
+	_ = http.DefaultTransport.(*http.Transport).Clone()
+
+	tr := newShortCodeTransport(true)
+	if tr.TLSClientConfig != nil && len(tr.TLSClientConfig.NextProtos) > 0 {
+		t.Fatalf("newShortCodeTransport must not inherit NextProtos=%v", tr.TLSClientConfig.NextProtos)
+	}
+
+	// Serve a real TLS + HTTP/2 server over an in-memory net.Pipe listener so
+	// the test exercises real ALPN negotiation without binding a TCP socket.
+	conns := make(chan net.Conn, 4)
+	closed := make(chan struct{})
+	pl := &inMemoryPipeListener{conns: conns, closed: closed}
+
+	now := time.Now().UTC()
+	ex := NewShortCodeExchange(func() time.Time { return now })
+	srv := httptest.NewUnstartedServer(ex.Handler())
+	_ = srv.Listener.Close()
+	srv.Listener = pl
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	defer tr.CloseIdleConnections()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	tr.TLSClientConfig = &tls.Config{RootCAs: pool, ServerName: "example.com"}
+	tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		clientConn, serverConn := net.Pipe()
+		select {
+		case conns <- serverConn:
+			return clientConn, nil
+		case <-closed:
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+			return nil, net.ErrClosed
+		case <-ctx.Done():
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+			return nil, ctx.Err()
+		}
+	}
+
+	client, err := NewShortCodeClient("https://example.com", tr, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewShortCodeClient: %v", err)
+	}
+	pub, err := client.Publish(context.Background(), `{"type":"hoxi","url":"http://192.168.1.2:5417","token":"tok","kex":"x25519"}`, MaxShortCodeTTL)
+	if err != nil {
+		t.Fatalf("Publish against HTTP/2 TLS server failed: %v", err)
+	}
+	if !ValidShortCode(pub.Code) {
+		t.Fatalf("unexpected short code %q", pub.Code)
+	}
+}
+
+type inMemoryPipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+}
+
+func (l *inMemoryPipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *inMemoryPipeListener) Close() error {
+	select {
+	case <-l.closed:
+	default:
+		close(l.closed)
+	}
+	return nil
+}
+
+func (l *inMemoryPipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
 }

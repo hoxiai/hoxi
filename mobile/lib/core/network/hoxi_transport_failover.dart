@@ -35,8 +35,14 @@ class HoxiTransportFailover {
   DateTime? _lastAttempt;
   bool _running = false;
 
-  /// Whether [err] is a transport-level failure (not an HTTP status or a
-  /// cancelled/superseded request) worth re-resolving.
+  static final RegExp _tunnelProxyPathPattern = RegExp(
+    r'/api/tunnel/hoxi-nodes/\d+/proxy(?:/|$)',
+  );
+
+  /// Whether [err] is a transport-level failure worth re-resolving: either a
+  /// socket/timeout error or a relay-side gateway failure (502/503/504, or 404
+  /// on a `/api/tunnel/.../proxy` path). Application-level errors (400/401/500)
+  /// and cancelled requests are not treated as transport failures.
   static bool isConnectionFailure(DioException err) {
     switch (err.type) {
       case DioExceptionType.connectionError:
@@ -44,6 +50,24 @@ class HoxiTransportFailover {
       case DioExceptionType.receiveTimeout:
       case DioExceptionType.sendTimeout:
         return true;
+      case DioExceptionType.badResponse:
+        final status = err.response?.statusCode;
+        if (status == null) return false;
+        final node =
+            err.requestOptions.extra['nodeContext'] as ActiveNodeContext?;
+        final nodeUrl = (node?.url ?? '').trim();
+        final reqUrl = nodeUrl.isNotEmpty
+            ? nodeUrl
+            : err.requestOptions.uri.toString();
+        if (status == 502 || status == 503 || status == 504) {
+          return (node != null && node.isHoxi) || isHoxiRelayUrl(reqUrl);
+        }
+        if (status == 404 &&
+            (extractHoxiRelayNodeId(reqUrl) != null ||
+                _tunnelProxyPathPattern.hasMatch(reqUrl))) {
+          return true;
+        }
+        return false;
       default:
         return false;
     }
@@ -131,6 +155,8 @@ class HoxiTransportFailover {
             options: buildConnectionOptions(
               entrance: node.entrance,
               token: node.tokenForUrl(url).trim(),
+              connectTimeout: const Duration(seconds: 4),
+              receiveTimeout: const Duration(seconds: 4),
             ),
           );
           return response.statusCode == 200;
@@ -138,15 +164,21 @@ class HoxiTransportFailover {
         final isRelay =
             node.transports.any((t) => t.url == url && t.isRelay) ||
             isHoxiRelayUrl(url);
+        final probeTimeout = isRelay
+            ? const Duration(seconds: 6)
+            : const Duration(seconds: 2);
         final token = node.tokenForUrl(url).trim();
         if (token.isNotEmpty && isCleartextLanUrl(url) && !isRelay) {
           final preflight = await dio.get<Object?>(
             '$url/api/hoxi/bootstrap',
             options: Options(
-              extra: const {
+              extra: {
                 'skipActiveCredentials': true,
                 'allowRawJson': true,
+                'connectTimeout': probeTimeout,
               },
+              sendTimeout: probeTimeout,
+              receiveTimeout: probeTimeout,
               validateStatus: (status) => status != null,
             ),
           );
@@ -192,6 +224,8 @@ class HoxiTransportFailover {
                     ? node.relayDeviceId
                     : '',
                 e2eeKey: node.e2eeKey,
+                connectTimeout: probeTimeout,
+                receiveTimeout: probeTimeout,
               ),
             );
             if (response.statusCode == 200 &&

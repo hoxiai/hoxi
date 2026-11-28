@@ -1,7 +1,10 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hoxi/core/network/hoxi_transport_failover.dart';
+import 'package:hoxi/core/storage/node_transport.dart';
 import 'package:hoxi/core/storage/storage_service.dart';
 import 'package:hoxi/core/storage/server_connection.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -173,5 +176,68 @@ void main() {
       safeSecureStorageDelete(storage, 'test_key_does_not_exist'),
       completes,
     );
+  });
+
+  test('updateActiveServerAddress preserves custom HTTPS relay transport kind and failover matches relay gateway errors', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    await StorageService.init();
+
+    const lanUrl = 'http://192.168.1.20:5417';
+    const customRelayUrl = 'https://mac.custom-tunnel.example.com';
+    final node = ServerConnection(
+      id: 'mac-custom-relay',
+      name: 'Studio Custom Relay',
+      url: lanUrl,
+      token: 'lan-token',
+      relayToken: 'relay-token',
+      nodeType: 'hoxi',
+      lastConnectedAt: DateTime.utc(2026),
+      transports: const [
+        NodeTransport(url: lanUrl, kind: 'lan'),
+        NodeTransport(url: customRelayUrl, kind: 'relay'),
+      ],
+    );
+    await StorageService.saveServerConnection(node);
+    await StorageService.activateServer(node);
+
+    final relayGatewayErr = DioException(
+      requestOptions: RequestOptions(
+        path: '/api/hoxi/sessions',
+        extra: {'nodeContext': StorageService.activeNodeContext},
+      ),
+      type: DioExceptionType.badResponse,
+      response: Response(
+        requestOptions: RequestOptions(path: '/api/hoxi/sessions'),
+        statusCode: 502,
+      ),
+    );
+    expect(HoxiTransportFailover.isConnectionFailure(relayGatewayErr), isTrue);
+
+    final tunnelNotFound = DioException(
+      requestOptions: RequestOptions(
+        path: 'https://relay.node.hoxi.work/api/tunnel/hoxi-nodes/9/proxy/api/hoxi/sessions',
+      ),
+      type: DioExceptionType.badResponse,
+      response: Response(
+        requestOptions: RequestOptions(
+          path: 'https://relay.node.hoxi.work/api/tunnel/hoxi-nodes/9/proxy/api/hoxi/sessions',
+        ),
+        statusCode: 404,
+      ),
+    );
+    expect(HoxiTransportFailover.isConnectionFailure(tunnelNotFound), isTrue);
+
+    await StorageService.updateActiveServerAddress(customRelayUrl);
+    final saved = StorageService.getServerList().firstWhere(
+      (s) => s.id == 'mac-custom-relay',
+    );
+    expect(saved.url, customRelayUrl);
+    expect(saved.isUsingRelay, isTrue);
+    expect(
+      saved.transports.firstWhere((t) => t.url == customRelayUrl).kind,
+      'relay',
+    );
+    expect(StorageService.activeServerToken, 'relay-token');
   });
 }

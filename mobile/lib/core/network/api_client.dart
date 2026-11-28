@@ -39,13 +39,26 @@ class ApiClient {
     // 添加处理 URL 和 Token 的认证拦截器；连接失败时由 failover 重新解析
     // Hoxi 节点的传输（局域网 ↔ 中继）。探测使用独立的 Dio，避免再次进入认证拦截器，
     // 但共享 E2eeInterceptor 以透明验证端到端加密响应。
-    final probeDio = Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 4),
-        receiveTimeout: const Duration(seconds: 4),
-        responseType: ResponseType.json,
-      ),
-    )..interceptors.add(const E2eeInterceptor());
+    final probeDio =
+        Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 6),
+              receiveTimeout: const Duration(seconds: 6),
+              responseType: ResponseType.json,
+            ),
+          )
+          ..interceptors.addAll([
+            InterceptorsWrapper(
+              onRequest: (options, handler) {
+                final custom = options.extra['connectTimeout'];
+                if (custom is Duration) {
+                  options.connectTimeout = custom;
+                }
+                handler.next(options);
+              },
+            ),
+            const E2eeInterceptor(),
+          ]);
     _dio.interceptors.addAll([
       AuthInterceptor(
         failover: HoxiTransportFailover(
