@@ -5,7 +5,7 @@ export const pairing = {
   refreshAction: "刷新",
   loading: "正在生成配对二维码",
   scanHint: "打开 Hoxi App，在「关联设备」中选择「Hoxi Work」，再扫描此码",
-  relayReadyHint: "已启用跨网中继：{host}（同网直连、异网自动走中继）",
+  relayAddressHint: "此二维码包含的中继地址：{host}",
   lanOnlyHint: "当前仅支持同一局域网扫码；登录 Hoxi 账号或开启下方中继后即可跨网扫码",
   addressTip: "局域网地址：{url}。地址与配对令牌保存在本机，请仅在与手机同一可信网络下展示此码",
   noLanHint: "未找到局域网地址，请先把本机接入 Wi-Fi 或有线网络，再刷新",

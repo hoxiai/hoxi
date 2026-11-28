@@ -272,7 +272,11 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if extBase := g.extensionRemoteRelayBaseURL(); extBase != "" {
 			return extBase
 		}
-		host := strings.TrimSpace(g.cloudflared.Hostname())
+		cloudflareStatus := g.cloudflared.Status()
+		host := ""
+		if cloudflareStatus.Enabled && cloudflareStatus.State == cloudflared.StateOnline {
+			host = strings.TrimSpace(cloudflareStatus.Hostname)
+		}
 		lower := strings.ToLower(host)
 		switch {
 		case strings.HasPrefix(lower, "https://"):

@@ -212,13 +212,12 @@ func (m *Manager) shouldMigrateAutoRelay(currentURL, targetURL string) bool {
 	return false
 }
 
-// RelayProxyURL returns the public Hoxi relay proxy endpoint when this desktop
-// has an enabled tunnel with a known controller URL and node ID.
+// RelayProxyURL returns the public Hoxi relay proxy endpoint of an online tunnel.
 func (m *Manager) RelayProxyURL() string {
 	m.mu.Lock()
 	st := m.status
 	m.mu.Unlock()
-	if !st.Enabled || strings.TrimSpace(st.ControllerURL) == "" || st.NodeID == 0 {
+	if !st.Enabled || st.State != StateOnline || strings.TrimSpace(st.ControllerURL) == "" || st.NodeID == 0 {
 		return ""
 	}
 	return fmt.Sprintf("%s/api/tunnel/hoxi-nodes/%d/proxy", strings.TrimRight(strings.TrimSpace(st.ControllerURL), "/"), st.NodeID)

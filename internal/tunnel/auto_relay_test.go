@@ -7,6 +7,22 @@ import (
 	"time"
 )
 
+func TestRelayProxyURLRequiresOnlineTunnel(t *testing.T) {
+	m := NewManager(Options{})
+	for _, state := range []string{StateDisabled, StateConnecting, StateOffline, StateOnline} {
+		t.Run(state, func(t *testing.T) {
+			m.setStatus(Status{Enabled: state != StateDisabled, State: state, ControllerURL: "https://relay.example.test", NodeID: 42})
+			want := ""
+			if state == StateOnline {
+				want = "https://relay.example.test/api/tunnel/hoxi-nodes/42/proxy"
+			}
+			if got := m.RelayProxyURL(); got != want {
+				t.Fatalf("relay proxy URL while %s = %q, want %q", state, got, want)
+			}
+		})
+	}
+}
+
 func TestStartMigratesRetiredAutoRelayController(t *testing.T) {
 	oldCtrl := newFakeController(t)
 	newCtrl := newFakeController(t)

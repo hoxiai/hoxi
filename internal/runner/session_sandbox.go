@@ -257,9 +257,9 @@ func (s *Service) guardWorktreeApply(sessionID string, apply func() error) error
 	return apply()
 }
 
-// CleanupSessionWorktree exits an isolated session back to local mode, deleting
-// its temporary worktree directory and hoxi/* branch while keeping its full
-// conversation transcript intact. Manually promoted non-hoxi/* branches are kept.
+// CleanupSessionWorktree exits only a clean isolated session back to local mode
+// and keeps its transcript. A merge receipt does not authorize discarding source
+// changes, and promoted branches or branches with their own commits are retained.
 func (s *Service) CleanupSessionWorktree(sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if s == nil || s.store == nil || sessionID == "" {
@@ -273,8 +273,9 @@ func (s *Service) CleanupSessionWorktree(sessionID string) error {
 	if st, err := s.worktrees.ForDirectory(rec.ProjectDir).Status(sessionID); err == nil && st.Isolated && strings.TrimSpace(st.Branch) != "" {
 		branch = strings.TrimSpace(st.Branch)
 	}
-	keepBranch := branch != "" && !strings.HasPrefix(branch, "hoxi/")
-	_, err := s.changeSessionSandboxWithOptions(sessionID, "local", true, keepBranch)
+	head, headErr := worktree.RunGit(rec.WorktreePath, "rev-parse", "--verify", "HEAD")
+	keepBranch := headErr != nil || head != rec.BaseCommit || !strings.HasPrefix(branch, "hoxi/")
+	_, err := s.changeSessionSandboxWithOptions(sessionID, "local", false, keepBranch)
 	return err
 }
 

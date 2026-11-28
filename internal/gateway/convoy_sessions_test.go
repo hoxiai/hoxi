@@ -364,33 +364,33 @@ func TestConvoyAutoFinalizeMergesAndWakesParentSession(t *testing.T) {
 	if wrapUp.ProviderID != "anthropic" || wrapUp.ModelID != "claude-sonnet-4-5" {
 		t.Fatalf("wrap-up turn model = %s/%s, want anthropic/claude-sonnet-4-5", wrapUp.ProviderID, wrapUp.ModelID)
 	}
-	if !strings.Contains(wrapUp.UserPrompt, "automatically merged") ||
+	if !strings.Contains(wrapUp.UserPrompt, "were merged") ||
 		!strings.Contains(wrapUp.UserPrompt, "Created a.txt") ||
 		!strings.Contains(wrapUp.UserPrompt, "Created b.txt") {
 		t.Fatalf("unexpected wrap-up prompt:\n%s", wrapUp.UserPrompt)
 	}
 
-	// Verify temporary subtask worktrees and hoxi/* branches were cleaned up
-	// after the clean merge while preserving 100% of every subtask's transcript.
-	canonicalRepo, _ := filepath.EvalSymlinks(repo)
+	// Both source worktrees still contain uncommitted results. A successful copy
+	// is not a license to discard the originals or their transcripts.
 	for _, task := range settled.Tasks {
 		wtDir := filepath.Join(repo, ".hoxi", "worktrees", task.SessionID)
-		if _, statErr := os.Stat(wtDir); !os.IsNotExist(statErr) {
-			t.Fatalf("expected merged subtask worktree %q to be removed, statErr=%v", wtDir, statErr)
+		if _, statErr := os.Stat(wtDir); statErr != nil {
+			t.Fatalf("expected dirty subtask worktree %q to be retained, statErr=%v", wtDir, statErr)
 		}
-		if out, refErr := exec.Command("git", "-C", repo, "show-ref", "--verify", "refs/heads/hoxi/"+task.SessionID).CombinedOutput(); refErr == nil {
-			t.Fatalf("expected temporary branch hoxi/%s to be deleted, still exists: %s", task.SessionID, out)
+		if out, refErr := exec.Command("git", "-C", repo, "show-ref", "--verify", "refs/heads/hoxi/"+task.SessionID).CombinedOutput(); refErr != nil {
+			t.Fatalf("expected temporary branch hoxi/%s to be retained: %s (%v)", task.SessionID, out, refErr)
 		}
 		rec, ok := svc.Store().Get(task.SessionID)
 		if !ok {
 			t.Fatalf("merged subtask session %q disappeared from store", task.SessionID)
 		}
-		if rec.SandboxModeValue() != "local" || rec.Branch != "" {
-			t.Fatalf("merged subtask %q not switched to local mode: mode=%q branch=%q", task.SessionID, rec.SandboxMode, rec.Branch)
+		if rec.SandboxModeValue() != "worktree" || rec.Branch != "hoxi/"+task.SessionID {
+			t.Fatalf("merged subtask %q lost its sandbox: mode=%q branch=%q", task.SessionID, rec.SandboxMode, rec.Branch)
 		}
 		recDir, _ := filepath.EvalSymlinks(rec.WorktreePath)
-		if filepath.Clean(recDir) != filepath.Clean(canonicalRepo) {
-			t.Fatalf("merged subtask %q WorktreePath = %q, want %q", task.SessionID, recDir, canonicalRepo)
+		canonicalWorktree, _ := filepath.EvalSymlinks(wtDir)
+		if filepath.Clean(recDir) != filepath.Clean(canonicalWorktree) {
+			t.Fatalf("merged subtask %q WorktreePath = %q, want %q", task.SessionID, recDir, canonicalWorktree)
 		}
 		if len(rec.Turns) < 2 {
 			t.Fatalf("merged subtask %q lost conversation turns: %+v", task.SessionID, rec.Turns)

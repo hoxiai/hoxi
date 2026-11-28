@@ -216,3 +216,21 @@ func TestExtractPDFTextObjectsRespectsOperatorsCommentsNamesAndDicts(t *testing.
 		t.Fatalf("extractPDFTextObjects leaked dictionary string into text:\n%s", got)
 	}
 }
+
+func TestExtractPDFTextObjectsSkipsInlineImageData(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, image string }{
+		{"literal-string byte", "BI /W 1 /H 1 /BPC 8 /CS /G ID (\nEI"},
+		{"embedded end marker", "BI /Width 6 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray ID ( EI <\nEI"},
+		{"filtered hex image", "BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 28>\nEI"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := []byte("BT /F1 12 Tf (Before) Tj ET\nq " + tc.image + " Q\nBT /F1 12 Tf (Visible text) Tj ET")
+			var out strings.Builder
+			extractPDFTextObjects(stream, &pdfTextContext{}, &out)
+			if got := out.String(); got != "Before\nVisible text\n" {
+				t.Fatalf("extracted %q, want text both before and after the image", got)
+			}
+		})
+	}
+}

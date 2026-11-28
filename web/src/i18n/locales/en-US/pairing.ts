@@ -5,7 +5,7 @@ export const pairing = {
   refreshAction: "Refresh",
   loading: "Generating the pairing QR",
   scanHint: "In the Hoxi app, open Link device, choose Hoxi computer, then scan",
-  relayReadyHint: "Off-LAN relay ready: {host} (LAN direct when nearby, relay when away)",
+  relayAddressHint: "Relay address in this QR code: {host}",
   lanOnlyHint: "Same-LAN only right now; sign in to Hoxi or enable a relay below for off-LAN scanning",
   addressTip: "Local address: {url}. The address and pairing token are stored on this Mac, so share the QR only on a network you trust",
   noLanHint: "No local network address found. Connect this Mac to Wi-Fi or Ethernet, then refresh",

@@ -317,7 +317,10 @@ func extractPDFTextObjects(content []byte, ctx *pdfTextContext, out *strings.Bui
 		}
 		tok := content[start:i]
 		if !inText {
-			if bytes.Equal(tok, []byte("BT")) {
+			switch string(tok) {
+			case "BI":
+				i = skipPDFInlineImage(content, i)
+			case "BT":
 				inText = true
 			}
 			continue

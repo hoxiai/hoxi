@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -124,6 +125,36 @@ func TestMergeWorkingStateRejectsDivergentNewFiles(t *testing.T) {
 	}
 	if got := readMergeFile(t, filepath.Join(dirs["b"], "same.txt")); got != "from b\n" {
 		t.Fatalf("target file overwritten: %q", got)
+	}
+}
+
+func TestMergeWorkingStateRejectsIncompleteUntrackedCapture(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wantError string
+		prepare         func(*testing.T, string)
+	}{
+		{"file budget", "diagram.bin", func(t *testing.T, dir string) {
+			reviewTestWrite(t, filepath.Join(dir, "diagram.bin"), strings.Repeat("x", maxSnapshotUntrackedFileSize+1))
+		}},
+		{"file count", "too many untracked files", func(t *testing.T, dir string) {
+			for i := 0; i <= maxDiffUntrackedFiles; i++ {
+				reviewTestWrite(t, filepath.Join(dir, "generated", strconv.Itoa(i)), "data")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dirs := newMergeFixture(t, "a", "b")
+			reviewTestWrite(t, filepath.Join(dirs["a"], "f.txt"), "changed\n")
+			tc.prepare(t, dirs["a"])
+			err := MergeWorkingState(dirs["b"], dirs["a"])
+			if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("merge error = %v, want %q", err, tc.wantError)
+			}
+			if got := reviewTestGit(t, dirs["b"], "status", "--porcelain"); got != "" {
+				t.Fatalf("target changed despite incomplete source capture: %s", got)
+			}
+		})
 	}
 }
 

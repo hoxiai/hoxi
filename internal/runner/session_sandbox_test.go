@@ -341,9 +341,6 @@ func TestCleanupSessionWorktreePreservesTranscriptAndPromotedBranch(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tempInfo.Directory, "temp.txt"), []byte("done\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := svc.CleanupSessionWorktree(tempInfo.ID); err != nil {
 		t.Fatalf("CleanupSessionWorktree(temp): %v", err)
 	}
@@ -400,6 +397,26 @@ func TestCleanupSessionWorktreePreservesTranscriptAndPromotedBranch(t *testing.T
 	}
 	if _, err := os.Stat(busyInfo.Directory); err != nil {
 		t.Fatalf("busy session worktree was deleted: %v", err)
+	}
+}
+
+func TestCleanupSessionWorktreePreservesDirtySource(t *testing.T) {
+	t.Parallel()
+	root := initTestGitRepo(t)
+	svc := NewService(root, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	info := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	file := filepath.Join(info.Directory, "late-edit.txt")
+	if err := os.WriteFile(file, []byte("new uncommitted result\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CleanupSessionWorktree(info.ID); err == nil {
+		t.Fatal("cleanup accepted a dirty source")
+	}
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "new uncommitted result\n" {
+		t.Fatalf("dirty source file = %q, %v", raw, err)
+	}
+	if rec, ok := svc.store.Meta(info.ID); !ok || rec.SandboxModeValue() != "worktree" || rec.WorktreePath != info.Directory {
+		t.Fatalf("dirty session no longer points to its worktree: %+v", rec)
 	}
 }
 

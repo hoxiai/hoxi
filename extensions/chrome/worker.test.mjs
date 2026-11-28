@@ -369,7 +369,7 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
   }
 });
 
-test("worker detaches orphaned tabs on disconnect-during-attach and ignores background tabs", async () => {
+test("worker detaches orphaned tabs without tearing down a replacement link and ignores background tabs", async () => {
   const oldChrome = globalThis.chrome, oldSocket = globalThis.WebSocket;
   let onMessage, onCreated;
   const attached = new Set(), detached = [], sockets = [];
@@ -397,9 +397,10 @@ test("worker detaches orphaned tabs on disconnect-during-attach and ignores back
       onDetach: { addListener: () => {} },
       onEvent: { addListener: () => {} },
       sendCommand: async (target, method) => {
-        if (target.tabId === 12 && method === "Page.enable") {
+        if (target.tabId === 12 && method === "Page.enable" && !releasePageEnable12) {
           await new Promise(resolve => { releasePageEnable12 = resolve; });
         }
+        if (!attached.has(target.tabId)) throw new Error("Debugger is not attached");
         if (method === "Page.getFrameTree") return { frameTree: { frame: { id: tabMeta.get(target.tabId)?.frame || "f" } } };
         if (method === "Runtime.evaluate") {
           const info = tabMeta.get(target.tabId) || { url: "https://example.com", title: "Tab" };
@@ -449,10 +450,18 @@ test("worker detaches orphaned tabs on disconnect-during-attach and ignores back
     assert.equal(attached.has(12), true);
 
     assert.deepEqual(await message({ type: "disconnect" }), { ok: true });
+    assert.deepEqual(await message({ type: "connect", code, tabID: 12 }), { ok: true });
     releaseAttach11();
     releasePageEnable12();
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => setImmediate(resolve));
 
+    assert.deepEqual([...attached], [12], "old setup must only detach its own tabs");
+    const replacement = sockets.at(-1);
+    replacement.onmessage({ data: JSON.stringify({ action: "state" }) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(replacement.sent.at(-1)?.result?.tabID, "12");
+
+    assert.deepEqual(await message({ type: "disconnect" }), { ok: true });
     assert.equal(attached.size, 0, `expected all tabs detached after disconnect race, still attached: ${[...attached]}`);
     assert.ok(detached.includes(10) && detached.includes(11) && detached.includes(12));
   } finally {

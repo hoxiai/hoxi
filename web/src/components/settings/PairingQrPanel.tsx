@@ -124,10 +124,9 @@ export function PairingQrPanel() {
                 }
               >
                 {(relayUrl) => (
-                  <div class="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                  <div class="flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-hover)] px-3 py-1 text-[11px] text-[var(--text-secondary)]">
                     <span>
-                      {t("pairing.relayReadyHint", {
+                      {t("pairing.relayAddressHint", {
                         host: relayUrl().replace(/^https?:\/\//i, ""),
                       })}
                     </span>

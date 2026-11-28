@@ -213,7 +213,8 @@ func TestAutoFinalizeMergesLeavesAndDispatchesWrapUp(t *testing.T) {
 	if dispatches[0].sessionID != "ses_parent_main" {
 		t.Fatalf("dispatched to %q, want ses_parent_main", dispatches[0].sessionID)
 	}
-	if !strings.Contains(dispatches[0].prompt, "automatically merged") ||
+	if !strings.Contains(dispatches[0].prompt, "were merged") ||
+		!strings.Contains(dispatches[0].prompt, "worktrees with uncommitted changes are kept") ||
 		!strings.Contains(dispatches[0].prompt, "backend") ||
 		!strings.Contains(dispatches[0].prompt, "frontend") ||
 		!strings.Contains(dispatches[0].prompt, "docs") {

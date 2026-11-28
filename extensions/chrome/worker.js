@@ -205,35 +205,42 @@ async function activateTab(link, tabID) {
   try { await chrome.tabs.update?.(tabID, { active: true }); } catch { /* ignore */ }
 }
 
+async function detachOwnedTab(link, tabID) {
+  if (!link.attachedTabs.delete(tabID)) return;
+  try { await chrome.debugger.detach({ tabId: tabID }); } catch { /* already detached */ }
+}
+
 async function attachTab(link, tabID, title = "", url = "") {
   if (!link || link.closed || current !== link) throw new Error("Chrome connection ended");
-  if (link.tabs.has(tabID)) return;
-  if (!link.attachingTabs) link.attachingTabs = new Map();
   if (link.attachingTabs.has(tabID)) return link.attachingTabs.get(tabID);
+  if (link.tabs.has(tabID)) return;
+  const checkAttachment = () => {
+    if (link.closed || current !== link || !link.attachedTabs.has(tabID)) {
+      throw new Error("Chrome connection ended");
+    }
+  };
   const task = (async () => {
-    let attached = false;
     try {
       await chrome.debugger.attach({ tabId: tabID }, "1.3");
-      attached = true;
-      if (link.closed || current !== link) throw new Error("Chrome connection ended");
-      await chrome.debugger.sendCommand({ tabId: tabID }, "Page.enable");
-      await chrome.debugger.sendCommand({ tabId: tabID }, "Network.enable");
-      await chrome.debugger.sendCommand({ tabId: tabID }, "Runtime.enable");
+      link.attachedTabs.add(tabID);
+      for (const method of ["Page.enable", "Network.enable", "Runtime.enable"]) {
+        checkAttachment();
+        await chrome.debugger.sendCommand({ tabId: tabID }, method);
+      }
+      checkAttachment();
       const frame = await chrome.debugger.sendCommand({ tabId: tabID }, "Page.getFrameTree");
-      if (link.closed || current !== link) throw new Error("Chrome connection ended");
+      checkAttachment();
       const mainFrame = frame?.frameTree?.frame?.id;
       link.tabs.set(tabID, { id: String(tabID), title, url, mainFrame });
       if (mainFrame) setTabMainFrame(link, tabID, mainFrame);
       if (link.tabID === tabID) link.mainFrame = mainFrame;
       if (link.viewport) {
         await applyViewport(link, tabID);
-        if (link.closed || current !== link) throw new Error("Chrome connection ended");
+        checkAttachment();
       }
     } catch (error) {
       cleanupTabState(link, tabID);
-      if (attached) {
-        try { await chrome.debugger.detach({ tabId: tabID }); } catch { /* already detached */ }
-      }
+      await detachOwnedTab(link, tabID);
       throw error;
     } finally {
       link.attachingTabs.delete(tabID);
@@ -283,18 +290,14 @@ async function disconnect(link = current) {
   link.closed = true;
   clearInterval(link.heartbeat);
   link.socket?.close();
-  const ids = new Set(link.tabs ? link.tabs.keys() : [link.tabID]);
-  if (link.attachingTabs) {
-    for (const id of link.attachingTabs.keys()) ids.add(id);
-  }
-  for (const id of ids) {
-    try { await chrome.debugger.detach({ tabId: id }); } catch { /* already detached */ }
-  }
+  // Revoke ownership before detach so a late setup failure cannot detach a
+  // newer link on this tab. A not-yet-finished attach cleans itself up on return.
+  await Promise.all([...link.attachedTabs].map(id => detachOwnedTab(link, id)));
   if (current === link) current = null;
 }
 
 async function handleDebuggerDetach(link, tabID) {
-  if (!link || link.closed || !link.tabs.has(tabID)) return;
+  if (!link || link.closed || !link.attachedTabs.delete(tabID) || !link.tabs.has(tabID)) return;
   if (link.rootTabID === tabID || link.tabs.size <= 1) {
     await disconnect(link);
     return;
@@ -427,7 +430,7 @@ async function execute(link, a) {
       throw new Error("Chrome Link controls only the selected tab; choose another tab in the extension");
     }
     cleanupTabState(link, targetID);
-    try { await chrome.debugger.detach({ tabId: targetID }); } catch { /* already detached */ }
+    await detachOwnedTab(link, targetID);
     await chrome.tabs.remove(targetID);
     if (link.tabID === targetID) {
       const nextID = fallbackTabID(link);
@@ -563,10 +566,12 @@ async function connect(code, tabID) {
   const { url, token } = await resolveConnection(code);
   const tab = await chrome.tabs.get(tabID);
   if (!allowedURL(tab.url) || tab.url === "about:blank") throw new Error("Open an HTTP(S) page before connecting");
+  if (current) throw new Error("Disconnect the existing Chrome Link first");
   const link = {
     rootTabID: tabID,
     tabID,
     tabs: new Map(),
+    attachedTabs: new Set(),
     attachingTabs: new Map(),
     diagnostics: new Map(),
     diagnosticRequests: new Map(),
@@ -579,7 +584,7 @@ async function connect(code, tabID) {
   try {
     await attachTab(link, tabID, tab.title || "", tab.url);
     link.lastState = { url: tab.url, title: tab.title || "", tabID: String(tabID), tabs: [{ id: String(tabID), url: tab.url, title: tab.title || "" }] };
-    if (current !== link) throw new Error("Chrome connection cancelled");
+    if (link.closed || current !== link) throw new Error("Chrome connection cancelled");
     await new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
       link.socket = socket;

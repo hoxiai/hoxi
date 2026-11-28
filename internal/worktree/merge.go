@@ -367,6 +367,9 @@ func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMer
 		if err != nil {
 			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
 		}
+		if len(diffNames) >= maxGitCommandOutputBytes {
+			return nil, nil, fmt.Errorf("read changes in %s: tracked path list exceeds merge budget", src)
+		}
 		if diffNames != "" {
 			paths = append(paths, strings.Split(diffNames, "\x00")...)
 		}
@@ -374,19 +377,20 @@ func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMer
 		if err != nil {
 			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
 		}
-		snap, err := CapturePortableSnapshot(src)
-		if err != nil {
-			return nil, nil, err
+		if len(patch) >= maxGitCommandOutputBytes {
+			return nil, nil, fmt.Errorf("read changes in %s: tracked patch exceeds merge budget", src)
 		}
-		for _, uf := range snap.UntrackedFiles {
-			if uf.RelPath != "" {
-				paths = append(paths, uf.RelPath)
-			}
+		untracked, err := captureMergeUntrackedFiles(src)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
+		}
+		for _, uf := range untracked {
+			paths = append(paths, uf.RelPath)
 		}
 		sources = append(sources, preparedMergeSource{
 			srcDir:         src,
 			patch:          patch,
-			untrackedFiles: snap.UntrackedFiles,
+			untrackedFiles: untracked,
 		})
 	}
 	return sources, paths, nil
@@ -441,11 +445,7 @@ func applyPreparedMergeSource(src preparedMergeSource, dstDir, dstRoot, scratchI
 		}
 	}
 	for _, file := range src.untrackedFiles {
-		rel := filepath.Clean(filepath.FromSlash(file.RelPath))
-		if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-			continue
-		}
-		target := filepath.Join(dstRoot, rel)
+		target := filepath.Join(dstRoot, filepath.FromSlash(file.RelPath))
 		if existing, readErr := os.ReadFile(target); readErr == nil {
 			if !bytes.Equal(existing, file.Data) {
 				return fmt.Errorf("%w: %s: both sides created %s", ErrMergeConflict, filepath.Base(src.srcDir), file.RelPath)

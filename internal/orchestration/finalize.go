@@ -31,8 +31,8 @@ type PlanObserver interface {
 }
 
 // WorktreeCleaner is an optional extension implemented by session backends that
-// tear down temporary subtask worktrees and hoxi/* branches after a clean merge
-// while keeping every subtask's conversation transcript intact.
+// tear down clean temporary subtask worktrees after a merge while keeping every
+// subtask's conversation transcript intact.
 type WorktreeCleaner interface {
 	CleanupWorktrees(sessionIDs []string) error
 }
@@ -460,7 +460,7 @@ func buildCompletionWrapUpPrompt(plan Plan) string {
 	fmt.Fprintf(&b, "The parallel subtask convoy %q (%s) has finished with status: %s.\n", title, plan.ID, plan.Status)
 	switch {
 	case plan.Status == StatusSucceeded && plan.MergedAt > 0:
-		b.WriteString("All leaf subtask changes have been automatically merged into this session's workspace, and temporary subtask worktrees/branches have been cleaned up while keeping their conversation transcripts.\n")
+		b.WriteString("Leaf subtask changes were merged into this session's workspace. Subtask transcripts are retained, and worktrees with uncommitted changes are kept.\n")
 	case plan.Status == StatusSucceeded && !plan.Isolated:
 		b.WriteString("All subtasks ran sequentially in this shared workspace, so their changes are already present here.\n")
 	case plan.Status == StatusSucceeded && plan.Isolated:
