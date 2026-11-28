@@ -8,8 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/orchestration"
 	"github.com/hoxiai/hoxi/internal/runner"
@@ -161,5 +164,199 @@ func TestConvoyTopLevelDefaultsToNativeWithoutOpenCodeDaemon(t *testing.T) {
 	}
 	if rec.ProviderID != "auto" {
 		t.Fatalf("expected ProviderID=\"auto\" for native hoxi-auto convoy task, got %q", rec.ProviderID)
+	}
+}
+
+type convoyNativeFakeEngine struct {
+	mu           sync.Mutex
+	parentID     string
+	parentHold   chan struct{}
+	parentActive chan struct{}
+	parentTurns  []runner.NativeTurnRequest
+}
+
+func (e *convoyNativeFakeEngine) RunTurn(ctx context.Context, req runner.NativeTurnRequest) error {
+	e.mu.Lock()
+	isParent := req.SessionID == e.parentID
+	hold := e.parentHold
+	activeCh := e.parentActive
+	if isParent {
+		e.parentTurns = append(e.parentTurns, req)
+		e.parentHold = nil
+	}
+	e.mu.Unlock()
+
+	if isParent && hold != nil {
+		if activeCh != nil {
+			select {
+			case <-activeCh:
+			default:
+				close(activeCh)
+			}
+		}
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		req.Emit(runner.NativeEvent{Kind: "text_end", Text: "parent active turn done"})
+		req.Emit(runner.NativeEvent{Kind: "turn_finish", Finish: "stop"})
+		return nil
+	}
+
+	if !isParent {
+		switch {
+		case strings.Contains(req.UserPrompt, "write file a"):
+			if err := os.WriteFile(filepath.Join(req.WorktreeDir, "a.txt"), []byte("from-a\n"), 0o644); err != nil {
+				return err
+			}
+			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "Created a.txt"})
+		case strings.Contains(req.UserPrompt, "write file b"):
+			if err := os.WriteFile(filepath.Join(req.WorktreeDir, "b.txt"), []byte("from-b\n"), 0o644); err != nil {
+				return err
+			}
+			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "Created b.txt"})
+		default:
+			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "subtask done"})
+		}
+		req.Emit(runner.NativeEvent{Kind: "turn_finish", Finish: "stop"})
+		return nil
+	}
+
+	req.Emit(runner.NativeEvent{Kind: "text_end", Text: "main task wrapped up"})
+	req.Emit(runner.NativeEvent{Kind: "turn_finish", Finish: "stop"})
+	return nil
+}
+
+func (e *convoyNativeFakeEngine) Summarize(context.Context, string, string, string) (string, error) {
+	return "summary", nil
+}
+
+func TestConvoyAutoFinalizeMergesAndWakesParentSession(t *testing.T) {
+	repo := t.TempDir()
+	convoyTestGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	convoyTestGit(t, repo, "add", ".")
+	convoyTestGit(t, repo, "commit", "-q", "-m", "base")
+
+	svc := runner.NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	ctx := context.Background()
+	parentInfo, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
+		Title:       "Main Task",
+		Directory:   repo,
+		Runtime:     string(runner.RuntimeNative),
+		Mode:        "build",
+		ProviderID:  "anthropic",
+		ModelID:     "claude-sonnet-4-5",
+		SandboxMode: "local",
+	}, repo)
+	if err != nil {
+		t.Fatalf("create parent session: %v", err)
+	}
+
+	parentHold := make(chan struct{})
+	engine := &convoyNativeFakeEngine{
+		parentID:     parentInfo.ID,
+		parentHold:   parentHold,
+		parentActive: make(chan struct{}),
+	}
+	svc.SetNativeEngine(engine)
+
+	// Hold the parent session busy while subtasks execute and finish.
+	parentActiveDone := make(chan error, 1)
+	go func() {
+		_, err := svc.RunPromptAndWait(ctx, parentInfo.ID, runner.PromptRequest{
+			Text:  "keep chatting in main thread",
+			Agent: "build",
+		})
+		parentActiveDone <- err
+	}()
+	select {
+	case <-engine.parentActive:
+	case <-time.After(3 * time.Second):
+		t.Fatal("parent active turn did not start")
+	}
+
+	orch := orchestration.NewService(convoySessions{runner: svc})
+	plan, err := orch.Create(orchestration.PlanRequest{
+		Directory:       repo,
+		ParentSessionID: parentInfo.ID,
+		Title:           "Parallel file writes",
+		Concurrency:     2,
+		Tasks: []orchestration.TaskSpec{
+			{ID: "task-a", Title: "Write A", Prompt: "write file a"},
+			{ID: "task-b", Title: "Write B", Prompt: "write file b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create convoy plan: %v", err)
+	}
+
+	// Wait until all subtasks finish while parent is still busy.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur, ok := orch.Get(plan.ID); ok && cur.Status == orchestration.StatusSucceeded {
+			if cur.FinalizeStatus != orchestration.FinalizePending {
+				t.Fatalf("expected FinalizePending while parent is busy, got %#v", cur)
+			}
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Subtask files must NOT be merged into the busy parent workspace yet.
+	if _, err := os.Stat(filepath.Join(repo, "a.txt")); err == nil {
+		t.Fatal("subtask file a.txt leaked into busy parent checkout before idle")
+	}
+
+	// Finish the active user turn in parent session; auto-finalize should now
+	// merge both worktrees and wake the parent session for wrap-up.
+	close(parentHold)
+	if err := <-parentActiveDone; err != nil {
+		t.Fatalf("parent active turn failed: %v", err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	var settled orchestration.Plan
+	for time.Now().Before(deadline) {
+		if cur, ok := orch.Get(plan.ID); ok && cur.FinalizeStatus == orchestration.FinalizeDispatched {
+			settled = cur
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if settled.FinalizeStatus != orchestration.FinalizeDispatched || settled.MergedAt == 0 {
+		cur, _ := orch.Get(plan.ID)
+		t.Fatalf("convoy did not auto-merge and finalize parent session: %#v", cur)
+	}
+	if err := svc.WaitSessionIdle(ctx, parentInfo.ID); err != nil {
+		t.Fatalf("WaitSessionIdle after wrap-up: %v", err)
+	}
+
+	// Verify both isolated leaf worktree files merged into parent's main checkout.
+	if gotA, err := os.ReadFile(filepath.Join(repo, "a.txt")); err != nil || string(gotA) != "from-a\n" {
+		t.Fatalf("merged a.txt = %q, err=%v", gotA, err)
+	}
+	if gotB, err := os.ReadFile(filepath.Join(repo, "b.txt")); err != nil || string(gotB) != "from-b\n" {
+		t.Fatalf("merged b.txt = %q, err=%v", gotB, err)
+	}
+
+	// Verify the parent session ran a 2nd turn with the wrap-up prompt and its own model.
+	engine.mu.Lock()
+	turns := append([]runner.NativeTurnRequest(nil), engine.parentTurns...)
+	engine.mu.Unlock()
+	if len(turns) != 2 {
+		t.Fatalf("expected 2 parent turns (active + wrap-up), got %d", len(turns))
+	}
+	wrapUp := turns[1]
+	if wrapUp.ProviderID != "anthropic" || wrapUp.ModelID != "claude-sonnet-4-5" {
+		t.Fatalf("wrap-up turn model = %s/%s, want anthropic/claude-sonnet-4-5", wrapUp.ProviderID, wrapUp.ModelID)
+	}
+	if !strings.Contains(wrapUp.UserPrompt, "automatically merged") ||
+		!strings.Contains(wrapUp.UserPrompt, "Created a.txt") ||
+		!strings.Contains(wrapUp.UserPrompt, "Created b.txt") {
+		t.Fatalf("unexpected wrap-up prompt:\n%s", wrapUp.UserPrompt)
 	}
 }

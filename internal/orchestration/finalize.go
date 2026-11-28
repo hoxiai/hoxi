@@ -1,0 +1,484 @@
+package orchestration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrParentSessionNotFound reports that a plan's parent session no longer exists.
+	ErrParentSessionNotFound = errors.New("parent session not found")
+	// ErrPlanMergeInProgress reports that a merge is already running for this plan.
+	ErrPlanMergeInProgress = errors.New("orchestration plan merge is already in progress")
+)
+
+// ParentFinalizer is an optional extension implemented by session backends that
+// can wait until the parent conversation is idle and dispatch a wrap-up turn
+// without interrupting or steering an active user turn.
+type ParentFinalizer interface {
+	WaitIdle(ctx context.Context, sessionID string) error
+	IsBusy(sessionID string) bool
+	DispatchIfIdle(ctx context.Context, sessionID, prompt string, req PlanRequest) (dispatched bool, err error)
+}
+
+// PlanObserver is an optional extension implemented by session backends that
+// forward convoy plan state transitions (e.g. over SSE) to connected clients.
+type PlanObserver interface {
+	NotifyPlanUpdated(plan Plan)
+}
+
+func (s *Service) notifyPlan(plan Plan) {
+	if s == nil || s.sessions == nil || plan.ID == "" {
+		return
+	}
+	if obs, ok := s.sessions.(PlanObserver); ok {
+		obs.NotifyPlanUpdated(plan)
+	}
+}
+
+func (s *Service) persistAndNotify(snap planSnapshot) error {
+	if snap.plan.ID == "" {
+		return nil
+	}
+	err := s.persist(snap)
+	s.notifyPlan(snap.plan)
+	return err
+}
+
+func (s *Service) supportsParentFinalize() bool {
+	if s == nil || s.sessions == nil {
+		return false
+	}
+	_, ok := s.sessions.(ParentFinalizer)
+	return ok
+}
+
+func (s *Service) canAutoFinalizeLocked(run *planRun, epoch int64) bool {
+	if !s.supportsParentFinalize() || run == nil || run.epoch != epoch {
+		return false
+	}
+	if !run.plan.AutoFinalize || strings.TrimSpace(run.plan.ParentSessionID) == "" {
+		return false
+	}
+	if run.plan.Status != StatusSucceeded && run.plan.Status != StatusFailed {
+		return false
+	}
+	return run.plan.FinalizedEpoch != epoch
+}
+
+func (s *Service) releaseRunCancel(planID string, epoch int64) {
+	s.mu.Lock()
+	var cancel context.CancelFunc
+	if run := s.plans[planID]; run != nil && run.epoch == epoch && run.cancel != nil {
+		cancel = run.cancel
+		run.cancel = nil
+	}
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Service) recordFinalizeOutcome(planID string, epoch int64, status, errText string) {
+	s.mu.Lock()
+	run := s.plans[planID]
+	if run == nil || run.epoch != epoch {
+		s.mu.Unlock()
+		return
+	}
+	now := time.Now().UnixMilli()
+	run.plan.FinalizeStatus = status
+	run.plan.FinalizeError = clip(strings.TrimSpace(errText), 500)
+	run.plan.UpdatedAt = now
+	if status == FinalizeDispatched || status == FinalizeSkipped {
+		run.plan.FinalizedEpoch = epoch
+	}
+	if status == FinalizeSkipped {
+		run.plan.MergeError = ""
+	}
+	if status == FinalizeDispatched {
+		run.plan.FinalizedAt = now
+	}
+	snap := snapshotLocked(run)
+	s.mu.Unlock()
+	_ = s.persistAndNotify(snap)
+}
+
+// Merge folds the uncommitted changes of a succeeded isolated plan's leaf task
+// worktrees into targetSessionID (or the plan's ParentSessionID when omitted).
+func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
+	if s.sessions == nil {
+		return Plan{}, errors.New("convoy sessions are unavailable")
+	}
+	targetSessionID = strings.TrimSpace(targetSessionID)
+	s.mu.Lock()
+	run := s.plans[id]
+	if run == nil {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanNotFound
+	}
+	if run.plan.Status != StatusSucceeded {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanNotSucceeded
+	}
+	if !run.plan.Isolated {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanNotIsolated
+	}
+	if targetSessionID == "" {
+		targetSessionID = run.plan.ParentSessionID
+	}
+	if targetSessionID == "" {
+		s.mu.Unlock()
+		return Plan{}, ErrTargetSessionRequired
+	}
+	if run.plan.ParentSessionID != "" && targetSessionID != run.plan.ParentSessionID {
+		s.mu.Unlock()
+		return Plan{}, ErrTargetSessionMismatch
+	}
+	if run.plan.MergedAt > 0 {
+		plan := clonePlan(run.plan)
+		s.mu.Unlock()
+		return plan, nil
+	}
+	if run.merging {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanMergeInProgress
+	}
+	run.merging = true
+	sources := leafSessionIDs(run.plan)
+	epoch := run.epoch
+	s.mu.Unlock()
+
+	var mergeErr error
+	if len(sources) > 0 {
+		mergeErr = s.sessions.Merge(targetSessionID, sources)
+	}
+
+	s.mu.Lock()
+	run = s.plans[id]
+	if run == nil {
+		s.mu.Unlock()
+		if mergeErr != nil {
+			return Plan{}, mergeErr
+		}
+		return Plan{}, ErrPlanNotFound
+	}
+	run.merging = false
+	if mergeErr != nil {
+		s.mu.Unlock()
+		return Plan{}, mergeErr
+	}
+	var snap planSnapshot
+	if run.epoch == epoch {
+		now := time.Now().UnixMilli()
+		run.plan.MergedAt = now
+		run.plan.MergeError = ""
+		run.plan.UpdatedAt = now
+		snap = snapshotLocked(run)
+	}
+	plan := clonePlan(run.plan)
+	s.mu.Unlock()
+	if snap.plan.ID != "" {
+		_ = s.persistAndNotify(snap)
+	}
+	return plan, nil
+}
+
+// ForgetParentSession stops any pending parent finalization bound to a deleted
+// parent session so background waiters exit immediately.
+func (s *Service) ForgetParentSession(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if s == nil || sessionID == "" {
+		return
+	}
+	now := time.Now().UnixMilli()
+	var snaps []planSnapshot
+	var cancels []context.CancelFunc
+
+	s.mu.Lock()
+	for _, run := range s.plans {
+		if run == nil || strings.TrimSpace(run.plan.ParentSessionID) != sessionID {
+			continue
+		}
+		if run.plan.FinalizeStatus != FinalizePending {
+			continue
+		}
+		run.plan.FinalizeStatus = FinalizeSkipped
+		run.plan.FinalizeError = ""
+		run.plan.FinalizedEpoch = run.epoch
+		run.plan.UpdatedAt = now
+		snaps = append(snaps, snapshotLocked(run))
+		if terminal(run.plan.Status) && run.cancel != nil {
+			cancels = append(cancels, run.cancel)
+			run.cancel = nil
+		}
+	}
+	s.mu.Unlock()
+
+	for _, snap := range snaps {
+		_ = s.persistAndNotify(snap)
+	}
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Service) finalizeParent(ctx context.Context, planID string, request PlanRequest, epoch int64) {
+	finalizer, ok := s.sessions.(ParentFinalizer)
+	if !ok {
+		return
+	}
+	defer func() {
+		if ctx.Err() == nil {
+			s.releaseRunCancel(planID, epoch)
+		}
+	}()
+
+	s.mu.Lock()
+	run := s.plans[planID]
+	if run == nil || run.epoch != epoch || !run.plan.AutoFinalize || run.plan.Status == StatusCancelled {
+		s.mu.Unlock()
+		return
+	}
+	parentID := strings.TrimSpace(run.plan.ParentSessionID)
+	s.mu.Unlock()
+	if parentID == "" {
+		s.recordFinalizeOutcome(planID, epoch, FinalizeSkipped, "")
+		return
+	}
+
+	release, acquired := s.finalizeLocks.acquire(ctx, parentID)
+	if !acquired {
+		return
+	}
+	defer release()
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		s.mu.Lock()
+		run = s.plans[planID]
+		if run == nil || run.epoch != epoch || !run.plan.AutoFinalize || run.plan.Status == StatusCancelled || run.plan.FinalizedEpoch == epoch {
+			s.mu.Unlock()
+			return
+		}
+		needMerge := run.plan.Status == StatusSucceeded &&
+			run.plan.Isolated &&
+			run.plan.AutoMerge &&
+			run.plan.MergedAt == 0 &&
+			run.plan.MergeError == ""
+		s.mu.Unlock()
+
+		if err := finalizer.WaitIdle(ctx, parentID); err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return
+			}
+			if errors.Is(err, ErrParentSessionNotFound) {
+				s.recordFinalizeOutcome(planID, epoch, FinalizeSkipped, "")
+				return
+			}
+			s.recordFinalizeOutcome(planID, epoch, FinalizeFailed, err.Error())
+			return
+		}
+
+		if needMerge {
+			if finalizer.IsBusy(parentID) {
+				continue
+			}
+			cont, mergeBusy := s.autoMergeLeafWorktrees(ctx, planID, parentID, epoch)
+			if !cont {
+				return
+			}
+			if mergeBusy {
+				timer := time.NewTimer(100 * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				}
+				continue
+			}
+		}
+
+		s.mu.Lock()
+		run = s.plans[planID]
+		if run == nil || run.epoch != epoch || !run.plan.AutoFinalize || run.plan.Status == StatusCancelled || run.plan.FinalizedEpoch == epoch {
+			s.mu.Unlock()
+			return
+		}
+		planCopy := clonePlan(run.plan)
+		s.mu.Unlock()
+
+		prompt := buildParentFinalizePrompt(planCopy)
+		dispatched, err := finalizer.DispatchIfIdle(ctx, parentID, prompt, request)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return
+			}
+			if errors.Is(err, ErrParentSessionNotFound) {
+				s.recordFinalizeOutcome(planID, epoch, FinalizeSkipped, "")
+				return
+			}
+			s.recordFinalizeOutcome(planID, epoch, FinalizeFailed, err.Error())
+			return
+		}
+		if !dispatched {
+			// The parent session became busy right before dispatch; wait and retry
+			// without interrupting the active turn.
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			}
+			continue
+		}
+		s.recordFinalizeOutcome(planID, epoch, FinalizeDispatched, "")
+		return
+	}
+}
+
+// autoMergeLeafWorktrees folds succeeded isolated leaf worktrees into parentID.
+// Returns cont=false if the plan epoch was superseded or cancelled, or
+// mergeBusy=true if a manual merge is currently running for this plan.
+func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID string, epoch int64) (cont bool, mergeBusy bool) {
+	s.mu.Lock()
+	run := s.plans[planID]
+	if run == nil || run.epoch != epoch || run.plan.Status != StatusSucceeded {
+		s.mu.Unlock()
+		return false, false
+	}
+	if !run.plan.Isolated || !run.plan.AutoMerge || run.plan.MergedAt > 0 || run.plan.MergeError != "" {
+		s.mu.Unlock()
+		return true, false
+	}
+	if run.merging {
+		s.mu.Unlock()
+		return true, true
+	}
+	run.merging = true
+	sources := leafSessionIDs(run.plan)
+	s.mu.Unlock()
+
+	var mergeErr error
+	if len(sources) > 0 && ctx.Err() == nil {
+		mergeErr = s.sessions.Merge(parentID, sources)
+	}
+
+	s.mu.Lock()
+	run = s.plans[planID]
+	if run == nil {
+		s.mu.Unlock()
+		return false, false
+	}
+	run.merging = false
+	if run.epoch != epoch || ctx.Err() != nil {
+		s.mu.Unlock()
+		return false, false
+	}
+	now := time.Now().UnixMilli()
+	if mergeErr == nil {
+		run.plan.MergedAt = now
+		run.plan.MergeError = ""
+	} else {
+		run.plan.MergeError = clip(strings.TrimSpace(mergeErr.Error()), 2000)
+	}
+	run.plan.UpdatedAt = now
+	snap := snapshotLocked(run)
+	s.mu.Unlock()
+	_ = s.persistAndNotify(snap)
+	return true, false
+}
+
+func buildParentFinalizePrompt(plan Plan) string {
+	if plan.Status == StatusSucceeded && strings.TrimSpace(plan.MergeError) != "" {
+		return buildConflictResolutionPrompt(plan)
+	}
+	return buildCompletionWrapUpPrompt(plan)
+}
+
+func buildCompletionWrapUpPrompt(plan Plan) string {
+	var b strings.Builder
+	title := strings.TrimSpace(plan.Title)
+	if title == "" {
+		title = plan.ID
+	}
+	fmt.Fprintf(&b, "The parallel subtask convoy %q (%s) has finished with status: %s.\n", title, plan.ID, plan.Status)
+	switch {
+	case plan.Status == StatusSucceeded && plan.MergedAt > 0:
+		b.WriteString("All leaf subtask changes have been automatically merged into this session's workspace.\n")
+	case plan.Status == StatusSucceeded && !plan.Isolated:
+		b.WriteString("All subtasks ran sequentially in this shared workspace, so their changes are already present here.\n")
+	case plan.Status == StatusSucceeded && plan.Isolated:
+		b.WriteString("All subtasks succeeded in isolated worktrees (auto-merge was disabled; changes remain in each subtask's worktree).\n")
+	default:
+		if plan.Isolated {
+			b.WriteString("One or more subtasks did not succeed; subtask worktrees were NOT auto-merged into this workspace.\n")
+		} else {
+			b.WriteString("One or more subtasks did not succeed. Review the current workspace state carefully.\n")
+		}
+	}
+	b.WriteString("\nSubtask outcomes:\n")
+	for _, task := range plan.Tasks {
+		label := strings.TrimSpace(task.Title)
+		if label != "" && label != task.ID {
+			fmt.Fprintf(&b, "- **%s** (%s) [%s]", task.ID, label, strings.ToUpper(task.Status))
+		} else {
+			fmt.Fprintf(&b, "- **%s** [%s]", task.ID, strings.ToUpper(task.Status))
+		}
+		if sid := strings.TrimSpace(task.SessionID); sid != "" {
+			if plan.Isolated && plan.MergedAt == 0 && task.Status == StatusSucceeded {
+				fmt.Fprintf(&b, " (session `%s`, branch `hoxi/%s`, worktree `.hoxi/worktrees/%s`)", sid, sid, sid)
+			} else {
+				fmt.Fprintf(&b, " (session `%s`)", sid)
+			}
+		}
+		detail := strings.TrimSpace(task.Summary)
+		if detail == "" {
+			detail = strings.TrimSpace(task.Error)
+		}
+		if detail == "" {
+			detail = "(no summary)"
+		}
+		fmt.Fprintf(&b, ": %s\n", detail)
+	}
+	if plan.Status == StatusSucceeded {
+		b.WriteString("\nPlease wrap up this main task: review the completed subtask outcomes, run any final integration verification needed, and deliver a concise final summary to the user in the same language as this conversation.")
+	} else {
+		b.WriteString("\nPlease review the subtask failures and completed work, report the current status clearly to the user in the same language as this conversation, and advise or take the appropriate next step.")
+	}
+	return b.String()
+}
+
+func buildConflictResolutionPrompt(plan Plan) string {
+	var b strings.Builder
+	title := strings.TrimSpace(plan.Title)
+	if title == "" {
+		title = plan.ID
+	}
+	fmt.Fprintf(&b, "All subtasks in the convoy %q (%s) succeeded, but automatic 3-way merge into this session's workspace failed:\n", title, plan.ID)
+	b.WriteString("<convoy_merge_conflict>\n")
+	b.WriteString(clip(strings.TrimSpace(plan.MergeError), 1200))
+	b.WriteString("\n</convoy_merge_conflict>\n\n")
+	b.WriteString("Subtask worktrees to integrate into this workspace:\n")
+	for _, task := range plan.Tasks {
+		if task.Status != StatusSucceeded || strings.TrimSpace(task.SessionID) == "" {
+			continue
+		}
+		sid := strings.TrimSpace(task.SessionID)
+		detail := strings.TrimSpace(task.Summary)
+		if detail == "" {
+			detail = clip(strings.TrimSpace(task.Prompt), 180)
+		}
+		fmt.Fprintf(&b, "- **%s** (session `%s`, branch `hoxi/%s`, worktree `.hoxi/worktrees/%s`): %s\n", task.ID, sid, sid, sid, detail)
+	}
+	b.WriteString("\nPlease inspect the diffs across those subtask worktrees/branches, semantically integrate all of their changes into the current workspace without losing any subtask's work, run the relevant tests to verify, and summarize the final result to the user in the same language as this conversation.")
+	return b.String()
+}

@@ -68,6 +68,8 @@ type Service struct {
 	// isolated plans get per-task worktrees; without this, two convoys started
 	// on the same folder would edit the same files at the same time.
 	sharedLocks sharedDirLocks
+	// finalizeLocks serializes auto-merge and wrap-up dispatch per parent session.
+	finalizeLocks sharedDirLocks
 }
 
 // sharedDirLocks is a per-directory mutex whose waiters honor cancellation.
@@ -128,6 +130,8 @@ type planRun struct {
 	// seq advances on every persisted snapshot so out-of-order writes outside
 	// Service.mu cannot overwrite a newer state.
 	seq uint64
+	// merging guards manual and automatic worktree merges for this plan.
+	merging bool
 }
 
 type planSnapshot struct {
@@ -212,8 +216,12 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 		// Without per-task worktrees, parallel agents would edit the same files.
 		request.Concurrency = 1
 	}
+	autoFinalize, autoMerge := resolveAutoFinalize(request, isolated)
 	plan := Plan{
 		Isolated:        isolated,
+		AutoFinalize:    autoFinalize,
+		AutoMerge:       autoMerge,
+		Epoch:           1,
 		ID:              newPlanID(),
 		ParentSessionID: request.ParentSessionID,
 		Title:           request.Title,
@@ -247,6 +255,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	for _, id := range evicted {
 		_ = s.store.Delete(id)
 	}
+	s.notifyPlan(snap.plan)
 	go s.run(ctx, plan.ID, request, epoch)
 	snapshot, _ := s.Get(plan.ID)
 	return snapshot, nil
@@ -331,6 +340,9 @@ func (s *Service) Cancel(id string) (Plan, error) {
 	var snap planSnapshot
 	if !terminal(run.plan.Status) {
 		run.plan.Status = StatusCancelled
+		if run.plan.FinalizeStatus == FinalizePending {
+			run.plan.FinalizeStatus = FinalizeSkipped
+		}
 		for i := range run.plan.Tasks {
 			if run.plan.Tasks[i].Status == StatusQueued {
 				run.plan.Tasks[i].Status = StatusCancelled
@@ -338,8 +350,13 @@ func (s *Service) Cancel(id string) (Plan, error) {
 		}
 		run.plan.UpdatedAt = time.Now().UnixMilli()
 		snap = snapshotLocked(run)
+	} else if run.plan.FinalizeStatus == FinalizePending {
+		run.plan.FinalizeStatus = FinalizeSkipped
+		run.plan.UpdatedAt = time.Now().UnixMilli()
+		snap = snapshotLocked(run)
 	}
 	cancel := run.cancel
+	run.cancel = nil
 	plan := clonePlan(run.plan)
 	// Collect live sessions before cancelling: a cancelled task marks itself
 	// cancelled at once and would otherwise drop out of the abort list.
@@ -351,7 +368,7 @@ func (s *Service) Cancel(id string) (Plan, error) {
 	}
 	s.mu.Unlock()
 	if snap.plan.ID != "" {
-		_ = s.persist(snap)
+		_ = s.persistAndNotify(snap)
 	}
 	if cancel != nil {
 		cancel()
@@ -385,6 +402,8 @@ func (s *Service) Retry(id string) (Plan, error) {
 		}
 	}
 	prevPlan := clonePlan(run.plan)
+	prevEpoch := run.epoch
+	prevCancel := run.cancel
 	request := PlanRequest{
 		Directory:       run.plan.Directory,
 		ParentSessionID: run.plan.ParentSessionID,
@@ -393,6 +412,8 @@ func (s *Service) Retry(id string) (Plan, error) {
 		Model:           run.plan.Model,
 		Provider:        run.plan.Provider,
 		Concurrency:     run.plan.Concurrency,
+		AutoFinalize:    boolPtr(run.plan.AutoFinalize),
+		AutoMerge:       boolPtr(run.plan.AutoMerge),
 		Tasks:           make([]TaskSpec, 0, len(run.plan.Tasks)),
 	}
 	for i := range run.plan.Tasks {
@@ -417,8 +438,13 @@ func (s *Service) Retry(id string) (Plan, error) {
 	run.plan.Status = StatusRunning
 	run.plan.Error = ""
 	run.plan.MergedAt = 0
+	run.plan.MergeError = ""
+	run.plan.FinalizeStatus = FinalizeNone
+	run.plan.FinalizeError = ""
+	run.plan.FinalizedAt = 0
 	run.plan.UpdatedAt = time.Now().UnixMilli()
 	run.epoch++
+	run.plan.Epoch = run.epoch
 	epoch := run.epoch
 	ctx, cancel := context.WithCancel(context.Background())
 	run.cancel = cancel
@@ -431,75 +457,17 @@ func (s *Service) Retry(id string) (Plan, error) {
 		s.mu.Lock()
 		if run.epoch == epoch {
 			run.plan = prevPlan
-			run.cancel = nil
+			run.epoch = prevEpoch
+			run.cancel = prevCancel
 		}
 		s.mu.Unlock()
 		return Plan{}, fmt.Errorf("could not persist orchestration plan: %w", err)
 	}
+	if prevCancel != nil {
+		prevCancel()
+	}
+	s.notifyPlan(snap.plan)
 	go s.run(ctx, id, request, epoch)
-	return plan, nil
-}
-
-// Merge folds the uncommitted changes of a succeeded isolated plan's leaf task
-// worktrees into targetSessionID (or the plan's ParentSessionID when omitted).
-func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
-	if s.sessions == nil {
-		return Plan{}, errors.New("convoy sessions are unavailable")
-	}
-	targetSessionID = strings.TrimSpace(targetSessionID)
-	s.mu.Lock()
-	run := s.plans[id]
-	if run == nil {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanNotFound
-	}
-	if run.plan.Status != StatusSucceeded {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanNotSucceeded
-	}
-	if !run.plan.Isolated {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanNotIsolated
-	}
-	if targetSessionID == "" {
-		targetSessionID = run.plan.ParentSessionID
-	}
-	if targetSessionID == "" {
-		s.mu.Unlock()
-		return Plan{}, ErrTargetSessionRequired
-	}
-	if run.plan.ParentSessionID != "" && targetSessionID != run.plan.ParentSessionID {
-		s.mu.Unlock()
-		return Plan{}, ErrTargetSessionMismatch
-	}
-	sources := leafSessionIDs(run.plan)
-	epoch := run.epoch
-	s.mu.Unlock()
-
-	if len(sources) > 0 {
-		if err := s.sessions.Merge(targetSessionID, sources); err != nil {
-			return Plan{}, err
-		}
-	}
-
-	s.mu.Lock()
-	run = s.plans[id]
-	if run == nil {
-		s.mu.Unlock()
-		return Plan{}, ErrPlanNotFound
-	}
-	var snap planSnapshot
-	if run.epoch == epoch {
-		now := time.Now().UnixMilli()
-		run.plan.MergedAt = now
-		run.plan.UpdatedAt = now
-		snap = snapshotLocked(run)
-	}
-	plan := clonePlan(run.plan)
-	s.mu.Unlock()
-	if snap.plan.ID != "" {
-		_ = s.persist(snap)
-	}
 	return plan, nil
 }
 
@@ -545,10 +513,15 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 		}
 		finished := len(running) == 0 && len(launch) == 0
 		if finished {
-			snap := s.finishLocked(id, epoch)
+			snap, shouldFinalize := s.finishLocked(id, epoch)
 			s.mu.Unlock()
 			if snap.plan.ID != "" {
-				_ = s.persist(snap)
+				_ = s.persistAndNotify(snap)
+			}
+			if shouldFinalize {
+				go s.finalizeParent(ctx, id, request, epoch)
+			} else {
+				s.releaseRunCancel(id, epoch)
 			}
 			return
 		}
@@ -559,7 +532,7 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 		}
 		s.mu.Unlock()
 		if snap.plan.ID != "" {
-			_ = s.persist(snap)
+			_ = s.persistAndNotify(snap)
 		}
 
 		for _, index := range launch {
@@ -660,7 +633,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			return
 		}
 		s.mu.Unlock()
-		_ = s.persist(snap)
+		_ = s.persistAndNotify(snap)
 	}
 	if ctx.Err() != nil {
 		s.completeTask(planID, epoch, taskID, sessionID, "", ctx.Err())
@@ -680,7 +653,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 		}
 		s.mu.Unlock()
 		if mergedSnap.plan.ID != "" {
-			_ = s.persist(mergedSnap)
+			_ = s.persistAndNotify(mergedSnap)
 		}
 	}
 	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPrompt(spec, isolated), request, isResume)
@@ -719,13 +692,13 @@ func (s *Service) completeTask(planID string, epoch int64, taskID, sessionID, su
 	run.plan.UpdatedAt = time.Now().UnixMilli()
 	snap := snapshotLocked(run)
 	s.mu.Unlock()
-	_ = s.persist(snap)
+	_ = s.persistAndNotify(snap)
 }
 
-func (s *Service) finishLocked(planID string, epoch int64) planSnapshot {
+func (s *Service) finishLocked(planID string, epoch int64) (planSnapshot, bool) {
 	run := s.plans[planID]
 	if run == nil || run.epoch != epoch {
-		return planSnapshot{}
+		return planSnapshot{}, false
 	}
 	status := StatusSucceeded
 	for _, task := range run.plan.Tasks {
@@ -746,8 +719,19 @@ func (s *Service) finishLocked(planID string, epoch int64) planSnapshot {
 		status = StatusCancelled
 	}
 	run.plan.Status = status
+	shouldFinalize := false
+	if status == StatusCancelled {
+		if run.plan.FinalizeStatus == FinalizePending {
+			run.plan.FinalizeStatus = FinalizeSkipped
+		}
+	} else if s.canAutoFinalizeLocked(run, epoch) {
+		run.plan.FinalizeStatus = FinalizePending
+		run.plan.FinalizeError = ""
+		run.plan.MergeError = ""
+		shouldFinalize = true
+	}
 	run.plan.UpdatedAt = time.Now().UnixMilli()
-	return snapshotLocked(run)
+	return snapshotLocked(run), shouldFinalize
 }
 
 func (s *Service) persist(snap planSnapshot) error {

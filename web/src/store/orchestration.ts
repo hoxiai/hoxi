@@ -10,6 +10,7 @@ import {
   mergeConvoyPlan as apiMergeConvoyPlan,
   retryConvoyPlan as apiRetryConvoyPlan,
   type ConvoyDraftRequest,
+  type ConvoyFinalizeStatus,
   type ConvoyPlan,
   type ConvoyPlanRequest,
   type ConvoyTaskSpec,
@@ -17,11 +18,13 @@ import {
   type ConvoyTaskStatus,
 } from "../services/orchestration-api";
 import { isAutoModel, resolveAutoModelTarget } from "./auto-models";
+import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
 import { sessionDirectory } from "./session-query";
 import { readStorageRecord, workspace, writeStorageJSON } from "./workspace-state";
 
 export type {
   ConvoyDraftRequest,
+  ConvoyFinalizeStatus,
   ConvoyPlan,
   ConvoyPlanRequest,
   ConvoyTaskSpec,
@@ -70,6 +73,61 @@ const [inlineConvoyByKey, setInlineConvoyByKey] = createSignal<Record<string, st
 const [spawnedPlansBySession, setSpawnedPlansBySession] = createSignal<
   Record<string, ConvoyPlan[]>
 >({});
+const MAX_CACHED_CONVOY_PLANS = 100;
+const [convoyPlansByID, setConvoyPlansByID] = createSignal<Record<string, ConvoyPlan>>({});
+const orchestrationRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cacheConvoyPlan(plan: ConvoyPlan): void {
+  const id = (plan?.id || "").trim();
+  if (!id) return;
+  setConvoyPlansByID((prev) => {
+    const next = { ...prev, [id]: plan };
+    const keys = Object.keys(next);
+    if (keys.length > MAX_CACHED_CONVOY_PLANS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_CACHED_CONVOY_PLANS)) {
+        delete next[oldKey];
+      }
+    }
+    return next;
+  });
+}
+
+export function getCachedConvoyPlan(planID: string | null | undefined): ConvoyPlan | undefined {
+  const id = (planID || "").trim();
+  if (!id) return undefined;
+  return convoyPlansByID()[id];
+}
+
+export function isConvoyPlanSettled(
+  plan: Pick<ConvoyPlan, "status" | "finalizeStatus">
+): boolean {
+  const terminal =
+    plan.status === "succeeded" ||
+    plan.status === "failed" ||
+    plan.status === "cancelled";
+  return terminal && plan.finalizeStatus !== "pending";
+}
+
+export function handleOrchestrationUpdatedEvent(payload?: {
+  planID?: string;
+  parentSessionID?: string;
+}): void {
+  const id = (payload?.planID || "").trim();
+  if (!id) return;
+  const existingTimer = orchestrationRefreshTimers.get(id);
+  if (existingTimer !== undefined) clearTimeout(existingTimer);
+  const timer = setTimeout(() => {
+    orchestrationRefreshTimers.delete(id);
+    void apiFetchConvoyPlan(id)
+      .then((plan) => {
+        cacheConvoyPlan(plan);
+        const owner = (plan.parentSessionID || payload?.parentSessionID || "").trim();
+        if (owner) recordSessionConvoyPlan(owner, plan);
+      })
+      .catch(() => {});
+  }, 150);
+  orchestrationRefreshTimers.set(id, timer);
+}
 
 export function getBoundInlineConvoyPlanID(cardKey: string): string | undefined {
   return inlineConvoyByKey()[cardKey];
@@ -99,6 +157,7 @@ export function clearBoundInlineConvoyPlan(cardKey: string): void {
 }
 
 export function recordSessionConvoyPlan(sessionID: string | null | undefined, plan: ConvoyPlan): void {
+  cacheConvoyPlan(plan);
   const sid = (sessionID || plan.parentSessionID || "").trim();
   if (!sid) return;
   setSpawnedPlansBySession((prev) => {
@@ -269,10 +328,12 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
     workspace.selectedModel ||
     workspace.defaultAI.model;
   if (!raw) return {};
-  const resolved = isAutoModel(raw)
-    ? resolveAutoModelTarget(raw, { advance: false, sessionID: sid || undefined })
-    : raw;
-  if (!resolved || isAutoModel(resolved)) return {};
+  const resolved = isOrchestratorModel(raw)
+    ? peekOrchestratorConcreteModel(sid || null)
+    : isAutoModel(raw)
+      ? resolveAutoModelTarget(raw, { advance: false, sessionID: sid || undefined })
+      : raw;
+  if (!resolved || isAutoModel(resolved) || isOrchestratorModel(resolved)) return {};
   return {
     ...(resolved.providerID ? { providerID: resolved.providerID } : {}),
     ...(resolved.modelID ? { model: resolved.modelID } : {}),
@@ -386,7 +447,7 @@ export async function spawnBackgroundSubtask(
   const selected = resolveConvoyModelForSession(sid);
   const created = await apiCreateConvoyPlan({
     directory: dir,
-    ...(sid ? { parentSessionID: sid } : {}),
+    ...(sid ? { parentSessionID: sid, autoFinalize: true, autoMerge: true } : {}),
     title,
     mode: "build",
     ...selected,
@@ -403,6 +464,7 @@ export function draftConvoyPlan(request: ConvoyDraftRequest): Promise<ConvoyPlan
 
 export async function createConvoyPlan(request: ConvoyPlanRequest): Promise<ConvoyPlan> {
   const created = await apiCreateConvoyPlan(request);
+  cacheConvoyPlan(created);
   if (request.parentSessionID) {
     recordSessionConvoyPlan(request.parentSessionID, created);
   }
@@ -417,20 +479,28 @@ export function fetchConvoyPlansForSession(sessionID: string): Promise<ConvoyPla
   return apiFetchConvoyPlansForSession(sessionID);
 }
 
-export function fetchConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  return apiFetchConvoyPlan(planID);
+export async function fetchConvoyPlan(planID: string): Promise<ConvoyPlan> {
+  const plan = await apiFetchConvoyPlan(planID);
+  cacheConvoyPlan(plan);
+  return plan;
 }
 
-export function cancelConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  return apiCancelConvoyPlan(planID);
+export async function cancelConvoyPlan(planID: string): Promise<ConvoyPlan> {
+  const plan = await apiCancelConvoyPlan(planID);
+  cacheConvoyPlan(plan);
+  return plan;
 }
 
-export function retryConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  return apiRetryConvoyPlan(planID);
+export async function retryConvoyPlan(planID: string): Promise<ConvoyPlan> {
+  const plan = await apiRetryConvoyPlan(planID);
+  cacheConvoyPlan(plan);
+  return plan;
 }
 
-export function mergeConvoyPlan(planID: string, sessionID?: string): Promise<ConvoyPlan> {
-  return apiMergeConvoyPlan(planID, sessionID);
+export async function mergeConvoyPlan(planID: string, sessionID?: string): Promise<ConvoyPlan> {
+  const plan = await apiMergeConvoyPlan(planID, sessionID);
+  cacheConvoyPlan(plan);
+  return plan;
 }
 
 export interface ConvoyHistoryLoader {

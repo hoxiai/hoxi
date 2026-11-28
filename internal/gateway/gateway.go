@@ -212,6 +212,9 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if g.scheduler != nil {
 			g.scheduler.ForgetSession(sessionID)
 		}
+		if g.orchestration != nil {
+			g.orchestration.ForgetParentSession(sessionID)
+		}
 	})
 	if g.codeIndex != nil {
 		g.codeIndex.SetEmbedder(providers)

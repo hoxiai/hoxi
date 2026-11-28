@@ -11,6 +11,100 @@ import (
 // turn to wind down before returning.
 const abortSettleTimeout = 10 * time.Second
 
+// ErrSessionNotFound reports that a target Hoxi session does not exist.
+var ErrSessionNotFound = errors.New("runner session not found")
+
+// startPrompt starts (or, for a busy OpenCode session, steers) one turn and
+// returns the HTTP status that describes the outcome. directory is the
+// caller's optional directory selector, checked against the session sandbox.
+func (s *Service) startPrompt(ctx context.Context, sessionID, directory string, body PromptRequest) (int, error) {
+	status, _, err := s.startPromptWithReceipt(ctx, sessionID, directory, body)
+	return status, err
+}
+
+// WaitSessionIdle blocks until sessionID has no active turn or subagent turn.
+// It returns ErrSessionNotFound if the session no longer exists, or ctx.Err()
+// if cancelled while waiting.
+func (s *Service) WaitSessionIdle(ctx context.Context, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return ErrSessionNotFound
+	}
+	waited := false
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, ok := s.store.Meta(sessionID); !ok {
+			return ErrSessionNotFound
+		}
+		if !s.isSessionBusy(sessionID) {
+			if waited {
+				timer := time.NewTimer(150 * time.Millisecond)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+					return ctx.Err()
+				}
+				if _, ok := s.store.Meta(sessionID); !ok {
+					return ErrSessionNotFound
+				}
+				if s.isSessionBusy(sessionID) {
+					continue
+				}
+			}
+			return nil
+		}
+		waited = true
+		s.mu.Lock()
+		ap := s.procs[sessionID]
+		s.mu.Unlock()
+		timer := time.NewTimer(250 * time.Millisecond)
+		if ap != nil {
+			select {
+			case <-ap.done:
+				timer.Stop()
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		} else {
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+// StartPromptIfIdle atomically checks that sessionID is idle under its
+// per-session turn lock and dispatches req without steering or aborting an
+// active user turn. Returns (false, nil) when the session is busy so the caller
+// can wait for idle and retry.
+func (s *Service) StartPromptIfIdle(ctx context.Context, sessionID string, req PromptRequest) (bool, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false, ErrSessionNotFound
+	}
+	unlock := s.turnMu.lock(sessionID)
+	defer unlock()
+	if _, ok := s.store.Meta(sessionID); !ok {
+		return false, ErrSessionNotFound
+	}
+	if s.isSessionBusy(sessionID) {
+		return false, nil
+	}
+	_, _, err := s.startPromptLocked(ctx, sessionID, "", req)
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // RunPromptAndWait submits one turn to a Hoxi conversation and blocks until the
 // turn ends, so in-process callers (convoys) get the same session plane as the
 // UI: store persistence, status bar, approval gates and stall watchdog. It

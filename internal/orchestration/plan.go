@@ -31,6 +31,8 @@ type PlanRequest struct {
 	Provider        string     `json:"providerID,omitempty"`
 	ProviderAlias   string     `json:"provider,omitempty"`
 	Concurrency     int        `json:"concurrency"`
+	AutoFinalize    *bool      `json:"autoFinalize,omitempty"`
+	AutoMerge       *bool      `json:"autoMerge,omitempty"`
 	Tasks           []TaskSpec `json:"tasks"`
 }
 
@@ -58,7 +60,15 @@ type Plan struct {
 	Model             string      `json:"model,omitempty"`
 	Concurrency       int         `json:"concurrency"`
 	Isolated          bool        `json:"isolated"` // every task runs in its own git worktree
+	AutoFinalize      bool        `json:"autoFinalize,omitempty"`
+	AutoMerge         bool        `json:"autoMerge,omitempty"`
+	Epoch             int64       `json:"epoch,omitempty"`
 	Status            string      `json:"status"`
+	FinalizeStatus    string      `json:"finalizeStatus,omitempty"`
+	FinalizedEpoch    int64       `json:"finalizedEpoch,omitempty"`
+	FinalizedAt       int64       `json:"finalizedAt,omitempty"`
+	FinalizeError     string      `json:"finalizeError,omitempty"`
+	MergeError        string      `json:"mergeError,omitempty"`
 	RestartPending    bool        `json:"restartPending,omitempty"`
 	RestartRecoveries int         `json:"restartRecoveries,omitempty"`
 	Tasks             []TaskState `json:"tasks"`
@@ -76,6 +86,28 @@ const (
 	StatusBlocked   = "blocked"
 	StatusCancelled = "cancelled"
 )
+
+const (
+	FinalizeNone       = ""
+	FinalizePending    = "pending"
+	FinalizeDispatched = "dispatched"
+	FinalizeSkipped    = "skipped"
+	FinalizeFailed     = "failed"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+func resolveAutoFinalize(req PlanRequest, isolated bool) (autoFinalize, autoMerge bool) {
+	if strings.TrimSpace(req.ParentSessionID) == "" {
+		return false, false
+	}
+	autoFinalize = req.AutoFinalize == nil || *req.AutoFinalize
+	if !autoFinalize {
+		return false, false
+	}
+	autoMerge = isolated && (req.AutoMerge == nil || *req.AutoMerge)
+	return autoFinalize, autoMerge
+}
 
 func normalizePlan(req PlanRequest) (PlanRequest, error) {
 	req.ParentSessionID = strings.TrimSpace(req.ParentSessionID)

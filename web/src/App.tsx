@@ -76,6 +76,7 @@ import {
   upsertMessagePart,
   waitForSurfaceOnboarding,
   workspace,
+  handleOrchestrationUpdatedEvent,
   handleScheduleUpdatedEvent,
   loadSchedules,
   refreshDesktopMemberAfterTurn,
@@ -466,6 +467,16 @@ function DesktopApp() {
               break;
             case "hoxi.schedule.updated":
               handleScheduleUpdatedEvent(evt.properties.scheduleID);
+              break;
+            case "hoxi.orchestration.updated":
+              handleOrchestrationUpdatedEvent(evt.properties);
+              if (
+                evt.properties.mergedAt &&
+                evt.properties.parentSessionID &&
+                evt.properties.parentSessionID === workspace.activeSessionID
+              ) {
+                scheduleRefreshWorktreeStatus(evt.properties.parentSessionID, 200);
+              }
               break;
             case "permission.asked":
               handleIncomingPermissionRequest(evt.properties);

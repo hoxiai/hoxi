@@ -4,7 +4,9 @@ import { Presence } from "../motion/Presence";
 import {
   CheckCircle2,
   ExternalLink,
+  GitMerge,
   LoaderCircle,
+  MessageSquareShare,
   MinusCircle,
   Play,
   Plus,
@@ -18,7 +20,10 @@ import {
 } from "lucide-solid";
 import { locale, t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
+import { ConvoyFinalizeBadge, ConvoyNoticeBanner } from "../timeline/inline-subtask-rows";
 import {
+  buildConvoyCompletionSummaryPrompt,
+  buildConvoyConflictResolutionPrompt,
   cancelConvoyPlan,
   createConvoyHistoryLoader,
   createConvoyPlan,
@@ -27,10 +32,15 @@ import {
   fetchConvoyPlan,
   formatConvoyElapsed,
   formatConvoyTaskTitle,
+  getCachedConvoyPlan,
+  isConvoyPlanSettled,
+  mergeConvoyPlan,
+  recordSessionConvoyPlan,
   resolveConvoyModelForSession,
   retryConvoyPlan,
   selectSession,
   sortConvoyTasksForMonitor,
+  submitSessionPrompt,
   summarizeConvoyPlanCounts,
   workspace,
   type ConvoyPlan,
@@ -101,10 +111,13 @@ export default function ConvoyModal(props: {
   const [draftedBy, setDraftedBy] = createSignal("");
   const [drafting, setDrafting] = createSignal(false);
   const [concurrency, setConcurrency] = createSignal(3);
+  const [autoFinalize, setAutoFinalize] = createSignal(true);
   const [plan, setPlan] = createSignal<ConvoyPlan | null>(null);
   const [history, setHistory] = createSignal<ConvoyPlan[]>([]);
   const [starting, setStarting] = createSignal(false);
   const [retrying, setRetrying] = createSignal(false);
+  const [merging, setMerging] = createSignal(false);
+  const [summarizing, setSummarizing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [nowMs, setNowMs] = createSignal(Date.now());
   let lastDirectory = "";
@@ -159,7 +172,7 @@ export default function ConvoyModal(props: {
       if (!plans || untrack(() => !props.open || (props.directory?.trim() ?? "") !== directory)) return;
       setHistory(plans);
       if (untrack(() => plan())) return;
-      const active = plans.find((item) => !isTerminal(item.status));
+      const active = plans.find((item) => !isConvoyPlanSettled(item));
       if (active) setPlan(active);
     });
   });
@@ -177,14 +190,24 @@ export default function ConvoyModal(props: {
     });
   });
 
+  // Mirror SSE-pushed plan snapshots into the open modal immediately
+  createEffect(() => {
+    const id = plan()?.id;
+    const cached = id ? getCachedConvoyPlan(id) : undefined;
+    if (cached && cached !== untrack(plan)) setPlan(cached);
+  });
+
   createEffect(() => {
     const current = plan();
-    if (!props.open || !current || isTerminal(current.status)) return;
+    if (!props.open || !current || isConvoyPlanSettled(current)) return;
     let disposed = false;
     const timer = setInterval(() => {
       fetchConvoyPlan(current.id)
         .then((next) => {
-          if (!disposed && untrack(() => plan())?.id === next.id) setPlan(next);
+          if (!disposed && untrack(() => plan())?.id === next.id) {
+            setPlan(next);
+            if (next.parentSessionID) recordSessionConvoyPlan(next.parentSessionID, next);
+          }
         })
         .catch(() => {});
     }, 1500);
@@ -320,7 +343,7 @@ export default function ConvoyModal(props: {
     try {
       const created = await createConvoyPlan({
         directory: dir,
-        ...(sid ? { parentSessionID: sid } : {}),
+        ...(sid ? { parentSessionID: sid, autoFinalize: autoFinalize(), autoMerge: autoFinalize() } : {}),
         ...(title().trim() ? { title: title().trim() } : {}),
         ...selected,
         concurrency: concurrency(),
@@ -331,6 +354,41 @@ export default function ConvoyModal(props: {
       setError(errorMessageOf(err, t("common.error")));
     } finally {
       setStarting(false);
+    }
+  };
+
+  const targetSessionID = () => plan()?.parentSessionID || workspace.activeSessionID || "";
+
+  const mergeIntoSession = async () => {
+    const current = plan();
+    const sid = targetSessionID();
+    if (!current || !sid || merging()) return;
+    setMerging(true);
+    setError(null);
+    try {
+      const updated = await mergeConvoyPlan(current.id, sid);
+      setPlan(updated);
+      recordSessionConvoyPlan(sid, updated);
+    } catch (err) {
+      setError(errorMessageOf(err, t("common.error")));
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const summarizeInChat = async () => {
+    const current = plan();
+    const sid = targetSessionID();
+    if (!current || !sid || summarizing()) return;
+    setSummarizing(true);
+    setError(null);
+    try {
+      await submitSessionPrompt(buildConvoyCompletionSummaryPrompt(current), sid);
+      props.onClose();
+    } catch (err) {
+      setError(errorMessageOf(err, t("common.error")));
+    } finally {
+      setSummarizing(false);
     }
   };
 
@@ -380,11 +438,19 @@ export default function ConvoyModal(props: {
             </button>
           </div>
 
-          <Show when={error()}>
-            <p class="border-b border-[var(--border-subtle)] px-3 py-2 text-[12px] text-[var(--danger-text)] break-words">
-              {plan() ? t("timeline.convoyRunError", { error: error() || "" }) : error()}
-            </p>
-          </Show>
+          <ConvoyNoticeBanner
+            error={error() ? (plan() ? t("timeline.convoyRunError", { error: error() || "" }) : error()) : null}
+            plan={plan()}
+            canResolveConflict={Boolean(plan() && targetSessionID())}
+            onResolveConflict={(err) => {
+              const p = plan();
+              const sid = targetSessionID();
+              if (!p || !sid) return;
+              setError(null);
+              void submitSessionPrompt(buildConvoyConflictResolutionPrompt(p, err), sid);
+              props.onClose();
+            }}
+          />
 
           <Show
             when={plan()}
@@ -492,7 +558,7 @@ export default function ConvoyModal(props: {
                   )}
                 </For>
 
-                <div class="mt-1 flex items-center gap-2">
+                <div class="mt-1 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={addTask}
@@ -500,6 +566,17 @@ export default function ConvoyModal(props: {
                   >
                     <Plus size={12} /> {t("timeline.convoyAddTask")}
                   </button>
+                  <Show when={workspace.activeSessionID}>
+                    <label class="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoFinalize()}
+                        onChange={(e) => setAutoFinalize(e.currentTarget.checked)}
+                        class="rounded accent-[var(--accent-primary)]"
+                      />
+                      <span>{t("timeline.inlineSubtasksAutoReport")}</span>
+                    </label>
+                  </Show>
                   <label class="ml-auto inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
                     {t("timeline.convoyConcurrency")}
                     <select
@@ -627,8 +704,9 @@ export default function ConvoyModal(props: {
                 </For>
               </div>
             </div>
-            <div class="flex items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2">
               <span class={`text-[12px] ${statusColor[plan()?.status ?? "queued"]}`}>{statusLabel(plan()?.status ?? "queued")}</span>
+              <ConvoyFinalizeBadge status={plan()?.finalizeStatus} compact />
               <Show when={!isTerminal(plan()?.status ?? "queued")}>
                 <button
                   type="button"
@@ -652,6 +730,46 @@ export default function ConvoyModal(props: {
                 </button>
               </Show>
               <div class="ml-auto flex items-center gap-2">
+                <Show when={plan()?.status === "succeeded" && plan()?.isolated && (plan()?.mergedAt || plan()?.finalizeStatus !== "pending") && targetSessionID()}>
+                  <Show
+                    when={!plan()?.mergedAt}
+                    fallback={
+                      <span class="inline-flex items-center gap-1 rounded-lg bg-[var(--ok-surface)]/70 px-2 py-1 text-[11px] font-medium text-[var(--ok-text)]">
+                        <CheckCircle2 size={11} />
+                        <span>{t("timeline.inlineSubtasksMergedBadge")}</span>
+                      </span>
+                    }
+                  >
+                    <button
+                      type="button"
+                      disabled={merging()}
+                      onClick={() => void mergeIntoSession()}
+                      class="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)]/60 px-2 py-1 text-[11.5px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-surface)] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Show when={!merging()} fallback={<LoaderCircle size={11} class="animate-spin" />}>
+                        <GitMerge size={11} />
+                      </Show>
+                      <span>{t("timeline.inlineSubtasksMergeBtn")}</span>
+                    </button>
+                  </Show>
+                </Show>
+                <Show when={isTerminal(plan()?.status ?? "queued") && plan()?.finalizeStatus !== "pending" && targetSessionID()}>
+                  <button
+                    type="button"
+                    disabled={summarizing()}
+                    onClick={() => void summarizeInChat()}
+                    class={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer ${
+                      plan()?.finalizeStatus === "dispatched"
+                        ? "border border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        : "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
+                    }`}
+                  >
+                    <Show when={!summarizing()} fallback={<LoaderCircle size={11} class="animate-spin" />}>
+                      <MessageSquareShare size={11} />
+                    </Show>
+                    <span>{t("timeline.inlineSubtasksSummarizeBtn")}</span>
+                  </button>
+                </Show>
                 <Show when={isTerminal(plan()?.status ?? "queued")}>
                   <button
                     type="button"

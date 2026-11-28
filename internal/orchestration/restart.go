@@ -27,11 +27,26 @@ func (s *Service) resumeOrRunSession(ctx context.Context, sessionID, prompt stri
 }
 
 func (s *Service) restorePlan(plan Plan, now int64) *planRun {
-	if terminal(plan.Status) {
-		return &planRun{plan: plan, seq: 1}
+	epoch := plan.Epoch
+	if epoch <= 0 {
+		epoch = 1
+		plan.Epoch = epoch
 	}
 	maxAgeMs := convoyRestartMaxAge.Milliseconds()
 	fresh := maxAgeMs <= 0 || (plan.UpdatedAt > 0 && now-plan.UpdatedAt <= maxAgeMs)
+	if terminal(plan.Status) {
+		if plan.FinalizeStatus == FinalizePending {
+			if plan.RestartPending && fresh && plan.RestartRecoveries < maxConvoyRestartRecoveries {
+				return &planRun{plan: plan, epoch: epoch, seq: 1}
+			}
+			plan.RestartPending = false
+			plan.FinalizeStatus = FinalizeFailed
+			plan.FinalizeError = interruptedError
+			plan.UpdatedAt = now
+			_ = s.store.SaveSeq(plan, 1)
+		}
+		return &planRun{plan: plan, epoch: epoch, seq: 1}
+	}
 	if plan.RestartPending && fresh && plan.RestartRecoveries < maxConvoyRestartRecoveries {
 		plan.Status = StatusRunning
 		plan.Error = ""
@@ -42,11 +57,15 @@ func (s *Service) restorePlan(plan Plan, now int64) *planRun {
 				plan.Tasks[i].Status = StatusQueued
 			}
 		}
-		return &planRun{plan: plan, seq: 1}
+		return &planRun{plan: plan, epoch: epoch, seq: 1}
 	}
 	plan.RestartPending = false
 	plan.Status = StatusFailed
 	plan.Error = interruptedError
+	if plan.FinalizeStatus == FinalizePending {
+		plan.FinalizeStatus = FinalizeFailed
+		plan.FinalizeError = interruptedError
+	}
 	for i := range plan.Tasks {
 		task := &plan.Tasks[i]
 		if task.Status == StatusRunning || task.Status == StatusQueued {
@@ -57,7 +76,7 @@ func (s *Service) restorePlan(plan Plan, now int64) *planRun {
 	}
 	plan.UpdatedAt = now
 	_ = s.store.SaveSeq(plan, 1)
-	return &planRun{plan: plan, seq: 1}
+	return &planRun{plan: plan, epoch: epoch, seq: 1}
 }
 
 // PrepareForRestart checkpoints every active convoy plan as RestartPending and
@@ -73,10 +92,19 @@ func (s *Service) PrepareForRestart() {
 
 	s.mu.Lock()
 	for _, run := range s.plans {
-		if run == nil || terminal(run.plan.Status) {
+		if run == nil {
+			continue
+		}
+		activeTasks := !terminal(run.plan.Status)
+		pendingFinalize := terminal(run.plan.Status) &&
+			run.plan.FinalizeStatus == FinalizePending &&
+			run.plan.AutoFinalize &&
+			strings.TrimSpace(run.plan.ParentSessionID) != ""
+		if !activeTasks && !pendingFinalize {
 			continue
 		}
 		run.epoch++
+		run.plan.Epoch = run.epoch
 		run.plan.RestartPending = true
 		run.plan.UpdatedAt = now
 		snaps = append(snaps, snapshotLocked(run))
@@ -105,18 +133,26 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		ctx = context.Background()
 	}
 	type pendingLaunch struct {
-		id    string
-		req   PlanRequest
-		epoch int64
-		ctx   context.Context
-		snap  planSnapshot
+		id           string
+		req          PlanRequest
+		epoch        int64
+		ctx          context.Context
+		snap         planSnapshot
+		finalizeOnly bool
 	}
 	var launches []pendingLaunch
 	now := time.Now().UnixMilli()
 
 	s.mu.Lock()
 	for id, run := range s.plans {
-		if run == nil || !run.plan.RestartPending || terminal(run.plan.Status) {
+		if run == nil || !run.plan.RestartPending {
+			continue
+		}
+		finalizeOnly := terminal(run.plan.Status) &&
+			run.plan.FinalizeStatus == FinalizePending &&
+			run.plan.AutoFinalize &&
+			strings.TrimSpace(run.plan.ParentSessionID) != ""
+		if terminal(run.plan.Status) && !finalizeOnly {
 			continue
 		}
 		req := PlanRequest{
@@ -127,6 +163,8 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 			Model:           run.plan.Model,
 			Provider:        run.plan.Provider,
 			Concurrency:     run.plan.Concurrency,
+			AutoFinalize:    boolPtr(run.plan.AutoFinalize),
+			AutoMerge:       boolPtr(run.plan.AutoMerge),
 			Tasks:           make([]TaskSpec, 0, len(run.plan.Tasks)),
 		}
 		for _, task := range run.plan.Tasks {
@@ -139,24 +177,32 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		}
 		run.plan.RestartPending = false
 		run.plan.RestartRecoveries++
-		run.plan.Status = StatusRunning
-		run.plan.Error = ""
+		if !finalizeOnly {
+			run.plan.Status = StatusRunning
+			run.plan.Error = ""
+		}
 		run.plan.UpdatedAt = now
 		run.epoch++
+		run.plan.Epoch = run.epoch
 		planCtx, cancel := context.WithCancel(ctx)
 		run.cancel = cancel
 		launches = append(launches, pendingLaunch{
-			id:    id,
-			req:   req,
-			epoch: run.epoch,
-			ctx:   planCtx,
-			snap:  snapshotLocked(run),
+			id:           id,
+			req:          req,
+			epoch:        run.epoch,
+			ctx:          planCtx,
+			snap:         snapshotLocked(run),
+			finalizeOnly: finalizeOnly,
 		})
 	}
 	s.mu.Unlock()
 
 	for _, item := range launches {
-		_ = s.persist(item.snap)
-		go s.run(item.ctx, item.id, item.req, item.epoch)
+		_ = s.persistAndNotify(item.snap)
+		if item.finalizeOnly {
+			go s.finalizeParent(item.ctx, item.id, item.req, item.epoch)
+		} else {
+			go s.run(item.ctx, item.id, item.req, item.epoch)
+		}
 	}
 }

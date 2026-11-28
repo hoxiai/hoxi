@@ -17,7 +17,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Sparkles,
   Square,
   Workflow,
 } from "lucide-solid";
@@ -33,8 +32,9 @@ import {
   errorMessageOf,
   fetchConvoyPlan,
   getBoundInlineConvoyPlanID,
+  getCachedConvoyPlan,
+  isConvoyPlanSettled,
   isConvoyPlanTerminal,
-  isSandboxMergeConflictError,
   isSessionBusy,
   isSubtaskRowExpanded,
   mergeConvoyPlan,
@@ -55,6 +55,8 @@ import {
 } from "../../store/workspace";
 import {
   CollapsibleSubtaskGroup,
+  ConvoyFinalizeBadge,
+  ConvoyNoticeBanner,
   convoyStatusColor,
   convoyStatusLabel,
   DraftSubtaskList,
@@ -96,7 +98,6 @@ export default function InlineSubtaskPlanCard(props: {
 
   let initializedSig = "";
   let fetchGen = 0;
-  const autoReportedPlans = new Set<string>();
 
   // Sync initial parsed tasks when the block finishes streaming
   createEffect(() => {
@@ -136,10 +137,17 @@ export default function InlineSubtaskPlanCard(props: {
       .catch(() => {});
   });
 
-  // Poll live status while the plan is running
+  // Mirror SSE-pushed plan snapshots into this card immediately
+  createEffect(() => {
+    const id = plan()?.id;
+    const cached = id ? getCachedConvoyPlan(id) : undefined;
+    if (cached && cached !== untrack(plan)) setPlan(cached);
+  });
+
+  // Poll live status while tasks are running or backend finalization is pending
   createEffect(() => {
     const current = plan();
-    if (!current || isConvoyPlanTerminal(current.status)) return;
+    if (!current || isConvoyPlanSettled(current)) return;
     const activeID = current.id;
     const ownerSessionID = sessionID();
     let disposed = false;
@@ -147,20 +155,8 @@ export default function InlineSubtaskPlanCard(props: {
       fetchConvoyPlan(activeID)
         .then((next) => {
           if (disposed || untrack(() => plan()?.id) !== next.id) return;
-          const prevStatus = untrack(() => plan()?.status);
           setPlan(next);
           recordSessionConvoyPlan(ownerSessionID, next);
-          if (
-            prevStatus &&
-            !isConvoyPlanTerminal(prevStatus) &&
-            isConvoyPlanTerminal(next.status) &&
-            untrack(autoReport) &&
-            ownerSessionID &&
-            !autoReportedPlans.has(next.id)
-          ) {
-            autoReportedPlans.add(next.id);
-            void submitSessionPrompt(buildConvoyCompletionSummaryPrompt(next), ownerSessionID);
-          }
         })
         .catch(() => {});
     }, 1500);
@@ -237,7 +233,7 @@ export default function InlineSubtaskPlanCard(props: {
     try {
       const created = await createConvoyPlan({
         directory: dir,
-        ...(sid ? { parentSessionID: sid } : {}),
+        ...(sid ? { parentSessionID: sid, autoFinalize: autoReport(), autoMerge: autoReport() } : {}),
         ...(title().trim() ? { title: title().trim() } : {}),
         mode: "build",
         ...selected,
@@ -319,7 +315,6 @@ export default function InlineSubtaskPlanCard(props: {
     if (!current || !sid || summarizing()) return;
     setSummarizing(true);
     try {
-      autoReportedPlans.add(current.id);
       await submitSessionPrompt(buildConvoyCompletionSummaryPrompt(current), sid);
     } catch (err) {
       setError(errorMessageOf(err, t("common.error")));
@@ -505,28 +500,18 @@ export default function InlineSubtaskPlanCard(props: {
           <PlanProgressBar counts={liveCounts()} />
         </Show>
 
-        <Show when={error()}>
-          <div class="flex items-center justify-between gap-2 flex-wrap border-b border-[var(--danger-border)] bg-[var(--danger-surface)]/60 px-3.5 py-1.5 text-[12px] text-[var(--danger-text)] break-words">
-            <span class="min-w-0 flex-1">{error()}</span>
-            <Show when={isSandboxMergeConflictError(error()) && plan() && sessionID()}>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = plan();
-                  const sid = sessionID();
-                  const err = error();
-                  if (!p || !sid || !err) return;
-                  setError(null);
-                  void submitSessionPrompt(buildConvoyConflictResolutionPrompt(p, err), sid);
-                }}
-                class="shrink-0 inline-flex items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              >
-                <Sparkles size={11} class="text-[var(--accent-primary)]" />
-                <span>{t("timeline.convoyResolveConflictWithAI")}</span>
-              </button>
-            </Show>
-          </div>
-        </Show>
+        <ConvoyNoticeBanner
+          error={error()}
+          plan={plan()}
+          canResolveConflict={Boolean(plan() && sessionID())}
+          onResolveConflict={(err) => {
+            const p = plan();
+            const sid = sessionID();
+            if (!p || !sid) return;
+            setError(null);
+            void submitSessionPrompt(buildConvoyConflictResolutionPrompt(p, err), sid);
+          }}
+        />
 
         {/* Body: Pre-launch vs Live Plan */}
         <Show
@@ -725,6 +710,7 @@ export default function InlineSubtaskPlanCard(props: {
                     when={
                       livePlan().status === "succeeded" &&
                       livePlan().isolated &&
+                      (livePlan().mergedAt || livePlan().finalizeStatus !== "pending") &&
                       sessionID()
                     }
                   >
@@ -754,12 +740,24 @@ export default function InlineSubtaskPlanCard(props: {
                     </Show>
                   </Show>
 
-                  <Show when={isConvoyPlanTerminal(livePlan().status) && sessionID()}>
+                  <ConvoyFinalizeBadge status={livePlan().finalizeStatus} />
+
+                  <Show
+                    when={
+                      isConvoyPlanTerminal(livePlan().status) &&
+                      livePlan().finalizeStatus !== "pending" &&
+                      sessionID()
+                    }
+                  >
                     <button
                       type="button"
                       disabled={summarizing()}
                       onClick={() => void onSummarizeInChat()}
-                      class="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                      class={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-40 cursor-pointer ${
+                        livePlan().finalizeStatus === "dispatched"
+                          ? "border border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          : "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
+                      }`}
                     >
                       <Show
                         when={!summarizing()}

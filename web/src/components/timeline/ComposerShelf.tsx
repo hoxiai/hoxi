@@ -25,6 +25,7 @@ import {
   formatConvoyElapsed,
   formatConvoyTaskTitle,
   getSessionSpawnedConvoyPlans,
+  isConvoyPlanSettled,
   isConvoyPlanTerminal,
   isSessionBusy,
   isSharedBranchNoticeDismissed,
@@ -51,7 +52,7 @@ import ApprovalGateCard from "../approval/ApprovalGateCard";
 import QuestionDock from "../approval/QuestionDock";
 import { FileIcon } from "../icons";
 import ChangedFilesSummary from "./ChangedFilesSummary";
-import { ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
+import { ConvoyFinalizeBadge, ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
 import PendingRequestRecoveryBanner from "./PendingRequestRecoveryBanner";
 import PlanFollowupBar from "./PlanFollowupBar";
 import RevertBanner from "./RevertBanner";
@@ -92,6 +93,9 @@ export default function ComposerShelf() {
   });
   const spawnedPlanIDs = createMemo(() => spawnedPlans().map((plan) => plan.id));
   const activeSpawnedPlans = createMemo(() =>
+    spawnedPlans().filter((p) => !isConvoyPlanSettled(p))
+  );
+  const runningSpawnedPlans = createMemo(() =>
     spawnedPlans().filter((p) => !isConvoyPlanTerminal(p.status))
   );
 
@@ -316,21 +320,23 @@ export default function ComposerShelf() {
                     <LoaderCircle size={12.5} class="animate-spin text-[var(--accent-primary)] shrink-0" />
                   </Show>
                   <span class="font-medium text-[var(--text-primary)]">
-                    {activeSpawnedPlans().length > 0
+                    {runningSpawnedPlans().length > 0
                       ? t("timeline.spawnedSubtasksShelfPill", {
-                          running: activeSpawnedPlans().reduce(
+                          running: runningSpawnedPlans().reduce(
                             (acc, p) => acc + p.tasks.filter((t) => t.status === "running").length,
                             0
-                          ) || activeSpawnedPlans().length,
+                          ) || runningSpawnedPlans().length,
                           total: spawnedPlans().reduce((acc, p) => acc + p.tasks.length, 0),
                         })
-                      : t("timeline.spawnedSubtasksShelfDone", {
-                          succeeded: spawnedPlans().reduce(
-                            (acc, p) => acc + p.tasks.filter((t) => t.status === "succeeded").length,
-                            0
-                          ),
-                          total: spawnedPlans().reduce((acc, p) => acc + p.tasks.length, 0),
-                        })}
+                      : activeSpawnedPlans().length > 0
+                        ? t("timeline.spawnedSubtasksShelfFinalizing")
+                        : t("timeline.spawnedSubtasksShelfDone", {
+                            succeeded: spawnedPlans().reduce(
+                              (acc, p) => acc + p.tasks.filter((t) => t.status === "succeeded").length,
+                              0
+                            ),
+                            total: spawnedPlans().reduce((acc, p) => acc + p.tasks.length, 0),
+                          })}
                   </span>
                   <span class="text-[var(--text-muted)] inline-flex items-center">
                     {subtasksExpanded() ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
@@ -371,6 +377,7 @@ export default function ComposerShelf() {
                                       currentPlan().status === "succeeded" &&
                                       currentPlan().isolated &&
                                       !currentPlan().mergedAt &&
+                                      currentPlan().finalizeStatus !== "pending" &&
                                       sessionID()
                                     }
                                   >
@@ -392,7 +399,14 @@ export default function ComposerShelf() {
                                       <span>{t("timeline.inlineSubtasksMergeBtn")}</span>
                                     </button>
                                   </Show>
-                                  <Show when={isConvoyPlanTerminal(currentPlan().status) && sessionID()}>
+                                  <ConvoyFinalizeBadge status={currentPlan().finalizeStatus} compact />
+                                  <Show
+                                    when={
+                                      isConvoyPlanTerminal(currentPlan().status) &&
+                                      currentPlan().finalizeStatus !== "pending" &&
+                                      sessionID()
+                                    }
+                                  >
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -402,7 +416,11 @@ export default function ComposerShelf() {
                                         setSubtasksExpanded(false);
                                         void submitSessionPrompt(buildConvoyCompletionSummaryPrompt(latest), sid);
                                       }}
-                                      class="inline-flex items-center gap-1 rounded bg-[var(--accent-primary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-foreground)] hover:opacity-90 cursor-pointer"
+                                      class={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                        currentPlan().finalizeStatus === "dispatched"
+                                          ? "border border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                          : "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
+                                      }`}
                                     >
                                       <MessageSquareShare size={10} />
                                       <span>{t("timeline.inlineSubtasksSummarizeBtn")}</span>

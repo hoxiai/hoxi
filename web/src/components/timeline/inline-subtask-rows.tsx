@@ -7,6 +7,7 @@ import {
   ExternalLink,
   LoaderCircle,
   MinusCircle,
+  Sparkles,
   Trash2,
   XCircle,
 } from "lucide-solid";
@@ -14,8 +15,11 @@ import { t } from "../../i18n";
 import {
   formatConvoyElapsed,
   formatConvoyTaskTitle,
+  isSandboxMergeConflictError,
   isSubtaskRowExpanded,
   toggleSubtaskRowExpanded,
+  type ConvoyFinalizeStatus,
+  type ConvoyPlan,
   type ConvoyPlanCounts,
   type ConvoyTaskState,
   type ConvoyTaskStatus,
@@ -431,5 +435,80 @@ export function CollapsibleSubtaskGroup(props: {
         </div>
       </Show>
     </div>
+  );
+}
+
+export function ConvoyFinalizeBadge(props: { status?: ConvoyFinalizeStatus; compact?: boolean }) {
+  return (
+    <>
+      <Show when={props.status === "pending"}>
+        <span
+          class={`inline-flex items-center gap-1 rounded-lg bg-[var(--accent-surface)]/70 font-medium text-[var(--accent-primary)] ${
+            props.compact ? "px-1.5 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]"
+          }`}
+        >
+          <LoaderCircle size={props.compact ? 10 : 11} class="animate-spin" />
+          <span>{t("timeline.inlineSubtasksFinalizingBadge")}</span>
+        </span>
+      </Show>
+      <Show when={props.status === "dispatched"}>
+        <span
+          class={`inline-flex items-center gap-1 rounded-lg bg-[var(--ok-surface)]/70 font-medium text-[var(--ok-text)] ${
+            props.compact ? "px-1.5 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]"
+          }`}
+        >
+          <CheckCircle2 size={props.compact ? 10 : 11} />
+          <span>{t("timeline.inlineSubtasksFinalizedBadge")}</span>
+        </span>
+      </Show>
+    </>
+  );
+}
+
+export function ConvoyNoticeBanner(props: {
+  error: string | null;
+  plan: ConvoyPlan | null;
+  canResolveConflict: boolean;
+  onResolveConflict: (err: string) => void;
+}) {
+  const message = createMemo(() => {
+    if (props.error) return props.error;
+    const p = props.plan;
+    if (!p) return null;
+    if (p.finalizeError) return t("timeline.inlineSubtasksFinalizeFailed", { error: p.finalizeError });
+    if (!p.mergedAt && p.mergeError) {
+      return p.finalizeStatus === "dispatched"
+        ? t("timeline.inlineSubtasksMergeConflictNotice")
+        : p.mergeError;
+    }
+    return null;
+  });
+
+  const conflictError = createMemo(() => {
+    const raw = props.error || props.plan?.mergeError || "";
+    if (!raw || !props.canResolveConflict || props.plan?.finalizeStatus === "dispatched") return "";
+    return isSandboxMergeConflictError(raw) ? raw : "";
+  });
+
+  return (
+    <Show when={message()}>
+      {(text) => (
+        <div class="flex items-center justify-between gap-2 flex-wrap border-b border-[var(--danger-border)] bg-[var(--danger-surface)]/60 px-3.5 py-1.5 text-[12px] text-[var(--danger-text)] break-words">
+          <span class="min-w-0 flex-1">{text()}</span>
+          <Show when={conflictError()}>
+            {(err) => (
+              <button
+                type="button"
+                onClick={() => props.onResolveConflict(err())}
+                class="shrink-0 inline-flex items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <Sparkles size={11} class="text-[var(--accent-primary)]" />
+                <span>{t("timeline.convoyResolveConflictWithAI")}</span>
+              </button>
+            )}
+          </Show>
+        </div>
+      )}
+    </Show>
   );
 }

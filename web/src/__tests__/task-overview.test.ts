@@ -16,10 +16,13 @@ import {
   formatConvoyElapsed,
   formatConvoyTaskTitle,
   getBoundInlineConvoyPlanID,
+  getCachedConvoyPlan,
+  isConvoyPlanSettled,
   isSubtaskPlanCodeBlockLang,
   isSubtaskRowExpanded,
   parseSubtaskPlanBlock,
   parseSubtasksCommand,
+  recordSessionConvoyPlan,
   setSubtaskRowsExpanded,
   setWorkspace,
   sortConvoyTasksForMonitor,
@@ -494,5 +497,24 @@ describe("unified task overview", () => {
     setSubtaskRowsExpanded([rowKey, "live:plan_test:task-2"], false);
     assertEqual(isSubtaskRowExpanded(rowKey), false);
     assertEqual(isSubtaskRowExpanded("live:plan_test:task-2"), false);
+
+    assertEqual(isConvoyPlanSettled({ status: "running" }), false);
+    assertEqual(isConvoyPlanSettled({ status: "succeeded", finalizeStatus: "pending" }), false);
+    assertEqual(isConvoyPlanSettled({ status: "failed", finalizeStatus: "pending" }), false);
+    assertEqual(isConvoyPlanSettled({ status: "succeeded", finalizeStatus: "dispatched" }), true);
+    assertEqual(isConvoyPlanSettled({ status: "cancelled", finalizeStatus: "skipped" }), true);
+    assertEqual(isConvoyPlanSettled({ status: "succeeded" }), true);
+
+    const cachedPlan = convoyPlan({
+      id: "plan_cached_finalize",
+      parentSessionID: "ses_parent_cache",
+      status: "succeeded",
+      finalizeStatus: "dispatched",
+      mergedAt: 42,
+      tasks: [{ id: "t1", prompt: "done", status: "succeeded" }],
+    });
+    recordSessionConvoyPlan("ses_parent_cache", cachedPlan);
+    assertEqual(getCachedConvoyPlan("plan_cached_finalize")?.finalizeStatus, "dispatched");
+    assertEqual(getCachedConvoyPlan("plan_cached_finalize")?.mergedAt, 42);
   });
 });

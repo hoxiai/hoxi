@@ -160,17 +160,13 @@ type PromptModel struct {
 	ModelID    string `json:"modelID"`
 }
 
-// startPrompt starts (or, for a busy OpenCode session, steers) one turn and
-// returns the HTTP status that describes the outcome. directory is the
-// caller's optional directory selector, checked against the session sandbox.
-func (s *Service) startPrompt(ctx context.Context, sessionID, directory string, body PromptRequest) (int, error) {
-	status, _, err := s.startPromptWithReceipt(ctx, sessionID, directory, body)
-	return status, err
-}
-
 func (s *Service) startPromptWithReceipt(ctx context.Context, sessionID, directory string, body PromptRequest) (int, PromptReceipt, error) {
 	unlock := s.turnMu.lock(sessionID)
 	defer unlock()
+	return s.startPromptLocked(ctx, sessionID, directory, body)
+}
+
+func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory string, body PromptRequest) (int, PromptReceipt, error) {
 
 	clientReqID := strings.TrimSpace(body.ClientRequestID)
 	if s.ledger != nil && s.ledger.LoadErr() != nil {

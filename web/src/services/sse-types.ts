@@ -20,6 +20,7 @@ export interface SessionCapabilities {
 export interface SessionInfo {
   id: string;
   title: string;
+  titleUpdatedAt?: number;
   slug?: string;
   projectID?: string;
   parentID?: string;
@@ -442,6 +443,16 @@ export type HoxiEvent =
       type: "hoxi.schedule.updated";
       properties: {
         scheduleID?: string;
+      };
+    }
+  | {
+      type: "hoxi.orchestration.updated";
+      properties: {
+        planID?: string;
+        parentSessionID?: string;
+        status?: string;
+        finalizeStatus?: string;
+        mergedAt?: number;
       };
     };
 

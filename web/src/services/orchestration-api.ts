@@ -9,6 +9,8 @@ export type ConvoyTaskStatus =
   | "blocked"
   | "cancelled";
 
+export type ConvoyFinalizeStatus = "" | "pending" | "dispatched" | "skipped" | "failed";
+
 export interface ConvoyTaskSpec {
   id: string;
   title?: string;
@@ -36,7 +38,15 @@ export interface ConvoyPlan {
   concurrency: number;
   /** True when every task runs in its own git worktree (false: shared folder, serial). */
   isolated?: boolean;
+  autoFinalize?: boolean;
+  autoMerge?: boolean;
+  epoch?: number;
   status: ConvoyTaskStatus;
+  finalizeStatus?: ConvoyFinalizeStatus;
+  finalizedEpoch?: number;
+  finalizedAt?: number;
+  finalizeError?: string;
+  mergeError?: string;
   tasks: ConvoyTaskState[];
   createdAt: number;
   updatedAt: number;
@@ -53,6 +63,8 @@ export interface ConvoyPlanRequest {
   providerID?: string;
   provider?: string;
   concurrency: number;
+  autoFinalize?: boolean;
+  autoMerge?: boolean;
   tasks: ConvoyTaskSpec[];
 }
 

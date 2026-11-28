@@ -7,6 +7,7 @@ import {
   fetchConvoyPlans,
   fetchConvoyPlansForSession,
   formatConvoyTaskTitle,
+  isConvoyPlanSettled,
   type ConvoyPlan,
   type ConvoyTaskStatus,
 } from "./orchestration";
@@ -318,10 +319,10 @@ export async function loadTaskOverviewPlans(
 
 export const TASK_OVERVIEW_POLL_MS = 2500;
 
-/** Polls while any loaded plan is still active. Returns the stop function. */
+/** Polls while any loaded plan is still active or pending finalization. Returns the stop function. */
 export function startTaskOverviewPolling(directory: string, sessionIDs: readonly string[]): () => void {
   const timer = setInterval(() => {
-    if (!taskOverviewPlans().some((plan) => !isConvoyPlanTerminal(plan.status))) return;
+    if (!taskOverviewPlans().some((plan) => !isConvoyPlanSettled(plan))) return;
     void loadTaskOverviewPlans(directory, sessionIDs);
   }, TASK_OVERVIEW_POLL_MS);
   return () => clearInterval(timer);

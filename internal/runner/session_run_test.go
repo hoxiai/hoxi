@@ -181,3 +181,79 @@ func TestRunPromptAndWaitAbortsOnCancel(t *testing.T) {
 		t.Fatal("cancelled turn is still running")
 	}
 }
+
+func TestStartPromptIfIdleDoesNotSteerBusySession(t *testing.T) {
+	t.Parallel()
+	var aborts atomic.Int32
+	hold := make(chan struct{})
+	engine := fakeTurnEngine(t, "first reply", hold, &aborts)
+	svc, id := newRunTestService(t, engine.URL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Start a blocking turn on the session.
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := svc.RunPromptAndWait(ctx, id, PromptRequest{Text: "user active turn", Agent: "build"})
+		firstDone <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.IsSessionBusy(id) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !svc.IsSessionBusy(id) {
+		close(hold)
+		t.Fatal("expected session to become busy")
+	}
+
+	// StartPromptIfIdle must return (false, nil) and NOT steer or abort the active turn.
+	dispatched, err := svc.StartPromptIfIdle(ctx, id, PromptRequest{Text: "convoy wrap-up", Agent: "build"})
+	if err != nil {
+		close(hold)
+		t.Fatalf("StartPromptIfIdle while busy returned error: %v", err)
+	}
+	if dispatched {
+		close(hold)
+		t.Fatal("StartPromptIfIdle must not dispatch while session is busy")
+	}
+	if aborts.Load() != 0 {
+		close(hold)
+		t.Fatalf("StartPromptIfIdle must not abort active turn, aborts=%d", aborts.Load())
+	}
+
+	// WaitSessionIdle must wait until the active turn completes.
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- svc.WaitSessionIdle(ctx, id)
+	}()
+	select {
+	case wErr := <-waitDone:
+		close(hold)
+		t.Fatalf("WaitSessionIdle returned while session was still busy: %v", wErr)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(hold)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first turn failed: %v", err)
+	}
+	if err := <-waitDone; err != nil {
+		t.Fatalf("WaitSessionIdle after release: %v", err)
+	}
+
+	// Now StartPromptIfIdle must succeed.
+	dispatched, err = svc.StartPromptIfIdle(ctx, id, PromptRequest{Text: "convoy wrap-up", Agent: "build"})
+	if err != nil || !dispatched {
+		t.Fatalf("StartPromptIfIdle after idle: dispatched=%v err=%v", dispatched, err)
+	}
+	if err := svc.WaitSessionIdle(ctx, id); err != nil {
+		t.Fatalf("WaitSessionIdle after wrap-up: %v", err)
+	}
+	if err := svc.WaitSessionIdle(ctx, "ses_does_not_exist"); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("WaitSessionIdle missing session = %v, want ErrSessionNotFound", err)
+	}
+}

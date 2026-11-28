@@ -149,6 +149,30 @@ func (s *Service) BroadcastScheduleUpdated(scheduleID string) {
 	})
 }
 
+// BroadcastOrchestrationUpdated notifies connected SSE clients that a convoy plan changed.
+func (s *Service) BroadcastOrchestrationUpdated(planID, parentSessionID, status, finalizeStatus string, mergedAt int64) {
+	if s == nil {
+		return
+	}
+	props := map[string]interface{}{
+		"planID": strings.TrimSpace(planID),
+		"status": strings.TrimSpace(status),
+	}
+	if sid := strings.TrimSpace(parentSessionID); sid != "" {
+		props["parentSessionID"] = sid
+	}
+	if fs := strings.TrimSpace(finalizeStatus); fs != "" {
+		props["finalizeStatus"] = fs
+	}
+	if mergedAt > 0 {
+		props["mergedAt"] = mergedAt
+	}
+	s.broadcast("", SSEEvent{
+		Type:       "hoxi.orchestration.updated",
+		Properties: props,
+	})
+}
+
 func (s *Service) resolveSessionContextBlock(sessionID, directory string) string {
 	if s == nil {
 		return ""
