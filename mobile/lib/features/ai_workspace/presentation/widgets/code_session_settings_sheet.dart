@@ -81,21 +81,26 @@ class _CodeSessionSettingsSheetState
     }
     final execChanged =
         _selectedExecutorId != null && _selectedExecutorId != session.agentName;
-    if (model != session.providerModel ||
-        effort != session.reasoningEffort ||
-        execChanged) {
+    final modelChanged = model != session.providerModel || execChanged;
+    final effortChanged = effort != session.reasoningEffort;
+    if (modelChanged || effortChanged) {
       final modelUpdated = await controller.updateSessionModel(
-        model: (model == session.providerModel && !execChanged) ? null : model,
-        executorId: _selectedExecutorId,
-        reasoningEffort: effort == session.reasoningEffort ? null : effort,
+        model: modelChanged ? model : null,
+        executorId: modelChanged ? _selectedExecutorId : null,
+        reasoningEffort: effortChanged ? effort : null,
       );
-      if (modelUpdated && model.isNotEmpty) {
-        unawaited(
-          CodeModelCatalog.saveLastSelection(
-            model: model,
-            executorId: _selectedExecutorId ?? session.agentName,
-          ),
-        );
+      if (modelUpdated) {
+        if (modelChanged && model.isNotEmpty) {
+          unawaited(
+            CodeModelCatalog.saveLastSelection(
+              model: model,
+              executorId: _selectedExecutorId ?? session.agentName,
+              reasoningEffort: effortChanged ? effort : null,
+            ),
+          );
+        } else if (effortChanged) {
+          unawaited(CodeModelCatalog.saveLastEffort(effort));
+        }
       }
       success = modelUpdated && success;
     }

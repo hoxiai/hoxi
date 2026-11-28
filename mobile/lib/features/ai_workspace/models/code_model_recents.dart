@@ -36,16 +36,20 @@ class CodeModelRecents {
       'hoxi.ai_workspace.last_selected_model_v1';
   static const String lastExecutorPrefKey =
       'hoxi.ai_workspace.last_selected_executor_v1';
+  static const String lastEffortPrefKey =
+      'hoxi.ai_workspace.last_selected_effort_v1';
   static const String recentModelsPrefKey =
       'hoxi.ai_workspace.recent_models_v1';
 
   static SharedPreferences? _cachedPrefs;
   static String _lastSelectedModel = '';
   static String _lastSelectedExecutorId = '';
+  static String _lastSelectedEffort = '';
   static List<CodeRecentModelEntry> _recentModels = const [];
 
   static String get lastSelectedModel => _lastSelectedModel;
   static String get lastSelectedExecutorId => _lastSelectedExecutorId;
+  static String get lastSelectedEffort => _lastSelectedEffort;
   static List<CodeRecentModelEntry> get recentModels =>
       List.unmodifiable(_recentModels);
 
@@ -55,6 +59,7 @@ class CodeModelRecents {
       _lastSelectedModel = (prefs.getString(lastModelPrefKey) ?? '').trim();
       _lastSelectedExecutorId = (prefs.getString(lastExecutorPrefKey) ?? '')
           .trim();
+      _lastSelectedEffort = (prefs.getString(lastEffortPrefKey) ?? '').trim();
       _recentModels = _decodeRecentList(prefs.getString(recentModelsPrefKey));
       if (_recentModels.isEmpty && _lastSelectedModel.isNotEmpty) {
         _recentModels = [
@@ -101,6 +106,9 @@ class CodeModelRecents {
         _lastSelectedModel = savedModel;
         _lastSelectedExecutorId = savedExec;
       }
+      if (prefs.containsKey(lastEffortPrefKey)) {
+        _lastSelectedEffort = (prefs.getString(lastEffortPrefKey) ?? '').trim();
+      }
       final parsed = _decodeRecentList(prefs.getString(recentModelsPrefKey));
       if (parsed.isNotEmpty) {
         _recentModels = parsed;
@@ -132,6 +140,7 @@ class CodeModelRecents {
   static Future<void> save({
     required String model,
     String? executorId,
+    String? reasoningEffort,
   }) async {
     final trimmedModel = model.trim();
     if (trimmedModel.isEmpty) return;
@@ -139,6 +148,9 @@ class CodeModelRecents {
     _lastSelectedModel = trimmedModel;
     if (trimmedExec.isNotEmpty) {
       _lastSelectedExecutorId = trimmedExec;
+    }
+    if (reasoningEffort != null) {
+      _lastSelectedEffort = reasoningEffort.trim();
     }
     final nextEntry = CodeRecentModelEntry(
       model: trimmedModel,
@@ -151,6 +163,10 @@ class CodeModelRecents {
         final persisted = _decodeRecentList(
           prefs.getString(recentModelsPrefKey),
         );
+        if (reasoningEffort == null) {
+          _lastSelectedEffort =
+              (prefs.getString(lastEffortPrefKey) ?? '').trim();
+        }
         _cachedPrefs = prefs;
         var merged = persisted;
         for (final item in _recentModels.reversed) {
@@ -162,6 +178,14 @@ class CodeModelRecents {
       if (trimmedExec.isNotEmpty) {
         await prefs.setString(lastExecutorPrefKey, trimmedExec);
       }
+      if (reasoningEffort != null) {
+        final trimmedEffort = reasoningEffort.trim();
+        if (trimmedEffort.isEmpty) {
+          await prefs.remove(lastEffortPrefKey);
+        } else {
+          await prefs.setString(lastEffortPrefKey, trimmedEffort);
+        }
+      }
       await prefs.setString(
         recentModelsPrefKey,
         jsonEncode(_recentModels.map((e) => e.toJson()).toList()),
@@ -169,15 +193,34 @@ class CodeModelRecents {
     } catch (_) {}
   }
 
+  static Future<void> saveEffort(String reasoningEffort) async {
+    final trimmed = reasoningEffort.trim();
+    _lastSelectedEffort = trimmed;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!identical(_cachedPrefs, prefs)) {
+        _syncPrefsScope(prefs);
+        _lastSelectedEffort = trimmed;
+      }
+      if (trimmed.isEmpty) {
+        await prefs.remove(lastEffortPrefKey);
+      } else {
+        await prefs.setString(lastEffortPrefKey, trimmed);
+      }
+    } catch (_) {}
+  }
+
   static Future<void> clear() async {
     _lastSelectedModel = '';
     _lastSelectedExecutorId = '';
+    _lastSelectedEffort = '';
     _recentModels = const [];
     try {
       final prefs = await SharedPreferences.getInstance();
       _cachedPrefs = prefs;
       await prefs.remove(lastModelPrefKey);
       await prefs.remove(lastExecutorPrefKey);
+      await prefs.remove(lastEffortPrefKey);
       await prefs.remove(recentModelsPrefKey);
     } catch (_) {}
   }

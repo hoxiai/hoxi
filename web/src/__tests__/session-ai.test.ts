@@ -134,7 +134,7 @@ describe("session AI configuration", () => {
       const expected: SessionAIConfig = { model: configA.model, agent: "user-patched-agent", effort: "low" };
       assertDisplayed(expected);
       assertDeepEqual(initialSessionAI()[a], expected);
-      assertDeepEqual(workspace.defaultAI, defaults);
+      assertDeepEqual(workspace.defaultAI, { ...defaults, effort: "low" });
       assertEqual(workspace.loadingMessagesBySession[a], false);
       restoreSessionAI(a, [turn(a, { ...configB.model!, agent: "stale-agent" })]);
       assertDeepEqual(sessionAIConfig(a), expected);
@@ -322,7 +322,12 @@ describe("session AI configuration", () => {
       await selectSession(a);
       assertDisplayed(configA);
       assertDeepEqual(sessionAIConfig(b), configB);
-      assertDeepEqual(workspace.defaultAI, defaults);
+      // Viewing historical session A must not overwrite the last manually selected defaults from B.
+      assertDeepEqual(workspace.defaultAI, {
+        model: configB.model,
+        agent: defaults.agent,
+        effort: configB.effort,
+      });
       await selectSession(b);
       assertDisplayed(configB);
     });
@@ -340,7 +345,7 @@ describe("session AI configuration", () => {
     });
   });
 
-  it("changes defaults only for new sessions and persists default model and effort separately", async () => {
+  it("carries the last manually selected model and effort into new sessions while keeping existing sessions isolated", async () => {
     await withAIFixture((a, b, storage) => {
       initializeSessionAI(a);
       setWorkspace("activeSessionID", null);
@@ -356,9 +361,15 @@ describe("session AI configuration", () => {
       setWorkspace("activeSessionID", a);
       selectModel(configA.model!);
       setReasoningEffort(configA.effort);
-      assertDeepEqual(workspace.defaultAI, configB);
-      assertEqual(storage.getItem(EFFORT_KEY), configB.effort);
-      assertDeepEqual(JSON.parse(storage.getItem(SELECTED_MODEL_KEY)!), configB.model);
+      // Session B keeps its own config while new sessions inherit A's latest model and effort.
+      assertDeepEqual(sessionAIConfig(b), configB);
+      assertDeepEqual(workspace.defaultAI, {
+        model: configA.model,
+        agent: configB.agent,
+        effort: configA.effort,
+      });
+      assertEqual(storage.getItem(EFFORT_KEY), configA.effort);
+      assertDeepEqual(JSON.parse(storage.getItem(SELECTED_MODEL_KEY)!), configA.model);
     });
   });
 
@@ -593,6 +604,15 @@ describe("session AI configuration", () => {
       setReasoningEffort("high");
       assertEqual(workspace.reasoningEffort, "high");
       assertDeepEqual(workspace.selectedModel, { providerID: "antigravity", modelID: "gemini-3-pro-high" });
+      assertDeepEqual(workspace.defaultAI.model, { providerID: "antigravity", modelID: "gemini-3-pro-high" });
+      assertEqual(workspace.defaultAI.effort, "high");
+
+      // Changing effort in a historical Antigravity session must not hijack an unrelated default model.
+      setWorkspace("defaultAI", "model", defaults.model);
+      setReasoningEffort("low");
+      assertDeepEqual(workspace.selectedModel, { providerID: "antigravity", modelID: "gemini-3-pro-low" });
+      assertEqual(workspace.defaultAI.effort, "low");
+      assertDeepEqual(workspace.defaultAI.model, defaults.model);
     });
   });
 
@@ -611,10 +631,11 @@ describe("session AI configuration", () => {
       assertEqual(workspace.activeMode, "build");
       assertDeepEqual(workspace.selectedModel, { providerID: "default-provider", modelID: "default-model" });
 
-      // Switch to plan mode which has a dedicated model
+      // Switch to plan mode which has a dedicated model — must not overwrite new-session default model
       setActiveAgent("plan", a);
       assertEqual(workspace.activeMode, "plan");
       assertDeepEqual(workspace.selectedModel, { providerID: "anthropic", modelID: "claude-3-7-sonnet" });
+      assertDeepEqual(workspace.defaultAI.model, { providerID: "default-provider", modelID: "default-model" });
 
       // Switch back to build mode which follows default
       setActiveAgent("build", a);

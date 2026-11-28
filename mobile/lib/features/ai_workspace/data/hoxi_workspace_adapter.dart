@@ -247,12 +247,19 @@ class HoxiWorkspaceAdapter {
     final now = DateTime.now();
     final effectiveTitle = resolvedTitle.isEmpty ? 'New Session' : resolvedTitle;
 
+    final matchedExec = execs.where((e) => e.id == runtime).firstOrNull;
+    final initialEffort = CodeReasoningEffort.clamp(
+      CodeModelCatalog.lastSelectedEffort,
+      CodeReasoningEffort.forModel(resolvedModelId, executor: matchedExec, executorId: runtime),
+    );
     final canSteer = data['canSteer'] == true || runtime == 'native';
     _sessionsById[intId] = _HoxiSessionRef(
       hoxiId: hoxiId, directory: sessionDir, projectDir: workDir,
       projectId: proj?.id ?? projectId, runtime: runtime, title: effectiveTitle,
       sandboxMode: isolated ? 'worktree' : 'local', branch: branch,
-      modelId: resolvedModelId, hasLocalModelOverride: resolvedModelId.isNotEmpty,
+      modelId: resolvedModelId, reasoningEffort: initialEffort,
+      hasLocalModelOverride: resolvedModelId.isNotEmpty,
+      hasLocalEffortOverride: initialEffort.isNotEmpty,
       approvalPolicy: approvalPolicy, canSteer: canSteer, createdAt: now, updatedAt: now,
     );
 
@@ -261,7 +268,8 @@ class HoxiWorkspaceAdapter {
       agentName: runtime, workDir: sessionDir, sourceWorkDir: workDir,
       worktreeBranch: branch, isolationMode: isolated ? 'worktree' : 'local',
       status: 'active', currentStage: 'idle', approvalPolicy: approvalPolicy,
-      providerModel: resolvedModelId, lastTaskId: intId, currentTaskTitle: effectiveTitle,
+      providerModel: resolvedModelId, reasoningEffort: initialEffort,
+      lastTaskId: intId, currentTaskTitle: effectiveTitle,
       canSteer: canSteer, createdAt: now, updatedAt: now, lastInstructionAt: now,
     );
   }
@@ -443,7 +451,11 @@ class HoxiWorkspaceAdapter {
     );
     _sessionsById[sessionId] = updated;
     if ((model != null || hasExecArg) && nextModel.isNotEmpty) {
-      unawaited(CodeModelCatalog.saveLastSelection(model: nextModel, executorId: nextRuntime));
+      unawaited(CodeModelCatalog.saveLastSelection(
+        model: nextModel, executorId: nextRuntime, reasoningEffort: reasoningEffort,
+      ));
+    } else if (reasoningEffort != null) {
+      unawaited(CodeModelCatalog.saveLastEffort(reasoningEffort));
     }
     if (nextRuntime != ref.runtime || (model != null && nextModel != ref.modelId)) {
       await _syncSessionRuntime(ref.hoxiId, ref.directory, nextRuntime, nextModel);

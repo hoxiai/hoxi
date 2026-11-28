@@ -40,6 +40,7 @@ import {
   writeStorageJSON,
   type ReasoningEffort,
   type SelectedModel,
+  type SessionAIConfig,
 } from "./workspace-state";
 
 export const MASKED_SECRET = "********";
@@ -198,6 +199,13 @@ export function shouldAutoExpandConnectedModels(
   return quickCount === 0 || totalConnected <= COMPACT_CONNECTED_MODEL_THRESHOLD;
 }
 
+function canPersistDefaultModelSelection(model: SelectedModel): boolean {
+  if (!model?.providerID || !model?.modelID) return false;
+  if (model.providerID === ORCHESTRATOR_PROVIDER_ID) return true;
+  if (workspace.providers.length === 0) return true;
+  return isModelSelectionValid(model);
+}
+
 export function selectModel(model: SelectedModel, autoRetryOnError = true) {
   const sid = workspace.activeSessionID;
   const prev = sid ? sessionAIConfig(sid) : workspace.defaultAI;
@@ -221,8 +229,15 @@ export function selectModel(model: SelectedModel, autoRetryOnError = true) {
   if (!sid) {
     writeStorageJSON(SELECTED_MODEL_KEY, model);
     if (patch.effort !== undefined) writeStorageItem(EFFORT_KEY, patch.effort);
-  } else if (autoRetryOnError && changed) {
-    applyManualModelSwitchToSession(sid, model, patch.effort);
+  } else {
+    if (canPersistDefaultModelSelection(model)) {
+      updateSessionAI(patch, null);
+      writeStorageJSON(SELECTED_MODEL_KEY, model);
+      if (patch.effort !== undefined) writeStorageItem(EFFORT_KEY, patch.effort);
+    }
+    if (autoRetryOnError && changed) {
+      applyManualModelSwitchToSession(sid, model, patch.effort);
+    }
   }
 }
 
@@ -262,21 +277,27 @@ export function selectProviderModelPreservingBusySession(model: SelectedModel) {
   selectModel(model, false);
 }
 
+function resolveAgyEffortSibling(
+  model: SelectedModel | null | undefined,
+  effort: ReasoningEffort
+): SelectedModel | undefined {
+  if (model?.providerID !== "antigravity" || !effort) return undefined;
+  const agySplit = splitAgyModelEffortSuffix(model.modelID);
+  if (!agySplit) return undefined;
+  const siblingID = `${agySplit.base}-${effort}`;
+  const prov = workspace.providers.find((p) => p.id === "antigravity");
+  if (!prov?.models?.[siblingID]) return undefined;
+  return { providerID: "antigravity", modelID: siblingID };
+}
+
 export function setReasoningEffort(effort: ReasoningEffort) {
   const sid = workspace.activeSessionID;
   const prev = sid ? sessionAIConfig(sid) : workspace.defaultAI;
   const dispatchState = sid ? getTurnDispatchState(sid) : undefined;
   const patch: { effort: ReasoningEffort; model?: SelectedModel } = { effort };
-  const sel = workspace.selectedModel;
-  if (sel?.providerID === "antigravity" && effort) {
-    const agySplit = splitAgyModelEffortSuffix(sel.modelID);
-    if (agySplit) {
-      const siblingID = `${agySplit.base}-${effort}`;
-      const prov = workspace.providers.find((p) => p.id === "antigravity");
-      if (prov?.models?.[siblingID]) {
-        patch.model = { providerID: "antigravity", modelID: siblingID };
-      }
-    }
+  const activeSibling = resolveAgyEffortSibling(workspace.selectedModel, effort);
+  if (activeSibling) {
+    patch.model = activeSibling;
   }
   const changed =
     prev.effort !== effort ||
@@ -288,8 +309,18 @@ export function setReasoningEffort(effort: ReasoningEffort) {
   if (!sid) {
     writeStorageItem(EFFORT_KEY, effort);
     if (patch.model) writeStorageJSON(SELECTED_MODEL_KEY, patch.model);
-  } else if (changed) {
-    applyManualEffortSwitchToSession(sid, effort, patch.model);
+  } else {
+    const defaultPatch: Partial<SessionAIConfig> = { effort };
+    const defaultSibling = resolveAgyEffortSibling(workspace.defaultAI.model, effort);
+    if (defaultSibling && canPersistDefaultModelSelection(defaultSibling)) {
+      defaultPatch.model = defaultSibling;
+    }
+    updateSessionAI(defaultPatch, null);
+    writeStorageItem(EFFORT_KEY, effort);
+    if (defaultPatch.model) writeStorageJSON(SELECTED_MODEL_KEY, defaultPatch.model);
+    if (changed) {
+      applyManualEffortSwitchToSession(sid, effort, patch.model);
+    }
   }
 }
 

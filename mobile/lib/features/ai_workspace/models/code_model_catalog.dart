@@ -68,16 +68,21 @@ class CodeModelCatalog {
   static const String lastModelPrefKey = CodeModelRecents.lastModelPrefKey;
   static const String lastExecutorPrefKey =
       CodeModelRecents.lastExecutorPrefKey;
+  static const String lastEffortPrefKey = CodeModelRecents.lastEffortPrefKey;
   static const String recentModelsPrefKey =
       CodeModelRecents.recentModelsPrefKey;
+
+  static String get lastSelectedEffort => CodeModelRecents.lastSelectedEffort;
 
   static CodeModelSelection? get lastSelection {
     final model = CodeModelRecents.lastSelectedModel.trim();
     if (model.isEmpty) return null;
     final exec = CodeModelRecents.lastSelectedExecutorId.trim();
+    final effort = CodeModelRecents.lastSelectedEffort.trim();
     return CodeModelSelection(
       model: model,
       executorId: exec.isEmpty ? null : exec,
+      reasoningEffort: effort.isEmpty ? null : effort,
     );
   }
 
@@ -92,7 +97,15 @@ class CodeModelCatalog {
   static Future<void> saveLastSelection({
     required String model,
     String? executorId,
-  }) => CodeModelRecents.save(model: model, executorId: executorId);
+    String? reasoningEffort,
+  }) => CodeModelRecents.save(
+    model: model,
+    executorId: executorId,
+    reasoningEffort: reasoningEffort,
+  );
+
+  static Future<void> saveLastEffort(String reasoningEffort) =>
+      CodeModelRecents.saveEffort(reasoningEffort);
 
   static Future<void> clearLastSelection() => CodeModelRecents.clear();
 
@@ -321,17 +334,11 @@ class CodeModelCatalog {
   static bool orderedContainsId(CodeExecutor? selected, String id) =>
       selected != null && selected.id == id && selected.modelOptions.isNotEmpty;
 
-  static CodeSelectableModel? defaultModelForExecutors(
-    List<CodeExecutor> executors, {
+  static CodeSelectableModel? _configuredDefaultModel(
+    List<CodeExecutor> executors,
+    List<CodeSelectableModel> catalog, {
     CodeExecutor? preferredExecutor,
-    String executorIdHint = '',
   }) {
-    final catalog = buildUnifiedCatalog(
-      executors: executors,
-      selectedExecutor: preferredExecutor,
-      executorIdHint: executorIdHint,
-    );
-    if (catalog.isEmpty) return null;
     final orderedExecs = <CodeExecutor>[
       ?preferredExecutor,
       for (final exec in executors)
@@ -346,10 +353,25 @@ class CodeModelCatalog {
         if (item.executorId == exec.id && item.value == def) return item;
       }
     }
+    return null;
+  }
+
+  static CodeSelectableModel? defaultModelForExecutors(
+    List<CodeExecutor> executors, {
+    CodeExecutor? preferredExecutor,
+    String executorIdHint = '',
+  }) {
+    final catalog = buildUnifiedCatalog(
+      executors: executors, selectedExecutor: preferredExecutor, executorIdHint: executorIdHint,
+    );
+    if (catalog.isEmpty) return null;
+    return _configuredDefaultModel(executors, catalog, preferredExecutor: preferredExecutor) ??
+        _firstFallbackModel(catalog);
+  }
+
+  static CodeSelectableModel _firstFallbackModel(List<CodeSelectableModel> catalog) {
     for (final item in catalog) {
-      if (!item.isPresetFallback && item.providerId != 'opencode') {
-        return item;
-      }
+      if (!item.isPresetFallback && item.providerId != 'opencode') return item;
     }
     for (final item in catalog) {
       if (!item.isPresetFallback) return item;
@@ -357,52 +379,38 @@ class CodeModelCatalog {
     return catalog.first;
   }
 
-  /// 新建会话时优先复用上一次会话选择的模型（若在当前可用执行器中存在或为自定义模型），否则回退默认。
+  /// 新建会话优先级：上次手动选择的可用模型 > 配置的全局默认模型 > 兜底历史会话模型 > 首个可用模型。
   static CodeSelectableModel? resolvePreferredModelForExecutors(
     List<CodeExecutor> executors, {
     CodeExecutor? preferredExecutor,
     String executorIdHint = '',
     AiDevSession? fallbackSession,
   }) {
-    final availableExecutors = executors
-        .where((item) => item.available && item.supportsAutomation)
-        .toList();
-    final anyLiveModels = availableExecutors.any(
-      (item) => item.modelOptions.isNotEmpty,
-    );
-    final usableExecutors = anyLiveModels
-        ? availableExecutors.where((e) => e.modelOptions.isNotEmpty).toList()
-        : availableExecutors;
-
-    final candidates = <(String, String)>[
-      if (CodeModelRecents.lastSelectedModel.trim().isNotEmpty)
-        (
-          CodeModelRecents.lastSelectedModel.trim(),
-          CodeModelRecents.lastSelectedExecutorId.trim(),
-        ),
-      if (fallbackSession != null &&
-          fallbackSession.providerModel.trim().isNotEmpty)
-        (
-          fallbackSession.providerModel.trim(),
-          fallbackSession.agentName.trim(),
-        ),
-    ];
-
-    for (final (candidateModel, candidateExecId) in candidates) {
+    final available = executors.where((e) => e.available && e.supportsAutomation).toList();
+    final anyLive = available.any((e) => e.modelOptions.isNotEmpty);
+    final usable = anyLive ? available.where((e) => e.modelOptions.isNotEmpty).toList() : available;
+    final lastModel = CodeModelRecents.lastSelectedModel.trim();
+    if (lastModel.isNotEmpty) {
       final matched = _matchCandidateModel(
-        model: candidateModel,
-        executorId: candidateExecId,
-        usableExecutors: usableExecutors,
-        preferredExecutor: preferredExecutor,
+        model: lastModel, executorId: CodeModelRecents.lastSelectedExecutorId.trim(),
+        usableExecutors: usable, preferredExecutor: preferredExecutor,
       );
       if (matched != null) return matched;
     }
-
-    return defaultModelForExecutors(
-      executors,
-      preferredExecutor: preferredExecutor,
-      executorIdHint: executorIdHint,
+    final catalog = buildUnifiedCatalog(
+      executors: executors, selectedExecutor: preferredExecutor, executorIdHint: executorIdHint,
     );
+    if (catalog.isEmpty) return null;
+    final configured = _configuredDefaultModel(executors, catalog, preferredExecutor: preferredExecutor);
+    if (configured != null) return configured;
+    if (fallbackSession != null && fallbackSession.providerModel.trim().isNotEmpty) {
+      final matched = _matchCandidateModel(
+        model: fallbackSession.providerModel.trim(), executorId: fallbackSession.agentName.trim(),
+        usableExecutors: usable, preferredExecutor: preferredExecutor,
+      );
+      if (matched != null) return matched;
+    }
+    return _firstFallbackModel(catalog);
   }
 
   static CodeSelectableModel? _matchCandidateModel({

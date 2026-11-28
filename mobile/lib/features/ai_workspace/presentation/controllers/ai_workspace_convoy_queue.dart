@@ -107,18 +107,23 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
         reasoningEffort: reasoningEffort,
       );
       if (!ref.mounted || !nodeRequest.isCurrent(_repo) || state.currentSession?.id != session.id) return false;
+      final modelChanged =
+          model != null || (executorId != null && executorId.trim().isNotEmpty);
       final effectiveModel = updated.providerModel.trim().isNotEmpty
           ? updated.providerModel.trim()
           : (model ?? '').trim();
-      if (effectiveModel.isNotEmpty) {
+      if (modelChanged && effectiveModel.isNotEmpty) {
         unawaited(
           CodeModelCatalog.saveLastSelection(
             model: effectiveModel,
             executorId: updated.agentName.trim().isNotEmpty
                 ? updated.agentName.trim()
                 : (executorId ?? session.agentName).trim(),
+            reasoningEffort: reasoningEffort,
           ),
         );
+      } else if (reasoningEffort != null) {
+        unawaited(CodeModelCatalog.saveLastEffort(reasoningEffort));
       }
       _replaceSession(updated);
       return true;

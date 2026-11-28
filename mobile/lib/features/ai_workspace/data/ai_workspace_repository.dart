@@ -290,13 +290,13 @@ class AiWorkspaceRepository {
   Future<AiDevSession> updateSessionModel(
     int sessionId, {String? model, String? executorId, String? reasoningEffort}
   ) async {
-    if (model != null && model.trim().isNotEmpty) {
-      unawaited(
-        CodeModelCatalog.saveLastSelection(
-          model: model.trim(),
-          executorId: executorId,
-        ),
-      );
+    final trimmedModel = (model ?? '').trim();
+    if (trimmedModel.isNotEmpty) {
+      unawaited(CodeModelCatalog.saveLastSelection(
+        model: trimmedModel, executorId: executorId, reasoningEffort: reasoningEffort,
+      ));
+    } else if (reasoningEffort != null) {
+      unawaited(CodeModelCatalog.saveLastEffort(reasoningEffort));
     }
     if (_isHoxi) {
       return _hoxiAdapter.updateSessionModel(

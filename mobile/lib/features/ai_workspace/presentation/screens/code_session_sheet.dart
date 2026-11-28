@@ -28,13 +28,14 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
   int? _projectId;
   String? _executorId;
   String _approvalPolicy = 'safe_auto';
-  String _reasoningEffort = '';
+  String _reasoningEffort = CodeModelCatalog.lastSelectedEffort;
   bool _isolated = false;
   CodeWorktreeCapability? _worktreeCapability;
   bool _capabilityLoading = false;
   String? _capabilityError;
   int _capabilityRequest = 0;
   bool _userModifiedModel = false;
+  bool _userModifiedEffort = false;
   String? _submitError;
 
   @override
@@ -56,8 +57,13 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
       CodeModelCatalog.loadLastSelection(),
       CodeRecentProjectStore.load(),
     ]);
-    if (!mounted || _userModifiedModel) return;
-    setState(() {});
+    if (!mounted) return;
+    if (!_userModifiedEffort) {
+      _reasoningEffort = CodeModelCatalog.lastSelectedEffort;
+    }
+    if (!_userModifiedModel || !_userModifiedEffort) {
+      setState(() {});
+    }
   }
 
   @override
@@ -172,8 +178,11 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
           CodeModelCatalog.saveLastSelection(
             model: effectiveModel,
             executorId: resolvedExecutorId,
+            reasoningEffort: _userModifiedEffort ? _reasoningEffort : null,
           ),
         );
+      } else if (_userModifiedEffort) {
+        unawaited(CodeModelCatalog.saveLastEffort(_reasoningEffort));
       }
       final effort = CodeReasoningEffort.clamp(
         _reasoningEffort,
@@ -404,6 +413,7 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                       _userModifiedModel = true;
                       _selectedModel = selection.model;
                       if (selection.reasoningEffort != null) {
+                        _userModifiedEffort = true;
                         _reasoningEffort = selection.reasoningEffort!;
                       }
                       final nextExecId = CodeModelCatalog.resolveRuntimeForModel(
@@ -435,6 +445,7 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                           CodeModelCatalog.saveLastSelection(
                             model: selection.model,
                             executorId: _executorId ?? selection.executorId,
+                            reasoningEffort: selection.reasoningEffort,
                           ),
                         );
                       }
@@ -456,7 +467,11 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                         ),
                         selected: currentEffort.isEmpty,
                         onSelected: (_) {
-                          setState(() => _reasoningEffort = '');
+                          setState(() {
+                            _userModifiedEffort = true;
+                            _reasoningEffort = '';
+                          });
+                          unawaited(CodeModelCatalog.saveLastEffort(''));
                         },
                       ),
                       for (final option in effortOptions)
@@ -465,7 +480,13 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                           label: Text(option.label),
                           selected: currentEffort == option.value,
                           onSelected: (_) {
-                            setState(() => _reasoningEffort = option.value);
+                            setState(() {
+                              _userModifiedEffort = true;
+                              _reasoningEffort = option.value;
+                            });
+                            unawaited(
+                              CodeModelCatalog.saveLastEffort(option.value),
+                            );
                           },
                         ),
                     ],
