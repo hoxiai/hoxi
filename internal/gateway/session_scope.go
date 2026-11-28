@@ -39,11 +39,17 @@ func (g *Gateway) guardSessionScope(w http.ResponseWriter, r *http.Request) bool
 		return false
 	}
 	boundDir := ""
+	boundIsolated := false
 	if known {
 		boundDir = binding.Directory
+		boundIsolated = binding.Isolated
 	}
-	if (queryPresent && !directorySelectorValid(queryDir) && !g.allowsRelinkedSessionDirectory(sessionID, queryDir, boundDir)) ||
-		(headerDir != "" && !directorySelectorValid(headerDir) && !g.allowsRelinkedSessionDirectory(sessionID, headerDir, boundDir)) {
+	if (queryPresent && !directorySelectorValid(queryDir) &&
+		!g.allowsRelinkedSessionDirectory(sessionID, queryDir, boundDir) &&
+		!allowsDeletedWorktreeSelector(r, sessionID, queryDir, boundDir, boundIsolated, known)) ||
+		(headerDir != "" && !directorySelectorValid(headerDir) &&
+			!g.allowsRelinkedSessionDirectory(sessionID, headerDir, boundDir) &&
+			!allowsDeletedWorktreeSelector(r, sessionID, headerDir, boundDir, boundIsolated, known)) {
 		http.Error(w, "malformed session directory selector", http.StatusBadRequest)
 		return false
 	}
@@ -62,12 +68,46 @@ func (g *Gateway) guardSessionScope(w http.ResponseWriter, r *http.Request) bool
 	}
 	if selected != "" && !sameDirectory(selected, binding.Directory) &&
 		!allowsSandboxParentDirectory(r, binding.Directory, selected) &&
-		!g.allowsRelinkedSessionDirectory(sessionID, selected, binding.Directory) {
+		!g.allowsRelinkedSessionDirectory(sessionID, selected, binding.Directory) &&
+		!allowsDeletedWorktreeSelector(r, sessionID, selected, boundDir, boundIsolated, known) {
 		http.Error(w, "session directory does not match its sandbox", http.StatusForbidden)
 		return false
 	}
 	setDirectoryQuery(r, binding.Directory)
 	return true
+}
+
+func allowsDeletedWorktreeSelector(r *http.Request, sessionID, selected, boundDir string, boundIsolated, known bool) bool {
+	if !known || boundIsolated || boundDir == "" {
+		return false
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodPatch, http.MethodDelete:
+	default:
+		return false
+	}
+	selected = strings.TrimSpace(selected)
+	sessionID = strings.TrimSpace(sessionID)
+	if selected == "" || sessionID == "" || !filepath.IsAbs(selected) {
+		return false
+	}
+	clean := filepath.Clean(selected)
+	slash := filepath.ToSlash(clean)
+	const marker = "/.hoxi/worktrees/"
+	idx := strings.LastIndex(slash, marker)
+	if idx <= 0 {
+		return false
+	}
+	wtName := slash[idx+len(marker):]
+	if wtName == "" || strings.Contains(wtName, "/") || wtName != sessionID {
+		return false
+	}
+	parent := filepath.FromSlash(slash[:idx])
+	if !sameDirectory(parent, boundDir) {
+		return false
+	}
+	_, statErr := os.Stat(clean)
+	return errors.Is(statErr, os.ErrNotExist)
 }
 
 func (g *Gateway) allowsRelinkedSessionDirectory(sessionID, selected, boundDir string) bool {

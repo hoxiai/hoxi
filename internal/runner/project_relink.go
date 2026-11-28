@@ -126,21 +126,27 @@ func (s *Service) relinkSession(sessionID, oldRoot, newRoot string) error {
 // HealSessionDirectory relinks sessionID to its project's primary root when
 // the session belongs to a live project whose folder list no longer contains
 // the session's ProjectDir (and the old ProjectDir is not owned by another
-// project). This self-heals sessions whose workspace folder was changed while
-// the session was running or before relinking ran.
+// project), and reconciles idle worktree sessions whose worktree directory has
+// already been removed on disk so their transcripts remain accessible.
 func (s *Service) HealSessionDirectory(sessionID string) bool {
-	if s == nil || s.store == nil || s.projectResolver == nil {
+	if s == nil || s.store == nil {
 		return false
 	}
 	rec, ok := s.store.Meta(strings.TrimSpace(sessionID))
 	if !ok {
 		return false
 	}
-	targetRoot, shouldHeal := s.staleSessionTargetRoot(rec)
-	if !shouldHeal {
-		return false
+	if s.projectResolver != nil {
+		if targetRoot, shouldHeal := s.staleSessionTargetRoot(rec); shouldHeal {
+			return s.relinkSession(rec.ID, rec.ProjectDir, targetRoot) == nil
+		}
 	}
-	return s.relinkSession(rec.ID, rec.ProjectDir, targetRoot) == nil
+	if !rec.Subagent && rec.SandboxModeValue() == "worktree" && strings.TrimSpace(rec.WorktreePath) != "" {
+		if _, statErr := os.Stat(rec.WorktreePath); errors.Is(statErr, os.ErrNotExist) {
+			return s.reconcileRemovedWorktree(rec.ID)
+		}
+	}
+	return false
 }
 
 // HealProjectSessions relinks any stale sessions of projectID whose ProjectDir
@@ -155,38 +161,44 @@ func (s *Service) healAndListProjectRecords(projectID, directory string) []Sessi
 	}
 	scopeDir := s.projectScopeDirectory(projectID, directory)
 	records := s.store.ListProjectRecords(projectID, scopeDir)
-	if len(records) == 0 || s.projectResolver == nil {
+	if len(records) == 0 {
 		return records
-	}
-	resolvedID := strings.TrimSpace(projectID)
-	if resolvedID == "" && strings.TrimSpace(directory) != "" {
-		resolvedID, _ = s.projectIDForDirectory(directory)
-	}
-	if resolvedID == "" {
-		return records
-	}
-	canonicalID, live := s.canonicalProjectID(resolvedID)
-	if !live || canonicalID == "" {
-		return records
-	}
-	roots := s.projectResolver.ProjectRoots(canonicalID)
-	if len(roots) == 0 {
-		return records
-	}
-	rootSet := make(map[string]bool, len(roots))
-	for _, root := range roots {
-		rootSet[normalizeComparePath(root)] = true
 	}
 	healed := false
+	var rootSet map[string]bool
+	if s.projectResolver != nil {
+		resolvedID := strings.TrimSpace(projectID)
+		if resolvedID == "" && strings.TrimSpace(directory) != "" {
+			resolvedID, _ = s.projectIDForDirectory(directory)
+		}
+		if resolvedID != "" {
+			if canonicalID, live := s.canonicalProjectID(resolvedID); live && canonicalID != "" {
+				if roots := s.projectResolver.ProjectRoots(canonicalID); len(roots) > 0 {
+					rootSet = make(map[string]bool, len(roots))
+					for _, root := range roots {
+						rootSet[normalizeComparePath(root)] = true
+					}
+				}
+			}
+		}
+	}
 	for _, rec := range records {
-		if rec.Subagent || strings.TrimSpace(rec.ProjectID) == "" || strings.TrimSpace(rec.ProjectDir) == "" {
+		if rec.Subagent {
 			continue
 		}
-		if rootSet[normalizeComparePath(rec.ProjectDir)] {
-			continue
+		if len(rootSet) > 0 && strings.TrimSpace(rec.ProjectID) != "" && strings.TrimSpace(rec.ProjectDir) != "" &&
+			!rootSet[normalizeComparePath(rec.ProjectDir)] {
+			if s.HealSessionDirectory(rec.ID) {
+				healed = true
+				continue
+			}
 		}
-		if s.HealSessionDirectory(rec.ID) {
-			healed = true
+		if rec.SandboxModeValue() == "worktree" && strings.TrimSpace(rec.WorktreePath) != "" {
+			if _, statErr := os.Stat(rec.WorktreePath); errors.Is(statErr, os.ErrNotExist) {
+				if s.reconcileRemovedWorktree(rec.ID) {
+					healed = true
+				}
+			}
 		}
 	}
 	if healed {

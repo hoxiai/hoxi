@@ -27,6 +27,7 @@ type finalizingFakeSessions struct {
 	dispatchErr      error
 	dispatches       []dispatchedFinalize
 	notifications    []Plan
+	cleanedWorktrees [][]string
 	failPromptSubstr string
 	failRemaining    int
 }
@@ -126,6 +127,23 @@ func (f *finalizingFakeSessions) NotifyPlanUpdated(plan Plan) {
 	f.fmu.Unlock()
 }
 
+func (f *finalizingFakeSessions) CleanupWorktrees(sessionIDs []string) error {
+	f.fmu.Lock()
+	f.cleanedWorktrees = append(f.cleanedWorktrees, append([]string(nil), sessionIDs...))
+	f.fmu.Unlock()
+	return nil
+}
+
+func (f *finalizingFakeSessions) cleanedList() [][]string {
+	f.fmu.Lock()
+	defer f.fmu.Unlock()
+	out := make([][]string, len(f.cleanedWorktrees))
+	for i, batch := range f.cleanedWorktrees {
+		out[i] = append([]string(nil), batch...)
+	}
+	return out
+}
+
 func (f *finalizingFakeSessions) dispatchedList() []dispatchedFinalize {
 	f.fmu.Lock()
 	defer f.fmu.Unlock()
@@ -202,10 +220,15 @@ func TestAutoFinalizeMergesLeavesAndDispatchesWrapUp(t *testing.T) {
 		t.Fatalf("wrap-up prompt missing expected merge/task context:\n%s", dispatches[0].prompt)
 	}
 
-	// Subsequent manual Merge must be idempotent and not call Merge again.
+	// Subsequent manual Merge must be idempotent and not call Merge or cleanup again.
 	mergedAgain, err := svc.Merge(plan.ID, "")
 	if err != nil || mergedAgain.MergedAt != settled.MergedAt {
 		t.Fatalf("idempotent Merge = %#v, err=%v", mergedAgain, err)
+	}
+	cleaned := fake.cleanedList()
+	beID := taskByID(settled, "backend").SessionID
+	if len(cleaned) != 1 || len(cleaned[0]) != 3 || cleaned[0][0] != beID || cleaned[0][1] != feID || cleaned[0][2] != docsID {
+		t.Fatalf("post-merge worktree cleanup = %v, want [[%s %s %s]]", cleaned, beID, feID, docsID)
 	}
 	fake.fmu.Lock()
 	notified := len(fake.notifications)
@@ -255,6 +278,9 @@ func TestAutoFinalizeMergeConflictHandsOffToParentSession(t *testing.T) {
 		!strings.Contains(prompt, ".hoxi/worktrees/") {
 		t.Fatalf("expected conflict-resolution prompt, got:\n%s", prompt)
 	}
+	if cleaned := fake.cleanedList(); len(cleaned) != 0 {
+		t.Fatalf("merge conflict must preserve subtask worktrees, got cleanup calls: %v", cleaned)
+	}
 }
 
 func TestAutoFinalizeFailedPlanSkipsMergeAndRetriesFinalizeAgain(t *testing.T) {
@@ -288,6 +314,9 @@ func TestAutoFinalizeFailedPlanSkipsMergeAndRetriesFinalizeAgain(t *testing.T) {
 	if parentMerged {
 		t.Fatal("failed plan must not call Merge on parent session")
 	}
+	if cleaned := fake.cleanedList(); len(cleaned) != 0 {
+		t.Fatalf("failed plan must not clean up subtask worktrees, got %v", cleaned)
+	}
 	firstDispatches := fake.dispatchedList()
 	if len(firstDispatches) != 1 || !strings.Contains(firstDispatches[0].prompt, "NOT auto-merged") || !strings.Contains(firstDispatches[0].prompt, "subtask boom") {
 		t.Fatalf("unexpected failure wrap-up dispatch: %#v", firstDispatches)
@@ -303,6 +332,9 @@ func TestAutoFinalizeFailedPlanSkipsMergeAndRetriesFinalizeAgain(t *testing.T) {
 	}
 	if len(fake.dispatchedList()) != 2 {
 		t.Fatalf("expected 2 total dispatches (failure + retried success), got %d", len(fake.dispatchedList()))
+	}
+	if cleaned := fake.cleanedList(); len(cleaned) != 1 || len(cleaned[0]) != 2 {
+		t.Fatalf("expected 1 cleanup call with 2 succeeded tasks after retried merge, got %v", cleaned)
 	}
 }
 
@@ -326,8 +358,18 @@ func TestAutoFinalizeSkippedOnCancelOrOptOut(t *testing.T) {
 	if len(optOutFake.dispatchedList()) != 0 {
 		t.Fatalf("opt-out plan dispatched unexpectedly: %#v", optOutFake.dispatchedList())
 	}
+	if cleaned := optOutFake.cleanedList(); len(cleaned) != 0 {
+		t.Fatalf("unmerged opt-out plan must not clean up worktrees before manual merge: %v", cleaned)
+	}
+	// Manual Merge must also clean up merged subtask worktrees.
+	if _, err := optOutSvc.Merge(optOutPlan.ID, ""); err != nil {
+		t.Fatalf("manual Merge failed: %v", err)
+	}
+	if cleaned := optOutFake.cleanedList(); len(cleaned) != 1 || len(cleaned[0]) != 1 || cleaned[0][0] != taskByID(done, "a").SessionID {
+		t.Fatalf("manual Merge cleanup = %v, want [[%s]]", cleaned, taskByID(done, "a").SessionID)
+	}
 
-	// 2. Cancelled plan must never wake up the parent session
+	// 2. Cancelled plan must never wake up the parent session or clean up worktrees
 	cancelFake := newFinalizingFakeSessions(true)
 	unblock := cancelFake.blockAll()
 	defer unblock()
@@ -351,6 +393,9 @@ func TestAutoFinalizeSkippedOnCancelOrOptOut(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if len(cancelFake.dispatchedList()) != 0 {
 		t.Fatalf("cancelled plan must not dispatch parent wrap-up: %#v", cancelFake.dispatchedList())
+	}
+	if cleaned := cancelFake.cleanedList(); len(cleaned) != 0 {
+		t.Fatalf("cancelled plan must not clean up worktrees: %v", cleaned)
 	}
 }
 

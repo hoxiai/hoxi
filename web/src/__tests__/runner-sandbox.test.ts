@@ -7,7 +7,7 @@ import {
   resolveEffectiveSandboxMode,
   switchActiveSessionSandboxMode,
 } from "../store/session-sandbox";
-import { replaceSessionFromEvent } from "../store/workspace-sessions";
+import { reconcileSessionsInPlace, replaceSessionFromEvent } from "../store/workspace-sessions";
 import { exitSessionWorktree } from "../store/session-lifecycle";
 import { setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
@@ -132,6 +132,121 @@ describe("local CLI sandbox settings", () => {
       replaceSessionFromEvent({ id: "ses_cld_restored", runtime: "claude-code", sandboxMode: "local",
         title: "test", directory: "/runner-project", time: { created: 1, updated: 1 } });
       assertEqual(workspace.worktreeBySession.ses_cld_restored.isolated, false);
+    });
+  });
+
+  it("syncs worktree metadata to local while preserving subtask transcript on SSE update and session list reconciliation", async () => {
+    await withFixture(async () => {
+      const sseID = "ses_sub_sse_cleanup";
+      const listID = "ses_sub_list_cleanup";
+      const sampleTurn = {
+        info: {
+          id: "msg_1",
+          sessionID: sseID,
+          role: "assistant" as const,
+          time: { created: 1, completed: 2 },
+        },
+        parts: [{ id: "prt_1", sessionID: sseID, messageID: "msg_1", type: "text" as const, text: "subtask done" }],
+      };
+      setWorkspace({
+        rootDir: "/runner-project",
+        sessions: [
+          {
+            id: sseID,
+            parentID: "ses_parent",
+            runtime: "native",
+            sandboxMode: "worktree",
+            title: "Convoy · task-a",
+            directory: `/runner-project/.hoxi/worktrees/${sseID}`,
+            branch: `hoxi/${sseID}`,
+            time: { created: 1, updated: 2 },
+          },
+          {
+            id: listID,
+            parentID: "ses_parent",
+            runtime: "native",
+            sandboxMode: "worktree",
+            title: "Convoy · task-b",
+            directory: `/runner-project/.hoxi/worktrees/${listID}`,
+            branch: `hoxi/${listID}`,
+            time: { created: 1, updated: 2 },
+          },
+        ],
+        worktreeBySession: {
+          __root__: { sessionID: "__root__", isolated: false, directory: "/runner-project", branch: "main", createdAt: "2026-01-01T00:00:00Z" },
+          [sseID]: {
+            sessionID: sseID,
+            isolated: true,
+            directory: `/runner-project/.hoxi/worktrees/${sseID}`,
+            branch: `hoxi/${sseID}`,
+            dirty: true,
+            changedFiles: 2,
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+          [listID]: {
+            sessionID: listID,
+            isolated: true,
+            directory: `/runner-project/.hoxi/worktrees/${listID}`,
+            branch: `hoxi/${listID}`,
+            dirty: true,
+            changedFiles: 1,
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        },
+        worktreeDiffsBySession: {
+          [sseID]: [{ file: "a.txt", before: "", after: "x", additions: 1, deletions: 0 }],
+          [listID]: [{ file: "b.txt", before: "", after: "y", additions: 1, deletions: 0 }],
+        },
+        messagesBySession: {
+          [sseID]: [sampleTurn],
+          [listID]: [{ ...sampleTurn, info: { ...sampleTurn.info, sessionID: listID } }],
+        },
+      });
+
+      // 1. SSE session.updated transitions sseID back to local after post-merge cleanup
+      replaceSessionFromEvent({
+        id: sseID,
+        parentID: "ses_parent",
+        runtime: "native",
+        sandboxMode: "local",
+        title: "Convoy · task-a",
+        directory: "/runner-project",
+        time: { created: 1, updated: 3 },
+      });
+      assertEqual(workspace.worktreeBySession[sseID].isolated, false);
+      assertEqual(workspace.worktreeBySession[sseID].directory, "/runner-project");
+      assertEqual(workspace.worktreeBySession[sseID].dirty, undefined);
+      assertEqual(workspace.worktreeDiffsBySession[sseID], undefined);
+      assertEqual(sessionDirectory(sseID), "/runner-project");
+      assertEqual(workspace.messagesBySession[sseID]?.length, 1);
+
+      // 2. Session list reconciliation transitions listID back to local too
+      reconcileSessionsInPlace([
+        {
+          id: sseID,
+          parentID: "ses_parent",
+          runtime: "native",
+          sandboxMode: "local",
+          title: "Convoy · task-a",
+          directory: "/runner-project",
+          time: { created: 1, updated: 3 },
+        },
+        {
+          id: listID,
+          parentID: "ses_parent",
+          runtime: "native",
+          sandboxMode: "local",
+          title: "Convoy · task-b",
+          directory: "/runner-project",
+          time: { created: 1, updated: 4 },
+        },
+      ]);
+      assertEqual(workspace.worktreeBySession[listID].isolated, false);
+      assertEqual(workspace.worktreeBySession[listID].directory, "/runner-project");
+      assertEqual(workspace.worktreeBySession[listID].dirty, undefined);
+      assertEqual(workspace.worktreeDiffsBySession[listID], undefined);
+      assertEqual(sessionDirectory(listID), "/runner-project");
+      assertEqual(workspace.messagesBySession[listID]?.length, 1);
     });
   });
 

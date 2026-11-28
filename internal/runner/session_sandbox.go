@@ -135,7 +135,11 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 			if err != nil {
 				return SessionInfo{}, err
 			}
-			rec.RetainedBranch = branch.Branch
+			if branch.Isolated && strings.TrimSpace(branch.Branch) != "" {
+				rec.RetainedBranch = branch.Branch
+			} else {
+				rec.RetainedBranch = rec.Branch
+			}
 		} else {
 			rec.RetainedBranch = ""
 		}
@@ -251,4 +255,101 @@ func (s *Service) guardWorktreeApply(sessionID string, apply func() error) error
 		}
 	}
 	return apply()
+}
+
+// CleanupSessionWorktree exits an isolated session back to local mode, deleting
+// its temporary worktree directory and hoxi/* branch while keeping its full
+// conversation transcript intact. Manually promoted non-hoxi/* branches are kept.
+func (s *Service) CleanupSessionWorktree(sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if s == nil || s.store == nil || sessionID == "" {
+		return nil
+	}
+	rec, ok := s.store.Meta(sessionID)
+	if !ok || rec.Subagent || rec.SandboxModeValue() != "worktree" {
+		return nil
+	}
+	branch := strings.TrimSpace(rec.Branch)
+	if st, err := s.worktrees.ForDirectory(rec.ProjectDir).Status(sessionID); err == nil && st.Isolated && strings.TrimSpace(st.Branch) != "" {
+		branch = strings.TrimSpace(st.Branch)
+	}
+	keepBranch := branch != "" && !strings.HasPrefix(branch, "hoxi/")
+	_, err := s.changeSessionSandboxWithOptions(sessionID, "local", true, keepBranch)
+	return err
+}
+
+func (s *Service) syncPrunedSandboxes(rootDir string, sessionIDs []string) {
+	if s == nil || s.store == nil || len(sessionIDs) == 0 {
+		return
+	}
+	normRoot := normalizeComparePath(rootDir)
+	for _, sid := range sessionIDs {
+		rec, ok := s.store.Meta(strings.TrimSpace(sid))
+		if !ok || rec.Subagent || rec.SandboxModeValue() != "worktree" {
+			continue
+		}
+		if normRoot != "" && normalizeComparePath(rec.ProjectDir) != normRoot {
+			continue
+		}
+		s.reconcileRemovedWorktree(rec.ID)
+	}
+}
+
+// reconcileRemovedWorktree transitions an idle worktree session back to local
+// mode when its worktree directory has already been removed on disk, keeping
+// its conversation transcript and activity timestamp intact.
+func (s *Service) reconcileRemovedWorktree(sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if s == nil || s.store == nil || sessionID == "" {
+		return false
+	}
+	unlock := s.turnMu.lock(sessionID)
+	defer unlock()
+	s.mu.Lock()
+	busy := s.procs[sessionID] != nil
+	s.mu.Unlock()
+	if busy {
+		return false
+	}
+	rec, ok := s.store.Meta(sessionID)
+	if !ok || rec.Subagent || rec.SandboxModeValue() != "worktree" || strings.TrimSpace(rec.WorktreePath) == "" {
+		return false
+	}
+	if _, statErr := os.Stat(rec.WorktreePath); !errors.Is(statErr, os.ErrNotExist) {
+		return false
+	}
+	if _, err := existingDirectory(rec.ProjectDir); err != nil {
+		return false
+	}
+	retained := ""
+	if br := strings.TrimSpace(rec.Branch); br != "" && !strings.HasPrefix(br, "hoxi/") {
+		if _, refErr := worktree.RunGit(rec.ProjectDir, "show-ref", "--verify", "--quiet", "refs/heads/"+br); refErr == nil {
+			retained = br
+		}
+	}
+	updated, ok, err := s.store.UpdateWithoutActivity(sessionID, func(r *SessionRecord) {
+		r.SandboxMode = "local"
+		r.WorktreePath = rec.ProjectDir
+		r.Branch, r.BaseCommit = "", ""
+		r.RetainedBranch = retained
+		r.ExternalID = ""
+		r.ContextPending = len(r.Turns) > 0
+		r.ContextTurnCount = len(r.Turns)
+	})
+	if err != nil || !ok {
+		return false
+	}
+	s.worktrees.ForgetSession(sessionID)
+	_ = s.worktrees.ForDirectory(rec.ProjectDir).UseLocalDirectory(sessionID)
+	if filepath.Clean(rec.WorktreePath) != filepath.Clean(rec.ProjectDir) {
+		s.forgetWarmedDirectory(rec.WorktreePath)
+	}
+	if updated.Runtime == "opencode" {
+		_ = syncOpenCodeCommandSandbox(updated)
+	}
+	s.broadcast(sessionID, SSEEvent{
+		Type:       "session.updated",
+		Properties: map[string]interface{}{"info": updated.ToSessionInfo()},
+	})
+	return true
 }

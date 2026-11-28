@@ -216,6 +216,16 @@ func (e *convoyNativeFakeEngine) RunTurn(ctx context.Context, req runner.NativeT
 				return err
 			}
 			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "Created b.txt"})
+		case strings.Contains(req.UserPrompt, "conflict edit a"):
+			if err := os.WriteFile(filepath.Join(req.WorktreeDir, "shared.txt"), []byte("line-from-a\n"), 0o644); err != nil {
+				return err
+			}
+			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "Edited shared.txt (A)"})
+		case strings.Contains(req.UserPrompt, "conflict edit b"):
+			if err := os.WriteFile(filepath.Join(req.WorktreeDir, "shared.txt"), []byte("line-from-b\n"), 0o644); err != nil {
+				return err
+			}
+			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "Edited shared.txt (B)"})
 		default:
 			req.Emit(runner.NativeEvent{Kind: "text_end", Text: "subtask done"})
 		}
@@ -358,5 +368,111 @@ func TestConvoyAutoFinalizeMergesAndWakesParentSession(t *testing.T) {
 		!strings.Contains(wrapUp.UserPrompt, "Created a.txt") ||
 		!strings.Contains(wrapUp.UserPrompt, "Created b.txt") {
 		t.Fatalf("unexpected wrap-up prompt:\n%s", wrapUp.UserPrompt)
+	}
+
+	// Verify temporary subtask worktrees and hoxi/* branches were cleaned up
+	// after the clean merge while preserving 100% of every subtask's transcript.
+	canonicalRepo, _ := filepath.EvalSymlinks(repo)
+	for _, task := range settled.Tasks {
+		wtDir := filepath.Join(repo, ".hoxi", "worktrees", task.SessionID)
+		if _, statErr := os.Stat(wtDir); !os.IsNotExist(statErr) {
+			t.Fatalf("expected merged subtask worktree %q to be removed, statErr=%v", wtDir, statErr)
+		}
+		if out, refErr := exec.Command("git", "-C", repo, "show-ref", "--verify", "refs/heads/hoxi/"+task.SessionID).CombinedOutput(); refErr == nil {
+			t.Fatalf("expected temporary branch hoxi/%s to be deleted, still exists: %s", task.SessionID, out)
+		}
+		rec, ok := svc.Store().Get(task.SessionID)
+		if !ok {
+			t.Fatalf("merged subtask session %q disappeared from store", task.SessionID)
+		}
+		if rec.SandboxModeValue() != "local" || rec.Branch != "" {
+			t.Fatalf("merged subtask %q not switched to local mode: mode=%q branch=%q", task.SessionID, rec.SandboxMode, rec.Branch)
+		}
+		recDir, _ := filepath.EvalSymlinks(rec.WorktreePath)
+		if filepath.Clean(recDir) != filepath.Clean(canonicalRepo) {
+			t.Fatalf("merged subtask %q WorktreePath = %q, want %q", task.SessionID, recDir, canonicalRepo)
+		}
+		if len(rec.Turns) < 2 {
+			t.Fatalf("merged subtask %q lost conversation turns: %+v", task.SessionID, rec.Turns)
+		}
+		rawPage, ok := svc.Store().MarshalTurnsPage(task.SessionID, runner.HistoryPage{Limit: 50})
+		if !ok || !strings.Contains(string(rawPage), task.Summary) {
+			t.Fatalf("merged subtask %q transcript page missing summary %q: ok=%v raw=%s", task.SessionID, task.Summary, ok, rawPage)
+		}
+	}
+}
+
+func TestConvoyMergeConflictPreservesWorktreesAndBranches(t *testing.T) {
+	repo := t.TempDir()
+	convoyTestGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "shared.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	convoyTestGit(t, repo, "add", ".")
+	convoyTestGit(t, repo, "commit", "-q", "-m", "base")
+
+	svc := runner.NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	ctx := context.Background()
+	parentInfo, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
+		Title:       "Conflict Parent",
+		Directory:   repo,
+		Runtime:     string(runner.RuntimeNative),
+		Mode:        "build",
+		ProviderID:  "anthropic",
+		ModelID:     "claude-sonnet-4-5",
+		SandboxMode: "local",
+	}, repo)
+	if err != nil {
+		t.Fatalf("create parent session: %v", err)
+	}
+	engine := &convoyNativeFakeEngine{parentID: parentInfo.ID}
+	svc.SetNativeEngine(engine)
+
+	orch := orchestration.NewService(convoySessions{runner: svc})
+	plan, err := orch.Create(orchestration.PlanRequest{
+		Directory:       repo,
+		ParentSessionID: parentInfo.ID,
+		Title:           "Conflicting edits",
+		Concurrency:     2,
+		Tasks: []orchestration.TaskSpec{
+			{ID: "task-a", Title: "Edit A", Prompt: "conflict edit a"},
+			{ID: "task-b", Title: "Edit B", Prompt: "conflict edit b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create convoy plan: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var settled orchestration.Plan
+	for time.Now().Before(deadline) {
+		if cur, ok := orch.Get(plan.ID); ok && cur.FinalizeStatus == orchestration.FinalizeDispatched {
+			settled = cur
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if settled.FinalizeStatus != orchestration.FinalizeDispatched || settled.MergedAt != 0 || settled.MergeError == "" {
+		cur, _ := orch.Get(plan.ID)
+		t.Fatalf("expected conflict handoff without merge, got %#v", cur)
+	}
+	if err := svc.WaitSessionIdle(ctx, parentInfo.ID); err != nil {
+		t.Fatalf("WaitSessionIdle: %v", err)
+	}
+
+	// On merge conflict, subtask worktrees and branches MUST be preserved for resolution.
+	for _, task := range settled.Tasks {
+		wtDir := filepath.Join(repo, ".hoxi", "worktrees", task.SessionID)
+		if _, statErr := os.Stat(wtDir); statErr != nil {
+			t.Fatalf("conflict subtask worktree %q was deleted unexpectedly: %v", wtDir, statErr)
+		}
+		if out, refErr := exec.Command("git", "-C", repo, "show-ref", "--verify", "refs/heads/hoxi/"+task.SessionID).CombinedOutput(); refErr != nil {
+			t.Fatalf("conflict subtask branch hoxi/%s was deleted unexpectedly: %v %s", task.SessionID, refErr, out)
+		}
+		rec, ok := svc.Store().Get(task.SessionID)
+		if !ok || rec.SandboxModeValue() != "worktree" || len(rec.Turns) < 2 {
+			t.Fatalf("conflict subtask %q record unexpected: ok=%v mode=%q turns=%d", task.SessionID, ok, rec.SandboxMode, len(rec.Turns))
+		}
 	}
 }

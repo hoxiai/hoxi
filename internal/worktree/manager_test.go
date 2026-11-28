@@ -318,6 +318,59 @@ func TestBranchesCheckoutRenameApplyMergeAndPrune(t *testing.T) {
 	}
 }
 
+func TestRemoveMissingWorktreeCleansLingeringBranchAndPruneHooks(t *testing.T) {
+	t.Parallel()
+	repoDir := initTempGitRepo(t)
+	mgr := NewManager(repoDir)
+
+	s1, err := mgr.Create("ses_missing_dir")
+	if err != nil {
+		t.Fatalf("Create ses_missing_dir: %v", err)
+	}
+	// Remove only the directory externally, leaving refs/heads/hoxi/ses_missing_dir behind.
+	if err := os.RemoveAll(s1.Directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.RemoveWithOptions("ses_missing_dir", true, false); err != nil {
+		t.Fatalf("RemoveWithOptions on missing dir failed: %v", err)
+	}
+	if _, err := RunGit(repoDir, "show-ref", "--verify", "--quiet", "refs/heads/hoxi/ses_missing_dir"); err == nil {
+		t.Fatal("expected lingering branch hoxi/ses_missing_dir to be deleted")
+	}
+
+	// Verify SetPruneHooks skips busy sessions and reports pruned IDs.
+	sKeep, err := mgr.Create("ses_busy_keep")
+	if err != nil {
+		t.Fatalf("Create ses_busy_keep: %v", err)
+	}
+	sDrop, err := mgr.Create("ses_idle_drop")
+	if err != nil {
+		t.Fatalf("Create ses_idle_drop: %v", err)
+	}
+	var prunedRoot string
+	var prunedIDs []string
+	mgr.SetPruneHooks(
+		func(sid string) bool { return sid == "ses_busy_keep" },
+		func(root string, ids []string) {
+			prunedRoot = root
+			prunedIDs = append([]string(nil), ids...)
+		},
+	)
+	removed, err := mgr.PruneSandboxes("")
+	if err != nil || removed == 0 {
+		t.Fatalf("PruneSandboxes: removed=%d err=%v", removed, err)
+	}
+	if _, err := os.Stat(sKeep.Directory); err != nil {
+		t.Fatalf("busy worktree was pruned unexpectedly: %v", err)
+	}
+	if _, err := os.Stat(sDrop.Directory); !os.IsNotExist(err) {
+		t.Fatalf("idle worktree still exists: %v", err)
+	}
+	if prunedRoot == "" || len(prunedIDs) != 1 || prunedIDs[0] != "ses_idle_drop" {
+		t.Fatalf("onPruned got root=%q ids=%v, want [ses_idle_drop]", prunedRoot, prunedIDs)
+	}
+}
+
 func TestWorktreeHTTPRoutes(t *testing.T) {
 	t.Parallel()
 	repoDir := initTempGitRepo(t)

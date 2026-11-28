@@ -21,6 +21,8 @@ type managerRoots struct {
 	sync.Mutex
 	managers     map[string]*worktreeManager
 	applyGuard   func(string, func() error) error
+	pruneSkip    func(string) bool
+	onPruned     func(string, []string)
 	commitLedger CommitLedger
 	commitLocks  map[string]*commitScopeMutex
 	quarantine   *quarantineTracker
@@ -31,6 +33,16 @@ type managerRoots struct {
 func (m *worktreeManager) SetApplyGuard(guard func(string, func() error) error) {
 	m.roots.Lock()
 	m.roots.applyGuard = guard
+	m.roots.Unlock()
+}
+
+// SetPruneHooks protects active sessions from sandbox pruning and lets the
+// runner transition pruned idle sessions back to local mode while keeping
+// their conversation transcripts intact.
+func (m *worktreeManager) SetPruneHooks(skip func(sessionID string) bool, onPruned func(rootDir string, sessionIDs []string)) {
+	m.roots.Lock()
+	m.roots.pruneSkip = skip
+	m.roots.onPruned = onPruned
 	m.roots.Unlock()
 }
 

@@ -343,6 +343,9 @@ export function fetchProjectBranches(): Promise<BranchListResponse> {
 export async function pruneProjectSandboxes(excludeSessionID?: string): Promise<number> {
   const res = await hoxiAPI.pruneSandboxes(excludeSessionID, workspace.rootDir || undefined);
   await refreshWorktreeStatus("__root__");
+  if (workspace.activeSessionID) {
+    await refreshWorktreeStatus(workspace.activeSessionID);
+  }
   return res.removedCount;
 }
 

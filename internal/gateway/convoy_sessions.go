@@ -222,6 +222,19 @@ func (c convoySessions) Merge(targetSessionID string, sourceSessionIDs []string)
 	return worktree.MergeWorkingState(target.WorktreePath, sources...)
 }
 
+func (c convoySessions) CleanupWorktrees(sessionIDs []string) error {
+	if c.runner == nil {
+		return nil
+	}
+	var errs []error
+	for _, id := range sessionIDs {
+		if err := c.runner.CleanupSessionWorktree(id); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (c convoySessions) Abort(sessionID string) {
 	c.runner.AbortSession(sessionID)
 }

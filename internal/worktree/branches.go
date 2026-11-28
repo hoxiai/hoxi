@@ -185,10 +185,28 @@ func (m *worktreeManager) RenameBranch(sessionID, newBranch string) (string, err
 }
 
 func (m *worktreeManager) PruneSandboxes(excludeSessionID string) (int, error) {
+	var skip func(string) bool
+	var onPruned func(string, []string)
+	if m.roots != nil {
+		m.roots.Lock()
+		skip = m.roots.pruneSkip
+		onPruned = m.roots.onPruned
+		m.roots.Unlock()
+	}
+
 	m.ops.Lock()
-	defer m.ops.Unlock()
 	excludeSessionID = sanitizeSessionID(excludeSessionID)
 	removed := 0
+	prunedSeen := make(map[string]bool)
+	var prunedIDs []string
+	recordPruned := func(sid string) {
+		sid = sanitizeSessionID(sid)
+		if sid == "" || prunedSeen[sid] {
+			return
+		}
+		prunedSeen[sid] = true
+		prunedIDs = append(prunedIDs, sid)
+	}
 
 	worktreesRoot := filepath.Join(m.rootDir, ".hoxi", "worktrees")
 	if entries, err := os.ReadDir(worktreesRoot); err == nil {
@@ -197,10 +215,13 @@ func (m *worktreeManager) PruneSandboxes(excludeSessionID string) (int, error) {
 				continue
 			}
 			sid := entry.Name()
-			if excludeSessionID != "" && sid == excludeSessionID {
+			if (excludeSessionID != "" && sid == excludeSessionID) || (skip != nil && skip(sid)) {
 				continue
 			}
 			wtDir := filepath.Join(worktreesRoot, sid)
+			if m.roots != nil && m.roots.verify != nil {
+				m.roots.verify.StopDirectory(wtDir)
+			}
 			cleanupSyncedEnvFiles(m.rootDir, wtDir)
 			_ = os.Remove(filepath.Join(wtDir, ".opencode"))
 			if _, err := runGit(m.rootDir, "worktree", "remove", "--force", wtDir); err != nil {
@@ -213,6 +234,7 @@ func (m *worktreeManager) PruneSandboxes(excludeSessionID string) (int, error) {
 			m.mu.Lock()
 			delete(m.sessions, sid)
 			m.mu.Unlock()
+			recordPruned(sid)
 			removed++
 		}
 	}
@@ -224,16 +246,58 @@ func (m *worktreeManager) PruneSandboxes(excludeSessionID string) (int, error) {
 			if br == "" {
 				continue
 			}
-			if excludeSessionID != "" && br == "hoxi/"+excludeSessionID {
+			sid := strings.TrimPrefix(br, "hoxi/")
+			if (excludeSessionID != "" && br == "hoxi/"+excludeSessionID) || (skip != nil && sid != "" && skip(sid)) {
 				continue
 			}
 			if _, err := runGit(m.rootDir, "branch", "-D", br); err == nil {
+				recordPruned(sid)
 				removed++
 			}
 		}
 	}
+	m.ops.Unlock()
 
+	if onPruned != nil && len(prunedIDs) > 0 {
+		onPruned(m.rootDir, prunedIDs)
+	}
 	return removed, nil
+}
+
+func (m *worktreeManager) cleanupMissingWorktree(sessionID, dir, branch string, keepBranch bool) {
+	if dir != "" {
+		if m.roots != nil && m.roots.quarantine != nil {
+			m.roots.quarantine.Clear(dir)
+		}
+		globalRepoDiffCache.invalidate(dir)
+	}
+	if !keepBranch {
+		_, _ = runGit(m.rootDir, "worktree", "prune")
+		if branch == "" && sessionID != "" {
+			branch = "hoxi/" + sessionID
+		}
+		m.deleteBranchIfPresent(branch)
+	} else if dir != "" {
+		_, _ = runGit(m.rootDir, "worktree", "prune")
+	}
+	if sessionID != "" {
+		m.mu.Lock()
+		delete(m.sessions, sessionID)
+		m.mu.Unlock()
+	}
+}
+
+func (m *worktreeManager) deleteBranchIfPresent(branch string) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return
+	}
+	if cur, _ := runGit(m.rootDir, "rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(cur) == branch {
+		return
+	}
+	if _, refErr := runGit(m.rootDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); refErr == nil {
+		_, _ = runGit(m.rootDir, "branch", "-D", branch)
+	}
 }
 
 func (m *worktreeManager) RevertFile(sessionID, relPath string) error {

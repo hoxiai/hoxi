@@ -325,3 +325,160 @@ func TestNestedNonGitFolderFailsClosedOnIsolation(t *testing.T) {
 		t.Fatal("failed nested isolation created a worktree in the parent repository")
 	}
 }
+
+func TestCleanupSessionWorktreePreservesTranscriptAndPromotedBranch(t *testing.T) {
+	t.Parallel()
+	root := initTestGitRepo(t)
+	svc := NewService(root, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+
+	// 1. Temporary hoxi/* branch is deleted while conversation turns stay intact.
+	tempInfo := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	if _, _, err := svc.store.Update(tempInfo.ID, func(r *SessionRecord) {
+		r.Turns = []MessageTurn{{
+			Info:  MessageInfo{ID: "msg_temp", SessionID: tempInfo.ID, Role: "assistant"},
+			Parts: []MessagePart{{Type: "text", Text: "subtask result preserved"}},
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tempInfo.Directory, "temp.txt"), []byte("done\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CleanupSessionWorktree(tempInfo.ID); err != nil {
+		t.Fatalf("CleanupSessionWorktree(temp): %v", err)
+	}
+	if _, err := os.Stat(tempInfo.Directory); !os.IsNotExist(err) {
+		t.Fatalf("expected temp worktree removed, err=%v", err)
+	}
+	if out, err := exec.Command("git", "-C", root, "branch", "--list", tempInfo.Branch).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("expected temporary branch %q deleted, got %q (err=%v)", tempInfo.Branch, out, err)
+	}
+	tempRec, ok := svc.store.Get(tempInfo.ID)
+	if !ok || tempRec.SandboxModeValue() != "local" || normalizeComparePath(tempRec.WorktreePath) != normalizeComparePath(root) || len(tempRec.Turns) != 1 {
+		t.Fatalf("temp session state unexpected: ok=%v rec=%+v", ok, tempRec)
+	}
+
+	// 2. Manually promoted non-hoxi/* branch is retained while worktree is removed and turns stay intact.
+	promotedInfo := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	if _, err := svc.worktrees.ForDirectory(root).RenameBranch(promotedInfo.ID, "feature/keep-me"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.store.Update(promotedInfo.ID, func(r *SessionRecord) {
+		r.Turns = []MessageTurn{{
+			Info:  MessageInfo{ID: "msg_promoted", SessionID: promotedInfo.ID, Role: "assistant"},
+			Parts: []MessagePart{{Type: "text", Text: "promoted branch transcript"}},
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CleanupSessionWorktree(promotedInfo.ID); err != nil {
+		t.Fatalf("CleanupSessionWorktree(promoted): %v", err)
+	}
+	if _, err := os.Stat(promotedInfo.Directory); !os.IsNotExist(err) {
+		t.Fatalf("expected promoted worktree dir removed, err=%v", err)
+	}
+	if out, err := exec.Command("git", "-C", root, "branch", "--list", "feature/keep-me").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) == "" {
+		t.Fatalf("expected promoted branch feature/keep-me preserved, got %q (err=%v)", out, err)
+	}
+	promotedRec, ok := svc.store.Get(promotedInfo.ID)
+	if !ok || promotedRec.SandboxModeValue() != "local" || promotedRec.RetainedBranch != "feature/keep-me" || len(promotedRec.Turns) != 1 {
+		t.Fatalf("promoted session state unexpected: ok=%v rec=%+v", ok, promotedRec)
+	}
+
+	// 3. Running session must refuse cleanup without removing its worktree.
+	busyInfo := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	svc.mu.Lock()
+	svc.procs[busyInfo.ID] = &activeProcess{}
+	svc.mu.Unlock()
+	t.Cleanup(func() {
+		svc.mu.Lock()
+		delete(svc.procs, busyInfo.ID)
+		svc.mu.Unlock()
+	})
+	if err := svc.CleanupSessionWorktree(busyInfo.ID); err == nil {
+		t.Fatal("expected CleanupSessionWorktree to reject busy session")
+	}
+	if _, err := os.Stat(busyInfo.Directory); err != nil {
+		t.Fatalf("busy session worktree was deleted: %v", err)
+	}
+}
+
+func TestPruneSandboxesSyncsIdleSessionsAndSkipsBusySessions(t *testing.T) {
+	t.Parallel()
+	root := initTestGitRepo(t)
+	svc := NewService(root, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+
+	idleInfo := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	if _, _, err := svc.store.Update(idleInfo.ID, func(r *SessionRecord) {
+		r.Turns = []MessageTurn{{
+			Info:  MessageInfo{ID: "msg_idle", SessionID: idleInfo.ID, Role: "assistant"},
+			Parts: []MessagePart{{Type: "text", Text: "idle transcript stays"}},
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	beforeRec, _ := svc.store.Get(idleInfo.ID)
+
+	busyInfo := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	svc.mu.Lock()
+	svc.procs[busyInfo.ID] = &activeProcess{}
+	svc.mu.Unlock()
+	t.Cleanup(func() {
+		svc.mu.Lock()
+		delete(svc.procs, busyInfo.ID)
+		svc.mu.Unlock()
+	})
+
+	removed, err := svc.worktrees.ForDirectory(root).PruneSandboxes("")
+	if err != nil || removed == 0 {
+		t.Fatalf("PruneSandboxes: removed=%d err=%v", removed, err)
+	}
+	if _, err := os.Stat(idleInfo.Directory); !os.IsNotExist(err) {
+		t.Fatalf("idle worktree still exists after prune: %v", err)
+	}
+	afterIdle, ok := svc.store.Get(idleInfo.ID)
+	if !ok || afterIdle.SandboxModeValue() != "local" || normalizeComparePath(afterIdle.WorktreePath) != normalizeComparePath(root) ||
+		afterIdle.Branch != "" || len(afterIdle.Turns) != 1 || afterIdle.UpdatedAt != beforeRec.UpdatedAt {
+		t.Fatalf("pruned idle session unexpected: ok=%v rec=%+v wantUpdatedAt=%d", ok, afterIdle, beforeRec.UpdatedAt)
+	}
+	if _, err := os.Stat(busyInfo.Directory); err != nil {
+		t.Fatalf("busy session worktree was pruned unexpectedly: %v", err)
+	}
+	afterBusy, ok := svc.store.Get(busyInfo.ID)
+	if !ok || afterBusy.SandboxModeValue() != "worktree" {
+		t.Fatalf("busy session should remain in worktree mode: ok=%v rec=%+v", ok, afterBusy)
+	}
+}
+
+func TestHealSessionDirectoryReconcilesExternallyRemovedWorktree(t *testing.T) {
+	t.Parallel()
+	root := initTestGitRepo(t)
+	svc := NewService(root, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+
+	info := createSandboxSession(t, svc, "claude-code", root, "worktree")
+	if _, _, err := svc.store.Update(info.ID, func(r *SessionRecord) {
+		r.Turns = []MessageTurn{{
+			Info:  MessageInfo{ID: "msg_ext", SessionID: info.ID, Role: "assistant"},
+			Parts: []MessagePart{{Type: "text", Text: "external delete keeps transcript"}},
+		}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := svc.store.Get(info.ID)
+	if err := os.RemoveAll(info.Directory); err != nil {
+		t.Fatal(err)
+	}
+
+	if !svc.HealSessionDirectory(info.ID) {
+		t.Fatal("expected HealSessionDirectory to reconcile externally deleted worktree")
+	}
+	after, ok := svc.store.Get(info.ID)
+	if !ok || after.SandboxModeValue() != "local" || normalizeComparePath(after.WorktreePath) != normalizeComparePath(root) ||
+		after.Branch != "" || len(after.Turns) != 1 || after.UpdatedAt != before.UpdatedAt {
+		t.Fatalf("healed session unexpected: ok=%v rec=%+v", ok, after)
+	}
+	binding, known, bindErr := svc.worktrees.BindingForSession(info.ID)
+	if bindErr != nil || !known || binding.Isolated || normalizeComparePath(binding.Directory) != normalizeComparePath(root) {
+		t.Fatalf("binding after heal = %+v, known=%v, err=%v", binding, known, bindErr)
+	}
+}

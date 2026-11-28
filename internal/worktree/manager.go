@@ -549,6 +549,7 @@ func (m *worktreeManager) RemoveWithOptions(sessionID string, force bool, keepBr
 				Branch:    br,
 			}
 		} else {
+			m.cleanupMissingWorktree(sessionID, "", "", keepBranch)
 			return nil
 		}
 	}
@@ -561,6 +562,10 @@ func (m *worktreeManager) RemoveWithOptions(sessionID string, force bool, keepBr
 
 	if m.roots != nil && m.roots.verify != nil {
 		m.roots.verify.StopDirectory(meta.Directory)
+	}
+	if _, statErr := os.Stat(meta.Directory); errors.Is(statErr, os.ErrNotExist) {
+		m.cleanupMissingWorktree(sessionID, meta.Directory, meta.Branch, keepBranch)
+		return nil
 	}
 	if !force {
 		envModified := cleanupSyncedEnvFiles(m.rootDir, meta.Directory)
@@ -595,10 +600,8 @@ func (m *worktreeManager) RemoveWithOptions(sessionID string, force bool, keepBr
 	}
 	globalRepoDiffCache.invalidate(meta.Directory)
 
-	if !keepBranch && meta.Branch != "" {
-		if _, refErr := runGit(m.rootDir, "show-ref", "--verify", "--quiet", "refs/heads/"+meta.Branch); refErr == nil {
-			_, _ = runGit(m.rootDir, "branch", "-D", meta.Branch)
-		}
+	if !keepBranch {
+		m.deleteBranchIfPresent(meta.Branch)
 	}
 	m.mu.Lock()
 	delete(m.sessions, sessionID)

@@ -272,6 +272,7 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 	}
 	svc.settleStartupLedger()
 	svc.worktrees.SetApplyGuard(svc.guardWorktreeApply)
+	svc.worktrees.SetPruneHooks(svc.IsSessionBusy, svc.syncPrunedSandboxes)
 	svc.worktrees.SetCommitLedger(svc)
 	return svc
 }

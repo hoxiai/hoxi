@@ -135,6 +135,34 @@ export function syncSessionFieldsInPlace(target: SessionInfo, source: SessionInf
   }
 }
 
+function syncWorktreeMetaFromSession(state: typeof workspace, info: SessionInfo): void {
+  if (!info.sandboxMode || !info.directory) return;
+  const wantIsolated = info.sandboxMode === "worktree";
+  const prev = state.worktreeBySession[info.id];
+  const sameTarget =
+    prev &&
+    prev.isolated === wantIsolated &&
+    normalizeFolderPath(prev.directory) === normalizeFolderPath(info.directory);
+  if (sameTarget) {
+    if (info.branch && prev.branch !== info.branch) {
+      prev.branch = info.branch;
+    }
+    return;
+  }
+  state.worktreeBySession[info.id] = {
+    sessionID: info.id,
+    isolated: wantIsolated,
+    directory: info.directory,
+    branch: wantIsolated
+      ? info.branch || undefined
+      : info.branch || state.worktreeBySession["__root__"]?.branch,
+    createdAt: prev?.createdAt || new Date(info.time?.created || Date.now()).toISOString(),
+  };
+  if (prev?.isolated && !wantIsolated) {
+    delete state.worktreeDiffsBySession[info.id];
+  }
+}
+
 export function reconcileSessionsInPlace(incomingList: SessionInfo[]): void {
   batch(() => {
     indexSessions(incomingList);
@@ -174,6 +202,7 @@ export function reconcileSessionsInPlace(incomingList: SessionInfo[]): void {
             );
             orderOrLengthChanged = true;
           }
+          syncWorktreeMetaFromSession(state, incoming);
         }
         if (orderOrLengthChanged) {
           const nextIds = new Set(next.map((s) => s.id));
@@ -195,10 +224,7 @@ export function replaceSession(info: SessionInfo) {
   registerRunnerSessions([info]);
   indexSession(info);
   if (info.sandboxMode && info.directory) {
-    setWorkspace("worktreeBySession", info.id, {
-      sessionID: info.id, isolated: info.sandboxMode === "worktree", directory: info.directory,
-      branch: info.branch, createdAt: new Date(info.time.created).toISOString(),
-    });
+    setWorkspace(produce((state) => syncWorktreeMetaFromSession(state, info)));
   }
   // Responses to background renames, sandbox changes and child loads can arrive
   // after a workspace switch. Keep global metadata without adding a foreign row.

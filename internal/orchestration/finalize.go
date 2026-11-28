@@ -30,6 +30,49 @@ type PlanObserver interface {
 	NotifyPlanUpdated(plan Plan)
 }
 
+// WorktreeCleaner is an optional extension implemented by session backends that
+// tear down temporary subtask worktrees and hoxi/* branches after a clean merge
+// while keeping every subtask's conversation transcript intact.
+type WorktreeCleaner interface {
+	CleanupWorktrees(sessionIDs []string) error
+}
+
+func mergedTaskSessionIDs(plan Plan, targetSessionID string) []string {
+	targetID := strings.TrimSpace(targetSessionID)
+	parentID := strings.TrimSpace(plan.ParentSessionID)
+	seen := make(map[string]bool, len(plan.Tasks))
+	ids := make([]string, 0, len(plan.Tasks))
+	for _, task := range plan.Tasks {
+		if task.Status != StatusSucceeded {
+			continue
+		}
+		sid := strings.TrimSpace(task.SessionID)
+		if sid == "" || sid == targetID || sid == parentID || seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		ids = append(ids, sid)
+	}
+	return ids
+}
+
+func (s *Service) cleanupMergedWorktrees(plan Plan, targetSessionID string) {
+	if s == nil || s.sessions == nil || !plan.Isolated || plan.MergedAt == 0 || strings.TrimSpace(plan.MergeError) != "" {
+		return
+	}
+	cleaner, ok := s.sessions.(WorktreeCleaner)
+	if !ok {
+		return
+	}
+	ids := mergedTaskSessionIDs(plan, targetSessionID)
+	if len(ids) == 0 {
+		return
+	}
+	// Best-effort cleanup: a teardown error must never invalidate a clean merge
+	// or prevent the parent session from running its wrap-up turn.
+	_ = cleaner.CleanupWorktrees(ids)
+}
+
 func (s *Service) notifyPlan(plan Plan) {
 	if s == nil || s.sessions == nil || plan.ID == "" {
 		return
@@ -185,6 +228,7 @@ func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
 	if snap.plan.ID != "" {
 		_ = s.persistAndNotify(snap)
 	}
+	s.cleanupMergedWorktrees(plan, targetSessionID)
 	return plan, nil
 }
 
@@ -394,6 +438,9 @@ func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID s
 	snap := snapshotLocked(run)
 	s.mu.Unlock()
 	_ = s.persistAndNotify(snap)
+	if mergeErr == nil {
+		s.cleanupMergedWorktrees(snap.plan, parentID)
+	}
 	return true, false
 }
 
@@ -413,7 +460,7 @@ func buildCompletionWrapUpPrompt(plan Plan) string {
 	fmt.Fprintf(&b, "The parallel subtask convoy %q (%s) has finished with status: %s.\n", title, plan.ID, plan.Status)
 	switch {
 	case plan.Status == StatusSucceeded && plan.MergedAt > 0:
-		b.WriteString("All leaf subtask changes have been automatically merged into this session's workspace.\n")
+		b.WriteString("All leaf subtask changes have been automatically merged into this session's workspace, and temporary subtask worktrees/branches have been cleaned up while keeping their conversation transcripts.\n")
 	case plan.Status == StatusSucceeded && !plan.Isolated:
 		b.WriteString("All subtasks ran sequentially in this shared workspace, so their changes are already present here.\n")
 	case plan.Status == StatusSucceeded && plan.Isolated:

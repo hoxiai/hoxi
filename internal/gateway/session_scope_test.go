@@ -154,6 +154,72 @@ func TestSessionScopeHealsDeletedWorkspaceDirectorySelector(t *testing.T) {
 	}
 }
 
+func TestSessionScopeAllowsTranscriptReadAfterDeletedWorktree(t *testing.T) {
+	repo := t.TempDir()
+	convoyTestGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	convoyTestGit(t, repo, "add", ".")
+	convoyTestGit(t, repo, "commit", "-q", "-m", "base")
+
+	wtMgr := worktree.NewManager(repo)
+	runnerSvc := runner.NewService(repo, wtMgr, nil, filepath.Join(t.TempDir(), "sessions"))
+	t.Cleanup(runnerSvc.CloseAll)
+
+	info, _, err := runnerSvc.CreateConversation(t.Context(), runner.CreateSessionRequest{
+		Title:       "Subtask Transcript",
+		Directory:   repo,
+		Runtime:     string(runner.RuntimeNative),
+		SandboxMode: "worktree",
+	}, repo)
+	if err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	staleWorktree := info.Directory
+
+	// Simulate external worktree removal while the client still holds the old worktree selector.
+	if err := os.RemoveAll(staleWorktree); err != nil {
+		t.Fatal(err)
+	}
+
+	gw := &Gateway{worktrees: wtMgr, runner: runnerSvc}
+	canonicalRepo, _ := filepath.EvalSymlinks(repo)
+
+	readReq := httptest.NewRequest(http.MethodGet, "/api/hoxi/runner/sessions/"+info.ID+"/message?directory="+url.QueryEscape(staleWorktree), nil)
+	readRec := httptest.NewRecorder()
+	if !gw.guardSessionScope(readRec, readReq) {
+		t.Fatalf("expected transcript GET with deleted worktree selector to heal and succeed, got %d %s", readRec.Code, readRec.Body.String())
+	}
+	if got := readReq.URL.Query().Get("directory"); got != canonicalRepo {
+		t.Fatalf("rewritten directory = %q, want %q", got, canonicalRepo)
+	}
+
+	// POST mutations using a stale deleted worktree path must remain rejected.
+	postReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async?directory="+url.QueryEscape(staleWorktree), nil)
+	postRec := httptest.NewRecorder()
+	if gw.guardSessionScope(postRec, postReq) || postRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected POST with deleted worktree selector to be rejected with 400, got allowed=%v code=%d", postRec.Code == 0, postRec.Code)
+	}
+
+	// Another session's deleted worktree path must remain rejected even for GET.
+	wrongSessionWT := filepath.Join(repo, ".hoxi", "worktrees", "ses_other_subtask")
+	wrongReq := httptest.NewRequest(http.MethodGet, "/api/hoxi/runner/sessions/"+info.ID+"/message?directory="+url.QueryEscape(wrongSessionWT), nil)
+	wrongRec := httptest.NewRecorder()
+	if gw.guardSessionScope(wrongRec, wrongReq) || wrongRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected GET with another session's deleted worktree to be rejected, got allowed=%v code=%d", wrongRec.Code == 0, wrongRec.Code)
+	}
+
+	// A deleted worktree under an unrelated project root must also remain rejected.
+	otherRoot := t.TempDir()
+	otherProjectWT := filepath.Join(otherRoot, ".hoxi", "worktrees", info.ID)
+	otherReq := httptest.NewRequest(http.MethodGet, "/api/hoxi/runner/sessions/"+info.ID+"/message?directory="+url.QueryEscape(otherProjectWT), nil)
+	otherRec := httptest.NewRecorder()
+	if gw.guardSessionScope(otherRec, otherReq) || otherRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected GET with foreign project's deleted worktree to be rejected, got allowed=%v code=%d", otherRec.Code == 0, otherRec.Code)
+	}
+}
+
 func makeSandbox(root, sessionID string) error {
 	return os.MkdirAll(filepath.Join(root, ".hoxi", "worktrees", sessionID), 0o755)
 }
