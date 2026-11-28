@@ -1,9 +1,12 @@
 import 'ai_dev_session.dart';
 import 'chat_message.dart';
+import 'code_tool_step_detail.dart';
 
 class CodeHistoryMessage {
   final int id;
   final int runId;
+  final String hoxiMessageId;
+  final String agentMode;
   final String role;
   final String content;
   final DateTime? createdAt;
@@ -11,11 +14,15 @@ class CodeHistoryMessage {
   final int durationMs;
   final int totalTokens;
   final List<String> toolSteps;
+  final List<CodeToolStepDetail> toolDetails;
   final String? imageDataUrl;
+  final List<String> imageDataUrls;
 
   const CodeHistoryMessage({
     required this.id,
     required this.runId,
+    this.hoxiMessageId = '',
+    this.agentMode = '',
     required this.role,
     required this.content,
     required this.createdAt,
@@ -23,14 +30,19 @@ class CodeHistoryMessage {
     this.durationMs = 0,
     this.totalTokens = 0,
     this.toolSteps = const [],
+    this.toolDetails = const [],
     this.imageDataUrl,
+    this.imageDataUrls = const [],
   });
 
   factory CodeHistoryMessage.fromJson(Map<String, dynamic> json) {
     final rawSteps = json['toolSteps'];
+    final rawImages = json['imageDataUrls'];
     return CodeHistoryMessage(
       id: (json['id'] as num?)?.toInt() ?? 0,
       runId: (json['runId'] as num?)?.toInt() ?? 0,
+      hoxiMessageId: (json['hoxiMessageId'] ?? '').toString(),
+      agentMode: (json['agentMode'] ?? '').toString(),
       role: (json['role'] ?? '').toString(),
       content: (json['content'] ?? '').toString(),
       createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString()),
@@ -44,6 +56,12 @@ class CodeHistoryMessage {
                 .toList(growable: false)
           : const [],
       imageDataUrl: json['imageDataUrl']?.toString(),
+      imageDataUrls: rawImages is List
+          ? rawImages
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList(growable: false)
+          : const [],
     );
   }
 
@@ -51,6 +69,8 @@ class CodeHistoryMessage {
     final isUserMsg = role.trim().toLowerCase() == 'user';
     return ChatMessage(
       id: 'history-$id',
+      hoxiMessageId: hoxiMessageId,
+      agentMode: agentMode,
       text: content,
       isUser: isUserMsg,
       timestamp: createdAt ?? DateTime.fromMillisecondsSinceEpoch(0),
@@ -62,7 +82,9 @@ class CodeHistoryMessage {
           ? 0
           : (totalTokens > 0 ? totalTokens : (run?.totalTokens ?? 0)),
       toolSteps: isUserMsg ? const [] : toolSteps,
-      imageDataUrl: isUserMsg ? imageDataUrl : null,
+      toolDetails: isUserMsg ? const [] : toolDetails,
+      imageDataUrl: imageDataUrl,
+      imageDataUrls: imageDataUrls,
     );
   }
 }

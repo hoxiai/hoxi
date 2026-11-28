@@ -6,6 +6,7 @@ import '../../models/code_convoy_plan.dart';
 import '../../models/code_delivery_job.dart';
 import '../../models/code_git_review.dart';
 import '../../models/code_task.dart';
+import '../../models/hoxi_pending_prompt_record.dart';
 
 // awaiting_approval 也算进行中：此前等审批时指示条消失，看上去像指令已经结束
 const activeWorkspaceStages = {
@@ -67,6 +68,15 @@ class AiWorkspaceState {
   final String streamActivityKind;
   final String streamActivity;
   final bool lastTurnStoppedByUser;
+  final String agentMode;
+  final String oldestTurnId;
+  final bool hasOlderTurns;
+  final bool isLoadingOlderTurns;
+  final int contextInputTokens;
+  final int contextCachedTokens;
+  final int contextOutputTokens;
+  final int contextTotalTokens;
+  final HoxiPendingPromptRecord? pendingPromptRecord;
 
   const AiWorkspaceState({
     this.isLoading = false,
@@ -109,6 +119,15 @@ class AiWorkspaceState {
     this.streamActivityKind = '',
     this.streamActivity = '',
     this.lastTurnStoppedByUser = false,
+    this.agentMode = 'build',
+    this.oldestTurnId = '',
+    this.hasOlderTurns = false,
+    this.isLoadingOlderTurns = false,
+    this.contextInputTokens = 0,
+    this.contextCachedTokens = 0,
+    this.contextOutputTokens = 0,
+    this.contextTotalTokens = 0,
+    this.pendingPromptRecord,
   });
 
   String? get selectedWorkspacePath => currentSession?.workDir;
@@ -214,6 +233,15 @@ class AiWorkspaceState {
     String? streamActivityKind,
     String? streamActivity,
     bool? lastTurnStoppedByUser,
+    String? agentMode,
+    String? oldestTurnId,
+    bool? hasOlderTurns,
+    bool? isLoadingOlderTurns,
+    int? contextInputTokens,
+    int? contextCachedTokens,
+    int? contextOutputTokens,
+    int? contextTotalTokens,
+    HoxiPendingPromptRecord? pendingPromptRecord,
     bool clearError = false,
     bool clearSession = false,
     bool clearTask = false,
@@ -222,6 +250,7 @@ class AiWorkspaceState {
     bool clearDelivery = false,
     bool clearDeliveryError = false,
     bool clearSelectedSkill = false,
+    bool clearPendingPrompt = false,
   }) {
     return AiWorkspaceState(
       isLoading: isLoading ?? this.isLoading,
@@ -275,6 +304,17 @@ class AiWorkspaceState {
       streamActivity: streamActivity ?? this.streamActivity,
       lastTurnStoppedByUser:
           lastTurnStoppedByUser ?? this.lastTurnStoppedByUser,
+      agentMode: agentMode ?? this.agentMode,
+      oldestTurnId: oldestTurnId ?? this.oldestTurnId,
+      hasOlderTurns: hasOlderTurns ?? this.hasOlderTurns,
+      isLoadingOlderTurns: isLoadingOlderTurns ?? this.isLoadingOlderTurns,
+      contextInputTokens: contextInputTokens ?? this.contextInputTokens,
+      contextCachedTokens: contextCachedTokens ?? this.contextCachedTokens,
+      contextOutputTokens: contextOutputTokens ?? this.contextOutputTokens,
+      contextTotalTokens: contextTotalTokens ?? this.contextTotalTokens,
+      pendingPromptRecord: clearPendingPrompt
+          ? null
+          : (pendingPromptRecord ?? this.pendingPromptRecord),
     );
   }
 }

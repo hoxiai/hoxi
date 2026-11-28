@@ -98,6 +98,60 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @codeWsPatchReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Review file changes'**
+  String get codeWsPatchReview;
+
+  /// No description provided for @codeWsPatchPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'View patch'**
+  String get codeWsPatchPreview;
+
+  /// No description provided for @codeWsPatchMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The preview is incomplete. Refresh the request before approving.'**
+  String get codeWsPatchMissing;
+
+  /// No description provided for @codeWsPatchExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'This patch writes outside the workspace.'**
+  String get codeWsPatchExternal;
+
+  /// No description provided for @codeWsPatchWorktree.
+  ///
+  /// In en, this message translates to:
+  /// **'This patch writes outside the isolated worktree.'**
+  String get codeWsPatchWorktree;
+
+  /// No description provided for @codeWsPatchSecret.
+  ///
+  /// In en, this message translates to:
+  /// **'This patch affects a credential or secret path.'**
+  String get codeWsPatchSecret;
+
+  /// No description provided for @codeWsPatchProtected.
+  ///
+  /// In en, this message translates to:
+  /// **'This patch modifies protected configuration or repository files.'**
+  String get codeWsPatchProtected;
+
+  /// No description provided for @codeWsPatchRemoves.
+  ///
+  /// In en, this message translates to:
+  /// **'This patch deletes or moves a file.'**
+  String get codeWsPatchRemoves;
+
+  /// No description provided for @codeWsPatchPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'The current edit policy requires confirmation.'**
+  String get codeWsPatchPolicy;
+
   /// Product name shown in English UI. Chinese UI uses Hoxi.
   ///
   /// In en, this message translates to:
@@ -2622,6 +2676,65 @@ abstract class AppLocalizations {
   /// **'Copy item'**
   String get contextCopyItem;
 
+  /// No description provided for @codeWsCollabMenuTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Development Workflow'**
+  String get codeWsCollabMenuTitle;
+
+  /// No description provided for @codeWsCollabPmChip.
+  ///
+  /// In en, this message translates to:
+  /// **'PM Spec'**
+  String get codeWsCollabPmChip;
+
+  /// No description provided for @codeWsCollabQaChip.
+  ///
+  /// In en, this message translates to:
+  /// **'QA Verify'**
+  String get codeWsCollabQaChip;
+
+  /// No description provided for @codeWsCollabReviewChip.
+  ///
+  /// In en, this message translates to:
+  /// **'Release Check'**
+  String get codeWsCollabReviewChip;
+
+  /// No description provided for @codeWsCollabPmSheetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'PM Spec & Convoy Plan'**
+  String get codeWsCollabPmSheetTitle;
+
+  /// No description provided for @codeWsCollabPmSheetSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Scope boundaries and acceptance criteria in read-only mode before coding'**
+  String get codeWsCollabPmSheetSubtitle;
+
+  /// No description provided for @codeWsCollabPmInputHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe the feature or change in one sentence…'**
+  String get codeWsCollabPmInputHint;
+
+  /// No description provided for @codeWsCollabPmConvoyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate Dev → QA Convoy Card'**
+  String get codeWsCollabPmConvoyTitle;
+
+  /// No description provided for @codeWsCollabPmConvoySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Append a one-tap executable plan (impl → qa-verify)'**
+  String get codeWsCollabPmConvoySubtitle;
+
+  /// No description provided for @codeWsCollabPmSendAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Send PM Spec'**
+  String get codeWsCollabPmSendAction;
 }
 
 class _AppLocalizationsDelegate

@@ -7,6 +7,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/storage/storage_service.dart';
 import '../models/ai_dev_session.dart';
 import '../models/ai_session_state_info.dart';
+import '../models/chat_message.dart';
 import '../models/code_convoy_plan.dart';
 import '../models/code_model_catalog.dart';
 import '../models/code_task.dart';
@@ -21,6 +22,7 @@ import '../models/code_quality_check.dart';
 import '../models/code_memory_entry.dart';
 import '../../../core/models/node_skill.dart';
 import 'task_ai_utils.dart';
+import 'hoxi_request_ledger_helper.dart';
 import 'hoxi_workspace_adapter.dart';
 
 /// 与服务端 codeQualityTimeout（10 分钟）对齐，多留 30 秒给结果返回，和桌面端一致
@@ -532,12 +534,13 @@ class AiWorkspaceRepository {
     required int sessionId, required String command,
     bool autoPreview = true, bool requireApproval = false,
     List<Map<String, dynamic>>? attachments,
-    NodeSkillSelection? skillSelection, String? clientRequestId,
+    NodeSkillSelection? skillSelection, String? agentMode, String? clientRequestId,
   }) async {
     if (_isHoxi) {
       return _hoxiAdapter.sendAiCommand(
         sessionId: sessionId, command: command, attachments: attachments,
-        skillSelection: skillSelection, clientRequestId: clientRequestId,
+        skillSelection: skillSelection, agentMode: agentMode,
+        clientRequestId: clientRequestId,
       );
     }
     final reqId = clientRequestId?.trim() ?? '';
@@ -551,6 +554,105 @@ class AiWorkspaceRepository {
       options: reqId.isEmpty ? null : Options(headers: {'X-Idempotency-Key': reqId}),
     );
     return AiInstructionSendResult.fromJson(response.data ?? const <String, dynamic>{});
+  }
+
+  Future<String?> resolveMarkdownImageDataUrl(int sessionId, String rawSrc) async {
+    if (_isHoxi) return _hoxiAdapter.resolveMarkdownImageDataUrl(sessionId, rawSrc);
+    return null;
+  }
+
+  Future<bool> stopToolCommand(
+    int sessionId, {
+    String callId = '',
+    String partId = '',
+    String command = '',
+  }) async {
+    if (_isHoxi) {
+      return _hoxiAdapter.stopToolCommand(
+        sessionId,
+        callId: callId,
+        partId: partId,
+        command: command,
+      );
+    }
+    return false;
+  }
+
+  Future<List<CodeStructureEntry>> searchWorkspaceFiles(
+    int sessionId,
+    String query, {
+    int limit = 40,
+  }) async {
+    if (_isHoxi) {
+      return _hoxiAdapter.searchWorkspaceFiles(sessionId, query, limit: limit);
+    }
+    return const [];
+  }
+
+  Future<AiDevSession> revertSession(
+    int sessionId, {
+    required String messageId,
+    String? partId,
+  }) async {
+    if (_isHoxi) {
+      return _hoxiAdapter.revertSession(
+        sessionId,
+        messageId: messageId,
+        partId: partId,
+      );
+    }
+    throw UnsupportedError('Revert is only supported on Hoxi nodes');
+  }
+
+  Future<AiDevSession> unrevertSession(int sessionId) async {
+    if (_isHoxi) return _hoxiAdapter.unrevertSession(sessionId);
+    throw UnsupportedError('Unrevert is only supported on Hoxi nodes');
+  }
+
+  Future<AiDevSession> forkSession(
+    int sessionId, {
+    String? messageId,
+  }) async {
+    if (_isHoxi) return _hoxiAdapter.forkSession(sessionId, messageId: messageId);
+    throw UnsupportedError('Fork is only supported on Hoxi nodes');
+  }
+
+  Future<({List<ChatMessage> messages, String oldestTurnId, bool hasMore})>
+  loadEarlierSessionTurns(
+    int sessionId, {
+    required String beforeMessageId,
+    int limit = 200,
+  }) async {
+    if (_isHoxi) {
+      return _hoxiAdapter.loadEarlierSessionTurns(
+        sessionId,
+        beforeMessageId: beforeMessageId,
+        limit: limit,
+      );
+    }
+    return (messages: const <ChatMessage>[], oldestTurnId: '', hasMore: false);
+  }
+
+  Future<({String hoxiSessionId, String directory})?> resolveHoxiSessionTarget(
+    int sessionId,
+  ) async {
+    if (_isHoxi) return _hoxiAdapter.resolveSessionTargetInfo(sessionId);
+    return null;
+  }
+
+  Future<HoxiRequestInspectResult?> inspectPromptRequest({
+    required String clientRequestId,
+    required String hoxiSessionId,
+    required String directory,
+  }) async {
+    if (_isHoxi) {
+      return _hoxiAdapter.inspectPromptRequest(
+        clientRequestId: clientRequestId,
+        hoxiSessionId: hoxiSessionId,
+        directory: directory,
+      );
+    }
+    return null;
   }
 
   Future<void> stopSession(int sessionId, {String? clientRequestId}) async {

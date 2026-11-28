@@ -4,6 +4,7 @@ import '../../../core/network/api_client.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../shared/models/task_attention.dart';
 import 'hoxi_catalog_approval_adapter.dart';
+import '../models/ai_dev_session.dart';
 import 'hoxi_workspace_adapter.dart';
 
 const taskAttentionListPath = '/api/code/attention';
@@ -33,6 +34,7 @@ class TaskAttentionRepository {
             ? HoxiWorkspaceAdapter.stablePositiveIntId(sessionStr)
             : approvalIntId;
         final parsed = HoxiCatalogApprovalAdapter.formatApprovalDetails(map);
+        final patch = AiPatchApproval.fromPermission(map);
         final meta = map['metadata'] is Map
             ? (map['metadata'] as Map).cast<String, dynamic>()
             : const <String, dynamic>{};
@@ -54,6 +56,7 @@ class TaskAttentionRepository {
           'taskId': sid,
           'approvalId': approvalIntId,
           'actions': [
+            if (patch == null)
             {
               'type': 'approve',
               'label': '允许执行',

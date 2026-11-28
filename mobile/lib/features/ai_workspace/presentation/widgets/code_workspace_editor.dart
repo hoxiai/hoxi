@@ -13,6 +13,7 @@ class CodeWorkspaceEditor extends StatefulWidget {
     required this.isSaving,
     required this.onChanged,
     required this.onSave,
+    this.readOnly = false,
   });
 
   final CodeSessionFile file;
@@ -21,6 +22,7 @@ class CodeWorkspaceEditor extends StatefulWidget {
   final bool isSaving;
   final ValueChanged<String> onChanged;
   final VoidCallback onSave;
+  final bool readOnly;
 
   @override
   State<CodeWorkspaceEditor> createState() => _CodeWorkspaceEditorState();
@@ -62,23 +64,45 @@ class _CodeWorkspaceEditorState extends State<CodeWorkspaceEditor> {
             children: [
               Expanded(
                 child: Text(
-                  '${context.l10n.codeWsFilesEditing} · ${_formatSize(widget.file.size)} · ${widget.file.path}',
+                  '${widget.readOnly ? (context.isChineseLocale ? '只读预览' : 'Read-only') : context.l10n.codeWsFilesEditing} · ${_formatSize(widget.file.size)} · ${widget.file.path}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                widget.isDirty
-                    ? context.l10n.codeWsFilesUnsaved
-                    : context.l10n.codeWsFilesSaved,
-                style: TextStyle(
-                  color: widget.isDirty ? AppTheme.warning : AppTheme.success,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+              if (widget.readOnly)
+                Container(
+                  key: const ValueKey('workspace_editor_readonly_badge'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surface,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: Text(
+                    context.isChineseLocale ? '只读' : 'Read-only',
+                    style: TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              else
+                Text(
+                  widget.isDirty
+                      ? context.l10n.codeWsFilesUnsaved
+                      : context.l10n.codeWsFilesSaved,
+                  style: TextStyle(
+                    color: widget.isDirty ? AppTheme.warning : AppTheme.success,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
             ],
           ),
         ),
@@ -104,7 +128,8 @@ class _CodeWorkspaceEditorState extends State<CodeWorkspaceEditor> {
                       child: TextField(
                         controller: _textController,
                         focusNode: _focusNode,
-                        onChanged: widget.onChanged,
+                        readOnly: widget.readOnly,
+                        onChanged: widget.readOnly ? null : widget.onChanged,
                         maxLines: null,
                         minLines: 24,
                         keyboardType: TextInputType.multiline,
@@ -136,31 +161,32 @@ class _CodeWorkspaceEditorState extends State<CodeWorkspaceEditor> {
             ),
           ),
         ),
-        SafeArea(
-          top: false,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-            decoration: BoxDecoration(
-              color: AppTheme.surface,
-              border: Border(top: BorderSide(color: AppTheme.border)),
-            ),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: widget.isDirty && !widget.isSaving
-                    ? widget.onSave
-                    : null,
-                icon: widget.isSaving
-                    ? const SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.save_outlined),
-                label: Text(context.l10n.codeWsFilesSave),
+        if (!widget.readOnly)
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              decoration: BoxDecoration(
+                color: AppTheme.surface,
+                border: Border(top: BorderSide(color: AppTheme.border)),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: widget.isDirty && !widget.isSaving
+                      ? widget.onSave
+                      : null,
+                  icon: widget.isSaving
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: Text(context.l10n.codeWsFilesSave),
+                ),
               ),
             ),
           ),
-        ),
       ],
     );
   }

@@ -1,3 +1,5 @@
+import 'ai_plan_consent.dart';
+
 class AiDevSession {
   final int id;
   final int userId;
@@ -17,6 +19,8 @@ class AiDevSession {
   final String approvalPolicy;
   final String providerModel;
   final String reasoningEffort;
+  final String revertMessageId;
+  final bool canSteer;
   final int diffAdditions;
   final int diffDeletions;
   final int lastTaskId;
@@ -28,6 +32,7 @@ class AiDevSession {
   bool get isChildSession => parentSessionId != null && parentSessionId! > 0;
   bool get isConvoyTask => convoyPlanId.isNotEmpty;
   bool get hasSubagents => subagents.isNotEmpty;
+  bool get isReverted => revertMessageId.isNotEmpty;
 
   int get runningSubagentsCount => subagents.where((s) {
     final st = s.status.toLowerCase();
@@ -59,6 +64,8 @@ class AiDevSession {
     required this.approvalPolicy,
     this.providerModel = '',
     this.reasoningEffort = '',
+    this.revertMessageId = '',
+    this.canSteer = false,
     this.diffAdditions = 0,
     this.diffDeletions = 0,
     required this.lastTaskId,
@@ -74,7 +81,8 @@ class AiDevSession {
     String? title, String? agentName, String? workDir, String? sourceWorkDir,
     String? worktreeBranch, String? isolationMode, String? status,
     String? currentStage, String? approvalPolicy, String? providerModel,
-    String? reasoningEffort, int? diffAdditions, int? diffDeletions,
+    String? reasoningEffort, String? revertMessageId, bool? canSteer,
+    int? diffAdditions, int? diffDeletions,
     int? lastTaskId, String? currentTaskTitle,
     DateTime? createdAt, DateTime? updatedAt, DateTime? lastInstructionAt,
   }) {
@@ -93,6 +101,8 @@ class AiDevSession {
       approvalPolicy: approvalPolicy ?? this.approvalPolicy,
       providerModel: providerModel ?? this.providerModel,
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      revertMessageId: revertMessageId ?? this.revertMessageId,
+      canSteer: canSteer ?? this.canSteer,
       diffAdditions: diffAdditions ?? this.diffAdditions,
       diffDeletions: diffDeletions ?? this.diffDeletions,
       lastTaskId: lastTaskId ?? this.lastTaskId,
@@ -113,6 +123,8 @@ class AiDevSession {
               .map((e) => AiDevSession.fromJson(e.cast<String, dynamic>()))
               .toList()
         : const <AiDevSession>[];
+    final revertMap = json['revert'] is Map ? json['revert'] as Map : null;
+    final capsMap = json['capabilities'] is Map ? json['capabilities'] as Map : null;
     return AiDevSession(
       id: (json['id'] as num?)?.toInt() ?? 0,
       userId: (json['userId'] as num?)?.toInt() ?? 0,
@@ -132,6 +144,8 @@ class AiDevSession {
       approvalPolicy: (json['approvalPolicy'] ?? 'safe_auto').toString(),
       providerModel: extractSessionModelFromMap(json, runtime: agentName),
       reasoningEffort: (json['reasoningEffort'] ?? '').toString(),
+      revertMessageId: (json['revertMessageId'] ?? revertMap?['messageID'] ?? '').toString().trim(),
+      canSteer: json['canSteer'] == true || capsMap?['steer'] == true,
       diffAdditions: diffStats.additions,
       diffDeletions: diffStats.deletions,
       lastTaskId: (json['lastTaskId'] as num?)?.toInt() ?? 0,
@@ -463,13 +477,45 @@ class AiQuestionItem {
   }
 }
 
+class AiPatchApproval {
+  final String reason, body, workspace;
+  final List<String> targets;
+  final bool removes, critical;
+
+  const AiPatchApproval(this.reason, this.body, this.workspace, this.targets,
+      this.removes, this.critical);
+
+  static AiPatchApproval? fromPermission(Map<String, dynamic> map) {
+    final meta = map['metadata'];
+    if (map['permission'] != 'edit' || meta is! Map ||
+        meta['tool'] != 'apply_patch' || meta['nativePatchReason'] is! String) {
+      return null;
+    }
+    final reason = meta['nativePatchReason'] as String;
+    final args = meta['args'];
+    final body = args is Map ? args['patch'] : null;
+    final paths = map['patterns'];
+    return AiPatchApproval(reason, body is String ? body : '',
+        meta['patchWorkspace']?.toString() ?? '',
+        paths is List ? paths.whereType<String>().toList() : const [],
+        meta['patchRemoves'] == true || reason == 'patch_remove',
+        meta['destructive'] == true || reason == 'patch_secret' || reason == 'patch_protected');
+  }
+
+  bool get reviewable => body.trim().isNotEmpty && targets.isNotEmpty;
+}
+
 class AiApproval {
   final int id, sessionId, taskId, instructionId, requestUserId, approveUserId;
   final String title, content, riskLevel, status, decision, decisionReason;
-  final DateTime? createdAt, updatedAt, decisionAt;
+  final String reasonCode;
+  final DateTime? createdAt, updatedAt, decisionAt, expiresAt;
   final List<AiQuestionItem> questions;
+  final AiPatchApproval? patch;
+  final AiPlanConsent? planConsent;
 
   bool get isQuestion => questions.isNotEmpty;
+  bool get isPlanConsent => planConsent != null && planConsent!.hasContent;
 
   const AiApproval({
     required this.id, required this.sessionId, required this.taskId,
@@ -478,7 +524,11 @@ class AiApproval {
     required this.riskLevel, required this.status, required this.decision,
     required this.decisionReason, required this.createdAt,
     required this.updatedAt, required this.decisionAt,
+    this.reasonCode = '',
+    this.expiresAt,
     this.questions = const <AiQuestionItem>[],
+    this.patch,
+    this.planConsent,
   });
 
   factory AiApproval.fromJson(Map<String, dynamic> json) {
@@ -490,6 +540,10 @@ class AiApproval {
         if (q.question.isNotEmpty || q.options.isNotEmpty) questions.add(q);
       }
     }
+    final rawExp = json['expiresAt'];
+    final expiresAt = rawExp is num && rawExp > 0
+        ? DateTime.fromMillisecondsSinceEpoch(rawExp.toInt())
+        : DateTime.tryParse((rawExp ?? '').toString());
     return AiApproval(
       id: (json['id'] as num?)?.toInt() ?? 0,
       sessionId: (json['sessionId'] as num?)?.toInt() ?? 0,
@@ -503,20 +557,24 @@ class AiApproval {
       status: (json['status'] ?? '').toString(),
       decision: (json['decision'] ?? '').toString(),
       decisionReason: (json['decisionReason'] ?? '').toString(),
+      reasonCode: (json['reasonCode'] ?? '').toString(),
       createdAt: DateTime.tryParse((json['createdAt'] ?? '').toString()),
       updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString()),
       decisionAt: DateTime.tryParse((json['decisionAt'] ?? '').toString()),
+      expiresAt: expiresAt,
       questions: questions,
+      planConsent: AiPlanConsent.fromDynamic(json['plan']),
     );
   }
 }
 
 const Set<String> _placeholderSessionTitlesLower = <String>{
-  'new session', 'new thread', 'untitled', 'new dialogue', 'image prompt',
+  'new session', 'new thread', 'untitled', 'untitled thread', 'new dialogue',
+  'image session', 'image prompt',
   'claude code session', 'antigravity session', 'gemini cli session',
   'codebuddy session', 'qoder session', 'opencode session', 'codex session',
   'hoxi native session', 'opencode cli session', 'codex cli session',
-  '新会话', '新建会话', '新对话', '未命名', '未命名会话',
+  '新会话', '新建会话', '新对话', '新话题', '新建话题', '未命名', '未命名会话', '图片会话',
 };
 
 final RegExp _genericDevSessionTitleRe = RegExp(

@@ -69,6 +69,97 @@ extension _AiChatScreenActions on _AiChatScreenState {
     ).then((_) => _refreshSandboxMerge());
   }
 
+  void _openQualityChecks() {
+    final session = ref.read(aiWorkspaceControllerProvider).currentSession;
+    if (session == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CodeQualityChecksScreen(
+          sessionId: session.id,
+          sessionTitle: _sessionTitle(session),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _sendCollabPrompt(
+    String prompt, {
+    required bool clearDraft,
+  }) async {
+    final state = ref.read(aiWorkspaceControllerProvider);
+    if (state.currentSession == null || state.isDevelopmentClosed) return;
+    final sessionId = _draftSessionId;
+    final sent = await ref
+        .read(aiWorkspaceControllerProvider.notifier)
+        .sendMessage(
+          prompt,
+          options: _instructionOptions,
+          imageDataUrl: _pendingImageDataUrl,
+          attachedFiles: _attachedFiles,
+          localDocuments: _pendingDocuments,
+        );
+    if (!mounted || !sent || _draftSessionId != sessionId) return;
+    dismissChatKeyboard(context);
+    if (clearDraft) {
+      _setInputText('');
+      if (sessionId != null) {
+        await StorageService.saveCodeInstructionDraft(sessionId, '');
+      }
+    }
+    _updateScreenState(() {
+      _pendingImageDataUrl = null;
+      _pendingDocuments = const [];
+      _attachedFiles = const [];
+    });
+    _scrollToBottom(animate: true);
+  }
+
+  Future<void> _triggerCollabPmSpec() async {
+    final state = ref.read(aiWorkspaceControllerProvider);
+    if (state.currentSession == null || state.isDevelopmentClosed) return;
+    final draft = _inputController.text.trim();
+    if (draft.isNotEmpty) {
+      final prompt = CodeCollabWorkflow.buildPmSpecPrompt(
+        draft,
+        isZh: context.isChineseLocale,
+        includeConvoyPlan: true,
+      );
+      await _sendCollabPrompt(prompt, clearDraft: true);
+      return;
+    }
+    dismissChatKeyboard(context);
+    final result = await CodeCollabPmSpecSheet.show(context);
+    if (!mounted || result == null) return;
+    final prompt = CodeCollabWorkflow.buildPmSpecPrompt(
+      result.goal,
+      isZh: context.isChineseLocale,
+      includeConvoyPlan: result.includeConvoyPlan,
+    );
+    await _sendCollabPrompt(prompt, clearDraft: false);
+  }
+
+  Future<void> _triggerCollabQaVerify() async {
+    final state = ref.read(aiWorkspaceControllerProvider);
+    if (state.currentSession == null || state.isDevelopmentClosed) return;
+    final draft = _inputController.text.trim();
+    final prompt = CodeCollabWorkflow.buildQaVerifyPrompt(
+      focusHint: draft,
+      isZh: context.isChineseLocale,
+    );
+    await _sendCollabPrompt(prompt, clearDraft: draft.isNotEmpty);
+  }
+
+  Future<void> _triggerCollabReleaseReview() async {
+    final state = ref.read(aiWorkspaceControllerProvider);
+    if (state.currentSession == null || state.isDevelopmentClosed) return;
+    final draft = _inputController.text.trim();
+    final prompt = CodeCollabWorkflow.buildReleaseReviewPrompt(
+      focusHint: draft,
+      isZh: context.isChineseLocale,
+    );
+    await _sendCollabPrompt(prompt, clearDraft: draft.isNotEmpty);
+  }
+
   void _openFileDiff(String path) {
     final session = ref.read(aiWorkspaceControllerProvider).currentSession;
     if (session == null) return;
@@ -406,5 +497,299 @@ extension _AiChatScreenActions on _AiChatScreenState {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(context.l10n.codeWsDeliveryStarted)));
+  }
+
+  Widget _buildServerOlderHistoryBanner(AiWorkspaceState state) {
+    final isZh = context.isChineseLocale;
+    return Center(
+      child: OutlinedButton.icon(
+        key: const ValueKey('load_older_history_server_btn'),
+        style: OutlinedButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        ),
+        onPressed: state.isLoadingOlderTurns ? null : _loadOlderHistoryFromServer,
+        icon: state.isLoadingOlderTurns
+            ? const SizedBox.square(
+                dimension: 13,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.history_rounded, size: 15),
+        label: Text(
+          state.isLoadingOlderTurns
+              ? (isZh ? '正在从桌面端拉取更早记录…' : 'Loading earlier history…')
+              : (isZh ? '从桌面端加载更早对话' : 'Load earlier messages from desktop'),
+          style: const TextStyle(fontSize: 12),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _loadOlderHistoryFromServer() async {
+    if (_prependingEarlier) return;
+    _prependingEarlier = true;
+    _stickToBottom = false;
+    _autoScrollGen++;
+    final hasClients = _scrollController.hasClients;
+    final prevMaxExtent = hasClients ? _scrollController.position.maxScrollExtent : 0.0;
+    final prevPixels = hasClients ? _scrollController.position.pixels : 0.0;
+    final added = await _workspaceController.loadEarlierHistoryFromServer();
+    if (mounted && added > 0) {
+      _updateScreenState(() => _visibleMessageLimit += added);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController.hasClients) {
+          final newMaxExtent = _scrollController.position.maxScrollExtent;
+          final delta = newMaxExtent - prevMaxExtent;
+          if (delta > 0) {
+            _scrollController.jumpTo((prevPixels + delta).clamp(0.0, newMaxExtent));
+          }
+        }
+        _prependingEarlier = false;
+      });
+    } else {
+      _prependingEarlier = false;
+    }
+  }
+
+  Future<void> _confirmRevertMessage(String hoxiMessageId) async {
+    final isZh = context.isChineseLocale;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(isZh ? '回滚到此轮对话？' : 'Revert to this turn?'),
+        content: Text(
+          isZh
+              ? '回滚会撤销该轮之后的对话历史（随时可点顶部横幅「恢复全部」）。如需保留原分支，也可选择直接从此节点分叉新会话。'
+              : 'Reverting hides turns after this point (you can restore anytime). You can also fork a new session instead.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: Text(isZh ? '取消' : 'Cancel'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(dialogCtx).pop('fork'),
+            child: Text(isZh ? '改为分叉' : 'Fork instead'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop('revert'),
+            child: Text(isZh ? '确认回滚' : 'Revert'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'fork') {
+      await _workspaceController.forkSession(messageId: hoxiMessageId);
+    } else if (action == 'revert') {
+      await _workspaceController.revertToMessage(hoxiMessageId);
+    }
+  }
+
+  Future<void> _confirmForkFromMessage(String? hoxiMessageId) async {
+    final isZh = context.isChineseLocale;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: Text(isZh ? '分叉新会话？' : 'Fork session?'),
+        content: Text(
+          isZh
+              ? '将从选定节点创建一条独立的新会话并自动切换，不会修改当前会话记录。'
+              : 'Creates a new session branched from this point without altering the current session.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: Text(isZh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: Text(isZh ? '创建分叉' : 'Fork'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _workspaceController.forkSession(messageId: hoxiMessageId);
+    }
+  }
+
+  Future<void> _executePlanInBuild(ChatMessage planMessage) async {
+    _updateScreenState(() => _dismissedPlanFollowupId = planMessage.id);
+    _workspaceController.setAgentMode('build');
+    final isZh = context.isChineseLocale;
+    await _workspaceController.sendMessage(
+      isZh ? '确认按上述计划开始执行修改并验证。' : 'Proceed to implement and verify the plan above.',
+      agentMode: 'build',
+      bypassQueue: true,
+    );
+  }
+
+  Future<void> _executePlanInWorktree(ChatMessage planMessage) async {
+    final state = ref.read(aiWorkspaceControllerProvider);
+    final session = state.currentSession;
+    if (session == null) return;
+    _updateScreenState(() => _dismissedPlanFollowupId = planMessage.id);
+    final created = await _workspaceController.createSession(
+      projectId: session.projectId,
+      executorId: session.agentName.isNotEmpty ? session.agentName : 'native',
+      approvalPolicy: session.approvalPolicy,
+      title: '${_sessionTitle(session)} · Build',
+      isolated: true,
+      model: session.providerModel,
+    );
+    if (!mounted || created.id <= 0) return;
+    await _workspaceController.selectSession(created);
+    if (!mounted ||
+        ref.read(aiWorkspaceControllerProvider).currentSession?.id != created.id) {
+      return;
+    }
+    _workspaceController.setAgentMode('build');
+    final summary = planMessage.text.trim();
+    final clipped = summary.length > 3200 ? summary.substring(0, 3200) : summary;
+    final isZh = context.isChineseLocale;
+    await _workspaceController.sendMessage(
+      isZh
+          ? '请按以下规划方案开始实现并验证：\n\n$clipped'
+          : 'Please implement and verify the following plan:\n\n$clipped',
+      agentMode: 'build',
+      bypassQueue: true,
+    );
+  }
+
+  Widget _buildBottomComposerDock({
+    required AiWorkspaceState state,
+    required AiWorkspaceController controller,
+    required AiDevSession? session,
+    required bool isHoxi,
+    required bool isWorkAppMode,
+    required ChatMessage? lastAssistant,
+    required String composerModelLabel,
+    required String composerEffort,
+  }) {
+    final showPlanFollowup =
+        isHoxi &&
+        !isWorkAppMode &&
+        session != null &&
+        !state.isAiThinking &&
+        state.pendingApproval == null &&
+        state.pendingPromptRecord == null &&
+        lastAssistant != null &&
+        lastAssistant.agentMode == 'plan' &&
+        lastAssistant.text.trim().length >= 40 &&
+        _dismissedPlanFollowupId != lastAssistant.id;
+    final composerLockedByRecovery =
+        isHoxi && state.pendingPromptRecord != null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (session != null && state.pendingApproval != null)
+          AiApprovalPrompt(
+            approval: state.pendingApproval!,
+            loading: state.isActionLoading,
+            onDecision: (approved, reason) =>
+                controller.decideApproval(approved: approved, reason: reason),
+          ),
+        if (isHoxi && session != null && state.pendingPromptRecord != null)
+          AiPendingRequestRecoveryBanner(
+            record: state.pendingPromptRecord!,
+            busy: state.isActionLoading,
+            onRecheck: controller.recheckPendingPrompt,
+            onManualUnlock: controller.clearPendingPromptManually,
+          ),
+        if (showPlanFollowup)
+          AiPlanFollowupBar(
+            busy: state.isActionLoading || state.isSending,
+            onExecuteBuild: () => _executePlanInBuild(lastAssistant),
+            onExecuteInWorktree: session.projectId > 0
+                ? () => _executePlanInWorktree(lastAssistant)
+                : null,
+            onDismiss: () => _updateScreenState(
+              () => _dismissedPlanFollowupId = lastAssistant.id,
+            ),
+          ),
+        if (isHoxi &&
+            session != null &&
+            _activeAtMentionQuery != null &&
+            _activeAtMentionQuery!.isNotEmpty)
+          CodeAtFileMentionBar(
+            query: _activeAtMentionQuery!,
+            onSearch: controller.searchWorkspaceFiles,
+            onPickPath: (path) {
+              _setInputText(replaceActiveAtMention(_inputController.text, path));
+              _updateScreenState(() => _activeAtMentionQuery = null);
+            },
+          ),
+        if (session != null && state.isAiThinking)
+          AiComposerDiffShelf(
+            changedFiles: state.activeTurnChangedFiles,
+            changedFileStats: state.activeTurnChangedFileStats,
+            additions: state.activeTurnDiffAdditions,
+            deletions: state.activeTurnDiffDeletions,
+            todos: state.activeTurnTodos,
+            onOpenGitReview: _openGitReview,
+            onOpenFileDiff: _openFileDiff,
+          ),
+        if (isHoxi && session != null && state.contextTotalTokens > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: AiContextWatermarkPill(
+                inputTokens: state.contextInputTokens,
+                cachedTokens: state.contextCachedTokens,
+                outputTokens: state.contextOutputTokens,
+                totalTokens: state.contextTotalTokens,
+              ),
+            ),
+          ),
+        CodeInstructionComposer(
+          controller: _inputController,
+          focusNode: _focusNode,
+          enabled:
+              session != null &&
+              !state.isDevelopmentClosed &&
+              !composerLockedByRecovery,
+          closed: state.isDevelopmentClosed,
+          options: _instructionOptions,
+          onOptionsChanged: (options) =>
+              _updateScreenState(() => _instructionOptions = options),
+          modelLabel: composerModelLabel,
+          reasoningEffort: composerEffort,
+          onSelectModel: _openModelSelector,
+          pendingImageDataUrl: _pendingImageDataUrl,
+          onClearPendingImage: () =>
+              _updateScreenState(() => _pendingImageDataUrl = null),
+          pendingDocuments: _pendingDocuments,
+          onRemovePendingDocument: (doc) => _updateScreenState(
+            () => _pendingDocuments = _pendingDocuments
+                .where((d) => !identical(d, doc))
+                .toList(),
+          ),
+          onPickDocument: _pickLocalDocument,
+          attachedFiles: _attachedFiles,
+          onRemoveAttachedFile: (file) => _updateScreenState(
+            () => _attachedFiles = _attachedFiles
+                .where((f) => f != file)
+                .toList(),
+          ),
+          selectedSkill: state.selectedSkill,
+          onClearSelectedSkill: () => controller.selectComposerSkill(null),
+          onPickSkill: _pickWorkspaceSkill,
+          onTakePhoto: () => _pickImage(ImageSource.camera),
+          onPickFromGallery: () => _pickImage(ImageSource.gallery),
+          onPickWorkspaceFile: _pickWorkspaceFile,
+          onSend: () => _sendMessage(),
+          isRunning: session != null && state.isAiThinking,
+          isStopping: state.isActionLoading,
+          onStop: _confirmStop,
+          agentMode: state.agentMode,
+          onAgentModeChanged: controller.setAgentMode,
+          showModeSwitcher: isHoxi && !isWorkAppMode,
+          canSteer: isHoxi && (session?.canSteer ?? false),
+          onSteerSend: () => _sendMessage(bypassQueue: true),
+        ),
+      ],
+    );
   }
 }

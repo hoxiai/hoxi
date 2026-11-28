@@ -9,6 +9,33 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get codeWsPatchReview => '确认文件变更';
+
+  @override
+  String get codeWsPatchPreview => '查看补丁正文';
+
+  @override
+  String get codeWsPatchMissing => '预览不完整，请刷新请求后再批准';
+
+  @override
+  String get codeWsPatchExternal => '补丁将写入当前工作区之外';
+
+  @override
+  String get codeWsPatchWorktree => '补丁将写入隔离工作树之外';
+
+  @override
+  String get codeWsPatchSecret => '补丁涉及密钥或敏感凭据路径';
+
+  @override
+  String get codeWsPatchProtected => '补丁修改受保护的配置或仓库文件';
+
+  @override
+  String get codeWsPatchRemoves => '补丁将删除或移动文件';
+
+  @override
+  String get codeWsPatchPolicy => '当前编辑策略要求确认';
+
+  @override
   String get appName => 'Hoxi';
 
   @override
@@ -1346,4 +1373,35 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get contextCopyItem => '复制此项';
+
+  @override
+  String get codeWsCollabMenuTitle => '研发流程';
+
+  @override
+  String get codeWsCollabPmChip => 'PM 拆单';
+
+  @override
+  String get codeWsCollabQaChip => 'QA 验收';
+
+  @override
+  String get codeWsCollabReviewChip => '交付联审';
+
+  @override
+  String get codeWsCollabPmSheetTitle => 'PM 需求拆单与编队';
+
+  @override
+  String get codeWsCollabPmSheetSubtitle => '先以只读模式梳理边界与验收清单，确认后再启动编码与 QA 门禁';
+
+  @override
+  String get codeWsCollabPmInputHint => '一句话描述要实现或优化的目标…';
+
+  @override
+  String get codeWsCollabPmConvoyTitle => '同时生成编码 → QA 编队卡片';
+
+  @override
+  String get codeWsCollabPmConvoySubtitle =>
+      '回复末尾附带可一键启动的依赖编队（impl → qa-verify）';
+
+  @override
+  String get codeWsCollabPmSendAction => '发送 PM 拆单';
 }

@@ -81,8 +81,14 @@ class AiSessionStateInfo {
   final List<CodeConvoyPlan> convoyPlans;
   final List<CodeSubagentItem> subagents;
   final AiApproval? pendingApproval;
+  final String oldestTurnId;
+  final bool hasOlderTurns;
+  final int contextInputTokens;
+  final int contextCachedTokens;
+  final int contextOutputTokens;
 
   String get status => session.status;
+  int get contextTotalTokens => contextInputTokens + contextCachedTokens;
   List<String> get effectiveTurnChangedFiles =>
       turnChangedFiles ?? changedFiles;
   List<CodeGitFile> get effectiveTurnChangedFileStats =>
@@ -112,6 +118,11 @@ class AiSessionStateInfo {
     this.convoyPlans = const [],
     this.subagents = const [],
     required this.pendingApproval,
+    this.oldestTurnId = '',
+    this.hasOlderTurns = false,
+    this.contextInputTokens = 0,
+    this.contextCachedTokens = 0,
+    this.contextOutputTokens = 0,
   });
 
   factory AiSessionStateInfo.fromJson(Map<String, dynamic> json) {

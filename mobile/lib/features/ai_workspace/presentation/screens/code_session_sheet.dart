@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/l10n.dart';
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_model_catalog.dart';
@@ -469,34 +470,48 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text(context.l10n.codeWsSessionSettingsApproval),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: policies
-                      .map(
-                        (policy) => ChoiceChip(
-                          label: Text(_policyLabel(context, policy)),
-                          selected: policy == selectedPolicy,
-                          onSelected: (_) {
-                            setState(() => _approvalPolicy = policy);
-                          },
-                        ),
-                      )
-                      .toList(),
-                ),
-                if (selectedPolicy != null) ...[
+                if (StorageService.isActiveHoxi)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      context.isChineseLocale
+                          ? '审批策略遵循桌面端本机安全配置'
+                          : 'Approval policy follows your Hoxi Desktop settings',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  )
+                else ...[
+                  Text(context.l10n.codeWsSessionSettingsApproval),
                   const SizedBox(height: 8),
-                  Text(
-                    _policyDescription(context, selectedPolicy),
-                    style: Theme.of(context).textTheme.bodySmall,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: policies
+                        .map(
+                          (policy) => ChoiceChip(
+                            label: Text(_policyLabel(context, policy)),
+                            selected: policy == selectedPolicy,
+                            onSelected: (_) {
+                              setState(() => _approvalPolicy = policy);
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                  if (selectedPolicy != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _policyDescription(context, selectedPolicy),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                  CodeApprovalRejectNotice(
+                    executor: selectedExecutor,
+                    policy: selectedPolicy,
                   ),
                 ],
-                CodeApprovalRejectNotice(
-                  executor: selectedExecutor,
-                  policy: selectedPolicy,
-                ),
                 if (_submitError != null && _submitError!.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   Text(

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../../core/network/api_client.dart';
 import '../models/ai_dev_session.dart';
+import '../models/ai_plan_consent.dart';
 import 'hoxi_request_ledger_helper.dart';
 
 class HoxiApprovalRef {
@@ -52,6 +53,8 @@ class HoxiApprovalGateHelper {
             : 0;
         final approvalIntId = stableId(permId);
         final parsed = formatApprovalDetails(map);
+        final patch = AiPatchApproval.fromPermission(map);
+        final expiresAt = _parseExpiresAt(map['expiresAt'] ?? map['expires_at']);
         final approval = AiApproval(
           id: approvalIntId,
           sessionId: sessionIntId,
@@ -60,6 +63,7 @@ class HoxiApprovalGateHelper {
           requestUserId: 1,
           approveUserId: 0,
           title: parsed.title,
+          patch: patch,
           content: parsed.content,
           riskLevel: parsed.riskLevel,
           status: 'pending',
@@ -68,6 +72,8 @@ class HoxiApprovalGateHelper {
           createdAt: DateTime.now(),
           updatedAt: DateTime.now(),
           decisionAt: null,
+          reasonCode: parsed.reasonCode,
+          expiresAt: expiresAt,
         );
         final sessionDir = resolveSessionDir(sessionIntId);
         approvalsById[approvalIntId] = HoxiApprovalRef(
@@ -94,6 +100,17 @@ class HoxiApprovalGateHelper {
             hoxiSessionId.isNotEmpty ? stableId(hoxiSessionId) : 0;
         final approvalIntId = stableId(qId);
         final now = DateTime.now();
+        final planConsent = AiPlanConsent.fromDynamic(map['plan']);
+        final kind = (map['kind'] ?? '').toString().trim().toLowerCase();
+        final isPlanConsent = kind == 'plan_consent' || planConsent != null;
+        final expiresAt = _parseExpiresAt(map['expiresAt'] ?? map['expires_at']);
+        final title = isPlanConsent
+            ? (planConsent != null && planConsent.title.isNotEmpty
+                  ? '计划确认 · ${planConsent.title}'
+                  : '执行计划待确认')
+            : (questions.length > 1
+                  ? '待回答问题 (${questions.length})'
+                  : '待回答问题');
         final approval = AiApproval(
           id: approvalIntId,
           sessionId: sessionIntId,
@@ -101,9 +118,7 @@ class HoxiApprovalGateHelper {
           instructionId: 0,
           requestUserId: 1,
           approveUserId: 0,
-          title: questions.length > 1
-              ? '待回答问题 (${questions.length})'
-              : '待回答问题',
+          title: title,
           content: formatQuestionSummary(questions),
           riskLevel: 'normal',
           status: 'pending',
@@ -113,6 +128,9 @@ class HoxiApprovalGateHelper {
           updatedAt: now,
           decisionAt: null,
           questions: questions,
+          reasonCode: isPlanConsent ? 'plan_consent' : '',
+          expiresAt: expiresAt,
+          planConsent: planConsent,
         );
         final explicitDir = (map['directory'] ?? '').toString().trim();
         approvalsById[approvalIntId] = HoxiApprovalRef(
@@ -258,6 +276,9 @@ class HoxiApprovalGateHelper {
         questionCount: ref.approval.questions.length,
       );
     } else {
+      if (approve && ref.approval.patch?.reviewable == false) {
+        throw StateError('Patch preview unavailable');
+      }
       await postPermissionReply(
         apiClient,
         permissionId: ref.permissionId,
@@ -276,6 +297,7 @@ class HoxiApprovalGateHelper {
       requestUserId: ref.approval.requestUserId,
       approveUserId: 1,
       title: ref.approval.title,
+      patch: ref.approval.patch,
       content: ref.approval.content,
       riskLevel: ref.approval.riskLevel,
       status: approve ? 'approved' : 'rejected',
@@ -287,8 +309,37 @@ class HoxiApprovalGateHelper {
     );
   }
 
-  static ({String title, String content, String riskLevel})
+  static DateTime? _parseExpiresAt(dynamic raw) {
+    if (raw is num && raw > 0) {
+      final ms = raw > 1000000000000 ? raw.toInt() : (raw * 1000).toInt();
+      return DateTime.fromMillisecondsSinceEpoch(ms);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      final asNum = num.tryParse(raw.trim());
+      if (asNum != null && asNum > 0) {
+        final ms = asNum > 1000000000000
+            ? asNum.toInt()
+            : (asNum * 1000).toInt();
+        return DateTime.fromMillisecondsSinceEpoch(ms);
+      }
+      return DateTime.tryParse(raw.trim());
+    }
+    return null;
+  }
+
+  static ({String title, String content, String riskLevel, String reasonCode})
   formatApprovalDetails(Map<String, dynamic> map) {
+    final patch = AiPatchApproval.fromPermission(map);
+    if (patch != null) {
+      // Keep list summaries free of patch bodies. Review takes place in the
+      // session, where the localized card also renders the exact unified text.
+      return (
+        title: 'apply_patch',
+        content: patch.targets.join('\n'),
+        riskLevel: patch.critical ? 'critical' : 'high',
+        reasonCode: patch.reason,
+      );
+    }
     final perm = (map['permission'] ?? '').toString().trim();
     final meta = map['metadata'] is Map
         ? (map['metadata'] as Map).cast<String, dynamic>()
@@ -331,10 +382,25 @@ class HoxiApprovalGateHelper {
         : (perm == 'tool' && toolName.isNotEmpty
               ? '工具调用确认 · $toolName'
               : (perm.isNotEmpty ? '安全确认 · $perm' : '高风险操作待确认'));
+    final rawReason = (meta['reason'] ??
+            meta['policyReason'] ??
+            meta['category'] ??
+            map['reason'] ??
+            '')
+        .toString()
+        .trim();
+    final reasonCode = rawReason.isNotEmpty
+        ? rawReason
+        : (isDestructive
+              ? 'destructive'
+              : (perm == 'doom_loop'
+                    ? 'doom_loop'
+                    : (perm.isNotEmpty ? perm : '')));
     return (
       title: title,
       content: body.isNotEmpty ? body : title,
       riskLevel: isDestructive ? 'critical' : 'high',
+      reasonCode: reasonCode,
     );
   }
 }

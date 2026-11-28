@@ -102,6 +102,7 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
     required this.onOpenSessionSheet,
     required this.onMenuSelected,
     this.isWorkAppMode = false,
+    this.isDevelopmentClosed = false,
   });
 
   final bool hasSession;
@@ -109,6 +110,7 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
   final VoidCallback onOpenSessionSheet;
   final ValueChanged<String> onMenuSelected;
   final bool isWorkAppMode;
+  final bool isDevelopmentClosed;
 
   @override
   Widget build(BuildContext context) {
@@ -203,12 +205,52 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
                       Icons.history_rounded,
                       menuL10n.codeWsRecoveryTitle,
                     ),
+                    if (!isWorkAppMode)
+                      _buildMenuItem(
+                        'fork_session',
+                        Icons.call_split_rounded,
+                        isZh ? '分叉新会话' : 'Fork session',
+                      ),
                   ],
                   _buildMenuItem(
                     'refresh',
                     Icons.refresh_rounded,
                     menuL10n.codeWsChatRefresh,
                   ),
+                  if (hasSession && !isWorkAppMode) ...[
+                    const PopupMenuDivider(height: 8),
+                    PopupMenuItem<String>(
+                      enabled: false,
+                      height: 32,
+                      child: Text(
+                        menuL10n.codeWsCollabMenuTitle,
+                        style: Theme.of(menuContext).textTheme.labelMedium
+                            ?.copyWith(color: AppTheme.textSecondary),
+                      ),
+                    ),
+                    if (!isDevelopmentClosed) ...[
+                      _buildMenuItem(
+                        'pm_spec',
+                        Icons.assignment_outlined,
+                        menuL10n.codeWsCollabPmChip,
+                      ),
+                      _buildMenuItem(
+                        'qa_verify',
+                        Icons.fact_check_outlined,
+                        menuL10n.codeWsCollabQaChip,
+                      ),
+                      _buildMenuItem(
+                        'release_review',
+                        Icons.rule_folder_outlined,
+                        menuL10n.codeWsCollabReviewChip,
+                      ),
+                    ],
+                    _buildMenuItem(
+                      'quality_checks',
+                      Icons.verified_outlined,
+                      menuL10n.codeWsQualityTitle,
+                    ),
+                  ],
                 ];
               },
             ),

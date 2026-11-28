@@ -58,6 +58,7 @@ var tunnelRoutes = []tunnelRoute{
 	{http.MethodGet, "/api/hoxi/runner/gemini-cli/models"},
 	{http.MethodGet, "/api/hoxi/runner/codebuddy/models"},
 	{http.MethodGet, "/api/hoxi/runner/qoder/models"},
+	{http.MethodGet, "/api/hoxi/runner/codex/models"},
 
 	// Session plane. Steering is a prompt sent while the session is busy.
 	{http.MethodGet, "/api/hoxi/sessions"},

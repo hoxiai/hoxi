@@ -6,16 +6,18 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/models/hoxi_context_protocol.dart';
-import '../../../../shared/widgets/chat_image_preview.dart';
 import '../../../../shared/widgets/hoxi_context_blocks.dart';
 import '../../../../shared/widgets/stream_text_pacer.dart';
 import '../../models/chat_message.dart';
 import '../../models/code_convoy_plan.dart';
 import '../../models/code_git_review.dart';
-import '../../models/code_tool_step_summary.dart';
+import '../../models/code_tool_step_detail.dart';
 import 'ai_chat_changed_files_card.dart';
 import 'ai_chat_markdown.dart';
+import 'ai_chat_message_parts.dart';
 import 'ai_chat_state_widgets.dart';
+import 'ai_markdown_image.dart';
+import 'ai_structured_rich_view.dart';
 
 class AiChatMessageItem extends StatefulWidget {
   const AiChatMessageItem({
@@ -40,6 +42,10 @@ class AiChatMessageItem extends StatefulWidget {
     this.onSummarizeConvoyPlan,
     this.onEditUserMessage,
     this.onRetry,
+    this.onResolveImage,
+    this.onStopTool,
+    this.onRevertMessage,
+    this.onForkMessage,
   });
 
   final ChatMessage message;
@@ -51,9 +57,18 @@ class AiChatMessageItem extends StatefulWidget {
   final String workDir;
   final bool isSearchHighlighted;
   final VoidCallback? onOpenGitReview, onRetry;
-  final ValueChanged<String>? onOpenFileDiff, onOpenFile, onCancelConvoyPlan, onRetryConvoyPlan, onMergeConvoyPlan, onEditUserMessage;
+  final ValueChanged<String>? onOpenFileDiff,
+      onOpenFile,
+      onCancelConvoyPlan,
+      onRetryConvoyPlan,
+      onMergeConvoyPlan,
+      onEditUserMessage,
+      onRevertMessage,
+      onForkMessage;
   final ValueChanged<int>? onOpenSession;
   final ValueChanged<CodeConvoyPlan>? onStartConvoyPlan, onSummarizeConvoyPlan;
+  final Future<String?> Function(String src)? onResolveImage;
+  final Future<bool> Function(CodeToolStepDetail detail)? onStopTool;
 
   @override
   State<AiChatMessageItem> createState() => _AiChatMessageItemState();
@@ -168,7 +183,9 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
         oldWidget.changedFileStats.length != widget.changedFileStats.length ||
         oldWidget.diffAdditions != widget.diffAdditions ||
         oldWidget.diffDeletions != widget.diffDeletions ||
-        (oldWidget.onRetry == null) != (widget.onRetry == null)) {
+        (oldWidget.onRetry == null) != (widget.onRetry == null) ||
+        (oldWidget.onStopTool == null) != (widget.onStopTool == null) ||
+        (oldWidget.onResolveImage == null) != (widget.onResolveImage == null)) {
       _cachedChild = null;
     }
   }
@@ -225,153 +242,13 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
     });
   }
 
-  RegExp get _diffStatPattern => RegExp(r'^\+(\d+)\s+-(\d+)$');
-
-  int? _resolveSubagentSessionId(String rawTarget) {
-    if (widget.subagents.isEmpty) return null;
-    final target = rawTarget.trim();
-    if (target.isEmpty) {
-      return widget.subagents.length == 1 ? widget.subagents.single.sessionId : null;
-    }
-    for (final sub in widget.subagents) {
-      if (sub.sessionId <= 0) continue;
-      if (sub.fullTitle == target ||
-          sub.title == target ||
-          sub.hoxiSessionId == target ||
-          sub.convoyTaskId == target ||
-          target.contains(sub.title) ||
-          sub.fullTitle.contains(target)) {
-        return sub.sessionId;
-      }
-    }
-    return widget.subagents.length == 1 ? widget.subagents.single.sessionId : null;
-  }
-
-  ({
-    IconData icon,
-    String label,
-    String detail,
-    String path,
-    int? subagentSessionId,
-    bool isEdit,
-    String readMeta,
-    int additions,
-    int deletions,
-  }) _describeToolStep(String step, List<CodeGitFile> fileStats) {
-    final parts = step.split(' · ').map((s) => s.trim()).toList(growable: false);
-    final rawTool = parts.isNotEmpty ? parts.first : step.trim();
-    final lower = rawTool.toLowerCase();
-    final isRead = CodeToolStepSummary.isReadTool(lower);
-    final isEdit = CodeToolStepSummary.isEditTool(lower);
-    final isTaskTool = isTaskLikeToolName(lower) || lower == 'delegate_task' || lower == 'spawn_agent';
-    final (icon, label) = switch (lower) {
-      'read' || 'view' || 'read_file' || 'view_file' => (Icons.description_outlined, '读取'),
-      'edit' || 'write' || 'patch' || 'multiedit' => (Icons.edit_note_rounded, '修改'),
-      'edit_file' || 'write_file' || 'apply_patch' || 'replace_file_content' ||
-      'multi_replace_file_content' || 'create_file' || 'write_to_file' ||
-      'str_replace_based_edit_tool' || 'file_edit' => (Icons.edit_note_rounded, '修改'),
-      'bash' || 'command' || 'sh' => (Icons.terminal_rounded, '命令'),
-      'grep' || 'search' => (Icons.search_rounded, '搜索'),
-      'glob' || 'list' || 'ls' => (Icons.folder_open_outlined, '查找'),
-      'todowrite' => (Icons.checklist_rounded, '任务'),
-      'task' || 'agent' || 'subagent' || 'delegate_task' || 'spawn_agent' => (Icons.account_tree_rounded, '子任务'),
-      'skill' => (Icons.auto_awesome_outlined, '技能'),
-      _ => (Icons.handyman_outlined, rawTool),
-    };
-
-    var rawTarget = parts.length > 1 ? parts[1] : '';
-    var readMeta = '';
-    var additions = 0, deletions = 0;
-
-    if (isRead && parts.length > 2) {
-      readMeta = parts.sublist(2).join(' · ');
-    } else if (isEdit && parts.length > 2) {
-      final m = _diffStatPattern.firstMatch(parts.last);
-      if (m != null) {
-        additions = int.tryParse(m.group(1)!) ?? 0;
-        deletions = int.tryParse(m.group(2)!) ?? 0;
-        if (parts.length > 3) rawTarget = parts.sublist(1, parts.length - 1).join(' · ');
-      } else {
-        rawTarget = parts.sublist(1).join(' · ');
-      }
-    } else if (parts.length > 2) {
-      rawTarget = parts.sublist(1).join(' · ');
-    }
-
-    final fullPath = _compactStepDetail(rawTarget);
-    if (isEdit && additions == 0 && deletions == 0 && rawTarget.isNotEmpty && fileStats.isNotEmpty) {
-      final stat = fileStats
-          .where((item) => item.path == rawTarget || item.path == fullPath || rawTarget.endsWith('/${item.path}') || item.path.endsWith('/$fullPath'))
-          .firstOrNull;
-      if (stat != null) {
-        additions = stat.additions;
-        deletions = stat.deletions;
-      }
-    }
-
-    final openPath = _normalizeOpenPath(rawTarget);
-    final filePath = (isRead || isEdit) && _looksLikeFilePath(openPath) ? openPath : '';
-    final subagentSid = isTaskTool ? _resolveSubagentSessionId(rawTarget) : null;
-    if (subagentSid != null && additions == 0 && deletions == 0) {
-      final matchedSub = widget.subagents.where((s) => s.sessionId == subagentSid).firstOrNull;
-      if (matchedSub != null) {
-        additions = matchedSub.additions;
-        deletions = matchedSub.deletions;
-      }
-    }
-    return (
-      icon: icon, label: label,
-      detail: filePath.isEmpty ? fullPath : _fileName(filePath),
-      path: filePath, subagentSessionId: subagentSid, isEdit: isEdit,
-      readMeta: readMeta, additions: additions, deletions: deletions,
-    );
-  }
-
-  String _normalizeOpenPath(String raw) {
-    var path = raw.replaceAll(r'\', '/').trim();
-    final root = widget.workDir.replaceAll(r'\', '/').replaceAll(RegExp(r'/+$'), '');
-    if (root.isNotEmpty && path.startsWith('$root/')) return path.substring(root.length + 1);
-    const worktreeMarker = '/.hoxi/worktrees/';
-    final worktreeIdx = path.indexOf(worktreeMarker);
-    if (worktreeIdx >= 0) {
-      final after = path.substring(worktreeIdx + worktreeMarker.length);
-      final slash = after.indexOf('/');
-      if (slash >= 0) path = after.substring(slash + 1);
-    }
-    for (final marker in const [
-      '/lib/', '/src/', '/internal/', '/web/', '/packages/',
-      '/app/', '/test/', '/docs/', '/scripts/', '/cmd/', '/pkg/',
-    ]) {
-      final idx = path.indexOf(marker);
-      if (idx > 0) return path.substring(idx + 1);
-    }
-    return path;
-  }
-
-  bool _looksLikeFilePath(String raw) {
-    if (raw.isEmpty || raw.contains(' ')) return false;
-    return raw.contains('/') || raw.contains('.');
-  }
-
-  String _fileName(String raw) {
-    if (raw.isEmpty) return '';
-    final slashIdx = raw.lastIndexOf('/');
-    return slashIdx >= 0 ? raw.substring(slashIdx + 1) : raw;
-  }
-
-  String _compactStepDetail(String raw) {
-    if (raw.isEmpty) return '';
-    if (raw.contains('/') && !raw.contains(' ')) {
-      final libIdx = raw.indexOf('/lib/');
-      final normalized = libIdx >= 0 ? raw.substring(libIdx + 1) : raw;
-      final parts = normalized.split('/').where((s) => s.isNotEmpty).toList(growable: false);
-      if (parts.length > 3 && normalized.length > 42) {
-        return '${parts.first}/…/${parts[parts.length - 2]}/${parts.last}';
-      }
-      return normalized;
-    }
-    return raw;
-  }
+  DescribedToolStep _describeToolStep(String step, List<CodeGitFile> fileStats) =>
+      describeAiToolStep(
+        step: step,
+        fileStats: fileStats,
+        subagents: widget.subagents,
+        workDir: widget.workDir,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -422,7 +299,15 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (hasImage)
-                    ChatTappableImage(imageDataUrl: message.imageDataUrl!, width: 220),
+                    AiMessageImagesView(
+                      images: message.allImageDataUrls,
+                      maxSingleWidth: 220,
+                      onComparePair: (a, b) => AiImageCompareSheet.show(
+                        context,
+                        beforeUrl: a,
+                        afterUrl: b,
+                      ),
+                    ),
                   if (hasImage && hasUserText) const SizedBox(height: 8),
                   if (parsedContext.hasContext)
                     HoxiContextBlocks(envelopes: parsedContext.envelopes),
@@ -438,37 +323,14 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
                 ],
               ),
             ),
-            if (hasUserText)
-              Padding(
-                padding: const EdgeInsets.only(top: 3, right: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: _copyText,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                        child: Icon(
-                          _copied ? Icons.check_rounded : Icons.copy_rounded,
-                          size: 13,
-                          color: _copied ? AppTheme.success : AppTheme.textSecondary,
-                        ),
-                      ),
-                    ),
-                    if (widget.onEditUserMessage != null)
-                      InkWell(
-                        key: ValueKey('user_msg_edit_${message.id}'),
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: () => widget.onEditUserMessage!(message.text),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                          child: Icon(Icons.edit_outlined, size: 13.5, color: AppTheme.textSecondary),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
+            AiUserMessageActionRow(
+              message: message,
+              copied: _copied,
+              onCopy: _copyText,
+              onEditUserMessage: widget.onEditUserMessage,
+              onRevertMessage: widget.onRevertMessage,
+              onForkMessage: widget.onForkMessage,
+            ),
           ],
         ),
       );
@@ -582,7 +444,7 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
             ],
             if (hasToolSteps) ...[
               if (hasReasoning) const SizedBox(height: 4),
-              for (var i = 0; i < toolSteps.length; i++)
+              for (var i = 0, toolIdx = 0; i < toolSteps.length; i++)
                 if (toolSteps[i].startsWith('note · '))
                   Padding(
                     padding: EdgeInsets.only(top: i == 0 ? 0 : 6, bottom: 2),
@@ -596,20 +458,29 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
                       onRetryConvoyPlan: widget.onRetryConvoyPlan,
                       onMergeConvoyPlan: widget.onMergeConvoyPlan,
                       onSummarizeConvoyPlan: widget.onSummarizeConvoyPlan,
+                      onResolveImage: widget.onResolveImage,
                     ),
                   )
                 else
                   Builder(
                     builder: (context) {
+                      final currentToolIdx = toolIdx++;
                       final step = toolSteps[i];
                       final parsed = _describeToolStep(step, widget.changedFileStats);
                       final isStepRunning = isActivelyPacing && !hasText && i == lastToolIdx;
+                      final detail = resolveToolDetailForStep(
+                        message: message,
+                        nonNoteToolIndex: currentToolIdx,
+                        rawStep: step,
+                        fallbackToolLabel: parsed.label,
+                        isRunning: isStepRunning,
+                      );
                       final filePath = parsed.path;
                       final subSid = parsed.subagentSessionId;
                       final canOpenFile = filePath.isNotEmpty;
                       final canOpenSubagent = subSid != null && subSid > 0 && widget.onOpenSession != null;
                       final canOpen = canOpenFile || canOpenSubagent;
-                      final onTap = canOpenSubagent
+                      final VoidCallback? directTargetTap = canOpenSubagent
                           ? () => widget.onOpenSession!(subSid)
                           : (canOpenFile
                                 ? (parsed.isEdit && widget.onOpenFileDiff != null
@@ -618,6 +489,16 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
                                             ? () => widget.onOpenFile!(filePath)
                                             : null))
                                 : null);
+                      void openDetails() => openToolStepDetailSheet(
+                        context,
+                        detail: detail,
+                        isRunning: isStepRunning || detail.isRunning,
+                        onStopTool: widget.onStopTool,
+                        onOpenTarget: directTargetTap,
+                        openTargetLabel: canOpenSubagent ? '进入子会话' : (parsed.isEdit ? '查看 Diff' : '打开文件'),
+                        onResolveImage: widget.onResolveImage,
+                      );
+                      final onTap = directTargetTap ?? openDetails;
                       final row = Padding(
                         padding: const EdgeInsets.symmetric(vertical: 2),
                         child: Row(
@@ -674,19 +555,51 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
                               const SizedBox(width: 4),
                               Icon(Icons.open_in_new_rounded, size: 12, color: AppTheme.primaryBlueText),
                             ],
+                            if (directTargetTap != null && (detail.hasExpandableContent || isStepRunning)) ...[
+                              const SizedBox(width: 4),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: openDetails,
+                                child: Icon(Icons.info_outline_rounded, size: 13, color: AppTheme.textSecondary),
+                              ),
+                            ],
+                            if (isStepRunning && widget.onStopTool != null) ...[
+                              const SizedBox(width: 4),
+                              InkWell(
+                                key: ValueKey('tool_step_stop_$currentToolIdx'),
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: () => widget.onStopTool!(detail),
+                                child: const Icon(Icons.stop_circle_outlined, size: 14, color: AppTheme.error),
+                              ),
+                            ],
                           ],
                         ),
                       );
-                      if (onTap == null) return row;
                       return Tooltip(
-                        message: canOpenSubagent ? '点击进入子会话' : filePath,
+                        message: canOpenSubagent ? '点击进入子会话' : (canOpenFile ? filePath : '查看工具详情'),
                         child: InkWell(borderRadius: BorderRadius.circular(6), onTap: onTap, child: row),
                       );
                     },
                   ),
+              AiPromotedToolRichViews(
+                toolDetails: message.toolDetails,
+                onResolveImage: widget.onResolveImage,
+              ),
+            ],
+            if (message.hasImage) ...[
+              if (hasReasoning || hasToolSteps) const SizedBox(height: 8),
+              AiMessageImagesView(
+                images: message.allImageDataUrls,
+                maxSingleWidth: 260,
+                onComparePair: (a, b) => AiImageCompareSheet.show(
+                  context,
+                  beforeUrl: a,
+                  afterUrl: b,
+                ),
+              ),
             ],
             if (hasText) ...[
-              if (hasReasoning || hasToolSteps) const SizedBox(height: 8),
+              if (hasReasoning || hasToolSteps || message.hasImage) const SizedBox(height: 8),
               AiChatMarkdown(
                 text: displayedText,
                 convoyPlans: widget.convoyPlans,
@@ -697,8 +610,9 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
                 onRetryConvoyPlan: widget.onRetryConvoyPlan,
                 onMergeConvoyPlan: widget.onMergeConvoyPlan,
                 onSummarizeConvoyPlan: widget.onSummarizeConvoyPlan,
+                onResolveImage: widget.onResolveImage,
               ),
-            ] else if (isActivelyPacing && !hasReasoning && !hasToolSteps) ...[
+            ] else if (isActivelyPacing && !hasReasoning && !hasToolSteps && !message.hasImage) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(

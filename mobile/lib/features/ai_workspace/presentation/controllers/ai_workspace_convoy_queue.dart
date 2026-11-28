@@ -20,6 +20,7 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
     List<String> attachedFiles,
     List<LocalPickedDocument> localDocuments,
     NodeSkillSelection? skillSelection,
+    String? agentMode,
     bool bypassQueue,
     bool useComposerSkill,
   });

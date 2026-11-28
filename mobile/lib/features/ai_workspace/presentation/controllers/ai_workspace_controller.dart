@@ -7,12 +7,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/models/node_skill.dart';
 import '../../../../core/navigation/main_scaffold_controller.dart';
 import '../../../../core/network/network_providers.dart';
+import '../../../../core/storage/active_node_context.dart';
 import '../../../../core/storage/active_node_provider.dart';
 import '../../../../core/storage/node_request_guard.dart';
 import '../../../../shared/models/task_entity.dart';
 import '../../../../shared/utils/local_file_bridge.dart';
 import 'ai_workspace_task_sync_bus.dart';
 import '../../data/ai_workspace_repository.dart';
+import '../../data/hoxi_pending_prompt_store.dart';
+import '../../data/hoxi_request_ledger_helper.dart';
 import '../../data/hoxi_workspace_adapter.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/ai_session_state_info.dart';
@@ -24,6 +27,9 @@ import '../../models/code_conversation_stream.dart';
 import '../../models/code_model_catalog.dart';
 import '../../models/code_session_recovery.dart';
 import '../../models/code_task.dart';
+import '../../models/code_tool_step_detail.dart';
+import '../../models/code_workspace_file.dart';
+import '../../models/hoxi_pending_prompt_record.dart';
 import 'ai_workspace_state.dart';
 import 'code_attention_controller.dart';
 import 'code_task_sessions.dart';
@@ -32,6 +38,7 @@ export 'ai_workspace_state.dart';
 
 part 'ai_workspace_convoy_queue.dart';
 part 'ai_workspace_delivery.dart';
+part 'ai_workspace_hoxi_actions.dart';
 part 'ai_workspace_stream.dart';
 part 'ai_workspace_turn_actions.dart';
 
@@ -56,6 +63,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
         _AiWorkspaceDelivery,
         _AiWorkspaceStream,
         _AiWorkspaceConvoyAndQueue,
+        _AiWorkspaceHoxiActions,
         _AiWorkspaceTurnActions {
   AiWorkspaceRepository? _boundRepo;
   @override
@@ -200,10 +208,17 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
     convoyPlans: const [], subagents: const [],
     queuedPrompts: const [],
     lastTurnStoppedByUser: false,
+    oldestTurnId: '',
+    hasOlderTurns: false,
+    isLoadingOlderTurns: false,
+    contextInputTokens: 0,
+    contextCachedTokens: 0,
+    contextOutputTokens: 0,
+    contextTotalTokens: 0,
     clearError: true, clearSession: true, clearTask: true,
     clearInstruction: true, clearApproval: true,
     clearDelivery: true, clearDeliveryError: true,
-    clearSelectedSkill: true,
+    clearSelectedSkill: true, clearPendingPrompt: true,
   );
 
   Future<void> selectProject(int projectId) async {
@@ -307,6 +322,13 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       convoyPlans: const [],
       subagents: const [],
       lastTurnStoppedByUser: false,
+      oldestTurnId: '',
+      hasOlderTurns: false,
+      isLoadingOlderTurns: false,
+      contextInputTokens: 0,
+      contextCachedTokens: 0,
+      contextOutputTokens: 0,
+      contextTotalTokens: 0,
       clearError: true,
       clearTask: true,
       clearInstruction: true,
@@ -314,7 +336,10 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       clearDelivery: true,
       clearDeliveryError: true,
       clearSelectedSkill: true,
+      clearPendingPrompt: true,
     );
+    _earlierServerMessagesBySessionId.remove(session.id);
+    unawaited(loadPendingPromptForSession(session.id));
     await _stopConversationStream();
     if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return;
     if (state.currentSession?.id != session.id) return;
@@ -375,7 +400,10 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       final history = results[1] as CodeSessionHistory;
       final (delivery, deliveryError) = results[2] as (CodeDeliveryJob?, String?);
       final historyMessages = codeHistoryChatMessages(history.messages, runs: history.runs);
-      final baseMessages = historyMessages.isNotEmpty ? historyMessages : sessionState.recentMessages;
+      final latestBase = historyMessages.isNotEmpty ? historyMessages : sessionState.recentMessages;
+      final baseMessages = _mergePrependedEarlierMessages(sessionId, latestBase);
+      final hasPrependedEarlier =
+          (_earlierServerMessagesBySessionId[sessionId]?.isNotEmpty ?? false);
       final persistedUsers = state.chatHistory.where((m) => m.isUser && !m.id.startsWith('local-')).length;
       final hasUnpersistedLocalTurn = state.chatHistory.any((m) => m.isUser && m.id.startsWith('local-')) &&
           baseMessages.where((m) => m.isUser).length <= persistedUsers;
@@ -456,6 +484,16 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
         todos: keepTurnShelf ? sessionState.todos : const [],
         convoyPlans: sessionState.convoyPlans,
         subagents: sessionState.subagents,
+        oldestTurnId: hasPrependedEarlier
+            ? state.oldestTurnId
+            : sessionState.oldestTurnId,
+        hasOlderTurns: hasPrependedEarlier
+            ? state.hasOlderTurns
+            : sessionState.hasOlderTurns,
+        contextInputTokens: sessionState.contextInputTokens,
+        contextCachedTokens: sessionState.contextCachedTokens,
+        contextOutputTokens: sessionState.contextOutputTokens,
+        contextTotalTokens: sessionState.contextTotalTokens,
         delivery: delivery, clearDelivery: delivery == null,
         deliveryError: deliveryError, clearDeliveryError: deliveryError == null,
         clearTask: sessionState.currentTask == null,

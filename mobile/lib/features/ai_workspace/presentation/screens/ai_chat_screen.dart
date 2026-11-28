@@ -16,6 +16,7 @@ import '../../data/task_ai_utils.dart';
 import '../../../../shared/navigation/feature_route_registry.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/chat_message.dart';
+import '../../models/code_collab_workflow.dart';
 import '../../models/code_instruction_options.dart';
 import '../../models/code_reasoning_effort.dart';
 import '../../models/code_sandbox_merge.dart';
@@ -27,9 +28,15 @@ import '../widgets/ai_approval_prompt.dart';
 import '../widgets/ai_chat_message_item.dart';
 import '../widgets/ai_chat_state_widgets.dart';
 import '../widgets/ai_chat_timeline_extras.dart';
+import '../widgets/ai_context_watermark_pill.dart';
 import '../widgets/ai_convoy_widgets.dart';
+import '../widgets/ai_pending_request_recovery_banner.dart';
+import '../widgets/ai_plan_consent_card.dart';
 import '../widgets/ai_preview_strip.dart';
+import '../widgets/ai_revert_banner.dart';
 import '../widgets/ai_timeline_panel.dart';
+import '../widgets/code_collab_pm_spec_sheet.dart';
+import '../widgets/code_composer_mode_and_mentions.dart';
 import '../widgets/code_delivery_card.dart';
 import '../widgets/code_flow_card.dart';
 import '../widgets/code_model_selector_sheet.dart';
@@ -42,6 +49,7 @@ import 'ai_preview_detail_screen.dart';
 import 'ai_preview_list_screen.dart';
 import 'code_git_diff_screen.dart';
 import 'code_git_review_screen.dart';
+import 'code_quality_checks_screen.dart';
 import 'code_session_sheet.dart';
 import '../widgets/code_session_settings_sheet.dart';
 import 'code_session_recovery_screen.dart';
@@ -82,6 +90,8 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
   List<String> _attachedFiles = const [];
   SandboxMergeTurn? _dismissedSandboxMerge;
   bool _sandboxMergeInProgress = false;
+  String? _dismissedPlanFollowupId;
+  String? _activeAtMentionQuery;
   late final AiWorkspaceController _workspaceController;
 
   void _updateScreenState(VoidCallback fn) {
@@ -100,7 +110,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
         return ref.read(aiWorkspaceControllerProvider).currentSession?.id;
       },
     );
-    _inputController.addListener(_scheduleDraftSave);
+    _inputController.addListener(_onInputChanged);
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -123,7 +133,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
     if (sessionId != null) {
       unawaited(StorageService.saveCodeInstructionDraft(sessionId, _inputController.text));
     }
-    _inputController.removeListener(_scheduleDraftSave);
+    _inputController.removeListener(_onInputChanged);
     _scrollController.removeListener(_onScroll);
     _inputController.dispose();
     _searchController.dispose();
@@ -157,7 +167,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
     });
   }
 
-  Future<void> _sendMessage() async {
+  Future<void> _sendMessage({bool bypassQueue = false}) async {
     final text = _inputController.text.trim();
     final hasImage = _pendingImageDataUrl?.trim().isNotEmpty ?? false;
     final hasDocs = _pendingDocuments.isNotEmpty;
@@ -170,6 +180,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
       imageDataUrl: _pendingImageDataUrl,
       attachedFiles: _attachedFiles,
       localDocuments: _pendingDocuments,
+      bypassQueue: bypassQueue,
     );
     if (!mounted || !sent || _draftSessionId != sessionId) return;
     dismissChatKeyboard(context);
@@ -178,9 +189,20 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
       _pendingImageDataUrl = null;
       _pendingDocuments = const [];
       _attachedFiles = const [];
+      _activeAtMentionQuery = null;
     });
     if (sessionId != null) await StorageService.saveCodeInstructionDraft(sessionId, '');
     _scrollToBottom(animate: true);
+  }
+
+  void _onInputChanged() {
+    _scheduleDraftSave();
+    final nextQuery = StorageService.isActiveHoxi
+        ? extractActiveAtMentionQuery(_inputController.text)
+        : null;
+    if (nextQuery != _activeAtMentionQuery && mounted) {
+      setState(() => _activeAtMentionQuery = nextQuery);
+    }
   }
 
   void _scheduleDraftSave() {
@@ -335,6 +357,8 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
       _syncConvoyPollTimer(next.hasActiveConvoyOrSubagent);
       if (previous?.currentSession?.id != next.currentSession?.id) {
         _visibleMessageLimit = kInitialVisibleMessages;
+        _dismissedPlanFollowupId = null;
+        _activeAtMentionQuery = null;
         _activateDraftSession(next.currentSession?.id);
         _scrollToBottom();
         return;
@@ -460,6 +484,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
             hasSession: session != null,
             searchOpen: _searchOpen,
             isWorkAppMode: isWorkAppMode,
+              isDevelopmentClosed: state.isDevelopmentClosed,
             onOpenSessionSheet: _openSessionSheet,
             onMenuSelected: (value) {
               switch (value) {
@@ -467,6 +492,14 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                   _toggleSearch();
                 case 'git_review':
                   _openGitReview();
+                  case 'pm_spec':
+                    unawaited(_triggerCollabPmSpec());
+                  case 'qa_verify':
+                    unawaited(_triggerCollabQaVerify());
+                  case 'release_review':
+                    unawaited(_triggerCollabReleaseReview());
+                case 'quality_checks':
+                  _openQualityChecks();
                 case 'terminal':
                   _openTerminal();
                 case 'task_detail':
@@ -477,6 +510,8 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                   _openSessionSettings();
                 case 'recovery':
                   _openRecovery();
+                case 'fork_session':
+                  unawaited(_confirmForkFromMessage(null));
                 case 'refresh':
                   if (session == null) {
                     controller.loadWorkspace();
@@ -506,6 +541,13 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
               session: session,
               siblings: parentSession?.subagents ?? const [],
               onOpenSession: controller.openSessionById,
+            ),
+          if (isHoxi && session != null && session.isReverted)
+            AiRevertBanner(
+              revertMessageId: session.revertMessageId,
+              busy: state.isActionLoading,
+              onUnrevert: controller.unrevertSession,
+              onFork: () => _confirmForkFromMessage(session.revertMessageId),
             ),
           if (_searchOpen && session != null)
             AiTranscriptSearchBar(
@@ -624,6 +666,13 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                       onLoadAll: () => _loadEarlierMessages(totalMessages, all: true),
                                     ),
                                   ),
+                                )
+                              else if (isHoxi && state.hasOlderTurns)
+                                SliverPadding(
+                                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+                                  sliver: SliverToBoxAdapter(
+                                    child: _buildServerOlderHistoryBanner(state),
+                                  ),
                                 ),
                               SliverPadding(
                                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
@@ -658,6 +707,10 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                       onSummarizeConvoyPlan: controller.summarizeConvoyPlanInChat,
                                       onEditUserMessage: _editUserMessage,
                                       onRetry: isLatest && canRetryLatest ? controller.retryLatestInstruction : null,
+                                      onResolveImage: isHoxi ? controller.resolveMarkdownImageDataUrl : null,
+                                      onStopTool: isHoxi ? controller.stopToolCommand : null,
+                                      onRevertMessage: isHoxi && !state.isAiThinking ? _confirmRevertMessage : null,
+                                      onForkMessage: isHoxi ? _confirmForkFromMessage : null,
                                     );
                                   },
                                 ),
@@ -699,53 +752,17 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                   ),
                 ),
           ),
-          if (session != null && state.pendingApproval != null)
-            AiApprovalPrompt(
-              approval: state.pendingApproval!,
-              loading: state.isActionLoading,
-              onDecision: (approved, reason) => controller.decideApproval(approved: approved, reason: reason),
-            ),
-          if (session != null && state.isAiThinking)
-            AiComposerDiffShelf(
-              changedFiles: state.activeTurnChangedFiles,
-              changedFileStats: state.activeTurnChangedFileStats,
-              additions: state.activeTurnDiffAdditions,
-              deletions: state.activeTurnDiffDeletions,
-              todos: state.activeTurnTodos,
-              onOpenGitReview: _openGitReview,
-              onOpenFileDiff: _openFileDiff,
-            ),
-          CodeInstructionComposer(
-            controller: _inputController,
-            focusNode: _focusNode,
-            enabled: session != null && !state.isDevelopmentClosed,
-            closed: state.isDevelopmentClosed,
-            options: _instructionOptions,
-            onOptionsChanged: (options) => setState(() => _instructionOptions = options),
-            modelLabel: composerModelLabel,
-            reasoningEffort: composerEffort,
-            onSelectModel: _openModelSelector,
-            pendingImageDataUrl: _pendingImageDataUrl,
-            onClearPendingImage: () => setState(() => _pendingImageDataUrl = null),
-            pendingDocuments: _pendingDocuments,
-            onRemovePendingDocument: (doc) => setState(
-              () => _pendingDocuments = _pendingDocuments.where((d) => !identical(d, doc)).toList(),
-            ),
-            onPickDocument: _pickLocalDocument,
-            attachedFiles: _attachedFiles,
-            onRemoveAttachedFile: (file) => setState(
-              () => _attachedFiles = _attachedFiles.where((f) => f != file).toList(),
-            ),
-            selectedSkill: state.selectedSkill,
-            onClearSelectedSkill: () => controller.selectComposerSkill(null),
-            onPickSkill: _pickWorkspaceSkill,
-            onTakePhoto: () => _pickImage(ImageSource.camera),
-            onPickFromGallery: () => _pickImage(ImageSource.gallery),
-            onPickWorkspaceFile: _pickWorkspaceFile,
-            onSend: _sendMessage,
-            isRunning: session != null && state.isAiThinking,
-            isStopping: state.isActionLoading,
-            onStop: _confirmStop,
+          _buildBottomComposerDock(
+            state: state,
+            controller: controller,
+            session: session,
+            isHoxi: isHoxi,
+            isWorkAppMode: isWorkAppMode,
+            lastAssistant: lastAssistantIdx >= 0
+                ? state.chatHistory[lastAssistantIdx]
+                : null,
+            composerModelLabel: composerModelLabel,
+            composerEffort: composerEffort,
           ),
         ],
       ),

@@ -2,7 +2,11 @@ part of 'ai_workspace_controller.dart';
 
 /// Instruction sending, retry, approval decision, and stop lifecycle for active sessions.
 mixin _AiWorkspaceTurnActions
-    on Notifier<AiWorkspaceState>, _AiWorkspaceStream, _AiWorkspaceConvoyAndQueue {
+    on
+        Notifier<AiWorkspaceState>,
+        _AiWorkspaceStream,
+        _AiWorkspaceConvoyAndQueue,
+        _AiWorkspaceHoxiActions {
   int? _activeSendSessionId;
   int _activeSendTerminalSeq = -1;
 
@@ -16,6 +20,7 @@ mixin _AiWorkspaceTurnActions
     List<String> attachedFiles = const [],
     List<LocalPickedDocument> localDocuments = const [],
     NodeSkillSelection? skillSelection,
+    String? agentMode,
     bool bypassQueue = false,
     bool useComposerSkill = true,
   }) async {
@@ -24,6 +29,7 @@ mixin _AiWorkspaceTurnActions
     final hasImage = imageDataUrl != null && imageDataUrl.trim().isNotEmpty;
     final hasDocuments = localDocuments.isNotEmpty;
     final effectiveSkill = skillSelection ?? (useComposerSkill ? state.selectedSkill : null);
+    final effectiveMode = (agentMode ?? state.agentMode).trim().toLowerCase();
     final fileRefs = attachedFiles
         .map((f) => f.trim())
         .where((f) => f.isNotEmpty && !rawText.contains('@$f'))
@@ -34,6 +40,13 @@ mixin _AiWorkspaceTurnActions
     if (session == null) {
       if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
       state = state.copyWith(errorMessage: '请先创建或选择一个开发会话');
+      return false;
+    }
+    if (nodeRequest.node.isHoxi && state.pendingPromptRecord != null) {
+      if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
+      state = state.copyWith(
+        errorMessage: '上次发送中断尚未确认状态，请先核查或解除锁定后再发送',
+      );
       return false;
     }
     if (content.isEmpty && !hasImage && !hasDocuments && effectiveSkill == null) return false;
@@ -68,6 +81,7 @@ mixin _AiWorkspaceTurnActions
       isUser: true,
       timestamp: now,
       imageDataUrl: hasImage ? imageDataUrl.trim() : null,
+      agentMode: effectiveMode,
     );
     final agentLabel = [
       if (session.agentName.trim().isNotEmpty) session.agentName.trim(),
@@ -76,6 +90,7 @@ mixin _AiWorkspaceTurnActions
     final streamPlaceholder = ChatMessage(
       id: 'stream-current', text: '', isUser: false, timestamp: now,
       activity: '正在下发指令...', isStreaming: true, agentLabel: agentLabel,
+      agentMode: effectiveMode,
     );
     if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
     final previousSession = session;
@@ -89,6 +104,22 @@ mixin _AiWorkspaceTurnActions
     _clearLiveSseRunning(session.id);
     final runningSession = applyPromptAutoTitle(session, content, hasImage: hasImage, now: now)
         .copyWith(status: 'running', currentStage: 'running', updatedAt: now);
+    final preservedHistory = <ChatMessage>[
+      for (final m in state.chatHistory)
+        if (!m.id.startsWith('stream-'))
+          m
+        else if (bypassQueue &&
+            wasStreamingBeforeSend &&
+            (m.text.trim().isNotEmpty ||
+                m.reasoning.trim().isNotEmpty ||
+                m.toolSteps.isNotEmpty ||
+                m.hasImage))
+          m.copyWith(
+            id: 'local-presteer-${now.microsecondsSinceEpoch}',
+            isStreaming: false,
+            activity: '',
+          ),
+    ];
     state = state.copyWith(
       isSending: true, isStreaming: true, currentStage: 'running',
       lastTurnStoppedByUser: false,
@@ -99,12 +130,14 @@ mixin _AiWorkspaceTurnActions
       turnDiffAdditions: 0, turnDiffDeletions: 0, todos: const [],
       clearError: true, clearSelectedSkill: useComposerSkill,
       chatHistory: [
-        ...state.chatHistory.where((m) => !m.id.startsWith('stream-')),
+        ...preservedHistory,
         userMessage, streamPlaceholder,
       ],
     );
     _notifyTaskCenterSession(runningSession, currentStage: 'running');
     _connectConversationStream(session.id);
+    String? promptClientReqId;
+    HoxiPendingPromptRecord? persistedPending;
     try {
       final attachments = <Map<String, dynamic>>[];
       if (hasImage) {
@@ -130,12 +163,36 @@ mixin _AiWorkspaceTurnActions
         );
         attachments.add(uploaded);
       }
+      if (nodeRequest.node.isHoxi) {
+        promptClientReqId = HoxiRequestLedgerHelper.createClientRequestId('prompt');
+        final target = await nodeRequest.repository.resolveHoxiSessionTarget(session.id);
+        if (target != null && target.hoxiSessionId.isNotEmpty) {
+          persistedPending = HoxiPendingPromptRecord(
+            nodeKey: _activeNodeKey(nodeRequest.node),
+            sessionId: session.id,
+            hoxiSessionId: target.hoxiSessionId,
+            directory: target.directory,
+            clientRequestId: promptClientReqId,
+            createdAtMs: now.millisecondsSinceEpoch,
+            status: 'admitted',
+          );
+          await HoxiPendingPromptStore.save(persistedPending);
+        }
+      }
       final result = await nodeRequest.repository.sendAiCommand(
         sessionId: session.id, command: content,
         autoPreview: options.autoPreview, requireApproval: options.requireApproval,
         attachments: attachments.isEmpty ? null : attachments,
         skillSelection: effectiveSkill,
+        agentMode: effectiveMode == 'build' ? null : effectiveMode,
+        clientRequestId: promptClientReqId,
       );
+      if (persistedPending != null) {
+        await HoxiPendingPromptStore.remove(
+          nodeKey: persistedPending.nodeKey,
+          sessionId: persistedPending.sessionId,
+        );
+      }
       if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
       final completedDuringSend = _streamTerminalSeq != sendTerminalSeq;
       if (_activeSendSessionId == session.id) {
@@ -180,6 +237,7 @@ mixin _AiWorkspaceTurnActions
           pendingApproval: completedDuringSend ? null : result.approval,
           currentStage: resolvedStage,
           clearApproval: completedDuringSend || result.approval == null,
+          clearPendingPrompt: true,
         );
         _syncStreamQuietWatchdog();
       } else {
@@ -196,6 +254,50 @@ mixin _AiWorkspaceTurnActions
     } catch (error) {
       if (_activeSendSessionId == session.id) {
         _activeSendSessionId = null;
+      }
+      HoxiPendingPromptRecord? unresolvedPending;
+      if (persistedPending != null) {
+        if (HoxiRequestLedgerHelper.shouldInspectAfterError(error)) {
+          final inspected = await nodeRequest.repository.inspectPromptRequest(
+            clientRequestId: persistedPending.clientRequestId,
+            hoxiSessionId: persistedPending.hoxiSessionId,
+            directory: persistedPending.directory,
+          );
+          if (inspected != null && inspected.isCompleted) {
+            await HoxiPendingPromptStore.remove(
+              nodeKey: persistedPending.nodeKey,
+              sessionId: persistedPending.sessionId,
+            );
+            if (ref.mounted && nodeRequest.isCurrent(_repo)) {
+              state = state.copyWith(
+                isSending: false,
+                clearPendingPrompt: true,
+                clearError: true,
+              );
+              if (state.currentSession?.id == session.id) {
+                await refreshCurrentSession(trustServerState: true);
+              }
+            }
+            return true;
+          }
+          if (inspected != null && inspected.isNotAdmitted) {
+            await HoxiPendingPromptStore.remove(
+              nodeKey: persistedPending.nodeKey,
+              sessionId: persistedPending.sessionId,
+            );
+          } else {
+            unresolvedPending = persistedPending.copyWith(
+              status: inspected?.status ?? 'outcome_unknown',
+              lastError: error.toString(),
+            );
+            await HoxiPendingPromptStore.save(unresolvedPending);
+          }
+        } else {
+          await HoxiPendingPromptStore.remove(
+            nodeKey: persistedPending.nodeKey,
+            sessionId: persistedPending.sessionId,
+          );
+        }
       }
       if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
       if (state.currentSession?.id == session.id) {
@@ -241,7 +343,10 @@ mixin _AiWorkspaceTurnActions
               useComposerSkill && skillSelection == null && state.selectedSkill == null
               ? effectiveSkill
               : state.selectedSkill,
-          errorMessage: '指令发送失败：$error',
+          pendingPromptRecord: unresolvedPending,
+          errorMessage: unresolvedPending != null
+              ? '发送途中连接中断，已锁定发送防止重复执行'
+              : '指令发送失败：$error',
         );
         _notifyTaskCenterSession(revertedSession, currentStage: revertedStage);
         if (wasStreamingBeforeSend) {

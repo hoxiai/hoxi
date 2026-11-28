@@ -21,6 +21,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/runner/antigravity/models"}, {get, "/api/hoxi/runner/gemini-cli/models"},
 		{get, "/api/hoxi/runner/qoder/models"},
 		{get, "/api/hoxi/runner/codebuddy/models"},
+		{get, "/api/hoxi/runner/codex/models"},
 		{get, "/api/hoxi/sessions"}, {post, "/api/hoxi/sessions"}, {get, "/api/hoxi/sessions/status"},
 		{get, "/api/hoxi/sessions/ses_1"}, {get, "/api/hoxi/sessions/ses_1/message"},
 		{get, "/api/hoxi/sessions/ses_1/diff"},

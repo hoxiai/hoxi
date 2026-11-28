@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../data/ai_workspace_repository.dart';
 import '../../models/code_quality_check.dart';
@@ -107,6 +108,7 @@ class _CodeQualityChecksScreenState
 
   @override
   Widget build(BuildContext context) {
+    final isReadOnly = StorageService.isActiveHoxi;
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -122,7 +124,7 @@ class _CodeQualityChecksScreenState
           ],
         ),
         actions: [
-          if (_checks.isNotEmpty)
+          if (!isReadOnly && _checks.isNotEmpty)
             TextButton.icon(
               onPressed: _runningCheckIds.isNotEmpty ? null : _runAllChecks,
               icon: _runningCheckIds.isNotEmpty
@@ -141,12 +143,12 @@ class _CodeQualityChecksScreenState
       ),
       body: RefreshIndicator(
         onRefresh: _loadChecks,
-        child: _buildBody(),
+        child: _buildBody(isReadOnly: isReadOnly),
       ),
     );
   }
 
-  Widget _buildBody() {
+  Widget _buildBody({required bool isReadOnly}) {
     if (_isLoading && _checks.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -219,6 +221,7 @@ class _CodeQualityChecksScreenState
           check: check,
           isRunning: isRunning,
           isExpanded: isExpanded,
+          readOnly: isReadOnly,
           onToggleExpand: () {
             setState(() {
               if (isExpanded) {
@@ -228,7 +231,7 @@ class _CodeQualityChecksScreenState
               }
             });
           },
-          onRun: () => _runSingleCheck(check),
+          onRun: isReadOnly ? null : () => _runSingleCheck(check),
         );
       },
     );
@@ -241,14 +244,16 @@ class _QualityCheckCard extends StatelessWidget {
     required this.isRunning,
     required this.isExpanded,
     required this.onToggleExpand,
-    required this.onRun,
+    this.readOnly = false,
+    this.onRun,
   });
 
   final CodeQualityCheck check;
   final bool isRunning;
   final bool isExpanded;
+  final bool readOnly;
   final VoidCallback onToggleExpand;
-  final VoidCallback onRun;
+  final VoidCallback? onRun;
 
   @override
   Widget build(BuildContext context) {
@@ -427,26 +432,35 @@ class _QualityCheckCard extends StatelessWidget {
                         ),
                       ),
                     const Spacer(),
-                    FilledButton.icon(
-                      onPressed: isRunning ? null : onRun,
-                      icon: isRunning
-                          ? const SizedBox.square(
-                              dimension: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : const Icon(Icons.play_arrow_rounded, size: 16),
-                      label: Text(
-                        context.l10n.codeWsQualityRun,
-                        style: const TextStyle(fontSize: 12),
+                    if (readOnly)
+                      Text(
+                        context.isChineseLocale ? '桌面端触发运行' : 'Run on Desktop',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.textSecondary,
+                        ),
+                      )
+                    else
+                      FilledButton.icon(
+                        onPressed: isRunning ? null : onRun,
+                        icon: isRunning
+                            ? const SizedBox.square(
+                                dimension: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.play_arrow_rounded, size: 16),
+                        label: Text(
+                          context.l10n.codeWsQualityRun,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          visualDensity: VisualDensity.compact,
+                        ),
                       ),
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                    ),
                   ],
                 ),
               ],

@@ -10,6 +10,7 @@ import '../controllers/code_workspace_files_controller.dart';
 import '../widgets/code_workspace_editor.dart';
 import '../widgets/workspace_binary_file_viewer.dart';
 import '../../../../core/l10n/l10n.dart';
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/utils/local_file_bridge.dart';
 
@@ -166,6 +167,7 @@ class _CodeWorkspaceFilesScreenState
                           content: state.draftContent,
                           isDirty: state.isDirty,
                           isSaving: state.isSaving,
+                          readOnly: StorageService.isActiveHoxi,
                           onChanged: _controller.updateDraft,
                           onSave: _save,
                         ),

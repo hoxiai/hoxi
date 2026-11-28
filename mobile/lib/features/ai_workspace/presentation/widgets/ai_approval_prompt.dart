@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_theme.dart';
+import '../../../../core/l10n/l10n.dart';
 import '../../../../shared/widgets/stream_text_pacer.dart';
 import '../../models/ai_dev_session.dart';
+import 'ai_plan_consent_card.dart';
 
 class AiApprovalPrompt extends StatefulWidget {
   const AiApprovalPrompt({
@@ -26,10 +29,21 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
   final _reasonController = TextEditingController();
   final Map<int, Set<String>> _selectedByQuestion = {};
   final Map<int, TextEditingController> _customControllers = {};
+  Timer? _countdownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncCountdownTimer();
+  }
 
   @override
   void didUpdateWidget(covariant AiApprovalPrompt oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.approval.id != widget.approval.id ||
+        oldWidget.approval.expiresAt != widget.approval.expiresAt) {
+      _syncCountdownTimer();
+    }
     if (oldWidget.approval.id != widget.approval.id) {
       _reasonController.clear();
       _selectedByQuestion.clear();
@@ -39,13 +53,83 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
     }
   }
 
+  void _syncCountdownTimer() {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (widget.approval.expiresAt == null) return;
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final remaining = widget.approval.expiresAt!.difference(DateTime.now());
+      if (remaining.isNegative) {
+        _countdownTimer?.cancel();
+        _countdownTimer = null;
+      }
+      setState(() {});
+    });
+  }
+
   @override
   void dispose() {
+    _countdownTimer?.cancel();
     _reasonController.dispose();
     for (final c in _customControllers.values) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  Widget? _buildExpiryChip(BuildContext context) {
+    final expiresAt = widget.approval.expiresAt;
+    if (expiresAt == null) return null;
+    final remaining = expiresAt.difference(DateTime.now());
+    final isZh = context.isChineseLocale;
+    final expired = remaining.isNegative || remaining.inSeconds <= 0;
+    final mins = (remaining.inSeconds ~/ 60).clamp(0, 999);
+    final secs = (remaining.inSeconds % 60).clamp(0, 59);
+    final label = expired
+        ? (isZh ? '已超时拒绝' : 'Timed out')
+        : '${mins.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
+    final urgent = expired || remaining.inSeconds <= 60;
+    final color = urgent ? AppTheme.error : AppTheme.textSecondary;
+    return Container(
+      key: const ValueKey('approval_expiry_badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.timer_outlined, size: 12, color: color),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontFamily: 'monospace',
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatReasonLabel(BuildContext context, String code) {
+    final isZh = context.isChineseLocale;
+    return switch (code.trim().toLowerCase()) {
+      'destructive' => isZh ? '破坏性指令' : 'Destructive command',
+      'doom_loop' => isZh ? '重复循环拦截' : 'Doom loop detected',
+      'secret' || 'patch_secret' => isZh ? '涉及密钥/凭据' : 'Secrets / credentials',
+      'protected' || 'patch_protected' => isZh ? '受保护配置路径' : 'Protected path',
+      'external' || 'patch_external' => isZh ? '越界工作区路径' : 'Outside workspace',
+      'opaque' => isZh ? '不透明动态命令' : 'Opaque command',
+      'network' => isZh ? '网络外发操作' : 'Network access',
+      'plan_consent' => isZh ? '计划执行确认' : 'Plan consent',
+      _ => code.trim(),
+    };
   }
 
   TextEditingController _customControllerFor(int index) {
@@ -117,7 +201,13 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
         children: [
           Row(
             children: [
-              Icon(Icons.help_outline_rounded, color: accent, size: 20),
+              Icon(
+                widget.approval.isPlanConsent
+                    ? Icons.explore_outlined
+                    : Icons.help_outline_rounded,
+                color: accent,
+                size: 20,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -130,15 +220,22 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
                   ),
                 ),
               ),
+              if (_buildExpiryChip(context) case final chip?) ...[
+                const SizedBox(width: 6),
+                chip,
+              ],
             ],
           ),
           const SizedBox(height: 10),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 280),
+            constraints: const BoxConstraints(maxHeight: 340),
             child: SingleChildScrollView(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (widget.approval.isPlanConsent &&
+                      widget.approval.planConsent != null)
+                    AiPlanConsentCard(plan: widget.approval.planConsent!),
                   for (var i = 0; i < questions.length; i++) ...[
                     if (i > 0) const SizedBox(height: 12),
                     _buildSingleQuestion(i, questions[i], accent),
@@ -309,6 +406,7 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
       return _buildQuestionPrompt(context);
     }
     final isCritical = widget.approval.riskLevel == 'critical';
+    final patch = widget.approval.patch;
     final accent = isCritical ? AppTheme.error : AppTheme.warning;
     return Container(
       width: double.infinity,
@@ -331,7 +429,7 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  widget.approval.title.isEmpty
+                  patch != null ? context.l10n.codeWsPatchReview : widget.approval.title.isEmpty
                       ? '高风险操作待确认'
                       : widget.approval.title,
                   style: TextStyle(
@@ -359,9 +457,48 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
                     ),
                   ),
                 ),
+              if (_buildExpiryChip(context) case final chip?) ...[
+                const SizedBox(width: 6),
+                chip,
+              ],
             ],
           ),
+          if (widget.approval.reasonCode.isNotEmpty && patch == null) ...[
+            const SizedBox(height: 6),
+            Container(
+              key: const ValueKey('approval_reason_badge'),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                _formatReasonLabel(context, widget.approval.reasonCode),
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
+          if (patch != null) ...[
+            Text(switch (patch.reason) {
+              'patch_external' => patch.workspace == 'isolated'
+                  ? context.l10n.codeWsPatchWorktree : context.l10n.codeWsPatchExternal,
+              'patch_secret' => context.l10n.codeWsPatchSecret,
+              'patch_protected' => context.l10n.codeWsPatchProtected,
+              'patch_remove' => context.l10n.codeWsPatchRemoves,
+              _ => context.l10n.codeWsPatchPolicy,
+            }),
+            if (patch.removes && patch.reason != 'patch_remove') Text(context.l10n.codeWsPatchRemoves),
+            if (patch.reviewable)
+              ExpansionTile(key: ValueKey(widget.approval.id), title: Text(context.l10n.codeWsPatchPreview),
+                children: [ConstrainedBox(constraints: const BoxConstraints(maxHeight: 180),
+                  child: SingleChildScrollView(child: SelectableText(patch.body)))])
+            else Text(context.l10n.codeWsPatchMissing),
+          ],
           Container(
             width: double.infinity,
             constraints: const BoxConstraints(maxHeight: 160),
@@ -407,7 +544,7 @@ class _AiApprovalPromptState extends State<AiApprovalPrompt> {
               const SizedBox(width: 12),
               Expanded(
                 child: FilledButton(
-                  onPressed: widget.loading
+                  onPressed: widget.loading || patch?.reviewable == false
                       ? null
                       : () => widget.onDecision(true, _reasonController.text),
                   child: Text(widget.loading ? '处理中...' : '仅允许一次'),

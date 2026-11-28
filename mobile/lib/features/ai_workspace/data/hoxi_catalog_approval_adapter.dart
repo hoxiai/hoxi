@@ -309,6 +309,13 @@ class HoxiCatalogApprovalAdapter {
         ],
       ),
       (
+        id: 'codex',
+        name: 'Codex',
+        description: 'OpenAI Codex CLI 引擎',
+        supportsApproval: true,
+        fallbackEfforts: defaultReasoningEfforts,
+      ),
+      (
         id: 'qoder',
         name: 'Qoder',
         description: 'Qoder CLI 引擎',
@@ -564,7 +571,7 @@ class HoxiCatalogApprovalAdapter {
     reloadApprovals: reloadApprovals,
   );
 
-  static ({String title, String content, String riskLevel})
+  static ({String title, String content, String riskLevel, String reasonCode})
   formatApprovalDetails(Map<String, dynamic> map) =>
       HoxiApprovalGateHelper.formatApprovalDetails(map);
 

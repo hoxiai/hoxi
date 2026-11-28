@@ -1,9 +1,9 @@
 part of 'hoxi_workspace_adapter.dart';
 
 class _HoxiSessionRef {
-  final String hoxiId, parentHoxiId, directory, projectDir, runtime, title, sandboxMode, branch, modelId, reasoningEffort, approvalPolicy;
+  final String hoxiId, parentHoxiId, directory, projectDir, runtime, title, sandboxMode, branch, modelId, reasoningEffort, approvalPolicy, revertMessageId;
   final int projectId, diffAdditions, diffDeletions;
-  final bool hasLocalTitleOverride, hasLocalModelOverride, hasLocalEffortOverride;
+  final bool hasLocalTitleOverride, hasLocalModelOverride, hasLocalEffortOverride, canSteer;
   final DateTime? createdAt, updatedAt;
 
   const _HoxiSessionRef({
@@ -11,6 +11,7 @@ class _HoxiSessionRef {
     required this.projectId, required this.runtime, required this.title,
     required this.sandboxMode, required this.branch, required this.modelId,
     this.reasoningEffort = '', this.approvalPolicy = 'safe_auto',
+    this.revertMessageId = '', this.canSteer = false,
     this.diffAdditions = 0, this.diffDeletions = 0,
     this.hasLocalTitleOverride = false, this.hasLocalModelOverride = false,
     this.hasLocalEffortOverride = false, this.createdAt, this.updatedAt,
@@ -23,7 +24,7 @@ class _HoxiSessionRef {
 
   _HoxiSessionRef copyWith({
     String? parentHoxiId, String? runtime, String? title, String? modelId, String? reasoningEffort,
-    String? approvalPolicy, int? diffAdditions, int? diffDeletions,
+    String? approvalPolicy, String? revertMessageId, bool? canSteer, int? diffAdditions, int? diffDeletions,
     bool? hasLocalTitleOverride, bool? hasLocalModelOverride, bool? hasLocalEffortOverride, DateTime? updatedAt,
   }) => _HoxiSessionRef(
     hoxiId: hoxiId, parentHoxiId: parentHoxiId ?? this.parentHoxiId,
@@ -31,6 +32,7 @@ class _HoxiSessionRef {
     runtime: runtime ?? this.runtime, title: title ?? this.title,
     sandboxMode: sandboxMode, branch: branch, modelId: modelId ?? this.modelId,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort, approvalPolicy: approvalPolicy ?? this.approvalPolicy,
+    revertMessageId: revertMessageId ?? this.revertMessageId, canSteer: canSteer ?? this.canSteer,
     diffAdditions: diffAdditions ?? this.diffAdditions, diffDeletions: diffDeletions ?? this.diffDeletions,
     hasLocalTitleOverride: hasLocalTitleOverride ?? this.hasLocalTitleOverride,
     hasLocalModelOverride: hasLocalModelOverride ?? this.hasLocalModelOverride,
@@ -50,12 +52,19 @@ class _HoxiParsedSessionTurns {
   final AiInstruction? latestInstruction;
   final List<CodeTodoItem> todos;
   final List<HoxiTaskToolCallRef> taskToolCalls;
+  final String oldestTurnId;
+  final bool hasOlderTurns;
+  final int lastTurnInputTokens;
+  final int lastTurnCachedInputTokens;
+  final int lastTurnOutputTokens;
 
   const _HoxiParsedSessionTurns({
     required this.chatMessages, required this.historyMessages, required this.runs,
     required this.runDetailsById, required this.instructionsById,
     required this.timeline, required this.recentOutput, required this.latestInstruction,
     this.todos = const [], this.taskToolCalls = const [],
+    this.oldestTurnId = '', this.hasOlderTurns = false,
+    this.lastTurnInputTokens = 0, this.lastTurnCachedInputTokens = 0, this.lastTurnOutputTokens = 0,
   });
 }
 
@@ -64,13 +73,15 @@ class _HoxiRunAccumulator {
   final String prompt;
   final DateTime startedAt;
   final StringBuffer output = StringBuffer(), rawOutput = StringBuffer(), reasoning = StringBuffer();
-  String model = '', executorId = '', errorMessage = '', assistantMsgId = '', assistantTurnKey = '';
+  String model = '', executorId = '', errorMessage = '', assistantMsgId = '', assistantTurnKey = '', agentMode = '';
   DateTime? completedAt, assistantTimestamp;
   int explicitDurationMs = 0, fallbackDurationMs = 0, inputTokens = 0, outputTokens = 0;
   int cachedInputTokens = 0, reasoningTokens = 0, totalTokens = 0;
   bool hasAssistantTurn = false, hadToolAfterOutput = false;
   int outputInsertStepIdx = 0;
   final List<String> pendingToolSteps = <String>[];
+  final List<CodeToolStepDetail> toolDetails = <CodeToolStepDetail>[];
+  final List<String> imageDataUrls = <String>[];
   List<CodeTodoItem> todos = const [];
 
   _HoxiRunAccumulator({
@@ -101,13 +112,33 @@ class _HoxiRunAccumulator {
     output.write(trimmed);
   }
 
-  void appendToolStep(String stepLabel, {required String toolName}) {
+  void appendImage(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty || imageDataUrls.length >= 12 || imageDataUrls.contains(trimmed)) return;
+    imageDataUrls.add(trimmed);
+  }
+
+  void appendToolStep(String stepLabel, {required String toolName, CodeToolStepDetail? detail}) {
     if (stepLabel.isEmpty) return;
+    var appendedNewStep = false;
     if (pendingToolSteps.isEmpty || pendingToolSteps.last != stepLabel) {
       if (pendingToolSteps.isNotEmpty && stepLabel.startsWith('${pendingToolSteps.last} · ')) {
         pendingToolSteps[pendingToolSteps.length - 1] = stepLabel;
       } else if (pendingToolSteps.isEmpty || !pendingToolSteps.last.startsWith('$stepLabel · ')) {
         pendingToolSteps.add(stepLabel);
+        appendedNewStep = true;
+      }
+    }
+    if (detail != null) {
+      final existingIdx = detail.callId.isNotEmpty
+          ? toolDetails.indexWhere((d) => d.callId == detail.callId)
+          : -1;
+      if (existingIdx >= 0) {
+        toolDetails[existingIdx] = detail;
+      } else if (!appendedNewStep && toolDetails.isNotEmpty) {
+        toolDetails[toolDetails.length - 1] = detail;
+      } else {
+        toolDetails.add(detail);
       }
     }
     if (output.isNotEmpty && toolName.toLowerCase() != 'todowrite') hadToolAfterOutput = true;
@@ -211,36 +242,68 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
     });
   }
 
+  static const int defaultHistoryPageLimit = 200;
+
   Future<_HoxiParsedSessionTurns> _loadParsedSessionTurnsInternal(
-    int sessionId, _HoxiSessionRef ref, {required bool isBusy}
-  ) async {
+    int sessionId, _HoxiSessionRef ref, {
+    required bool isBusy,
+    int limit = defaultHistoryPageLimit,
+    String beforeMessageId = '',
+    bool updateSessionCaches = true,
+  }) async {
     final messages = <ChatMessage>[], historyMessages = <CodeHistoryMessage>[];
     final timeline = <AiTimelineEvent>[], accumulators = <_HoxiRunAccumulator>[];
     final taskToolCalls = <HoxiTaskToolCallRef>[];
     var recentOutput = '';
+    var oldestTurnId = '';
+    var hasOlderTurns = false;
+    var lastTurnInputTokens = 0, lastTurnCachedInputTokens = 0, lastTurnOutputTokens = 0;
 
     void flushAssistantCycle(_HoxiRunAccumulator? acc) {
       if (acc == null || !acc.hasAssistantTurn) return;
       final outText = acc.output.toString().trim(), outReasoning = acc.reasoning.toString().trim();
       final steps = acc.pendingToolSteps.isEmpty ? const <String>[] : List<String>.unmodifiable(acc.pendingToolSteps);
-      if (outText.isEmpty && outReasoning.isEmpty && steps.isEmpty) return;
+      final details = acc.toolDetails.isEmpty ? const <CodeToolStepDetail>[] : List<CodeToolStepDetail>.unmodifiable(acc.toolDetails);
+      final images = acc.imageDataUrls.isEmpty ? const <String>[] : List<String>.unmodifiable(acc.imageDataUrls);
+      if (outText.isEmpty && outReasoning.isEmpty && steps.isEmpty && images.isEmpty) return;
       final msgId = acc.assistantMsgId.isNotEmpty ? acc.assistantMsgId : '${messages.length + 1}';
       final msgTime = acc.assistantTimestamp ?? acc.completedAt ?? acc.startedAt;
       final durMs = acc.explicitDurationMs > 0 ? acc.explicitDurationMs : acc.fallbackDurationMs;
-      messages.add(ChatMessage(id: msgId, text: outText, isUser: false, timestamp: msgTime, reasoning: outReasoning, durationMs: durMs, totalTokens: acc.totalTokens, toolSteps: steps));
+      messages.add(ChatMessage(
+        id: msgId, hoxiMessageId: acc.assistantMsgId, agentMode: acc.agentMode,
+        text: outText, isUser: false, timestamp: msgTime, reasoning: outReasoning,
+        durationMs: durMs, totalTokens: acc.totalTokens, toolSteps: steps, toolDetails: details,
+        imageDataUrl: images.firstOrNull, imageDataUrls: images,
+      ));
       historyMessages.add(CodeHistoryMessage(
         id: HoxiWorkspaceAdapter.stablePositiveIntId('msg-${ref.hoxiId}-${acc.assistantTurnKey}-${historyMessages.length + 1}'),
-        runId: acc.runId, role: 'assistant', content: outText, createdAt: msgTime, reasoning: outReasoning, durationMs: durMs, totalTokens: acc.totalTokens, toolSteps: steps,
+        runId: acc.runId, hoxiMessageId: acc.assistantMsgId, agentMode: acc.agentMode,
+        role: 'assistant', content: outText, createdAt: msgTime, reasoning: outReasoning,
+        durationMs: durMs, totalTokens: acc.totalTokens, toolSteps: steps, toolDetails: details,
+        imageDataUrl: images.firstOrNull, imageDataUrls: images,
       ));
       if (outText.isNotEmpty) recentOutput = outText;
     }
 
     try {
+      final query = <String, dynamic>{
+        'directory': ref.directory,
+        if (limit > 0) 'limit': limit,
+        if (beforeMessageId.trim().isNotEmpty) 'before': beforeMessageId.trim(),
+      };
       final res = await _apiClient.get<dynamic>(
-        '/api/hoxi/sessions/${ref.hoxiId}/message', queryParameters: {'directory': ref.directory},
+        '/api/hoxi/sessions/${ref.hoxiId}/message', queryParameters: query,
       );
       final turns = res.data is List ? (res.data as List) : const [];
-      if (res.data is List) {
+      if (turns.isNotEmpty) {
+        final firstRaw = turns.first;
+        if (firstRaw is Map) {
+          final firstInfo = firstRaw['info'] is Map ? firstRaw['info'] as Map : firstRaw;
+          oldestTurnId = (firstInfo['id'] ?? '').toString().trim();
+        }
+        hasOlderTurns = limit > 0 && turns.length >= limit && oldestTurnId.isNotEmpty;
+      }
+      if (updateSessionCaches && res.data is List) {
         _diffScopesBySessionId[sessionId] = HoxiSessionDiffScope.fromTurns(turns, projectDir: ref.projectDir, worktreeDir: ref.directory);
         _latestTurnDiffScopesBySessionId[sessionId] = HoxiSessionDiffScope.fromLatestTurn(turns, projectDir: ref.projectDir, worktreeDir: ref.directory);
       }
@@ -256,13 +319,15 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
         final tModel = (info['modelID'] ?? modelMap?['modelID'] ?? (info['model'] is String ? info['model'] : '') ?? '').toString().trim();
         final tProv = (info['providerID'] ?? modelMap?['providerID'] ?? '').toString().trim();
         final tEffort = (info['variant'] ?? info['reasoningEffort'] ?? '').toString().trim();
+        final tMode = (info['agent'] ?? info['mode'] ?? '').toString().trim().toLowerCase();
         if (tModel.isNotEmpty) {
           latestTurnModelId = tModel;
           if (tProv.isNotEmpty) latestTurnProviderId = tProv;
         }
         if (tEffort.isNotEmpty) latestTurnEffort = tEffort;
         final isUser = (info['role'] ?? 'assistant').toString().trim().toLowerCase() == 'user';
-        final turnKey = (info['id'] ?? 'turn-$turnIdx').toString().trim();
+        final rawTurnId = (info['id'] ?? '').toString().trim();
+        final turnKey = rawTurnId.isNotEmpty ? rawTurnId : 'turn-$turnIdx';
         final timeMap = info['time'] is Map ? (info['time'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
         final createdMs = (timeMap['created'] as num?)?.toInt() ?? 0, completedMs = (timeMap['completed'] as num?)?.toInt() ?? 0;
         final createdAt = createdMs > 0 ? DateTime.fromMillisecondsSinceEpoch(createdMs) : DateTime.now();
@@ -270,7 +335,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
         final parts = (turn['parts'] as List<dynamic>? ?? const []).whereType<Map>().map((p) => p.cast<String, dynamic>()).toList();
         final textBuffer = StringBuffer(), reasoningBuffer = StringBuffer(), rawTurnBuffer = StringBuffer();
         var turnTodos = const <CodeTodoItem>[], toolError = '';
-        String? turnImageDataUrl;
+        final turnImageDataUrls = <String>[];
         if (!isUser && activeRun == null) {
           activeRun = _HoxiRunAccumulator(
             runId: HoxiWorkspaceAdapter.stablePositiveIntId('run-${ref.hoxiId}-$turnKey'),
@@ -304,9 +369,26 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
               reasoningBuffer.write(rawReasoning);
             }
           } else if (pType == 'file') {
-            final resolvedImg = isUser ? await _catalogAdapter.resolveFilePartImageDataUrl(part) : null;
+            String? resolvedImg = await _catalogAdapter.resolveFilePartImageDataUrl(part);
+            if (resolvedImg == null || resolvedImg.isEmpty) {
+              final rawSrc = (part['url'] ?? part['path'] ?? '').toString().trim();
+              if (rawSrc.isNotEmpty) {
+                resolvedImg = await _mediaHelper.resolveImageSource(
+                  rawSrc,
+                  directory: ref.directory,
+                  sessionId: ref.hoxiId,
+                  mimeHint: (part['mime'] ?? '').toString(),
+                );
+              }
+            }
             if (resolvedImg != null && resolvedImg.isNotEmpty) {
-              turnImageDataUrl ??= resolvedImg;
+              if (isUser) {
+                if (turnImageDataUrls.length < 12 && !turnImageDataUrls.contains(resolvedImg)) {
+                  turnImageDataUrls.add(resolvedImg);
+                }
+              } else {
+                activeRun!.appendImage(resolvedImg);
+              }
             } else {
               final filename = (part['filename'] ?? part['attachmentId'] ?? 'attachment').toString();
               final mime = (part['mime'] ?? '').toString();
@@ -343,7 +425,18 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
               }
             }
             final stepLabel = CodeConversationStreamParser.extractToolStepSummary(toolName, stateMap);
-            if (!isUser && stepLabel.isNotEmpty) activeRun!.appendToolStep(stepLabel, toolName: toolName);
+            final toolDetail = CodeToolStepDetail.fromToolPart(part, summary: stepLabel);
+            if (!isUser && stepLabel.isNotEmpty) {
+              activeRun!.appendToolStep(stepLabel, toolName: toolName, detail: toolDetail);
+            }
+            if (!isUser && status == 'completed') {
+              final metaImgs = await _mediaHelper.resolveToolMetadataImages(
+                stateMap, directory: ref.directory, sessionId: ref.hoxiId,
+              );
+              for (final img in metaImgs) {
+                activeRun!.appendImage(img);
+              }
+            }
             if (rawTurnBuffer.isNotEmpty) rawTurnBuffer.writeln();
             rawTurnBuffer.write('[$toolName:$status] $title');
             timeline.add(AiTimelineEvent(
@@ -365,21 +458,29 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
             runId: runId, instructionId: instructionId, prompt: fullText,
             startedAt: createdAt, model: (info['modelID'] ?? ref.modelId).toString(), executorId: (info['providerID'] ?? ref.runtime).toString(),
           );
+          if (tMode.isNotEmpty) activeRun.agentMode = tMode;
           accumulators.add(activeRun);
-          if (fullText.isNotEmpty || fullReasoning.isNotEmpty || (turnImageDataUrl?.isNotEmpty ?? false)) {
-            final msgId = (info['id'] ?? '${messages.length + 1}').toString(), msgTime = completedAt ?? createdAt;
-            messages.add(ChatMessage(id: msgId, text: fullText, isUser: true, timestamp: msgTime, reasoning: fullReasoning, imageDataUrl: turnImageDataUrl));
+          if (fullText.isNotEmpty || fullReasoning.isNotEmpty || turnImageDataUrls.isNotEmpty) {
+            final msgId = rawTurnId.isNotEmpty ? rawTurnId : '${messages.length + 1}', msgTime = completedAt ?? createdAt;
+            final imgs = List<String>.unmodifiable(turnImageDataUrls);
+            messages.add(ChatMessage(
+              id: msgId, hoxiMessageId: rawTurnId, agentMode: tMode,
+              text: fullText, isUser: true, timestamp: msgTime, reasoning: fullReasoning,
+              imageDataUrl: imgs.firstOrNull, imageDataUrls: imgs,
+            ));
             historyMessages.add(CodeHistoryMessage(
               id: HoxiWorkspaceAdapter.stablePositiveIntId('msg-${ref.hoxiId}-$turnKey-${historyMessages.length + 1}'),
-              runId: activeRun.runId, role: 'user', content: fullText, createdAt: msgTime, reasoning: fullReasoning, imageDataUrl: turnImageDataUrl,
+              runId: activeRun.runId, hoxiMessageId: rawTurnId, agentMode: tMode,
+              role: 'user', content: fullText, createdAt: msgTime, reasoning: fullReasoning,
+              imageDataUrl: imgs.firstOrNull, imageDataUrls: imgs,
             ));
           }
         } else {
           final run = activeRun!;
           run.hasAssistantTurn = true;
+          if (tMode.isNotEmpty) run.agentMode = tMode;
           if (turnTodos.isNotEmpty) run.todos = turnTodos;
-          final rawId = (info['id'] ?? '').toString().trim();
-          if (rawId.isNotEmpty) run.assistantMsgId = rawId;
+          if (rawTurnId.isNotEmpty) run.assistantMsgId = rawTurnId;
           run.assistantTurnKey = turnKey;
           run.assistantTimestamp = completedAt ?? createdAt;
           final modelId = (info['modelID'] ?? '').toString().trim();
@@ -409,9 +510,14 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
           run.cachedInputTokens += tokens.cachedInput;
           run.reasoningTokens += tokens.reasoning;
           run.totalTokens += tokens.total;
+          if (tokens.input > 0 || tokens.cachedInput > 0) {
+            lastTurnInputTokens = tokens.input;
+            lastTurnCachedInputTokens = tokens.cachedInput;
+            lastTurnOutputTokens = tokens.output;
+          }
         }
       }
-      if (latestTurnModelId.isNotEmpty && !ref.hasLocalModelOverride) {
+      if (updateSessionCaches && latestTurnModelId.isNotEmpty && !ref.hasLocalModelOverride) {
         final isRunner = CodeModelCatalog.isRunnerExecutor(latestTurnProviderId);
         final candidateModel = isRunner ? latestTurnModelId : composeSessionModelId(ref.runtime, latestTurnProviderId, latestTurnModelId);
         final turnRuntime = CodeModelCatalog.resolveRuntimeForModel(
@@ -468,6 +574,10 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       runDetailsById: runDetailsById, instructionsById: instructionsById, timeline: timeline,
       recentOutput: recentOutput, latestInstruction: latestInstruction,
       todos: accumulators.isNotEmpty ? accumulators.last.todos : const [], taskToolCalls: taskToolCalls,
+      oldestTurnId: oldestTurnId, hasOlderTurns: hasOlderTurns,
+      lastTurnInputTokens: lastTurnInputTokens,
+      lastTurnCachedInputTokens: lastTurnCachedInputTokens,
+      lastTurnOutputTokens: lastTurnOutputTokens,
     );
   }
 
@@ -594,6 +704,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       subagents: subagents, title: ref.title, agentName: ref.runtime, workDir: ref.directory, sourceWorkDir: ref.projectDir,
       worktreeBranch: ref.branch, isolationMode: ref.sandboxMode, status: stage == 'running' ? 'running' : 'active', currentStage: stage,
       approvalPolicy: approvalPolicy ?? ref.approvalPolicy, providerModel: ref.modelId, reasoningEffort: ref.reasoningEffort,
+      revertMessageId: ref.revertMessageId, canSteer: ref.canSteer,
       diffAdditions: ref.diffAdditions, diffDeletions: ref.diffDeletions, lastTaskId: sessionId, currentTaskTitle: ref.title,
       createdAt: ref.createdAt, updatedAt: ref.updatedAt, lastInstructionAt: ref.updatedAt,
     );
@@ -622,177 +733,5 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
     _sessionsById[sessionId] = updated;
     _patchSessionTitleQuietly(updated, derived);
     return updated;
-  }
-
-  Future<List<AiDevSession>> _fetchSessionsInternal({
-    int? projectId, bool recentOnly = false, Duration recentWindow = HoxiWorkspaceAdapter.defaultRecentSessionWindow,
-  }) async {
-    if (_projectsById.isEmpty) await getProjects();
-    final targetProjects = projectId != null && _projectsById.containsKey(projectId) ? [_projectsById[projectId]!] : _projectsById.values.toList();
-    final sessions = <AiDevSession>[];
-    final seenIds = <int>{};
-    final now = DateTime.now();
-    final statusByDir = <String, Map<String, String>>{};
-    final projectResults = await Future.wait(
-      targetProjects.map((proj) async {
-        try {
-          final results = await Future.wait<dynamic>([
-            _apiClient.get<dynamic>('/api/hoxi/sessions', queryParameters: {'directory': proj.workDir}),
-            _fetchSessionStatuses(proj.workDir),
-          ]);
-          return (proj: proj, res: results[0] as dynamic, statusMap: results[1] as Map<String, String>?);
-        } catch (_) {
-          return null;
-        }
-      }),
-    );
-
-    final rawItems = <({CodeProject proj, Map<String, dynamic> map, String hoxiId, String parentHoxiId, int intId, String workDir, DateTime? createdAt, DateTime? updatedAt})>[];
-    final hotWorktreeDirs = <String>{};
-
-    for (final item in projectResults.whereType<({CodeProject proj, dynamic res, Map<String, String>? statusMap})>()) {
-      if (item.statusMap case final statusMap?) statusByDir[item.proj.workDir] = statusMap;
-      final list = item.res.data is List ? (item.res.data as List) : const [];
-      var projectWorktreeRank = 0;
-      for (final raw in list.whereType<Map>()) {
-        final map = raw.cast<String, dynamic>();
-        final hoxiId = (map['id'] ?? '').toString().trim();
-        if (hoxiId.isEmpty) continue;
-        final parentHoxiId = (map['parentID'] ?? map['parentId'] ?? '').toString().trim();
-        final timeMap = map['time'] is Map ? (map['time'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
-        if (map['archived'] == true || ((timeMap['archived'] as num?)?.toInt() ?? 0) > 0) continue;
-        final intId = HoxiWorkspaceAdapter.stablePositiveIntId(hoxiId);
-        if (!seenIds.add(intId)) continue;
-        final workDir = (map['directory'] ?? map['worktreePath'] ?? item.proj.workDir).toString().trim();
-        final createdMs = (timeMap['created'] as num?)?.toInt() ?? 0, updatedMs = (timeMap['updated'] as num?)?.toInt() ?? createdMs;
-        final createdAt = createdMs > 0 ? DateTime.fromMillisecondsSinceEpoch(createdMs) : null;
-        final updatedAt = updatedMs > 0 ? DateTime.fromMillisecondsSinceEpoch(updatedMs) : null;
-        rawItems.add((proj: item.proj, map: map, hoxiId: hoxiId, parentHoxiId: parentHoxiId, intId: intId, workDir: workDir, createdAt: createdAt, updatedAt: updatedAt));
-        if (workDir.isNotEmpty && workDir != item.proj.workDir) {
-          if (parentHoxiId.isEmpty) projectWorktreeRank++;
-          final prev = _sessionsById[intId], knownStage = _knownStageBySessionId[intId] ?? '';
-          final isHot = (parentHoxiId.isEmpty && projectWorktreeRank <= 3) ||
-              isRecentTimestamp(updatedAt ?? createdAt ?? prev?.updatedAt, now: now, window: recentWindow) ||
-              isBusySessionStatusValue(knownStage) || knownStage == 'awaiting_approval' ||
-              _isRecentlyStartedBusy(intId) ||
-              isBusySessionStatusValue((map['status'] ?? (map['busy'] == true ? 'busy' : '')).toString());
-          if (isHot && !statusByDir.containsKey(workDir)) hotWorktreeDirs.add(workDir);
-        }
-      }
-    }
-
-    if (hotWorktreeDirs.isNotEmpty) {
-      final extraEntries = await Future.wait(hotWorktreeDirs.map((dir) async => MapEntry(dir, await _fetchSessionStatuses(dir))));
-      for (final entry in extraEntries) {
-        if (entry.value case final statusMap?) statusByDir[entry.key] = statusMap;
-      }
-    }
-
-    final parentByHoxiId = <String, String>{for (final e in rawItems) e.hoxiId: e.parentHoxiId};
-    final builtByHoxiId = <String, AiDevSession>{};
-
-    for (final entry in rawItems) {
-      final proj = entry.proj, map = entry.map, hoxiId = entry.hoxiId, intId = entry.intId;
-      final workDir = entry.workDir, createdAt = entry.createdAt, updatedAt = entry.updatedAt;
-      final effectiveDir = workDir.isNotEmpty ? workDir : proj.workDir;
-      final sourceDir = _HoxiSessionTurnParsing.resolveSourceWorkDir(map, workDir, proj.workDir);
-      final rawRt = (map['runtime'] ?? '').toString().trim();
-      final runtime = rawRt.isNotEmpty ? rawRt : (hoxiId.startsWith('ses_nat_') ? 'native' : _catalogAdapter.defaultCoreRuntime);
-      final sandboxMode = HoxiSessionDiffScope.resolveSandboxMode(map, workDir);
-      final branch = (map['branch'] ?? '').toString(), title = (map['title'] ?? 'New Session').toString();
-      final modelId = extractSessionModelFromMap(map, runtime: runtime);
-      final diffStats = extractSessionDiffStats(map), rawEffort = (map['reasoningEffort'] ?? '').toString().trim();
-      final rawStatus = statusByDir[effectiveDir]?[hoxiId] ?? statusByDir[proj.workDir]?[hoxiId] ?? (map['status'] ?? (map['busy'] == true ? 'busy' : '')).toString();
-      final rawBusy = isBusySessionStatusValue(rawStatus) ||
-          (!statusByDir.containsKey(effectiveDir) &&
-              isBusySessionStatusValue(_knownStageBySessionId[intId]));
-      if (rawBusy) _startedUntilBySessionId.remove(intId);
-      final isBusy = (rawBusy || _isRecentlyStartedBusy(intId)) && !_isSuppressedBusy(intId);
-      final prev = _sessionsById[intId];
-      final keepTitle = prev != null && prev.title.trim().isNotEmpty &&
-          (prev.hasLocalTitleOverride || (!isPlaceholderSessionTitle(prev.title) && isPlaceholderSessionTitle(title)));
-      final keepModel = prev != null && prev.modelId.isNotEmpty && (prev.hasLocalModelOverride || modelId.isEmpty);
-      final keepEffort = prev != null && (prev.hasLocalEffortOverride || (prev.reasoningEffort.isNotEmpty && rawEffort.isEmpty));
-      final resolvedTitle = keepTitle ? prev.title : title, resolvedModelId = keepModel ? prev.modelId : modelId;
-      final resolvedRuntime = keepModel && prev.runtime.isNotEmpty
-          ? prev.runtime
-          : CodeModelCatalog.resolveRuntimeForModel(
-              model: resolvedModelId, explicitExecutorId: runtime, executors: _catalogAdapter.cachedExecutors,
-              fallbackRuntime: runtime.isEmpty ? (prev?.runtime ?? _catalogAdapter.defaultCoreRuntime) : runtime, openCodeDaemonReady: _catalogAdapter.openCodeDaemonReady,
-            );
-      final reasoningEffort = keepEffort ? prev.reasoningEffort : (rawEffort.isNotEmpty ? rawEffort : (prev?.reasoningEffort ?? ''));
-      final approvalPolicy = prev?.approvalPolicy ?? 'safe_auto';
-      final stage = isBusy ? 'running' : (_knownStageBySessionId[intId] == 'awaiting_approval' ? 'awaiting_approval' : 'idle');
-      _knownStageBySessionId[intId] = stage;
-      final hasDiff = diffStats.additions > 0 || diffStats.deletions > 0;
-      final nextRef = _HoxiSessionRef(
-        hoxiId: hoxiId, parentHoxiId: entry.parentHoxiId,
-        directory: effectiveDir, projectDir: sourceDir.isNotEmpty ? sourceDir : proj.workDir,
-        projectId: proj.id, runtime: resolvedRuntime, title: resolvedTitle, sandboxMode: sandboxMode, branch: branch,
-        modelId: resolvedModelId, reasoningEffort: reasoningEffort, approvalPolicy: approvalPolicy,
-        diffAdditions: hasDiff ? diffStats.additions : (prev?.diffAdditions ?? 0),
-        diffDeletions: hasDiff ? diffStats.deletions : (prev?.diffDeletions ?? 0),
-        hasLocalTitleOverride: (prev?.hasLocalTitleOverride ?? false) && title.trim() != prev!.title.trim(),
-        hasLocalModelOverride: prev?.hasLocalModelOverride ?? false,
-        hasLocalEffortOverride: prev?.hasLocalEffortOverride ?? false, createdAt: createdAt, updatedAt: updatedAt ?? prev?.updatedAt,
-      );
-      _sessionsById[intId] = nextRef;
-      builtByHoxiId[hoxiId] = _toDevSession(intId, nextRef, stage: stage, approvalPolicy: approvalPolicy);
-    }
-
-    final childrenByRootHoxiId = <String, List<AiDevSession>>{};
-    for (final entry in rawItems) {
-      if (entry.parentHoxiId.isEmpty) continue;
-      final rootHoxi = HoxiConvoyAdapter.resolveRootHoxiId(entry.hoxiId, parentByHoxiId);
-      if (rootHoxi.isNotEmpty && rootHoxi != entry.hoxiId && builtByHoxiId.containsKey(rootHoxi)) {
-        final childDev = builtByHoxiId[entry.hoxiId];
-        if (childDev != null) childrenByRootHoxiId.putIfAbsent(rootHoxi, () => <AiDevSession>[]).add(childDev);
-      }
-    }
-
-    for (final entry in rawItems) {
-      if (entry.parentHoxiId.isNotEmpty) continue;
-      final base = builtByHoxiId[entry.hoxiId];
-      if (base == null) continue;
-      final children = childrenByRootHoxiId[entry.hoxiId] ?? const <AiDevSession>[];
-      if (children.length > 1) {
-        children.sort((a, b) {
-          final aTime = a.createdAt ?? a.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-          final bTime = b.createdAt ?? b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-          return aTime.compareTo(bTime);
-        });
-      }
-      final devSession = children.isEmpty ? base : base.copyWith(subagents: List<AiDevSession>.unmodifiable(children));
-      final anyHotChild = children.any((c) => isHotAiDevSession(c, now: now, window: recentWindow));
-      if (!recentOnly || anyHotChild || isHotAiDevSession(devSession, now: now, window: recentWindow)) sessions.add(devSession);
-    }
-
-    sessions.sort((a, b) {
-      final aBusy = a.status == 'running' || a.currentStage == 'awaiting_approval' || a.runningSubagentsCount > 0;
-      final bBusy = b.status == 'running' || b.currentStage == 'awaiting_approval' || b.runningSubagentsCount > 0;
-      if (aBusy != bBusy) return aBusy ? -1 : 1;
-      final aTime = a.updatedAt ?? a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final bTime = b.updatedAt ?? b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return bTime.compareTo(aTime);
-    });
-    return sessions;
-  }
-
-  Future<void> _syncSessionRuntime(String hoxiId, String directory, String runtime, String modelId) async {
-    if (hoxiId.isEmpty) return;
-    final modelPayload = buildPromptModelPayload(runtime, modelId);
-    try {
-      await _apiClient.post<Map<String, dynamic>>(
-        '/api/hoxi/sessions/$hoxiId/runtime',
-        queryParameters: {'directory': directory},
-        data: {
-          'runtime': runtime,
-          if (modelPayload != null) ...{
-            if ((modelPayload['providerID'] ?? '').isNotEmpty) 'providerID': modelPayload['providerID'],
-            if ((modelPayload['modelID'] ?? '').isNotEmpty) 'modelID': modelPayload['modelID'],
-          },
-        },
-      );
-    } catch (_) {}
   }
 }

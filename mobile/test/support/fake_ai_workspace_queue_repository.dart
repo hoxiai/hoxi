@@ -160,6 +160,7 @@ class FakeAiWorkspaceQueueRepository extends AiWorkspaceRepository {
     bool requireApproval = false,
     List<Map<String, dynamic>>? attachments,
     NodeSkillSelection? skillSelection,
+    String? agentMode,
     String? clientRequestId,
   }) async {
     sentCommands.add(command);

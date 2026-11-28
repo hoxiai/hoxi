@@ -9,6 +9,38 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get codeWsPatchReview => 'Review file changes';
+
+  @override
+  String get codeWsPatchPreview => 'View patch';
+
+  @override
+  String get codeWsPatchMissing =>
+      'The preview is incomplete. Refresh the request before approving.';
+
+  @override
+  String get codeWsPatchExternal => 'This patch writes outside the workspace.';
+
+  @override
+  String get codeWsPatchWorktree =>
+      'This patch writes outside the isolated worktree.';
+
+  @override
+  String get codeWsPatchSecret =>
+      'This patch affects a credential or secret path.';
+
+  @override
+  String get codeWsPatchProtected =>
+      'This patch modifies protected configuration or repository files.';
+
+  @override
+  String get codeWsPatchRemoves => 'This patch deletes or moves a file.';
+
+  @override
+  String get codeWsPatchPolicy =>
+      'The current edit policy requires confirmation.';
+
+  @override
   String get appName => 'Hoxi';
 
   @override
@@ -1439,4 +1471,37 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contextCopyItem => 'Copy item';
+
+  @override
+  String get codeWsCollabMenuTitle => 'Development Workflow';
+
+  @override
+  String get codeWsCollabPmChip => 'PM Spec';
+
+  @override
+  String get codeWsCollabQaChip => 'QA Verify';
+
+  @override
+  String get codeWsCollabReviewChip => 'Release Check';
+
+  @override
+  String get codeWsCollabPmSheetTitle => 'PM Spec & Convoy Plan';
+
+  @override
+  String get codeWsCollabPmSheetSubtitle =>
+      'Scope boundaries and acceptance criteria in read-only mode before coding';
+
+  @override
+  String get codeWsCollabPmInputHint =>
+      'Describe the feature or change in one sentence…';
+
+  @override
+  String get codeWsCollabPmConvoyTitle => 'Generate Dev → QA Convoy Card';
+
+  @override
+  String get codeWsCollabPmConvoySubtitle =>
+      'Append a one-tap executable plan (impl → qa-verify)';
+
+  @override
+  String get codeWsCollabPmSendAction => 'Send PM Spec';
 }

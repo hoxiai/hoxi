@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/models/node_skill.dart';
 import '../../../../core/models/voice_dictation_port.dart';
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/utils/local_file_bridge.dart';
 import '../../../../shared/widgets/chat_keyboard_dismiss.dart';
@@ -12,6 +15,7 @@ import '../../models/code_instruction_options.dart';
 import '../../models/code_workspace_file.dart';
 import '../controllers/ai_workspace_controller.dart';
 import 'code_composer_attachments.dart';
+import 'code_composer_mode_and_mentions.dart';
 
 class CodeInstructionComposer extends ConsumerWidget {
   const CodeInstructionComposer({
@@ -42,6 +46,11 @@ class CodeInstructionComposer extends ConsumerWidget {
     this.isRunning = false,
     this.isStopping = false,
     this.onStop,
+    this.agentMode = 'build',
+    this.onAgentModeChanged,
+    this.showModeSwitcher = false,
+    this.canSteer = false,
+    this.onSteerSend,
   });
 
   final TextEditingController controller;
@@ -70,6 +79,11 @@ class CodeInstructionComposer extends ConsumerWidget {
   final bool isRunning;
   final bool isStopping;
   final VoidCallback? onStop;
+  final String agentMode;
+  final ValueChanged<String>? onAgentModeChanged;
+  final bool showModeSwitcher;
+  final bool canSteer;
+  final VoidCallback? onSteerSend;
 
   Future<void> _toggleVoiceDictation(
     VoiceDictationPort dictationPort,
@@ -187,7 +201,9 @@ class CodeInstructionComposer extends ConsumerWidget {
                           : !enabled
                           ? context.l10n.codeWsInstructionSelectSessionHint
                           : isRunning
-                          ? '输入后续指令（当前执行完后自动发送）…'
+                          ? (canSteer && onSteerSend != null
+                                ? '输入纠偏插话（点闪电直发，点发送排队）…'
+                                : '输入后续指令（当前执行完后自动发送）…')
                           : context.l10n.codeWsInstructionInputHint,
                       hintStyle: TextStyle(
                         color: isRecording
@@ -243,6 +259,14 @@ class CodeInstructionComposer extends ConsumerWidget {
                           ),
                         ),
                       ),
+                      if (showModeSwitcher && onAgentModeChanged != null) ...[
+                        const SizedBox(width: 4),
+                        CodeComposerModeChip(
+                          mode: agentMode,
+                          enabled: enabled,
+                          onChanged: onAgentModeChanged!,
+                        ),
+                      ],
                       const SizedBox(width: 6),
                       Expanded(
                         child: Align(
@@ -348,6 +372,20 @@ class CodeInstructionComposer extends ConsumerWidget {
                               : const Icon(Icons.stop_circle_rounded, size: 22),
                           color: AppTheme.error,
                         ),
+                      if (isRunning && canSteer && onSteerSend != null)
+                        IconButton(
+                          key: const ValueKey('code_composer_steer_button'),
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 32,
+                            height: 32,
+                          ),
+                          padding: EdgeInsets.zero,
+                          tooltip: '实时纠偏插话 (Steer)',
+                          onPressed: enabled ? onSteerSend : null,
+                          icon: const Icon(Icons.bolt_rounded, size: 20),
+                          color: AppTheme.warning,
+                        ),
                       IconButton(
                         key: const ValueKey('code_composer_send_button'),
                         visualDensity: VisualDensity.compact,
@@ -404,15 +442,60 @@ class CodeWorkspaceFilePickerSheet extends ConsumerStatefulWidget {
 
 class _CodeWorkspaceFilePickerSheetState
     extends ConsumerState<CodeWorkspaceFilePickerSheet> {
+  final _searchController = TextEditingController();
+  Timer? _searchDebounce;
   String _currentPath = '';
+  String _searchQuery = '';
+  int _searchGen = 0;
   bool _loading = true;
   String? _error;
   List<CodeStructureEntry> _entries = const [];
+  List<CodeStructureEntry> _searchResults = const [];
 
   @override
   void initState() {
     super.initState();
     _load('');
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _onSearchChanged(String raw) {
+    final q = raw.trim();
+    setState(() => _searchQuery = q);
+    _searchDebounce?.cancel();
+    if (q.isEmpty) {
+      setState(() => _searchResults = const []);
+      return;
+    }
+    final gen = ++_searchGen;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    _searchDebounce = Timer(const Duration(milliseconds: 220), () async {
+      try {
+        final hits = await ref
+            .read(aiWorkspaceRepositoryProvider)
+            .searchWorkspaceFiles(widget.sessionId, q);
+        if (!mounted || gen != _searchGen) return;
+        setState(() {
+          _searchResults = hits;
+          _loading = false;
+        });
+      } catch (e) {
+        if (!mounted || gen != _searchGen) return;
+        setState(() {
+          _error = e.toString();
+          _loading = false;
+        });
+      }
+    });
   }
 
   Future<void> _load(String path) async {
@@ -447,10 +530,13 @@ class _CodeWorkspaceFilePickerSheetState
 
   @override
   Widget build(BuildContext context) {
+    final isSearching = _searchQuery.isNotEmpty;
+    final visibleEntries = isSearching ? _searchResults : _entries;
+    final canSearch = StorageService.isActiveHoxi;
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.72,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -471,7 +557,7 @@ class _CodeWorkspaceFilePickerSheetState
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               child: Row(
                 children: [
-                  if (_currentPath.isNotEmpty)
+                  if (!isSearching && _currentPath.isNotEmpty)
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       onPressed: _openParent,
@@ -479,7 +565,9 @@ class _CodeWorkspaceFilePickerSheetState
                     ),
                   Expanded(
                     child: Text(
-                      _currentPath.isEmpty ? '选择要引用的文件' : _currentPath,
+                      isSearching
+                          ? '搜索文件'
+                          : (_currentPath.isEmpty ? '选择要引用的文件' : _currentPath),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -492,6 +580,33 @@ class _CodeWorkspaceFilePickerSheetState
                 ],
               ),
             ),
+            if (canSearch)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: TextField(
+                  key: const ValueKey('workspace_file_picker_search_input'),
+                  controller: _searchController,
+                  onChanged: _onSearchChanged,
+                  style: TextStyle(color: AppTheme.textPrimary, fontSize: 13.5),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                    suffixIcon: isSearching
+                        ? IconButton(
+                            onPressed: () {
+                              _searchController.clear();
+                              _onSearchChanged('');
+                            },
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                          )
+                        : null,
+                    hintText: '输入文件名或路径模糊搜索…',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ),
             Divider(height: 1, color: AppTheme.border),
             if (_loading)
               const Padding(
@@ -510,11 +625,11 @@ class _CodeWorkspaceFilePickerSheetState
               Flexible(
                 child: ListView.separated(
                   shrinkWrap: true,
-                  itemCount: _entries.length,
+                  itemCount: visibleEntries.length,
                   separatorBuilder: (_, _) =>
                       Divider(height: 1, color: AppTheme.border),
                   itemBuilder: (context, index) {
-                    final entry = _entries[index];
+                    final entry = visibleEntries[index];
                     return ListTile(
                       dense: true,
                       leading: Icon(
@@ -527,7 +642,7 @@ class _CodeWorkspaceFilePickerSheetState
                             : AppTheme.textSecondary,
                       ),
                       title: Text(
-                        entry.name,
+                        isSearching ? entry.path : entry.name,
                         style: TextStyle(
                           color: AppTheme.textPrimary,
                           fontSize: 13.5,
@@ -543,6 +658,8 @@ class _CodeWorkspaceFilePickerSheetState
                           : null,
                       onTap: () {
                         if (entry.isDirectory) {
+                          _searchController.clear();
+                          _searchQuery = '';
                           _load(entry.path);
                         } else {
                           Navigator.of(context).pop(entry.path);

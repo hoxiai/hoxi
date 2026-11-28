@@ -8,9 +8,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/stream_text_pacer.dart';
 import '../../models/code_convoy_plan.dart';
+import '../../models/code_rich_view_spec.dart';
 import 'ai_convoy_widgets.dart';
+import 'ai_markdown_image.dart';
+import 'ai_structured_rich_view.dart';
 
-/// AI 回复按 markdown 渲染：代码块带语言栏/一键复制/换行切换，同时识别内联编队卡片。
+/// AI 回复按 markdown 渲染：代码块带语言栏/一键复制/换行切换，同时识别内联编队与富视图卡片。
 class AiChatMarkdown extends StatelessWidget {
   const AiChatMarkdown({
     super.key,
@@ -23,6 +26,7 @@ class AiChatMarkdown extends StatelessWidget {
     this.onRetryConvoyPlan,
     this.onMergeConvoyPlan,
     this.onSummarizeConvoyPlan,
+    this.onResolveImage,
   });
 
   final String text;
@@ -34,13 +38,14 @@ class AiChatMarkdown extends StatelessWidget {
   final ValueChanged<String>? onRetryConvoyPlan;
   final ValueChanged<String>? onMergeConvoyPlan;
   final ValueChanged<CodeConvoyPlan>? onSummarizeConvoyPlan;
+  final Future<String?> Function(String src)? onResolveImage;
 
   @override
   Widget build(BuildContext context) {
     final segments = splitMarkdownWithConvoyBlocks(text);
     final hasConvoyBlock = segments.any((s) => s.convoyPlan != null);
     if (!hasConvoyBlock) {
-      return _buildMarkdownSegment(context, text);
+      return _buildRichOrMarkdown(context, text);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -60,7 +65,30 @@ class AiChatMarkdown extends StatelessWidget {
             )
           else if (segment.markdown != null &&
               segment.markdown!.trim().isNotEmpty)
-            _buildMarkdownSegment(context, segment.markdown!),
+            _buildRichOrMarkdown(context, segment.markdown!),
+      ],
+    );
+  }
+
+  Widget _buildRichOrMarkdown(BuildContext context, String data) {
+    final richSegments = splitMarkdownWithRichBlocks(data);
+    final hasRich = richSegments.any((s) => s.richView != null);
+    if (!hasRich) {
+      return _buildMarkdownSegment(context, data);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final seg in richSegments)
+          if (seg.richView != null)
+            AiStructuredRichView(
+              spec: seg.richView!,
+              rawSource: seg.rawFenceSource,
+              onResolveImage: onResolveImage,
+              onOpenLink: openAiChatLink,
+            )
+          else if (seg.markdown != null && seg.markdown!.trim().isNotEmpty)
+            _buildMarkdownSegment(context, seg.markdown!),
       ],
     );
   }
@@ -80,8 +108,11 @@ class AiChatMarkdown extends StatelessWidget {
           'pre': _AiCodeBlockBuilder(),
         },
         onTapLink: (_, href, _) => openAiChatLink(href),
-        imageBuilder: (uri, _, alt) =>
-            _OmittedImage(label: alt ?? uri.toString()),
+        imageBuilder: (uri, _, alt) => AiMarkdownImage(
+          src: uri.toString(),
+          alt: alt ?? '',
+          onResolveImage: onResolveImage,
+        ),
       ),
     );
   }
@@ -403,31 +434,4 @@ MarkdownStyleSheet aiChatMarkdownStyle(ThemeData theme) {
     _cachedLightMarkdownStyle = built;
   }
   return built;
-}
-
-class _OmittedImage extends StatelessWidget {
-  const _OmittedImage({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.image_not_supported_outlined,
-          size: 16,
-          color: AppTheme.textSecondary,
-        ),
-        const SizedBox(width: 4),
-        Flexible(
-          child: Text(
-            label,
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
-          ),
-        ),
-      ],
-    );
-  }
 }

@@ -22,16 +22,20 @@ import '../models/code_quality_check.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_session_recovery.dart';
 import '../models/code_task.dart';
+import '../models/code_tool_step_detail.dart';
 import '../models/code_workspace_file.dart';
 import '../../../core/models/node_skill.dart';
 import 'task_ai_utils.dart';
 import 'hoxi_catalog_approval_adapter.dart';
 import 'hoxi_convoy_adapter.dart';
 import 'hoxi_git_artifact_adapter.dart';
+import 'hoxi_request_ledger_helper.dart';
+import 'hoxi_turn_media_helper.dart';
 
 part 'hoxi_session_turn_adapter.dart';
 part 'hoxi_session_list_adapter.dart';
 part 'hoxi_sandbox_merge_adapter.dart';
+part 'hoxi_session_extras_adapter.dart';
 
 /// Hoxi 节点协议适配器
 /// 将 Hoxi Gateway (/api/hoxi/* 及 OpenCode 接口) 转换为移动端现有的领域模型
@@ -42,6 +46,7 @@ class HoxiWorkspaceAdapter {
   final ApiClient _apiClient;
   late final HoxiGitArtifactAdapter _gitAdapter;
   late final HoxiCatalogApprovalAdapter _catalogAdapter;
+  late final HoxiTurnMediaHelper _mediaHelper;
 
   final Map<int, CodeProject> _projectsById = {};
   final Map<int, _HoxiSessionRef> _sessionsById = {};
@@ -61,6 +66,7 @@ class HoxiWorkspaceAdapter {
   HoxiWorkspaceAdapter(this._apiClient) {
     _gitAdapter = HoxiGitArtifactAdapter(_apiClient);
     _catalogAdapter = HoxiCatalogApprovalAdapter(_apiClient, stablePositiveIntId);
+    _mediaHelper = HoxiTurnMediaHelper(_apiClient);
   }
 
   bool _isSuppressedBusy(int sessionId) {
@@ -248,12 +254,13 @@ class HoxiWorkspaceAdapter {
     final now = DateTime.now();
     final effectiveTitle = resolvedTitle.isEmpty ? 'New Session' : resolvedTitle;
 
+    final canSteer = data['canSteer'] == true || runtime == 'native';
     _sessionsById[intId] = _HoxiSessionRef(
       hoxiId: hoxiId, directory: sessionDir, projectDir: workDir,
       projectId: proj?.id ?? projectId, runtime: runtime, title: effectiveTitle,
       sandboxMode: isolated ? 'worktree' : 'local', branch: branch,
       modelId: resolvedModelId, hasLocalModelOverride: resolvedModelId.isNotEmpty,
-      approvalPolicy: approvalPolicy, createdAt: now, updatedAt: now,
+      approvalPolicy: approvalPolicy, canSteer: canSteer, createdAt: now, updatedAt: now,
     );
 
     return AiDevSession(
@@ -262,7 +269,7 @@ class HoxiWorkspaceAdapter {
       worktreeBranch: branch, isolationMode: isolated ? 'worktree' : 'local',
       status: 'active', currentStage: 'idle', approvalPolicy: approvalPolicy,
       providerModel: resolvedModelId, lastTaskId: intId, currentTaskTitle: effectiveTitle,
-      createdAt: now, updatedAt: now, lastInstructionAt: now,
+      canSteer: canSteer, createdAt: now, updatedAt: now, lastInstructionAt: now,
     );
   }
 
@@ -365,6 +372,11 @@ class HoxiWorkspaceAdapter {
       convoyPlans: convoyAndSubs.convoyPlans,
       subagents: convoyAndSubs.subagents,
       pendingApproval: pendingApproval,
+      oldestTurnId: parsed.oldestTurnId,
+      hasOlderTurns: parsed.hasOlderTurns,
+      contextInputTokens: parsed.lastTurnInputTokens,
+      contextCachedTokens: parsed.lastTurnCachedInputTokens,
+      contextOutputTokens: parsed.lastTurnOutputTokens,
     );
   }
 
@@ -386,16 +398,20 @@ class HoxiWorkspaceAdapter {
 
   Future<AiDevSession> updateSessionTitle(int sessionId, String title) async {
     final ref = await _resolveSessionRef(sessionId);
-    final trimmed = title.trim();
+    final trimmed = title.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    var persistedOnServer = false;
+    var resolvedTitle = trimmed;
     try {
-      await _apiClient.patch<Map<String, dynamic>>(
+      final res = await _apiClient.patch<Map<String, dynamic>>(
         '/api/hoxi/sessions/${Uri.encodeComponent(ref.hoxiId)}',
-        queryParameters: {'directory': ref.directory},
-        data: {'title': trimmed},
+        queryParameters: {'directory': ref.directory}, data: {'title': trimmed},
       );
+      persistedOnServer = true;
+      final serverTitle = (res.data?['title'] ?? '').toString().trim();
+      if (serverTitle.isNotEmpty) resolvedTitle = serverTitle;
     } catch (_) {}
     final updated = ref.copyWith(
-      title: trimmed, hasLocalTitleOverride: true, updatedAt: DateTime.now(),
+      title: resolvedTitle, hasLocalTitleOverride: !persistedOnServer, updatedAt: DateTime.now(),
     );
     _sessionsById[sessionId] = updated;
     return _toDevSession(sessionId, updated);
@@ -538,6 +554,7 @@ class HoxiWorkspaceAdapter {
     required String command,
     List<Map<String, dynamic>>? attachments,
     NodeSkillSelection? skillSelection,
+    String? agentMode,
     String? clientRequestId,
   }) async {
     _stoppedUntilBySessionId.remove(sessionId);
@@ -606,6 +623,14 @@ class HoxiWorkspaceAdapter {
       _sessionsById[sessionId] = ref;
       _patchSessionTitleQuietly(ref, autoTitle);
     }
+    final normalizedMode = (agentMode ?? '').trim().toLowerCase();
+    final resolvedAgent = switch (normalizedMode) {
+      'plan' || 'ask' || 'debug' => normalizedMode,
+      'build' => (ref.runtime == 'qoder' || ref.runtime == 'codebuddy')
+          ? 'plan'
+          : 'build',
+      _ => (ref.runtime == 'qoder' || ref.runtime == 'codebuddy') ? 'plan' : '',
+    };
     final res = await _apiClient.post<Map<String, dynamic>>(
       '/api/hoxi/sessions/${ref.hoxiId}/prompt_async',
       queryParameters: {'directory': ref.directory},
@@ -616,7 +641,7 @@ class HoxiWorkspaceAdapter {
         'clientRequestId': reqId,
         'runtime': ref.runtime,
         'model': ?modelPayload,
-        if (ref.runtime == 'qoder' || ref.runtime == 'codebuddy') 'agent': 'plan',
+        if (resolvedAgent.isNotEmpty) 'agent': resolvedAgent,
         if (effort.isNotEmpty) 'variant': effort,
         if (skillSelection != null) 'skillSelection': skillSelection.toJson(),
       },
@@ -626,7 +651,7 @@ class HoxiWorkspaceAdapter {
     final now = DateTime.now();
     _startedUntilBySessionId[sessionId] = now.add(_startupBusyGraceWindow);
     _knownStageBySessionId[sessionId] = 'running';
-    ref = ref.copyWith(updatedAt: now);
+    ref = ref.copyWith(revertMessageId: '', updatedAt: now);
     _sessionsById[sessionId] = ref;
     if (instructionId > 0 && command.trim().isNotEmpty) {
       _instructionsById[instructionId] = (sessionId: sessionId, prompt: command.trim());
@@ -765,30 +790,4 @@ class HoxiWorkspaceAdapter {
       'deletions': status.totalDeletions,
     });
   }
-
-  Future<CodeSessionFlow> getSessionFlow(int sessionId) async => _gitAdapter.getSessionFlow();
-
-  Future<List<CodeQualityCheck>> getQualityChecks(int sessionId) async {
-    final ref = await _resolveSessionRef(sessionId);
-    return _gitAdapter.getQualityChecks(ref.toTarget());
-  }
-
-  Future<CodeQualityCheckResult> runQualityCheck(
-    int sessionId, String checkId, {Duration? receiveTimeout}
-  ) async {
-    final ref = await _resolveSessionRef(sessionId);
-    return _gitAdapter.runQualityCheck(ref.toTarget(), checkId, receiveTimeout: receiveTimeout);
-  }
-
-  Future<CodeMemoryExtractionStatus> getSessionMemoryStatus(int sessionId) async =>
-      _gitAdapter.getSessionMemoryStatus();
-
-  Future<CodeMemoryExtractionStatus> extractSessionMemory(int sessionId) async {
-    final ref = await _resolveSessionRef(sessionId);
-    return _gitAdapter.extractSessionMemory(ref.toTarget());
-  }
-
-  Future<List<CodeMemoryEntry>> getMemories({int? projectId}) async => _gitAdapter.getMemories();
-
-  Future<CodeExecutionRunDetail> getExecutionRun(int runId) => _loadExecutionRun(runId);
 }

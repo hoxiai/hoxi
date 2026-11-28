@@ -587,6 +587,7 @@ List<ChatMessage> mergeWorkspaceHistoryMessages(
         if (!existing.hasImage && message.hasImage) {
           result[matchIdx] = existing.copyWith(
             imageDataUrl: message.imageDataUrl,
+            imageDataUrls: message.imageDataUrls,
           );
         }
       } else {
@@ -614,10 +615,19 @@ List<ChatMessage> mergeWorkspaceHistoryMessages(
             : (message.toolSteps.length >= existing.toolSteps.length
                   ? message.toolSteps
                   : existing.toolSteps);
+        final mergedToolDetails = existing.toolDetails.isNotEmpty
+            ? existing.toolDetails
+            : message.toolDetails;
         result[matchIdx] = existing.copyWith(
           id: keepStreaming && message.id.startsWith('stream-')
               ? message.id
               : existing.id,
+          hoxiMessageId: existing.hoxiMessageId.isNotEmpty
+              ? existing.hoxiMessageId
+              : message.hoxiMessageId,
+          agentMode: existing.agentMode.isNotEmpty
+              ? existing.agentMode
+              : message.agentMode,
           text: mergedText,
           reasoning: mergedReasoning,
           activity: keepStreaming && message.activity.isNotEmpty
@@ -634,6 +644,11 @@ List<ChatMessage> mergeWorkspaceHistoryMessages(
               ? existing.totalTokens
               : message.totalTokens,
           toolSteps: mergedTools,
+          toolDetails: mergedToolDetails,
+          imageDataUrl: existing.imageDataUrl ?? message.imageDataUrl,
+          imageDataUrls: existing.imageDataUrls.isNotEmpty
+              ? existing.imageDataUrls
+              : message.imageDataUrls,
         );
       }
       continue;

@@ -1,5 +1,14 @@
 {
   "@@locale": "en",
+  "codeWsPatchReview": "Review file changes",
+  "codeWsPatchPreview": "View patch",
+  "codeWsPatchMissing": "The preview is incomplete. Refresh the request before approving.",
+  "codeWsPatchExternal": "This patch writes outside the workspace.",
+  "codeWsPatchWorktree": "This patch writes outside the isolated worktree.",
+  "codeWsPatchSecret": "This patch affects a credential or secret path.",
+  "codeWsPatchProtected": "This patch modifies protected configuration or repository files.",
+  "codeWsPatchRemoves": "This patch deletes or moves a file.",
+  "codeWsPatchPolicy": "The current edit policy requires confirmation.",
   "appName": "Hoxi",
   "@appName": {
     "description": "Product name shown in English UI. Chinese UI uses Hoxi."
@@ -674,5 +683,15 @@
     }
   },
   "contextResolveHint": "On-demand",
-  "contextCopyItem": "Copy item"
+  "contextCopyItem": "Copy item",
+  "codeWsCollabMenuTitle": "Development Workflow",
+  "codeWsCollabPmChip": "PM Spec",
+  "codeWsCollabQaChip": "QA Verify",
+  "codeWsCollabReviewChip": "Release Check",
+  "codeWsCollabPmSheetTitle": "PM Spec & Convoy Plan",
+  "codeWsCollabPmSheetSubtitle": "Scope boundaries and acceptance criteria in read-only mode before coding",
+  "codeWsCollabPmInputHint": "Describe the feature or change in one sentence…",
+  "codeWsCollabPmConvoyTitle": "Generate Dev → QA Convoy Card",
+  "codeWsCollabPmConvoySubtitle": "Append a one-tap executable plan (impl → qa-verify)",
+  "codeWsCollabPmSendAction": "Send PM Spec"
 }

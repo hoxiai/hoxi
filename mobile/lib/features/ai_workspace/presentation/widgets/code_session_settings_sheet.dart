@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/navigation/navigation_guard.dart';
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_model_catalog.dart';
@@ -73,7 +74,9 @@ class _CodeSessionSettingsSheetState
         (title != session.title.trim() || title != currentDisplayTitle)) {
       success = await controller.updateSessionTitle(title) && success;
     }
-    if (_policy != null && _policy != session.approvalPolicy) {
+    if (!StorageService.isActiveHoxi &&
+        _policy != null &&
+        _policy != session.approvalPolicy) {
       success = await controller.updateApprovalPolicy(_policy!) && success;
     }
     final execChanged =
@@ -193,32 +196,66 @@ class _CodeSessionSettingsSheetState
                 ),
               ),
               const SizedBox(height: 14),
-              DropdownButtonFormField<String>(
-                initialValue: _policy,
-                decoration: InputDecoration(
-                  labelText: context.l10n.codeWsSessionSettingsApproval,
-                  border: const OutlineInputBorder(),
-                ),
-                items: [
-                  for (final policy in policies)
-                    DropdownMenuItem(
-                      value: policy,
-                      child: Text(
-                        switch (policy) {
-                          'manual' =>
-                            context.l10n.codeWsSessionSettingsPolicyManual,
-                          'safe_auto' =>
-                            context.l10n.codeWsSessionSettingsPolicySafeAuto,
-                          'full_auto' =>
-                            context.l10n.codeWsSessionSettingsPolicyFullAuto,
-                          _ => policy,
-                        },
+              if (StorageService.isActiveHoxi)
+                Container(
+                  key: const ValueKey('hoxi_approval_desktop_only_notice'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceMuted,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppTheme.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.shield_outlined,
+                        size: 16,
+                        color: AppTheme.textSecondary,
                       ),
-                    ),
-                ],
-                onChanged: (value) => setState(() => _policy = value),
-              ),
-              CodeApprovalRejectNotice(executor: executor, policy: _policy),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          context.isChineseLocale
+                              ? '审批模式仅支持在 Hoxi 桌面端配置，远程审批始终逐次确认'
+                              : 'Approval mode is configured on Hoxi Desktop only; remote approvals remain one-time.',
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                DropdownButtonFormField<String>(
+                  initialValue: _policy,
+                  decoration: InputDecoration(
+                    labelText: context.l10n.codeWsSessionSettingsApproval,
+                    border: const OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final policy in policies)
+                      DropdownMenuItem(
+                        value: policy,
+                        child: Text(
+                          switch (policy) {
+                            'manual' =>
+                              context.l10n.codeWsSessionSettingsPolicyManual,
+                            'safe_auto' =>
+                              context.l10n.codeWsSessionSettingsPolicySafeAuto,
+                            'full_auto' =>
+                              context.l10n.codeWsSessionSettingsPolicyFullAuto,
+                            _ => policy,
+                          },
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) => setState(() => _policy = value),
+                ),
+                CodeApprovalRejectNotice(executor: executor, policy: _policy),
+              ],
               const SizedBox(height: 14),
               CodeModelSelectorField(
                 executors: state.executors,
@@ -280,26 +317,28 @@ class _CodeSessionSettingsSheetState
                   minimumSize: const Size.fromHeight(42),
                 ),
               ),
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: _extractingMemory
-                    ? null
-                    : () => _extractMemory(session),
-                icon: _extractingMemory
-                    ? const SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.psychology_outlined),
-                label: Text(
-                  _extractingMemory
-                      ? context.l10n.codeWsMemoryExtracting
-                      : context.l10n.codeWsMemoryExtract,
+              if (!StorageService.isActiveHoxi) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: _extractingMemory
+                      ? null
+                      : () => _extractMemory(session),
+                  icon: _extractingMemory
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.psychology_outlined),
+                  label: Text(
+                    _extractingMemory
+                        ? context.l10n.codeWsMemoryExtracting
+                        : context.l10n.codeWsMemoryExtract,
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(42),
+                  ),
                 ),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(42),
-                ),
-              ),
+              ],
             ],
           ),
         ),
