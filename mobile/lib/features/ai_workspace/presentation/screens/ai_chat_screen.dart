@@ -20,6 +20,7 @@ import '../../models/code_instruction_options.dart';
 import '../../models/code_reasoning_effort.dart';
 import '../../models/session_context_label.dart';
 import '../controllers/ai_workspace_controller.dart';
+import '../controllers/workspace_screen_visibility.dart';
 import '../widgets/ai_approval_prompt.dart';
 import '../widgets/ai_chat_message_item.dart';
 import '../widgets/ai_chat_state_widgets.dart';
@@ -87,6 +88,13 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _workspaceController = ref.read(aiWorkspaceControllerProvider.notifier);
+    WorkspaceScreenVisibility.enterChat(
+      this,
+      sessionId: () {
+        if (!mounted || ModalRoute.of(context)?.isCurrent == false) return null;
+        return ref.read(aiWorkspaceControllerProvider).currentSession?.id;
+      },
+    );
     _inputController.addListener(_scheduleDraftSave);
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,6 +109,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
 
   @override
   void dispose() {
+    WorkspaceScreenVisibility.leaveChat(this);
     WidgetsBinding.instance.removeObserver(this);
     unawaited(Future<void>.microtask(_workspaceController.onChatScreenExited));
     _draftTimer?.cancel();

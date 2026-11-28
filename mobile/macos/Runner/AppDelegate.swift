@@ -101,10 +101,11 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     willPresent notification: UNNotification,
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
+    let hasSound = notification.request.content.sound != nil
     if #available(macOS 11.0, *) {
-      completionHandler([.banner, .list, .sound])
+      completionHandler(hasSound ? [.banner, .list, .sound] : [.banner, .list])
     } else {
-      completionHandler([.alert, .sound])
+      completionHandler(hasSound ? [.alert, .sound] : [.alert])
     }
   }
 

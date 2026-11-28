@@ -199,6 +199,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
     turnDiffAdditions: 0, turnDiffDeletions: 0, todos: const [],
     convoyPlans: const [], subagents: const [],
     queuedPrompts: const [],
+    lastTurnStoppedByUser: false,
     clearError: true, clearSession: true, clearTask: true,
     clearInstruction: true, clearApproval: true,
     clearDelivery: true, clearDeliveryError: true,
@@ -305,6 +306,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       todos: const [],
       convoyPlans: const [],
       subagents: const [],
+      lastTurnStoppedByUser: false,
       clearError: true,
       clearTask: true,
       clearInstruction: true,
@@ -432,6 +434,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       state = state.copyWith(
         isLoading: false,
         isStreaming: isSessionRunning,
+        lastTurnStoppedByUser: isSessionRunning ? false : null,
         clearError: true,
         sessions: sessions, tasks: tasks, chatHistory: messages,
         currentSession: syncedSession, currentTask: syncedTask,

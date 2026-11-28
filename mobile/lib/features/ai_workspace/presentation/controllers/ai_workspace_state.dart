@@ -66,6 +66,7 @@ class AiWorkspaceState {
   final bool isStreamReconnecting;
   final String streamActivityKind;
   final String streamActivity;
+  final bool lastTurnStoppedByUser;
 
   const AiWorkspaceState({
     this.isLoading = false,
@@ -107,6 +108,7 @@ class AiWorkspaceState {
     this.isStreamReconnecting = false,
     this.streamActivityKind = '',
     this.streamActivity = '',
+    this.lastTurnStoppedByUser = false,
   });
 
   String? get selectedWorkspacePath => currentSession?.workDir;
@@ -211,6 +213,7 @@ class AiWorkspaceState {
     bool? isStreamReconnecting,
     String? streamActivityKind,
     String? streamActivity,
+    bool? lastTurnStoppedByUser,
     bool clearError = false,
     bool clearSession = false,
     bool clearTask = false,
@@ -270,6 +273,8 @@ class AiWorkspaceState {
       isStreamReconnecting: isStreamReconnecting ?? this.isStreamReconnecting,
       streamActivityKind: streamActivityKind ?? this.streamActivityKind,
       streamActivity: streamActivity ?? this.streamActivity,
+      lastTurnStoppedByUser:
+          lastTurnStoppedByUser ?? this.lastTurnStoppedByUser,
     );
   }
 }

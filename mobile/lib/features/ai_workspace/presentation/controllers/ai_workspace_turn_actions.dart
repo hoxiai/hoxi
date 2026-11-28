@@ -91,6 +91,7 @@ mixin _AiWorkspaceTurnActions
         .copyWith(status: 'running', currentStage: 'running', updatedAt: now);
     state = state.copyWith(
       isSending: true, isStreaming: true, currentStage: 'running',
+      lastTurnStoppedByUser: false,
       currentSession: runningSession,
       sessions: upsertWorkspaceSession(state.sessions, runningSession),
       tasks: syncWorkspaceTasksWithSession(state.tasks, runningSession, stageOverride: 'running'),
@@ -278,6 +279,7 @@ mixin _AiWorkspaceTurnActions
       _clearLiveSseRunning(session.id);
       state = state.copyWith(
         isActionLoading: true, isStreaming: true, currentStage: 'running',
+        lastTurnStoppedByUser: false,
         turnChangedFiles: const [], turnChangedFileStats: const [],
         turnDiffAdditions: 0, turnDiffDeletions: 0, todos: const [],
         clearError: true,
@@ -393,6 +395,7 @@ mixin _AiWorkspaceTurnActions
       );
       state = state.copyWith(
         isActionLoading: false, isStreaming: false, currentStage: 'idle',
+        lastTurnStoppedByUser: true,
         streamActivityKind: '', streamActivity: '',
         currentSession: stoppedSession,
         sessions: stoppedSession == null ? null : upsertWorkspaceSession(state.sessions, stoppedSession),

@@ -630,6 +630,7 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
       chatHistory: messages,
       isStreaming: nextStreaming,
       currentStage: nextStage,
+      lastTurnStoppedByUser: nextStreaming ? false : null,
       currentSession: updatedSession,
       sessions: updatedSession == null
           ? null

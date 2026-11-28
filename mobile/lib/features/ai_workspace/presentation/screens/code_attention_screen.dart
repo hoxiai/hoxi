@@ -6,14 +6,36 @@ import '../../../../shared/widgets/panel/panel_card.dart';
 import '../../../../shared/models/task_attention.dart';
 import '../controllers/ai_workspace_controller.dart';
 import '../controllers/code_attention_controller.dart';
+import '../controllers/workspace_screen_visibility.dart';
 import 'ai_chat_screen.dart';
 import '../../../../core/l10n/l10n.dart';
 
-class CodeAttentionScreen extends ConsumerWidget {
+class CodeAttentionScreen extends ConsumerStatefulWidget {
   const CodeAttentionScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CodeAttentionScreen> createState() =>
+      _CodeAttentionScreenState();
+}
+
+class _CodeAttentionScreenState extends ConsumerState<CodeAttentionScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WorkspaceScreenVisibility.enterAttention(
+      this,
+      visible: () => mounted && ModalRoute.of(context)?.isCurrent != false,
+    );
+  }
+
+  @override
+  void dispose() {
+    WorkspaceScreenVisibility.leaveAttention(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final state = ref.watch(codeAttentionControllerProvider);
     return Scaffold(
       appBar: AppBar(
