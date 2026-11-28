@@ -24,6 +24,62 @@ export {
   ComposerEnhancePreview,
 } from "./composer-attachment-chips";
 
+export function ComposerTextArea(props: {
+  ref?: (el: HTMLTextAreaElement) => void;
+  value: string;
+  placeholder: string;
+  ghostSuffix?: string;
+  onPaste: (ev: ClipboardEvent) => void;
+  onInput: (ev: InputEvent & { currentTarget: HTMLTextAreaElement }) => void;
+  onCursorSync: (el: HTMLTextAreaElement) => void;
+  onKeyDown: (ev: KeyboardEvent) => void;
+  onCompositionStart: () => void;
+  onCompositionEnd: (ev: CompositionEvent & { currentTarget: HTMLTextAreaElement }) => void;
+  onFocus: (el: HTMLTextAreaElement) => void;
+  onBlur: () => void;
+  onScroll?: (scrollTop: number) => void;
+}) {
+  return (
+    <div class="relative w-full">
+      <Show when={props.ghostSuffix}>
+        {(suffix) => (
+          <div
+            aria-hidden="true"
+            data-composer-ghost=""
+            style={{ "font-size": "var(--app-chat-text-size)" }}
+            class="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words leading-[1.65] select-none"
+          >
+            <span class="invisible">{props.value}</span>
+            <span class="text-[var(--text-faint)] opacity-75">{suffix()}</span>
+            <kbd class="ml-1.5 inline-flex items-center rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1 py-px font-mono text-[10px] leading-tight text-[var(--text-faint)] align-[1px]">
+              Tab
+            </kbd>
+          </div>
+        )}
+      </Show>
+      <textarea
+        ref={props.ref}
+        style={{ "font-size": "var(--app-chat-text-size)" }}
+        class="block w-full min-h-[48px] max-h-[180px] resize-none bg-transparent leading-[1.65] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none selectable-text"
+        rows={1}
+        placeholder={props.placeholder}
+        value={props.value}
+        onPaste={props.onPaste}
+        onInput={props.onInput}
+        onClick={(ev) => props.onCursorSync(ev.currentTarget)}
+        onKeyUp={(ev) => props.onCursorSync(ev.currentTarget)}
+        onSelect={(ev) => props.onCursorSync(ev.currentTarget)}
+        onScroll={(ev) => props.onScroll?.(ev.currentTarget.scrollTop)}
+        onKeyDown={props.onKeyDown}
+        onCompositionStart={props.onCompositionStart}
+        onCompositionEnd={props.onCompositionEnd}
+        onFocus={(ev) => props.onFocus(ev.currentTarget)}
+        onBlur={props.onBlur}
+      />
+    </div>
+  );
+}
+
 export function ComposerSendButtons(props: {
   busy: boolean;
   canSend: boolean;

@@ -40,6 +40,7 @@ import {
   ComposerAutocompletePopover,
   ComposerBottomToolbar,
   ComposerEnhancePreview,
+  ComposerTextArea,
 } from "./composer-subcomponents";
 
 const CodeSearchModal = lazy(() => import("../codeindex/CodeSearchModal"));
@@ -57,7 +58,7 @@ import {
 } from "./composer-hooks";
 import type { ContextEnvelope } from "../../store/workspace";
 import { locale, t } from "../../i18n";
-import { isComposerIMEEvent } from "./composer-keyboard";
+import { createComposerKeyDownHandler } from "./composer-keyboard";
 import { hoxiAPI } from "../../services/api";
 import type { CodeIndexResult } from "../../services/code-index-api";
 import type { RecallResult } from "../../services/recall-api";
@@ -102,14 +103,31 @@ export default function Composer() {
   let textareaRef: HTMLTextAreaElement | undefined;
   let fileInputRef: HTMLInputElement | undefined;
   let composing = false;
+  const [focused, setFocused] = createSignal(false);
+  const [imeComposing, setImeComposing] = createSignal(false);
+  const [cursorCollapsed, setCursorCollapsed] = createSignal(true);
+  const [textareaScrolled, setTextareaScrolled] = createSignal(false);
+  const [dismissedGhost, setDismissedGhost] = createSignal<string | null>(null);
+
+  const syncCursor = (el: HTMLTextAreaElement) => {
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    setCursorOffset(start);
+    setCursorCollapsed(start === end);
+    setTextareaScrolled(el.scrollTop > 0);
+  };
 
   const sessionID = () => workspace.activeSessionID;
-  createComputed(on([sessionID, () => workspace.rootDir, () => workspace.newThreadRequest, text], () => {
+  createComputed(on([sessionID, () => workspace.rootDir, () => workspace.newThreadRequest, text], (cur, prev) => {
     if (isWorkSurface()) return;
     enhanceGeneration++;
     setEnhancing(false);
     setEnhanceState(null);
     setEnhanceError(null);
+    if (!cur[3] || (prev && (cur[0] !== prev[0] || cur[1] !== prev[1] || cur[2] !== prev[2]))) {
+      setDismissedGhost(null);
+      setTextareaScrolled(false);
+    }
   }));
   const busy = createMemo(() => isSessionBusy(sessionID()));
   const selectedSkill = createMemo(() => getComposerSkill(sessionID()));
@@ -187,7 +205,14 @@ export default function Composer() {
   });
   const pasteCollapse = createPasteCollapse();
   const contextAttach = createContextAttachments();
-  const promptHistory = createPromptHistory(sessionID);
+  const promptHistory = createPromptHistory(sessionID, () => workspace.rootDir);
+  const ghostSuggestion = createMemo(() => {
+    const val = text();
+    if (!focused() || imeComposing() || ac.triggerMode() || enhanceState() || textareaScrolled()) return null;
+    if (!val || val.includes("\n") || !cursorCollapsed() || cursorOffset() !== val.length) return null;
+    const dismissed = dismissedGhost();
+    return promptHistory.suggestCompletion(val, dismissed ? new Set([dismissed]) : null);
+  });
   const expandComposerInput = () => contextAttach.serializeIntoPrompt(pasteCollapse.expandIntoPrompt(text()));
   const draftSync = createSessionDraftSync({
     sessionID, directory: () => workspace.rootDir, enabled: () => !isWorkSurface(), resetRequest: () => workspace.newThreadRequest,
@@ -295,7 +320,7 @@ export default function Composer() {
     if (choosingFolder()) return;
     const initialWithPastes = expandComposerInput();
     if (!sending() && contextAttach.contexts().length === 0 && isPureLocalSlashCommand(initialWithPastes, workspace.rootDir)) {
-      if (text().trim()) promptHistory.recordPrompt(text().trim());
+      if (text().trim()) promptHistory.recordPrompt(text().trim(), { directory: workspace.rootDir });
       setEnhanceState(null);
       setEnhanceError(null);
       ac.reset();
@@ -338,7 +363,7 @@ export default function Composer() {
     };
 
     if (text().trim()) {
-      promptHistory.recordPrompt(text().trim());
+      promptHistory.recordPrompt(text().trim(), { directory: draftDirectory });
     }
     // Busy queue-send buttons disappear when sending starts. Move their focus
     // to the persistent input first so the glass never loses :focus-within.
@@ -525,78 +550,40 @@ export default function Composer() {
     }
   };
 
-  const onKeyDown = (ev: KeyboardEvent) => {
-    if (isComposerIMEEvent(ev, composing)) return;
-
-    const list = ac.suggestions();
-    if (ac.triggerMode() && list.length > 0) {
-      if (ev.key === "ArrowDown") {
-        ev.preventDefault();
-        ac.setSelectedIndex((i) => (i + 1) % list.length);
-        return;
-      }
-      if (ev.key === "ArrowUp") {
-        ev.preventDefault();
-        ac.setSelectedIndex((i) => (i - 1 + list.length) % list.length);
-        return;
-      }
-      if (ev.key === "Tab" || (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing)) {
-        ev.preventDefault();
-        const chosen = list[ac.selectedIndex()];
-        if (chosen) ac.applySuggestion(chosen);
-        return;
-      }
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        ac.reset();
-        return;
-      }
-    }
-
-    if (ev.key === "Escape" && cancelQueuedEditInComposer(sessionID())) {
-      ev.preventDefault();
-      return;
-    }
-
-    if (ev.key === "Escape" && busy()) {
-      ev.preventDefault();
-      void onStop();
-      return;
-    }
-
-    // Kilo PromptHistory Up/Down arrow navigation
-    if (
-      (ev.key === "ArrowUp" || ev.key === "ArrowDown") &&
-      !ev.shiftKey &&
-      !ev.metaKey &&
-      !ev.ctrlKey &&
-      !ev.isComposing
-    ) {
-      const dir = ev.key === "ArrowUp" ? "up" : "down";
-      const next = promptHistory.navigateHistory(
-        dir,
-        text(),
-        textareaRef?.selectionStart ?? 0
-      );
-      if (next !== null) {
-        ev.preventDefault();
-        setText(next);
-        requestAnimationFrame(adjustHeight);
-        return;
-      }
-    }
-
-    if (ev.key === "Enter" && !ev.isComposing) {
-      const shouldSend =
-        appSettings.sendShortcut === "mod-enter"
-          ? ev.metaKey || ev.ctrlKey
-          : !ev.shiftKey;
-      if (shouldSend) {
-        ev.preventDefault();
-        void onSend();
-      }
-    }
-  };
+  const onKeyDown = createComposerKeyDownHandler({
+    isComposing: () => composing,
+    hasAutocomplete: () => Boolean(ac.triggerMode()),
+    getAutocompleteSuggestions: () => ac.suggestions(),
+    getAutocompleteIndex: () => ac.selectedIndex(),
+    setAutocompleteIndex: (updater) => ac.setSelectedIndex(updater),
+    applyAutocomplete: (item) => ac.applySuggestion(item),
+    resetAutocomplete: () => ac.reset(),
+    getGhostSuggestion: () => ghostSuggestion(),
+    acceptGhostSuggestion: (ghost) => {
+      setText(ghost.text);
+      setCursorOffset(ghost.text.length);
+      setCursorCollapsed(true);
+      setDismissedGhost(null);
+      requestAnimationFrame(() => {
+        adjustHeight();
+        textareaRef?.setSelectionRange(ghost.text.length, ghost.text.length);
+      });
+    },
+    dismissGhostSuggestion: (normalized) => setDismissedGhost(normalized),
+    cancelQueuedEdit: () => cancelQueuedEditInComposer(sessionID()),
+    isBusy: () => busy(),
+    onStop: () => void onStop(),
+    navigateHistory: (dir) =>
+      promptHistory.navigateHistory(dir, text(), textareaRef?.selectionStart ?? 0),
+    applyHistoryText: (next) => {
+      setText(next);
+      setCursorOffset(next.length);
+      setCursorCollapsed(true);
+      requestAnimationFrame(adjustHeight);
+    },
+    getSendShortcut: () => appSettings.sendShortcut,
+    onSend: () => void onSend(),
+  });
 
   return (
     <div class="my-auto shrink-0 w-full px-6 pb-4 pt-1">
@@ -662,49 +649,39 @@ export default function Composer() {
             }}
           />
 
-          <textarea
-            ref={textareaRef}
-            style={{ "font-size": "var(--app-chat-text-size)" }}
-            class="w-full min-h-[48px] max-h-[180px] resize-none bg-transparent leading-[1.65] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none selectable-text"
-            rows={1}
-            placeholder={
-              busy() ? t("timeline.queuePlaceholder") : t("timeline.inputPlaceholder")
-            }
+          <ComposerTextArea
+            ref={(el) => { textareaRef = el; }}
             value={text()}
+            placeholder={busy() ? t("timeline.queuePlaceholder") : t("timeline.inputPlaceholder")}
+            ghostSuffix={ghostSuggestion()?.suffix}
             onPaste={(ev) => {
               if (
                 imgAttach.handleClipboardPaste(ev, (fallbackText) => {
                   setText((prev) => prev + fallbackText);
                   requestAnimationFrame(adjustHeight);
                 })
-              ) {
-                return;
-              }
+              ) return;
               pasteCollapse.handleTextPaste(ev);
             }}
             onInput={(ev) => {
+              setFocused(true);
               promptHistory.resetHistoryCursor();
-              setCursorOffset(ev.currentTarget.selectionStart ?? ev.currentTarget.value.length);
+              syncCursor(ev.currentTarget);
               setText(ev.currentTarget.value);
               adjustHeight();
             }}
-            onClick={(ev) => {
-              setCursorOffset(ev.currentTarget.selectionStart ?? ev.currentTarget.value.length);
-            }}
-            onKeyUp={(ev) => {
-              setCursorOffset(ev.currentTarget.selectionStart ?? ev.currentTarget.value.length);
-            }}
-            onSelect={(ev) => {
-              setCursorOffset(ev.currentTarget.selectionStart ?? ev.currentTarget.value.length);
-            }}
+            onCursorSync={syncCursor}
+            onScroll={(top) => setTextareaScrolled(top > 0)}
             onKeyDown={onKeyDown}
-            onCompositionStart={() => { composing = true; }}
+            onCompositionStart={() => { composing = true; setImeComposing(true); }}
             onCompositionEnd={(ev) => {
               composing = false;
-              setCursorOffset(ev.currentTarget.selectionStart ?? ev.currentTarget.value.length);
+              setImeComposing(false);
+              syncCursor(ev.currentTarget);
               setText(ev.currentTarget.value);
             }}
-            onBlur={() => { composing = false; }}
+            onFocus={(el) => { setFocused(true); syncCursor(el); }}
+            onBlur={() => { composing = false; setImeComposing(false); setFocused(false); }}
           />
 
           <ComposerEnhancePreview

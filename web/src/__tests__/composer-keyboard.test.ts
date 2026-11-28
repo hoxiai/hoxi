@@ -1,6 +1,9 @@
 import { createRoot, createSignal } from "solid-js";
 import { reconcile, unwrap } from "solid-js/store";
-import { isComposerIMEEvent } from "../components/timeline/composer-keyboard";
+import {
+  createComposerKeyDownHandler,
+  isComposerIMEEvent,
+} from "../components/timeline/composer-keyboard";
 import {
   applyAutocompleteToken,
   applySlashCommandToken,
@@ -25,16 +28,23 @@ import { hoxiAPI } from "../services/api";
 import {
   bindComposerQueuedEditBridge,
   cancelQueuedEditInComposer,
+  clearLocalPromptHistory,
   drainNextQueuedPrompt,
   editQueuedPrompt,
   enqueueSessionPrompt,
   forgetPromptQueueState,
+  FRECENCY_HALF_LIFE_MS,
+  FRECENCY_MAX_AGE_MS,
   getComposerSkill,
   initializeSessionAI,
+  normalizeReusablePrompt,
+  rankFrequentPromptCompletion,
   selectComposerSkill,
   setWorkspace,
   submitSessionPrompt,
+  updateFrecencyEntries,
   workspace,
+  type PromptFrecencyEntry,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
 
@@ -586,6 +596,190 @@ describe("Slash command active chip, CJK command names, and mid-sentence hoistin
         pasteCollapse.updatePaste(pasteID, "   \n\t  ");
         assertEqual(pasteCollapse.pastes().length, 0);
         assertEqual(pasteCollapse.expandIntoPrompt("please review"), "please review");
+      } finally {
+        dispose();
+      }
+    });
+  });
+
+  it("tracks frecency prompts with eligibility filters, decay, and project affinity", () => {
+    const cjkBase = "\u8dd1\u4e00\u4e0b\u6d4b\u8bd5";
+    const cjkWithPeriod = `${cjkBase}\u3002`;
+    assertEqual(normalizeReusablePrompt(cjkWithPeriod), cjkBase);
+    assertEqual(normalizeReusablePrompt("  Run   tests!  "), "run tests");
+    assertEqual(normalizeReusablePrompt("a"), null);
+    assertEqual(normalizeReusablePrompt("line 1\nline 2"), null);
+    assertEqual(normalizeReusablePrompt("/verify all"), null);
+    assertEqual(normalizeReusablePrompt("check @src/app.ts"), null);
+    assertEqual(normalizeReusablePrompt("open https://example.com"), null);
+    assertEqual(normalizeReusablePrompt("read /Users/alice/secret.txt"), null);
+    assertEqual(normalizeReusablePrompt("Bearer eyJhbGciOiJIUzI1NiJ9"), null);
+    assertEqual(normalizeReusablePrompt("api_key=abc1234567890"), null);
+    assertEqual(normalizeReusablePrompt("sk-1234567890abcdef123456"), null);
+    assertEqual(normalizeReusablePrompt("x".repeat(81)), null);
+
+    const day0 = 1_700_000_000_000;
+    let entries: PromptFrecencyEntry[] = [];
+    // Non-consecutive sends across turns accumulate to 3 and become eligible
+    entries = updateFrecencyEntries(entries, "run unit tests", { directory: "/repo-a", now: day0 });
+    entries = updateFrecencyEntries(entries, "review today diff", { directory: "/repo-a", now: day0 + 1000 });
+    entries = updateFrecencyEntries(entries, "run unit tests.", { directory: "/repo-a", now: day0 + 2000 });
+    assertEqual(rankFrequentPromptCompletion(entries, "run ", { directory: "/repo-a", now: day0 + 3000 }), null);
+    entries = updateFrecencyEntries(entries, "run unit tests", { directory: "/repo-a", now: day0 + 4000 });
+
+    const hit = rankFrequentPromptCompletion(entries, "run ", { directory: "/repo-a", now: day0 + 5000 });
+    assertEqual(hit?.text, "run unit tests");
+    assertEqual(hit?.suffix, "unit tests");
+    assertEqual(hit?.count, 3);
+
+    // Dismissed normalized prompt is suppressed
+    assertEqual(
+      rankFrequentPromptCompletion(entries, "run ", {
+        directory: "/repo-a",
+        now: day0 + 5000,
+        dismissed: new Set([hit!.normalized]),
+      }),
+      null
+    );
+
+    // Project affinity prefers the prompt frequently used in the active directory on equal recency/count
+    for (let i = 0; i < 3; i++) {
+      entries = updateFrecencyEntries(entries, "run integration check", { directory: "/repo-b", now: day0 + 4000 });
+    }
+    assertEqual(
+      rankFrequentPromptCompletion(entries, "run ", { directory: "/repo-a", now: day0 + 5000 })?.text,
+      "run unit tests"
+    );
+    assertEqual(
+      rankFrequentPromptCompletion(entries, "run ", { directory: "/repo-b", now: day0 + 5000 })?.text,
+      "run integration check"
+    );
+
+    // Time decay lets a fresher 3x prompt beat a stale 4x prompt, and >30d entries expire
+    const staleNow = day0 + FRECENCY_HALF_LIFE_MS;
+    entries = updateFrecencyEntries(entries, "run unit tests", { directory: "/repo-a", now: day0 + 4001 });
+    for (let i = 0; i < 3; i++) {
+      entries = updateFrecencyEntries(entries, "run e2e suite", { directory: "/repo-a", now: staleNow });
+    }
+    assertEqual(
+      rankFrequentPromptCompletion(entries, "run ", { directory: "/repo-a", now: staleNow })?.text,
+      "run e2e suite"
+    );
+    assertEqual(
+      rankFrequentPromptCompletion(entries, "run ", { directory: "/repo-a", now: staleNow + FRECENCY_MAX_AGE_MS + 1 }),
+      null
+    );
+
+    // Prefix matching handles case differences while returning the exact remaining suffix
+    let enEntries: PromptFrecencyEntry[] = [];
+    for (let i = 0; i < 3; i++) {
+      enEntries = updateFrecencyEntries(enEntries, "Run full verification", { now: day0 });
+    }
+    const enHit = rankFrequentPromptCompletion(enEntries, "run f", { now: day0 + 10 });
+    assertEqual(enHit?.text, "Run full verification");
+    assertEqual(enHit?.suffix, "ull verification");
+    assertEqual(rankFrequentPromptCompletion(enEntries, "r", { now: day0 + 10 }), null);
+    assertEqual(rankFrequentPromptCompletion(enEntries, "/run", { now: day0 + 10 }), null);
+    assertEqual(rankFrequentPromptCompletion(enEntries, "  run", { now: day0 + 10 }), null);
+
+    // Single CJK character triggers immediately while single ASCII character waits for >=2 chars
+    let cjkEntries: PromptFrecencyEntry[] = [];
+    for (let i = 0; i < 3; i++) {
+      cjkEntries = updateFrecencyEntries(cjkEntries, cjkBase, { now: day0 });
+    }
+    assertEqual(rankFrequentPromptCompletion(cjkEntries, cjkBase.slice(0, 1), { now: day0 + 10 })?.text, cjkBase);
+  });
+
+  it("prioritizes autocomplete and busy-stop before ghost completion shortcuts", () => {
+    const ghost = { normalized: "run unit tests", text: "run unit tests", suffix: "unit tests", count: 4 };
+    const makeKey = (key: string, extra: Partial<KeyboardEvent> = {}) => {
+      let prevented = false;
+      const ev = {
+        key,
+        keyCode: 0,
+        isComposing: false,
+        shiftKey: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        preventDefault: () => {
+          prevented = true;
+        },
+        ...extra,
+      } as KeyboardEvent;
+      return { ev, isPrevented: () => prevented };
+    };
+
+    const events: string[] = [];
+    let autocompleteActive = true;
+    let busy = true;
+    let queuedEditActive = false;
+    const handler = createComposerKeyDownHandler<string>({
+      isComposing: () => false,
+      hasAutocomplete: () => autocompleteActive,
+      getAutocompleteSuggestions: () => (autocompleteActive ? ["cmd"] : []),
+      getAutocompleteIndex: () => 0,
+      setAutocompleteIndex: () => {},
+      applyAutocomplete: (item) => events.push(`ac:${item}`),
+      resetAutocomplete: () => events.push("ac:reset"),
+      getGhostSuggestion: () => ghost,
+      acceptGhostSuggestion: (s) => events.push(`ghost:accept:${s.text}`),
+      dismissGhostSuggestion: (n) => events.push(`ghost:dismiss:${n}`),
+      cancelQueuedEdit: () => {
+        if (!queuedEditActive) return false;
+        queuedEditActive = false;
+        events.push("queued:cancel");
+        return true;
+      },
+      isBusy: () => busy,
+      onStop: () => events.push("stop"),
+      navigateHistory: () => null,
+      applyHistoryText: () => {},
+      getSendShortcut: () => "enter",
+      onSend: () => events.push("send"),
+    });
+
+    // Autocomplete wins Tab over ghost suggestion
+    const tab1 = makeKey("Tab");
+    handler(tab1.ev);
+    assertEqual(tab1.isPrevented(), true);
+    assertDeepEqual(events, ["ac:cmd"]);
+
+    // Without autocomplete, Tab and ArrowRight accept ghost suggestion
+    autocompleteActive = false;
+    const tab2 = makeKey("Tab");
+    handler(tab2.ev);
+    const right = makeKey("ArrowRight");
+    handler(right.ev);
+    assertEqual(tab2.isPrevented(), true);
+    assertEqual(right.isPrevented(), true);
+    assertDeepEqual(events, ["ac:cmd", "ghost:accept:run unit tests", "ghost:accept:run unit tests"]);
+
+    // Escape stops busy task before dismissing ghost suggestion, and dismisses ghost when idle
+    const escBusy = makeKey("Escape");
+    handler(escBusy.ev);
+    assertEqual(escBusy.isPrevented(), true);
+    busy = false;
+    const escIdle = makeKey("Escape");
+    handler(escIdle.ev);
+    assertEqual(escIdle.isPrevented(), true);
+    assertDeepEqual(events, [
+      "ac:cmd",
+      "ghost:accept:run unit tests",
+      "ghost:accept:run unit tests",
+      "stop",
+      "ghost:dismiss:run unit tests",
+    ]);
+
+    // Clearing prompt history clears frecency suggestions as well
+    createRoot((dispose) => {
+      try {
+        clearLocalPromptHistory();
+        const history = createPromptHistory(() => "ses_1", () => "/proj");
+        for (let i = 0; i < 3; i++) history.recordPrompt("check release artifacts");
+        assertEqual(history.suggestCompletion("check ")?.suffix, "release artifacts");
+        clearLocalPromptHistory();
+        assertEqual(history.suggestCompletion("check "), null);
       } finally {
         dispose();
       }

@@ -7,7 +7,13 @@ import { createImageAttachments, createPasteCollapse, createSessionDraftSync } f
 import { hoxiAPI } from "../services/api";
 import { t } from "../i18n";
 import { setWorkspace, workspace, type MessageTurn } from "../store/workspace-state";
-import { dispatchSessionPrompt, drainNextQueuedPrompt, enqueueSessionPrompt } from "../store/workspace";
+import {
+  clearLocalPromptHistory,
+  dispatchSessionPrompt,
+  drainNextQueuedPrompt,
+  enqueueSessionPrompt,
+  setActiveAgent,
+} from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 import "../styles.css";
 
@@ -314,6 +320,62 @@ async function testPastedChipEditPopover() {
   } finally { c.cleanup(); }
 }
 
+async function testCompactDefaultsAndGhostCompletion() {
+  clearLocalPromptHistory();
+  const { sid } = fixture();
+  setWorkspace("worktreeBySession", sid, {
+    sessionID: sid, directory: "/probe", isolated: false, dirty: false,
+    changedFiles: 0, uncommittedLines: 0, additions: 0, deletions: 0,
+  });
+  hoxiAPI.sendPromptAsync = async () => {};
+  const c = composer();
+  try {
+    await frame();
+    const toolbar = c.host.querySelector<HTMLElement>(".composer-toolbar")!;
+    // Default build mode and local sandbox mode render as icon-only controls without text labels
+    assertTrue(!toolbar.textContent?.includes(t("timeline.buildMode")), "default build mode should omit visible text");
+    assertTrue(!toolbar.textContent?.includes(t("timeline.sandboxLocalMode")), "default local sandbox mode should omit visible text");
+
+    // Non-default plan mode and worktree mode retain visible labels
+    setActiveAgent("plan");
+    setWorkspace("worktreeBySession", sid, {
+      sessionID: sid, directory: "/probe/.hoxi/worktrees/w1", isolated: true, dirty: false,
+      changedFiles: 0, uncommittedLines: 0, additions: 0, deletions: 0,
+    });
+    await frame();
+    assertTrue(toolbar.textContent?.includes(t("timeline.planMode")), "non-default plan mode should display its label");
+    assertTrue(toolbar.textContent?.includes(t("timeline.sandboxWorktreeMode")), "worktree sandbox mode should display its label");
+
+    // After sending the same short prompt 3 times, typing a prefix shows inline ghost suffix accepted by Tab
+    for (let i = 0; i < 3; i++) {
+      setWorkspace("statusBySession", sid, { type: "idle" });
+      await frame();
+      c.type("run full verification");
+      c.send();
+      await frame();
+    }
+    setWorkspace("statusBySession", sid, { type: "idle" });
+    await frame();
+    const area = c.field();
+    area.focus();
+    area.value = "run full";
+    area.setSelectionRange(8, 8);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    await frame();
+    const ghost = c.host.querySelector<HTMLElement>("[data-composer-ghost]");
+    assertTrue(Boolean(ghost && ghost.textContent?.includes(" verification")), "inline ghost completion should show remaining suffix");
+
+    area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    await frame();
+    assertEqual(area.value, "run full verification", "Tab should accept the inline ghost suggestion");
+    assertTrue(!c.host.querySelector("[data-composer-ghost]"), "ghost overlay should clear once accepted");
+  } finally {
+    setActiveAgent("build");
+    clearLocalPromptHistory();
+    c.cleanup();
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   window.fetch = async () => new Response("{}", { headers: { "Content-Type": "application/json" } });
   const results: string[] = [];
@@ -326,6 +388,7 @@ export async function runBrowserTest(): Promise<string[]> {
     ["a dispatched queued prompt replaces its bubble without blinking", testQueuedDispatchStaysVisible],
     ["queue send retains composer focus and its focus styling", testBusyQueueSendKeepsComposerFocus],
     ["pasted line chip opens an anchored edit popover and dispatches updated text", testPastedChipEditPopover],
+    ["default toolbar controls are icon-only and Tab accepts frecency ghost completions", testCompactDefaultsAndGhostCompletion],
   ] as const) { await run(); results.push(name); }
   return results;
 }

@@ -40,18 +40,18 @@ function formatAgentLabel(agentOrName: AgentInfo | string): string {
     .join(" ");
 }
 
-function modeIcon(name: string) {
+function modeIcon(name: string, size = 12) {
   if (surfaceExtension.enabled && surfaceExtension.renderModeIcon) {
-    const extIcon = surfaceExtension.renderModeIcon(name, 12);
+    const extIcon = surfaceExtension.renderModeIcon(name, size);
     if (extIcon) return extIcon;
   }
   const lower = name.toLowerCase();
-  if (lower === "build") return <Hammer size={12} class="shrink-0" />;
-  if (lower === "plan") return <Compass size={12} class="shrink-0" />;
-  if (lower === "ask") return <MessageCircleQuestion size={12} class="shrink-0" />;
-  if (lower === "debug") return <Bug size={12} class="shrink-0" />;
-  if (lower === "debugger" || lower === "fix") return <Wrench size={12} class="shrink-0" />;
-  return <Sparkles size={12} class="shrink-0" />;
+  if (lower === "build") return <Hammer size={size} class="shrink-0" />;
+  if (lower === "plan") return <Compass size={size} class="shrink-0" />;
+  if (lower === "ask") return <MessageCircleQuestion size={size} class="shrink-0" />;
+  if (lower === "debug") return <Bug size={size} class="shrink-0" />;
+  if (lower === "debugger" || lower === "fix") return <Wrench size={size} class="shrink-0" />;
+  return <Sparkles size={size} class="shrink-0" />;
 }
 
 function modeBadge(name: string): string | null {
@@ -117,33 +117,47 @@ export default function ModeSwitcher() {
     setActiveAgent(list[nextIndex].name);
   };
 
+  const isDefaultBuild = () =>
+    !isWorkSurface() && currentMode().toLowerCase() === "build";
+  const currentModeLabel = () => formatAgentLabel(currentAgent() || currentMode());
+  const modeTooltip = () => t("timeline.modeTooltip", { mode: currentModeLabel() });
+
   return (
     <div class="relative inline-block shrink-0">
       <button
         ref={buttonRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        class={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-[12px] font-medium transition-colors cursor-pointer select-none ${
+        class={`inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg transition-colors cursor-pointer select-none ${
+          isDefaultBuild() ? "w-7" : "gap-1.5 px-2 text-[12px] font-medium"
+        } ${
           open()
             ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
             : currentMode() === "plan"
               ? "bg-[var(--violet-surface)] text-[var(--violet-text)] hover:brightness-105"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              : isDefaultBuild()
+                ? "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         }`}
-        title={t("timeline.modeTooltip", { mode: currentMode() })}
+        title={modeTooltip()}
+        aria-label={modeTooltip()}
       >
-        <span class="inline-flex shrink-0 text-[var(--accent-primary)]">
-          {modeIcon(currentMode())}
-        </span>
-        <span>
-          {formatAgentLabel(currentAgent() || currentMode())}
-        </span>
-        <ChevronDown
-          size={11}
-          class={`shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
-            open() ? "rotate-180" : ""
+        <span
+          class={`inline-flex shrink-0 ${
+            isDefaultBuild() && !open() ? "" : "text-[var(--accent-primary)]"
           }`}
-        />
+        >
+          {modeIcon(currentMode(), isDefaultBuild() ? 14 : 12)}
+        </span>
+        <Show when={!isDefaultBuild()}>
+          <span>{currentModeLabel()}</span>
+          <ChevronDown
+            size={11}
+            class={`shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
+              open() ? "rotate-180" : ""
+            }`}
+          />
+        </Show>
       </button>
 
       {/* Floating Mode Switcher Popover */}

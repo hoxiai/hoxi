@@ -101,6 +101,17 @@ export function ComposerSandboxPill(props: {
     return rootDiffs ? rootDiffs.length : (activeWorktree()?.changedFiles ?? 0);
   });
 
+  const isDefaultLocal = () => props.mode === "local";
+  const hasCompactBadges = () =>
+    changedFilesCount() > 0 ||
+    commandSandboxOn() ||
+    activeWorktree()?.setupStatus === "failed" ||
+    activeWorktree()?.runStatus === "running";
+  const pillTooltip = () =>
+    props.mode === "worktree"
+      ? `${t("timeline.sandboxWorktreeMode")} · ${t("timeline.sandboxWorktreeTooltip")}`
+      : `${t("timeline.sandboxLocalMode")} · ${t("timeline.sandboxLocalTooltip")}`;
+
   return (
     <div class="relative inline-block shrink-0 select-none">
       <button
@@ -110,38 +121,37 @@ export function ComposerSandboxPill(props: {
           setErrorMsg(null);
           setOpen((v) => !v);
         }}
-        class={`inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-1 text-[12px] font-medium rounded-lg transition-colors cursor-pointer ${
+        class={`inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg transition-colors cursor-pointer ${
+          isDefaultLocal()
+            ? hasCompactBadges()
+              ? "gap-1 px-1.5"
+              : "w-7"
+            : "gap-1.5 px-2 text-[12px] font-medium"
+        } ${
           open()
             ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
             : props.mode === "worktree"
               ? "text-[var(--accent-primary)] hover:bg-[var(--accent-surface)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
         }`}
-        title={
-          props.mode === "worktree"
-              ? t("timeline.sandboxWorktreeTooltip")
-              : t("timeline.sandboxLocalTooltip")
-        }
+        title={pillTooltip()}
+        aria-label={pillTooltip()}
       >
         <Show
           when={!props.switching}
-          fallback={<LoaderCircle size={12} class="animate-spin shrink-0" />}
+          fallback={<LoaderCircle size={isDefaultLocal() ? 13.5 : 12} class="animate-spin shrink-0" />}
         >
           <GitBranch
-            size={12.5}
+            size={isDefaultLocal() ? 14 : 12.5}
             class={`shrink-0 ${
-              props.mode === "worktree"
-                ? "text-[var(--accent-primary)]"
-                : "text-[var(--text-muted)]"
+              props.mode === "worktree" ? "text-[var(--accent-primary)]" : ""
             }`}
           />
         </Show>
 
-        <span>
-          {props.mode === "worktree"
-            ? t("timeline.sandboxWorktreeMode")
-            : t("timeline.sandboxLocalMode")}
-        </span>
+        <Show when={!isDefaultLocal()}>
+          <span>{t("timeline.sandboxWorktreeMode")}</span>
+        </Show>
 
         <Show when={changedFilesCount() > 0}>
           <span class="rounded-full bg-[var(--accent-surface)] px-1.5 py-0.2 font-mono text-[11px] text-[var(--accent-primary)]">
@@ -171,12 +181,14 @@ export function ComposerSandboxPill(props: {
           </span>
         </Show>
 
-        <ChevronDown
-          size={11}
-          class={`shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
-            open() ? "rotate-180" : ""
-          }`}
-        />
+        <Show when={!isDefaultLocal()}>
+          <ChevronDown
+            size={11}
+            class={`shrink-0 text-[var(--text-muted)] transition-transform duration-200 ${
+              open() ? "rotate-180" : ""
+            }`}
+          />
+        </Show>
       </button>
 
       <Presence when={open()}>
