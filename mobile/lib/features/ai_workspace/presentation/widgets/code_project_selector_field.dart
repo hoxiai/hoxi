@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
+import '../../models/code_model_recents.dart';
 
 class CodeProjectSelectorField extends StatefulWidget {
   const CodeProjectSelectorField({
@@ -25,6 +28,16 @@ class _CodeProjectSelectorFieldState extends State<CodeProjectSelectorField> {
   final _searchController = TextEditingController();
   final _searchFocusNode = FocusNode();
   bool _isOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      CodeRecentProjectStore.load().then((_) {
+        if (mounted) setState(() {});
+      }),
+    );
+  }
 
   @override
   void dispose() {
@@ -54,6 +67,7 @@ class _CodeProjectSelectorFieldState extends State<CodeProjectSelectorField> {
   }
 
   void _selectProject(CodeProject project) {
+    unawaited(CodeRecentProjectStore.record(project));
     setState(() {
       _isOpen = false;
       _searchController.clear();
@@ -65,10 +79,14 @@ class _CodeProjectSelectorFieldState extends State<CodeProjectSelectorField> {
   @override
   Widget build(BuildContext context) {
     final selectedProject = _resolveSelectedProject();
+    final orderedProjects = CodeRecentProjectStore.orderProjects(
+      widget.projects,
+      selectedProjectId: selectedProject?.id,
+    );
     final query = _searchController.text.trim().toLowerCase();
     final filteredProjects = query.isEmpty
-        ? widget.projects
-        : widget.projects.where((project) {
+        ? orderedProjects
+        : orderedProjects.where((project) {
             return project.name.toLowerCase().contains(query) ||
                 project.workDir.toLowerCase().contains(query) ||
                 project.description.toLowerCase().contains(query);
@@ -238,6 +256,9 @@ class _CodeProjectSelectorFieldState extends State<CodeProjectSelectorField> {
                       itemBuilder: (context, index) {
                         final project = filteredProjects[index];
                         final isSelected = project.id == selectedProject?.id;
+                        final isRecent =
+                            !isSelected &&
+                            CodeRecentProjectStore.isRecent(project);
                         final subtitle = project.description.trim().isNotEmpty
                             ? project.description.trim()
                             : project.workDir.trim();
@@ -269,17 +290,53 @@ class _CodeProjectSelectorFieldState extends State<CodeProjectSelectorField> {
                                         CrossAxisAlignment.start,
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        project.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: AppTheme.textPrimary,
-                                          fontSize: 13.5,
-                                          fontWeight: isSelected
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                        ),
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              project.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: AppTheme.textPrimary,
+                                                fontSize: 13.5,
+                                                fontWeight: isSelected
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                          if (isRecent) ...[
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 5.5,
+                                                    vertical: 1.5,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: AppTheme.surfaceMuted,
+                                                borderRadius:
+                                                    BorderRadius.circular(5),
+                                                border: Border.all(
+                                                  color: AppTheme.border
+                                                      .withValues(alpha: 0.7),
+                                                  width: 0.6,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                context
+                                                    .l10n
+                                                    .codeWsProjectPickerRecentBadge,
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: AppTheme.textSecondary,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
                                       ),
                                       if (showSubtitle) ...[
                                         const SizedBox(height: 2),

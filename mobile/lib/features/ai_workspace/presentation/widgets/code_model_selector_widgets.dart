@@ -6,15 +6,180 @@ class _CodeModelSection {
     required this.providerName,
     required this.executorName,
     required this.items,
+    this.isQuickAccess = false,
   });
 
   final String providerId;
   final String providerName;
   final String executorName;
   final List<CodeSelectableModel> items;
+  final bool isQuickAccess;
 }
 
 extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
+  Widget _buildProviderFilterChips(
+    BuildContext context, {
+    required int allCount,
+    required List<CodeModelProviderGroup> groups,
+    required String effectiveProviderId,
+  }) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _ProviderFilterChip(
+            name: context.l10n.containerFilterAll,
+            count: allCount,
+            selected: effectiveProviderId == 'all',
+            onTap: () => _selectProviderFilter('all'),
+          ),
+          for (final group in groups) ...[
+            const SizedBox(width: 7),
+            _ProviderFilterChip(
+              key: ValueKey('model_provider_${group.id}'),
+              name: group.name,
+              count: group.count,
+              selected: effectiveProviderId == group.id,
+              onTap: () => _selectProviderFilter(group.id),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  ({List<_CodeModelSection> sections, bool hasCollapsedModels})
+  _buildDisplaySections(
+    BuildContext context, {
+    required List<CodeSelectableModel> allModels,
+    required List<CodeExecutor> scopedExecutors,
+    required String effectiveProviderId,
+    required String query,
+    required String currentModelTrimmed,
+    required bool showAllModels,
+  }) {
+    bool matchesQuery(CodeSelectableModel item) {
+      if (query.isEmpty) return true;
+      return item.label.toLowerCase().contains(query) ||
+          item.displayName.toLowerCase().contains(query) ||
+          item.value.toLowerCase().contains(query) ||
+          item.providerName.toLowerCase().contains(query) ||
+          item.executorName.toLowerCase().contains(query);
+    }
+
+    if (query.isNotEmpty) {
+      final matched = allModels.where((item) {
+        if (effectiveProviderId != 'all' &&
+            item.providerId != effectiveProviderId) {
+          return false;
+        }
+        return matchesQuery(item);
+      }).toList();
+      final prioritized = CodeModelQuickAccess.prioritizeMatches(
+        matches: matched,
+        executors: scopedExecutors,
+        selectedExecutor: widget.selectedExecutor,
+        currentModel: currentModelTrimmed,
+        executorIdHint: widget.executorIdHint,
+      );
+      return (
+        sections: _CodeModelSelectorSheetState._groupModels(prioritized),
+        hasCollapsedModels: false,
+      );
+    }
+
+    if (effectiveProviderId != 'all') {
+      final scoped = allModels
+          .where((item) => item.providerId == effectiveProviderId)
+          .toList();
+      return (
+        sections: _CodeModelSelectorSheetState._groupModels(scoped),
+        hasCollapsedModels: false,
+      );
+    }
+
+    final partitioned = CodeModelQuickAccess.partition(
+      allModels: allModels,
+      executors: scopedExecutors,
+      selectedExecutor: widget.selectedExecutor,
+      currentModel: currentModelTrimmed,
+      executorIdHint: widget.executorIdHint,
+    );
+    final expanded =
+        showAllModels ||
+        CodeModelQuickAccess.shouldAutoExpand(
+          quickCount: partitioned.quick.length,
+          totalCount: allModels.length,
+        );
+    final hasCollapsed = !expanded && partitioned.rest.isNotEmpty;
+    return (
+      sections: [
+        if (partitioned.quick.isNotEmpty)
+          _CodeModelSection(
+            providerId: '__quick__',
+            providerName: context.l10n.codeWsModelPickerDefaultAndRecent,
+            executorName: '',
+            items: partitioned.quick,
+            isQuickAccess: true,
+          ),
+        if (!hasCollapsed)
+          ..._CodeModelSelectorSheetState._groupModels(partitioned.rest),
+      ],
+      hasCollapsedModels: hasCollapsed,
+    );
+  }
+
+  Widget _buildViewAllModelsButton(
+    BuildContext context, {
+    required int totalCount,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Material(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          key: const ValueKey('code_model_view_all_button'),
+          borderRadius: BorderRadius.circular(14),
+          onTap: _expandAllModels,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AppTheme.border.withValues(alpha: 0.75),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.apps_rounded,
+                  size: 16,
+                  color: AppTheme.textSecondary,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    context.l10n.codeWsModelPickerViewAll(totalCount),
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.textPrimary,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: AppTheme.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
   Widget _buildEffortBar(
     BuildContext context,
     List<CodeExecutorOption> effortOptions,
@@ -175,14 +340,21 @@ extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 7),
       child: Row(
         children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(
-              color: vendorColor,
-              shape: BoxShape.circle,
+          if (section.isQuickAccess)
+            Icon(
+              Icons.schedule_rounded,
+              size: 13,
+              color: AppTheme.primary,
+            )
+          else
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: vendorColor,
+                shape: BoxShape.circle,
+              ),
             ),
-          ),
           const SizedBox(width: 7),
           Text(
             section.providerName,
@@ -254,10 +426,18 @@ extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
                 color: AppTheme.border.withValues(alpha: 0.5),
               ),
             _buildModelRow(
+              context: context,
               item: section.items[i],
-              vendorColor: vendorColor,
+              vendorColor: section.isQuickAccess
+                  ? VendorColors.forVendor(section.items[i].providerName)
+                  : vendorColor,
               currentModelTrimmed: currentModelTrimmed,
               activeExecId: activeExecId,
+              showProviderTag: section.isQuickAccess,
+              isDefault: CodeModelQuickAccess.isExplicitDefaultModel(
+                section.items[i],
+                widget.executors,
+              ),
             ),
           ],
         ],
@@ -266,10 +446,13 @@ extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
   }
 
   Widget _buildModelRow({
+    required BuildContext context,
     required CodeSelectableModel item,
     required Color vendorColor,
     required String currentModelTrimmed,
     required String activeExecId,
+    bool showProviderTag = false,
+    bool isDefault = false,
   }) {
     final isSelected =
         item.value == currentModelTrimmed &&
@@ -336,8 +519,33 @@ extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
                             ),
                           ),
                         ),
+                        if (isDefault) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.primaryBlueLight,
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(
+                                color: AppTheme.primaryBlueBorder,
+                                width: 0.6,
+                              ),
+                            ),
+                            child: Text(
+                              context.l10n.codeWsModelPickerDefaultBadge,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.primaryBlueText,
+                              ),
+                            ),
+                          ),
+                        ],
                         if (switchesExecutor) ...[
-                          const SizedBox(width: 7),
+                          const SizedBox(width: 6),
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -357,6 +565,31 @@ extension _CodeModelSelectorSheetCards on _CodeModelSelectorSheetState {
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,
                                 color: AppTheme.primaryBlueText,
+                              ),
+                            ),
+                          ),
+                        ] else if (showProviderTag &&
+                            item.providerName.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.surfaceMuted,
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(
+                                color: AppTheme.border.withValues(alpha: 0.7),
+                                width: 0.6,
+                              ),
+                            ),
+                            child: Text(
+                              item.providerName,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textSecondary,
                               ),
                             ),
                           ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/l10n/l10n.dart';
@@ -5,6 +7,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/vendor_colors.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_model_catalog.dart';
+import '../../models/code_model_quick_access.dart';
 import '../../models/code_reasoning_effort.dart';
 
 part 'code_model_selector_widgets.dart';
@@ -252,6 +255,7 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
   final _searchController = TextEditingController();
   final _customModelController = TextEditingController();
   String _selectedProviderId = 'all';
+  bool _showAllModels = false;
   late String _effort;
   bool _showCustomInput = false;
 
@@ -260,6 +264,11 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
     super.initState();
     _effort = CodeReasoningEffort.clamp(widget.selectedEffort, _activeEfforts);
     _customModelController.text = widget.selectedModel.trim();
+    unawaited(
+      CodeModelCatalog.loadLastSelection().then((_) {
+        if (mounted) setState(() {});
+      }),
+    );
   }
 
   @override
@@ -267,6 +276,17 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
     _searchController.dispose();
     _customModelController.dispose();
     super.dispose();
+  }
+
+  void _selectProviderFilter(String providerId) {
+    setState(() {
+      _selectedProviderId = providerId;
+      if (providerId == 'all') _showAllModels = false;
+    });
+  }
+
+  void _expandAllModels() {
+    setState(() => _showAllModels = true);
   }
 
   void setEffortValue(String value) {
@@ -337,27 +357,29 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
       executorIdHint: widget.executorIdHint,
     );
     final groups = CodeModelCatalog.providerGroups(allModels);
+    final effectiveProviderId =
+        _selectedProviderId != 'all' &&
+            !groups.any((g) => g.id == _selectedProviderId)
+        ? 'all'
+        : _selectedProviderId;
     final query = _searchController.text.trim().toLowerCase();
-
-    final filteredModels = allModels.where((item) {
-      if (_selectedProviderId != 'all' &&
-          item.providerId != _selectedProviderId) {
-        return false;
-      }
-      if (query.isEmpty) return true;
-      return item.label.toLowerCase().contains(query) ||
-          item.displayName.toLowerCase().contains(query) ||
-          item.value.toLowerCase().contains(query) ||
-          item.providerName.toLowerCase().contains(query) ||
-          item.executorName.toLowerCase().contains(query);
-    }).toList();
 
     final effortOptions = _activeEfforts;
     final currentModelTrimmed = widget.selectedModel.trim();
     final activeExecId =
         widget.selectedExecutor?.id ?? widget.executorIdHint.trim();
     final showDefaultItem = allModels.isEmpty && query.isEmpty;
-    final sections = _groupModels(filteredModels);
+    final display = _buildDisplaySections(
+      context,
+      allModels: allModels,
+      scopedExecutors: scopedExecutors,
+      effectiveProviderId: effectiveProviderId,
+      query: query,
+      currentModelTrimmed: currentModelTrimmed,
+      showAllModels: _showAllModels,
+    );
+    final sections = display.sections;
+    final hasAnyVisibleModels = sections.any((s) => s.items.isNotEmpty);
 
     final matchedCurrent = CodeModelCatalog.findSelectedModel(
       executors: scopedExecutors,
@@ -697,31 +719,11 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
                     ),
                     if (groups.length > 1) ...[
                       const SizedBox(height: 10),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            _ProviderFilterChip(
-                              name: context.l10n.containerFilterAll,
-                              count: allModels.length,
-                              selected: _selectedProviderId == 'all',
-                              onTap: () =>
-                                  setState(() => _selectedProviderId = 'all'),
-                            ),
-                            for (final group in groups) ...[
-                              const SizedBox(width: 7),
-                              _ProviderFilterChip(
-                                key: ValueKey('model_provider_${group.id}'),
-                                name: group.name,
-                                count: group.count,
-                                selected: _selectedProviderId == group.id,
-                                onTap: () => setState(
-                                  () => _selectedProviderId = group.id,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
+                      _buildProviderFilterChips(
+                        context,
+                        allCount: allModels.length,
+                        groups: groups,
+                        effectiveProviderId: effectiveProviderId,
                       ),
                     ],
                   ],
@@ -729,7 +731,7 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
               ),
               // Layer 0 + Layer 1: 分组卡片列表（背景底板衬托纯白/深色分组卡片）
               Flexible(
-                child: filteredModels.isEmpty && !showDefaultItem
+                child: !hasAnyVisibleModels && !showDefaultItem
                     ? Padding(
                         padding: const EdgeInsets.symmetric(vertical: 36),
                         child: Center(
@@ -762,6 +764,11 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
                               activeExecId: activeExecId,
                             ),
                           ],
+                          if (display.hasCollapsedModels)
+                            _buildViewAllModelsButton(
+                              context,
+                              totalCount: allModels.length,
+                            ),
                         ],
                       ),
               ),

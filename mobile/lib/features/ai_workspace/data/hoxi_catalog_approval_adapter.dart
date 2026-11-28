@@ -392,6 +392,7 @@ class HoxiCatalogApprovalAdapter {
                 : const ['safe_auto', 'full_auto'],
             modelOptions: models,
             reasoningEfforts: spec.fallbackEfforts,
+            defaultModel: defaultId,
           );
         }
       } catch (_) {}
@@ -417,6 +418,9 @@ class HoxiCatalogApprovalAdapter {
     _defaultCoreRuntime = coreRuntimeId;
     _openCodeDaemonReady = nativeEngineReady ? openCodeReady : true;
     final provData = results[1];
+    final coreDefaultModel = provData is Map
+        ? (provData['defaultModel'] ?? '').toString().trim()
+        : '';
     final builtInOpenCodeModels = <CodeExecutorOption>[];
     if (provData is Map) {
       final rawProviders = provData['providers'];
@@ -472,6 +476,13 @@ class HoxiCatalogApprovalAdapter {
 
     final hasConfiguredOpenCodeProvider = openCodeModels.isNotEmpty;
     openCodeModels.addAll(builtInOpenCodeModels);
+    if (coreDefaultModel.isNotEmpty) {
+      final defIdx = openCodeModels.indexWhere((o) => o.value == coreDefaultModel);
+      if (defIdx > 0) {
+        final defItem = openCodeModels.removeAt(defIdx);
+        openCodeModels.insert(0, defItem);
+      }
+    }
 
     final runnerExecutors = <CodeExecutor>[
       for (final r in results.skip(2))
@@ -495,6 +506,7 @@ class HoxiCatalogApprovalAdapter {
       ],
       approvalPolicies: const ['safe_auto', 'manual', 'full_auto'],
       modelOptions: openCodeModels,
+      defaultModel: coreDefaultModel,
     );
 
     final executors = <CodeExecutor>[

@@ -665,8 +665,19 @@
   "codeWsModelPickerCustomHint": "e.g. anthropic/claude-sonnet-4-6",
   "codeWsModelPickerEmpty": "No matching models found",
   "codeWsModelPickerDefaultSubtitle": "Follow current executor default configuration",
+  "codeWsModelPickerDefaultAndRecent": "Default & Recent",
+  "codeWsModelPickerViewAll": "View all models ({count})",
+  "@codeWsModelPickerViewAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsModelPickerDefaultBadge": "Default",
   "codeWsProjectPickerSearchHint": "Search project name or path…",
   "codeWsProjectPickerEmpty": "No matching projects found",
+  "codeWsProjectPickerRecentBadge": "Recent",
   "chatCameraPermissionDenied": "Camera or photo library permission denied. No photo was sent.",
   "chatActionPickGallery": "Choose from Photo Library",
   "commonCopied": "Copied",

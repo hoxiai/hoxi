@@ -140,6 +140,64 @@ export function pushRecentModel(model: SelectedModel) {
   writeStorageJSON(RECENT_MODELS_KEY, next);
 }
 
+export function resolveConfiguredDefaultModel(): SelectedModel | null {
+  const fromConfig =
+    typeof workspace.globalConfig?.model === "string"
+      ? parseModelString(workspace.globalConfig.model)
+      : null;
+  if (fromConfig) return fromConfig;
+  return workspace.defaultAI.model ?? null;
+}
+
+export function partitionQuickAccessModels<
+  T extends { providerID: string; modelID: string },
+>(
+  pool: T[],
+  lookupPool: T[],
+  options?: {
+    defaultModel?: SelectedModel | null;
+    selectedModel?: SelectedModel | null;
+    recentModels?: SelectedModel[];
+    maxQuick?: number;
+  }
+): { quick: T[]; rest: T[] } {
+  const maxQuick = options?.maxQuick ?? 6;
+  const byKey = new Map<string, T>();
+  for (const m of lookupPool) {
+    byKey.set(`${m.providerID}/${m.modelID}`, m);
+  }
+  const quick: T[] = [];
+  const seen = new Set<string>();
+  const push = (sel: SelectedModel | null | undefined) => {
+    if (!sel?.providerID || !sel?.modelID || quick.length >= maxQuick) return;
+    const key = `${sel.providerID}/${sel.modelID}`;
+    if (seen.has(key)) return;
+    const found = byKey.get(key);
+    if (!found) return;
+    seen.add(key);
+    quick.push(found);
+  };
+
+  push(options && "defaultModel" in options ? options.defaultModel : resolveConfiguredDefaultModel());
+  push(options && "selectedModel" in options ? options.selectedModel : workspace.selectedModel);
+  const recents = options?.recentModels ?? workspace.recentModels;
+  for (const item of recents) {
+    push(item);
+  }
+
+  const rest = pool.filter((m) => !seen.has(`${m.providerID}/${m.modelID}`));
+  return { quick, rest };
+}
+
+export const COMPACT_CONNECTED_MODEL_THRESHOLD = 6;
+
+export function shouldAutoExpandConnectedModels(
+  quickCount: number,
+  totalConnected: number
+): boolean {
+  return quickCount === 0 || totalConnected <= COMPACT_CONNECTED_MODEL_THRESHOLD;
+}
+
 export function selectModel(model: SelectedModel, autoRetryOnError = true) {
   const sid = workspace.activeSessionID;
   const prev = sid ? sessionAIConfig(sid) : workspace.defaultAI;

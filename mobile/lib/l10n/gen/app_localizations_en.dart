@@ -1434,10 +1434,24 @@ class AppLocalizationsEn extends AppLocalizations {
       'Follow current executor default configuration';
 
   @override
+  String get codeWsModelPickerDefaultAndRecent => 'Default & Recent';
+
+  @override
+  String codeWsModelPickerViewAll(int count) {
+    return 'View all models ($count)';
+  }
+
+  @override
+  String get codeWsModelPickerDefaultBadge => 'Default';
+
+  @override
   String get codeWsProjectPickerSearchHint => 'Search project name or path…';
 
   @override
   String get codeWsProjectPickerEmpty => 'No matching projects found';
+
+  @override
+  String get codeWsProjectPickerRecentBadge => 'Recent';
 
   @override
   String get chatCameraPermissionDenied =>

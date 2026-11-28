@@ -18,8 +18,9 @@ import (
 type modelCatalog struct {
 	// Source is "engine" when the running OpenCode engine answered, otherwise
 	// "config" (Hoxi and OpenCode config files on disk).
-	Source    string                 `json:"source"`
-	Providers []modelCatalogProvider `json:"providers"`
+	Source       string                 `json:"source"`
+	DefaultModel string                 `json:"defaultModel,omitempty"`
+	Providers    []modelCatalogProvider `json:"providers"`
 }
 
 type modelCatalogProvider struct {
@@ -96,14 +97,55 @@ func (g *Service) handleModelCatalog(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
 		return
 	}
+	hoxiDoc := g.loadHoxiConfigDoc()
 	hoxiMap := g.loadHoxiProvidersMap()
 	importedMap := g.loadOpenCodeImportedProviderMap()
 	disabled := g.disabledProvidersSet()
 	if providers, ok := g.engineModelCatalog(r.Context(), hoxiMap, importedMap, disabled); ok {
-		writeJSON(w, http.StatusOK, modelCatalog{Source: "engine", Providers: providers})
+		writeJSON(w, http.StatusOK, modelCatalog{
+			Source:       "engine",
+			DefaultModel: resolveCatalogDefaultModel(hoxiDoc, providers),
+			Providers:    providers,
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, modelCatalog{Source: "config", Providers: configModelCatalog(hoxiMap, importedMap, g.unrevokedAuthProviderIDs(), disabled)})
+	providers := configModelCatalog(hoxiMap, importedMap, g.unrevokedAuthProviderIDs(), disabled)
+	writeJSON(w, http.StatusOK, modelCatalog{
+		Source:       "config",
+		DefaultModel: resolveCatalogDefaultModel(hoxiDoc, providers),
+		Providers:    providers,
+	})
+}
+
+// resolveCatalogDefaultModel returns the configured global default model
+// ("<providerID>/<modelID>") only when it matches an entry in the sanitized
+// provider list, so unconnected, disabled, or arbitrary config strings never leak.
+func resolveCatalogDefaultModel(hoxiDoc map[string]interface{}, providers []modelCatalogProvider) string {
+	raw, _ := hoxiDoc["model"].(string)
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	slash := strings.IndexByte(raw, '/')
+	if slash <= 0 || slash >= len(raw)-1 {
+		return ""
+	}
+	pid := strings.TrimSpace(raw[:slash])
+	mid := strings.TrimSpace(raw[slash+1:])
+	if pid == "" || mid == "" {
+		return ""
+	}
+	for _, prov := range providers {
+		if prov.ID != pid {
+			continue
+		}
+		for _, m := range prov.Models {
+			if m.ID == mid {
+				return pid + "/" + mid
+			}
+		}
+	}
+	return ""
 }
 
 // engineModelCatalog lists the engine's connected providers plus any locally

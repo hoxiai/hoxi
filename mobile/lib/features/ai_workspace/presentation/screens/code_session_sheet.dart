@@ -52,8 +52,11 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
   }
 
   Future<void> _restoreRememberedModel() async {
-    final remembered = await CodeModelCatalog.loadLastSelection();
-    if (!mounted || remembered == null || _userModifiedModel) return;
+    await Future.wait([
+      CodeModelCatalog.loadLastSelection(),
+      CodeRecentProjectStore.load(),
+    ]);
+    if (!mounted || _userModifiedModel) return;
     setState(() {});
   }
 
@@ -158,6 +161,12 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
         isolated: _isolated,
         model: effectiveModel,
       );
+      final selectedProject = projects
+          .cast<CodeProject?>()
+          .firstWhere((p) => p?.id == projectId, orElse: () => null);
+      if (selectedProject != null) {
+        unawaited(CodeRecentProjectStore.record(selectedProject));
+      }
       if (effectiveModel.isNotEmpty) {
         unawaited(
           CodeModelCatalog.saveLastSelection(
@@ -188,7 +197,7 @@ class _CodeSessionSheetState extends ConsumerState<CodeSessionSheet> {
 
   int? _selectedProjectId(List<CodeProject> projects) {
     if (projects.any((item) => item.id == _projectId)) return _projectId;
-    return projects.firstOrNull?.id;
+    return CodeRecentProjectStore.orderProjects(projects).firstOrNull?.id;
   }
 
   String _effectiveModel(

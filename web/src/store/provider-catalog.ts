@@ -577,6 +577,9 @@ export function rankModelSearch<T extends SearchableModelEntry>(models: T[], raw
   const q = rawQuery.trim().toLowerCase();
   if (!q) return models;
   const tokens = q.split(/\s+/).filter(Boolean);
+  const recentRank = new Map(workspace.recentModels.map((item, i) => [`${item.providerID}/${item.modelID}`, i]));
+  const defaultKey = (typeof workspace.globalConfig?.model === "string" && workspace.globalConfig.model.trim()) ||
+    (workspace.defaultAI.model ? `${workspace.defaultAI.model.providerID}/${workspace.defaultAI.model.modelID}` : "");
 
   const scored: Array<{ item: T; score: number }> = [];
   for (const m of models) {
@@ -597,6 +600,9 @@ export function rankModelSearch<T extends SearchableModelEntry>(models: T[], raw
     if (m.connected) score += 40;
     if (m.free) score += 25;
     if (m.isCustom) score += 20;
+    const key = `${m.providerID}/${m.modelID}`;
+    if (defaultKey && key === defaultKey) score += 18;
+    if (recentRank.has(key)) score += Math.max(4, 14 - recentRank.get(key)! * 2);
 
     scored.push({ item: m, score });
   }

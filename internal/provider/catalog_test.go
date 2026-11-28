@@ -23,7 +23,7 @@ func assertCatalogSanitized(t *testing.T, raw []byte) modelCatalog {
 			t.Fatalf("catalog leaked %q: %s", secret, raw)
 		}
 	}
-	allowed := map[string]bool{"source": true, "providers": true, "id": true, "name": true, "models": true, "efforts": true}
+	allowed := map[string]bool{"source": true, "defaultModel": true, "providers": true, "id": true, "name": true, "models": true, "efforts": true}
 	var walk func(v any)
 	walk = func(v any) {
 		switch x := v.(type) {
@@ -240,5 +240,52 @@ func TestModelCatalogEngineIncludesLocallyImportedProvidersAndModels(t *testing.
 	}
 	if p := got.Providers[2]; p.ID != "openai" || p.Name != "OpenAI (Codex CLI)" || len(p.Models) != 2 || p.Models[0].ID != "gpt-4o" || p.Models[1].ID != "gpt-5.3-codex" {
 		t.Fatalf("unexpected openai entry: %+v", p)
+	}
+}
+
+func TestModelCatalogExposesSanitizedDefaultModelOnlyWhenPresent(t *testing.T) {
+	_, workspaceDir := setupIsolatedEnv(t)
+	_ = os.MkdirAll(filepath.Join(workspaceDir, ".hoxi"), 0o755)
+	_ = os.WriteFile(filepath.Join(workspaceDir, ".hoxi", "models.json"), []byte(`{
+		"model": "custom-oai/gpt-4o",
+		"provider": {
+			"custom-oai": {
+				"name": "Custom OAI",
+				"options": {"apiKey": "sk-hoxi-key"},
+				"models": {"gpt-4o": {"name": "GPT-4o"}}
+			}
+		}
+	}`), 0o644)
+
+	svc := NewService(0, "", workspaceDir, nil)
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	rec := doMuxReq(t, mux, http.MethodGet, "/api/hoxi/provider/models", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET provider/models = %d %s", rec.Code, rec.Body.String())
+	}
+	got := assertCatalogSanitized(t, rec.Body.Bytes())
+	if got.DefaultModel != "custom-oai/gpt-4o" {
+		t.Fatalf("DefaultModel = %q, want custom-oai/gpt-4o", got.DefaultModel)
+	}
+
+	// Unlisted or secret-bearing model strings must never leak via defaultModel.
+	_ = os.WriteFile(filepath.Join(workspaceDir, ".hoxi", "models.json"), []byte(`{
+		"model": "unconnected/sk-hoxi-key",
+		"provider": {
+			"custom-oai": {
+				"name": "Custom OAI",
+				"models": {"gpt-4o": {"name": "GPT-4o"}}
+			}
+		}
+	}`), 0o644)
+	rec = doMuxReq(t, mux, http.MethodGet, "/api/hoxi/provider/models", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET provider/models = %d %s", rec.Code, rec.Body.String())
+	}
+	got = assertCatalogSanitized(t, rec.Body.Bytes())
+	if got.DefaultModel != "" {
+		t.Fatalf("expected unlisted defaultModel to be omitted, got %q", got.DefaultModel)
 	}
 }

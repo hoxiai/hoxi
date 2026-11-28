@@ -2604,6 +2604,24 @@ abstract class AppLocalizations {
   /// **'Follow current executor default configuration'**
   String get codeWsModelPickerDefaultSubtitle;
 
+  /// No description provided for @codeWsModelPickerDefaultAndRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Default & Recent'**
+  String get codeWsModelPickerDefaultAndRecent;
+
+  /// No description provided for @codeWsModelPickerViewAll.
+  ///
+  /// In en, this message translates to:
+  /// **'View all models ({count})'**
+  String codeWsModelPickerViewAll(int count);
+
+  /// No description provided for @codeWsModelPickerDefaultBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get codeWsModelPickerDefaultBadge;
+
   /// No description provided for @codeWsProjectPickerSearchHint.
   ///
   /// In en, this message translates to:
@@ -2615,6 +2633,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No matching projects found'**
   String get codeWsProjectPickerEmpty;
+
+  /// No description provided for @codeWsProjectPickerRecentBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent'**
+  String get codeWsProjectPickerRecentBadge;
 
   /// No description provided for @chatCameraPermissionDenied.
   ///

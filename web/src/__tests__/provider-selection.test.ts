@@ -1,6 +1,12 @@
 import { reconcile, unwrap } from "solid-js/store";
 import { hoxiAPI, authAPI, runnerAPI, type LocalCLIStatusItem, type ProviderInfo } from "../services/api";
-import { loadProviders } from "../store/workspace-providers";
+import {
+  loadProviders,
+  partitionQuickAccessModels,
+  resolveConfiguredDefaultModel,
+  shouldAutoExpandConnectedModels,
+} from "../store/workspace-providers";
+import { AUTO_PROVIDER_ID, hasActiveAutoPoolRail } from "../store/auto-models";
 import { resolveSessionTargetRuntime } from "../store/session-query";
 import {
   clearFreeOpenCodeSetupError,
@@ -13,7 +19,7 @@ import {
   syncLocalCLIModel,
 } from "../store/provider-connections";
 import { localCLIStatusItems, setLocalCLIStatusItems, setWorkspace, workspace } from "../store/workspace";
-import { extractFlattenedModels, resolveEffectiveModelEffort } from "../store/provider-catalog";
+import { extractFlattenedModels, rankModelSearch, resolveEffectiveModelEffort } from "../store/provider-catalog";
 import { desktopAuth, logoutDesktopAccount, setDesktopAuth } from "../store/auth-state";
 import {
   defaultProviderNpm,
@@ -657,6 +663,63 @@ describe("one-click free OpenCode model setup", () => {
       assertDeepEqual(res.modelID, "opencode/beam-free");
       assertDeepEqual(res.installedNow, false);
       assertDeepEqual(workspace.selectedModel, { providerID: "opencode", modelID: "opencode/beam-free" });
+    });
+  });
+
+  it("partitions default, current, and recent models ahead of the remaining connected pool without duplicates", async () => {
+    await withProviders(async () => {
+      const pool = [
+        { providerID: "anthropic", providerName: "Anthropic", modelID: "claude-sonnet-4-6", modelName: "Claude Sonnet 4.6", connected: true },
+        { providerID: "openai", providerName: "OpenAI", modelID: "gpt-5.4", modelName: "GPT-5.4", connected: true },
+        { providerID: "google", providerName: "Google", modelID: "gemini-3.1-pro", modelName: "Gemini 3.1 Pro", connected: true },
+        { providerID: "deepseek", providerName: "DeepSeek", modelID: "deepseek-chat", modelName: "DeepSeek Chat", connected: true },
+      ];
+      setWorkspace("globalConfig", { model: "google/gemini-3.1-pro" });
+      setWorkspace("defaultAI", "model", { providerID: "openai", modelID: "gpt-5.4" });
+      setWorkspace("recentModels", [
+        { providerID: "deepseek", modelID: "deepseek-chat" },
+        { providerID: "google", modelID: "gemini-3.1-pro" },
+        { providerID: "stale", modelID: "missing-model" },
+      ]);
+
+      assertDeepEqual(resolveConfiguredDefaultModel(), { providerID: "google", modelID: "gemini-3.1-pro" });
+
+      const { quick, rest } = partitionQuickAccessModels(pool, pool);
+      assertDeepEqual(
+        quick.map((m) => `${m.providerID}/${m.modelID}`),
+        ["google/gemini-3.1-pro", "openai/gpt-5.4", "deepseek/deepseek-chat"]
+      );
+      assertDeepEqual(
+        rest.map((m) => `${m.providerID}/${m.modelID}`),
+        ["anthropic/claude-sonnet-4-6"]
+      );
+
+      // Search boosts default and recent matches among equally relevant candidates.
+      const searchPool = [
+        { providerID: "alpha", providerName: "Alpha", modelID: "coder-1", modelName: "Coder Alpha", connected: true },
+        { providerID: "beta", providerName: "Beta", modelID: "coder-2", modelName: "Coder Beta", connected: true },
+        { providerID: "gamma", providerName: "Gamma", modelID: "coder-3", modelName: "Coder Gamma", connected: true },
+      ];
+      setWorkspace("globalConfig", { model: "gamma/coder-3" });
+      setWorkspace("recentModels", [{ providerID: "beta", modelID: "coder-2" }]);
+      const ranked = rankModelSearch(searchPool, "coder");
+      assertDeepEqual(
+        ranked.map((m) => `${m.providerID}/${m.modelID}`),
+        ["gamma/coder-3", "beta/coder-2", "alpha/coder-1"]
+      );
+
+      // Compact collapse threshold auto-expands cold-start or small lists and collapses large lists.
+      assertTrue(shouldAutoExpandConnectedModels(0, 20), "cold start with 0 quick entries must auto-expand");
+      assertTrue(shouldAutoExpandConnectedModels(3, 6), "lists with <= 6 models must auto-expand");
+      assertTrue(!shouldAutoExpandConnectedModels(3, 7), "lists with > 6 models and quick entries should collapse behind View All");
+
+      // Auto pool rail stays hidden until an auto pool is selected, recent, favorited, or customized.
+      setWorkspace("defaultAI", "model", { providerID: "openai", modelID: "gpt-5.4" });
+      setWorkspace("recentModels", []);
+      setWorkspace("favoriteModels", []);
+      assertTrue(!hasActiveAutoPoolRail(), "auto pool rail must stay hidden when unused");
+      setWorkspace("recentModels", [{ providerID: AUTO_PROVIDER_ID, modelID: "daily" }]);
+      assertTrue(hasActiveAutoPoolRail(), "auto pool rail must surface once an auto model is in recent");
     });
   });
 });

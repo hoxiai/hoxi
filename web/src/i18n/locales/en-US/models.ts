@@ -567,4 +567,9 @@ export const models = {
   freeSetupImportToolBtn: "Import",
   freeSetupRescanBtn: "Rescan local tools",
   freeSetupOfficialBtn: "Sign in to Hoxi",
+  defaultBadge: "Default",
+  defaultAndRecent: "Default & Recent",
+  moreConnectedModels: "More Connected",
+  viewAllModelsCount: "View all models ({count})",
+  collapseMoreModels: "Collapse",
 };

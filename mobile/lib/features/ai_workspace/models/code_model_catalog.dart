@@ -1,6 +1,8 @@
-import 'package:shared_preferences/shared_preferences.dart';
-
 import 'ai_dev_session.dart';
+import 'code_model_recents.dart';
+
+export 'code_model_recents.dart'
+    show CodeRecentModelEntry, CodeRecentProjectStore;
 
 class CodeSelectableModel {
   const CodeSelectableModel({
@@ -63,79 +65,36 @@ class CodeModelCatalog {
     CodeExecutorOption(value: 'max', label: 'Max'),
   ];
 
-  static const String lastModelPrefKey =
-      'hoxi.ai_workspace.last_selected_model_v1';
+  static const String lastModelPrefKey = CodeModelRecents.lastModelPrefKey;
   static const String lastExecutorPrefKey =
-      'hoxi.ai_workspace.last_selected_executor_v1';
-
-  static SharedPreferences? _cachedPrefs;
-  static String _lastSelectedModel = '';
-  static String _lastSelectedExecutorId = '';
-
-  static void _syncPrefsScope(SharedPreferences prefs) {
-    if (!identical(_cachedPrefs, prefs)) {
-      _cachedPrefs = prefs;
-      _lastSelectedModel = (prefs.getString(lastModelPrefKey) ?? '').trim();
-      _lastSelectedExecutorId = (prefs.getString(lastExecutorPrefKey) ?? '')
-          .trim();
-    }
-  }
+      CodeModelRecents.lastExecutorPrefKey;
+  static const String recentModelsPrefKey =
+      CodeModelRecents.recentModelsPrefKey;
 
   static CodeModelSelection? get lastSelection {
-    final model = _lastSelectedModel.trim();
+    final model = CodeModelRecents.lastSelectedModel.trim();
     if (model.isEmpty) return null;
-    final exec = _lastSelectedExecutorId.trim();
+    final exec = CodeModelRecents.lastSelectedExecutorId.trim();
     return CodeModelSelection(
       model: model,
       executorId: exec.isEmpty ? null : exec,
     );
   }
 
+  static List<CodeRecentModelEntry> get recentSelections =>
+      CodeModelRecents.recentModels;
+
   static Future<CodeModelSelection?> loadLastSelection() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      _syncPrefsScope(prefs);
-      final savedModel = (prefs.getString(lastModelPrefKey) ?? '').trim();
-      final savedExec = (prefs.getString(lastExecutorPrefKey) ?? '').trim();
-      if (savedModel.isNotEmpty) {
-        _lastSelectedModel = savedModel;
-        _lastSelectedExecutorId = savedExec;
-      }
-    } catch (_) {}
+    await CodeModelRecents.load();
     return lastSelection;
   }
 
   static Future<void> saveLastSelection({
     required String model,
     String? executorId,
-  }) async {
-    final trimmedModel = model.trim();
-    if (trimmedModel.isEmpty) return;
-    final trimmedExec = (executorId ?? '').trim();
-    _lastSelectedModel = trimmedModel;
-    if (trimmedExec.isNotEmpty) {
-      _lastSelectedExecutorId = trimmedExec;
-    }
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      _cachedPrefs = prefs;
-      await prefs.setString(lastModelPrefKey, trimmedModel);
-      if (trimmedExec.isNotEmpty) {
-        await prefs.setString(lastExecutorPrefKey, trimmedExec);
-      }
-    } catch (_) {}
-  }
+  }) => CodeModelRecents.save(model: model, executorId: executorId);
 
-  static Future<void> clearLastSelection() async {
-    _lastSelectedModel = '';
-    _lastSelectedExecutorId = '';
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      _cachedPrefs = prefs;
-      await prefs.remove(lastModelPrefKey);
-      await prefs.remove(lastExecutorPrefKey);
-    } catch (_) {}
-  }
+  static Future<void> clearLastSelection() => CodeModelRecents.clear();
 
   static AiDevSession? latestSessionWithModel(
     AiDevSession? currentSession,
@@ -210,11 +169,25 @@ class CodeModelCatalog {
     CodeExecutorOption(value: 'deepseek-v3.1', label: 'DeepSeek V3.1'),
   ];
 
+  /// 可选模型过滤钩子（中国大陆合规入口注入，用于过滤境外未备案预设模型而不耦合商业合规模块）。
+  static bool Function(CodeExecutorOption option)? optionFilter;
+
+  static List<CodeExecutorOption> _applyOptionFilter(
+    List<CodeExecutorOption> options, {
+    bool fallbackToDomestic = false,
+  }) {
+    final filter = optionFilter;
+    if (filter == null) return options;
+    final kept = options.where(filter).toList();
+    if (kept.isNotEmpty || !fallbackToDomestic) return kept;
+    return openCodeFallbackModels.where(filter).toList();
+  }
+
   static List<CodeExecutorOption> fallbackOptionsForExecutor(
     String executorId,
   ) {
     final normalized = executorId.trim().toLowerCase();
-    return switch (normalized) {
+    final raw = switch (normalized) {
       'claude-code' || 'claude' => claudeCodeFallbackModels,
       'antigravity' || 'agy' => antigravityFallbackModels,
       'gemini-cli' || 'gemini' => geminiCliFallbackModels,
@@ -223,6 +196,7 @@ class CodeModelCatalog {
       'codebuddy' => codeBuddyFallbackModels,
       _ => openCodeFallbackModels,
     };
+    return _applyOptionFilter(raw, fallbackToDomestic: true);
   }
 
   static List<CodeExecutorOption> effectiveModelOptions(
@@ -232,7 +206,7 @@ class CodeModelCatalog {
   }) {
     final raw = executor?.modelOptions ?? const <CodeExecutorOption>[];
     final base = raw.isNotEmpty
-        ? raw
+        ? _applyOptionFilter(raw)
         : fallbackOptionsForExecutor(executor?.id ?? executorIdHint);
     final trimmedCurrent = currentModel.trim();
     if (trimmedCurrent.isEmpty ||
@@ -358,6 +332,20 @@ class CodeModelCatalog {
       executorIdHint: executorIdHint,
     );
     if (catalog.isEmpty) return null;
+    final orderedExecs = <CodeExecutor>[
+      ?preferredExecutor,
+      for (final exec in executors)
+        if (exec.id != preferredExecutor?.id && isCoreEngine(exec.id)) exec,
+      for (final exec in executors)
+        if (exec.id != preferredExecutor?.id && !isCoreEngine(exec.id)) exec,
+    ];
+    for (final exec in orderedExecs) {
+      final def = exec.defaultModel.trim();
+      if (def.isEmpty) continue;
+      for (final item in catalog) {
+        if (item.executorId == exec.id && item.value == def) return item;
+      }
+    }
     for (final item in catalog) {
       if (!item.isPresetFallback && item.providerId != 'opencode') {
         return item;
@@ -387,8 +375,11 @@ class CodeModelCatalog {
         : availableExecutors;
 
     final candidates = <(String, String)>[
-      if (_lastSelectedModel.trim().isNotEmpty)
-        (_lastSelectedModel.trim(), _lastSelectedExecutorId.trim()),
+      if (CodeModelRecents.lastSelectedModel.trim().isNotEmpty)
+        (
+          CodeModelRecents.lastSelectedModel.trim(),
+          CodeModelRecents.lastSelectedExecutorId.trim(),
+        ),
       if (fallbackSession != null &&
           fallbackSession.providerModel.trim().isNotEmpty)
         (

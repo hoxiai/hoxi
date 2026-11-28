@@ -245,6 +245,7 @@ class CodeExecutor {
   final List<String> approvalPolicies;
   final List<CodeExecutorOption> modelOptions;
   final List<CodeExecutorOption> reasoningEfforts;
+  final String defaultModel;
 
   const CodeExecutor({
     required this.id,
@@ -258,6 +259,7 @@ class CodeExecutor {
     required this.approvalPolicies,
     this.modelOptions = const [],
     this.reasoningEfforts = const [],
+    this.defaultModel = '',
   });
 
   bool get supportsAutomation => capabilities.contains('automation');
@@ -287,6 +289,9 @@ class CodeExecutor {
               .toList(),
       modelOptions: _executorOptions(json['modelOptions']),
       reasoningEfforts: _executorOptions(json['reasoningEfforts']),
+      defaultModel: (json['defaultModel'] ?? json['default_model'] ?? '')
+          .toString()
+          .trim(),
     );
   }
 }

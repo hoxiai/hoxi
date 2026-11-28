@@ -201,6 +201,31 @@ export function isAutoModel(model?: SelectedModel | null): boolean {
   return Boolean(model && model.providerID === AUTO_PROVIDER_ID && model.modelID);
 }
 
+export function hasActiveAutoPoolRail(): boolean {
+  if (isAutoModel(workspace.selectedModel) || isAutoModel(workspace.defaultAI.model)) {
+    return true;
+  }
+  const cfgModel =
+    typeof workspace.globalConfig?.model === "string"
+      ? workspace.globalConfig.model.trim()
+      : "";
+  if (cfgModel.startsWith(`${AUTO_PROVIDER_ID}/`)) {
+    return true;
+  }
+  if (workspace.recentModels.some((m) => isAutoModel(m))) {
+    return true;
+  }
+  if (workspace.favoriteModels.some((m) => isAutoModel(m))) {
+    return true;
+  }
+  const pools = autoPoolsSignal();
+  for (const [id, pool] of Object.entries(pools)) {
+    if (!(PRESET_AUTO_POOL_IDS as readonly string[]).includes(id)) return true;
+    if (pool?.customized) return true;
+  }
+  return false;
+}
+
 export function getAutoPoolDisplayName(poolID: string): string {
   const pool = autoPoolsSignal()[poolID];
   if (pool?.name && !pool.preset) return pool.name;

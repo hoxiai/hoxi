@@ -562,4 +562,9 @@ export const models: ModelsI18n = {
   freeSetupImportToolBtn: "导入使用",
   freeSetupRescanBtn: "重新检测本机工具",
   freeSetupOfficialBtn: "登录官方账号",
+  defaultBadge: "默认",
+  defaultAndRecent: "默认与最近使用",
+  moreConnectedModels: "更多已连接",
+  viewAllModelsCount: "查看全部模型 ({count})",
+  collapseMoreModels: "收起",
 };

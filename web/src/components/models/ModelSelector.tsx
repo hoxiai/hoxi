@@ -3,14 +3,11 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
 import {
-  Check,
   ChevronDown,
   Cpu,
-  Eye,
   KeyRound,
   Layers,
   Search,
-  Star,
   Zap,
 } from "lucide-solid";
 import {
@@ -19,22 +16,24 @@ import {
   buildOrchestratorVirtualFlattenedModel,
   clampReasoningEffort,
   getEffectiveOrchestratorPair,
+  hasActiveAutoPoolRail,
   inferModelFastModeCapability,
   lookupModelContextLimit,
   inferModelEffortCapabilities,
   isCustomOrConfiguredProvider,
-  isFavoriteModel,
   isNonChatUtilityModelID,
+  isOrchestratorConfigured,
+  isOrchestratorModel,
   OFFICIAL_PROVIDER_ID,
   ORCHESTRATOR_PROVIDER_ID,
   openProviderModal,
-  peekAutoModelTarget,
+  partitionQuickAccessModels,
   peekOrchestratorConcreteModel,
+  resolveConfiguredDefaultModel,
   resolveEffectiveFastMode,
   resolveFavoriteModelEntries,
-  resolveRecentModelEntries,
   selectModel,
-  toggleFavoriteModel,
+  shouldAutoExpandConnectedModels,
   workspace,
   type ConcreteReasoningEffort,
   type ReasoningEffort,
@@ -42,40 +41,29 @@ import {
 import { ProviderIcon } from "../icons";
 import { t } from "../../i18n";
 import {
+  computeModelPopoverBox,
+  effortOptionLabel,
   extractFlattenedModels,
-  formatPricePerMillion,
-  formatTokenLimit,
   getMultiplierBadgeClass,
+  ModelSectionHeading,
   ModelSelectorFooterBar,
+  ModelSelectorItemRow,
   ModelSelectorRail,
+  ModelViewAllButton,
   rankModelSearch,
+  sortConnectedModels,
   type FlattenedModel,
 } from "./model-selector-utils";
 import { ModelDetailsPopover } from "./ModelDetailsPopover";
 import { ModelEmptyState } from "./ModelEmptyState";
-import { ModelProbeBadge, ModelProbeButton } from "./ModelProbeControl";
 import { OrchestratorSelectorRow } from "./OrchestratorSelectorRow";
 import { SelectedModelHoverCard } from "./SelectedModelHoverCard";
-
-function effortOptionLabel(level: ConcreteReasoningEffort): string {
-  switch (level) {
-    case "low":
-      return t("models.effortLow");
-    case "medium":
-      return t("models.effortMedium");
-    case "high":
-      return t("models.effortHigh");
-    case "xhigh":
-      return t("models.effortXHigh");
-    case "max":
-      return t("models.effortMax");
-  }
-}
 
 export default function ModelSelector(props: { openRequest?: number }) {
   const [open, setOpen] = createSignal(false);
   const [triggerHovered, setTriggerHovered] = createSignal(false);
   const [rail, setRail] = createSignal<string>("connected");
+  const [showAllConnected, setShowAllConnected] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [details, setDetails] = createSignal<{ model: FlattenedModel; anchor: HTMLButtonElement } | null>(null);
   const [activeIndex, setActiveIndex] = createSignal(0);
@@ -90,37 +78,7 @@ export default function ModelSelector(props: { openRequest?: number }) {
 
   const updatePopoverPosition = () => {
     if (!triggerBtnRef || typeof window === "undefined") return;
-    const rect = triggerBtnRef.getBoundingClientRect();
-    const gap = 8;
-    const margin = 12;
-    const idealWidth = 520;
-    const idealHeight = 410;
-    const minHeight = 240;
-    const width = Math.min(idealWidth, Math.max(300, window.innerWidth - margin * 2));
-    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
-
-    const headerSafeTop = Math.min(56, Math.max(margin, rect.top - minHeight - gap));
-    const spaceAbove = rect.top - gap - headerSafeTop;
-    const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
-
-    let height = idealHeight;
-    let top = rect.top - gap - idealHeight;
-
-    if (spaceAbove >= idealHeight) {
-      height = idealHeight;
-      top = rect.top - gap - height;
-    } else if (spaceBelow >= idealHeight) {
-      height = idealHeight;
-      top = rect.bottom + gap;
-    } else if (spaceAbove >= spaceBelow) {
-      height = Math.min(idealHeight, Math.max(minHeight, spaceAbove));
-      top = Math.max(margin, rect.top - gap - height);
-    } else {
-      height = Math.min(idealHeight, Math.max(minHeight, spaceBelow));
-      top = Math.min(window.innerHeight - height - margin, rect.bottom + gap);
-    }
-
-    setPopoverBox({ left, top, width, height });
+    setPopoverBox(computeModelPopoverBox(triggerBtnRef.getBoundingClientRect()));
   };
 
   const cancelHoverClose = () => {
@@ -319,13 +277,60 @@ export default function ModelSelector(props: { openRequest?: number }) {
     return resolveEffectiveFastMode(concrete, workspace.fastMode);
   });
 
+  const defaultModel = createMemo(() => resolveConfiguredDefaultModel());
+
+  const isDefaultModel = (item: FlattenedModel) => {
+    const def = defaultModel();
+    return Boolean(def && def.providerID === item.providerID && def.modelID === item.modelID);
+  };
+
+  const allWithAutoModels = createMemo<FlattenedModel[]>(() => [
+    ...autoSystemModels(),
+    ...connectedModels(),
+  ]);
+
+  const resolvedFavoriteModels = createMemo<FlattenedModel[]>(() =>
+    resolveFavoriteModelEntries(allWithAutoModels())
+  );
+
+  const showAutoRail = createMemo(() => hasActiveAutoPoolRail());
+
+  const orchestratorActiveOrConfigured = createMemo(
+    () =>
+      isOrchestratorConfigured(workspace.activeSessionID) ||
+      isOrchestratorModel(workspace.selectedModel)
+  );
+
+  const connectedPartition = createMemo(() =>
+    partitionQuickAccessModels(sortConnectedModels(connectedModels()), allWithAutoModels())
+  );
+
+  const isAllConnectedExpanded = createMemo(
+    () =>
+      showAllConnected() ||
+      shouldAutoExpandConnectedModels(
+        connectedPartition().quick.length,
+        connectedModels().length
+      )
+  );
+
+  createEffect(() => {
+    const r = rail();
+    if (r === "favorites" && resolvedFavoriteModels().length === 0) {
+      setRail("connected");
+    } else if (r === "free" && freeConnectedModels().length === 0) {
+      setRail("connected");
+    } else if (r === AUTO_PROVIDER_ID && !showAutoRail()) {
+      setRail("connected");
+    }
+  });
+
   const filteredModels = createMemo<FlattenedModel[]>(() => {
     const q = query().trim();
     const pool = connectedModels();
-    const allWithAuto = [...autoSystemModels(), ...pool];
 
     if (q) {
-      return rankModelSearch(allWithAuto, q);
+      return rankModelSearch(allWithAutoModels(), q);
     }
 
     const r = rail();
@@ -333,41 +338,46 @@ export default function ModelSelector(props: { openRequest?: number }) {
       return autoSystemModels();
     }
     if (r === "free") {
-      return [...freeConnectedModels()].sort((a, b) => {
-        const aOff = a.providerID === OFFICIAL_PROVIDER_ID;
-        const bOff = b.providerID === OFFICIAL_PROVIDER_ID;
-        if (aOff !== bOff) return aOff ? -1 : 1;
-        const aFav = isFavoriteModel(a.providerID, a.modelID);
-        const bFav = isFavoriteModel(b.providerID, b.modelID);
-        if (aFav !== bFav) return aFav ? -1 : 1;
-        const aPrio = a.source === "runner" || a.isCustom;
-        const bPrio = b.source === "runner" || b.isCustom;
-        if (aPrio !== bPrio) return aPrio ? -1 : 1;
-        return a.providerName.localeCompare(b.providerName);
-      });
+      return sortConnectedModels(freeConnectedModels());
     }
     if (r === "favorites") {
-      return resolveFavoriteModelEntries(allWithAuto);
-    }
-    if (r === "recent") {
-      return resolveRecentModelEntries(allWithAuto);
+      return resolvedFavoriteModels();
     }
     if (r === "connected") {
-      return [...pool].sort((a, b) => {
-        const aOff = a.providerID === OFFICIAL_PROVIDER_ID;
-        const bOff = b.providerID === OFFICIAL_PROVIDER_ID;
-        if (aOff !== bOff) return aOff ? -1 : 1;
-        const aFav = isFavoriteModel(a.providerID, a.modelID);
-        const bFav = isFavoriteModel(b.providerID, b.modelID);
-        if (aFav !== bFav) return aFav ? -1 : 1;
-        const aPrio = a.source === "runner" || a.isCustom;
-        const bPrio = b.source === "runner" || b.isCustom;
-        if (aPrio !== bPrio) return aPrio ? -1 : 1;
-        return a.providerName.localeCompare(b.providerName);
-      });
+      const part = connectedPartition();
+      return isAllConnectedExpanded() ? [...part.quick, ...part.rest] : part.quick;
     }
     return pool.filter((m) => m.providerID === r);
   });
+
+  const showProviderInRow = () =>
+    Boolean(query().trim()) ||
+    rail() === "connected" ||
+    rail() === "free" ||
+    rail() === "favorites" ||
+    rail() === AUTO_PROVIDER_ID;
+
+  const renderModelRow = (item: FlattenedModel, flatIdx: () => number) => (
+    <ModelSelectorItemRow
+      item={item}
+      isSelected={
+        workspace.selectedModel?.providerID === item.providerID &&
+        workspace.selectedModel?.modelID === item.modelID
+      }
+      isDefault={isDefaultModel(item)}
+      isActive={activeIndex() === flatIdx()}
+      showProvider={showProviderInRow()}
+      detailsOpen={details()?.model === item}
+      onHover={() => setActiveIndex(flatIdx())}
+      onSelect={() => {
+        selectModel({ providerID: item.providerID, modelID: item.modelID });
+        setOpen(false);
+      }}
+      onToggleDetails={(anchor) =>
+        setDetails(details()?.model === item ? null : { model: item, anchor })
+      }
+    />
+  );
 
   createEffect(() => {
     if (!open()) {
@@ -392,6 +402,7 @@ export default function ModelSelector(props: { openRequest?: number }) {
     }
     setOpen(next);
     setTriggerHovered(false);
+    setShowAllConnected(false);
     if (next) {
       setActiveIndex(0);
       setTimeout(() => searchInputRef?.focus(), 20);
@@ -555,12 +566,16 @@ export default function ModelSelector(props: { openRequest?: number }) {
             <ModelSelectorRail
               rail={rail()}
               hasQuery={Boolean(query().trim())}
+              quickTotal={connectedPartition().quick.length}
               connectedTotal={connectedModels().length}
+              favoritesTotal={resolvedFavoriteModels().length}
               autoTotal={autoSystemModels().length}
+              showAutoRail={showAutoRail()}
               freeTotal={freeConnectedModels().length}
               providers={connectedProviderRails()}
               onSelectRail={(r) => {
                 setRail(r);
+                if (r === "connected") setShowAllConnected(false);
                 setDetails(null);
                 setActiveIndex(0);
               }}
@@ -588,7 +603,9 @@ export default function ModelSelector(props: { openRequest?: number }) {
                 <Show
                   when={
                     connectedModels().length > 0 &&
-                    ((!query().trim() && (rail() === "connected" || rail() === AUTO_PROVIDER_ID)) ||
+                    ((!query().trim() &&
+                      ((rail() === "connected" && orchestratorActiveOrConfigured()) ||
+                        rail() === AUTO_PROVIDER_ID)) ||
                       /orchestrat|exec|\u7f16\u6392|\u6267\u884c/i.test(query().trim()))
                   }
                 >
@@ -627,139 +644,72 @@ export default function ModelSelector(props: { openRequest?: number }) {
                     </Show>
                   }
                 >
-                  <For each={filteredModels()}>
-                    {(item, idx) => {
-                      const isSelected = () =>
-                        workspace.selectedModel?.providerID === item.providerID &&
-                        workspace.selectedModel?.modelID === item.modelID;
-                      const fav = () => isFavoriteModel(item.providerID, item.modelID);
-                      const ctxText = () => formatTokenLimit(item.contextLimit);
-                      const inPrice = () => formatPricePerMillion(item.inputCost, item.priceCurrency);
-                      const outPrice = () => formatPricePerMillion(item.outputCost, item.priceCurrency);
-                      const subtitleParts = () => {
-                        const parts: string[] = [];
-                        const showProvider =
-                          Boolean(query().trim()) ||
-                          rail() === "connected" ||
-                          rail() === "free" ||
-                          rail() === "favorites" ||
-                          rail() === "recent" ||
-                          rail() === AUTO_PROVIDER_ID;
-                        if (item.providerID === AUTO_PROVIDER_ID && peekAutoModelTarget(item.modelID)) {
-                          parts.push(
-                            `${item.providerName} · ${t("models.autoPoolActiveTarget", {
-                              model: `${peekAutoModelTarget(item.modelID)!.providerID}/${peekAutoModelTarget(item.modelID)!.modelID}`,
-                            })}`
-                          );
-                        } else if (showProvider) {
-                          parts.push(item.providerName);
+                  <Show
+                    when={!query().trim() && rail() === "connected" && connectedPartition().quick.length > 0}
+                    fallback={
+                      <For each={filteredModels()}>
+                        {(item, idx) => renderModelRow(item, idx)}
+                      </For>
+                    }
+                  >
+                    <Show when={connectedPartition().rest.length > 0}>
+                      <ModelSectionHeading
+                        label={t("models.defaultAndRecent")}
+                        count={connectedPartition().quick.length}
+                        icon="clock"
+                      />
+                    </Show>
+                    <For each={connectedPartition().quick}>
+                      {(item, idx) => renderModelRow(item, idx)}
+                    </For>
+                    <Show when={connectedPartition().rest.length > 0}>
+                      <Show
+                        when={isAllConnectedExpanded()}
+                        fallback={
+                          <ModelViewAllButton
+                            count={connectedModels().length}
+                            onClick={() => setShowAllConnected(true)}
+                          />
                         }
-                        if (ctxText()) parts.push(ctxText()!);
-                        if (!item.free && (inPrice() || outPrice())) {
-                          parts.push(`${inPrice() || "-"} / ${outPrice() || "-"}`);
-                        }
-                        return parts;
-                      };
-
-                      return (
-                        <div
-                          onMouseEnter={() => {
-                            setActiveIndex(idx());
+                      >
+                        <ModelSectionHeading
+                          label={t("models.moreConnectedModels")}
+                          count={connectedPartition().rest.length}
+                          spaced
+                          actionLabel={
+                            !shouldAutoExpandConnectedModels(
+                              connectedPartition().quick.length,
+                              connectedModels().length
+                            )
+                              ? t("models.collapseMoreModels")
+                              : undefined
+                          }
+                          onAction={() => {
+                            setShowAllConnected(false);
+                            setActiveIndex(0);
                           }}
-                          class={`group flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 transition-colors cursor-pointer ${
-                            isSelected()
-                              ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
-                              : activeIndex() === idx()
-                              ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                              : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            class="min-w-0 flex-1 text-left cursor-pointer rounded-lg focus-visible:outline focus-visible:outline-[var(--accent-primary)]"
-                            onClick={() => {
-                              selectModel({
-                                providerID: item.providerID,
-                                modelID: item.modelID,
-                              });
-                              setOpen(false);
-                            }}
-                          >
-                            <span class="flex items-center gap-1.5">
-                              <span class="truncate text-[13px] font-medium">
-                                {item.modelName}
-                              </span>
-                              <Show when={item.free}>
-                                <span class="shrink-0 inline-flex items-center rounded bg-[var(--ok-surface)] px-1.5 py-[1px] text-[11px] font-semibold text-[var(--ok-text)]">
-                                  {t("models.freeModel")}
-                                </span>
-                              </Show>
-                              <Show when={item.multiplier}>
-                                <span
-                                  class={`shrink-0 inline-flex items-center rounded px-1.5 py-[1px] font-mono text-[11px] font-semibold ${getMultiplierBadgeClass(
-                                    item.multiplier,
-                                    item.free
-                                  )}`}
-                                >
-                                  {item.multiplier}
-                                </span>
-                              </Show>
-                              <ModelProbeBadge
-                                providerID={item.providerID}
-                                modelID={item.modelID}
-                              />
-                            </span>
-                            <Show when={subtitleParts().length > 0}>
-                              <span class="block truncate text-[11px] text-[var(--text-muted)]">
-                                {subtitleParts().join(" · ")}
-                              </span>
-                            </Show>
-                          </button>
-
-                          <div class="flex items-center gap-1 shrink-0">
-                            <ModelProbeButton
-                              providerID={item.providerID}
-                              modelID={item.modelID}
-                              modelName={item.modelName}
-                              source={item.source}
-                            />
-                            <button
-                              type="button"
-                              aria-haspopup="dialog"
-                              aria-expanded={details()?.model === item}
-                              aria-label={`${t("models.viewDetails")}: ${item.modelName}`}
-                              title={t("models.viewDetails")}
-                              onClick={(e) => {
-                                setDetails(details()?.model === item ? null : { model: item, anchor: e.currentTarget });
-                              }}
-                              class={`rounded-md p-1 text-[var(--text-muted)] transition-opacity hover:bg-[var(--bg-panel)] hover:text-[var(--accent-primary)] focus-visible:outline focus-visible:outline-[var(--accent-primary)] cursor-pointer group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 ${details()?.model === item ? "opacity-100" : "opacity-0"}`}
-                            >
-                              <Eye size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={t(fav() ? "models.removeFavorite" : "models.addFavorite")}
-                              aria-pressed={fav()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleFavoriteModel(item.providerID, item.modelID);
-                              }}
-                              class={`rounded p-1 transition-opacity cursor-pointer ${
-                                fav()
-                                  ? "text-amber-500 opacity-100"
-                                  : "text-[var(--text-faint)] opacity-60 hover:opacity-100 hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              <Star size={12} class={fav() ? "fill-current" : ""} />
-                            </button>
-                            <Show when={isSelected()}>
-                              <Check size={13} class="text-[var(--accent-primary)]" />
-                            </Show>
-                          </div>
-                        </div>
-                      );
-                    }}
-                  </For>
+                        />
+                        <For each={connectedPartition().rest}>
+                          {(item, idx) =>
+                            renderModelRow(item, () => connectedPartition().quick.length + idx())
+                          }
+                        </For>
+                      </Show>
+                    </Show>
+                  </Show>
+                </Show>
+                <Show
+                  when={
+                    connectedModels().length > 0 &&
+                    !query().trim() &&
+                    rail() === "connected" &&
+                    !orchestratorActiveOrConfigured() &&
+                    isAllConnectedExpanded()
+                  }
+                >
+                  <div class="pt-1.5">
+                    <OrchestratorSelectorRow onClosePopover={() => setOpen(false)} />
+                  </div>
                 </Show>
               </div>
 

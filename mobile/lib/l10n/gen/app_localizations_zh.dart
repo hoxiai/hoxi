@@ -1337,10 +1337,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get codeWsModelPickerDefaultSubtitle => '跟随当前执行器默认配置';
 
   @override
+  String get codeWsModelPickerDefaultAndRecent => '默认与最近使用';
+
+  @override
+  String codeWsModelPickerViewAll(int count) {
+    return '查看全部模型 ($count)';
+  }
+
+  @override
+  String get codeWsModelPickerDefaultBadge => '默认';
+
+  @override
   String get codeWsProjectPickerSearchHint => '搜索项目名称或路径…';
 
   @override
   String get codeWsProjectPickerEmpty => '未找到匹配的项目';
+
+  @override
+  String get codeWsProjectPickerRecentBadge => '最近';
 
   @override
   String get chatCameraPermissionDenied => '没有相机或相册权限，没有发送图片';
