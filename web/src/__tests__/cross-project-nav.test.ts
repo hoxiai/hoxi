@@ -12,7 +12,7 @@ import {
   selectRecentCrossProjectSessions,
 } from "../components/layout/cross-project-nav";
 import { stripSubagentTitleSuffix } from "../store/session-title";
-import { sameProjectNavEntries, type ProjectNavEntry } from "../components/layout/left-nav-helpers";
+import { badgeFor, sameProjectNavEntries, type ProjectNavEntry } from "../components/layout/left-nav-helpers";
 import {
   childSubagentIDsFromTurns,
   clearSessionPendingApprovals,
@@ -655,6 +655,78 @@ describe("Cross-project sidebar views", () => {
         assertEqual(
           sameProjectNavEntries([project("/repo-a", "Repo A")], [project("/repo-a", "Renamed")]),
           false,
+        );
+      },
+    );
+  });
+
+  it("prioritizes awaitingReply in badges, attention sections, and recent-task protection", () => {
+    const now = 1_750_000_000_000;
+    const oldTs = now - RECENT_TASKS_WINDOW_MS - 10_000;
+    withWorkspace(
+      {
+        rootDir: "/repo-a",
+        bootstrappingSessions: false,
+        sessions: [
+          session("ses_appr", now, { awaitingReply: true }),
+          session("ses_wait", oldTs, { awaitingReply: true }),
+          session("ses_done", now - 100),
+          session("ses_busy_wait", now - 50, { awaitingReply: true }),
+        ],
+        statusBySession: {
+          ses_busy_wait: { type: "busy" },
+        },
+        unreadCompletedBySession: {
+          ses_wait: true,
+          ses_done: true,
+        },
+        awaitingReplyBySession: {
+          ses_appr: true,
+          ses_wait: true,
+          ses_busy_wait: true,
+        },
+      },
+      () => {
+        const pending = new Set(["ses_appr"]);
+        assertEqual(badgeFor("ses_appr", pending, "idle", true), "approval");
+        assertEqual(badgeFor("ses_busy_wait", pending, "busy", true), "running");
+        assertEqual(badgeFor("ses_wait", pending, "idle", true), "awaiting");
+        assertEqual(badgeFor("ses_done", pending, "idle", false), "completed");
+
+        const items = collectCrossProjectSessions({
+          allProjects: PROJECTS,
+          projectSessions: {},
+          filterQuery: "",
+        });
+        const sections = partitionAttentionSessions(items, pending);
+        assertDeepEqual(
+          sections.map((s) => [s.id, s.items.map((i) => i.session.id)]),
+          [
+            ["approvals", ["ses_appr"]],
+            ["awaiting", ["ses_wait"]],
+            ["completed", ["ses_done"]],
+          ],
+        );
+
+        const recent = selectRecentCrossProjectSessions(items, {
+          now,
+          pendingSessions: pending,
+        });
+        assertEqual(
+          recent.items.some((i) => i.session.id === "ses_wait"),
+          true,
+        );
+
+        // Live false in awaitingReplyBySession must override stale cached SessionInfo.awaitingReply: true.
+        setWorkspace("awaitingReplyBySession", "ses_wait", false);
+        assertEqual(badgeFor("ses_wait", pending, "idle", true), "completed");
+        const clearedSections = partitionAttentionSessions(items, pending);
+        assertDeepEqual(
+          clearedSections.map((s) => [s.id, s.items.map((i) => i.session.id)]),
+          [
+            ["approvals", ["ses_appr"]],
+            ["completed", ["ses_done", "ses_wait"]],
+          ],
         );
       },
     );

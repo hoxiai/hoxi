@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/statusbar"
@@ -61,10 +62,12 @@ var tunnelRoutes = []tunnelRoute{
 	{http.MethodGet, "/api/hoxi/runner/codex/models"},
 
 	// Session plane. Steering is a prompt sent while the session is busy.
+	// PATCH is restricted to title updates and clearing awaitingReply (see tunnelBodyAllowed).
 	{http.MethodGet, "/api/hoxi/sessions"},
 	{http.MethodPost, "/api/hoxi/sessions"},
 	{http.MethodGet, "/api/hoxi/sessions/status"},
 	{http.MethodGet, "/api/hoxi/sessions/*"},
+	{http.MethodPatch, "/api/hoxi/sessions/*"},
 	{http.MethodGet, "/api/hoxi/sessions/*/message"},
 	{http.MethodGet, "/api/hoxi/sessions/*/diff"},
 	{http.MethodPost, "/api/hoxi/sessions/*/prompt"},
@@ -169,6 +172,9 @@ func tunnelRequestAllowed(r *http.Request) bool {
 	if !tunnelRouteAllowed(r.Method, r.URL.Path) {
 		return false
 	}
+	if r.Method == http.MethodPatch && r.URL.Path == "/api/hoxi/sessions/status" {
+		return false
+	}
 	if (r.URL.Path == workAppRegistryPath || r.URL.Path == workAppOverviewPath || strings.HasPrefix(r.URL.Path, workPackageSessionsPrefix)) && r.URL.RawQuery != "" {
 		return false
 	}
@@ -178,7 +184,11 @@ func tunnelRequestAllowed(r *http.Request) bool {
 	return true
 }
 
-const maxTunnelInspectedBody = 16 << 20
+const (
+	maxTunnelInspectedBody     = 16 << 20
+	maxRemoteSessionPatchBytes = 4 << 10
+	maxRemoteSessionTitleRunes = 200
+)
 
 // tunnelMultipartBodyRoute reports whether path is the only route that parses a
 // multipart request body. Anything else is JSON, so the directory guard must
@@ -247,6 +257,9 @@ func readTunnelRequestBody(r *http.Request) ([]byte, bool) {
 // tunnelBodyAllowed rejects request bodies that would turn an allowed route
 // into a desktop-only operation. The body is restored for the real handler.
 func tunnelBodyAllowed(r *http.Request) bool {
+	if r.Method == http.MethodPatch && tunnelPatternMatch("/api/hoxi/sessions/*", r.URL.Path) {
+		return tunnelSessionPatchBodyAllowed(r)
+	}
 	if r.Method != http.MethodPost {
 		return true
 	}
@@ -282,6 +295,101 @@ func tunnelBodyAllowed(r *http.Request) bool {
 		return false
 	}
 	return !body.Push
+}
+
+// tunnelSessionPatchBodyAllowed restricts remote PATCH /api/hoxi/sessions/* to
+// single-field title updates or clearing awaitingReply (false), blocking
+// sandboxMode, commandSandbox, archived, awaitingReply=true, and any unknown
+// or duplicate fields, and re-encodes a sanitized body.
+func tunnelSessionPatchBodyAllowed(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return false
+	}
+	raw, ok := readTunnelRequestBody(r)
+	if !ok {
+		return false
+	}
+	sanitized, ok := parseRemoteSessionPatch(raw)
+	if !ok {
+		return false
+	}
+	r.Body = &bufferedTunnelBody{Reader: bytes.NewReader(sanitized), raw: sanitized}
+	r.ContentLength = int64(len(sanitized))
+	return true
+}
+
+func parseRemoteSessionPatch(raw []byte) ([]byte, bool) {
+	if len(raw) == 0 || len(raw) > maxRemoteSessionPatchBytes {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, false
+	}
+	seenKey := ""
+	var title string
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, false
+		}
+		key, ok := keyTok.(string)
+		if !ok || seenKey != "" {
+			return nil, false
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, false
+		}
+		switch key {
+		case "title":
+			if len(val) == 0 || val[0] != '"' {
+				return nil, false
+			}
+			if err := json.Unmarshal(val, &title); err != nil {
+				return nil, false
+			}
+		case "awaitingReply":
+			if !bytes.Equal(bytes.TrimSpace(val), []byte("false")) {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		seenKey = key
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return nil, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, false
+	}
+	switch seenKey {
+	case "title":
+		title = strings.TrimSpace(title)
+		if title == "" || utf8.RuneCountInString(title) > maxRemoteSessionTitleRunes {
+			return nil, false
+		}
+		for _, r := range title {
+			if r < 0x20 || r == 0x7f {
+				return nil, false
+			}
+		}
+		sanitized, err := json.Marshal(struct {
+			Title string `json:"title"`
+		}{Title: title})
+		if err != nil {
+			return nil, false
+		}
+		return sanitized, true
+	case "awaitingReply":
+		return []byte(`{"awaitingReply":false}`), true
+	default:
+		return nil, false
+	}
 }
 
 func remoteSource(r *http.Request) string {

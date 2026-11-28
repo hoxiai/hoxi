@@ -95,6 +95,11 @@ export function activeSession(): SessionInfo | undefined {
   return workspace.sessions.find((s) => s.id === workspace.activeSessionID);
 }
 
+export function isSessionAwaitingReply(sessionID: string, fallback?: boolean): boolean {
+  const live = workspace.awaitingReplyBySession[sessionID];
+  return live !== undefined ? live : Boolean(fallback);
+}
+
 export function isManagedSession(sessionID?: string | null): boolean {
   if (!sessionID) return false;
   const session = workspace.sessions.find((s) => s.id === sessionID);

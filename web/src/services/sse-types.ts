@@ -30,6 +30,7 @@ export interface SessionInfo {
   runtime?: SessionRuntime;
   mode?: string;
   managed?: boolean;
+  awaitingReply?: boolean;
   sandboxMode?: "local" | "worktree";
   commandSandbox?: boolean;
   readOnlyPaths?: string[];

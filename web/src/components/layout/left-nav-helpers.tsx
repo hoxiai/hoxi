@@ -7,6 +7,7 @@ import {
   isDefaultWorkspacePath,
   isDismissedProjectPath,
   isInvalidProjectPath,
+  isSessionAwaitingReply,
   isWorkSurfacePath,
   normalizeFolderPath,
   normalizeWorkspaceIdentityColor,
@@ -34,7 +35,7 @@ export interface ProjectNavEntry {
   isPinned: boolean;
 }
 
-export type SessionBadge = "running" | "approval" | "completed" | "idle";
+export type SessionBadge = "running" | "approval" | "awaiting" | "completed" | "idle";
 
 export function FolderIcon(props: { open?: boolean; color?: string; class?: string }) {
   const strokeColor = () => {
@@ -191,10 +192,12 @@ export function collectPendingApprovalRoots(surface?: "code" | "work"): Set<stri
 export function badgeFor(
   sessionID: string,
   pendingSessions: Set<string>,
-  status: string | undefined
+  status: string | undefined,
+  awaitingReply?: boolean
 ): SessionBadge {
   if (pendingSessions.has(sessionID)) return "approval";
-  if (status === "busy") return "running";
+  if (status === "busy" || status === "retry") return "running";
+  if (isSessionAwaitingReply(sessionID, awaitingReply)) return "awaiting";
   if (workspace.unreadCompletedBySession[sessionID]) return "completed";
   return "idle";
 }

@@ -5,6 +5,7 @@
 import type { SessionInfo } from "../../services/sse-types";
 import {
   isSessionArchived,
+  isSessionAwaitingReply,
   normalizeFolderPath,
   partitionCachedCodeSessions,
   sessionActivityTime,
@@ -31,7 +32,7 @@ export interface CrossProjectSource {
   filterQuery: string;
 }
 
-export type AttentionSectionID = "approvals" | "completed" | "paused";
+export type AttentionSectionID = "approvals" | "awaiting" | "completed" | "paused";
 
 export interface AttentionSection {
   id: AttentionSectionID;
@@ -140,6 +141,7 @@ export function selectRecentCrossProjectSessions(
       isActiveRow ||
       isRunning(id) ||
       options.pendingSessions.has(id) ||
+      isSessionAwaitingReply(id, item.session.awaitingReply) ||
       Boolean(workspace.unreadCompletedBySession[id]) ||
       Boolean(
         item.subagents?.some(
@@ -211,12 +213,13 @@ export function groupRunningByProject(items: CrossProjectSession[]): RunningGrou
   return Array.from(groups.values());
 }
 
-const ATTENTION_ORDER: AttentionSectionID[] = ["approvals", "completed", "paused"];
+const ATTENTION_ORDER: AttentionSectionID[] = ["approvals", "awaiting", "completed", "paused"];
 
 /**
- * Splits sessions into the three reasons the sidebar should pull the user back:
- * a pending approval, an unread completion, or a stalled turn. Each session
- * appears once, in the most urgent section.
+ * Splits sessions into the reasons the sidebar should pull the user back:
+ * a pending approval, an explicit confirmation prompt awaiting reply, an
+ * unread completion, or a stalled turn. Each session appears once, in the
+ * most urgent section.
  */
 export function partitionAttentionSessions(
   items: CrossProjectSession[],
@@ -224,6 +227,7 @@ export function partitionAttentionSessions(
 ): AttentionSection[] {
   const buckets: Record<AttentionSectionID, CrossProjectSession[]> = {
     approvals: [],
+    awaiting: [],
     completed: [],
     paused: [],
   };
@@ -233,7 +237,9 @@ export function partitionAttentionSessions(
       pendingSessions.has(id) ||
       Boolean(item.subagents?.some((sub) => pendingSessions.has(sub.id)));
     if (hasPendingApproval) buckets.approvals.push(item);
-    else if (workspace.unreadCompletedBySession[id]) buckets.completed.push(item);
+    else if (!isRunning(id) && isSessionAwaitingReply(id, item.session.awaitingReply)) {
+      buckets.awaiting.push(item);
+    } else if (workspace.unreadCompletedBySession[id]) buckets.completed.push(item);
     else if (workspace.stalledSinceBySession[id]) {
       buckets.paused.push(item);
     }

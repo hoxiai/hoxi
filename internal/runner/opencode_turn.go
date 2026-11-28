@@ -422,6 +422,9 @@ func (s *Service) startOpenCodeTurn(rec SessionRecord, mode, modelID, effort, sy
 				}
 			}
 			s.syncSessionMemoryFile(rec.ID)
+			if err == nil && !ap.wasAborted() && !ap.hasPendingError() && !ap.wasRestarting() {
+				s.syncAwaitingReplyAndBroadcast(rec.ID)
+			}
 		}
 		if stallErr := ap.stall.abortError(); stallErr != nil {
 			s.stampAbortedTurnErrorOnStore(rec.ID, stallErr)

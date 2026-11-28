@@ -388,6 +388,7 @@ export interface WorkspaceState {
   interruptedBySession: Record<string, "stopped" | undefined>;
   sessionFinishedAt: Record<string, number>;
   unreadCompletedBySession: Record<string, boolean>;
+  awaitingReplyBySession: Record<string, boolean>;
   queuedPromptsBySession: Record<
     string,
     QueuedPromptItem[]
@@ -592,6 +593,7 @@ const [workspace, rawSetWorkspace] = createStore<WorkspaceState>({
   interruptedBySession: {},
   sessionFinishedAt: {},
   unreadCompletedBySession: {},
+  awaitingReplyBySession: {},
   queuedPromptsBySession: {},
   composerDraftEditBySession: {},
 });

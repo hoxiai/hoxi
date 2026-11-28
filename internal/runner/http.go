@@ -398,7 +398,17 @@ func (s *Service) broadcast(sessionID string, evts ...SSEEvent) {
 				diagnostics.Record(*entry)
 			}
 		}
+		var updatedInfo *SessionInfo
 		s.persistEventToStore(sessionID, evt)
+		if evt.Type == "session.idle" {
+			if info, changed := s.evaluateAwaitingReplyLockedState(sessionID); changed {
+				updatedInfo = &info
+			}
+		} else if evt.Type == "session.error" {
+			if info, changed := s.clearAwaitingReplyState(sessionID); changed {
+				updatedInfo = &info
+			}
+		}
 		s.mu.Lock()
 		evt = s.sseReplay.append(sessionID, evt)
 		for ch, filterSid := range s.subs {
@@ -407,6 +417,12 @@ func (s *Service) broadcast(sessionID string, evts ...SSEEvent) {
 			}
 		}
 		s.mu.Unlock()
+		if updatedInfo != nil {
+			s.broadcast(sessionID, SSEEvent{
+				Type:       "session.updated",
+				Properties: map[string]interface{}{"info": *updatedInfo},
+			})
+		}
 	}
 }
 
@@ -649,6 +665,7 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 	case http.MethodPatch:
 		var body struct {
 			Title          string  `json:"title"`
+			AwaitingReply  *bool   `json:"awaitingReply"`
 			SandboxMode    *string `json:"sandboxMode"`
 			CommandSandbox *bool   `json:"commandSandbox"`
 			Force          bool    `json:"force"`
@@ -683,14 +700,34 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 			writeJSON(w, http.StatusOK, info)
 			return
 		}
-		updated, ok, err := s.store.UpdateMetadata(sessionID, func(rec *SessionMetadata) {
-			if strings.TrimSpace(body.Title) != "" {
-				rec.Title = strings.TrimSpace(body.Title)
-			}
-			if body.Time != nil && body.Time.Archived != nil {
-				rec.ArchivedAt = *body.Time.Archived
-			}
-		})
+		var (
+			updated SessionRecord
+			ok      bool
+			err     error
+		)
+		if body.AwaitingReply != nil && strings.TrimSpace(body.Title) == "" && (body.Time == nil || body.Time.Archived == nil) {
+			updated, ok, _, err = s.store.SetAwaitingReply(sessionID, *body.AwaitingReply)
+		} else {
+			updated, ok, err = s.store.UpdateMetadata(sessionID, func(rec *SessionMetadata) {
+				if nextTitle := strings.TrimSpace(body.Title); nextTitle != "" {
+					rec.Title = nextTitle
+					now := time.Now().UnixMilli()
+					if now <= rec.TitleUpdatedAt {
+						now = rec.TitleUpdatedAt + 1
+					}
+					rec.TitleUpdatedAt = now
+				}
+				if body.AwaitingReply != nil {
+					rec.AwaitingReply = *body.AwaitingReply
+				}
+				if body.Time != nil && body.Time.Archived != nil {
+					rec.ArchivedAt = *body.Time.Archived
+					if *body.Time.Archived > 0 {
+						rec.AwaitingReply = false
+					}
+				}
+			})
+		}
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return

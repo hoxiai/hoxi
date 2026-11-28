@@ -12,7 +12,9 @@ import (
 // Transcript, worktree, runtime and revert mutations retain the full Update path.
 type SessionMetadata struct {
 	Title, ProjectID, ProviderID, ModelID, Mode, ExternalID string
+	TitleUpdatedAt                                          int64
 	ArchivedAt                                              int64
+	AwaitingReply                                           bool
 	ContextTurnCount                                        int
 	ContextPending                                          bool
 	ReadOnlyPaths                                           []string
@@ -41,13 +43,14 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 		rwCopy = append([]string(nil), next.WritablePaths...)
 	}
 	meta := SessionMetadata{Title: next.Title, ProjectID: next.ProjectID, ProviderID: next.ProviderID,
-		ModelID: next.ModelID, Mode: next.Mode, ExternalID: next.ExternalID, ArchivedAt: next.ArchivedAt,
-		ContextTurnCount: next.ContextTurnCount, ContextPending: next.ContextPending,
+		ModelID: next.ModelID, Mode: next.Mode, ExternalID: next.ExternalID, TitleUpdatedAt: next.TitleUpdatedAt, ArchivedAt: next.ArchivedAt,
+		AwaitingReply: next.AwaitingReply, ContextTurnCount: next.ContextTurnCount, ContextPending: next.ContextPending,
 		ReadOnlyPaths: roCopy, WritablePaths: rwCopy, CLISystemDigests: CloneStringSliceMap(next.CLISystemDigests)}
 	fn(&meta)
 	next.Title, next.ProjectID, next.ProviderID = meta.Title, meta.ProjectID, meta.ProviderID
 	next.ModelID, next.Mode, next.ExternalID = meta.ModelID, meta.Mode, meta.ExternalID
-	next.ArchivedAt, next.ContextPending, next.ContextTurnCount = meta.ArchivedAt, meta.ContextPending, meta.ContextTurnCount
+	next.TitleUpdatedAt = meta.TitleUpdatedAt
+	next.ArchivedAt, next.AwaitingReply, next.ContextPending, next.ContextTurnCount = meta.ArchivedAt, meta.AwaitingReply, meta.ContextPending, meta.ContextTurnCount
 	if len(meta.ReadOnlyPaths) > 0 {
 		next.ReadOnlyPaths = append([]string(nil), meta.ReadOnlyPaths...)
 	} else {
@@ -62,6 +65,30 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 	if touch {
 		next.UpdatedAt = time.Now().UnixMilli()
 	}
+	return s.commitMetadataLocked(ss, next)
+}
+
+// SetAwaitingReply updates the follow-up confirmation flag without bumping
+// UpdatedAt so marking or dismissing a session does not reorder session lists.
+func (s *Store) SetAwaitingReply(id string, awaiting bool) (SessionRecord, bool, bool, error) {
+	ss := s.lockSession(id, false)
+	if ss == nil {
+		return SessionRecord{}, false, false, nil
+	}
+	defer s.finishSession(ss)
+	if awaiting && (ss.rec.ArchivedAt > 0 || ss.rec.Subagent || ss.rec.ParentID != "") {
+		awaiting = false
+	}
+	if ss.rec.AwaitingReply == awaiting {
+		return metadataOnly(ss.rec), true, false, nil
+	}
+	next := ss.rec
+	next.AwaitingReply = awaiting
+	rec, ok, err := s.commitMetadataLocked(ss, next)
+	return rec, ok, err == nil, err
+}
+
+func (s *Store) commitMetadataLocked(ss *storedSession, next SessionRecord) (SessionRecord, bool, error) {
 	ss.diskMu.Lock()
 	defer ss.diskMu.Unlock()
 	s.applyPersistResultLocked(ss)

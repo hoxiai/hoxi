@@ -23,7 +23,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/runner/codebuddy/models"},
 		{get, "/api/hoxi/runner/codex/models"},
 		{get, "/api/hoxi/sessions"}, {post, "/api/hoxi/sessions"}, {get, "/api/hoxi/sessions/status"},
-		{get, "/api/hoxi/sessions/ses_1"}, {get, "/api/hoxi/sessions/ses_1/message"},
+		{get, "/api/hoxi/sessions/ses_1"}, {http.MethodPatch, "/api/hoxi/sessions/ses_1"}, {get, "/api/hoxi/sessions/ses_1/message"},
 		{get, "/api/hoxi/sessions/ses_1/diff"},
 		{post, "/api/hoxi/sessions/ses_1/prompt"}, {post, "/api/hoxi/sessions/ses_1/prompt_async"},
 		{post, "/api/hoxi/sessions/ses_1/runtime"},
@@ -140,7 +140,9 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{post, "/api/hoxi/work/ext/calc"}, {post, "/api/hoxi/work/ext/audit"},
 		{get, "/api/hoxi/sessions//message"}, {get, "/api/hoxi/sessions/"},
 		// Methods are part of the allow-list.
-		{http.MethodPatch, "/api/hoxi/sessions/ses_1"}, {http.MethodDelete, "/api/hoxi/sessions/ses_1"},
+		{http.MethodPatch, "/api/hoxi/sessions"}, {http.MethodPatch, "/api/hoxi/sessions/"},
+		{http.MethodPatch, "/api/hoxi/sessions/ses_1/message"}, {http.MethodPut, "/api/hoxi/sessions/ses_1"},
+		{http.MethodDelete, "/api/hoxi/sessions/ses_1"},
 		{post, "/api/hoxi/sessions/ses_1/message"}, {get, "/api/hoxi/permission/per_1/reply"},
 		{post, "/api/hoxi/event"}, {post, "/file/content"}, {post, "/api/hoxi/file/list"},
 		{http.MethodOptions, "/api/hoxi/sessions"}, {http.MethodHead, "/healthz"}, {get, "/api/hoxi/worktree/commit"},
@@ -583,5 +585,134 @@ func TestNormalizeRemoteLegacyCoreRuntimeWhenDaemonless(t *testing.T) {
 	gotWork, _ := io.ReadAll(workReq.Body)
 	if err := json.Unmarshal(gotWork, &normalizedBody); err != nil || normalizedBody.Runtime != "native" {
 		t.Fatalf("daemonless work app-sessions normalize = %s (err=%v), want runtime=native", string(gotWork), err)
+	}
+}
+
+func TestTunnelSessionPatchAllowsTitleOnly(t *testing.T) {
+	tooLong := strings.Repeat("字", maxRemoteSessionTitleRunes+1)
+	cases := []struct {
+		name string
+		body string
+		want bool
+		out  string
+	}{
+		{"valid cjk", `{"title":"修复移动端会话标题"}`, true, `{"title":"修复移动端会话标题"}`},
+		{"trimmed title", `{"title":"  Renamed from mobile  "}`, true, `{"title":"Renamed from mobile"}`},
+		{"max length", `{"title":"` + strings.Repeat("a", maxRemoteSessionTitleRunes) + `"}`, true, `{"title":"` + strings.Repeat("a", maxRemoteSessionTitleRunes) + `"}`},
+		{"clear awaitingReply", `{"awaitingReply":false}`, true, `{"awaitingReply":false}`},
+		{"clear awaitingReply spaced", `{ "awaitingReply" : false }`, true, `{"awaitingReply":false}`},
+		{"set awaitingReply true denied", `{"awaitingReply":true}`, false, ""},
+		{"string awaitingReply denied", `{"awaitingReply":"false"}`, false, ""},
+		{"null awaitingReply denied", `{"awaitingReply":null}`, false, ""},
+		{"uppercase awaitingReply denied", `{"AWAITINGREPLY":false}`, false, ""},
+		{"mixed title and awaitingReply denied", `{"title":"ok","awaitingReply":false}`, false, ""},
+		{"duplicate awaitingReply denied", `{"awaitingReply":false,"awaitingReply":false}`, false, ""},
+		{"sandboxMode denied", `{"title":"ok","sandboxMode":"local"}`, false, ""},
+		{"sandboxMode only denied", `{"sandboxMode":"worktree"}`, false, ""},
+		{"commandSandbox denied", `{"title":"ok","commandSandbox":false}`, false, ""},
+		{"archive denied", `{"title":"ok","time":{"archived":1700000000}}`, false, ""},
+		{"force flag denied", `{"title":"ok","force":true}`, false, ""},
+		{"unknown field denied", `{"title":"ok","extra":1}`, false, ""},
+		{"uppercase key denied", `{"TITLE":"ok"}`, false, ""},
+		{"duplicate title denied", `{"title":"a","title":"b"}`, false, ""},
+		{"trailing json denied", `{"title":"a"}{"sandboxMode":"local"}`, false, ""},
+		{"empty title denied", `{"title":""}`, false, ""},
+		{"blank title denied", `{"title":"   "}`, false, ""},
+		{"null title denied", `{"title":null}`, false, ""},
+		{"non-string title denied", `{"title":123}`, false, ""},
+		{"newline denied", `{"title":"line1\nline2"}`, false, ""},
+		{"control char denied", `{"title":"bad\u0000char"}`, false, ""},
+		{"over length denied", `{"title":"` + tooLong + `"}`, false, ""},
+		{"empty object denied", `{}`, false, ""},
+		{"empty body denied", ``, false, ""},
+		{"malformed json denied", `{"title":"broken`, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := localRequest(http.MethodPatch, "/api/hoxi/sessions/ses_nat_1", strings.NewReader(tc.body))
+			if got := tunnelBodyAllowed(r); got != tc.want {
+				t.Fatalf("tunnelBodyAllowed(%s) = %v, want %v", tc.body, got, tc.want)
+			}
+			if tc.want {
+				restored, _ := io.ReadAll(r.Body)
+				if string(restored) != tc.out {
+					t.Fatalf("sanitized body = %q, want %q", restored, tc.out)
+				}
+			}
+		})
+	}
+
+	ws, outside := t.TempDir(), t.TempDir()
+	t.Setenv("HOXI_SESSION_STORE_DIR", t.TempDir())
+	g := New(0, "", ws, nil, nil)
+	t.Cleanup(g.CloseBrowser)
+	t.Cleanup(g.runner.CloseAll)
+
+	createRec := httptest.NewRecorder()
+	createBody, _ := json.Marshal(map[string]any{"title": "新会话", "directory": ws, "sandboxMode": "local"})
+	g.serveTunnelRequest(createRec, localRequest(http.MethodPost, "/api/hoxi/sessions", bytes.NewReader(createBody)))
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create session = %d %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("decode created session: %v %s", err, createRec.Body.String())
+	}
+
+	okRec := httptest.NewRecorder()
+	g.serveTunnelRequest(okRec, localRequest(http.MethodPatch, "/api/hoxi/sessions/"+created.ID+"?directory="+ws, strings.NewReader(`{"title":"手机改的标题"}`)))
+	var patched1 struct {
+		Title          string `json:"title"`
+		TitleUpdatedAt int64  `json:"titleUpdatedAt"`
+	}
+	if okRec.Code != http.StatusOK || json.Unmarshal(okRec.Body.Bytes(), &patched1) != nil || patched1.Title != "手机改的标题" || patched1.TitleUpdatedAt <= 0 {
+		t.Fatalf("remote title PATCH #1 = %d %s", okRec.Code, okRec.Body.String())
+	}
+
+	okRec2 := httptest.NewRecorder()
+	g.serveTunnelRequest(okRec2, localRequest(http.MethodPatch, "/api/hoxi/sessions/"+created.ID+"?directory="+ws, strings.NewReader(`{"title":"手机二次改名"}`)))
+	var patched2 struct {
+		Title          string `json:"title"`
+		TitleUpdatedAt int64  `json:"titleUpdatedAt"`
+	}
+	if okRec2.Code != http.StatusOK || json.Unmarshal(okRec2.Body.Bytes(), &patched2) != nil || patched2.Title != "手机二次改名" || patched2.TitleUpdatedAt <= patched1.TitleUpdatedAt {
+		t.Fatalf("remote title PATCH #2 = %d %s (prev ts=%d)", okRec2.Code, okRec2.Body.String(), patched1.TitleUpdatedAt)
+	}
+
+	for _, denied := range []struct {
+		path        string
+		body        string
+		contentType string
+	}{
+		{"/api/hoxi/sessions/" + created.ID + "?directory=" + ws, `{"title":"hack","sandboxMode":"worktree"}`, "application/json"},
+		{"/api/hoxi/sessions/" + created.ID + "?directory=" + ws, `{"title":"hack","time":{"archived":1}}`, "application/json"},
+		{"/api/hoxi/sessions/" + created.ID + "?directory=" + ws, `{"awaitingReply":true}`, "application/json"},
+		{"/api/hoxi/sessions/" + created.ID + "?directory=" + ws, `{"title":"hack","awaitingReply":false}`, "application/json"},
+		{"/api/hoxi/sessions/" + created.ID + "?directory=" + ws, `{"sandboxMode":"local"}`, "multipart/form-data; boundary=x"},
+		{"/api/hoxi/sessions/" + created.ID + "?directory=" + outside, `{"title":"outside"}`, "application/json"},
+		{"/api/hoxi/sessions/status", `{"title":"nope"}`, "application/json"},
+	} {
+		rec := httptest.NewRecorder()
+		req := localRequest(http.MethodPatch, denied.path, strings.NewReader(denied.body))
+		req.Header.Set("Content-Type", denied.contentType)
+		g.serveTunnelRequest(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("PATCH %s (%s) = %d %s, want 403", denied.path, denied.body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify remote PATCH {"awaitingReply":false} succeeds end-to-end.
+	clearRec := httptest.NewRecorder()
+	g.serveTunnelRequest(clearRec, localRequest(http.MethodPatch, "/api/hoxi/sessions/"+created.ID+"?directory="+ws, strings.NewReader(`{"awaitingReply":false}`)))
+	if clearRec.Code != http.StatusOK || strings.Contains(clearRec.Body.String(), `"awaitingReply":true`) {
+		t.Fatalf("remote awaitingReply clear PATCH = %d %s", clearRec.Code, clearRec.Body.String())
+	}
+
+	getRec := httptest.NewRecorder()
+	g.serveTunnelRequest(getRec, localRequest(http.MethodGet, "/api/hoxi/sessions/"+created.ID+"?directory="+ws, nil))
+	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), `"title":"手机二次改名"`) {
+		t.Fatalf("session title altered by denied PATCH: %d %s", getRec.Code, getRec.Body.String())
 	}
 }

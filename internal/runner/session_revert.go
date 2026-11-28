@@ -57,13 +57,16 @@ func (s *Service) recordTurnSnapshot(sessionID, messageID string) {
 		snap, err = worktree.CreateSnapshot(rec.WorktreePath)
 	}
 	hadRevert := false
+	hadAwaitingReply := false
 	updated, updatedOK, _ := s.store.Update(sessionID, func(r *SessionRecord) {
 		hadRevert = r.Revert != nil
+		hadAwaitingReply = r.AwaitingReply
 		r.Revert = nil
 		r.RevertedTurns = nil
 		r.RevertSnapshot = ""
 		r.RevertPaths = nil
 		r.RevertScope = ""
+		r.AwaitingReply = false
 		if err == nil && snap != "" {
 			if r.Snapshots == nil {
 				r.Snapshots = make(map[string]string)
@@ -71,7 +74,7 @@ func (s *Service) recordTurnSnapshot(sessionID, messageID string) {
 			r.Snapshots[messageID] = snap
 		}
 	})
-	if updatedOK && hadRevert {
+	if updatedOK && (hadRevert || hadAwaitingReply) {
 		info := s.sessionInfo(updated)
 		s.broadcast(sessionID, SSEEvent{
 			Type:       "session.updated",
@@ -211,6 +214,7 @@ func (s *Service) handleSessionRevert(w http.ResponseWriter, r *http.Request, se
 		PartID:      body.PartID,
 		CodeChanged: codeChanged,
 	}
+	rec.AwaitingReply = !rec.Subagent && rec.ParentID == "" && rec.ArchivedAt == 0 && sessionTurnsNeedReply(rec.Turns)
 	rec.UpdatedAt = time.Now().UnixMilli()
 
 	payload := map[string]interface{}{"messageID": body.MessageID}
@@ -265,6 +269,7 @@ func (s *Service) handleSessionUnrevert(w http.ResponseWriter, r *http.Request, 
 	rec.RevertSnapshot = ""
 	rec.RevertPaths = nil
 	rec.RevertScope = ""
+	rec.AwaitingReply = !rec.Subagent && rec.ParentID == "" && rec.ArchivedAt == 0 && sessionTurnsNeedReply(rec.Turns)
 	rec.UpdatedAt = time.Now().UnixMilli()
 
 	if err := s.commitSessionRevert(r.Context(), previous, &rec, change, "unrevert", map[string]interface{}{}); err != nil {

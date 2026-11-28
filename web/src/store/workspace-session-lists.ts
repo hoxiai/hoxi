@@ -5,7 +5,7 @@ import { filterProjectSessions, indexSessions, setCachedProjectSessions } from "
 import { findWorkspaceProfileByDir, isInvalidProjectPath, normalizeFolderPath } from "./workspace-folders";
 import { bootstrapProjectSessions, loadProjects } from "./workspace-projects";
 import { isSessionDeleted } from "./session-query";
-import { workspace } from "./workspace-state";
+import { setWorkspace, workspace } from "./workspace-state";
 
 const BACKGROUND_LOAD_CONCURRENCY = 2;
 
@@ -62,6 +62,12 @@ export function createProjectSessionLists() {
           setCachedProjectSessions(path, owned);
           batch(() => {
             indexSessions(indexedInput);
+            for (const info of indexedInput) {
+              const next = Boolean(info.awaitingReply);
+              if (Boolean(workspace.awaitingReplyBySession[info.id]) !== next) {
+                setWorkspace("awaitingReplyBySession", info.id, next);
+              }
+            }
             setSessions((prev) => ({ ...prev, [path]: owned }));
           });
         }

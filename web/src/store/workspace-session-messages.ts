@@ -350,6 +350,7 @@ export async function dispatchSessionPrompt(
       markSessionPromptDispatched(sessionID);
       recordPromptDispatched(sessionID, effectiveModel?.providerID, effectiveModel?.modelID);
       setWorkspace("statusBySession", sessionID, { type: "busy" });
+      setWorkspace("awaitingReplyBySession", sessionID, false);
       if (options?.followTimeline !== false) requestTimelineFollow(sessionID);
     });
   };

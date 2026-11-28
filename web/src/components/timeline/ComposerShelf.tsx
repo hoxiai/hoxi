@@ -55,6 +55,7 @@ import ChangedFilesSummary from "./ChangedFilesSummary";
 import { ConvoyFinalizeBadge, ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
 import PendingRequestRecoveryBanner from "./PendingRequestRecoveryBanner";
 import PlanFollowupBar from "./PlanFollowupBar";
+import AwaitingReplyBanner from "./AwaitingReplyBanner";
 import RevertBanner from "./RevertBanner";
 import TaskProgressCard from "./TaskProgressCard";
 import { collectCycleChangedFiles } from "./tool-card-state";
@@ -260,6 +261,7 @@ export default function ComposerShelf() {
       {/* Context chips share one shelf with the compact task entry on the right. */}
       <div class="flex items-center gap-2">
         <div class="mb-2 flex min-w-0 flex-1 items-center justify-center gap-2 flex-wrap empty:hidden">
+          <AwaitingReplyBanner />
           <RevertBanner />
           <PlanFollowupBar />
           <ChangedFilesSummary files={changedFiles()} variant="pill" />

@@ -114,6 +114,9 @@ export function syncSessionFieldsInPlace(target: SessionInfo, source: SessionInf
   if (target.parentID !== source.parentID) target.parentID = source.parentID;
   if (target.runtime !== source.runtime) target.runtime = source.runtime;
   if (target.managed !== source.managed) target.managed = source.managed;
+  if (Boolean(target.awaitingReply) !== Boolean(source.awaitingReply)) {
+    target.awaitingReply = source.awaitingReply ? true : undefined;
+  }
   if (target.modelID !== source.modelID) target.modelID = source.modelID;
   if (target.providerID !== source.providerID) target.providerID = source.providerID;
   if (target.sandboxMode !== source.sandboxMode) target.sandboxMode = source.sandboxMode;
@@ -163,9 +166,27 @@ function syncWorktreeMetaFromSession(state: typeof workspace, info: SessionInfo)
   }
 }
 
+export function syncSessionAwaitingReply(info: SessionInfo | undefined | null): void {
+  if (!info?.id) return;
+  const next = Boolean(info.awaitingReply);
+  if (Boolean(workspace.awaitingReplyBySession[info.id]) !== next) {
+    setWorkspace("awaitingReplyBySession", info.id, next);
+  }
+}
+
+export function syncSessionsAwaitingReply(list: readonly SessionInfo[] | undefined | null): void {
+  if (!Array.isArray(list) || list.length === 0) return;
+  batch(() => {
+    for (const info of list) {
+      syncSessionAwaitingReply(info);
+    }
+  });
+}
+
 export function reconcileSessionsInPlace(incomingList: SessionInfo[]): void {
   batch(() => {
     indexSessions(incomingList);
+    syncSessionsAwaitingReply(incomingList);
     setWorkspace(
       produce((state) => {
         const existingById = new Map(state.sessions.map((s) => [s.id, s]));
@@ -223,6 +244,7 @@ export function replaceSession(info: SessionInfo) {
   if (isSessionDeleted(info.id)) return;
   registerRunnerSessions([info]);
   indexSession(info);
+  syncSessionAwaitingReply(info);
   if (info.sandboxMode && info.directory) {
     setWorkspace(produce((state) => syncWorktreeMetaFromSession(state, info)));
   }
@@ -305,7 +327,9 @@ export function replaceSessionFromEvent(info: SessionInfo, eventDirectory?: stri
 export function indexSessionFromEvent(info: SessionInfo, eventDirectory?: string): void {
   if (!info?.id) return;
   const directory = info.directory || eventDirectory;
-  indexSession(directory ? { ...info, directory } : info);
+  const normalized = directory ? { ...info, directory } : info;
+  indexSession(normalized);
+  syncSessionAwaitingReply(normalized);
 }
 
 // Idle turns an empty snapshot proves stale (cache seeds); busy sessions may still be persisting.
@@ -635,6 +659,7 @@ export function purgeSessionsFromStoreState(
     delete state.stalledSinceBySession[id];
     delete state.sessionFinishedAt[id];
     delete state.unreadCompletedBySession[id];
+    delete state.awaitingReplyBySession[id];
     delete state.diffsBySession[id];
     delete state.worktreeDiffsBySession[id];
     delete state.worktreeBySession[id];

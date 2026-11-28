@@ -413,13 +413,19 @@ export function focusFirstAttentionSession(
     return;
   }
 
-  const candidate = workspace.sessions.find(
-    (s) =>
-      !s.parentID &&
-      !isSessionArchived(s) &&
-      (!filterSurface || (s.surface || (isWorkSurfacePath(s.directory) ? "work" : "code")) === filterSurface) &&
-      Boolean(workspace.unreadCompletedBySession[s.id])
-  );
+  const matchesSurface = (s: (typeof workspace.sessions)[number]) =>
+    !s.parentID &&
+    !isSessionArchived(s) &&
+    (!filterSurface || (s.surface || (isWorkSurfacePath(s.directory) ? "work" : "code")) === filterSurface);
+  const candidate =
+    workspace.sessions.find((s) => {
+      if (!matchesSurface(s)) return false;
+      const live = workspace.awaitingReplyBySession[s.id];
+      return live !== undefined ? live : Boolean(s.awaitingReply);
+    }) ??
+    workspace.sessions.find(
+      (s) => matchesSurface(s) && Boolean(workspace.unreadCompletedBySession[s.id])
+    );
   if (candidate) {
     openSessionDeepLink({
       sessionID: candidate.id,

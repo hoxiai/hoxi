@@ -82,6 +82,7 @@ export function applyManagedStatusSnapshot(
         }
         state.statusBySession[sid] = { type: "busy" };
         state.unreadCompletedBySession[sid] = false;
+        state.awaitingReplyBySession[sid] = false;
         state.stalledSinceBySession[sid] = 0;
       }
       for (const [sid, current] of Object.entries(state.statusBySession)) {

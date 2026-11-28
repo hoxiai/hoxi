@@ -306,6 +306,7 @@ export function RunningNavView(props: CrossProjectNavProps) {
 
 const ATTENTION_LABELS: Record<AttentionSectionID, () => string> = {
   approvals: () => t("leftNav.attentionApprovals"),
+  awaiting: () => t("leftNav.attentionAwaitingReply"),
   completed: () => t("leftNav.attentionCompleted"),
   paused: () => t("leftNav.attentionPaused"),
 };

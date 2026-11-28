@@ -181,6 +181,7 @@ type SessionInfo struct {
 	ScheduleID     string               `json:"scheduleID,omitempty"`
 	Surface        string               `json:"surface,omitempty"`
 	Title          string               `json:"title"`
+	TitleUpdatedAt int64                `json:"titleUpdatedAt,omitempty"`
 	Version        string               `json:"version,omitempty"`
 	Time           SessionTime          `json:"time"`
 	Runtime        string               `json:"runtime"`
@@ -195,6 +196,7 @@ type SessionInfo struct {
 	DeniedTools    []string             `json:"deniedTools,omitempty"`
 	Branch         string               `json:"branch,omitempty"`
 	Managed        bool                 `json:"managed,omitempty"`
+	AwaitingReply  bool                 `json:"awaitingReply,omitempty"`
 	Revert         *SessionRevert       `json:"revert,omitempty"`
 	Capabilities   *SessionCapabilities `json:"capabilities,omitempty"`
 }
@@ -353,9 +355,11 @@ type SessionRecord struct {
 	ProviderID     string         `json:"providerID"`
 	Mode           string         `json:"mode,omitempty"`
 	Title          string         `json:"title"`
+	TitleUpdatedAt int64          `json:"titleUpdatedAt,omitempty"`
 	CreatedAt      int64          `json:"createdAt"`
 	UpdatedAt      int64          `json:"updatedAt"`
 	ArchivedAt     int64          `json:"archivedAt,omitempty"`
+	AwaitingReply  bool           `json:"awaitingReply,omitempty"`
 	Turns          []MessageTurn  `json:"turns,omitempty"`
 	Revert         *SessionRevert `json:"revert,omitempty"`
 	RevertedTurns  []MessageTurn  `json:"revertedTurns,omitempty"`
@@ -425,6 +429,7 @@ func (r SessionRecord) ToSessionInfoForMode(openCodeUp bool) SessionInfo {
 		ProjectID:      strings.TrimSpace(r.ProjectID),
 		Directory:      dir,
 		Title:          r.Title,
+		TitleUpdatedAt: r.TitleUpdatedAt,
 		Time:           SessionTime{Created: r.CreatedAt, Updated: r.UpdatedAt, Archived: r.ArchivedAt},
 		Runtime:        r.Runtime,
 		Mode:           r.Mode,
@@ -437,6 +442,7 @@ func (r SessionRecord) ToSessionInfoForMode(openCodeUp bool) SessionInfo {
 		WritablePaths:  writablePaths,
 		DeniedTools:    deniedTools,
 		Branch:         r.Branch,
+		AwaitingReply:  r.AwaitingReply,
 		Revert:         r.Revert,
 		Capabilities:   &caps,
 	}

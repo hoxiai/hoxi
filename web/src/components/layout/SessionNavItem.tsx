@@ -1,8 +1,9 @@
 // web/src/components/layout/SessionNavItem.tsx
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Bot, ImageDown, Pencil, ShieldAlert, Square } from "lucide-solid";
+import { Bot, Check, ImageDown, Pencil, ShieldAlert, Square } from "lucide-solid";
 import {
   countRunningSubagents,
+  dismissSessionAwaitingReply,
   getSubagentVisibleLimit,
   isPlaceholderSessionTitle,
   isSubagentDrawerExpanded,
@@ -119,7 +120,10 @@ export function SessionNavItem(props: SessionNavItemProps) {
   const isBusy = () => status() === "busy" || status() === "retry";
   const queuedCount = () =>
     workspace.queuedPromptsBySession[props.session.id]?.length ?? 0;
-  const badge = () => badgeFor(props.session.id, props.pendingSessions, status());
+  const badge = () =>
+    props.isArchived
+      ? "idle"
+      : badgeFor(props.session.id, props.pendingSessions, status(), props.session.awaitingReply);
   const canQuickReview = () => badge() === "approval" && !isEffectiveActive();
   const quickReviewOpen = () =>
     canQuickReview() && isQuickApprovalPopoverOpen({ sessionID: props.session.id });
@@ -259,7 +263,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
                 ? "bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium"
                 : expanded() && hasActiveSubagent()
                   ? "bg-[var(--bg-selected)]/45 text-[var(--text-primary)] hover:bg-[var(--bg-selected)]/70"
-                  : badge() === "completed"
+                  : badge() === "completed" || badge() === "awaiting"
                     ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]"
         }`}
@@ -292,6 +296,12 @@ export function SessionNavItem(props: SessionNavItemProps) {
                   <span class="w-2 h-2 rounded-full bg-[var(--warn)] animate-pulse" />
                 </button>
               </Show>
+            </Show>
+            <Show when={badge() === "awaiting"}>
+              <span
+                class="shrink-0 w-2 h-2 rounded-full border-[1.5px] border-[var(--warn)] bg-[var(--warn-surface)]"
+                title={t("leftNav.awaitingReplyBadge")}
+              />
             </Show>
             <Show when={badge() === "completed"}>
               <span
@@ -337,6 +347,15 @@ export function SessionNavItem(props: SessionNavItemProps) {
                     <Icon name="branch" size="small" class="w-3 h-3" />
                   </Show>
                   <span class="truncate">{wt()?.branch}</span>
+                </span>
+              </Show>
+
+              <Show when={badge() === "awaiting"}>
+                <span
+                  class="inline-flex items-center rounded border border-[var(--warn-border)]/75 bg-[var(--warn-surface)] px-1 py-0.2 font-sans text-[10px] font-medium leading-tight text-[var(--warn-text)] shrink-0"
+                  title={t("leftNav.awaitingReplyBadge")}
+                >
+                  {t("leftNav.awaitingReplyPill")}
                 </span>
               </Show>
 
@@ -439,6 +458,19 @@ export function SessionNavItem(props: SessionNavItemProps) {
                     >
                       <ShieldAlert size={11} class="shrink-0" />
                       <span>{t("leftNav.quickReviewShort")}</span>
+                    </button>
+                  </Show>
+                  <Show when={badge() === "awaiting"}>
+                    <button
+                      type="button"
+                      class="inline-flex h-5 w-5 items-center justify-center rounded-md text-[var(--warn-text)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        void dismissSessionAwaitingReply(props.session.id, props.session.directory);
+                      }}
+                      title={t("leftNav.dismissAwaitingReplyTooltip")}
+                    >
+                      <Check size={11.5} class="shrink-0 block" />
                     </button>
                   </Show>
                   <button

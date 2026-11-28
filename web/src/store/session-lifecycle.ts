@@ -95,6 +95,40 @@ export async function renameSessionTitle(
   }
 }
 
+export async function dismissSessionAwaitingReply(
+  sessionID: string,
+  directory?: string
+): Promise<void> {
+  if (!sessionID) return;
+  const existing = workspace.sessions.find((s) => s.id === sessionID);
+  const wasAwaiting = Boolean(workspace.awaitingReplyBySession[sessionID] || existing?.awaitingReply);
+  const targetDir =
+    directory || existing?.directory || sessionDirectory(sessionID) || workspace.rootDir || undefined;
+
+  setWorkspace("awaitingReplyBySession", sessionID, false);
+  setWorkspace(
+    produce((state) => {
+      const target = state.sessions.find((s) => s.id === sessionID);
+      if (target) target.awaitingReply = undefined;
+    })
+  );
+  try {
+    const updated = await hoxiAPI.dismissSessionAwaitingReply(sessionID, targetDir);
+    if (updated?.id) replaceSession(updated);
+  } catch (err) {
+    console.warn("dismiss awaitingReply backend sync warning:", err);
+    if (wasAwaiting) {
+      setWorkspace("awaitingReplyBySession", sessionID, true);
+      setWorkspace(
+        produce((state) => {
+          const target = state.sessions.find((s) => s.id === sessionID);
+          if (target) target.awaitingReply = true;
+        })
+      );
+    }
+  }
+}
+
 export async function archiveSession(sessionID: string, directory?: string): Promise<void> {
   const existing = workspace.sessions.find((s) => s.id === sessionID);
   const targetDir =
@@ -109,8 +143,10 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
   const now = Date.now();
   setWorkspace(
     produce((state) => {
+      state.awaitingReplyBySession[sessionID] = false;
       const target = state.sessions.find((s) => s.id === sessionID);
       if (target) {
+        target.awaitingReply = undefined;
         if (!target.time) target.time = { created: now, updated: now, archived: now };
         else target.time.archived = now;
       }

@@ -366,6 +366,7 @@ function DesktopApp() {
                   recentLocalTurnEnded.delete(sid);
                 }
                 setWorkspace("unreadCompletedBySession", sid, false);
+                setWorkspace("awaitingReplyBySession", sid, false);
               } else if (evt.properties.status.type === "idle") {
                 if (lastPromptDispatchedAt(sid) > 0) {
                   recentLocalTurnEnded.set(sid, Date.now());

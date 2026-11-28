@@ -17,6 +17,8 @@ export const timeline: TimelineI18n = {
   pendingRequestConfirmUnlockBtn: "确认解除",
   pendingRequestUnlockConfirmHint: "我已检查对话与工作区状态，确认解除发送锁定且不会自动重发上一条请求",
   pendingRequestResetConfirmHint: "清除本地损坏的待核对记录后即可恢复发送，系统不会自动重发之前的任何请求",
+  awaitingReplyBanner: "AI 正在等待你的确认，回复后将继续处理",
+  dismissAwaitingReply: "标记已处理",
   exportSessionFailed: "导出 {session} 失败：{error}\n未保存任何文件，请重试",
   loadEarlierSteps: "加载之前的 {count} 个步骤",
   scrollToBottom: "回到底部",

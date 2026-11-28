@@ -412,6 +412,13 @@ export const hoxiAPI = {
     });
   },
 
+  dismissSessionAwaitingReply(sessionID: string, directory?: string): Promise<SessionInfo> {
+    return requestJSON(withDir(sessionPath(sessionID), directory), {
+      method: "PATCH",
+      body: JSON.stringify({ awaitingReply: false }),
+    });
+  },
+
   async switchSessionRuntime(
     sessionID: string,
     runtime: SessionRuntime,

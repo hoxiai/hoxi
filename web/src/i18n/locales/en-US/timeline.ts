@@ -16,6 +16,8 @@ export const timeline = {
   pendingRequestConfirmUnlockBtn: "Confirm unlock",
   pendingRequestUnlockConfirmHint: "I have checked the conversation and workspace. Unlock sending without replaying the interrupted request.",
   pendingRequestResetConfirmHint: "Clearing unreadable local pending records unlocks sending without replaying any earlier request.",
+  awaitingReplyBanner: "AI is waiting for your confirmation before continuing",
+  dismissAwaitingReply: "Mark handled",
   exportSessionFailed: "Could not export {session}: {error}\nNo file was saved. Please try again",
   loadEarlierSteps: "Load {count} earlier steps",
   scrollToBottom: "Scroll to bottom",
