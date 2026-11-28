@@ -374,6 +374,9 @@ func (m *Manager) autoRegisterAndRun(ctx context.Context, controllerURL string) 
 			return
 		}
 		m.setStatus(Status{Enabled: false, State: StateDisabled})
+		if errors.Is(err, errTunnelUnauthorized) {
+			return
+		}
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -418,6 +421,9 @@ func (m *Manager) autoRegisterOnce(ctx context.Context, controllerURL string) (C
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
 		return Config{}, err
+	}
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return Config{}, fmt.Errorf("%w: auto relay registration rejected (HTTP %d)", errTunnelUnauthorized, response.StatusCode)
 	}
 	var result struct {
 		Code int `json:"code"`

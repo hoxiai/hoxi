@@ -628,6 +628,29 @@ func TestShortCodeTransportDoesNotNegotiateHTTP2OverTLS(t *testing.T) {
 	}
 }
 
+func TestCodeOmitsLinkLocalFromPeersWhenPrimaryLANExists(t *testing.T) {
+	svc := NewService(filepath.Join(t.TempDir(), "pairing.json"), 5417)
+	svc.lanHost = func() string { return "192.168.1.20" }
+	svc.lanPeers = func() []string {
+		return []string{"192.168.1.20", "169.254.79.137", "100.64.0.12"}
+	}
+	code, err := svc.Code()
+	if err != nil {
+		t.Fatalf("Code: %v", err)
+	}
+	if code.URL != "http://192.168.1.20:5417" {
+		t.Fatalf("URL = %q, want http://192.168.1.20:5417", code.URL)
+	}
+	for _, p := range code.Peers {
+		if strings.Contains(p, "169.254.") {
+			t.Fatalf("link-local peer leaked into QR peers: %v", code.Peers)
+		}
+	}
+	if len(code.Peers) != 1 || code.Peers[0] != "http://100.64.0.12:5417" {
+		t.Fatalf("Peers = %v, want [http://100.64.0.12:5417]", code.Peers)
+	}
+}
+
 type inMemoryPipeListener struct {
 	conns  chan net.Conn
 	closed chan struct{}

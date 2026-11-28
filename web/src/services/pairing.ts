@@ -12,6 +12,8 @@ export interface PairingCode {
   port: number;
   hostname: string;
   available: boolean;
+  /** Off-LAN relay base URL embedded in the QR when a remote relay is active. */
+  relay?: string;
   /** data: URL PNG of the QR code; empty when no LAN address was found. */
   qrPng: string;
   /** Build/env default 6-digit pairing relay URL (empty in OSS builds). */

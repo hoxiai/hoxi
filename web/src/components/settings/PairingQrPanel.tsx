@@ -114,6 +114,26 @@ export function PairingQrPanel() {
                 <span class="text-[var(--text-secondary)]">{t("pairing.scanHint")}</span>
                 <HelpTip text={t("pairing.addressTip", { url: code().url })} />
               </div>
+              <Show
+                when={code().relay}
+                fallback={
+                  <div class="flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                    <span>{t("pairing.lanOnlyHint")}</span>
+                  </div>
+                }
+              >
+                {(relayUrl) => (
+                  <div class="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                    <span>
+                      {t("pairing.relayReadyHint", {
+                        host: relayUrl().replace(/^https?:\/\//i, ""),
+                      })}
+                    </span>
+                  </div>
+                )}
+              </Show>
               <button
                 type="button"
                 class="cursor-pointer text-[12px] text-[var(--text-muted)] underline-offset-2 hover:text-[var(--text-primary)] hover:underline disabled:opacity-50"

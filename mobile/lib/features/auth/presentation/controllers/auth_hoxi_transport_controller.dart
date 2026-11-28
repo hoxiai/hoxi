@@ -35,54 +35,21 @@ extension _AuthHoxiTransportExt on AuthController {
       for (final c in mergedTransports)
         if (!c.isRelay && c.url != server.baseUrl) c.url,
     ];
-    for (final candidateUrl in lanCandidates) {
-      if (!probedUrls.add(candidateUrl)) continue;
-      try {
-        bootstrap = await _probeHoxiCandidate(
-          serverUrl: candidateUrl,
-          entrance: server.entrance,
-          token: token,
-          e2eeKey: effectiveE2eeKey,
-          hasFallback: true,
-        );
-      } catch (error) {
-        if (NodeLinkStatus.isCredentialFailure(error)) credentialError = error;
-        bootstrap = null;
-      }
-      if (bootstrap != null) {
-        bootstrapUrl = candidateUrl;
-        break;
-      }
-    }
-
-    if (bootstrap == null && !isHoxiRelayUrl(server.baseUrl)) {
-      for (final discoveredUrl in await _discoverHoxiLanCandidates([
-        server.baseUrl,
-        ...peerUrls,
-      ])) {
-        if (!probedUrls.add(discoveredUrl)) continue;
-        try {
-          bootstrap = await _probeHoxiCandidate(
-            serverUrl: discoveredUrl,
-            entrance: server.entrance,
-            token: token,
-            e2eeKey: effectiveE2eeKey,
-            hasFallback: true,
-          );
-        } catch (error) {
-          if (NodeLinkStatus.isCredentialFailure(error)) {
-            credentialError = error;
-          }
-          bootstrap = null;
-        }
-        if (bootstrap != null) {
-          bootstrapUrl = discoveredUrl;
-          mergedTransports = NodeTransport.ordered([
-            NodeTransport(url: discoveredUrl, kind: 'lan'),
-            ...mergedTransports,
-          ]);
-          break;
-        }
+    final uniqueLan = <String>[
+      for (final c in lanCandidates)
+        if (probedUrls.add(c)) c,
+    ];
+    if (uniqueLan.isNotEmpty) {
+      final lanHit = await _probeFirstHoxiLanBootstrap(
+        candidates: uniqueLan,
+        entrance: server.entrance,
+        token: token,
+        e2eeKey: effectiveE2eeKey,
+        onCredentialError: (err) => credentialError = err,
+      );
+      if (lanHit != null) {
+        bootstrap = lanHit.bootstrap;
+        bootstrapUrl = lanHit.url;
       }
     }
 
@@ -133,9 +100,36 @@ extension _AuthHoxiTransportExt on AuthController {
       }
     }
 
+    if (bootstrap == null && !isHoxiRelayUrl(server.baseUrl)) {
+      final discovered = <String>[
+        for (final u in await _discoverHoxiLanCandidates([
+          server.baseUrl,
+          ...peerUrls,
+        ]))
+          if (probedUrls.add(u)) u,
+      ];
+      if (discovered.isNotEmpty) {
+        final lanHit = await _probeFirstHoxiLanBootstrap(
+          candidates: discovered,
+          entrance: server.entrance,
+          token: token,
+          e2eeKey: effectiveE2eeKey,
+          onCredentialError: (err) => credentialError = err,
+        );
+        if (lanHit != null) {
+          bootstrap = lanHit.bootstrap;
+          bootstrapUrl = lanHit.url;
+          mergedTransports = NodeTransport.ordered([
+            NodeTransport(url: lanHit.url, kind: 'lan'),
+            ...mergedTransports,
+          ]);
+        }
+      }
+    }
+
     if (bootstrap == null) {
       if (credentialError != null) {
-        Error.throwWithStackTrace(credentialError, StackTrace.current);
+        Error.throwWithStackTrace(credentialError!, StackTrace.current);
       }
       throw Exception('无法连接到 Hoxi 桌面端');
     }
@@ -165,12 +159,72 @@ extension _AuthHoxiTransportExt on AuthController {
       lastConnectedAt: DateTime.now(),
       transports: merged.transports,
     );
-    final selected = await _resolveHoxiTransport(connection) ?? connection;
     return _saveAndFinish(
-      selected,
+      connection,
       preserveExistingName: trimmedCustom.isEmpty,
       matchByIdOnly: existing != null,
     );
+  }
+
+  Future<({String url, Map<String, dynamic> bootstrap})?>
+  _probeFirstHoxiLanBootstrap({
+    required List<String> candidates,
+    required String entrance,
+    required String token,
+    required String e2eeKey,
+    required void Function(Object error) onCredentialError,
+  }) async {
+    if (candidates.isEmpty) return null;
+    final completer =
+        Completer<({String url, Map<String, dynamic> bootstrap})?>();
+    final results = List<Map<String, dynamic>?>.filled(candidates.length, null);
+    final settled = List<bool>.filled(candidates.length, false);
+    var remaining = candidates.length;
+
+    void trySettle() {
+      if (completer.isCompleted) return;
+      for (var i = 0; i < candidates.length; i++) {
+        if (!settled[i]) break;
+        final hit = results[i];
+        if (hit != null) {
+          completer.complete((url: candidates[i], bootstrap: hit));
+          return;
+        }
+      }
+      if (remaining == 0) {
+        completer.complete(null);
+      }
+    }
+
+    for (var i = 0; i < candidates.length; i++) {
+      final idx = i;
+      final url = candidates[i];
+      unawaited(
+        _probeHoxiCandidate(
+              serverUrl: url,
+              entrance: entrance,
+              token: token,
+              e2eeKey: e2eeKey,
+              hasFallback: true,
+            )
+            .then((boot) {
+              results[idx] = boot;
+              settled[idx] = true;
+              remaining--;
+              trySettle();
+            })
+            .catchError((Object error) {
+              if (NodeLinkStatus.isCredentialFailure(error)) {
+                onCredentialError(error);
+              }
+              results[idx] = null;
+              settled[idx] = true;
+              remaining--;
+              trySettle();
+            }),
+      );
+    }
+    return completer.future;
   }
 
   Future<bool> _connectHoxi({

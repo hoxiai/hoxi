@@ -184,6 +184,9 @@ func (s *Service) Code() (Code, error) {
 				if peer == "" || seen[peer] {
 					continue
 				}
+				if ip := net.ParseIP(peer); ip != nil && ip.IsLinkLocalUnicast() {
+					continue
+				}
 				seen[peer] = true
 				code.Peers = append(code.Peers, formatDirectEndpoint(peer, s.port))
 			}
