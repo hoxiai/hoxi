@@ -178,7 +178,11 @@ func (b *nativeSubagentBridge) handleChildEvent(evt NativeEvent, nowMs int64) []
 
 	case NativeEventThinkingEnd:
 		suffix := firstNonEmptyStr(evt.PartID, fmt.Sprintf("think_%d", nowMs))
-		evts, childID = b.tr.UpsertChildText(parentCallID, "reasoning", suffix, evt.Text, nowMs, nowMs)
+		if boolMetaField(evt.Metadata, "discarded") {
+			evts, childID = b.tr.DiscardChildPart(parentCallID, suffix, nowMs)
+		} else {
+			evts, childID = b.tr.UpsertChildText(parentCallID, "reasoning", suffix, evt.Text, nowMs, nowMs)
+		}
 
 	case NativeEventTextEnd:
 		suffix := firstNonEmptyStr(evt.PartID, fmt.Sprintf("text_%d", nowMs))

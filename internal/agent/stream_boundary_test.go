@@ -236,3 +236,200 @@ func (f *flakyStreamClient) ResolveStreamTarget(providerID, modelID string) llm.
 func (f *flakyStreamClient) OpenStream(_ context.Context, _ llm.StreamHTTPRequest) (*http.Response, error) {
 	return f.onOpen()
 }
+
+func TestOpenAIResponsesPostTerminalRustlsErrorAndPreTextThinkingRetry(t *testing.T) {
+	const rustlsErrorFrame = `data: {"code":null,"message":"ChatGPT Codex 流读取中断: error decoding response body → request or response body error → error reading a body from connection → peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof","param":null,"sequence_number":887,"type":"error"}`
+
+	// 1. Trailing relay disconnect SSE error AFTER response.completed must survive cleanly.
+	postTerminalSSE := strings.Join([]string{
+		`data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"Done cleanly."}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"msg_1","content":[{"type":"output_text","text":"Done cleanly."}]}],"usage":{"input_tokens":50,"output_tokens":5}}}`,
+		rustlsErrorFrame,
+		"",
+	}, "\n")
+	scPost := &stubStreamClient{proto: llm.ProtocolOpenAIResponses, responses: []string{postTerminalSSE}}
+	engPost := agent.NewDefaultEngine(scPost)
+	engPost.SetStepRetryDelays(nil)
+	var postText string
+	if err := engPost.RunTurn(context.Background(), agent.TurnRequest{
+		SessionID:   "ses_post_term_rustls",
+		WorktreeDir: t.TempDir(),
+		Mode:        "code",
+		ProviderID:  "subapi",
+		ModelID:     "openai-codex-gpt-6.2-sol",
+		UserPrompt:  "finish",
+		Sink: agent.EventSinkFunc(func(evt agent.EngineEvent) {
+			if evt.Kind == agent.EngineTextEnd {
+				postText = evt.Text
+			}
+		}),
+	}); err != nil {
+		t.Fatalf("expected post-terminal rustls SSE error to be tolerated, got: %v", err)
+	}
+	if postText != "Done cleanly." || scPost.callCount.Load() != 1 {
+		t.Fatalf("unexpected post-terminal result text=%q calls=%d", postText, scPost.callCount.Load())
+	}
+
+	// 2. Semantic SSE error after response.completed must NOT be swallowed.
+	postSemanticErrSSE := strings.Join([]string{
+		`data: {"type":"response.output_text.delta","item_id":"msg_1","delta":"Done."}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[]}}`,
+		`data: {"type":"error","code":"insufficient_quota","message":"You exceeded your current quota"}`,
+		"",
+	}, "\n")
+	scSem := &stubStreamClient{proto: llm.ProtocolOpenAIResponses, responses: []string{postSemanticErrSSE}}
+	engSem := agent.NewDefaultEngine(scSem)
+	engSem.SetStepRetryDelays(nil)
+	if err := engSem.RunTurn(context.Background(), agent.TurnRequest{
+		SessionID:   "ses_post_term_sem",
+		WorktreeDir: t.TempDir(),
+		Mode:        "code",
+		ProviderID:  "subapi",
+		ModelID:     "openai-codex-gpt-6.2-sol",
+		UserPrompt:  "finish",
+	}); err == nil || !strings.Contains(err.Error(), "insufficient_quota") {
+		t.Fatalf("expected semantic error after terminal frame to fail, got: %v", err)
+	}
+
+	// 3. Thinking + partial tool arguments drop BEFORE visible text -> retries cleanly and discards aborted thinking part.
+	abortedThinkSSE := strings.Join([]string{
+		`data: {"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"Inspecting files..."}`,
+		`data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","encrypted_content":"enc_aborted"}}`,
+		`data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"edit"}}`,
+		`data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"filePath\":\"a.go\""}`,
+		rustlsErrorFrame,
+		"",
+	}, "\n")
+	recoveredSSE := strings.Join([]string{
+		`data: {"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"Verified target."}`,
+		`data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_2","encrypted_content":"enc_fresh"}}`,
+		`data: {"type":"response.output_text.delta","item_id":"msg_2","delta":"Recovered cleanly."}`,
+		`data: {"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":60,"output_tokens":8}}}`,
+		"",
+	}, "\n")
+	scRetry := &stubStreamClient{proto: llm.ProtocolOpenAIResponses, responses: []string{abortedThinkSSE, recoveredSSE}}
+	engRetry := agent.NewDefaultEngine(scRetry)
+	engRetry.SetStepRetryDelays(nil)
+	thinkEndByPart := make(map[string]agent.EngineEvent)
+	var recoveredText string
+	if err := engRetry.RunTurn(context.Background(), agent.TurnRequest{
+		SessionID:   "ses_think_retry",
+		WorktreeDir: t.TempDir(),
+		Mode:        "code",
+		ProviderID:  "subapi",
+		ModelID:     "openai-codex-gpt-6.2-sol",
+		UserPrompt:  "patch",
+		Sink: agent.EventSinkFunc(func(evt agent.EngineEvent) {
+			switch evt.Kind {
+			case agent.EngineThinkingEnd:
+				thinkEndByPart[evt.PartID] = evt
+			case agent.EngineTextEnd:
+				recoveredText = evt.Text
+			}
+		}),
+	}); err != nil {
+		t.Fatalf("expected thinking-only mid-stream rustls drop to retry and recover, got: %v", err)
+	}
+	if scRetry.callCount.Load() != 2 || recoveredText != "Recovered cleanly." {
+		t.Fatalf("expected 2 attempts and recovered text, got calls=%d text=%q", scRetry.callCount.Load(), recoveredText)
+	}
+	var sawDiscarded, sawFresh bool
+	for _, ev := range thinkEndByPart {
+		if disc, _ := ev.Metadata["discarded"].(bool); disc {
+			if ev.Text != "" || ev.Signature != "" {
+				t.Fatalf("expected discarded thinking part to clear text/signature, got: %+v", ev)
+			}
+			if inv, _ := ev.Metadata["signatureInvalidated"].(bool); !inv {
+				t.Fatalf("expected discarded thinking part to set signatureInvalidated=true, got: %+v", ev.Metadata)
+			}
+			sawDiscarded = true
+		} else if ev.Signature == "enc_fresh" && ev.Text == "Verified target." {
+			sawFresh = true
+		}
+	}
+	if !sawDiscarded || !sawFresh {
+		t.Fatalf("expected both discarded aborted thinking and fresh thinking, got %+v", thinkEndByPart)
+	}
+
+	// 4. Cap enforcement: persistent thinking-only drops stop after 1 initial + 2 post-thinking retries = 3 calls.
+	scCap := &stubStreamClient{
+		proto:     llm.ProtocolOpenAIResponses,
+		responses: []string{abortedThinkSSE, abortedThinkSSE, abortedThinkSSE, recoveredSSE},
+	}
+	engCap := agent.NewDefaultEngine(scCap)
+	engCap.SetStepRetryDelays(nil)
+	if err := engCap.RunTurn(context.Background(), agent.TurnRequest{
+		SessionID:   "ses_think_cap",
+		WorktreeDir: t.TempDir(),
+		Mode:        "code",
+		ProviderID:  "subapi",
+		ModelID:     "openai-codex-gpt-6.2-sol",
+		UserPrompt:  "patch",
+	}); err == nil {
+		t.Fatal("expected persistent post-thinking drops to fail once retry cap is hit")
+	}
+	if got := scCap.callCount.Load(); got != 3 {
+		t.Fatalf("expected cap of 3 attempts (1 initial + 2 post-thinking retries), got %d", got)
+	}
+
+	// 5. Rejection: non-retryable semantic error after thinking must fail on attempt 1 without discarding reasoning.
+	policyAfterThinkSSE := strings.Join([]string{
+		`data: {"type":"response.reasoning_summary_text.delta","summary_index":0,"delta":"Checking request..."}`,
+		`data: {"type":"error","code":"content_policy_violation","message":"blocked by content policy"}`,
+		"",
+	}, "\n")
+	scPolicy := &stubStreamClient{proto: llm.ProtocolOpenAIResponses, responses: []string{policyAfterThinkSSE, recoveredSSE}}
+	engPolicy := agent.NewDefaultEngine(scPolicy)
+	engPolicy.SetStepRetryDelays(nil)
+	var policyThinkEvt agent.EngineEvent
+	if err := engPolicy.RunTurn(context.Background(), agent.TurnRequest{
+		SessionID:   "ses_policy_after_think",
+		WorktreeDir: t.TempDir(),
+		Mode:        "code",
+		ProviderID:  "subapi",
+		ModelID:     "openai-codex-gpt-6.2-sol",
+		UserPrompt:  "check",
+		Sink: agent.EventSinkFunc(func(evt agent.EngineEvent) {
+			if evt.Kind == agent.EngineThinkingEnd {
+				policyThinkEvt = evt
+			}
+		}),
+	}); err == nil {
+		t.Fatal("expected policy error after thinking to fail")
+	}
+	if got := scPolicy.callCount.Load(); got != 1 {
+		t.Fatalf("expected non-retryable error after thinking to stop at 1 attempt, got %d", got)
+	}
+	if disc, _ := policyThinkEvt.Metadata["discarded"].(bool); disc || policyThinkEvt.Text != "Checking request..." {
+		t.Fatalf("expected failed non-retryable turn to preserve partial reasoning, got: %+v", policyThinkEvt)
+	}
+
+	// 6. Rejection: rustls disconnect AFTER visible text delta must NOT auto-retry (avoid duplicate text).
+	afterVisibleTextSSE := strings.Join([]string{
+		`data: {"type":"response.output_text.delta","item_id":"msg_3","delta":"Halfway answer"}`,
+		rustlsErrorFrame,
+		"",
+	}, "\n")
+	scVis := &stubStreamClient{proto: llm.ProtocolOpenAIResponses, responses: []string{afterVisibleTextSSE, recoveredSSE}}
+	engVis := agent.NewDefaultEngine(scVis)
+	engVis.SetStepRetryDelays(nil)
+	var sealedText string
+	if err := engVis.RunTurn(context.Background(), agent.TurnRequest{
+		SessionID:   "ses_vis_rustls",
+		WorktreeDir: t.TempDir(),
+		Mode:        "code",
+		ProviderID:  "subapi",
+		ModelID:     "openai-codex-gpt-6.2-sol",
+		UserPrompt:  "answer",
+		Sink: agent.EventSinkFunc(func(evt agent.EngineEvent) {
+			if evt.Kind == agent.EngineTextEnd {
+				sealedText = evt.Text
+			}
+		}),
+	}); err == nil {
+		t.Fatal("expected rustls disconnect after visible text to fail without retrying")
+	}
+	if scVis.callCount.Load() != 1 || sealedText != "Halfway answer" {
+		t.Fatalf("expected 1 attempt with sealed partial text, got calls=%d text=%q", scVis.callCount.Load(), sealedText)
+	}
+}

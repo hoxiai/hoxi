@@ -736,5 +736,33 @@ describe("SSE client & 120Hz rAF delta batching", () => {
       setWorkspace(reconcile(saved));
     }
   });
+
+  it("clears text when an aborted reasoning part is discarded before an in-step retry", () => {
+    const saved = structuredClone(unwrap(workspace));
+    try {
+      const sid = "ses_discard_reason";
+      const info = { id: "m_r", sessionID: sid, role: "assistant" as const, time: { created: 1 } };
+      const draft = { id: "prt_think_1", messageID: "m_r", sessionID: sid, type: "reasoning" as const, text: "Aborted draft thinking", time: { start: 1 } };
+      const discarded = { id: "prt_think_1", messageID: "m_r", sessionID: sid, type: "reasoning" as const, text: undefined as unknown as string, time: { start: 1, end: 2 }, metadata: { discarded: true, signatureInvalidated: true } };
+      setWorkspace("messagesBySession", sid, []);
+      applyStreamFrameBatch({ infos: [info], parts: [draft], deltas: [] });
+      applyStreamFrameBatch({ infos: [], parts: [discarded], deltas: [] });
+      const updated = workspace.messagesBySession[sid]?.[0]?.parts?.[0];
+      assertEqual(updated?.type, "reasoning");
+      if (updated?.type === "reasoning") {
+        assertEqual(updated.text, "");
+        assertEqual(updated.metadata?.discarded, true);
+      }
+      // Stale REST snapshot must not resurrect discarded reasoning, and remote discard clears stale local reasoning.
+      const turnsA = structuredClone(unwrap(workspace.messagesBySession[sid] ?? []));
+      mergeServerTurnsInto(turnsA, [{ info, parts: [{ ...draft, time: { start: 1, end: 2 } }] }]);
+      assertEqual(turnsA[0].parts[0].type === "reasoning" ? turnsA[0].parts[0].text : "bad", "");
+      const turnsB: MessageTurn[] = [{ info, parts: [{ ...draft, time: { start: 1, end: 2 } }] }];
+      mergeServerTurnsInto(turnsB, [{ info, parts: [{ ...discarded, time: { start: 1, end: 3 } }] }]);
+      assertEqual(turnsB[0].parts[0].type === "reasoning" ? turnsB[0].parts[0].text : "bad", "");
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
 });
 

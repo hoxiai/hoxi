@@ -202,6 +202,9 @@ func KeepReasoningAffinity(
 		if inv, ok := partMeta["signatureInvalidated"].(bool); ok && inv {
 			return "", false
 		}
+		if disc, ok := partMeta["discarded"].(bool); ok && disc {
+			return "", false
+		}
 	}
 	sig = StringMeta(partMeta, "signature")
 	redacted := StringMeta(partMeta, "redactedData")

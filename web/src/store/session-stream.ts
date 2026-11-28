@@ -108,8 +108,11 @@ export function upsertMessageInfo(info: MessageInfo) {
 }
 
 export function upsertMessagePart(part: MessagePart) {
-  recordFirstToken(part.sessionID);
-  clearSessionRetrying(part.sessionID);
+  const isDiscardedReasoning = part.type === "reasoning" && part.metadata?.discarded === true;
+  if (!isDiscardedReasoning) {
+    recordFirstToken(part.sessionID);
+    clearSessionRetrying(part.sessionID);
+  }
   recordToolPartUpdate(part);
   if (part.type === "tool" && part.tool === "hoxi_browser" &&
       part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
@@ -175,8 +178,11 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
 
   let shouldRefreshActiveWorktree = false;
   for (const part of batch.parts) {
-    recordFirstToken(part.sessionID);
-    clearSessionRetrying(part.sessionID);
+    const isDiscardedReasoning = part.type === "reasoning" && part.metadata?.discarded === true;
+    if (!isDiscardedReasoning) {
+      recordFirstToken(part.sessionID);
+      clearSessionRetrying(part.sessionID);
+    }
     recordToolPartUpdate(part);
     if (
       part.type === "tool" &&

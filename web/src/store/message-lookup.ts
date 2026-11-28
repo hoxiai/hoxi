@@ -438,8 +438,13 @@ function deleteCachedToolOutput(partID: string): void {
 export function normalizeMessagePartInPlace(part: MessagePart, previous?: MessagePart): void {
   if (part.type === "text" || part.type === "reasoning") {
     // Some Runner snapshots omit empty text. Always expose a string to renderers,
-    // preserving any tokens already received when an update omits the field.
-    part.text ??= previous?.type === part.type ? previous.text ?? "" : "";
+    // preserving any tokens already received when an update omits the field,
+    // except when a retried attempt explicitly discards an aborted reasoning part.
+    if (part.type === "reasoning" && part.metadata?.discarded === true) {
+      part.text = "";
+    } else {
+      part.text ??= previous?.type === part.type ? previous.text ?? "" : "";
+    }
   }
   preserveTextPartSkillMeta(part, previous);
   preserveToolPartEditInput(part, previous);
@@ -613,6 +618,9 @@ function isLocalPartAhead(local: MessagePart, remote: MessagePart): boolean {
     return (toolStatusRank[local.state.status] ?? 0) > (toolStatusRank[remote.state.status] ?? 0);
   }
   if (local.type === "reasoning" && remote.type === "reasoning") {
+    const localDiscarded = local.metadata?.discarded === true;
+    const remoteDiscarded = remote.metadata?.discarded === true;
+    if (localDiscarded !== remoteDiscarded) return localDiscarded;
     const localEnded = Boolean(local.time?.end);
     const remoteEnded = Boolean(remote.time?.end);
     if (localEnded !== remoteEnded) return localEnded;

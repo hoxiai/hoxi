@@ -171,6 +171,7 @@ export type MessagePart =
       type: "reasoning";
       text: string;
       time: { start: number; end?: number };
+      metadata?: Record<string, unknown>;
     }
   | {
       id: string;

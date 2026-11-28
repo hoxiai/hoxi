@@ -486,6 +486,7 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) error {
 			return true
 		}
 
+		postThinkingRetries := 0
 		for attempt := 0; ; attempt++ {
 			openStarted := time.Now()
 			stepStreamCtx, cancelStepStream := context.WithCancel(ctx)
@@ -623,11 +624,19 @@ func (e *Engine) RunTurn(ctx context.Context, req TurnRequest) error {
 				}
 			}
 			stepErr = parseErr
-			// Safe automatic retry boundary: only retry when no visible draft was
-			// streamed to consumers yet; otherwise seal visible draft and surface
-			// the interrupted stream error cleanly without duplicating output.
-			if !streamed.emittedVisible && ctx.Err() == nil {
+			// Safe automatic retry boundary: retry before any visible text is
+			// streamed to consumers (including bounded retries after thinking-only
+			// or tool-argument stream drops, discarding aborted reasoning parts);
+			// once visible text has streamed, seal the draft and surface the error.
+			hasEmittedThinking := streamed.emittedVisible || len(streamed.emittedThinkPartIDs) > 0
+			canRetryParseErr := !hasEmittedThinking ||
+				(streamed.visibleTextLen == 0 && postThinkingRetries < defaultMaxPostThinkingRetries)
+			if canRetryParseErr && ctx.Err() == nil {
 				if dec := e.planStepRetry(parseErr, attempt+1, totalRetryWait, time.Now()); dec.shouldRetry {
+					if hasEmittedThinking {
+						postThinkingRetries++
+					}
+					discardAbortedThinkingParts(step, streamed.emittedThinkPartIDs, emit)
 					if llm.IsHTTP2ProtocolError(parseErr) {
 						httpReq.ForceHTTP1 = true
 					}

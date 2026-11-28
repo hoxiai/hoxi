@@ -98,6 +98,13 @@ func TestClassifyFault(t *testing.T) {
 			wantRetry: true,
 		},
 		{
+			name:      "rustls missing tls close_notify relay stream error",
+			errName:   "NativeAgentError",
+			message:   `openai responses stream error: {"code":null,"message":"ChatGPT Codex 流读取中断: error decoding response body → request or response body error → error reading a body from connection → peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof","param":null,"sequence_number":887,"type":"error"}`,
+			wantKind:  FaultKindNetwork,
+			wantRetry: true,
+		},
+		{
 			name:      "server 502",
 			errName:   "APIError",
 			message:   "502 Bad Gateway",
@@ -140,5 +147,24 @@ func TestClassifyFault(t *testing.T) {
 	}
 	if IsPermanentTurnError("read tcp: connection aborted") || !IsTransientTurnError("read tcp: connection aborted") {
 		t.Fatal("connection aborted must be transient and not permanent")
+	}
+
+	rustlsMsg := `openai responses stream error: {"code":null,"message":"ChatGPT Codex 流读取中断: error decoding response body → error reading a body from connection → peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof","param":null,"sequence_number":887,"type":"error"}`
+	if !IsStreamDisconnectMessage(rustlsMsg) {
+		t.Fatal("expected rustls close_notify / unexpected-eof relay SSE error to match IsStreamDisconnectMessage")
+	}
+	if IsPermanentTurnError(rustlsMsg) || !IsTransientTurnError(rustlsMsg) {
+		t.Fatal("expected rustls relay stream disconnect to be transient and not permanent")
+	}
+	for _, nonDisconnect := range []string{
+		`openai responses stream error: {"type":"error","code":"server_error","message":"An error occurred"}`,
+		`openai responses stream error: {"type":"error","code":"insufficient_quota","message":"You exceeded your current quota"}`,
+		`content_policy_violation: blocked`,
+		`invalid_request_error: bad schema`,
+		`dial tcp 1.2.3.4:443: i/o timeout`,
+	} {
+		if IsStreamDisconnectMessage(nonDisconnect) {
+			t.Fatalf("must not classify %q as stream disconnect", nonDisconnect)
+		}
 	}
 }

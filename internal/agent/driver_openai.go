@@ -315,7 +315,10 @@ func isPostTerminalDisconnectError(err error) bool {
 		return true
 	}
 	var netErr net.Error
-	return errors.As(err, &netErr)
+	if errors.As(err, &netErr) {
+		return true
+	}
+	return llm.IsStreamDisconnectMessage(err.Error())
 }
 
 func parseOpenAIChatSSE(ctx context.Context, body io.Reader, emit func(StreamEvent)) error {

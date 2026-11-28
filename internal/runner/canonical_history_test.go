@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/llm"
 )
 
 func TestCanonicalHistoryAffinityAndOrphanToolRepair(t *testing.T) {
@@ -272,5 +274,103 @@ func TestNativeTurnSettlementDistinguishesStreamInterruptAndOutcomeUnknown(t *te
 	}
 	if bashTool == nil || stringMetaField(bashTool.State.Metadata, "outcome") != ToolOutcomeUnknown {
 		t.Fatalf("expected settled bash tool Metadata[outcome]=%q, got: %+v", ToolOutcomeUnknown, bashTool)
+	}
+}
+
+func TestClassifyRelayRustlsDisconnectAndSkipDiscardedReasoning(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ws, nil, nil, filepath.Join(root, "sessions.json"))
+	defer svc.CloseAll()
+
+	rec := SessionRecord{
+		ID:           "ses_rustls_classify",
+		Runtime:      string(RuntimeNative),
+		ProviderID:   "subapi",
+		ModelID:      "openai-codex-gpt-6.2-sol",
+		ProjectDir:   ws,
+		WorktreePath: ws,
+		Turns: []MessageTurn{
+			{
+				Info: MessageInfo{ID: "msg_u1", SessionID: "ses_rustls_classify", Role: "user"},
+				Parts: []MessagePart{{ID: "p_u1", Type: "text", Text: "check"}},
+			},
+			{
+				Info: MessageInfo{
+					ID:         "msg_a1",
+					SessionID:  "ses_rustls_classify",
+					Role:       "assistant",
+					ProviderID: "subapi",
+					ModelID:    "openai-codex-gpt-6.2-sol",
+				},
+				Parts: []MessagePart{
+					{
+						ID:   "p_th_discarded",
+						Type: "reasoning",
+						Text: "aborted thought",
+						Metadata: map[string]interface{}{
+							"providerID":           "subapi",
+							"modelID":              "openai-codex-gpt-6.2-sol",
+							"signature":            "enc_old",
+							"discarded":            true,
+							"signatureInvalidated": true,
+						},
+					},
+					{
+						ID:   "p_th_fresh",
+						Type: "reasoning",
+						Text: "fresh thought",
+						Metadata: map[string]interface{}{
+							"providerID": "subapi",
+							"modelID":    "openai-codex-gpt-6.2-sol",
+							"signature":  "enc_fresh",
+						},
+					},
+					{ID: "p_txt", Type: "text", Text: "Done."},
+				},
+			},
+		},
+	}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	rustlsErr := errors.New(`openai responses stream error: {"code":null,"message":"ChatGPT Codex 流读取中断: error decoding response body → error reading a body from connection → peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof","param":null,"sequence_number":887,"type":"error"}`)
+	finish, msgErr := svc.classifyNativeTurnFailure(rec.ID, "msg_a1", rustlsErr, nil)
+	if finish != TurnFinishInterrupted || msgErr == nil || msgErr.Name != "StreamInterruptedError" {
+		t.Fatalf("expected StreamInterruptedError on rustls disconnect, got finish=%q err=%+v", finish, msgErr)
+	}
+	if msgErr.Data == nil || msgErr.Data.Kind != string(llm.FaultKindNetwork) || !msgErr.Data.IsRetryable {
+		t.Fatalf("expected retryable network fault for read-only rustls drop, got: %+v", msgErr.Data)
+	}
+
+	// Pre-stream HTTP 502 with similar text stays NativeAgentError so StatusCode/Upstream metadata is preserved.
+	preStreamErr := &llm.StreamHTTPError{StatusCode: 502, Message: "peer closed connection"}
+	finishHTTP, errHTTP := svc.classifyNativeTurnFailure(rec.ID, "msg_a1", preStreamErr, nil)
+	if finishHTTP != "error" || errHTTP == nil || errHTTP.Name != "NativeAgentError" || errHTTP.Data == nil || errHTTP.Data.StatusCode != 502 {
+		t.Fatalf("expected pre-stream StreamHTTPError to remain NativeAgentError with status 502, got finish=%q err=%+v", finishHTTP, errHTTP)
+	}
+
+	// Canonical history skips discarded reasoning while keeping fresh reasoning.
+	msgs := svc.projectCanonicalNativeHistory(ws, rec.Turns, "subapi", "openai-codex-gpt-6.2-sol")
+	if len(msgs) != 2 || msgs[1].Role != "assistant" {
+		t.Fatalf("unexpected canonical history: %+v", msgs)
+	}
+	for _, b := range msgs[1].Content {
+		if b.Type == "thinking" && (b.Text == "aborted thought" || b.Signature == "enc_old") {
+			t.Fatalf("discarded reasoning leaked into canonical history: %+v", b)
+		}
+	}
+	foundFresh := false
+	for _, b := range msgs[1].Content {
+		if b.Type == "thinking" && b.Text == "fresh thought" && b.Signature == "enc_fresh" {
+			foundFresh = true
+		}
+	}
+	if !foundFresh {
+		t.Fatalf("expected fresh reasoning to remain in canonical history: %+v", msgs[1].Content)
 	}
 }

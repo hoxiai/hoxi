@@ -15,6 +15,7 @@ const (
 	defaultMaxRateOrServerRetries = 5
 	defaultMaxDialTimeoutRetries  = 3
 	defaultMaxOriginTimeoutRetry  = 1
+	defaultMaxPostThinkingRetries = 2
 	statusCloudflareOriginTimeout = 524
 	defaultMaxNetworkBackoff      = 30 * time.Second
 	defaultMaxRateBackoff         = 60 * time.Second
@@ -90,6 +91,27 @@ func summarizeRetryReason(err error) string {
 		return string(runes[:maxRetryMessageRunes]) + "..."
 	}
 	return clean
+}
+
+// discardAbortedThinkingParts clears reasoning parts streamed by a failed step
+// attempt before retrying so retried attempts neither duplicate thoughts in the
+// UI nor replay orphaned thinking signatures on subsequent turns.
+func discardAbortedThinkingParts(step int, partIDs []string, emit func(EngineEvent)) {
+	if emit == nil || len(partIDs) == 0 {
+		return
+	}
+	for _, pid := range partIDs {
+		if pid == "" {
+			continue
+		}
+		emit(EngineEvent{
+			Kind:     EngineThinkingEnd,
+			Step:     step,
+			PartID:   pid,
+			Text:     "",
+			Metadata: map[string]any{"discarded": true, "signatureInvalidated": true},
+		})
+	}
 }
 
 func addJitter(base time.Duration) time.Duration {

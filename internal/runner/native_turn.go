@@ -368,13 +368,7 @@ func (s *Service) launchNativeTurn(
 				emittedAnyPart = true
 				partStartTimes[evt.PartID] = nowMs
 				activeMu.Unlock()
-				meta := map[string]interface{}{
-					"providerID": rec.ProviderID,
-					"modelID":    modelID,
-				}
-				if evt.Step > 0 {
-					meta["step"] = evt.Step
-				}
+				meta := buildNativeReasoningMeta(rec.ProviderID, modelID, evt)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
@@ -400,19 +394,7 @@ func (s *Service) launchNativeTurn(
 				if startMs == 0 {
 					startMs = nowMs
 				}
-				meta := map[string]interface{}{
-					"providerID": rec.ProviderID,
-					"modelID":    modelID,
-				}
-				if evt.Step > 0 {
-					meta["step"] = evt.Step
-				}
-				if strings.TrimSpace(evt.Signature) != "" {
-					meta["signature"] = strings.TrimSpace(evt.Signature)
-				}
-				if rd := stringMetaField(evt.Metadata, "redactedData"); rd != "" {
-					meta["redactedData"] = rd
-				}
+				meta := buildNativeReasoningMeta(rec.ProviderID, modelID, evt)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{

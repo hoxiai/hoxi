@@ -2,11 +2,11 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/attachment"
-
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
@@ -548,8 +548,43 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 	return msgs
 }
 
+func boolMetaField(meta map[string]interface{}, key string) bool {
+	if meta == nil {
+		return false
+	}
+	b, _ := meta[key].(bool)
+	return b
+}
+
+func buildNativeReasoningMeta(providerID, modelID string, evt NativeEvent) map[string]interface{} {
+	meta := map[string]interface{}{
+		"providerID": providerID,
+		"modelID":    modelID,
+	}
+	if evt.Step > 0 {
+		meta["step"] = evt.Step
+	}
+	if strings.TrimSpace(evt.Signature) != "" {
+		meta["signature"] = strings.TrimSpace(evt.Signature)
+	}
+	if rd := stringMetaField(evt.Metadata, "redactedData"); rd != "" {
+		meta["redactedData"] = rd
+	}
+	if boolMetaField(evt.Metadata, "signatureInvalidated") {
+		meta["signatureInvalidated"] = true
+	}
+	if boolMetaField(evt.Metadata, "discarded") {
+		meta["discarded"] = true
+	}
+	return meta
+}
+
 func isIncompleteNativeStreamErr(err error) bool {
 	if err == nil {
+		return false
+	}
+	var streamHTTPErr *llm.StreamHTTPError
+	if errors.As(err, &streamHTTPErr) && streamHTTPErr != nil {
 		return false
 	}
 	lower := strings.ToLower(err.Error())
@@ -557,7 +592,7 @@ func isIncompleteNativeStreamErr(err error) bool {
 		strings.Contains(lower, "incomplete tool call") ||
 		strings.Contains(lower, "unfinished anthropic tool_use") ||
 		strings.Contains(lower, "unfinished responses tool call") ||
-		strings.Contains(lower, "unexpected eof")
+		llm.IsStreamDisconnectMessage(err.Error())
 }
 
 // turnMutatingEffectState inspects an assistant message (and any delegated child

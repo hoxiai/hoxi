@@ -18,6 +18,7 @@ type stepStreamResult struct {
 	visibleTextLen       int
 	stepFinish           string
 	emittedVisible       bool
+	emittedThinkPartIDs  []string
 	droppedTruncatedTool bool
 	chantingLoop         bool
 	chantingInThinking   bool
@@ -278,6 +279,9 @@ func collectStepStream(
 	for _, seg := range thinkSegs {
 		if seg.sealed && (seg.sig.String() != seg.emittedSig || seg.redacted != seg.emittedRedacted) {
 			emitThinkEnd(seg)
+		}
+		if seg.id != "" && (seg.started || seg.emittedSig != "" || seg.emittedRedacted != "") {
+			res.emittedThinkPartIDs = append(res.emittedThinkPartIDs, seg.id)
 		}
 	}
 

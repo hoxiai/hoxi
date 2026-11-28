@@ -142,7 +142,11 @@ export default function ContextActivityGroupView(props: {
     if (props.revealKey || raw.length === 0) return raw;
     const filtered = raw.filter((part) => {
       if (isTodoToolPart(part)) return false;
-      if (part.type === "reasoning" && !part.text?.trim() && part.time?.end != null) {
+      if (
+        part.type === "reasoning" &&
+        (!part.text?.trim() || part.metadata?.discarded === true) &&
+        part.time?.end != null
+      ) {
         return false;
       }
       return true;

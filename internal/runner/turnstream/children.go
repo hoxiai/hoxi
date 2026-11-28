@@ -119,6 +119,16 @@ func (t *TurnTranslator) UpsertChildText(key, partType, suffix, text string, sta
 	return evts, t.childSessionID(key)
 }
 
+func (t *TurnTranslator) DiscardChildPart(key, suffix string, endMs int64) ([]SSEEvent, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var evts []SSEEvent
+	if c := t.children[key]; c != nil {
+		evts = c.discardPart(suffix, endMs)
+	}
+	return evts, t.childSessionID(key)
+}
+
 func (t *TurnTranslator) StartChildTool(key, toolKey, callID, toolName string, input, runMeta map[string]interface{}, nowMs int64) ([]SSEEvent, string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -245,6 +255,28 @@ func (c *childSink) upsertText(kind, suffix, text string, start, end int64) []SS
 	}
 	part.Text = text
 	part.Time = &PartTime{Start: start, End: max(end, start)}
+	return []SSEEvent{partUpdated(*part)}
+}
+
+func (c *childSink) discardPart(suffix string, end int64) []SSEEvent {
+	id := c.partID(suffix)
+	part := c.parts[id]
+	if part == nil {
+		return nil
+	}
+	start := end
+	if part.Time != nil && part.Time.Start > 0 {
+		start = part.Time.Start
+	}
+	part.Text = ""
+	part.Time = &PartTime{Start: start, End: max(end, start)}
+	if part.Metadata == nil {
+		part.Metadata = map[string]interface{}{}
+	}
+	part.Metadata["discarded"] = true
+	part.Metadata["signatureInvalidated"] = true
+	delete(part.Metadata, "signature")
+	delete(part.Metadata, "redactedData")
 	return []SSEEvent{partUpdated(*part)}
 }
 

@@ -105,6 +105,43 @@ var (
 		"无效 key",
 		"无效令牌",
 	}
+	// streamDisconnectMarkers identify mid-stream body/connection drops,
+	// including relay-wrapped SSE error frames (such as Rust/rustls missing
+	// TLS close_notify or unexpected-eof) where the upstream closed mid-response.
+	streamDisconnectMarkers = []string{
+		"connection reset",
+		"econnreset",
+		"connection aborted",
+		"econnaborted",
+		"software caused connection abort",
+		"connection closed",
+		"connection terminated",
+		"closed network connection",
+		"closed idle connection",
+		"peer closed connection",
+		"close_notify",
+		"error reading a body from connection",
+		"error decoding response body",
+		"broken pipe",
+		"epipe",
+		"unexpected eof",
+		"unexpected-eof",
+		"early eof",
+		"read: eof",
+		"write: eof",
+		"socket hang up",
+		"stream was interrupted",
+		"stream interrupted",
+		"connection interrupted",
+		"network interrupted",
+		"unexpectedly interrupted",
+		"client connection lost",
+		"server sent goaway",
+		"流读取中断",
+		"流中断",
+		"连接中断",
+		"连接重置",
+	}
 	networkFaultMarkers = []string{
 		"timeout",
 		"timed out",
@@ -113,37 +150,14 @@ var (
 		"tls handshake",
 		"context deadline exceeded",
 		"deadline exceeded",
-		"connection reset",
-		"econnreset",
 		"connection refused",
 		"econnrefused",
-		"connection aborted",
-		"econnaborted",
-		"software caused connection abort",
-		"connection closed",
-		"connection terminated",
-		"closed network connection",
-		"closed idle connection",
-		"broken pipe",
-		"epipe",
 		"enetunreach",
 		"ehostunreach",
 		"eai_again",
 		"temporary failure in name resolution",
-		"unexpected eof",
-		"early eof",
-		"read: eof",
-		"write: eof",
-		"socket hang up",
 		"fetch failed",
 		"network error",
-		"stream was interrupted",
-		"stream interrupted",
-		"connection interrupted",
-		"network interrupted",
-		"unexpectedly interrupted",
-		"client connection lost",
-		"server sent goaway",
 		"read tcp",
 		"write tcp",
 		"dial tcp",
@@ -151,8 +165,6 @@ var (
 		"连接超时",
 		"响应超时",
 		"连接失败",
-		"连接中断",
-		"连接重置",
 		"网络异常",
 		"网络错误",
 	}
@@ -191,8 +203,31 @@ func hasAnyMarker(lower string, markers []string) bool {
 }
 
 func isNetworkFault(lowerMsg string, statusCode int) bool {
-	return statusCode == 408 || hasAnyMarker(lowerMsg, networkFaultMarkers) ||
+	return statusCode == 408 ||
+		hasAnyMarker(lowerMsg, networkFaultMarkers) ||
+		hasAnyMarker(lowerMsg, streamDisconnectMarkers) ||
 		strings.HasSuffix(lowerMsg, ": eof") || strings.Contains(lowerMsg, ": eof ") || lowerMsg == "eof"
+}
+
+// IsStreamDisconnectMessage reports whether msg describes an explicit
+// transport/body disconnect during streaming (such as rustls missing TLS
+// close_notify / unexpected-eof, TCP reset, or relay stream-read interruption),
+// rather than a semantic API error.
+func IsStreamDisconnectMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	if IsQuotaExhausted(lower) ||
+		hasAnyMarker(lower, contextFaultMarkers) ||
+		hasAnyMarker(lower, policyFaultMarkers) ||
+		hasAnyMarker(lower, modelFaultMarkers) ||
+		hasAnyMarker(lower, authFaultMarkers) ||
+		hasAnyMarker(lower, badReqFaultMarkers) {
+		return false
+	}
+	return hasAnyMarker(lower, streamDisconnectMarkers) ||
+		strings.HasSuffix(lower, ": eof") || strings.Contains(lower, ": eof ") || lower == "eof"
 }
 
 // ClassifyFault derives a structured FaultDetails classification from an error

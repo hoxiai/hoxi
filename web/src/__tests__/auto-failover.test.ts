@@ -57,6 +57,17 @@ describe("auto-pool failover decision", () => {
       ],
       ["io timeout", { name: "APIError", data: { message: "dial tcp 1.2.3.4:443: i/o timeout" } }, "network"],
       ["unexpected eof", { name: "APIError", data: { message: "unexpected EOF" } }, "network"],
+      [
+        "rustls close_notify relay stream error",
+        {
+          name: "NativeAgentError",
+          data: {
+            message:
+              'openai responses stream error: {"code":null,"message":"ChatGPT Codex \u6d41\u8bfb\u53d6\u4e2d\u65ad: error decoding response body -> error reading a body from connection -> peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof","param":null,"sequence_number":887,"type":"error"}',
+          },
+        },
+        "network",
+      ],
       ["stream interrupted eof", { name: "APIError", data: { message: "stream was interrupted: unexpected EOF" } }, "network"],
       ["connection aborted", { name: "APIError", data: { message: "read tcp: connection aborted" } }, "network"],
     ];

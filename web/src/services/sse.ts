@@ -165,10 +165,12 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
       if (evt.type === "message.part.updated") {
         const part = evt.properties.part;
         partMap.set(`${part.sessionID}:${part.messageID}:${part.id}`, part);
-        // A full snapshot supersedes earlier deltas, including when text is reset.
+        // A full snapshot supersedes earlier deltas, including when text is reset
+        // or an aborted reasoning part is discarded before an in-step retry.
         if (
           (part.type === "text" || part.type === "reasoning") &&
-          typeof part.text === "string"
+          (typeof part.text === "string" ||
+            (part.type === "reasoning" && part.metadata?.discarded === true))
         ) {
           deltaMap.delete(`${part.sessionID}:${part.messageID}:${part.id}:text`);
         }
