@@ -83,7 +83,11 @@ type hoxiComputerTool struct{}
 
 func (t *hoxiComputerTool) Name() string { return "hoxi_computer" }
 func (t *hoxiComputerTool) Description() string {
-	return "Inspect and control a running desktop app on macOS and Windows. Use the app the user authorized in Hoxi's Computer panel, or pass 'app' (app name like 'Calculator' or 'Safari', bundleID, or id from action='apps') ONLY on state/screenshot to request native dialog confirmation for another app (wait and input actions cannot switch apps). Call state or screenshot first: visible interactive controls are prioritized and each readable element includes windowBounds (relative to the target window), optional focused/disabled flags, and an integer id you can pass as elementID (1..300) to click, move, scroll, or type without coordinate math. Use action='wait' (seconds: 1..60, default 5; optional screenshot=true) when waiting for an app's long-running task or confirmation dialog instead of rapid polling—wait performs no desktop input, skips input approval, and returns a fresh observation. Manual x/y/endX/endY coordinates are relative to the target window's bounds, NEVER screen coordinates or scaled screenshot pixels. Every input requires the latest windowID (string) and observationID (string), waits for desktop approval (unless continuous input is enabled for the active grant), and returns a fresh post-input observationID and element state (pass screenshot=true on an input action to also capture a fresh JPEG in one call). For action='type', pass clear=true to replace existing input text and/or 'key' (e.g. 'Enter' or 'Tab') to type and press a key atomically; multiline '\\n' text is inserted safely with Shift+Enter without premature submission. Protected apps (Hoxi, System Settings, terminals/script editors, password managers) and password fields are blocked."
+	return "Inspect and control an authorized macOS or Windows desktop app. Pass 'app' only on state/screenshot to request a native confirmation for another running app. " +
+		"Read the specific window before acting. Each observationID and its elementIDs apply only to the returned windowID. Target a visible control via elementID on click, move, scroll, or type; changed controls require a new observation. Manual coordinates are relative to the original window bounds, not the screenshot pixels. " +
+		"Input requires desktop approval unless continuous input is enabled. inputStatus='dispatched' only means input was sent. observationStatus='observed' includes a fresh observationID; 'unavailable' requires a new read, not a repeat of the action. For partial/uncertain input, inspect before trying again. Use screenshot=true for a post-input JPEG. " +
+		"Use wait (1..60s, default 5) without input to wait for a UI result. Pass condition and windowID to wait for an exact element name to appear/disappear or for a different top visible window of the same app. A matched condition confirms only that UI result; timed_out does not. " +
+		"For type, clear=true replaces existing text; key (e.g. Enter or Tab) follows the text as part of the same action. Newlines are sent as Shift+Enter. Protected apps and password fields are blocked."
 }
 func (t *hoxiComputerTool) IsReadOnly() bool { return false }
 func (t *hoxiComputerTool) Parameters() map[string]any {
@@ -96,7 +100,7 @@ func (t *hoxiComputerTool) Parameters() map[string]any {
 				"description": "Desktop action to execute",
 			},
 			"app":           map[string]any{"type": "string", "maxLength": 256, "description": "Target application name, bundleID, or id from action='apps' (only on state/screenshot to request user confirmation)"},
-			"windowID":      map[string]any{"type": "string", "maxLength": 64, "description": "Target window ID string returned by state/screenshot (required for all input actions)"},
+			"windowID":      map[string]any{"type": "string", "maxLength": 64, "description": "Window ID from the same observation (required for input and conditional wait)"},
 			"observationID": map[string]any{"type": "string", "maxLength": 64, "description": "Fresh 32-hex observationID from the latest state/screenshot/wait or prior input response"},
 			"elementID":     map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Accessibility element integer ID (1..300) from state/screenshot/wait to target element center"},
 			"x":             map[string]any{"type": "number", "minimum": 0, "maximum": 16384, "description": "Window-relative X coordinate (relative to target window bounds, NOT screen or scaled image pixels)"},
@@ -111,7 +115,16 @@ func (t *hoxiComputerTool) Parameters() map[string]any {
 			"key":           map[string]any{"type": "string", "maxLength": 128, "description": "DOM key chord (e.g. Enter, Tab, Escape, Meta+c); also supported on action='type'"},
 			"clear":         map[string]any{"type": "boolean", "description": "Select all and clear existing field text before typing (action='type' only)"},
 			"seconds":       map[string]any{"type": "number", "minimum": 1, "maximum": 60, "description": "Bounded wait duration in seconds (1..60, default 5; action='wait' only)"},
-			"screenshot":    map[string]any{"type": "boolean", "description": "Include a fresh JPEG screenshot in the wait or post-input response"},
+			"condition": map[string]any{
+				"type": "object", "required": []string{"kind"}, "additionalProperties": false,
+				"description": "Optional UI postcondition, only for wait. With window_changed, windowID is the previous window.",
+				"properties": map[string]any{
+					"kind": map[string]any{"type": "string", "enum": []string{"element_present", "element_absent", "window_changed"}},
+					"name": map[string]any{"type": "string", "maxLength": 256, "description": "Exact visible element name, required for element_present/element_absent"},
+					"role": map[string]any{"type": "string", "maxLength": 80, "description": "Optional exact accessibility role, for element conditions only"},
+				},
+			},
+			"screenshot": map[string]any{"type": "boolean", "description": "Include a fresh JPEG screenshot in the wait or post-input response"},
 		},
 		"required": []string{"action"},
 	}

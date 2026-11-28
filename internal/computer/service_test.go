@@ -18,6 +18,7 @@ type fakeDesktop struct {
 	entered     chan struct{}
 	wait        bool
 	secure      bool
+	inspect     func(context.Context, Snapshot, string, bool) (Snapshot, error)
 }
 
 func (f *fakeDesktop) Permissions(context.Context, string) (Permissions, error) {
@@ -28,9 +29,8 @@ func (f *fakeDesktop) Apps(context.Context) ([]App, error) {
 	defer f.mu.Unlock()
 	return []App{f.app}, nil
 }
-func (f *fakeDesktop) Inspect(_ context.Context, app App, window string, image bool) (Snapshot, error) {
+func (f *fakeDesktop) Inspect(ctx context.Context, _ App, window string, image bool) (Snapshot, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	width := float64(800)
 	if f.resized {
 		width = 600
@@ -39,17 +39,24 @@ func (f *fakeDesktop) Inspect(_ context.Context, app App, window string, image b
 	if image {
 		img = "jpeg-data"
 	}
-	return Snapshot{
+	snapshot := Snapshot{
 		WindowID: "one",
 		Windows:  []Window{{ID: "one", Bounds: Rect{X: 100, Y: 50, Width: width, Height: 600}}},
 		Elements: []Element{
-			{ID: 1, Role: "AXTextField", Name: "private", Value: "password", Bounds: Rect{X: 140, Y: 90, Width: 200, Height: 30}, Secure: f.secure},
-			{ID: 2, Role: "AXButton", Name: "Submit", Bounds: Rect{X: 200, Y: 150, Width: 100, Height: 40}},
+			{ID: 1, Role: "AXTextField", Name: "private", Value: "password", Bounds: Rect{X: 140, Y: 90, Width: 200, Height: 30}, Secure: f.secure, Focused: f.inputs > 0},
+			{ID: 2, Role: "AXButton", Name: "Submit", NativeID: "submit", Bounds: Rect{X: 200, Y: 150, Width: 100, Height: 40}},
 		},
-		Image:  img,
-		Width:  int(width),
-		Height: 600,
-	}, nil
+		ElementsComplete: true,
+		Image:            img,
+		Width:            int(width),
+		Height:           600,
+	}
+	inspect := f.inspect
+	f.mu.Unlock()
+	if inspect != nil {
+		return inspect(ctx, snapshot, window, image)
+	}
+	return snapshot, nil
 }
 func (f *fakeDesktop) Input(ctx context.Context, _ App, _ Window, a Action) error {
 	f.mu.Lock()
@@ -346,13 +353,13 @@ func TestDesktopWaitClearAndCancelPaths(t *testing.T) {
 
 	// Invalid wait durations must be rejected.
 	for _, bad := range []time.Duration{0, -time.Second, MaxWaitDuration + time.Second} {
-		if _, err := s.Wait(context.Background(), scope, "", bad, false); err == nil || err.Error() != "invalid_wait_seconds" {
+		if _, err := s.Wait(context.Background(), scope, "", bad, false, nil); err == nil || err.Error() != "invalid_wait_seconds" {
 			t.Fatalf("expected invalid_wait_seconds for %v, got %v", bad, err)
 		}
 	}
 
 	// Normal short wait returns a fresh observation with waitedMs and optional image.
-	snap, err := s.Wait(context.Background(), scope, "", 15*time.Millisecond, true)
+	snap, err := s.Wait(context.Background(), scope, "", 15*time.Millisecond, true, nil)
 	if err != nil {
 		t.Fatalf("Wait failed: %v", err)
 	}
@@ -363,7 +370,7 @@ func TestDesktopWaitClearAndCancelPaths(t *testing.T) {
 	// Pause immediately cancels an in-flight Wait.
 	waitDone := make(chan error, 1)
 	go func() {
-		_, wErr := s.Wait(context.Background(), scope, "", 5*time.Second, false)
+		_, wErr := s.Wait(context.Background(), scope, "", 5*time.Second, false, nil)
 		waitDone <- wErr
 	}()
 	time.Sleep(15 * time.Millisecond)
@@ -413,7 +420,7 @@ func TestDesktopWaitClearAndCancelPaths(t *testing.T) {
 	// Stop cancels in-flight Wait immediately too.
 	waitDone2 := make(chan error, 1)
 	go func() {
-		_, wErr := s.Wait(context.Background(), scope, "", 5*time.Second, false)
+		_, wErr := s.Wait(context.Background(), scope, "", 5*time.Second, false, nil)
 		waitDone2 <- wErr
 	}()
 	time.Sleep(15 * time.Millisecond)

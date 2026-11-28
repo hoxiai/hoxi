@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image/jpeg"
 	"os"
 	"os/exec"
@@ -37,12 +38,13 @@ func TestNativeComputerFixture(t *testing.T) {
 		t.Skip("system permissions not granted; never prompt from tests")
 	}
 	root := t.TempDir()
-	contents := filepath.Join(root, "Computer Fixture.app", "Contents")
+	bundle := filepath.Join(root, "Computer Fixture.app")
+	contents := filepath.Join(bundle, "Contents")
 	bin := filepath.Join(contents, "MacOS", "ComputerFixture")
 	if err = os.MkdirAll(filepath.Dir(bin), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.hoxi.computer.fixture</string><key>CFBundleExecutable</key><string>ComputerFixture</string><key>CFBundleName</key><string>Computer Fixture</string></dict></plist>`), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.hoxi.computer.fixture</string><key>CFBundleExecutable</key><string>ComputerFixture</string><key>CFBundleName</key><string>Computer Fixture</string><key>CFBundlePackageType</key><string>APPL</string><key>NSPrincipalClass</key><string>NSApplication</string></dict></plist>`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	source := filepath.Join(root, "fixture.m")
@@ -53,33 +55,74 @@ func TestNativeComputerFixture(t *testing.T) {
 		t.Fatalf("fixture compile: %v: %s", err, output)
 	}
 	statePath := filepath.Join(root, "state.json")
-	command := exec.CommandContext(ctx, bin, statePath)
-	if err = command.Start(); err != nil {
+	// Launch the bundle through LaunchServices so NSWorkspace reports its
+	// launch identity; executing Contents/MacOS directly can omit that identity.
+	if output, err := exec.CommandContext(ctx, "/usr/bin/open", "-n", "-a", bundle, "--args", statePath).CombinedOutput(); err != nil {
+		t.Fatalf("fixture launch: %v: %s", err, output)
+	}
+	t.Cleanup(func() {
+		// The fixture checks this file in its own unique test directory. No
+		// process-name match or external process signal is needed for teardown.
+		if err := os.WriteFile(statePath+".stop", nil, 0600); err != nil {
+			t.Error(err)
+			return
+		}
+		for i := 0; i < 20; i++ {
+			if _, err := os.Stat(statePath + ".stopped"); err == nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Error("owned fixture did not acknowledge teardown")
+	})
+	fixturePath, err := filepath.EvalSymlinks(bin)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
 	service := newService(backend)
 	defer service.Stop()
 	var target App
-	for i := 0; i < 80; i++ {
+	ready := false
+	var previous Window
+	for i := 0; i < 160; i++ {
 		apps, err := backend.Apps(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, app := range apps {
-			if app.PID == command.Process.Pid {
+			if app.BundleID != "dev.hoxi.computer.fixture" {
+				continue
+			}
+			if path, err := filepath.EvalSymlinks(app.Path); err == nil && path == fixturePath {
 				target = app
+				break
 			}
 		}
 		if target.ID != "" {
 			if _, err := os.Stat(statePath); err == nil {
-				break
+				// NSWorkspace registration and the app's own initialization can
+				// finish before WindowServer reports the new window.
+				state, err := backend.Inspect(ctx, target, "", false)
+				if err == nil {
+					window, found := snapshotWindow(state, "")
+					if found && previous == window && len(state.Elements) > 0 {
+						ready = true
+						break
+					}
+					previous = window
+					time.Sleep(250 * time.Millisecond)
+				} else if !errors.Is(err, errNoVisibleTargetWindow) {
+					t.Fatal(err)
+				} else {
+					previous = Window{}
+				}
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if target.PID != command.Process.Pid {
-		t.Fatal("owned fixture app not discovered")
+	if !ready {
+		_, stateErr := os.Stat(statePath)
+		t.Fatalf("owned fixture app or window not ready (registered: %t, state file: %v)", target.ID != "", stateErr)
 	}
 	scope := Scope{SessionID: "ses_native_fixture", Directory: root}
 	if _, err := service.Authorize(ctx, scope, target.ID); err != nil {
@@ -87,7 +130,7 @@ func TestNativeComputerFixture(t *testing.T) {
 	}
 	observe := func() Snapshot {
 		t.Helper()
-		snapshot, err := service.Observe(ctx, scope, "", true)
+		snapshot, err := service.Observe(ctx, scope, previous.ID, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,31 +148,25 @@ func TestNativeComputerFixture(t *testing.T) {
 		t.Helper()
 		action.ObservationID, action.WindowID = snapshot.ObservationID, snapshot.WindowID
 		if err := service.Execute(ctx, scope, action); err != nil {
-			t.Fatal(err)
+			t.Fatalf("fixture %s: %v", action.Action, err)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	clickElement := func(snapshot Snapshot, role, name string) {
+	fixtureElement := func(snapshot Snapshot, role, name string) int {
 		t.Helper()
-		var element *Element
-		for i := range snapshot.Elements {
-			row := &snapshot.Elements[i]
+		for _, row := range snapshot.Elements {
 			if row.Role == role && (name == "" || strings.Contains(row.Name, name)) {
-				element = row
-				break
+				return row.ID
 			}
 		}
-		if element == nil {
-			t.Fatal("fixture element not found", role)
-		}
-		bounds := snapshot.Windows[0].Bounds
-		run(snapshot, Action{Action: "click", X: element.Bounds.X + element.Bounds.Width/2 - bounds.X, Y: element.Bounds.Y + element.Bounds.Height/2 - bounds.Y})
+		t.Fatal("fixture element not found", role)
+		return 0
 	}
-	clickElement(observe(), "AXButton", "Fixture click")
-	clickElement(observe(), "AXTextField", "")
-	run(observe(), Action{Action: "key", Key: "Meta+a"})
+	button := observe()
+	run(button, Action{Action: "click", ElementID: fixtureElement(button, "AXButton", "Fixture click")})
+	field := observe()
 	text := "Hoxi fixture \u4e2d\u6587"
-	run(observe(), Action{Action: "type", Text: text})
+	run(field, Action{Action: "type", ElementID: fixtureElement(field, "AXTextField", ""), Text: text, Clear: true, Key: "Tab"})
 	var state struct {
 		Clicks int    `json:"clicks"`
 		Text   string `json:"text"`
@@ -147,5 +184,5 @@ func TestNativeComputerFixture(t *testing.T) {
 	if state.Clicks != 1 || state.Text != text {
 		t.Fatalf("fixture input did not complete: clicks=%d text=%q", state.Clicks, state.Text)
 	}
-	t.Log("owned fixture: single-window JPEG, accessibility tree, click, Command+A and Unicode typing verified")
+	t.Log("owned fixture: single-window JPEG, accessibility tree, click and targeted clear+Unicode+Tab verified")
 }

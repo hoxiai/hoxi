@@ -16,6 +16,16 @@
 - (void)clicked:(id)sender { self.clicks++; [self save]; }
 - (void)controlTextDidChange:(NSNotification *)notification { [self save]; }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    // AppKit routes Command+A through the standard Edit-menu responder action.
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *appItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+    appItem.submenu = [[NSMenu alloc] initWithTitle:@"Computer Fixture"];
+    [menu addItem:appItem];
+    NSMenuItem *editItem = [[NSMenuItem alloc] initWithTitle:@"Edit" action:nil keyEquivalent:@""];
+    editItem.submenu = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [editItem.submenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [menu addItem:editItem];
+    NSApp.mainMenu = menu;
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 280)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO];
@@ -35,11 +45,22 @@
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [self save];
+    NSString *stop = [self.output stringByAppendingString:@".stop"];
+    NSString *stopped = [self.output stringByAppendingString:@".stopped"];
+    NSDate *expires = [NSDate dateWithTimeIntervalSinceNow:35];
+    [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:stop] || [expires timeIntervalSinceNow] <= 0) {
+            [timer invalidate];
+            [[NSData data] writeToFile:stopped atomically:YES];
+            [NSApp terminate:nil];
+        }
+    }];
 }
 @end
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        if (argc != 2) return 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         ComputerFixture *fixture = [ComputerFixture new];

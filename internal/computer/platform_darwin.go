@@ -44,6 +44,9 @@ func nativeCall(ctx context.Context, operation string, payload any, out any) err
 		return err
 	}
 	if status.Error != "" {
+		if status.Error == errNoVisibleTargetWindow.Error() {
+			return errNoVisibleTargetWindow
+		}
 		return errors.New(status.Error)
 	}
 	if err := ctx.Err(); err != nil {

@@ -42,12 +42,15 @@ test("computer tool keeps authority in Go and sends only scoped actions", async 
   assert.equal(calls.length, 4);
   assert.deepEqual(JSON.parse(calls[3].options.body), { action: "type", observationID: "fresh", windowID: "one", elementID: 1, text: "hello", key: "Enter", clear: true, screenshot: true });
   assert.equal(typedWithScreenshot.attachments[0].url, "data:image/jpeg;base64,image-bytes");
-  const waited = await execute({ action: "wait", windowID: "one", seconds: 15, screenshot: true }, context);
+  const condition = { kind: "element_present", name: "Export complete", role: "AXStaticText" };
+  const waited = await execute({ action: "wait", windowID: "one", seconds: 15, condition, screenshot: true }, context);
   assert.equal(calls.length, 5);
-  assert.deepEqual(JSON.parse(calls[4].options.body), { action: "wait", windowID: "one", seconds: 15, screenshot: true });
+  assert.deepEqual(JSON.parse(calls[4].options.body), { action: "wait", windowID: "one", seconds: 15, condition, screenshot: true });
   assert.equal(waited.attachments[0].url, "data:image/jpeg;base64,image-bytes");
   await assert.rejects(execute({ action: "wait", seconds: 0 }, context));
   await assert.rejects(execute({ action: "wait", seconds: 61 }, context));
+  await assert.rejects(execute({ action: "wait", condition: { kind: "execute_script" } }, context));
+  await assert.rejects(execute({ action: "wait", condition: { ...condition, grant: true } }, context));
   for (const action of ["grant", "evaluate", "permissions", "resume"]) {
     await assert.rejects(execute({ action }, context));
   }

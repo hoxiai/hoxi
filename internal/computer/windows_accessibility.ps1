@@ -51,11 +51,13 @@ $visibleContent = New-Object 'System.Collections.Generic.List[object]'
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $winRect = $root.Current.BoundingRectangle
 $script:visited = 0
+$script:complete = $true
 $maxVisited = 4000
 $interactiveTypes = @('ControlType.Button','ControlType.Edit','ControlType.ComboBox','ControlType.CheckBox','ControlType.RadioButton','ControlType.MenuItem','ControlType.TabItem','ControlType.Hyperlink','ControlType.ListItem','ControlType.Slider','ControlType.SplitButton')
 $containerTypes = @('ControlType.Window','ControlType.Pane','ControlType.Group','ControlType.Custom','ControlType.Document','ControlType.ScrollBar','ControlType.List','ControlType.Table','ControlType.Tree','ControlType.ToolBar','ControlType.Tab','ControlType.DataGrid','ControlType.TitleBar','ControlType.MenuBar')
 function Walk-Control($element, [int]$depth) {
-  if ($null -eq $element -or $depth -gt 32 -or $script:visited -ge $maxVisited) { return }
+  if ($null -eq $element) { return }
+  if ($depth -gt 32 -or $script:visited -ge $maxVisited) { $script:complete = $false; return }
   $script:visited++
   try {
     $current = $element.Current
@@ -77,7 +79,7 @@ function Walk-Control($element, [int]$depth) {
     }
     $bounds = $current.BoundingRectangle
     $hasSize = (-not $bounds.IsEmpty) -and $bounds.Width -gt 0.5 -and $bounds.Height -gt 0.5
-    $visible = $hasSize -and ($winRect.IsEmpty -or ($bounds.Left -lt $winRect.Right -and $bounds.Right -gt $winRect.Left -and $bounds.Top -lt $winRect.Bottom -and $bounds.Bottom -gt $winRect.Top))
+    $visible = $hasSize -and (-not $current.IsOffscreen) -and ($winRect.IsEmpty -or ($bounds.Left -lt $winRect.Right -and $bounds.Right -gt $winRect.Left -and $bounds.Top -lt $winRect.Bottom -and $bounds.Bottom -gt $winRect.Top))
     $thinNameless = $interactive -and (-not $secure) -and ($name.Length -eq 0) -and ($value.Length -eq 0) -and ($bounds.Width -le 12 -or $bounds.Height -le 12)
     $shouldEmit = $secure -or ($interactive -and $visible -and (-not $thinNameless)) -or ((-not ($containerTypes -contains $role)) -and $visible -and ($name.Length -gt 0 -or $value.Length -gt 0)) -or ($visible -and $name.Length -gt 0 -and $value.Length -gt 0)
     if ($shouldEmit) {
@@ -86,16 +88,21 @@ function Walk-Control($element, [int]$depth) {
       $bw = if ($hasSize) { $bounds.Width } else { 0 }
       $bh = if ($hasSize) { $bounds.Height } else { 0 }
       $entry = @{ role=$role;name=$name;value=$value;secure=$secure;bounds=@{x=$bx;y=$by;width=$bw;height=$bh} }
+      if (-not $secure) {
+        try { $entry['nativeID'] = $element.GetRuntimeId() -join '.' } catch { }
+      }
       if ([bool]$current.HasKeyboardFocus) { $entry['focused'] = $true }
       if ($interactive -and (-not [bool]$current.IsEnabled)) { $entry['disabled'] = $true }
       if ($interactive) { $visibleInteractive.Add($entry) }
       elseif ($visibleContent.Count -lt 900) { $visibleContent.Add($entry) }
+      else { $script:complete = $false }
     }
     if ($secure) { return }
     if ($depth -gt 0 -and $hasSize -and (-not $visible) -and (-not $winRect.IsEmpty) -and $role -ne 'ControlType.Window' -and $role -ne 'ControlType.Menu') { return }
     $child = $walker.GetFirstChild($element)
     while ($null -ne $child -and $script:visited -lt $maxVisited) { Walk-Control $child ($depth+1); $child = $walker.GetNextSibling($child) }
-  } catch { }
+    if ($null -ne $child) { $script:complete = $false }
+  } catch { $script:complete = $false }
 }
 Walk-Control $root 0
 $rows = New-Object 'System.Collections.Generic.List[object]'
@@ -111,4 +118,4 @@ if ($rows.Count -lt 300 -and $visibleContent.Count -gt 0) {
   for ($i = $start; $i -lt $visibleContent.Count; $i++) { $rows.Add($visibleContent[$i]) }
 }
 for ($i = 0; $i -lt $rows.Count; $i++) { $rows[$i]['id'] = $i + 1 }
-@{elements=@($rows.ToArray())} | ConvertTo-Json -Depth 8 -Compress
+@{elements=@($rows.ToArray());elementsComplete=($script:complete -and ($visibleInteractive.Count + $visibleContent.Count -le 300))} | ConvertTo-Json -Depth 8 -Compress

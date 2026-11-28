@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,8 +15,10 @@ import (
 )
 
 type grantDesktop struct {
-	app    computer.App
-	inputs []computer.Action
+	app            computer.App
+	inputs         []computer.Action
+	failScreenshot bool
+	failKey        bool
 }
 
 func (d *grantDesktop) Permissions(context.Context, string) (computer.Permissions, error) {
@@ -27,12 +30,15 @@ func (d *grantDesktop) Apps(context.Context) ([]computer.App, error) {
 func (d *grantDesktop) Inspect(_ context.Context, _ computer.App, _ string, image bool) (computer.Snapshot, error) {
 	img := ""
 	if image {
+		if d.failScreenshot {
+			return computer.Snapshot{}, errors.New("test_capture_failed")
+		}
 		img = "fresh-jpeg"
 	}
 	return computer.Snapshot{
 		WindowID: "win-1",
 		Windows:  []computer.Window{{ID: "win-1", Title: "Main", Bounds: computer.Rect{X: 10, Y: 10, Width: 500, Height: 400}}},
-		Elements: []computer.Element{{ID: 1, Role: "AXTextField", Name: "Search", Bounds: computer.Rect{X: 30, Y: 40, Width: 100, Height: 24}}},
+		Elements: []computer.Element{{ID: 1, Role: "AXTextField", Name: "Search", Bounds: computer.Rect{X: 30, Y: 40, Width: 100, Height: 24}, Focused: len(d.inputs) > 0}},
 		Image:    img,
 		Width:    500,
 		Height:   400,
@@ -40,6 +46,9 @@ func (d *grantDesktop) Inspect(_ context.Context, _ computer.App, _ string, imag
 }
 func (d *grantDesktop) Input(_ context.Context, _ computer.App, _ computer.Window, a computer.Action) error {
 	d.inputs = append(d.inputs, a)
+	if d.failKey && a.Action == "key" {
+		return errors.New("test_key_failed")
+	}
 	return nil
 }
 
@@ -159,16 +168,13 @@ func TestComputerAutoObserveCompoundTypeAndAutoApproveBoundaries(t *testing.T) {
 		t.Fatalf("auto-approved compound type+key failed: %d %s", recType.Code, recType.Body.String())
 	}
 	var postSnap struct {
-		Completed     bool               `json:"completed"`
-		ObservationID string             `json:"observationID"`
-		WindowID      string             `json:"windowID"`
-		Image         string             `json:"image"`
-		Elements      []computer.Element `json:"elements"`
+		computer.InputReceipt
+		computer.Snapshot
 	}
 	if err := json.Unmarshal(recType.Body.Bytes(), &postSnap); err != nil {
 		t.Fatalf("decode post-input snapshot: %v", err)
 	}
-	if !postSnap.Completed || postSnap.ObservationID == "" || postSnap.ObservationID == snap1.ObservationID || postSnap.Image != "fresh-jpeg" || len(postSnap.Elements) != 1 {
+	if postSnap.InputStatus != "dispatched" || postSnap.ObservationStatus != "observed" || postSnap.ObservationID == "" || postSnap.ObservationID == snap1.ObservationID || postSnap.Image != "fresh-jpeg" || len(postSnap.Elements) != 1 {
 		t.Fatalf("expected fresh post-input observation with screenshot, got %+v", postSnap)
 	}
 	if len(backend.inputs) != 3 || backend.inputs[0].Action != "click" || backend.inputs[1].Action != "type" || backend.inputs[2].Action != "key" || backend.inputs[2].Key != "Enter" {
@@ -206,9 +212,17 @@ func TestComputerAutoObserveCompoundTypeAndAutoApproveBoundaries(t *testing.T) {
 	if recWait.Code != http.StatusOK {
 		t.Fatalf("read-only wait failed without autoApprove: %d %s", recWait.Code, recWait.Body.String())
 	}
-	var waitSnap computer.Snapshot
+	var waitSnap computer.WaitResult
 	if err := json.Unmarshal(recWait.Body.Bytes(), &waitSnap); err != nil || waitSnap.ObservationID == "" || waitSnap.Image != "fresh-jpeg" || waitSnap.WaitedMs < 1 {
 		t.Fatalf("unexpected wait snapshot: %v %+v", err, waitSnap)
+	}
+	matched := agentCall(`{"action":"wait","windowID":"win-1","seconds":1,"condition":{"kind":"element_present","name":"Search","role":"AXTextField"}}`)
+	if matched.Code != http.StatusOK || !strings.Contains(matched.Body.String(), `"conditionStatus":"matched"`) || len(backend.inputs) != 3 {
+		t.Fatalf("read-only conditional wait failed: %d %s", matched.Code, matched.Body.String())
+	}
+	timedOut := agentCall(`{"action":"wait","windowID":"win-1","seconds":0.02,"condition":{"kind":"element_present","name":"No such control"}}`)
+	if timedOut.Code != http.StatusOK || !strings.Contains(timedOut.Body.String(), `"conditionStatus":"timed_out"`) || strings.Contains(timedOut.Body.String(), `"observationID"`) {
+		t.Fatalf("conditional timeout fabricated a result: %d %s", timedOut.Code, timedOut.Body.String())
 	}
 
 	for _, badBody := range []string{
@@ -216,6 +230,10 @@ func TestComputerAutoObserveCompoundTypeAndAutoApproveBoundaries(t *testing.T) {
 		`{"action":"wait","seconds":-5}`,
 		`{"action":"wait","seconds":61}`,
 		`{"action":"wait","clear":true}`,
+		`{"action":"wait","condition":{"kind":"window_changed"}}`,
+		`{"action":"wait","windowID":"win-1","condition":{"kind":"element_present"}}`,
+		`{"action":"wait","windowID":"win-1","condition":{"kind":"window_changed","unknown":true}}`,
+		`{"action":"state","windowID":"win-1","condition":{"kind":"window_changed"}}`,
 		`{"action":"state","clear":true}`,
 		`{"action":"click","seconds":2,"observationID":"` + waitSnap.ObservationID + `","windowID":"win-1","elementID":1}`,
 	} {
@@ -228,6 +246,26 @@ func TestComputerAutoObserveCompoundTypeAndAutoApproveBoundaries(t *testing.T) {
 	recBadApp := agentCall(`{"action":"wait","app":"OtherApp","seconds":1}`)
 	if recBadApp.Code != http.StatusForbidden && recBadApp.Code != http.StatusConflict {
 		t.Fatalf("expected wait with different app rejected, got %d %s", recBadApp.Code, recBadApp.Body.String())
+	}
+
+	gw.computer.SetAutoApprove(computer.Scope{SessionID: created.ID, Directory: root}, true)
+	backend.failScreenshot = true
+	dispatched := agentCall(`{"action":"click","observationID":"` + waitSnap.ObservationID + `","windowID":"win-1","elementID":1,"screenshot":true}`)
+	if dispatched.Code != http.StatusOK || !strings.Contains(dispatched.Body.String(), `"inputStatus":"dispatched"`) ||
+		!strings.Contains(dispatched.Body.String(), `"observationStatus":"unavailable"`) || !strings.Contains(dispatched.Body.String(), `"observationError":"test_capture_failed"`) ||
+		strings.Contains(dispatched.Body.String(), `"completed"`) || strings.Contains(dispatched.Body.String(), `"observationID"`) || len(backend.inputs) != 4 {
+		t.Fatalf("dispatch should not claim successful observation: %d %s", dispatched.Code, dispatched.Body.String())
+	}
+	var retrySnap computer.Snapshot
+	observed := agentCall(`{"action":"state"}`)
+	if err := json.Unmarshal(observed.Body.Bytes(), &retrySnap); err != nil || retrySnap.ObservationID == "" {
+		t.Fatalf("expected fresh read: %d %s", observed.Code, observed.Body.String())
+	}
+	backend.failKey = true
+	partial := agentCall(`{"action":"type","observationID":"` + retrySnap.ObservationID + `","windowID":"win-1","elementID":1,"text":"query","key":"Enter"}`)
+	if partial.Code != http.StatusConflict || !strings.Contains(partial.Body.String(), `"inputStatus":"uncertain"`) ||
+		!strings.Contains(partial.Body.String(), `observe_before_retry`) || len(backend.inputs) != 7 {
+		t.Fatalf("ambiguous compound input should warn against replay: %d %s", partial.Code, partial.Body.String())
 	}
 }
 

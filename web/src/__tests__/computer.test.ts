@@ -62,7 +62,7 @@ describe("desktop computer transport", () => {
 
   it("computes window-relative element bounds and formats hoxi_computer tool descriptions", () => {
     const wb = resolveElementWindowBounds(
-      { id: 2, role: "AXButton", name: "Run", bounds: { x: 250, y: 180, width: 80, height: 32 } },
+      { id: 2, windowID: "window-one", role: "AXButton", name: "Run", bounds: { x: 250, y: 180, width: 80, height: 32 } },
       { x: 100, y: 80, width: 800, height: 600 }
     );
     assertDeepEqual(wb, { x: 150, y: 100, width: 80, height: 32 });

@@ -284,24 +284,25 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
 	case "action":
 		var req struct {
-			Action        string   `json:"action"`
-			App           string   `json:"app,omitempty"`
-			WindowID      string   `json:"windowID,omitempty"`
-			ObservationID string   `json:"observationID,omitempty"`
-			ElementID     int      `json:"elementID,omitempty"`
-			X             float64  `json:"x,omitempty"`
-			Y             float64  `json:"y,omitempty"`
-			EndX          float64  `json:"endX,omitempty"`
-			EndY          float64  `json:"endY,omitempty"`
-			DeltaX        int      `json:"deltaX,omitempty"`
-			DeltaY        int      `json:"deltaY,omitempty"`
-			Button        string   `json:"button,omitempty"`
-			ClickCount    int      `json:"clickCount,omitempty"`
-			Text          string   `json:"text,omitempty"`
-			Key           string   `json:"key,omitempty"`
-			Clear         bool     `json:"clear,omitempty"`
-			Seconds       *float64 `json:"seconds,omitempty"`
-			Screenshot    bool     `json:"screenshot,omitempty"`
+			Action        string                  `json:"action"`
+			App           string                  `json:"app,omitempty"`
+			WindowID      string                  `json:"windowID,omitempty"`
+			ObservationID string                  `json:"observationID,omitempty"`
+			ElementID     int                     `json:"elementID,omitempty"`
+			X             *float64                `json:"x,omitempty"`
+			Y             *float64                `json:"y,omitempty"`
+			EndX          float64                 `json:"endX,omitempty"`
+			EndY          float64                 `json:"endY,omitempty"`
+			DeltaX        int                     `json:"deltaX,omitempty"`
+			DeltaY        int                     `json:"deltaY,omitempty"`
+			Button        string                  `json:"button,omitempty"`
+			ClickCount    int                     `json:"clickCount,omitempty"`
+			Text          string                  `json:"text,omitempty"`
+			Key           string                  `json:"key,omitempty"`
+			Clear         bool                    `json:"clear,omitempty"`
+			Seconds       *float64                `json:"seconds,omitempty"`
+			Condition     *computer.WaitCondition `json:"condition,omitempty"`
+			Screenshot    bool                    `json:"screenshot,omitempty"`
 		}
 		if decodeComputerJSON(w, r, &req) != nil {
 			writeJSONError(w, 400, "invalid_computer_action")
@@ -310,6 +311,16 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		if req.Seconds != nil && req.Action != "wait" {
 			writeJSONError(w, 400, "seconds_only_supported_on_wait")
 			return
+		}
+		if req.Condition != nil {
+			if req.Action != "wait" {
+				writeJSONError(w, 400, "condition_only_supported_on_wait")
+				return
+			}
+			if err := req.Condition.Validate(req.WindowID); err != nil {
+				writeJSONError(w, 400, err.Error())
+				return
+			}
 		}
 		if req.Clear && req.Action != "type" {
 			writeJSONError(w, 400, "clear_only_supported_on_type")
@@ -369,7 +380,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 					dur = time.Millisecond
 				}
 			}
-			snapshot, err := g.computer.Wait(ctx, scope, req.WindowID, dur, req.Screenshot)
+			snapshot, err := g.computer.Wait(ctx, scope, req.WindowID, dur, req.Screenshot, req.Condition)
 			if err != nil {
 				writeJSONError(w, 409, err.Error())
 				return
@@ -377,7 +388,13 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, snapshot)
 			return
 		}
-		action := computer.Action{Action: req.Action, WindowID: req.WindowID, ObservationID: req.ObservationID, ElementID: req.ElementID, X: req.X, Y: req.Y, EndX: req.EndX, EndY: req.EndY, DeltaX: req.DeltaX, DeltaY: req.DeltaY, Button: req.Button, ClickCount: req.ClickCount, Text: req.Text, Key: req.Key, Clear: req.Clear}
+		action := computer.Action{Action: req.Action, WindowID: req.WindowID, ObservationID: req.ObservationID, ElementID: req.ElementID, PointProvided: req.X != nil || req.Y != nil, EndX: req.EndX, EndY: req.EndY, DeltaX: req.DeltaX, DeltaY: req.DeltaY, Button: req.Button, ClickCount: req.ClickCount, Text: req.Text, Key: req.Key, Clear: req.Clear}
+		if req.X != nil {
+			action.X = *req.X
+		}
+		if req.Y != nil {
+			action.Y = *req.Y
+		}
 		if !agent {
 			writeJSONError(w, 403, "native_input_requires_agent_approval")
 			return
@@ -411,36 +428,22 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := g.computer.Execute(ctx, scope, action); err != nil {
-			writeJSONError(w, 409, err.Error())
+		receipt, err := g.computer.ExecuteAndObserve(ctx, scope, action, req.Screenshot, grant.AutoApprove)
+		if err != nil {
+			if receipt.InputStatus == "uncertain" {
+				writeJSON(w, 409, struct {
+					computer.InputReceipt
+					Error string `json:"error"`
+				}{receipt, "input_may_have_been_partially_dispatched_observe_before_retry: " + err.Error()})
+			} else {
+				writeJSONError(w, 409, err.Error())
+			}
 			return
 		}
-		if delay := g.computer.PostInputDelay(); delay > 0 {
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-			}
-		}
-		if snapshot, obsErr := g.computer.Observe(ctx, scope, action.WindowID, req.Screenshot); obsErr == nil {
-			out := map[string]any{
-				"completed":     true,
-				"app":           snapshot.App,
-				"windows":       snapshot.Windows,
-				"elements":      snapshot.Elements,
-				"windowID":      snapshot.WindowID,
-				"observationID": snapshot.ObservationID,
-				"width":         snapshot.Width,
-				"height":        snapshot.Height,
-			}
-			if snapshot.Image != "" {
-				out["image"] = snapshot.Image
-			}
-			writeJSON(w, 200, out)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"completed": true, "next": "Capture a fresh screenshot before the next input"})
+		writeJSON(w, 200, struct {
+			computer.InputReceipt
+			*computer.Snapshot
+		}{receipt, receipt.Snapshot})
 	default:
 		writeJSONError(w, 404, "computer_route_not_found")
 	}

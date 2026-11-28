@@ -38,7 +38,9 @@ var foregroundWindow = desktopUser.NewProc("GetForegroundWindow")
 var setForegroundWindow = desktopUser.NewProc("SetForegroundWindow")
 var sendDesktopInput = desktopUser.NewProc("SendInput")
 var setDesktopCursor = desktopUser.NewProc("SetCursorPos")
+var getDesktopCursor = desktopUser.NewProc("GetCursorPos")
 var windowAtPoint = desktopUser.NewProc("WindowFromPoint")
+var ancestorWindow = desktopUser.NewProc("GetAncestor")
 var setThreadDPI = desktopUser.NewProc("SetThreadDpiAwarenessContext")
 
 type winRect struct{ Left, Top, Right, Bottom int32 }
@@ -126,6 +128,13 @@ func processApp(pid uint32) (App, error) {
 	name := filepath.Base(file)
 	return App{ID: strconv.FormatUint(uint64(pid), 10) + ":" + started, PID: int(pid), Name: name, BundleID: strings.ToLower(name), Path: file, Started: started}, nil
 }
+func (nativeBackend) appForPID(ctx context.Context, pid int) (App, error) {
+	if err := ctx.Err(); err != nil {
+		return App{}, err
+	}
+	return processApp(uint32(pid))
+}
+
 func (nativeBackend) Permissions(ctx context.Context, prompt string) (Permissions, error) {
 	open := desktopUser.NewProc("OpenInputDesktop")
 	handle, _, _ := open.Call(0, 0, 0x0100)
@@ -200,14 +209,16 @@ func (nativeBackend) Inspect(ctx context.Context, app App, wanted string, captur
 		}
 	}
 	if target == nil {
-		return Snapshot{}, errors.New("no_visible_target_window")
+		return Snapshot{}, errNoVisibleTargetWindow
 	}
 	snapshot.WindowID = strconv.FormatUint(uint64(target.Handle), 10)
 	var ax struct {
-		Elements []Element `json:"elements"`
+		Elements         []Element `json:"elements"`
+		ElementsComplete bool      `json:"elementsComplete"`
 	}
 	if windowsAX(ctx, app.PID, target.Handle, "inspect", &ax) == nil {
 		snapshot.Elements = ax.Elements
+		snapshot.ElementsComplete = ax.ElementsComplete
 	}
 	if capture {
 		data, width, height, err := captureDesktopWindow(ctx, *target)
@@ -284,13 +295,25 @@ func windowForeground(hwnd uintptr, pid int) bool {
 	getWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&owner)))
 	return front == hwnd && int(owner) == pid
 }
-func ownedWindowsPoint(x, y int32, pid int) bool {
+func ownedWindowsPoint(x, y int32, hwnd uintptr, pid int) bool {
 	packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
 	window, _, _ := windowAtPoint.Call(packed)
+	root, _, _ := ancestorWindow.Call(window, 2) // GA_ROOT, not the owner of a popup
 	var owner uint32
 	getWindowPID.Call(window, uintptr(unsafe.Pointer(&owner)))
-	return int(owner) == pid
+	return root == hwnd && int(owner) == pid
 }
+func checkWindowsCursor(x, y int32, hwnd uintptr, pid int) error {
+	var cursor struct{ X, Y int32 }
+	if ok, _, _ := getDesktopCursor.Call(uintptr(unsafe.Pointer(&cursor))); ok == 0 || cursor.X != x || cursor.Y != y {
+		return errors.New("desktop_cursor_changed")
+	}
+	if !ownedWindowsPoint(x, y, hwnd, pid) {
+		return errors.New("target_window_occluded")
+	}
+	return nil
+}
+
 func (nativeBackend) Input(ctx context.Context, app App, window Window, action Action) error {
 	done := desktopDPI()
 	defer done()
@@ -431,15 +454,20 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		return nil
 	}
 	x, y := int32(window.Bounds.X+action.X), int32(window.Bounds.Y+action.Y)
-	if !ownedWindowsPoint(x, y, app.PID) {
+	if !ownedWindowsPoint(x, y, hwnd, app.PID) {
 		return errors.New("target_window_occluded")
 	}
-	setDesktopCursor.Call(uintptr(x), uintptr(y))
+	if ok, _, _ := setDesktopCursor.Call(uintptr(x), uintptr(y)); ok == 0 {
+		return errors.New("cursor_move_failed")
+	}
 	if err := check(); err != nil {
 		return err
 	}
 	if action.Action == "move" {
 		return nil
+	}
+	if err := checkWindowsCursor(x, y, hwnd, app.PID); err != nil {
+		return err
 	}
 	if action.Action == "scroll" {
 		if action.DeltaY != 0 {
@@ -448,6 +476,9 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 			}
 		}
 		if action.DeltaX != 0 {
+			if err := checkWindowsCursor(x, y, hwnd, app.PID); err != nil {
+				return err
+			}
 			return sendWindowsMouse(0x1000, int32(action.DeltaX))
 		}
 		return nil
@@ -467,18 +498,27 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 			if err := check(); err != nil {
 				return err
 			}
+			if err := checkWindowsCursor(x, y, hwnd, app.PID); err != nil {
+				return err
+			}
 			px := int32(window.Bounds.X + action.X + (action.EndX-action.X)*float64(i)/20)
 			py := int32(window.Bounds.Y + action.Y + (action.EndY-action.Y)*float64(i)/20)
-			if !ownedWindowsPoint(px, py, app.PID) {
+			if !ownedWindowsPoint(px, py, hwnd, app.PID) {
 				return errors.New("target_window_occluded")
 			}
-			setDesktopCursor.Call(uintptr(px), uintptr(py))
+			if ok, _, _ := setDesktopCursor.Call(uintptr(px), uintptr(py)); ok == 0 {
+				return errors.New("cursor_move_failed")
+			}
+			x, y = px, py
 			time.Sleep(10 * time.Millisecond)
 		}
 		return nil
 	}
 	for i := 0; i < max(1, action.ClickCount); i++ {
 		if err := check(); err != nil {
+			return err
+		}
+		if err := checkWindowsCursor(x, y, hwnd, app.PID); err != nil {
 			return err
 		}
 		if err := sendWindowsMouse(down, 0); err != nil {

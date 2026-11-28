@@ -8,7 +8,7 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、窗�
 2. 从检视器的更多标签或命令面板打开「电脑控制」。
 3. macOS 先申请「屏幕录制」和「辅助功能」权限，在系统设置中手动允许 Hoxi；系统要求时重启。Windows 需保持桌面解锁，普通权限 Hoxi 无法控制管理员或受保护窗口。
 4. 选择运行中的应用，点击「授权」，在 Hoxi 原生弹窗中确认应用路径、会话及数据发送范围。
-5. 让智能体使用 `hoxi_computer` 完成操作。它先读取窗口，默认通过 Hoxi 审批卡申请一次输入（你也可以在面板中为当前已授权应用开启「连续输入免确认」），每次输入成功后会自动重新采样并返回最新的 `observationID` 与可读元素状态（输入时传 `screenshot: true` 可同时返回新截图）。智能体也可以在读取时传 `app` 请求控制另一个应用，这同样会弹出原生确认弹窗，并标明是 AI 发起的请求。
+5. 让智能体使用 `hoxi_computer` 完成操作。它先读取窗口，默认通过 Hoxi 审批卡申请一次输入（也可以为当前已授权应用开启「连续输入免确认」）。输入发出后会尝试重新采样；如果采样失败，应重新读取而不是重发。智能体也可以在读取时传 `app` 请求控制另一个应用，这同样会弹出原生确认弹窗，并标明是 AI 发起的请求。
 
 两端输入都会将目标应用带到前台并使用鼠标键盘。面板截图是手动刷新的静态预览。正在工作的用户可以点击「暂停」「撤销」或「全部停止」；停止会清除全部应用授权（含连续输入免确认状态）并拒绝待处理的电脑输入审批。已发给系统的一次鼠标/键盘事件无法撤回，原生拖动约 200ms，后续事件会检查目标是否仍在前台。
 
@@ -19,12 +19,16 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、窗�
 | 动作 | 行为 |
 | --- | --- |
 | `status`、`apps` | 当前会话授权状态、运行中应用的名称与可执行文件身份 |
-| `state`、`screenshot` | 授权应用的窗口、优先排序的可读界面元素（跳过空布局容器，优先保留可见交互控件，含窗口相对 `windowBounds` 与可选 `focused`/`disabled` 标记）；后者附带单窗口 JPEG 图像 |
-| `wait` | 受限等待（`seconds: 1..60`，默认 5 秒），不产生任何桌面输入、免输入审批，可被取消/暂停/撤销/停止立即打断，结束后自动返回新观测状态（可选 `screenshot: true`） |
-| `focus`、`move`、`click`、`drag` | 聚焦窗口、移动光标、单/双/三击、拖动（支持 `elementID` 或窗口相对坐标，执行后自动返回新 `observationID` 与元素状态，可选 `screenshot: true`） |
-| `scroll`、`type`、`key` | 横纵滚动、Unicode 文本（传 `elementID` 或坐标时先点击聚焦，支持 `clear: true` 先全选清空、多行 `\n` 自动转 `Shift+Enter` 避免聊天应用提前发送，支持同时传 `key` 如 `"Enter"` / `"Tab"` 原子完成输入并按键）、组合键 |
+| `state`、`screenshot` | 授权应用的窗口列表及**选定窗口**的界面元素（优先保留可见交互控件，含元素所属 `windowID`、相对窗口的 `windowBounds` 和可选的 `focused`/`disabled` 标记）；后者附带单窗口 JPEG |
+| `wait` | 固定等待或按条件等待（`seconds: 1..60`，默认 5 秒），不发送输入、不需要输入审批，取消/暂停/撤销/停止会取消等待；可用 `screenshot: true` 获取最终截图 |
+| `focus`、`move`、`click`、`drag` | 聚焦窗口、移动光标、单/双/三击、拖动；`move` 和 `click` 支持 `elementID`，`drag` 使用窗口相对的起点和终点 |
+| `scroll`、`type`、`key` | 横纵滚动、Unicode 文本和组合键。`scroll`/`type` 支持 `elementID`；`type` 可先点击聚焦、用 `clear: true` 清空，再输入并按可选的 `key`（例如 `"Enter"`）；换行以 `Shift+Enter` 发送 |
 
-每次读取、等待或输入完成后返回新的 `observationID` 和 `windowID`，并为每个可读元素计算相对于目标窗口的 `windowBounds`。在长任务轮询场景下，`hoxi_computer` 的只读观察动作（`status`/`apps`/`wait` 及不切换应用的 `state`/`screenshot`）不触发死循环拦截，且上下文压缩会自动将历史截图窗口收敛到最近几帧以防请求体与视觉 Token 膨胀。输入必须带 `observationID` 与 `windowID`，可直接传 `elementID` 定位元素中心，也可传相对 **原始窗口 bounds** 的坐标（截图长边最多 1600 像素，手动传坐标时按窗口尺寸换算）。读取结果最多保留 5 分钟；一次输入消费该授权下所有旧读取结果并自动生成新观测状态，窗口尺寸变化、进程重启、暂停、撤销或停止后，必须重新读取。
+`observationID` 只绑定该次读取所选的 `windowID`。同一应用的其他窗口虽出现在 `windows` 列表里，也须单独读取后才能输入。用 `elementID` 操作时，输入前会重新核对该窗口里的控件，包括可取得的原生标识、角色、文本和相对位置；控件改变、消失、禁用或无法唯一对应时拒绝输入。按 `elementID` 输入文字时，还会在清空、输入和随后的按键前核对该控件仍获得焦点；无法确认就中止剩余动作。手动坐标须按**原始窗口**尺寸换算（截图长边最多 1600 像素）；没有辅助功能信息时不能确认坐标下的控件。读取结果最多保留 5 分钟；一次输入会清除该授权下的旧观测。历史截图只保留最近几帧供模型参考。
+
+**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出。`observationStatus: "observed"` 带新观测与可选截图；`"unavailable"` 表示读回失败，返回原因，不返回新观测。输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
+
+**需要验证结果时用条件等待。** `wait` 传 `windowID` 与 `condition: { kind: "element_present", name: "导出完成" }`，也可用 `element_absent` 或 `window_changed`（此时传旧窗口 ID，不传 `name`，检测同一应用顶层可见窗口切换）。元素按精确名称匹配，可选传精确 `role`。`conditionStatus: "matched"` 返回匹配时的观测；`"timed_out"` 不返回可用于输入的新观测，也不代表应用操作失败。元素采样不完整时不确认消失。这些条件只证明可观测的界面状态。
 
 支持 DOM 风格键名 `Enter`、`Tab`、`Escape`、`Backspace`、`Delete`、方向键、`Home`、`End`、`PageUp`、`PageDown`、`Space`、`F1`–`F12` 与单字符键；修饰键为 `Control`、`Alt`、`Shift`、`Meta`。macOS `Meta` 表示 Command，Windows 不开放 Windows 系统键。应用切换、关闭窗口（`Alt+F4`）、Mission Control（`Meta+F3` / `Meta+F11`）、锁屏、安全桌面等全局快捷键不开放。输入正文使用 `type`，避免依赖键盘布局。
 
@@ -44,6 +48,6 @@ macOS 使用 NSWorkspace / Accessibility / ScreenCaptureKit / CGEvent；Windows 
 
 Windows 11 ARM64 虚拟机已运行 x64 兼容层下的窗口枚举、辅助功能树读取和单窗口截图测试，以及 ARM64 的授权/审批回归测试。该验证使用临时测试窗口；Windows 的不同 DPI、多显示器、更多应用与管理员窗口输入仍需进一步验收。Mac 上真实截图与输入也取决于用户在系统设置中授予当前 Hoxi 构建权限。
 
-在已解锁的 Windows 交互桌面中，可设置 `HOXI_WINDOWS_INTERACTIVE_TEST=1` 后运行 `go test ./internal/computer -run TestWindowsInteractiveWindowInspection -v`，验证临时窗口的读取与截图；普通 CI 默认跳过此测试。
+在已解锁的 Windows 交互桌面中，可设置 `HOXI_WINDOWS_INTERACTIVE_TEST=1` 后运行 `go test ./internal/computer -run TestWindowsInteractiveWindowInspection -v -timeout 3m`。夹具仅操作它自己创建的窗口，检查读取、截图、按钮点击、`Ctrl+A` 和 Unicode 文本是否真正生效；普通 CI 默认跳过此测试。
 
 本版本尚未提供 macOS 后台输入、独立虚拟桌面、后台持续操控、Windows 安全桌面、跨进程应用组授权，也未给其它 CLI 运行时注入原生电脑工具。不能据此宣称已经与 Codex 电脑控制完全等价。

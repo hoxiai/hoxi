@@ -20,6 +20,8 @@ const (
 	MaxWaitDuration     = 60 * time.Second
 )
 
+var errNoVisibleTargetWindow = errors.New("no_visible_target_window")
+
 type Scope struct {
 	SessionID string `json:"sessionID"`
 	Directory string `json:"directory"`
@@ -56,6 +58,8 @@ type Window struct {
 }
 type Element struct {
 	ID           int    `json:"id"`
+	WindowID     string `json:"windowID"`
+	NativeID     string `json:"nativeID,omitempty"`
 	Role         string `json:"role"`
 	Name         string `json:"name"`
 	Value        string `json:"value,omitempty"`
@@ -66,15 +70,15 @@ type Element struct {
 	Disabled     bool   `json:"disabled,omitempty"`
 }
 type Snapshot struct {
-	App           App       `json:"app"`
-	Windows       []Window  `json:"windows"`
-	Elements      []Element `json:"elements"`
-	WindowID      string    `json:"windowID"`
-	ObservationID string    `json:"observationID"`
-	Image         string    `json:"image,omitempty"`
-	Width         int       `json:"width"`
-	Height        int       `json:"height"`
-	WaitedMs      int64     `json:"waitedMs,omitempty"`
+	App              App       `json:"app"`
+	Windows          []Window  `json:"windows"`
+	Elements         []Element `json:"elements"`
+	ElementsComplete bool      `json:"elementsComplete"`
+	WindowID         string    `json:"windowID"`
+	ObservationID    string    `json:"observationID"`
+	Image            string    `json:"image,omitempty"`
+	Width            int       `json:"width"`
+	Height           int       `json:"height"`
 }
 type Action struct {
 	Action        string  `json:"action"`
@@ -83,6 +87,7 @@ type Action struct {
 	ElementID     int     `json:"elementID,omitempty"`
 	X             float64 `json:"x,omitempty"`
 	Y             float64 `json:"y,omitempty"`
+	PointProvided bool    `json:"pointProvided,omitempty"`
 	EndX          float64 `json:"endX,omitempty"`
 	EndY          float64 `json:"endY,omitempty"`
 	DeltaX        int     `json:"deltaX,omitempty"`
@@ -110,14 +115,24 @@ type Backend interface {
 }
 type observation struct {
 	at       time.Time
-	windows  []Window
+	window   Window
 	elements []Element
 }
+type grantEpoch struct {
+	grant      *sessionGrant
+	generation uint64
+}
+
+func (e grantEpoch) matches(grant *sessionGrant) bool {
+	return grant == e.grant && grant != nil && !grant.Paused && grant.generation == e.generation
+}
+
 type sessionGrant struct {
 	Grant
 	generation   uint64
 	observations map[string]observation
 	cancel       context.CancelFunc
+	autoInput    bool
 	stateCh      chan struct{}
 }
 type Service struct {
@@ -150,8 +165,6 @@ func signalGrantStateLocked(grant *sessionGrant, reset bool) {
 		grant.stateCh = make(chan struct{})
 	}
 }
-
-func (s *Service) PostInputDelay() time.Duration { return s.postInputDelay }
 
 // NewWithBackend builds a Service over another desktop backend, for tests in
 // packages that drive the computer routes.
@@ -308,6 +321,9 @@ func (s *Service) SetAutoApprove(scope Scope, enabled bool) {
 	defer s.mu.Unlock()
 	if grant := s.grants[scope]; grant != nil && !grant.Paused {
 		grant.AutoApprove = enabled
+		if !enabled && grant.autoInput && grant.cancel != nil {
+			grant.cancel()
+		}
 	}
 }
 func (s *Service) Revoke(scope Scope) {
@@ -356,31 +372,59 @@ func (s *Service) Stop() {
 	}
 }
 func (s *Service) alive(ctx context.Context, app App) error {
+	// The Windows app picker lists visible windows only. Check the process
+	// directly so a gap between windows does not look like a process restart.
+	if backend, ok := s.backend.(interface {
+		appForPID(context.Context, int) (App, error)
+	}); ok {
+		current, err := backend.appForPID(ctx, app.PID)
+		if err == nil && sameApplication(current, app) {
+			return nil
+		}
+		return errors.New("target_app_changed")
+	}
 	apps, err := s.backend.Apps(ctx)
 	if err != nil {
 		return err
 	}
 	for _, current := range apps {
-		if current.ID == app.ID && current.PID == app.PID && current.Started == app.Started && current.Path == app.Path && !BlockedApp(current) {
+		if sameApplication(current, app) {
 			return nil
 		}
 	}
 	return errors.New("target_app_changed")
 }
+
+func sameApplication(current, granted App) bool {
+	return current.ID == granted.ID && current.PID == granted.PID && current.Started == granted.Started && current.Path == granted.Path && !BlockedApp(current)
+}
 func (s *Service) Observe(ctx context.Context, scope Scope, window string, image bool) (Snapshot, error) {
+	return s.observe(ctx, scope, window, image, nil, nil)
+}
+
+func (s *Service) observe(ctx context.Context, scope Scope, window string, image bool, expected *grantEpoch, record func(Snapshot) bool) (Snapshot, error) {
 	select {
 	case s.operation <- struct{}{}:
 		defer func() { <-s.operation }()
 	case <-ctx.Done():
 		return Snapshot{}, ctx.Err()
 	}
+	return s.observeLocked(ctx, scope, window, image, expected, record)
+}
+
+// observeLocked holds the desktop operation slot, not the grant mutex.
+func (s *Service) observeLocked(ctx context.Context, scope Scope, window string, image bool, expected *grantEpoch, record func(Snapshot) bool) (Snapshot, error) {
 	s.mu.Lock()
 	grant := s.grants[scope]
+	if expected != nil && !expected.matches(grant) {
+		s.mu.Unlock()
+		return Snapshot{}, errors.New("app_permission_changed")
+	}
 	if grant == nil || grant.Paused {
 		s.mu.Unlock()
 		return Snapshot{}, errors.New("app_permission_required_or_paused")
 	}
-	target, generation := grant.App, grant.generation
+	target, epoch := grant.App, grantEpoch{grant, grant.generation}
 	s.mu.Unlock()
 	if err := s.alive(ctx, target); err != nil {
 		return Snapshot{}, err
@@ -394,29 +438,22 @@ func (s *Service) Observe(ctx context.Context, scope Scope, window string, image
 	}
 	if len(snapshot.Elements) > 300 {
 		snapshot.Elements = snapshot.Elements[:300]
+		snapshot.ElementsComplete = false
 	}
-	var selectedWindow *Window
-	for i := range snapshot.Windows {
-		if snapshot.Windows[i].ID == snapshot.WindowID {
-			selectedWindow = &snapshot.Windows[i]
-			break
-		}
-	}
-	if selectedWindow == nil && len(snapshot.Windows) > 0 {
-		selectedWindow = &snapshot.Windows[0]
+	selectedWindow, ok := snapshotWindow(snapshot, window)
+	if !ok {
+		return Snapshot{}, errNoVisibleTargetWindow
 	}
 	for i := range snapshot.Elements {
-		if snapshot.Elements[i].Secure {
-			snapshot.Elements[i].Value = ""
-			snapshot.Elements[i].Name = ""
+		elem := &snapshot.Elements[i]
+		elem.WindowID = selectedWindow.ID
+		if elem.Secure {
+			elem.Value = ""
+			elem.Name = ""
 		}
-		if selectedWindow != nil && snapshot.Elements[i].Bounds.Width > 0 && snapshot.Elements[i].Bounds.Height > 0 {
-			snapshot.Elements[i].WindowBounds = &Rect{
-				X:      snapshot.Elements[i].Bounds.X - selectedWindow.Bounds.X,
-				Y:      snapshot.Elements[i].Bounds.Y - selectedWindow.Bounds.Y,
-				Width:  snapshot.Elements[i].Bounds.Width,
-				Height: snapshot.Elements[i].Bounds.Height,
-			}
+		if elem.Bounds.Width > 0 && elem.Bounds.Height > 0 {
+			bounds := relativeBounds(elem.Bounds, selectedWindow.Bounds)
+			elem.WindowBounds = &bounds
 		}
 	}
 	if len(snapshot.Image) > 20<<20 {
@@ -424,8 +461,15 @@ func (s *Service) Observe(ctx context.Context, scope Scope, window string, image
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.grants[scope] != grant || grant.Paused || grant.generation != generation {
+	if !epoch.matches(s.grants[scope]) {
 		return Snapshot{}, errors.New("app_permission_changed")
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
+	}
+	snapshot.App = target
+	if record != nil && !record(snapshot) {
+		return snapshot, nil
 	}
 	token := opaqueID()
 	for id, old := range grant.observations {
@@ -444,56 +488,29 @@ func (s *Service) Observe(ctx context.Context, scope Scope, window string, image
 		}
 		delete(grant.observations, oldest)
 	}
-	grant.observations[token] = observation{at: s.now(), windows: snapshot.Windows, elements: snapshot.Elements}
+	grant.observations[token] = observation{at: s.now(), window: selectedWindow, elements: append([]Element(nil), snapshot.Elements...)}
+	for i := range snapshot.Elements {
+		snapshot.Elements[i].NativeID = ""
+	}
 	snapshot.ObservationID = token
-	snapshot.App = target
 	return snapshot, nil
 }
 
-// Wait pauses for a bounded duration without sending any desktop input or
-// blocking concurrent UI observations, cancels immediately on context cancel,
-// pause, revoke, or stop, and returns a fresh observation of the authorized app.
-func (s *Service) Wait(ctx context.Context, scope Scope, window string, duration time.Duration, image bool) (Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return Snapshot{}, err
+func snapshotWindow(snapshot Snapshot, wanted string) (Window, bool) {
+	if snapshot.WindowID != "" && (wanted == "" || snapshot.WindowID == wanted) {
+		for _, window := range snapshot.Windows {
+			if window.ID == snapshot.WindowID {
+				return window, true
+			}
+		}
 	}
-	if duration <= 0 || duration > MaxWaitDuration {
-		return Snapshot{}, errors.New("invalid_wait_seconds")
-	}
-	s.mu.Lock()
-	grant := s.grants[scope]
-	if grant == nil || grant.Paused {
-		s.mu.Unlock()
-		return Snapshot{}, errors.New("app_permission_required_or_paused")
-	}
-	generation := grant.generation
-	stateCh := grant.stateCh
-	s.mu.Unlock()
+	return Window{}, false
+}
 
-	started := time.Now()
-	timer := time.NewTimer(duration)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return Snapshot{}, ctx.Err()
-	case <-stateCh:
-		return Snapshot{}, errors.New("app_permission_changed")
-	case <-timer.C:
-	}
-
-	s.mu.Lock()
-	if s.grants[scope] != grant || grant.Paused || grant.generation != generation {
-		s.mu.Unlock()
-		return Snapshot{}, errors.New("app_permission_changed")
-	}
-	s.mu.Unlock()
-
-	snapshot, err := s.Observe(ctx, scope, window, image)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	snapshot.WaitedMs = max(int64(1), time.Since(started).Milliseconds())
-	return snapshot, nil
+func relativeBounds(bounds, window Rect) Rect {
+	bounds.X -= window.X
+	bounds.Y -= window.Y
+	return bounds
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -532,6 +549,9 @@ func ValidateAction(a Action) error {
 	if a.Clear && a.Action != "type" {
 		return errors.New("clear_only_supported_on_type")
 	}
+	if a.ElementID > 0 && a.Action != "move" && a.Action != "click" && a.Action != "scroll" && a.Action != "type" {
+		return errors.New("element_target_not_supported_for_action")
+	}
 	switch a.Action {
 	case "click":
 		if a.Button != "" && a.Button != "left" && a.Button != "right" && a.Button != "middle" {
@@ -565,6 +585,25 @@ func ValidateAction(a Action) error {
 	return nil
 }
 func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
+	return s.execute(ctx, scope, a, false, false, nil)
+}
+
+// InputReceipt separates OS dispatch from the next read. Neither proves that
+// the application accepted the input or achieved the user's goal.
+type InputReceipt struct {
+	InputStatus       string    `json:"inputStatus"`
+	ObservationStatus string    `json:"observationStatus"`
+	ObservationError  string    `json:"observationError,omitempty"`
+	Snapshot          *Snapshot `json:"-"`
+}
+
+func (s *Service) ExecuteAndObserve(ctx context.Context, scope Scope, a Action, image, requiresAutoApprove bool) (InputReceipt, error) {
+	var receipt InputReceipt
+	err := s.execute(ctx, scope, a, image, requiresAutoApprove, &receipt)
+	return receipt, err
+}
+
+func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, requiresAutoApprove bool, receipt *InputReceipt) error {
 	if err := ValidateAction(a); err != nil {
 		return err
 	}
@@ -580,65 +619,34 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 		s.mu.Unlock()
 		return errors.New("observation_expired_or_permission_changed")
 	}
+	if requiresAutoApprove && !grant.AutoApprove {
+		s.mu.Unlock()
+		return errors.New("continuous_input_disabled")
+	}
 	observation, ok := grant.observations[a.ObservationID]
 	if !ok || s.now().Sub(observation.at) > 5*time.Minute {
 		s.mu.Unlock()
 		return errors.New("observation_expired_or_permission_changed")
 	}
-	var window *Window
-	for i := range observation.windows {
-		if observation.windows[i].ID == a.WindowID {
-			copy := observation.windows[i]
-			window = &copy
-			break
-		}
-	}
-	if window == nil {
+	window := observation.window
+	if window.ID != a.WindowID {
 		s.mu.Unlock()
 		return errors.New("window_not_in_observation")
 	}
-	if a.ElementID > 0 {
-		var elem *Element
-		for i := range observation.elements {
-			if observation.elements[i].ID == a.ElementID {
-				copy := observation.elements[i]
-				elem = &copy
-				break
-			}
-		}
-		if elem == nil {
-			s.mu.Unlock()
-			return errors.New("element_not_in_observation")
-		}
-		if elem.Secure {
-			s.mu.Unlock()
-			return errors.New("secure_field_requires_manual_input")
-		}
-		cx := elem.Bounds.X + elem.Bounds.Width/2 - window.Bounds.X
-		cy := elem.Bounds.Y + elem.Bounds.Height/2 - window.Bounds.Y
-		if cx < 0 || cy < 0 || cx >= window.Bounds.Width || cy >= window.Bounds.Height {
-			s.mu.Unlock()
-			return errors.New("input_outside_window")
-		}
-		switch a.Action {
-		case "click", "move", "type":
-			a.X, a.Y = cx, cy
-		case "scroll":
-			if a.X == 0 && a.Y == 0 {
-				a.X, a.Y = cx, cy
-			}
-		}
-	}
-	if a.X >= window.Bounds.Width || a.Y >= window.Bounds.Height || (a.Action == "drag" && (a.EndX >= window.Bounds.Width || a.EndY >= window.Bounds.Height)) {
-		s.mu.Unlock()
-		return errors.New("input_outside_window")
-	}
 	op, cancel := context.WithCancel(ctx)
 	grant.cancel = cancel
+	grant.autoInput = requiresAutoApprove
 	clear(grant.observations)
 	target := grant.App
+	epoch := grantEpoch{grant, grant.generation}
 	s.mu.Unlock()
-	defer cancel()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		grant.cancel = nil
+		grant.autoInput = false
+		s.mu.Unlock()
+	}()
 	if err := s.alive(op, target); err != nil {
 		return err
 	}
@@ -646,21 +654,67 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 	if err != nil {
 		return err
 	}
-	found := false
-	for _, actual := range latest.Windows {
-		if actual.ID == a.WindowID && actual.Bounds.Width == window.Bounds.Width && actual.Bounds.Height == window.Bounds.Height {
-			*window = actual
-			found = true
-			break
+	actual, ok := snapshotWindow(latest, a.WindowID)
+	if !ok || actual.Bounds.Width != window.Bounds.Width || actual.Bounds.Height != window.Bounds.Height {
+		return errors.New("window_resized_or_closed")
+	}
+	var element Element
+	if a.ElementID > 0 {
+		element, err = revalidateElement(&a, observation, actual, latest.Elements)
+		if err != nil {
+			return err
 		}
 	}
-	if !found {
-		return errors.New("window_resized_or_closed")
+	window = actual
+	if !pointIn(a.X, a.Y, window.Bounds) || (a.Action == "drag" && !pointIn(a.EndX, a.EndY, window.Bounds)) {
+		return errors.New("input_outside_window")
 	}
 	if err := op.Err(); err != nil {
 		return err
 	}
-	if a.Action == "type" && (a.ElementID > 0 || a.X > 0 || a.Y > 0) {
+	if receipt != nil {
+		receipt.InputStatus = "uncertain"
+		receipt.ObservationStatus = "not_attempted"
+	}
+	if err := s.sendInput(op, target, window, a, element); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if epoch.matches(s.grants[scope]) {
+		grant.LastAction = a.Action
+		grant.LastActionAt = s.now().UnixMilli()
+	}
+	s.mu.Unlock()
+	if receipt != nil {
+		receipt.InputStatus = "dispatched"
+		receipt.ObservationStatus = "unavailable"
+		if err := sleepContext(op, s.postInputDelay); err != nil {
+			receipt.ObservationError = err.Error()
+		} else if snapshot, err := s.observeLocked(op, scope, a.WindowID, image, &epoch, nil); err != nil {
+			receipt.ObservationError = err.Error()
+		} else {
+			receipt.ObservationStatus = "observed"
+			receipt.Snapshot = &snapshot
+		}
+	}
+	return nil
+}
+
+func (s *Service) sendInput(op context.Context, target App, window Window, a Action, element Element) error {
+	verifyFocus := func(valueMayChange bool) error {
+		if a.Action != "type" || a.ElementID == 0 {
+			return op.Err()
+		}
+		snapshot, err := s.backend.Inspect(op, target, window.ID, false)
+		if err != nil {
+			return err
+		}
+		if err := validateTypeFocus(snapshot, window, element, valueMayChange); err != nil {
+			return err
+		}
+		return op.Err()
+	}
+	if a.Action == "type" && (a.ElementID > 0 || a.PointProvided || a.X > 0 || a.Y > 0) {
 		clickAction := Action{
 			Action:        "click",
 			ObservationID: a.ObservationID,
@@ -670,7 +724,7 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 			Button:        "left",
 			ClickCount:    1,
 		}
-		if err := s.backend.Input(op, target, *window, clickAction); err != nil {
+		if err := s.backend.Input(op, target, window, clickAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 		if err := sleepContext(op, s.stepDelay); err != nil {
@@ -679,13 +733,16 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 	}
 	if a.Action == "type" && a.Clear {
 		for _, chord := range []string{selectAllChord(), "Backspace"} {
+			if err := verifyFocus(false); err != nil {
+				return err
+			}
 			clearAction := Action{
 				Action:        "key",
 				ObservationID: a.ObservationID,
 				WindowID:      a.WindowID,
 				Key:           chord,
 			}
-			if err := s.backend.Input(op, target, *window, clearAction); err != nil {
+			if err := s.backend.Input(op, target, window, clearAction); err != nil {
 				return fmt.Errorf("computer_input: %w", err)
 			}
 			if err := sleepContext(op, s.stepDelay); err != nil {
@@ -693,14 +750,20 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 			}
 		}
 	}
+	if err := verifyFocus(a.Clear); err != nil {
+		return err
+	}
 	if a.Action == "type" && a.Key != "" {
 		typeAction := a
 		typeAction.Key = ""
 		typeAction.Clear = false
-		if err := s.backend.Input(op, target, *window, typeAction); err != nil {
+		if err := s.backend.Input(op, target, window, typeAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 		if err := sleepContext(op, s.stepDelay); err != nil {
+			return err
+		}
+		if err := verifyFocus(true); err != nil {
 			return err
 		}
 		keyAction := Action{
@@ -709,22 +772,16 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 			WindowID:      a.WindowID,
 			Key:           a.Key,
 		}
-		if err := s.backend.Input(op, target, *window, keyAction); err != nil {
+		if err := s.backend.Input(op, target, window, keyAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 	} else {
 		if a.Action == "type" {
 			a.Clear = false
 		}
-		if err := s.backend.Input(op, target, *window, a); err != nil {
+		if err := s.backend.Input(op, target, window, a); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 	}
-	s.mu.Lock()
-	if s.grants[scope] == grant {
-		grant.LastAction = a.Action
-		grant.LastActionAt = s.now().UnixMilli()
-	}
-	s.mu.Unlock()
 	return nil
 }

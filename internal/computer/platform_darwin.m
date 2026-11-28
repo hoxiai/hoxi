@@ -80,7 +80,8 @@ static NSArray *axBatchAttributes(void) {
    (__bridge NSString *)kAXSizeAttribute,
    (__bridge NSString *)kAXFocusedAttribute,
    (__bridge NSString *)kAXEnabledAttribute,
-   (__bridge NSString *)kAXChildrenAttribute
+   (__bridge NSString *)kAXChildrenAttribute,
+   @"AXIdentifier"
   ];
  });
  return attrs;
@@ -169,14 +170,21 @@ typedef struct {
  int visited;
  int maxVisited;
  CFAbsoluteTime deadline;
+ BOOL complete;
 } HoxiAXCollector;
 static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
- if (depth > 32 || ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) return;
+ if (depth > 32 || ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) {
+  ctx->complete = NO;
+  return;
+ }
  ctx->visited++;
  CFArrayRef rawVals = NULL;
- if (AXUIElementCopyMultipleAttributeValues(node, (__bridge CFArrayRef)axBatchAttributes(), 0, &rawVals) != kAXErrorSuccess || !rawVals) return;
+ if (AXUIElementCopyMultipleAttributeValues(node, (__bridge CFArrayRef)axBatchAttributes(), 0, &rawVals) != kAXErrorSuccess || !rawVals) {
+  ctx->complete = NO;
+  return;
+ }
  NSArray *vals = CFBridgingRelease(rawVals);
- if (vals.count < 12) return;
+ if (vals.count < 13 || isAXErrorValue(vals[0])) { ctx->complete = NO; return; }
 
  NSString *role = isAXErrorValue(vals[0]) ? @"" : shortText(vals[0], 80);
  if ([role isEqualToString:@"AXScrollBar"]) return;
@@ -196,6 +204,11 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
  BOOL hasSize = (r.size.width > 0.5 && r.size.height > 0.5);
  BOOL visible = hasSize && (CGRectIsEmpty(ctx->windowRect) || CGRectIntersectsRect(r, ctx->windowRect));
  id children = isAXErrorValue(vals[11]) ? nil : vals[11];
+ if (isAXErrorValue(vals[11])) {
+  AXError childError = kAXErrorSuccess;
+  AXValueGetValue((__bridge AXValueRef)vals[11], kAXValueAXErrorType, &childError);
+  if (childError != kAXErrorAttributeUnsupported && childError != kAXErrorNoValue) ctx->complete = NO;
+ }
 
  if (interactive && !secure && visible && !name.length && !value.length &&
      r.size.width > 12.0 && r.size.height > 12.0 &&
@@ -225,6 +238,10 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
    @"secure": (secure ? @YES : @NO),
    @"bounds": rectJSON(r)
   } mutableCopy];
+  if (!secure && !isAXErrorValue(vals[12])) {
+   NSString *nativeID = shortText(vals[12], 256);
+   if (nativeID.length) entry[@"nativeID"] = nativeID;
+  }
   if (!isAXErrorValue(vals[9]) && [vals[9] isKindOfClass:NSNumber.class] && [vals[9] boolValue]) {
    entry[@"focused"] = @YES;
   }
@@ -235,6 +252,7 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
    [ctx->visibleInteractive addObject:entry];
   } else {
    if (ctx->visibleContent.count < 900) [ctx->visibleContent addObject:entry];
+   else ctx->complete = NO;
   }
  }
  if (secure) return;
@@ -265,7 +283,7 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
  }
  if ([walkChildren isKindOfClass:NSArray.class]) {
   for (id child in walkChildren) {
-   if (ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) break;
+   if (ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) { ctx->complete = NO; break; }
    collectAX((__bridge AXUIElementRef)child, ctx, depth + 1);
   }
  }
@@ -301,6 +319,34 @@ static NSArray *appWindows(pid_t pid) {
   if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &r) || r.size.width < 1 || r.size.height < 1) continue;
   [result addObject:@{ @"id":[row[(id)kCGWindowNumber] stringValue], @"title":shortText(row[(id)kCGWindowName], 256), @"bounds":rectJSON(r) }];
   if (result.count >= 64) break;
+ }
+ return result;
+}
+static BOOL sameWindowRect(CGRect r, NSDictionary *bounds) {
+ return !CGRectIsEmpty(r) && fabs(r.origin.x - [bounds[@"x"] doubleValue]) < 4 &&
+        fabs(r.origin.y - [bounds[@"y"] doubleValue]) < 4 &&
+        fabs(r.size.width - [bounds[@"width"] doubleValue]) < 4 &&
+        fabs(r.size.height - [bounds[@"height"] doubleValue]) < 4;
+}
+// AX and WindowServer expose different IDs. Geometry may join the two only
+// when it identifies exactly one window on both sides.
+static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected) {
+ NSDictionary *bounds = selected[@"bounds"];
+ for (NSDictionary *w in windows) {
+  if ([w[@"id"] isEqualToString:selected[@"id"]]) continue;
+  NSDictionary *b = w[@"bounds"];
+  CGRect r = CGRectMake([b[@"x"] doubleValue], [b[@"y"] doubleValue], [b[@"width"] doubleValue], [b[@"height"] doubleValue]);
+  if (sameWindowRect(r, bounds)) return nil;
+ }
+ NSArray *axWindows = axValue(root, kAXWindowsAttribute);
+ if (![axWindows isKindOfClass:NSArray.class]) return nil;
+ id result = nil;
+ CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 1.0;
+ for (id w in axWindows) {
+  if (CFAbsoluteTimeGetCurrent() >= deadline) return nil;
+  if (!sameWindowRect(axRect((__bridge AXUIElementRef)w), bounds)) continue;
+  if (result) return nil;
+  result = w;
  }
  return result;
 }
@@ -398,7 +444,7 @@ static BOOL isClickThroughDockCanvas(NSDictionary *row, CGPoint point) {
  }
  return YES;
 }
-static BOOL pointOwned(CGPoint point, pid_t pid) {
+static BOOL pointOwned(CGPoint point, pid_t pid, NSString *windowID) {
  NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
  for (NSDictionary *row in all) {
   int layer = [row[(id)kCGWindowLayer] intValue];
@@ -409,7 +455,8 @@ static BOOL pointOwned(CGPoint point, pid_t pid) {
   if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &bounds)) continue;
   if (!CGRectContainsPoint(bounds, point)) continue;
   if (isClickThroughDockCanvas(row, point)) continue;
-  return [row[(id)kCGWindowOwnerPID] intValue] == pid;
+  return [row[(id)kCGWindowOwnerPID] intValue] == pid &&
+         [[row[(id)kCGWindowNumber] stringValue] isEqualToString:windowID];
  }
  return NO;
 }
@@ -494,8 +541,9 @@ static BOOL postUnicodeText(pid_t pid, NSString *raw) {
 static NSDictionary *input(NSDictionary *payload) {
  pid_t pid = [payload[@"pid"] intValue];
  NSString *wanted = payload[@"windowID"];
+ NSArray *windows = appWindows(pid);
  NSDictionary *window = nil;
- for (NSDictionary *w in appWindows(pid)) {
+ for (NSDictionary *w in windows) {
   if ([w[@"id"] isEqualToString:wanted]) { window = w; break; }
  }
  if (!window) return failure(@"window_closed");
@@ -508,33 +556,31 @@ static NSDictionary *input(NSDictionary *payload) {
  [app activateWithOptions:(NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps)];
 #pragma clang diagnostic pop
  AXUIElementSetAttributeValue(root, kAXFrontmostAttribute, kCFBooleanTrue);
- id axWindows = axValue(root, kAXWindowsAttribute);
- if ([axWindows isKindOfClass:NSArray.class]) {
-  for (id w in axWindows) {
-   CGRect r = axRect((__bridge AXUIElementRef)w);
-   NSDictionary *b = window[@"bounds"];
-   if (fabs(r.origin.x - [b[@"x"] doubleValue]) < 2 && fabs(r.origin.y - [b[@"y"] doubleValue]) < 2 &&
-       fabs(r.size.width - [b[@"width"] doubleValue]) < 2 && fabs(r.size.height - [b[@"height"] doubleValue]) < 2) {
-    AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXMainAttribute, kCFBooleanTrue);
-    AXUIElementPerformAction((__bridge AXUIElementRef)w, kAXRaiseAction);
-    break;
-   }
-  }
+ id axWindow = selectedAXWindow(root, windows, window);
+ if (axWindow) {
+  AXUIElementSetAttributeValue((__bridge AXUIElementRef)axWindow, kAXMainAttribute, kCFBooleanTrue);
+  AXUIElementPerformAction((__bridge AXUIElementRef)axWindow, kAXRaiseAction);
  }
  for (int i = 0; i < 50 && !frontIs(pid); i++) usleep(10000);
  if (!frontIs(pid)) { CFRelease(root); return failure(@"target_app_not_frontmost"); }
+ window = nil;
  for (NSDictionary *w in appWindows(pid)) {
   if ([w[@"id"] isEqualToString:wanted]) { window = w; break; }
  }
  NSDictionary *action = payload[@"action"], *bounds = window[@"bounds"], *expected = payload[@"expectedBounds"];
- if (fabs([bounds[@"width"] doubleValue] - [expected[@"width"] doubleValue]) > 0.5 ||
+ if (!window || fabs([bounds[@"width"] doubleValue] - [expected[@"width"] doubleValue]) > 0.5 ||
      fabs([bounds[@"height"] doubleValue] - [expected[@"height"] doubleValue]) > 0.5) {
   CFRelease(root);
   return failure(@"window_resized_or_closed");
  }
  NSString *op = action[@"action"];
- if ([op isEqualToString:@"focus"]) { CFRelease(root); return @{}; }
- if ([op isEqualToString:@"type"] || [op isEqualToString:@"key"]) {
+ if ([op isEqualToString:@"focus"] || [op isEqualToString:@"type"] || [op isEqualToString:@"key"]) {
+  id focusedWindow = axValue(root, kAXFocusedWindowAttribute);
+  if (!axWindow || !focusedWindow || !CFEqual((__bridge CFTypeRef)focusedWindow, (__bridge CFTypeRef)axWindow)) {
+   CFRelease(root);
+   return failure(@"target_window_not_focused");
+  }
+  if ([op isEqualToString:@"focus"]) { CFRelease(root); return @{}; }
   id focused = axValue(root, kAXFocusedUIElementAttribute);
   if (focused) {
    NSString *subrole = shortText(axValue((__bridge AXUIElementRef)focused, kAXSubroleAttribute), 80);
@@ -560,7 +606,7 @@ static NSDictionary *input(NSDictionary *payload) {
  }
  CFRelease(root);
  CGPoint start = CGPointMake([bounds[@"x"] doubleValue] + [action[@"x"] doubleValue], [bounds[@"y"] doubleValue] + [action[@"y"] doubleValue]);
- if (!pointOwned(start, pid)) return failure(@"target_window_occluded");
+ if (!pointOwned(start, pid, wanted)) return failure(@"target_window_occluded");
  if ([op isEqualToString:@"move"]) { postMouse(kCGEventMouseMoved, start, kCGMouseButtonLeft, 0); return @{}; }
  if ([op isEqualToString:@"scroll"]) {
   CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -[action[@"deltaY"] intValue], -[action[@"deltaX"] intValue]);
@@ -579,7 +625,7 @@ static NSDictionary *input(NSDictionary *payload) {
   postMouse(down, start, b, 1);
   for (int i = 1; i <= 20; i++) {
    CGPoint next = CGPointMake(start.x + (end.x - start.x) * i / 20, start.y + (end.y - start.y) * i / 20);
-   if (!frontIs(pid) || !pointOwned(next, pid)) { postMouse(up, current, b, 1); return failure(@"target_app_changed"); }
+   if (!frontIs(pid) || !pointOwned(next, pid, wanted)) { postMouse(up, current, b, 1); return failure(@"target_app_changed"); }
    current = next;
    postMouse(kCGEventLeftMouseDragged, current, b, 1);
    usleep(10000);
@@ -588,7 +634,7 @@ static NSDictionary *input(NSDictionary *payload) {
  } else {
   int count = MAX(1, [action[@"clickCount"] intValue]);
   for (int i = 1; i <= count; i++) {
-   if (!frontIs(pid) || !pointOwned(start, pid)) return failure(@"target_app_changed");
+   if (!frontIs(pid) || !pointOwned(start, pid, wanted)) return failure(@"target_app_changed");
    postMouse(down, start, b, i);
    postMouse(up, start, b, i);
    usleep(20000);
@@ -669,33 +715,19 @@ static NSDictionary *inspect(NSDictionary *request) {
   .windowRect = CGRectZero,
   .visited = 0,
   .maxVisited = 4000,
-  .deadline = CFAbsoluteTimeGetCurrent() + 1.5
+  .deadline = CFAbsoluteTimeGetCurrent() + 1.5,
+  .complete = YES
  };
- id axWindows = axValue(root, kAXWindowsAttribute);
- if ([axWindows isKindOfClass:NSArray.class]) {
-  NSDictionary *sb = selected[@"bounds"];
-  CGRect selectedRect = CGRectMake([sb[@"x"] doubleValue], [sb[@"y"] doubleValue], [sb[@"width"] doubleValue], [sb[@"height"] doubleValue]);
-  for (id window in axWindows) {
-   CGRect r = axRect((__bridge AXUIElementRef)window);
-   if (fabs(r.origin.x - selectedRect.origin.x) < 4 && fabs(r.origin.y - selectedRect.origin.y) < 4 &&
-       fabs(r.size.width - selectedRect.size.width) < 4 && fabs(r.size.height - selectedRect.size.height) < 4) {
-    collector.windowRect = CGRectIsEmpty(r) ? selectedRect : r;
-    collectAX((__bridge AXUIElementRef)window, &collector, 0);
-    break;
-   }
-  }
-  for (id window in axWindows) {
-   if (collector.visited >= collector.maxVisited || CFAbsoluteTimeGetCurrent() >= collector.deadline) break;
-   CGRect r = axRect((__bridge AXUIElementRef)window);
-   if (fabs(r.origin.x - selectedRect.origin.x) < 4 && fabs(r.origin.y - selectedRect.origin.y) < 4 &&
-       fabs(r.size.width - selectedRect.size.width) < 4 && fabs(r.size.height - selectedRect.size.height) < 4) continue;
-   collector.windowRect = r;
-   collectAX((__bridge AXUIElementRef)window, &collector, 0);
-  }
+ id axWindow = selectedAXWindow(root, windows, selected);
+ if (axWindow) {
+  collector.windowRect = axRect((__bridge AXUIElementRef)axWindow);
+  collectAX((__bridge AXUIElementRef)axWindow, &collector, 0);
  }
  CFRelease(root);
  NSMutableArray *elements = mergeAXBuckets(visibleInteractive, visibleContent);
- NSMutableDictionary *value = [@{ @"windows":windows, @"windowID":selected[@"id"], @"elements":elements, @"width":@0, @"height":@0 } mutableCopy];
+ BOOL complete = axWindow != nil && collector.complete && visibleInteractive.count + visibleContent.count <= 300;
+ NSMutableDictionary *value = [@{ @"windows":windows, @"windowID":selected[@"id"], @"elements":elements,
+                                  @"elementsComplete":@(complete), @"width":@0, @"height":@0 } mutableCopy];
  if ([request[@"image"] boolValue]) {
   if (!CGPreflightScreenCaptureAccess()) {
    CGRequestScreenCaptureAccess();

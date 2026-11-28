@@ -15,11 +15,20 @@ export function createComputerTool() {
     text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
     clear: tool.schema.boolean().optional(),
     seconds: tool.schema.number().finite().min(1).max(60).optional(),
+    condition: tool.schema.object({
+      kind: tool.schema.enum(["element_present", "element_absent", "window_changed"]),
+      name: tool.schema.string().max(256).optional(),
+      role: tool.schema.string().max(80).optional(),
+    }).strict().optional(),
     screenshot: tool.schema.boolean().optional(),
   };
   const schema = tool.schema.object(args);
   return tool({
-    description: "Inspect and control a running desktop app on macOS and Windows. Use the app the user authorized in Hoxi's Computer panel, or pass 'app' (app name like 'Calculator' or 'Safari', bundleID, or id from action='apps') on screenshot/state to ask for a different app: the user must confirm that app in a native dialog, and may decline. Use screenshot/state first; visible interactive controls are prioritized and each element includes windowBounds (relative to the target window), optional focused/disabled flags, and an id you can pass as elementID to click, move, scroll, or type without manual coordinate math. Use action='wait' (seconds: 1..60, default 5; optional screenshot=true) while waiting for an app's long-running task or confirmation dialog instead of rapid polling—wait performs no desktop input and returns a fresh observation. Manual x/y coordinates are relative to the window's bounds, not the scaled screenshot. Every input requires the returned windowID and observationID, waits for desktop approval (unless continuous input is enabled for the active grant), and automatically returns a fresh post-input observationID and element state (pass screenshot=true on an input action to also capture a fresh JPEG screenshot in the same call). For action='type', pass clear=true to replace existing field text and/or 'key' (e.g. 'Enter' or 'Tab') to type text and press a key in one atomic step; multiline '\\n' text uses Shift+Enter safely without premature submission. Protected apps (Hoxi, System Settings, terminals and script editors, password managers) and password fields are blocked.",
+    description: "Inspect and control an authorized macOS or Windows desktop app. Pass 'app' only on state/screenshot to request a native confirmation for another running app. " +
+      "Read the specific window first. Each observationID and its elementIDs apply only to the returned windowID. Target a visible control via elementID on click, move, scroll, or type; changed controls require a new observation. Manual coordinates are relative to the original window bounds, not screenshot pixels. " +
+      "Input requires desktop approval unless continuous input is enabled. inputStatus='dispatched' only means input was sent. observationStatus='observed' includes a fresh observationID; 'unavailable' requires a new read, not a repeat of the action. For partial/uncertain input, inspect before trying again. Use screenshot=true for a post-input JPEG. " +
+      "Use wait (1..60s, default 5) to wait without input. Pass windowID and condition={kind:'element_present' or 'element_absent', name:<exact visible name>, role:<optional exact role>} or condition={kind:'window_changed'} with the previous windowID to detect a different top visible window of the same app. Check conditionStatus for matched or timed_out. " +
+      "For type, clear=true replaces existing text; key (e.g. Enter or Tab) follows the text as part of the same action. Newlines are sent as Shift+Enter. Protected apps and password fields are blocked.",
     args,
     async execute(input, context) {
       if (!context.sessionID || !context.directory) throw new Error("Computer use requires a Hoxi session scope");
