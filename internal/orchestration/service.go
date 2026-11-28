@@ -229,7 +229,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	}
 	for i, task := range request.Tasks {
 		plan.Tasks[i] = TaskState{
-			ID: task.ID, Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
+			ID: task.ID, Title: task.Title, Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -399,6 +399,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 		task := &run.plan.Tasks[i]
 		request.Tasks = append(request.Tasks, TaskSpec{
 			ID:        task.ID,
+			Title:     task.Title,
 			Prompt:    task.Prompt,
 			DependsOn: append([]string(nil), task.DependsOn...),
 		})
@@ -508,23 +509,27 @@ func terminal(status string) bool {
 
 func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch int64) {
 	running := make(map[string]bool)
+	// Each task is launched at most once per epoch, so a buffer of len(Tasks)
+	// guarantees worker completions never block if the scheduler exits early.
+	doneCh := make(chan string, len(request.Tasks))
+
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		s.mu.Lock()
 		run := s.plans[id]
-		if run == nil || run.epoch != epoch {
+		if run == nil || run.epoch != epoch || run.plan.Status == StatusCancelled {
 			s.mu.Unlock()
 			return
 		}
-		if run.plan.Status == StatusCancelled {
-			s.mu.Unlock()
-			return
-		}
-		ready := sortedReady(&run.plan)
+		ready, blockedAny := sortedReady(&run.plan)
 		capacity := run.plan.Concurrency - len(running)
 		if capacity < 0 {
 			capacity = 0
 		}
 		var launch []int
+		now := time.Now().UnixMilli()
 		for _, index := range ready {
 			if len(launch) >= capacity {
 				break
@@ -534,8 +539,7 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 				continue
 			}
 			task.Status = StatusRunning
-			task.StartedAt = time.Now().UnixMilli()
-			run.plan.UpdatedAt = task.StartedAt
+			task.StartedAt = now
 			running[task.ID] = true
 			launch = append(launch, index)
 		}
@@ -548,23 +552,44 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 			}
 			return
 		}
-		snap := snapshotLocked(run)
+		var snap planSnapshot
+		if len(launch) > 0 || blockedAny {
+			run.plan.UpdatedAt = now
+			snap = snapshotLocked(run)
+		}
 		s.mu.Unlock()
-		_ = s.persist(snap)
+		if snap.plan.ID != "" {
+			_ = s.persist(snap)
+		}
 
-		var wg sync.WaitGroup
 		for _, index := range launch {
 			spec := request.Tasks[index]
-			wg.Add(1)
 			go func(index int, spec TaskSpec) {
-				defer wg.Done()
+				defer func() {
+					doneCh <- spec.ID
+				}()
 				s.executeTask(ctx, id, index, spec, request, epoch)
-				s.mu.Lock()
-				delete(running, spec.ID)
-				s.mu.Unlock()
 			}(index, spec)
 		}
-		wg.Wait()
+
+		// Wait for any running task to finish before re-evaluating ready tasks
+		// and backfilling freed concurrency slots.
+		select {
+		case finishedID := <-doneCh:
+			delete(running, finishedID)
+		case <-ctx.Done():
+			return
+		}
+		// Drain any additional tasks that finished concurrently so we backfill
+		// all freed slots in one scheduling pass and persisted snapshot.
+		for draining := true; draining; {
+			select {
+			case finishedID := <-doneCh:
+				delete(running, finishedID)
+			default:
+				draining = false
+			}
+		}
 	}
 }
 
@@ -604,10 +629,14 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 	sessionID := existingSessionID
 	isResume := sessionID != ""
 	if !isResume {
+		sessionLabel := taskID
+		if cleanTitle := strings.TrimSpace(spec.Title); cleanTitle != "" {
+			sessionLabel = clip(cleanTitle, 64)
+		}
 		createdID, err := s.sessions.Create(ctx, SessionRequest{
 			Directory:       request.Directory,
 			ParentSessionID: request.ParentSessionID,
-			Title:           fmt.Sprintf("Convoy · %s · %s", planID, taskID),
+			Title:           fmt.Sprintf("Convoy · %s · %s", planID, sessionLabel),
 			Mode:            request.Mode,
 			Provider:        request.Provider,
 			Model:           request.Model,

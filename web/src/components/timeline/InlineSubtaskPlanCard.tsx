@@ -11,19 +11,15 @@ import {
 import {
   CheckCircle2,
   Edit3,
-  ExternalLink,
   GitMerge,
   LoaderCircle,
   MessageSquareShare,
-  MinusCircle,
   Play,
   Plus,
   RotateCcw,
   Sparkles,
   Square,
-  Trash2,
   Workflow,
-  XCircle,
 } from "lucide-solid";
 import { t } from "../../i18n";
 import {
@@ -40,6 +36,7 @@ import {
   isConvoyPlanTerminal,
   isSandboxMergeConflictError,
   isSessionBusy,
+  isSubtaskRowExpanded,
   mergeConvoyPlan,
   parseSubtaskPlanBlock,
   recordSessionConvoyPlan,
@@ -47,71 +44,27 @@ import {
   retryConvoyPlan,
   selectSession,
   sessionDirectory,
+  setSubtaskRowsExpanded,
+  sortConvoyTasksForMonitor,
   submitSessionPrompt,
+  summarizeConvoyPlanCounts,
   workspace,
   type ConvoyPlan,
   type ConvoyTaskSpec,
-  type ConvoyTaskStatus,
+  type ConvoyTaskState,
 } from "../../store/workspace";
+import {
+  CollapsibleSubtaskGroup,
+  convoyStatusColor,
+  convoyStatusLabel,
+  DraftSubtaskList,
+  LiveSubtaskRow,
+  PlanProgressBar,
+  type EditableSubtask,
+} from "./inline-subtask-rows";
 
 const autoStartedInlineKeys = new Set<string>();
-
-type EditableSubtask = {
-  id: string;
-  prompt: string;
-  depends: string;
-};
-
-const statusColor: Record<ConvoyTaskStatus, string> = {
-  queued: "text-[var(--text-muted)]",
-  running: "text-[var(--accent-primary)]",
-  succeeded: "text-[var(--ok-text)]",
-  failed: "text-[var(--danger-text)]",
-  blocked: "text-[var(--danger-text)]",
-  cancelled: "text-[var(--text-muted)]",
-};
-
-function StatusIcon(props: { status: ConvoyTaskStatus }) {
-  return (
-    <Show
-      when={props.status === "running"}
-      fallback={
-        <Show
-          when={props.status === "succeeded"}
-          fallback={
-            <Show
-              when={props.status === "failed" || props.status === "blocked"}
-              fallback={<MinusCircle size={13} class={`shrink-0 ${statusColor[props.status]}`} />}
-            >
-              <XCircle size={13} class={`shrink-0 ${statusColor[props.status]}`} />
-            </Show>
-          }
-        >
-          <CheckCircle2 size={13} class={`shrink-0 ${statusColor[props.status]}`} />
-        </Show>
-      }
-    >
-      <LoaderCircle size={13} class="shrink-0 animate-spin text-[var(--accent-primary)]" />
-    </Show>
-  );
-}
-
-function statusLabel(status: ConvoyTaskStatus): string {
-  switch (status) {
-    case "queued":
-      return t("timeline.convoyQueued");
-    case "running":
-      return t("timeline.convoyRunning");
-    case "succeeded":
-      return t("timeline.convoySucceeded");
-    case "failed":
-      return t("timeline.convoyFailed");
-    case "blocked":
-      return t("timeline.convoyBlocked");
-    default:
-      return t("timeline.convoyCancelled");
-  }
-}
+const LARGE_PLAN_THRESHOLD = 5;
 
 export default function InlineSubtaskPlanCard(props: {
   code: string;
@@ -139,6 +92,7 @@ export default function InlineSubtaskPlanCard(props: {
   const [merging, setMerging] = createSignal(false);
   const [summarizing, setSummarizing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [nowMs, setNowMs] = createSignal(Date.now());
 
   let initializedSig = "";
   let fetchGen = 0;
@@ -148,7 +102,9 @@ export default function InlineSubtaskPlanCard(props: {
   createEffect(() => {
     const p = parsed();
     if (!p) return;
-    const sig = `${p.title}::${p.concurrency}::${p.tasks.map((t) => `${t.id}:${t.prompt}`).join("|")}`;
+    const sig = `${p.title}::${p.concurrency}::${p.tasks
+      .map((item) => `${item.id}:${item.title ?? ""}:${item.prompt}`)
+      .join("|")}`;
     if (sig === initializedSig) return;
     initializedSig = sig;
     setTitle(p.title);
@@ -156,6 +112,7 @@ export default function InlineSubtaskPlanCard(props: {
     setTasks(
       p.tasks.map((item) => ({
         id: item.id,
+        title: item.title ?? "",
         prompt: item.prompt,
         depends: (item.dependsOn ?? []).join(", "),
       }))
@@ -213,6 +170,15 @@ export default function InlineSubtaskPlanCard(props: {
     });
   });
 
+  // Tick elapsed duration clock only while at least one task is running
+  createEffect(() => {
+    const current = plan();
+    if (!current || !current.tasks.some((item) => item.status === "running")) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => clearInterval(timer));
+  });
+
   onCleanup(() => {
     fetchGen++;
   });
@@ -224,7 +190,7 @@ export default function InlineSubtaskPlanCard(props: {
   const addTask = () => {
     setTasks((current) => [
       ...current,
-      { id: `task-${current.length + 1}`, prompt: "", depends: "" },
+      { id: `task-${current.length + 1}`, title: "", prompt: "", depends: "" },
     ]);
   };
 
@@ -238,13 +204,19 @@ export default function InlineSubtaskPlanCard(props: {
     for (const item of tasks()) {
       const id = item.id.trim();
       const prompt = item.prompt.trim();
+      const taskTitle = item.title.replace(/\s+/g, " ").trim();
       if (!id || !prompt || seen.has(id)) return null;
       seen.add(id);
       const dependsOn = item.depends
         .split(",")
         .map((d) => d.trim())
         .filter((d) => Boolean(d) && d !== id);
-      specs.push(dependsOn.length > 0 ? { id, prompt, dependsOn } : { id, prompt });
+      specs.push({
+        id,
+        ...(taskTitle ? { title: taskTitle } : {}),
+        prompt,
+        ...(dependsOn.length > 0 ? { dependsOn } : {}),
+      });
     }
     return specs.length > 0 ? specs : null;
   };
@@ -363,9 +335,71 @@ export default function InlineSubtaskPlanCard(props: {
     setError(null);
   };
 
-  const completedCount = createMemo(
-    () => (plan()?.tasks ?? []).filter((item) => item.status === "succeeded").length
-  );
+  const openTaskSession = (targetSessionID: string) => {
+    void selectSession(targetSessionID);
+  };
+
+  const draftRowKeys = createMemo(() => {
+    const key = cardKey() || "draft";
+    return tasks().map((item, idx) => `draft:${key}:${item.id || idx}`);
+  });
+
+  const allDraftExpanded = createMemo(() => {
+    const keys = draftRowKeys();
+    return keys.length > 0 && keys.every((key) => isSubtaskRowExpanded(key));
+  });
+
+  const liveCounts = createMemo(() => summarizeConvoyPlanCounts(plan()?.tasks ?? []));
+
+  const liveTaskByID = createMemo(() => {
+    const map = new Map<string, ConvoyTaskState>();
+    for (const item of plan()?.tasks ?? []) {
+      map.set(item.id, item);
+    }
+    return map;
+  });
+
+  const resolveLiveTask = (taskID: string) => liveTaskByID().get(taskID);
+
+  const liveGroups = createMemo(() => {
+    const current = plan();
+    if (!current) {
+      return {
+        compactAll: false,
+        allSortedIDs: [] as string[],
+        primaryIDs: [] as string[],
+        queuedIDs: [] as string[],
+        doneIDs: [] as string[],
+        cancelledIDs: [] as string[],
+      };
+    }
+    const allSorted = sortConvoyTasksForMonitor(current.tasks);
+    const terminal = isConvoyPlanTerminal(current.status);
+    const primaryIDs = allSorted
+      .filter(
+        (item) => item.status === "running" || item.status === "failed" || item.status === "blocked"
+      )
+      .map((item) => item.id);
+    const queuedIDs = allSorted
+      .filter((item) => item.status === "queued")
+      .map((item) => item.id);
+    const doneIDs = allSorted
+      .filter((item) => item.status === "succeeded")
+      .map((item) => item.id);
+    const cancelledIDs = allSorted
+      .filter((item) => item.status === "cancelled")
+      .map((item) => item.id);
+    const compactAll =
+      allSorted.length <= LARGE_PLAN_THRESHOLD || (terminal && primaryIDs.length === 0);
+    return {
+      compactAll,
+      allSortedIDs: allSorted.map((item) => item.id),
+      primaryIDs,
+      queuedIDs,
+      doneIDs,
+      cancelledIDs,
+    };
+  });
 
   const canRetry = createMemo(() => {
     const current = plan();
@@ -379,26 +413,26 @@ export default function InlineSubtaskPlanCard(props: {
   return (
     <div
       ref={(el) => props.ref?.(el)}
-      class="my-2.5 overflow-hidden rounded-xl border border-[var(--accent-border)] bg-[var(--bg-elevated)]/90 shadow-sm"
+      class="my-2.5 overflow-hidden rounded-xl border border-[var(--border-strong)]/80 bg-[var(--bg-elevated)]/92 shadow-sm"
     >
       <Show
         when={parsed()}
         fallback={
           <div class="flex items-center gap-2.5 px-3.5 py-3 text-[12px] text-[var(--text-muted)]">
-            <LoaderCircle size={14} class=" shrink-0 animate-spin text-[var(--accent-primary)]" />
+            <LoaderCircle size={14} class="shrink-0 animate-spin text-[var(--accent-primary)]" />
             <span>{t("timeline.inlineSubtasksDrafting")}</span>
           </div>
         }
       >
         {/* Header */}
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-surface)]/35 px-3.5 py-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 px-3.5 py-2">
           <div class="flex items-center gap-2 min-w-0">
             <Workflow size={14} class="shrink-0 text-[var(--accent-primary)]" />
-            <span class="rounded-md bg-[var(--accent-surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent-primary)]">
-              {t("timeline.inlineSubtasksBadge")}
-            </span>
             <span class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
               {plan()?.title || title() || t("timeline.convoyTitle")}
+            </span>
+            <span class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+              {t("timeline.inlineSubtasksBadge")}
             </span>
           </div>
 
@@ -408,6 +442,17 @@ export default function InlineSubtaskPlanCard(props: {
               fallback={
                 <>
                   <span>{t("timeline.inlineSubtasksCount", { count: tasks().length })}</span>
+                  <Show when={!editing() && tasks().length > 0}>
+                    <button
+                      type="button"
+                      onClick={() => setSubtaskRowsExpanded(draftRowKeys(), !allDraftExpanded())}
+                      class="rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {allDraftExpanded()
+                        ? t("timeline.inlineSubtasksCollapseAll")
+                        : t("timeline.inlineSubtasksExpandAll")}
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     onClick={() => setEditing((v) => !v)}
@@ -425,20 +470,40 @@ export default function InlineSubtaskPlanCard(props: {
             >
               {(livePlan) => (
                 <div class="flex items-center gap-2">
-                  <span class="font-mono">
-                    {t("timeline.inlineSubtasksProgress", {
-                      completed: completedCount(),
-                      total: livePlan().tasks.length,
-                    })}
+                  <Show when={liveCounts().running > 0}>
+                    <span class="inline-flex items-center gap-1 rounded-full bg-[var(--accent-surface)]/70 px-2 py-0.5 font-medium text-[var(--accent-primary)]">
+                      {t("timeline.inlineSubtasksStatusRunning", { count: liveCounts().running })}
+                    </span>
+                  </Show>
+                  <Show when={liveCounts().attention > 0}>
+                    <span class="inline-flex items-center gap-1 rounded-full bg-[var(--danger-surface)]/75 px-2 py-0.5 font-medium text-[var(--danger-text)]">
+                      {t("timeline.inlineSubtasksStatusAttention", {
+                        count: liveCounts().attention,
+                      })}
+                    </span>
+                  </Show>
+                  <Show when={liveCounts().queued > 0}>
+                    <span>
+                      {t("timeline.inlineSubtasksStatusQueued", { count: liveCounts().queued })}
+                    </span>
+                  </Show>
+                  <span class="font-mono tabular-nums text-[var(--text-secondary)]">
+                    {liveCounts().succeeded}/{liveCounts().total}
                   </span>
-                  <span class={`font-medium ${statusColor[livePlan().status]}`}>
-                    {statusLabel(livePlan().status)}
-                  </span>
+                  <Show when={isConvoyPlanTerminal(livePlan().status)}>
+                    <span class={`font-medium ${convoyStatusColor[livePlan().status]}`}>
+                      {convoyStatusLabel(livePlan().status)}
+                    </span>
+                  </Show>
                 </div>
               )}
             </Show>
           </div>
         </div>
+
+        <Show when={plan()}>
+          <PlanProgressBar counts={liveCounts()} />
+        </Show>
 
         <Show when={error()}>
           <div class="flex items-center justify-between gap-2 flex-wrap border-b border-[var(--danger-border)] bg-[var(--danger-surface)]/60 px-3.5 py-1.5 text-[12px] text-[var(--danger-text)] break-words">
@@ -467,9 +532,9 @@ export default function InlineSubtaskPlanCard(props: {
         <Show
           when={plan()}
           fallback={
-            <div class="p-3 space-y-2">
+            <div class="p-3 space-y-2.5">
               <Show when={editing()}>
-                <div class="flex flex-wrap items-center gap-2 pb-1">
+                <div class="flex flex-wrap items-center gap-2 pb-0.5">
                   <input
                     value={title()}
                     onInput={(e) => setTitle(e.currentTarget.value)}
@@ -491,77 +556,16 @@ export default function InlineSubtaskPlanCard(props: {
                 </div>
               </Show>
 
-              <For each={tasks()}>
-                {(task, idx) => (
-                  <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 px-3 py-2">
-                    <Show
-                      when={editing()}
-                      fallback={
-                        <div>
-                          <div class="flex items-center gap-2 text-[12px]">
-                            <span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-[var(--bg-inset)] px-1 font-mono text-[10px] font-semibold text-[var(--text-muted)]">
-                              {idx() + 1}
-                            </span>
-                            <span class="font-mono font-medium text-[var(--text-primary)]">
-                              {task.id}
-                            </span>
-                            <Show
-                              when={task.depends.trim()}
-                              fallback={
-                                <span class="rounded bg-[var(--ok-surface)]/60 px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok-text)]">
-                                  {t("timeline.inlineSubtasksIndependent")}
-                                </span>
-                              }
-                            >
-                              <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                                {t("timeline.inlineSubtasksDependsOn", { ids: task.depends.trim() })}
-                              </span>
-                            </Show>
-                          </div>
-                          <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                            {task.prompt}
-                          </p>
-                        </div>
-                      }
-                    >
-                      <div class="space-y-1.5">
-                        <div class="flex items-center gap-2">
-                          <input
-                            value={task.id}
-                            onInput={(e) => updateTask(idx(), { id: e.currentTarget.value })}
-                            placeholder={t("timeline.convoyTaskID")}
-                            class="w-28 rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-primary)] outline-none"
-                          />
-                          <input
-                            value={task.depends}
-                            onInput={(e) => updateTask(idx(), { depends: e.currentTarget.value })}
-                            placeholder={t("timeline.convoyDependsPlaceholder")}
-                            class="min-w-0 flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => removeTask(idx())}
-                            disabled={tasks().length <= 1}
-                            title={t("timeline.convoyRemoveTask")}
-                            class="rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger-text)] disabled:opacity-30 cursor-pointer"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                        <textarea
-                          value={task.prompt}
-                          onInput={(e) => updateTask(idx(), { prompt: e.currentTarget.value })}
-                          rows={2}
-                          class="w-full resize-y rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none"
-                        />
-                      </div>
-                    </Show>
-                  </div>
-                )}
-              </For>
+              <DraftSubtaskList
+                cardKey={cardKey()}
+                tasks={tasks()}
+                editing={editing()}
+                onUpdateTask={updateTask}
+                onRemoveTask={removeTask}
+              />
 
               {/* Footer Actions */}
-              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <div class="flex items-center gap-3">
                   <Show when={editing()}>
                     <button
@@ -603,62 +607,81 @@ export default function InlineSubtaskPlanCard(props: {
           }
         >
           {(livePlan) => (
-            <div class="p-3 space-y-2">
-              <For each={livePlan().tasks}>
-                {(task) => (
-                  <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 px-3 py-2">
-                    <div class="flex items-center gap-2 text-[12px]">
-                      <StatusIcon status={task.status} />
-                      <span class="font-mono font-medium text-[var(--text-primary)]">
-                        {task.id}
-                      </span>
-                      <Show when={task.dependsOn && task.dependsOn.length > 0}>
-                        <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                          {t("timeline.inlineSubtasksDependsOn", {
-                            ids: (task.dependsOn ?? []).join(", "),
+            <div class="p-2.5 space-y-2">
+              <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 divide-y divide-[var(--border-subtle)]/65">
+                <Show
+                  when={liveGroups().compactAll}
+                  fallback={
+                    <>
+                      <For each={liveGroups().primaryIDs}>
+                        {(taskID) => (
+                          <LiveSubtaskRow
+                            planID={livePlan().id}
+                            taskID={taskID}
+                            resolveTask={resolveLiveTask}
+                            nowMs={nowMs()}
+                            onOpenSession={openTaskSession}
+                          />
+                        )}
+                      </For>
+                      <Show when={liveGroups().queuedIDs.length > 0}>
+                        <CollapsibleSubtaskGroup
+                          groupKey={`group:${livePlan().id}:queued`}
+                          label={t("timeline.inlineSubtasksGroupQueued", {
+                            count: liveGroups().queuedIDs.length,
                           })}
-                        </span>
+                          taskIDs={liveGroups().queuedIDs}
+                          resolveTask={resolveLiveTask}
+                          planID={livePlan().id}
+                          nowMs={nowMs()}
+                          onOpenSession={openTaskSession}
+                        />
                       </Show>
-                      <span class={`text-[11px] ${statusColor[task.status]}`}>
-                        {statusLabel(task.status)}
-                      </span>
-                      <Show when={task.sessionID}>
-                        <button
-                          type="button"
-                          onClick={() => void selectSession(task.sessionID!)}
-                          title={t("timeline.convoyOpenSession")}
-                          class="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent-primary)] cursor-pointer"
-                        >
-                          <ExternalLink size={11} />
-                          <span>{t("timeline.convoyOpenSession")}</span>
-                        </button>
+                      <Show when={liveGroups().doneIDs.length > 0}>
+                        <CollapsibleSubtaskGroup
+                          groupKey={`group:${livePlan().id}:done`}
+                          label={t("timeline.inlineSubtasksGroupDone", {
+                            count: liveGroups().doneIDs.length,
+                          })}
+                          taskIDs={liveGroups().doneIDs}
+                          resolveTask={resolveLiveTask}
+                          planID={livePlan().id}
+                          nowMs={nowMs()}
+                          onOpenSession={openTaskSession}
+                        />
                       </Show>
-                    </div>
-                    <Show
-                      when={task.summary || task.error}
-                      fallback={
-                        <p class="mt-1 line-clamp-2 text-[11px] text-[var(--text-muted)]">
-                          {task.prompt}
-                        </p>
-                      }
-                    >
-                      <Show when={task.summary}>
-                        <p class="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[12px] text-[var(--text-secondary)]">
-                          {task.summary}
-                        </p>
+                      <Show when={liveGroups().cancelledIDs.length > 0}>
+                        <CollapsibleSubtaskGroup
+                          groupKey={`group:${livePlan().id}:cancelled`}
+                          label={t("timeline.inlineSubtasksGroupCancelled", {
+                            count: liveGroups().cancelledIDs.length,
+                          })}
+                          taskIDs={liveGroups().cancelledIDs}
+                          resolveTask={resolveLiveTask}
+                          planID={livePlan().id}
+                          nowMs={nowMs()}
+                          onOpenSession={openTaskSession}
+                        />
                       </Show>
-                      <Show when={task.error}>
-                        <p class="mt-1 break-words text-[12px] text-[var(--danger-text)]">
-                          {task.error}
-                        </p>
-                      </Show>
-                    </Show>
-                  </div>
-                )}
-              </For>
+                    </>
+                  }
+                >
+                  <For each={liveGroups().allSortedIDs}>
+                    {(taskID) => (
+                      <LiveSubtaskRow
+                        planID={livePlan().id}
+                        taskID={taskID}
+                        resolveTask={resolveLiveTask}
+                        nowMs={nowMs()}
+                        onOpenSession={openTaskSession}
+                      />
+                    )}
+                  </For>
+                </Show>
+              </div>
 
               {/* Live / Completed Controls */}
-              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <div class="flex items-center gap-1.5">
                   <Show when={!isConvoyPlanTerminal(livePlan().status)}>
                     <button

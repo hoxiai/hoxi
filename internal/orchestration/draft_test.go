@@ -44,7 +44,7 @@ func TestDraftNormalizesModelPlanWithoutStartingIt(t *testing.T) {
 	client := &draftLLM{text: "```json\n" + `{
 		"title": "Shipping flow",
 		"tasks": [
-			{"id": "API Work", "prompt": "Implement the shipping API", "dependsOn": []},
+			{"id": "API Work", "title": "  Shipping\nAPI endpoints ", "prompt": "Implement the shipping API", "dependsOn": []},
 			{"id": "UI work", "prompt": "Build the shipping UI", "dependsOn": ["API Work", "ghost", "UI work"]}
 		]
 	}` + "\n```"}
@@ -67,6 +67,9 @@ func TestDraftNormalizesModelPlanWithoutStartingIt(t *testing.T) {
 	}
 	if draft.Tasks[0].ID != "api-work" || draft.Tasks[1].ID != "ui-work" {
 		t.Fatalf("task ids were not sanitized: %+v", draft.Tasks)
+	}
+	if draft.Tasks[0].Title != "Shipping API endpoints" || draft.Tasks[1].Title != "" {
+		t.Fatalf("task titles were not normalized: %+v", draft.Tasks)
 	}
 	deps := draft.Tasks[1].DependsOn
 	if len(deps) != 1 || deps[0] != "api-work" {
@@ -99,5 +102,44 @@ func TestDraftRequiresGoal(t *testing.T) {
 	rec := postDraft(t, svc, draftRequest{Directory: "/tmp/project", Goal: "   ", ProviderID: "p", ModelID: "m"})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty goal should be rejected: %d", rec.Code)
+	}
+}
+
+func TestCreatePreservesTaskTitleAndUsesItForSessionTitle(t *testing.T) {
+	dir := t.TempDir()
+	sessions := newFakeSessions(true)
+	svc := NewService(sessions)
+	created, err := svc.Create(PlanRequest{
+		Directory:   dir,
+		Title:       "GoPanel 收口",
+		Concurrency: 2,
+		Tasks: []TaskSpec{
+			{ID: "task-1", Title: "  gp-agent\t跨平台收口  ", Prompt: "Fix cross-platform issues"},
+			{ID: "task-2", Prompt: "Fallback to task id"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if created.Tasks[0].Title != "gp-agent 跨平台收口" || created.Tasks[1].Title != "" {
+		t.Fatalf("unexpected task titles on plan: %+v", created.Tasks)
+	}
+	done := waitTerminal(t, svc, created.ID)
+	if done.Status != StatusSucceeded {
+		t.Fatalf("expected succeeded plan, got %+v", done)
+	}
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	if len(sessions.created) != 2 {
+		t.Fatalf("expected 2 created sessions, got %d", len(sessions.created))
+	}
+	titles := map[string]bool{}
+	for _, req := range sessions.created {
+		titles[req.Title] = true
+	}
+	wantTitled := "Convoy · " + created.ID + " · gp-agent 跨平台收口"
+	wantFallback := "Convoy · " + created.ID + " · task-2"
+	if !titles[wantTitled] || !titles[wantFallback] {
+		t.Fatalf("unexpected child session titles: %+v", sessions.created)
 	}
 }

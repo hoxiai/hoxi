@@ -13,11 +13,18 @@ import {
   buildConvoyCompletionSummaryPrompt,
   buildProposeSubtasksPrompt,
   clearBoundInlineConvoyPlan,
+  formatConvoyElapsed,
+  formatConvoyTaskTitle,
   getBoundInlineConvoyPlanID,
   isSubtaskPlanCodeBlockLang,
+  isSubtaskRowExpanded,
   parseSubtaskPlanBlock,
   parseSubtasksCommand,
+  setSubtaskRowsExpanded,
   setWorkspace,
+  sortConvoyTasksForMonitor,
+  summarizeConvoyPlanCounts,
+  toggleSubtaskRowExpanded,
   workspace,
   type ConvoyPlan,
 } from "../store/workspace";
@@ -372,5 +379,120 @@ describe("unified task overview", () => {
     assertEqual(isTaskNodeExpanded("todo:ses_cleanup:prt_1:0", 1), false);
     assertEqual(isTaskNodeExpanded("subagent:ses_cleanup", 1), false);
     assertEqual(buildTaskOverview([])[1].nodes.length, 1, "forgetSessionTaskOverview clears dismissed entry");
+  });
+
+  it("extracts scannable convoy task titles, prioritizes active/failed rows, and bounds expansion state", () => {
+    const zhPlanTitle = "GoPanel \u6536\u53e3";
+    const zhRawTitle = "  gp-agent\n\u8de8\u5e73\u53f0\u6536\u53e3  ";
+    const zhCleanTitle = "gp-agent \u8de8\u5e73\u53f0\u6536\u53e3";
+    const zhMemberPrompt =
+      "\u5728\u4ed3\u5e93 /Users/hugh/code/hoxi/gopanel \u4e2d\u5b8c\u6210\u5b98\u7f51\u4f1a\u5458\u76d1\u63a7\u6a21\u5757\u7684\u672a\u6536\u53e3\u90e8\u5206\u3002\u6539\u52a8\u524d\u52a1\u5fc5\u9605\u8bfb AGENTS.md";
+    const zhMemberClean = "\u5b98\u7f51\u4f1a\u5458\u76d1\u63a7\u6a21\u5757\u7684\u672a\u6536\u53e3\u90e8\u5206";
+    const withTitles = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: zhPlanTitle,
+        tasks: [
+          { id: "task-1", title: zhRawTitle, prompt: "Detailed instructions" },
+          { id: "task-2", prompt: zhMemberPrompt },
+        ],
+      })
+    );
+    assertDeepEqual(withTitles, {
+      title: zhPlanTitle,
+      concurrency: 3,
+      tasks: [
+        { id: "task-1", title: zhCleanTitle, prompt: "Detailed instructions" },
+        { id: "task-2", prompt: zhMemberPrompt },
+      ],
+    });
+
+    const explicitTitle = "\u4f1a\u5458\u76d1\u63a7\u6a21\u5757";
+    assertEqual(
+      formatConvoyTaskTitle({ id: "t1", title: explicitTitle, prompt: "Long prompt" }),
+      explicitTitle
+    );
+    assertEqual(
+      formatConvoyTaskTitle({
+        id: "task-5",
+        prompt:
+          "\u5728\u4ed3\u5e93 /Users/hugh/code/hoxi/gopanel \u4e2d\u5b8c\u6210 gp-agent\u3001gpc \u4e0e Wails \u684c\u9762\u58f3\u5c42\u7684\u8de8\u5e73\u53f0\u672a\u6536\u53e3\u9879\u3002\u6539\u52a8\u524d\u52a1\u5fc5\u9605\u8bfb AGENTS.md \u4e0e docs/desktop.md",
+      }),
+      "gp-agent\u3001gpc \u4e0e Wails \u684c\u9762\u58f3\u5c42\u7684\u8de8\u5e73\u53f0\u672a\u6536\u53e3\u9879"
+    );
+    assertEqual(
+      formatConvoyTaskTitle({
+        id: "task-6",
+        prompt:
+          "\u5728\u9644\u5c5e\u5de5\u4f5c\u533a /Users/hugh/code/hoxi/gopanel/site/themes/panel \u4e2d\u5b8c\u6210\u5b98\u7f51\u4f1a\u5458\u76d1\u63a7\u6a21\u5757\u7684\u672a\u6536\u53e3\u90e8\u5206\u3002\u6ce8\u610f\uff1asite/themes/panel \u662f\u72ec\u7acb\u5185\u5d4c Git \u4ed3\u5e93",
+      }),
+      zhMemberClean
+    );
+    assertEqual(
+      formatConvoyTaskTitle({
+        id: "task-8",
+        prompt:
+          "\u5728\u4ed3\u5e93 /Users/hugh/code/hoxi/gopanel \u4e2d\u5b8c\u6210\u300cAI \u5b89\u5168\u76d1\u6d4b\u4e2d\u5fc3\u300d\u4e0e\u300c\u5b9a\u65f6\u5b89\u5168\u4f53\u68c0\u300d\u7684\u672a\u5b8c\u6210\u95ed\u73af\uff08\u53c2\u8003 docs/ai/security-monitoring-development-prompt.md\uff09\u3002\u6539\u52a8\u524d\u52a1\u5fc5\u9605\u8bfb AGENTS.md",
+      }),
+      "\u300cAI \u5b89\u5168\u76d1\u6d4b\u4e2d\u5fc3\u300d\u4e0e\u300c\u5b9a\u65f6\u5b89\u5168\u4f53\u68c0\u300d\u7684\u672a\u5b8c\u6210\u95ed\u73af"
+    );
+    assertEqual(
+      formatConvoyTaskTitle({
+        id: "task-en",
+        prompt: "In workspace /Users/hugh/code/hoxi, fix auth refresh race. Before editing read AGENTS.md.",
+      }),
+      "fix auth refresh race"
+    );
+    assertEqual(
+      formatConvoyTaskTitle({
+        id: "task-en-colon",
+        prompt: "In repository `/Users/hugh/code/hoxi`: fix SSE reconnect leak. Run tests.",
+      }),
+      "fix SSE reconnect leak"
+    );
+    assertEqual(
+      formatConvoyTaskTitle({
+        id: "task-zh-colon",
+        prompt: "\u5728\u4ed3\u5e93 /Users/hugh/code/hoxi/gopanel \u4e2d\u5b8c\u6210\uff1a\u4f1a\u5458\u76d1\u63a7\u6a21\u5757\u3002",
+      }),
+      explicitTitle
+    );
+
+    const sorted = sortConvoyTasksForMonitor([
+      { id: "q1", prompt: "p", status: "queued" },
+      { id: "s1", prompt: "p", status: "succeeded" },
+      { id: "r1", prompt: "p", status: "running" },
+      { id: "b1", prompt: "p", status: "blocked" },
+      { id: "f1", prompt: "p", status: "failed" },
+      { id: "c1", prompt: "p", status: "cancelled" },
+      { id: "r2", prompt: "p", status: "running" },
+    ]);
+    assertDeepEqual(
+      sorted.map((item) => item.id),
+      ["r1", "r2", "f1", "b1", "q1", "s1", "c1"]
+    );
+    assertDeepEqual(summarizeConvoyPlanCounts(sorted), {
+      total: 7,
+      running: 2,
+      queued: 1,
+      succeeded: 1,
+      failed: 1,
+      blocked: 1,
+      cancelled: 1,
+      attention: 2,
+    });
+
+    assertEqual(formatConvoyElapsed(undefined, undefined, 5000), "");
+    assertEqual(formatConvoyElapsed(1000, 46000), "45s");
+    assertEqual(formatConvoyElapsed(0, 125000), "");
+    assertEqual(formatConvoyElapsed(1000, 126000), "2m 5s");
+    assertEqual(formatConvoyElapsed(1000, 3901000), "1h 05m");
+
+    const rowKey = "live:plan_test:task-1";
+    assertEqual(isSubtaskRowExpanded(rowKey), false);
+    toggleSubtaskRowExpanded(rowKey);
+    assertEqual(isSubtaskRowExpanded(rowKey), true);
+    setSubtaskRowsExpanded([rowKey, "live:plan_test:task-2"], false);
+    assertEqual(isSubtaskRowExpanded(rowKey), false);
+    assertEqual(isSubtaskRowExpanded("live:plan_test:task-2"), false);
   });
 });

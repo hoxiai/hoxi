@@ -17,6 +17,7 @@ import (
 
 type TaskSpec struct {
 	ID        string   `json:"id"`
+	Title     string   `json:"title,omitempty"`
 	Prompt    string   `json:"prompt"`
 	DependsOn []string `json:"dependsOn,omitempty"`
 }
@@ -35,6 +36,7 @@ type PlanRequest struct {
 
 type TaskState struct {
 	ID                  string   `json:"id"`
+	Title               string   `json:"title,omitempty"`
 	Prompt              string   `json:"prompt"`
 	DependsOn           []string `json:"dependsOn,omitempty"`
 	Status              string   `json:"status"`
@@ -104,6 +106,7 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 	for i := range req.Tasks {
 		task := &req.Tasks[i]
 		task.ID = strings.TrimSpace(task.ID)
+		task.Title = normalizeTaskTitle(task.Title)
 		task.Prompt = strings.TrimSpace(task.Prompt)
 		if task.ID == "" {
 			return req, fmt.Errorf("task %d requires an id", i+1)
@@ -191,39 +194,55 @@ func validateAcyclic(tasks []TaskSpec) error {
 	return nil
 }
 
-func sortedReady(plan *Plan) []int {
-	var ready []int
-	pending := make(map[string]string, len(plan.Tasks))
+// sortedReady marks queued tasks whose dependencies can no longer succeed as
+// blocked (propagating transitively across multi-hop dependencies), and returns
+// the indices of queued tasks ready to run along with whether any task newly
+// became blocked.
+func sortedReady(plan *Plan) (ready []int, blockedAny bool) {
+	statusByID := make(map[string]string, len(plan.Tasks))
 	for _, task := range plan.Tasks {
-		pending[task.ID] = task.Status
+		statusByID[task.ID] = task.Status
+	}
+	for {
+		changed := false
+		for i := range plan.Tasks {
+			task := &plan.Tasks[i]
+			if task.Status != StatusQueued {
+				continue
+			}
+			for _, dep := range task.DependsOn {
+				status := statusByID[dep]
+				if status == StatusFailed || status == StatusBlocked || status == StatusCancelled {
+					task.Status = StatusBlocked
+					statusByID[task.ID] = StatusBlocked
+					blockedAny = true
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			break
+		}
 	}
 	for i := range plan.Tasks {
 		task := &plan.Tasks[i]
 		if task.Status != StatusQueued {
 			continue
 		}
-		blocked := false
 		ok := true
 		for _, dep := range task.DependsOn {
-			status := pending[dep]
-			if status == StatusFailed || status == StatusBlocked || status == StatusCancelled {
-				blocked = true
+			if statusByID[dep] != StatusSucceeded {
+				ok = false
 				break
 			}
-			if status != StatusSucceeded {
-				ok = false
-			}
-		}
-		if blocked {
-			task.Status = StatusBlocked
-			continue
 		}
 		if ok {
 			ready = append(ready, i)
 		}
 	}
 	sort.Ints(ready)
-	return ready
+	return ready, blockedAny
 }
 
 // leafSessionIDs returns the session IDs of tasks that no other task in the
@@ -296,6 +315,14 @@ func newPlanID() string {
 	var buf [6]byte
 	_, _ = rand.Read(buf[:])
 	return "plan_" + strconv.FormatInt(time.Now().UnixMilli(), 36) + "_" + hex.EncodeToString(buf[:])
+}
+
+func normalizeTaskTitle(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+	return clip(strings.Join(strings.Fields(trimmed), " "), 160)
 }
 
 func clip(value string, max int) string {

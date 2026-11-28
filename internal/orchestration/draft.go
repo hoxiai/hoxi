@@ -35,6 +35,7 @@ type draftPayload struct {
 
 type draftPayloadTask struct {
 	ID        string   `json:"id"`
+	Title     string   `json:"title,omitempty"`
 	Prompt    string   `json:"prompt"`
 	DependsOn []string `json:"dependsOn"`
 }
@@ -119,9 +120,9 @@ Rules:
 2. Each task prompt must be self-contained: state the goal, the constraints, and a concrete definition of done. The agent running it cannot see the other prompts.
 3. Use dependsOn only when a task truly needs an earlier task's output. Independent work must stay parallel.
 4. Task ids may only contain lowercase letters, digits, dashes, and underscores.
-5. Write the title and every task prompt in %s.
+5. Write the plan title, each task title (concise scannable label without repository paths or boilerplate), and every task prompt in %s.
 6. Return ONLY one JSON object with this exact shape, with no markdown fences and no commentary:
-{"title":"short plan title","tasks":[{"id":"task-1","prompt":"self-contained instructions","dependsOn":[]}]}
+{"title":"short plan title","tasks":[{"id":"task-1","title":"short task label","prompt":"self-contained instructions","dependsOn":[]}]}
 
 <user_goal>
 %s
@@ -164,7 +165,11 @@ func parseDraft(raw string) (PlanRequest, error) {
 		used[id] = true
 		ids[strings.TrimSpace(task.ID)] = id
 		ids[id] = id
-		request.Tasks = append(request.Tasks, TaskSpec{ID: id, Prompt: task.Prompt})
+		request.Tasks = append(request.Tasks, TaskSpec{
+			ID:     id,
+			Title:  strings.TrimSpace(task.Title),
+			Prompt: task.Prompt,
+		})
 	}
 	for i, task := range payload.Tasks {
 		seen := make(map[string]bool)

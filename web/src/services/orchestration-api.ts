@@ -11,6 +11,7 @@ export type ConvoyTaskStatus =
 
 export interface ConvoyTaskSpec {
   id: string;
+  title?: string;
   prompt: string;
   dependsOn?: string[];
 }

@@ -37,7 +37,7 @@ export const HOXI_FALLBACK_GUIDANCE =
   "Handle normal requests directly in the main turn without emitting a hoxi-subtasks block. " +
   "ONLY when the user explicitly asks to spawn/start a background subtask and continue chatting in the main thread, or explicitly asks to split work into isolated parallel coding subtasks, " +
   "do NOT call the synchronous task tool (which blocks the turn); instead output a fenced hoxi-subtasks JSON block " +
-  '(`{"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","prompt":"self-contained instructions and verification","dependsOn":[]}]}`) ' +
+  '(`{"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","title":"short scannable label","prompt":"self-contained instructions and verification","dependsOn":[]}]}`) ' +
   'and end your turn immediately so Hoxi launches the subtask(s) asynchronously in the background (set "autoStart":true only when the user explicitly asks to start immediately).';
 
 function createGoalReportTool() {

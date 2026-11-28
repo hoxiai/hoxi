@@ -6,6 +6,7 @@ import { createStore } from "solid-js/store";
 import {
   fetchConvoyPlans,
   fetchConvoyPlansForSession,
+  formatConvoyTaskTitle,
   type ConvoyPlan,
   type ConvoyTaskStatus,
 } from "./orchestration";
@@ -140,7 +141,7 @@ function convoyPlanNode(plan: ConvoyPlan): TaskOverviewNode {
     children: plan.tasks.map((task) => ({
       id: `convoy:${plan.id}:${task.id}`,
       kind: "convoy",
-      title: firstLine(task.prompt),
+      title: formatConvoyTaskTitle(task, 120),
       status: task.status,
       detail: task.id,
       sessionID: task.sessionID,
@@ -243,15 +244,6 @@ function todoStatus(status: NormalizedTodoItem["status"], sessionID: string): Ta
     default:
       return "pending";
   }
-}
-
-function firstLine(value: string): string {
-  const line = value
-    .split(/\r?\n/)
-    .map((part) => part.trim())
-    .find(Boolean);
-  const text = line ?? value.trim();
-  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
 }
 
 // ---- Plan loading, polling and row expansion for the Tasks inspector ----

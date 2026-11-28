@@ -25,19 +25,24 @@ import {
   draftConvoyPlan,
   errorMessageOf,
   fetchConvoyPlan,
+  formatConvoyElapsed,
+  formatConvoyTaskTitle,
   resolveConvoyModelForSession,
   retryConvoyPlan,
   selectSession,
+  sortConvoyTasksForMonitor,
+  summarizeConvoyPlanCounts,
   workspace,
   type ConvoyPlan,
   type ConvoyTaskSpec,
+  type ConvoyTaskState,
   type ConvoyTaskStatus,
 } from "../../store/workspace";
 
-type DraftTask = { id: string; prompt: string; depends: string };
+type DraftTask = { id: string; title: string; prompt: string; depends: string };
 
 function newTask(index: number): DraftTask {
-  return { id: `task-${index}`, prompt: "", depends: "" };
+  return { id: `task-${index}`, title: "", prompt: "", depends: "" };
 }
 
 function parseDependencies(value: string): string[] {
@@ -101,6 +106,7 @@ export default function ConvoyModal(props: {
   const [starting, setStarting] = createSignal(false);
   const [retrying, setRetrying] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [nowMs, setNowMs] = createSignal(Date.now());
   let lastDirectory = "";
   let draftGeneration = 0;
   const historyLoader = createConvoyHistoryLoader();
@@ -188,6 +194,24 @@ export default function ConvoyModal(props: {
     });
   });
 
+  createEffect(() => {
+    const current = plan();
+    if (!props.open || !current || !current.tasks.some((item) => item.status === "running")) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  const liveCounts = createMemo(() => summarizeConvoyPlanCounts(plan()?.tasks ?? []));
+  const liveTaskByID = createMemo(() => {
+    const map = new Map<string, ConvoyTaskState>();
+    for (const item of plan()?.tasks ?? []) map.set(item.id, item);
+    return map;
+  });
+  const sortedLiveTaskIDs = createMemo(() =>
+    sortConvoyTasksForMonitor(plan()?.tasks ?? []).map((item) => item.id)
+  );
+
   const canRetry = createMemo(() => {
     const current = plan();
     if (!current || !isTerminal(current.status)) return false;
@@ -249,6 +273,7 @@ export default function ConvoyModal(props: {
         draft.tasks.length > 0
           ? draft.tasks.map((task) => ({
               id: task.id,
+              title: task.title ?? "",
               prompt: task.prompt,
               depends: (task.dependsOn ?? []).join(", "),
             }))
@@ -269,6 +294,7 @@ export default function ConvoyModal(props: {
     const ids = new Set<string>();
     for (const task of tasks()) {
       const id = task.id.trim();
+      const taskTitle = task.title.replace(/\s+/g, " ").trim();
       const prompt = task.prompt.trim();
       if (!id || !prompt || ids.has(id)) {
         setError(t("timeline.convoyInvalidTasks"));
@@ -276,7 +302,12 @@ export default function ConvoyModal(props: {
       }
       ids.add(id);
       const dependsOn = parseDependencies(task.depends);
-      specs.push({ id, prompt, ...(dependsOn.length ? { dependsOn } : {}) });
+      specs.push({
+        id,
+        ...(taskTitle ? { title: taskTitle } : {}),
+        prompt,
+        ...(dependsOn.length ? { dependsOn } : {}),
+      });
     }
     if (specs.length === 0) {
       setError(t("timeline.convoyEmptyTasks"));
@@ -421,18 +452,24 @@ export default function ConvoyModal(props: {
                 <For each={tasks()}>
                   {(task, index) => (
                     <div class="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
-                      <div class="flex items-center gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
                         <input
                           value={task.id}
                           onInput={(event) => updateTask(index(), { id: event.currentTarget.value })}
                           placeholder={t("timeline.convoyTaskID")}
-                          class="w-32 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                          class="w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                        />
+                        <input
+                          value={task.title}
+                          onInput={(event) => updateTask(index(), { title: event.currentTarget.value })}
+                          placeholder={t("timeline.convoyTaskTitlePlaceholder")}
+                          class="min-w-[140px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
                         <input
                           value={task.depends}
                           onInput={(event) => updateTask(index(), { depends: event.currentTarget.value })}
                           placeholder={t("timeline.convoyDependsPlaceholder")}
-                          class="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                          class="w-44 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
                         <button
                           type="button"
@@ -488,42 +525,107 @@ export default function ConvoyModal(props: {
               </div>
             }
           >
+            <div class="flex h-[2.5px] w-full overflow-hidden bg-[var(--border-subtle)]/75">
+              <Show when={liveCounts().succeeded > 0}>
+                <div
+                  class="bg-[var(--ok-text)] transition-[width] duration-300"
+                  style={{ width: `${(liveCounts().succeeded / Math.max(1, liveCounts().total)) * 100}%` }}
+                />
+              </Show>
+              <Show when={liveCounts().attention > 0}>
+                <div
+                  class="bg-[var(--danger-text)] transition-[width] duration-300"
+                  style={{ width: `${(liveCounts().attention / Math.max(1, liveCounts().total)) * 100}%` }}
+                />
+              </Show>
+              <Show when={liveCounts().running > 0}>
+                <div
+                  class="bg-[var(--accent-primary)] animate-pulse transition-[width] duration-300"
+                  style={{ width: `${(liveCounts().running / Math.max(1, liveCounts().total)) * 100}%` }}
+                />
+              </Show>
+            </div>
             <div class="max-h-[60vh] overflow-y-auto p-3">
-              <p class="mb-2 px-0.5 text-[11px] text-[var(--text-muted)]">
-                {plan()?.isolated ? t("timeline.convoyIsolatedNote") : t("timeline.convoySharedNote")}
-              </p>
-              <For each={plan()?.tasks ?? []}>
-                {(task) => (
-                  <div class="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-2">
-                    <div class="flex items-center gap-2 text-[12px]">
-                      <StatusIcon status={task.status} />
-                      <span class="font-mono text-[var(--text-primary)]">{task.id}</span>
-                      <span class={`text-[11px] ${statusColor[task.status]}`}>{statusLabel(task.status)}</span>
-                      <Show when={task.sessionID}>
-                        <button
-                          type="button"
-                          onClick={() => openSession(task.sessionID)}
-                          title={t("timeline.convoyOpenSession")}
-                          class="ml-auto inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent-primary)] cursor-pointer"
-                        >
-                          <ExternalLink size={11} class="shrink-0" />
-                          <span class="truncate">
-                            {t("timeline.convoySessionLabel", { id: task.sessionID || "" })}
-                          </span>
-                        </button>
+              <div class="mb-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-[var(--text-muted)]">
+                <p class="min-w-0 flex-1">
+                  {plan()?.isolated ? t("timeline.convoyIsolatedNote") : t("timeline.convoySharedNote")}
+                </p>
+                <span class="shrink-0 font-mono tabular-nums text-[var(--text-secondary)]">
+                  {liveCounts().succeeded}/{liveCounts().total}
+                </span>
+              </div>
+              <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] divide-y divide-[var(--border-subtle)]/65">
+                <For each={sortedLiveTaskIDs()}>
+                  {(taskID) => {
+                    const task = () => liveTaskByID().get(taskID);
+                    const elapsed = () => {
+                      const current = task();
+                      return current ? formatConvoyElapsed(current.startedAt, current.endedAt, nowMs()) : "";
+                    };
+                    return (
+                      <Show when={task()}>
+                        {(current) => (
+                          <div
+                            class={`px-3 py-2 ${
+                              current().status === "running"
+                                ? "bg-[var(--accent-surface)]/20"
+                                : current().status === "failed" || current().status === "blocked"
+                                  ? "bg-[var(--danger-surface)]/20"
+                                  : ""
+                            }`}
+                          >
+                            <div class="flex items-center gap-2 text-[12px]">
+                              <StatusIcon status={current().status} />
+                              <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
+                                {formatConvoyTaskTitle(current(), 92)}
+                              </span>
+                              <Show when={current().status === "blocked" || current().status === "cancelled"}>
+                                <span class={`shrink-0 text-[10.5px] font-medium ${statusColor[current().status]}`}>
+                                  {statusLabel(current().status)}
+                                </span>
+                              </Show>
+                              <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-faint)]">
+                                {current().id}
+                              </span>
+                              <Show when={current().dependsOn && current().dependsOn!.length > 0 && (current().status === "queued" || current().status === "blocked")}>
+                                <span class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] max-w-[140px] truncate">
+                                  {t("timeline.inlineSubtasksDependsShort", {
+                                    ids: (current().dependsOn ?? []).join(", "),
+                                  })}
+                                </span>
+                              </Show>
+                              <Show when={elapsed()}>
+                                <span class="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                  {elapsed()}
+                                </span>
+                              </Show>
+                              <Show when={current().sessionID}>
+                                <button
+                                  type="button"
+                                  onClick={() => openSession(current().sessionID)}
+                                  title={t("timeline.convoyOpenSession")}
+                                  aria-label={t("timeline.convoyOpenSession")}
+                                  class="shrink-0 rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent-primary)] cursor-pointer"
+                                >
+                                  <ExternalLink size={12} />
+                                </button>
+                              </Show>
+                            </div>
+                            <Show when={current().summary}>
+                              <p class="mt-1 pl-5 line-clamp-2 whitespace-pre-wrap break-words text-[11.5px] text-[var(--text-secondary)]">
+                                {current().summary}
+                              </p>
+                            </Show>
+                            <Show when={current().error}>
+                              <p class="mt-1 pl-5 break-words text-[11.5px] text-[var(--danger-text)]">{current().error}</p>
+                            </Show>
+                          </div>
+                        )}
                       </Show>
-                    </div>
-                    <Show when={task.summary}>
-                      <p class="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[12px] text-[var(--text-secondary)]">
-                        {task.summary}
-                      </p>
-                    </Show>
-                    <Show when={task.error}>
-                      <p class="mt-1 break-words text-[12px] text-[var(--danger-text)]">{task.error}</p>
-                    </Show>
-                  </div>
-                )}
-              </For>
+                    );
+                  }}
+                </For>
+              </div>
             </div>
             <div class="flex items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2">
               <span class={`text-[12px] ${statusColor[plan()?.status ?? "queued"]}`}>{statusLabel(plan()?.status ?? "queued")}</span>

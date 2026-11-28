@@ -22,6 +22,8 @@ import {
   dismissSharedBranchNotice,
   fetchConvoyPlan,
   forgetSessionTaskHistory,
+  formatConvoyElapsed,
+  formatConvoyTaskTitle,
   getSessionSpawnedConvoyPlans,
   isConvoyPlanTerminal,
   isSessionBusy,
@@ -36,15 +38,20 @@ import {
   resolveRootSessionID,
   selectSession,
   setWorkspace,
+  sortConvoyTasksForMonitor,
   submitSessionPrompt,
+  summarizeConvoyPlanCounts,
   switchActiveSessionSandboxMode,
   workspace,
+  type ConvoyPlan,
+  type ConvoyTaskState,
 } from "../../store/workspace";
 import { isWorkSurface } from "../layout/surface-extension";
 import ApprovalGateCard from "../approval/ApprovalGateCard";
 import QuestionDock from "../approval/QuestionDock";
 import { FileIcon } from "../icons";
 import ChangedFilesSummary from "./ChangedFilesSummary";
+import { ConvoyStatusIcon, convoyStatusLabel, PlanProgressBar } from "./inline-subtask-rows";
 import PendingRequestRecoveryBanner from "./PendingRequestRecoveryBanner";
 import PlanFollowupBar from "./PlanFollowupBar";
 import RevertBanner from "./RevertBanner";
@@ -58,6 +65,7 @@ export default function ComposerShelf() {
   const [subtasksExpanded, setSubtasksExpanded] = createSignal(false);
   const [mergingPlanID, setMergingPlanID] = createSignal<string | null>(null);
   const [switchingToWorktree, setSwitchingToWorktree] = createSignal(false);
+  const [shelfNowMs, setShelfNowMs] = createSignal(Date.now());
   let reviewContainerRef: HTMLDivElement | undefined;
   let subtasksContainerRef: HTMLDivElement | undefined;
 
@@ -77,6 +85,12 @@ export default function ComposerShelf() {
   );
 
   const spawnedPlans = createMemo(() => getSessionSpawnedConvoyPlans(sessionID()));
+  const spawnedPlanByID = createMemo(() => {
+    const map = new Map<string, ConvoyPlan>();
+    for (const plan of spawnedPlans()) map.set(plan.id, plan);
+    return map;
+  });
+  const spawnedPlanIDs = createMemo(() => spawnedPlans().map((plan) => plan.id));
   const activeSpawnedPlans = createMemo(() =>
     spawnedPlans().filter((p) => !isConvoyPlanTerminal(p.status))
   );
@@ -185,8 +199,26 @@ export default function ComposerShelf() {
         setSubtasksExpanded(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setSubtasksExpanded(false);
+      }
+    };
     document.addEventListener("pointerdown", onPointerDown, true);
-    onCleanup(() => document.removeEventListener("pointerdown", onPointerDown, true));
+    document.addEventListener("keydown", onKeyDown, { capture: true });
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, { capture: true });
+    });
+  });
+
+  createEffect(() => {
+    if (!subtasksExpanded() || activeSpawnedPlans().length === 0) return;
+    setShelfNowMs(Date.now());
+    const timer = setInterval(() => setShelfNowMs(Date.now()), 1000);
+    onCleanup(() => clearInterval(timer));
   });
 
   return (
@@ -307,90 +339,182 @@ export default function ComposerShelf() {
               </div>
 
               <Show when={subtasksExpanded()}>
-                <div class="absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+6px)] z-40 w-[min(460px,calc(100vw-32px))] rounded-xl border border-[var(--accent-border)] bg-[var(--bg-elevated)]/98 backdrop-blur-xl p-2.5 shadow-2xl space-y-2 max-h-64 overflow-y-auto">
-                  <For each={spawnedPlans()}>
-                    {(plan) => (
-                      <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 p-2 space-y-1.5 text-[12px]">
-                        <div class="flex items-center justify-between gap-2">
-                          <span class="font-semibold text-[var(--text-primary)] truncate">
-                            {plan.title}
-                          </span>
-                          <div class="flex items-center gap-1 shrink-0">
-                            <Show
-                              when={
-                                plan.status === "succeeded" &&
-                                plan.isolated &&
-                                !plan.mergedAt &&
-                                sessionID()
-                              }
-                            >
-                              <button
-                                type="button"
-                                disabled={mergingPlanID() === plan.id}
-                                onClick={() => {
-                                  const sid = sessionID();
-                                  if (!sid) return;
-                                  setMergingPlanID(plan.id);
-                                  mergeConvoyPlan(plan.id, sid)
-                                    .then((updated) => recordSessionConvoyPlan(sid, updated))
-                                    .catch(() => {})
-                                    .finally(() => setMergingPlanID(null));
-                                }}
-                                class="inline-flex items-center gap-1 rounded bg-[var(--accent-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 cursor-pointer"
-                              >
-                                <GitMerge size={10} />
-                                <span>{t("timeline.inlineSubtasksMergeBtn")}</span>
-                              </button>
-                            </Show>
-                            <Show when={isConvoyPlanTerminal(plan.status) && sessionID()}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const sid = sessionID();
-                                  if (!sid) return;
-                                  setSubtasksExpanded(false);
-                                  void submitSessionPrompt(buildConvoyCompletionSummaryPrompt(plan), sid);
-                                }}
-                                class="inline-flex items-center gap-1 rounded bg-[var(--accent-primary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-foreground)] hover:opacity-90 cursor-pointer"
-                              >
-                                <MessageSquareShare size={10} />
-                                <span>{t("timeline.inlineSubtasksSummarizeBtn")}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => dismissSessionSpawnedConvoyPlan(sessionID(), plan.id)}
-                                class="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                                title={t("common.close")}
-                              >
-                                <X size={12} />
-                              </button>
-                            </Show>
-                          </div>
-                        </div>
-                        <For each={plan.tasks}>
-                          {(task) => (
-                            <div class="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
-                              <span class="truncate font-mono">
-                                {task.id}: {task.summary || task.prompt}
-                              </span>
-                              <Show when={task.sessionID}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSubtasksExpanded(false);
-                                    void selectSession(task.sessionID!);
+                <div class="absolute left-1/2 -translate-x-1/2 bottom-[calc(100%+6px)] z-40 w-[min(420px,calc(100vw-32px))] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/98 backdrop-blur-xl p-2 shadow-2xl space-y-2 max-h-72 overflow-y-auto">
+                  <For each={spawnedPlanIDs()}>
+                    {(planID) => {
+                      const plan = () => spawnedPlanByID().get(planID);
+                      const counts = createMemo(() => summarizeConvoyPlanCounts(plan()?.tasks ?? []));
+                      const taskByID = createMemo(() => {
+                        const map = new Map<string, ConvoyTaskState>();
+                        for (const item of plan()?.tasks ?? []) map.set(item.id, item);
+                        return map;
+                      });
+                      const sortedTaskIDs = createMemo(() =>
+                        sortConvoyTasksForMonitor(plan()?.tasks ?? []).map((item) => item.id)
+                      );
+                      return (
+                        <Show when={plan()}>
+                          {(currentPlan) => (
+                            <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 text-[12px]">
+                              <div class="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                  <span class="font-semibold text-[var(--text-primary)] truncate">
+                                    {currentPlan().title}
+                                  </span>
+                                  <span class="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                                    {counts().succeeded}/{counts().total}
+                                  </span>
+                                </div>
+                                <div class="flex items-center gap-1 shrink-0">
+                                  <Show
+                                    when={
+                                      currentPlan().status === "succeeded" &&
+                                      currentPlan().isolated &&
+                                      !currentPlan().mergedAt &&
+                                      sessionID()
+                                    }
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={mergingPlanID() === planID}
+                                      onClick={() => {
+                                        const sid = sessionID();
+                                        if (!sid) return;
+                                        setMergingPlanID(planID);
+                                        mergeConvoyPlan(planID, sid)
+                                          .then((updated) => recordSessionConvoyPlan(sid, updated))
+                                          .catch(() => {})
+                                          .finally(() => setMergingPlanID(null));
+                                      }}
+                                      class="inline-flex items-center gap-1 rounded bg-[var(--accent-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 cursor-pointer"
+                                    >
+                                      <GitMerge size={10} />
+                                      <span>{t("timeline.inlineSubtasksMergeBtn")}</span>
+                                    </button>
+                                  </Show>
+                                  <Show when={isConvoyPlanTerminal(currentPlan().status) && sessionID()}>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const sid = sessionID();
+                                        const latest = plan();
+                                        if (!sid || !latest) return;
+                                        setSubtasksExpanded(false);
+                                        void submitSessionPrompt(buildConvoyCompletionSummaryPrompt(latest), sid);
+                                      }}
+                                      class="inline-flex items-center gap-1 rounded bg-[var(--accent-primary)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-foreground)] hover:opacity-90 cursor-pointer"
+                                    >
+                                      <MessageSquareShare size={10} />
+                                      <span>{t("timeline.inlineSubtasksSummarizeBtn")}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => dismissSessionSpawnedConvoyPlan(sessionID(), planID)}
+                                      class="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                      title={t("common.close")}
+                                    >
+                                      <X size={12} />
+                                    </button>
+                                  </Show>
+                                </div>
+                              </div>
+
+                              <PlanProgressBar counts={counts()} heightClass="h-[2px]" />
+
+                              <div class="divide-y divide-[var(--border-subtle)]/55">
+                                <For each={sortedTaskIDs()}>
+                                  {(taskID) => {
+                                    const task = () => taskByID().get(taskID);
+                                    const elapsed = () => {
+                                      const current = task();
+                                      return current
+                                        ? formatConvoyElapsed(current.startedAt, current.endedAt, shelfNowMs())
+                                        : "";
+                                    };
+                                    const label = () => {
+                                      const current = task();
+                                      return current ? formatConvoyTaskTitle(current, 56) : taskID;
+                                    };
+                                    const depsTooltip = () => {
+                                      const deps = task()?.dependsOn;
+                                      return deps && deps.length > 0
+                                        ? t("timeline.inlineSubtasksDependsOn", { ids: deps.join(", ") })
+                                        : undefined;
+                                    };
+                                    return (
+                                      <Show when={task()}>
+                                        {(currentTask) => (
+                                          <div
+                                            class={
+                                              currentTask().status === "running"
+                                                ? "bg-[var(--accent-surface)]/20"
+                                                : currentTask().status === "failed" || currentTask().status === "blocked"
+                                                  ? "bg-[var(--danger-surface)]/20"
+                                                  : ""
+                                            }
+                                          >
+                                            <Show
+                                              when={currentTask().sessionID}
+                                              fallback={
+                                                <div
+                                                  title={depsTooltip()}
+                                                  class="flex items-center gap-2 px-2.5 py-1.5 text-[11.5px] text-[var(--text-muted)]"
+                                                >
+                                                  <ConvoyStatusIcon status={currentTask().status} size={12} />
+                                                  <span class="min-w-0 flex-1 truncate">{label()}</span>
+                                                  <Show when={currentTask().status === "blocked"}>
+                                                    <span class="shrink-0 text-[10px] font-medium text-[var(--danger-text)]">
+                                                      {convoyStatusLabel(currentTask().status)}
+                                                    </span>
+                                                  </Show>
+                                                  <span class="shrink-0 font-mono text-[10px] text-[var(--text-faint)]">
+                                                    {currentTask().id}
+                                                  </span>
+                                                </div>
+                                              }
+                                            >
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setSubtasksExpanded(false);
+                                                  void selectSession(currentTask().sessionID!);
+                                                }}
+                                                title={t("timeline.convoyOpenSession")}
+                                                class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/75 transition-colors cursor-pointer group"
+                                              >
+                                                <ConvoyStatusIcon status={currentTask().status} size={12} />
+                                                <span class="min-w-0 flex-1 truncate">{label()}</span>
+                                                <span class="shrink-0 font-mono text-[10px] text-[var(--text-faint)]">
+                                                  {currentTask().id}
+                                                </span>
+                                                <Show when={elapsed()}>
+                                                  <span class="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+                                                    {elapsed()}
+                                                  </span>
+                                                </Show>
+                                                <ExternalLink
+                                                  size={11}
+                                                  class="shrink-0 text-[var(--text-faint)] group-hover:text-[var(--accent-primary)] transition-colors"
+                                                />
+                                              </button>
+                                            </Show>
+                                            <Show when={currentTask().error}>
+                                              <div class="px-7 pb-1.5 text-[10.5px] text-[var(--danger-text)] truncate">
+                                                {currentTask().error}
+                                              </div>
+                                            </Show>
+                                          </div>
+                                        )}
+                                      </Show>
+                                    );
                                   }}
-                                  class="shrink-0 inline-flex items-center gap-1 text-[var(--accent-primary)] hover:underline cursor-pointer"
-                                >
-                                  <ExternalLink size={10} />
-                                  <span>{t("timeline.convoyOpenSession")}</span>
-                                </button>
-                              </Show>
+                                </For>
+                              </div>
                             </div>
                           )}
-                        </For>
-                      </div>
-                    )}
+                        </Show>
+                      );
+                    }}
                   </For>
                 </div>
               </Show>
