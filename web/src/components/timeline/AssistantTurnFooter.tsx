@@ -74,13 +74,13 @@ export function AssistantTurnFooter(props: {
     return props.turnIndex > lastUserIndex;
   });
 
-  const interruptMode = createMemo<"paused" | "stopped" | null>(() => {
+  const interruptMode = createMemo<"stopped" | null>(() => {
     const sessionInterrupt = workspace.interruptedBySession[props.info.sessionID];
     if (isLatestTurn() && sessionInterrupt) {
       return sessionInterrupt;
     }
     if (isUserAbortError(props.info)) {
-      return sessionInterrupt === "paused" ? "paused" : "stopped";
+      return "stopped";
     }
     return null;
   });

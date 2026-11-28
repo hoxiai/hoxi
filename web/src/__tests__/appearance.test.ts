@@ -390,12 +390,18 @@ describe("appearance preferences", () => {
     });
   });
 
-  it("defaults Chrome idle timeout to 30 minutes and syncs valid overrides with backend", () => {
+  it("defaults Chrome idle timeout to 30 minutes and syncs valid overrides and keepAwake reset with backend", () => {
     const origSetIdle = hoxiAPI.setBrowserIdleMinutes;
+    const origSetKeepAwake = hoxiAPI.setKeepAwake;
     const sentMinutes: number[] = [];
+    const sentKeepAwake: boolean[] = [];
     hoxiAPI.setBrowserIdleMinutes = async (mins: number) => {
       sentMinutes.push(mins);
       return { idleMinutes: mins };
+    };
+    hoxiAPI.setKeepAwake = async (enabled: boolean) => {
+      sentKeepAwake.push(enabled);
+      return { enabled, active: false, supported: true };
     };
     try {
       withAppearanceFixture((_root, saved) => {
@@ -415,6 +421,10 @@ describe("appearance preferences", () => {
         assertEqual(JSON.parse(saved.get(APP_SETTINGS_KEY)!).browserIdleMinutes, 15);
         assertEqual(sentMinutes[sentMinutes.length - 1], 15);
 
+        updateAppSetting("keepAwakeWhileRunning", false);
+        assertEqual(appSettings.keepAwakeWhileRunning, false);
+        assertEqual(sentKeepAwake[sentKeepAwake.length - 1], false);
+
         syncBrowserIdleMinutesFromBackend(60);
         assertEqual(appSettings.browserIdleMinutes, 60);
         assertEqual(JSON.parse(saved.get(APP_SETTINGS_KEY)!).browserIdleMinutes, 60);
@@ -422,9 +432,12 @@ describe("appearance preferences", () => {
         resetAllAppSettings();
         assertEqual(appSettings.browserIdleMinutes, 30);
         assertEqual(sentMinutes[sentMinutes.length - 1], 30);
+        assertEqual(appSettings.keepAwakeWhileRunning, true);
+        assertEqual(sentKeepAwake[sentKeepAwake.length - 1], true);
       });
     } finally {
       hoxiAPI.setBrowserIdleMinutes = origSetIdle;
+      hoxiAPI.setKeepAwake = origSetKeepAwake;
     }
   });
 

@@ -233,3 +233,49 @@ func TestManualSummaryAccountsForSuccessfulAndFailedAttempts(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionSummarizeRejectsDaemonlessOpenCodeWithout502(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		externalID string
+		configure  bool
+	}{
+		{name: "nil-client-with-external-id", externalID: "ses_oc_cli_1", configure: false},
+		{name: "empty-url-with-external-id", externalID: "ses_oc_cli_2", configure: true},
+		{name: "nil-client-no-external-id", externalID: "", configure: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			svc := NewService(root, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+			defer svc.CloseAll()
+			if tc.configure {
+				svc.ConfigureOpenCode("", "")
+			}
+			rec := SessionRecord{
+				ID:           "ses_oc_daemonless",
+				Runtime:      string(RuntimeOpenCode),
+				ExternalID:   tc.externalID,
+				ProjectDir:   root,
+				WorktreePath: root,
+				ProviderID:   "openai",
+				ModelID:      "gpt-5",
+			}
+			if err := svc.store.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+
+			w := httptest.NewRecorder()
+			svc.handleSessionSummarize(w, httptest.NewRequest(http.MethodPost, "/summarize", strings.NewReader(`{}`)), rec.ID)
+			if w.Code == http.StatusBadGateway {
+				t.Fatalf("daemonless OpenCode summarize must not return 502: %s", w.Body.String())
+			}
+			if w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503 for daemonless OpenCode summarize, got %d: %s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(strings.ToLower(w.Body.String()), "opencode daemon") {
+				t.Fatalf("expected clear error mentioning OpenCode daemon, got %q", w.Body.String())
+			}
+		})
+	}
+}

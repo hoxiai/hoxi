@@ -661,6 +661,11 @@ export function richEntitiesToTable(
   return { headers, rows };
 }
 
+function cleanMarkdownAlt(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw || "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+  return cleaned || fallback;
+}
+
 /**
  * Formats a StructuredRichViewSpec into clean human-readable Markdown so session
  * exports and share-image previews never expose raw JSON walls.
@@ -686,6 +691,28 @@ export function formatRichViewToReadableMarkdown(spec: StructuredRichViewSpec): 
       return `${idx + 1}. **${e.title}**${badge}${detail ? ` — ${detail}` : ""}`;
     });
     sections.push(entityLines.join("\n"));
+  }
+  if (spec.gallery && spec.gallery.length > 0) {
+    const galleryLines = spec.gallery
+      .filter((img) => Boolean(img.src?.trim()))
+      .map((img, idx) => {
+        const alt = cleanMarkdownAlt(img.alt || img.filename || img.caption, `Image ${idx + 1}`);
+        const metaParts: string[] = [];
+        if (img.badge) metaParts.push(`[${img.badge}]`);
+        if (img.caption && img.caption !== alt) metaParts.push(img.caption);
+        const detail = metaParts.length > 0 ? ` — ${metaParts.join(" ")}` : "";
+        return `- ![${alt}](${img.src.trim()})${detail}`;
+      });
+    if (galleryLines.length > 0) {
+      sections.push(galleryLines.join("\n"));
+    }
+  }
+  if (spec.qrImage?.src?.trim()) {
+    const qr = spec.qrImage;
+    const alt = cleanMarkdownAlt(qr.label, "QR Code");
+    const header = [qr.label ? `**${qr.label}**` : "", qr.caption].filter(Boolean).join(" — ");
+    const imgLine = `![${alt}](${qr.src.trim()})`;
+    sections.push(header ? `${header}\n${imgLine}` : imgLine);
   }
   if (spec.links && spec.links.length > 0) {
     sections.push(spec.links.map((l) => `- [${l.label}](${l.url})`).join("\n"));

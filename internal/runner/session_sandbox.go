@@ -121,7 +121,7 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 		return SessionInfo{}, errors.New("runner session not found")
 	}
 	if rec.SandboxModeValue() == mode {
-		return rec.ToSessionInfo(), nil
+		return s.sessionInfo(rec), nil
 	}
 	original, _ := s.store.Get(sessionID)
 	rec.SandboxMode = mode
@@ -181,7 +181,7 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 				return SessionInfo{}, errors.Join(err, rollbackErr)
 			}
 			_ = manager.UseLocalDirectory(sessionID)
-			info := updated.ToSessionInfo()
+			info := s.sessionInfo(updated)
 			s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 			return SessionInfo{}, err
 		}
@@ -195,7 +195,7 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 	if updated.Runtime == "opencode" {
 		_ = syncOpenCodeCommandSandbox(updated)
 	}
-	info := updated.ToSessionInfo()
+	info := s.sessionInfo(updated)
 	s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 	return info, nil
 }
@@ -238,7 +238,7 @@ func (s *Service) setCommandSandbox(sessionID string, enabled bool) (SessionInfo
 	if updated.Runtime == "opencode" {
 		_ = syncOpenCodeCommandSandbox(updated)
 	}
-	info := updated.ToSessionInfo()
+	info := s.sessionInfo(updated)
 	s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 	return info, nil
 }
@@ -349,7 +349,7 @@ func (s *Service) reconcileRemovedWorktree(sessionID string) bool {
 	}
 	s.broadcast(sessionID, SSEEvent{
 		Type:       "session.updated",
-		Properties: map[string]interface{}{"info": updated.ToSessionInfo()},
+		Properties: map[string]interface{}{"info": s.sessionInfo(updated)},
 	})
 	return true
 }

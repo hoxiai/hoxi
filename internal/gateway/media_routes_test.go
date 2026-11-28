@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -335,7 +336,7 @@ func TestMediaImageAutoFallbackOnUnsupportedModelAndNoDropInputImages(t *testing
 		}
 	}
 
-	// If all configured models are rejected as unsupported, report missingCapability="image" cleanly.
+	// If all configured models are rejected as unsupported, report missingCapability="image_edit" cleanly for image-to-image requests.
 	staleOnlyDoc := map[string]any{
 		"provider": map[string]any{
 			"mock-gw": map[string]any{
@@ -359,8 +360,143 @@ func TestMediaImageAutoFallbackOnUnsupportedModelAndNoDropInputImages(t *testing
 	g.mux.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/hoxi/media/image", bytes.NewReader([]byte(reqBody))))
 	var res2 map[string]any
 	_ = json.Unmarshal(rec2.Body.Bytes(), &res2)
-	if res2["ok"] != false || res2["missingCapability"] != "image" {
-		t.Fatalf("expected missingCapability=image when all auto candidates are unsupported, got %+v", res2)
+	if res2["ok"] != false || res2["missingCapability"] != "image_edit" {
+		t.Fatalf("expected missingCapability=image_edit when all auto candidates are unsupported, got %+v", res2)
+	}
+}
+
+func TestMediaImageInputPathsRoutesThroughImageEditSlot(t *testing.T) {
+	wsDir := t.TempDir()
+	hoxiHome := filepath.Join(wsDir, ".hoxi-home")
+	t.Setenv("HOME", wsDir)
+	t.Setenv("HOXI_HOME", hoxiHome)
+
+	tinyPNGB64 := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	tinyPNGBytes, err := base64.StdEncoding.DecodeString(tinyPNGB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "source.png"), tinyPNGBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenCalls []string
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var model string
+		if r.URL.Path == "/v1/images/edits" {
+			_ = r.ParseMultipartForm(4 << 20)
+			model = r.FormValue("model")
+		} else {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			model, _ = body["model"].(string)
+		}
+		seenCalls = append(seenCalls, r.URL.Path+":"+model)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + tinyPNGB64 + `"}]}`))
+	}))
+	defer mockUpstream.Close()
+
+	if err := os.MkdirAll(hoxiHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeModels := func(mediaModels map[string]any) {
+		doc := map[string]any{
+			"provider": map[string]any{
+				"mock-gw": map[string]any{
+					"name": "Mock GW",
+					"npm":  "@ai-sdk/openai-compatible",
+					"options": map[string]any{
+						"baseURL": mockUpstream.URL + "/v1",
+						"apiKey":  "test-key",
+					},
+					"mediaModels": mediaModels,
+				},
+			},
+		}
+		raw, _ := json.Marshal(doc)
+		if err := os.WriteFile(filepath.Join(hoxiHome, "models.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeModels(map[string]any{
+		"flux-schnell":    map[string]any{"name": "Flux Schnell", "category": "image", "capabilityTags": []string{"image_generate"}},
+		"qwen-image-edit": map[string]any{"name": "Qwen Image Edit", "category": "image", "capabilityTags": []string{"image_edit"}},
+	})
+
+	g := &Gateway{
+		rootDir:   wsDir,
+		mux:       http.NewServeMux(),
+		providers: provider.NewService(0, "", wsDir, nil),
+	}
+	g.registerMediaRoutes()
+
+	// Pin generate-only flux-schnell as imageModel and qwen-image-edit as imageEditModel.
+	roleRec := httptest.NewRecorder()
+	g.mux.ServeHTTP(roleRec, httptest.NewRequest(http.MethodPut, "/api/hoxi/media/roles",
+		bytes.NewReader([]byte(`{"imageModel":"mock-gw/flux-schnell","imageEditModel":"mock-gw/qwen-image-edit"}`))))
+	if roleRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/hoxi/media/roles failed: %d %s", roleRec.Code, roleRec.Body.String())
+	}
+
+	// 1. Request with inputPaths (without explicit slot or mask) must resolve through ResolveImageEditModelForSession.
+	editReq, _ := json.Marshal(map[string]any{
+		"prompt":        "change background to studio white",
+		"directory":     wsDir,
+		"inputPaths":    []string{"source.png"},
+		"returnDataUrl": true,
+	})
+	editRec := httptest.NewRecorder()
+	g.mux.ServeHTTP(editRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/media/image", bytes.NewReader(editReq)))
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 for image edit, got %d (%s)", editRec.Code, editRec.Body.String())
+	}
+	var editRes struct {
+		OK         bool   `json:"ok"`
+		ModelID    string `json:"modelID"`
+		Resolution string `json:"resolution"`
+	}
+	if err := json.Unmarshal(editRec.Body.Bytes(), &editRes); err != nil {
+		t.Fatalf("decode edit response: %v", err)
+	}
+	if !editRes.OK || editRes.ModelID != "qwen-image-edit" {
+		t.Fatalf("expected inputPaths request to route to qwen-image-edit via image_edit slot, got %+v (calls=%v)", editRes, seenCalls)
+	}
+
+	// 2. Pure text-to-image request without inputPaths/mask still routes through image_generate (flux-schnell).
+	genReq, _ := json.Marshal(map[string]any{
+		"prompt":        "a red ceramic mug",
+		"directory":     wsDir,
+		"returnDataUrl": true,
+	})
+	genRec := httptest.NewRecorder()
+	g.mux.ServeHTTP(genRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/media/image", bytes.NewReader(genReq)))
+	var genRes struct {
+		OK      bool   `json:"ok"`
+		ModelID string `json:"modelID"`
+	}
+	_ = json.Unmarshal(genRec.Body.Bytes(), &genRes)
+	if !genRes.OK || genRes.ModelID != "flux-schnell" {
+		t.Fatalf("expected text-to-image request to route to flux-schnell, got %+v (calls=%v)", genRes, seenCalls)
+	}
+
+	// 3. When only a generate-only model is configured (even if pinned as imageModel), inputPaths reports missingCapability="image_edit".
+	clearRoleRec := httptest.NewRecorder()
+	g.mux.ServeHTTP(clearRoleRec, httptest.NewRequest(http.MethodPut, "/api/hoxi/media/roles",
+		bytes.NewReader([]byte(`{"imageModel":"mock-gw/flux-schnell","imageEditModel":null}`))))
+	if clearRoleRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/hoxi/media/roles clear imageEditModel failed: %d %s", clearRoleRec.Code, clearRoleRec.Body.String())
+	}
+	writeModels(map[string]any{
+		"flux-schnell": map[string]any{"name": "Flux Schnell", "category": "image", "capabilityTags": []string{"image_generate"}},
+	})
+	noEditRec := httptest.NewRecorder()
+	g.mux.ServeHTTP(noEditRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/media/image", bytes.NewReader(editReq)))
+	var noEditRes map[string]any
+	_ = json.Unmarshal(noEditRec.Body.Bytes(), &noEditRes)
+	if noEditRes["ok"] != false || noEditRes["missingCapability"] != "image_edit" {
+		t.Fatalf("expected missingCapability=image_edit when only generate-only model exists, got %+v", noEditRes)
 	}
 }
 

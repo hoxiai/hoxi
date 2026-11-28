@@ -1,6 +1,16 @@
 import { hoxiAPI, type RequestLogEntry, type RequestLogResponse } from "../services/api";
 import { diagnosticsAPI, type DiagnosticsResponse } from "../services/diagnostics";
-import { diagnostics, openDiagnostics, refreshDiagnostics, resetDiagnosticsFilters, setDiagnostics, setDiagnosticsFilter } from "../store/diagnostics";
+import {
+  clearDiagnosticsActionError,
+  diagnostics,
+  exportDiagnostics,
+  openDiagnostics,
+  openDiagnosticsDirectory,
+  refreshDiagnostics,
+  resetDiagnosticsFilters,
+  setDiagnostics,
+  setDiagnosticsFilter,
+} from "../store/diagnostics";
 import { loadRequestLog, requestLog, requestLogError, requestLogLoading } from "../store/request-log";
 import { appSettings, closeSettingsModal, openProviderModal, openSettingsModal, setAppSettings } from "../store/settings";
 import { setWorkspace, workspace } from "../store/workspace";
@@ -153,6 +163,59 @@ describe("Diagnostics", () => {
       assertTrue(requestLogError().includes("transient poll error"));
     } finally {
       hoxiAPI.getRequestLog = origGetRequestLog;
+    }
+  });
+
+  it("exports diagnostics through saveFile and surfaces action errors for export and openDirectory", async () => {
+    const origExport = diagnosticsAPI.export;
+    const origOpen = diagnosticsAPI.openDirectory;
+    const origSaveFile = hoxiAPI.saveFile;
+    const savedNames: string[] = [];
+    try {
+      diagnosticsAPI.export = async () => new Blob([JSON.stringify({ version: 1, entries: [] })], { type: "application/json" });
+      hoxiAPI.saveFile = async (input) => {
+        savedNames.push(input.filename);
+        return { supported: true, saved: true, path: "/tmp/hoxi-diagnostics.json", directory: "/tmp" };
+      };
+      const exported = await exportDiagnostics();
+      assertTrue(Boolean(exported));
+      assertEqual(savedNames[0], "hoxi-diagnostics.json");
+      assertEqual(diagnostics.exporting, false);
+      assertEqual(diagnostics.actionError, "");
+
+      hoxiAPI.saveFile = async () => ({ supported: true, saved: false, error: "disk full" });
+      await exportDiagnostics();
+      assertEqual(diagnostics.actionError, "disk full");
+      clearDiagnosticsActionError();
+      assertEqual(diagnostics.actionError, "");
+
+      diagnosticsAPI.export = async () => { throw new Error("HTTP 503: diagnostics unavailable"); };
+      assertEqual(await exportDiagnostics(), undefined);
+      assertTrue(diagnostics.actionError.includes("diagnostics unavailable"));
+      assertEqual(diagnostics.exporting, false);
+
+      diagnosticsAPI.openDirectory = async () => ({ error: "cannot open folder" });
+      await openDiagnosticsDirectory();
+      assertEqual(diagnostics.actionError, "cannot open folder");
+      assertEqual(diagnostics.opening, false);
+
+      diagnosticsAPI.openDirectory = async () => ({});
+      await openDiagnosticsDirectory();
+      assertEqual(diagnostics.actionError, "");
+      assertEqual(diagnostics.opening, false);
+
+      openDiagnostics({ providerID: "openai" });
+      assertEqual(diagnostics.filters.providerID, "openai");
+      assertEqual(diagnostics.filters.kind, "request");
+      resetDiagnosticsFilters();
+      assertEqual(diagnostics.filters.providerID, "");
+      assertEqual(diagnostics.filters.kind, "");
+      assertEqual(diagnostics.filters.sessionID, "");
+    } finally {
+      diagnosticsAPI.export = origExport;
+      diagnosticsAPI.openDirectory = origOpen;
+      hoxiAPI.saveFile = origSaveFile;
+      resetDiagnosticsFilters();
     }
   });
 });

@@ -78,6 +78,8 @@ func runtimeModelEnv(runtime string, lookup func(string) string) map[string]bool
 		if envTruthy(lookup("GOOGLE_GENAI_USE_VERTEXAI")) {
 			add("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION")
 		}
+	case string(RuntimeCodex):
+		add("OPENAI_API_KEY", "CODEX_API_KEY")
 	case string(RuntimeQoder):
 		add("QODER_PERSONAL_ACCESS_TOKEN")
 	case string(RuntimeCodeBuddy):

@@ -92,7 +92,7 @@ func (s *Service) handleRuntimeSwitch(w http.ResponseWriter, r *http.Request, id
 	}
 	if busy {
 		if rec.Runtime == body.Runtime {
-			writeJSON(w, http.StatusOK, rec.ToSessionInfo())
+			writeJSON(w, http.StatusOK, s.sessionInfo(rec))
 		} else {
 			writeJSONError(w, http.StatusConflict, "cannot change runtime while the session is running")
 		}
@@ -114,7 +114,7 @@ func (s *Service) handleRuntimeSwitch(w http.ResponseWriter, r *http.Request, id
 	for _, id := range rec.OpenCodeIDs {
 		s.managedOpenCode.Store(id, true)
 	}
-	info := rec.ToSessionInfo()
+	info := s.sessionInfo(rec)
 	s.broadcast(id, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 	writeJSON(w, 200, info)
 }

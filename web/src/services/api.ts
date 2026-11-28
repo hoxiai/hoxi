@@ -684,9 +684,6 @@ export const hoxiAPI = {
   listCommands(directory?: string): Promise<SlashCommandInfo[]> {
     return requestJSON(withDir("/api/hoxi/commands", directory));
   },
-  getLSPStatus(directory?: string): Promise<any[]> {
-    return requestJSON(withDir("/api/hoxi/lsp", directory));
-  },
 
   ...mediaAPI,
   ...providerAndAssistAPI,

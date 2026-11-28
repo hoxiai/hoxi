@@ -90,6 +90,44 @@ func TestAppProtocolDiscoveryAndBoundaries(t *testing.T) {
 	if w.Header().Get("Access-Control-Allow-Origin") != "http://localhost:5421" || !strings.Contains(w.Body.String(), g.appBaseURL()) {
 		t.Fatal("discovery did not return actual endpoint / allowed origin")
 	}
+	var disc struct {
+		Scopes []appbridge.ScopeInfo `json:"scopes"`
+		Routes map[string]string     `json:"routes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &disc); err != nil {
+		t.Fatalf("failed to decode discovery response: %v", err)
+	}
+	routeScopes := make(map[string]bool)
+	for _, sc := range disc.Routes {
+		routeScopes[sc] = true
+	}
+	if len(disc.Scopes) == 0 || len(disc.Scopes) != len(routeScopes) {
+		t.Fatalf("discovery scopes (%d) must match implemented route scopes (%d)", len(disc.Scopes), len(routeScopes))
+	}
+	for _, info := range disc.Scopes {
+		if !routeScopes[info.Name] {
+			t.Fatalf("discovery advertised unimplemented scope %q", info.Name)
+		}
+	}
+	for _, reserved := range []string{
+		appbridge.ScopeDocRead,
+		appbridge.ScopeDocWrite,
+		appbridge.ScopeToolsRead,
+		appbridge.ScopeToolsRun,
+		appbridge.ScopeRecallRead,
+		appbridge.ScopeAgentRun,
+		appbridge.ScopeBrowserControl,
+		appbridge.ScopeComputerControl,
+	} {
+		if strings.Contains(w.Body.String(), `"`+reserved+`"`) {
+			t.Fatalf("discovery must not advertise unimplemented scope %q", reserved)
+		}
+	}
+	unimplPayload := `{"appId":"demo.app","name":"Demo","scopes":["doc:read"],"codeChallenge":"` + appTestChallenge + `","codeChallengeMethod":"S256"}`
+	appTestStatus(t, appTestServe(g, appTestRequest(http.MethodPost, appCapabilityPath+"/auth/poll-init", unimplPayload, "")), http.StatusBadRequest, "INVALID_REQUEST")
+	if len(g.AppBridge().ListPendingConnects()) != 0 {
+		t.Fatal("unimplemented scope must not queue a pending consent request")
+	}
 	r.Method = http.MethodOptions
 	appTestStatus(t, appTestServe(g, r), http.StatusNoContent, "")
 	for _, origin := range []string{"https://example.com", "null", "wails://wails", "http://127.0.0.1:5410/"} {

@@ -17,7 +17,7 @@ func (s *Service) applyNativeModePromotion(sessionID, nextMode string, tr *TurnT
 	}); err == nil && ok {
 		s.broadcast(sessionID, SSEEvent{
 			Type:       "session.updated",
-			Properties: map[string]interface{}{"info": updated.ToSessionInfo()},
+			Properties: map[string]interface{}{"info": s.sessionInfo(updated)},
 		})
 	}
 	if tr != nil {

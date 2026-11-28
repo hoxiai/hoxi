@@ -10,6 +10,8 @@ export const cloudflared = {
   stateOffline: "已断开，正在重试",
   tokenLabel: "连接器令牌",
   tokenPlaceholder: "粘贴 Cloudflare 中的 tunnel 连接器令牌",
+  tokenSavedPlaceholder: "已保存令牌，留空直接复用，或粘贴新令牌覆盖",
+  savedTokenHint: "本机已保存连接器令牌，直接点击启用即可重新连接，无需再次粘贴",
   hostnameLabel: "公开主机名",
   hostnamePlaceholder: "abc123.node.hoxi.ai",
   enableAction: "启用",

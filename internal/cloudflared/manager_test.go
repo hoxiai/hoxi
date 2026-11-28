@@ -1,8 +1,11 @@
 package cloudflared
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -196,5 +199,149 @@ func TestManagerEnableRejectsEmptyToken(t *testing.T) {
 	})
 	if err := m.Enable("  ", "abc.node.hoxi.ai"); err == nil {
 		t.Fatal("expected an error for an empty token")
+	}
+	if m.Status().HasSavedToken {
+		t.Fatal("expected HasSavedToken=false when no token is saved")
+	}
+}
+
+func TestManagerReEnableReusesSavedTokenAfterDisable(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "cloudflared.json"))
+	var mu sync.Mutex
+	var seenTokens []string
+	captureRun := func(ctx context.Context, _ string, env []string, _ []string, onLine func(string)) (handle, error) {
+		for _, kv := range env {
+			if tok, ok := strings.CutPrefix(kv, "TUNNEL_TOKEN="); ok {
+				mu.Lock()
+				seenTokens = append(seenTokens, tok)
+				mu.Unlock()
+			}
+		}
+		return fakeRun(ctx, "", env, nil, onLine)
+	}
+
+	m := NewManager(Options{
+		Store:   store,
+		Resolve: func() string { return "/usr/local/bin/cloudflared" },
+		Run:     captureRun,
+	})
+	t.Cleanup(m.Stop)
+
+	if st := m.Status(); st.HasSavedToken {
+		t.Fatalf("expected initial HasSavedToken=false, got %+v", st)
+	}
+	if err := m.Enable("cf-saved-token", "abc.node.hoxi.ai"); err != nil {
+		t.Fatalf("initial enable: %v", err)
+	}
+	if !waitFor(t, func() bool { return m.Status().State == StateOnline }) {
+		t.Fatalf("status = %+v, want online", m.Status())
+	}
+	if !m.Status().HasSavedToken {
+		t.Fatalf("expected HasSavedToken=true after enable, got %+v", m.Status())
+	}
+
+	if err := m.Disable(); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	disabledStatus := m.Status()
+	if disabledStatus.Enabled || disabledStatus.State != StateDisabled || !disabledStatus.HasSavedToken || !disabledStatus.HasToken {
+		t.Fatalf("status after disable = %+v, want disabled with HasSavedToken=true", disabledStatus)
+	}
+
+	// Re-enable with empty token and updated hostname must reuse the retained token.
+	if err := m.Enable("", "next.node.hoxi.ai"); err != nil {
+		t.Fatalf("re-enable with empty token: %v", err)
+	}
+	if !waitFor(t, func() bool { return m.Status().State == StateOnline }) {
+		t.Fatalf("status after re-enable = %+v, want online", m.Status())
+	}
+	if st := m.Status(); !st.Enabled || !st.HasSavedToken || st.Hostname != "next.node.hoxi.ai" {
+		t.Fatalf("unexpected status after re-enable: %+v", st)
+	}
+
+	// Disable again and re-enable with both blank token and blank hostname (1-click re-enable).
+	if err := m.Disable(); err != nil {
+		t.Fatalf("second disable: %v", err)
+	}
+	if err := m.Enable("", ""); err != nil {
+		t.Fatalf("1-click re-enable: %v", err)
+	}
+	if !waitFor(t, func() bool { return m.Status().State == StateOnline }) {
+		t.Fatalf("status after 1-click re-enable = %+v, want online", m.Status())
+	}
+	if got := m.Hostname(); got != "next.node.hoxi.ai" {
+		t.Fatalf("Hostname() after 1-click re-enable = %q, want next.node.hoxi.ai", got)
+	}
+
+	mu.Lock()
+	tokens := append([]string(nil), seenTokens...)
+	mu.Unlock()
+	if len(tokens) < 3 {
+		t.Fatalf("expected at least 3 runs, got %v", tokens)
+	}
+	for i, tok := range tokens {
+		if tok != "cf-saved-token" {
+			t.Fatalf("run %d used token %q, want cf-saved-token", i, tok)
+		}
+	}
+}
+
+func TestHTTPStatusAndReEnableWithSavedToken(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "cloudflared.json"))
+	m := NewManager(Options{
+		Store:   store,
+		Resolve: func() string { return "/usr/local/bin/cloudflared" },
+		Run:     fakeRun,
+	})
+	t.Cleanup(m.Stop)
+	mux := http.NewServeMux()
+	m.RegisterRoutes(mux)
+
+	// Without saved token, empty enable fails with 400.
+	recBad := httptest.NewRecorder()
+	mux.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/hoxi/cloudflared/enable", bytes.NewReader([]byte(`{"token":"","hostname":""}`))))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without saved token, got %d (%s)", recBad.Code, recBad.Body.String())
+	}
+
+	// Enable with token, then disable.
+	recEn := httptest.NewRecorder()
+	mux.ServeHTTP(recEn, httptest.NewRequest(http.MethodPost, "/api/hoxi/cloudflared/enable", bytes.NewReader([]byte(`{"token":"cf-http-token","hostname":"one.node.hoxi.ai"}`))))
+	if recEn.Code != http.StatusOK {
+		t.Fatalf("enable HTTP failed: %d %s", recEn.Code, recEn.Body.String())
+	}
+	recDis := httptest.NewRecorder()
+	mux.ServeHTTP(recDis, httptest.NewRequest(http.MethodPost, "/api/hoxi/cloudflared/disable", bytes.NewReader([]byte(`{}`))))
+	if recDis.Code != http.StatusOK {
+		t.Fatalf("disable HTTP failed: %d %s", recDis.Code, recDis.Body.String())
+	}
+
+	// GET status must expose hasSavedToken=true without leaking token.
+	recStatus := httptest.NewRecorder()
+	mux.ServeHTTP(recStatus, httptest.NewRequest(http.MethodGet, "/api/hoxi/cloudflared/status", nil))
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("status HTTP failed: %d", recStatus.Code)
+	}
+	if strings.Contains(recStatus.Body.String(), "cf-http-token") {
+		t.Fatalf("status response leaked connector token: %s", recStatus.Body.String())
+	}
+	var st Status
+	if err := json.Unmarshal(recStatus.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if st.Enabled || !st.HasSavedToken || st.Hostname != "one.node.hoxi.ai" {
+		t.Fatalf("unexpected disabled status JSON: %+v", st)
+	}
+
+	// Re-enable via HTTP with blank token succeeds and keeps saved token + hostname.
+	recReEn := httptest.NewRecorder()
+	mux.ServeHTTP(recReEn, httptest.NewRequest(http.MethodPost, "/api/hoxi/cloudflared/enable", bytes.NewReader([]byte(`{"token":"","hostname":""}`))))
+	if recReEn.Code != http.StatusOK {
+		t.Fatalf("re-enable HTTP with blank token failed: %d %s", recReEn.Code, recReEn.Body.String())
+	}
+	var stAfter Status
+	_ = json.Unmarshal(recReEn.Body.Bytes(), &stAfter)
+	if !stAfter.Enabled || !stAfter.HasSavedToken || stAfter.Hostname != "one.node.hoxi.ai" {
+		t.Fatalf("unexpected re-enabled status: %+v", stAfter)
 	}
 }

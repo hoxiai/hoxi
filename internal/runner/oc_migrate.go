@@ -83,7 +83,7 @@ func (s *Service) announceMigratedSession(item OpenCodeMigrationItem) {
 	if item.Status == OCMigrateCreated {
 		evtType = "session.created"
 	}
-	s.broadcast(rec.ID, SSEEvent{Type: evtType, Properties: map[string]interface{}{"info": rec.ToSessionInfo()}})
+	s.broadcast(rec.ID, SSEEvent{Type: evtType, Properties: map[string]interface{}{"info": s.sessionInfo(rec)}})
 }
 
 // MigrateAllOpenCodeDBsWithReport runs an idempotent migration across all known

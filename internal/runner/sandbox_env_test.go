@@ -61,6 +61,18 @@ func TestSandboxedRuntimeEnvKeepsOnlyOwnModelKeys(t *testing.T) {
 	if got := envNames(sandboxedRuntimeEnv(string(RuntimeClaudeCode), bedrock)); !got["AWS_SECRET_ACCESS_KEY"] {
 		t.Fatalf("claude on bedrock lost its AWS key: %v", got)
 	}
+	codexEnv := []string{
+		"OPENAI_API_KEY=sk-openai-keep",
+		"CODEX_API_KEY=sk-codex-keep",
+		"ANTHROPIC_API_KEY=sk-ant-drop",
+		"GEMINI_API_KEY=gem-drop",
+		"GH_TOKEN=ghp-drop",
+		"AWS_SECRET_ACCESS_KEY=aws-drop",
+	}
+	if got := envNames(sandboxedRuntimeEnv(string(RuntimeCodex), codexEnv)); !got["OPENAI_API_KEY"] || !got["CODEX_API_KEY"] ||
+		got["ANTHROPIC_API_KEY"] || got["GEMINI_API_KEY"] || got["GH_TOKEN"] || got["AWS_SECRET_ACCESS_KEY"] {
+		t.Fatalf("codex env: %v", got)
+	}
 }
 
 func TestRuntimeProcessEnvScrubsOnlySandboxedSessions(t *testing.T) {

@@ -516,7 +516,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	ap := s.procs[sessionID]
 	s.mu.Unlock()
 	steeredTurn := false
-	if ap != nil && !ap.wasAborted() && !ap.hasPendingError() && RuntimeCapabilities(rec.Runtime, rec.Subagent).Steer {
+	if ap != nil && !ap.wasAborted() && !ap.hasPendingError() && RuntimeCapabilitiesForMode(rec.Runtime, rec.Subagent, openCodeDaemonUp).Steer {
 		steeredTurn = true
 		ap.markSteered()
 		s.abortActiveProcess(sessionID)
@@ -773,7 +773,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	}
 	if runtimeSwitched {
 		if updated, ok := s.store.Get(sessionID); ok {
-			info := updated.ToSessionInfo()
+			info := s.sessionInfo(updated)
 			s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 		}
 	}

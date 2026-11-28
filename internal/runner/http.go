@@ -561,7 +561,12 @@ func (s *Service) handleSessionsRoot(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		dir := r.URL.Query().Get("directory")
-		writeJSON(w, http.StatusOK, s.store.List(dir))
+		records := s.store.ListProjectRecords("", dir)
+		items := make([]SessionInfo, len(records))
+		for i := range records {
+			items[i] = s.sessionInfo(records[i])
+		}
+		writeJSON(w, http.StatusOK, items)
 	case http.MethodPost:
 		s.handleCreateSession(w, r)
 	default:
@@ -639,7 +644,7 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 			writeJSONError(w, http.StatusNotFound, "runner session not found")
 			return
 		}
-		writeJSON(w, http.StatusOK, rec.ToSessionInfo())
+		writeJSON(w, http.StatusOK, s.sessionInfo(rec))
 
 	case http.MethodPatch:
 		var body struct {
@@ -702,7 +707,7 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 				s.rejectOpenCodeSessionPermissions(r.Context(), updated)
 			}
 		}
-		info := updated.ToSessionInfo()
+		info := s.sessionInfo(updated)
 		s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 		writeJSON(w, http.StatusOK, info)
 

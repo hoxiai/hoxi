@@ -25,13 +25,14 @@ const onlineMarker = "Registered tunnel connection"
 
 // Status is safe to return to the UI: it never includes the connector token.
 type Status struct {
-	Enabled    bool   `json:"enabled"`
-	State      string `json:"state"`
-	Hostname   string `json:"hostname,omitempty"`
-	Binary     string `json:"binary,omitempty"`
-	HasToken   bool   `json:"hasToken"`
-	IngressURL string `json:"ingressUrl,omitempty"`
-	Message    string `json:"message,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	State         string `json:"state"`
+	Hostname      string `json:"hostname,omitempty"`
+	Binary        string `json:"binary,omitempty"`
+	HasToken      bool   `json:"hasToken"`
+	HasSavedToken bool   `json:"hasSavedToken"`
+	IngressURL    string `json:"ingressUrl,omitempty"`
+	Message       string `json:"message,omitempty"`
 }
 
 // Options wires the manager. Only Store and IngressURL are required in
@@ -103,7 +104,11 @@ func (m *Manager) Configure(store *Store, ingressURL string, logger *slog.Logger
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.status
+	st := m.status
+	hasToken := strings.TrimSpace(m.token) != ""
+	st.HasToken = hasToken
+	st.HasSavedToken = hasToken
+	return st
 }
 
 // Hostname returns the configured Cloudflare public hostname when the tunnel
@@ -150,7 +155,7 @@ func (m *Manager) Start() {
 	}
 	m.mu.Lock()
 	m.enabled = cfg.Enabled
-	m.token = cfg.Token
+	m.token = strings.TrimSpace(cfg.Token)
 	m.hostname = normalizeHostname(cfg.Hostname)
 	m.mu.Unlock()
 	m.restartLocked()
@@ -164,14 +169,38 @@ func (m *Manager) Stop() {
 }
 
 // Enable persists the connector settings and (re)starts the connector.
+// When token is empty, any previously saved connector token is reused.
 func (m *Manager) Enable(token, hostname string) error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+
 	token = strings.TrimSpace(token)
+	hostname = normalizeHostname(hostname)
+
+	m.mu.Lock()
+	savedToken := strings.TrimSpace(m.token)
+	savedHostname := m.hostname
+	m.mu.Unlock()
+
+	if token == "" {
+		token = savedToken
+	}
+	if token == "" && m.store != nil {
+		if cfg, err := m.store.Load(); err == nil {
+			if t := strings.TrimSpace(cfg.Token); t != "" {
+				token = t
+			}
+			if savedHostname == "" {
+				savedHostname = normalizeHostname(cfg.Hostname)
+			}
+		}
+	}
 	if token == "" {
 		return errors.New("a Cloudflare connector token is required")
 	}
-	hostname = normalizeHostname(hostname)
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	if hostname == "" {
+		hostname = savedHostname
+	}
 	cfg := Config{Enabled: true, Token: token, Hostname: hostname}
 	if err := m.store.Save(cfg); err != nil {
 		return err
@@ -311,14 +340,16 @@ func (m *Manager) onLine(line string) {
 func (m *Manager) publish(state, message string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	hasToken := strings.TrimSpace(m.token) != ""
 	m.status = Status{
-		Enabled:    m.enabled,
-		State:      state,
-		Hostname:   m.hostname,
-		Binary:     m.binary,
-		HasToken:   m.token != "",
-		IngressURL: m.ingress,
-		Message:    message,
+		Enabled:       m.enabled,
+		State:         state,
+		Hostname:      m.hostname,
+		Binary:        m.binary,
+		HasToken:      hasToken,
+		HasSavedToken: hasToken,
+		IngressURL:    m.ingress,
+		Message:       message,
 	}
 }
 

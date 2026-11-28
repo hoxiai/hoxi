@@ -78,12 +78,6 @@ export interface AppSettingsState {
   sidebarAutoCollapse: boolean;
   sidebarMinSessions: number;
   sidebarRecentMinutes: number;
-  userLoggedIn: boolean;
-  userDisplayName: string;
-  userEmail: string;
-  detectedSystemUsername: string;
-  detectedGitUserName: string;
-  detectedGitUserEmail: string;
   sendShortcut: SendShortcutMode;
   approvalMode: ApprovalMode;
   /** Legacy localStorage override; migrated to ~/.hoxi/approval-policy.json on startup. */
@@ -109,14 +103,7 @@ export interface AppSettingsState {
 
 export const APP_SETTINGS_KEY = "hoxi-app-settings:v1";
 
-type PersistedSettings = Omit<
-  AppSettingsState,
-  | "modalOpen"
-  | "activeTab"
-  | "detectedSystemUsername"
-  | "detectedGitUserName"
-  | "detectedGitUserEmail"
->;
+type PersistedSettings = Omit<AppSettingsState, "modalOpen" | "activeTab">;
 
 const DEFAULT_SETTINGS: PersistedSettings = {
   themeMode: "light",
@@ -125,9 +112,6 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   sidebarAutoCollapse: true,
   sidebarMinSessions: 7,
   sidebarRecentMinutes: 60,
-  userLoggedIn: false,
-  userDisplayName: "",
-  userEmail: "",
   sendShortcut: "enter",
   approvalMode: "auto",
   bashApprovalRule: "",
@@ -197,14 +181,6 @@ export function loadInitialSettings(): PersistedSettings {
         parsed.sidebarRecentMinutes <= 10080
           ? parsed.sidebarRecentMinutes
           : DEFAULT_SETTINGS.sidebarRecentMinutes,
-      userLoggedIn:
-        typeof parsed.userLoggedIn === "boolean"
-          ? parsed.userLoggedIn
-          : DEFAULT_SETTINGS.userLoggedIn,
-      userDisplayName:
-        typeof parsed.userDisplayName === "string" ? parsed.userDisplayName : "",
-      userEmail:
-        typeof parsed.userEmail === "string" ? parsed.userEmail : "",
       sendShortcut:
         parsed.sendShortcut === "enter" || parsed.sendShortcut === "mod-enter"
           ? parsed.sendShortcut
@@ -306,9 +282,6 @@ export function loadInitialSettings(): PersistedSettings {
 export const [appSettings, setAppSettings] = createStore<AppSettingsState>({
   modalOpen: false,
   activeTab: "general",
-  detectedSystemUsername: "",
-  detectedGitUserName: "",
-  detectedGitUserEmail: "",
   ...loadInitialSettings(),
 });
 
@@ -320,9 +293,6 @@ function persistAppSettings() {
     sidebarAutoCollapse: appSettings.sidebarAutoCollapse,
     sidebarMinSessions: appSettings.sidebarMinSessions,
     sidebarRecentMinutes: appSettings.sidebarRecentMinutes,
-    userLoggedIn: appSettings.userLoggedIn,
-    userDisplayName: appSettings.userDisplayName,
-    userEmail: appSettings.userEmail,
     sendShortcut: appSettings.sendShortcut,
     approvalMode: appSettings.approvalMode,
     bashApprovalRule: appSettings.bashApprovalRule,
@@ -345,55 +315,6 @@ function persistAppSettings() {
     linkOpenTarget: appSettings.linkOpenTarget,
   };
   writeStorageJSON(APP_SETTINGS_KEY, payload);
-}
-
-export function hydrateLocalUserIdentity(info: {
-  systemUsername?: string;
-  gitUserName?: string;
-  gitUserEmail?: string;
-}) {
-  setAppSettings({
-    detectedSystemUsername: info.systemUsername?.trim() || "",
-    detectedGitUserName: info.gitUserName?.trim() || "",
-    detectedGitUserEmail: info.gitUserEmail?.trim() || "",
-  });
-}
-
-export function resolvedUserDisplayName(): string {
-  const custom = appSettings.userDisplayName.trim();
-  if (custom) return custom;
-  if (appSettings.detectedGitUserName) return appSettings.detectedGitUserName;
-  if (appSettings.detectedSystemUsername) return appSettings.detectedSystemUsername;
-  const root = workspace.rootDir || "";
-  const match = root.match(/^\/(?:Users|home)\/([^/]+)/);
-  if (match?.[1]) return match[1];
-  return "developer";
-}
-
-export function resolvedUserEmail(): string {
-  const custom = appSettings.userEmail.trim();
-  if (custom) return custom;
-  if (appSettings.detectedGitUserEmail) return appSettings.detectedGitUserEmail;
-  const nameSlug = resolvedUserDisplayName()
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]/g, "");
-  return `${nameSlug || "user"}@hoxi.local`;
-}
-
-export function signInUserAccount(name?: string, email?: string) {
-  if (typeof name === "string") {
-    setAppSettings("userDisplayName", name.trim());
-  }
-  if (typeof email === "string") {
-    setAppSettings("userEmail", email.trim());
-  }
-  setAppSettings("userLoggedIn", true);
-  persistAppSettings();
-}
-
-export function signOutUserAccount() {
-  setAppSettings({ userLoggedIn: false, userDisplayName: "", userEmail: "" });
-  persistAppSettings();
 }
 
 export function applyThemeClass(theme: "light" | "dark") {
@@ -546,6 +467,7 @@ export function resetAllAppSettings() {
   syncSettingsSideEffects();
   void resetAllWallpaperSettings();
   void resetAllCompanionSettings();
+  void hoxiAPI.setKeepAwake(DEFAULT_SETTINGS.keepAwakeWhileRunning).catch(() => {});
   void hoxiAPI.setBrowserIdleMinutes(DEFAULT_SETTINGS.browserIdleMinutes).catch(() => {});
 }
 
@@ -614,7 +536,7 @@ export function triggerDesktopNotification(
   body: string,
   options: DesktopNotificationOptions = {}
 ) {
-  if (!appSettings.desktopNotifications) return;
+  if (!appSettings.desktopNotifications && !appSettings.notificationSound) return;
   const kind = options.kind ?? "complete";
   if (!notificationKindEnabled(kind)) return;
   if (typeof document !== "undefined" && document.hasFocus()) return;
@@ -628,8 +550,12 @@ export function triggerDesktopNotification(
     if (recentNotifications.get(dedupeKey) === now) recentNotifications.delete(dedupeKey);
   }, NOTIFICATION_DEDUPE_MS);
 
-  playNotificationSound();
-  void deliverDesktopNotification({ title, body, sessionID: options.sessionID });
+  if (appSettings.notificationSound) {
+    playNotificationSound();
+  }
+  if (appSettings.desktopNotifications) {
+    void deliverDesktopNotification({ title, body, sessionID: options.sessionID });
+  }
 }
 
 // Components must route side effects through the store layer.

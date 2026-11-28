@@ -72,7 +72,7 @@ func (s *Service) recordTurnSnapshot(sessionID, messageID string) {
 		}
 	})
 	if updatedOK && hadRevert {
-		info := updated.ToSessionInfo()
+		info := s.sessionInfo(updated)
 		s.broadcast(sessionID, SSEEvent{
 			Type:       "session.updated",
 			Properties: map[string]interface{}{"info": info},
@@ -222,7 +222,7 @@ func (s *Service) handleSessionRevert(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	s.forgetNativeSessionState(sessionID)
-	info := rec.ToSessionInfo()
+	info := s.sessionInfo(rec)
 	s.broadcast(sessionID, SSEEvent{
 		Type:       "session.updated",
 		Properties: map[string]interface{}{"info": info},
@@ -272,7 +272,7 @@ func (s *Service) handleSessionUnrevert(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	s.forgetNativeSessionState(sessionID)
-	info := rec.ToSessionInfo()
+	info := s.sessionInfo(rec)
 	s.broadcast(sessionID, SSEEvent{
 		Type:       "session.updated",
 		Properties: map[string]interface{}{"info": info},
@@ -376,7 +376,7 @@ func (s *Service) handleSessionFork(w http.ResponseWriter, r *http.Request, sess
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	info := forkRec.ToSessionInfo()
+	info := s.sessionInfo(forkRec)
 	s.broadcast(forkID, SSEEvent{
 		Type:       "session.created",
 		Properties: map[string]interface{}{"info": info},

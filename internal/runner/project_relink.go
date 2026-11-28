@@ -117,7 +117,7 @@ func (s *Service) relinkSession(sessionID, oldRoot, newRoot string) error {
 	if updatedOK {
 		s.broadcast(rec.ID, SSEEvent{
 			Type:       "session.updated",
-			Properties: map[string]interface{}{"info": updated.ToSessionInfo()},
+			Properties: map[string]interface{}{"info": s.sessionInfo(updated)},
 		})
 	}
 	return nil

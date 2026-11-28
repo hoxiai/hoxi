@@ -5,36 +5,42 @@ export type DataProfileKind = "http_api" | "sqlite" | "postgres" | "mysql" | "ss
 
 export interface DataProfileItem {
   id: string;
+  name: string;
   kind: DataProfileKind;
   description?: string;
-  baseUrl?: string;
-  dbPath?: string;
-  dsnMasked?: string;
-  hasDSN?: boolean;
-  sshHost?: string;
-  sshPort?: number;
-  sshUser?: string;
-  defaultCwd?: string;
-  authMode?: string;
-  hasSecret: boolean;
   readOnly: boolean;
+  targetHint?: string;
+  hasAuth: boolean;
+  headerKeys?: string[];
   updatedAt: number;
 }
 
 export interface DataProfileUpsertPayload {
   id: string;
+  name?: string;
   kind: DataProfileKind;
   description?: string;
-  baseUrl?: string;
-  dbPath?: string;
-  dsn?: string;
-  sshHost?: string;
-  sshPort?: number;
-  sshUser?: string;
-  defaultCwd?: string;
-  authMode?: string;
-  secret?: string;
   readOnly: boolean;
+  baseUrl?: string;
+  bearerToken?: string;
+  headers?: Record<string, string>;
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  database?: string;
+  dbPath?: string;
+  sslMode?: string;
+  keyPath?: string;
+  privateKey?: string;
+}
+
+export interface DataProfileTestResult {
+  ok: boolean;
+  profile?: string;
+  kind?: DataProfileKind;
+  latencyMs?: string | number;
+  error?: string;
 }
 
 export interface RemoteHostItem {
@@ -83,11 +89,18 @@ export const hostProfilesAPI = {
     return Array.isArray(res?.profiles) ? res.profiles : [];
   },
 
-  saveDataProfile(payload: DataProfileUpsertPayload): Promise<DataProfileItem> {
-    return requestJSON<DataProfileItem>("/api/hoxi/dataprofiles", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+  async saveDataProfile(payload: DataProfileUpsertPayload): Promise<DataProfileItem> {
+    const res = await requestJSON<{ profile?: DataProfileItem } | DataProfileItem>(
+      "/api/hoxi/dataprofiles",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res && typeof res === "object" && "profile" in res && res.profile) {
+      return res.profile;
+    }
+    return res as DataProfileItem;
   },
 
   async deleteDataProfile(id: string): Promise<void> {
@@ -96,10 +109,10 @@ export const hostProfilesAPI = {
     });
   },
 
-  testDataProfile(id: string): Promise<Record<string, any>> {
-    return requestJSON<Record<string, any>>("/api/hoxi/dataprofiles/test", {
+  testDataProfile(id: string): Promise<DataProfileTestResult> {
+    return requestJSON<DataProfileTestResult>("/api/hoxi/dataprofiles/test", {
       method: "POST",
-      body: JSON.stringify({ profile: id }),
+      body: JSON.stringify({ id }),
     });
   },
 

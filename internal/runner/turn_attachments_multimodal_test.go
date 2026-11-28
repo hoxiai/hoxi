@@ -85,7 +85,10 @@ func TestNativeMultimodalAttachmentPassthroughVsOCRFallback(t *testing.T) {
 		t.Fatalf("save mp4 failed: meta=%+v err=%v", videoMeta, err)
 	}
 
+	ocSrv := httptest.NewServer(http.NotFoundHandler())
+	defer ocSrv.Close()
 	svc := &Service{attachments: store}
+	svc.openCode = ocapi.New(ocSrv.URL, "test")
 	rec := SessionRecord{
 		ID:           "ses_mm",
 		Runtime:      "opencode",
@@ -512,5 +515,72 @@ func TestHistoryResolvesPDFCapabilityOnceInSessionWorktree(t *testing.T) {
 	history := svc.projectCanonicalNativeHistory(dir, turns, "custom", "reader")
 	if len(history) != 1 || len(history[0].Content) != 3 || requests.Load() != 1 {
 		t.Fatal("expected both PDFs to use a single session-scoped capability lookup")
+	}
+}
+
+func TestDaemonlessOpenCodeCLIFallsBackToAttachmentExtractionAndASR(t *testing.T) {
+	attDir := t.TempDir()
+	workDir := t.TempDir()
+	store := attachment.NewStore(attDir)
+
+	pdfPath := filepath.Join(workDir, "brief.pdf")
+	if err := attachment.WritePDFFile(pdfPath, "brief.pdf", "DAEMONLESS_OPENCODE_PDF_CONTENT"); err != nil {
+		t.Fatal(err)
+	}
+	pdfBytes, err := os.ReadFile(pdfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdfMeta, err := store.Save(attachment.SaveRequest{
+		SessionID: "ses_oc_cli_att",
+		Directory: workDir,
+		Filename:  "brief.pdf",
+		Mime:      "application/pdf",
+		Data:      pdfBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audioMeta, err := store.Save(attachment.SaveRequest{
+		SessionID: "ses_oc_cli_att",
+		Directory: workDir,
+		Filename:  "voice.mp3",
+		Mime:      "audio/mpeg",
+		Data:      []byte("ID3-fake-mp3-payload"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	asrStub := &stubTurnAudioClient{transcript: "DAEMONLESS_OPENCODE_AUDIO_TRANSCRIPT"}
+	// Daemonless OpenCode CLI: openCode client is nil / unavailable.
+	svc := &Service{attachments: store}
+	svc.SetAudioClient(asrStub)
+	rec := SessionRecord{
+		ID:           "ses_oc_cli_att",
+		Runtime:      string(RuntimeOpenCode),
+		WorktreePath: workDir,
+	}
+	parts := []MessagePart{
+		{Type: "file", Filename: pdfMeta.Filename, Mime: pdfMeta.Mime, URL: pdfMeta.URL},
+		{Type: "file", Filename: audioMeta.Filename, Mime: audioMeta.Mime, URL: audioMeta.URL},
+	}
+
+	_, delivery, cliPrompt := svc.prepareTurnAttachmentsForModel(
+		rec, "google", "gemini-2.5-pro", false, 4000, 1, "msg_u_oc_cli", "Analyze both attachments", parts,
+	)
+	for _, dp := range delivery {
+		if dp.Type == "file" {
+			t.Fatalf("daemonless OpenCode CLI must not emit binary file parts that wire.go drops: %+v", dp)
+		}
+	}
+	if strings.Contains(cliPrompt, `native_multimodal="true"`) {
+		t.Fatalf("daemonless OpenCode CLI must not mark attachments native_multimodal: %q", cliPrompt)
+	}
+	if !strings.Contains(cliPrompt, "DAEMONLESS_OPENCODE_PDF_CONTENT") {
+		t.Fatalf("expected extracted PDF text in cliPrompt for daemonless OpenCode CLI, got: %q", cliPrompt)
+	}
+	if asrStub.calls != 1 || !strings.Contains(cliPrompt, "DAEMONLESS_OPENCODE_AUDIO_TRANSCRIPT") {
+		t.Fatalf("expected ASR transcript in cliPrompt for daemonless OpenCode CLI (calls=%d), got: %q", asrStub.calls, cliPrompt)
 	}
 }

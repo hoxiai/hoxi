@@ -354,3 +354,89 @@ func TestUpdateDrainingAdmitsInFlightRunnerHooks(t *testing.T) {
 	g.PrepareForRestart(nil)
 	g.ResumeAfterRestart(nil)
 }
+
+func TestUpdatePureNativeIdleAndBusyStates(t *testing.T) {
+	newNativeGateway := func(openCode *ocapi.Client) *Gateway {
+		g := &Gateway{
+			openCodePort: 0,
+			openCode:     openCode,
+			rootDir:      t.TempDir(),
+			status:       statusbar.NewTracker(),
+			mux:          http.NewServeMux(),
+		}
+		g.mux.HandleFunc("/write", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		return g
+	}
+
+	for _, tc := range []struct {
+		name     string
+		openCode *ocapi.Client
+	}{
+		{name: "port-zero-client", openCode: ocapi.NewForPort(0, "")},
+		{name: "nil-client", openCode: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newNativeGateway(tc.openCode)
+
+			// Idle pure-native mode must report not busy and admit BeginUpdate().
+			if g.isAnySessionBusy() {
+				t.Fatal("idle pure-native gateway reported busy")
+			}
+			if !g.BeginUpdate() || !g.UpdateDraining() {
+				t.Fatal("idle pure-native gateway failed to begin update")
+			}
+			if code := serveUpdateTest(g, http.MethodPost, "/write"); code != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503 while draining in pure-native mode, got %d", code)
+			}
+			// Reentrant check stays admitted while idle.
+			if !g.BeginUpdate() || !g.UpdateDraining() {
+				t.Fatal("reentrant idle pure-native BeginUpdate() failed")
+			}
+
+			// Revalidation while draining fails closed when a session becomes busy,
+			// preserving the already-held drain.
+			g.status.SetSessionBusy("ses_nat_1", true)
+			if !g.isAnySessionBusy() {
+				t.Fatal("busy pure-native gateway reported idle")
+			}
+			if g.BeginUpdate() || !g.UpdateDraining() {
+				t.Fatal("busy pure-native revalidation must fail while preserving drain")
+			}
+			g.ReleaseUpdate()
+			if g.UpdateDraining() {
+				t.Fatal("ReleaseUpdate did not clear drain")
+			}
+
+			// Non-draining busy states must fail closed without leaking drain.
+			if g.BeginUpdate() || g.UpdateDraining() {
+				t.Fatal("busy pure-native session admitted BeginUpdate() or leaked drain")
+			}
+			g.status.SetSessionBusy("ses_nat_1", false)
+
+			g.status.SetPendingApproval("per_nat_1", "ses_nat_1", true)
+			if !g.isAnySessionBusy() {
+				t.Fatal("pending approval in pure-native mode reported idle")
+			}
+			if g.BeginUpdate() || g.UpdateDraining() {
+				t.Fatal("pending approval in pure-native mode admitted BeginUpdate() or leaked drain")
+			}
+			g.status.SetPendingApproval("per_nat_1", "ses_nat_1", false)
+
+			// Forced update still drains while busy.
+			g.status.SetSessionBusy("ses_nat_2", true)
+			if !g.BeginUpdateForced() || !g.UpdateDraining() {
+				t.Fatal("BeginUpdateForced failed while pure-native session was busy")
+			}
+			g.ReleaseUpdate()
+			g.status.SetSessionBusy("ses_nat_2", false)
+
+			// Returning to idle allows BeginUpdate() again.
+			if !g.BeginUpdate() || !g.UpdateDraining() {
+				t.Fatal("pure-native gateway did not admit BeginUpdate() after returning to idle")
+			}
+			g.ReleaseUpdate()
+		})
+	}
+}

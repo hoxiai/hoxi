@@ -11,6 +11,7 @@ export interface CloudflaredStatus {
   hostname?: string;
   binary?: string;
   hasToken: boolean;
+  hasSavedToken?: boolean;
   ingressUrl?: string;
   message?: string;
 }

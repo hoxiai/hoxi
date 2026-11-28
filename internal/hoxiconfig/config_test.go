@@ -1,10 +1,12 @@
 package hoxiconfig
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -114,5 +116,79 @@ func TestOverlayIndependentAndDisabledServers(t *testing.T) {
 	}
 	if got["version"] != nil || got["$schema"] != nil {
 		t.Fatal("metadata leaked")
+	}
+}
+
+func TestSchemaPermissionNamesMatchValidationAndAcceptNewTools(t *testing.T) {
+	rawSchema, err := os.ReadFile(filepath.Join("..", "..", "schemas", "hoxi.schema.json"))
+	if err != nil {
+		t.Fatalf("read schemas/hoxi.schema.json: %v", err)
+	}
+	var schema struct {
+		Properties struct {
+			Permission struct {
+				PropertyNames struct {
+					Enum []string `json:"enum"`
+				} `json:"propertyNames"`
+			} `json:"permission"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(rawSchema, &schema); err != nil {
+		t.Fatalf("parse schemas/hoxi.schema.json: %v", err)
+	}
+	schemaSet := make(map[string]bool, len(schema.Properties.Permission.PropertyNames.Enum))
+	for _, name := range schema.Properties.Permission.PropertyNames.Enum {
+		if schemaSet[name] {
+			t.Fatalf("duplicate permission name in schema: %q", name)
+		}
+		schemaSet[name] = true
+	}
+	if !reflect.DeepEqual(schemaSet, permissionNames) {
+		var onlySchema, onlyCode []string
+		for k := range schemaSet {
+			if !permissionNames[k] {
+				onlySchema = append(onlySchema, k)
+			}
+		}
+		for k := range permissionNames {
+			if !schemaSet[k] {
+				onlyCode = append(onlyCode, k)
+			}
+		}
+		sort.Strings(onlySchema)
+		sort.Strings(onlyCode)
+		t.Fatalf("schemas/hoxi.schema.json permission enum drifted from validation.go permissionNames: onlySchema=%v onlyCode=%v", onlySchema, onlyCode)
+	}
+
+	root := t.TempDir()
+	putConfig(t, root, `{
+		"version": 1,
+		"permission": {
+			"websearch": "allow",
+			"hoxi_video": "ask",
+			"hoxi_speech": "deny",
+			"hoxi_schedule": "ask"
+		}
+	}`)
+	doc, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load rejected synced permission tool names: %v", err)
+	}
+	for tool, want := range map[string]string{
+		"websearch":     "allow",
+		"hoxi_video":    "ask",
+		"hoxi_speech":   "deny",
+		"hoxi_schedule": "ask",
+	} {
+		if got := ToolAction(doc, tool); got != want {
+			t.Errorf("ToolAction(%q) = %q, want %q", tool, got, want)
+		}
+	}
+
+	// Top-level websearch remains rejected in hoxi.json so credentials stay machine-local.
+	badRoot := t.TempDir()
+	putConfig(t, badRoot, `{"version":1,"websearch":{"provider":"tavily","tavilyApiKey":"secret"}}`)
+	if _, err := Load(badRoot); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected top-level websearch in hoxi.json to fail validation, got %v", err)
 	}
 }

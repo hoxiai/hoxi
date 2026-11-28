@@ -3,6 +3,7 @@ package handoff
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -269,6 +270,44 @@ var allExternalSources = []ExternalToolID{
 	ExternalToolOpenCode,
 }
 
+// NormalizeExternalSource maps short CLI source aliases (e.g. "claude", "codex",
+// "gemini", "agy", "opencode", "oc", "grok") to canonical ExternalToolID values.
+// Empty input and "all" normalize to "".
+func NormalizeExternalSource(raw string) ExternalToolID {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return ""
+	case "claude", "claude-code", "claudecode", "cc":
+		return ExternalToolClaude
+	case "codex", "codex-cli", "codexcli", "openai-codex":
+		return ExternalToolCodex
+	case "gemini", "gemini-cli", "geminicli", "agy", "antigravity", "gemini-antigravity":
+		return ExternalToolGemini
+	case "opencode", "opencode-cli", "opencodecli", "oc":
+		return ExternalToolOpenCode
+	case "grok", "grok-cli", "grokcli":
+		return ExternalToolGrok
+	case "codebuddy", "codebuddy-cli", "cb":
+		return ExternalToolCodeBuddy
+	case "qoder", "qoder-cli", "qodercli":
+		return ExternalToolQoder
+	case "trae", "trae-cli":
+		return ExternalToolTrae
+	default:
+		return ExternalToolID(strings.ToLower(strings.TrimSpace(raw)))
+	}
+}
+
+// IsValidExternalSource reports whether src is one of the canonical external CLI sources.
+func IsValidExternalSource(src ExternalToolID) bool {
+	for _, candidate := range allExternalSources {
+		if candidate == src {
+			return true
+		}
+	}
+	return false
+}
+
 func runSourceScanner(source ExternalToolID, targetDir, query string) ([]ExternalSessionSummary, ExternalSourceStats) {
 	switch source {
 	case ExternalToolGrok:
@@ -344,7 +383,7 @@ func (g *Service) handleHandoffSessions(w http.ResponseWriter, r *http.Request) 
 		targetDir = g.rootDir
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("query"))
-	sourceFilter := ExternalToolID(strings.TrimSpace(r.URL.Query().Get("source")))
+	sourceFilter := NormalizeExternalSource(r.URL.Query().Get("source"))
 	onlyCurrent := r.URL.Query().Get("onlyCurrent") == "1" || r.URL.Query().Get("onlyCurrent") == "true"
 	limit := 80
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 300 {
@@ -352,7 +391,7 @@ func (g *Service) handleHandoffSessions(w http.ResponseWriter, r *http.Request) 
 	}
 
 	scanRes := g.scanAllSourcesCoalesced(targetDir, query)
-	specificSource := sourceFilter != "" && sourceFilter != "all"
+	specificSource := sourceFilter != ""
 
 	var combined []ExternalSessionSummary
 	for _, src := range allExternalSources {
@@ -393,7 +432,7 @@ func (g *Service) handleHandoffPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
 		return
 	}
-	source := ExternalToolID(strings.TrimSpace(r.URL.Query().Get("source")))
+	source := NormalizeExternalSource(r.URL.Query().Get("source"))
 	sessionID := strings.TrimSpace(r.URL.Query().Get("id"))
 	hintCWD := strings.TrimSpace(r.URL.Query().Get("cwd"))
 	if sessionID == "" {
@@ -446,6 +485,9 @@ func (g *Service) handleHandoffImport(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, HandoffImportResponse{Error: "Invalid JSON payload"})
 		return
+	}
+	if norm := NormalizeExternalSource(string(req.Source)); norm != "" {
+		req.Source = norm
 	}
 	resp, err := g.materializeExternalSession(r.Context(), req)
 	if err != nil {
@@ -506,6 +548,10 @@ func enrichDetailFidelity(detail *ExternalSessionDetail, source ExternalToolID, 
 }
 
 func loadExternalSessionDetail(source ExternalToolID, sessionID, hintCWD, activeRoot string) (*ExternalSessionDetail, error) {
+	source = NormalizeExternalSource(string(source))
+	if source != "" && !IsValidExternalSource(source) {
+		return nil, fmt.Errorf("unsupported external source: %s", source)
+	}
 	var detail *ExternalSessionDetail
 	var err error
 	switch source {

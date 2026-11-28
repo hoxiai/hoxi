@@ -402,7 +402,12 @@ func handleSlashCommand(
 		fmt.Fprintf(stdout, "%s✓ Switched to session %s (%s)%s\n", ansiGreen, s.ID, s.Title, ansiReset)
 
 	case "/handoff":
-		res, err := client.ListHandoffSessions(ctx, opts.Directory, arg, true)
+		normSource := handoff.NormalizeExternalSource(arg)
+		if normSource != "" && !handoff.IsValidExternalSource(normSource) {
+			fmt.Fprintf(stderr, "Unsupported handoff source %q (supported: claude, codex, gemini, agy, opencode, qoder, codebuddy, grok, trae)\n", arg)
+			return false
+		}
+		res, err := client.ListHandoffSessions(ctx, opts.Directory, string(normSource), true)
 		if err != nil {
 			fmt.Fprintf(stderr, "Error scanning external CLI sessions: %v\n", err)
 			return false

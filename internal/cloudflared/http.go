@@ -2,6 +2,7 @@ package cloudflared
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 )
@@ -32,7 +33,7 @@ func (m *Manager) handleEnable(w http.ResponseWriter, r *http.Request) {
 		Token    string `json:"token"`
 		Hostname string `json:"hostname"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}

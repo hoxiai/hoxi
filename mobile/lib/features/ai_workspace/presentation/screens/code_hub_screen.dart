@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/navigation/navigation_guard.dart';
+import '../../../../core/storage/active_node_provider.dart';
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_task.dart';
@@ -152,6 +154,7 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
   }
 
   Future<void> _openProjectTerminal() async {
+    if (StorageService.isActiveHoxi) return;
     final launch = await showModalBottomSheet<CodeProjectTerminalLaunch>(
       context: context,
       isScrollControlled: true,
@@ -261,6 +264,8 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(activeNodeGenerationProvider);
+    final isHoxi = StorageService.isActiveHoxi;
     final workspace = ref.watch(aiWorkspaceControllerProvider);
     final attention = ref.watch(codeAttentionControllerProvider);
     final hasDirectoryTab = widget.nodeDirectory != null;
@@ -317,8 +322,10 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            CodeProjectTerminalCard(onTap: _openProjectTerminal),
-            const SizedBox(height: 18),
+            if (!isHoxi) ...[
+              CodeProjectTerminalCard(onTap: _openProjectTerminal),
+              const SizedBox(height: 18),
+            ],
             Row(
               children: [
                 Expanded(

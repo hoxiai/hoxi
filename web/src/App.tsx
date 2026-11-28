@@ -67,6 +67,7 @@ import {
   surfaceOnboardingOpen,
   syncActiveProjectID,
   syncBrowserIdleMinutesFromBackend,
+  syncKeepAwakeFromBackend,
   syncPendingPermissions,
   syncPendingQuestions,
   syncSessionStatuses,
@@ -80,6 +81,7 @@ import {
   handleScheduleUpdatedEvent,
   loadSchedules,
   refreshDesktopMemberAfterTurn,
+  startDesktopMemberAutoRefresh,
 } from "./store/workspace";
 import { isWorkSurface, surfaceExtension } from "./components/layout/surface-extension";
 import { t } from "./i18n";
@@ -142,6 +144,7 @@ function DesktopApp() {
       setOnline(isOnline);
       if (isOnline) retryEventStream?.();
     });
+    const stopMemberAutoRefresh = startDesktopMemberAutoRefresh();
     const watchdogTimer = setInterval(() => {
       // Managed sessions converge through the stream's global status snapshot,
       // so status polling is only needed for unadopted OpenCode sessions.
@@ -172,12 +175,16 @@ function DesktopApp() {
       clearInterval(watchdogTimer);
       disconnectStream?.();
       stopWatchingNetwork();
+      stopMemberAutoRefresh();
       recentLocalTurnEnded.clear();
     });
 
     void (async () => {
       try {
         const boot = await hoxiAPI.getBootstrap();
+        if (typeof boot?.status?.keepAwakeEnabled === "boolean") {
+          syncKeepAwakeFromBackend(boot.status.keepAwakeEnabled);
+        }
         if (typeof boot?.browserIdleMinutes === "number") {
           syncBrowserIdleMinutesFromBackend(boot.browserIdleMinutes);
         }

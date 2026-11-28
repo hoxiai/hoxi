@@ -38,10 +38,18 @@ func loadProjectTurnConfig(req *TurnRequest, base map[string]any) (map[string]an
 	// Tool approval is handled by the wrapper, not by replacing host rules.
 	// task/skill named rules retain their existing domain-specific evaluators.
 	effective := hoxiconfig.Overlay(base, project)
+	// Keep machine-local websearch settings (API keys / default backend) sourced
+	// exclusively from base (~/.hoxi/models.json), never from shared hoxi.json.
+	if ws, ok := base["websearch"].(map[string]any); ok {
+		effective["websearch"] = hoxiconfig.Overlay(nil, map[string]any{"websearch": ws})["websearch"]
+	} else {
+		delete(effective, "websearch")
+	}
 	req.projectConfig = project
 	if req.projectConfig == nil {
 		req.projectConfig = map[string]any{}
 	}
+	req.effectiveConfig = effective
 	toolConfig := hoxiconfig.Overlay(nil, effective)
 	toolConfig["mcp"] = base["mcp"] // resolver applies the project after .mcp.json
 	req.MCPConfig = func() map[string]any { return toolConfig }

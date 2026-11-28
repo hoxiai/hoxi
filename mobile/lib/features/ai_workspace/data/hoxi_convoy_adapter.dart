@@ -145,6 +145,7 @@ class HoxiConvoyAdapter {
     required List<String> sessionHoxiIds,
     required String directory,
     required int Function(String) stableId,
+    void Function()? onUnsupported,
   }) async {
     final cleanIds = sessionHoxiIds
         .map((id) => id.trim())
@@ -180,6 +181,12 @@ class HoxiConvoyAdapter {
             )
             .where((p) => p.id.isNotEmpty && p.tasks.isNotEmpty)
             .toList();
+      } on DioException catch (e) {
+        final code = e.response?.statusCode ?? 0;
+        if (code == 403 || code == 404 || code == 405) {
+          onUnsupported?.call();
+        }
+        return const [];
       } catch (_) {
         return const [];
       }
@@ -404,6 +411,7 @@ class HoxiConvoyAdapter {
         tasks: tasks,
         createdAt: createdAt,
         updatedAt: updatedAt,
+        supportsServerActions: false,
       );
     }
 

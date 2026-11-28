@@ -20,6 +20,7 @@ import {
   extractExplicitToolUiView,
   extractMarkdownParagraphGallery,
   extractSingleMarkdownImage,
+  formatRichViewToReadableMarkdown,
   isSafePortalImageSrc,
   normalizeStructuredRichView,
   parseRichMarkdownBlock,
@@ -323,5 +324,60 @@ describe("rich views — tool resolution, promotion, gallery grouping & hoxi-con
     const exported = replaceRichFencesForReadableExport(md);
     assert(!exported.includes("```hoxi-cards"), "rich fence converted for export");
     assert(exported.includes("**Candidates**") && exported.includes("**Item A** [Top]"), "readable export preserves key info");
+  });
+
+  it("renders gallery-only and qrImage-only rich blocks to readable Markdown without falling back to raw JSON", () => {
+    const galleryMd = [
+      "Assets:",
+      "```hoxi-cards",
+      JSON.stringify({
+        gallery: [
+          {
+            src: "https://cdn.example.com/front.png",
+            alt: "Front [v1]",
+            caption: "Hero angle",
+            badge: "HD",
+          },
+          "https://cdn.example.com/back.png",
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const exportedGallery = replaceRichFencesForReadableExport(galleryMd);
+    assert(!exportedGallery.includes("```hoxi-cards"), "gallery-only block must not fall back to raw JSON fence");
+    assert(
+      exportedGallery.includes("- ![Front v1](https://cdn.example.com/front.png) — [HD] Hero angle"),
+      "gallery item preserves alt, badge, and caption"
+    );
+    assert(
+      exportedGallery.includes("- ![Image 2](https://cdn.example.com/back.png)"),
+      "bare gallery image URL gets readable fallback alt"
+    );
+
+    const qrMd = [
+      "Receipt:",
+      "```hoxi-cards",
+      JSON.stringify({
+        qrImage: {
+          src: "data:image/png;base64,iVBORw0KGgo=",
+          label: "Scan to pay",
+          caption: "Order #42",
+        },
+      }),
+      "```",
+    ].join("\n");
+    const exportedQr = replaceRichFencesForReadableExport(qrMd);
+    assert(!exportedQr.includes("```hoxi-cards"), "qrImage-only block must not fall back to raw JSON fence");
+    assert(
+      exportedQr.includes("**Scan to pay** — Order #42") &&
+        exportedQr.includes("![Scan to pay](data:image/png;base64,iVBORw0KGgo=)"),
+      "qrImage export includes label, caption, and Markdown image"
+    );
+
+    const minimalQr = formatRichViewToReadableMarkdown({
+      schemaVersion: "hoxi.ui/v1",
+      qrImage: { src: "https://cdn.example.com/qr.png" },
+    });
+    assertEqual(minimalQr, "![QR Code](https://cdn.example.com/qr.png)");
   });
 });

@@ -359,6 +359,7 @@ extension _AiChatScreenActions on _AiChatScreenState {
   }
 
   void _openTerminal() {
+    if (StorageService.isActiveHoxi) return;
     final state = ref.read(aiWorkspaceControllerProvider);
     final session = state.currentSession;
     if (session == null) return;

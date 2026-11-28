@@ -139,6 +139,7 @@ func (e *Engine) executeToolCalls(
 		AskQuestion:             req.AskQuestion,
 		MCPConfig:               req.MCPConfig,
 		projectConfig:           req.projectConfig,
+		effectiveConfig:         req.effectiveConfig,
 		HostInvoke:              req.HostInvoke,
 	}
 	if req.SubtaskDepth == 0 {

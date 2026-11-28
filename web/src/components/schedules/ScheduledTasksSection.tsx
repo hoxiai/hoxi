@@ -10,16 +10,20 @@ import {
   Play,
   Plus,
   Power,
+  RefreshCw,
   Square,
   XCircle,
 } from "lucide-solid";
 import { t } from "../../i18n";
 import {
   activeDirectory,
+  loadSchedules,
   openScheduleModal,
   openScheduleRunSession,
   runScheduleNow,
+  schedulesError,
   schedulesForWorkspace,
+  schedulesLoading,
   stopScheduleRun,
   updateSchedule,
   workspace,
@@ -201,7 +205,7 @@ export default function ScheduledTasksSection() {
   const items = createMemo(() => schedulesForWorkspace(dir(), workspace.activeProjectID || undefined));
 
   return (
-    <Show when={items().length > 0}>
+    <Show when={items().length > 0 || Boolean(schedulesError())}>
       <section class="mb-3">
         <div class="mb-1.5 flex items-center justify-between gap-1.5 px-1">
           <div class="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
@@ -210,6 +214,9 @@ export default function ScheduledTasksSection() {
             <span class="rounded bg-[var(--bg-inset)] px-1 font-mono text-[10px]">
               {items().length}
             </span>
+            <Show when={schedulesLoading()}>
+              <LoaderCircle size={11} class="animate-spin text-[var(--text-faint)]" />
+            </Show>
           </div>
           <button
             type="button"
@@ -220,6 +227,26 @@ export default function ScheduledTasksSection() {
             <span>{t("schedules.newBtn")}</span>
           </button>
         </div>
+
+        <Show when={schedulesError()}>
+          {(err) => (
+            <div
+              role="alert"
+              class="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--danger-border)]/40 bg-[var(--danger-surface)] px-2.5 py-1.5 text-[11px] text-[var(--danger-text)]"
+            >
+              <span class="min-w-0 flex-1 break-words">{err()}</span>
+              <button
+                type="button"
+                disabled={schedulesLoading()}
+                onClick={() => void loadSchedules().catch(() => {})}
+                class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--danger-border)]/40 bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+              >
+                <RefreshCw size={10} class={schedulesLoading() ? "animate-spin" : ""} />
+                <span>{t("common.retry")}</span>
+              </button>
+            </div>
+          )}
+        </Show>
 
         <div class="space-y-1.5">
           <For each={items()}>

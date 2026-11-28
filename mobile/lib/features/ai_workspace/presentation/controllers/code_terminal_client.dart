@@ -87,12 +87,17 @@ class CodeTerminalClient extends ChangeNotifier {
     _relayUnsupported = false;
     _notify();
     final server = StorageService.activeServerUrl ?? '';
-    if (codeTerminalBlockedByRelay(server)) {
+    if (StorageService.isActiveHoxi || codeTerminalBlockedByRelay(server)) {
       _closing = true;
       _connecting = false;
       _connectionFailed = true;
       _relayUnsupported = true;
-      _writeSystem(codeTerminalRelayUnsupportedMessage(server), error: true);
+      _writeSystem(
+        codeTerminalBlockedByRelay(server)
+            ? codeTerminalRelayUnsupportedMessage(server)
+            : 'Hoxi 桌面端远程控制模式不支持交互终端（/pty 仅限桌面本地使用）。',
+        error: true,
+      );
       _notify();
       return;
     }

@@ -65,7 +65,7 @@ export function forgetSessionTaskControl(sessionID: string): void {
 
 export function markSessionInterrupted(
   sessionID: string,
-  kind: "paused" | "stopped" = "stopped"
+  kind: "stopped" = "stopped"
 ) {
   if (!sessionID) return;
   rerouteGenBySession.delete(sessionID);
@@ -575,19 +575,6 @@ export async function abortChildSubagentSessions(
       }
     })
   );
-}
-
-export async function pauseSessionTask(sessionID?: string | null): Promise<void> {
-  const id = sessionID ?? workspace.activeSessionID;
-  if (!id) return;
-  markSessionInterrupted(id, "paused");
-  try {
-    await hoxiAPI.abortSession(id, sessionDirectory(id));
-  } catch (err) {
-    console.warn("pause session abort warning:", err);
-  }
-  void abortChildSubagentSessions(id);
-  void loadSessionMessages(id).catch(() => {});
 }
 
 export async function stopSessionTask(sessionID?: string | null): Promise<void> {

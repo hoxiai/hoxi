@@ -72,14 +72,35 @@ describe("cloudflare tunnel connector", () => {
     }
   });
 
-  it("disables the connector", async () => {
+  it("disables the connector and allows 1-click re-enable with a saved token", async () => {
     const api = { ...cloudflaredAPI };
     try {
-      setCloudflared("status", onlineStatus);
-      cloudflaredAPI.disable = async () => ({ enabled: false, state: "disabled", hasToken: true });
+      setCloudflared("status", { ...onlineStatus, hasSavedToken: true });
+      cloudflaredAPI.disable = async () => ({
+        enabled: false,
+        state: "disabled",
+        hostname: "abc123.node.hoxi.ai",
+        hasToken: true,
+        hasSavedToken: true,
+      });
       await disableCloudflared();
       assertEqual(cloudflared.status.enabled, false);
       assertEqual(cloudflared.status.state, "disabled");
+      assertEqual(cloudflared.status.hasSavedToken, true);
+
+      let sentToken: string | undefined;
+      let sentHostname: string | undefined;
+      cloudflaredAPI.enable = async (token, hostname) => {
+        sentToken = token;
+        sentHostname = hostname;
+        return { ...onlineStatus, hasSavedToken: true, hostname };
+      };
+      const ok = await enableCloudflared("", cloudflared.status.hostname || "");
+      assertEqual(ok, true);
+      assertEqual(sentToken, "");
+      assertEqual(sentHostname, "abc123.node.hoxi.ai");
+      assertEqual(cloudflared.status.enabled, true);
+      assertEqual(cloudflared.status.hasSavedToken, true);
     } finally {
       Object.assign(cloudflaredAPI, api);
       reset();

@@ -183,10 +183,7 @@ function subagentNodes(
 
 // Interrupted sessions map to the same node status for subagents and todos.
 function interruptedNodeStatus(sessionID: string): TaskNodeStatus | null {
-  const interrupted = workspace.interruptedBySession[sessionID];
-  if (interrupted === "stopped") return "cancelled";
-  if (interrupted) return "blocked";
-  return null;
+  return workspace.interruptedBySession[sessionID] ? "cancelled" : null;
 }
 
 function lastAssistantTurn(turns: readonly MessageTurn[]): MessageTurn | undefined {

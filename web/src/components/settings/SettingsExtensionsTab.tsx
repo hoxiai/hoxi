@@ -12,7 +12,6 @@ import {
 } from "../../store/workspace";
 import SkillsInspectorView from "../skills/SkillsInspectorView";
 import { DataProfilesSection } from "./DataProfilesSection";
-import { RemoteHostsSection } from "./RemoteHostsSection";
 import { SettingGroup } from "./setting-controls";
 
 export function SettingsExtensionsTab() {
@@ -210,10 +209,7 @@ export function SettingsExtensionsTab() {
       {/* 2. Credential-Isolated Data & SSH Profiles */}
       <DataProfilesSection />
 
-      {/* 3. Cross-Platform Headless Dev Hosts (hoxi host) */}
-      <RemoteHostsSection />
-
-      {/* 4. Agent Skills (Local + Marketplace) */}
+      {/* 3. Agent Skills (Local + Marketplace) */}
       <SettingGroup
         title={t("skills.title")}
         tip={t("settings.extensionsSubtitle")}

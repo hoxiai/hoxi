@@ -433,6 +433,7 @@ func runtimeStateDirs() []string {
 	candidates := []string{
 		filepath.Join(home, ".claude"),
 		filepath.Join(home, ".claude.json"),
+		filepath.Join(home, ".codex"),
 		filepath.Join(home, ".codebuddy"),
 		filepath.Join(home, ".qoder"),
 		filepath.Join(home, ".gemini"),

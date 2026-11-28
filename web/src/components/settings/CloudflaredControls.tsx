@@ -58,10 +58,17 @@ export function CloudflaredControls() {
     onCleanup(() => clearInterval(timer));
   });
 
+  const hasSavedToken = () =>
+    Boolean(cloudflared.status.hasSavedToken ?? cloudflared.status.hasToken);
+
   const onEnable = async (event: Event) => {
     event.preventDefault();
-    const ok = await enableCloudflared(token().trim(), hostname().trim());
-    if (ok) setToken("");
+    const nextHostname = hostname().trim() || cloudflared.status.hostname || "";
+    const ok = await enableCloudflared(token().trim(), nextHostname);
+    if (ok) {
+      setToken("");
+      setHostname("");
+    }
   };
 
   const onDisable = async () => {
@@ -104,15 +111,24 @@ export function CloudflaredControls() {
 
         <Show when={!cloudflared.status.enabled}>
           <form class="grid gap-3 sm:grid-cols-2" onSubmit={(event) => void onEnable(event)}>
+            <Show when={hasSavedToken()}>
+              <p class="sm:col-span-2 text-[12px] text-[var(--text-muted)]">
+                {t("cloudflared.savedTokenHint")}
+              </p>
+            </Show>
             <label class="space-y-1 sm:col-span-2">
               <span class="text-[12px] text-[var(--text-secondary)]">{t("cloudflared.tokenLabel")}</span>
               <input
                 class={`${inputClass} font-mono`}
-                required
+                required={!hasSavedToken()}
                 autocomplete="off"
                 spellcheck={false}
                 value={token()}
-                placeholder={t("cloudflared.tokenPlaceholder")}
+                placeholder={
+                  hasSavedToken()
+                    ? t("cloudflared.tokenSavedPlaceholder")
+                    : t("cloudflared.tokenPlaceholder")
+                }
                 onInput={(event) => setToken(event.currentTarget.value)}
               />
             </label>
@@ -123,7 +139,7 @@ export function CloudflaredControls() {
                 autocomplete="off"
                 spellcheck={false}
                 value={hostname()}
-                placeholder={t("cloudflared.hostnamePlaceholder")}
+                placeholder={cloudflared.status.hostname || t("cloudflared.hostnamePlaceholder")}
                 onInput={(event) => setHostname(event.currentTarget.value)}
               />
             </label>

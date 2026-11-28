@@ -224,3 +224,281 @@ func TestDefaultHTTPClientBlocksCrossOriginRedirectCredentialLeak(t *testing.T) 
 		t.Fatalf("custom secret header leaked to cross-origin redirect target: %q", leakedHeader)
 	}
 }
+
+func TestHTTPRoutesSaveListEditPreservingSecretsAndTestAcrossKinds(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "dataprofiles.json")
+
+	// Mock HTTP upstream verifying bearer auth on test calls.
+	var lastHTTPAuth string
+	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastHTTPAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer apiSrv.Close()
+
+	// Create deterministic stub binaries for psql, mysql, ssh that verify secret/arg wiring.
+	writeStub := func(name, script string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+			t.Fatalf("write stub %s: %v", name, err)
+		}
+		return p
+	}
+	psqlArgsFile := filepath.Join(dir, "psql.log")
+	psqlStub := writeStub("fake-psql.sh", "#!/bin/sh\n"+
+		"printf 'PGPASSWORD=%s|PGSSLMODE=%s|ARGS=%s\\n' \"$PGPASSWORD\" \"$PGSSLMODE\" \"$*\" > \""+psqlArgsFile+"\"\n"+
+		"printf 'ok\\n1\\n'\n")
+	mysqlArgsFile := filepath.Join(dir, "mysql.log")
+	mysqlStub := writeStub("fake-mysql.sh", "#!/bin/sh\n"+
+		"printf 'MYSQL_PWD=%s|ARGS=%s\\n' \"$MYSQL_PWD\" \"$*\" > \""+mysqlArgsFile+"\"\n"+
+		"printf 'ok\\n1\\n'\n")
+	sshArgsFile := filepath.Join(dir, "ssh.log")
+	sshStub := writeStub("fake-ssh.sh", "#!/bin/sh\n"+
+		"printf 'ARGS=%s\\n' \"$*\" > \""+sshArgsFile+"\"\n"+
+		"printf 'Linux\\n'\n")
+
+	svc := NewService(storePath, apiSrv.Client())
+	svc.SetHelperBinariesForTest(sshStub, psqlStub, mysqlStub)
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux, nil)
+
+	postJSON := func(path string, body any) *httptest.ResponseRecorder {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Save all 5 kinds via POST /api/hoxi/dataprofiles and verify {profile} wire envelope.
+	sqliteDB := filepath.Join(dir, "sample.db")
+	if err := os.WriteFile(sqliteDB, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saveCases := []struct {
+		payload  map[string]any
+		wantHint string
+		wantAuth bool
+	}{
+		{
+			payload: map[string]any{
+				"id":          "billing-api",
+				"kind":        KindHTTPAPI,
+				"description": "Billing service",
+				"baseUrl":     apiSrv.URL + "/v1",
+				"bearerToken": "tok_billing_secret_123",
+				"readOnly":    true,
+			},
+			wantHint: apiSrv.URL,
+			wantAuth: true,
+		},
+		{
+			payload: map[string]any{
+				"id":       "local-sqlite",
+				"kind":     KindSQLite,
+				"dbPath":   sqliteDB,
+				"readOnly": true,
+			},
+			wantHint: "sqlite:sample.db",
+			wantAuth: false,
+		},
+		{
+			payload: map[string]any{
+				"id":       "prod-pg",
+				"kind":     KindPostgres,
+				"host":     "pg.internal",
+				"port":     5433,
+				"username": "readonly",
+				"password": "pg_secret_password",
+				"database": "analytics",
+				"sslMode":  "require",
+				"readOnly": true,
+			},
+			wantHint: "postgres://pg.internal:5433/analytics",
+			wantAuth: true,
+		},
+		{
+			payload: map[string]any{
+				"id":       "shop-mysql",
+				"kind":     KindMySQL,
+				"host":     "mysql.internal",
+				"port":     3307,
+				"username": "shop_ro",
+				"password": "mysql_secret_password",
+				"database": "orders",
+				"readOnly": true,
+			},
+			wantHint: "mysql://mysql.internal:3307/orders",
+			wantAuth: true,
+		},
+		{
+			payload: map[string]any{
+				"id":         "edge-ssh",
+				"kind":       KindSSH,
+				"host":       "10.0.0.9",
+				"port":       2222,
+				"username":   "deploy",
+				"privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+				"readOnly":   true,
+			},
+			wantHint: "ssh://deploy@10.0.0.9:2222",
+			wantAuth: true,
+		},
+	}
+
+	for _, tc := range saveCases {
+		rec := postJSON("/api/hoxi/dataprofiles", tc.payload)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST save %v failed: %d %s", tc.payload["id"], rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Profile PublicProfile `json:"profile"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode save envelope: %v", err)
+		}
+		if env.Profile.ID != tc.payload["id"] || env.Profile.TargetHint != tc.wantHint || env.Profile.HasAuth != tc.wantAuth {
+			t.Fatalf("unexpected saved profile %q: %+v (want hint=%q auth=%v)", tc.payload["id"], env.Profile, tc.wantHint, tc.wantAuth)
+		}
+	}
+
+	// 2. GET /api/hoxi/dataprofiles lists all 5 sanitized profiles without leaking secrets.
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/hoxi/dataprofiles", nil))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	rawList := listRec.Body.String()
+	for _, secret := range []string{"tok_billing_secret_123", "pg_secret_password", "mysql_secret_password", "BEGIN OPENSSH PRIVATE KEY"} {
+		if strings.Contains(rawList, secret) {
+			t.Fatalf("list leaked secret %q: %s", secret, rawList)
+		}
+	}
+	var listEnv struct {
+		Profiles []PublicProfile `json:"profiles"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listEnv); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listEnv.Profiles) != 5 {
+		t.Fatalf("expected 5 listed profiles, got %d", len(listEnv.Profiles))
+	}
+
+	// 3. Edit existing profiles leaving secrets & omitted fields blank — stored credentials and sslMode must be preserved.
+	editHTTP := postJSON("/api/hoxi/dataprofiles", map[string]any{
+		"id":          "billing-api",
+		"kind":        KindHTTPAPI,
+		"description": "Billing service updated",
+		"readOnly":    false,
+	})
+	if editHTTP.Code != http.StatusOK {
+		t.Fatalf("edit http_api failed: %d %s", editHTTP.Code, editHTTP.Body.String())
+	}
+	var editHTTPEnv struct {
+		Profile PublicProfile `json:"profile"`
+	}
+	_ = json.Unmarshal(editHTTP.Body.Bytes(), &editHTTPEnv)
+	if editHTTPEnv.Profile.ReadOnly || !editHTTPEnv.Profile.HasAuth || editHTTPEnv.Profile.Description != "Billing service updated" {
+		t.Fatalf("unexpected edited http_api profile: %+v", editHTTPEnv.Profile)
+	}
+
+	editPG := postJSON("/api/hoxi/dataprofiles", map[string]any{
+		"id":       "prod-pg",
+		"kind":     KindPostgres,
+		"host":     "pg2.internal",
+		"port":     5434,
+		"database": "analytics_v2",
+		"readOnly": true,
+	})
+	if editPG.Code != http.StatusOK {
+		t.Fatalf("edit postgres failed: %d %s", editPG.Code, editPG.Body.String())
+	}
+	var editPGEnv struct {
+		Profile PublicProfile `json:"profile"`
+	}
+	_ = json.Unmarshal(editPG.Body.Bytes(), &editPGEnv)
+	if !editPGEnv.Profile.HasAuth || editPGEnv.Profile.TargetHint != "postgres://pg2.internal:5434/analytics_v2" {
+		t.Fatalf("unexpected edited postgres profile: %+v", editPGEnv.Profile)
+	}
+
+	editSSH := postJSON("/api/hoxi/dataprofiles", map[string]any{
+		"id":       "edge-ssh",
+		"kind":     KindSSH,
+		"host":     "10.0.0.10",
+		"port":     2222,
+		"username": "deploy",
+		"readOnly": true,
+	})
+	if editSSH.Code != http.StatusOK {
+		t.Fatalf("edit ssh failed: %d %s", editSSH.Code, editSSH.Body.String())
+	}
+
+	// 4. POST /api/hoxi/dataprofiles/test with {"id": ...} exercises real credentials preserved across edits.
+	for _, id := range []string{"billing-api", "prod-pg", "shop-mysql", "edge-ssh"} {
+		rec := postJSON("/api/hoxi/dataprofiles/test", map[string]any{"id": id})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /test %q failed: %d %s", id, rec.Code, rec.Body.String())
+		}
+		var res map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		if res["ok"] != true || res["profile"] != id {
+			t.Fatalf("unexpected /test response for %q: %+v", id, res)
+		}
+	}
+	if lastHTTPAuth != "Bearer tok_billing_secret_123" {
+		t.Fatalf("expected preserved bearer token on http_api test, got %q", lastHTTPAuth)
+	}
+	psqlLog, err := os.ReadFile(psqlArgsFile)
+	if err != nil {
+		t.Fatalf("read psql stub log: %v", err)
+	}
+	if !strings.Contains(string(psqlLog), "PGPASSWORD=pg_secret_password|PGSSLMODE=require|") ||
+		!strings.Contains(string(psqlLog), "-h pg2.internal -p 5434 -d analytics_v2 -U readonly") {
+		t.Fatalf("postgres edit did not preserve password/sslMode/username or update host/port/db: %s", string(psqlLog))
+	}
+	mysqlLog, err := os.ReadFile(mysqlArgsFile)
+	if err != nil {
+		t.Fatalf("read mysql stub log: %v", err)
+	}
+	if !strings.Contains(string(mysqlLog), "MYSQL_PWD=mysql_secret_password|") ||
+		!strings.Contains(string(mysqlLog), "-h mysql.internal -P 3307 -u shop_ro orders") {
+		t.Fatalf("unexpected mysql stub invocation: %s", string(mysqlLog))
+	}
+	sshLog, err := os.ReadFile(sshArgsFile)
+	if err != nil {
+		t.Fatalf("read ssh stub log: %v", err)
+	}
+	if !strings.Contains(string(sshLog), "-p 2222") || !strings.Contains(string(sshLog), "-i ") || !strings.Contains(string(sshLog), "-l deploy -- 10.0.0.10 uname -s") {
+		t.Fatalf("ssh edit did not preserve private key or update host: %s", string(sshLog))
+	}
+
+	// Switching SSH profile from privateKey to keyPath must use the new keyPath instead of stale privateKey.
+	switchSSH := postJSON("/api/hoxi/dataprofiles", map[string]any{
+		"id":       "edge-ssh",
+		"kind":     KindSSH,
+		"keyPath":  "/Users/dev/.ssh/id_ed25519",
+		"readOnly": true,
+	})
+	if switchSSH.Code != http.StatusOK {
+		t.Fatalf("switch ssh keyPath failed: %d %s", switchSSH.Code, switchSSH.Body.String())
+	}
+	testSwitched := postJSON("/api/hoxi/dataprofiles/test", map[string]any{"id": "edge-ssh"})
+	if testSwitched.Code != http.StatusOK {
+		t.Fatalf("test switched ssh failed: %d %s", testSwitched.Code, testSwitched.Body.String())
+	}
+	sshLogAfter, _ := os.ReadFile(sshArgsFile)
+	if !strings.Contains(string(sshLogAfter), "-i /Users/dev/.ssh/id_ed25519") {
+		t.Fatalf("expected switched SSH keyPath to take effect, got: %s", string(sshLogAfter))
+	}
+
+	// Missing id in /test fails cleanly.
+	badTest := postJSON("/api/hoxi/dataprofiles/test", map[string]any{"profile": "prod-pg"})
+	if badTest.Code == http.StatusOK {
+		t.Fatalf("expected /test without id field to fail, got 200: %s", badTest.Body.String())
+	}
+}

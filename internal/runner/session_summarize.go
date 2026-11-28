@@ -41,6 +41,10 @@ func (s *Service) handleSessionSummarize(w http.ResponseWriter, r *http.Request,
 		writeJSONError(w, http.StatusConflict, errSubagentSessionReadOnly.Error())
 		return
 	}
+	if rec.Runtime == string(RuntimeOpenCode) && !s.openCodeDaemonUp() {
+		writeJSONError(w, http.StatusServiceUnavailable, "context compaction requires an active OpenCode daemon; daemonless OpenCode CLI manages its own context")
+		return
+	}
 	isOpenCode := rec.Runtime == "opencode" && strings.TrimSpace(rec.ExternalID) != ""
 	isNative := rec.Runtime == string(RuntimeNative)
 	if !isOpenCode && !isNative {

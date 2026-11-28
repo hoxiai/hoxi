@@ -522,11 +522,23 @@ func normalizeRulePath(rule PathRule) PathRule {
 }
 
 func cloneProfile(p Profile) Profile {
+	var writeRestrictions []WriteScopeRestriction
+	if len(p.Filesystem.WriteRestrictions) > 0 {
+		writeRestrictions = make([]WriteScopeRestriction, len(p.Filesystem.WriteRestrictions))
+		for i, r := range p.Filesystem.WriteRestrictions {
+			writeRestrictions[i] = WriteScopeRestriction{
+				Root:       r.Root,
+				AllowWrite: append([]PathRule(nil), r.AllowWrite...),
+			}
+		}
+	}
 	return Profile{
 		Filesystem: FilesystemProfile{
 			AllowWrite:         append([]PathRule(nil), p.Filesystem.AllowWrite...),
 			DenyWrite:          append([]PathRule(nil), p.Filesystem.DenyWrite...),
 			DenyRead:           append([]PathRule(nil), p.Filesystem.DenyRead...),
+			DenyExec:           append([]PathRule(nil), p.Filesystem.DenyExec...),
+			WriteRestrictions:  writeRestrictions,
 			DenyNames:          append([]string(nil), p.Filesystem.DenyNames...),
 			NameDenyExemptions: append([]PathRule(nil), p.Filesystem.NameDenyExemptions...),
 			TemporaryDirectory: p.Filesystem.TemporaryDirectory,

@@ -5,8 +5,10 @@ import {
   Check,
   ExternalLink,
   History,
+  LoaderCircle,
   Play,
   Plus,
+  RefreshCw,
   SlidersHorizontal,
   Square,
   X,
@@ -24,8 +26,10 @@ import {
   scheduleModalOpen,
   scheduleModalTarget,
   scheduleRunsByID,
+  schedulesError,
   schedulesForWorkspace,
   schedulesList,
+  schedulesLoading,
   stopScheduleRun,
   workspace,
 } from "../../store/workspace";
@@ -148,14 +152,26 @@ export default function ScheduleManagerModal() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={closeScheduleModal}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                aria-label="Close"
-              >
-                <X size={15} />
-              </button>
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={schedulesLoading()}
+                  onClick={() => void loadSchedules().catch(() => {})}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                  title={t("common.refresh")}
+                  aria-label={t("common.refresh")}
+                >
+                  <RefreshCw size={13.5} class={schedulesLoading() ? "animate-spin" : ""} />
+                </button>
+                <button
+                  type="button"
+                  onClick={closeScheduleModal}
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  aria-label={t("common.close")}
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
 
             {/* Body: Left List + Right Editor/History */}
@@ -200,8 +216,48 @@ export default function ScheduleManagerModal() {
                   </button>
                 </div>
 
+                <Show when={schedulesError()}>
+                  {(err) => (
+                    <div
+                      role="alert"
+                      class="mx-2 mb-2 flex items-center justify-between gap-2 rounded-lg border border-[var(--danger-border)]/40 bg-[var(--danger-surface)] px-2.5 py-1.5 text-[11px] text-[var(--danger-text)]"
+                    >
+                      <span class="min-w-0 flex-1 break-words">{err()}</span>
+                      <button
+                        type="button"
+                        disabled={schedulesLoading()}
+                        onClick={() => void loadSchedules().catch(() => {})}
+                        class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--danger-border)]/40 bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                      >
+                        <RefreshCw size={10} class={schedulesLoading() ? "animate-spin" : ""} />
+                        <span>{t("common.retry")}</span>
+                      </button>
+                    </div>
+                  )}
+                </Show>
+
                 <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 space-y-1">
-                  <For each={visibleSchedules()}>
+                  <Show
+                    when={visibleSchedules().length > 0}
+                    fallback={
+                      <Show
+                        when={schedulesLoading()}
+                        fallback={
+                          <Show when={!schedulesError()}>
+                            <p class="px-2 py-6 text-center text-[11.5px] text-[var(--text-faint)]">
+                              {t("schedules.empty")}
+                            </p>
+                          </Show>
+                        }
+                      >
+                        <div class="flex items-center justify-center gap-1.5 px-2 py-6 text-[11.5px] text-[var(--text-muted)]">
+                          <LoaderCircle size={13} class="animate-spin text-[var(--accent-primary)]" />
+                          <span>{t("common.loading")}</span>
+                        </div>
+                      </Show>
+                    }
+                  >
+                    <For each={visibleSchedules()}>
                     {(item) => {
                       const active = () => selectedID() === item.id;
                       return (
@@ -239,6 +295,7 @@ export default function ScheduleManagerModal() {
                       );
                     }}
                   </For>
+                  </Show>
                 </div>
               </aside>
 

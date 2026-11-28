@@ -457,7 +457,7 @@ func (s *Service) relayOpenCodeEventWithFiles(rec SessionRecord, raw []byte, fil
 					r.Title = strings.TrimSpace(info.Title)
 				}
 			}); err == nil && ok {
-				s.broadcast(rec.ID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": updated.ToSessionInfo()}})
+				s.broadcast(rec.ID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": s.sessionInfo(updated)}})
 			}
 		}
 		return

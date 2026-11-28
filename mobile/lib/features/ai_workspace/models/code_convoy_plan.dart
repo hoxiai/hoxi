@@ -241,6 +241,7 @@ class CodeConvoyPlan {
   final DateTime? mergedAt;
   final String error;
   final bool autoStart;
+  final bool supportsServerActions;
 
   const CodeConvoyPlan({
     required this.id,
@@ -260,6 +261,7 @@ class CodeConvoyPlan {
     this.mergedAt,
     this.error = '',
     this.autoStart = false,
+    this.supportsServerActions = true,
   });
 
   int get totalCount => tasks.length;
@@ -300,6 +302,7 @@ class CodeConvoyPlan {
     DateTime? mergedAt,
     String? error,
     bool? autoStart,
+    bool? supportsServerActions,
   }) {
     return CodeConvoyPlan(
       id: id ?? this.id,
@@ -319,6 +322,8 @@ class CodeConvoyPlan {
       mergedAt: mergedAt ?? this.mergedAt,
       error: error ?? this.error,
       autoStart: autoStart ?? this.autoStart,
+      supportsServerActions:
+          supportsServerActions ?? this.supportsServerActions,
     );
   }
 
@@ -377,6 +382,7 @@ class CodeConvoyPlan {
           : null,
       error: (json['error'] ?? '').toString().trim(),
       autoStart: json['autoStart'] == true,
+      supportsServerActions: json['supportsServerActions'] != false,
     );
   }
 }
@@ -651,6 +657,7 @@ CodeConvoyPlan? parseSubtaskPlanBlock(String raw) {
     status: 'queued',
     tasks: tasks,
     autoStart: obj['autoStart'] == true,
+    supportsServerActions: false,
   );
 }
 

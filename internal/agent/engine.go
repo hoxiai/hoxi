@@ -63,6 +63,7 @@ type TurnRequest struct {
 	AskQuestion             QuestionAsker
 	MCPConfig               MCPConfigSource
 	projectConfig           map[string]any
+	effectiveConfig         map[string]any
 	// OnFinalMessages receives the canonical history for a subsequent turn.
 	OnFinalMessages func([]Message)
 	HostInvoke      HostInvokeHook

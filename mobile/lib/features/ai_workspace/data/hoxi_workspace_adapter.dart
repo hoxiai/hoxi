@@ -17,7 +17,6 @@ import '../models/code_memory_entry.dart';
 import '../models/code_model_catalog.dart';
 import '../models/code_reasoning_effort.dart';
 import '../models/code_sandbox_merge.dart';
-import '../models/code_project_terminal_session.dart';
 import '../models/code_quality_check.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_session_recovery.dart';
@@ -62,6 +61,7 @@ class HoxiWorkspaceAdapter {
   final Map<int, DateTime> _stoppedUntilBySessionId = {};
   final Map<int, DateTime> _startedUntilBySessionId = {};
   final Map<int, String> _knownStageBySessionId = {};
+  bool _orchestrationPlansUnsupported = false;
 
   HoxiWorkspaceAdapter(this._apiClient) {
     _gitAdapter = HoxiGitArtifactAdapter(_apiClient);
@@ -123,13 +123,6 @@ class HoxiWorkspaceAdapter {
     return CodeWorktreeCapability(
       available: true, reason: '', sourceDirs: dir.isEmpty ? const [] : [dir],
       repositoryCount: 1, dirtyRepositories: const [], snapshotSupported: true,
-    );
-  }
-
-  Future<CodeProjectTerminalSession> openProjectTerminal(int projectId) async {
-    final dir = _projectsById[projectId]?.workDir ?? '';
-    return CodeProjectTerminalSession(
-      id: projectId, status: 'running', shell: '/bin/zsh', workDir: dir, errorMessage: '',
     );
   }
 
@@ -284,15 +277,18 @@ class HoxiWorkspaceAdapter {
           .fetchRawSessionDiffs(target)
           .then<HoxiRawSessionDiffs?>((v) => v)
           .catchError((_) => null),
-      HoxiConvoyAdapter.fetchOrchestrationPlans(
-        _apiClient,
-        sessionHoxiIds: <String>[
-          ref.hoxiId,
-          if (rootRef.hoxiId != ref.hoxiId) rootRef.hoxiId,
-        ],
-        directory: ref.projectDir,
-        stableId: stablePositiveIntId,
-      ),
+      _orchestrationPlansUnsupported
+          ? Future<List<CodeConvoyPlan>>.value(const [])
+          : HoxiConvoyAdapter.fetchOrchestrationPlans(
+              _apiClient,
+              sessionHoxiIds: <String>[
+                ref.hoxiId,
+                if (rootRef.hoxiId != ref.hoxiId) rootRef.hoxiId,
+              ],
+              directory: ref.projectDir,
+              stableId: stablePositiveIntId,
+              onUnsupported: () => _orchestrationPlansUnsupported = true,
+            ),
     ]);
     final approvals = parallelResults[0] as List<AiApproval>;
     final pendingApproval = approvals.where((a) => a.sessionId == sessionId).firstOrNull;
@@ -468,6 +464,9 @@ class HoxiWorkspaceAdapter {
   Future<AiInstruction> retryInstruction(int instructionId) => _retryInstructionById(instructionId);
 
   Future<CodeConvoyPlan> startConvoyPlan(int sessionId, CodeConvoyPlan draft) async {
+    if (_orchestrationPlansUnsupported) {
+      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
+    }
     final ref = await _resolveSessionRef(sessionId);
     final rootRef = _resolveRootSessionRef(ref);
     final modelPayload = _buildPromptModelPayload(ref.runtime, ref.modelId);
@@ -487,6 +486,9 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<CodeConvoyPlan> cancelConvoyPlan(int sessionId, String planId) async {
+    if (_orchestrationPlansUnsupported) {
+      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
+    }
     final plan = await HoxiConvoyAdapter.cancelOrchestrationPlan(
       _apiClient, planId: planId, stableId: stablePositiveIntId,
     );
@@ -495,6 +497,9 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<CodeConvoyPlan> retryConvoyPlan(int sessionId, String planId) async {
+    if (_orchestrationPlansUnsupported) {
+      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
+    }
     final plan = await HoxiConvoyAdapter.retryOrchestrationPlan(
       _apiClient, planId: planId, stableId: stablePositiveIntId,
     );
@@ -503,6 +508,9 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<CodeConvoyPlan> mergeConvoyPlan(int sessionId, String planId) async {
+    if (_orchestrationPlansUnsupported) {
+      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
+    }
     final ref = await _resolveSessionRef(sessionId);
     final rootRef = _resolveRootSessionRef(ref);
     final plan = await HoxiConvoyAdapter.mergeOrchestrationPlan(
@@ -754,8 +762,7 @@ class HoxiWorkspaceAdapter {
   Future<CodeSessionFile> saveSessionFile({
     required int sessionId, required CodeSessionFile file, required String content,
   }) async {
-    final ref = await _resolveSessionRef(sessionId);
-    return _gitAdapter.saveSessionFile(ref.toTarget(), file: file, content: content);
+    throw UnsupportedError('Workspace file editing is desktop-only');
   }
 
   Future<CodeDeliveryJob?> getDelivery(int sessionId) async {

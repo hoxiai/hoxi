@@ -300,10 +300,11 @@ class ConvoyPlanActionFooter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final canControlOnServer = isLive && plan.supportsServerActions;
     final showStart = !isLive && onStartPlan != null && plan.tasks.isNotEmpty;
-    final showCancel = isLive && !plan.isTerminal && onCancelPlan != null;
-    final showRetry = isLive && plan.canRetry && onRetryPlan != null;
-    final showMerge = isLive && plan.canMerge && onMergePlan != null;
+    final showCancel = canControlOnServer && !plan.isTerminal && onCancelPlan != null;
+    final showRetry = canControlOnServer && plan.canRetry && onRetryPlan != null;
+    final showMerge = canControlOnServer && plan.canMerge && onMergePlan != null;
     final showMergedBadge = isLive && plan.mergedAt != null;
     final showSummarize = isLive && plan.isTerminal && onSummarizePlan != null;
 

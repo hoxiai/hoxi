@@ -53,6 +53,9 @@ func (s *Service) runtimeSupportsNativeAttachment(rec SessionRecord, providerID,
 		}
 		return s.openCodeSupportsNativeAttachment(rec.WorktreePath, providerID, modelID, kind)
 	case "opencode":
+		if !s.openCodeDaemonUp() {
+			return false
+		}
 		return s.openCodeSupportsNativeAttachment(rec.WorktreePath, providerID, modelID, kind)
 	default:
 		return false

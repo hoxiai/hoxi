@@ -126,7 +126,8 @@ describe("Cross-project sidebar views", () => {
         ],
         statusBySession: {},
         unreadCompletedBySession: { ses_done: true, ses_approval: true },
-        interruptedBySession: { ses_paused: "paused", ses_done: "stopped", ses_stopped: "stopped" },
+        interruptedBySession: { ses_done: "stopped", ses_stopped: "stopped" },
+        stalledSinceBySession: { ses_paused: 12345 },
       },
       () => {
         const sections = partitionAttentionSessions(
@@ -192,7 +193,7 @@ describe("Cross-project sidebar views", () => {
           ses_stalled: { type: "busy" },
         },
         interruptedBySession: {
-          ses_running_stale_interrupted: "paused",
+          ses_running_stale_interrupted: "stopped",
         },
         stalledSinceBySession: {
           ses_stalled: 12345,

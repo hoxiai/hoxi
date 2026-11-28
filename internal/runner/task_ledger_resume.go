@@ -395,22 +395,21 @@ func (s *Service) ensureSessionResumed(ctx context.Context, sessionID string) (b
 		return false, nil
 	}
 
-	// Wait for OpenCode readiness OUTSIDE s.turnMu only when an OpenCode daemon
-	// or binary is actually configured; on OpenCode-free upgrades, promote to native.
-	if recMeta, ok := s.store.Meta(sessionID); ok && recMeta.Runtime == "opencode" {
-		if (s.openCode != nil && s.openCode.Available()) || agentcli.ResolveOpenCodeBinary() != "" {
-			if err := s.waitForOpenCodeReady(flightCtx, restartEngineWaitTimeout); err != nil {
-				if flight.wasRestarting() || flight.aborted.Load() {
-					return false, nil
-				}
-				if _, stillQueued := s.pendingResumes.LoadAndDelete(sessionID); !stillQueued {
-					return false, nil
-				}
-				s.clearInflightTurn(sessionID)
-				s.settleCrashedSessionOnDisk(sessionID, time.Now().UnixMilli())
-				flight.err = err
-				return false, err
+	// Wait for OpenCode daemon readiness OUTSIDE s.turnMu only when an OpenCode
+	// daemon endpoint is actually configured. Daemonless OpenCode CLI sessions
+	// invoke the standalone binary directly without polling /global/health.
+	if recMeta, ok := s.store.Meta(sessionID); ok && recMeta.Runtime == string(RuntimeOpenCode) && s.openCodeDaemonUp() {
+		if err := s.waitForOpenCodeReady(flightCtx, restartEngineWaitTimeout); err != nil {
+			if flight.wasRestarting() || flight.aborted.Load() {
+				return false, nil
 			}
+			if _, stillQueued := s.pendingResumes.LoadAndDelete(sessionID); !stillQueued {
+				return false, nil
+			}
+			s.clearInflightTurn(sessionID)
+			s.settleCrashedSessionOnDisk(sessionID, time.Now().UnixMilli())
+			flight.err = err
+			return false, err
 		}
 	}
 
@@ -461,7 +460,8 @@ func (s *Service) ensureSessionResumed(ctx context.Context, sessionID string) (b
 		flight.started = true
 		return true, nil
 	}
-	if rec.Runtime == "opencode" && (s.openCode == nil || !s.openCode.Available()) && agentcli.ResolveOpenCodeBinary() == "" {
+	openCodeDaemonUp := s.openCodeDaemonUp()
+	if rec.Runtime == string(RuntimeOpenCode) && !openCodeDaemonUp && agentcli.ResolveOpenCodeBinary() == "" {
 		if len(rec.Turns) == 0 {
 			_ = s.tryMigrateSingleOpenCodeSession(sessionID)
 			if refreshed, rOK := s.store.Get(sessionID); rOK {
@@ -483,7 +483,7 @@ func (s *Service) ensureSessionResumed(ctx context.Context, sessionID string) (b
 		flight.started = true
 		return true, nil
 	}
-	if rec.Runtime == "opencode" {
+	if rec.Runtime == string(RuntimeOpenCode) && openCodeDaemonUp {
 		if err := s.resumeOpenCodeTurnFromLedger(flightCtx, rec, entry); err != nil {
 			if !flight.wasRestarting() {
 				s.clearInflightTurn(sessionID)

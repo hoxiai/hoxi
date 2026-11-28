@@ -185,6 +185,7 @@ type ToolContext struct {
 	AskQuestion             QuestionAsker
 	MCPConfig               MCPConfigSource
 	projectConfig           map[string]any
+	effectiveConfig         map[string]any
 	RunSubtask              SubtaskRunner
 	HostInvoke              HostInvokeHook
 }

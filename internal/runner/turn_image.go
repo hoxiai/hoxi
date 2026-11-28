@@ -375,7 +375,7 @@ func (s *Service) maybeAutoTitleImageSession(sessionID, promptText string) {
 	if err == nil && ok && updated.Title == clean {
 		s.broadcast(sessionID, SSEEvent{
 			Type:       "session.updated",
-			Properties: map[string]interface{}{"info": updated.ToSessionInfo()},
+			Properties: map[string]interface{}{"info": s.sessionInfo(updated)},
 		})
 	}
 }

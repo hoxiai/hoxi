@@ -3,20 +3,58 @@ package attachment
 import (
 	"bytes"
 	"compress/zlib"
+	"encoding/hex"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
-// extractPDFTextPureGo extracts text literals from uncompressed and FlateDecode
-// PDF content streams without requiring external tools.
+type pdfTextContext struct {
+	toUnicode map[string]string
+	utf16Hex  bool
+	winAnsi   bool
+}
+
+// extractPDFTextPureGo extracts text literals and Unicode hex strings from
+// uncompressed and FlateDecode PDF content streams without requiring external tools.
 func extractPDFTextPureGo(pdfPath string) string {
 	raw, err := os.ReadFile(pdfPath)
 	if err != nil || len(raw) == 0 {
 		return ""
 	}
+	streams := collectPDFStreams(raw)
+	ctx := pdfTextContext{
+		toUnicode: make(map[string]string),
+		utf16Hex: bytes.Contains(raw, []byte("/UniGB-UTF16-H")) ||
+			bytes.Contains(raw, []byte("/UniCNS-UTF16-H")) ||
+			bytes.Contains(raw, []byte("/UniJIS-UTF16-H")) ||
+			bytes.Contains(raw, []byte("/UniKS-UTF16-H")) ||
+			bytes.Contains(raw, []byte("/Identity-H")),
+		winAnsi: bytes.Contains(raw, []byte("/WinAnsiEncoding")),
+	}
+	for _, content := range streams {
+		if bytes.Contains(content, []byte("begincmap")) {
+			parseToUnicodeCMap(content, ctx.toUnicode)
+		}
+	}
 	var out strings.Builder
+	for _, content := range streams {
+		if !bytes.Contains(content, []byte("BT")) {
+			continue
+		}
+		extractPDFTextObjects(content, &ctx, &out)
+		if out.Len() >= 128*1024 {
+			break
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func collectPDFStreams(raw []byte) [][]byte {
+	var streams [][]byte
 	search := raw
 	for len(search) > 0 {
 		idx := bytes.Index(search, []byte("stream"))
@@ -57,18 +95,105 @@ func extractPDFTextPureGo(pdfPath string) string {
 			}
 			content = decomp
 		}
-		if !bytes.Contains(content, []byte("BT")) {
-			continue
-		}
-		extractPDFTextObjects(content, &out)
-		if out.Len() >= 128*1024 {
-			break
-		}
+		streams = append(streams, content)
 	}
-	return strings.TrimSpace(out.String())
+	return streams
 }
 
-func extractPDFTextObjects(content []byte, out *strings.Builder) {
+func parseToUnicodeCMap(content []byte, dst map[string]string) {
+	lines := strings.Split(string(content), "\n")
+	mode := ""
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		switch {
+		case strings.HasSuffix(line, "beginbfchar"):
+			mode = "bfchar"
+			continue
+		case line == "endbfchar":
+			mode = ""
+			continue
+		case strings.HasSuffix(line, "beginbfrange"):
+			mode = "bfrange"
+			continue
+		case line == "endbfrange":
+			mode = ""
+			continue
+		}
+		if mode == "bfchar" {
+			toks := extractHexTokens(line)
+			if len(toks) >= 2 {
+				dst[toks[0]] = decodeUTF16BEHexString(toks[1])
+			}
+		} else if mode == "bfrange" {
+			toks := extractHexTokens(line)
+			if len(toks) == 3 && len(toks[0]) == len(toks[1]) && len(toks[0]) <= 8 {
+				lo, err1 := strconv.ParseUint(toks[0], 16, 32)
+				hi, err2 := strconv.ParseUint(toks[1], 16, 32)
+				base, err3 := strconv.ParseUint(toks[2], 16, 32)
+				if err1 == nil && err2 == nil && err3 == nil && hi >= lo && hi-lo <= 1024 {
+					width := len(toks[0])
+					dstWidth := len(toks[2])
+					for c := lo; c <= hi; c++ {
+						srcHex := formatUpperHex(c, width)
+						dstHex := formatUpperHex(base+(c-lo), dstWidth)
+						dst[srcHex] = decodeUTF16BEHexString(dstHex)
+					}
+				}
+			}
+		}
+	}
+}
+
+func formatUpperHex(v uint64, width int) string {
+	s := strings.ToUpper(strconv.FormatUint(v, 16))
+	if len(s) < width {
+		s = strings.Repeat("0", width-len(s)) + s
+	}
+	return s
+}
+
+func extractHexTokens(line string) []string {
+	var toks []string
+	for i := 0; i < len(line); i++ {
+		if line[i] != '<' {
+			continue
+		}
+		end := strings.IndexByte(line[i+1:], '>')
+		if end < 0 {
+			break
+		}
+		tok := strings.ToUpper(strings.TrimSpace(line[i+1 : i+1+end]))
+		if tok != "" {
+			toks = append(toks, tok)
+		}
+		i += end + 1
+	}
+	return toks
+}
+
+func decodeUTF16BEBytes(raw []byte) string {
+	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+		raw = raw[2:]
+	}
+	u16 := make([]uint16, 0, len(raw)/2)
+	for j := 0; j+1 < len(raw); j += 2 {
+		u16 = append(u16, uint16(raw[j])<<8|uint16(raw[j+1]))
+	}
+	return string(utf16.Decode(u16))
+}
+
+func decodeUTF16BEHexString(hx string) string {
+	if len(hx)%2 == 1 {
+		hx += "0"
+	}
+	raw, err := hex.DecodeString(hx)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	return decodeUTF16BEBytes(raw)
+}
+
+func extractPDFTextObjects(content []byte, ctx *pdfTextContext, out *strings.Builder) {
 	rest := content
 	for {
 		bt := bytes.Index(rest, []byte("BT"))
@@ -90,9 +215,23 @@ func extractPDFTextObjects(content []byte, out *strings.Builder) {
 		for i < len(block) {
 			switch block[i] {
 			case '(':
-				lit, next := parsePDFLiteralString(block, i)
+				lit, next := parsePDFLiteralString(block, i, ctx.winAnsi)
 				i = next
 				line.WriteString(lit)
+			case '<':
+				if i+1 < len(block) && block[i+1] == '<' {
+					// Skip PDF dictionary inside BT..ET if present.
+					closeDict := bytes.Index(block[i+2:], []byte(">>"))
+					if closeDict >= 0 {
+						i += closeDict + 4
+					} else {
+						i += 2
+					}
+					continue
+				}
+				decoded, next := parsePDFHexString(block, i, ctx)
+				i = next
+				line.WriteString(decoded)
 			case '\n', '\r':
 				i++
 			case 'T':
@@ -120,7 +259,107 @@ func extractPDFTextObjects(content []byte, out *strings.Builder) {
 	}
 }
 
-func parsePDFLiteralString(buf []byte, start int) (string, int) {
+func parsePDFHexString(buf []byte, start int, ctx *pdfTextContext) (string, int) {
+	if start >= len(buf) || buf[start] != '<' {
+		return "", start + 1
+	}
+	end := bytes.IndexByte(buf[start+1:], '>')
+	if end < 0 {
+		return "", len(buf)
+	}
+	next := start + 1 + end + 1
+	var clean strings.Builder
+	for _, b := range buf[start+1 : start+1+end] {
+		switch {
+		case b >= '0' && b <= '9', b >= 'A' && b <= 'F':
+			clean.WriteByte(b)
+		case b >= 'a' && b <= 'f':
+			clean.WriteByte(b - 'a' + 'A')
+		}
+	}
+	hx := clean.String()
+	if hx == "" {
+		return "", next
+	}
+	if len(hx)%2 == 1 {
+		hx += "0"
+	}
+	if len(ctx.toUnicode) > 0 {
+		var b strings.Builder
+		matched := false
+		for pos := 0; pos < len(hx); {
+			if pos+8 <= len(hx) {
+				if val, ok := ctx.toUnicode[hx[pos:pos+8]]; ok {
+					b.WriteString(val)
+					matched = true
+					pos += 8
+					continue
+				}
+			}
+			if pos+4 <= len(hx) {
+				if val, ok := ctx.toUnicode[hx[pos:pos+4]]; ok {
+					b.WriteString(val)
+					matched = true
+					pos += 4
+					continue
+				}
+			}
+			if val, ok := ctx.toUnicode[hx[pos:pos+2]]; ok {
+				b.WriteString(val)
+				matched = true
+				pos += 2
+				continue
+			}
+			if ctx.utf16Hex && pos+4 <= len(hx) {
+				b.WriteString(decodeUTF16BEHexString(hx[pos : pos+4]))
+				pos += 4
+			} else {
+				pos += 2
+			}
+		}
+		if matched {
+			return b.String(), next
+		}
+	}
+	raw, err := hex.DecodeString(hx)
+	if err != nil || len(raw) == 0 {
+		return "", next
+	}
+	if ctx.utf16Hex || (len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) {
+		return decodeUTF16BEBytes(raw), next
+	}
+	if utf8.Valid(raw) {
+		return string(raw), next
+	}
+	return decodeWinAnsiBytes(raw), next
+}
+
+var winAnsiByteToRune = [32]rune{
+	'\u20AC', 0, '\u201A', '\u0192', '\u201E', '\u2026', '\u2020', '\u2021',
+	'\u02C6', '\u2030', '\u0160', '\u2039', '\u0152', 0, '\u017D', 0,
+	0, '\u2018', '\u2019', '\u201C', '\u201D', '\u2022', '\u2013', '\u2014',
+	'\u02DC', '\u2122', '\u0161', '\u203A', '\u0153', 0, '\u017E', '\u0178',
+}
+
+func decodeWinAnsiBytes(raw []byte) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, ch := range raw {
+		switch {
+		case ch < 0x80:
+			b.WriteByte(ch)
+		case ch <= 0x9F:
+			if r := winAnsiByteToRune[ch-0x80]; r != 0 {
+				b.WriteRune(r)
+			}
+		default:
+			b.WriteRune(rune(ch))
+		}
+	}
+	return b.String()
+}
+
+func parsePDFLiteralString(buf []byte, start int, winAnsi bool) (string, int) {
 	if start >= len(buf) || buf[start] != '(' {
 		return "", start + 1
 	}
@@ -177,11 +416,17 @@ func parsePDFLiteralString(buf []byte, start int) (string, int) {
 		i++
 	}
 	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-		u16 := make([]uint16, 0, (len(raw)-2)/2)
-		for j := 2; j+1 < len(raw); j += 2 {
-			u16 = append(u16, uint16(raw[j])<<8|uint16(raw[j+1]))
+		return decodeUTF16BEBytes(raw), i
+	}
+	hasHighByte := false
+	for _, b := range raw {
+		if b >= 0x80 {
+			hasHighByte = true
+			break
 		}
-		return string(utf16.Decode(u16)), i
+	}
+	if hasHighByte && (winAnsi || !utf8.Valid(raw)) {
+		return decodeWinAnsiBytes(raw), i
 	}
 	return string(raw), i
 }

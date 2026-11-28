@@ -413,7 +413,7 @@ func (g *Gateway) handleMediaImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sessPID, sessMID := g.sessionActiveModel(req.SessionID)
-	wantEditSlot := strings.EqualFold(strings.TrimSpace(req.Slot), string(llm.ModelSlotImageEdit)) || maskImage != nil
+	wantEditSlot := strings.EqualFold(strings.TrimSpace(req.Slot), string(llm.ModelSlotImageEdit)) || maskImage != nil || len(inputImages) > 0
 	var resolvedPID, resolvedMID, resolution string
 	var hasImgModel bool
 	if wantEditSlot {

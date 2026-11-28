@@ -1,5 +1,7 @@
 // web/src/__tests__/schedules.test.ts
 import {
+  buildScheduleExecutionSpec,
+  buildScheduleTriggerSpec,
   formatScheduleTrigger,
   scheduleNeedsAttention,
 } from "../components/schedules/schedule-helpers";
@@ -59,5 +61,75 @@ describe("scheduled tasks helpers & approval policy mirror", () => {
     });
     assertEqual(reason.severity, "danger");
     assertEqual(reason.detail, "hoxi_schedule");
+  });
+
+  it("preserves trigger.timezone and execution runtime/variant/timeoutSeconds when editing existing schedules", () => {
+    const cronTrig = buildScheduleTriggerSpec({
+      kind: "cron",
+      cron: " 0 8 * * 1-5 ",
+      intervalMinutes: 30,
+      misfire: "coalesce",
+      existing: { kind: "cron", cron: "0 9 * * *", timezone: "America/New_York", misfire: "skip" },
+    });
+    assertEqual(cronTrig.kind, "cron");
+    assertEqual(cronTrig.cron, "0 8 * * 1-5");
+    assertEqual(cronTrig.timezone, "America/New_York");
+    assertEqual(cronTrig.misfire, "coalesce");
+
+    const intervalTrig = buildScheduleTriggerSpec({
+      kind: "interval",
+      cron: "",
+      intervalMinutes: 45,
+      misfire: "skip",
+      existing: { kind: "cron", cron: "0 9 * * *", timezone: "Asia/Shanghai" },
+    });
+    assertEqual(intervalTrig.kind, "interval");
+    assertEqual(intervalTrig.intervalMinutes, 45);
+    assertEqual(intervalTrig.timezone, "Asia/Shanghai");
+
+    const newTrig = buildScheduleTriggerSpec({
+      kind: "cron",
+      cron: "0 9 * * *",
+      intervalMinutes: 30,
+      misfire: "skip",
+      existing: null,
+    });
+    assertEqual(newTrig.timezone, undefined);
+
+    const editedExec = buildScheduleExecutionSpec({
+      isBound: false,
+      mode: "plan",
+      sandboxMode: "worktree",
+      commandSandbox: true,
+      providerID: "anthropic",
+      modelID: "claude-sonnet-4-6",
+      existing: {
+        mode: "build",
+        sandboxMode: "local",
+        runtime: "claude-code",
+        variant: "high",
+        timeoutSeconds: 900,
+      },
+    });
+    assertEqual(editedExec.mode, "plan");
+    assertEqual(editedExec.sandboxMode, "worktree");
+    assertEqual(editedExec.commandSandbox, true);
+    assertEqual(editedExec.runtime, "claude-code");
+    assertEqual(editedExec.variant, "high");
+    assertEqual(editedExec.timeoutSeconds, 900);
+
+    const freshExec = buildScheduleExecutionSpec({
+      isBound: true,
+      mode: "build",
+      sandboxMode: "local",
+      commandSandbox: false,
+      providerID: "openai",
+      modelID: "gpt-5",
+      existing: null,
+    });
+    assertEqual(freshExec.mode, "");
+    assertEqual(freshExec.runtime, "native");
+    assertEqual(freshExec.variant, undefined);
+    assertEqual(freshExec.timeoutSeconds, undefined);
   });
 });

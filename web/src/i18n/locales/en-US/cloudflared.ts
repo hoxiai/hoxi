@@ -10,6 +10,8 @@ export const cloudflared = {
   stateOffline: "Disconnected, retrying",
   tokenLabel: "Connector token",
   tokenPlaceholder: "Paste the tunnel connector token from Cloudflare",
+  tokenSavedPlaceholder: "Saved token on file — leave blank to reuse, or paste a new one",
+  savedTokenHint: "A connector token is saved on this device. Click Enable to reconnect without pasting it again",
   hostnameLabel: "Public hostname",
   hostnamePlaceholder: "abc123.node.hoxi.ai",
   enableAction: "Enable",

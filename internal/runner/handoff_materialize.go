@@ -204,7 +204,7 @@ func (s *Service) MaterializeNativeHandoff(req NativeHandoffRequest) (map[string
 		return nil, err
 	}
 
-	info := rec.ToSessionInfo()
+	info := s.sessionInfo(rec)
 	s.broadcast(sessionID, SSEEvent{
 		Type:       "session.created",
 		Properties: map[string]interface{}{"info": info},

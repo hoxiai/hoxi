@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/sqlitecli"
+	"github.com/hoxiai/hoxi/internal/statusbar"
 	"github.com/hoxiai/hoxi/internal/testutil/execstub"
+	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
 func TestBuildCodexAndOpenCodeCLIArgs(t *testing.T) {
@@ -124,6 +127,12 @@ func TestDaemonlessDefaultNativeAndSQLiteMigration(t *testing.T) {
 	if err != nil || status != 200 || infoOC.Runtime != "opencode" {
 		t.Fatalf("CreateConversation opencode CLI failed: status=%d err=%v info=%+v", status, err, infoOC)
 	}
+	if infoOC.Capabilities == nil || infoOC.Capabilities.Compact || infoOC.Capabilities.Approval {
+		t.Fatalf("daemonless OpenCode CLI session must report Compact=false and Approval=false, got %+v", infoOC.Capabilities)
+	}
+	if infoNat.Capabilities == nil || !infoNat.Capabilities.Compact || !infoNat.Capabilities.Approval {
+		t.Fatalf("native session must report Compact=true and Approval=true, got %+v", infoNat.Capabilities)
+	}
 
 	// 3. Explicit "codex" runtime creates a ses_cdx_ CLI session.
 	infoCdx, status, err := svc.CreateConversation(context.Background(), CreateSessionRequest{
@@ -194,4 +203,171 @@ func TestQoderModelsReportsUnauthenticatedWhenNotLoggedIn(t *testing.T) {
 	if !payload.Installed || payload.Authenticated || payload.Available {
 		t.Fatalf("expected installed=true, authenticated=false, available=false for unlogged Qoder, got %+v", payload)
 	}
+}
+
+func TestDaemonlessOpenCodeCapabilitiesAndHTTPProjection(t *testing.T) {
+	cliCaps := RuntimeCapabilitiesForMode(string(RuntimeOpenCode), false, false)
+	if cliCaps.Compact || cliCaps.Approval || !cliCaps.Steer || !cliCaps.Resume || !cliCaps.Attachments {
+		t.Fatalf("unexpected daemonless OpenCode CLI capabilities: %+v", cliCaps)
+	}
+	daemonCaps := RuntimeCapabilitiesForMode(string(RuntimeOpenCode), false, true)
+	if !daemonCaps.Compact || !daemonCaps.Approval {
+		t.Fatalf("unexpected OpenCode daemon capabilities: %+v", daemonCaps)
+	}
+
+	projDir := t.TempDir()
+	svc := NewService(projDir, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	defer svc.CloseAll()
+
+	info, status, err := svc.CreateConversation(context.Background(), CreateSessionRequest{
+		Runtime:   string(RuntimeOpenCode),
+		Directory: projDir,
+		Title:     "Daemonless OC",
+	}, projDir)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("CreateConversation: status=%d err=%v", status, err)
+	}
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	checkEndpoint := func(wantCompact, wantApproval bool) {
+		t.Helper()
+		wSingle := httptest.NewRecorder()
+		mux.ServeHTTP(wSingle, httptest.NewRequest(http.MethodGet, "/api/hoxi/runner/sessions/"+info.ID, nil))
+		if wSingle.Code != http.StatusOK {
+			t.Fatalf("GET single session: %d %s", wSingle.Code, wSingle.Body.String())
+		}
+		var got SessionInfo
+		if err := json.Unmarshal(wSingle.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Capabilities == nil || got.Capabilities.Compact != wantCompact || got.Capabilities.Approval != wantApproval {
+			t.Fatalf("single session capabilities = %+v, want compact=%v approval=%v", got.Capabilities, wantCompact, wantApproval)
+		}
+
+		wList := httptest.NewRecorder()
+		mux.ServeHTTP(wList, httptest.NewRequest(http.MethodGet, "/api/hoxi/runner/sessions", nil))
+		if wList.Code != http.StatusOK {
+			t.Fatalf("GET sessions list: %d %s", wList.Code, wList.Body.String())
+		}
+		var list []SessionInfo
+		if err := json.Unmarshal(wList.Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || list[0].Capabilities == nil || list[0].Capabilities.Compact != wantCompact || list[0].Capabilities.Approval != wantApproval {
+			t.Fatalf("list session capabilities = %+v, want compact=%v approval=%v", list, wantCompact, wantApproval)
+		}
+	}
+
+	// Without daemon, HTTP responses report Compact=false and Approval=false.
+	checkEndpoint(false, false)
+
+	// Once an OpenCode daemon endpoint is configured, capabilities reflect daemon support.
+	ocSrv := httptest.NewServer(http.NotFoundHandler())
+	defer ocSrv.Close()
+	svc.ConfigureOpenCode(ocSrv.URL, "secret")
+	checkEndpoint(true, true)
+}
+
+func TestResolveCLIBinaryAndPostRestartResumeCodexAndDaemonlessOpenCode(t *testing.T) {
+	binDir := t.TempDir()
+	codexStub := execstub.Write(t, binDir, "codex", `printf '{"type":"thread.started","thread_id":"thr_codex_resumed"}\n'
+printf '{"type":"item.completed","item":{"id":"msg_1","type":"agent_message","text":"CODEX_RESUMED_OK"}}\n'
+printf '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n'
+`)
+	ocStub := execstub.Write(t, binDir, "opencode", `printf '{"type":"text","sessionID":"ses_oc_cli_resumed","part":{"id":"prt_1","type":"text","text":"OPENCODE_CLI_RESUMED_OK"}}\n'
+printf '{"type":"step_finish","sessionID":"ses_oc_cli_resumed","part":{"reason":"stop","tokens":{"input":10,"output":5}}}\n'
+`)
+	t.Setenv("HOXI_CODEX_BIN", codexStub)
+	t.Setenv("HOXI_OPENCODE_BIN", ocStub)
+
+	if got, err := resolveCLIBinaryForRuntime(string(RuntimeCodex), "gpt-5.4"); err != nil || got != codexStub {
+		t.Fatalf("resolveCLIBinaryForRuntime(codex) = %q, %v; want %q", got, err, codexStub)
+	}
+	if got, err := resolveCLIBinaryForRuntime(string(RuntimeOpenCode), "openai/gpt-5"); err != nil || got != ocStub {
+		t.Fatalf("resolveCLIBinaryForRuntime(opencode) = %q, %v; want %q", got, err, ocStub)
+	}
+
+	// Missing Codex binary must fail with a Codex-specific error instead of falling back to agy.
+	t.Setenv("HOXI_CODEX_BIN", filepath.Join(binDir, "missing-codex"))
+	if got, err := resolveCLIBinaryForRuntime(string(RuntimeCodex), "gpt-5.4"); err == nil || !strings.Contains(strings.ToLower(err.Error()), "codex") {
+		t.Fatalf("expected Codex binary error, got bin=%q err=%v", got, err)
+	}
+	t.Setenv("HOXI_CODEX_BIN", codexStub)
+
+	repoDir := initTestGitRepo(t)
+	stateRoot := t.TempDir()
+	storeDir := filepath.Join(stateRoot, "sessions")
+	now := time.Now().UnixMilli()
+
+	seed := NewStore(storeDir)
+	for _, rec := range []SessionRecord{
+		{
+			ID: "ses_cdx_restart", Runtime: string(RuntimeCodex), ExternalID: "thr_codex_prev",
+			ProjectDir: repoDir, WorktreePath: repoDir, SandboxMode: "local",
+			ProviderID: "codex", ModelID: "gpt-5.4", CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "ses_oc_cli_restart", Runtime: string(RuntimeOpenCode), ExternalID: "ses_oc_cli_prev",
+			ProjectDir: repoDir, WorktreePath: repoDir, SandboxMode: "local",
+			ProviderID: "openai", ModelID: "gpt-5", CreatedAt: now, UpdatedAt: now,
+		},
+	} {
+		if err := seed.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rawLedger, _ := json.Marshal(taskLedgerDoc{
+		Version: taskLedgerVersion,
+		Entries: []InflightTurnEntry{
+			{
+				SessionID: "ses_cdx_restart", Runtime: string(RuntimeCodex), ExternalID: "thr_codex_prev",
+				UserMsgID: "msg_u_cdx", Mode: "build", ProviderID: "codex", ModelID: "gpt-5.4",
+				PromptText: "finish codex work", StartedAt: now, UpdatedAt: now, GracefulRestart: true,
+			},
+			{
+				SessionID: "ses_oc_cli_restart", Runtime: string(RuntimeOpenCode), ExternalID: "ses_oc_cli_prev",
+				UserMsgID: "msg_u_oc_cli", Mode: "build", ProviderID: "openai", ModelID: "gpt-5",
+				PromptText: "finish opencode cli work", StartedAt: now, UpdatedAt: now, GracefulRestart: true,
+			},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(stateRoot, taskLedgerFile), rawLedger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Daemonless Service (no ConfigureOpenCode): OpenCode CLI must resume via CLI
+	// immediately without waiting 25s polling /global/health.
+	svc := NewService(repoDir, worktree.NewManager(repoDir), statusbar.NewTracker(), storeDir)
+	defer svc.CloseAll()
+
+	start := time.Now()
+	svc.ResumeInterruptedTurns(context.Background())
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(svc.busySessionIDs()) > 0 && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Fatalf("daemonless OpenCode/Codex resume took too long (%s); likely stalled polling /global/health", elapsed)
+	}
+
+	assertHasText := func(sessionID, wantText string) {
+		t.Helper()
+		rec, ok := svc.store.Get(sessionID)
+		if !ok {
+			t.Fatalf("missing session %s", sessionID)
+		}
+		for _, turn := range rec.Turns {
+			for _, part := range turn.Parts {
+				if part.Type == "text" && strings.Contains(part.Text, wantText) {
+					return
+				}
+			}
+		}
+		t.Fatalf("session %s did not record %q after resume; turns=%+v", sessionID, wantText, rec.Turns)
+	}
+	assertHasText("ses_cdx_restart", "CODEX_RESUMED_OK")
+	assertHasText("ses_oc_cli_restart", "OPENCODE_CLI_RESUMED_OK")
 }

@@ -75,6 +75,7 @@ func (c *Client) StreamTurn(
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	sawBusy := false
 	askedPerms := make(map[string]bool)
+	askedQuestions := make(map[string]bool)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -92,7 +93,7 @@ func (c *Client) StreamTurn(
 			continue
 		}
 		if evt.Type == "hoxi.stream.resync" {
-			done, err := c.resyncTurn(ctx, session, askedPerms, onEvent)
+			done, err := c.resyncTurn(ctx, session, askedPerms, askedQuestions, onEvent)
 			if err != nil {
 				return err
 			}
@@ -111,6 +112,14 @@ func (c *Client) StreamTurn(
 					continue
 				}
 				askedPerms[reqID] = true
+			}
+		}
+		if evt.Type == "question.asked" || evt.Type == "question.v2.asked" {
+			if reqID, _ := evt.Properties["id"].(string); reqID != "" {
+				if askedQuestions[reqID] {
+					continue
+				}
+				askedQuestions[reqID] = true
 			}
 		}
 		if onEvent != nil {
@@ -195,6 +204,7 @@ func (c *Client) resyncTurn(
 	ctx context.Context,
 	session *runner.SessionInfo,
 	askedPerms map[string]bool,
+	askedQuestions map[string]bool,
 	onEvent func(runner.SSEEvent),
 ) (done bool, turnErr error) {
 	dirQuery := ""
@@ -202,38 +212,45 @@ func (c *Client) resyncTurn(
 		dirQuery = "?directory=" + url.QueryEscape(session.Directory)
 	}
 
-	var turns []runner.MessageTurn
-	msgPath := "/api/hoxi/sessions/" + url.PathEscape(session.ID) + "/message" + dirQuery
-	if err := c.doJSON(ctx, http.MethodGet, msgPath, nil, &turns); err == nil {
-		for _, turn := range currentTurnSlice(turns) {
-			if onEvent != nil && turn.Info.ID != "" {
-				if infoMap := toMap(turn.Info); infoMap != nil {
-					onEvent(runner.SSEEvent{
-						Type:       "message.updated",
-						Properties: map[string]interface{}{"sessionID": session.ID, "info": infoMap},
-					})
-				}
-			}
-			for _, part := range turn.Parts {
-				if onEvent != nil && part.ID != "" {
-					if partMap := toMap(part); partMap != nil {
+	replayMessages := func() error {
+		var turns []runner.MessageTurn
+		var msgErr error
+		msgPath := "/api/hoxi/sessions/" + url.PathEscape(session.ID) + "/message" + dirQuery
+		if err := c.doJSON(ctx, http.MethodGet, msgPath, nil, &turns); err == nil {
+			for _, turn := range currentTurnSlice(turns) {
+				if onEvent != nil && turn.Info.ID != "" {
+					if infoMap := toMap(turn.Info); infoMap != nil {
 						onEvent(runner.SSEEvent{
-							Type:       "message.part.updated",
-							Properties: map[string]interface{}{"sessionID": session.ID, "part": partMap},
+							Type:       "message.updated",
+							Properties: map[string]interface{}{"sessionID": session.ID, "info": infoMap},
 						})
 					}
 				}
-			}
-			if turn.Info.Role == "assistant" && turn.Info.Error != nil {
-				msg := strings.TrimSpace(turn.Info.Error.Name)
-				if turn.Info.Error.Data != nil && strings.TrimSpace(turn.Info.Error.Data.Message) != "" {
-					msg = strings.TrimSpace(turn.Info.Error.Data.Message)
+				for _, part := range turn.Parts {
+					if onEvent != nil && part.ID != "" {
+						if partMap := toMap(part); partMap != nil {
+							onEvent(runner.SSEEvent{
+								Type:       "message.part.updated",
+								Properties: map[string]interface{}{"sessionID": session.ID, "part": partMap},
+							})
+						}
+					}
 				}
-				turnErr = fmt.Errorf("%s", firstNonEmpty(msg, "session encountered an error"))
+				if turn.Info.Role == "assistant" && turn.Info.Error != nil {
+					msg := strings.TrimSpace(turn.Info.Error.Name)
+					if turn.Info.Error.Data != nil && strings.TrimSpace(turn.Info.Error.Data.Message) != "" {
+						msg = strings.TrimSpace(turn.Info.Error.Data.Message)
+					}
+					msgErr = fmt.Errorf("%s", firstNonEmpty(msg, "session encountered an error"))
+				}
 			}
 		}
+		return msgErr
 	}
 
+	turnErr = replayMessages()
+
+	promptedInteractive := false
 	var perms []map[string]interface{}
 	if err := c.doJSON(ctx, http.MethodGet, "/api/hoxi/permission"+dirQuery, nil, &perms); err == nil {
 		for _, perm := range perms {
@@ -247,10 +264,31 @@ func (c *Client) resyncTurn(
 				askedPerms[reqID] = true
 			}
 			if onEvent != nil {
+				promptedInteractive = true
 				onEvent(runner.SSEEvent{Type: "permission.asked", Properties: perm})
 			}
 		}
 	}
+
+	var questions []map[string]interface{}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/hoxi/question"+dirQuery, nil, &questions); err == nil {
+		for _, q := range questions {
+			if sid, _ := q["sessionID"].(string); strings.TrimSpace(sid) != session.ID {
+				continue
+			}
+			if reqID, _ := q["id"].(string); reqID != "" {
+				if askedQuestions[reqID] {
+					continue
+				}
+				askedQuestions[reqID] = true
+			}
+			if onEvent != nil {
+				promptedInteractive = true
+				onEvent(runner.SSEEvent{Type: "question.asked", Properties: q})
+			}
+		}
+	}
+
 	if turnErr != nil {
 		return true, turnErr
 	}
@@ -259,6 +297,11 @@ func (c *Client) resyncTurn(
 	if err := c.doJSON(ctx, http.MethodGet, "/api/hoxi/sessions/status"+dirQuery, nil, &statuses); err == nil {
 		st, ok := statuses[session.ID]
 		if !ok || st.Type == "" || st.Type == "idle" {
+			if promptedInteractive {
+				if err := replayMessages(); err != nil {
+					return true, err
+				}
+			}
 			return true, nil
 		}
 	}

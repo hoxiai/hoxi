@@ -338,28 +338,70 @@ func runHandoffCommand(
 	stdout, stderr io.Writer,
 ) int {
 	sub := "list"
+	explicitSub := false
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub = strings.ToLower(strings.TrimSpace(args[0]))
+		explicitSub = true
 		args = args[1:]
+	}
+	switch sub {
+	case "list", "ls", "import":
+	default:
+		fmt.Fprintf(stderr, "Unknown handoff subcommand %q (supported: list, import)\n", sub)
+		return 2
 	}
 
 	fs := flag.NewFlagSet("hoxi handoff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var (
-		fromSource string
-		toRuntime  string
-		sessionID  string
-		allDirs    bool
-	)
-	fs.StringVar(&fromSource, "from", "", "source CLI (claude, codex, gemini, opencode, qoder, codebuddy, grok, trae)")
-	fs.StringVar(&toRuntime, "to", string(runner.RuntimeNative), "target runtime in Hoxi")
+	var fromSource, toRuntime, sessionID string
+	var allDirs bool
+	fs.StringVar(&fromSource, "from", "", "source CLI (claude, codex, gemini, agy, opencode, qoder, codebuddy, grok, trae)")
+	fs.StringVar(&toRuntime, "to", string(runner.RuntimeNative), "target runtime in Hoxi (native, opencode, claude, agy, gemini-cli, qoder, codebuddy)")
 	fs.StringVar(&sessionID, "id", "", "external session ID to import")
 	fs.BoolVar(&allDirs, "all", false, "include sessions from all directories")
-	if err := fs.Parse(args); err != nil {
+	posArgs, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return 2
 	}
-	if sessionID == "" && fs.NArg() > 0 {
-		sessionID = strings.TrimSpace(fs.Arg(0))
+	toExplicit := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "to" {
+			toExplicit = true
+		}
+	})
+
+	normSource := handoff.NormalizeExternalSource(fromSource)
+	if normSource != "" && !handoff.IsValidExternalSource(normSource) {
+		fmt.Fprintf(stderr, "Unsupported handoff source %q (supported: claude, codex, gemini, agy, opencode, qoder, codebuddy, grok, trae)\n", fromSource)
+		return 2
+	}
+	targetRuntime := NormalizeRuntime(toRuntime)
+	if targetRuntime != "opencode" && !runner.IsValidRuntime(targetRuntime) {
+		fmt.Fprintf(stderr, "Error: unsupported target runtime %q (supported: native, opencode, claude, agy, gemini-cli, qoder, codebuddy)\n", toRuntime)
+		return 2
+	}
+
+	if sub == "list" || sub == "ls" {
+		if explicitSub && len(posArgs) > 0 {
+			fmt.Fprintf(stderr, "Unexpected argument %q for `hoxi handoff list` (use `hoxi handoff import %s` to import)\n", posArgs[0], posArgs[0])
+			return 2
+		}
+		if explicitSub && sessionID != "" {
+			fmt.Fprintf(stderr, "Flag --id cannot be used with `hoxi handoff list` (use `hoxi handoff import --id %s`)\n", sessionID)
+			return 2
+		}
+		if !explicitSub && sessionID != "" {
+			sub = "import"
+		}
+	} else {
+		if sessionID == "" && len(posArgs) > 0 {
+			sessionID = strings.TrimSpace(posArgs[0])
+			posArgs = posArgs[1:]
+		}
+		if len(posArgs) > 0 {
+			fmt.Fprintf(stderr, "Unexpected extra arguments for `hoxi handoff import`: %s\n", strings.Join(posArgs, " "))
+			return 2
+		}
 	}
 
 	client, cleanup, err := ConnectOrSpawn(ctx, defaultBridgeAddr, cwd, bootHeadless)
@@ -369,13 +411,13 @@ func runHandoffCommand(
 	}
 	defer cleanup()
 
-	res, err := client.ListHandoffSessions(ctx, cwd, fromSource, !allDirs)
+	res, err := client.ListHandoffSessions(ctx, cwd, string(normSource), !allDirs)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error scanning external CLI sessions: %v\n", err)
 		return 1
 	}
 
-	if sub == "list" && sessionID == "" {
+	if sub == "list" || sub == "ls" {
 		if len(res.Sessions) == 0 {
 			fmt.Fprintln(stdout, "No external CLI sessions found.")
 			return 0
@@ -400,19 +442,37 @@ func runHandoffCommand(
 	}
 
 	imp, err := client.ImportHandoffSession(ctx, handoff.HandoffImportRequest{
-		Source:              target.Source,
-		SessionID:           target.ID,
-		SourceCWD:           target.CWD,
-		TargetDirectory:     cwd,
-		PreferredProviderID: NormalizeRuntime(toRuntime),
+		Source:          target.Source,
+		SessionID:       target.ID,
+		SourceCWD:       target.CWD,
+		TargetDirectory: cwd,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "Error importing session: %v\n", err)
 		return 1
 	}
 	importedID := extractImportedSessionID(imp)
-	fmt.Fprintf(stdout, "%s✓ Imported %s session %q -> Hoxi session %s%s\n",
-		ansiGreen, target.Source, target.Title, importedID, ansiReset)
+	importedRuntime := extractImportedSessionRuntime(imp)
+	if importedRuntime == "" && importedID != "" {
+		importedRuntime = "opencode"
+		if strings.HasPrefix(importedID, "ses_nat_") {
+			importedRuntime = string(runner.RuntimeNative)
+		}
+	}
+	if toExplicit && importedID != "" && targetRuntime != importedRuntime {
+		newProv, newMod := client.ResolveModel(ctx, cwd, targetRuntime, "", "")
+		if _, err := client.SwitchRuntime(ctx, importedID, targetRuntime, newMod, newProv); err != nil {
+			fmt.Fprintf(stderr, "Imported session %s, but failed to switch target runtime to %s: %v\n", importedID, targetRuntime, err)
+			return 1
+		}
+		importedRuntime = targetRuntime
+	}
+	rtSuffix := ""
+	if toExplicit && importedRuntime != "" {
+		rtSuffix = " (runtime: " + importedRuntime + ")"
+	}
+	fmt.Fprintf(stdout, "%s✓ Imported %s session %q -> Hoxi session %s%s%s\n",
+		ansiGreen, target.Source, target.Title, importedID, rtSuffix, ansiReset)
 	return 0
 }
 
@@ -422,6 +482,14 @@ func extractImportedSessionID(res *handoff.HandoffImportResponse) string {
 	}
 	id, _ := res.Session["id"].(string)
 	return strings.TrimSpace(id)
+}
+
+func extractImportedSessionRuntime(res *handoff.HandoffImportResponse) string {
+	if res == nil || res.Session == nil {
+		return ""
+	}
+	rt, _ := res.Session["runtime"].(string)
+	return strings.TrimSpace(rt)
 }
 
 func runStatusCommand(ctx context.Context, cwd, defaultBridgeAddr string, stdout, _ io.Writer) int {

@@ -123,7 +123,7 @@ func (s *Service) SetSessionPathScope(sessionID string, readOnlyPaths, writableP
 	if updated.ExternalID != "" && updated.Runtime == "opencode" {
 		_ = syncOpenCodeCommandSandbox(updated)
 	}
-	info := updated.ToSessionInfo()
+	info := s.sessionInfo(updated)
 	s.broadcast(sid, SSEEvent{
 		Type:       "session.updated",
 		Properties: map[string]interface{}{"info": info},

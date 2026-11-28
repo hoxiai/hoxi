@@ -45,7 +45,7 @@
 
 ### 2.3 能力分级与 API
 
-以下已实现接口都需要 `Authorization: Bearer hk_app_…` **及** `X-Hoxi-App-Id: <原始 appId>`。不接受通配 Scope。`discovery.scopes` 是 17 项词表，不等同于全部已实现；以 `routes`/`tools/list` 为准。
+以下已实现接口都需要 `Authorization: Bearer hk_app_…` **及** `X-Hoxi-App-Id: <原始 appId>`。不接受通配 Scope。`discovery.scopes` 仅列出当前已实现的能力 Scope，与 `routes`/`tools/list` 保持一致；下方保留项暂不出现在发现结果中，连接握手亦会拒绝未实现的 Scope。
 
 | 级别 | Scope | HTTP / MCP | 边界 |
 | --- | --- | --- | --- |

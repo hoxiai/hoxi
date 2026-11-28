@@ -484,7 +484,8 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
             hasSession: session != null,
             searchOpen: _searchOpen,
             isWorkAppMode: isWorkAppMode,
-              isDevelopmentClosed: state.isDevelopmentClosed,
+            isHoxi: isHoxi,
+            isDevelopmentClosed: state.isDevelopmentClosed,
             onOpenSessionSheet: _openSessionSheet,
             onMenuSelected: (value) {
               switch (value) {
@@ -501,7 +502,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                 case 'quality_checks':
                   _openQualityChecks();
                 case 'terminal':
-                  _openTerminal();
+                  if (!isHoxi) _openTerminal();
                 case 'task_detail':
                   _openTaskDetail();
                 case 'files':
@@ -511,7 +512,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                 case 'recovery':
                   _openRecovery();
                 case 'fork_session':
-                  unawaited(_confirmForkFromMessage(null));
+                  if (isHoxi) unawaited(_confirmForkFromMessage(null));
                 case 'refresh':
                   if (session == null) {
                     controller.loadWorkspace();
@@ -605,9 +606,9 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                     subagents: state.subagents,
                                     sessionSubagents: session.subagents,
                                     onOpenSession: controller.openSessionById,
-                                    onCancelConvoyPlan: controller.cancelConvoyPlan,
-                                    onRetryConvoyPlan: controller.retryConvoyPlan,
-                                    onMergeConvoyPlan: controller.mergeConvoyPlan,
+                                    onCancelConvoyPlan: isHoxi ? controller.cancelConvoyPlan : null,
+                                    onRetryConvoyPlan: isHoxi ? controller.retryConvoyPlan : null,
+                                    onMergeConvoyPlan: isHoxi ? controller.mergeConvoyPlan : null,
                                     onSummarizeConvoyPlan: controller.summarizeConvoyPlanInChat,
                                   ),
                                 ),
@@ -701,9 +702,9 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                       onOpenFile: _openWorkspaceFile,
                                       onOpenSession: controller.openSessionById,
                                       onStartConvoyPlan: controller.startConvoyPlan,
-                                      onCancelConvoyPlan: controller.cancelConvoyPlan,
-                                      onRetryConvoyPlan: controller.retryConvoyPlan,
-                                      onMergeConvoyPlan: controller.mergeConvoyPlan,
+                                      onCancelConvoyPlan: isHoxi ? controller.cancelConvoyPlan : null,
+                                      onRetryConvoyPlan: isHoxi ? controller.retryConvoyPlan : null,
+                                      onMergeConvoyPlan: isHoxi ? controller.mergeConvoyPlan : null,
                                       onSummarizeConvoyPlan: controller.summarizeConvoyPlanInChat,
                                       onEditUserMessage: _editUserMessage,
                                       onRetry: isLatest && canRetryLatest ? controller.retryLatestInstruction : null,

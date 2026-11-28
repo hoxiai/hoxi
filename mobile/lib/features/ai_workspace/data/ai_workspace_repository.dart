@@ -104,7 +104,9 @@ class AiWorkspaceRepository {
   }
 
   Future<CodeProjectTerminalSession> openProjectTerminal(int projectId) async {
-    if (_isHoxi) return _hoxiAdapter.openProjectTerminal(projectId);
+    if (_isHoxi) {
+      throw UnsupportedError('Project terminal is not supported on Hoxi Desktop remote nodes');
+    }
     final response = await _apiClient.post<Map<String, dynamic>>(
       '/api/code/projects/$projectId/terminal',
       data: const <String, dynamic>{},

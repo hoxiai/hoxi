@@ -297,3 +297,90 @@ func TestRemoteMCPURLValidationAndCrossOriginRedirectStripsAuth(t *testing.T) {
 		t.Fatalf("cross-origin MCP redirect leaked headers: auth=%q custom=%q", gotAuth, gotCustom)
 	}
 }
+
+func TestWebSearchReadsMachineLocalModelsConfigWhileKeepingProjectConfigCredentialFree(t *testing.T) {
+	t.Setenv("TAVILY_API_KEY", "")
+	t.Setenv("EXA_API_KEY", "")
+	t.Setenv("BRAVE_API_KEY", "")
+	t.Setenv("BRAVE_SEARCH_API_KEY", "")
+
+	// 1. Machine-local ~/.hoxi/models.json (base) websearch config is propagated
+	// through loadProjectTurnConfig and consumed by webSearchTool.Execute even
+	// when a credential-free hoxi.json is also present.
+	root := t.TempDir()
+	writeProjectConfig(t, root, `{"version":1,"permission":{"websearch":"allow","hoxi_schedule":"ask"}}`)
+
+	var gotTavilyKey string
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			APIKey string `json:"api_key"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotTavilyKey = body.APIKey
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"Go Docs","url":"https://go.dev/doc/","content":"Official Go documentation"}]}`))
+	}))
+	defer tavilySrv.Close()
+
+	base := map[string]any{
+		"websearch": map[string]any{
+			"provider":     "tavily",
+			"tavilyApiKey": "tvly-machine-local-secret",
+		},
+	}
+	req := TurnRequest{
+		WorktreeDir:    root,
+		PermissionHook: func(context.Context, PermissionRequest) error { return nil },
+	}
+	if _, err := loadProjectTurnConfig(&req, base); err != nil {
+		t.Fatalf("loadProjectTurnConfig failed: %v", err)
+	}
+	if _, leaked := req.projectConfig["websearch"]; leaked {
+		t.Fatal("machine-local websearch config must not pollute projectConfig")
+	}
+
+	tool := &webSearchTool{
+		httpClientOverride: tavilySrv.Client(),
+		tavilyEndpoint:     tavilySrv.URL,
+	}
+	tc := ToolContext{
+		WorktreeDir:     root,
+		MCPConfig:       req.MCPConfig,
+		projectConfig:   req.projectConfig,
+		effectiveConfig: req.effectiveConfig,
+	}
+	out, err := tool.Execute(context.Background(), tc, json.RawMessage(`{"query":"golang context"}`))
+	if err != nil {
+		t.Fatalf("webSearchTool.Execute failed: %v", err)
+	}
+	if gotTavilyKey != "tvly-machine-local-secret" || out.Metadata["provider"] != "tavily" {
+		t.Fatalf("expected tavily backend with machine-local key, got provider=%v key=%q", out.Metadata["provider"], gotTavilyKey)
+	}
+
+	// 2. Direct MCPConfig fallback (e.g. without effectiveConfig) also reads machine-local websearch.
+	prov, key := resolveWebSearchBackend("auto", webSearchConfigForContext(ToolContext{MCPConfig: req.MCPConfig}))
+	if prov != "tavily" || key != "tvly-machine-local-secret" {
+		t.Fatalf("MCPConfig fallback got provider=%q key=%q", prov, key)
+	}
+
+	// 3. Shared projectConfig alone cannot inject websearch credentials/backends,
+	// and hoxi.json itself rejects a top-level websearch block.
+	prov, key = resolveWebSearchBackend("auto", webSearchConfigForContext(ToolContext{
+		projectConfig: map[string]any{
+			"websearch": map[string]any{"provider": "exa", "exaApiKey": "exa-from-repo"},
+		},
+	}))
+	if prov != "duckduckgo" || key != "" {
+		t.Fatalf("projectConfig must not supply websearch credentials, got provider=%q key=%q", prov, key)
+	}
+
+	badRoot := t.TempDir()
+	writeProjectConfig(t, badRoot, `{"version":1,"websearch":{"provider":"tavily","tavilyApiKey":"leaked"}}`)
+	badReq := TurnRequest{
+		WorktreeDir:    badRoot,
+		PermissionHook: func(context.Context, PermissionRequest) error { return nil },
+	}
+	if _, err := loadProjectTurnConfig(&badReq, nil); err == nil {
+		t.Fatal("hoxi.json must reject top-level websearch field to stay credential-free")
+	}
+}

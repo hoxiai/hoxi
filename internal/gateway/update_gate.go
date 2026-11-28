@@ -180,8 +180,6 @@ var updateStatusTimeout = 10 * time.Second
 func (g *Gateway) BeginUpdate() bool {
 	g.updateCheckMu.Lock()
 	defer g.updateCheckMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), updateStatusTimeout)
-	defer cancel()
 	g.updateMu.Lock()
 	wasDraining := g.updateDraining
 	if g.updateMutations != 0 || !g.updateLocallyIdle() {
@@ -189,7 +187,13 @@ func (g *Gateway) BeginUpdate() bool {
 		return false
 	}
 	g.updateDraining = true
+	if !g.openCode.Available() {
+		g.updateMu.Unlock()
+		return true
+	}
 	g.updateMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), updateStatusTimeout)
+	defer cancel()
 	ok := false
 	defer func() {
 		if !ok && !wasDraining {

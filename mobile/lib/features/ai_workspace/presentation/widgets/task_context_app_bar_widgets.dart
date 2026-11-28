@@ -103,6 +103,7 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
     required this.onMenuSelected,
     this.isWorkAppMode = false,
     this.isDevelopmentClosed = false,
+    this.isHoxi = false,
   });
 
   final bool hasSession;
@@ -111,6 +112,7 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
   final ValueChanged<String> onMenuSelected;
   final bool isWorkAppMode;
   final bool isDevelopmentClosed;
+  final bool isHoxi;
 
   @override
   Widget build(BuildContext context) {
@@ -178,11 +180,12 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
                         Icons.source_outlined,
                         menuL10n.codeWsChatGitReview,
                       ),
-                      _buildMenuItem(
-                        'terminal',
-                        Icons.terminal_rounded,
-                        menuL10n.codeWsTerminalProjectTitle,
-                      ),
+                      if (!isHoxi)
+                        _buildMenuItem(
+                          'terminal',
+                          Icons.terminal_rounded,
+                          menuL10n.codeWsTerminalProjectTitle,
+                        ),
                     ],
                     const PopupMenuDivider(height: 8),
                     _buildMenuItem(
@@ -205,7 +208,7 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
                       Icons.history_rounded,
                       menuL10n.codeWsRecoveryTitle,
                     ),
-                    if (!isWorkAppMode)
+                    if (!isWorkAppMode && isHoxi)
                       _buildMenuItem(
                         'fork_session',
                         Icons.call_split_rounded,

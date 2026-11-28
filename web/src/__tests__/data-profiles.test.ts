@@ -1,0 +1,311 @@
+// web/src/__tests__/data-profiles.test.ts
+import {
+  hostProfilesAPI,
+  type DataProfileItem,
+  type DataProfileUpsertPayload,
+} from "../services/host-profiles-api";
+import {
+  buildDataProfilePayload,
+  dataProfiles,
+  loadDataProfiles,
+  parseDatabaseDSN,
+  parseDataProfileTargetHint,
+  removeDataProfile,
+  runDataProfileTest,
+  upsertDataProfile,
+} from "../store/host-profiles";
+import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
+
+function makeJSONResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("data profiles wire alignment and form builders", () => {
+  it("parses postgres and mysql DSNs into structured Go Profile fields", () => {
+    const pg = parseDatabaseDSN(
+      "postgres://alice:p%40ss%2Fword@db.internal:5433/analytics?sslmode=require",
+      "postgres",
+    );
+    assertDeepEqual(pg, {
+      host: "db.internal",
+      port: 5433,
+      username: "alice",
+      password: "p@ss/word",
+      database: "analytics",
+      sslMode: "require",
+    });
+
+    const pgKV = parseDatabaseDSN(
+      "host=10.0.0.4 port=5432 user=ro password='my secret' dbname=metrics sslmode=verify-full",
+      "postgres",
+    );
+    assertDeepEqual(pgKV, {
+      host: "10.0.0.4",
+      port: 5432,
+      username: "ro",
+      password: "my secret",
+      database: "metrics",
+      sslMode: "verify-full",
+    });
+
+    const mysql = parseDatabaseDSN("shop_ro:pw123@tcp(mysql.internal:3307)/orders?tls=preferred", "mysql");
+    assertDeepEqual(mysql, {
+      host: "mysql.internal",
+      port: 3307,
+      username: "shop_ro",
+      password: "pw123",
+      database: "orders",
+      sslMode: "preferred",
+    });
+  });
+
+  it("builds authoritative Go Profile payloads for every kind without legacy fields", () => {
+    const httpPayload = buildDataProfilePayload({
+      id: "billing-api",
+      kind: "http_api",
+      description: "Billing",
+      baseUrl: "https://api.example.com/v1",
+      bearerToken: "tok_123",
+      readOnly: true,
+    });
+    assertDeepEqual(httpPayload, {
+      id: "billing-api",
+      kind: "http_api",
+      readOnly: true,
+      description: "Billing",
+      baseUrl: "https://api.example.com/v1",
+      bearerToken: "tok_123",
+    });
+
+    const sqlitePayload = buildDataProfilePayload({
+      id: "local-db",
+      kind: "sqlite",
+      dbPath: "/var/data/app.db",
+      readOnly: true,
+    });
+    assertDeepEqual(sqlitePayload, {
+      id: "local-db",
+      kind: "sqlite",
+      readOnly: true,
+      dbPath: "/var/data/app.db",
+    });
+
+    // DSN fields are expanded cleanly and explicit structured fields override DSN values.
+    const pgPayload = buildDataProfilePayload({
+      id: "prod-pg",
+      kind: "postgres",
+      dsn: "postgres://ro:dsn_pw@pg.internal:5432/analytics?sslmode=prefer",
+      sslMode: "require",
+      readOnly: true,
+    });
+    assertDeepEqual(pgPayload, {
+      id: "prod-pg",
+      kind: "postgres",
+      readOnly: true,
+      host: "pg.internal",
+      port: 5432,
+      username: "ro",
+      password: "dsn_pw",
+      database: "analytics",
+      sslMode: "require",
+    });
+    assertEqual(Object.prototype.hasOwnProperty.call(pgPayload, "dsn"), false);
+
+    const sshPayload = buildDataProfilePayload({
+      id: "edge-ssh",
+      kind: "ssh",
+      host: "deploy@10.0.0.5:2222",
+      keyPath: "~/.ssh/id_ed25519",
+      readOnly: true,
+    });
+    assertDeepEqual(sshPayload, {
+      id: "edge-ssh",
+      kind: "ssh",
+      readOnly: true,
+      host: "10.0.0.5",
+      port: 2222,
+      username: "deploy",
+      keyPath: "~/.ssh/id_ed25519",
+    });
+  });
+
+  it("extracts edit prefills from PublicProfile.targetHint without truncating paths", () => {
+    const pgPrefill = parseDataProfileTargetHint({
+      id: "prod-pg",
+      name: "prod-pg",
+      kind: "postgres",
+      readOnly: true,
+      targetHint: "postgres://pg.internal:5433/analytics",
+      hasAuth: true,
+      updatedAt: 1,
+    });
+    assertDeepEqual(pgPrefill, { host: "pg.internal", port: "5433", database: "analytics" });
+
+    const sshPrefill = parseDataProfileTargetHint({
+      id: "edge-ssh",
+      name: "edge-ssh",
+      kind: "ssh",
+      readOnly: true,
+      targetHint: "ssh://deploy@10.0.0.5:2222",
+      hasAuth: true,
+      updatedAt: 1,
+    });
+    assertDeepEqual(sshPrefill, { host: "10.0.0.5", port: "2222", username: "deploy" });
+
+    const sqlitePrefill = parseDataProfileTargetHint({
+      id: "local-db",
+      name: "local-db",
+      kind: "sqlite",
+      readOnly: true,
+      targetHint: "sqlite:app.db",
+      hasAuth: false,
+      updatedAt: 1,
+    });
+    assertDeepEqual(sqlitePrefill, {});
+
+    // Editing with blank secrets and blank baseUrl omits them so the backend preserves stored values.
+    const editPayload = buildDataProfilePayload({
+      id: "billing-api",
+      kind: "http_api",
+      readOnly: false,
+      isEdit: true,
+    });
+    assertDeepEqual(editPayload, {
+      id: "billing-api",
+      kind: "http_api",
+      readOnly: false,
+    });
+  });
+
+  it("unwraps {profile} on save, sends {id} on test, and supports list/edit/delete over fetch", async () => {
+    const origFetch = globalThis.fetch;
+    const stored = new Map<string, { raw: DataProfileUpsertPayload; pub: DataProfileItem }>();
+    const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      const body = typeof init?.body === "string" && init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      calls.push({ url, method, body });
+
+      if (url === "/api/hoxi/dataprofiles" && method === "GET") {
+        return makeJSONResponse({ profiles: Array.from(stored.values()).map((entry) => entry.pub) });
+      }
+      if (url === "/api/hoxi/dataprofiles" && method === "POST") {
+        const p = body as unknown as DataProfileUpsertPayload;
+        const prev = stored.get(p.id)?.raw;
+        const merged: DataProfileUpsertPayload = prev
+          ? {
+              ...prev,
+              ...p,
+              bearerToken: p.bearerToken || prev.bearerToken,
+              password: p.password || prev.password,
+              baseUrl: p.baseUrl || prev.baseUrl,
+            }
+          : p;
+        const pub: DataProfileItem = {
+          id: merged.id,
+          name: merged.name || merged.id,
+          kind: merged.kind,
+          description: merged.description,
+          readOnly: merged.readOnly,
+          targetHint:
+            merged.kind === "http_api"
+              ? merged.baseUrl
+              : merged.kind === "postgres"
+                ? `postgres://${merged.host || "127.0.0.1"}:${merged.port || 5432}/${merged.database || ""}`
+                : merged.kind === "sqlite"
+                  ? `sqlite:${(merged.dbPath || "").split("/").pop()}`
+                  : `ssh://${merged.username ? `${merged.username}@` : ""}${merged.host}:${merged.port || 22}`,
+          hasAuth: Boolean(merged.bearerToken || merged.password || merged.keyPath || merged.privateKey),
+          updatedAt: 1700000000000,
+        };
+        stored.set(merged.id, { raw: merged, pub });
+        return makeJSONResponse({ profile: pub });
+      }
+      if (url === "/api/hoxi/dataprofiles/test" && method === "POST") {
+        const id = typeof body?.id === "string" ? body.id : "";
+        if (!id || !stored.has(id)) {
+          return makeJSONResponse({ ok: false, error: "profile handle id is required" }, 502);
+        }
+        return makeJSONResponse({ ok: true, profile: id, kind: stored.get(id)!.pub.kind, latencyMs: "4ms" });
+      }
+      if (url.startsWith("/api/hoxi/dataprofiles?id=") && method === "DELETE") {
+        const id = decodeURIComponent(url.split("?id=")[1] || "");
+        stored.delete(id);
+        return makeJSONResponse({ removed: true });
+      }
+      return makeJSONResponse({ error: "not found" }, 404);
+    }) as typeof fetch;
+
+    try {
+      const savedPG = await upsertDataProfile(
+        buildDataProfilePayload({
+          id: "prod-pg",
+          kind: "postgres",
+          host: "pg.internal",
+          port: "5432",
+          username: "ro",
+          password: "secret_pg_password",
+          database: "app",
+          readOnly: true,
+        }),
+      );
+      assertEqual(savedPG.id, "prod-pg");
+      assertEqual(savedPG.targetHint, "postgres://pg.internal:5432/app");
+      assertEqual(savedPG.hasAuth, true);
+      assertEqual(dataProfiles().length, 1);
+
+      // Edit without re-entering password — must preserve auth.
+      const editedPG = await upsertDataProfile(
+        buildDataProfilePayload({
+          id: "prod-pg",
+          kind: "postgres",
+          host: "pg2.internal",
+          port: "5433",
+          database: "app_v2",
+          readOnly: false,
+          isEdit: true,
+        }),
+      );
+      assertEqual(editedPG.targetHint, "postgres://pg2.internal:5433/app_v2");
+      assertEqual(editedPG.hasAuth, true);
+      assertEqual(editedPG.readOnly, false);
+
+      // Test must send {"id": "prod-pg"} (not {"profile": ...}).
+      const testRes = await runDataProfileTest("prod-pg");
+      assertEqual(testRes.ok, true);
+      assertEqual(testRes.profile, "prod-pg");
+      const testCall = calls.find((c) => c.url === "/api/hoxi/dataprofiles/test");
+      assertTrue(Boolean(testCall), "expected POST /api/hoxi/dataprofiles/test");
+      assertDeepEqual(testCall!.body, { id: "prod-pg" });
+
+      // Direct API save also unwraps {profile} cleanly.
+      const directSaved = await hostProfilesAPI.saveDataProfile({
+        id: "local-sqlite",
+        kind: "sqlite",
+        dbPath: "/tmp/demo.db",
+        readOnly: true,
+      });
+      assertEqual(directSaved.id, "local-sqlite");
+      assertEqual(directSaved.targetHint, "sqlite:demo.db");
+
+      const listed = await loadDataProfiles();
+      assertEqual(listed.length, 2);
+
+      await removeDataProfile("prod-pg");
+      assertEqual(dataProfiles().length, 1);
+      assertEqual(dataProfiles()[0].id, "local-sqlite");
+    } finally {
+      globalThis.fetch = origFetch;
+      // Reset signal state cleanly.
+      const origAPI = hostProfilesAPI.listDataProfiles;
+      hostProfilesAPI.listDataProfiles = async () => [];
+      await loadDataProfiles();
+      hostProfilesAPI.listDataProfiles = origAPI;
+    }
+  });
+});

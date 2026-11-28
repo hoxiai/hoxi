@@ -61,10 +61,7 @@ export default function ModelsRoleTab() {
   const videoRoleGroups = createMemo(() => getMediaRoleModelGroups("video"));
   const speechRoleGroups = createMemo(() => getMediaRoleModelGroups("speech"));
   const transcribeRoleGroups = createMemo(() => getMediaRoleModelGroups("transcribe"));
-  const visionRoleGroups = createMemo(() => getMediaRoleModelGroups("vision"));
-  const textTranslateRoleGroups = createMemo(() => getMediaRoleModelGroups("text_translate"));
   const embeddingRoleGroups = createMemo(() => getMediaRoleModelGroups("embedding"));
-  const rerankRoleGroups = createMemo(() => getMediaRoleModelGroups("rerank"));
   const legacyImageEditFallback = createMemo(() => resolveLegacyImageEditFallbackSpec());
 
   const capabilitySlotRows = [
@@ -123,31 +120,10 @@ export default function ModelsRoleTab() {
       emptyLabel: () => t("models.mediaRoleAutoBestOption"),
     },
     {
-      field: "visionModel" as const,
-      title: () => t("models.visionRoleModelTitle"),
-      desc: () => t("models.visionRoleModelDesc"),
-      groups: visionRoleGroups,
-      emptyLabel: () => t("models.mediaRoleAutoBestOption"),
-    },
-    {
-      field: "textTranslateModel" as const,
-      title: () => t("models.textTranslateRoleModelTitle"),
-      desc: () => t("models.textTranslateRoleModelDesc"),
-      groups: textTranslateRoleGroups,
-      emptyLabel: () => t("models.mediaRoleAutoBestOption"),
-    },
-    {
       field: "embeddingModel" as const,
       title: () => t("models.embeddingRoleModelTitle"),
       desc: () => t("models.embeddingRoleModelDesc"),
       groups: embeddingRoleGroups,
-      emptyLabel: () => t("models.mediaRoleAutoBestOption"),
-    },
-    {
-      field: "rerankModel" as const,
-      title: () => t("models.rerankRoleModelTitle"),
-      desc: () => t("models.rerankRoleModelDesc"),
-      groups: rerankRoleGroups,
       emptyLabel: () => t("models.mediaRoleAutoBestOption"),
     },
   ] as const;

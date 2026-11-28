@@ -37,6 +37,8 @@ class HoxiFilesPlugin(private val activity: Activity) {
 
     fun destroy() {
         pendingPickResult = null
+        channel?.setMethodCallHandler(null)
+        channel = null
         ioExecutor.shutdownNow()
     }
 

@@ -215,8 +215,8 @@ const ATTENTION_ORDER: AttentionSectionID[] = ["approvals", "completed", "paused
 
 /**
  * Splits sessions into the three reasons the sidebar should pull the user back:
- * a pending approval, an unread completion, or an interrupted (paused/stopped)
- * turn. Each session appears once, in the most urgent section.
+ * a pending approval, an unread completion, or a stalled turn. Each session
+ * appears once, in the most urgent section.
  */
 export function partitionAttentionSessions(
   items: CrossProjectSession[],
@@ -234,7 +234,7 @@ export function partitionAttentionSessions(
       Boolean(item.subagents?.some((sub) => pendingSessions.has(sub.id)));
     if (hasPendingApproval) buckets.approvals.push(item);
     else if (workspace.unreadCompletedBySession[id]) buckets.completed.push(item);
-    else if ((!isRunning(id) && workspace.interruptedBySession[id] === "paused") || workspace.stalledSinceBySession[id]) {
+    else if (workspace.stalledSinceBySession[id]) {
       buckets.paused.push(item);
     }
   }

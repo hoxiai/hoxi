@@ -2,6 +2,7 @@ import { createStore } from "solid-js/store";
 import { diagnosticsAPI, type DiagnosticEntry, type DiagnosticsFilters } from "../services/diagnostics";
 import { errorMessageOf } from "../services/http";
 import { t } from "../i18n";
+import { saveBlobWithFeedback } from "./file-save";
 import { openSettingsModal } from "./settings";
 
 const emptyFilters = (): DiagnosticsFilters => ({ kind: "", level: "", sessionID: "", providerID: "", q: "" });
@@ -29,7 +30,18 @@ export function setDiagnosticsFilter<K extends keyof DiagnosticsFilters>(key: K,
 
 export function resetDiagnosticsFilters() {
   generation++;
-  setDiagnostics({ filters: emptyFilters(), entries: [], loaded: false, loading: false, error: "" });
+  setDiagnostics({
+    filters: emptyFilters(),
+    entries: [],
+    loaded: false,
+    loading: false,
+    error: "",
+    actionError: "",
+  });
+}
+
+export function clearDiagnosticsActionError() {
+  setDiagnostics("actionError", "");
 }
 
 export function openDiagnostics(scope: { sessionID?: string; providerID?: string } = {}) {
@@ -63,7 +75,14 @@ export async function exportDiagnostics(): Promise<Blob | undefined> {
   if (diagnostics.exporting) return;
   setDiagnostics({ exporting: true, actionError: "" });
   try {
-    return await diagnosticsAPI.export();
+    const blob = await diagnosticsAPI.export();
+    const saved = await saveBlobWithFeedback(blob, "hoxi-diagnostics.json", {
+      dialogTitle: t("diagnostics.export"),
+    });
+    if (saved.status === "error") {
+      setDiagnostics("actionError", saved.error);
+    }
+    return blob;
   } catch (error) {
     setDiagnostics("actionError", errorMessageOf(error, t("common.error")));
   } finally {

@@ -5,7 +5,6 @@ import { authAPI, type AuthStatusSnapshot, type AuthUserProfile } from "../servi
 import { openExternalBrowserURL } from "../services/desktop-events";
 import { errorMessageOf } from "../services/http";
 import type { MemberCheckinStatus, PortalTarget } from "../services/platform-api";
-import { setAppSettings, signOutUserAccount, updateAppSetting } from "./settings";
 import { telemetry } from "./telemetry";
 import { OFFICIAL_PROVIDER_ID, workspace } from "./workspace-state";
 
@@ -193,7 +192,6 @@ function resetLoggedOutState() {
     error: null,
     member: { ...DEFAULT_MEMBER_STATE },
   });
-  signOutUserAccount();
   notifyAccountChanged();
 }
 
@@ -447,20 +445,12 @@ export async function refreshAuthStatus(): Promise<AuthStatusSnapshot | null> {
     });
 
     if (snap.isLoggedIn && snap.user) {
-      setAppSettings("userLoggedIn", true);
-      if (snap.user.nickname) {
-        updateAppSetting("userDisplayName", snap.user.nickname);
-      }
-      if (snap.user.email) {
-        updateAppSetting("userEmail", snap.user.email);
-      }
       stopPolling();
       void refreshDesktopMember();
     } else if (!snap.isAuthorizing) {
       stopPolling();
       memberRequestSeq++;
       setDesktopAuth("member", { ...DEFAULT_MEMBER_STATE });
-      signOutUserAccount();
       notifyAccountChanged();
     }
 

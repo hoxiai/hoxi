@@ -1,6 +1,12 @@
 // web/src/components/schedules/schedule-helpers.ts
 import { t } from "../../i18n";
-import type { ScheduleItem, ScheduleTriggerSpec } from "../../store/workspace";
+import type {
+  ScheduleExecutionSpec,
+  ScheduleItem,
+  ScheduleMisfirePolicy,
+  ScheduleTriggerKind,
+  ScheduleTriggerSpec,
+} from "../../store/workspace";
 
 export interface ScheduleTemplate {
   id: string;
@@ -107,4 +113,63 @@ export function scheduleNeedsAttention(item: ScheduleItem): boolean {
     item.lastOutcome === "blocked" ||
     item.lastOutcome === "error"
   );
+}
+
+/**
+ * Builds a ScheduleTriggerSpec from form inputs while preserving any existing
+ * timezone configured on the schedule being edited.
+ */
+export function buildScheduleTriggerSpec(input: {
+  kind: ScheduleTriggerKind;
+  cron: string;
+  intervalMinutes: number;
+  misfire: ScheduleMisfirePolicy;
+  existing?: ScheduleTriggerSpec | null;
+}): ScheduleTriggerSpec {
+  const timezone = input.existing?.timezone?.trim();
+  return input.kind === "interval"
+    ? {
+        kind: "interval",
+        intervalMinutes: Number(input.intervalMinutes) || 30,
+        misfire: input.misfire,
+        ...(timezone ? { timezone } : {}),
+      }
+    : {
+        kind: "cron",
+        cron: input.cron.trim(),
+        misfire: input.misfire,
+        ...(timezone ? { timezone } : {}),
+      };
+}
+
+/**
+ * Builds a ScheduleExecutionSpec from form inputs while preserving non-form
+ * fields (runtime, variant, timeoutSeconds) from the schedule being edited.
+ */
+export function buildScheduleExecutionSpec(input: {
+  isBound: boolean;
+  mode: "build" | "plan";
+  sandboxMode: "local" | "worktree";
+  commandSandbox: boolean;
+  providerID: string;
+  modelID: string;
+  existing?: ScheduleExecutionSpec | null;
+}): ScheduleExecutionSpec {
+  const existing = input.existing;
+  const runtime = existing?.runtime?.trim() || "native";
+  const variant = existing?.variant?.trim();
+  const timeoutSeconds =
+    typeof existing?.timeoutSeconds === "number" && existing.timeoutSeconds > 0
+      ? existing.timeoutSeconds
+      : undefined;
+  return {
+    mode: input.isBound ? ("" as const) : input.mode,
+    sandboxMode: input.sandboxMode,
+    commandSandbox: input.commandSandbox,
+    runtime,
+    providerID: input.providerID.trim(),
+    modelID: input.modelID.trim(),
+    ...(variant ? { variant } : {}),
+    ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
+  };
 }

@@ -30,7 +30,6 @@ import {
   startDesktopAuthorization,
 } from "../store/auth-state";
 import { officialChannelState, setOfficialChannelState } from "../store/provider-official";
-import { appSettings, setAppSettings } from "../store/settings";
 import { OFFICIAL_PROVIDER_ID, setWorkspace, workspace } from "../store/workspace-state";
 import { assertEqual, describe, it } from "./test-harness";
 
@@ -43,7 +42,6 @@ describe("desktop auth member state & race protection", () => {
         isLoggedIn: true,
         user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
       });
-      setAppSettings("userLoggedIn", true);
 
       authAPI.getMemberStatus = async () => {
         throw new Error('HTTP 401: {"error":"not logged in"}');
@@ -53,13 +51,11 @@ describe("desktop auth member state & race protection", () => {
       assertEqual(res, null);
       assertEqual(desktopAuth.isLoggedIn, false);
       assertEqual(desktopAuth.user, null);
-      assertEqual(appSettings.userLoggedIn, false);
 
       setDesktopAuth({
         isLoggedIn: true,
         user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
       });
-      setAppSettings("userLoggedIn", true);
 
       authAPI.checkin = async () => {
         throw new Error('HTTP 401: {"error":"not logged in"}');
@@ -69,7 +65,6 @@ describe("desktop auth member state & race protection", () => {
       assertEqual(checkinRes, null);
       assertEqual(desktopAuth.isLoggedIn, false);
       assertEqual(desktopAuth.user, null);
-      assertEqual(appSettings.userLoggedIn, false);
     } finally {
       authAPI.getMemberStatus = origGetMember;
       authAPI.checkin = origCheckin;

@@ -65,8 +65,16 @@ type SessionCapabilities struct {
 	Compact bool `json:"compact"`
 }
 
-// RuntimeCapabilities returns the capability matrix for a given runtime.
+// RuntimeCapabilities returns the capability matrix for a given runtime,
+// assuming OpenCode daemon mode when rt is RuntimeOpenCode.
 func RuntimeCapabilities(rt string, subagent bool) SessionCapabilities {
+	return RuntimeCapabilitiesForMode(rt, subagent, true)
+}
+
+// RuntimeCapabilitiesForMode returns the capability matrix for a given runtime,
+// distinguishing OpenCode daemon mode (openCodeUp=true) from daemonless
+// OpenCode CLI mode (openCodeUp=false).
+func RuntimeCapabilitiesForMode(rt string, subagent, openCodeUp bool) SessionCapabilities {
 	if subagent {
 		return SessionCapabilities{
 			Approval:    false,
@@ -139,7 +147,18 @@ func RuntimeCapabilities(rt string, subagent bool) SessionCapabilities {
 			Attachments: false,
 			CostStats:   true,
 		}
-	default: // opencode or native gateway session
+	case string(RuntimeOpenCode):
+		return SessionCapabilities{
+			Approval:    openCodeUp,
+			Steer:       true,
+			Resume:      true,
+			Revert:      true,
+			Fork:        true,
+			Attachments: true,
+			CostStats:   true,
+			Compact:     openCodeUp,
+		}
+	default: // native gateway session
 		return SessionCapabilities{
 			Approval:    true,
 			Steer:       true,
@@ -148,7 +167,7 @@ func RuntimeCapabilities(rt string, subagent bool) SessionCapabilities {
 			Fork:        true,
 			Attachments: true,
 			CostStats:   true,
-			Compact:     rt == "opencode" || rt == string(RuntimeNative),
+			Compact:     rt == string(RuntimeNative),
 		}
 	}
 }
@@ -377,11 +396,15 @@ func (r SessionRecord) HasPathScope() bool {
 }
 
 func (r SessionRecord) ToSessionInfo() SessionInfo {
+	return r.ToSessionInfoForMode(true)
+}
+
+func (r SessionRecord) ToSessionInfoForMode(openCodeUp bool) SessionInfo {
 	dir := r.WorktreePath
 	if dir == "" {
 		dir = r.ProjectDir
 	}
-	caps := RuntimeCapabilities(r.Runtime, r.Subagent)
+	caps := RuntimeCapabilitiesForMode(r.Runtime, r.Subagent, openCodeUp)
 	var readOnlyPaths, writablePaths, deniedTools []string
 	if len(r.ReadOnlyPaths) > 0 {
 		readOnlyPaths = append([]string(nil), r.ReadOnlyPaths...)

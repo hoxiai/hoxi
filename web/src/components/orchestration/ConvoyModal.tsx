@@ -367,10 +367,10 @@ export default function ConvoyModal(props: {
     setError(null);
     try {
       const updated = await mergeConvoyPlan(current.id, sid);
-      setPlan(updated);
+      if (untrack(plan)?.id === updated.id) setPlan(updated);
       recordSessionConvoyPlan(sid, updated);
     } catch (err) {
-      setError(errorMessageOf(err, t("common.error")));
+      if (untrack(plan)?.id === current.id) setError(errorMessageOf(err, t("common.error")));
     } finally {
       setMerging(false);
     }
@@ -730,7 +730,7 @@ export default function ConvoyModal(props: {
                 </button>
               </Show>
               <div class="ml-auto flex items-center gap-2">
-                <Show when={plan()?.status === "succeeded" && plan()?.isolated && (plan()?.mergedAt || plan()?.finalizeStatus !== "pending") && targetSessionID()}>
+                <Show when={plan()?.status === "succeeded" && plan()?.isolated && (plan()?.mergedAt || (plan()?.finalizeStatus !== "pending" && targetSessionID()))}>
                   <Show
                     when={!plan()?.mergedAt}
                     fallback={

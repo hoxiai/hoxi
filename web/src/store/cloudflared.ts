@@ -10,7 +10,7 @@ export const [cloudflared, setCloudflared] = createStore<{
   busy: boolean;
   error: string;
 }>({
-  status: { enabled: false, state: "disabled", hasToken: false },
+  status: { enabled: false, state: "disabled", hasToken: false, hasSavedToken: false },
   loaded: false,
   busy: false,
   error: "",

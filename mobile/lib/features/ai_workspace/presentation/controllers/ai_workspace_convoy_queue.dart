@@ -313,9 +313,16 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
     }
   }
 
+  bool _canControlConvoyPlan(String planId) {
+    final trimmed = planId.trim();
+    if (trimmed.isEmpty) return false;
+    final matched = state.convoyPlans.where((p) => p.id == trimmed).firstOrNull;
+    return matched == null || matched.supportsServerActions;
+  }
+
   Future<bool> cancelConvoyPlan(String planId) async {
     final sessionId = state.currentSession?.id;
-    if (sessionId == null || planId.trim().isEmpty) return false;
+    if (sessionId == null || !_canControlConvoyPlan(planId)) return false;
     final nodeRequest = NodeRequestGuard(_repo);
     if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
     try {
@@ -336,7 +343,7 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
 
   Future<bool> retryConvoyPlan(String planId) async {
     final sessionId = state.currentSession?.id;
-    if (sessionId == null || planId.trim().isEmpty) return false;
+    if (sessionId == null || !_canControlConvoyPlan(planId)) return false;
     final nodeRequest = NodeRequestGuard(_repo);
     if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
     try {
@@ -357,7 +364,7 @@ mixin _AiWorkspaceConvoyAndQueue on Notifier<AiWorkspaceState> {
 
   Future<bool> mergeConvoyPlan(String planId) async {
     final sessionId = state.currentSession?.id;
-    if (sessionId == null || planId.trim().isEmpty) return false;
+    if (sessionId == null || !_canControlConvoyPlan(planId)) return false;
     final nodeRequest = NodeRequestGuard(_repo);
     if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
     try {

@@ -673,6 +673,8 @@ func writeEightDimHandoffMemory(memPath, newSessionID, targetDir string, detail 
 		todoLines = append(todoLines, "- Continue from the latest turn in this handed-off session")
 	}
 
+	errorFixLines := extractHandoffErrorFixLines(detail.Turns)
+
 	keyFacts := firstNonEmpty(detail.Summary.Summary, detail.LastRecap, "Session imported from "+detail.Summary.SourceLabel)
 	progress := firstNonEmpty(detail.LastTurnSummary, truncateRunes(lastAssistantText, 600), "Imported "+strconv.Itoa(len(detail.Turns))+" historical turns.")
 
@@ -696,7 +698,7 @@ func writeEightDimHandoffMemory(memPath, newSessionID, targetDir string, detail 
 		strings.Join(changedLines, "\n"),
 		"",
 		"## 5. Errors & Fixes",
-		"- Preserved in imported tool call outputs in session timeline.",
+		strings.Join(errorFixLines, "\n"),
 		"",
 		"## 6. Todo",
 		strings.Join(todoLines, "\n"),

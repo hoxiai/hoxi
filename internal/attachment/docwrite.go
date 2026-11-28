@@ -3,18 +3,14 @@ package attachment
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"encoding/csv"
 	"encoding/xml"
 	"fmt"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
-	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
 func writeBytesAtomically(targetPath string, data []byte) error {
@@ -385,172 +381,24 @@ func WriteDOCXFile(targetPath, title, markdown string) error {
 	return writeBytesAtomically(targetPath, buf.Bytes())
 }
 
-const macWritePDFJXA = `
-ObjC.import("Foundation");
-ObjC.import("AppKit");
-ObjC.import("CoreGraphics");
-const args = $.NSProcessInfo.processInfo.arguments;
-if (args.count >= 7) {
-  const inTxtPath = ObjC.unwrap(args.objectAtIndex(5));
-  const outPdfPath = ObjC.unwrap(args.objectAtIndex(6));
-  const rawStr = $.NSString.stringWithContentsOfFileEncodingError(inTxtPath, $.NSUTF8StringEncoding, null);
-  const text = rawStr ? ObjC.unwrap(rawStr) : "";
-  const tv = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, 515, 760));
-  tv.setString($(text));
-  tv.setFont($.NSFont.systemFontOfSize(11.5));
-  const pdfData = tv.dataWithPDFInsideRect(tv.bounds);
-  if (pdfData) {
-    pdfData.writeToFileAtomically(outPdfPath, true);
-  }
-}
-`
-
 // WritePDFFile generates a PDF file from text/Markdown content.
 func WritePDFFile(targetPath, title, content string) error {
 	fullText := strings.TrimSpace(content)
 	if strings.TrimSpace(title) != "" {
 		fullText = strings.TrimSpace(title) + "\n\n" + fullText
 	}
-	if runtime.GOOS == "darwin" && hasNonASCII(fullText) {
-		if data, err := renderMacPDFBytes(fullText); err == nil && len(data) > 64 {
-			return writeBytesAtomically(targetPath, data)
+	if hasNonASCII(fullText) {
+		switch runtime.GOOS {
+		case "darwin":
+			if data, err := renderMacPDFBytes(fullText); err == nil && isValidPDFBytes(data) {
+				return writeBytesAtomically(targetPath, data)
+			}
+		case "windows":
+			if data, err := renderBrowserPDFBytes(fullText); err == nil && isValidPDFBytes(data) {
+				return writeBytesAtomically(targetPath, data)
+			}
 		}
 	}
 	data := buildPureGoPDF(fullText)
 	return writeBytesAtomically(targetPath, data)
-}
-
-func hasNonASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return true
-		}
-	}
-	return false
-}
-
-func renderMacPDFBytes(text string) ([]byte, error) {
-	inFile, err := os.CreateTemp("", "hoxi-pdf-txt-*.txt")
-	if err != nil {
-		return nil, err
-	}
-	inPath := inFile.Name()
-	defer os.Remove(inPath)
-	if _, err := inFile.WriteString(text); err != nil {
-		_ = inFile.Close()
-		return nil, err
-	}
-	_ = inFile.Close()
-
-	outFile, err := os.CreateTemp("", "hoxi-pdf-out-*.pdf")
-	if err != nil {
-		return nil, err
-	}
-	outPath := outFile.Name()
-	_ = outFile.Close()
-	defer os.Remove(outPath)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := subproc.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", macWritePDFJXA, inPath, outPath)
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(outPath)
-}
-
-func escapePDFLiteral(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '(':
-			b.WriteString(`\(`)
-		case ')':
-			b.WriteString(`\)`)
-		default:
-			if r >= 32 && r <= 126 {
-				b.WriteByte(byte(r))
-			} else {
-				b.WriteByte('?')
-			}
-		}
-	}
-	return b.String()
-}
-
-func buildPureGoPDF(text string) []byte {
-	rawLines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	var wrapped []string
-	for _, line := range rawLines {
-		runes := []rune(line)
-		if len(runes) == 0 {
-			wrapped = append(wrapped, "")
-			continue
-		}
-		for len(runes) > 85 {
-			wrapped = append(wrapped, string(runes[:85]))
-			runes = runes[85:]
-		}
-		wrapped = append(wrapped, string(runes))
-	}
-	if len(wrapped) == 0 {
-		wrapped = []string{""}
-	}
-
-	const linesPerPage = 48
-	var pages [][]string
-	for i := 0; i < len(wrapped); i += linesPerPage {
-		end := i + linesPerPage
-		if end > len(wrapped) {
-			end = len(wrapped)
-		}
-		pages = append(pages, wrapped[i:end])
-	}
-
-	var buf bytes.Buffer
-	buf.WriteString("%PDF-1.4\n")
-	totalObjects := 3 + len(pages)*2
-	offsets := make([]int, totalObjects+1)
-
-	writeObj := func(id int, body string) {
-		offsets[id] = buf.Len()
-		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", id, body)
-	}
-
-	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
-
-	var kids strings.Builder
-	for i := range pages {
-		pageObjID := 4 + i*2
-		fmt.Fprintf(&kids, "%d 0 R ", pageObjID)
-	}
-	writeObj(2, fmt.Sprintf("<< /Type /Pages /Kids [ %s] /Count %d >>", kids.String(), len(pages)))
-	writeObj(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-
-	for i, pageLines := range pages {
-		pageObjID := 4 + i*2
-		contentObjID := pageObjID + 1
-		var stream strings.Builder
-		stream.WriteString("BT\n/F1 11 Tf\n50 780 Td\n")
-		for lIdx, line := range pageLines {
-			if lIdx > 0 {
-				stream.WriteString("0 -15 Td\n")
-			}
-			fmt.Fprintf(&stream, "(%s) Tj\n", escapePDFLiteral(line))
-		}
-		stream.WriteString("ET\n")
-		sBytes := stream.String()
-		writeObj(pageObjID, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>", contentObjID))
-		writeObj(contentObjID, fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(sBytes), sBytes))
-	}
-
-	xrefPos := buf.Len()
-	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", totalObjects+1)
-	for id := 1; id <= totalObjects; id++ {
-		fmt.Fprintf(&buf, "%010d 00000 n \n", offsets[id])
-	}
-	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", totalObjects+1, xrefPos)
-	return buf.Bytes()
 }

@@ -201,6 +201,7 @@ void main() {
         expect(plan.id, 'plan_174400_xy');
         expect(plan.title, '客户端编队显示');
         expect(plan.status, 'running');
+        expect(plan.supportsServerActions, isFalse);
         expect(plan.completedCount, 1);
         expect(plan.runningCount, 1);
         expect(plan.tasks, hasLength(2));
@@ -211,12 +212,26 @@ void main() {
         expect(plan.tasks[1].status, 'running');
         expect(plan.tasks[1].dependsOn, equals(['task-models']));
 
+        await expectLater(
+          adapter.cancelConvoyPlan(root.id, plan.id),
+          throwsUnsupportedError,
+        );
+        await expectLater(
+          adapter.retryConvoyPlan(root.id, plan.id),
+          throwsUnsupportedError,
+        );
+        await expectLater(
+          adapter.mergeConvoyPlan(root.id, plan.id),
+          throwsUnsupportedError,
+        );
+
         final childState = await adapter.getSessionState(
           root.subagents.first.id,
         );
         expect(childState.session.id, root.subagents.first.id);
         expect(childState.session.parentSessionId, root.id);
         expect(childState.convoyPlans, hasLength(1));
+        expect(childState.convoyPlans.single.supportsServerActions, isFalse);
       },
     );
   });
@@ -482,6 +497,93 @@ void main() => print('hello');
         // Expand collapsed 1-step tool summary if needed or tap directly
         await tester.tap(find.text('排查接口异常'));
         expect(jumpedSubagentSessionId, 305);
+      },
+    );
+
+    testWidgets(
+      'reconstructed Hoxi remote Convoy plans hide server-only Cancel/Retry/Merge buttons while keeping Summarize',
+      (tester) async {
+        tester.binding.platformDispatcher.localeTestValue = const Locale('zh');
+        addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
+        CodeConvoyPlan? summarizedPlan;
+
+        const runningRemotePlan = CodeConvoyPlan(
+          id: 'plan_remote_run',
+          title: '远程运行中编队',
+          status: 'running',
+          supportsServerActions: false,
+          tasks: [
+            CodeConvoyTaskItem(
+              id: 't1',
+              prompt: '步骤 1',
+              status: 'running',
+              sessionId: 401,
+            ),
+          ],
+        );
+        const failedRemotePlan = CodeConvoyPlan(
+          id: 'plan_remote_fail',
+          title: '远程失败编队',
+          status: 'failed',
+          supportsServerActions: false,
+          tasks: [
+            CodeConvoyTaskItem(
+              id: 't2',
+              prompt: '步骤 2',
+              status: 'failed',
+              sessionId: 402,
+            ),
+          ],
+        );
+        const doneRemotePlan = CodeConvoyPlan(
+          id: 'plan_remote_done',
+          title: '远程已完成编队',
+          status: 'succeeded',
+          isolated: true,
+          supportsServerActions: false,
+          tasks: [
+            CodeConvoyTaskItem(
+              id: 't3',
+              prompt: '步骤 3',
+              status: 'succeeded',
+              sessionId: 403,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: AiConvoyOverviewCard(
+                  convoyPlans: const [
+                    runningRemotePlan,
+                    failedRemotePlan,
+                    doneRemotePlan,
+                  ],
+                  subagents: const [],
+                  onOpenSession: (_) {},
+                  onCancelConvoyPlan: (_) {},
+                  onRetryConvoyPlan: (_) {},
+                  onMergeConvoyPlan: (_) {},
+                  onSummarizeConvoyPlan: (plan) => summarizedPlan = plan,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        expect(find.byKey(const ValueKey('convoy_cancel_btn_plan_remote_run')), findsNothing);
+        expect(find.byKey(const ValueKey('convoy_retry_btn_plan_remote_fail')), findsNothing);
+        expect(find.byKey(const ValueKey('convoy_merge_btn_plan_remote_done')), findsNothing);
+        expect(find.byKey(const ValueKey('convoy_summarize_btn_plan_remote_done')), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('convoy_summarize_btn_plan_remote_done')));
+        await tester.pump();
+        expect(summarizedPlan?.id, 'plan_remote_done');
       },
     );
   });

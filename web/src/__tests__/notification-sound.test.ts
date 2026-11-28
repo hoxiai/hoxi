@@ -1,4 +1,9 @@
-import { playNotificationSound } from "../store/settings";
+import {
+  appSettings,
+  playNotificationSound,
+  setAppSettings,
+  triggerDesktopNotification,
+} from "../store/settings";
 import { assertEqual, describe, it } from "./test-harness";
 
 class FakeParam {
@@ -94,6 +99,65 @@ describe("notification sound", () => {
       } else {
         g.window = prevWindow;
       }
+    }
+  });
+
+  it("plays sound without banner when desktopNotifications is false and notificationSound is true", async () => {
+    const g = globalThis as unknown as {
+      window?: unknown;
+      document?: unknown;
+      fetch?: typeof fetch;
+    };
+    const prevWindow = g.window;
+    const prevDoc = g.document;
+    const prevFetch = g.fetch;
+    const prevSettings = {
+      desktopNotifications: appSettings.desktopNotifications,
+      notificationSound: appSettings.notificationSound,
+      notifyOnComplete: appSettings.notifyOnComplete,
+    };
+    const notifyCalls: string[] = [];
+    g.window = { AudioContext: FakeAudioContext };
+    g.document = { hasFocus: () => false };
+    g.fetch = (async (input: RequestInfo | URL) => {
+      notifyCalls.push(String(input));
+      return new Response(JSON.stringify({ ok: true }));
+    }) as typeof fetch;
+    try {
+      const ctxBefore = FakeAudioContext.created[0];
+      const countOsc = () => FakeAudioContext.created.reduce((sum, c) => sum + c.oscillators.length, 0);
+      const startCount = countOsc();
+
+      // Sound only: plays chime, skips desktop banner delivery
+      setAppSettings({ desktopNotifications: false, notificationSound: true, notifyOnComplete: true });
+      triggerDesktopNotification("SoundOnly", "done", { sessionID: "ses_sound_only", kind: "complete" });
+      await Promise.resolve();
+      assertEqual(countOsc(), startCount + 1, "sound plays even when desktopNotifications is disabled");
+      assertEqual(notifyCalls.length, 0, "desktop notification is not delivered when disabled");
+      const lastCtx = FakeAudioContext.created[FakeAudioContext.created.length - 1] ?? ctxBefore;
+      lastCtx.oscillators[lastCtx.oscillators.length - 1]?.onended?.();
+
+      // Both off: neither sound nor banner
+      setAppSettings({ desktopNotifications: false, notificationSound: false, notifyOnComplete: true });
+      triggerDesktopNotification("SilentBothOff", "done", { sessionID: "ses_both_off", kind: "complete" });
+      await Promise.resolve();
+      assertEqual(countOsc(), startCount + 1, "no chime when both toggles are off");
+      assertEqual(notifyCalls.length, 0, "no banner when both toggles are off");
+
+      // Banner only: delivers desktop notification, skips chime
+      setAppSettings({ desktopNotifications: true, notificationSound: false, notifyOnComplete: true });
+      triggerDesktopNotification("BannerOnly", "done", { sessionID: "ses_banner_only", kind: "complete" });
+      await Promise.resolve();
+      assertEqual(countOsc(), startCount + 1, "no chime when notificationSound is disabled");
+      assertEqual(notifyCalls.length, 1, "desktop notification delivered when desktopNotifications is enabled");
+    } finally {
+      setAppSettings(prevSettings);
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      if (prevDoc === undefined) delete g.document;
+      else g.document = prevDoc;
+      if (prevFetch === undefined) delete g.fetch;
+      else g.fetch = prevFetch;
     }
   });
 });

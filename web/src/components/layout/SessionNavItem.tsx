@@ -113,8 +113,6 @@ export function SessionNavItem(props: SessionNavItemProps) {
     props.active && !(expanded() && hasActiveSubagent());
   const status = () => workspace.statusBySession[props.session.id]?.type;
   const isBusy = () => status() === "busy" || status() === "retry";
-  const isPaused = () =>
-    !isBusy() && workspace.interruptedBySession[props.session.id] === "paused";
   const queuedCount = () =>
     workspace.queuedPromptsBySession[props.session.id]?.length ?? 0;
   const badge = () => badgeFor(props.session.id, props.pendingSessions, status());
@@ -270,11 +268,6 @@ export function SessionNavItem(props: SessionNavItemProps) {
                 class="shrink-0 w-2 h-2 rounded-full bg-[var(--accent-primary)]"
                 title={t("timeline.turnCompleted")}
               />
-            </Show>
-            <Show when={isPaused()}>
-              <span class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-hover)] px-1 py-0.5 text-[11px] font-medium leading-none text-[var(--text-muted)]">
-                {t("timeline.turnPaused")}
-              </span>
             </Show>
             <Show when={collabBadge()}>
               {(cb) => (

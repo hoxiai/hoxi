@@ -18,10 +18,15 @@ import {
   type ScheduleNotifyPolicy,
   type SchedulePreviewResponse,
   type ScheduleTriggerKind,
-  type ScheduleTriggerSpec,
 } from "../../store/workspace";
 import type { SessionInfo } from "../../services/sse-types";
-import { formatShortTimestamp, SCHEDULE_TEMPLATES, type ScheduleTemplate } from "./schedule-helpers";
+import {
+  buildScheduleExecutionSpec,
+  buildScheduleTriggerSpec,
+  formatShortTimestamp,
+  SCHEDULE_TEMPLATES,
+  type ScheduleTemplate,
+} from "./schedule-helpers";
 
 interface ModelOption {
   value: string;
@@ -236,21 +241,25 @@ export default function ScheduleEditorForm(props: {
     });
   });
 
-  // Load workspace skills whenever target directory changes.
+  // Load workspace skills whenever target directory or preserved runtime changes.
   createEffect(() => {
     const dir = directory().trim();
+    const runtime = props.schedule?.execution.runtime?.trim() || "native";
     if (dir) {
-      void loadSkillsCatalog({ directory: dir, runtime: "native" }).catch(() => {});
+      void loadSkillsCatalog({ directory: dir, runtime }).catch(() => {});
     }
   });
 
   // Debounced live cron/interval preview.
   let previewSeq = 0;
   createEffect(() => {
-    const trig: ScheduleTriggerSpec =
-      triggerKind() === "interval"
-        ? { kind: "interval", intervalMinutes: intervalMinutes(), misfire: misfire() }
-        : { kind: "cron", cron: cronExpr().trim(), misfire: misfire() };
+    const trig = buildScheduleTriggerSpec({
+      kind: triggerKind(),
+      cron: cronExpr(),
+      intervalMinutes: intervalMinutes(),
+      misfire: misfire(),
+      existing: props.schedule?.trigger,
+    });
     const seq = ++previewSeq;
     const timer = setTimeout(() => {
       void previewScheduleTrigger(trig, 3)
@@ -296,23 +305,38 @@ export default function ScheduleEditorForm(props: {
     const matchedSkill = skillsStore.skills.find(
       (sk) => sk.key === skillKey() || sk.name === skillKey()
     );
-    const skillSelection = skillKey().trim()
-      ? { key: matchedSkill?.key || skillKey().trim(), name: matchedSkill?.name || skillKey().trim() }
+    const trimmedSkill = skillKey().trim();
+    const preservedSkillRuntime =
+      trimmedSkill &&
+      (trimmedSkill === props.schedule?.skillSelection?.key ||
+        trimmedSkill === props.schedule?.skillSelection?.name)
+        ? props.schedule?.skillSelection?.runtime?.trim()
+        : undefined;
+    const skillSelection = trimmedSkill
+      ? {
+          key: matchedSkill?.key || trimmedSkill,
+          name: matchedSkill?.name || trimmedSkill,
+          ...(preservedSkillRuntime ? { runtime: preservedSkillRuntime } : {}),
+        }
       : undefined;
 
-    const trigger: ScheduleTriggerSpec =
-      triggerKind() === "interval"
-        ? { kind: "interval", intervalMinutes: Number(intervalMinutes()) || 30, misfire: misfire() }
-        : { kind: "cron", cron: cronExpr().trim(), misfire: misfire() };
+    const trigger = buildScheduleTriggerSpec({
+      kind: triggerKind(),
+      cron: cronExpr(),
+      intervalMinutes: intervalMinutes(),
+      misfire: misfire(),
+      existing: props.schedule?.trigger,
+    });
 
-    const execution = {
-      mode: isBound ? ("" as const) : mode(),
+    const execution = buildScheduleExecutionSpec({
+      isBound,
+      mode: mode(),
       sandboxMode: sandboxMode(),
       commandSandbox: commandSandbox(),
-      runtime: "native",
-      providerID: provID?.trim() || "",
-      modelID: modID?.trim() || "",
-    };
+      providerID: provID || "",
+      modelID: modID || "",
+      existing: props.schedule?.execution,
+    });
 
     setSaving(true);
     try {

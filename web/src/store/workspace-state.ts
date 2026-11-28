@@ -385,7 +385,7 @@ export interface WorkspaceState {
   dismissedPlanFollowups: Record<string, boolean>;
   dismissedSandboxMergePrompts: Record<string, boolean>;
   providerTelemetry: Record<string, ProviderTelemetryStats>;
-  interruptedBySession: Record<string, "paused" | "stopped" | undefined>;
+  interruptedBySession: Record<string, "stopped" | undefined>;
   sessionFinishedAt: Record<string, number>;
   unreadCompletedBySession: Record<string, boolean>;
   queuedPromptsBySession: Record<

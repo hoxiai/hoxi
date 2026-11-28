@@ -40,7 +40,7 @@ func (s *Service) childSessionFactory(parent SessionRecord, modelID, mode string
 		if err := s.store.Put(child); err != nil {
 			return SessionInfo{}, false
 		}
-		return child.ToSessionInfo(), true
+		return s.sessionInfo(child), true
 	}
 }
 

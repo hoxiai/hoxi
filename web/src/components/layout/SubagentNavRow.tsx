@@ -32,8 +32,6 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
 
   const status = () => workspace.statusBySession[props.session.id]?.type;
   const isBusy = () => status() === "busy" || status() === "retry";
-  const isPaused = () =>
-    !isBusy() && workspace.interruptedBySession[props.session.id] === "paused";
   const badge = () => badgeFor(props.session.id, props.pendingSessions, status());
 
   createEffect(() => {
@@ -105,24 +103,14 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
             <span class="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--warn)] animate-pulse" />
           }
         >
-          <Show
-            when={!isPaused()}
-            fallback={
-              <span
-                class="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--warn)]/75"
-                title={t("timeline.turnPaused")}
-              />
-            }
-          >
-            <Bot
-              size={11.5}
-              class={`shrink-0 ${
-                isBusy() || props.active
-                  ? "text-[var(--accent-primary)]"
-                  : "text-[var(--text-faint)]"
-              }`}
-            />
-          </Show>
+          <Bot
+            size={11.5}
+            class={`shrink-0 ${
+              isBusy() || props.active
+                ? "text-[var(--accent-primary)]"
+                : "text-[var(--text-faint)]"
+            }`}
+          />
         </Show>
 
         <span

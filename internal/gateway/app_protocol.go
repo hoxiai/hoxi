@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -59,6 +60,14 @@ func (g *Gateway) BeginAppConnect(in appbridge.ConnectInput) (appbridge.ConnectR
 	if g.appBridge == nil {
 		return appbridge.ConnectRequest{}, appbridge.ErrStorage
 	}
+	normScopes, err := appbridge.NormalizeScopes(in.Scopes)
+	if err != nil {
+		return appbridge.ConnectRequest{}, err
+	}
+	if err := validateImplementedAppScopes(normScopes); err != nil {
+		return appbridge.ConnectRequest{}, err
+	}
+	in.Scopes = normScopes
 	req, err := g.appBridge.BeginConnect(in)
 	if err == nil {
 		g.QueueDesktopIntent(DesktopIntent{Action: DesktopIntentActionConnectApp, RequestID: req.RequestID})
@@ -155,14 +164,42 @@ var appCapabilities = []appCapability{
 	{"/approval/result", "GET", appbridge.ScopeApprovalRequest, "", "Read an approval result owned by the calling grant", ""},
 }
 
+func implementedAppScopes() map[string]bool {
+	set := make(map[string]bool, len(appCapabilities))
+	for _, cap := range appCapabilities {
+		if cap.scope != "" {
+			set[cap.scope] = true
+		}
+	}
+	return set
+}
+
+func validateImplementedAppScopes(scopes []string) error {
+	implemented := implementedAppScopes()
+	for _, sc := range scopes {
+		if !implemented[sc] {
+			return fmt.Errorf("scope %q is not implemented by this host", sc)
+		}
+	}
+	return nil
+}
+
 func (g *Gateway) appDiscovery() map[string]any {
 	routes := make(map[string]string, len(appCapabilities))
+	implemented := implementedAppScopes()
 	for _, cap := range appCapabilities {
 		routes[cap.path] = cap.scope
 	}
+	allScopes := appbridge.AllScopes()
+	scopes := make([]appbridge.ScopeInfo, 0, len(implemented))
+	for _, info := range allScopes {
+		if implemented[info.Name] {
+			scopes = append(scopes, info)
+		}
+	}
 	return map[string]any{"protocol": appbridge.ProtocolVersion, "version": buildinfo.Version,
 		"baseURL": g.appBaseURL(), "capabilityPath": appCapabilityPath, "mcpPath": hostMCPPath,
-		"mcpVersion": hostMCPVersion, "scopes": appbridge.AllScopes(), "routes": routes}
+		"mcpVersion": hostMCPVersion, "scopes": scopes, "routes": routes}
 }
 
 func (g *Gateway) serveAppProtocol(w http.ResponseWriter, r *http.Request) {

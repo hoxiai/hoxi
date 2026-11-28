@@ -12,6 +12,9 @@ import (
 )
 
 func (s *Service) waitForOpenCodeReady(ctx context.Context, timeout time.Duration) error {
+	if s.openCode == nil || !s.openCode.Available() {
+		return errors.New("opencode daemon is not configured")
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		if s.openCode != nil {
@@ -251,6 +254,16 @@ func resolveCLIBinaryForRuntime(rt, modelID string) (string, error) {
 			return bin, nil
 		}
 		return "", errors.New("Qoder CLI (qodercli / qoderclicn) binary not found")
+	case string(RuntimeCodex):
+		if bin := agentcli.ResolveCodexBinary(); bin != "" {
+			return bin, nil
+		}
+		return "", errors.New("Codex CLI (codex) binary not found")
+	case string(RuntimeOpenCode):
+		if bin := agentcli.ResolveOpenCodeBinary(); bin != "" {
+			return bin, nil
+		}
+		return "", errors.New("OpenCode CLI (opencode) binary not found")
 	default:
 		if bin := ResolveAgyBinary(); bin != "" {
 			return bin, nil

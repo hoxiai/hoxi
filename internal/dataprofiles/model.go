@@ -357,7 +357,11 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 	prev, exists := s.profiles[id]
 	in.ID = id
 	in.Kind = kind
-	in.Name = firstNonEmpty(in.Name, id)
+	if exists {
+		in.Name = firstNonEmpty(in.Name, prev.Name, id)
+	} else {
+		in.Name = firstNonEmpty(in.Name, id)
+	}
 	in.Description = strings.TrimSpace(in.Description)
 	if exists && prev.Kind == kind {
 		if strings.TrimSpace(in.BearerToken) == "" {
@@ -372,11 +376,11 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 		if strings.TrimSpace(in.Password) == "" {
 			in.Password = prev.Password
 		}
-		if strings.TrimSpace(in.PrivateKey) == "" {
+		if strings.TrimSpace(in.PrivateKey) == "" && strings.TrimSpace(in.KeyPath) == "" {
 			in.PrivateKey = prev.PrivateKey
-		}
-		if strings.TrimSpace(in.KeyPath) == "" {
 			in.KeyPath = prev.KeyPath
+		} else if strings.TrimSpace(in.PrivateKey) == "" && strings.TrimSpace(in.KeyPath) == strings.TrimSpace(prev.KeyPath) {
+			in.PrivateKey = prev.PrivateKey
 		}
 		if strings.TrimSpace(in.Host) == "" {
 			in.Host = prev.Host
@@ -392,6 +396,9 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 		}
 		if strings.TrimSpace(in.DBPath) == "" {
 			in.DBPath = prev.DBPath
+		}
+		if strings.TrimSpace(in.SSLMode) == "" {
+			in.SSLMode = prev.SSLMode
 		}
 	}
 
@@ -429,21 +436,26 @@ func validateProfileFields(in *Profile) error {
 		in.DBPath = filepath.Clean(dbPath)
 	case KindPostgres, KindMySQL:
 		in.Host = firstNonEmpty(in.Host, "127.0.0.1")
+		in.Username = strings.TrimSpace(in.Username)
+		in.Database = strings.TrimSpace(in.Database)
+		in.SSLMode = strings.TrimSpace(in.SSLMode)
 		if strings.HasPrefix(in.Host, "-") {
 			return errors.New("invalid database host")
 		}
-		if strings.HasPrefix(strings.TrimSpace(in.Username), "-") || strings.HasPrefix(strings.TrimSpace(in.Database), "-") {
-			return errors.New("invalid database username or name")
+		if strings.HasPrefix(in.Username, "-") || strings.HasPrefix(in.Database, "-") || strings.HasPrefix(in.SSLMode, "-") {
+			return errors.New("invalid database username, database, or sslMode")
 		}
 		if in.Port < 0 || in.Port > 65535 {
 			return errors.New("port must be 1..65535")
 		}
 	case KindSSH:
 		in.Host = strings.TrimSpace(in.Host)
+		in.Username = strings.TrimSpace(in.Username)
+		in.KeyPath = strings.TrimSpace(in.KeyPath)
 		if in.Host == "" || strings.HasPrefix(in.Host, "-") {
 			return errors.New("valid host is required for ssh profile")
 		}
-		if strings.HasPrefix(strings.TrimSpace(in.Username), "-") || strings.HasPrefix(strings.TrimSpace(in.KeyPath), "-") {
+		if strings.HasPrefix(in.Username, "-") || strings.HasPrefix(in.KeyPath, "-") {
 			return errors.New("invalid ssh username or keyPath")
 		}
 		if in.Port < 0 || in.Port > 65535 {

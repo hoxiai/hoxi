@@ -88,7 +88,7 @@ func (s *Service) listConversationsWithSurface(ctx context.Context, projectID, d
 	owned := make(map[string]bool)
 	engineToHoxi := make(map[string]string)
 	for _, rec := range s.healAndListProjectRecords(projectID, directory) {
-		info := rec.ToSessionInfo()
+		info := s.sessionInfo(rec)
 		owned[info.ID] = true
 		if info.ExternalID != "" {
 			engineToHoxi[info.ExternalID] = info.ID
@@ -431,7 +431,7 @@ func (s *Service) ListSessionsByScope(sessionIDs []string, directories []string)
 
 	items := make([]SessionInfo, len(records))
 	for i, rec := range records {
-		items[i] = rec.ToSessionInfo()
+		items[i] = s.sessionInfo(rec)
 	}
 
 	statuses := make(map[string]string)
@@ -511,7 +511,7 @@ func (s *Service) GetSessionInfo(id string) (SessionInfo, bool) {
 	if !ok || rec.ArchivedAt > 0 {
 		return SessionInfo{}, false
 	}
-	return rec.ToSessionInfo(), true
+	return s.sessionInfo(rec), true
 }
 
 // handleConversationCreate creates a Hoxi-owned SessionRecord for all runtimes.
@@ -636,7 +636,7 @@ func (s *Service) CreateConversation(ctx context.Context, body CreateSessionRequ
 		_ = syncOpenCodeCommandSandbox(rec)
 		s.managedOpenCode.Store(rec.ExternalID, true)
 	}
-	info := rec.ToSessionInfo()
+	info := s.sessionInfo(rec)
 	s.broadcast(sessionID, SSEEvent{
 		Type:       "session.created",
 		Properties: map[string]interface{}{"info": info},

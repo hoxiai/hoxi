@@ -7,7 +7,6 @@ import '../models/code_delivery_job.dart';
 import '../models/code_execution_run_detail.dart';
 import '../models/code_git_review.dart';
 import '../models/code_memory_entry.dart';
-import '../models/code_quality_check.dart';
 import '../models/code_sandbox_merge.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_workspace_file.dart';
@@ -643,47 +642,6 @@ class HoxiGitArtifactAdapter {
     return (bytes: bytes, filename: _basename(targetPath));
   }
 
-  Future<CodeSessionFile> saveSessionFile(
-    HoxiSessionTarget ref, {
-    required CodeSessionFile file,
-    required String content,
-  }) async {
-    final payload = {
-      'path': file.path,
-      'directory': ref.directory,
-      'content': content,
-      if (file.version.isNotEmpty) 'baseVersion': file.version,
-    };
-    Map<String, dynamic>? data;
-    try {
-      final res = await _apiClient.put<Map<String, dynamic>>(
-        '/file/content',
-        queryParameters: {'path': file.path, 'directory': ref.directory},
-        data: payload,
-      );
-      data = res.data;
-    } on DioException catch (e) {
-      final code = e.response?.statusCode ?? 0;
-      if (code != 404 && code != 405) rethrow;
-      final res = await _apiClient.post<Map<String, dynamic>>(
-        '/file/content',
-        queryParameters: {'path': file.path, 'directory': ref.directory},
-        data: payload,
-      );
-      data = res.data;
-    }
-    final nextVersion = (data?['version'] ?? '').toString().trim();
-    return CodeSessionFile(
-      path: (data?['path'] ?? file.path).toString(),
-      content: content,
-      extension: file.extension,
-      size: (data?['size'] as num?)?.toInt() ?? utf8.encode(content).length,
-      version: nextVersion.isNotEmpty
-          ? nextVersion
-          : 'hoxi-${DateTime.now().microsecondsSinceEpoch}',
-    );
-  }
-
   Future<Map<String, dynamic>> applyWorktree(HoxiSessionTarget ref, {
     String message = '',
     SandboxMergeReview? review,
@@ -723,69 +681,8 @@ class HoxiGitArtifactAdapter {
   Future<CodeSessionFlow> getSessionFlow() async =>
       CodeSessionFlow.fromJson(const {});
 
-  Future<List<CodeQualityCheck>> getQualityChecks(HoxiSessionTarget ref) async {
-    try {
-      final res = await _apiClient.get<dynamic>(
-        '/api/hoxi/quality-checks',
-        queryParameters: {'sessionID': ref.hoxiId, 'directory': ref.directory},
-      );
-      final data = res.data;
-      final list = data is Map
-          ? (data['items'] as List<dynamic>? ?? const [])
-          : (data is List ? data : const []);
-      return list
-          .whereType<Map>()
-          .map(
-            (item) => CodeQualityCheck.fromJson(item.cast<String, dynamic>()),
-          )
-          .toList();
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  Future<CodeQualityCheckResult> runQualityCheck(
-    HoxiSessionTarget ref,
-    String checkId, {
-    Duration? receiveTimeout,
-  }) async {
-    final res = await _apiClient.post<Map<String, dynamic>>(
-      '/api/hoxi/quality-checks/run',
-      queryParameters: {'sessionID': ref.hoxiId, 'directory': ref.directory},
-      data: {
-        'sessionID': ref.hoxiId,
-        'directory': ref.directory,
-        'checkId': checkId,
-      },
-      options: receiveTimeout == null
-          ? null
-          : Options(receiveTimeout: receiveTimeout),
-    );
-    return CodeQualityCheckResult.fromJson(
-      res.data ?? const <String, dynamic>{},
-    );
-  }
-
   Future<CodeMemoryExtractionStatus> getSessionMemoryStatus() async =>
       CodeMemoryExtractionStatus.fromJson(const {'status': 'idle'});
-
-  Future<CodeMemoryExtractionStatus> extractSessionMemory(
-    HoxiSessionTarget ref,
-  ) async {
-    try {
-      final res = await _apiClient.post<Map<String, dynamic>>(
-        '/api/hoxi/sessions/${ref.hoxiId}/memory/extract',
-        queryParameters: {'directory': ref.directory},
-        data: {'sessionID': ref.hoxiId, 'directory': ref.directory},
-      );
-      final statusData = res.data?['status'] is Map<String, dynamic>
-          ? res.data!['status'] as Map<String, dynamic>
-          : res.data ?? const <String, dynamic>{'status': 'completed'};
-      return CodeMemoryExtractionStatus.fromJson(statusData);
-    } catch (_) {
-      return getSessionMemoryStatus();
-    }
-  }
 
   Future<List<CodeMemoryEntry>> getMemories() async => const [];
 

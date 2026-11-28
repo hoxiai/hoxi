@@ -1,48 +1,115 @@
 const code = error => String(error?.message || error).match(/\bnet::ERR_[A-Z0-9_]{1,80}\b/)?.[0] || "navigation_failed";
 
-export function beginNavigation(link, url) {
-  link.navigationGeneration = (link.navigationGeneration || 0) + 1;
-  link.navigation = { status: "loading", url, startedAt: Date.now() };
-  link.documentRequest = null;
-  link.documentFinished = false;
-  return link.navigationGeneration;
+function ensureNavigationStore(link) {
+  if (!(link.navigations instanceof Map)) link.navigations = new Map();
+  return link.navigations;
 }
 
-export function finishNavigationCommand(link, generation, result, error) {
-  if (link.closed || generation !== link.navigationGeneration) return;
-  if (error || result?.errorText) link.navigation = { ...link.navigation, status: "failed", error: code(error || result.errorText) };
+function tabKey(link, tabID) {
+  return tabID ?? link.tabID ?? 0;
 }
 
-export function stopNavigation(link) {
-  link.navigationGeneration = (link.navigationGeneration || 0) + 1;
-  link.navigation = { ...link.navigation, status: "stopped", error: "" };
+function getTabNav(link, tabID = link.tabID) {
+  const id = tabKey(link, tabID);
+  const store = ensureNavigationStore(link);
+  let entry = store.get(id);
+  if (!entry) {
+    entry = {
+      generation: 0,
+      navigation: { status: "ready" },
+      documentRequest: null,
+      documentFinished: false,
+      mainFrame: link.tabs?.get(id)?.mainFrame ?? (id === link.tabID ? link.mainFrame : undefined),
+    };
+    store.set(id, entry);
+  }
+  return entry;
 }
 
-export function observeNavigation(link, method, params) {
-  const nav = link.navigation || { status: "ready" };
-  if (method === "Page.frameNavigated" && !params.frame.parentId) {
-    link.mainFrame = params.frame.id;
-    if (!params.frame.url.startsWith("chrome-error:")) link.navigation = { ...nav, url: params.frame.url };
-  } else if (method === "Page.frameStartedNavigating" && params.frameId === link.mainFrame) {
-    if (nav.status !== "loading") beginNavigation(link, params.url);
-    else link.navigation.url = params.url;
-  } else if (method === "Network.requestWillBeSent" && params.frameId === link.mainFrame && params.type === "Document") {
-    link.documentRequest = params.requestId;
-    link.navigation = { ...nav, url: params.request.url };
-  } else if (method === "Network.responseReceived" && params.requestId === link.documentRequest) {
-    link.navigation = { ...nav, httpStatus: params.response.status };
-  } else if (method === "Network.loadingFailed" && params.requestId === link.documentRequest && nav.status !== "stopped") {
-    link.navigation = { ...nav, status: "failed", error: code(params.errorText) };
-  } else if (method === "Network.loadingFinished" && params.requestId === link.documentRequest) {
-    link.documentFinished = true;
-  } else if (method === "Page.loadEventFired" && link.documentFinished && nav.status === "loading") {
-    link.navigation = { ...nav, status: nav.httpStatus >= 400 ? "failed" : "ready" };
-  } else if (method === "Page.navigatedWithinDocument" && params.frameId === link.mainFrame) {
-    link.navigation = { ...nav, status: "ready", url: params.url };
+export function setTabMainFrame(link, tabID, mainFrame) {
+  if (!mainFrame) return;
+  const entry = getTabNav(link, tabID);
+  entry.mainFrame = mainFrame;
+  const tab = link.tabs?.get(tabID);
+  if (tab) tab.mainFrame = mainFrame;
+  if (tabID === link.tabID) link.mainFrame = mainFrame;
+}
+
+export function getNavigation(link, tabID = link.tabID) {
+  const id = tabKey(link, tabID);
+  const entry = link.navigations instanceof Map ? link.navigations.get(id) : null;
+  return { ...(entry?.navigation || { status: "ready" }) };
+}
+
+export function deleteTabNavigation(link, tabID) {
+  if (link.navigations instanceof Map) link.navigations.delete(tabID);
+}
+
+export function beginNavigation(link, url, tabID = link.tabID) {
+  const entry = getTabNav(link, tabID);
+  entry.generation += 1;
+  entry.navigation = { status: "loading", url, startedAt: Date.now() };
+  entry.documentRequest = null;
+  entry.documentFinished = false;
+  return entry.generation;
+}
+
+export function finishNavigationCommand(link, generation, result, error, tabID = link.tabID) {
+  if (link.closed) return;
+  const entry = getTabNav(link, tabID);
+  if (generation !== entry.generation) return;
+  if (error || result?.errorText) {
+    entry.navigation = { ...entry.navigation, status: "failed", error: code(error || result.errorText) };
   }
 }
 
-export function cachedNavigationState(link) {
-  const prior = link.lastState || { url: "", title: "", tabID: String(link.tabID), tabs: [{ id: String(link.tabID), url: "", title: "" }] };
-  return { ...prior, navigation: { ...(link.navigation || { status: "ready" }) }, navigationControls: true };
+export function stopNavigation(link, tabID = link.tabID) {
+  const entry = getTabNav(link, tabID);
+  entry.generation += 1;
+  entry.navigation = { ...entry.navigation, status: "stopped", error: "" };
+}
+
+export function setNavigationReady(link, tabID = link.tabID) {
+  const entry = getTabNav(link, tabID);
+  entry.navigation = { ...entry.navigation, status: "ready" };
+}
+
+export function observeNavigation(link, method, params, tabID = link.tabID) {
+  const id = tabKey(link, tabID);
+  const entry = getTabNav(link, id);
+  const nav = entry.navigation || { status: "ready" };
+  const mainFrame = entry.mainFrame ?? link.tabs?.get(id)?.mainFrame ?? (id === link.tabID ? link.mainFrame : undefined);
+  if (method === "Page.frameNavigated" && !params.frame.parentId) {
+    setTabMainFrame(link, id, params.frame.id);
+    if (!params.frame.url.startsWith("chrome-error:")) entry.navigation = { ...nav, url: params.frame.url };
+  } else if (method === "Page.frameStartedNavigating" && params.frameId === mainFrame) {
+    if (nav.status !== "loading") beginNavigation(link, params.url, id);
+    else entry.navigation = { ...nav, url: params.url };
+  } else if (method === "Network.requestWillBeSent" && params.frameId === mainFrame && params.type === "Document") {
+    entry.documentRequest = params.requestId;
+    entry.navigation = { ...nav, url: params.request.url };
+  } else if (method === "Network.responseReceived" && params.requestId === entry.documentRequest) {
+    entry.navigation = { ...nav, httpStatus: params.response.status };
+  } else if (method === "Network.loadingFailed" && params.requestId === entry.documentRequest && nav.status !== "stopped") {
+    entry.navigation = { ...nav, status: "failed", error: code(params.errorText) };
+  } else if (method === "Network.loadingFinished" && params.requestId === entry.documentRequest) {
+    entry.documentFinished = true;
+  } else if (method === "Page.loadEventFired" && entry.documentFinished && nav.status === "loading") {
+    entry.navigation = { ...nav, status: nav.httpStatus >= 400 ? "failed" : "ready" };
+  } else if (method === "Page.navigatedWithinDocument" && params.frameId === mainFrame) {
+    entry.navigation = { ...nav, status: "ready", url: params.url };
+  }
+}
+
+export function cachedNavigationState(link, tabID = link.tabID) {
+  const id = tabKey(link, tabID);
+  let prior = link.lastState;
+  if (!prior || prior.tabID !== String(id)) {
+    const tab = link.tabs?.get(id);
+    const tabs = link.tabs
+      ? [...link.tabs.values()].map(({ id: tid, title, url }) => ({ id: tid, title, url }))
+      : [{ id: String(id), url: "", title: "" }];
+    prior = { url: tab?.url || "", title: tab?.title || "", tabID: String(id), tabs };
+  }
+  return { ...prior, navigation: getNavigation(link, id), navigationControls: true };
 }

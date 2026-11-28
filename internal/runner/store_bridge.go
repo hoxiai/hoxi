@@ -67,6 +67,15 @@ func IsClaudeProtocolRuntime(rt string) bool   { return sessionstore.IsClaudePro
 func RuntimeCapabilities(rt string, subagent bool) SessionCapabilities {
 	return sessionstore.RuntimeCapabilities(rt, subagent)
 }
+func RuntimeCapabilitiesForMode(rt string, subagent, openCodeUp bool) SessionCapabilities {
+	return sessionstore.RuntimeCapabilitiesForMode(rt, subagent, openCodeUp)
+}
+func (s *Service) openCodeDaemonUp() bool {
+	return s != nil && s.openCode != nil && s.openCode.Available()
+}
+func (s *Service) sessionInfo(rec SessionRecord) SessionInfo {
+	return rec.ToSessionInfoForMode(s.openCodeDaemonUp())
+}
 func NormalizeSessionSurface(surface, directory string) string {
 	return sessionstore.NormalizeSessionSurface(surface, directory)
 }

@@ -393,6 +393,25 @@ func (c *Client) ReplyPermission(ctx context.Context, requestID, directory, repl
 	return c.doJSON(ctx, http.MethodPost, path, map[string]interface{}{"reply": reply}, nil)
 }
 
+func (c *Client) ReplyQuestion(ctx context.Context, requestID, directory string, answers [][]string) error {
+	if answers == nil {
+		answers = [][]string{}
+	}
+	path := "/api/hoxi/question/" + url.PathEscape(requestID) + "/reply"
+	if strings.TrimSpace(directory) != "" {
+		path += "?directory=" + url.QueryEscape(directory)
+	}
+	return c.doJSON(ctx, http.MethodPost, path, map[string]interface{}{"answers": answers}, nil)
+}
+
+func (c *Client) RejectQuestion(ctx context.Context, requestID, directory string) error {
+	path := "/api/hoxi/question/" + url.PathEscape(requestID) + "/reject"
+	if strings.TrimSpace(directory) != "" {
+		path += "?directory=" + url.QueryEscape(directory)
+	}
+	return c.doJSON(ctx, http.MethodPost, path, map[string]interface{}{}, nil)
+}
+
 func (c *Client) SessionDiff(ctx context.Context, sessionID, directory string) ([]FileDiff, error) {
 	path := "/api/hoxi/worktree/diff?sessionID=" + url.QueryEscape(sessionID)
 	if strings.TrimSpace(directory) != "" {

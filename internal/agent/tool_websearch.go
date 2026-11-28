@@ -109,7 +109,7 @@ func (t *webSearchTool) Execute(ctx context.Context, tc ToolContext, input json.
 	}
 
 	domains := normalizeSearchDomains(args.Domains)
-	provider, apiKey := resolveWebSearchBackend(args.Provider, tc.projectConfig)
+	provider, apiKey := resolveWebSearchBackend(args.Provider, webSearchConfigForContext(tc))
 
 	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
@@ -170,6 +170,22 @@ func normalizeSearchDomains(raw []string) []string {
 		out = append(out, clean)
 	}
 	return out
+}
+
+func webSearchConfigForContext(tc ToolContext) map[string]any {
+	if tc.effectiveConfig != nil {
+		if _, ok := tc.effectiveConfig["websearch"].(map[string]any); ok {
+			return tc.effectiveConfig
+		}
+	}
+	if tc.MCPConfig != nil {
+		if doc := tc.MCPConfig(); doc != nil {
+			if _, ok := doc["websearch"].(map[string]any); ok {
+				return doc
+			}
+		}
+	}
+	return nil
 }
 
 func resolveWebSearchBackend(requested string, cfg map[string]any) (provider, apiKey string) {

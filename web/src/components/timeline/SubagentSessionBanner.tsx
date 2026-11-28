@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   LoaderCircle,
+  Play,
   Square,
 } from "lucide-solid";
 import type { ToolPart } from "../../services/sse-types";
@@ -20,6 +21,7 @@ import {
   resolveParentSessionID,
   resolveRootSessionID,
   resolveSubagentTitle,
+  resumeSubagentTask,
   selectSession,
   stopSessionTask,
   workspace,
@@ -198,6 +200,7 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
  */
 export function SubagentSessionBanner() {
   const [stopping, setStopping] = createSignal(false);
+  const [resuming, setResuming] = createSignal(false);
 
   const activeID = () => workspace.activeSessionID;
   const parentID = createMemo(() => resolveParentSessionID(activeID()));
@@ -241,6 +244,12 @@ export function SubagentSessionBanner() {
     () => currentSub()?.status === "running" || isSessionBusy(activeID())
   );
 
+  const isResumable = createMemo(() => {
+    const id = activeID();
+    if (!id || !parentID() || isRunning()) return false;
+    return currentSub()?.status === "interrupted" || Boolean(workspace.interruptedBySession[id]);
+  });
+
   const switchRelative = (delta: number) => {
     const list = subagents();
     const idx = currentIndex();
@@ -257,6 +266,26 @@ export function SubagentSessionBanner() {
       await stopSessionTask(id);
     } finally {
       setStopping(false);
+    }
+  };
+
+  const resumeCurrentSubagent = async () => {
+    const id = activeID();
+    const pid = parentID();
+    if (!id || !pid || resuming() || stopping() || isRunning()) return;
+    setResuming(true);
+    try {
+      const sub = currentSub();
+      await resumeSubagentTask({
+        parentSessionID: pid,
+        childSessionID: id,
+        agentType: sub?.agentType,
+        description: sub?.description || currentTitle().full || id,
+      });
+    } catch (err) {
+      console.error("Failed to resume subagent task:", err);
+    } finally {
+      setResuming(false);
     }
   };
 
@@ -351,6 +380,24 @@ export function SubagentSessionBanner() {
                   <ChevronRight size={12} />
                 </button>
               </div>
+            </Show>
+
+            <Show when={isResumable()}>
+              <button
+                type="button"
+                disabled={resuming() || stopping()}
+                onClick={() => void resumeCurrentSubagent()}
+                class="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2 py-1 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+                title={t("timeline.resumeSubagentTooltip")}
+              >
+                <Show
+                  when={!resuming()}
+                  fallback={<LoaderCircle size={11} class="animate-spin" />}
+                >
+                  <Play size={9.5} class="fill-current" />
+                </Show>
+                <span>{t("timeline.resume")}</span>
+              </button>
             </Show>
 
             <Show when={isRunning()}>

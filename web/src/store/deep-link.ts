@@ -418,10 +418,7 @@ export function focusFirstAttentionSession(
       !s.parentID &&
       !isSessionArchived(s) &&
       (!filterSurface || (s.surface || (isWorkSurfacePath(s.directory) ? "work" : "code")) === filterSurface) &&
-      Boolean(
-        workspace.unreadCompletedBySession[s.id] ||
-          workspace.interruptedBySession[s.id] === "paused"
-      )
+      Boolean(workspace.unreadCompletedBySession[s.id])
   );
   if (candidate) {
     openSessionDeepLink({

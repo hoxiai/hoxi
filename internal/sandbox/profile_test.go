@@ -537,3 +537,25 @@ func TestSandboxRefusesContainerDaemonSocketUnderFakeHome(t *testing.T) {
 		t.Fatal("sandboxed command reached the OrbStack container daemon socket")
 	}
 }
+
+func TestDefaultProfileIncludesCodexStateDir(t *testing.T) {
+	home := resolvePathSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	profile, err := DefaultProfile(t.TempDir(), NetworkDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexDir := filepath.Join(home, ".codex")
+	if !hasPathRule(profile.Filesystem.AllowWrite, codexDir, PathSubtree) {
+		t.Fatalf("DefaultProfile AllowWrite missing %s: %+v", codexDir, profile.Filesystem.AllowWrite)
+	}
+	text, err := ProfileText(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, strings.ReplaceAll(codexDir, `\`, `\\`)) {
+		t.Fatalf("rendered profile missing %s:\n%s", codexDir, text)
+	}
+}

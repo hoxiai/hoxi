@@ -413,3 +413,81 @@ func containsString(items []string, want string) bool {
 	}
 	return false
 }
+
+func TestCloneProfilePreservesDenyExecAndWriteRestrictions(t *testing.T) {
+	home := resolvePathSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOXI_HOME", "")
+
+	workspace := resolvePathSymlinks(t.TempDir())
+	roDir := filepath.Join(workspace, "locked")
+	rwDir := filepath.Join(workspace, "allowed")
+	pkgCurrent := filepath.Join(home, ".hoxi", "work", "packages", "demo-app", "current")
+	rtDir := filepath.Join(home, ".hoxi", "work", "runtimes", "demo-app")
+	for _, d := range []string{roDir, rwDir, pkgCurrent, rtDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	base, err := DefaultProfile(workspace, NetworkDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := ApplyPathScope(base, workspace, PathScope{
+		ReadOnlyPaths: []string{"locked"},
+		WritablePaths: []string{"allowed"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyPathScope failed: %v", err)
+	}
+	if len(scoped.Filesystem.DenyExec) == 0 || len(scoped.Filesystem.WriteRestrictions) == 0 {
+		t.Fatalf("expected ApplyPathScope to populate DenyExec and WriteRestrictions, got %+v", scoped.Filesystem)
+	}
+
+	// Direct clone must preserve both fields and deep-copy WriteRestrictions slices.
+	cloned := cloneProfile(scoped)
+	if !hasPathRule(cloned.Filesystem.DenyExec, roDir, PathSubtree) {
+		t.Fatalf("cloneProfile dropped DenyExec for %s: %+v", roDir, cloned.Filesystem.DenyExec)
+	}
+	if len(cloned.Filesystem.WriteRestrictions) != len(scoped.Filesystem.WriteRestrictions) ||
+		!hasPathRule(cloned.Filesystem.WriteRestrictions[0].AllowWrite, rwDir, PathSubtree) {
+		t.Fatalf("cloneProfile dropped WriteRestrictions: %+v", cloned.Filesystem.WriteRestrictions)
+	}
+	cloned.Filesystem.DenyExec[0].Path = "/mutated/deny-exec"
+	cloned.Filesystem.WriteRestrictions[0].AllowWrite[0].Path = "/mutated/allow-write"
+	if hasPathRule(scoped.Filesystem.DenyExec, "/mutated/deny-exec", PathSubtree) ||
+		hasPathRule(scoped.Filesystem.WriteRestrictions[0].AllowWrite, "/mutated/allow-write", PathSubtree) {
+		t.Fatal("mutating cloned DenyExec or WriteRestrictions aliased original profile")
+	}
+
+	// Higher-level wrappers using cloneProfile must also retain DenyExec and WriteRestrictions.
+	withPkg, err := WithWorkAppPackageAccess(scoped, "demo-app")
+	if err != nil {
+		t.Fatalf("WithWorkAppPackageAccess failed: %v", err)
+	}
+	withExec, err := WithReadOnlyExecRoots(scoped, pkgCurrent)
+	if err != nil {
+		t.Fatalf("WithReadOnlyExecRoots failed: %v", err)
+	}
+	for name, p := range map[string]Profile{"WithWorkAppPackageAccess": withPkg, "WithReadOnlyExecRoots": withExec} {
+		if !hasPathRule(p.Filesystem.DenyExec, roDir, PathSubtree) {
+			t.Errorf("%s dropped DenyExec for %s: %+v", name, roDir, p.Filesystem.DenyExec)
+		}
+		if len(p.Filesystem.WriteRestrictions) != len(scoped.Filesystem.WriteRestrictions) ||
+			!hasPathRule(p.Filesystem.WriteRestrictions[0].AllowWrite, rwDir, PathSubtree) {
+			t.Errorf("%s dropped WriteRestrictions: %+v", name, p.Filesystem.WriteRestrictions)
+		}
+		text, err := ProfileText(p)
+		if err != nil {
+			t.Fatalf("ProfileText(%s) failed: %v", name, err)
+		}
+		if !strings.Contains(text, "(deny process-exec") || !strings.Contains(text, strings.ReplaceAll(roDir, `\`, `\\`)) {
+			t.Errorf("%s rendered profile lost DenyExec:\n%s", name, text)
+		}
+		if !strings.Contains(text, "(require-not (require-all") || !strings.Contains(text, strings.ReplaceAll(rwDir, `\`, `\\`)) {
+			t.Errorf("%s rendered profile lost WriteRestrictions:\n%s", name, text)
+		}
+	}
+}

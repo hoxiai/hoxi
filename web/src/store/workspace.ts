@@ -141,6 +141,7 @@ export type {
 export type {
   DataProfileItem,
   DataProfileKind,
+  DataProfileTestResult,
   DataProfileUpsertPayload,
   RemoteHostItem,
   RemoteHostProbeResponse,

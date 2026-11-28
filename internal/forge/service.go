@@ -48,7 +48,7 @@ func NewService() *Service {
 	return &Service{ghPath: "gh", timeout: defaultTimeout}
 }
 
-// RegisterRoutes mounts the read-only pull request status endpoints.
+// RegisterRoutes mounts the pull request endpoints.
 func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/forge/pr", s.handlePullRequest)
 	mux.HandleFunc("/api/hoxi/forge/pr/detail", s.handlePullRequestDetail)
