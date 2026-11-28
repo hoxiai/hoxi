@@ -749,3 +749,48 @@ func TestTunnelHandlesLargeBurstRequestBody(t *testing.T) {
 		t.Fatalf("status = %d, want 200", resp.Status)
 	}
 }
+
+func TestAutoRelayStopsOnUnauthorizedOrForbidden(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		http.Error(w, `{"code":401,"msg":"unauthorized"}`, http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(Options{
+		Store:           NewStore(filepath.Join(t.TempDir(), "tunnel.json")),
+		DefaultRelayURL: srv.URL,
+	})
+	mgr.Start()
+	defer mgr.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mgr.mu.Lock()
+		done := mgr.done
+		mgr.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+				goto settled
+			default:
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("expected autoRegisterAndRun goroutine to exit promptly on HTTP 401")
+settled:
+	mu.Lock()
+	gotHits := hits
+	mu.Unlock()
+	if gotHits != 1 {
+		t.Fatalf("expected single /api/tunnel/pair/auto attempt on 401, got %d", gotHits)
+	}
+	if st := mgr.Status(); st.Enabled || st.State != StateDisabled {
+		t.Fatalf("unexpected status after 401: %+v", st)
+	}
+}
