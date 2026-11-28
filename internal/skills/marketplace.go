@@ -109,7 +109,7 @@ type MarketplaceService struct {
 func NewMarketplaceService(baseURL string, client *http.Client) *MarketplaceService {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
-		baseURL = hoxipaths.ServerBaseURL()
+		baseURL = hoxipaths.AuthBaseURL()
 	}
 	if client == nil {
 		client = &http.Client{Timeout: marketplaceTimeout}

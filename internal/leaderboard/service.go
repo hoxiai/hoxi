@@ -32,7 +32,7 @@ type Service struct {
 func NewService(baseURL string, client *http.Client) *Service {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
-		baseURL = hoxipaths.ServerBaseURL()
+		baseURL = hoxipaths.AuthBaseURL()
 	}
 	if client == nil {
 		client = &http.Client{

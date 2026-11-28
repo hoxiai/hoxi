@@ -13,6 +13,8 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-hoxi-notary}"
 SIGN_IDENTITY=""
 BUILD_VERSION="${HOXI_BUILD_VERSION:-}"
 TARGET_ARCH="${HOXI_TARGET_ARCH:-}"
+BUILD_REGION="${HOXI_BUILD_REGION:-}"
+BUILD_AUTH_URL="${HOXI_BUILD_AUTH_URL:-}"
 EXTRA_WAILS_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -25,6 +27,11 @@ while [[ $# -gt 0 ]]; do
     --arch)
       [[ $# -ge 2 && -n "$2" ]] || { echo "--arch requires a value (arm64 or amd64)" >&2; exit 1; }
       TARGET_ARCH="$2"
+      shift 2
+      ;;
+    --region)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "--region requires a value (global or cn)" >&2; exit 1; }
+      BUILD_REGION="$2"
       shift 2
       ;;
     --release-only)
@@ -409,6 +416,27 @@ if [[ "${BUILD_DEV}" -eq 0 && -d "build/bin/Hoxi Dev.app" ]]; then
   mv "build/bin/Hoxi Dev.app" "${STAGE_DIR}/Hoxi Dev.app"
 fi
 
+REGION_LDFLAGS=""
+if [[ -n "${BUILD_REGION}" ]]; then
+  case "${BUILD_REGION}" in
+    cn|CN|zh-CN|zh_CN|china)
+      BUILD_REGION="cn"
+      REGION_LDFLAGS=" -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultServerRegion=cn -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultAuthBaseURL=${BUILD_AUTH_URL:-https://hoxi.ai}"
+      ;;
+    global|GLOBAL|intl)
+      BUILD_REGION="global"
+      REGION_LDFLAGS=" -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultServerRegion=global"
+      if [[ -n "${BUILD_AUTH_URL}" ]]; then
+        REGION_LDFLAGS="${REGION_LDFLAGS} -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultAuthBaseURL=${BUILD_AUTH_URL}"
+      fi
+      ;;
+    *)
+      echo "Unsupported --region value: ${BUILD_REGION} (expected global or cn)" >&2
+      exit 1
+      ;;
+  esac
+fi
+
 if [[ "${BUILD_DEV}" -eq 1 ]]; then
   echo "🔨 Building Local Development App (Hoxi Dev.app with DevTools)..."
   go run github.com/wailsapp/wails/v2/cmd/wails@v2.13.0 build \
@@ -418,7 +446,7 @@ if [[ "${BUILD_DEV}" -eq 1 ]]; then
     -m \
     -nosyncgomod \
     -platform "darwin/${TARGET_ARCH}" \
-    -ldflags "-X github.com/hoxiai/hoxi/internal/app.BuildVariant=dev -X github.com/hoxiai/hoxi/internal/buildinfo.Version=${BUILD_VERSION}" \
+    -ldflags "-X github.com/hoxiai/hoxi/internal/app.BuildVariant=dev -X github.com/hoxiai/hoxi/internal/buildinfo.Version=${BUILD_VERSION}${REGION_LDFLAGS}" \
     "${EXTRA_WAILS_ARGS[@]+"${EXTRA_WAILS_ARGS[@]}"}"
 
   if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -430,7 +458,7 @@ if [[ "${BUILD_DEV}" -eq 1 ]]; then
 fi
 
 if [[ "${BUILD_RELEASE}" -eq 1 ]]; then
-  echo "🚀 Building Production Release App (Hoxi.app)..."
+  echo "🚀 Building Production Release App (Hoxi.app${BUILD_REGION:+ · region=${BUILD_REGION}})..."
   go run github.com/wailsapp/wails/v2/cmd/wails@v2.13.0 build \
     -clean \
     -skipbindings \
@@ -438,7 +466,7 @@ if [[ "${BUILD_RELEASE}" -eq 1 ]]; then
     -m \
     -nosyncgomod \
     -platform "darwin/${TARGET_ARCH}" \
-    -ldflags "-X github.com/hoxiai/hoxi/internal/app.BuildVariant=release -X github.com/hoxiai/hoxi/internal/buildinfo.Version=${BUILD_VERSION}" \
+    -ldflags "-X github.com/hoxiai/hoxi/internal/app.BuildVariant=release -X github.com/hoxiai/hoxi/internal/buildinfo.Version=${BUILD_VERSION}${REGION_LDFLAGS}" \
     "${EXTRA_WAILS_ARGS[@]+"${EXTRA_WAILS_ARGS[@]}"}"
 
   if [[ "$(uname -s)" == "Darwin" ]]; then

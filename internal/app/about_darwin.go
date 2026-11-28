@@ -7,7 +7,7 @@ package app
 
 #include <stdlib.h>
 
-void hoxi_about_install(const char* applicationName, const char* version);
+void hoxi_about_install(const char* applicationName, const char* version, const char* websiteURL);
 void hoxi_emit_desktop_intent(void);
 */
 import "C"
@@ -17,12 +17,14 @@ import (
 	"unsafe"
 )
 
-func installNativeAbout(applicationName, version string) {
+func installNativeAbout(applicationName, version, websiteURL string) {
 	cName := C.CString(applicationName)
 	defer C.free(unsafe.Pointer(cName))
 	cVersion := C.CString(version)
 	defer C.free(unsafe.Pointer(cVersion))
-	C.hoxi_about_install(cName, cVersion)
+	cWebsite := C.CString(websiteURL)
+	defer C.free(unsafe.Pointer(cWebsite))
+	C.hoxi_about_install(cName, cVersion, cWebsite)
 }
 
 func emitDesktopIntent(ctx context.Context) {

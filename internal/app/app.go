@@ -461,7 +461,7 @@ func Run(distFS fs.FS) {
 			WindowIsTranslucent:  false,
 			About: &mac.AboutInfo{
 				Title:   identity.Title,
-				Message: "Native command center for parallel AI engineering.\nMany agents. One workspace.\nhttps://hoxi.ai",
+				Message: "Native command center for parallel AI engineering.\nMany agents. One workspace.\n" + hoxipaths.ServerBaseURL(),
 				Icon:    appIconBytes,
 			},
 		},
@@ -600,7 +600,7 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	if a.notifier != nil {
 		a.notifier.Start()
 	}
-	installNativeAbout(a.identity.Title, buildinfo.Version)
+	installNativeAbout(a.identity.Title, buildinfo.Version, hoxipaths.ServerBaseURL())
 	installNativeWebViewDownloads()
 	for _, link := range launchURLs(os.Args[1:]) {
 		a.onURLOpen(link) // Windows: Hoxi was started by opening a hoxi:// link

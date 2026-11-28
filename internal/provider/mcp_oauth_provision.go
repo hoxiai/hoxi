@@ -61,7 +61,7 @@ func (g *Service) persistMCPOAuthProvisioning(
 		resolvedBaseURL = strings.TrimSpace(sess.hintBaseURL)
 	}
 	if resolvedBaseURL == "" {
-		resolvedBaseURL = deriveGatewayAPIBaseURLFromSite(hoxipaths.ServerBaseURL())
+		resolvedBaseURL = deriveGatewayAPIBaseURLFromSite(hoxipaths.AuthBaseURL())
 	}
 	if resolvedBaseURL == "" {
 		resolvedBaseURL = "https://api.hoxi.ai/v1"

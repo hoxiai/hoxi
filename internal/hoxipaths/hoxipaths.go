@@ -157,10 +157,13 @@ func ServerBaseURL() string {
 	return DefaultServerBaseURL
 }
 
-// AuthBaseURL returns the configured Hoxi account/auth server base URL without
-// a trailing slash. When HOXI_AUTH_URL is unset, an explicit HOXI_SERVER_URL
-// override wins (so local dev/self-hosted servers keep auth co-located),
-// followed by build-time DefaultAuthBaseURL, then ServerBaseURL().
+// AuthBaseURL returns the configured Hoxi account/auth/cloud API base URL without
+// a trailing slash. Precedence:
+//  1. Explicit HOXI_AUTH_URL override
+//  2. Explicit HOXI_SERVER_URL override (keeps local dev / custom self-hosted co-located)
+//  3. Build-time DefaultAuthBaseURL override
+//  4. Canonical official auth origin (https://hoxi.ai), even when HOXI_REGION=cn
+//     routes regional website/downloads/updates/telemetry to https://hoxi.work.
 func AuthBaseURL() string {
 	if custom := strings.TrimRight(env("HOXI_AUTH_URL"), "/"); custom != "" {
 		return custom
@@ -171,7 +174,7 @@ func AuthBaseURL() string {
 	if buildAuth := strings.TrimRight(strings.TrimSpace(DefaultAuthBaseURL), "/"); buildAuth != "" {
 		return buildAuth
 	}
-	return ServerBaseURL()
+	return DefaultServerBaseURL
 }
 
 // OfficialServerBaseURLs returns the canonical official Hoxi origins that share

@@ -7,7 +7,11 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { normalizeVersion } from "./release-artifact.mjs";
 
-const OFFICIAL_CDN_BASES = ["https://cdn.hoxi.dev/hoxi-desktop"];
+const OFFICIAL_CDN_BASES = [
+  "https://cdn.hoxi.dev/hoxi-desktop",
+  "https://cdn.hoxi.work/hoxi-desktop",
+];
+const OFFICIAL_FEED_ORIGINS = new Set(["https://hoxi.ai", "https://hoxi.work"]);
 
 export function httpsURL(value) {
   const url = new URL(value);
@@ -46,7 +50,7 @@ export function sparkleConfig(env = process.env) {
   if (values.every((value) => !value)) return null;
   assert.ok(values.every(Boolean), "Partial Sparkle config: DIR, PUBLIC_KEY and FEED_URL are all required");
   const feedURL = httpsURL(values[2]);
-  assert.equal(new URL(feedURL).origin, "https://hoxi.ai", "Feed must be an explicit official hoxi.ai route");
+  assert.ok(OFFICIAL_FEED_ORIGINS.has(new URL(feedURL).origin), "Feed must be an explicit official hoxi.ai or hoxi.work route");
   assert.notEqual(new URL(feedURL).pathname, "/", "Feed must specify a route");
   return { dir: path.resolve(values[0]), publicKey: base64(values[1], 32), feedURL };
 }

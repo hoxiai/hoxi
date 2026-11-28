@@ -13,6 +13,8 @@ param(
   [string]$Version = "",
   [ValidateSet("amd64", "arm64")]
   [string]$Arch = "amd64",
+  [ValidateSet("", "global", "cn")]
+  [string]$Region = "",
   [switch]$BundleOpenCode,
   [switch]$SkipInstaller
 )
@@ -310,10 +312,22 @@ try {
     & "$PSScriptRoot/sign-windows.ps1" "build/windows/installer/tmp/opencode.exe"
   }
 
+  $EffectiveRegion = if (-not [string]::IsNullOrWhiteSpace($Region)) { $Region.Trim().ToLowerInvariant() } elseif (-not [string]::IsNullOrWhiteSpace($env:HOXI_BUILD_REGION)) { $env:HOXI_BUILD_REGION.Trim().ToLowerInvariant() } else { "" }
+  $RegionLdflags = ""
+  if ($EffectiveRegion -eq "cn") {
+    $AuthUrl = if (-not [string]::IsNullOrWhiteSpace($env:HOXI_BUILD_AUTH_URL)) { $env:HOXI_BUILD_AUTH_URL.Trim() } else { "https://hoxi.ai" }
+    $RegionLdflags = " -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultServerRegion=cn -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultAuthBaseURL=$AuthUrl"
+  } elseif ($EffectiveRegion -eq "global") {
+    $RegionLdflags = " -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultServerRegion=global"
+    if (-not [string]::IsNullOrWhiteSpace($env:HOXI_BUILD_AUTH_URL)) {
+      $RegionLdflags += " -X github.com/hoxiai/hoxi/internal/hoxipaths.DefaultAuthBaseURL=$($env:HOXI_BUILD_AUTH_URL.Trim())"
+    }
+  }
+
   # Ensure NSIS (makensis) is on PATH when building the installer
   $WailsArgs = @(
     "build", "-platform", $Platform, "-s", "-m", "-nosyncgomod",
-    "-ldflags", "-X github.com/hoxiai/hoxi/internal/app.BuildVariant=release -X github.com/hoxiai/hoxi/internal/buildinfo.Version=$Version"
+    "-ldflags", "-X github.com/hoxiai/hoxi/internal/app.BuildVariant=release -X github.com/hoxiai/hoxi/internal/buildinfo.Version=$Version$RegionLdflags"
   )
   if (-not $SkipInstaller) {
     if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {

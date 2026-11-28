@@ -5,6 +5,7 @@
 
 static NSString *hoxiAboutApplicationName;
 static NSString *hoxiAboutVersion;
+static NSString *hoxiAboutWebsiteURL;
 
 @interface HoxiAboutHandler : NSObject
 - (void)showHoxiAbout:(id)sender;
@@ -39,11 +40,16 @@ static NSString *hoxiAboutVersion;
     }];
     [credits appendAttributedString:taglineText];
     [taglineText release];
-    NSAttributedString *website = [[NSAttributedString alloc] initWithString:@"\n\nhoxi.ai" attributes:@{
+    NSString *siteURLString = (hoxiAboutWebsiteURL != nil && [hoxiAboutWebsiteURL length] > 0)
+        ? hoxiAboutWebsiteURL
+        : @"https://hoxi.ai";
+    NSURL *siteURL = [NSURL URLWithString:siteURLString] ?: [NSURL URLWithString:@"https://hoxi.ai"];
+    NSString *siteHost = siteURL.host ?: @"hoxi.ai";
+    NSAttributedString *website = [[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:siteHost] attributes:@{
         NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium],
         NSForegroundColorAttributeName: [NSColor linkColor],
         NSParagraphStyleAttributeName: paragraph,
-        NSLinkAttributeName: [NSURL URLWithString:@"https://hoxi.ai"],
+        NSLinkAttributeName: siteURL,
     }];
     [credits appendAttributedString:website];
     [website release];
@@ -83,12 +89,16 @@ static void hoxi_about_apply_menu_patch(void) {
     }
 }
 
-void hoxi_about_install(const char *applicationName, const char *version) {
+void hoxi_about_install(const char *applicationName, const char *version, const char *websiteURL) {
     @autoreleasepool {
         [hoxiAboutApplicationName release];
         [hoxiAboutVersion release];
+        [hoxiAboutWebsiteURL release];
         hoxiAboutApplicationName = applicationName != NULL ? [[NSString alloc] initWithUTF8String:applicationName] : @"Hoxi";
         hoxiAboutVersion = version != NULL ? [[NSString alloc] initWithUTF8String:version] : @"";
+        hoxiAboutWebsiteURL = (websiteURL != NULL && websiteURL[0] != '\0')
+            ? [[NSString alloc] initWithUTF8String:websiteURL]
+            : @"https://hoxi.ai";
         dispatch_async(dispatch_get_main_queue(), ^{
             hoxi_about_apply_menu_patch();
         });

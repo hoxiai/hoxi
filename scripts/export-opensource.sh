@@ -2,7 +2,7 @@
 # Export a standalone, clean-room snapshot of Hoxi (pure Code mode + mobile/).
 # `hoxiai/hoxi` is developed upstream-first directly on `main`; this helper
 # remains available for producing clean-room archives or verifying that local
-# untracked extensions (work/, client/, site/, .ai/, verify.sh, go.work*,
+# untracked extensions (work/, client/, site/, site-cn/, .ai/, verify.sh, go.work*,
 # internal/app/work_bridge.go) stay fully isolated from the open-source tree.
 set -euo pipefail
 
@@ -62,6 +62,7 @@ rsync -a --delete \
   --exclude='/client/' \
   --exclude='/mobile/' \
   --exclude='/site/' \
+  --exclude='/site-cn/' \
   --exclude='/.ai/' \
   --exclude='/.agents/' \
   --exclude='/.claude/' \

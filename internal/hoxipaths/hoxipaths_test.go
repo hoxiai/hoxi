@@ -174,22 +174,24 @@ func TestRegionAuthDecouplingAndOfficialOrigins(t *testing.T) {
 		t.Fatalf("default AuthBaseURL() = %q, want %q", got, DefaultServerBaseURL)
 	}
 
-	// CN region selects hoxi.work for both site and auth by default.
+	// CN region routes regional site/downloads/updates/telemetry to hoxi.work,
+	// while defaulting desktop account/models/skills/tools auth plane to hoxi.ai
+	// so endpoints intentionally blocked on hoxi.work never 404.
 	t.Setenv("HOXI_REGION", "cn")
 	if got := ServerBaseURL(); got != DefaultCNServerBaseURL {
 		t.Fatalf("HOXI_REGION=cn ServerBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
 	}
-	if got := AuthBaseURL(); got != DefaultCNServerBaseURL {
-		t.Fatalf("HOXI_REGION=cn AuthBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
+	if got := AuthBaseURL(); got != DefaultServerBaseURL {
+		t.Fatalf("HOXI_REGION=cn AuthBaseURL() = %q, want %q", got, DefaultServerBaseURL)
 	}
 
-	// Dedicated HOXI_AUTH_URL decouples account auth from the regional site endpoint.
-	t.Setenv("HOXI_AUTH_URL", "https://hoxi.ai/")
+	// Explicit HOXI_AUTH_URL can still override auth origin (e.g. to hoxi.work).
+	t.Setenv("HOXI_AUTH_URL", "https://hoxi.work/")
 	if got := ServerBaseURL(); got != DefaultCNServerBaseURL {
 		t.Fatalf("split ServerBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
 	}
-	if got := AuthBaseURL(); got != DefaultServerBaseURL {
-		t.Fatalf("split AuthBaseURL() = %q, want %q", got, DefaultServerBaseURL)
+	if got := AuthBaseURL(); got != DefaultCNServerBaseURL {
+		t.Fatalf("explicit HOXI_AUTH_URL AuthBaseURL() = %q, want %q", got, DefaultCNServerBaseURL)
 	}
 
 	// Build-time CN region + dedicated auth default works when env overrides are unset,

@@ -21,6 +21,7 @@ FORBIDDEN_DIR_PREFIXES = (
     'work/',
     'client/',
     'site/',
+    'site-cn/',
     '.agents/',
     '.claude/',
     '.opencode/',

@@ -440,7 +440,11 @@ test("Sparkle is opt-in, rejects partial config and only accepts explicit offici
   const env = { HOXI_SPARKLE_DIR: "/tmp/sdk", HOXI_SPARKLE_PUBLIC_KEY: sparkle.publicKey,
     HOXI_SPARKLE_FEED_URL: sparkle.feedURL };
   assert.equal(sparkleConfig(env).feedURL, sparkle.feedURL);
-  for (const url of ["http://hoxi.ai/feed", "https://other.test/feed", "https://hoxi.ai/", "https://user@hoxi.ai/feed"]) {
+  assert.equal(
+    sparkleConfig({ ...env, HOXI_SPARKLE_FEED_URL: "https://hoxi.work/api/hoxi/appcast.xml" }).feedURL,
+    "https://hoxi.work/api/hoxi/appcast.xml",
+  );
+  for (const url of ["http://hoxi.ai/feed", "http://hoxi.work/feed", "https://other.test/feed", "https://hoxi.ai/", "https://hoxi.work/", "https://user@hoxi.ai/feed"]) {
     assert.throws(() => sparkleConfig({ ...env, HOXI_SPARKLE_FEED_URL: url }));
   }
   assert.throws(() => sparkleConfig({ ...env, HOXI_SPARKLE_PUBLIC_KEY: "bad" }), /32 bytes/);
