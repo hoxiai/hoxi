@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { Bot, Square } from "lucide-solid";
+import { Bot, ShieldAlert, Square } from "lucide-solid";
 import {
   resolveSubagentTitle,
   stripSubagentTitleSuffix,
@@ -11,6 +11,10 @@ import type { SessionInfo } from "../../services/sse-types";
 import { ArcSpinner, Spinner } from "../icons";
 import { t } from "../../i18n";
 import { badgeFor } from "./left-nav-helpers";
+import {
+  isQuickApprovalPopoverOpen,
+  toggleQuickApprovalPopover,
+} from "../approval/QuickApprovalPopover";
 import {
   formatCompactRelativeTime,
   formatExactTime,
@@ -33,6 +37,9 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
   const status = () => workspace.statusBySession[props.session.id]?.type;
   const isBusy = () => status() === "busy" || status() === "retry";
   const badge = () => badgeFor(props.session.id, props.pendingSessions, status());
+  const canQuickReview = () => badge() === "approval" && !props.active;
+  const quickReviewOpen = () =>
+    canQuickReview() && isQuickApprovalPopoverOpen({ sessionID: props.session.id });
 
   createEffect(() => {
     if (props.active && workspace.unreadCompletedBySession[props.session.id]) {
@@ -90,9 +97,11 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
       ref={rowRef}
       data-subagent-row={props.session.id}
       class={`group/subrow relative flex items-center justify-between gap-1 rounded-md px-2 py-1 cursor-pointer min-w-0 overflow-hidden transition-colors duration-120 ${
-        props.active
-          ? "bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium"
-          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]"
+        quickReviewOpen()
+          ? "bg-[var(--warn-surface)]/65 text-[var(--text-primary)] ring-1 ring-[var(--warn-border)]"
+          : props.active
+            ? "bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium"
+            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]"
       }`}
       onClick={() => props.onSelect()}
     >
@@ -100,7 +109,28 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
         <Show
           when={badge() !== "approval"}
           fallback={
-            <span class="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--warn)] animate-pulse" />
+            <Show
+              when={canQuickReview()}
+              fallback={
+                <span class="shrink-0 w-1.5 h-1.5 rounded-full bg-[var(--warn)] animate-pulse" />
+              }
+            >
+              <button
+                type="button"
+                aria-label={t("leftNav.quickReviewTooltip")}
+                aria-expanded={quickReviewOpen()}
+                title={t("leftNav.quickReviewTooltip")}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  if (rowRef) {
+                    toggleQuickApprovalPopover(rowRef, { sessionID: props.session.id });
+                  }
+                }}
+                class="inline-flex h-4 w-4 -ml-1 shrink-0 items-center justify-center rounded hover:bg-[var(--warn)]/15 transition-colors cursor-pointer"
+              >
+                <span class="w-1.5 h-1.5 rounded-full bg-[var(--warn)] animate-pulse" />
+              </button>
+            </Show>
           }
         >
           <Bot
@@ -123,7 +153,7 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
 
       <div
         class={`flex items-center gap-1 shrink-0 text-[11px] font-mono transition-opacity duration-120 ease-out ${
-          isBusy()
+          isBusy() || canQuickReview()
             ? "group-hover/subrow:opacity-0 group-hover/subrow:invisible"
             : ""
         }`}
@@ -154,27 +184,46 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
         </Show>
       </div>
 
-      <Show when={isBusy()}>
+      <Show when={isBusy() || canQuickReview()}>
         <div
           class="absolute right-1 top-1/2 -translate-y-1/2 flex items-center z-10 invisible opacity-0 pointer-events-none group-hover/subrow:visible group-hover/subrow:opacity-100 group-hover/subrow:pointer-events-auto transition-opacity duration-120 ease-out"
           onClick={(ev) => ev.stopPropagation()}
         >
-          <div class="session-action-glass flex items-center rounded-md px-1 py-0.5">
-            <button
-              type="button"
-              disabled={stopping()}
-              onClick={(ev) => void handleStop(ev)}
-              class="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-surface)] transition-colors cursor-pointer disabled:opacity-50"
-              title={t("leftNav.stopTooltip")}
-            >
-              <Show
-                when={!stopping()}
-                fallback={<Spinner class="w-2.5 h-2.5 text-[var(--danger-text)]" />}
+          <div class="session-action-glass flex items-center gap-0.5 rounded-md px-1 py-0.5">
+            <Show when={canQuickReview()}>
+              <button
+                type="button"
+                aria-expanded={quickReviewOpen()}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  if (rowRef) {
+                    toggleQuickApprovalPopover(rowRef, { sessionID: props.session.id });
+                  }
+                }}
+                class="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--warn-text)] hover:bg-[var(--warn-surface)] transition-colors cursor-pointer"
+                title={t("leftNav.quickReviewTooltip")}
               >
-                <Square size={8.5} class="shrink-0 fill-current" />
-              </Show>
-              <span>{t("leftNav.stopSession")}</span>
-            </button>
+                <ShieldAlert size={10} class="shrink-0" />
+                <span>{t("leftNav.quickReviewShort")}</span>
+              </button>
+            </Show>
+            <Show when={isBusy()}>
+              <button
+                type="button"
+                disabled={stopping()}
+                onClick={(ev) => void handleStop(ev)}
+                class="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--danger-text)] hover:bg-[var(--danger-surface)] transition-colors cursor-pointer disabled:opacity-50"
+                title={t("leftNav.stopTooltip")}
+              >
+                <Show
+                  when={!stopping()}
+                  fallback={<Spinner class="w-2.5 h-2.5 text-[var(--danger-text)]" />}
+                >
+                  <Square size={8.5} class="shrink-0 fill-current" />
+                </Show>
+                <span>{t("leftNav.stopSession")}</span>
+              </button>
+            </Show>
           </div>
         </div>
       </Show>

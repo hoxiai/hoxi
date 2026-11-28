@@ -231,3 +231,22 @@ export function deleteCachedProjectSessions(directory: string): void {
   if (!key) return;
   cachedProjectSessionsByDir.delete(key);
 }
+
+/** Looks up a session across the active project and any cached background project lists. */
+export function findCachedSessionByID(sessionID: string | null | undefined): SessionInfo | undefined {
+  const clean = sessionID?.trim();
+  if (!clean) return undefined;
+  const active = workspace.sessions.find((s) => s.id === clean);
+  if (active) return active;
+  const indexed = workspace.sessionIndex[clean];
+  const preferredDir = normalizeFolderPath(stripWorktreePath(indexed?.directory));
+  if (preferredDir) {
+    const preferredHit = cachedProjectSessionsByDir.get(preferredDir)?.find((s) => s.id === clean);
+    if (preferredHit) return preferredHit;
+  }
+  for (const list of cachedProjectSessionsByDir.values()) {
+    const hit = list.find((s) => s.id === clean);
+    if (hit) return hit;
+  }
+  return undefined;
+}

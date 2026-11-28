@@ -16,6 +16,7 @@ import {
 } from "lucide-solid";
 import type { PermissionRequest } from "../../services/sse-types";
 import {
+  approvalRequestDirectory,
   errorMessageOf,
   explainPermissionRequest,
   isDestructivePermissionRequest,
@@ -100,8 +101,7 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
         ? props.request.metadata.worktree.trim()
         : "";
     if (metaWt) return metaWt;
-    const sess = workspace.sessions.find((s) => s.id === props.request.sessionID);
-    return sess?.directory || workspace.rootDir || "";
+    return approvalRequestDirectory(props.request) || workspace.rootDir || "";
   });
   const approvalReason = createMemo(() =>
     explainPermissionRequest(props.request, { worktree: sessionWorktree() })

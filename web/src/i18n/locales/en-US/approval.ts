@@ -146,4 +146,13 @@ export const approval = {
   reasonOpaqueShell: "Dynamic shell syntax cannot be verified statically before execution",
   reasonRemoteSSH: "Connects to a remote host over SSH",
   reasonModePolicy: "Requires confirmation under the current approval mode or tool rule",
+  quickReviewTitle: "Quick Review",
+  quickReviewOpenSession: "Open session",
+  quickReviewPrev: "Previous request",
+  quickReviewNext: "Next request",
+  quickReviewHighRiskHint: "High-risk action — verify full context before allowing",
+  quickReviewViewContext: "View context",
+  quickReviewQuestionHint: "This session is waiting for your input in context",
+  quickReviewGoAnswer: "Go to session to answer",
+  quickReviewMoreQuestions: "+{count} more questions",
 };

@@ -1,6 +1,6 @@
 // web/src/components/layout/LeftNav.tsx
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { Clock, FolderPlus, Plus, RefreshCw, Search } from "lucide-solid";
+import { ArrowUpRight, Clock, FolderPlus, Plus, RefreshCw, Search } from "lucide-solid";
 import {
   archiveSession,
   createProjectSessionLists,
@@ -35,6 +35,11 @@ import SingleProjectNavView from "./SingleProjectNavView";
 import { AttentionNavView, RecentTasksNavView, RunningNavView } from "./CrossProjectNavView";
 import UserAccountMenu from "./UserAccountMenu";
 import SidebarModeMenu from "./SidebarModeMenu";
+import QuickApprovalPopover, {
+  closeQuickApprovalPopover,
+  isQuickApprovalPopoverOpen,
+  toggleQuickApprovalPopover,
+} from "../approval/QuickApprovalPopover";
 import { t } from "../../i18n";
 import { matchesProjectSessionSearch } from "./session-search";
 import { isWorkSurface, surfaceExtension } from "./surface-extension";
@@ -49,6 +54,7 @@ export default function LeftNav() {
   const [creatingGlobal, setCreatingGlobal] = createSignal(false);
   const [syncingLists, setSyncingLists] = createSignal(false);
   let searchInputRef: HTMLInputElement | undefined;
+  let pendingBannerRef: HTMLDivElement | undefined;
   const codeExtraView = () => surfaceExtension.codeSidebarExtraView;
   const codeExtraActive = () => !isWorkSurface() && Boolean(codeExtraView()?.active());
 
@@ -521,30 +527,58 @@ export default function LeftNav() {
           </div>
         }
       >
-      {/* Pending Approvals Quick Entry */}
+      {/* Pending Approvals Quick Entry (in-place review popover + optional jump) */}
       <Show when={hasUnfocusedPendingApproval() && !(workspace.sidebarNavTab === "projects" && workspace.sidebarProjectMode === "attention")}>
         <div class="pl-1.5 pr-2.5 pb-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              focusFirstAttentionSession(undefined, undefined, { surface: "code" });
-              const root = normalizeFolderPath(workspace.rootDir);
-              if (root && !isInvalidProjectPath(root) && !isDefaultWorkspacePath(root)) {
-                setExpandedProjects((prev) => (prev.has(root) ? prev : new Set([...prev, root])));
-              }
-            }}
-            class="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--status-warning)]/30 bg-[var(--status-warning)]/10 hover:bg-[var(--status-warning)]/15 px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors cursor-pointer"
+          <div
+            ref={pendingBannerRef}
+            class={`w-full flex items-center rounded-lg border transition-colors overflow-hidden ${
+              isQuickApprovalPopoverOpen({ surface: "code", unfocusedOnly: true })
+                ? "border-[var(--status-warning)]/60 bg-[var(--status-warning)]/15"
+                : "border-[var(--status-warning)]/30 bg-[var(--status-warning)]/10"
+            }`}
           >
-            <span class="inline-flex items-center gap-2 min-w-0">
-              <span class="h-2 w-2 rounded-full bg-[var(--status-warning)] animate-pulse shrink-0" />
-              <span class="font-medium truncate">
-                {t("leftNav.pendingApprovalsBanner", { count: pendingApprovalCount() })}
+            <button
+              type="button"
+              aria-expanded={isQuickApprovalPopoverOpen({ surface: "code", unfocusedOnly: true })}
+              title={t("leftNav.quickReviewTooltip")}
+              onClick={() => {
+                if (pendingBannerRef) {
+                  toggleQuickApprovalPopover(pendingBannerRef, {
+                    surface: "code",
+                    unfocusedOnly: true,
+                  });
+                }
+              }}
+              class="flex-1 min-w-0 flex items-center justify-between gap-2 hover:bg-[var(--status-warning)]/10 pl-2.5 pr-2 py-1.5 text-[12px] text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <span class="inline-flex items-center gap-2 min-w-0">
+                <span class="h-2 w-2 rounded-full bg-[var(--status-warning)] animate-pulse shrink-0" />
+                <span class="font-medium truncate">
+                  {t("leftNav.pendingApprovalsBanner", { count: pendingApprovalCount() })}
+                </span>
               </span>
-            </span>
-            <span class="shrink-0 text-[11px] font-medium text-[var(--status-warning)]">
-              {t("leftNav.viewPendingApprovals")} →
-            </span>
-          </button>
+              <span class="shrink-0 text-[11px] font-medium text-[var(--status-warning)]">
+                {t("leftNav.quickReviewApprovals")}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                closeQuickApprovalPopover();
+                focusFirstAttentionSession(undefined, undefined, { surface: "code" });
+                const root = normalizeFolderPath(workspace.rootDir);
+                if (root && !isInvalidProjectPath(root) && !isDefaultWorkspacePath(root)) {
+                  setExpandedProjects((prev) => (prev.has(root) ? prev : new Set([...prev, root])));
+                }
+              }}
+              title={t("leftNav.viewPendingApprovals")}
+              aria-label={t("leftNav.viewPendingApprovals")}
+              class="inline-flex h-full shrink-0 items-center justify-center border-l border-[var(--status-warning)]/25 px-2 py-1.5 text-[var(--status-warning)] hover:bg-[var(--status-warning)]/15 transition-colors cursor-pointer"
+            >
+              <ArrowUpRight size={13} />
+            </button>
+          </div>
         </div>
       </Show>
 
@@ -715,6 +749,7 @@ export default function LeftNav() {
 
       {/* Bottom Bar: Account Popover + Settings Gear */}
       <UserAccountMenu />
+      <QuickApprovalPopover />
     </aside>
   );
 }

@@ -1,6 +1,6 @@
 // web/src/components/layout/SessionNavItem.tsx
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Bot, ImageDown, Pencil, Square } from "lucide-solid";
+import { Bot, ImageDown, Pencil, ShieldAlert, Square } from "lucide-solid";
 import {
   countRunningSubagents,
   getSubagentVisibleLimit,
@@ -30,6 +30,10 @@ import { fetchPullRequests, type ForgePullRequest } from "../../services/forge";
 import { useCollapsibleDrawerMount } from "./SessionHistory";
 import { SessionRenamePopover } from "./SessionRenamePopover";
 import { SubagentNavRow } from "./SubagentNavRow";
+import {
+  isQuickApprovalPopoverOpen,
+  toggleQuickApprovalPopover,
+} from "../approval/QuickApprovalPopover";
 import {
   formatCompactRelativeTime,
   formatExactTime,
@@ -116,6 +120,9 @@ export function SessionNavItem(props: SessionNavItemProps) {
   const queuedCount = () =>
     workspace.queuedPromptsBySession[props.session.id]?.length ?? 0;
   const badge = () => badgeFor(props.session.id, props.pendingSessions, status());
+  const canQuickReview = () => badge() === "approval" && !isEffectiveActive();
+  const quickReviewOpen = () =>
+    canQuickReview() && isQuickApprovalPopoverOpen({ sessionID: props.session.id });
   const wt = () => workspace.worktreeBySession[props.session.id];
   const [pullRequest, setPullRequest] = createSignal<ForgePullRequest | null>(null);
   let pullRequestGeneration = 0;
@@ -246,13 +253,15 @@ export function SessionNavItem(props: SessionNavItemProps) {
         class={`group/row relative flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 cursor-pointer min-w-0 overflow-hidden transition-colors duration-120 ${
           confirmingDelete()
             ? "bg-[var(--danger-surface)] text-[var(--text-primary)] ring-1 ring-[var(--danger-border)]"
-            : isEffectiveActive()
-              ? "bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium"
-              : expanded() && hasActiveSubagent()
-                ? "bg-[var(--bg-selected)]/45 text-[var(--text-primary)] hover:bg-[var(--bg-selected)]/70"
-                : badge() === "completed"
-                  ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]"
+            : quickReviewOpen()
+              ? "bg-[var(--warn-surface)]/65 text-[var(--text-primary)] ring-1 ring-[var(--warn-border)]"
+              : isEffectiveActive()
+                ? "bg-[var(--bg-selected)] text-[var(--text-primary)] font-medium"
+                : expanded() && hasActiveSubagent()
+                  ? "bg-[var(--bg-selected)]/45 text-[var(--text-primary)] hover:bg-[var(--bg-selected)]/70"
+                  : badge() === "completed"
+                    ? "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]"
         }`}
         onClick={() => {
           if (!editing() && !confirmingDelete()) props.onSelect();
@@ -261,7 +270,28 @@ export function SessionNavItem(props: SessionNavItemProps) {
         <div class="relative flex items-center justify-between gap-1 min-w-0 flex-1">
           <div class="flex items-center gap-1.5 min-w-0 flex-1 mr-1">
             <Show when={badge() === "approval"}>
-              <span class="shrink-0 w-2 h-2 rounded-full bg-[var(--warn)] animate-pulse" />
+              <Show
+                when={canQuickReview()}
+                fallback={
+                  <span class="shrink-0 w-2 h-2 rounded-full bg-[var(--warn)] animate-pulse" />
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={t("leftNav.quickReviewTooltip")}
+                  aria-expanded={quickReviewOpen()}
+                  title={t("leftNav.quickReviewTooltip")}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    if (rowRef) {
+                      toggleQuickApprovalPopover(rowRef, { sessionID: props.session.id });
+                    }
+                  }}
+                  class="inline-flex h-4 w-4 -ml-1 shrink-0 items-center justify-center rounded hover:bg-[var(--warn)]/15 transition-colors cursor-pointer"
+                >
+                  <span class="w-2 h-2 rounded-full bg-[var(--warn)] animate-pulse" />
+                </button>
+              </Show>
             </Show>
             <Show when={badge() === "completed"}>
               <span
@@ -394,6 +424,23 @@ export function SessionNavItem(props: SessionNavItemProps) {
                 }
               >
                 <div class="session-action-glass flex items-center gap-0.5 rounded-lg px-1 py-0.5">
+                  <Show when={canQuickReview()}>
+                    <button
+                      type="button"
+                      aria-expanded={quickReviewOpen()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        if (rowRef) {
+                          toggleQuickApprovalPopover(rowRef, { sessionID: props.session.id });
+                        }
+                      }}
+                      class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--warn-text)] hover:bg-[var(--warn-surface)] transition-colors cursor-pointer"
+                      title={t("leftNav.quickReviewTooltip")}
+                    >
+                      <ShieldAlert size={11} class="shrink-0" />
+                      <span>{t("leftNav.quickReviewShort")}</span>
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="inline-flex h-5 w-5 items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"

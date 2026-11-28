@@ -10,7 +10,7 @@ import {
   type ApprovalPolicyState,
 } from "../services/api";
 import type { AgyHookStatus } from "../services/runner-api";
-import type { PermissionRequest } from "../services/sse-types";
+import type { PermissionRequest, QuestionRequest } from "../services/sse-types";
 export type {
   AgyHookStatus,
   ApprovalAuditEntry,
@@ -454,6 +454,111 @@ export function resolveApprovalRequestSurface(
   const dir = approvalRequestDirectory(req);
   if (dir) return isWorkSurfacePath(dir) ? "work" : "code";
   return resolveSessionSurface({ id: rootID || sid });
+}
+
+export type PendingAttentionItem =
+  | {
+      kind: "permission";
+      key: string;
+      id: string;
+      sessionID: string;
+      subagentSessionID?: string;
+      rootSessionID: string;
+      directory?: string;
+      surface: "code" | "work";
+      request: PermissionRequest;
+    }
+  | {
+      kind: "question";
+      key: string;
+      id: string;
+      sessionID: string;
+      subagentSessionID?: string;
+      rootSessionID: string;
+      directory?: string;
+      surface: "code" | "work";
+      request: QuestionRequest;
+    };
+
+export interface PendingAttentionQuery {
+  surface?: "code" | "work";
+  sessionID?: string;
+  excludeRootSessionID?: string | null;
+}
+
+/** Collects actionable pending permissions and questions matching the requested scope. */
+export function collectActionableAttentionItems(
+  options: PendingAttentionQuery = {}
+): PendingAttentionItem[] {
+  if (workspace.pendingPermissions.length === 0 && workspace.pendingQuestions.length === 0) {
+    return [];
+  }
+  const targetSession = options.sessionID?.trim() || "";
+  const targetRoot = targetSession ? resolveRootSessionID(targetSession) || targetSession : "";
+  const targetIsRoot = Boolean(targetSession && targetSession === targetRoot);
+  const excludedRoot = options.excludeRootSessionID?.trim() || "";
+
+  const matchesScope = (
+    reqSurface: "code" | "work",
+    sid: string,
+    rootID: string,
+    subID?: string
+  ): boolean => {
+    if (options.surface && reqSurface !== options.surface) return false;
+    if (excludedRoot && rootID === excludedRoot) return false;
+    if (!targetSession) return true;
+    if (targetIsRoot) {
+      return rootID === targetSession || sid === targetSession || subID === targetSession;
+    }
+    return subID === targetSession || sid === targetSession;
+  };
+
+  const items: PendingAttentionItem[] = [];
+  for (const p of workspace.pendingPermissions) {
+    if (!p?.id || !isActionableApprovalSession(p.sessionID)) continue;
+    const reqSurface = resolveApprovalRequestSurface(p);
+    const rootID = resolveRootSessionID(p.sessionID) || p.sessionID;
+    const explicitSub =
+      (typeof p.subagentSessionID === "string" && p.subagentSessionID.trim()) ||
+      (typeof p.metadata?.subagentSessionID === "string" && p.metadata.subagentSessionID.trim()) ||
+      undefined;
+    const subID = explicitSub || (p.sessionID !== rootID ? p.sessionID : undefined);
+    if (!matchesScope(reqSurface, p.sessionID, rootID, subID)) continue;
+    items.push({
+      kind: "permission",
+      key: `perm:${p.id}`,
+      id: p.id,
+      sessionID: p.sessionID,
+      subagentSessionID: subID,
+      rootSessionID: rootID,
+      directory: approvalRequestDirectory(p),
+      surface: reqSurface,
+      request: p,
+    });
+  }
+  for (const q of workspace.pendingQuestions) {
+    if (!q?.id || !isActionableApprovalSession(q.sessionID)) continue;
+    const reqSurface = resolveApprovalRequestSurface(q);
+    const rootID = resolveRootSessionID(q.sessionID) || q.sessionID;
+    const explicitSub =
+      typeof q.subagentSessionID === "string" && q.subagentSessionID.trim()
+        ? q.subagentSessionID.trim()
+        : undefined;
+    const subID = explicitSub || (q.sessionID !== rootID ? q.sessionID : undefined);
+    if (!matchesScope(reqSurface, q.sessionID, rootID, subID)) continue;
+    items.push({
+      kind: "question",
+      key: `q:${q.id}`,
+      id: q.id,
+      sessionID: q.sessionID,
+      subagentSessionID: subID,
+      rootSessionID: rootID,
+      directory: approvalRequestDirectory(q),
+      surface: reqSurface,
+      request: q,
+    });
+  }
+  return items;
 }
 
 function resolvePermissionDirectory(req: PermissionRequest): string | undefined {

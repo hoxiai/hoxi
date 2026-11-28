@@ -5,9 +5,10 @@ import unattendedCases from "../../../internal/runner/shellpolicy/testdata/unatt
 import { unattendedCommandDecision } from "../policy/unattended-policy.js";
 import { isOpaquePermissionRequest, isOpaqueShellCommand } from "../policy/opaque-command.js";
 import { hoxiAPI, type ApprovalPolicy } from "../services/api";
-import type { PermissionRequest } from "../services/sse-types";
+import type { PermissionRequest, QuestionRequest } from "../services/sse-types";
 import {
   approvalPolicy,
+  collectActionableAttentionItems,
   explainPermissionRequest,
   grantClassLabel,
   grantableClasses,
@@ -23,6 +24,12 @@ import {
   unattendedGapFor,
   updateToolPermissionRule,
 } from "../store/approval-mode";
+import {
+  deleteCachedProjectSessions,
+  findCachedSessionByID,
+  indexSession,
+  setCachedProjectSessions,
+} from "../store/session-index";
 import { appSettings, setAppSettings } from "../store/settings";
 import { setWorkspace, workspace } from "../store/workspace";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
@@ -575,6 +582,84 @@ describe("opaque command shared fixture", () => {
       }
     } finally {
       setAppSettings({ approvalMode: prevMode });
+    }
+  });
+});
+
+describe("collectActionableAttentionItems and cross-project lookup", () => {
+  it("filters by surface, unfocused root, specific root/subagent session, and excludes archived sessions", () => {
+    const prevPerms = workspace.pendingPermissions;
+    const prevQuestions = workspace.pendingQuestions;
+    const prevSessions = workspace.sessions;
+    const prevArchived = workspace.archivedSessionIDs;
+    const prevIndex = { ...workspace.sessionIndex };
+    try {
+      setWorkspace("archivedSessionIDs", ["ses_archived_root"]);
+      setWorkspace("sessions", [
+        { id: "ses_active_root", title: "Active Root", directory: "/repo-a", surface: "code", time: { created: 1, updated: 1 } },
+      ]);
+      indexSession({ id: "ses_bg_root", title: "BG Root", directory: "/repo-b", surface: "code", time: { created: 1, updated: 1 } });
+      indexSession({ id: "ses_bg_sub1", parentID: "ses_bg_root", title: "BG Sub 1", directory: "/repo-b", surface: "code", time: { created: 1, updated: 1 } });
+      indexSession({ id: "ses_bg_sub2", parentID: "ses_bg_root", title: "BG Sub 2", directory: "/repo-b", surface: "code", time: { created: 1, updated: 1 } });
+      indexSession({ id: "ses_work_root", title: "Work Root", directory: "/work-dir", surface: "work", time: { created: 1, updated: 1 } });
+
+      setCachedProjectSessions("/repo-b", [
+        { id: "ses_bg_root", title: "BG Root Title", directory: "/repo-b", surface: "code", time: { created: 1, updated: 1 } },
+        { id: "ses_bg_sub1", parentID: "ses_bg_root", title: "BG Sub 1 Title", directory: "/repo-b", surface: "code", time: { created: 1, updated: 1 } },
+      ]);
+
+      const perms: PermissionRequest[] = [
+        { id: "per_active", sessionID: "ses_active_root", directory: "/repo-a", surface: "code", permission: "bash", patterns: ["echo a"], metadata: { command: "echo a" }, always: [] },
+        { id: "per_bg_root", sessionID: "ses_bg_root", directory: "/repo-b", surface: "code", permission: "bash", patterns: ["echo b"], metadata: { command: "echo b" }, always: [] },
+        { id: "per_bg_sub1", sessionID: "ses_bg_root", subagentSessionID: "ses_bg_sub1", directory: "/repo-b", surface: "code", permission: "bash", patterns: ["rm -rf dist"], metadata: { command: "rm -rf dist" }, always: [] },
+        { id: "per_work", sessionID: "ses_work_root", directory: "/work-dir", surface: "work", permission: "bash", patterns: ["echo w"], metadata: { command: "echo w" }, always: [] },
+        { id: "per_arch", sessionID: "ses_archived_root", directory: "/repo-b", surface: "code", permission: "bash", patterns: ["echo x"], metadata: { command: "echo x" }, always: [] },
+      ];
+      const questions: QuestionRequest[] = [
+        { id: "que_bg_sub2", sessionID: "ses_bg_sub2", directory: "/repo-b", surface: "code", questions: [{ question: "Pick one?", header: "Choice", options: [{ label: "A", description: "" }] }] },
+      ];
+      setWorkspace("pendingPermissions", perms);
+      setWorkspace("pendingQuestions", questions);
+
+      // Banner unfocused scope on code surface excludes active root, work surface, and archived sessions.
+      const unfocused = collectActionableAttentionItems({
+        surface: "code",
+        excludeRootSessionID: "ses_active_root",
+      });
+      assertDeepEqual(
+        unfocused.map((i) => i.key),
+        ["perm:per_bg_root", "perm:per_bg_sub1", "q:que_bg_sub2"]
+      );
+
+      // Root session scope includes both root and child subagent requests.
+      const bgRootItems = collectActionableAttentionItems({ sessionID: "ses_bg_root" });
+      assertDeepEqual(
+        bgRootItems.map((i) => i.key),
+        ["perm:per_bg_root", "perm:per_bg_sub1", "q:que_bg_sub2"]
+      );
+
+      // Subagent scope isolates strictly to that subagent (no sibling/parent bleed).
+      assertDeepEqual(
+        collectActionableAttentionItems({ sessionID: "ses_bg_sub1" }).map((i) => i.key),
+        ["perm:per_bg_sub1"]
+      );
+      assertDeepEqual(
+        collectActionableAttentionItems({ sessionID: "ses_bg_sub2" }).map((i) => i.key),
+        ["q:que_bg_sub2"]
+      );
+
+      // Cross-project session lookup resolves both active and cached background sessions.
+      assertEqual(findCachedSessionByID("ses_active_root")?.title, "Active Root");
+      assertEqual(findCachedSessionByID("ses_bg_root")?.title, "BG Root Title");
+      assertEqual(findCachedSessionByID("ses_bg_sub1")?.title, "BG Sub 1 Title");
+      assertEqual(findCachedSessionByID("ses_missing"), undefined);
+    } finally {
+      deleteCachedProjectSessions("/repo-b");
+      setWorkspace("pendingPermissions", prevPerms);
+      setWorkspace("pendingQuestions", prevQuestions);
+      setWorkspace("sessions", prevSessions);
+      setWorkspace("archivedSessionIDs", prevArchived);
+      setWorkspace("sessionIndex", prevIndex);
     }
   });
 });

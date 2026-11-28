@@ -1,6 +1,20 @@
 import { render } from "solid-js/web";
 import ApprovalGateCard from "../components/approval/ApprovalGateCard";
+import QuickApprovalPopover, {
+  closeQuickApprovalPopover,
+  isQuickApprovalPopoverOpen,
+  openQuickApprovalPopover,
+} from "../components/approval/QuickApprovalPopover";
 import { t } from "../i18n";
+import { hoxiAPI } from "../services/api";
+import {
+  deleteCachedProjectSessions,
+  indexSession,
+  setCachedProjectSessions,
+  setLeftNavOpen,
+  setWorkspace,
+  workspace,
+} from "../store/workspace";
 import type { PermissionRequest } from "../services/sse-types";
 import "../styles.css";
 
@@ -119,6 +133,160 @@ export async function runBrowserTest(): Promise<string[]> {
       check(exact.includes(t("approval.ruleAlwaysAllow")) === s.ruleAllow, `${s.name}: allow rule shown=${!s.ruleAllow}`);
     }
     results.push(s.always ? `${s.name} offers "${s.always}"` : `${s.name} offers no session grant${s.hint ? " and says why" : ""}`);
+  }
+
+  // QuickApprovalPopover: in-place background review without leaving active session
+  const anchor = document.createElement("button");
+  anchor.textContent = "Pending Approvals Anchor";
+  anchor.style.position = "fixed";
+  anchor.style.left = "12px";
+  anchor.style.top = "48px";
+  anchor.style.width = "220px";
+  anchor.style.height = "32px";
+  document.body.appendChild(anchor);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+
+  const repliedCalls: Array<{ id: string; mode: string; dir?: string }> = [];
+  const origReplyPermission = hoxiAPI.replyPermission;
+  const origListAudit = hoxiAPI.listApprovalAudit;
+  hoxiAPI.replyPermission = async (id, mode, dir) => {
+    repliedCalls.push({ id, mode, dir });
+  };
+  hoxiAPI.listApprovalAudit = async () => [];
+
+  setLeftNavOpen(true);
+  setWorkspace({
+    rootDir: "/repo-current",
+    activeSessionID: "ses_current",
+    workspaceModalMode: null,
+    sessions: [
+      { id: "ses_current", title: "Active Work", directory: "/repo-current", surface: "code", time: { created: 1, updated: 1 } },
+    ],
+  });
+  indexSession({ id: "ses_bg_review", title: "Background Build", directory: "/repo-bg", surface: "code", time: { created: 1, updated: 1 } });
+  setCachedProjectSessions("/repo-bg", [
+    { id: "ses_bg_review", title: "Background Build", directory: "/repo-bg", surface: "code", time: { created: 1, updated: 1 } },
+  ]);
+
+  const bgSafe: PermissionRequest = {
+    id: "per_rnr_bg_safe",
+    sessionID: "ses_bg_review",
+    directory: "/repo-bg",
+    surface: "code",
+    permission: "bash",
+    patterns: ["curl https://example.com"],
+    metadata: { command: "curl https://example.com", source: "claude-code" },
+    always: ["curl https://example.com"],
+  };
+  const bgDestructive: PermissionRequest = {
+    id: "per_rnr_bg_rm",
+    sessionID: "ses_bg_review",
+    directory: "/repo-bg",
+    surface: "code",
+    permission: "bash",
+    patterns: ["rm -rf build"],
+    metadata: { command: "rm -rf build", source: "claude-code" },
+    always: ["rm -rf build"],
+  };
+  setWorkspace("pendingPermissions", [bgSafe, bgDestructive]);
+  setWorkspace("pendingQuestions", [
+    {
+      id: "que_bg_choice",
+      sessionID: "ses_bg_review",
+      directory: "/repo-bg",
+      surface: "code",
+      questions: [
+        {
+          question: "Pick deploy strategy?",
+          header: "Deploy",
+          options: [{ label: "Blue/Green", description: "" }, { label: "Canary", description: "" }],
+        },
+      ],
+    },
+  ]);
+
+  const disposePopover = render(() => <QuickApprovalPopover />, host);
+  try {
+    openQuickApprovalPopover(anchor, { surface: "code", unfocusedOnly: true });
+    await frame();
+    await frame();
+
+    const dialog = () => document.querySelector<HTMLElement>('[data-quick-approval-popover="true"]');
+    check(dialog(), "quick approval popover did not mount");
+    check(dialog()!.textContent?.includes("repo-bg"), "popover missing project name");
+    check(dialog()!.textContent?.includes("Background Build"), "popover missing session title");
+    check(dialog()!.textContent?.includes("curl https://example.com"), "popover missing first command");
+    check(dialog()!.textContent?.includes("1 / 3"), "popover missing 1 / 3 pager");
+
+    // Prepending a new permission must NOT drift the item currently under review.
+    const bgPrepended: PermissionRequest = {
+      id: "per_rnr_bg_new",
+      sessionID: "ses_bg_review",
+      directory: "/repo-bg",
+      surface: "code",
+      permission: "bash",
+      patterns: ["sudo reboot"],
+      metadata: { command: "sudo reboot", source: "claude-code" },
+      always: [],
+    };
+    setWorkspace("pendingPermissions", [bgPrepended, bgSafe, bgDestructive]);
+    await frame();
+    check(dialog()!.textContent?.includes("curl https://example.com"), "popover drifted when a new request arrived");
+    check(!dialog()!.textContent?.includes("sudo reboot"), "prepended request hijacked active review card");
+    check(dialog()!.textContent?.includes("2 / 4"), "pager did not update locked item index");
+
+    // Step to destructive item -> high-risk hint shown, no session-always grant.
+    const nextBtn = () => dialog()!.querySelector<HTMLButtonElement>(`button[aria-label="${t("approval.quickReviewNext")}"]`);
+    const prevBtn = () => dialog()!.querySelector<HTMLButtonElement>(`button[aria-label="${t("approval.quickReviewPrev")}"]`);
+    check(nextBtn(), "next pager button missing");
+    nextBtn()!.click();
+    await frame();
+    check(dialog()!.textContent?.includes("rm -rf build"), "did not advance to destructive request");
+    check(dialog()!.textContent?.includes(t("approval.quickReviewHighRiskHint")), "missing high-risk context warning");
+
+    // Step to question item -> preview + Go Answer button only, never Allow Once.
+    nextBtn()!.click();
+    await frame();
+    check(dialog()!.textContent?.includes("Pick deploy strategy?"), "question prompt missing");
+    check(buttonLabels(dialog()!).some((l) => l.includes(t("approval.quickReviewGoAnswer"))), "go-to-session answer button missing");
+    check(!buttonLabels(dialog()!).some((l) => l.includes(t("approval.allowOnce"))), "question item must never show Allow Once");
+
+    // Step back twice to safe command and approve in-place without switching active session.
+    prevBtn()!.click();
+    await frame();
+    prevBtn()!.click();
+    await frame();
+    check(dialog()!.textContent?.includes("curl https://example.com"), "did not navigate back to safe request");
+    const allowBtn = Array.from(dialog()!.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes(t("approval.allowOnce"))
+    );
+    check(allowBtn, "Allow Once button missing on safe request");
+    allowBtn!.click();
+    await frame();
+    await frame();
+    check(repliedCalls.length === 1 && repliedCalls[0].id === "per_rnr_bg_safe" && repliedCalls[0].dir === "/repo-bg", "reply did not target background session directory");
+    check(workspace.activeSessionID === "ses_current", "in-place approval unexpectedly switched active session");
+
+    // Clearing remaining requests auto-closes the popover.
+    setWorkspace("pendingPermissions", []);
+    setWorkspace("pendingQuestions", []);
+    await frame();
+    check(!isQuickApprovalPopoverOpen(), "popover target state did not clear after last request resolved");
+    check(!dialog() || dialog()!.dataset.state === "exit", "popover did not enter exit state after last request resolved");
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    check(!dialog(), "popover did not unmount after exit transition");
+    results.push("quick approval popover reviews in place without drift or session switch");
+  } finally {
+    closeQuickApprovalPopover();
+    disposePopover();
+    host.remove();
+    anchor.remove();
+    hoxiAPI.replyPermission = origReplyPermission;
+    hoxiAPI.listApprovalAudit = origListAudit;
+    deleteCachedProjectSessions("/repo-bg");
+    setWorkspace("pendingPermissions", []);
+    setWorkspace("pendingQuestions", []);
   }
   return results;
 }

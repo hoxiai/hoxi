@@ -145,4 +145,13 @@ export const approval: ApprovalI18n = {
   reasonOpaqueShell: "动态 Shell 语法无法在执行前静态确认影响范围",
   reasonRemoteSSH: "通过 SSH 连接远端主机执行操作",
   reasonModePolicy: "按当前确认模式或工具细项规则需要确认",
+  quickReviewTitle: "原地审阅",
+  quickReviewOpenSession: "前往会话",
+  quickReviewPrev: "上一条请求",
+  quickReviewNext: "下一条请求",
+  quickReviewHighRiskHint: "高危操作，建议核对完整会话上下文后再确认",
+  quickReviewViewContext: "查看上下文",
+  quickReviewQuestionHint: "该会话正在等待你的确认或回答，请前往查看上下文后回复",
+  quickReviewGoAnswer: "前往会话回答",
+  quickReviewMoreQuestions: "另有 {count} 个问题",
 };
