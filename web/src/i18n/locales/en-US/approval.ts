@@ -159,7 +159,6 @@ export const approval = {
   quickReviewPrev: "Previous request",
   quickReviewNext: "Next request",
   quickReviewHighRiskHint: "High-risk action — verify full context before allowing",
-  quickReviewViewContext: "View context",
   quickReviewQuestionHint: "This session is waiting for your input in context",
   quickReviewGoAnswer: "Go to session to answer",
   quickReviewMoreQuestions: "+{count} more questions",

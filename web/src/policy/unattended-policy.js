@@ -12,17 +12,18 @@
 
 import { parseUnattendedScript, INDIRECT_EXPANSION } from "./unattended-shell.js";
 import { inlineScriptTool } from "./script-interpreter.js";
-import { destructiveScanForms } from "./shell-substitution.js";
+import { destructiveScanForms, setInlineGrantableJudge } from "./shell-substitution.js";
 import { isOpaqueShellCommand } from "./opaque-command.js";
 import { ENV_FILE_PATTERN, ENVRC_FILE_PATTERN, KEY_FILE_PATTERN, unwrapSandboxCommand, splitCommandChain, shellWords } from "./permission-policy.js";
 import { hasProtectedGitOutput } from "./git-output.js";
 import { concretizeLiterals, shellExpansionNames } from "./shell-constants.js";
 import { attachedInlineCode } from "./inline-script-arguments.js";
-import { unattendedInlineCodeCategory } from "./inline-script-capability.js";
+import { grantableInlineCodeCategory, unattendedInlineCodeCategory } from "./inline-script-capability.js";
 
 const publishRe = /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:git(?:\s+-C\s+\S+|\s+-c\s+\S+|\s+--git-dir=\S+|\s+--work-tree=\S+)*\s+push|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\.\/)?scripts\/ai-release\.sh)\b/i;
 const sudoRe = /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b/i;
-const egressRe = /\b(?:curl|wget|http)\b[^\n]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
+const egressRe = /(?:^|[;&|(\n'"`]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
+const egressArgRe = /(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)/i;
 const secretRe = new RegExp(/(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.codex)(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.docker\/config\.json|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.config\/(?:gh|gcloud|opencode)(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.local\/share\/opencode(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.(?:netrc|npmrc|pypirc|git-credentials|claude\.json)\b|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.cargo\/credentials|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/Library\/Keychains(?:\/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})\/\.hoxi\/(?:relay-keys|work-apps|dataprofiles|tunnel(?:-dev)?|node-relay(?:-dev)?|auth|cloudflared|pairing|approval-policy|models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|hoxi)\.(?:json|db)\b/.source + "|" + ENV_FILE_PATTERN + "|" + ENVRC_FILE_PATTERN + "|" + KEY_FILE_PATTERN, "i");
 const wrappedRe = /(?:bash|sh|zsh|eval|xargs)\b[^|&;\n]*\b(?:git\s+push|sudo|publish)\b/i;
 
@@ -102,6 +103,8 @@ export function scanUnattendedText(text) {
   if (secretRe.test(text)) return "secret";
   return "";
 }
+
+setInlineGrantableJudge((family, code) => grantableInlineCodeCategory(family, code, scanUnattendedText, secretRe));
 
 export function unattendedDynamicCategory(command) {
   const ctx = { credRef: false, envDump: false, network: false };
@@ -213,7 +216,7 @@ function argvCategory(words) {
     case "terraform": if (argvHas(rest, "apply") || argvHas(rest, "destroy")) return "publish"; break;
     case "kubectl": if (argvHas(rest, "apply") || argvHas(rest, "delete")) return "publish"; break;
     case "helm": if (argvHas(rest, "install") || argvHas(rest, "upgrade")) return "publish"; break;
-    case "curl": case "wget": case "http": if (egressRe.test(words.join(" "))) return "egress"; break;
+    case "curl": case "wget": case "http": if (egressArgRe.test(words.slice(1).join(" "))) return "egress"; break;
     case "hoxi": case "hoxi.exe":
       if (rest.length >= 1 && rest[0].toLowerCase() === "schedule") {
         const sub = (rest[1] || "").toLowerCase();

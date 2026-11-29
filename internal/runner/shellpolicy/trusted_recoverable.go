@@ -139,7 +139,7 @@ func trustedControllableClassesAt(command, workspaceDir string, classes map[stri
 			words = words[1:]
 		}
 		if len(words) == 0 {
-			if isDestructiveCommand(seg) {
+			if isDestructiveCommandStrict(seg) {
 				return false
 			}
 			continue
@@ -148,13 +148,13 @@ func trustedControllableClassesAt(command, workspaceDir string, classes map[stri
 		// before judging the underlying segment.
 		unwrapped, lookupOnly, ok := unwrapCommandPrefixes(words)
 		if !ok {
-			if isDestructiveCommand(seg) {
+			if isDestructiveCommandStrict(seg) {
 				return false
 			}
 			continue
 		}
 		if lookupOnly || len(unwrapped) == 0 {
-			if isDestructiveCommand(seg) {
+			if isDestructiveCommandStrict(seg) {
 				return false
 			}
 			continue
@@ -162,7 +162,7 @@ func trustedControllableClassesAt(command, workspaceDir string, classes map[stri
 		base := filepath.Base(normalizeAbsoluteTool(unwrapped[0]))
 		switch {
 		case base == "cd" || base == "pushd" || base == "popd":
-			if isDestructiveCommand(innerSeg) {
+			if isDestructiveCommandStrict(innerSeg) {
 				return false
 			}
 			if base == "cd" && !controlSeg && cwd != "" && workspaceDir != "" {
@@ -177,17 +177,17 @@ func trustedControllableClassesAt(command, workspaceDir string, classes map[stri
 			if isSafeRemoteSSHSegment(innerSeg) {
 				continue
 			}
-			if !isDestructiveCommand(innerSeg) && !isOpaqueShellCommandWith(innerSeg, cwd, scriptTrustFull) {
+			if !isDestructiveCommandStrict(innerSeg) && !isOpaqueShellCommandWith(innerSeg, cwd, scriptTrustFull) {
 				continue
 			}
 			return false
 		case dataArgInterpreters[base]:
-			if !isDestructiveCommand(innerSeg) && !isOpaqueShellCommandWith(innerSeg, cwd, scriptTrustFull) {
+			if !isDestructiveCommandStrict(innerSeg) && !isOpaqueShellCommandWith(innerSeg, cwd, scriptTrustFull) {
 				continue
 			}
 			return false
 		}
-		if !isDestructiveCommand(innerSeg) {
+		if !isDestructiveCommandStrict(innerSeg) {
 			continue
 		}
 		if pipedIn[i] {
@@ -428,7 +428,7 @@ func hasShellExecutorSegment(s string) bool {
 			words = unwrapped
 		}
 		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
-		if trustedShellExecutors[base] {
+		if trustedShellExecutors[base] || strings.HasPrefix(words[0], "./") || strings.HasPrefix(words[0], "../") {
 			return true
 		}
 	}

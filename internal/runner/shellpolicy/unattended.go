@@ -195,8 +195,9 @@ func pathInsideWorktree(worktree, target string) bool {
 
 var (
 	unattendedPublishRe = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:git(?:\s+-C\s+\S+|\s+-c\s+\S+|\s+--git-dir=\S+|\s+--work-tree=\S+)*\s+push|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
-	unattendedSudoRe    = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b`)
-	unattendedEgressRe  = regexp.MustCompile(`(?i)\b(?:curl|wget|http)\b[^\n]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
+	unattendedSudoRe      = regexp.MustCompile(`(?i)(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b`)
+	unattendedEgressRe    = regexp.MustCompile(`(?i)(?:^|[;&|(\n'"` + "`" + `]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
+	unattendedEgressArgRe = regexp.MustCompile(`(?i)(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`)
 	unattendedSecretRe  = regexp.MustCompile(`(?i)(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.codex)(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.docker/config\.json|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.config/(?:gh|gcloud|opencode)(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.local/share/opencode(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.(?:netrc|npmrc|pypirc|git-credentials|claude\.json)\b|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.cargo/credentials|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/Library/Keychains(?:/|$)|(?:^|[\s'"=(<>:,])(?:~|\$HOME|\$\{HOME\})/\.hoxi/(?:relay-keys|work-apps|dataprofiles|tunnel(?:-dev)?|node-relay(?:-dev)?|auth|cloudflared|pairing|approval-policy|models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|hoxi)\.(?:json|db)\b|` + envFilePattern + `|` + envrcFilePattern + `|` + keyFilePattern)
 	unattendedWrappedRe = regexp.MustCompile(`(?i)(?:bash|sh|zsh|eval|xargs)\b[^|&;\n]*\b(?:git\s+push|sudo|publish)\b`)
 )
@@ -306,8 +307,7 @@ func unattendedArgvCategory(words []string) string {
 			return unattendedCategoryPublish
 		}
 	case "curl", "wget", "http":
-		joined := strings.Join(words, " ")
-		if unattendedEgressRe.MatchString(joined) {
+		if unattendedEgressArgRe.MatchString(strings.Join(words[1:], " ")) {
 			return unattendedCategoryEgress
 		}
 	case "hoxi", "hoxi.exe":

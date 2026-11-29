@@ -366,7 +366,7 @@ export default function QuickApprovalPopover() {
             aria-label={t("approval.quickReviewTitle")}
             data-state={state()}
             data-quick-approval-popover="true"
-            class="hoxi-popover fixed z-[45] flex flex-col w-[min(460px,calc(100vw-24px))] max-h-[min(560px,calc(100vh-24px))] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden"
+            class="hoxi-popover fixed z-[45] flex flex-col w-[min(480px,calc(100vw-24px))] max-h-[min(560px,calc(100vh-24px))] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl overflow-hidden"
             style={{
               top: `${position().top}px`,
               left: `${position().left}px`,
@@ -465,7 +465,7 @@ export default function QuickApprovalPopover() {
             </Show>
 
             {/* Body: keyed strictly by request ID so local card state never leaks */}
-            <div class="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+            <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
               <Show when={currentKey()} keyed>
                 {(key) => {
                   const item = () => itemsByKey().get(key);
@@ -475,12 +475,14 @@ export default function QuickApprovalPopover() {
                         <Show
                           when={resolved().kind === "permission"}
                           fallback={
-                            <QuestionPreviewCard
-                              item={
-                                resolved() as Extract<PendingAttentionItem, { kind: "question" }>
-                              }
-                              onJump={() => jumpToItemSession(resolved())}
-                            />
+                            <div class="overflow-y-auto p-2.5">
+                              <QuestionPreviewCard
+                                item={
+                                  resolved() as Extract<PendingAttentionItem, { kind: "question" }>
+                                }
+                                onJump={() => jumpToItemSession(resolved())}
+                              />
+                            </div>
                           }
                         >
                           {(() => {
@@ -488,22 +490,13 @@ export default function QuickApprovalPopover() {
                               resolved() as Extract<PendingAttentionItem, { kind: "permission" }>;
                             return (
                               <>
-                                <ApprovalGateCard request={permItem().request} />
+                                <ApprovalGateCard request={permItem().request} embedded />
                                 <Show when={isDestructivePermissionRequest(permItem().request)}>
-                                  <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--danger-border)]/70 bg-[var(--danger-surface)]/55 px-2.5 py-1.5 text-[11px] text-[var(--danger-text)]">
-                                    <span class="inline-flex items-center gap-1.5 min-w-0">
-                                      <AlertTriangle size={12} class="shrink-0" />
-                                      <span class="leading-snug">
-                                        {t("approval.quickReviewHighRiskHint")}
-                                      </span>
+                                  <div class="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-inset)]/45 px-3.5 py-1.5 text-[11px] text-[var(--text-muted)] shrink-0">
+                                    <AlertTriangle size={11.5} class="shrink-0 text-[var(--danger-text)]/80" />
+                                    <span class="leading-snug">
+                                      {t("approval.quickReviewHighRiskHint")}
                                     </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => jumpToItemSession(permItem())}
-                                      class="shrink-0 font-medium underline hover:opacity-80 cursor-pointer"
-                                    >
-                                      {t("approval.quickReviewViewContext")}
-                                    </button>
                                   </div>
                                 </Show>
                               </>

@@ -170,8 +170,19 @@ func setOf(items ...string) map[string]bool {
 
 // isDestructiveCommand mirrors isDestructivePermissionRequest for a bash request.
 func isDestructiveCommand(command string) bool {
+	return isDestructiveCommandWith(command, true)
+}
+
+// isDestructiveCommandStrict judges command without masking non-readonly
+// grantable inline scripts (used for per-segment checks inside a chain that
+// contains a shell executor).
+func isDestructiveCommandStrict(command string) bool {
+	return isDestructiveCommandWith(command, false)
+}
+
+func isDestructiveCommandWith(command string, allowGrantable bool) bool {
 	command = unwrapSandboxCommand(command)
-	blob := "bash\n" + strings.Join(destructiveScanForms(strings.TrimSpace(command)), "\n")
+	blob := "bash\n" + strings.Join(destructiveScanFormsWith(strings.TrimSpace(command), allowGrantable), "\n")
 	return matchesDestructive(blob) || matchesDestructive(deobfuscator.Replace(blob))
 }
 

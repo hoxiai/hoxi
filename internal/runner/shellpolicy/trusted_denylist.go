@@ -91,7 +91,7 @@ func trustedBashCandidates(item map[string]interface{}) []string {
 func isTrustedHighRiskCommand(cmd, worktree string) bool {
 	rawForBashEnv := strings.TrimSpace(unwrapSandboxCommand(cmd))
 	if strings.Contains(rawForBashEnv, "<<") {
-		if stripped, ok := stripReadOnlyInterpreterHeredocs(rawForBashEnv); ok {
+		if stripped, ok := stripSafeInterpreterHeredocs(rawForBashEnv); ok {
 			rawForBashEnv = stripped
 		}
 	}

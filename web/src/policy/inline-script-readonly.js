@@ -71,8 +71,6 @@ export function readOnlyScriptCategory(family, code) {
   if (!sqlLex) return "dynamic";
   const { pathVars, regexVars } = collectInlinePathVars(family, code, rawLex.toks);
   const masked = maskPrintIdioms(rewriteRegexExecCalls(isJS, regexVars, sqlLex.mask));
-  const scanned = scanUnattendedText(masked);
-  if (scanned) return scanned;
   if (SCRIPT_CAPABILITY_RE.test(masked) || (isJS && UNSAFE_PROCESS_RE.test(masked))) return "dynamic";
   const { filesOK, openModesOK, requiresOK } = validateInlineCalls(rawLex.toks, pathVars);
   if (!requiresOK) return "dynamic";

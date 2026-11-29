@@ -2381,5 +2381,29 @@
   {
     "command": "export PATH=\"$HOME/go/bin:$PATH\"; FOO=.env; cat \"$FOO\"",
     "opaque": true
+  },
+  {
+    "command": "for ep in / /changelog /api/panel/apps /api/panel/upgrade; do code=$(curl -sS -o /dev/null -w '%{http_code}' -L \"https://gopanel.cn${ep}\"); echo \"${code} https://gopanel.cn${ep}\"; done && curl -fsS https://gopanel.cn/api/panel/apps | node -e \"const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const list = d.apps || []; const byKey = k => list.find(a => (a.additionalProperties?.key||a.id)===k); console.log(byKey('kodbox')?.id);\"",
+    "opaque": true,
+    "autoOpaque": false,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 -c \"import json, sys; rows = json.load(sys.stdin); print([r.key for r in rows])\"",
+    "opaque": true,
+    "autoOpaque": false,
+    "trustedOpaque": false
+  },
+  {
+    "command": "node -e \"console.log(require('fs').readFileSync('certs/server.key','utf8'))\"",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "node -e \"console.log(require('fs').readFileSync('certs/' + 'server.key','utf8'))\"",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
   }
 ]

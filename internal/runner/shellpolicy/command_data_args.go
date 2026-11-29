@@ -410,6 +410,10 @@ func dataArgumentReplacements(seg []dataToken) []dataReplacement {
 		return packageManagerTestDataArguments(filepath.Base(seg[0].value), seg)
 	case "rg", "grep", "egrep", "fgrep":
 		return searchDataArguments(seg)
+	case "jq":
+		return jqDataArguments(seg)
+	case "sqlite3":
+		return sqliteReadOnlyQueryArguments(seg)
 	}
 	var out []dataReplacement
 	for _, i := range idxs {

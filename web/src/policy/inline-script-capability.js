@@ -3,8 +3,10 @@
 // internal/runner/shellpolicy/inline_script_capability.go.
 import {
   claudeSkillPathHasAmbiguousInput,
+  isProtectedPath,
   isProtectedShellReadPath,
   isSecretPath,
+  isSensitiveExternalPath,
   isSensitiveExternalReadPath,
 } from "./external-path-risk.js";
 import {
@@ -31,10 +33,22 @@ const SQL_WRITE_RE = /\b(?:delete|drop|insert|update|alter|vacuum|attach|upsert|
 const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 const LIT_KEY_FILE_RE = /(?:\.(?:key|pem|p12|pfx|jks|keystore|ppk|asc|gpg)|(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)[a-z0-9_.-]*)$/i;
 const CAPABILITY_BYPASS_RE = /\b(?:locals|setattr|delattr|vm|runin\w*context|constructor|createrequire|globalthis|reflect|proxy)\b|\bmodule\s*\.\s*_|\brequire\s*\([^)]*\)\s*\[|\]\s*\(/i;
+const GRANTABLE_SAFE_PROCESS_RE = /\bprocess\s*\.\s*(?:exit|exitCode)\b/g;
+const GRANTABLE_BLOCKED_CAP_RE = /\b(?:subprocess|system|popen\w*|spawn\w*|exec\w*|fork\w*|pty|commands|shell_exec|passthru|proc_open|open3|startfile|ctypes|cffi|dlopen|eval|compile|importlib|getattr|vars|globals|pickle|marshal|environ\w*|getenv\w*|putenv|unsetenv|ENV|smtplib|ftplib|telnetlib|paramiko|LWP|ObjC|NSTask|Function)\b|__\w+__|child_process|worker_threads|process\s*\.\s*(?:env|binding|dlopen|mainModule)|sys\s*\.\s*modules|\brequire\s*\(\s*[^'"\s)]|\bimport\s*\(|Deno\s*\.\s*(?:run|Command|env)|Bun\s*\.\s*(?:spawn|env|\$)|Net::|HTTP::|IO::Socket|%x|\bqx\b|[Dd]o\s+[Ss]hell\s+[Ss]cript/;
+const GRANTABLE_DESTRUCTIVE_RE = /\b(?:unlink(?:sync)?|remove(?:dirs)?|rmdir(?:sync)?|rmtree|rm(?:sync)?|shutil|f?chmod(?:sync)?|lchmod(?:sync)?|f?chown(?:sync)?|lchown(?:sync)?|chflags|symlink(?:sync)?|hardlink|link_to|f?truncate(?:sync)?|rename(?:s|sync)?|kill\w*|signal|setuid|setgid|chroot|posix|nt|load_extension)\b|\bos\s*\.\s*replace\b/i;
+const GRANTABLE_EGRESS_HEADER_RE = /\b(?:authorization|proxy-authorization|x-api-key)\b|\bbearer\s+\S/i;
+const REACH_RE = /\b(?:expanduser|expandvars|homedir|userinfo|getpass|keyring|keychain|pwd|decrypt|decipher|aesgcm|fernet|private_?key)\b|\bgetpw\w*|\bhome\s*\(|\bfrom\s+(?:os|posix|nt)\s+import\b|\bimport\s+(?:os|posix|nt)\s+as\b/i;
+const DYNAMIC_STRING_RE = /\b(?:chr|ord|bytes|bytearray|memoryview|fromhex|b64decode|b64encode|unhexlify|hexlify|codecs|atob|btoa|fromCharCode|fromCodePoint|getattr|setattr|delattr|globals|locals|vars|__import__|__builtins__|__dict__|__subclasses__|__class__|__bases__|__mro__|unescape|decodeURI|decodeURIComponent|TextDecoder)\b|\bBuffer\s*\.\s*(?:from|alloc\w*)\b|\bString\s*\.\s*raw\s*\(|\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{|U[0-9a-fA-F]{8}|N\{|[0-7]{1,3})/;
+const PATHLIB_RE = /\bpathlib\b|\bPath\b/;
+const REPLACE_RE = /\.\s*replace\s*\(/;
 
 const BLOCKED_NODE_MODULES = new Set([
   "child_process", "http", "https", "http2", "net", "tls", "dgram", "dns", "cluster",
   "worker_threads", "vm", "inspector", "repl", "v8", "wasi", "module", "process", "async_hooks", "trace_events", "sqlite",
+]);
+const GRANTABLE_BLOCKED_NODE_MODULES = new Set([
+  "child_process", "cluster", "worker_threads", "vm",
+  "inspector", "repl", "v8", "wasi", "module", "process", "async_hooks", "trace_events",
 ]);
 
 function maskPrintIdioms(codeMask) {
@@ -116,12 +130,12 @@ function maskReadOnlySQL(code) {
   }
 }
 
-function validateInlineRequiresOnly(toks) {
+function validateInlineRequiresWith(toks, blocked) {
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (t.kind === "tpl") {
       for (const sub of t.exprs) {
-        if (!validateInlineRequiresOnly(sub)) return false;
+        if (!validateInlineRequiresWith(sub, blocked)) return false;
       }
       continue;
     }
@@ -129,17 +143,27 @@ function validateInlineRequiresOnly(toks) {
     const isProp = i > 0 && toks[i - 1].kind === "op" && toks[i - 1].val === ".";
     if (t.val === "from" && !isProp && i + 1 < toks.length && toks[i + 1].kind === "str") {
       const mod = toks[i + 1].val.replace(/^node:/, "");
-      if (BLOCKED_NODE_MODULES.has(mod.split("/", 1)[0])) return false;
+      if (blocked.has(mod.split("/", 1)[0])) return false;
     }
     if (t.val === "require" && !isProp) {
       if (i + 1 >= toks.length || toks[i + 1].kind !== "op" || toks[i + 1].val !== "(") return false;
       const closeIdx = matchingCloseParen(toks, i + 1);
       if (closeIdx >= toks.length || closeIdx !== i + 3 || toks[i + 2].kind !== "str") return false;
       const mod = toks[i + 2].val.replace(/^node:/, "");
-      if (BLOCKED_NODE_MODULES.has(mod.split("/", 1)[0])) return false;
+      if (blocked.has(mod.split("/", 1)[0])) return false;
     }
   }
   return true;
+}
+
+function isProtectedInlineWriteLiteral(raw) {
+  const p = String(raw ?? "").trim();
+  if (!p) return false;
+  for (const cand of [p, cleanInlinePosixPath(p)]) {
+    if (!cand) continue;
+    if (isProtectedPath(cand) || isSensitiveExternalPath(cand)) return true;
+  }
+  return false;
 }
 
 function isDisallowedInlineCapabilityLiteral(raw, secretRe) {
@@ -161,6 +185,43 @@ function isDisallowedInlineCapabilityLiteral(raw, secretRe) {
   return false;
 }
 
+export function grantableInlineCodeCategory(family, code, scanText, secretRe) {
+  if (family !== "python" && family !== "python3" && family !== "node") return "dynamic";
+  const isJS = family === "node";
+  const rawLex = lexInlineScript(family, code);
+  if (!rawLex) return "dynamic";
+  if (isJS) rawLex.toks = normalizeInlinePathAliases(code, rawLex.toks);
+  const capabilityCode = isJS ? maskInlineDataFields(code, rawLex.toks) : code;
+  const sqlLex = lexInlineScript(family, maskReadOnlySQL(capabilityCode));
+  if (!sqlLex) return "dynamic";
+  const { regexVars } = collectInlinePathVars(family, code, rawLex.toks);
+  let masked = maskPrintIdioms(rewriteRegexExecCalls(isJS, regexVars, sqlLex.mask));
+  if (isJS) masked = masked.replace(GRANTABLE_SAFE_PROCESS_RE, "proc_ro");
+  if (
+    GRANTABLE_BLOCKED_CAP_RE.test(masked) ||
+    (!isJS && masked.includes("`")) ||
+    (isJS && UNSAFE_PROCESS_RE.test(masked)) ||
+    CAPABILITY_BYPASS_RE.test(masked) ||
+    DYNAMIC_STRING_RE.test(masked)
+  ) {
+    return "dynamic";
+  }
+  if (GRANTABLE_DESTRUCTIVE_RE.test(masked) || (PATHLIB_RE.test(masked) && REPLACE_RE.test(masked))) {
+    return "writes";
+  }
+  if (REACH_RE.test(masked)) return "secret";
+  if (!validateInlineRequiresWith(rawLex.toks, GRANTABLE_BLOCKED_NODE_MODULES)) return "dynamic";
+  for (const lit of rawLex.lits) {
+    if (isDisallowedInlineCapabilityLiteral(lit, secretRe) || isProtectedInlineWriteLiteral(lit)) {
+      return "secret";
+    }
+    if (GRANTABLE_EGRESS_HEADER_RE.test(lit)) return "egress";
+    const cat = scanText(lit);
+    if (cat) return cat;
+  }
+  return "";
+}
+
 export function unattendedInlineCodeCategory(family, code, scriptCapabilityRe, scanText, secretRe) {
   if (family !== "python" && family !== "python3" && family !== "node") {
     return scriptCapabilityRe.test(code) ? "dynamic" : scanText(code);
@@ -173,12 +234,10 @@ export function unattendedInlineCodeCategory(family, code, scriptCapabilityRe, s
   if (!maskedLex) return "dynamic";
   const { regexVars } = collectInlinePathVars(family, code, rawLex.toks);
   const masked = maskPrintIdioms(rewriteRegexExecCalls(isJS, regexVars, maskedLex.mask));
-  const scanned = scanText(masked);
-  if (scanned) return scanned;
   if (scriptCapabilityRe.test(masked) || (isJS && UNSAFE_PROCESS_RE.test(masked)) || CAPABILITY_BYPASS_RE.test(masked)) {
     return "dynamic";
   }
-  if (!validateInlineRequiresOnly(rawLex.toks)) return "dynamic";
+  if (!validateInlineRequiresWith(rawLex.toks, BLOCKED_NODE_MODULES)) return "dynamic";
   for (const lit of rawLex.lits) {
     if (isDisallowedInlineCapabilityLiteral(lit, secretRe)) return "secret";
   }

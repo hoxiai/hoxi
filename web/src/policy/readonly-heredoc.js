@@ -19,8 +19,32 @@ const DEV_NULL_WORD_RE = /^(?:\d*|&)>>?\/dev\/null$/;
 const DUP_STREAM_WORD_RE = /^\d*>&[12]$/;
 const SAFE_PY_FLAGS = new Set(["-u", "-B", "-E", "-s", "-S", "-O", "-OO", "-q", "-I"]);
 const SAFE_NODE_FLAGS = new Set(["--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check"]);
+const SHELL_KEYWORDS = new Set(["while", "until", "do", "done", "if", "then", "else", "elif", "fi", "!"]);
+const TRUSTED_SHELL_EXECUTORS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "xargs", "sandbox-exec", "osascript"]);
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
+
+export function hasShellExecutorSegment(s, { splitCommandChain, shellWords, unwrapCommandPrefixes, normalizeAbsoluteTool }) {
+  for (const seg of splitCommandChain(s)) {
+    let words = shellWords(seg);
+    while (words.length > 0 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
+    while (words.length > 0 && ENV_ASSIGN_RE.test(words[0])) words = words.slice(1);
+    if (words.length === 0) continue;
+    const unwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
+    if (unwrapped && unwrapped.words.length > 0) words = unwrapped.words;
+    const base = baseName(normalizeAbsoluteTool(words[0])).toLowerCase();
+    if (TRUSTED_SHELL_EXECUTORS.has(base) || words[0].startsWith("./") || words[0].startsWith("../")) return true;
+  }
+  return false;
+}
+
+export function stripSafeInterpreterHeredocs(s, grantableJudge, readOnlyJudge, helpers) {
+  if (grantableJudge) {
+    const stripped = stripReadOnlyInterpreterHeredocs(s, grantableJudge, helpers.normalizeAbsoluteTool);
+    if (stripped !== null && !hasShellExecutorSegment(stripped, helpers)) return stripped;
+  }
+  return stripReadOnlyInterpreterHeredocs(s, readOnlyJudge, helpers.normalizeAbsoluteTool);
+}
 
 export function stripReadOnlyInterpreterHeredocs(s, judge, normalizeAbsoluteTool) {
   if (!judge || !s.includes("<<")) return null;

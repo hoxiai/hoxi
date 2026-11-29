@@ -51,7 +51,10 @@ import {
  * Supports command preview, multi-file PermissionDiff cards, hierarchical rule toggles,
  * and Reject-with-Feedback steering.
  */
-export default function ApprovalGateCard(props: { request: PermissionRequest }) {
+export default function ApprovalGateCard(props: {
+  request: PermissionRequest;
+  embedded?: boolean;
+}) {
   const [busy, setBusy] = createSignal<null | "once" | "always" | "reject" | "class">(null);
   const [rejecting, setRejecting] = createSignal(false);
   const [feedback, setFeedback] = createSignal("");
@@ -260,52 +263,93 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
     }
   };
 
+  const description = createMemo(() => {
+    const raw = props.request.metadata?.description;
+    return typeof raw === "string" ? raw.trim() : "";
+  });
+
+  const isTimeoutUrgent = createMemo(() => {
+    const secs = remainingSeconds();
+    return secs !== null && secs <= 60;
+  });
+
   return (
-    <div class="hoxi-item-pop rounded-xl border border-[var(--warn-border)] bg-[var(--warn-surface)] overflow-hidden shadow-sm">
-      <div class="flex items-center gap-2 px-3.5 py-2 border-b border-[var(--warn-border)]">
-        <ShieldAlert size={14} class="text-[var(--warn-text)] shrink-0" />
-        <span class="text-[12px] font-semibold text-[var(--warn-text)]">
-          {t("approval.title")}
+    <div
+      class={
+        props.embedded
+          ? "flex flex-1 flex-col min-h-0"
+          : `hoxi-item-pop rounded-xl border overflow-hidden shadow-sm ${
+              isDestructive()
+                ? "border-[var(--danger-border)]/80 bg-[var(--bg-elevated)]"
+                : "border-[var(--warn-border)] bg-[var(--warn-surface)]"
+            }`
+      }
+    >
+      <div
+        class={`flex items-center gap-2 px-3.5 py-2 border-b shrink-0 ${
+          props.embedded
+            ? "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+            : isDestructive()
+              ? "border-[var(--danger-border)]/50 bg-[var(--danger-surface)]/45"
+              : "border-[var(--warn-border)]"
+        }`}
+      >
+        <ShieldAlert
+          size={14}
+          class={`shrink-0 ${
+            isDestructive() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
+          }`}
+        />
+        <span
+          class={`whitespace-nowrap shrink-0 text-[12px] font-semibold ${
+            isDestructive() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
+          }`}
+        >
+          {isDestructive() ? t("approval.highRiskBadge") : t("approval.title")}
         </span>
-        <Show when={isDestructive()}>
-          <span class="rounded-md border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--danger-text)]">
-            {t("approval.highRiskBadge")}
-          </span>
-        </Show>
-        <Show when={props.request.metadata?.description}>
-          <span class="truncate text-[11px] text-[var(--text-secondary)]">
-            · {String(props.request.metadata?.description)}
-          </span>
-        </Show>
+        <span
+          class={`whitespace-nowrap shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] ${
+            props.embedded
+              ? "bg-[var(--bg-inset)] text-[var(--text-secondary)]"
+              : "bg-[var(--bg-panel)]/75 text-[var(--text-secondary)]"
+          }`}
+        >
+          {props.request.permission || "tool"}
+        </span>
         <div class="ml-auto flex items-center gap-1.5 shrink-0">
           <Show when={remainingSeconds() !== null}>
             <span
-              class="inline-flex items-center gap-1 rounded-md border border-[var(--warn-border)] bg-[var(--bg-panel)]/70 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--warn-text)]"
+              class={
+                isTimeoutUrgent()
+                  ? "inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--danger-border)] bg-[var(--danger-surface)]/80 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--danger-text)]"
+                  : "inline-flex items-center gap-1 whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]"
+              }
               title={t("approval.timeoutHint")}
             >
-              <Clock size={10} />
+              <Clock size={10} class="shrink-0" />
               {t("approval.expiresIn", { seconds: remainingSeconds() ?? 0 })}
             </span>
           </Show>
-          <span class="rounded-md bg-[var(--bg-panel)]/70 px-2 py-0.5 font-mono text-[11px] text-[var(--warn-text)]">
-            {props.request.permission || "tool"}
-          </span>
         </div>
       </div>
 
-      <div class="px-3.5 py-2.5 space-y-2.5 max-h-[290px] overflow-y-auto">
+      <div
+        class={`px-3.5 py-2.5 space-y-2 ${
+          props.embedded ? "flex-1 min-h-0 overflow-y-auto" : "max-h-[300px] overflow-y-auto"
+        }`}
+      >
         <Show when={props.request.permission !== "doom_loop"}>
           <div
-            class={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] leading-snug ${
+            class={`flex items-start gap-1.5 rounded-md px-2.5 py-1.5 text-[11.5px] leading-snug ${
               approvalReason().severity === "danger"
-                ? "border-[var(--danger-border)] bg-[var(--danger-surface)]/70 text-[var(--danger-text)]"
+                ? "bg-[var(--danger-surface)]/55 text-[var(--danger-text)]"
                 : approvalReason().severity === "warn"
-                  ? "border-[var(--warn-border)] bg-[var(--bg-panel)]/70 text-[var(--warn-text)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 text-[var(--text-secondary)]"
+                  ? "bg-[var(--warn-surface)]/80 text-[var(--warn-text)]"
+                  : "bg-[var(--bg-inset)]/70 text-[var(--text-secondary)]"
             }`}
           >
-            <Info size={12} class="shrink-0 opacity-80" />
-            <span>
+            <Info size={12} class="mt-0.5 shrink-0 opacity-80" />
+            <span class="min-w-0">
               <span class="font-medium">{t("approval.reasonPrefix")}</span>
               {approvalReasonText()}
               <Show when={patchReason() && patchReason() !== "patch_remove" && props.request.metadata.patchRemoves === true}>
@@ -320,6 +364,14 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
             <button type="button" class="text-xs underline text-[var(--accent-primary)] cursor-pointer"
               onClick={() => openEditWorkspaceModal(project())}>{t("approval.managePatchFolders")}</button>
           )}</Show>
+        </Show>
+        <Show when={description()}>
+          <p
+            class="text-[12px] leading-snug text-[var(--text-secondary)] line-clamp-2"
+            title={description()}
+          >
+            {description()}
+          </p>
         </Show>
         <Show when={props.request.permission === "doom_loop"}>
           <div class="text-[12px] leading-relaxed text-[var(--warn-text)]">
@@ -352,7 +404,7 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
         >
           <div class="flex items-start gap-2 rounded-lg bg-[var(--bg-code)] px-3 py-2 font-mono text-[var(--text-primary)]" style={{ "font-size": "var(--app-code-text-size)" }}>
             <Terminal size={13} class="mt-0.5 text-[var(--accent-primary)] shrink-0" />
-            <pre class="whitespace-pre-wrap break-all selectable-text">{command()}</pre>
+            <pre class="max-h-[240px] flex-1 min-w-0 overflow-auto whitespace-pre-wrap break-all selectable-text">{command()}</pre>
           </div>
         </Show>
 
@@ -520,7 +572,15 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
         </Show>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 px-3.5 py-2 border-t border-[var(--warn-border)] bg-[var(--bg-panel)]/40">
+      <div
+        class={`flex flex-wrap items-center gap-2 px-3.5 py-2 border-t shrink-0 ${
+          props.embedded
+            ? "border-[var(--border-subtle)] bg-[var(--bg-inset)]/40"
+            : isDestructive()
+              ? "border-[var(--danger-border)]/45 bg-[var(--bg-panel)]/50"
+              : "border-[var(--warn-border)] bg-[var(--bg-panel)]/40"
+        }`}
+      >
         <Show when={sessionClasses().length > 1 && sessionClasses().every(isFileGrantClass)}>
           <div class="w-full break-all text-xs text-[var(--text-secondary)]">
             {t("approval.sessionFileScope")}<ul><For each={sessionClasses()}>{(cls) => <li>{grantClassLabel(cls)}</li>}</For></ul>

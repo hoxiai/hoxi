@@ -9,6 +9,7 @@
 import { attachedInlineCode, inlineScriptTrailingArgsSafe } from "./inline-script-arguments.js";
 import { isSafeXargsArgs, timeoutPrefixLength, unwrapCommandPrefixes } from "./command-wrappers.js";
 import { isProtectedShellReadPath, isSecretPath, isSensitiveExternalPath } from "./external-path-risk.js";
+import { jqDataArguments, sqliteReadOnlyQueryArguments } from "./query-data-args.js";
 
 const MASKED_DATA_ARGUMENT = "Q";
 
@@ -433,6 +434,10 @@ function dataArgumentReplacements(seg) {
     case "egrep":
     case "fgrep":
       return searchDataArguments(seg);
+    case "jq":
+      return jqDataArguments(seg, appendWholeWordMask);
+    case "sqlite3":
+      return sqliteReadOnlyQueryArguments(seg, appendWholeWordMask);
     default:
       return [];
   }

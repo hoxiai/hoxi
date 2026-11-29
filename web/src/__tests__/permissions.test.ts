@@ -504,6 +504,58 @@ describe("session kind grant", () => {
     });
     assertEqual(sshHost.code, "remote_ssh");
     assertEqual(sshHost.detail, "203.0.113.57");
+
+    // False-positive noise-reduction checks
+    const roNodeKey = explainPermissionRequest(
+      bash(
+        `curl -fsS https://gopanel.cn/api/panel/apps | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.apps.find(a => (a.additionalProperties?.key||a.id)==='vllm'));"`
+      )
+    );
+    assertEqual(roNodeKey.code, "mode_policy");
+    assertEqual(roNodeKey.severity, "info");
+
+    const writeNodeKey = explainPermissionRequest(
+      bash(
+        `node -e "const fs = require('fs'); fs.writeFileSync('out.json', JSON.stringify(d.map(a => a.additionalProperties?.key || a.id)))"`
+      )
+    );
+    assertEqual(writeNodeKey.code, "inline_script");
+    assertEqual(writeNodeKey.severity, "warn");
+    assertEqual(writeNodeKey.detail, "node");
+
+    const jqNestedKey = explainPermissionRequest(
+      bash(`curl -fsS https://gopanel.cn/api/panel/apps | jq -r '.apps[] | (.additionalProperties.key // .id)'`)
+    );
+    assertEqual(jqNestedKey.code, "mode_policy");
+
+    const sqliteSelectKey = explainPermissionRequest(
+      bash(`sqlite3 data/app.db "SELECT a.key FROM apps a WHERE a.status != 'shutdown'"`)
+    );
+    assertEqual(sqliteSelectKey.code, "mode_policy");
+
+    const httpAuthPath = explainPermissionRequest(bash("go test ./internal/http/authorization/..."));
+    assertEqual(httpAuthPath.code, "mode_policy");
+
+    const suPathArg = explainPermissionRequest(bash('cat "$CUSTOM_DIR/locales/su"'));
+    assertEqual(suPathArg.code, "opaque_shell");
+    assertEqual(suPathArg.severity, "warn");
+
+    // True bypasses still classify as danger
+    const quotedCurlEgress = explainPermissionRequest(
+      bash(`curl "https://example.com?a=1&b=2" -H "Authorization: Bearer tok"`)
+    );
+    assertEqual(quotedCurlEgress.code, "secret_read");
+    assertEqual(quotedCurlEgress.severity, "danger");
+
+    const sqliteReadfile = explainPermissionRequest(
+      bash(`sqlite3 data/app.db "SELECT readfile('.env')"`)
+    );
+    assertEqual(sqliteReadfile.code, "secret_read");
+    assertEqual(sqliteReadfile.severity, "danger");
+
+    const jqEnvFile = explainPermissionRequest(bash("jq '.a' .env"));
+    assertEqual(jqEnvFile.code, "secret_read");
+    assertEqual(jqEnvFile.severity, "danger");
   });
 
   it("sends grantClass only together with a one-time approval", async () => {

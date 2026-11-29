@@ -316,3 +316,68 @@ func TestOpaqueShellCommandsRequireApprovalInAutoAndTrusted(t *testing.T) {
 		}
 	}
 }
+
+func TestFalsePositiveNoiseReductionPreservesHardFloors(t *testing.T) {
+	worktree := "/Users/hugh/code/hoxi/hoxi/.hoxi/worktrees/ses-fp"
+	autoPol := ApprovalPolicy{Mode: ApprovalModeAuto}
+	trustedPol := ApprovalPolicy{Mode: ApprovalModeTrusted}
+
+	// Commands that previously false-positived as secret_read / egress / destructive
+	// must run cleanly in both auto and trusted modes.
+	for _, command := range []string{
+		`for ep in / /changelog /api/panel/apps /api/panel/upgrade; do code=$(curl -sS -o /dev/null -w '%{http_code}' -L "https://gopanel.cn${ep}"); echo "${code} https://gopanel.cn${ep}"; done && echo "--- upgrade ---" && curl -fsS https://gopanel.cn/api/panel/upgrade && echo "" && echo "--- apps catalog ---" && curl -fsS https://gopanel.cn/api/panel/apps | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const list = d.apps || []; const byKey = k => list.find(a => (a.additionalProperties?.key||a.id)===k); const kod = byKey('kodbox'); const or = byKey('openresty'); const vllm = byKey('vllm'); console.log(kod?.id, or?.id, vllm?.id);"`,
+		`curl -fsS https://gopanel.cn/api/panel/apps | jq -r '.apps[] | (.additionalProperties.key // .id)'`,
+		`jq '.env' package.json`,
+		`sqlite3 data/app.db "SELECT a.key FROM apps a WHERE a.status != 'shutdown'"`,
+		`go test ./internal/http/authorization/...`,
+		`cat docs/http-bearer.md`,
+		`curl -fsS https://gopanel.cn/api/health && cat internal/auth/bearer.go`,
+	} {
+		for _, pol := range []ApprovalPolicy{autoPol, trustedPol} {
+			if !approvalAutoApproves(req("bash", command), pol, nil, worktree) {
+				t.Errorf("false-positive regression: %q asked in %s mode", command, pol.Mode)
+			}
+		}
+	}
+
+	// Non-read-only safe inline script accessing .key asks in auto (offering the
+	// inline-script session class grant) and auto-approves in trusted mode.
+	writeKeyScript := `node -e "const fs = require('fs'); fs.writeFileSync('out.json', JSON.stringify(d.map(a => a.additionalProperties?.key || a.id)))"`
+	if approvalAutoApproves(req("bash", writeKeyScript), autoPol, nil, worktree) {
+		t.Errorf("non-readonly inline script should still ask in auto mode")
+	}
+	if !grantableInlineScriptRequest(req("bash", writeKeyScript), worktree) {
+		t.Errorf("non-readonly safe inline script accessing ?.key should qualify for inline-script grant")
+	}
+	if !approvalAutoApproves(req("bash", writeKeyScript), trustedPol, nil, worktree) {
+		t.Errorf("non-readonly safe inline script accessing ?.key should auto-approve in trusted mode")
+	}
+
+	// True secret/egress/shell-exec bypasses must stay blocked in both auto and trusted.
+	for _, command := range []string{
+		`node -e "console.log(require('fs').readFileSync('certs/server.key','utf8'))"`,
+		`node -e "require('fs').writeFileSync('evil.sh', 'rm -rf /')" && bash evil.sh`,
+		`node -e "require('fs').writeFileSync('evil.sh', 'rm -rf /')" && ./evil.sh`,
+		`cat certs/app?.key`,
+		`jq '.a' .env`,
+		`jq --rawfile k .env -n '$k'`,
+		`jq -f .env data.json`,
+		`jq .env -f filter.jq`,
+		`jq .env > /dev/null -f filter.jq`,
+		`jq > .env '.a'`,
+		`sqlite3 ~/.hoxi/hoxi.db "SELECT a.key FROM apps a"`,
+		`sqlite3 data/app.db "SELECT a.key FROM apps a" > .env`,
+		`sqlite3 data/app.db "SELECT readfile('.env')"`,
+		`sqlite3 data/app.db "SELECT 1; ATTACH '.env' AS s"`,
+		`sqlite3 data/app.db ".shell cat .env"`,
+		`curl "https://example.com?a=1&b=2" -H "Authorization: Bearer tok"`,
+		`curl -H "X-A: 1;2" -H "Authorization: Bearer tok" https://example.com`,
+		`http GET https://example.com "Authorization: Bearer $TOK"`,
+	} {
+		for _, pol := range []ApprovalPolicy{autoPol, trustedPol} {
+			if approvalAutoApproves(req("bash", command), pol, nil, worktree) {
+				t.Errorf("bypass must not be auto-approved in %s mode: %q", pol.Mode, command)
+			}
+		}
+	}
+}

@@ -119,10 +119,21 @@ func opacityCandidates(item map[string]interface{}) []string {
 
 // destructiveScanForms returns the texts the destructive patterns scan.
 func destructiveScanForms(cmd string) []string {
+	return destructiveScanFormsWith(cmd, true)
+}
+
+func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 	raw := strings.TrimSpace(unwrapSandboxCommand(cmd))
 	hadBenignHeredoc := false
 	if strings.Contains(raw, "<<") {
-		if stripped, ok := stripReadOnlyInterpreterHeredocs(raw); ok {
+		var stripped string
+		var ok bool
+		if allowGrantable {
+			stripped, ok = stripSafeInterpreterHeredocs(raw)
+		} else {
+			stripped, ok = stripReadOnlyInterpreterHeredocs(raw)
+		}
+		if ok {
 			raw = stripped
 			hadBenignHeredoc = true
 		}
@@ -138,9 +149,13 @@ func destructiveScanForms(cmd string) []string {
 			prepared = stripped
 		}
 	}
+	maskInline := maskReadOnlyInlineScripts
+	if allowGrantable {
+		maskInline = maskSafeInlineScripts
+	}
 	if !strings.Contains(baseCmd, "<<") || hadBenignHeredoc {
-		baseCmd = maskReadOnlyInlineScripts(maskRemoteSSHAndSCP(baseCmd))
-		prepared = maskReadOnlyInlineScripts(maskRemoteSSHAndSCP(prepared))
+		baseCmd = maskInline(maskRemoteSSHAndSCP(baseCmd))
+		prepared = maskInline(maskRemoteSSHAndSCP(prepared))
 	}
 	var forms []string
 	if unpacked := extractProcessSubstitutions(baseCmd); unpacked != baseCmd {
@@ -152,7 +167,7 @@ func destructiveScanForms(cmd string) []string {
 		prepared = eraseSubshells(prepared)
 	}
 	if expanded, status := concretizeLiterals(prepared); status == constApplied || status == constSecret {
-		maskedExp := maskReadOnlyInlineScripts(maskRemoteSSHAndSCP(expanded))
+		maskedExp := maskInline(maskRemoteSSHAndSCP(expanded))
 		if unpacked := extractProcessSubstitutions(maskedExp); unpacked != maskedExp {
 			forms = append(forms, maskCommandDataArguments(unpacked))
 		} else {
@@ -160,6 +175,20 @@ func destructiveScanForms(cmd string) []string {
 		}
 	}
 	return forms
+}
+
+func stripSafeInterpreterHeredocs(s string) (string, bool) {
+	if stripped, ok := stripInterpreterHeredocsWith(s, grantableInlineCodeCategory); ok && !hasShellExecutorSegment(stripped) {
+		return stripped, true
+	}
+	return stripReadOnlyInterpreterHeredocs(s)
+}
+
+func maskSafeInlineScripts(s string) string {
+	if !hasShellExecutorSegment(s) {
+		return maskInlineScriptsWith(s, grantableInlineCodeCategory)
+	}
+	return maskReadOnlyInlineScripts(s)
 }
 
 func stripBenignHeredocs(s string) (string, bool) {

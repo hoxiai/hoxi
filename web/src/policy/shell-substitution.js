@@ -12,20 +12,26 @@ import {
   isSensitiveExternalPath,
   normalizeAbsoluteTool,
   shellWords,
+  splitCommandChain,
   splitCommandChainWithPipes,
   stripCDNullRedirects,
   stripNullRedirects,
   unwrapSandboxCommand,
 } from "./permission-policy.js";
 import { inlineScriptTool } from "./script-interpreter.js";
-import { stripReadOnlyInterpreterHeredocs } from "./readonly-heredoc.js";
+import { hasShellExecutorSegment, stripSafeInterpreterHeredocs } from "./readonly-heredoc.js";
 import { concretizeLiterals, eraseSubshells, findSubshellSpans, unwrapCommandPrefixes } from "./shell-constants.js";
 import { isReadOnlySedArgs, isSafeCurlOutputTarget, normalizeHomePrefixPath } from "./shell-loops.js";
 
 let inlineReadOnlyJudge = null;
+let inlineGrantableJudge = null;
 export function setInlineReadOnlyJudge(fn) {
   inlineReadOnlyJudge = fn;
 }
+export function setInlineGrantableJudge(fn) {
+  inlineGrantableJudge = fn;
+}
+const execHelpers = { splitCommandChain, shellWords, unwrapCommandPrefixes, normalizeAbsoluteTool };
 
 const PROCESS_SUBSTITUTION_PLACEHOLDER = "/dev/fd/63";
 export const CMD_SUBST_VAR = "__hoxi_cmdsub__";
@@ -121,9 +127,9 @@ export function destructiveScanForms(cmd) {
   let raw = unwrapSandboxCommand(cmd).trim();
   let hadBenignHeredoc = false;
   if (raw.includes("<<")) {
-    const strippedRo = stripReadOnlyInterpreterHeredocs(raw, inlineReadOnlyJudge, normalizeAbsoluteTool);
-    if (strippedRo !== null) {
-      raw = strippedRo;
+    const strippedSafe = stripSafeInterpreterHeredocs(raw, inlineGrantableJudge, inlineReadOnlyJudge, execHelpers);
+    if (strippedSafe !== null) {
+      raw = strippedSafe;
       hadBenignHeredoc = true;
     }
   }
@@ -463,9 +469,10 @@ function maskRemoteSSHAndSCP(s) {
 }
 
 function maskReadOnlyInlineScripts(s) {
-  if (!inlineReadOnlyJudge) return s;
+  const judge = inlineGrantableJudge && !hasShellExecutorSegment(s, execHelpers) ? inlineGrantableJudge : inlineReadOnlyJudge;
+  if (!judge) return s;
   return mapTopLevelSegments(s, (seg) =>
-    rewriteReadOnlyInlineSegment(seg, inlineReadOnlyJudge, inlineScriptTool, normalizeAbsoluteTool),
+    rewriteReadOnlyInlineSegment(seg, judge, inlineScriptTool, normalizeAbsoluteTool),
   );
 }
 

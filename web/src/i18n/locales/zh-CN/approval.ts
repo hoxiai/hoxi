@@ -158,7 +158,6 @@ export const approval: ApprovalI18n = {
   quickReviewPrev: "上一条请求",
   quickReviewNext: "下一条请求",
   quickReviewHighRiskHint: "高危操作，建议核对完整会话上下文后再确认",
-  quickReviewViewContext: "查看上下文",
   quickReviewQuestionHint: "该会话正在等待你的确认或回答，请前往查看上下文后回复",
   quickReviewGoAnswer: "前往会话回答",
   quickReviewMoreQuestions: "另有 {count} 个问题",

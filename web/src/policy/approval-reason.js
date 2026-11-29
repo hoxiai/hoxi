@@ -44,7 +44,7 @@ const SECRET_CMD_RE = new RegExp(
     String.raw`\.claude\/\.credentials\.json`,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
     String.raw`\.docker\/config\.json`,
-    String.raw`\b(?:curl|wget|http)\b[^\n]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`,
+    String.raw`(?:^|[;&|(\n'"\x60]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`,
   ].join("|"),
   "i"
 );
@@ -87,7 +87,9 @@ const PUBLISH_OR_FORCE_RE = new RegExp(
 );
 
 const PRIV_OR_PROCESS_RE =
-  /(?:^|[\s;&|()<>\x60'"=:/{},$])(mkfs(?:\.[a-z0-9]+)?|(?:sudo|su|doas|chmod|chown|dd|diskutil|killall|reboot|shutdown)(?:\.(?:exe|cmd|bat))?)(?:$|[\s;&|()<>\x60'"\\{},$])/i;
+  /(?:^|[\s;&|()<>\x60'"=:/{},$])(mkfs(?:\.[a-z0-9]+)?|(?:sudo|chmod|chown|dd|diskutil|killall|reboot|shutdown)(?:\.(?:exe|cmd|bat))?)(?:$|[\s;&|()<>\x60'"\\{},$])/i;
+const SU_OR_DOAS_RE =
+  /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(su|doas)\b/i;
 
 const CREDENTIAL_ENV_NAMES = new Set([
   "SSH_AUTH_SOCK",
@@ -283,6 +285,10 @@ function classifyBashRisk(candidates, fallbackHighRisk) {
   if (killMatch) {
     return { code: "privilege_or_process", severity: "danger", detail: (killMatch[1] || killMatch[2] || "kill").toLowerCase() };
   }
+  const suMatch = SU_OR_DOAS_RE.exec(blob);
+  if (suMatch) {
+    return { code: "privilege_or_process", severity: "danger", detail: suMatch[1].toLowerCase() };
+  }
   const privMatch = PRIV_OR_PROCESS_RE.exec(blob);
   if (privMatch) {
     return { code: "privilege_or_process", severity: "danger", detail: privMatch[1].toLowerCase() };
@@ -292,9 +298,14 @@ function classifyBashRisk(candidates, fallbackHighRisk) {
     const verb = (delMatch[1] || delMatch[2] || delMatch[3] || "rm").toLowerCase();
     return { code: "destructive_delete", severity: "danger", detail: verb };
   }
-  // Detect credential commands such as a Keychain lookup by their parsed
-  // arguments. A search pattern mentioning the same command is ordinary data.
-  if (candidates.some((cmd) => unattendedScriptCategoryWith(unwrapSandboxCommand(cmd), () => "") === "secret")) {
+  // Detect credential commands (such as Keychain lookups or quoted curl/wget
+  // egress headers) by their parsed arguments. Search patterns stay data.
+  if (
+    candidates.some((cmd) => {
+      const cat = unattendedScriptCategoryWith(unwrapSandboxCommand(cmd), () => "");
+      return cat === "secret" || cat === "egress";
+    })
+  ) {
     return { code: "secret_read", severity: "danger" };
   }
   return fallbackHighRisk ? { code: "high_risk", severity: "danger" } : null;

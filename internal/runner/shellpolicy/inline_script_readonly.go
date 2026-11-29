@@ -116,9 +116,6 @@ func classifyReadOnlyScript(family, code string, discoveryDir *string) string {
 	}
 	pathVars, regexVars := collectInlinePathVars(family, code, rawToks)
 	masked := maskPrintIdioms(rewriteRegexExecCalls(isJS, regexVars, codeMask))
-	if cat := scanUnattendedText(masked); cat != "" {
-		return cat
-	}
 	if unattendedScriptCapabilityRe.MatchString(masked) || (isJS && inlineUnsafeProcessRe.MatchString(masked)) {
 		return unattendedCategoryDynamic
 	}

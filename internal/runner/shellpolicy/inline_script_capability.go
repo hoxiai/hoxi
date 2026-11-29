@@ -79,9 +79,6 @@ func grantableInlineCodeCategory(family, code string) string {
 	if isJS {
 		masked = inlineGrantableSafeProcessRe.ReplaceAllString(masked, "proc_ro")
 	}
-	if cat := scanUnattendedText(masked); cat != "" {
-		return cat
-	}
 	if inlineGrantableBlockedCapRe.MatchString(masked) ||
 		(!isJS && strings.Contains(masked, "`")) ||
 		(isJS && inlineUnsafeProcessRe.MatchString(masked)) ||
@@ -154,9 +151,6 @@ func unattendedInlineCodeCategory(family, code string) string {
 	}
 	_, regexVars := collectInlinePathVars(family, code, rawToks)
 	masked := maskPrintIdioms(rewriteRegexExecCalls(isJS, regexVars, codeMask))
-	if cat := scanUnattendedText(masked); cat != "" {
-		return cat
-	}
 	if unattendedScriptCapabilityRe.MatchString(masked) ||
 		(isJS && inlineUnsafeProcessRe.MatchString(masked)) ||
 		inlineCapabilityBypassRe.MatchString(masked) {
