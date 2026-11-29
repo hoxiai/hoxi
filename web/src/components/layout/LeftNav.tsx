@@ -12,6 +12,7 @@ import {
   healTransientSidebarProjectMode,
   isDefaultWorkspacePath,
   isInvalidProjectPath,
+  isSessionArchived,
   isWorkSurfacePath,
   startNewThreadDraft,
   normalizeFolderPath,
@@ -433,6 +434,14 @@ export default function LeftNav() {
   };
 
   const currentWorkspaceName = createMemo(() => workspaceDisplayName(workspace.rootDir));
+  const hasAnyActiveSession = createMemo(() => {
+    if (workspace.sessions.some((s) => !isSessionArchived(s))) return true;
+    const byProject = projectSessions();
+    for (const list of Object.values(byProject)) {
+      if (list.some((s) => !isSessionArchived(s))) return true;
+    }
+    return false;
+  });
 
   return (
     <aside class="relative h-full w-full flex flex-col bg-transparent pl-2 select-none">
@@ -496,7 +505,7 @@ export default function LeftNav() {
             <Clock size={14} class="block shrink-0" />
           </button>
 
-          {/* Sidebar Project Layout Switcher (Multi / Single / Attention / Running / Extra) */}
+          {/* Sidebar Project Layout Switcher (Multi / Single / Running / Attention / Import / Extra) */}
           <SidebarModeMenu pendingApprovalCount={pendingApprovalCount} />
 
           <button
@@ -679,29 +688,31 @@ export default function LeftNav() {
             }}
           </For>
 
-          {/* Bottom + New Workspace (when empty) & Import External Task Button */}
-          <div class="pt-1 space-y-0.5">
-            <Show when={allProjects().length === 0}>
+          {/* Bottom + New Workspace & Import External Task (shown on empty workspaces; always reachable via SidebarModeMenu & ⌘K) */}
+          <Show when={allProjects().length === 0 || (!workspace.bootstrappingSessions && !hasAnyActiveSession())}>
+            <div class="pt-1 space-y-0.5">
+              <Show when={allProjects().length === 0}>
+                <button
+                  type="button"
+                  onClick={() => openCreateWorkspaceModal()}
+                  class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
+                  title={t("leftNav.newWorkspace")}
+                >
+                  <FolderPlus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
+                  <span>{t("leftNav.newWorkspace")}</span>
+                </button>
+              </Show>
               <button
                 type="button"
-                onClick={() => openCreateWorkspaceModal()}
-                class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
-                title={t("leftNav.newWorkspace")}
+                onClick={() => openHandoffModal()}
+                class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
+                title={t("leftNav.handoffTooltip")}
               >
-                <FolderPlus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
-                <span>{t("leftNav.newWorkspace")}</span>
+                <Plus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
+                <span>{t("leftNav.handoffBtn")}</span>
               </button>
-            </Show>
-            <button
-              type="button"
-              onClick={() => openHandoffModal()}
-              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
-              title={t("leftNav.handoffTooltip")}
-            >
-              <Plus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
-              <span>{t("leftNav.handoffBtn")}</span>
-            </button>
-          </div>
+            </div>
+          </Show>
         </div>
       </Show>
 

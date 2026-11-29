@@ -2,18 +2,23 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Comp
 import { Presence } from "../motion/Presence";
 import { Dynamic } from "solid-js/web";
 import {
+  Activity,
   ArrowRightLeft,
+  Bell,
   Bot,
   CalendarClock,
+  Clock,
   Users,
   Brain,
   CornerDownLeft,
   Cpu,
   Download,
   FileText,
+  Folder,
   GitCompare,
   Globe,
   ImageDown,
+  Layers,
   Monitor,
   ListChecks,
   MessageSquare,
@@ -41,15 +46,18 @@ import {
   openShareImageModal,
   selectSession,
   sessionDirectory,
+  setSidebarProjectMode,
   setWorkspace,
   startNewThreadDraft,
   stopSessionTask,
+  switchSidebarNavTab,
   toggleTheme,
   workspace,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { readDirectorySlashCommands } from "../timeline/composer-autocomplete";
 import { downloadSessionExport } from "../timeline/session-export";
+import { surfaceExtension } from "./surface-extension";
 
 export type CommandPaletteMode = "actions" | "files";
 
@@ -214,6 +222,56 @@ export default function CommandPalette(props: CommandPaletteProps) {
         label: t("commandPalette.actionHandoff"),
         icon: ArrowRightLeft,
         run: () => openHandoffModal(),
+      },
+      {
+        id: "sidebar-multi",
+        group: "actions",
+        label: t("commandPalette.actionSidebarMulti"),
+        icon: Layers,
+        run: () => {
+          surfaceExtension.codeSidebarExtraView?.exit();
+          setSidebarProjectMode("multi");
+        },
+      },
+      {
+        id: "sidebar-recent",
+        group: "actions",
+        label: t("commandPalette.actionSidebarRecent"),
+        icon: Clock,
+        run: () => {
+          surfaceExtension.codeSidebarExtraView?.exit();
+          switchSidebarNavTab("recent");
+        },
+      },
+      {
+        id: "sidebar-single",
+        group: "actions",
+        label: t("commandPalette.actionSidebarSingle"),
+        icon: Folder,
+        run: () => {
+          surfaceExtension.codeSidebarExtraView?.exit();
+          setSidebarProjectMode("single");
+        },
+      },
+      {
+        id: "sidebar-running",
+        group: "actions",
+        label: t("commandPalette.actionSidebarRunning"),
+        icon: Activity,
+        run: () => {
+          surfaceExtension.codeSidebarExtraView?.exit();
+          setSidebarProjectMode("running");
+        },
+      },
+      {
+        id: "sidebar-attention",
+        group: "actions",
+        label: t("commandPalette.actionSidebarAttention"),
+        icon: Bell,
+        run: () => {
+          surfaceExtension.codeSidebarExtraView?.exit();
+          setSidebarProjectMode("attention");
+        },
       },
       {
         id: "providers",

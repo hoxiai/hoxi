@@ -356,18 +356,20 @@ export default function SingleProjectNavView(props: {
           )}
         </ArchivedSessionsDrawer>
 
-        {/* Bottom + Import External Task Button */}
-        <div class="pt-1">
-          <button
-            type="button"
-            onClick={() => openHandoffModal()}
-            class="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
-            title={t("leftNav.handoffTooltip")}
-          >
-            <Plus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
-            <span>{t("leftNav.handoffBtn")}</span>
-          </button>
-        </div>
+        {/* Bottom + Import External Task (shown only when current project has no sessions yet) */}
+        <Show when={!workspace.bootstrappingSessions && codeProjection().roots.length === 0}>
+          <div class="pt-1">
+            <button
+              type="button"
+              onClick={() => openHandoffModal()}
+              class="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
+              title={t("leftNav.handoffTooltip")}
+            >
+              <Plus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
+              <span>{t("leftNav.handoffBtn")}</span>
+            </button>
+          </div>
+        </Show>
       </div>
     </>
   );

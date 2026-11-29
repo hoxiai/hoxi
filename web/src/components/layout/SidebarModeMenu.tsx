@@ -1,9 +1,10 @@
 // web/src/components/layout/SidebarModeMenu.tsx
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { Activity, ArrowRightLeft, Bell, Check, Folder, Globe, Layers } from "lucide-solid";
+import { Activity, ArrowRightLeft, Bell, Check, Folder, Globe, Layers, Plus } from "lucide-solid";
 import { Presence } from "../motion/Presence";
 import { t } from "../../i18n";
 import {
+  openHandoffModal,
   setSidebarProjectMode,
   workspace,
   type SidebarProjectMode,
@@ -32,6 +33,9 @@ export default function SidebarModeMenu(props: {
   const extraView = () => surfaceExtension.codeSidebarExtraView;
   const extraActive = () => Boolean(extraView()?.active());
   const extraBadge = () => extraView()?.badgeCount?.() ?? 0;
+  const isNonDefaultProjectMode = () =>
+    extraActive() ||
+    (workspace.sidebarNavTab === "projects" && workspace.sidebarProjectMode !== "multi");
 
   const modeOptions: Array<{
     id: SidebarProjectMode;
@@ -40,8 +44,8 @@ export default function SidebarModeMenu(props: {
   }> = [
     { id: "multi", label: () => t("leftNav.multiProject"), icon: Layers },
     { id: "single", label: () => t("leftNav.singleProject"), icon: Folder },
-    { id: "attention", label: () => t("leftNav.attentionTasks"), icon: Bell },
     { id: "running", label: () => t("leftNav.runningTasks"), icon: Activity },
+    { id: "attention", label: () => t("leftNav.attentionTasks"), icon: Bell },
   ];
 
   return (
@@ -50,8 +54,10 @@ export default function SidebarModeMenu(props: {
         ref={btnRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open()}
+        aria-label={t("leftNav.switchSidebarMode")}
         class={`relative inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-          extraActive()
+          isNonDefaultProjectMode()
             ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
             : open()
               ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
@@ -112,6 +118,20 @@ export default function SidebarModeMenu(props: {
                 );
               }}
             </For>
+
+            <div class="my-1 border-t border-[var(--border-subtle)]/80" />
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                openHandoffModal();
+              }}
+              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              title={t("leftNav.handoffTooltip")}
+            >
+              <Plus size={13} class="shrink-0 text-[var(--accent-primary)]" />
+              <span class="truncate">{t("leftNav.handoffBtn")}</span>
+            </button>
 
             <Show when={extraView()}>
               {(extra) => (

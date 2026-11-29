@@ -229,7 +229,9 @@ export function RecentTasksNavView(props: CrossProjectNavProps) {
         </Show>
       </Show>
 
-      <ImportSessionFooter />
+      <Show when={!props.isLoading && allItems().length === 0}>
+        <ImportSessionFooter />
+      </Show>
     </div>
   );
 }
@@ -299,7 +301,6 @@ export function RunningNavView(props: CrossProjectNavProps) {
           )}
         </For>
       </Show>
-      <ImportSessionFooter />
     </div>
   );
 }
@@ -419,7 +420,6 @@ export function AttentionNavView(props: CrossProjectNavProps) {
           }}
         </For>
       </Show>
-      <ImportSessionFooter />
     </div>
   );
 }
