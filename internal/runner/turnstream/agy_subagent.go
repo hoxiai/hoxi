@@ -1,14 +1,9 @@
 package turnstream
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Antigravity dispatches subagents asynchronously: the `subagent` step goes
@@ -234,17 +229,42 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 	if t.LookupStep != nil && t.externalID != "" {
 		content = t.LookupStep(t.externalID, su.StepIndex)
 	}
-	sender, body := parseAgySystemMessage(content)
+	sender, body, isIdleNotice := parseAgySystemMessageDetail(content)
 	if isAgyServerRestartNotice(sender, body) {
 		return nil
 	}
 	t.agyFinalResponseDone = false
 	t.agyFinalResponseStep = 0
-	tr := t.subagentByConv[sender]
-	if (tr == nil || tr.reported) && canFallbackSubagentSender(sender) {
+
+	var tr *agySubagentTrack
+	if sender != "" {
+		tr = t.subagentByConv[sender]
+		if tr == nil && canFallbackSubagentSender(sender) {
+			t.backfillUnidentifiedSubagents()
+			tr = t.subagentByConv[sender]
+		}
+		if tr == nil && canFallbackSubagentSender(sender) {
+			// Only bind an unrecognized sender to an unreported subagent whose
+			// conversation ID is still unknown; never attribute sender X to a
+			// subagent already known to belong to conversation Y.
+			tr = t.firstUnidentifiedUnreportedSubagent()
+			if tr != nil {
+				tr.conversationID = sender
+				t.subagentByConv[sender] = tr
+				if tr.logPath == "" {
+					tr.logPath = resolveAgySubagentLog("", sender)
+				}
+				t.bindChildExternalID(tr.partID, sender)
+			}
+		}
+	} else {
 		tr = t.firstUnreportedSubagent()
 	}
+
 	if tr != nil {
+		if tr.reported {
+			return t.handleFollowUpAgySubagentMessage(tr, body, isIdleNotice, now)
+		}
 		return t.settleAgySubagent(tr, body, false, now)
 	}
 	if strings.TrimSpace(body) == "" {
@@ -273,10 +293,156 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 	return []SSEEvent{partUpdated(*report)}
 }
 
+// handleFollowUpAgySubagentMessage processes a subsequent message from a
+// subagent that has already reported (for example, a trailing "has gone idle"
+// notice right after send_message, or a second send_message after the parent
+// woke the subagent up). It updates that same subagent and never steals another
+// running subagent's task slot.
+func (t *TurnTranslator) handleFollowUpAgySubagentMessage(tr *agySubagentTrack, body string, isIdleNotice bool, now int64) []SSEEvent {
+	evts := t.drainAgySubagent(tr)
+	if len(evts) > 0 {
+		evts = append(evts, t.settleClosedChild(tr.partID, false, now)...)
+	}
+	tr.lastActivityMs = now
+	if part := t.partsByID[tr.partID]; part != nil && part.State != nil {
+		start := now
+		if part.State.Time != nil && part.State.Time.Start > 0 {
+			start = part.State.Time.Start
+		}
+		updated := false
+		if !isIdleNotice {
+			part.State.Status = "completed"
+			part.State.Error = ""
+			if strings.TrimSpace(body) != "" {
+				part.State.Output = body
+			}
+			part.State.Time = &PartTime{Start: start, End: now}
+			updated = true
+		} else if strings.TrimSpace(part.State.Output) == "" && strings.TrimSpace(body) != "" {
+			part.State.Output = body
+			part.State.Time = &PartTime{Start: start, End: now}
+			updated = true
+		}
+		if updated || len(evts) > 0 {
+			t.refreshSubagentMeta(tr)
+			evts = append(evts, partUpdated(*part))
+		}
+	}
+	return evts
+}
+
+// reactivateAgySubagent marks an already-reported subagent running again when
+// the parent wakes it up via send_message, resuming live transcript polling.
+func (t *TurnTranslator) reactivateAgySubagent(convID string, now int64) []SSEEvent {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return nil
+	}
+	tr := t.subagentByConv[convID]
+	if tr == nil {
+		t.backfillUnidentifiedSubagents()
+		tr = t.subagentByConv[convID]
+	}
+	if tr == nil || !tr.reported {
+		return nil
+	}
+	tr.reported = false
+	tr.lastActivityMs = now
+	evts := t.reopenChild(tr.partID)
+	if part := t.partsByID[tr.partID]; part != nil && part.State != nil {
+		part.State.Status = "running"
+		part.State.Error = ""
+		start := now
+		if part.State.Time != nil && part.State.Time.Start > 0 {
+			start = part.State.Time.Start
+		}
+		part.State.Time = &PartTime{Start: start}
+		t.refreshSubagentMeta(tr)
+		evts = append(evts, partUpdated(*part))
+	}
+	return evts
+}
+
+func agyParamStringSlice(vals ...interface{}) []string {
+	var out []string
+	for _, v := range vals {
+		switch items := v.(type) {
+		case []string:
+			for _, s := range items {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		case []interface{}:
+			for _, item := range items {
+				if s, ok := item.(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						out = append(out, trimmed)
+					}
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
+// handleAgySubagentControlTool mirrors parent send_message / manage_subagents
+// lifecycle transitions onto the corresponding subagent task parts and children.
+func (t *TurnTranslator) handleAgySubagentControlTool(rawName string, params map[string]interface{}, now int64) []SSEEvent {
+	switch strings.ToLower(strings.TrimSpace(rawName)) {
+	case "send_message":
+		recipient := strings.TrimSpace(firstString(params["Recipient"], params["recipient"]))
+		return t.reactivateAgySubagent(recipient, now)
+	case "manage_subagents":
+		act := strings.ToLower(strings.TrimSpace(firstString(params["Action"], params["action"])))
+		switch act {
+		case "kill":
+			ids := agyParamStringSlice(params["ConversationIds"], params["conversationIds"], params["conversation_ids"])
+			if len(ids) == 0 {
+				return nil
+			}
+			t.backfillUnidentifiedSubagents()
+			var evts []SSEEvent
+			for _, cid := range ids {
+				tr := t.subagentByConv[cid]
+				if tr == nil {
+					continue
+				}
+				if !tr.reported {
+					evts = append(evts, t.settleAgySubagent(tr, "", false, now)...)
+				} else if drained := t.drainAgySubagent(tr); len(drained) > 0 {
+					evts = append(evts, drained...)
+					evts = append(evts, t.settleClosedChild(tr.partID, false, now)...)
+				}
+			}
+			return evts
+		case "kill_all":
+			var evts []SSEEvent
+			for _, partID := range t.subagentOrder {
+				tr := t.subagentByPart[partID]
+				if tr == nil {
+					continue
+				}
+				if !tr.reported {
+					evts = append(evts, t.settleAgySubagent(tr, "", false, now)...)
+				} else if drained := t.drainAgySubagent(tr); len(drained) > 0 {
+					evts = append(evts, drained...)
+					evts = append(evts, t.settleClosedChild(tr.partID, false, now)...)
+				}
+			}
+			return evts
+		}
+	}
+	return nil
+}
+
 // settleAgySubagent drains the subagent's transcript one last time, completes
 // its task part (with the report, when known) and closes its child session.
 func (t *TurnTranslator) settleAgySubagent(tr *agySubagentTrack, report string, failed bool, now int64) []SSEEvent {
-	evts := t.pollAgySubagent(tr)
+	evts := t.drainAgySubagent(tr)
 	tr.reported = true
 	tr.lastActivityMs = now
 	if part := t.partsByID[tr.partID]; part != nil && part.State != nil {
@@ -285,9 +451,15 @@ func (t *TurnTranslator) settleAgySubagent(tr *agySubagentTrack, report string, 
 			part.State.Error = "turn ended before the subagent reported"
 		} else {
 			part.State.Status = "completed"
-			part.State.Output = report
+			if report != "" || part.State.Output == "" {
+				part.State.Output = report
+			}
 		}
-		part.State.Time = &PartTime{Start: part.State.Time.Start, End: now}
+		start := now
+		if part.State.Time != nil && part.State.Time.Start > 0 {
+			start = part.State.Time.Start
+		}
+		part.State.Time = &PartTime{Start: start, End: now}
 		t.refreshSubagentMeta(tr)
 		evts = append(evts, partUpdated(*part))
 	}
@@ -301,8 +473,9 @@ func (t *TurnTranslator) finishAgySubagents(failed bool, now int64) []SSEEvent {
 	for _, partID := range t.subagentOrder {
 		if tr := t.subagentByPart[partID]; !tr.reported {
 			evts = append(evts, t.settleAgySubagent(tr, "", failed, now)...)
-		} else {
-			evts = append(evts, t.pollAgySubagent(tr)...)
+		} else if drained := t.drainAgySubagent(tr); len(drained) > 0 {
+			evts = append(evts, drained...)
+			evts = append(evts, t.settleClosedChild(tr.partID, failed, now)...)
 		}
 	}
 	return evts
@@ -330,6 +503,23 @@ func (t *TurnTranslator) firstUnreportedSubagent() *agySubagentTrack {
 		}
 	}
 	return nil
+}
+
+func (t *TurnTranslator) firstUnidentifiedUnreportedSubagent() *agySubagentTrack {
+	for _, partID := range t.subagentOrder {
+		if tr := t.subagentByPart[partID]; tr != nil && !tr.reported && tr.conversationID == "" {
+			return tr
+		}
+	}
+	return nil
+}
+
+func (t *TurnTranslator) backfillUnidentifiedSubagents() {
+	for _, partID := range t.subagentOrder {
+		if tr := t.subagentByPart[partID]; tr != nil && tr.conversationID == "" {
+			t.backfillAgySubagentIdentity(tr)
+		}
+	}
 }
 
 func (t *TurnTranslator) hasWaitingSubagents() bool {
@@ -411,224 +601,6 @@ func (t *TurnTranslator) backfillAgySubagentIdentity(tr *agySubagentTrack) {
 		tr.logPath = resolveAgySubagentLog(outLogURI, tr.conversationID)
 	}
 	t.bindChildExternalID(tr.partID, outConvID)
-}
-
-// agyInvokeSubagentOutputHasConvID reports whether an invoke_subagent tool
-// result payload names targetConvID in either flat JSON or a subagents array.
-func agyInvokeSubagentOutputHasConvID(raw, targetConvID string) bool {
-	targetConvID = strings.TrimSpace(targetConvID)
-	if targetConvID == "" {
-		return false
-	}
-	text := stripAgyResultHeader(raw)
-	for search := text; ; {
-		idx := strings.IndexByte(search, '{')
-		if idx < 0 {
-			return false
-		}
-		search = search[idx:]
-		var obj map[string]interface{}
-		dec := json.NewDecoder(strings.NewReader(search))
-		if err := dec.Decode(&obj); err == nil && obj != nil {
-			if cid := strings.TrimSpace(firstString(obj["conversationId"], obj["conversation_id"])); cid == targetConvID {
-				return true
-			}
-			if list, ok := obj["subagents"].([]interface{}); ok {
-				for _, item := range list {
-					if m, ok := item.(map[string]interface{}); ok {
-						if cid := strings.TrimSpace(firstString(m["conversationId"], m["conversation_id"])); cid == targetConvID {
-							return true
-						}
-					}
-				}
-			}
-		}
-		search = search[1:]
-	}
-}
-
-// IsAgySubagentConversation verifies from the parent conversation's own
-// Antigravity transcript that childConvID was returned by a planned
-// invoke_subagent tool call in the active trajectory segment. Arbitrary tool
-// outputs (such as read_file or run_command) are ignored so untrusted content
-// cannot authorize an unrelated conversation.
-func IsAgySubagentConversation(parentConvID, childConvID string) bool {
-	parentConvID = strings.TrimSpace(parentConvID)
-	childConvID = strings.TrimSpace(childConvID)
-	if parentConvID == "" || childConvID == "" || parentConvID == childConvID {
-		return false
-	}
-	if !validStoreID(parentConvID) || !validStoreID(childConvID) {
-		return false
-	}
-	for _, root := range agyBrainRoots() {
-		dir := agyTranscriptLogDir(root, parentConvID)
-		for _, name := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
-			f, err := os.Open(filepath.Join(dir, name))
-			if err != nil {
-				continue
-			}
-			invokeSteps := make(map[int]bool)
-			matched := false
-			scanner := bufio.NewScanner(f)
-			scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-			for scanner.Scan() {
-				var row agyTranscriptRow
-				if json.Unmarshal(bytes.TrimSpace(scanner.Bytes()), &row) != nil {
-					continue
-				}
-				if row.StepIndex == 0 && row.Type == "USER_INPUT" {
-					clear(invokeSteps)
-					matched = false
-				}
-				switch row.Type {
-				case "PLANNER_RESPONSE":
-					for i, call := range row.ToolCalls {
-						if strings.EqualFold(strings.TrimSpace(call.Name), "invoke_subagent") {
-							invokeSteps[row.StepIndex+1+i] = true
-						}
-					}
-				case "GENERIC":
-					if invokeSteps[row.StepIndex] && agyInvokeSubagentOutputHasConvID(row.Content, childConvID) {
-						matched = true
-					}
-				}
-			}
-			_ = f.Close()
-			if matched {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (t *TurnTranslator) pollAgySubagent(tr *agySubagentTrack) []SSEEvent {
-	if tr.logPath == "" {
-		tr.logPath = resolveAgySubagentLog("", tr.conversationID)
-	}
-	if tr.logPath == "" {
-		return nil
-	}
-	rows, modMs, ok := advanceAgySubagentLog(tr)
-	if !ok {
-		return nil
-	}
-	tr.lastActivityMs = max(tr.lastActivityMs, modMs)
-	c := t.children[tr.partID]
-	if c == nil {
-		return nil
-	}
-	var evts []SSEEvent
-	var parentTokensUpdated, childTokensUpdated bool
-	for _, row := range rows {
-		evts = append(evts, agyRowToChildEvents(c, row, modMs)...)
-		if row.Type == "PLANNER_RESPONSE" {
-			u := agyUsage{
-				InputTokens:     row.InputTokens,
-				OutputTokens:    row.OutputTokens,
-				ThinkingTokens:  row.ThinkingTokens,
-				CacheReadTokens: row.CacheReadTokens,
-			}
-			if c.noteAgyUsage(row.StepIndex, u) {
-				childTokensUpdated = true
-			}
-			if t.noteAgyStepUsage(fmt.Sprintf("sub:%s:%d", tr.partID, row.StepIndex), u) {
-				parentTokensUpdated = true
-			}
-		}
-	}
-	if childTokensUpdated {
-		evts = append(evts, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}})
-	}
-	if parentTokensUpdated {
-		evts = append(evts, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": t.MsgInfo}})
-	}
-	return evts
-}
-
-// agyRowToChildEvents maps one subagent transcript row onto child parts:
-// planner responses carry thinking, text and tool calls; GENERIC rows are
-// the results of those calls, in order.
-func agyRowToChildEvents(c *childSink, row agyTranscriptRow, fallbackMs int64) []SSEEvent {
-	at := fallbackMs
-	if ts, err := time.Parse(time.RFC3339, row.CreatedAt); err == nil {
-		at = ts.UnixMilli()
-	}
-	var evts []SSEEvent
-	switch row.Type {
-	case "PLANNER_RESPONSE":
-		evts = append(evts, c.upsertText("reasoning", fmt.Sprintf("reason_%d", row.StepIndex), row.Thinking, at, at)...)
-		evts = append(evts, c.upsertText("text", fmt.Sprintf("text_%d", row.StepIndex), row.Content, at, at)...)
-		for j, call := range row.ToolCalls {
-			suffix := fmt.Sprintf("tool_%d_%d", row.StepIndex, j)
-			evts = append(evts, c.startTool(suffix, "", call.Name, decodeAgyToolArgs(call.Args), at)...)
-		}
-	case "GENERIC":
-		evts = append(evts, c.finishTool("", stripAgyResultHeader(row.Content), false, at)...)
-	}
-	return evts
-}
-
-func canFallbackSubagentSender(sender string) bool {
-	s := strings.TrimSpace(sender)
-	if s == "" {
-		return true
-	}
-	if strings.EqualFold(s, "system") || strings.Contains(s, "/") {
-		return false
-	}
-	return true
-}
-
-func unwrapAgySubagentIdleNotice(sender, body string) (string, string) {
-	if !strings.EqualFold(strings.TrimSpace(sender), "system") {
-		return sender, body
-	}
-	const prefix = "Subagent "
-	const idleMarker = " has gone idle."
-	trimmed := strings.TrimSpace(body)
-	if !strings.HasPrefix(trimmed, prefix) {
-		return sender, body
-	}
-	rest := trimmed[len(prefix):]
-	idx := strings.Index(rest, idleMarker)
-	if idx <= 0 {
-		return sender, body
-	}
-	convID := strings.TrimSpace(rest[:idx])
-	if convID == "" || strings.ContainsAny(convID, " \t\r\n") {
-		return sender, body
-	}
-	after := strings.TrimSpace(rest[idx+len(idleMarker):])
-	const respMarker = "This was the subagent's most recent response:"
-	if strings.HasPrefix(after, respMarker) {
-		after = strings.TrimSpace(after[len(respMarker):])
-	}
-	return convID, after
-}
-
-// parseAgySystemMessage extracts sender and body from a transcript row such as
-// "<SYSTEM_MESSAGE>\n[Message] timestamp=… sender=<conv> priority=… content=<text>".
-func parseAgySystemMessage(raw string) (sender, body string) {
-	text := strings.TrimSpace(raw)
-	if i := strings.Index(text, "<SYSTEM_MESSAGE>"); i >= 0 {
-		text = text[i+len("<SYSTEM_MESSAGE>"):]
-	}
-	text = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "</SYSTEM_MESSAGE>"))
-	header := text
-	if i := strings.Index(header, "content="); i >= 0 {
-		header = header[:i]
-		body = strings.TrimSpace(text[i+len("content="):])
-	} else {
-		body = text
-	}
-	for _, field := range strings.Fields(header) {
-		if v, ok := strings.CutPrefix(field, "sender="); ok {
-			sender = v
-		}
-	}
-	return unwrapAgySubagentIdleNotice(sender, body)
 }
 
 func partUpdated(p MessagePart) SSEEvent {

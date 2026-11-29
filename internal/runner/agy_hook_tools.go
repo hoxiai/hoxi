@@ -492,6 +492,7 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 			"callID":    callID,
 		},
 	}
+	stampSubagentOrigin(req, cred.subagentSessionID)
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
 		if allow, category := unattendedDecision(req, worktree); !allow && category != "" {
 			s.recordUnattendedDeny(cred, req, category)

@@ -321,7 +321,12 @@ export default function ContextActivityGroupView(props: {
   const hasPendingApproval = createMemo(() => {
     const sid = sessionID();
     if (!sid || !isRunning()) return false;
-    return workspace.pendingPermissions.some((req) => req.sessionID === sid);
+    return workspace.pendingPermissions.some(
+      (req) =>
+        req.sessionID === sid ||
+        req.subagentSessionID === sid ||
+        req.metadata?.subagentSessionID === sid
+    );
   });
 
   const isInterStepGap = createMemo(

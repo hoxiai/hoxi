@@ -115,6 +115,9 @@ func (s *Service) gateQuestion(r *http.Request, cred hookCredential, rec Session
 			"callID":    callID,
 		},
 	}
+	if sub := strings.TrimSpace(cred.subagentSessionID); sub != "" {
+		req["subagentSessionID"] = sub
+	}
 	if planMeta, ok := rawArgs["plan"].(map[string]interface{}); ok && len(planMeta) > 0 {
 		req["plan"] = planMeta
 		req["kind"] = "plan_consent"

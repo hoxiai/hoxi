@@ -314,6 +314,15 @@ describe("Cross-project sidebar views", () => {
         ]);
         assertEqual(sessionsWithPendingPermission().has("ses_child_1"), true);
         assertEqual(sessionsWithPendingPermission().has("ses_child_2"), true);
+        setWorkspace("pendingQuestions", [
+          {
+            id: "q_child_3",
+            sessionID: "ses_root",
+            subagentSessionID: "ses_child_3",
+            questions: [{ question: "Proceed?", header: "Confirm", options: [{ label: "Yes", description: "" }] }],
+          },
+        ]);
+        assertEqual(sessionsWithPendingPermission().has("ses_child_3"), true);
         clearSessionPendingApprovals("ses_child_1");
         assertDeepEqual(
           workspace.pendingPermissions.map((p) => p.id),
@@ -321,6 +330,7 @@ describe("Cross-project sidebar views", () => {
         );
         clearSessionPendingApprovals("ses_root");
         assertEqual(workspace.pendingPermissions.length, 0);
+        assertEqual(workspace.pendingQuestions.length, 0);
 
         // Middle-key sessionIndex mutations invalidate the folder lookup cache immediately.
         setWorkspace(

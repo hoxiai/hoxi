@@ -119,8 +119,15 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
       && (workspace.messagesBySession[id]?.length ?? 0) === 0
       && (!status || status.type === "idle")
       && !workspace.sessions.find((session) => session.id === id)?.revert
-      && !workspace.pendingPermissions.some((permission) => permission.sessionID === id)
-      && !workspace.pendingQuestions.some((question) => question.sessionID === id);
+      && !workspace.pendingPermissions.some(
+        (permission) =>
+          permission.sessionID === id ||
+          permission.subagentSessionID === id ||
+          permission.metadata?.subagentSessionID === id
+      )
+      && !workspace.pendingQuestions.some(
+        (question) => question.sessionID === id || question.subagentSessionID === id
+      );
   });
 
   let activeResizeCleanup: (() => void) | null = null;

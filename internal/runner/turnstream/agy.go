@@ -454,6 +454,16 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 		if planned := t.editPayloads.lookupCommandSummary(su.StepIndex, rawParams); planned != nil {
 			rawParams = mergeAgyEditParams(rawParams, planned)
 		}
+	} else if t.editPayloads != nil && strings.EqualFold(strings.TrimSpace(rawName), "send_message") &&
+		firstString(rawParams["Recipient"], rawParams["recipient"]) == "" {
+		if planned := t.editPayloads.lookupPlannedToolArgs(su.StepIndex, "send_message"); planned != nil {
+			rawParams = mergeAgyEditParams(rawParams, planned)
+		}
+	} else if t.editPayloads != nil && strings.EqualFold(strings.TrimSpace(rawName), "manage_subagents") &&
+		firstString(rawParams["Action"], rawParams["action"]) == "" {
+		if planned := t.editPayloads.lookupPlannedToolArgs(su.StepIndex, "manage_subagents"); planned != nil {
+			rawParams = mergeAgyEditParams(rawParams, planned)
+		}
 	}
 	normTool, title, cleanInput := normalizeRunnerTool(rawName, rawParams)
 	endMs := now
@@ -520,6 +530,9 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 		part.State.Metadata = map[string]interface{}{"waitingFor": "subagents"}
 	}
 	evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": clonePart(*part)}})
+	if status == "completed" && errMsg == "" {
+		evts = append(evts, t.handleAgySubagentControlTool(rawName, rawParams, now)...)
+	}
 	return evts
 }
 

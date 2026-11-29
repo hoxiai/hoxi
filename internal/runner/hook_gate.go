@@ -30,9 +30,10 @@ const (
 )
 
 type hookCredential struct {
-	runtime   string
-	sessionID string
-	messageID string
+	runtime           string
+	sessionID         string
+	subagentSessionID string
+	messageID         string
 	// Shared by hook calls using this turn's token. Protected by approvalGate.mu.
 	discoveryReadHints map[[sha256.Size]byte]string
 }
@@ -273,6 +274,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	if !ok {
 		return hookDecisionDeny, "Antigravity conversation does not belong to this Hoxi session"
 	}
+	cred.subagentSessionID = origin.subagentSessionID()
 	args, _ := json.Marshal(p.ToolCall.Args)
 	var callID string
 	if p.StepIdx >= 0 {
@@ -399,6 +401,7 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 		"patterns":   []string{ask.command},
 		"metadata":   map[string]interface{}{"command": ask.command, "source": ask.source},
 	}
+	stampSubagentOrigin(item, cred.subagentSessionID)
 	if scopeAction, scopeReason := sessionShellPolicyCheck(rec, effectiveRoot, ask.command); scopeAction == "deny" {
 		item["id"] = runnerPermissionID + randomHex(12)
 		s.recordRunnerApprovalAudit(cred, item, "reject", approvalReply{Reply: "reject", Message: scopeReason, Source: approvalSourcePathScope})
@@ -539,6 +542,7 @@ func pendingCallKey(sessionID string, req map[string]interface{}) string {
 // answers, the hook call is interrupted, or the wait limit passes.
 func (s *Service) awaitReply(r *http.Request, cred hookCredential, id string, req map[string]interface{}) approvalReply {
 	s.stampApprovalSessionScope(req, cred.sessionID, "", true)
+	stampSubagentOrigin(req, cred.subagentSessionID)
 	callKey := pendingCallKey(cred.sessionID, req)
 	s.gate.mu.Lock()
 	if callKey != "" {

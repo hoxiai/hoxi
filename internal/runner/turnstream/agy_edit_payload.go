@@ -266,7 +266,10 @@ func (c *agyEditPayloadCursor) pull() {
 					execStep := row.StepIndex + 1 + i
 					c.byStep[execStep] = call
 					c.pending = append(c.pending, agyPendingEdit{execStep: execStep, call: call})
-				} else if strings.EqualFold(call.Name, "run_command") || strings.EqualFold(call.Name, "invoke_subagent") {
+				} else if strings.EqualFold(call.Name, "run_command") ||
+					strings.EqualFold(call.Name, "invoke_subagent") ||
+					strings.EqualFold(call.Name, "send_message") ||
+					strings.EqualFold(call.Name, "manage_subagents") {
 					call.Args = decodeAgyToolArgs(call.Args)
 					execStep := row.StepIndex + 1 + i
 					c.cmdByStep[execStep] = call

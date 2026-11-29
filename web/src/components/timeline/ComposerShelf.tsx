@@ -154,7 +154,11 @@ export default function ComposerShelf() {
     const id = sessionID();
     if (!id) return [];
     return workspace.pendingPermissions.filter(
-      (p) => p.sessionID === id || resolveRootSessionID(p.sessionID) === id
+      (p) =>
+        p.sessionID === id ||
+        p.subagentSessionID === id ||
+        p.metadata?.subagentSessionID === id ||
+        resolveRootSessionID(p.sessionID) === id
     );
   });
 
@@ -162,7 +166,10 @@ export default function ComposerShelf() {
     const id = sessionID();
     if (!id) return [];
     return workspace.pendingQuestions.filter(
-      (q) => q.sessionID === id || resolveRootSessionID(q.sessionID) === id
+      (q) =>
+        q.sessionID === id ||
+        q.subagentSessionID === id ||
+        resolveRootSessionID(q.sessionID) === id
     );
   });
 

@@ -108,7 +108,17 @@ function protectedTranscripts(): Set<string> {
         workspace.queuedPromptsBySession[id]?.length ||
         workspace.messagesBySession[id]?.some((turn) => turn.info.id.startsWith("optimistic_"))) protectedIDs.add(id);
   }
-  for (const request of [...workspace.pendingPermissions, ...workspace.pendingQuestions]) protectedIDs.add(request.sessionID);
+  for (const request of workspace.pendingPermissions) {
+    protectedIDs.add(request.sessionID);
+    const subID = request.subagentSessionID || request.metadata?.subagentSessionID;
+    if (typeof subID === "string" && subID) protectedIDs.add(subID);
+  }
+  for (const request of workspace.pendingQuestions) {
+    protectedIDs.add(request.sessionID);
+    if (typeof request.subagentSessionID === "string" && request.subagentSessionID) {
+      protectedIDs.add(request.subagentSessionID);
+    }
+  }
   return protectedIDs;
 }
 

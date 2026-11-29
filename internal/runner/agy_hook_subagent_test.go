@@ -214,3 +214,123 @@ func TestAgyHookApprovesTranscriptVerifiedSubagentAndBlocksForgedToolOutput(t *t
 		t.Fatalf("expected forget(%q) to clean all state including exemptions, leaked=%d", agySubParent, leakedAll)
 	}
 }
+
+func TestAgyHookStampsSubagentSessionIDOnApprovalsQuestionsAndAudit(t *testing.T) {
+	svc, dir := newAgySubagentHookService(t)
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeSmart})
+
+	// 1. Subagent command needing user approval carries subagentSessionID on
+	// both top-level and metadata while sessionID stays pinned to parent.
+	events, unsub := svc.Subscribe(agySubParent)
+	defer unsub()
+
+	done := make(chan string, 1)
+	go func() {
+		var p hookPayload
+		p.ConversationID = "conv-child"
+		p.StepIdx = 7
+		p.ToolCall.Name = "run_command"
+		p.ToolCall.Args = map[string]interface{}{"CommandLine": "rm -rf build", "Cwd": dir}
+		cred := hookCredential{runtime: string(RuntimeAntigravity), sessionID: agySubParent, messageID: "msg_a_sub"}
+		d, _ := svc.decideHookCall(httptest.NewRequest(http.MethodPost, "/", nil), cred, p)
+		done <- d
+	}()
+
+	asked := waitForEvent(t, events, "permission.asked")
+	if asked.Properties["sessionID"] != agySubParent {
+		t.Fatalf("expected root sessionID %q, got %v", agySubParent, asked.Properties["sessionID"])
+	}
+	if asked.Properties["subagentSessionID"] != "ses_agy_subchild" {
+		t.Fatalf("expected top-level subagentSessionID %q, got %v", "ses_agy_subchild", asked.Properties["subagentSessionID"])
+	}
+	meta, _ := asked.Properties["metadata"].(map[string]interface{})
+	if meta["subagentSessionID"] != "ses_agy_subchild" {
+		t.Fatalf("expected metadata.subagentSessionID %q, got %v", "ses_agy_subchild", meta["subagentSessionID"])
+	}
+
+	reqID, _ := asked.Properties["id"].(string)
+	replyReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/permission/"+reqID+"/reply", strings.NewReader(`{"reply":"once"}`))
+	replyRec := httptest.NewRecorder()
+	svc.replyRunnerPermission(replyRec, replyReq, reqID)
+	if replyRec.Code != http.StatusOK {
+		t.Fatalf("failed to reply to subagent permission %q: status=%d body=%s", reqID, replyRec.Code, replyRec.Body.String())
+	}
+	if d := <-done; d != hookDecisionApprove {
+		t.Fatalf("expected auto_approve after once reply, got %q", d)
+	}
+
+	// Audit entry records both parent SessionID and SubagentSessionID and is queryable by child ID.
+	childAudit := svc.audit.list("ses_agy_subchild", 10)
+	if len(childAudit) != 1 || childAudit[0].SessionID != agySubParent || childAudit[0].SubagentSessionID != "ses_agy_subchild" {
+		t.Fatalf("expected child audit entry with subagentSessionID, got %+v", childAudit)
+	}
+
+	// 2. Subagent ask_question stamps subagentSessionID on question.asked.
+	qDone := make(chan string, 1)
+	go func() {
+		var p hookPayload
+		p.ConversationID = "conv-child"
+		p.StepIdx = 8
+		p.ToolCall.Name = "ask_question"
+		p.ToolCall.Args = map[string]interface{}{
+			"questions": []interface{}{
+				map[string]interface{}{
+					"question": "Continue?",
+					"options":  []interface{}{"Yes", "No"},
+				},
+			},
+		}
+		cred := hookCredential{runtime: string(RuntimeAntigravity), sessionID: agySubParent, messageID: "msg_a_sub"}
+		d, _ := svc.decideHookCall(httptest.NewRequest(http.MethodPost, "/", nil), cred, p)
+		qDone <- d
+	}()
+
+	qAsked := waitForEvent(t, events, "question.asked")
+	if qAsked.Properties["sessionID"] != agySubParent || qAsked.Properties["subagentSessionID"] != "ses_agy_subchild" {
+		t.Fatalf("expected question.asked stamped with subagentSessionID, got %+v", qAsked.Properties)
+	}
+	qID, _ := qAsked.Properties["id"].(string)
+	svc.cancelSessionApprovals(agySubParent, "done")
+	_ = qID
+	<-qDone
+
+	// 3. Parent's own gated command must NOT carry a subagentSessionID.
+	pDone := make(chan string, 1)
+	go func() {
+		var p hookPayload
+		p.ConversationID = "conv-parent"
+		p.StepIdx = 9
+		p.ToolCall.Name = "run_command"
+		p.ToolCall.Args = map[string]interface{}{"CommandLine": "rm -rf dist", "Cwd": dir}
+		cred := hookCredential{runtime: string(RuntimeAntigravity), sessionID: agySubParent, messageID: "msg_a_sub"}
+		d, _ := svc.decideHookCall(httptest.NewRequest(http.MethodPost, "/", nil), cred, p)
+		pDone <- d
+	}()
+
+	pAsked := waitForEvent(t, events, "permission.asked")
+	if _, has := pAsked.Properties["subagentSessionID"]; has {
+		t.Fatalf("parent command must not set subagentSessionID: %+v", pAsked.Properties)
+	}
+	pMeta, _ := pAsked.Properties["metadata"].(map[string]interface{})
+	if _, has := pMeta["subagentSessionID"]; has {
+		t.Fatalf("parent command metadata must not set subagentSessionID: %+v", pMeta)
+	}
+	pReqID, _ := pAsked.Properties["id"].(string)
+	pReplyReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/permission/"+pReqID+"/reply", strings.NewReader(`{"reply":"reject","message":"no"}`))
+	pReplyRec := httptest.NewRecorder()
+	svc.replyRunnerPermission(pReplyRec, pReplyReq, pReqID)
+	if pReplyRec.Code != http.StatusOK {
+		t.Fatalf("failed to reject parent permission %q: status=%d", pReqID, pReplyRec.Code)
+	}
+	<-pDone
+	parentAudit := svc.audit.list(agySubParent, 10)
+	foundParentWithoutSub := false
+	for _, entry := range parentAudit {
+		if entry.RequestID == pReqID && entry.SubagentSessionID == "" {
+			foundParentWithoutSub = true
+		}
+	}
+	if !foundParentWithoutSub {
+		t.Fatalf("expected parent audit entry without subagentSessionID, got %+v", parentAudit)
+	}
+}

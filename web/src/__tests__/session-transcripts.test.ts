@@ -271,4 +271,39 @@ describe("Resident session transcript budget", () => {
       evictCachedSessionTurns(["arch", "active", "busy"]);
     }
   }));
+
+  it("protects child subagent transcripts referenced via subagentSessionID on pending permissions and questions", () => fixture(() => {
+    const now = Date.now();
+    setWorkspace("sessions", [
+      { id: "root", title: "root", time: { created: now, updated: now } },
+      { id: "sub_perm", parentID: "root", title: "sub_perm", time: { created: now, updated: now } },
+      { id: "sub_q", parentID: "root", title: "sub_q", time: { created: now, updated: now } },
+      { id: "idle_other", title: "idle_other", time: { created: now, updated: now } },
+    ]);
+    setWorkspace("messagesBySession", {
+      root: [turn("root")],
+      sub_perm: [turn("sub_perm")],
+      sub_q: [turn("sub_q")],
+      idle_other: [turn("idle_other")],
+    });
+    setWorkspace("pendingPermissions", [{
+      id: "per_sub",
+      sessionID: "root",
+      subagentSessionID: "sub_perm",
+      permission: "bash",
+      patterns: ["rm -rf tmp"],
+      metadata: { subagentSessionID: "sub_perm" },
+      always: [],
+    }]);
+    setWorkspace("pendingQuestions", [{
+      id: "que_sub",
+      sessionID: "root",
+      subagentSessionID: "sub_q",
+      questions: [{ question: "Proceed?", header: "Confirm", options: [] }],
+    }]);
+    const evicted = evictSessionTranscriptsNow(["sub_perm", "sub_q", "idle_other"]);
+    assertEqual(evicted.join(), "idle_other");
+    assertTrue(workspace.messagesBySession.sub_perm !== undefined);
+    assertTrue(workspace.messagesBySession.sub_q !== undefined);
+  }));
 });

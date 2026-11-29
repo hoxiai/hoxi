@@ -1,0 +1,260 @@
+package turnstream
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAgySubagentMultiTurnSendMessageDoesNotHijackSibling(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_HOME", home)
+
+	logDirA := agyTranscriptLogDir(filepath.Join(home, "antigravity-cli", "brain"), agyBugConv)
+	if err := os.MkdirAll(logDirA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPathA := filepath.Join(logDirA, "transcript.jsonl")
+	appendRows := func(path string, rows []string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(strings.Join(rows, "\n") + "\n")
+		_ = f.Close()
+	}
+
+	stepContent := map[int]string{
+		// Step 4: Batch A sends first send_message asking parent for spec.
+		4: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:13:59Z sender=" + agyBugConv + " priority=MESSAGE_PRIORITY_HIGH content=Cannot read parent scratch spec. Please paste it.\n</SYSTEM_MESSAGE>",
+		// Step 5: Antigravity immediately emits idle notice for Batch A right after send_message.
+		5: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:13:59Z sender=system priority=MESSAGE_PRIORITY_HIGH content=Subagent " + agyBugConv + " has gone idle. This was the subagent's most recent response: Waiting for spec.\n</SYSTEM_MESSAGE>",
+		// Step 8: Batch A finishes turn 2 and sends completion report while Batch B is still running.
+		8: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:17:20Z sender=" + agyBugConv + " priority=MESSAGE_PRIORITY_HIGH content=Batch A clean-room implementation complete.\n</SYSTEM_MESSAGE>",
+		// Step 9: Batch B finishes and sends its own completion report.
+		9: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:18:41Z sender=" + agyDocsConv + " priority=MESSAGE_PRIORITY_HIGH content=Batch B clean-room implementation complete.\n</SYSTEM_MESSAGE>",
+	}
+
+	tr, _ := newAgyTestTranslator(func(conv string, step int) string {
+		if conv != agyParentConv {
+			return ""
+		}
+		return stepContent[step]
+	})
+
+	tr.FeedLine(`{"event":"init","conversation_id":"` + agyParentConv + `","init":{"model":"gemini-4-neon-xhigh"}}`)
+
+	// Step 2: dispatch Batch A.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"invoke_subagent","tool_info":{"name":"invoke_subagent","parameters":{"Role":"Batch A","TypeName":"self","Prompt":"Implement A"}}}}`)
+	outA := `Created the following subagent:\n{\n  \"conversationId\": \"` + agyBugConv + `\"\n}`
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"DONE","step_type":"tool","tool_name":"invoke_subagent","tool_info":{"name":"invoke_subagent","output":"` + outA + `"}}}`)
+
+	// Turn 1 transcript for Batch A.
+	appendRows(logPathA, []string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","content":"Asking parent","tool_calls":[{"name":"send_message","args":{"Recipient":"\"` + agyParentConv + `\""}}]}`,
+		`{"step_index":2,"type":"GENERIC","content":"Message sent"}`,
+	})
+	tr.PollSubagentActivity()
+
+	// Step 4: Batch A sends question -> settles A for now.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":4,"state":"DONE","step_type":"system_message"}}`)
+	partA := tr.partsByID["prt_msg_turn_tool_2_0"]
+	if partA == nil || partA.State.Status != "completed" || !strings.Contains(partA.State.Output, "Cannot read parent scratch spec") {
+		t.Fatalf("Batch A must record first message, got %+v", partA)
+	}
+
+	// Step 5: redundant idle notice for Batch A must NOT overwrite the send_message
+	// report and must NOT emit an orphan agent_report card.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":5,"state":"DONE","step_type":"system_message"}}`)
+	if !strings.Contains(partA.State.Output, "Cannot read parent scratch spec") {
+		t.Fatalf("idle notice clobbered Batch A's send_message output: %q", partA.State.Output)
+	}
+	if tr.partsByID["prt_msg_turn_report_5"] != nil {
+		t.Fatalf("redundant idle notice must not create an agent_report card")
+	}
+
+	// Step 6: parent sends send_message waking Batch A back up.
+	wakeEvts := tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":6,"state":"DONE","step_type":"tool","tool_name":"send_message","tool_info":{"name":"send_message","parameters":{"Recipient":"` + agyBugConv + `","Message":"Here is the spec"}}}}`)
+	if partA.State.Status != "running" || partA.State.Time.End != 0 {
+		t.Fatalf("send_message to Batch A must reactivate it to running, got %+v", partA.State)
+	}
+	if !hasStatus(wakeEvts, "ses_agy_child_1", "busy") {
+		t.Fatalf("reactivating Batch A must mark its child session busy again")
+	}
+
+	// Step 7: parent dispatches Batch B while Batch A is running turn 2.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":7,"state":"ACTIVE","step_type":"tool","tool_name":"invoke_subagent","tool_info":{"name":"invoke_subagent","parameters":{"Role":"Batch B","TypeName":"self","Prompt":"Implement B"}}}}`)
+	outB := `Created the following subagent:\n{\n  \"conversationId\": \"` + agyDocsConv + `\"\n}`
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":7,"state":"DONE","step_type":"tool","tool_name":"invoke_subagent","tool_info":{"name":"invoke_subagent","output":"` + outB + `"}}}`)
+
+	// Turn 2 transcript for Batch A (writing actual files!) must be picked up by polling.
+	appendRows(logPathA, []string{
+		`{"step_index":5,"type":"PLANNER_RESPONSE","content":"Writing implementation","tool_calls":[{"name":"write_file","args":{"Path":"\"pkg/a.go\""}}]}`,
+		`{"step_index":6,"type":"GENERIC","content":"Created file."}`,
+	})
+	pollEvts := tr.PollSubagentActivity()
+	if len(eventsFor(pollEvts, "ses_agy_child_1")) == 0 {
+		t.Fatalf("poller must resume mirroring Batch A's turn 2 transcript after reactivation")
+	}
+	childA := tr.children["prt_msg_turn_tool_2_0"]
+	if childA.parts[childA.partID("tool_5_0")] == nil {
+		t.Fatalf("expected turn 2 write_file tool mirrored in Batch A child session")
+	}
+
+	// Step 8: Batch A sends its final completion report. Must land on A, NEVER on B!
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":8,"state":"DONE","step_type":"system_message"}}`)
+	partB := tr.partsByID["prt_msg_turn_tool_7_0"]
+	if partA.State.Status != "completed" || partA.State.Output != "Batch A clean-room implementation complete." {
+		t.Fatalf("Batch A must receive its turn 2 report, got %+v", partA.State)
+	}
+	if partB.State.Status != "running" || partB.State.Output != "" {
+		t.Fatalf("Batch A's report hijacked Batch B: %+v", partB.State)
+	}
+
+	// Step 9: Batch B finishes cleanly with its own report.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":9,"state":"DONE","step_type":"system_message"}}`)
+	if partB.State.Status != "completed" || partB.State.Output != "Batch B clean-room implementation complete." {
+		t.Fatalf("Batch B must receive its own report, got %+v", partB.State)
+	}
+}
+
+func TestAgyFollowUpMessageFromReportedSubagentNeverStealsSibling(t *testing.T) {
+	t.Parallel()
+	stepContent := map[int]string{
+		4: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:14:00Z sender=" + agyBugConv + " priority=MESSAGE_PRIORITY_HIGH content=Progress update 1.\n</SYSTEM_MESSAGE>",
+		5: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:14:01Z sender=system priority=MESSAGE_PRIORITY_HIGH content=Subagent " + agyBugConv + " has gone idle. This was the subagent's most recent response: Idle summary.\n</SYSTEM_MESSAGE>",
+		6: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:15:00Z sender=" + agyBugConv + " priority=MESSAGE_PRIORITY_HIGH content=Final report from A.\n</SYSTEM_MESSAGE>",
+	}
+	tr, _ := newAgyTestTranslator(func(_ string, step int) string { return stepContent[step] })
+	for _, line := range agyDispatchLines() {
+		tr.FeedLine(line)
+	}
+
+	// Subagent A sends progress update 1 -> settles A; B remains running.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":4,"state":"DONE","step_type":"system_message"}}`)
+	bug := tr.partsByID[agyBugTaskID]
+	docs := tr.partsByID[agyDocsTaskID]
+	if bug.State.Status != "completed" || docs.State.Status != "running" {
+		t.Fatalf("after msg 1: bug=%q docs=%q", bug.State.Status, docs.State.Status)
+	}
+
+	// Subagent A's idle notice arrives while B is still running -> must NOT hijack B
+	// and must NOT overwrite A's output.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":5,"state":"DONE","step_type":"system_message"}}`)
+	if docs.State.Status != "running" || docs.State.Output != "" {
+		t.Fatalf("idle notice from A hijacked B: %+v", docs.State)
+	}
+	if bug.State.Output != "Progress update 1." {
+		t.Fatalf("idle notice overwrote A's report: %q", bug.State.Output)
+	}
+
+	// Subagent A sends a second direct send_message (without an observed parent send_message)
+	// while B is STILL running -> must update A itself and leave B running!
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":6,"state":"DONE","step_type":"system_message"}}`)
+	if bug.State.Output != "Final report from A." {
+		t.Fatalf("second direct message from A must update A, got %q", bug.State.Output)
+	}
+	if docs.State.Status != "running" || docs.State.Output != "" {
+		t.Fatalf("second direct message from A hijacked B: %+v", docs.State)
+	}
+}
+
+func TestAgyForeignSenderDoesNotHijackIdentifiedSubagent(t *testing.T) {
+	t.Parallel()
+	stepContent := map[int]string{
+		4: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:20:00Z sender=conv-previous-turn priority=MESSAGE_PRIORITY_HIGH content=Late message from earlier turn.\n</SYSTEM_MESSAGE>",
+	}
+	tr, _ := newAgyTestTranslator(func(_ string, step int) string { return stepContent[step] })
+	for _, line := range agyDispatchLines() {
+		tr.FeedLine(line)
+	}
+
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":4,"state":"DONE","step_type":"system_message"}}`)
+	if tr.partsByID[agyBugTaskID].State.Status != "running" || tr.partsByID[agyDocsTaskID].State.Status != "running" {
+		t.Fatalf("foreign sender hijacked identified subagents: bug=%+v docs=%+v", tr.partsByID[agyBugTaskID].State, tr.partsByID[agyDocsTaskID].State)
+	}
+	report := tr.partsByID["prt_msg_turn_report_4"]
+	if report == nil || report.Tool != "agent_report" || report.State.Output != "Late message from earlier turn." {
+		t.Fatalf("expected foreign sender preserved as agent_report, got %+v", report)
+	}
+}
+
+func TestAgyManageSubagentsKillSettlesRunningAndPreservesCompleted(t *testing.T) {
+	t.Parallel()
+	stepContent := map[int]string{
+		4: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:20:00Z sender=" + agyBugConv + " priority=MESSAGE_PRIORITY_HIGH content=Bug audit complete.\n</SYSTEM_MESSAGE>",
+	}
+	tr, _ := newAgyTestTranslator(func(_ string, step int) string { return stepContent[step] })
+	for _, line := range agyDispatchLines() {
+		tr.FeedLine(line)
+	}
+
+	// Subagent A finishes normally.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":4,"state":"DONE","step_type":"system_message"}}`)
+	// Parent kills both A (already completed) and B (still running).
+	evts := tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":5,"state":"DONE","step_type":"tool","tool_name":"manage_subagents","tool_info":{"name":"manage_subagents","parameters":{"Action":"kill","ConversationIds":["` + agyBugConv + `","` + agyDocsConv + `"]}}}}`)
+
+	bug := tr.partsByID[agyBugTaskID]
+	docs := tr.partsByID[agyDocsTaskID]
+	if bug.State.Status != "completed" || bug.State.Output != "Bug audit complete." {
+		t.Fatalf("killing already-completed subagent must preserve its report, got %+v", bug.State)
+	}
+	if docs.State.Status != "completed" || !hasStatus(evts, "ses_agy_child_2", "idle") {
+		t.Fatalf("killing running subagent must settle it and idle its child session, got %+v", docs.State)
+	}
+}
+
+func TestAgySubagentSettleDrainsMultiChunkTranscriptAndClosesLateTools(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GEMINI_HOME", home)
+	logDir := agyTranscriptLogDir(filepath.Join(home, "antigravity-cli", "brain"), agyBugConv)
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(logDir, "transcript.jsonl")
+
+	// Write > 1 MiB of rows so a single advanceAgySubagentLog call would truncate.
+	var sb strings.Builder
+	pad := strings.Repeat("x", 400*1024)
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&sb, "{\"step_index\":%d,\"type\":\"PLANNER_RESPONSE\",\"content\":\"chunk %d %s\",\"input_tokens\":100,\"output_tokens\":20}\n", i*2-1, i, pad)
+	}
+	sb.WriteString(`{"step_index":9,"type":"PLANNER_RESPONSE","content":"final step before report","tool_calls":[{"name":"write_file","args":{"Path":"\"done.go\""}}]}` + "\n")
+	sb.WriteString(`{"step_index":10,"type":"GENERIC","content":"Created file."}` + "\n")
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stepContent := map[int]string{
+		4: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T14:25:00Z sender=" + agyBugConv + " priority=MESSAGE_PRIORITY_HIGH content=Done.\n</SYSTEM_MESSAGE>",
+	}
+	tr, _ := newAgyTestTranslator(func(_ string, step int) string { return stepContent[step] })
+	for _, line := range agyDispatchLines() {
+		tr.FeedLine(line)
+	}
+
+	// Settle without any prior PollSubagentActivity: drainAgySubagent must read all chunks.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":4,"state":"DONE","step_type":"system_message"}}`)
+	child := tr.children[agyBugTaskID]
+	if child.parts[child.partID("tool_9_0")] == nil || child.parts[child.partID("tool_9_0")].State.Status != "completed" {
+		t.Fatalf("expected multi-chunk drain to mirror final write_file past 1 MiB, got %+v", child.parts[child.partID("tool_9_0")])
+	}
+
+	// Append a late tool call without a GENERIC result after settle, then finish turn:
+	// settleClosedChild must close that pending tool instead of leaving it stuck running.
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"step_index":11,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"go test\""}}]}` + "\n")
+	_ = f.Close()
+
+	tr.FeedLine(`{"event":"result","result":{"conversation_id":"` + agyParentConv + `","status":"SUCCESS","response":"all done"}}`)
+	lateTool := child.parts[child.partID("tool_11_0")]
+	if lateTool == nil || lateTool.State.Status == "running" {
+		t.Fatalf("late-drained tool on closed child must not stay running, got %+v", lateTool)
+	}
+}

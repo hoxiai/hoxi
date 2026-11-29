@@ -23,6 +23,7 @@ import {
   resolveSubagentTitle,
   resumeSubagentTask,
   selectSession,
+  sessionsWithPendingPermission,
   stopSessionTask,
   workspace,
 } from "../../store/workspace";
@@ -106,6 +107,7 @@ function summarizeSubagentTelemetry(subId: string) {
 export function collectSubagentsForSession(parentID: string | null): SubagentStackItem[] {
   if (!parentID) return [];
   const map = new Map<string, SubagentStackItem>();
+  const pendingAttention = sessionsWithPendingPermission();
   const isViewingChild =
     Boolean(workspace.activeSessionID) && workspace.activeSessionID !== parentID;
 
@@ -143,9 +145,7 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
             ? "error"
             : "completed";
 
-      const needsAttention =
-        workspace.pendingPermissions.some((p) => p.sessionID === subId) ||
-        workspace.pendingQuestions.some((q) => q.sessionID === subId);
+      const needsAttention = pendingAttention.has(subId);
 
       const telemetry = summarizeSubagentTelemetry(subId);
       const description = String(
@@ -170,9 +170,7 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
     if (s.parentID !== parentID || map.has(s.id)) continue;
     const childBusy = isSessionBusy(s.id);
     const childInterrupted = Boolean(workspace.interruptedBySession[s.id]);
-    const needsAttention =
-      workspace.pendingPermissions.some((p) => p.sessionID === s.id) ||
-      workspace.pendingQuestions.some((q) => q.sessionID === s.id);
+    const needsAttention = pendingAttention.has(s.id);
     if (!isViewingChild && !childBusy && !childInterrupted && !needsAttention) continue;
     ensureChildSubagentSessionLoaded(s.id, parentID);
     const telemetry = summarizeSubagentTelemetry(s.id);

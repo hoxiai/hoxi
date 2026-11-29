@@ -53,6 +53,36 @@ func (o agyHookOrigin) callID(messageID string, stepIdx int) string {
 	return fmt.Sprintf("call_%s_%d", messageID, stepIdx)
 }
 
+// subagentSessionID returns the persisted Hoxi child session ID for recorded
+// subagent conversations, or "" for the parent or synthetic pre-record origins.
+func (o agyHookOrigin) subagentSessionID() string {
+	if o.synthetic {
+		return ""
+	}
+	return strings.TrimSpace(o.childID)
+}
+
+// stampSubagentOrigin annotates a runner permission/question request with its
+// originating child subagent session ID (both top-level and inside metadata)
+// while keeping sessionID pinned to the root session.
+func stampSubagentOrigin(req map[string]interface{}, subagentSessionID string) {
+	sub := strings.TrimSpace(subagentSessionID)
+	if req == nil || sub == "" {
+		return
+	}
+	if firstString(req["subagentSessionID"]) == "" {
+		req["subagentSessionID"] = sub
+	}
+	meta, _ := req["metadata"].(map[string]interface{})
+	if meta == nil {
+		meta = make(map[string]interface{}, 1)
+		req["metadata"] = meta
+	}
+	if firstString(meta["subagentSessionID"]) == "" {
+		meta["subagentSessionID"] = sub
+	}
+}
+
 // resolveAgyHookOrigin reports which conversation of rec a hook call belongs
 // to, or false when it belongs to neither the session nor its subagents.
 func (s *Service) resolveAgyHookOrigin(r *http.Request, rec SessionRecord, convID string) (agyHookOrigin, bool) {

@@ -30,21 +30,22 @@ const (
 
 // ApprovalAuditEntry records one completed permission decision on disk.
 type ApprovalAuditEntry struct {
-	ID           string `json:"id"`
-	Timestamp    int64  `json:"timestamp"`
-	RequestID    string `json:"requestID"`
-	SessionID    string `json:"sessionID"`
-	SessionTitle string `json:"sessionTitle,omitempty"`
-	Runtime      string `json:"runtime,omitempty"`
-	Permission   string `json:"permission"`
-	Tool         string `json:"tool,omitempty"`
-	Summary      string `json:"summary"`
-	Directory    string `json:"directory,omitempty"`
-	Destructive  bool   `json:"destructive,omitempty"`
-	Decision     string `json:"decision"` // "once" | "always" | "reject" | "timeout" | "interrupted"
-	Source       string `json:"source"`   // "desktop" | "tunnel" | "lan" | "relay" | "system" | "policy" | "unattended" | "timeout"
-	Category     string `json:"category,omitempty"`
-	Message      string `json:"message,omitempty"`
+	ID                string `json:"id"`
+	Timestamp         int64  `json:"timestamp"`
+	RequestID         string `json:"requestID"`
+	SessionID         string `json:"sessionID"`
+	SubagentSessionID string `json:"subagentSessionID,omitempty"`
+	SessionTitle      string `json:"sessionTitle,omitempty"`
+	Runtime           string `json:"runtime,omitempty"`
+	Permission        string `json:"permission"`
+	Tool              string `json:"tool,omitempty"`
+	Summary           string `json:"summary"`
+	Directory         string `json:"directory,omitempty"`
+	Destructive       bool   `json:"destructive,omitempty"`
+	Decision          string `json:"decision"` // "once" | "always" | "reject" | "timeout" | "interrupted"
+	Source            string `json:"source"`   // "desktop" | "tunnel" | "lan" | "relay" | "system" | "policy" | "unattended" | "timeout"
+	Category          string `json:"category,omitempty"`
+	Message           string `json:"message,omitempty"`
 }
 
 type openCodePermSnapshot struct {
@@ -293,7 +294,7 @@ func (s *approvalAuditStore) list(sessionID string, limit int) []ApprovalAuditEn
 	defer s.mu.Unlock()
 	out := make([]ApprovalAuditEntry, 0, min(len(s.entries), limit))
 	for _, e := range s.entries {
-		if sid != "" && e.SessionID != sid {
+		if sid != "" && e.SessionID != sid && e.SubagentSessionID != sid {
 			continue
 		}
 		out = append(out, e)
@@ -504,21 +505,27 @@ func (s *Service) recordRunnerApprovalAudit(cred hookCredential, req map[string]
 		}
 	}
 	destructive := isDestructivePermissionRequest(req)
+	subagentID := firstNonEmptyStr(
+		cred.subagentSessionID,
+		firstString(req["subagentSessionID"]),
+		firstString(meta["subagentSessionID"]),
+	)
 	s.audit.record(ApprovalAuditEntry{
-		Timestamp:    time.Now().UnixMilli(),
-		RequestID:    reqID,
-		SessionID:    cred.sessionID,
-		SessionTitle: title,
-		Runtime:      rt,
-		Permission:   firstNonEmptyStr(perm, "tool"),
-		Tool:         firstNonEmptyStr(tool, perm),
-		Summary:      summary,
-		Directory:    cwd,
-		Destructive:  destructive,
-		Decision:     decision,
-		Source:       source,
-		Message:      answer.Message,
-		Category:     firstString(req["hoxiCategory"]),
+		Timestamp:         time.Now().UnixMilli(),
+		RequestID:         reqID,
+		SessionID:         cred.sessionID,
+		SubagentSessionID: subagentID,
+		SessionTitle:      title,
+		Runtime:           rt,
+		Permission:        firstNonEmptyStr(perm, "tool"),
+		Tool:              firstNonEmptyStr(tool, perm),
+		Summary:           summary,
+		Directory:         cwd,
+		Destructive:       destructive,
+		Decision:          decision,
+		Source:            source,
+		Message:           answer.Message,
+		Category:          firstString(req["hoxiCategory"]),
 	})
 }
 

@@ -163,7 +163,14 @@ export default function MessageStream(props: { hidden?: boolean }) {
 
   const pendingForSession = createMemo(() => {
     const id = workspace.activeSessionID;
-    return id ? workspace.pendingPermissions.filter((p) => p.sessionID === id) : [];
+    return id
+      ? workspace.pendingPermissions.filter(
+          (p) =>
+            p.sessionID === id ||
+            p.subagentSessionID === id ||
+            p.metadata?.subagentSessionID === id
+        )
+      : [];
   });
 
   const isLoadingSession = createMemo(() => {

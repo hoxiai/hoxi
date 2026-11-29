@@ -356,6 +356,43 @@ func (t *TurnTranslator) closeChild(key string, failed bool, now int64) []SSEEve
 	)
 }
 
+// reopenChild marks a previously closed child session busy again when the
+// parent wakes it up with a follow-up message.
+func (t *TurnTranslator) reopenChild(key string) []SSEEvent {
+	c := t.children[key]
+	if c == nil || !c.closed {
+		return nil
+	}
+	c.closed = false
+	c.asst.Time.Completed = 0
+	c.asst.Finish = ""
+	return []SSEEvent{
+		{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}},
+		{Type: "session.status", Properties: map[string]interface{}{"sessionID": c.info.ID, "status": SessionStatus{Type: "busy"}}},
+	}
+}
+
+// settleClosedChild finishes any tools appended to an already-closed child
+// during a late transcript drain and advances its completion timestamp.
+func (t *TurnTranslator) settleClosedChild(key string, failed bool, now int64) []SSEEvent {
+	c := t.children[key]
+	if c == nil {
+		return nil
+	}
+	if !c.closed {
+		return t.closeChild(key, failed, now)
+	}
+	var evts []SSEEvent
+	for len(c.pending) > 0 {
+		evts = append(evts, c.finishTool("", "", failed, now)...)
+	}
+	if now > c.asst.Time.Completed {
+		c.asst.Time.Completed = now
+		evts = append(evts, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}})
+	}
+	return evts
+}
+
 func (t *TurnTranslator) closeAllChildren(failed bool, now int64) []SSEEvent {
 	var evts []SSEEvent
 	for _, key := range t.childOrder {

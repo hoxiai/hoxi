@@ -250,6 +250,7 @@ export interface ApprovalAuditEntry {
   timestamp: number;
   requestID: string;
   sessionID: string;
+  subagentSessionID?: string;
   sessionTitle?: string;
   runtime?: string;
   permission: string;
