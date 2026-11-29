@@ -1,13 +1,9 @@
 <p align="center">
-  <a href="https://hoxi.ai"><img src="docs/assets/hoxi-banner.svg" alt="Hoxi" width="290" /></a>
+  <a href="https://hoxi.ai"><img src="docs/assets/hoxi-banner.svg" alt="Hoxi" width="230" /></a>
 </p>
 
 <p align="center">
   <b>Native macOS, Windows &amp; Linux workbench for parallel AI software engineering</b> — ~30 MB RAM, ~0.2s cold start, built-in Go Agent engine, multi-CLI handoff, OS sandboxing &amp; E2EE mobile control.
-</p>
-
-<p align="center">
-  <a href="https://hoxi.ai"><img src="docs/assets/hoxi-pill-en.svg" alt="Desktop · Mobile · GoPanel Ops" height="50" /></a>
 </p>
 
 <p align="center">
@@ -58,19 +54,9 @@
 
 ## Architecture at a Glance
 
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ Native Host (Wails v2 · ~30 MB RAM) + E2EE Remote (LAN/Relay/Tunnel) │
-├──────────────────────────────────────────────────────────────────────┤
-│ 3-Pane SolidJS Workspace (Projects · Unified Timeline · Diff/Tools)  │
-├──────────────────────────────────────────────────────────────────────┤
-│ Go Loopback Gateway (`internal/`) · Worktrees · Safety Gate · Sandbox│
-│  • macOS Seatbelt (`sandbox-exec`) & Linux bubblewrap (`bwrap`)      │
-│  • 8-CLI Session Handoff · Smart Auto-Router · Embedded Pure-Go SQLite│
-├──────────────────────────────────────────────────────────────────────┤
-│ Execution Layer: Built-in Go Native Engine + Pluggable External CLIs │
-└──────────────────────────────────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="docs/assets/architecture-en.svg" alt="Hoxi Architecture: Desktop and Hoxi Remote connect via loopback or 1-RTT X25519 E2EE to the local Go Gateway, unified PreToolUse safety gate, macOS Seatbelt / Linux bwrap OS sandboxes, and built-in Go Native Engine plus external CLIs." width="100%" />
+</p>
 
 <details>
 <summary><b>More Built-In Capabilities (Router, Relay, Browser, Computer Control, Convoy DAG…)</b></summary>

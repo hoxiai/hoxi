@@ -1,13 +1,9 @@
 <p align="center">
-  <a href="https://hoxi.ai"><img src="docs/assets/hoxi-banner.svg" alt="Hoxi" width="290" /></a>
+  <a href="https://hoxi.ai"><img src="docs/assets/hoxi-banner.svg" alt="Hoxi" width="230" /></a>
 </p>
 
 <p align="center">
   <b>原生 macOS、Windows &amp; Linux 多 Agent 并行研发工作台</b> —— 约 30 MB 内存、0.2 秒冷启动，内置 Go 自研引擎、跨 CLI 无损接管、OS 进程沙箱与手机 E2EE 远程控制。
-</p>
-
-<p align="center">
-  <a href="https://hoxi.ai"><img src="docs/assets/hoxi-pill-zh.svg" alt="多 Agent 研发工作台 & 手机服务器管家" height="50" /></a>
 </p>
 
 <p align="center">
@@ -58,19 +54,9 @@
 
 ## 架构一览
 
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ 原生宿主 (Wails v2 · ~30 MB 内存) + E2EE 远程通道 (局域网/中继/隧道) │
-├──────────────────────────────────────────────────────────────────────┤
-│ 三栏 SolidJS 工作区 (项目树 · 统一时间线与子代理 · Diff/记忆/工具)    │
-├──────────────────────────────────────────────────────────────────────┤
-│ Go 本地网关 (`internal/`) · Worktree 隔离 · 统一安全门控 · OS 沙箱   │
-│  • macOS Seatbelt (`sandbox-exec`) 与 Linux bubblewrap (`bwrap`)     │
-│  • 8 大 CLI 会话接管 · 智能熔断选模 · 纯 Go 进程内 SQLite            │
-├──────────────────────────────────────────────────────────────────────┤
-│ 执行层：内置 Go Native 自研引擎 + 按需接入外部 CLI 运行时             │
-└──────────────────────────────────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="docs/assets/architecture-zh-CN.svg" alt="Hoxi 架构一览：桌面端与 Hoxi Remote 手机端经本地回环或 1-RTT X25519 端到端加密连接本地 Go 网关、统一安全门控、macOS Seatbelt / Linux bwrap 沙箱以及内置 Go Native 引擎与外部 CLI。" width="100%" />
+</p>
 
 <details>
 <summary><b>展开查看全部内置能力（智能选模、本机中转、浏览器、电脑控制、DAG 编排等）</b></summary>

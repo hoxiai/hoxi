@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="500" viewBox="0 0 1120 500" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Hoxi Architecture</title>
+  <desc id="desc">Hoxi Desktop and Hoxi Remote Mobile connect over loopback or 1-RTT X25519 E2EE channels to the local Go Gateway, which isolates agent runs with Git worktrees, a unified PreToolUse safety gate, and macOS Seatbelt or Linux bwrap OS sandboxes.</desc>
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M0,1 L9,5 L0,9 z" fill="#3B82F6"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="500" rx="24" fill="url(#bg-grad)"/>
+  <rect x="0.75" y="0.75" width="1118.5" height="498.5" rx="23.25" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Column headers -->
+  <text x="36" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#64748B" letter-spacing="1.8">SURFACES</text>
+  <text x="380" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#64748B" letter-spacing="1.8">LOCAL GO GATEWAY · WORKBENCH CORE</text>
+  <text x="888" y="48" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#64748B" letter-spacing="1.8">EXTERNAL &amp; REPOS</text>
+
+  <!-- Left column: Desktop & Mobile -->
+  <rect x="36" y="72" width="218" height="142" rx="14" fill="#111C33" stroke="#1E3A5F" stroke-width="1.5"/>
+  <rect x="56" y="92" width="8" height="8" rx="4" fill="#3B82F6"/>
+  <text x="72" y="100" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Hoxi Desktop</text>
+  <text x="56" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="13" fill="#94A3B8">macOS · Windows · Linux</text>
+  <text x="56" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="13" fill="#94A3B8">Wails v2 · ~30 MB RAM</text>
+  <text x="56" y="172" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="13" fill="#94A3B8">3-Pane SolidJS · 120Hz</text>
+  <text x="56" y="196" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#60A5FA">Loopback /api/hoxi/*</text>
+
+  <rect x="36" y="242" width="218" height="142" rx="14" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="56" y="262" width="8" height="8" rx="4" fill="#38BDF8"/>
+  <text x="72" y="270" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="16" font-weight="700" fill="#F8FAFC">Hoxi Remote</text>
+  <text x="56" y="298" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="13" fill="#94A3B8">Open-Source Flutter App</text>
+  <text x="56" y="320" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="13" fill="#94A3B8">LAN · Cloudflare Relay</text>
+  <text x="56" y="342" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="13" fill="#94A3B8">GoPanel Reverse Tunnel</text>
+  <text x="56" y="366" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#38BDF8">1-RTT X25519 E2EE</text>
+
+  <!-- Connectors Left -> Center -->
+  <line x1="254" y1="143" x2="372" y2="143" stroke="#3B82F6" stroke-width="2" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+  <text x="313" y="133" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#93C5FD">SSE + REST</text>
+  <line x1="254" y1="313" x2="372" y2="313" stroke="#3B82F6" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+  <text x="313" y="302" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#7DD3FC">hoxi-e2ee-v1</text>
+
+  <!-- Center column: Local Go Gateway & Runtime -->
+  <rect x="380" y="72" width="424" height="396" rx="16" fill="#0F192E" stroke="#253654" stroke-width="1.5"/>
+
+  <!-- Safety Gate & Sandbox -->
+  <rect x="400" y="92" width="384" height="82" rx="12" fill="#132240" stroke="url(#accent-grad)" stroke-width="1.5"/>
+  <text x="418" y="118" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#F8FAFC">Unified Safety Gate &amp; OS Sandbox</text>
+  <text x="418" y="140" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">PreToolUse Approvals · Steer · Unattended Mode</text>
+  <text x="418" y="160" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#60A5FA">macOS Seatbelt (sandbox-exec) · Linux bwrap</text>
+
+  <!-- Execution Runtimes -->
+  <rect x="400" y="190" width="384" height="128" rx="12" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="418" y="214" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F8FAFC">Execution Runtimes &amp; Session Handoff</text>
+
+  <!-- Native Engine highlight pill -->
+  <rect x="418" y="226" width="348" height="32" rx="8" fill="#172B54" stroke="#3B82F6" stroke-width="1.2"/>
+  <text x="592" y="247" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#DBEAFE">Built-in Hoxi Go Native Engine (Zero Sidecar)</text>
+
+  <!-- External CLI pills -->
+  <rect x="418" y="268" width="110" height="32" rx="8" fill="#162238" stroke="#26354D" stroke-width="1"/>
+  <text x="473" y="288" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#CBD5E1">Claude / Codex</text>
+  <rect x="537" y="268" width="110" height="32" rx="8" fill="#162238" stroke="#26354D" stroke-width="1"/>
+  <text x="592" y="288" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#CBD5E1">OpenCode / Agy</text>
+  <rect x="656" y="268" width="110" height="32" rx="8" fill="#162238" stroke="#26354D" stroke-width="1"/>
+  <text x="711" y="288" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#CBD5E1">Gemini / Qoder</text>
+
+  <!-- Bottom 2 cards inside Gateway -->
+  <rect x="400" y="334" width="186" height="114" rx="12" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="416" y="360" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F8FAFC">State &amp; Memory</text>
+  <text x="416" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#94A3B8">Pure-Go SQLite &amp; JSONL</text>
+  <text x="416" y="402" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#94A3B8">8-Dim Persistent Memory</text>
+  <text x="416" y="422" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#94A3B8">BM25 Symbol Code Index</text>
+
+  <rect x="598" y="334" width="186" height="114" rx="12" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="614" y="360" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#F8FAFC">Isolation &amp; Routing</text>
+  <text x="614" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#94A3B8">Per-Session Worktrees</text>
+  <text x="614" y="402" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#94A3B8">hoxi-auto Smart Router</text>
+  <text x="614" y="422" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12" fill="#94A3B8">Keys Stay Local Only</text>
+
+  <!-- Right column: Providers, Repos, GoPanel -->
+  <rect x="888" y="72" width="196" height="114" rx="14" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="908" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#F8FAFC">AI Model Providers</text>
+  <text x="908" y="126" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Anthropic · OpenAI</text>
+  <text x="908" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Gemini · DeepSeek</text>
+  <text x="908" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Ollama · vLLM (BYOK)</text>
+
+  <rect x="888" y="212" width="196" height="114" rx="14" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="908" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#F8FAFC">Local Repositories</text>
+  <text x="908" y="266" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Isolated Git Worktrees</text>
+  <text x="908" y="286" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Multi-Model Diff Arena</text>
+  <text x="908" y="306" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">LSP · Browser · Apps</text>
+
+  <rect x="888" y="352" width="196" height="116" rx="14" fill="#111C33" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="908" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#F8FAFC">GoPanel Servers</text>
+  <text x="908" y="406" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Optional Server Ops</text>
+  <text x="908" y="426" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Reverse Tunnel Relay</text>
+  <text x="908" y="446" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif" font-size="12.5" fill="#94A3B8">Count-Only Alerts</text>
+
+  <!-- Connectors Center -> Right -->
+  <line x1="804" y1="129" x2="880" y2="129" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <text x="842" y="119" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#94A3B8">Direct</text>
+  <line x1="804" y1="269" x2="880" y2="269" stroke="#64748B" stroke-width="2" marker-start="url(#arrow-muted)" marker-end="url(#arrow-muted)"/>
+  <text x="842" y="259" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#94A3B8">R/W</text>
+  <line x1="804" y1="410" x2="880" y2="410" stroke="#3B82F6" stroke-width="2" stroke-dasharray="6 5" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+  <text x="842" y="400" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#7DD3FC">Tunnel</text>
+</svg>
