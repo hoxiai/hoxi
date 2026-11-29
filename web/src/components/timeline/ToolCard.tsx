@@ -18,6 +18,7 @@ import {
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { DiffChanges, FileIcon, Icon, Spinner, TextShimmer, ToolStatusTitle } from "../icons";
+import { createDeferredOpen, createPresence } from "../motion/Presence";
 import SubagentInlineTimeline, {
   useSubagentTelemetry,
 } from "./SubagentInlineTimeline";
@@ -55,6 +56,9 @@ const toolCardExpansion = new Map<string, boolean>();
 export default function ToolCard(props: { part: ToolPart; defaultExpanded?: boolean }) {
   const initiallyExpanded = toolCardExpansion.get(props.part.id) ?? Boolean(props.defaultExpanded);
   const [expanded, setExpandedSignal] = createSignal(initiallyExpanded);
+  const [animateToggle, setAnimateToggle] = createSignal(false);
+  const bodyPresence = createPresence(() => expanded(), () => (animateToggle() ? 180 : 0));
+  const drawerOpen = createDeferredOpen(expanded, animateToggle);
   const setExpanded = (next: boolean) => {
     if (toolCardExpansion.has(props.part.id)) {
       toolCardExpansion.delete(props.part.id);
@@ -63,17 +67,24 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
       if (oldest !== undefined) toolCardExpansion.delete(oldest);
     }
     toolCardExpansion.set(props.part.id, next);
+    setAnimateToggle(true);
     setExpandedSignal(next);
   };
-  const [everExpanded, setEverExpanded] = createSignal(initiallyExpanded);
   const [elapsed, setElapsed] = createSignal(0);
   const [copiedCmd, setCopiedCmd] = createSignal(false);
   const [stoppingCmd, setStoppingCmd] = createSignal(false);
   const [stopFailed, setStopFailed] = createSignal(false);
   let outputRef: HTMLPreElement | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   createEffect(() => {
-    if (expanded()) setEverExpanded(true);
+    if (!bodyPresence.mounted()) {
+      outputRef = undefined;
+    }
+  });
+
+  onCleanup(() => {
+    if (copyTimer !== undefined) clearTimeout(copyTimer);
   });
 
   const status = () => props.part.state.status;
@@ -115,7 +126,7 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
     return kiloToolIconName(props.part.tool);
   });
   const shellOut = createMemo(() =>
-    isShell() && everExpanded() ? extractShellOutput(props.part.state, props.part.id) : ""
+    isShell() && bodyPresence.mounted() ? extractShellOutput(props.part.state, props.part.id) : ""
   );
   const awaitingFirstOutput = createMemo(() =>
     expanded() &&
@@ -124,7 +135,7 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
   );
 
   const loadedFiles = createMemo(() =>
-    isRead() && everExpanded() ? resolveLoadedContextFiles(props.part) : []
+    isRead() && bodyPresence.mounted() ? resolveLoadedContextFiles(props.part) : []
   );
   const readLineRange = createMemo(() => (isRead() ? resolveReadLineRange(props.part) : undefined));
   const toolArgPills = createMemo(() => resolveToolArgPills(props.part));
@@ -166,7 +177,7 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
     );
   });
   const fileDiagnostics = createMemo(() =>
-    everExpanded() ? resolveToolFileDiagnostics(props.part, isEdit(), targetFile() || "") : []
+    bodyPresence.mounted() ? resolveToolFileDiagnostics(props.part, isEdit(), targetFile() || "") : []
   );
   const mediaAttachments = createMemo(() => resolveToolMediaAttachments(props.part.state));
 
@@ -203,7 +214,11 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1600);
+      if (copyTimer !== undefined) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copyTimer = undefined;
+        setCopiedCmd(false);
+      }, 1600);
     } catch {
       /* ignore */
     }
@@ -624,12 +639,14 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
         <ToolMissingMediaCard part={props.part} />
 
         {/* Inline nested step list for Subagent `task` tool calls */}
-        <Show when={everExpanded() && isTask() && childSessionID()}>
+        <Show when={bodyPresence.mounted() && isTask() && childSessionID()}>
           {(subId) => (
             <div
+              data-tool-card-subagent-body
               class="hoxi-drawer-grid"
-              data-open={expanded() ? "true" : "false"}
+              data-open={drawerOpen() ? "true" : "false"}
               aria-hidden={!expanded()}
+              inert={!expanded()}
             >
               <div class="min-h-0 overflow-hidden">
                 <SubagentInlineTimeline
@@ -643,11 +660,13 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
         </Show>
 
         {/* Collapsible Body Container (strictly closed by default) */}
-        <Show when={everExpanded() && !isSubagentPopoverMode()}>
+        <Show when={bodyPresence.mounted() && !isSubagentPopoverMode()}>
           <div
+            data-tool-card-body
             class="hoxi-drawer-grid"
-            data-open={hasBody() ? "true" : "false"}
+            data-open={drawerOpen() && !isSubagentPopoverMode() ? "true" : "false"}
             aria-hidden={!hasBody()}
+            inert={!hasBody()}
           >
             <div class="min-h-0 overflow-hidden">
               <div class="mt-1 ml-3 overflow-hidden border-l-2 border-[var(--border-subtle)] pl-3">
@@ -684,11 +703,13 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
       </div>
 
       {/* Kilo `Loaded` context files sub-rows under `read` tool */}
-      <Show when={everExpanded() && loadedFiles().length > 0}>
+      <Show when={bodyPresence.mounted() && loadedFiles().length > 0}>
         <div
+          data-tool-card-loaded-body
           class="hoxi-drawer-grid"
-          data-open={expanded() ? "true" : "false"}
+          data-open={drawerOpen() ? "true" : "false"}
           aria-hidden={!expanded()}
+          inert={!expanded()}
         >
           <div class="min-h-0 overflow-hidden">
             <div class="mt-1 pl-3 space-y-0.5">

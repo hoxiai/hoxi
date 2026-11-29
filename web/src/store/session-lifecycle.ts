@@ -14,6 +14,7 @@ import {
 } from "./session-title";
 import {
   evictCachedSessionTurns,
+  evictSessionTranscriptsNow,
   hydratedSessionIDs,
 } from "./session-transcripts";
 import {
@@ -162,6 +163,7 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
       setWorkspace("activeSessionID", null);
     }
   }
+  evictSessionTranscriptsNow([sessionID]);
 
   try {
     await hoxiAPI.archiveSession(sessionID, true, targetDir);

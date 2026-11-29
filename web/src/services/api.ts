@@ -180,6 +180,23 @@ export const hoxiAPI = {
     });
   },
 
+  getSessionArchiveSettings(): Promise<import("./api-types").SessionArchiveSettingsResponse> {
+    return requestJSON("/api/hoxi/system/session-archive");
+  },
+
+  setSessionArchiveSettings(
+    autoArchiveDays: number,
+    activeSessionID?: string | null
+  ): Promise<import("./api-types").SessionArchiveSettingsResponse> {
+    return requestJSON("/api/hoxi/system/session-archive", {
+      method: "PUT",
+      body: JSON.stringify({
+        autoArchiveDays,
+        ...(activeSessionID ? { activeSessionID } : {}),
+      }),
+    });
+  },
+
   async readClipboardImages(opts?: {
     filesOnly?: boolean;
   }): Promise<Array<{ filename: string; mime: string; dataUrl: string }>> {

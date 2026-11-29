@@ -45,6 +45,19 @@ type Store struct {
 	// canonicalProject maps a stored project ID to its live project (see
 	// ProjectResolver); nil treats every ID as live. Protected by mu.
 	canonicalProject func(projectID string) (string, bool)
+	nowFn            func() time.Time
+}
+
+// DefaultColdTranscriptIdle is the inactivity window after which an idle
+// session's in-memory transcript and summary cache are flushed and dropped even
+// when total cache occupancy is below the 12-session / 32 MiB LRU ceiling.
+const DefaultColdTranscriptIdle = 24 * time.Hour
+
+func (s *Store) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
 }
 
 type storedSession struct {

@@ -243,22 +243,18 @@ dialog[open]::backdrop {
   inset: 0;
   opacity: 0;
   visibility: hidden;
-  transform: translate3d(0, 6px, 0) scale(0.996);
   pointer-events: none;
   transition:
     opacity var(--motion-exit) var(--ease-exit),
-    transform var(--motion-exit) var(--ease-exit),
     visibility 0s linear var(--motion-exit);
 }
 
 .hoxi-tab-panel[data-active="true"] {
   opacity: 1;
   visibility: visible;
-  transform: none;
   pointer-events: auto;
   transition:
     opacity var(--motion-enter) var(--ease-enter),
-    transform var(--motion-enter) var(--ease-spring),
     visibility 0s linear 0s;
 }
 

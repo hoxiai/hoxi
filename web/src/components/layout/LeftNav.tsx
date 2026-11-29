@@ -3,6 +3,7 @@ import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, un
 import { ArrowUpRight, Clock, FolderPlus, Plus, RefreshCw, Search } from "lucide-solid";
 import {
   archiveSession,
+  autoArchiveSweepVersion,
   createProjectSessionLists,
   discardSession,
   focusFirstAttentionSession,
@@ -138,6 +139,17 @@ export default function LeftNav() {
       if (codeDir && !isInvalidProjectPath(codeDir) && !isWorkSurfacePath(codeDir)) {
         setExpandedProjects((prev) => (prev.has(codeDir) ? prev : new Set([...prev, codeDir])));
       }
+    }
+  });
+
+  createEffect(() => {
+    const rev = autoArchiveSweepVersion();
+    if (rev === 0 || isWorkSurface()) return;
+    const loadedPaths = Object.keys(untrack(projectSessions));
+    const root = normalizeFolderPath(workspace.rootDir);
+    const paths = root && !loadedPaths.includes(root) ? [root, ...loadedPaths] : loadedPaths;
+    if (paths.length > 0) {
+      void sessionLists.refresh(paths);
     }
   });
 

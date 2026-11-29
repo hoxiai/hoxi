@@ -14,6 +14,8 @@ type SessionMetadata struct {
 	Title, ProjectID, ProviderID, ModelID, Mode, ExternalID string
 	TitleUpdatedAt                                          int64
 	ArchivedAt                                              int64
+	AutoArchived                                            bool
+	UnarchivedAt                                            int64
 	AwaitingReply                                           bool
 	ContextTurnCount                                        int
 	ContextPending                                          bool
@@ -44,13 +46,15 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 	}
 	meta := SessionMetadata{Title: next.Title, ProjectID: next.ProjectID, ProviderID: next.ProviderID,
 		ModelID: next.ModelID, Mode: next.Mode, ExternalID: next.ExternalID, TitleUpdatedAt: next.TitleUpdatedAt, ArchivedAt: next.ArchivedAt,
+		AutoArchived: next.AutoArchived, UnarchivedAt: next.UnarchivedAt,
 		AwaitingReply: next.AwaitingReply, ContextTurnCount: next.ContextTurnCount, ContextPending: next.ContextPending,
 		ReadOnlyPaths: roCopy, WritablePaths: rwCopy, CLISystemDigests: CloneStringSliceMap(next.CLISystemDigests)}
 	fn(&meta)
 	next.Title, next.ProjectID, next.ProviderID = meta.Title, meta.ProjectID, meta.ProviderID
 	next.ModelID, next.Mode, next.ExternalID = meta.ModelID, meta.Mode, meta.ExternalID
 	next.TitleUpdatedAt = meta.TitleUpdatedAt
-	next.ArchivedAt, next.AwaitingReply, next.ContextPending, next.ContextTurnCount = meta.ArchivedAt, meta.AwaitingReply, meta.ContextPending, meta.ContextTurnCount
+	next.ArchivedAt, next.AutoArchived, next.UnarchivedAt = meta.ArchivedAt, meta.AutoArchived, meta.UnarchivedAt
+	next.AwaitingReply, next.ContextPending, next.ContextTurnCount = meta.AwaitingReply, meta.ContextPending, meta.ContextTurnCount
 	if len(meta.ReadOnlyPaths) > 0 {
 		next.ReadOnlyPaths = append([]string(nil), meta.ReadOnlyPaths...)
 	} else {
@@ -84,6 +88,42 @@ func (s *Store) SetAwaitingReply(id string, awaiting bool) (SessionRecord, bool,
 	}
 	next := ss.rec
 	next.AwaitingReply = awaiting
+	rec, ok, err := s.commitMetadataLocked(ss, next)
+	return rec, ok, err == nil, err
+}
+
+// SetAutoArchived applies or reverses automatic idle archiving without bumping
+// UpdatedAt. Passing archivedAt > 0 archives an active root session and drops
+// its cold RAM body when idle; passing archivedAt == 0 restores only sessions
+// previously archived automatically, never manually archived ones.
+func (s *Store) SetAutoArchived(id string, archivedAt int64) (SessionRecord, bool, bool, error) {
+	ss := s.lockSession(id, false)
+	if ss == nil {
+		return SessionRecord{}, false, false, nil
+	}
+	defer s.finishSession(ss)
+	if archivedAt > 0 {
+		if ss.active || ss.rec.ArchivedAt > 0 || ss.rec.Subagent || ss.rec.ParentID != "" {
+			return metadataOnly(ss.rec), true, false, nil
+		}
+		next := ss.rec
+		next.ArchivedAt = archivedAt
+		next.AutoArchived = true
+		next.AwaitingReply = false
+		rec, ok, err := s.commitMetadataLocked(ss, next)
+		if err == nil && !ss.active && (ss.turnsLoaded || ss.summaryTurns != nil || ss.usageCached) {
+			if !ss.turnsLoaded || s.flushSessionLocked(ss) {
+				s.dropSessionMemoryLocked(ss, true)
+			}
+		}
+		return rec, ok, err == nil, err
+	}
+	if ss.rec.ArchivedAt <= 0 || !ss.rec.AutoArchived {
+		return metadataOnly(ss.rec), true, false, nil
+	}
+	next := ss.rec
+	next.ArchivedAt = 0
+	next.AutoArchived = false
 	rec, ok, err := s.commitMetadataLocked(ss, next)
 	return rec, ok, err == nil, err
 }

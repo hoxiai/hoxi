@@ -17,13 +17,16 @@ import { forgetSessionMarkdownImages } from "./markdown-images";
 
 export const MAX_RESIDENT_TRANSCRIPTS = 12;
 export const MAX_RESIDENT_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
+export const COLD_TRANSCRIPT_IDLE_MS = 24 * 60 * 60 * 1000;
 export const hydratedSessionIDs = new Set<string>();
 const lastUsed = new Map<string, number>();
+const lastUsedAt = new Map<string, number>();
 const pendingReads = new Map<string, number>();
 let accessSequence = 0;
 
-export function touchSessionTranscript(id: string): void {
+export function touchSessionTranscript(id: string, now = Date.now()): void {
   lastUsed.set(id, ++accessSequence);
+  lastUsedAt.set(id, now);
 }
 
 // Protect snapshots while they are being fetched so an eviction cannot be
@@ -109,45 +112,113 @@ function protectedTranscripts(): Set<string> {
   return protectedIDs;
 }
 
+function evictResidentTranscriptIDs(evicted: string[]): void {
+  if (!evicted.length) return;
+  forgetSessionMarkdownImages(evicted);
+  forgetSessionToolOutputs(evicted);
+  forgetSubagentLinks(evicted);
+  forgetSessionTaskOverview(evicted);
+  setWorkspace(produce((state) => {
+    for (const id of evicted) {
+      invalidateSessionDiffReads(id);
+      delete state.messagesBySession[id];
+      delete state.diffsBySession[id];
+      delete state.worktreeDiffsBySession[id];
+      hydratedSessionIDs.delete(id);
+      forgetSessionHistory(id);
+      forgetSessionTaskHistory(id);
+      lastUsed.delete(id);
+      lastUsedAt.delete(id);
+    }
+  }));
+}
+
+// Release resident bodies and local turn snapshots for archived/cold sessions
+// immediately, while respecting active/busy/pending-approval protections.
+export function evictSessionTranscriptsNow(sessionIDs: string[]): string[] {
+  if (!sessionIDs.length) return [];
+  const protectedIDs = protectedTranscripts();
+  const unprotected: string[] = [];
+  const resident: string[] = [];
+  const seen = new Set<string>();
+  for (const id of sessionIDs) {
+    if (!id || seen.has(id) || protectedIDs.has(id)) continue;
+    seen.add(id);
+    unprotected.push(id);
+    if (workspace.messagesBySession[id] !== undefined) {
+      resident.push(id);
+    }
+  }
+  if (resident.length) {
+    evictResidentTranscriptIDs(resident);
+  }
+  if (unprotected.length) {
+    evictCachedSessionTurns(unprotected);
+  }
+  return resident;
+}
+
 // Run periodically from App. Only durable idle bodies/diffs are released;
 // session metadata, drafts, model choices and unread/approval state stay intact.
 export function trimSessionTranscripts(
   maxSessions = MAX_RESIDENT_TRANSCRIPTS,
   maxBytes = MAX_RESIDENT_TRANSCRIPT_BYTES,
+  maxIdleMs = COLD_TRANSCRIPT_IDLE_MS,
+  now = Date.now(),
 ): string[] {
   const ids = Object.keys(workspace.messagesBySession).filter((id) => workspace.messagesBySession[id] !== undefined);
   const present = new Set(ids);
   for (const id of lastUsed.keys()) if (!present.has(id) && !pendingReads.has(id)) lastUsed.delete(id);
+  for (const id of lastUsedAt.keys()) if (!present.has(id) && !pendingReads.has(id)) lastUsedAt.delete(id);
   const protectedIDs = protectedTranscripts();
-  if (!ids.some((id) => !protectedIDs.has(id))) return [];
-  const entries = ids.map((id) => ({ id, bytes: estimateTranscriptBytes(workspace.messagesBySession[id], id), used: lastUsed.get(id) ?? 0 }));
+  const entries = ids.map((id) => {
+    let touchedAt = lastUsedAt.get(id);
+    if (touchedAt === undefined) {
+      touchedAt = now;
+      lastUsedAt.set(id, touchedAt);
+    }
+    return {
+      id,
+      bytes: estimateTranscriptBytes(workspace.messagesBySession[id], id),
+      used: lastUsed.get(id) ?? 0,
+      touchedAt,
+    };
+  });
   let bytes = entries.reduce((total, entry) => total + entry.bytes, 0);
   let count = entries.length;
+  const coldEvicted: string[] = [];
   const evicted: string[] = [];
+  const evictedSet = new Set<string>();
+
+  if (maxIdleMs > 0) {
+    for (const entry of entries) {
+      if (protectedIDs.has(entry.id)) continue;
+      if (now - entry.touchedAt >= maxIdleMs) {
+        coldEvicted.push(entry.id);
+        evicted.push(entry.id);
+        evictedSet.add(entry.id);
+        bytes -= entry.bytes;
+        count--;
+      }
+    }
+  }
+
   for (const entry of entries.sort((a, b) => a.used - b.used)) {
     if (count <= maxSessions && bytes <= maxBytes) break;
-    if (protectedIDs.has(entry.id)) continue;
+    if (protectedIDs.has(entry.id) || evictedSet.has(entry.id)) continue;
     evicted.push(entry.id);
+    evictedSet.add(entry.id);
     bytes -= entry.bytes;
     count--;
   }
   if (evicted.length) {
-    forgetSessionMarkdownImages(evicted);
-    forgetSessionToolOutputs(evicted);
-    forgetSubagentLinks(evicted);
-    forgetSessionTaskOverview(evicted);
-    setWorkspace(produce((state) => {
-      for (const id of evicted) {
-        invalidateSessionDiffReads(id);
-        delete state.messagesBySession[id];
-        delete state.diffsBySession[id];
-        delete state.worktreeDiffsBySession[id];
-        hydratedSessionIDs.delete(id);
-        forgetSessionHistory(id);
-        forgetSessionTaskHistory(id);
-        lastUsed.delete(id);
-      }
-    }));
+    evictResidentTranscriptIDs(evicted);
+  }
+  if (coldEvicted.length) {
+    evictCachedSessionTurns(coldEvicted);
+  }
+  if (maxIdleMs > 0) {
+    pruneColdCachedSessionTurns(maxIdleMs, now, protectedIDs);
   }
   return evicted;
 }
@@ -165,6 +236,7 @@ const MAX_SNAPSHOT_BUNDLE_CHARS = 600_000;
 interface CachedSessionTurnsBundle {
   order: string[];
   entries: Record<string, MessageTurn[]>;
+  savedAt?: Record<string, number>;
 }
 
 let cachedSessionTurnsBundle: CachedSessionTurnsBundle | null = null;
@@ -187,7 +259,15 @@ function loadSessionTurnsBundle(): CachedSessionTurnsBundle {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && Array.isArray(parsed.order) && typeof parsed.entries === "object") {
-        cachedSessionTurnsBundle = parsed as CachedSessionTurnsBundle;
+        const savedAt =
+          parsed.savedAt && typeof parsed.savedAt === "object" && !Array.isArray(parsed.savedAt)
+            ? (parsed.savedAt as Record<string, number>)
+            : {};
+        cachedSessionTurnsBundle = {
+          order: parsed.order as string[],
+          entries: parsed.entries as Record<string, MessageTurn[]>,
+          savedAt,
+        };
         lastFlushedSessionTurnsJSON = raw;
         return cachedSessionTurnsBundle;
       }
@@ -195,17 +275,34 @@ function loadSessionTurnsBundle(): CachedSessionTurnsBundle {
   } catch {
     /* ignore storage errors */
   }
-  cachedSessionTurnsBundle = { order: [], entries: {} };
+  cachedSessionTurnsBundle = { order: [], entries: {}, savedAt: {} };
   return cachedSessionTurnsBundle;
+}
+
+function snapshotEntryTimestamp(bundle: CachedSessionTurnsBundle, sessionID: string): number {
+  const recorded = bundle.savedAt?.[sessionID];
+  if (typeof recorded === "number" && Number.isFinite(recorded) && recorded > 0) {
+    return recorded;
+  }
+  const turns = bundle.entries[sessionID];
+  if (!Array.isArray(turns)) return 0;
+  let latest = 0;
+  for (const turn of turns) {
+    const t = Math.max(turn.info?.time?.completed || 0, turn.info?.time?.created || 0);
+    if (t > latest) latest = t;
+  }
+  return latest;
 }
 
 function serializeSessionTurnsBundle(bundle: CachedSessionTurnsBundle): string {
   // Size each candidate once, then assemble the saved bundle from the newest
   // entries that fit. A single oversized session can be hydrated from the server.
-  const emptyBundleLength = '{"order":[],"entries":{}}'.length;
+  const emptyBundleLength = '{"order":[],"entries":{},"savedAt":{}}'.length;
   const order: string[] = [];
   const entries: Record<string, MessageTurn[]> = {};
+  const savedAt: Record<string, number> = {};
   const serializedEntries: string[] = [];
+  const serializedSavedAt: string[] = [];
   let length = emptyBundleLength;
   for (let i = bundle.order.length - 1; i >= 0; i--) {
     const id = bundle.order[i];
@@ -213,7 +310,14 @@ function serializeSessionTurnsBundle(bundle: CachedSessionTurnsBundle): string {
     if (!turns) continue;
     const key = JSON.stringify(id);
     const value = stringifyCachedTurns(turns);
-    const entryLength = key.length * 2 + value.length + 1;
+    const ts = bundle.savedAt?.[id];
+    const savedAtEntry =
+      typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? `${key}:${Math.trunc(ts)}` : "";
+    const entryLength =
+      key.length * 2 +
+      value.length +
+      1 +
+      (savedAtEntry ? savedAtEntry.length + (serializedSavedAt.length > 0 ? 1 : 0) : 0);
     if (entryLength + emptyBundleLength > MAX_SNAPSHOT_BUNDLE_CHARS) continue;
     const nextLength = length + entryLength + (order.length > 0 ? 2 : 0);
     if (nextLength > MAX_SNAPSHOT_BUNDLE_CHARS) break;
@@ -221,10 +325,15 @@ function serializeSessionTurnsBundle(bundle: CachedSessionTurnsBundle): string {
     order.push(id);
     entries[id] = turns;
     serializedEntries.push(`${key}:${value}`);
+    if (savedAtEntry) {
+      savedAt[id] = Math.trunc(ts!);
+      serializedSavedAt.push(savedAtEntry);
+    }
   }
   bundle.order = order.reverse();
   bundle.entries = entries;
-  return `{"order":${JSON.stringify(bundle.order)},"entries":{${serializedEntries.reverse().join(",")}}}`;
+  bundle.savedAt = savedAt;
+  return `{"order":${JSON.stringify(bundle.order)},"entries":{${serializedEntries.reverse().join(",")}},"savedAt":{${serializedSavedAt.reverse().join(",")}}}`;
 }
 
 function flushSessionTurnsBundleToStorage(): void {
@@ -244,10 +353,12 @@ function flushSessionTurnsBundleToStorage(): void {
   try {
     const keep = bundle.order.slice(-Math.max(2, Math.floor(bundle.order.length / 2)));
     const trimmed: Record<string, MessageTurn[]> = {};
+    const trimmedSavedAt: Record<string, number> = {};
     for (const id of keep) {
       if (bundle.entries[id]) trimmed[id] = bundle.entries[id];
+      if (bundle.savedAt?.[id]) trimmedSavedAt[id] = bundle.savedAt[id];
     }
-    cachedSessionTurnsBundle = { order: keep, entries: trimmed };
+    cachedSessionTurnsBundle = { order: keep, entries: trimmed, savedAt: trimmedSavedAt };
     const trimmedRaw = JSON.stringify(cachedSessionTurnsBundle);
     localStorage.setItem(SESSION_TURNS_CACHE_KEY, trimmedRaw);
     lastFlushedSessionTurnsJSON = trimmedRaw;
@@ -299,7 +410,11 @@ function compactTurnForSnapshot(turn: MessageTurn): MessageTurn {
   };
 }
 
-export function persistCachedSessionTurns(sessionID: string, turns: MessageTurn[]): void {
+export function persistCachedSessionTurns(
+  sessionID: string,
+  turns: MessageTurn[],
+  now = Date.now(),
+): void {
   if (!sessionID || !Array.isArray(turns)) return;
   // An empty merged snapshot means the server has no history; drop stale cache seeds.
   if (turns.length === 0) return evictCachedSessionTurns([sessionID]);
@@ -308,23 +423,59 @@ export function persistCachedSessionTurns(sessionID: string, turns: MessageTurn[
   bundle.order = bundle.order.filter((id) => id !== sessionID);
   bundle.order.push(sessionID);
   bundle.entries[sessionID] = tail;
+  (bundle.savedAt ??= {})[sessionID] = now;
   while (bundle.order.length > MAX_CACHED_SESSIONS) {
     const oldest = bundle.order.shift();
-    if (oldest) delete bundle.entries[oldest];
+    if (oldest) {
+      delete bundle.entries[oldest];
+      if (bundle.savedAt) delete bundle.savedAt[oldest];
+    }
   }
   saveSessionTurnsBundle(bundle);
 }
 
-export function readCachedSessionTurns(sessionID: string): MessageTurn[] | undefined {
+export function readCachedSessionTurns(
+  sessionID: string,
+  maxAgeMs = COLD_TRANSCRIPT_IDLE_MS,
+  now = Date.now(),
+): MessageTurn[] | undefined {
   if (!sessionID) return undefined;
   const bundle = loadSessionTurnsBundle();
   const turns = bundle.entries[sessionID];
   if (!Array.isArray(turns) || turns.length === 0) return undefined;
+  if (maxAgeMs > 0) {
+    const ts = snapshotEntryTimestamp(bundle, sessionID);
+    if (ts > 0 && now - ts >= maxAgeMs) {
+      evictCachedSessionTurns([sessionID]);
+      return undefined;
+    }
+  }
   for (const turn of turns) {
     for (const part of turn.parts) normalizeMessagePartInPlace(part);
     orderSameStepReasoningPartsInPlace(turn.parts);
   }
   return turns;
+}
+
+export function pruneColdCachedSessionTurns(
+  maxIdleMs = COLD_TRANSCRIPT_IDLE_MS,
+  now = Date.now(),
+  protectedIDs?: ReadonlySet<string>,
+): string[] {
+  if (maxIdleMs <= 0) return [];
+  const bundle = loadSessionTurnsBundle();
+  const stale: string[] = [];
+  for (const id of bundle.order) {
+    if (protectedIDs?.has(id)) continue;
+    const ts = snapshotEntryTimestamp(bundle, id);
+    if (ts > 0 && now - ts >= maxIdleMs) {
+      stale.push(id);
+    }
+  }
+  if (stale.length) {
+    evictCachedSessionTurns(stale);
+  }
+  return stale;
 }
 
 export function evictCachedSessionTurns(sessionIDs: string[]): void {
@@ -335,6 +486,10 @@ export function evictCachedSessionTurns(sessionIDs: string[]): void {
   for (const id of sessionIDs) {
     if (bundle.entries[id]) {
       delete bundle.entries[id];
+      changed = true;
+    }
+    if (bundle.savedAt?.[id] !== undefined) {
+      delete bundle.savedAt[id];
       changed = true;
     }
   }

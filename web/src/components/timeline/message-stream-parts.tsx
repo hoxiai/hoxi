@@ -529,7 +529,7 @@ function AssistantFilePartView(props: { part: Extract<MessagePart, { type: "file
             });
           }}
           title={t("timeline.downloadImage")}
-          class="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-border)] opacity-0 group-hover/genimg:opacity-100 transition-opacity backdrop-blur-sm cursor-pointer"
+          class="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/90 px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-border)] opacity-0 group-hover/genimg:opacity-100 focus-visible:opacity-100 transition-opacity group-hover/genimg:backdrop-blur-sm focus-visible:backdrop-blur-sm cursor-pointer"
         >
           <Icon name="download" size="small" />
         </button>

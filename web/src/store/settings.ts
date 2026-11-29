@@ -21,6 +21,7 @@ import {
   type ProviderModalTab,
 } from "./workspace-state";
 import { resetAllCompanionSettings } from "./companion";
+import { evictSessionTranscriptsNow } from "./session-transcripts";
 import { resetAllWallpaperSettings, syncWallpaperDOM } from "./wallpaper";
 
 export type ApprovalMode = "auto" | "smart" | "manual" | "trusted" | "unattended";
@@ -68,6 +69,9 @@ export type DiffLayoutMode = "unified" | "split";
 export type WorktreeApplyStrategy = "patch" | "merge";
 export type LinkOpenTarget = "external" | "inspector";
 export const BROWSER_IDLE_MINUTE_PRESETS = [5, 10, 15, 30, 60, 120, 0] as const;
+export const DEFAULT_AUTO_ARCHIVE_DAYS = 7;
+export const MAX_AUTO_ARCHIVE_DAYS = 365;
+export const AUTO_ARCHIVE_DAY_PRESETS = [1, 3, 7, 14, 30, 90, 0] as const;
 
 export interface AppSettingsState {
   modalOpen: boolean;
@@ -78,6 +82,7 @@ export interface AppSettingsState {
   sidebarAutoCollapse: boolean;
   sidebarMinSessions: number;
   sidebarRecentMinutes: number;
+  sidebarAutoArchiveDays: number;
   sendShortcut: SendShortcutMode;
   approvalMode: ApprovalMode;
   /** Legacy localStorage override; migrated to ~/.hoxi/approval-policy.json on startup. */
@@ -112,6 +117,7 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   sidebarAutoCollapse: true,
   sidebarMinSessions: 7,
   sidebarRecentMinutes: 60,
+  sidebarAutoArchiveDays: DEFAULT_AUTO_ARCHIVE_DAYS,
   sendShortcut: "enter",
   approvalMode: "auto",
   bashApprovalRule: "",
@@ -181,6 +187,12 @@ export function loadInitialSettings(): PersistedSettings {
         parsed.sidebarRecentMinutes <= 10080
           ? parsed.sidebarRecentMinutes
           : DEFAULT_SETTINGS.sidebarRecentMinutes,
+      sidebarAutoArchiveDays:
+        Number.isInteger(parsed.sidebarAutoArchiveDays) &&
+        parsed.sidebarAutoArchiveDays >= 0 &&
+        parsed.sidebarAutoArchiveDays <= MAX_AUTO_ARCHIVE_DAYS
+          ? parsed.sidebarAutoArchiveDays
+          : DEFAULT_SETTINGS.sidebarAutoArchiveDays,
       sendShortcut:
         parsed.sendShortcut === "enter" || parsed.sendShortcut === "mod-enter"
           ? parsed.sendShortcut
@@ -285,6 +297,9 @@ export const [appSettings, setAppSettings] = createStore<AppSettingsState>({
   ...loadInitialSettings(),
 });
 
+const [autoArchiveSweepVersion, setAutoArchiveSweepVersion] = createSignal(0);
+export { autoArchiveSweepVersion };
+
 function persistAppSettings() {
   const payload: PersistedSettings = {
     themeMode: appSettings.themeMode,
@@ -293,6 +308,7 @@ function persistAppSettings() {
     sidebarAutoCollapse: appSettings.sidebarAutoCollapse,
     sidebarMinSessions: appSettings.sidebarMinSessions,
     sidebarRecentMinutes: appSettings.sidebarRecentMinutes,
+    sidebarAutoArchiveDays: appSettings.sidebarAutoArchiveDays,
     sendShortcut: appSettings.sendShortcut,
     approvalMode: appSettings.approvalMode,
     bashApprovalRule: appSettings.bashApprovalRule,
@@ -406,6 +422,19 @@ export function updateAppSetting<K extends keyof PersistedSettings>(
   if (key === "browserIdleMinutes" && typeof value === "number") {
     void hoxiAPI.setBrowserIdleMinutes(value).catch(() => {});
   }
+  if (key === "sidebarAutoArchiveDays" && typeof value === "number") {
+    void hoxiAPI
+      .setSessionArchiveSettings(value, workspace.activeSessionID)
+      .then((res) => {
+        if (res?.archivedIDs?.length) {
+          evictSessionTranscriptsNow(res.archivedIDs);
+        }
+        if (res?.archivedIDs?.length || res?.unarchivedIDs?.length) {
+          setAutoArchiveSweepVersion((v) => v + 1);
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 export function setSessionSandboxMode(mode: "local" | "worktree") {
@@ -439,7 +468,19 @@ export function syncBrowserIdleMinutesFromBackend(minutes: number) {
   }
 }
 
-/** Reads gateway/runtime info and adopts the backend's keep-awake and browser idle states. */
+export function syncAutoArchiveDaysFromBackend(days: number) {
+  if (
+    Number.isInteger(days) &&
+    days >= 0 &&
+    days <= MAX_AUTO_ARCHIVE_DAYS &&
+    appSettings.sidebarAutoArchiveDays !== days
+  ) {
+    setAppSettings("sidebarAutoArchiveDays", days);
+    persistAppSettings();
+  }
+}
+
+/** Reads gateway/runtime info and adopts the backend's keep-awake, browser idle and auto-archive states. */
 export async function fetchSystemRuntimeInfo(): Promise<SystemRuntimeInfo> {
   const info = await hoxiAPI.getSystemInfo();
   if (typeof info?.status?.keepAwakeEnabled === "boolean") {
@@ -447,6 +488,9 @@ export async function fetchSystemRuntimeInfo(): Promise<SystemRuntimeInfo> {
   }
   if (typeof info?.browserIdleMinutes === "number") {
     syncBrowserIdleMinutesFromBackend(info.browserIdleMinutes);
+  }
+  if (typeof info?.autoArchiveDays === "number") {
+    syncAutoArchiveDaysFromBackend(info.autoArchiveDays);
   }
   return info;
 }
@@ -469,6 +513,17 @@ export function resetAllAppSettings() {
   void resetAllCompanionSettings();
   void hoxiAPI.setKeepAwake(DEFAULT_SETTINGS.keepAwakeWhileRunning).catch(() => {});
   void hoxiAPI.setBrowserIdleMinutes(DEFAULT_SETTINGS.browserIdleMinutes).catch(() => {});
+  void hoxiAPI
+    .setSessionArchiveSettings(DEFAULT_SETTINGS.sidebarAutoArchiveDays, workspace.activeSessionID)
+    .then((res) => {
+      if (res?.archivedIDs?.length) {
+        evictSessionTranscriptsNow(res.archivedIDs);
+      }
+      if (res?.archivedIDs?.length || res?.unarchivedIDs?.length) {
+        setAutoArchiveSweepVersion((v) => v + 1);
+      }
+    })
+    .catch(() => {});
 }
 
 export type NotificationKind = "complete" | "attention" | "stall";

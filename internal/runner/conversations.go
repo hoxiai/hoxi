@@ -514,6 +514,40 @@ func (s *Service) GetSessionInfo(id string) (SessionInfo, bool) {
 	return s.sessionInfo(rec), true
 }
 
+// SetSessionAutoArchived applies or reverses automatic idle archiving on a
+// session without bumping its UpdatedAt timestamp, broadcasting session.updated
+// when the archived state changes.
+func (s *Service) SetSessionAutoArchived(id string, archivedAt int64) (SessionInfo, bool, error) {
+	if s == nil || s.store == nil {
+		return SessionInfo{}, false, nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return SessionInfo{}, false, nil
+	}
+	updated, ok, changed, err := s.store.SetAutoArchived(id, archivedAt)
+	if err != nil || !ok || !changed {
+		return SessionInfo{}, false, err
+	}
+	if archivedAt > 0 {
+		s.gate.forgetSession(id)
+	}
+	info := s.sessionInfo(updated)
+	s.broadcast(id, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
+	return info, true, nil
+}
+
+// resumeAutoArchivedSession restores an auto-archived session when the user
+// sends a follow-up prompt so approvals, questions and active list state resume.
+func (s *Service) resumeAutoArchivedSession(id string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	if rec, ok := s.store.Meta(id); ok && rec.ArchivedAt > 0 && rec.AutoArchived {
+		_, _, _ = s.SetSessionAutoArchived(id, 0)
+	}
+}
+
 // handleConversationCreate creates a Hoxi-owned SessionRecord for all runtimes.
 // When the runtime is OpenCode, it also creates an OpenCode session as the
 // backing execution handle and records it in OpenCodeIDs.

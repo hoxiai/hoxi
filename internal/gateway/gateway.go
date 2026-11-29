@@ -92,6 +92,7 @@ type Gateway struct {
 	requestLog         requestLogCache
 	workPkgCreateCache workPackageSessionCreateCache
 	storageCleanMu     sync.Mutex
+	autoArchive        sessionArchiveState
 }
 
 func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statusbar.Tracker) *Gateway {
@@ -227,6 +228,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	g.initExtensions()
 	g.initNativeHost()
 	g.loadBrowserSettings()
+	g.loadSessionArchiveSettings()
 	if profileDir := hoxipaths.BrowserProfileDir(); profileDir != "" {
 		g.browser.SetProfileRoot(profileDir)
 		g.browser.SetDefaultWindowMode(true)
@@ -569,6 +571,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 			"defaultWorkspaceDir": hoxipaths.EnsureDefaultWorkspaceDir(),
 			"wsBaseURL":           g.wsBaseURL,
 			"browserIdleMinutes":  g.browserIdleMinutes(),
+			"autoArchiveDays":     g.autoArchiveDays(),
 			"status":              st,
 		}
 		if tok != "" {
@@ -642,6 +645,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	g.mux.HandleFunc("/api/hoxi/system/storage/clean", g.handleSystemStorageClean)
 	g.mux.HandleFunc("/api/hoxi/system/storage/old-sessions", g.handleOldSessionsPreview)
 	g.mux.HandleFunc("/api/hoxi/system/storage/old-sessions/delete", g.handleOldSessionsDelete)
+	g.mux.HandleFunc("/api/hoxi/system/session-archive", g.handleSessionArchiveSettings)
 	g.mux.HandleFunc("/api/hoxi/engine/install", g.handleEngineInstall)
 	g.mux.HandleFunc("/api/hoxi/keep-awake", g.handleKeepAwake)
 	g.mux.HandleFunc("/api/hoxi/browser/settings", g.handleBrowserSettings)

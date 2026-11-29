@@ -1,8 +1,8 @@
 import { reconcile, unwrap } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import {
-  APP_SETTINGS_KEY, appSettings, loadInitialSettings, openSettingsModal, resetAllAppSettings, setAppSettings,
-  syncBrowserIdleMinutesFromBackend, syncSettingsSideEffects, updateAppSetting,
+  APP_SETTINGS_KEY, appSettings, DEFAULT_AUTO_ARCHIVE_DAYS, loadInitialSettings, openSettingsModal, resetAllAppSettings, setAppSettings,
+  syncAutoArchiveDaysFromBackend, syncBrowserIdleMinutesFromBackend, syncSettingsSideEffects, updateAppSetting,
 } from "../store/settings";
 import {
   COMPANION_STORAGE_KEY,
@@ -390,11 +390,13 @@ describe("appearance preferences", () => {
     });
   });
 
-  it("defaults Chrome idle timeout to 30 minutes and syncs valid overrides and keepAwake reset with backend", () => {
+  it("defaults Chrome idle timeout to 30 minutes and auto-archive to 7 days, syncing valid overrides and reset with backend", () => {
     const origSetIdle = hoxiAPI.setBrowserIdleMinutes;
     const origSetKeepAwake = hoxiAPI.setKeepAwake;
+    const origSetArchive = hoxiAPI.setSessionArchiveSettings;
     const sentMinutes: number[] = [];
     const sentKeepAwake: boolean[] = [];
+    const sentArchiveDays: number[] = [];
     hoxiAPI.setBrowserIdleMinutes = async (mins: number) => {
       sentMinutes.push(mins);
       return { idleMinutes: mins };
@@ -403,23 +405,36 @@ describe("appearance preferences", () => {
       sentKeepAwake.push(enabled);
       return { enabled, active: false, supported: true };
     };
+    hoxiAPI.setSessionArchiveSettings = async (days: number) => {
+      sentArchiveDays.push(days);
+      return { autoArchiveDays: days };
+    };
     try {
       withAppearanceFixture((_root, saved) => {
         assertEqual(loadInitialSettings().browserIdleMinutes, 30);
+        assertEqual(loadInitialSettings().sidebarAutoArchiveDays, DEFAULT_AUTO_ARCHIVE_DAYS);
 
-        saved.set(APP_SETTINGS_KEY, JSON.stringify({ browserIdleMinutes: 0 }));
+        saved.set(APP_SETTINGS_KEY, JSON.stringify({ browserIdleMinutes: 0, sidebarAutoArchiveDays: 0 }));
         assertEqual(loadInitialSettings().browserIdleMinutes, 0);
+        assertEqual(loadInitialSettings().sidebarAutoArchiveDays, 0);
 
-        saved.set(APP_SETTINGS_KEY, JSON.stringify({ browserIdleMinutes: -5 }));
+        saved.set(APP_SETTINGS_KEY, JSON.stringify({ browserIdleMinutes: -5, sidebarAutoArchiveDays: -1 }));
         assertEqual(loadInitialSettings().browserIdleMinutes, 30);
+        assertEqual(loadInitialSettings().sidebarAutoArchiveDays, 7);
 
-        saved.set(APP_SETTINGS_KEY, JSON.stringify({ browserIdleMinutes: 2000 }));
+        saved.set(APP_SETTINGS_KEY, JSON.stringify({ browserIdleMinutes: 2000, sidebarAutoArchiveDays: 400 }));
         assertEqual(loadInitialSettings().browserIdleMinutes, 30);
+        assertEqual(loadInitialSettings().sidebarAutoArchiveDays, 7);
 
         updateAppSetting("browserIdleMinutes", 15);
         assertEqual(appSettings.browserIdleMinutes, 15);
         assertEqual(JSON.parse(saved.get(APP_SETTINGS_KEY)!).browserIdleMinutes, 15);
         assertEqual(sentMinutes[sentMinutes.length - 1], 15);
+
+        updateAppSetting("sidebarAutoArchiveDays", 14);
+        assertEqual(appSettings.sidebarAutoArchiveDays, 14);
+        assertEqual(JSON.parse(saved.get(APP_SETTINGS_KEY)!).sidebarAutoArchiveDays, 14);
+        assertEqual(sentArchiveDays[sentArchiveDays.length - 1], 14);
 
         updateAppSetting("keepAwakeWhileRunning", false);
         assertEqual(appSettings.keepAwakeWhileRunning, false);
@@ -429,15 +444,22 @@ describe("appearance preferences", () => {
         assertEqual(appSettings.browserIdleMinutes, 60);
         assertEqual(JSON.parse(saved.get(APP_SETTINGS_KEY)!).browserIdleMinutes, 60);
 
+        syncAutoArchiveDaysFromBackend(30);
+        assertEqual(appSettings.sidebarAutoArchiveDays, 30);
+        assertEqual(JSON.parse(saved.get(APP_SETTINGS_KEY)!).sidebarAutoArchiveDays, 30);
+
         resetAllAppSettings();
         assertEqual(appSettings.browserIdleMinutes, 30);
         assertEqual(sentMinutes[sentMinutes.length - 1], 30);
+        assertEqual(appSettings.sidebarAutoArchiveDays, 7);
+        assertEqual(sentArchiveDays[sentArchiveDays.length - 1], 7);
         assertEqual(appSettings.keepAwakeWhileRunning, true);
         assertEqual(sentKeepAwake[sentKeepAwake.length - 1], true);
       });
     } finally {
       hoxiAPI.setBrowserIdleMinutes = origSetIdle;
       hoxiAPI.setKeepAwake = origSetKeepAwake;
+      hoxiAPI.setSessionArchiveSettings = origSetArchive;
     }
   });
 

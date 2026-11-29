@@ -65,7 +65,9 @@ import {
   setSurfaceMode,
   setWorkspace,
   surfaceOnboardingOpen,
+  evictSessionTranscriptsNow,
   syncActiveProjectID,
+  syncAutoArchiveDaysFromBackend,
   syncBrowserIdleMinutesFromBackend,
   syncKeepAwakeFromBackend,
   syncPendingPermissions,
@@ -145,6 +147,12 @@ function DesktopApp() {
       if (isOnline) retryEventStream?.();
     });
     const stopMemberAutoRefresh = startDesktopMemberAutoRefresh();
+    const COLD_TRIM_INTERVAL_MS = 5 * 60_000;
+    let lastColdTrimAt = Date.now();
+    const startupColdTrimTimer = setTimeout(() => {
+      lastColdTrimAt = Date.now();
+      trimSessionTranscripts();
+    }, 30_000);
     const watchdogTimer = setInterval(() => {
       // Managed sessions converge through the stream's global status snapshot,
       // so status polling is only needed for unadopted OpenCode sessions.
@@ -155,7 +163,10 @@ function DesktopApp() {
       const hasBusySession = Object.values(workspace.statusBySession).some(
         (s) => s?.type === "busy" || s?.type === "retry"
       );
-      if (hasBusySession || Object.keys(workspace.messagesBySession).length > 12) {
+      const now = Date.now();
+      const coldTrimDue = now - lastColdTrimAt >= COLD_TRIM_INTERVAL_MS;
+      if (hasBusySession || Object.keys(workspace.messagesBySession).length > 12 || coldTrimDue) {
+        if (coldTrimDue) lastColdTrimAt = now;
         trimSessionTranscripts();
       }
       if (hasUnmanagedBusy) {
@@ -172,6 +183,7 @@ function DesktopApp() {
     }, 4000);
 
     onCleanup(() => {
+      clearTimeout(startupColdTrimTimer);
       clearInterval(watchdogTimer);
       disconnectStream?.();
       stopWatchingNetwork();
@@ -187,6 +199,9 @@ function DesktopApp() {
         }
         if (typeof boot?.browserIdleMinutes === "number") {
           syncBrowserIdleMinutesFromBackend(boot.browserIdleMinutes);
+        }
+        if (typeof boot?.autoArchiveDays === "number") {
+          syncAutoArchiveDaysFromBackend(boot.autoArchiveDays);
         }
         if (surfaceOnboarding) {
           await surfaceOnboarding;
@@ -323,6 +338,14 @@ function DesktopApp() {
             case "session.created":
               indexSessionFromEvent(evt.properties.info, directory);
               replaceSessionFromEvent(evt.properties.info, directory);
+              if (
+                evt.properties.info?.id &&
+                evt.properties.info.time?.archived &&
+                evt.properties.info.time.archived > 0 &&
+                evt.properties.info.id !== workspace.activeSessionID
+              ) {
+                evictSessionTranscriptsNow([evt.properties.info.id]);
+              }
               break;
             case "session.deleted": {
               const delID = evt.properties.sessionID || evt.properties.info?.id;

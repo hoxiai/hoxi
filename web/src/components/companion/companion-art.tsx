@@ -282,6 +282,7 @@ export function CompanionAvatar(props: {
   mood: CompanionMood;
   customUrl?: string;
   size?: "stage" | "dock" | "mini";
+  static?: boolean;
 }) {
   const dimClass = () => {
     if (props.size === "stage") return "h-24 w-24";
@@ -292,9 +293,11 @@ export function CompanionAvatar(props: {
   return (
     <div
       class={`relative shrink-0 select-none ${dimClass()} ${
-        props.mood === "gate-danger"
-          ? "hoxi-companion-alert"
-          : "hoxi-companion-float"
+        props.static
+          ? ""
+          : props.mood === "gate-danger"
+            ? "hoxi-companion-alert"
+            : "hoxi-companion-float"
       }`}
     >
       <Show

@@ -359,6 +359,8 @@ type SessionRecord struct {
 	CreatedAt      int64          `json:"createdAt"`
 	UpdatedAt      int64          `json:"updatedAt"`
 	ArchivedAt     int64          `json:"archivedAt,omitempty"`
+	AutoArchived   bool           `json:"autoArchived,omitempty"`
+	UnarchivedAt   int64          `json:"unarchivedAt,omitempty"`
 	AwaitingReply  bool           `json:"awaitingReply,omitempty"`
 	Turns          []MessageTurn  `json:"turns,omitempty"`
 	Revert         *SessionRevert `json:"revert,omitempty"`

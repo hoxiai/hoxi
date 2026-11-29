@@ -155,6 +155,12 @@ export interface BrowserSettingsResponse {
   idleMinutes: number;
 }
 
+export interface SessionArchiveSettingsResponse {
+  autoArchiveDays: number;
+  archivedIDs?: string[];
+  unarchivedIDs?: string[];
+}
+
 export interface CommitAndPushResponse {
   ok: boolean;
   commit?: string;
@@ -287,6 +293,7 @@ export interface BootstrapInfo {
   defaultWorkspaceDir?: string;
   wsBaseURL: string;
   browserIdleMinutes?: number;
+  autoArchiveDays?: number;
   gatewayToken?: string;
   status: {
     attention: number;
@@ -318,6 +325,7 @@ export interface SystemRuntimeInfo {
   gitUserName?: string;
   gitUserEmail?: string;
   browserIdleMinutes?: number;
+  autoArchiveDays?: number;
   status: {
     attention: number;
     running: number;

@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/runner/sessionstore"
 )
 
 // Go memory tuning for the long-running desktop process. Streaming turns and
@@ -12,8 +14,9 @@ import (
 // quiet frees it at once on Windows, and on macOS marks it reclaimable (the
 // kernel takes those pages back under memory pressure).
 const (
-	idleMemoryCheckEvery   = time.Minute
-	idleMemoryReleaseAfter = 2 * time.Minute
+	idleMemoryCheckEvery     = time.Minute
+	idleMemoryReleaseAfter   = 2 * time.Minute
+	coldTranscriptSweepEvery = 15 * time.Minute
 )
 
 // goMemoryStats is the Go heap as the runtime sees it, for diagnostics.
@@ -78,18 +81,37 @@ func (r *idleMemoryReleaser) tick(now time.Time) {
 	}
 }
 
+func (g *Gateway) evictColdTranscripts() int {
+	if g == nil || g.runner == nil || g.runner.Store() == nil {
+		return 0
+	}
+	return g.runner.Store().EvictIdleTranscripts(sessionstore.DefaultColdTranscriptIdle)
+}
+
 // StartIdleMemoryRelease returns idle heap to the OS after each period of
-// inactivity, until ctx is cancelled.
+// inactivity and periodically flushes transcripts idle for over 24 hours,
+// until ctx is cancelled.
 func (g *Gateway) StartIdleMemoryRelease(ctx context.Context) {
-	r := &idleMemoryReleaser{idle: g.isLocallyIdle, release: debug.FreeOSMemory}
+	r := &idleMemoryReleaser{
+		idle: g.isLocallyIdle,
+		release: func() {
+			g.evictColdTranscripts()
+			debug.FreeOSMemory()
+		},
+	}
 	go func() {
 		ticker := time.NewTicker(idleMemoryCheckEvery)
 		defer ticker.Stop()
+		lastColdSweep := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
+				if now.Sub(lastColdSweep) >= coldTranscriptSweepEvery {
+					g.evictColdTranscripts()
+					lastColdSweep = now
+				}
 				r.tick(now)
 			}
 		}

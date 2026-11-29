@@ -17,6 +17,13 @@ function loadMermaid() {
   return mermaidModulePromise;
 }
 
+function cleanupMermaidTempNodes(renderID: string): void {
+  if (typeof document === "undefined") return;
+  document.getElementById(renderID)?.remove();
+  document.getElementById(`d${renderID}`)?.remove();
+  document.getElementById(`i${renderID}`)?.remove();
+}
+
 export default function MermaidBlockCard(props: {
   code: string;
   ref?: (el: HTMLDivElement) => void;
@@ -60,6 +67,7 @@ export default function MermaidBlockCard(props: {
         debounceTimer = setTimeout(() => {
           debounceTimer = undefined;
           void (async () => {
+            let renderID = "";
             try {
               const mod = await loadMermaid();
               if (version !== renderVersion) return;
@@ -67,10 +75,11 @@ export default function MermaidBlockCard(props: {
               mermaid.initialize({
                 startOnLoad: false,
                 securityLevel: "strict",
+                suppressErrorRendering: true,
                 theme: theme === "dark" ? "dark" : "default",
                 fontFamily: "inherit",
               });
-              const renderID = `hoxi-mermaid-${++mermaidSeq}`;
+              renderID = `hoxi-mermaid-${++mermaidSeq}`;
               const { svg } = await mermaid.render(renderID, source);
               if (version !== renderVersion) return;
               setSvgMarkup(svg);
@@ -83,6 +92,8 @@ export default function MermaidBlockCard(props: {
                 const msg = err instanceof Error ? err.message : String(err || "");
                 setRenderError(msg || t("timeline.mermaidRenderFailed"));
               }
+            } finally {
+              if (renderID) cleanupMermaidTempNodes(renderID);
             }
           })();
         }, delayMs);
@@ -124,21 +135,26 @@ export default function MermaidBlockCard(props: {
       const mod = await loadMermaid();
       const mermaid = mod.default;
       const theme = workspace.theme === "dark" ? "dark" : "default";
+      let pngRenderID = "";
       try {
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
+          suppressErrorRendering: true,
           theme,
           fontFamily: "inherit",
           htmlLabels: false,
           flowchart: { htmlLabels: false },
         });
-        const { svg: pureSvg } = await mermaid.render(`hoxi-mermaid-png-${++mermaidSeq}`, source);
+        pngRenderID = `hoxi-mermaid-png-${++mermaidSeq}`;
+        const { svg: pureSvg } = await mermaid.render(pngRenderID, source);
         await downloadSvgAsPng(pureSvg, "mermaid-diagram.png", bg);
       } finally {
+        if (pngRenderID) cleanupMermaidTempNodes(pngRenderID);
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
+          suppressErrorRendering: true,
           theme,
           fontFamily: "inherit",
           htmlLabels: true,
@@ -284,7 +300,10 @@ export default function MermaidBlockCard(props: {
           >
             <div>
               <Show when={renderError() && viewMode() === "preview"}>
-                <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--warn-surface)]/40 px-3 py-1.5 text-[11px] text-[var(--warn-text)]">
+                <div
+                  data-mermaid-error=""
+                  class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--warn-surface)]/40 px-3 py-1.5 text-[11px] text-[var(--warn-text)]"
+                >
                   <span>{t("timeline.mermaidRenderFailed")}</span>
                   <Show when={workspace.activeSessionID}>
                     <button

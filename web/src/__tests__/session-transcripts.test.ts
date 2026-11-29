@@ -2,10 +2,13 @@ import { reconcile, unwrap } from "solid-js/store";
 import { setWorkspace, workspace, type MessageTurn } from "../store/workspace";
 import {
   beginSessionTranscriptRead,
+  COLD_TRANSCRIPT_IDLE_MS,
   estimateTranscriptBytes,
   evictCachedSessionTurns,
+  evictSessionTranscriptsNow,
   hydratedSessionIDs,
   persistCachedSessionTurns,
+  readCachedSessionTurns,
   touchSessionTranscript,
   trimSessionTranscripts,
 } from "../store/session-transcripts";
@@ -203,5 +206,69 @@ describe("Resident session transcript budget", () => {
     setWorkspace("activeSessionID", "active");
     assertEqual(trimSessionTranscripts(1).join(), "ses_tool_burst");
     assertEqual(getFullToolOutput("prt_bounded_7"), undefined);
+  }));
+
+  it("cold-evicts idle resident transcripts and stale turn snapshots after 24 hours even below the LRU cap", () => fixture(() => {
+    const now = 1_800_000_000_000;
+    const oldTime = now - COLD_TRANSCRIPT_IDLE_MS - 60_000;
+    const recentTime = now - 60_000;
+    setWorkspace("sessions", [
+      { id: "cold", title: "cold", time: { created: oldTime, updated: oldTime } },
+      { id: "fresh", title: "fresh", time: { created: recentTime, updated: recentTime } },
+      { id: "active", title: "active", time: { created: oldTime, updated: oldTime } },
+    ]);
+    setWorkspace("messagesBySession", {
+      cold: [turn("cold")],
+      fresh: [turn("fresh")],
+      active: [turn("active")],
+    });
+    setWorkspace("activeSessionID", "active");
+    touchSessionTranscript("cold", oldTime);
+    touchSessionTranscript("fresh", recentTime);
+    touchSessionTranscript("active", oldTime);
+    persistCachedSessionTurns("cold", [turn("cold")], oldTime);
+    persistCachedSessionTurns("cold_only_snap", [turn("cold_only_snap")], oldTime);
+    persistCachedSessionTurns("fresh", [turn("fresh")], recentTime);
+    try {
+      const evicted = trimSessionTranscripts(12, 32 * 1024 * 1024, COLD_TRANSCRIPT_IDLE_MS, now);
+      assertEqual(evicted.join(), "cold");
+      assertEqual(workspace.messagesBySession.cold, undefined);
+      assertTrue(workspace.messagesBySession.fresh !== undefined);
+      assertTrue(workspace.messagesBySession.active !== undefined);
+      assertEqual(readCachedSessionTurns("cold", COLD_TRANSCRIPT_IDLE_MS, now), undefined);
+      assertEqual(readCachedSessionTurns("cold_only_snap", COLD_TRANSCRIPT_IDLE_MS, now), undefined);
+      assertTrue(readCachedSessionTurns("fresh", COLD_TRANSCRIPT_IDLE_MS, now) !== undefined);
+    } finally {
+      evictCachedSessionTurns(["cold", "cold_only_snap", "fresh"]);
+    }
+  }));
+
+  it("evictSessionTranscriptsNow drops unprotected resident bodies and snapshots while protecting active/busy sessions", () => fixture(() => {
+    const now = Date.now();
+    setWorkspace("sessions", [
+      { id: "arch", title: "arch", time: { created: now, updated: now } },
+      { id: "active", title: "active", time: { created: now, updated: now } },
+      { id: "busy", title: "busy", time: { created: now, updated: now } },
+    ]);
+    setWorkspace("messagesBySession", {
+      arch: [turn("arch")],
+      active: [turn("active")],
+      busy: [turn("busy")],
+    });
+    setWorkspace("activeSessionID", "active");
+    setWorkspace("statusBySession", "busy", { type: "busy" });
+    persistCachedSessionTurns("arch", [turn("arch")], now);
+    persistCachedSessionTurns("active", [turn("active")], now);
+    try {
+      const evicted = evictSessionTranscriptsNow(["arch", "active", "busy"]);
+      assertEqual(evicted.join(), "arch");
+      assertEqual(workspace.messagesBySession.arch, undefined);
+      assertTrue(workspace.messagesBySession.active !== undefined);
+      assertTrue(workspace.messagesBySession.busy !== undefined);
+      assertEqual(readCachedSessionTurns("arch", COLD_TRANSCRIPT_IDLE_MS, now), undefined);
+      assertTrue(readCachedSessionTurns("active", COLD_TRANSCRIPT_IDLE_MS, now) !== undefined);
+    } finally {
+      evictCachedSessionTurns(["arch", "active", "busy"]);
+    }
   }));
 });

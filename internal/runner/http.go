@@ -722,8 +722,11 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 				}
 				if body.Time != nil && body.Time.Archived != nil {
 					rec.ArchivedAt = *body.Time.Archived
+					rec.AutoArchived = false
 					if *body.Time.Archived > 0 {
 						rec.AwaitingReply = false
+					} else {
+						rec.UnarchivedAt = time.Now().UnixMilli()
 					}
 				}
 			})
@@ -743,6 +746,7 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 			if updated.Runtime == "opencode" || len(updated.OpenCodeIDs) > 0 {
 				s.rejectOpenCodeSessionPermissions(r.Context(), updated)
 			}
+			s.store.EvictSession(sessionID)
 		}
 		info := s.sessionInfo(updated)
 		s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
@@ -773,6 +777,7 @@ func (s *Service) handleSessionPrompt(w http.ResponseWriter, r *http.Request, se
 	if strings.TrimSpace(body.ClientRequestID) == "" {
 		body.ClientRequestID = strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
 	}
+	s.resumeAutoArchivedSession(sessionID)
 	receiptStatus, receipt, err := s.startPromptWithReceipt(r.Context(), sessionID, r.URL.Query().Get("directory"), body)
 	if err != nil {
 		writeRunnerRequestError(w, receiptStatus, err)

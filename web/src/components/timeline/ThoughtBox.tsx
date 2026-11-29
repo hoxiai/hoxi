@@ -5,7 +5,7 @@ import { Icon, LIVE_STATUS_SWAP_MS, TextReveal, TextShimmer } from "../icons";
 import MarkdownView from "./MarkdownView";
 import { t } from "../../i18n";
 import { formatElapsedSeconds } from "./duration-label";
-import { createDeferredOpen } from "../motion/Presence";
+import { createDeferredOpen, createPresence } from "../motion/Presence";
 
 type ReasoningPart = Extract<MessagePart, { type: "reasoning" }>;
 
@@ -263,12 +263,12 @@ export default function ThoughtBox(props: {
   };
 
   const [open, setOpen] = createSignal(resolveDefaultOpen());
-  const [everOpened, setEverOpened] = createSignal(open());
   const [animateToggle, setAnimateToggle] = createSignal(false);
-  // The body mounts on the first open; render it closed for a frame so it can grow.
+  const bodyPresence = createPresence(() => open(), () => (animateToggle() ? 220 : 0));
+  // Mount on open and unmount after the collapse transition; defer opening by two frames only on interactive toggles.
   const bodyOpen = createDeferredOpen(open, animateToggle);
   let bodyRef: HTMLDivElement | undefined;
-  let innerRef: HTMLDivElement | undefined;
+  const [innerEl, setInnerEl] = createSignal<HTMLDivElement | undefined>();
   let userScrolledUp = false;
   let lastScrollTop = 0;
   let followFrame: number | undefined;
@@ -297,7 +297,13 @@ export default function ThoughtBox(props: {
   };
 
   createEffect(() => {
-    if (open()) setEverOpened(true);
+    if (!bodyPresence.mounted()) {
+      stopFollow();
+      bodyRef = undefined;
+      setInnerEl(undefined);
+      userScrolledUp = false;
+      lastScrollTop = 0;
+    }
   });
 
   createEffect(() => {
@@ -314,7 +320,8 @@ export default function ThoughtBox(props: {
   // Observe inner reasoning body height (KiloCode pattern): snap immediately on
   // initial mount, smooth lerp while streaming, synchronous pre-paint snap when settled.
   createEffect(() => {
-    if (!everOpened() || !innerRef) return;
+    const inner = innerEl();
+    if (!bodyPresence.mounted() || !inner) return;
     let initialSnap = true;
     const observer = new ResizeObserver(() => {
       if (!open() || userScrolledUp || !bodyRef) return;
@@ -331,7 +338,7 @@ export default function ThoughtBox(props: {
       }
       bodyRef.scrollTop = maxScrollTop();
     });
-    observer.observe(innerRef);
+    observer.observe(inner);
     onCleanup(() => observer.disconnect());
   });
 
@@ -368,6 +375,7 @@ export default function ThoughtBox(props: {
   });
 
   const bodyContent = createMemo<string>((prev) => {
+    if (!bodyPresence.mounted()) return "";
     if (!open()) return prev ?? "";
     const full = normalizeReasoningText(props.part.text ?? "");
     const parsed = reasoningHeading(full, streaming());
@@ -427,7 +435,9 @@ export default function ThoughtBox(props: {
             <Show when={headerTitle()}>
               <span class="truncate text-[13px] font-normal text-[var(--text-muted)] group-hover/trigger:text-[var(--text-secondary)] transition-colors max-w-[540px] inline-flex items-center gap-1.5 min-w-0">
                 <span class="text-[var(--text-faint)] shrink-0">·</span>
-                <TextReveal text={headerTitle()} truncate minSwapMs={LIVE_STATUS_SWAP_MS} />
+                <Show when={streaming()} fallback={<span class="truncate">{headerTitle()}</span>}>
+                  <TextReveal text={headerTitle()} truncate minSwapMs={LIVE_STATUS_SWAP_MS} />
+                </Show>
               </span>
             </Show>
           </div>
@@ -446,11 +456,12 @@ export default function ThoughtBox(props: {
           </div>
         </button>
 
-        <Show when={everOpened()}>
+        <Show when={bodyPresence.mounted()}>
           <div
+            data-thought-box-body
             class={`grid ${
               animateToggle()
-                ? "transition-[grid-template-rows,opacity,margin-top] duration-200 ease-out"
+                ? "transition-[grid-template-rows,opacity,margin-top] duration-200 ease-out motion-reduce:transition-none"
                 : ""
             } ${
               bodyOpen()
@@ -458,6 +469,7 @@ export default function ThoughtBox(props: {
                 : "mt-0 grid-rows-[0fr] opacity-0 pointer-events-none"
             }`}
             aria-hidden={!open()}
+            inert={!open()}
           >
             <div class="min-h-0 overflow-hidden">
               <div
@@ -469,7 +481,7 @@ export default function ThoughtBox(props: {
                   streaming() ? "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden" : ""
                 }`}
               >
-                <div ref={innerRef}>
+                <div ref={setInnerEl}>
                   <MarkdownView content={bodyContent()} streaming={streaming()} />
                 </div>
               </div>

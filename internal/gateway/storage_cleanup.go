@@ -91,6 +91,7 @@ func (g *Gateway) StartStorageMaintenance(ctx context.Context) {
 	if g.runner != nil && g.runner.Store() != nil {
 		g.runner.Store().StartPersistence(ctx)
 	}
+	g.startAutoArchiveLoop(ctx)
 	go func() {
 		timer := time.NewTimer(initialStorageMaintenanceDelay)
 		defer timer.Stop()
@@ -127,6 +128,7 @@ func (g *Gateway) runBackgroundStorageMaintenance(ctx context.Context) {
 		return
 	}
 	if g.runner != nil && g.runner.Store() != nil {
+		g.evictColdTranscripts()
 		_, _, _ = g.runner.Store().CleanStorage(time.Hour)
 	}
 	if g.isAnySessionBusy() {

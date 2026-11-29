@@ -3,12 +3,14 @@ package sessionstore
 import (
 	"sort"
 	"strings"
+	"time"
 )
 
 type transcriptCacheEntry struct {
 	loaded, active bool
 	bytes          int64
 	access         uint64
+	lastAccessAt   int64
 	stamp          int64
 }
 
@@ -71,10 +73,138 @@ func (s *Store) publishSessionAccountingLocked(ss *storedSession, refreshMeta bo
 		if refreshMeta {
 			ss.meta = meta
 		}
+		lastAccessAt := ss.cache.lastAccessAt
+		if ss.turnsLoaded {
+			lastAccessAt = s.now().UnixMilli()
+		} else if ss.summaryTurns == nil && !ss.usageCached {
+			lastAccessAt = 0
+		} else if lastAccessAt == 0 {
+			lastAccessAt = s.now().UnixMilli()
+		}
 		ss.cache = transcriptCacheEntry{loaded: ss.turnsLoaded, active: ss.active,
-			bytes: ss.bodyBytes, access: s.clock, stamp: ss.rev}
+			bytes: ss.bodyBytes, access: s.clock, lastAccessAt: lastAccessAt, stamp: ss.rev}
 	}
 	s.mu.Unlock()
+}
+
+// LastAccessAt returns the last UnixMilli time this session's transcript or
+// summary cache was actively accessed in memory, or 0 when completely cold.
+func (s *Store) LastAccessAt(id string) int64 {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if ss := s.records[id]; ss != nil {
+		return ss.cache.lastAccessAt
+	}
+	return 0
+}
+
+func (s *Store) dropSessionMemoryLocked(ss *storedSession, dropSummary bool) {
+	if dropSummary {
+		ss.summaryTurns = nil
+		ss.usageTurns, ss.usageCached = nil, false
+	} else if ss.turnsLoaded {
+		ss.summaryTurns = compactSummaryTurns(ss.rec.Turns)
+		ss.usageTurns = summarizeTurnsUsage(ss.rec.Turns)
+		ss.usageCached = true
+	}
+	ss.rec.Turns, ss.rec.RevertedTurns = nil, nil
+	ss.turnsLoaded, ss.bodyBytes = false, 0
+	ss.deltas = nil
+	ss.index = transcriptIndex{}
+	ss.edits = nil
+}
+
+// EvictSession flushes and drops an idle session's in-memory transcript and
+// cold summary cache immediately (for example after archiving).
+func (s *Store) EvictSession(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	s.mu.RLock()
+	ss := s.records[id]
+	s.mu.RUnlock()
+	if ss == nil || !ss.mu.TryLock() {
+		return false
+	}
+	defer ss.mu.Unlock()
+	s.mu.RLock()
+	current := s.records[id] == ss
+	s.mu.RUnlock()
+	if !current || ss.active {
+		return false
+	}
+	if !ss.turnsLoaded && ss.summaryTurns == nil && !ss.usageCached {
+		return false
+	}
+	if ss.turnsLoaded && !s.flushSessionLocked(ss) {
+		return false
+	}
+	s.dropSessionMemoryLocked(ss, true)
+	s.publishSessionLocked(ss)
+	return true
+}
+
+// EvictIdleTranscripts flushes and drops non-active transcripts and cold
+// summaries that have not been accessed for at least maxIdle, even while total
+// cache occupancy is still below the 12-session / 32 MiB LRU ceiling.
+func (s *Store) EvictIdleTranscripts(maxIdle time.Duration) int {
+	if maxIdle <= 0 {
+		return 0
+	}
+	if !s.cacheMu.TryLock() {
+		return 0
+	}
+	defer s.cacheMu.Unlock()
+	cutoff := s.now().UnixMilli() - maxIdle.Milliseconds()
+	type candidate struct {
+		ss     *storedSession
+		access uint64
+	}
+	var candidates []candidate
+	s.mu.RLock()
+	for _, ss := range s.records {
+		if ss.cache.active || ss.cache.lastAccessAt <= 0 || ss.cache.lastAccessAt > cutoff {
+			continue
+		}
+		if !ss.cache.loaded && ss.summaryAccess == 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{ss: ss, access: ss.cache.access})
+	}
+	s.mu.RUnlock()
+	evicted := 0
+	for _, c := range candidates {
+		ss := c.ss
+		if !ss.mu.TryLock() {
+			continue
+		}
+		s.mu.RLock()
+		current := s.records[ss.rec.ID] == ss
+		unchanged := ss.cache.access == c.access && ss.cache.lastAccessAt > 0 && ss.cache.lastAccessAt <= cutoff
+		s.mu.RUnlock()
+		if !current || !unchanged || ss.active {
+			ss.mu.Unlock()
+			continue
+		}
+		if !ss.turnsLoaded && ss.summaryTurns == nil && !ss.usageCached {
+			ss.mu.Unlock()
+			continue
+		}
+		if ss.turnsLoaded && !s.flushSessionLocked(ss) {
+			ss.mu.Unlock()
+			continue
+		}
+		s.dropSessionMemoryLocked(ss, true)
+		s.publishSessionLocked(ss)
+		ss.mu.Unlock()
+		evicted++
+	}
+	return evicted
 }
 
 func (s *Store) finishSession(ss *storedSession) {
@@ -165,14 +295,7 @@ func (s *Store) trimCache() {
 		}
 		bytes -= ss.bodyBytes
 		count--
-		ss.summaryTurns = compactSummaryTurns(ss.rec.Turns)
-		ss.usageTurns = summarizeTurnsUsage(ss.rec.Turns)
-		ss.usageCached = true
-		ss.rec.Turns, ss.rec.RevertedTurns = nil, nil
-		ss.turnsLoaded, ss.bodyBytes = false, 0
-		ss.deltas = nil
-		ss.index = transcriptIndex{}
-		ss.edits = nil
+		s.dropSessionMemoryLocked(ss, false)
 		s.publishSessionLocked(ss)
 		ss.mu.Unlock()
 	}

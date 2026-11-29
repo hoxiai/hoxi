@@ -21,6 +21,8 @@ import {
 } from "lucide-solid";
 import {
   appSettings,
+  AUTO_ARCHIVE_DAY_PRESETS,
+  DEFAULT_AUTO_ARCHIVE_DAYS,
   desktopNotificationPermission,
   openNotificationSystemSettings,
   playNotificationSound,
@@ -273,6 +275,50 @@ export function GeneralAppearanceTab() {
             </div>
           </details>
         </Show>
+
+        <SettingRow
+          label={t("settings.sidebarAutoArchiveLabel")}
+          tip={t("settings.sidebarAutoArchiveDesc")}
+        >
+          <select
+            aria-label={t("settings.sidebarAutoArchiveLabel")}
+            value={String(appSettings.sidebarAutoArchiveDays)}
+            onChange={(e) => {
+              const next = Number(e.currentTarget.value);
+              if (Number.isInteger(next) && next >= 0 && next <= 365) {
+                updateAppSetting("sidebarAutoArchiveDays", next);
+              }
+            }}
+            class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] cursor-pointer"
+          >
+            <Show
+              when={!(AUTO_ARCHIVE_DAY_PRESETS as readonly number[]).includes(
+                appSettings.sidebarAutoArchiveDays
+              )}
+            >
+              <option value={String(appSettings.sidebarAutoArchiveDays)}>
+                {appSettings.sidebarAutoArchiveDays === 1
+                  ? t("settings.sidebarAutoArchiveOneDayOption")
+                  : t("settings.sidebarAutoArchiveDaysOption", {
+                      days: appSettings.sidebarAutoArchiveDays,
+                    })}
+              </option>
+            </Show>
+            <For each={AUTO_ARCHIVE_DAY_PRESETS}>
+              {(days) => (
+                <option value={String(days)}>
+                  {days === 0
+                    ? t("settings.sidebarAutoArchiveOffOption")
+                    : days === DEFAULT_AUTO_ARCHIVE_DAYS
+                      ? t("settings.sidebarAutoArchiveDefaultOption", { days })
+                      : days === 1
+                        ? t("settings.sidebarAutoArchiveOneDayOption")
+                        : t("settings.sidebarAutoArchiveDaysOption", { days })}
+                </option>
+              )}
+            </For>
+          </select>
+        </SettingRow>
       </SettingGroup>
     </div>
   );

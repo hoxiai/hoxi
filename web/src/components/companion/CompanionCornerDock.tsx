@@ -239,6 +239,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
             persona={companionState.persona}
             mood={snap().mood}
             size="stage"
+            static
           />
         </div>
       </Show>
