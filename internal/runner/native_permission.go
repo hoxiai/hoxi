@@ -23,7 +23,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		lowerTool := strings.ToLower(strings.TrimSpace(req.ToolName))
 
 		if !(req.ForceAsk && lowerTool == "task") {
-			doomKey := firstNonEmptyStr(cred.subagentSessionID, rec.ID)
+			doomKey := doomLoopScopedKey(rec.ID, cred.subagentSessionID)
 			if ok, reason := s.gateDoomLoopKeyed(fakeHTTP, cred, doomKey, req.ToolName, req.Input, req.CallID); !ok {
 				return fmt.Errorf("%s", reason)
 			}

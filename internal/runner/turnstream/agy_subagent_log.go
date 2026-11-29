@@ -141,6 +141,9 @@ func (t *TurnTranslator) pollAgySubagentOnce(tr *agySubagentTrack) ([]SSEEvent, 
 	var evts []SSEEvent
 	var parentTokensUpdated, childTokensUpdated bool
 	for _, row := range rows {
+		if row.StepIndex <= c.minStepIndex {
+			continue
+		}
 		evts = append(evts, agyRowToChildEvents(c, row, modMs)...)
 		if row.Type == "PLANNER_RESPONSE" {
 			u := agyUsage{

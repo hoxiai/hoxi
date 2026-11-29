@@ -1,11 +1,26 @@
 package runner
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
 
 const maxSessionDeniedTools = 32
+
+// applyEffectiveSessionPolicy copies inherited path scope, denied tool rules,
+// and command sandbox enforcement from an effective session record onto rec.
+func applyEffectiveSessionPolicy(rec *SessionRecord, eff SessionRecord) {
+	if rec == nil {
+		return
+	}
+	rec.ReadOnlyPaths = eff.ReadOnlyPaths
+	rec.WritablePaths = eff.WritablePaths
+	rec.DeniedTools = eff.DeniedTools
+	if eff.CommandSandbox {
+		rec.CommandSandbox = true
+	}
+}
 
 func normalizeDeniedTools(in []string) []string {
 	if len(in) == 0 {
@@ -85,6 +100,12 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 	if lowerTool == "" {
 		return "", false
 	}
+	matchTool := lowerTool
+	if strings.HasPrefix(lowerTool, "mcp__") {
+		if idx := strings.LastIndex(lowerTool, "__"); idx >= 0 && idx+2 < len(lowerTool) {
+			matchTool = lowerTool[idx+2:]
+		}
+	}
 	act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
 	mcpTarget := strings.ToLower(strings.TrimSpace(firstString(args["tool"], args["toolName"], args["name"])))
 
@@ -93,13 +114,20 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 		if r == "" {
 			continue
 		}
-		if r == lowerTool {
+		if r == lowerTool || r == matchTool {
 			return fmt.Sprintf("tool %q is disabled for this session", toolName), true
 		}
-		if strings.HasPrefix(r, lowerTool+":") {
-			sub := strings.TrimPrefix(r, lowerTool+":")
+		matchedPrefix := ""
+		switch {
+		case strings.HasPrefix(r, lowerTool+":"):
+			matchedPrefix = lowerTool
+		case matchTool != lowerTool && strings.HasPrefix(r, matchTool+":"):
+			matchedPrefix = matchTool
+		}
+		if matchedPrefix != "" {
+			sub := strings.TrimPrefix(r, matchedPrefix+":")
 			if sub == "write" {
-				switch lowerTool {
+				switch matchedPrefix {
 				case "hoxi_browser":
 					if !isReadOnlyBrowserAction(act) {
 						return fmt.Sprintf("interactive browser action %q is disabled for this session", act), true
@@ -123,6 +151,57 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 			if isHighRiskMCPToolName(checkName) {
 				return fmt.Sprintf("external publication or high-risk MCP tool %q requires desktop owner execution", checkName), true
 			}
+		}
+	}
+	return "", false
+}
+
+func sessionOpenCodeDeniedToolReason(rec SessionRecord, item map[string]interface{}) (string, bool) {
+	if len(rec.DeniedTools) == 0 || item == nil {
+		return "", false
+	}
+	meta := itemMetadata(item)
+	toolObj, _ := item["tool"].(map[string]interface{})
+	var args map[string]interface{}
+	switch raw := meta["args"].(type) {
+	case string:
+		if strings.TrimSpace(raw) != "" {
+			_ = json.Unmarshal([]byte(raw), &args)
+		}
+	case map[string]interface{}:
+		args = make(map[string]interface{}, len(raw))
+		for k, v := range raw {
+			args[k] = v
+		}
+	}
+	if args == nil {
+		args = make(map[string]interface{}, len(meta))
+		for k, v := range meta {
+			args[k] = v
+		}
+	} else if _, hasAct := args["action"]; !hasAct {
+		if v, ok := meta["action"]; ok {
+			args["action"] = v
+		}
+	}
+	candidates := []string{
+		firstString(meta["tool"], toolObj["name"]),
+		permissionName(item),
+	}
+	for _, pat := range stringList(item["patterns"]) {
+		if trimmed := strings.TrimSpace(pat); trimmed != "" && !strings.ContainsAny(trimmed, " \t\n/") {
+			candidates = append(candidates, trimmed)
+		}
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, name := range candidates {
+		clean := strings.ToLower(strings.TrimSpace(name))
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		if reason, denied := sessionDeniedToolReason(rec, name, args); denied {
+			return reason, true
 		}
 	}
 	return "", false

@@ -5,6 +5,7 @@ import "github.com/hoxiai/hoxi/internal/runner/turnstream"
 type (
 	TurnTranslator   = turnstream.TurnTranslator
 	ChildSessionSpec = turnstream.ChildSessionSpec
+	PriorSubagent    = turnstream.PriorSubagent
 )
 
 const (

@@ -116,8 +116,8 @@ func TestAgyHookSubagentCallIDsDoNotCollideWithParent(t *testing.T) {
 	if child.callID("msg_a_1", 4) == parent.callID("msg_a_1", 4) {
 		t.Fatal("subagent call ID collides with the parent's at the same step")
 	}
-	if parent.guardKey(agySubParent) != agySubParent || child.guardKey(agySubParent) != "ses_agy_subchild" {
-		t.Fatal("unexpected doom-loop guard keys")
+	if parent.guardKey(agySubParent) != agySubParent || child.guardKey(agySubParent) != agySubParent+":ses_agy_subchild" {
+		t.Fatalf("unexpected doom-loop guard keys: parent=%q child=%q", parent.guardKey(agySubParent), child.guardKey(agySubParent))
 	}
 }
 
@@ -288,6 +288,9 @@ func TestAgyHookStampsSubagentSessionIDOnApprovalsQuestionsAndAudit(t *testing.T
 	qAsked := waitForEvent(t, events, "question.asked")
 	if qAsked.Properties["sessionID"] != agySubParent || qAsked.Properties["subagentSessionID"] != "ses_agy_subchild" {
 		t.Fatalf("expected question.asked stamped with subagentSessionID, got %+v", qAsked.Properties)
+	}
+	if qMeta, _ := qAsked.Properties["metadata"].(map[string]interface{}); qMeta["subagentSessionID"] != "ses_agy_subchild" {
+		t.Fatalf("expected question.asked metadata.subagentSessionID %q, got %+v", "ses_agy_subchild", qMeta)
 	}
 	qID, _ := qAsked.Properties["id"].(string)
 	svc.cancelSessionApprovals(agySubParent, "done")

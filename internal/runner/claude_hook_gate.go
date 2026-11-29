@@ -169,18 +169,21 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	if !ok {
 		return "deny", "Hoxi session no longer exists"
 	}
-	if eff, eOK := s.effectiveSessionRecord(cred.sessionID); eOK && eff.HasPathScope() {
-		rec.ReadOnlyPaths = eff.ReadOnlyPaths
-		rec.WritablePaths = eff.WritablePaths
-		if eff.CommandSandbox {
-			rec.CommandSandbox = true
-		}
+	if eff, eOK := s.effectiveSessionRecord(cred.sessionID); eOK {
+		applyEffectiveSessionPolicy(&rec, eff)
 	}
 	if p.SessionID != "" && rec.ExternalID != "" && p.SessionID != rec.ExternalID {
 		return "deny", "Claude Code session does not belong to this Hoxi session"
 	}
+	var argsMap map[string]interface{}
+	if len(p.rawInput) > 0 {
+		_ = json.Unmarshal(p.rawInput, &argsMap)
+	}
+	if reason, denied := sessionDeniedToolReason(rec, p.ToolName, argsMap); denied {
+		return "deny", reason
+	}
 	cred.subagentSessionID = s.resolveClaudeHookSubagentID(cred.sessionID, p.AgentID, p.ToolUseID)
-	doomKey := firstNonEmptyStr(cred.subagentSessionID, cred.sessionID)
+	doomKey := doomLoopScopedKey(cred.sessionID, cred.subagentSessionID)
 	if ok, reason := s.gateDoomLoopKeyed(r, cred, doomKey, p.ToolName, p.rawInput, p.ToolUseID); !ok {
 		return "deny", reason
 	}
@@ -204,10 +207,6 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 		return "deny", reason
 	}
 
-	var argsMap map[string]interface{}
-	if len(p.rawInput) > 0 {
-		_ = json.Unmarshal(p.rawInput, &argsMap)
-	}
 	if isQuestionToolName(lowerTool) {
 		return s.gateQuestion(r, cred, rec, p.ToolName, argsMap, p.ToolUseID)
 	}
@@ -219,16 +218,17 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	switch {
 	case lowerTool == "edit" || lowerTool == "multiedit" || lowerTool == "write" || lowerTool == "notebookedit":
 		path := resolveHookToolPath(baseDir, argsMap)
+		leaseSessionID := firstNonEmptyStr(cred.subagentSessionID, cred.sessionID)
 		if path != "" && pathWithin(rec.WorktreePath, path) && !isProtectedWorktreePath(rec.WorktreePath, path) &&
 			s.policyApprovesWorktreeEdit(rec, path) {
-			if ok, reason := s.acquireHookFileLease(r.Context(), cred.sessionID, path); !ok {
+			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 				return "deny", reason
 			}
 			return "", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, p.ToolUseID, p.Cwd); approved {
 			if path != "" {
-				if ok, reason := s.acquireHookFileLease(r.Context(), cred.sessionID, path); !ok {
+				if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 					return "deny", reason
 				}
 			}

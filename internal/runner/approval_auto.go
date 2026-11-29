@@ -236,26 +236,32 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 		}
 	}
 	var scope sandbox.PathScope
-	if rec, ok := s.effectiveSessionRecord(sessionID); ok && rec.HasPathScope() {
-		scope = sessionPathScope(rec)
-		if reason, denied := sessionOpenCodeItemViolation(rec, directory, item); denied {
+	if rec, ok := s.effectiveSessionRecord(sessionID); ok {
+		if reason, denied := sessionOpenCodeDeniedToolReason(rec, item); denied {
 			s.autoReplyOpenCodeMessage(id, sessionID, directory, "reject", reason, approvalSourcePathScope, nil, userFallback)
 			return true
 		}
-		if permissionName(item) == "bash" && !sandboxCoversOpacityWithScope(item, s.ApprovalPolicy().Mode, directory, scope) {
-			for _, cmd := range commandCandidates(item) {
-				if action, reason := sessionShellPolicyCheck(rec, directory, cmd); action == "require_approval" {
-					if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
-						summary := permissionSummaryText(item)
-						s.autoReplyOpenCodeMessage(id, sessionID, directory, "reject", reason, approvalSourceUnattended, func() {
-							s.rememberDeferred(sessionID, id, unattendedCategoryTool, summary)
-							s.noteTurn(sessionID, "deny")
-						}, userFallback)
-						return true
+		if rec.HasPathScope() {
+			scope = sessionPathScope(rec)
+			if reason, denied := sessionOpenCodeItemViolation(rec, directory, item); denied {
+				s.autoReplyOpenCodeMessage(id, sessionID, directory, "reject", reason, approvalSourcePathScope, nil, userFallback)
+				return true
+			}
+			if permissionName(item) == "bash" && !sandboxCoversOpacityWithScope(item, s.ApprovalPolicy().Mode, directory, scope) {
+				for _, cmd := range commandCandidates(item) {
+					if action, reason := sessionShellPolicyCheck(rec, directory, cmd); action == "require_approval" {
+						if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
+							summary := permissionSummaryText(item)
+							s.autoReplyOpenCodeMessage(id, sessionID, directory, "reject", reason, approvalSourceUnattended, func() {
+								s.rememberDeferred(sessionID, id, unattendedCategoryTool, summary)
+								s.noteTurn(sessionID, "deny")
+							}, userFallback)
+							return true
+						}
+						annotateGrantClasses(item, directory)
+						s.askOpenCodeUser(item, sessionID, directory)
+						return false
 					}
-					annotateGrantClasses(item, directory)
-					s.askOpenCodeUser(item, sessionID, directory)
-					return false
 				}
 			}
 		}
@@ -542,42 +548,51 @@ func (s *Service) reconcilePendingApprovals() {
 			continue
 		}
 		dir, isolated := s.sessionIsolated(pa.sid)
-		if effRec, ok := s.effectiveSessionRecord(pa.sid); ok && effRec.HasPathScope() {
-			if reason, denied := sessionOpenCodeItemViolation(effRec, dir, pa.req); denied {
+		if effRec, ok := s.effectiveSessionRecord(pa.sid); ok {
+			if reason, denied := sessionOpenCodeDeniedToolReason(effRec, pa.req); denied {
 				select {
 				case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
 				default:
 				}
 				continue
 			}
-			if permissionName(pa.req) == "bash" || permissionCategory(pa.req) == permissionCategoryBash {
-				blockedByScope := false
-				for _, cmd := range commandCandidates(pa.req) {
-					action, reason := sessionShellPolicyCheck(effRec, dir, cmd)
-					if action == "deny" {
-						select {
-						case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
-						default:
-						}
-						blockedByScope = true
-						break
+			if effRec.HasPathScope() {
+				if reason, denied := sessionOpenCodeItemViolation(effRec, dir, pa.req); denied {
+					select {
+					case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
+					default:
 					}
-					if action == "require_approval" {
-						if unattended && !isQuestionRequest(pa.req) {
-							pa.req["hoxiCategory"] = unattendedCategoryTool
+					continue
+				}
+				if permissionName(pa.req) == "bash" || permissionCategory(pa.req) == permissionCategoryBash {
+					blockedByScope := false
+					for _, cmd := range commandCandidates(pa.req) {
+						action, reason := sessionShellPolicyCheck(effRec, dir, cmd)
+						if action == "deny" {
 							select {
-							case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourceUnattended}:
-								s.rememberDeferred(pa.sid, firstString(pa.req["id"]), unattendedCategoryTool, permissionSummaryText(pa.req))
-								s.noteTurn(pa.sid, "deny")
+							case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
 							default:
 							}
+							blockedByScope = true
+							break
 						}
-						blockedByScope = true
-						break
+						if action == "require_approval" {
+							if unattended && !isQuestionRequest(pa.req) {
+								pa.req["hoxiCategory"] = unattendedCategoryTool
+								select {
+								case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourceUnattended}:
+									s.rememberDeferred(pa.sid, firstString(pa.req["id"]), unattendedCategoryTool, permissionSummaryText(pa.req))
+									s.noteTurn(pa.sid, "deny")
+								default:
+								}
+							}
+							blockedByScope = true
+							break
+						}
 					}
-				}
-				if blockedByScope {
-					continue
+					if blockedByScope {
+						continue
+					}
 				}
 			}
 		}

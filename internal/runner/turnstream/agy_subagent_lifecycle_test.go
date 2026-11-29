@@ -339,3 +339,112 @@ func TestAgySubagentDrainSkipsOversizedRowAndContinues(t *testing.T) {
 		t.Fatalf("drain must skip single >1MiB row and continue reading subsequent rows, got %+v", trailing)
 	}
 }
+
+func TestAgySubagentCrossTurnSendMessageReattachesPollingAndBusyLifecycle(t *testing.T) {
+	t.Parallel()
+	const priorConv = "88888888-8888-8888-8888-888888888888"
+	const priorChildID = "ses_agy_prior_child"
+
+	logPath := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	// Turn 1 wrote steps 1..2; Turn 2 will append step 3..4.
+	turn1Rows := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","content":"Turn 1 answer","tool_calls":[{"name":"view_file","args":{"AbsolutePath":"\"a.go\""}}]}`,
+		`{"step_index":2,"type":"GENERIC","content":"file contents"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logPath, []byte(turn1Rows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	steps := map[int]string{
+		5: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T10:05:00Z sender=" + priorConv + " content=Turn 2 follow-up complete",
+	}
+	children := &childRecorder{}
+	tr := NewTurnTranslator("ses_agy_turn2_wake", string(RuntimeAntigravity), "msg_turn2", "msg_user2", "antigravity", "gemini", "build", "")
+	tr.CreateChild = children.create
+	tr.LookupStep = func(_ string, idx int) string { return steps[idx] }
+	tr.LookupPriorSubagent = func(externalID string) (PriorSubagent, bool) {
+		if externalID != priorConv {
+			return PriorSubagent{}, false
+		}
+		return PriorSubagent{
+			Info:          SessionInfo{ID: priorChildID, ParentID: "ses_agy_turn2_wake", Title: "Prior Worker", Mode: "build", ExternalID: priorConv},
+			LastStepIndex: 2,
+		}, true
+	}
+
+	// Turn 2 parent sends a follow-up message to the prior-turn subagent.
+	wakeEvts := tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"DONE","step_type":"tool","tool_name":"send_message","tool_info":{"name":"send_message","parameters":{"Recipient":"` + priorConv + `","Message":"Check edge case"},"output":"sent"}}}`)
+	if len(children.specs) != 0 {
+		t.Fatalf("cross-turn wake must reuse persisted child instead of creating a duplicate, got %+v", children.specs)
+	}
+	sawBusy := false
+	for _, e := range wakeEvts {
+		if e.Type == "session.status" && e.Properties["sessionID"] == priorChildID {
+			if st, ok := e.Properties["status"].(SessionStatus); ok && st.Type == "busy" {
+				sawBusy = true
+			}
+		}
+	}
+	if !sawBusy {
+		t.Fatalf("expected session.status busy for prior child %q on cross-turn send_message, got %+v", priorChildID, wakeEvts)
+	}
+	if got := tr.LookupSubagentSessionID(priorConv, ""); got != priorChildID {
+		t.Fatalf("LookupSubagentSessionID(%q) = %q, want %q", priorConv, got, priorChildID)
+	}
+
+	// Point logPath to temp transcript and append Turn 2 rows (step 3 + 4).
+	track := tr.subagentByConv[priorConv]
+	if track == nil || track.reported {
+		t.Fatalf("expected active reattached track for %q, got %+v", priorConv, track)
+	}
+	track.logPath = logPath
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"step_index":3,"type":"PLANNER_RESPONSE","content":"Turn 2 checking edge case","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"go test\""}}]}` + "\n")
+	_, _ = f.WriteString(`{"step_index":4,"type":"GENERIC","content":"PASS"}` + "\n")
+	_ = f.Close()
+
+	// PollSubagentActivity must skip Turn 1 rows (step <= 2) and emit Turn 2 rows without panicking on nil parent task part.
+	pollEvts := tr.PollSubagentActivity()
+	if len(pollEvts) == 0 {
+		t.Fatal("expected PollSubagentActivity to emit Turn 2 child events")
+	}
+	child := tr.children[track.partID]
+	if child == nil {
+		t.Fatalf("expected reattached childSink for %q", track.partID)
+	}
+	if child.parts[child.partID("text_1")] != nil {
+		t.Fatalf("Turn 1 step_index 1 must be skipped on reattachment, got %+v", child.parts[child.partID("text_1")])
+	}
+	turn2Text := child.parts[child.partID("text_3")]
+	if turn2Text == nil || turn2Text.Text != "Turn 2 checking edge case" {
+		t.Fatalf("expected Turn 2 text_3 on reattached child, got %+v", turn2Text)
+	}
+	turn2Tool := child.parts[child.partID("tool_3_0")]
+	if turn2Tool == nil || turn2Tool.State == nil || turn2Tool.State.Status != "completed" {
+		t.Fatalf("expected Turn 2 tool_3_0 completed, got %+v", turn2Tool)
+	}
+
+	// Subagent reply settles child back to idle and emits a linked agent_report part on parent.
+	settleEvts := tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":5,"state":"DONE","step_type":"system_message"}}`)
+	sawIdle := false
+	for _, e := range settleEvts {
+		if e.Type == "session.status" && e.Properties["sessionID"] == priorChildID {
+			if st, ok := e.Properties["status"].(SessionStatus); ok && st.Type == "idle" {
+				sawIdle = true
+			}
+		}
+	}
+	if !sawIdle || !track.reported {
+		t.Fatalf("expected reattached prior child to settle idle on reply, sawIdle=%v reported=%v", sawIdle, track.reported)
+	}
+	report := tr.partsByID["prt_msg_turn2_report_5"]
+	if report == nil || report.Tool != "agent_report" || report.State.Output != "Turn 2 follow-up complete" {
+		t.Fatalf("expected visible agent_report for reattached prior child reply, got %+v", report)
+	}
+	if report.State.Metadata["sessionId"] != priorChildID {
+		t.Fatalf("expected agent_report metadata.sessionId=%q, got %+v", priorChildID, report.State.Metadata)
+	}
+}

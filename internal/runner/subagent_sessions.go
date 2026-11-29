@@ -2,6 +2,8 @@ package runner
 
 import (
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -70,6 +72,9 @@ func (s *Service) setChildBusy(id string, busy bool) {
 	}
 	s.mu.Unlock()
 	if !busy {
+		if s.subFileCoord != nil {
+			s.subFileCoord.ReleaseTurn(id)
+		}
 		s.store.FlushSession(id)
 	}
 	s.store.SetActive(id, busy)
@@ -114,6 +119,7 @@ func (s *Service) deleteChildSessions(parentID string) {
 		if rec, ok := s.store.Meta(info.ID); ok && rec.Subagent {
 			fullRec, _ := s.store.Get(info.ID)
 			s.setChildBusy(info.ID, false)
+			s.doomLoop.forget(doomLoopScopedKey(parentID, info.ID))
 			s.doomLoop.forget(info.ID)
 			s.gate.forgetSession(info.ID)
 			s.forgetOpenCodeMappings(info.ID, fullRec, nil)
@@ -126,4 +132,29 @@ func (s *Service) deleteChildSessions(parentID string) {
 			s.broadcast(info.ID, SSEEvent{Type: "session.deleted", Properties: map[string]interface{}{"sessionID": info.ID}})
 		}
 	}
+}
+
+// maxPersistedAgyChildStep returns the highest Antigravity transcript step
+// index already stored on rec (-1 when none), so cross-turn reattachment skips
+// earlier-turn rows without missing new ones written around wake-up.
+func maxPersistedAgyChildStep(rec SessionRecord) int {
+	maxStep := -1
+	for _, turn := range rec.Turns {
+		for _, p := range turn.Parts {
+			for _, marker := range []string{"_reason_", "_text_", "_tool_"} {
+				idx := strings.LastIndex(p.ID, marker)
+				if idx < 0 {
+					continue
+				}
+				tail := p.ID[idx+len(marker):]
+				if cut, _, ok := strings.Cut(tail, "_"); ok {
+					tail = cut
+				}
+				if step, err := strconv.Atoi(tail); err == nil && step > maxStep {
+					maxStep = step
+				}
+			}
+		}
+	}
+	return maxStep
 }

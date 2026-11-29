@@ -50,6 +50,23 @@ func SandboxCoversOpacityWithScope(item map[string]interface{}, mode, worktree s
 	return sandboxCoversOpacityWithScope(item, mode, worktree, scope)
 }
 
+// AttachOnDemandSandboxProof attaches an in-process on-demand sandbox profile
+// proof directly to item without synthesizing a platform-specific wrapper
+// command line (such as macOS /usr/bin/sandbox-exec around a Linux .bwrap.json
+// profile). Trust is still verified fail-closed via
+// sandbox.Manager.OnDemandTrustedWithScope during policy evaluation.
+func AttachOnDemandSandboxProof(item map[string]interface{}, profile string) {
+	if item == nil {
+		return
+	}
+	p := strings.TrimSpace(profile)
+	if p == "" {
+		delete(item, sandboxProofKey)
+		return
+	}
+	item[sandboxProofKey] = sandboxProof{profile: p}
+}
+
 func optsOutOfOnDemandSandbox(command string) bool {
 	trimmed := strings.TrimLeft(command, "\r\n")
 	firstLine, _, _ := strings.Cut(trimmed, "\n")

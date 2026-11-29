@@ -546,3 +546,135 @@ func TestFileCoordinatorParallelHookWaitersKeepRefcountAndActivity(t *testing.T)
 		t.Fatalf("expected zero leaked waitingOn entries, got %d", leakedWaits)
 	}
 }
+
+func TestFileCoordinatorSerializesParallelSiblingSubagentsAndDetectsCycle(t *testing.T) {
+	t.Parallel()
+	repo := initTestGitRepo(t)
+	fileA := filepath.Join(repo, "a.go")
+	fileB := filepath.Join(repo, "b.go")
+	_ = os.WriteFile(fileA, []byte("package main\n"), 0o644)
+	_ = os.WriteFile(fileB, []byte("package main\n"), 0o644)
+
+	svc := NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeAuto})
+	parent, _, err := svc.CreateSession(CreateSessionRequest{
+		Runtime: "claude-code", Directory: repo, SandboxMode: "local", ModelID: "claude-sonnet-4-5",
+	}, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentRec, _ := svc.store.Get(parent.ID)
+	child1, ok := svc.childSessionFactory(parentRec, "claude-sonnet-4-5", "build")(ChildSessionSpec{
+		ExternalID: "agent_sub_1", Title: "Worker 1",
+	})
+	if !ok {
+		t.Fatal("failed to create child1")
+	}
+	child2, ok := svc.childSessionFactory(parentRec, "claude-sonnet-4-5", "build")(ChildSessionSpec{
+		ExternalID: "agent_sub_2", Title: "Worker 2",
+	})
+	if !ok {
+		t.Fatal("failed to create child2")
+	}
+
+	ap := &activeProcess{sessionID: parent.ID, runtime: "claude-code", done: make(chan struct{}), abortCh: make(chan struct{})}
+	svc.mu.Lock()
+	svc.procs[parent.ID] = ap
+	svc.mu.Unlock()
+	svc.beginSessionFileTurn(parent.ID)
+	svc.setChildBusy(child1.ID, true)
+	svc.setChildBusy(child2.ID, true)
+
+	// Parent edits fileA first; child1 still inherits parent's lease without blocking.
+	if ok, reason := svc.acquireHookFileLease(context.Background(), parent.ID, fileA); !ok {
+		t.Fatalf("parent claim fileA failed: %s", reason)
+	}
+	// Via Claude hook, child1 edits fileA and child2 edits fileB concurrently.
+	cred := hookCredential{runtime: string(RuntimeClaudeCode), sessionID: parent.ID, messageID: "msg_sib_1"}
+	editCall := func(agentID, target string) (string, string) {
+		raw, _ := json.Marshal(map[string]any{"file_path": target})
+		return svc.decideClaudeHookCall(httptest.NewRequest(http.MethodPost, "/", nil), cred, claudeHookPayload{
+			Cwd:            repo,
+			AgentID:        agentID,
+			PermissionMode: "acceptEdits",
+			HookEventName:  "PreToolUse",
+			ToolName:       "Edit",
+			ToolUseID:      "tu_" + agentID,
+			rawInput:       raw,
+		})
+	}
+	if d, reason := editCall("agent_sub_1", fileA); d == "deny" {
+		t.Fatalf("child1 edit fileA unexpectedly denied: %s", reason)
+	}
+	if d, reason := editCall("agent_sub_2", fileB); d == "deny" {
+		t.Fatalf("child2 edit fileB unexpectedly denied: %s", reason)
+	}
+
+	// Parallel sibling child2 trying to edit fileA must block until child1 finishes!
+	child2Res := make(chan string, 1)
+	go func() {
+		d, reason := editCall("agent_sub_2", fileA)
+		child2Res <- d + "|" + reason
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		svc.subFileCoord.mu.Lock()
+		waiting := svc.subFileCoord.waitingOn[child2.ID][child1.ID] > 0
+		svc.subFileCoord.mu.Unlock()
+		if waiting || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case got := <-child2Res:
+		t.Fatalf("sibling child2 bypassed child1's active fileA lease: %q", got)
+	default:
+	}
+
+	// AB-BA deadlock cycle: while child2 waits on child1 (fileA), child1 requests fileB -> immediate conflict deny!
+	if d, reason := editCall("agent_sub_1", fileB); d != "deny" || !strings.Contains(reason, "concurrent file edit conflict") {
+		t.Fatalf("expected sibling AB-BA cycle deny, got d=%q reason=%q", d, reason)
+	}
+
+	// Nested grandchild of child1 inherits child1's lease on fileA without deadlocking or prematurely releasing it.
+	child1Rec, _ := svc.store.Get(child1.ID)
+	grandchild, ok := svc.childSessionFactory(child1Rec, "claude-sonnet-4-5", "build")(ChildSessionSpec{
+		ExternalID: "agent_grandchild_1", Title: "Grandchild",
+	})
+	if !ok {
+		t.Fatal("failed to create grandchild")
+	}
+	svc.setChildBusy(grandchild.ID, true)
+	if okGC, reasonGC := svc.acquireHookFileLease(context.Background(), grandchild.ID, fileA); !okGC {
+		t.Fatalf("expected grandchild to inherit child1 lease on fileA, got deny: %s", reasonGC)
+	}
+	svc.setChildBusy(grandchild.ID, false)
+	select {
+	case got := <-child2Res:
+		t.Fatalf("grandchild finishing must not prematurely release child1's fileA lease: %q", got)
+	default:
+	}
+
+	// Once child1 completes (setChildBusy false), child2 unblocks and proceeds!
+	svc.setChildBusy(child1.ID, false)
+	select {
+	case got := <-child2Res:
+		if strings.HasPrefix(got, "deny|") {
+			t.Fatalf("expected child2 to proceed after child1 completed, got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for child2 to unblock after child1 finished")
+	}
+
+	// Clean turn end leaves zero leaked entries in both fileCoord and subFileCoord.
+	svc.setChildBusy(child2.ID, false)
+	svc.releaseActiveProcess(parent.ID, ap)
+	close(ap.done)
+	svc.subFileCoord.mu.Lock()
+	leakedSub := len(svc.subFileCoord.ownerTurns) + len(svc.subFileCoord.leases) + len(svc.subFileCoord.waitingOn)
+	svc.subFileCoord.mu.Unlock()
+	if leakedSub != 0 {
+		t.Fatalf("expected zero leaked subFileCoord state, got %d", leakedSub)
+	}
+}

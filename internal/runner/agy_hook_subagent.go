@@ -32,14 +32,14 @@ type agyHookOrigin struct {
 
 // guardKey scopes per-stream doom-loop state, so parallel subagents do not
 // interleave their call histories with each other or with the parent.
-// Synthetic subagent keys are prefixed with "<sessionID>:agy_sub:" so
-// resetTurn/forget on the parent session always cleans them without leaking.
+// Subagent keys are prefixed with "<sessionID>:" so "always" exemptions,
+// resetTurn, listing, and revocation always resolve under the root session.
 func (o agyHookOrigin) guardKey(sessionID string) string {
 	if o.synthetic && sessionID != "" && o.convID != "" {
 		return sessionID + ":agy_sub:" + o.convID
 	}
 	if o.childID != "" {
-		return o.childID
+		return doomLoopScopedKey(sessionID, o.childID)
 	}
 	return sessionID
 }

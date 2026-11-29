@@ -65,10 +65,11 @@ type coordPathMutex struct {
 // sessions sharing the same working directory (such as two local-mode tasks on
 // the main branch) while keeping unrelated files 100% parallel.
 type fileEditCoordinator struct {
-	mu            sync.Mutex
-	maxWait       time.Duration
-	hookMaxWait   time.Duration
-	isOwnerActive func(ownerID string) bool
+	mu              sync.Mutex
+	maxWait         time.Duration
+	hookMaxWait     time.Duration
+	isOwnerActive   func(ownerID string) bool
+	sharesLeaseWith func(requesterID, holderID string) bool
 
 	seq          uint64
 	turnStartSeq map[string]uint64
@@ -426,6 +427,9 @@ func (c *fileEditCoordinator) AcquireAndLock(
 			if grp == nil || grp.ownerID == ownerID {
 				continue
 			}
+			if c.sharesLeaseWith != nil && c.sharesLeaseWith(ownerID, grp.ownerID) {
+				continue
+			}
 			if c.isOwnerActive != nil && !c.isOwnerActive(grp.ownerID) {
 				c.releaseTurnLocked(grp.ownerID)
 				continue
@@ -444,6 +448,10 @@ func (c *fileEditCoordinator) AcquireAndLock(
 
 		if conflictGrp == nil {
 			for _, k := range keys {
+				if existing := c.leases[k]; existing != nil && existing.ownerID != ownerID &&
+					c.sharesLeaseWith != nil && c.sharesLeaseWith(ownerID, existing.ownerID) {
+					continue
+				}
 				c.claimKeyLocked(ownerID, k, rawByKey[k])
 			}
 			for _, k := range keys {
@@ -516,183 +524,83 @@ func (c *fileEditCoordinator) AcquireAndLock(
 	return release, waited, modifiedByPeer, nil
 }
 
-func (s *Service) rootLeaseOwner(sessionID string) string {
-	cur := strings.TrimSpace(sessionID)
-	if s == nil || cur == "" {
-		return cur
+// WaitUntilAvailable blocks until no active lease holder owns any path in
+// rawPaths without claiming a lease itself (used when a parent session edits a
+// file while an active subagent child holds a sibling sub-lease).
+func (c *fileEditCoordinator) WaitUntilAvailable(ctx context.Context, rawPaths []string, waitLimit time.Duration, onWait func(waitedPath string)) (bool, error) {
+	if c == nil || len(rawPaths) == 0 {
+		return false, nil
 	}
-	for hop := 0; hop < 8; hop++ {
-		if parentID, ok := s.openCodeChildParent.Load(cur); ok && strings.TrimSpace(parentID) != "" && parentID != cur {
-			cur = strings.TrimSpace(parentID)
-			continue
+	rawByKey := make(map[string]string, len(rawPaths))
+	keys := make([]string, 0, len(rawPaths))
+	for _, raw := range rawPaths {
+		if k := canonicalCoordFileKey(raw); k != "" {
+			if _, dup := rawByKey[k]; !dup {
+				rawByKey[k] = raw
+				keys = append(keys, k)
+			}
 		}
-		rec, ok := s.store.Meta(cur)
-		if !ok || !rec.Subagent || strings.TrimSpace(rec.ParentID) == "" || rec.ParentID == cur {
+	}
+	if len(keys) == 0 {
+		return false, nil
+	}
+	sort.Strings(keys)
+	if waitLimit <= 0 {
+		c.mu.Lock()
+		waitLimit = c.maxWait
+		c.mu.Unlock()
+	}
+	var (
+		waited        bool
+		notifiedWait  = make(map[string]bool)
+		deadlineTimer *time.Timer
+		deadlineCh    <-chan time.Time
+	)
+	defer func() {
+		if deadlineTimer != nil {
+			deadlineTimer.Stop()
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return waited, err
+		}
+		c.mu.Lock()
+		var conflictKey string
+		var conflictGrp *ownerLeaseGroup
+		for _, k := range keys {
+			grp := c.leases[k]
+			if grp == nil {
+				continue
+			}
+			if c.isOwnerActive != nil && !c.isOwnerActive(grp.ownerID) {
+				c.releaseTurnLocked(grp.ownerID)
+				continue
+			}
+			conflictKey, conflictGrp = k, grp
 			break
 		}
-		cur = strings.TrimSpace(rec.ParentID)
-	}
-	return cur
-}
-
-func (s *Service) isLeaseOwnerActive(ownerID string) bool {
-	if s == nil || strings.TrimSpace(ownerID) == "" {
-		return false
-	}
-	s.mu.Lock()
-	ap := s.procs[ownerID]
-	s.mu.Unlock()
-	if ap == nil {
-		return false
-	}
-	if ap.wasAborted() && !ap.wasSteered() && !ap.wasRestarting() {
-		return false
-	}
-	return true
-}
-
-func (s *Service) beginSessionFileTurn(sessionID string) {
-	if s == nil || s.fileCoord == nil {
-		return
-	}
-	s.fileCoord.BeginTurn(s.rootLeaseOwner(sessionID))
-}
-
-func (s *Service) isWaitingOnPeerFileLease(sessionID string) bool {
-	if s == nil || s.fileCoord == nil {
-		return false
-	}
-	holders := s.fileCoord.WaitingHolders(s.rootLeaseOwner(sessionID))
-	if len(holders) == 0 {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, holderID := range holders {
-		if holderAP := s.procs[holderID]; holderAP != nil && holderAP.stall.stalledSince.Load() == 0 {
-			return true
+		if conflictGrp == nil {
+			c.mu.Unlock()
+			return waited, nil
 		}
-	}
-	return false
-}
-
-func (s *Service) nativeCoordinateFileEdit(rec SessionRecord, ap *activeProcess) func(context.Context, []string, func(string)) (NativeFileEditCoordination, error) {
-	ownerID := s.rootLeaseOwner(rec.ID)
-	return func(ctx context.Context, paths []string, onWait func(string)) (NativeFileEditCoordination, error) {
-		if s.fileCoord == nil {
-			for _, p := range paths {
-				if _, err := os.Lstat(p); os.IsNotExist(err) && s.gate != nil {
-					s.gate.recordSessionCreatedFile(rec.ID, p)
-				}
-			}
-			return NativeFileEditCoordination{Release: func() {}}, nil
+		waitCh, holderID := conflictGrp.done, conflictGrp.ownerID
+		c.mu.Unlock()
+		if noticeKey := conflictKey + "\x00" + holderID; onWait != nil && !notifiedWait[noticeKey] {
+			notifiedWait[noticeKey] = true
+			onWait(rawByKey[conflictKey])
 		}
-		release, waited, modifiedByPeer, err := s.fileCoord.AcquireAndLock(ctx, ownerID, paths, 0, func(waitedPath string) {
-			if ap != nil {
-				s.noteActivity(ap)
-			}
-			if onWait != nil {
-				onWait(waitedPath)
-			}
-		})
-		if ap != nil && waited {
-			s.noteActivity(ap)
+		if deadlineTimer == nil && waitLimit > 0 {
+			deadlineTimer = time.NewTimer(waitLimit)
+			deadlineCh = deadlineTimer.C
 		}
-		if err != nil {
-			return NativeFileEditCoordination{}, err
+		select {
+		case <-waitCh:
+			waited = true
+		case <-ctx.Done():
+			return waited, ctx.Err()
+		case <-deadlineCh:
+			return waited, fmt.Errorf("timed out waiting for another active subagent in this session to finish modifying %q", filepath.Base(rawByKey[conflictKey]))
 		}
-		if s.gate != nil {
-			for _, p := range paths {
-				if _, statErr := os.Lstat(p); os.IsNotExist(statErr) {
-					s.gate.recordSessionCreatedFile(rec.ID, p)
-				}
-			}
-		}
-		return NativeFileEditCoordination{
-			Release:        release,
-			Waited:         waited,
-			ModifiedByPeer: modifiedByPeer,
-		}, nil
-	}
-}
-
-func (s *Service) nativeRecordFileEdit(rec SessionRecord) func([]string) {
-	ownerID := s.rootLeaseOwner(rec.ID)
-	return func(paths []string) {
-		if s.fileCoord != nil {
-			s.fileCoord.RecordModified(ownerID, paths)
-		}
-	}
-}
-
-func (s *Service) acquireHookFileLease(ctx context.Context, sessionID, path string) (bool, string) {
-	if s == nil || s.fileCoord == nil || strings.TrimSpace(path) == "" {
-		return true, ""
-	}
-	ownerID := s.rootLeaseOwner(sessionID)
-	s.fileCoord.mu.Lock()
-	limit := s.fileCoord.hookMaxWait
-	s.fileCoord.mu.Unlock()
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl) - 2*time.Second; rem > 0 && rem < limit {
-			limit = rem
-		}
-	}
-	release, waited, _, err := s.fileCoord.AcquireAndLock(ctx, ownerID, []string{path}, limit, func(string) {
-		s.mu.Lock()
-		ap := s.procs[ownerID]
-		s.mu.Unlock()
-		if ap != nil {
-			s.noteActivity(ap)
-		}
-	})
-	if release != nil {
-		release()
-	}
-	if waited {
-		s.mu.Lock()
-		ap := s.procs[ownerID]
-		s.mu.Unlock()
-		if ap != nil {
-			s.noteActivity(ap)
-		}
-	}
-	if err != nil {
-		return false, err.Error()
-	}
-	return true, ""
-}
-
-func (s *Service) noteCompletedFileEdits(sessionID string, part MessagePart) {
-	if s == nil || s.fileCoord == nil || part.Type != "tool" || part.State == nil || part.State.Status != "completed" {
-		return
-	}
-	if !isRunnerEditingTool(part.Tool) {
-		return
-	}
-	rec, ok := s.store.Meta(sessionID)
-	if ok && rec.Runtime == string(RuntimeNative) {
-		return
-	}
-	rawPaths := extractEditedPathsFromPart(part)
-	if len(rawPaths) == 0 {
-		return
-	}
-	baseDir := firstNonEmptyStr(rec.WorktreePath, rec.ProjectDir, s.rootDir)
-	absPaths := make([]string, 0, len(rawPaths))
-	for _, p := range rawPaths {
-		trimmed := strings.TrimSpace(p)
-		if trimmed == "" {
-			continue
-		}
-		if !filepath.IsAbs(trimmed) && baseDir != "" {
-			trimmed = filepath.Join(baseDir, trimmed)
-		}
-		if _, err := os.Stat(filepath.Dir(trimmed)); err == nil {
-			absPaths = append(absPaths, trimmed)
-		}
-	}
-	if len(absPaths) > 0 {
-		s.fileCoord.RecordModified(s.rootLeaseOwner(sessionID), absPaths)
 	}
 }

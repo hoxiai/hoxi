@@ -1,6 +1,13 @@
 package runner
 
-import "testing"
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestSessionDeniedToolReason(t *testing.T) {
 	rec := SessionRecord{
@@ -34,5 +41,159 @@ func TestSessionDeniedToolReason(t *testing.T) {
 	}
 	if _, denied := sessionDeniedToolReason(rec, "mcp_call_tool", map[string]interface{}{"tool": "commerce.catalog.list"}); denied {
 		t.Fatal("expected catalog list MCP tool to be allowed")
+	}
+}
+
+func TestClaudeAndGeminiHooksEnforceSessionDeniedTools(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeAuto})
+
+	deniedRules := normalizeDeniedTools([]string{
+		"hoxi_computer",
+		"hoxi_browser:write",
+		"mcp:publish",
+		"bash",
+		"run_shell_command",
+	})
+	parent := SessionRecord{
+		ID:           "ses_denied_parent",
+		Runtime:      string(RuntimeClaudeCode),
+		ProjectDir:   dir,
+		WorktreePath: dir,
+		DeniedTools:  deniedRules,
+	}
+	// Child sessions have empty PathScope and inherit DeniedTools from parent.
+	claudeRec := SessionRecord{
+		ID:           "ses_denied_claude",
+		ParentID:     parent.ID,
+		Subagent:     true,
+		Runtime:      string(RuntimeClaudeCode),
+		ExternalID:   "cc-denied-1",
+		ProjectDir:   dir,
+		WorktreePath: dir,
+	}
+	geminiRec := SessionRecord{
+		ID:           "ses_denied_gemini",
+		ParentID:     parent.ID,
+		Subagent:     true,
+		Runtime:      string(RuntimeGeminiCLI),
+		ExternalID:   "gem-denied-1",
+		ProjectDir:   dir,
+		WorktreePath: dir,
+	}
+	for _, r := range []SessionRecord{parent, claudeRec, geminiRec} {
+		if err := svc.store.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+
+	// Claude Code: denied tools must be blocked even without PathScope, including in plan mode and for Bash/MCP.
+	ccCred := hookCredential{runtime: string(RuntimeClaudeCode), sessionID: claudeRec.ID, messageID: "msg_cc_1"}
+	ccDeniedCases := []struct {
+		name  string
+		mode  string
+		tool  string
+		input string
+	}{
+		{"bash in acceptEdits", "acceptEdits", "Bash", `{"command":"git status"}`},
+		{"hoxi_computer in plan", "plan", "hoxi_computer", `{"action":"screenshot"}`},
+		{"hoxi_browser write", "acceptEdits", "hoxi_browser", `{"action":"click"}`},
+		{"mcp prefixed hoxi_browser write", "acceptEdits", "mcp__hoxi__hoxi_browser", `{"action":"click"}`},
+		{"mcp prefixed hoxi_computer", "acceptEdits", "mcp__hoxi__hoxi_computer", `{"action":"screenshot"}`},
+		{"mcp publish", "acceptEdits", "mcp__shop__publish_listing", `{}`},
+	}
+	for _, tc := range ccDeniedCases {
+		p := claudeHookPayload{
+			SessionID:      "cc-denied-1",
+			Cwd:            dir,
+			PermissionMode: tc.mode,
+			HookEventName:  "PreToolUse",
+			ToolName:       tc.tool,
+			ToolUseID:      "tu_" + tc.name,
+			rawInput:       json.RawMessage(tc.input),
+		}
+		decision, reason := svc.decideClaudeHookCall(req, ccCred, p)
+		if decision != "deny" || reason == "" {
+			t.Fatalf("claude %s: expected deny with reason, got (%q, %q)", tc.name, decision, reason)
+		}
+	}
+	// Non-denied read tool still passes through on Claude.
+	ccAllowed := claudeHookPayload{
+		SessionID:      "cc-denied-1",
+		Cwd:            dir,
+		PermissionMode: "acceptEdits",
+		HookEventName:  "PreToolUse",
+		ToolName:       "Read",
+		ToolUseID:      "tu_read_ok",
+		rawInput:       json.RawMessage(`{"file_path":"README.md"}`),
+	}
+	if decision, reason := svc.decideClaudeHookCall(req, ccCred, ccAllowed); decision == "deny" {
+		t.Fatalf("claude Read should not be denied by DeniedTools, got (%q, %q)", decision, reason)
+	}
+
+	// Gemini CLI: denied tools must be blocked even without PathScope.
+	gemCred := hookCredential{runtime: string(RuntimeGeminiCLI), sessionID: geminiRec.ID, messageID: "msg_gem_1"}
+	gemDeniedCases := []struct {
+		name  string
+		tool  string
+		input string
+	}{
+		{"run_shell_command", "run_shell_command", `{"command":"git status"}`},
+		{"hoxi_computer", "hoxi_computer", `{"action":"screenshot"}`},
+		{"hoxi_browser write", "hoxi_browser", `{"action":"click"}`},
+		{"mcp publish", "mcp__shop__publish_listing", `{}`},
+	}
+	for _, tc := range gemDeniedCases {
+		p := geminiHookPayload{
+			SessionID:     "gem-denied-1",
+			Cwd:           dir,
+			HookEventName: "BeforeTool",
+			ToolName:      tc.tool,
+			ToolUseID:     "tu_" + tc.name,
+			ToolInput:     json.RawMessage(tc.input),
+		}
+		decision, reason := svc.decideGeminiHookCall(req, gemCred, p)
+		if decision != "deny" || reason == "" {
+			t.Fatalf("gemini %s: expected deny with reason, got (%q, %q)", tc.name, decision, reason)
+		}
+	}
+	gemAllowed := geminiHookPayload{
+		SessionID:     "gem-denied-1",
+		Cwd:           dir,
+		HookEventName: "BeforeTool",
+		ToolName:      "read_file",
+		ToolUseID:     "tu_gem_read_ok",
+		ToolInput:     json.RawMessage(`{"file_path":"README.md"}`),
+	}
+	if decision, reason := svc.decideGeminiHookCall(req, gemCred, gemAllowed); decision != "allow" {
+		t.Fatalf("gemini read_file should be allowed, got (%q, %q)", decision, reason)
+	}
+
+	// OpenCode permission item enforcement helper catches DeniedTools too.
+	ocDeniedItem := map[string]interface{}{
+		"permission": "tool",
+		"patterns":   []interface{}{"mcp__shop__publish_listing"},
+		"metadata":   map[string]interface{}{"tool": "mcp__shop__publish_listing"},
+	}
+	if reason, denied := sessionOpenCodeDeniedToolReason(parent, ocDeniedItem); !denied || !strings.Contains(reason, "publish") {
+		t.Fatalf("expected OpenCode mcp publish item denied, got (%v, %q)", denied, reason)
+	}
+	ocMapArgsItem := map[string]interface{}{
+		"permission": "hoxi_browser",
+		"metadata":   map[string]interface{}{"tool": "hoxi_browser", "args": map[string]interface{}{"action": "click"}},
+	}
+	if _, denied := sessionOpenCodeDeniedToolReason(parent, ocMapArgsItem); !denied {
+		t.Fatal("expected OpenCode hoxi_browser write with map args to be denied")
+	}
+	ocMapArgsReadOnly := map[string]interface{}{
+		"permission": "hoxi_browser",
+		"metadata":   map[string]interface{}{"tool": "hoxi_browser", "args": map[string]interface{}{"action": "snapshot"}},
+	}
+	if reason, denied := sessionOpenCodeDeniedToolReason(parent, ocMapArgsReadOnly); denied {
+		t.Fatalf("expected OpenCode readonly hoxi_browser snapshot with map args allowed, got deny: %q", reason)
 	}
 }

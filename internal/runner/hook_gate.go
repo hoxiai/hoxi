@@ -260,12 +260,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 		return hookDecisionDeny, "Hoxi session no longer exists"
 	}
 	if eff, eOK := s.effectiveSessionRecord(cred.sessionID); eOK {
-		rec.ReadOnlyPaths = eff.ReadOnlyPaths
-		rec.WritablePaths = eff.WritablePaths
-		rec.DeniedTools = eff.DeniedTools
-		if eff.CommandSandbox {
-			rec.CommandSandbox = true
-		}
+		applyEffectiveSessionPolicy(&rec, eff)
 	}
 	if reason, denied := sessionDeniedToolReason(rec, p.ToolCall.Name, p.ToolCall.Args); denied {
 		return hookDecisionDeny, reason
@@ -337,9 +332,10 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 			}
 			return hookDecisionDeny, reason
 		}
+		leaseSessionID := firstNonEmptyStr(cred.subagentSessionID, cred.sessionID)
 		if pathWithin(rec.WorktreePath, path) && !isProtectedWorktreePath(rec.WorktreePath, path) &&
 			s.policyApprovesWorktreeEdit(rec, path) {
-			if ok, reason := s.acquireHookFileLease(r.Context(), cred.sessionID, path); !ok {
+			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 				return hookDecisionDeny, reason
 			}
 			return hookDecisionApprove, ""
@@ -348,7 +344,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 		// confirmed all go through the same gate as every other runtime.
 		approved, reason := s.gateToolCall(r, cred, p.ToolCall.Name, p.ToolCall.Args, callID)
 		if approved {
-			if ok, reason := s.acquireHookFileLease(r.Context(), cred.sessionID, path); !ok {
+			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 				return hookDecisionDeny, reason
 			}
 			return hookDecisionApprove, ""

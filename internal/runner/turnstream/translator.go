@@ -39,9 +39,9 @@ type TurnTranslator struct {
 	editPayloads         *agyEditPayloadCursor
 
 	// mu serialises stdout feeding against the subagent activity poller.
-	mu             sync.Mutex
-	convPinned     bool
-	lastActivityMs int64
+	mu                sync.Mutex
+	convPinned        bool
+	lastActivityMs    int64
 	subagentOrder     []string
 	subagentByPart    map[string]*agySubagentTrack
 	subagentByConv    map[string]*agySubagentTrack
@@ -59,8 +59,12 @@ type TurnTranslator struct {
 	// persisted child session of this parent from an earlier turn, preventing a
 	// delayed message from misbinding onto a fresh unidentified subagent.
 	IsKnownPriorSubagent func(externalID string) bool
-	children              map[string]*childSink
-	childOrder            []string
+	// LookupPriorSubagent returns the persisted child session and last recorded
+	// transcript step index for an external subagent conversation ID from an
+	// earlier turn so cross-turn send_message can reattach polling and busy state.
+	LookupPriorSubagent func(externalID string) (PriorSubagent, bool)
+	children            map[string]*childSink
+	childOrder          []string
 
 	claudeMsgUsage         map[string]claudeUsage
 	claudeLastParentMsgKey string
@@ -84,21 +88,21 @@ func NewTurnTranslator(sessionID, runtime, messageID, parentUserMsgID, providerI
 		Agent:      mode,
 	}
 	return &TurnTranslator{
-		sessionID:       sessionID,
-		runtime:         runtime,
-		messageID:       messageID,
-		parentUserMsgID: parentUserMsgID,
-		modelID:         modelID,
-		providerID:      providerID,
-		mode:            mode,
-		externalID:      externalID,
-		startedAtMs:     now,
-		MsgInfo:         info,
-		partsByID:       make(map[string]*MessagePart),
-		partBuilders:    make(map[string]*strings.Builder),
-		stepStartMs:     make(map[int]int64),
-		LookupThink:     lookupAgyTranscriptThinking,
-		LookupStep:      lookupAgyTranscriptContent,
+		sessionID:         sessionID,
+		runtime:           runtime,
+		messageID:         messageID,
+		parentUserMsgID:   parentUserMsgID,
+		modelID:           modelID,
+		providerID:        providerID,
+		mode:              mode,
+		externalID:        externalID,
+		startedAtMs:       now,
+		MsgInfo:           info,
+		partsByID:         make(map[string]*MessagePart),
+		partBuilders:      make(map[string]*strings.Builder),
+		stepStartMs:       make(map[int]int64),
+		LookupThink:       lookupAgyTranscriptThinking,
+		LookupStep:        lookupAgyTranscriptContent,
 		subagentByPart:    make(map[string]*agySubagentTrack),
 		subagentByConv:    make(map[string]*agySubagentTrack),
 		claudeTasks:       make(map[string]*claudeSubagentTask),
@@ -106,8 +110,8 @@ func NewTurnTranslator(sessionID, runtime, messageID, parentUserMsgID, providerI
 		claudeTaskAlias:   make(map[string]string),
 		claudeStopTargets: make(map[string]string),
 		children:          make(map[string]*childSink),
-		claudeMsgUsage:  make(map[string]claudeUsage),
-		agyStepUsage:    make(map[string]agyUsage),
+		claudeMsgUsage:    make(map[string]claudeUsage),
+		agyStepUsage:      make(map[string]agyUsage),
 	}
 }
 

@@ -176,6 +176,20 @@ func (s *Service) startTurnProcessWithMode(
 		_, ok := s.store.SubagentChildByExternalID(rec.ID, externalID)
 		return ok
 	}
+	tr.LookupPriorSubagent = func(externalID string) (PriorSubagent, bool) {
+		childID, ok := s.store.SubagentChildByExternalID(rec.ID, externalID)
+		if !ok {
+			return PriorSubagent{}, false
+		}
+		childRec, ok := s.store.Get(childID)
+		if !ok {
+			return PriorSubagent{}, false
+		}
+		return PriorSubagent{
+			Info:          s.sessionInfo(childRec),
+			LastStepIndex: maxPersistedAgyChildStep(childRec),
+		}, true
+	}
 	ap.setSubagentLookup(tr.LookupSubagentSessionID)
 	if emitUserTurn {
 		s.broadcast(rec.ID, tr.InitialEvents(userInfo, storedParts)...)
@@ -199,7 +213,8 @@ func (s *Service) startTurnProcessWithMode(
 		defer func() {
 			for _, id := range tr.ChildSessionIDs() {
 				s.setChildBusy(id, false)
-				s.doomLoop.forget(id)
+				s.doomLoop.resetTurn(doomLoopScopedKey(rec.ID, id))
+				s.doomLoop.resetTurn(id)
 			}
 			revokeHook()
 			s.cancelSessionApprovals(rec.ID, "the CLI process exited")

@@ -68,9 +68,9 @@ func (s *Service) nativeOnDemandSandboxProfile(sessionID, rootDir, command strin
 	if err != nil {
 		return ""
 	}
-	wrapped := openCodeBashItem(sessionID, sandboxWrappedCommand(profile, command))
-	sanitizeOpenCodePermissionItem(wrapped)
-	if !s.policyApprovesWithScope(wrapped, rootDir, scope) {
+	confined := openCodeBashItem(sessionID, command)
+	attachOnDemandSandboxProof(confined, profile)
+	if !s.policyApprovesWithScope(confined, rootDir, scope) {
 		return ""
 	}
 	return profile

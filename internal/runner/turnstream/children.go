@@ -22,16 +22,26 @@ type ChildSessionSpec struct {
 	ExternalID string
 }
 
+// PriorSubagent describes an already-persisted child session from an earlier
+// turn of the same parent session so cross-turn wake-ups (e.g. Antigravity
+// send_message) can resume live transcript polling and busy tracking without
+// creating a duplicate child session or duplicating earlier transcript steps.
+type PriorSubagent struct {
+	Info          SessionInfo
+	LastStepIndex int // highest transcript step_index already persisted (-1 when none)
+}
+
 type childSink struct {
-	info       SessionInfo
-	asst       MessageInfo
-	parts      map[string]*MessagePart
-	pending    []string          // tool part IDs still waiting for a result, oldest first
-	byCallID   map[string]string // runtime tool call ID -> part ID
-	msgUsage   map[string]claudeUsage
-	lastMsgKey string
-	agySteps   map[int]agyUsage
-	closed     bool
+	info         SessionInfo
+	asst         MessageInfo
+	parts        map[string]*MessagePart
+	pending      []string          // tool part IDs still waiting for a result, oldest first
+	byCallID     map[string]string // runtime tool call ID -> part ID
+	msgUsage     map[string]claudeUsage
+	lastMsgKey   string
+	agySteps     map[int]agyUsage
+	minStepIndex int
+	closed       bool
 }
 
 // openChild creates the child session for key once; it returns nil when the
@@ -67,10 +77,11 @@ func (t *TurnTranslator) openChild(key string, spec ChildSessionSpec, now int64)
 			Mode:       childMode,
 			Agent:      childAgent,
 		},
-		parts:    make(map[string]*MessagePart),
-		byCallID: make(map[string]string),
-		msgUsage: make(map[string]claudeUsage),
-		agySteps: make(map[int]agyUsage),
+		parts:        make(map[string]*MessagePart),
+		byCallID:     make(map[string]string),
+		msgUsage:     make(map[string]claudeUsage),
+		agySteps:     make(map[int]agyUsage),
+		minStepIndex: -1,
 	}
 	t.children[key] = c
 	t.childOrder = append(t.childOrder, key)
@@ -370,6 +381,66 @@ func (t *TurnTranslator) reopenChild(key string) []SSEEvent {
 		{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}},
 		{Type: "session.status", Properties: map[string]interface{}{"sessionID": c.info.ID, "status": SessionStatus{Type: "busy"}}},
 	}
+}
+
+// reattachChild binds a persisted prior-turn child session onto the current
+// translator so cross-turn send_message wake-ups resume live transcript
+// polling and busy/idle status transitions without creating a duplicate child.
+func (t *TurnTranslator) reattachChild(key string, prior PriorSubagent, prompt string, now int64) []SSEEvent {
+	if strings.TrimSpace(prior.Info.ID) == "" || t.children[key] != nil {
+		return nil
+	}
+	suffix := fmt.Sprintf("%d_%d", now, len(t.childOrder))
+	childMode := firstNonEmptyStr(prior.Info.Mode, t.mode)
+	user := MessageInfo{
+		ID:        "msg_u_" + suffix,
+		SessionID: prior.Info.ID,
+		Role:      "user",
+		Time:      MessageTime{Created: now},
+		Agent:     childMode,
+	}
+	minStep := prior.LastStepIndex
+	if minStep < -1 {
+		minStep = -1
+	}
+	c := &childSink{
+		info: prior.Info,
+		asst: MessageInfo{
+			ID:         "msg_a_" + suffix,
+			SessionID:  prior.Info.ID,
+			Role:       "assistant",
+			ParentID:   user.ID,
+			Time:       MessageTime{Created: now + 1},
+			ModelID:    firstNonEmptyStr(prior.Info.ModelID, t.MsgInfo.ModelID),
+			ProviderID: firstNonEmptyStr(prior.Info.ProviderID, t.providerID),
+			Mode:       childMode,
+			Agent:      childMode,
+		},
+		parts:        make(map[string]*MessagePart),
+		byCallID:     make(map[string]string),
+		msgUsage:     make(map[string]claudeUsage),
+		agySteps:     make(map[int]agyUsage),
+		minStepIndex: minStep,
+	}
+	t.children[key] = c
+	t.childOrder = append(t.childOrder, key)
+	evts := []SSEEvent{
+		{Type: "session.status", Properties: map[string]interface{}{"sessionID": prior.Info.ID, "status": SessionStatus{Type: "busy"}}},
+	}
+	if trimmed := strings.TrimSpace(prompt); trimmed != "" {
+		evts = append(evts,
+			SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": user}},
+			partUpdated(MessagePart{
+				ID:        "prt_u_" + suffix,
+				SessionID: prior.Info.ID,
+				MessageID: user.ID,
+				Type:      "text",
+				Text:      trimmed,
+			}),
+		)
+	}
+	evts = append(evts, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}})
+	return evts
 }
 
 // settleClosedChild finishes any tools appended to an already-closed child

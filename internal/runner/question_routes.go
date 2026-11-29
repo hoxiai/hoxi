@@ -94,7 +94,7 @@ func (s *Service) filterAndMergeQuestions(questions []map[string]interface{}, di
 			continue
 		}
 		if rawSid != "" && hoxiID != "" && rawSid != hoxiID && s.isManagedOpenCodeChild(rawSid) {
-			item["subagentSessionID"] = rawSid
+			stampSubagentOrigin(item, rawSid)
 		}
 		if hoxiID != "" {
 			item["sessionID"] = hoxiID

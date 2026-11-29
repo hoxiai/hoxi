@@ -399,3 +399,44 @@ func TestApprovalAndQuestionStampSessionDirectoryAndSurface(t *testing.T) {
 	}
 	<-qResult
 }
+
+func TestFilterAndMergeQuestionsPreservesMetadataSubagentSessionID(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	parent := SessionRecord{
+		ID:           "ses_oc_q_parent",
+		Runtime:      string(RuntimeOpenCode),
+		ExternalID:   "oc_parent_1",
+		ProjectDir:   dir,
+		WorktreePath: dir,
+	}
+	if err := svc.store.Put(parent); err != nil {
+		t.Fatal(err)
+	}
+	ap := &activeProcess{sessionID: parent.ID, runtime: string(RuntimeOpenCode)}
+	svc.mu.Lock()
+	svc.procs[parent.ID] = ap
+	svc.mu.Unlock()
+	svc.openCodeChildParent.Store("oc_child_1", parent.ID)
+	svc.managedOpenCode.Store("oc_child_1", true)
+
+	kept := svc.filterAndMergeQuestions([]map[string]interface{}{
+		{
+			"id":        "que_oc_1",
+			"sessionID": "oc_child_1",
+			"directory": dir,
+			"questions": []interface{}{map[string]interface{}{"question": "Pick one"}},
+		},
+	}, dir)
+	if len(kept) != 1 {
+		t.Fatalf("expected 1 kept question, got %+v", kept)
+	}
+	if kept[0]["sessionID"] != parent.ID || kept[0]["subagentSessionID"] != "oc_child_1" {
+		t.Fatalf("expected rewritten root sessionID + top-level subagentSessionID, got %+v", kept[0])
+	}
+	meta, _ := kept[0]["metadata"].(map[string]interface{})
+	if meta["subagentSessionID"] != "oc_child_1" {
+		t.Fatalf("expected metadata.subagentSessionID=oc_child_1, got %+v", meta)
+	}
+}

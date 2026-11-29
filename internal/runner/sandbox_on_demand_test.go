@@ -630,3 +630,71 @@ func TestOnDemandSandboxWorksWithSessionPathScope(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachOnDemandSandboxProofEnforcesTrustWithoutFakeWrapper(t *testing.T) {
+	if !sandbox.Available() {
+		t.Skip("OS sandbox backend unavailable")
+	}
+	workspace := t.TempDir()
+	otherDir := t.TempDir()
+	profile, err := sandbox.NewManager("").WriteOnDemand(workspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProfile, err := sandbox.NewManager("").WriteOnDemand(otherDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(t.TempDir(), "forged.bwrap.json")
+	if err := os.WriteFile(foreign, []byte(`{"args":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	auto := ApprovalPolicy{Mode: ApprovalModeAuto}
+	opaqueCmd := `for f in $(ls); do wc -l "$f"; done`
+
+	// Valid trusted in-process proof covers opaque containable command in auto mode.
+	item := openCodeBashItem("ses_native", opaqueCmd)
+	attachOnDemandSandboxProof(item, profile)
+	if !approvalAutoApproves(item, auto, nil, workspace) {
+		t.Fatal("expected trusted in-process sandbox proof to approve opaque command in auto mode")
+	}
+
+	// Non-auto modes (smart/manual) must still ask.
+	for _, mode := range []string{ApprovalModeSmart, ApprovalModeManual} {
+		if approvalAutoApproves(item, ApprovalPolicy{Mode: mode}, nil, workspace) {
+			t.Fatalf("%s mode must still ask even with in-process sandbox proof", mode)
+		}
+	}
+
+	// Wrong workspace, foreign profile, empty proof, and uncontainable/destructive commands must fail closed.
+	if approvalAutoApproves(item, auto, nil, otherDir) {
+		t.Fatal("in-process sandbox proof for one workspace must not approve another workspace")
+	}
+	for _, badProfile := range []string{"", foreign, otherProfile} {
+		bad := openCodeBashItem("ses_native", opaqueCmd)
+		attachOnDemandSandboxProof(bad, badProfile)
+		if approvalAutoApproves(bad, auto, nil, workspace) {
+			t.Fatalf("untrusted profile %q must not auto-approve", badProfile)
+		}
+	}
+	for _, badCmd := range []string{
+		`for f in $(ls); do rm -rf "$f"; done`,
+		`F=$(cat path.txt); cat "$F" ~/.ssh/id_rsa`,
+		`H=$(cat host.txt); ssh "root@$H" uptime`,
+	} {
+		bad := openCodeBashItem("ses_native", badCmd)
+		attachOnDemandSandboxProof(bad, profile)
+		if approvalAutoApproves(bad, auto, nil, workspace) {
+			t.Fatalf("uncontainable command %q must not auto-approve with sandbox proof", badCmd)
+		}
+	}
+
+	// Tampering with the on-disk profile invalidates the proof immediately.
+	if err := os.WriteFile(profile, []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if approvalAutoApproves(item, auto, nil, workspace) {
+		t.Fatal("tampered on-demand profile must not auto-approve")
+	}
+}

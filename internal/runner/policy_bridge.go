@@ -159,6 +159,9 @@ func optsOutOfOnDemandSandbox(command string) bool {
 func appendOnDemandSandboxNote(output string) string {
 	return shellpolicy.AppendOnDemandSandboxNote(output)
 }
+func attachOnDemandSandboxProof(item map[string]interface{}, profile string) {
+	shellpolicy.AttachOnDemandSandboxProof(item, profile)
+}
 func sandboxContainable(item map[string]interface{}, worktree string) bool {
 	return shellpolicy.SandboxContainable(item, worktree)
 }

@@ -2,6 +2,9 @@ package runner
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -302,5 +305,119 @@ func TestDoomLoopGuardExemptsComputerAndBrowserReadOnlyPollingAndTripsMutations(
 		if !g.observe(tc.session, "m1", tc.tool, tc.input) {
 			t.Fatalf("3rd identical guarded call %s %s must trip doom_loop", tc.tool, tc.input)
 		}
+	}
+}
+
+func TestSubagentDoomLoopAlwaysGrantScopesToParentSurvivesTurnResetAndRevokes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	const (
+		parentID = "ses_doom_parent"
+		childA   = "ses_doom_child_a"
+		childB   = "ses_doom_child_b"
+	)
+	if err := svc.store.Put(SessionRecord{
+		ID: parentID, Runtime: string(RuntimeClaudeCode), ProjectDir: dir, WorktreePath: dir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cid := range []string{childA, childB} {
+		if err := svc.store.Put(SessionRecord{
+			ID: cid, ParentID: parentID, Subagent: true, Runtime: string(RuntimeClaudeCode), ProjectDir: dir, WorktreePath: dir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	events, unsub := svc.Subscribe(parentID)
+	defer unsub()
+
+	credA := hookCredential{
+		runtime:           string(RuntimeClaudeCode),
+		sessionID:         parentID,
+		subagentSessionID: childA,
+		messageID:         "msg_turn_1",
+	}
+	readInput := json.RawMessage(`{"file_path":"README.md"}`)
+	httpReq := httptest.NewRequest(http.MethodPost, "/", nil)
+
+	// Child A repeats identical Read until doom_loop fires on the 3rd call.
+	for i := 0; i < doomLoopThreshold-1; i++ {
+		if ok, reason := svc.gateDoomLoopKeyed(httpReq, credA, childA, "Read", readInput, "call_a"); !ok {
+			t.Fatalf("call %d unexpectedly denied: %s", i+1, reason)
+		}
+	}
+	resCh := make(chan bool, 1)
+	go func() {
+		ok, _ := svc.gateDoomLoopKeyed(httpReq, credA, childA, "Read", readInput, "call_a_3")
+		resCh <- ok
+	}()
+
+	asked := waitForEvent(t, events, "permission.asked")
+	if asked.Properties["sessionID"] != parentID || asked.Properties["subagentSessionID"] != childA {
+		t.Fatalf("unexpected doom_loop attribution: %+v", asked.Properties)
+	}
+	reqID, _ := asked.Properties["id"].(string)
+	replyReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/permission/"+reqID+"/reply", strings.NewReader(`{"reply":"always"}`))
+	replyRec := httptest.NewRecorder()
+	svc.replyRunnerPermission(replyRec, replyReq, reqID)
+	if replyRec.Code != http.StatusOK {
+		t.Fatalf("replyRunnerPermission status=%d body=%s", replyRec.Code, replyRec.Body.String())
+	}
+	if !<-resCh {
+		t.Fatal("expected doom_loop always approval to allow the call")
+	}
+
+	// 1. Grant is attributed to the root parent session (not bare childA).
+	grants := svc.listApprovalGrants(parentID, dir)
+	if len(grants) != 1 || grants[0].SessionID != parentID || grants[0].Kind != "doom_loop" || grants[0].Tool != "Read" {
+		t.Fatalf("expected doom_loop grant under parent %q, got %+v", parentID, grants)
+	}
+
+	// 2. Sibling childB and parent share the session-level exemption in the same turn.
+	credB := hookCredential{
+		runtime:           string(RuntimeClaudeCode),
+		sessionID:         parentID,
+		subagentSessionID: childB,
+		messageID:         "msg_turn_1",
+	}
+	for i := 0; i < doomLoopThreshold+1; i++ {
+		if ok, reason := svc.gateDoomLoopKeyed(httpReq, credB, childB, "Read", readInput, "call_b"); !ok {
+			t.Fatalf("sibling childB should share parent doom_loop exemption on call %d, got deny: %s", i+1, reason)
+		}
+	}
+
+	// 3. Turn end resets per-turn counters for parent & children without losing the exemption.
+	svc.doomLoop.resetTurn(doomLoopScopedKey(parentID, childA))
+	svc.doomLoop.resetTurn(doomLoopScopedKey(parentID, childB))
+	svc.doomLoop.resetTurn(parentID)
+	credNextTurn := hookCredential{
+		runtime:           string(RuntimeClaudeCode),
+		sessionID:         parentID,
+		subagentSessionID: childA,
+		messageID:         "msg_turn_2",
+	}
+	for i := 0; i < doomLoopThreshold+1; i++ {
+		if ok, reason := svc.gateDoomLoopKeyed(httpReq, credNextTurn, childA, "Read", readInput, "call_next"); !ok {
+			t.Fatalf("exemption must survive turn end, call %d denied: %s", i+1, reason)
+		}
+	}
+
+	// 4. Revoking grants under parentID revokes the subagent-originated doom_loop grant.
+	if revoked := svc.revokeApprovalGrants("", parentID, false); revoked != 1 {
+		t.Fatalf("expected revokeApprovalGrants(%q) = 1, got %d", parentID, revoked)
+	}
+	if left := svc.listApprovalGrants(parentID, dir); len(left) != 0 {
+		t.Fatalf("expected zero grants after parent revoke, got %+v", left)
+	}
+	// After revocation, repeating 3 times trips doom_loop again.
+	for i := 0; i < doomLoopThreshold-1; i++ {
+		if svc.doomLoop.observe(doomLoopScopedKey(parentID, childB), "msg_turn_3", "Read", readInput) {
+			t.Fatalf("call %d after revoke should not trip yet", i+1)
+		}
+	}
+	if !svc.doomLoop.observe(doomLoopScopedKey(parentID, childB), "msg_turn_3", "Read", readInput) {
+		t.Fatal("expected 3rd repeat after revoke to trip doom_loop again")
 	}
 }

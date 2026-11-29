@@ -244,7 +244,7 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 			tr = t.subagentByConv[sender]
 		}
 		if tr == nil && canFallbackSubagentSender(sender) {
-			if t.IsKnownPriorSubagent != nil && t.IsKnownPriorSubagent(sender) {
+			if t.isKnownPriorSubagent(sender) {
 				if isIdleNotice {
 					return nil
 				}
@@ -268,10 +268,41 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 	}
 
 	if tr != nil {
+		var evts []SSEEvent
 		if tr.reported {
-			return t.handleFollowUpAgySubagentMessage(tr, body, isIdleNotice, now)
+			evts = t.handleFollowUpAgySubagentMessage(tr, body, isIdleNotice, now)
+		} else {
+			evts = t.settleAgySubagent(tr, body, false, now)
 		}
-		return t.settleAgySubagent(tr, body, false, now)
+		if t.partsByID[tr.partID] != nil || isIdleNotice || strings.TrimSpace(body) == "" {
+			return evts
+		}
+		reportID := fmt.Sprintf("prt_%s_report_%d", t.messageID, su.StepIndex)
+		report := &MessagePart{
+			ID:        reportID,
+			SessionID: t.sessionID,
+			MessageID: t.messageID,
+			Type:      "tool",
+			Tool:      "agent_report",
+			CallID:    fmt.Sprintf("call_%s_%d", t.messageID, su.StepIndex),
+			State: &ToolState{
+				Status: "completed",
+				Input:  map[string]interface{}{"sender": sender},
+				Output: body,
+				Time:   &PartTime{Start: now, End: now + 1},
+			},
+		}
+		if childID := t.childSessionID(tr.partID); childID != "" {
+			report.State.Metadata = map[string]interface{}{
+				"runner":    string(RuntimeAntigravity),
+				"sessionId": childID,
+			}
+		}
+		if _, exists := t.partsByID[reportID]; !exists {
+			t.partOrder = append(t.partOrder, reportID)
+		}
+		t.partsByID[reportID] = report
+		return append(evts, partUpdated(*report))
 	}
 	if strings.TrimSpace(body) == "" {
 		return nil
@@ -337,9 +368,21 @@ func (t *TurnTranslator) handleFollowUpAgySubagentMessage(tr *agySubagentTrack, 
 	return evts
 }
 
-// reactivateAgySubagent marks an already-reported subagent running again when
-// the parent wakes it up via send_message, resuming live transcript polling.
-func (t *TurnTranslator) reactivateAgySubagent(convID string, now int64) []SSEEvent {
+func (t *TurnTranslator) isKnownPriorSubagent(externalID string) bool {
+	if t.IsKnownPriorSubagent != nil && t.IsKnownPriorSubagent(externalID) {
+		return true
+	}
+	if t.LookupPriorSubagent != nil {
+		_, ok := t.LookupPriorSubagent(externalID)
+		return ok
+	}
+	return false
+}
+
+// reactivateAgySubagent marks an already-reported subagent (from this turn or a
+// persisted prior turn) running again when the parent wakes it up via
+// send_message, resuming live transcript polling and busy tracking.
+func (t *TurnTranslator) reactivateAgySubagent(convID, prompt string, now int64) []SSEEvent {
 	convID = strings.TrimSpace(convID)
 	if convID == "" {
 		return nil
@@ -348,6 +391,22 @@ func (t *TurnTranslator) reactivateAgySubagent(convID string, now int64) []SSEEv
 	if tr == nil {
 		t.backfillUnidentifiedSubagents()
 		tr = t.subagentByConv[convID]
+	}
+	if tr == nil && t.LookupPriorSubagent != nil {
+		if prior, ok := t.LookupPriorSubagent(convID); ok && strings.TrimSpace(prior.Info.ID) != "" {
+			partKey := "prior_" + prior.Info.ID
+			tr = &agySubagentTrack{
+				partID:         partKey,
+				role:           firstNonEmptyStr(prior.Info.Title, "subagent"),
+				conversationID: convID,
+				logPath:        resolveAgySubagentLog("", convID),
+				lastActivityMs: now,
+			}
+			t.subagentByPart[partKey] = tr
+			t.subagentByConv[convID] = tr
+			t.subagentOrder = append(t.subagentOrder, partKey)
+			return t.reattachChild(partKey, prior, prompt, now)
+		}
 	}
 	if tr == nil || !tr.reported {
 		return nil
@@ -401,7 +460,8 @@ func (t *TurnTranslator) handleAgySubagentControlTool(rawName string, params map
 	switch strings.ToLower(strings.TrimSpace(rawName)) {
 	case "send_message":
 		recipient := strings.TrimSpace(firstString(params["Recipient"], params["recipient"]))
-		return t.reactivateAgySubagent(recipient, now)
+		message := strings.TrimSpace(firstString(params["Message"], params["message"], params["Content"], params["content"]))
+		return t.reactivateAgySubagent(recipient, message, now)
 	case "manage_subagents":
 		act := strings.ToLower(strings.TrimSpace(firstString(params["Action"], params["action"])))
 		switch act {
@@ -540,8 +600,11 @@ func (t *TurnTranslator) noteSubagentStep(su *agyStepUpdate, now int64) []SSEEve
 		return nil
 	}
 	tr.lastActivityMs = now
-	t.refreshSubagentMeta(tr)
-	evts := []SSEEvent{partUpdated(*t.partsByID[tr.partID])}
+	var evts []SSEEvent
+	if part := t.partsByID[tr.partID]; part != nil {
+		t.refreshSubagentMeta(tr)
+		evts = append(evts, partUpdated(*part))
+	}
 	if su.State == "DONE" && su.Usage != nil {
 		if c := t.children[tr.partID]; c != nil && c.noteAgyUsage(su.StepIndex, *su.Usage) {
 			evts = append(evts, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}})
@@ -570,9 +633,11 @@ func (t *TurnTranslator) PollSubagentActivity() []SSEEvent {
 		}
 		t.backfillAgySubagentIdentity(tr)
 		if childEvts := t.pollAgySubagent(tr); len(childEvts) > 0 {
-			t.refreshSubagentMeta(tr)
 			evts = append(evts, childEvts...)
-			evts = append(evts, partUpdated(*t.partsByID[partID]))
+			if part := t.partsByID[partID]; part != nil {
+				t.refreshSubagentMeta(tr)
+				evts = append(evts, partUpdated(*part))
+			}
 		}
 	}
 	return evts

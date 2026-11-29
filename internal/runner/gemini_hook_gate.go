@@ -259,25 +259,24 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 	if !ok {
 		return "deny", "Hoxi session no longer exists"
 	}
-	if eff, eOK := s.effectiveSessionRecord(cred.sessionID); eOK && eff.HasPathScope() {
-		rec.ReadOnlyPaths = eff.ReadOnlyPaths
-		rec.WritablePaths = eff.WritablePaths
-		if eff.CommandSandbox {
-			rec.CommandSandbox = true
-		}
+	if eff, eOK := s.effectiveSessionRecord(cred.sessionID); eOK {
+		applyEffectiveSessionPolicy(&rec, eff)
 	}
 	if p.SessionID != "" && rec.ExternalID != "" && p.SessionID != rec.ExternalID {
 		return "deny", "Gemini CLI session does not belong to this Hoxi session"
+	}
+	var argsMap map[string]interface{}
+	if len(p.ToolInput) > 0 {
+		_ = json.Unmarshal(p.ToolInput, &argsMap)
+	}
+	if reason, denied := sessionDeniedToolReason(rec, p.ToolName, argsMap); denied {
+		return "deny", reason
 	}
 	callID := firstNonEmptyStr(p.ToolUseID, p.ToolID)
 	if ok, reason := s.gateDoomLoop(r, cred, p.ToolName, p.ToolInput, callID); !ok {
 		return "deny", reason
 	}
 
-	var argsMap map[string]interface{}
-	if len(p.ToolInput) > 0 {
-		_ = json.Unmarshal(p.ToolInput, &argsMap)
-	}
 	lowerTool := strings.ToLower(strings.TrimSpace(p.ToolName))
 	if isQuestionToolName(lowerTool) {
 		return s.gateQuestion(r, cred, rec, p.ToolName, argsMap, callID)

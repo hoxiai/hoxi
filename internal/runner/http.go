@@ -57,20 +57,21 @@ type turnLedgerState struct {
 }
 
 type Service struct {
-	rootDir     string
-	store       *Store
-	attachments *attachment.Store
-	worktrees   *worktree.Manager
-	status      *statusbar.Tracker
-	gate        *approvalGate
-	audit       *approvalAuditStore
-	deferred    *deferredStore
-	policy      *approvalPolicyStore
-	ownedProcs  *ownedProcessLedger
-	bgProcs     *nativeBgRegistry
-	doomLoop    *doomLoopGuard
-	fileCoord   *fileEditCoordinator
-	stall       stallPolicy
+	rootDir      string
+	store        *Store
+	attachments  *attachment.Store
+	worktrees    *worktree.Manager
+	status       *statusbar.Tracker
+	gate         *approvalGate
+	audit        *approvalAuditStore
+	deferred     *deferredStore
+	policy       *approvalPolicyStore
+	ownedProcs   *ownedProcessLedger
+	bgProcs      *nativeBgRegistry
+	doomLoop     *doomLoopGuard
+	fileCoord    *fileEditCoordinator
+	subFileCoord *fileEditCoordinator
+	stall        stallPolicy
 
 	mu                  sync.Mutex
 	turnMu              sessionTurnLocks
@@ -211,6 +212,9 @@ func (s *Service) notifySessionDeleted(id string) {
 	if s.fileCoord != nil {
 		s.fileCoord.ForgetSession(trimmed)
 	}
+	if s.subFileCoord != nil {
+		s.subFileCoord.ForgetSession(trimmed)
+	}
 	if s.bgProcs != nil {
 		s.bgProcs.stopSession(trimmed)
 	}
@@ -253,6 +257,8 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 		subs:        make(map[chan SSEEvent]string),
 	}
 	svc.fileCoord = newFileEditCoordinator(svc.isLeaseOwnerActive)
+	svc.subFileCoord = newFileEditCoordinator(svc.isSubagentLeaseActive)
+	svc.subFileCoord.sharesLeaseWith = svc.isSubagentDescendantOf
 	svc.ledger = newTaskLedgerStore(customStorePath)
 	svc.hydrateReceiptsFromLedger()
 	svc.openCodeReplySem = make(chan struct{}, maxConcurrentOpenCodeAutoReplies)

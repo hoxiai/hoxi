@@ -271,7 +271,8 @@ func (s *Service) launchNativeTurn(
 		defer func() {
 			for _, id := range tr.ChildSessionIDs() {
 				s.setChildBusy(id, false)
-				s.doomLoop.forget(id)
+				s.doomLoop.resetTurn(doomLoopScopedKey(rec.ID, id))
+				s.doomLoop.resetTurn(id)
 			}
 			s.cancelSessionApprovals(rec.ID, "the native agent turn ended")
 			activeMu.Lock()
@@ -664,7 +665,7 @@ func (s *Service) launchNativeTurn(
 			BackgroundManager:   s.nativeBackgroundManager(rec),
 			Diagnostics:         s.nativeDiagnostics(rec),
 			AskQuestion: func(qCtx context.Context, callID, rawJSON string) (string, map[string]any, error) {
-				return s.nativeQuestionAsker(rec, currentAsstID())(qCtx, callID, rawJSON)
+				return s.nativeQuestionAsker(rec, currentAsstID(), subBridge.childSessionForToolCall)(qCtx, callID, rawJSON)
 			},
 			Emit: emit,
 		})
@@ -731,15 +732,24 @@ func (s *Service) launchNativeTurn(
 	return nil
 }
 
-func (s *Service) nativeQuestionAsker(rec SessionRecord, asstMsgID string) func(context.Context, string, string) (string, map[string]any, error) {
+func (s *Service) nativeQuestionAsker(rec SessionRecord, asstMsgID string, subagentLookup func(string) string) func(context.Context, string, string) (string, map[string]any, error) {
 	return func(ctx context.Context, callID, rawJSON string) (string, map[string]any, error) {
 		var rawArgs map[string]interface{}
 		_ = json.Unmarshal([]byte(rawJSON), &rawArgs)
 		if rawArgs == nil {
 			rawArgs = map[string]interface{}{}
 		}
+		var subID string
+		if subagentLookup != nil {
+			subID = strings.TrimSpace(subagentLookup(callID))
+		}
 		fakeHTTP, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
-		cred := hookCredential{runtime: string(RuntimeNative), sessionID: rec.ID, messageID: asstMsgID}
+		cred := hookCredential{
+			runtime:           string(RuntimeNative),
+			sessionID:         rec.ID,
+			subagentSessionID: subID,
+			messageID:         asstMsgID,
+		}
 		_, reason := s.gateQuestion(fakeHTTP, cred, rec, "question", rawArgs, callID)
 		if resolved, ok := s.lookupSessionQuestion(rec.ID, callID); ok {
 			meta := map[string]any{}

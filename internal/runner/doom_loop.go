@@ -188,9 +188,25 @@ func newDoomLoopGuard() *doomLoopGuard {
 	}
 }
 
-// doomLoopOwnerSession maps a synthetic scoped guardKey (e.g.
-// "<parentSessionID>:agy_sub:<convID>") back to its owning real session ID so
-// "always" exemptions are attributed to and revocable under the real session.
+// doomLoopScopedKey namespaces a subagent guard key under its owning root
+// session ("<ownerSessionID>:<subagentKey>") so repeat counters stay isolated
+// per subagent while "always" exemptions, turn resets, listing, and revocation
+// resolve cleanly under the root session.
+func doomLoopScopedKey(ownerSessionID, guardKey string) string {
+	owner := strings.TrimSpace(ownerSessionID)
+	key := strings.TrimSpace(guardKey)
+	if key == "" {
+		return owner
+	}
+	if owner == "" || key == owner || strings.HasPrefix(key, owner+":") {
+		return key
+	}
+	return owner + ":" + key
+}
+
+// doomLoopOwnerSession maps a scoped guardKey (e.g. "<parentSessionID>:<childID>"
+// or "<parentSessionID>:agy_sub:<convID>") back to its owning root session ID so
+// "always" exemptions are attributed to and revocable under the root session.
 func doomLoopOwnerSession(guardKey string) string {
 	if idx := strings.IndexByte(guardKey, ':'); idx > 0 {
 		return guardKey[:idx]
@@ -391,10 +407,12 @@ func (s *Service) gateDoomLoop(r *http.Request, cred hookCredential, tool string
 	return s.gateDoomLoopKeyed(r, cred, cred.sessionID, tool, input, callID)
 }
 
-// gateDoomLoopKeyed tracks repeats under guardKey (a subagent's child session
-// when the call came from one) while asking the user in cred's session.
+// gateDoomLoopKeyed tracks repeats under guardKey (namespaced under
+// cred.sessionID when the call came from a subagent) while asking the user in
+// cred's session.
 func (s *Service) gateDoomLoopKeyed(r *http.Request, cred hookCredential, guardKey, tool string, input json.RawMessage, callID string) (bool, string) {
-	if !s.doomLoop.observe(guardKey, cred.messageID, tool, input) {
+	scopedKey := doomLoopScopedKey(cred.sessionID, guardKey)
+	if !s.doomLoop.observe(scopedKey, cred.messageID, tool, input) {
 		return true, ""
 	}
 	var shown interface{}
@@ -418,12 +436,12 @@ func (s *Service) gateDoomLoopKeyed(r *http.Request, cred hookCredential, guardK
 	reason := "Hoxi stopped a repeated tool call: " + tool + " was called " +
 		"several times in a row with identical input. Try a different approach."
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
-		s.doomLoop.settle(guardKey, tool, false)
+		s.doomLoop.settle(scopedKey, tool, false)
 		s.recordUnattendedDeny(cred, req, unattendedCategoryTool)
 		return false, reason
 	}
 	answer := s.awaitReply(r, cred, id, req)
-	s.doomLoop.settle(guardKey, tool, answer.Reply == "always")
+	s.doomLoop.settle(scopedKey, tool, answer.Reply == "always")
 	if answer.Reply == "once" || answer.Reply == "always" {
 		return true, ""
 	}

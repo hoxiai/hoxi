@@ -316,7 +316,40 @@ func TestNativeSubagentBridgeTracksToolCallAndAttributesApprovalsAndDoomLoop(t *
 		t.Fatalf("expected native subagent audit entry queryable by child ID, got %+v", childAudit)
 	}
 
+	// Native subagent question carries subagentSessionID on both top-level and metadata.
+	bridge.handleChildEvent(NativeEvent{
+		Kind:         NativeEventToolRunning,
+		ParentCallID: "call_task_1",
+		CallID:       "call_child1_question",
+		ToolName:     "question",
+	}, nowMs+15)
+	asker := svc.nativeQuestionAsker(parent, "msg_a_1", bridge.childSessionForToolCall)
+	qErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := asker(context.Background(), "call_child1_question", `{"questions":[{"question":"Proceed?","options":[{"label":"Yes"}]}]}`)
+		qErrCh <- err
+	}()
+	qAsked := waitForEvent(t, events, "question.asked")
+	if qAsked.Properties["sessionID"] != parent.ID || qAsked.Properties["subagentSessionID"] != child1 {
+		t.Fatalf("expected native subagent question top-level attribution %q, got %+v", child1, qAsked.Properties)
+	}
+	qMeta, _ := qAsked.Properties["metadata"].(map[string]interface{})
+	if qMeta["subagentSessionID"] != child1 {
+		t.Fatalf("expected native subagent question metadata.subagentSessionID %q, got %+v", child1, qMeta)
+	}
+	qID, _ := qAsked.Properties["id"].(string)
+	qReply := httptest.NewRequest(http.MethodPost, "/api/hoxi/question/"+qID+"/reply", strings.NewReader(`{"answers":[["Yes"]]}`))
+	qRec := httptest.NewRecorder()
+	svc.replyRunnerQuestion(qRec, qReply, qID)
+	if qRec.Code != http.StatusOK {
+		t.Fatalf("replyRunnerQuestion status=%d body=%s", qRec.Code, qRec.Body.String())
+	}
+	if err := <-qErrCh; err != nil {
+		t.Fatalf("expected nativeQuestionAsker to succeed after reply, got %v", err)
+	}
+
 	// Completing the tool / ending subtask clears activeCallChild cleanly.
+	bridge.handleChildEvent(NativeEvent{Kind: NativeEventToolCompleted, ParentCallID: "call_task_1", CallID: "call_child1_question", ToolName: "question"}, nowMs+18)
 	bridge.handleChildEvent(NativeEvent{Kind: NativeEventToolCompleted, ParentCallID: "call_task_1", CallID: "call_child1_bash", ToolName: "bash"}, nowMs+20)
 	bridge.handleChildEvent(NativeEvent{Kind: NativeEventSubtaskEnd, ParentCallID: "call_task_1"}, nowMs+30)
 	bridge.mu.Lock()

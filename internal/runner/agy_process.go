@@ -192,8 +192,12 @@ func (s *Service) releaseActiveProcess(sessionID string, ap *activeProcess) {
 		stillActive = true
 	}
 	s.mu.Unlock()
-	if !stillActive && (ap == nil || (!ap.wasSteered() && !ap.wasRestarting())) && s.fileCoord != nil {
-		s.fileCoord.ReleaseTurn(s.rootLeaseOwner(sessionID))
+	if !stillActive && (ap == nil || (!ap.wasSteered() && !ap.wasRestarting())) {
+		rootID := s.rootLeaseOwner(sessionID)
+		if s.fileCoord != nil {
+			s.fileCoord.ReleaseTurn(rootID)
+		}
+		s.releaseSubagentLeasesForRoot(rootID)
 	}
 	if s.status != nil {
 		if ap == nil || !ap.wasSteered() {
