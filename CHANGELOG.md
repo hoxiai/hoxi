@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.9](docs/release-notes/v0.7.9.md) — 2026-11-29
+
+- **Approval Noise Reduction, Awaiting-Reply State & Workspace Polish**: Reduced unnecessary Full Trust approval prompts while preserving hard safety floors, added an in-place sidebar quick-review popover, introduced multilingual awaiting-reply session confirmation, desktop layer reclamation, 24h idle transcript eviction, and configurable auto-archive; unified default model and reasoning-effort reuse on new sessions, decluttered default composer controls with frecency ghost completion, and prioritized default/recent models in pickers.
+- **Orchestration Auto-Finalize, Fast Off-LAN Pairing & Mobile Sync**: Auto-merged and finalized parent sessions on convoy completion while cleaning up merged subtask worktrees (preserving transcripts), added sliding-window scheduling and scannable subtask titles; accelerated off-LAN QR pairing with relay readiness indicators and HTTP/2 ALPN / failover fixes; synced the open-source mobile controller with floating approval overlays, awaiting-reply sync, Git branch sheets, reasoning effort tiers, and reviewed-ref merge binding.
+- **Native Engine, Patch Permissions & Cross-Platform Hardening**: Hardened native patch file validation and permission gates, background bash promotion, relay stream disconnect recovery, desktop input target binding, local MCP authorization header preservation, Windows updater publisher verification and notification navigation, regional build configuration, and OSS hygiene gates.
+
 ## [v0.7.8](docs/release-notes/v0.7.8.md) — 2026-11-27
 
 - **Native Prompt Cache Preservation & Telemetry**: Eliminated native GPT prompt-cache misses and false modality triggers, rebuilt diverged Gemini caches with hardened host proxy and retention matching, trimmed native coding context, surfaced omitted-zero cache drops and partial cache telemetry in the UI, and updated agent evals to report measured cache usage against original test suites.
