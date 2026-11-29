@@ -33,7 +33,7 @@ var (
 	sqliteOneValueFlags = setOf("-separator", "-nullvalue", "-newline")
 
 	sqliteReadOnlyPrefixRe = regexp.MustCompile(`(?i)^(?:select\b|with\b|explain\s+(?:query\s+plan\s+)?select\b|pragma\s+(?:table_info|table_xinfo|index_list|index_info|index_xinfo|foreign_key_list|table_list|database_list)\b)`)
-	sqliteUnsafeSQLRe      = regexp.MustCompile(`(?i)\b(?:delete|drop|insert|update|alter|vacuum|attach|detach|upsert|create|replace|reindex|pragma\s+\w+\s*=|load_extension|readfile|writefile|edit|fts3_tokenizer)\b`)
+	sqliteUnsafeSQLRe      = regexp.MustCompile(`(?i)\b(?:delete|drop|insert|update|alter|vacuum|attach|detach|upsert|create|replace|reindex|pragma\s+\w+\s*=|load_extension|readfile|writefile|edit|fsdir|zipfile|fts3_tokenizer)\b`)
 	standaloneRedirOpRe    = regexp.MustCompile(`^(?:\d*|&)(?:>>?|<<?|<&|>&|<>)$`)
 )
 

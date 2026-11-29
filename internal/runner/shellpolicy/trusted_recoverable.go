@@ -412,7 +412,10 @@ func isTrustedCatHeredocTarget(seg, cwd, workspaceDir string) bool {
 	return allWorktreePathsIn([]string{target}, cwd, workspaceDir, map[string]bool{})
 }
 
-var trustedShellExecutors = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "xargs", "sandbox-exec", "osascript")
+var (
+	trustedShellExecutors = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "xargs", "sandbox-exec", "osascript")
+	trustedScriptRunners  = setOf("deno", "bun", "tsx", "ts-node", "lua")
+)
 
 func hasShellExecutorSegment(s string) bool {
 	for _, seg := range splitCommandChain(s) {
@@ -428,9 +431,52 @@ func hasShellExecutorSegment(s string) bool {
 			words = unwrapped
 		}
 		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
-		if trustedShellExecutors[base] || strings.HasPrefix(words[0], "./") || strings.HasPrefix(words[0], "../") {
+		if trustedShellExecutors[base] || isNonSystemPathExecutable(words[0]) || isScriptFileExecutorSegment(base, words[1:]) {
 			return true
 		}
+	}
+	return false
+}
+
+func isNonSystemPathExecutable(word string) bool {
+	if !strings.ContainsAny(word, `/\`) {
+		return false
+	}
+	if strings.HasPrefix(word, "/") {
+		return !trustedToolDirs()[filepath.Clean(filepath.Dir(word))]
+	}
+	return true
+}
+
+func isScriptFileExecutorSegment(base string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	family, isInlineFamily := inlineScriptTool(base)
+	if !isInlineFamily && !trustedScriptRunners[base] {
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == ">/dev/null" || a == "2>/dev/null" || a == "&>/dev/null" || a == "2>&1" || a == "1>&2" {
+			continue
+		}
+		if (a == ">" || a == "2>" || a == "&>") && i+1 < len(args) && args[i+1] == "/dev/null" {
+			i++
+			continue
+		}
+		if a == "-" || a == "-v" || a == "-V" || a == "--version" || a == "-h" || a == "--help" {
+			continue
+		}
+		if isInlineFamily && (family == "node" || family == "python" || family == "python3") {
+			if _, _, attached := attachedInlineCode(family, a); attached || unattendedInlineFlag(family, a) {
+				return false
+			}
+			if (family == "node" && inlineSafeNodeFlags[a]) || (family != "node" && inlineSafePyFlags[a]) {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }

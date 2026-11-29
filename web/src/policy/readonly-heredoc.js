@@ -4,6 +4,7 @@
 // readOnlyScriptCategory proves the script only reads and prints.
 import { scanShellWordSpans } from "./command-data-args.js";
 import { timeoutPrefixLength } from "./command-wrappers.js";
+import { attachedInlineCode } from "./inline-script-arguments.js";
 import { inlineScriptTool } from "./script-interpreter.js";
 
 const READONLY_HEREDOC_SAFE_ENV = new Set([
@@ -21,8 +22,47 @@ const SAFE_PY_FLAGS = new Set(["-u", "-B", "-E", "-s", "-S", "-O", "-OO", "-q", 
 const SAFE_NODE_FLAGS = new Set(["--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check"]);
 const SHELL_KEYWORDS = new Set(["while", "until", "do", "done", "if", "then", "else", "elif", "fi", "!"]);
 const TRUSTED_SHELL_EXECUTORS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "xargs", "sandbox-exec", "osascript"]);
+const TRUSTED_SCRIPT_RUNNERS = new Set(["deno", "bun", "tsx", "ts-node", "lua"]);
+const EXEC_SYSTEM_DIRS = new Set(["/usr/local/go/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
+const NODE_INLINE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-pe", "-ep"]);
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
+
+function cleanUnixDir(word) {
+  const slash = word.lastIndexOf("/");
+  if (slash <= 0) return "/";
+  const parts = [];
+  for (const part of word.slice(0, slash).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return "/" + parts.join("/");
+}
+
+function isNonSystemPathExecutable(word) {
+  if (!word.includes("/") && !word.includes("\\")) return false;
+  if (word.startsWith("/")) return !EXEC_SYSTEM_DIRS.has(cleanUnixDir(word));
+  return true;
+}
+
+function isScriptFileExecutorSegment(base, args) {
+  if (args.length === 0) return false;
+  const family = inlineScriptTool(base);
+  if (!family && !TRUSTED_SCRIPT_RUNNERS.has(base)) return false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === ">/dev/null" || a === "2>/dev/null" || a === "&>/dev/null" || a === "2>&1" || a === "1>&2") continue;
+    if ((a === ">" || a === "2>" || a === "&>") && args[i + 1] === "/dev/null") { i++; continue; }
+    if (a === "-" || a === "-v" || a === "-V" || a === "--version" || a === "-h" || a === "--help") continue;
+    if (family === "node" || family === "python" || family === "python3") {
+      if (attachedInlineCode(family, a) || (family === "node" ? NODE_INLINE_FLAGS.has(a) : a === "-c")) return false;
+      if (family === "node" ? SAFE_NODE_FLAGS.has(a) : SAFE_PY_FLAGS.has(a)) continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 export function hasShellExecutorSegment(s, { splitCommandChain, shellWords, unwrapCommandPrefixes, normalizeAbsoluteTool }) {
   for (const seg of splitCommandChain(s)) {
@@ -33,7 +73,7 @@ export function hasShellExecutorSegment(s, { splitCommandChain, shellWords, unwr
     const unwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
     if (unwrapped && unwrapped.words.length > 0) words = unwrapped.words;
     const base = baseName(normalizeAbsoluteTool(words[0])).toLowerCase();
-    if (TRUSTED_SHELL_EXECUTORS.has(base) || words[0].startsWith("./") || words[0].startsWith("../")) return true;
+    if (TRUSTED_SHELL_EXECUTORS.has(base) || isNonSystemPathExecutable(words[0]) || isScriptFileExecutorSegment(base, words.slice(1))) return true;
   }
   return false;
 }

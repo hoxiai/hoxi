@@ -20,7 +20,7 @@ const SQLITE_SAFE_SWITCHES = new Set([
 ]);
 const SQLITE_ONE_VALUE_FLAGS = new Set(["-separator", "-nullvalue", "-newline"]);
 const SQLITE_READONLY_PREFIX_RE = /^(?:select\b|with\b|explain\s+(?:query\s+plan\s+)?select\b|pragma\s+(?:table_info|table_xinfo|index_list|index_info|index_xinfo|foreign_key_list|table_list|database_list)\b)/i;
-const SQLITE_UNSAFE_SQL_RE = /\b(?:delete|drop|insert|update|alter|vacuum|attach|detach|upsert|create|replace|reindex|pragma\s+\w+\s*=|load_extension|readfile|writefile|edit|fts3_tokenizer)\b/i;
+const SQLITE_UNSAFE_SQL_RE = /\b(?:delete|drop|insert|update|alter|vacuum|attach|detach|upsert|create|replace|reindex|pragma\s+\w+\s*=|load_extension|readfile|writefile|edit|fsdir|zipfile|fts3_tokenizer)\b/i;
 const STANDALONE_REDIR_OP_RE = /^(?:\d*|&)(?:>>?|<<?|<&|>&|<>)$/;
 
 function skipRedirToken(seg, i) {
