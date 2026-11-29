@@ -258,3 +258,84 @@ func TestAgySubagentSettleDrainsMultiChunkTranscriptAndClosesLateTools(t *testin
 		t.Fatalf("late-drained tool on closed child must not stay running, got %+v", lateTool)
 	}
 }
+
+func TestAgySubagentDoneWithToolErrorDoesNotOpenChild(t *testing.T) {
+	t.Parallel()
+	tr := NewTurnTranslator("ses_agy_err_done", string(RuntimeAntigravity), "msg_turn", "msg_user", "antigravity", "gemini", "build", "")
+	children := &childRecorder{}
+	tr.CreateChild = children.create
+	tr.LookupStep = func(string, int) string { return "" }
+
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"DONE","step_type":"tool","tool_name":"invoke_subagent","tool_info":{"name":"invoke_subagent","parameters":{"Role":"Blocked Worker","Prompt":"run"},"error":{"message":"subagent dispatch denied"}}}}`)
+
+	part := tr.partsByID["prt_msg_turn_tool_2_0"]
+	if part == nil || part.State == nil || part.State.Status != "error" || !strings.Contains(part.State.Error, "denied") {
+		t.Fatalf("invoke_subagent DONE with tool error must settle as error, got %+v", part)
+	}
+	if len(children.specs) != 0 {
+		t.Fatalf("failed invoke_subagent must not open a child session, got %+v", children.specs)
+	}
+}
+
+func TestAgySubagentPriorTurnSenderDoesNotMisbindNewUnidentifiedSubagent(t *testing.T) {
+	t.Parallel()
+	const priorConv = "99999999-9999-9999-9999-999999999999"
+	steps := map[int]string{
+		3: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T10:00:05Z sender=system content=Subagent " + priorConv + " has gone idle.",
+		4: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T10:00:06Z sender=" + priorConv + " content=Delayed update from turn 1",
+	}
+	tr := NewTurnTranslator("ses_agy_turn2", string(RuntimeAntigravity), "msg_turn2", "msg_user2", "antigravity", "gemini", "build", "")
+	tr.CreateChild = (&childRecorder{}).create
+	tr.LookupStep = func(_ string, idx int) string { return steps[idx] }
+	tr.IsKnownPriorSubagent = func(externalID string) bool { return externalID == priorConv }
+
+	// Turn 2 launches a new subagent whose conversation_id is not yet known.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"DONE","step_type":"tool","tool_name":"invoke_subagent","tool_info":{"name":"invoke_subagent","parameters":{"Role":"Turn 2 Worker","Prompt":"do turn 2"}}}}`)
+
+	// Prior-turn idle notice must be ignored and must not bind onto Turn 2's subagent.
+	if evts := tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":3,"state":"DONE","step_type":"system_message"}}`); len(evts) != 0 {
+		t.Fatalf("prior-turn subagent idle notice must emit nothing, got %d events", len(evts))
+	}
+	// Prior-turn direct message must render as agent_report instead of hijacking Turn 2's unidentified subagent.
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":4,"state":"DONE","step_type":"system_message"}}`)
+
+	turn2Track := tr.subagentByPart["prt_msg_turn2_tool_2_0"]
+	if turn2Track == nil || turn2Track.conversationID != "" || turn2Track.reported {
+		t.Fatalf("Turn 2 unidentified subagent must stay unbound and running, got %+v", turn2Track)
+	}
+	report := tr.partsByID["prt_msg_turn2_report_4"]
+	if report == nil || report.Tool != "agent_report" || report.State.Output != "Delayed update from turn 1" {
+		t.Fatalf("prior-turn direct message must remain visible as agent_report, got %+v", report)
+	}
+}
+
+func TestAgySubagentDrainSkipsOversizedRowAndContinues(t *testing.T) {
+	t.Parallel()
+	logPath := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	var sb strings.Builder
+	// Single row larger than agySubagentLogChunk (1 MiB) followed by a normal trailing row.
+	sb.WriteString(`{"step_index":1,"type":"GENERIC","content":"`)
+	sb.WriteString(strings.Repeat("x", agySubagentLogChunk+16*1024))
+	sb.WriteString("\"}\n")
+	sb.WriteString(`{"step_index":2,"type":"PLANNER_RESPONSE","content":"Recovered after oversized row"}` + "\n")
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	steps := map[int]string{
+		3: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T10:00:05Z sender=" + agyBugConv + " content=Done",
+	}
+	tr := NewTurnTranslator("ses_agy_oversize", string(RuntimeAntigravity), "msg_turn", "msg_user", "antigravity", "gemini", "build", "")
+	tr.CreateChild = (&childRecorder{}).create
+	tr.LookupStep = func(_ string, idx int) string { return steps[idx] }
+
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"DONE","step_type":"subagent","subagent_info":{"subagents":[{"role":"Oversized Reader","conversation_id":"` + agyBugConv + `"}]}}}`)
+	tr.subagentByConv[agyBugConv].logPath = logPath
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":3,"state":"DONE","step_type":"system_message"}}`)
+
+	child := tr.children["prt_msg_turn_tool_2_0"]
+	trailing := child.parts[child.partID("text_2")]
+	if trailing == nil || trailing.Text != "Recovered after oversized row" {
+		t.Fatalf("drain must skip single >1MiB row and continue reading subsequent rows, got %+v", trailing)
+	}
+}

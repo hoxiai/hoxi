@@ -172,6 +172,10 @@ func (s *Service) startTurnProcessWithMode(
 			}
 		})
 	}
+	tr.IsKnownPriorSubagent = func(externalID string) bool {
+		_, ok := s.store.SubagentChildByExternalID(rec.ID, externalID)
+		return ok
+	}
 	ap.setSubagentLookup(tr.LookupSubagentSessionID)
 	if emitUserTurn {
 		s.broadcast(rec.ID, tr.InitialEvents(userInfo, storedParts)...)

@@ -334,3 +334,40 @@ func TestAgyHookStampsSubagentSessionIDOnApprovalsQuestionsAndAudit(t *testing.T
 		t.Fatalf("expected parent audit entry without subagentSessionID, got %+v", parentAudit)
 	}
 }
+
+func TestAgyHookResolvesActiveInMemorySubagentBeforeStoreMetadata(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	parent := SessionRecord{
+		ID:           agySubParent,
+		Runtime:      string(RuntimeAntigravity),
+		ExternalID:   "conv-parent",
+		ProjectDir:   dir,
+		WorktreePath: dir,
+	}
+	if err := svc.store.Put(parent); err != nil {
+		t.Fatal(err)
+	}
+	// Active turn has already opened the child in memory before store ExternalID flushes.
+	ap := &activeProcess{sessionID: agySubParent, runtime: string(RuntimeAntigravity)}
+	ap.setSubagentLookup(func(runtimeAgentID, _ string) string {
+		if runtimeAgentID == "conv-race-child" {
+			return "ses_agy_live_child"
+		}
+		return ""
+	})
+	svc.mu.Lock()
+	svc.procs[agySubParent] = ap
+	svc.mu.Unlock()
+	defer func() {
+		svc.mu.Lock()
+		delete(svc.procs, agySubParent)
+		svc.mu.Unlock()
+	}()
+
+	origin, ok := svc.resolveAgyHookOrigin(httptest.NewRequest(http.MethodPost, "/", nil), parent, "conv-race-child")
+	if !ok || origin.synthetic || origin.subagentSessionID() != "ses_agy_live_child" {
+		t.Fatalf("expected live non-synthetic child origin ses_agy_live_child, got ok=%v origin=%+v", ok, origin)
+	}
+}

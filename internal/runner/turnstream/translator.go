@@ -55,6 +55,10 @@ type TurnTranslator struct {
 	// UpdateChildExternalID backfills a child session's runtime conversation ID
 	// when the runtime emits or flushes it after the child session was opened.
 	UpdateChildExternalID func(childID, externalID string)
+	// IsKnownPriorSubagent reports whether externalID already belongs to a
+	// persisted child session of this parent from an earlier turn, preventing a
+	// delayed message from misbinding onto a fresh unidentified subagent.
+	IsKnownPriorSubagent func(externalID string) bool
 	children              map[string]*childSink
 	childOrder            []string
 

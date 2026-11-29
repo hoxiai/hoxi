@@ -192,12 +192,12 @@ func (t *TurnTranslator) handleAgySubagentStep(su *agyStepUpdate, now int64) []S
 		state.Title = tr.role
 		switch {
 		case tr.reported:
-		case su.State == "ERROR":
+		case su.State == "ERROR" || (su.ToolInfo != nil && su.ToolInfo.Error != nil && strings.TrimSpace(su.ToolInfo.Error.Message) != ""):
 			tr.reported = true
 			state.Status = "error"
 			state.Error = "subagent dispatch failed"
-			if su.ToolInfo != nil && su.ToolInfo.Error != nil && su.ToolInfo.Error.Message != "" {
-				state.Error = su.ToolInfo.Error.Message
+			if su.ToolInfo != nil && su.ToolInfo.Error != nil && strings.TrimSpace(su.ToolInfo.Error.Message) != "" {
+				state.Error = strings.TrimSpace(su.ToolInfo.Error.Message)
 			}
 			state.Time = &PartTime{Start: startMs, End: now}
 		case su.State == "DONE":
@@ -244,17 +244,23 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 			tr = t.subagentByConv[sender]
 		}
 		if tr == nil && canFallbackSubagentSender(sender) {
-			// Only bind an unrecognized sender to an unreported subagent whose
-			// conversation ID is still unknown; never attribute sender X to a
-			// subagent already known to belong to conversation Y.
-			tr = t.firstUnidentifiedUnreportedSubagent()
-			if tr != nil {
-				tr.conversationID = sender
-				t.subagentByConv[sender] = tr
-				if tr.logPath == "" {
-					tr.logPath = resolveAgySubagentLog("", sender)
+			if t.IsKnownPriorSubagent != nil && t.IsKnownPriorSubagent(sender) {
+				if isIdleNotice {
+					return nil
 				}
-				t.bindChildExternalID(tr.partID, sender)
+			} else {
+				// Only bind an unrecognized sender to an unreported subagent whose
+				// conversation ID is still unknown; never attribute sender X to a
+				// subagent already known to belong to conversation Y or an earlier turn.
+				tr = t.firstUnidentifiedUnreportedSubagent()
+				if tr != nil {
+					tr.conversationID = sender
+					t.subagentByConv[sender] = tr
+					if tr.logPath == "" {
+						tr.logPath = resolveAgySubagentLog("", sender)
+					}
+					t.bindChildExternalID(tr.partID, sender)
+				}
 			}
 		}
 	} else {

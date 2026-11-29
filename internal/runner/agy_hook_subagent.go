@@ -94,6 +94,14 @@ func (s *Service) resolveAgyHookOrigin(r *http.Request, rec SessionRecord, convI
 	wait := s.gate.subagentWaitLimit()
 	deadline := time.Now().Add(wait)
 	for {
+		s.mu.Lock()
+		ap := s.procs[rec.ID]
+		s.mu.Unlock()
+		if ap != nil {
+			if childID := strings.TrimSpace(ap.lookupSubagentSessionID(convID, "")); childID != "" {
+				return agyHookOrigin{convID: convID, childID: childID}, true
+			}
+		}
 		if childID, ok := s.store.SubagentChildByExternalID(rec.ID, convID); ok {
 			return agyHookOrigin{convID: convID, childID: childID}, true
 		}

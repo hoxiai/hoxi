@@ -321,7 +321,8 @@ func advanceAgySubagentLog(tr *agySubagentTrack) (rows []agyTranscriptRow, modMs
 	end := bytes.LastIndexByte(buf, '\n')
 	if end < 0 {
 		if len(buf) == agySubagentLogChunk {
-			tr.readOffset += int64(len(buf)) // a single oversized row; skip it
+			tr.readOffset += int64(len(buf)) // a single oversized row; skip it and let drain keep advancing
+			return nil, st.ModTime().UnixMilli(), true
 		}
 		return nil, 0, false // otherwise the current row is still being written
 	}
