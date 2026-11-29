@@ -231,8 +231,8 @@ func Run(distFS fs.FS) {
 	gw.SetWSBaseURL("ws://" + loopbackAddr)
 	uiOrigins := loopbackUIOrigins(listener.Addr().(*net.TCPAddr))
 	if !cfg.NoDesktop {
-		// Wails on Windows uses HTTP rather than the native wails:// scheme.
-		uiOrigins = append(uiOrigins, "http://wails.localhost")
+		// Wails on Windows uses HTTP(S) loopback-like origins rather than wails://.
+		uiOrigins = append(uiOrigins, "http://wails.localhost", "https://wails.localhost", "http://app.wails.localhost")
 	}
 	if identity.Variant == "dev" {
 		uiOrigins = append(uiOrigins, "http://localhost:5421", "http://127.0.0.1:5421", "http://localhost:5411", "http://127.0.0.1:5411", "http://localhost:34115", "http://127.0.0.1:34115", "wails://wails.localhost:34115", "http://wails.localhost:34115")
