@@ -9,11 +9,28 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hoxiai/hoxi/internal/agent"
+	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/codeindex"
+	"github.com/hoxiai/hoxi/internal/diagnostics"
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/runner"
 )
+
+func init() {
+	agent.SetEngineAuthPathFunc(hoxipaths.EngineAuthPath)
+	agent.SetDiagnosticRecorder(func(e agent.DiagnosticEntry) {
+		diagnostics.Record(diagnostics.Entry{
+			Kind:       e.Kind,
+			Level:      e.Level,
+			Source:     e.Source,
+			SessionID:  e.SessionID,
+			ProviderID: e.ProviderID,
+			ModelID:    e.ModelID,
+			Message:    e.Message,
+		})
+	})
+}
 
 const maxTrackedNativeRevisionSessions = 128
 

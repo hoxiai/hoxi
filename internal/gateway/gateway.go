@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hoxiai/hoxi/internal/agent"
+	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/appbridge"
 	"github.com/hoxiai/hoxi/internal/auth"
 	"github.com/hoxiai/hoxi/internal/browser"

@@ -20,7 +20,7 @@
 | :--- | :--- | :--- | :--- |
 | **Tier 3 入口层** | `app`, `cli`（及 `main.go`, `cmd/hoxi`） | `gateway`, `provider`, 领域包, 底座包（`app` 可引 `cli`） | `cli` 禁反向引 `app`；其余 `internal/*` 禁引 `app`/`cli` |
 | **Tier 2 协调网关** | `gateway` | `provider`, 领域包, 底座包 | 严禁反向引 `app` 或 `cli` |
-| **Tier 1 业务领域** | `agent`, `runner`（含 `memstore`, `procgroup`, `shellpolicy`）, `intake`, `termhost`, `opencode`, `provider`, `sandbox`, `worktree` 等（完整列表见 `docs/architecture-overview.md`） | 全部 Tier 0 底座包 + 显式同层白名单（`runner -> {attachment, memstore, procgroup, shellpolicy, sandbox, worktree}`, `runner/memstore -> worktree`, `runner/procgroup -> shellpolicy`, `runner/shellpolicy -> {sandbox, worktree}`, `provider -> skills`, `opencode -> sandbox`, `telemetry -> auth`） | 禁反向引 `gateway`/`app`/`cli`；非 `provider` 领域包**禁直引 `internal/provider`**（统一用 `internal/llm`）；禁未登记同层互引与任何包导入环路 |
+| **Tier 1 业务领域** | `runner`（含 `memstore`, `procgroup`, `shellpolicy`）, `intake`, `termhost`, `opencode`, `provider`, `sandbox`, `worktree` 等（原生 Agent 核心已独立为 `github.com/hoxiai/hoxi-agent`，完整列表见 `docs/architecture-overview.md`） | 全部 Tier 0 底座包 + 显式同层白名单（`runner -> {attachment, memstore, procgroup, shellpolicy, sandbox, worktree}`, `runner/memstore -> worktree`, `runner/procgroup -> shellpolicy`, `runner/shellpolicy -> {sandbox, worktree}`, `provider -> skills`, `opencode -> sandbox`, `telemetry -> auth`） | 禁反向引 `gateway`/`app`/`cli`；非 `provider` 领域包**禁直引 `internal/provider`**（统一用 `internal/llm`）；禁未登记同层互引与任何包导入环路 |
 | **Tier 0 基础底座** | `agentcli`, `agyhook`, `buildinfo`, `canonical`, `claudeconfig`, `dataprofiles`, `diagnostics`, `hoxiconfig`, `hoxipaths`, `llm`, `notify`, `opencode/{ocapi,ocstate}`, `osopen`, `reclaim`, `runner/{sessionstore,taskledger,turnstream}`, `sqlitecli`, `statusbar`, `subproc`, `testutil/execstub`, `textindex` | 仅限其他 **Tier 0 基础底座包** | 严禁导入任何 Tier 1/2/3 包 |
 
 ---
@@ -41,7 +41,7 @@
    - **Go 四层单向依赖 (`app/cli -> gateway -> 业务领域包 -> 基础底座包`)**：各包用明确 Receiver（`*Gateway`/`*Service`/`*Manager`），禁伪装别名；内部 LLM 统一经 `gateway` 注入 [`llm.Client`](internal/llm/llm.go)。
 
 2. **默认原生引擎优先与外部 CLI 零侵入兼容**
-   - 默认使用进程内 **Go 原生 Agent 引擎**（[`internal/agent`](internal/agent/engine.go)，`runtime: "native"`），无需运行 `opencode serve` 或外部 sidecar；外部 CLI（Claude Code、Codex、OpenCode、Antigravity、Gemini CLI、Qoder、CodeBuddy）经 `internal/runner` 适配，禁 Fork/侵入修改外部 CLI 源码。
+   - 默认使用进程内 **Go 原生 Agent 引擎**（独立模块 `github.com/hoxiai/hoxi-agent/agent`，经 [`internal/gateway/native_agent.go`](internal/gateway/native_agent.go) 桥接，`runtime: "native"`），无需运行 `opencode serve` 或外部 sidecar；外部 CLI（Claude Code、Codex、OpenCode、Antigravity、Gemini CLI、Qoder、CodeBuddy）经 `internal/runner` 适配，禁 Fork/侵入修改外部 CLI 源码。
    - **项目状态与扩展一律写 `<project>/.hoxi/`（经 [`internal/hoxipaths`](internal/hoxipaths/hoxipaths.go) 解析），严禁在用户项目创建 `.opencode/`**；`.claude/`、`.agents/`、`.opencode/` 仅作只读兼容回退。
 
 3. **统一 `/api/hoxi/*` 网关平面与 Git Worktree 强隔离**
@@ -87,7 +87,7 @@
 | **Provider HTTP 与媒体下载** | 文本走 [`http.go`](internal/provider/http.go) `callSimpleLLM`，多模态走 [`video_gen.go`](internal/provider/video_gen.go) `newSafeVideoHTTPClient` | 严禁非传输网关自建 `http.Client` 或用 `http.DefaultClient` | [`internal/provider/video_gen.go`](internal/provider/video_gen.go) |
 | **OpenCode 插件与策略产物** | 改 `internal/opencode/*.js` 或 `web/src/policy/*.js` 后用 `esbuild` 重编 [`browser_plugin.mjs`](internal/opencode/browser_plugin.mjs) | 严禁手改 `browser_plugin.mjs` 或遗漏重打包 | [`internal/opencode/browser_plugin.js`](internal/opencode/browser_plugin.js) |
 | **本机中转 / 隧道路由** | [`relay.go`](internal/provider/relay.go) + [`relay_keys.go`](internal/provider/relay_keys.go)；[`tunnel.go`](internal/gateway/tunnel.go) 显式清单 + 测试 + 文档 | 严禁前缀放行或开放账号/提供商/命令执行/`open`/越界文件/`relay`/`pty` | [`docs/gopanel-hoxi-remote-tunnel.md`](docs/gopanel-hoxi-remote-tunnel.md) |
-| **轻量 LLM / 原生引擎 / PTY** | 业务包注入 [`llm.Client`](internal/llm/llm.go)；原生引擎 [`internal/agent/`](internal/agent/engine.go)；PTY [`internal/termhost/`](internal/termhost/service.go) | 严禁业务包直引 `internal/provider` 或手写 `http.Post`；禁把引擎塞入 `opencode` | [`internal/agent/engine.go`](internal/agent/engine.go) |
+| **轻量 LLM / 原生引擎 / PTY** | 业务包注入 [`llm.Client`](internal/llm/llm.go)；原生引擎 `github.com/hoxiai/hoxi-agent/agent`（网关桥接 [`native_agent.go`](internal/gateway/native_agent.go)）；PTY [`internal/termhost/`](internal/termhost/service.go) | 严禁业务包直引 `internal/provider` 或手写 `http.Post`；禁把引擎塞入 `opencode` | [`internal/gateway/native_agent.go`](internal/gateway/native_agent.go) |
 | **路径解析 / CLI 接管 / Runner** | [`internal/hoxipaths`](internal/hoxipaths/hoxipaths.go)；`internal/handoff/<tool>.go`；`internal/runner/` + 子包（回环通信走 [`ocapi`](internal/opencode/ocapi/client.go)） | 严禁硬编码路径或创建 `.opencode/`；禁跨工具混放或跨运行时耦合 | [`internal/handoff/codex.go`](internal/handoff/codex.go) |
 | **前端各层与多语言** | `web/src/services/`（复用 [`requestJSON`](web/src/services/http.ts)）；`web/src/store/<domain>.ts`（[`workspace.ts`](web/src/store/workspace.ts) 扁平导出）；`web/src/components/<domain>/`；`i18n/locales/{en-US,zh-CN}/` | 严禁反向导入、建 `*-storage.ts`、二级 `export *`、在 `layout/` 塞业务弹窗或手写 i18n interface | [`web/src/store/git-commit.ts`](web/src/store/git-commit.ts) |
 

@@ -9,7 +9,7 @@
 - **项目原生配置**（底座 `internal/hoxiconfig`）：执行目录的 `hoxi.json` 只读加载 Skills 路径、MCP 与权限约束，JSONC/类型/路径校验失败明确报错；本机 Provider/Model 仍走 `.hoxi/models.json`。项目 allow 不绕过统一审批，本地 MCP 启动额外询问；有效配置不回写全局，详见 [`hoxi-config.md`](hoxi-config.md)
 
 - **宿主与状态栏**（`internal/app` + `internal/statusbar`）：Wails v2（`WKWebView` / `WebView2`），按主屏可用工作区自适应初始窗口尺寸并记忆用户手动调整后的尺寸（`~/.hoxi/window-state.json`），单实例锁、关窗隐藏驻留；WebView 经 AssetServer 进程内交网关，回环监听桥接端口（release `127.0.0.1:5410`、dev `127.0.0.1:5420`，占用回落随机端口）供 WS 与 CLI 使用。原生托盘显示 `Running` / `Attention`，待审批新增时回调一次（不含命令文本）
-- **默认原生 Agent 与 OpenCode 兼容**（`internal/agent` + `internal/runner`）：默认使用进程内 Go Agent，不在启动时运行 `opencode serve`；OpenCode 可作为按需 CLI 运行时使用，旧会话经迁移导入 Runner 存储。原生引擎提供 Anthropic、OpenAI Chat/Responses、Gemini 协议，内置文件/命令/代码索引工具及 Hoxi 宿主能力、Skills、MCP。旧守护进程监管与回收代码仍保留在 `internal/opencode` / `internal/reclaim`
+- **默认原生 Agent 与 OpenCode 兼容**（独立模块 `github.com/hoxiai/hoxi-agent` + `internal/gateway/native_agent.go` + `internal/runner`）：默认使用进程内 Go Agent（已抽离为独立可复用库 `github.com/hoxiai/hoxi-agent` 供 Hoxi 与 GoPanel 共用），不在启动时运行 `opencode serve`；OpenCode 可作为按需 CLI 运行时使用，旧会话经迁移导入 Runner 存储。原生引擎提供 Anthropic、OpenAI Chat/Responses、Gemini 协议，内置文件/命令/代码索引工具及 Hoxi 宿主能力、Skills、MCP。旧守护进程监管与回收代码仍保留在 `internal/opencode` / `internal/reclaim`
 - **原生能力保真边界**：子 Agent 默认继承主会话模型，显式角色/调用配置可覆盖模型。可写子任务继承父任务的推理强度，只读子任务将 `xhigh` / `max` 限为 `high`；经济模型仅在显式选择时使用。子任务继承父任务取消和截止时间，仍受步数、单次工具与网络超时限制。常规 75% 水位裁剪在 12 消息量化块内折叠已被后续编辑或覆盖重读取代的旧 `read` 快照、收紧通过态命令日志并保留中间诊断行与子目录规则块，不跨量化块改写早期前缀；手动摘要按所选模型预算分段并逐层合并。自动溢出压缩优先复用主模型热缓存，回退时先折叠已被覆盖的读文件结果、大段成功写入参数及通过的验证日志，保留失败诊断和当前任务，再使用已配置的摘要模型、轻量模型或同提供商经济模型，失败可重试当前主模型；摘要模型回报的用量计入会话累计并单列，媒体只在摘要中保留描述。原生轮次在交接或中断恢复时以独立用户内容块携带会话摘要，普通续聊重放已有历史，用户编辑的会话笔记位于用户上下文开头，项目指引继续进入系统提示。MCP 工具目录支持按服务器游标续页，MCP 原始结果保留于工具元数据，结构化结果与嵌入文本进入上下文，图片/PDF/音频进入媒体链路，资源链接不自动读取；Anthropic/OpenAI 适配器对当前不支持的媒体（如音频）明确提示，Gemini 按 inlineData 发送。Go 同名方法图优先使用当前索引包的类型信息，未能解析的调用会标记为候选；编辑后语言诊断报告执行结果或跳过、超时状态，主要依赖 CLI 检查，尚不等同于完整 LSP；第三方 OpenCode 插件兼容及真实任务能力等效仍需独立验收
 - **原生编码工具**：Build 默认按需加载浏览器、电脑控制和媒体参数。工具参数计入历史裁剪预算。补丁按定位行、文件末尾或统一 diff 坐标匹配，多文件写盘途中失败会报告已写文件；搜索支持按匹配行续页；TS/TSX 索引可按类名定位跨行方法。前台命令长输出在当前轮次保留最近 4 份、每份前 4 MiB，可用 `bash action=output` 按字节偏移回读
 - **多运行时与统一审批**（`internal/runner` + 子包 `turnstream`、`shellpolicy`、`procgroup`）：统一驱动 OpenCode、Codex、Claude Code、Antigravity（`agy`）、Gemini CLI（`gemini`）、Qoder、CodeBuddy 为统一事件流（`turnstream`）；原生 CLI 遇瞬态错误由 `turn_retry.go` 退避重试，OpenCode 推理截断或过渡动作断流由 `opencode_turn_recovery.go` 自动续跑。PreToolUse / BeforeTool Hook 接入 `shellpolicy/decision.go`（`~/.hoxi/approval-policy.json`），支持桌面专属 `trusted` 完全信任与 `unattended` 无人值守模式（隔离 worktree + Seatbelt 沙箱）
@@ -32,8 +32,7 @@
 ├── internal/
 │   ├── app/, cli/                    # [顶层] DesktopApp 生命周期与 Wails 绑定 / 终端 `hoxi` CLI
 │   ├── gateway/                      # [网关层] 进程内反向代理、Basic Auth、WS/SSE 桥接、隧道路由白名单
-│   ├── runner/ (+ sessionstore/, memstore/, shellpolicy/, turnstream/, procgroup/, taskledger/) # [业务层/底座层] 多运行时协调、存储、8维记忆、审批策略、事件流翻译、进程组与任务账本
-│   ├── agent/                        # [业务层] 默认 Go Agent：模型协议、工具循环、子任务与上下文压缩
+│   ├── runner/ (+ sessionstore/, memstore/, shellpolicy/, turnstream/, procgroup/, taskledger/) # [业务层/底座层] 多运行时协调、存储、8维记忆、审批策略、事件流翻译、进程组与任务账本（默认 Go Agent 引擎来自独立模块 `github.com/hoxiai/hoxi-agent`）
 │   ├── opencode/ (+ ocapi/, ocstate/)# [业务层/底座层] OpenCode 监管与插件覆盖层 + 回环客户端与 SQLite 同步
 │   ├── provider/                     # [业务层] 提供商配置、llm.Client 实现、本机中转、官方直连、自动池与熔断
 │   ├── worktree/, workspace/         # [业务层] Git worktree 沙箱、Diff、快照 / 多工作区配置
