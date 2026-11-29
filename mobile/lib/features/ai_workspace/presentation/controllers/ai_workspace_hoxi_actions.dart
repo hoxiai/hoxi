@@ -100,6 +100,35 @@ mixin _AiWorkspaceHoxiActions
     }
   }
 
+  Future<bool> dismissAwaitingReply() async {
+    final session = state.currentSession;
+    if (session == null || !session.awaitingReply || state.isActionLoading) {
+      return false;
+    }
+    final nodeRequest = NodeRequestGuard(_repo);
+    if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
+    state = state.copyWith(isActionLoading: true, clearError: true);
+    try {
+      final updated = await nodeRequest.repository.dismissAwaitingReply(
+        session.id,
+      );
+      if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
+      _replaceSession(updated);
+      if (state.currentStage == 'awaiting_reply') {
+        state = state.copyWith(currentStage: 'idle');
+      }
+      state = state.copyWith(isActionLoading: false);
+      return true;
+    } catch (error) {
+      if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return false;
+      state = state.copyWith(
+        isActionLoading: false,
+        errorMessage: '标记已处理失败：$error',
+      );
+      return false;
+    }
+  }
+
   Future<bool> unrevertSession() async {
     final session = state.currentSession;
     if (session == null || state.isActionLoading) return false;
@@ -239,6 +268,16 @@ mixin _AiWorkspaceHoxiActions
           m,
     ];
     return prefix.isEmpty ? latestBase : [...prefix, ...latestBase];
+  }
+
+  Future<bool> hasPendingPromptForSession(int sessionId) async {
+    final nodeRequest = NodeRequestGuard(_repo);
+    if (!nodeRequest.node.isHoxi) return false;
+    final rec = await HoxiPendingPromptStore.getForSession(
+      nodeKey: _activeNodeKey(nodeRequest.node),
+      sessionId: sessionId,
+    );
+    return rec != null;
   }
 
   Future<void> loadPendingPromptForSession(int sessionId) async {

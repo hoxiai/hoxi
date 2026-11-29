@@ -81,8 +81,11 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
         state.currentStage == 'running' ||
         state.currentStage == 'executing' ||
         state.currentStage == 'instruction_queued';
+    final hasActiveSubagents =
+        state.hasActiveConvoyOrSubagent ||
+        (state.currentSession?.runningSubagentsCount ?? 0) > 0;
     if (sessionId == null ||
-        !isPotentiallyRunning ||
+        (!isPotentiallyRunning && !hasActiveSubagents) ||
         state.isSending ||
         state.currentStage == 'awaiting_approval' ||
         _streamSuspended ||
@@ -93,7 +96,7 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
     _streamQuietCheckTimer?.cancel();
     final hasLiveActivity =
         _lastSseRunningSessionId == sessionId && _lastSseRunningAt != null;
-    final delay = hasLiveActivity
+    final delay = !isPotentiallyRunning || hasLiveActivity
         ? _quietStreamActiveCheckDelay
         : _quietStreamInitialCheckDelay;
     _streamQuietCheckTimer = Timer(delay, () {
@@ -109,7 +112,9 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
           state.isStreaming ||
           state.currentStage == 'running' ||
           state.currentStage == 'executing' ||
-          state.currentStage == 'instruction_queued';
+          state.currentStage == 'instruction_queued' ||
+          state.hasActiveConvoyOrSubagent ||
+          (state.currentSession?.runningSubagentsCount ?? 0) > 0;
       if (!stillPotentiallyRunning) return;
       unawaited(refreshCurrentSession(trustServerState: true));
     });
@@ -167,6 +172,24 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
           _streamConnecting = false;
           final parser = CodeConversationStreamParser(
             targetSessionIntId: sessionId,
+            isRelatedSession: (rawSid) {
+              final intId = HoxiWorkspaceAdapter.stablePositiveIntId(rawSid);
+              final current = state.currentSession;
+              if (current != null &&
+                  (current.parentSessionId == intId ||
+                      current.subagents.any((sub) => sub.id == intId))) {
+                return true;
+              }
+              return state.subagents.any(
+                    (sub) =>
+                        sub.hoxiSessionId == rawSid || sub.sessionId == intId,
+                  ) ||
+                  state.convoyPlans.any(
+                    (p) => p.tasks.any(
+                      (t) => t.hoxiSessionId == rawSid || t.sessionId == intId,
+                    ),
+                  );
+            },
             lastSeq: resumeAfterSeq ?? 0,
           );
           late final StreamSubscription<String> sub;
@@ -301,7 +324,10 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
         );
   }
 
-  void syncFromTaskEntities(List<TaskEntity> taskEntities) {
+  void syncFromTaskEntities(
+    List<TaskEntity> taskEntities, {
+    List<AiDevSession>? hoxiSessions,
+  }) {
     if (!ref.mounted) return;
     final currentId = state.currentSession?.id;
     final activeId = (state.isStreaming || state.isSending) ? currentId : null;
@@ -319,6 +345,7 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
       tasks: state.tasks,
       currentSession: state.currentSession,
       taskEntities: taskEntities,
+      hoxiSessions: hoxiSessions,
       activeStreamingSessionId: activeId,
       protectedIdleSessionId: protectIdleId,
     );
@@ -372,30 +399,62 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
       unawaited(refreshCurrentSession(trustServerState: true));
       return;
     }
+    if (event.type == 'subagent_changed') {
+      unawaited(refreshCurrentSession(trustServerState: true));
+      return;
+    }
     if (event.type == 'session_updated') {
       final nextTitle = event.content.trim();
       final current = state.currentSession;
-      if (current != null &&
-          nextTitle.isNotEmpty &&
-          !isPlaceholderSessionTitle(nextTitle) &&
-          nextTitle != current.title) {
-        final updated = current.copyWith(
-          title: nextTitle,
-          currentTaskTitle: nextTitle,
-          updatedAt: DateTime.now(),
-        );
-        final nextTask = syncTaskSummaryTitle(state.currentTask, updated);
-        state = state.copyWith(
-          currentSession: updated,
-          currentTask: nextTask,
-          sessions: upsertWorkspaceSession(state.sessions, updated),
-          tasks: syncWorkspaceTasksWithSession(
-            state.tasks,
-            updated,
+      if (current != null) {
+        final titleChanged =
+            nextTitle.isNotEmpty &&
+            !isPlaceholderSessionTitle(nextTitle) &&
+            nextTitle != current.title;
+        final hasAwaitingUpdate =
+            event.status == 'awaiting_reply' || event.status == 'idle';
+        final nextAwaiting = hasAwaitingUpdate
+            ? event.status == 'awaiting_reply'
+            : current.awaitingReply;
+        final awaitingChanged = hasAwaitingUpdate && nextAwaiting != current.awaitingReply;
+        if (hasAwaitingUpdate) {
+          _repo.markSessionAwaitingReply(sessionId, nextAwaiting);
+        }
+        if (titleChanged || awaitingChanged) {
+          final keepActiveStage =
+              state.isStreaming ||
+              state.currentStage == 'running' ||
+              state.currentStage == 'executing' ||
+              state.currentStage == 'instruction_queued' ||
+              state.currentStage == 'awaiting_approval';
+          final nextStage = keepActiveStage
+              ? state.currentStage
+              : (nextAwaiting
+                    ? 'awaiting_reply'
+                    : (state.currentStage == 'awaiting_reply'
+                          ? 'idle'
+                          : state.currentStage));
+          final updated = current.copyWith(
+            title: titleChanged ? nextTitle : current.title,
+            currentTaskTitle: titleChanged ? nextTitle : current.currentTaskTitle,
+            awaitingReply: nextAwaiting,
+            currentStage: keepActiveStage ? current.currentStage : nextStage,
+            updatedAt: titleChanged ? DateTime.now() : current.updatedAt,
+          );
+          final nextTask = syncTaskSummaryTitle(state.currentTask, updated);
+          state = state.copyWith(
+            currentSession: updated,
+            currentStage: nextStage,
             currentTask: nextTask,
-          ),
-        );
-        _notifyTaskCenterSession(updated);
+            sessions: upsertWorkspaceSession(state.sessions, updated),
+            tasks: syncWorkspaceTasksWithSession(
+              state.tasks,
+              updated,
+              currentTask: nextTask,
+            ),
+          );
+          _notifyTaskCenterSession(updated);
+        }
       }
       return;
     }
@@ -642,6 +701,8 @@ mixin _AiWorkspaceStream on Notifier<AiWorkspaceState> {
               updatedSession,
               currentTask: state.currentTask,
               stageOverride: nextStage,
+              hasActiveSubagents: state.hasRunningConvoyOrSubagent,
+              hasAwaitingApprovalSubagent: state.hasAwaitingApprovalSubagent,
             ),
       todos: isDone || isError ? const [] : null,
       recentOutput:

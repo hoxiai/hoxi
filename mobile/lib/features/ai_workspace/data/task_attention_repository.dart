@@ -3,8 +3,10 @@ import 'package:dio/dio.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../shared/models/task_attention.dart';
+import 'hoxi_approval_gate_helper.dart';
 import 'hoxi_catalog_approval_adapter.dart';
 import '../models/ai_dev_session.dart';
+import '../models/ai_plan_consent.dart';
 import 'hoxi_workspace_adapter.dart';
 
 const taskAttentionListPath = '/api/code/attention';
@@ -35,11 +37,28 @@ class TaskAttentionRepository {
             : approvalIntId;
         final parsed = HoxiCatalogApprovalAdapter.formatApprovalDetails(map);
         final patch = AiPatchApproval.fromPermission(map);
+        final expiresAt = HoxiApprovalGateHelper.parseExpiresAt(
+          map['expiresAt'] ?? map['expires_at'],
+        );
         final meta = map['metadata'] is Map
             ? (map['metadata'] as Map).cast<String, dynamic>()
             : const <String, dynamic>{};
         final directory =
             (map['directory'] ?? meta['directory'] ?? '').toString().trim();
+        final sessionTitle =
+            (map['sessionTitle'] ??
+                    map['session_title'] ??
+                    meta['sessionTitle'] ??
+                    '')
+                .toString()
+                .trim();
+        final projectName =
+            (map['projectName'] ??
+                    map['project_name'] ??
+                    meta['projectName'] ??
+                    '')
+                .toString()
+                .trim();
         final approveQuery = directory.isNotEmpty
             ? '?directory=${Uri.encodeQueryComponent(directory)}'
             : '';
@@ -55,6 +74,11 @@ class TaskAttentionRepository {
           'sessionId': sid,
           'taskId': sid,
           'approvalId': approvalIntId,
+          'reasonCode': parsed.reasonCode,
+          if (expiresAt != null) 'expiresAt': expiresAt.toIso8601String(),
+          if (sessionTitle.isNotEmpty) 'sessionTitle': sessionTitle,
+          if (projectName.isNotEmpty) 'projectName': projectName,
+          'isPatch': patch != null,
           'actions': [
             if (patch == null)
             {
@@ -116,6 +140,26 @@ class TaskAttentionRepository {
           final rejectQuery = directory.isNotEmpty
               ? '?directory=${Uri.encodeQueryComponent(directory)}'
               : '';
+          final expiresAt = HoxiApprovalGateHelper.parseExpiresAt(
+            map['expiresAt'] ?? map['expires_at'],
+          );
+          final isPlanConsent =
+              map['kind'] == 'plan_consent' ||
+              AiPlanConsent.fromDynamic(map['plan']) != null;
+          final isComplexQuestion =
+              isPlanConsent ||
+              questions.length > 1 ||
+              questions.first.multiple ||
+              firstOptions.isEmpty ||
+              firstOptions.length > 3;
+          final sessionTitle =
+              (map['sessionTitle'] ?? map['session_title'] ?? '')
+                  .toString()
+                  .trim();
+          final projectName =
+              (map['projectName'] ?? map['project_name'] ?? '')
+                  .toString()
+                  .trim();
           items.add({
             'id': 'hoxi_question:$qId',
             'type': 'approval_pending',
@@ -129,7 +173,18 @@ class TaskAttentionRepository {
             'sessionId': sid,
             'taskId': sid,
             'approvalId': approvalIntId,
+            if (expiresAt != null) 'expiresAt': expiresAt.toIso8601String(),
+            if (sessionTitle.isNotEmpty) 'sessionTitle': sessionTitle,
+            if (projectName.isNotEmpty) 'projectName': projectName,
+            if (isPlanConsent) 'reasonCode': 'plan_consent',
             'questionOptions': firstOptions,
+            'questionText': questions.first.question,
+            'canAnswerByVoice': sessionStr.isNotEmpty && directory.isNotEmpty &&
+                questions.length == 1 && !questions.first.multiple &&
+                firstOptions.length <= 4 && (firstOptions.isNotEmpty || questions.first.custom),
+            'allowsCustomVoiceAnswer': questions.first.custom,
+            'isPlanConsent': isPlanConsent,
+            'isComplexQuestion': isComplexQuestion,
             'actions': [
               {
                 'type': 'approve',

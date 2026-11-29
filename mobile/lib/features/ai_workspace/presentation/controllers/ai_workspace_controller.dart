@@ -25,6 +25,7 @@ import '../../models/code_instruction_options.dart';
 import '../../models/code_delivery_job.dart';
 import '../../models/code_conversation_stream.dart';
 import '../../models/code_model_catalog.dart';
+import '../../models/code_session_git_info.dart';
 import '../../models/code_session_recovery.dart';
 import '../../models/code_task.dart';
 import '../../models/code_tool_step_detail.dart';
@@ -219,6 +220,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
     clearInstruction: true, clearApproval: true,
     clearDelivery: true, clearDeliveryError: true,
     clearSelectedSkill: true, clearPendingPrompt: true,
+    clearSessionGitInfo: true,
   );
 
   Future<void> selectProject(int projectId) async {
@@ -337,6 +339,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       clearDeliveryError: true,
       clearSelectedSkill: true,
       clearPendingPrompt: true,
+      clearSessionGitInfo: true,
     );
     _earlierServerMessagesBySessionId.remove(session.id);
     unawaited(loadPendingPromptForSession(session.id));
@@ -426,10 +429,18 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       );
       final currentTitle = state.currentSession?.title ?? '';
       final keepRenamed = currentTitle.trim().isNotEmpty && currentTitle != titleBeforeRefresh;
+      final resolvedBranch = sessionState.gitInfo?.hasBranch == true
+          ? sessionState.gitInfo!.branch
+          : sessionState.session.worktreeBranch.trim().isNotEmpty
+          ? sessionState.session.worktreeBranch
+          : (state.currentSession?.id == sessionId
+                ? (state.currentSession?.worktreeBranch ?? '')
+                : '');
       final incomingWithStats = sessionState.session.copyWith(
         providerModel: sessionState.session.providerModel.isNotEmpty
             ? sessionState.session.providerModel
             : history.session.providerModel,
+        worktreeBranch: resolvedBranch,
         diffAdditions: sessionState.diffAdditions,
         diffDeletions: sessionState.diffDeletions,
       );
@@ -437,12 +448,16 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
         incomingSession: incomingWithStats, incomingTask: sessionState.currentTask,
         previousSession: state.currentSession, messages: messages,
         currentStage: effectiveStage, concurrentRenamedTitle: keepRenamed ? currentTitle : null,
+        hasActiveSubagents: sessionState.hasActiveSubagents,
+        hasAwaitingApprovalSubagent: sessionState.hasAwaitingApprovalSubagent,
       );
       final syncedSession = reconciled.session;
       final syncedTask = reconciled.currentTask;
       final sessions = upsertWorkspaceSession(state.sessions, syncedSession);
       final tasks = syncWorkspaceTasksWithSession(
         state.tasks, syncedSession, currentTask: syncedTask, stageOverride: effectiveStage,
+        hasActiveSubagents: sessionState.hasActiveSubagents,
+        hasAwaitingApprovalSubagent: sessionState.hasAwaitingApprovalSubagent,
       );
       if (!ref.mounted || !nodeRequest.isCurrent(_repo)) return;
       if (!isSessionRunning &&
@@ -494,6 +509,7 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
         contextCachedTokens: sessionState.contextCachedTokens,
         contextOutputTokens: sessionState.contextOutputTokens,
         contextTotalTokens: sessionState.contextTotalTokens,
+        sessionGitInfo: sessionState.gitInfo,
         delivery: delivery, clearDelivery: delivery == null,
         deliveryError: deliveryError, clearDeliveryError: deliveryError == null,
         clearTask: sessionState.currentTask == null,
@@ -564,7 +580,12 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
       final currentId = state.currentSession?.id;
       final updatedCurrent = currentId == null
           ? sessions.firstOrNull
-          : (sessions.where((s) => s.id == currentId).firstOrNull ?? state.currentSession);
+          : (sessions.where((s) => s.id == currentId).firstOrNull ??
+                sessions
+                    .expand((s) => s.subagents)
+                    .where((sub) => sub.id == currentId)
+                    .firstOrNull ??
+                state.currentSession);
       state = state.copyWith(
         projects: projects, executors: executors,
         selectedProjectId: state.selectedProjectId ?? _resolveProjectId(projects),
@@ -587,6 +608,23 @@ class AiWorkspaceController extends Notifier<AiWorkspaceState>
     } catch (_) {
       return state.executors;
     }
+  }
+
+  void updateCurrentSessionGitInfo(int sessionId, CodeSessionGitInfo info) {
+    if (!ref.mounted) return;
+    final current = state.currentSession;
+    if (current == null || current.id != sessionId) return;
+    final nextBranch = info.hasBranch ? info.branch : current.worktreeBranch;
+    final updatedSession = nextBranch != current.worktreeBranch
+        ? current.copyWith(worktreeBranch: nextBranch)
+        : current;
+    state = state.copyWith(
+      sessionGitInfo: info,
+      currentSession: updatedSession,
+      sessions: identical(updatedSession, current)
+          ? null
+          : upsertWorkspaceSession(state.sessions, updatedSession),
+    );
   }
 
   void clearError() => state = state.copyWith(clearError: true);

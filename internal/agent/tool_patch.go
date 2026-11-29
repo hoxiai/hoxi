@@ -14,7 +14,7 @@ type applyPatchTool struct{}
 func (t *applyPatchTool) Name() string     { return "apply_patch" }
 func (t *applyPatchTool) IsReadOnly() bool { return false }
 func (t *applyPatchTool) Description() string {
-	return "Apply a validated multi-file patch across workspace files and run deduplicated compiler diagnostics. Prefer the count-free '*** Begin Patch' envelope format ('*** Update File: <path>', '*** Add File: <path>', '*** Delete File: <path>', '@@ <symbol/line anchor>', ' '/'+'/'-' lines, '*** End Patch') over unified diffs to avoid hunk line-count errors."
+	return "Apply a validated multi-file patch across workspace files and run deduplicated compiler diagnostics. Use paths relative to the active checkout, especially in an isolated worktree; do not target the original checkout or sibling repositories unless the task explicitly requires it. Prefer the count-free '*** Begin Patch' envelope format ('*** Update File: <path>', '*** Add File: <path>', '*** Delete File: <path>', '@@ <symbol/line anchor>', ' '/'+'/'-' lines, '*** End Patch') over unified diffs to avoid hunk line-count errors."
 }
 func (t *applyPatchTool) Parameters() map[string]any {
 	return map[string]any{
@@ -25,7 +25,7 @@ func (t *applyPatchTool) Parameters() map[string]any {
 				"description": "Preferred count-free '*** Begin Patch\\n*** Update File: path\\n@@ anchor\\n context\\n-old\\n+new\\n*** End Patch' envelope (or strict unified diff '--- a/... +++ b/...')",
 			},
 		},
-		"required": []string{"patch"},
+		"required": []string{"patch"}, "additionalProperties": false,
 	}
 }
 
@@ -67,30 +67,53 @@ type stagedFileMutation struct {
 	fileMode   os.FileMode
 }
 
-func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json.RawMessage) (ToolOutput, error) {
-	var args struct {
-		Patch string `json:"patch"`
-		Diff  string `json:"diff"`
+// Parse the targets using the executor's grammar and working directory. Both
+// ends of a move affect the permission decision; hunk bodies are never paths.
+func (p *preparedPatch) permissionTargets(dir string) ([]string, bool, error) {
+	var targets []string
+	removes := false
+	for _, op := range p.ops {
+		src, err := resolveWorkspacePath(dir, op.path, false)
+		if err != nil {
+			return nil, false, err
+		}
+		targets = append(targets, src)
+		removes = removes || op.kind == patchOpDelete
+		if op.moveTo != "" {
+			dst, err := resolveWorkspacePath(dir, op.moveTo, false)
+			if err != nil {
+				return nil, false, err
+			}
+			// Match execution's literal src/dst comparison. Never infer identity
+			// merely from symlinks, case folding or file contents.
+			if dst != src {
+				targets = append(targets, dst)
+				removes = true
+			}
+		}
 	}
-	if err := json.Unmarshal(input, &args); err != nil {
-		return ToolOutput{Title: "apply_patch", IsError: true}, err
-	}
-	rawPatch := args.Patch
-	if strings.TrimSpace(rawPatch) == "" {
-		rawPatch = args.Diff
-	}
-	if strings.TrimSpace(rawPatch) == "" {
-		return ToolOutput{Title: "apply_patch", IsError: true}, fmt.Errorf("patch text is required")
-	}
+	return targets, removes, nil
+}
 
-	ops, err := parseMultiFilePatch(rawPatch)
+func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json.RawMessage) (ToolOutput, error) {
+	p, err := preparePatch(input)
 	if err != nil {
 		return ToolOutput{Title: "apply_patch", IsError: true}, err
 	}
-	if len(ops) == 0 {
-		return ToolOutput{Title: "apply_patch", IsError: true}, fmt.Errorf("no file operations found in patch")
+	targets, _, err := p.permissionTargets(tc.WorktreeDir)
+	if err != nil {
+		return ToolOutput{Title: "apply_patch", IsError: true}, err
 	}
+	p.files, _, err = bindPatchFiles(targets)
+	if err != nil {
+		return ToolOutput{Title: "apply_patch", IsError: true}, err
+	}
+	defer p.files.close()
+	return p.execute(ctx, tc)
+}
 
+func (p *preparedPatch) execute(ctx context.Context, tc ToolContext) (ToolOutput, error) {
+	ops := p.ops
 	// Stage all file mutations in memory first so a single bad hunk aborts cleanly with zero partial writes.
 	virtualFS := make(map[string][]byte)
 	deletedFS := make(map[string]bool)
@@ -103,7 +126,7 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 		if b, ok := virtualFS[absPath]; ok {
 			return b, nil
 		}
-		return os.ReadFile(absPath)
+		return p.files[absPath].read()
 	}
 
 	type resolvedPatchOp struct {
@@ -146,6 +169,11 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 		return ToolOutput{Title: "apply_patch", IsError: true}, err
 	}
 	defer release()
+	for _, file := range p.files {
+		if err := file.verifyAnchor(); err != nil {
+			return ToolOutput{Title: "apply_patch", IsError: true}, err
+		}
+	}
 
 	plannedDirs := make(map[string]bool)
 	for _, rop := range resolvedOps {
@@ -178,7 +206,7 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 				return ToolOutput{Title: op.path, IsError: true}, rErr
 			}
 			if _, stagedBefore := virtualFS[dstAbs]; !stagedBefore && !deletedFS[dstAbs] {
-				if err := tc.FileRevisions.CheckWrite(dstAbs, op.path); err != nil {
+				if err := tc.FileRevisions.checkWriteBytes(dstAbs, op.path, prevAddBytes); err != nil {
 					return ToolOutput{Title: op.path, IsError: true}, err
 				}
 				if peerModified(dstAbs) && hadPrevAdd && len(prevAddBytes) > 0 {
@@ -240,7 +268,7 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 				return ToolOutput{Title: op.path, IsError: true}, fmt.Errorf("%s: patch update contains no hunks", op.path)
 			}
 			var srcMode os.FileMode
-			if st, sErr := os.Stat(srcAbs); sErr == nil && st.Mode().IsRegular() {
+			if st, sErr := p.files[srcAbs].stat(); sErr == nil && st.Mode().IsRegular() {
 				srcMode = st.Mode().Perm()
 			}
 			_, stagedBefore := virtualFS[srcAbs]
@@ -254,20 +282,22 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 				}
 			}
 			if dstAbs != srcAbs {
-				if st, err := os.Stat(dstAbs); err == nil && !st.Mode().IsRegular() {
+				if st, err := p.files[dstAbs].stat(); err == nil && !st.Mode().IsRegular() {
 					return ToolOutput{Title: op.moveTo, IsError: true}, fmt.Errorf("move destination %s is not a regular file", op.moveTo)
 				} else if err != nil && !os.IsNotExist(err) {
 					return ToolOutput{Title: op.moveTo, IsError: true}, err
 				}
 				if _, dstStaged := virtualFS[dstAbs]; !dstStaged && !deletedFS[dstAbs] {
-					if err := tc.FileRevisions.CheckWrite(dstAbs, op.moveTo); err != nil {
+					diskBytes, rErr := p.files[dstAbs].read()
+					if rErr != nil && !os.IsNotExist(rErr) {
+						return ToolOutput{Title: op.moveTo, IsError: true}, rErr
+					}
+					if err := tc.FileRevisions.checkWriteBytes(dstAbs, op.moveTo, diskBytes); err != nil {
 						return ToolOutput{Title: op.moveTo, IsError: true}, err
 					}
-					if peerModified(dstAbs) {
-						if diskBytes, rErr := os.ReadFile(dstAbs); rErr == nil {
-							if err := checkEditWithPeerGuard(tc.FileRevisions, dstAbs, op.moveTo, diskBytes, true); err != nil {
-								return ToolOutput{Title: op.moveTo, IsError: true}, err
-							}
+					if peerModified(dstAbs) && rErr == nil {
+						if err := checkEditWithPeerGuard(tc.FileRevisions, dstAbs, op.moveTo, diskBytes, true); err != nil {
+							return ToolOutput{Title: op.moveTo, IsError: true}, err
 						}
 					}
 				}
@@ -328,7 +358,7 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 	for i, m := range staged {
 		switch m.op.kind {
 		case patchOpDelete:
-			if err := os.Remove(m.absSource); err != nil && !os.IsNotExist(err) {
+			if err := p.files[m.absSource].remove(); err != nil {
 				return failed(i, err)
 			}
 			tc.FileRevisions.Forget(m.absSource)
@@ -336,10 +366,7 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 			summaryLines = append(summaryLines, "D "+m.op.path)
 			fileMeta = append(fileMeta, buildPatchFileMetaEntry(tc.WorktreeDir, m))
 		case patchOpAdd, patchOpUpdate:
-			if err := os.MkdirAll(filepath.Dir(m.absTarget), 0o755); err != nil {
-				return failed(i, err)
-			}
-			if err := writeAtomicFileMode(m.absTarget, m.newContent, m.fileMode); err != nil {
+			if err := p.files[m.absTarget].write(m.newContent, m.fileMode); err != nil {
 				return failed(i, err)
 			}
 			if m.op.kind == patchOpAdd {
@@ -348,7 +375,7 @@ func (t *applyPatchTool) Execute(ctx context.Context, tc ToolContext, input json
 				tc.FileRevisions.RecordTargetedMove(m.absSource, m.absTarget, m.oldContent, m.newContent)
 			}
 			if m.absTarget != m.absSource {
-				if err := os.Remove(m.absSource); err != nil {
+				if err := p.files[m.absSource].remove(); err != nil {
 					mutatedPaths = append(mutatedPaths, m.absTarget)
 					summaryLines = append(summaryLines, "W "+m.op.moveTo+" (source removal failed)")
 					fileMeta = append(fileMeta, map[string]any{"filePath": m.absTarget, "type": "update", "relativePath": workspaceRelativeSlash(tc.WorktreeDir, m.absTarget)})

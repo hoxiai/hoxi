@@ -196,19 +196,36 @@ func isPlaceholderSessionTitle(title string) bool {
 	trimmed := strings.TrimSpace(title)
 	switch trimmed {
 	case "",
-		"New Session",
-		"New Thread",
-		"Untitled",
-		"Hoxi Native Session",
-		"Claude Code Session",
-		"Antigravity Session",
-		"Gemini CLI Session",
-		"CodeBuddy Session",
-		"Qoder Session",
-		"Codex CLI Session",
-		"OpenCode CLI Session":
+		"新会话",
+		"新建会话",
+		"新对话",
+		"新话题",
+		"新建话题",
+		"未命名",
+		"未命名会话",
+		"图片会话":
 		return true
 	}
 	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "new session",
+		"new thread",
+		"new dialogue",
+		"untitled",
+		"untitled thread",
+		"image session",
+		"image prompt",
+		"hoxi native session",
+		"claude code session",
+		"antigravity session",
+		"gemini cli session",
+		"codebuddy session",
+		"qoder session",
+		"codex session",
+		"codex cli session",
+		"opencode session",
+		"opencode cli session":
+		return true
+	}
 	return strings.HasPrefix(lower, "new session -") || strings.HasPrefix(lower, "child session -")
 }

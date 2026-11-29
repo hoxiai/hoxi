@@ -82,37 +82,33 @@ extension _AiChatScreenActions on _AiChatScreenState {
     );
   }
 
-  Future<void> _sendCollabPrompt(
-    String prompt, {
-    required bool clearDraft,
-  }) async {
-    final state = ref.read(aiWorkspaceControllerProvider);
-    if (state.currentSession == null || state.isDevelopmentClosed) return;
-    final sessionId = _draftSessionId;
-    final sent = await ref
-        .read(aiWorkspaceControllerProvider.notifier)
-        .sendMessage(
-          prompt,
-          options: _instructionOptions,
-          imageDataUrl: _pendingImageDataUrl,
-          attachedFiles: _attachedFiles,
-          localDocuments: _pendingDocuments,
-        );
-    if (!mounted || !sent || _draftSessionId != sessionId) return;
-    dismissChatKeyboard(context);
-    if (clearDraft) {
-      _setInputText('');
-      if (sessionId != null) {
-        await StorageService.saveCodeInstructionDraft(sessionId, '');
-      }
-    }
-    _updateScreenState(() {
-      _pendingImageDataUrl = null;
-      _pendingDocuments = const [];
-      _attachedFiles = const [];
-    });
-    _scrollToBottom(animate: true);
-  }
+  Future<void> _dispatchComposerPrompt({
+    required String prompt,
+    required bool clearText,
+    bool bypassQueue = false,
+  }) => dispatchAiComposerPrompt(
+    readState: () => ref.read(aiWorkspaceControllerProvider),
+    controller: _workspaceController,
+    prompt: prompt, clearText: clearText, bypassQueue: bypassQueue,
+    captureSnapshot: (sessionId, node) => AiComposerSendSnapshot(
+      sessionId: sessionId, node: node, rawText: _inputController.text,
+      imageDataUrl: _pendingImageDataUrl,
+      documents: List<LocalPickedDocument>.of(_pendingDocuments),
+      attachedFiles: List<String>.of(_attachedFiles),
+      options: _instructionOptions, clearText: clearText,
+    ),
+    clearComposerImmediately: (sessionId) =>
+        _clearComposerForSend(sessionId, clearText: clearText),
+    isSameMountedSession: (sessionId) => mounted && _draftSessionId == sessionId,
+    canRestoreIntoComposer: () =>
+        (_pendingImageDataUrl?.isEmpty ?? true) &&
+        _pendingDocuments.isEmpty && _attachedFiles.isEmpty &&
+        (!clearText || _inputController.text.isEmpty),
+    restoreIntoComposer: _restoreComposerFromSnapshot,
+  );
+
+  Future<void> _sendCollabPrompt(String prompt, {required bool clearDraft}) =>
+      _dispatchComposerPrompt(prompt: prompt, clearText: clearDraft);
 
   Future<void> _triggerCollabPmSpec() async {
     final state = ref.read(aiWorkspaceControllerProvider);
@@ -237,6 +233,9 @@ extension _AiChatScreenActions on _AiChatScreenState {
       currentStage: state.currentStage.isNotEmpty ? state.currentStage : session.currentStage,
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
+      session: session,
+      hasActiveSubagents: state.hasRunningConvoyOrSubagent,
+      hasAwaitingApprovalSubagent: state.hasAwaitingApprovalSubagent,
     );
     unawaited(FeatureRouteRegistry.openTaskDetail(context, entity));
   }
@@ -359,7 +358,6 @@ extension _AiChatScreenActions on _AiChatScreenState {
   }
 
   void _openTerminal() {
-    if (StorageService.isActiveHoxi) return;
     final state = ref.read(aiWorkspaceControllerProvider);
     final session = state.currentSession;
     if (session == null) return;
@@ -681,6 +679,12 @@ extension _AiChatScreenActions on _AiChatScreenState {
         _dismissedPlanFollowupId != lastAssistant.id;
     final composerLockedByRecovery =
         isHoxi && state.pendingPromptRecord != null;
+    final composerStatus = AiComposerStatusData.fromWorkspace(
+      state,
+      isHoxi: isHoxi,
+      onOpenGitReview: _openGitReview,
+      onOpenFileDiff: _openFileDiff,
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -720,29 +724,6 @@ extension _AiChatScreenActions on _AiChatScreenState {
               _setInputText(replaceActiveAtMention(_inputController.text, path));
               _updateScreenState(() => _activeAtMentionQuery = null);
             },
-          ),
-        if (session != null && state.isAiThinking)
-          AiComposerDiffShelf(
-            changedFiles: state.activeTurnChangedFiles,
-            changedFileStats: state.activeTurnChangedFileStats,
-            additions: state.activeTurnDiffAdditions,
-            deletions: state.activeTurnDiffDeletions,
-            todos: state.activeTurnTodos,
-            onOpenGitReview: _openGitReview,
-            onOpenFileDiff: _openFileDiff,
-          ),
-        if (isHoxi && session != null && state.contextTotalTokens > 0)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: AiContextWatermarkPill(
-                inputTokens: state.contextInputTokens,
-                cachedTokens: state.contextCachedTokens,
-                outputTokens: state.contextOutputTokens,
-                totalTokens: state.contextTotalTokens,
-              ),
-            ),
           ),
         CodeInstructionComposer(
           controller: _inputController,
@@ -789,6 +770,7 @@ extension _AiChatScreenActions on _AiChatScreenState {
           showModeSwitcher: isHoxi && !isWorkAppMode,
           canSteer: isHoxi && (session?.canSteer ?? false),
           onSteerSend: () => _sendMessage(bypassQueue: true),
+          statusData: composerStatus,
         ),
       ],
     );

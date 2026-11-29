@@ -296,6 +296,62 @@ func turnLogLines(r io.Reader) iter.Seq2[[]byte, error] {
 	}
 }
 
+// FindEarlyUserText finds a title candidate without hydrating cold history.
+// The selector returns an empty string to skip a text part.
+func (s *Store) FindEarlyUserText(id string, selectText func(string) string) string {
+	ss := s.lockSession(id, false)
+	if ss == nil {
+		return ""
+	}
+	defer ss.mu.Unlock()
+	if ss.turnsLoaded {
+		for _, turn := range ss.rec.Turns {
+			if turn.Info.Role != "user" {
+				continue
+			}
+			for _, part := range turn.Parts {
+				if part.Type == "text" {
+					if text := selectText(part.Text); text != "" {
+						return text
+					}
+				}
+			}
+		}
+		return ""
+	}
+
+	ss.diskMu.Lock()
+	defer ss.diskMu.Unlock()
+	f, err := os.Open(filepath.Join(s.sessionDir(id), sessionTurnsFile))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	// Keep list recovery bounded even if a historical transcript starts with
+	// media or a very large payload rather than a user text message.
+	users := map[string]bool{}
+	for line, err := range turnLogLines(io.LimitReader(f, 256<<10)) {
+		if err != nil {
+			break
+		}
+		var entry struct {
+			Info *struct{ ID, Role string }
+			Part *struct{ MessageID, Type, Text string }
+		}
+		if json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		if entry.Info != nil {
+			users[entry.Info.ID] = entry.Info.Role == "user"
+		} else if p := entry.Part; p != nil && p.Type == "text" && users[p.MessageID] {
+			if text := selectText(p.Text); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
 // readTurns replays the log. A torn trailing line from a crash is skipped.
 func (s *Store) readTurns(id string) ([]MessageTurn, int) {
 	turns, lines, _ := s.readTurnsWithStatus(id)

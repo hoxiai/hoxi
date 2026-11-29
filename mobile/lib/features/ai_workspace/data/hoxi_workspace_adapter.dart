@@ -17,6 +17,8 @@ import '../models/code_memory_entry.dart';
 import '../models/code_model_catalog.dart';
 import '../models/code_reasoning_effort.dart';
 import '../models/code_sandbox_merge.dart';
+import '../models/code_session_git_info.dart';
+import '../models/code_project_terminal_session.dart';
 import '../models/code_quality_check.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_session_recovery.dart';
@@ -61,7 +63,6 @@ class HoxiWorkspaceAdapter {
   final Map<int, DateTime> _stoppedUntilBySessionId = {};
   final Map<int, DateTime> _startedUntilBySessionId = {};
   final Map<int, String> _knownStageBySessionId = {};
-  bool _orchestrationPlansUnsupported = false;
 
   HoxiWorkspaceAdapter(this._apiClient) {
     _gitAdapter = HoxiGitArtifactAdapter(_apiClient);
@@ -114,7 +115,8 @@ class HoxiWorkspaceAdapter {
     return hash == 0 ? 1 : hash;
   }
 
-  Future<List<CodeProject>> getProjects() => _catalogAdapter.getProjects(_projectsById);
+  Future<List<CodeProject>> getProjects({bool allowRootFallback = true}) =>
+      _catalogAdapter.getProjects(_projectsById, allowRootFallback: allowRootFallback);
 
   Future<List<CodeExecutor>> getExecutors() => _catalogAdapter.getExecutors();
 
@@ -123,6 +125,13 @@ class HoxiWorkspaceAdapter {
     return CodeWorktreeCapability(
       available: true, reason: '', sourceDirs: dir.isEmpty ? const [] : [dir],
       repositoryCount: 1, dirtyRepositories: const [], snapshotSupported: true,
+    );
+  }
+
+  Future<CodeProjectTerminalSession> openProjectTerminal(int projectId) async {
+    final dir = _projectsById[projectId]?.workDir ?? '';
+    return CodeProjectTerminalSession(
+      id: projectId, status: 'running', shell: '/bin/zsh', workDir: dir, errorMessage: '',
     );
   }
 
@@ -153,23 +162,23 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<List<CodeTask>> getTasks({int? projectId}) async =>
-      _sessionsToTasks(await getSessions(projectId: projectId));
+      sessionsToTasks(await getSessions(projectId: projectId));
 
   Future<List<CodeTask>> getRecentActiveTasks({
     int? projectId,
     Duration window = defaultRecentSessionWindow,
   }) async => runtimeType != HoxiWorkspaceAdapter
       ? getTasks(projectId: projectId)
-      : _sessionsToTasks(await getRecentActiveSessions(projectId: projectId, window: window));
+      : sessionsToTasks(await getRecentActiveSessions(projectId: projectId, window: window));
 
-  List<CodeTask> _sessionsToTasks(List<AiDevSession> sessions) => sessions
+  List<CodeTask> sessionsToTasks(List<AiDevSession> sessions) => sessions
       .map(
         (s) => CodeTask(
           id: s.id, projectId: s.projectId, sessionId: s.id, title: s.title,
           agentName: s.agentName, providerModel: s.providerModel,
           diffAdditions: s.diffAdditions, diffDeletions: s.diffDeletions,
           workDir: s.workDir,
-          status: s.status == 'running' ? 'running' : 'completed',
+          status: resolveAiSessionTaskStatus(s),
           createdAt: s.createdAt, updatedAt: s.updatedAt,
         ),
       )
@@ -281,22 +290,15 @@ class HoxiWorkspaceAdapter {
     final parallelResults = await Future.wait<dynamic>([
       getApprovals(),
       _fetchSessionStatuses(ref.directory),
-      _gitAdapter
-          .fetchRawSessionDiffs(target)
-          .then<HoxiRawSessionDiffs?>((v) => v)
-          .catchError((_) => null),
-      _orchestrationPlansUnsupported
-          ? Future<List<CodeConvoyPlan>>.value(const [])
-          : HoxiConvoyAdapter.fetchOrchestrationPlans(
-              _apiClient,
-              sessionHoxiIds: <String>[
-                ref.hoxiId,
-                if (rootRef.hoxiId != ref.hoxiId) rootRef.hoxiId,
-              ],
-              directory: ref.projectDir,
-              stableId: stablePositiveIntId,
-              onUnsupported: () => _orchestrationPlansUnsupported = true,
-            ),
+      _gitAdapter.fetchRawSessionDiffs(target).then<HoxiRawSessionDiffs?>((v) => v).catchError((_) => null),
+      HoxiConvoyAdapter.fetchOrchestrationPlans(
+        _apiClient,
+        sessionHoxiIds: <String>[ref.hoxiId, if (rootRef.hoxiId != ref.hoxiId) rootRef.hoxiId],
+        directory: ref.projectDir, stableId: stablePositiveIntId,
+      ),
+      _fetchRelatedSessionStatuses(ref, rootRef),
+      getSessionGitInfo(sessionId).catchError((_) => null),
+      _fetchSessionAwaitingReply(ref.hoxiId, ref.directory),
     ]);
     final approvals = parallelResults[0] as List<AiApproval>;
     final pendingApproval = approvals.where((a) => a.sessionId == sessionId).firstOrNull;
@@ -309,16 +311,26 @@ class HoxiWorkspaceAdapter {
     final parsed = await _loadParsedSessionTurns(sessionId, ref, isBusy: isBusy);
     _storeBoundedParsedRuns(parsed);
     ref = _ensureSessionTitleFromTurns(sessionId, _sessionsById[sessionId] ?? ref, parsed);
-    final stage = pendingApproval != null ? 'awaiting_approval' : (isBusy ? 'running' : 'idle');
+    final fetchedAwaiting = parallelResults[6] as bool?;
+    if (fetchedAwaiting != null && fetchedAwaiting != ref.awaitingReply) {
+      ref = ref.copyWith(awaitingReply: fetchedAwaiting);
+      _sessionsById[sessionId] = ref;
+    }
+    final stage = pendingApproval != null ? 'awaiting_approval' : (isBusy ? 'running' : (ref.awaitingReply ? 'awaiting_reply' : 'idle'));
     _knownStageBySessionId[sessionId] = stage;
 
     final changedFiles = <String>[];
     final changedFileStats = <CodeGitFile>[];
     var diffAdditions = 0, diffDeletions = 0;
+    final gitInfo = parallelResults[5] as CodeSessionGitInfo?;
+    if (gitInfo != null && gitInfo.hasBranch && gitInfo.branch != ref.branch) {
+      ref = ref.copyWith(branch: gitInfo.branch);
+      _sessionsById[sessionId] = ref;
+    }
     final rawDiffs = parallelResults[2] as HoxiRawSessionDiffs?;
     final gitStatus = rawDiffs == null
         ? null
-        : _gitAdapter.buildGitStatus(target, rawDiffs, scope: _diffScopesBySessionId[sessionId]);
+        : _gitAdapter.buildGitStatus(ref.toTarget(), rawDiffs, scope: _diffScopesBySessionId[sessionId]);
     if (gitStatus != null) {
       diffAdditions = gitStatus.totalAdditions;
       diffDeletions = gitStatus.totalDeletions;
@@ -342,19 +354,24 @@ class HoxiWorkspaceAdapter {
     final turnDiffDeletions = turnChangedFileStats.fold<int>(0, (sum, f) => sum + f.deletions);
 
     final fetchedPlans = parallelResults[3] as List<CodeConvoyPlan>;
+    final extraStatusByDir = parallelResults[4] as Map<String, Map<String, String>>;
     final convoyAndSubs = _buildConvoyAndSubagentsForState(
-      ref: ref, rootRef: rootRef, parsed: parsed,
-      fetchedPlans: fetchedPlans, approvals: approvals, statusMap: statusMap,
+      ref: ref, rootRef: rootRef, parsed: parsed, fetchedPlans: fetchedPlans,
+      approvals: approvals, statusByDir: {...extraStatusByDir, ref.directory: statusMap},
+      currentIsBusy: isBusy,
     );
     final latestError =
         parsed.runs.isNotEmpty && parsed.runs.first.status == 'failed'
             ? parsed.runs.first.errorMessage
             : '';
     final session = _toDevSession(sessionId, ref, stage: stage, subagents: convoyAndSubs.childSessions);
+    final taskStatus = resolveAiSessionTaskStatus(
+      session, convoyPlans: convoyAndSubs.convoyPlans, subagentItems: convoyAndSubs.subagents,
+    );
     return AiSessionStateInfo(
       session: session,
       currentTask: AiTaskSummary(
-        id: sessionId, title: ref.title, status: isBusy ? 'running' : 'completed',
+        id: sessionId, title: ref.title, status: taskStatus,
         workDir: ref.directory, agentName: ref.runtime,
       ),
       latestInstruction: parsed.latestInstruction,
@@ -378,9 +395,8 @@ class HoxiWorkspaceAdapter {
       pendingApproval: pendingApproval,
       oldestTurnId: parsed.oldestTurnId,
       hasOlderTurns: parsed.hasOlderTurns,
-      contextInputTokens: parsed.lastTurnInputTokens,
-      contextCachedTokens: parsed.lastTurnCachedInputTokens,
-      contextOutputTokens: parsed.lastTurnOutputTokens,
+      contextInputTokens: parsed.lastTurnInputTokens, contextCachedTokens: parsed.lastTurnCachedInputTokens,
+      contextOutputTokens: parsed.lastTurnOutputTokens, gitInfo: gitInfo,
     );
   }
 
@@ -476,9 +492,6 @@ class HoxiWorkspaceAdapter {
   Future<AiInstruction> retryInstruction(int instructionId) => _retryInstructionById(instructionId);
 
   Future<CodeConvoyPlan> startConvoyPlan(int sessionId, CodeConvoyPlan draft) async {
-    if (_orchestrationPlansUnsupported) {
-      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
-    }
     final ref = await _resolveSessionRef(sessionId);
     final rootRef = _resolveRootSessionRef(ref);
     final modelPayload = _buildPromptModelPayload(ref.runtime, ref.modelId);
@@ -498,9 +511,6 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<CodeConvoyPlan> cancelConvoyPlan(int sessionId, String planId) async {
-    if (_orchestrationPlansUnsupported) {
-      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
-    }
     final plan = await HoxiConvoyAdapter.cancelOrchestrationPlan(
       _apiClient, planId: planId, stableId: stablePositiveIntId,
     );
@@ -509,9 +519,6 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<CodeConvoyPlan> retryConvoyPlan(int sessionId, String planId) async {
-    if (_orchestrationPlansUnsupported) {
-      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
-    }
     final plan = await HoxiConvoyAdapter.retryOrchestrationPlan(
       _apiClient, planId: planId, stableId: stablePositiveIntId,
     );
@@ -520,9 +527,6 @@ class HoxiWorkspaceAdapter {
   }
 
   Future<CodeConvoyPlan> mergeConvoyPlan(int sessionId, String planId) async {
-    if (_orchestrationPlansUnsupported) {
-      throw UnsupportedError('Orchestration plans are desktop-only in remote mode');
-    }
     final ref = await _resolveSessionRef(sessionId);
     final rootRef = _resolveRootSessionRef(ref);
     final plan = await HoxiConvoyAdapter.mergeOrchestrationPlan(
@@ -671,7 +675,7 @@ class HoxiWorkspaceAdapter {
     final now = DateTime.now();
     _startedUntilBySessionId[sessionId] = now.add(_startupBusyGraceWindow);
     _knownStageBySessionId[sessionId] = 'running';
-    ref = ref.copyWith(revertMessageId: '', updatedAt: now);
+    ref = ref.copyWith(revertMessageId: '', awaitingReply: false, updatedAt: now);
     _sessionsById[sessionId] = ref;
     if (instructionId > 0 && command.trim().isNotEmpty) {
       _instructionsById[instructionId] = (sessionId: sessionId, prompt: command.trim());
@@ -774,39 +778,7 @@ class HoxiWorkspaceAdapter {
   Future<CodeSessionFile> saveSessionFile({
     required int sessionId, required CodeSessionFile file, required String content,
   }) async {
-    throw UnsupportedError('Workspace file editing is desktop-only');
-  }
-
-  Future<CodeDeliveryJob?> getDelivery(int sessionId) async {
-    final existing = _deliveriesBySessionId[sessionId];
-    if (existing == null) return null;
-    try {
-      final status = await getGitStatus(sessionId);
-      final hasPendingCommits = existing.hasPendingCommits && status.hasChanges;
-      final hasUncommitted = status.hasChanges && !hasPendingCommits;
-      final updated = CodeDeliveryJob.fromJson({
-        'id': existing.id, 'sessionId': existing.sessionId,
-        'status': existing.status, 'stage': existing.stage,
-        'progress': existing.progress, 'resultCommit': existing.resultCommit,
-        'hasPendingChanges': status.hasChanges,
-        'hasPendingCommits': hasPendingCommits,
-        'hasUncommittedChanges': hasUncommitted,
-      });
-      _deliveriesBySessionId[sessionId] = updated;
-      return updated;
-    } catch (_) {
-      return existing;
-    }
-  }
-
-  Future<CodeDeliveryReview> getDeliveryReview(int sessionId) async {
-    final status = await getGitStatus(sessionId);
-    return CodeDeliveryReview.fromJson({
-      'reviewReady': status.hasChanges,
-      'reviewRevision': DateTime.now().millisecondsSinceEpoch.toString(),
-      'files': status.files,
-      'additions': status.totalAdditions,
-      'deletions': status.totalDeletions,
-    });
+    final ref = await _resolveSessionRef(sessionId);
+    return _gitAdapter.saveSessionFile(ref.toTarget(), file: file, content: content);
   }
 }

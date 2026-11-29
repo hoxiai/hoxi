@@ -382,6 +382,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get codeWsStageFailed => '失败';
 
   @override
+  String get codeWsStageAwaitingReply => '待确认';
+
+  @override
+  String get codeWsAwaitingReplyBanner => 'AI 正在等待你的确认，回复后将继续处理';
+
+  @override
+  String get codeWsAwaitingReplyDismiss => '标记已处理';
+
+  @override
   String get codeWsChatRefresh => '刷新状态';
 
   @override
@@ -491,6 +500,58 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get codeWsAttentionOpenFailed => '打开失败';
+
+  @override
+  String codeWsApprovalOverlayPill(int count) {
+    return '$count 项安全确认待处理';
+  }
+
+  @override
+  String get codeWsApprovalOverlayPillAction => '处理';
+
+  @override
+  String get codeWsApprovalOverlayExpand => '展开完整内容';
+
+  @override
+  String get codeWsApprovalOverlayCollapse => '收起内容';
+
+  @override
+  String codeWsApprovalOverlayViewAll(int count) {
+    return '查看全部 ($count)';
+  }
+
+  @override
+  String codeWsApprovalOverlayMoreCount(int count) {
+    return '还有 $count 项';
+  }
+
+  @override
+  String get codeWsApprovalOverlayOpenSession => '进入会话';
+
+  @override
+  String get codeWsApprovalOverlayReviewPatch => '去会话审查补丁';
+
+  @override
+  String get codeWsApprovalOverlayAnswerInSession => '去会话回答';
+
+  @override
+  String get codeWsApprovalOverlayCriticalBadge => '高危拦截';
+
+  @override
+  String get codeWsApprovalOverlayCriticalConfirmTitle => '确认放行高危操作？';
+
+  @override
+  String get codeWsApprovalOverlayCriticalConfirmHint =>
+      '请核对以下完整操作内容，放行后将在受控节点立即执行：';
+
+  @override
+  String get codeWsApprovalOverlayTimedOut => '已超时';
+
+  @override
+  String get codeWsApprovalOverlayList => '待处理列表';
+
+  @override
+  String get codeWsApprovalOverlayMinimize => '收起';
 
   @override
   String get codeWsInstructionClosedHint => '会话已交付';
@@ -1176,6 +1237,73 @@ class AppLocalizationsZh extends AppLocalizations {
   String get gitReviewSaveFailed => '保存失败';
 
   @override
+  String get codeWsGitBranchSheetTitle => 'Git 分支与工作区';
+
+  @override
+  String get codeWsGitBranchLabel => '当前分支';
+
+  @override
+  String get codeWsGitBranchCopy => '复制分支名';
+
+  @override
+  String get codeWsGitBranchCopied => '已复制分支名';
+
+  @override
+  String get codeWsGitModeWorktree => 'Worktree 隔离分支';
+
+  @override
+  String get codeWsGitModeLocal => '本地主工作区';
+
+  @override
+  String get codeWsGitStatusLabel => '工作区状态';
+
+  @override
+  String get codeWsGitStatusDirty => '有未提交变更';
+
+  @override
+  String get codeWsGitStatusClean => '工作区干净';
+
+  @override
+  String get codeWsGitStatusUnavailable => '暂未获取到实时 Git 状态';
+
+  @override
+  String get codeWsGitTargetBranch => '目标分支';
+
+  @override
+  String get codeWsGitHeadCommit => '当前提交';
+
+  @override
+  String codeWsGitCommitsAhead(int count) {
+    return '领先 $count 个提交';
+  }
+
+  @override
+  String codeWsGitCommitsBehind(int count) {
+    return '落后 $count 个提交';
+  }
+
+  @override
+  String get codeWsGitWorkDir => '工作区目录';
+
+  @override
+  String get codeWsGitSourceDir => '源项目目录';
+
+  @override
+  String get codeWsGitPathCopied => '已复制路径';
+
+  @override
+  String get codeWsGitRepositories => '关联仓库';
+
+  @override
+  String get codeWsGitOpenReview => '查看 Git 变更审查';
+
+  @override
+  String get codeWsGitRefreshStatus => '刷新 Git 状态';
+
+  @override
+  String get codeWsGitBranchTooltip => '查看 Git 分支详情';
+
+  @override
   String get codeFlowTitle => '交付预览';
 
   @override
@@ -1364,12 +1492,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get commonCopied => '已复制';
-
-  @override
-  String get chatReportAction => '举报';
-
-  @override
-  String get chatReportedBadge => '已举报';
 
   @override
   String get contextQuoteLabel => '引用';

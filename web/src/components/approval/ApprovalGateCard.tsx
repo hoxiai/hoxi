@@ -18,7 +18,9 @@ import type { PermissionRequest } from "../../services/sse-types";
 import {
   approvalRequestDirectory,
   errorMessageOf,
+  findWorkspaceProfileById,
   explainPermissionRequest,
+  indexedSession,
   isDestructivePermissionRequest,
   grantableClasses,
   grantClassLabel,
@@ -28,6 +30,7 @@ import {
   isRunnerPermissionID,
   markPermissionResolved,
   openChangedFileInInspector,
+  openEditWorkspaceModal,
   replyPermissionRequest,
   sessionGrantRefusal,
   workspace,
@@ -92,7 +95,22 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
   });
 
   const diffs = createMemo(() => extractPermissionDiffs(props.request));
-  const rules = createMemo(() => deriveHierarchicalRules(props.request, command()));
+  const patchReason = () => isRunnerPermissionID(props.request.id) && props.request.metadata?.tool === "apply_patch"
+    ? props.request.metadata.nativePatchReason : undefined;
+  const patchBody = (): string => {
+    const text = props.request.metadata?.args?.patch;
+    return typeof text === "string" && text.trim() ? text : "";
+  };
+  const missingPatch = () => Boolean(patchReason()) && (!patchBody() || !props.request.patterns?.length);
+  const patchWorkspace = createMemo(() => {
+    if (patchReason() !== "patch_external" || props.request.metadata.patchWorkspace !== "local") return undefined;
+    const session =
+      workspace.sessions.find((s) => s.id === props.request.sessionID) ??
+      indexedSession(props.request.sessionID);
+    const dir = session?.directory || approvalRequestDirectory(props.request);
+    return (session?.projectID && findWorkspaceProfileById(session.projectID)?.id) || dir || undefined;
+  });
+  const rules = createMemo(() => patchReason() ? [] : deriveHierarchicalRules(props.request, command()));
   const isDestructive = createMemo(() => isDestructivePermissionRequest(props.request));
   const isRunner = createMemo(() => isRunnerPermissionID(props.request.id));
   const sessionWorktree = createMemo(() => {
@@ -107,6 +125,14 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
     explainPermissionRequest(props.request, { worktree: sessionWorktree() })
   );
   const approvalReasonText = createMemo(() => {
+    switch (patchReason()) {
+      case "patch_external": return props.request.metadata.patchWorkspace === "isolated"
+        ? t("approval.patchOutsideWorktree") : t("approval.patchOutsideWorkspace");
+      case "patch_secret": return t("approval.reasonSecretRead");
+      case "patch_protected": return t("approval.reasonProtectedPath");
+      case "patch_remove": return t("approval.patchRemovesFile");
+      case "patch_policy": return t("approval.reasonModePolicy");
+    }
     const info = approvalReason();
     const labelMap: Record<string, () => string> = {
       doom_loop: () => t("approval.reasonDoomLoop"),
@@ -132,7 +158,8 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
   const sessionClasses = createMemo(() => grantableClasses(props.request));
   const sessionClassLabel = createMemo(() => {
     const classes = sessionClasses();
-    if (classes.every(isFileGrantClass)) return t("approval.allowSessionFile");
+    if (classes.every(isFileGrantClass)) return classes.length > 1
+      ? t("approval.allowSessionFiles", { count: classes.length }) : t("approval.allowSessionFile");
     if (classes.every(isSSHGrantClass)) return t("approval.allowSessionSSH");
     return t("approval.allowSessionClass");
   });
@@ -281,8 +308,18 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
             <span>
               <span class="font-medium">{t("approval.reasonPrefix")}</span>
               {approvalReasonText()}
+              <Show when={patchReason() && patchReason() !== "patch_remove" && props.request.metadata.patchRemoves === true}>
+                {" · "}{t("approval.patchRemovesFile")}
+              </Show>
+              <Show when={patchReason() && props.request.metadata.filepath}>
+                <code class="ml-1 break-all">{String(props.request.metadata.filepath)}</code>
+              </Show>
             </span>
           </div>
+          <Show when={patchWorkspace()}>{(project) => (
+            <button type="button" class="text-xs underline text-[var(--accent-primary)] cursor-pointer"
+              onClick={() => openEditWorkspaceModal(project())}>{t("approval.managePatchFolders")}</button>
+          )}</Show>
         </Show>
         <Show when={props.request.permission === "doom_loop"}>
           <div class="text-[12px] leading-relaxed text-[var(--warn-text)]">
@@ -319,7 +356,14 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
           </div>
         </Show>
 
-        <Show when={toolArgsText()}>
+        <Show when={patchReason()}>
+          <Show when={!missingPatch()} fallback={<p role="alert">{t("approval.patchPreviewUnavailable")}</p>}>
+            <details><summary class="cursor-pointer text-xs">{t("approval.patchPreview")}</summary>
+              <pre class="overflow-auto whitespace-pre-wrap break-all selectable-text">{patchBody()}</pre>
+            </details>
+          </Show>
+        </Show>
+        <Show when={!patchReason() && toolArgsText()}>
           <div class="space-y-1">
             <div class="text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("approval.toolArgsLabel")}
@@ -477,6 +521,11 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
       </div>
 
       <div class="flex flex-wrap items-center gap-2 px-3.5 py-2 border-t border-[var(--warn-border)] bg-[var(--bg-panel)]/40">
+        <Show when={sessionClasses().length > 1 && sessionClasses().every(isFileGrantClass)}>
+          <div class="w-full break-all text-xs text-[var(--text-secondary)]">
+            {t("approval.sessionFileScope")}<ul><For each={sessionClasses()}>{(cls) => <li>{grantClassLabel(cls)}</li>}</For></ul>
+          </div>
+        </Show>
         <Show
           when={rejecting()}
           fallback={
@@ -484,7 +533,7 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
               <button
                 type="button"
                 class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-surface)] hover:opacity-90 px-3 py-1 text-[12px] font-medium text-[var(--ok-text)] disabled:opacity-50 transition-opacity cursor-pointer"
-                disabled={!!busy()}
+                disabled={!!busy() || missingPatch()}
                 onClick={() => void reply("once")}
               >
                 <Show when={busy() !== "once"} fallback={<LoaderCircle size={12} class="animate-spin" />}>
@@ -497,6 +546,8 @@ export default function ApprovalGateCard(props: { request: PermissionRequest }) 
                   props.request.permission !== "hoxi_computer" &&
                   props.request.permission !== "hoxi_schedule" &&
                   !grantUnavailable() &&
+                  !missingPatch() &&
+                  (!patchReason() || sessionClasses().length > 0) &&
                   (sessionClasses().length > 0 || !isDestructive() || props.request.permission === "doom_loop")
                 }
               >

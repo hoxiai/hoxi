@@ -34,8 +34,18 @@ class TaskAttention {
   final int taskId;
   final int approvalId;
   final DateTime? updatedAt;
+  final DateTime? expiresAt;
   final List<TaskAttentionAction> actions;
   final List<String> questionOptions;
+  final String questionText;
+  final String reasonCode;
+  final String sessionTitle;
+  final String projectName;
+  final bool isPatch;
+  final bool isPlanConsent;
+  final bool isComplexQuestion;
+  final bool canAnswerByVoice;
+  final bool allowsCustomVoiceAnswer;
 
   const TaskAttention({
     required this.id,
@@ -48,11 +58,47 @@ class TaskAttention {
     required this.approvalId,
     required this.updatedAt,
     required this.actions,
+    this.expiresAt,
     this.questionOptions = const [],
+    this.questionText = '',
+    this.reasonCode = '',
+    this.sessionTitle = '',
+    this.projectName = '',
+    this.isPatch = false,
+    this.isPlanConsent = false,
+    this.isComplexQuestion = false,
+    this.canAnswerByVoice = false,
+    this.allowsCustomVoiceAnswer = false,
   });
 
   bool get isQuestion =>
       id.startsWith('hoxi_question:') || type == 'question_pending';
+
+  bool get isCritical => severity == 'error';
+
+  /// Patch reviews, plan consents, and multi-part/freeform questions must be
+  /// completed inside the session rather than one-tap approved from a banner.
+  bool get requiresSessionReview =>
+      isPatch || isPlanConsent || isComplexQuestion;
+
+  static DateTime? _parseTimestamp(dynamic raw) {
+    if (raw is num && raw > 0) {
+      final ms = raw > 1000000000000 ? raw.toInt() : (raw * 1000).toInt();
+      return DateTime.fromMillisecondsSinceEpoch(ms);
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      final trimmed = raw.trim();
+      final asNum = num.tryParse(trimmed);
+      if (asNum != null && asNum > 0) {
+        final ms = asNum > 1000000000000
+            ? asNum.toInt()
+            : (asNum * 1000).toInt();
+        return DateTime.fromMillisecondsSinceEpoch(ms);
+      }
+      return DateTime.tryParse(trimmed);
+    }
+    return null;
+  }
 
   factory TaskAttention.fromJson(Map<String, dynamic> json) {
     final actions = json['actions'] as List<dynamic>? ?? const [];
@@ -66,7 +112,8 @@ class TaskAttention {
       sessionId: (json['sessionId'] as num?)?.toInt() ?? 0,
       taskId: (json['taskId'] as num?)?.toInt() ?? 0,
       approvalId: (json['approvalId'] as num?)?.toInt() ?? 0,
-      updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString()),
+      updatedAt: _parseTimestamp(json['updatedAt']),
+      expiresAt: _parseTimestamp(json['expiresAt'] ?? json['expires_at']),
       actions: actions
           .whereType<Map>()
           .map(
@@ -78,6 +125,23 @@ class TaskAttention {
           .map((e) => e.toString().trim())
           .where((s) => s.isNotEmpty)
           .toList(),
+      questionText: (json['questionText'] ?? '').toString(),
+      reasonCode: (json['reasonCode'] ?? json['reason_code'] ?? '')
+          .toString()
+          .trim(),
+      sessionTitle: (json['sessionTitle'] ?? json['session_title'] ?? '')
+          .toString()
+          .trim(),
+      projectName: (json['projectName'] ?? json['project_name'] ?? '')
+          .toString()
+          .trim(),
+      isPatch: json['isPatch'] == true || json['is_patch'] == true,
+      isPlanConsent: json['isPlanConsent'] == true,
+      isComplexQuestion:
+          json['isComplexQuestion'] == true ||
+          json['is_complex_question'] == true,
+      canAnswerByVoice: json['canAnswerByVoice'] == true,
+      allowsCustomVoiceAnswer: json['allowsCustomVoiceAnswer'] == true,
     );
   }
 }

@@ -137,6 +137,7 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
           : (prev?.runtime ?? _catalogAdapter.defaultCoreRuntime);
       final approvalPolicy = prev?.approvalPolicy ?? 'safe_auto';
       final hasPendingApproval = (pendingApprovalCounts[hoxiId] ?? 0) > 0;
+      final awaitingReply = map['awaitingReply'] == true && entry.parentHoxiId.isEmpty;
       final stage = hasPendingApproval
           ? 'awaiting_approval'
           : isBusy
@@ -144,7 +145,7 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
           : (!hasAuthoritativePending &&
                     _knownStageBySessionId[intId] == 'awaiting_approval'
                 ? 'awaiting_approval'
-                : 'idle');
+                : (awaitingReply ? 'awaiting_reply' : 'idle'));
       _knownStageBySessionId[intId] = stage;
       final hasDiff = diffStats.additions > 0 || diffStats.deletions > 0;
 
@@ -165,6 +166,7 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
         approvalPolicy: approvalPolicy,
         revertMessageId: _extractRevertMessageId(map),
         canSteer: _extractCanSteer(map, resolvedRuntime),
+        awaitingReply: awaitingReply,
         diffAdditions: hasDiff
             ? diffStats.additions
             : (prev?.diffAdditions ?? 0),
@@ -486,9 +488,13 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
           statusByDir[entry.queryDir]?[hoxiId] ??
           statusByDir[proj.workDir]?[hoxiId] ??
           (map['status'] ?? (map['busy'] == true ? 'busy' : '')).toString();
+      final hasAuthoritativeStatus =
+          statusByDir.containsKey(effectiveDir) ||
+          statusByDir.containsKey(entry.queryDir) ||
+          statusByDir.containsKey(proj.workDir);
       final rawBusy =
           isBusySessionStatusValue(rawStatus) ||
-          (!statusByDir.containsKey(effectiveDir) &&
+          (!hasAuthoritativeStatus &&
               isBusySessionStatusValue(_knownStageBySessionId[intId]));
       if (rawBusy) _startedUntilBySessionId.remove(intId);
       final isBusy =
@@ -526,11 +532,12 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
           ? prev.reasoningEffort
           : (rawEffort.isNotEmpty ? rawEffort : (prev?.reasoningEffort ?? ''));
       final approvalPolicy = prev?.approvalPolicy ?? 'safe_auto';
+      final awaitingReply = map['awaitingReply'] == true && entry.parentHoxiId.isEmpty;
       final stage = isBusy
           ? 'running'
           : (_knownStageBySessionId[intId] == 'awaiting_approval'
                 ? 'awaiting_approval'
-                : 'idle');
+                : (awaitingReply ? 'awaiting_reply' : 'idle'));
       _knownStageBySessionId[intId] = stage;
       final hasDiff = diffStats.additions > 0 || diffStats.deletions > 0;
       final nextRef = _HoxiSessionRef(
@@ -548,6 +555,7 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
         approvalPolicy: approvalPolicy,
         revertMessageId: _extractRevertMessageId(map),
         canSteer: _extractCanSteer(map, resolvedRuntime),
+        awaitingReply: awaitingReply,
         diffAdditions: hasDiff
             ? diffStats.additions
             : (prev?.diffAdditions ?? 0),

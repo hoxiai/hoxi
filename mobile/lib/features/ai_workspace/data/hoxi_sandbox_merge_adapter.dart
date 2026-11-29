@@ -62,6 +62,35 @@ extension HoxiSandboxMergeAdapter on HoxiWorkspaceAdapter {
     );
   }
 
+  Future<CodeSessionGitInfo?> getSessionGitInfo(int sessionId) async {
+    final ref = await _resolveSessionRef(sessionId);
+    if (ref.directory.isEmpty) return null;
+    final res = await _apiClient.get<Map<String, dynamic>>(
+      '/api/hoxi/worktree/status',
+      queryParameters: {
+        'sessionID': ref.hoxiId,
+        'directory': ref.directory,
+        'mergeReview': 'true',
+      },
+    );
+    final data = res.data;
+    if (data == null) return null;
+    final respSessionId = (data['sessionID'] ?? '').toString().trim();
+    if (respSessionId.isNotEmpty && respSessionId != ref.hoxiId) return null;
+    final info = CodeSessionGitInfo.fromHoxiWorktreeStatus(
+      data,
+      fallbackBranch: ref.branch,
+      fallbackIsolated: ref.toTarget().isIsolatedWorktree,
+    );
+    if (info.hasBranch && info.branch != ref.branch) {
+      final latest = _sessionsById[sessionId];
+      if (latest != null && latest.hoxiId == ref.hoxiId) {
+        _sessionsById[sessionId] = latest.copyWith(branch: info.branch);
+      }
+    }
+    return info;
+  }
+
   Future<CodeDeliveryJob> startDelivery(int sessionId) async {
     final ref = await _resolveSessionRef(sessionId);
     final job = await _gitAdapter.startDelivery(sessionId, ref.toTarget());

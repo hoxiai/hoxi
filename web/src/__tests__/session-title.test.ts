@@ -4,8 +4,8 @@ import { setWorkspace, workspace } from "../store/workspace";
 import { replaceSession } from "../store/workspace-sessions";
 import { renameSessionTitle } from "../store/session-lifecycle";
 import {
-  forgetSessionTitles, hasManualSessionTitle, isRedundantSubagentTitle, loadManualSessionTitles,
-  preserveSessionTitle, subagentDisplayTitle, summarizeAndRenameSession,
+  forgetSessionTitles, hasManualSessionTitle, isPlaceholderSessionTitle, isRedundantSubagentTitle,
+  loadManualSessionTitles, preserveSessionTitle, subagentDisplayTitle, summarizeAndRenameSession,
 } from "../store/session-title";
 import { t } from "../i18n";
 import { assertEqual, describe, it } from "./test-harness";
@@ -158,5 +158,45 @@ describe("Subagent titles", () => {
     const distinct = subagentDisplayTitle("Fix login", "Scan auth middleware", () => 1);
     assertEqual(distinct.label, "Scan auth middleware");
     assertEqual(distinct.redundant, false);
+  });
+
+  it("recognizes localized and cross-client placeholder session titles", () => {
+    for (const placeholder of [
+      "",
+      "   ",
+      "New Session",
+      "new session",
+      "New Thread",
+      "Codex Session",
+      "Hoxi Native Session",
+      "\u65b0\u4f1a\u8bdd",
+      "\u65b0\u5efa\u4f1a\u8bdd",
+      "\u65b0\u5bf9\u8bdd",
+      "\u65b0\u8bdd\u9898",
+      "\u65b0\u5efa\u8bdd\u9898",
+      "\u672a\u547d\u540d",
+      "\u672a\u547d\u540d\u4f1a\u8bdd",
+    ]) {
+      assertEqual(isPlaceholderSessionTitle(placeholder), true);
+    }
+    assertEqual(isPlaceholderSessionTitle("\u4fee\u590d\u624b\u673a\u7aef\u4f1a\u8bdd\u6807\u9898"), false);
+    assertEqual(isPlaceholderSessionTitle("Investigate tunnel rename"), false);
+  });
+
+  it("adopts newer authoritative server renames over cached desktop titles", async () => {
+    await withTitleFixture(async () => {
+      hoxiAPI.renameSession = async (sessionID, title) => ({
+        id: sessionID, title, titleUpdatedAt: 1000, directory: "/title-test", time: { created: 1, updated: 2 },
+      });
+      await renameSessionTitle(id, "Desktop manual");
+      assertEqual(workspace.sessions[0].title, "Desktop manual");
+      // Stale upstream update without a newer titleUpdatedAt stays ignored.
+      replaceSession({ ...workspace.sessions[0], title: "Stale upstream", titleUpdatedAt: 900 });
+      assertEqual(workspace.sessions[0].title, "Desktop manual");
+      // Authoritative rename from mobile with a newer titleUpdatedAt syncs desktop.
+      replaceSession({ ...workspace.sessions[0], title: "Mobile shared title", titleUpdatedAt: 2000 });
+      assertEqual(workspace.sessions[0].title, "Mobile shared title");
+      assertEqual(loadManualSessionTitles().get(id), "Mobile shared title");
+    });
   });
 });

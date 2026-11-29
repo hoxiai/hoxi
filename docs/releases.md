@@ -47,8 +47,12 @@ in the current user's certificate store. The Wails Windows post-build hook
 signs `Hoxi.exe` **before** NSIS embeds it. The build script signs a bundled
 sidecar, if present, and the final setup executable before checksums are made.
 An unset thumbprint produces unsigned development artifacts; do not publish
-them as update candidates. Existing unsigned installations (and changes of
-signing key) must bootstrap via a manually installed signed release.
+them as update candidates. Official Windows builds require the publisher
+thumbprint and verify both the installer and the exact signed executable
+inside the ZIP before either artifact is uploaded. Use the configured Windows
+signing runner for production instead of uploading unsigned cross-builds.
+Existing unsigned installations (and changes of signing key) must bootstrap
+via a manually installed signed release.
 
 ### Windows interactive acceptance
 

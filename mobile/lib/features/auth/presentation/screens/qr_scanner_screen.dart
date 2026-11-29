@@ -212,19 +212,10 @@ class _QRScannerScreenState extends ConsumerState<QRScannerScreen> {
     );
 
     return Scaffold(
-      backgroundColor: Colors.black,
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
         title: Text(
           _resolveTitle(context.l10n, isZh),
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-          ),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         actions: [
           if (widget.kind == null || widget.kind == NodeLinkKind.hoxi)
@@ -264,6 +255,7 @@ class _QRScannerScreenState extends ConsumerState<QRScannerScreen> {
             ),
       body: Stack(
         children: [
+          const Positioned.fill(child: ColoredBox(color: Colors.black)),
           MobileScanner(
             controller: _scannerController,
             onDetect: _handleBarcode,

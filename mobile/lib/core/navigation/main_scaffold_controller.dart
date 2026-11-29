@@ -57,8 +57,14 @@ class EngineeringSectionController extends Notifier<int> {
   static const int resourcesSegment = 2;
   static const int managementSegment = 3;
 
+  /// 默认工作台分段（国区纯运维控制台 `main_cn.dart` 默认落到主机监控 `monitorSegment`）。
+  static int defaultSegment =
+      const bool.fromEnvironment('HOXI_CN_CONSOLE_MODE', defaultValue: false)
+          ? monitorSegment
+          : codeSegment;
+
   @override
-  int build() => codeSegment;
+  int build() => defaultSegment;
 
   void setSegment(int segment) {
     state = segment;

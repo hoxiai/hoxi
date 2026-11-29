@@ -371,3 +371,70 @@ printf '{"type":"step_finish","sessionID":"ses_oc_cli_resumed","part":{"reason":
 	assertHasText("ses_cdx_restart", "CODEX_RESUMED_OK")
 	assertHasText("ses_oc_cli_restart", "OPENCODE_CLI_RESUMED_OK")
 }
+
+func TestCLIFirstPromptPersistsDerivedTitle(t *testing.T) {
+	ws, storeDir := t.TempDir(), t.TempDir()
+	binDir := t.TempDir()
+	stubBin := execstub.Write(t, binDir, "codex-stub",
+		`printf '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}\n'`+"\n",
+	)
+	svc := NewService(ws, nil, nil, storeDir)
+	t.Cleanup(svc.CloseAll)
+
+	for _, tc := range []struct {
+		name         string
+		runtime      string
+		initialTitle string
+	}{
+		{"chinese placeholder", string(RuntimeCodex), "新会话"},
+		{"runtime default placeholder", string(RuntimeClaudeCode), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, status, err := svc.CreateSession(CreateSessionRequest{
+				Runtime:     tc.runtime,
+				Title:       tc.initialTitle,
+				Directory:   ws,
+				SandboxMode: "local",
+			}, ws)
+			if err != nil || status != http.StatusOK {
+				t.Fatalf("CreateSession: %d %v", status, err)
+			}
+			ch, unsub := svc.Subscribe(info.ID)
+			t.Cleanup(unsub)
+
+			rec, ok := svc.store.Get(info.ID)
+			if !ok {
+				t.Fatalf("session %s missing", info.ID)
+			}
+			const wantTitle = "排查手机端新建话题标题"
+			userInfo := MessageInfo{ID: "msg_u_1", SessionID: info.ID, Role: "user", Time: MessageTime{Created: 1}}
+			parts := []MessagePart{{ID: "prt_u_1", SessionID: info.ID, MessageID: "msg_u_1", Type: "text", Text: wantTitle + "\n细节说明"}}
+			if err := svc.startTurnProcess(rec, stubBin, "build", "m", "", wantTitle, userInfo, parts, parts, "msg_a_1"); err != nil {
+				t.Fatalf("startTurnProcess: %v", err)
+			}
+			if persisted, ok := NewStore(storeDir).Meta(info.ID); !ok || persisted.Title != wantTitle {
+				t.Fatalf("persisted title = %q, want %q", persisted.Title, wantTitle)
+			}
+			gotUpdate := false
+			deadline := time.After(5 * time.Second)
+			for idle := false; !idle; {
+				select {
+				case event := <-ch:
+					switch event.Type {
+					case "session.updated":
+						si, _ := event.Properties["info"].(SessionInfo)
+						gotUpdate = gotUpdate || si.Title == wantTitle
+					case "session.status":
+						st, _ := event.Properties["status"].(SessionStatus)
+						idle = st.Type == "idle"
+					}
+				case <-deadline:
+					t.Fatal("CLI turn never reached idle")
+				}
+			}
+			if !gotUpdate {
+				t.Fatal("first CLI prompt did not broadcast session.updated with derived title")
+			}
+		})
+	}
+}

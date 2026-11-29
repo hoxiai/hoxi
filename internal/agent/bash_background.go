@@ -43,7 +43,7 @@ type BackgroundProcStatus struct {
 // cleanup when the owning session is deleted or the host shuts down.
 type BackgroundCommandManager interface {
 	Start(ctx context.Context, dir, command string) (BackgroundProcStatus, error)
-	Output(ctx context.Context, procID string, wait time.Duration) (BackgroundProcStatus, error)
+	Output(ctx context.Context, procID string, wait time.Duration, waitForExit bool) (BackgroundProcStatus, error)
 	Stop(ctx context.Context, procID string) (BackgroundProcStatus, error)
 	List(ctx context.Context) ([]BackgroundProcStatus, error)
 }
@@ -324,7 +324,7 @@ func (s *fallbackSessionBgStore) Start(ctx context.Context, dir, command string)
 	}, nil
 }
 
-func (s *fallbackSessionBgStore) Output(ctx context.Context, procID string, wait time.Duration) (BackgroundProcStatus, error) {
+func (s *fallbackSessionBgStore) Output(ctx context.Context, procID string, wait time.Duration, waitForExit bool) (BackgroundProcStatus, error) {
 	job, err := s.lookup(procID)
 	if err != nil {
 		return BackgroundProcStatus{}, err
@@ -341,8 +341,11 @@ func (s *fallbackSessionBgStore) Output(ctx context.Context, procID string, wait
 			running := job.running
 			ch := job.notify
 			job.mu.Unlock()
-			if hasUnread || !running {
+			if !running || (!waitForExit && hasUnread) {
 				break
+			}
+			if waitForExit {
+				ch = job.settledDone
 			}
 			select {
 			case <-ctx.Done():
@@ -484,6 +487,14 @@ func (j *fallbackBgJob) stop() {
 	}
 }
 
+func backgroundStatusMetadata(st BackgroundProcStatus) map[string]any {
+	meta := map[string]any{"procId": st.ProcID, "running": st.Running}
+	if !st.Running {
+		meta["exitCode"] = st.ExitCode
+	}
+	return meta
+}
+
 func formatBackgroundStatusReport(verb string, st BackgroundProcStatus) string {
 	state := fmt.Sprintf("exited (code %d)", st.ExitCode)
 	if st.Running {
@@ -491,6 +502,9 @@ func formatBackgroundStatusReport(verb string, st BackgroundProcStatus) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[background %s] procId=%s status=%s command=%q", verb, st.ProcID, state, st.Command)
+	if st.Running && verb == "output" {
+		b.WriteString("\nNo exit status yet.")
+	}
 	if st.Truncated {
 		b.WriteString("\n(earlier buffered output was truncated at 256 KiB)")
 	}

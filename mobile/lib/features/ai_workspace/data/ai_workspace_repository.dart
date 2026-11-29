@@ -15,6 +15,7 @@ import '../models/code_workspace_file.dart';
 import '../models/code_delivery_job.dart';
 import '../models/code_execution_run_detail.dart';
 import '../models/code_git_review.dart';
+import '../models/code_session_git_info.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_project_terminal_session.dart';
 import '../models/code_session_recovery.dart';
@@ -32,28 +33,17 @@ const _qualityCheckReceiveTimeout = Duration(seconds: 630);
 /// 负责读取服务器目录、执行远程 AI 任务等 API 交互
 /// 只有隔离 Worktree 会话才能交付；创建入口已按隔离能力把关，默认与桌面端一致使用隔离。
 Map<String, dynamic> codeSessionCreateBody({
-  required int projectId,
-  required String executorId,
-  required String approvalPolicy,
-  String title = '',
-  bool isolated = true,
-  String model = '',
-}) {
-  return {
-    'title': title,
-    'workDir': '',
-    'projectId': projectId,
-    'executorId': executorId,
-    'approvalPolicy': approvalPolicy,
-    'isolated': isolated,
-    if (model.trim().isNotEmpty) 'model': model.trim(),
-  };
-}
+  required int projectId, required String executorId, required String approvalPolicy,
+  String title = '', bool isolated = true, String model = '',
+}) => {
+  'title': title, 'workDir': '', 'projectId': projectId,
+  'executorId': executorId, 'approvalPolicy': approvalPolicy, 'isolated': isolated,
+  if (model.trim().isNotEmpty) 'model': model.trim(),
+};
 
 /// 服务端只接受与评审一致的交付，reviewRevision 来自交付前的结果评审。
-Map<String, dynamic> codeDeliveryMergeBody(String reviewRevision) {
-  return {'confirm': true, 'reviewRevision': reviewRevision};
-}
+Map<String, dynamic> codeDeliveryMergeBody(String reviewRevision) =>
+    {'confirm': true, 'reviewRevision': reviewRevision};
 
 class AiWorkspaceRepository {
   final ApiClient _apiClient;
@@ -66,9 +56,14 @@ class AiWorkspaceRepository {
   bool get _isHoxi => StorageService.isActiveHoxi;
   bool get _isBusinessService => StorageService.isActiveBusinessService;
 
-  Future<List<CodeProject>> getProjects() async {
+  Future<List<CodeProject>> getProjects() => _loadProjects();
+
+  Future<List<CodeProject>> getRegisteredProjects() =>
+      _loadProjects(allowRootFallback: false);
+
+  Future<List<CodeProject>> _loadProjects({bool allowRootFallback = true}) async {
     if (_isBusinessService) return const [];
-    if (_isHoxi) return _hoxiAdapter.getProjects();
+    if (_isHoxi) return _hoxiAdapter.getProjects(allowRootFallback: allowRootFallback);
     const limit = 100;
     final projects = <CodeProject>[];
     for (var page = 1; ; page++) {
@@ -104,9 +99,7 @@ class AiWorkspaceRepository {
   }
 
   Future<CodeProjectTerminalSession> openProjectTerminal(int projectId) async {
-    if (_isHoxi) {
-      throw UnsupportedError('Project terminal is not supported on Hoxi Desktop remote nodes');
-    }
+    if (_isHoxi) return _hoxiAdapter.openProjectTerminal(projectId);
     final response = await _apiClient.post<Map<String, dynamic>>(
       '/api/code/projects/$projectId/terminal',
       data: const <String, dynamic>{},
@@ -242,6 +235,14 @@ class AiWorkspaceRepository {
     if (_isHoxi) _hoxiAdapter.markSessionStage(sessionId, stage);
   }
 
+  void markSessionAwaitingReply(int sessionId, bool awaiting) {
+    if (_isHoxi) _hoxiAdapter.markSessionAwaitingReply(sessionId, awaiting);
+  }
+
+  Future<AiDevSession> dismissAwaitingReply(int sessionId) => _isHoxi
+      ? _hoxiAdapter.dismissAwaitingReply(sessionId)
+      : throw UnsupportedError('dismissAwaitingReply requires Hoxi');
+
   void clearSessionBusyGrace(int sessionId) {
     if (_isHoxi) _hoxiAdapter.clearSessionBusyGrace(sessionId);
   }
@@ -367,6 +368,12 @@ class AiWorkspaceRepository {
     if (_isHoxi) return _hoxiAdapter.getGitStatus(sessionId);
     final response = await _apiClient.get<Map<String, dynamic>>('/api/code/sessions/$sessionId/git/status');
     return CodeGitStatus.fromJson(response.data ?? const <String, dynamic>{});
+  }
+
+  Future<CodeSessionGitInfo?> getSessionGitInfo(int sessionId) async {
+    if (_isBusinessService) return null;
+    if (_isHoxi) return _hoxiAdapter.getSessionGitInfo(sessionId);
+    return CodeSessionGitInfo.fromCodeGitStatus(await getGitStatus(sessionId));
   }
 
   Future<CodeGitDiff> getGitDiff({
@@ -635,27 +642,30 @@ class AiWorkspaceRepository {
     return (messages: const <ChatMessage>[], oldestTurnId: '', hasMore: false);
   }
 
-  Future<({String hoxiSessionId, String directory})?> resolveHoxiSessionTarget(
-    int sessionId,
-  ) async {
-    if (_isHoxi) return _hoxiAdapter.resolveSessionTargetInfo(sessionId);
-    return null;
+  ({String hoxiSessionId, String directory})? peekHoxiSessionTarget(int sessionId) =>
+      runtimeType == AiWorkspaceRepository && _isHoxi
+          ? _hoxiAdapter.peekSessionTargetInfo(sessionId)
+          : null;
+
+  void seedKnownHoxiSession(AiDevSession session, {required String hoxiSessionId}) {
+    if (runtimeType == AiWorkspaceRepository && _isHoxi) {
+      _hoxiAdapter.seedKnownSessionRef(session, hoxiSessionId: hoxiSessionId);
+    }
   }
 
+  Future<({bool exists, bool archived})?> probeDirectSessionStatus(int sessionId) async =>
+      runtimeType == AiWorkspaceRepository && _isHoxi
+          ? _hoxiAdapter.probeDirectSessionStatus(sessionId)
+          : null;
+
+  Future<({String hoxiSessionId, String directory})?> resolveHoxiSessionTarget(int sessionId) async =>
+      _isHoxi ? _hoxiAdapter.resolveSessionTargetInfo(sessionId) : null;
+
   Future<HoxiRequestInspectResult?> inspectPromptRequest({
-    required String clientRequestId,
-    required String hoxiSessionId,
-    required String directory,
-  }) async {
-    if (_isHoxi) {
-      return _hoxiAdapter.inspectPromptRequest(
-        clientRequestId: clientRequestId,
-        hoxiSessionId: hoxiSessionId,
-        directory: directory,
-      );
-    }
-    return null;
-  }
+    required String clientRequestId, required String hoxiSessionId, required String directory,
+  }) async => _isHoxi
+      ? _hoxiAdapter.inspectPromptRequest(clientRequestId: clientRequestId, hoxiSessionId: hoxiSessionId, directory: directory)
+      : null;
 
   Future<void> stopSession(int sessionId, {String? clientRequestId}) async {
     if (_isHoxi) return _hoxiAdapter.stopSession(sessionId, clientRequestId: clientRequestId);
@@ -777,17 +787,13 @@ class AiWorkspaceRepository {
 }
 
 Map<String, dynamic> buildCodeInstructionRequest({
-  required String command,
-  required bool autoPreview,
-  required bool requireApproval,
-  NodeSkillSelection? skillSelection,
-  String? clientRequestId,
+  required String command, required bool autoPreview, required bool requireApproval,
+  NodeSkillSelection? skillSelection, String? clientRequestId,
 }) {
   final reqId = clientRequestId?.trim() ?? '';
   return {
-    'content': command, 'allowCode': true,
-    'autoPreview': autoPreview, 'requireApproval': requireApproval,
-    'analysisOnly': false,
+    'content': command, 'allowCode': true, 'autoPreview': autoPreview,
+    'requireApproval': requireApproval, 'analysisOnly': false,
     if (skillSelection != null) 'skillSelection': skillSelection.toJson(),
     if (reqId.isNotEmpty) 'clientRequestId': reqId,
   };

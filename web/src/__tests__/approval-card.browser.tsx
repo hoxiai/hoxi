@@ -134,6 +134,41 @@ export async function runBrowserTest(): Promise<string[]> {
     }
     results.push(s.always ? `${s.name} offers "${s.always}"` : `${s.name} offers no session grant${s.hint ? " and says why" : ""}`);
   }
+  setWorkspace("sessions", [{ id: "ses_patch", title: "Patch", directory: "/project-a", time: { created: 1, updated: 1 } }]);
+  for (const mode of ["local", "isolated"]) {
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const req: PermissionRequest = {
+      id: "per_rnr_patch", sessionID: "ses_patch", permission: "edit", patterns: ["/project-b/file"], always: [],
+      metadata: {tool: "apply_patch", nativePatchReason: "patch_external", patchWorkspace: mode, filepath: "/project-b/file", patchRemoves: true, args: {patch: "*** Delete File: ../project-b/file\n"}},
+    };
+    const dispose = render(() => <ApprovalGateCard request={req} />, el);
+    await frame();
+    check(el.textContent?.includes(t(mode === "local" ? "approval.patchOutsideWorkspace" : "approval.patchOutsideWorktree")), "missing patch scope reason");
+    check(el.textContent?.includes(t("approval.patchRemovesFile")), "missing secondary removal reason");
+    check(el.querySelector("details pre")?.textContent === req.metadata.args.patch, "patch preview is not exact");
+    const action = Array.from(el.querySelectorAll("button")).find((b) => b.textContent === t("approval.managePatchFolders"));
+    check(Boolean(action) === (mode === "local"), "wrong workspace action");
+    if (action) {
+      action.click();
+      check(workspace.workspaceModalMode === "edit" && workspace.editingWorkspaceDir === "/project-a", "must edit the requesting workspace, not the patch target");
+    }
+    check(!buttonLabels(el).includes(t("approval.allowAlways")), "patch must not offer a misleading grant");
+    dispose();
+    el.remove();
+    results.push(`${mode} patch explains workspace boundary`);
+  }
+  const multi = document.createElement("div");
+  document.body.appendChild(multi);
+  const files = ["/repo/.agents/skills/a.md", "/repo/.agents/skills/b.md"];
+  const dispose = render(() => <ApprovalGateCard request={{id: "per_rnr_multi", sessionID: "ses_patch", permission: "edit", always: [], patterns: files,
+    metadata: {tool: "apply_patch", nativePatchReason: "patch_protected", args: {patch: "text"}, hoxiGrantClasses: files.map((f) => `file:${f}`)},
+  }} />, multi);
+  await frame();
+  check(buttonLabels(multi).includes(t("approval.allowSessionFiles", {count: 2})), "multi-file grant used a singular label");
+  check(files.every((f) => Array.from(multi.querySelectorAll("li")).some((row) => row.textContent?.includes(f))), "grant paths not visible");
+  dispose(); multi.remove();
+  results.push("multi-file grant shows count and exact scope");
 
   // QuickApprovalPopover: in-place background review without leaving active session
   const anchor = document.createElement("button");

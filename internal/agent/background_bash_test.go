@@ -55,6 +55,7 @@ func TestBashBackgroundLifecycleIncrementalOutputAndSessionIsolation(t *testing.
 	sseDone := "data: {\"choices\":[{\"delta\":{\"content\":\"all verified\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n"
 
 	outputs := map[string]string{}
+	var pollMeta map[string]any
 	sc := &stubStreamClient{proto: llm.ProtocolOpenAI, responses: []string{sse1, sse2, sse3, sseDone}}
 	if err := agent.NewDefaultEngine(sc).RunTurn(context.Background(), agent.TurnRequest{
 		SessionID:   "ses_bg_main",
@@ -66,6 +67,9 @@ func TestBashBackgroundLifecycleIncrementalOutputAndSessionIsolation(t *testing.
 		Sink: agent.EventSinkFunc(func(evt agent.EngineEvent) {
 			if evt.Kind == agent.EngineToolCompleted {
 				outputs[evt.CallID] = evt.Text
+				if evt.CallID == "c_poll" {
+					pollMeta = evt.Metadata
+				}
 			}
 		}),
 	}); err != nil {
@@ -79,6 +83,9 @@ func TestBashBackgroundLifecycleIncrementalOutputAndSessionIsolation(t *testing.
 	combined := outputs["c_start"] + "\n" + outputs["c_poll"]
 	if !strings.Contains(combined, "REQUEST_HANDLED_200") {
 		t.Fatalf("expected incremental output to capture REQUEST_HANDLED_200, got start=%q poll=%q", outputs["c_start"], outputs["c_poll"])
+	}
+	if _, hasExitCode := pollMeta["exitCode"]; hasExitCode || pollMeta["running"] != true || !strings.Contains(outputs["c_poll"], "No exit status yet.") {
+		t.Fatalf("poll of a live server must not advertise an exit: %+v, %q", pollMeta, outputs["c_poll"])
 	}
 	if !strings.Contains(outputs["c_list"], "bg_1: running") {
 		t.Fatalf("expected list output to show bg_1 running, got: %q", outputs["c_list"])

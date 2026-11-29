@@ -157,11 +157,14 @@ class HoxiRequestLedgerHelper {
     required String kind,
     required String scope,
     String directory = '',
+    bool includeTurnResult = false,
+    bool Function()? isCurrent,
     Duration retryDelay = const Duration(milliseconds: 220),
   }) async {
     final cid = clientRequestId.trim();
     if (cid.isEmpty || scope.trim().isEmpty) return null;
     for (var attempt = 0; attempt < 2; attempt++) {
+      if (isCurrent?.call() == false) return null;
       try {
         final res = await apiClient.get<Map<String, dynamic>>(
           '/api/hoxi/requests/${Uri.encodeComponent(cid)}',
@@ -169,6 +172,7 @@ class HoxiRequestLedgerHelper {
             'kind': kind,
             'scope': scope.trim(),
             if (directory.trim().isNotEmpty) 'directory': directory.trim(),
+            if (includeTurnResult && kind == 'prompt') 'turnResult': '1',
           },
         );
         if (res.data != null) {

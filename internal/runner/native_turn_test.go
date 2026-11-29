@@ -570,6 +570,50 @@ func TestNativeTurnPropagatesCostSeedsTodosAndPermissions(t *testing.T) {
 	}
 }
 
+func TestNativeFirstPromptPersistsListTitle(t *testing.T) {
+	ws, storeDir := t.TempDir(), t.TempDir()
+	svc := NewService(ws, nil, nil, storeDir)
+	t.Cleanup(svc.CloseAll)
+	svc.SetNativeEngine(&captureNativeEngine{gotReq: make(chan NativeTurnRequest, 2)})
+	session := createSandboxSession(t, svc, string(RuntimeNative), ws, "local")
+	ch, unsub := svc.Subscribe(session.ID)
+	t.Cleanup(unsub)
+
+	const title = "修复移动端会话标题"
+	for i, text := range []string{"\n" + title + "\n附加说明", "另一条消息不能覆盖标题"} {
+		status, err := svc.startPrompt(context.Background(), session.ID, ws, PromptRequest{
+			Text: text, Model: &PromptModel{ProviderID: "offline", ModelID: "offline"},
+		})
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("submit: %d %v", status, err)
+		}
+		// Check persisted metadata before any list or detail request can repair it.
+		if rec, ok := NewStore(storeDir).Meta(session.ID); !ok || rec.Title != title {
+			t.Fatalf("reopened title = %q, want %q", rec.Title, title)
+		}
+		gotUpdate := false
+		deadline := time.After(5 * time.Second)
+		for idle := false; !idle; {
+			select {
+			case event := <-ch:
+				switch event.Type {
+				case "session.updated":
+					info, _ := event.Properties["info"].(SessionInfo)
+					gotUpdate = gotUpdate || info.Title == title
+				case "session.status":
+					status, _ := event.Properties["status"].(SessionStatus)
+					idle = status.Type == "idle"
+				}
+			case <-deadline:
+				t.Fatal("native turn never reached idle")
+			}
+		}
+		if i == 0 && !gotUpdate {
+			t.Fatal("first prompt did not advertise the saved title")
+		}
+	}
+}
+
 func TestNativeTurnsReplayStablePrefixAndDeliverHandoffMemory(t *testing.T) {
 	ws := t.TempDir()
 	p := hoxipaths.ProjectMemoryFile(ws)

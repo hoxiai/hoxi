@@ -100,6 +100,71 @@ func TestConversationListMergesOwnersAndHidesEngineHandles(t *testing.T) {
 	}
 }
 
+func TestTunnelConversationListRepairsColdNativeTitles(t *testing.T) {
+	root, storeDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOXI_SESSION_STORE_DIR", storeDir)
+	seed := runner.NewStore(storeDir)
+	const placeholder = "Hoxi Native Session"
+	legacyTurns := []runner.MessageTurn{
+		{Info: runner.MessageInfo{ID: "msg_a", Role: "assistant"}, Parts: []runner.MessagePart{{ID: "prt_a", MessageID: "msg_a", Type: "text", Text: "Not the title"}}},
+		{Info: runner.MessageInfo{ID: "msg_u", Role: "user"}, Parts: []runner.MessagePart{{ID: "prt_u", MessageID: "msg_u", Type: "text", Text: "\n  修复会话列表标题\n后续内容"}}},
+	}
+	for _, rec := range []runner.SessionRecord{
+		{ID: "ses_nat_legacy", Runtime: "native", Title: placeholder, UpdatedAt: 10, Turns: legacyTurns},
+		{ID: "ses_cld_legacy", Runtime: "claude-code", Title: "Claude Code Session", UpdatedAt: 15, Turns: legacyTurns},
+		{ID: "ses_cdx_cn_placeholder", Runtime: "codex", Title: "新会话", UpdatedAt: 12, Turns: legacyTurns},
+		{ID: "ses_nat_named", Runtime: "native", Title: "My custom title", UpdatedAt: 20, Turns: legacyTurns},
+		{ID: "ses_nat_empty", Runtime: "native", Title: placeholder, UpdatedAt: 5},
+	} {
+		rec.ProjectDir, rec.WorktreePath, rec.SandboxMode = root, root, "local"
+		if err := seed.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := seed.Put(runner.SessionRecord{
+		ID: "ses_cld_direct", Runtime: "claude-code", Title: "新会话", UpdatedAt: 1,
+		ProjectDir: root, WorktreePath: root, SandboxMode: "local", Turns: legacyTurns,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gw := New(0, "", root, nil, nil)
+	t.Cleanup(gw.CloseBrowser)
+	t.Cleanup(gw.runner.CloseAll)
+
+	singleRes := httptest.NewRecorder()
+	gw.serveTunnelRequest(singleRes, localRequest(http.MethodGet, "/api/hoxi/sessions/ses_cld_direct?directory="+url.QueryEscape(root), nil))
+	var single runner.SessionInfo
+	if err := json.Unmarshal(singleRes.Body.Bytes(), &single); err != nil || singleRes.Code != http.StatusOK || single.Title != "修复会话列表标题" {
+		t.Fatalf("GET single session did not repair Chinese placeholder title: %d %s (%v)", singleRes.Code, singleRes.Body.String(), err)
+	}
+
+	res := httptest.NewRecorder()
+	gw.serveTunnelRequest(res, localRequest(http.MethodGet, "/api/hoxi/sessions?directory="+url.QueryEscape(root), nil))
+	var list []runner.SessionInfo
+	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil || res.Code != http.StatusOK || len(list) != 6 {
+		t.Fatalf("GET sessions: %d %s (%v)", res.Code, res.Body.String(), err)
+	}
+	byID := map[string]runner.SessionInfo{}
+	for _, item := range list {
+		byID[item.ID] = item
+	}
+	if byID["ses_nat_named"].Title != "My custom title" ||
+		byID["ses_nat_legacy"].Title != "修复会话列表标题" || byID["ses_nat_legacy"].Time.Updated != 10 ||
+		byID["ses_cld_legacy"].Title != "修复会话列表标题" || byID["ses_cld_legacy"].Time.Updated != 15 ||
+		byID["ses_cdx_cn_placeholder"].Title != "修复会话列表标题" || byID["ses_cdx_cn_placeholder"].Time.Updated != 12 ||
+		byID["ses_nat_empty"].Title != placeholder {
+		t.Fatalf("unexpected session summaries: %+v", list)
+	}
+	for _, id := range []string{"ses_nat_legacy", "ses_cld_legacy", "ses_cdx_cn_placeholder", "ses_cld_direct"} {
+		if gw.runner.Store().IsTurnsLoaded(id) {
+			t.Fatalf("listing hydrated legacy chat history for %s", id)
+		}
+		if rec, ok := runner.NewStore(storeDir).Meta(id); !ok || rec.Title != "修复会话列表标题" {
+			t.Fatalf("reopening store lost title for %s: %+v", id, rec)
+		}
+	}
+}
+
 func TestConversationRoutesToOwningBackend(t *testing.T) {
 	gw, calls := newConversationGateway(t)
 

@@ -818,6 +818,24 @@ abstract class AppLocalizations {
   /// **'Failed'**
   String get codeWsStageFailed;
 
+  /// No description provided for @codeWsStageAwaitingReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm'**
+  String get codeWsStageAwaitingReply;
+
+  /// No description provided for @codeWsAwaitingReplyBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'AI is waiting for your confirmation before continuing'**
+  String get codeWsAwaitingReplyBanner;
+
+  /// No description provided for @codeWsAwaitingReplyDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark handled'**
+  String get codeWsAwaitingReplyDismiss;
+
   /// No description provided for @codeWsChatRefresh.
   ///
   /// In en, this message translates to:
@@ -1027,6 +1045,96 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Failed to open the development session'**
   String get codeWsAttentionOpenFailed;
+
+  /// No description provided for @codeWsApprovalOverlayPill.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 approval pending} other{{count} approvals pending}}'**
+  String codeWsApprovalOverlayPill(int count);
+
+  /// No description provided for @codeWsApprovalOverlayPillAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Review'**
+  String get codeWsApprovalOverlayPillAction;
+
+  /// No description provided for @codeWsApprovalOverlayExpand.
+  ///
+  /// In en, this message translates to:
+  /// **'Show full command'**
+  String get codeWsApprovalOverlayExpand;
+
+  /// No description provided for @codeWsApprovalOverlayCollapse.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse'**
+  String get codeWsApprovalOverlayCollapse;
+
+  /// No description provided for @codeWsApprovalOverlayViewAll.
+  ///
+  /// In en, this message translates to:
+  /// **'View all ({count})'**
+  String codeWsApprovalOverlayViewAll(int count);
+
+  /// No description provided for @codeWsApprovalOverlayMoreCount.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} more'**
+  String codeWsApprovalOverlayMoreCount(int count);
+
+  /// No description provided for @codeWsApprovalOverlayOpenSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Open session'**
+  String get codeWsApprovalOverlayOpenSession;
+
+  /// No description provided for @codeWsApprovalOverlayReviewPatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Review patch'**
+  String get codeWsApprovalOverlayReviewPatch;
+
+  /// No description provided for @codeWsApprovalOverlayAnswerInSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Answer in session'**
+  String get codeWsApprovalOverlayAnswerInSession;
+
+  /// No description provided for @codeWsApprovalOverlayCriticalBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'High risk'**
+  String get codeWsApprovalOverlayCriticalBadge;
+
+  /// No description provided for @codeWsApprovalOverlayCriticalConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve high-risk action?'**
+  String get codeWsApprovalOverlayCriticalConfirmTitle;
+
+  /// No description provided for @codeWsApprovalOverlayCriticalConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm you have reviewed the full action below before running it on your node:'**
+  String get codeWsApprovalOverlayCriticalConfirmHint;
+
+  /// No description provided for @codeWsApprovalOverlayTimedOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Timed out'**
+  String get codeWsApprovalOverlayTimedOut;
+
+  /// No description provided for @codeWsApprovalOverlayList.
+  ///
+  /// In en, this message translates to:
+  /// **'All pending'**
+  String get codeWsApprovalOverlayList;
+
+  /// No description provided for @codeWsApprovalOverlayMinimize.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize'**
+  String get codeWsApprovalOverlayMinimize;
 
   /// No description provided for @codeWsInstructionClosedHint.
   ///
@@ -2318,6 +2426,132 @@ abstract class AppLocalizations {
   /// **'Save failed. Review the error and try again.'**
   String get gitReviewSaveFailed;
 
+  /// No description provided for @codeWsGitBranchSheetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Git branch & workspace'**
+  String get codeWsGitBranchSheetTitle;
+
+  /// No description provided for @codeWsGitBranchLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Current branch'**
+  String get codeWsGitBranchLabel;
+
+  /// No description provided for @codeWsGitBranchCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy branch name'**
+  String get codeWsGitBranchCopy;
+
+  /// No description provided for @codeWsGitBranchCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch name copied'**
+  String get codeWsGitBranchCopied;
+
+  /// No description provided for @codeWsGitModeWorktree.
+  ///
+  /// In en, this message translates to:
+  /// **'Isolated Worktree'**
+  String get codeWsGitModeWorktree;
+
+  /// No description provided for @codeWsGitModeLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Local workspace'**
+  String get codeWsGitModeLocal;
+
+  /// No description provided for @codeWsGitStatusLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Working tree'**
+  String get codeWsGitStatusLabel;
+
+  /// No description provided for @codeWsGitStatusDirty.
+  ///
+  /// In en, this message translates to:
+  /// **'Uncommitted changes'**
+  String get codeWsGitStatusDirty;
+
+  /// No description provided for @codeWsGitStatusClean.
+  ///
+  /// In en, this message translates to:
+  /// **'Clean'**
+  String get codeWsGitStatusClean;
+
+  /// No description provided for @codeWsGitStatusUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Live Git status unavailable'**
+  String get codeWsGitStatusUnavailable;
+
+  /// No description provided for @codeWsGitTargetBranch.
+  ///
+  /// In en, this message translates to:
+  /// **'Target branch'**
+  String get codeWsGitTargetBranch;
+
+  /// No description provided for @codeWsGitHeadCommit.
+  ///
+  /// In en, this message translates to:
+  /// **'HEAD commit'**
+  String get codeWsGitHeadCommit;
+
+  /// No description provided for @codeWsGitCommitsAhead.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} ahead'**
+  String codeWsGitCommitsAhead(int count);
+
+  /// No description provided for @codeWsGitCommitsBehind.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} behind'**
+  String codeWsGitCommitsBehind(int count);
+
+  /// No description provided for @codeWsGitWorkDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace path'**
+  String get codeWsGitWorkDir;
+
+  /// No description provided for @codeWsGitSourceDir.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository path'**
+  String get codeWsGitSourceDir;
+
+  /// No description provided for @codeWsGitPathCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Path copied'**
+  String get codeWsGitPathCopied;
+
+  /// No description provided for @codeWsGitRepositories.
+  ///
+  /// In en, this message translates to:
+  /// **'Repositories'**
+  String get codeWsGitRepositories;
+
+  /// No description provided for @codeWsGitOpenReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Review Git changes'**
+  String get codeWsGitOpenReview;
+
+  /// No description provided for @codeWsGitRefreshStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Git status'**
+  String get codeWsGitRefreshStatus;
+
+  /// No description provided for @codeWsGitBranchTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'View Git branch details'**
+  String get codeWsGitBranchTooltip;
+
   /// No description provided for @codeFlowTitle.
   ///
   /// In en, this message translates to:
@@ -2657,18 +2891,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Copied'**
   String get commonCopied;
-
-  /// No description provided for @chatReportAction.
-  ///
-  /// In en, this message translates to:
-  /// **'Report'**
-  String get chatReportAction;
-
-  /// No description provided for @chatReportedBadge.
-  ///
-  /// In en, this message translates to:
-  /// **'Reported'**
-  String get chatReportedBadge;
 
   /// No description provided for @contextQuoteLabel.
   ///

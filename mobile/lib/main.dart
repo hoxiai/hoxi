@@ -8,6 +8,7 @@ import 'core/navigation/navigation_guard.dart';
 import 'core/storage/storage_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_mode_controller.dart';
+import 'features/ai_workspace/presentation/widgets/code_approval_floating_overlay.dart';
 import 'features/auth/models/node_link_kind.dart';
 
 /// Hoxi Mobile 开源版轻量入口（仅包含 Hoxi 桌面端 / GoPanel 节点连接与 AI 编码工作台）。
@@ -58,19 +59,21 @@ class HoxiOssApp extends ConsumerWidget {
         routerConfig: OssAppRouter.router,
         builder: (context, child) => OssThemeSync(
           themeMode: themeMode,
-          child: bootFuture == null
-              ? (child ?? const SizedBox.shrink())
-              : FutureBuilder<void>(
-                  future: bootFuture,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const Scaffold(
-                        body: Center(child: CircularProgressIndicator()),
-                      );
-                    }
-                    return child ?? const SizedBox.shrink();
-                  },
-                ),
+          child: CodeApprovalFloatingOverlay(
+            child: bootFuture == null
+                ? (child ?? const SizedBox.shrink())
+                : FutureBuilder<void>(
+                    future: bootFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Scaffold(
+                          body: Center(child: CircularProgressIndicator()),
+                        );
+                      }
+                      return child ?? const SizedBox.shrink();
+                    },
+                  ),
+          ),
         ),
       ),
     );

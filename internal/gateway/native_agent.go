@@ -203,12 +203,16 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	if req.PermissionHook != nil {
 		permHook = func(ctx context.Context, pr agent.PermissionRequest) error {
 			return req.PermissionHook(ctx, runner.NativePermissionRequest{
-				SessionID: pr.SessionID,
-				CallID:    pr.CallID,
-				ToolName:  pr.ToolName,
-				Input:     pr.Input,
-				IsRead:    pr.IsRead,
-				ForceAsk:  pr.ForceAsk,
+				PatchTargets:     pr.PatchTargets,
+				PatchRealTargets: pr.PatchRealTargets,
+				PatchBody:        pr.PatchBody,
+				PatchRemoves:     pr.PatchRemoves,
+				SessionID:        pr.SessionID,
+				CallID:           pr.CallID,
+				ToolName:         pr.ToolName,
+				Input:            pr.Input,
+				IsRead:           pr.IsRead,
+				ForceAsk:         pr.ForceAsk,
 			})
 		}
 	}
@@ -436,8 +440,8 @@ func (a nativeBgManagerAdapter) Start(ctx context.Context, dir, command string) 
 	return mapNativeBgStatus(st), err
 }
 
-func (a nativeBgManagerAdapter) Output(ctx context.Context, procID string, wait time.Duration) (agent.BackgroundProcStatus, error) {
-	st, err := a.inner.Output(ctx, procID, wait)
+func (a nativeBgManagerAdapter) Output(ctx context.Context, procID string, wait time.Duration, waitForExit bool) (agent.BackgroundProcStatus, error) {
+	st, err := a.inner.Output(ctx, procID, wait, waitForExit)
 	return mapNativeBgStatus(st), err
 }
 

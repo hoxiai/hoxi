@@ -5,8 +5,9 @@ import '../../../../core/theme/app_theme.dart';
 
 /// Compact token watermark indicator aligned with desktop `ContextProgressPill`.
 ///
-/// Displays cumulative/latest context tokens and cache-read hit ratio; tapping
-/// opens a bottom sheet with input, cache-read, and output breakdown.
+/// Displays latest context tokens and cache-read hit ratio in a lightweight
+/// borderless badge; tapping opens a bottom sheet with input, cache-read, and
+/// output breakdown.
 class AiContextWatermarkPill extends StatelessWidget {
   const AiContextWatermarkPill({
     super.key,
@@ -97,40 +98,42 @@ class AiContextWatermarkPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (totalTokens <= 0) return const SizedBox.shrink();
+    final isZh = context.isChineseLocale;
     final cachePct = _cacheHitPercent;
     final label = cachePct > 0
-        ? '${formatCompact(totalTokens)} tok · $cachePct% cache'
-        : '${formatCompact(totalTokens)} tok';
-    return InkWell(
-      key: const ValueKey('ai_context_watermark_pill'),
-      borderRadius: BorderRadius.circular(99),
-      onTap: () => _showBreakdown(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceMuted,
-          borderRadius: BorderRadius.circular(99),
-          border: Border.all(color: AppTheme.border),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.donut_large_rounded,
-              size: 12,
-              color: AppTheme.textSecondary,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
+        ? '${formatCompact(totalTokens)} · $cachePct%'
+        : formatCompact(totalTokens);
+    return Tooltip(
+      message: isZh
+          ? '上下文 Token 与缓存命中率（点击查看明细）'
+          : 'Context tokens & cache hit rate (tap for details)',
+      child: InkWell(
+        key: const ValueKey('ai_context_watermark_pill'),
+        borderRadius: BorderRadius.circular(99),
+        onTap: () => _showBreakdown(context),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.donut_large_rounded,
+                size: 11.5,
                 color: AppTheme.textSecondary,
-                fontSize: 10.5,
-                fontFamily: 'monospace',
-                fontWeight: FontWeight.w600,
               ),
-            ),
-          ],
+              const SizedBox(width: 3),
+              Text(
+                label,
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 10.5,
+                  fontFamily: 'monospace',
+                  fontWeight: FontWeight.w600,
+                  height: 1.2,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

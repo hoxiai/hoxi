@@ -57,8 +57,10 @@ class StorageService {
   static Future<void> activateServer(
     ServerConnection server, {
     ActiveNodeContext? expectedNode,
+    bool Function()? stillRelevant,
   }) => _connectionWrites.run(() async {
-    if (expectedNode != null && !isCurrentNode(expectedNode)) {
+    if (stillRelevant?.call() == false ||
+        (expectedNode != null && !isCurrentNode(expectedNode))) {
       throw StateError('节点已切换');
     }
     final previous = activeNodeContext;
@@ -79,6 +81,7 @@ class StorageService {
       } else {
         await _prefs.setString(_keyActiveServerRelayDeviceId, activeRelayDeviceId);
       }
+      if (stillRelevant?.call() == false) throw StateError('节点切换已取消');
     } catch (_) {
       await _secureStorage.write(key: _secureActiveToken, value: previous.token);
       await _secureStorage.write(key: _secureActiveE2eeKey, value: previous.e2eeKey);

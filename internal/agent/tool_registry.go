@@ -155,14 +155,32 @@ func (r *BuiltinToolRegistry) Execute(
 	if tc.SubtaskDepth > 0 && (call.Name == "task" || call.Name == "question" || call.Name == "plan_consent" || call.Name == "todowrite" || call.Name == "goal_report" || call.Name == "hoxi_schedule") {
 		return ToolOutput{Title: call.Name, Output: fmt.Sprintf("tool %s is disabled inside subagents", call.Name), IsError: true}, fmt.Errorf("tool %s is disabled inside subagents", call.Name)
 	}
+	var patch *preparedPatch
 	if permHook != nil {
-		if err := permHook(ctx, PermissionRequest{
+		request := PermissionRequest{
 			SessionID: tc.SessionID,
 			CallID:    call.ID,
 			ToolName:  call.Name,
 			Input:     call.Input,
 			IsRead:    t.IsReadOnly(),
-		}); err != nil {
+		}
+		if _, builtin := t.(*applyPatchTool); builtin {
+			patch, err = preparePatch(call.Input)
+			if err != nil {
+				return ToolOutput{Title: call.Name, IsError: true}, err
+			}
+			request.PatchBody = patch.body
+			request.PatchTargets, request.PatchRemoves, err = patch.permissionTargets(tc.WorktreeDir)
+			if err != nil {
+				return ToolOutput{Title: call.Name, IsError: true}, err
+			}
+			patch.files, request.PatchRealTargets, err = bindPatchFiles(request.PatchTargets)
+			if err != nil {
+				return ToolOutput{Title: call.Name, IsError: true}, err
+			}
+			defer patch.files.close()
+		}
+		if err := permHook(ctx, request); err != nil {
 			return ToolOutput{Title: call.Name, Output: err.Error(), IsError: true}, err
 		}
 		tc.PermissionVetted = true
@@ -179,7 +197,11 @@ func (r *BuiltinToolRegistry) Execute(
 	if len(rawInput) == 0 {
 		rawInput = json.RawMessage("{}")
 	}
-	out, err = t.Execute(ctx, tc, rawInput)
+	if patch != nil {
+		out, err = patch.execute(ctx, tc)
+	} else {
+		out, err = t.Execute(ctx, tc, rawInput)
+	}
 	if err != nil {
 		out.IsError = true
 		if out.Output == "" {

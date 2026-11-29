@@ -378,6 +378,9 @@ func (s *approvalAuditStore) lookupOpenCodePerm(id string) (openCodePermSnapshot
 func summarizePermissionItem(item map[string]interface{}) (string, string) {
 	meta, _ := item["metadata"].(map[string]interface{})
 	tool := firstString(meta["tool"], item["permission"], item["type"])
+	if tool == "apply_patch" && firstString(meta["nativePatchReason"]) != "" {
+		return fmt.Sprintf("apply_patch (%d files): %s", len(stringList(item["patterns"])), firstString(meta["filepath"])), tool
+	}
 	if cmd := unwrapSandboxCommand(firstString(meta["command"], meta["cmd"], item["pattern"])); cmd != "" {
 		return cmd, firstNonEmptyStr(tool, "bash")
 	}

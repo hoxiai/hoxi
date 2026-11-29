@@ -10,6 +10,7 @@ import { readStorageRecord, workspace, writeStorageJSON, type SelectedModel } fr
 import { extractContextTitleFallback } from "./context-protocol";
 
 export const MANUAL_TITLES_KEY = "hoxi-session-manual-titles:v1";
+const MANUAL_TITLE_TIMES_KEY = "hoxi-session-manual-title-times:v1";
 
 export function loadManualSessionTitles(): Map<string, string> {
   const value = readStorageRecord<unknown>(MANUAL_TITLES_KEY);
@@ -20,13 +21,25 @@ export function loadManualSessionTitles(): Map<string, string> {
   );
 }
 
+function loadManualSessionTitleTimes(): Map<string, number> {
+  const value = readStorageRecord<unknown>(MANUAL_TITLE_TIMES_KEY);
+  return new Map(
+    Object.entries(value)
+      .filter((entry): entry is [string, number] => Boolean(entry[0]) && typeof entry[1] === "number" && Number.isFinite(entry[1]) && entry[1] > 0)
+      .map(([id, ts]) => [id, ts])
+  );
+}
+
 export const manualSessionTitles = loadManualSessionTitles();
+const manualSessionTitleTimes = loadManualSessionTitleTimes();
 
 export function persistManualSessionTitles(): void {
   writeStorageJSON(MANUAL_TITLES_KEY, Object.fromEntries(manualSessionTitles));
+  writeStorageJSON(MANUAL_TITLE_TIMES_KEY, Object.fromEntries(manualSessionTitleTimes));
 }
 
 const customTitledSessions = new Map<string, string>();
+const customTitleUpdatedAt = new Map<string, number>();
 const inFlightSummaries = new Set<string>();
 
 export function sessionActivityTime(s: SessionInfo): number {
@@ -40,10 +53,13 @@ export function sortSessionsByActivity(list: SessionInfo[]): SessionInfo[] {
   return [...list].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
 }
 
-export function recordCustomSessionTitle(sessionID: string, title: string): void {
+export function recordCustomSessionTitle(sessionID: string, title: string, updatedAt?: number): void {
   const cleaned = title.trim();
   if (sessionID && cleaned) {
     customTitledSessions.set(sessionID, cleaned);
+    if (typeof updatedAt === "number" && Number.isFinite(updatedAt) && updatedAt > 0) {
+      customTitleUpdatedAt.set(sessionID, updatedAt);
+    }
   }
 }
 
@@ -55,20 +71,45 @@ export function hasManualSessionTitle(sessionID: string): boolean {
   return manualSessionTitles.has(sessionID);
 }
 
-export function recordManualSessionTitle(sessionID: string, title: string): void {
-  manualSessionTitles.set(sessionID, title.trim());
+export function recordManualSessionTitle(sessionID: string, title: string, updatedAt?: number): void {
+  const cleaned = title.trim();
+  if (!sessionID || !cleaned) return;
+  manualSessionTitles.set(sessionID, cleaned);
+  manualSessionTitleTimes.set(
+    sessionID,
+    typeof updatedAt === "number" && Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : Date.now()
+  );
   persistManualSessionTitles();
 }
 
 export function forgetSessionTitles(sessionIDs: string[]): void {
   for (const id of sessionIDs) {
     customTitledSessions.delete(id);
+    customTitleUpdatedAt.delete(id);
     manualSessionTitles.delete(id);
+    manualSessionTitleTimes.delete(id);
   }
   persistManualSessionTitles();
 }
 
 export function preserveSessionTitle(info: SessionInfo): SessionInfo {
+  const serverUpdatedAt =
+    typeof info.titleUpdatedAt === "number" && Number.isFinite(info.titleUpdatedAt) ? info.titleUpdatedAt : 0;
+  const localUpdatedAt = Math.max(
+    manualSessionTitleTimes.get(info.id) ?? 0,
+    customTitleUpdatedAt.get(info.id) ?? 0
+  );
+  const serverTitle = (info.title || "").trim();
+  if (serverUpdatedAt > localUpdatedAt && serverTitle && !isPlaceholderSessionTitle(serverTitle)) {
+    customTitledSessions.set(info.id, serverTitle);
+    customTitleUpdatedAt.set(info.id, serverUpdatedAt);
+    if (manualSessionTitles.has(info.id)) {
+      manualSessionTitles.set(info.id, serverTitle);
+      manualSessionTitleTimes.set(info.id, serverUpdatedAt);
+      persistManualSessionTitles();
+    }
+    return serverTitle !== info.title ? { ...info, title: serverTitle } : info;
+  }
   const title = getCustomSessionTitle(info.id);
   return title && title !== info.title ? { ...info, title } : info;
 }
@@ -78,25 +119,39 @@ export function isPlaceholderSessionTitle(title?: string | null): boolean {
   const trimmed = title.trim();
   if (!trimmed) return true;
 
+  const lower = trimmed.toLowerCase();
+  // Keep legacy/cross-client CJK placeholders escaped so check:i18n only scans UI copy.
   const knownPlaceholders = new Set<string>([
-    dictionaries["zh-CN"].leftNav.newThread,
-    dictionaries["en-US"].leftNav.newThread,
-    dictionaries["zh-CN"].timeline.imagePromptSessionTitle,
-    dictionaries["en-US"].timeline.imagePromptSessionTitle,
-    "New Thread",
-    "New Session",
-    "Untitled",
-    "Hoxi Native Session",
-    "Claude Code Session",
-    "Antigravity Session",
-    "Gemini CLI Session",
-    "CodeBuddy Session",
-    "Qoder Session",
-    "Codex CLI Session",
-    "OpenCode CLI Session",
+    dictionaries["zh-CN"].leftNav.newThread.toLowerCase(),
+    dictionaries["en-US"].leftNav.newThread.toLowerCase(),
+    dictionaries["zh-CN"].leftNav.untitled.toLowerCase(),
+    dictionaries["en-US"].leftNav.untitled.toLowerCase(),
+    dictionaries["zh-CN"].timeline.imagePromptSessionTitle.toLowerCase(),
+    dictionaries["en-US"].timeline.imagePromptSessionTitle.toLowerCase(),
+    "\u65b0\u4f1a\u8bdd",
+    "\u65b0\u5efa\u4f1a\u8bdd",
+    "\u65b0\u8bdd\u9898",
+    "\u65b0\u5efa\u8bdd\u9898",
+    "\u672a\u547d\u540d",
+    "new thread",
+    "new session",
+    "new dialogue",
+    "untitled",
+    "untitled thread",
+    "image prompt",
+    "hoxi native session",
+    "claude code session",
+    "antigravity session",
+    "gemini cli session",
+    "codebuddy session",
+    "qoder session",
+    "codex session",
+    "codex cli session",
+    "opencode session",
+    "opencode cli session",
   ]);
 
-  if (knownPlaceholders.has(trimmed)) return true;
+  if (knownPlaceholders.has(lower)) return true;
   if (
     trimmed.startsWith("{") ||
     trimmed.startsWith("[{") ||
@@ -105,11 +160,9 @@ export function isPlaceholderSessionTitle(title?: string | null): boolean {
   ) {
     return true;
   }
-  const lower = trimmed.toLowerCase();
   return (
     lower.startsWith("new session -") ||
-    lower.startsWith("child session -") ||
-    lower === "new session"
+    lower.startsWith("child session -")
   );
 }
 

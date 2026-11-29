@@ -185,8 +185,9 @@ class HoxiCatalogApprovalAdapter {
   }
 
   Future<List<CodeProject>> getProjects(
-    Map<int, CodeProject> projectsById,
-  ) async {
+    Map<int, CodeProject> projectsById, {
+    bool allowRootFallback = true,
+  }) async {
     final projects = <CodeProject>[];
     try {
       final res = await _apiClient.get<dynamic>('/api/hoxi/workspaces');
@@ -240,10 +241,11 @@ class HoxiCatalogApprovalAdapter {
         projects.add(project);
       }
     } catch (_) {
+      if (!allowRootFallback) rethrow;
       // Fallback to bootstrap rootDir below
     }
 
-    if (projects.isEmpty) {
+    if (projects.isEmpty && allowRootFallback) {
       try {
         final boot = await _apiClient.get<Map<String, dynamic>>(
           '/api/hoxi/bootstrap',

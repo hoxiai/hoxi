@@ -274,13 +274,14 @@ func TestBashBackgroundOutputNonZeroExitIsError(t *testing.T) {
 	defer agent.DeleteSessionBackgroundProcs("ses_bg_nonzero")
 
 	startArgs, _ := json.Marshal(map[string]any{
-		"command":           "sleep 0.6; exit 2",
+		"command":           "sleep 0.6; printf 'check-progress\\n'; sleep 0.15; exit 2",
 		"run_in_background": true,
 	})
 	pollArgs, _ := json.Marshal(map[string]any{
-		"action": "output",
-		"procId": "bg_1",
-		"waitMs": 3000,
+		"action":      "output",
+		"procId":      "bg_1",
+		"waitMs":      3000,
+		"waitForExit": true,
 	})
 	sse1 := strings.Join([]string{
 		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_start","function":{"name":"bash","arguments":` + mustJSONString(string(startArgs)) + `}}]}}]}`,
@@ -295,6 +296,7 @@ func TestBashBackgroundOutputNonZeroExitIsError(t *testing.T) {
 	sseDone := "data: {\"choices\":[{\"delta\":{\"content\":\"noticed failure\"},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n"
 
 	var pollErr string
+	var pollMeta map[string]any
 	sc := &stubStreamClient{proto: llm.ProtocolOpenAI, responses: []string{sse1, sse2, sseDone}}
 	if err := agent.NewDefaultEngine(sc).RunTurn(context.Background(), agent.TurnRequest{
 		SessionID:   "ses_bg_nonzero",
@@ -306,13 +308,14 @@ func TestBashBackgroundOutputNonZeroExitIsError(t *testing.T) {
 		Sink: agent.EventSinkFunc(func(evt agent.EngineEvent) {
 			if evt.Kind == agent.EngineToolError && evt.CallID == "c_poll" {
 				pollErr = evt.ErrorText
+				pollMeta = evt.Metadata
 			}
 		}),
 	}); err != nil {
 		t.Fatalf("RunTurn failed: %v", err)
 	}
-	if !strings.Contains(pollErr, "exitCode=2") && !strings.Contains(pollErr, "code 2") {
-		t.Fatalf("expected non-zero background exit on action=output to emit EngineToolError, got: %q", pollErr)
+	if !strings.Contains(pollErr, "code 2") || !strings.Contains(pollErr, "check-progress") || pollMeta["exitCode"] != 2 || pollMeta["running"] != false {
+		t.Fatalf("expected an error with exit 2 and retained progress from the same process, got: %+v, %q", pollMeta, pollErr)
 	}
 }
 

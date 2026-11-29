@@ -331,6 +331,10 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusForbidden, "computer input requires one-time approval on the desktop")
 		return
 	}
+	if firstString(itemMetadata(pa.req)["nativePatchReason"]) != "" && body.Reply == "always" {
+		writeJSONError(w, http.StatusBadRequest, "patch approval is one-time; select a file grant only if offered")
+		return
+	}
 	if permissionName(pa.req) == "hoxi_work_publish" && (body.Reply == "always" || body.GrantClass || isRemoteApprovalSource(source)) {
 		writeJSONError(w, http.StatusForbidden, "store publication requires one-time approval on the desktop")
 		return

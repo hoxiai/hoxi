@@ -36,6 +36,9 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		if reason, denied := sessionDeniedToolReason(effRec, req.ToolName, args); denied {
 			return fmt.Errorf("%s", reason)
 		}
+		if lowerTool == "apply_patch" {
+			return s.gateNativePatch(fakeHTTP, cred, effRec, req)
+		}
 		if reason, denied := sessionToolWriteViolation(effRec, effRec.WorktreePath, req.ToolName, args); denied {
 			return fmt.Errorf("%s", reason)
 		}
@@ -197,26 +200,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		}
 		readRoots, writeRoots := s.sessionWorkspaceRoots(rec)
 		matchedToolRoot := rec.WorktreePath
-		if lowerTool == "apply_patch" {
-			targets := extractNativePatchTargetsInRoots(writeRoots, rec.WorktreePath, args)
-			if len(targets) > 0 {
-				allApproved := true
-				for _, t := range targets {
-					root, inRoot := matchSessionRoot(writeRoots, t)
-					if inRoot {
-						matchedToolRoot = root
-					}
-					if !inRoot || isProtectedWorktreePath(root, t) ||
-						isSecretFilePath(t) || !s.policyApprovesRootEdit(root, t) {
-						allApproved = false
-						break
-					}
-				}
-				if allApproved {
-					return nil
-				}
-			}
-		} else if req.IsRead {
+		if req.IsRead {
 			rawTarget := rawHookToolPath(args)
 			target := resolveHookToolPath(rec.WorktreePath, args)
 			root, inReadRoot := matchSessionRoot(readRoots, target)
@@ -406,14 +390,6 @@ func (s *Service) gateScheduleMutation(
 		reason += ": " + msg
 	}
 	return false, reason
-}
-
-func extractNativePatchTargetsInRoots(writeRoots []string, defaultRoot string, args map[string]interface{}) []string {
-	targets := extractNativePatchTargets(defaultRoot, args)
-	if len(targets) == 0 || len(writeRoots) <= 1 {
-		return targets
-	}
-	return targets
 }
 
 // gateExplicitAskToolCall enforces an explicit per-tool or per-agent "ask"

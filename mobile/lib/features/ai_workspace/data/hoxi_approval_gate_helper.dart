@@ -54,7 +54,7 @@ class HoxiApprovalGateHelper {
         final approvalIntId = stableId(permId);
         final parsed = formatApprovalDetails(map);
         final patch = AiPatchApproval.fromPermission(map);
-        final expiresAt = _parseExpiresAt(map['expiresAt'] ?? map['expires_at']);
+        final expiresAt = parseExpiresAt(map['expiresAt'] ?? map['expires_at']);
         final approval = AiApproval(
           id: approvalIntId,
           sessionId: sessionIntId,
@@ -103,7 +103,7 @@ class HoxiApprovalGateHelper {
         final planConsent = AiPlanConsent.fromDynamic(map['plan']);
         final kind = (map['kind'] ?? '').toString().trim().toLowerCase();
         final isPlanConsent = kind == 'plan_consent' || planConsent != null;
-        final expiresAt = _parseExpiresAt(map['expiresAt'] ?? map['expires_at']);
+        final expiresAt = parseExpiresAt(map['expiresAt'] ?? map['expires_at']);
         final title = isPlanConsent
             ? (planConsent != null && planConsent.title.isNotEmpty
                   ? '计划确认 · ${planConsent.title}'
@@ -309,7 +309,7 @@ class HoxiApprovalGateHelper {
     );
   }
 
-  static DateTime? _parseExpiresAt(dynamic raw) {
+  static DateTime? parseExpiresAt(dynamic raw) {
     if (raw is num && raw > 0) {
       final ms = raw > 1000000000000 ? raw.toInt() : (raw * 1000).toInt();
       return DateTime.fromMillisecondsSinceEpoch(ms);

@@ -145,7 +145,6 @@ class HoxiConvoyAdapter {
     required List<String> sessionHoxiIds,
     required String directory,
     required int Function(String) stableId,
-    void Function()? onUnsupported,
   }) async {
     final cleanIds = sessionHoxiIds
         .map((id) => id.trim())
@@ -181,12 +180,6 @@ class HoxiConvoyAdapter {
             )
             .where((p) => p.id.isNotEmpty && p.tasks.isNotEmpty)
             .toList();
-      } on DioException catch (e) {
-        final code = e.response?.statusCode ?? 0;
-        if (code == 403 || code == 404 || code == 405) {
-          onUnsupported?.call();
-        }
-        return const [];
       } catch (_) {
         return const [];
       }
@@ -237,6 +230,7 @@ class HoxiConvoyAdapter {
     required List<HoxiTaskToolCallRef> taskToolCalls,
     required List<ChatMessage> chatMessages,
     required int Function(String) stableId,
+    bool parentIsRunning = false,
   }) {
     final childByIntId = <int, AiDevSession>{
       for (final s in childSessions) s.id: s,
@@ -277,11 +271,17 @@ class HoxiConvoyAdapter {
             child.status == 'running' ||
             child.currentStage == 'running' ||
             child.currentStage == 'awaiting_approval';
+        final settledTaskStatus =
+            plan.isTerminal && task.isRunning && !childRunning
+            ? (plan.status == 'cancelled'
+                  ? 'cancelled'
+                  : (plan.status == 'failed' ? 'failed' : 'succeeded'))
+            : task.status;
         final nextStatus = childRunning
             ? 'running'
             : (child.status == 'failed' || child.currentStage == 'failed'
                   ? 'failed'
-                  : task.status);
+                  : settledTaskStatus);
         return task.copyWith(
           sessionId: child.id,
           hoxiSessionId: childHoxi,
@@ -411,7 +411,6 @@ class HoxiConvoyAdapter {
         tasks: tasks,
         createdAt: createdAt,
         updatedAt: updatedAt,
-        supportsServerActions: false,
       );
     }
 
@@ -436,11 +435,13 @@ class HoxiConvoyAdapter {
       final needsAttention =
           pendingApprovalSessionIds.contains(sid) ||
           child?.currentStage == 'awaiting_approval';
-      final isRunning =
-          child?.status == 'running' ||
-          child?.currentStage == 'running' ||
-          call.status == 'running' ||
-          call.status == 'pending';
+      final childIsRunning =
+          child != null &&
+          (child.status == 'running' || child.currentStage == 'running');
+      final isRunning = child != null
+          ? childIsRunning
+          : (parentIsRunning &&
+                (call.status == 'running' || call.status == 'pending'));
       final isError =
           child?.status == 'failed' ||
           child?.currentStage == 'failed' ||

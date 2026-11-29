@@ -298,12 +298,16 @@ type Tool interface {
 
 // PermissionRequest is passed to PermissionHook before any tool runs.
 type PermissionRequest struct {
-	SessionID string
-	CallID    string
-	ToolName  string
-	Input     json.RawMessage
-	IsRead    bool
-	ForceAsk  bool
+	PatchTargets     []string // derived by the executor, never from tool-supplied metadata
+	PatchRealTargets []string // pinned directory plus exact entry name
+	PatchBody        string
+	PatchRemoves     bool
+	SessionID        string
+	CallID           string
+	ToolName         string
+	Input            json.RawMessage
+	IsRead           bool
+	ForceAsk         bool
 }
 
 // PermissionHook gates tool execution (PreToolUse approval + doom-loop).

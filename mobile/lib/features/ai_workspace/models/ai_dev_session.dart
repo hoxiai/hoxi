@@ -21,6 +21,7 @@ class AiDevSession {
   final String reasoningEffort;
   final String revertMessageId;
   final bool canSteer;
+  final bool awaitingReply;
   final int diffAdditions;
   final int diffDeletions;
   final int lastTaskId;
@@ -45,6 +46,14 @@ class AiDevSession {
         stage == 'awaiting_approval';
   }).length;
 
+  bool get hasAwaitingApprovalSubagent =>
+      !isChildSession &&
+      subagents.any(
+        (s) => s.currentStage.toLowerCase().trim() == 'awaiting_approval',
+      );
+
+  bool get hasActiveSubagents => !isChildSession && runningSubagentsCount > 0;
+
   const AiDevSession({
     required this.id,
     required this.userId,
@@ -66,6 +75,7 @@ class AiDevSession {
     this.reasoningEffort = '',
     this.revertMessageId = '',
     this.canSteer = false,
+    this.awaitingReply = false,
     this.diffAdditions = 0,
     this.diffDeletions = 0,
     required this.lastTaskId,
@@ -81,7 +91,7 @@ class AiDevSession {
     String? title, String? agentName, String? workDir, String? sourceWorkDir,
     String? worktreeBranch, String? isolationMode, String? status,
     String? currentStage, String? approvalPolicy, String? providerModel,
-    String? reasoningEffort, String? revertMessageId, bool? canSteer,
+    String? reasoningEffort, String? revertMessageId, bool? canSteer, bool? awaitingReply,
     int? diffAdditions, int? diffDeletions,
     int? lastTaskId, String? currentTaskTitle,
     DateTime? createdAt, DateTime? updatedAt, DateTime? lastInstructionAt,
@@ -103,6 +113,7 @@ class AiDevSession {
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
       revertMessageId: revertMessageId ?? this.revertMessageId,
       canSteer: canSteer ?? this.canSteer,
+      awaitingReply: awaitingReply ?? this.awaitingReply,
       diffAdditions: diffAdditions ?? this.diffAdditions,
       diffDeletions: diffDeletions ?? this.diffDeletions,
       lastTaskId: lastTaskId ?? this.lastTaskId,
@@ -146,6 +157,8 @@ class AiDevSession {
       reasoningEffort: (json['reasoningEffort'] ?? '').toString(),
       revertMessageId: (json['revertMessageId'] ?? revertMap?['messageID'] ?? '').toString().trim(),
       canSteer: json['canSteer'] == true || capsMap?['steer'] == true,
+      awaitingReply: json['awaitingReply'] == true ||
+          (json['currentStage'] ?? '').toString().toLowerCase().trim() == 'awaiting_reply',
       diffAdditions: diffStats.additions,
       diffDeletions: diffStats.deletions,
       lastTaskId: (json['lastTaskId'] as num?)?.toInt() ?? 0,

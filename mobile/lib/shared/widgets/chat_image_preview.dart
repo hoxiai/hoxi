@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 import '../../core/l10n/l10n.dart';
 import '../../core/storage/storage_service.dart';
@@ -23,7 +24,7 @@ String resolveChatAttachmentNetworkUrl(String rawUrl, {String? serverBaseUrl}) {
 }
 
 /// 会话消息与输入框中的可点击图片缩略图，支持 `data:image/...` 与网络/相对路径图片，点击后弹出全屏可缩放预览。
-class ChatTappableImage extends StatelessWidget {
+class ChatTappableImage extends StatefulWidget {
   const ChatTappableImage({
     super.key,
     required this.imageDataUrl,
@@ -44,8 +45,34 @@ class ChatTappableImage extends StatelessWidget {
   final ImageErrorWidgetBuilder? errorBuilder;
 
   @override
+  State<ChatTappableImage> createState() => _ChatTappableImageState();
+}
+
+class _ChatTappableImageState extends State<ChatTappableImage> {
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _bytes = decodeDataUrlImageBytes(widget.imageDataUrl);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatTappableImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // MemoryImage uses the byte buffer's identity as part of its cache key.
+    if (oldWidget.imageDataUrl != widget.imageDataUrl) {
+      _bytes = decodeDataUrlImageBytes(widget.imageDataUrl);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final bytes = decodeDataUrlImageBytes(imageDataUrl);
+    final bytes = _bytes;
+    final imageDataUrl = widget.imageDataUrl;
+    final serverBaseUrl = widget.serverBaseUrl;
+    final width = widget.width;
+    final height = widget.height;
     final networkUrl = bytes == null
         ? resolveChatAttachmentNetworkUrl(
             imageDataUrl,
@@ -71,24 +98,25 @@ class ChatTappableImage extends StatelessWidget {
             minHeight: height ?? 48,
           ),
           child: ClipRRect(
-            borderRadius: borderRadius,
+            borderRadius: widget.borderRadius,
             child: bytes != null
                 ? Image.memory(
                     bytes,
                     width: width,
                     height: height,
-                    fit: fit,
+                    fit: widget.fit,
                     errorBuilder:
-                        errorBuilder ?? (_, _, _) => const SizedBox.shrink(),
+                        widget.errorBuilder ??
+                        (_, _, _) => const SizedBox.shrink(),
                   )
                 : (networkUrl.isNotEmpty
                       ? Image.network(
                           networkUrl,
                           width: width,
                           height: height,
-                          fit: fit,
+                          fit: widget.fit,
                           errorBuilder:
-                              errorBuilder ??
+                              widget.errorBuilder ??
                               (_, _, _) => Container(
                                 width: width ?? 120,
                                 height: height ?? 80,
@@ -126,9 +154,19 @@ Future<void> showChatImagePreview(
     context: context,
     barrierColor: Colors.black.withValues(alpha: 0.92),
     useSafeArea: false,
-    builder: (_) => ChatImagePreviewDialog(
-      bytes: bytes ?? Uint8List(0),
-      networkUrl: networkUrl.isNotEmpty ? networkUrl : null,
+    builder: (_) => AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        statusBarColor: Colors.transparent,
+      ),
+      child: SafeArea(
+        left: false,
+        right: false,
+        bottom: false,
+        child: ChatImagePreviewDialog(
+          bytes: bytes ?? Uint8List(0),
+          networkUrl: networkUrl.isNotEmpty ? networkUrl : null,
+        ),
+      ),
     ),
   );
 }
@@ -271,7 +309,7 @@ class _PreviewActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.white.withValues(alpha: 0.16),
+      color: Colors.black.withValues(alpha: 0.62),
       shape: const CircleBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(

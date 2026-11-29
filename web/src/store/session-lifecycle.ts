@@ -8,6 +8,7 @@ import { clearSessionPendingApprovals } from "./approval-mode";
 import { ARCHIVED_SESSIONS_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
 import {
   forgetSessionTitles,
+  getCustomSessionTitle,
   hasManualSessionTitle,
   recordCustomSessionTitle,
   recordManualSessionTitle,
@@ -89,6 +90,10 @@ export async function renameSessionTitle(
   try {
     const updated = await hoxiAPI.renameSession(sessionID, cleaned, sessionDirectory(sessionID));
     if (updated?.id) {
+      if (source === "automatic" && hasManualSessionTitle(sessionID)) return;
+      if (getCustomSessionTitle(sessionID) !== cleaned) return;
+      if (source === "manual") recordManualSessionTitle(sessionID, cleaned, updated.titleUpdatedAt);
+      recordCustomSessionTitle(sessionID, cleaned, updated.titleUpdatedAt);
       replaceSession({ ...updated, title: cleaned });
     }
   } catch (err) {

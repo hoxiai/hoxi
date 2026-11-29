@@ -164,7 +164,29 @@ jobs:
         run: go test -v -tags desktop,production -timeout 10m ./internal/agentcli ./internal/app ./internal/attachment ./internal/cloudflared ./internal/computer ./internal/diagnostics ./internal/gateway ./internal/hoxipaths ./internal/notify ./internal/osopen ./internal/pairing ./internal/reclaim ./internal/runner ./internal/sandbox ./internal/statusbar ./internal/subproc ./internal/termhost ./internal/updater ./internal/worktree
 
       - name: Build Windows desktop and CLI entrypoints
-        run: go build -v -tags desktop,production . ./cmd/hoxi
+        run: |
+          go build -v -tags desktop,production -o "$env:RUNNER_TEMP\Hoxi-unsigned.exe" .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -v -tags desktop,production -o "$env:RUNNER_TEMP\hoxi-cli.exe" ./cmd/hoxi
+
+      - name: Refuse unsigned release candidates and missing signer configuration
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = Join-Path $env:RUNNER_TEMP 'Hoxi-unsigned.exe'
+          function Assert-Rejected([string]$Expected) {
+            try {
+              & ./scripts/sign-windows.ps1 -Path $candidate -VerifyOnly
+            } catch {
+              if ($_.Exception.Message -notlike "*$Expected*") { throw }
+              return
+            }
+            throw "Unsigned release candidate was accepted; expected: $Expected"
+          }
+          $env:HOXI_WINDOWS_SIGN_THUMBPRINT = ''
+          Assert-Rejected 'HOXI_WINDOWS_SIGN_THUMBPRINT must identify a certificate'
+          $env:HOXI_WINDOWS_SIGN_THUMBPRINT = '0' * 40
+          Assert-Rejected 'Could not verify the expected timestamped Authenticode signature'
 
   macos-native:
     name: "macOS Native: Darwin CGo & Desktop Host"

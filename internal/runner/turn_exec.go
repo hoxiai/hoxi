@@ -177,6 +177,9 @@ func (s *Service) startTurnProcessWithMode(
 	} else {
 		s.broadcast(rec.ID, tr.ResumeEvents()...)
 	}
+	if updated, changed := s.fillDerivedSessionTitle(rec); changed {
+		s.broadcast(rec.ID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": updated.ToSessionInfo()}})
+	}
 
 	inputRuntime := rec.Runtime
 	if geminiUsesAgy {

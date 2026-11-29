@@ -516,6 +516,18 @@ func (s *Service) reconcilePendingApprovals() {
 	s.gate.mu.Unlock()
 	unattended := s.ApprovalPolicy().Mode == ApprovalModeUnattended
 	for _, pa := range pending {
+		// Native patches are assessed atomically against all execution targets.
+		// The generic per-tool policy cannot re-evaluate that scope.
+		if firstString(itemMetadata(pa.req)["nativePatchReason"]) != "" {
+			if unattended {
+				select {
+				case pa.reply <- approvalReply{Reply: "reject", Message: unattendedDenyReason(unattendedCategoryTool), Source: approvalSourceUnattended}:
+					s.rememberDeferred(pa.sid, firstString(pa.req["id"]), unattendedCategoryTool, permissionSummaryText(pa.req))
+				default:
+				}
+			}
+			continue
+		}
 		if permissionName(pa.req) == "hoxi_work_publish" {
 			continue
 		}

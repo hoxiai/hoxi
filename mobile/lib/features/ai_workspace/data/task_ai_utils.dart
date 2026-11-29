@@ -1,5 +1,6 @@
 import '../models/ai_dev_session.dart';
 import '../models/ai_session_state_info.dart';
+import '../models/code_convoy_plan.dart';
 import '../models/code_task.dart';
 import '../models/session_context_label.dart';
 import '../../../shared/models/task_entity.dart';
@@ -27,6 +28,79 @@ bool isBusySessionStatusValue(String? raw) {
   }
 }
 
+/// 聚合计算主任务的展示阶段：保留主会话自身处于进行中/待审批时的阶段，
+/// 当主会话本身已空闲但仍有子任务/编队处于待审批或执行中时，主任务不回落为完成态。
+String resolveEffectiveAiSessionStage({
+  required String status,
+  required String currentStage,
+  bool isChildSession = false,
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
+  bool awaitingReply = false,
+}) {
+  final stage = currentStage.toLowerCase().trim();
+  final normalized = status.toLowerCase().trim();
+  if (stage == 'awaiting_approval' || normalized == 'awaiting_approval') {
+    return 'awaiting_approval';
+  }
+  if (isBusySessionStatusValue(stage)) return stage;
+  if (isBusySessionStatusValue(normalized)) return 'running';
+  if (!isChildSession) {
+    if (hasAwaitingApprovalSubagent) return 'awaiting_approval';
+    if (hasActiveSubagents) return 'running';
+    if (stage == 'awaiting_reply' || awaitingReply) return 'awaiting_reply';
+  }
+  return stage.isNotEmpty ? stage : normalized;
+}
+
+/// 计算 Hoxi/开发会话对应的聚合任务状态（`CodeTask.status` / `AiTaskSummary.status`）。
+String resolveAiSessionTaskStatus(
+  AiDevSession session, {
+  String? stageOverride,
+  String? taskStatus,
+  List<CodeConvoyPlan> convoyPlans = const [],
+  List<CodeSubagentItem> subagentItems = const [],
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
+}) {
+  final childApproval =
+      !session.isChildSession &&
+      (hasAwaitingApprovalSubagent ||
+          session.hasAwaitingApprovalSubagent ||
+          subagentItems.any((s) => s.awaitingApproval));
+  final childActive =
+      !session.isChildSession &&
+      (hasActiveSubagents ||
+          session.hasActiveSubagents ||
+          convoyPlans.any((p) => p.isRunning) ||
+          subagentItems.any((s) => s.isRunning || s.awaitingApproval));
+  final effectiveStage = resolveEffectiveAiSessionStage(
+    status: session.status,
+    currentStage: stageOverride ?? session.currentStage,
+    isChildSession: session.isChildSession,
+    hasActiveSubagents: childActive,
+    hasAwaitingApprovalSubagent: childApproval,
+    awaitingReply: session.awaitingReply,
+  );
+  if (effectiveStage == 'awaiting_approval') return 'awaiting_approval';
+  if (isBusySessionStatusValue(effectiveStage)) return 'running';
+  if (effectiveStage == 'awaiting_reply') return 'awaiting_reply';
+  if (effectiveStage == 'failed' ||
+      effectiveStage == 'error' ||
+      effectiveStage == 'initialization_failed') {
+    return 'failed';
+  }
+  if (effectiveStage == 'idle' ||
+      effectiveStage == 'active' ||
+      effectiveStage == 'completed' ||
+      effectiveStage == 'preview_ready') {
+    return 'completed';
+  }
+  return (taskStatus != null && taskStatus.isNotEmpty)
+      ? taskStatus
+      : session.status;
+}
+
 bool isRecentTimestamp(
   DateTime? timestamp, {
   DateTime? now,
@@ -46,8 +120,11 @@ bool isHotAiDevSession(
   if (isBusySessionStatusValue(session.status) ||
       isBusySessionStatusValue(session.currentStage) ||
       session.currentStage == 'awaiting_approval' ||
+      session.currentStage == 'awaiting_reply' ||
+      session.awaitingReply ||
       session.currentStage == 'failed' ||
-      session.status == 'failed') {
+      session.status == 'failed' ||
+      session.hasActiveSubagents) {
     return true;
   }
   return isRecentTimestamp(
@@ -64,6 +141,7 @@ bool isHotCodeTask(
 }) {
   if (isBusySessionStatusValue(task.status) ||
       task.status == 'awaiting_approval' ||
+      task.status == 'awaiting_reply' ||
       task.status == 'failed') {
     return true;
   }
@@ -181,6 +259,13 @@ List<TaskEntity> mergeRecentTaskEntities({
       continue;
     }
     if (old.status == TaskStatus.running || old.requiresAttention) {
+      final settledMeta = {
+        ...old.meta,
+        'currentStage': 'idle',
+        'currentStageLabel': aiStageLabel('idle'),
+      }
+        ..remove('activeSubagents')
+        ..remove('runningSubagentsCount');
       merged.add(
         TaskEntity(
           id: old.id,
@@ -192,11 +277,7 @@ List<TaskEntity> mergeRecentTaskEntities({
           updatedAt: old.updatedAt,
           summary: old.summary,
           error: old.error,
-          meta: {
-            ...old.meta,
-            'currentStage': 'idle',
-            'currentStageLabel': aiStageLabel('idle'),
-          },
+          meta: settledMeta,
         ),
       );
     } else {
@@ -235,13 +316,43 @@ TaskEntity buildAiTaskEntity({
   required DateTime? updatedAt,
   AiSessionStateInfo? state,
   TaskAttention? attention,
+  AiDevSession? session,
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
 }) {
-  final resolvedStage = currentStage.isNotEmpty
+  final effectiveSession = session ?? state?.session;
+  final isChild = effectiveSession?.isChildSession ?? false;
+  final childAwaitingApproval =
+      !isChild &&
+      (hasAwaitingApprovalSubagent ||
+          (effectiveSession?.hasAwaitingApprovalSubagent ?? false) ||
+          (state?.hasAwaitingApprovalSubagent ?? false));
+  final childActive =
+      !isChild &&
+      (hasActiveSubagents ||
+          (effectiveSession?.hasActiveSubagents ?? false) ||
+          (state?.hasActiveSubagents ?? false));
+  final ownStage = currentStage.isNotEmpty
       ? currentStage
       : (state?.currentStage ?? '');
-  final resolvedStatus = isBusySessionStatusValue(resolvedStage)
+  final ownStatus = isBusySessionStatusValue(ownStage)
       ? 'running'
       : (status.isNotEmpty ? status : (state?.session.status ?? ''));
+  final effectiveTaskStage = resolveEffectiveAiSessionStage(
+    status: ownStatus,
+    currentStage: ownStage,
+    isChildSession: isChild,
+    hasActiveSubagents: childActive,
+    hasAwaitingApprovalSubagent: childAwaitingApproval,
+  );
+  final statusForTaskMap =
+      (childActive || childAwaitingApproval) &&
+              !isBusySessionStatusValue(ownStatus) &&
+              ownStatus.toLowerCase().trim() != 'awaiting_approval'
+          ? effectiveTaskStage
+          : ownStatus;
+  final runningSubagentsCount =
+      !isChild ? (effectiveSession?.runningSubagentsCount ?? 0) : 0;
   final previewCount = state?.previews.length ?? 0;
   final latestInstruction = state?.latestInstruction?.content.trim() ?? '';
   final latestEventTitle = state?.timelineEvents.isNotEmpty == true
@@ -287,7 +398,7 @@ TaskEntity buildAiTaskEntity({
     if (latestInstruction.isNotEmpty) return latestInstruction;
     if (latestEventTitle.isNotEmpty) return latestEventTitle;
     final parts = <String>[
-      aiStageLabel(resolvedStage),
+      aiStageLabel(effectiveTaskStage),
       if (previewCount > 0) '$previewCount 个预览',
       if (workDir.isNotEmpty) workDir,
     ];
@@ -298,14 +409,14 @@ TaskEntity buildAiTaskEntity({
     id: 'aiSession:$sessionId',
     title: title.isEmpty ? '开发会话 #$sessionId' : title,
     type: TaskType.ai,
-    status: mapAiSessionStatus(resolvedStatus, resolvedStage),
-    progress: aiSessionProgress(resolvedStage),
+    status: mapAiSessionStatus(statusForTaskMap, effectiveTaskStage),
+    progress: aiSessionProgress(effectiveTaskStage),
     startedAt: createdAt,
     updatedAt: updatedAt,
     summary: summary,
     error: errorSummary.isNotEmpty
         ? errorSummary
-        : (resolvedStage == 'failed' ? '开发会话执行失败' : null),
+        : (effectiveTaskStage == 'failed' ? '开发会话执行失败' : null),
     attention: attention,
     meta: {
       'sessionId': sessionId.toString(),
@@ -320,8 +431,11 @@ TaskEntity buildAiTaskEntity({
         'diffAdditions': effectiveAdd.toString(),
         'diffDeletions': effectiveDel.toString(),
       },
-      'currentStage': resolvedStage,
-      'currentStageLabel': aiStageLabel(resolvedStage),
+      'currentStage': ownStage,
+      'currentStageLabel': aiStageLabel(effectiveTaskStage),
+      if (childActive || childAwaitingApproval) 'activeSubagents': 'true',
+      if (runningSubagentsCount > 0)
+        'runningSubagentsCount': runningSubagentsCount.toString(),
       'previewCount': previewCount.toString(),
       'workDir': workDir,
       if (latestInstruction.isNotEmpty) 'latestInstruction': latestInstruction,
@@ -336,9 +450,22 @@ TaskLog buildAiTaskLog({
   required String taskId,
   required AiSessionStateInfo state,
 }) {
+  final effectiveStage = resolveEffectiveAiSessionStage(
+    status: state.session.status,
+    currentStage: state.currentStage,
+    isChildSession: state.session.isChildSession,
+    hasActiveSubagents: state.hasActiveSubagents,
+    hasAwaitingApprovalSubagent: state.hasAwaitingApprovalSubagent,
+  );
+  final statusForTaskMap =
+      (state.hasActiveSubagents || state.hasAwaitingApprovalSubagent) &&
+              !isBusySessionStatusValue(state.session.status) &&
+              state.session.status.toLowerCase().trim() != 'awaiting_approval'
+          ? effectiveStage
+          : state.session.status;
   final lines = <String>[
     '会话 #${state.session.id}',
-    '阶段: ${state.currentStage.isEmpty ? '-' : aiStageLabel(state.currentStage)}',
+    '阶段: ${effectiveStage.isEmpty ? '-' : aiStageLabel(effectiveStage)}',
   ];
 
   if (state.currentTask != null) {
@@ -380,11 +507,13 @@ TaskLog buildAiTaskLog({
   return TaskLog(
     taskId: taskId,
     lines: lines,
-    status: mapAiSessionStatus(state.session.status, state.currentStage),
+    status: mapAiSessionStatus(statusForTaskMap, effectiveStage),
     meta: {
       'sessionId': state.session.id.toString(),
       'currentStage': state.currentStage,
-      'currentStageLabel': aiStageLabel(state.currentStage),
+      'currentStageLabel': aiStageLabel(effectiveStage),
+      if (state.hasActiveSubagents || state.hasAwaitingApprovalSubagent)
+        'activeSubagents': 'true',
       'previewCount': state.previews.length.toString(),
       if (state.errorSummary.trim().isNotEmpty)
         'errorSummary': state.errorSummary.trim(),
@@ -410,10 +539,12 @@ TaskStatus mapAiSessionStatus(String status, String currentStage) {
   if (stage == 'running' ||
       stage == 'executing' ||
       stage == 'instruction_queued' ||
+      stage == 'awaiting_approval' ||
       normalized == 'busy' ||
       normalized == 'running' ||
       normalized == 'executing' ||
-      normalized == 'instruction_queued') {
+      normalized == 'instruction_queued' ||
+      normalized == 'awaiting_approval') {
     return TaskStatus.running;
   }
   return TaskStatus.success;
@@ -447,6 +578,8 @@ String aiStageLabel(String currentStage) {
       return '指令排队中';
     case 'awaiting_approval':
       return '等待人工审批';
+    case 'awaiting_reply':
+      return '待确认';
     case 'executing':
     case 'running':
       return '执行中';

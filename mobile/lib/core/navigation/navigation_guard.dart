@@ -36,13 +36,45 @@ class AppNavigationGuard {
 
   static GoRouter? _boundRouter;
 
+  /// Increments whenever the bound router or observed navigator stack changes.
+  static final ValueNotifier<int> routeRevision = ValueNotifier<int>(0);
+  static bool _routeRevisionScheduled = false;
+
   /// 当前绑定的根路由上下文（未绑定时返回 null）。
   static BuildContext? get rootNavigatorContext =>
       _boundRouter?.routerDelegate.navigatorKey.currentContext;
 
+  /// 当前绑定的根路由路径（未绑定时返回 null）。
+  static String? get currentLocationPath {
+    try {
+      return _boundRouter?.routerDelegate.currentConfiguration.uri.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 当前绑定的根路由 OverlayState（未绑定时返回 null）。
   static OverlayState? get rootNavigatorOverlay =>
       _boundRouter?.routerDelegate.navigatorKey.currentState?.overlay;
+
+  static void _bumpRouteRevision() {
+    try {
+      final phase = SchedulerBinding.instance.schedulerPhase;
+      if (phase == SchedulerPhase.idle ||
+          phase == SchedulerPhase.postFrameCallbacks) {
+        routeRevision.value++;
+        return;
+      }
+      if (_routeRevisionScheduled) return;
+      _routeRevisionScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _routeRevisionScheduled = false;
+        routeRevision.value++;
+      });
+    } catch (_) {
+      routeRevision.value++;
+    }
+  }
   static VoidCallback? _routerListener;
   static int _lastMatchCount = 0;
   static bool _pruningDuplicateMatch = false;
@@ -76,6 +108,7 @@ class AppNavigationGuard {
       _lastMatchCount = 0;
     }
     void onRouterChanged() {
+      _bumpRouteRevision();
       if (_pruningDuplicateMatch) return;
       final config = router.routerDelegate.currentConfiguration;
       final matches = config.matches;
@@ -169,6 +202,7 @@ class AppNavigationGuard {
     _routerListener = null;
     _lastMatchCount = 0;
     _pruningDuplicateMatch = false;
+    _routeRevisionScheduled = false;
   }
 
   static void _markFramePushStarted() {
@@ -530,18 +564,21 @@ class AppNavigationObserver extends NavigatorObserver {
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPush(route, previousRoute);
     AppNavigationGuard._onRoutePushed(route, previousRoute);
+    AppNavigationGuard._bumpRouteRevision();
   }
 
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
     AppNavigationGuard._onRouteRemovedOrPopped(route, previousRoute);
+    AppNavigationGuard._bumpRouteRevision();
   }
 
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didRemove(route, previousRoute);
     AppNavigationGuard._onRouteRemovedOrPopped(route, previousRoute);
+    AppNavigationGuard._bumpRouteRevision();
   }
 
   @override
@@ -553,6 +590,7 @@ class AppNavigationObserver extends NavigatorObserver {
     if (newRoute != null) {
       AppNavigationGuard._onRoutePushed(newRoute, null);
     }
+    AppNavigationGuard._bumpRouteRevision();
   }
 }
 

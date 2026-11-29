@@ -6,8 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/navigation/navigation_guard.dart';
-import '../../../../core/storage/active_node_provider.dart';
-import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_task.dart';
@@ -154,7 +152,6 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
   }
 
   Future<void> _openProjectTerminal() async {
-    if (StorageService.isActiveHoxi) return;
     final launch = await showModalBottomSheet<CodeProjectTerminalLaunch>(
       context: context,
       isScrollControlled: true,
@@ -216,10 +213,11 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
       diffDeletions: session.diffDeletions > 0 ? session.diffDeletions : (task?.diffDeletions ?? 0),
       title: task?.title.isNotEmpty == true ? task!.title : session.title,
       workDir: session.workDir.isNotEmpty ? session.workDir : (task?.workDir ?? ''),
-      status: task?.status.isNotEmpty == true ? task!.status : session.status,
+      status: session.status.isNotEmpty ? session.status : (task?.status ?? ''),
       currentStage: session.currentStage,
       createdAt: task?.createdAt ?? session.createdAt,
       updatedAt: task?.updatedAt ?? session.updatedAt,
+      session: session,
     );
     await FeatureRouteRegistry.openTaskDetail(context, entity);
     if (mounted) {
@@ -264,8 +262,6 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(activeNodeGenerationProvider);
-    final isHoxi = StorageService.isActiveHoxi;
     final workspace = ref.watch(aiWorkspaceControllerProvider);
     final attention = ref.watch(codeAttentionControllerProvider);
     final hasDirectoryTab = widget.nodeDirectory != null;
@@ -322,10 +318,8 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            if (!isHoxi) ...[
-              CodeProjectTerminalCard(onTap: _openProjectTerminal),
-              const SizedBox(height: 18),
-            ],
+            CodeProjectTerminalCard(onTap: _openProjectTerminal),
+            const SizedBox(height: 18),
             Row(
               children: [
                 Expanded(
@@ -490,7 +484,7 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
               diffAdditions: session.diffAdditions,
               diffDeletions: session.diffDeletions,
               workDir: session.workDir,
-              status: session.currentStage.isNotEmpty ? session.currentStage : session.status,
+              status: resolveAiSessionTaskStatus(session),
               createdAt: session.createdAt,
               updatedAt: session.updatedAt,
             ),
@@ -776,8 +770,11 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
 
   bool _isHotItem(AiDevSession session, CodeTask? task, DateTime now) {
     if (_isActive(session) ||
+        session.awaitingReply ||
+        session.currentStage == 'awaiting_reply' ||
         task?.status == 'running' ||
-        task?.status == 'awaiting_approval') {
+        task?.status == 'awaiting_approval' ||
+        task?.status == 'awaiting_reply') {
       return true;
     }
     final ts = task?.updatedAt ?? session.updatedAt ?? session.createdAt;

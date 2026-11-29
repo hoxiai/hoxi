@@ -43,7 +43,7 @@ type NativeBackgroundProc struct {
 // operations to the native agent engine without leaking runner internals.
 type NativeBackgroundManager interface {
 	Start(ctx context.Context, dir, command string) (NativeBackgroundProc, error)
-	Output(ctx context.Context, procID string, wait time.Duration) (NativeBackgroundProc, error)
+	Output(ctx context.Context, procID string, wait time.Duration, waitForExit bool) (NativeBackgroundProc, error)
 	Stop(ctx context.Context, procID string) (NativeBackgroundProc, error)
 	List(ctx context.Context) ([]NativeBackgroundProc, error)
 }
@@ -539,7 +539,7 @@ func hasStopRequested(ch <-chan struct{}) bool {
 	}
 }
 
-func (m sessionNativeBgManager) Output(ctx context.Context, procID string, wait time.Duration) (NativeBackgroundProc, error) {
+func (m sessionNativeBgManager) Output(ctx context.Context, procID string, wait time.Duration, waitForExit bool) (NativeBackgroundProc, error) {
 	if m.svc == nil {
 		return NativeBackgroundProc{}, errors.New("runner service unavailable")
 	}
@@ -559,8 +559,11 @@ func (m sessionNativeBgManager) Output(ctx context.Context, procID string, wait 
 			running := job.running
 			ch := job.notify
 			job.mu.Unlock()
-			if hasUnread || !running {
+			if !running || (!waitForExit && hasUnread) {
 				break
+			}
+			if waitForExit {
+				ch = job.settledDone
 			}
 			select {
 			case <-ctx.Done():

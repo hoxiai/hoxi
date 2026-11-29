@@ -14,6 +14,8 @@ import '../../../../shared/widgets/stream_text_pacer.dart';
 import '../../models/code_instruction_options.dart';
 import '../../models/code_workspace_file.dart';
 import '../controllers/ai_workspace_controller.dart';
+import 'ai_composer_status_bar.dart';
+import 'ai_context_watermark_pill.dart';
 import 'code_composer_attachments.dart';
 import 'code_composer_mode_and_mentions.dart';
 
@@ -51,6 +53,7 @@ class CodeInstructionComposer extends ConsumerWidget {
     this.showModeSwitcher = false,
     this.canSteer = false,
     this.onSteerSend,
+    this.statusData,
   });
 
   final TextEditingController controller;
@@ -84,6 +87,7 @@ class CodeInstructionComposer extends ConsumerWidget {
   final bool showModeSwitcher;
   final bool canSteer;
   final VoidCallback? onSteerSend;
+  final AiComposerStatusData? statusData;
 
   Future<void> _toggleVoiceDictation(
     VoiceDictationPort dictationPort,
@@ -133,6 +137,7 @@ class CodeInstructionComposer extends ConsumerWidget {
         selectedSkill != null;
     final displayModel = modelLabel.trim().isEmpty ? '默认模型' : modelLabel.trim();
     final effortText = reasoningEffort.trim();
+    final effectiveStatus = statusData ?? const AiComposerStatusData();
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -141,278 +146,306 @@ class CodeInstructionComposer extends ConsumerWidget {
         12,
         MediaQuery.paddingOf(context).bottom + 6,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const ChatHideKeyboardButton(
-            buttonKey: ValueKey('code_composer_hide_keyboard_button'),
-            compact: true,
-          ),
-          TextFieldTapRegion(
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-              decoration: BoxDecoration(
-                color: AppTheme.surfaceMuted,
-                borderRadius: BorderRadius.circular(20),
-                border: isRecording
-                    ? Border.all(color: AppTheme.primaryBlue)
-                    : null,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (hasAttachments)
-                    CodeComposerAttachmentsBar(
-                      selectedSkill: selectedSkill,
-                      onClearSelectedSkill: onClearSelectedSkill,
-                      pendingImageDataUrl: pendingImageDataUrl,
-                      onClearPendingImage: onClearPendingImage,
-                      pendingDocuments: pendingDocuments,
-                      onRemovePendingDocument: onRemovePendingDocument,
-                      attachedFiles: attachedFiles,
-                      onRemoveAttachedFile: onRemoveAttachedFile,
+      child: ChatKeyboardVisibilityBuilder(
+        builder: (context, isKeyboardVisible) =>
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: controller,
+              builder: (context, textValue, _) {
+                final hasShelfItems = effectiveStatus.hasShelfItems;
+                final hasTokens = effectiveStatus.hasTokens;
+                final showInlineTokenInInput =
+                    hasTokens &&
+                    !hasShelfItems &&
+                    !isKeyboardVisible &&
+                    !isRecording &&
+                    textValue.text.isEmpty;
+                final showTokensInBar = hasTokens && !showInlineTokenInInput;
+                return TextFieldTapRegion(
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surfaceMuted,
+                      borderRadius: BorderRadius.circular(20),
+                      border: isRecording
+                          ? Border.all(color: AppTheme.primaryBlue)
+                          : null,
                     ),
-                  TextField(
-                    controller: controller,
-                    focusNode: focusNode,
-                    enabled: enabled,
-                    maxLines: 5,
-                    minLines: 1,
-                    textInputAction: TextInputAction.send,
-                    onTapOutside: (_) => dismissChatKeyboard(context),
-                    onSubmitted: (_) => onSend(),
-                    contextMenuBuilder: buildConversationContextMenu,
-                    style: TextStyle(color: AppTheme.textPrimary, fontSize: 15),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: false,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 2,
-                        vertical: 6,
-                      ),
-                      hintText: isRecording
-                          ? (dictation.liveTranscript.isEmpty
-                                ? context.l10n.chatListeningShort
-                                : dictation.liveTranscript)
-                          : closed
-                          ? context.l10n.codeWsInstructionClosedHint
-                          : !enabled
-                          ? context.l10n.codeWsInstructionSelectSessionHint
-                          : isRunning
-                          ? (canSteer && onSteerSend != null
-                                ? '输入纠偏插话（点闪电直发，点发送排队）…'
-                                : '输入后续指令（当前执行完后自动发送）…')
-                          : context.l10n.codeWsInstructionInputHint,
-                      hintStyle: TextStyle(
-                        color: isRecording
-                            ? AppTheme.primaryBlue
-                            : AppTheme.textLight,
-                        fontSize: 14.5,
-                      ),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      InkWell(
-                        key: const ValueKey('code_composer_attachment_button'),
-                        borderRadius: BorderRadius.circular(99),
-                        onTap: enabled
-                            ? () => _showAttachmentMenu(context)
-                            : null,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 3,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AiComposerStatusBar(
+                          data: effectiveStatus,
+                          isKeyboardVisible: isKeyboardVisible,
+                          showTokensInBar: showTokensInBar,
+                        ),
+                        if (hasAttachments)
+                          CodeComposerAttachmentsBar(
+                            selectedSkill: selectedSkill,
+                            onClearSelectedSkill: onClearSelectedSkill,
+                            pendingImageDataUrl: pendingImageDataUrl,
+                            onClearPendingImage: onClearPendingImage,
+                            pendingDocuments: pendingDocuments,
+                            onRemovePendingDocument: onRemovePendingDocument,
+                            attachedFiles: attachedFiles,
+                            onRemoveAttachedFile: onRemoveAttachedFile,
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.add_rounded,
-                                size: 15,
-                                color: !enabled
-                                    ? AppTheme.textLight
-                                    : hasAttachments
-                                    ? AppTheme.primaryBlueText
-                                    : AppTheme.textSecondary,
-                              ),
-                              const SizedBox(width: 2),
-                              Text(
-                                '附件',
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: controller,
+                                focusNode: focusNode,
+                                enabled: enabled,
+                                maxLines: 5,
+                                minLines: 1,
+                                textInputAction: TextInputAction.send,
+                                onTapOutside: (_) =>
+                                    dismissChatKeyboard(context),
+                                onSubmitted: (_) => onSend(),
+                                contextMenuBuilder:
+                                    buildConversationContextMenu,
                                 style: TextStyle(
-                                  color: !enabled
-                                      ? AppTheme.textLight
-                                      : hasAttachments
-                                      ? AppTheme.primaryBlueText
-                                      : AppTheme.textSecondary,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.textPrimary,
+                                  fontSize: 15,
+                                ),
+                                decoration: InputDecoration(
+                                  isDense: true,
+                                  filled: false,
+                                  hintMaxLines: 1,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 2,
+                                    vertical: 6,
+                                  ),
+                                  hintText: isRecording
+                                      ? (dictation.liveTranscript.isEmpty
+                                            ? context.l10n.chatListeningShort
+                                            : dictation.liveTranscript)
+                                      : closed
+                                      ? context.l10n.codeWsInstructionClosedHint
+                                      : !enabled
+                                      ? context
+                                            .l10n
+                                            .codeWsInstructionSelectSessionHint
+                                      : isRunning
+                                      ? (canSteer && onSteerSend != null
+                                            ? '输入纠偏插话（点闪电直发，点发送排队）…'
+                                            : '输入后续指令（当前执行完后自动发送）…')
+                                      : context.l10n.codeWsInstructionInputHint,
+                                  hintStyle: TextStyle(
+                                    color: isRecording
+                                        ? AppTheme.primaryBlue
+                                        : AppTheme.textLight,
+                                    fontSize: 14.5,
+                                  ),
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (showModeSwitcher && onAgentModeChanged != null) ...[
-                        const SizedBox(width: 4),
-                        CodeComposerModeChip(
-                          mode: agentMode,
-                          enabled: enabled,
-                          onChanged: onAgentModeChanged!,
-                        ),
-                      ],
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: InkWell(
-                            key: const ValueKey('overview_model_chip'),
-                            borderRadius: BorderRadius.circular(99),
-                            onTap: enabled ? onSelectModel : null,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 3,
+                            ),
+                            if (showInlineTokenInInput) ...[
+                              const SizedBox(width: 6),
+                              AiContextWatermarkPill(
+                                inputTokens: effectiveStatus.contextInputTokens,
+                                cachedTokens:
+                                    effectiveStatus.contextCachedTokens,
+                                outputTokens:
+                                    effectiveStatus.contextOutputTokens,
+                                totalTokens: effectiveStatus.contextTotalTokens,
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.memory_rounded,
-                                    size: 13.5,
-                                    color: enabled
-                                        ? AppTheme.primaryBlueText
-                                        : AppTheme.textLight,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      effortText.isEmpty
-                                          ? displayModel
-                                          : '$displayModel · $effortText',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: enabled
-                                            ? AppTheme.textPrimary
-                                            : AppTheme.textLight,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            IconButton(
+                              key: const ValueKey(
+                                'code_composer_attachment_button',
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 32,
+                                height: 32,
+                              ),
+                              padding: EdgeInsets.zero,
+                              tooltip: context.isChineseLocale
+                                  ? '附件'
+                                  : 'Attach',
+                              onPressed: enabled
+                                  ? () => _showAttachmentMenu(context)
+                                  : null,
+                              icon: const Icon(Icons.add_rounded, size: 19),
+                              color: !enabled
+                                  ? AppTheme.textLight
+                                  : hasAttachments
+                                  ? AppTheme.primaryBlueText
+                                  : AppTheme.textSecondary,
+                            ),
+                            if (showModeSwitcher &&
+                                onAgentModeChanged != null) ...[
+                              const SizedBox(width: 2),
+                              CodeComposerModeChip(
+                                mode: agentMode,
+                                enabled: enabled,
+                                onChanged: onAgentModeChanged!,
+                              ),
+                            ],
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: InkWell(
+                                  key: const ValueKey('overview_model_chip'),
+                                  borderRadius: BorderRadius.circular(99),
+                                  onTap: enabled ? onSelectModel : null,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 3,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.memory_rounded,
+                                          size: 13.5,
+                                          color: enabled
+                                              ? AppTheme.primaryBlueText
+                                              : AppTheme.textLight,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            effortText.isEmpty
+                                                ? displayModel
+                                                : '$displayModel · $effortText',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: enabled
+                                                  ? AppTheme.textPrimary
+                                                  : AppTheme.textLight,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Icon(
+                                          Icons.keyboard_arrow_down_rounded,
+                                          size: 15,
+                                          color: enabled
+                                              ? AppTheme.textSecondary
+                                              : AppTheme.textLight,
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  const SizedBox(width: 2),
-                                  Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 15,
-                                    color: enabled
-                                        ? AppTheme.textSecondary
-                                        : AppTheme.textLight,
-                                  ),
-                                ],
+                                ),
                               ),
                             ),
-                          ),
-                        ),
-                      ),
-                      if (dictationPort != null && dictation.available) ...[
-                        const SizedBox(width: 4),
-                        IconButton(
-                          key: const ValueKey(
-                            'code_composer_voice_dictation_button',
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          padding: EdgeInsets.zero,
-                          tooltip: context.l10n.chatTooltipHoldToTalk,
-                          onPressed: enabled
-                              ? () => _toggleVoiceDictation(
-                                  dictationPort,
-                                  dictation,
-                                )
-                              : null,
-                          icon: Icon(
-                            isRecording
-                                ? Icons.mic_rounded
-                                : Icons.mic_none_rounded,
-                            size: 19,
-                          ),
-                          color: isRecording
-                              ? AppTheme.primaryBlue
-                              : AppTheme.textSecondary,
+                            if (dictationPort != null &&
+                                dictation.available) ...[
+                              const SizedBox(width: 4),
+                              IconButton(
+                                key: const ValueKey(
+                                  'code_composer_voice_dictation_button',
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 32,
+                                  height: 32,
+                                ),
+                                padding: EdgeInsets.zero,
+                                tooltip: context.l10n.chatTooltipHoldToTalk,
+                                onPressed: enabled
+                                    ? () => _toggleVoiceDictation(
+                                        dictationPort,
+                                        dictation,
+                                      )
+                                    : null,
+                                icon: Icon(
+                                  isRecording
+                                      ? Icons.mic_rounded
+                                      : Icons.mic_none_rounded,
+                                  size: 19,
+                                ),
+                                color: isRecording
+                                    ? AppTheme.primaryBlue
+                                    : AppTheme.textSecondary,
+                              ),
+                            ],
+                            if (isRunning && onStop != null)
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 32,
+                                  height: 32,
+                                ),
+                                padding: EdgeInsets.zero,
+                                tooltip: context.l10n.codeWsActionStop,
+                                onPressed: isStopping ? null : onStop,
+                                icon: isStopping
+                                    ? const SizedBox.square(
+                                        dimension: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: AppTheme.error,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.stop_circle_rounded,
+                                        size: 22,
+                                      ),
+                                color: AppTheme.error,
+                              ),
+                            if (isRunning && canSteer && onSteerSend != null)
+                              IconButton(
+                                key: const ValueKey(
+                                  'code_composer_steer_button',
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 32,
+                                  height: 32,
+                                ),
+                                padding: EdgeInsets.zero,
+                                tooltip: '实时纠偏插话 (Steer)',
+                                onPressed: enabled ? onSteerSend : null,
+                                icon: const Icon(Icons.bolt_rounded, size: 20),
+                                color: AppTheme.warning,
+                              ),
+                            IconButton(
+                              key: const ValueKey('code_composer_send_button'),
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 32,
+                                height: 32,
+                              ),
+                              padding: EdgeInsets.zero,
+                              tooltip: isRunning
+                                  ? '加入待发送队列'
+                                  : context.l10n.codeWsInstructionSend,
+                              onPressed: enabled ? onSend : null,
+                              icon: Icon(
+                                isRunning
+                                    ? Icons.schedule_send_rounded
+                                    : Icons.send_rounded,
+                                size: 19,
+                              ),
+                              color: AppTheme.primaryBlue,
+                            ),
+                          ],
                         ),
                       ],
-                      if (isRunning && onStop != null)
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          padding: EdgeInsets.zero,
-                          tooltip: context.l10n.codeWsActionStop,
-                          onPressed: isStopping ? null : onStop,
-                          icon: isStopping
-                              ? const SizedBox.square(
-                                  dimension: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: AppTheme.error,
-                                  ),
-                                )
-                              : const Icon(Icons.stop_circle_rounded, size: 22),
-                          color: AppTheme.error,
-                        ),
-                      if (isRunning && canSteer && onSteerSend != null)
-                        IconButton(
-                          key: const ValueKey('code_composer_steer_button'),
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          padding: EdgeInsets.zero,
-                          tooltip: '实时纠偏插话 (Steer)',
-                          onPressed: enabled ? onSteerSend : null,
-                          icon: const Icon(Icons.bolt_rounded, size: 20),
-                          color: AppTheme.warning,
-                        ),
-                      IconButton(
-                        key: const ValueKey('code_composer_send_button'),
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 32,
-                          height: 32,
-                        ),
-                        padding: EdgeInsets.zero,
-                        tooltip: isRunning
-                            ? '加入待发送队列'
-                            : context.l10n.codeWsInstructionSend,
-                        onPressed: enabled ? onSend : null,
-                        icon: Icon(
-                          isRunning
-                              ? Icons.schedule_send_rounded
-                              : Icons.send_rounded,
-                          size: 19,
-                        ),
-                        color: AppTheme.primaryBlue,
-                      ),
-                    ],
+                    ),
                   ),
-                ],
-              ),
+                );
+              },
             ),
-          ),
-        ],
       ),
     );
   }

@@ -147,45 +147,66 @@ class CodeComposerModeChip extends StatelessWidget {
       orElse: () => modes.first,
     );
     final isHighlighted = current.id != 'build';
-    return InkWell(
-      key: const ValueKey('code_composer_mode_chip'),
-      borderRadius: BorderRadius.circular(99),
-      onTap: enabled ? () => _openPicker(context) : null,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-        decoration: BoxDecoration(
-          color: isHighlighted ? AppTheme.primaryBlueLight : Colors.transparent,
+    final modeLabel = isZh ? current.zh : current.en;
+    final tooltipText = isZh ? '模式：$modeLabel' : 'Mode: $modeLabel';
+    return Tooltip(
+      message: tooltipText,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        label: tooltipText,
+        child: InkWell(
+          key: const ValueKey('code_composer_mode_chip'),
           borderRadius: BorderRadius.circular(99),
-          border: isHighlighted
-              ? Border.all(color: AppTheme.primaryBlueBorder)
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              current.icon,
-              size: 13,
-              color: !enabled
-                  ? AppTheme.textLight
-                  : isHighlighted
-                  ? AppTheme.primaryBlue
-                  : AppTheme.textSecondary,
-            ),
-            const SizedBox(width: 3),
-            Text(
-              isZh ? current.zh : current.en,
-              style: TextStyle(
-                color: !enabled
-                    ? AppTheme.textLight
-                    : isHighlighted
-                    ? AppTheme.primaryBlueText
-                    : AppTheme.textSecondary,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+          onTap: enabled ? () => _openPicker(context) : null,
+          child: isHighlighted
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.primaryBlueLight,
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: AppTheme.primaryBlueBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        current.icon,
+                        size: 13,
+                        color: !enabled
+                            ? AppTheme.textLight
+                            : AppTheme.primaryBlue,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        modeLabel,
+                        style: TextStyle(
+                          color: !enabled
+                              ? AppTheme.textLight
+                              : AppTheme.primaryBlueText,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: Center(
+                    child: Icon(
+                      current.icon,
+                      size: 16.5,
+                      color: !enabled
+                          ? AppTheme.textLight
+                          : AppTheme.textSecondary,
+                    ),
+                  ),
+                ),
         ),
       ),
     );

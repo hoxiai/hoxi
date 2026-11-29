@@ -190,11 +190,13 @@ class CodeConversationStreamParser {
   CodeConversationStreamParser({
     this.targetSessionId,
     this.targetSessionIntId,
+    this.isRelatedSession,
     this.lastSeq = 0,
   });
 
   final String? targetSessionId;
   final int? targetSessionIntId;
+  final bool Function(String sessionId)? isRelatedSession;
   int lastSeq;
   String _buffer = '';
   final Set<String> _reasoningPartIds = <String>{};
@@ -370,6 +372,27 @@ class CodeConversationStreamParser {
       if (json['properties'] is Map) {
         final props = (json['properties'] as Map).cast<String, dynamic>();
         if (!_matchesTargetSession(props)) {
+          final eventSid = _extractEventSessionId(props);
+          final isLifecycleEvent =
+              resolvedType == 'session.idle' ||
+              resolvedType == 'session.status' ||
+              resolvedType == 'session.error' ||
+              resolvedType == 'permission.asked' ||
+              resolvedType == 'permission.updated' ||
+              resolvedType == 'permission.replied';
+          if (isLifecycleEvent &&
+              eventSid.isNotEmpty &&
+              (isRelatedSession?.call(eventSid) ?? false)) {
+            return CodeConversationStreamEvent(
+              type: 'subagent_changed',
+              runId: 0,
+              content: eventSid,
+              status: '',
+              activityKind: 'subagent',
+              activity: '',
+              message: '',
+            );
+          }
           return null;
         }
         if (resolvedType == 'message.updated') {
@@ -689,9 +712,12 @@ class CodeConversationStreamParser {
               ? (props['info'] as Map).cast<String, dynamic>()
               : props;
           final nextTitle = (info['title'] ?? '').toString().trim();
-          if (nextTitle.isEmpty) return null;
+          final hasAwaitingKey = info.containsKey('awaitingReply');
+          if (nextTitle.isEmpty && !hasAwaitingKey) return null;
+          final awaiting = info['awaitingReply'] == true;
           return CodeConversationStreamEvent(
-            type: 'session_updated', runId: 0, content: nextTitle, status: '',
+            type: 'session_updated', runId: 0, content: nextTitle,
+            status: awaiting ? 'awaiting_reply' : 'idle',
             activityKind: 'session_updated', activity: '', message: '',
           );
         }

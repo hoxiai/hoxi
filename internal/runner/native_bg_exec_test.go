@@ -59,10 +59,18 @@ func TestNativeBackgroundManagerSessionIsolationApprovalAndDeleteReap(t *testing
 	if !strings.Contains(st.Output, "BOOT_A") {
 		t.Fatalf("expected startup output BOOT_A, got: %q", st.Output)
 	}
+	waitCtx, stopWaiting := context.WithCancel(t.Context())
+	stopWaiting()
+	if _, err := mgrA.Output(waitCtx, st.ProcID, time.Second, true); err != context.Canceled {
+		t.Fatalf("waiting for exit should honor cancellation, got %v", err)
+	}
+	if pending, err := mgrA.Output(t.Context(), st.ProcID, 10*time.Millisecond, true); err != nil || !pending.Running || pending.ProcID != st.ProcID {
+		t.Fatalf("a bounded wait must leave the original process running, got %+v, %v", pending, err)
+	}
 
 	// Session B must NOT be able to read or stop Session A's background process.
-	if _, err := mgrB.Output(context.Background(), st.ProcID, 0); err == nil {
-		t.Fatal("expected cross-session Output to fail")
+	if _, err := mgrB.Output(context.Background(), st.ProcID, time.Second, true); err == nil {
+		t.Fatal("expected cross-session wait for exit to fail")
 	}
 	if _, err := mgrB.Stop(context.Background(), st.ProcID); err == nil {
 		t.Fatal("expected cross-session Stop to fail")

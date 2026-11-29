@@ -111,7 +111,7 @@ func TestRunnerPromotableForegroundCommandAdoptsIntoSessionBgProcsOnSteer(t *tes
 	var afterOut strings.Builder
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		st, err := bgMgr.Output(context.Background(), bgPromErr.Proc.ProcID, 250*time.Millisecond)
+		st, err := bgMgr.Output(context.Background(), bgPromErr.Proc.ProcID, 250*time.Millisecond, false)
 		if err != nil {
 			t.Fatalf("bgMgr.Output failed: %v", err)
 		}
@@ -171,24 +171,16 @@ func TestRunnerPromotableForegroundCommandPromotesOnTimeoutCauseAndKillsOnCancel
 	// 1. Timeout caused by llm.ErrForegroundCommandTimeout promotes instead of killing.
 	tCtx, tCancel := context.WithTimeoutCause(context.Background(), 60*time.Millisecond, llm.ErrForegroundCommandTimeout)
 	defer tCancel()
-	_, _, err := runFn(tCtx, ws, "printf 'rt-before\\n'; sleep 0.25; printf 'rt-after\\n'", nil, nil)
+	_, _, err := runFn(tCtx, ws, "printf 'rt-before\\n'; sleep 0.25; printf 'rt-after\\n'; sleep 0.1", nil, nil)
 	var promErr *NativeBackgroundPromotedError
 	if !errors.As(err, &promErr) || promErr == nil || promErr.Reason != "timeout" {
 		t.Fatalf("expected timeout NativeBackgroundPromotedError, got %v", err)
 	}
-	var afterOut strings.Builder
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		st, oErr := bgMgr.Output(context.Background(), promErr.Proc.ProcID, 200*time.Millisecond)
-		if oErr != nil {
-			t.Fatalf("bgMgr.Output failed: %v", oErr)
-		}
-		afterOut.WriteString(st.Output)
-		if !st.Running {
-			break
-		}
+	st, err := bgMgr.Output(t.Context(), promErr.Proc.ProcID, 3*time.Second, true)
+	if err != nil || st.Running || st.ExitCode != 0 || st.ProcID != promErr.Proc.ProcID {
+		t.Fatalf("expected terminal exit 0 for the original process, got %+v, %v", st, err)
 	}
-	if full := promErr.Proc.Output + "\n" + afterOut.String(); !strings.Contains(full, "rt-before") || !strings.Contains(full, "rt-after") {
+	if full := promErr.Proc.Output + "\n" + st.Output; !strings.Contains(full, "rt-before") || !strings.Contains(full, "rt-after") {
 		t.Fatalf("expected full pre/post output across runner timeout promotion, got:\n%s", full)
 	}
 

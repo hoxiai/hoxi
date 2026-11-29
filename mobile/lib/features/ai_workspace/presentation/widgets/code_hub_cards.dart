@@ -2,11 +2,26 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/panel/panel_card.dart';
+import '../../data/task_ai_utils.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_task.dart';
 import '../../../../core/l10n/l10n.dart';
 import 'ai_chat_state_widgets.dart';
 import 'ai_convoy_widgets.dart';
+
+String resolveCodeSessionCardStage(AiDevSession session, {CodeTask? task}) {
+  final rawStage = task?.status.isNotEmpty == true
+      ? task!.status
+      : (session.currentStage.isEmpty ? session.status : session.currentStage);
+  return resolveEffectiveAiSessionStage(
+    status: session.status,
+    currentStage: rawStage,
+    isChildSession: session.isChildSession,
+    hasActiveSubagents: session.hasActiveSubagents,
+    hasAwaitingApprovalSubagent: session.hasAwaitingApprovalSubagent,
+    awaitingReply: session.awaitingReply,
+  );
+}
 
 class CodeSessionListCard extends StatelessWidget {
   const CodeSessionListCard({
@@ -28,11 +43,7 @@ class CodeSessionListCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final stage = task?.status.isNotEmpty == true
-        ? task!.status
-        : session.currentStage.isEmpty
-        ? session.status
-        : session.currentStage;
+    final stage = resolveCodeSessionCardStage(session, task: task);
     final title = resolveSessionDisplayTitle(
       session: session,
       taskTitle: task?.title,
@@ -222,13 +233,9 @@ class CodeSingleProjectCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final activeSession = session;
-    final stage = task?.status.isNotEmpty == true
-        ? task!.status
-        : activeSession == null
-        ? ''
-        : (activeSession.currentStage.isEmpty
-              ? activeSession.status
-              : activeSession.currentStage);
+    final stage = activeSession == null
+        ? (task?.status ?? '')
+        : resolveCodeSessionCardStage(activeSession, task: task);
     final taskTitle = resolveSessionDisplayTitle(
       session: activeSession,
       taskTitle: task?.title,
@@ -521,15 +528,21 @@ class _StageBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final normalized = stage.toLowerCase();
     final failed = normalized == 'failed';
+    final warning =
+        normalized == 'awaiting_approval' || normalized == 'awaiting_reply';
     final completed =
         normalized == 'completed' || normalized == 'preview_ready';
     final foreground = failed
         ? AppTheme.error
+        : warning
+        ? AppTheme.warning
         : completed
         ? AppTheme.success
         : AppTheme.primaryBlue;
     final background = failed
         ? AppTheme.errorSoft
+        : warning
+        ? AppTheme.warningSoft
         : completed
         ? AppTheme.successSoft
         : AppTheme.primaryBlueLight;
@@ -540,7 +553,7 @@ class _StageBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(99),
       ),
       child: Text(
-        _stageLabel(stage),
+        _stageLabel(context, stage),
         style: TextStyle(
           color: foreground,
           fontSize: 11,
@@ -557,9 +570,12 @@ class _StageBadge extends StatelessWidget {
   }
 }
 
-String _stageLabel(String stage) => switch (stage) {
+String _stageLabel(BuildContext context, String stage) => switch (stage) {
   'instruction_queued' => '排队中',
   'awaiting_approval' => '待审批',
+  'awaiting_reply' =>
+    Localizations.of<AppLocalizations>(context, AppLocalizations)?.codeWsStageAwaitingReply ??
+    (context.isChineseLocale ? '待确认' : 'Confirm'),
   'executing' => '执行中',
   'running' => '运行中',
   'completed' => '已完成',

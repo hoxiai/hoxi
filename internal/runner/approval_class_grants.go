@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -227,6 +228,10 @@ func grantClassesForReply(source, reply string, item map[string]interface{}, dir
 	classes := grantableRequestClasses(item, dir)
 	if len(classes) == 0 {
 		return nil, "this request cannot be allowed for the whole session"
+	}
+	meta := itemMetadata(item)
+	if firstString(meta["nativePatchReason"]) != "" && !slices.Equal(classes, stringList(meta[grantClassesMetaKey])) {
+		return nil, "patch file grant no longer matches the targets offered for approval"
 	}
 	return classes, ""
 }

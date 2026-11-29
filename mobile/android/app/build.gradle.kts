@@ -1,4 +1,5 @@
 import java.io.FileInputStream
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -18,6 +19,38 @@ if (hasReleaseSigning) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+// 中国大陆纯运维控制台构建（通过 --dart-define=HOXI_CN_CONSOLE_MODE=true 或 -PhoxiCnConsole=true 触发）：
+// 默认切换为独立中国大陆包名 work.hoxi.app（可通过 -PhoxiCnApplicationId 或 HOXI_CN_BUNDLE_ID 覆写），
+// 与海外完整版 ai.hoxi.app 隔离，同时自动切换至无录音/语音权限的 src/cn/AndroidManifest.xml。
+val isChinaConsoleBuild = run {
+    if (project.findProperty("hoxiCnConsole")?.toString()?.equals("true", ignoreCase = true) == true) {
+        true
+    } else if (System.getenv("HOXI_CN_CONSOLE_MODE")?.equals("true", ignoreCase = true) == true) {
+        true
+    } else {
+        val rawDefines = project.findProperty("dart-defines")?.toString().orEmpty()
+        rawDefines.split(',').any { encoded ->
+            val trimmed = encoded.trim()
+            if (trimmed.isEmpty()) {
+                false
+            } else {
+                try {
+                    String(Base64.getDecoder().decode(trimmed), Charsets.UTF_8) ==
+                        "HOXI_CN_CONSOLE_MODE=true"
+                } catch (_: IllegalArgumentException) {
+                    trimmed == "HOXI_CN_CONSOLE_MODE=true"
+                }
+            }
+        }
+    }
+}
+
+val cnApplicationId = (
+    project.findProperty("hoxiCnApplicationId")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("HOXI_CN_BUNDLE_ID")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "work.hoxi.app"
+)
+
 android {
     namespace = "ai.hoxi.app"
     compileSdk = flutter.compileSdkVersion
@@ -30,12 +63,25 @@ android {
 
     kotlinOptions { jvmTarget = JavaVersion.VERSION_17.toString() }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
-        applicationId = "ai.hoxi.remote"
+        applicationId = if (isChinaConsoleBuild) cnApplicationId else "ai.hoxi.app"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("boolean", "HOXI_CN_CONSOLE_MODE", isChinaConsoleBuild.toString())
+    }
+
+    sourceSets {
+        getByName("main") {
+            if (isChinaConsoleBuild) {
+                manifest.srcFile("src/cn/AndroidManifest.xml")
+            }
+        }
     }
 
     signingConfigs {

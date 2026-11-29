@@ -2,6 +2,7 @@ import 'ai_dev_session.dart';
 import 'chat_message.dart';
 import 'code_convoy_plan.dart';
 import 'code_git_review.dart';
+import 'code_session_git_info.dart';
 
 class CodeTodoItem {
   final String id;
@@ -86,9 +87,19 @@ class AiSessionStateInfo {
   final int contextInputTokens;
   final int contextCachedTokens;
   final int contextOutputTokens;
+  final CodeSessionGitInfo? gitInfo;
 
   String get status => session.status;
   int get contextTotalTokens => contextInputTokens + contextCachedTokens;
+  bool get hasAwaitingApprovalSubagent =>
+      !session.isChildSession &&
+      (session.hasAwaitingApprovalSubagent ||
+          subagents.any((s) => s.awaitingApproval));
+  bool get hasActiveSubagents =>
+      !session.isChildSession &&
+      (session.hasActiveSubagents ||
+          convoyPlans.any((p) => p.isRunning) ||
+          subagents.any((s) => s.isRunning || s.awaitingApproval));
   List<String> get effectiveTurnChangedFiles =>
       turnChangedFiles ?? changedFiles;
   List<CodeGitFile> get effectiveTurnChangedFileStats =>
@@ -123,6 +134,7 @@ class AiSessionStateInfo {
     this.contextInputTokens = 0,
     this.contextCachedTokens = 0,
     this.contextOutputTokens = 0,
+    this.gitInfo,
   });
 
   factory AiSessionStateInfo.fromJson(Map<String, dynamic> json) {

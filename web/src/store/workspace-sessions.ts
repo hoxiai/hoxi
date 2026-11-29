@@ -107,6 +107,7 @@ function shouldSuppressStaleRevert(sessionID: string): boolean {
 
 export function syncSessionFieldsInPlace(target: SessionInfo, source: SessionInfo): void {
   if (target.title !== source.title) target.title = source.title;
+  if (target.titleUpdatedAt !== source.titleUpdatedAt) target.titleUpdatedAt = source.titleUpdatedAt;
   if (target.slug !== source.slug) target.slug = source.slug;
   if (target.projectID !== source.projectID) target.projectID = source.projectID;
   if (target.surface !== source.surface && source.surface) target.surface = source.surface;

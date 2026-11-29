@@ -3,7 +3,7 @@ part of 'hoxi_workspace_adapter.dart';
 class _HoxiSessionRef {
   final String hoxiId, parentHoxiId, directory, projectDir, runtime, title, sandboxMode, branch, modelId, reasoningEffort, approvalPolicy, revertMessageId;
   final int projectId, diffAdditions, diffDeletions;
-  final bool hasLocalTitleOverride, hasLocalModelOverride, hasLocalEffortOverride, canSteer;
+  final bool hasLocalTitleOverride, hasLocalModelOverride, hasLocalEffortOverride, canSteer, awaitingReply;
   final DateTime? createdAt, updatedAt;
 
   const _HoxiSessionRef({
@@ -11,7 +11,7 @@ class _HoxiSessionRef {
     required this.projectId, required this.runtime, required this.title,
     required this.sandboxMode, required this.branch, required this.modelId,
     this.reasoningEffort = '', this.approvalPolicy = 'safe_auto',
-    this.revertMessageId = '', this.canSteer = false,
+    this.revertMessageId = '', this.canSteer = false, this.awaitingReply = false,
     this.diffAdditions = 0, this.diffDeletions = 0,
     this.hasLocalTitleOverride = false, this.hasLocalModelOverride = false,
     this.hasLocalEffortOverride = false, this.createdAt, this.updatedAt,
@@ -23,16 +23,17 @@ class _HoxiSessionRef {
   );
 
   _HoxiSessionRef copyWith({
-    String? parentHoxiId, String? runtime, String? title, String? modelId, String? reasoningEffort,
-    String? approvalPolicy, String? revertMessageId, bool? canSteer, int? diffAdditions, int? diffDeletions,
+    String? parentHoxiId, String? runtime, String? title, String? sandboxMode, String? branch, String? modelId, String? reasoningEffort,
+    String? approvalPolicy, String? revertMessageId, bool? canSteer, bool? awaitingReply, int? diffAdditions, int? diffDeletions,
     bool? hasLocalTitleOverride, bool? hasLocalModelOverride, bool? hasLocalEffortOverride, DateTime? updatedAt,
   }) => _HoxiSessionRef(
     hoxiId: hoxiId, parentHoxiId: parentHoxiId ?? this.parentHoxiId,
     directory: directory, projectDir: projectDir, projectId: projectId,
     runtime: runtime ?? this.runtime, title: title ?? this.title,
-    sandboxMode: sandboxMode, branch: branch, modelId: modelId ?? this.modelId,
+    sandboxMode: sandboxMode ?? this.sandboxMode, branch: branch ?? this.branch, modelId: modelId ?? this.modelId,
     reasoningEffort: reasoningEffort ?? this.reasoningEffort, approvalPolicy: approvalPolicy ?? this.approvalPolicy,
     revertMessageId: revertMessageId ?? this.revertMessageId, canSteer: canSteer ?? this.canSteer,
+    awaitingReply: awaitingReply ?? this.awaitingReply,
     diffAdditions: diffAdditions ?? this.diffAdditions, diffDeletions: diffDeletions ?? this.diffDeletions,
     hasLocalTitleOverride: hasLocalTitleOverride ?? this.hasLocalTitleOverride,
     hasLocalModelOverride: hasLocalModelOverride ?? this.hasLocalModelOverride,
@@ -660,9 +661,42 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
     return curr;
   }
 
+  Future<Map<String, Map<String, String>>> _fetchRelatedSessionStatuses(
+    _HoxiSessionRef ref, _HoxiSessionRef rootRef,
+  ) async {
+    final parentByHoxi = <String, String>{for (final s in _sessionsById.values) s.hoxiId: s.parentHoxiId};
+    final now = DateTime.now();
+    final extraDirs = <String>{
+      if (rootRef.directory.isNotEmpty && rootRef.directory != ref.directory) rootRef.directory,
+      if (rootRef.projectDir.isNotEmpty && rootRef.projectDir != ref.directory) rootRef.projectDir,
+    };
+    final coldChildren = <_HoxiSessionRef>[];
+    for (final entry in _sessionsById.entries) {
+      final sIntId = entry.key, sRef = entry.value;
+      if (sRef.hoxiId == rootRef.hoxiId || sRef.parentHoxiId.isEmpty ||
+          sRef.directory.isEmpty || sRef.directory == ref.directory) { continue; }
+      if (HoxiConvoyAdapter.resolveRootHoxiId(sRef.hoxiId, parentByHoxi) != rootRef.hoxiId) continue;
+      final knownStage = _knownStageBySessionId[sIntId] ?? '';
+      final isHot = isBusySessionStatusValue(knownStage) || knownStage == 'awaiting_approval' ||
+          _isRecentlyStartedBusy(sIntId) || isRecentTimestamp(sRef.updatedAt ?? sRef.createdAt, now: now);
+      if (isHot) { extraDirs.add(sRef.directory); } else { coldChildren.add(sRef); }
+    }
+    if (coldChildren.isNotEmpty && extraDirs.length < 4) {
+      coldChildren.sort((a, b) => (b.updatedAt ?? b.createdAt ?? DateTime(0)).compareTo(a.updatedAt ?? a.createdAt ?? DateTime(0)));
+      for (final sRef in coldChildren) {
+        if (extraDirs.length >= 4) break;
+        extraDirs.add(sRef.directory);
+      }
+    }
+    if (extraDirs.isEmpty) return const <String, Map<String, String>>{};
+    final entries = await Future.wait(extraDirs.map((dir) async => MapEntry(dir, await _fetchSessionStatuses(dir))));
+    return <String, Map<String, String>>{for (final e in entries) e.key: ?e.value};
+  }
+
   ({List<CodeConvoyPlan> convoyPlans, List<CodeSubagentItem> subagents, List<AiDevSession> childSessions}) _buildConvoyAndSubagentsForState({
     required _HoxiSessionRef ref, required _HoxiSessionRef rootRef, required _HoxiParsedSessionTurns parsed,
-    required List<CodeConvoyPlan> fetchedPlans, required List<AiApproval> approvals, required Map<String, String> statusMap,
+    required List<CodeConvoyPlan> fetchedPlans, required List<AiApproval> approvals,
+    required Map<String, Map<String, String>> statusByDir, required bool currentIsBusy,
   }) {
     final rootIntId = HoxiWorkspaceAdapter.stablePositiveIntId(rootRef.hoxiId);
     final parentByHoxi = <String, String>{for (final s in _sessionsById.values) s.hoxiId: s.parentHoxiId};
@@ -672,10 +706,21 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       final sRef = entry.value;
       if (sRef.hoxiId == rootRef.hoxiId || sRef.parentHoxiId.isEmpty) continue;
       if (HoxiConvoyAdapter.resolveRootHoxiId(sRef.hoxiId, parentByHoxi) != rootRef.hoxiId) continue;
-      final sIntId = entry.key, rawBusy = isBusySessionStatusValue(statusMap[sRef.hoxiId]);
+      final sIntId = entry.key;
+      final rawChildStatus =
+          statusByDir[sRef.directory]?[sRef.hoxiId] ??
+          statusByDir[ref.directory]?[sRef.hoxiId] ??
+          statusByDir[rootRef.directory]?[sRef.hoxiId] ??
+          statusByDir[rootRef.projectDir]?[sRef.hoxiId];
+      final rawBusy = isBusySessionStatusValue(rawChildStatus);
+      if (rawBusy) _startedUntilBySessionId.remove(sIntId);
       final busy = (rawBusy || _isRecentlyStartedBusy(sIntId)) && !_isSuppressedBusy(sIntId);
       final hasPending = approvals.any((a) => a.sessionId == sIntId);
-      final sStage = hasPending ? 'awaiting_approval' : (busy ? 'running' : (_knownStageBySessionId[sIntId] ?? 'idle'));
+      final prevStage = _knownStageBySessionId[sIntId];
+      final sStage = hasPending
+          ? 'awaiting_approval'
+          : (busy ? 'running' : (prevStage == 'failed' ? 'failed' : 'idle'));
+      _knownStageBySessionId[sIntId] = sStage;
       childSessions.add(_toDevSession(sIntId, sRef, stage: sStage));
     }
     childSessions.sort((a, b) {
@@ -683,11 +728,20 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       final bTime = b.createdAt ?? b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
       return aTime.compareTo(bTime);
     });
+    final rootStatus =
+        statusByDir[rootRef.directory]?[rootRef.hoxiId] ??
+        statusByDir[ref.directory]?[rootRef.hoxiId] ??
+        statusByDir[rootRef.projectDir]?[rootRef.hoxiId];
+    final rootIsRunning = ref.hoxiId == rootRef.hoxiId
+        ? currentIsBusy
+        : isBusySessionStatusValue(rootStatus);
     final built = HoxiConvoyAdapter.buildSessionConvoyAndSubagents(
       rootSessionId: rootIntId, rootHoxiId: rootRef.hoxiId, rootTitle: rootRef.title,
       projectDir: rootRef.projectDir, fetchedPlans: fetchedPlans, childSessions: childSessions,
       hoxiIdByIntId: hoxiByInt, pendingApprovalSessionIds: approvals.map((a) => a.sessionId).toSet(),
-      taskToolCalls: parsed.taskToolCalls, chatMessages: parsed.chatMessages, stableId: HoxiWorkspaceAdapter.stablePositiveIntId,
+      taskToolCalls: parsed.taskToolCalls, chatMessages: parsed.chatMessages,
+      stableId: HoxiWorkspaceAdapter.stablePositiveIntId,
+      parentIsRunning: rootIsRunning,
     );
     return (convoyPlans: built.convoyPlans, subagents: built.subagents, childSessions: childSessions);
   }
@@ -704,7 +758,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       subagents: subagents, title: ref.title, agentName: ref.runtime, workDir: ref.directory, sourceWorkDir: ref.projectDir,
       worktreeBranch: ref.branch, isolationMode: ref.sandboxMode, status: stage == 'running' ? 'running' : 'active', currentStage: stage,
       approvalPolicy: approvalPolicy ?? ref.approvalPolicy, providerModel: ref.modelId, reasoningEffort: ref.reasoningEffort,
-      revertMessageId: ref.revertMessageId, canSteer: ref.canSteer,
+      revertMessageId: ref.revertMessageId, canSteer: ref.canSteer, awaitingReply: ref.awaitingReply && stage != 'running',
       diffAdditions: ref.diffAdditions, diffDeletions: ref.diffDeletions, lastTaskId: sessionId, currentTaskTitle: ref.title,
       createdAt: ref.createdAt, updatedAt: ref.updatedAt, lastInstructionAt: ref.updatedAt,
     );

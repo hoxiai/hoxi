@@ -41,18 +41,21 @@ class TaskHeaderBackButton extends StatelessWidget {
   }
 }
 
-/// Two-line header block showing the task title and `项目名 · 节点名` subtitle.
+/// Two-line header block showing the task title and `项目名 · 节点名` subtitle
+/// (or a custom [subtitleWidget], such as project name + clickable Git branch chip).
 class TaskHeaderTitleBlock extends StatelessWidget {
   const TaskHeaderTitleBlock({
     super.key,
     required this.title,
     this.subtitle = '',
     this.subtitleKey,
+    this.subtitleWidget,
   });
 
   final String title;
   final String subtitle;
   final Key? subtitleKey;
+  final Widget? subtitleWidget;
 
   @override
   Widget build(BuildContext context) {
@@ -72,7 +75,10 @@ class TaskHeaderTitleBlock extends StatelessWidget {
             height: 1.2,
           ),
         ),
-        if (trimmedSub.isNotEmpty) ...[
+        if (subtitleWidget != null) ...[
+          const SizedBox(height: 2),
+          subtitleWidget!,
+        ] else if (trimmedSub.isNotEmpty) ...[
           const SizedBox(height: 2),
           Text(
             trimmedSub,
@@ -103,7 +109,6 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
     required this.onMenuSelected,
     this.isWorkAppMode = false,
     this.isDevelopmentClosed = false,
-    this.isHoxi = false,
   });
 
   final bool hasSession;
@@ -112,7 +117,6 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
   final ValueChanged<String> onMenuSelected;
   final bool isWorkAppMode;
   final bool isDevelopmentClosed;
-  final bool isHoxi;
 
   @override
   Widget build(BuildContext context) {
@@ -180,12 +184,11 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
                         Icons.source_outlined,
                         menuL10n.codeWsChatGitReview,
                       ),
-                      if (!isHoxi)
-                        _buildMenuItem(
-                          'terminal',
-                          Icons.terminal_rounded,
-                          menuL10n.codeWsTerminalProjectTitle,
-                        ),
+                      _buildMenuItem(
+                        'terminal',
+                        Icons.terminal_rounded,
+                        menuL10n.codeWsTerminalProjectTitle,
+                      ),
                     ],
                     const PopupMenuDivider(height: 8),
                     _buildMenuItem(
@@ -208,7 +211,7 @@ class AiChatHeaderActionCapsule extends StatelessWidget {
                       Icons.history_rounded,
                       menuL10n.codeWsRecoveryTitle,
                     ),
-                    if (!isWorkAppMode && isHoxi)
+                    if (!isWorkAppMode)
                       _buildMenuItem(
                         'fork_session',
                         Icons.call_split_rounded,

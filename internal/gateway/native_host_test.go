@@ -232,6 +232,7 @@ func (stubDataProfileSvc) InvokeJSON(_ context.Context, _ json.RawMessage) (map[
 
 type gatewayStubStream struct {
 	step atomic.Int32
+	call string
 }
 
 func (s *gatewayStubStream) ResolveStreamTarget(providerID, modelID string) llm.StreamTarget {
@@ -250,8 +251,12 @@ func (s *gatewayStubStream) OpenStream(_ context.Context, _ llm.StreamHTTPReques
 	n := s.step.Add(1)
 	var body string
 	if n == 1 {
+		call := s.call
+		if call == "" {
+			call = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_task_1","function":{"name":"task","arguments":"{\"subagent_type\":\"explore\",\"description\":\"check\",\"prompt\":\"inspect\"}"}}]}}]}`
+		}
 		body = strings.Join([]string{
-			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_task_1","function":{"name":"task","arguments":"{\"subagent_type\":\"explore\",\"description\":\"check\",\"prompt\":\"inspect\"}"}}]}}]}`,
+			call,
 			`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
 			`data: [DONE]`,
 		}, "\n") + "\n"
@@ -263,6 +268,29 @@ func (s *gatewayStubStream) OpenStream(_ context.Context, _ llm.StreamHTTPReques
 		Body:       io.NopCloser(strings.NewReader(body)),
 		Header:     make(http.Header),
 	}, nil
+}
+
+func TestGatewayNativePatchPassesExecutedTargets(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	dir := t.TempDir()
+	stream := &gatewayStubStream{call: `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c_patch","function":{"name":"apply_patch","arguments":"{\"patch\":\"*** Begin Patch\\n*** Add File: example.txt\\n+first\\n*** End Patch\"}"}}]}}]}`}
+	eng := newGatewayNativeAgent(stream, nil, nil, nil, nil, nil)
+	got := 0
+	path := filepath.Join(dir, "example.txt")
+	err := eng.RunTurn(context.Background(), runner.NativeTurnRequest{
+		SessionID: "ses_patch_bridge", WorktreeDir: dir, Mode: "build", ProviderID: "openai", ModelID: "gpt-5", UserPrompt: "Edit the example",
+		PermissionHook: func(_ context.Context, req runner.NativePermissionRequest) error {
+			if req.ToolName != "apply_patch" || len(req.PatchTargets) != 1 || req.PatchTargets[0] != path || req.PatchRemoves || req.PatchBody != "*** Begin Patch\n*** Add File: example.txt\n+first\n*** End Patch" {
+				return fmt.Errorf("unexpected patch manifest: %+v", req.PatchTargets)
+			}
+			got++
+			return nil
+		},
+	})
+	data, readErr := os.ReadFile(path)
+	if err != nil || readErr != nil || got != 1 || string(data) != "first\n" {
+		t.Fatalf("turn %v, read %v, checks %d, data %q", err, readErr, got, data)
+	}
 }
 
 func TestGatewayNativeAgentForwardsForceAskAndTurnFinish(t *testing.T) {

@@ -56,12 +56,16 @@ type NativeTurnRequest struct {
 
 // NativePermissionRequest describes a PreToolUse check from the native engine.
 type NativePermissionRequest struct {
-	SessionID string
-	CallID    string
-	ToolName  string
-	Input     json.RawMessage
-	IsRead    bool
-	ForceAsk  bool
+	PatchRealTargets []string
+	PatchBody        string
+	PatchTargets     []string
+	PatchRemoves     bool
+	SessionID        string
+	CallID           string
+	ToolName         string
+	Input            json.RawMessage
+	IsRead           bool
+	ForceAsk         bool
 }
 
 // NativeTokenUsage captures token usage reported by NativeEngine.
@@ -251,6 +255,9 @@ func (s *Service) launchNativeTurn(
 		s.broadcast(rec.ID, tr.ResumeEvents()...)
 	} else {
 		s.broadcast(rec.ID, tr.InitialEvents(userInfo, storedParts)...)
+	}
+	if updated, changed := s.fillDerivedSessionTitle(rec); changed {
+		s.broadcast(rec.ID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": updated.ToSessionInfo()}})
 	}
 
 	go func() {

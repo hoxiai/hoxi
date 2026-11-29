@@ -325,8 +325,6 @@ class AssistantTurnFooter extends StatelessWidget {
     required this.copied,
     required this.onCopy,
     this.onRetry,
-    this.onReport,
-    this.reported = false,
     this.durationMs = 0,
     this.totalTokens = 0,
     this.timestamp,
@@ -335,8 +333,6 @@ class AssistantTurnFooter extends StatelessWidget {
   final bool copied;
   final VoidCallback onCopy;
   final VoidCallback? onRetry;
-  final VoidCallback? onReport;
-  final bool reported;
   final int durationMs;
   final int totalTokens;
   final DateTime? timestamp;
@@ -407,40 +403,6 @@ class AssistantTurnFooter extends StatelessWidget {
                         color: AppTheme.primaryBlue,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (onReport != null)
-            InkWell(
-              key: const ValueKey('assistant_turn_report_button'),
-              borderRadius: BorderRadius.circular(6),
-              onTap: onReport,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      reported ? Icons.flag_rounded : Icons.flag_outlined,
-                      size: 13,
-                      color: reported
-                          ? AppTheme.textSecondary
-                          : AppTheme.textLight,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      reported ? l10n.chatReportedBadge : l10n.chatReportAction,
-                      style: TextStyle(
-                        color: reported
-                            ? AppTheme.textSecondary
-                            : AppTheme.textLight,
-                        fontSize: 11.5,
-                        fontWeight: reported
-                            ? FontWeight.w600
-                            : FontWeight.w500,
                       ),
                     ),
                   ],

@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hoxiai/hoxi/internal/sandbox"
 )
@@ -106,6 +108,8 @@ func (s *Service) listConversationsWithSurface(ctx context.Context, projectID, d
 		if (surfaceFilter == "work" || surfaceFilter == "code") && info.Surface != surfaceFilter {
 			continue
 		}
+		resolved, _ := s.fillDerivedSessionTitle(rec)
+		info.Title = resolved.Title
 		raw, err := json.Marshal(info)
 		if err != nil {
 			continue
@@ -431,6 +435,7 @@ func (s *Service) ListSessionsByScope(sessionIDs []string, directories []string)
 
 	items := make([]SessionInfo, len(records))
 	for i, rec := range records {
+		rec, _ = s.fillDerivedSessionTitle(rec)
 		items[i] = s.sessionInfo(rec)
 	}
 
@@ -498,6 +503,59 @@ func (s *Service) PendingAttentionCountsBySession() map[string]int {
 	return counts
 }
 
+func sessionTitleFromUserText(text string) string {
+	inCode := false
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "```") {
+			inCode = !inCode
+			continue
+		}
+		if inCode || strings.HasPrefix(line, "[Attachment:") {
+			continue
+		}
+		line = strings.Join(strings.Fields(line), " ")
+		if isPlaceholderSessionTitle(line) {
+			continue
+		}
+		if utf8.RuneCountInString(line) > 36 {
+			line = strings.TrimSpace(string([]rune(line)[:36])) + "…"
+		}
+		return line
+	}
+	return ""
+}
+
+// fillDerivedSessionTitle derives and persists a title from the first user turn
+// for any Hoxi-owned session still carrying a placeholder title, recovering
+// older cold records on list/detail reads without hydrating full history.
+func (s *Service) fillDerivedSessionTitle(rec SessionRecord) (SessionRecord, bool) {
+	if rec.Subagent || rec.ArchivedAt > 0 || !isPlaceholderSessionTitle(rec.Title) {
+		return rec, false
+	}
+	// Let an active OpenCode daemon turn deliver its own LLM title summary first.
+	if rec.Runtime == string(RuntimeOpenCode) && s.openCode != nil && s.openCode.Available() {
+		s.mu.Lock()
+		busy := s.procs[rec.ID] != nil
+		s.mu.Unlock()
+		if busy {
+			return rec, false
+		}
+	}
+	title := s.store.FindEarlyUserText(rec.ID, sessionTitleFromUserText)
+	if title == "" {
+		return rec, false
+	}
+	updated, changed, err := s.store.SetDerivedTitle(rec.ID, rec.Title, title)
+	if err != nil {
+		slog.Warn("failed to save derived session title", "sessionID", rec.ID, "error", err)
+	}
+	if updated.ID == "" {
+		return rec, false
+	}
+	return updated, changed && err == nil
+}
+
 // GetSessionInfo returns the public SessionInfo for a non-archived Hoxi session ID.
 func (s *Service) GetSessionInfo(id string) (SessionInfo, bool) {
 	if s == nil || s.store == nil {
@@ -511,6 +569,7 @@ func (s *Service) GetSessionInfo(id string) (SessionInfo, bool) {
 	if !ok || rec.ArchivedAt > 0 {
 		return SessionInfo{}, false
 	}
+	rec, _ = s.fillDerivedSessionTitle(rec)
 	return s.sessionInfo(rec), true
 }
 

@@ -21,18 +21,21 @@ import '../../models/code_instruction_options.dart';
 import '../../models/code_reasoning_effort.dart';
 import '../../models/code_sandbox_merge.dart';
 import '../../models/session_context_label.dart';
+import '../controllers/ai_composer_draft_helper.dart';
 import '../controllers/ai_workspace_controller.dart';
 import '../controllers/code_sandbox_merge_controller.dart';
 import '../controllers/workspace_screen_visibility.dart';
 import '../widgets/ai_approval_prompt.dart';
+import '../widgets/ai_chat_git_branch_widgets.dart';
 import '../widgets/ai_chat_message_item.dart';
 import '../widgets/ai_chat_state_widgets.dart';
 import '../widgets/ai_chat_timeline_extras.dart';
-import '../widgets/ai_context_watermark_pill.dart';
+import '../widgets/ai_composer_status_bar.dart';
 import '../widgets/ai_convoy_widgets.dart';
 import '../widgets/ai_pending_request_recovery_banner.dart';
 import '../widgets/ai_plan_consent_card.dart';
 import '../widgets/ai_preview_strip.dart';
+import '../widgets/ai_awaiting_reply_banner.dart';
 import '../widgets/ai_revert_banner.dart';
 import '../widgets/ai_timeline_panel.dart';
 import '../widgets/code_collab_pm_spec_sheet.dart';
@@ -170,29 +173,37 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
   Future<void> _sendMessage({bool bypassQueue = false}) async {
     final text = _inputController.text.trim();
     final hasImage = _pendingImageDataUrl?.trim().isNotEmpty ?? false;
-    final hasDocs = _pendingDocuments.isNotEmpty;
     final hasSkill = ref.read(aiWorkspaceControllerProvider).selectedSkill != null;
-    if (text.isEmpty && !hasImage && !hasDocs && _attachedFiles.isEmpty && !hasSkill) return;
-    final sessionId = _draftSessionId;
-    final sent = await ref.read(aiWorkspaceControllerProvider.notifier).sendMessage(
-      text,
-      options: _instructionOptions,
-      imageDataUrl: _pendingImageDataUrl,
-      attachedFiles: _attachedFiles,
-      localDocuments: _pendingDocuments,
-      bypassQueue: bypassQueue,
-    );
-    if (!mounted || !sent || _draftSessionId != sessionId) return;
+    if (text.isEmpty && !hasImage && _pendingDocuments.isEmpty && _attachedFiles.isEmpty && !hasSkill) return;
+    await _dispatchComposerPrompt(prompt: text, clearText: true, bypassQueue: bypassQueue);
+  }
+
+  void _clearComposerForSend(int sessionId, {required bool clearText}) {
+    _draftSessionId = sessionId;
+    _draftTimer?.cancel();
+    if (clearText) _setInputText('');
     dismissChatKeyboard(context);
-    _setInputText('');
     setState(() {
       _pendingImageDataUrl = null;
       _pendingDocuments = const [];
       _attachedFiles = const [];
-      _activeAtMentionQuery = null;
+      if (clearText) _activeAtMentionQuery = null;
     });
-    if (sessionId != null) await StorageService.saveCodeInstructionDraft(sessionId, '');
     _scrollToBottom(animate: true);
+  }
+
+  void _restoreComposerFromSnapshot(AiComposerSendSnapshot snapshot) {
+    if (snapshot.clearText && snapshot.rawText.isNotEmpty) {
+      _setInputText(snapshot.rawText);
+      unawaited(StorageService.saveCodeInstructionDraft(snapshot.sessionId, snapshot.rawText));
+    }
+    if (snapshot.hasAttachments) {
+      setState(() {
+        _pendingImageDataUrl = snapshot.imageDataUrl;
+        _pendingDocuments = snapshot.documents;
+        _attachedFiles = snapshot.attachedFiles;
+      });
+    }
   }
 
   void _onInputChanged() {
@@ -230,8 +241,11 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
   }
 
   void _setInputText(String text) {
+    _draftTimer?.cancel();
     _restoringDraft = true;
-    _inputController.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _inputController.value = text.isEmpty
+        ? TextEditingValue.empty
+        : TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
     _restoringDraft = false;
   }
 
@@ -448,9 +462,20 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                   sourceWorkDir: session.sourceWorkDir,
                   workDir: session.workDir,
                 ));
+    final nodeName = resolveActiveNodeDisplayName();
     final contextSubtitle = composeTaskContextSubtitle(
       projectName: projectName,
-      nodeName: resolveActiveNodeDisplayName(),
+      nodeName: nodeName,
+    );
+    final headerSubtitleWidget = buildAiChatHeaderSubtitleWidget(
+      context,
+      session: session,
+      isWorkAppMode: isWorkAppMode,
+      projectName: projectName,
+      nodeName: nodeName,
+      workspaceState: state,
+      mergeStatus: mergeStatus?.asData?.value,
+      onOpenGitReview: _openGitReview,
     );
     final canPop = Navigator.maybeOf(context)?.canPop() ?? false;
     final hasRealMessages = state.chatHistory.any((m) => m.id != 'welcome');
@@ -476,6 +501,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
           session: session,
           taskTitle: state.currentTask?.title,
           subtitle: contextSubtitle,
+          subtitleWidget: headerSubtitleWidget,
           isSaving: state.isActionLoading,
           onSaveTitle: controller.updateSessionTitle,
         ),
@@ -484,8 +510,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
             hasSession: session != null,
             searchOpen: _searchOpen,
             isWorkAppMode: isWorkAppMode,
-            isHoxi: isHoxi,
-            isDevelopmentClosed: state.isDevelopmentClosed,
+              isDevelopmentClosed: state.isDevelopmentClosed,
             onOpenSessionSheet: _openSessionSheet,
             onMenuSelected: (value) {
               switch (value) {
@@ -502,7 +527,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                 case 'quality_checks':
                   _openQualityChecks();
                 case 'terminal':
-                  if (!isHoxi) _openTerminal();
+                  _openTerminal();
                 case 'task_detail':
                   _openTaskDetail();
                 case 'files':
@@ -512,7 +537,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                 case 'recovery':
                   _openRecovery();
                 case 'fork_session':
-                  if (isHoxi) unawaited(_confirmForkFromMessage(null));
+                  unawaited(_confirmForkFromMessage(null));
                 case 'refresh':
                   if (session == null) {
                     controller.loadWorkspace();
@@ -550,6 +575,8 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
               onUnrevert: controller.unrevertSession,
               onFork: () => _confirmForkFromMessage(session.revertMessageId),
             ),
+          if (isHoxi && session != null && session.awaitingReply && !state.isAiThinking && state.pendingApproval == null)
+            AiAwaitingReplyBanner(busy: state.isActionLoading, onDismiss: controller.dismissAwaitingReply),
           if (_searchOpen && session != null)
             AiTranscriptSearchBar(
               controller: _searchController,
@@ -606,9 +633,9 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                     subagents: state.subagents,
                                     sessionSubagents: session.subagents,
                                     onOpenSession: controller.openSessionById,
-                                    onCancelConvoyPlan: isHoxi ? controller.cancelConvoyPlan : null,
-                                    onRetryConvoyPlan: isHoxi ? controller.retryConvoyPlan : null,
-                                    onMergeConvoyPlan: isHoxi ? controller.mergeConvoyPlan : null,
+                                    onCancelConvoyPlan: controller.cancelConvoyPlan,
+                                    onRetryConvoyPlan: controller.retryConvoyPlan,
+                                    onMergeConvoyPlan: controller.mergeConvoyPlan,
                                     onSummarizeConvoyPlan: controller.summarizeConvoyPlanInChat,
                                   ),
                                 ),
@@ -702,9 +729,9 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen>
                                       onOpenFile: _openWorkspaceFile,
                                       onOpenSession: controller.openSessionById,
                                       onStartConvoyPlan: controller.startConvoyPlan,
-                                      onCancelConvoyPlan: isHoxi ? controller.cancelConvoyPlan : null,
-                                      onRetryConvoyPlan: isHoxi ? controller.retryConvoyPlan : null,
-                                      onMergeConvoyPlan: isHoxi ? controller.mergeConvoyPlan : null,
+                                      onCancelConvoyPlan: controller.cancelConvoyPlan,
+                                      onRetryConvoyPlan: controller.retryConvoyPlan,
+                                      onMergeConvoyPlan: controller.mergeConvoyPlan,
                                       onSummarizeConvoyPlan: controller.summarizeConvoyPlanInChat,
                                       onEditUserMessage: _editUserMessage,
                                       onRetry: isLatest && canRetryLatest ? controller.retryLatestInstruction : null,

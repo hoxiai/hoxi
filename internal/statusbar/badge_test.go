@@ -48,7 +48,10 @@ func TestDockBadgeTracksPendingApprovals(t *testing.T) {
 }
 
 func TestFormatMenuTargetLabelTreatsRuntimeDefaultsAsPlaceholder(t *testing.T) {
-	for _, title := range []string{"Hoxi Native Session", "Codex CLI Session", "OpenCode CLI Session", "New Session"} {
+	for _, title := range []string{
+		"Hoxi Native Session", "Codex CLI Session", "OpenCode CLI Session", "New Session",
+		"新会话", "新建会话", "新对话", "新话题", "未命名",
+	} {
 		got := FormatMenuTargetLabel(SessionTarget{SessionID: "ses_demo", Title: title, Directory: "/repo/app"})
 		if got != "  ↳ ses_demo · app" {
 			t.Fatalf("FormatMenuTargetLabel(%q) = %q, want placeholder fallback", title, got)

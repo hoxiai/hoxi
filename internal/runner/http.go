@@ -660,6 +660,7 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 			writeJSONError(w, http.StatusNotFound, "runner session not found")
 			return
 		}
+		rec, _ = s.fillDerivedSessionTitle(rec)
 		writeJSON(w, http.StatusOK, s.sessionInfo(rec))
 
 	case http.MethodPatch:

@@ -413,6 +413,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get codeWsStageFailed => 'Failed';
 
   @override
+  String get codeWsStageAwaitingReply => 'Confirm';
+
+  @override
+  String get codeWsAwaitingReplyBanner =>
+      'AI is waiting for your confirmation before continuing';
+
+  @override
+  String get codeWsAwaitingReplyDismiss => 'Mark handled';
+
+  @override
   String get codeWsChatRefresh => 'Refresh status';
 
   @override
@@ -528,6 +538,65 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get codeWsAttentionOpenFailed =>
       'Failed to open the development session';
+
+  @override
+  String codeWsApprovalOverlayPill(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count approvals pending',
+      one: '1 approval pending',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get codeWsApprovalOverlayPillAction => 'Review';
+
+  @override
+  String get codeWsApprovalOverlayExpand => 'Show full command';
+
+  @override
+  String get codeWsApprovalOverlayCollapse => 'Collapse';
+
+  @override
+  String codeWsApprovalOverlayViewAll(int count) {
+    return 'View all ($count)';
+  }
+
+  @override
+  String codeWsApprovalOverlayMoreCount(int count) {
+    return '+$count more';
+  }
+
+  @override
+  String get codeWsApprovalOverlayOpenSession => 'Open session';
+
+  @override
+  String get codeWsApprovalOverlayReviewPatch => 'Review patch';
+
+  @override
+  String get codeWsApprovalOverlayAnswerInSession => 'Answer in session';
+
+  @override
+  String get codeWsApprovalOverlayCriticalBadge => 'High risk';
+
+  @override
+  String get codeWsApprovalOverlayCriticalConfirmTitle =>
+      'Approve high-risk action?';
+
+  @override
+  String get codeWsApprovalOverlayCriticalConfirmHint =>
+      'Confirm you have reviewed the full action below before running it on your node:';
+
+  @override
+  String get codeWsApprovalOverlayTimedOut => 'Timed out';
+
+  @override
+  String get codeWsApprovalOverlayList => 'All pending';
+
+  @override
+  String get codeWsApprovalOverlayMinimize => 'Minimize';
 
   @override
   String get codeWsInstructionClosedHint =>
@@ -1265,6 +1334,73 @@ class AppLocalizationsEn extends AppLocalizations {
       'Save failed. Review the error and try again.';
 
   @override
+  String get codeWsGitBranchSheetTitle => 'Git branch & workspace';
+
+  @override
+  String get codeWsGitBranchLabel => 'Current branch';
+
+  @override
+  String get codeWsGitBranchCopy => 'Copy branch name';
+
+  @override
+  String get codeWsGitBranchCopied => 'Branch name copied';
+
+  @override
+  String get codeWsGitModeWorktree => 'Isolated Worktree';
+
+  @override
+  String get codeWsGitModeLocal => 'Local workspace';
+
+  @override
+  String get codeWsGitStatusLabel => 'Working tree';
+
+  @override
+  String get codeWsGitStatusDirty => 'Uncommitted changes';
+
+  @override
+  String get codeWsGitStatusClean => 'Clean';
+
+  @override
+  String get codeWsGitStatusUnavailable => 'Live Git status unavailable';
+
+  @override
+  String get codeWsGitTargetBranch => 'Target branch';
+
+  @override
+  String get codeWsGitHeadCommit => 'HEAD commit';
+
+  @override
+  String codeWsGitCommitsAhead(int count) {
+    return '$count ahead';
+  }
+
+  @override
+  String codeWsGitCommitsBehind(int count) {
+    return '$count behind';
+  }
+
+  @override
+  String get codeWsGitWorkDir => 'Workspace path';
+
+  @override
+  String get codeWsGitSourceDir => 'Repository path';
+
+  @override
+  String get codeWsGitPathCopied => 'Path copied';
+
+  @override
+  String get codeWsGitRepositories => 'Repositories';
+
+  @override
+  String get codeWsGitOpenReview => 'Review Git changes';
+
+  @override
+  String get codeWsGitRefreshStatus => 'Refresh Git status';
+
+  @override
+  String get codeWsGitBranchTooltip => 'View Git branch details';
+
+  @override
   String get codeFlowTitle => 'Delivery preview';
 
   @override
@@ -1462,12 +1598,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get commonCopied => 'Copied';
-
-  @override
-  String get chatReportAction => 'Report';
-
-  @override
-  String get chatReportedBadge => 'Reported';
 
   @override
   String get contextQuoteLabel => 'Quote';

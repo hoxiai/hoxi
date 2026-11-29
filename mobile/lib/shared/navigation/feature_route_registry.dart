@@ -57,6 +57,9 @@ abstract final class FeatureRouteRegistry {
   /// 可选的中继节点连接后远程推送登记回调（商业版注入，开源薄壳为空）
   static void Function(WidgetRef ref)? onRelayConnectedPushHook;
 
+  /// 可选的本地抹除扩展回调（商业完整版注入，用于中止语音并重置会员/签到状态；国区控制台版与开源薄壳为空）
+  static Future<void> Function(WidgetRef ref)? onCommercialLocalWipeHook;
+
   static Widget buildConnectionSyncToggle({
     String? connectionId,
     required bool value,

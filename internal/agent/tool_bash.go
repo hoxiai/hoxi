@@ -40,6 +40,7 @@ func (t *bashTool) Parameters() map[string]any {
 			"procId":            map[string]any{"type": "string", "description": "Process ID or foreground log ID returned by bash"},
 			"offset":            map[string]any{"type": "integer", "minimum": 0, "description": "Byte offset for a foreground log ID"},
 			"waitMs":            map[string]any{"type": "integer", "description": "Optional wait up to 10000ms for new output or exit when action='output'"},
+			"waitForExit":       map[string]any{"type": "boolean", "description": "With action='output' and a background procId, wait up to waitMs (default 10000ms) for exit instead of returning on new output. A running result has no exit code; poll the same procId rather than rerunning the command."},
 		},
 	}
 }
@@ -53,6 +54,7 @@ func (t *bashTool) Execute(ctx context.Context, tc ToolContext, input json.RawMe
 		ProcID          string `json:"procId"`
 		Offset          int    `json:"offset"`
 		WaitMs          int    `json:"waitMs"`
+		WaitForExit     bool   `json:"waitForExit"`
 	}
 	if err := json.Unmarshal(input, &args); err != nil {
 		return ToolOutput{Title: "bash", IsError: true}, err
@@ -71,9 +73,11 @@ func (t *bashTool) Execute(ctx context.Context, tc ToolContext, input json.RawMe
 		case "output":
 			wait := time.Duration(0)
 			if args.WaitMs > 0 {
-				wait = min(maxBgPollWait, time.Duration(args.WaitMs)*time.Millisecond)
+				wait = time.Duration(min(args.WaitMs, int(maxBgPollWait/time.Millisecond))) * time.Millisecond
+			} else if args.WaitForExit {
+				wait = maxBgPollWait
 			}
-			st, err := bgMgr.Output(ctx, procID, wait)
+			st, err := bgMgr.Output(ctx, procID, wait, args.WaitForExit)
 			if err != nil {
 				return ToolOutput{Title: "bash output " + procID, IsError: true}, err
 			}
@@ -82,13 +86,13 @@ func (t *bashTool) Execute(ctx context.Context, tc ToolContext, input json.RawMe
 					Title:    "bash output " + st.ProcID,
 					Output:   formatBackgroundStatusReport("output", st),
 					IsError:  true,
-					Metadata: map[string]any{"procId": st.ProcID, "running": false, "exitCode": st.ExitCode},
+					Metadata: backgroundStatusMetadata(st),
 				}, fmt.Errorf("background command %s exited with code %d", st.ProcID, st.ExitCode)
 			}
 			return ToolOutput{
 				Title:    "bash output " + st.ProcID,
 				Output:   formatBackgroundStatusReport("output", st),
-				Metadata: map[string]any{"procId": st.ProcID, "running": st.Running, "exitCode": st.ExitCode},
+				Metadata: backgroundStatusMetadata(st),
 			}, nil
 		case "stop":
 			st, err := bgMgr.Stop(ctx, procID)
@@ -98,7 +102,7 @@ func (t *bashTool) Execute(ctx context.Context, tc ToolContext, input json.RawMe
 			return ToolOutput{
 				Title:    "bash stop " + st.ProcID,
 				Output:   formatBackgroundStatusReport("stopped", st),
-				Metadata: map[string]any{"procId": st.ProcID, "running": st.Running, "exitCode": st.ExitCode},
+				Metadata: backgroundStatusMetadata(st),
 			}, nil
 		case "list":
 			items, err := bgMgr.List(ctx)
@@ -132,13 +136,15 @@ func (t *bashTool) Execute(ctx context.Context, tc ToolContext, input json.RawMe
 				Title:    cmdStr,
 				Output:   formatBackgroundStatusReport("failed", st),
 				IsError:  true,
-				Metadata: map[string]any{"procId": st.ProcID, "running": false, "exitCode": st.ExitCode},
+				Metadata: backgroundStatusMetadata(st),
 			}, fmt.Errorf("background command exited with code %d", st.ExitCode)
 		}
+		meta := backgroundStatusMetadata(st)
+		meta["pid"] = st.PID
 		return ToolOutput{
 			Title:    fmt.Sprintf("%s [%s]", cmdStr, st.ProcID),
 			Output:   formatBackgroundStatusReport("started", st),
-			Metadata: map[string]any{"procId": st.ProcID, "running": st.Running, "pid": st.PID},
+			Metadata: meta,
 		}, nil
 	}
 	timeout := resolveBashTimeout(args.TimeoutMs)

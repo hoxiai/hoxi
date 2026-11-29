@@ -229,6 +229,74 @@ void main() {
       expect(stateInfo.currentTask?.title, '修复新建会话后标题不自动修改');
     },
   );
+
+  test(
+    'HoxiWorkspaceAdapter shares server title after PATCH succeeds and adopts later desktop renames',
+    () async {
+      var serverTitle = 'New Session';
+      final patchCalls = <({String path, Map<String, dynamic> data})>[];
+      final client = _StubSessionTitleApiClient(
+        onGet: (path, query) async {
+          if (path == '/api/hoxi/workspaces') {
+            return const {
+              'workspaces': [
+                {'name': 'hoxi', 'path': '/Users/me/hoxi'},
+              ],
+            };
+          }
+          if (path == '/api/hoxi/sessions') {
+            return [
+              {
+                'id': 'ses_shared_1',
+                'title': serverTitle,
+                'directory': '/Users/me/hoxi',
+                'runtime': 'native',
+              },
+            ];
+          }
+          if (path == '/api/hoxi/sessions/status') {
+            return const <String, dynamic>{};
+          }
+          return const <String, dynamic>{};
+        },
+        onPost: (path, data) async {
+          if (path == '/api/hoxi/sessions') {
+            return {
+              'id': 'ses_shared_1',
+              'title': serverTitle,
+              'directory': '/Users/me/hoxi',
+              'runtime': 'native',
+            };
+          }
+          return {'ok': true, 'instructionId': 102};
+        },
+        onPatch: (path, data) async {
+          patchCalls.add((path: path, data: data));
+          serverTitle = (data['title'] ?? '').toString();
+          return {
+            'id': 'ses_shared_1',
+            'title': serverTitle,
+            'titleUpdatedAt': 2000,
+          };
+        },
+      );
+
+      final adapter = HoxiWorkspaceAdapter(client);
+      final created = await adapter.createSession(
+        projectId: 1,
+        executorId: 'native',
+        approvalPolicy: 'safe_auto',
+      );
+      final renamed = await adapter.updateSessionTitle(created.id, '手机标题\n第二行');
+      expect(renamed.title, '手机标题 第二行');
+      expect(patchCalls.single.data['title'], '手机标题 第二行');
+
+      // Desktop renames the same session on the server; mobile must adopt it.
+      serverTitle = '桌面改的新标题';
+      final synced = await adapter.getSessions();
+      expect(synced.single.title, '桌面改的新标题');
+    },
+  );
 }
 
 class _StubSessionTitleApiClient extends ApiClient {

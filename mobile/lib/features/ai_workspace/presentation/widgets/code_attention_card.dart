@@ -4,6 +4,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/panel/panel_card.dart';
 import '../../../../shared/models/task_attention.dart';
 import '../../../../core/l10n/l10n.dart';
+import 'code_attention_action_helper.dart';
 
 class CodeAttentionCard extends StatelessWidget {
   const CodeAttentionCard({
@@ -291,26 +292,13 @@ class CodeAttentionCard extends StatelessWidget {
       onOpen();
       return;
     }
-    if (action.requiresConfirmation) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(action.label),
-          content: Text(dialogContext.l10n.codeWsAttentionConfirmHint),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(dialogContext.l10n.codeWsAttentionCancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(dialogContext.l10n.codeWsAttentionConfirm),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !context.mounted) return;
-    }
+    final confirmed = await confirmCodeAttentionAction(
+      context,
+      attention,
+      action,
+      requireConfirmOnCritical: true,
+    );
+    if (!confirmed || !context.mounted) return;
     final success = await onExecuteAction!(attention, action);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(

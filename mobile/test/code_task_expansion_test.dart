@@ -3,10 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hoxi/core/l10n/l10n.dart';
-import 'package:hoxi/core/network/api_client.dart';
-import 'package:hoxi/core/storage/server_connection.dart';
 import 'package:hoxi/core/storage/storage_service.dart';
-import 'package:hoxi/features/ai_workspace/data/ai_workspace_repository.dart';
 import 'package:hoxi/features/ai_workspace/models/ai_dev_session.dart';
 import 'package:hoxi/features/ai_workspace/models/code_task.dart';
 import 'package:hoxi/shared/models/task_attention.dart';
@@ -14,7 +11,6 @@ import 'package:hoxi/features/ai_workspace/presentation/controllers/ai_workspace
 import 'package:hoxi/features/ai_workspace/presentation/controllers/code_attention_controller.dart';
 import 'package:hoxi/features/ai_workspace/presentation/screens/code_hub_screen.dart';
 import 'package:hoxi/features/ai_workspace/presentation/widgets/code_hub_cards.dart';
-import 'package:hoxi/features/ai_workspace/presentation/widgets/code_project_terminal_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 AiDevSession _makeSession(int id, int projectId, String title) {
@@ -407,69 +403,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(attentionController.executedTypes, ['hoxi_perm:1:approve']);
-    },
-  );
-
-  testWidgets(
-    'CodeHubScreen hides CodeProjectTerminalCard on Hoxi Desktop nodes and shows it on GoPanel nodes',
-    (tester) async {
-      await StorageService.activateServer(
-        ServerConnection(
-          id: 'hoxi_1',
-          name: 'Hoxi Mac',
-          url: 'http://192.168.1.10:5417',
-          token: 'pair-token',
-          nodeType: 'hoxi',
-          lastConnectedAt: DateTime(2026, 1, 1),
-        ),
-      );
-
-      final container = ProviderContainer(
-        overrides: [
-          aiWorkspaceControllerProvider.overrideWith(
-            () => _StaticAiWorkspaceController(
-              AiWorkspaceState(
-                projects: const [],
-                tasks: [_makeTask(1, 1, 'Hoxi Task')],
-                sessions: [_makeSession(1, 1, 'Hoxi Task')],
-                isLoading: false,
-              ),
-            ),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
-
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: const MaterialApp(
-            locale: Locale('zh'),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: CodeHubScreen(showAppBar: false)),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(CodeProjectTerminalCard), findsNothing);
-      final repo = AiWorkspaceRepository(ApiClient());
-      await expectLater(repo.openProjectTerminal(1), throwsUnsupportedError);
-
-      await StorageService.activateServer(
-        ServerConnection(
-          id: 'gopanel_1',
-          name: 'GoPanel Server',
-          url: 'https://panel.example.com',
-          token: 'jwt-token',
-          nodeType: 'gopanel',
-          lastConnectedAt: DateTime(2026, 1, 1),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(CodeProjectTerminalCard), findsOneWidget);
     },
   );
 

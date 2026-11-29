@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/l10n/l10n.dart';
+import '../../../../core/storage/storage_service.dart';
 import '../../../../core/theme/app_theme.dart';
 
 class CodeProjectTerminalCard extends StatelessWidget {
@@ -10,6 +11,13 @@ class CodeProjectTerminalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isZh = Localizations.localeOf(context).languageCode.startsWith('zh');
+    final activeUrl = StorageService.activeServerUrl;
+    final activeServer = StorageService.getServerList()
+        .where((s) => StorageService.isServerActive(s, activeUrl))
+        .firstOrNull;
+    final isRelay = activeServer?.isUsingRelay ?? false;
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -52,18 +60,41 @@ class CodeProjectTerminalCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        context.l10n.codeWsHubProjectTerminalHint,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 12,
+                    if (isRelay) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        key: const ValueKey('terminal_relay_mode_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.warningSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          isZh ? '仅局域网直连可用' : 'LAN Direct Only',
+                          style: TextStyle(
+                            color: AppTheme.warning,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                    ),
+                    ] else ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          context.l10n.codeWsHubProjectTerminalHint,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppTheme.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

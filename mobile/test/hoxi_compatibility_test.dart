@@ -271,7 +271,7 @@ void main() {
     );
 
     test(
-      'rejects remote Hoxi file writes as desktop-only and persists delivery job state',
+      'saves session file via PUT /file/content and persists delivery job state',
       () async {
         var hasWorktreeChanges = false;
         final putCalls = <({String path, Map<String, dynamic> data})>[];
@@ -327,15 +327,15 @@ void main() {
           size: 14,
           version: 'v1',
         );
-        await expectLater(
-          adapter.saveSessionFile(
-            sessionId: sessionId,
-            file: originalFile,
-            content: 'void main() => runApp();',
-          ),
-          throwsUnsupportedError,
+        final saved = await adapter.saveSessionFile(
+          sessionId: sessionId,
+          file: originalFile,
+          content: 'void main() => runApp();',
         );
-        expect(putCalls, isEmpty);
+        expect(putCalls, hasLength(1));
+        expect(putCalls.single.path, '/file/content');
+        expect(saved.content, 'void main() => runApp();');
+        expect(saved.version, 'v2');
 
         final job = await adapter.startDelivery(sessionId);
         expect(job.isCompleted, isTrue);

@@ -72,6 +72,22 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 	return s.commitMetadataLocked(ss, next)
 }
 
+// SetDerivedTitle updates the title only if it still matches the caller's
+// snapshot. Deriving a title is not session activity and must not reorder lists.
+func (s *Store) SetDerivedTitle(id, previous, title string) (SessionRecord, bool, error) {
+	ss := s.lockSession(id, false)
+	if ss == nil {
+		return SessionRecord{}, false, nil
+	}
+	defer s.finishSession(ss)
+	if ss.rec.Title != previous || ss.rec.ArchivedAt > 0 || ss.rec.Title == title {
+		return metadataOnly(ss.rec), false, nil
+	}
+	next := ss.rec
+	next.Title = title
+	return s.commitMetadataLocked(ss, next)
+}
+
 // SetAwaitingReply updates the follow-up confirmation flag without bumping
 // UpdatedAt so marking or dismissing a session does not reorder session lists.
 func (s *Store) SetAwaitingReply(id string, awaiting bool) (SessionRecord, bool, bool, error) {

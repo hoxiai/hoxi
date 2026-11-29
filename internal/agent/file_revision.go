@@ -363,7 +363,12 @@ func (r *FileRevisionTracker) CheckWrite(path, displayPath string) error {
 	if err != nil {
 		return err
 	}
-	if len(diskBytes) == 0 {
+	return r.checkWriteBytes(path, displayPath, diskBytes)
+}
+
+// A caller holding a pinned file must not re-open its spelling to hash it.
+func (r *FileRevisionTracker) checkWriteBytes(path, displayPath string, diskBytes []byte) error {
+	if r == nil || len(diskBytes) == 0 {
 		return nil
 	}
 	label := displayFileLabel(displayPath, path)

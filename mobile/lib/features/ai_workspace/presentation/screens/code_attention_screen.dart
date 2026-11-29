@@ -7,6 +7,7 @@ import '../../../../shared/models/task_attention.dart';
 import '../controllers/ai_workspace_controller.dart';
 import '../controllers/code_attention_controller.dart';
 import '../controllers/workspace_screen_visibility.dart';
+import '../widgets/code_attention_action_helper.dart';
 import 'ai_chat_screen.dart';
 import '../../../../core/l10n/l10n.dart';
 
@@ -124,29 +125,86 @@ class _CodeAttentionScreenState extends ConsumerState<CodeAttentionScreen> {
     CodeAttentionState state,
     TaskAttention attention,
   ) {
+    final workspace = ref.watch(aiWorkspaceControllerProvider);
+    final contextLabel = resolveCodeAttentionContextLabel(
+      context,
+      attention,
+      workspace,
+    );
+    final reasonLabel = formatCodeAttentionReason(context, attention.reasonCode);
+    final accent = attention.isCritical ? AppTheme.error : Colors.orange;
     return PanelCard(
       title: Text(attention.title),
       trailing: Icon(
-        attention.severity == 'error'
+        attention.isCritical
             ? Icons.error_outline_rounded
             : Icons.warning_amber_rounded,
-        color: attention.severity == 'error' ? AppTheme.error : Colors.orange,
+        color: accent,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (attention.isCritical || reasonLabel.isNotEmpty) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (attention.isCritical)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.error.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      context.l10n.codeWsApprovalOverlayCriticalBadge,
+                      style: const TextStyle(
+                        color: AppTheme.error,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                if (reasonLabel.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      reasonLabel,
+                      style: TextStyle(
+                        color: accent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
           if (attention.summary.isNotEmpty)
             Text(
               attention.summary,
-              style:  TextStyle(
+              style: TextStyle(
                 color: AppTheme.textSecondary,
                 height: 1.45,
               ),
             ),
           const SizedBox(height: 12),
           Text(
-            context.l10n.codeWsAttentionSession(attention.sessionId),
-            style:  TextStyle(color: AppTheme.textLight, fontSize: 12),
+            contextLabel.isNotEmpty
+                ? contextLabel
+                : context.l10n.codeWsAttentionSession(attention.sessionId),
+            style: TextStyle(color: AppTheme.textLight, fontSize: 12),
           ),
           const SizedBox(height: 14),
           Wrap(
@@ -184,44 +242,12 @@ class _CodeAttentionScreenState extends ConsumerState<CodeAttentionScreen> {
       await _openSession(context, ref, attention.sessionId);
       return;
     }
-    if (action.requiresConfirmation) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(action.label),
-          content: Text(
-            dialogContext.l10n.codeWsAttentionConfirmHint,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(
-                dialogContext.l10n.codeWsAttentionCancel,
-              ),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(
-                dialogContext.l10n.codeWsAttentionConfirm,
-              ),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !context.mounted) return;
-    }
-    final success = await ref
-        .read(codeAttentionControllerProvider.notifier)
-        .execute(attention, action);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          success
-              ? context.l10n.codeWsAttentionActionSuccess
-              : context.l10n.codeWsAttentionActionFailed,
-        ),
-      ),
+    await executeCodeAttentionActionWithFeedback(
+      context: context,
+      ref: ref,
+      attention: attention,
+      action: action,
+      requireConfirmOnCritical: true,
     );
   }
 

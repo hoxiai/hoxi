@@ -158,6 +158,9 @@
   "codeWsChatTitle": "Hoxi Development",
   "codeWsChatStreamReconnecting": "Live connection lost. Reconnecting…",
   "codeWsStageFailed": "Failed",
+  "codeWsStageAwaitingReply": "Confirm",
+  "codeWsAwaitingReplyBanner": "AI is waiting for your confirmation before continuing",
+  "codeWsAwaitingReplyDismiss": "Mark handled",
   "codeWsChatRefresh": "Refresh status",
   "codeWsChatGitReview": "Review changes",
   "codeWsChatChooseSession": "Choose or create session",
@@ -214,6 +217,42 @@
   "codeWsAttentionActionSuccess": "Action completed",
   "codeWsAttentionActionFailed": "Action failed. Try again later.",
   "codeWsAttentionOpenFailed": "Failed to open the development session",
+  "codeWsApprovalOverlayPill": "{count, plural, =1{1 approval pending} other{{count} approvals pending}}",
+  "@codeWsApprovalOverlayPill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsApprovalOverlayPillAction": "Review",
+  "codeWsApprovalOverlayExpand": "Show full command",
+  "codeWsApprovalOverlayCollapse": "Collapse",
+  "codeWsApprovalOverlayViewAll": "View all ({count})",
+  "@codeWsApprovalOverlayViewAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsApprovalOverlayMoreCount": "+{count} more",
+  "@codeWsApprovalOverlayMoreCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsApprovalOverlayOpenSession": "Open session",
+  "codeWsApprovalOverlayReviewPatch": "Review patch",
+  "codeWsApprovalOverlayAnswerInSession": "Answer in session",
+  "codeWsApprovalOverlayCriticalBadge": "High risk",
+  "codeWsApprovalOverlayCriticalConfirmTitle": "Approve high-risk action?",
+  "codeWsApprovalOverlayCriticalConfirmHint": "Confirm you have reviewed the full action below before running it on your node:",
+  "codeWsApprovalOverlayTimedOut": "Timed out",
+  "codeWsApprovalOverlayList": "All pending",
+  "codeWsApprovalOverlayMinimize": "Minimize",
   "codeWsInstructionClosedHint": "This session is being delivered and cannot accept more changes",
   "codeWsInstructionInputHint": "Enter an instruction or follow-up...",
   "codeWsInstructionSelectSessionHint": "Select a development session first",
@@ -560,6 +599,41 @@
   "gitReviewConfirmSave": "Save",
   "gitReviewSaveSuccess": "Changes saved in a Git commit",
   "gitReviewSaveFailed": "Save failed. Review the error and try again.",
+  "codeWsGitBranchSheetTitle": "Git branch & workspace",
+  "codeWsGitBranchLabel": "Current branch",
+  "codeWsGitBranchCopy": "Copy branch name",
+  "codeWsGitBranchCopied": "Branch name copied",
+  "codeWsGitModeWorktree": "Isolated Worktree",
+  "codeWsGitModeLocal": "Local workspace",
+  "codeWsGitStatusLabel": "Working tree",
+  "codeWsGitStatusDirty": "Uncommitted changes",
+  "codeWsGitStatusClean": "Clean",
+  "codeWsGitStatusUnavailable": "Live Git status unavailable",
+  "codeWsGitTargetBranch": "Target branch",
+  "codeWsGitHeadCommit": "HEAD commit",
+  "codeWsGitCommitsAhead": "{count} ahead",
+  "@codeWsGitCommitsAhead": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsGitCommitsBehind": "{count} behind",
+  "@codeWsGitCommitsBehind": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "codeWsGitWorkDir": "Workspace path",
+  "codeWsGitSourceDir": "Repository path",
+  "codeWsGitPathCopied": "Path copied",
+  "codeWsGitRepositories": "Repositories",
+  "codeWsGitOpenReview": "Review Git changes",
+  "codeWsGitRefreshStatus": "Refresh Git status",
+  "codeWsGitBranchTooltip": "View Git branch details",
   "codeFlowTitle": "Delivery preview",
   "codeFlowStartHint": "Build this delivery's commits and deploy them to the preview environment for acceptance.",
   "codeFlowAutoStartHint": "Previews start automatically after delivery.",
@@ -681,8 +755,6 @@
   "chatCameraPermissionDenied": "Camera or photo library permission denied. No photo was sent.",
   "chatActionPickGallery": "Choose from Photo Library",
   "commonCopied": "Copied",
-  "chatReportAction": "Report",
-  "chatReportedBadge": "Reported",
   "contextQuoteLabel": "Quote",
   "contextReferencedSingle": "Attached context",
   "contextAttachedCount": "{count} items attached",

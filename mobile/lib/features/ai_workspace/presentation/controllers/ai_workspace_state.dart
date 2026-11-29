@@ -5,6 +5,7 @@ import '../../models/chat_message.dart';
 import '../../models/code_convoy_plan.dart';
 import '../../models/code_delivery_job.dart';
 import '../../models/code_git_review.dart';
+import '../../models/code_session_git_info.dart';
 import '../../models/code_task.dart';
 import '../../models/hoxi_pending_prompt_record.dart';
 
@@ -77,6 +78,7 @@ class AiWorkspaceState {
   final int contextOutputTokens;
   final int contextTotalTokens;
   final HoxiPendingPromptRecord? pendingPromptRecord;
+  final CodeSessionGitInfo? sessionGitInfo;
 
   const AiWorkspaceState({
     this.isLoading = false,
@@ -128,6 +130,7 @@ class AiWorkspaceState {
     this.contextOutputTokens = 0,
     this.contextTotalTokens = 0,
     this.pendingPromptRecord,
+    this.sessionGitInfo,
   });
 
   String? get selectedWorkspacePath => currentSession?.workDir;
@@ -137,6 +140,17 @@ class AiWorkspaceState {
   bool get hasActiveConvoyOrSubagent =>
       convoyPlans.any((p) => !p.isTerminal) ||
       subagents.any((s) => s.isRunning);
+
+  bool get hasRunningConvoyOrSubagent =>
+      !(currentSession?.isChildSession ?? false) &&
+      ((currentSession?.hasActiveSubagents ?? false) ||
+          convoyPlans.any((p) => p.isRunning) ||
+          subagents.any((s) => s.isRunning || s.awaitingApproval));
+
+  bool get hasAwaitingApprovalSubagent =>
+      !(currentSession?.isChildSession ?? false) &&
+      ((currentSession?.hasAwaitingApprovalSubagent ?? false) ||
+          subagents.any((s) => s.awaitingApproval));
 
   List<CodeQueuedPromptItem> get currentSessionQueuedPrompts {
     final sid = currentSession?.id;
@@ -242,6 +256,7 @@ class AiWorkspaceState {
     int? contextOutputTokens,
     int? contextTotalTokens,
     HoxiPendingPromptRecord? pendingPromptRecord,
+    CodeSessionGitInfo? sessionGitInfo,
     bool clearError = false,
     bool clearSession = false,
     bool clearTask = false,
@@ -251,6 +266,7 @@ class AiWorkspaceState {
     bool clearDeliveryError = false,
     bool clearSelectedSkill = false,
     bool clearPendingPrompt = false,
+    bool clearSessionGitInfo = false,
   }) {
     return AiWorkspaceState(
       isLoading: isLoading ?? this.isLoading,
@@ -315,6 +331,9 @@ class AiWorkspaceState {
       pendingPromptRecord: clearPendingPrompt
           ? null
           : (pendingPromptRecord ?? this.pendingPromptRecord),
+      sessionGitInfo: clearSessionGitInfo
+          ? null
+          : (sessionGitInfo ?? this.sessionGitInfo),
     );
   }
 }

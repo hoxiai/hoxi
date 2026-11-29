@@ -84,10 +84,14 @@ class NodeLinkKindScreen extends ConsumerWidget {
   }
 
   String _subtitle(AppLocalizations l10n, NodeLinkKind kind) {
+    final custom = AuthUiExtensionRegistry.pickerSubtitleResolver?.call(
+      kind,
+      l10n,
+    );
+    if (custom != null) return custom;
     if (kind == NodeLinkKind.hoxi) return l10n.addNodeHoxiSubtitle;
     if (kind == NodeLinkKind.gopanel) return l10n.addNodeGopanelSubtitle;
-    return AuthUiExtensionRegistry.pickerSubtitleResolver?.call(kind, l10n) ??
-        '';
+    return '';
   }
 }
 

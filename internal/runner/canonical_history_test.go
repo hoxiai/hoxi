@@ -295,7 +295,7 @@ func TestClassifyRelayRustlsDisconnectAndSkipDiscardedReasoning(t *testing.T) {
 		WorktreePath: ws,
 		Turns: []MessageTurn{
 			{
-				Info: MessageInfo{ID: "msg_u1", SessionID: "ses_rustls_classify", Role: "user"},
+				Info:  MessageInfo{ID: "msg_u1", SessionID: "ses_rustls_classify", Role: "user"},
 				Parts: []MessagePart{{ID: "p_u1", Type: "text", Text: "check"}},
 			},
 			{

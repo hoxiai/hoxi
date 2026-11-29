@@ -50,7 +50,7 @@ func formatPromotedBackgroundReportWithReason(st BackgroundProcStatus, reason st
 	fmt.Fprintf(&b, "[command promoted to background] procId=%s status=running (pid %d) command=%q\n", st.ProcID, st.PID, st.Command)
 	if reason == "timeout" {
 		b.WriteString("This foreground command reached its timeout while still running, so it was moved to the background without terminating it.\n")
-		b.WriteString("Call bash with action=\"output\" and procId=\"" + st.ProcID + "\" (optionally with waitMs) to check progress/logs, or action=\"stop\" to cancel it before making conflicting edits.")
+		b.WriteString("For a build, test, or check, use bash action=\"output\", procId=\"" + st.ProcID + "\", waitForExit=true to check the same process. Do not start a duplicate or report success without a confirmed zero exit. Use action=\"stop\" if cancellation is needed.")
 	} else {
 		b.WriteString("A new user steering message arrived while this foreground command was still running, so it was moved to the background without terminating it.\n")
 		b.WriteString("Address the user's new steering instructions first; call bash with action=\"output\" and procId=\"" + st.ProcID + "\" to check progress/logs, or action=\"stop\" to cancel it before making conflicting edits.")

@@ -6,9 +6,74 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestPatchPermissionTargetsMatchExecutedOperations(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		patch   string
+		files   []string
+		removes bool
+	}{
+		{"*** Begin Patch\n*** Update File: a.txt\n@@\n *** Update File: context.txt\n-old\n+new\n*** End Patch", []string{"a.txt"}, false},
+		{"--- a/old.txt\n+++ b/new.txt\n", []string{"old.txt", "new.txt"}, true},
+		{"*** Begin Patch\n*** Update File: old.txt\n*** Move to: ./old.txt\n@@\n-old\n+new\n*** End Patch", []string{"old.txt"}, false},
+		{"--- a/old.txt\n+++ /dev/null\n", []string{"old.txt"}, true},
+		{"--- /dev/null\n+++ b/new.txt\n", []string{"new.txt"}, false},
+	} {
+		input, _ := json.Marshal(map[string]string{"patch": tc.patch})
+		prepared, err := preparePatch(input)
+		if err != nil || prepared.body != tc.patch {
+			t.Fatalf("incorrect prepared patch: %v", err)
+		}
+		got, removes, err := prepared.permissionTargets(dir)
+		var want []string
+		for _, f := range tc.files {
+			want = append(want, filepath.Join(dir, f))
+		}
+		if err != nil || !slices.Equal(got, want) || removes != tc.removes {
+			t.Fatalf("targets %v, removes %t, err %v; want %v, %t", got, removes, err, want, tc.removes)
+		}
+	}
+}
+
+func TestPreparedPatchApprovalAndExecutionShareOneInput(t *testing.T) {
+	dir := t.TempDir()
+	body := "*** Begin Patch\n*** Add File: one.txt\n+reviewed\n*** End Patch"
+	input, _ := json.Marshal(map[string]string{"diff": body})
+	_, err := newToolRegistry().Execute(context.Background(), ToolContext{WorktreeDir: dir}, ToolCall{Name: "apply_patch", Input: input}, func(_ context.Context, req PermissionRequest) error {
+		if req.PatchBody != body || !slices.Equal(req.PatchTargets, []string{filepath.Join(dir, "one.txt")}) {
+			t.Fatal("review mismatch")
+		}
+		// Input is an event buffer; the approved operation must not consult it again.
+		copy(input, strings.Replace(string(input), "one.txt", "two.txt", 1))
+		return nil
+	})
+	b, readErr := os.ReadFile(filepath.Join(dir, "one.txt"))
+	if err != nil || readErr != nil || string(b) != "reviewed\n" {
+		t.Fatalf("execution mismatch: %q %v %v", b, err, readErr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "two.txt")); !os.IsNotExist(err) {
+		t.Fatal("unexpected second file")
+	}
+}
+
+func TestAmbiguousPatchIsRejectedBeforeApproval(t *testing.T) {
+	dir := t.TempDir()
+	body, _ := json.Marshal("*** Begin Patch\n*** Add File: file.txt\n+content\n*** End Patch")
+	for _, fields := range []string{`"Patch":` + string(body), `"patch":` + string(body) + `,"patch":` + string(body), `"diff":` + string(body) + `,"patch":` + string(body), `"patch":null`, `"patch":" "`} {
+		_, err := newToolRegistry().Execute(context.Background(), ToolContext{WorktreeDir: dir}, ToolCall{Name: "apply_patch", Input: json.RawMessage("{" + fields + "}")}, func(context.Context, PermissionRequest) error { t.Fatal("invalid input reached approval"); return nil })
+		if err == nil {
+			t.Fatal("expected rejection")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "file.txt")); !os.IsNotExist(err) {
+		t.Fatal("invalid input wrote a file")
+	}
+}
 
 func TestEnvelopeAnchorAndEndOfFile(t *testing.T) {
 	const source = "class A\nmethod\n  old\nclass B\nmethod\n  old\n"

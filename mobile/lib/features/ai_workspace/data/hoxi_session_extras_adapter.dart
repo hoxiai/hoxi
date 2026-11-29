@@ -332,6 +332,159 @@ extension HoxiSessionExtrasAdapter on HoxiWorkspaceAdapter {
     );
   }
 
+  ({String hoxiSessionId, String directory})? peekSessionTargetInfo(int sessionId) {
+    final existing = _sessionsById[sessionId];
+    if (existing == null || existing.hoxiId.trim().isEmpty) return null;
+    return (hoxiSessionId: existing.hoxiId.trim(), directory: existing.directory.trim());
+  }
+
+  void seedKnownSessionRef(AiDevSession session, {required String hoxiSessionId}) {
+    final cleanHoxiId = hoxiSessionId.trim();
+    if (session.id <= 0 || cleanHoxiId.isEmpty) return;
+    if (_sessionsById.containsKey(session.id)) return;
+    final cleanDir = session.workDir.trim();
+    final cleanProjDir = session.sourceWorkDir.trim().isNotEmpty
+        ? session.sourceWorkDir.trim()
+        : cleanDir;
+    final now = DateTime.now();
+    _sessionsById[session.id] = _HoxiSessionRef(
+      hoxiId: cleanHoxiId,
+      directory: cleanDir,
+      projectDir: cleanProjDir,
+      projectId: session.projectId,
+      runtime: session.agentName.trim().isEmpty ? 'native' : session.agentName.trim(),
+      title: session.title.trim().isEmpty ? '会话 #${session.id}' : session.title.trim(),
+      sandboxMode: session.isolationMode.trim().isEmpty ? 'worktree' : session.isolationMode.trim(),
+      branch: session.worktreeBranch.trim(),
+      modelId: session.providerModel.trim(),
+      createdAt: session.createdAt ?? now,
+      updatedAt: session.updatedAt ?? now,
+    );
+  }
+
+  /// 直接向单个会话端点探测存在与归档状态（绝不触发全量列表拉取）。
+  /// 瞬时网络异常返回 null，避免误判有效绑定失效。
+  Future<({bool exists, bool archived})?> probeDirectSessionStatus(int sessionId) async {
+    final ref = _sessionsById[sessionId];
+    if (ref == null || ref.hoxiId.trim().isEmpty) return null;
+    try {
+      final res = await _apiClient.get<dynamic>(
+        '/api/hoxi/sessions/${Uri.encodeComponent(ref.hoxiId)}',
+        queryParameters: {
+          if (ref.directory.trim().isNotEmpty) 'directory': ref.directory.trim(),
+        },
+      );
+      final data = res.data;
+      if (data is Map) {
+        final map = data.cast<String, dynamic>();
+        final timeMap = map['time'] is Map ? (map['time'] as Map) : null;
+        final archivedTs = (timeMap?['archived'] as num?)?.toInt() ?? 0;
+        final status = (map['status'] ?? '').toString().trim().toLowerCase();
+        final isArchived =
+            archivedTs > 0 ||
+            map['archived'] == true ||
+            status == 'archived' ||
+            status == 'deleted';
+        if (isArchived) _sessionsById.remove(sessionId);
+        return (exists: true, archived: isArchived);
+      }
+      return (exists: true, archived: false);
+    } on ApiException catch (e) {
+      if (e.code == 404 || e.code == 410) {
+        _sessionsById.remove(sessionId);
+        return (exists: false, archived: false);
+      }
+      return null;
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (code == 404 || code == 410) {
+        _sessionsById.remove(sessionId);
+        return (exists: false, archived: false);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<CodeDeliveryJob?> getDelivery(int sessionId) async {
+    final existing = _deliveriesBySessionId[sessionId];
+    if (existing == null) return null;
+    try {
+      final status = await getGitStatus(sessionId);
+      final hasPendingCommits = existing.hasPendingCommits && status.hasChanges;
+      final hasUncommitted = status.hasChanges && !hasPendingCommits;
+      final updated = CodeDeliveryJob.fromJson({
+        'id': existing.id, 'sessionId': existing.sessionId,
+        'status': existing.status, 'stage': existing.stage,
+        'progress': existing.progress, 'resultCommit': existing.resultCommit,
+        'hasPendingChanges': status.hasChanges,
+        'hasPendingCommits': hasPendingCommits,
+        'hasUncommittedChanges': hasUncommitted,
+      });
+      _deliveriesBySessionId[sessionId] = updated;
+      return updated;
+    } catch (_) {
+      return existing;
+    }
+  }
+
+  Future<CodeDeliveryReview> getDeliveryReview(int sessionId) async {
+    final status = await getGitStatus(sessionId);
+    return CodeDeliveryReview.fromJson({
+      'reviewReady': status.hasChanges,
+      'reviewRevision': DateTime.now().millisecondsSinceEpoch.toString(),
+      'files': status.files,
+      'additions': status.totalAdditions,
+      'deletions': status.totalDeletions,
+    });
+  }
+
+  Future<bool?> _fetchSessionAwaitingReply(
+    String hoxiId,
+    String directory,
+  ) async {
+    if (hoxiId.trim().isEmpty) return null;
+    try {
+      final res = await _apiClient.get<Map<String, dynamic>>(
+        '/api/hoxi/sessions/${Uri.encodeComponent(hoxiId.trim())}',
+        queryParameters: {
+          if (directory.trim().isNotEmpty) 'directory': directory.trim(),
+        },
+      );
+      final data = res.data;
+      if (data == null) return null;
+      return data['awaitingReply'] == true;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void markSessionAwaitingReply(int sessionId, bool awaiting) {
+    final existing = _sessionsById[sessionId];
+    if (existing == null) return;
+    _sessionsById[sessionId] = existing.copyWith(awaitingReply: awaiting);
+    final known = _knownStageBySessionId[sessionId];
+    if (known != 'running' && known != 'awaiting_approval') {
+      _knownStageBySessionId[sessionId] = awaiting ? 'awaiting_reply' : 'idle';
+    }
+  }
+
+  Future<AiDevSession> dismissAwaitingReply(int sessionId) async {
+    final ref = await _resolveSessionRef(sessionId);
+    await _apiClient.patch<Map<String, dynamic>>(
+      '/api/hoxi/sessions/${Uri.encodeComponent(ref.hoxiId)}',
+      queryParameters: {'directory': ref.directory},
+      data: const <String, dynamic>{'awaitingReply': false},
+    );
+    final updated = ref.copyWith(awaitingReply: false);
+    _sessionsById[sessionId] = updated;
+    if (_knownStageBySessionId[sessionId] == 'awaiting_reply') {
+      _knownStageBySessionId[sessionId] = 'idle';
+    }
+    return _toDevSession(sessionId, updated, stage: 'idle');
+  }
+
   Future<({String hoxiSessionId, String directory})?> resolveSessionTargetInfo(
     int sessionId,
   ) async {

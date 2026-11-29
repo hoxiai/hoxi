@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../models/ai_dev_session.dart';
-import '../../models/ai_session_state_info.dart';
-import '../../models/code_git_review.dart';
 import 'task_context_app_bar_widgets.dart';
 
 class AiChatEditableTitle extends StatefulWidget {
@@ -14,6 +12,7 @@ class AiChatEditableTitle extends StatefulWidget {
     required this.taskTitle,
     required this.onSaveTitle,
     this.subtitle = '',
+    this.subtitleWidget,
     this.isSaving = false,
   });
 
@@ -21,6 +20,7 @@ class AiChatEditableTitle extends StatefulWidget {
   final String? taskTitle;
   final Future<bool> Function(String title) onSaveTitle;
   final String subtitle;
+  final Widget? subtitleWidget;
   final bool isSaving;
 
   @override
@@ -171,6 +171,38 @@ class _AiChatEditableTitleState extends State<AiChatEditableTitle> {
             ),
           ],
         ),
+      );
+    }
+    if (widget.subtitleWidget != null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            key: const ValueKey('ai_chat_title_tap'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => _startEditing(context),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 1, horizontal: 2),
+              child: Text(
+                displayTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: AppTheme.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  height: 1.2,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 1),
+          Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: widget.subtitleWidget!,
+          ),
+        ],
       );
     }
     return InkWell(
@@ -393,344 +425,6 @@ class AiDiffStatBadges extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// 输入框上方的代码变更与任务清单浮窗（与桌面端 ComposerShelf / ChangedFilesSummary / TaskProgressCard 对齐）：
-/// 实时展示修改文件数量、总加减行数及 Todo 进度，点击可展开查看单文件 Diff 或任务清单明细。
-class AiComposerDiffShelf extends StatefulWidget {
-  const AiComposerDiffShelf({
-    super.key,
-    required this.changedFiles,
-    required this.changedFileStats,
-    required this.additions,
-    required this.deletions,
-    required this.onOpenGitReview,
-    this.todos = const [],
-    this.onOpenFileDiff,
-  });
-
-  final List<String> changedFiles;
-  final List<CodeGitFile> changedFileStats;
-  final int additions;
-  final int deletions;
-  final VoidCallback onOpenGitReview;
-  final List<CodeTodoItem> todos;
-  final ValueChanged<String>? onOpenFileDiff;
-
-  @override
-  State<AiComposerDiffShelf> createState() => _AiComposerDiffShelfState();
-}
-
-class _AiComposerDiffShelfState extends State<AiComposerDiffShelf> {
-  String? _expandedSection; // 'files' | 'todos'
-
-  @override
-  void didUpdateWidget(covariant AiComposerDiffShelf oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (_expandedSection == 'files' && widget.changedFiles.isEmpty) {
-      _expandedSection = null;
-    } else if (_expandedSection == 'todos' && widget.todos.isEmpty) {
-      _expandedSection = null;
-    }
-  }
-
-  void _toggleSection(String section) {
-    setState(() {
-      _expandedSection = _expandedSection == section ? null : section;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final hasFiles = widget.changedFiles.isNotEmpty;
-    final hasTodos = widget.todos.isNotEmpty;
-    if (!hasFiles && !hasTodos) return const SizedBox.shrink();
-
-    final statsByPath = <String, CodeGitFile>{
-      for (final item in widget.changedFileStats) item.path: item,
-    };
-    final completedTodos = widget.todos.where((t) => t.isCompleted).length;
-    final hasInProgressTodo = widget.todos.any((t) => t.isInProgress);
-
-    final isExpanded =
-        (_expandedSection == 'files' && hasFiles) ||
-        (_expandedSection == 'todos' && hasTodos);
-
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(16, 2, 16, 4),
-        decoration: BoxDecoration(
-          color: isExpanded
-              ? AppTheme.surfaceMuted.withValues(alpha: 0.75)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(isExpanded ? 12 : 999),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (_expandedSection == 'files' && hasFiles)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 156),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
-                  itemCount: widget.changedFiles.length,
-                  itemBuilder: (context, idx) {
-                    final path = widget.changedFiles[idx];
-                    final stat = statsByPath[path];
-                    final normalized = path.replaceAll(r'\', '/');
-                    final slashIdx = normalized.lastIndexOf('/');
-                    final name = slashIdx >= 0
-                        ? normalized.substring(slashIdx + 1)
-                        : normalized;
-                    return Tooltip(
-                      message: path,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: widget.onOpenFileDiff != null
-                            ? () => widget.onOpenFileDiff!(path)
-                            : widget.onOpenGitReview,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 2,
-                            vertical: 4,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.insert_drive_file_outlined,
-                                size: 13,
-                                color: AppTheme.textSecondary,
-                              ),
-                              const SizedBox(width: 5),
-                              Expanded(
-                                child: Text(
-                                  name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: AppTheme.textPrimary,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    fontFamily: 'monospace',
-                                  ),
-                                ),
-                              ),
-                              if (stat != null) ...[
-                                const SizedBox(width: 6),
-                                AiDiffStatBadges(
-                                  additions: stat.additions,
-                                  deletions: stat.deletions,
-                                  fontSize: 10.5,
-                                ),
-                              ],
-                              const SizedBox(width: 2),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 14,
-                                color: AppTheme.textSecondary,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            if (_expandedSection == 'todos' && hasTodos)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 156),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
-                  itemCount: widget.todos.length,
-                  itemBuilder: (context, idx) {
-                    final todo = widget.todos[idx];
-                    final iconColor = todo.isCompleted
-                        ? const Color(0xFF10B981)
-                        : todo.isInProgress
-                        ? AppTheme.primaryBlue
-                        : AppTheme.textSecondary;
-                    final iconData = todo.isCompleted
-                        ? Icons.check_circle_outline_rounded
-                        : todo.isInProgress
-                        ? Icons.autorenew_rounded
-                        : todo.isCancelled
-                        ? Icons.remove_circle_outline_rounded
-                        : Icons.radio_button_unchecked_rounded;
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 2,
-                        vertical: 4,
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 1.5),
-                            child: Icon(iconData, size: 13.5, color: iconColor),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              todo.content,
-                              style: TextStyle(
-                                color: (todo.isCompleted || todo.isCancelled)
-                                    ? AppTheme.textSecondary
-                                    : AppTheme.textPrimary,
-                                fontSize: 11.5,
-                                fontWeight: todo.isInProgress
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                decoration:
-                                    (todo.isCompleted || todo.isCancelled)
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                                height: 1.35,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (hasFiles)
-                    Flexible(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: () => _toggleSection('files'),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 1),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.difference_outlined,
-                                size: 13.5,
-                                color: AppTheme.primaryBlueText,
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  '${widget.changedFiles.length} 个文件变更',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: AppTheme.textPrimary,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              AiDiffStatBadges(
-                                additions: widget.additions,
-                                deletions: widget.deletions,
-                                fontSize: 11,
-                              ),
-                              const SizedBox(width: 2),
-                              Icon(
-                                _expandedSection == 'files'
-                                    ? Icons.keyboard_arrow_down_rounded
-                                    : Icons.keyboard_arrow_up_rounded,
-                                size: 14,
-                                color: AppTheme.textSecondary,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (hasFiles && hasTodos) const SizedBox(width: 8),
-                  if (hasTodos)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => _toggleSection('todos'),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 1),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              completedTodos == widget.todos.length
-                                  ? Icons.check_circle_outline_rounded
-                                  : hasInProgressTodo
-                                  ? Icons.autorenew_rounded
-                                  : Icons.checklist_rounded,
-                              size: 13,
-                              color: completedTodos == widget.todos.length
-                                  ? const Color(0xFF10B981)
-                                  : AppTheme.primaryBlueText,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              hasFiles
-                                  ? '$completedTodos/${widget.todos.length} 项任务'
-                                  : '已完成 $completedTodos/${widget.todos.length} 项任务',
-                              style: TextStyle(
-                                color: AppTheme.textPrimary,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(width: 2),
-                            Icon(
-                              _expandedSection == 'todos'
-                                  ? Icons.keyboard_arrow_down_rounded
-                                  : Icons.keyboard_arrow_up_rounded,
-                              size: 13.5,
-                              color: AppTheme.textSecondary,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  if (hasFiles) ...[
-                    const SizedBox(width: 8),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: widget.onOpenGitReview,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 1),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              '查看变更',
-                              style: TextStyle(
-                                color: AppTheme.primaryBlueText,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 13.5,
-                              color: AppTheme.primaryBlueText,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

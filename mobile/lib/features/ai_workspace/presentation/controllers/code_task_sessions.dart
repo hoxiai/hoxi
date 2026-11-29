@@ -1,5 +1,6 @@
 import '../../../../shared/models/task_entity.dart';
 import '../../../../shared/models/task_status.dart';
+import '../../data/task_ai_utils.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/chat_message.dart';
 import '../../models/code_task.dart';
@@ -43,32 +44,28 @@ String resolveCodeTaskStatus({
   required String sessionStatus,
   required String currentStage,
   String? taskStatus,
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
 }) {
   final stage = currentStage.toLowerCase().trim();
   final status = sessionStatus.toLowerCase().trim();
-  if (stage == 'running' ||
-      stage == 'executing' ||
-      stage == 'instruction_queued' ||
-      status == 'running' ||
-      status == 'busy') {
-    return 'running';
-  }
-  if (stage == 'awaiting_approval') {
+  if (stage == 'awaiting_approval' || status == 'awaiting_approval') {
     return 'awaiting_approval';
   }
-  if (stage == 'failed' ||
-      stage == 'error' ||
-      stage == 'initialization_failed' ||
-      status == 'failed' ||
-      status == 'error') {
+  if (isBusySessionStatusValue(stage) || isBusySessionStatusValue(status)) {
+    return 'running';
+  }
+  if (hasAwaitingApprovalSubagent) return 'awaiting_approval';
+  if (hasActiveSubagents) return 'running';
+  if (stage == 'awaiting_reply') return 'awaiting_reply';
+  if (stage == 'failed' || stage == 'error' || stage == 'initialization_failed' ||
+      status == 'failed' || status == 'error') {
     return 'failed';
   }
   if (stage == 'idle' || stage == 'completed' || stage == 'preview_ready') {
     return 'completed';
   }
-  return (taskStatus != null && taskStatus.isNotEmpty)
-      ? taskStatus
-      : sessionStatus;
+  return (taskStatus != null && taskStatus.isNotEmpty) ? taskStatus : sessionStatus;
 }
 
 List<AiDevSession> upsertWorkspaceSession(
@@ -115,6 +112,8 @@ List<CodeTask> syncWorkspaceTasksWithSession(
   AiTaskSummary? currentTask,
   String? stageOverride,
   bool insertIfNonEmpty = true,
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
 }) {
   if (session.agentName == 'terminal' || session.isChildSession) return tasks;
   final effectiveStage = stageOverride ?? session.currentStage;
@@ -122,6 +121,9 @@ List<CodeTask> syncWorkspaceTasksWithSession(
     sessionStatus: session.status,
     currentStage: effectiveStage,
     taskStatus: currentTask?.status,
+    hasActiveSubagents: hasActiveSubagents || session.hasActiveSubagents,
+    hasAwaitingApprovalSubagent:
+        hasAwaitingApprovalSubagent || session.hasAwaitingApprovalSubagent,
   );
   final preferredTitle = resolveSessionDisplayTitle(
     session: session,
@@ -143,18 +145,10 @@ List<CodeTask> syncWorkspaceTasksWithSession(
       return task.copyWith(
         id: currentTask != null && currentTask.id > 0 ? currentTask.id : task.id,
         title: resolvedTaskTitle,
-        agentName: session.agentName.isNotEmpty
-            ? session.agentName
-            : task.agentName,
-        providerModel: session.providerModel.isNotEmpty
-            ? session.providerModel
-            : task.providerModel,
-        diffAdditions: hasSessionDiff
-            ? session.diffAdditions
-            : task.diffAdditions,
-        diffDeletions: hasSessionDiff
-            ? session.diffDeletions
-            : task.diffDeletions,
+        agentName: session.agentName.isNotEmpty ? session.agentName : task.agentName,
+        providerModel: session.providerModel.isNotEmpty ? session.providerModel : task.providerModel,
+        diffAdditions: hasSessionDiff ? session.diffAdditions : task.diffAdditions,
+        diffDeletions: hasSessionDiff ? session.diffDeletions : task.diffDeletions,
         status: effectiveStatus,
         updatedAt: now,
       );
@@ -167,18 +161,12 @@ List<CodeTask> syncWorkspaceTasksWithSession(
         : (session.lastTaskId > 0 ? session.lastTaskId : session.id);
     return <CodeTask>[
       CodeTask(
-        id: taskId,
-        sessionId: session.id,
-        projectId: session.projectId,
+        id: taskId, sessionId: session.id, projectId: session.projectId,
         title: preferredTitle.isNotEmpty ? preferredTitle : session.title,
-        agentName: session.agentName,
-        providerModel: session.providerModel,
-        diffAdditions: session.diffAdditions,
-        diffDeletions: session.diffDeletions,
-        workDir: session.workDir,
-        status: effectiveStatus,
-        createdAt: session.createdAt ?? now,
-        updatedAt: now,
+        agentName: session.agentName, providerModel: session.providerModel,
+        diffAdditions: session.diffAdditions, diffDeletions: session.diffDeletions,
+        workDir: session.workDir, status: effectiveStatus,
+        createdAt: session.createdAt ?? now, updatedAt: now,
       ),
       ...updatedList,
     ];
@@ -186,7 +174,12 @@ List<CodeTask> syncWorkspaceTasksWithSession(
   return updatedList;
 }
 
-AiTaskSummary? syncTaskSummaryTitle(AiTaskSummary? task, AiDevSession session) {
+AiTaskSummary? syncTaskSummaryTitle(
+  AiTaskSummary? task,
+  AiDevSession session, {
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
+}) {
   if (task == null) return null;
   final rawTitle = session.title.trim();
   final nextTitle = rawTitle.isEmpty ||
@@ -198,6 +191,11 @@ AiTaskSummary? syncTaskSummaryTitle(AiTaskSummary? task, AiDevSession session) {
     sessionStatus: session.status,
     currentStage: session.currentStage,
     taskStatus: task.status,
+    hasActiveSubagents:
+        !session.isChildSession && (hasActiveSubagents || session.hasActiveSubagents),
+    hasAwaitingApprovalSubagent:
+        !session.isChildSession &&
+        (hasAwaitingApprovalSubagent || session.hasAwaitingApprovalSubagent),
   );
   if (task.title == nextTitle && task.status == nextStatus) return task;
   return AiTaskSummary(
@@ -209,12 +207,52 @@ AiTaskSummary? syncTaskSummaryTitle(AiTaskSummary? task, AiDevSession session) {
   );
 }
 
+bool _isSessionActiveForSync(AiDevSession s) {
+  final st = s.status.toLowerCase(), stage = s.currentStage.toLowerCase();
+  return st == 'running' || st == 'busy' || stage == 'running' ||
+      stage == 'executing' || stage == 'instruction_queued' || stage == 'awaiting_approval';
+}
+
+List<AiDevSession> _settleInactiveSubagents(
+  List<AiDevSession> subagents, {
+  int? activeStreamingSessionId,
+  bool onlyNonConvoy = false,
+}) {
+  if (subagents.isEmpty) return subagents;
+  var changed = false;
+  final next = <AiDevSession>[];
+  for (final sub in subagents) {
+    final keep = (activeStreamingSessionId != null && sub.id == activeStreamingSessionId) ||
+        (onlyNonConvoy && sub.isConvoyTask);
+    if (!keep && _isSessionActiveForSync(sub)) {
+      changed = true;
+      next.add(sub.copyWith(status: 'active', currentStage: 'idle'));
+    } else {
+      next.add(sub);
+    }
+  }
+  return changed ? List<AiDevSession>.unmodifiable(next) : subagents;
+}
+
+bool _subagentsChanged(List<AiDevSession> a, List<AiDevSession> b) {
+  if (a.length != b.length) return true;
+  for (var i = 0; i < a.length; i++) {
+    final x = a[i], y = b[i];
+    if (x.id != y.id || x.status != y.status || x.currentStage != y.currentStage ||
+        x.title != y.title || x.diffAdditions != y.diffAdditions || x.diffDeletions != y.diffDeletions) {
+      return true;
+    }
+  }
+  return false;
+}
+
 ({List<AiDevSession> sessions, List<CodeTask> tasks, AiDevSession? current})
 applyTaskEntitiesToWorkspace({
   required List<AiDevSession> sessions,
   required List<CodeTask> tasks,
   required AiDevSession? currentSession,
   required List<TaskEntity> taskEntities,
+  List<AiDevSession>? hoxiSessions,
   int? activeStreamingSessionId,
   int? protectedIdleSessionId,
 }) {
@@ -225,27 +263,65 @@ applyTaskEntitiesToWorkspace({
   for (final entity in taskEntities) {
     if (!entity.id.startsWith('aiSession:')) continue;
     final sid = int.tryParse(entity.id.substring('aiSession:'.length));
-    if (sid != null && sid > 0) {
-      aiBySessionId[sid] = entity;
-    }
+    if (sid != null && sid > 0) aiBySessionId[sid] = entity;
   }
-  if (aiBySessionId.isEmpty) {
+  if (aiBySessionId.isEmpty && hoxiSessions == null) {
     return (sessions: sessions, tasks: tasks, current: currentSession);
   }
   var nextSessions = sessions;
   var nextTasks = tasks;
   var nextCurrent = currentSession;
+  if (hoxiSessions != null && nextSessions.isNotEmpty) {
+    final hoxiById = {for (final s in hoxiSessions) s.id: s};
+    for (var i = 0; i < nextSessions.length; i++) {
+      final existing = nextSessions[i], fresh = hoxiById[existing.id];
+      final List<AiDevSession> nextSubagents;
+      if (fresh != null) {
+        nextSubagents = List<AiDevSession>.unmodifiable([
+          for (final sub in fresh.subagents)
+            if (activeStreamingSessionId != null && sub.id == activeStreamingSessionId)
+              sub.copyWith(status: 'running', currentStage: 'running')
+            else if (protectedIdleSessionId != null && sub.id == protectedIdleSessionId &&
+                _isSessionActiveForSync(sub) && sub.currentStage != 'awaiting_approval')
+              sub.copyWith(status: 'active', currentStage: 'idle')
+            else
+              sub,
+        ]);
+      } else if (existing.id != activeStreamingSessionId && existing.runningSubagentsCount > 0) {
+        nextSubagents = _settleInactiveSubagents(
+          existing.subagents,
+          activeStreamingSessionId: activeStreamingSessionId,
+        );
+      } else {
+        continue;
+      }
+      if (_subagentsChanged(existing.subagents, nextSubagents)) {
+        if (identical(nextSessions, sessions)) nextSessions = List<AiDevSession>.of(sessions);
+        final updated = existing.copyWith(subagents: nextSubagents);
+        nextSessions[i] = updated;
+        nextTasks = syncWorkspaceTasksWithSession(nextTasks, updated, insertIfNonEmpty: false);
+        if (nextCurrent?.id == updated.id) {
+          nextCurrent = updated;
+        } else if (nextCurrent != null && nextCurrent.isChildSession) {
+          nextCurrent = nextSubagents.where((s) => s.id == nextCurrent!.id).firstOrNull ?? nextCurrent;
+        }
+      }
+    }
+  }
   for (final entry in aiBySessionId.entries) {
     final sid = entry.key;
     if (sid == activeStreamingSessionId) continue;
     final entity = entry.value;
     final stageFromMeta = (entity.meta['currentStage'] ?? '').trim();
+    final subagentActiveOnly =
+        (entity.meta['activeSubagents'] == 'true' ||
+            (int.tryParse(entity.meta['runningSubagentsCount'] ?? '') ?? 0) > 0) &&
+        !isBusySessionStatusValue(stageFromMeta) &&
+        stageFromMeta != 'awaiting_approval';
     if (sid == protectedIdleSessionId &&
         !entity.requiresAttention &&
-        (entity.status == TaskStatus.running ||
-            stageFromMeta == 'running' ||
-            stageFromMeta == 'executing' ||
-            stageFromMeta == 'instruction_queued')) {
+        !subagentActiveOnly &&
+        (entity.status == TaskStatus.running || isBusySessionStatusValue(stageFromMeta))) {
       continue;
     }
     final nextStage = entity.requiresAttention
@@ -255,9 +331,11 @@ applyTaskEntitiesToWorkspace({
               : (entity.status == TaskStatus.running
                     ? 'running'
                     : (entity.status == TaskStatus.failed ? 'failed' : 'idle')));
-    final nextStatus = entity.status == TaskStatus.running
-        ? 'running'
-        : (entity.status == TaskStatus.failed ? 'failed' : 'active');
+    final nextStatus = subagentActiveOnly
+        ? (nextStage == 'failed' ? 'failed' : 'active')
+        : (entity.status == TaskStatus.running
+              ? 'running'
+              : (entity.status == TaskStatus.failed ? 'failed' : 'active'));
     final sIdx = nextSessions.indexWhere((s) => s.id == sid);
     if (sIdx >= 0) {
       final existing = nextSessions[sIdx];
@@ -279,6 +357,16 @@ applyTaskEntitiesToWorkspace({
       final metaDel =
           int.tryParse((entity.meta['diffDeletions'] ?? '').trim()) ?? 0;
       final hasMetaDiff = metaAdd > 0 || metaDel > 0;
+      final nextSubagents =
+          hoxiSessions == null &&
+              nextStatus != 'running' &&
+              nextStage != 'awaiting_approval'
+          ? _settleInactiveSubagents(
+              existing.subagents,
+              activeStreamingSessionId: activeStreamingSessionId,
+              onlyNonConvoy: true,
+            )
+          : existing.subagents;
       final updatedSession = existing.copyWith(
         title: nextTitle,
         currentTaskTitle: nextTaskTitle,
@@ -289,14 +377,20 @@ applyTaskEntitiesToWorkspace({
         diffDeletions: hasMetaDiff ? metaDel : existing.diffDeletions,
         status: nextStatus,
         currentStage: nextStage,
+        awaitingReply: nextStage == 'awaiting_reply',
+        subagents: nextSubagents,
         updatedAt: entity.updatedAt ?? existing.updatedAt,
       );
       nextSessions = List<AiDevSession>.of(nextSessions)..[sIdx] = updatedSession;
+      final stageLabel = (entity.meta['currentStageLabel'] ?? '').trim();
       nextTasks = syncWorkspaceTasksWithSession(
         nextTasks,
         updatedSession,
         stageOverride: nextStage,
         insertIfNonEmpty: false,
+        hasActiveSubagents: subagentActiveOnly,
+        hasAwaitingApprovalSubagent:
+            subagentActiveOnly && stageLabel == aiStageLabel('awaiting_approval'),
       );
       if (nextCurrent?.id == sid) {
         nextCurrent = updatedSession;
@@ -366,22 +460,35 @@ mergeRecentWorkspaceSessionsAndTasks({
       mergedSessionsMap[old.id] = protectSession(old);
       continue;
     }
+    final settledSubagents = _settleInactiveSubagents(
+      old.subagents,
+      activeStreamingSessionId: activeStreamingSessionId,
+    );
     final wasRunning = old.status == 'running' ||
         old.status == 'busy' ||
         old.currentStage == 'running' ||
         old.currentStage == 'executing' ||
         old.currentStage == 'instruction_queued';
-    mergedSessionsMap[old.id] = wasRunning
-        ? old.copyWith(status: 'active', currentStage: 'idle')
+    mergedSessionsMap[old.id] =
+        (wasRunning || !identical(settledSubagents, old.subagents))
+        ? old.copyWith(
+            status: wasRunning ? 'active' : old.status,
+            currentStage: wasRunning ? 'idle' : old.currentStage,
+            subagents: settledSubagents,
+          )
         : old;
   }
 
   final nextSessions = mergedSessionsMap.values.toList()
     ..sort((a, b) {
       final aBusy =
-          a.status == 'running' || a.currentStage == 'awaiting_approval';
+          a.status == 'running' ||
+          a.currentStage == 'awaiting_approval' ||
+          a.runningSubagentsCount > 0;
       final bBusy =
-          b.status == 'running' || b.currentStage == 'awaiting_approval';
+          b.status == 'running' ||
+          b.currentStage == 'awaiting_approval' ||
+          b.runningSubagentsCount > 0;
       if (aBusy != bBusy) return aBusy ? -1 : 1;
       final aTime =
           a.updatedAt ?? a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
@@ -454,6 +561,8 @@ reconcileRefreshedSessionTitle({
   required List<ChatMessage> messages,
   required String currentStage,
   String? concurrentRenamedTitle,
+  bool hasActiveSubagents = false,
+  bool hasAwaitingApprovalSubagent = false,
 }) {
   var resolvedTitle =
       (concurrentRenamedTitle != null && concurrentRenamedTitle.trim().isNotEmpty)
@@ -522,7 +631,12 @@ reconcileRefreshedSessionTitle({
         : (nextTaskStatus == 'failed' ? 'failed' : incomingSession.status),
     currentStage: nextStage,
   );
-  final syncedTask = syncTaskSummaryTitle(incomingTask, syncedSession);
+  final syncedTask = syncTaskSummaryTitle(
+    incomingTask,
+    syncedSession,
+    hasActiveSubagents: hasActiveSubagents,
+    hasAwaitingApprovalSubagent: hasAwaitingApprovalSubagent,
+  );
   return (session: syncedSession, currentTask: syncedTask);
 }
 

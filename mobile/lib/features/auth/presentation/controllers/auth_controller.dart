@@ -392,7 +392,11 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
-  Future<bool> switchToSavedServer(ServerConnection server) async {
+  Future<bool> switchToSavedServer(
+    ServerConnection server, {
+    bool Function()? stillRelevant,
+  }) async {
+    final startingNode = StorageService.activeNodeContext;
     final accountEpoch = server.accountScope == null
         ? null
         : AccountScopeBinding.identityEpoch;
@@ -435,11 +439,19 @@ class AuthController extends Notifier<AuthState> {
             .timeout(_connectionTimeout);
         target = server.copyWith(url: resolved.url);
       }
+      if (stillRelevant?.call() == false ||
+          (stillRelevant != null && !StorageService.isCurrentNode(startingNode))) {
+        state = state.copyWith(isLoading: false);
+        return false;
+      }
       await _saveConnection(
         target,
         preserveExistingName: true,
         matchByIdOnly: true,
         expectedIdentityEpoch: accountEpoch,
+        activate: stillRelevant == null ? null : (saved) => StorageService.activateServer(
+          saved, expectedNode: startingNode, stillRelevant: stillRelevant,
+        ),
       );
       state = state.copyWith(
         isLoading: false,
@@ -539,6 +551,7 @@ class AuthController extends Notifier<AuthState> {
     bool preserveExistingName = false,
     bool matchByIdOnly = false,
     int? expectedIdentityEpoch,
+    Future<void> Function(ServerConnection server)? activate,
   }) async {
     expectedIdentityEpoch ??= server.accountScope == null
         ? null
@@ -566,7 +579,7 @@ class AuthController extends Notifier<AuthState> {
         StorageService.getServerList()
             .where((s) => StorageService.isServerActive(s, server.url))
             .firstOrNull;
-    await StorageService.activateServer(saved ?? server);
+    await (activate ?? StorageService.activateServer)(saved ?? server);
   }
 
   Future<void> logout() async {

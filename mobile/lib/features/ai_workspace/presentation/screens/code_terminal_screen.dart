@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../models/ai_dev_session.dart';
@@ -181,7 +182,11 @@ class _CodeTerminalScreenState extends State<CodeTerminalScreen>
         backgroundColor: const Color(0xFF0F172A),
         foregroundColor: Colors.white,
         titleSpacing: 0,
-        iconTheme: const IconThemeData(size: 20),
+        iconTheme: const IconThemeData(color: Colors.white, size: 20),
+        titleTextStyle: const TextStyle(color: Colors.white),
+        systemOverlayStyle: SystemUiOverlayStyle.light.copyWith(
+          statusBarColor: Colors.transparent,
+        ),
         title: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,

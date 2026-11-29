@@ -172,17 +172,17 @@ export default function ImagePreviewOverlay() {
           <Portal>
             <div
               data-state={state()}
-              class="fixed inset-0 z-[120] flex items-center justify-center bg-black/55 p-6 backdrop-blur-[2px] select-none"
+              class="fixed inset-0 z-[120] flex items-center justify-center bg-[var(--overlay-backdrop)] p-6 backdrop-blur-[2px] select-none"
               onClick={(ev) => {
                 if (ev.target === ev.currentTarget) closeImagePreview();
               }}
             >
               <div
-                class="flex max-h-[86vh] max-w-[92vw] min-w-[260px] flex-col overflow-hidden rounded-xl border border-white/10 bg-[#141418] shadow-2xl"
+                class="hoxi-elevation-4 flex max-h-[86vh] max-w-[92vw] min-w-[260px] flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
                 onWheel={handleWheel}
               >
-                <div class="flex shrink-0 items-center justify-between gap-3 border-b border-white/5 px-3.5 py-2 text-white/80">
-                  <div class="min-w-0 truncate text-[12px] font-medium text-white/60">
+                <div class="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[var(--text-secondary)]">
+                  <div class="min-w-0 truncate text-[12px] font-medium">
                     {payload()?.filename || payload()?.alt || ""}
                   </div>
                   <div class="flex shrink-0 items-center gap-0.5">
@@ -193,7 +193,7 @@ export default function ImagePreviewOverlay() {
                           payload()?.onOpenOriginal?.();
                           closeImagePreview();
                         }}
-                        class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                        class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <ExternalLink size={13} />
                         <span>
@@ -207,10 +207,10 @@ export default function ImagePreviewOverlay() {
                       onClick={handleCopyImage}
                       aria-label={copied() ? t("timeline.copiedImage") : t("timeline.copyImage")}
                       title={copied() ? t("timeline.copiedImage") : t("timeline.copyImage")}
-                      class="rounded-lg p-2 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                      class="rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <Show when={copied()} fallback={<Copy size={15} />}>
-                        <Check size={15} class="text-emerald-400" />
+                        <Check size={15} class="text-[var(--ok-text)]" />
                       </Show>
                     </button>
                     <button
@@ -218,7 +218,7 @@ export default function ImagePreviewOverlay() {
                       onClick={handleDownloadImage}
                       aria-label={t("timeline.downloadImage")}
                       title={t("timeline.downloadImage")}
-                      class="rounded-lg p-2 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                      class="rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <Download size={15} />
                     </button>
@@ -227,7 +227,7 @@ export default function ImagePreviewOverlay() {
                       onClick={() => zoomBy(1 / 1.25)}
                       aria-label={t("timeline.zoomOut")}
                       title={t("timeline.zoomOut")}
-                      class="rounded-lg p-2 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                      class="rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <ZoomOut size={16} />
                     </button>
@@ -236,7 +236,7 @@ export default function ImagePreviewOverlay() {
                       onClick={() => zoomBy(1.25)}
                       aria-label={t("timeline.zoomIn")}
                       title={t("timeline.zoomIn")}
-                      class="rounded-lg p-2 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                      class="rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <ZoomIn size={16} />
                     </button>
@@ -245,7 +245,7 @@ export default function ImagePreviewOverlay() {
                       onClick={reset}
                       aria-label={t("timeline.resetZoom")}
                       title={t("timeline.resetZoom")}
-                      class="rounded-lg p-2 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                      class="rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <Maximize2 size={15} />
                     </button>
@@ -254,14 +254,14 @@ export default function ImagePreviewOverlay() {
                       onClick={() => closeImagePreview()}
                       aria-label={t("common.close")}
                       title={t("common.close")}
-                      class="ml-1 rounded-lg p-2 text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
+                      class="ml-1 rounded-lg p-2 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <X size={17} />
                     </button>
                   </div>
                 </div>
                 <div
-                  class="flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-black/30 p-3"
+                  class="flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] p-3"
                   onPointerDown={handlePointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
@@ -290,7 +290,7 @@ export default function ImagePreviewOverlay() {
                     )}
                   </Show>
                 </div>
-                <div class="shrink-0 pb-2 pt-1 text-center font-mono text-[11px] text-white/40">
+                <div class="shrink-0 pb-2 pt-1 text-center font-mono text-[11px] text-[var(--text-muted)]">
                   {Math.round(scale() * 100)}%
                 </div>
               </div>

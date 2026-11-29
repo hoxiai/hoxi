@@ -27,6 +27,7 @@ build/windows/installer/wails_tools.nsh
 client/
 /work/
 site/
+site-cn/
 /.ai/
 /verify.sh
 /go.work

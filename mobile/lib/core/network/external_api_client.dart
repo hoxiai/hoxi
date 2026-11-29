@@ -129,6 +129,41 @@ class ExternalApiClient {
     }
   }
 
+  /// 以二进制流形式拉取语音合成响应（支持 PCM 边下边播，避免整句下完才开声）。
+  Future<ResponseBody> openBytesStream(
+    String url, {
+    Object? body,
+    Map<String, String>? headers,
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final response = await _dio.post<ResponseBody>(
+        url,
+        data: body,
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {
+            'Content-Type': 'application/json',
+            ...?headers,
+          },
+        ),
+      );
+      final stream = response.data;
+      if (stream == null) throw ApiException(msg: '语音合成未返回音频流');
+      return stream;
+    } on DioException catch (error) {
+      final resp = error.response;
+      if (resp != null && resp.data is ResponseBody) {
+        resp.data = await _readErrorResponseBody(resp.data as ResponseBody);
+      }
+      throw ApiException.fromDioException(error);
+    } catch (error) {
+      if (error is ApiException) rethrow;
+      throw ApiException(msg: error.toString());
+    }
+  }
+
   /// 打开 SSE 流。解析交给调用方，这里只负责鉴权头、超时与错误收口。
   Future<ResponseBody> openSseStream(
     String url, {
