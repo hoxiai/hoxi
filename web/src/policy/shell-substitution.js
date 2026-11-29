@@ -19,7 +19,7 @@ import {
   unwrapSandboxCommand,
 } from "./permission-policy.js";
 import { inlineScriptTool } from "./script-interpreter.js";
-import { hasShellExecutorSegment, stripSafeInterpreterHeredocs } from "./readonly-heredoc.js";
+import { hasShellExecutorSegment, stripSafeInterpreterHeredocs, unmaskedInlineScriptLiterals } from "./readonly-heredoc.js";
 import { concretizeLiterals, eraseSubshells, findSubshellSpans, unwrapCommandPrefixes } from "./shell-constants.js";
 import { isReadOnlySedArgs, isSafeCurlOutputTarget, normalizeHomePrefixPath } from "./shell-loops.js";
 
@@ -152,12 +152,20 @@ export function destructiveScanForms(cmd) {
   }
   const unpacked = extractProcessSubstitutions(scanBase);
   const forms = [maskCommandDataArguments(unpacked !== scanBase ? unpacked : scanBase)];
+  if (hasShellExecutorSegment(scanBase, execHelpers)) {
+    const baseExtra = unmaskedInlineScriptLiterals(scanBase, mapTopLevelSegments, execHelpers);
+    if (baseExtra) forms.push(baseExtra);
+  }
   if (findSubshellSpans(prepared)) prepared = eraseSubshells(prepared);
   const expanded = concretizeLiterals(prepared);
   if (expanded.status === "applied" || expanded.status === "secret") {
     const maskedExp = maskReadOnlyInlineScripts(maskRemoteSSHAndSCP(expanded.text));
     const again = extractProcessSubstitutions(maskedExp);
     forms.push(maskCommandDataArguments(again !== maskedExp ? again : maskedExp));
+    if (hasShellExecutorSegment(maskedExp, execHelpers)) {
+      const expExtra = unmaskedInlineScriptLiterals(maskedExp, mapTopLevelSegments, execHelpers);
+      if (expExtra) forms.push(expExtra);
+    }
   }
   return forms;
 }
@@ -469,11 +477,12 @@ function maskRemoteSSHAndSCP(s) {
 }
 
 function maskReadOnlyInlineScripts(s) {
-  const judge = inlineGrantableJudge && !hasShellExecutorSegment(s, execHelpers) ? inlineGrantableJudge : inlineReadOnlyJudge;
-  if (!judge) return s;
-  return mapTopLevelSegments(s, (seg) =>
-    rewriteReadOnlyInlineSegment(seg, judge, inlineScriptTool, normalizeAbsoluteTool),
-  );
+  const allowGrantable = Boolean(inlineGrantableJudge) && !hasShellExecutorSegment(s, execHelpers);
+  if (!inlineReadOnlyJudge && !allowGrantable) return s;
+  const judge = allowGrantable
+    ? (family, code) => (inlineReadOnlyJudge && inlineReadOnlyJudge(family, code) === "" ? "" : inlineGrantableJudge(family, code))
+    : inlineReadOnlyJudge;
+  return mapTopLevelSegments(s, (seg) => rewriteReadOnlyInlineSegment(seg, judge, inlineScriptTool, normalizeAbsoluteTool));
 }
 
 function mapTopLevelSegments(s, fn) {

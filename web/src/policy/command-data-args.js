@@ -686,7 +686,7 @@ const INLINE_SHELL_KW = setOf("while", "until", "do", "done", "if", "then", "els
 const SAFE_PY_FLAGS = setOf("-u", "-B", "-E", "-s", "-S", "-O", "-OO", "-q", "-I");
 const SAFE_NODE_FLAGS = setOf("--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check");
 
-function unquoteStrictInlineCodeArg(raw) {
+export function unquoteStrictInlineCodeArg(raw) {
   if (!raw || raw.length < 2) return null;
   if (raw[0] === '"' && raw[raw.length - 1] === '"') {
     const inner = raw.slice(1, -1);

@@ -163,6 +163,11 @@ func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 	} else {
 		forms = append(forms, maskCommandDataArguments(baseCmd))
 	}
+	if !allowGrantable || hasShellExecutorSegment(baseCmd) {
+		if extra := unmaskedInlineScriptLiterals(baseCmd); extra != "" {
+			forms = append(forms, extra)
+		}
+	}
 	if spans, ok := findSubshellSpans(prepared); ok && len(spans) > 0 {
 		prepared = eraseSubshells(prepared)
 	}
@@ -173,20 +178,33 @@ func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 		} else {
 			forms = append(forms, maskCommandDataArguments(maskedExp))
 		}
+		if !allowGrantable || hasShellExecutorSegment(maskedExp) {
+			if extra := unmaskedInlineScriptLiterals(maskedExp); extra != "" {
+				forms = append(forms, extra)
+			}
+		}
 	}
 	return forms
 }
 
 func stripSafeInterpreterHeredocs(s string) (string, bool) {
+	if stripped, ok := stripReadOnlyInterpreterHeredocs(s); ok {
+		return stripped, true
+	}
 	if stripped, ok := stripInterpreterHeredocsWith(s, grantableInlineCodeCategory); ok && !hasShellExecutorSegment(stripped) {
 		return stripped, true
 	}
-	return stripReadOnlyInterpreterHeredocs(s)
+	return s, false
 }
 
 func maskSafeInlineScripts(s string) string {
 	if !hasShellExecutorSegment(s) {
-		return maskInlineScriptsWith(s, grantableInlineCodeCategory)
+		return maskInlineScriptsWith(s, func(family, code string) string {
+			if readOnlyScriptCategory(family, code) == "" {
+				return ""
+			}
+			return grantableInlineCodeCategory(family, code)
+		})
 	}
 	return maskReadOnlyInlineScripts(s)
 }

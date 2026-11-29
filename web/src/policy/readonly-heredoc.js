@@ -2,9 +2,10 @@
 // Strips top-level quoted heredoc bodies (`<<'EOF'`, `<<"EOF"`, `<<-'EOF'`,
 // `<<-"EOF"`) attached to safe non-piped Python/Node stdin invocations once
 // readOnlyScriptCategory proves the script only reads and prints.
-import { scanShellWordSpans } from "./command-data-args.js";
+import { scanShellWordSpans, unquoteStrictInlineCodeArg } from "./command-data-args.js";
 import { timeoutPrefixLength } from "./command-wrappers.js";
 import { attachedInlineCode } from "./inline-script-arguments.js";
+import { lexInlineScript } from "./inline-script-literals.js";
 import { inlineScriptTool } from "./script-interpreter.js";
 
 const READONLY_HEREDOC_SAFE_ENV = new Set([
@@ -79,11 +80,65 @@ export function hasShellExecutorSegment(s, { splitCommandChain, shellWords, unwr
 }
 
 export function stripSafeInterpreterHeredocs(s, grantableJudge, readOnlyJudge, helpers) {
+  const ro = stripReadOnlyInterpreterHeredocs(s, readOnlyJudge, helpers.normalizeAbsoluteTool);
+  if (ro !== null) return ro;
   if (grantableJudge) {
     const stripped = stripReadOnlyInterpreterHeredocs(s, grantableJudge, helpers.normalizeAbsoluteTool);
     if (stripped !== null && !hasShellExecutorSegment(stripped, helpers)) return stripped;
   }
-  return stripReadOnlyInterpreterHeredocs(s, readOnlyJudge, helpers.normalizeAbsoluteTool);
+  return null;
+}
+
+export function unmaskedInlineScriptLiterals(s, mapTopLevelSegments, { unwrapCommandPrefixes, normalizeAbsoluteTool }) {
+  const lits = [];
+  mapTopLevelSegments(s, (seg) => {
+    const spans = scanShellWordSpans(seg);
+    if (!spans || spans.length < 2) return seg;
+    let idx = 0;
+    while (idx < spans.length && SHELL_KEYWORDS.has(spans[idx].word)) idx++;
+    while (idx < spans.length && ENV_ASSIGN_RE.test(spans[idx].word) && !/[$`<>]/.test(seg.slice(spans[idx].start, spans[idx].end))) idx++;
+    const words = spans.slice(idx).map((sp) => sp.word);
+    const parsed = unwrapCommandPrefixes(words, normalizeAbsoluteTool || ((w) => w));
+    if (!parsed || parsed.lookupOnly) return seg;
+    idx += words.length - parsed.words.length;
+    if (idx >= spans.length) return seg;
+    const family = inlineScriptTool(baseName(normalizeAbsoluteTool ? normalizeAbsoluteTool(spans[idx].word) : spans[idx].word));
+    if (family !== "python" && family !== "python3" && family !== "node") return seg;
+    idx++;
+    let codeSpan;
+    while (idx < spans.length) {
+      const w = spans[idx].word;
+      const attached = attachedInlineCode(family, w);
+      if (attached) {
+        codeSpan = { ...spans[idx] };
+        if (!seg.slice(codeSpan.start, codeSpan.end).startsWith(attached.prefix)) return seg;
+        codeSpan.start += attached.prefix.length;
+        idx++;
+        break;
+      }
+      if (((family === "node" && NODE_INLINE_FLAGS.has(w)) || (family !== "node" && w === "-c")) && idx + 1 < spans.length) {
+        codeSpan = spans[idx + 1];
+        idx += 2;
+        break;
+      }
+      if ((family === "node" && SAFE_NODE_FLAGS.has(w)) || (family !== "node" && SAFE_PY_FLAGS.has(w))) {
+        idx++;
+        continue;
+      }
+      return seg;
+    }
+    if (!codeSpan) return seg;
+    const code = unquoteStrictInlineCodeArg(seg.slice(codeSpan.start, codeSpan.end));
+    if (code === null) return seg;
+    const lexed = lexInlineScript(family, code);
+    if (lexed) {
+      for (const lit of lexed.lits) {
+        if (String(lit || "").trim()) lits.push(lit);
+      }
+    }
+    return seg;
+  });
+  return lits.join("\n");
 }
 
 export function stripReadOnlyInterpreterHeredocs(s, judge, normalizeAbsoluteTool) {

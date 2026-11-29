@@ -573,6 +573,89 @@ func maskInlineScriptsWith(s string, judge func(family, code string) string) str
 	})
 }
 
+// unmaskedInlineScriptLiterals decodes string literals from any remaining
+// unmasked top-level Python/Node inline script segments so escape-delimited
+// payloads like `#!/bin/sh\nrm -rf /` or `\x72\x6d` remain visible to
+// destructive and secret scans.
+func unmaskedInlineScriptLiterals(s string) string {
+	var lits []string
+	mapTopLevelSegments(s, func(seg string) string {
+		if family, code, ok := extractInlineSegmentCode(seg); ok {
+			if _, _, rawLits, lexOK := lexInlineScript(family, code); lexOK {
+				for _, lit := range rawLits {
+					if strings.TrimSpace(lit) != "" {
+						lits = append(lits, lit)
+					}
+				}
+			}
+		}
+		return seg
+	})
+	return strings.Join(lits, "\n")
+}
+
+func extractInlineSegmentCode(seg string) (string, string, bool) {
+	spans := scanShellWordSpans(seg)
+	if len(spans) < 2 {
+		return "", "", false
+	}
+	idx := 0
+	for idx < len(spans) && shellKeywords[spans[idx].word] {
+		idx++
+	}
+	for idx < len(spans) && envVarAssignmentWordRe.MatchString(spans[idx].word) && !strings.ContainsAny(seg[spans[idx].start:spans[idx].end], "$`<>") {
+		idx++
+	}
+	words := make([]string, 0, len(spans)-idx)
+	for _, span := range spans[idx:] {
+		words = append(words, span.word)
+	}
+	cmd, lookup, ok := unwrapCommandPrefixes(words)
+	if !ok || lookup {
+		return "", "", false
+	}
+	idx += len(words) - len(cmd)
+	if idx >= len(spans) {
+		return "", "", false
+	}
+	family, ok := inlineScriptTool(filepath.Base(normalizeAbsoluteTool(spans[idx].word)))
+	if !ok || (family != "python" && family != "python3" && family != "node") {
+		return "", "", false
+	}
+	idx++
+	codeSpan := shellWordSpan{}
+	for idx < len(spans) {
+		w := spans[idx].word
+		if prefix, _, attached := attachedInlineCode(family, w); attached {
+			codeSpan = spans[idx]
+			if !strings.HasPrefix(seg[codeSpan.start:codeSpan.end], prefix) {
+				return "", "", false
+			}
+			codeSpan.start += len(prefix)
+			idx++
+			break
+		}
+		if unattendedInlineFlag(family, w) && idx+1 < len(spans) {
+			codeSpan = spans[idx+1]
+			idx += 2
+			break
+		}
+		if (family == "node" && inlineSafeNodeFlags[w]) || (family != "node" && inlineSafePyFlags[w]) {
+			idx++
+			continue
+		}
+		return "", "", false
+	}
+	if codeSpan.end == 0 {
+		return "", "", false
+	}
+	code, ok := unquoteStrictInlineCodeArg(seg[codeSpan.start:codeSpan.end])
+	if !ok {
+		return "", "", false
+	}
+	return family, code, true
+}
+
 func rewriteInlineSegmentWith(seg string, judge func(family, code string) string) string {
 	spans := scanShellWordSpans(seg)
 	if len(spans) < 2 {
