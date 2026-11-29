@@ -62,6 +62,11 @@ func (s *Service) onDemandSandboxProfile(sessionID, directory, command string) s
 	}
 	var scope sandbox.PathScope
 	if rec, ok := s.effectiveSessionRecord(hoxiID); ok {
+		if rec.HasPathScope() {
+			if action, _ := sessionShellPolicyCheck(rec, directory, command); action == "deny" {
+				return ""
+			}
+		}
 		scope = sessionPathScope(rec)
 	}
 	profile, err := sandbox.NewManager("").WriteOnDemandWithScope(directory, s.sandboxControlPorts(), scope)
@@ -70,7 +75,7 @@ func (s *Service) onDemandSandboxProfile(sessionID, directory, command string) s
 	}
 	wrapped, _, _ := s.openCodeRouteBashItem(sessionID, directory, sandboxWrappedCommand(profile, command))
 	sanitizeOpenCodePermissionItem(wrapped)
-	if !s.policyApproves(wrapped, directory) {
+	if !s.policyApprovesWithScope(wrapped, directory, scope) {
 		return ""
 	}
 	return profile

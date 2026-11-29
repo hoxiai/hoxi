@@ -390,3 +390,260 @@ func TestSecretReadRulesCoverXDGAndOnePasswordCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildBwrapArgsMultiRootAllowWriteScansAllRoots(t *testing.T) {
+	root := resolvePathSymlinks(t.TempDir())
+	ws1 := filepath.Join(root, "ws1")
+	ws2 := filepath.Join(root, "ws2")
+	ws1Src := filepath.Join(ws1, "src")
+	ws2NestedGit := filepath.Join(ws2, "sub", ".git")
+	mainGit := filepath.Join(root, "main-repo", ".git")
+	mainGitHooks := filepath.Join(mainGit, "hooks")
+	for _, dir := range []string{ws1Src, ws2NestedGit, mainGitHooks} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws2Env := filepath.Join(ws2, ".env")
+	ws2EnvProd := filepath.Join(ws2, "sub", ".env.production")
+	ws2HoxiJSON := filepath.Join(ws2, "hoxi.json")
+	ws2Agents := filepath.Join(ws2, "sub", "AGENTS.md")
+	mainGitCfg := filepath.Join(mainGit, "config")
+	for _, f := range []string{ws2Env, ws2EnvProd, ws2HoxiJSON, ws2Agents, mainGitCfg} {
+		if err := os.WriteFile(f, []byte("SECRET=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	buildAndVerify := func(t *testing.T, withRestrictions bool) {
+		t.Helper()
+		profile := Profile{
+			Filesystem: FilesystemProfile{
+				AllowWrite: []PathRule{
+					{Path: ws1, Kind: PathSubtree},
+					{Path: ws2, Kind: PathSubtree},
+					{Path: mainGit, Kind: PathSubtree},
+				},
+				DenyRead: anywhereSecretFileRules(),
+				DenyWrite: []PathRule{
+					{Path: filepath.Join(mainGit, "hooks"), Kind: PathSubtree},
+					{Path: mainGitCfg, Kind: PathLiteral},
+					{Path: `(^|/)[Aa][Gg][Ee][Nn][Tt][Ss]\.[Mm][Dd](/|$)`, Kind: PathRegex},
+				},
+				DenyNames:          []string{".git", "hoxi.json"},
+				NameDenyExemptions: []PathRule{{Path: mainGit, Kind: PathSubtree}},
+			},
+			Network: NetworkProfile{Mode: NetworkDeny},
+		}
+		if withRestrictions {
+			profile.Filesystem.WriteRestrictions = []WriteScopeRestriction{{
+				Root:       PathRule{Path: ws1, Kind: PathSubtree},
+				AllowWrite: []PathRule{{Path: ws1Src, Kind: PathSubtree}},
+			}}
+		}
+		args, err := BuildBwrapArgs(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws2Bind := indexOfArgSequence(args, "--bind", ws2, ws2)
+		if ws2Bind < 0 {
+			t.Fatalf("expected %s bound RW: %v", ws2, args)
+		}
+		for _, secret := range []string{ws2Env, ws2EnvProd} {
+			if idx := indexOfArgSequence(args, "--ro-bind", "/dev/null", secret); idx <= ws2Bind {
+				t.Fatalf("expected second-root secret %s masked with /dev/null after ws2 bind (ws2=%d, mask=%d): %v", secret, ws2Bind, idx, args)
+			}
+		}
+		for _, roTarget := range []string{ws2NestedGit, ws2HoxiJSON, ws2Agents} {
+			if idx := indexOfArgSequence(args, "--ro-bind", roTarget, roTarget); idx <= ws2Bind {
+				t.Fatalf("expected second-root protected target %s pinned RO after ws2 bind (ws2=%d, ro=%d): %v", roTarget, ws2Bind, idx, args)
+			}
+		}
+		// Exempted mainRepo/.git stays writable while its hooks & config are pinned RO.
+		if indexOfArgSequence(args, "--ro-bind", mainGit, mainGit) >= 0 {
+			t.Fatalf("exempted git dir %s must not be pinned RO as a whole: %v", mainGit, args)
+		}
+		if indexOfArgSequence(args, "--ro-bind", mainGitCfg, mainGitCfg) < 0 || indexOfArgSequence(args, "--ro-bind", mainGitHooks, mainGitHooks) < 0 {
+			t.Fatalf("expected exempted git config and hooks pinned RO: %v", args)
+		}
+	}
+
+	t.Run("without write restrictions", func(t *testing.T) { buildAndVerify(t, false) })
+	t.Run("with write restrictions on first root", func(t *testing.T) { buildAndVerify(t, true) })
+}
+
+func TestOnDemandProfilePrecreatesBuildCacheDirsForFreshHome(t *testing.T) {
+	fakeHome := resolvePathSymlinks(t.TempDir())
+	ws := filepath.Join(fakeHome, "code", "app")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("GOCACHE", filepath.Join(fakeHome, ".ssh", "go-cache-evil"))
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("npm_config_cache", "")
+
+	profile, err := OnDemandProfile(ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wantDir := range []string{
+		filepath.Join(fakeHome, ".cache"),
+		filepath.Join(fakeHome, ".npm"),
+		filepath.Join(fakeHome, "go", "pkg"),
+	} {
+		st, statErr := os.Stat(wantDir)
+		if statErr != nil || !st.IsDir() {
+			t.Fatalf("expected fresh-home build cache dir %s pre-created: err=%v", wantDir, statErr)
+		}
+	}
+	// Unsafe env cache inside ~/.ssh must never be pre-created.
+	if _, statErr := os.Lstat(filepath.Join(fakeHome, ".ssh")); statErr == nil {
+		t.Fatalf("unsafe GOCACHE inside ~/.ssh must not be pre-created")
+	}
+
+	// Simulate Linux where $HOME (/home/<user> or /root) is not under macOS
+	// /private/var/folders temp roots, so fakeHome is read-only and receives a
+	// masked parent view for missing ~/.aws / ~/.azure.
+	filteredAllow := make([]PathRule, 0, len(profile.Filesystem.AllowWrite))
+	for _, r := range profile.Filesystem.AllowWrite {
+		if r.Kind != PathRegex && isPathWithinDir(resolvePathSymlinks(filepath.Clean(r.Path)), fakeHome) {
+			continue
+		}
+		filteredAllow = append(filteredAllow, r)
+	}
+	profile.Filesystem.AllowWrite = filteredAllow
+
+	args, err := BuildBwrapArgs(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeRemount := indexOfArgSequence(args, "--remount-ro", fakeHome)
+	if homeRemount < 0 {
+		t.Fatalf("expected fresh home %s to receive masked parent view: %v", fakeHome, args)
+	}
+	for _, cacheDir := range []string{
+		filepath.Join(fakeHome, ".cache"),
+		filepath.Join(fakeHome, ".npm"),
+		filepath.Join(fakeHome, "go", "pkg"),
+	} {
+		if idx := indexOfArgSequence(args, "--bind", cacheDir, cacheDir); idx <= homeRemount {
+			t.Fatalf("expected build cache %s bound RW after masked home remount (home=%d, bind=%d): %v", cacheDir, homeRemount, idx, args)
+		}
+	}
+}
+
+func TestBuildBwrapArgsSymlinkedSecretAndProtectedTargets(t *testing.T) {
+	root := resolvePathSymlinks(t.TempDir())
+	fakeHome := filepath.Join(root, "home")
+	sshDir := filepath.Join(fakeHome, ".ssh")
+	maskedDir := filepath.Join(root, "secret-vault")
+	outsideDir := filepath.Join(root, "outside")
+	ws := filepath.Join(fakeHome, "code", "app")
+	wsVault := filepath.Join(ws, "vault")
+	wsSub := filepath.Join(ws, "sub")
+	for _, dir := range []string{sshDir, maskedDir, outsideDir, wsVault, wsSub} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sshSecret := filepath.Join(sshDir, "secret.env")
+	sshAgents := filepath.Join(sshDir, "AGENTS.md")
+	maskedSecret := filepath.Join(maskedDir, "db.env")
+	outsideSecret := filepath.Join(outsideDir, "prod.env")
+	wsRealSecret := filepath.Join(wsVault, "real.env")
+	for _, f := range []string{sshSecret, sshAgents, maskedSecret, outsideSecret, wsRealSecret} {
+		if err := os.WriteFile(f, []byte("TOKEN=topsecret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Workspace symlinks covering every bwrap symlink failure mode:
+	envToOmitted := filepath.Join(ws, ".env")
+	envToMaskedDir := filepath.Join(ws, ".env.local")
+	envToOutsideFile := filepath.Join(ws, ".env.production")
+	envToWsFile := filepath.Join(wsSub, ".env")
+	envDangling := filepath.Join(ws, ".env.development")
+	envToDevNull := filepath.Join(ws, ".env.null")
+	envToWsDir := filepath.Join(ws, ".env.dir")
+	agentsToOmitted := filepath.Join(ws, "AGENTS.md")
+
+	for link, target := range map[string]string{
+		envToOmitted:     sshSecret,
+		envToMaskedDir:   maskedSecret,
+		envToOutsideFile: outsideSecret,
+		envToWsFile:      wsRealSecret,
+		envDangling:      filepath.Join(root, "does-not-exist.env"),
+		envToDevNull:     "/dev/null",
+		envToWsDir:       ws,
+		agentsToOmitted:  sshAgents,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	profile := Profile{
+		Filesystem: FilesystemProfile{
+			AllowWrite: []PathRule{{Path: ws, Kind: PathSubtree}},
+			DenyRead: append(
+				[]PathRule{
+					{Path: sshDir, Kind: PathSubtree},
+					{Path: filepath.Join(fakeHome, ".aws"), Kind: PathSubtree}, // missing -> masks fakeHome & omits sshDir
+					{Path: maskedDir, Kind: PathSubtree},                       // existing dir -> --tmpfs maskedDir
+				},
+				anywhereSecretFileRules()...,
+			),
+			DenyWrite: []PathRule{
+				{Path: `(^|/)[Aa][Gg][Ee][Nn][Tt][Ss]\.[Mm][Dd](/|$)`, Kind: PathRegex},
+			},
+		},
+		Network: NetworkProfile{Mode: NetworkDeny},
+	}
+
+	args, err := BuildBwrapArgs(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Never emit --ro-bind /dev/null on raw symlink paths or targets already hidden
+	// inside omitted masked parents / masked tmpfs dirs / /dev/null / dangling targets.
+	for _, forbidden := range []string{
+		envToOmitted,
+		sshSecret,
+		envToMaskedDir,
+		maskedSecret,
+		envToOutsideFile,
+		envToWsFile,
+		envDangling,
+		envToDevNull,
+		"/dev/null",
+	} {
+		if indexOfArgSequence(args, "--ro-bind", "/dev/null", forbidden) >= 0 {
+			t.Fatalf("must not emit --ro-bind /dev/null %s (would crash bwrap or duplicate mask): %v", forbidden, args)
+		}
+	}
+	// Symlink to workspace root must not wipe out workspace with --tmpfs.
+	if indexOfArgSequence(args, "--tmpfs", ws) >= 0 {
+		t.Fatalf("symlink .env -> workspace root must not mount --tmpfs over %s: %v", ws, args)
+	}
+	// Symlinked AGENTS.md pointing into omitted ~/.ssh must not emit --ro-bind.
+	if indexOfArgSequence(args, "--ro-bind", agentsToOmitted, agentsToOmitted) >= 0 ||
+		indexOfArgSequence(args, "--ro-bind", sshAgents, sshAgents) >= 0 {
+		t.Fatalf("symlinked DenyWrite pointing into omitted parent must not emit --ro-bind: %v", args)
+	}
+	// Existing maskedDir receives --tmpfs + --remount-ro.
+	if indexOfArgSequence(args, "--tmpfs", maskedDir, "--remount-ro", maskedDir) < 0 {
+		t.Fatalf("expected %s masked with --tmpfs --remount-ro: %v", maskedDir, args)
+	}
+	// Reachable outside file symlink target MUST still be masked at its canonical target.
+	if indexOfArgSequence(args, "--ro-bind", "/dev/null", outsideSecret) < 0 {
+		t.Fatalf("expected reachable outside symlink target %s masked with /dev/null: %v", outsideSecret, args)
+	}
+	// Reachable workspace symlink target MUST be masked AND its writable parent pinned.
+	wsVaultPin := indexOfArgSequence(args, "--bind", wsVault, wsVault)
+	wsRealMask := indexOfArgSequence(args, "--ro-bind", "/dev/null", wsRealSecret)
+	if wsVaultPin < 0 || wsRealMask <= wsVaultPin {
+		t.Fatalf("expected workspace symlink target %s masked after pinning %s (pin=%d, mask=%d): %v", wsRealSecret, wsVault, wsVaultPin, wsRealMask, args)
+	}
+}

@@ -55,11 +55,10 @@ type maskedParentPlan struct {
 	blockedEntries map[string]bool
 }
 
-// discoverWritableTreeMatches scans only the session workspace roots (plus a
+// discoverWritableTreeMatches scans all writable workspace roots (plus a
 // shallow scan of ~/.hoxi/sandbox and immediate temp entries) so large package
 // caches (~/.cache, ~/.npm, ~/go/pkg) are never crawled at launch time.
 func discoverWritableTreeMatches(
-	profile Profile,
 	allowWrite []string,
 	restrictions []resolvedWriteRestriction,
 	denyNames map[string]bool,
@@ -87,24 +86,38 @@ func discoverWritableTreeMatches(
 		hoxiHome = resolvePathSymlinks(h)
 		skipRoots[hoxiHome] = true
 		skipRoots[filepath.Join(hoxiHome, "runtime")] = true
+		skipRoots[filepath.Join(hoxiHome, "sandbox")] = true
 	}
 
 	var walkRoots []string
 	for _, wr := range restrictions {
 		walkRoots = append(walkRoots, wr.allowWrite...)
 	}
-	if len(restrictions) == 0 && len(profile.Filesystem.AllowWrite) > 0 {
-		if ws := resolvePathSymlinks(filepath.Clean(profile.Filesystem.AllowWrite[0].Path)); ws != "" && !skipRoots[ws] {
-			walkRoots = append(walkRoots, ws)
+	for _, root := range allowWrite {
+		if skipRoots[root] || isCoveredByWriteRestriction(root, restrictions) {
+			continue
 		}
+		walkRoots = append(walkRoots, root)
 	}
 	for _, root := range dedupeStrings(walkRoots) {
 		if skipRoots[root] {
 			continue
 		}
-		if st, err := os.Stat(root); err == nil && st.IsDir() {
-			walkSingleRoot(root, bwrapMaxWalkDepth, denyNames, exemptions, denyReadRegex, denyWriteRegex, &readMatches, &writeMatches)
+		st, err := os.Stat(root)
+		if err != nil {
+			continue
 		}
+		if !st.IsDir() {
+			matchRulePath(root, false, denyNames, exemptions, denyReadRegex, denyWriteRegex, &readMatches, &writeMatches)
+			continue
+		}
+		if matchRulePath(root, true, denyNames, exemptions, denyReadRegex, denyWriteRegex, &readMatches, &writeMatches) {
+			continue
+		}
+		if filepath.Base(root) == ".git" {
+			continue
+		}
+		walkSingleRoot(root, bwrapMaxWalkDepth, denyNames, exemptions, denyReadRegex, denyWriteRegex, &readMatches, &writeMatches)
 	}
 
 	// Shallow scan of ~/.hoxi/sandbox when ~/.hoxi or ~/.hoxi/sandbox is writable
@@ -143,6 +156,106 @@ func discoverWritableTreeMatches(
 		}
 	}
 	return readMatches, writeMatches
+}
+
+func matchRulePath(
+	p string,
+	isDir bool,
+	denyNames map[string]bool,
+	exemptions []string,
+	denyReadRegex []*regexp.Regexp,
+	denyWriteRegex []*regexp.Regexp,
+	readMatches *[]PathRule,
+	writeMatches *[]PathRule,
+) bool {
+	kind := PathLiteral
+	if isDir {
+		kind = PathSubtree
+	}
+	if matchesAnyRegex(p, denyReadRegex) {
+		*readMatches = append(*readMatches, PathRule{Path: p, Kind: kind})
+		return true
+	}
+	if denyNames[filepath.Base(p)] && !isPathWithinAny(p, exemptions) {
+		*writeMatches = append(*writeMatches, PathRule{Path: p, Kind: kind})
+		return true
+	}
+	if matchesAnyRegex(p, denyWriteRegex) {
+		*writeMatches = append(*writeMatches, PathRule{Path: p, Kind: kind})
+		return true
+	}
+	return false
+}
+
+// resolveDiscoveredRules resolves symlinked paths returned by workspace walking
+// to their real canonical targets before masked-parent planning and mount
+// generation. Dangling symlinks and symlinks resolving into virtual/system
+// pseudo-filesystems (/proc, /sys, /dev) or protected ancestor directories are
+// skipped so bwrap never crashes following a symlink into a masked/unmounted
+// destination.
+func resolveDiscoveredRules(rules []PathRule, allowWrite []string) []PathRule {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]PathRule, 0, len(rules))
+	for _, rule := range rules {
+		target, isDir, ok := resolveBwrapMountTarget(rule.Path, allowWrite)
+		if !ok {
+			continue
+		}
+		kind := PathLiteral
+		if isDir {
+			kind = PathSubtree
+		}
+		out = append(out, PathRule{Path: target, Kind: kind})
+	}
+	return out
+}
+
+func resolveBwrapMountTarget(p string, allowWrite []string) (target string, isDir bool, ok bool) {
+	lst, err := os.Lstat(p)
+	if err != nil {
+		return "", false, false
+	}
+	target = p
+	info := lst
+	isSymlink := lst.Mode()&os.ModeSymlink != 0
+	if isSymlink {
+		resolved, rErr := filepath.EvalSymlinks(p)
+		if rErr != nil {
+			return "", false, false
+		}
+		st, sErr := os.Stat(resolved)
+		if sErr != nil {
+			return "", false, false
+		}
+		target = filepath.Clean(resolved)
+		info = st
+	}
+	if isUnsafeBwrapMountTarget(target, info.IsDir(), isSymlink, allowWrite) {
+		return "", false, false
+	}
+	return target, info.IsDir(), true
+}
+
+func isUnsafeBwrapMountTarget(target string, isDir, fromSymlink bool, allowWrite []string) bool {
+	if target == "" || target == "/" ||
+		isPathWithinDir("/proc", target) ||
+		isPathWithinDir("/sys", target) ||
+		isPathWithinDir("/dev", target) {
+		return true
+	}
+	if isDir && fromSymlink {
+		if bwrapProtectedParents[target] {
+			return true
+		}
+		for _, aw := range allowWrite {
+			if isPathWithinDir(target, aw) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func walkSingleRoot(
@@ -295,7 +408,7 @@ func collectPinnedAncestors(
 				break
 			}
 			if !seen[cur] && !roPinSeen[cur] && !denyReadSeen[cur] {
-				if st, err := os.Stat(cur); err == nil && st.IsDir() {
+				if st, err := os.Lstat(cur); err == nil && st.Mode().IsDir() {
 					seen[cur] = true
 					out = append(out, cur)
 				}

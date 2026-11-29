@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
 // approvalSourcePolicy marks decisions the approval policy made without the
@@ -50,6 +52,12 @@ func (s *Service) currentPermissionRules() map[string]interface{} {
 // policyApproves reports whether item may run without asking the user.
 func (s *Service) policyApproves(item map[string]interface{}, worktree string) bool {
 	return s.policyApprovesIsolated(item, worktree, false)
+}
+
+// policyApprovesWithScope is policyApproves with an explicit session PathScope
+// for verifying scoped on-demand sandbox profiles.
+func (s *Service) policyApprovesWithScope(item map[string]interface{}, worktree string, scope sandbox.PathScope) bool {
+	return approvalAutoApprovesIsolatedWithScope(item, s.ApprovalPolicy(), s.currentPermissionRules(), worktree, false, scope)
 }
 
 // policyApprovesIsolated is policyApproves once the caller knows whether the
@@ -227,12 +235,14 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 			s.broadcast(sessionID, SSEEvent{Type: "permission.asked", Properties: item})
 		}
 	}
+	var scope sandbox.PathScope
 	if rec, ok := s.effectiveSessionRecord(sessionID); ok && rec.HasPathScope() {
+		scope = sessionPathScope(rec)
 		if reason, denied := sessionOpenCodeItemViolation(rec, directory, item); denied {
 			s.autoReplyOpenCodeMessage(id, sessionID, directory, "reject", reason, approvalSourcePathScope, nil, userFallback)
 			return true
 		}
-		if permissionName(item) == "bash" {
+		if permissionName(item) == "bash" && !sandboxCoversOpacityWithScope(item, s.ApprovalPolicy().Mode, directory, scope) {
 			for _, cmd := range commandCandidates(item) {
 				if action, reason := sessionShellPolicyCheck(rec, directory, cmd); action == "require_approval" {
 					if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
@@ -276,8 +286,8 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 			return true
 		}
 	}
-	if s.policyApproves(judged, directory) {
-		if sandboxCoversOpacity(judged, s.ApprovalPolicy().Mode, directory) {
+	if s.policyApprovesWithScope(judged, directory, scope) {
+		if sandboxCoversOpacityWithScope(judged, s.ApprovalPolicy().Mode, directory, scope) {
 			source = approvalSourceSandbox
 		}
 		s.autoReplyOpenCode(id, sessionID, directory, source, userFallback)

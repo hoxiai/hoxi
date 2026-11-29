@@ -476,3 +476,157 @@ func TestNativeEngineOnDemandSandboxAutoRunsOpaqueAndBlocksEscapes(t *testing.T)
 		t.Fatalf("full background slot failure leaked ticket %q", leaked)
 	}
 }
+
+func TestOnDemandSandboxWorksWithSessionPathScope(t *testing.T) {
+	if !sandbox.Available() {
+		t.Skip("OS sandbox backend unavailable")
+	}
+	svc := NewService(t.TempDir(), nil, statusbar.NewTracker(), filepath.Join(t.TempDir(), "sessions.json"))
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeAuto})
+	rawWorkspace := t.TempDir()
+	workspace, err := filepath.EvalSymlinks(rawWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(workspace, "src"), filepath.Join(workspace, "docs")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "src", "hello.txt"), []byte("line1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := sandbox.PathScope{
+		ReadOnlyPaths: []string{"AGENTS.md"},
+		WritablePaths: []string{"src"},
+	}
+	otherScope := sandbox.PathScope{
+		WritablePaths: []string{"docs"},
+	}
+	opaqueCmd := `for f in $(ls src); do wc -l "src/$f"; done`
+
+	nativeRec := SessionRecord{
+		ID:             "ses_nat_scoped",
+		Runtime:        string(RuntimeNative),
+		ProjectDir:     workspace,
+		WorktreePath:   workspace,
+		CommandSandbox: true,
+		ReadOnlyPaths:  scope.ReadOnlyPaths,
+		WritablePaths:  scope.WritablePaths,
+	}
+	ocRec := SessionRecord{
+		ID:             "ses_oc_scoped",
+		Runtime:        string(RuntimeOpenCode),
+		ExternalID:     "oc_ext_scoped",
+		ProjectDir:     workspace,
+		WorktreePath:   workspace,
+		CommandSandbox: true,
+		ReadOnlyPaths:  scope.ReadOnlyPaths,
+		WritablePaths:  scope.WritablePaths,
+	}
+	for _, r := range []SessionRecord{nativeRec, ocRec} {
+		if err := svc.store.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Native engine: scoped session receives a scoped on-demand profile and auto-approves.
+	scopedNativeProfile := svc.nativeOnDemandSandboxProfile(nativeRec.ID, workspace, opaqueCmd)
+	if scopedNativeProfile == "" {
+		t.Fatal("expected nativeOnDemandSandboxProfile to return a scoped profile for PathScope session")
+	}
+	unscopedPath, err := sandbox.NewManager("").OnDemandProfilePath(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scopedNativeProfile == unscopedPath {
+		t.Fatalf("expected scoped profile path distinct from unscoped path %q", unscopedPath)
+	}
+	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	httpReq, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, "/", nil)
+	cred := hookCredential{runtime: string(RuntimeNative), sessionID: nativeRec.ID, messageID: "msg_scope1"}
+	ok, reason := svc.gateCommand(httpReq, cred, nativeRec, approvalAsk{
+		command: opaqueCmd, cwd: workspace, callID: "call_scope1", source: string(RuntimeNative),
+	})
+	if !ok {
+		t.Fatalf("expected scoped native opaque command approved under scoped on-demand sandbox, got deny: %s", reason)
+	}
+	stashed := svc.gate.consumeNativeOnDemand(nativeRec.ID, opaqueCmd)
+	if stashed != scopedNativeProfile {
+		t.Fatalf("expected stashed scoped profile %q, got %q", scopedNativeProfile, stashed)
+	}
+	if _, _, wrapErr := svc.confineNativeCommandWithOnDemand(nativeRec, stashed, "/bin/sh", []string{"-c", opaqueCmd}); wrapErr != nil {
+		t.Fatalf("confineNativeCommandWithOnDemand rejected valid scoped profile: %v", wrapErr)
+	}
+
+	// 2. Scope mismatch / bypass checks: unscoped or differently-scoped profiles MUST NOT cover a scoped session,
+	//    and a scoped profile MUST NOT cover an unscoped session.
+	unscopedProfile, err := sandbox.NewManager("").WriteOnDemand(workspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherScopedProfile, err := sandbox.NewManager("").WriteOnDemandWithScope(workspace, nil, otherScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto := ApprovalPolicy{Mode: ApprovalModeAuto}
+	if !approvalAutoApprovesIsolatedWithScope(wrappedRequest(scopedNativeProfile, opaqueCmd), auto, nil, workspace, false, scope) {
+		t.Fatal("matching scoped profile should auto-approve under matching PathScope")
+	}
+	if approvalAutoApprovesIsolatedWithScope(wrappedRequest(unscopedProfile, opaqueCmd), auto, nil, workspace, false, scope) {
+		t.Fatal("unscoped profile must NOT auto-approve a PathScope session")
+	}
+	if approvalAutoApprovesIsolatedWithScope(wrappedRequest(otherScopedProfile, opaqueCmd), auto, nil, workspace, false, scope) {
+		t.Fatal("differently-scoped profile must NOT auto-approve a PathScope session")
+	}
+	if approvalAutoApproves(wrappedRequest(scopedNativeProfile, opaqueCmd), auto, nil, workspace) {
+		t.Fatal("scoped profile must NOT auto-approve an unscoped session")
+	}
+
+	// 3. OpenCode route & permission claim (macOS Seatbelt): scoped session receives scoped profile,
+	//    auto-approves matching scoped proof, asks on unscoped proof, and rejects explicit scope violations.
+	if sandbox.BackendName() == "seatbelt" {
+		scopedOCProfile := svc.onDemandSandboxProfile(ocRec.ExternalID, workspace, opaqueCmd)
+		if scopedOCProfile == "" || scopedOCProfile == unscopedProfile {
+			t.Fatalf("expected distinct scoped OpenCode on-demand profile, got %q", scopedOCProfile)
+		}
+		if deniedProfile := svc.onDemandSandboxProfile(ocRec.ExternalID, workspace, `echo bad > AGENTS.md && `+opaqueCmd); deniedProfile != "" {
+			t.Fatalf("explicit PathScope violation must not receive on-demand profile, got %q", deniedProfile)
+		}
+		replied := make(chan string, 2)
+		ocSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Reply string `json:"reply"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			replied <- body.Reply
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ocSrv.Close()
+		svc.ConfigureOpenCode(ocSrv.URL, "secret")
+
+		scopedItem := wrappedRequest(scopedOCProfile, opaqueCmd)
+		scopedItem["id"] = "per_oc_scoped_ok"
+		scopedItem["sessionID"] = ocRec.ID
+		if !svc.claimOpenCodePermission(scopedItem, ocRec.ID, workspace, nil) {
+			t.Fatal("claimOpenCodePermission should auto-approve matching scoped on-demand sandbox proof")
+		}
+		select {
+		case got := <-replied:
+			if got != "once" {
+				t.Fatalf("expected reply=once for scoped OpenCode sandbox proof, got %q", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for scoped OpenCode auto-reply")
+		}
+
+		unscopedItem := wrappedRequest(unscopedProfile, opaqueCmd)
+		unscopedItem["id"] = "per_oc_scoped_bad"
+		unscopedItem["sessionID"] = ocRec.ID
+		if svc.claimOpenCodePermission(unscopedItem, ocRec.ID, workspace, nil) {
+			t.Fatal("claimOpenCodePermission must NOT auto-approve an unscoped sandbox proof for a PathScope session")
+		}
+	}
+}

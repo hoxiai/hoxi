@@ -133,6 +133,40 @@ func TestBwrapLiveConfinementWhenAvailable(t *testing.T) {
 		t.Fatal("expected mv of intermediate ancestor containing protected .git to fail with EBUSY")
 	}
 
+	// 3c. A workspace .env symlink pointing into an omitted credential dir must
+	// not crash bwrap startup and must not expose the secret.
+	fakeHome := resolvePathSymlinks(t.TempDir())
+	fakeSSH := filepath.Join(fakeHome, ".ssh")
+	if err := os.MkdirAll(fakeSSH, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshSecret := filepath.Join(fakeSSH, "secret.env")
+	if err := os.WriteFile(sshSecret, []byte("SSH_SECRET=nope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkEnv := filepath.Join(workspace, ".env.symlink")
+	if err := os.Symlink(sshSecret, symlinkEnv); err != nil {
+		t.Fatal(err)
+	}
+	symlinkProfile := Profile{
+		Filesystem: FilesystemProfile{
+			AllowWrite: []PathRule{{Path: workspace, Kind: PathSubtree}},
+			DenyRead: append([]PathRule{
+				{Path: fakeSSH, Kind: PathSubtree},
+				{Path: filepath.Join(fakeHome, ".aws"), Kind: PathSubtree},
+			}, anywhereSecretFileRules()...),
+		},
+		Network: NetworkProfile{Mode: NetworkDeny},
+	}
+	bin, args, err = WrapShell(symlinkProfile, "echo started-ok; cat "+shellQuote(symlinkEnv)+" 2>&1 || true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = exec.Command(bin, args...).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "started-ok") || strings.Contains(string(out), "SSH_SECRET") {
+		t.Fatalf("bwrap failed or leaked on symlinked .env to omitted dir: err=%v out=%q", err, string(out))
+	}
+
 	// 4. Host loopback server is unreachable inside --unshare-net NetworkLocal.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

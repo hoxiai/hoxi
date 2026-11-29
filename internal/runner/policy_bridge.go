@@ -1,6 +1,9 @@
 package runner
 
-import "github.com/hoxiai/hoxi/internal/runner/shellpolicy"
+import (
+	"github.com/hoxiai/hoxi/internal/runner/shellpolicy"
+	"github.com/hoxiai/hoxi/internal/sandbox"
+)
 
 type (
 	ApprovalPolicy       = shellpolicy.ApprovalPolicy
@@ -81,6 +84,9 @@ func approvalAutoApproves(item map[string]interface{}, policy ApprovalPolicy, ru
 func approvalAutoApprovesIsolated(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool) bool {
 	return shellpolicy.ApprovalAutoApprovesIsolated(item, policy, rules, worktree, isolated)
 }
+func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
+	return shellpolicy.ApprovalAutoApprovesIsolatedWithScope(item, policy, rules, worktree, isolated, scope)
+}
 func commandCandidates(item map[string]interface{}) []string {
 	return shellpolicy.CommandCandidates(item)
 }
@@ -158,6 +164,9 @@ func sandboxContainable(item map[string]interface{}, worktree string) bool {
 }
 func sandboxCoversOpacity(item map[string]interface{}, mode, worktree string) bool {
 	return shellpolicy.SandboxCoversOpacity(item, mode, worktree)
+}
+func sandboxCoversOpacityWithScope(item map[string]interface{}, mode, worktree string, scope sandbox.PathScope) bool {
+	return shellpolicy.SandboxCoversOpacityWithScope(item, mode, worktree, scope)
 }
 func pathUnderOwnSession(path string, sessionIDs []string) bool {
 	return shellpolicy.PathUnderOwnSession(path, sessionIDs)

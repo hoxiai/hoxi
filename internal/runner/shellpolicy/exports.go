@@ -1,5 +1,7 @@
 package shellpolicy
 
+import "github.com/hoxiai/hoxi/internal/sandbox"
+
 type ProcessControlTarget = processControlTarget
 type ScriptTrust = scriptTrust
 
@@ -52,6 +54,10 @@ func ApprovalAutoApproves(item map[string]interface{}, policy ApprovalPolicy, ru
 
 func ApprovalAutoApprovesIsolated(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool) bool {
 	return approvalAutoApprovesIsolated(item, policy, rules, worktree, isolated)
+}
+
+func ApprovalAutoApprovesIsolatedWithScope(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
+	return approvalAutoApprovesIsolatedWithScope(item, policy, rules, worktree, isolated, scope)
 }
 
 func CommandCandidates(item map[string]interface{}) []string { return commandCandidates(item) }

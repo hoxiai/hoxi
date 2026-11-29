@@ -94,7 +94,6 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 	}
 
 	discoveredDenyRead, discoveredDenyWrite := discoverWritableTreeMatches(
-		profile,
 		allowWrite,
 		writeRestrictions,
 		denyNames,
@@ -102,6 +101,8 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		denyReadRegex,
 		denyWriteRegex,
 	)
+	discoveredDenyRead = resolveDiscoveredRules(discoveredDenyRead, allowWrite)
+	discoveredDenyWrite = resolveDiscoveredRules(discoveredDenyWrite, allowWrite)
 	allDenyRead := mergeConcreteRules(denyReadConcrete, discoveredDenyRead)
 	allDenyWrite := mergeConcreteRules(denyWriteConcrete, discoveredDenyWrite)
 	maskedParents := planMaskedParents(allDenyRead, allowWrite, writeRestrictions)
@@ -147,12 +148,15 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		return comparePathDepth(writeRestrictions[i].root, writeRestrictions[j].root) < 0
 	})
 	for _, wr := range writeRestrictions {
+		if isUnderAnyPath(wr.root, omittedSubtrees) {
+			continue
+		}
 		if _, err := os.Stat(wr.root); err != nil {
 			continue
 		}
 		args = append(args, "--ro-bind", wr.root, wr.root)
 		for _, allowed := range sortPathsByDepth(wr.allowWrite) {
-			if isDeniedByConcreteRules(allowed, allDenyRead) {
+			if isDeniedByConcreteRules(allowed, allDenyRead) || isUnderAnyPath(allowed, omittedSubtrees) {
 				continue
 			}
 			if _, err := os.Stat(allowed); err != nil {
@@ -165,17 +169,17 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 
 	// Collect existing DenyWrite targets inside writable trees and existing
 	// DenyRead targets not already omitted from a read-only masked parent.
+	// Symlinks are resolved to their real canonical targets so bwrap never
+	// fails trying to mount onto a symlink whose destination was omitted or
+	// masked inside a read-only tmpfs.
 	var roPins []string
 	roPinSeen := make(map[string]bool)
 	for _, rule := range allDenyWrite {
-		p := rule.Path
-		if roPinSeen[p] || isDeniedByConcreteRules(p, allDenyRead) || isUnderAnyPath(p, omittedSubtrees) {
+		p, _, ok := resolveBwrapMountTarget(rule.Path, allowWrite)
+		if !ok || roPinSeen[p] || isDeniedByConcreteRules(p, allDenyRead) || isUnderAnyPath(p, omittedSubtrees) {
 			continue
 		}
 		if !isEffectiveWritable(p, allowWrite, writeRestrictions) {
-			continue
-		}
-		if _, err := os.Stat(p); err != nil {
 			continue
 		}
 		roPinSeen[p] = true
@@ -184,18 +188,14 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 
 	var denyReadPaths []string
 	denyReadSeen := make(map[string]bool)
+	denyReadIsDir := make(map[string]bool)
 	for _, rule := range allDenyRead {
-		p := rule.Path
-		if denyReadSeen[p] {
-			continue
-		}
-		if isUnderAnyPath(p, omittedSubtrees) && !isEffectiveWritable(p, allowWrite, writeRestrictions) {
-			continue
-		}
-		if _, err := os.Lstat(p); err != nil {
+		p, isDir, ok := resolveBwrapMountTarget(rule.Path, allowWrite)
+		if !ok || denyReadSeen[p] || isUnderAnyPath(p, omittedSubtrees) {
 			continue
 		}
 		denyReadSeen[p] = true
+		denyReadIsDir[p] = isDir
 		denyReadPaths = append(denyReadPaths, p)
 	}
 
@@ -219,18 +219,7 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		if isUnderAnyPath(p, maskedDirs) {
 			continue
 		}
-		lst, err := os.Lstat(p)
-		if err != nil {
-			continue
-		}
-		if lst.Mode()&os.ModeSymlink != 0 {
-			st, statErr := os.Stat(p)
-			if statErr != nil {
-				continue
-			}
-			lst = st
-		}
-		if lst.IsDir() {
+		if denyReadIsDir[p] {
 			args = append(args, "--tmpfs", p, "--remount-ro", p)
 			maskedDirs[p] = true
 			continue

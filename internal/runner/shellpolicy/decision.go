@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
 // The single place that decides whether a permission request may run without
@@ -168,6 +170,10 @@ func approvalAutoApproves(item map[string]interface{}, pol ApprovalPolicy, rules
 // Hoxi worktree and its runtime commands are OS-sandboxed; unattended mode
 // then allows everything the hard-refuse list does not name.
 func approvalAutoApprovesIsolated(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool) bool {
+	return approvalAutoApprovesIsolatedWithScope(item, pol, rules, worktree, isolated, sandbox.PathScope{})
+}
+
+func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
 	req := parsePermissionRequest(item)
 	if req.isComputerUse() || isMutatingHoxiSchedule(item) {
 		return false
@@ -187,7 +193,7 @@ func approvalAutoApprovesIsolated(item map[string]interface{}, pol ApprovalPolic
 	}
 	if pol.Mode != ApprovalModeTrusted &&
 		isOpaquePermissionRequestWith(item, worktree, scriptTrustFor(pol.Mode)) &&
-		!sandboxCoversOpacity(item, pol.Mode, worktree) {
+		!sandboxCoversOpacityWithScope(item, pol.Mode, worktree, scope) {
 		return false
 	}
 	if isDestructivePermissionRequest(item) && !modeAllowsControllableRequest(pol.Mode, item, worktree) {

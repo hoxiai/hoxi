@@ -45,7 +45,7 @@ func OnDemandProfile(workspace string, denyPorts []int) (Profile, error) {
 		return Profile{}, err
 	}
 	roots := []string{workspace, os.TempDir(), "/private/tmp", "/private/var/folders"}
-	roots = append(roots, buildCacheDirs()...)
+	roots = append(roots, ensureBuildCacheDirs()...)
 	allow := canonicalSubtrees(roots)
 	allow = append(allow, PathRule{Path: "/dev", Kind: PathSubtree})
 	var deny []PathRule
@@ -179,7 +179,9 @@ func buildCacheDirs() []string {
 		filepath.Join(home, ".cache"),
 		filepath.Join(home, ".npm"),
 		filepath.Join(home, "go", "pkg"),
-		filepath.Join(home, "Library", "Caches"),
+	}
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs, filepath.Join(home, "Library", "Caches"))
 	}
 	for _, envKey := range []string{"GOCACHE", "GOMODCACHE", "npm_config_cache"} {
 		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" && filepath.IsAbs(v) {
@@ -187,6 +189,57 @@ func buildCacheDirs() []string {
 		}
 	}
 	return dirs
+}
+
+// ensureBuildCacheDirs returns buildCacheDirs and pre-creates missing cache
+// roots with 0700 permissions (matching runtimeStateDirs) so read-only $HOME
+// views on fresh hosts can bind-mount them writable instead of failing
+// toolchains with EROFS.
+func ensureBuildCacheDirs() []string {
+	dirs := buildCacheDirs()
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = resolvePathSymlinks(filepath.Clean(home))
+	}
+	for _, dir := range dirs {
+		if !isSafePrecreateCacheDir(dir, home) {
+			continue
+		}
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			_ = os.MkdirAll(dir, 0o700)
+		}
+	}
+	return dirs
+}
+
+func isSafePrecreateCacheDir(dir, resolvedHome string) bool {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return false
+	}
+	clean := resolvePathSymlinks(filepath.Clean(trimmed))
+	if clean == "" || clean == string(filepath.Separator) || (resolvedHome != "" && clean == resolvedHome) {
+		return false
+	}
+	for _, sysRoot := range []string{"/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/run", "/sbin", "/sys", "/usr", "/var/run", "/System", "/private/etc", "/private/var/run"} {
+		if isPathWithinDir(sysRoot, clean) {
+			return false
+		}
+	}
+	if resolvedHome != "" {
+		for _, secretSub := range []string{
+			".ssh", ".aws", ".gnupg", ".kube", ".azure",
+			".docker", ".cargo",
+			filepath.Join(".config", "gh"),
+			filepath.Join(".config", "gcloud"),
+			filepath.Join(".config", "op"),
+		} {
+			if isPathWithinDir(filepath.Join(resolvedHome, secretSub), clean) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 var (

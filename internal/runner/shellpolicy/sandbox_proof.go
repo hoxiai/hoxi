@@ -46,6 +46,9 @@ func SandboxContainable(item map[string]interface{}, worktree string) bool {
 func SandboxCoversOpacity(item map[string]interface{}, mode, worktree string) bool {
 	return sandboxCoversOpacity(item, mode, worktree)
 }
+func SandboxCoversOpacityWithScope(item map[string]interface{}, mode, worktree string, scope sandbox.PathScope) bool {
+	return sandboxCoversOpacityWithScope(item, mode, worktree, scope)
+}
 
 func optsOutOfOnDemandSandbox(command string) bool {
 	trimmed := strings.TrimLeft(command, "\r\n")
@@ -98,6 +101,10 @@ func sandboxWrappedProfile(item map[string]interface{}) (string, bool) {
 }
 
 func sandboxCoversOpacity(item map[string]interface{}, mode, worktree string) bool {
+	return sandboxCoversOpacityWithScope(item, mode, worktree, sandbox.PathScope{})
+}
+
+func sandboxCoversOpacityWithScope(item map[string]interface{}, mode, worktree string, scope sandbox.PathScope) bool {
 	if mode != ApprovalModeAuto {
 		return false
 	}
@@ -106,7 +113,7 @@ func sandboxCoversOpacity(item map[string]interface{}, mode, worktree string) bo
 	if !ok || strings.TrimSpace(worktree) == "" {
 		return false
 	}
-	if !sandbox.NewManager("").OnDemandTrusted(proof.profile, worktree) {
+	if !sandbox.NewManager("").OnDemandTrustedWithScope(proof.profile, worktree, scope) {
 		return false
 	}
 	return sandboxContainable(item, worktree)

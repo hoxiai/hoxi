@@ -70,7 +70,7 @@ func (s *Service) nativeOnDemandSandboxProfile(sessionID, rootDir, command strin
 	}
 	wrapped := openCodeBashItem(sessionID, sandboxWrappedCommand(profile, command))
 	sanitizeOpenCodePermissionItem(wrapped)
-	if !s.policyApproves(wrapped, rootDir) {
+	if !s.policyApprovesWithScope(wrapped, rootDir, scope) {
 		return ""
 	}
 	return profile
