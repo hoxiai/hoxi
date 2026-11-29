@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -102,17 +103,21 @@ func probeFrontendDevServer(hostPort string, timeout time.Duration) bool {
 	}
 }
 
-// assetServerMiddleware routes `/api/*` directly to the in-process gateway and
-// falls back to the gateway's embedded/disk assets if the external frontend dev
-// server proxy returns 502 Bad Gateway mid-session.
+// assetServerMiddleware routes `/api/*` directly to the in-process gateway,
+// normalizes WebView request bodies so Windows WebView2 COM IStream EOF reads
+// (`S_OK` with `0` bytes) terminate cleanly as `io.EOF`, and falls back to the
+// gateway's embedded/disk assets if the external frontend dev server proxy
+// returns 502 Bad Gateway mid-session.
 func assetServerMiddleware(gw http.Handler) assetserver.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
+				normalizeWebViewRequestBody(r)
 				gw.ServeHTTP(w, gateway.WithAppProtocolDesktop(r))
 				return
 			}
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				normalizeWebViewRequestBody(r)
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -183,4 +188,39 @@ func (w *badGatewayFallbackWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return w.ResponseWriter.Write(p)
+}
+
+// normalizeWebViewRequestBody wraps non-empty Wails WebView request bodies so a
+// zero-byte nil-error Read on a non-empty buffer terminates with io.EOF.
+// On Windows, github.com/wailsapp/go-webview2/pkg/edge/IStream.Read maps COM
+// S_OK directly to (n, nil) without checking n == 0, while WebView2's COM
+// IStream::Read may signal EOF with (S_OK, pcbRead == 0). Without this guard,
+// io.ReadAll, io.Copy, and outbound http.Client.Do calls hang until timeout.
+func normalizeWebViewRequestBody(r *http.Request) {
+	if r == nil || r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	if _, ok := r.Body.(*eofOnZeroReadCloser); ok {
+		return
+	}
+	r.Body = &eofOnZeroReadCloser{rc: r.Body}
+}
+
+type eofOnZeroReadCloser struct {
+	rc io.ReadCloser
+}
+
+func (r *eofOnZeroReadCloser) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := r.rc.Read(p)
+	if n == 0 && err == nil {
+		return 0, io.EOF
+	}
+	return n, err
+}
+
+func (r *eofOnZeroReadCloser) Close() error {
+	return r.rc.Close()
 }

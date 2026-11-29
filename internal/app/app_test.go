@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -275,5 +276,85 @@ func TestApplyDefaultMemoryLimit(t *testing.T) {
 	applyDefaultMemoryLimit()
 	if got := debug.SetMemoryLimit(-1); got != defaultGoMemoryLimit {
 		t.Fatalf("debug.SetMemoryLimit(-1) = %d, want %d", got, int64(defaultGoMemoryLimit))
+	}
+}
+
+// zeroEOFBody simulates go-webview2's Windows IStream.Read returning (n, nil)
+// for the payload and then (0, nil) indefinitely at EOF instead of io.EOF.
+type zeroEOFBody struct {
+	data   []byte
+	offset int
+	reads  int
+	closed bool
+	err    error
+}
+
+func (b *zeroEOFBody) Read(p []byte) (int, error) {
+	b.reads++
+	if b.err != nil {
+		return 0, b.err
+	}
+	if b.offset >= len(b.data) {
+		return 0, nil
+	}
+	n := copy(p, b.data[b.offset:])
+	b.offset += n
+	return n, nil
+}
+
+func (b *zeroEOFBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestAssetServerMiddlewareNormalizesZeroReadEOFBody(t *testing.T) {
+	const wantPayload = `{"method":"GET","path":"v1/catalog/products"}`
+
+	var gotBody string
+	gw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Zero-length probe must not prematurely trigger io.EOF.
+		if n, err := r.Body.Read(nil); n != 0 || err != nil {
+			t.Errorf("zero-length Read(nil) = (%d, %v), want (0, nil)", n, err)
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = r.Body.Close()
+		gotBody = string(raw)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+	})
+
+	h := assetServerMiddleware(gw)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	stream := &zeroEOFBody{data: []byte(wantPayload)}
+	req := httptest.NewRequest(http.MethodPost, "http://wails.localhost/api/hoxi/work/joined-collabs/sp_1/proxy/app-service", stream)
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || gotBody != wantPayload {
+		t.Fatalf("status=%d body=%q, want 200 %q", rec.Code, gotBody, wantPayload)
+	}
+	if !stream.closed {
+		t.Fatal("expected underlying body Close to be delegated")
+	}
+	if stream.reads > 4 {
+		t.Fatalf("expected bounded reads, got %d", stream.reads)
+	}
+
+	// Real read errors must pass through untouched rather than being coerced to EOF.
+	boom := errors.New("com stream failure")
+	errStream := &zeroEOFBody{err: boom}
+	errReq := httptest.NewRequest(http.MethodPost, "http://wails.localhost/api/hoxi/test", errStream)
+	errReq.ContentLength = -1
+	errRec := httptest.NewRecorder()
+	h.ServeHTTP(errRec, errReq)
+	if errRec.Code != http.StatusBadRequest || !strings.Contains(errRec.Body.String(), boom.Error()) {
+		t.Fatalf("expected underlying error propagated, got code=%d body=%q", errRec.Code, errRec.Body.String())
 	}
 }
