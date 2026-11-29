@@ -7,16 +7,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 // requirePortSnapshot skips when the host has no netstat the profile can read.
-// Production only builds these profiles on macOS, where /usr/sbin/netstat
-// exists; Linux CI runners have none, so the snapshot correctly fails closed.
+// macOS requires /usr/sbin/netstat for Seatbelt's shared-netns loopback block;
+// Linux isolates the network namespace directly via bwrap --unshare-net.
 func requirePortSnapshot(t *testing.T) {
 	t.Helper()
+	if runtime.GOOS == "linux" {
+		return
+	}
 	if _, _, err := ListeningLocalPorts(); err != nil {
 		t.Skipf("local port snapshot unavailable: %v", err)
 	}
@@ -144,14 +148,22 @@ udp6       0      0  ::1.1053               *.*
 	}
 }
 
-// Without a list of the ports in use the profile cannot keep the command
+// Without a list of the ports in use macOS Seatbelt cannot keep the command
 // offline, so no profile is made and the command is asked about instead.
+// On Linux, bwrap --unshare-net isolates loopback without needing netstat.
 func TestOnDemandProfileFailsClosedWithoutPortSnapshot(t *testing.T) {
 	saved := netstatPath
 	netstatPath = filepath.Join(t.TempDir(), "missing-netstat")
 	forgetPortSnapshot()
 	defer func() { netstatPath = saved; forgetPortSnapshot() }()
-	if _, err := OnDemandProfile(t.TempDir(), nil); err == nil {
+	_, err := OnDemandProfile(t.TempDir(), nil)
+	if runtime.GOOS == "linux" {
+		if err != nil {
+			t.Fatalf("linux on-demand profile should not depend on macOS netstat: %v", err)
+		}
+		return
+	}
+	if err == nil {
 		t.Fatal("on-demand profile was made without a port snapshot")
 	}
 }

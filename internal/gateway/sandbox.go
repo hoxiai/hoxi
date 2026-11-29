@@ -131,6 +131,10 @@ func (g *Gateway) applySandboxSession(w http.ResponseWriter, r *http.Request, se
 		g.writeSandboxSession(w, sessionID)
 		return
 	}
+	if sandbox.BackendName() != "seatbelt" {
+		writeJSONError(w, http.StatusBadRequest, "OpenCode command sandbox plugin currently requires macOS Seatbelt")
+		return
+	}
 	directory, err := g.resolveSandboxDirectory(r, sessionID, directory)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

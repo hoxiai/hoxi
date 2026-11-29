@@ -65,10 +65,7 @@ func (s *Service) confineNativeCommandWithOnDemandIn(rec SessionRecord, rootDir,
 		if !sandbox.NewManager("").OnDemandTrustedWithScope(onDemandProfile, trustedRoot, sessionPathScope(rec)) {
 			return "", nil, errors.New("on-demand sandbox profile is not trusted for this workspace")
 		}
-		wrapped := make([]string, 0, 4+len(args))
-		wrapped = append(wrapped, "-f", onDemandProfile, "--", bin)
-		wrapped = append(wrapped, args...)
-		return sandboxExecPath, wrapped, nil
+		return sandbox.WrapProfileFile(onDemandProfile, bin, args)
 	}
 	return s.confineRuntimeCommand(rec, bin, args)
 }
@@ -105,6 +102,9 @@ func syncOpenCodeCommandSandbox(rec SessionRecord) error {
 	}
 	if !sandbox.Available() {
 		return errors.New(sandbox.UnavailableReason())
+	}
+	if sandbox.BackendName() != "seatbelt" {
+		return errors.New("OpenCode command sandbox plugin currently requires macOS Seatbelt")
 	}
 	_, err := manager.SetWithScope(rec.ExternalID, rec.WorktreePath, true, sandbox.NetworkAllow, sessionPathScope(rec))
 	return err

@@ -42,15 +42,27 @@ func TestConfineRuntimeCommandWrapsWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bin != "/usr/bin/sandbox-exec" {
-		t.Fatalf("expected seatbelt binary, got %q", bin)
-	}
 	joined := strings.Join(args, " ")
+	switch sandbox.BackendName() {
+	case "seatbelt":
+		if bin != "/usr/bin/sandbox-exec" {
+			t.Fatalf("expected seatbelt binary, got %q", bin)
+		}
+		if !strings.Contains(joined, "(deny default)") {
+			t.Fatalf("profile must deny by default: %s", joined)
+		}
+	case "bwrap":
+		if filepath.Base(bin) != "bwrap" {
+			t.Fatalf("expected bwrap binary, got %q", bin)
+		}
+		if !strings.Contains(joined, "--ro-bind / /") {
+			t.Fatalf("bwrap args must mount root read-only: %s", joined)
+		}
+	default:
+		t.Fatalf("unexpected sandbox backend %q", sandbox.BackendName())
+	}
 	if !strings.Contains(joined, workspace) {
 		t.Fatalf("profile must include the workspace: %s", joined)
-	}
-	if !strings.Contains(joined, "(deny default)") {
-		t.Fatalf("profile must deny by default: %s", joined)
 	}
 	if args[len(args)-2] != "/bin/echo" || args[len(args)-1] != "hi" {
 		t.Fatalf("wrapped command lost its arguments: %#v", args)
@@ -73,7 +85,7 @@ func TestReadableGitDir(t *testing.T) {
 }
 
 func TestOpenCodeConversationAndAdoptPreserveCommandSandbox(t *testing.T) {
-	if !sandbox.Available() {
+	if !sandbox.Available() || sandbox.BackendName() != "seatbelt" {
 		t.Skip("seatbelt backend unavailable")
 	}
 	t.Setenv("HOXI_HOME", t.TempDir())

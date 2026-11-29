@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,9 +57,17 @@ func OnDemandProfile(workspace string, denyPorts []int) (Profile, error) {
 	deny = append(deny, protectedStateRules()...)
 	deny = append(deny, laterExecutionCacheRules()...)
 	deny = append(deny, containerDaemonSocketRules()...)
-	tcpInUse, udpInUse, err := ListeningLocalPorts()
-	if err != nil {
-		return Profile{}, fmt.Errorf("%w: %v", errNoPortSnapshot, err)
+	var tcpInUse, udpInUse []int
+	if runtime.GOOS != "linux" {
+		// macOS Seatbelt shares the host network namespace, so NetworkLocal
+		// must explicitly deny every already-bound host loopback port. On Linux,
+		// bubblewrap --unshare-net isolates the sandbox into a private network
+		// namespace with its own lo interface, so host ports are physically
+		// unreachable without scanning netstat.
+		tcpInUse, udpInUse, err = ListeningLocalPorts()
+		if err != nil {
+			return Profile{}, fmt.Errorf("%w: %v", errNoPortSnapshot, err)
+		}
 	}
 	ports := append(append([]int(nil), denyPorts...), LocalProxyPorts()...)
 	denyRead := append(secretReadRules(workspace), anywhereSecretFileRules()...)
@@ -71,7 +80,7 @@ func OnDemandProfile(workspace string, denyPorts []int) (Profile, error) {
 			DenyWrite:          deny,
 			DenyRead:           denyRead,
 			DenyNames:          []string{".git", "hoxi.json"},
-			TemporaryDirectory: "/private/tmp",
+			TemporaryDirectory: defaultTempDir(),
 		},
 		Network: NetworkProfile{
 			Mode:              NetworkLocal,
@@ -299,7 +308,7 @@ func (m *Manager) OnDemandProfilePathWithScope(workspace string, scope PathScope
 			key = canonical + "\x00" + sk
 		}
 	}
-	return filepath.Join(m.root, "profiles", "on-demand-"+hash(key)+".sb"), nil
+	return filepath.Join(m.root, "profiles", "on-demand-"+hash(key)+onDemandProfileExtension()), nil
 }
 
 // WriteOnDemand renders the on-demand profile for workspace and returns its
@@ -315,7 +324,7 @@ func (m *Manager) WriteOnDemandWithScope(workspace string, denyPorts []int, scop
 	if err != nil {
 		return "", err
 	}
-	text, err := ProfileText(profile)
+	text, err := renderOnDemandProfile(profile)
 	if err != nil {
 		return "", err
 	}

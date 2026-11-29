@@ -135,8 +135,8 @@ const seatbeltBase = `(version 1)
   (ipc-posix-name-prefix "com.docker."))
 `
 
-// Available reports whether OS-level confinement is installed on this platform.
-func Available() bool {
+// seatbeltAvailable reports whether macOS /usr/bin/sandbox-exec is installed.
+func seatbeltAvailable() bool {
 	if runtime.GOOS != "darwin" {
 		return false
 	}
@@ -149,11 +149,11 @@ var (
 	canApplyResult bool
 )
 
-// CanApply reports whether the current process can actually enter a Seatbelt
-// sandbox via /usr/bin/sandbox-exec (returns false when already confined inside
-// an outer macOS Seatbelt sandbox that forbids nested sandbox_apply).
-func CanApply() bool {
-	if !Available() {
+// seatbeltCanApply reports whether the current process can actually enter a
+// Seatbelt sandbox via /usr/bin/sandbox-exec (returns false when already
+// confined inside an outer macOS Seatbelt sandbox that forbids nested sandbox_apply).
+func seatbeltCanApply() bool {
+	if !seatbeltAvailable() {
 		return false
 	}
 	canApplyOnce.Do(func() {
@@ -162,9 +162,9 @@ func CanApply() bool {
 	return canApplyResult
 }
 
-func UnavailableReason() string {
+func seatbeltUnavailableReason() string {
 	if runtime.GOOS != "darwin" {
-		return "the OS sandbox backend is only available on macOS"
+		return "the Seatbelt sandbox backend is only available on macOS"
 	}
 	return sandboxExec + " is not available"
 }
@@ -377,8 +377,8 @@ func escapeRegex(value string) string {
 	return b.String()
 }
 
-// WrapShell confines a shell command line, matching Kilo's launch.shell path.
-func WrapShell(profile Profile, command string) (string, []string, error) {
+// seatbeltWrapShell confines a shell command line, matching Kilo's launch.shell path.
+func seatbeltWrapShell(profile Profile, command string) (string, []string, error) {
 	text, err := ProfileText(profile)
 	if err != nil {
 		return "", nil, err
@@ -387,13 +387,23 @@ func WrapShell(profile Profile, command string) (string, []string, error) {
 	return sandboxExec, args, nil
 }
 
-// WrapExec confines a directly spawned executable.
-func WrapExec(profile Profile, bin string, args []string) (string, []string, error) {
+// seatbeltWrapExec confines a directly spawned executable.
+func seatbeltWrapExec(profile Profile, bin string, args []string) (string, []string, error) {
 	text, err := ProfileText(profile)
 	if err != nil {
 		return "", nil, err
 	}
 	wrapped := []string{"-p", text, "--", bin}
+	wrapped = append(wrapped, args...)
+	return sandboxExec, wrapped, nil
+}
+
+func seatbeltWrapProfileFile(profilePath, bin string, args []string) (string, []string, error) {
+	if strings.TrimSpace(profilePath) == "" {
+		return "", nil, errors.New("sandbox profile path is required")
+	}
+	wrapped := make([]string, 0, 4+len(args))
+	wrapped = append(wrapped, "-f", profilePath, "--", bin)
 	wrapped = append(wrapped, args...)
 	return sandboxExec, wrapped, nil
 }

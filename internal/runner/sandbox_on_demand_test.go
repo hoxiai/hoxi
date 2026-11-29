@@ -19,7 +19,7 @@ import (
 
 func newOnDemandFixture(t *testing.T, mode string) (*Service, string) {
 	t.Helper()
-	if !sandbox.Available() {
+	if !sandbox.Available() || sandbox.BackendName() != "seatbelt" {
 		t.Skip("seatbelt backend unavailable")
 	}
 	svc := NewService(t.TempDir(), nil, statusbar.NewTracker(), filepath.Join(t.TempDir(), "sessions.json"))

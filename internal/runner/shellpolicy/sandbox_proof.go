@@ -33,7 +33,7 @@ func (sandboxProof) MarshalJSON() ([]byte, error) { return []byte("true"), nil }
 var (
 	strictSandboxWrapRe = regexp.MustCompile(`^(?:'/usr/bin/sandbox-exec'|/usr/bin/sandbox-exec) -f '([^']+)' -- /bin/sh -c '((?:[^']|'\\'')*)'$`)
 	hostOnlyToolRe      = regexp.MustCompile(`(?:^|[\s;&|()/` + "`" + `'"])(?:ssh|scp|sftp|rsync|mosh|gh|aws|gcloud|az|kubectl|helm|doctl|flyctl|vercel|netlify|wrangler|heroku|security)(?:$|[\s;&|()'"` + "`" + `])`)
-	sandboxDenialRe     = regexp.MustCompile(`Operation not permitted|Hoxi sandbox (?:denied|allows only)`)
+	sandboxDenialRe     = regexp.MustCompile(`Operation not permitted|Read-only file system|Network is unreachable|Hoxi sandbox (?:denied|allows only)`)
 )
 
 func OptsOutOfOnDemandSandbox(command string) bool { return optsOutOfOnDemandSandbox(command) }

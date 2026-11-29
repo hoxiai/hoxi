@@ -29,7 +29,7 @@ func sandboxRequest(t *testing.T, g *Gateway, method, body string) (int, sandbox
 }
 
 func TestSandboxSessionToggleForOpenCode(t *testing.T) {
-	if !sandbox.Available() {
+	if !sandbox.Available() || sandbox.BackendName() != "seatbelt" {
 		t.Skip("seatbelt backend unavailable")
 	}
 	g := newSandboxTestGateway(t)
