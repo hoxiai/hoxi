@@ -39,6 +39,9 @@ func TestCurrentRepoPassesContractCheck(t *testing.T) {
 	if stats.PluginModules < 10 {
 		t.Fatalf("expected >=10 transitive plugin JS modules, got %d", stats.PluginModules)
 	}
+	if stats.AgentsFiles < 7 {
+		t.Fatalf("expected >=7 host AGENTS.md files scanned, got %d", stats.AgentsFiles)
+	}
 }
 
 func writeSyntheticMinimalGoRepo(t *testing.T, extraFiles map[string]string) string {
@@ -233,4 +236,71 @@ const SENSITIVE_BASENAMES = new Set(["sample_guard_entry"]);`,
 	writeTestFile(t, root, "internal/opencode/browser_plugin.mjs", "export default {};\n")
 	bannerVs, _, _ := checkBrowserPluginSync(root)
 	assertHasRule(t, bannerVs, "plugin-sync", "bundle must start with")
+}
+
+func TestDetectsSubprocBoundaryViolations(t *testing.T) {
+	root := writeSyntheticMinimalGoRepo(t, map[string]string{
+		"internal/subproc/allowed.go": `package subproc
+import (
+	"context"
+	"os/exec"
+)
+func Command(ctx context.Context, name string) *exec.Cmd {
+	return exec.CommandContext(ctx, name)
+}
+`,
+		"internal/intake/lookpath_ok.go": `package intake
+import "os/exec"
+func HasGit() bool {
+	_, err := exec.LookPath("git")
+	return err == nil
+}
+`,
+		"internal/intake/bad_cmd.go": `package intake
+import (
+	"context"
+	osexec "os/exec"
+)
+func RunDirect(ctx context.Context) {
+	_ = osexec.Command("git", "status")
+	_ = osexec.CommandContext(ctx, "git", "status")
+}
+`,
+		"internal/intake/bad_dot_exec.go": `package intake
+import . "os/exec"
+var _ = LookPath
+`,
+	})
+	vs, _, err := Run(root)
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	assertHasRule(t, vs, "subproc-boundary", "internal/intake/bad_cmd.go:7")
+	assertHasRule(t, vs, "subproc-boundary", "internal/intake/bad_cmd.go:8")
+	assertHasRule(t, vs, "subproc-boundary", "dot-import of os/exec outside internal/subproc is forbidden")
+	for _, v := range vs {
+		if v.Rule == "subproc-boundary" && (strings.Contains(v.File, "internal/subproc/") || strings.Contains(v.File, "lookpath_ok.go")) {
+			t.Fatalf("unexpected subproc-boundary violation: %s", v.String())
+		}
+	}
+}
+
+func TestDetectsAgentsRulesBudgetViolations(t *testing.T) {
+	crlfAtExactLimit := strings.Repeat("a\r\n", maxSubdirAgentsBytes/2)
+	root := writeSyntheticMinimalGoRepo(t, map[string]string{
+		"AGENTS.md":                 strings.Repeat("a", maxRootAgentsBytes+1),
+		"internal/intake/AGENTS.md": strings.Repeat("b", maxSubdirAgentsBytes+1),
+		"internal/llm/AGENTS.md":    crlfAtExactLimit,
+	})
+	vs, _, err := Run(root)
+	if err != nil {
+		t.Fatalf("Run error: %v", err)
+	}
+	assertHasRule(t, vs, "rules-budget", "AGENTS.md:")
+	assertHasRule(t, vs, "rules-budget", "internal/intake/AGENTS.md:")
+	for _, v := range vs {
+		if v.Rule == "rules-budget" && v.File == "internal/llm/AGENTS.md" {
+			t.Fatalf("unexpected rules-budget violation on LF-normalized within-budget subdir AGENTS.md: %s", v.String())
+		}
+	}
 }

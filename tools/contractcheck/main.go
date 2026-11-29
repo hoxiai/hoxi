@@ -1,8 +1,9 @@
 // Command contractcheck enforces Hoxi's host-repository architectural redlines:
 //  1. Unidirectional 4-tier Go package dependency DAG (app/cli -> gateway -> domain -> base) with 0 cycles.
 //  2. 800-line ceiling and snake_case hygiene across all host Go files.
-//  3. Explicit Transport-backed http.Client construction in internal/provider and zero bare net/http helpers.
-//  4. Byte-for-byte esbuild & policy-token synchronization of internal/opencode/browser_plugin.mjs.
+//  3. Explicit Transport-backed http.Client construction in internal/provider, zero bare net/http helpers, and internal/subproc subprocess hygiene.
+//  4. Root and subdirectory AGENTS.md byte ceilings so rules never silently truncate.
+//  5. Byte-for-byte esbuild & policy-token synchronization of internal/opencode/browser_plugin.mjs.
 package main
 
 import (
@@ -23,8 +24,10 @@ import (
 )
 
 const (
-	defaultModulePath = "github.com/hoxiai/hoxi"
-	maxGoFileLines    = 800
+	defaultModulePath    = "github.com/hoxiai/hoxi"
+	maxGoFileLines       = 800
+	maxRootAgentsBytes   = 20 * 1024
+	maxSubdirAgentsBytes = 8 * 1024
 )
 
 var ignoredDirs = map[string]bool{
@@ -142,6 +145,7 @@ func (v Violation) String() string {
 // Stats summarizes checked repository artifacts.
 type Stats struct {
 	GoFiles          int
+	AgentsFiles      int
 	InternalPackages int
 	PluginModules    int
 	PluginBundleMode string
@@ -176,9 +180,10 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf(
-		"[contractcheck] ✓ %d Go files, %d internal packages (strict DAG), provider HTTP transports, and browser_plugin.mjs (%s, %d modules) verified.\n",
+		"[contractcheck] ✓ %d Go files, %d internal packages (strict DAG), %d AGENTS.md files, provider HTTP transports, subproc hygiene, and browser_plugin.mjs (%s, %d modules) verified.\n",
 		stats.GoFiles,
 		stats.InternalPackages,
+		stats.AgentsFiles,
 		stats.PluginBundleMode,
 		stats.PluginModules,
 	)
@@ -193,6 +198,7 @@ func Run(repoRoot string) ([]Violation, Stats, error) {
 	internalPrefix := modulePath + "/internal/"
 
 	var goFiles []string
+	var agentsFiles []string
 	err := filepath.WalkDir(repoRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -209,6 +215,8 @@ func Run(repoRoot string) ([]Violation, Stats, error) {
 		}
 		if strings.HasSuffix(name, ".go") {
 			goFiles = append(goFiles, fullPath)
+		} else if name == "AGENTS.md" {
+			agentsFiles = append(agentsFiles, fullPath)
 		}
 		return nil
 	})
@@ -216,7 +224,38 @@ func Run(repoRoot string) ([]Violation, Stats, error) {
 		return nil, stats, err
 	}
 	sort.Strings(goFiles)
+	sort.Strings(agentsFiles)
 	stats.GoFiles = len(goFiles)
+	for _, fullPath := range agentsFiles {
+		info, statErr := os.Stat(fullPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		relNative, relErr := filepath.Rel(repoRoot, fullPath)
+		if relErr != nil {
+			return nil, stats, relErr
+		}
+		rel := filepath.ToSlash(relNative)
+		raw, readErr := os.ReadFile(fullPath)
+		if readErr != nil {
+			return nil, stats, readErr
+		}
+		size := len(normalizeLF(raw))
+		stats.AgentsFiles++
+		limit := maxSubdirAgentsBytes
+		hint := "keep subdirectory AGENTS.md concise and move long reference specs into docs/"
+		if rel == "AGENTS.md" {
+			limit = maxRootAgentsBytes
+			hint = "move subsystem details into a subdirectory AGENTS.md or docs/ reference so root rules stay below read-only subagent truncation limits"
+		}
+		if size > limit {
+			violations = append(violations, Violation{
+				Rule:    "rules-budget",
+				File:    rel,
+				Message: fmt.Sprintf("%d bytes exceeds %d-byte AGENTS.md ceiling; %s", size, limit, hint),
+			})
+		}
+	}
 
 	fset := token.NewFileSet()
 	internalGraph := make(map[string]map[string]bool)

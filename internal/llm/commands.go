@@ -54,8 +54,8 @@ const builtinReviewTemplate = `Perform a thorough, read-only code review of the 
 
 Instructions:
 1. If specific files, commits, or branches are provided in "$ARGUMENTS", inspect those targets; otherwise inspect current uncommitted changes via git status and git diff (staged and unstaged), falling back to HEAD~1..HEAD if the working tree is clean.
-2. Focus on real defects: logic bugs, race conditions, security/injection risks, resource leaks, broken edge cases, error handling gaps, and architectural/test regressions.
-3. Cite exact file paths and line numbers for every finding, ordered by severity (P0/P1/P2).
+2. Focus on real defects and boundary failures: logic bugs, race conditions, security/injection risks, empty/malformed/adversarial inputs, partial-failure rollback gaps, resource or state-map leaks across idle/delete/restart lifecycles, cross-layer contract drift, and missing reject/error-path tests.
+3. Skip style nitpicks and speculative refactors; cite exact file paths and line numbers for every real finding, ordered by severity (P0/P1/P2).
 4. Do NOT modify, stage, or commit any files unless explicitly asked.`
 
 // BuiltinCommands returns the built-in slash commands exposed by the native engine.

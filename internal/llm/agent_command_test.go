@@ -67,12 +67,15 @@ func TestLoadAndExpandSlashCommands(t *testing.T) {
 		t.Fatal("expected /compact to stay unexpanded so client compaction handles it")
 	}
 
-	// Built-in /review switches to plan mode and interpolates $ARGUMENTS
+	// Built-in /review switches to plan mode, interpolates $ARGUMENTS, and preserves boundary/read-only guidance
 	revExp, ok := ExpandSlashCommand("/review internal/runner/prompt_submit.go", wsDir, extraCfg)
 	if !ok {
 		t.Fatal("expected /review to expand")
 	}
-	if revExp.Agent != "plan" || !strings.Contains(revExp.RenderedPrompt, "internal/runner/prompt_submit.go") {
+	if revExp.Agent != "plan" ||
+		!strings.Contains(revExp.RenderedPrompt, "internal/runner/prompt_submit.go") ||
+		!strings.Contains(revExp.RenderedPrompt, "boundary failures") ||
+		!strings.Contains(revExp.RenderedPrompt, "Do NOT modify") {
 		t.Fatalf("unexpected /review expansion: %+v", revExp)
 	}
 

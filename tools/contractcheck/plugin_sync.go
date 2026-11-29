@@ -40,29 +40,52 @@ func checkInternalASTContracts(fset *token.FileSet, file *ast.File, rel, baseNam
 	var violations []Violation
 
 	httpAliases := make(map[string]bool)
+	execAliases := make(map[string]bool)
 	for _, imp := range file.Imports {
 		impPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || impPath != "net/http" {
+		if err != nil {
 			continue
 		}
-		switch {
-		case imp.Name == nil:
-			httpAliases["http"] = true
-		case imp.Name.Name == ".":
-			p := fset.Position(imp.Pos())
-			violations = append(violations, Violation{
-				Rule:    "http-client",
-				File:    rel,
-				Line:    p.Line,
-				Col:     p.Column,
-				Message: "dot-import of net/http is forbidden; use explicit package qualifier",
-			})
-		case imp.Name.Name != "_":
-			httpAliases[imp.Name.Name] = true
+		switch impPath {
+		case "net/http":
+			switch {
+			case imp.Name == nil:
+				httpAliases["http"] = true
+			case imp.Name.Name == ".":
+				p := fset.Position(imp.Pos())
+				violations = append(violations, Violation{
+					Rule:    "http-client",
+					File:    rel,
+					Line:    p.Line,
+					Col:     p.Column,
+					Message: "dot-import of net/http is forbidden; use explicit package qualifier",
+				})
+			case imp.Name.Name != "_":
+				httpAliases[imp.Name.Name] = true
+			}
+		case "os/exec":
+			switch {
+			case imp.Name == nil:
+				execAliases["exec"] = true
+			case imp.Name.Name == ".":
+				if pkg != "subproc" {
+					p := fset.Position(imp.Pos())
+					violations = append(violations, Violation{
+						Rule:    "subproc-boundary",
+						File:    rel,
+						Line:    p.Line,
+						Col:     p.Column,
+						Message: "dot-import of os/exec outside internal/subproc is forbidden; use internal/subproc for subprocess creation",
+					})
+				}
+			case imp.Name.Name != "_":
+				execAliases[imp.Name.Name] = true
+			}
 		}
 	}
 
 	isProviderPkg := pkg == "provider"
+	isSubprocPkg := pkg == "subproc"
 	checkEndpoints := !isProviderPkg && rel != "internal/handoff/grok_bridge.go"
 
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -111,14 +134,24 @@ func checkInternalASTContracts(fset *token.FileSet, file *ast.File, rel, baseNam
 			}
 
 		case *ast.SelectorExpr:
-			if len(httpAliases) == 0 {
-				return true
-			}
 			pkgIdent, ok := node.X.(*ast.Ident)
-			if !ok || !httpAliases[pkgIdent.Name] || node.Sel == nil {
+			if !ok || node.Sel == nil {
 				return true
 			}
 			sel := node.Sel.Name
+			if !isSubprocPkg && execAliases[pkgIdent.Name] && (sel == "Command" || sel == "CommandContext") {
+				p := fset.Position(node.Pos())
+				violations = append(violations, Violation{
+					Rule:    "subproc-boundary",
+					File:    rel,
+					Line:    p.Line,
+					Col:     p.Column,
+					Message: fmt.Sprintf("%s.%s outside internal/subproc is forbidden; create subprocesses via internal/subproc so Windows CREATE_NO_WINDOW and SysProcAttr hygiene stay enforced", pkgIdent.Name, sel),
+				})
+			}
+			if !httpAliases[pkgIdent.Name] {
+				return true
+			}
 			if bareHTTPHelpers[sel] {
 				p := fset.Position(node.Pos())
 				violations = append(violations, Violation{
