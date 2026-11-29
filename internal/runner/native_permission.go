@@ -54,6 +54,13 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
+			if !req.IsRead && isNativeEditToolName(lowerTool) {
+				if target := resolveHookToolPath(rec.WorktreePath, args); target != "" {
+					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
+						return fmt.Errorf("%s", leaseReason)
+					}
+				}
+			}
 			return nil
 		}
 
@@ -223,6 +230,11 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			if root, inWriteRoot := matchSessionRoot(writeRoots, target); inWriteRoot {
 				matchedToolRoot = root
 				if !isProtectedWorktreePath(root, target) && !isSecretFilePath(target) && s.policyApprovesRootEdit(root, target) {
+					if isNativeEditToolName(lowerTool) {
+						if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
+							return fmt.Errorf("%s", leaseReason)
+						}
+					}
 					return nil
 				}
 			}
@@ -231,8 +243,19 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		if !approved {
 			return fmt.Errorf("%s", reason)
 		}
+		if !req.IsRead && isNativeEditToolName(lowerTool) {
+			if target := resolveHookToolPath(rec.WorktreePath, args); target != "" {
+				if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
+					return fmt.Errorf("%s", leaseReason)
+				}
+			}
+		}
 		return nil
 	}
+}
+
+func isNativeEditToolName(lowerTool string) bool {
+	return lowerTool == "write" || lowerTool == "edit" || lowerTool == "multiedit" || lowerTool == "multi_edit" || editToolNames[lowerTool]
 }
 
 func (s *Service) gateNativeToolCall(

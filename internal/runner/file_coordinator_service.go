@@ -9,10 +9,42 @@ import (
 	"time"
 )
 
+const syntheticSubagentLeaseMarker = ":sub:"
+
+func subagentSyntheticLeaseKey(rootSessionID, runtimeTag, extID string) string {
+	root := strings.TrimSpace(rootSessionID)
+	tag := strings.TrimSpace(runtimeTag)
+	ext := strings.TrimSpace(extID)
+	if root == "" || ext == "" {
+		return root
+	}
+	if tag == "" {
+		tag = "ext"
+	}
+	return root + syntheticSubagentLeaseMarker + tag + ":" + ext
+}
+
+func parseSyntheticSubagentLeaseKey(key string) (rootID, runtimeTag, extID string, ok bool) {
+	idx := strings.Index(key, syntheticSubagentLeaseMarker)
+	if idx <= 0 {
+		return "", "", "", false
+	}
+	rootID = strings.TrimSpace(key[:idx])
+	rest := key[idx+len(syntheticSubagentLeaseMarker):]
+	tag, ext, hasSep := strings.Cut(rest, ":")
+	if rootID == "" || !hasSep || strings.TrimSpace(ext) == "" {
+		return "", "", "", false
+	}
+	return rootID, strings.TrimSpace(tag), strings.TrimSpace(ext), true
+}
+
 func (s *Service) rootLeaseOwner(sessionID string) string {
 	cur := strings.TrimSpace(sessionID)
 	if s == nil || cur == "" {
 		return cur
+	}
+	if rootID, _, _, ok := parseSyntheticSubagentLeaseKey(cur); ok {
+		cur = rootID
 	}
 	for hop := 0; hop < 8; hop++ {
 		if parentID, ok := s.openCodeChildParent.Load(cur); ok && strings.TrimSpace(parentID) != "" && parentID != cur {
@@ -44,10 +76,44 @@ func (s *Service) isLeaseOwnerActive(ownerID string) bool {
 	return true
 }
 
+func (s *Service) resolveBoundSubagentChildID(rootID, extID string) string {
+	rootID = strings.TrimSpace(rootID)
+	extID = strings.TrimSpace(extID)
+	if s == nil || rootID == "" || extID == "" {
+		return ""
+	}
+	s.mu.Lock()
+	ap := s.procs[rootID]
+	s.mu.Unlock()
+	if ap != nil {
+		if childID := strings.TrimSpace(ap.lookupSubagentSessionID(extID, "")); childID != "" {
+			return childID
+		}
+	}
+	if s.store != nil {
+		if childID, ok := s.store.SubagentChildByExternalID(rootID, extID); ok {
+			return strings.TrimSpace(childID)
+		}
+	}
+	return ""
+}
+
 func (s *Service) isSubagentLeaseActive(childID string) bool {
 	cid := strings.TrimSpace(childID)
 	if s == nil || cid == "" {
 		return false
+	}
+	if rootID, _, extID, ok := parseSyntheticSubagentLeaseKey(cid); ok {
+		if !s.isLeaseOwnerActive(rootID) {
+			return false
+		}
+		if realChildID := s.resolveBoundSubagentChildID(rootID, extID); realChildID != "" {
+			s.mu.Lock()
+			busy := s.childBusy[realChildID]
+			s.mu.Unlock()
+			return busy
+		}
+		return true
 	}
 	s.mu.Lock()
 	busy := s.childBusy[cid]
@@ -57,6 +123,22 @@ func (s *Service) isSubagentLeaseActive(childID string) bool {
 	}
 	rootID := s.rootLeaseOwner(cid)
 	return rootID != "" && rootID != cid && s.isLeaseOwnerActive(rootID)
+}
+
+func (s *Service) subagentIdentityTuple(key string) (rootID, extID string) {
+	trimmed := strings.TrimSpace(key)
+	if s == nil || trimmed == "" {
+		return "", ""
+	}
+	if r, _, ext, ok := parseSyntheticSubagentLeaseKey(trimmed); ok {
+		return s.rootLeaseOwner(r), ext
+	}
+	if s.store != nil {
+		if rec, ok := s.store.Meta(trimmed); ok && rec.Subagent && strings.TrimSpace(rec.ExternalID) != "" {
+			return s.rootLeaseOwner(trimmed), strings.TrimSpace(rec.ExternalID)
+		}
+	}
+	return "", ""
 }
 
 func (s *Service) isSubagentDescendantOf(requesterID, holderID string) bool {
@@ -85,8 +167,49 @@ func (s *Service) isSubagentDescendantOf(requesterID, holderID string) bool {
 	return false
 }
 
+func (s *Service) sharesSubagentLease(requesterID, holderID string) bool {
+	if s.isSubagentDescendantOf(requesterID, holderID) {
+		return true
+	}
+	reqRoot, reqExt := s.subagentIdentityTuple(requesterID)
+	holdRoot, holdExt := s.subagentIdentityTuple(holderID)
+	return reqRoot != "" && reqRoot == holdRoot && reqExt != "" && reqExt == holdExt
+}
+
+func (s *Service) transferSyntheticSubagentLease(rootID, childID, externalID string) {
+	rootID = strings.TrimSpace(rootID)
+	childID = strings.TrimSpace(childID)
+	externalID = strings.TrimSpace(externalID)
+	if s == nil || s.subFileCoord == nil || rootID == "" || childID == "" || externalID == "" {
+		return
+	}
+	for _, tag := range []string{"agy", "claude"} {
+		s.subFileCoord.TransferOwner(subagentSyntheticLeaseKey(rootID, tag, externalID), childID)
+	}
+}
+
+func (s *Service) releaseSubagentLease(childID string) {
+	cid := strings.TrimSpace(childID)
+	if s == nil || s.subFileCoord == nil || cid == "" {
+		return
+	}
+	s.subFileCoord.ReleaseTurn(cid)
+	if rootID, extID := s.subagentIdentityTuple(cid); rootID != "" && extID != "" {
+		for _, tag := range []string{"agy", "claude"} {
+			s.subFileCoord.ReleaseTurn(subagentSyntheticLeaseKey(rootID, tag, extID))
+		}
+	}
+}
+
 func (s *Service) releaseSubagentLeasesForRoot(rootID string) {
-	if s == nil || s.subFileCoord == nil || strings.TrimSpace(rootID) == "" {
+	rootID = strings.TrimSpace(rootID)
+	if s == nil || rootID == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.subPeerMods, rootID)
+	s.mu.Unlock()
+	if s.subFileCoord == nil {
 		return
 	}
 	s.subFileCoord.mu.Lock()
@@ -100,6 +223,60 @@ func (s *Service) releaseSubagentLeasesForRoot(rootID string) {
 	for _, cid := range childIDs {
 		s.subFileCoord.ReleaseTurn(cid)
 	}
+}
+
+func (s *Service) stashNativeSubagentPeerMods(rootID string, mods map[string]bool) {
+	rootID = strings.TrimSpace(rootID)
+	if s == nil || rootID == "" || len(mods) == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.subPeerMods == nil {
+		s.subPeerMods = make(map[string]map[string]bool)
+	}
+	dst := s.subPeerMods[rootID]
+	if dst == nil {
+		dst = make(map[string]bool, len(mods))
+		s.subPeerMods[rootID] = dst
+	}
+	for k, v := range mods {
+		if v && strings.TrimSpace(k) != "" {
+			dst[k] = true
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) consumeNativeSubagentPeerMods(rootID string, paths []string) map[string]bool {
+	rootID = strings.TrimSpace(rootID)
+	if s == nil || rootID == "" || len(paths) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.subPeerMods[rootID]
+	if len(src) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for _, raw := range paths {
+		k := canonicalCoordFileKey(raw)
+		if src[raw] || (k != "" && src[k]) {
+			if out == nil {
+				out = make(map[string]bool, 2)
+			}
+			out[raw] = true
+			if k != "" {
+				out[k] = true
+				delete(src, k)
+			}
+			delete(src, raw)
+		}
+	}
+	if len(src) == 0 {
+		delete(s.subPeerMods, rootID)
+	}
+	return out
 }
 
 func (s *Service) beginSessionFileTurn(sessionID string) {
@@ -130,13 +307,14 @@ func (s *Service) isWaitingOnPeerFileLease(sessionID string) bool {
 func (s *Service) nativeCoordinateFileEdit(rec SessionRecord, ap *activeProcess) func(context.Context, []string, func(string)) (NativeFileEditCoordination, error) {
 	ownerID := s.rootLeaseOwner(rec.ID)
 	return func(ctx context.Context, paths []string, onWait func(string)) (NativeFileEditCoordination, error) {
+		subMods := s.consumeNativeSubagentPeerMods(ownerID, paths)
 		if s.fileCoord == nil {
 			for _, p := range paths {
 				if _, err := os.Lstat(p); os.IsNotExist(err) && s.gate != nil {
 					s.gate.recordSessionCreatedFile(rec.ID, p)
 				}
 			}
-			return NativeFileEditCoordination{Release: func() {}}, nil
+			return NativeFileEditCoordination{Release: func() {}, ModifiedByPeer: subMods}, nil
 		}
 		release, waited, modifiedByPeer, err := s.fileCoord.AcquireAndLock(ctx, ownerID, paths, 0, func(waitedPath string) {
 			if ap != nil {
@@ -151,6 +329,17 @@ func (s *Service) nativeCoordinateFileEdit(rec SessionRecord, ap *activeProcess)
 		}
 		if err != nil {
 			return NativeFileEditCoordination{}, err
+		}
+		if len(subMods) > 0 {
+			if modifiedByPeer == nil {
+				modifiedByPeer = subMods
+			} else {
+				for k, v := range subMods {
+					if v {
+						modifiedByPeer[k] = true
+					}
+				}
+			}
 		}
 		if s.gate != nil {
 			for _, p := range paths {
@@ -176,12 +365,81 @@ func (s *Service) nativeRecordFileEdit(rec SessionRecord) func([]string) {
 	}
 }
 
+func (s *Service) acquireNativeSubagentFileLeases(ctx context.Context, parentSessionID, subagentSessionID string, paths []string) (bool, string) {
+	if s == nil || s.subFileCoord == nil || len(paths) == 0 {
+		return true, ""
+	}
+	cleanPaths := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			cleanPaths = append(cleanPaths, trimmed)
+		}
+	}
+	if len(cleanPaths) == 0 {
+		return true, ""
+	}
+	ownerID := s.rootLeaseOwner(parentSessionID)
+	subID := strings.TrimSpace(subagentSessionID)
+	s.subFileCoord.mu.Lock()
+	limit := s.subFileCoord.maxWait
+	s.subFileCoord.mu.Unlock()
+	touchActivity := func(string) {
+		s.mu.Lock()
+		ap := s.procs[ownerID]
+		s.mu.Unlock()
+		if ap != nil {
+			s.noteActivity(ap)
+		}
+	}
+	if subID != "" && subID != ownerID && s.isSubagentLeaseActive(subID) {
+		subRel, subWaited, subMods, err := s.subFileCoord.AcquireAndLock(ctx, subID, cleanPaths, limit, touchActivity)
+		if subRel != nil {
+			subRel()
+		}
+		if subWaited {
+			touchActivity("")
+		}
+		if err != nil {
+			return false, err.Error()
+		}
+		if len(subMods) > 0 {
+			s.stashNativeSubagentPeerMods(ownerID, subMods)
+		}
+		return true, ""
+	}
+	subWaited, err := s.subFileCoord.WaitUntilAvailable(ctx, cleanPaths, limit, touchActivity)
+	if subWaited {
+		touchActivity("")
+	}
+	if err != nil {
+		return false, err.Error()
+	}
+	if subWaited {
+		mods := make(map[string]bool, len(cleanPaths)*2)
+		for _, p := range cleanPaths {
+			mods[p] = true
+			if k := canonicalCoordFileKey(p); k != "" {
+				mods[k] = true
+			}
+		}
+		s.stashNativeSubagentPeerMods(ownerID, mods)
+	}
+	return true, ""
+}
+
 func (s *Service) acquireHookFileLease(ctx context.Context, sessionID, path string) (bool, string) {
 	if s == nil || s.fileCoord == nil || strings.TrimSpace(path) == "" {
 		return true, ""
 	}
 	subID := strings.TrimSpace(sessionID)
 	ownerID := s.rootLeaseOwner(subID)
+	if subID != "" && subID != ownerID {
+		if _, _, _, isSynth := parseSyntheticSubagentLeaseKey(subID); !isSynth {
+			if _, extID := s.subagentIdentityTuple(subID); extID != "" {
+				s.transferSyntheticSubagentLease(ownerID, subID, extID)
+			}
+		}
+	}
 	s.fileCoord.mu.Lock()
 	limit := s.fileCoord.hookMaxWait
 	s.fileCoord.mu.Unlock()

@@ -64,6 +64,9 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 	case req.ForceAsk || policy != "":
 		reason, blocked = "patch_policy", policy
 	default:
+		if ok, leaseReason := s.acquireNativeSubagentFileLeases(r.Context(), rec.ID, cred.subagentSessionID, req.PatchTargets); !ok {
+			return fmt.Errorf("%s", leaseReason)
+		}
 		return nil
 	}
 	meta := map[string]interface{}{
@@ -108,6 +111,9 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 	}
 	if fileGrant {
 		if s.classGrantApproves(item, rec.ID, rec.WorktreePath) {
+			if ok, leaseReason := s.acquireNativeSubagentFileLeases(r.Context(), rec.ID, cred.subagentSessionID, req.PatchTargets); !ok {
+				return fmt.Errorf("%s", leaseReason)
+			}
 			s.recordRunnerApprovalAudit(cred, item, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 			return nil
 		}
@@ -131,6 +137,9 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 				return fmt.Errorf("%s", why)
 			}
 		}
+	}
+	if ok, leaseReason := s.acquireNativeSubagentFileLeases(r.Context(), rec.ID, cred.subagentSessionID, req.PatchTargets); !ok {
+		return fmt.Errorf("%s", leaseReason)
 	}
 	return nil
 }

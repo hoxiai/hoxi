@@ -71,10 +71,15 @@ func (s *Service) setChildBusy(id string, busy bool) {
 		delete(s.childBusy, id)
 	}
 	s.mu.Unlock()
-	if !busy {
+	if busy {
 		if s.subFileCoord != nil {
-			s.subFileCoord.ReleaseTurn(id)
+			s.subFileCoord.BeginTurn(id)
+			if rec, ok := s.store.Meta(id); ok && rec.Subagent && strings.TrimSpace(rec.ExternalID) != "" {
+				s.transferSyntheticSubagentLease(s.rootLeaseOwner(id), id, rec.ExternalID)
+			}
 		}
+	} else {
+		s.releaseSubagentLease(id)
 		s.store.FlushSession(id)
 	}
 	s.store.SetActive(id, busy)

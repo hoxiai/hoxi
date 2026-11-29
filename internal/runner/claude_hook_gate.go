@@ -183,7 +183,11 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 		return "deny", reason
 	}
 	cred.subagentSessionID = s.resolveClaudeHookSubagentID(cred.sessionID, p.AgentID, p.ToolUseID)
-	doomKey := doomLoopScopedKey(cred.sessionID, cred.subagentSessionID)
+	earlySubKey := ""
+	if cred.subagentSessionID == "" && strings.TrimSpace(p.AgentID) != "" {
+		earlySubKey = subagentSyntheticLeaseKey(cred.sessionID, "claude", p.AgentID)
+	}
+	doomKey := doomLoopScopedKey(cred.sessionID, firstNonEmptyStr(cred.subagentSessionID, earlySubKey))
 	if ok, reason := s.gateDoomLoopKeyed(r, cred, doomKey, p.ToolName, p.rawInput, p.ToolUseID); !ok {
 		return "deny", reason
 	}
@@ -218,7 +222,7 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	switch {
 	case lowerTool == "edit" || lowerTool == "multiedit" || lowerTool == "write" || lowerTool == "notebookedit":
 		path := resolveHookToolPath(baseDir, argsMap)
-		leaseSessionID := firstNonEmptyStr(cred.subagentSessionID, cred.sessionID)
+		leaseSessionID := firstNonEmptyStr(cred.subagentSessionID, earlySubKey, cred.sessionID)
 		if path != "" && pathWithin(rec.WorktreePath, path) && !isProtectedWorktreePath(rec.WorktreePath, path) &&
 			s.policyApprovesWorktreeEdit(rec, path) {
 			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {

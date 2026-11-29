@@ -39,8 +39,24 @@ func TestSessionDeniedToolReason(t *testing.T) {
 	if _, denied := sessionDeniedToolReason(rec, "mcp_call_tool", map[string]interface{}{"tool": "commerce.draft.publish"}); !denied {
 		t.Fatal("expected high-risk MCP publish tool to be denied")
 	}
+	if _, denied := sessionDeniedToolReason(rec, "mcp_call_tool", map[string]interface{}{"ToolName": "commerce.draft.publish"}); !denied {
+		t.Fatal("expected high-risk MCP publish tool with PascalCase ToolName to be denied")
+	}
 	if _, denied := sessionDeniedToolReason(rec, "mcp_call_tool", map[string]interface{}{"tool": "commerce.catalog.list"}); denied {
 		t.Fatal("expected catalog list MCP tool to be allowed")
+	}
+	recAgy := SessionRecord{DeniedTools: normalizeDeniedTools([]string{"manage_subagents:kill", "hoxi_browser:write"})}
+	if _, denied := sessionDeniedToolReason(recAgy, "manage_subagents", map[string]interface{}{"Action": "kill"}); !denied {
+		t.Fatal("expected PascalCase Action=kill to match manage_subagents:kill rule")
+	}
+	if _, denied := sessionDeniedToolReason(recAgy, "manage_subagents", map[string]interface{}{"Action": "list"}); denied {
+		t.Fatal("expected PascalCase Action=list to be allowed under manage_subagents:kill rule")
+	}
+	if _, denied := sessionDeniedToolReason(recAgy, "hoxi_browser", map[string]interface{}{"Action": "snapshot"}); denied {
+		t.Fatal("expected PascalCase Action=snapshot to be allowed under hoxi_browser:write rule")
+	}
+	if _, denied := sessionDeniedToolReason(recAgy, "hoxi_browser", map[string]interface{}{"Action": "click"}); !denied {
+		t.Fatal("expected PascalCase Action=click to be denied under hoxi_browser:write rule")
 	}
 }
 

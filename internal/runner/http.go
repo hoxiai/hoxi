@@ -77,6 +77,7 @@ type Service struct {
 	turnMu              sessionTurnLocks
 	procs               map[string]*activeProcess
 	childBusy           map[string]bool
+	subPeerMods         map[string]map[string]bool
 	subs                map[chan SSEEvent]string
 	sseReplay           sseReplayRing
 	seqSeed             int64
@@ -214,6 +215,7 @@ func (s *Service) notifySessionDeleted(id string) {
 	}
 	if s.subFileCoord != nil {
 		s.subFileCoord.ForgetSession(trimmed)
+		s.releaseSubagentLeasesForRoot(trimmed)
 	}
 	if s.bgProcs != nil {
 		s.bgProcs.stopSession(trimmed)
@@ -258,7 +260,8 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 	}
 	svc.fileCoord = newFileEditCoordinator(svc.isLeaseOwnerActive)
 	svc.subFileCoord = newFileEditCoordinator(svc.isSubagentLeaseActive)
-	svc.subFileCoord.sharesLeaseWith = svc.isSubagentDescendantOf
+	svc.subFileCoord.sharesLeaseWith = svc.sharesSubagentLease
+	svc.subFileCoord.trackReleaseMutations = true
 	svc.ledger = newTaskLedgerStore(customStorePath)
 	svc.hydrateReceiptsFromLedger()
 	svc.openCodeReplySem = make(chan struct{}, maxConcurrentOpenCodeAutoReplies)

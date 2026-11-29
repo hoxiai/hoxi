@@ -106,8 +106,8 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 			matchTool = lowerTool[idx+2:]
 		}
 	}
-	act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
-	mcpTarget := strings.ToLower(strings.TrimSpace(firstString(args["tool"], args["toolName"], args["name"])))
+	act := strings.ToLower(strings.TrimSpace(firstString(args["action"], args["Action"])))
+	mcpTarget := strings.ToLower(strings.TrimSpace(firstString(args["tool"], args["toolName"], args["ToolName"], args["name"], args["Name"])))
 
 	for _, rule := range rec.DeniedTools {
 		r := strings.ToLower(strings.TrimSpace(rule))
@@ -180,8 +180,12 @@ func sessionOpenCodeDeniedToolReason(rec SessionRecord, item map[string]interfac
 			args[k] = v
 		}
 	} else if _, hasAct := args["action"]; !hasAct {
-		if v, ok := meta["action"]; ok {
-			args["action"] = v
+		if _, hasCapAct := args["Action"]; !hasCapAct {
+			if v, ok := meta["action"]; ok {
+				args["action"] = v
+			} else if v, ok := meta["Action"]; ok {
+				args["Action"] = v
+			}
 		}
 	}
 	candidates := []string{

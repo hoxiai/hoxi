@@ -49,6 +49,7 @@ type ownerLeaseGroup struct {
 	done        chan struct{}
 	paths       map[string]struct{}
 	initialDisk map[string]diskFileStamp
+	rawPaths    map[string]string
 }
 
 type recentCoordEdit struct {
@@ -65,11 +66,12 @@ type coordPathMutex struct {
 // sessions sharing the same working directory (such as two local-mode tasks on
 // the main branch) while keeping unrelated files 100% parallel.
 type fileEditCoordinator struct {
-	mu              sync.Mutex
-	maxWait         time.Duration
-	hookMaxWait     time.Duration
-	isOwnerActive   func(ownerID string) bool
-	sharesLeaseWith func(requesterID, holderID string) bool
+	mu                    sync.Mutex
+	maxWait               time.Duration
+	hookMaxWait           time.Duration
+	isOwnerActive         func(ownerID string) bool
+	sharesLeaseWith       func(requesterID, holderID string) bool
+	trackReleaseMutations bool
 
 	seq          uint64
 	turnStartSeq map[string]uint64
@@ -162,6 +164,22 @@ func (c *fileEditCoordinator) releaseTurnLocked(ownerID string) {
 	if grp == nil {
 		return
 	}
+	if c.trackReleaseMutations && len(grp.paths) > 0 {
+		bumped := false
+		for k := range grp.paths {
+			rawPath := grp.rawPaths[k]
+			if rawPath == "" {
+				continue
+			}
+			if initStamp, hasInit := grp.initialDisk[k]; hasInit && probeDiskFileStamp(rawPath) != initStamp {
+				if !bumped {
+					c.seq++
+					bumped = true
+				}
+				c.storeRecentLocked(k, recentCoordEdit{ownerID: ownerID, seq: c.seq})
+			}
+		}
+	}
 	for k := range grp.paths {
 		if c.leases[k] == grp {
 			delete(c.leases, k)
@@ -169,6 +187,57 @@ func (c *fileEditCoordinator) releaseTurnLocked(ownerID string) {
 	}
 	delete(c.ownerTurns, ownerID)
 	close(grp.done)
+}
+
+// TransferOwner moves an active lease group from oldOwnerID (for example, a
+// pre-record synthetic subagent key) onto newOwnerID without waking waiters.
+func (c *fileEditCoordinator) TransferOwner(oldOwnerID, newOwnerID string) {
+	oldOwnerID = strings.TrimSpace(oldOwnerID)
+	newOwnerID = strings.TrimSpace(newOwnerID)
+	if c == nil || oldOwnerID == "" || newOwnerID == "" || oldOwnerID == newOwnerID {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	oldGrp := c.ownerTurns[oldOwnerID]
+	if oldGrp == nil {
+		return
+	}
+	if seq, ok := c.turnStartSeq[oldOwnerID]; ok {
+		if cur, exists := c.turnStartSeq[newOwnerID]; !exists || seq < cur {
+			c.turnStartSeq[newOwnerID] = seq
+		}
+		delete(c.turnStartSeq, oldOwnerID)
+	}
+	newGrp := c.ownerTurns[newOwnerID]
+	if newGrp == nil {
+		oldGrp.ownerID = newOwnerID
+		c.ownerTurns[newOwnerID] = oldGrp
+		delete(c.ownerTurns, oldOwnerID)
+		for _, holders := range c.waitingOn {
+			if cnt := holders[oldOwnerID]; cnt > 0 {
+				delete(holders, oldOwnerID)
+				holders[newOwnerID] += cnt
+			}
+		}
+	} else {
+		for k := range oldGrp.paths {
+			if _, exists := newGrp.paths[k]; !exists {
+				newGrp.paths[k] = struct{}{}
+				if st, ok := oldGrp.initialDisk[k]; ok {
+					newGrp.initialDisk[k] = st
+				}
+				if rp, ok := oldGrp.rawPaths[k]; ok {
+					newGrp.rawPaths[k] = rp
+				}
+			}
+			if c.leases[k] == oldGrp {
+				c.leases[k] = newGrp
+			}
+		}
+		delete(c.ownerTurns, oldOwnerID)
+		close(oldGrp.done)
+	}
 }
 
 func (c *fileEditCoordinator) WaitingHolders(ownerID string) []string {
@@ -267,6 +336,7 @@ func (c *fileEditCoordinator) claimKeyLocked(ownerID, key, rawPath string) {
 			done:        make(chan struct{}),
 			paths:       make(map[string]struct{}),
 			initialDisk: make(map[string]diskFileStamp),
+			rawPaths:    make(map[string]string),
 		}
 		c.ownerTurns[ownerID] = grp
 	}
@@ -274,6 +344,7 @@ func (c *fileEditCoordinator) claimKeyLocked(ownerID, key, rawPath string) {
 		grp.paths[key] = struct{}{}
 		if rawPath != "" {
 			grp.initialDisk[key] = probeDiskFileStamp(rawPath)
+			grp.rawPaths[key] = rawPath
 		}
 	}
 	c.leases[key] = grp
@@ -512,7 +583,7 @@ func (c *fileEditCoordinator) AcquireAndLock(
 		}
 
 		c.mu.Lock()
-		c.removeWaitLocked(ownerID, holderID)
+		c.removeWaitLocked(ownerID, conflictGrp.ownerID)
 		c.mu.Unlock()
 
 		if waitErr != nil {

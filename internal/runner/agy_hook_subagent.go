@@ -62,6 +62,19 @@ func (o agyHookOrigin) subagentSessionID() string {
 	return strings.TrimSpace(o.childID)
 }
 
+// leaseKey returns the subagent lease identity for subFileCoord: the persisted
+// child session ID when known, a root-scoped synthetic key while waiting for
+// child record creation, or sessionID for the parent itself.
+func (o agyHookOrigin) leaseKey(sessionID string) string {
+	if o.synthetic && strings.TrimSpace(sessionID) != "" && strings.TrimSpace(o.convID) != "" {
+		return subagentSyntheticLeaseKey(sessionID, "agy", o.convID)
+	}
+	if id := strings.TrimSpace(o.childID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(sessionID)
+}
+
 // stampSubagentOrigin annotates a runner permission/question request with its
 // originating child subagent session ID (both top-level and inside metadata)
 // while keeping sessionID pinned to the root session.

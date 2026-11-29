@@ -171,6 +171,7 @@ func (s *Service) startTurnProcessWithMode(
 				meta.ExternalID = strings.TrimSpace(externalID)
 			}
 		})
+		s.transferSyntheticSubagentLease(rec.ID, childID, externalID)
 	}
 	tr.IsKnownPriorSubagent = func(externalID string) bool {
 		_, ok := s.store.SubagentChildByExternalID(rec.ID, externalID)
