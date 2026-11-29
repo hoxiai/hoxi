@@ -629,6 +629,17 @@ function isNonLoopbackSSHHost(target) {
   return !SSH_NUMERIC_OR_ZERO_OCTET_IP_RE.test(host);
 }
 
+const SSH_OUT_REDIR_ONLY_RE = /^(?:[12]|&)?>>?$/;
+const SSH_OUT_REDIR_ATTACH_RE = /^(?:[12]|&)?>>?(.+)$/;
+
+function isSafeSSHTempLogTarget(raw) {
+  const target = String(raw || "").trim();
+  if (!target || /[*?[$`~<>;&|()'"]/.test(target) || target === "/dev/null" || target.endsWith("/")) {
+    return false;
+  }
+  return isSafeCurlOutputTarget(target, isSecretPath);
+}
+
 function unwrapSSHCommandWords(seg) {
   let tokens = scanSSHSegmentWords(seg);
   if (!tokens) return null;
@@ -642,6 +653,14 @@ function unwrapSSHCommandWords(seg) {
       if (DEV_NULL_WORD_RE.test(tok.val) || DUP_STREAM_WORD_RE.test(tok.val)) continue;
       if (REDIRECT_WORD_RE.test(tok.val) && i + 1 < tokens.length && !tokens[i + 1].quoted && tokens[i + 1].val === "/dev/null") {
         i++;
+        continue;
+      }
+      if (SSH_OUT_REDIR_ONLY_RE.test(tok.val) && i + 1 < tokens.length && !tokens[i + 1].unquotedRedir && isSafeSSHTempLogTarget(tokens[i + 1].val)) {
+        i++;
+        continue;
+      }
+      const outAttach = SSH_OUT_REDIR_ATTACH_RE.exec(tok.val);
+      if (outAttach && !tok.val.includes("<") && isSafeSSHTempLogTarget(outAttach[1])) {
         continue;
       }
     }
@@ -692,7 +711,7 @@ function isSafeRemoteSSHSegment(seg) {
     } else if (a.startsWith("-")) {
       return false;
     } else {
-      return i + 1 < args.length && isNonLoopbackSSHHost(a);
+      return isNonLoopbackSSHHost(a);
     }
   }
   return false;

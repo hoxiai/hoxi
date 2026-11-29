@@ -47,7 +47,7 @@ func trustedDynamicHighRiskDepth(command string, depth int) bool {
 		return true
 	}
 	text := command
-	ctx := &unattendedCtx{codeJudge: trustedInlineCodeJudge}
+	ctx := &unattendedCtx{codeJudge: trustedInlineCodeJudge, allowAnyNodeFlags: true}
 	if names, ok := shellExpansionNames(text); ok {
 		for _, name := range names {
 			ctx.credRef = ctx.credRef || isCredentialEnvName(name)
@@ -88,9 +88,9 @@ type trustedJudge struct {
 	fullSrc string // whole command at this level (for cross-segment download checks)
 }
 
-// script judges one parsed level. src is the text sc was parsed from, so a
-// dynamic word can be told apart: `$CMD` (allowed) versus `$(…)` (asked).
-// Nested bodies have no source and fall back to asking on dynamic words.
+// script judges one parsed level. src is the buffer sc's word offsets index
+// into, so a dynamic word can be told apart: `$CMD` (allowed) versus `$(…)`
+// (asked), including inside nested `$(…)` / backtick substitutions.
 func (j trustedJudge) script(sc *uScript, src string, depth int) bool {
 	for name := range sc.vars {
 		if name == indirectExpansion || isCredentialEnvName(name) {
@@ -109,7 +109,7 @@ func (j trustedJudge) script(sc *uScript, src string, depth int) bool {
 		}
 	}
 	for _, child := range sc.children {
-		if j.script(child, "", depth+1) {
+		if j.script(child, child.src, depth+1) {
 			return true
 		}
 	}
@@ -132,12 +132,12 @@ func (j trustedJudge) segment(seg, prev *uSeg, src string, depth int) bool {
 				return !j.knownPipedScript(prev)
 			}
 		}
-		lenient := &unattendedCtx{codeJudge: func(string, string) string { return "" }}
+		lenient := &unattendedCtx{codeJudge: func(string, string) string { return "" }, allowAnyNodeFlags: true}
 		if unattendedSegCategory(seg, depth, lenient) == "" {
 			// Only the inline-code judge (osascript `do shell script`) objected.
 			return true
 		}
-		return executesUnknownText(seg, src)
+		return executesUnknownText(seg, src, j.fullSrc)
 	default:
 		return true
 	}
@@ -146,7 +146,7 @@ func (j trustedJudge) segment(seg, prev *uSeg, src string, depth int) bool {
 // executesUnknownText reports a dynamic segment whose executed text comes
 // from eval, a command or process substitution, stdin device paths
 // (`/dev/stdin`), or an expanding heredoc, rather than from a plain variable.
-func executesUnknownText(seg *uSeg, src string) bool {
+func executesUnknownText(seg *uSeg, src, fullSrc string) bool {
 	words, _ := unwrapUnattendedWrappers(stripTrustedSegPrefix(seg.words))
 	if len(words) > 0 && !words[0].dynamic && strings.EqualFold(filepath.Base(words[0].text), "eval") {
 		return true
@@ -168,7 +168,7 @@ func executesUnknownText(seg *uSeg, src string) bool {
 			return true
 		}
 		raw := src[head.start:head.end]
-		if hasCommandSubstitution(raw) || assignsReferencedVar(src, raw) {
+		if hasCommandSubstitution(raw) || assignsReferencedVar(src, raw) || (fullSrc != "" && fullSrc != src && assignsReferencedVar(fullSrc, raw)) {
 			// A command name assembled from variables set in this same
 			// command (`x=su; y=do; $x$y`) only hides a literal command.
 			return true

@@ -37,13 +37,16 @@ func isIsolatedWorktree(dir string) bool {
 }
 
 // modeAllowsControllableRequest reports whether mode lets item run without a
-// destructive confirmation prompt. Trusted and unattended modes accept all
-// recoverable worktree classes; auto mode accepts only throwaway temp-entry
-// cleanup and non-recursive, non-special-bit chmod on non-protected workspace
-// or temp files.
+// destructive confirmation prompt. Trusted mode accepts workspace-scoped
+// deletions, chmod and git discards (with root wipe `rm -rf *` restricted to
+// isolated worktrees); unattended fallback keeps the isolated-worktree-only
+// rule; auto mode accepts only throwaway temp-entry cleanup and non-recursive,
+// non-special-bit chmod on non-protected workspace or temp files.
 func modeAllowsControllableRequest(mode string, item map[string]interface{}, worktree string) bool {
 	switch mode {
-	case ApprovalModeTrusted, ApprovalModeUnattended:
+	case ApprovalModeTrusted:
+		return trustedControllableRequest(item, worktree)
+	case ApprovalModeUnattended:
 		return trustedRecoverableRequest(item, worktree)
 	case ApprovalModeAuto:
 		return autoControllableRequest(item, worktree)

@@ -31,6 +31,7 @@ type uSeg struct {
 
 // uScript is a parsed command with the commands nested inside it.
 type uScript struct {
+	src      string // source buffer that word start/end byte offsets index into
 	segs     []*uSeg
 	children []*uScript // `$(…)`, backticks, `<(…)`, `>(…)` and `${…}` bodies
 	vars     map[string]bool
@@ -77,7 +78,7 @@ func parseUnattendedScript(s string) (*uScript, bool) {
 }
 
 func newUParser(s string) *uParser {
-	return &uParser{s: s, out: &uScript{vars: map[string]bool{}}, cur: &uSeg{}}
+	return &uParser{s: s, out: &uScript{src: s, vars: map[string]bool{}}, cur: &uSeg{}}
 }
 
 // run parses until the end of input or, when nested, the `)` that closes the
@@ -302,8 +303,8 @@ func (p *uParser) readDollar(inDouble bool) bool {
 			return false
 		}
 		inner := p.s[p.i+2 : end]
-		if strings.HasPrefix(inner, "!") {
-			// `${!name}` reads whichever variable name holds.
+		if strings.HasPrefix(inner, "!") && !isArrayKeysExpansion(inner) {
+			// `${!name}` and `${!PREFIX*}` read whichever variable matches.
 			p.out.vars[indirectExpansion] = true
 		}
 		name := strings.TrimPrefix(inner, "!")
@@ -559,6 +560,25 @@ func braceEnd(s string, start int) int {
 		}
 	}
 	return -1
+}
+
+// isArrayKeysExpansion reports `${!arr[@]}` / `${!arr[*]}` (array key/index
+// iteration), which does not perform indirect variable-name lookup (unlike
+// `${!var}`, `${!PREFIX*}`, or `${!arr[0]}`).
+func isArrayKeysExpansion(inner string) bool {
+	if !strings.HasPrefix(inner, "!") {
+		return false
+	}
+	rest := inner[1:]
+	n := 0
+	for n < len(rest) && (isNameByte(rest[n]) || (n > 0 && rest[n] >= '0' && rest[n] <= '9')) {
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	tail := rest[n:]
+	return tail == "[@]" || tail == "[*]"
 }
 
 func isNameByte(c byte) bool {

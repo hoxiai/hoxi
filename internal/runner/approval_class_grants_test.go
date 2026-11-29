@@ -457,8 +457,6 @@ func TestGrantableSSHRequestClasses(t *testing.T) {
 		"ssh root@203.0.113.57 'echo ok' > ./out.txt",
 		"ssh root@203.0.113.57 'echo ok' | tee ./out.txt",
 		"ssh root@203.0.113.57 'echo ok' && sudo id",
-		"ssh root@203.0.113.57 <<'EOF'\ndocker ps\nEOF\nrm -rf build",
-		"ssh root@203.0.113.57 'echo ok' > /tmp/out.log && rm -rf build",
 		"ssh root@203.0.113.57 'echo ok' && cat .env",
 		`ssh root@203.0.113.57 "$(cat .env)"`,
 		"ssh a.example.com 'id' && ssh b.example.com 'id' && ssh c.example.com 'id'",
@@ -470,6 +468,8 @@ func TestGrantableSSHRequestClasses(t *testing.T) {
 	for _, cmd := range []string{
 		"ssh root@203.0.113.57 'echo ok' && rm -rf build",
 		"# hoxi:unsandboxed\nssh root@203.0.113.57 'echo ok' && rm -rf build",
+		"ssh root@203.0.113.57 <<'EOF'\ndocker ps\nEOF\nrm -rf build",
+		"ssh root@203.0.113.57 'echo ok' > /tmp/out.log && rm -rf build",
 	} {
 		if got := grantableSSHRequestClasses(req("bash", cmd), dir); got != nil {
 			t.Errorf("%q must not offer SSH grant, got %v", cmd, got)
@@ -499,7 +499,7 @@ func TestGrantableSSHRequestClasses(t *testing.T) {
 
 func TestSessionSSHHostGrantCoversSameHostOnlyAndKeepsHardFloor(t *testing.T) {
 	f := newGateFixture(t)
-	setTestApprovalPolicy(t, f.svc, ApprovalPolicy{Mode: ApprovalModeAuto})
+	setTestApprovalPolicy(t, f.svc, ApprovalPolicy{Mode: ApprovalModeSmart})
 	events, unsub := f.svc.Subscribe("ses_agy_gate")
 	defer unsub()
 
@@ -521,8 +521,8 @@ func TestSessionSSHHostGrantCoversSameHostOnlyAndKeepsHardFloor(t *testing.T) {
 		t.Fatalf("granted ssh command: %q", d.Decision)
 	}
 
-	// Subsequent ssh/scp commands to the same host auto-approve via grant (both
-	// redirected/heredoc commands in auto mode and plain scp in smart mode).
+	// Subsequent ssh/scp commands to the same host auto-approve via grant in
+	// smart mode (including redirected logs, heredocs and scp).
 	followUp := "# hoxi:unsandboxed\nssh root@203.0.113.57 'systemctl restart app' > /tmp/deploy.log 2>&1"
 	if d := f.callHook(t, f.command(2, followUp)); d.Decision != "auto_approve" {
 		t.Fatalf("same-host ssh follow-up after grant: %q", d.Decision)
@@ -531,11 +531,9 @@ func TestSessionSSHHostGrantCoversSameHostOnlyAndKeepsHardFloor(t *testing.T) {
 	if d := f.callHook(t, f.command(3, heredocSSH)); d.Decision != "auto_approve" {
 		t.Fatalf("same-host heredoc ssh follow-up after grant: %q", d.Decision)
 	}
-	setTestApprovalPolicy(t, f.svc, ApprovalPolicy{Mode: ApprovalModeSmart})
 	if d := f.callHook(t, f.command(4, "scp dist/app.tar.gz root@203.0.113.57:/opt/app/")); d.Decision != "auto_approve" {
 		t.Fatalf("same-host scp follow-up in smart mode after grant: %q", d.Decision)
 	}
-	setTestApprovalPolicy(t, f.svc, ApprovalPolicy{Mode: ApprovalModeAuto})
 	foundGrantAudit := false
 	for _, e := range f.svc.audit.list("ses_agy_gate", 10) {
 		if e.Source == grantSourceSession && e.Decision == "once" {

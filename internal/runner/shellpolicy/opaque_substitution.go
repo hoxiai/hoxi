@@ -613,56 +613,7 @@ func isNonLoopbackSSHHost(target string) bool {
 }
 
 func unwrapSSHCommandWords(seg string) ([]string, bool) {
-	tokens, ok := scanSSHSegmentWords(seg)
-	if !ok {
-		return nil, false
-	}
-	for len(tokens) > 0 && !tokens[0].quoted && shellKeywords[tokens[0].val] {
-		tokens = tokens[1:]
-	}
-	words := make([]string, 0, len(tokens))
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
-		if !tok.quoted {
-			if devNullWordRe.MatchString(tok.val) || dupStreamWordRe.MatchString(tok.val) {
-				continue
-			}
-			if redirectWordRe.MatchString(tok.val) && i+1 < len(tokens) && !tokens[i+1].quoted && tokens[i+1].val == "/dev/null" {
-				i++
-				continue
-			}
-		}
-		if tok.unquotedRedir {
-			return nil, false
-		}
-		words = append(words, tok.val)
-	}
-	if len(words) == 0 {
-		return nil, false
-	}
-	j := 0
-	for j < len(words) && envVarAssignmentWordRe.MatchString(words[j]) {
-		j++
-	}
-	if j >= len(words) {
-		return nil, false
-	}
-	unwrapped, lookupOnly, ok := unwrapCommandPrefixes(words[j:])
-	if !ok || lookupOnly || len(unwrapped) == 0 {
-		return nil, false
-	}
-	for _, w := range words[:len(words)-len(unwrapped)] {
-		if strings.ContainsAny(w, "$<>") {
-			return nil, false
-		}
-	}
-	if filepath.Base(normalizeAbsoluteTool(unwrapped[0])) == "timeout" {
-		if len(unwrapped) < 3 || !sshDurationRe.MatchString(unwrapped[1]) {
-			return nil, false
-		}
-		unwrapped = unwrapped[2:]
-	}
-	return unwrapped, true
+	return unwrapSSHGrantWords(seg)
 }
 
 func isSafeRemoteSSHSegment(seg string) bool {
@@ -708,7 +659,7 @@ func isSafeRemoteSSHSegment(seg string) bool {
 		case strings.HasPrefix(a, "-"):
 			return false
 		default:
-			return i+1 < len(args) && isNonLoopbackSSHHost(a)
+			return isNonLoopbackSSHHost(a)
 		}
 	}
 	return false

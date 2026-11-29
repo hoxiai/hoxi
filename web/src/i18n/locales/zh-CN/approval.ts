@@ -43,8 +43,8 @@ export const approval: ApprovalI18n = {
   modeTrustedShort: "完全信任",
   modeTrustedBadge: "开发免打扰",
   modeTrustedDesc:
-    "常规开发与复杂 Shell 语法免静态拦截，且不套按需沙箱；同时放行隔离工作树内可回滚的删除与 Git 丢弃。仅在命中显式高危项（密钥与凭据变量、凭据外发、受保护路径、sudo/su、强制推送、发布、不可回滚删除、结束非本会话进程、死循环）时确认；处理不信任仓库建议配合命令沙箱",
-  modeTrustedBrief: "仅拦截显式高危与不可回滚删除，复杂 Shell 免打扰",
+    "常规开发与复杂 Shell 语法免静态拦截，且不套按需沙箱；自动放行本会话工作区内可校验的删除、chmod、Git 丢弃与补丁删除，以及非隔离会话向临时目录写入（根目录清盘 rm -rf * 仍仅限隔离工作树）。仅在命中显式高危项（密钥与凭据变量、凭据外发、受保护路径、sudo/su、强制推送、发布、越界/动态删除、结束非本会话进程、死循环）时确认；处理不信任仓库建议配合命令沙箱",
+  modeTrustedBrief: "仅拦截显式高危与越界/动态删除，日常开发与工作区清理免打扰",
   modeUnattendedLabel: "无人值守",
   modeUnattendedShort: "无人值守",
   modeUnattendedBadge: "高风险",
@@ -94,7 +94,7 @@ export const approval: ApprovalI18n = {
   sessionGrantScopeCommand:
     "仅在本会话内存中记住此条完整命令，重启即失效，可在设置中随时撤销",
   sessionGrantScopeTool:
-    "仅在本会话内存中记住此工具与完全相同的参数，可在设置中随时撤销",
+    "仅在本会话内存中记住此工具与相同参数（MCP 工具按服务维度记住），可在设置中随时撤销",
   sessionGrantUnavailableOpaque:
     "动态命令无法记为本会话授权，每次运行均需确认",
   expiresIn: "{seconds}s 后拒绝",

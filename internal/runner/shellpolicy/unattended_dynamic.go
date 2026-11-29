@@ -54,6 +54,9 @@ type unattendedCtx struct {
 	// codeJudge, when set, replaces the inline-code judge (auto mode's
 	// read-only check in inline_script_readonly.go).
 	codeJudge func(family, code string) string
+	// allowAnyNodeFlags disables auto mode's read-only node flag allowlist
+	// when codeJudge is only guarding osascript (trusted mode).
+	allowAnyNodeFlags bool
 }
 
 // unattendedDynamicCategory classifies a command the static rules passed:
@@ -600,7 +603,7 @@ func unattendedInterpreterCategory(seg *uSeg, family string, args []uWord, ctx *
 			break
 		}
 		if strings.HasPrefix(t, "-") {
-			if ctx != nil && ctx.codeJudge != nil && family == "node" && !inlineSafeNodeFlags[t] {
+			if ctx != nil && ctx.codeJudge != nil && !ctx.allowAnyNodeFlags && family == "node" && !inlineSafeNodeFlags[t] {
 				return unattendedCategoryDynamic
 			}
 			options = append(options, t)

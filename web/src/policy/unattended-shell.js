@@ -194,7 +194,9 @@ class Parser {
       const end = braceEnd(s, this.i + 2);
       if (end < 0) return false;
       const inner = s.slice(this.i + 2, end);
-      if (inner.startsWith("!")) this.out.vars.add(INDIRECT_EXPANSION);
+      if (inner.startsWith("!") && !/^![A-Za-z_][A-Za-z0-9_]*\[[@*]\]$/.test(inner)) {
+        this.out.vars.add(INDIRECT_EXPANSION);
+      }
       const name = inner.startsWith("!") ? inner.slice(1) : inner;
       let n = 0;
       while (n < name.length && NAME_CHAR.test(name[n])) n++;

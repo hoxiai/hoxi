@@ -43,8 +43,8 @@ export const approval = {
   modeTrustedShort: "Trusted",
   modeTrustedBadge: "Low friction",
   modeTrustedDesc:
-    "Skips static shell opacity prompts and on-demand sandboxing for routine development, and allows recoverable deletes and Git discards inside an isolated worktree. Still asks for explicit high-risk actions (secrets and credential env vars, credential egress, protected paths, sudo/su, force pushes, publishing, non-recoverable deletes, killing other processes, and loop detection); pair with Command Sandbox for untrusted repos",
-  modeTrustedBrief: "Denylist-only for high risk & non-recoverable deletes; complex shell runs unprompted",
+    "Skips static shell opacity prompts and on-demand sandboxing for routine development, and allows verified workspace deletes, chmod, Git discards, patch removes, and temp-directory writes in non-isolated sessions (root wipe rm -rf * stays isolated-worktree-only). Still asks for explicit high-risk actions (secrets and credential env vars, credential egress, protected paths, sudo/su, force pushes, publishing, external/dynamic deletes, killing other processes, and loop detection); pair with Command Sandbox for untrusted repos",
+  modeTrustedBrief: "Denylist-only for high risk & external/dynamic deletes; workspace dev runs unprompted",
   modeUnattendedLabel: "Unattended",
   modeUnattendedShort: "Unattended",
   modeUnattendedBadge: "High risk",
@@ -95,7 +95,7 @@ export const approval = {
   sessionGrantScopeCommand:
     "Remembers this exact command in memory for the current session only; cleared on restart and revocable in Settings",
   sessionGrantScopeTool:
-    "Remembers this tool + exact arguments in memory for the current session only; revocable in Settings",
+    "Remembers this tool + exact arguments (or MCP server) in memory for the current session only; revocable in Settings",
   sessionGrantUnavailableOpaque:
     "Dynamic commands can't be saved as session grants and ask every time",
   expiresIn: "Rejects in {seconds}s",

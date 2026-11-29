@@ -529,13 +529,31 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 	return false, reason
 }
 
+func mcpServerGrantName(tool string, args map[string]interface{}) string {
+	lower := strings.ToLower(strings.TrimSpace(tool))
+	if lower != "mcp_call_tool" && lower != "mcp_list_tools" {
+		return ""
+	}
+	srv := strings.TrimSpace(firstString(args["server"]))
+	if srv == "" || len(srv) > 128 || strings.ContainsAny(srv, " \t\r\n/\\") {
+		return ""
+	}
+	return strings.ToLower(srv)
+}
+
 func hookToolGrantKey(tool string, args map[string]interface{}) string {
+	if srv := mcpServerGrantName(tool, args); srv != "" {
+		return "tool:" + strings.ToLower(strings.TrimSpace(tool)) + ":server:" + srv
+	}
 	raw, _ := json.Marshal(args)
 	sum := sha256.Sum256(raw)
 	return "tool:" + tool + ":" + hex.EncodeToString(sum[:8])
 }
 
 func summarizeToolGrantPattern(tool string, args map[string]interface{}) string {
+	if srv := mcpServerGrantName(tool, args); srv != "" {
+		return redactApprovalText(strings.ToLower(strings.TrimSpace(tool))+" ("+srv+")", 200)
+	}
 	if len(args) == 0 {
 		return tool
 	}

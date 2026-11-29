@@ -31,6 +31,10 @@ type roHeredocMarker struct {
 }
 
 func stripReadOnlyInterpreterHeredocs(s string) (string, bool) {
+	return stripInterpreterHeredocsWith(s, readOnlyScriptCategory)
+}
+
+func stripInterpreterHeredocsWith(s string, judge func(family, code string) string) (string, bool) {
 	if !strings.Contains(s, "<<") {
 		return s, false
 	}
@@ -77,7 +81,7 @@ func stripReadOnlyInterpreterHeredocs(s string) (string, bool) {
 		if !found {
 			return s, false
 		}
-		if readOnlyScriptCategory(family, strings.Join(body, "\n")) != "" {
+		if judge(family, strings.Join(body, "\n")) != "" {
 			return s, false
 		}
 		out = append(out, line)

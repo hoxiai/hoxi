@@ -77,13 +77,20 @@ func TestFilterFlagBraceListRunsInAutoMode(t *testing.T) {
 		`grep -r KEY --include={.env,a.go} .`,
 		`grep -r KEY --include={.envrc,a.go} .`,
 		`grep -r x --exclude-dir={a,b} . ; {rm,-rf,.}`,
-		`grep -r x --exclude-dir={a,b} . && rm -rf build`,
+		`grep -r x --exclude-dir={a,b} . && rm -rf *`,
+		`grep -r x --exclude-dir={a,b} . && rm -rf /Users/u/other`,
 	} {
 		for _, mode := range []string{ApprovalModeAuto, ApprovalModeTrusted} {
 			if approvalAutoApproves(bashRequest(cmd), ApprovalPolicy{Mode: mode}, nil, worktree) {
 				t.Errorf("%s mode let %q through", mode, cmd)
 			}
 		}
+	}
+	if approvalAutoApproves(bashRequest(`grep -r x --exclude-dir={a,b} . && rm -rf build`), ApprovalPolicy{Mode: ApprovalModeAuto}, nil, worktree) {
+		t.Error("auto mode must still ask for workspace delete chained after brace grep")
+	}
+	if !approvalAutoApproves(bashRequest(`grep -r x --exclude-dir={a,b} . && rm -rf build`), ApprovalPolicy{Mode: ApprovalModeTrusted}, nil, worktree) {
+		t.Error("trusted mode should allow workspace-scoped delete chained after brace grep")
 	}
 	for _, cmd := range []string{
 		`grep -r x --exclude-dir={a,b}c .`,

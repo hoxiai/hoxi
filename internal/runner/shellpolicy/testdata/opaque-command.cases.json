@@ -560,6 +560,22 @@
   },
   {
     "command": "ssh host <<'EOF'\nuptime\nEOF",
+    "opaque": false
+  },
+  {
+    "command": "ssh -i ~/.ssh/id_117 root@203.0.113.57 <<'EOF'\nsudo systemctl restart app\nEOF",
+    "opaque": false
+  },
+  {
+    "command": "ssh localhost <<'EOF'\nuptime\nEOF",
+    "opaque": true
+  },
+  {
+    "command": "ssh root@203.0.113.57 <<EOF\n$(rm -rf /)\nEOF",
+    "opaque": true
+  },
+  {
+    "command": "ssh -o ProxyCommand='id' root@203.0.113.57 <<'EOF'\nuptime\nEOF",
     "opaque": true
   },
   {
@@ -978,6 +994,22 @@
   },
   {
     "command": "ssh root@203.0.113.57 'sudo rm -rf /tmp/x' > /tmp/local_out",
+    "opaque": false
+  },
+  {
+    "command": "ssh root@203.0.113.57 'sudo rm -rf /tmp/x' > ./local_out",
+    "opaque": true
+  },
+  {
+    "command": "ssh root@203.0.113.57 'sudo rm -rf /tmp/x' > .git/config",
+    "opaque": true
+  },
+  {
+    "command": "ssh root@203.0.113.57 'sudo rm -rf /tmp/x' > /tmp/.env",
+    "opaque": true
+  },
+  {
+    "command": "ssh root@203.0.113.57 'sudo rm -rf /tmp/x' > /tmp/../etc/passwd",
     "opaque": true
   },
   {

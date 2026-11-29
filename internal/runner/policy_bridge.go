@@ -140,6 +140,7 @@ func isSafeScriptOutput(rawTarget, base, worktree string) bool {
 func isSecretFilePath(p string) bool            { return shellpolicy.IsSecretFilePath(p) }
 func isSensitiveExternalPath(p string) bool     { return shellpolicy.IsSensitiveExternalPath(p) }
 func isSensitiveExternalReadPath(p string) bool { return shellpolicy.IsSensitiveExternalReadPath(p) }
+func isTempPathArg(arg string) bool             { return shellpolicy.IsTempPathArg(arg) }
 func itemMetadata(item map[string]interface{}) map[string]interface{} {
 	return shellpolicy.ItemMetadata(item)
 }

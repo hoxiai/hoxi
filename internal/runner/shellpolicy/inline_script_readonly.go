@@ -567,10 +567,16 @@ func hasOnlyReadOnlySQLiteConnect(code string) bool {
 // top-level Python or Node segment with Q when readOnlyScriptCategory proves
 // the script only reads and prints, keeping other segments untouched.
 func maskReadOnlyInlineScripts(s string) string {
-	return mapTopLevelSegments(s, rewriteReadOnlyInlineSegment)
+	return maskInlineScriptsWith(s, readOnlyScriptCategory)
 }
 
-func rewriteReadOnlyInlineSegment(seg string) string {
+func maskInlineScriptsWith(s string, judge func(family, code string) string) string {
+	return mapTopLevelSegments(s, func(seg string) string {
+		return rewriteInlineSegmentWith(seg, judge)
+	})
+}
+
+func rewriteInlineSegmentWith(seg string, judge func(family, code string) string) string {
 	spans := scanShellWordSpans(seg)
 	if len(spans) < 2 {
 		return seg
@@ -626,7 +632,7 @@ func rewriteReadOnlyInlineSegment(seg string) string {
 		return seg
 	}
 	code, ok := unquoteStrictInlineCodeArg(seg[codeSpan.start:codeSpan.end])
-	if !ok || readOnlyScriptCategory(family, code) != "" {
+	if !ok || judge(family, code) != "" {
 		return seg
 	}
 	return seg[:codeSpan.start] + maskedDataArgument + seg[codeSpan.end:]

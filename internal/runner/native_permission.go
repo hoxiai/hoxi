@@ -320,7 +320,10 @@ func (s *Service) gateNativeToolCall(
 		}
 	}
 	lowerToolName := strings.ToLower(strings.TrimSpace(tool))
-	isExternalEdit := externalDir && editToolNames[lowerToolName]
+	isTrustedTempEdit := s.ApprovalPolicy().Mode == ApprovalModeTrusted && !destructive &&
+		!isIsolatedWorktree(rec.WorktreePath) && rec.SandboxModeValue() != "worktree" &&
+		isTempPathArg(targetPath)
+	isExternalEdit := externalDir && editToolNames[lowerToolName] && !isTrustedTempEdit
 	if !isExternalEdit && s.policyApproves(permReq, baseRoot) {
 		s.recordPolicyApproval(cred, permReq)
 		return true, ""
