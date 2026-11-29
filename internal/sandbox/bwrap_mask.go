@@ -272,6 +272,48 @@ func renderMaskedParentArgs(plan maskedParentPlan, denyRead []PathRule) ([]strin
 	return args, omitted, nil
 }
 
+func collectPinnedAncestors(
+	roPins []string,
+	denyReadPaths []string,
+	boundRW map[string]bool,
+	roPinSeen map[string]bool,
+	denyReadSeen map[string]bool,
+	allowWrite []string,
+	restrictions []resolvedWriteRestriction,
+) []string {
+	seen := make(map[string]bool)
+	var out []string
+	visit := func(child string) {
+		if !isEffectiveWritable(child, allowWrite, restrictions) {
+			return
+		}
+		for cur := filepath.Dir(child); cur != "" && cur != "/"; cur = filepath.Dir(cur) {
+			if !isEffectiveWritable(cur, allowWrite, restrictions) {
+				break
+			}
+			if boundRW[cur] {
+				break
+			}
+			if !seen[cur] && !roPinSeen[cur] && !denyReadSeen[cur] {
+				if st, err := os.Stat(cur); err == nil && st.IsDir() {
+					seen[cur] = true
+					out = append(out, cur)
+				}
+			}
+			if filepath.Dir(cur) == cur {
+				break
+			}
+		}
+	}
+	for _, p := range roPins {
+		visit(p)
+	}
+	for _, p := range denyReadPaths {
+		visit(p)
+	}
+	return out
+}
+
 func nearestExistingAncestorDir(target string) (parent, blockedChild string) {
 	cur := filepath.Clean(target)
 	for {

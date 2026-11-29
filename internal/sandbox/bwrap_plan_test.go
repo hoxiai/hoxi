@@ -322,3 +322,71 @@ func TestBuildBwrapArgsPreservesProtectedSystemParents(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildBwrapArgsPinsWritableAncestorsOfProtectedMounts(t *testing.T) {
+	ws := resolvePathSymlinks(t.TempDir())
+	nestedDir := filepath.Join(ws, "nested")
+	repoDir := filepath.Join(nestedDir, "repo")
+	nestedGit := filepath.Join(repoDir, ".git")
+	srcDir := filepath.Join(ws, "src", "deep")
+	if err := os.MkdirAll(nestedGit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(srcDir, ".env")
+	if err := os.WriteFile(envFile, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	profile, err := DefaultProfile(ws, NetworkDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := BuildBwrapArgs(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsBind := indexOfArgSequence(args, "--bind", ws, ws)
+	nestedPin := indexOfArgSequence(args, "--bind", nestedDir, nestedDir)
+	repoPin := indexOfArgSequence(args, "--bind", repoDir, repoDir)
+	gitRO := indexOfArgSequence(args, "--ro-bind", nestedGit, nestedGit)
+	srcParentPin := indexOfArgSequence(args, "--bind", filepath.Join(ws, "src"), filepath.Join(ws, "src"))
+	deepPin := indexOfArgSequence(args, "--bind", srcDir, srcDir)
+	envMask := indexOfArgSequence(args, "--ro-bind", "/dev/null", envFile)
+
+	if wsBind < 0 || nestedPin <= wsBind || repoPin <= nestedPin || gitRO <= repoPin {
+		t.Fatalf("expected nested ancestor pins before .git ro-bind: ws=%d nested=%d repo=%d git=%d args=%v",
+			wsBind, nestedPin, repoPin, gitRO, args)
+	}
+	if srcParentPin <= wsBind || deepPin <= srcParentPin || envMask <= deepPin {
+		t.Fatalf("expected src/deep ancestor pins before .env mask: ws=%d src=%d deep=%d env=%d args=%v",
+			wsBind, srcParentPin, deepPin, envMask, args)
+	}
+}
+
+func TestSecretReadRulesCoverXDGAndOnePasswordCredentials(t *testing.T) {
+	home := resolvePathSymlinks(t.TempDir())
+	xdg := resolvePathSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	rules := secretReadRules(t.TempDir())
+	got := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		got[r.Path] = true
+	}
+	for _, want := range []string{
+		filepath.Join(home, ".config", "git", "credentials"),
+		filepath.Join(home, ".config", "op"),
+		filepath.Join(xdg, "git", "credentials"),
+		filepath.Join(xdg, "op"),
+		filepath.Join(xdg, "gh"),
+		filepath.Join(xdg, "gcloud"),
+	} {
+		if !got[want] {
+			t.Errorf("secretReadRules missing %s", want)
+		}
+	}
+}

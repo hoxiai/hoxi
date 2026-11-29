@@ -378,14 +378,25 @@ func secretReadRules(workspace string) []PathRule {
 		home = resolved
 	}
 	var rules []PathRule
-	for _, dir := range []string{".ssh", ".aws", ".gnupg", ".kube", ".azure", filepath.Join(".config", "gh"), filepath.Join(".config", "gcloud")} {
+	for _, dir := range []string{".ssh", ".aws", ".gnupg", ".kube", ".azure", filepath.Join(".config", "gh"), filepath.Join(".config", "gcloud"), filepath.Join(".config", "op")} {
 		rules = append(rules, PathRule{Path: filepath.Join(home, dir), Kind: PathSubtree})
 	}
 	for _, file := range []string{
 		filepath.Join(".docker", "config.json"),
+		filepath.Join(".config", "git", "credentials"),
 		".netrc", ".npmrc", ".pypirc", ".git-credentials",
 	} {
 		rules = append(rules, PathRule{Path: filepath.Join(home, file), Kind: PathLiteral})
+	}
+	if xdgConfig := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); filepath.IsAbs(xdgConfig) {
+		xdgConfig = resolvePathSymlinks(xdgConfig)
+		defaultXDG := filepath.Join(home, ".config")
+		if xdgConfig != defaultXDG {
+			for _, dir := range []string{"gh", "gcloud", "op"} {
+				rules = append(rules, PathRule{Path: filepath.Join(xdgConfig, dir), Kind: PathSubtree})
+			}
+			rules = append(rules, PathRule{Path: filepath.Join(xdgConfig, "git", "credentials"), Kind: PathLiteral})
+		}
 	}
 	rules = append(rules, PathRule{Path: filepath.Join(home, ".cargo"), Kind: PathSubtree})
 	// Keep ~/Library/Keychains readable at the Seatbelt vnode layer: confined

@@ -112,6 +112,27 @@ func TestBwrapLiveConfinementWhenAvailable(t *testing.T) {
 		t.Fatalf("bwrap leaked .env contents: %q", string(out))
 	}
 
+	// 3b. Renaming an intermediate writable ancestor of a protected nested .git
+	// or .env mount must fail with EBUSY thanks to ancestor mount pinning.
+	nestedGit := filepath.Join(workspace, "nested", "repo", ".git")
+	if err := os.MkdirAll(nestedGit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedGit, "config"), []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pinProfile, err := OnDemandProfile(workspace, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, args, err = WrapShell(pinProfile, "mv "+shellQuote(filepath.Join(workspace, "nested"))+" "+shellQuote(filepath.Join(workspace, "moved")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command(bin, args...).Run(); err == nil {
+		t.Fatal("expected mv of intermediate ancestor containing protected .git to fail with EBUSY")
+	}
+
 	// 4. Host loopback server is unreachable inside --unshare-net NetworkLocal.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

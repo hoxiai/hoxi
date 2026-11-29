@@ -129,6 +129,7 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 
 	// Mount AllowWrite shallowest-first; paths strictly inside a WriteRestriction
 	// root are mounted in the restriction step below so they are not bound twice.
+	boundRW := make(map[string]bool)
 	for _, p := range sortPathsByDepth(allowWrite) {
 		if isDeniedByConcreteRules(p, allDenyRead) || isUnderAnyPath(p, omittedSubtrees) {
 			continue
@@ -137,6 +138,7 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 			continue
 		}
 		args = append(args, "--bind", p, p)
+		boundRW[p] = true
 	}
 
 	// Apply WriteRestrictions (e.g. PathScope.WritablePaths): pin root RO then
@@ -157,10 +159,12 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 				continue
 			}
 			args = append(args, "--bind", allowed, allowed)
+			boundRW[allowed] = true
 		}
 	}
 
-	// Re-pin existing DenyWrite paths read-only inside writable trees.
+	// Collect existing DenyWrite targets inside writable trees and existing
+	// DenyRead targets not already omitted from a read-only masked parent.
 	var roPins []string
 	roPinSeen := make(map[string]bool)
 	for _, rule := range allDenyWrite {
@@ -177,12 +181,7 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		roPinSeen[p] = true
 		roPins = append(roPins, p)
 	}
-	for _, p := range sortPathsByDepth(roPins) {
-		args = append(args, "--ro-bind", p, p)
-	}
 
-	// Mask existing DenyRead / DenySockets paths not already omitted by a
-	// read-only masked parent view.
 	var denyReadPaths []string
 	denyReadSeen := make(map[string]bool)
 	for _, rule := range allDenyRead {
@@ -193,9 +192,28 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		if isUnderAnyPath(p, omittedSubtrees) && !isEffectiveWritable(p, allowWrite, writeRestrictions) {
 			continue
 		}
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
 		denyReadSeen[p] = true
 		denyReadPaths = append(denyReadPaths, p)
 	}
+
+	// Pin every writable intermediate ancestor between a writable root and a
+	// protected/masked child mount as its own bind mountpoint so a sandboxed
+	// command cannot rename an intermediate parent directory (e.g. `mv sub old`)
+	// to move the protected mount aside and recreate the path writable.
+	pinnedAncestors := collectPinnedAncestors(roPins, denyReadPaths, boundRW, roPinSeen, denyReadSeen, allowWrite, writeRestrictions)
+	for _, dir := range sortPathsByDepth(pinnedAncestors) {
+		args = append(args, "--bind", dir, dir)
+	}
+
+	// Re-pin existing DenyWrite paths read-only inside writable trees.
+	for _, p := range sortPathsByDepth(roPins) {
+		args = append(args, "--ro-bind", p, p)
+	}
+
+	// Mask existing DenyRead / DenySockets paths.
 	maskedDirs := make(map[string]bool)
 	for _, p := range sortPathsByDepth(denyReadPaths) {
 		if isUnderAnyPath(p, maskedDirs) {
