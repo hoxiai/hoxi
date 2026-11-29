@@ -172,6 +172,7 @@ func (s *Service) startTurnProcessWithMode(
 			}
 		})
 	}
+	ap.setSubagentLookup(tr.LookupSubagentSessionID)
 	if emitUserTurn {
 		s.broadcast(rec.ID, tr.InitialEvents(userInfo, storedParts)...)
 	} else {
@@ -194,6 +195,7 @@ func (s *Service) startTurnProcessWithMode(
 		defer func() {
 			for _, id := range tr.ChildSessionIDs() {
 				s.setChildBusy(id, false)
+				s.doomLoop.forget(id)
 			}
 			revokeHook()
 			s.cancelSessionApprovals(rec.ID, "the CLI process exited")

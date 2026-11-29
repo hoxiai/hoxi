@@ -42,10 +42,13 @@ type TurnTranslator struct {
 	mu             sync.Mutex
 	convPinned     bool
 	lastActivityMs int64
-	subagentOrder  []string
-	subagentByPart map[string]*agySubagentTrack
-	subagentByConv map[string]*agySubagentTrack
-	claudeTasks    map[string]*claudeSubagentTask
+	subagentOrder     []string
+	subagentByPart    map[string]*agySubagentTrack
+	subagentByConv    map[string]*agySubagentTrack
+	claudeTasks       map[string]*claudeSubagentTask
+	claudeTaskByAgent map[string]string
+	claudeTaskAlias   map[string]string
+	claudeStopTargets map[string]string
 
 	// CreateChild registers a subagent's child session with the host.
 	CreateChild func(ChildSessionSpec) (SessionInfo, bool)
@@ -92,10 +95,13 @@ func NewTurnTranslator(sessionID, runtime, messageID, parentUserMsgID, providerI
 		stepStartMs:     make(map[int]int64),
 		LookupThink:     lookupAgyTranscriptThinking,
 		LookupStep:      lookupAgyTranscriptContent,
-		subagentByPart:  make(map[string]*agySubagentTrack),
-		subagentByConv:  make(map[string]*agySubagentTrack),
-		claudeTasks:     make(map[string]*claudeSubagentTask),
-		children:        make(map[string]*childSink),
+		subagentByPart:    make(map[string]*agySubagentTrack),
+		subagentByConv:    make(map[string]*agySubagentTrack),
+		claudeTasks:       make(map[string]*claudeSubagentTask),
+		claudeTaskByAgent: make(map[string]string),
+		claudeTaskAlias:   make(map[string]string),
+		claudeStopTargets: make(map[string]string),
+		children:          make(map[string]*childSink),
 		claudeMsgUsage:  make(map[string]claudeUsage),
 		agyStepUsage:    make(map[string]agyUsage),
 	}

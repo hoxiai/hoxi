@@ -49,13 +49,14 @@ type ApprovalAuditEntry struct {
 }
 
 type openCodePermSnapshot struct {
-	SessionID   string
-	Permission  string
-	Tool        string
-	Summary     string
-	Directory   string
-	Destructive bool
-	SeenAt      int64
+	SessionID         string
+	SubagentSessionID string
+	Permission        string
+	Tool              string
+	Summary           string
+	Directory         string
+	Destructive       bool
+	SeenAt            int64
 }
 
 type approvalAuditFileDoc struct {
@@ -358,14 +359,20 @@ func (s *approvalAuditStore) rememberOpenCodePerm(item map[string]interface{}, d
 		strings.TrimSpace(firstString(meta["directory"], meta["cwd"])),
 		existing.Directory,
 	)
+	subagentID := firstNonEmptyStr(
+		firstString(item["subagentSessionID"]),
+		firstString(meta["subagentSessionID"]),
+		existing.SubagentSessionID,
+	)
 	s.ocSnapshots[id] = openCodePermSnapshot{
-		SessionID:   firstNonEmptyStr(strings.TrimSpace(sid), existing.SessionID),
-		Permission:  firstNonEmptyStr(strings.TrimSpace(perm), existing.Permission, "tool"),
-		Tool:        firstNonEmptyStr(tool, existing.Tool),
-		Summary:     firstNonEmptyStr(summary, existing.Summary),
-		Directory:   resolvedDir,
-		Destructive: destructive,
-		SeenAt:      time.Now().UnixMilli(),
+		SessionID:         firstNonEmptyStr(strings.TrimSpace(sid), existing.SessionID),
+		SubagentSessionID: subagentID,
+		Permission:        firstNonEmptyStr(strings.TrimSpace(perm), existing.Permission, "tool"),
+		Tool:              firstNonEmptyStr(tool, existing.Tool),
+		Summary:           firstNonEmptyStr(summary, existing.Summary),
+		Directory:         resolvedDir,
+		Destructive:       destructive,
+		SeenAt:            time.Now().UnixMilli(),
 	}
 }
 
@@ -578,19 +585,20 @@ func (s *Service) recordOpenCodeAudit(id, fallbackSessionID, directory, reply, m
 	}
 	dir := firstNonEmptyStr(sessionDir, snap.Directory, directory)
 	s.audit.record(ApprovalAuditEntry{
-		Timestamp:    time.Now().UnixMilli(),
-		RequestID:    id,
-		SessionID:    snap.SessionID,
-		SessionTitle: title,
-		Runtime:      rt,
-		Permission:   firstNonEmptyStr(snap.Permission, "permission"),
-		Tool:         firstNonEmptyStr(snap.Tool, snap.Permission, "opencode"),
-		Summary:      firstNonEmptyStr(snap.Summary, id),
-		Directory:    dir,
-		Destructive:  snap.Destructive,
-		Decision:     reply,
-		Source:       firstNonEmptyStr(source, "desktop"),
-		Message:      message,
+		Timestamp:         time.Now().UnixMilli(),
+		RequestID:         id,
+		SessionID:         snap.SessionID,
+		SubagentSessionID: snap.SubagentSessionID,
+		SessionTitle:      title,
+		Runtime:           rt,
+		Permission:        firstNonEmptyStr(snap.Permission, "permission"),
+		Tool:              firstNonEmptyStr(snap.Tool, snap.Permission, "opencode"),
+		Summary:           firstNonEmptyStr(snap.Summary, id),
+		Directory:         dir,
+		Destructive:       snap.Destructive,
+		Decision:          reply,
+		Source:            firstNonEmptyStr(source, "desktop"),
+		Message:           message,
 	})
 }
 

@@ -77,6 +77,7 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 		"patterns": req.PatchTargets, "always": []string{}, "hoxiCategory": reason,
 		"tool": map[string]interface{}{"messageID": cred.messageID, "callID": req.CallID},
 	}
+	stampSubagentOrigin(item, cred.subagentSessionID)
 	// Only protected-file edits may reuse existing exact-file grants. All other
 	// reasons require a fresh reply. Never turn a patch body into a wildcard.
 	fileGrant := reason == "patch_protected" && grantableProtected && external == "" && policy == "" && !req.ForceAsk && !req.PatchRemoves

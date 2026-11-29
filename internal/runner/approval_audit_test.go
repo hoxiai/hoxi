@@ -340,3 +340,32 @@ func TestApprovalAuditRecoversAfterTransientPersistBlockAndForgetsWarmedDirs(t *
 		t.Fatal("expected warmedDirs entry for worktree to be forgotten on session cleanup")
 	}
 }
+
+func TestOpenCodeChildPermissionAuditPreservesSubagentSessionID(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	if err := svc.store.Put(SessionRecord{
+		ID:           "ses_oc_parent",
+		Runtime:      "opencode",
+		ProjectDir:   dir,
+		WorktreePath: dir,
+		ExternalID:   "oc-parent",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.audit.rememberOpenCodePerm(map[string]interface{}{
+		"id":                "per_oc_child_1",
+		"sessionID":         "ses_oc_parent",
+		"subagentSessionID": "oc-child-1",
+		"permission":        "bash",
+		"patterns":          []interface{}{"rm -rf dist"},
+		"metadata":          map[string]interface{}{"subagentSessionID": "oc-child-1"},
+	}, dir)
+	svc.recordOpenCodeApprovalAudit("per_oc_child_1", dir, "once", "", "desktop")
+
+	entries := svc.audit.list("oc-child-1", 10)
+	if len(entries) != 1 || entries[0].SessionID != "ses_oc_parent" || entries[0].SubagentSessionID != "oc-child-1" {
+		t.Fatalf("expected OpenCode child permission audit entry queryable by child ID, got %+v", entries)
+	}
+}

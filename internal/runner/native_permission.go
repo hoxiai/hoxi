@@ -14,11 +14,17 @@ import (
 func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func(context.Context, NativePermissionRequest) error {
 	return func(ctx context.Context, req NativePermissionRequest) error {
 		fakeHTTP, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
-		cred := hookCredential{runtime: string(RuntimeNative), sessionID: rec.ID, messageID: asstMsgID}
+		cred := hookCredential{
+			runtime:           string(RuntimeNative),
+			sessionID:         rec.ID,
+			subagentSessionID: strings.TrimSpace(req.SubagentSessionID),
+			messageID:         asstMsgID,
+		}
 		lowerTool := strings.ToLower(strings.TrimSpace(req.ToolName))
 
 		if !(req.ForceAsk && lowerTool == "task") {
-			if ok, reason := s.gateDoomLoopKeyed(fakeHTTP, cred, rec.ID, req.ToolName, req.Input, req.CallID); !ok {
+			doomKey := firstNonEmptyStr(cred.subagentSessionID, rec.ID)
+			if ok, reason := s.gateDoomLoopKeyed(fakeHTTP, cred, doomKey, req.ToolName, req.Input, req.CallID); !ok {
 				return fmt.Errorf("%s", reason)
 			}
 		}
@@ -292,6 +298,7 @@ func (s *Service) gateNativeToolCall(
 			"callID":    callID,
 		},
 	}
+	stampSubagentOrigin(permReq, cred.subagentSessionID)
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
 		if allow, category := unattendedDecision(permReq, baseRoot); !allow && category != "" {
 			s.recordUnattendedDeny(cred, permReq, category)
@@ -439,6 +446,7 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 			"callID":    callID,
 		},
 	}
+	stampSubagentOrigin(permReq, cred.subagentSessionID)
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
 		s.recordUnattendedDeny(cred, permReq, unattendedCategoryTool)
 		return false, unattendedDenyReason(unattendedCategoryTool)

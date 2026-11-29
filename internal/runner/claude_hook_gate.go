@@ -27,6 +27,7 @@ const (
 
 type claudeHookPayload struct {
 	SessionID      string `json:"session_id"`
+	AgentID        string `json:"agent_id"`
 	Cwd            string `json:"cwd"`
 	PermissionMode string `json:"permission_mode"`
 	HookEventName  string `json:"hook_event_name"`
@@ -178,7 +179,9 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	if p.SessionID != "" && rec.ExternalID != "" && p.SessionID != rec.ExternalID {
 		return "deny", "Claude Code session does not belong to this Hoxi session"
 	}
-	if ok, reason := s.gateDoomLoop(r, cred, p.ToolName, p.rawInput, p.ToolUseID); !ok {
+	cred.subagentSessionID = s.resolveClaudeHookSubagentID(cred.sessionID, p.AgentID, p.ToolUseID)
+	doomKey := firstNonEmptyStr(cred.subagentSessionID, cred.sessionID)
+	if ok, reason := s.gateDoomLoopKeyed(r, cred, doomKey, p.ToolName, p.rawInput, p.ToolUseID); !ok {
 		return "deny", reason
 	}
 	if strings.EqualFold(p.PermissionMode, "plan") {
@@ -284,6 +287,33 @@ var claudePassthroughTools = map[string]bool{
 	"toolsearch":    true,
 	"taskoutput":    true,
 	"taskstop":      true,
+}
+
+func (s *Service) resolveClaudeHookSubagentID(parentSessionID, agentID, toolUseID string) string {
+	aid := strings.TrimSpace(agentID)
+	cid := strings.TrimSpace(toolUseID)
+	if aid == "" && cid == "" {
+		return ""
+	}
+	s.mu.Lock()
+	ap := s.procs[parentSessionID]
+	s.mu.Unlock()
+	if ap != nil {
+		if subID := strings.TrimSpace(ap.lookupSubagentSessionID(aid, cid)); subID != "" {
+			return subID
+		}
+	}
+	if aid != "" && s.store != nil {
+		for _, info := range s.store.List("") {
+			if info.ParentID != parentSessionID {
+				continue
+			}
+			if child, ok := s.store.Meta(info.ID); ok && child.Subagent && strings.TrimSpace(child.ExternalID) == aid {
+				return child.ID
+			}
+		}
+	}
+	return ""
 }
 
 func isClaudePassthroughTool(lowerTool string) bool {

@@ -414,6 +414,7 @@ func (s *Service) gateDoomLoopKeyed(r *http.Request, cred hookCredential, guardK
 			"callID":    callID,
 		},
 	}
+	stampSubagentOrigin(req, cred.subagentSessionID)
 	reason := "Hoxi stopped a repeated tool call: " + tool + " was called " +
 		"several times in a row with identical input. Try a different approach."
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {

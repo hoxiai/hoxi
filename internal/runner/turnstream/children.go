@@ -412,6 +412,39 @@ func (t *TurnTranslator) ChildSessionIDs() []string {
 	return ids
 }
 
+// LookupSubagentSessionID resolves the child Hoxi session ID that owns
+// runtimeAgentID (e.g., Claude Code agent_id / Antigravity conversationId)
+// or toolCallID (a subagent tool call already observed in this turn).
+func (t *TurnTranslator) LookupSubagentSessionID(runtimeAgentID, toolCallID string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if aid := strings.TrimSpace(runtimeAgentID); aid != "" {
+		if callKey := t.claudeTaskByAgent[aid]; callKey != "" {
+			if id := t.childSessionID(callKey); id != "" {
+				return id
+			}
+		}
+		if tr := t.subagentByConv[aid]; tr != nil {
+			if id := t.childSessionID(tr.partID); id != "" {
+				return id
+			}
+		}
+		for _, key := range t.childOrder {
+			if c := t.children[key]; c != nil && strings.TrimSpace(c.info.ExternalID) == aid {
+				return c.info.ID
+			}
+		}
+	}
+	if cid := strings.TrimSpace(toolCallID); cid != "" {
+		for _, key := range t.childOrder {
+			if c := t.children[key]; c != nil && c.byCallID[cid] != "" {
+				return c.info.ID
+			}
+		}
+	}
+	return ""
+}
+
 // AbandonTurn settles subagents when the CLI exits without a result event.
 func (t *TurnTranslator) AbandonTurn(now int64) []SSEEvent {
 	t.mu.Lock()

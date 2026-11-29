@@ -35,6 +35,29 @@ type activeProcess struct {
 	// this turn, so their activity counts toward the parent's watchdog.
 	openCodeChildren syncMap[string, bool]
 	fileURLs         syncMap[string, string]
+	subagentLookup   func(runtimeAgentID, toolCallID string) string
+}
+
+func (ap *activeProcess) setSubagentLookup(fn func(runtimeAgentID, toolCallID string) string) {
+	if ap == nil {
+		return
+	}
+	ap.mu.Lock()
+	ap.subagentLookup = fn
+	ap.mu.Unlock()
+}
+
+func (ap *activeProcess) lookupSubagentSessionID(runtimeAgentID, toolCallID string) string {
+	if ap == nil {
+		return ""
+	}
+	ap.mu.Lock()
+	fn := ap.subagentLookup
+	ap.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return fn(runtimeAgentID, toolCallID)
 }
 
 func (ap *activeProcess) setOpenCodeRecord(rec SessionRecord) {

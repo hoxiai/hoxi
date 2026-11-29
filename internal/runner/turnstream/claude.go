@@ -18,13 +18,18 @@ type claudeRawEvent struct {
 	TotalCostUSD float64                     `json:"total_cost_usd"`
 	Usage        *claudeUsage                `json:"usage"`
 	ModelUsage   map[string]claudeModelUsage `json:"modelUsage"`
-	// Subagent plumbing: inner messages carry parent_tool_use_id, and
-	// system/task_notification reports a background subagent's outcome.
-	ParentToolUseID string `json:"parent_tool_use_id"`
-	ToolUseID       string `json:"tool_use_id"`
-	Status          string `json:"status"`
-	Summary         string `json:"summary"`
-	APIMessageID    string `json:"api_message_id"`
+	// Subagent plumbing: inner messages carry parent_tool_use_id / agent_id,
+	// system/task_started registers task_id + background state, and
+	// system/task_notification reports a subagent's outcome.
+	ParentToolUseID string          `json:"parent_tool_use_id"`
+	ToolUseID       string          `json:"tool_use_id"`
+	TaskID          string          `json:"task_id"`
+	AgentID         string          `json:"agent_id"`
+	IsBackgrounded  *bool           `json:"is_backgrounded"`
+	Status          string          `json:"status"`
+	Summary         string          `json:"summary"`
+	APIMessageID    string          `json:"api_message_id"`
+	ToolUseResult   json.RawMessage `json:"tool_use_result"`
 	// system/api_retry: Claude Code is backing off before retrying the API call.
 	Attempt      int     `json:"attempt"`
 	RetryDelayMs float64 `json:"retry_delay_ms"`
@@ -171,14 +176,17 @@ func claudeRetryMessage(category string, httpStatus *int) string {
 }
 
 func (t *TurnTranslator) feedClaudeEvent(env *claudeRawEvent, now int64) []SSEEvent {
-	if env.ParentToolUseID != "" {
+	if env.ParentToolUseID != "" || (env.AgentID != "" && env.Type != "system") {
 		return t.feedClaudeChildLine(env, now)
 	}
 
 	switch env.Type {
 	case "system":
-		if env.Subtype == "task_notification" && env.ToolUseID != "" {
-			return t.finishClaudeSubagent(env.ToolUseID, strings.TrimSpace(env.Summary), env.Status == "failed" || env.Status == "error", now)
+		if env.Subtype == "task_started" {
+			return t.handleClaudeTaskStarted(env, now)
+		}
+		if env.Subtype == "task_notification" && (env.ToolUseID != "" || env.TaskID != "") {
+			return t.handleClaudeTaskNotification(env, now)
 		}
 		if env.Subtype == "init" && env.Model != "" && t.MsgInfo.ModelID == "" {
 			t.MsgInfo.ModelID = env.Model
@@ -411,6 +419,8 @@ func (t *TurnTranslator) feedClaudeEvent(env *claudeRawEvent, now int64) []SSEEv
 				t.partOrder = append(t.partOrder, partID)
 				if isClaudeSubagentTool(blk.Name) {
 					evts = append(evts, t.startClaudeSubagent(callID, partID, blk.Input, now)...)
+				} else {
+					t.handleClaudeSubagentControlToolUse(callID, blk.Name, blk.Input)
 				}
 				evts = append(evts, partUpdated(part))
 			}
@@ -431,20 +441,19 @@ func (t *TurnTranslator) feedClaudeEvent(env *claudeRawEvent, now int64) []SSEEv
 				continue
 			}
 			if task := t.claudeTasks[blk.ToolUseID]; task != nil {
-				// A background launch acknowledges immediately; its report comes
-				// later as a task_notification.
-				if !task.background {
-					report := claudeSubagentReport(claudeToolResultText(blk.Content))
-					evts = append(evts, t.finishClaudeSubagent(blk.ToolUseID, report, blk.IsError, now)...)
-				}
+				evts = append(evts, t.handleClaudeSubagentToolResult(task, claudeToolResultText(blk.Content), env.ToolUseResult, blk.IsError, now)...)
 				continue
 			}
 			partID := "prt_tool_" + blk.ToolUseID
 			part, exists := t.partsByID[partID]
 			if !exists || part.State == nil {
+				evts = append(evts, t.handleClaudeSubagentControlToolResult(blk.ToolUseID, blk.IsError, now)...)
 				continue
 			}
-			startMs := part.State.Time.Start
+			startMs := now
+			if part.State.Time != nil && part.State.Time.Start > 0 {
+				startMs = part.State.Time.Start
+			}
 			outStr := ""
 			if s, ok := blk.Content.(string); ok {
 				outStr = s
@@ -461,6 +470,7 @@ func (t *TurnTranslator) feedClaudeEvent(env *claudeRawEvent, now int64) []SSEEv
 			normalizeQuestionToolResult(part.Tool, &part.State.Status, &part.State.Output, &part.State.Error)
 			part.State.Time = &PartTime{Start: startMs, End: now}
 			evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": clonePart(*part)}})
+			evts = append(evts, t.handleClaudeSubagentControlToolResult(blk.ToolUseID, blk.IsError, now)...)
 		}
 		return evts
 

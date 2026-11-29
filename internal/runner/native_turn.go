@@ -56,16 +56,17 @@ type NativeTurnRequest struct {
 
 // NativePermissionRequest describes a PreToolUse check from the native engine.
 type NativePermissionRequest struct {
-	PatchRealTargets []string
-	PatchBody        string
-	PatchTargets     []string
-	PatchRemoves     bool
-	SessionID        string
-	CallID           string
-	ToolName         string
-	Input            json.RawMessage
-	IsRead           bool
-	ForceAsk         bool
+	PatchRealTargets  []string
+	PatchBody         string
+	PatchTargets      []string
+	PatchRemoves      bool
+	SessionID         string
+	SubagentSessionID string
+	CallID            string
+	ToolName          string
+	Input             json.RawMessage
+	IsRead            bool
+	ForceAsk          bool
 }
 
 // NativeTokenUsage captures token usage reported by NativeEngine.
@@ -268,6 +269,10 @@ func (s *Service) launchNativeTurn(
 		emittedAnyPart := false
 
 		defer func() {
+			for _, id := range tr.ChildSessionIDs() {
+				s.setChildBusy(id, false)
+				s.doomLoop.forget(id)
+			}
 			s.cancelSessionApprovals(rec.ID, "the native agent turn ended")
 			activeMu.Lock()
 			latestUserID := curUserMsgID
@@ -647,6 +652,9 @@ func (s *Service) launchNativeTurn(
 			SteerHasPending: steerQ.HasPending,
 			SteerNotify:     steerQ.NotifyCh,
 			PermissionHook: func(pCtx context.Context, pr NativePermissionRequest) error {
+				if pr.SubagentSessionID == "" {
+					pr.SubagentSessionID = subBridge.childSessionForToolCall(pr.CallID)
+				}
 				return s.nativePermissionHook(rec, currentAsstID())(pCtx, pr)
 			},
 			CoordinateFileEdit:  s.nativeCoordinateFileEdit(rec, ap),

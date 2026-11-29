@@ -489,3 +489,157 @@ func TestIssueClaudeHookSkipsPlanModeAndMissingBaseURL(t *testing.T) {
 		t.Fatalf("plan mode must keep Claude's own policy, got %v %v", args, env)
 	}
 }
+
+func TestClaudeHookSubagentStampsOriginAndIsolatesDoomLoop(t *testing.T) {
+	t.Parallel()
+	f := newClaudeGateFixture(t)
+	defer f.revoke()
+
+	if err := f.svc.store.Put(SessionRecord{
+		ID:           "ses_cc_sub_1",
+		ParentID:     "ses_cc_gate",
+		Subagent:     true,
+		Runtime:      string(RuntimeClaudeCode),
+		ProjectDir:   f.dir,
+		WorktreePath: f.dir,
+		ExternalID:   "agent_cc_1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.store.Put(SessionRecord{
+		ID:           "ses_cc_sub_2",
+		ParentID:     "ses_cc_gate",
+		Subagent:     true,
+		Runtime:      string(RuntimeClaudeCode),
+		ProjectDir:   f.dir,
+		WorktreePath: f.dir,
+		ExternalID:   "agent_cc_2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Parallel subagents repeating the same Read call must not cross-trigger doom_loop.
+	marshalBody := func(m map[string]interface{}) []byte {
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	readPayload := func(agentID, toolUseID string) []byte {
+		return marshalBody(map[string]interface{}{
+			"session_id":      "cc-uuid-1",
+			"agent_id":        agentID,
+			"cwd":             f.dir,
+			"permission_mode": "acceptEdits",
+			"hook_event_name": "PreToolUse",
+			"tool_name":       "Read",
+			"tool_use_id":     toolUseID,
+			"tool_input":      map[string]interface{}{"file_path": filepath.Join(f.dir, "README.md")},
+		})
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "README.md"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct{ agent, id string }{
+		{"agent_cc_1", "tu_r1"},
+		{"agent_cc_1", "tu_r2"},
+		{"agent_cc_2", "tu_r3"},
+		{"agent_cc_2", "tu_r4"},
+	} {
+		if d := f.decide(t, readPayload(tc.agent, tc.id)); d != "" {
+			t.Fatalf("call %d (%s) unexpectedly triggered gate/doom-loop: %q", i, tc.agent, d)
+		}
+	}
+
+	// Subagent Bash call requiring approval stamps subagentSessionID on SSE + audit.
+	events, unsub := f.svc.Subscribe("ses_cc_gate")
+	defer unsub()
+	done := make(chan string, 1)
+	go func() {
+		done <- f.decide(t, marshalBody(map[string]interface{}{
+			"session_id":      "cc-uuid-1",
+			"agent_id":        "agent_cc_1",
+			"cwd":             f.dir,
+			"permission_mode": "acceptEdits",
+			"hook_event_name": "PreToolUse",
+			"tool_name":       "Bash",
+			"tool_use_id":     "tu_sub_rm",
+			"tool_input":      map[string]interface{}{"command": "rm -rf dist"},
+		}))
+	}()
+
+	asked := waitForEvent(t, events, "permission.asked")
+	if asked.Properties["sessionID"] != "ses_cc_gate" {
+		t.Fatalf("expected root sessionID ses_cc_gate, got %v", asked.Properties["sessionID"])
+	}
+	if asked.Properties["subagentSessionID"] != "ses_cc_sub_1" {
+		t.Fatalf("expected top-level subagentSessionID ses_cc_sub_1, got %v", asked.Properties["subagentSessionID"])
+	}
+	meta, _ := asked.Properties["metadata"].(map[string]interface{})
+	if meta["subagentSessionID"] != "ses_cc_sub_1" {
+		t.Fatalf("expected metadata.subagentSessionID ses_cc_sub_1, got %v", meta["subagentSessionID"])
+	}
+	reqID, _ := asked.Properties["id"].(string)
+	replyReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/permission/"+reqID+"/reply", strings.NewReader(`{"reply":"once"}`))
+	replyRec := httptest.NewRecorder()
+	f.svc.replyRunnerPermission(replyRec, replyReq, reqID)
+	if replyRec.Code != http.StatusOK {
+		t.Fatalf("replyRunnerPermission status=%d body=%s", replyRec.Code, replyRec.Body.String())
+	}
+	if d := <-done; d != "allow|" {
+		t.Fatalf("expected allow after once reply, got %q", d)
+	}
+	childAudit := f.svc.audit.list("ses_cc_sub_1", 10)
+	if len(childAudit) != 1 || childAudit[0].SessionID != "ses_cc_gate" || childAudit[0].SubagentSessionID != "ses_cc_sub_1" {
+		t.Fatalf("expected Claude subagent audit entry queryable by child ID, got %+v", childAudit)
+	}
+
+	// Subagent AskUserQuestion without agent_id resolves via active turn's tool_use_id lookup.
+	ap := &activeProcess{sessionID: "ses_cc_gate", runtime: string(RuntimeClaudeCode)}
+	ap.setSubagentLookup(func(_, toolCallID string) string {
+		if toolCallID == "tu_sub_q" {
+			return "ses_cc_sub_2"
+		}
+		return ""
+	})
+	f.svc.mu.Lock()
+	f.svc.procs["ses_cc_gate"] = ap
+	f.svc.mu.Unlock()
+	defer func() {
+		f.svc.mu.Lock()
+		delete(f.svc.procs, "ses_cc_gate")
+		f.svc.mu.Unlock()
+	}()
+
+	qDone := make(chan string, 1)
+	go func() {
+		qDone <- f.decide(t, marshalBody(map[string]interface{}{
+			"session_id":      "cc-uuid-1",
+			"cwd":             f.dir,
+			"permission_mode": "acceptEdits",
+			"hook_event_name": "PreToolUse",
+			"tool_name":       "AskUserQuestion",
+			"tool_use_id":     "tu_sub_q",
+			"tool_input": map[string]interface{}{
+				"questions": []map[string]interface{}{{
+					"question": "Which target?",
+					"header":   "Target",
+					"options":  []map[string]interface{}{{"label": "A", "description": "Option A"}},
+				}},
+			},
+		}))
+	}()
+	qAsked := waitForEvent(t, events, "question.asked")
+	if qAsked.Properties["sessionID"] != "ses_cc_gate" || qAsked.Properties["subagentSessionID"] != "ses_cc_sub_2" {
+		t.Fatalf("expected subagent question attribution via tool_use_id, got %+v", qAsked.Properties)
+	}
+	qID, _ := qAsked.Properties["id"].(string)
+	qReply := httptest.NewRequest(http.MethodPost, "/api/hoxi/question/"+qID+"/reply", strings.NewReader(`{"answers":[["A"]]}`))
+	qRec := httptest.NewRecorder()
+	f.svc.replyRunnerQuestion(qRec, qReply, qID)
+	if qRec.Code != http.StatusOK {
+		t.Fatalf("replyRunnerQuestion status=%d body=%s", qRec.Code, qRec.Body.String())
+	}
+	<-qDone
+}

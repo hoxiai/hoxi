@@ -1,7 +1,12 @@
 package runner
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -212,5 +217,112 @@ func TestNativeSubagentBridgeThrottlesBurstHeartbeatsButPropagatesStateChanges(t
 	}, nowMs+5600)
 	if got := countParentPartUpdates(endEvts); got != 1 {
 		t.Fatalf("expected immediate parent update on SubtaskEnd, got %d", got)
+	}
+}
+
+func TestNativeSubagentBridgeTracksToolCallAndAttributesApprovalsAndDoomLoop(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeSmart})
+	parent := SessionRecord{
+		ID:           "ses_native_sub_attr",
+		Runtime:      string(RuntimeNative),
+		ProviderID:   "openai",
+		ModelID:      "gpt-5",
+		Mode:         "build",
+		ProjectDir:   dir,
+		WorktreePath: dir,
+		Title:        "Parent Native Turn",
+	}
+	if err := svc.store.Put(parent); err != nil {
+		t.Fatal(err)
+	}
+	tr := NewTurnTranslator(parent.ID, string(RuntimeNative), "msg_a_1", "msg_u_1", parent.ProviderID, parent.ModelID, "build", "")
+	tr.CreateChild = svc.childSessionFactory(parent, parent.ModelID, "build")
+	bridge := newNativeSubagentBridge(svc, parent.ID, parent.ModelID, tr)
+
+	nowMs := int64(1700000000000)
+	bridge.handleChildEvent(NativeEvent{Kind: NativeEventSubtaskStart, ParentCallID: "call_task_1", Title: "Worker 1"}, nowMs)
+	bridge.handleChildEvent(NativeEvent{Kind: NativeEventSubtaskStart, ParentCallID: "call_task_2", Title: "Worker 2"}, nowMs+1)
+	child1 := tr.ChildSessionIDForKey("call_task_1")
+	child2 := tr.ChildSessionIDForKey("call_task_2")
+	if child1 == "" || child2 == "" || child1 == child2 {
+		t.Fatalf("expected two distinct child sessions, got %q and %q", child1, child2)
+	}
+
+	// NativeEventToolRunning arrives before PermissionHook, registering CallID -> childID.
+	bridge.handleChildEvent(NativeEvent{
+		Kind:         NativeEventToolRunning,
+		ParentCallID: "call_task_1",
+		CallID:       "call_child1_bash",
+		ToolName:     "bash",
+	}, nowMs+10)
+	if got := bridge.childSessionForToolCall("call_child1_bash"); got != child1 {
+		t.Fatalf("childSessionForToolCall = %q, want %q", got, child1)
+	}
+
+	// Two parallel subagents running identical reads must not cross-trigger doom_loop.
+	hook := svc.nativePermissionHook(parent, "msg_a_1")
+	readIn := json.RawMessage(`{"filePath":"` + filepath.Join(dir, "a.txt") + `"}`)
+	for i, tc := range []struct{ sub, cid string }{
+		{child1, "r1"}, {child1, "r2"}, {child2, "r3"}, {child2, "r4"},
+	} {
+		if err := hook(context.Background(), NativePermissionRequest{
+			SessionID: parent.ID, SubagentSessionID: tc.sub, CallID: tc.cid, ToolName: "read", Input: readIn, IsRead: true,
+		}); err != nil {
+			t.Fatalf("parallel read %d (%s) unexpectedly failed: %v", i, tc.sub, err)
+		}
+	}
+
+	// Child bash call needing approval carries subagentSessionID on SSE + audit.
+	events, unsub := svc.Subscribe(parent.ID)
+	defer unsub()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- hook(context.Background(), NativePermissionRequest{
+			SessionID:         parent.ID,
+			SubagentSessionID: bridge.childSessionForToolCall("call_child1_bash"),
+			CallID:            "call_child1_bash",
+			ToolName:          "bash",
+			Input:             json.RawMessage(`{"command":"rm -rf tmp"}`),
+		})
+	}()
+
+	asked := waitForEvent(t, events, "permission.asked")
+	if asked.Properties["sessionID"] != parent.ID {
+		t.Fatalf("expected root sessionID %q, got %v", parent.ID, asked.Properties["sessionID"])
+	}
+	if asked.Properties["subagentSessionID"] != child1 {
+		t.Fatalf("expected subagentSessionID %q, got %v", child1, asked.Properties["subagentSessionID"])
+	}
+	meta, _ := asked.Properties["metadata"].(map[string]interface{})
+	if meta["subagentSessionID"] != child1 {
+		t.Fatalf("expected metadata.subagentSessionID %q, got %v", child1, meta["subagentSessionID"])
+	}
+	reqID, _ := asked.Properties["id"].(string)
+	replyReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/permission/"+reqID+"/reply", strings.NewReader(`{"reply":"once"}`))
+	replyRec := httptest.NewRecorder()
+	svc.replyRunnerPermission(replyRec, replyReq, reqID)
+	if replyRec.Code != http.StatusOK {
+		t.Fatalf("replyRunnerPermission status=%d body=%s", replyRec.Code, replyRec.Body.String())
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("expected nativePermissionHook to succeed after approval, got %v", err)
+	}
+
+	childAudit := svc.audit.list(child1, 10)
+	if len(childAudit) != 1 || childAudit[0].SessionID != parent.ID || childAudit[0].SubagentSessionID != child1 {
+		t.Fatalf("expected native subagent audit entry queryable by child ID, got %+v", childAudit)
+	}
+
+	// Completing the tool / ending subtask clears activeCallChild cleanly.
+	bridge.handleChildEvent(NativeEvent{Kind: NativeEventToolCompleted, ParentCallID: "call_task_1", CallID: "call_child1_bash", ToolName: "bash"}, nowMs+20)
+	bridge.handleChildEvent(NativeEvent{Kind: NativeEventSubtaskEnd, ParentCallID: "call_task_1"}, nowMs+30)
+	bridge.mu.Lock()
+	leaked := len(bridge.activeCallChild)
+	bridge.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("expected activeCallChild to be empty after subtask end, leaked=%d", leaked)
 	}
 }

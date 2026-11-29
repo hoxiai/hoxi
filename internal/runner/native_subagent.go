@@ -27,6 +27,8 @@ type nativeSubagentBridge struct {
 	lastParentChildID map[string]string         // parent CallID -> last child sessionId broadcast on parent task part
 	childMetaByID     map[string]map[string]any // parent CallID -> resolved child model/role metadata
 	childMutatedByID  map[string]bool           // parent CallID -> whether child started/ran a mutating tool
+	activeCallChild   map[string]string         // running child tool CallID -> child Hoxi session ID
+	callsByParent     map[string][]string       // parent CallID -> active child tool CallIDs
 }
 
 func newNativeSubagentBridge(svc *Service, parentSessionID, modelID string, tr *TurnTranslator) *nativeSubagentBridge {
@@ -42,7 +44,26 @@ func newNativeSubagentBridge(svc *Service, parentSessionID, modelID string, tr *
 		lastParentChildID: make(map[string]string),
 		childMetaByID:     make(map[string]map[string]any),
 		childMutatedByID:  make(map[string]bool),
+		activeCallChild:   make(map[string]string),
+		callsByParent:     make(map[string][]string),
 	}
+}
+
+func (b *nativeSubagentBridge) childSessionForToolCall(callID string) string {
+	cid := strings.TrimSpace(callID)
+	if b == nil || cid == "" {
+		return ""
+	}
+	b.mu.Lock()
+	subID := b.activeCallChild[cid]
+	b.mu.Unlock()
+	if subID != "" {
+		return subID
+	}
+	if b.tr != nil {
+		return b.tr.LookupSubagentSessionID("", cid)
+	}
+	return ""
 }
 
 func metaStr(meta map[string]any, key string) string {
@@ -192,13 +213,32 @@ func (b *nativeSubagentBridge) handleChildEvent(evt NativeEvent, nowMs int64) []
 		key := firstNonEmptyStr(evt.CallID, evt.PartID, fmt.Sprintf("tool_%d", nowMs))
 		runMeta := cloneGenericMap(evt.Metadata)
 		evts, childID = b.tr.StartChildTool(parentCallID, key, evt.CallID, evt.ToolName, evt.Input, runMeta, nowMs)
+		if cid := strings.TrimSpace(evt.CallID); cid != "" && childID != "" {
+			b.mu.Lock()
+			if _, exists := b.activeCallChild[cid]; !exists {
+				b.callsByParent[parentCallID] = append(b.callsByParent[parentCallID], cid)
+			}
+			b.activeCallChild[cid] = childID
+			b.mu.Unlock()
+		}
 
 	case NativeEventToolCompleted, NativeEventToolError:
 		isError := evt.Kind == NativeEventToolError
 		evts, childID = b.tr.FinishChildTool(parentCallID, evt.CallID, firstNonEmptyStr(evt.ErrorText, evt.Text), isError, evt.Step, toolMeta, nowMs)
+		if cid := strings.TrimSpace(evt.CallID); cid != "" {
+			b.mu.Lock()
+			delete(b.activeCallChild, cid)
+			b.mu.Unlock()
+		}
 
 	case NativeEventSubtaskEnd:
 		evts, childID = b.tr.CloseChildSession(parentCallID, strings.TrimSpace(evt.ErrorText) != "", nowMs)
+		b.mu.Lock()
+		for _, cid := range b.callsByParent[parentCallID] {
+			delete(b.activeCallChild, cid)
+		}
+		delete(b.callsByParent, parentCallID)
+		b.mu.Unlock()
 
 	default:
 		childID = b.tr.ChildSessionIDForKey(parentCallID)
@@ -250,5 +290,9 @@ func (b *nativeSubagentBridge) abandonAll(nowMs int64) []SSEEvent {
 	if b == nil || b.tr == nil {
 		return nil
 	}
+	b.mu.Lock()
+	clear(b.activeCallChild)
+	clear(b.callsByParent)
+	b.mu.Unlock()
 	return b.tr.AbandonTurn(nowMs)
 }
