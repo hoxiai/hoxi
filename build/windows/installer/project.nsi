@@ -215,26 +215,26 @@ Function HoxiQuickInstallPageCreate
     SetCtlColors $Dialog 0x1E293B 0xFFFFFF
     SetCtlColors $HWNDPARENT 0x1E293B 0xFFFFFF
 
-    # Top hero brand banner (stretched cleanly across top of card)
-    ${NSD_CreateBitmap} 0u 0u 100% 82u ""
+    # Top hero brand banner (full dot-matrix Hoxi wordmark on airy light gradient)
+    ${NSD_CreateBitmap} 0u 0u 100% 88u ""
     Pop $BannerCtrl
     ${NSD_SetStretchedImage} $BannerCtrl "$PLUGINSDIR\banner.bmp" $BannerBmp
 
-    # Product title & version
-    ${NSD_CreateLabel} 0u 88u 100% 20u "${INFO_PRODUCTNAME}  v${INFO_PRODUCTVERSION}"
+    # Subtitle tagline (primary statement beneath the dot-matrix Hoxi hero)
+    ${NSD_CreateLabel} 0u 92u 100% 15u "$(HOXI_SUBTITLE)"
     Pop $TitleLabel
     ${NSD_AddStyle} $TitleLabel ${SS_CENTER}
-    CreateFont $TitleFont "Microsoft YaHei UI" "15" "700"
+    CreateFont $TitleFont "Microsoft YaHei UI" "10" "400"
     SendMessage $TitleLabel ${WM_SETFONT} $TitleFont 1
-    SetCtlColors $TitleLabel 0x0F172A 0xFFFFFF
+    SetCtlColors $TitleLabel 0x334155 0xFFFFFF
 
-    # Subtitle tagline
-    ${NSD_CreateLabel} 0u 110u 100% 14u "$(HOXI_SUBTITLE)"
+    # Quiet version stamp anchored gently under the tagline
+    ${NSD_CreateLabel} 0u 109u 100% 13u "v${INFO_PRODUCTVERSION}"
     Pop $SubtitleLabel
     ${NSD_AddStyle} $SubtitleLabel ${SS_CENTER}
     CreateFont $SubtitleFont "Microsoft YaHei UI" "9" "400"
     SendMessage $SubtitleLabel ${WM_SETFONT} $SubtitleFont 1
-    SetCtlColors $SubtitleLabel 0x64748B 0xFFFFFF
+    SetCtlColors $SubtitleLabel 0x94A3B8 0xFFFFFF
 
     # Prominent centered 1-click "Install Now" button
     ${NSD_CreateButton} 102u 132u 126u 26u "$(HOXI_INSTALL_NOW)"
@@ -244,31 +244,31 @@ Function HoxiQuickInstallPageCreate
     ${NSD_OnClick} $InstallBtn HoxiOnClickInstallNow
 
     # Subtle bottom toggle for "Custom Options"
-    ${NSD_CreateButton} 125u 164u 80u 14u "$(HOXI_CUSTOM_COLLAPSED)"
+    ${NSD_CreateButton} 125u 165u 80u 14u "$(HOXI_CUSTOM_COLLAPSED)"
     Pop $CustomToggleBtn
     SendMessage $CustomToggleBtn ${WM_SETFONT} $SubtitleFont 1
     ${NSD_OnClick} $CustomToggleBtn HoxiOnToggleCustomOptions
 
     # Collapsible custom options drawer (hidden until user clicks "Custom Options")
-    ${NSD_CreateDirRequest} 28u 184u 222u 14u "$INSTDIR"
+    ${NSD_CreateDirRequest} 28u 185u 222u 14u "$INSTDIR"
     Pop $DirEdit
     SendMessage $DirEdit ${WM_SETFONT} $SubtitleFont 1
     ShowWindow $DirEdit ${SW_HIDE}
 
-    ${NSD_CreateBrowseButton} 254u 183u 48u 16u "$(HOXI_BROWSE_BTN)"
+    ${NSD_CreateBrowseButton} 254u 184u 48u 16u "$(HOXI_BROWSE_BTN)"
     Pop $BrowseBtn
     SendMessage $BrowseBtn ${WM_SETFONT} $SubtitleFont 1
     ${NSD_OnClick} $BrowseBtn HoxiOnClickBrowseDir
     ShowWindow $BrowseBtn ${SW_HIDE}
 
-    ${NSD_CreateCheckBox} 28u 203u 125u 12u "$(HOXI_OPT_DESKTOP)"
+    ${NSD_CreateCheckBox} 28u 204u 125u 12u "$(HOXI_OPT_DESKTOP)"
     Pop $DesktopShortcutCheck
     SendMessage $DesktopShortcutCheck ${WM_SETFONT} $SubtitleFont 1
     SetCtlColors $DesktopShortcutCheck 0x475569 0xFFFFFF
     ${NSD_SetState} $DesktopShortcutCheck $CreateDesktopShortcut
     ShowWindow $DesktopShortcutCheck ${SW_HIDE}
 
-    ${NSD_CreateCheckBox} 160u 203u 142u 12u "$(HOXI_OPT_PATH)"
+    ${NSD_CreateCheckBox} 160u 204u 142u 12u "$(HOXI_OPT_PATH)"
     Pop $AddPathCheck
     SendMessage $AddPathCheck ${WM_SETFONT} $SubtitleFont 1
     SetCtlColors $AddPathCheck 0x475569 0xFFFFFF
@@ -347,14 +347,14 @@ Function HoxiFinishPageCreate
     SetCtlColors $Dialog 0x1E293B 0xFFFFFF
     SetCtlColors $HWNDPARENT 0x1E293B 0xFFFFFF
 
-    ${NSD_CreateBitmap} 0u 0u 100% 82u ""
+    ${NSD_CreateBitmap} 0u 0u 100% 88u ""
     Pop $BannerCtrl
     ${NSD_SetStretchedImage} $BannerCtrl "$PLUGINSDIR\banner.bmp" $BannerBmp
 
-    ${NSD_CreateLabel} 0u 92u 100% 20u "$(HOXI_FINISH_TITLE)"
+    ${NSD_CreateLabel} 0u 94u 100% 18u "$(HOXI_FINISH_TITLE)"
     Pop $TitleLabel
     ${NSD_AddStyle} $TitleLabel ${SS_CENTER}
-    CreateFont $TitleFont "Microsoft YaHei UI" "15" "700"
+    CreateFont $TitleFont "Microsoft YaHei UI" "13" "700"
     SendMessage $TitleLabel ${WM_SETFONT} $TitleFont 1
     SetCtlColors $TitleLabel 0x0F172A 0xFFFFFF
 
