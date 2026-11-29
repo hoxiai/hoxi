@@ -15,6 +15,7 @@ import {
   desktopUpdater,
   errorMessageOf,
   fetchSystemRuntimeInfo,
+  formatDesktopReleaseNotes,
   getAcceleratedUpdateMirrorUrl,
   getGitHubUpdateMirrorUrl,
   isDesktopUpdateInstalling,
@@ -317,22 +318,24 @@ export function SystemRuntimeSettingsTab() {
         <Show when={desktopUpdater.result?.needUpdate && desktopUpdater.result}>
           {(res) => (
             <div class="px-5 py-4 bg-[var(--bg-panel)]/45 space-y-3">
-              <Show when={res().releaseNotes}>
-                <div class="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-inset)]/55 px-4 py-3 space-y-1.5">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[12px] font-semibold text-[var(--text-primary)]">
-                      {res().title || t("settings.updaterReleaseNotesTitle")}
-                    </span>
-                    <Show when={res().checkedAt}>
-                      <span class="font-mono text-[11px] text-[var(--text-faint)]">
-                        {new Date(res().checkedAt).toLocaleDateString()}
+              <Show when={formatDesktopReleaseNotes(res())}>
+                {(notes) => (
+                  <div class="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-inset)]/55 px-4 py-3 space-y-1.5">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[12px] font-semibold text-[var(--text-primary)]">
+                        {res().title || t("settings.updaterReleaseNotesTitle")}
                       </span>
-                    </Show>
+                      <Show when={res().checkedAt}>
+                        <span class="font-mono text-[11px] text-[var(--text-faint)]">
+                          {new Date(res().checkedAt).toLocaleDateString()}
+                        </span>
+                      </Show>
+                    </div>
+                    <div class="text-[12px] leading-relaxed text-[var(--text-secondary)] max-h-[160px] overflow-y-auto whitespace-pre-wrap font-sans">
+                      {notes()}
+                    </div>
                   </div>
-                  <div class="text-[12px] leading-relaxed text-[var(--text-secondary)] max-h-[160px] overflow-y-auto whitespace-pre-wrap font-sans">
-                    {res().releaseNotes}
-                  </div>
-                </div>
+                )}
               </Show>
 
               {/* Footer: SHA-256 verification badge + subtle manual download pills */}

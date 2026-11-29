@@ -197,7 +197,7 @@ test("opencode.lock pins every platform while release workflows ship lean sideca
   assert.match(nsisProject, /!insertmacro wails\.webview2runtime/);
   assert.match(nsisProject, /WriteRegStr SHCTX "Software\\Classes\\hoxi" "URL Protocol" ""/);
   assert.match(nsisProject, /DeleteRegKey SHCTX "Software\\Classes\\hoxi"/);
-  for (const bmp of ["banner.bmp", "header.bmp", "wizard.bmp"]) {
+  for (const bmp of ["banner.bmp", "btn_primary.bmp", "btn_secondary.bmp", "input_box.bmp", "divider.bmp", "chk_on.bmp", "chk_off.bmp", "header.bmp", "wizard.bmp"]) {
     const bmpPath = path.join(scripts, "../build/windows/installer", bmp);
     assert.equal(fs.existsSync(bmpPath), true, `Missing Windows installer asset: ${bmp}`);
     assert.equal(fs.readFileSync(bmpPath).subarray(0, 2).toString("ascii"), "BM");
@@ -1185,7 +1185,16 @@ test("Windows NSIS installer uses valid ASCII ${U+XXXX} escapes and compiles wit
   assert.equal(langStrings.get("HOXI_CUSTOM_COLLAPSED").LANG_ENGLISH, "Custom Options ▾");
   assert.equal(langStrings.get("HOXI_CUSTOM_EXPANDED").LANG_SIMPCHINESE, "收起选项 ▴");
   assert.equal(langStrings.get("HOXI_CUSTOM_EXPANDED").LANG_ENGLISH, "Hide Options ▴");
+  assert.equal(langStrings.get("HOXI_OPT_DIR_LABEL").LANG_SIMPCHINESE, "安装位置");
+  assert.equal(langStrings.get("HOXI_OPT_DIR_LABEL").LANG_ENGLISH, "Install Location");
   assert.equal(langStrings.get("HOXI_LAUNCH_NOW").LANG_SIMPCHINESE, "立即体验");
+  assert.equal(langStrings.get("HOXI_CLOSE_NOW").LANG_SIMPCHINESE, "完成并关闭");
+  assert.equal(langStrings.get("HOXI_CLOSE_NOW").LANG_ENGLISH, "Close");
+  assert.match(src, /dwmapi::DwmSetWindowAttribute\(p \$HWNDPARENT, i 33, \*i 2, i 4\)/);
+  assert.match(src, /dwmapi::DwmSetWindowAttribute\(p \$HWNDPARENT, i 35, \*i 0x00FFFFFF, i 4\)/);
+  assert.match(src, /uxtheme::SetWindowTheme\(p \$mui\.InstFilesPage\.ProgressBar, w "", w ""\)/);
+  assert.doesNotMatch(src, /\$\{NSD_CreateDirRequest\}/);
+  assert.doesNotMatch(src, /\$\{NSD_CreateCheckBox\}/);
 
   const makensisCandidates = [
     "makensis",
@@ -1202,7 +1211,7 @@ test("Windows NSIS installer uses valid ASCII ${U+XXXX} escapes and compiles wit
     fs.mkdirSync(tmpInst, { recursive: true });
     fs.mkdirSync(path.join(dir, "build", "bin"), { recursive: true });
     fs.copyFileSync(path.join(scripts, "../build/windows/icon.ico"), path.join(dir, "build/windows/icon.ico"));
-    for (const file of ["banner.bmp", "header.bmp", "wizard.bmp", "project.nsi"]) {
+    for (const file of ["banner.bmp", "btn_primary.bmp", "btn_secondary.bmp", "input_box.bmp", "divider.bmp", "chk_on.bmp", "chk_off.bmp", "header.bmp", "wizard.bmp", "project.nsi"]) {
       fs.copyFileSync(path.join(installerDir, file), path.join(tmpInst, file));
     }
     for (const notice of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
@@ -1278,4 +1287,32 @@ test("check-oss-hygiene.py passes on tracked host files and rejects secrets, pri
   assert.match(failRun.stderr, /\.ai\/STATE\.md:/);
   assert.match(failRun.stderr, /\.github\/workflows\/release\.yml:/);
   assert.match(failRun.stderr, /hardcoded personal home path for "privateuser"/);
+});
+
+test("releasePayload strips a leading heading that duplicates the release title", () => {
+  const deduped = releasePayload({
+    version: "0.7.9",
+    notes: "Hoxi Desktop v0.7.9\n\n本次更新\n- Fix A\n",
+    sha256: "a".repeat(64),
+    size: 1234,
+  });
+  assert.equal(deduped.locales.zh.title, "Hoxi Desktop v0.7.9");
+  assert.equal(deduped.locales.zh.body, "本次更新\n- Fix A");
+  assert.equal(deduped.locales.en.body, "本次更新\n- Fix A");
+
+  const markdownHeading = releasePayload({
+    version: "0.7.9",
+    notes: "# Hoxi Desktop v0.7.9\r\n\r\n- Fix B\r\n",
+    sha256: "a".repeat(64),
+    size: 1234,
+  });
+  assert.equal(markdownHeading.locales.zh.body, "- Fix B");
+
+  const titleOnly = releasePayload({
+    version: "0.7.9",
+    notes: "Hoxi Desktop v0.7.9",
+    sha256: "a".repeat(64),
+    size: 1234,
+  });
+  assert.equal(titleOnly.locales.zh.body, "Hoxi Desktop v0.7.9");
 });

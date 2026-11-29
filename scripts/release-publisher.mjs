@@ -21,6 +21,27 @@ function normalizeCdnVersionBase(cdnBaseUrl, version) {
   return `${clean}/v${version}`;
 }
 
+function normalizeHeadingLine(line) {
+  return String(line ?? "")
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/\s+#+$/, "")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+export function stripDuplicateReleaseTitle(notes, title) {
+  const raw = String(notes ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!raw) return "";
+  const normalizedTitle = normalizeHeadingLine(title);
+  if (!normalizedTitle) return raw;
+  const lines = raw.split("\n");
+  if (normalizeHeadingLine(lines[0]) !== normalizedTitle) return raw;
+  let start = 1;
+  while (start < lines.length && lines[start].trim() === "") start++;
+  return lines.slice(start).join("\n").trim();
+}
+
 function assetExtra(assetsMeta, name) {
   const entry = assetsMeta && typeof assetsMeta === "object" ? assetsMeta[name] : null;
   if (!entry || typeof entry !== "object") return {};
@@ -130,7 +151,7 @@ export function releasePayload({
     : undefined;
 
   const title = `Hoxi Desktop v${version}`;
-  const body = notes || title;
+  const body = stripDuplicateReleaseTitle(notes, title) || title;
   return {
     appKey: APP_KEY,
     appName: "Hoxi Desktop",

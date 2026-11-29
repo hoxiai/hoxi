@@ -70,6 +70,40 @@ export function getGitHubUpdateMirrorUrl(res: UpdateCheckResult | null | undefin
   return res.mirrors?.global || undefined;
 }
 
+function normalizeReleaseHeading(line: string): string {
+  return line
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/\s+#+$/, "")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+/**
+ * Removes a leading heading line from release notes when it duplicates the
+ * card/modal title (e.g. "Hoxi Desktop v0.7.9") so the version header is not
+ * rendered twice back-to-back.
+ */
+export function formatDesktopReleaseNotes(
+  res: Pick<UpdateCheckResult, "title" | "releaseNotes"> | null | undefined
+): string {
+  const raw = (res?.releaseNotes ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!raw) return "";
+  const normalizedTitle = normalizeReleaseHeading(res?.title ?? "");
+  if (!normalizedTitle) return raw;
+
+  const lines = raw.split("\n");
+  if (normalizeReleaseHeading(lines[0]) !== normalizedTitle) {
+    return raw;
+  }
+
+  let start = 1;
+  while (start < lines.length && lines[start].trim() === "") {
+    start++;
+  }
+  return lines.slice(start).join("\n").trim();
+}
+
 export function desktopUpdateActiveSourceLabel(): string {
   const src = (desktopUpdater.progress?.source || "").toLowerCase();
   if (src === "cn" || src === "cdn") return t("header.updateSourceCdnTag");

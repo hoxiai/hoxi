@@ -10,6 +10,7 @@ import {
   desktopUpdateProgressPercent,
   desktopUpdateSpeedEtaLabel,
   desktopUpdateStatusLabel,
+  formatDesktopReleaseNotes,
   formatUpdateSpeed,
   getAcceleratedUpdateMirrorUrl,
   getGitHubUpdateMirrorUrl,
@@ -352,5 +353,44 @@ describe("desktop update notification policy", () => {
       updaterAPI.install = oldInstall;
       setDesktopUpdater(saved);
     }
+  });
+
+  it("strips a leading release-notes line that duplicates the update title", () => {
+    assertEqual(
+      formatDesktopReleaseNotes({
+        title: "Hoxi Desktop v0.7.9",
+        releaseNotes: "Hoxi Desktop v0.7.9\n\nHighlights\n- Fixed updater layout\n",
+      }),
+      "Highlights\n- Fixed updater layout"
+    );
+    assertEqual(
+      formatDesktopReleaseNotes({
+        title: "Hoxi Desktop v0.7.9",
+        releaseNotes: "# hoxi  desktop v0.7.9 ##\r\n\r\n- Fix A\r\n  - Detail",
+      }),
+      "- Fix A\n  - Detail"
+    );
+    assertEqual(
+      formatDesktopReleaseNotes({
+        title: "Hoxi Desktop v0.7.9",
+        releaseNotes: "Hoxi Desktop v0.7.9",
+      }),
+      ""
+    );
+    assertEqual(
+      formatDesktopReleaseNotes({
+        title: "Hoxi Desktop v0.7.9",
+        releaseNotes: "Hoxi Desktop v0.7.9 — Highlight\n\n- Feature",
+      }),
+      "Hoxi Desktop v0.7.9 — Highlight\n\n- Feature"
+    );
+    assertEqual(
+      formatDesktopReleaseNotes({
+        title: "",
+        releaseNotes: "Hoxi Desktop v0.7.9\n\n- Feature",
+      }),
+      "Hoxi Desktop v0.7.9\n\n- Feature"
+    );
+    assertEqual(formatDesktopReleaseNotes(null), "");
   });
 });

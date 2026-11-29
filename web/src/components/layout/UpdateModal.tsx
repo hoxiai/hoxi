@@ -13,6 +13,7 @@ import {
   desktopUpdateProgressPercent,
   desktopUpdateSpeedEtaLabel,
   desktopUpdateStatusLabel,
+  formatDesktopReleaseNotes,
   getAcceleratedUpdateMirrorUrl,
   getGitHubUpdateMirrorUrl,
   isDesktopUpdateInstalling,
@@ -203,11 +204,11 @@ function UpdateDialog(props: { state: Accessor<PresenceState> }) {
           </Show>
 
           <div>
-            <div class="text-[11px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider mb-1.5">
+            <div class="text-[12px] font-semibold text-[var(--text-secondary)] mb-1.5">
               {updateResult()?.title || t("header.updateModalTitle")}
             </div>
             <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 p-3 text-[12px] leading-relaxed text-[var(--text-secondary)] font-sans whitespace-pre-wrap">
-              {updateResult()?.releaseNotes || t("header.updateReleaseNotesFallback")}
+              {formatDesktopReleaseNotes(updateResult()) || t("header.updateReleaseNotesFallback")}
             </div>
           </div>
         </div>
