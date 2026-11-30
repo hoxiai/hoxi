@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.10](docs/release-notes/v0.7.10.md) — 2026-11-30
+
+- **Modular Native Engine & Multi-Runtime Subagent Isolation**: Adopted the standalone `github.com/hoxiai/hoxi-agent v0.1.0` core module; aligned subagent lifecycle attribution, approval and question routing, doom-loop scoping, cross-turn wake guards, PascalCase `DeniedTools` matching, and parallel sibling file edit leases across Native, Claude Code, OpenCode, and Antigravity runtimes.
+- **Linux Bubblewrap Sandbox & Shell Approval Hardening**: Added a Linux `bubblewrap (bwrap)` OS sandbox backend with root scanning, symlink mount resolution, rename-escape pinning, XDG/1Password secret masking, and `PathScope` propagation; reduced read-only approval false positives and de-noised the approval popover while closing inline-write executor-chain bypasses and SQLite `fsdir`/`zipfile` masking gaps.
+- **Windows Borderless Installer, Sidebar Polish & Mobile Release Fixes**: Refreshed the Windows NSIS installer with a borderless dot-matrix branded UI, fixed Windows WebView2 zero-byte EOF asset reads, `https`/`app.wails.localhost` desktop origins, and duplicate updater release titles; decluttered the left sidebar, upgraded README dot-matrix brand and architecture diagrams, and restored the `ai.hoxi.remote` Android application ID and composer test stability in `mobile/`.
+
 ## [v0.7.9](docs/release-notes/v0.7.9.md) — 2026-11-29
 
 - **Approval Noise Reduction, Awaiting-Reply State & Workspace Polish**: Reduced unnecessary Full Trust approval prompts while preserving hard safety floors, added an in-place sidebar quick-review popover, introduced multilingual awaiting-reply session confirmation, desktop layer reclamation, 24h idle transcript eviction, and configurable auto-archive; unified default model and reasoning-effort reuse on new sessions, decluttered default composer controls with frecency ghost completion, and prioritized default/recent models in pickers.
