@@ -10,6 +10,7 @@ import 'package:hoxi/core/storage/storage_service.dart';
 import 'package:hoxi/features/ai_workspace/models/ai_dev_session.dart';
 import 'package:hoxi/features/ai_workspace/models/ai_session_state_info.dart';
 import 'package:hoxi/features/ai_workspace/models/code_instruction_options.dart';
+import 'package:hoxi/features/ai_workspace/models/code_session_flow.dart';
 import 'package:hoxi/features/ai_workspace/models/hoxi_pending_prompt_record.dart';
 import 'package:hoxi/features/ai_workspace/presentation/controllers/ai_composer_draft_helper.dart';
 import 'package:hoxi/features/ai_workspace/presentation/controllers/ai_workspace_controller.dart';
@@ -20,6 +21,12 @@ import 'package:hoxi/shared/utils/local_file_bridge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_ai_workspace_queue_repository.dart';
+
+class _ComposerTestWorkspaceRepo extends FakeAiWorkspaceQueueRepository {
+  @override
+  Future<CodeSessionFlow> getSessionFlow(int sessionId) async =>
+      CodeSessionFlow.fromJson(const <String, dynamic>{});
+}
 
 class _PendingLockWorkspaceController extends AiWorkspaceController {
   _PendingLockWorkspaceController(this._initial);
@@ -102,7 +109,7 @@ void main() {
     'AiChatScreen clears input, composing range, and draft immediately before network send completes, prevents double-tap duplicate queue, and preserves newly typed text',
     (tester) async {
       await initNode();
-      final repo = FakeAiWorkspaceQueueRepository();
+      final repo = _ComposerTestWorkspaceRepo();
       final sendCompleter = Completer<AiInstructionSendResult>();
       repo.pendingSendCompleter = sendCompleter;
       addTearDown(() => unawaited(repo.stream.close()));
@@ -163,6 +170,8 @@ void main() {
 
       // Completing the first send must NOT wipe the user's new draft text.
       expect(controller.text, '顺便补上单测');
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
     },
   );
 
@@ -170,7 +179,7 @@ void main() {
     'leaving AiChatScreen while send is in flight does not persist sent text back into session draft',
     (tester) async {
       await initNode();
-      final repo = FakeAiWorkspaceQueueRepository();
+      final repo = _ComposerTestWorkspaceRepo();
       final sendCompleter = Completer<AiInstructionSendResult>();
       repo.pendingSendCompleter = sendCompleter;
       addTearDown(() => unawaited(repo.stream.close()));
@@ -215,8 +224,11 @@ void main() {
 
       // Re-opening AiChatScreen shows a clean empty input box.
       await tester.pumpWidget(buildApp(const AiChatScreen()));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump();
       expect(findComposerField(tester).controller!.text, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
     },
   );
 
@@ -224,7 +236,7 @@ void main() {
     'definite send failure restores text only when composer is still empty, never overwriting newly typed text',
     (tester) async {
       await initNode();
-      final repo = FakeAiWorkspaceQueueRepository();
+      final repo = _ComposerTestWorkspaceRepo();
       addTearDown(() => unawaited(repo.stream.close()));
 
       final container = ProviderContainer(

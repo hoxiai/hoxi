@@ -318,7 +318,7 @@ func TestOpaqueShellCommandsRequireApprovalInAutoAndTrusted(t *testing.T) {
 }
 
 func TestFalsePositiveNoiseReductionPreservesHardFloors(t *testing.T) {
-	worktree := "/Users/hugh/code/hoxi/hoxi/.hoxi/worktrees/ses-fp"
+	worktree := "/Users/dev/code/hoxi/hoxi/.hoxi/worktrees/ses-fp"
 	autoPol := ApprovalPolicy{Mode: ApprovalModeAuto}
 	trustedPol := ApprovalPolicy{Mode: ApprovalModeTrusted}
 
