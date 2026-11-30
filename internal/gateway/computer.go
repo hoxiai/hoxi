@@ -337,6 +337,10 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			}
 			parsedMode = mode
 		}
+		if req.AutoApprove != nil && *req.AutoApprove && g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
+			writeJSONError(w, 403, "desktop_input_unavailable_in_unattended_mode")
+			return
+		}
 		if req.Paused != nil {
 			g.computer.Pause(scope, *req.Paused)
 			if *req.Paused {
@@ -344,10 +348,6 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.AutoApprove != nil {
-			if *req.AutoApprove && g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
-				writeJSONError(w, 403, "desktop_input_unavailable_in_unattended_mode")
-				return
-			}
 			if appID := strings.TrimSpace(req.AppID); appID != "" {
 				if !g.computer.SetAutoApproveForApp(scope, appID, *req.AutoApprove) {
 					writeJSONError(w, 409, "app_grant_changed_or_paused")

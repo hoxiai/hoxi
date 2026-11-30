@@ -384,8 +384,11 @@ func TestComputerGrantDefaultAutoApproveByApprovalMode(t *testing.T) {
 	if recUnattended.Code != http.StatusOK || strings.Contains(recUnattended.Body.String(), `"autoApprove":true`) || lastConfirm.AutoApprove {
 		t.Fatalf("unattended mode must force AutoApprove=false: code=%d body=%s confirm=%+v", recUnattended.Code, recUnattended.Body.String(), lastConfirm)
 	}
-	if enableUnattended := uiPost("pause", `{"autoApprove":true,"appID":"1:1"}`); enableUnattended.Code != http.StatusForbidden {
+	if enableUnattended := uiPost("pause", `{"paused":true,"autoApprove":true,"appID":"1:1"}`); enableUnattended.Code != http.StatusForbidden {
 		t.Fatalf("unattended mode must reject enabling AutoApprove: %d %s", enableUnattended.Code, enableUnattended.Body.String())
+	}
+	if cur := gw.computer.Current(computer.Scope{SessionID: created.ID, Directory: root}); cur == nil || cur.Paused || cur.AutoApprove {
+		t.Fatalf("rejected unattended /pause must not partially mutate grant state: %+v", cur)
 	}
 	remoteReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5420/api/hoxi/computer/pause"+query, strings.NewReader(`{"autoApprove":true,"appID":"1:1"}`))
 	remoteReq.Host = "127.0.0.1:5420"
