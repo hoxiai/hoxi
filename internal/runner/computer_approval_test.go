@@ -29,15 +29,17 @@ func TestComputerApprovalOnlyAcceptsDesktopOnceAndIsCancelable(t *testing.T) {
 	defer cancel()
 	done := make(chan bool, 1)
 	go func() {
-		allowed, _ := f.svc.RequestComputerApproval(ctx, "ses_agy_gate", f.dir, "Fixture", map[string]any{"action": "click"})
+		allowed, _ := f.svc.RequestComputerApproval(ctx, "ses_agy_gate", f.dir, "Fixture", "1:1", map[string]any{"action": "click"})
 		done <- allowed
 	}()
 	var id string
+	var pendingReq map[string]interface{}
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
 		f.svc.gate.mu.Lock()
 		for key, pending := range f.svc.gate.pending {
 			if permissionName(pending.req) == "hoxi_computer" {
 				id = key
+				pendingReq = pending.req
 			}
 		}
 		f.svc.gate.mu.Unlock()
@@ -48,6 +50,9 @@ func TestComputerApprovalOnlyAcceptsDesktopOnceAndIsCancelable(t *testing.T) {
 	}
 	if id == "" {
 		t.Fatal("computer action did not enter shared permission plane")
+	}
+	if firstString(pendingReq["directory"]) != f.dir || firstString(itemMetadata(pendingReq)["appID"]) != "1:1" {
+		t.Fatalf("expected computer approval to carry directory and appID, got %+v", pendingReq)
 	}
 	for _, reply := range []struct{ body, source string }{{`{"reply":"once","grantClass":true}`, "desktop"}, {`{"reply":"once"}`, "tunnel"}, {`{"reply":"always"}`, "tunnel"}} {
 		request := httptest.NewRequest("POST", "/api/hoxi/permission/"+id+"/reply", strings.NewReader(reply.body))
@@ -100,7 +105,7 @@ func TestComputerInputAlwaysWaitsForDesktopOnce(t *testing.T) {
 			defer cancel()
 			done := make(chan bool, 1)
 			go func() {
-				allowed, _ := f.svc.RequestComputerApproval(ctx, "ses_agy_gate", f.dir, "Fixture", map[string]any{"action": "type", "text": "rm -rf ~"})
+				allowed, _ := f.svc.RequestComputerApproval(ctx, "ses_agy_gate", f.dir, "Fixture", "1:1", map[string]any{"action": "type", "text": "rm -rf ~"})
 				done <- allowed
 			}()
 			id := waitComputerPending(t, f)

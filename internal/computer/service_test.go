@@ -314,7 +314,23 @@ func TestDesktopElementTargetingWindowBoundsAndLastAction(t *testing.T) {
 	if s.Current(scope).AutoApprove {
 		t.Fatal("expected SetAutoApprove on paused grant to be ignored")
 	}
+	if s.SetAutoApproveForApp(scope, "target", true) {
+		t.Fatal("expected SetAutoApproveForApp on paused grant to return false")
+	}
 	s.Pause(scope, false)
+	if s.SetAutoApproveForApp(scope, "other-app", true) || s.Current(scope).AutoApprove {
+		t.Fatal("expected SetAutoApproveForApp with mismatched appID to be rejected")
+	}
+	if !s.SetAutoApproveForApp(scope, "target", true) || !s.Current(scope).AutoApprove {
+		t.Fatal("expected SetAutoApproveForApp with matching appID to succeed")
+	}
+	s.SetAutoApprove(scope, false)
+	ver := s.AuthorizationVersion()
+	granted, err := s.AuthorizeConfirmedWithAutoApprove(context.Background(), scope, "target", ver, true)
+	if err != nil || !granted.AutoApprove || !s.Current(scope).AutoApprove {
+		t.Fatalf("expected AuthorizeConfirmedWithAutoApprove to atomically set AutoApprove=true, got %+v err=%v", granted, err)
+	}
+	s.SetAutoApprove(scope, false)
 
 	// Secure element should reject elementID targeting
 	f.secure = true

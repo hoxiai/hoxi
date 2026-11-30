@@ -11,7 +11,7 @@ import (
 func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 	g := &Gateway{computer: computer.New()}
 	g.SetComputerAgentToken("secret")
-	for _, path := range []string{"permissions", "apps", "state", "grant", "revoke", "pause", "stop", "action"} {
+	for _, path := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action"} {
 		request := httptest.NewRequest("POST", "http://127.0.0.1/api/hoxi/computer/"+path, strings.NewReader(`{}`))
 		request.Header.Set("Origin", "https://evil.example")
 		w := httptest.NewRecorder()
@@ -20,7 +20,7 @@ func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 			t.Fatal(path, "accepted hostile origin", w.Code)
 		}
 	}
-	for _, path := range []string{"permissions", "apps", "grant", "pause", "stop"} {
+	for _, path := range []string{"permissions", "apps", "active", "grant", "pause", "stop"} {
 		request := httptest.NewRequest("POST", "http://127.0.0.1/api/hoxi/computer/"+path, strings.NewReader(`{}`))
 		request.Header.Set("X-Hoxi-Agent", "true")
 		request.Header.Set("Authorization", "Bearer secret")

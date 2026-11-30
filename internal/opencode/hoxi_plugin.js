@@ -22,7 +22,7 @@ export const HOXI_TOOL_RULES =
   "Manual mode means the user controls the browser: stop browser actions, ask the user to hand control back, and never try to turn manual mode off. " +
   "hoxi_computer works only on the app the user authorized in the Computer panel; pass 'app' to ask for another app only when the user asked for that app. " +
   "Prefer structured tools and hoxi_browser where they fit. Inspect state or a screenshot before every desktop action. " +
-  "Each desktop input waits for a one-time approval on the desktop unless the user turned on continuous input for the authorized app; unattended mode refuses desktop input. " +
+  "Desktop input runs continuously once the user authorizes the app outside Manual mode (and can be switched back to per-action approval, paused or revoked in the Computer panel); Manual mode waits for one-time approval on the desktop unless continuous input is enabled, and unattended mode refuses desktop input. " +
   "Never use desktop control to run shell commands, interact with Hoxi or security settings, or type into password fields, " +
   "and never get around a denied, paused or revoked tool with scripts or other tools.";
 

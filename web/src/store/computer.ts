@@ -2,7 +2,9 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack } from "soli
 import {
   computerAPI,
   type ComputerApp,
+  type ComputerDispatchTier,
   type ComputerElement,
+  type ComputerExecutionMode,
   type ComputerGrant,
   type ComputerPermissionAction,
   type ComputerPermissions,
@@ -11,14 +13,131 @@ import {
   type ComputerSnapshot,
   type ComputerWindow,
 } from "../services/computer";
+export type { ComputerDispatchTier, ComputerExecutionMode };
 import { errorMessageOf } from "../services/http";
+import type { PermissionRequest } from "../services/sse-types";
+import { replyPermissionRequest, resolvePermissionDirectory } from "./approval-mode";
 import { workspace } from "./workspace-state";
 import { sessionDirectory } from "./session-query";
 import { cleanupUnusedNewSession, newIsolatedSession } from "./session-sandbox";
 import { locale, t } from "../i18n";
 
+const [computerGrantRevision, setComputerGrantRevision] = createSignal(0);
+
 export async function stopAllComputerControl(): Promise<void> {
   await computerAPI.stop(AbortSignal.timeout(5000));
+  setComputerGrantRevision((v) => v + 1);
+}
+
+export async function pauseComputerGrant(scope: ComputerScope, paused: boolean): Promise<ComputerGrant | null> {
+  const res = await computerAPI.pause(scope, paused, AbortSignal.timeout(5000));
+  setComputerGrantRevision((v) => v + 1);
+  return res.grant;
+}
+
+/**
+ * Monitors active computer grants across all sessions so the floating desktop
+ * status pill stays visible while background or foreground control is active.
+ */
+export function createActiveComputerGrantsMonitor() {
+  const [grants, setGrants] = createSignal<ComputerGrant[]>([]);
+  const [disabled, setDisabled] = createSignal(false);
+
+  createEffect(() => {
+    computerGrantRevision();
+    if (disabled()) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = true;
+
+    const schedule = (delayMs: number) => {
+      if (!active || abort.signal.aborted) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void poll(), delayMs);
+    };
+
+    async function poll() {
+      if (!active || abort.signal.aborted) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        schedule(3000);
+        return;
+      }
+      try {
+        const res = await computerAPI.active(abort.signal);
+        if (!active || abort.signal.aborted) return;
+        const list = Array.isArray(res.grants) ? res.grants : [];
+        setGrants(list);
+        schedule(list.length > 0 ? 900 : 3000);
+      } catch (err) {
+        if (!active || abort.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("403") || msg.includes("computer_use_is_desktop_only") || msg.includes("computer_ui_origin_required")) {
+          setGrants([]);
+          setDisabled(true);
+          return;
+        }
+        schedule(4000);
+      }
+    }
+
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void poll();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    void poll();
+    onCleanup(() => {
+      active = false;
+      clearTimeout(timer);
+      abort.abort();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    });
+  });
+
+  return grants;
+}
+
+export async function enableComputerAutoApproveForScope(
+  scope: ComputerScope,
+  appID?: string
+): Promise<ComputerGrant> {
+  const res = await computerAPI.setAutoApprove(
+    scope,
+    true,
+    AbortSignal.timeout(5000),
+    appID
+  );
+  if (!res.grant?.autoApprove) {
+    throw new Error("app_grant_changed_or_paused");
+  }
+  setComputerGrantRevision((v) => v + 1);
+  return res.grant;
+}
+
+/**
+ * Enables continuous input (`autoApprove`) for the currently authorized desktop
+ * app in this session and approves the pending `hoxi_computer` request once.
+ * Desktop-only: `/api/hoxi/computer/pause` rejects remote origins, blocks
+ * unattended mode, and verifies `metadata.appID` matches the live grant.
+ */
+export async function approveComputerContinuousInput(
+  req: PermissionRequest
+): Promise<void> {
+  const dir = resolvePermissionDirectory(req);
+  if (!req.sessionID || !dir) {
+    throw new Error("computer_session_scope_unavailable");
+  }
+  const appID =
+    typeof req.metadata?.appID === "string" && req.metadata.appID.trim()
+      ? req.metadata.appID.trim()
+      : undefined;
+  await enableComputerAutoApproveForScope({ sessionID: req.sessionID, directory: dir }, appID);
+  await replyPermissionRequest(req, "once");
 }
 
 export function resolveElementWindowBounds(
@@ -114,6 +233,23 @@ export function createComputerController() {
       connection.abort.abort();
       if (current === connection) current = null;
     });
+  });
+
+  createEffect(() => {
+    const rev = computerGrantRevision();
+    if (rev === 0) return;
+    const connection = current;
+    if (!connection?.scope || !valid(connection)) return;
+    const snapRev = connection.revision;
+    void computerAPI
+      .state(connection.scope, connection.abort.signal)
+      .then((state) => {
+        if (valid(connection) && connection.revision === snapRev) {
+          setGrant(state.grant);
+          if (!state.grant || state.grant.paused) setSnapshot(null);
+        }
+      })
+      .catch(() => {});
   });
 
   const filteredApps = createMemo(() => {
@@ -228,6 +364,7 @@ export function createComputerController() {
         setGrant(next.grant);
         setSnapshot(null);
         setWindowID("");
+        setComputerGrantRevision((v) => v + 1);
       }
     } catch (err) {
       if (createdSessionID) {
@@ -255,6 +392,7 @@ export function createComputerController() {
             ? await computerAPI.revoke(connection.scope, connection.abort.signal)
             : await computerAPI.pause(connection.scope, !grant()?.paused, connection.abort.signal);
         if (valid(connection) && connection.revision === revision) setGrant(next.grant);
+        setComputerGrantRevision((v) => v + 1);
       }
     } catch (err) {
       if (valid(connection) && connection.revision === revision) report(err);
@@ -273,6 +411,44 @@ export function createComputerController() {
         connection.abort.signal
       );
       if (valid(connection) && connection.revision === revision) setGrant(next.grant);
+      setComputerGrantRevision((v) => v + 1);
+    } catch (err) {
+      if (valid(connection) && connection.revision === revision) report(err);
+    }
+  }
+  async function setExecutionMode(mode: ComputerExecutionMode) {
+    const connection = current,
+      activeGrant = grant();
+    if (!connection?.scope || !valid(connection) || !activeGrant || busy()) return;
+    if ((activeGrant.executionMode ?? "auto") === mode) return;
+    const revision = ++connection.revision;
+    setError("");
+    try {
+      const next = await computerAPI.setExecutionMode(
+        connection.scope,
+        mode,
+        connection.abort.signal
+      );
+      if (valid(connection) && connection.revision === revision) setGrant(next.grant);
+      setComputerGrantRevision((v) => v + 1);
+    } catch (err) {
+      if (valid(connection) && connection.revision === revision) report(err);
+    }
+  }
+  async function toggleYieldToUser() {
+    const connection = current,
+      activeGrant = grant();
+    if (!connection?.scope || !valid(connection) || !activeGrant || busy()) return;
+    const revision = ++connection.revision;
+    setError("");
+    try {
+      const next = await computerAPI.setYieldToUser(
+        connection.scope,
+        !(activeGrant.yieldToUser ?? true),
+        connection.abort.signal
+      );
+      if (valid(connection) && connection.revision === revision) setGrant(next.grant);
+      setComputerGrantRevision((v) => v + 1);
     } catch (err) {
       if (valid(connection) && connection.revision === revision) report(err);
     }
@@ -352,6 +528,11 @@ export function createComputerController() {
       accessibility_inspection_unavailable: "computer.errorAccessibilityInspectionUnavailable",
       computer_ui_origin_required: "computer.errorUiOriginRequired",
       computer_use_requires_registered_session: "computer.errorRegisteredSessionRequired",
+      user_active_foreground_deferred: "computer.errorUserActiveDeferred",
+      action_not_supported_in_background_mode: "computer.errorBackgroundUnsupported",
+      background_mode_requires_foreground: "computer.errorBackgroundUnsupported",
+      target_window_occluded: "computer.errorWindowOccluded",
+      secure_field_requires_manual_input: "computer.errorSecureField",
     } as const;
     const code = (Object.keys(known) as Array<keyof typeof known>).find((value) => raw.includes(value));
     return code ? t(known[code]) : raw;
@@ -392,6 +573,8 @@ export function createComputerController() {
     authorize,
     updateAccess,
     toggleAutoApprove,
+    setExecutionMode,
+    toggleYieldToUser,
     inspect,
   };
 }

@@ -4,6 +4,10 @@ export const approval = {
   title: "Approval Required",
   allowOnce: "Allow Once",
   allowAlways: "Always Allow (Session)",
+  allowComputerContinuous: "Enable Continuous Input",
+  allowComputerContinuousApp: "Continuous Input ({app})",
+  allowComputerContinuousScope:
+    "Skip per-action prompts for this authorized app until paused, switched, or revoked in the Computer panel",
   reject: "Reject",
   rejectWithFeedback: "Reject with Note",
   rejectFeedbackPlaceholder:

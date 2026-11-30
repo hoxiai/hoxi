@@ -561,7 +561,7 @@ export function collectActionableAttentionItems(
   return items;
 }
 
-function resolvePermissionDirectory(req: PermissionRequest): string | undefined {
+export function resolvePermissionDirectory(req: PermissionRequest): string | undefined {
   const explicit = approvalRequestDirectory(req);
   if (explicit) return explicit;
   const rootID = resolveRootSessionID(req.sessionID) || req.sessionID;

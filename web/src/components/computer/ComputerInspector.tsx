@@ -17,9 +17,30 @@ import {
   Square,
   XCircle,
 } from "lucide-solid";
-import { createComputerController } from "../../store/workspace";
+import {
+  createComputerController,
+  type ComputerDispatchTier,
+  type ComputerExecutionMode,
+} from "../../store/workspace";
 import { t } from "../../i18n";
 import ComputerSnapshotView from "./ComputerSnapshotView";
+
+const EXECUTION_MODES: ReadonlyArray<{
+  id: ComputerExecutionMode;
+  labelKey: "computer.modeAuto" | "computer.modeBackground" | "computer.modeForeground";
+  hintKey: "computer.modeAutoHint" | "computer.modeBackgroundHint" | "computer.modeForegroundHint";
+}> = [
+  { id: "auto", labelKey: "computer.modeAuto", hintKey: "computer.modeAutoHint" },
+  { id: "background", labelKey: "computer.modeBackground", hintKey: "computer.modeBackgroundHint" },
+  { id: "foreground", labelKey: "computer.modeForeground", hintKey: "computer.modeForegroundHint" },
+];
+
+function dispatchTierLabel(tier?: ComputerDispatchTier): string {
+  if (tier === "semantic") return t("computer.tierSemantic");
+  if (tier === "background") return t("computer.tierBackground");
+  if (tier === "foreground") return t("computer.tierForeground");
+  return "";
+}
 
 export default function ComputerInspector() {
   const control = createComputerController();
@@ -371,7 +392,13 @@ export default function ComputerInspector() {
                   <div class="flex items-center gap-1.5 min-w-0">
                     <span
                       class={`inline-block h-2 w-2 rounded-full shrink-0 ${
-                        grant().paused ? "bg-[var(--warn-text)]" : "bg-[var(--ok-text)]"
+                        grant().paused
+                          ? "bg-[var(--warn-text)]"
+                          : grant().yieldingToUser
+                            ? "bg-[var(--warn-text)] animate-pulse"
+                            : grant().inFlight
+                              ? "bg-[var(--accent-primary)] animate-pulse"
+                              : "bg-[var(--ok-text)]"
                       }`}
                     />
                     <p
@@ -381,11 +408,25 @@ export default function ComputerInspector() {
                     >
                       {grant().app.name}
                       <span class="ml-1 font-normal text-[11px] text-[var(--text-muted)]">
-                        · {t(grant().paused ? "computer.paused" : "computer.authorized")}
+                        ·{" "}
+                        {grant().paused
+                          ? t("computer.paused")
+                          : grant().yieldingToUser
+                            ? t("computer.statusYielding")
+                            : grant().inFlight && grant().inFlightAction
+                              ? t("computer.statusRunningAction", {
+                                  action: grant().inFlightAction ?? "",
+                                })
+                              : t("computer.authorized")}
                       </span>
                     </p>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
+                    <Show when={grant().lastDispatchTier}>
+                      <span class="rounded bg-[var(--bg-panel)]/80 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                        {dispatchTierLabel(grant().lastDispatchTier)}
+                      </span>
+                    </Show>
                     <Show when={grant().lastAction}>
                       <span
                         class="rounded bg-[var(--bg-panel)]/80 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
@@ -469,33 +510,100 @@ export default function ComputerInspector() {
                   </button>
                 </div>
 
-                {/* Single-Row Continuous Input Toggle */}
-                <div class="border-t border-[var(--border-subtle)]/50 pt-2 space-y-1">
-                  <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
-                    <span
-                      class={`inline-flex items-center gap-1 text-[11.5px] ${
-                        grant().autoApprove
-                          ? "font-medium text-[var(--accent-primary)]"
-                          : "text-[var(--text-secondary)]"
-                      }`}
-                      title={t("computer.autoApproveHint")}
+                {/* Execution Mode & User-Idle Yield */}
+                <div class="border-t border-[var(--border-subtle)]/50 pt-2 space-y-2">
+                  <div class="space-y-1">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-[11px] font-medium text-[var(--text-secondary)]">
+                        {t("computer.executionMode")}
+                      </span>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label={t("computer.executionMode")}
+                      class="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-inset)]/70 p-0.5"
                     >
-                      <span>{t("computer.autoApprove")}</span>
-                      <Info size={11} class="text-[var(--text-faint)] shrink-0" />
-                    </span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      checked={Boolean(grant().autoApprove)}
-                      disabled={grant().paused || control.busy()}
-                      onChange={() => void control.toggleAutoApprove()}
-                      class="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:cursor-not-allowed"
-                    />
-                  </label>
-                  <Show when={grant().autoApprove}>
-                    <p class="text-[10.5px] text-[var(--text-muted)]">
-                      {t("computer.autoApproveActiveNote")}
+                      <For each={EXECUTION_MODES}>
+                        {(item) => {
+                          const active = () => (grant().executionMode ?? "auto") === item.id;
+                          return (
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={active()}
+                              title={t(item.hintKey)}
+                              disabled={control.busy()}
+                              onClick={() => void control.setExecutionMode(item.id)}
+                              class={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                active()
+                                  ? "bg-[var(--bg-panel)] text-[var(--accent-primary)] shadow-sm"
+                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {t(item.labelKey)}
+                            </button>
+                          );
+                        }}
+                      </For>
+                    </div>
+                    <p class="text-[10.5px] leading-snug text-[var(--text-muted)]">
+                      {t(
+                        EXECUTION_MODES.find(
+                          (item) => item.id === (grant().executionMode ?? "auto")
+                        )?.hintKey ?? "computer.modeAutoHint"
+                      )}
                     </p>
+                  </div>
+
+                  {/* Single-Row Continuous Input Toggle */}
+                  <div class="space-y-1">
+                    <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                      <span
+                        class={`inline-flex items-center gap-1 text-[11.5px] ${
+                          grant().autoApprove
+                            ? "font-medium text-[var(--accent-primary)]"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                        title={t("computer.autoApproveHint")}
+                      >
+                        <span>{t("computer.autoApprove")}</span>
+                        <Info size={11} class="text-[var(--text-faint)] shrink-0" />
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={Boolean(grant().autoApprove)}
+                        disabled={grant().paused || control.busy()}
+                        onChange={() => void control.toggleAutoApprove()}
+                        class="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:cursor-not-allowed"
+                      />
+                    </label>
+                    <Show when={grant().autoApprove}>
+                      <p class="text-[10.5px] text-[var(--text-muted)]">
+                        {t("computer.autoApproveActiveNote")}
+                      </p>
+                    </Show>
+                  </div>
+
+                  {/* User-Idle Yield Toggle (relevant when foreground fallback can run) */}
+                  <Show when={(grant().executionMode ?? "auto") !== "background"}>
+                    <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                      <span
+                        class="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)]"
+                        title={t("computer.yieldToUserHint")}
+                      >
+                        <span>{t("computer.yieldToUser")}</span>
+                        <Info size={11} class="text-[var(--text-faint)] shrink-0" />
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={grant().yieldToUser ?? true}
+                        disabled={control.busy()}
+                        onChange={() => void control.toggleYieldToUser()}
+                        class="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:cursor-not-allowed"
+                      />
+                    </label>
                   </Show>
                 </div>
               </div>

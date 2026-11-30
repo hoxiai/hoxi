@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 	"unsafe"
 )
 
@@ -44,8 +45,13 @@ func nativeCall(ctx context.Context, operation string, payload any, out any) err
 		return err
 	}
 	if status.Error != "" {
-		if status.Error == errNoVisibleTargetWindow.Error() {
+		switch status.Error {
+		case errNoVisibleTargetWindow.Error():
 			return errNoVisibleTargetWindow
+		case ErrSemanticUnsupported.Error():
+			return ErrSemanticUnsupported
+		case ErrBackgroundUnsupported.Error():
+			return ErrBackgroundUnsupported
 		}
 		return errors.New(status.Error)
 	}
@@ -77,4 +83,23 @@ func (nativeBackend) Inspect(ctx context.Context, app App, window string, image 
 func (nativeBackend) Input(ctx context.Context, app App, window Window, action Action) error {
 	key, _ := ParseKey(action.Key)
 	return nativeCall(ctx, "input", map[string]any{"pid": app.PID, "windowID": window.ID, "action": action, "key": key, "expectedBounds": window.Bounds}, nil)
+}
+func (nativeBackend) SemanticInput(ctx context.Context, app App, window Window, element Element, action Action) error {
+	return nativeCall(ctx, "semantic_input", map[string]any{"pid": app.PID, "windowID": window.ID, "action": action, "element": element, "expectedBounds": window.Bounds}, nil)
+}
+func (nativeBackend) BackgroundInput(ctx context.Context, app App, window Window, element Element, action Action) error {
+	key, _ := ParseKey(action.Key)
+	return nativeCall(ctx, "background_input", map[string]any{"pid": app.PID, "windowID": window.ID, "action": action, "element": element, "key": key, "expectedBounds": window.Bounds}, nil)
+}
+func (nativeBackend) UserIdleDuration(ctx context.Context) (time.Duration, error) {
+	var res struct {
+		IdleMs int64 `json:"idleMs"`
+	}
+	if err := nativeCall(ctx, "user_idle", nil, &res); err != nil {
+		return 0, err
+	}
+	if res.IdleMs < 0 {
+		res.IdleMs = 0
+	}
+	return time.Duration(res.IdleMs) * time.Millisecond, nil
 }

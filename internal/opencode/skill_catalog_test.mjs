@@ -108,7 +108,8 @@ test("plugin rewrites the catalog from Hoxi's decisions, stays stable and guards
   await t.test("desktop input rules match the real approval gate", async () => {
     const system = [systemWith(upstreamCatalog(SKILLS))];
     await transform(system);
-    assert.match(system[1], /one-time approval on the desktop unless the user turned on continuous input/);
+    assert.match(system[1], /runs continuously once the user authorizes the app outside Manual mode/);
+    assert.match(system[1], /Manual mode waits for one-time approval on the desktop unless continuous input is enabled/);
     assert.match(system[1], /unattended mode refuses desktop input/);
     assert.ok(!system[1].includes("Every input waits"), "the contradicting wording is gone");
   });

@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -27,14 +26,16 @@ type Scope struct {
 	Directory string `json:"directory"`
 }
 type Permissions struct {
-	Supported       bool   `json:"supported"`
-	Platform        string `json:"platform"`
-	Accessibility   bool   `json:"accessibility"`
-	ScreenRecording bool   `json:"screenRecording"`
-	ForegroundOnly  bool   `json:"foregroundOnly"`
-	AppName         string `json:"appName,omitempty"`
-	BundleID        string `json:"bundleID,omitempty"`
-	AppPath         string `json:"appPath,omitempty"`
+	Supported         bool   `json:"supported"`
+	Platform          string `json:"platform"`
+	Accessibility     bool   `json:"accessibility"`
+	ScreenRecording   bool   `json:"screenRecording"`
+	ForegroundOnly    bool   `json:"foregroundOnly"`
+	SemanticSupported bool   `json:"semanticSupported,omitempty"`
+	BackgroundInput   bool   `json:"backgroundInput,omitempty"`
+	AppName           string `json:"appName,omitempty"`
+	BundleID          string `json:"bundleID,omitempty"`
+	AppPath           string `json:"appPath,omitempty"`
 }
 type App struct {
 	ID       string `json:"id"`
@@ -99,13 +100,19 @@ type Action struct {
 	Clear         bool    `json:"clear,omitempty"`
 }
 type Grant struct {
-	App          App    `json:"app"`
-	Scope        Scope  `json:"scope"`
-	Paused       bool   `json:"paused"`
-	Active       bool   `json:"active"`
-	AutoApprove  bool   `json:"autoApprove,omitempty"`
-	LastAction   string `json:"lastAction,omitempty"`
-	LastActionAt int64  `json:"lastActionAt,omitempty"`
+	App              App           `json:"app"`
+	Scope            Scope         `json:"scope"`
+	Paused           bool          `json:"paused"`
+	Active           bool          `json:"active"`
+	AutoApprove      bool          `json:"autoApprove,omitempty"`
+	ExecutionMode    ExecutionMode `json:"executionMode,omitempty"`
+	YieldToUser      bool          `json:"yieldToUser,omitempty"`
+	LastAction       string        `json:"lastAction,omitempty"`
+	LastActionAt     int64         `json:"lastActionAt,omitempty"`
+	LastDispatchTier string        `json:"lastDispatchTier,omitempty"`
+	InFlight         bool          `json:"inFlight,omitempty"`
+	InFlightAction   string        `json:"inFlightAction,omitempty"`
+	YieldingToUser   bool          `json:"yieldingToUser,omitempty"`
 }
 type Backend interface {
 	Permissions(context.Context, string) (Permissions, error)
@@ -136,14 +143,18 @@ type sessionGrant struct {
 	stateCh      chan struct{}
 }
 type Service struct {
-	mu             sync.Mutex
-	operation      chan struct{}
-	backend        Backend
-	grants         map[Scope]*sessionGrant
-	generation     uint64
-	now            func() time.Time
-	postInputDelay time.Duration
-	stepDelay      time.Duration
+	mu                        sync.Mutex
+	operation                 chan struct{}
+	backend                   Backend
+	grants                    map[Scope]*sessionGrant
+	generation                uint64
+	now                       func() time.Time
+	postInputDelay            time.Duration
+	stepDelay                 time.Duration
+	lastSyntheticForegroundAt time.Time
+	userIdleThreshold         time.Duration
+	userYieldTimeout          time.Duration
+	userIdlePollInterval      time.Duration
 }
 
 func New() *Service {
@@ -208,13 +219,16 @@ func (s *Service) AuthorizationVersion() uint64 {
 	return s.generation
 }
 func (s *Service) Authorize(ctx context.Context, scope Scope, appID string) (*Grant, error) {
-	return s.authorize(ctx, scope, appID, nil)
+	return s.authorize(ctx, scope, appID, nil, false)
 }
 
 // AuthorizeConfirmed atomically rejects confirmations superseded by a stop,
 // revoke, pause or another grant, including while native permission checks ran.
 func (s *Service) AuthorizeConfirmed(ctx context.Context, scope Scope, appID string, version uint64) (*Grant, error) {
-	return s.authorize(ctx, scope, appID, &version)
+	return s.authorize(ctx, scope, appID, &version, false)
+}
+func (s *Service) AuthorizeConfirmedWithAutoApprove(ctx context.Context, scope Scope, appID string, version uint64, autoApprove bool) (*Grant, error) {
+	return s.authorize(ctx, scope, appID, &version, autoApprove)
 }
 func (s *Service) ResolveApp(ctx context.Context, query string) (*App, error) {
 	q := strings.TrimSpace(query)
@@ -254,7 +268,7 @@ func (s *Service) ResolveApp(ctx context.Context, query string) (*App, error) {
 	}
 	return nil, errors.New("target_app_not_allowed")
 }
-func (s *Service) authorize(ctx context.Context, scope Scope, appID string, version *uint64) (*Grant, error) {
+func (s *Service) authorize(ctx context.Context, scope Scope, appID string, version *uint64, autoApprove bool) (*Grant, error) {
 	target, err := s.ResolveApp(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -294,7 +308,19 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 		}
 	}
 	s.generation++
-	grant := &sessionGrant{Grant: Grant{App: *target, Scope: scope, Active: true}, generation: s.generation, observations: make(map[string]observation), stateCh: make(chan struct{})}
+	grant := &sessionGrant{
+		Grant: Grant{
+			App:           *target,
+			Scope:         scope,
+			Active:        true,
+			AutoApprove:   autoApprove,
+			ExecutionMode: ExecutionModeAuto,
+			YieldToUser:   true,
+		},
+		generation:   s.generation,
+		observations: make(map[string]observation),
+		stateCh:      make(chan struct{}),
+	}
 	s.grants[scope] = grant
 	copy := grant.Grant
 	return &copy, nil
@@ -317,14 +343,20 @@ func (s *Service) Pause(scope Scope, paused bool) {
 	}
 }
 func (s *Service) SetAutoApprove(scope Scope, enabled bool) {
+	s.SetAutoApproveForApp(scope, "", enabled)
+}
+func (s *Service) SetAutoApproveForApp(scope Scope, appID string, enabled bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if grant := s.grants[scope]; grant != nil && !grant.Paused {
-		grant.AutoApprove = enabled
-		if !enabled && grant.autoInput && grant.cancel != nil {
-			grant.cancel()
-		}
+	grant := s.grants[scope]
+	if grant == nil || grant.Paused || (appID != "" && grant.App.ID != appID) {
+		return false
 	}
+	grant.AutoApprove = enabled
+	if !enabled && grant.autoInput && grant.cancel != nil {
+		grant.cancel()
+	}
+	return true
 }
 func (s *Service) Revoke(scope Scope) {
 	s.mu.Lock()
@@ -592,6 +624,8 @@ func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
 // the application accepted the input or achieved the user's goal.
 type InputReceipt struct {
 	InputStatus       string    `json:"inputStatus"`
+	DispatchTier      string    `json:"dispatchTier,omitempty"`
+	FallbackReason    string    `json:"fallbackReason,omitempty"`
 	ObservationStatus string    `json:"observationStatus"`
 	ObservationError  string    `json:"observationError,omitempty"`
 	Snapshot          *Snapshot `json:"-"`
@@ -636,8 +670,13 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 	op, cancel := context.WithCancel(ctx)
 	grant.cancel = cancel
 	grant.autoInput = requiresAutoApprove
+	grant.InFlight = true
+	grant.InFlightAction = a.Action
+	grant.YieldingToUser = false
 	clear(grant.observations)
 	target := grant.App
+	mode := grant.ExecutionMode
+	yieldToUser := grant.YieldToUser
 	epoch := grantEpoch{grant, grant.generation}
 	s.mu.Unlock()
 	defer func() {
@@ -645,6 +684,9 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 		s.mu.Lock()
 		grant.cancel = nil
 		grant.autoInput = false
+		grant.InFlight = false
+		grant.InFlightAction = ""
+		grant.YieldingToUser = false
 		s.mu.Unlock()
 	}()
 	if err := s.alive(op, target); err != nil {
@@ -672,21 +714,27 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 	if err := op.Err(); err != nil {
 		return err
 	}
-	if receipt != nil {
-		receipt.InputStatus = "uncertain"
-		receipt.ObservationStatus = "not_attempted"
+	markUncertain := func() {
+		if receipt != nil {
+			receipt.InputStatus = "uncertain"
+			receipt.ObservationStatus = "not_attempted"
+		}
 	}
-	if err := s.sendInput(op, target, window, a, element); err != nil {
+	tier, fallbackReason, err := s.dispatchAction(op, scope, epoch, target, window, a, element, mode, yieldToUser, markUncertain)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	if epoch.matches(s.grants[scope]) {
 		grant.LastAction = a.Action
 		grant.LastActionAt = s.now().UnixMilli()
+		grant.LastDispatchTier = tier
 	}
 	s.mu.Unlock()
 	if receipt != nil {
 		receipt.InputStatus = "dispatched"
+		receipt.DispatchTier = tier
+		receipt.FallbackReason = fallbackReason
 		receipt.ObservationStatus = "unavailable"
 		if err := sleepContext(op, s.postInputDelay); err != nil {
 			receipt.ObservationError = err.Error()
@@ -695,92 +743,6 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 		} else {
 			receipt.ObservationStatus = "observed"
 			receipt.Snapshot = &snapshot
-		}
-	}
-	return nil
-}
-
-func (s *Service) sendInput(op context.Context, target App, window Window, a Action, element Element) error {
-	verifyFocus := func(valueMayChange bool) error {
-		if a.Action != "type" || a.ElementID == 0 {
-			return op.Err()
-		}
-		snapshot, err := s.backend.Inspect(op, target, window.ID, false)
-		if err != nil {
-			return err
-		}
-		if err := validateTypeFocus(snapshot, window, element, valueMayChange); err != nil {
-			return err
-		}
-		return op.Err()
-	}
-	if a.Action == "type" && (a.ElementID > 0 || a.PointProvided || a.X > 0 || a.Y > 0) {
-		clickAction := Action{
-			Action:        "click",
-			ObservationID: a.ObservationID,
-			WindowID:      a.WindowID,
-			X:             a.X,
-			Y:             a.Y,
-			Button:        "left",
-			ClickCount:    1,
-		}
-		if err := s.backend.Input(op, target, window, clickAction); err != nil {
-			return fmt.Errorf("computer_input: %w", err)
-		}
-		if err := sleepContext(op, s.stepDelay); err != nil {
-			return err
-		}
-	}
-	if a.Action == "type" && a.Clear {
-		for _, chord := range []string{selectAllChord(), "Backspace"} {
-			if err := verifyFocus(false); err != nil {
-				return err
-			}
-			clearAction := Action{
-				Action:        "key",
-				ObservationID: a.ObservationID,
-				WindowID:      a.WindowID,
-				Key:           chord,
-			}
-			if err := s.backend.Input(op, target, window, clearAction); err != nil {
-				return fmt.Errorf("computer_input: %w", err)
-			}
-			if err := sleepContext(op, s.stepDelay); err != nil {
-				return err
-			}
-		}
-	}
-	if err := verifyFocus(a.Clear); err != nil {
-		return err
-	}
-	if a.Action == "type" && a.Key != "" {
-		typeAction := a
-		typeAction.Key = ""
-		typeAction.Clear = false
-		if err := s.backend.Input(op, target, window, typeAction); err != nil {
-			return fmt.Errorf("computer_input: %w", err)
-		}
-		if err := sleepContext(op, s.stepDelay); err != nil {
-			return err
-		}
-		if err := verifyFocus(true); err != nil {
-			return err
-		}
-		keyAction := Action{
-			Action:        "key",
-			ObservationID: a.ObservationID,
-			WindowID:      a.WindowID,
-			Key:           a.Key,
-		}
-		if err := s.backend.Input(op, target, window, keyAction); err != nil {
-			return fmt.Errorf("computer_input: %w", err)
-		}
-	} else {
-		if a.Action == "type" {
-			a.Clear = false
-		}
-		if err := s.backend.Input(op, target, window, a); err != nil {
-			return fmt.Errorf("computer_input: %w", err)
 		}
 	}
 	return nil

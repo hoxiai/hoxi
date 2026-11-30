@@ -46,6 +46,119 @@ if ($request.operation -eq 'focused') {
   @{ secure = [bool]$focused.Current.IsPassword } | ConvertTo-Json -Compress
   exit
 }
+if ($request.operation -eq 'semantic') {
+  $targetSpec = $request.element
+  $act = $request.action
+  if ($null -eq $targetSpec -or $null -eq $act) {
+    @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress
+    exit
+  }
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $script:semVisited = 0
+  $script:semMatched = $null
+  $script:semCount = 0
+  $script:semSecure = $false
+  $script:semDisabled = $false
+  $maxSemVisited = 4000
+  $wantRole = [string]$targetSpec.role
+  $wantName = [string]$targetSpec.name
+  $wantNative = [string]$targetSpec.nativeID
+  $wantBounds = $targetSpec.bounds
+  function Find-Semantic($element, [int]$depth) {
+    if ($null -eq $element -or $script:semSecure -or $script:semCount -gt 1 -or $depth -gt 32 -or $script:semVisited -ge $maxSemVisited) { return }
+    $script:semVisited++
+    try {
+      $current = $element.Current
+      if ($current.ProcessId -ne [int]$request.process) { return }
+      $bounds = $current.BoundingRectangle
+      if (-not $bounds.IsEmpty -and $null -ne $wantBounds) {
+        $sameRect = ([Math]::Abs($bounds.X - [double]$wantBounds.x) -le 2.0) -and
+                    ([Math]::Abs($bounds.Y - [double]$wantBounds.y) -le 2.0) -and
+                    ([Math]::Abs($bounds.Width - [double]$wantBounds.width) -le 2.0) -and
+                    ([Math]::Abs($bounds.Height - [double]$wantBounds.height) -le 2.0)
+        if ($sameRect) {
+          if ([bool]$current.IsPassword) { $script:semSecure = $true; return }
+          $role = [string]$current.ControlType.ProgrammaticName
+          $name = [string]$current.Name
+          if ($name.Length -gt 256) { $name = $name.Substring(0,256) }
+          $native = ''
+          try { $native = $element.GetRuntimeId() -join '.' } catch { }
+          $nativeOK = ($wantNative.Length -eq 0) -or ($native -eq $wantNative)
+          if ($role -eq $wantRole -and $name -eq $wantName -and $nativeOK) {
+            if (-not [bool]$current.IsEnabled) { $script:semDisabled = $true }
+            else {
+              $script:semCount++
+              if ($script:semCount -eq 1) { $script:semMatched = $element }
+              else { $script:semMatched = $null }
+            }
+          }
+        }
+      }
+      if ([bool]$current.IsPassword) { return }
+      $child = $walker.GetFirstChild($element)
+      while ($null -ne $child -and (-not $script:semSecure) -and $script:semCount -le 1 -and $script:semVisited -lt $maxSemVisited) {
+        Find-Semantic $child ($depth + 1)
+        $child = $walker.GetNextSibling($child)
+      }
+    } catch { }
+  }
+  Find-Semantic $root 0
+  if ($script:semSecure) { @{ error = 'secure_field_requires_manual_input' } | ConvertTo-Json -Compress; exit }
+  if ($script:semCount -ne 1 -or $null -eq $script:semMatched) {
+    $errCode = if ($script:semDisabled) { 'element_disabled' } else { 'semantic_action_unsupported' }
+    @{ error = $errCode } | ConvertTo-Json -Compress
+    exit
+  }
+  $el = $script:semMatched
+  $op = [string]$act.action
+  if ($op -eq 'click') {
+    $btn = [string]$act.button
+    $clicks = [int]$act.clickCount
+    if (($btn.Length -gt 0 -and $btn -ne 'left') -or $clicks -gt 1) {
+      @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress
+      exit
+    }
+    $pat = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pat)) {
+      $pat.Invoke()
+      @{ ok = $true } | ConvertTo-Json -Compress
+      exit
+    }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pat)) {
+      $pat.Toggle()
+      @{ ok = $true } | ConvertTo-Json -Compress
+      exit
+    }
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pat)) {
+      $pat.Select()
+      @{ ok = $true } | ConvertTo-Json -Compress
+      exit
+    }
+    @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress
+    exit
+  }
+  if ($op -eq 'type') {
+    if ([bool]$el.Current.IsPassword) { @{ error = 'secure_field_requires_manual_input' } | ConvertTo-Json -Compress; exit }
+    $text = [string]$act.text
+    if (([string]$act.key).Length -gt 0 -or $text -match "[\r\n]") { @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress; exit }
+    $vp = $null
+    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and (-not [bool]$vp.Current.IsReadOnly)) {
+      $origVal = [string]$vp.Current.Value
+      if ([bool]$act.clear -or $origVal.Length -eq 0) {
+        $vp.SetValue($text)
+        $afterVal = [string]$vp.Current.Value
+        if ($afterVal -eq $text) { @{ ok = $true } | ConvertTo-Json -Compress; exit }
+        if ($afterVal -eq $origVal) { @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress; exit }
+        @{ error = 'semantic_type_partial_mutation' } | ConvertTo-Json -Compress
+        exit
+      }
+    }
+    @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress
+    exit
+  }
+  @{ error = 'semantic_action_unsupported' } | ConvertTo-Json -Compress
+  exit
+}
 $visibleInteractive = New-Object 'System.Collections.Generic.List[object]'
 $visibleContent = New-Object 'System.Collections.Generic.List[object]'
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker

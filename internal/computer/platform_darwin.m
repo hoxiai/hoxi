@@ -1,15 +1,15 @@
 //go:build darwin && cgo
 
-#import <Cocoa/Cocoa.h>
-#import <ApplicationServices/ApplicationServices.h>
+#import "platform_darwin_internal.h"
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
 #import <unistd.h>
 
-static NSDictionary *failure(NSString *message) { return @{ @"error":message }; }
-static NSString *safeSubstrPrefix(NSString *s, NSUInteger limit) {
+NSDictionary *hoxiFailure(NSString *message) { return @{ @"error":message }; }
+static NSDictionary *failure(NSString *message) { return hoxiFailure(message); }
+NSString *hoxiSafeSubstrPrefix(NSString *s, NSUInteger limit) {
  if (s.length <= limit) return s;
  NSUInteger cut = limit;
  if (cut > 0) {
@@ -18,6 +18,7 @@ static NSString *safeSubstrPrefix(NSString *s, NSUInteger limit) {
  }
  return [s substringToIndex:cut];
 }
+static NSString *safeSubstrPrefix(NSString *s, NSUInteger limit) { return hoxiSafeSubstrPrefix(s, limit); }
 static NSString *safeSubstrSuffix(NSString *s, NSUInteger limit) {
  if (s.length <= limit) return s;
  NSUInteger start = s.length - limit;
@@ -25,32 +26,36 @@ static NSString *safeSubstrSuffix(NSString *s, NSUInteger limit) {
  if (c >= 0xDC00 && c <= 0xDFFF && start + 1 < s.length) start++;
  return [s substringFromIndex:start];
 }
-static NSString *shortText(id value, NSUInteger limit) {
+NSString *hoxiShortText(id value, NSUInteger limit) {
  NSString *s = [value isKindOfClass:NSString.class] ? value : @"";
- return safeSubstrPrefix(s, limit);
+ return hoxiSafeSubstrPrefix(s, limit);
 }
-static NSString *shortValueText(id value, NSUInteger limit) {
+static NSString *shortText(id value, NSUInteger limit) { return hoxiShortText(value, limit); }
+NSString *hoxiShortValueText(id value, NSUInteger limit) {
  NSString *s = [value isKindOfClass:NSString.class] ? value : @"";
  if (s.length <= limit) return s;
- if (limit < 32) return safeSubstrPrefix(s, limit);
+ if (limit < 32) return hoxiSafeSubstrPrefix(s, limit);
  NSUInteger head = (limit - 7) / 2;
  NSUInteger tail = limit - 7 - head;
- return [NSString stringWithFormat:@"%@ [...] %@", safeSubstrPrefix(s, head), safeSubstrSuffix(s, tail)];
+ return [NSString stringWithFormat:@"%@ [...] %@", hoxiSafeSubstrPrefix(s, head), safeSubstrSuffix(s, tail)];
 }
+static NSString *shortValueText(id value, NSUInteger limit) { return hoxiShortValueText(value, limit); }
 static NSDictionary *rectJSON(CGRect r) {
  return @{ @"x":@(r.origin.x), @"y":@(r.origin.y), @"width":@(r.size.width), @"height":@(r.size.height) };
 }
-static BOOL isAXErrorValue(id v) {
+BOOL hoxiIsAXErrorValue(id v) {
  if (!v) return YES;
  CFTypeRef ref = (__bridge CFTypeRef)v;
  return CFGetTypeID(ref) == AXValueGetTypeID() && AXValueGetType((AXValueRef)ref) == kAXValueAXErrorType;
 }
-static id axValue(AXUIElementRef el, CFStringRef name) {
+static BOOL isAXErrorValue(id v) { return hoxiIsAXErrorValue(v); }
+id hoxiAXValue(AXUIElementRef el, CFStringRef name) {
  CFTypeRef value = NULL;
  if (AXUIElementCopyAttributeValue(el, name, &value) != kAXErrorSuccess) return nil;
  return CFBridgingRelease(value);
 }
-static CGRect axRectFromValues(id pos, id size) {
+static id axValue(AXUIElementRef el, CFStringRef name) { return hoxiAXValue(el, name); }
+CGRect hoxiAXRectFromValues(id pos, id size) {
  CGPoint p = CGPointZero;
  CGSize s = CGSizeZero;
  if (pos && !isAXErrorValue(pos) && CFGetTypeID((__bridge CFTypeRef)pos) == AXValueGetTypeID()) {
@@ -61,10 +66,12 @@ static CGRect axRectFromValues(id pos, id size) {
  }
  return (CGRect){p, s};
 }
-static CGRect axRect(AXUIElementRef el) {
- return axRectFromValues(axValue(el, kAXPositionAttribute), axValue(el, kAXSizeAttribute));
+static CGRect axRectFromValues(id pos, id size) { return hoxiAXRectFromValues(pos, size); }
+CGRect hoxiAXRect(AXUIElementRef el) {
+ return hoxiAXRectFromValues(axValue(el, kAXPositionAttribute), axValue(el, kAXSizeAttribute));
 }
-static NSArray *axBatchAttributes(void) {
+static CGRect axRect(AXUIElementRef el) { return hoxiAXRect(el); }
+NSArray *hoxiAXBatchAttributes(void) {
  static NSArray *attrs = nil;
  static dispatch_once_t onceToken;
  dispatch_once(&onceToken, ^{
@@ -86,7 +93,8 @@ static NSArray *axBatchAttributes(void) {
  });
  return attrs;
 }
-static BOOL isInteractiveRole(NSString *role, NSString *subrole) {
+static NSArray *axBatchAttributes(void) { return hoxiAXBatchAttributes(); }
+BOOL hoxiIsInteractiveRole(NSString *role, NSString *subrole) {
  static NSSet<NSString *> *roles = nil;
  static NSSet<NSString *> *subroles = nil;
  static dispatch_once_t onceToken;
@@ -106,6 +114,7 @@ static BOOL isInteractiveRole(NSString *role, NSString *subrole) {
  });
  return [roles containsObject:role] || [subroles containsObject:subrole];
 }
+static BOOL isInteractiveRole(NSString *role, NSString *subrole) { return hoxiIsInteractiveRole(role, subrole); }
 static BOOL isContainerRole(NSString *role) {
  static NSSet<NSString *> *containers = nil;
  static dispatch_once_t onceToken;
@@ -136,7 +145,7 @@ static NSArray *axLabelAttributes(void) {
  });
  return attrs;
 }
-static NSString *extractChildLabel(NSArray *children, int depth, int *budget) {
+NSString *hoxiExtractChildLabel(NSArray *children, int depth, int *budget) {
  if (depth > 2 || *budget <= 0 || ![children isKindOfClass:NSArray.class]) return @"";
  CFArrayRef labelAttrs = (__bridge CFArrayRef)axLabelAttributes();
  for (id child in children) {
@@ -157,12 +166,13 @@ static NSString *extractChildLabel(NSArray *children, int depth, int *budget) {
   }
   if (label.length) return label;
   if (!isAXErrorValue(vals[5]) && [vals[5] isKindOfClass:NSArray.class] && [(NSArray *)vals[5] count] > 0) {
-   NSString *nested = extractChildLabel(vals[5], depth + 1, budget);
+   NSString *nested = hoxiExtractChildLabel(vals[5], depth + 1, budget);
    if (nested.length) return nested;
   }
  }
  return @"";
 }
+static NSString *extractChildLabel(NSArray *children, int depth, int *budget) { return hoxiExtractChildLabel(children, depth, budget); }
 typedef struct {
  __unsafe_unretained NSMutableArray *visibleInteractive;
  __unsafe_unretained NSMutableArray *visibleContent;
@@ -310,7 +320,7 @@ static NSMutableArray *mergeAXBuckets(NSMutableArray *visibleInteractive, NSMuta
  }
  return merged;
 }
-static NSArray *appWindows(pid_t pid) {
+NSArray *hoxiAppWindows(pid_t pid) {
  NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
  NSMutableArray *result = [NSMutableArray array];
  for (NSDictionary *row in all) {
@@ -322,6 +332,7 @@ static NSArray *appWindows(pid_t pid) {
  }
  return result;
 }
+static NSArray *appWindows(pid_t pid) { return hoxiAppWindows(pid); }
 static BOOL sameWindowRect(CGRect r, NSDictionary *bounds) {
  return !CGRectIsEmpty(r) && fabs(r.origin.x - [bounds[@"x"] doubleValue]) < 4 &&
         fabs(r.origin.y - [bounds[@"y"] doubleValue]) < 4 &&
@@ -330,7 +341,7 @@ static BOOL sameWindowRect(CGRect r, NSDictionary *bounds) {
 }
 // AX and WindowServer expose different IDs. Geometry may join the two only
 // when it identifies exactly one window on both sides.
-static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected) {
+id hoxiSelectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected) {
  NSDictionary *bounds = selected[@"bounds"];
  for (NSDictionary *w in windows) {
   if ([w[@"id"] isEqualToString:selected[@"id"]]) continue;
@@ -350,6 +361,7 @@ static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *
  }
  return result;
 }
+static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected) { return hoxiSelectedAXWindow(root, windows, selected); }
 @interface HoxiComputerFrame : NSObject<SCStreamOutput>
 @property(nonatomic,strong)NSData *data;
 @property(nonatomic,strong)dispatch_semaphore_t done;
@@ -460,7 +472,7 @@ static BOOL pointOwned(CGPoint point, pid_t pid, NSString *windowID) {
  }
  return NO;
 }
-static CGEventFlags flags(NSDictionary *key) {
+CGEventFlags hoxiKeyFlags(NSDictionary *key) {
  CGEventFlags f = 0;
  if ([key[@"Control"] boolValue]) f |= kCGEventFlagMaskControl;
  if ([key[@"Alt"] boolValue]) f |= kCGEventFlagMaskAlternate;
@@ -468,7 +480,8 @@ static CGEventFlags flags(NSDictionary *key) {
  if ([key[@"Meta"] boolValue]) f |= kCGEventFlagMaskCommand;
  return f;
 }
-static CGKeyCode keyCode(NSString *key) {
+static CGEventFlags flags(NSDictionary *key) { return hoxiKeyFlags(key); }
+CGKeyCode hoxiKeyCode(NSString *key) {
  NSDictionary *codes = @{
   @"Enter":@36, @"Tab":@48, @"Space":@49, @"Backspace":@51, @"Escape":@53, @"Delete":@117,
   @"Home":@115, @"End":@119, @"PageUp":@116, @"PageDown":@121,
@@ -485,6 +498,7 @@ static CGKeyCode keyCode(NSString *key) {
  NSNumber *code = codes[key] ?: codes[key.lowercaseString];
  return code ? (CGKeyCode)code.intValue : UINT16_MAX;
 }
+static CGKeyCode keyCode(NSString *key) { return hoxiKeyCode(key); }
 static void postMouse(CGEventType type, CGPoint p, CGMouseButton button, int count) {
  CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, button);
  if (e) {
@@ -493,7 +507,7 @@ static void postMouse(CGEventType type, CGPoint p, CGMouseButton button, int cou
   CFRelease(e);
  }
 }
-static void postKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) {
+void hoxiPostKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) {
  CGEventRef down = CGEventCreateKeyboardEvent(NULL, code, true);
  CGEventRef up = CGEventCreateKeyboardEvent(NULL, code, false);
  CGEventSetFlags(down, eventFlags);
@@ -503,6 +517,7 @@ static void postKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) {
  CFRelease(down);
  CFRelease(up);
 }
+static void postKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) { hoxiPostKeyToPid(pid, code, eventFlags); }
 static BOOL postUnicodeText(pid_t pid, NSString *raw) {
  NSString *normalized = [[raw stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
  NSArray<NSString *> *lines = [normalized componentsSeparatedByString:@"\n"];
@@ -688,7 +703,8 @@ static NSDictionary *permissions(NSDictionary *request) {
   @"supported":@YES, @"platform":@"darwin",
   @"accessibility":(AXIsProcessTrusted() ? @YES : @NO),
   @"screenRecording":(CGPreflightScreenCaptureAccess() ? @YES : @NO),
-  @"foregroundOnly":@YES, @"appName":appName, @"bundleID":bundleID, @"appPath":appPath
+  @"foregroundOnly":@NO, @"semanticSupported":@YES, @"backgroundInput":@YES,
+  @"appName":appName, @"bundleID":bundleID, @"appPath":appPath
  };
 }
 static NSDictionary *inspect(NSDictionary *request) {
@@ -745,6 +761,7 @@ char *hoxi_computer_call(const char *operation, const char *payload) { @autorele
  NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
  NSDictionary *result = nil;
  if ([op isEqualToString:@"permissions"]) result = permissions(request);
+ else if ([op isEqualToString:@"user_idle"]) result = hoxiUserIdle();
  else if ([op isEqualToString:@"apps"]) {
   NSMutableArray *apps = [NSMutableArray array];
   for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
@@ -760,6 +777,8 @@ char *hoxi_computer_call(const char *operation, const char *payload) { @autorele
  }
  else if ([op isEqualToString:@"inspect"]) result = inspect(request);
  else if ([op isEqualToString:@"input"]) result = input(request);
+ else if ([op isEqualToString:@"semantic_input"]) result = hoxiSemanticInput(request);
+ else if ([op isEqualToString:@"background_input"]) result = hoxiBackgroundInput(request);
  else result = failure(@"unsupported_computer_operation");
  NSData *json = [NSJSONSerialization dataWithJSONObject:result ?: failure(@"native_computer_failure") options:0 error:nil];
  return strdup([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding].UTF8String);

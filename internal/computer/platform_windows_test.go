@@ -14,4 +14,8 @@ func TestWindowsInputABI(t *testing.T) {
 	if unsafe.Sizeof(input) != 40 || unsafe.Offsetof(input.Data) != 8 {
 		t.Fatal("invalid Win64 INPUT layout")
 	}
+	var idle lastInputInfo
+	if unsafe.Sizeof(idle) != 8 || unsafe.Offsetof(idle.Time) != 4 {
+		t.Fatal("invalid Win32 LASTINPUTINFO layout")
+	}
 }

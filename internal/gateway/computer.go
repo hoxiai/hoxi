@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/computer"
+	"github.com/hoxiai/hoxi/internal/runner"
 )
 
 func (g *Gateway) SetComputerAgentToken(token string) {
@@ -26,12 +27,14 @@ func (g *Gateway) SetComputerAgentToken(token string) {
 
 // ComputerAppConfirmation describes one app grant shown in the native
 // confirmation dialog. RequestedByAgent is true when the model, not the
-// Computer panel, asked for the app.
+// Computer panel, asked for the app. AutoApprove indicates whether continuous
+// input (skipping per-action approval cards) will be active once allowed.
 type ComputerAppConfirmation struct {
 	App              computer.App
 	Scope            computer.Scope
 	Locale           string
 	RequestedByAgent bool
+	AutoApprove      bool
 }
 
 func (g *Gateway) SetComputerAppConfirmation(confirm func(context.Context, ComputerAppConfirmation) (bool, error)) {
@@ -40,10 +43,27 @@ func (g *Gateway) SetComputerAppConfirmation(confirm func(context.Context, Compu
 	g.originMu.Unlock()
 }
 
+// defaultComputerAutoApprove enables continuous input by default after an app
+// passes native confirmation outside Manual and Unattended modes.
+func (g *Gateway) defaultComputerAutoApprove() bool {
+	if g == nil || g.runner == nil {
+		return false
+	}
+	switch g.runner.ApprovalPolicy().Mode {
+	case runner.ApprovalModeAuto, runner.ApprovalModeSmart, runner.ApprovalModeTrusted:
+		return true
+	default:
+		return false
+	}
+}
+
 // grantComputerApp grants an app only after the user accepts the native
 // dialog, whoever asked. Without a dialog (headless mode) nothing is granted.
 // Agent requests show one dialog at a time so a model cannot stack prompts.
-func (g *Gateway) grantComputerApp(ctx context.Context, scope computer.Scope, app computer.App, locale string, byAgent bool) (*computer.Grant, int, error) {
+func (g *Gateway) grantComputerApp(ctx context.Context, scope computer.Scope, app computer.App, locale string, byAgent, autoApprove bool) (*computer.Grant, int, error) {
+	if g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
+		autoApprove = false
+	}
 	if byAgent {
 		if !g.computerConfirming.CompareAndSwap(false, true) {
 			return nil, http.StatusConflict, errors.New("app_confirmation_pending")
@@ -63,13 +83,19 @@ func (g *Gateway) grantComputerApp(ctx context.Context, scope computer.Scope, ap
 		return nil, http.StatusServiceUnavailable, errors.New("native_desktop_app_confirmation_required")
 	}
 	version := g.computer.AuthorizationVersion()
-	accepted, err := confirm(ctx, ComputerAppConfirmation{App: app, Scope: scope, Locale: locale, RequestedByAgent: byAgent})
+	accepted, err := confirm(ctx, ComputerAppConfirmation{App: app, Scope: scope, Locale: locale, RequestedByAgent: byAgent, AutoApprove: autoApprove})
 	if err != nil || !accepted || ctx.Err() != nil || version != g.computer.AuthorizationVersion() {
 		return nil, http.StatusForbidden, errors.New("app_permission_not_granted")
 	}
-	grant, err := g.computer.AuthorizeConfirmed(ctx, scope, app.ID, version)
+	if g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
+		autoApprove = false
+	}
+	grant, err := g.computer.AuthorizeConfirmedWithAutoApprove(ctx, scope, app.ID, version, autoApprove)
 	if err != nil {
 		return nil, http.StatusConflict, err
+	}
+	if g.runner != nil {
+		g.runner.CancelComputerApprovals(scope.SessionID)
 	}
 	return grant, http.StatusOK, nil
 }
@@ -202,6 +228,14 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, permission)
 		return
 	}
+	if operation == "active" {
+		if r.Method != "GET" {
+			writeJSONError(w, 405, "GET_required")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"grants": g.computer.ActiveGrants()})
+		return
+	}
 	if operation == "stop" {
 		if r.Method != "POST" {
 			writeJSONError(w, 405, "POST_required")
@@ -232,13 +266,24 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 	switch operation {
 	case "grant":
 		var req struct {
-			AppID       string `json:"appID"`
-			Locale      string `json:"locale,omitempty"`
-			AutoApprove bool   `json:"autoApprove,omitempty"`
+			AppID         string `json:"appID"`
+			Locale        string `json:"locale,omitempty"`
+			AutoApprove   *bool  `json:"autoApprove,omitempty"`
+			ExecutionMode string `json:"executionMode,omitempty"`
+			YieldToUser   *bool  `json:"yieldToUser,omitempty"`
 		}
 		if decodeComputerJSON(w, r, &req) != nil || strings.TrimSpace(req.AppID) == "" {
 			writeJSONError(w, 400, "app_id_required")
 			return
+		}
+		var execMode computer.ExecutionMode
+		if strings.TrimSpace(req.ExecutionMode) != "" {
+			parsed, err := computer.ParseExecutionMode(req.ExecutionMode)
+			if err != nil {
+				writeJSONError(w, 400, err.Error())
+				return
+			}
+			execMode = parsed
 		}
 		app, err := g.computer.ResolveApp(ctx, req.AppID)
 		if err != nil {
@@ -249,13 +294,21 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, status, err.Error())
 			return
 		}
-		grant, status, err := g.grantComputerApp(ctx, scope, *app, req.Locale, false)
+		autoApprove := g.defaultComputerAutoApprove()
+		if req.AutoApprove != nil {
+			autoApprove = *req.AutoApprove
+		}
+		grant, status, err := g.grantComputerApp(ctx, scope, *app, req.Locale, false, autoApprove)
 		if err != nil {
 			writeJSONError(w, status, err.Error())
 			return
 		}
-		if req.AutoApprove {
-			g.computer.SetAutoApprove(scope, true)
+		if execMode != "" {
+			_ = g.computer.SetExecutionMode(scope, execMode)
+			grant = g.computer.Current(scope)
+		}
+		if req.YieldToUser != nil {
+			g.computer.SetYieldToUser(scope, *req.YieldToUser)
 			grant = g.computer.Current(scope)
 		}
 		writeJSON(w, 200, map[string]any{"grant": grant})
@@ -265,12 +318,24 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"grant": nil})
 	case "pause":
 		var req struct {
-			Paused      *bool `json:"paused,omitempty"`
-			AutoApprove *bool `json:"autoApprove,omitempty"`
+			Paused        *bool   `json:"paused,omitempty"`
+			AutoApprove   *bool   `json:"autoApprove,omitempty"`
+			ExecutionMode *string `json:"executionMode,omitempty"`
+			YieldToUser   *bool   `json:"yieldToUser,omitempty"`
+			AppID         string  `json:"appID,omitempty"`
 		}
-		if decodeComputerJSON(w, r, &req) != nil || (req.Paused == nil && req.AutoApprove == nil) {
+		if decodeComputerJSON(w, r, &req) != nil || (req.Paused == nil && req.AutoApprove == nil && req.ExecutionMode == nil && req.YieldToUser == nil) {
 			writeJSONError(w, 400, "paused_required")
 			return
+		}
+		var parsedMode computer.ExecutionMode
+		if req.ExecutionMode != nil {
+			mode, err := computer.ParseExecutionMode(*req.ExecutionMode)
+			if err != nil {
+				writeJSONError(w, 400, err.Error())
+				return
+			}
+			parsedMode = mode
 		}
 		if req.Paused != nil {
 			g.computer.Pause(scope, *req.Paused)
@@ -279,7 +344,24 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.AutoApprove != nil {
-			g.computer.SetAutoApprove(scope, *req.AutoApprove)
+			if *req.AutoApprove && g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
+				writeJSONError(w, 403, "desktop_input_unavailable_in_unattended_mode")
+				return
+			}
+			if appID := strings.TrimSpace(req.AppID); appID != "" {
+				if !g.computer.SetAutoApproveForApp(scope, appID, *req.AutoApprove) {
+					writeJSONError(w, 409, "app_grant_changed_or_paused")
+					return
+				}
+			} else {
+				g.computer.SetAutoApprove(scope, *req.AutoApprove)
+			}
+		}
+		if parsedMode != "" {
+			_ = g.computer.SetExecutionMode(scope, parsedMode)
+		}
+		if req.YieldToUser != nil {
+			g.computer.SetYieldToUser(scope, *req.YieldToUser)
 		}
 		writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
 	case "action":
@@ -352,7 +434,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 					writeJSONError(w, 409, "inspect_app_before_input")
 					return
 				}
-				if _, status, err := g.grantComputerApp(ctx, scope, *target, "", agent); err != nil {
+				if _, status, err := g.grantComputerApp(ctx, scope, *target, "", agent, g.defaultComputerAutoApprove()); err != nil {
 					writeJSONError(w, status, err.Error())
 					return
 				}
@@ -422,7 +504,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, 403, "computer_action_not_approved")
 				return
 			}
-			approved, err := g.runner.RequestComputerApproval(ctx, scope.SessionID, scope.Directory, grant.App.Name, action)
+			approved, err := g.runner.RequestComputerApproval(ctx, scope.SessionID, scope.Directory, grant.App.Name, grant.App.ID, action)
 			if err != nil || !approved {
 				writeJSONError(w, 403, "computer_action_not_approved")
 				return

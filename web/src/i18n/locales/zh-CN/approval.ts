@@ -5,6 +5,10 @@ export const approval: ApprovalI18n = {
   title: "安全确认",
   allowOnce: "仅允许一次",
   allowAlways: "本会话始终允许",
+  allowComputerContinuous: "本应用连续免确认",
+  allowComputerContinuousApp: "允许「{app}」连续免确认",
+  allowComputerContinuousScope:
+    "在当前应用授权期内自动放行后续点击与输入；可在「电脑控制」面板随时关闭、暂停或撤销",
   reject: "拒绝",
   rejectWithFeedback: "拒绝并附上说明",
   rejectFeedbackPlaceholder:

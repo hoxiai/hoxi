@@ -17,6 +17,7 @@ import {
 import type { PermissionRequest } from "../../services/sse-types";
 import {
   approvalRequestDirectory,
+  approveComputerContinuousInput,
   errorMessageOf,
   findWorkspaceProfileById,
   explainPermissionRequest,
@@ -55,7 +56,7 @@ export default function ApprovalGateCard(props: {
   request: PermissionRequest;
   embedded?: boolean;
 }) {
-  const [busy, setBusy] = createSignal<null | "once" | "always" | "reject" | "class">(null);
+  const [busy, setBusy] = createSignal<null | "once" | "always" | "reject" | "class" | "computer_auto">(null);
   const [rejecting, setRejecting] = createSignal(false);
   const [feedback, setFeedback] = createSignal("");
   const [rulesExpanded, setRulesExpanded] = createSignal(false);
@@ -171,6 +172,29 @@ export default function ApprovalGateCard(props: {
   const grantUnavailable = createMemo(
     () => sessionClasses().length === 0 && sessionGrantRefusal(props.request) === "opaque"
   );
+
+  const isComputerRequest = createMemo(() => props.request.permission === "hoxi_computer");
+  const computerAppName = createMemo(() =>
+    typeof props.request.metadata?.app === "string" ? props.request.metadata.app.trim() : ""
+  );
+
+  const enableComputerContinuous = async () => {
+    if (busy()) return;
+    setBusy("computer_auto");
+    setError(null);
+    try {
+      await approveComputerContinuousInput(props.request);
+    } catch (err) {
+      if (isPermissionGoneError(err)) {
+        markPermissionResolved(props.request.id);
+        return;
+      }
+      console.error("computer continuous approval failed:", err);
+      setError(errorMessageOf(err, t("common.error")));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const grantSessionClass = async () => {
     if (busy()) return;
@@ -601,6 +625,25 @@ export default function ApprovalGateCard(props: {
                 </Show>
                 {t("approval.allowOnce")}
               </button>
+              <Show when={isComputerRequest()}>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] hover:opacity-90 px-3 py-1 text-[12px] font-medium text-[var(--accent-primary)] disabled:opacity-50 transition-opacity cursor-pointer"
+                  disabled={!!busy()}
+                  title={t("approval.allowComputerContinuousScope")}
+                  onClick={() => void enableComputerContinuous()}
+                >
+                  <Show
+                    when={busy() !== "computer_auto"}
+                    fallback={<LoaderCircle size={12} class="animate-spin" />}
+                  >
+                    <Zap size={12} />
+                  </Show>
+                  {computerAppName()
+                    ? t("approval.allowComputerContinuousApp", { app: computerAppName() })
+                    : t("approval.allowComputerContinuous")}
+                </button>
+              </Show>
               <Show
                 when={
                   props.request.permission !== "hoxi_computer" &&

@@ -99,6 +99,27 @@ export async function runBrowserTest(): Promise<string[]> {
       always: null,
       hint: false,
     },
+    {
+      name: "Desktop computer input offers one-click continuous input for granted app",
+      req: {
+        id: "per_rnr_computer_click",
+        sessionID: "ses_approval_card",
+        directory: "/repo",
+        permission: "hoxi_computer",
+        patterns: ['Fixture {"action":"click"}'],
+        metadata: {
+          tool: "hoxi_computer",
+          app: "Fixture",
+          appID: "1:1",
+          args: '{"action":"click","elementID":41}',
+          destructive: true,
+          desktopOnly: true,
+        },
+        always: [],
+      },
+      always: t("approval.allowComputerContinuousApp", { app: "Fixture" }),
+      hint: false,
+    },
   ];
   for (const s of scenarios) {
     const el = document.createElement("div");

@@ -29,6 +29,7 @@ import (
 type nativeBackend struct{}
 
 var desktopUser = windows.NewLazySystemDLL("user32.dll")
+var desktopKernel = windows.NewLazySystemDLL("kernel32.dll")
 var enumDesktopWindows = desktopUser.NewProc("EnumWindows")
 var getWindowPID = desktopUser.NewProc("GetWindowThreadProcessId")
 var getWindowText = desktopUser.NewProc("GetWindowTextW")
@@ -42,6 +43,13 @@ var getDesktopCursor = desktopUser.NewProc("GetCursorPos")
 var windowAtPoint = desktopUser.NewProc("WindowFromPoint")
 var ancestorWindow = desktopUser.NewProc("GetAncestor")
 var setThreadDPI = desktopUser.NewProc("SetThreadDpiAwarenessContext")
+var getLastInputInfo = desktopUser.NewProc("GetLastInputInfo")
+var getTickCount = desktopKernel.NewProc("GetTickCount")
+
+type lastInputInfo struct {
+	Size uint32
+	Time uint32
+}
 
 type winRect struct{ Left, Top, Right, Bottom int32 }
 type desktopWindow struct {
@@ -142,7 +150,15 @@ func (nativeBackend) Permissions(ctx context.Context, prompt string) (Permission
 	if handle != 0 {
 		desktopUser.NewProc("CloseDesktop").Call(handle)
 	}
-	return Permissions{Supported: true, Platform: "windows", Accessibility: interactive, ScreenRecording: interactive, ForegroundOnly: true}, ctx.Err()
+	return Permissions{
+		Supported:         true,
+		Platform:          "windows",
+		Accessibility:     interactive,
+		ScreenRecording:   interactive,
+		ForegroundOnly:    false,
+		SemanticSupported: interactive,
+		BackgroundInput:   false,
+	}, ctx.Err()
 }
 func (nativeBackend) Apps(ctx context.Context) ([]App, error) {
 	apps := []App{}
@@ -167,6 +183,14 @@ func (nativeBackend) Apps(ctx context.Context) ([]App, error) {
 var windowsAccessibility string
 
 func windowsAX(ctx context.Context, pid int, hwnd uintptr, operation string, out any) error {
+	return windowsAXPayload(ctx, map[string]any{
+		"window":    strconv.FormatUint(uint64(hwnd), 10),
+		"process":   pid,
+		"operation": operation,
+	}, out)
+}
+
+func windowsAXPayload(ctx context.Context, req map[string]any, out any) error {
 	// PowerShell must initialize UI Automation and compile the PrintWindow
 	// helper on every invocation. This can exceed four seconds on Windows ARM
 	// running the x64 build even when the target window is responsive.
@@ -183,7 +207,10 @@ func windowsAX(ctx context.Context, pid int, hwnd uintptr, operation string, out
 	}
 	executable := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
 	command := subproc.CommandContext(ctx, executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
-	payload, _ := json.Marshal(map[string]any{"window": strconv.FormatUint(uint64(hwnd), 10), "process": pid, "operation": operation})
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
 	command.Stdin = bytes.NewReader(payload)
 	result, err := command.Output()
 	if err != nil {
@@ -193,6 +220,62 @@ func windowsAX(ctx context.Context, pid int, hwnd uintptr, operation string, out
 		return errors.New("accessibility_budget_exceeded")
 	}
 	return json.Unmarshal(bytes.TrimPrefix(result, []byte{0xef, 0xbb, 0xbf}), out)
+}
+
+func (nativeBackend) SemanticInput(ctx context.Context, app App, window Window, element Element, action Action) error {
+	done := desktopDPI()
+	defer done()
+	number, err := strconv.ParseUint(window.ID, 10, 64)
+	if err != nil {
+		return err
+	}
+	hwnd := uintptr(number)
+	var owner uint32
+	getWindowPID.Call(hwnd, uintptr(unsafe.Pointer(&owner)))
+	if int(owner) != app.PID {
+		return errors.New("target_app_changed")
+	}
+	var current winRect
+	ok, _, _ := getWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&current)))
+	if ok == 0 || float64(current.Right-current.Left) != window.Bounds.Width || float64(current.Bottom-current.Top) != window.Bounds.Height {
+		return errors.New("window_resized_or_closed")
+	}
+	var res struct {
+		Error string `json:"error"`
+	}
+	if err := windowsAXPayload(ctx, map[string]any{
+		"window":    strconv.FormatUint(uint64(hwnd), 10),
+		"process":   app.PID,
+		"operation": "semantic",
+		"element":   element,
+		"action":    action,
+	}, &res); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	if res.Error != "" {
+		if res.Error == ErrSemanticUnsupported.Error() {
+			return ErrSemanticUnsupported
+		}
+		return errors.New(res.Error)
+	}
+	return nil
+}
+
+func (nativeBackend) UserIdleDuration(ctx context.Context) (time.Duration, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	info := lastInputInfo{Size: uint32(unsafe.Sizeof(lastInputInfo{}))}
+	ok, _, _ := getLastInputInfo.Call(uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return 0, errors.New("user_idle_unavailable")
+	}
+	nowTick, _, _ := getTickCount.Call()
+	elapsedMs := uint32(nowTick) - info.Time
+	return time.Duration(elapsedMs) * time.Millisecond, nil
 }
 func (nativeBackend) Inspect(ctx context.Context, app App, wanted string, capture bool) (Snapshot, error) {
 	snapshot := Snapshot{App: app, Windows: []Window{}, Elements: []Element{}}

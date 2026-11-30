@@ -25,6 +25,9 @@ func (a *DesktopApp) configureComputer(gw *gateway.Gateway) {
 		}
 		title, allow, cancel, chat := "Allow Hoxi to control this app?", "Allow", "Cancel", "Chat"
 		notice := "The app's readable contents and screenshots will be sent to the model selected for this chat. Computer input acts outside the worktree and uses the desktop mouse and keyboard. Each AI input requires approval in Hoxi. You can pause or revoke access at any time."
+		if c.AutoApprove {
+			notice = "The app's readable contents and screenshots will be sent to the model selected for this chat. Computer input acts outside the worktree and uses the desktop mouse and keyboard. Once allowed, AI clicks and typing in this app run without per-action prompts. You can switch back to per-action approval, pause, or revoke access at any time in the Computer panel."
+		}
 		origin := "Requested from the Computer panel."
 		if c.RequestedByAgent {
 			origin = "The AI in this chat asked to control this app. Only allow it if you asked for this."
@@ -32,6 +35,9 @@ func (a *DesktopApp) configureComputer(gw *gateway.Gateway) {
 		if locale == "zh-CN" {
 			title, allow, cancel, chat = "允许 Hoxi 控制此应用？", "允许", "取消", "会话"
 			notice = "应用的可读界面和截图将发送给当前会话选择的模型。电脑控制可以影响工作树以外的应用和文件，并会使用桌面的鼠标键盘。每次 AI 输入均需在 Hoxi 中审批，你可以随时暂停或撤销授权。"
+			if c.AutoApprove {
+				notice = "应用的可读界面和截图将发送给当前会话选择的模型。电脑控制可以影响工作树以外的应用和文件，并会使用桌面的鼠标键盘。允许后，AI 将可在此应用内连续执行点击与输入而无需逐次确认；你可以随时在「电脑控制」面板切回逐次确认、暂停或撤销授权。"
+			}
 			origin = "来自「电脑控制」面板。"
 			if c.RequestedByAgent {
 				origin = "当前会话的 AI 请求控制此应用。只有在你确实让它这样做时才允许。"

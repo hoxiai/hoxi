@@ -22,7 +22,7 @@ func (s *Service) ValidateComputerActionScope(sessionID, directory string) error
 // outside the worktree and its sandbox (a keystroke can do anything the target
 // app can), so no approval mode, stored "always" grant, AI review or remote
 // reply approves it: only a one-time "allow" on this desktop does.
-func (s *Service) RequestComputerApproval(ctx context.Context, sessionID, directory, app string, action any) (bool, error) {
+func (s *Service) RequestComputerApproval(ctx context.Context, sessionID, directory, app, appID string, action any) (bool, error) {
 	if err := s.ValidateComputerActionScope(sessionID, directory); err != nil {
 		return false, err
 	}
@@ -31,7 +31,26 @@ func (s *Service) RequestComputerApproval(ctx context.Context, sessionID, direct
 		return false, err
 	}
 	id := runnerPermissionID + randomHex(12)
-	request := map[string]interface{}{"id": id, "sessionID": sessionID, "permission": "hoxi_computer", "patterns": []string{app + " " + string(encoded)}, "always": []string{}, "metadata": map[string]interface{}{"tool": "hoxi_computer", "app": app, "args": string(encoded), "destructive": true, "description": "Desktop input outside the session worktree", "desktopOnly": true}}
+	meta := map[string]interface{}{
+		"tool":        "hoxi_computer",
+		"app":         app,
+		"args":        string(encoded),
+		"destructive": true,
+		"description": "Desktop input outside the session worktree",
+		"desktopOnly": true,
+	}
+	if appID != "" {
+		meta["appID"] = appID
+	}
+	request := map[string]interface{}{
+		"id":         id,
+		"sessionID":  sessionID,
+		"directory":  directory,
+		"permission": "hoxi_computer",
+		"patterns":   []string{app + " " + string(encoded)},
+		"always":     []string{},
+		"metadata":   meta,
+	}
 	incoming, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1/api/hoxi/computer/action", nil)
 	answer := s.awaitReply(incoming, hookCredential{runtime: "computer", sessionID: sessionID}, id, request)
 	return answer.Reply == "once", nil

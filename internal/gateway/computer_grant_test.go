@@ -60,7 +60,7 @@ func TestComputerGrantRequiresNativeConfirmation(t *testing.T) {
 	ctx := context.Background()
 
 	g := &Gateway{computer: computer.NewWithBackend(&grantDesktop{app: app})}
-	if _, status, err := g.grantComputerApp(ctx, scope, app, "", true); err == nil || status != 503 || g.computer.Current(scope) != nil {
+	if _, status, err := g.grantComputerApp(ctx, scope, app, "", true, false); err == nil || status != 503 || g.computer.Current(scope) != nil {
 		t.Fatal("agent granted an app without a native dialog", status, err)
 	}
 
@@ -70,7 +70,7 @@ func TestComputerGrantRequiresNativeConfirmation(t *testing.T) {
 		seen = append(seen, c)
 		return accept, nil
 	})
-	if _, status, err := g.grantComputerApp(ctx, scope, app, "", true); err == nil || status != 403 || g.computer.Current(scope) != nil {
+	if _, status, err := g.grantComputerApp(ctx, scope, app, "", true, false); err == nil || status != 403 || g.computer.Current(scope) != nil {
 		t.Fatal("declined dialog still granted the app", status, err)
 	}
 	if len(seen) != 1 || !seen[0].RequestedByAgent {
@@ -79,20 +79,23 @@ func TestComputerGrantRequiresNativeConfirmation(t *testing.T) {
 
 	// The panel's locale is remembered for later agent dialogs.
 	accept = true
-	if _, status, err := g.grantComputerApp(ctx, scope, app, "zh-CN", false); err != nil || status != 200 {
+	if _, status, err := g.grantComputerApp(ctx, scope, app, "zh-CN", false, true); err != nil || status != 200 {
 		t.Fatal("confirmed panel grant failed", status, err)
 	}
+	if cur := g.computer.Current(scope); cur == nil || !cur.AutoApprove || !seen[len(seen)-1].AutoApprove {
+		t.Fatalf("expected confirmed grant to disclose and enable AutoApprove, grant=%+v seen=%+v", cur, seen[len(seen)-1])
+	}
 	g.computer.Revoke(scope)
-	if _, _, err := g.grantComputerApp(ctx, scope, app, "", true); err != nil || g.computer.Current(scope) == nil {
+	if _, _, err := g.grantComputerApp(ctx, scope, app, "", true, false); err != nil || g.computer.Current(scope) == nil {
 		t.Fatal("confirmed agent grant failed", err)
 	}
-	if last := seen[len(seen)-1]; !last.RequestedByAgent || last.Locale != "zh-CN" {
-		t.Fatal("agent dialog lost the remembered locale", last)
+	if last := seen[len(seen)-1]; !last.RequestedByAgent || last.Locale != "zh-CN" || last.AutoApprove {
+		t.Fatal("agent dialog lost the remembered locale or autoApprove disclosure", last)
 	}
 
 	// A second agent dialog cannot stack on top of one still open.
 	g.computerConfirming.Store(true)
-	if _, status, err := g.grantComputerApp(ctx, scope, app, "", true); err == nil || status != 409 {
+	if _, status, err := g.grantComputerApp(ctx, scope, app, "", true, false); err == nil || status != 409 {
 		t.Fatal("stacked agent dialog allowed", status, err)
 	}
 }
@@ -266,6 +269,216 @@ func TestComputerAutoObserveCompoundTypeAndAutoApproveBoundaries(t *testing.T) {
 	if partial.Code != http.StatusConflict || !strings.Contains(partial.Body.String(), `"inputStatus":"uncertain"`) ||
 		!strings.Contains(partial.Body.String(), `observe_before_retry`) || len(backend.inputs) != 7 {
 		t.Fatalf("ambiguous compound input should warn against replay: %d %s", partial.Code, partial.Body.String())
+	}
+}
+
+func TestComputerGrantDefaultAutoApproveByApprovalMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := New(0, "pass", root, nil, nil)
+	defer gw.CloseBrowser()
+	app := computer.App{ID: "1:1", PID: 1, Name: "Fixture", BundleID: "test.fixture", Path: "/fixture", Started: "1"}
+	gw.computer = computer.NewWithBackend(&grantDesktop{app: app})
+	gw.SetComputerAgentToken("agent-token")
+	gw.SetBrowserUIOrigins("http://127.0.0.1:5420")
+	var lastConfirm ComputerAppConfirmation
+	gw.SetComputerAppConfirmation(func(_ context.Context, c ComputerAppConfirmation) (bool, error) {
+		lastConfirm = c
+		return true, nil
+	})
+
+	recCreate := httptest.NewRecorder()
+	reqCreate := localRequest(http.MethodPost, "/api/hoxi/sessions", strings.NewReader(`{"runtime":"claude-code","directory":`+string(mustJSON(t, root))+`}`))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	gw.ServeHTTP(recCreate, reqCreate)
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("create session failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	query := "?sessionID=" + created.ID + "&directory=" + root
+	uiPost := func(op, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5420/api/hoxi/computer/"+op+query, strings.NewReader(body))
+		r.Host = "127.0.0.1:5420"
+		r.Header.Set("Origin", "http://127.0.0.1:5420")
+		w := httptest.NewRecorder()
+		gw.handleComputer(w, r)
+		return w
+	}
+	agentPost := func(op, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5420/api/hoxi/computer/"+op+query, strings.NewReader(body))
+		r.Host = "127.0.0.1:5420"
+		r.Header.Set("X-Hoxi-Agent", "true")
+		r.Header.Set("Authorization", "Bearer agent-token")
+		w := httptest.NewRecorder()
+		gw.handleComputer(w, r)
+		return w
+	}
+
+	// Outside manual/unattended (auto/smart/trusted), both panel and agent grants default AutoApprove=true.
+	for _, mode := range []string{runner.ApprovalModeAuto, runner.ApprovalModeSmart, runner.ApprovalModeTrusted} {
+		if _, err := gw.runner.UpdateApprovalPolicy(runner.ApprovalPolicy{Mode: mode}); err != nil {
+			t.Fatal(err)
+		}
+		rec := uiPost("grant", `{"appID":"1:1","locale":"zh-CN"}`)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"autoApprove":true`) || !lastConfirm.AutoApprove {
+			t.Fatalf("mode %s panel grant should default AutoApprove=true: code=%d body=%s confirm=%+v", mode, rec.Code, rec.Body.String(), lastConfirm)
+		}
+		// Explicit opt-out autoApprove=false must still be respected.
+		recOptOut := uiPost("grant", `{"appID":"1:1","locale":"zh-CN","autoApprove":false}`)
+		if recOptOut.Code != http.StatusOK || strings.Contains(recOptOut.Body.String(), `"autoApprove":true`) || lastConfirm.AutoApprove {
+			t.Fatalf("mode %s explicit opt-out failed: code=%d body=%s confirm=%+v", mode, recOptOut.Code, recOptOut.Body.String(), lastConfirm)
+		}
+		// Agent-initiated grant via state+app also defaults AutoApprove=true.
+		uiPost("revoke", `{}`)
+		recAgent := agentPost("action", `{"action":"state","app":"Fixture"}`)
+		if recAgent.Code != http.StatusOK || !lastConfirm.RequestedByAgent || !lastConfirm.AutoApprove {
+			t.Fatalf("mode %s agent grant should default AutoApprove=true: code=%d body=%s confirm=%+v", mode, recAgent.Code, recAgent.Body.String(), lastConfirm)
+		}
+		if cur := gw.computer.Current(computer.Scope{SessionID: created.ID, Directory: root}); cur == nil || !cur.AutoApprove {
+			t.Fatalf("mode %s agent grant did not activate AutoApprove: %+v", mode, cur)
+		}
+		uiPost("revoke", `{}`)
+	}
+
+	// Manual mode keeps AutoApprove=false by default, and /pause enforces exact appID matching.
+	if _, err := gw.runner.UpdateApprovalPolicy(runner.ApprovalPolicy{Mode: runner.ApprovalModeManual}); err != nil {
+		t.Fatal(err)
+	}
+	recManual := uiPost("grant", `{"appID":"1:1","locale":"zh-CN"}`)
+	if recManual.Code != http.StatusOK || strings.Contains(recManual.Body.String(), `"autoApprove":true`) || lastConfirm.AutoApprove {
+		t.Fatalf("manual mode panel grant must keep AutoApprove=false: code=%d body=%s confirm=%+v", recManual.Code, recManual.Body.String(), lastConfirm)
+	}
+	uiPost("revoke", `{}`)
+	recAgentManual := agentPost("action", `{"action":"state","app":"Fixture"}`)
+	if recAgentManual.Code != http.StatusOK || lastConfirm.AutoApprove {
+		t.Fatalf("manual mode agent grant must keep AutoApprove=false: code=%d confirm=%+v", recAgentManual.Code, lastConfirm)
+	}
+	if cur := gw.computer.Current(computer.Scope{SessionID: created.ID, Directory: root}); cur == nil || cur.AutoApprove {
+		t.Fatalf("manual mode agent grant unexpectedly enabled AutoApprove: %+v", cur)
+	}
+	// Mismatched appID cannot enable AutoApprove; matching appID enables it; agent token cannot call /pause.
+	if mismatch := uiPost("pause", `{"autoApprove":true,"appID":"other:99"}`); mismatch.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for mismatched appID, got %d %s", mismatch.Code, mismatch.Body.String())
+	}
+	if agentPause := agentPost("pause", `{"autoApprove":true,"appID":"1:1"}`); agentPause.Code != http.StatusForbidden {
+		t.Fatalf("agent must never enable AutoApprove via /pause: %d %s", agentPause.Code, agentPause.Body.String())
+	}
+	if match := uiPost("pause", `{"autoApprove":true,"appID":"1:1"}`); match.Code != http.StatusOK || !strings.Contains(match.Body.String(), `"autoApprove":true`) {
+		t.Fatalf("expected matching appID to enable AutoApprove: %d %s", match.Code, match.Body.String())
+	}
+
+	// Unattended mode refuses AutoApprove on both grant and /pause, and remote tunnel requests are always 403.
+	if _, err := gw.runner.UpdateApprovalPolicy(runner.ApprovalPolicy{Mode: runner.ApprovalModeUnattended}); err != nil {
+		t.Fatal(err)
+	}
+	recUnattended := uiPost("grant", `{"appID":"1:1","locale":"zh-CN","autoApprove":true}`)
+	if recUnattended.Code != http.StatusOK || strings.Contains(recUnattended.Body.String(), `"autoApprove":true`) || lastConfirm.AutoApprove {
+		t.Fatalf("unattended mode must force AutoApprove=false: code=%d body=%s confirm=%+v", recUnattended.Code, recUnattended.Body.String(), lastConfirm)
+	}
+	if enableUnattended := uiPost("pause", `{"autoApprove":true,"appID":"1:1"}`); enableUnattended.Code != http.StatusForbidden {
+		t.Fatalf("unattended mode must reject enabling AutoApprove: %d %s", enableUnattended.Code, enableUnattended.Body.String())
+	}
+	remoteReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5420/api/hoxi/computer/pause"+query, strings.NewReader(`{"autoApprove":true,"appID":"1:1"}`))
+	remoteReq.Host = "127.0.0.1:5420"
+	remoteReq.Header.Set("Origin", "http://127.0.0.1:5420")
+	remoteReq.Header.Set("X-Hoxi-Remote", "tunnel")
+	remoteRec := httptest.NewRecorder()
+	gw.handleComputer(remoteRec, remoteReq)
+	if remoteRec.Code != http.StatusForbidden {
+		t.Fatalf("remote tunnel request must not toggle AutoApprove: %d %s", remoteRec.Code, remoteRec.Body.String())
+	}
+}
+
+func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := New(0, "pass", root, nil, nil)
+	defer gw.CloseBrowser()
+	app := computer.App{ID: "1:1", PID: 1, Name: "Fixture", BundleID: "test.fixture", Path: "/fixture", Started: "1"}
+	gw.computer = computer.NewWithBackend(&grantDesktop{app: app})
+	gw.SetComputerAgentToken("agent-token")
+	gw.SetBrowserUIOrigins("http://127.0.0.1:5420")
+	confirmCalls := 0
+	gw.SetComputerAppConfirmation(func(_ context.Context, _ ComputerAppConfirmation) (bool, error) {
+		confirmCalls++
+		return true, nil
+	})
+
+	recCreate := httptest.NewRecorder()
+	reqCreate := localRequest(http.MethodPost, "/api/hoxi/sessions", strings.NewReader(`{"runtime":"claude-code","directory":`+string(mustJSON(t, root))+`}`))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	gw.ServeHTTP(recCreate, reqCreate)
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &created); err != nil || created.ID == "" {
+		t.Fatalf("create session failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	query := "?sessionID=" + created.ID + "&directory=" + root
+	uiReq := func(method, op, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		path := "http://127.0.0.1:5420/api/hoxi/computer/" + op
+		if op != "active" && op != "stop" {
+			path += query
+		}
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Host = "127.0.0.1:5420"
+		r.Header.Set("Origin", "http://127.0.0.1:5420")
+		w := httptest.NewRecorder()
+		gw.handleComputer(w, r)
+		return w
+	}
+
+	// Invalid executionMode on grant must fail 400 BEFORE showing native dialog.
+	if badGrant := uiReq(http.MethodPost, "grant", `{"appID":"1:1","executionMode":"invalid"}`); badGrant.Code != http.StatusBadRequest || confirmCalls != 0 {
+		t.Fatalf("invalid executionMode should fail 400 before dialog: code=%d confirms=%d", badGrant.Code, confirmCalls)
+	}
+
+	// Grant with explicit background mode and yieldToUser=false.
+	okGrant := uiReq(http.MethodPost, "grant", `{"appID":"1:1","locale":"zh-CN","executionMode":"background","yieldToUser":false}`)
+	if okGrant.Code != http.StatusOK || !strings.Contains(okGrant.Body.String(), `"executionMode":"background"`) || strings.Contains(okGrant.Body.String(), `"yieldToUser":true`) {
+		t.Fatalf("grant with executionMode failed: %d %s", okGrant.Code, okGrant.Body.String())
+	}
+
+	// GET /api/hoxi/computer/active lists active grants for desktop UI, rejects POST & agent token.
+	activeRec := uiReq(http.MethodGet, "active", "")
+	if activeRec.Code != http.StatusOK || !strings.Contains(activeRec.Body.String(), `"Fixture"`) || !strings.Contains(activeRec.Body.String(), `"executionMode":"background"`) {
+		t.Fatalf("active endpoint did not return grant: %d %s", activeRec.Code, activeRec.Body.String())
+	}
+	if badMethod := uiReq(http.MethodPost, "active", `{}`); badMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /active must be 405, got %d", badMethod.Code)
+	}
+	agentActive := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5420/api/hoxi/computer/active", nil)
+	agentActive.Host = "127.0.0.1:5420"
+	agentActive.Header.Set("X-Hoxi-Agent", "true")
+	agentActive.Header.Set("Authorization", "Bearer agent-token")
+	agentActiveRec := httptest.NewRecorder()
+	gw.handleComputer(agentActiveRec, agentActive)
+	if agentActiveRec.Code != http.StatusForbidden {
+		t.Fatalf("agent must not access /active, got %d", agentActiveRec.Code)
+	}
+
+	// Update executionMode and yieldToUser via /pause, and reject invalid mode.
+	if badMode := uiReq(http.MethodPost, "pause", `{"executionMode":"nope"}`); badMode.Code != http.StatusBadRequest {
+		t.Fatalf("invalid executionMode on /pause must be 400, got %d %s", badMode.Code, badMode.Body.String())
+	}
+	updated := uiReq(http.MethodPost, "pause", `{"executionMode":"auto","yieldToUser":true}`)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"executionMode":"auto"`) || !strings.Contains(updated.Body.String(), `"yieldToUser":true`) {
+		t.Fatalf("updating executionMode/yieldToUser failed: %d %s", updated.Code, updated.Body.String())
 	}
 }
 

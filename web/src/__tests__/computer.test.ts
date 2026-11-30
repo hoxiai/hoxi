@@ -1,6 +1,8 @@
 import { computerAPI } from "../services/computer";
 import { getGatewayToken, setGatewayToken } from "../services/http";
-import { resolveElementWindowBounds } from "../store/computer";
+import { hoxiAPI } from "../services/api";
+import type { PermissionRequest } from "../services/sse-types";
+import { approveComputerContinuousInput, resolveElementWindowBounds } from "../store/computer";
 import { extractDescription, isComputerTool, kiloToolIconName } from "../components/timeline/tool-card-helpers";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -21,6 +23,9 @@ describe("desktop computer transport", () => {
       await computerAPI.observe(scope, "window-one", signal, false);
       await computerAPI.pause(scope, true, signal);
       await computerAPI.setAutoApprove(scope, true, signal);
+      await computerAPI.setAutoApprove(scope, true, signal, "app-one");
+      await computerAPI.setExecutionMode(scope, "background", signal);
+      await computerAPI.setYieldToUser(scope, false, signal);
       await computerAPI.revoke(scope, signal);
       for (const call of calls) {
         assertEqual(call.url.searchParams.get("sessionID"), scope.sessionID);
@@ -37,14 +42,20 @@ describe("desktop computer transport", () => {
       assertDeepEqual(JSON.parse(calls[2].init.body as string), { action: "state", windowID: "window-one" });
       assertDeepEqual(JSON.parse(calls[3].init.body as string), { paused: true });
       assertDeepEqual(JSON.parse(calls[4].init.body as string), { autoApprove: true });
+      assertDeepEqual(JSON.parse(calls[5].init.body as string), { autoApprove: true, appID: "app-one" });
+      assertDeepEqual(JSON.parse(calls[6].init.body as string), { executionMode: "background" });
+      assertDeepEqual(JSON.parse(calls[7].init.body as string), { yieldToUser: false });
+      await computerAPI.active(signal);
+      assertEqual(calls[9].url.pathname, "/api/hoxi/computer/active");
+      assertEqual(calls[9].url.search, "");
       await computerAPI.stop(signal);
-      assertEqual(calls[6].url.pathname, "/api/hoxi/computer/stop");
-      assertEqual(calls[6].url.search, "");
+      assertEqual(calls[10].url.pathname, "/api/hoxi/computer/stop");
+      assertEqual(calls[10].url.search, "");
       await computerAPI.requestPermission("reset", signal);
-      assertEqual(calls[7].url.pathname, "/api/hoxi/computer/permissions");
-      assertDeepEqual(JSON.parse(calls[7].init.body as string), { permission: "reset" });
+      assertEqual(calls[11].url.pathname, "/api/hoxi/computer/permissions");
+      assertDeepEqual(JSON.parse(calls[11].init.body as string), { permission: "reset" });
       await computerAPI.requestPermission("reveal", signal);
-      assertDeepEqual(JSON.parse(calls[8].init.body as string), { permission: "reveal" });
+      assertDeepEqual(JSON.parse(calls[12].init.body as string), { permission: "reveal" });
       assertTrue(!("input" in computerAPI), "UI must not expose an input bypass");
     } finally { globalThis.fetch = previous.fetch; setGatewayToken(previous.token); }
   });
@@ -58,6 +69,56 @@ describe("desktop computer transport", () => {
     } catch (err) { error = err; }
     finally { globalThis.fetch = previous; }
     assertTrue(error instanceof Error && error.message.includes("app_permission_not_granted"));
+  });
+
+  it("enables continuous input for the matching app before replying once, and fails closed on mismatch", async () => {
+    const previousFetch = globalThis.fetch;
+    const origReply = hoxiAPI.replyPermission;
+    const origAudit = hoxiAPI.listApprovalAudit;
+    const steps: string[] = [];
+    const req: PermissionRequest = {
+      id: "per_rnr_comp_1",
+      sessionID: "ses_comp",
+      directory: "/repo",
+      permission: "hoxi_computer",
+      patterns: ['Fixture {"action":"click"}'],
+      always: [],
+      metadata: { tool: "hoxi_computer", app: "Fixture", appID: "1:1", destructive: true },
+    };
+    hoxiAPI.replyPermission = async (id, mode, dir) => {
+      steps.push(`reply:${id}:${mode}:${dir}`);
+    };
+    hoxiAPI.listApprovalAudit = async () => [];
+    try {
+      globalThis.fetch = (async (url, init) => {
+        const parsed = new URL(String(url), "http://127.0.0.1");
+        steps.push(`fetch:${parsed.pathname}:${parsed.searchParams.get("sessionID")}:${parsed.searchParams.get("directory")}:${init?.body}`);
+        return Response.json({
+          grant: { app: { id: "1:1", pid: 1, name: "Fixture", bundleID: "test.fixture", path: "/fixture", started: "1", blocked: false }, scope: { sessionID: "ses_comp", directory: "/repo" }, paused: false, active: true, autoApprove: true },
+        });
+      }) as typeof fetch;
+      await approveComputerContinuousInput(req);
+      assertDeepEqual(steps, [
+        'fetch:/api/hoxi/computer/pause:ses_comp:/repo:{"autoApprove":true,"appID":"1:1"}',
+        "reply:per_rnr_comp_1:once:/repo",
+      ]);
+
+      // Rejecting /pause (e.g. app switched, paused, or unattended mode) must NOT reply once.
+      steps.length = 0;
+      globalThis.fetch = (async () => new Response('{"error":"app_grant_changed_or_paused"}', { status: 409 })) as typeof fetch;
+      let err: unknown;
+      try {
+        await approveComputerContinuousInput(req);
+      } catch (e) {
+        err = e;
+      }
+      assertTrue(err instanceof Error && err.message.includes("app_grant_changed_or_paused"));
+      assertDeepEqual(steps, []);
+    } finally {
+      globalThis.fetch = previousFetch;
+      hoxiAPI.replyPermission = origReply;
+      hoxiAPI.listApprovalAudit = origAudit;
+    }
   });
 
   it("computes window-relative element bounds and formats hoxi_computer tool descriptions", () => {

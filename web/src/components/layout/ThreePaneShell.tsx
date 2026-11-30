@@ -54,6 +54,7 @@ const UpdateModal = lazy(() => import("./UpdateModal"));
 const ImagePreviewOverlay = lazy(() => import("../preview/ImagePreviewOverlay"));
 const DocumentPreviewOverlay = lazy(() => import("../preview/DocumentPreviewOverlay"));
 import AttachmentContextMenu from "../preview/AttachmentContextMenu";
+import ComputerActivityPill from "../computer/ComputerActivityPill";
 import SavedFileToast from "./SavedFileToast";
 const WorkspaceModal = lazy(() => import("./WorkspaceModal"));
 const ExternalHandoffModal = lazy(() => import("../handoff/ExternalHandoffModal"));
@@ -529,6 +530,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
       <UpdateWatcher />
       <AppLinkConfirmation />
       <AttachmentContextMenu />
+      <ComputerActivityPill />
       <SavedFileToast />
 
       {/* On-demand overlays, Workspace, Session Handoff & Full-Screen Settings Control Center */}
