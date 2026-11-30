@@ -50,7 +50,7 @@ func (s *Service) onDemandSandboxProfile(sessionID, directory, command string) s
 	if !ok {
 		return ""
 	}
-	if s.gate.hasAlways(hoxiID, command) ||
+	if s.gate.hasAlways(hoxiID, directory, command) ||
 		s.policyApproves(plain, directory) ||
 		s.classGrantApproves(plain, hoxiID, directory) ||
 		s.openCodeAlwaysApproves(plain, hoxiID) ||

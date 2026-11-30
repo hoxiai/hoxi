@@ -178,7 +178,8 @@ func TestApprovalAuditLoadKeepsCleanAndCorruptFiles(t *testing.T) {
 func TestApprovalGrantJSONOmitsRawKey(t *testing.T) {
 	t.Parallel()
 	g := newApprovalGate()
-	g.addAlways("ses_x", `curl -H 'Authorization: Bearer sk-live-123456' https://x`, "desktop")
+	const command = `curl -H 'Authorization: Bearer sk-live-123456' https://x`
+	g.addAlways("ses_x", shellGrantKey(t.TempDir(), command), command, "desktop")
 	raw, err := json.Marshal(g.listGrants())
 	if err != nil {
 		t.Fatal(err)

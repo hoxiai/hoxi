@@ -96,15 +96,19 @@ export const approval: ApprovalI18n = {
   patchPreview: "查看补丁正文",
   patchPreviewUnavailable: "缺少补丁预览，请刷新请求后再批准",
   allowSessionSSH: "本会话内允许此主机",
+  allowSessionInlineScript: "本会话允许此类 Python/Node 脚本",
   grantKindClass: "此类操作",
   allowSessionCommand: "本会话允许此命令",
   allowSessionToolCall: "本会话允许此调用",
   sessionGrantScopeCommand:
-    "仅在本会话内存中记住此条完整命令，重启即失效，可在设置中随时撤销",
+    "只记住本会话、此目录中的完整命令，重启即失效，可在设置中随时撤销",
   sessionGrantScopeTool:
     "仅在本会话内存中记住此工具与相同参数（MCP 工具按服务维度记住），可在设置中随时撤销",
   sessionGrantUnavailableOpaque:
     "动态命令无法记为本会话授权，每次运行均需确认",
+  reasonPathScope: "系统沙箱未限制这条命令的文件访问范围",
+  sessionGrantUnavailablePathScope: "当前工作区设有路径限制，这条命令只能允许一次，不能记为会话授权",
+  sessionGrantUnavailableRisk: "此操作不能记为会话授权，只能允许一次",
   expiresIn: "{seconds}s 后拒绝",
   toolArgsLabel: "工具调用参数",
   grantsSectionTitle: "当前会话临时放行授权（内存）",

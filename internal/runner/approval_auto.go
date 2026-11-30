@@ -258,7 +258,10 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 							}, userFallback)
 							return true
 						}
-						annotateGrantClasses(item, directory)
+						meta := itemMetadata(item)
+						meta[approvalOnceReasonKey] = approvalSourcePathScope
+						delete(meta, grantClassesMetaKey)
+						item["metadata"] = meta
 						s.askOpenCodeUser(item, sessionID, directory)
 						return false
 					}
@@ -613,7 +616,7 @@ func (s *Service) reconcilePendingApprovals() {
 		switch {
 		case s.policyApprovesIsolated(pa.req, dir, isolated):
 			source = approvalSourcePolicy
-		case s.classGrantApproves(pa.req, pa.sid, dir):
+		case s.runnerShellGrantApproves(pa.req, pa.sid, dir), s.classGrantApproves(pa.req, pa.sid, dir):
 			source = grantSourceSession
 		default:
 			continue

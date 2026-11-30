@@ -23,8 +23,9 @@ const (
 	grantKindClass     = "class"
 	// grantClassesMetaKey carries the classes a docked request could grant,
 	// so the card only offers the button when Go would honour it.
-	grantClassesMetaKey = "hoxiGrantClasses"
-	maxOpenCodeAsks     = 512
+	grantClassesMetaKey   = "hoxiGrantClasses"
+	approvalOnceReasonKey = "hoxiApprovalOnceReason"
+	maxOpenCodeAsks       = 512
 )
 
 // openCodeAsk is an OpenCode request shown to the user, kept so a grant reply
@@ -48,6 +49,9 @@ func isShellPermissionItem(item map[string]interface{}) bool {
 // request needs within dir, or nil when any part of it falls outside the
 // grantable classes.
 func grantableRequestClasses(item map[string]interface{}, dir string) []string {
+	if firstString(itemMetadata(item)[approvalOnceReasonKey]) == approvalSourcePathScope {
+		return nil
+	}
 	if editPermissions[permissionName(item)] {
 		return grantableEditFiles(item, dir)
 	}

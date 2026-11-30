@@ -46,6 +46,7 @@
 - 原生补丁正文、文件清单及执行操作来自同一次解析；重复或歧义字段在询问前拒绝，手机通知/待办摘要不带正文。跨边界移动先提示越界，再提示删除/移动。回合快照不是执行时文件状态的证明；尤其在共享目录或多文件部分写入失败时，不能仅凭存在快照跳过确认。
 - 补丁文件 IO 使用审批前绑定的目录句柄和单个文件名；新目录仅在批准后沿句柄逐级创建。审批路径或现有文件身份变化即失败，不能在最终读取、替换或删除时重新打开未经绑定的绝对路径。
 - **审批超时只拒绝，永不放行**。到点的请求回复 reject，不得改写成放行。
+- **Runner 精确 Shell 授权绑定会话、工作目录（含实际软链目标）与完整命令**；授权后同一范围内已经排队的请求也会复核并复用，路径范围与无人值守硬拒绝仍优先。工作区有路径限制但此条命令没有系统沙箱约束时，仅能批准一次，卡片显示路径范围原因，不提供精确或类别授权。
 - **硬拒绝类不得放宽**：无人值守模式的密钥读取、任何 `git push` 与发布、提权、凭据外发，不能被模式、会话授权或「始终允许」绕过。无人值守放行路径跳过通用危险判定，所以它的密钥判定与通用判定共用同一组 `.env`/`.envrc` 正则（Go `envFilePattern`、JS `ENV_FILE_PATTERN`），任意目录前缀（`apps/web/.env`）都拒绝。用例在 `internal/runner/shellpolicy/testdata/unattended.cases.json`，Go 与 `web/src/policy/unattended-policy.js` 共用。
 - **「始终允许」只承诺门控真会记住的授权**：本会话精确命令授权只记住非破坏性、且完全信任下可归约的命令（`python3 -c '…'`、`bash build.sh` 这类固定文本）；完全信任下仍不透明的命令（`bash -c "$X"`、`env | grep`、同一命令里下载再执行的脚本）和破坏性命令不记，卡片也不显示该按钮并说明原因（Go `sessionGrantRefusal` 与 `web/src/policy/opaque-command.js` 同名函数，用例是 `permission-policy.cases.json` 的 `sessionGrant` 字段）。无人值守硬拒绝在会话授权之前判定，其他模式下授权过的 `git push` 照样拒绝。
 - **受保护文件可按「本会话内允许改此文件」记住单个文件**（`internal/runner/shellpolicy/file_grants.go`）：OpenCode 编辑因受保护路径（如 `~/.agents/skills/*/scripts/*.sh`）每次都问时，卡片提供该按钮；授权只覆盖本会话内这一个文件（解析软链后的绝对路径），别的文件、换成软链指向别处、批量补丁里任一文件不可授权，都照样询问；可在审批记录里撤销，每次使用记审计 `grant`。发给 OpenCode 的永远是一次性批准，因为 OpenCode 对编辑的「始终」记的是 `*`，会让之后所有文件都不再问。永不授权：密钥与凭据（含 `.env`/`.envrc`）、`.git`、`.opencode`、`.hoxi`（技能目录除外）、`.claude`、`.gemini`、任何 `hooks.json` 与 `hooks/` 目录、`/etc` 等系统路径——这些改了能关掉审批本身。批量补丁（apply_patch）的移动目标 `files[].movePath` 也参与受保护判定（Go `metadataFilePaths` 与 JS 同步）。

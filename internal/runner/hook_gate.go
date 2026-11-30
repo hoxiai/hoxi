@@ -46,6 +46,7 @@ type approvalAsk struct {
 	description string
 	callID      string
 	source      string
+	onceReason  string
 }
 
 type approvalReply struct {
@@ -385,6 +386,7 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 		return false, "command working directory is outside this session's directory"
 	}
 	effectiveRoot := rec.WorktreePath
+	ask.cwd = firstNonEmptyStr(ask.cwd, effectiveRoot)
 	if eff, ok := s.effectiveSessionRecord(cred.sessionID); ok && eff.HasPathScope() {
 		rec.ReadOnlyPaths = eff.ReadOnlyPaths
 		rec.WritablePaths = eff.WritablePaths
@@ -410,6 +412,7 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 		if strings.TrimSpace(ask.description) == "" {
 			ask.description = scopeReason
 		}
+		ask.onceReason = approvalSourcePathScope
 		return s.awaitApproval(r, cred, ask)
 	}
 	// The hard-refuse classes come before any session grant: a command allowed
@@ -420,7 +423,10 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 			return false, unattendedDenyReason(category)
 		}
 	}
-	if s.gate.hasAlways(cred.sessionID, ask.command) {
+	if s.gate.hasAlways(cred.sessionID, ask.cwd, ask.command) {
+		item["id"] = runnerPermissionID + randomHex(12)
+		itemMetadata(item)["cwd"] = ask.cwd
+		s.recordRunnerApprovalAudit(cred, item, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		return true, ""
 	}
 	// Verified kills of the session's own processes are masked for the
@@ -474,9 +480,13 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approvalAsk) (bool, string) {
 	id := runnerPermissionID + randomHex(12)
 	command := ask.command
+	grantKey := shellGrantKey(ask.cwd, strings.TrimSpace(command))
 	meta := map[string]interface{}{"command": command, "source": ask.source}
 	if ask.cwd != "" {
 		meta["cwd"] = ask.cwd
+	}
+	if ask.onceReason != "" {
+		meta[approvalOnceReasonKey] = ask.onceReason
 	}
 	if desc := strings.TrimSpace(ask.description); desc != "" {
 		meta["description"] = desc
@@ -497,7 +507,9 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	answer := s.awaitReply(r, cred, id, req)
 	switch answer.Reply {
 	case "always":
-		s.gate.addAlways(cred.sessionID, command, answer.Source)
+		if ask.onceReason == "" && s.gate.addAlways(cred.sessionID, grantKey, command, answer.Source) {
+			go s.reconcilePendingApprovals()
+		}
 		return true, ""
 	case "once":
 		return true, ""
@@ -636,38 +648,46 @@ func (s *Service) awaitReply(r *http.Request, cred hookCredential, id string, re
 
 // Session "always" grants live in Hoxi only, never in agy's global settings,
 // and only cover what sessionGrantRefusal accepts (AGENTS.md rule 6).
-func (g *approvalGate) addAlways(sessionID, command, source string) {
+func (g *approvalGate) addAlways(sessionID, key, command, source string) bool {
 	trimmed := strings.TrimSpace(command)
-	if sessionGrantRefusal(trimmed) != "" {
-		return
+	if key == "" || sessionGrantRefusal(trimmed) != "" {
+		return false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.always[sessionID] == nil {
 		g.always[sessionID] = make(map[string]ApprovalGrant)
 	}
-	g.always[sessionID][trimmed] = ApprovalGrant{
-		ID:        makeGrantID(sessionID, "bash", trimmed),
+	g.always[sessionID][key] = ApprovalGrant{
+		ID:        makeGrantID(sessionID, "bash", key),
 		SessionID: sessionID,
 		Kind:      "bash",
 		Tool:      "bash",
-		Key:       trimmed,
+		Key:       key,
 		Pattern:   redactApprovalText(trimmed, 240),
 		Scope:     "session_memory",
 		Source:    firstNonEmptyStr(source, "desktop"),
 		CreatedAt: time.Now().UnixMilli(),
 	}
+	return true
 }
 
-func (g *approvalGate) hasAlways(sessionID, command string) bool {
+func (g *approvalGate) hasAlways(sessionID, cwd, command string) bool {
+	g.mu.Lock()
+	possible := len(g.always[sessionID]) > 0
+	g.mu.Unlock()
+	if !possible {
+		return false
+	}
 	trimmed := strings.TrimSpace(command)
-	if sessionGrantRefusal(trimmed) != "" {
+	key := shellGrantKey(cwd, trimmed)
+	if key == "" {
 		return false
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, ok := g.always[sessionID][trimmed]
-	return ok
+	_, ok := g.always[sessionID][key]
+	g.mu.Unlock()
+	return ok && sessionGrantRefusal(trimmed) == ""
 }
 
 // Tool "always" grants are keyed by tool + exact args, so allowing one MCP

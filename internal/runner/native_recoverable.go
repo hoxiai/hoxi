@@ -51,7 +51,7 @@ func (s *Service) nativeOnDemandSandboxProfile(sessionID, rootDir, command strin
 		return ""
 	}
 	plain := openCodeBashItem(sessionID, command)
-	if s.gate.hasAlways(sessionID, command) ||
+	if s.gate.hasAlways(sessionID, rootDir, command) ||
 		s.policyApproves(plain, rootDir) ||
 		s.classGrantApproves(plain, sessionID, rootDir) ||
 		!isOpaquePermissionRequestWith(plain, rootDir, scriptTrustFor(mode)) {

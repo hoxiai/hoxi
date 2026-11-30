@@ -105,7 +105,7 @@ func (s *Service) discoveryReadHint(cred hookCredential, rec SessionRecord, ask 
 		return ""
 	}
 	dir := shellpolicy.InlineDiscoveryDirectory(ask.command, s.currentPermissionRules()[permissionCategoryBash])
-	if dir == "" || s.gate.hasAlways(cred.sessionID, ask.command) || isDestructivePermissionRequest(openCodeBashItem(cred.sessionID, ask.command)) {
+	if dir == "" || s.gate.hasAlways(cred.sessionID, firstNonEmptyStr(ask.cwd, rec.WorktreePath), ask.command) || isDestructivePermissionRequest(openCodeBashItem(cred.sessionID, ask.command)) {
 		return ""
 	}
 	root := rec.WorktreePath

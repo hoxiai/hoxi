@@ -128,7 +128,9 @@ export default function ApprovalGateCard(props: {
   const approvalReason = createMemo(() =>
     explainPermissionRequest(props.request, { worktree: sessionWorktree() })
   );
+  const oneTimePathScope = createMemo(() => props.request.metadata?.hoxiApprovalOnceReason === "path_scope");
   const approvalReasonText = createMemo(() => {
+    if (oneTimePathScope()) return t("approval.reasonPathScope");
     switch (patchReason()) {
       case "patch_external": return props.request.metadata.patchWorkspace === "isolated"
         ? t("approval.patchOutsideWorktree") : t("approval.patchOutsideWorkspace");
@@ -165,13 +167,21 @@ export default function ApprovalGateCard(props: {
     if (classes.every(isFileGrantClass)) return classes.length > 1
       ? t("approval.allowSessionFiles", { count: classes.length }) : t("approval.allowSessionFile");
     if (classes.every(isSSHGrantClass)) return t("approval.allowSessionSSH");
+    if (classes.length === 1 && classes[0] === "inline-script") return t("approval.allowSessionInlineScript");
     return t("approval.allowSessionClass");
   });
   // The gate keeps no session grant for an opaque command, so the card does
   // not offer one (sessionGrantRefusal mirrors internal/runner/approval_grants.go).
   const grantUnavailable = createMemo(
-    () => sessionClasses().length === 0 && sessionGrantRefusal(props.request) === "opaque"
+    () => oneTimePathScope() || (sessionClasses().length === 0 && sessionGrantRefusal(props.request) === "opaque")
   );
+  const grantUnavailableHint = createMemo(() => {
+    if (oneTimePathScope()) return t("approval.sessionGrantUnavailablePathScope");
+    const perm = props.request.permission;
+    if (sessionClasses().length > 0 || perm === "doom_loop" || perm === "hoxi_computer") return "";
+    if (isDestructive() || patchReason() || perm === "hoxi_schedule") return t("approval.sessionGrantUnavailableRisk");
+    return grantUnavailable() ? t("approval.sessionGrantUnavailableOpaque") : "";
+  });
 
   const isComputerRequest = createMemo(() => props.request.permission === "hoxi_computer");
   const computerAppName = createMemo(() =>
@@ -585,9 +595,9 @@ export default function ApprovalGateCard(props: {
           </div>
         </Show>
 
-        <Show when={grantUnavailable() && !isDestructive()}>
+        <Show when={grantUnavailableHint()}>
           <div class="text-[11px] leading-relaxed text-[var(--text-muted)]">
-            {t("approval.sessionGrantUnavailableOpaque")}
+            {grantUnavailableHint()}
           </div>
         </Show>
 

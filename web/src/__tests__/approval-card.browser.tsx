@@ -50,7 +50,9 @@ export async function runBrowserTest(): Promise<string[]> {
   const results: string[] = [];
   const hint = t("approval.sessionGrantUnavailableOpaque");
   const rulesPrefix = t("approval.autoApproveRules", { count: "§" }).split("§")[0].trim();
-  const scenarios: Array<{ name: string; req: PermissionRequest; always: string | null; hint: boolean; ruleAllow?: boolean }> = [
+  const inline = request("per_rnr_card_inline_class", "node -e 'require(\"fs\").writeFileSync(\"out.txt\", \"ok\")'");
+  const scoped = request("per_card_scoped", "node smoke.mjs");
+  const scenarios: Array<{ name: string; req: PermissionRequest; always: string | null; hint: boolean; ruleAllow?: boolean; text?: string }> = [
     { name: "runner opaque command", req: request("per_rnr_card_opaque", 'bash -c "$X"'), always: null, hint: true },
     {
       name: "runner command full trust reduces",
@@ -58,7 +60,27 @@ export async function runBrowserTest(): Promise<string[]> {
       always: t("approval.allowSessionCommand"),
       hint: false,
     },
-    { name: "runner destructive command", req: request("per_rnr_card_rm", "rm -rf build"), always: null, hint: false },
+    {
+      name: "runner destructive command",
+      req: request("per_rnr_card_rm", "rm -rf build"),
+      always: null,
+      hint: false,
+      text: t("approval.sessionGrantUnavailableRisk"),
+    },
+    {
+      name: "eligible inline script names its session grant",
+      req: { ...inline, metadata: { ...inline.metadata, hoxiGrantClasses: ["inline-script"] } },
+      always: t("approval.allowSessionInlineScript"),
+      hint: false,
+    },
+    {
+      name: "path-scope approval cannot be saved even if a class is present",
+      req: { ...scoped, metadata: { ...scoped.metadata, hoxiApprovalOnceReason: "path_scope", hoxiGrantClasses: ["inline-script"] } },
+      always: null,
+      hint: false,
+      ruleAllow: false,
+      text: t("approval.sessionGrantUnavailablePathScope"),
+    },
     {
       name: "OpenCode opaque command judged as one command",
       req: request("per_card_oc_opaque", "env | grep -i token", ["env", "grep -i token"]),
@@ -135,6 +157,7 @@ export async function runBrowserTest(): Promise<string[]> {
       (l) =>
         l.includes(t("approval.allowSessionCommand")) ||
         l.includes(t("approval.allowAlways")) ||
+        l.includes(t("approval.allowSessionInlineScript")) ||
         l.includes(t("approval.allowSessionFile"))
     );
     if (s.always) {
@@ -143,6 +166,7 @@ export async function runBrowserTest(): Promise<string[]> {
       check(!offered, `${s.name}: a session grant the gate drops is offered: ${JSON.stringify(labels)}`);
     }
     check((el.textContent ?? "").includes(hint) === s.hint, `${s.name}: opaque hint shown=${!s.hint}`);
+    if (s.text) check((el.textContent ?? "").includes(s.text), `${s.name}: missing one-time approval explanation`);
     if (s.ruleAllow !== undefined) {
       // The rule list's allow also replies "always", so it follows the same gate.
       const toggle = Array.from(el.querySelectorAll("button")).find((b) => (b.textContent ?? "").trim().startsWith(rulesPrefix));

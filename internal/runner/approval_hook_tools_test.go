@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/statusbar"
 )
@@ -129,12 +130,120 @@ func TestSessionGrantSticksOnlyWhenTheGateKeepsIt(t *testing.T) {
 	}
 }
 
+func TestExactShellGrantSettlesQueuedMatchesOnlyInTheApprovedDirectory(t *testing.T) {
+	t.Parallel()
+	f := newClaudeGateFixture(t)
+	otherDir := filepath.Join(f.dir, "other")
+	if err := os.Mkdir(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	events, unsub := f.svc.Subscribe("ses_cc_gate")
+	defer unsub()
+	const command = "python3 -c 'import os; os.mkdir(0)'"
+	ask := func(id, cmd, dir string) (string, chan string) {
+		t.Helper()
+		body := bytes.Replace(f.payload("Bash", cmd, dir, "cc-uuid-1"), []byte("toolu_01abc"), []byte(id), 1)
+		result := f.asyncDecide(t, body)
+		return firstString(waitForEvent(t, events, "permission.asked").Properties["id"]), result
+	}
+	firstID, first := ask("toolu_1", command, f.dir)
+	_, matching := ask("toolu_2", command, f.dir)
+	otherID, other := ask("toolu_3", command, otherDir)
+	differentID, different := ask("toolu_4", command+" # different", f.dir)
+	if code := f.reply(t, firstID, "always", ""); code != http.StatusOK {
+		t.Fatalf("session grant status %d", code)
+	}
+	for _, result := range []chan string{first, matching} {
+		select {
+		case got := <-result:
+			if got != "allow|" {
+				t.Fatalf("matching command did not use the grant: %q", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("matching request still waiting after the grant")
+		}
+	}
+	for id, result := range map[string]chan string{otherID: other, differentID: different} {
+		if code := f.reply(t, id, "reject", "outside grant"); code != http.StatusOK {
+			t.Fatalf("nonmatching request was not still pending: status %d", code)
+		}
+		if got := <-result; !strings.HasPrefix(got, "deny|") {
+			t.Fatalf("nonmatching request used the grant: %q", got)
+		}
+	}
+	if f.svc.gate.hasAlways("ses_other", f.dir, command) || f.svc.gate.hasAlways("ses_cc_gate", otherDir, command) {
+		t.Fatal("exact command grant was not confined to the session and working directory")
+	}
+}
+
+func TestExactShellGrantDoesNotFollowRetargetedDirectory(t *testing.T) {
+	t.Parallel()
+	link := filepath.Join(t.TempDir(), "cwd")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	const command = "node smoke.mjs"
+	approved := shellGrantKey(link, command)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	g := newApprovalGate()
+	if !g.addAlways("session", approved, command, "desktop") {
+		t.Fatal("expected to store the key captured when presenting the request")
+	}
+	if g.hasAlways("session", link, command) {
+		t.Fatal("the approved shell command reused its grant after a symlink retarget")
+	}
+}
+
+func TestScopedShellApprovalOnlyAcceptsOneTimeReply(t *testing.T) {
+	t.Parallel()
+	f := newClaudeGateFixture(t)
+	setTestApprovalPolicy(t, f.svc, ApprovalPolicy{Mode: ApprovalModeTrusted})
+	rec, ok := f.svc.store.Meta("ses_cc_gate")
+	if !ok {
+		t.Fatal("fixture session missing")
+	}
+	rec.ReadOnlyPaths = []string{"protected"}
+	rec.CommandSandbox = false
+	if err := f.svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	events, unsub := f.svc.Subscribe(rec.ID)
+	defer unsub()
+	const command = `node -e 'require("fs").writeFileSync("out.txt", "ok")'`
+	for range 2 {
+		result := f.asyncDecide(t, f.payload("Bash", command, f.dir, "cc-uuid-1"))
+		item := waitForEvent(t, events, "permission.asked").Properties
+		meta := itemMetadata(item)
+		if meta[approvalOnceReasonKey] != approvalSourcePathScope || len(grantableRequestClasses(item, f.dir)) != 0 || !openCodeAlwaysRefused(item) {
+			t.Fatalf("scope-blocked request offered a session grant: %#v", meta)
+		}
+		id := firstString(item["id"])
+		if code := f.reply(t, id, "always", ""); code != http.StatusBadRequest {
+			t.Fatalf("exact grant for scope-blocked request: status %d", code)
+		}
+		if code := f.reply(t, id, "once", ""); code != http.StatusOK {
+			t.Fatalf("one-time reply for scope-blocked request: status %d", code)
+		}
+		if d := <-result; d != "allow|" {
+			t.Fatalf("one-time reply failed: %q", d)
+		}
+	}
+	if entries := f.svc.audit.list(rec.ID, 1); len(entries) != 1 || entries[0].Category != approvalSourcePathScope || entries[0].Decision != "once" {
+		t.Fatalf("missing one-time path scope category in audit: %#v", entries)
+	}
+}
+
 // A grant from another mode never outranks the unattended hard-refuse classes.
 func TestUnattendedHardDenyOutranksSessionGrant(t *testing.T) {
 	t.Parallel()
 	svc, worktree := newUnattendedHookService(t)
-	svc.gate.addAlways("ses_un_cc", "git push origin main", "desktop")
-	if !svc.gate.hasAlways("ses_un_cc", "git push origin main") {
+	svc.gate.addAlways("ses_un_cc", shellGrantKey(worktree, "git push origin main"), "git push origin main", "desktop")
+	if !svc.gate.hasAlways("ses_un_cc", worktree, "git push origin main") {
 		t.Fatal("fixture: a plain push is grantable outside unattended mode")
 	}
 	var p claudeHookPayload

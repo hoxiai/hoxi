@@ -100,12 +100,16 @@ export const approval = {
   grantKindClass: "kind",
   allowSessionCommand: "Always Allow Command (Session)",
   allowSessionToolCall: "Always Allow Exact Call (Session)",
+  allowSessionInlineScript: "Allow This Kind of Python/Node Script (Session)",
   sessionGrantScopeCommand:
-    "Remembers this exact command in memory for the current session only; cleared on restart and revocable in Settings",
+    "Remembers this exact command only in this directory and session; cleared on restart and revocable in Settings",
   sessionGrantScopeTool:
     "Remembers this tool + exact arguments (or MCP server) in memory for the current session only; revocable in Settings",
   sessionGrantUnavailableOpaque:
     "Dynamic commands can't be saved as session grants and ask every time",
+  reasonPathScope: "No system sandbox enforces this command's file access scope",
+  sessionGrantUnavailablePathScope: "This workspace has path restrictions, so this command can only be allowed once, not for the whole session",
+  sessionGrantUnavailableRisk: "This action can't be saved as a session grant. You can only allow it once",
   expiresIn: "Rejects in {seconds}s",
   toolArgsLabel: "Tool Arguments",
   grantsSectionTitle: "Active Session Grants (In-Memory)",

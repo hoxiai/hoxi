@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -42,6 +43,40 @@ func openCodeSessionGrantRefused(item map[string]interface{}) bool {
 		}
 	}
 	return sessionGrantRefusal(unwrapSandboxCommand(command)) != ""
+}
+
+func runnerExactGrantError(item map[string]interface{}) string {
+	meta := itemMetadata(item)
+	switch {
+	case firstString(meta[approvalOnceReasonKey]) == approvalSourcePathScope:
+		return "command requires one-time approval because its workspace paths are not sandbox-enforced"
+	case firstString(meta["nativePatchReason"]) != "":
+		return "patch approval is one-time; select a file grant only if offered"
+	}
+	return ""
+}
+
+func (s *Service) runnerShellGrantApproves(item map[string]interface{}, sid, dir string) bool {
+	if permissionName(item) != "bash" || runnerExactGrantError(item) != "" || isDestructivePermissionRequest(item) {
+		return false
+	}
+	meta := itemMetadata(item)
+	cwd := firstNonEmptyStr(firstString(meta["cwd"]), dir)
+	return dir != "" && pathWithin(dir, cwd) && s.gate.hasAlways(sid, cwd, firstString(meta["command"]))
+}
+
+func shellGrantKey(cwd, command string) string {
+	if !filepath.IsAbs(cwd) || command == "" {
+		return ""
+	}
+	// Resolve at each use: a directory symlink may have been retargeted
+	// since the user approved the command. The session lookup cache is not an
+	// authorization boundary.
+	resolved, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(cwd) + "\x00" + resolved + "\x00" + command
 }
 
 func makeGrantID(sessionID, kind, key string) string {

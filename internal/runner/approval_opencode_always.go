@@ -33,7 +33,8 @@ func openCodeGrantKey(perm, pattern string) string {
 // openCodeAlwaysRefused reports whether no "always" grant, new or earlier,
 // may cover item.
 func openCodeAlwaysRefused(item map[string]interface{}) bool {
-	return isDestructivePermissionRequest(item) || openCodeSessionGrantRefused(item)
+	return firstString(itemMetadata(item)[approvalOnceReasonKey]) == approvalSourcePathScope ||
+		isDestructivePermissionRequest(item) || openCodeSessionGrantRefused(item)
 }
 
 // openCodeAlwaysGrant returns the permission and patterns an "always" reply to
