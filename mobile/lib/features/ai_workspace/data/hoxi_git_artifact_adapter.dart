@@ -12,6 +12,9 @@ import '../models/code_sandbox_merge.dart';
 import '../models/code_session_flow.dart';
 import '../models/code_workspace_file.dart';
 import 'hoxi_request_ledger_helper.dart';
+import 'hoxi_turn_diff_scope.dart';
+
+export 'hoxi_turn_diff_scope.dart';
 
 class HoxiSessionTarget {
   final String hoxiId, directory, projectDir, branch, sandboxMode, runtime;
@@ -43,297 +46,52 @@ class HoxiRawSessionDiffs {
   });
 }
 
-/// 从会话消息轮次中提取当前会话实际编辑过的文件集合（对齐 PC 端 `session-diffs.ts` 与服务端 `session_diff.go`）
-class HoxiSessionDiffScope {
-  final Set<String> touchedFiles;
-  final bool hasSubagentCalls;
-  final bool turnsLoaded;
-
-  const HoxiSessionDiffScope({
-    required this.touchedFiles,
-    this.hasSubagentCalls = false,
-    this.turnsLoaded = true,
-  });
-
-  static final RegExp _applyPatchHeaderRe = RegExp(
-    r'^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$',
-    multiLine: true,
-  );
-  static final RegExp _systemTempPathRe = RegExp(
-    r'^(?:\/(?:private\/)?tmp(?:\/|$)|\/(?:private\/)?var\/folders\/[^\/]+\/[^\/]+\/T(?:\/|$)|[a-z]:[\\\/](?:users[\\\/][^\\\/]+[\\\/]appdata[\\\/]local[\\\/]temp|windows[\\\/]temp)(?:[\\\/]|$))',
-    caseSensitive: false,
-  );
-  static const Set<String> _editingTools = <String>{
-    'edit', 'write', 'patch', 'multiedit', 'apply_patch',
-    'str_replace_based_edit_tool', 'create_file', 'write_to_file',
-    'replace_file_content', 'multi_replace_file_content', 'file_edit', 'notebookedit',
-  };
-  static const List<String> _inputPathKeys = <String>[
-    'filePath', 'file_path', 'Path', 'AbsolutePath', 'path', 'file',
-    'TargetFile', 'target_file', 'targetFile', 'filename', 'notebook_path',
-  ];
-
-  static bool isRunnerSessionId(String sessionId, {String runtime = ''}) {
-    final id = sessionId.trim();
-    if (id.startsWith('ses_nat_') || id.startsWith('ses_cdx_') ||
-        id.startsWith('ses_hoxi_') || id.startsWith('ses_agy_') ||
-        id.startsWith('ses_gem_') || id.startsWith('ses_cld_') ||
-        id.startsWith('ses_cbd_') || id.startsWith('ses_qdr_')) {
-      return true;
-    }
-    final rt = runtime.trim().toLowerCase();
-    return rt == 'native' || rt == 'codex' ||
-        rt == 'antigravity' || rt == 'gemini-cli' || rt == 'claude-code' ||
-        rt == 'codebuddy' || rt == 'qoder';
-  }
-
-  static String resolveSandboxMode(Map<String, dynamic> map, String workDir) {
-    final raw = (map['sandboxMode'] ?? '').toString().trim();
-    if (raw.isNotEmpty) return raw;
-    final norm = workDir.replaceAll(r'\', '/');
-    return norm.contains('/.hoxi/worktrees/') || norm.contains('/.worktree')
-        ? 'worktree'
-        : 'local';
-  }
-
-  static bool isEditingToolName(String tool) {
-    final t = tool.trim().toLowerCase();
-    if (t.isEmpty || t == 'todowrite' || t == 'todoread' || t == 'glob' ||
-        t == 'grep' || t == 'read' || t.endsWith('_read')) {
-      return false;
-    }
-    return _editingTools.contains(t) || t.contains('edit') ||
-        t.contains('write') || t.contains('patch') || t.contains('replace');
-  }
-
-  static bool isSubagentToolName(String tool) {
-    final t = tool.trim().toLowerCase();
-    return t == 'task' || t == 'agent' || t.contains('subagent');
-  }
-
-  static bool _isUnderDir(String file, String dir) {
-    var f = file.trim().replaceAll(r'\', '/');
-    var base = dir.trim().replaceAll(r'\', '/').replaceAll(RegExp(r'/+$'), '');
-    if (f.isEmpty || base.isEmpty) return false;
-    if (RegExp(r'^[A-Za-z]:').hasMatch(f) &&
-        RegExp(r'^[A-Za-z]:').hasMatch(base)) {
-      f = f.toLowerCase();
-      base = base.toLowerCase();
-    }
-    return f == base || f.startsWith('$base/');
-  }
-
-  static bool isScratchFile(
-    String rawPath, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    final trimmed = rawPath.trim();
-    if (trimmed.isEmpty || !_systemTempPathRe.hasMatch(trimmed)) return false;
-    for (final root in <String>[worktreeDir, projectDir]) {
-      if (root.trim().isNotEmpty && _isUnderDir(trimmed, root)) return false;
-    }
-    return true;
-  }
-
-  static String normalizeSessionRelPath(
-    String raw, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    var trimmed = raw.trim().replaceAll(r'\', '/');
-    if (trimmed.isEmpty) return '';
-    for (final root in <String>[worktreeDir, projectDir]) {
-      final r = root.trim().replaceAll(r'\', '/').replaceAll(RegExp(r'/+$'), '');
-      if (r.isNotEmpty && (trimmed == r || trimmed.startsWith('$r/'))) {
-        trimmed = trimmed.substring(r.length).replaceFirst(RegExp(r'^/+'), '');
-        break;
-      }
-    }
-    return trimmed
-        .replaceFirst(RegExp(r'^\./+'), '')
-        .replaceFirst(RegExp(r'^\.hoxi/worktrees/[^/]+/+'), '');
-  }
-
-  static bool pathsMatch(
-    String candidate,
-    String target, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    final normA = normalizeSessionRelPath(
-      candidate, projectDir: projectDir, worktreeDir: worktreeDir,
-    );
-    final normB = normalizeSessionRelPath(
-      target, projectDir: projectDir, worktreeDir: worktreeDir,
-    );
-    if (normA.isEmpty || normB.isEmpty) return false;
-    return normA == normB || normA.endsWith('/$normB') || normB.endsWith('/$normA');
-  }
-
-  bool matchesFile(
-    String candidate, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    final norm = normalizeSessionRelPath(
-      candidate, projectDir: projectDir, worktreeDir: worktreeDir,
-    );
-    if (norm.isEmpty) return false;
-    if (touchedFiles.contains(norm)) return true;
-    for (final edited in touchedFiles) {
-      if (norm.endsWith('/$edited') || edited.endsWith('/$norm')) return true;
-    }
-    return false;
-  }
-
-  factory HoxiSessionDiffScope.fromTurns(
-    List<dynamic> turns, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    final touched = <String>{};
-    var hasSubagent = false;
-
-    void addPath(Object? raw) {
-      if (raw is! String) return;
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty ||
-          isScratchFile(trimmed, projectDir: projectDir, worktreeDir: worktreeDir)) {
-        return;
-      }
-      final norm = normalizeSessionRelPath(
-        trimmed, projectDir: projectDir, worktreeDir: worktreeDir,
-      );
-      if (norm.isNotEmpty) touched.add(norm);
-    }
-
-    for (final rawTurn in turns.whereType<Map>()) {
-      final parts = rawTurn['parts'];
-      if (parts is! List) continue;
-      for (final rawPart in parts.whereType<Map>()) {
-        final pType = (rawPart['type'] ?? '').toString().trim();
-        if (pType != 'tool') continue;
-        final toolName = (rawPart['tool'] ?? '').toString().trim();
-        if (isSubagentToolName(toolName)) {
-          hasSubagent = true;
-          continue;
-        }
-        final state = rawPart['state'];
-        if (state is! Map) continue;
-        final status =
-            (state['status'] ?? 'completed').toString().trim().toLowerCase();
-        if (status != 'completed' || !isEditingToolName(toolName)) continue;
-
-        final beforeCount = touched.length;
-        final input = state['input'];
-        if (input is Map) {
-          for (final key in _inputPathKeys) {
-            addPath(input[key]);
-          }
-          final patchText = input['patchText'];
-          if (patchText is String && patchText.isNotEmpty) {
-            for (final m in _applyPatchHeaderRe.allMatches(patchText)) {
-              addPath(m.group(1));
-            }
-          }
-        }
-        final meta = state['metadata'];
-        if (meta is Map) {
-          addPath(meta['filePath']);
-          addPath(meta['filepath']);
-          final filediff = meta['filediff'];
-          if (filediff is Map) {
-            addPath(filediff['file']);
-            addPath(filediff['path']);
-          }
-          final files = meta['files'];
-          if (files is List) {
-            for (final item in files) {
-              if (item is String) {
-                addPath(item);
-              } else if (item is Map) {
-                final rel = (item['relativePath'] ?? '').toString().trim();
-                final abs = (item['filePath'] ?? '').toString().trim();
-                if (rel.isNotEmpty && !rel.startsWith('..')) {
-                  addPath(rel);
-                } else if (abs.isNotEmpty) {
-                  addPath(abs);
-                } else {
-                  addPath(item['file']);
-                  addPath(item['path']);
-                }
-              }
-            }
-          }
-        }
-        if (touched.length == beforeCount) {
-          final title = (state['title'] ?? '').toString().trim();
-          if (title.isNotEmpty &&
-              title.toLowerCase() != toolName.toLowerCase() &&
-              !title.contains(' ')) {
-            addPath(title);
-          }
-        }
-      }
-    }
-
-    return HoxiSessionDiffScope(
-      touchedFiles: touched,
-      hasSubagentCalls: hasSubagent,
-      turnsLoaded: true,
-    );
-  }
-
-  factory HoxiSessionDiffScope.fromLatestTurn(
-    List<dynamic> turns, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    var lastUserIdx = -1;
-    for (var i = turns.length - 1; i >= 0; i--) {
-      final raw = turns[i];
-      if (raw is! Map) continue;
-      final info = raw['info'] is Map ? raw['info'] as Map : raw;
-      final role = (info['role'] ?? '').toString().trim().toLowerCase();
-      if (role == 'user') {
-        lastUserIdx = i;
-        break;
-      }
-    }
-    final cycleTurns =
-        lastUserIdx >= 0 ? turns.sublist(lastUserIdx + 1) : turns;
-    return HoxiSessionDiffScope.fromTurns(
-      cycleTurns,
-      projectDir: projectDir,
-      worktreeDir: worktreeDir,
-    );
-  }
-
-  List<CodeGitFile> filterTurnFiles(
-    List<CodeGitFile> files, {
-    required String projectDir,
-    required String worktreeDir,
-  }) {
-    if (touchedFiles.isEmpty && !hasSubagentCalls) return const [];
-    if (touchedFiles.isEmpty && hasSubagentCalls) return files;
-    return files
-        .where(
-          (f) => matchesFile(
-            f.path,
-            projectDir: projectDir,
-            worktreeDir: worktreeDir,
-          ),
-        )
-        .toList();
-  }
-}
-
 /// Hoxi 节点的工作树 Git、文件浏览、合并交付与质量记忆适配器
 class HoxiGitArtifactAdapter {
   final ApiClient _apiClient;
 
   const HoxiGitArtifactAdapter(this._apiClient);
+
+  Future<HoxiSessionDiffScope> resolveLatestTurnScope(
+    List<dynamic> turns, {
+    required String projectDir,
+    required String worktreeDir,
+  }) async {
+    final initial = HoxiSessionDiffScope.fromLatestTurn(
+      turns,
+      projectDir: projectDir,
+      worktreeDir: worktreeDir,
+    );
+    if (initial.subagentSessionIds.isEmpty) return initial;
+    final ids = initial.subagentSessionIds.take(6).toList();
+    final fetched = await Future.wait<List<dynamic>?>(
+      ids.map((childId) async {
+        try {
+          final res = await _apiClient.get<dynamic>(
+            '/api/hoxi/sessions/${Uri.encodeComponent(childId)}/message',
+            queryParameters: {'directory': worktreeDir, 'limit': 200},
+          );
+          return res.data is List ? res.data as List<dynamic> : null;
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+    final childTurns = <String, List<dynamic>>{};
+    for (var i = 0; i < ids.length; i++) {
+      final list = fetched[i];
+      if (list != null && list.isNotEmpty) {
+        childTurns[ids[i]] = list;
+      }
+    }
+    if (childTurns.isEmpty) return initial;
+    return HoxiSessionDiffScope.fromLatestTurn(
+      turns,
+      projectDir: projectDir,
+      worktreeDir: worktreeDir,
+      childTurnsById: childTurns,
+    );
+  }
 
   Future<HoxiRawSessionDiffs> fetchRawSessionDiffs(
     HoxiSessionTarget ref,

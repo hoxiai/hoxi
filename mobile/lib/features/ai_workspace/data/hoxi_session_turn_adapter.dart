@@ -306,7 +306,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       }
       if (updateSessionCaches && res.data is List) {
         _diffScopesBySessionId[sessionId] = HoxiSessionDiffScope.fromTurns(turns, projectDir: ref.projectDir, worktreeDir: ref.directory);
-        _latestTurnDiffScopesBySessionId[sessionId] = HoxiSessionDiffScope.fromLatestTurn(turns, projectDir: ref.projectDir, worktreeDir: ref.directory);
+        _latestTurnDiffScopesBySessionId[sessionId] = await _gitAdapter.resolveLatestTurnScope(turns, projectDir: ref.projectDir, worktreeDir: ref.directory);
       }
       var eventIdx = 1, turnIdx = 0;
       var latestTurnModelId = '', latestTurnProviderId = '', latestTurnEffort = '';

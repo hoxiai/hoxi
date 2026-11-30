@@ -18,6 +18,7 @@ import "../src/__tests__/task-history.test";
 import "../src/__tests__/context-mention-loading.test";
 import "../src/__tests__/task-progress.test";
 import "../src/__tests__/changed-files-scratch.test";
+import "../src/__tests__/diff-line-counts.test";
 import "../src/__tests__/question-answers.test";
 import "../src/__tests__/session-isolation.test";
 import "../src/__tests__/project-attribution.test";

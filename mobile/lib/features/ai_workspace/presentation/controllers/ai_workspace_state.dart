@@ -168,33 +168,17 @@ class AiWorkspaceState {
       isAiThinking ? (turnDiffDeletions ?? diffDeletions) : 0;
   List<CodeTodoItem> get activeTurnTodos => isAiThinking ? todos : const [];
 
-  List<String> get completedTurnChangedFiles {
-    if (isAiThinking) return const [];
-    final turn = turnChangedFiles;
-    return (turn != null && turn.isNotEmpty) ? turn : changedFiles;
-  }
+  List<String> get completedTurnChangedFiles =>
+      isAiThinking ? const [] : (turnChangedFiles ?? changedFiles);
 
-  List<CodeGitFile> get completedTurnChangedFileStats {
-    if (isAiThinking) return const [];
-    final turn = turnChangedFileStats;
-    return (turn != null && turn.isNotEmpty) ? turn : changedFileStats;
-  }
+  List<CodeGitFile> get completedTurnChangedFileStats =>
+      isAiThinking ? const [] : (turnChangedFileStats ?? changedFileStats);
 
-  int get completedTurnDiffAdditions {
-    if (isAiThinking) return 0;
-    final turn = turnDiffAdditions;
-    return (turn != null && (turnChangedFiles?.isNotEmpty ?? false))
-        ? turn
-        : diffAdditions;
-  }
+  int get completedTurnDiffAdditions =>
+      isAiThinking ? 0 : (turnDiffAdditions ?? diffAdditions);
 
-  int get completedTurnDiffDeletions {
-    if (isAiThinking) return 0;
-    final turn = turnDiffDeletions;
-    return (turn != null && (turnChangedFiles?.isNotEmpty ?? false))
-        ? turn
-        : diffDeletions;
-  }
+  int get completedTurnDiffDeletions =>
+      isAiThinking ? 0 : (turnDiffDeletions ?? diffDeletions);
 
   /// 指令在等人工审批（指令门）时流里没有活动，指示条仍要说明是在等审批而不是在执行
   String get indicatorActivityKind =>

@@ -448,10 +448,30 @@ export function collectSessionTouchedPaths(
             inp.filename ||
             inp.notebook_path
         );
-        if (typeof inp.patchText === "string") {
-          for (const line of inp.patchText.split(/\r?\n/)) {
-            const m = line.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/);
-            if (m) addPath(m[1]);
+        const cleanUnified = (raw: string) => {
+          const trimmed = raw.split("\t")[0].trim();
+          const unquoted = trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+            ? trimmed.slice(1, -1).replace(/\\(["\\])/g, "$1")
+            : trimmed;
+          return unquoted.replace(/^[ab]\//, "");
+        };
+        for (const rawPatch of [inp.patchText, inp.patch, inp.diff]) {
+          if (typeof rawPatch !== "string" || !rawPatch) continue;
+          const patchLines = rawPatch.split(/\r?\n/);
+          for (let i = 0; i < patchLines.length; i++) {
+            const line = patchLines[i];
+            const m = line.match(/^\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move to):\s*(.+)$/);
+            if (m) {
+              addPath(m[1]);
+              continue;
+            }
+            if (line.startsWith("--- ") && i + 1 < patchLines.length && patchLines[i + 1].startsWith("+++ ")) {
+              const oldP = cleanUnified(line.slice(4));
+              const newP = cleanUnified(patchLines[i + 1].slice(4));
+              if (oldP && oldP !== "/dev/null") addPath(oldP);
+              if (newP && newP !== "/dev/null") addPath(newP);
+              i++;
+            }
           }
         }
         const meta = (p.state.metadata || {}) as Record<string, any>;
@@ -461,6 +481,10 @@ export function collectSessionTouchedPaths(
             if (typeof item === "string") addPath(item);
             else if (item && typeof item === "object") {
               addPath(item.relativePath || item.filePath || item.file || item.path);
+              if (typeof item.movePath === "string" && item.movePath) {
+                addPath(item.filePath);
+                addPath(item.movePath);
+              }
             }
           }
         }

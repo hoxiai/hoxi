@@ -23,6 +23,7 @@ import {
   type DiagnosticItem,
   type ToolPart,
 } from "./tool-card-helpers";
+import { mergeCycleFileDiff, type TrackedFileDiff } from "./diff-line-counts";
 
 export function normalizeWorkspaceRelPath(raw: string): string {
   let trimmed = (raw || "").trim();
@@ -487,20 +488,20 @@ export function isRealFileDiff(d: SnapshotFileDiff | undefined): boolean {
   return false;
 }
 
-export function resolveToolFileDiffs(
+function resolveToolFileDiffsTracked(
   part: ToolPart,
   isEdit: boolean,
   primaryFile: string,
   fallbackSessionID?: string
-): SnapshotFileDiff[] {
+): TrackedFileDiff[] {
   if (!isEdit || part.state.status === "error") return [];
   const state = part.state;
   const meta = state.status !== "pending" ? state.metadata : undefined;
   const diffSessionID = fallbackSessionID || part.sessionID;
 
-  // 1. Multi-file metadata from OpenCode `apply_patch` (`metadata.files`)
+  // 1. Multi-file metadata from OpenCode / native `apply_patch` (`metadata.files`)
   if (Array.isArray(meta?.files) && meta.files.length > 0) {
-    const list: SnapshotFileDiff[] = [];
+    const list: TrackedFileDiff[] = [];
     for (const item of meta.files) {
       if (!item || typeof item !== "object") continue;
       const rel = typeof item.relativePath === "string" ? item.relativePath : "";
@@ -531,13 +532,13 @@ export function resolveToolFileDiffs(
           deletions: typeof item.deletions === "number" ? item.deletions : counts.deletions,
         };
         if (isRealFileDiff(entry)) {
-          list.push(enrichToolDiffMeta(entry, diffSessionID));
+          list.push({ diff: enrichToolDiffMeta(entry, diffSessionID), fullSnapshot: before !== undefined && after !== undefined });
         }
         continue;
       }
       const sessionDiff = matchSessionDiff(diffSessionID, file);
       if (sessionDiff && isRealFileDiff(sessionDiff)) {
-        list.push(sessionDiff);
+        list.push({ diff: sessionDiff, fullSnapshot: false });
       }
     }
     if (list.length > 0) return list;
@@ -550,7 +551,7 @@ export function resolveToolFileDiffs(
   );
   if (rawPatchInput && (typeof input.patchText === "string" || (part.tool || "").toLowerCase() === "apply_patch")) {
     const parsed = parseApplyPatchText(rawPatchInput, diffSessionID).filter(isRealFileDiff);
-    if (parsed.length > 0) return parsed;
+    if (parsed.length > 0) return parsed.map((diff) => ({ diff, fullSnapshot: false }));
   }
 
   // 3. Single file `edit` / `multiedit` / `write` / `patch` / `replace_file_content` / `write_to_file`
@@ -581,35 +582,19 @@ export function resolveToolFileDiffs(
       chunksAfter = aParts.join("\n");
     }
   }
-  const before = normalizeToolDiffText(
-    meta?.filediff?.before ??
-      input.oldString ??
-      input.old_string ??
-      input.TargetContent ??
-      input.targetContent ??
-      input.Target ??
-      chunksBefore
+  const metaBefore = normalizeToolDiffText(meta?.filediff?.before);
+  const metaAfter = normalizeToolDiffText(meta?.filediff?.after);
+  const before = metaBefore ?? normalizeToolDiffText(
+    input.oldString ?? input.old_string ?? input.TargetContent ?? input.targetContent ?? input.Target ?? chunksBefore
   );
-  const after = normalizeToolDiffText(
-    meta?.filediff?.after ??
-      input.newString ??
-      input.new_string ??
-      input.ReplacementContent ??
-      input.replacementContent ??
-      input.Replacement ??
-      input.Content ??
-      input.content ??
-      input.file_text ??
-      input.CodeContent ??
-      input.codeContent ??
-      chunksAfter
+  const after = metaAfter ?? normalizeToolDiffText(
+    input.newString ?? input.new_string ?? input.ReplacementContent ?? input.replacementContent ??
+      input.Replacement ?? input.Content ?? input.content ?? input.file_text ??
+      input.CodeContent ?? input.codeContent ?? chunksAfter
   );
   const hasOwnPayload =
-    typeof patch === "string" ||
-    typeof before === "string" ||
-    typeof after === "string" ||
-    typeof meta?.filediff?.additions === "number" ||
-    typeof meta?.filediff?.deletions === "number";
+    typeof patch === "string" || typeof before === "string" || typeof after === "string" ||
+    typeof meta?.filediff?.additions === "number" || typeof meta?.filediff?.deletions === "number";
   if (hasOwnPayload) {
     const counts = countDiffLines(
       typeof patch === "string" ? patch : undefined,
@@ -624,14 +609,21 @@ export function resolveToolFileDiffs(
       additions: meta?.filediff?.additions ?? counts.additions,
       deletions: meta?.filediff?.deletions ?? counts.deletions,
     };
-    return isRealFileDiff(entry) ? [enrichToolDiffMeta(entry, diffSessionID)] : [];
+    const fullSnapshot = metaBefore !== undefined && metaAfter !== undefined;
+    return isRealFileDiff(entry) ? [{ diff: enrichToolDiffMeta(entry, diffSessionID), fullSnapshot }] : [];
   }
 
   const sessionDiff = matchSessionDiff(diffSessionID, file);
-  if (sessionDiff) {
-    return isRealFileDiff(sessionDiff) ? [sessionDiff] : [];
-  }
-  return [];
+  return sessionDiff && isRealFileDiff(sessionDiff) ? [{ diff: sessionDiff, fullSnapshot: false }] : [];
+}
+
+export function resolveToolFileDiffs(
+  part: ToolPart,
+  isEdit: boolean,
+  primaryFile: string,
+  fallbackSessionID?: string
+): SnapshotFileDiff[] {
+  return resolveToolFileDiffsTracked(part, isEdit, primaryFile, fallbackSessionID).map((item) => item.diff);
 }
 
 export function resolveToolFileDiff(
@@ -673,33 +665,27 @@ export function collectCycleChangedFiles(
   sessionID: string,
   options: { includeScratch?: boolean } = {}
 ): SnapshotFileDiff[] {
-  const byFile = new Map<string, SnapshotFileDiff>();
+  const byFile = new Map<string, TrackedFileDiff>();
   const patchFiles: string[] = [];
 
-  const recordDiff = (d: SnapshotFileDiff) => {
-    const norm = normalizeWorkspaceRelPath(d.file);
+  const recordDiff = (tracked: TrackedFileDiff) => {
+    const norm = normalizeWorkspaceRelPath(tracked.diff.file);
     if (!norm) return;
     if (!options.includeScratch && isSessionScratchFile(norm, sessionID)) return;
-    const candidate = enrichToolDiffMeta({ ...d, file: norm }, sessionID);
+    const candidate = enrichToolDiffMeta({ ...tracked.diff, file: norm }, sessionID);
     if (!isRealFileDiff(candidate)) return;
+    const next: TrackedFileDiff = { diff: candidate, fullSnapshot: tracked.fullSnapshot };
     const prev = byFile.get(norm);
     if (!prev) {
-      byFile.set(norm, candidate);
+      byFile.set(norm, next);
       return;
     }
-    byFile.set(norm, {
-      ...prev,
-      ...candidate,
-      file: norm,
-      additions: (prev.additions ?? 0) + (candidate.additions ?? 0),
-      deletions: (prev.deletions ?? 0) + (candidate.deletions ?? 0),
-      patch:
-        prev.patch && candidate.patch && prev.patch !== candidate.patch
-          ? `${prev.patch.replace(/\n*$/, "\n")}${candidate.patch.replace(/^---\s+a\/.*\n\+\+\+\s+b\/.*\n/, "")}`
-          : candidate.patch || prev.patch,
-      before: prev.before ?? candidate.before,
-      after: candidate.after ?? prev.after,
-    });
+    const merged = mergeCycleFileDiff(prev, next);
+    if (!merged) {
+      byFile.delete(norm);
+      return;
+    }
+    byFile.set(norm, merged);
   };
 
   const visitedSessions = new Set<string>([sessionID]);
@@ -723,7 +709,7 @@ export function collectCycleChangedFiles(
         if (p.state.status !== "completed") continue;
         if (isEditingTool(p.tool)) {
           const primary = extractTargetFile(p) || "";
-          for (const d of resolveToolFileDiffs(p, true, primary, sessionID)) {
+          for (const d of resolveToolFileDiffsTracked(p, true, primary, sessionID)) {
             recordDiff(d);
           }
         }
@@ -747,12 +733,12 @@ export function collectCycleChangedFiles(
     for (const norm of patchFiles) {
       const fromSession = matchSessionDiff(sessionID, norm);
       if (fromSession && isRealFileDiff(fromSession)) {
-        byFile.set(norm, { ...fromSession, file: norm });
+        byFile.set(norm, { diff: { ...fromSession, file: norm }, fullSnapshot: false });
       }
     }
   }
 
-  return Array.from(byFile.values()).filter(isRealFileDiff);
+  return Array.from(byFile.values(), (entry) => entry.diff).filter(isRealFileDiff);
 }
 
 /**
