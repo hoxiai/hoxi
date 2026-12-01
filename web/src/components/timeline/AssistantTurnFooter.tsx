@@ -245,6 +245,18 @@ export function AssistantTurnFooter(props: {
     return formatElapsedSeconds(sec);
   });
 
+  const hasTelemetry = createMemo(() => {
+    const summary = cycleSummary();
+    if (!summary) return false;
+    return Boolean(
+      durationLabel() ||
+      summary.modelID ||
+      summary.providerID ||
+      summary.inputTokens > 0 ||
+      summary.outputTokens > 0
+    );
+  });
+
   const copyResponse = async () => {
     const text = cycleSummary()?.finalText;
     if (!text) return;
@@ -307,7 +319,7 @@ export function AssistantTurnFooter(props: {
             !isTurnExecuting() &&
             (summary().changedFiles.length > 0 ||
               summary().finalText.length > 0 ||
-              Boolean(durationLabel()) ||
+              hasTelemetry() ||
               showTruncatedControls())
           }
         >
@@ -358,39 +370,41 @@ export function AssistantTurnFooter(props: {
               </Show>
 
               <div class="pointer-events-none flex items-center gap-2 opacity-0 transition-opacity duration-150 motion-reduce:transition-none group-hover/turn:pointer-events-auto group-hover/turn:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
-                <Show when={summary().finalText.length > 0}>
+                <Show when={summary().finalText.length > 0 || hasTelemetry()}>
                   <div class="flex items-center gap-1">
-                    <ActionIconButton label={copied() ? t("common.copied") : t("common.copy")} onClick={() => void copyResponse()}>
-                      <Show when={copied()} fallback={<Icon name="copy" size="small" />}>
-                        <Icon name="check" size="small" class="text-[var(--ok-text)]" />
-                      </Show>
-                    </ActionIconButton>
-                    <ActionIconButton label={downloaded() ? t("timeline.downloadedMarkdown") : t("timeline.downloadMarkdown")} onClick={downloadMarkdown}>
-                      <Show when={downloaded()} fallback={<Icon name="download" size="small" />}>
-                        <Icon name="check" size="small" class="text-[var(--ok-text)]" />
-                      </Show>
-                    </ActionIconButton>
-                    <ActionIconButton label={t("share.shareTurnTooltip")} onClick={openShareImage}>
-                      <ImageDown size={13} />
-                    </ActionIconButton>
-                  </div>
-                </Show>
+                    <Show when={summary().finalText.length > 0}>
+                      <ActionIconButton label={copied() ? t("common.copied") : t("common.copy")} onClick={() => void copyResponse()}>
+                        <Show when={copied()} fallback={<Icon name="copy" size="small" />}>
+                          <Icon name="check" size="small" class="text-[var(--ok-text)]" />
+                        </Show>
+                      </ActionIconButton>
+                      <ActionIconButton label={downloaded() ? t("timeline.downloadedMarkdown") : t("timeline.downloadMarkdown")} onClick={downloadMarkdown}>
+                        <Show when={downloaded()} fallback={<Icon name="download" size="small" />}>
+                          <Icon name="check" size="small" class="text-[var(--ok-text)]" />
+                        </Show>
+                      </ActionIconButton>
+                      <ActionIconButton label={t("share.shareTurnTooltip")} onClick={openShareImage}>
+                        <ImageDown size={13} />
+                      </ActionIconButton>
+                    </Show>
 
-                <Show when={durationLabel()}>
-                  <TurnTelemetryPopover
-                    durationLabel={durationLabel()}
-                    durationMs={Math.max(0, (summary().completed || 0) - (summary().created || 0))}
-                    providerID={summary().providerID}
-                    modelID={summary().modelID}
-                    toolCount={summary().toolCount}
-                    inputTokens={summary().inputTokens}
-                    outputTokens={summary().outputTokens}
-                    reasoningTokens={summary().reasoningTokens}
-                    cacheReadTokens={summary().cacheReadTokens}
-                    summaryTokens={summary().summaryTokens}
-                    cost={summary().cost}
-                    serviceTier={summary().serviceTier}
-                  />
+                    <Show when={hasTelemetry()}>
+                      <TurnTelemetryPopover
+                        durationLabel={durationLabel()}
+                        durationMs={Math.max(0, (summary().completed || 0) - (summary().created || 0))}
+                        providerID={summary().providerID}
+                        modelID={summary().modelID}
+                        toolCount={summary().toolCount}
+                        inputTokens={summary().inputTokens}
+                        outputTokens={summary().outputTokens}
+                        reasoningTokens={summary().reasoningTokens}
+                        cacheReadTokens={summary().cacheReadTokens}
+                        summaryTokens={summary().summaryTokens}
+                        cost={summary().cost}
+                        serviceTier={summary().serviceTier}
+                      />
+                    </Show>
+                  </div>
                 </Show>
               </div>
             </div>

@@ -9,7 +9,7 @@ import {
   Show,
 } from "solid-js";
 import { Presence } from "../motion/Presence";
-import { AlertTriangle, Zap } from "lucide-solid";
+import { AlertTriangle, Info, Zap } from "lucide-solid";
 import { t } from "../../i18n";
 import { formatCompactNumber as formatCompactTokens } from "../../i18n/format";
 import { computeProviderHealth, workspace } from "../../store/workspace";
@@ -162,20 +162,24 @@ export default function TurnTelemetryPopover(props: {
     >
       <button
         type="button"
+        data-turn-telemetry-trigger
         aria-expanded={open()}
         aria-controls={popoverID}
+        aria-label={t("timeline.turnTelemetryTooltip")}
         title={t("timeline.turnTelemetryTooltip")}
         onClick={() => setOpen((v) => !v)}
-        class={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[12px] tabular-nums transition-colors cursor-pointer ${
+        class={`inline-flex h-6 shrink-0 items-center justify-center gap-0.5 rounded-md transition-colors cursor-pointer ${
+          props.serviceTier === "fast" ? "px-1.5" : "w-6"
+        } ${
           open()
             ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-            : "text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+            : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         }`}
       >
         <Show when={props.serviceTier === "fast"}>
           <Zap size={10} class="fill-current text-amber-500 shrink-0" />
         </Show>
-        <span>{props.durationLabel}</span>
+        <Info size={13} class="shrink-0" />
       </button>
 
       <Presence when={open()}>
@@ -222,7 +226,7 @@ export default function TurnTelemetryPopover(props: {
                 {t("timeline.turnDurationLabel")}
               </div>
               <div class="font-mono text-[12px] font-semibold text-[var(--text-primary)] tabular-nums">
-                {props.durationLabel}
+                {props.durationLabel || "—"}
                 <Show when={props.toolCount > 0}>
                   <span class="ml-1 text-[11px] font-normal text-[var(--text-muted)]">
                     · {t("timeline.stepsCompleted", { count: props.toolCount })}

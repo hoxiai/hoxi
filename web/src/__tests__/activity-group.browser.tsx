@@ -1,7 +1,10 @@
 import { batch, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { produce } from "solid-js/store";
-import { ContextActivityGroupView } from "../components/timeline/message-stream-parts";
+import {
+  AssistantTurnFooter,
+  ContextActivityGroupView,
+} from "../components/timeline/message-stream-parts";
 import MessageStream from "../components/timeline/MessageStream";
 import ThoughtBox from "../components/timeline/ThoughtBox";
 import { t } from "../i18n";
@@ -380,11 +383,12 @@ async function testCompletedStepMetadataDiffStatsUpdate() {
   const host = document.createElement("div");
   host.style.cssText = "width:900px";
   document.body.append(host);
+  const [live, setLive] = createSignal(true);
   const dispose = render(
     () => (
       <ContextActivityGroupView
         parts={[...workspace.messagesBySession[sid][0].parts]}
-        isLiveTail={false}
+        isLiveTail={live()}
       />
     ),
     host
@@ -432,6 +436,123 @@ async function testCompletedStepMetadataDiffStatsUpdate() {
     );
     await frame();
     assertTrue(header.textContent?.includes("+9"), `collapsed bar must retain +9 after appending next step, got ${header.textContent}`);
+
+    // Once execution completes, the de-noised summary hides duplicate diff stats.
+    batch(() => {
+      setLive(false);
+      setWorkspace("statusBySession", sid, { type: "idle" });
+    });
+    await frame();
+    assertTrue(!header.textContent?.includes("+9"), `completed header must hide diff stats, got ${header.textContent}`);
+  } finally {
+    dispose();
+    host.remove();
+  }
+}
+
+async function testCompletedHeaderDurationFirstAndFooterTelemetryIcon() {
+  const sid = `ses_activity_summary_${++nextFixture}`;
+  setAppSettings("reasoningDisplay", "collapsed");
+  setWorkspace({
+    rootDir: "/probe",
+    activeSessionID: sid,
+    sessions: [{ id: sid, title: "Summary layout", directory: "/probe", time: { created: 1, updated: 1 } }],
+  });
+  setWorkspace("statusBySession", sid, { type: "idle" });
+
+  const startMs = Date.UTC(2026, 4, 12, 6, 30, 0);
+  const endMs = startMs + 14_600;
+  const parts: MessagePart[] = [
+    {
+      type: "tool",
+      id: `prt_step1_${sid}`,
+      sessionID: sid,
+      messageID: `msg_${sid}`,
+      callID: "call_1",
+      tool: "read",
+      state: {
+        status: "completed",
+        input: { filePath: "/probe/a.ts" },
+        output: "ok",
+        title: "Read a.ts",
+        metadata: {},
+        time: { start: startMs, end: startMs + 6_000 },
+      },
+    },
+    {
+      type: "tool",
+      id: `prt_step2_${sid}`,
+      sessionID: sid,
+      messageID: `msg_${sid}`,
+      callID: "call_2",
+      tool: "edit",
+      state: {
+        status: "completed",
+        input: { filePath: "/probe/a.ts", oldString: "a", newString: "b" },
+        output: "ok",
+        title: "Edit a.ts",
+        metadata: { filediff: { file: "/probe/a.ts", additions: 5, deletions: 2 } },
+        time: { start: startMs + 6_000, end: endMs },
+      },
+    },
+  ];
+  const turnInfo = {
+    id: `msg_${sid}`,
+    sessionID: sid,
+    role: "assistant" as const,
+    providerID: "openai",
+    modelID: "gpt-5",
+    tokens: { input: 1200, output: 300, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: startMs, completed: endMs + 600 },
+  };
+  const finalParts: MessagePart[] = [
+    ...parts,
+    { type: "text", id: `prt_text_${sid}`, sessionID: sid, messageID: `msg_${sid}`, text: "Done." },
+  ];
+
+  const host = document.createElement("div");
+  host.style.cssText = "width:900px";
+  document.body.append(host);
+  const dispose = render(
+    () => (
+      <div>
+        <ContextActivityGroupView parts={parts} isLiveTail={false} />
+        <AssistantTurnFooter
+          info={turnInfo}
+          parts={finalParts}
+          turns={[{ info: turnInfo, parts: finalParts }]}
+          turnIndex={0}
+          isSessionBusy={false}
+        />
+      </div>
+    ),
+    host
+  );
+
+  try {
+    await frame();
+    const header = host.querySelector<HTMLButtonElement>("[data-activity-group] > button")!;
+    const durationEl = header.querySelector<HTMLElement>("[data-activity-duration]")!;
+    assertTrue(Boolean(durationEl), "completed header must directly render duration");
+    assertEqual(durationEl.textContent?.trim(), "15s");
+    assertTrue(getComputedStyle(durationEl).opacity !== "0", "completed duration must be visible without hover");
+    const summaryText = t("timeline.executedStepsSummary", { count: 2 });
+    const fullHeaderText = header.textContent ?? "";
+    assertTrue(
+      fullHeaderText.indexOf("15s") !== -1 &&
+        fullHeaderText.indexOf(summaryText) !== -1 &&
+        fullHeaderText.indexOf("15s") < fullHeaderText.indexOf(summaryText),
+      `duration must appear before step summary, got "${fullHeaderText}"`
+    );
+    assertTrue(!fullHeaderText.includes("+5"), `completed header must omit diff counts, got "${fullHeaderText}"`);
+
+    const telemetryBtn = host.querySelector<HTMLButtonElement>("[data-turn-telemetry-trigger]")!;
+    assertTrue(Boolean(telemetryBtn), "footer must keep telemetry popover icon trigger");
+    assertEqual(telemetryBtn.textContent?.trim(), "", "footer telemetry trigger must not repeat duration text");
+    telemetryBtn.click();
+    await frame();
+    const dialog = host.querySelector<HTMLElement>("[role='dialog']");
+    assertTrue(Boolean(dialog?.textContent?.includes("15.2s")), `telemetry popover should still report full turn duration, got "${dialog?.textContent}"`);
   } finally {
     dispose();
     host.remove();
@@ -656,7 +777,8 @@ export async function runBrowserTest(): Promise<string[]> {
     ["search reveals closed groups and all earlier steps", testSearchReveal],
     ["reasoning-only final output stays readable when a tool arrives late", testFinalReasoning],
     ["timeline commit keeps the activity container through reasoning, tools, and its result", testCommitExecutionStream],
-    ["completed step metadata corrections update collapsed diff stats immediately and across appends", testCompletedStepMetadataDiffStatsUpdate],
+    ["completed step metadata corrections update live diff stats immediately and hide them once completed", testCompletedStepMetadataDiffStatsUpdate],
+    ["completed header shows rounded duration before step count while footer uses telemetry icon", testCompletedHeaderDurationFirstAndFooterTelemetryIcon],
     ["auto-collapse expands live steps without header duplication and collapses only after scrolling offscreen", testAutoCollapseOnlyAfterScrollingOffscreen],
   ] as const) { await run(); results.push(name); }
   return results;

@@ -9,7 +9,7 @@ import {
 } from "../../store/workspace";
 import type { IconName } from "../icons";
 import { resolveSubagentCurrentStepLabel } from "./SubagentInlineTimeline";
-import { liveReasoningTicker, reasoningHeading, reasoningSummary } from "./ThoughtBox";
+import { liveReasoningTicker } from "./ThoughtBox";
 import {
   extractCommand,
   extractDescription,
@@ -550,17 +550,4 @@ export function resolveActiveStepDisplay(
     action: tI18n("timeline.executing"),
     detail: "",
   };
-}
-
-export function extractThoughtOnlyPreview(parts: MessagePart[], toolCount: number): string {
-  if (toolCount > 0) return "";
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const p = parts[i];
-    if (p.type === "reasoning" && p.text?.trim()) {
-      const cleaned = p.text.replace(/\[REDACTED\]/g, "").trim();
-      const parsed = reasoningHeading(cleaned, false);
-      return parsed.title || reasoningSummary(parsed.body);
-    }
-  }
-  return "";
 }

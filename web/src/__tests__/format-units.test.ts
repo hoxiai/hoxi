@@ -3,6 +3,7 @@
 // Expected strings are read from the active dictionary instead of being
 // written out as literals: the i18n guard treats any Chinese literal in
 // source as a hardcoded UI string, and test assertions are no exception.
+import { formatCompletedDurationSeconds } from "../components/timeline/duration-label";
 import { dictionaries, setLocale } from "../i18n";
 import { formatCompactNumber, formatExactNumber, formatUsd } from "../i18n/format";
 import {
@@ -136,5 +137,17 @@ describe("locale-aware compact units", () => {
     assertEqual(codexStatus?.quota?.secondary?.remainingPercent, 60);
     assertEqual(getLocalCLIStatusForProvider("gemini-antigravity"), undefined);
     setLocalCLIStatusItems([]);
+  });
+
+  it("rounds completed duration summaries >= 10s to whole seconds cleanly", () => {
+    assertEqual(formatCompletedDurationSeconds(0.4), "0.4s");
+    assertEqual(formatCompletedDurationSeconds(9.94), "9.9s");
+    assertEqual(formatCompletedDurationSeconds(9.96), "10s");
+    assertEqual(formatCompletedDurationSeconds(12.4), "12s");
+    assertEqual(formatCompletedDurationSeconds(14.6), "15s");
+    assertEqual(formatCompletedDurationSeconds(59.4), "59s");
+    assertEqual(formatCompletedDurationSeconds(59.6), "1m 0s");
+    assertEqual(formatCompletedDurationSeconds(123.4), "2m 3s");
+    assertEqual(formatCompletedDurationSeconds(3723), "1h 2m");
   });
 });

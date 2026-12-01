@@ -25,13 +25,16 @@ import {
 } from "../icons";
 import HoxiActivityLogo from "./HoxiActivityLogo";
 import { createDeferredOpen, Presence } from "../motion/Presence";
-import { formatElapsedSeconds, startAdaptiveElapsedTimer } from "./duration-label";
+import {
+  formatCompletedDurationSeconds,
+  formatElapsedSeconds,
+  startAdaptiveElapsedTimer,
+} from "./duration-label";
 import { isFollowingLiveTail } from "./timeline-scroll";
 import { t as tI18n } from "../../i18n";
 import {
   computeActivityStepSummary,
   createPrefixCache,
-  extractThoughtOnlyPreview,
   resolveActiveStepDisplay,
   type StepDisplay,
 } from "./context-activity-summary";
@@ -356,10 +359,6 @@ export default function ContextActivityGroupView(props: {
     { equals: (a, b) => a.action === b.action && a.detail === b.detail }
   );
 
-  const targetPreview = createMemo(() =>
-    extractThoughtOnlyPreview(props.parts, stats().toolCount)
-  );
-
   const groupDiffStats = () => stepSummary().diffStats;
 
   const attentionTools = () => stepSummary().attentionTools;
@@ -368,7 +367,7 @@ export default function ContextActivityGroupView(props: {
 
   const [now, setNow] = createSignal(Date.now());
   createEffect(() => {
-    if (!isRunning() || stats().toolCount === 0) return;
+    if (!isRunning()) return;
     const stop = startAdaptiveElapsedTimer(
       () => timeRange().start,
       (currentNow) => setNow(currentNow)
@@ -383,7 +382,9 @@ export default function ContextActivityGroupView(props: {
     if (!endAt || endAt <= start) return "";
     const sec = (endAt - start) / 1000;
     if (sec < 0.05) return "";
-    return formatElapsedSeconds(sec);
+    return isRunning()
+      ? formatElapsedSeconds(sec)
+      : formatCompletedDurationSeconds(sec);
   });
 
   return (
@@ -392,71 +393,70 @@ export default function ContextActivityGroupView(props: {
           type="button"
           onClick={toggleOpen}
           aria-expanded={open()}
-          class={`group/activity flex w-full items-center justify-between gap-2 rounded-md -mx-2 px-2 py-1.5 text-left text-[13px] transition-colors cursor-pointer select-none ${
-            open()
-              ? "sticky top-0 z-10 backdrop-blur-md bg-[var(--bg-app)]/90 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-              : isRunning()
-                ? "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                : "hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          }`}
+          class={
+            isRunning()
+              ? `group/activity flex w-full items-center justify-between gap-2 rounded-md -mx-2 px-2 py-1.5 text-left text-[13px] leading-5 transition-colors cursor-pointer select-none ${
+                  open()
+                    ? "sticky top-0 z-10 backdrop-blur-md bg-[var(--bg-app)]/90 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                    : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                }`
+              : open()
+                ? "group/activity sticky top-0 z-10 flex w-full items-center gap-1.5 rounded-md -mx-2 px-2 py-1.5 text-left text-[13px] leading-5 backdrop-blur-md bg-[var(--bg-app)]/90 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors cursor-pointer select-none"
+                : "group/activity flex w-fit max-w-full items-center gap-1.5 rounded-md -mx-2 px-2 py-1 text-left text-[12px] leading-5 text-[var(--text-faint)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/50 transition-colors cursor-pointer select-none"
+          }
         >
-          <div class="flex items-center gap-2 min-w-0 flex-1">
-            <Show
-              when={isRunning()}
-              fallback={
-                <span class="inline-grid place-items-center shrink-0">
-                  <span class="[grid-area:1/1] inline-flex items-center text-[var(--text-faint)] transition-opacity duration-150 group-hover/activity:opacity-0">
-                    <Icon name="circle-check" size="small" />
+          <Show
+            when={isRunning()}
+            fallback={
+              <>
+                <Show when={durationLabel()}>
+                  <span
+                    data-activity-duration
+                    class="font-mono tabular-nums text-[var(--text-faint)]/80 group-hover/activity:text-[var(--text-muted)] transition-colors shrink-0"
+                  >
+                    {durationLabel()}
                   </span>
-                  <span class="[grid-area:1/1] inline-flex items-center text-[var(--text-secondary)] opacity-0 transition-opacity duration-150 group-hover/activity:opacity-100">
-                    <Icon
-                      name={stats().toolCount > 0 ? "layers" : "brain"}
-                      size="small"
-                    />
+                  <span class="text-[var(--text-faint)]/50 shrink-0" aria-hidden="true">
+                    ·
                   </span>
+                </Show>
+
+                <span class="font-normal transition-colors shrink-0">
+                  {stats().toolCount > 0
+                    ? tI18n("timeline.executedStepsSummary", {
+                        count: stats().toolCount,
+                      })
+                    : tI18n("timeline.thought")}
                 </span>
-              }
-            >
+
+                <Show when={attentionTools().length > 0}>
+                  <span
+                    class="inline-flex items-center text-[var(--warn-text)]/80 shrink-0"
+                    title={tI18n("timeline.stepsAttentionBadge", {
+                      count: attentionTools().length,
+                    })}
+                    aria-label={tI18n("timeline.stepsAttentionBadge", {
+                      count: attentionTools().length,
+                    })}
+                  >
+                    <Icon name="warning" size="small" />
+                  </span>
+                </Show>
+
+                <span
+                  class="hoxi-chevron inline-flex items-center text-[var(--text-faint)]/65 group-hover/activity:text-[var(--text-muted)] transition-colors shrink-0"
+                  data-open={open() ? "true" : "false"}
+                >
+                  <Icon name="chevron-right" size="small" />
+                </span>
+              </>
+            }
+          >
+            <div class="flex items-center gap-2 min-w-0 flex-1">
               <span class="-my-1 text-[var(--accent-primary)] inline-flex items-center shrink-0">
                 <HoxiActivityLogo active={!hasPendingApproval()} />
               </span>
-            </Show>
 
-            <Show
-              when={isRunning()}
-              fallback={
-                <>
-                  <span class="font-normal text-[var(--text-faint)] group-hover/activity:text-[var(--text-secondary)] transition-colors shrink-0">
-                    {stats().toolCount > 0
-                      ? tI18n("timeline.executedStepsSummary", {
-                          count: stats().toolCount,
-                        })
-                      : tI18n("timeline.thought")}
-                  </span>
-                  <Show when={stats().badges.length > 0}>
-                    <span class="hidden sm:inline-flex items-center gap-2 text-[var(--text-muted)] shrink-0 opacity-0 transition-opacity duration-150 group-hover/activity:opacity-100 group-focus-within/activity:opacity-100">
-                      <span class="text-[var(--text-faint)]">·</span>
-                      <For each={stats().badges}>
-                        {(badge) => (
-                          <span
-                            class="inline-flex items-center gap-1 font-mono text-[12px] tabular-nums text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
-                            title={badge.tooltip}
-                          >
-                            <Icon name={badge.icon} size="small" />
-                            <span>{badge.count}</span>
-                          </span>
-                        )}
-                      </For>
-                    </span>
-                  </Show>
-                  <Show when={!open() && targetPreview()}>
-                    <span class="hidden lg:inline font-mono text-[12px] text-[var(--text-faint)] truncate max-w-[320px]">
-                      ({targetPreview()})
-                    </span>
-                  </Show>
-                </>
-              }
-            >
               <Show
                 when={!open()}
                 fallback={
@@ -499,6 +499,7 @@ export default function ContextActivityGroupView(props: {
                   </span>
                 </Show>
               </Show>
+
               <Show when={stats().badges.length > 0}>
                 <span class="hidden lg:inline-flex items-center gap-2 text-[var(--text-muted)] shrink-0">
                   <span class="text-[var(--text-faint)]">·</span>
@@ -515,57 +516,54 @@ export default function ContextActivityGroupView(props: {
                   </For>
                 </span>
               </Show>
-            </Show>
-          </div>
+            </div>
 
-          <div class="flex items-center gap-2 shrink-0">
-            <Show when={hasPendingApproval()}>
-              <span class="rounded bg-[var(--warn-surface)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--warn-text)]">
-                {tI18n("timeline.waitingApprovalBadge")}
-              </span>
-            </Show>
-
-            <Show when={attentionTools().length > 0}>
-              <span
-                class="inline-flex items-center text-[var(--warn-text)]/80"
-                title={tI18n("timeline.stepsAttentionBadge", {
-                  count: attentionTools().length,
-                })}
-                aria-label={tI18n("timeline.stepsAttentionBadge", {
-                  count: attentionTools().length,
-                })}
-              >
-                <Icon name="warning" size="small" />
-              </span>
-            </Show>
-
-            <Show when={groupDiffStats()}>
-              {(diffStats) => (
-                <span class={isRunning() ? "" : "opacity-70 group-hover/activity:opacity-100 transition-opacity"}>
-                  <DiffChanges changes={diffStats()} />
+            <div class="flex items-center gap-2 shrink-0">
+              <Show when={hasPendingApproval()}>
+                <span class="rounded bg-[var(--warn-surface)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--warn-text)]">
+                  {tI18n("timeline.waitingApprovalBadge")}
                 </span>
-              )}
-            </Show>
+              </Show>
 
-            <Show when={durationLabel()}>
+              <Show when={attentionTools().length > 0}>
+                <span
+                  class="inline-flex items-center text-[var(--warn-text)]/80"
+                  title={tI18n("timeline.stepsAttentionBadge", {
+                    count: attentionTools().length,
+                  })}
+                  aria-label={tI18n("timeline.stepsAttentionBadge", {
+                    count: attentionTools().length,
+                  })}
+                >
+                  <Icon name="warning" size="small" />
+                </span>
+              </Show>
+
+              <Show when={groupDiffStats()}>
+                {(diffStats) => (
+                  <span>
+                    <DiffChanges changes={diffStats()} />
+                  </span>
+                )}
+              </Show>
+
+              <Show when={durationLabel()}>
+                <span
+                  data-activity-duration
+                  class="font-mono text-[12px] tabular-nums text-[var(--text-faint)] transition-opacity"
+                >
+                  {durationLabel()}
+                </span>
+              </Show>
+
               <span
-                class={`font-mono text-[12px] tabular-nums text-[var(--text-faint)] transition-opacity ${
-                  isRunning() ? "" : "opacity-0 group-hover/activity:opacity-100"
-                }`}
+                class="hoxi-chevron text-[var(--text-faint)] transition-opacity"
+                data-open={open() ? "true" : "false"}
               >
-                {durationLabel()}
+                <Icon name="chevron-right" size="small" />
               </span>
-            </Show>
-
-            <span
-              class={`hoxi-chevron text-[var(--text-faint)] transition-opacity ${
-                isRunning() || open() ? "" : "opacity-0 group-hover/activity:opacity-100"
-              }`}
-              data-open={open() ? "true" : "false"}
-            >
-              <Icon name="chevron-right" size="small" />
-            </span>
-          </div>
+            </div>
+          </Show>
         </button>
 
         {/* Full chronological step list with smooth collapse transition */}
