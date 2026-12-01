@@ -123,10 +123,26 @@ func (s *Service) recordCLISystemDeliveredWithReset(sessionID, runtime, callerSy
 }
 
 func (s *Service) fallbackCLISystemForFreshRetry(sessionID, runtime string) string {
+	return s.fallbackCLISystemForFreshRetryMissing(sessionID, runtime, "")
+}
+
+func (s *Service) fallbackCLISystemForFreshRetryMissing(sessionID, runtime, existingPrompt string) string {
 	sys := effectiveCommandExecutionGuidance()
 	if caller, ok := s.cliSystemDelivered.Load(sessionID + "\x00" + runtime); ok {
 		if strings.TrimSpace(caller) != "" {
-			sys += "\n\n" + strings.TrimSpace(caller)
+			if strings.TrimSpace(existingPrompt) == "" {
+				sys += "\n\n" + strings.TrimSpace(caller)
+			} else {
+				var missing []string
+				for _, blk := range splitCLISystemBlocks(caller) {
+					if !strings.Contains(existingPrompt, blk) {
+						missing = append(missing, blk)
+					}
+				}
+				if len(missing) > 0 {
+					sys += "\n\n" + strings.Join(missing, "\n\n")
+				}
+			}
 		}
 	}
 	return sys

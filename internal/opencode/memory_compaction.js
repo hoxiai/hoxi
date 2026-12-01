@@ -47,6 +47,27 @@ export function stripVolatileMemoryHeader(markdown) {
     .trim();
 }
 
+const MAX_INJECTED_PROJECT_MEMORY_BYTES = 64 * 1024;
+
+function truncateUTF8Bytes(text, maxBytes) {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= maxBytes) return text;
+  let end = maxBytes;
+  // Walk back past UTF-8 continuation bytes (10xxxxxx) to avoid splitting a code point.
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString("utf8");
+}
+
+function capInjectedProjectMemory(markdown) {
+  if (!markdown || Buffer.byteLength(markdown, "utf8") <= MAX_INJECTED_PROJECT_MEMORY_BYTES) {
+    return markdown;
+  }
+  return (
+    truncateUTF8Bytes(markdown, MAX_INJECTED_PROJECT_MEMORY_BYTES) +
+    "\n\n[Project memory truncated to 64 KiB for the prompt; read .hoxi/memory/project.md for the remaining sections.]"
+  );
+}
+
 // projectMemoryRoot maps an isolated session directory
 // (<root>/.hoxi/worktrees/<session-id>) back to the project root so memory
 // outlives worktree removal. Any other directory is its own project root.
@@ -69,7 +90,7 @@ export async function readProjectMemoryBlock(dir) {
   ]) {
     try {
       const raw = await fs.readFile(candidate, "utf8");
-      const clean = stripVolatileMemoryHeader(redactMemorySecrets(raw.trim()));
+      const clean = capInjectedProjectMemory(stripVolatileMemoryHeader(redactMemorySecrets(raw.trim())));
       if (clean) return `<project_memory>\n${clean}\n</project_memory>`;
     } catch {
       // Try next candidate

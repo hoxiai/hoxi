@@ -1,6 +1,7 @@
 package codeindex
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,5 +153,42 @@ func TestCallerTotalsBeyondMaximumDisplayLimit(t *testing.T) {
 	got, err := svc.Context(dir, "", "Target", "", 0, 0)
 	if err != nil || len(got.Callers) != 12 || got.TotalCallers != 45 {
 		t.Fatalf("default context: got %d of %d callers, err=%v", len(got.Callers), got.TotalCallers, err)
+	}
+}
+
+func TestInspectTruncatesMinifiedLinesAndBoundsAffectedFiles(t *testing.T) {
+	dir := t.TempDir()
+	minified := "var a=" + strings.Repeat("x", 10000) + ";\n"
+	writeFile(t, filepath.Join(dir, "bundle.min.js"), minified)
+	writeFile(t, filepath.Join(dir, "root.go"), "package demo\nfunc RootTarget() {}\n")
+	for i := 0; i < 80; i++ {
+		writeFile(t, filepath.Join(dir, fmt.Sprintf("caller_%02d.go", i)), fmt.Sprintf("package demo\nfunc Use%02d() { RootTarget() }\n", i))
+	}
+	svc := NewService(t.TempDir())
+
+	insp, err := svc.Inspect(dir, "bundle.min.js", "", 1, 1, 0)
+	if err != nil {
+		t.Fatalf("Inspect minified failed: %v", err)
+	}
+	if !insp.Truncated || !strings.Contains(insp.Content, "[line truncated]") || len(insp.Content) > maxInspectLineBytes+64 {
+		t.Fatalf("expected truncated minified line, got truncated=%v len=%d", insp.Truncated, len(insp.Content))
+	}
+
+	imp, err := svc.Impact(dir, "RootTarget", "root.go", 1, 10)
+	if err != nil {
+		t.Fatalf("Impact failed: %v", err)
+	}
+	if len(imp.AffectedFiles) > 64 {
+		t.Fatalf("expected AffectedFiles bounded to <=64, got %d", len(imp.AffectedFiles))
+	}
+	foundRoot := false
+	for _, f := range imp.AffectedFiles {
+		if f == "root.go" {
+			foundRoot = true
+			break
+		}
+	}
+	if !foundRoot {
+		t.Fatalf("expected queried path root.go to remain in bounded AffectedFiles: %v", imp.AffectedFiles)
 	}
 }

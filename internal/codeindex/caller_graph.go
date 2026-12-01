@@ -93,6 +93,18 @@ func (c *cachedIndex) callerGraph(symbols []string, path string, fileQuery bool,
 		result.AffectedFiles = append(result.AffectedFiles, file)
 	}
 	sort.Strings(result.AffectedFiles)
+	maxAffected := max(64, limit*2)
+	if len(result.AffectedFiles) > maxAffected {
+		trimmed := result.AffectedFiles[:maxAffected]
+		if path != "" && files[path] {
+			idx := sort.SearchStrings(trimmed, path)
+			if idx >= len(trimmed) || trimmed[idx] != path {
+				trimmed[len(trimmed)-1] = path
+				sort.Strings(trimmed)
+			}
+		}
+		result.AffectedFiles = trimmed
+	}
 	return result
 }
 

@@ -1,6 +1,15 @@
 import { tool } from "./plugin_tool.js";
 
 const toolsActions = ["discover", "inspect", "run"];
+const MAX_TOOLS_OUTPUT_CHARS = 32 * 1024;
+
+function truncateToolsOutput(raw) {
+  if (typeof raw !== "string" || raw.length <= MAX_TOOLS_OUTPUT_CHARS) return raw;
+  const headChars = Math.floor((MAX_TOOLS_OUTPUT_CHARS * 2) / 3);
+  const tailChars = MAX_TOOLS_OUTPUT_CHARS - headChars;
+  const omitted = raw.length - headChars - tailChars;
+  return `${raw.slice(0, headChars)}\n... [${omitted} chars of hoxi_tools output omitted for context budget] ...\n${raw.slice(raw.length - tailChars)}`;
+}
 
 export function createToolsGatewayTool() {
   const toolsArgs = {
@@ -90,7 +99,7 @@ export function createToolsGatewayTool() {
       const data = await response.json();
       return {
         title: `HoxiTools: ${req.action}${req.provider ? ` (${req.provider})` : ""}`,
-        output: JSON.stringify(data),
+        output: truncateToolsOutput(JSON.stringify(data)),
       };
     },
   });

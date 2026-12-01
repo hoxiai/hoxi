@@ -104,6 +104,10 @@ describe("context-mentions", () => {
       assertTrue(expanded.includes(`<session_context id="${refID}"`), "should include session_context");
       assertTrue(expanded.includes("migrated the token verifier to RS256"), "should include conclusion");
       assertTrue(expanded.includes("jwt_test.go:42: invalid key type"), "should include tool error");
+
+      const deduped = expandContextMentions(`Compare @session:${refID} with @session:${refID}`, "ses_current");
+      const matches = deduped.match(new RegExp(`<session_context id="${refID}"`, "g")) ?? [];
+      assertEqual(matches.length, 1);
     } finally {
       setWorkspace("sessions", prevSessions);
       setWorkspace("messagesBySession", refID, undefined as any);

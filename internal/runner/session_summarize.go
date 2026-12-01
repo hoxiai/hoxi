@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const summarizeTimeout = 3 * time.Minute
@@ -300,12 +303,14 @@ func formatTurnsForNativeSummary(turns []MessageTurn) string {
 			}
 		}
 	}
-	for _, t := range turns[startIdx:] {
+	slice := turns[startIdx:]
+	supersededReads, lastGUIIdx := indexSummaryPrecompactParts(slice)
+	for ti, t := range slice {
 		role := strings.ToUpper(strings.TrimSpace(t.Info.Role))
 		if role == "" {
 			role = "MESSAGE"
 		}
-		for _, p := range t.Parts {
+		for pi, p := range t.Parts {
 			switch p.Type {
 			case "text":
 				if strings.TrimSpace(p.Text) != "" {
@@ -317,10 +322,14 @@ func formatTurnsForNativeSummary(turns []MessageTurn) string {
 				if p.State == nil {
 					continue
 				}
+				completed := strings.EqualFold(strings.TrimSpace(p.State.Status), "completed") && strings.TrimSpace(p.State.Error) == ""
 				out := strings.TrimSpace(firstNonEmptyStr(p.State.Output, p.State.Error))
 				if len(p.State.Input) > 0 {
-					input, _ := json.Marshal(p.State.Input)
+					input := formatSummaryToolInput(p.Tool, p.State.Input, completed)
 					fmt.Fprintf(&b, "[TOOL INPUT %s]\n%s\n", p.Tool, input)
+				}
+				if completed {
+					out = formatSummaryToolOutput(p.Tool, p.State.Input, out, summaryPartPos{ti, pi}, supersededReads, lastGUIIdx)
 				}
 				fmt.Fprintf(&b, "[TOOL %s (%s)] %s\n%s\n\n", p.Tool, p.State.Status, p.State.Title, out)
 			}
@@ -328,4 +337,228 @@ func formatTurnsForNativeSummary(turns []MessageTurn) string {
 	}
 	// The engine chunks the complete transcript to the selected model's budget.
 	return strings.TrimSpace(b.String())
+}
+
+type summaryPartPos struct{ turn, part int }
+
+var (
+	summaryVerificationCmdRe = regexp.MustCompile(`(?i)\b(go\s+(?:test|vet|build|mod\s+(?:tidy|download))|npm\s+(?:--prefix\s+\S+\s+)?(?:test|install|ci|i|run\s+(?:test|lint|build|check\S*))|pnpm\s+(?:test|install|i|lint|build|check\S*)|yarn\s+(?:test|install|lint|build)|flutter\s+(?:test|analyze|pub\s+get)|pytest|cargo\s+(?:test|check|clippy|fetch)|tsc\b|node\s+--test)\b`)
+	summaryFailureOutputRe   = regexp.MustCompile(`(?m)(?:^|\s)(?:FAIL\b|--- FAIL:|FAIL\t|AssertionError|panic:|error TS\d+|error\[[A-Za-z0-9_-]+\]:|undefined:\s+\S|\bcannot\s+(?:use|find|load|assign|convert|call|resolve|import)\b|ERR!|fatal:|SyntaxError:|TypeError:|ReferenceError:|Traceback \(most recent call last\):|BUILD FAILED|build failed|compilation failed|compile error|Command failed|ELIFECYCLE|(?:exit status|exit code|exited with code)\s+[1-9]\d*)`)
+)
+
+func indexSummaryPrecompactParts(turns []MessageTurn) (map[summaryPartPos]string, map[string]summaryPartPos) {
+	type readRec struct {
+		pos    summaryPartPos
+		path   string
+		offset int
+		limit  int
+	}
+	var reads []readRec
+	superseded := make(map[summaryPartPos]string)
+	lastGUI := make(map[string]summaryPartPos, 2)
+
+	for ti, t := range turns {
+		for pi, p := range t.Parts {
+			if p.Type != "tool" || p.State == nil {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(p.State.Status), "completed") || strings.TrimSpace(p.State.Error) != "" {
+				continue
+			}
+			pos := summaryPartPos{ti, pi}
+			name := strings.ToLower(strings.TrimSpace(p.Tool))
+			switch name {
+			case "hoxi_computer", "hoxi_browser":
+				lastGUI[name] = pos
+			case "read":
+				path := normalizeSummaryToolPath(p.State.Input)
+				if path == "" {
+					continue
+				}
+				off := intFromMap(p.State.Input, "offset")
+				lim := intFromMap(p.State.Input, "limit")
+				for _, prev := range reads {
+					if prev.path != path {
+						continue
+					}
+					if prev.offset == off && prev.limit == lim {
+						superseded[prev.pos] = path
+					}
+				}
+				reads = append(reads, readRec{pos: pos, path: path, offset: off, limit: lim})
+			case "write", "edit", "apply_patch":
+				for _, path := range summaryMutatedPaths(name, p.State.Input) {
+					for _, prev := range reads {
+						if prev.path == path {
+							superseded[prev.pos] = path
+						}
+					}
+				}
+			}
+		}
+	}
+	return superseded, lastGUI
+}
+
+func normalizeSummaryToolPath(input map[string]interface{}) string {
+	for _, key := range []string{"filePath", "file_path", "path"} {
+		if raw, ok := input[key].(string); ok {
+			if cleaned := strings.TrimSpace(raw); cleaned != "" {
+				return filepath.ToSlash(filepath.Clean(cleaned))
+			}
+		}
+	}
+	return ""
+}
+
+func summaryMutatedPaths(tool string, input map[string]interface{}) []string {
+	if p := normalizeSummaryToolPath(input); p != "" {
+		return []string{p}
+	}
+	if tool == "apply_patch" {
+		raw, _ := input["patchText"].(string)
+		if raw == "" {
+			raw, _ = input["patch"].(string)
+		}
+		var out []string
+		for _, line := range strings.Split(raw, "\n") {
+			for _, prefix := range []string{"*** Update File: ", "*** Add File: ", "*** Delete File: "} {
+				if strings.HasPrefix(line, prefix) {
+					if cleaned := strings.TrimSpace(strings.TrimPrefix(line, prefix)); cleaned != "" {
+						out = append(out, filepath.ToSlash(filepath.Clean(cleaned)))
+					}
+				}
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func formatSummaryToolInput(tool string, input map[string]interface{}, completed bool) []byte {
+	raw, _ := json.Marshal(input)
+	if !completed || len(raw) <= 4096 {
+		return raw
+	}
+	name := strings.ToLower(strings.TrimSpace(tool))
+	if name != "write" && name != "apply_patch" {
+		return raw
+	}
+	cloned := make(map[string]interface{}, len(input))
+	changed := false
+	for k, v := range input {
+		if s, ok := v.(string); ok && len(s) > 2048 && (k == "content" || k == "patch" || k == "patchText") {
+			cloned[k] = condenseSummaryHeadTail(s, 768, 768)
+			changed = true
+			continue
+		}
+		cloned[k] = v
+	}
+	if !changed {
+		return raw
+	}
+	condensed, err := json.Marshal(cloned)
+	if err != nil {
+		return raw
+	}
+	return condensed
+}
+
+func formatSummaryToolOutput(
+	tool string,
+	input map[string]interface{},
+	out string,
+	pos summaryPartPos,
+	supersededReads map[summaryPartPos]string,
+	lastGUI map[string]summaryPartPos,
+) string {
+	name := strings.ToLower(strings.TrimSpace(tool))
+	switch name {
+	case "read":
+		if path, ok := supersededReads[pos]; ok && len(out) > 1024 {
+			return fmt.Sprintf("[superseded read of %s, %d bytes]", path, len(out))
+		}
+	case "bash":
+		if len(out) > 4096 {
+			cmd, _ := input["command"].(string)
+			if summaryVerificationCmdRe.MatchString(cmd) && !summaryFailureOutputRe.MatchString(out) {
+				lines := strings.Split(out, "\n")
+				if len(lines) > 40 {
+					head := strings.Join(lines[:12], "\n")
+					tail := strings.Join(lines[len(lines)-15:], "\n")
+					return fmt.Sprintf("%s\n... [%d lines of passing check output condensed] ...\n%s", head, len(lines)-27, tail)
+				}
+			}
+		}
+	case "hoxi_computer", "hoxi_browser":
+		if last, ok := lastGUI[name]; ok && last != pos && len(out) > 4096 {
+			if compact, ok := summarizeStaleGUIObservation(name, out); ok {
+				return compact
+			}
+		}
+	}
+	return out
+}
+
+func summarizeStaleGUIObservation(tool, body string) (string, bool) {
+	trimmed := strings.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return "", false
+	}
+	var parts []string
+	if tool == "hoxi_computer" {
+		if appObj, ok := obj["app"].(map[string]any); ok {
+			if name, _ := appObj["name"].(string); strings.TrimSpace(name) != "" {
+				parts = append(parts, "app="+strings.TrimSpace(name))
+			}
+		}
+		if winID, _ := obj["windowID"].(string); winID != "" {
+			parts = append(parts, "window="+winID)
+		}
+		if elems, ok := obj["elements"].([]any); ok {
+			parts = append(parts, fmt.Sprintf("elements=%d", len(elems)))
+		}
+		if len(parts) == 0 {
+			return "", false
+		}
+		return fmt.Sprintf("[earlier hoxi_computer observation condensed: %d bytes; %s]", len(body), strings.Join(parts, " ")), true
+	}
+	if u, _ := obj["url"].(string); strings.TrimSpace(u) != "" {
+		parts = append(parts, "url="+strings.TrimSpace(u))
+	}
+	if title, _ := obj["title"].(string); strings.TrimSpace(title) != "" {
+		parts = append(parts, "title="+strings.TrimSpace(title))
+	}
+	if snap, ok := obj["snapshot"].(map[string]any); ok {
+		if ctrls, ok := snap["controls"].([]any); ok {
+			parts = append(parts, fmt.Sprintf("controls=%d", len(ctrls)))
+		}
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("[earlier hoxi_browser snapshot condensed: %d bytes; %s]", len(body), strings.Join(parts, " ")), true
+}
+
+func condenseSummaryHeadTail(s string, headMax, tailMax int) string {
+	if len(s) <= headMax+tailMax+64 {
+		return s
+	}
+	hEnd := headMax
+	for hEnd > 0 && !utf8.RuneStart(s[hEnd]) {
+		hEnd--
+	}
+	tStart := len(s) - tailMax
+	for tStart < len(s) && !utf8.RuneStart(s[tStart]) {
+		tStart++
+	}
+	omitted := tStart - hEnd
+	if omitted <= 0 {
+		return s
+	}
+	return fmt.Sprintf("%s\n... [%d bytes condensed; head and tail preserved] ...\n%s", s[:hEnd], omitted, s[tStart:])
 }

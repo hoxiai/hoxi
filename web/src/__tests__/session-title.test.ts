@@ -120,6 +120,47 @@ describe("Manual session titles", () => {
       assertEqual(summaries, 0);
     });
   });
+
+  it("prefers a same-provider economy chat model for titles without crossing providers", async () => {
+    await withTitleFixture(async () => {
+      const picked: Array<{ providerID?: string; modelID?: string }> = [];
+      hoxiAPI.summarizeSessionTitle = async (req) => {
+        picked.push({ providerID: req.providerID, modelID: req.modelID });
+        return { ok: true, title: "Economy title" };
+      };
+      setWorkspace("sessions", 0, "title", "Initial summary");
+      setWorkspace("globalConfig", reconcile({}) as never);
+      setWorkspace("providers", [
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          source: "api",
+          models: {
+            "claude-opus-4-6": { name: "Opus", reasoning: true },
+            "claude-haiku-4-5": { name: "Haiku" },
+          },
+        },
+        {
+          id: "openai",
+          name: "OpenAI",
+          source: "api",
+          models: {
+            "gpt-5": { name: "GPT-5", reasoning: true },
+            "gpt-4o-mini-tts": { name: "TTS" },
+          },
+        },
+      ] as never);
+
+      await summarizeAndRenameSession(id, "Refactor auth flow", { providerID: "anthropic", modelID: "claude-opus-4-6" }, automaticRename);
+      assertEqual(picked[0]?.providerID, "anthropic");
+      assertEqual(picked[0]?.modelID, "claude-haiku-4-5");
+
+      // Never cross providers or pick non-chat media models when the active provider has no economy chat model.
+      await summarizeAndRenameSession(id, "Refactor auth flow", { providerID: "openai", modelID: "gpt-5" }, automaticRename);
+      assertEqual(picked[1]?.providerID, "openai");
+      assertEqual(picked[1]?.modelID, "gpt-5");
+    });
+  });
 });
 
 // CJK cases are escaped so check:i18n does not flag them as UI literals.

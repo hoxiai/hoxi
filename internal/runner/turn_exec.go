@@ -481,7 +481,7 @@ func (s *Service) startTurnProcessWithMode(
 				retryPrompt := promptText
 				sysPrefix := ""
 				if !strings.Contains(retryPrompt, commandExecutionGuidance) {
-					if sys := s.fallbackCLISystemForFreshRetry(rec.ID, rec.Runtime); sys != "" {
+					if sys := s.fallbackCLISystemForFreshRetryMissing(rec.ID, rec.Runtime, retryPrompt); sys != "" {
 						sysPrefix = sys + "\n\n"
 					}
 				}

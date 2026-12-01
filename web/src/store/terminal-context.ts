@@ -541,8 +541,11 @@ export function expandContextMentions(rawPrompt: string, sessionID: string | nul
     }
   }
 
+  const seenSessions = new Set<string>();
   for (const match of rawPrompt.matchAll(/@session:([a-zA-Z0-9_-]+)/g)) {
     const refID = match[1];
+    if (seenSessions.has(refID)) continue;
+    seenSessions.add(refID);
     const info = formatSessionContextBlock(refID, MAX_SESSION_CONTEXT_CHARS);
     if (info.found || info.body) {
       blocks.push(
@@ -551,8 +554,11 @@ export function expandContextMentions(rawPrompt: string, sessionID: string | nul
     }
   }
 
+  const seenWorktrees = new Set<string>();
   for (const match of rawPrompt.matchAll(/@worktree:([a-zA-Z0-9_-]+)/g)) {
     const refID = match[1];
+    if (seenWorktrees.has(refID)) continue;
+    seenWorktrees.add(refID);
     const wt = workspace.worktreeBySession[refID];
     const diffs = resolveDiffsForSession(refID);
     if (wt) {

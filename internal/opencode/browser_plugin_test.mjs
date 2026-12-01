@@ -591,4 +591,69 @@ test("standalone browser plugin", async (t) => {
       assert.equal(requests.length, 0);
     }
   });
+
+  await t.test("browser snapshot strips selectors when ref exists, tools output is capped, single-line bash is compacted, and project memory is capped", async () => {
+    // 1. Browser snapshot strips selector when ref is present, keeps selector when ref is absent.
+    globalThis.fetch = async () =>
+      Response.json({
+        title: "Shop",
+        url: "https://example.com",
+        snapshot: {
+          text: "Hello",
+          controls: [
+            { ref: "@e1", role: "button", text: "Buy", selector: "div > main > section > button:nth-of-type(1)" },
+            { role: "link", text: "Legacy", selector: "a.legacy" },
+          ],
+        },
+      });
+    const snapRes = await execute({ action: "snapshot" }, context);
+    const parsedSnap = JSON.parse(snapRes.output);
+    assert.equal(parsedSnap.snapshot.controls[0].ref, "@e1");
+    assert.equal("selector" in parsedSnap.snapshot.controls[0], false);
+    assert.equal(parsedSnap.snapshot.controls[1].selector, "a.legacy");
+
+    // 2. Oversized hoxi_tools output is truncated with head/tail preservation.
+    const bigPayload = { head: "HEAD_MARKER", blob: "x".repeat(60000), tail: "TAIL_MARKER" };
+    globalThis.fetch = async () => Response.json(bigPayload);
+    const toolsRes = await hooks.tool.hoxi_tools.execute({ action: "discover", query: "big" }, context);
+    assert.ok(toolsRes.output.length < 34000, `expected capped hoxi_tools output, got ${toolsRes.output.length}`);
+    assert.ok(toolsRes.output.includes("HEAD_MARKER"));
+    assert.ok(toolsRes.output.includes("TAIL_MARKER"));
+    assert.ok(toolsRes.output.includes("hoxi_tools output omitted"));
+
+    // 3. Single-line oversized bash output (>16KB, <=120 lines) is compacted instead of bypassing compaction.
+    const bigLine = `{"start":"START_MARK","data":"${"z".repeat(40000)}","end":"END_MARK"}`;
+    const singleLineMsgs = [{
+      parts: [{
+        type: "tool",
+        tool: "bash",
+        state: { status: "completed", input: { command: "curl https://example.com" }, output: bigLine },
+      }],
+    }];
+    await hooks["experimental.chat.messages.transform"]({}, { messages: singleLineMsgs });
+    const compactedLine = singleLineMsgs[0].parts[0].state.output;
+    assert.ok(compactedLine.length < 16000, `expected single-line bash output compacted, got ${compactedLine.length}`);
+    assert.ok(compactedLine.includes("START_MARK"));
+    assert.ok(compactedLine.includes("END_MARK"));
+    assert.ok(compactedLine.includes("chars omitted for context budget"));
+
+    // 4. Oversized project.md is capped at 64 KiB matching Go MaxInjectedProjectMemoryBytes.
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "hoxi-mem-cap-"));
+    try {
+      await fs.mkdir(path.join(tmpDir, ".hoxi", "memory"), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, ".hoxi", "memory", "project.md"),
+        "# Project Rules\n" + "rule line content\n".repeat(5000),
+        "utf8",
+      );
+      const out = { system: [] };
+      await hooks["experimental.chat.system.transform"]({ sessionID: "ses_cap_64k", directory: tmpDir }, out);
+      const memBlock = out.system.find((s) => s.includes("<project_memory>"));
+      assert.ok(memBlock, "expected <project_memory> block");
+      assert.ok(memBlock.includes("Project memory truncated to 64 KiB"));
+      assert.ok(Buffer.byteLength(memBlock, "utf8") < 64 * 1024 + 512);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

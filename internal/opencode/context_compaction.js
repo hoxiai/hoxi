@@ -70,7 +70,13 @@ export function compactToolOutputForModel(part) {
   // 2. Oversized command output > 16000 chars: keep head, failure windows, and tail.
   if (out.length > 16000) {
     const lines = out.split("\n");
-    if (lines.length <= 120) return out !== rawOut ? out : null;
+    if (lines.length <= 120) {
+      const headChars = 10000;
+      const tailChars = 4000;
+      const omittedChars = out.length - headChars - tailChars;
+      if (omittedChars <= 1000) return out !== rawOut ? out : null;
+      return `${out.slice(0, headChars)}\n... [${omittedChars} chars omitted for context budget] ...\n${out.slice(-tailChars)}`;
+    }
     const headCount = 30;
     const tailCount = 40;
     const midEnd = lines.length - tailCount;

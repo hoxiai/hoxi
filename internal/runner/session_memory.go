@@ -25,6 +25,10 @@ func MergeSessionMemoryMarkdown(existing, autoMD string) string {
 	return memstore.MergeSessionMemoryMarkdown(existing, autoMD)
 }
 
+func mergeHandoffSessionMemory(rec SessionRecord, autoMD string) string {
+	return memstore.MergeHandoffSessionMemory(rec, autoMD)
+}
+
 func (s *Service) syncSessionMemoryFile(sessionID string) {
 	rec, ok := s.store.Get(sessionID)
 	if !ok || len(rec.Turns) == 0 {

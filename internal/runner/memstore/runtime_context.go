@@ -8,7 +8,10 @@ import (
 // MaxInjectedProjectMemoryBytes bounds the project memory re-sent with every
 // turn. The file itself may hold up to MaxMemoryDocumentBytes (and more when
 // edited externally); the remainder stays readable on demand.
-const MaxInjectedProjectMemoryBytes = 64 << 10
+const (
+	MaxInjectedProjectMemoryBytes = 64 << 10
+	MaxInjectedSessionMemoryBytes = 32 << 10
+)
 
 func capInjectedProjectMemory(md string) string {
 	if len(md) <= MaxInjectedProjectMemoryBytes {
@@ -16,6 +19,42 @@ func capInjectedProjectMemory(md string) string {
 	}
 	return truncateUTF8Bytes(md, MaxInjectedProjectMemoryBytes) +
 		"\n\n[Project memory truncated to 64 KiB for the prompt; read .hoxi/memory/project.md for the remaining sections.]"
+}
+
+func capInjectedSessionMemory(sessionID, md string) string {
+	if len(md) <= MaxInjectedSessionMemoryBytes {
+		return md
+	}
+	sid := SanitizeMemorySessionID(sessionID)
+	if sid == "" {
+		sid = "session"
+	}
+	return truncateUTF8Bytes(md, MaxInjectedSessionMemoryBytes) +
+		"\n\n[Session memory truncated to 32 KiB for the prompt; read .hoxi/memory/sessions/" + sid + ".md for the remaining sections.]"
+}
+
+// MergeHandoffSessionMemory preserves manual edits from the persisted session
+// memory while filtering out auto-generated lines from turns after the frozen
+// handoff boundary via the matching baseline snapshot.
+func MergeHandoffSessionMemory(rec SessionRecord, autoMD string) string {
+	if projectMemoryDir(rec) == "" || strings.TrimSpace(rec.ID) == "" {
+		return autoMD
+	}
+	memoryWriteMu.Lock()
+	existingMem := readFirstNonEmptyFile(memoryCandidates(rec, filepath.Join("sessions", rec.ID+".md"))...)
+	var baselineMem string
+	if existingMem != "" {
+		root := projectMemoryDir(rec)
+		baseline := sessionMemoryBaselineFile(root, rec.ID)
+		if isMemoryPathWithinRoot(root, baseline) {
+			baselineMem = readFirstNonEmptyFile(baseline)
+		}
+	}
+	memoryWriteMu.Unlock()
+	if existingMem == "" {
+		return autoMD
+	}
+	return mergeSessionMemoryWithBaseline(existingMem, baselineMem, autoMD)
 }
 
 // RuntimeMemoryBlocks separates shared project guidance from the current
@@ -58,7 +97,7 @@ func memoryBlocks(rec SessionRecord, includeProgress bool) (project, handoff str
 	}
 
 	projClean := capInjectedProjectMemory(stripVolatileMemoryHeader(projMem))
-	sessClean := sanitizeSessionMemoryMarkdown(stripVolatileMemoryHeader(sessMem))
+	sessClean := capInjectedSessionMemory(rec.ID, sanitizeSessionMemoryMarkdown(stripVolatileMemoryHeader(sessMem)))
 	if includeProgress && (rec.ContextPending || strings.TrimSpace(rec.ExternalID) == "") && len(rec.Turns) > 0 && sessClean != "" {
 		sessClean = dedupHandoffMemorySection6(sessClean)
 	}

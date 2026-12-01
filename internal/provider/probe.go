@@ -172,7 +172,7 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 			Headers:    headers,
 		})
 	} else {
-		_, err = callSimpleLLM(r.Context(), llmCompletionRequest{
+		_, err = g.completeWithReasoningFallback(r.Context(), llmCompletionRequest{
 			ProviderID: pid,
 			ModelID:    modelID,
 			BaseURL:    baseURL,
@@ -185,7 +185,7 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 			Transport:  providerTransport,
 			Stats:      g.stats,
 			Breaker:    g.breaker,
-		})
+		}, "none")
 	}
 	latency := time.Since(start).Milliseconds()
 	if err != nil {

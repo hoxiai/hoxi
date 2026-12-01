@@ -209,3 +209,52 @@ func TestSteerOpenCodeTurnSendsSameSystemAsStart(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodeHandoffSystemStaysStableAfterLaterToolErrors(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	svc := NewService(root, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	rec := SessionRecord{
+		ID:               "ses_hoxi_err_cache_stable",
+		Runtime:          "opencode",
+		ExternalID:       "ses_opc_err_cache_stable",
+		ProjectDir:       root,
+		WorktreePath:     root,
+		SandboxMode:      "local",
+		ProviderID:       "test",
+		ModelID:          "model",
+		ContextTurnCount: 2,
+		Turns:            handoffTestTurns("ses_hoxi_err_cache_stable", ToolState{Status: "completed", Input: map[string]interface{}{"command": "go test ./..."}, Output: "ok"}),
+	}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	svc.syncSessionMemoryFile(rec.ID)
+
+	before := openCodeTurnSystem("Base system rules.", rec)
+
+	// Simulate a subsequent turn hitting a new tool error and refreshing session memory on disk.
+	errTurn := MessageTurn{
+		Info: MessageInfo{ID: "msg_post_err", SessionID: rec.ID, Role: "assistant"},
+		Parts: []MessagePart{{
+			ID: "prt_post_err", SessionID: rec.ID, MessageID: "msg_post_err",
+			Type: "tool", Tool: "bash",
+			State: &ToolState{Status: "error", Error: "exit status 1: post-handoff failure"},
+		}},
+	}
+	updated, ok, err := svc.store.Update(rec.ID, func(sr *SessionRecord) {
+		sr.Turns = append(sr.Turns, errTurn)
+	})
+	if err != nil || !ok {
+		t.Fatalf("store.Update failed: %v %v", ok, err)
+	}
+	svc.syncSessionMemoryFile(rec.ID)
+
+	after := openCodeTurnSystem("Base system rules.", updated)
+	if after != before {
+		t.Fatalf("OpenCode frozen system prompt mutated after post-handoff tool error:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if strings.Contains(after, "post-handoff failure") {
+		t.Fatalf("post-handoff tool error leaked into frozen system prompt:\n%s", after)
+	}
+}

@@ -340,9 +340,7 @@ func runtimeContext(rec SessionRecord) string {
 		handoffRec := rec
 		handoffRec.Turns = turns
 		autoMem := buildEightDimSessionMarkdown(handoffRec)
-		if existingMem := readFirstNonEmptyFile(memoryCandidates(handoffRec, filepath.Join("sessions", handoffRec.ID+".md"))...); existingMem != "" {
-			autoMem = MergeSessionMemoryMarkdown(existingMem, autoMem)
-		}
+		autoMem = mergeHandoffSessionMemory(handoffRec, autoMem)
 		if sessClean := dedupHandoffMemorySection6(sanitizeSessionMemoryMarkdown(stripVolatileMemoryHeader(autoMem))); sessClean != "" {
 			sessClean = truncateUTF8Bytes(sessClean, maxMemorySummaryByte)
 			memoryBlock = "<session_handoff_memory>\n" + sessClean + "\n</session_handoff_memory>\n\n"

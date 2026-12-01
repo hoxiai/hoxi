@@ -8,6 +8,22 @@ const actions = [
 
 const readOnlyActions = new Set(["snapshot", "screenshot", "diagnostics", "wait"]);
 
+function compactBrowserSnapshotForModel(state) {
+  const controls = state?.snapshot?.controls;
+  if (!Array.isArray(controls) || controls.length === 0) return state;
+  let stripped = false;
+  const slim = controls.map((ctrl) => {
+    if (!ctrl || typeof ctrl !== "object" || !ctrl.ref || !("selector" in ctrl)) {
+      return ctrl;
+    }
+    stripped = true;
+    const { selector: _omitted, ...rest } = ctrl;
+    return rest;
+  });
+  if (!stripped) return state;
+  return { ...state, snapshot: { ...state.snapshot, controls: slim } };
+}
+
 export function createBrowserTool() {
   const args = {
     action: tool.schema.enum(actions),
@@ -65,7 +81,7 @@ export function createBrowserTool() {
       const { image, ...state } = await response.json();
       return {
         title: "Browser: " + action.action,
-        output: JSON.stringify(state),
+        output: JSON.stringify(compactBrowserSnapshotForModel(state)),
         ...(typeof image === "string" && image
           ? {
               attachments: [

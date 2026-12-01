@@ -279,3 +279,71 @@ func TestSessionSummarizeRejectsDaemonlessOpenCodeWithout502(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeSummaryPrecompactsNoisyCompletedToolsWhilePreservingEvidence(t *testing.T) {
+	t.Parallel()
+	writeBody := "WRITE_HEAD_MARKER\n" + strings.Repeat("generated code line\n", 400) + "WRITE_TAIL_MARKER"
+	readOld := strings.Repeat("old source line\n", 120)
+	readSlice1 := "SLICE_1_UNIQUE\n" + strings.Repeat("slice one line\n", 90)
+	readSlice2 := "SLICE_2_UNIQUE\n" + strings.Repeat("slice two line\n", 90)
+	readTail := "TAIL_SLICE_UNIQUE\n" + strings.Repeat("tail slice line\n", 90)
+	readDefault := "DEFAULT_HEAD_UNIQUE\n" + strings.Repeat("head slice line\n", 90)
+	passTest := strings.Repeat("ok  \tgithub.com/hoxiai/hoxi/pkg\t0.02s\n", 180)
+	oldAX := `{"app":{"name":"Safari"},"windowID":"w1","elements":[` + strings.Repeat(`{"role":"button","name":"Item"},`, 200) + `{"role":"button","name":"Last"}]}`
+	latestAX := `{"app":{"name":"Safari"},"windowID":"w2","elements":[{"role":"button","name":"LATEST_AX_MARKER"}]}`
+
+	turns := []MessageTurn{
+		{Info: MessageInfo{Role: "assistant"}, Parts: []MessagePart{
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "a.go"}, Output: readOld}},
+			{Type: "tool", Tool: "write", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "a.go", "content": writeBody}, Output: "written"}},
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "b.go", "offset": 1, "limit": 100}, Output: readSlice1}},
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "b.go", "offset": 101, "limit": 100}, Output: readSlice2}},
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "c.go", "offset": 500, "limit": 100}, Output: readTail}},
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "c.go"}, Output: readDefault}},
+			{Type: "tool", Tool: "bash", State: &ToolState{Status: "completed", Input: map[string]interface{}{"command": "go test ./..."}, Output: passTest}},
+			{Type: "tool", Tool: "hoxi_computer", State: &ToolState{Status: "completed", Output: oldAX}},
+			{Type: "tool", Tool: "hoxi_computer", State: &ToolState{Status: "completed", Output: latestAX}},
+		}},
+	}
+	got := formatTurnsForNativeSummary(turns)
+	for _, want := range []string{
+		"[superseded read of a.go,",
+		"WRITE_HEAD_MARKER",
+		"WRITE_TAIL_MARKER",
+		"bytes condensed; head and tail preserved",
+		"SLICE_1_UNIQUE",
+		"SLICE_2_UNIQUE",
+		"TAIL_SLICE_UNIQUE",
+		"DEFAULT_HEAD_UNIQUE",
+		"lines of passing check output condensed",
+		"earlier hoxi_computer observation condensed:",
+		"LATEST_AX_MARKER",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in pre-compacted summary transcript", want)
+		}
+	}
+	if strings.Contains(got, "old source line") {
+		t.Fatal("superseded read body should have been folded")
+	}
+}
+
+func TestFreshRetryFallbackSkipsAlreadyDeliveredCallerBlocks(t *testing.T) {
+	t.Parallel()
+	svc := NewService(t.TempDir(), nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+
+	staticBlk := "<hoxi_work_app>Static app context</hoxi_work_app>"
+	newBlk := "<hoxi_work_store_profile>Updated store</hoxi_work_store_profile>"
+	svc.recordCLISystemDelivered("ses_fresh", string(RuntimeAntigravity), staticBlk+"\n\n"+newBlk)
+
+	// Retry prompt already contains newBlk from nativeCLISystemForTurn, but lacks commandExecutionGuidance and staticBlk.
+	existing := newBlk + "\n\nFix the bug"
+	got := svc.fallbackCLISystemForFreshRetryMissing("ses_fresh", string(RuntimeAntigravity), existing)
+	if !strings.Contains(got, commandExecutionGuidance) || !strings.Contains(got, staticBlk) {
+		t.Fatalf("expected missing command guidance and static block, got:\n%s", got)
+	}
+	if strings.Contains(got, newBlk) {
+		t.Fatalf("must not duplicate callerSystem block already in retryPrompt:\n%s", got)
+	}
+}

@@ -5,7 +5,7 @@ import type { SessionInfo } from "../services/sse-types";
 import { AUTO_PROVIDER_ID, resolveAutoModelTarget } from "./auto-models";
 import { peekOrchestratorConcreteModel } from "./orchestrator-mode";
 import { ORCHESTRATOR_PROVIDER_ID } from "./workspace-state";
-import { resolveInternalLLMModel } from "./provider-catalog";
+import { isInternalLLMModel, resolveInternalLLMModel } from "./provider-catalog";
 import { readStorageRecord, workspace, writeStorageJSON, type SelectedModel } from "./workspace-state";
 import { extractContextTitleFallback } from "./context-protocol";
 
@@ -299,6 +299,49 @@ function parseFullModelKey(raw?: unknown): SelectedModel | null {
   return providerID && modelID ? { providerID, modelID } : null;
 }
 
+const TITLE_ECONOMY_TIER1_RE = /(?:^|[-_/.])(?:haiku|flash|mini)(?:$|[-_/.0-9])/i;
+const TITLE_ECONOMY_TIER2_RE = /(?:^|[-_/.])(?:nano|lite|8b)(?:$|[-_/.0-9])/i;
+
+function titleEconomyTier(modelID: string): number {
+  const lower = modelID.trim().toLowerCase();
+  if (!lower) return 0;
+  const isTier2 = TITLE_ECONOMY_TIER2_RE.test(lower);
+  if (TITLE_ECONOMY_TIER1_RE.test(lower)) return isTier2 ? 2 : 1;
+  return isTier2 ? 2 : 0;
+}
+
+function isExperimentalTitleModel(modelID: string): boolean {
+  const lower = modelID.toLowerCase();
+  return lower.includes("preview") || lower.includes("-exp") || lower.includes("experimental");
+}
+
+// Prefer an economy chat model strictly within the SAME provider as `base`
+// so automatic titles avoid burning flagship tokens without ever crossing providers.
+function resolveSameProviderEconomyTitleModel(base: SelectedModel | null): SelectedModel | null {
+  if (!base?.providerID || !base.modelID) return null;
+  const prov = workspace.providers.find((p) => p.id === base.providerID);
+  if (!prov?.models) return null;
+  if (titleEconomyTier(base.modelID) > 0 && isInternalLLMModel(base)) {
+    return base;
+  }
+  const candidates: Array<{ modelID: string; tier: number; reasoning: boolean; experimental: boolean }> = [];
+  for (const [mID, mInfo] of Object.entries(prov.models)) {
+    const tier = titleEconomyTier(mID);
+    if (tier === 0) continue;
+    if (!isInternalLLMModel({ providerID: prov.id, modelID: mID })) continue;
+    const reasoning = Boolean(mInfo?.reasoning || mInfo?.capabilities?.reasoning);
+    candidates.push({ modelID: mID, tier, reasoning, experimental: isExperimentalTitleModel(mID) });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.reasoning !== b.reasoning) return a.reasoning ? 1 : -1;
+    if (a.experimental !== b.experimental) return a.experimental ? 1 : -1;
+    return b.modelID.localeCompare(a.modelID);
+  });
+  return { providerID: prov.id, modelID: candidates[0].modelID };
+}
+
 function resolveTitleModel(hint?: SelectedModel): SelectedModel | null {
   const smallCfg = workspace.globalConfig?.small_model;
   let small: SelectedModel | null = null;
@@ -320,6 +363,7 @@ function resolveTitleModel(hint?: SelectedModel): SelectedModel | null {
     : rawFallback;
   return resolveInternalLLMModel(
     small,
+    resolveSameProviderEconomyTitleModel(fallback),
     fallback,
     parseFullModelKey(workspace.globalConfig?.model),
     workspace.defaultAI?.model

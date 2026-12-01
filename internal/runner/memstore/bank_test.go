@@ -391,3 +391,26 @@ func TestVerifyMemoryNearCapRetainsSavedManualTail(t *testing.T) {
 		t.Fatalf("manual note accepted at %d bytes was truncated after automatic refresh to %d bytes", len(savedDoc), len(got))
 	}
 }
+
+func TestInjectedSessionMemoryIsCappedToBudget(t *testing.T) {
+	t.Parallel()
+	project := t.TempDir()
+	sid := "ses_cap_session_mem"
+	bigDoc := "# Notes\n" + strings.Repeat("- keep track of edge case detail\n", 1500) // ~49 KiB
+	if _, _, err := SaveMemoryDocument(project, "session", sid, bigDoc); err != nil {
+		t.Fatal(err)
+	}
+	rec := SessionRecord{
+		ID:           sid,
+		Runtime:      "claude-code",
+		ProjectDir:   project,
+		WorktreePath: project,
+	}
+	_, handoff := RuntimeMemoryBlocks(rec)
+	if !strings.Contains(handoff, "Session memory truncated to 32 KiB") {
+		t.Fatalf("expected session memory truncation notice, got len=%d", len(handoff))
+	}
+	if len(handoff) > MaxInjectedSessionMemoryBytes+512 {
+		t.Fatalf("injected session memory exceeded budget: %d bytes", len(handoff))
+	}
+}

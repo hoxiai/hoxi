@@ -54,11 +54,15 @@ func (s *Service) Complete(ctx context.Context, target llm.Target, req llm.Reque
 		Stats:       s.stats,
 		Breaker:     s.breaker,
 	}
-	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
+	return s.completeWithReasoningFallback(ctx, call, req.ReasoningEffort)
+}
+
+func (s *Service) completeWithReasoningFallback(ctx context.Context, call llmCompletionRequest, rawEffort string) (string, error) {
+	effort := strings.ToLower(strings.TrimSpace(rawEffort))
 	if effort == "" {
 		return callSimpleLLM(ctx, call)
 	}
-	memoKey := target.ProviderID + "\x00" + target.ModelID + "\x00" + baseURL + "\x00" + npm + "\x00" + effort
+	memoKey := call.ProviderID + "\x00" + call.ModelID + "\x00" + call.BaseURL + "\x00" + call.NPM + "\x00" + effort
 	started := time.Now()
 	var triedCached *reasoningAttempt
 	if cached, ok := s.reasoningEffortCache.Load(memoKey); ok {
@@ -77,9 +81,9 @@ func (s *Service) Complete(ctx context.Context, target llm.Target, req llm.Reque
 			triedCached = &copied
 		}
 	}
-	proto := effectiveProviderProtocol(target.ProviderID, npm, baseURL)
-	isResponses := proto == "openai" && isOpenAIResponsesProtocol(npm, baseURL)
-	candidates := reasoningCandidates(proto, isResponses, baseURL, target.ModelID, effort)
+	proto := effectiveProviderProtocol(call.ProviderID, call.NPM, call.BaseURL)
+	isResponses := proto == "openai" && isOpenAIResponsesProtocol(call.NPM, call.BaseURL)
+	candidates := reasoningCandidates(proto, isResponses, call.BaseURL, call.ModelID, effort)
 
 	// Endpoints that reject a stricter thinking-disable or reasoning_effort mode
 	// answer 400/422 (bad requests are not billed and ignored by the breaker).

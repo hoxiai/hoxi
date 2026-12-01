@@ -11,12 +11,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
 	defaultInspectContextLines = 5
 	maxInspectContextLines     = 30
 	maxInspectWindowLines      = 120
+	maxInspectLineBytes        = 2048
+	maxInspectTotalBytes       = 32 * 1024
 	maxSymbolScanLines         = 600
 )
 
@@ -160,11 +163,30 @@ func (s *Service) Inspect(directory, relPath, symbol string, startLine, endLine,
 	}
 
 	var b strings.Builder
+	actualEnd := winStart - 1
 	for lineNo := winStart; lineNo <= winEnd && lineNo <= totalLines; lineNo++ {
+		line := lines[lineNo-1]
+		if len(line) > maxInspectLineBytes {
+			cut := maxInspectLineBytes
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut] + "... [line truncated]"
+			truncated = true
+		}
+		entry := fmt.Sprintf("%d: %s", lineNo, line)
+		if b.Len() > 0 && b.Len()+1+len(entry) > maxInspectTotalBytes {
+			truncated = true
+			break
+		}
 		if b.Len() > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "%d: %s", lineNo, lines[lineNo-1])
+		b.WriteString(entry)
+		actualEnd = lineNo
+	}
+	if actualEnd >= winStart {
+		winEnd = actualEnd
 	}
 	return InspectResponse{
 		Directory:  directory,

@@ -256,7 +256,7 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 			callerSys = storeCtx + "\n\n" + callerSys
 		}
 	}
-	nativeSystem := strings.TrimSpace(effectiveCommandExecutionGuidance() + "\n\n" + callerSys)
+	nativeSystem := buildTurnSystemPrompt(rec, callerSys)
 
 	s.mu.Lock()
 	s.seqSeed++
