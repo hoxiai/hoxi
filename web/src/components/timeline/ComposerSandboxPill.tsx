@@ -150,7 +150,7 @@ export function ComposerSandboxPill(props: {
         </Show>
 
         <Show when={!isDefaultLocal()}>
-          <span>{t("timeline.sandboxWorktreeMode")}</span>
+          <span data-composer-wide-left="">{t("timeline.sandboxWorktreeMode")}</span>
         </Show>
 
         <Show when={changedFilesCount() > 0}>
