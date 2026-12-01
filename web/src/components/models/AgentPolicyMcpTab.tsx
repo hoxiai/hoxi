@@ -10,6 +10,7 @@ import {
 } from "lucide-solid";
 import { t } from "../../i18n";
 import {
+  activeHighRiskExemptions,
   appSettings,
   approvalGrants,
   approvalPolicy,
@@ -25,6 +26,7 @@ import {
 import DeferredList from "../approval/DeferredList";
 import { AgyApprovalHookControls } from "../settings/AgyApprovalHookControls";
 import { ApprovalAuditGrantsSection } from "../settings/ApprovalAuditGrantsSection";
+import { HighRiskExemptionsSection } from "../settings/HighRiskExemptionsSection";
 import {
   HelpTip,
   SegmentedPills,
@@ -161,9 +163,20 @@ export default function AgentPolicyMcpTab() {
               </h4>
               <HelpTip text={t("approval.presetSectionDesc")} />
             </div>
-            <span class="shrink-0 rounded-md bg-[var(--warn-surface)] border border-[var(--warn-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn-text)]">
-              {t("approval.modeMenuBadge")}
-            </span>
+            <Show
+              when={activeHighRiskExemptions(approvalPolicy()).length > 0}
+              fallback={
+                <span class="shrink-0 rounded-md bg-[var(--warn-surface)] border border-[var(--warn-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--warn-text)]">
+                  {t("approval.modeMenuBadge")}
+                </span>
+              }
+            >
+              <span class="shrink-0 rounded-md bg-[var(--danger-surface)] border border-[var(--danger-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger-text)]">
+                {t("approval.highRiskExemptionsActiveBadge", {
+                  count: activeHighRiskExemptions(approvalPolicy()).length,
+                })}
+              </span>
+            </Show>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -287,6 +300,9 @@ export default function AgentPolicyMcpTab() {
             />
           </SettingRow>
         </SettingGroup>
+
+        {/* 3. High-Risk Command Exemptions */}
+        <HighRiskExemptionsSection onFeedback={showSavedFeedback} />
 
         <DeferredList />
 

@@ -220,6 +220,7 @@ export default function SettingsModal() {
           icon: ShieldCheck,
           keywords: () => [
             t("approval.modeAutoLabel"),
+            t("approval.highRiskExemptionsTitle"),
             t("models.policyTitle"),
             t("settings.sectionSafetyPolicyTitle"),
             t("settings.sectionAgyHookTitle"),

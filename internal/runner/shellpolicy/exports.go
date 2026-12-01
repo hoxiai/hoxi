@@ -60,6 +60,14 @@ func ApprovalAutoApprovesIsolatedWithScope(item map[string]interface{}, policy A
 	return approvalAutoApprovesIsolatedWithScope(item, policy, rules, worktree, isolated, scope)
 }
 
+func ApprovalDecision(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string) (approved bool, viaExemption bool, categories []string) {
+	return approvalDecisionIsolatedWithScope(item, policy, rules, worktree, false, sandbox.PathScope{})
+}
+
+func ApprovalDecisionIsolated(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool) (approved bool, viaExemption bool, categories []string) {
+	return approvalDecisionIsolatedWithScope(item, policy, rules, worktree, isolated, sandbox.PathScope{})
+}
+
 func CommandCandidates(item map[string]interface{}) []string { return commandCandidates(item) }
 func DecideCommandPermissionIn(command, worktree string) string {
 	return decideCommandPermissionIn(command, worktree)

@@ -11,7 +11,9 @@ import {
   SlidersHorizontal,
 } from "lucide-solid";
 import {
+  activeHighRiskExemptions,
   appSettings,
+  approvalPolicy,
   openProviderModal,
   setApprovalMode,
   unattendedGapFor,
@@ -114,7 +116,8 @@ export default function ApprovalModePill(props: {
     return t("approval.modeManualShort");
   };
 
-  const isDefaultAuto = () => currentMode() === "auto";
+  const activeExemptCount = () => activeHighRiskExemptions(approvalPolicy()).length;
+  const isDefaultAuto = () => currentMode() === "auto" && activeExemptCount() === 0;
 
   // Unattended is a global mode, but it only takes effect for sandboxed runtimes
   // in an isolated worktree; say so on the pill instead of silently asking.
@@ -125,7 +128,14 @@ export default function ApprovalModePill(props: {
     if (gap === "isolation") return t("approval.unattendedNotIsolated");
     return "";
   };
-  const pillTitle = () => unattendedGapText() || t("approval.modeTooltip", { mode: currentShortLabel() });
+  const pillTitle = () => {
+    if (unattendedGapText()) return unattendedGapText();
+    const base = t("approval.modeTooltip", { mode: currentShortLabel() });
+    if (activeExemptCount() > 0) {
+      return `${base} · ${t("approval.highRiskExemptionsActiveBadge", { count: activeExemptCount() })}`;
+    }
+    return base;
+  };
 
   createEffect(() => {
     if (!open()) return;
@@ -169,7 +179,7 @@ export default function ApprovalModePill(props: {
         } ${
           open()
             ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
-            : currentMode() === "trusted" || currentMode() === "unattended"
+            : currentMode() === "trusted" || currentMode() === "unattended" || activeExemptCount() > 0
               ? "bg-[var(--danger-surface)] text-[var(--danger-text)] border border-[var(--danger-border)] hover:brightness-105"
               : currentMode() === "manual"
               ? "bg-[var(--warn-surface)] text-[var(--warn-text)] border border-[var(--warn-border)] hover:brightness-105"
@@ -182,7 +192,7 @@ export default function ApprovalModePill(props: {
       >
         <span
           class={`inline-flex shrink-0 ${
-            currentMode() === "trusted" || currentMode() === "unattended"
+            currentMode() === "trusted" || currentMode() === "unattended" || activeExemptCount() > 0
               ? "text-[var(--danger-text)]"
               : currentMode() === "manual"
               ? "text-[var(--warn-text)]"
@@ -191,10 +201,18 @@ export default function ApprovalModePill(props: {
                 : "text-[var(--accent-primary)]"
           }`}
         >
-          {renderModeIcon(currentMode(), isDefaultAuto() ? 15 : 12.5)}
+          {activeExemptCount() > 0 ? <ShieldOff size={12.5} class="shrink-0" /> : renderModeIcon(currentMode(), isDefaultAuto() ? 15 : 12.5)}
         </span>
         <Show when={!isDefaultAuto()}>
           <span>{currentShortLabel()}</span>
+          <Show when={activeExemptCount() > 0}>
+            <span
+              data-composer-wide-pill=""
+              class="shrink-0 rounded bg-[var(--danger-text)]/15 px-1 text-[10.5px] font-semibold leading-4 text-[var(--danger-text)]"
+            >
+              {t("approval.highRiskExemptionsPillShort", { count: activeExemptCount() })}
+            </span>
+          </Show>
           <Show when={unattendedGap()}>
             <span
               data-composer-wide-pill=""
@@ -224,9 +242,18 @@ export default function ApprovalModePill(props: {
             <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">
               {t("approval.modeMenuTitle")}
             </span>
-            <span class="rounded-md bg-[var(--warn-surface)] border border-[var(--warn-border)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--warn-text)]">
-              {t("approval.modeMenuBadge")}
-            </span>
+            <Show
+              when={activeExemptCount() > 0}
+              fallback={
+                <span class="rounded-md bg-[var(--warn-surface)] border border-[var(--warn-border)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--warn-text)]">
+                  {t("approval.modeMenuBadge")}
+                </span>
+              }
+            >
+              <span class="rounded-md bg-[var(--danger-surface)] border border-[var(--danger-border)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--danger-text)]">
+                {t("approval.highRiskExemptionsActiveBadge", { count: activeExemptCount() })}
+              </span>
+            </Show>
           </div>
 
           <Show when={unattendedGap()}>

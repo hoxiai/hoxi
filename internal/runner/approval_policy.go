@@ -89,8 +89,9 @@ func (s *approvalPolicyStore) load() {
 		s.seedDefaultLocked()
 		return
 	}
+	p = p.Normalized()
 	s.policy = p
-	s.exists = p.UpdatedAt > 0 || p != defaultApprovalPolicy()
+	s.exists = p.UpdatedAt > 0 || !p.Equal(defaultApprovalPolicy())
 }
 
 func (s *approvalPolicyStore) get() (ApprovalPolicy, bool) {
@@ -103,6 +104,7 @@ func (s *approvalPolicyStore) set(p ApprovalPolicy) (ApprovalPolicy, error) {
 	if err := p.Validate(); err != nil {
 		return ApprovalPolicy{}, err
 	}
+	p = p.Normalized()
 	p.UpdatedAt = time.Now().UnixMilli()
 	s.mu.Lock()
 	defer s.mu.Unlock()

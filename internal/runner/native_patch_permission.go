@@ -56,6 +56,9 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 			}
 		}
 	}
+	pol := s.ApprovalPolicy()
+	exemptsPatchRemove := pol.ExemptsHighRisk(shellpolicy.HighRiskExemptionDestructiveDelete)
+	usedExemptionRemove := false
 	reason, blocked := "", ""
 	switch {
 	case secret != "":
@@ -64,15 +67,29 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 		reason, blocked = "patch_protected", protected
 	case external != "":
 		reason, blocked = "patch_external", external
-	case req.PatchRemoves && (s.ApprovalPolicy().Mode != ApprovalModeTrusted || req.ForceAsk || policy != ""):
+	case req.PatchRemoves && ((pol.Mode != ApprovalModeTrusted && !exemptsPatchRemove) || req.ForceAsk || policy != ""):
 		reason = "patch_remove"
 	case req.ForceAsk || policy != "":
 		reason, blocked = "patch_policy", policy
 	default:
+		if req.PatchRemoves && pol.Mode != ApprovalModeTrusted && exemptsPatchRemove {
+			usedExemptionRemove = true
+		}
 		if ok, leaseReason := s.acquireNativeSubagentFileLeases(r.Context(), rec.ID, cred.subagentSessionID, req.PatchTargets); !ok {
 			return fmt.Errorf("%s", leaseReason)
 		}
-		if usedGrantedSibling {
+		if usedExemptionRemove {
+			s.recordPolicyDecisionApproval(cred, map[string]interface{}{
+				"id":         runnerPermissionID + randomHex(12),
+				"permission": "edit",
+				"patterns":   req.PatchTargets,
+				"metadata": map[string]interface{}{
+					"source": string(RuntimeNative),
+					"tool":   "apply_patch",
+					"cwd":    rec.WorktreePath,
+				},
+			}, true, []string{shellpolicy.HighRiskExemptionDestructiveDelete})
+		} else if usedGrantedSibling {
 			s.recordRunnerApprovalAudit(cred, map[string]interface{}{
 				"id":         runnerPermissionID + randomHex(12),
 				"permission": "edit",

@@ -16,6 +16,7 @@ import (
 // user, in audit entries and permission.replied events.
 const (
 	approvalSourcePolicy     = "policy"
+	approvalSourceExemption  = "exemption"
 	approvalSourceUnattended = "unattended"
 	approvalSourceTimeout    = "timeout"
 )
@@ -54,16 +55,28 @@ func (s *Service) policyApproves(item map[string]interface{}, worktree string) b
 	return s.policyApprovesIsolated(item, worktree, false)
 }
 
+func (s *Service) policyApprovesDetail(item map[string]interface{}, worktree string) (bool, bool, []string) {
+	return approvalDecision(item, s.ApprovalPolicy(), s.currentPermissionRules(), worktree)
+}
+
 // policyApprovesWithScope is policyApproves with an explicit session PathScope
 // for verifying scoped on-demand sandbox profiles.
 func (s *Service) policyApprovesWithScope(item map[string]interface{}, worktree string, scope sandbox.PathScope) bool {
 	return approvalAutoApprovesIsolatedWithScope(item, s.ApprovalPolicy(), s.currentPermissionRules(), worktree, false, scope)
 }
 
+func (s *Service) policyApprovesWithScopeDetail(item map[string]interface{}, worktree string, scope sandbox.PathScope) (bool, bool, []string) {
+	return approvalDecisionIsolatedWithScope(item, s.ApprovalPolicy(), s.currentPermissionRules(), worktree, false, scope)
+}
+
 // policyApprovesIsolated is policyApproves once the caller knows whether the
 // session is an isolated, command-sandboxed worktree.
 func (s *Service) policyApprovesIsolated(item map[string]interface{}, worktree string, isolated bool) bool {
 	return approvalAutoApprovesIsolated(item, s.ApprovalPolicy(), s.currentPermissionRules(), worktree, isolated)
+}
+
+func (s *Service) policyApprovesIsolatedDetail(item map[string]interface{}, worktree string, isolated bool) (bool, bool, []string) {
+	return approvalDecisionIsolated(item, s.ApprovalPolicy(), s.currentPermissionRules(), worktree, isolated)
 }
 
 func (s *Service) sessionIsolated(sessionID string) (worktree string, isolated bool) {
@@ -94,10 +107,37 @@ func (s *Service) sessionWorktree(sessionID string) string {
 // recordPolicyApproval audits a request the policy let through, so the
 // approval history still shows what ran without a prompt.
 func (s *Service) recordPolicyApproval(cred hookCredential, req map[string]interface{}) {
+	s.recordPolicyDecisionApproval(cred, req, false, nil)
+}
+
+func (s *Service) recordPolicyDecisionApproval(cred hookCredential, req map[string]interface{}, viaExemption bool, categories []string) {
 	if _, ok := req["id"].(string); !ok {
 		req["id"] = runnerPermissionID + randomHex(12)
 	}
-	s.recordRunnerApprovalAudit(cred, req, "once", approvalReply{Reply: "once", Source: approvalSourcePolicy})
+	source := approvalSourcePolicy
+	if viaExemption {
+		source = approvalSourceExemption
+		if len(categories) > 0 {
+			req["hoxiCategory"] = strings.Join(categories, ",")
+		}
+	}
+	s.recordRunnerApprovalAudit(cred, req, "once", approvalReply{Reply: "once", Source: source})
+}
+
+func (s *Service) recordCommandPolicyApproval(cred hookCredential, item map[string]interface{}, command, effectiveRoot string, maskedOwnKill, viaExemption bool, categories []string) {
+	if viaExemption {
+		s.recordPolicyDecisionApproval(cred, item, true, categories)
+		return
+	}
+	if maskedOwnKill {
+		item["id"] = runnerPermissionID + randomHex(12)
+		s.recordRunnerApprovalAudit(cred, item, "once", approvalReply{Reply: "once", Source: approvalSourceOwnProcess})
+		return
+	}
+	// Read-only commands are routine; only audit what the policy let through beyond them.
+	if decideCommandPermissionIn(command, effectiveRoot) != "allow" {
+		s.recordPolicyApproval(cred, item)
+	}
 }
 
 // autoReplyOpenCode answers an OpenCode permission request on the policy's
@@ -295,8 +335,10 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 			return true
 		}
 	}
-	if s.policyApprovesWithScope(judged, directory, scope) {
-		if sandboxCoversOpacityWithScope(judged, s.ApprovalPolicy().Mode, directory, scope) {
+	if approved, viaExemption, _ := s.policyApprovesWithScopeDetail(judged, directory, scope); approved {
+		if viaExemption {
+			source = approvalSourceExemption
+		} else if sandboxCoversOpacityWithScope(judged, s.ApprovalPolicy().Mode, directory, scope) {
 			source = approvalSourceSandbox
 		}
 		s.autoReplyOpenCode(id, sessionID, directory, source, userFallback)
@@ -615,15 +657,26 @@ func (s *Service) reconcilePendingApprovals() {
 		}
 		source := ""
 		extEdit := isExternalEditPermissionItem(pa.req)
-		switch {
-		case !extEdit && s.policyApprovesIsolated(pa.req, dir, isolated):
-			source = approvalSourcePolicy
-		case s.runnerShellGrantApproves(pa.req, pa.sid, dir),
-			s.classGrantApproves(pa.req, pa.sid, dir),
-			hasEffRec && s.workspaceDirGrantApproves(effRec, pa.req):
-			source = grantSourceSession
-		default:
-			continue
+		if !extEdit {
+			if approved, viaExemption, cats := s.policyApprovesIsolatedDetail(pa.req, dir, isolated); approved {
+				source = approvalSourcePolicy
+				if viaExemption {
+					source = approvalSourceExemption
+					if len(cats) > 0 {
+						pa.req["hoxiCategory"] = strings.Join(cats, ",")
+					}
+				}
+			}
+		}
+		if source == "" {
+			switch {
+			case s.runnerShellGrantApproves(pa.req, pa.sid, dir),
+				s.classGrantApproves(pa.req, pa.sid, dir),
+				hasEffRec && s.workspaceDirGrantApproves(effRec, pa.req):
+				source = grantSourceSession
+			default:
+				continue
+			}
 		}
 		select {
 		case pa.reply <- approvalReply{Reply: "once", Source: source}:

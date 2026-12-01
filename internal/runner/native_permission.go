@@ -359,9 +359,11 @@ func (s *Service) gateNativeToolCall(
 			meta["workspaceFolderRoot"] = sibRoot
 		}
 	}
-	if !isExternalEdit && s.policyApproves(permReq, baseRoot) {
-		s.recordPolicyApproval(cred, permReq)
-		return true, ""
+	if !isExternalEdit {
+		if approved, viaExemption, cats := s.policyApprovesDetail(permReq, baseRoot); approved {
+			s.recordPolicyDecisionApproval(cred, permReq, viaExemption, cats)
+			return true, ""
+		}
 	}
 	if s.classGrantApproves(permReq, cred.sessionID, baseRoot) || s.workspaceDirGrantApproves(rec, permReq) {
 		s.recordRunnerApprovalAudit(cred, permReq, "once", approvalReply{Reply: "once", Source: grantSourceSession})

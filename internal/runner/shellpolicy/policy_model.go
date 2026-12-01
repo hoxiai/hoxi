@@ -2,6 +2,7 @@ package shellpolicy
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,10 +43,120 @@ type ApprovalPolicy struct {
 	Edit     string `json:"edit,omitempty"`     // "" | "allow" | "ask"
 	Webfetch string `json:"webfetch,omitempty"` // "" | "allow" | "ask"
 	Bash     string `json:"bash,omitempty"`     // "" | "allow" | "smart" | "ask"
+	// HighRiskExemptions lists high-risk categories the user explicitly opted
+	// to auto-allow on this desktop in auto/trusted modes. Never honored in
+	// manual, smart, or unattended modes, and never covers structural floors
+	// (execution-controlling configs, Hoxi's own state/policy files, doom_loop).
+	HighRiskExemptions []string `json:"highRiskExemptions,omitempty"`
 	// ApprovalTimeoutSeconds is how long a pending request waits before it is
 	// rejected. Zero means the default. A timeout only ever rejects.
 	ApprovalTimeoutSeconds int   `json:"approvalTimeoutSeconds,omitempty"`
 	UpdatedAt              int64 `json:"updatedAt,omitempty"`
+}
+
+// High-risk exemption IDs that the user may individually opt into via desktop
+// safety settings. Keep aligned with HIGH_RISK_EXEMPTIONS in
+// web/src/policy/high-risk-exemptions.js.
+const (
+	HighRiskExemptionEnvSecrets        = "env_secrets"
+	HighRiskExemptionSystemCredentials = "system_credentials"
+	HighRiskExemptionCredentialEgress  = "credential_egress"
+	HighRiskExemptionPublishDeploy     = "publish_deploy"
+	HighRiskExemptionGitForcePush      = "git_force_push"
+	HighRiskExemptionPrivilegeSystem   = "privilege_system"
+	HighRiskExemptionProcessControl    = "process_control"
+	HighRiskExemptionDestructiveDelete = "destructive_delete"
+	HighRiskExemptionDynamicExec       = "dynamic_exec"
+)
+
+var canonicalHighRiskExemptions = []string{
+	HighRiskExemptionEnvSecrets,
+	HighRiskExemptionSystemCredentials,
+	HighRiskExemptionCredentialEgress,
+	HighRiskExemptionPublishDeploy,
+	HighRiskExemptionGitForcePush,
+	HighRiskExemptionPrivilegeSystem,
+	HighRiskExemptionProcessControl,
+	HighRiskExemptionDestructiveDelete,
+	HighRiskExemptionDynamicExec,
+}
+
+var validHighRiskExemptions = setOf(canonicalHighRiskExemptions...)
+
+// AllHighRiskExemptions returns the canonical ordered list of valid exemption IDs.
+func AllHighRiskExemptions() []string {
+	out := make([]string, len(canonicalHighRiskExemptions))
+	copy(out, canonicalHighRiskExemptions)
+	return out
+}
+
+// HasHighRiskExemptions reports whether any high-risk exemption is configured.
+func (p ApprovalPolicy) HasHighRiskExemptions() bool {
+	return len(p.HighRiskExemptions) > 0
+}
+
+// ExemptionsActive reports whether high-risk exemptions apply under p.Mode.
+// Only desktop auto and trusted modes honor user high-risk exemptions; manual,
+// smart and unattended modes ignore them.
+func (p ApprovalPolicy) ExemptionsActive() bool {
+	return (p.Mode == ApprovalModeAuto || p.Mode == ApprovalModeTrusted) && len(p.HighRiskExemptions) > 0
+}
+
+// ExemptsHighRisk reports whether category is actively exempted by p.
+func (p ApprovalPolicy) ExemptsHighRisk(category string) bool {
+	if !p.ExemptionsActive() || !validHighRiskExemptions[category] {
+		return false
+	}
+	return slices.Contains(p.HighRiskExemptions, category)
+}
+
+// ExemptionSet returns the active exemption map, or nil when inactive.
+func (p ApprovalPolicy) ExemptionSet() map[string]bool {
+	if !p.ExemptionsActive() {
+		return nil
+	}
+	out := make(map[string]bool, len(p.HighRiskExemptions))
+	for _, id := range p.HighRiskExemptions {
+		if validHighRiskExemptions[id] {
+			out[id] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// Normalized returns a copy with HighRiskExemptions deduplicated and sorted in
+// canonical order (nil when empty so JSON omits the field).
+func (p ApprovalPolicy) Normalized() ApprovalPolicy {
+	if len(p.HighRiskExemptions) == 0 {
+		p.HighRiskExemptions = nil
+		return p
+	}
+	have := make(map[string]bool, len(p.HighRiskExemptions))
+	for _, id := range p.HighRiskExemptions {
+		have[id] = true
+	}
+	var ordered []string
+	for _, id := range canonicalHighRiskExemptions {
+		if have[id] {
+			ordered = append(ordered, id)
+		}
+	}
+	p.HighRiskExemptions = ordered
+	return p
+}
+
+// Equal reports whether p and other have identical fields.
+func (p ApprovalPolicy) Equal(other ApprovalPolicy) bool {
+	return p.Mode == other.Mode &&
+		p.Edit == other.Edit &&
+		p.Webfetch == other.Webfetch &&
+		p.Bash == other.Bash &&
+		p.ApprovalTimeoutSeconds == other.ApprovalTimeoutSeconds &&
+		p.UpdatedAt == other.UpdatedAt &&
+		slices.Equal(p.HighRiskExemptions, other.HighRiskExemptions)
 }
 
 const (
@@ -138,6 +249,11 @@ func (p ApprovalPolicy) validate() error {
 	}
 	if p.Bash != "" && p.Bash != "allow" && p.Bash != "smart" && p.Bash != "ask" {
 		return fmt.Errorf("bash must be empty, allow, smart or ask")
+	}
+	for _, id := range p.HighRiskExemptions {
+		if !validHighRiskExemptions[id] {
+			return fmt.Errorf("unknown highRiskExemption %q", id)
+		}
 	}
 	return nil
 }

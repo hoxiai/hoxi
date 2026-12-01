@@ -504,8 +504,8 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 			return true, ""
 		}
 	}
-	if s.policyApproves(req, worktree) {
-		s.recordPolicyApproval(cred, req)
+	if approved, viaExemption, cats := s.policyApprovesDetail(req, worktree); approved {
+		s.recordPolicyDecisionApproval(cred, req, viaExemption, cats)
 		return true, ""
 	}
 	if s.classGrantApproves(req, cred.sessionID, worktree) {

@@ -87,6 +87,15 @@ func approvalAutoApprovesIsolated(item map[string]interface{}, policy ApprovalPo
 func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
 	return shellpolicy.ApprovalAutoApprovesIsolatedWithScope(item, policy, rules, worktree, isolated, scope)
 }
+func approvalDecision(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string) (bool, bool, []string) {
+	return shellpolicy.ApprovalDecision(item, policy, rules, worktree)
+}
+func approvalDecisionIsolated(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool) (bool, bool, []string) {
+	return shellpolicy.ApprovalDecisionIsolated(item, policy, rules, worktree, isolated)
+}
+func approvalDecisionIsolatedWithScope(item map[string]interface{}, policy ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) (bool, bool, []string) {
+	return shellpolicy.ApprovalDecisionIsolatedWithScope(item, policy, rules, worktree, isolated, scope)
+}
 func commandCandidates(item map[string]interface{}) []string {
 	return shellpolicy.CommandCandidates(item)
 }

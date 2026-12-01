@@ -1,0 +1,140 @@
+import exemptionCases from "../../../internal/runner/shellpolicy/testdata/high-risk-exemptions.cases.json";
+import {
+  HIGH_RISK_EXEMPTIONS,
+  classifyHighRiskRequest,
+  isHighRiskExempted,
+} from "../policy/high-risk-exemptions.js";
+import { hoxiAPI, type ApprovalPolicy, type HighRiskExemption } from "../services/api";
+import {
+  activeHighRiskExemptions,
+  approvalPolicy,
+  clearHighRiskExemptions,
+  configuredHighRiskExemptions,
+  setApprovalMode,
+  toggleHighRiskExemption,
+} from "../store/approval-mode";
+import { appSettings, setAppSettings } from "../store/settings";
+import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
+
+describe("high-risk command exemptions policy mirror", () => {
+  it("matches shared high-risk-exemptions.cases.json fixture identically to Go", () => {
+    const cases = exemptionCases as Array<{
+      name: string;
+      request: Record<string, unknown>;
+      categories: HighRiskExemption[];
+      nonExemptable: boolean;
+    }>;
+    assertEqual(cases.length > 0, true);
+    for (const c of cases) {
+      const got = classifyHighRiskRequest(c.request, { worktree: "/repo" });
+      assertEqual(got.nonExemptable, c.nonExemptable, `${c.name} (nonExemptable)`);
+      assertDeepEqual(got.categories, c.categories, `${c.name} (categories)`);
+
+      if (c.nonExemptable) {
+        assertEqual(
+          isHighRiskExempted(
+            c.request,
+            { mode: "trusted", highRiskExemptions: [...HIGH_RISK_EXEMPTIONS] },
+            { worktree: "/repo" }
+          ),
+          false,
+          `${c.name} must never be exempted`
+        );
+      } else {
+        assertEqual(
+          isHighRiskExempted(
+            c.request,
+            { mode: "auto", highRiskExemptions: c.categories },
+            { worktree: "/repo" }
+          ),
+          true,
+          `${c.name} exempted in auto`
+        );
+        assertEqual(
+          isHighRiskExempted(
+            c.request,
+            { mode: "trusted", highRiskExemptions: c.categories },
+            { worktree: "/repo" }
+          ),
+          true,
+          `${c.name} exempted in trusted`
+        );
+        assertEqual(
+          isHighRiskExempted(
+            c.request,
+            { mode: "manual", highRiskExemptions: c.categories },
+            { worktree: "/repo" }
+          ),
+          false,
+          `${c.name} ignored in manual`
+        );
+        assertEqual(
+          isHighRiskExempted(
+            c.request,
+            { mode: "unattended", highRiskExemptions: c.categories },
+            { worktree: "/repo" }
+          ),
+          false,
+          `${c.name} ignored in unattended`
+        );
+        for (let i = 0; i < c.categories.length; i++) {
+          const partial = [...c.categories.slice(0, i), ...c.categories.slice(i + 1)];
+          assertEqual(
+            isHighRiskExempted(
+              c.request,
+              { mode: "trusted", highRiskExemptions: partial },
+              { worktree: "/repo" }
+            ),
+            false,
+            `${c.name} missing ${c.categories[i]}`
+          );
+        }
+      }
+    }
+  });
+});
+
+describe("high-risk exemption store actions", () => {
+  it("toggles, canonicalizes, clears, and preserves exemptions across mode switches", async () => {
+    const prevMode = appSettings.approvalMode;
+    const origUpdatePolicy = hoxiAPI.updateApprovalPolicy;
+    try {
+      const puts: ApprovalPolicy[] = [];
+      hoxiAPI.updateApprovalPolicy = async (policy) => {
+        puts.push(policy);
+        return { policy, exists: true };
+      };
+
+      await setApprovalMode("auto");
+      await clearHighRiskExemptions();
+      assertDeepEqual(configuredHighRiskExemptions(), []);
+      assertDeepEqual(activeHighRiskExemptions(), []);
+
+      await toggleHighRiskExemption("publish_deploy", true);
+      await toggleHighRiskExemption("env_secrets", true);
+      // Canonical order keeps env_secrets before publish_deploy.
+      assertDeepEqual(configuredHighRiskExemptions(), ["env_secrets", "publish_deploy"]);
+      assertDeepEqual(activeHighRiskExemptions(), ["env_secrets", "publish_deploy"]);
+
+      // Switching to manual keeps configured selections on disk but deactivates them.
+      await setApprovalMode("manual");
+      assertDeepEqual(approvalPolicy().highRiskExemptions, ["env_secrets", "publish_deploy"]);
+      assertDeepEqual(configuredHighRiskExemptions(), ["env_secrets", "publish_deploy"]);
+      assertDeepEqual(activeHighRiskExemptions(), []);
+
+      // Switching to trusted re-activates them.
+      await setApprovalMode("trusted");
+      assertDeepEqual(activeHighRiskExemptions(), ["env_secrets", "publish_deploy"]);
+
+      // Disabling one item and clearing all removes the field cleanly.
+      await toggleHighRiskExemption("env_secrets", false);
+      assertDeepEqual(configuredHighRiskExemptions(), ["publish_deploy"]);
+      await clearHighRiskExemptions();
+      assertEqual(approvalPolicy().highRiskExemptions, undefined);
+      assertDeepEqual(configuredHighRiskExemptions(), []);
+    } finally {
+      hoxiAPI.updateApprovalPolicy = origUpdatePolicy;
+      setAppSettings("approvalMode", prevMode);
+    }
+  });
+});

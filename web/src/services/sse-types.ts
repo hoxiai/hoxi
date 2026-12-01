@@ -259,9 +259,20 @@ export interface ApprovalAuditEntry {
   directory?: string;
   destructive?: boolean;
   decision: "once" | "always" | "reject" | "timeout" | "interrupted" | string;
-  source: "desktop" | "tunnel" | "system" | "policy" | "own_process" | "sandbox" | string;
+  source: "desktop" | "tunnel" | "system" | "policy" | "exemption" | "own_process" | "sandbox" | string;
   message?: string;
 }
+
+export type HighRiskExemption =
+  | "env_secrets"
+  | "system_credentials"
+  | "credential_egress"
+  | "publish_deploy"
+  | "git_force_push"
+  | "privilege_system"
+  | "process_control"
+  | "destructive_delete"
+  | "dynamic_exec";
 
 /** Approval mode and per-tool overrides; the Go gate applies them to every runtime. */
 export interface ApprovalPolicy {
@@ -269,6 +280,7 @@ export interface ApprovalPolicy {
   edit?: "" | "allow" | "ask";
   webfetch?: "" | "allow" | "ask";
   bash?: "" | "allow" | "smart" | "ask";
+  highRiskExemptions?: HighRiskExemption[];
   approvalTimeoutSeconds?: number;
   updatedAt?: number;
 }

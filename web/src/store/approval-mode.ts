@@ -8,6 +8,7 @@ import {
   type ApprovalGrant,
   type ApprovalPolicy,
   type ApprovalPolicyState,
+  type HighRiskExemption,
 } from "../services/api";
 import type { AgyHookStatus } from "../services/runner-api";
 import type { PermissionRequest, QuestionRequest } from "../services/sse-types";
@@ -17,6 +18,7 @@ export type {
   ApprovalGrant,
   ApprovalPolicy,
   ApprovalPolicyState,
+  HighRiskExemption,
 };
 import {
   appSettings,
@@ -57,11 +59,18 @@ import {
 import { isDestructivePermissionRequest } from "../policy/permission-policy.js";
 import { sessionGrantRefusal } from "../policy/opaque-command.js";
 import { explainPermissionRequest } from "../policy/approval-reason.js";
+import {
+  HIGH_RISK_EXEMPTIONS,
+  classifyHighRiskRequest,
+  isHighRiskExempted,
+} from "../policy/high-risk-exemptions.js";
 
 export {
+  HIGH_RISK_EXEMPTIONS,
   approvalAuditEntries,
   approvalGrants,
   approvalRecordsLoading,
+  classifyHighRiskRequest,
   clearApprovalAudit,
   deferredEntries,
   explainPermissionRequest,
@@ -71,6 +80,7 @@ export {
   installAgyHook,
   isDestructivePermissionRequest,
   isFileGrantClass,
+  isHighRiskExempted,
   isSSHGrantClass,
   isWorkspaceDirGrantClass,
   isRunnerPermissionID,
@@ -177,13 +187,63 @@ export async function setApprovalTimeout(seconds: number): Promise<void> {
 export async function setApprovalMode(mode: ApprovalMode): Promise<void> {
   const gen = ++approvalPolicyGen;
   const cur = approvalPolicy();
-  // Switching approval modes clears per-tool overrides while keeping timeout settings.
+  // Switching approval modes clears per-tool overrides while keeping timeout
+  // and explicit high-risk exemption selections.
   const state = await hoxiAPI.updateApprovalPolicy({
     mode,
     ...(cur.approvalTimeoutSeconds ? { approvalTimeoutSeconds: cur.approvalTimeoutSeconds } : {}),
+    ...(cur.highRiskExemptions && cur.highRiskExemptions.length > 0
+      ? { highRiskExemptions: cur.highRiskExemptions }
+      : {}),
   });
   if (gen !== approvalPolicyGen) return;
   applyApprovalPolicy(state.policy);
+}
+
+export function configuredHighRiskExemptions(
+  policy: ApprovalPolicy = approvalPolicy()
+): HighRiskExemption[] {
+  const list = Array.isArray(policy.highRiskExemptions) ? policy.highRiskExemptions : [];
+  return (HIGH_RISK_EXEMPTIONS as HighRiskExemption[]).filter((id) => list.includes(id));
+}
+
+export function activeHighRiskExemptions(
+  policy: ApprovalPolicy = approvalPolicy()
+): HighRiskExemption[] {
+  if (policy.mode !== "auto" && policy.mode !== "trusted") return [];
+  return configuredHighRiskExemptions(policy);
+}
+
+export async function setHighRiskExemptions(exemptions: HighRiskExemption[]): Promise<void> {
+  const gen = ++approvalPolicyGen;
+  const cur = approvalPolicy();
+  const next = (HIGH_RISK_EXEMPTIONS as HighRiskExemption[]).filter((id) =>
+    exemptions.includes(id)
+  );
+  const payload: ApprovalPolicy = { ...cur };
+  if (next.length > 0) {
+    payload.highRiskExemptions = next;
+  } else {
+    delete payload.highRiskExemptions;
+  }
+  const state = await hoxiAPI.updateApprovalPolicy(payload);
+  if (gen !== approvalPolicyGen) return;
+  applyApprovalPolicy(state.policy);
+}
+
+export async function toggleHighRiskExemption(
+  id: HighRiskExemption,
+  enabled: boolean
+): Promise<void> {
+  const cur = configuredHighRiskExemptions();
+  const next = enabled
+    ? Array.from(new Set([...cur, id]))
+    : cur.filter((item) => item !== id);
+  await setHighRiskExemptions(next);
+}
+
+export async function clearHighRiskExemptions(): Promise<void> {
+  await setHighRiskExemptions([]);
 }
 
 export async function updateToolPermissionRule(

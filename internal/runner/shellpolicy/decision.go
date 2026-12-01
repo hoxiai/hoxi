@@ -174,6 +174,11 @@ func approvalAutoApprovesIsolated(item map[string]interface{}, pol ApprovalPolic
 }
 
 func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
+	approved, _, _ := approvalDecisionIsolatedWithScope(item, pol, rules, worktree, isolated, scope)
+	return approved
+}
+
+func approvalAutoApprovesBaseline(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
 	req := parsePermissionRequest(item)
 	if req.isComputerUse() || isMutatingHoxiSchedule(item) {
 		return false
@@ -182,12 +187,6 @@ func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, pol Appr
 		allow, _ := unattendedDecision(item, worktree)
 		return allow
 	}
-	// Every interactive mode enforces the explicit high-risk denylist
-	// (secrets/credential env vars, credential egress, sensitive cd/scripts,
-	// sudo/su/doas, publishing, download-and-execute, BASH_ENV, brace
-	// obfuscation, dynamic pipe/eval) so auto/smart can never be looser than
-	// full trust. Non-trusted modes additionally run static shell opacity
-	// checks (with on-demand sandbox in auto).
 	if isTrustedExplicitHighRisk(item, worktree) {
 		return false
 	}
@@ -199,6 +198,11 @@ func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, pol Appr
 	if isDestructivePermissionRequest(item) && !modeAllowsControllableRequest(pol.Mode, item, worktree) {
 		return false
 	}
+	return approvalAutoApprovesPostRisk(item, pol, rules, worktree)
+}
+
+func approvalAutoApprovesPostRisk(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string) bool {
+	req := parsePermissionRequest(item)
 	if readPermissions[req.permission] {
 		return true
 	}

@@ -75,6 +75,8 @@ function sourceLabel(source: string): string {
     case "policy":
     case "ai_review":
       return t("approval.sourcePolicy");
+    case "exemption":
+      return t("approval.sourceExemption");
     case "own_process":
       return t("approval.sourceOwnProcess");
     case "sandbox":
@@ -89,6 +91,9 @@ function sourceLabel(source: string): string {
 }
 
 function sourceBadgeClass(source: string): string {
+  if (source === "exemption") {
+    return "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]";
+  }
   if (source === "tunnel" || source === "lan" || source === "relay") {
     return "border-[var(--warn-border)] bg-[var(--warn-surface)] text-[var(--warn-text)]";
   }

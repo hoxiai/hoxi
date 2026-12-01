@@ -511,7 +511,7 @@ func (s *Service) recordRunnerApprovalAudit(cred hookCredential, req map[string]
 			source = "desktop"
 		}
 	}
-	destructive := isDestructivePermissionRequest(req)
+	destructive := isDestructivePermissionRequest(req) || source == approvalSourceExemption
 	subagentID := firstNonEmptyStr(
 		cred.subagentSessionID,
 		firstString(req["subagentSessionID"]),
@@ -599,7 +599,7 @@ func (s *Service) recordOpenCodeAudit(id, fallbackSessionID, directory, reply, m
 		Tool:              firstNonEmptyStr(snap.Tool, snap.Permission, "opencode"),
 		Summary:           firstNonEmptyStr(snap.Summary, id),
 		Directory:         dir,
-		Destructive:       snap.Destructive,
+		Destructive:       snap.Destructive || source == approvalSourceExemption,
 		Decision:          reply,
 		Source:            firstNonEmptyStr(source, "desktop"),
 		Category:          category,

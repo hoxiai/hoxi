@@ -432,25 +432,13 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 	// Verified kills of the session's own processes are masked for the
 	// policy; the audit records the command as it was asked.
 	judged, maskedOwnKill := s.ownedProcessJudgedItem(item, cred.sessionID)
-	recordApproval := func() {
-		if maskedOwnKill {
-			item["id"] = runnerPermissionID + randomHex(12)
-			s.recordRunnerApprovalAudit(cred, item, "once", approvalReply{Reply: "once", Source: approvalSourceOwnProcess})
-			return
-		}
-		// Read-only commands are routine; only audit what the policy let
-		// through beyond them.
-		if decideCommandPermissionIn(ask.command, effectiveRoot) != "allow" {
-			s.recordPolicyApproval(cred, item)
-		}
-	}
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended && unattendedIsolated(rec) && s.policyApprovesIsolated(judged, effectiveRoot, true) {
-		recordApproval()
+		s.recordCommandPolicyApproval(cred, item, ask.command, effectiveRoot, maskedOwnKill, false, nil)
 		s.noteTurn(cred.sessionID, "allow")
 		return true, ""
 	}
-	if s.policyApproves(judged, effectiveRoot) {
-		recordApproval()
+	if approved, viaExemption, cats := s.policyApprovesDetail(judged, effectiveRoot); approved {
+		s.recordCommandPolicyApproval(cred, item, ask.command, effectiveRoot, maskedOwnKill, viaExemption, cats)
 		return true, ""
 	}
 	if s.classGrantApproves(item, cred.sessionID, effectiveRoot) {
