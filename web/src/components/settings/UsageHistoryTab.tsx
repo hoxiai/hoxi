@@ -22,7 +22,7 @@ import {
   type UsageHistoryRange,
   type UsageHistoryTotals,
 } from "../../store/workspace";
-import { formatCompactTokens, formatDurationMs, formatUsd } from "./usage-format";
+import { formatCompactTokens, formatDurationMs, formatUnpricedModelsTooltip, formatUsd } from "./usage-format";
 import { UsageHeatmap } from "./UsageHeatmap";
 import { HelpTip } from "./setting-controls";
 
@@ -56,10 +56,19 @@ function startOfWeek(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() - offset);
 }
 
-function Metric(props: { label: string; value: JSX.Element; title?: string; large?: boolean }) {
+function Metric(props: {
+  label: string;
+  labelExtra?: JSX.Element;
+  value: JSX.Element;
+  title?: string;
+  large?: boolean;
+}) {
   return (
     <div class={card} title={props.title}>
-      <div class="text-[11px] text-[var(--text-muted)]">{props.label}</div>
+      <div class="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+        <span>{props.label}</span>
+        {props.labelExtra}
+      </div>
       <div
         class={`mt-1 font-mono font-semibold leading-tight text-[var(--text-primary)] ${
           props.large ? "text-[20px]" : "text-[15px]"
@@ -73,41 +82,36 @@ function Metric(props: { label: string; value: JSX.Element; title?: string; larg
 
 function MetricGrid(props: { totals: UsageHistoryTotals }) {
   return (
-    <div class="space-y-2">
-      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Metric
-          label={t("settings.usageTotalTokens")}
-          value={formatCompactTokens(props.totals.totalTokens)}
-          title={`${props.totals.totalTokens.toLocaleString()} tokens`}
-          large
-        />
-        <Metric
-          label={t("settings.usageTotalCost")}
-          value={formatUsd(props.totals.cost)}
-          title={
-            props.totals.unpricedModels.length > 0
-              ? t("header.pulseCostUnpriced", { models: props.totals.unpricedModels.join(", ") })
-              : t("header.pulseCostTooltip")
-          }
-        />
-        <Metric label={t("settings.usageTotalTurns")} value={props.totals.turns.toLocaleString()} />
-        <Metric
-          label={t("settings.usageTotalCommits")}
-          value={
-            <>
-              {props.totals.commits.toLocaleString()} ·{" "}
-              <span class="text-emerald-500">+{props.totals.additions.toLocaleString()}</span>
-              <span class="text-[var(--text-muted)]">/</span>
-              <span class="text-rose-500">-{props.totals.deletions.toLocaleString()}</span>
-            </>
-          }
-        />
-      </div>
-      <Show when={props.totals.unpricedModels.length > 0}>
-        <p class="text-[11px] leading-relaxed text-[var(--warn-text)]">
-          {t("header.pulseCostUnpriced", { models: props.totals.unpricedModels.join(", ") })}
-        </p>
-      </Show>
+    <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <Metric
+        label={t("settings.usageTotalTokens")}
+        value={formatCompactTokens(props.totals.totalTokens)}
+        title={`${props.totals.totalTokens.toLocaleString()} tokens`}
+        large
+      />
+      <Metric
+        label={t("settings.usageTotalCost")}
+        labelExtra={
+          <HelpTip
+            tone={props.totals.unpricedModels.length > 0 ? "warn" : "default"}
+            size={12}
+            text={formatUnpricedModelsTooltip(props.totals.unpricedModels)}
+          />
+        }
+        value={formatUsd(props.totals.cost)}
+      />
+      <Metric label={t("settings.usageTotalTurns")} value={props.totals.turns.toLocaleString()} />
+      <Metric
+        label={t("settings.usageTotalCommits")}
+        value={
+          <>
+            {props.totals.commits.toLocaleString()} ·{" "}
+            <span class="text-emerald-500">+{props.totals.additions.toLocaleString()}</span>
+            <span class="text-[var(--text-muted)]">/</span>
+            <span class="text-rose-500">-{props.totals.deletions.toLocaleString()}</span>
+          </>
+        }
+      />
     </div>
   );
 }

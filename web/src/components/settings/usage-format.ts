@@ -22,3 +22,21 @@ export function formatDurationMs(ms: number): string {
     seconds: totalSeconds % 60,
   });
 }
+
+const MAX_UNPRICED_TOOLTIP_MODELS = 6;
+
+/** Compact tooltip text for spend metrics; caps long unpriced-model lists so the popover stays readable. */
+export function formatUnpricedModelsTooltip(
+  models: readonly string[],
+  maxVisible = MAX_UNPRICED_TOOLTIP_MODELS
+): string {
+  if (models.length === 0) return t("header.pulseCostTooltip");
+  const list =
+    models.length <= maxVisible
+      ? models.join(", ")
+      : t("header.pulseCostUnpricedOverflow", {
+          models: models.slice(0, maxVisible).join(", "),
+          more: models.length - maxVisible,
+        });
+  return t("header.pulseCostUnpriced", { models: list });
+}

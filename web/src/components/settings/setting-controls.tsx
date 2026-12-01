@@ -3,7 +3,7 @@
 // SettingsModal so the tabs it renders do not import their own parent.
 import { createEffect, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import { Dynamic, Portal } from "solid-js/web";
-import { CircleHelp } from "lucide-solid";
+import { AlertTriangle, CircleHelp } from "lucide-solid";
 
 export interface HelpTipCoords {
   x: number;
@@ -40,9 +40,10 @@ function measureHelpTip(anchor: HTMLElement): ActiveHelpTipState {
   return { anchor, ...computeHelpTipCoords(rect, vw, vh) };
 }
 
-export function HelpTip(props: { text: string; size?: number }) {
+export function HelpTip(props: { text: string; size?: number; tone?: "default" | "warn" }) {
   let anchorRef: HTMLSpanElement | undefined;
 
+  const isWarn = () => props.tone === "warn";
   const isOpen = () => Boolean(anchorRef && activeHelpTip()?.anchor === anchorRef);
 
   const openTip = () => {
@@ -83,9 +84,15 @@ export function HelpTip(props: { text: string; size?: number }) {
           if (isOpen()) closeTip();
           else openTip();
         }}
-        class="relative inline-flex items-center shrink-0 text-[var(--text-faint)] hover:text-[var(--text-secondary)] transition-colors cursor-help"
+        class={`relative inline-flex items-center shrink-0 transition-colors cursor-help ${
+          isWarn()
+            ? "text-[var(--warn-text)] opacity-85 hover:opacity-100"
+            : "text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
+        }`}
       >
-        <CircleHelp size={props.size ?? 14} />
+        <Show when={isWarn()} fallback={<CircleHelp size={props.size ?? 14} />}>
+          <AlertTriangle size={props.size ?? 14} />
+        </Show>
         <Show when={isOpen() ? activeHelpTip() : null}>
           {(pos) => (
             <Portal>
@@ -96,7 +103,7 @@ export function HelpTip(props: { text: string; size?: number }) {
                   ...(pos().above ? { bottom: `${pos().y}px` } : { top: `${pos().y}px` }),
                   transform: "translateX(-50%)",
                 }}
-                class="pointer-events-none fixed z-[90] w-[280px] max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-left font-sans text-[12.5px] font-normal normal-case tracking-normal leading-relaxed whitespace-pre-line text-[var(--text-secondary)] shadow-xl"
+                class="pointer-events-none fixed z-[90] w-[280px] max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-left font-sans text-[12.5px] font-normal normal-case tracking-normal leading-relaxed whitespace-pre-line break-words text-[var(--text-secondary)] shadow-xl"
               >
                 {props.text}
               </span>

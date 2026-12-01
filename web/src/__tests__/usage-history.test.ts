@@ -15,8 +15,8 @@ import {
   type UsageHistoryDay,
 } from "../store/usage-history";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
-import { formatDurationMs } from "../components/settings/usage-format";
-import { locale, setLocale } from "../i18n";
+import { formatDurationMs, formatUnpricedModelsTooltip } from "../components/settings/usage-format";
+import { locale, setLocale, t } from "../i18n";
 
 function pricingItem(slug: string, input: number, output: number, currency = "USD"): ModelPricingItem {
   return {
@@ -438,6 +438,47 @@ describe("usage history pricing", () => {
     } finally {
       clearUsageHistoryCache();
       hoxiAPI.getDevPulseHistory = origHistory;
+    }
+  });
+
+  it("formats unpriced-model cost tooltips with overflow capping", () => {
+    const prevLocale = locale();
+    try {
+      setLocale("zh-CN");
+      assertEqual(
+        formatUnpricedModelsTooltip([]),
+        t("header.pulseCostTooltip"),
+        "empty unpriced list falls back to base cost tooltip"
+      );
+      assertEqual(
+        formatUnpricedModelsTooltip(["deepseek-flash", "hy3"]),
+        t("header.pulseCostUnpriced", { models: "deepseek-flash, hy3" }),
+        "short unpriced list renders all models"
+      );
+      assertEqual(
+        formatUnpricedModelsTooltip(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]),
+        t("header.pulseCostUnpriced", {
+          models: t("header.pulseCostUnpricedOverflow", {
+            models: "m1, m2, m3, m4, m5, m6",
+            more: 2,
+          }),
+        }),
+        "long unpriced list caps visible names and summarizes the rest in zh-CN"
+      );
+
+      setLocale("en-US");
+      assertEqual(
+        formatUnpricedModelsTooltip(["deepseek-flash", "hy3"]),
+        "No synced price for deepseek-flash, hy3; their spend is excluded",
+        "short unpriced list renders all models in en-US"
+      );
+      assertEqual(
+        formatUnpricedModelsTooltip(["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"]),
+        "No synced price for m1, m2, m3, m4, m5, m6 (+2 more); their spend is excluded",
+        "long unpriced list caps visible names and summarizes the rest in en-US"
+      );
+    } finally {
+      setLocale(prevLocale);
     }
   });
 });
