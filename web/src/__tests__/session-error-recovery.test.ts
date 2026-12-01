@@ -461,4 +461,62 @@ describe("restrained AssistantErrorCard view state across all error classes", ()
       setLocale(prevLocale);
     }
   });
+
+  it("formats concise paste-ready error copy text preferring raw upstream details", async () => {
+    const { formatErrorCardCopyText } = await import("../components/timeline/assistant-error-card");
+
+    // Standard upstream API error (matches NativeAgentError 400 card)
+    assertEqual(
+      formatErrorCardCopyText({
+        title: "NativeAgentError",
+        rawErrorName: "NativeAgentError",
+        statusCode: 400,
+        providerID: "ainode-pro",
+        modelID: "gpt-6.2-sol",
+        rawErrorMessage:
+          "HTTP 400: Your account is not active, please check your billing details on our website.",
+        message:
+          "HTTP 400: Your account is not active, please check your billing details on our website.",
+      }),
+      "NativeAgentError (400) [ainode-pro / gpt-6.2-sol]\nHTTP 400: Your account is not active, please check your billing details on our website."
+    );
+
+    // Localized notice card (e.g. network interruption or balance) still copies raw upstream details
+    assertEqual(
+      formatErrorCardCopyText({
+        title: "Network connection interrupted",
+        rawErrorName: "RunnerError",
+        statusCode: 502,
+        providerID: "antigravity",
+        modelID: "gemini-3-pro",
+        rawErrorMessage: 'Post "https://example.com": EOF',
+        rawDetails: 'Post "https://example.com": EOF',
+        message: "Connection to the model service was closed or timed out.",
+      }),
+      'RunnerError (502) [antigravity / gemini-3-pro]\nPost "https://example.com": EOF'
+    );
+
+    // Avoids duplicating status code when already present in error name, and avoids duplicating body == header
+    assertEqual(
+      formatErrorCardCopyText({
+        rawErrorName: "APIError (429)",
+        statusCode: 429,
+        message: "APIError (429)",
+      }),
+      "APIError (429)"
+    );
+
+    // Retry card with only model tag and message
+    assertEqual(
+      formatErrorCardCopyText({
+        providerID: "openai",
+        modelID: "gpt-5",
+        message: "Rate limit exceeded",
+      }),
+      "[openai / gpt-5]\nRate limit exceeded"
+    );
+
+    // Empty input yields empty string (hides copy button)
+    assertEqual(formatErrorCardCopyText({}), "");
+  });
 });

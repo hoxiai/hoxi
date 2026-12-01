@@ -642,7 +642,11 @@ class _AiChatMessageItemState extends State<AiChatMessageItem>
               ),
             ],
             if (!isActivelyPacing &&
-                (hasText || hasReasoning || hasToolSteps || widget.onRetry != null))
+                (hasText ||
+                    hasReasoning ||
+                    hasToolSteps ||
+                    message.hasImage ||
+                    widget.onRetry != null))
               AssistantTurnFooter(
                 copied: _copied,
                 onCopy: _copyText,

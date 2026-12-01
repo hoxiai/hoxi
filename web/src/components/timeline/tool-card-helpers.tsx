@@ -21,6 +21,7 @@ import {
   isReadTool,
   isSearchOrListTool,
   isShellTool,
+  isSkillTool,
   isTaskTool,
   isTodoTool,
   kiloToolIconName,
@@ -249,6 +250,11 @@ export function hasDistinctShellDescription(description: string, command: string
 
 export function extractDescription(part: ToolPart): string {
   const input = resolveToolInput(part);
+  if (isSkillTool(part.tool)) {
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const metadataName = part.state.metadata?.name;
+    return name || (typeof metadataName === "string" ? metadataName.trim() : "");
+  }
   if (isShellTool(part.tool)) {
     const cmd = extractCommand(part);
     const candidates = [
@@ -360,15 +366,6 @@ export function extractDescription(part: ToolPart): string {
       const p = rawPrompt.trim();
       return p.length > 48 ? `${p.slice(0, 48)}…` : p;
     }
-  }
-  if ((part.tool || "").toLowerCase() === "skill") {
-    const skillName =
-      (typeof input.name === "string" && input.name.trim()) ||
-      (part.state.status !== "pending" &&
-      typeof (part.state.metadata as Record<string, unknown> | undefined)?.name === "string"
-        ? String((part.state.metadata as Record<string, unknown>).name).trim()
-        : "");
-    if (skillName) return skillName;
   }
   for (const cand of [input.description, input.toolSummary, input.toolAction]) {
     if (typeof cand === "string" && cand.trim()) {

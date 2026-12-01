@@ -105,6 +105,7 @@ class _CodeApprovalOverlayLayerState
   bool _manuallyExpanded = false;
   bool _actionsArmed = false;
   bool _actionFlowActive = false;
+  bool _confirmDialogOpen = false;
   String? _armedCardId;
   bool _isAppResumed = true;
   Timer? _armTimer;
@@ -310,6 +311,11 @@ class _CodeApprovalOverlayLayerState
   ) async {
     if (_actionFlowActive) return;
     _actionFlowActive = true;
+    final needsConfirmDialog =
+        action.type != 'open_session' && action.requiresConfirmation;
+    if (needsConfirmDialog && mounted) {
+      setState(() => _confirmDialogOpen = true);
+    }
     try {
       final navCtx = _resolveNavigatorContext(context);
       if (action.type == 'open_session') {
@@ -325,10 +331,12 @@ class _CodeApprovalOverlayLayerState
         ref: ref,
         attention: attention,
         action: action,
-        requireConfirmOnCritical: true,
       );
     } finally {
       _actionFlowActive = false;
+      if (_confirmDialogOpen && mounted) {
+        setState(() => _confirmDialogOpen = false);
+      }
     }
   }
 
@@ -398,6 +406,7 @@ class _CodeApprovalOverlayLayerState
 
     final shouldSuppress =
         !_isConnectedDevNode ||
+        _confirmDialogOpen ||
         WorkspaceScreenVisibility.isViewingAttention ||
         WorkspaceScreenVisibility.isApprovalOverlaySuppressed ||
         _isSuppressedRoute();

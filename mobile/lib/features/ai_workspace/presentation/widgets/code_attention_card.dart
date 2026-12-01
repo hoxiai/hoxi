@@ -296,7 +296,6 @@ class CodeAttentionCard extends StatelessWidget {
       context,
       attention,
       action,
-      requireConfirmOnCritical: true,
     );
     if (!confirmed || !context.mounted) return;
     final success = await onExecuteAction!(attention, action);

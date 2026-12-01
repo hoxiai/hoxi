@@ -247,7 +247,6 @@ class _CodeAttentionScreenState extends ConsumerState<CodeAttentionScreen> {
       ref: ref,
       attention: attention,
       action: action,
-      requireConfirmOnCritical: true,
     );
   }
 

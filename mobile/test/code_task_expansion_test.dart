@@ -509,16 +509,16 @@ void main() {
   );
 
   test(
-    'formatCodeHubTaskTime hides 刚刚 and active task timestamps, formats older completed timestamps',
+    'formatCodeHubTaskTime hides active task timestamps and formats completed timestamps as simple date-time',
     () {
-      final now = DateTime.utc(2026, 11, 7, 12, 0, 0);
+      final now = DateTime(2026, 11, 7, 12, 0, 0);
       expect(
         formatCodeHubTaskTime(
           now.subtract(const Duration(seconds: 30)),
           stage: 'completed',
           now: now,
         ),
-        isEmpty,
+        '11-07 11:59',
       );
       expect(
         formatCodeHubTaskTime(
@@ -534,8 +534,74 @@ void main() {
           stage: 'completed',
           now: now,
         ),
-        '8 分钟前',
+        '11-07 11:52',
       );
+      expect(
+        formatCodeHubTaskTime(
+          DateTime(2025, 12, 30, 18, 10),
+          stage: 'completed',
+          now: now,
+        ),
+        '2025-12-30 18:10',
+      );
+    },
+  );
+
+  testWidgets(
+    'CodeSessionListCard and CodeSingleProjectCard display simple date-time without overflow on narrow screens',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final now = DateTime.now();
+      final ts = DateTime(now.year, 12, 1, 10, 35);
+      final session = _makeSession(11, 1, '展示简洁日期时间').copyWith(
+        providerModel: 'anthropic/claude-3-7-sonnet-20250219',
+        diffAdditions: 42,
+        diffDeletions: 8,
+        status: 'idle',
+        currentStage: 'completed',
+        updatedAt: ts,
+      );
+      final task = _makeTask(11, 1, '展示简洁日期时间').copyWith(
+        status: 'completed',
+        providerModel: session.providerModel,
+        diffAdditions: 42,
+        diffDeletions: 8,
+        updatedAt: ts,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              children: [
+                CodeSessionListCard(
+                  session: session,
+                  task: task,
+                  projectName: 'hoxi-super-long-project-name',
+                  onTap: () {},
+                ),
+                CodeSingleProjectCard(
+                  projectName: 'hoxi-super-long-project-name',
+                  session: session,
+                  task: task,
+                  onTap: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('12-01 10:35'), findsNWidgets(2));
     },
   );
 }

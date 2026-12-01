@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hoxi/core/l10n/l10n.dart';
 import 'package:hoxi/core/navigation/navigation_guard.dart';
 import 'package:hoxi/core/storage/server_connection.dart';
 import 'package:hoxi/core/storage/storage_service.dart';
+import 'package:hoxi/features/ai_workspace/data/task_attention_repository.dart';
 import 'package:hoxi/features/ai_workspace/models/ai_dev_session.dart';
 import 'package:hoxi/features/ai_workspace/presentation/controllers/ai_workspace_controller.dart';
 import 'package:hoxi/features/ai_workspace/presentation/controllers/code_attention_controller.dart';
@@ -64,6 +68,7 @@ TaskAttention _permAttention({
   String summary = 'flutter test --no-pub',
   String reasonCode = '',
   bool isPatch = false,
+  bool approveRequiresConfirmation = false,
   DateTime? expiresAt,
 }) {
   return TaskAttention(
@@ -86,7 +91,7 @@ TaskAttention _permAttention({
           label: '允许执行',
           method: 'POST',
           path: '/api/hoxi/permission/$id/reply',
-          requiresConfirmation: false,
+          requiresConfirmation: approveRequiresConfirmation,
         ),
       TaskAttentionAction(
         type: 'reject',
@@ -171,14 +176,43 @@ Widget _wrapOverlay({
   required _TestAttentionController attentionCtrl,
   _TestWorkspaceController? workspaceCtrl,
   Duration actionArmDelay = Duration.zero,
+  bool wrapOutsideNavigator = false,
 }) {
-  return ProviderScope(
-    overrides: [
-      codeAttentionControllerProvider.overrideWith(() => attentionCtrl),
-      aiWorkspaceControllerProvider.overrideWith(
-        () => workspaceCtrl ?? _TestWorkspaceController(),
+  final overrides = [
+    codeAttentionControllerProvider.overrideWith(() => attentionCtrl),
+    aiWorkspaceControllerProvider.overrideWith(
+      () => workspaceCtrl ?? _TestWorkspaceController(),
+    ),
+  ];
+  if (wrapOutsideNavigator) {
+    final router = AppNavigationGuard.bindRouter(
+      GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) =>
+                const Scaffold(body: Center(child: Text('Main Body'))),
+          ),
+        ],
       ),
-    ],
+    );
+    return ProviderScope(
+      overrides: overrides,
+      child: MaterialApp.router(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        routerConfig: router,
+        builder: (context, child) => CodeApprovalFloatingOverlay(
+          actionArmDelay: actionArmDelay,
+          foregroundPollInterval: null,
+          child: child ?? const SizedBox.shrink(),
+        ),
+      ),
+    );
+  }
+  return ProviderScope(
+    overrides: overrides,
     child: MaterialApp(
       locale: const Locale('zh'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -190,6 +224,28 @@ Widget _wrapOverlay({
       ),
     ),
   );
+}
+
+class _ControlledAttentionRepository implements TaskAttentionRepository {
+  final List<Completer<List<TaskAttention>>> listCompleters = [];
+  List<TaskAttention> serverItems = const [];
+  final List<TaskAttentionAction> executedActions = [];
+
+  @override
+  Future<List<TaskAttention>> list() {
+    if (listCompleters.isNotEmpty) {
+      return listCompleters.removeAt(0).future;
+    }
+    return Future<List<TaskAttention>>.value(serverItems);
+  }
+
+  @override
+  Future<void> execute(
+    TaskAttentionAction action, {
+    String? clientRequestId,
+  }) async {
+    executedActions.add(action);
+  }
 }
 
 void main() {
@@ -410,7 +466,7 @@ void main() {
   );
 
   testWidgets(
-    'critical approval requires explicit confirmation dialog with full command preview',
+    'critical approval expands full command and executes directly without a second confirmation dialog',
     (tester) async {
       final ctrl = _TestAttentionController(
         const CodeAttentionState(isLoading: false, items: []),
@@ -434,31 +490,116 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('高危拦截'), findsOneWidget);
+      expect(find.text('git push --force origin main'), findsOneWidget);
+
       await tester.tap(
         find.byKey(const ValueKey('approval_overlay_approve_button')),
       );
       await tester.pumpAndSettle();
 
-      // Confirmation dialog opens with full command; nothing executed yet.
-      expect(find.text('确认放行高危操作？'), findsOneWidget);
-      expect(find.text('git push --force origin main'), findsNWidgets(2));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(ctrl.executed, hasLength(1));
+      expect(ctrl.executed.single.attention.id, 'hoxi_perm:crit_rm');
+      expect(find.byKey(const ValueKey('approval_overlay_card')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'server-flagged confirmation dialog hides floating card while open so it never covers the dialog',
+    (tester) async {
+      final ctrl = _TestAttentionController(
+        const CodeAttentionState(isLoading: false, items: []),
+      );
+      await tester.pumpWidget(
+        _wrapOverlay(attentionCtrl: ctrl, wrapOutsideNavigator: true),
+      );
+      await tester.pump();
+
+      ctrl.emit(
+        CodeAttentionState(
+          isLoading: false,
+          items: [
+            _permAttention(
+              id: 'gopanel:req_confirm',
+              sessionId: 9,
+              summary: 'restart nginx',
+              approveRequiresConfirmation: true,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('approval_overlay_approve_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // Dialog is visible and floating card is hidden so it cannot cover the dialog.
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byKey(const ValueKey('approval_overlay_card')), findsNothing);
       expect(ctrl.executed, isEmpty);
 
-      // Cancelling keeps approval pending.
+      // Cancelling restores the floating card.
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byKey(const ValueKey('approval_overlay_card')), findsOneWidget);
       expect(ctrl.executed, isEmpty);
 
-      // Confirming executes the critical approval.
+      // Confirming executes the action and clears the card.
       await tester.tap(
         find.byKey(const ValueKey('approval_overlay_approve_button')),
       );
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('approval_overlay_card')), findsNothing);
       await tester.tap(find.text('确认'));
       await tester.pumpAndSettle();
 
       expect(ctrl.executed, hasLength(1));
-      expect(ctrl.executed.single.attention.id, 'hoxi_perm:crit_rm');
+      expect(ctrl.executed.single.attention.id, 'gopanel:req_confirm');
+      expect(find.byKey(const ValueKey('approval_overlay_card')), findsNothing);
+    },
+  );
+
+  test(
+    'CodeAttentionController drops stale load and syncItems snapshots after execute',
+    () async {
+      final repo = _ControlledAttentionRepository();
+      final item = _permAttention(id: 'hoxi_perm:race_1', sessionId: 12);
+      final staleLoad = Completer<List<TaskAttention>>();
+      repo.listCompleters.add(staleLoad);
+      repo.serverItems = const [];
+
+      final container = ProviderContainer(
+        overrides: [
+          codeAttentionRepositoryProvider.overrideWithValue(repo),
+          aiWorkspaceControllerProvider.overrideWith(
+            () => _TestWorkspaceController(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Seed initial item and kick off an in-flight reload that will finish late.
+      final notifier = container.read(codeAttentionControllerProvider.notifier);
+      notifier.syncItems([item]);
+      final inFlightReload = notifier.reloadSilently();
+
+      // User confirms the approval before the stale reload returns.
+      final ok = await notifier.execute(item, item.actions.first);
+      expect(ok, isTrue);
+      expect(container.read(codeAttentionControllerProvider).items, isEmpty);
+
+      // Stale in-flight reload returns the old item: must be ignored.
+      staleLoad.complete([item]);
+      await inFlightReload;
+      expect(container.read(codeAttentionControllerProvider).items, isEmpty);
+
+      // Stale TaskCenterController syncItems returns the old item: must be filtered.
+      notifier.syncItems([item]);
+      expect(container.read(codeAttentionControllerProvider).items, isEmpty);
     },
   );
 

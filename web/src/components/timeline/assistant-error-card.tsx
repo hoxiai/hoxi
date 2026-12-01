@@ -35,17 +35,22 @@ import {
 } from "../../store/workspace";
 import { ProviderHealthBadge } from "../models/ProviderHealthBadge";
 import { Icon } from "../icons";
+import { ActionIconButton } from "./tool-card-helpers";
 import { locale, t } from "../../i18n";
+import { formatExactDateTime, formatSimpleDateTime } from "../../i18n/format";
 import {
+  formatErrorCardCopyText,
   resolveErrorCardViewState,
   type ErrorCardActionItem,
   type ErrorCardKind,
 } from "./assistant-error-card-state";
 
 export {
+  formatErrorCardCopyText,
   resolveErrorCardViewState,
   type ErrorCardActionID,
   type ErrorCardActionItem,
+  type ErrorCardCopyInput,
   type ErrorCardKind,
   type ErrorCardViewInput,
   type ErrorCardViewState,
@@ -79,6 +84,65 @@ function formatPausedUntil(at: number): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function CopyErrorButton(props: { text: string; tone?: "danger" | "warn" | "notice" }) {
+  const [copied, setCopied] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearTimer = () => {
+    if (copyTimer !== undefined) {
+      clearTimeout(copyTimer);
+      copyTimer = undefined;
+    }
+  };
+
+  createEffect(() => {
+    void props.text;
+    clearTimer();
+    setCopied(false);
+  });
+
+  onCleanup(clearTimer);
+
+  const onCopy = async () => {
+    const content = props.text.trim();
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      clearTimer();
+      copyTimer = setTimeout(() => {
+        copyTimer = undefined;
+        setCopied(false);
+      }, 1800);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts.
+    }
+  };
+
+  const toneClass = () => {
+    if (props.tone === "danger") {
+      return "text-[var(--danger-text)]/70 hover:text-[var(--danger-text)] hover:bg-black/5 dark:hover:bg-white/10";
+    }
+    if (props.tone === "warn") {
+      return "text-[var(--warn-text)]/70 hover:text-[var(--warn-text)] hover:bg-black/5 dark:hover:bg-white/10";
+    }
+    return "";
+  };
+
+  return (
+    <ActionIconButton
+      label={copied() ? t("common.copied") : t("timeline.copyError")}
+      tooltipSide="bottom"
+      class={toneClass()}
+      onClick={() => void onCopy()}
+    >
+      <Show when={copied()} fallback={<Icon name="copy" size="small" />}>
+        <Icon name="check" size="small" class="text-[var(--ok-text)]" />
+      </Show>
+    </ActionIconButton>
+  );
 }
 
 /**
@@ -253,6 +317,19 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
       canCheckin: canCheckin(),
       checkinError: Boolean(desktopAuth.member.error),
       topUpInitiated: topUpInitiated(),
+    })
+  );
+
+  const copyText = createMemo(() =>
+    formatErrorCardCopyText({
+      title: view().title,
+      rawErrorName: props.info.error?.name,
+      statusCode: statusCode(),
+      providerID: props.info.providerID,
+      modelID: props.info.modelID,
+      rawErrorMessage: props.info.error?.data?.message,
+      rawDetails: view().rawDetails,
+      message: view().message,
     })
   );
 
@@ -459,7 +536,23 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
             <div class="flex items-start gap-2.5">
               <Icon name="reset" size="small" class="mt-0.5 shrink-0" />
               <div class="min-w-0 flex-1 space-y-1">
-                <div class="font-semibold">{t("timeline.autoFailoverTitle")}</div>
+                <div class="flex items-center justify-between gap-2">
+                  <div class="font-semibold">{t("timeline.autoFailoverTitle")}</div>
+                  <Show
+                    when={formatErrorCardCopyText({
+                      title: view().title,
+                      rawErrorName: props.info.error?.name,
+                      statusCode: statusCode(),
+                      providerID: n().from.providerID || props.info.providerID,
+                      modelID: n().from.modelID || props.info.modelID,
+                      rawErrorMessage: props.info.error?.data?.message,
+                      rawDetails: view().rawDetails,
+                      message: view().message,
+                    })}
+                  >
+                    {(text) => <CopyErrorButton text={text()} tone="warn" />}
+                  </Show>
+                </div>
                 <div class="break-words">
                   {t("timeline.autoFailoverDesc", {
                     from: `${n().from.providerID}/${n().from.modelID}`,
@@ -525,6 +618,21 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
                 <Show when={view().showHealthBadge && providerID()}>
                   <ProviderHealthBadge providerID={providerID()} modelID={modelID() || undefined} />
                 </Show>
+                <div class="ml-auto flex items-center gap-1.5 shrink-0">
+                  <Show when={formatSimpleDateTime(props.info.time?.completed || props.info.time?.created)}>
+                    {(tsLabel) => (
+                      <span
+                        class="font-mono text-[11px] tabular-nums opacity-70"
+                        title={formatExactDateTime(props.info.time?.completed || props.info.time?.created)}
+                      >
+                        {tsLabel()}
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={copyText()}>
+                    {(text) => <CopyErrorButton text={text()} tone={view().tone} />}
+                  </Show>
+                </div>
               </div>
 
               <div
@@ -591,6 +699,16 @@ export function SessionRetryCard(props: { status: Extract<SessionStatus, { type:
   });
 
   const activeProviderID = () => workspace.selectedModel?.providerID || "";
+  const activeModelID = () => workspace.selectedModel?.modelID || "";
+  const retryCopyText = createMemo(() =>
+    props.status.message?.trim()
+      ? formatErrorCardCopyText({
+          providerID: activeProviderID(),
+          modelID: activeModelID(),
+          message: props.status.message,
+        })
+      : ""
+  );
 
   return (
     <div class="my-2 flex items-start gap-2.5 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-surface)] px-3.5 py-2.5 text-[13px] text-[var(--warn-text)]">
@@ -605,6 +723,13 @@ export function SessionRetryCard(props: { status: Extract<SessionStatus, { type:
           </span>
           <Show when={activeProviderID()}>
             <ProviderHealthBadge providerID={activeProviderID()} />
+          </Show>
+          <Show when={retryCopyText()}>
+            {(text) => (
+              <div class="ml-auto shrink-0">
+                <CopyErrorButton text={text()} tone="warn" />
+              </div>
+            )}
           </Show>
         </div>
         <Show when={props.status.message}>

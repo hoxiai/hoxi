@@ -373,7 +373,26 @@ func TestCodexAndGPTModelsOnUnifiedGatewayPromoteToResponsesWithMemoizedFallback
 		t.Fatalf("regular 400 must not disable Responses promotion, got %+v", still)
 	}
 
-	// 4. 404 on /v1/responses memoizes noOpenAIResponses and skips circuit breaker penalty.
+	// 3b. Resource-level 404s from an active /v1/responses endpoint (e.g. missing
+	// reasoning item id or model_not_found) must NOT memoize noOpenAIResponses.
+	for _, body := range []string{
+		`{"error":{"message":"上游返回 404: Item with id 'rs_0bf9115339ff1df82163215220b0a56c' not found. Items are not persisted when ` + "`store`" + ` is set to false.","type":"invalid_request_error","code":"not_found_error"}}`,
+		`{"error":{"message":"The model 'gpt-9' does not exist","type":"invalid_request_error","code":"model_not_found"}}`,
+	} {
+		statusToReturn = http.StatusNotFound
+		bodyToReturn = body
+		if _, err := svc.OpenStream(context.Background(), llm.StreamHTTPRequest{
+			Target: codexTarget,
+			Body:   []byte(`{"model":"openai-codex-gpt-6.2-sol"}`),
+		}); err == nil {
+			t.Fatalf("expected error on resource 404 (%s)", body)
+		}
+		if still := svc.ResolveStreamTarget("subapi", "openai-codex-gpt-6.2-sol"); still.Protocol != llm.ProtocolOpenAIResponses || !still.FallbackOpenAI {
+			t.Fatalf("resource 404 (%s) must not disable Responses promotion, got %+v", body, still)
+		}
+	}
+
+	// 4. Route-level 404 on /v1/responses memoizes noOpenAIResponses and skips circuit breaker penalty.
 	statusToReturn = http.StatusNotFound
 	bodyToReturn = `{"error":{"message":"404 page not found"}}`
 	_, err := svc.OpenStream(context.Background(), llm.StreamHTTPRequest{
@@ -387,7 +406,7 @@ func TestCodexAndGPTModelsOnUnifiedGatewayPromoteToResponsesWithMemoizedFallback
 	if after := svc.ResolveStreamTarget("subapi", "openai-codex-gpt-6.2-sol"); after.Protocol != llm.ProtocolOpenAI || after.FallbackOpenAI {
 		t.Fatalf("expected memoized fallback to ProtocolOpenAI after 404, got %+v", after)
 	}
-	if len(seenPaths) != 2 || seenPaths[0] != "/v1/responses" || seenPaths[1] != "/v1/responses" {
+	if len(seenPaths) != 4 || seenPaths[0] != "/v1/responses" || seenPaths[3] != "/v1/responses" {
 		t.Fatalf("expected /v1/responses probes, got %v", seenPaths)
 	}
 }

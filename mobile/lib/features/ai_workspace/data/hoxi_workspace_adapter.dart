@@ -57,7 +57,7 @@ class HoxiWorkspaceAdapter {
   final Map<int, CodeDeliveryJob> _deliveriesBySessionId = {};
   final Map<int, HoxiSessionDiffScope> _diffScopesBySessionId = {};
   final Map<int, HoxiSessionDiffScope> _latestTurnDiffScopesBySessionId = {};
-  final Map<(int?, bool), Future<List<AiDevSession>>> _inflightSessions = {};
+  final Map<(int?, bool), Future<HoxiSessionSnapshot>> _inflightSessions = {};
   final Map<int, Future<_HoxiParsedSessionTurns>> _inflightParsedTurns = {};
   final Map<String, Future<Map<String, String>?>> _inflightSessionStatuses = {};
   final Map<int, DateTime> _stoppedUntilBySessionId = {};
@@ -135,16 +135,21 @@ class HoxiWorkspaceAdapter {
     );
   }
 
-  Future<List<AiDevSession>> getSessions({int? projectId}) => _loadSessions(projectId: projectId);
+  Future<List<AiDevSession>> getSessions({int? projectId}) async =>
+      (await _loadSessions(projectId: projectId)).sessions;
 
   Future<List<AiDevSession>> getRecentActiveSessions({
     int? projectId,
     Duration window = defaultRecentSessionWindow,
-  }) => runtimeType != HoxiWorkspaceAdapter
+  }) async => runtimeType != HoxiWorkspaceAdapter
       ? getSessions(projectId: projectId)
-      : _loadSessions(projectId: projectId, recentOnly: true, recentWindow: window);
+      : (await _loadSessions(
+          projectId: projectId,
+          recentOnly: true,
+          recentWindow: window,
+        )).sessions;
 
-  Future<List<AiDevSession>> _loadSessions({
+  Future<HoxiSessionSnapshot> _loadSessions({
     int? projectId,
     bool recentOnly = false,
     Duration recentWindow = defaultRecentSessionWindow,

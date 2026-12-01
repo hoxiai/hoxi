@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -320,12 +321,17 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 	return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, restartContinuationPrompt, userInfo, nil, asstMsgID, true, fromLedgerOrchestrator(entry.Orchestrator))
 }
 
+var missingResponsesReasoningItemRe = regexp.MustCompile(`(?:item with id 'rs_[a-z0-9_-]+' not found|item with id "rs_[a-z0-9_-]+" not found)`)
+
 func isThinkingSignatureErrorText(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	if lower == "" {
 		return false
 	}
 	if strings.Contains(lower, "thoughtsignature") || strings.Contains(lower, "thought_signature") || strings.Contains(lower, "encrypted_content") {
+		return true
+	}
+	if missingResponsesReasoningItemRe.MatchString(lower) {
 		return true
 	}
 	if !strings.Contains(lower, "thinking") && !strings.Contains(lower, "redacted_thinking") {

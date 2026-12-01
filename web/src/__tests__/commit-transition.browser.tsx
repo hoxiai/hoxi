@@ -4,7 +4,6 @@ import { produce, unwrap } from "solid-js/store";
 import MessageStream from "../components/timeline/MessageStream";
 import { hoxiAPI } from "../services/api";
 import type { MessageTurn } from "../store/workspace-state";
-import { setCommitModelSpec } from "../store/git-commit";
 import { submitSessionPrompt } from "../store/session-goal";
 import { upsertTurnInfo } from "../store/message-lookup";
 import { setWorkspace, workspace } from "../store/workspace-state";
@@ -24,7 +23,7 @@ export async function runBrowserTest(): Promise<string[]> {
   let directGitCalls = 0;
   hoxiAPI.commitWorktree = async () => { directGitCalls++; throw new Error("Unexpected real commit"); };
   hoxiAPI.pushWorktree = async () => { directGitCalls++; throw new Error("Unexpected real push"); };
-  setCommitModelSpec("none");
+  hoxiAPI.generateCommitMessage = async () => { throw new Error("Unexpected LLM commit call"); };
   const results: string[] = [];
 
   for (const scenario of ["commit", "prompt", "failure", "switch", "local", "reading"] as const) {

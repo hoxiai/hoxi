@@ -213,6 +213,7 @@ export const timeline: TimelineI18n = {
   mentionFileOrContextHeader: "引用文件、@changes、@session 或 @worktree",
   modelRequestFailed: "模型请求失败",
   apiError: "API 错误",
+  copyError: "复制错误内容",
   networkErrorTitle: "网络连接中断",
   networkErrorMessage:
     "连接模型服务时被断开或超时（已自动重试），请检查本地代理或切换网络节点后重试",

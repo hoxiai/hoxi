@@ -32,4 +32,10 @@ class TaskEntity {
   });
 
   bool get requiresAttention => attention != null;
+
+  /// A completed AI turn with a follow-up for the user, not an approval gate.
+  bool get isAwaitingReply =>
+      type == TaskType.ai &&
+      status == TaskStatus.success &&
+      meta['currentStage'] == 'awaiting_reply';
 }

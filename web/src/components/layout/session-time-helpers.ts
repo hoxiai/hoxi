@@ -1,6 +1,21 @@
 // web/src/components/layout/session-time-helpers.ts
 import { createSignal } from "solid-js";
 import { t } from "../../i18n";
+import { formatExactDateTime, formatSimpleDateTime } from "../../i18n/format";
+import {
+  formatFullDateTime,
+  formatSubmittedTime,
+  formatTimestampISO,
+  normalizeTimestampMs,
+} from "../../store/workspace";
+
+export {
+  formatFullDateTime,
+  formatSimpleDateTime,
+  formatSubmittedTime,
+  formatTimestampISO,
+  normalizeTimestampMs,
+};
 
 let sharedNowSignal: (() => number) | null = null;
 
@@ -40,11 +55,6 @@ export function useNowTicker(intervalMs = 30000): () => number {
   return now;
 }
 
-export function normalizeTimestampMs(ts?: number): number {
-  if (!ts || ts <= 0) return 0;
-  return ts < 1e11 ? ts * 1000 : ts;
-}
-
 export function formatCompactRelativeTime(ts: number, now = Date.now()): string {
   const actualTs = normalizeTimestampMs(ts);
   if (actualTs <= 0) return "";
@@ -65,19 +75,6 @@ export function formatCompactRelativeTime(ts: number, now = Date.now()): string 
   return `${yr}y`;
 }
 
-let cachedExactTimeFormatter: Intl.DateTimeFormat | null = null;
-
 export function formatExactTime(ts: number): string {
-  const actualTs = normalizeTimestampMs(ts);
-  if (actualTs <= 0) return "";
-  try {
-    cachedExactTimeFormatter ??= new Intl.DateTimeFormat();
-    return cachedExactTimeFormatter.format(actualTs);
-  } catch {
-    try {
-      return new Date(actualTs).toLocaleString();
-    } catch {
-      return "";
-    }
-  }
+  return formatExactDateTime(ts);
 }

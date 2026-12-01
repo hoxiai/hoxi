@@ -178,7 +178,7 @@ void main() {
                     {
                       'type': 'tool',
                       'tool': 'bash',
-                      'state': {'status': 'completed', 'title': 'git status'},
+                      'state': {'status': 'error', 'title': 'git status', 'error': 'first attempt failed'},
                     },
                     {'type': 'text', 'text': 'Working tree is clean.'},
                   ],
@@ -256,7 +256,7 @@ void main() {
         expect(detail.cachedInputTokens, 30);
         expect(detail.reasoningTokens, 15);
         expect(detail.totalTokens, 210);
-        expect(detail.rawOutput, contains('[bash:completed] git status'));
+        expect(detail.rawOutput, contains('[bash:error] git status'));
 
         // Retrying the failed instruction re-sends its prompt via prompt_async
         final retried = await adapter.retryInstruction(newestRun.instructionId);

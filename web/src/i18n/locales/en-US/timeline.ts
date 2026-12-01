@@ -215,6 +215,7 @@ export const timeline = {
   mentionFileOrContextHeader: "Mention File, @changes, @session or @worktree",
   modelRequestFailed: "Model request failed",
   apiError: "API Error",
+  copyError: "Copy error",
   networkErrorTitle: "Network connection interrupted",
   networkErrorMessage:
     "Connection to the model service was closed or timed out after automatic retries. Check your network or proxy node and retry.",

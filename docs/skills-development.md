@@ -361,7 +361,7 @@ Content-Type: application/json
 
 ## 7. 使用现有事件表达真实状态
 
-首版继续只订阅 `/api/hoxi/event?directory=...`，复用原生 `message.part.updated` 和已有工具卡片，不新增技能专用 SSE 或独立 activation 历史账本。
+只订阅 `/api/hoxi/event?directory=...`，复用原生 `message.part.updated`，不新增技能专用 SSE 或独立 activation 历史账本。聊天中的 `skill` 工具片段只显示技能名和读取状态（如「已读取技能 · example」），不可展开。调用参数和技能正文不在时间线中展示，技能正文仍由工具返回给模型，可在技能详情中查看。
 
 | 界面状态 | 证据 |
 | --- | --- |
@@ -376,7 +376,7 @@ Content-Type: application/json
 
 `State.Input.name` 和 `State.Metadata.name/dir` 按适配器实际事件验证后使用；内置技能不要求 dir 是磁盘路径。当前 `relayOpenCodeEvent` 已转译 message part 并保留工具状态，可在这一链路补充匹配逻辑。真实字段仍需在一次授权的模型调用中采集并验证。
 
-历史直接复用现有 turns 存储。重连补齐、四态耗时、运行中止和高频 requestAnimationFrame 合并保持既有行为；切换运行时后，历史工具卡片只代表原来那次执行。
+历史直接复用现有 turns 存储。重连补齐、运行中止和高频 requestAnimationFrame 合并保持既有行为；切换运行时后，历史状态行只代表原来那次读取。
 
 后续如需跨运行时统一技能状态，再单独增加有证据的派生事件和存储，并说明它与原生 ToolCard 的关系。
 

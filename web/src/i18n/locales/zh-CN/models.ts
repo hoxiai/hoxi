@@ -248,7 +248,7 @@ export const models: ModelsI18n = {
   defaultModelDesc: "新建会话时默认使用的模型",
   smallModelTitle: "轻量模型",
   smallModelDesc:
-    "会话标题、摘要与轻量任务",
+    "会话标题、Git 提交说明、提示词优化与轻量任务",
   compactionModelTitle: "上下文压缩模型",
   compactionModelDesc:
     "自动压缩优先复用当前模型的缓存。另起摘要请求时会发送给这里选择的模型，留空时优先使用轻量模型，其次尝试当前服务商的经济模型。摘要失败时可回到当前会话模型",
@@ -399,11 +399,6 @@ export const models: ModelsI18n = {
   detailCreditMultiplier: "积分倍率",
   detailStatus: "状态",
   sourceBuiltInFree: "OpenCode 免费",
-  commitModelTitle: "Git 提交说明模型",
-  commitModelDesc:
-    "生成 Git 提交信息",
-  commitModelFollowSmallOption: "跟随轻量模型（推荐）",
-  commitModelNoneOption: "仅用本地规则",
   reasoningUnsupported: "不支持深度调节",
   effortAuto: "自动",
   effortLow: "低",

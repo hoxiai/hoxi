@@ -297,16 +297,30 @@ String formatElapsedDurationMs(int durationMs) {
   return '${hours}h ${minutes % 60}m';
 }
 
-/// Formats a message timestamp as `HH:mm` matching PC Hoxi's `formatMessageTime`.
-String formatTurnClockTime(DateTime timestamp) {
-  if (timestamp.millisecondsSinceEpoch <= 0 || timestamp.year < 2000) {
+/// Formats a timestamp compactly as `MM-DD HH:mm` (or `YYYY-MM-DD HH:mm` when
+/// from a different year), matching PC Hoxi's `formatSimpleDateTime`.
+String formatSimpleDateTime(DateTime? timestamp, {DateTime? now}) {
+  if (timestamp == null ||
+      timestamp.millisecondsSinceEpoch <= 0 ||
+      timestamp.year < 2000) {
     return '';
   }
   final local = timestamp.toLocal();
+  final ref = (now ?? DateTime.now()).toLocal();
+  final mo = local.month.toString().padLeft(2, '0');
+  final da = local.day.toString().padLeft(2, '0');
   final hh = local.hour.toString().padLeft(2, '0');
   final mm = local.minute.toString().padLeft(2, '0');
-  return '$hh:$mm';
+  if (local.year != ref.year) {
+    return '${local.year}-$mo-$da $hh:$mm';
+  }
+  return '$mo-$da $hh:$mm';
 }
+
+/// Formats a message timestamp as `MM-DD HH:mm` (or `YYYY-MM-DD HH:mm` when
+/// cross-year), matching PC Hoxi's `formatMessageTime` and `AssistantTurnFooter`.
+String formatTurnClockTime(DateTime timestamp, {DateTime? now}) =>
+    formatSimpleDateTime(timestamp, now: now);
 
 /// Formats token counts compactly (`850` -> `850`, `1420` -> `1.4k`).
 String formatCompactTokens(int tokens) {

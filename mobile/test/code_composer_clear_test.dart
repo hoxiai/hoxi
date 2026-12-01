@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hoxi/core/models/node_skill.dart';
+import 'package:hoxi/core/storage/active_node_context.dart';
 import 'package:hoxi/core/storage/server_connection.dart';
 import 'package:hoxi/core/storage/storage_service.dart';
 import 'package:hoxi/features/ai_workspace/models/ai_dev_session.dart';
@@ -47,8 +48,10 @@ class _PendingLockWorkspaceController extends AiWorkspaceController {
   Future<void> onChatScreenExited() async {}
 
   @override
-  Future<bool> hasPendingPromptForSession(int sessionId) async =>
-      markPendingOnFail;
+  Future<bool> hasPendingPromptForSession(
+    int sessionId, {
+    ActiveNodeContext? node,
+  }) async => markPendingOnFail;
 
   @override
   Future<bool> sendMessage(

@@ -43,6 +43,7 @@ import { CollabPromptCard } from "./CollabPromptCard";
 import { UserContextBlocks } from "./UserContextBlocks";
 import { FileIcon, Icon } from "../icons";
 import { t } from "../../i18n";
+import { formatSimpleDateTime } from "../../i18n/format";
 import { AssistantErrorCard, SessionRetryCard } from "./assistant-error-card";
 import {
   ActionIconButton,
@@ -694,12 +695,7 @@ export function UserTextPartView(props: {
 }
 
 export function formatMessageTime(ts?: number): string {
-  if (!ts) return "";
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
+  return formatSimpleDateTime(ts);
 }
 
 export function LiveExecutionControlBar(props: {

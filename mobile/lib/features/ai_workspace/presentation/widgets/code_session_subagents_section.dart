@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_theme.dart';
+import '../../../../shared/widgets/stream_text_pacer.dart'
+    show formatSimpleDateTime;
 import '../../models/ai_dev_session.dart';
 import '../../models/code_convoy_plan.dart';
 import 'ai_chat_state_widgets.dart';
@@ -178,6 +180,27 @@ class _CodeSessionSubagentsSectionState
                               deletions: child.diffDeletions,
                               fontSize: 10.5,
                             ),
+                          ],
+                          if (!isAiSessionRunning(child) &&
+                              child.currentStage.toLowerCase() !=
+                                  'awaiting_approval') ...[
+                            if (formatSimpleDateTime(
+                              child.updatedAt ?? child.createdAt,
+                            ).isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                formatSimpleDateTime(
+                                  child.updatedAt ?? child.createdAt,
+                                ),
+                                style: TextStyle(
+                                  color: AppTheme.textSecondary,
+                                  fontSize: 10.5,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ],
                           const SizedBox(width: 4),
                           Icon(

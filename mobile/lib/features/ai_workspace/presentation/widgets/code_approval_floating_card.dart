@@ -246,20 +246,23 @@ class _CodeApprovalFloatingCardState extends State<CodeApprovalFloatingCard> {
                         chip,
                       ],
                       const SizedBox(width: 2),
-                      IconButton(
-                        key: const ValueKey('approval_overlay_minimize_button'),
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.all(4),
-                        constraints: const BoxConstraints(
-                          minWidth: 30,
-                          minHeight: 30,
-                        ),
-                        tooltip: l10n.codeWsApprovalOverlayMinimize,
-                        onPressed: widget.onMinimize,
-                        icon: Icon(
-                          Icons.keyboard_arrow_up_rounded,
-                          size: 20,
-                          color: AppTheme.textSecondary,
+                      Semantics(
+                        label: l10n.codeWsApprovalOverlayMinimize,
+                        button: true,
+                        child: IconButton(
+                          key: const ValueKey('approval_overlay_minimize_button'),
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
+                          onPressed: widget.onMinimize,
+                          icon: Icon(
+                            Icons.keyboard_arrow_up_rounded,
+                            size: 20,
+                            color: AppTheme.textSecondary,
+                          ),
                         ),
                       ),
                     ],
@@ -300,15 +303,29 @@ class _CodeApprovalFloatingCardState extends State<CodeApprovalFloatingCard> {
                       ),
                       child: showExpandedBody
                           ? SingleChildScrollView(
-                              child: SelectableText(
-                                summary,
-                                style: TextStyle(
-                                  color: AppTheme.textPrimary,
-                                  fontFamily: isQuestion ? null : 'monospace',
-                                  fontSize: 12,
-                                  height: 1.4,
-                                ),
-                              ),
+                              child: Overlay.maybeOf(context) != null
+                                  ? SelectableText(
+                                      summary,
+                                      style: TextStyle(
+                                        color: AppTheme.textPrimary,
+                                        fontFamily: isQuestion
+                                            ? null
+                                            : 'monospace',
+                                        fontSize: 12,
+                                        height: 1.4,
+                                      ),
+                                    )
+                                  : Text(
+                                      summary,
+                                      style: TextStyle(
+                                        color: AppTheme.textPrimary,
+                                        fontFamily: isQuestion
+                                            ? null
+                                            : 'monospace',
+                                        fontSize: 12,
+                                        height: 1.4,
+                                      ),
+                                    ),
                             )
                           : Text(
                               summary,

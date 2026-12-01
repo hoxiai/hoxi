@@ -58,6 +58,46 @@ export interface ErrorCardViewState {
   actions: ErrorCardActionItem[];
 }
 
+export interface ErrorCardCopyInput {
+  title?: string;
+  rawErrorName?: string;
+  statusCode?: number;
+  providerID?: string;
+  modelID?: string;
+  rawErrorMessage?: string;
+  rawDetails?: string;
+  message?: string;
+}
+
+/**
+ * Formats a concise, paste-ready plain-text error summary for support or debugging.
+ * Prefers raw upstream error identifiers/messages over localized notice copy when available.
+ */
+export function formatErrorCardCopyText(input: ErrorCardCopyInput): string {
+  const baseName = (input.rawErrorName || input.title || "").trim();
+  const statusSuffix =
+    typeof input.statusCode === "number" &&
+    Number.isFinite(input.statusCode) &&
+    input.statusCode > 0 &&
+    baseName &&
+    !baseName.includes(`(${input.statusCode})`)
+      ? ` (${input.statusCode})`
+      : "";
+  const modelTag = [input.providerID, input.modelID]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(" / ");
+  const headerParts: string[] = [];
+  if (baseName) headerParts.push(`${baseName}${statusSuffix}`);
+  if (modelTag) headerParts.push(`[${modelTag}]`);
+  const header = headerParts.join(" ");
+
+  const body = (input.rawErrorMessage || input.rawDetails || input.message || "").trim();
+  if (!header) return body;
+  if (!body || body === baseName || body === header) return header;
+  return `${header}\n${body}`;
+}
+
 /**
  * Pure presentation state resolver across all 6 assistant error branches:
  * - State/sync conditions (overflow, model not loaded, stall, balance) use a calm

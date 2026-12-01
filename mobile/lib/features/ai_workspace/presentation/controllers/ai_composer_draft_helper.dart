@@ -95,7 +95,8 @@ Future<void> dispatchAiComposerPrompt({
       return latest.currentSession?.id == sessionId &&
           latest.pendingPromptRecord != null;
     },
-    hasPersistedPendingPrompt: controller.hasPendingPromptForSession,
+    hasPersistedPendingPrompt: (id) =>
+        controller.hasPendingPromptForSession(id, node: snapshot.node),
     canRestoreIntoComposer: canRestoreIntoComposer,
     restoreIntoComposer: () => restoreIntoComposer(snapshot),
   );

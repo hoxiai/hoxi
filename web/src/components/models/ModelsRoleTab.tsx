@@ -2,13 +2,11 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { ArrowRight, Bot, Check, LoaderCircle, Plus, RotateCcw, SlidersHorizontal } from "lucide-solid";
 import {
-  commitModelSpec,
   getMediaRoleModelGroups,
   mediaRolePrefs,
   openProviderModal,
   refreshMediaCapabilities,
   resolveLegacyImageEditFallbackSpec,
-  setCommitModelSpec,
   updateGlobalModelConfig,
   updateMediaRolePrefs,
   workspace,
@@ -19,7 +17,7 @@ import { locale, t } from "../../i18n";
 import { resolveSurfacePrimaryModes, surfaceExtension } from "../layout/surface-extension";
 import { HelpTip } from "../settings/setting-controls";
 import { getInternalLLMProviderModelGroups } from "./model-selector-utils";
-import ModelRolePicker, { type ModelRoleExtraOption } from "./ModelRolePicker";
+import ModelRolePicker from "./ModelRolePicker";
 import OrchestratorSettingsCard from "./OrchestratorSettingsCard";
 
 export default function ModelsRoleTab() {
@@ -184,7 +182,6 @@ export default function ModelsRoleTab() {
     allowEmpty: boolean;
     emptyLabel?: string | (() => string);
     groups?: () => ConnectedProviderGroup[];
-    extraOptions?: ModelRoleExtraOption[];
     onChange: (val: string) => void;
   }) => {
     const resolvedEmptyLabel = () =>
@@ -196,7 +193,6 @@ export default function ModelsRoleTab() {
           groups={(opts.groups ?? connectedGroups)()}
           allowEmpty={opts.allowEmpty}
           emptyLabel={resolvedEmptyLabel()}
-          extraOptions={opts.extraOptions}
           onChange={opts.onChange}
         />
 
@@ -273,29 +269,6 @@ export default function ModelsRoleTab() {
             allowEmpty: true,
             onChange: (val) =>
               void applyRolePatch("small_model", { small_model: val || null }),
-          })}
-        </div>
-
-        {/* Git Commit Message Model */}
-        <div class="flex items-center justify-between gap-4 px-4 py-3.5">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-              {t("models.commitModelTitle")}
-            </span>
-            <HelpTip text={t("models.commitModelDesc")} />
-          </div>
-          {renderModelSelect({
-            roleKey: "commit_model",
-            value: commitModelSpec,
-            allowEmpty: true,
-            emptyLabel: t("models.commitModelFollowSmallOption"),
-            extraOptions: [
-              { value: "none", label: t("models.commitModelNoneOption") },
-            ],
-            onChange: (val) => {
-              setCommitModelSpec(val);
-              scheduleSavedIndicator("commit_model");
-            },
           })}
         </div>
 

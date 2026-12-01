@@ -36,8 +36,8 @@ import {
   toggleQuickApprovalPopover,
 } from "../approval/QuickApprovalPopover";
 import {
-  formatCompactRelativeTime,
   formatExactTime,
+  formatSimpleDateTime,
   useNowTicker,
 } from "./session-time-helpers";
 
@@ -187,7 +187,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
     return Math.max(local || 0, updated || 0, created || 0);
   };
 
-  const timeText = () => formatCompactRelativeTime(finishedTimestamp(), nowTick());
+  const timeText = () => formatSimpleDateTime(finishedTimestamp(), nowTick());
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
 
   createEffect(() => {
@@ -382,7 +382,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
               >
                 <Show when={timeText()}>
                   <span
-                    class="text-[11px] text-[var(--text-faint)] tabular-nums font-mono shrink-0 select-none"
+                    class="text-[10.5px] text-[var(--text-faint)] tabular-nums font-mono shrink-0 select-none"
                     title={fullDateTooltip()}
                   >
                     {timeText()}

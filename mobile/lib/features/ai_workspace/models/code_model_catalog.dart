@@ -185,6 +185,13 @@ class CodeModelCatalog {
   /// 可选模型过滤钩子（中国大陆合规入口注入，用于过滤境外未备案预设模型而不耦合商业合规模块）。
   static bool Function(CodeExecutorOption option)? optionFilter;
 
+  /// 可选自定义模型输入框示例覆写（国区模式避免示例出现未备案境外品牌）。
+  static String? customModelHintOverride;
+
+  /// 可选执行器过滤钩子（国区模式过滤含未备案境外品牌的外部 CLI 引擎描述）。
+  static bool Function(String id, String name, String description)?
+  executorFilter;
+
   static List<CodeExecutorOption> _applyOptionFilter(
     List<CodeExecutorOption> options, {
     bool fallbackToDomestic = false,

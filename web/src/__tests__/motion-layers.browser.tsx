@@ -1,4 +1,5 @@
 import { render } from "solid-js/web";
+import { createSignal } from "solid-js";
 import "../styles.css";
 import "../themes-acg.css";
 import "../motion-icons.css";
@@ -7,7 +8,9 @@ import { CompanionAvatar } from "../components/companion/companion-art";
 import MermaidBlockCard from "../components/timeline/MermaidBlockCard";
 import ThoughtBox from "../components/timeline/ThoughtBox";
 import ToolCard from "../components/timeline/ToolCard";
-import type { MessagePart, ToolPart } from "../services/sse-types";
+import { locale, setLocaleState, t } from "../i18n";
+import type { MessagePart, ToolPart, ToolState } from "../services/sse-types";
+import { setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -136,6 +139,57 @@ async function testCollapsedThoughtAndToolReleaseDom(): Promise<string> {
   }
 }
 
+async function testSkillReadIsNotExpandable(): Promise<string> {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const sid = "ses_skill_read_test";
+  const input = { name: "sample-skill" };
+  const output = '<skill name="sample-skill">Example skill instructions</skill>';
+  const completed: ToolState = {
+    status: "completed", input, output, title: "skill: sample-skill", metadata: {}, time: { start: 1, end: 2 },
+  };
+  const [state, setState] = createSignal<ToolState>({ status: "pending", input, raw: "" });
+  const part: ToolPart = {
+    type: "tool", id: "prt_skill_read_test", sessionID: sid, messageID: "msg_skill_read_test",
+    callID: "call_skill_read_test", tool: "skill", get state() { return state(); },
+  };
+  const previousLocale = locale();
+  const previousStatus = workspace.statusBySession[sid];
+  setLocaleState("zh-CN");
+  setWorkspace("statusBySession", sid, { type: "busy" });
+  const dispose = render(() => <ToolCard part={part} defaultExpanded />, host);
+  try {
+    assertEqual(host.textContent?.trim(), `${t("toolCard.skillReadPending")} · sample-skill`);
+    setState({ status: "running", input, time: { start: 1 } });
+    assertEqual(host.textContent?.trim(), `${t("toolCard.skillReading")} · sample-skill`);
+    setWorkspace("statusBySession", sid, { type: "idle" });
+    assertEqual(host.textContent?.trim(), `${t("toolCard.skillReadInterrupted")} · sample-skill`);
+    setState(completed);
+    const readSummary = `${t("toolCard.skillRead")} · sample-skill`;
+    assertEqual(host.textContent?.trim(), readSummary);
+    host.firstElementChild?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextFrames();
+    assertEqual(host.querySelector("[data-tool-card-body], .hoxi-chevron, button, pre"), null);
+    assertEqual(host.textContent?.trim(), readSummary, "instructions stay hidden after clicking");
+
+    setState({ ...completed, input: {}, metadata: { name: "sample-skill" } });
+    assertEqual(host.textContent?.trim(), readSummary);
+    setState({ ...completed, input: {}, title: "skills", output: "Available skills" });
+    assertEqual(host.textContent?.trim(), t("toolCard.skillListRead"));
+    setState({ status: "error", input, error: "Skill unavailable", time: { start: 1, end: 2 } });
+    assertEqual(host.textContent?.trim(), `${t("toolCard.skillReadFailed")} · sample-skill`);
+    setLocaleState("en-US");
+    setState(completed);
+    assertEqual(host.textContent?.trim(), "Skill read · sample-skill");
+    return "skill events show one non-expandable status row without arguments or instructions";
+  } finally {
+    dispose();
+    host.remove();
+    setLocaleState(previousLocale);
+    setWorkspace("statusBySession", sid, previousStatus);
+  }
+}
+
 async function testMermaidErrorCleansBody(): Promise<string> {
   const host = document.createElement("div");
   host.style.cssText = "width:600px";
@@ -170,6 +224,7 @@ export async function runBrowserTest(): Promise<string[]> {
   return [
     await testEntranceLayers(),
     await testCollapsedThoughtAndToolReleaseDom(),
+    await testSkillReadIsNotExpandable(),
     await testMermaidErrorCleansBody(),
   ];
 }

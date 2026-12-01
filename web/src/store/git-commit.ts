@@ -12,51 +12,12 @@ import { peekOrchestratorConcreteModel } from "./orchestrator-mode";
 import { ORCHESTRATOR_PROVIDER_ID } from "./workspace-state";
 import { resolveInternalLLMModel } from "./provider-catalog";
 import {
-  readStorageItem,
-  removeStorageItem,
   workspace,
-  writeStorageItem,
   type SelectedModel,
 } from "./workspace-state";
 import { activeDirectory, sessionDirectory } from "./session-query";
 import { refreshWorktreeStatus } from "./session-diffs";
 import { loadSessionMessages, loadSessionMessagesOnly } from "./workspace-sessions";
-
-export const COMMIT_MODEL_STORAGE_KEY = "hoxi-commit-model:v1";
-
-function loadInitialCommitModelSpec(): string {
-  const saved = readStorageItem(COMMIT_MODEL_STORAGE_KEY);
-  return typeof saved === "string" ? saved.trim() : "";
-}
-
-const [commitModelSpecSignal, setCommitModelSpecSignal] = createSignal<string>(
-  loadInitialCommitModelSpec()
-);
-
-/**
- * Commit message generation model specification:
- * - `""` (default): Follow `small_model` or active provider's fast/working model
- * - `"none"`: Never use LLM; synthesize English commit message from changed file paths (0ms)
- * - `"<providerID>/<modelID>"`: Use a specific designated model
- */
-export function commitModelSpec(): string {
-  const sig = commitModelSpecSignal();
-  const saved = readStorageItem(COMMIT_MODEL_STORAGE_KEY);
-  if (typeof saved === "string" && saved.trim() !== "") {
-    return saved.trim();
-  }
-  return sig;
-}
-
-export function setCommitModelSpec(spec: string): void {
-  const cleaned = spec.trim();
-  setCommitModelSpecSignal(cleaned);
-  if (cleaned) {
-    writeStorageItem(COMMIT_MODEL_STORAGE_KEY, cleaned);
-  } else {
-    removeStorageItem(COMMIT_MODEL_STORAGE_KEY);
-  }
-}
 
 const [aiCommitFallbackNotice, setAiCommitFallbackNotice] = createSignal(false);
 
@@ -100,14 +61,6 @@ export function isMalformedLLMText(text?: string | null): boolean {
 }
 
 export function resolveEffectiveCommitModel(): SelectedModel | null {
-  const spec = commitModelSpec();
-  if (spec === "none") return null;
-
-  if (spec) {
-    const explicit = parseProviderModelKey(spec);
-    if (explicit) return explicit;
-  }
-
   // 1. Prefer configured global small_model
   const small = parseProviderModelKey(workspace.globalConfig?.small_model);
   if (small) return small;
@@ -281,9 +234,6 @@ export async function generateSmartCommitMessage(
   }
 
   const fallback = synthesizeLocalCommitMessage(activeID, diffs);
-  if (commitModelSpec() === "none") {
-    return fallback;
-  }
   // Commit-message synthesis runs through Hoxi's HTTP LLM client, so CLI
   // runtime models must never be selected here even though they are valid
   // conversation models for runner-dispatched agent commits below.

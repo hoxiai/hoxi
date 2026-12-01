@@ -576,7 +576,12 @@ class _CodeModelSelectorSheetState extends State<CodeModelSelectorSheet> {
                                 filled: true,
                                 fillColor: AppTheme.surfaceMuted,
                                 hintText:
-                                    context.l10n.codeWsModelPickerCustomHint,
+                                    CodeModelCatalog.customModelHintOverride !=
+                                        null
+                                    ? (isZh
+                                          ? '例如 ${CodeModelCatalog.customModelHintOverride}'
+                                          : 'e.g. ${CodeModelCatalog.customModelHintOverride}')
+                                    : context.l10n.codeWsModelPickerCustomHint,
                                 hintStyle: TextStyle(
                                   fontSize: 12.5,
                                   fontFamily: 'monospace',

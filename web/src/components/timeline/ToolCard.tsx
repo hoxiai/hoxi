@@ -32,6 +32,7 @@ import {
   isTaskTool, isTodoTool, kiloToolIconName, processCarriageReturns, resolveToolMediaAttachments,
   ToolCardExpandedBody, type ToolPart,
 } from "./tool-card-helpers";
+import { isSkillTool } from "./tool-taxonomy";
 import { extractToolErrorBadge, extractToolErrorText } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
 import {
@@ -54,6 +55,42 @@ const MAX_TOOL_CARD_EXPANSION_ENTRIES = 512;
 const toolCardExpansion = new Map<string, boolean>();
 
 export default function ToolCard(props: { part: ToolPart; defaultExpanded?: boolean }) {
+  return (
+    <Show
+      when={isSkillTool(props.part.tool)}
+      fallback={<ExpandableToolCard part={props.part} defaultExpanded={props.defaultExpanded} />}
+    >
+      <SkillReadRow part={props.part} />
+    </Show>
+  );
+}
+
+function SkillReadRow(props: { part: ToolPart }) {
+  const status = () => props.part.state.status;
+  const skillName = createMemo(() => extractDescription(props.part));
+  const interrupted = () =>
+    (status() === "pending" || status() === "running") && !isSessionBusy(props.part.sessionID);
+  const label = () => {
+    if (interrupted()) return t("toolCard.skillReadInterrupted");
+    switch (status()) {
+      case "pending": return t("toolCard.skillReadPending");
+      case "running": return t("toolCard.skillReading");
+      case "error": return t("toolCard.skillReadFailed");
+      case "completed": return skillName() ? t("toolCard.skillRead") : t("toolCard.skillListRead");
+    }
+  };
+  const summary = () => skillName() ? `${label()} · ${skillName()}` : label();
+  const warning = () => status() === "error" || interrupted();
+
+  return (
+    <div class="flex items-center gap-2 min-w-0 py-1 text-[13px] text-[var(--text-muted)]">
+      <Icon name={warning() ? "warning" : "brain"} size="small" class="shrink-0" />
+      <span class="truncate" title={summary()}>{summary()}</span>
+    </div>
+  );
+}
+
+function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }) {
   const initiallyExpanded = toolCardExpansion.get(props.part.id) ?? Boolean(props.defaultExpanded);
   const [expanded, setExpandedSignal] = createSignal(initiallyExpanded);
   const [animateToggle, setAnimateToggle] = createSignal(false);

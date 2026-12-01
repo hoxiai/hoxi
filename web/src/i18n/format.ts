@@ -79,3 +79,41 @@ export function formatUsd(amount: number): string {
   if (amount >= 0.001) return `$${amount.toFixed(3)}`;
   return "<$0.001";
 }
+
+function normalizeEpochMs(ts?: number): number {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return 0;
+  return ts < 1e11 ? ts * 1000 : ts;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * Compact date + time for session rows and turn footers:
+ * `MM-DD HH:mm` in the current year, `YYYY-MM-DD HH:mm` across years.
+ */
+export function formatSimpleDateTime(ts?: number, now = Date.now()): string {
+  const actualMs = normalizeEpochMs(ts);
+  if (actualMs <= 0) return "";
+  const date = new Date(actualMs);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return "";
+  const ref = new Date(normalizeEpochMs(now) || Date.now());
+  const mo = pad2(date.getMonth() + 1);
+  const da = pad2(date.getDate());
+  const hh = pad2(date.getHours());
+  const mm = pad2(date.getMinutes());
+  if (date.getFullYear() !== ref.getFullYear()) {
+    return `${date.getFullYear()}-${mo}-${da} ${hh}:${mm}`;
+  }
+  return `${mo}-${da} ${hh}:${mm}`;
+}
+
+/** Full local date + time (`YYYY-MM-DD HH:mm:ss`) for tooltips. */
+export function formatExactDateTime(ts?: number): string {
+  const actualMs = normalizeEpochMs(ts);
+  if (actualMs <= 0) return "";
+  const date = new Date(actualMs);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return "";
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+}

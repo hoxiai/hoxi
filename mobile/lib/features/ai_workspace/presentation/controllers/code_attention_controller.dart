@@ -52,15 +52,21 @@ final codeAttentionControllerProvider =
     );
 
 class CodeAttentionController extends Notifier<CodeAttentionState> {
+  static const _recentExecutionGuardTtl = Duration(seconds: 5);
+
   TaskAttentionRepository? _boundRepo;
   TaskAttentionRepository get _repository =>
       _boundRepo ?? ref.read(codeAttentionRepositoryProvider);
   bool _syncedBeforeInitialLoad = false;
+  int _mutationVersion = 0;
+  final Map<String, DateTime> _recentlyExecutedAt = <String, DateTime>{};
 
   @override
   CodeAttentionState build() {
     _boundRepo = ref.watch(codeAttentionRepositoryProvider);
     _syncedBeforeInitialLoad = false;
+    _mutationVersion = 0;
+    _recentlyExecutedAt.clear();
     ref.listen(mainScaffoldIndexProvider, (previous, next) {
       if (next == MainScaffoldIndexController.engineeringIndex) {
         unawaited(reloadSilently());
@@ -80,16 +86,28 @@ class CodeAttentionController extends Notifier<CodeAttentionState> {
 
   void syncItems(List<TaskAttention> items) {
     if (!ref.mounted || _boundRepo == null) return;
+    if (state.actionKey != null) return;
     _syncedBeforeInitialLoad = true;
-    state = state.copyWith(isLoading: false, items: items, clearError: true);
+    final now = DateTime.now();
+    _recentlyExecutedAt.removeWhere(
+      (_, at) => now.difference(at) >= _recentExecutionGuardTtl,
+    );
+    final filtered = _recentlyExecutedAt.isEmpty
+        ? items
+        : items
+              .where((item) => !_recentlyExecutedAt.containsKey(item.id))
+              .toList();
+    state = state.copyWith(isLoading: false, items: filtered, clearError: true);
   }
 
   Future<void> _load({required bool silent}) async {
-    if (_boundRepo == null) return;
+    if (_boundRepo == null || state.actionKey != null) return;
     final nodeRequest = NodeRequestGuard(_repository);
     if (!ref.mounted || !nodeRequest.isCurrent(_repository)) {
       return;
     }
+    _syncedBeforeInitialLoad = true;
+    final mutationVersion = _mutationVersion;
 
     if (!silent || state.items.isEmpty) {
       state = state.copyWith(isLoading: true, clearError: true);
@@ -98,12 +116,16 @@ class CodeAttentionController extends Notifier<CodeAttentionState> {
     }
     try {
       final items = await nodeRequest.repository.list();
-      if (!ref.mounted || !nodeRequest.isCurrent(_repository)) {
+      if (!ref.mounted ||
+          !nodeRequest.isCurrent(_repository) ||
+          mutationVersion != _mutationVersion) {
         return;
       }
       state = state.copyWith(isLoading: false, items: items);
     } catch (error) {
-      if (!ref.mounted || !nodeRequest.isCurrent(_repository)) {
+      if (!ref.mounted ||
+          !nodeRequest.isCurrent(_repository) ||
+          mutationVersion != _mutationVersion) {
         return;
       }
       state = state.copyWith(isLoading: false, errorMessage: error.toString());
@@ -121,12 +143,15 @@ class CodeAttentionController extends Notifier<CodeAttentionState> {
     if (!ref.mounted || !nodeRequest.isCurrent(_repository)) {
       return false;
     }
+    ++_mutationVersion;
     state = state.copyWith(actionKey: key, clearError: true);
     try {
       await nodeRequest.repository.execute(action);
       if (!ref.mounted || !nodeRequest.isCurrent(_repository)) {
         return false;
       }
+      ++_mutationVersion;
+      _recentlyExecutedAt[attention.id] = DateTime.now();
       state = state.copyWith(
         items: state.items.where((item) => item.id != attention.id).toList(),
         clearAction: true,

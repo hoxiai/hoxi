@@ -75,6 +75,7 @@ class _HoxiRunAccumulator {
   final DateTime startedAt;
   final StringBuffer output = StringBuffer(), rawOutput = StringBuffer(), reasoning = StringBuffer();
   String model = '', executorId = '', errorMessage = '', assistantMsgId = '', assistantTurnKey = '', agentMode = '';
+  String terminalStatus = 'unknown';
   DateTime? completedAt, assistantTimestamp;
   int explicitDurationMs = 0, fallbackDurationMs = 0, inputTokens = 0, outputTokens = 0;
   int cachedInputTokens = 0, reasoningTokens = 0, totalTokens = 0;
@@ -335,7 +336,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
         final completedAt = completedMs > 0 ? DateTime.fromMillisecondsSinceEpoch(completedMs) : null;
         final parts = (turn['parts'] as List<dynamic>? ?? const []).whereType<Map>().map((p) => p.cast<String, dynamic>()).toList();
         final textBuffer = StringBuffer(), reasoningBuffer = StringBuffer(), rawTurnBuffer = StringBuffer();
-        var turnTodos = const <CodeTodoItem>[], toolError = '';
+        var turnTodos = const <CodeTodoItem>[];
         final turnImageDataUrls = <String>[];
         if (!isUser && activeRun == null) {
           activeRun = _HoxiRunAccumulator(
@@ -405,8 +406,6 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
             final toolName = (part['tool'] ?? 'tool').toString();
             final stateMap = part['state'] is Map ? (part['state'] as Map).cast<String, dynamic>() : const <String, dynamic>{};
             final status = (stateMap['status'] ?? 'completed').toString(), title = (stateMap['title'] ?? toolName).toString();
-            final errText = (stateMap['error'] ?? '').toString().trim();
-            if (status == 'error' && errText.isNotEmpty && toolError.isEmpty) toolError = errText;
             if (toolName.toLowerCase() == 'todowrite') {
               final extracted = CodeTodoItem.extractFromToolState(stateMap);
               if (extracted.isNotEmpty) turnTodos = extracted;
@@ -449,7 +448,6 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
         }
 
         final fullText = textBuffer.toString().trim(), fullReasoning = reasoningBuffer.toString().trim();
-        final turnError = _extractTurnError(info['error'], fallback: toolError);
 
         if (isUser) {
           flushAssistantCycle(activeRun);
@@ -497,7 +495,18 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
             if (run.rawOutput.isNotEmpty) run.rawOutput.writeln();
             run.rawOutput.write(rawStr);
           }
-          if (turnError.isNotEmpty && run.errorMessage.isEmpty) run.errorMessage = turnError;
+          // The latest assistant message decides the outcome; tool errors stay on their steps.
+          final error = info['error'];
+          final data = error is Map ? error['data'] : null;
+          final finish = info['finish']?.toString() ?? '';
+          run.errorMessage = _extractTurnError(error);
+          run.terminalStatus = switch (finish) {
+            _ when data is Map && data['kind'] == 'outcome_unknown' => 'unknown',
+            'error' || 'aborted' => 'failed',
+            _ when run.errorMessage.isNotEmpty => 'failed',
+            '' || 'stop' || 'end_turn' when completedAt != null => 'completed',
+            _ => 'unknown',
+          };
           if (completedAt != null) run.completedAt = completedAt;
           final explicitDur = (info['durationMs'] as num?)?.toInt() ?? 0;
           if (explicitDur > 0) {
@@ -543,7 +552,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
 
     for (var i = 0; i < accumulators.length; i++) {
       final acc = accumulators[i], isLast = i == accumulators.length - 1;
-      final status = acc.errorMessage.isNotEmpty ? 'failed' : (isLast && isBusy) ? 'running' : (!acc.hasAssistantTurn ? 'cancelled' : 'completed');
+      final status = isLast && isBusy ? 'running' : acc.terminalStatus;
       final durationMs = acc.explicitDurationMs > 0
           ? acc.explicitDurationMs
           : (acc.completedAt != null && acc.completedAt!.isAfter(acc.startedAt)) ? acc.completedAt!.difference(acc.startedAt).inMilliseconds : 0;
@@ -582,7 +591,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
     );
   }
 
-  static String _extractTurnError(Object? rawError, {String fallback = ''}) {
+  static String _extractTurnError(Object? rawError) {
     if (rawError is String && rawError.trim().isNotEmpty) return rawError.trim();
     if (rawError is Map) {
       final map = rawError.cast<String, dynamic>(), data = map['data'];
@@ -590,7 +599,7 @@ extension _HoxiSessionTurnParsing on HoxiWorkspaceAdapter {
       final msg = (map['message'] ?? map['name'] ?? '').toString().trim();
       if (msg.isNotEmpty) return msg;
     }
-    return fallback;
+    return '';
   }
 
   static ({int input, int output, int cachedInput, int reasoning, int total}) _extractTokens(Object? rawTokens) {

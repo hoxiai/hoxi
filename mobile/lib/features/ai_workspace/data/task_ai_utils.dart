@@ -162,6 +162,7 @@ List<TaskEntity> filterRecentActiveTaskEntities(
   return items.where((task) {
     if (task.status == TaskStatus.running ||
         task.requiresAttention ||
+        task.isAwaitingReply ||
         task.status == TaskStatus.failed) {
       return true;
     }
@@ -178,6 +179,7 @@ List<TaskEntity> mergeRecentTaskEntities({
   required List<TaskEntity> existingTasks,
   required List<TaskEntity> recentTasks,
   int? activeStreamingSessionId,
+  bool preserveMissingAwaitingReplies = false,
 }) {
   final activeTaskKey =
       activeStreamingSessionId != null && activeStreamingSessionId > 0
@@ -258,7 +260,14 @@ List<TaskEntity> mergeRecentTaskEntities({
     if (old.attentionOnly) {
       continue;
     }
-    if (old.status == TaskStatus.running || old.requiresAttention) {
+    // An incomplete node snapshot cannot prove a missing question was handled.
+    if (preserveMissingAwaitingReplies && old.isAwaitingReply) {
+      merged.add(old);
+      continue;
+    }
+    if (old.status == TaskStatus.running ||
+        old.requiresAttention ||
+        old.isAwaitingReply) {
       final settledMeta = {
         ...old.meta,
         'currentStage': 'idle',

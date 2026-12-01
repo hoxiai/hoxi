@@ -88,7 +88,7 @@ extension _AiChatScreenActions on _AiChatScreenState {
     bool bypassQueue = false,
   }) => dispatchAiComposerPrompt(
     readState: () => ref.read(aiWorkspaceControllerProvider),
-    controller: _workspaceController,
+    controller: ref.read(aiWorkspaceControllerProvider.notifier),
     prompt: prompt, clearText: clearText, bypassQueue: bypassQueue,
     captureSnapshot: (sessionId, node) => AiComposerSendSnapshot(
       sessionId: sessionId, node: node, rawText: _inputController.text,

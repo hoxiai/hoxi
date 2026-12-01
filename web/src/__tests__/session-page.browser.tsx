@@ -10,7 +10,6 @@ import { downloadSessionExport } from "../components/timeline/session-export";
 import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
 import { clearPendingDeepLink, openSessionDeepLink, pendingDeepLink, startDeepLinkNavigation } from "../store/deep-link";
-import { setCommitModelSpec } from "../store/git-commit";
 import { setSurfaceMode, surfaceMode } from "../store/layout";
 import { noteSessionHistoryTail } from "../store/session-history";
 import { indexSessionFromEvent } from "../store/workspace-sessions";
@@ -83,7 +82,6 @@ function fixture() {
 
 async function testCommitInput() {
   const { sid, diff } = fixture();
-  setCommitModelSpec("probe/mini");
   const requests: ReturnType<typeof deferred<Awaited<ReturnType<typeof hoxiAPI.generateCommitMessage>>>>[] = [];
   hoxiAPI.generateCommitMessage = () => { const request = deferred<Awaited<ReturnType<typeof hoxiAPI.generateCommitMessage>>>(); requests.push(request); return request.promise; };
   const root = host();

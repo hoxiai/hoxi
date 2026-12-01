@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../shared/widgets/panel/panel_card.dart';
+import '../../../../shared/widgets/stream_text_pacer.dart'
+    show formatSimpleDateTime;
 import '../../data/task_ai_utils.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_task.dart';
@@ -95,101 +97,95 @@ class CodeSessionListCard extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Row(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (hasProjectName) ...[
-                      Flexible(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 96),
-                          child: Text(
-                            trimmedProjectName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppTheme.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                    if (hasProjectName)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 110),
                         child: Text(
-                          '·',
-                          style: TextStyle(
-                            color: AppTheme.textSecondary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (hasBranch) ...[
-                      Icon(
-                        Icons.fork_right_rounded,
-                        size: 15,
-                        color: AppTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 110),
-                          child: Text(
-                            session.worktreeBranch,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppTheme.textSecondary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Icon(
-                      Icons.smart_toy_outlined,
-                      size: 15,
-                      color: AppTheme.textSecondary,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 116),
-                        child: Text(
-                          modelLabel,
+                          trimmedProjectName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: AppTheme.textSecondary,
                             fontSize: 12,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
+                    if (hasBranch)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.fork_right_rounded,
+                            size: 15,
+                            color: AppTheme.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 110),
+                              child: Text(
+                                session.worktreeBranch,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppTheme.textSecondary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.smart_toy_outlined,
+                          size: 15,
+                          color: AppTheme.textSecondary,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 116),
+                            child: Text(
+                              modelLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: AppTheme.textSecondary,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
+                    if (hasDiffStats)
+                      AiDiffStatBadges(
+                        additions: diffAdditions,
+                        deletions: diffDeletions,
+                        fontSize: 11.5,
+                      ),
+                    if (timeLabel.isNotEmpty)
+                      Text(
+                        timeLabel,
+                        style: TextStyle(
+                          color: AppTheme.textSecondary,
+                          fontSize: 11.5,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                   ],
                 ),
               ),
-              if (hasDiffStats) ...[
-                const SizedBox(width: 6),
-                AiDiffStatBadges(
-                  additions: diffAdditions,
-                  deletions: diffDeletions,
-                  fontSize: 11.5,
-                ),
-              ],
-              if (timeLabel.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Text(
-                  timeLabel,
-                  style: TextStyle(
-                    color: AppTheme.textSecondary,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
               const SizedBox(width: 2),
               Icon(
                 Icons.chevron_right_rounded,
@@ -342,10 +338,14 @@ class CodeSingleProjectCard extends StatelessWidget {
                   children: [
                     const SizedBox(width: 38),
                     Expanded(
-                      child: Row(
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          if (showTaskSubtitle) ...[
-                            Flexible(
+                          if (showTaskSubtitle)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 160),
                               child: Text(
                                 taskTitle,
                                 maxLines: 1,
@@ -357,72 +357,81 @@ class CodeSingleProjectCard extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                          ],
-                          if (hasBranch) ...[
-                            Icon(
-                              Icons.fork_right_rounded,
-                              size: 14,
-                              color: AppTheme.textSecondary,
+                          if (hasBranch)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.fork_right_rounded,
+                                  size: 14,
+                                  color: AppTheme.textSecondary,
+                                ),
+                                const SizedBox(width: 3),
+                                Flexible(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 96,
+                                    ),
+                                    child: Text(
+                                      activeSession.worktreeBranch,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: AppTheme.textSecondary,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 3),
-                            Flexible(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 96),
-                                child: Text(
-                                  activeSession.worktreeBranch,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: AppTheme.textSecondary,
-                                    fontSize: 12,
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.smart_toy_outlined,
+                                size: 14,
+                                color: AppTheme.textSecondary,
+                              ),
+                              const SizedBox(width: 3),
+                              Flexible(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 108,
+                                  ),
+                                  child: Text(
+                                    modelLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: AppTheme.textSecondary,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
-                          Icon(
-                            Icons.smart_toy_outlined,
-                            size: 14,
-                            color: AppTheme.textSecondary,
+                            ],
                           ),
-                          const SizedBox(width: 3),
-                          Flexible(
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 108),
-                              child: Text(
-                                modelLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: AppTheme.textSecondary,
-                                  fontSize: 12,
-                                ),
+                          if (hasDiffStats)
+                            AiDiffStatBadges(
+                              additions: diffAdditions,
+                              deletions: diffDeletions,
+                              fontSize: 11.5,
+                            ),
+                          if (timeLabel.isNotEmpty)
+                            Text(
+                              timeLabel,
+                              style: TextStyle(
+                                color: AppTheme.textSecondary,
+                                fontSize: 11.5,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
-                          ),
                         ],
                       ),
                     ),
-                    if (hasDiffStats) ...[
-                      const SizedBox(width: 6),
-                      AiDiffStatBadges(
-                        additions: diffAdditions,
-                        deletions: diffDeletions,
-                        fontSize: 11.5,
-                      ),
-                    ],
-                    if (timeLabel.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        timeLabel,
-                        style: TextStyle(
-                          color: AppTheme.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
                     const SizedBox(width: 2),
                     Icon(
                       Icons.chevron_right_rounded,
@@ -607,10 +616,5 @@ String formatCodeHubTaskTime(
   DateTime? now,
 }) {
   if (_isActiveStage(stage, status) || value == null) return '';
-  final difference = (now ?? DateTime.now()).difference(value);
-  if (difference.inMinutes < 1) return '';
-  if (difference.inHours < 1) return '${difference.inMinutes} 分钟前';
-  if (difference.inDays < 1) return '${difference.inHours} 小时前';
-  if (difference.inDays < 7) return '${difference.inDays} 天前';
-  return '${value.month}/${value.day}';
+  return formatSimpleDateTime(value, now: now);
 }

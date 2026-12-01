@@ -628,13 +628,26 @@ func isResponsesPromotionExcludedHost(rawURL string) bool {
 }
 
 func isPromotedProtocolUnsupportedResponse(proto llm.StreamProtocol, statusCode int, errText string) bool {
-	if statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusNotImplemented {
+	if statusCode == http.StatusMethodNotAllowed || statusCode == http.StatusNotImplemented {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	if statusCode == http.StatusNotFound {
+		// Resource-level 404s prove the promoted endpoint exists (for example
+		// OpenAI Responses rejecting a missing reasoning item id or unknown
+		// model); do not memoize protocol-unsupported fallback to chat/completions.
+		if strings.Contains(lower, "item with id ") ||
+			strings.Contains(lower, "items are not persisted") ||
+			strings.Contains(lower, "model_not_found") ||
+			strings.Contains(lower, "model not found") ||
+			(strings.Contains(lower, "the model ") && strings.Contains(lower, "does not exist")) {
+			return false
+		}
 		return true
 	}
 	if proto != llm.ProtocolOpenAIResponses || (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) {
 		return false
 	}
-	lower := strings.ToLower(strings.TrimSpace(errText))
 	if !strings.Contains(lower, "responses") && !strings.Contains(lower, "endpoint") && !strings.Contains(lower, "path") && !strings.Contains(lower, "route") {
 		return false
 	}

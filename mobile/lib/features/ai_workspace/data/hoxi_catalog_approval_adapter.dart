@@ -345,7 +345,19 @@ class HoxiCatalogApprovalAdapter {
         .then((res) => res.data)
         .catchError((_) => null);
 
-    final runnerFutures = runnerSpecs.map((spec) async {
+    final activeRunnerSpecs = CodeModelCatalog.executorFilter == null
+        ? runnerSpecs
+        : runnerSpecs
+              .where(
+                (spec) => CodeModelCatalog.executorFilter!(
+                  spec.id,
+                  spec.name,
+                  spec.description,
+                ),
+              )
+              .toList(growable: false);
+
+    final runnerFutures = activeRunnerSpecs.map((spec) async {
       try {
         final res = await _apiClient
             .get<Map<String, dynamic>>('/api/hoxi/runner/${spec.id}/models')

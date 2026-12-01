@@ -18,6 +18,7 @@ if (hasReleaseSigning) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
 }
 
+
 android {
     namespace = "ai.hoxi.app"
     compileSdk = flutter.compileSdkVersion
@@ -30,6 +31,7 @@ android {
 
     kotlinOptions { jvmTarget = JavaVersion.VERSION_17.toString() }
 
+
     defaultConfig {
         applicationId = "ai.hoxi.remote"
         minSdk = flutter.minSdkVersion
@@ -37,6 +39,7 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
+
 
     signingConfigs {
         create("release") {
@@ -46,6 +49,8 @@ android {
                 // storeFile 相对 android/ 目录解析，例如 hoxi-release.jks
                 storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
                 storePassword = keystoreProperties["storePassword"] as String
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }

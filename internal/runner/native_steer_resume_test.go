@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/statusbar"
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
@@ -249,7 +250,25 @@ func TestNativeLedgerResumeAfterToolWriteDoesNotReExecuteWrite(t *testing.T) {
 	}
 }
 
+const missingResponsesReasoningItem = "HTTP 404: 上游返回 404: Item with id 'rs_test123' not found. Items are not persisted when `store` is set to false. Try again with `store` set to true, or remove this item from your input."
+
 func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t *testing.T) {
+	t.Run("InvalidThinkingSignature", func(t *testing.T) {
+		testNativeRetryStripsPoisonedSignature(t, PromptModel{ProviderID: "subapi", ModelID: "antigravity-claude-opus-5-5-high"}, &llm.StreamHTTPError{
+			StatusCode: http.StatusBadRequest,
+			Message:    `HTTP 400: {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid 'signature' in 'thinking' block"}}`,
+		})
+	})
+	t.Run("MissingResponsesReasoningItem", func(t *testing.T) {
+		testNativeRetryStripsPoisonedSignature(t, PromptModel{ProviderID: "responses-provider", ModelID: "gpt-6.2-sol"}, &llm.StreamHTTPError{
+			StatusCode: http.StatusNotFound,
+			Message:    missingResponsesReasoningItem,
+		})
+	})
+}
+
+func testNativeRetryStripsPoisonedSignature(t *testing.T, model PromptModel, streamErr error) {
+	t.Helper()
 	repoDir := initTestGitRepo(t)
 	stateRoot := t.TempDir()
 	storeDir := filepath.Join(stateRoot, "sessions")
@@ -262,6 +281,7 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 	var step1ReadRuns atomic.Int32
 	var callSeq atomic.Int32
 	var sawPoisonedSigOnRetry atomic.Bool
+	var sawPartialTextOnRetry atomic.Bool
 	var sawCompletedReadOnRetry atomic.Bool
 
 	svc.SetNativeEngine(&scriptedNativeEngine{
@@ -276,6 +296,9 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 					Text:      "Inspecting repository layout",
 					Signature: "poisoned_proxy_sig",
 				})
+				req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_before_error"})
+				req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_before_error", Text: "I found the project README."})
+				req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_before_error", Text: "I found the project README."})
 				req.Emit(NativeEvent{
 					Kind:     NativeEventToolCompleted,
 					Step:     1,
@@ -286,16 +309,17 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 					Input:    map[string]any{"filePath": "README.md"},
 					Text:     "# Hoxi Architecture",
 				})
-				return &MessageErrorError{
-					msg: `HTTP 400: {"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid 'signature' in 'thinking' block"}}`,
-				}
+				return streamErr
 			}
 			for _, m := range req.History {
 				for _, b := range m.Content {
 					if b.Type == "thinking" && b.Signature == "poisoned_proxy_sig" {
 						sawPoisonedSigOnRetry.Store(true)
 					}
-					if b.Type == "tool_result" && b.ToolUseID == "call_read_1" {
+					if b.Type == "text" && b.Text == "I found the project README." {
+						sawPartialTextOnRetry.Store(true)
+					}
+					if b.Type == "tool_result" && b.ToolUseID == "call_read_1" && b.Text == "# Hoxi Architecture" {
 						sawCompletedReadOnRetry.Store(true)
 					}
 				}
@@ -311,7 +335,7 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 	info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
 	if st, err := svc.startPrompt(context.Background(), info.ID, repoDir, PromptRequest{
 		Text:  "analyze project",
-		Model: &PromptModel{ProviderID: "subapi", ModelID: "antigravity-claude-opus-5-5-high"},
+		Model: &model,
 	}); err != nil || st != http.StatusOK {
 		t.Fatalf("initial startPrompt = (%d, %v)", st, err)
 	}
@@ -323,7 +347,7 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 	if st, err := svc.startPrompt(context.Background(), info.ID, repoDir, PromptRequest{
 		Text:         "analyze project",
 		ContinueTask: true,
-		Model:        &PromptModel{ProviderID: "subapi", ModelID: "antigravity-claude-opus-5-5-high"},
+		Model:        &model,
 	}); err != nil || st != http.StatusOK {
 		t.Fatalf("retry startPrompt = (%d, %v)", st, err)
 	}
@@ -333,6 +357,9 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 
 	if sawPoisonedSigOnRetry.Load() {
 		t.Fatal("expected poisoned thinking signature to be stripped from SessionRecord on retry")
+	}
+	if !sawPartialTextOnRetry.Load() {
+		t.Fatal("expected partial assistant text to be kept in retry history")
 	}
 	if !sawCompletedReadOnRetry.Load() || step1ReadRuns.Load() != 1 {
 		t.Fatalf("expected Step 1 read tool result to be reused without re-running (runs=%d, seen=%v)", step1ReadRuns.Load(), sawCompletedReadOnRetry.Load())
@@ -354,8 +381,10 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 	if userTurnCount != 1 {
 		t.Fatalf("expected exactly 1 user turn without retry duplication, got %d", userTurnCount)
 	}
+}
 
-	// Refusal path: mutating turns (e.g. write/edit completed or outcome_unknown) must NOT be auto-rewritten by prepareFailedTurnRetryLocked.
+func TestPrepareFailedTurnRetryRefusesUnknownMutatingOutcome(t *testing.T) {
+	// Mutating turns with an unknown outcome must not be resumed in place, even if the error is recoverable.
 	mutRec := SessionRecord{
 		ID:      "ses_mut_refuse",
 		Runtime: string(RuntimeNative),
@@ -370,7 +399,7 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 					Role: "assistant",
 					Error: &MessageError{
 						Name: "StreamInterruptedError",
-						Data: &MessageErrorData{Message: "EOF", Kind: ToolOutcomeUnknown},
+						Data: &MessageErrorData{Message: missingResponsesReasoningItem, Kind: ToolOutcomeUnknown},
 					},
 				},
 				Parts: []MessagePart{{
@@ -386,8 +415,23 @@ func TestNativeRetryStripsPoisonedSignaturesAndResumesReadOnlyProgressInPlace(t 
 	}
 }
 
-type MessageErrorError struct {
-	msg string
+func TestRunnerThinkingSignatureErrorRecognizesOnlyMissingResponsesReasoningItems(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		msg  string
+		want bool
+	}{
+		{"relay error", missingResponsesReasoningItem, true},
+		{"structured error", `{"error":{"message":"Item with id 'rs_test456' not found."}}`, true},
+		{"missing model", "HTTP 404: The model was not found", false},
+		{"missing tool call", strings.ReplaceAll(missingResponsesReasoningItem, "rs_test123", "fc_test123"), false},
+		{"unrelated not found", "HTTP 404: Item with id 'rs_test123' was processed. The model was not found.", false},
+		{"empty reasoning id", "HTTP 404: Item with id 'rs_' not found.", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isThinkingSignatureErrorText(tt.msg); got != tt.want {
+				t.Errorf("isThinkingSignatureErrorText(%q) = %v; want %v", tt.msg, got, tt.want)
+			}
+		})
+	}
 }
-
-func (e *MessageErrorError) Error() string { return e.msg }

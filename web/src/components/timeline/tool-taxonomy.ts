@@ -79,6 +79,10 @@ export function isQuestionTool(tool: string): boolean {
   return QUESTION_TOOLS.has(lower(tool));
 }
 
+export function isSkillTool(tool: string): boolean {
+  return lower(tool) === "skill";
+}
+
 export function isComputerTool(tool: string): boolean {
   return lower(tool) === "hoxi_computer";
 }
@@ -144,7 +148,7 @@ export function kiloToolIconName(tool: string): IconName {
     return "window-cursor";
   if (isTodoTool(name)) return "checklist";
   if (isTaskTool(name)) return "task";
-  if (name === "skill") return "brain";
+  if (isSkillTool(name)) return "brain";
   if (name === "plan_consent") return "checklist";
   if (isQuestionTool(name) || name === "agent_report") return "bubble-5";
   if (isImageGenTool(name)) return "photo";
@@ -181,7 +185,7 @@ export function formatToolDisplayName(tool: string, part?: ToolPart): string {
   if (name === "call_mcp_tool" || name === "mcp_call_tool" || name === "mcp_list_tools" || name.startsWith("mcp__")) {
     return t("toolCard.actionMcp");
   }
-  if (name === "skill") return t("toolCard.actionSkill");
+  if (isSkillTool(name)) return t("toolCard.actionSkill");
   if (isShellTool(name)) return t("toolCard.actionShell");
   if (isTodoTool(name)) return t("toolCard.actionTodo");
   if (isTaskTool(name)) return t("toolCard.actionSubagent");

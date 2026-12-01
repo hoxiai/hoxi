@@ -1,6 +1,14 @@
 part of 'hoxi_workspace_adapter.dart';
 
+typedef HoxiSessionSnapshot = ({List<AiDevSession> sessions, bool isComplete});
+
 extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
+  /// Also reports whether absences can be trusted when reconciling cached tasks.
+  Future<HoxiSessionSnapshot> getSessionSnapshot({
+    required bool recentOnly,
+    Duration window = HoxiWorkspaceAdapter.defaultRecentSessionWindow,
+  }) => _loadSessions(recentOnly: recentOnly, recentWindow: window);
+
   /// Converts an externally fetched session list and registers its session references.
   List<AiDevSession> registerSessionList(
     Map<dynamic, dynamic> body, {
@@ -297,7 +305,7 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
     return rt == 'native' || rt == 'opencode' || rt == 'codex';
   }
 
-  Future<List<AiDevSession>> _fetchSessionsInternal({
+  Future<HoxiSessionSnapshot> _fetchSessionsInternal({
     int? projectId,
     bool recentOnly = false,
     Duration recentWindow = HoxiWorkspaceAdapter.defaultRecentSessionWindow,
@@ -328,24 +336,28 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
     final projectResults = await Future.wait(
       dirTasks.map((task) async {
         try {
-          final results = await Future.wait<dynamic>([
+          final (response, statusMap) = await (
             _apiClient.get<dynamic>(
               '/api/hoxi/sessions',
               queryParameters: {'directory': task.dir},
             ),
             _fetchSessionStatuses(task.dir),
-          ]);
+          ).wait;
+          final data = response.data;
+          if (data is! List) return null;
           return (
             proj: task.proj,
             dir: task.dir,
-            res: results[0] as dynamic,
-            statusMap: results[1] as Map<String, String>?,
+            items: data,
+            statusMap: statusMap,
           );
         } catch (_) {
           return null;
         }
       }),
     );
+    var isComplete =
+        dirTasks.isNotEmpty && projectResults.every((p) => p != null);
 
     final rawItems =
         <
@@ -363,24 +375,24 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
         >[];
     final hotWorktreeDirs = <String>{};
 
-    for (final item
-        in projectResults.whereType<
-          ({
-            CodeProject proj,
-            String dir,
-            dynamic res,
-            Map<String, String>? statusMap,
-          })
-        >()) {
+    for (final item in projectResults) {
+      if (item == null) continue;
       if (item.statusMap case final statusMap?) {
         statusByDir[item.dir] = statusMap;
       }
-      final list = item.res.data is List ? (item.res.data as List) : const [];
       var projectWorktreeRank = 0;
-      for (final raw in list.whereType<Map>()) {
+      for (final raw in item.items) {
+        if (raw is! Map || raw['id'] is! String) {
+          isComplete = false;
+          continue;
+        }
         final map = raw.cast<String, dynamic>();
-        final hoxiId = (map['id'] ?? '').toString().trim();
-        if (hoxiId.isEmpty) continue;
+        final hoxiId = (map['id'] as String).trim();
+        final awaitingReply = map['awaitingReply'];
+        if (hoxiId.isEmpty || (awaitingReply != null && awaitingReply is! bool)) {
+          isComplete = false;
+          continue;
+        }
         final parentHoxiId =
             (map['parentID'] ?? map['parentId'] ?? '').toString().trim();
         final timeMap = map['time'] is Map
@@ -646,7 +658,7 @@ extension HoxiSessionListAdapter on HoxiWorkspaceAdapter {
           b.updatedAt ?? b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
       return bTime.compareTo(aTime);
     });
-    return sessions;
+    return (sessions: sessions, isComplete: isComplete);
   }
 
   Future<void> _syncSessionRuntime(

@@ -270,11 +270,14 @@ mixin _AiWorkspaceHoxiActions
     return prefix.isEmpty ? latestBase : [...prefix, ...latestBase];
   }
 
-  Future<bool> hasPendingPromptForSession(int sessionId) async {
-    final nodeRequest = NodeRequestGuard(_repo);
-    if (!nodeRequest.node.isHoxi) return false;
+  Future<bool> hasPendingPromptForSession(
+    int sessionId, {
+    ActiveNodeContext? node,
+  }) async {
+    final activeNode = node ?? NodeRequestGuard(_repo).node;
+    if (!activeNode.isHoxi) return false;
     final rec = await HoxiPendingPromptStore.getForSession(
-      nodeKey: _activeNodeKey(nodeRequest.node),
+      nodeKey: _activeNodeKey(activeNode),
       sessionId: sessionId,
     );
     return rec != null;

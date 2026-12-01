@@ -252,7 +252,7 @@ export const models = {
   defaultModelDesc: "Primary model used when starting a new session",
   smallModelTitle: "Small Model",
   smallModelDesc:
-    "Session titles, summaries and lightweight tasks",
+    "Session titles, Git commit messages, prompt polish, and lightweight tasks",
   compactionModelTitle: "Context Compaction Model",
   compactionModelDesc:
     "Automatic compaction first tries the current model’s cache. A separate summary goes to the model selected here. If unset, Hoxi uses the small model or an economy model from the current provider. It can retry with the current session model.",
@@ -404,11 +404,6 @@ export const models = {
   detailCreditMultiplier: "Credit Multiplier",
   detailStatus: "Status",
   sourceBuiltInFree: "OpenCode Free",
-  commitModelTitle: "Git Commit Message Model",
-  commitModelDesc:
-    "Generates Git commit messages",
-  commitModelFollowSmallOption: "Follow Small Model (Recommended)",
-  commitModelNoneOption: "Local Rule Only",
   reasoningUnsupported: "Fixed / Non-reasoning",
   effortAuto: "Auto",
   effortLow: "Low",

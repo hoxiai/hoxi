@@ -5,7 +5,13 @@
 // source as a hardcoded UI string, and test assertions are no exception.
 import { formatCompletedDurationSeconds } from "../components/timeline/duration-label";
 import { dictionaries, setLocale } from "../i18n";
-import { formatCompactNumber, formatExactNumber, formatUsd } from "../i18n/format";
+import {
+  formatCompactNumber,
+  formatExactDateTime,
+  formatExactNumber,
+  formatSimpleDateTime,
+  formatUsd,
+} from "../i18n/format";
 import {
   formatCompactTokenCount,
   formatQuotaResetTime,
@@ -137,6 +143,21 @@ describe("locale-aware compact units", () => {
     assertEqual(codexStatus?.quota?.secondary?.remainingPercent, 60);
     assertEqual(getLocalCLIStatusForProvider("gemini-antigravity"), undefined);
     setLocalCLIStatusItems([]);
+  });
+
+  it("formats simple and exact date-times consistently across same-year and cross-year inputs", () => {
+    const nowMs = new Date(2026, 11, 1, 10, 35, 0).getTime();
+    const sameYearMs = new Date(2026, 11, 1, 9, 5, 42).getTime();
+    const crossYearMs = new Date(2025, 11, 30, 18, 10, 7).getTime();
+
+    assertEqual(formatSimpleDateTime(sameYearMs, nowMs), "12-01 09:05");
+    assertEqual(formatSimpleDateTime(Math.floor(sameYearMs / 1000), nowMs), "12-01 09:05");
+    assertEqual(formatSimpleDateTime(crossYearMs, nowMs), "2025-12-30 18:10");
+    assertEqual(formatSimpleDateTime(0, nowMs), "");
+    assertEqual(formatSimpleDateTime(undefined, nowMs), "");
+    assertEqual(formatExactDateTime(sameYearMs), "2026-12-01 09:05:42");
+    assertEqual(formatExactDateTime(crossYearMs), "2025-12-30 18:10:07");
+    assertEqual(formatExactDateTime(0), "");
   });
 
   it("rounds completed duration summaries >= 10s to whole seconds cleanly", () => {

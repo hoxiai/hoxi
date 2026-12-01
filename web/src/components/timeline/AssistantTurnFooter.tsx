@@ -17,6 +17,7 @@ import {
 } from "../../store/workspace";
 import { Icon } from "../icons";
 import { t } from "../../i18n";
+import { formatExactDateTime, formatSimpleDateTime } from "../../i18n/format";
 import { ActionIconButton } from "./tool-card-helpers";
 import {
   collectCycleChangedFiles,
@@ -257,6 +258,15 @@ export function AssistantTurnFooter(props: {
     );
   });
 
+  const timestampMs = createMemo(() => {
+    const summary = cycleSummary();
+    if (!summary) return 0;
+    return summary.completed || summary.created || 0;
+  });
+
+  const timestampLabel = createMemo(() => formatSimpleDateTime(timestampMs()));
+  const timestampTitle = createMemo(() => formatExactDateTime(timestampMs()));
+
   const copyResponse = async () => {
     const text = cycleSummary()?.finalText;
     if (!text) return;
@@ -319,7 +329,9 @@ export function AssistantTurnFooter(props: {
             !isTurnExecuting() &&
             (summary().changedFiles.length > 0 ||
               summary().finalText.length > 0 ||
+              summary().toolCount > 0 ||
               hasTelemetry() ||
+              (Boolean(summary().completed) && Boolean(timestampLabel())) ||
               showTruncatedControls())
           }
         >
@@ -405,6 +417,15 @@ export function AssistantTurnFooter(props: {
                       />
                     </Show>
                   </div>
+                </Show>
+
+                <Show when={timestampLabel()}>
+                  <span
+                    class="font-mono text-[12px] tabular-nums text-[var(--text-faint)]"
+                    title={timestampTitle()}
+                  >
+                    {timestampLabel()}
+                  </span>
                 </Show>
               </div>
             </div>
