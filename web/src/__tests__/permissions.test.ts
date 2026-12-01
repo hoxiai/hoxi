@@ -423,12 +423,12 @@ describe("session kind grant", () => {
     assertEqual(isSSHGrantClass("dir-delete"), false);
     assertEqual(grantClassLabel("ssh:203.0.113.57").includes("203.0.113.57"), true);
     assertEqual(grantClassLabel("ssh-profile:staging-1").includes("staging-1"), true);
-    const sibDir = "/Users/u/code/hoxi/shopark";
+    const sibDir = "/Users/u/code/hoxi/sibling-app";
     assertEqual(isWorkspaceDirGrantClass(`workspace-dir:${sibDir}`), true);
     assertEqual(isWorkspaceDirGrantClass("workspace-dir:"), false);
     assertEqual(isWorkspaceDirGrantClass("dir-delete"), false);
     assertEqual(workspaceDirGrantPath(`workspace-dir:${sibDir}`), sibDir);
-    assertEqual(workspaceDirGrantName(`workspace-dir:${sibDir}`), "shopark");
+    assertEqual(workspaceDirGrantName(`workspace-dir:${sibDir}`), "sibling-app");
     const wsLabel = grantClassLabel(`workspace-dir:${sibDir}`);
     assertEqual(wsLabel.includes(sibDir) && !wsLabel.includes("workspace-dir:"), true);
   });
@@ -441,7 +441,7 @@ describe("session kind grant", () => {
         tool: "edit",
         externalDirectory: true,
         externalEditScope: "isolated_workspace_folder",
-        filepath: "/Users/u/code/hoxi/shopark/admin/src/hooks/useUser.ts",
+        filepath: "/Users/u/code/hoxi/sibling-app/admin/src/hooks/useUser.ts",
       },
     });
     assertEqual(extSibEdit.code, "external_workspace_folder_edit");

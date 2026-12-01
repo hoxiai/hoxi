@@ -3,7 +3,7 @@
 package app
 
 /*
-#cgo LDFLAGS: -framework Cocoa -framework WebKit -framework CoreGraphics
+#cgo LDFLAGS: -framework Cocoa -framework WebKit -framework CoreGraphics -framework UniformTypeIdentifiers
 
 void hoxi_primary_screen_work_area(int* outWidth, int* outHeight);
 void hoxi_window_observer_start(void);

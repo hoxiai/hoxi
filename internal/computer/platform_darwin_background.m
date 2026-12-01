@@ -156,13 +156,36 @@ static NSDictionary *hoxiFindTargetWindow(pid_t pid, NSString *wanted, NSDiction
  return window;
 }
 
-static BOOL hoxiFocusedElementIsSecure(AXUIElementRef root) {
- id focused = hoxiAXValue(root, kAXFocusedUIElementAttribute);
- if (!focused) return NO;
- AXUIElementRef el = (__bridge AXUIElementRef)focused;
+static BOOL hoxiElementIsSecure(AXUIElementRef el) {
+ if (!el) return NO;
  NSString *subrole = hoxiShortText(hoxiAXValue(el, kAXSubroleAttribute), 80);
  NSString *role = hoxiShortText(hoxiAXValue(el, kAXRoleAttribute), 80);
  return [subrole isEqualToString:@"AXSecureTextField"] || [role isEqualToString:@"AXSecureTextField"];
+}
+
+static BOOL hoxiFocusedElementIsSecure(AXUIElementRef root) {
+ id focused = hoxiAXValue(root, kAXFocusedUIElementAttribute);
+ if (!focused) return NO;
+ return hoxiElementIsSecure((__bridge AXUIElementRef)focused);
+}
+
+static BOOL hoxiElementIsTextInput(AXUIElementRef el) {
+ if (!el || hoxiElementIsSecure(el)) return NO;
+ NSString *role = hoxiShortText(hoxiAXValue(el, kAXRoleAttribute), 80);
+ if (hoxiIsTextInputRole(role)) return YES;
+ if ([role isEqualToString:@"AXWebArea"] || [role isEqualToString:@"AXGroup"]) {
+  Boolean settable = false;
+  if (AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute, &settable) == kAXErrorSuccess && settable) {
+   return YES;
+  }
+ }
+ return NO;
+}
+
+static BOOL hoxiFocusedElementIsTextInput(AXUIElementRef root) {
+ id focused = hoxiAXValue(root, kAXFocusedUIElementAttribute);
+ if (!focused) return NO;
+ return hoxiElementIsTextInput((__bridge AXUIElementRef)focused);
 }
 
 NSDictionary *hoxiSemanticInput(NSDictionary *payload) {
@@ -320,6 +343,30 @@ static BOOL hoxiPostUnicodeTextBackground(pid_t pid, NSString *wanted, NSString 
  return YES;
 }
 
+static BOOL hoxiPostBackgroundClick(pid_t pid, int64_t wid, NSString *wanted, CGPoint pt, CGMouseButton b, int count) {
+ CGEventType downType = b == kCGMouseButtonRight ? kCGEventRightMouseDown : b == kCGMouseButtonCenter ? kCGEventOtherMouseDown : kCGEventLeftMouseDown;
+ CGEventType upType = b == kCGMouseButtonRight ? kCGEventRightMouseUp : b == kCGMouseButtonCenter ? kCGEventOtherMouseUp : kCGEventLeftMouseUp;
+ for (int i = 1; i <= count; i++) {
+  if (!hoxiWindowAlive(pid, wanted)) return NO;
+  CGEventRef down = CGEventCreateMouseEvent(NULL, downType, pt, b);
+  CGEventRef up = CGEventCreateMouseEvent(NULL, upType, pt, b);
+  if (down) {
+   CGEventSetIntegerValueField(down, kCGMouseEventClickState, i);
+   hoxiTagBackgroundWindow(down, wid);
+   CGEventPostToPid(pid, down);
+   CFRelease(down);
+  }
+  if (up) {
+   CGEventSetIntegerValueField(up, kCGMouseEventClickState, i);
+   hoxiTagBackgroundWindow(up, wid);
+   CGEventPostToPid(pid, up);
+   CFRelease(up);
+  }
+  usleep(20000);
+ }
+ return YES;
+}
+
 NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
  pid_t pid = [payload[@"pid"] intValue];
  NSString *wanted = payload[@"windowID"];
@@ -351,26 +398,9 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
   CGPoint pt = CGPointMake([bounds[@"x"] doubleValue] + [action[@"x"] doubleValue], [bounds[@"y"] doubleValue] + [action[@"y"] doubleValue]);
   NSString *button = action[@"button"];
   CGMouseButton b = [button isEqualToString:@"right"] ? kCGMouseButtonRight : [button isEqualToString:@"middle"] ? kCGMouseButtonCenter : kCGMouseButtonLeft;
-  CGEventType downType = b == kCGMouseButtonRight ? kCGEventRightMouseDown : b == kCGMouseButtonCenter ? kCGEventOtherMouseDown : kCGEventLeftMouseDown;
-  CGEventType upType = b == kCGMouseButtonRight ? kCGEventRightMouseUp : b == kCGMouseButtonCenter ? kCGEventOtherMouseUp : kCGEventLeftMouseUp;
   int count = MAX(1, [action[@"clickCount"] intValue]);
-  for (int i = 1; i <= count; i++) {
-   if (!hoxiWindowAlive(pid, wanted)) return hoxiFailure(@"window_resized_or_closed");
-   CGEventRef down = CGEventCreateMouseEvent(NULL, downType, pt, b);
-   CGEventRef up = CGEventCreateMouseEvent(NULL, upType, pt, b);
-   if (down) {
-    CGEventSetIntegerValueField(down, kCGMouseEventClickState, i);
-    hoxiTagBackgroundWindow(down, wid);
-    CGEventPostToPid(pid, down);
-    CFRelease(down);
-   }
-   if (up) {
-    CGEventSetIntegerValueField(up, kCGMouseEventClickState, i);
-    hoxiTagBackgroundWindow(up, wid);
-    CGEventPostToPid(pid, up);
-    CFRelease(up);
-   }
-   usleep(20000);
+  if (!hoxiPostBackgroundClick(pid, wid, wanted, pt, b, count)) {
+   return hoxiFailure(@"window_resized_or_closed");
   }
   return @{};
  }
@@ -398,6 +428,9 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
   NSDictionary *element = payload[@"element"];
   BOOL hasElementTarget = [op isEqualToString:@"type"] && [element isKindOfClass:NSDictionary.class] &&
                           [element[@"role"] isKindOfClass:NSString.class] && [(NSString *)element[@"role"] length] > 0;
+  BOOL targetIsTextInput = NO;
+  BOOL confirmedFocused = NO;
+  BOOL didClick = NO;
   if (hasElementTarget) {
    if (!axWindow) {
     CFRelease(root);
@@ -428,10 +461,11 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
     CFRelease(root);
     return hoxiFailure(@"element_changed_requires_observation");
    }
+   targetIsTextInput = hoxiElementIsTextInput(finder.matched);
    AXError focusErr = AXUIElementSetAttributeValue(finder.matched, kAXFocusedAttribute, kCFBooleanTrue);
    usleep(25000);
    id isFocusedVal = hoxiAXValue(finder.matched, kAXFocusedAttribute);
-   BOOL confirmedFocused = ([isFocusedVal isKindOfClass:NSNumber.class] && [isFocusedVal boolValue]);
+   confirmedFocused = ([isFocusedVal isKindOfClass:NSNumber.class] && [isFocusedVal boolValue]);
    if (!confirmedFocused) {
     id focusedEl = hoxiAXValue(root, kAXFocusedUIElementAttribute);
     confirmedFocused = (focusedEl != nil && CFEqual((__bridge CFTypeRef)focusedEl, finder.matched));
@@ -441,6 +475,29 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
     CFRelease(root);
     return hoxiFailure(@"background_input_unsupported");
    }
+  } else if ([op isEqualToString:@"type"]) {
+   BOOL hasPointTarget = [action[@"pointProvided"] boolValue] ||
+                         [action[@"x"] doubleValue] > 0.0 ||
+                         [action[@"y"] doubleValue] > 0.0;
+   if (hasPointTarget) {
+    CGPoint pt = CGPointMake([bounds[@"x"] doubleValue] + [action[@"x"] doubleValue],
+                             [bounds[@"y"] doubleValue] + [action[@"y"] doubleValue]);
+    AXUIElementRef hitEl = NULL;
+    if (AXUIElementCopyElementAtPosition(root, (float)pt.x, (float)pt.y, &hitEl) == kAXErrorSuccess && hitEl) {
+     BOOL hitSecure = hoxiElementIsSecure(hitEl);
+     CFRelease(hitEl);
+     if (hitSecure) {
+      CFRelease(root);
+      return hoxiFailure(@"secure_field_requires_manual_input");
+     }
+    }
+    if (!hoxiPostBackgroundClick(pid, wid, wanted, pt, kCGMouseButtonLeft, 1)) {
+     CFRelease(root);
+     return hoxiFailure(@"window_resized_or_closed");
+    }
+    didClick = YES;
+    usleep(25000);
+   }
   }
   if (hoxiFocusedElementIsSecure(root)) {
    CFRelease(root);
@@ -448,8 +505,23 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
   }
   if ([op isEqualToString:@"type"]) {
    if ([action[@"clear"] boolValue]) {
+    BOOL canClear = hasElementTarget
+                        ? (targetIsTextInput && (confirmedFocused || hoxiFocusedElementIsTextInput(root)))
+                        : hoxiFocusedElementIsTextInput(root);
+    if (!canClear) {
+     CFRelease(root);
+     return hoxiFailure(didClick ? @"type_target_focus_changed" : @"background_input_unsupported");
+    }
+    if (!hoxiWindowAlive(pid, wanted)) {
+     CFRelease(root);
+     return hoxiFailure(@"window_resized_or_closed");
+    }
     hoxiPostKeyToPid(pid, 0, kCGEventFlagMaskCommand);
     usleep(25000);
+    if (!hoxiWindowAlive(pid, wanted)) {
+     CFRelease(root);
+     return hoxiFailure(@"window_resized_or_closed");
+    }
     hoxiPostKeyToPid(pid, 51, 0);
     usleep(25000);
    }
@@ -459,6 +531,10 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
    }
    if (trailingKey.length > 0) {
     usleep(20000);
+    if (!hoxiWindowAlive(pid, wanted)) {
+     CFRelease(root);
+     return hoxiFailure(@"window_resized_or_closed");
+    }
     hoxiPostKeyToPid(pid, trailingCode, hoxiKeyFlags(payload[@"key"]));
    }
   } else {

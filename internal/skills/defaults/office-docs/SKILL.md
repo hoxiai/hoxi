@@ -9,7 +9,7 @@ metadata:
 
 # Office & PDF 文档工作流技能 (`office-docs`)
 
-`office-docs` 为 Hoxi Work 与 Hoxi Code 提供开箱即用、零外部运行时依赖的 **PDF、Excel (`.xlsx` / `.xls` / `.ods` / `.csv` / `.tsv`)、Word (`.docx`)、PPT (`.pptx`)** 读取、拆解、生成与单元格级修改能力。
+`office-docs` 为 Hoxi Work 与 Hoxi 提供开箱即用、零外部运行时依赖的 **PDF、Excel (`.xlsx` / `.xls` / `.ods` / `.csv` / `.tsv`)、Word (`.docx`)、PPT (`.pptx`)** 读取、拆解、生成与单元格级修改能力。
 
 ---
 

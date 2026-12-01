@@ -2,7 +2,7 @@ import '../models/code_git_review.dart';
 import 'hoxi_diff_line_counts.dart';
 
 export 'hoxi_diff_line_counts.dart'
-    show HoxiTurnFileChange, countNetTextDiffLines;
+    show HoxiTurnFileChange, countNetTextDiffLines, parseApplyPatchChanges;
 
 /// 从会话消息轮次中提取编辑过的文件集合与单轮净变更统计（对齐 PC 端 `tool-card-state.ts` 与服务端 `session_diff.go`）
 class HoxiSessionDiffScope {
@@ -241,6 +241,9 @@ class HoxiSessionDiffScope {
       final norm = normNonScratch(raw.path);
       if (norm.isEmpty || !raw.hasChange) return;
       touched.add(norm);
+      final normMovedFrom = normNonScratch(raw.movedFrom);
+      final movedFrom =
+          normMovedFrom.isNotEmpty && normMovedFrom != norm ? normMovedFrom : null;
       final candidate = HoxiTurnFileChange(
         path: norm,
         worktreeStatus: raw.worktreeStatus,
@@ -249,15 +252,19 @@ class HoxiSessionDiffScope {
         before: raw.before,
         after: raw.after,
         fullSnapshot: raw.fullSnapshot,
+        movedFrom: movedFrom,
       );
       final prev = byFile[norm];
       if (prev == null) {
         byFile[norm] = candidate;
         return;
       }
+      final mergedMovedFrom = candidate.movedFrom ?? prev.movedFrom;
       final status = prev.worktreeStatus == 'A' && candidate.worktreeStatus != 'D'
           ? 'A'
-          : candidate.worktreeStatus;
+          : (prev.worktreeStatus == 'R' && candidate.worktreeStatus == 'M'
+              ? 'R'
+              : candidate.worktreeStatus);
       final contiguous = prev.fullSnapshot &&
           candidate.fullSnapshot &&
           prev.before != null &&
@@ -266,7 +273,7 @@ class HoxiSessionDiffScope {
           candidate.after != null &&
           prev.after == candidate.before;
       if (contiguous) {
-        if (prev.before == candidate.after) {
+        if (prev.before == candidate.after && mergedMovedFrom == null) {
           byFile.remove(norm);
           fallbackTouched.remove(norm);
           return;
@@ -281,6 +288,7 @@ class HoxiSessionDiffScope {
             before: prev.before,
             after: candidate.after,
             fullSnapshot: true,
+            movedFrom: mergedMovedFrom,
           );
           return;
         }
@@ -293,6 +301,7 @@ class HoxiSessionDiffScope {
         before: prev.before ?? candidate.before,
         after: candidate.after ?? prev.after,
         fullSnapshot: false,
+        movedFrom: mergedMovedFrom,
       );
     }
 
@@ -317,19 +326,23 @@ class HoxiSessionDiffScope {
           if (item is! Map) continue;
           final rel = (item['relativePath'] ?? '').toString().trim();
           final abs = (item['filePath'] ?? '').toString().trim();
+          final movePath = (item['movePath'] ?? '').toString().trim();
           final rawPath = (rel.isNotEmpty && !rel.startsWith('..'))
               ? rel
-              : (abs.isNotEmpty
-                  ? abs
-                  : (item['file'] ?? item['path'] ?? '').toString().trim());
+              : (movePath.isNotEmpty
+                  ? movePath
+                  : (abs.isNotEmpty
+                      ? abs
+                      : (item['file'] ?? item['path'] ?? '').toString().trim()));
           if (rawPath.isEmpty) continue;
           final before = item['before'] is String ? item['before'] as String : null;
           final after = item['after'] is String ? item['after'] as String : null;
           final diff = item['diff'] is String ? item['diff'] as String : null;
           final type = (item['type'] ?? '').toString().toLowerCase();
+          final isMove = type == 'move' || movePath.isNotEmpty;
           final rawAdds = item['additions'];
           final rawDels = item['deletions'];
-          final hasPayload = type.isNotEmpty || diff != null ||
+          final hasPayload = type.isNotEmpty || isMove || diff != null ||
               before != null || after != null || rawAdds is num || rawDels is num;
           if (!hasPayload) {
             addTo(fallbackTouched, rawPath);
@@ -340,12 +353,15 @@ class HoxiSessionDiffScope {
           final counts = countToolDiffLines(patch: diff, before: before, after: after);
           recordChange(HoxiTurnFileChange(
             path: rawPath,
-            worktreeStatus: type == 'add' ? 'A' : (type == 'delete' ? 'D' : 'M'),
+            worktreeStatus: type == 'add'
+                ? 'A'
+                : (type == 'delete' ? 'D' : (isMove ? 'R' : 'M')),
             additions: rawAdds is num ? rawAdds.toInt() : counts.additions,
             deletions: rawDels is num ? rawDels.toInt() : counts.deletions,
             before: before,
             after: after,
             fullSnapshot: before != null && after != null,
+            movedFrom: isMove && abs.isNotEmpty ? abs : null,
           ));
         }
         if (inspectedAny) return true;
@@ -595,7 +611,7 @@ class HoxiSessionDiffScope {
         if (normMatch.isNotEmpty) covered.add(normMatch);
         out.add(CodeGitFile(
           path: match.path,
-          oldPath: match.oldPath,
+          oldPath: match.oldPath.isNotEmpty ? match.oldPath : (change.movedFrom ?? ''),
           workspacePath: match.workspacePath,
           indexStatus: match.indexStatus,
           worktreeStatus: match.worktreeStatus,
@@ -608,7 +624,7 @@ class HoxiSessionDiffScope {
       } else {
         out.add(CodeGitFile(
           path: change.path,
-          oldPath: '',
+          oldPath: change.movedFrom ?? '',
           workspacePath: change.path,
           indexStatus: ' ',
           worktreeStatus: change.worktreeStatus,

@@ -378,4 +378,75 @@ void main() {
       expect(legacyNullTurn.completedTurnDiffDeletions, 1);
     },
   );
+
+  test(
+    'counts EOF trailing newline and pure CRLF/LF changes and keeps pure renames and empty add/delete patches',
+    () {
+      expect(
+        countNetTextDiffLines('a\nb', 'a\nb\n'),
+        (additions: 1, deletions: 1),
+      );
+      expect(
+        countNetTextDiffLines('a\nb\n', 'a\nb'),
+        (additions: 1, deletions: 1),
+      );
+      expect(
+        countNetTextDiffLines('a\r\nb\r\n', 'a\nb\n'),
+        (additions: 2, deletions: 2),
+      );
+      expect(
+        countNetTextDiffLines('a\r\nb\r\n', 'a\nb\nc\n'),
+        (additions: 1, deletions: 0),
+      );
+
+      const patch =
+          '*** Begin Patch\n'
+          '*** Add File: src/empty_added.txt\n'
+          '*** Delete File: src/empty_deleted.txt\n'
+          '*** Update File: src/old_name.dart\n'
+          '*** Move to: src/new_name.dart\n'
+          '*** End Patch\n';
+      final parsed = parseApplyPatchChanges(patch);
+      expect(parsed, hasLength(3));
+      expect(parsed[0].path, 'src/empty_added.txt');
+      expect(parsed[0].worktreeStatus, 'A');
+      expect(parsed[1].path, 'src/empty_deleted.txt');
+      expect(parsed[1].worktreeStatus, 'D');
+      expect(parsed[2].path, 'src/new_name.dart');
+      expect(parsed[2].worktreeStatus, 'R');
+      expect(parsed[2].movedFrom, 'src/old_name.dart');
+
+      final scope = HoxiSessionDiffScope.fromLatestTurn(
+        [
+          _userTurn('u1'),
+          _editTurn('a1', [
+            {
+              'type': 'tool',
+              'tool': 'apply_patch',
+              'state': {
+                'status': 'completed',
+                'input': {'patch': patch},
+                'metadata': const <String, dynamic>{},
+              },
+            },
+          ]),
+        ],
+        projectDir: '/repo',
+        worktreeDir: '/repo',
+      );
+      final files = scope.filterTurnFiles(
+        const [],
+        projectDir: '/repo',
+        worktreeDir: '/repo',
+      );
+      expect(
+        files.map((f) => '${f.worktreeStatus}:${f.oldPath}->${f.path}').toList(),
+        [
+          'A:->src/empty_added.txt',
+          'D:->src/empty_deleted.txt',
+          'R:src/old_name.dart->src/new_name.dart',
+        ],
+      );
+    },
+  );
 }

@@ -218,7 +218,7 @@ export async function runBrowserTest(): Promise<string[]> {
   // Isolated worktree edit to configured sibling workspace folder offers workspace-dir session grant
   const sibEl = document.createElement("div");
   document.body.appendChild(sibEl);
-  const sibRoot = "/Users/hugh/code/hoxi/shopark";
+  const sibRoot = "/Users/dev/code/hoxi/sibling-app";
   const disposeSib = render(() => <ApprovalGateCard request={{
     id: "per_rnr_sib_edit",
     sessionID: "ses_patch",
@@ -237,7 +237,7 @@ export async function runBrowserTest(): Promise<string[]> {
   }} />, sibEl);
   await frame();
   check(sibEl.textContent?.includes(t("approval.reasonExternalWorkspaceFolderEdit")), "missing isolated sibling edit reason");
-  check(buttonLabels(sibEl).includes(t("approval.allowSessionWorkspaceDir", { name: "shopark" })), "missing workspace-dir grant button");
+  check(buttonLabels(sibEl).includes(t("approval.allowSessionWorkspaceDir", { name: "sibling-app" })), "missing workspace-dir grant button");
   check(!buttonLabels(sibEl).includes(t("approval.allowSessionToolCall")), "must not show broken exact-call always button");
   check(Array.from(sibEl.querySelectorAll("li")).some((row) => row.textContent?.includes(sibRoot)), "missing workspace-dir scope path");
   disposeSib(); sibEl.remove();
@@ -290,11 +290,11 @@ export async function runBrowserTest(): Promise<string[]> {
     await frame();
     if (grantable) {
       check(pEl.textContent?.includes(t("approval.patchOutsideWorktreeWorkspaceFolder")), "grantable sibling patch missing grantable reason");
-      check(buttonLabels(pEl).includes(t("approval.allowSessionWorkspaceDir", { name: "shopark" })), "grantable sibling patch missing grant button");
+      check(buttonLabels(pEl).includes(t("approval.allowSessionWorkspaceDir", { name: "sibling-app" })), "grantable sibling patch missing grant button");
     } else {
       check(pEl.textContent?.includes(t("approval.reasonExternalWorkspaceFolderEdit")), "non-grantable sibling patch missing accurate reason");
       check(!pEl.textContent?.includes(t("approval.patchOutsideWorktreeWorkspaceFolder")), "non-grantable sibling patch must not promise grant button below");
-      check(!buttonLabels(pEl).includes(t("approval.allowSessionWorkspaceDir", { name: "shopark" })), "non-grantable sibling patch must not show grant button");
+      check(!buttonLabels(pEl).includes(t("approval.allowSessionWorkspaceDir", { name: "sibling-app" })), "non-grantable sibling patch must not show grant button");
     }
     disposeP(); pEl.remove();
   }

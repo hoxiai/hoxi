@@ -234,6 +234,27 @@ func TestBackgroundOnlyModeNeverActivatesForeground(t *testing.T) {
 		t.Fatalf("expected clean background_mode_requires_foreground refusal, got %+v err=%v fg=%d", receipt2, err, d.inputs)
 	}
 
+	// Post-click focus verification failure on coordinate type(clear=true) marks uncertain and never falls back to foreground.
+	snapFocus, err := s.Observe(context.Background(), scope, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.bgErr = errors.New("type_target_focus_changed")
+	receiptFocus, err := s.ExecuteAndObserve(context.Background(), scope, Action{
+		Action:        "type",
+		ObservationID: snapFocus.ObservationID,
+		WindowID:      "one",
+		X:             40,
+		Y:             40,
+		PointProvided: true,
+		Text:          "replace",
+		Clear:         true,
+	}, false, false)
+	if err == nil || !strings.Contains(err.Error(), "type_target_focus_changed") || receiptFocus.InputStatus != "uncertain" || d.inputs != 0 {
+		t.Fatalf("expected uncertain refusal when background clear focus is not a text input: receipt=%+v err=%v fg=%d", receiptFocus, err, d.inputs)
+	}
+	d.bgErr = nil
+
 	// Backend without BackgroundBackend (e.g. Windows non-UIA action) also refuses cleanly without touching foreground.
 	plainService, plainFake, plainScope := desktopFixture(t)
 	if err := plainService.SetExecutionMode(plainScope, ExecutionModeBackground); err != nil {

@@ -99,6 +99,10 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 	}
 	taskID := strings.TrimSpace(in.TaskID)
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return TaskItem{}, context.Canceled
+	}
 	if s.loadErr != nil {
 		s.mu.Unlock()
 		return TaskItem{}, s.loadErr
@@ -108,7 +112,7 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 		s.mu.Unlock()
 		return TaskItem{}, ErrTaskNotFound
 	}
-	if item.Status == StatusRunning || s.approving[taskID] {
+	if item.Status == StatusRunning || s.approving[taskID] || s.running[taskID] != nil {
 		s.mu.Unlock()
 		return TaskItem{}, ErrTaskBusy
 	}
@@ -163,19 +167,24 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 
 	s.mu.Lock()
 	delete(s.approving, taskID)
+	if s.closed {
+		s.mu.Unlock()
+		return TaskItem{}, context.Canceled
+	}
 	cur, ok := s.tasks[taskID]
 	if !ok {
 		s.mu.Unlock()
 		return TaskItem{}, ErrTaskNotFound
 	}
-	if cur.Status == StatusRunning {
+	if cur.Status == StatusRunning || s.running[taskID] != nil {
 		s.mu.Unlock()
 		return TaskItem{}, ErrTaskBusy
 	}
 	now := s.now().UnixMilli()
 	prevTask := cloneTask(cur)
 	runCtx, cancel := context.WithCancel(context.Background())
-	s.running[taskID] = cancel
+	runHandle := &activeRun{cancel: cancel}
+	s.running[taskID] = runHandle
 	delete(s.externalRuns, taskID)
 	cur.SessionID = sid
 	cur.ReadOnlyPaths = cloneStringSlice(readOnlyPaths)
@@ -198,18 +207,28 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 			prevTask.SessionID = sid
 			s.tasks[taskID] = prevTask
 			s.indexTaskSessionLocked(taskID, latest.SessionID, sid)
-			delete(s.running, taskID)
+			if s.running[taskID] == runHandle {
+				delete(s.running, taskID)
+			}
 		}
 		s.mu.Unlock()
 		return TaskItem{}, err
 	}
+	s.mu.Lock()
+	canSpawn := s.reserveTurnGoroutineLocked(taskID, runHandle)
+	s.mu.Unlock()
+	if !canSpawn {
+		cancel()
+		return desktopOut, context.Canceled
+	}
 	s.ensureSessionWatcher()
 	s.broadcastPortal(linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: taskID})
-	go s.executeApprovedTurn(runCtx, taskID, linkID, sid, runReq)
+	go s.executeApprovedTurn(runCtx, runHandle, taskID, linkID, sid, runReq)
 	return desktopOut, nil
 }
 
-func (s *Service) executeApprovedTurn(ctx context.Context, taskID, linkID, sessionID string, req RunSessionRequest) {
+func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun, taskID, linkID, sessionID string, req RunSessionRequest) {
+	defer s.turnWG.Done()
 	stopRelay := make(chan struct{})
 	if s.sessions != nil {
 		updates, unsub := s.sessions.SubscribeSession(sessionID)
@@ -248,37 +267,61 @@ func (s *Service) executeApprovedTurn(ctx context.Context, taskID, linkID, sessi
 
 	s.mu.Lock()
 	now := s.now().UnixMilli()
-	delete(s.running, taskID)
-	delete(s.externalRuns, taskID)
 	cur, ok := s.tasks[taskID]
 	if !ok {
+		if s.running[taskID] == runHandle {
+			delete(s.running, taskID)
+		}
+		delete(s.externalRuns, taskID)
 		s.mu.Unlock()
 		return
 	}
 	// If UpdateTaskStatus("cancel") already reset status away from StatusRunning, preserve that state.
-	if cur.Status == StatusRunning {
+	shouldUpdate := cur.Status == StatusRunning && s.running[taskID] == runHandle
+	var next TaskItem
+	var seq uint64
+	var snap storeDoc
+	if shouldUpdate {
+		next = cloneTask(cur)
 		if strings.TrimSpace(summary) != "" {
-			cur.Summary = SanitizeAssistantText(summary)
+			next.Summary = SanitizeAssistantText(summary)
 		}
 		if runErr != nil {
 			if errors.Is(runErr, context.Canceled) {
-				cur.Status = StatusStaged
+				next.Status = StatusStaged
 			} else {
-				cur.Status = StatusFailed
-				cur.Error = ScrubLocalPaths(runErr.Error())
+				next.Status = StatusFailed
+				next.Error = ScrubLocalPaths(runErr.Error())
 			}
 		} else {
-			cur.Status = StatusSucceeded
-			cur.Error = ""
-			cur.CompletedAt = now
+			next.Status = StatusSucceeded
+			next.Error = ""
+			next.CompletedAt = now
 		}
-		cur.UpdatedAt = now
-		s.tasks[taskID] = cur
+		next.UpdatedAt = now
+		seq, snap = s.snapshotLocked()
+		snap.Tasks[taskID] = cloneTask(next)
+	} else {
+		if s.running[taskID] == runHandle {
+			delete(s.running, taskID)
+		}
+		delete(s.externalRuns, taskID)
 	}
-	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
 
-	_ = s.store.saveSnapshot(seq, snap)
+	if shouldUpdate {
+		_ = s.store.saveSnapshot(seq, snap)
+		s.mu.Lock()
+		if s.running[taskID] == runHandle {
+			delete(s.running, taskID)
+			delete(s.externalRuns, taskID)
+			if latest, exists := s.tasks[taskID]; exists && latest.Status == StatusRunning {
+				next.Comments = latest.Comments
+				s.tasks[taskID] = next
+			}
+		}
+		s.mu.Unlock()
+	}
 	s.flushTimelineBroadcast(linkID, taskID)
 	s.broadcastPortal(linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: taskID})
 }
@@ -325,7 +368,9 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 		}
 		cur.CompletedAt = now
 	case "cancel":
-		cancelFn = s.running[taskID]
+		if run := s.running[taskID]; run != nil {
+			cancelFn = run.cancel
+		}
 		delete(s.running, taskID)
 		delete(s.externalRuns, taskID)
 		abortSid = cur.SessionID
@@ -736,37 +781,4 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 			s.broadcastPortal(t.linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: t.taskID})
 		}
 	}
-}
-
-// ForgetSession detaches deleted Hoxi sessions from intake tasks so stale IDs are never retained.
-func (s *Service) ForgetSession(sessionID string) {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		return
-	}
-	s.mu.Lock()
-	changed := false
-	for id, t := range s.tasks {
-		if t.SessionID == sid {
-			if cancel, ok := s.running[id]; ok {
-				cancel()
-				delete(s.running, id)
-			}
-			s.indexTaskSessionLocked(id, sid, "")
-			s.cleanupTaskRuntimeLocked(id)
-			t.SessionID = ""
-			if t.Status == StatusRunning {
-				t.Status = StatusStaged
-			}
-			s.tasks[id] = t
-			changed = true
-		}
-	}
-	if !changed || s.loadErr != nil {
-		s.mu.Unlock()
-		return
-	}
-	seq, snap := s.snapshotLocked()
-	s.mu.Unlock()
-	_ = s.store.saveSnapshot(seq, snap)
 }

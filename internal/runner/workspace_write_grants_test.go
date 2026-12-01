@@ -22,7 +22,7 @@ func TestIsolatedSiblingWorkspaceFolderWriteGrantLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	primary := filepath.Join(base, "primary")
-	siblingA := filepath.Join(base, "shopark")
+	siblingA := filepath.Join(base, "sibling-app")
 	siblingB := filepath.Join(base, "portal")
 	outside := filepath.Join(base, "outside")
 	isolatedDir := filepath.Join(primary, ".hoxi", "worktrees", "ses_iso_sib")
@@ -318,7 +318,7 @@ func TestIsolatedSiblingWorkspaceFolderPatchGrantAndRestrictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	primary := filepath.Join(base, "primary")
-	sibling := filepath.Join(base, "shopark")
+	sibling := filepath.Join(base, "sibling-app")
 	outside := filepath.Join(base, "outside")
 	isolatedDir := filepath.Join(primary, ".hoxi", "worktrees", "ses_patch_sib")
 	for _, d := range []string{isolatedDir, sibling, outside} {

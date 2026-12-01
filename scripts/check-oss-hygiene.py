@@ -25,6 +25,7 @@ FORBIDDEN_DIR_PREFIXES = (
     '.agents/',
     '.claude/',
     '.opencode/',
+    'mobile/android/app/src/cn/',
 )
 
 FORBIDDEN_EXACT_PATHS = {
@@ -72,7 +73,7 @@ PRIVATE_KEY_HEADER_RE = re.compile(
 )
 
 FORBIDDEN_INTERNAL_REF_RE = re.compile(
-    r'(?:node|relay)\.hoxi\.work|hoxi\.work-package|\bhoxi-pro\b|workcatalog|workapps',
+    r'(?:node|relay)\.hoxi\.work|hoxi\.work-package|work\.hoxi\.app|HOXI_CN_BUNDLE_ID|\bhoxi-pro\b|workcatalog|workapps',
     re.IGNORECASE,
 )
 
@@ -127,14 +128,16 @@ def scan_repo(root: Path, use_git: bool = True) -> tuple[int, list[str]]:
     scanned_text = 0
 
     for rel in list_candidate_files(root, use_git):
-        if rel in FORBIDDEN_EXACT_PATHS or any(rel.startswith(p) for p in FORBIDDEN_DIR_PREFIXES):
+        p = root / rel
+        if not p.exists() and not p.is_symlink():
+            continue
+        if rel in FORBIDDEN_EXACT_PATHS or any(rel.startswith(pref) for pref in FORBIDDEN_DIR_PREFIXES):
             violations.append(f'{rel}: forbidden private or workspace-local path is tracked')
             continue
         if any(rx.match(rel) for rx in FORBIDDEN_PATH_RES):
             violations.append(f'{rel}: forbidden private script path is tracked')
             continue
 
-        p = root / rel
         if not p.is_file() or p.is_symlink():
             continue
 

@@ -9,6 +9,7 @@ class HoxiTurnFileChange {
   final String? before;
   final String? after;
   final bool fullSnapshot;
+  final String? movedFrom;
 
   const HoxiTurnFileChange({
     required this.path,
@@ -18,37 +19,41 @@ class HoxiTurnFileChange {
     this.before,
     this.after,
     this.fullSnapshot = false,
+    this.movedFrom,
   });
 
   bool get hasChange =>
       additions > 0 ||
       deletions > 0 ||
+      worktreeStatus == 'A' ||
+      worktreeStatus == 'D' ||
+      worktreeStatus == 'R' ||
+      (movedFrom != null && movedFrom!.isNotEmpty && movedFrom != path) ||
       (before != null && after != null && before != after);
 }
 
-List<String> _splitNormalizedLines(String text) {
+List<String> _splitLines(String text, {required bool normalizeCRLF}) {
   if (text.isEmpty) return const [];
-  var norm = text.replaceAll('\r\n', '\n');
-  if (norm.endsWith('\n')) {
-    norm = norm.substring(0, norm.length - 1);
+  final src = normalizeCRLF ? text.replaceAll('\r\n', '\n') : text;
+  final lines = <String>[];
+  var start = 0;
+  for (var i = 0; i < src.length; i++) {
+    if (src.codeUnitAt(i) == 10) {
+      lines.add(src.substring(start, i + 1));
+      start = i + 1;
+    }
   }
-  if (norm.isEmpty) return const [''];
-  return norm.split('\n');
+  if (start < src.length) {
+    lines.add(src.substring(start));
+  }
+  return lines;
 }
 
-/// Computes exact net line additions/deletions between two full-file snapshots
-/// via bounded forward Myers O(ND) shortest-edit-script distance.
-/// Returns null if the edit distance exceeds [maxEditDistance].
-({int additions, int deletions})? countNetTextDiffLines(
-  String before,
-  String after, {
-  int maxEditDistance = 2000,
-}) {
-  if (before == after) return (additions: 0, deletions: 0);
-
-  final a = _splitNormalizedLines(before);
-  final b = _splitNormalizedLines(after);
-
+({int additions, int deletions})? _countLineSliceDiff(
+  List<String> a,
+  List<String> b,
+  int maxEditDistance,
+) {
   var prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] == b[prefix]) {
     prefix++;
@@ -108,6 +113,34 @@ List<String> _splitNormalizedLines(String text) {
     }
   }
   return null;
+}
+
+/// Computes exact net line additions/deletions between two full-file snapshots
+/// via bounded forward Myers O(ND) shortest-edit-script distance.
+/// Preserves EOF newline changes and pure CRLF/LF conversions instead of +0/-0.
+/// Returns null if the edit distance exceeds [maxEditDistance].
+({int additions, int deletions})? countNetTextDiffLines(
+  String before,
+  String after, {
+  int maxEditDistance = 2000,
+}) {
+  if (before == after) return (additions: 0, deletions: 0);
+
+  final normalized = _countLineSliceDiff(
+    _splitLines(before, normalizeCRLF: true),
+    _splitLines(after, normalizeCRLF: true),
+    maxEditDistance,
+  );
+  if (normalized != null &&
+      normalized.additions == 0 &&
+      normalized.deletions == 0) {
+    return _countLineSliceDiff(
+      _splitLines(before, normalizeCRLF: false),
+      _splitLines(after, normalizeCRLF: false),
+      maxEditDistance,
+    );
+  }
+  return normalized;
 }
 
 ({int oldCount, int newCount})? _parseHunkBounds(String line) {
@@ -199,8 +232,8 @@ List<String> _splitNormalizedLines(String text) {
   if (before != null && after != null) {
     final exact = countNetTextDiffLines(before, after);
     if (exact != null) return exact;
-    final bLines = _splitNormalizedLines(before);
-    final aLines = _splitNormalizedLines(after);
+    final bLines = _splitLines(before, normalizeCRLF: true);
+    final aLines = _splitLines(after, normalizeCRLF: true);
     var prefix = 0;
     while (prefix < bLines.length &&
         prefix < aLines.length &&
@@ -219,7 +252,10 @@ List<String> _splitNormalizedLines(String text) {
     return (additions: adds > 0 ? adds : 0, deletions: dels > 0 ? dels : 0);
   }
   if (before == null && after != null && after.isNotEmpty) {
-    return (additions: _splitNormalizedLines(after).length, deletions: 0);
+    return (
+      additions: _splitLines(after, normalizeCRLF: true).length,
+      deletions: 0,
+    );
   }
   return (additions: 0, deletions: 0);
 }
@@ -241,6 +277,7 @@ List<HoxiTurnFileChange> parseApplyPatchChanges(String rawPatch) {
   final results = <HoxiTurnFileChange>[];
 
   var currentFile = '';
+  var movedFrom = '';
   var currentStatus = 'M';
   var additions = 0, deletions = 0, oldRem = 0, newRem = 0;
   var inHunk = false, hasBounds = false;
@@ -252,9 +289,13 @@ List<HoxiTurnFileChange> parseApplyPatchChanges(String rawPatch) {
       worktreeStatus: currentStatus,
       additions: additions,
       deletions: deletions,
+      movedFrom: movedFrom.isNotEmpty && movedFrom != currentFile
+          ? movedFrom
+          : null,
     );
     if (change.hasChange) results.add(change);
     currentFile = '';
+    movedFrom = '';
     currentStatus = 'M';
     additions = 0;
     deletions = 0;
@@ -278,7 +319,9 @@ List<HoxiTurnFileChange> parseApplyPatchChanges(String rawPatch) {
     }
     final moveMatch = RegExp(r'^\*\*\*\s+Move to:\s*(.+)$').firstMatch(line);
     if (moveMatch != null && currentFile.isNotEmpty) {
+      if (movedFrom.isEmpty) movedFrom = currentFile;
       currentFile = moveMatch.group(1)!.trim();
+      if (currentStatus == 'M') currentStatus = 'R';
       continue;
     }
     if (line.startsWith('--- ') &&

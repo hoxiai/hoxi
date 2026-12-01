@@ -70,6 +70,10 @@ type UpdateTaskStatusInput struct {
 	DeveloperNote string `json:"developerNote,omitempty"`
 }
 
+type activeRun struct {
+	cancel context.CancelFunc
+}
+
 // Service coordinates project-scoped tester intake links, staged tasks, and sanitized streams.
 type Service struct {
 	mu                   sync.Mutex
@@ -83,12 +87,13 @@ type Service struct {
 	attachmentUploadedAt map[string]int64
 	uploadHistory        map[string][]int64
 	approving            map[string]bool
-	running              map[string]context.CancelFunc
+	running              map[string]*activeRun
 	externalRuns         map[string]string
 	timelineTimers       map[string]*time.Timer
 	lastTimelineEmit     map[string]time.Time
 	portalSubs           map[string]map[chan SanitizedStreamEvent]struct{}
 	closed               bool
+	turnWG               sync.WaitGroup
 	watchStarter         func() func()
 	watchStop            func()
 	onClose              func()
@@ -135,7 +140,7 @@ func NewService(storePath string, attachments Attachments, sessions Sessions, en
 		attachmentUploadedAt: doc.AttachmentUploadedAt,
 		uploadHistory:        make(map[string][]int64),
 		approving:            make(map[string]bool),
-		running:              make(map[string]context.CancelFunc),
+		running:              make(map[string]*activeRun),
 		externalRuns:         make(map[string]string),
 		timelineTimers:       make(map[string]*time.Timer),
 		lastTimelineEmit:     make(map[string]time.Time),
@@ -198,11 +203,12 @@ func (s *Service) SetCloseHook(fn func()) {
 	s.mu.Unlock()
 }
 
-// Close stops background watchers and pending timeline broadcast timers.
+// Close stops background watchers, cancels active turns, and waits for in-flight writes to drain.
 func (s *Service) Close() {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		s.turnWG.Wait()
 		return
 	}
 	s.closed = true
@@ -211,6 +217,13 @@ func (s *Service) Close() {
 	s.watchStop = nil
 	hook := s.onClose
 	s.onClose = nil
+	var cancels []context.CancelFunc
+	for id, run := range s.running {
+		if run != nil && run.cancel != nil {
+			cancels = append(cancels, run.cancel)
+		}
+		delete(s.running, id)
+	}
 	for id, timer := range s.timelineTimers {
 		timer.Stop()
 		delete(s.timelineTimers, id)
@@ -222,12 +235,27 @@ func (s *Service) Close() {
 		delete(s.externalRuns, id)
 	}
 	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	if watchStop != nil {
 		watchStop()
 	}
 	if hook != nil {
 		hook()
 	}
+	s.turnWG.Wait()
+}
+
+func (s *Service) reserveTurnGoroutineLocked(taskID string, runHandle *activeRun) bool {
+	if s.closed || s.running[taskID] != runHandle {
+		if s.running[taskID] == runHandle {
+			delete(s.running, taskID)
+		}
+		return false
+	}
+	s.turnWG.Add(1)
+	return true
 }
 
 func (s *Service) now() time.Time {
@@ -699,4 +727,39 @@ func (s *Service) SubmitPortalFeedback(link Link, in PortalFeedbackInput) (Porta
 	}
 	s.broadcastPortal(link.ID, SanitizedStreamEvent{Type: "task.updated", TaskID: item.ID})
 	return toPortalTask(item, link.Token), nil
+}
+
+// ForgetSession detaches deleted Hoxi sessions from intake tasks so stale IDs are never retained.
+func (s *Service) ForgetSession(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	s.mu.Lock()
+	changed := false
+	for id, t := range s.tasks {
+		if t.SessionID == sid {
+			if run, ok := s.running[id]; ok {
+				if run != nil && run.cancel != nil {
+					run.cancel()
+				}
+				delete(s.running, id)
+			}
+			s.indexTaskSessionLocked(id, sid, "")
+			s.cleanupTaskRuntimeLocked(id)
+			t.SessionID = ""
+			if t.Status == StatusRunning {
+				t.Status = StatusStaged
+			}
+			s.tasks[id] = t
+			changed = true
+		}
+	}
+	if !changed || s.loadErr != nil {
+		s.mu.Unlock()
+		return
+	}
+	seq, snap := s.snapshotLocked()
+	s.mu.Unlock()
+	_ = s.store.saveSnapshot(seq, snap)
 }

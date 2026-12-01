@@ -92,6 +92,14 @@ describe("countNetTextDiffLines", () => {
     assertDeepEqual(countNetTextDiffLines("a\r\nb\r\n", "a\nb\nc\n"), { additions: 1, deletions: 0 });
     assertEqual(countNetTextDiffLines("a\nb\nc\n", "x\ny\nz\n", 2), null);
   });
+
+  it("counts EOF trailing newline changes and pure CRLF/LF conversions instead of +0 -0", () => {
+    assertDeepEqual(countNetTextDiffLines("a\nb", "a\nb\n"), { additions: 1, deletions: 1 });
+    assertDeepEqual(countNetTextDiffLines("a\nb\n", "a\nb"), { additions: 1, deletions: 1 });
+    assertDeepEqual(countNetTextDiffLines("a\r\nb\r\n", "a\nb\n"), { additions: 2, deletions: 2 });
+    assertDeepEqual(countNetTextDiffLines("a\r\nb\n", "a\nb\n"), { additions: 1, deletions: 1 });
+    assertDeepEqual(countNetTextDiffLines("", "\n"), { additions: 1, deletions: 0 });
+  });
 });
 
 describe("collectCycleChangedFiles net diff merging", () => {
