@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Native macOS, Windows &amp; Linux workbench for parallel AI software engineering</b> — ~30 MB RAM, ~0.2s cold start, built-in Go Agent engine, multi-CLI handoff, OS sandboxing &amp; E2EE mobile control.
+  <b>Native macOS, Windows &amp; Linux workbench for parallel AI software engineering &amp; local-host collaboration</b> — Go + Wails + SolidJS (~30 MB RAM, ~0.2s cold start), built-in Go Agent engine, multi-CLI quota handoff, scoped remote collaboration, OS sandboxing &amp; E2EE mobile control.
 </p>
 
 <p align="center">
@@ -19,11 +19,15 @@
   <kbd><a href="README.zh-CN.md">中文(简体)</a></kbd>
 </p>
 
+<p align="center">
+  <img src="docs/assets/screenshot-en.webp" alt="Hoxi Desktop Workbench — multi-project sidebar, pending approvals, QA collaboration worktree sessions, model picker, and safety gate controls." width="100%" />
+</p>
+
 ---
 
 ## Quick Install
 
-> **Local-first · Zero mandatory login · Offline-ready**: Bring your own API keys (Anthropic, OpenAI, Gemini, DeepSeek, Ollama/vLLM, or any OpenAI-compatible endpoint) or local CLIs — no `hoxi.ai` account required. Set `HOXI_OFFLINE=1` (or **Settings → Network & Privacy**) to disable all background sync and update checks.
+> **Local-first · Zero mandatory login · Offline-ready**: Bring your own API keys (Anthropic, OpenAI, Gemini, DeepSeek, Ollama/vLLM, or any OpenAI-compatible relay) or local CLIs — no `hoxi.ai` account required. Set `HOXI_OFFLINE=1` (or **Settings → Network & Privacy**) to disable all background sync and update checks.
 
 - **macOS (Apple Silicon `arm64`, `>= 13.0`)**: Download `Hoxi-<version>-darwin-arm64.dmg` from [GitHub Releases](https://github.com/hoxiai/hoxi/releases), or install via CLI:
   ```bash
@@ -43,12 +47,28 @@
 
 ## Why Hoxi
 
-1. **Built-In Native Engine + Seamless Multi-CLI Handoff**
-   Run out of the box on Hoxi's zero-sidecar **Go Native Agent Engine**, or unify **Claude Code**, **OpenAI Codex CLI**, **OpenCode**, **Antigravity (`agy`)**, **Gemini CLI**, **Qoder**, and **CodeBuddy** in one native 3-pane workspace. Switch runtimes mid-session without losing context, import existing local CLI sessions in one click, and keep long refactors on track with **8-dimension persistent memory**. *(Qoder and CodeBuddy run read-only Plan mode only.)*
-2. **Git Worktree Isolation & Multi-Model Arena**
+1. **Out of Claude Code / Codex Quota? Seamless Multi-CLI Handoff + Built-In Go Engine**
+   Run directly on Hoxi's zero-sidecar **Go Native Agent Engine** with your own API keys, OpenAI-compatible relays, or local Ollama/vLLM — or unify **Claude Code**, **OpenAI Codex CLI**, **OpenCode**, **Antigravity (`agy`)**, **Gemini CLI**, **Qoder**, and **CodeBuddy** in one native 3-pane workspace. Hit a rate limit or quota cap? Import your local CLI session in one click and switch runtimes mid-session without losing context or **8-dimension persistent memory**, with `hoxi-auto` circuit-breaking slow or degraded endpoints automatically. *(Qoder and CodeBuddy run read-only Plan mode only.)*
+2. **Scoped Remote Collaboration: You Own the Architecture, Collaborators Drive Delivery Safely**
+   Let PMs, QA testers, or clients collaborate against your local project without setting up a dev environment or exposing your source code. Generate project-scoped collaboration links (`/qa/<token>` over LAN/Tailscale, Cloudflare Tunnel, or GoPanel Reverse Tunnel), enforce **Directory Access Boundaries** (read-only protected paths or strict writable allowlists), approve every submitted issue before the agent executes, and close the loop with live sanitized progress streaming and **Ready for retest → Reopen / Retest passed** verification.
+3. **Git Worktree Isolation & Multi-Model Arena**
    Give every agent session its own `.hoxi/worktrees/<session-id>` branch so parallel tasks never clobber uncommitted code. Dispatch one prompt to **2–4 models concurrently**, compare diffs side-by-side, merge the winner in one click, or `/revert` and `/fork` any turn (code + conversation together).
-3. **Unified Safety Gate, OS Sandboxing & E2EE Remote Control**
+4. **Unified Safety Gate, OS Sandboxing & E2EE Mobile Control**
    Destructive shell commands and sensitive file reads are intercepted across engines with inline approvals and mid-turn **Steer** corrections. **Unattended Mode** pairs isolated Git worktrees with OS-level confinement (**macOS Seatbelt** & **Linux `bwrap` bubblewrap**; Windows OS sandbox not yet available) to block credential reads, host daemon sockets, and unsafe mutations. Supervise desktop sessions and [**GoPanel**](https://github.com/hoxiai/gopanel) servers from your phone over LAN, Cloudflare Relay, or GoPanel Reverse Tunnel with **1-RTT X25519 E2EE**.
+
+<details>
+<summary><b>Two Common 3-Minute Workflows (Quota Relay &amp; Remote Collaboration)</b></summary>
+
+- **Keep shipping when Codex / Claude Code runs out of quota**:
+  1. Open your repository in Hoxi and configure your own API key, OpenAI-compatible relay, or local Ollama/vLLM.
+  2. Click **Import Session** to pull in your existing local Claude Code / Codex CLI thread.
+  3. Switch the runtime to **Hoxi Native** (or another CLI) and keep going with full conversation history and 8-dimension memory intact.
+- **Let a PM / QA collaborator file &amp; verify fixes on your machine**:
+  1. Scaffold your repo architecture and open **QA Links** in the project's task panel.
+  2. Lock down core directories via **Read-only protected paths** (e.g. `internal/auth, migrations`) or a **Writable allowlist** (e.g. `web/src/pages, docs`), then share the LAN or tunnel link.
+  3. Your collaborator submits issues with screenshots and follows sanitized progress in real time; you approve execution, inspect diffs, mark **Ready for retest**, and they either **Reopen** or click **Retest passed**.
+
+</details>
 
 ---
 
@@ -120,6 +140,8 @@ flutter run
 
 ## Open-Core & License
 
-This repository (`hoxiai/hoxi`) is the **Apache-2.0 upstream development repository** for Hoxi's core `Code` desktop/CLI workbench and the open-source **`Hoxi Remote`** mobile controller (`mobile/`). Building from source produces the complete, zero-proprietary-dependency open-source build; official signed installers on [GitHub Releases](https://github.com/hoxiai/hoxi/releases) and [hoxi.ai](https://hoxi.ai) additionally bundle optional commercial extensions (such as the `Work` surface) with notarization.
+This repository (`hoxiai/hoxi`) is the **Apache-2.0 upstream development repository** for Hoxi's core `Code` desktop/CLI workbench — including the Go Native Agent Engine, multi-CLI handoff, Git worktree isolation, OS sandboxing, single-project scoped QA collaboration portal (`/qa` links, directory access boundaries, approval & retest loop) — plus the open-source **`Hoxi Remote`** mobile controller (`mobile/`).
+
+Building from source produces the complete, zero-proprietary-dependency open-source build. Official signed installers on [GitHub Releases](https://github.com/hoxiai/hoxi/releases) and [hoxi.ai](https://hoxi.ai) additionally bundle optional commercial extensions (such as the `Work` surface and multi-role PM / QA remote collaboration workspace switcher) with notarization.
 
 Apache-2.0 © [Hoxi (hoxi.ai)](https://hoxi.ai) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
