@@ -198,6 +198,10 @@ describe("skills capability", () => {
     );
     assertEqual(labels.join(","), "/review-changes,/us-options-ops");
     assertTrue(skillExposureReason(skills[2]).includes("mcp__Claude_Browser__*"), "reason names the missing tools");
+    assertTrue(
+      skillExposureReason({ ...base, key: "skl_global", name: "other-project", exposure: "on-demand", exposureReason: "global-catalog" }).length > 0,
+      "global-catalog reason is translated"
+    );
 
     const original = globalThis.fetch;
     globalThis.fetch = (async () =>

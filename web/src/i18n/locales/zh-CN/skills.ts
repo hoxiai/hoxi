@@ -47,6 +47,7 @@ export const skills: SkillsI18n = {
   exposureUnavailable: "不可用",
   exposureHoxiManaged: "Hoxi 为特定业务安装的技能：模型只看到名称，你点名或选择时才加载正文",
   exposureClientSynced: "从其他客户端账号同步的技能：模型只看到名称，你点名或选择时才加载正文",
+  exposureGlobalCatalog: "个人全局目录中的跨项目技能：为节省当前工作区提示词 token 改为按需加载，模型可见名称，点名或选择时即加载正文",
   exposureMissingTools: "依赖当前运行时没有的工具：{tools}",
   exposureConfigDenied: "已被引擎配置中的 permission.skill 禁用",
   exposureConfigPinned: "按 permission.skill 中的单独规则常驻模型技能目录",

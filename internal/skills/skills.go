@@ -485,6 +485,7 @@ func (s *Service) loadOpenCodeCatalog(ctx context.Context, rc RequestContext, fo
 		entry.detail.MissingTools = decision.missingTools
 		entries = append(entries, entry)
 	}
+	applyGlobalSkillExposureBudget(entries, rc, hoxiDir)
 
 	s.mu.Lock()
 	s.cache[cKey] = cachedCatalog{

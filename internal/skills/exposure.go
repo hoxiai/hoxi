@@ -32,11 +32,21 @@ const (
 
 // Exposure reason codes; the web UI translates them.
 const (
-	reasonHoxiManaged  = "hoxi-managed"
-	reasonClientSynced = "client-synced"
-	reasonMissingTools = "missing-tools"
-	reasonConfigDenied = "config-denied"
-	reasonConfigPinned = "config-pinned"
+	reasonHoxiManaged   = "hoxi-managed"
+	reasonClientSynced  = "client-synced"
+	reasonGlobalCatalog = "global-catalog"
+	reasonMissingTools  = "missing-tools"
+	reasonConfigDenied  = "config-denied"
+	reasonConfigPinned  = "config-pinned"
+)
+
+// Global user-directory skills (~/.agents/skills, ~/.claude/skills, etc.) stay
+// auto-exposed in small catalogs; once a developer accumulates a large cross-
+// project library, only workspace-matching global skills stay auto-exposed and
+// unrelated global skills move to on-demand (still listed by name and callable).
+const (
+	maxAutoGlobalSkills    = 4
+	maxAutoGlobalDescBytes = 3072
 )
 
 // generalHoxiSkills are bundled Hoxi skills that apply to any project. Every
@@ -88,6 +98,158 @@ func classifyExposure(cfg engineSkillConfig, hoxiDir, surface, name, location, c
 		return exposureDecision{exposure: ExposureOnDemand, reason: reasonClientSynced}
 	}
 	return exposureDecision{exposure: ExposureAuto}
+}
+
+var genericWorkspaceTokens = map[string]bool{
+	"src": true, "app": true, "web": true, "api": true, "cmd": true, "pkg": true,
+	"lib": true, "repo": true, "code": true, "dev": true, "tmp": true, "main": true,
+	"master": true, "project": true, "workspace": true, "worktree": true,
+	"worktrees": true, "site": true, "client": true, "server": true, "service": true,
+	"agent": true, "agents": true, "cli": true, "sdk": true, "core": true,
+	"tool": true, "tools": true, "plugin": true, "common": true, "shared": true,
+	"test": true, "tests": true, "demo": true, "docs": true, "bot": true,
+}
+
+func tokenizeSkillIdentifier(raw string) []string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if len(p) < 3 {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func workspaceSkillTokens(projectRoot, directory string) map[string]bool {
+	tokens := make(map[string]bool)
+	addBase := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		base := strings.ToLower(filepath.Base(filepath.Clean(dir)))
+		if len(base) >= 3 && !genericWorkspaceTokens[base] {
+			tokens[base] = true
+		}
+		for _, tok := range tokenizeSkillIdentifier(base) {
+			if !genericWorkspaceTokens[tok] {
+				tokens[tok] = true
+			}
+		}
+	}
+	addBase(projectRoot)
+	if directory != "" && directory != projectRoot {
+		slashDir := filepath.ToSlash(directory)
+		if projectRoot == "" || !strings.Contains(slashDir, "/.hoxi/worktrees/") {
+			addBase(directory)
+		}
+	}
+	return tokens
+}
+
+func workspaceSkillMatchScore(skillName string, wsTokens map[string]bool) int {
+	if len(wsTokens) == 0 {
+		return 0
+	}
+	lowerName := strings.ToLower(strings.TrimSpace(skillName))
+	if wsTokens[lowerName] {
+		return 2
+	}
+	toks := tokenizeSkillIdentifier(lowerName)
+	for i, tok := range toks {
+		if wsTokens[tok] {
+			if i == 0 {
+				return 2
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// applyGlobalSkillExposureBudget prevents large cross-project user skill
+// directories (~/.agents/skills, ~/.claude/skills) from bloating every cold-
+// start system prompt. Project skills, built-in skills, general Hoxi skills,
+// Work workflow skills, and config-pinned skills are never demoted.
+func applyGlobalSkillExposureBudget(entries []cachedSkillEntry, rc RequestContext, hoxiDir string) {
+	type globalCandidate struct {
+		idx   int
+		name  string
+		bytes int
+		score int
+	}
+	candidates := make([]globalCandidate, 0, len(entries))
+	totalBytes := 0
+	for i, e := range entries {
+		d := e.detail.SkillDescriptor
+		if d.Exposure != ExposureAuto || d.ExposureReason == reasonConfigPinned {
+			continue
+		}
+		if d.Source != "user" || generalHoxiSkills[d.Name] {
+			continue
+		}
+		if rc.Surface == "work" && hoxiDir != "" && e.resolvedPath != "" && isWithinDir(hoxiDir, e.resolvedPath) {
+			continue
+		}
+		entryBytes := len(d.Name) + len(strings.TrimSpace(d.Description))
+		totalBytes += entryBytes
+		candidates = append(candidates, globalCandidate{
+			idx:   i,
+			name:  d.Name,
+			bytes: entryBytes,
+		})
+	}
+	if len(candidates) <= maxAutoGlobalSkills && totalBytes <= maxAutoGlobalDescBytes {
+		return
+	}
+
+	wsTokens := workspaceSkillTokens(rc.ProjectRoot, rc.Directory)
+	var matched []globalCandidate
+	for _, c := range candidates {
+		c.score = workspaceSkillMatchScore(c.name, wsTokens)
+		if c.score > 0 {
+			matched = append(matched, c)
+		}
+	}
+	sort.SliceStable(matched, func(i, j int) bool {
+		if matched[i].score != matched[j].score {
+			return matched[i].score > matched[j].score
+		}
+		li, lj := strings.ToLower(matched[i].name), strings.ToLower(matched[j].name)
+		if li != lj {
+			return li < lj
+		}
+		return matched[i].name < matched[j].name
+	})
+
+	keepAuto := make(map[int]bool, maxAutoGlobalSkills)
+	usedBytes := 0
+	for _, c := range matched {
+		if len(keepAuto) >= maxAutoGlobalSkills {
+			break
+		}
+		if len(keepAuto) > 0 && usedBytes+c.bytes > maxAutoGlobalDescBytes {
+			continue
+		}
+		keepAuto[c.idx] = true
+		usedBytes += c.bytes
+	}
+
+	for _, c := range candidates {
+		if keepAuto[c.idx] {
+			continue
+		}
+		entries[c.idx].detail.Exposure = ExposureOnDemand
+		entries[c.idx].detail.ExposureReason = reasonGlobalCatalog
+	}
 }
 
 // ruleFor evaluates permission.skill like the engine: the last matching rule

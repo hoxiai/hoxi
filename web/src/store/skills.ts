@@ -193,6 +193,8 @@ export function skillExposureReason(item: SkillDescriptor): string {
       return t("skills.exposureHoxiManaged");
     case "client-synced":
       return t("skills.exposureClientSynced");
+    case "global-catalog":
+      return t("skills.exposureGlobalCatalog");
     case "missing-tools":
       return t("skills.exposureMissingTools", { tools: (item.missingTools ?? []).join(", ") });
     case "config-denied":

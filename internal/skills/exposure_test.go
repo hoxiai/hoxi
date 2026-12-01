@@ -273,3 +273,119 @@ func TestOfflineHoxiModelsConfigControlsSkillExposureWithoutOpenCode(t *testing.
 		t.Fatalf("expected workspace enabled:false override to leave only mcp__remote-devices__* missing, got %+v", d)
 	}
 }
+
+func TestGlobalSkillCatalogBudgetScopesByWorkspaceAndRespectsPins(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	project := filepath.Join(root, "code", "hoxi-agent")
+	worktree := filepath.Join(project, ".hoxi", "worktrees", "wt-cache")
+	if err := os.MkdirAll(worktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+
+	// Project skill inside the active worktree and general bundled Hoxi skill must stay auto regardless of global catalog size.
+	writeSkill(t, filepath.Join(worktree, ".hoxi", "skills", "repo-lint", "SKILL.md"), "repo-lint", "Run repository lint.")
+	writeSkill(t, filepath.Join(home, ".hoxi", "skills", "skill-authoring", "SKILL.md"), "skill-authoring", "Author SKILL.md.")
+
+	// Global cross-project ~/.agents/skills catalog (8 skills > maxAutoGlobalSkills=4).
+	globalNames := []string{
+		"hoxi-site",
+		"hoxi-app-dev",
+		"ainode-dev",
+		"autoglm-browser-agent",
+		"gopanel-ops",
+		"qingpu-dev",
+		"shopark-deploy",
+		"tibosay-deploy",
+	}
+	for _, name := range globalNames {
+		writeSkill(t, filepath.Join(home, ".agents", "skills", name, "SKILL.md"), name, "Workflow for "+name)
+	}
+	// Pin one unrelated global skill and deny another via user models.json.
+	userModels := `{"permission":{"skill":{"ainode-dev":"allow","tibosay-deploy":"deny"}}}`
+	if err := os.WriteFile(filepath.Join(home, ".hoxi", "models.json"), []byte(userModels), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService("", "", func(_ context.Context, _, sessionID, _ string) (RequestContext, error) {
+		return RequestContext{
+			SessionID:   sessionID,
+			Runtime:     "native",
+			Directory:   worktree,
+			ProjectRoot: project,
+		}, nil
+	})
+	got := listExposures(t, svc, worktree)
+
+	want := map[string]struct{ exposure, reason string }{
+		"repo-lint":       {ExposureAuto, ""},
+		"skill-authoring": {ExposureAuto, ""},
+		"hoxi-site":       {ExposureAuto, ""},
+		"hoxi-app-dev":    {ExposureAuto, ""},
+		"ainode-dev":            {ExposureAuto, reasonConfigPinned},
+		"autoglm-browser-agent": {ExposureOnDemand, reasonGlobalCatalog},
+		"gopanel-ops":           {ExposureOnDemand, reasonGlobalCatalog},
+		"qingpu-dev":      {ExposureOnDemand, reasonGlobalCatalog},
+		"shopark-deploy":  {ExposureOnDemand, reasonGlobalCatalog},
+		"tibosay-deploy":  {ExposureUnavailable, reasonConfigDenied},
+	}
+	for name, w := range want {
+		d, ok := got[name]
+		if !ok {
+			t.Fatalf("missing skill %q in catalog: %+v", name, got)
+		}
+		if d.Exposure != w.exposure || d.ExposureReason != w.reason {
+			t.Errorf("%s: got exposure=%q reason=%q, want %q %q", name, d.Exposure, d.ExposureReason, w.exposure, w.reason)
+		}
+	}
+
+	// Demoted global-catalog skills must remain explicitly selectable.
+	demoted := got["qingpu-dev"]
+	detail, err := svc.ResolveSelection(context.Background(), worktree, "", SkillSelection{
+		Key:     demoted.Key,
+		Name:    demoted.Name,
+		Runtime: "native",
+	})
+	if err != nil || !strings.Contains(detail.Content, "Workflow for qingpu-dev") {
+		t.Fatalf("global-catalog on-demand skill must stay selectable, got err=%v detail=%+v", err, detail)
+	}
+}
+
+func TestGlobalSkillCatalogByteBudgetDemotesOversizedUnrelatedSkills(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	project := filepath.Join(root, "code", "ainode")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+
+	longDesc := strings.Repeat("verbose cross-project deployment description ", 45)
+	for _, name := range []string{"ainode-deploy", "other-a", "other-b"} {
+		path := filepath.Join(home, ".agents", "skills", name, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		doc := "---\nname: " + name + "\ndescription: " + longDesc + "\n---\nBody for " + name
+		if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := NewService("", "", func(_ context.Context, _, sessionID, _ string) (RequestContext, error) {
+		return RequestContext{SessionID: sessionID, Runtime: "native", Directory: project, ProjectRoot: project}, nil
+	})
+	got := listExposures(t, svc, project)
+
+	if d := got["ainode-deploy"]; d.Exposure != ExposureAuto {
+		t.Fatalf("workspace-matching skill must stay auto, got %+v", d)
+	}
+	for _, name := range []string{"other-a", "other-b"} {
+		if d := got[name]; d.Exposure != ExposureOnDemand || d.ExposureReason != reasonGlobalCatalog {
+			t.Fatalf("unrelated oversized global skill %s: got %+v, want on-demand/global-catalog", name, d)
+		}
+	}
+}

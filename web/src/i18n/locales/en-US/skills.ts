@@ -46,6 +46,7 @@ export const skills = {
   exposureUnavailable: "Unavailable",
   exposureHoxiManaged: "Installed by Hoxi for a specific workflow. The model sees only its name and loads it when you name or select it.",
   exposureClientSynced: "Synced from another client's account. The model sees only its name and loads it when you name or select it.",
+  exposureGlobalCatalog: "User-global skill kept on demand to save prompt tokens in this workspace. The model sees its name and loads it when you name or select it.",
   exposureMissingTools: "Needs tools this runtime does not have: {tools}",
   exposureConfigDenied: "Disabled by permission.skill in the engine configuration",
   exposureConfigPinned: "Kept in the model's skill catalog by its own permission.skill rule",
