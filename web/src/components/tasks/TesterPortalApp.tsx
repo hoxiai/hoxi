@@ -25,6 +25,9 @@ import { t } from "../../i18n";
 import {
   activePortalTask,
   activePortalTaskID,
+  formatFullDateTime,
+  formatSubmittedTime,
+  formatTimestampISO,
   imageViewerOpen,
   mountTesterPortal,
   openImagePreview,
@@ -334,11 +337,26 @@ export default function TesterPortalApp() {
                           <LoaderCircle size={12} class="shrink-0 animate-spin text-[var(--accent-primary)]" />
                         </Show>
                       </div>
-                      <div class="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
-                        <span>{portalStatusText(item.status)}</span>
-                        <Show when={item.status === "rejected"}>
-                          <MinusCircle size={11} />
-                        </Show>
+                      <div class="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
+                        <span class="truncate">{portalStatusText(item.status)}</span>
+                        <span class="flex shrink-0 items-center gap-1">
+                          <Show when={formatSubmittedTime(item.createdAt)}>
+                            {(ts) => (
+                              <time
+                                dateTime={formatTimestampISO(item.createdAt)}
+                                title={t("tasks.intakeSubmittedAt", {
+                                  time: formatFullDateTime(item.createdAt),
+                                })}
+                                class="font-mono tabular-nums text-[10px] text-[var(--text-faint)]"
+                              >
+                                {ts()}
+                              </time>
+                            )}
+                          </Show>
+                          <Show when={item.status === "rejected"}>
+                            <MinusCircle size={11} />
+                          </Show>
+                        </span>
                       </div>
                     </button>
                   )}
@@ -420,6 +438,23 @@ export default function TesterPortalApp() {
                             <span>{portalStatusText(task().status)}</span>
                           </span>
                         </div>
+
+                        <Show when={formatSubmittedTime(task().createdAt)}>
+                          {(ts) => (
+                            <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-faint)]">
+                              <Clock size={11} class="shrink-0" />
+                              <time
+                                dateTime={formatTimestampISO(task().createdAt)}
+                                title={t("tasks.intakeSubmittedAt", {
+                                  time: formatFullDateTime(task().createdAt),
+                                })}
+                                class="font-mono tabular-nums"
+                              >
+                                {t("tasks.intakeSubmittedAt", { time: ts() })}
+                              </time>
+                            </div>
+                          )}
+                        </Show>
 
                         <PortalDiffSummaryBar diff={timelineDiff()} scopeKey={task().id} />
 

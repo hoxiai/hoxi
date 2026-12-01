@@ -1,7 +1,8 @@
 import { render } from "solid-js/web";
+import { surfaceExtension } from "../components/layout/surface-extension";
 import TaskOverviewView from "../components/tasks/TaskOverviewView";
 import { t } from "../i18n";
-import { loadTaskOverviewPlans, setWorkspace, workspace } from "../store/workspace";
+import { formatSubmittedTime, loadTaskOverviewPlans, setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 
 export async function runBrowserTest(): Promise<string[]> {
@@ -10,11 +11,57 @@ export async function runBrowserTest(): Promise<string[]> {
   const busy = "ses_tasks_browser_busy";
   const directory = "/task-overview-test";
   const storageKey = "hoxi.task-overview.dismissed:v1";
+  const intakeCreatedAt = new Date(2026, 10, 30, 14, 25, 0).getTime();
+  const collabCreatedAt = new Date(2026, 10, 29, 9, 10, 0).getTime();
+  const collabSubmittedAt = new Date(2026, 10, 30, 16, 40, 0).getTime();
   const originalFetch = window.fetch;
   const originalStorage = localStorage.getItem(storageKey);
   const requests: string[] = [];
-  window.fetch = async (_input, init) => {
+  window.fetch = async (input, init) => {
     requests.push(init?.method ?? "GET");
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/api/hoxi/intake/tasks")) {
+      return Response.json({
+        tasks: [
+          {
+            id: "tsk_time_1",
+            linkId: "lnk_1",
+            submitterLabel: "QA-Alex",
+            directory,
+            projectName: "demo",
+            title: "Login button unresponsive",
+            description: "No response on click",
+            status: "resolved",
+            createdAt: intakeCreatedAt,
+            updatedAt: intakeCreatedAt,
+          },
+        ],
+      });
+    }
+    if (url.includes("/api/hoxi/collab/items")) {
+      return Response.json({
+        items: [
+          {
+            id: "pmt_time_1",
+            linkId: "clnk_1",
+            authorLabel: "PM-Lin",
+            directory,
+            projectName: "demo",
+            title: "Add export shortcut",
+            mode: "build",
+            status: "merged",
+            busy: false,
+            turnCount: 2,
+            createdAt: collabCreatedAt,
+            submittedAt: collabSubmittedAt,
+            updatedAt: collabSubmittedAt,
+          },
+        ],
+      });
+    }
+    if (url.includes("/api/hoxi/collab/preset-models")) {
+      return Response.json({ models: [] });
+    }
     return Response.json([]);
   };
   setWorkspace({
@@ -63,7 +110,24 @@ export async function runBrowserTest(): Promise<string[]> {
     button(host, t("tasks.undoRemoval"))!.click();
     assertTrue(Boolean(button(host, "Finished child")));
     assertTrue(requests.every((method) => method === "GET"), "removal must not call a mutation API");
-    return ["A finished subtask can be removed and restored without mutating its session; running tasks cannot be removed and plan reloads keep menus open"];
+
+    await settleMenu();
+    const expectedIntakeTime = formatSubmittedTime(intakeCreatedAt);
+    const renderedTimes = Array.from(host.querySelectorAll("time")).map((el) =>
+      el.textContent?.trim()
+    );
+    assertTrue(
+      renderedTimes.includes(expectedIntakeTime),
+      `collapsed external QA task shows submitted time (${expectedIntakeTime}), got: ${renderedTimes.join(", ")}`
+    );
+    if (surfaceExtension.enabled) {
+      const expectedCollabTime = formatSubmittedTime(collabSubmittedAt);
+      assertTrue(
+        renderedTimes.includes(expectedCollabTime),
+        `collapsed PM co-dev item shows submitted time (${expectedCollabTime}), got: ${renderedTimes.join(", ")}`
+      );
+    }
+    return ["A finished subtask can be removed and restored without mutating its session; running tasks cannot be removed, plan reloads keep menus open, and QA/co-dev lists display submission times even when collapsed"];
   } finally {
     dispose();
     host.remove();

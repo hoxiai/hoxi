@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CircleDashed,
   ClipboardCheck,
+  Clock,
   LoaderCircle,
   MinusCircle,
   Play,
@@ -17,7 +18,10 @@ import { t } from "../../i18n";
 import {
   approveIntakeTask,
   approveIntakeTasksBatch,
+  formatFullDateTime,
   formatIntakeError,
+  formatSubmittedTime,
+  formatTimestampISO,
   intakeTasks,
   isIntakeTaskExpanded,
   openImagePreview,
@@ -100,6 +104,9 @@ function IntakeTaskCard(props: { item: IntakeTaskItem }) {
   const [error, setError] = createSignal<string | null>(null);
 
   const expanded = () => isIntakeTaskExpanded(props.item.id, props.item.status);
+  const submittedTime = () => formatSubmittedTime(props.item.createdAt);
+  const submittedFull = () => formatFullDateTime(props.item.createdAt);
+  const submittedISO = () => formatTimestampISO(props.item.createdAt);
   const canApprove = () =>
     props.item.status === "staged" ||
     props.item.status === "reopened" ||
@@ -178,13 +185,30 @@ function IntakeTaskCard(props: { item: IntakeTaskItem }) {
             {props.item.title}
           </button>
         </Show>
-        <span class="shrink-0 rounded bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-          {props.item.submitterLabel}
-        </span>
         <span class={`shrink-0 text-[10px] ${intakeStatusColor(props.item.status)}`}>
           {intakeStatusLabel(props.item.status)}
         </span>
       </div>
+
+      <Show when={props.item.submitterLabel || submittedTime()}>
+        <div class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-5 text-[10px] text-[var(--text-muted)]">
+          <Show when={props.item.submitterLabel}>
+            <span class="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+              {props.item.submitterLabel}
+            </span>
+          </Show>
+          <Show when={submittedTime()}>
+            <time
+              dateTime={submittedISO()}
+              title={t("tasks.intakeSubmittedAt", { time: submittedFull() })}
+              class="inline-flex items-center gap-1 font-mono tabular-nums text-[10px] text-[var(--text-faint)]"
+            >
+              <Clock size={9.5} class="shrink-0" />
+              <span>{submittedTime()}</span>
+            </time>
+          </Show>
+        </div>
+      </Show>
 
       <Show when={expanded()}>
         <div class="mt-1.5 space-y-1.5 pl-5 pr-1 text-[11px] text-[var(--text-secondary)]">

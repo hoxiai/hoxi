@@ -60,6 +60,7 @@ export const tasks = {
   intakeStatusResolved: "Verified",
   intakeStatusFailed: "Failed",
   intakeStatusRejected: "Rejected",
+  intakeSubmittedAt: "Submitted {time}",
 
   // Part-time tester portal (/qa/<token>)
   portalBadge: "QA Collaboration",

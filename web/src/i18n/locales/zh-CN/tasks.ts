@@ -60,6 +60,7 @@ export const tasks = {
   intakeStatusResolved: "复测通过",
   intakeStatusFailed: "执行失败",
   intakeStatusRejected: "已驳回",
+  intakeSubmittedAt: "提交于 {time}",
 
   // Part-time tester portal (/qa/<token>)
   portalBadge: "测试协同工作台",

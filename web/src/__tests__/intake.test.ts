@@ -13,6 +13,9 @@ import {
   type SanitizedExecutionTurn,
 } from "../services/intake-api";
 import {
+  formatFullDateTime,
+  formatSubmittedTime,
+  formatTimestampISO,
   isIntakeTaskExpanded,
   parseScopedPathInput,
   toggleIntakeTaskExpanded,
@@ -214,5 +217,26 @@ describe("QA intake portal route & store helpers", () => {
       "internal/auth,config,migrations,web/src/policy"
     );
     assertEqual(parseScopedPathInput("   \n , ").length, 0);
+  });
+
+  it("formats submission timestamps for same-year, cross-year, seconds, and invalid values", () => {
+    const now = new Date(2026, 11, 1, 12, 0, 0).getTime();
+    const sameYear = new Date(2026, 10, 28, 9, 5, 7).getTime();
+    const prevYear = new Date(2025, 0, 4, 23, 45, 9).getTime();
+
+    assertEqual(formatSubmittedTime(sameYear, now), "11-28 09:05");
+    assertEqual(formatSubmittedTime(Math.floor(sameYear / 1000), now), "11-28 09:05");
+    assertEqual(formatSubmittedTime(prevYear, now), "2025-01-04 23:45");
+    assertEqual(formatFullDateTime(sameYear), "2026-11-28 09:05:07");
+    assertEqual(formatTimestampISO(sameYear), new Date(sameYear).toISOString());
+
+    assertEqual(formatSubmittedTime(0, now), "");
+    assertEqual(formatSubmittedTime(1, now), "");
+    assertEqual(formatSubmittedTime(undefined, now), "");
+    assertEqual(formatSubmittedTime(Number.NaN, now), "");
+    assertEqual(formatFullDateTime(-5), "");
+    assertEqual(formatFullDateTime(1), "");
+    assertEqual(formatTimestampISO(0), undefined);
+    assertEqual(formatTimestampISO(1), undefined);
   });
 });
