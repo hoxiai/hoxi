@@ -111,13 +111,29 @@ METADATA="$(node scripts/release-artifact.mjs verify-dmg "${SOURCE_DMG}" "${VERS
 if [[ "${SOURCE_DMG}" != "${TARGET_DMG}" ]]; then cp -f "${SOURCE_DMG}" "${TARGET_DMG}"; fi
 RELEASE_JSON="$(node --input-type=module - "${VERSION}" "${NOTES}" "${METADATA}" "${MANDATORY}" "${TARGET_DMG}" <<'JS'
 import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 const [version, notes, raw, mandatory, artifact] = process.argv.slice(2);
 const metadata = JSON.parse(raw);
 assert.equal(crypto.createHash('sha256').update(fs.readFileSync(artifact)).digest('hex'), metadata.sha256,
   'Copied artifact no longer matches the verified image');
-console.log(JSON.stringify({ ...metadata, version, notes, mandatory: mandatory === '1', artifact }));
+const localesNotes = {};
+if (notes.trim()) localesNotes.en = notes.trim();
+for (const [lang, file] of [
+  ['en', `v${version}.md`],
+  ['zh', `v${version}.zh.md`],
+  ['zh-HK', `v${version}.zh-HK.md`],
+  ['ja', `v${version}.ja.md`],
+  ['ko', `v${version}.ko.md`],
+]) {
+  const full = path.join('docs/release-notes', file);
+  if (fs.existsSync(full)) {
+    const text = fs.readFileSync(full, 'utf8').trim();
+    if (text && (lang !== 'en' || !localesNotes.en)) localesNotes[lang] = text;
+  }
+}
+console.log(JSON.stringify({ ...metadata, version, notes, localesNotes, mandatory: mandatory === '1', artifact }));
 JS
 )"
 

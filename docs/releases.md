@@ -196,6 +196,23 @@ release APK, uploads `Hoxi-Remote-<version>-android.apk` and its `.sha256`
 checksum to the GitHub Release, and deletes the temporary keystore and
 `key.properties` in an `if: always()` cleanup step.
 
+## Multilingual release notes (English canonical)
+
+Release notes live under `docs/release-notes/` with **English as the default canonical source**:
+
+- `docs/release-notes/v<version>.md` — **Canonical English** (`locales.en`, also used for GitHub Releases and as the fallback when a requested locale is unavailable).
+- `docs/release-notes/v<version>.zh.md` — Simplified Chinese (`locales.zh`).
+- `docs/release-notes/v<version>.zh-HK.md` — Optional Traditional Chinese (`locales["zh-HK"]`, falls back to `zh` when omitted).
+- `docs/release-notes/v<version>.ja.md` / `v<version>.ko.md` — Optional Japanese / Korean (`locales.ja` / `locales.ko`, fall back to `en` when omitted).
+
+Keep release notes focused on version-specific highlights and fixes; omit repetitive generic auto-update boilerplate (e.g., v0.5.0+ in-app update / v0.4.4 manual install / running-task confirmation) unless a release introduces an actual breaking or migration requirement.
+
+Both `scripts/ai-release.sh` and `scripts/release-publisher.mjs` automatically discover sibling locale files and publish each available language to `hoxi.dev` without duplicating Chinese into `en` or English into `zh`. To backfill localized notes for already-published versions without altering binary assets or Sparkle signatures:
+
+```sh
+HOXI_RELEASE_KEY=... node scripts/sync-release-locales.mjs --versions 0.7.10,0.7.9,0.7.8,0.7.7,0.7.6,0.7.5 --dry-run
+```
+
 ## Regression checks
 
 ```sh

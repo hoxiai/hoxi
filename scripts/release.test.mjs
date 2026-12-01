@@ -9,7 +9,7 @@ import {
   normalizeVersion, maximumMacOS, minimumFromMachO, sidecarPolicy, configureApp, verifyApp,
   validateAppMetadata, validatePublication,
 } from "./release-artifact.mjs";
-import { releasePayload, publishRelease } from "./release-publisher.mjs";
+import { releasePayload, publishRelease, loadLocalizedReleaseNotes } from "./release-publisher.mjs";
 import { sparkleConfig, validateSparkle, validateSparkleApp, frameworkFiles, verifyUpdateSignature, resolveSparkleEnclosureURL } from "./sparkle.mjs";
 import { hasCdnConfig, resolveCdnConfig, resolveCdnBaseUrl, signedRequest, uploadToCdn, syncDesktopRelease, desktopReleaseFiles } from "./upload-cdn.mjs";
 import { loadOpenCodeLock, parseOpenCodeVersion, verifyBinaryVersion } from "./opencode-lock.mjs";
@@ -92,7 +92,8 @@ test("tracked publisher sends verified artifact metadata, keeps credentials out 
       assert.equal(body.channel, "stable");
       assert.equal(body.version, "0.2.1");
       assert.equal(body.dryRun, undefined);
-      assert.ok(body.locales.zh.body === "Release test");
+      assert.equal(body.locales.en.body, "Release test");
+      assert.equal(body.locales.zh, undefined);
       const mac = body.assets.find((asset) => asset.platform === "macos" && asset.arch === "arm64");
       assert.equal(mac.sha256, "a".repeat(64));
       assert.equal(mac.size, 1234);
@@ -1289,16 +1290,24 @@ test("check-oss-hygiene.py passes on tracked host files and rejects secrets, pri
   assert.match(failRun.stderr, /hardcoded personal home path for "privateuser"/);
 });
 
-test("releasePayload strips a leading heading that duplicates the release title", () => {
+test("releasePayload strips a leading heading that duplicates the release title and builds localized notes with English default", () => {
   const deduped = releasePayload({
     version: "0.7.9",
-    notes: "Hoxi Desktop v0.7.9\n\n本次更新\n- Fix A\n",
+    notes: "Hoxi Desktop v0.7.9\n\n## Highlights\n- Fix A\n",
+    localesNotes: {
+      en: "Hoxi Desktop v0.7.9\n\n## Highlights\n- Fix A\n",
+      zh: "Hoxi Desktop v0.7.9\n\n本次更新\n- 修复 A\n",
+      ja: "# Hoxi Desktop v0.7.9\n\n- 修正 A\n",
+    },
     sha256: "a".repeat(64),
     size: 1234,
   });
+  assert.equal(deduped.locales.en.title, "Hoxi Desktop v0.7.9");
+  assert.equal(deduped.locales.en.body, "## Highlights\n- Fix A");
   assert.equal(deduped.locales.zh.title, "Hoxi Desktop v0.7.9");
-  assert.equal(deduped.locales.zh.body, "本次更新\n- Fix A");
-  assert.equal(deduped.locales.en.body, "本次更新\n- Fix A");
+  assert.equal(deduped.locales.zh.body, "本次更新\n- 修复 A");
+  assert.equal(deduped.locales.ja.body, "- 修正 A");
+  assert.equal(deduped.locales.ko, undefined);
 
   const markdownHeading = releasePayload({
     version: "0.7.9",
@@ -1306,7 +1315,8 @@ test("releasePayload strips a leading heading that duplicates the release title"
     sha256: "a".repeat(64),
     size: 1234,
   });
-  assert.equal(markdownHeading.locales.zh.body, "- Fix B");
+  assert.equal(markdownHeading.locales.en.body, "- Fix B");
+  assert.equal(markdownHeading.locales.zh, undefined);
 
   const titleOnly = releasePayload({
     version: "0.7.9",
@@ -1314,5 +1324,20 @@ test("releasePayload strips a leading heading that duplicates the release title"
     sha256: "a".repeat(64),
     size: 1234,
   });
-  assert.equal(titleOnly.locales.zh.body, "Hoxi Desktop v0.7.9");
+  assert.equal(titleOnly.locales.en.body, "Hoxi Desktop v0.7.9");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-release-locales-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "v0.7.10.md"), "# Hoxi Desktop v0.7.10\n\n- English note\n");
+    fs.writeFileSync(path.join(tmpDir, "v0.7.10.zh.md"), "Hoxi Desktop v0.7.10\n\n- 中文说明\n");
+    fs.writeFileSync(path.join(tmpDir, "v0.7.10.zh-HK.md"), "Hoxi Desktop v0.7.10\n\n- 繁體說明\n");
+    const loaded = loadLocalizedReleaseNotes("0.7.10", { notesDir: tmpDir });
+    assert.match(loaded.notes, /English note/);
+    assert.match(loaded.localesNotes.en, /English note/);
+    assert.match(loaded.localesNotes.zh, /中文说明/);
+    assert.match(loaded.localesNotes["zh-HK"], /繁體說明/);
+    assert.equal(loaded.localesNotes.ja, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -10,6 +10,65 @@ import { resolveCdnBaseUrl } from "./upload-cdn.mjs";
 
 export const APP_KEY = "hoxi-desktop";
 export const DEFAULT_RELEASE_API_URL = "https://hoxi.dev/api/releases";
+export const RELEASE_LOCALE_KEYS = ["en", "zh", "zh-HK", "ja", "ko"];
+
+function normalizeLocaleKey(raw) {
+  const cleaned = String(raw ?? "").trim().replace(/_/g, "-");
+  if (!cleaned) return "";
+  const lower = cleaned.toLowerCase();
+  if (lower === "en" || lower.startsWith("en-")) return "en";
+  if (lower === "zh-hk" || lower === "zh-mo") return "zh-HK";
+  if (lower === "zh-tw" || lower === "cht") return "zh-TW";
+  if (lower === "zh" || lower.startsWith("zh-")) return "zh";
+  if (lower === "ja" || lower.startsWith("ja-")) return "ja";
+  if (lower === "ko" || lower.startsWith("ko-")) return "ko";
+  return cleaned;
+}
+
+export function loadLocalizedReleaseNotes(version, { notesDir = "docs/release-notes", fallbackNotes = "" } = {}) {
+  const normalizedVersion = normalizeVersion(version);
+  const localesNotes = {};
+  const readIfExists = (filePath) => {
+    try {
+      if (!fs.existsSync(filePath)) return "";
+      return fs.readFileSync(filePath, "utf8").replace(/\r\n?/g, "\n").trim();
+    } catch {
+      return "";
+    }
+  };
+
+  const explicitFallback = String(fallbackNotes ?? "").replace(/\r\n?/g, "\n").trim();
+  const canonicalEn = explicitFallback || readIfExists(path.join(notesDir, `v${normalizedVersion}.md`));
+  if (canonicalEn) localesNotes.en = canonicalEn;
+
+  for (const locale of RELEASE_LOCALE_KEYS) {
+    if (locale === "en") continue;
+    const text = readIfExists(path.join(notesDir, `v${normalizedVersion}.${locale}.md`));
+    if (text) localesNotes[locale] = text;
+  }
+
+  return {
+    notes: canonicalEn,
+    localesNotes,
+  };
+}
+
+export function buildReleaseLocales(title, { notes = "", localesNotes } = {}) {
+  const locales = {};
+  if (localesNotes && typeof localesNotes === "object") {
+    for (const [rawKey, rawValue] of Object.entries(localesNotes)) {
+      const key = normalizeLocaleKey(rawKey);
+      if (!key) continue;
+      const body = stripDuplicateReleaseTitle(rawValue, title);
+      if (body) locales[key] = { title, body };
+    }
+  }
+  if (!locales.en) {
+    const enBody = stripDuplicateReleaseTitle(notes, title) || title;
+    locales.en = { title, body: enBody };
+  }
+  return locales;
+}
 
 function githubBase(version) {
   return `https://github.com/hoxiai/hoxi/releases/download/v${version}`;
@@ -58,6 +117,7 @@ function assetExtra(assetsMeta, name) {
 export function releasePayload({
   version,
   notes,
+  localesNotes,
   sha256,
   size,
   mandatory = false,
@@ -151,7 +211,7 @@ export function releasePayload({
     : undefined;
 
   const title = `Hoxi Desktop v${version}`;
-  const body = stripDuplicateReleaseTitle(notes, title) || title;
+  const locales = buildReleaseLocales(title, { notes, localesNotes });
   return {
     appKey: APP_KEY,
     appName: "Hoxi Desktop",
@@ -162,10 +222,7 @@ export function releasePayload({
     ...(commit ? { commit } : {}),
     htmlUrl: htmlUrl || `https://github.com/hoxiai/hoxi/releases/tag/v${version}`,
     mandatory: Boolean(mandatory),
-    locales: {
-      zh: { title, body },
-      en: { title, body },
-    },
+    locales,
     assets,
     metaData: {
       ...(minimumMacOS ? { minimumSystemVersion: minimumMacOS } : {}),
@@ -222,9 +279,24 @@ export async function publishRelease(payload, { key, url = DEFAULT_RELEASE_API_U
 async function main() {
   const input = JSON.parse(fs.readFileSync(0, "utf8"));
   const cdnBaseUrl = input.cdnBaseUrl || resolveCdnBaseUrl(process.env);
+  let localesNotes = input.localesNotes;
+  if (!localesNotes && input.autoLoadLocales !== false) {
+    try {
+      const loaded = loadLocalizedReleaseNotes(input.version, {
+        notesDir: input.notesDir || "docs/release-notes",
+        fallbackNotes: input.notes || "",
+      });
+      if (Object.keys(loaded.localesNotes).length > 0) {
+        localesNotes = loaded.localesNotes;
+      }
+    } catch {
+      // Ignore missing local release-notes directory
+    }
+  }
   const payload = releasePayload({
     version: input.version,
     notes: input.notes,
+    localesNotes,
     sha256: input.sha256,
     size: input.size ?? input.artifactSize,
     mandatory: input.mandatory,
