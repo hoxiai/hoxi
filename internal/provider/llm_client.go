@@ -3,11 +3,17 @@ package provider
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/llm"
 )
+
+type reasoningAttempt struct {
+	effort string
+	style  reasoningDisableStyle
+}
 
 var _ llm.Client = (*Service)(nil)
 
@@ -48,38 +54,164 @@ func (s *Service) Complete(ctx context.Context, target llm.Target, req llm.Reque
 		Stats:       s.stats,
 		Breaker:     s.breaker,
 	}
-	effort := strings.TrimSpace(req.ReasoningEffort)
-	memoKey := target.ProviderID + "/" + target.ModelID
-	if _, unsupported := s.noReasoningEffort.Load(memoKey); effort == "" || unsupported {
+	effort := strings.ToLower(strings.TrimSpace(req.ReasoningEffort))
+	if effort == "" {
 		return callSimpleLLM(ctx, call)
 	}
-	// Endpoints that do not know reasoning_effort answer 400; the breaker
-	// ignores bad requests, and the model is retried once without it. Strict
-	// gateways phrase the rejection in many ways, so any 400/422 earns one plain
-	// retry (bad requests are not billed); the model is remembered when the
-	// message names the parameter or the plain retry succeeds.
+	memoKey := target.ProviderID + "\x00" + target.ModelID + "\x00" + baseURL + "\x00" + npm + "\x00" + effort
 	started := time.Now()
-	withEffort := call
-	withEffort.ReasoningEffort = effort
-	text, err := callSimpleLLM(ctx, withEffort)
-	if err == nil || !isBadRequestError(err) {
-		return text, err
-	}
-	explicit := isReasoningEffortRejection(err)
-	if explicit {
-		s.noReasoningEffort.Store(memoKey, struct{}{})
-	}
-	if call.Timeout > 0 {
-		call.Timeout -= time.Since(started)
-		if call.Timeout <= 0 {
-			return "", context.DeadlineExceeded
+	var triedCached *reasoningAttempt
+	if cached, ok := s.reasoningEffortCache.Load(memoKey); ok {
+		if att, ok := cached.(reasoningAttempt); ok {
+			attemptCall := call
+			attemptCall.ReasoningEffort = att.effort
+			attemptCall.ReasoningDisableStyle = att.style
+			text, err := callSimpleLLM(ctx, attemptCall)
+			if err == nil || att == (reasoningAttempt{}) || !isBadRequestError(err) {
+				return text, err
+			}
+			// A previously cached non-plain attempt was rejected (e.g. upstream
+			// schema change); evict it and fall through to re-probe candidates.
+			s.reasoningEffortCache.Delete(memoKey)
+			copied := att
+			triedCached = &copied
 		}
 	}
-	text, err = callSimpleLLM(ctx, call)
-	if err == nil && !explicit {
-		s.noReasoningEffort.Store(memoKey, struct{}{})
+	proto := effectiveProviderProtocol(target.ProviderID, npm, baseURL)
+	isResponses := proto == "openai" && isOpenAIResponsesProtocol(npm, baseURL)
+	candidates := reasoningCandidates(proto, isResponses, baseURL, target.ModelID, effort)
+
+	// Endpoints that reject a stricter thinking-disable or reasoning_effort mode
+	// answer 400/422 (bad requests are not billed and ignored by the breaker).
+	// Step down through candidates (vendor -> "none" -> "low" -> plain) and
+	// cache only an attempt that actually succeeded.
+	attempted := 0
+	for i := 0; i < len(candidates); i++ {
+		cand := candidates[i]
+		if triedCached != nil && cand == *triedCached {
+			continue
+		}
+		attemptCall := call
+		attemptCall.ReasoningEffort = cand.effort
+		attemptCall.ReasoningDisableStyle = cand.style
+		if (attempted > 0 || triedCached != nil) && attemptCall.Timeout > 0 {
+			attemptCall.Timeout -= time.Since(started)
+			if attemptCall.Timeout <= 0 {
+				return "", context.DeadlineExceeded
+			}
+		}
+		attempted++
+		text, err := callSimpleLLM(ctx, attemptCall)
+		if err == nil {
+			if i > 0 {
+				s.reasoningEffortCache.Store(memoKey, cand)
+			}
+			return text, nil
+		}
+		if !isBadRequestError(err) {
+			return text, err
+		}
+		if i == len(candidates)-1 {
+			return text, err
+		}
+		if isReasoningEffortRejection(err) {
+			// When the endpoint rejects the parameter itself (not the value "none"),
+			// skip directly past "low" to the plain request.
+			if cand.style == reasoningDisableStandard && cand.effort == "none" &&
+				isReasoningParamEntirelyUnsupported(err) &&
+				i+1 < len(candidates) && candidates[i+1].effort == "low" {
+				i++
+			}
+		}
 	}
-	return text, err
+	return callSimpleLLM(ctx, call)
+}
+
+func openAICompatDisableStyle(baseURL, modelID string) reasoningDisableStyle {
+	if isOfficialOpenAIHost(baseURL) {
+		return reasoningDisableStandard
+	}
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	// Host-specific conventions take precedence because relays like SiliconFlow
+	// serve DeepSeek/GLM models behind enable_thinking rather than thinking.type.
+	switch {
+	case strings.Contains(host, "dashscope.aliyuncs.com"),
+		strings.Contains(host, "siliconflow.cn"),
+		strings.Contains(host, "siliconflow.com"):
+		return reasoningDisableEnableThinking
+	case strings.Contains(host, "deepseek.com"),
+		strings.Contains(host, "bigmodel.cn"),
+		strings.Contains(host, "volces.com"),
+		strings.Contains(host, "volcengineapi.com"):
+		return reasoningDisableThinkingObj
+	}
+	canon := canonicalModelID(modelID)
+	switch {
+	case hasModelFamilyToken(canon, "qwen", "qwq"):
+		return reasoningDisableEnableThinking
+	case hasModelFamilyToken(canon, "deepseek", "glm", "doubao", "seed", "kimi", "minimax"):
+		return reasoningDisableThinkingObj
+	}
+	return reasoningDisableStandard
+}
+
+// hasModelFamilyToken matches exact dash-delimited tokens ("qwen", "glm") as
+// well as version-suffixed family tokens ("qwen3", "glm4").
+func hasModelFamilyToken(key string, families ...string) bool {
+	for _, part := range strings.Split(key, "-") {
+		for _, fam := range families {
+			if part == fam {
+				return true
+			}
+			if strings.HasPrefix(part, fam) && len(part) > len(fam) {
+				next := part[len(fam)]
+				if next >= '0' && next <= '9' {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func reasoningCandidates(proto string, isResponses bool, baseURL, modelID, effort string) []reasoningAttempt {
+	switch proto {
+	case "anthropic":
+		if effort == "none" {
+			return []reasoningAttempt{{effort: "none"}, {}}
+		}
+		return []reasoningAttempt{{}}
+	case "google":
+		if isNonThinkingGeminiChatModel(modelID) {
+			return []reasoningAttempt{{}}
+		}
+		if effort == "none" {
+			return []reasoningAttempt{{effort: "none"}, {effort: "low"}, {}}
+		}
+		return []reasoningAttempt{{effort: effort}, {}}
+	default:
+		if isResponses {
+			if effort == "none" {
+				return []reasoningAttempt{{effort: "none"}, {effort: "low"}, {}}
+			}
+			return []reasoningAttempt{{effort: effort}, {}}
+		}
+		if effort == "none" {
+			if style := openAICompatDisableStyle(baseURL, modelID); style != reasoningDisableStandard {
+				return []reasoningAttempt{
+					{effort: "none", style: style},
+					{effort: "none"},
+					{effort: "low"},
+					{},
+				}
+			}
+			return []reasoningAttempt{{effort: "none"}, {effort: "low"}, {}}
+		}
+		return []reasoningAttempt{{effort: effort}, {}}
+	}
 }
 
 func isBadRequestError(err error) bool {
@@ -88,11 +220,10 @@ func isBadRequestError(err error) bool {
 }
 
 // isReasoningEffortRejection reports whether an endpoint refused the request
-// because of the reasoning_effort parameter itself. Because callSimpleLLM sends
-// only the standard {model, messages, max_tokens, temperature} fields plus
-// reasoning_effort, generic schema errors ("extra inputs are not permitted",
-// "unknown field", etc.) on HTTP 400/422 also indicate reasoning_effort was
-// rejected.
+// because of a reasoning/thinking control parameter. Because callSimpleLLM sends
+// only standard completion fields plus the reasoning control, generic schema
+// errors ("extra inputs are not permitted", "unknown field", etc.) on HTTP
+// 400/422 also indicate the reasoning parameter was rejected.
 func isReasoningEffortRejection(err error) bool {
 	msg := strings.ToLower(err.Error())
 	if !strings.HasPrefix(msg, "http 400") && !strings.HasPrefix(msg, "http 422") {
@@ -100,12 +231,32 @@ func isReasoningEffortRejection(err error) bool {
 	}
 	return strings.Contains(msg, "reasoning_effort") || strings.Contains(msg, "reasoning effort") ||
 		strings.Contains(msg, "reasoningeffort") ||
+		strings.Contains(msg, "enable_thinking") ||
+		strings.Contains(msg, "thinkingconfig") || strings.Contains(msg, "thinking_config") ||
+		strings.Contains(msg, "thinkingbudget") || strings.Contains(msg, "thinking_budget") ||
+		strings.Contains(msg, "thinkinglevel") || strings.Contains(msg, "thinking_level") ||
 		strings.Contains(msg, "extra inputs are not permitted") ||
 		strings.Contains(msg, "additional properties") ||
 		strings.Contains(msg, "unrecognized request argument") ||
 		strings.Contains(msg, "unsupported parameter") ||
 		strings.Contains(msg, "unknown field") ||
 		strings.Contains(msg, "unknown parameter")
+}
+
+func isReasoningParamEntirelyUnsupported(err error) bool {
+	msg := strings.ToLower(err.Error())
+	// If the error mentions a rejected value/budget/level, try "low" before giving up.
+	for _, valueHint := range []string{"none", "minimal", "budget", "level", "unsupported value", "invalid value", "enum", "must be", "minimum"} {
+		if strings.Contains(msg, valueHint) {
+			return false
+		}
+	}
+	return strings.Contains(msg, "unsupported parameter") ||
+		strings.Contains(msg, "unrecognized request argument") ||
+		strings.Contains(msg, "unknown field") ||
+		strings.Contains(msg, "unknown parameter") ||
+		strings.Contains(msg, "extra inputs are not permitted") ||
+		strings.Contains(msg, "additional properties")
 }
 
 func isHTTPEndpoint(baseURL string) bool {

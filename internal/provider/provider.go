@@ -49,9 +49,9 @@ type Service struct {
 	officialMu           sync.Mutex
 	officialBlocked      atomic.Bool
 	streamStallTimeout   time.Duration
-	// noReasoningEffort remembers provider/model pairs whose endpoint rejected
-	// reasoning_effort, so later calls skip the doomed first attempt.
-	noReasoningEffort sync.Map
+	// reasoningEffortCache remembers the downgraded reasoning attempt for
+	// provider/model pairs whose endpoint rejected a stricter disable/effort mode.
+	reasoningEffortCache sync.Map
 	// noAnthropicMessages remembers custom OpenAI-compatible gateways that returned
 	// 404/405/501 on /v1/messages so subsequent Claude calls go straight to /v1/chat/completions.
 	noAnthropicMessages sync.Map

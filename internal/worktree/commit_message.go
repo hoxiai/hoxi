@@ -121,15 +121,15 @@ Strict requirements:
 %s
 </diff>`, digestSnippet, diffSnippet)
 
-	// Use 2048 max_tokens so reasoning models (DeepSeek, Qwen, GLM, o-series) can finish their
-	// internal reasoning_content without hitting finish_reason="length" before emitting content.
+	// Request ReasoningEffort="none" to skip thinking on hybrid models, while keeping
+	// 2048 max_tokens so reasoning-only models that downgrade to "low" still emit content.
 	rawText, err := client.Complete(parentCtx, target, llm.Request{
 		Prompt:          instruction,
 		MaxTokens:       2048,
 		Temperature:     0.2,
 		Timeout:         20 * time.Second,
 		Purpose:         llm.PurposeInteractive,
-		ReasoningEffort: "low",
+		ReasoningEffort: "none",
 	})
 	if err != nil {
 		return "", err

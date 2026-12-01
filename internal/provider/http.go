@@ -98,21 +98,32 @@ func (s *Service) localizeBridgeURL(raw string) string {
 	return u.String()
 }
 
+// reasoningDisableStyle controls vendor-specific thinking-disable fields on
+// OpenAI-compatible /chat/completions endpoints when ReasoningEffort == "none".
+type reasoningDisableStyle uint8
+
+const (
+	reasoningDisableStandard       reasoningDisableStyle = iota // sends "reasoning_effort": "none"
+	reasoningDisableEnableThinking                              // sends "enable_thinking": false (Qwen/DashScope/SiliconFlow)
+	reasoningDisableThinkingObj                                 // sends "thinking": {"type": "disabled"} (DeepSeek/GLM/Volcengine)
+)
+
 type llmCompletionRequest struct {
-	ProviderID      string
-	ModelID         string
-	BaseURL         string
-	APIKey          string
-	NPM             string
-	Headers         map[string]string
-	Prompt          string
-	MaxTokens       int
-	Temperature     float64
-	ReasoningEffort string
-	Timeout         time.Duration
-	Transport       *http.Transport
-	Stats           *modelStatsStore
-	Breaker         *breakerStore
+	ProviderID            string
+	ModelID               string
+	BaseURL               string
+	APIKey                string
+	NPM                   string
+	Headers               map[string]string
+	Prompt                string
+	MaxTokens             int
+	Temperature           float64
+	ReasoningEffort       string
+	ReasoningDisableStyle reasoningDisableStyle
+	Timeout               time.Duration
+	Transport             *http.Transport
+	Stats                 *modelStatsStore
+	Breaker               *breakerStore
 }
 
 type llmAttemptResult struct {
@@ -380,9 +391,45 @@ func buildOpenAIChatCompletionBody(req llmCompletionRequest, maxTokens int) map[
 		bodyMap["temperature"] = req.Temperature
 	}
 	if eff := strings.TrimSpace(req.ReasoningEffort); eff != "" {
-		bodyMap["reasoning_effort"] = eff
+		if strings.EqualFold(eff, "none") {
+			switch req.ReasoningDisableStyle {
+			case reasoningDisableEnableThinking:
+				bodyMap["enable_thinking"] = false
+			case reasoningDisableThinkingObj:
+				bodyMap["thinking"] = map[string]any{"type": "disabled"}
+			default:
+				bodyMap["reasoning_effort"] = eff
+			}
+		} else {
+			bodyMap["reasoning_effort"] = eff
+		}
 	}
 	return bodyMap
+}
+
+func applyGoogleReasoningConfig(genCfg map[string]any, modelID, effort string) {
+	eff := strings.ToLower(strings.TrimSpace(effort))
+	if eff == "" || isNonThinkingGeminiChatModel(modelID) {
+		return
+	}
+	lowerMID := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(modelID)), "models/")
+	if isLegacyGeminiBudgetModel(lowerMID) {
+		switch eff {
+		case "none":
+			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
+		case "low":
+			genCfg["thinkingConfig"] = map[string]any{"thinkingBudget": 128}
+		}
+		return
+	}
+	switch eff {
+	case "none":
+		genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": "minimal"}
+	case "low":
+		genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": "low"}
+	case "medium", "high":
+		genCfg["thinkingConfig"] = map[string]any{"thinkingLevel": eff}
+	}
 }
 
 func buildOpenAIResponsesBody(req llmCompletionRequest, maxTokens int) map[string]any {
@@ -436,6 +483,9 @@ func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, windo
 				{"role": "user", "content": req.Prompt},
 			},
 		}
+		if strings.EqualFold(strings.TrimSpace(req.ReasoningEffort), "none") {
+			bodyMap["thinking"] = map[string]any{"type": "disabled"}
+		}
 	} else if isGoogle {
 		cleanModel := strings.TrimPrefix(strings.TrimSpace(req.ModelID), "models/")
 		targetURL = googleModelsBaseURL(trimmedBase) + "/" + url.PathEscape(cleanModel) + ":generateContent"
@@ -451,6 +501,7 @@ func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, windo
 		if req.Temperature > 0 {
 			genCfg["temperature"] = req.Temperature
 		}
+		applyGoogleReasoningConfig(genCfg, req.ModelID, req.ReasoningEffort)
 		bodyMap = map[string]any{
 			"contents": []map[string]any{
 				{

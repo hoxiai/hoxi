@@ -114,7 +114,7 @@ Rules:
 		Temperature:     0.3,
 		Timeout:         20 * time.Second,
 		Purpose:         llm.PurposeInteractive,
-		ReasoningEffort: "low",
+		ReasoningEffort: "none",
 	})
 	if err != nil {
 		return "", err
