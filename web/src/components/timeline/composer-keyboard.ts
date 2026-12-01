@@ -26,6 +26,7 @@ export interface ComposerKeyDownDeps<TSuggestion = unknown> {
   applyHistoryText: (next: string) => void;
   getSendShortcut: () => "enter" | "mod-enter";
   onSend: () => void;
+  onQueueSend?: () => void;
 }
 
 export function createComposerKeyDownHandler<TSuggestion>(
@@ -112,7 +113,11 @@ export function createComposerKeyDownHandler<TSuggestion>(
           : !ev.shiftKey;
       if (shouldSend) {
         ev.preventDefault();
-        deps.onSend();
+        if (ev.altKey && deps.isBusy() && deps.onQueueSend) {
+          deps.onQueueSend();
+        } else {
+          deps.onSend();
+        }
       }
     }
   };

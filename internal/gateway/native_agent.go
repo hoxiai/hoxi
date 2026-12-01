@@ -418,6 +418,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 			drainItems: req.SteerDrainItems,
 			hasPending: req.SteerHasPending,
 			notifyCh:   req.SteerNotify,
+			takeConfig: req.SteerTakeConfig,
 		},
 		PermissionHook:      permHook,
 		CommandRunner:       cmdRunner,
@@ -484,6 +485,14 @@ type nativeSteerAdapter struct {
 	drainItems func() []runner.NativeSteerItem
 	hasPending func() bool
 	notifyCh   func() <-chan struct{}
+	takeConfig func() (string, string, string, string)
+}
+
+func (a nativeSteerAdapter) TakeSteerConfig() (mode, providerID, modelID, effort string) {
+	if a.takeConfig == nil {
+		return "", "", "", ""
+	}
+	return a.takeConfig()
 }
 
 func (a nativeSteerAdapter) HasPending() bool {

@@ -8,15 +8,99 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
-// NativeSteerItem represents one queued user steering turn (text + optional media)
-// delivered to the running in-process NativeEngine at the next safe step boundary.
+// NativeSteerItem represents one queued user steering turn (text + optional media
+// and optional live mode/model/effort overrides) delivered to the running
+// in-process NativeEngine at the next safe interruption boundary.
 type NativeSteerItem struct {
-	UserMsgID string
-	Prompt    string
-	Blocks    []NativeContentBlock
+	UserMsgID  string
+	Prompt     string
+	Blocks     []NativeContentBlock
+	Mode       string
+	ProviderID string
+	ModelID    string
+	Effort     string
+}
+
+type nativeSteerQueue struct {
+	mu              sync.Mutex
+	items           []NativeSteerItem
+	notify          chan struct{}
+	pendingMode     string
+	pendingProvider string
+	pendingModel    string
+	pendingEffort   string
+}
+
+func (q *nativeSteerQueue) Push(text string) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	q.PushItem(NativeSteerItem{
+		Prompt: trimmed,
+		Blocks: []NativeContentBlock{{Type: "text", Text: trimmed}},
+	})
+}
+
+func (q *nativeSteerQueue) PushItem(item NativeSteerItem) {
+	q.mu.Lock()
+	q.items = append(q.items, item)
+	if q.notify != nil {
+		close(q.notify)
+		q.notify = nil
+	}
+	q.mu.Unlock()
+}
+
+func (q *nativeSteerQueue) DrainItems() []NativeSteerItem {
+	q.mu.Lock()
+	out := q.items
+	q.items = nil
+	for _, it := range out {
+		if m := strings.TrimSpace(it.Mode); m != "" {
+			q.pendingMode = m
+		}
+		if p := strings.TrimSpace(it.ProviderID); p != "" {
+			q.pendingProvider = p
+		}
+		if m := strings.TrimSpace(it.ModelID); m != "" {
+			q.pendingModel = m
+		}
+		if e := strings.TrimSpace(it.Effort); e != "" {
+			q.pendingEffort = e
+		}
+	}
+	q.mu.Unlock()
+	return out
+}
+
+func (q *nativeSteerQueue) TakeConfig() (mode, providerID, modelID, effort string) {
+	if q == nil {
+		return "", "", "", ""
+	}
+	q.mu.Lock()
+	mode, providerID, modelID, effort = q.pendingMode, q.pendingProvider, q.pendingModel, q.pendingEffort
+	q.pendingMode, q.pendingProvider, q.pendingModel, q.pendingEffort = "", "", "", ""
+	q.mu.Unlock()
+	return mode, providerID, modelID, effort
+}
+
+func (q *nativeSteerQueue) Drain() []string {
+	items := q.DrainItems()
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.Prompt) != "" {
+			out = append(out, strings.TrimSpace(it.Prompt))
+		}
+	}
+	return out
 }
 
 func (s *Service) nextNativeAssistantMessageID(nowMs int64) string {
@@ -181,9 +265,13 @@ func (s *Service) trySteerBusyNativePrompt(
 
 	s.updateInflightSteer(rec.ID, steerMsgID, mode, providerID, modelID, effort, steerPrompt)
 	ap.steerQueue.PushItem(NativeSteerItem{
-		UserMsgID: steerMsgID,
-		Prompt:    steerPrompt,
-		Blocks:    buildNativeUserBlocks(steerPrompt, deliveryParts),
+		UserMsgID:  steerMsgID,
+		Prompt:     steerPrompt,
+		Blocks:     buildNativeUserBlocks(steerPrompt, deliveryParts),
+		Mode:       mode,
+		ProviderID: providerID,
+		ModelID:    modelID,
+		Effort:     effort,
 	})
 	ap.stall.touch(time.Now())
 

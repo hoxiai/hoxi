@@ -83,15 +83,20 @@ export function ComposerTextArea(props: {
 export function ComposerSendButtons(props: {
   busy: boolean;
   canSend: boolean;
+  canSteer: boolean;
   canSpawnSubtask: boolean;
   sending: boolean;
   spawningSubtask: boolean;
   stopping: boolean;
   sendShortcut: string;
   onSend: () => void;
+  onQueueSend: () => void;
   onSpawnSubtask: () => void;
   onStop: () => void;
 }) {
+  const sendShortcutLabel = () =>
+    props.sendShortcut === "mod-enter" ? "⌘/Ctrl+Enter" : "Enter";
+
   return (
     <>
       <Show when={props.busy}>
@@ -113,11 +118,39 @@ export function ComposerSendButtons(props: {
           </button>
         </Show>
 
-        <Show when={props.canSend}>
+        <Show when={props.canSend && props.canSteer}>
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors cursor-pointer"
+            disabled={props.sending}
+            onClick={props.onQueueSend}
+            title={t("timeline.queueSend")}
+          >
+            <Clock size={13} strokeWidth={2.2} class="shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            data-steer-send=""
+            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] shadow-xs hover:opacity-90 disabled:opacity-50 transition-all cursor-pointer"
+            disabled={props.sending}
+            onClick={props.onSend}
+            title={`${t("timeline.steerSend")} (${sendShortcutLabel()})`}
+          >
+            <Show
+              when={!props.sending}
+              fallback={<LoaderCircle size={14} class="shrink-0 animate-spin" />}
+            >
+              <ArrowUp size={15} strokeWidth={2.5} class="shrink-0" />
+            </Show>
+          </button>
+        </Show>
+
+        <Show when={props.canSend && !props.canSteer}>
           <button
             type="button"
             class="inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-primary)] px-2.5 text-[var(--accent-foreground)] shadow-xs hover:opacity-90 transition-all cursor-pointer"
-            onClick={props.onSend}
+            onClick={props.onQueueSend}
             title={t("timeline.queueSend")}
           >
             <Show
@@ -152,9 +185,7 @@ export function ComposerSendButtons(props: {
           class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] shadow-xs hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed transition-all cursor-pointer"
           disabled={!props.canSend}
           onClick={props.onSend}
-          title={`${t("timeline.send")} (${
-            props.sendShortcut === "mod-enter" ? "⌘/Ctrl+Enter" : "Enter"
-          })`}
+          title={`${t("timeline.send")} (${sendShortcutLabel()})`}
         >
           <Show
             when={!props.sending}
@@ -184,6 +215,7 @@ export function ComposerBottomToolbar(props: {
   forking: boolean;
   modelPickerRequest: number;
   canSend: boolean;
+  canSteer: boolean;
   canSpawnSubtask: boolean;
   sending: boolean;
   spawningSubtask: boolean;
@@ -199,6 +231,7 @@ export function ComposerBottomToolbar(props: {
   onChooseFolder: () => void;
   onFork: () => void;
   onSend: () => void;
+  onQueueSend: () => void;
   onSpawnSubtask: () => void;
   onStop: () => void;
   onInsertDictation?: (text: string) => void;
@@ -236,6 +269,7 @@ export function ComposerBottomToolbar(props: {
                   onClick={props.onChooseFolder}
                   disabled={props.choosingFolder}
                   title={t("timeline.selectFolderHint")}
+                  data-composer-wide-left=""
                   class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-[12px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
                 >
                   <FolderOpen size={14} class="shrink-0" />
@@ -269,12 +303,14 @@ export function ComposerBottomToolbar(props: {
           <ComposerSendButtons
             busy={props.busy}
             canSend={props.canSend}
+            canSteer={props.canSteer}
             canSpawnSubtask={props.canSpawnSubtask}
             sending={props.sending}
             spawningSubtask={props.spawningSubtask}
             stopping={props.stopping}
             sendShortcut={props.sendShortcut}
             onSend={props.onSend}
+            onQueueSend={props.onQueueSend}
             onSpawnSubtask={props.onSpawnSubtask}
             onStop={props.onStop}
           />

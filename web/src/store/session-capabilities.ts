@@ -3,7 +3,11 @@ import {
   inferRunnerRuntimeFromSessionID,
   isRunnerSessionID,
 } from "../services/api";
-import { isSessionBusy, resolveSessionTargetRuntime } from "./session-query";
+import {
+  isSessionBusy,
+  preferredAgentEngine,
+  resolveSessionTargetRuntime,
+} from "./session-query";
 
 export function canRevertSession(sessionID?: string | null): boolean {
   if (!sessionID) return false;
@@ -29,7 +33,7 @@ export function canSteerSession(
   const currentRuntime =
     session?.runtime ||
     inferRunnerRuntimeFromSessionID(sessionID) ||
-    (isRunnerSessionID(sessionID) ? "" : "opencode");
+    (isRunnerSessionID(sessionID) ? "" : preferredAgentEngine());
   if (targetModel?.providerID) {
     const targetRuntime = resolveSessionTargetRuntime(sessionID, targetModel.providerID);
     if (currentRuntime && targetRuntime !== currentRuntime) return false;

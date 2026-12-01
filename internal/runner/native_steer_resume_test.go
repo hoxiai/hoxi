@@ -435,3 +435,98 @@ func TestRunnerThinkingSignatureErrorRecognizesOnlyMissingResponsesReasoningItem
 		})
 	}
 }
+
+func TestNativeSteerConfigPropagation(t *testing.T) {
+	repoDir := initTestGitRepo(t)
+	stateRoot := t.TempDir()
+	storeDir := filepath.Join(stateRoot, "sessions")
+	t.Setenv("HOME", stateRoot)
+
+	wtMgr := worktree.NewManager(repoDir)
+	svc := NewService(repoDir, wtMgr, statusbar.NewTracker(), storeDir)
+	defer svc.CloseAll()
+
+	started := make(chan struct{}, 1)
+	var gotMode, gotProv, gotModel, gotEffort string
+
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(ctx context.Context, req NativeTurnRequest) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-req.SteerNotify():
+			case <-time.After(3 * time.Second):
+				t.Errorf("timed out waiting for steer notification")
+				return nil
+			}
+			items := req.SteerDrainItems()
+			if len(items) != 1 {
+				t.Errorf("expected 1 steer item, got %d", len(items))
+			}
+			gotMode, gotProv, gotModel, gotEffort = req.SteerTakeConfig()
+			m2, p2, md2, e2 := req.SteerTakeConfig()
+			if m2 != "" || p2 != "" || md2 != "" || e2 != "" {
+				t.Errorf("expected second SteerTakeConfig to be empty, got %q/%q/%q/%q", m2, p2, md2, e2)
+			}
+			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 2, PartID: "txt_cfg"})
+			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 2, PartID: "txt_cfg", Text: "Switched!"})
+			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 2, PartID: "txt_cfg", Text: "Switched!"})
+			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 2, Finish: "stop"})
+			return nil
+		},
+	})
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
+
+	initBody := `{"text":"plan first","agent":"plan","model":{"providerID":"openai","modelID":"model-a"},"variant":"low"}`
+	r1 := httptest.NewRecorder()
+	mux.ServeHTTP(r1, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", strings.NewReader(initBody)))
+	if r1.Code != http.StatusOK {
+		t.Fatalf("initial prompt = %d %s", r1.Code, r1.Body.String())
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn start")
+	}
+
+	steerBody := `{"text":"now build with model-b","agent":"build","model":{"providerID":"anthropic","modelID":"claude-sonnet"},"variant":"high"}`
+	rSteer := httptest.NewRecorder()
+	mux.ServeHTTP(rSteer, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", strings.NewReader(steerBody)))
+	if rSteer.Code != http.StatusOK {
+		t.Fatalf("steer prompt = %d %s", rSteer.Code, rSteer.Body.String())
+	}
+
+	for deadline := time.Now().Add(4 * time.Second); svc.isSessionBusy(info.ID) && time.Now().Before(deadline); {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if gotMode != "build" || gotProv != "anthropic" || gotModel != "claude-sonnet" || gotEffort != "high" {
+		t.Fatalf("SteerTakeConfig() = (%q, %q, %q, %q), want (build, anthropic, claude-sonnet, high)", gotMode, gotProv, gotModel, gotEffort)
+	}
+
+	rec, ok := svc.store.Get(info.ID)
+	if !ok {
+		t.Fatalf("session %s not found", info.ID)
+	}
+	var lastAsst *MessageTurn
+	for i := len(rec.Turns) - 1; i >= 0; i-- {
+		if rec.Turns[i].Info.Role == "assistant" {
+			lastAsst = &rec.Turns[i]
+			break
+		}
+	}
+	if lastAsst == nil {
+		t.Fatalf("expected assistant turn")
+	}
+	if lastAsst.Info.Mode != "build" || lastAsst.Info.ProviderID != "anthropic" || lastAsst.Info.ModelID != "claude-sonnet" {
+		t.Fatalf("expected steered assistant turn metadata (build, anthropic, claude-sonnet), got (%q, %q, %q)",
+			lastAsst.Info.Mode, lastAsst.Info.ProviderID, lastAsst.Info.ModelID)
+	}
+}

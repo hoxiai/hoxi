@@ -134,6 +134,13 @@ describe("session capabilities matrix", () => {
         false,
         "claude-code model target cannot steer running opencode session"
       );
+
+      // Session without explicit runtime falls back to preferredAgentEngine() consistently with target runtime resolution
+      assertEqual(
+        canSteerSession("ses_default_engine_1", { providerID: "openai", modelID: "gpt-5" }),
+        true,
+        "session without explicit runtime aligns with preferredAgentEngine for steer"
+      );
     } finally {
       setWorkspace("sessions", prevSessions);
     }

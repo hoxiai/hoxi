@@ -43,6 +43,7 @@ type NativeTurnRequest struct {
 	SteerDrainItems     func() []NativeSteerItem
 	SteerHasPending     func() bool
 	SteerNotify         func() <-chan struct{}
+	SteerTakeConfig     func() (mode, providerID, modelID, effort string)
 	PermissionHook      func(ctx context.Context, req NativePermissionRequest) error
 	CoordinateFileEdit  func(ctx context.Context, paths []string, onWait func(waitedPath string)) (NativeFileEditCoordination, error)
 	RecordFileEdit      func(paths []string)
@@ -121,55 +122,6 @@ func (s *Service) SetNativeEngine(eng NativeEngine) {
 	s.mu.Lock()
 	s.nativeEngine = eng
 	s.mu.Unlock()
-}
-
-type nativeSteerQueue struct {
-	mu     sync.Mutex
-	items  []NativeSteerItem
-	notify chan struct{}
-}
-
-func (q *nativeSteerQueue) Push(text string) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return
-	}
-	q.PushItem(NativeSteerItem{
-		Prompt: trimmed,
-		Blocks: []NativeContentBlock{{Type: "text", Text: trimmed}},
-	})
-}
-
-func (q *nativeSteerQueue) PushItem(item NativeSteerItem) {
-	q.mu.Lock()
-	q.items = append(q.items, item)
-	if q.notify != nil {
-		close(q.notify)
-		q.notify = nil
-	}
-	q.mu.Unlock()
-}
-
-func (q *nativeSteerQueue) DrainItems() []NativeSteerItem {
-	q.mu.Lock()
-	out := q.items
-	q.items = nil
-	q.mu.Unlock()
-	return out
-}
-
-func (q *nativeSteerQueue) Drain() []string {
-	items := q.DrainItems()
-	if len(items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(items))
-	for _, it := range items {
-		if strings.TrimSpace(it.Prompt) != "" {
-			out = append(out, strings.TrimSpace(it.Prompt))
-		}
-	}
-	return out
 }
 
 func (s *Service) steerNativeTurn(sessionID, promptText string) bool {
@@ -266,6 +218,9 @@ func (s *Service) launchNativeTurn(
 		var activeMu sync.Mutex
 		curUserMsgID := userInfo.ID
 		curAsstMsgID := asstMsgID
+		curMode := mode
+		curProviderID := rec.ProviderID
+		curModelID := modelID
 		emittedAnyPart := false
 
 		defer func() {
@@ -318,6 +273,19 @@ func (s *Service) launchNativeTurn(
 				nextAsstID := s.nextNativeAssistantMessageID(nowMs)
 				curUserMsgID = last.UserMsgID
 				curAsstMsgID = nextAsstID
+				for _, it := range items {
+					if m := strings.TrimSpace(it.Mode); m != "" {
+						curMode = m
+						mode = m
+						rec.Mode = m
+					}
+					if p := strings.TrimSpace(it.ProviderID); p != "" {
+						curProviderID = p
+					}
+					if m := strings.TrimSpace(it.ModelID); m != "" {
+						curModelID = m
+					}
+				}
 				emittedAnyPart = false
 				newInfo := MessageInfo{
 					ID:         nextAsstID,
@@ -325,10 +293,10 @@ func (s *Service) launchNativeTurn(
 					Role:       "assistant",
 					ParentID:   curUserMsgID,
 					Time:       MessageTime{Created: nowMs},
-					ModelID:    modelID,
-					ProviderID: rec.ProviderID,
-					Mode:       mode,
-					Agent:      mode,
+					ModelID:    curModelID,
+					ProviderID: curProviderID,
+					Mode:       curMode,
+					Agent:      curMode,
 				}
 				tr.AdvanceMessage(nextAsstID, curUserMsgID, newInfo)
 				activeMu.Unlock()
@@ -549,6 +517,7 @@ func (s *Service) launchNativeTurn(
 			case "mode_promoted":
 				if nextMode := strings.TrimSpace(evt.Text); nextMode != "" {
 					activeMu.Lock()
+					curMode = nextMode
 					mode = nextMode
 					rec.Mode = nextMode
 					activeMu.Unlock()
@@ -653,6 +622,7 @@ func (s *Service) launchNativeTurn(
 			SteerDrainItems: drainSteerItems,
 			SteerHasPending: steerQ.HasPending,
 			SteerNotify:     steerQ.NotifyCh,
+			SteerTakeConfig: steerQ.TakeConfig,
 			PermissionHook: func(pCtx context.Context, pr NativePermissionRequest) error {
 				if pr.SubagentSessionID == "" {
 					pr.SubagentSessionID = subBridge.childSessionForToolCall(pr.CallID)

@@ -376,6 +376,49 @@ async function testCompactDefaultsAndGhostCompletion() {
   }
 }
 
+async function testBusySteerImmediateAndAltEnterQueue() {
+  const { sid } = fixture();
+  const dispatched: Array<{ text: string; continueTask?: boolean }> = [];
+  hoxiAPI.sendPromptAsync = async (_id, promptText, opts) => {
+    dispatched.push({ text: promptText, continueTask: opts?.continueTask });
+  };
+  setWorkspace("statusBySession", sid, { type: "busy" });
+  const c = composer();
+  try {
+    c.type("Pivot immediately via Enter");
+    await frame();
+    const steerBtn = c.host.querySelector<HTMLButtonElement>("[data-steer-send]");
+    const queueBtn = Array.from(c.host.querySelectorAll("button"))
+      .find((item) => item.title === t("timeline.queueSend"));
+    assertTrue(Boolean(steerBtn && queueBtn), "busy steer-capable composer should expose both steer and queue buttons");
+
+    // Pressing Enter steers immediately without queueing.
+    c.field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await frame();
+    assertEqual(dispatched.length, 1, "Enter while busy should dispatch immediate steer");
+    assertEqual(dispatched[0].text, "Pivot immediately via Enter");
+    assertTrue(Boolean(dispatched[0].continueTask), "busy steer should set continueTask=true");
+    assertEqual(workspace.queuedPromptsBySession[sid]?.length ?? 0, 0, "immediate steer must not enqueue");
+
+    // Pressing Alt+Enter queues instead of steering immediately.
+    c.type("Wait until finished");
+    await frame();
+    c.field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
+    await frame();
+    assertEqual(dispatched.length, 1, "Alt+Enter while busy must queue without immediate dispatch");
+    assertEqual(workspace.queuedPromptsBySession[sid]?.length, 1);
+    assertEqual(workspace.queuedPromptsBySession[sid]?.[0]?.text, "Wait until finished");
+
+    // Clicking the Steer button directly dispatches immediately.
+    c.type("Click steer button directly");
+    await frame();
+    c.host.querySelector<HTMLButtonElement>("[data-steer-send]")!.click();
+    await frame();
+    assertEqual(dispatched.length, 2, "clicking steer button should dispatch immediately");
+    assertEqual(dispatched[1].text, "Click steer button directly");
+  } finally { c.cleanup(); }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   window.fetch = async () => new Response("{}", { headers: { "Content-Type": "application/json" } });
   const results: string[] = [];
@@ -387,6 +430,7 @@ export async function runBrowserTest(): Promise<string[]> {
     ["failed draft restoration preserves attachments and pasted blocks without duplicates", testDraftAttachments],
     ["a dispatched queued prompt replaces its bubble without blinking", testQueuedDispatchStaysVisible],
     ["queue send retains composer focus and its focus styling", testBusyQueueSendKeepsComposerFocus],
+    ["busy steer-capable sessions steer on Enter and queue on Alt+Enter", testBusySteerImmediateAndAltEnterQueue],
     ["pasted line chip opens an anchored edit popover and dispatches updated text", testPastedChipEditPopover],
     ["default toolbar controls are icon-only and Tab accepts frecency ghost completions", testCompactDefaultsAndGhostCompletion],
   ] as const) { await run(); results.push(name); }

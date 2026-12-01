@@ -4,6 +4,7 @@ import {
   appSettings,
   bindComposerQueuedEditBridge,
   cancelQueuedEditInComposer,
+  canSteerSession,
   defaultWorkspaceDir,
   drainNextQueuedPrompt,
   errorMessageOf,
@@ -12,6 +13,7 @@ import {
   getComposerSkill,
   getComposerSkillNotice,
   hasAsyncContextMentions,
+  hasEditingQueuedPrompt,
   isPureLocalSlashCommand,
   isSessionBusy,
   isSessionDeleted,
@@ -130,6 +132,12 @@ export default function Composer() {
     }
   }));
   const busy = createMemo(() => isSessionBusy(sessionID()));
+  const canSteer = createMemo(() => {
+    const sid = sessionID();
+    if (!sid || !busy() || hasEditingQueuedPrompt(sid)) return false;
+    const model = workspace.aiBySession[sid]?.model ?? workspace.selectedModel;
+    return canSteerSession(sid, model);
+  });
   const selectedSkill = createMemo(() => getComposerSkill(sessionID()));
   const skillNotice = createMemo(() => getComposerSkillNotice(sessionID()));
   const openSkillsBrowser = (inspectKey?: string) => {
@@ -316,7 +324,7 @@ export default function Composer() {
     return formatPayloadWithReviews(raw, comments);
   };
 
-  const onSend = async () => {
+  const onSend = async (sendMode?: "steer" | "queue") => {
     if (choosingFolder()) return;
     const initialWithPastes = expandComposerInput();
     if (!sending() && contextAttach.contexts().length === 0 && isPureLocalSlashCommand(initialWithPastes, workspace.rootDir)) {
@@ -405,7 +413,14 @@ export default function Composer() {
       const payload = needsAsync
         ? await buildPayloadWithReviews(withPastes, draftSessionID)
         : formatPayloadWithReviews(expandContextMentions(withPastes, draftSessionID), comments);
-      const sendOpts = { directory: draftDirectory, attachments, skillSelection: currentSkill, onTurnStaged: clearComposerInput };
+      const shouldSteerNow = sendMode === "steer" || (sendMode !== "queue" && canSteer());
+      const sendOpts = {
+        directory: draftDirectory,
+        attachments,
+        skillSelection: currentSkill,
+        onTurnStaged: clearComposerInput,
+        ...(shouldSteerNow ? { forceImmediate: true } : {}),
+      };
       const id = await (needsAsync
         ? submitSessionPrompt(payload.prompt, draftSessionID, sendOpts)
         : batch(() => {
@@ -582,7 +597,8 @@ export default function Composer() {
       requestAnimationFrame(adjustHeight);
     },
     getSendShortcut: () => appSettings.sendShortcut,
-    onSend: () => void onSend(),
+    onSend: () => void onSend(canSteer() ? "steer" : "queue"),
+    onQueueSend: () => void onSend("queue"),
   });
 
   return (
@@ -652,7 +668,11 @@ export default function Composer() {
           <ComposerTextArea
             ref={(el) => { textareaRef = el; }}
             value={text()}
-            placeholder={busy() ? t("timeline.queuePlaceholder") : t("timeline.inputPlaceholder")}
+            placeholder={
+              busy()
+                ? (canSteer() ? t("timeline.steerPlaceholder") : t("timeline.queuePlaceholder"))
+                : t("timeline.inputPlaceholder")
+            }
             ghostSuffix={ghostSuggestion()?.suffix}
             onPaste={(ev) => {
               if (
@@ -709,6 +729,7 @@ export default function Composer() {
             forking={forking()}
             modelPickerRequest={modelPickerRequest()}
             canSend={canSend()}
+            canSteer={canSteer()}
             canSpawnSubtask={Boolean(text().trim() || pasteCollapse.pastes().length > 0 || contextAttach.contexts().length > 0)}
             sending={sending()}
             spawningSubtask={spawningSubtask()}
@@ -723,7 +744,8 @@ export default function Composer() {
             onEnhance={() => void onEnhance()}
             onChooseFolder={() => void chooseFolder()}
             onFork={onFork}
-            onSend={() => void onSend()}
+            onSend={() => void onSend(canSteer() ? "steer" : "queue")}
+            onQueueSend={() => void onSend("queue")}
             onSpawnSubtask={() => void onSpawnSubtask()}
             onStop={() => void onStop()}
             onInsertDictation={insertMention}
