@@ -1,5 +1,5 @@
 // web/src/components/models/CustomEndpointUnsavedDialog.tsx
-import { Show, type Accessor } from "solid-js";
+import { createEffect, onCleanup, Show, type Accessor } from "solid-js";
 import { AlertTriangle, Check, LoaderCircle } from "lucide-solid";
 import { t } from "../../i18n";
 import { Presence } from "../motion/Presence";
@@ -14,6 +14,18 @@ interface CustomEndpointUnsavedDialogProps {
 }
 
 export default function CustomEndpointUnsavedDialog(props: CustomEndpointUnsavedDialogProps) {
+  createEffect(() => {
+    if (!props.open()) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!props.saving()) props.onStay();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
+  });
+
   return (
     <Presence when={props.open()}>
       {(state) => (
@@ -21,13 +33,6 @@ export default function CustomEndpointUnsavedDialog(props: CustomEndpointUnsaved
           data-state={state()}
           class="hoxi-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => !props.saving() && props.onStay()}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !props.saving()) {
-              e.preventDefault();
-              e.stopPropagation();
-              props.onStay();
-            }
-          }}
         >
           <div
             class="hoxi-modal-panel hoxi-elevation-4 w-full max-w-[420px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-2xl space-y-4"

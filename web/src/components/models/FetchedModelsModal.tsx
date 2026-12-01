@@ -1,5 +1,5 @@
 // web/src/components/models/FetchedModelsModal.tsx
-import { createEffect, createMemo, createSignal, For, Show, type Accessor, type Setter } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor, type Setter } from "solid-js";
 import { Presence } from "../motion/Presence";
 import {
   AlertCircle,
@@ -39,6 +39,18 @@ export function FetchedModelsModal(props: {
     if (!key) return;
     setSelected({});
     setVerifyErrors({});
+  });
+
+  createEffect(() => {
+    if (props.fetchedModels().length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!verifying()) props.setFetchedModels([]);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
   });
 
   const filteredFetchedModels = createMemo(() => {

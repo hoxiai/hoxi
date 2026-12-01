@@ -137,7 +137,7 @@ export function ProviderConnectView(props: {
         modelID: mid,
       });
       if (!res.ok) {
-        if (canQuickSaveExtraModel()) setFailedExtraModelID(mid);
+        if (canQuickSaveExtraModel() && extraModelID().trim() === mid) setFailedExtraModelID(mid);
         setFeedback({ ok: false, text: `${mid}: ${res.error || t("models.connectFailed")}` });
         return false;
       }
@@ -148,7 +148,7 @@ export function ProviderConnectView(props: {
           customModelID: mid,
           preserveSelection: true,
         });
-        setExtraModelID("");
+        if (extraModelID().trim() === mid) setExtraModelID("");
         setFeedback({
           ok: true,
           text: t("models.extraModelAddedSaved", { id: mid, ms: res.latencyMs ?? 0 }),
@@ -161,7 +161,7 @@ export function ProviderConnectView(props: {
       });
       return true;
     } catch (err: any) {
-      if (canQuickSaveExtraModel()) setFailedExtraModelID(mid);
+      if (canQuickSaveExtraModel() && extraModelID().trim() === mid) setFailedExtraModelID(mid);
       setFeedback({ ok: false, text: err?.message || t("models.connectFailed") });
       return false;
     } finally {
@@ -181,7 +181,7 @@ export function ProviderConnectView(props: {
         customModelID: mid,
         preserveSelection: true,
       });
-      setExtraModelID("");
+      if (extraModelID().trim() === mid) setExtraModelID("");
       setFailedExtraModelID(null);
       setFeedback({
         ok: true,
@@ -196,7 +196,7 @@ export function ProviderConnectView(props: {
 
   const onSaveConnect = async (ev: Event) => {
     ev.preventDefault();
-    if (busy()) return;
+    if (busy() || probingModel()) return;
     if (!apiKey().trim() && !baseURL().trim() && !extraModelID().trim()) {
       setFeedback({ ok: false, text: t("models.enterApiKeyOrCustomConfig") });
       return;
@@ -553,7 +553,7 @@ export function ProviderConnectView(props: {
         </div>
         <button
           type="submit"
-          disabled={busy() || deleting()}
+          disabled={busy() || deleting() || probingModel()}
           class="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-primary)] px-4 py-2 text-[13px] font-medium text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
         >
           <Show when={!busy()} fallback={<LoaderCircle size={14} class="animate-spin" />}>

@@ -146,6 +146,13 @@ export async function runBrowserTest(): Promise<string[]> {
     );
 
     // Leaving settings immediately after auto-save must NOT show unsaved-changes dialog
+    // First verify Escape closes only FetchedModelsModal and does not close settings.
+    const escEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+    window.dispatchEvent(escEvent);
+    await tick();
+    assertTrue(escEvent.defaultPrevented, "Escape inside FetchedModelsModal must prevent outer shell close");
+    assertTrue(appSettings.modalOpen, "settings modal must remain open after Escape closes FetchedModelsModal");
+
     requestCloseSettingsModal();
     await frame();
     assertTrue(!appSettings.modalOpen, "closing settings after auto-save must succeed without prompt");

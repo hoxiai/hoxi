@@ -88,6 +88,14 @@ export function AddCustomModelModal(props: {
     setManualCaps(false);
     setManualError(null);
     setAddedInSession(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!verifying()) props.onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown, true));
   });
 
   // Ranking every keystroke over the whole catalog is wasted work while the

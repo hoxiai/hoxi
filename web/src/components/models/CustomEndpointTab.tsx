@@ -443,8 +443,9 @@ export default function CustomEndpointTab() {
     setFeedback(null);
     setDeleting(true);
     try {
-      await disconnectProvider(pid);
       autoSaver.cancelPending();
+      await autoSaver.waitForInFlight();
+      await disconnectProvider(pid);
       setPendingLeaveAction(null);
       openProviderModal("providers", null);
     } catch (err: any) {
