@@ -171,6 +171,9 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 			if v, ok := options["geminiExplicitCache"].(bool); ok {
 				target.DisableGeminiExplicitCache = !v
 			}
+			if v, ok := options["noLongContextCliff"].(bool); ok {
+				target.NoLongContextCliff = v
+			}
 		}
 		if limits, ok := model["limit"].(map[string]any); ok {
 			if n := positiveNumber(limits["context"]); n > 0 {
