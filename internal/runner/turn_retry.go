@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -15,10 +16,12 @@ var defaultTurnRetryDelays = []time.Duration{
 }
 
 const (
-	maxTurnRetryDelay      = 15 * time.Second
-	maxTurnRetryAttempts   = 3
-	maxRetryStatusMsgRunes = 300
-	turnResumePrompt       = "Continue from where you left off."
+	maxTurnRetryDelay          = 15 * time.Second
+	maxTurnRetryAttempts       = 3
+	maxAgyResumeStartupRetries = 2
+	agyStartupRetryMaxJitter   = 500 * time.Millisecond
+	maxRetryStatusMsgRunes     = 300
+	turnResumePrompt           = "Continue from where you left off."
 )
 
 func (s *Service) cliTurnRetryDelays() []time.Duration {
@@ -33,6 +36,21 @@ func (s *Service) cliTurnRetryDelays() []time.Duration {
 // should be retried automatically.
 func isRetryableTurnError(errText string) bool {
 	return llm.IsTransientTurnError(errText)
+}
+
+// agyStartupRetryDelay adds a small bounded jitter to second-scale retry
+// delays so concurrent sessions recovering from an Antigravity backend startup
+// glitch do not stampede at the exact same instant, while keeping sub-second
+// test delays deterministic and fast.
+func agyStartupRetryDelay(base time.Duration) time.Duration {
+	if base < time.Second {
+		return base
+	}
+	jitter := time.Duration(rand.IntN(int(agyStartupRetryMaxJitter/time.Millisecond))) * time.Millisecond
+	if base+jitter > maxTurnRetryDelay {
+		return maxTurnRetryDelay
+	}
+	return base + jitter
 }
 
 func extractFailedStreamResultError(line, fallback string) string {

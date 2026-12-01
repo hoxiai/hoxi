@@ -137,6 +137,9 @@ func sandboxedRuntimeEnvForOS(runtimeName string, env []string, caseInsensitive 
 var applyRuntimeSystemProxy = agentcli.WithSystemProxy
 
 func runtimeProcessEnv(rec SessionRecord, base, hookEnv []string) []string {
+	if rec.Runtime == string(RuntimeAntigravity) || rec.Runtime == string(RuntimeGeminiCLI) {
+		base = agentcli.StripInheritedAgySessionEnv(base)
+	}
 	if rec.Runtime != "" && rec.Runtime != "native" && applyRuntimeSystemProxy != nil {
 		base = applyRuntimeSystemProxy(base)
 	}

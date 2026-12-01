@@ -56,12 +56,29 @@ func isInFlightToolPart(p MessagePart) bool {
 		(p.State.Status == "pending" || p.State.Status == "running")
 }
 
+// IsAgyConversationStartError reports whether an Antigravity CLI turn failed
+// during backend conversation initialization before producing any output
+// (for example, when the backend returns an empty conversation id due to a
+// transient startup race or a broken resume handle).
+func IsAgyConversationStartError(errText string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	if lower == "" || llm.IsPermanentTurnError(lower) {
+		return false
+	}
+	return strings.Contains(lower, "backend returned an empty conversation id") ||
+		(strings.Contains(lower, "failed to start conversation") && strings.Contains(lower, "empty conversation id"))
+}
+
 func NewClassifiedMessageError(name, message string, status int) *MessageError {
 	return newClassifiedMessageError(name, message, status)
 }
 
 func newClassifiedMessageError(name, message string, status int) *MessageError {
 	fault := llm.ClassifyFault(name, message, status, time.Now())
+	if fault.Kind == llm.FaultKindNone && IsAgyConversationStartError(message) {
+		fault.Kind = llm.FaultKindServer
+		fault.IsRetryable = true
+	}
 	return &MessageError{
 		Name: name,
 		Data: &MessageErrorData{

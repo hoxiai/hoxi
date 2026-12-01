@@ -43,6 +43,16 @@ describe("auto-pool failover decision", () => {
       ["model gone", { name: "ProviderModelNotFoundError" }, "model"],
       ["overloaded", { name: "APIError", data: { message: "Overloaded", statusCode: 529 } }, "server"],
       ["gateway", { name: "APIError", data: { message: "bad gateway", statusCode: 502 } }, "server"],
+      [
+        "agy empty conversation id",
+        {
+          name: "RunnerError",
+          data: {
+            message: "failed to start conversation: backend returned an empty conversation id",
+          },
+        },
+        "server",
+      ],
       ["network", { name: "UnknownError", data: { message: "fetch failed: ECONNRESET" } }, "network"],
       [
         "go tcp reset",

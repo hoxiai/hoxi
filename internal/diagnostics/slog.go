@@ -39,6 +39,8 @@ var staticEvents = map[string]bool{
 	"desktop authorization callback was not completed; polling remains available": true,
 	"session title summarizer fell back to prompt":                                true,
 	"http server error":                                                           true,
+	"retrying antigravity turn after empty conversation id":                       true,
+	"falling back to fresh antigravity conversation after empty conversation id":  true,
 }
 
 // NewHandler preserves normal stderr logging. Disk records accept only reviewed

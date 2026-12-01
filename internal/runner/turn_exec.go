@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"runtime"
@@ -256,10 +257,29 @@ func (s *Service) startTurnProcessWithMode(
 			}
 		}()
 
+		usesAgy := rec.Runtime == string(RuntimeAntigravity) || geminiUsesAgy
 		retryDelays := s.cliTurnRetryDelays()
 		retryAttempt := 0
+		freshFallbackDone := false
 		var heldFailedResultLine string
-		canRetryWithoutResume := rec.Runtime == string(RuntimeGeminiCLI) && strings.TrimSpace(rec.ExternalID) != ""
+		canRetryGeminiWithoutResume := rec.Runtime == string(RuntimeGeminiCLI) && strings.TrimSpace(rec.ExternalID) != ""
+		canRetryAgyWithoutResume := rec.Runtime == string(RuntimeAntigravity) && strings.TrimSpace(rec.ExternalID) != ""
+		isStartupRetryable := func(errText string) bool {
+			return usesAgy && !freshFallbackDone && !tr.HasParts() && isAgyConversationStartError(errText)
+		}
+		maxAttemptsFor := func(errText string) int {
+			limit := len(retryDelays)
+			if (canRetryAgyWithoutResume || (canRetryGeminiWithoutResume && geminiUsesAgy)) && isStartupRetryable(errText) && limit > maxAgyResumeStartupRetries {
+				limit = maxAgyResumeStartupRetries
+			}
+			return limit
+		}
+		canFreshRetryFor := func(errText string) bool {
+			if tr.HasParts() {
+				return false
+			}
+			return canRetryGeminiWithoutResume || (canRetryAgyWithoutResume && isStartupRetryable(errText))
+		}
 		feedStdout := func(r *os.File) <-chan struct{} {
 			done := make(chan struct{})
 			go func() {
@@ -275,8 +295,9 @@ func (s *Service) startTurnProcessWithMode(
 					if isFailedStreamResultLine(line) && !tr.IsStaleAgyResultError(line) && !ap.wasAborted() && ap.stall.abortError() == nil {
 						resErr := extractFailedStreamResultError(line, tr.LastErrorText())
 						canResume := !tr.HasToolParts() || strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID)) != ""
-						if (retryAttempt < len(retryDelays) && isRetryableTurnError(resErr) && canResume) ||
-							(canRetryWithoutResume && !tr.HasParts()) {
+						isTransient := isRetryableTurnError(resErr) || isStartupRetryable(resErr)
+						if (retryAttempt < maxAttemptsFor(resErr) && isTransient && canResume) ||
+							canFreshRetryFor(resErr) {
 							heldFailedResultLine = line
 							return
 						}
@@ -335,12 +356,25 @@ func (s *Service) startTurnProcessWithMode(
 			}
 			hasTools := tr.HasToolParts()
 			resumeExtID := strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID))
+			startupRetry := isStartupRetryable(transientErrText)
 
-			if retryAttempt < len(retryDelays) && isRetryableTurnError(transientErrText) && (!hasTools || resumeExtID != "") {
+			if retryAttempt < maxAttemptsFor(transientErrText) && (isRetryableTurnError(transientErrText) || startupRetry) && (!hasTools || resumeExtID != "") {
 				retryAttempt++
 				delay := retryDelays[retryAttempt-1]
 				if hinted := parseTurnRetryDelay(transientErrText); hinted > delay {
 					delay = hinted
+				}
+				if startupRetry {
+					delay = agyStartupRetryDelay(delay)
+					slog.Warn("retrying antigravity turn after empty conversation id",
+						"source", "runner",
+						"sessionID", rec.ID,
+						"providerID", rec.ProviderID,
+						"modelID", modelID,
+						"attempt", retryAttempt,
+						"hadExternalID", initialExternalID != "",
+						"commandSandbox", rec.CommandSandbox,
+					)
 				}
 				heldFailedResultLine = ""
 				terminalEvts = nil
@@ -408,14 +442,35 @@ func (s *Service) startTurnProcessWithMode(
 				continue
 			}
 
-			if canRetryWithoutResume && !tr.HasParts() {
-				canRetryWithoutResume = false
+			if canFreshRetryFor(transientErrText) {
+				agyFreshFallback := canRetryAgyWithoutResume && !canRetryGeminiWithoutResume
+				canRetryGeminiWithoutResume = false
+				canRetryAgyWithoutResume = false
+				freshFallbackDone = true
+				if agyFreshFallback {
+					retryAttempt = len(retryDelays)
+				} else {
+					initialExternalID = ""
+				}
 				heldFailedResultLine = ""
 				rec.ExternalID = ""
-				_, _, _ = s.store.UpdateMetadata(rec.ID, func(sr *SessionMetadata) {
-					sr.ExternalID = ""
-				})
+				if !agyFreshFallback {
+					_, _, _ = s.store.UpdateMetadata(rec.ID, func(sr *SessionMetadata) {
+						sr.ExternalID = ""
+					})
+				}
+				if usesAgy && startupRetry {
+					slog.Warn("falling back to fresh antigravity conversation after empty conversation id",
+						"source", "runner",
+						"sessionID", rec.ID,
+						"providerID", rec.ProviderID,
+						"modelID", modelID,
+						"commandSandbox", rec.CommandSandbox,
+					)
+				}
+				emitMu.Lock()
 				tr.ResetForFreshRetry()
+				emitMu.Unlock()
 				terminalEvts = nil
 
 				histRec := rec
@@ -446,6 +501,11 @@ func (s *Service) startTurnProcessWithMode(
 				if started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, procEnv, retryInput, ap, &stderrBuf, false, feedStdout); started {
 					if caller, ok := s.cliSystemDelivered.Load(rec.ID + "\x00" + rec.Runtime); ok {
 						s.recordCLISystemDeliveredWithReset(rec.ID, rec.Runtime, caller, true)
+					}
+					if agyFreshFallback && tr.IsTurnFinished() && tr.MsgInfo.Error == nil && strings.TrimSpace(tr.ExternalID()) == "" {
+						_, _, _ = s.store.UpdateMetadata(rec.ID, func(sr *SessionMetadata) {
+							sr.ExternalID = ""
+						})
 					}
 					waitErr = retryWaitErr
 					continue

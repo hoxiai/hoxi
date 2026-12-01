@@ -294,6 +294,26 @@ func ParseAgyModelsOutput(raw string) (slugs []string, displayBySlug map[string]
 	return slugs, displayBySlug, slugByDisplayLower
 }
 
+// StripInheritedAgySessionEnv removes parent Antigravity session binding
+// variables (such as ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CSRF_TOKEN,
+// ANTIGRAVITY_CONVERSATION_ID, and ANTIGRAVITY_AGENT) inherited when Hoxi is
+// launched from an Antigravity terminal or agent process. Explicit install
+// path overrides (ANTIGRAVITY_HOME) are preserved.
+func StripInheritedAgySessionEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, ok := strings.Cut(kv, "=")
+		if ok {
+			upper := strings.ToUpper(strings.TrimSpace(name))
+			if strings.HasPrefix(upper, "ANTIGRAVITY_") && upper != "ANTIGRAVITY_HOME" {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // DiscoverAgyCLIModels executes `agy models` with a 10-minute cache.
 func DiscoverAgyCLIModels(forceRefresh bool) (slugs []string, displayBySlug map[string]string, slugByDisplayLower map[string]string) {
 	agyBin := ResolveAgyBinary()
@@ -308,7 +328,7 @@ func DiscoverAgyCLIModels(forceRefresh bool) (slugs []string, displayBySlug map[
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	cmd := subproc.CommandContext(ctx, agyBin, "models")
-	cmd.Env = WithSystemProxy(WithUserBinPath(os.Environ()))
+	cmd.Env = WithSystemProxy(WithUserBinPath(StripInheritedAgySessionEnv(os.Environ())))
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil && len(bytes.TrimSpace(out)) == 0 {

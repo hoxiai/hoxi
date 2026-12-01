@@ -209,3 +209,49 @@ func TestWindowsCaseInsensitiveEnvMergeAndScrub(t *testing.T) {
 		t.Fatalf("expected mixed-case GITHUB_TOKEN to be scrubbed, got %v", scrubbed)
 	}
 }
+
+func TestRuntimeProcessEnvStripsInheritedAgySessionVars(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"HOME=/Users/dev",
+		"ANTIGRAVITY_HOME=/Users/dev/.antigravity-custom",
+		"GEMINI_HOME=/Users/dev/.gemini",
+		"GEMINI_API_KEY=AIzaKeepKey",
+		"ANTIGRAVITY_AGENT=1",
+		"ANTIGRAVITY_LS_ADDRESS=127.0.0.1:51234",
+		"ANTIGRAVITY_CSRF_TOKEN=parent-csrf",
+		"ANTIGRAVITY_CONVERSATION_ID=parent-conv",
+		"ANTIGRAVITY_TRAJECTORY_ID=parent-traj",
+		"ANTIGRAVITY_PROJECT_ID=parent-proj",
+	}
+	hook := []string{"HOXI_RUNNER_SESSION_ID=ses_1"}
+
+	for _, rt := range []string{string(RuntimeAntigravity), string(RuntimeGeminiCLI)} {
+		for _, sandboxed := range []bool{false, true} {
+			got := envNames(runtimeProcessEnv(SessionRecord{Runtime: rt, CommandSandbox: sandboxed}, base, hook))
+			for _, keep := range []string{"PATH", "HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME", "GEMINI_API_KEY", "HOXI_RUNNER_SESSION_ID"} {
+				if !got[keep] {
+					t.Fatalf("runtime=%s sandbox=%v dropped %s: %v", rt, sandboxed, keep, got)
+				}
+			}
+			for _, drop := range []string{
+				"ANTIGRAVITY_AGENT",
+				"ANTIGRAVITY_LS_ADDRESS",
+				"ANTIGRAVITY_CSRF_TOKEN",
+				"ANTIGRAVITY_CONVERSATION_ID",
+				"ANTIGRAVITY_TRAJECTORY_ID",
+				"ANTIGRAVITY_PROJECT_ID",
+			} {
+				if got[drop] {
+					t.Fatalf("runtime=%s sandbox=%v leaked %s: %v", rt, sandboxed, drop, got)
+				}
+			}
+		}
+	}
+
+	// Unsandboxed non-Antigravity runtimes still preserve user environment variables.
+	claudePlain := envNames(runtimeProcessEnv(SessionRecord{Runtime: string(RuntimeClaudeCode)}, base, hook))
+	if !claudePlain["ANTIGRAVITY_LS_ADDRESS"] {
+		t.Fatalf("expected unsandboxed claude-code env to remain unmodified, got %v", claudePlain)
+	}
+}

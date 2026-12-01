@@ -19,6 +19,9 @@ func NewTurnTranslator(sessionID, runtime, messageID, parentUserMsgID, providerI
 }
 
 func isInFlightToolPart(p MessagePart) bool { return turnstream.IsInFlightToolPart(p) }
+func isAgyConversationStartError(errText string) bool {
+	return turnstream.IsAgyConversationStartError(errText)
+}
 func newClassifiedMessageError(name, message string, status int) *MessageError {
 	return turnstream.NewClassifiedMessageError(name, message, status)
 }

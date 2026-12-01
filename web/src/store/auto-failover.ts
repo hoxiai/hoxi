@@ -98,7 +98,7 @@ const QUOTA_RE =
 const RATE_RE = /\b429\b|rate.?limit|too many requests|\u9891\u7387|\u9650\u6d41|\u8bf7\u6c42\u8fc7\u4e8e\u9891\u7e41/;
 const AUTH_RE = /unauthorized|invalid api key|incorrect api key|authentication|forbidden|\u9274\u6743|\u8ba4\u8bc1\u5931\u8d25|\u65e0\u6548.{0,4}(key|\u4ee4\u724c)/;
 const SERVER_RE =
-  /overloaded|service unavailable|bad gateway|gateway timeout|temporarily unavailable|\b50[0234]\b|\b52[0249]\b|internal server error|\u670d\u52a1.{0,4}(\u7e41\u5fd9|\u4e0d\u53ef\u7528)/;
+  /overloaded|service unavailable|bad gateway|gateway timeout|temporarily unavailable|\b50[0234]\b|\b52[0249]\b|internal server error|backend returned an empty conversation id|failed to start conversation.{0,40}empty conversation id|\u670d\u52a1.{0,4}(\u7e41\u5fd9|\u4e0d\u53ef\u7528)/;
 const NETWORK_RE =
   /timeout|timed out|econn|connection reset|connection refused|connection aborted|software caused connection abort|connection closed|closed network connection|closed idle connection|peer closed connection|close_notify|error reading a body from connection|error decoding response body|broken pipe|epipe|enetunreach|ehostunreach|eai_again|unexpected[- ]eof|\beof\b|fetch failed|network|socket|stream was interrupted|stream interrupted|connection interrupted|network interrupted|unexpectedly interrupted|read tcp|write tcp|dial tcp|tls handshake|deadline exceeded|i\/o timeout|client connection lost|server sent goaway|\u8d85\u65f6|\u6d41(\u8bfb\u53d6)?\u4e2d\u65ad|\u8fde\u63a5.{0,4}(\u5931\u8d25|\u4e2d\u65ad|\u91cd\u7f6e|\u8d85\u65f6)|\u7f51\u7edc.{0,4}(\u5f02\u5e38|\u9519\u8bef|\u4e2d\u65ad)/;
 const THINKING_PROTOCOL_MISMATCH_RE =

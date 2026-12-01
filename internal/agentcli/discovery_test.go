@@ -498,3 +498,73 @@ exit 1
 		t.Fatalf("expected unauthenticated Qoder to report authed=false with fallback defaults, got authed=%v len=%d", authed, len(unauthModels))
 	}
 }
+
+func TestStripInheritedAgySessionEnv(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"HOME=/Users/dev",
+		"ANTIGRAVITY_HOME=/custom/agy-home",
+		"GEMINI_HOME=/custom/gemini-home",
+		"AGY_BIN=/custom/bin/agy",
+		"ANTIGRAVITY_AGENT=1",
+		"ANTIGRAVITY_LS_ADDRESS=127.0.0.1:43210",
+		"ANTIGRAVITY_CSRF_TOKEN=secret-csrf",
+		"ANTIGRAVITY_CONVERSATION_ID=parent-conv-id",
+		"ANTIGRAVITY_TRAJECTORY_ID=parent-traj-id",
+		"antigravity_project_id=parent-proj",
+	}
+	got := StripInheritedAgySessionEnv(in)
+	gotMap := map[string]string{}
+	for _, kv := range got {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			gotMap[k] = v
+		}
+	}
+	for _, keep := range []string{"PATH", "HOME", "ANTIGRAVITY_HOME", "GEMINI_HOME", "AGY_BIN"} {
+		if gotMap[keep] == "" {
+			t.Fatalf("expected %s to be preserved, got %v", keep, gotMap)
+		}
+	}
+	for _, drop := range []string{
+		"ANTIGRAVITY_AGENT",
+		"ANTIGRAVITY_LS_ADDRESS",
+		"ANTIGRAVITY_CSRF_TOKEN",
+		"ANTIGRAVITY_CONVERSATION_ID",
+		"ANTIGRAVITY_TRAJECTORY_ID",
+		"antigravity_project_id",
+	} {
+		if _, exists := gotMap[drop]; exists {
+			t.Fatalf("expected inherited %s to be stripped, got %v", drop, gotMap)
+		}
+	}
+
+	// DiscoverAgyCLIModels must not leak parent ANTIGRAVITY_* session vars to `agy models`.
+	tmpDir := t.TempDir()
+	envOut := filepath.Join(tmpDir, "agy-models-env.txt")
+	agyBin := execstub.Write(t, tmpDir, "agy", "env > \"$TEST_AGY_ENV_OUT\"\nprintf 'gemini-4-neon-high  Gemini 4 Neon (High)\\n'\n")
+	t.Setenv("AGY_BIN", agyBin)
+	t.Setenv("TEST_AGY_ENV_OUT", envOut)
+	t.Setenv("ANTIGRAVITY_HOME", "/keep/agy-home")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:59999")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "csrf-leak")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-leak")
+
+	slugs, _, _ := DiscoverAgyCLIModels(true)
+	if len(slugs) != 1 || slugs[0] != "gemini-4-neon-high" {
+		t.Fatalf("unexpected discovered agy slugs: %v", slugs)
+	}
+	rawEnv, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", envOut, err)
+	}
+	envText := string(rawEnv)
+	if !strings.Contains(envText, "ANTIGRAVITY_HOME=/keep/agy-home") {
+		t.Fatalf("expected ANTIGRAVITY_HOME preserved in agy models env, got:\n%s", envText)
+	}
+	for _, leak := range []string{"ANTIGRAVITY_LS_ADDRESS=", "ANTIGRAVITY_CSRF_TOKEN=", "ANTIGRAVITY_CONVERSATION_ID="} {
+		if strings.Contains(envText, leak) {
+			t.Fatalf("expected %s stripped from agy models env, got:\n%s", leak, envText)
+		}
+	}
+}
