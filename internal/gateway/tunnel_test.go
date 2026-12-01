@@ -137,6 +137,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/work/app-sessions/demo/extra"}, {post, "/api/hoxi/work/app-sessions/demo/extra"},
 		{get, "/api/hoxi/work/apps/demo/service/info"}, {post, "/api/hoxi/work/packages/install"},
 		{get, "/api/hoxi/work/stores"}, {post, "/api/hoxi/work/proxy-check"},
+		{post, "/api/hoxi/work/store-browser"}, {post, "/api/hoxi/work/store-browser-metadata"},
 		{post, "/api/hoxi/work/ext/calc"}, {post, "/api/hoxi/work/ext/audit"},
 		{get, "/api/hoxi/sessions//message"}, {get, "/api/hoxi/sessions/"},
 		// Methods are part of the allow-list.

@@ -317,7 +317,7 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 	s.mu.Unlock()
 	if resolveProfile != nil {
 		if storeKey := strings.TrimSpace(resolveProfile(key.session, key.directory)); storeKey != "" {
-			if storeKey == "default" && !defaultWindow {
+			if storeKey == "default" && !defaultWindow && !strings.HasPrefix(key.session, "workstore_") {
 				return key, callerSession, nil
 			}
 			unified := "workstore_" + storeKey

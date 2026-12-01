@@ -52,7 +52,12 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 	}
 
 	compatible := func(sc *scope) bool {
-		if sc == nil || sc.closed || (sc.browser == nil && sc.extension == nil) {
+		if sc == nil || sc.closed {
+			return false
+		}
+		liveBrowser := sc.browser != nil && sc.browser.Err() == nil
+		liveExt := sc.extension != nil && !sc.extension.isDisconnected()
+		if !liveBrowser && !liveExt {
 			return false
 		}
 		if storeID != "" && sc.env.StoreID != "" && sc.env.StoreID != storeID {
@@ -142,6 +147,39 @@ func (sc *scope) ensurePageTabContext(ctx context.Context, tabID string) (contex
 	return tab, nil
 }
 
+func parseExtensionState(res map[string]any, manual bool) State {
+	urlStr, _ := res["url"].(string)
+	titleStr, _ := res["title"].(string)
+	tabID, _ := res["tabID"].(string)
+	var tabs []Tab
+	if rawTabs, ok := res["tabs"].([]any); ok {
+		for _, item := range rawTabs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := m["id"].(string)
+			tURL, _ := m["url"].(string)
+			tTitle, _ := m["title"].(string)
+			if id == "" && tURL == "" && tTitle == "" {
+				continue
+			}
+			tabs = append(tabs, Tab{ID: id, Title: tTitle, URL: tURL})
+		}
+	}
+	if len(tabs) == 0 && (tabID != "" || urlStr != "" || titleStr != "") {
+		tabs = []Tab{{ID: tabID, Title: titleStr, URL: urlStr}}
+	}
+	return State{
+		Mode:   "chrome",
+		Manual: manual,
+		URL:    urlStr,
+		Title:  titleStr,
+		TabID:  tabID,
+		Tabs:   tabs,
+	}
+}
+
 // EvaluateHostScript executes a server-owned synchronous JS expression on the
 // store's isolated browser (both Hoxi-managed Chrome and Chrome Link extension),
 // without exposing arbitrary UI evaluate privileges or blocking on manual takeover.
@@ -149,6 +187,18 @@ func (s *Service) EvaluateHostScript(
 	ctx context.Context,
 	sessionID, directory, storeID, expression string,
 	scanAllTabs bool,
+) ([]HostEvalResult, State, error) {
+	return s.EvaluateHostScriptFiltered(ctx, sessionID, directory, storeID, expression, scanAllTabs, nil)
+}
+
+// EvaluateHostScriptFiltered is like EvaluateHostScript but restricts JavaScript
+// evaluation to tabs accepted by tabFilter (when non-nil), while still returning
+// the live State for server-side tab/login classification.
+func (s *Service) EvaluateHostScriptFiltered(
+	ctx context.Context,
+	sessionID, directory, storeID, expression string,
+	scanAllTabs bool,
+	tabFilter func(Tab) bool,
 ) ([]HostEvalResult, State, error) {
 	if strings.TrimSpace(expression) == "" {
 		return nil, emptyState(), errors.New("empty host script")
@@ -173,25 +223,31 @@ func (s *Service) EvaluateHostScript(
 	}()
 
 	if sc.extension != nil {
+		var preTabs []Tab
+		if tabFilter != nil {
+			stateRes, stateErr := sc.extension.call(ctx, Action{Action: "state"})
+			if stateErr != nil {
+				return nil, State{Mode: "chrome", Manual: sc.manual}, stateErr
+			}
+			st := parseExtensionState(stateRes, sc.manual)
+			preTabs = st.Tabs
+			activeTab := Tab{ID: st.TabID, Title: st.Title, URL: st.URL}
+			if !tabFilter(activeTab) {
+				return nil, st, nil
+			}
+		}
 		res, err := sc.extension.call(ctx, Action{Action: "evaluate", Text: expression})
 		if err != nil {
 			return nil, State{Mode: "chrome", Manual: sc.manual}, err
 		}
 		raw, _ := res["result"].(string)
-		urlStr, _ := res["url"].(string)
-		titleStr, _ := res["title"].(string)
-		tabID, _ := res["tabID"].(string)
-		st := State{
-			Mode:   "chrome",
-			Manual: sc.manual,
-			URL:    urlStr,
-			Title:  titleStr,
-			TabID:  tabID,
-			Tabs:   []Tab{{ID: tabID, Title: titleStr, URL: urlStr}},
+		st := parseExtensionState(res, sc.manual)
+		if len(preTabs) > len(st.Tabs) {
+			st.Tabs = preTabs
 		}
 		var out []HostEvalResult
 		if strings.TrimSpace(raw) != "" {
-			out = append(out, HostEvalResult{TabID: tabID, TabURL: urlStr, Value: raw})
+			out = append(out, HostEvalResult{TabID: st.TabID, TabURL: st.URL, Value: raw})
 		}
 		return out, st, nil
 	}
@@ -236,6 +292,9 @@ func (s *Service) EvaluateHostScript(
 
 	var results []HostEvalResult
 	for _, t := range orderedTabs {
+		if tabFilter != nil && !tabFilter(t) {
+			continue
+		}
 		tabCtx, attachErr := sc.ensurePageTabContext(opctx, t.ID)
 		if attachErr != nil {
 			continue
