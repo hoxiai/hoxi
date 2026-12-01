@@ -2407,7 +2407,7 @@
     "trustedOpaque": false
   },
   {
-    "command": "for d in . site/themes/shopark plugins/app/Saas; do if [ -d \"$d/.git\" ]; then git -C \"$d\" status -sb; fi; done\nif [ -d \"../apay/.git\" ]; then git -C ../apay status -sb; fi",
+    "command": "for d in . site/themes/theme plugins/app/Saas; do if [ -d \"$d/.git\" ]; then git -C \"$d\" status -sb; fi; done\nif [ -d \"../core/.git\" ]; then git -C ../core status -sb; fi",
     "opaque": false
   },
   {

@@ -609,7 +609,7 @@ describe("session kind grant", () => {
 
     const multiRepoGitStatus = explainPermissionRequest(
       bash(
-        `for d in . site/themes/shopark plugins/app/Saas; do if [ -d "$d/.git" ]; then git -C "$d" status -sb; fi; done\nif [ -d "../apay/.git" ]; then git -C ../apay status -sb; fi`
+        `for d in . site/themes/theme plugins/app/Saas; do if [ -d "$d/.git" ]; then git -C "$d" status -sb; fi; done\nif [ -d "../core/.git" ]; then git -C ../core status -sb; fi`
       )
     );
     assertEqual(multiRepoGitStatus.code, "mode_policy");

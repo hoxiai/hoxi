@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.11](docs/release-notes/v0.7.11.md) — 2026-12-01
+
+- **Immediate Steering by Default & Live Config Sync**: Busy native sessions now steer immediately instead of queueing, runtime config changes apply mid-turn without restart, completed steps show rounded durations, and the turn footer is simplified.
+- **Shell Approval Refinement & Sandbox Hardening**: Isolated quoted non-shell heredocs from shell-syntax checks, hardened interpreter opacity detection, allowed read-only `.git` marker checks in expanded literal loops, added opt-in high-risk command exemptions, and reused queued session shell grants instead of re-prompting.
+- **Scoped Skills, Token Accounting & Provider Failover**: Scoped global skill auto-exposure per workspace with a new `tokenaudit` CLI, tracked lossless token usage while preserving prompt cache, recovered provider failures via a reasoning-disable downgrade chain with hardened effort caching, and polished error copying, compact timestamps, and custom endpoint auto-save with navigation guards.
+
 ## [v0.7.10](docs/release-notes/v0.7.10.md) — 2026-11-30
 
 - **Modular Native Engine & Multi-Runtime Subagent Isolation**: Adopted the standalone `github.com/hoxiai/hoxi-agent v0.1.0` core module; aligned subagent lifecycle attribution, approval and question routing, doom-loop scoping, cross-turn wake guards, PascalCase `DeniedTools` matching, and parallel sibling file edit leases across Native, Claude Code, OpenCode, and Antigravity runtimes.

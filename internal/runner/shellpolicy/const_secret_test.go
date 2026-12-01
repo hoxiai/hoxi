@@ -7,7 +7,7 @@ import (
 )
 
 const multiRepoStatusCommand = `echo "=== SAAS WORKSPACE REPOS ==="
-for d in . site/themes/shopark site/build site/open-build plugins/app/Saas plugins/app/Open open-site; do
+for d in . site/themes/theme site/build site/open-build plugins/app/Saas plugins/app/Open open-site; do
   if [ -d "$d/.git" ]; then
     echo "--- $d ---"
     git -C "$d" status -sb
@@ -20,11 +20,11 @@ for d in . site/themes/shopark site/build site/open-build plugins/app/Saas plugi
   fi
 done
 
-echo "=== APAY CORE ==="
-if [ -d "../apay/.git" ]; then
-  git -C ../apay status -sb
-  git -C ../apay log -n 5 --format="%h %ci %s"
-  git -C ../apay log --oneline origin/main..HEAD 2>/dev/null | sed 's/^/  ahead: /'
+echo "=== CORE REPO ==="
+if [ -d "../core/.git" ]; then
+  git -C ../core status -sb
+  git -C ../core log -n 5 --format="%h %ci %s"
+  git -C ../core log --oneline origin/main..HEAD 2>/dev/null | sed 's/^/  ahead: /'
 fi`
 
 func TestConstResultAllowsSafeGitMarkerExistenceTests(t *testing.T) {
@@ -58,9 +58,9 @@ func TestConstResultAllowsSafeGitMarkerExistenceTests(t *testing.T) {
 		}
 	}
 
-	// Smart mode still prompts because loops / sibling `../apay` are outside its read-only command allowlist.
+	// Smart mode still prompts because loops / sibling `../core` are outside its read-only command allowlist.
 	if approved, _, _ := approvalDecisionIsolatedWithScope(reqItem, smartPol, nil, worktree, false, sandbox.PathScope{}); approved {
-		t.Errorf("smart mode must still prompt for multi-repo loop with sibling ../apay")
+		t.Errorf("smart mode must still prompt for multi-repo loop with sibling ../core")
 	}
 
 	allowCases := []string{
@@ -74,7 +74,7 @@ func TestConstResultAllowsSafeGitMarkerExistenceTests(t *testing.T) {
 		`for d in . sub; do if [[ -d "$d/.git" ]]; then git -C "$d" status -sb; fi; done`,
 		`for d in . sub; do if [[ -d "$d/.git" || -f "$d/.git" ]]; then git -C "$d" status -sb; fi; done`,
 		`for d in . sub; do [ -d "$d/.git" ] 2>/dev/null && git -C "$d" status -sb; done`,
-		`BRANCH=main; if [ -d "../apay/.git" ]; then git -C ../apay log --oneline origin/$BRANCH..HEAD; fi`,
+		`BRANCH=main; if [ -d "../core/.git" ]; then git -C ../core log --oneline origin/$BRANCH..HEAD; fi`,
 		`for d in /repo/.hoxi/worktrees/ses/a /repo/.hoxi/worktrees/ses/b; do [ -d "$d/.git" ] && git -C "$d" status -sb; done`,
 	}
 	for _, cmd := range allowCases {

@@ -296,8 +296,8 @@ func TestGlobalSkillCatalogBudgetScopesByWorkspaceAndRespectsPins(t *testing.T) 
 		"ainode-dev",
 		"autoglm-browser-agent",
 		"gopanel-ops",
-		"qingpu-dev",
-		"shopark-deploy",
+		"example-dev",
+		"example-deploy",
 		"tibosay-deploy",
 	}
 	for _, name := range globalNames {
@@ -327,8 +327,8 @@ func TestGlobalSkillCatalogBudgetScopesByWorkspaceAndRespectsPins(t *testing.T) 
 		"ainode-dev":            {ExposureAuto, reasonConfigPinned},
 		"autoglm-browser-agent": {ExposureOnDemand, reasonGlobalCatalog},
 		"gopanel-ops":           {ExposureOnDemand, reasonGlobalCatalog},
-		"qingpu-dev":      {ExposureOnDemand, reasonGlobalCatalog},
-		"shopark-deploy":  {ExposureOnDemand, reasonGlobalCatalog},
+		"example-dev":      {ExposureOnDemand, reasonGlobalCatalog},
+		"example-deploy":  {ExposureOnDemand, reasonGlobalCatalog},
 		"tibosay-deploy":  {ExposureUnavailable, reasonConfigDenied},
 	}
 	for name, w := range want {
@@ -342,13 +342,13 @@ func TestGlobalSkillCatalogBudgetScopesByWorkspaceAndRespectsPins(t *testing.T) 
 	}
 
 	// Demoted global-catalog skills must remain explicitly selectable.
-	demoted := got["qingpu-dev"]
+	demoted := got["example-dev"]
 	detail, err := svc.ResolveSelection(context.Background(), worktree, "", SkillSelection{
 		Key:     demoted.Key,
 		Name:    demoted.Name,
 		Runtime: "native",
 	})
-	if err != nil || !strings.Contains(detail.Content, "Workflow for qingpu-dev") {
+	if err != nil || !strings.Contains(detail.Content, "Workflow for example-dev") {
 		t.Fatalf("global-catalog on-demand skill must stay selectable, got err=%v detail=%+v", err, detail)
 	}
 }
