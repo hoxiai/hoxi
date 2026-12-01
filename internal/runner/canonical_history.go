@@ -360,16 +360,12 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 	var msgs []NativeMessage
 	startIdx := 0
 	firstTurnMinStep := 0
+	var checkpointSummary string
+	hasCheckpoint := false
 
 	if compIdx, summary, scope, keepFromStep, ok := findLatestCompactionCheckpoint(turns); ok {
-		msgs = appendCanonicalMessage(msgs, "user", []NativeContentBlock{{
-			Type: "text",
-			Text: "<context_checkpoint>\n" + summary + "\n</context_checkpoint>\nContinue working from this compacted session checkpoint.",
-		}})
-		msgs = appendCanonicalMessage(msgs, "assistant", []NativeContentBlock{{
-			Type: "text",
-			Text: "Understood. Continuing from the compacted checkpoint.",
-		}})
+		hasCheckpoint = true
+		checkpointSummary = summary
 		switch scope {
 		case "before_step":
 			startIdx = compIdx
@@ -544,6 +540,27 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 			}
 			flushStep()
 		}
+	}
+	if hasCheckpoint {
+		// Mirror hoxi-agent's live post-compaction message layout so mid-turn
+		// ("before_step") checkpoints followed immediately by a retained
+		// assistant step do not inject a synthetic assistant ack into msgs[1]
+		// and bust the warm KV-cache prefix on the next turn.
+		prefixed := make([]NativeMessage, 0, len(msgs)+2)
+		prefixed = appendCanonicalMessage(prefixed, "user", []NativeContentBlock{{
+			Type: "text",
+			Text: "<context_checkpoint>\n" + checkpointSummary + "\n</context_checkpoint>\nContinue working from this compacted session checkpoint.",
+		}})
+		if len(msgs) == 0 || msgs[0].Role == "user" {
+			prefixed = appendCanonicalMessage(prefixed, "assistant", []NativeContentBlock{{
+				Type: "text",
+				Text: "Understood. Continuing from the compacted checkpoint.",
+			}})
+		}
+		for _, m := range msgs {
+			prefixed = appendCanonicalMessage(prefixed, m.Role, m.Content)
+		}
+		msgs = prefixed
 	}
 	return msgs
 }

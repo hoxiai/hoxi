@@ -374,3 +374,150 @@ func TestClassifyRelayRustlsDisconnectAndSkipDiscardedReasoning(t *testing.T) {
 		t.Fatalf("expected fresh reasoning to remain in canonical history: %+v", msgs[1].Content)
 	}
 }
+
+func TestCanonicalHistoryBeforeStepCompactionMatchesLivePrefixLayout(t *testing.T) {
+	root := t.TempDir()
+	svc := NewService(root, nil, nil, filepath.Join(root, "sessions.json"))
+
+	// Case 1: Mid-turn ("before_step") compaction followed by retained assistant step 2 and step 3.
+	// Must NOT inject a synthetic assistant ack before step 2 so msgs[1] matches hoxi-agent's live
+	// post-compaction prefix byte-for-byte and preserves warm KV caches across turns.
+	turns := []MessageTurn{
+		{
+			Info:  MessageInfo{ID: "msg_u1", Role: "user"},
+			Parts: []MessagePart{{ID: "p_u1", Type: "text", Text: "Audit all repos"}},
+		},
+		{
+			Info: MessageInfo{
+				ID:         "msg_a1",
+				Role:       "assistant",
+				ParentID:   "msg_u1",
+				ProviderID: "ainode-pro",
+				ModelID:    "gemini-4-neon-xhigh",
+			},
+			Parts: []MessagePart{
+				{
+					ID:     "p_t1",
+					Type:   "tool",
+					Tool:   "read",
+					CallID: "call_step1",
+					State: &ToolState{
+						Status:   "completed",
+						Input:    map[string]interface{}{"filePath": "old.go"},
+						Output:   "OLD_STEP_1_PAYLOAD",
+						Metadata: map[string]interface{}{"step": 1},
+					},
+				},
+				{
+					ID:     "p_t2",
+					Type:   "tool",
+					Tool:   "read",
+					CallID: "call_step2",
+					State: &ToolState{
+						Status:   "completed",
+						Input:    map[string]interface{}{"filePath": "kept.go"},
+						Output:   "KEPT_STEP_2_PAYLOAD",
+						Metadata: map[string]interface{}{"step": 2},
+					},
+				},
+				{
+					ID:   "prt_cmp_msg_a1",
+					Type: "compaction",
+					Text: "## Checkpoint\n- Audited old.go",
+					Metadata: map[string]interface{}{
+						"scope":        "before_step",
+						"keepFromStep": 2,
+						"step":         3,
+					},
+				},
+				{
+					ID:       "p_txt3",
+					Type:     "text",
+					Text:     "All checks complete.",
+					Metadata: map[string]interface{}{"step": 3},
+				},
+			},
+		},
+	}
+
+	projected := svc.projectCanonicalNativeHistory(root, turns, "ainode-pro", "gemini-4-neon-xhigh")
+	// Expected exact layout:
+	// [0] user: <context_checkpoint>...
+	// [1] assistant: tool_use(call_step2)  (NO synthetic "Understood..." block!)
+	// [2] user: tool_result(call_step2)
+	// [3] assistant: text("All checks complete.")
+	if len(projected) != 4 {
+		t.Fatalf("expected 4 projected messages, got %d: %+v", len(projected), projected)
+	}
+	if projected[0].Role != "user" || !strings.Contains(projected[0].Content[0].Text, "<context_checkpoint>") {
+		t.Fatalf("unexpected projected[0]: %+v", projected[0])
+	}
+	if projected[1].Role != "assistant" || len(projected[1].Content) != 1 || projected[1].Content[0].Type != "tool_use" || projected[1].Content[0].ID != "call_step2" {
+		t.Fatalf("expected projected[1] to be retained step 2 tool_use without synthetic ack, got: %+v", projected[1])
+	}
+	if projected[2].Role != "user" || len(projected[2].Content) != 1 || projected[2].Content[0].Type != "tool_result" || projected[2].Content[0].Text != "KEPT_STEP_2_PAYLOAD" {
+		t.Fatalf("unexpected projected[2]: %+v", projected[2])
+	}
+	if projected[3].Role != "assistant" || len(projected[3].Content) != 1 || projected[3].Content[0].Text != "All checks complete." {
+		t.Fatalf("unexpected projected[3]: %+v", projected[3])
+	}
+	for _, m := range projected {
+		for _, b := range m.Content {
+			if strings.Contains(b.Text, "OLD_STEP_1_PAYLOAD") {
+				t.Fatalf("pre-checkpoint step 1 leaked into projected history: %+v", b)
+			}
+		}
+	}
+
+	// Case 2: Mid-turn ("before_step") compaction where no parts were emitted at step >= keepFromStep
+	// (e.g. turn aborted immediately after compaction), followed by a new user turn.
+	// Must still insert the synthetic assistant ack to preserve strict user/assistant alternation.
+	abortedTurns := []MessageTurn{
+		{
+			Info:  MessageInfo{ID: "msg_u1", Role: "user"},
+			Parts: []MessagePart{{ID: "p_u1", Type: "text", Text: "First task"}},
+		},
+		{
+			Info: MessageInfo{ID: "msg_a1", Role: "assistant", ParentID: "msg_u1"},
+			Parts: []MessagePart{
+				{
+					ID:     "p_t1",
+					Type:   "tool",
+					Tool:   "read",
+					CallID: "call_step1",
+					State: &ToolState{
+						Status:   "completed",
+						Input:    map[string]interface{}{"filePath": "old.go"},
+						Output:   "OLD_STEP_1",
+						Metadata: map[string]interface{}{"step": 1},
+					},
+				},
+				{
+					ID:   "prt_cmp_msg_a1",
+					Type: "compaction",
+					Text: "## Checkpoint\n- Aborted right after compaction",
+					Metadata: map[string]interface{}{
+						"scope":        "before_step",
+						"keepFromStep": 2,
+						"step":         2,
+					},
+				},
+			},
+		},
+		{
+			Info:  MessageInfo{ID: "msg_u2", Role: "user"},
+			Parts: []MessagePart{{ID: "p_u2", Type: "text", Text: "Continue"}},
+		},
+	}
+
+	abortedProj := svc.projectCanonicalNativeHistory(root, abortedTurns, "ainode-pro", "gemini-4-neon-xhigh")
+	if len(abortedProj) != 3 {
+		t.Fatalf("expected 3 messages with synthetic ack before next user turn, got %d: %+v", len(abortedProj), abortedProj)
+	}
+	if abortedProj[0].Role != "user" || abortedProj[1].Role != "assistant" || abortedProj[2].Role != "user" {
+		t.Fatalf("broken role alternation after empty before_step tail: %+v", abortedProj)
+	}
+	if !strings.Contains(abortedProj[1].Content[0].Text, "Understood. Continuing from the compacted checkpoint.") {
+		t.Fatalf("expected synthetic assistant ack when before_step tail starts with user turn, got: %+v", abortedProj[1])
+	}
+}
