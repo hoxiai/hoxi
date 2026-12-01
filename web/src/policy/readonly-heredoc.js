@@ -25,6 +25,7 @@ const SHELL_KEYWORDS = new Set(["while", "until", "do", "done", "if", "then", "e
 const TRUSTED_SHELL_EXECUTORS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "xargs", "sandbox-exec", "osascript"]);
 const TRUSTED_SCRIPT_RUNNERS = new Set(["deno", "bun", "tsx", "ts-node", "lua"]);
 const EXEC_SYSTEM_DIRS = new Set(["/usr/local/go/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
+const UNSAFE_SHELL_EXEC_ENV_NAMES = new Set(["ENV", "BASH_ENV", "FPATH", "ZDOTDIR", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "IFS"]);
 const NODE_INLINE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-pe", "-ep"]);
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
@@ -41,10 +42,28 @@ function cleanUnixDir(word) {
   return "/" + parts.join("/");
 }
 
-function isNonSystemPathExecutable(word) {
+export function isNonSystemPathExecutable(word) {
   if (!word.includes("/") && !word.includes("\\")) return false;
   if (word.startsWith("/")) return !EXEC_SYSTEM_DIRS.has(cleanUnixDir(word));
   return true;
+}
+
+export function isUnsafeExecEnvAssignment(word) {
+  const eq = word.indexOf("=");
+  if (eq <= 0) return false;
+  const rawName = word.slice(0, eq);
+  const name = rawName.endsWith("+") ? rawName.slice(0, -1) : rawName;
+  if (!HEREDOC_WORD_RE.test(name)) return false;
+  if (UNSAFE_SHELL_EXEC_ENV_NAMES.has(name)) return true;
+  if (name !== "PATH") return false;
+  const val = word.slice(eq + 1);
+  if (!val) return true;
+  for (const entry of val.split(":")) {
+    if (entry === "$PATH" || entry === "${PATH}") continue;
+    const trimmed = entry.replace(/\/+$/, "");
+    if (!entry || !entry.startsWith("/") || isNonSystemPathExecutable(`${trimmed}/x`)) return true;
+  }
+  return false;
 }
 
 function isScriptFileExecutorSegment(base, args) {
@@ -69,10 +88,22 @@ export function hasShellExecutorSegment(s, { splitCommandChain, shellWords, unwr
   for (const seg of splitCommandChain(s)) {
     let words = shellWords(seg);
     while (words.length > 0 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
-    while (words.length > 0 && ENV_ASSIGN_RE.test(words[0])) words = words.slice(1);
+    while (words.length > 0 && (ENV_ASSIGN_RE.test(words[0]) || isUnsafeExecEnvAssignment(words[0]))) {
+      if (isUnsafeExecEnvAssignment(words[0])) return true;
+      words = words.slice(1);
+    }
     if (words.length === 0) continue;
+    if (isNonSystemPathExecutable(words[0])) return true;
     const unwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
-    if (unwrapped && unwrapped.words.length > 0) words = unwrapped.words;
+    if (!unwrapped) return true;
+    if (unwrapped.words.length > 0) {
+      for (const pw of words.slice(0, words.length - unwrapped.words.length)) {
+        if (baseName(normalizeAbsoluteTool(pw)).toLowerCase() === "exec" || isNonSystemPathExecutable(pw) || isUnsafeExecEnvAssignment(pw)) {
+          return true;
+        }
+      }
+      words = unwrapped.words;
+    }
     const base = baseName(normalizeAbsoluteTool(words[0])).toLowerCase();
     if (TRUSTED_SHELL_EXECUTORS.has(base) || isNonSystemPathExecutable(words[0]) || isScriptFileExecutorSegment(base, words.slice(1))) return true;
   }
@@ -80,11 +111,14 @@ export function hasShellExecutorSegment(s, { splitCommandChain, shellWords, unwr
 }
 
 export function stripSafeInterpreterHeredocs(s, grantableJudge, readOnlyJudge, helpers) {
+  const hasExec = (cand) => (helpers.hasPossibleShellExecutor
+    ? helpers.hasPossibleShellExecutor(cand, 0)
+    : hasShellExecutorSegment(cand, helpers));
   const ro = stripReadOnlyInterpreterHeredocs(s, readOnlyJudge, helpers.normalizeAbsoluteTool);
-  if (ro !== null) return ro;
+  if (ro !== null && !hasExec(ro)) return ro;
   if (grantableJudge) {
     const stripped = stripReadOnlyInterpreterHeredocs(s, grantableJudge, helpers.normalizeAbsoluteTool);
-    if (stripped !== null && !hasShellExecutorSegment(stripped, helpers)) return stripped;
+    if (stripped !== null && !hasExec(stripped)) return stripped;
   }
   return null;
 }
@@ -147,20 +181,24 @@ export function stripReadOnlyInterpreterHeredocs(s, judge, normalizeAbsoluteTool
   const out = [];
   const state = { quote: "", outer: [] };
   let strippedAny = false;
+  let prevLineCont = false;
+  let prevDanglingPipe = false;
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const taken = scanReadOnlyHeredocLine(rawLine, state);
     if (!taken) return null;
     if (taken.markers.length === 0) {
       out.push(rawLine);
+      prevLineCont = taken.lineCont;
+      if (taken.hasToken) prevDanglingPipe = taken.endsWithPipe;
       continue;
     }
-    if (taken.markers.length !== 1 || state.outer.length !== 0 || state.quote !== "") {
+    if (prevLineCont || taken.lineCont || taken.markers.length !== 1 || state.outer.length !== 0 || state.quote !== "") {
       return null;
     }
     const m = taken.markers[0];
     if (!m.quoted) return null;
-    const family = readOnlyHeredocOwnerFamily(taken.line, m.outPos, normalizeAbsoluteTool);
+    const family = readOnlyHeredocOwnerFamily(taken.line, m.outPos, prevDanglingPipe, normalizeAbsoluteTool);
     if (!family) return null;
     const body = [];
     let found = false;
@@ -177,6 +215,8 @@ export function stripReadOnlyInterpreterHeredocs(s, judge, normalizeAbsoluteTool
     if (judge(family, body.join("\n")) !== "") return null;
     out.push(taken.line);
     strippedAny = true;
+    prevLineCont = false;
+    prevDanglingPipe = taken.endsWithPipe;
   }
   return strippedAny ? out.join("\n") : null;
 }
@@ -184,21 +224,32 @@ export function stripReadOnlyInterpreterHeredocs(s, judge, normalizeAbsoluteTool
 function scanReadOnlyHeredocLine(rawLine, st) {
   let out = "";
   const markers = [];
+  let lineCont = false;
+  let endsWithPipe = false;
+  let hasToken = false;
   for (let i = 0; i < rawLine.length; i++) {
     let c = rawLine[i];
     if (st.quote === "'") {
+      hasToken = true;
       if (c === "'") st.quote = "";
     } else if (c === "$" && rawLine[i + 1] === "(") {
+      hasToken = true;
+      if (st.outer.length === 0) endsWithPipe = false;
       st.outer.push(st.quote);
       st.quote = "";
       out += c;
       i++;
       c = rawLine[i];
     } else if (st.quote === '"') {
-      if (c === "\\" && i + 1 < rawLine.length) {
-        out += c;
-        i++;
-        c = rawLine[i];
+      hasToken = true;
+      if (c === "\\") {
+        if (i + 1 < rawLine.length) {
+          out += c;
+          i++;
+          c = rawLine[i];
+        } else {
+          lineCont = true;
+        }
       } else if (c === "`") {
         return null;
       } else if (c === '"') {
@@ -206,20 +257,46 @@ function scanReadOnlyHeredocLine(rawLine, st) {
       }
     } else if (c === "`") {
       return null;
-    } else if (c === "\\" && i + 1 < rawLine.length) {
-      out += c;
-      i++;
-      c = rawLine[i];
+    } else if (c === "\\") {
+      hasToken = true;
+      if (st.outer.length === 0) endsWithPipe = false;
+      if (i + 1 < rawLine.length) {
+        out += c;
+        i++;
+        c = rawLine[i];
+      } else {
+        lineCont = true;
+      }
     } else if (c === "(" && st.outer.length > 0) {
+      hasToken = true;
       st.outer.push("");
     } else if (c === ")" && st.outer.length > 0) {
+      hasToken = true;
       st.quote = st.outer.pop();
     } else if (c === "'" || c === '"') {
+      hasToken = true;
+      if (st.outer.length === 0) endsWithPipe = false;
       st.quote = c;
-    } else if (c === "#" && st.outer.length === 0 && (i === 0 || isBoundary(rawLine[i - 1]))) {
-      out += rawLine.slice(i);
-      return { line: out, markers };
+    } else if (c === "#" && st.outer.length === 0 && (i === 0 || " \t\r\n;&|()".includes(rawLine[i - 1]))) {
+      return { line: out, markers, lineCont: false, endsWithPipe, hasToken };
+    } else if (c === "|" && st.outer.length === 0) {
+      hasToken = true;
+      if (rawLine[i + 1] === "|") {
+        endsWithPipe = false;
+        out += "||";
+        i++;
+        continue;
+      }
+      if (rawLine[i + 1] === "&") {
+        endsWithPipe = true;
+        out += "|&";
+        i++;
+        continue;
+      }
+      endsWithPipe = true;
     } else if (c === "<" && rawLine[i + 1] === "<") {
+      hasToken = true;
+      if (st.outer.length === 0) endsWithPipe = false;
       if (rawLine[i + 2] === "<") return null;
       let j = i + 2;
       const m = { word: "", dash: false, quoted: false, outPos: out.length };
@@ -243,26 +320,25 @@ function scanReadOnlyHeredocLine(rawLine, st) {
       out += " ";
       i = j - 1;
       continue;
+    } else if (c !== " " && c !== "\t") {
+      hasToken = true;
+      if (st.outer.length === 0) endsWithPipe = false;
     }
     out += c;
   }
-  return { line: out, markers };
+  return { line: out, markers, lineCont, endsWithPipe, hasToken };
 }
 
-function readOnlyHeredocOwnerFamily(line, outPos, normalizeAbsoluteTool) {
+function readOnlyHeredocOwnerFamily(line, outPos, initialPipedIn, normalizeAbsoluteTool) {
   let quote = "";
   let parenDepth = 0;
   let segStart = 0;
-  let pipedIn = false;
-  for (let i = 0; i <= line.length; i++) {
-    if (i === line.length) {
-      if (quote !== "" || parenDepth !== 0) return "";
-      if (outPos >= segStart && outPos <= line.length) {
-        if (pipedIn) return "";
-        return validateReadOnlyHeredocSegment(line.slice(segStart), normalizeAbsoluteTool);
-      }
-      return "";
-    }
+  let pipedIn = Boolean(initialPipedIn);
+  let lastOpBinary = false;
+  let ownerFound = false;
+  let ownerSeg = "";
+  let endIdx = line.length;
+  for (let i = 0; i < line.length; i++) {
     const c = line[i];
     const next = line[i + 1] || "";
     if (quote === "'") {
@@ -293,30 +369,47 @@ function readOnlyHeredocOwnerFamily(line, outPos, normalizeAbsoluteTool) {
       if (i === outPos) return "";
       continue;
     }
+    if (c === "#" && (i === 0 || " \t\r\n;&|()".includes(line[i - 1]))) {
+      endIdx = i;
+      break;
+    }
     let sepLen = 0;
     let nextPipe = false;
+    let isBinary = false;
     if ((c === "&" && next === "&") || (c === "|" && next === "|") || (c === "|" && next === "&")) {
       sepLen = 2;
       nextPipe = c === "|" && next === "&";
+      isBinary = true;
     } else if (c === ";" || c === "\n") {
       sepLen = 1;
     } else if (c === "|") {
       sepLen = 1;
       nextPipe = true;
+      isBinary = true;
     } else if (c === "&" && (i === 0 || line[i - 1] !== ">") && next !== ">") {
       sepLen = 1;
     }
     if (sepLen > 0) {
-      if (outPos >= segStart && outPos <= i) {
+      if (!ownerFound && outPos >= segStart && outPos <= i) {
         if (pipedIn || nextPipe) return "";
-        return validateReadOnlyHeredocSegment(line.slice(segStart, i), normalizeAbsoluteTool);
+        ownerFound = true;
+        ownerSeg = line.slice(segStart, i);
       }
       pipedIn = nextPipe;
+      lastOpBinary = isBinary;
       i += sepLen - 1;
       segStart = i + 1;
     }
   }
-  return "";
+  if (quote !== "" || parenDepth !== 0) return "";
+  if (lastOpBinary && line.slice(segStart, endIdx).trim() === "") return "";
+  if (!ownerFound && outPos >= segStart && outPos <= endIdx) {
+    if (pipedIn) return "";
+    ownerFound = true;
+    ownerSeg = line.slice(segStart, endIdx);
+  }
+  if (!ownerFound) return "";
+  return validateReadOnlyHeredocSegment(ownerSeg, normalizeAbsoluteTool);
 }
 
 function isSafeReadOnlyHeredocEnv(word) {
@@ -338,6 +431,7 @@ function validateReadOnlyHeredocSegment(rawSeg, normalizeAbsoluteTool) {
     idx++;
   }
   while (idx < spans.length) {
+    if (isNonSystemPathExecutable(spans[idx].word)) return "";
     const head = baseName(normalizeAbsoluteTool ? normalizeAbsoluteTool(spans[idx].word) : spans[idx].word);
     if (head === "time" || head === "nohup" || head === "command") {
       if (head === "command" && idx + 1 < spans.length && (spans[idx + 1].word === "-v" || spans[idx + 1].word === "-V")) {
@@ -357,7 +451,7 @@ function validateReadOnlyHeredocSegment(rawSeg, normalizeAbsoluteTool) {
   }
   if (idx >= spans.length) return "";
   const rawCmd = seg.slice(spans[idx].start, spans[idx].end);
-  if (/['"\\<>]/.test(rawCmd)) return "";
+  if (/['"\\<>]/.test(rawCmd) || isNonSystemPathExecutable(spans[idx].word)) return "";
   const family = inlineScriptTool(baseName(normalizeAbsoluteTool ? normalizeAbsoluteTool(spans[idx].word) : spans[idx].word));
   if (family !== "python" && family !== "python3" && family !== "node") return "";
   idx++;

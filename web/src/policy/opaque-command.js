@@ -6,7 +6,6 @@
 // hidden or secret file) and it only feeds read-only tools. The shared
 // internal/runner/shellpolicy/testdata/opaque-command.cases.json keeps both ports aligned.
 import { DATA_ARG_INTERPRETERS } from "./command-data-args.js";
-import { attachedInlineCode } from "./inline-script-arguments.js";
 import { cleanPolicyPath, isAbsPolicyPath, isWindowsDriveRoot, isWindowsTempPath, joinPolicyPath, policyPathWithin } from "./policy-paths.js";
 import { literalCDTarget } from "./shell-paths.js";
 import {
@@ -25,7 +24,7 @@ import {
   stripNullRedirects,
   unwrapSandboxCommand,
 } from "./permission-policy.js";
-import { awkProgramExecutes, inlineScriptTool } from "./script-interpreter.js";
+import { awkProgramExecutes, hasInlineScriptFlag, inlineScriptTool } from "./script-interpreter.js";
 import {
   CMD_SUBST_VAR,
   extractProcessSubstitutions,
@@ -76,8 +75,6 @@ const ENV_VAR_ASSIGNMENT_WORD_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const RM_FLAG_RE = /^(?:-[rRfdvi]+|--(?:recursive|force|dir|verbose))$/;
 const CHMOD_FLAG_RE = /^(?:-[Rvf]+|--(?:recursive|verbose|silent|quiet))$/;
 const CHMOD_MODE_RE = /^(?:0?[4-7][0-7]{2}|(?:[ugoa]*[+=][rwxX]+|[ugoa]*-[wxX]+)(?:,(?:[ugoa]*[+=][rwxX]+|[ugoa]*-[wxX]+))*)$/;
-const INLINE_SCRIPT_FLAGS = new Set(["-c", "-e", "--eval", "-p", "--print", "-"]);
-const INTERP_VALUE_FLAGS = new Set(["-m", "-W", "-X", "-r", "--require", "--import", "-I", "-C"]);
 
 const SHELL_KEYWORDS = new Set(["while", "until", "do", "done", "if", "then", "else", "elif", "fi", "!"]);
 const LOOP_VAR_REBINDERS = new Set(["declare", "local", "typeset", "readonly", "mapfile", "readarray", "let", "unset", "export"]);
@@ -271,23 +268,6 @@ function isTempOnlyCleanupSegment(words) {
   if (i < cleaned.length && cleaned[i] === "--") i++;
   const paths = cleaned.slice(i);
   return paths.length > 0 && paths.every(isTempPathArg);
-}
-
-function hasInlineScriptFlag(base, args) {
-  if (args.length === 0) return true;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (attachedInlineCode(base, a) || (base === "node" && ["-pe", "-ep"].includes(a))) return true;
-    if (a === "--") return false;
-    if (a === "-" || INLINE_SCRIPT_FLAGS.has(a) || a.startsWith("-c") || a.startsWith("-e") || a.startsWith("--eval=") || a.startsWith("--print=")) {
-      return true;
-    }
-    if ((base === "perl" || base === "ruby") && a.startsWith("-") && !a.startsWith("--") && /[ep]/.test(a.slice(1))) return true;
-    if (base === "php" && a.startsWith("-r")) return true;
-    if (INTERP_VALUE_FLAGS.has(a)) { i++; continue; }
-    if (!a.startsWith("-")) return false;
-  }
-  return false;
 }
 
 // options.allowInlineScripts is full trust's relaxation; options.readOnlyInlineScripts

@@ -43,24 +43,30 @@ func stripInterpreterHeredocsWith(s string, judge func(family, code string) stri
 	out := make([]string, 0, len(lines))
 	state := &heredocScan{}
 	strippedAny := false
+	prevLineCont := false
+	prevDanglingPipe := false
 	for i := 0; i < len(lines); i++ {
 		rawLine := lines[i]
-		line, markers, ok := scanReadOnlyHeredocLine(rawLine, state)
+		taken, ok := scanReadOnlyHeredocLine(rawLine, state)
 		if !ok {
 			return s, false
 		}
-		if len(markers) == 0 {
+		if len(taken.markers) == 0 {
 			out = append(out, rawLine)
+			prevLineCont = taken.lineCont
+			if taken.hasToken {
+				prevDanglingPipe = taken.endsWithPipe
+			}
 			continue
 		}
-		if len(markers) != 1 || len(state.outer) != 0 || state.quote != 0 {
+		if prevLineCont || taken.lineCont || len(taken.markers) != 1 || len(state.outer) != 0 || state.quote != 0 {
 			return s, false
 		}
-		m := markers[0]
+		m := taken.markers[0]
 		if !m.quoted {
 			return s, false
 		}
-		family, segOK := readOnlyHeredocOwnerFamily(line, m.outPos)
+		family, segOK := readOnlyHeredocOwnerFamily(taken.line, m.outPos, prevDanglingPipe)
 		if !segOK {
 			return s, false
 		}
@@ -84,8 +90,10 @@ func stripInterpreterHeredocsWith(s string, judge func(family, code string) stri
 		if judge(family, strings.Join(body, "\n")) != "" {
 			return s, false
 		}
-		out = append(out, line)
+		out = append(out, taken.line)
 		strippedAny = true
+		prevLineCont = false
+		prevDanglingPipe = taken.endsWithPipe
 	}
 	if !strippedAny {
 		return s, false
@@ -93,51 +101,102 @@ func stripInterpreterHeredocsWith(s string, judge func(family, code string) stri
 	return strings.Join(out, "\n"), true
 }
 
-func scanReadOnlyHeredocLine(rawLine string, st *heredocScan) (string, []roHeredocMarker, bool) {
+func scanReadOnlyHeredocLine(rawLine string, st *heredocScan) (quotedHeredocLineScan, bool) {
 	var out strings.Builder
 	var markers []roHeredocMarker
+	lineCont := false
+	endsWithPipe := false
+	hasToken := false
 	for i := 0; i < len(rawLine); i++ {
 		c := rawLine[i]
 		switch {
 		case st.quote == '\'':
+			hasToken = true
 			if c == '\'' {
 				st.quote = 0
 			}
 		case c == '$' && i+1 < len(rawLine) && rawLine[i+1] == '(':
+			hasToken = true
+			if len(st.outer) == 0 {
+				endsWithPipe = false
+			}
 			st.outer = append(st.outer, st.quote)
 			st.quote = 0
 			out.WriteByte(c)
 			i++
 			c = rawLine[i]
 		case st.quote == '"':
-			if c == '\\' && i+1 < len(rawLine) {
-				out.WriteByte(c)
-				i++
-				c = rawLine[i]
+			hasToken = true
+			if c == '\\' {
+				if i+1 < len(rawLine) {
+					out.WriteByte(c)
+					i++
+					c = rawLine[i]
+				} else {
+					lineCont = true
+				}
 			} else if c == '`' {
-				return rawLine, nil, false
+				return quotedHeredocLineScan{}, false
 			} else if c == '"' {
 				st.quote = 0
 			}
 		case c == '`':
-			return rawLine, nil, false
-		case c == '\\' && i+1 < len(rawLine):
-			out.WriteByte(c)
-			i++
-			c = rawLine[i]
+			return quotedHeredocLineScan{}, false
+		case c == '\\':
+			hasToken = true
+			if len(st.outer) == 0 {
+				endsWithPipe = false
+			}
+			if i+1 < len(rawLine) {
+				out.WriteByte(c)
+				i++
+				c = rawLine[i]
+			} else {
+				lineCont = true
+			}
 		case c == '(' && len(st.outer) > 0:
+			hasToken = true
 			st.outer = append(st.outer, 0)
 		case c == ')' && len(st.outer) > 0:
+			hasToken = true
 			st.quote = st.outer[len(st.outer)-1]
 			st.outer = st.outer[:len(st.outer)-1]
 		case c == '\'' || c == '"':
+			hasToken = true
+			if len(st.outer) == 0 {
+				endsWithPipe = false
+			}
 			st.quote = c
-		case c == '#' && len(st.outer) == 0 && (i == 0 || isWordBoundary(rawLine[i-1])):
-			out.WriteString(rawLine[i:])
-			return out.String(), markers, true
+		case c == '#' && len(st.outer) == 0 && (i == 0 || strings.IndexByte(" \t\r\n;&|()", rawLine[i-1]) >= 0):
+			return quotedHeredocLineScan{
+				line:         out.String(),
+				markers:      markers,
+				lineCont:     false,
+				endsWithPipe: endsWithPipe,
+				hasToken:     hasToken,
+			}, true
+		case c == '|' && len(st.outer) == 0:
+			hasToken = true
+			if i+1 < len(rawLine) && rawLine[i+1] == '|' {
+				endsWithPipe = false
+				out.WriteString("||")
+				i++
+				continue
+			}
+			if i+1 < len(rawLine) && rawLine[i+1] == '&' {
+				endsWithPipe = true
+				out.WriteString("|&")
+				i++
+				continue
+			}
+			endsWithPipe = true
 		case c == '<' && i+1 < len(rawLine) && rawLine[i+1] == '<':
+			hasToken = true
+			if len(st.outer) == 0 {
+				endsWithPipe = false
+			}
 			if i+2 < len(rawLine) && rawLine[i+2] == '<' {
-				return rawLine, nil, false
+				return quotedHeredocLineScan{}, false
 			}
 			j := i + 2
 			m := roHeredocMarker{outPos: out.Len()}
@@ -152,51 +211,56 @@ func scanReadOnlyHeredocLine(rawLine string, st *heredocScan) (string, []roHered
 				q := rawLine[j]
 				end := strings.IndexByte(rawLine[j+1:], q)
 				if end < 0 {
-					return rawLine, nil, false
+					return quotedHeredocLineScan{}, false
 				}
 				m.word = rawLine[j+1 : j+1+end]
 				m.quoted = true
 				j += end + 2
 				if j < len(rawLine) && !isWordBoundary(rawLine[j]) {
-					return rawLine, nil, false
+					return quotedHeredocLineScan{}, false
 				}
 			} else {
-				return rawLine, nil, false
+				return quotedHeredocLineScan{}, false
 			}
 			if !shellVarNameRe.MatchString(strings.ReplaceAll(m.word, "-", "_")) {
-				return rawLine, nil, false
+				return quotedHeredocLineScan{}, false
 			}
 			markers = append(markers, m)
 			out.WriteByte(' ')
 			i = j - 1
 			continue
+		default:
+			if c != ' ' && c != '\t' {
+				hasToken = true
+				if len(st.outer) == 0 {
+					endsWithPipe = false
+				}
+			}
 		}
 		out.WriteByte(c)
 	}
-	return out.String(), markers, true
+	return quotedHeredocLineScan{
+		line:         out.String(),
+		markers:      markers,
+		lineCont:     lineCont,
+		endsWithPipe: endsWithPipe,
+		hasToken:     hasToken,
+	}, true
 }
 
 // readOnlyHeredocOwnerFamily finds the top-level shell segment containing outPos
 // in a marker-stripped line and validates that it is a non-piped, read-only
 // Python or Node stdin invocation.
-func readOnlyHeredocOwnerFamily(line string, outPos int) (string, bool) {
+func readOnlyHeredocOwnerFamily(line string, outPos int, initialPipedIn bool) (string, bool) {
 	var quote byte
 	parenDepth := 0
 	segStart := 0
-	pipedIn := false
-	for i := 0; i <= len(line); i++ {
-		if i == len(line) {
-			if quote != 0 || parenDepth != 0 {
-				return "", false
-			}
-			if outPos >= segStart && outPos <= len(line) {
-				if pipedIn {
-					return "", false
-				}
-				return validateReadOnlyHeredocSegment(line[segStart:])
-			}
-			return "", false
-		}
+	pipedIn := initialPipedIn
+	lastOpBinary := false
+	ownerFound := false
+	ownerSeg := ""
+	endIdx := len(line)
+	for i := 0; i < len(line); i++ {
 		c := line[i]
 		next := byte(0)
 		if i+1 < len(line) {
@@ -238,31 +302,55 @@ func readOnlyHeredocOwnerFamily(line string, outPos int) (string, bool) {
 			}
 			continue
 		}
-		sepLen, nextPipe := 0, false
+		if c == '#' && (i == 0 || strings.IndexByte(" \t\r\n;&|()", line[i-1]) >= 0) {
+			endIdx = i
+			break
+		}
+		sepLen, nextPipe, isBinary := 0, false, false
 		if (c == '&' && next == '&') || (c == '|' && next == '|') || (c == '|' && next == '&') {
 			sepLen = 2
 			nextPipe = c == '|' && next == '&'
+			isBinary = true
 		} else if c == ';' || c == '\n' {
 			sepLen = 1
 		} else if c == '|' {
 			sepLen = 1
 			nextPipe = true
+			isBinary = true
 		} else if c == '&' && (i == 0 || line[i-1] != '>') && next != '>' {
 			sepLen = 1
 		}
 		if sepLen > 0 {
-			if outPos >= segStart && outPos <= i {
+			if !ownerFound && outPos >= segStart && outPos <= i {
 				if pipedIn || nextPipe {
 					return "", false
 				}
-				return validateReadOnlyHeredocSegment(line[segStart:i])
+				ownerFound = true
+				ownerSeg = line[segStart:i]
 			}
 			pipedIn = nextPipe
+			lastOpBinary = isBinary
 			i += sepLen - 1
 			segStart = i + 1
 		}
 	}
-	return "", false
+	if quote != 0 || parenDepth != 0 {
+		return "", false
+	}
+	if lastOpBinary && strings.TrimSpace(line[segStart:endIdx]) == "" {
+		return "", false
+	}
+	if !ownerFound && outPos >= segStart && outPos <= endIdx {
+		if pipedIn {
+			return "", false
+		}
+		ownerFound = true
+		ownerSeg = line[segStart:endIdx]
+	}
+	if !ownerFound {
+		return "", false
+	}
+	return validateReadOnlyHeredocSegment(ownerSeg)
 }
 
 func isSafeReadOnlyHeredocEnv(word string) bool {
@@ -291,6 +379,9 @@ func validateReadOnlyHeredocSegment(rawSeg string) (string, bool) {
 		idx++
 	}
 	for idx < len(spans) {
+		if isNonSystemPathExecutable(spans[idx].word) {
+			return "", false
+		}
 		head := filepath.Base(normalizeAbsoluteTool(spans[idx].word))
 		switch head {
 		case "time", "nohup", "command":
@@ -317,7 +408,7 @@ func validateReadOnlyHeredocSegment(rawSeg string) (string, bool) {
 		return "", false
 	}
 	rawCmd := seg[spans[idx].start:spans[idx].end]
-	if strings.ContainsAny(rawCmd, "'\"\\<>") {
+	if strings.ContainsAny(rawCmd, "'\"\\<>") || isNonSystemPathExecutable(spans[idx].word) {
 		return "", false
 	}
 	family, ok := inlineScriptTool(filepath.Base(normalizeAbsoluteTool(spans[idx].word)))

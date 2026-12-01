@@ -17,8 +17,10 @@ import {
   shellWords, splitCommandChain, splitCommandChainWithPipes, unwrapSandboxCommand,
 } from "./permission-policy.js";
 import { cleanPolicyPath, isWindowsDriveRoot, joinPolicyPath } from "./policy-paths.js";
+import { stripNonShellQuotedHeredocs } from "./quoted-heredoc-syntax.js";
+import { inlineScriptTool } from "./script-interpreter.js";
 import { concretizeLiterals, eraseSubshells, findSubshellSpans, shellExpansionNames } from "./shell-constants.js";
-import { destructiveScanForms, joinLineContinuations } from "./shell-substitution.js";
+import { destructiveScanForms, extractProcessSubstitutions, joinLineContinuations, stripLiteralHeredocs, stripSafeHeredocs } from "./shell-substitution.js";
 import { isCredentialEnvName, unattendedScriptCategoryWith } from "./unattended-policy.js";
 import { INDIRECT_EXPANSION, parseUnattendedScript } from "./unattended-shell.js";
 
@@ -419,13 +421,12 @@ function assignsReferencedVar(src, raw) {
   return false;
 }
 
-function classifyBashForm(acc, form, worktree) {
+function classifyBashFormText(acc, form, isRaw) {
   if (
     hasProtectedGitOutput(form, splitCommandChain, shellWords) ||
     hasUnsafeClaudeSkillShellAccess(form, splitCommandChain, shellWords) ||
     hasMutatingHoxiScheduleCommand(form) ||
-    EX_NON_EXEMPTABLE_RE.test(form) ||
-    hasBraceObfuscatedRisk(form)
+    EX_NON_EXEMPTABLE_RE.test(form)
   ) {
     acc.nonExemptable = true;
   }
@@ -440,7 +441,7 @@ function classifyBashForm(acc, form, worktree) {
   if (EX_GIT_FORCE_PUSH_RE.test(form)) acc.cats.add("git_force_push");
   if (EX_PRIVILEGE_RE.test(form) || EX_SUDO_RE.test(form)) acc.cats.add("privilege_system");
   if (EX_PROCESS_RE.test(form)) acc.cats.add("process_control");
-  if (EX_ENV_FILE_RE.test(form) || hasDotEnvGlob(form) || referencesCredentialEnvVar(form)) {
+  if (EX_ENV_FILE_RE.test(form) || hasDotEnvGlob(form) || (isRaw && referencesCredentialEnvVar(form))) {
     acc.cats.add("env_secrets");
   }
   if (EX_SYSTEM_CRED_RE.test(form)) acc.cats.add("system_credentials");
@@ -449,11 +450,10 @@ function classifyBashForm(acc, form, worktree) {
   if (
     EX_PIPE_TO_SHELL_RE.test(form) ||
     EX_FIND_EXEC_RE.test(form) ||
-    (EX_DOWNLOADER_RE.test(form) && runsScriptNamedElsewhere(form))
+    (isRaw && EX_DOWNLOADER_RE.test(form) && runsScriptNamedElsewhere(form))
   ) {
     acc.cats.add("dynamic_exec");
   }
-  classifyBashSegments(acc, form, worktree, 0);
 }
 
 function classifyBashSegments(acc, command, worktree, depth) {
@@ -476,7 +476,7 @@ function classifyBashSegments(acc, command, worktree, depth) {
       acc.nonExemptable = true;
       continue;
     }
-    let base = normalizeAbsoluteTool(words[0]).replace(/^.*[\\/]/, "").toLowerCase();
+    let base = normalizeAbsoluteTool(words[0].replaceAll("\\", "")).replace(/^.*[\\/]/, "").toLowerCase();
     if (base === "sudo" || base === "doas") {
       let i = 1;
       while (i < words.length) {
@@ -494,7 +494,7 @@ function classifyBashSegments(acc, command, worktree, depth) {
       const innerUnwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
       if (innerUnwrapped && innerUnwrapped.words.length > 0) words = innerUnwrapped.words;
       if (/[*?]/.test(words[0])) { acc.nonExemptable = true; continue; }
-      base = normalizeAbsoluteTool(words[0]).replace(/^.*[\\/]/, "").toLowerCase();
+      base = normalizeAbsoluteTool(words[0].replaceAll("\\", "")).replace(/^.*[\\/]/, "").toLowerCase();
     }
     if (DESTRUCTIVE_TARGET_TOOLS.has(base)) {
       for (const arg of words.slice(1)) {
@@ -587,7 +587,11 @@ function classifyDynamicCommand(acc, cmd) {
           acc.cats.add("privilege_system");
           acc.cats.add("dynamic_exec");
         }
-        if (seg.stdin === "procsub" || words.some((w) => w.procSub || w.text === "/dev/stdin" || w.text === "/dev/fd/0")) {
+        if (
+          seg.stdin === "procsub" ||
+          ((seg.stdin === "heredoc" || seg.stdin === "herestring") && seg.stdinDynamic && /[$][(]|`/.test(seg.stdinText || "") && (inlineScriptTool(base) || /^(?:ba|z|da|k|mk|ya|c|tc)?sh$/.test(base))) ||
+          words.some((w) => w.procSub || w.text === "/dev/stdin" || w.text === "/dev/fd/0")
+        ) {
           acc.cats.add("dynamic_exec");
         }
         if (seg.pipedIn) {
@@ -619,6 +623,11 @@ function classifyDynamicCommand(acc, cmd) {
   else if (cat === "privilege") acc.cats.add("privilege_system");
 }
 
+const syntaxHelpers = {
+  splitCommandChainWithPipes, shellWords, normalizeAbsoluteTool,
+  findSubshellSpans, eraseSubshells, joinLineContinuations, extractProcessSubstitutions,
+};
+
 function classifyBashCommand(acc, cmd, worktree) {
   const raw = unwrapSandboxCommand(cmd).trim();
   if (!raw) {
@@ -626,13 +635,25 @@ function classifyBashCommand(acc, cmd, worktree) {
     return;
   }
   if (optsOutOfSandbox(raw)) acc.cats.add("dynamic_exec");
-  if (/(?:^|[\s;&|(])(?:export\s+|env(?:\s+-\S+)*\s+)?BASH_ENV=/.test(maskCommandDataArguments(raw))) {
+  if (/(?:^|[\s;&|(])(?:export\s+|env(?:\s+-\S+)*\s+)?BASH_ENV=/.test(maskCommandDataArguments(stripSafeHeredocs(raw)))) {
     acc.nonExemptable = true;
   }
-  for (const form of destructiveScanForms(cmd)) {
-    classifyBashForm(acc, form, worktree);
+  const forms = destructiveScanForms(cmd);
+  for (const form of forms) {
+    classifyBashFormText(acc, form, true);
     const deob = form.replace(DEOB_RE, "");
-    if (deob !== form) classifyBashForm(acc, deob, worktree);
+    if (deob !== form) classifyBashFormText(acc, deob, false);
+  }
+  const stripped = raw.includes("<<") ? stripNonShellQuotedHeredocs(raw, syntaxHelpers) : null;
+  let shellForms = stripped !== null ? destructiveScanForms(stripped) : forms;
+  if (stripped === null && raw.includes("<<")) {
+    const norm = raw.replaceAll("\r\n", "\n");
+    const outer = stripLiteralHeredocs(norm, true);
+    if (outer !== null && outer !== norm) shellForms = [...forms, ...destructiveScanForms(outer)];
+  }
+  for (const shellForm of shellForms) {
+    if (hasBraceObfuscatedRisk(shellForm)) acc.nonExemptable = true;
+    classifyBashSegments(acc, shellForm, worktree, 0);
   }
 }
 

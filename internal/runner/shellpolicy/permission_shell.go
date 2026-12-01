@@ -198,38 +198,76 @@ func isBenignPathExport(seg string) bool {
 	return !strings.Contains(rest, "$")
 }
 
+var (
+	interpStandaloneRedirRe = regexp.MustCompile(`^(?:\d*|&)(?:>>?|>\||<<?|<&|>&|<>)$`)
+	interpAttachedRedirRe   = regexp.MustCompile(`^(?:\d*|&)(?:>>?|>\||<<?|<&|>&|<>).+$`)
+	interpInfoFlags         = setOf("-V", "--version", "-h", "--help")
+)
+
 func hasInlineScriptFlag(base string, args []string) bool {
 	if len(args) == 0 {
 		return true
 	}
+	sawNonStdin, afterDash := false, false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if strings.HasPrefix(a, "#") {
+			break
+		}
+		if interpStandaloneRedirRe.MatchString(a) {
+			i++
+			continue
+		}
+		if interpAttachedRedirRe.MatchString(a) {
+			continue
+		}
+		if afterDash {
+			return a == "-" || isStdinPath(a)
+		}
 		if _, _, attached := attachedInlineCode(base, a); attached || unattendedInlineFlag(base, a) {
 			return true
 		}
 		if a == "--" {
-			return false
+			afterDash = true
+			continue
 		}
 		if a == "-" || inlineScriptFlags[a] ||
 			strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "-e") ||
 			strings.HasPrefix(a, "--eval=") || strings.HasPrefix(a, "--print=") {
 			return true
 		}
-		if (base == "perl" || base == "ruby") && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "ep") {
+		if (base == "perl" || base == "ruby") && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "eEp") {
 			return true
 		}
 		if (base == "php") && (a == "-r" || strings.HasPrefix(a, "-r")) {
 			return true
 		}
+		if a == "-m" && (base == "python" || base == "python3") {
+			if i+1 >= len(args) {
+				return true
+			}
+			next := args[i+1]
+			if strings.HasPrefix(next, "#") || interpStandaloneRedirRe.MatchString(next) || interpAttachedRedirRe.MatchString(next) ||
+				next == "-" || dynamicPythonModules[strings.ToLower(strings.TrimSpace(next))] {
+				return true
+			}
+			sawNonStdin = true
+			i++
+			continue
+		}
 		if interpValueFlags[a] {
 			i++
 			continue
 		}
+		if interpInfoFlags[a] || (a == "-v" && base != "python" && base != "python3") || (a == "--test" && base == "node") {
+			sawNonStdin = true
+			continue
+		}
 		if !strings.HasPrefix(a, "-") {
-			return false
+			return isStdinPath(a)
 		}
 	}
-	return false
+	return !sawNonStdin
 }
 
 func splitCommandChainWithPipes(command string) ([]string, []bool) {
@@ -289,9 +327,18 @@ func splitCommandChainWithPipes(command string) ([]string, []bool) {
 		case c == '&' && next == '&', c == '|' && next == '|', c == '$' && next == '(':
 			flush(false)
 			i++
+		case c == '|' && next == '&':
+			flush(true)
+			i++
 		case c == '|':
 			flush(true)
-		case c == ';', c == '\n', c == '`':
+		case c == '\n':
+			if trimmed := strings.TrimSpace(cur.String()); lastPipe && (trimmed == "" || strings.HasPrefix(trimmed, "#")) {
+				cur.Reset()
+			} else {
+				flush(false)
+			}
+		case c == ';', c == '`':
 			flush(false)
 		case c == '&' && (i == 0 || s[i-1] != '>') && next != '>':
 			flush(false)

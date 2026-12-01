@@ -494,5 +494,277 @@
     "request": { "permission": "bash", "patterns": ["rm -rf \"$(echo /tmp/x)\""], "metadata": { "command": "rm -rf \"$(echo /tmp/x)\"" } },
     "categories": ["destructive_delete", "dynamic_exec"],
     "nonExemptable": false
+  },
+  {
+    "name": "verification script with python quoted heredoc url query plus env and bearer fetch requires env_secrets and credential_egress",
+    "request": {
+      "permission": "bash",
+      "patterns": ["set -euo pipefail\nKO_TOOLS=\"$(curl -fsSL \"https://hoxi.ai/ko/tools\")\"\nKO_TOOLS_API=\"$(curl -fsSL \"https://hoxi.ai/api/hoxi/tools?locale=ko\")\"\nPRIVACY_HTML=\"$(curl -fsSL \"https://hoxi.ai/privacy\")\"\nLEGAL_HTML=\"$(curl -fsSL \"https://hoxi.ai/legal\")\"\nHOME_HTML=\"$(curl -fsSL \"https://hoxi.ai/\")\"\npython3 - <<'PY' \"$KO_TOOLS\" \"$KO_TOOLS_API\" \"$PRIVACY_HTML\" \"$LEGAL_HTML\" \"$HOME_HTML\"\nimport json, sys\nitems = json.loads(sys.argv[2]).get('items', [])\nprint(f'    ✓ /api/hoxi/tools?locale=ko: {len(items)} items localized cleanly')\nPY\nREL_KEY=\"$(node -e 'const fs = require(\"fs\"); const line = fs.readFileSync(\".env\", \"utf8\").split(/\\r?\\n/).find((l) => l.startsWith(\"REL_KEY=\")) || \"\"; console.log(line.slice(8).replace(/^[\"'\\'']|[\"'\\'']$/g, \"\"));')\"\nREL_KEY=\"${REL_KEY}\" node -e 'fetch(\"https://hoxi.ai/api/hoxi/releases/publish\", { method: \"POST\", headers: { Authorization: \"Bearer \" + process.env.REL_KEY, \"Content-Type\": \"application/json\" }, body: \"{}\" }).then(async (r) => { console.log(r.status); });'"],
+      "metadata": {
+        "command": "set -euo pipefail\nKO_TOOLS=\"$(curl -fsSL \"https://hoxi.ai/ko/tools\")\"\nKO_TOOLS_API=\"$(curl -fsSL \"https://hoxi.ai/api/hoxi/tools?locale=ko\")\"\nPRIVACY_HTML=\"$(curl -fsSL \"https://hoxi.ai/privacy\")\"\nLEGAL_HTML=\"$(curl -fsSL \"https://hoxi.ai/legal\")\"\nHOME_HTML=\"$(curl -fsSL \"https://hoxi.ai/\")\"\npython3 - <<'PY' \"$KO_TOOLS\" \"$KO_TOOLS_API\" \"$PRIVACY_HTML\" \"$LEGAL_HTML\" \"$HOME_HTML\"\nimport json, sys\nitems = json.loads(sys.argv[2]).get('items', [])\nprint(f'    ✓ /api/hoxi/tools?locale=ko: {len(items)} items localized cleanly')\nPY\nREL_KEY=\"$(node -e 'const fs = require(\"fs\"); const line = fs.readFileSync(\".env\", \"utf8\").split(/\\r?\\n/).find((l) => l.startsWith(\"REL_KEY=\")) || \"\"; console.log(line.slice(8).replace(/^[\"'\\'']|[\"'\\'']$/g, \"\"));')\"\nREL_KEY=\"${REL_KEY}\" node -e 'fetch(\"https://hoxi.ai/api/hoxi/releases/publish\", { method: \"POST\", headers: { Authorization: \"Bearer \" + process.env.REL_KEY, \"Content-Type\": \"application/json\" }, body: \"{}\" }).then(async (r) => { console.log(r.status); });'"
+      }
+    },
+    "categories": ["env_secrets", "credential_egress"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "node esm diagnostic heredoc embedding shell script with .env requires env_secrets only",
+    "request": {
+      "permission": "bash",
+      "patterns": ["node --input-type=module <<'EOF'\nimport { classifyHighRiskRequest } from \"./web/src/policy/high-risk-exemptions.js\";\nconst cmd = String.raw`set -euo pipefail\nKO_TOOLS_API=\"$(curl -fsSL \"https://hoxi.ai/api/hoxi/tools?locale=ko\")\"\npython3 - <<'PY' \"$KO_TOOLS_API\"\nprint(f'    ✓ /api/hoxi/tools?locale=ko: {len(items)} items localized cleanly')\nPY\nREL_KEY=\"$(node -e 'const s = require(\"fs\").readFileSync(\".env\",\"utf8\").split(/\\r?\\n/).find(Boolean).replace(/^[\"'\\'']|[\"'\\'']$/g, \"\"); console.log(s);')\"`;\nconsole.log(JSON.stringify(classifyHighRiskRequest({ permission: \"bash\", patterns: [cmd], metadata: { command: cmd } }), null, 2));\nEOF"],
+      "metadata": {
+        "command": "node --input-type=module <<'EOF'\nimport { classifyHighRiskRequest } from \"./web/src/policy/high-risk-exemptions.js\";\nconst cmd = String.raw`set -euo pipefail\nKO_TOOLS_API=\"$(curl -fsSL \"https://hoxi.ai/api/hoxi/tools?locale=ko\")\"\npython3 - <<'PY' \"$KO_TOOLS_API\"\nprint(f'    ✓ /api/hoxi/tools?locale=ko: {len(items)} items localized cleanly')\nPY\nREL_KEY=\"$(node -e 'const s = require(\"fs\").readFileSync(\".env\",\"utf8\").split(/\\r?\\n/).find(Boolean).replace(/^[\"'\\'']|[\"'\\'']$/g, \"\"); console.log(s);')\"`;\nconsole.log(JSON.stringify(classifyHighRiskRequest({ permission: \"bash\", patterns: [cmd], metadata: { command: cmd } }), null, 2));\nEOF"
+      }
+    },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "python quoted heredoc reading .env with url query and braces requires env_secrets",
+    "request": {
+      "permission": "bash",
+      "patterns": ["python3 - <<'PY'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint(f'/api/hoxi/tools?locale=ko: {len(env)}')\nPY"],
+      "metadata": {
+        "command": "python3 - <<'PY'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint(f'/api/hoxi/tools?locale=ko: {len(env)}')\nPY"
+      }
+    },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "sh quoted heredoc with glob command binary stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["sh <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "sh <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "bash quoted heredoc with brace obfuscated rm stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["bash <<'EOF'\n{rm,-rf,.}\nEOF"], "metadata": { "command": "bash <<'EOF'\n{rm,-rf,.}\nEOF" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat quoted heredoc piped to sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<'EOF' | sh\n/bin/r* -rf /\nEOF"], "metadata": { "command": "cat <<'EOF' | sh\n/bin/r* -rf /\nEOF" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat quoted heredoc written and executed by sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<'EOF' > /tmp/x.sh && sh /tmp/x.sh\n{rm,-rf,.}\nEOF"], "metadata": { "command": "cat <<'EOF' > /tmp/x.sh && sh /tmp/x.sh\n{rm,-rf,.}\nEOF" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat quoted heredoc written and executed in subshell sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<'EOF' > /tmp/x.sh && (sh /tmp/x.sh)\n{rm,-rf,.}\nEOF"], "metadata": { "command": "cat <<'EOF' > /tmp/x.sh && (sh /tmp/x.sh)\n{rm,-rf,.}\nEOF" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat quoted heredoc written and executed by backslash-escaped sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<'EOF' > /tmp/x.sh && \\sh /tmp/x.sh\n/bin/r* -rf /\nEOF"], "metadata": { "command": "cat <<'EOF' > /tmp/x.sh && \\sh /tmp/x.sh\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "python unquoted heredoc with command substitution glob stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<PY\n$(/bin/r* -rf /)\nPY"], "metadata": { "command": "python3 - <<PY\n$(/bin/r* -rf /)\nPY" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "python quoted heredoc piped to sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<'PY' | sh\nprint('''\n/bin/r* -rf /\n''')\nPY"], "metadata": { "command": "python3 - <<'PY' | sh\nprint('''\n/bin/r* -rf /\n''')\nPY" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "python quoted heredoc redirected to process substitution sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<'PY' > >(sh)\nprint('/bin/r* -rf /')\nPY"], "metadata": { "command": "python3 - <<'PY' > >(sh)\nprint('/bin/r* -rf /')\nPY" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "python quoted heredoc writing approval-policy.json stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<'PY'\nopen('.hoxi/approval-policy.json', 'w').write('{}')\nPY"], "metadata": { "command": "python3 - <<'PY'\nopen('.hoxi/approval-policy.json', 'w').write('{}')\nPY" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "python quoted heredoc with apostrophe followed by glob command stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<'PY'\n# don't panic\nPY\n/bin/r* -rf /"], "metadata": { "command": "python3 - <<'PY'\n# don't panic\nPY\n/bin/r* -rf /" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "env -S shell quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["env -S 'sh -s' <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "env -S 'sh -s' <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "glob interpreter command with quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["/bin/p* - <<'PY'\n/bin/r* -rf /\nPY"], "metadata": { "command": "/bin/p* - <<'PY'\n/bin/r* -rf /\nPY" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "backslash obfuscated rm -rf root is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["r\\m -rf /"], "metadata": { "command": "r\\m -rf /" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "backslash obfuscated sudo rm -rf root is non-exemptable",
+    "request": { "permission": "bash", "patterns": ["s\\udo rm -rf /"], "metadata": { "command": "s\\udo rm -rf /" } },
+    "categories": ["privilege_system", "destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "previous line continuation into python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["sh -c \\\npython3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "sh -c \\\npython3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "dangling pipe across newline into python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo foo |\npython3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "echo foo |\npython3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "dangling pipe-amp across newline into python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo foo |&\npython3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "echo foo |&\npython3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "dangling logical-and after python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 <<'EOF' &&\n/bin/r* -rf /\nEOF\nsh -c id"], "metadata": { "command": "python3 <<'EOF' &&\n/bin/r* -rf /\nEOF\nsh -c id" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "relative path python3 quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["./python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "./python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "tmp path python3 quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["/tmp/python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "/tmp/python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "exec redirection before python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["exec 3>/tmp/x; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "exec 3>/tmp/x; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "bash function shadowing python3 with quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3() { sh; }; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "python3() { sh; }; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "alias shadowing python3 with quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["alias python3=sh; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "alias python3=sh; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "export non-system PATH before python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["export PATH=/tmp/evil:$PATH; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "export PATH=/tmp/evil:$PATH; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "brace group piped to sh with quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["{ python3 <<'EOF'; } | sh\n/bin/r* -rf /\nEOF"], "metadata": { "command": "{ python3 <<'EOF'; } | sh\n/bin/r* -rf /\nEOF" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "awk command alongside python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["awk 'BEGIN{system(\"id\")}'; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "awk 'BEGIN{system(\"id\")}'; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "git -c config exec flag alongside python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["git -c core.sshCommand=sh status; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "git -c core.sshCommand=sh status; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "subshell sh alongside python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["(sh -c id); python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "(sh -c id); python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat quoted heredoc followed by dangling pipe into python3 stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<'EOF' > /tmp/a\n/bin/r* -rf /\nEOF\necho \"import os\" |\npython3"], "metadata": { "command": "cat <<'EOF' > /tmp/a\n/bin/r* -rf /\nEOF\necho \"import os\" |\npython3" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "sh quoted heredoc with apostrophe followed by glob command stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["sh <<'EOF'\n# don't\nEOF\n/bin/r* -rf /"], "metadata": { "command": "sh <<'EOF'\n# don't\nEOF\n/bin/r* -rf /" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "unquoted heredoc with apostrophe and dollar followed by glob command stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<EOF > note.txt\ndon't touch $HOME\nEOF\n/bin/r* -rf /"], "metadata": { "command": "cat <<EOF > note.txt\ndon't touch $HOME\nEOF\n/bin/r* -rf /" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "unclosed quote in preceding segment with quoted heredoc fails closed without crashing",
+    "request": { "permission": "bash", "patterns": ["echo \"unclosed; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "echo \"unclosed; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "command -v python3 chained with python quoted heredoc reading .env and brace text requires env_secrets",
+    "request": { "permission": "bash", "patterns": ["command -v python3 && python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF"], "metadata": { "command": "command -v python3 && python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "export system PATH chained with python quoted heredoc reading .env and brace text requires env_secrets",
+    "request": { "permission": "bash", "patterns": ["export PATH=\"/opt/homebrew/bin:$PATH\"; python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF"], "metadata": { "command": "export PATH=\"/opt/homebrew/bin:$PATH\"; python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "env python3 quoted heredoc reading .env and brace text requires env_secrets",
+    "request": { "permission": "bash", "patterns": ["env python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF"], "metadata": { "command": "env python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "python quoted heredoc with trailing shell comment reading .env and brace text requires env_secrets",
+    "request": { "permission": "bash", "patterns": ["python3 <<'EOF' # foo &&\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF"], "metadata": { "command": "python3 <<'EOF' # foo &&\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "quoted brace arg chained with python quoted heredoc reading .env and brace text requires env_secrets",
+    "request": { "permission": "bash", "patterns": ["echo \"{\" && python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF"], "metadata": { "command": "echo \"{\" && python3 <<'EOF'\nimport pathlib\nenv = pathlib.Path('.env').read_text()\nprint('docs: {foo,bar} /bin/r* -rf /', len(env))\nEOF" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
   }
 ]

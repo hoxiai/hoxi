@@ -2445,5 +2445,71 @@
   {
     "command": "D=.git; if [ -d \"$D\" ]; then echo ok; fi",
     "opaque": true
+  },
+  {
+    "command": "python3 -u <<'EOF'\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 -v <<'EOF'\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 <<'EOF' # foo &&\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 <<'EOF' > /tmp/out.txt\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 -- <<'EOF'\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "node --input-type=module <<'EOF'\nfetch('https://example.com')\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 -m code <<'EOF'\nimport os\nEOF",
+    "opaque": true,
+    "autoOpaque": true,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 -u <<'EOF'\nprint(1)\nEOF",
+    "opaque": true,
+    "autoOpaque": false,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 <<'EOF' # don't break\nprint(1)\nEOF",
+    "opaque": true,
+    "autoOpaque": false,
+    "trustedOpaque": false
+  },
+  {
+    "command": "python3 -V",
+    "opaque": false
+  },
+  {
+    "command": "node --version",
+    "opaque": false
+  },
+  {
+    "command": "python3 -m pytest",
+    "opaque": false
   }
 ]

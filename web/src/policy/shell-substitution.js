@@ -19,6 +19,7 @@ import {
   unwrapSandboxCommand,
 } from "./permission-policy.js";
 import { inlineScriptTool } from "./script-interpreter.js";
+import { hasPossibleShellExecutor } from "./quoted-heredoc-syntax.js";
 import { hasShellExecutorSegment, stripSafeInterpreterHeredocs, unmaskedInlineScriptLiterals } from "./readonly-heredoc.js";
 import { concretizeLiterals, eraseSubshells, findSubshellSpans, unwrapCommandPrefixes } from "./shell-constants.js";
 import { isReadOnlySedArgs, isSafeCurlOutputTarget, normalizeHomePrefixPath } from "./shell-loops.js";
@@ -31,7 +32,11 @@ export function setInlineReadOnlyJudge(fn) {
 export function setInlineGrantableJudge(fn) {
   inlineGrantableJudge = fn;
 }
-const execHelpers = { splitCommandChain, shellWords, unwrapCommandPrefixes, normalizeAbsoluteTool };
+export function stripSafeHeredocs(s) {
+  return s.includes("<<") ? (stripSafeInterpreterHeredocs(s, inlineGrantableJudge, inlineReadOnlyJudge, execHelpers) ?? s) : s;
+}
+const syntaxExecHelpers = { joinLineContinuations, extractProcessSubstitutions, findSubshellSpans, eraseSubshells, splitCommandChainWithPipes, shellWords, normalizeAbsoluteTool };
+const execHelpers = { splitCommandChain, shellWords, unwrapCommandPrefixes, normalizeAbsoluteTool, hasPossibleShellExecutor: (s, d) => hasPossibleShellExecutor(s, d, syntaxExecHelpers) };
 
 const PROCESS_SUBSTITUTION_PLACEHOLDER = "/dev/fd/63";
 export const CMD_SUBST_VAR = "__hoxi_cmdsub__";
@@ -228,6 +233,9 @@ function takeHeredocMarkers(line, state) {
       state.quote = state.outer.pop();
     } else if (c === "'" || c === '"') {
       state.quote = c;
+    } else if (c === "#" && state.outer.length === 0 && (i === 0 || " \t\r\n;&|()".includes(line[i - 1]))) {
+      if (markers.length === 0) out += line.slice(i);
+      return { line: out, markers };
     } else if (c === "<" && line[i + 1] === "<") {
       if (line[i + 2] === "<") return null; // here-string
       let j = i + 2;
@@ -263,7 +271,7 @@ function takeHeredocMarkers(line, state) {
 // Removes heredoc bodies so an interpreter script fed through `<<'EOF'` is
 // judged by its command line; returns null (stays opaque) for unterminated
 // heredocs, here-strings, or an unquoted delimiter whose body still expands.
-export function stripLiteralHeredocs(s) {
+export function stripLiteralHeredocs(s, allowExpand = false) {
   const lines = s.split("\n");
   const out = [];
   const state = { quote: "", outer: [] };
@@ -284,7 +292,7 @@ export function stripLiteralHeredocs(s) {
         body.push(lines[i]);
       }
       if (!found) return null;
-      if (!m.quoted && /[$`\\]/.test(body.join("\n"))) return null;
+      if (!allowExpand && !m.quoted && /[$`\\]/.test(body.join("\n"))) return null;
     }
   }
   return out.join("\n");

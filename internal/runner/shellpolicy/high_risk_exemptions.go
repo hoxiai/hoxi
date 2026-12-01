@@ -423,18 +423,32 @@ func classifyBashHighRiskCommand(acc *highRiskAccumulator, cmd, worktree string)
 		acc.nonExemptable = true
 	}
 
-	for _, form := range destructiveScanForms(cmd) {
-		classifyBashForm(acc, form, worktree)
+	forms := destructiveScanForms(cmd)
+	for _, form := range forms {
+		classifyBashFormText(acc, form)
 		if deob := deobfuscator.Replace(form); deob != form {
 			classifyBashDeobForm(acc, deob)
 		}
 	}
+	for _, shellForm := range shellSyntaxScanForms(cmd, forms) {
+		if hasBraceObfuscatedRisk(shellForm) {
+			acc.nonExemptable = true
+		}
+		classifyBashSegments(acc, shellForm, worktree, 0)
+	}
 }
 
 func classifyBashForm(acc *highRiskAccumulator, form, worktree string) {
+	classifyBashFormText(acc, form)
+	if hasBraceObfuscatedRisk(form) {
+		acc.nonExemptable = true
+	}
+	classifyBashSegments(acc, form, worktree, 0)
+}
+
+func classifyBashFormText(acc *highRiskAccumulator, form string) {
 	if hasProtectedGitOutput(form) || hasUnsafeClaudeSkillShellAccess(form) ||
-		hasMutatingHoxiScheduleCommand(form) || exNonExemptableShellRe.MatchString(form) ||
-		hasBraceObfuscatedRisk(form) {
+		hasMutatingHoxiScheduleCommand(form) || exNonExemptableShellRe.MatchString(form) {
 		acc.nonExemptable = true
 	}
 	if exDestructiveDeleteCmdRe.MatchString(form) || exFindDeleteRe.MatchString(form) ||
@@ -474,7 +488,6 @@ func classifyBashForm(acc *highRiskAccumulator, form, worktree string) {
 			acc.add(HighRiskExemptionPublishDeploy)
 		}
 	}
-	classifyBashSegments(acc, form, worktree, 0)
 }
 
 func classifyBashDeobForm(acc *highRiskAccumulator, deob string) {
@@ -541,7 +554,7 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 			acc.nonExemptable = true
 			continue
 		}
-		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
+		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(words[0], "\\", ""))))
 		switch cat := unattendedArgvCategory(words); cat {
 		case unattendedCategoryPriv:
 			acc.add(HighRiskExemptionPrivilegeSystem)
@@ -565,7 +578,7 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 				acc.nonExemptable = true
 				continue
 			}
-			base = strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
+			base = strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(words[0], "\\", ""))))
 		}
 		if exDestructiveTargetTools[base] {
 			checkDestructiveTargetFloor(acc, words[1:], cwd)

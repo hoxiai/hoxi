@@ -667,6 +667,8 @@ func TestTrustedModeLowFrictionAndBypassRejection(t *testing.T) {
 		`sqlite3 data/app.db "SELECT a.key FROM apps a WHERE a.status != 'shutdown'"`,
 		`go test ./internal/http/authorization/...`,
 		`curl -fsS https://gopanel.cn/api/health && cat internal/auth/bearer.go`,
+		"set -euo pipefail\nKO_TOOLS=\"$(curl -fsSL \"https://hoxi.ai/ko/tools\")\"\nKO_TOOLS_API=\"$(curl -fsSL \"https://hoxi.ai/api/hoxi/tools?locale=ko\")\"\nPRIVACY_HTML=\"$(curl -fsSL \"https://hoxi.ai/privacy\")\"\nLEGAL_HTML=\"$(curl -fsSL \"https://hoxi.ai/legal\")\"\nHOME_HTML=\"$(curl -fsSL \"https://hoxi.ai/\")\"\npython3 - <<'PY' \"$KO_TOOLS\" \"$KO_TOOLS_API\" \"$PRIVACY_HTML\" \"$LEGAL_HTML\" \"$HOME_HTML\"\nimport json, sys\nitems = json.loads(sys.argv[2]).get('items', [])\nprint(f'    ✓ /api/hoxi/tools?locale=ko: {len(items)} items localized cleanly')\nPY",
+		"cat <<'EOF' > /tmp/data.json\n{\"items\": [1, 2], \"note\": \"{a,b}\"}\nEOF",
 	} {
 		if !approvalAutoApproves(req("bash", cmd), trusted, nil, checkout) {
 			t.Errorf("trusted mode should allow %q in local checkout", cmd)
@@ -732,6 +734,31 @@ func TestTrustedModeLowFrictionAndBypassRejection(t *testing.T) {
 		`curl "https://example.com?a=1&b=2" -H "Authorization: Bearer tok"`,
 		`curl -H "X-A: 1;2" -H "Authorization: Bearer tok" https://example.com`,
 		`http GET https://example.com "Authorization: Bearer $TOK"`,
+		"sh <<'EOF'\n/bin/r* -rf /\nEOF",
+		"bash <<'EOF'\n{rm,-rf,.}\nEOF",
+		"cat <<'EOF' | sh\n/bin/r* -rf /\nEOF",
+		"cat <<'EOF' > /tmp/x.sh && sh /tmp/x.sh\n{rm,-rf,.}\nEOF",
+		"cat <<'EOF' > /tmp/x.sh && (sh /tmp/x.sh)\n{rm,-rf,.}\nEOF",
+		"cat <<'EOF' > /tmp/x.sh && \\sh /tmp/x.sh\n/bin/r* -rf /\nEOF",
+		"python3 - <<PY\n$(/bin/r* -rf /)\nPY",
+		"python3 - <<'PY' | sh\nprint('''\n/bin/r* -rf /\n''')\nPY",
+		"python3 - <<'PY' > >(sh)\nprint('/bin/r* -rf /')\nPY",
+		"env -S 'sh -s' <<'EOF'\n/bin/r* -rf /\nEOF",
+		"/bin/p* - <<'PY'\n/bin/r* -rf /\nPY",
+		"sh -c \\\npython3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"echo foo |\npython3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"echo foo |&\npython3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"python3 <<'EOF' &&\n/bin/r* -rf /\nEOF\nsh -c id",
+		"./python3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"/tmp/python3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"exec 3>/tmp/x; python3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"python3() { sh; }; python3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"alias python3=sh; python3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"export PATH=/tmp/evil:$PATH; python3 <<'EOF'\n/bin/r* -rf /\nEOF",
+		"{ python3 <<'EOF'; } | sh\n/bin/r* -rf /\nEOF",
+		"cat <<'EOF' > /tmp/a\n/bin/r* -rf /\nEOF\necho \"import os\" |\npython3",
+		"sh <<'EOF'\n# don't\nEOF\n/bin/r* -rf /",
+		"cat <<EOF > note.txt\ndon't touch $HOME\nEOF\n/bin/r* -rf /",
 	} {
 		if approvalAutoApproves(req("bash", cmd), trusted, nil, checkout) {
 			t.Errorf("trusted mode must reject bypass %q in local checkout", cmd)

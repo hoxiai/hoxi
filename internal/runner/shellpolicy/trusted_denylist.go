@@ -100,14 +100,19 @@ func isTrustedHighRiskCommand(cmd, worktree string) bool {
 	}
 	forms := destructiveScanForms(cmd)
 	for _, form := range forms {
-		if matchesTrustedHighRiskForm(form, form, worktree) {
+		if matchesTrustedHighRiskFormText(form) {
+			return true
+		}
+	}
+	for _, shellForm := range shellSyntaxScanForms(cmd, forms) {
+		if hasTrustedHighRiskSegments(shellForm, worktree, 0) || hasBraceObfuscatedRisk(shellForm) {
 			return true
 		}
 	}
 	return false
 }
 
-func matchesTrustedHighRiskForm(form, segments, worktree string) bool {
+func matchesTrustedHighRiskFormText(form string) bool {
 	if hasProtectedGitOutput(form) {
 		return true
 	}
@@ -136,13 +141,7 @@ func matchesTrustedHighRiskForm(form, segments, worktree string) bool {
 	if trustedDownloaderRe.MatchString(form) && runsScriptNamedElsewhere(form) {
 		return true
 	}
-	if referencesCredentialEnvVar(form) {
-		return true
-	}
-	if hasTrustedHighRiskSegments(segments, worktree, 0) {
-		return true
-	}
-	return hasBraceObfuscatedRisk(form)
+	return referencesCredentialEnvVar(form)
 }
 
 func hasTrustedDotEnvGlob(s string) bool {
@@ -252,7 +251,7 @@ func hasTrustedHighRiskSegments(command, worktree string, depth int) bool {
 		if isGlobCommandWord(words[0]) {
 			return true
 		}
-		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
+		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(words[0], "\\", ""))))
 		if cat := unattendedArgvCategory(words); cat == unattendedCategoryPriv || cat == unattendedCategoryEgress || (cat == unattendedCategoryPublish && base != "git") {
 			return true
 		}

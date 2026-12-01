@@ -132,6 +132,7 @@ func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 			stripped, ok = stripSafeInterpreterHeredocs(raw)
 		} else {
 			stripped, ok = stripReadOnlyInterpreterHeredocs(raw)
+			ok = ok && !hasPossibleShellExecutor(stripped, 0)
 		}
 		if ok {
 			raw = stripped
@@ -188,10 +189,10 @@ func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 }
 
 func stripSafeInterpreterHeredocs(s string) (string, bool) {
-	if stripped, ok := stripReadOnlyInterpreterHeredocs(s); ok {
+	if stripped, ok := stripReadOnlyInterpreterHeredocs(s); ok && !hasPossibleShellExecutor(stripped, 0) {
 		return stripped, true
 	}
-	if stripped, ok := stripInterpreterHeredocsWith(s, grantableInlineCodeCategory); ok && !hasShellExecutorSegment(stripped) {
+	if stripped, ok := stripInterpreterHeredocsWith(s, grantableInlineCodeCategory); ok && !hasPossibleShellExecutor(stripped, 0) {
 		return stripped, true
 	}
 	return s, false

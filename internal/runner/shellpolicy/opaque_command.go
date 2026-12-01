@@ -446,6 +446,10 @@ type heredocMarker struct {
 // escaped delimiter, or an unquoted delimiter whose body still expands
 // `$…` or backticks.
 func stripLiteralHeredocs(s string) (string, bool) {
+	return stripLiteralHeredocsWith(s, false)
+}
+
+func stripLiteralHeredocsWith(s string, allowExpand bool) (string, bool) {
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
 	state := &heredocScan{}
@@ -473,7 +477,7 @@ func stripLiteralHeredocs(s string) (string, bool) {
 			if !found {
 				return s, false
 			}
-			if !m.quoted && strings.ContainsAny(strings.Join(body, "\n"), "$`\\") {
+			if !allowExpand && !m.quoted && strings.ContainsAny(strings.Join(body, "\n"), "$`\\") {
 				return s, false
 			}
 		}
@@ -524,6 +528,11 @@ func takeHeredocMarkers(line string, st *heredocScan) (string, []heredocMarker, 
 			st.outer = st.outer[:len(st.outer)-1]
 		case c == '\'' || c == '"':
 			st.quote = c
+		case c == '#' && len(st.outer) == 0 && (i == 0 || strings.IndexByte(" \t\r\n;&|()", line[i-1]) >= 0):
+			if len(markers) == 0 {
+				out.WriteString(line[i:])
+			}
+			return out.String(), markers, true
 		case c == '<' && i+1 < len(line) && line[i+1] == '<':
 			if i+2 < len(line) && line[i+2] == '<' {
 				return line, nil, false // here-string

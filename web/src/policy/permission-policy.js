@@ -369,9 +369,19 @@ export function splitCommandChainWithPipes(command) {
     } else if ((c === "&" && next === "&") || (c === "|" && next === "|") || (c === "$" && next === "(")) {
       flush(false);
       i++;
+    } else if (c === "|" && next === "&") {
+      flush(true);
+      i++;
     } else if (c === "|") {
       flush(true);
-    } else if (c === ";" || c === "\n" || c === "`") {
+    } else if (c === "\n") {
+      const trimmed = cur.trim();
+      if (lastPipe && (!trimmed || trimmed.startsWith("#"))) {
+        cur = "";
+      } else {
+        flush(false);
+      }
+    } else if (c === ";" || c === "`") {
       flush(false);
     } else if (c === "&" && (i === 0 || s[i - 1] !== ">") && next !== ">") {
       flush(false);

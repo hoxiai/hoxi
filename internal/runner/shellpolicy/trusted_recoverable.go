@@ -235,9 +235,9 @@ func cutLeadingPlainWord(s string) (word, rest string, ok bool) {
 
 func stripTrustedControllableHeredocs(command, workspaceDir string) (string, bool) {
 	cur := command
-	if stripped, ok := stripInterpreterHeredocsWith(cur, grantableInlineCodeCategory); ok && !hasShellExecutorSegment(stripped) {
+	if stripped, ok := stripInterpreterHeredocsWith(cur, grantableInlineCodeCategory); ok && !hasPossibleShellExecutor(stripped, 0) {
 		cur = stripped
-	} else if stripped, ok := stripReadOnlyInterpreterHeredocs(cur); ok {
+	} else if stripped, ok := stripReadOnlyInterpreterHeredocs(cur); ok && !hasPossibleShellExecutor(stripped, 0) {
 		cur = stripped
 	}
 	if !strings.Contains(cur, "<<") {
@@ -420,14 +420,28 @@ var (
 func hasShellExecutorSegment(s string) bool {
 	for _, seg := range splitCommandChain(s) {
 		words := stripShellKeywords(shellWords(seg))
-		for len(words) > 0 && envVarAssignmentWordRe.MatchString(words[0]) {
+		for len(words) > 0 && (envVarAssignmentWordRe.MatchString(words[0]) || isUnsafeExecEnvAssignment(words[0])) {
+			if isUnsafeExecEnvAssignment(words[0]) {
+				return true
+			}
 			words = words[1:]
 		}
 		if len(words) == 0 {
 			continue
 		}
+		if isNonSystemPathExecutable(words[0]) {
+			return true
+		}
 		unwrapped, _, ok := unwrapCommandPrefixes(words)
-		if ok && len(unwrapped) > 0 {
+		if !ok {
+			return true
+		}
+		if len(unwrapped) > 0 {
+			for _, pw := range words[:len(words)-len(unwrapped)] {
+				if strings.ToLower(filepath.Base(normalizeAbsoluteTool(pw))) == "exec" || isNonSystemPathExecutable(pw) || isUnsafeExecEnvAssignment(pw) {
+					return true
+				}
+			}
 			words = unwrapped
 		}
 		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))

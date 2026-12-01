@@ -248,3 +248,83 @@ func TestAllDestructiveRequestFixtureCasesNeverClassifyEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotedNonShellHeredocClassificationAndAutoOpacity(t *testing.T) {
+	t.Parallel()
+	cmd1Part1 := "set -euo pipefail\n" +
+		"KO_TOOLS=\"$(curl -fsSL \"https://hoxi.ai/ko/tools\")\"\n" +
+		"KO_TOOLS_API=\"$(curl -fsSL \"https://hoxi.ai/api/hoxi/tools?locale=ko\")\"\n" +
+		"PRIVACY_HTML=\"$(curl -fsSL \"https://hoxi.ai/privacy\")\"\n" +
+		"LEGAL_HTML=\"$(curl -fsSL \"https://hoxi.ai/legal\")\"\n" +
+		"HOME_HTML=\"$(curl -fsSL \"https://hoxi.ai/\")\"\n" +
+		"python3 - <<'PY' \"$KO_TOOLS\" \"$KO_TOOLS_API\" \"$PRIVACY_HTML\" \"$LEGAL_HTML\" \"$HOME_HTML\"\n" +
+		"import json, sys\n" +
+		"items = json.loads(sys.argv[2]).get('items', [])\n" +
+		"print(f'    ✓ /api/hoxi/tools?locale=ko: {len(items)} items localized cleanly')\n" +
+		"PY"
+	cmd1Full := cmd1Part1 + "\n" +
+		`REL_KEY="$(node -e 'const fs = require("fs"); const line = fs.readFileSync(".env", "utf8").split(/\r?\n/).find((l) => l.startsWith("REL_KEY=")) || ""; console.log(line.slice(8).replace(/^["'\'']|["'\'']$/g, ""));')"` + "\n" +
+		`REL_KEY="${REL_KEY}" node -e 'fetch("https://hoxi.ai/api/hoxi/releases/publish", { method: "POST", headers: { Authorization: "Bearer " + process.env.REL_KEY, "Content-Type": "application/json" }, body: "{}" }).then(async (r) => { console.log(r.status); });'`
+	cmd2 := "node --input-type=module <<'EOF'\n" +
+		"import { classifyHighRiskRequest } from \"./web/src/policy/high-risk-exemptions.js\";\n" +
+		"const cmd = String.raw`" + cmd1Part1 + "\n" +
+		`REL_KEY="$(node -e 'const s = require("fs").readFileSync(".env","utf8").split(/\r?\n/).find(Boolean).replace(/^["'\'']|["'\'']$/g, ""); console.log(s);')"` + "`;\n" +
+		"console.log(JSON.stringify(classifyHighRiskRequest({ permission: \"bash\", patterns: [cmd], metadata: { command: cmd } }), null, 2));\n" +
+		"EOF"
+	catJSON := "cat <<'EOF' > /tmp/data.json\n{\"items\": [1, 2], \"note\": \"{a,b}\"}\nEOF"
+
+	bashReq := func(cmd string) map[string]interface{} {
+		return map[string]interface{}{
+			"permission": "bash",
+			"patterns":   []string{cmd},
+			"metadata":   map[string]interface{}{"command": cmd},
+		}
+	}
+	all := AllHighRiskExemptions()
+
+	// Command #1 Part 1, non-shell cat JSON, and safe prefixed/commented Python
+	// quoted heredocs classify clean and auto-approve in baseline trusted mode.
+	cleanQuotedHeredocs := map[string]string{
+		"cmd1Part1":      cmd1Part1,
+		"catJSON":        catJSON,
+		"commandVPy":     "command -v python3 && python3 <<'EOF'\nimport pathlib\npathlib.Path(\"a.txt\").write_text(\"docs: {foo,bar} /bin/r* -rf /\")\nEOF",
+		"exportSysPath":  "export PATH=\"/opt/homebrew/bin:$PATH\"; python3 <<'EOF'\nimport pathlib\npathlib.Path(\"a.txt\").write_text(\"docs: {foo,bar} /bin/r* -rf /\")\nEOF",
+		"envPy":          "env python3 <<'EOF'\nimport pathlib\npathlib.Path(\"a.txt\").write_text(\"docs: {foo,bar} /bin/r* -rf /\")\nEOF",
+		"pyTrailComment": "python3 <<'EOF' # foo &&\nimport pathlib\npathlib.Path(\"a.txt\").write_text(\"docs: {foo,bar} /bin/r* -rf /\")\nEOF",
+		"quotedBraceArg": "echo \"{\" && python3 <<'EOF'\nimport pathlib\npathlib.Path(\"a.txt\").write_text(\"docs: {foo,bar} /bin/r* -rf /\")\nEOF",
+	}
+	for name, cmd := range cleanQuotedHeredocs {
+		cls := ClassifyHighRiskRequest(bashReq(cmd), "/repo")
+		if cls.NonExemptable || len(cls.Categories) != 0 {
+			t.Fatalf("%s: got %+v, want clean classification", name, cls)
+		}
+		if !ApprovalAutoApproves(bashReq(cmd), ApprovalPolicy{Mode: ApprovalModeTrusted}, nil, "/repo") {
+			t.Fatalf("%s: expected baseline trusted mode auto-approve", name)
+		}
+	}
+
+	// Auto mode opacity remains strict: curl/subshell scripts, writing/network
+	// quoted heredocs (including with flags, comments, or redirects) still require
+	// approval even with all exemptions enabled, and unattended mode continues to
+	// reject high-risk commands regardless of exemptions.
+	opaquePyWithEnv := "python3 - <<'PY'\nimport pathlib, urllib.request\n_ = pathlib.Path('.env').read_text()\nurllib.request.urlopen('https://example.com')\nPY"
+	for name, cmd := range map[string]string{
+		"cmd1Part1":      cmd1Part1,
+		"cmd1Full":       cmd1Full,
+		"cmd2":           cmd2,
+		"opaquePyWithEnv": opaquePyWithEnv,
+		"pyTrailComment": cleanQuotedHeredocs["pyTrailComment"],
+		"pyFlagU":        "python3 -u <<'EOF'\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+		"pyRedirOut":     "python3 <<'EOF' > /tmp/out.txt\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+		"nodeEsmNet":     "node --input-type=module <<'EOF'\nfetch('https://example.com')\nEOF",
+	} {
+		if ApprovalAutoApproves(bashReq(cmd), ApprovalPolicy{Mode: ApprovalModeAuto, HighRiskExemptions: all}, nil, "/repo") {
+			t.Fatalf("%s: auto mode opacity must still require approval", name)
+		}
+	}
+	for name, cmd := range map[string]string{"cmd1Full": cmd1Full, "cmd2": cmd2} {
+		if ApprovalAutoApprovesIsolated(bashReq(cmd), ApprovalPolicy{Mode: ApprovalModeUnattended, HighRiskExemptions: all}, nil, "/repo/.hoxi/worktrees/wt1", true) {
+			t.Fatalf("%s: unattended mode must still reject high-risk command", name)
+		}
+	}
+}
