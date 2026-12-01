@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
@@ -48,50 +47,6 @@ func resolveRequestedPromptRuntime(body PromptRequest, currentRuntime string) st
 		}
 	}
 	return currentRuntime
-}
-
-// Stable execution guidance shared by desktop, mobile, CLI and orchestration
-// prompts. Keep it out of visible user text and out of the approval policy.
-const commandExecutionGuidance = `Hoxi command execution:
-Keep build, test and workspace-check progress visible. Unless the user explicitly requests it, do not pipe long-running checks into tail/head or filters that suppress progress: tail -N waits for EOF, and grep may buffer output.
-Use the tool's bounded output when available. If a full log is needed, save it to a unique temporary file and inspect bounded excerpts while the command runs. Preserve and check the original command's exit status; a successful tail/grep does not prove the check passed.
-Set a suitable tool timeout and test timeout. If a check stays silent, inspect its current stage and existing log before retrying; do not start duplicate checks or repeatedly wait without reporting progress. Reuse build caches unless a clean build is required.
-When navigating code, follow: locate symbol/file or fetch a full surgical package in one step (prefer hoxi_code_index tool or 'hoxi code-index context|search|inspect|callers|callees|impact|refresh') -> inspect the target function and minimal surrounding lines instead of whole files -> check callers, callees, blast radius (impact) and related tests. Edit and then run targeted verification only when the task asks for changes.
-When a filename is only known at runtime (for example, a hashed build asset), use the file tools to list matching names, then search or read the exact path returned by the listing. For minified files, request a bounded excerpt around the match.
-When the user asks to generate or edit visual/image assets (icons, banners, illustrations, mockups, or photo edits), prefer calling the hoxi_image tool (or 'hoxi image generate "<prompt>" --out <workspace-relative-path>' in CLI sessions) so Hoxi checks the active model's native capability first, then invokes configured local image models (falling back to hoxi_tools only when no local image model is available). For video or voiceover/TTS generation, prefer calling hoxi_video / hoxi_speech (or 'hoxi video|speech generate' in CLI sessions) with the same native/local-first check before falling back to hoxi_tools. When you create or save a visual asset (chart, diagram, screenshot, SVG, or raster image) via scripts, shell commands, or file writes rather than hoxi_image, embed it directly in your reply using Markdown image syntax ('![short description](workspace-relative-path)') so the user sees it inline.
-Reviews, audits and questions are read-only: report findings and do not edit, commit, push or publish unless the user asks for a fix or that action. Within the work the user asked for, keep going without asking whether to continue; stop to ask only for a real blocker, a choice the user must make, or an action that needs approval.
-Handle normal requests—including small multi-file edits or a few related items—directly in the main turn without emitting a hoxi-subtasks block or splitting into background sessions. ONLY when the user explicitly asks to spawn/start a background subtask and continue chatting in the main thread (e.g. "开一个子任务…然后继续对话" / "background subtask"), or explicitly asks to split work into isolated parallel coding subtasks: do NOT call the built-in synchronous task/subagent tool (which blocks the current turn until the subagent finishes). Instead, output a fenced hoxi-subtasks JSON block and end your turn immediately so Hoxi runs the subtask(s) asynchronously in isolated background sessions while the main conversation stays responsive: {"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","title":"short scannable label","prompt":"self-contained instructions and verification","dependsOn":[]}]} (set "autoStart":true ONLY when the user explicitly asks to start the background subtask(s) right away; otherwise keep "autoStart":false to propose the plan for review first).`
-
-var (
-	promptGuidanceMu    sync.RWMutex
-	extraPromptGuidance []string
-)
-
-// RegisterPromptGuidance appends host extension execution guidance lines
-// without leaking private domain terminology into the open-source host.
-func RegisterPromptGuidance(guidance string) {
-	guidance = strings.TrimSpace(guidance)
-	if guidance == "" {
-		return
-	}
-	promptGuidanceMu.Lock()
-	defer promptGuidanceMu.Unlock()
-	for _, existing := range extraPromptGuidance {
-		if existing == guidance {
-			return
-		}
-	}
-	extraPromptGuidance = append(extraPromptGuidance, guidance)
-}
-
-func effectiveCommandExecutionGuidance() string {
-	promptGuidanceMu.RLock()
-	extra := append([]string(nil), extraPromptGuidance...)
-	promptGuidanceMu.RUnlock()
-	if len(extra) == 0 {
-		return commandExecutionGuidance
-	}
-	return commandExecutionGuidance + "\n" + strings.Join(extra, "\n")
 }
 
 type cachedPromptReceipt struct {
