@@ -126,7 +126,12 @@ export function computeProviderHealth(
   if (target.hallucinationFlags >= 2 && hallucinationRatio >= 0.15 && !toolLoopSuppressed) {
     riskTags.push("high_hallucination");
   }
-  if (toolSuccessRate !== null && toolSuccessRate < 82 && target.toolCallsFailed >= 2) {
+  if (
+    toolSuccessRate !== null &&
+    toolSuccessRate < 82 &&
+    ((target.toolCallsTotal >= 5 && target.toolCallsFailed >= 2) ||
+      target.toolCallsFailed >= 3)
+  ) {
     riskTags.push("tool_instability");
   }
   if (target.retryCount >= 2 && retryRatio >= 0.25) {

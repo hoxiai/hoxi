@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -682,5 +683,89 @@ func TestNativeTurnsReplayStablePrefixAndDeliverHandoffMemory(t *testing.T) {
 			t.Fatal("turn did not start")
 		}
 		waitForRunnerSessionIdle(t, ch)
+	}
+}
+
+func TestNativeTurnScopesEnginePartIDsAcrossTurns(t *testing.T) {
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+
+	var turnNum int
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(_ context.Context, req NativeTurnRequest) error {
+			turnNum++
+			// Simulate hoxi-agent resetting partSeq := 0 on every RunTurn.
+			req.Emit(NativeEvent{Kind: NativeEventThinkingStart, Step: 1, PartID: "think_1"})
+			req.Emit(NativeEvent{Kind: NativeEventThinkingDelta, Step: 1, PartID: "think_1", Text: "plan"})
+			req.Emit(NativeEvent{Kind: NativeEventThinkingEnd, Step: 1, PartID: "think_1", Text: "plan"})
+			req.Emit(NativeEvent{Kind: NativeEventToolRunning, Step: 1, PartID: "tool_1", CallID: fmt.Sprintf("call_%d", turnNum), ToolName: "read", Input: map[string]any{"filePath": "a.go"}})
+			req.Emit(NativeEvent{Kind: NativeEventToolCompleted, Step: 1, PartID: "tool_1", CallID: fmt.Sprintf("call_%d", turnNum), ToolName: "read", Text: "ok"})
+			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "text_1"})
+			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "text_1", Text: "done"})
+			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "text_1", Text: "done"})
+			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
+			return nil
+		},
+	})
+
+	session := createSandboxSession(t, svc, string(RuntimeNative), ws, "local")
+	ch, unsub := svc.Subscribe(session.ID)
+	defer unsub()
+
+	deltaPartIDs := make(map[string]bool)
+	for _, prompt := range []string{"first turn", "second turn"} {
+		code, err := svc.startPrompt(context.Background(), session.ID, ws, PromptRequest{
+			Text:  prompt,
+			Model: &PromptModel{ProviderID: "google", ModelID: "gemini-4-neon"},
+		})
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("startPrompt(%q): %d %v", prompt, code, err)
+		}
+		deadline := time.After(4 * time.Second)
+		for idle := false; !idle; {
+			select {
+			case evt := <-ch:
+				if evt.Type == "message.part.delta" {
+					if pid, _ := evt.Properties["partID"].(string); pid != "" {
+						deltaPartIDs[pid] = true
+					}
+				} else if evt.Type == "session.status" {
+					if st, _ := evt.Properties["status"].(SessionStatus); st.Type == "idle" {
+						idle = true
+					}
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for idle on %q", prompt)
+			}
+		}
+	}
+
+	rec, ok := svc.store.Get(session.ID)
+	if !ok {
+		t.Fatal("session missing from store")
+	}
+	var toolPartIDs []string
+	for _, turn := range rec.Turns {
+		if turn.Info.Role != "assistant" {
+			continue
+		}
+		prefix := "prt_" + turn.Info.ID + "_"
+		for _, p := range turn.Parts {
+			if !strings.HasPrefix(p.ID, prefix) {
+				t.Fatalf("expected message-scoped part ID with prefix %q, got %q (type=%s)", prefix, p.ID, p.Type)
+			}
+			if p.Type == "tool" {
+				toolPartIDs = append(toolPartIDs, p.ID)
+			}
+			if p.Type == "text" || p.Type == "reasoning" {
+				if !deltaPartIDs[p.ID] {
+					t.Fatalf("expected delta events to use scoped partID %q, saw %v", p.ID, deltaPartIDs)
+				}
+			}
+		}
+	}
+	if len(toolPartIDs) != 2 || toolPartIDs[0] == toolPartIDs[1] {
+		t.Fatalf("expected 2 distinct scoped tool part IDs across turns, got %v", toolPartIDs)
 	}
 }

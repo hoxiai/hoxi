@@ -24,6 +24,7 @@ import {
   pushSample,
   recordAssistantTurnUpdated,
   recordPromptDispatched,
+  recordToolPartUpdate,
   recordUserAbortAction,
 } from "../store/provider-telemetry";
 import { setWorkspace, workspace } from "../store/workspace";
@@ -538,5 +539,168 @@ describe("balance exhausted detection", () => {
     } finally {
       Date.now = origNow;
     }
+  });
+});
+
+describe("tool telemetry dedup, non-model failure filtering, and instability threshold", () => {
+  const mkToolPart = (
+    sessionID: string,
+    messageID: string,
+    id: string,
+    tool: string,
+    status: "completed" | "error",
+    opts?: { error?: string; metadata?: Record<string, any> }
+  ): ToolPart => ({
+    id,
+    sessionID,
+    messageID,
+    type: "tool",
+    callID: `call_${messageID}_${id}`,
+    tool,
+    state:
+      status === "completed"
+        ? {
+            status: "completed",
+            input: {},
+            output: "ok",
+            title: tool,
+            metadata: opts?.metadata ?? {},
+            time: { start: 100, end: 200 },
+          }
+        : {
+            status: "error",
+            input: {},
+            error: opts?.error ?? "tool failed",
+            metadata: opts?.metadata,
+            time: { start: 100, end: 200 },
+          },
+  });
+
+  it("scopes tool dedup keys by session and message so reused part IDs are counted and cleaned up", () => {
+    const prov = "neon_dedup_prov";
+    setWorkspace("providerTelemetry", prov, undefined as any);
+    recordPromptDispatched("ses_dedup_1", prov, "gemini-4-neon");
+
+    // Same raw engine-local part ID `tool_1` across two turns in the same session, and across a second session.
+    recordToolPartUpdate(mkToolPart("ses_dedup_1", "msg_a1", "tool_1", "read", "completed"));
+    // Duplicate SSE replay of the exact same (session, message, part, status) must be ignored.
+    recordToolPartUpdate(mkToolPart("ses_dedup_1", "msg_a1", "tool_1", "read", "completed"));
+    recordToolPartUpdate(mkToolPart("ses_dedup_1", "msg_a2", "tool_1", "read", "completed"));
+
+    recordPromptDispatched("ses_dedup_2", prov, "gemini-4-neon");
+    recordToolPartUpdate(mkToolPart("ses_dedup_2", "msg_b1", "tool_1", "read", "completed"));
+
+    const stats = workspace.providerTelemetry[prov]?.models?.["gemini-4-neon"];
+    assertEqual(stats?.toolCallsTotal ?? 0, 3, "reused tool_1 across turns/sessions must each be counted once");
+    assertEqual(stats?.toolCallsFailed ?? 0, 0);
+
+    // Purging ses_dedup_2 removes its processed tool keys cleanly.
+    forgetSessionTelemetry(["ses_dedup_2"]);
+    recordPromptDispatched("ses_dedup_2", prov, "gemini-4-neon");
+    recordToolPartUpdate(mkToolPart("ses_dedup_2", "msg_b1", "tool_1", "read", "completed"));
+    assertEqual(workspace.providerTelemetry[prov]?.models?.["gemini-4-neon"]?.toolCallsTotal ?? 0, 4);
+    forgetSessionTelemetry(["ses_dedup_1", "ses_dedup_2"]);
+  });
+
+  it("excludes shell exit codes, approval rejections, and cancellations while counting real tool errors", () => {
+    const prov = "neon_filter_prov";
+    setWorkspace("providerTelemetry", prov, undefined as any);
+    recordPromptDispatched("ses_filter_1", prov, "gemini-4-neon");
+
+    // Non-model failures: must be ignored completely (neither total nor failed increments).
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_1", "bash", "error", { error: "go test failed\n(exit code 1)" })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_2", "bash", "error", { error: "exit code 2" })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_3", "bash", "error", {
+        error: "background command exited with code 1",
+      })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_4", "bash", "error", {
+        error: "The user rejected the bash call in Hoxi",
+      })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_5", "read", "error", {
+        error: "Read-only tool execution was cancelled.",
+        metadata: { outcome: "cancelled" },
+      })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_6", "edit", "error", {
+        error: "[outcome_unknown] Tool execution was interrupted while running",
+        metadata: { outcome: "outcome_unknown" },
+      })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_6b", "bash", "error", {
+        error: "truncated test log without trailing exit text",
+        metadata: { exitCode: 1 },
+      })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_6c", "bash", "error", {
+        error: "Error: Allow Bash to run: git status?",
+      })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_6d", "bash", "error", {
+        error: "tool call denied by pre-tool hook: blocked",
+      })
+    );
+
+    // Real model tool errors: MUST be counted.
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_7", "bash", "error", { error: "command is required" })
+    );
+    recordToolPartUpdate(
+      mkToolPart("ses_filter_1", "msg_1", "prt_8", "edit", "error", { error: "oldString not found in file" })
+    );
+    recordToolPartUpdate(mkToolPart("ses_filter_1", "msg_1", "prt_9", "read", "completed"));
+
+    const stats = workspace.providerTelemetry[prov]?.models?.["gemini-4-neon"];
+    assertEqual(stats?.toolCallsTotal ?? 0, 3);
+    assertEqual(stats?.toolCallsFailed ?? 0, 2);
+    forgetSessionTelemetry(["ses_filter_1"]);
+  });
+
+  it("requires minimum failure volume before flagging tool_instability", () => {
+    // 1 failure out of 3 calls (67%): should NOT flag tool_instability.
+    setWorkspace("providerTelemetry", "neon_low_sample", {
+      ...emptyStats("neon_low_sample"),
+      totalTurns: 2,
+      successTurns: 2,
+      toolCallsTotal: 3,
+      toolCallsFailed: 1,
+    });
+    assertEqual(
+      computeProviderHealth("neon_low_sample").riskTags.includes("tool_instability"),
+      false,
+      "single failure on 3 tool calls must not trigger tool_instability"
+    );
+
+    // 2 failures out of 5 calls (60%): MUST flag tool_instability.
+    setWorkspace("providerTelemetry", "neon_five_two", {
+      ...emptyStats("neon_five_two"),
+      totalTurns: 2,
+      successTurns: 2,
+      toolCallsTotal: 5,
+      toolCallsFailed: 2,
+    });
+    assertEqual(computeProviderHealth("neon_five_two").riskTags.includes("tool_instability"), true);
+
+    // 3 failures out of 4 calls (25%): MUST flag tool_instability.
+    setWorkspace("providerTelemetry", "neon_four_three", {
+      ...emptyStats("neon_four_three"),
+      totalTurns: 2,
+      successTurns: 2,
+      toolCallsTotal: 4,
+      toolCallsFailed: 3,
+    });
+    assertEqual(computeProviderHealth("neon_four_three").riskTags.includes("tool_instability"), true);
   });
 });

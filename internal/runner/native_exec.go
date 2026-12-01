@@ -500,6 +500,48 @@ func (s *Service) saveNativeToolMediaAttachments(rec SessionRecord, media []Nati
 	return refs
 }
 
+type nativePartBinding struct {
+	msgID  string
+	partID string
+}
+
+// nativePartScope maps per-turn engine PartIDs (e.g. "tool_1", "think_1") to
+// message-scoped globally unique IDs ("prt_<msgID>_<raw>") so native parts
+// never collide across turns or sessions in frontend dedup, output caches,
+// or DOM anchors.
+type nativePartScope struct {
+	byRaw map[string]nativePartBinding
+}
+
+func nativeScopedPartID(asstID, rawPartID string) string {
+	raw := strings.TrimSpace(rawPartID)
+	msgID := strings.TrimSpace(asstID)
+	if raw == "" || msgID == "" {
+		return raw
+	}
+	prefix := "prt_" + msgID + "_"
+	if strings.HasPrefix(raw, prefix) {
+		return raw
+	}
+	return prefix + raw
+}
+
+func (s *nativePartScope) bind(asstID, rawPartID string) (string, string) {
+	raw := strings.TrimSpace(rawPartID)
+	if raw == "" {
+		return asstID, ""
+	}
+	if s.byRaw == nil {
+		s.byRaw = make(map[string]nativePartBinding)
+	}
+	if existing, ok := s.byRaw[raw]; ok {
+		return existing.msgID, existing.partID
+	}
+	scoped := nativeScopedPartID(asstID, raw)
+	s.byRaw[raw] = nativePartBinding{msgID: asstID, partID: scoped}
+	return asstID, scoped
+}
+
 func buildNativeUserBlocks(promptText string, deliveryParts []MessagePart) []NativeContentBlock {
 	var blocks []NativeContentBlock
 	if strings.TrimSpace(promptText) != "" {

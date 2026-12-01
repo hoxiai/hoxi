@@ -295,6 +295,7 @@ func (s *Service) launchNativeTurn(
 		var latestParentStep NativeTokenUsage
 		turnFinish := "stop"
 		partStartTimes := make(map[string]int64)
+		var partScope nativePartScope
 
 		drainSteerItems := func() []NativeSteerItem {
 			items := steerQ.DrainItems()
@@ -354,9 +355,6 @@ func (s *Service) launchNativeTurn(
 		emit := func(evt NativeEvent) {
 			s.noteActivity(ap)
 			nowMs := time.Now().UnixMilli()
-			activeMu.Lock()
-			asstID := curAsstMsgID
-			activeMu.Unlock()
 			if strings.TrimSpace(evt.ParentCallID) != "" {
 				if evt.Kind == NativeEventTurnUsage || evt.Kind == NativeEventSummaryUsage {
 					if evt.Usage != nil {
@@ -375,18 +373,21 @@ func (s *Service) launchNativeTurn(
 				}
 				return
 			}
+			activeMu.Lock()
+			asstID, partID := partScope.bind(curAsstMsgID, evt.PartID)
+			activeMu.Unlock()
 			switch evt.Kind {
 			case NativeEventThinkingStart:
 				activeMu.Lock()
 				emittedAnyPart = true
-				partStartTimes[evt.PartID] = nowMs
+				partStartTimes[partID] = nowMs
 				activeMu.Unlock()
 				meta := buildNativeReasoningMeta(rec.ProviderID, modelID, evt)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
 						"part": MessagePart{
-							ID: evt.PartID, SessionID: rec.ID, MessageID: asstID,
+							ID: partID, SessionID: rec.ID, MessageID: asstID,
 							Type: "reasoning", Text: "", Time: &PartTime{Start: nowMs},
 							Metadata: meta,
 						},
@@ -396,13 +397,13 @@ func (s *Service) launchNativeTurn(
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.delta",
 					Properties: map[string]interface{}{
-						"sessionID": rec.ID, "messageID": asstID, "partID": evt.PartID, "field": "text", "delta": evt.Text,
+						"sessionID": rec.ID, "messageID": asstID, "partID": partID, "field": "text", "delta": evt.Text,
 					},
 				}})
 			case NativeEventThinkingEnd:
 				activeMu.Lock()
 				emittedAnyPart = true
-				startMs := partStartTimes[evt.PartID]
+				startMs := partStartTimes[partID]
 				activeMu.Unlock()
 				if startMs == 0 {
 					startMs = nowMs
@@ -412,7 +413,7 @@ func (s *Service) launchNativeTurn(
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
 						"part": MessagePart{
-							ID: evt.PartID, SessionID: rec.ID, MessageID: asstID,
+							ID: partID, SessionID: rec.ID, MessageID: asstID,
 							Type: "reasoning", Text: evt.Text, Time: &PartTime{Start: startMs, End: nowMs},
 							Metadata: meta,
 						},
@@ -421,13 +422,13 @@ func (s *Service) launchNativeTurn(
 			case NativeEventTextStart:
 				activeMu.Lock()
 				emittedAnyPart = true
-				partStartTimes[evt.PartID] = nowMs
+				partStartTimes[partID] = nowMs
 				activeMu.Unlock()
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
 						"part": MessagePart{
-							ID: evt.PartID, SessionID: rec.ID, MessageID: asstID,
+							ID: partID, SessionID: rec.ID, MessageID: asstID,
 							Type: "text", Text: "", Time: &PartTime{Start: nowMs},
 							Metadata: stepMeta(evt.Step),
 						},
@@ -437,13 +438,13 @@ func (s *Service) launchNativeTurn(
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.delta",
 					Properties: map[string]interface{}{
-						"sessionID": rec.ID, "messageID": asstID, "partID": evt.PartID, "field": "text", "delta": evt.Text,
+						"sessionID": rec.ID, "messageID": asstID, "partID": partID, "field": "text", "delta": evt.Text,
 					},
 				}})
 			case NativeEventTextEnd:
 				activeMu.Lock()
 				emittedAnyPart = true
-				startMs := partStartTimes[evt.PartID]
+				startMs := partStartTimes[partID]
 				activeMu.Unlock()
 				if startMs == 0 {
 					startMs = nowMs
@@ -452,7 +453,7 @@ func (s *Service) launchNativeTurn(
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
 						"part": MessagePart{
-							ID: evt.PartID, SessionID: rec.ID, MessageID: asstID,
+							ID: partID, SessionID: rec.ID, MessageID: asstID,
 							Type: "text", Text: evt.Text, Time: &PartTime{Start: startMs, End: nowMs},
 							Metadata: stepMeta(evt.Step),
 						},
@@ -463,10 +464,10 @@ func (s *Service) launchNativeTurn(
 				var pt *PartTime
 				activeMu.Lock()
 				emittedAnyPart = true
-				startMs := partStartTimes[evt.PartID]
+				startMs := partStartTimes[partID]
 				if evt.Kind == NativeEventToolPending || startMs == 0 {
 					startMs = nowMs
-					partStartTimes[evt.PartID] = startMs
+					partStartTimes[partID] = startMs
 				}
 				activeMu.Unlock()
 				meta := cloneGenericMap(evt.Metadata)
@@ -503,7 +504,7 @@ func (s *Service) launchNativeTurn(
 					}
 				}
 				part := MessagePart{
-					ID: evt.PartID, SessionID: rec.ID, MessageID: asstID,
+					ID: partID, SessionID: rec.ID, MessageID: asstID,
 					Type: "tool", Tool: evt.ToolName, CallID: evt.CallID,
 					Metadata: stepMeta(evt.Step),
 					State: &ToolState{

@@ -216,6 +216,10 @@ export function forgetSessionTelemetry(sessionIDs: string[]): void {
     for (const key of processedMessageKeys) {
       if (key.startsWith(retryPrefix)) processedMessageKeys.delete(key);
     }
+    const toolPrefix = `${id}:`;
+    for (const key of processedToolPartKeys) {
+      if (key.startsWith(toolPrefix)) processedToolPartKeys.delete(key);
+    }
   }
 }
 
@@ -329,16 +333,44 @@ export function recordSessionRetry(sessionID: string, attempt: number, message?:
   schedulePersistTelemetry();
 }
 
-function isNonModelToolFailure(errText?: string): boolean {
+const SHELL_TOOL_NAMES = new Set(["bash", "shell", "run_command", "run_shell_command"]);
+const SHELL_EXIT_CODE_RE = /(?:\bexit(?:ed with)? (?:code|status) \d+|\(exit code \d+\))/i;
+
+function isNonModelToolFailure(part: Extract<MessagePart, { type: "tool" }>): boolean {
+  if (part.state.status !== "error") return false;
+  const outcome = String(part.state.metadata?.outcome ?? "").toLowerCase();
+  if (outcome === "cancelled" || outcome === "interrupted" || outcome === "outcome_unknown") {
+    return true;
+  }
+  const errText = part.state.error || "";
   if (!errText) return false;
   const lower = errText.toLowerCase();
-  return (
+  if (
     lower.includes("interrupted before completion") ||
     lower.includes("tool execution was canceled") ||
+    lower.includes("tool execution was cancelled") ||
+    lower.includes("tool call did not start") ||
+    lower.includes("[outcome_unknown]") ||
     lower.includes("turn ended before the subagent reported") ||
     lower.includes("operation not permitted") ||
-    lower.includes("task is not running")
-  );
+    lower.includes("task is not running") ||
+    lower.includes("context canceled") ||
+    lower.includes("context deadline exceeded") ||
+    lower.includes("user rejected") ||
+    lower.includes("approval declined") ||
+    lower.includes("requires desktop confirmation") ||
+    lower.includes("unavailable in unattended mode") ||
+    lower.includes("question was dismissed") ||
+    lower.includes("tool call denied by pre-tool hook") ||
+    /^error:\s*allow\b/i.test(errText.trim())
+  ) {
+    return true;
+  }
+  const toolName = (part.tool || "").trim().toLowerCase();
+  if (!SHELL_TOOL_NAMES.has(toolName)) return false;
+  const exitCode = part.state.metadata?.exitCode;
+  if (typeof exitCode === "number" && exitCode !== 0) return true;
+  return SHELL_EXIT_CODE_RE.test(errText);
 }
 
 export function recordToolPartUpdate(part: MessagePart) {
@@ -346,10 +378,10 @@ export function recordToolPartUpdate(part: MessagePart) {
   const status = part.state.status;
   if (status !== "completed" && status !== "error") return;
 
-  const dedupKey = `${part.id}:${status}`;
+  const dedupKey = `${part.sessionID}:${part.messageID}:${part.id}:${status}`;
   if (!addBoundedKey(processedToolPartKeys, dedupKey, MAX_PROCESSED_TOOL_KEYS)) return;
 
-  if (status === "error" && isNonModelToolFailure(part.state.error)) {
+  if (status === "error" && isNonModelToolFailure(part)) {
     return;
   }
 
