@@ -17,6 +17,29 @@ export {
   normalizeTimestampMs,
 };
 
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * Formats a sidebar session timestamp: displays only `HH:mm` within 1 day,
+ * and includes the date (`MM-DD HH:mm`, or `YYYY-MM-DD HH:mm` across years)
+ * only when more than 1 day away.
+ */
+export function formatSessionNavTime(ts?: number, now = Date.now()): string {
+  const actualMs = normalizeTimestampMs(ts);
+  if (actualMs <= 0) return "";
+  const date = new Date(actualMs);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return "";
+  const refMs = normalizeTimestampMs(now) || Date.now();
+  if (Math.abs(refMs - actualMs) > ONE_DAY_MS) {
+    return formatSimpleDateTime(actualMs, refMs);
+  }
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
 let sharedNowSignal: (() => number) | null = null;
 
 export function useNowTicker(intervalMs = 30000): () => number {

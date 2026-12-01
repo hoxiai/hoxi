@@ -3,6 +3,7 @@
 // Expected strings are read from the active dictionary instead of being
 // written out as literals: the i18n guard treats any Chinese literal in
 // source as a hardcoded UI string, and test assertions are no exception.
+import { formatSessionNavTime } from "../components/layout/session-time-helpers";
 import { formatCompletedDurationSeconds } from "../components/timeline/duration-label";
 import { dictionaries, setLocale } from "../i18n";
 import {
@@ -158,6 +159,27 @@ describe("locale-aware compact units", () => {
     assertEqual(formatExactDateTime(sameYearMs), "2026-12-01 09:05:42");
     assertEqual(formatExactDateTime(crossYearMs), "2025-12-30 18:10:07");
     assertEqual(formatExactDateTime(0), "");
+  });
+
+  it("shows dates in sidebar session times only when older than 1 day", () => {
+    const nowMs = new Date(2026, 11, 1, 10, 35, 0).getTime();
+    const todayMs = new Date(2026, 11, 1, 9, 5, 42).getTime();
+    const withinDayMs = new Date(2026, 10, 30, 22, 15, 0).getTime();
+    const exactOneDayMs = new Date(2026, 10, 30, 10, 35, 0).getTime();
+    const overOneDayMs = new Date(2026, 10, 30, 10, 34, 59).getTime();
+    const olderSameYearMs = new Date(2026, 10, 28, 18, 10, 7).getTime();
+    const crossYearMs = new Date(2025, 11, 30, 18, 10, 7).getTime();
+
+    assertEqual(formatSessionNavTime(todayMs, nowMs), "09:05");
+    assertEqual(formatSessionNavTime(Math.floor(todayMs / 1000), nowMs), "09:05");
+    assertEqual(formatSessionNavTime(withinDayMs, nowMs), "22:15");
+    assertEqual(formatSessionNavTime(exactOneDayMs, nowMs), "10:35");
+    assertEqual(formatSessionNavTime(overOneDayMs, nowMs), "11-30 10:34");
+    assertEqual(formatSessionNavTime(olderSameYearMs, nowMs), "11-28 18:10");
+    assertEqual(formatSessionNavTime(Math.floor(olderSameYearMs / 1000), nowMs), "11-28 18:10");
+    assertEqual(formatSessionNavTime(crossYearMs, nowMs), "2025-12-30 18:10");
+    assertEqual(formatSessionNavTime(0, nowMs), "");
+    assertEqual(formatSessionNavTime(undefined, nowMs), "");
   });
 
   it("rounds completed duration summaries >= 10s to whole seconds cleanly", () => {

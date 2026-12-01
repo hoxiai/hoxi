@@ -17,7 +17,7 @@ import {
 } from "../approval/QuickApprovalPopover";
 import {
   formatExactTime,
-  formatSimpleDateTime,
+  formatSessionNavTime,
 } from "./session-time-helpers";
 
 export interface SubagentNavRowProps {
@@ -65,7 +65,7 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
     return Math.max(local || 0, updated || 0, created || 0);
   };
 
-  const timeText = () => formatSimpleDateTime(finishedTimestamp(), props.nowTick);
+  const timeText = () => formatSessionNavTime(finishedTimestamp(), props.nowTick);
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
 
   const displayTitle = createMemo(

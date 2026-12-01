@@ -37,7 +37,7 @@ import {
 } from "../approval/QuickApprovalPopover";
 import {
   formatExactTime,
-  formatSimpleDateTime,
+  formatSessionNavTime,
   useNowTicker,
 } from "./session-time-helpers";
 
@@ -187,7 +187,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
     return Math.max(local || 0, updated || 0, created || 0);
   };
 
-  const timeText = () => formatSimpleDateTime(finishedTimestamp(), nowTick());
+  const timeText = () => formatSessionNavTime(finishedTimestamp(), nowTick());
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
 
   createEffect(() => {
