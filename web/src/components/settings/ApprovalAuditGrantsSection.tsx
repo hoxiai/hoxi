@@ -161,7 +161,11 @@ export function ApprovalAuditGrantsSection() {
                   <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent-primary)]">
-                        {grant.kind === "class" ? t("approval.grantKindClass") : grant.tool || grant.kind}
+                        {grant.kind === "class"
+                          ? t("approval.grantKindClass")
+                          : grant.kind === "workspace_dir"
+                            ? t("approval.grantKindWorkspaceDir")
+                            : grant.tool || grant.kind}
                       </span>
                       <span class="truncate font-medium text-[var(--text-primary)]">
                         {grant.sessionTitle || grant.sessionID}
@@ -171,7 +175,11 @@ export function ApprovalAuditGrantsSection() {
                       </span>
                     </div>
                     <pre class="overflow-x-auto rounded bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap break-all">
-                      {grant.kind === "class" ? grantClassLabel(grant.pattern) : grant.pattern}
+                      {grant.kind === "class"
+                        ? grantClassLabel(grant.pattern)
+                        : grant.kind === "workspace_dir"
+                          ? grantClassLabel(`workspace-dir:${grant.pattern}`)
+                          : grant.pattern}
                     </pre>
                   </div>
                   <button

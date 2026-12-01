@@ -126,6 +126,27 @@ func (s *Service) classGrantApproves(item map[string]interface{}, sessionID, dir
 func (g *approvalGate) addClassGrants(sessionID string, classes []string, source string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.addClassGrantsLocked(sessionID, classes, source)
+}
+
+// deliverReplyWithClassGrants atomically delivers reply to pa and persists any
+// granted session classes under g.mu so the woken tool goroutine immediately
+// observes the new grants on its very next call.
+func (g *approvalGate) deliverReplyWithClassGrants(pa *pendingApproval, reply approvalReply, granted []string, source string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case pa.reply <- reply:
+		if len(granted) > 0 {
+			g.addClassGrantsLocked(pa.sid, granted, source)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *approvalGate) addClassGrantsLocked(sessionID string, classes []string, source string) {
 	if g.classGrants[sessionID] == nil {
 		g.classGrants[sessionID] = make(map[string]ApprovalGrant)
 	}
@@ -134,6 +155,8 @@ func (g *approvalGate) addClassGrants(sessionID string, classes []string, source
 		kind, tool, pattern := grantKindClass, "bash", class
 		if isFileGrantClass(class) {
 			kind, tool, pattern = grantKindFile, "edit", strings.TrimPrefix(class, fileGrantPrefix)
+		} else if isWorkspaceDirGrantClass(class) {
+			kind, tool, pattern = grantKindWorkspaceDir, "edit", workspaceDirGrantRoot(class)
 		} else if sshKind, target, ok := sshGrantTarget(class); ok {
 			kind, tool, pattern = grantKindSSH, "ssh", target
 			if sshKind == "profile" {
@@ -236,6 +259,31 @@ func grantClassesForReply(source, reply string, item map[string]interface{}, dir
 	meta := itemMetadata(item)
 	if firstString(meta["nativePatchReason"]) != "" && !slices.Equal(classes, stringList(meta[grantClassesMetaKey])) {
 		return nil, "patch file grant no longer matches the targets offered for approval"
+	}
+	return classes, ""
+}
+
+// grantClassesForSessionReply extends grantClassesForReply with session-aware
+// workspace-folder write grants for isolated worktree sessions.
+func (s *Service) grantClassesForSessionReply(source, reply string, item map[string]interface{}, sessionID, dir string) ([]string, string) {
+	if isRemoteApprovalSource(source) {
+		return nil, "session grants are not allowed over a remote connection"
+	}
+	if reply != "once" {
+		return nil, "a session grant must accompany reply \"once\""
+	}
+	classes := grantableRequestClasses(item, dir)
+	if len(classes) == 0 && s != nil && strings.TrimSpace(sessionID) != "" {
+		if rec, ok := s.effectiveSessionRecord(sessionID); ok {
+			classes = s.grantableWorkspaceWriteClasses(rec, item)
+		}
+	}
+	if len(classes) == 0 {
+		return nil, "this request cannot be allowed for the whole session"
+	}
+	meta := itemMetadata(item)
+	if firstString(meta["nativePatchReason"]) != "" && !slices.Equal(classes, stringList(meta[grantClassesMetaKey])) {
+		return nil, "patch grant no longer matches the targets offered for approval"
 	}
 	return classes, ""
 }

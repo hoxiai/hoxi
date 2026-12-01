@@ -211,11 +211,11 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				return fmt.Errorf("unsupported bash action %q", act)
 			}
 		}
-		readRoots, writeRoots := s.sessionWorkspaceRoots(rec)
-		matchedToolRoot := rec.WorktreePath
+		readRoots, writeRoots, grantedWriteRoots := s.sessionWorkspaceRootsWithGrants(effRec)
+		matchedToolRoot := effRec.WorktreePath
 		if req.IsRead {
 			rawTarget := rawHookToolPath(args)
-			target := resolveHookToolPath(rec.WorktreePath, args)
+			target := resolveHookToolPath(effRec.WorktreePath, args)
 			root, inReadRoot := matchSessionRoot(readRoots, target)
 			if inReadRoot {
 				matchedToolRoot = root
@@ -226,20 +226,34 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				!isSecretFilePath(target) && !isSecretFilePath(rawTarget) {
 				return nil
 			}
-		} else if target := resolveHookToolPath(rec.WorktreePath, args); target != "" {
+		} else if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
+			rawTarget := rawHookToolPath(args)
 			if root, inWriteRoot := matchSessionRoot(writeRoots, target); inWriteRoot {
 				matchedToolRoot = root
-				if !isProtectedWorktreePath(root, target) && !isSecretFilePath(target) && s.policyApprovesRootEdit(root, target) {
+				if !isProtectedWorktreePath(root, target) && !isSecretFilePath(target) && !isSecretFilePath(rawTarget) && s.policyApprovesRootEdit(root, target) {
 					if isNativeEditToolName(lowerTool) {
 						if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
 							return fmt.Errorf("%s", leaseReason)
 						}
 					}
+					if _, viaGrant := matchSessionRoot(grantedWriteRoots, target); viaGrant {
+						s.recordRunnerApprovalAudit(cred, map[string]interface{}{
+							"id":         runnerPermissionID + randomHex(12),
+							"permission": "tool",
+							"patterns":   []string{req.ToolName},
+							"metadata": map[string]interface{}{
+								"tool":     req.ToolName,
+								"cwd":      root,
+								"filepath": target,
+								"source":   string(RuntimeNative),
+							},
+						}, "once", approvalReply{Reply: "once", Source: grantSourceSession})
+					}
 					return nil
 				}
 			}
 		}
-		approved, reason := s.gateNativeToolCall(fakeHTTP, cred, rec, req.ToolName, args, req.CallID, matchedToolRoot)
+		approved, reason := s.gateNativeToolCall(fakeHTTP, cred, effRec, req.ToolName, args, req.CallID, matchedToolRoot)
 		if !approved {
 			return fmt.Errorf("%s", reason)
 		}
@@ -338,19 +352,27 @@ func (s *Service) gateNativeToolCall(
 		!isIsolatedWorktree(rec.WorktreePath) && rec.SandboxModeValue() != "worktree" &&
 		isTempPathArg(targetPath)
 	isExternalEdit := externalDir && editToolNames[lowerToolName] && !isTrustedTempEdit
+	if isExternalEdit {
+		extScope, sibRoot := s.externalEditScopeMetadata(rec, targetPath, stringList(args["paths"]))
+		meta["externalEditScope"] = extScope
+		if sibRoot != "" {
+			meta["workspaceFolderRoot"] = sibRoot
+		}
+	}
 	if !isExternalEdit && s.policyApproves(permReq, baseRoot) {
 		s.recordPolicyApproval(cred, permReq)
 		return true, ""
 	}
-	if s.classGrantApproves(permReq, cred.sessionID, baseRoot) {
+	if s.classGrantApproves(permReq, cred.sessionID, baseRoot) || s.workspaceDirGrantApproves(rec, permReq) {
 		s.recordRunnerApprovalAudit(cred, permReq, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		return true, ""
 	}
 	annotateGrantClasses(permReq, baseRoot)
+	s.annotateWorkspaceWriteGrantClasses(rec, permReq)
 	answer := s.awaitReply(r, cred, id, permReq)
 	switch answer.Reply {
 	case "always":
-		if !destructive {
+		if !destructive && firstString(meta["externalEditScope"]) == "" {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)
 		}
 		return true, ""
@@ -556,8 +578,15 @@ func (s *Service) nativeImageCallAutoAllowed(rec SessionRecord, args map[string]
 // sessionWorkspaceRoots returns the directories a session may read and write
 // without an external-directory boundary. In local mode all folders configured
 // on the workspace project are writable; in isolated worktree mode writes stay
-// strictly inside rec.WorktreePath while sibling workspace folders remain readable.
+// strictly inside rec.WorktreePath (plus any sibling workspace folder explicitly
+// granted via workspace-dir:<root> for this session) while sibling workspace
+// folders remain readable.
 func (s *Service) sessionWorkspaceRoots(rec SessionRecord) (readRoots, writeRoots []string) {
+	readRoots, writeRoots, _ = s.sessionWorkspaceRootsWithGrants(rec)
+	return readRoots, writeRoots
+}
+
+func (s *Service) sessionWorkspaceRootsWithGrants(rec SessionRecord) (readRoots, writeRoots, grantedWriteRoots []string) {
 	seenRead := make(map[string]bool)
 	seenWrite := make(map[string]bool)
 	addRead := func(dir string) {
@@ -600,13 +629,13 @@ func (s *Service) sessionWorkspaceRoots(rec SessionRecord) (readRoots, writeRoot
 		}
 	}
 	if s == nil || s.projectResolver == nil || strings.TrimSpace(rec.ProjectID) == "" {
-		return readRoots, writeRoots
+		return readRoots, writeRoots, grantedWriteRoots
 	}
 	projID := strings.TrimSpace(rec.ProjectID)
 	if live, ok := s.canonicalProjectID(projID); ok && live != "" {
 		projID = live
 	}
-	isolated := rec.SandboxModeValue() == "worktree" || isIsolatedWorktree(rec.WorktreePath)
+	isolated := isIsolatedSessionRecord(rec)
 	projDirKey := normalizeComparePath(rec.ProjectDir)
 	for _, rawRoot := range s.projectResolver.ProjectRoots(projID) {
 		root := strings.TrimSpace(rawRoot)
@@ -626,7 +655,13 @@ func (s *Service) sessionWorkspaceRoots(rec SessionRecord) (readRoots, writeRoot
 			addWrite(root)
 		}
 	}
-	return readRoots, writeRoots
+	if isolated {
+		for _, grantedRoot := range s.sessionGrantedSiblingRoots(rec) {
+			addWrite(grantedRoot)
+			grantedWriteRoots = append(grantedWriteRoots, grantedRoot)
+		}
+	}
+	return readRoots, writeRoots, grantedWriteRoots
 }
 
 func matchSessionRoot(roots []string, target string) (string, bool) {
@@ -644,8 +679,16 @@ func matchSessionRoot(roots []string, target string) (string, bool) {
 
 func (s *Service) policyApprovesRootEdit(rootDir, absTarget string) bool {
 	target := absTarget
-	if rel, err := filepath.Rel(rootDir, absTarget); err == nil && rootDir != "" {
-		target = filepath.ToSlash(rel)
+	if rootDir != "" {
+		if rel, ok := relWithinBase(rootDir, absTarget); ok {
+			target = rel
+		} else if realRoot, okR := resolvePathWithSymlinks(rootDir, 0); okR {
+			if realTarget, okT := resolvePathWithSymlinks(absTarget, 0); okT {
+				if rel, ok := relWithinBase(realRoot, realTarget); ok {
+					target = rel
+				}
+			}
+		}
 	}
 	return s.policyApproves(map[string]interface{}{"permission": "edit", "patterns": []string{target}}, rootDir)
 }

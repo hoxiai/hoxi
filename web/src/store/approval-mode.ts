@@ -42,6 +42,7 @@ import {
   installAgyHook,
   isFileGrantClass,
   isSSHGrantClass,
+  isWorkspaceDirGrantClass,
   loadApprovalAudit,
   loadApprovalGrants,
   loadDeferred,
@@ -49,6 +50,8 @@ import {
   revokeAllApprovalGrants,
   revokeApprovalGrant,
   uninstallAgyHook,
+  workspaceDirGrantName,
+  workspaceDirGrantPath,
   type DeferredEntry,
 } from "./approval-records";
 import { isDestructivePermissionRequest } from "../policy/permission-policy.js";
@@ -69,6 +72,7 @@ export {
   isDestructivePermissionRequest,
   isFileGrantClass,
   isSSHGrantClass,
+  isWorkspaceDirGrantClass,
   isRunnerPermissionID,
   sessionGrantRefusal,
   loadApprovalAudit,
@@ -78,6 +82,8 @@ export {
   revokeAllApprovalGrants,
   revokeApprovalGrant,
   uninstallAgyHook,
+  workspaceDirGrantName,
+  workspaceDirGrantPath,
   type DeferredEntry,
 };
 

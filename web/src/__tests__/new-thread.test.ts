@@ -175,10 +175,40 @@ describe("new thread drafts", () => {
       const wtFolders = workspaceFoldersForDir(wtDir);
       assertEqual(wtFolders.length, 2);
       assertEqual(wtFolders[0].path, wtDir);
+      assertEqual(wtFolders[0].isPrimary, true);
       assertEqual(wtFolders[1].path, "/repo-second-shared");
+      assertEqual(wtFolders[1].isPrimary, false);
       const wtPrompt = buildWorkspaceFoldersSystemPrompt(wtFolders);
       assertTrue(Boolean(wtPrompt?.includes(JSON.stringify(wtDir))));
       assertTrue(Boolean(wtPrompt?.includes('"/repo-second-shared"')));
+      assertTrue(
+        Boolean(wtPrompt?.includes("isolated Git worktree")),
+        "isolated worktree prompt must clearly distinguish the worktree from live sibling checkouts"
+      );
+      assertTrue(
+        !wtPrompt?.includes("may be read from and written to."),
+        "isolated worktree prompt must not tell the model sibling folders are freely writable without confirmation"
+      );
+
+      // Worktree created on a non-primary workspace folder replaces THAT folder, never leaking its live base checkout.
+      const nonPrimaryWtDir = "/repo-second-shared/.hoxi/worktrees/ses_wt_100";
+      const nonPrimaryFolders = workspaceFoldersForDir(nonPrimaryWtDir);
+      assertEqual(nonPrimaryFolders.length, 2);
+      assertEqual(nonPrimaryFolders.find((f) => f.isPrimary)?.path, nonPrimaryWtDir);
+      assertEqual(
+        nonPrimaryFolders.some((f) => f.path === "/repo-second-shared"),
+        false,
+        "base checkout of a non-primary worktree must not remain in additional workspace folders"
+      );
+      assertEqual(
+        nonPrimaryFolders.some((f) => f.path === "/repo-second" && !f.isPrimary),
+        true,
+        "other workspace folders must remain available as additional folders"
+      );
+      const nonPrimaryPrompt = buildWorkspaceFoldersSystemPrompt(nonPrimaryFolders);
+      assertTrue(Boolean(nonPrimaryPrompt?.includes(JSON.stringify(nonPrimaryWtDir))));
+      assertTrue(Boolean(nonPrimaryPrompt?.includes('"/repo-second"')));
+      assertTrue(!nonPrimaryPrompt?.includes('"/repo-second-shared"'));
     });
   });
 

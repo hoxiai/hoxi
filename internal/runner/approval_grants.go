@@ -51,7 +51,9 @@ func runnerExactGrantError(item map[string]interface{}) string {
 	case firstString(meta[approvalOnceReasonKey]) == approvalSourcePathScope:
 		return "command requires one-time approval because its workspace paths are not sandbox-enforced"
 	case firstString(meta["nativePatchReason"]) != "":
-		return "patch approval is one-time; select a file grant only if offered"
+		return "patch approval is one-time; select a file or workspace folder grant only if offered"
+	case firstString(meta["externalEditScope"]) != "":
+		return "external file edit cannot use an exact-call always grant; allow once or grant the workspace folder if offered"
 	}
 	return ""
 }

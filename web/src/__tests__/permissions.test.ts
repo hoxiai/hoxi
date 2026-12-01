@@ -16,6 +16,9 @@ import {
   isDestructivePermissionRequest,
   isFileGrantClass,
   isSSHGrantClass,
+  isWorkspaceDirGrantClass,
+  workspaceDirGrantName,
+  workspaceDirGrantPath,
   loadApprovalPolicy,
   markPermissionResolved,
   replyPermissionRequest,
@@ -420,9 +423,56 @@ describe("session kind grant", () => {
     assertEqual(isSSHGrantClass("dir-delete"), false);
     assertEqual(grantClassLabel("ssh:203.0.113.57").includes("203.0.113.57"), true);
     assertEqual(grantClassLabel("ssh-profile:staging-1").includes("staging-1"), true);
+    const sibDir = "/Users/u/code/hoxi/shopark";
+    assertEqual(isWorkspaceDirGrantClass(`workspace-dir:${sibDir}`), true);
+    assertEqual(isWorkspaceDirGrantClass("workspace-dir:"), false);
+    assertEqual(isWorkspaceDirGrantClass("dir-delete"), false);
+    assertEqual(workspaceDirGrantPath(`workspace-dir:${sibDir}`), sibDir);
+    assertEqual(workspaceDirGrantName(`workspace-dir:${sibDir}`), "shopark");
+    const wsLabel = grantClassLabel(`workspace-dir:${sibDir}`);
+    assertEqual(wsLabel.includes(sibDir) && !wsLabel.includes("workspace-dir:"), true);
   });
 
   it("explains why a permission request triggered confirmation without leaking secrets", () => {
+    const extSibEdit = explainPermissionRequest({
+      permission: "tool",
+      patterns: ["edit"],
+      metadata: {
+        tool: "edit",
+        externalDirectory: true,
+        externalEditScope: "isolated_workspace_folder",
+        filepath: "/Users/u/code/hoxi/shopark/admin/src/hooks/useUser.ts",
+      },
+    });
+    assertEqual(extSibEdit.code, "external_workspace_folder_edit");
+    assertEqual(extSibEdit.severity, "warn");
+    assertEqual(extSibEdit.detail, undefined);
+
+    const extIsoEdit = explainPermissionRequest({
+      permission: "tool",
+      patterns: ["edit"],
+      metadata: {
+        tool: "edit",
+        externalDirectory: true,
+        externalEditScope: "isolated",
+        filepath: "/Users/u/other/a.ts",
+      },
+    });
+    assertEqual(extIsoEdit.code, "external_worktree_edit");
+    assertEqual(extIsoEdit.severity, "warn");
+
+    const extLocalEdit = explainPermissionRequest({
+      permission: "tool",
+      patterns: ["edit"],
+      metadata: {
+        tool: "edit",
+        externalDirectory: true,
+        externalEditScope: "local",
+        filepath: "/Users/u/other/a.ts",
+      },
+    });
+    assertEqual(extLocalEdit.code, "external_workspace_edit");
+    assertEqual(extLocalEdit.severity, "warn");
     const bash = (cmd: string) => ({ permission: "bash", patterns: [cmd], metadata: { command: cmd } });
     const secret = explainPermissionRequest(bash("cat /Users/u/app/.env.local"));
     assertEqual(secret.code, "secret_read");

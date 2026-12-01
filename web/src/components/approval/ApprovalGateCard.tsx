@@ -27,6 +27,7 @@ import {
   grantClassLabel,
   isFileGrantClass,
   isSSHGrantClass,
+  isWorkspaceDirGrantClass,
   isPermissionGoneError,
   isRunnerPermissionID,
   markPermissionResolved,
@@ -35,6 +36,8 @@ import {
   replyPermissionRequest,
   sessionGrantRefusal,
   workspace,
+  workspaceDirGrantName,
+  workspaceDirGrantPath,
   type PermissionReplyMode,
 } from "../../store/workspace";
 import { DiffChanges, FileIcon } from "../icons";
@@ -106,8 +109,14 @@ export default function ApprovalGateCard(props: {
     return typeof text === "string" && text.trim() ? text : "";
   };
   const missingPatch = () => Boolean(patchReason()) && (!patchBody() || !props.request.patterns?.length);
+  const externalEditScope = () =>
+    typeof props.request.metadata?.externalEditScope === "string"
+      ? props.request.metadata.externalEditScope.trim()
+      : "";
   const patchWorkspace = createMemo(() => {
-    if (patchReason() !== "patch_external" || props.request.metadata.patchWorkspace !== "local") return undefined;
+    const isLocalPatch = patchReason() === "patch_external" && props.request.metadata.patchWorkspace === "local";
+    const isLocalEdit = !patchReason() && externalEditScope() === "local";
+    if (!isLocalPatch && !isLocalEdit) return undefined;
     const session =
       workspace.sessions.find((s) => s.id === props.request.sessionID) ??
       indexedSession(props.request.sessionID);
@@ -129,11 +138,18 @@ export default function ApprovalGateCard(props: {
     explainPermissionRequest(props.request, { worktree: sessionWorktree() })
   );
   const oneTimePathScope = createMemo(() => props.request.metadata?.hoxiApprovalOnceReason === "path_scope");
+  const sessionClasses = createMemo(() => grantableClasses(props.request));
   const approvalReasonText = createMemo(() => {
     if (oneTimePathScope()) return t("approval.reasonPathScope");
     switch (patchReason()) {
-      case "patch_external": return props.request.metadata.patchWorkspace === "isolated"
-        ? t("approval.patchOutsideWorktree") : t("approval.patchOutsideWorkspace");
+      case "patch_external":
+        if (externalEditScope() === "isolated_workspace_folder") {
+          return sessionClasses().some(isWorkspaceDirGrantClass)
+            ? t("approval.patchOutsideWorktreeWorkspaceFolder")
+            : t("approval.reasonExternalWorkspaceFolderEdit");
+        }
+        return props.request.metadata.patchWorkspace === "isolated"
+          ? t("approval.patchOutsideWorktree") : t("approval.patchOutsideWorkspace");
       case "patch_secret": return t("approval.reasonSecretRead");
       case "patch_protected": return t("approval.reasonProtectedPath");
       case "patch_remove": return t("approval.patchRemovesFile");
@@ -152,6 +168,9 @@ export default function ApprovalGateCard(props: {
       destructive_delete: () => t("approval.reasonDestructiveDelete"),
       external_tool: () => t("approval.reasonExternalTool"),
       external_path: () => t("approval.reasonExternalPath"),
+      external_workspace_folder_edit: () => t("approval.reasonExternalWorkspaceFolderEdit"),
+      external_worktree_edit: () => t("approval.reasonExternalWorktreeEdit"),
+      external_workspace_edit: () => t("approval.reasonExternalWorkspaceEdit"),
       high_risk: () => t("approval.reasonHighRisk"),
       inline_script: () => t("approval.reasonInlineScript"),
       opaque_shell: () => t("approval.reasonOpaqueShell"),
@@ -161,24 +180,34 @@ export default function ApprovalGateCard(props: {
     const base = (labelMap[info.code] ?? labelMap.mode_policy)();
     return info.detail ? t("approval.reasonWithDetail", { reason: base, detail: info.detail }) : base;
   });
-  const sessionClasses = createMemo(() => grantableClasses(props.request));
   const sessionClassLabel = createMemo(() => {
     const classes = sessionClasses();
+    if (classes.length === 0) return t("approval.allowSessionClass");
     if (classes.every(isFileGrantClass)) return classes.length > 1
       ? t("approval.allowSessionFiles", { count: classes.length }) : t("approval.allowSessionFile");
+    if (classes.every(isWorkspaceDirGrantClass)) return classes.length > 1
+      ? t("approval.allowSessionWorkspaceDirs", { count: classes.length })
+      : t("approval.allowSessionWorkspaceDir", { name: workspaceDirGrantName(classes[0]) });
     if (classes.every(isSSHGrantClass)) return t("approval.allowSessionSSH");
     if (classes.length === 1 && classes[0] === "inline-script") return t("approval.allowSessionInlineScript");
     return t("approval.allowSessionClass");
   });
-  // The gate keeps no session grant for an opaque command, so the card does
-  // not offer one (sessionGrantRefusal mirrors internal/runner/approval_grants.go).
+  // The gate keeps no session grant for an opaque command or an ungrantable
+  // external edit, so the card does not offer one.
+  const externalEditOnceOnly = createMemo(
+    () => !patchReason() && Boolean(externalEditScope()) && sessionClasses().length === 0
+  );
   const grantUnavailable = createMemo(
-    () => oneTimePathScope() || (sessionClasses().length === 0 && sessionGrantRefusal(props.request) === "opaque")
+    () =>
+      oneTimePathScope() ||
+      externalEditOnceOnly() ||
+      (sessionClasses().length === 0 && sessionGrantRefusal(props.request) === "opaque")
   );
   const grantUnavailableHint = createMemo(() => {
     if (oneTimePathScope()) return t("approval.sessionGrantUnavailablePathScope");
     const perm = props.request.permission;
     if (sessionClasses().length > 0 || perm === "doom_loop" || perm === "hoxi_computer") return "";
+    if (externalEditOnceOnly()) return t("approval.sessionGrantUnavailableExternalEdit");
     if (isDestructive() || patchReason() || perm === "hoxi_schedule") return t("approval.sessionGrantUnavailableRisk");
     return grantUnavailable() ? t("approval.sessionGrantUnavailableOpaque") : "";
   });
@@ -618,6 +647,14 @@ export default function ApprovalGateCard(props: {
         <Show when={sessionClasses().length > 1 && sessionClasses().every(isFileGrantClass)}>
           <div class="w-full break-all text-xs text-[var(--text-secondary)]">
             {t("approval.sessionFileScope")}<ul><For each={sessionClasses()}>{(cls) => <li>{grantClassLabel(cls)}</li>}</For></ul>
+          </div>
+        </Show>
+        <Show when={sessionClasses().length > 0 && sessionClasses().every(isWorkspaceDirGrantClass)}>
+          <div class="w-full break-all text-xs text-[var(--text-secondary)]">
+            {t("approval.sessionWorkspaceDirScope")}
+            <ul class="mt-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+              <For each={sessionClasses()}>{(cls) => <li>{workspaceDirGrantPath(cls)}</li>}</For>
+            </ul>
           </div>
         </Show>
         <Show

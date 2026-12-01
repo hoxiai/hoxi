@@ -420,5 +420,19 @@ export function explainPermissionRequest(input, options = {}) {
     }
   }
 
+  const extEditScope = typeof meta.externalEditScope === "string" ? meta.externalEditScope.trim() : "";
+  if (extEditScope === "isolated_workspace_folder") {
+    return { code: "external_workspace_folder_edit", severity: "warn" };
+  }
+  if (extEditScope === "isolated") {
+    return { code: "external_worktree_edit", severity: "warn" };
+  }
+  if (extEditScope === "local") {
+    return { code: "external_workspace_edit", severity: "warn" };
+  }
+  if (meta.externalDirectory === true && (EDIT_PERMISSIONS.has(perm) || (perm === "tool" && EDIT_PERMISSIONS.has(tool)))) {
+    return { code: "external_worktree_edit", severity: "warn" };
+  }
+
   return { code: "mode_policy", severity: "info" };
 }

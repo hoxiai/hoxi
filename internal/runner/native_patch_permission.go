@@ -14,9 +14,10 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 	if req.PatchBody == "" || len(req.PatchTargets) == 0 || len(req.PatchRealTargets) != len(req.PatchTargets) || rec.WorktreePath == "" {
 		return fmt.Errorf("apply_patch has no verified patch body or workspace targets")
 	}
-	_, roots := s.sessionWorkspaceRoots(rec)
+	_, roots, grantedWriteRoots := s.sessionWorkspaceRootsWithGrants(rec)
 	var external, protected, secret, policy string
 	grantableProtected := true
+	usedGrantedSibling := false
 	resolved := make([]string, len(req.PatchTargets))
 	for i, target := range req.PatchTargets {
 		real, ok := resolvePathWithSymlinks(target, 0)
@@ -38,6 +39,8 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 		}
 		if !inRoot {
 			external = target
+		} else if _, viaGrant := matchSessionRoot(grantedWriteRoots, real); viaGrant {
+			usedGrantedSibling = true
 		}
 		switch {
 		case isSecretFilePath(target) || isSecretFilePath(real):
@@ -46,7 +49,9 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 			protected = target
 			grantableProtected = grantableProtected && inRoot && isProtectedWorktreePath(root, target) && !isSensitiveExternalReadPath(real)
 		case inRoot:
-			if !s.policyApprovesRootEdit(root, target) || (real != target && !s.policyApprovesRootEdit(realRoot, real)) {
+			if !s.policyApprovesRootEdit(realRoot, real) {
+				policy = target
+			} else if _, okLex := relWithinBase(root, target); okLex && !s.policyApprovesRootEdit(root, target) {
 				policy = target
 			}
 		}
@@ -66,6 +71,18 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 	default:
 		if ok, leaseReason := s.acquireNativeSubagentFileLeases(r.Context(), rec.ID, cred.subagentSessionID, req.PatchTargets); !ok {
 			return fmt.Errorf("%s", leaseReason)
+		}
+		if usedGrantedSibling {
+			s.recordRunnerApprovalAudit(cred, map[string]interface{}{
+				"id":         runnerPermissionID + randomHex(12),
+				"permission": "edit",
+				"patterns":   req.PatchTargets,
+				"metadata": map[string]interface{}{
+					"source": string(RuntimeNative),
+					"tool":   "apply_patch",
+					"cwd":    rec.WorktreePath,
+				},
+			}, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		}
 		return nil
 	}
@@ -88,10 +105,16 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 	if external != "" {
 		meta["externalDirectory"] = true
 		if reason == "patch_external" {
-			if rec.SandboxModeValue() == "worktree" || isIsolatedWorktree(rec.WorktreePath) {
+			if isIsolatedSessionRecord(rec) {
 				meta["patchWorkspace"] = "isolated"
+				extScope, sibRoot := s.externalEditScopeMetadata(rec, "", req.PatchTargets)
+				meta["externalEditScope"] = extScope
+				if sibRoot != "" {
+					meta["workspaceFolderRoot"] = sibRoot
+				}
 			} else if !rec.HasPathScope() {
 				meta["patchWorkspace"] = "local"
+				meta["externalEditScope"] = "local"
 			}
 		}
 	}
@@ -118,6 +141,8 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 			return nil
 		}
 		annotateGrantClasses(item, rec.WorktreePath)
+	} else if reason == "patch_external" && !req.ForceAsk && secret == "" && protected == "" {
+		s.annotateWorkspaceWriteGrantClasses(rec, item)
 	}
 	answer := s.awaitReply(r, cred, id, item)
 	if answer.Reply != "once" && answer.Reply != "always" {

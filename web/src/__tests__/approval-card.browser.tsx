@@ -215,6 +215,91 @@ export async function runBrowserTest(): Promise<string[]> {
   dispose(); multi.remove();
   results.push("multi-file grant shows count and exact scope");
 
+  // Isolated worktree edit to configured sibling workspace folder offers workspace-dir session grant
+  const sibEl = document.createElement("div");
+  document.body.appendChild(sibEl);
+  const sibRoot = "/Users/hugh/code/hoxi/shopark";
+  const disposeSib = render(() => <ApprovalGateCard request={{
+    id: "per_rnr_sib_edit",
+    sessionID: "ses_patch",
+    permission: "tool",
+    patterns: ["edit"],
+    always: ["edit"],
+    metadata: {
+      tool: "edit",
+      externalDirectory: true,
+      externalEditScope: "isolated_workspace_folder",
+      workspaceFolderRoot: sibRoot,
+      filepath: `${sibRoot}/admin/src/hooks/useUser.ts`,
+      args: JSON.stringify({ filePath: `${sibRoot}/admin/src/hooks/useUser.ts`, oldString: "a", newString: "b" }, null, 2),
+      hoxiGrantClasses: [`workspace-dir:${sibRoot}`],
+    },
+  }} />, sibEl);
+  await frame();
+  check(sibEl.textContent?.includes(t("approval.reasonExternalWorkspaceFolderEdit")), "missing isolated sibling edit reason");
+  check(buttonLabels(sibEl).includes(t("approval.allowSessionWorkspaceDir", { name: "shopark" })), "missing workspace-dir grant button");
+  check(!buttonLabels(sibEl).includes(t("approval.allowSessionToolCall")), "must not show broken exact-call always button");
+  check(Array.from(sibEl.querySelectorAll("li")).some((row) => row.textContent?.includes(sibRoot)), "missing workspace-dir scope path");
+  disposeSib(); sibEl.remove();
+  results.push("isolated sibling workspace edit offers workspace-dir session grant");
+
+  // Isolated worktree edit outside configured workspace folders offers once-only with clear reason
+  const outEl = document.createElement("div");
+  document.body.appendChild(outEl);
+  const disposeOut = render(() => <ApprovalGateCard request={{
+    id: "per_rnr_out_edit",
+    sessionID: "ses_patch",
+    permission: "tool",
+    patterns: ["edit"],
+    always: ["edit"],
+    metadata: {
+      tool: "edit",
+      externalDirectory: true,
+      externalEditScope: "isolated",
+      filepath: "/outside/file.ts",
+      args: JSON.stringify({ filePath: "/outside/file.ts", oldString: "a", newString: "b" }, null, 2),
+    },
+  }} />, outEl);
+  await frame();
+  check(outEl.textContent?.includes(t("approval.reasonExternalWorktreeEdit")), "missing isolated outside edit reason");
+  check(outEl.textContent?.includes(t("approval.sessionGrantUnavailableExternalEdit")), "missing once-only external edit hint");
+  check(!buttonLabels(outEl).includes(t("approval.allowSessionToolCall")), "outside edit must not offer exact-call always");
+  disposeOut(); outEl.remove();
+  results.push("isolated unconfigured external edit stays once-only without misleading always button");
+
+  // Isolated apply_patch targeting sibling workspace folder shows grant prompt only when Go offered classes
+  for (const grantable of [true, false]) {
+    const pEl = document.createElement("div");
+    document.body.appendChild(pEl);
+    const disposeP = render(() => <ApprovalGateCard request={{
+      id: grantable ? "per_rnr_sib_patch_yes" : "per_rnr_sib_patch_no",
+      sessionID: "ses_patch",
+      permission: "edit",
+      patterns: [`${sibRoot}/a.ts`],
+      always: [],
+      metadata: {
+        tool: "apply_patch",
+        nativePatchReason: "patch_external",
+        patchWorkspace: "isolated",
+        externalEditScope: "isolated_workspace_folder",
+        filepath: `${sibRoot}/a.ts`,
+        args: { patch: "*** Update File: a.ts\n" },
+        ...(grantable ? { hoxiGrantClasses: [`workspace-dir:${sibRoot}`] } : {}),
+      },
+    }} />, pEl);
+    await frame();
+    if (grantable) {
+      check(pEl.textContent?.includes(t("approval.patchOutsideWorktreeWorkspaceFolder")), "grantable sibling patch missing grantable reason");
+      check(buttonLabels(pEl).includes(t("approval.allowSessionWorkspaceDir", { name: "shopark" })), "grantable sibling patch missing grant button");
+    } else {
+      check(pEl.textContent?.includes(t("approval.reasonExternalWorkspaceFolderEdit")), "non-grantable sibling patch missing accurate reason");
+      check(!pEl.textContent?.includes(t("approval.patchOutsideWorktreeWorkspaceFolder")), "non-grantable sibling patch must not promise grant button below");
+      check(!buttonLabels(pEl).includes(t("approval.allowSessionWorkspaceDir", { name: "shopark" })), "non-grantable sibling patch must not show grant button");
+    }
+    disposeP(); pEl.remove();
+  }
+  results.push("isolated sibling apply_patch adapts reason copy to grant availability");
+
   // QuickApprovalPopover: in-place background review without leaving active session
   const anchor = document.createElement("button");
   anchor.textContent = "Pending Approvals Anchor";

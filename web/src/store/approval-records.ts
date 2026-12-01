@@ -26,12 +26,29 @@ export function grantableClasses(req: Partial<PermissionRequest> & Record<string
 }
 
 const FILE_GRANT_PREFIX = "file:";
+const WORKSPACE_DIR_GRANT_PREFIX = "workspace-dir:";
 const SSH_HOST_GRANT_PREFIX = "ssh:";
 const SSH_PROFILE_GRANT_PREFIX = "ssh-profile:";
 
 /** A grant for one exact protected file (internal/runner/shellpolicy/file_grants.go). */
 export function isFileGrantClass(cls: string): boolean {
   return cls.startsWith(FILE_GRANT_PREFIX) && cls.length > FILE_GRANT_PREFIX.length;
+}
+
+/** A session grant allowing routine edits inside one configured sibling workspace folder. */
+export function isWorkspaceDirGrantClass(cls: string): boolean {
+  return cls.startsWith(WORKSPACE_DIR_GRANT_PREFIX) && cls.length > WORKSPACE_DIR_GRANT_PREFIX.length;
+}
+
+export function workspaceDirGrantPath(cls: string): string {
+  return isWorkspaceDirGrantClass(cls) ? cls.slice(WORKSPACE_DIR_GRANT_PREFIX.length) : "";
+}
+
+export function workspaceDirGrantName(cls: string): string {
+  const dir = workspaceDirGrantPath(cls).replace(/[\\/]+$/, "");
+  if (!dir) return "";
+  const parts = dir.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || dir;
 }
 
 /** A session grant for one remote SSH host or named hoxi_data SSH profile. */
@@ -45,6 +62,9 @@ export function isSSHGrantClass(cls: string): boolean {
 export function grantClassLabel(cls: string): string {
   if (isFileGrantClass(cls)) {
     return t("approval.grantClassFileEdit", { path: cls.slice(FILE_GRANT_PREFIX.length) });
+  }
+  if (isWorkspaceDirGrantClass(cls)) {
+    return t("approval.grantClassWorkspaceDir", { path: workspaceDirGrantPath(cls) });
   }
   if (cls.startsWith(SSH_HOST_GRANT_PREFIX) && cls.length > SSH_HOST_GRANT_PREFIX.length) {
     return t("approval.grantClassSSHHost", { host: cls.slice(SSH_HOST_GRANT_PREFIX.length) });

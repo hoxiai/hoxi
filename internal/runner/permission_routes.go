@@ -355,7 +355,7 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 				}
 			}
 		}
-		classes, problem := grantClassesForReply(source, body.Reply, pa.req, grantDir)
+		classes, problem := s.grantClassesForSessionReply(source, body.Reply, pa.req, pa.sid, grantDir)
 		if problem != "" {
 			status := http.StatusBadRequest
 			if isRemoteApprovalSource(source) {
@@ -382,22 +382,20 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	select {
-	case pa.reply <- reply:
+	if s.gate.deliverReplyWithClassGrants(pa, reply, granted, source) {
 		if len(granted) > 0 {
-			s.gate.addClassGrants(pa.sid, granted, source)
 			go s.reconcilePendingApprovals()
 		}
 		if clientReqID != "" && s.ledger != nil {
 			s.ledger.completeRequest(RequestKindPermissionReply, id, pa.sid, clientReqID, permDigest, http.StatusOK, []byte("true\n"), permMeta)
 		}
 		writeJSON(w, http.StatusOK, true)
-	default:
-		if clientReqID != "" && s.ledger != nil {
-			s.ledger.abortUncommittedRequest(RequestKindPermissionReply, id, clientReqID)
-		}
-		writeCodedRunnerError(w, http.StatusConflict, ErrCodeAlreadyAnswered, "permission request already answered", clientReqID)
+		return
 	}
+	if clientReqID != "" && s.ledger != nil {
+		s.ledger.abortUncommittedRequest(RequestKindPermissionReply, id, clientReqID)
+	}
+	writeCodedRunnerError(w, http.StatusConflict, ErrCodeAlreadyAnswered, "permission request already answered", clientReqID)
 }
 
 func (s *Service) isSessionBusy(sessionID string) bool {

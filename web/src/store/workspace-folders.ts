@@ -657,10 +657,19 @@ export function workspaceFoldersForDir(dir: string): WorkspaceFolder[] {
   const cleaned = normalizeFolderPath(dir);
   const profile = findWorkspaceProfileByDir(cleaned);
   if (profile && profile.folders.length > 0) {
-    if (cleaned && stripWorktreePath(cleaned) !== cleaned) {
-      return profile.folders.map((f) =>
-        f.isPrimary ? { ...f, path: cleaned } : f
+    const stripped = cleaned ? stripWorktreePath(cleaned) : "";
+    if (cleaned && stripped && stripped !== cleaned) {
+      const hasExactMatch = profile.folders.some(
+        (f) => normalizeFolderPath(f.path) === stripped
       );
+      return profile.folders.map((f) => {
+        const matchesWorktreeBase = hasExactMatch
+          ? normalizeFolderPath(f.path) === stripped
+          : f.isPrimary;
+        return matchesWorktreeBase
+          ? { ...f, path: cleaned, isPrimary: true }
+          : { ...f, isPrimary: false };
+      });
     }
     return profile.folders;
   }
@@ -688,13 +697,33 @@ export function buildWorkspaceFoldersSystemPrompt(
 ): string | undefined {
   const primary = folders.find((f) => f.isPrimary) ?? folders[0];
   if (!primary?.path || isInvalidProjectPath(primary.path)) return undefined;
-  const additional = folders.filter(
-    (f) => normalizeFolderPath(f.path) !== normalizeFolderPath(primary.path)
-  );
+  const primaryNorm = normalizeFolderPath(primary.path);
+  const isolatedBase = stripWorktreePath(primaryNorm);
+  const isIsolatedWorktree = Boolean(isolatedBase && isolatedBase !== primaryNorm);
+  const additional = folders.filter((f) => {
+    const norm = normalizeFolderPath(f.path);
+    return norm !== primaryNorm && (!isIsolatedWorktree || norm !== isolatedBase);
+  });
   if (additional.length === 0) {
+    if (isIsolatedWorktree) {
+      return [
+        "Workspace context for this session:",
+        `- Primary folder (isolated Git worktree / default working directory): ${JSON.stringify(primary.path)}`,
+        "Always read and edit files for this repository inside the isolated worktree path above, not its base checkout outside the worktree.",
+      ].join("\n");
+    }
     return [
       "Workspace context for this session:",
       `- Primary folder (default working directory): ${JSON.stringify(primary.path)}`,
+    ].join("\n");
+  }
+  if (isIsolatedWorktree) {
+    return [
+      "Workspace context for this session:",
+      `- Primary folder (isolated Git worktree / default working directory): ${JSON.stringify(primary.path)}`,
+      ...additional.map((f) => `- Additional workspace folder (live checkout outside worktree): ${JSON.stringify(f.path)}`),
+      "Edit files for the primary repository inside the isolated worktree path above, not its base checkout.",
+      "Additional workspace folders are in scope for reading; editing them writes directly to their live checkouts outside the isolated worktree and requires one-time session approval from the user before subsequent edits in that folder proceed automatically.",
     ].join("\n");
   }
   return [

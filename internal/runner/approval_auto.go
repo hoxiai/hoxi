@@ -551,7 +551,8 @@ func (s *Service) reconcilePendingApprovals() {
 			continue
 		}
 		dir, isolated := s.sessionIsolated(pa.sid)
-		if effRec, ok := s.effectiveSessionRecord(pa.sid); ok {
+		effRec, hasEffRec := s.effectiveSessionRecord(pa.sid)
+		if hasEffRec {
 			if reason, denied := sessionOpenCodeDeniedToolReason(effRec, pa.req); denied {
 				select {
 				case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
@@ -613,10 +614,13 @@ func (s *Service) reconcilePendingApprovals() {
 			}
 		}
 		source := ""
+		extEdit := isExternalEditPermissionItem(pa.req)
 		switch {
-		case s.policyApprovesIsolated(pa.req, dir, isolated):
+		case !extEdit && s.policyApprovesIsolated(pa.req, dir, isolated):
 			source = approvalSourcePolicy
-		case s.runnerShellGrantApproves(pa.req, pa.sid, dir), s.classGrantApproves(pa.req, pa.sid, dir):
+		case s.runnerShellGrantApproves(pa.req, pa.sid, dir),
+			s.classGrantApproves(pa.req, pa.sid, dir),
+			hasEffRec && s.workspaceDirGrantApproves(effRec, pa.req):
 			source = grantSourceSession
 		default:
 			continue
