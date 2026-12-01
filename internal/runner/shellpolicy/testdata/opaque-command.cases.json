@@ -2405,5 +2405,45 @@
     "opaque": true,
     "autoOpaque": true,
     "trustedOpaque": false
+  },
+  {
+    "command": "for d in . site/themes/shopark plugins/app/Saas; do if [ -d \"$d/.git\" ]; then git -C \"$d\" status -sb; fi; done\nif [ -d \"../apay/.git\" ]; then git -C ../apay status -sb; fi",
+    "opaque": false
+  },
+  {
+    "command": "for d in . sub; do if [[ -d \"$d/.git\" || -f \"$d/.git\" ]]; then git -C \"$d\" status -sb; fi; done",
+    "opaque": false
+  },
+  {
+    "command": "X=sub; if [ -d \"$X/.git\" ]; then git -C \"$X\" status -sb; fi",
+    "opaque": false
+  },
+  {
+    "command": "X=sub; [ -d \"$X/.git\" ] > .git/config",
+    "opaque": true
+  },
+  {
+    "command": "X=sub; [ -d \"$X/.git\" ] && echo hi > \"$X/.git/hooks/pre-commit\"",
+    "opaque": true
+  },
+  {
+    "command": "X=/etc; [ -d \"$X/.git\" ]",
+    "opaque": true
+  },
+  {
+    "command": "X=.hoxi/..; [ -d \"$X/.git\" ]",
+    "opaque": true
+  },
+  {
+    "command": "X=sub; [ -d \"$X/.git/hooks\" ]",
+    "opaque": true
+  },
+  {
+    "command": "X=sub; [ -d \"$X/.git\" -a -f \"$X/.env\" ]",
+    "opaque": true
+  },
+  {
+    "command": "D=.git; if [ -d \"$D\" ]; then echo ok; fi",
+    "opaque": true
   }
 ]

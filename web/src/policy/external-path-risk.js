@@ -195,7 +195,7 @@ export function isSecretPath(rawPath) {
   return SENSITIVE_PATH_FRAGMENTS.some((p) => `/${normalized}/`.includes(p));
 }
 
-function stripWorktreePrefix(slash) {
+export function stripWorktreePrefix(slash) {
   const marker = "/.hoxi/worktrees/";
   const idx = slash.lastIndexOf(marker);
   if (idx !== -1) {

@@ -572,14 +572,7 @@ func constResultIsSecret(command string, bindings map[string]constVal) bool {
 			return true
 		}
 	}
-	for _, seg := range splitConstSegments(command) {
-		for _, w := range shellWords(seg.text(command)) {
-			if constPathSecret(w) {
-				return true
-			}
-		}
-	}
-	return false
+	return constSegmentsHaveSecret(command, splitConstSegments(command))
 }
 
 func rebindNames(seg string) []string {

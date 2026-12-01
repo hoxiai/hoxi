@@ -6,6 +6,7 @@ import { isSecretPath } from "./external-path-risk.js";
 import { unwrapCommandPrefixes as unwrapPrefixes } from "./command-wrappers.js";
 import {
   commandRebindsTMPDIR,
+  constSegmentsHaveSecret,
   containsMktempPlaceholder,
   isFilterFlagBraceList,
   isHarmlessSet,
@@ -518,12 +519,7 @@ function constResultIsSecret(command, bound) {
   for (const v of bound.values()) {
     if (v.secret || (!v.valueSub && pathSecret(v.text))) return true;
   }
-  for (const seg of splitConstSegments(command)) {
-    for (const w of shellWordsOf(command.slice(seg.start, seg.end))) {
-      if (pathSecret(w)) return true;
-    }
-  }
-  return false;
+  return constSegmentsHaveSecret(command, splitConstSegments(command), { shellWords: shellWordsOf, pathSecret });
 }
 
 function readDollarName(s, i) {

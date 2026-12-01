@@ -1,6 +1,7 @@
 // Safe shell idioms that reduce false-positive prompts without weakening hard
 // security floors. Mirrors internal/runner/shellpolicy/opaque_idioms.go.
-import { isProtectedPath, isProtectedShellReadPath, isSecretPath, isSensitiveExternalPath } from "./external-path-risk.js";
+import { isProtectedPath, isProtectedShellReadPath, isSecretPath, isSensitiveExternalPath, isSensitiveExternalReadPath, stripWorktreePrefix } from "./external-path-risk.js";
+import { cleanPolicyPath, isWindowsDriveAbs, isWindowsDriveRoot } from "./policy-paths.js";
 import { scanShellWordSpans } from "./command-data-args.js";
 
 export const MKTEMP_PLACEHOLDER_PREFIX = "__hoxi_mktemp_";
@@ -38,6 +39,8 @@ const DEV_NULL_WORD_RE = /^(?:\d*|&)>>?\/dev\/null$/;
 const DUP_STREAM_WORD_RE = /^\d*>&[12]$/;
 const REDIRECT_WORD_RE = /^(?:\d*|&)>>?$/;
 const MAX_PATH_BRACE_ITEMS = 64;
+const GIT_MARKER_TEST_FLAGS = new Set(["-d", "-e", "-f", "-L", "-h", "-s"]);
+const GIT_MARKER_TEST_BOOL_PREV = new Set(["!", "-a", "-o", "(", "\\(", "&&", "||"]);
 
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
@@ -595,4 +598,135 @@ export function unwrapTopLevelSingleQuotedShellC(s, allow, deps) {
   if (quote || parenDepth !== 0) return s;
   flush(s.length, false);
   return out;
+}
+
+function stripConstNullRedirects(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (DEV_NULL_WORD_RE.test(w) || DUP_STREAM_WORD_RE.test(w)) continue;
+    if (REDIRECT_WORD_RE.test(w) && i + 1 < words.length && words[i + 1] === "/dev/null") {
+      i++;
+      continue;
+    }
+    if (w.includes("<") || w.includes(">")) return null;
+    out.push(w);
+  }
+  return out;
+}
+
+function stripLeadingKeywords(words) {
+  let i = 0;
+  while (i < words.length && SHELL_KEYWORDS.has(words[i])) i++;
+  return words.slice(i);
+}
+
+function isSafeGitMarkerPath(raw) {
+  const p = String(raw ?? "").trim();
+  if (!p || /[\x00\r\n$`*?[]/.test(p)) return false;
+  let slash;
+  if (isWindowsDriveAbs(p)) {
+    slash = p.replaceAll("\\", "/").replace(/\/+$/, "");
+  } else if (p.includes("\\")) {
+    return false;
+  } else {
+    slash = p.replace(/\/+$/, "");
+  }
+  const lower = slash.toLowerCase();
+  if ((lower !== ".git" && !lower.endsWith("/.git")) || lower === "/.git") return false;
+  if (isSecretPath(slash) || isSensitiveExternalReadPath(slash)) return false;
+  if (lower === ".git") return true;
+  const parent = slash.slice(0, slash.length - "/.git".length).replace(/\/+$/, "");
+  if (!parent || parent === "/" || parent === "~" || isWindowsDriveRoot(parent) || isWindowsDriveRoot(`${parent}/`)) return false;
+  if (isSecretPath(parent) || isSensitiveExternalPath(parent) || isSensitiveExternalPath(`${parent}/`) || isProtectedPath(parent)) return false;
+  for (const seg of stripWorktreePrefix(parent.toLowerCase()).split("/")) {
+    if (seg && seg !== "." && seg !== ".." && (isProtectedPath(seg) || isSecretPath(seg))) return false;
+  }
+  const cleaned = cleanPolicyPath(parent);
+  if (!cleaned || cleaned === "/" || cleaned === "~" || isWindowsDriveRoot(cleaned)) return false;
+  return !isSecretPath(cleaned) && !isSensitiveExternalPath(cleaned) && !isSensitiveExternalPath(`${cleaned}/`) && !isProtectedPath(cleaned);
+}
+
+function constWordsHaveSecret(words, pathSecret) {
+  return words.some((w) => pathSecret(w));
+}
+
+function constTestInnerHasSecret(inner, doubleBracket, pathSecret) {
+  for (const w of inner) {
+    if (w.includes("$") || w.includes("`") || w.includes("<") || w.includes(">") || w === "]]" || (!doubleBracket && w === "]")) {
+      return constWordsHaveSecret(inner, pathSecret);
+    }
+  }
+  for (let k = 0; k < inner.length; k++) {
+    const w = inner[k];
+    if (!pathSecret(w)) continue;
+    if (k > 0 && GIT_MARKER_TEST_FLAGS.has(inner[k - 1]) && isSafeGitMarkerPath(w) &&
+      (k === 1 || GIT_MARKER_TEST_BOOL_PREV.has(inner[k - 2]))) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function collectDoubleBracketTest(command, segs, start, firstRest, shellWords) {
+  const inner = [...firstRest];
+  for (let j = start; j + 1 < segs.length; j++) {
+    const sep = segs[j].next;
+    if (sep !== "&" && sep !== "|") return null;
+    inner.push(sep === "&" ? "&&" : "||");
+    const nextRaw = shellWords(command.slice(segs[j + 1].start, segs[j + 1].end));
+    if (nextRaw.length === 0) return null;
+    const closeIdx = nextRaw.indexOf("]]");
+    if (closeIdx >= 0) {
+      const tail = stripConstNullRedirects(nextRaw.slice(closeIdx + 1));
+      if (!tail || tail.length > 0) return null;
+      inner.push(...nextRaw.slice(0, closeIdx));
+      return { inner, endIdx: j + 1 };
+    }
+    if (!stripConstNullRedirects(nextRaw)) return null;
+    inner.push(...nextRaw);
+  }
+  return null;
+}
+
+export function constSegmentsHaveSecret(command, segs, { shellWords, pathSecret }) {
+  for (let i = 0; i < segs.length; i++) {
+    const rawWords = shellWords(command.slice(segs[i].start, segs[i].end));
+    const words = stripConstNullRedirects(rawWords);
+    if (!words) {
+      if (constWordsHaveSecret(rawWords, pathSecret)) return true;
+      continue;
+    }
+    const trimmed = stripLeadingKeywords(words);
+    if (trimmed.length === 0) continue;
+    if (trimmed[0] === "[") {
+      if (trimmed.length >= 3 && trimmed[trimmed.length - 1] === "]") {
+        if (constTestInnerHasSecret(trimmed.slice(1, -1), false, pathSecret)) return true;
+        continue;
+      }
+    } else if (trimmed[0] === "test") {
+      if (trimmed.length >= 2) {
+        if (constTestInnerHasSecret(trimmed.slice(1), false, pathSecret)) return true;
+        continue;
+      }
+    } else if (trimmed[0] === "[[") {
+      if (trimmed.length >= 3 && trimmed[trimmed.length - 1] === "]]") {
+        if (constTestInnerHasSecret(trimmed.slice(1, -1), true, pathSecret)) return true;
+        continue;
+      }
+      const collected = collectDoubleBracketTest(command, segs, i, trimmed.slice(1), shellWords);
+      if (collected) {
+        if (segs[i].before !== "" && segs[i].before !== ";" && segs[i].before !== "&" && segs[i].before !== "|") {
+          if (constWordsHaveSecret(rawWords, pathSecret)) return true;
+          continue;
+        }
+        i = collected.endIdx;
+        if (constTestInnerHasSecret(collected.inner, true, pathSecret)) return true;
+        continue;
+      }
+    }
+    if (constWordsHaveSecret(rawWords, pathSecret)) return true;
+  }
+  return false;
 }

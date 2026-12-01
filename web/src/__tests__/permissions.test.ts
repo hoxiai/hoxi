@@ -606,6 +606,20 @@ describe("session kind grant", () => {
     const jqEnvFile = explainPermissionRequest(bash("jq '.a' .env"));
     assertEqual(jqEnvFile.code, "secret_read");
     assertEqual(jqEnvFile.severity, "danger");
+
+    const multiRepoGitStatus = explainPermissionRequest(
+      bash(
+        `for d in . site/themes/shopark plugins/app/Saas; do if [ -d "$d/.git" ]; then git -C "$d" status -sb; fi; done\nif [ -d "../apay/.git" ]; then git -C ../apay status -sb; fi`
+      )
+    );
+    assertEqual(multiRepoGitStatus.code, "mode_policy");
+    assertEqual(multiRepoGitStatus.severity, "info");
+
+    const gitMarkerRedirectBypass = explainPermissionRequest(
+      bash(`for d in . sub; do [ -d "$d/.git" ] > .git/config; done`)
+    );
+    assertEqual(gitMarkerRedirectBypass.code, "protected_path");
+    assertEqual(gitMarkerRedirectBypass.severity, "danger");
   });
 
   it("sends grantClass only together with a one-time approval", async () => {
