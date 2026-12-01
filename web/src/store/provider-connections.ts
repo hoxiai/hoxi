@@ -80,6 +80,8 @@ export interface SaveCustomProviderInput {
   preserveExistingKey?: boolean;
   headers?: Record<string, string>;
   models: CustomProviderModelDraft[];
+  /** Persist config without switching the active session model unless it was removed. */
+  preserveSelection?: boolean;
 }
 
 function normalizeModelIDForProtocol(rawID: string, npm: string): string {
@@ -97,6 +99,8 @@ export async function connectProviderWithKey(opts: {
   baseURL?: string;
   customName?: string;
   customModelID?: string;
+  /** Persist without switching the active model unless no model is currently selected. */
+  preserveSelection?: boolean;
 }): Promise<void> {
   const pid = opts.providerID.trim();
   const key = opts.apiKey.trim();
@@ -155,7 +159,17 @@ export async function connectProviderWithKey(opts: {
   ]);
   void refreshMediaCapabilities();
 
-  if (normalizedCustomModelID) {
+  if (opts.preserveSelection) {
+    if (!workspace.selectedModel) {
+      const fallbackID =
+        normalizedCustomModelID ||
+        workspace.defaultModels[pid] ||
+        Object.keys(workspace.providers.find((p) => p.id === pid)?.models || {})[0];
+      if (fallbackID) {
+        selectProviderModelPreservingBusySession({ providerID: pid, modelID: fallbackID });
+      }
+    }
+  } else if (normalizedCustomModelID) {
     selectProviderModelPreservingBusySession({ providerID: pid, modelID: normalizedCustomModelID });
   } else if (!workspace.selectedModel) {
     const prov = workspace.providers.find((p) => p.id === pid);
@@ -306,7 +320,17 @@ export async function saveCustomProvider(input: SaveCustomProviderInput): Promis
 
   const primarySelectableID = firstChatModelID || firstSessionModelID;
   const cur = workspace.selectedModel;
-  if (primarySelectableID) {
+  if (input.preserveSelection) {
+    if (!cur && primarySelectableID) {
+      selectProviderModelPreservingBusySession({ providerID: pid, modelID: primarySelectableID });
+    } else if (cur?.providerID === pid && !nextModels[cur.modelID]) {
+      if (primarySelectableID) {
+        selectProviderModelPreservingBusySession({ providerID: pid, modelID: primarySelectableID });
+      } else {
+        reconcileSelectionAfterProviderDisconnect([pid]);
+      }
+    }
+  } else if (primarySelectableID) {
     if (!cur || cur.providerID === pid) {
       const targetModelID =
         cur?.providerID === pid && nextModels[cur.modelID] ? cur.modelID : primarySelectableID;

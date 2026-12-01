@@ -29,6 +29,7 @@
     "test:memory-bank": "node scripts/run-browser-test.mjs src/__tests__/memory-bank.browser.tsx",
     "test:composer-changes": "node scripts/run-browser-test.mjs src/__tests__/composer-changes.browser.tsx",
     "test:model-selector": "node scripts/run-browser-test.mjs src/__tests__/model-selector.browser.tsx",
+    "test:custom-endpoint-autosave": "node scripts/run-browser-test.mjs src/__tests__/custom-endpoint-autosave.browser.tsx",
     "test:task-overview": "node scripts/run-browser-test.mjs src/__tests__/task-overview.browser.tsx"
   },
   "dependencies": {

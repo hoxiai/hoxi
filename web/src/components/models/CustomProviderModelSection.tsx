@@ -21,7 +21,9 @@ import type {
 import { t } from "../../i18n";
 import { AddCustomModelModal } from "./AddCustomModelModal";
 import { FetchedModelsModal } from "./FetchedModelsModal";
-import type { ModelProbeResult } from "./custom-endpoint-helpers";
+import type { ModelAutoSaveState, ModelProbeResult } from "./custom-endpoint-helpers";
+
+export type ModelMutationMode = "immediate" | "debounced-toggle" | "debounced-text";
 
 interface CustomProviderModelSectionProps {
   models: Accessor<CustomProviderModelDraft[]>;
@@ -35,17 +37,27 @@ interface CustomProviderModelSectionProps {
     modelID: string
   ) => Promise<{ ok: boolean; latencyMs?: number; error?: string }> | void;
   readOnly?: Accessor<boolean>;
+  onModelsMutated?: (mode: ModelMutationMode) => void;
+  autoSaveStatus?: Accessor<ModelAutoSaveState>;
+  onRetryAutoSave?: () => void;
+  isDraftProvider?: Accessor<boolean>;
 }
 
 export default function CustomProviderModelSection(props: CustomProviderModelSectionProps) {
   const [addModalOpen, setAddModalOpen] = createSignal(false);
 
-  const updateModelRow = (idx: number, patch: Partial<CustomProviderModelDraft>) => {
+  const updateModelRow = (
+    idx: number,
+    patch: Partial<CustomProviderModelDraft>,
+    mode: ModelMutationMode = "debounced-toggle"
+  ) => {
     props.setModels((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
+    props.onModelsMutated?.(mode);
   };
 
   const removeModelRow = (idx: number) => {
     props.setModels((prev) => prev.filter((_, i) => i !== idx));
+    props.onModelsMutated?.("immediate");
   };
 
   const toggleImageTagForRow = (
@@ -74,6 +86,7 @@ export default function CustomProviderModelSection(props: CustomProviderModelSec
           : { ...m, reasoning: nextVal }
       )
     );
+    props.onModelsMutated?.("debounced-toggle");
   };
 
   return (
@@ -85,13 +98,72 @@ export default function CustomProviderModelSection(props: CustomProviderModelSec
         setFetchedModels={props.setFetchedModels}
         modelProbes={props.modelProbes}
         onProbeModel={props.onProbeModel}
+        onModelsCommitted={() => props.onModelsMutated?.("immediate")}
+        autoSaveStatus={props.autoSaveStatus}
+        onRetryAutoSave={props.onRetryAutoSave}
       />
 
       <div class="space-y-2">
         <div class="flex items-center justify-between">
-          <label class="text-[12px] font-semibold text-[var(--text-primary)]">
-            {t("models.modelsListTitle")} ({props.models().filter((m) => m.id.trim()).length})
-          </label>
+          <div class="flex items-center gap-2 min-w-0 flex-wrap">
+            <label class="text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
+              {t("models.modelsListTitle")} ({props.models().filter((m) => m.id.trim()).length})
+            </label>
+            <Show when={props.autoSaveStatus?.().state === "saving"}>
+              <span class="inline-flex items-center gap-1 rounded-md bg-[var(--bg-inset)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
+                <LoaderCircle size={11} class="animate-spin" />
+                {t("models.autoSaving")}
+              </span>
+            </Show>
+            <Show when={props.autoSaveStatus?.().state === "saved"}>
+              <span class="inline-flex items-center gap-1 rounded-md bg-[var(--ok-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ok-text)]">
+                <Check size={11} />
+                {t("models.autoSaved")}
+              </span>
+            </Show>
+            <Show when={props.autoSaveStatus?.().state === "pending-connection"}>
+              <span class="inline-flex items-center gap-1 rounded-md border border-[var(--warn-border)] bg-[var(--warn-surface)] px-1.5 py-0.5 text-[11px] text-[var(--warn-text)]">
+                {t("models.pendingSaveConnectionChanges")}
+              </span>
+            </Show>
+            <Show when={props.autoSaveStatus?.().state === "pending-empty"}>
+              <span class="inline-flex items-center gap-1 rounded-md border border-[var(--warn-border)] bg-[var(--warn-surface)] px-1.5 py-0.5 text-[11px] text-[var(--warn-text)]">
+                {t("models.atLeastOneModelRequired")}
+              </span>
+            </Show>
+            <Show when={props.autoSaveStatus?.().state === "error"}>
+              <span
+                title={
+                  props.autoSaveStatus?.().state === "error"
+                    ? (props.autoSaveStatus!() as { state: "error"; message: string }).message
+                    : undefined
+                }
+                class="inline-flex items-center gap-1.5 rounded-md border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-0.5 text-[11px] text-[var(--danger-text)]"
+              >
+                <AlertCircle size={11} />
+                <span>{t("models.autoSaveFailed")}</span>
+                <Show when={props.onRetryAutoSave}>
+                  <button
+                    type="button"
+                    onClick={() => props.onRetryAutoSave?.()}
+                    class="underline hover:opacity-80 cursor-pointer"
+                  >
+                    {t("common.retry")}
+                  </button>
+                </Show>
+              </span>
+            </Show>
+            <Show
+              when={
+                props.isDraftProvider?.() &&
+                props.models().some((m) => m.id.trim().length > 0)
+              }
+            >
+              <span class="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]">
+                {t("models.unsavedDraftBadge")}
+              </span>
+            </Show>
+          </div>
           <Show when={!props.readOnly?.()}>
             <div class="flex items-center gap-2">
               <Show when={props.models().length > 0}>
@@ -165,10 +237,14 @@ export default function CustomProviderModelSection(props: CustomProviderModelSec
                         onInput={(e) => {
                           const val = e.currentTarget.value;
                           const cur = row();
-                          updateModelRow(idx, {
-                            id: val,
-                            ...(cur.name === "" || cur.name === cur.id ? { name: val } : {}),
-                          });
+                          updateModelRow(
+                            idx,
+                            {
+                              id: val,
+                              ...(cur.name === "" || cur.name === cur.id ? { name: val } : {}),
+                            },
+                            "debounced-text"
+                          );
                         }}
                         class="flex-1 min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 font-mono text-[12px] text-[var(--text-primary)] disabled:opacity-60 outline-none focus:border-[var(--accent-primary)] selectable-text"
                       />
@@ -180,7 +256,9 @@ export default function CustomProviderModelSection(props: CustomProviderModelSec
                         spellcheck={false}
                         placeholder={t("models.modelName")}
                         value={row().name}
-                        onInput={(e) => updateModelRow(idx, { name: e.currentTarget.value })}
+                        onInput={(e) =>
+                          updateModelRow(idx, { name: e.currentTarget.value }, "debounced-text")
+                        }
                         class="w-[140px] shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] disabled:opacity-60 outline-none focus:border-[var(--accent-primary)] selectable-text"
                       />
                       <select
@@ -346,6 +424,9 @@ export default function CustomProviderModelSection(props: CustomProviderModelSec
         models={props.models}
         setModels={props.setModels}
         onProbeModel={props.onProbeModel}
+        onModelsCommitted={() => props.onModelsMutated?.("immediate")}
+        autoSaveStatus={props.autoSaveStatus}
+        onRetryAutoSave={props.onRetryAutoSave}
       />
 
       <Show when={!props.readOnly?.() || props.headers().length > 0}>

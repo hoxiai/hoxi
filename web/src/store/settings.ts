@@ -403,8 +403,54 @@ export function openProviderModal(
 export function openHandoffModal() { setWorkspace("handoffModalOpen", true); }
 export function closeHandoffModal() { setWorkspace("handoffModalOpen", false); }
 
+type SettingsNavigationGuard = (proceed: () => void) => boolean;
+
+let settingsNavigationGuard: SettingsNavigationGuard | null = null;
+
+/**
+ * Registers a before-leave guard for the active settings view.
+ * Returning true permits navigation immediately; returning false defers it
+ * until the guard invokes `proceed()`.
+ */
+export function registerSettingsNavigationGuard(guard: SettingsNavigationGuard): () => void {
+  settingsNavigationGuard = guard;
+  return () => {
+    if (settingsNavigationGuard === guard) {
+      settingsNavigationGuard = null;
+    }
+  };
+}
+
 export function closeSettingsModal() {
   setAppSettings("modalOpen", false);
+}
+
+export function requestCloseSettingsModal() {
+  if (!appSettings.modalOpen) return;
+  if (settingsNavigationGuard && !settingsNavigationGuard(closeSettingsModal)) {
+    return;
+  }
+  closeSettingsModal();
+}
+
+export function requestSettingsTab(
+  tab: SettingsTab,
+  editProviderID: string | null = null
+) {
+  const resolvedTab: SettingsTab = tab === "terminal" ? "general" : tab;
+  const targetEditID = resolvedTab === "custom" ? editProviderID : null;
+  if (
+    appSettings.modalOpen &&
+    appSettings.activeTab === resolvedTab &&
+    workspace.editingProviderID === targetEditID
+  ) {
+    return;
+  }
+  const proceed = () => openSettingsModal(tab, editProviderID);
+  if (appSettings.modalOpen && settingsNavigationGuard && !settingsNavigationGuard(proceed)) {
+    return;
+  }
+  proceed();
 }
 
 export function updateAppSetting<K extends keyof PersistedSettings>(

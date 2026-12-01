@@ -1,6 +1,15 @@
 // web/src/components/models/CustomEndpointTab.tsx
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { ArrowLeft, Check, Eye, EyeOff, LoaderCircle, Lock, Plus, RefreshCw } from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import {
+  ArrowLeft,
+  Check,
+  Eye,
+  EyeOff,
+  LoaderCircle,
+  Lock,
+  Plus,
+  RefreshCw,
+} from "lucide-solid";
 import { hoxiAPI } from "../../services/api";
 import {
   disconnectProvider,
@@ -9,23 +18,35 @@ import {
   MASKED_SECRET,
   openProviderModal,
   probeProviderModel,
+  registerSettingsNavigationGuard,
   resolveOfficialGatewayBaseURL,
   saveCustomProvider,
   setWorkspace,
   workspace,
   type CustomProviderModelDraft,
   type FetchedCustomModelItem,
+  type SaveCustomProviderInput,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
-import CustomProviderModelSection from "./CustomProviderModelSection";
+import CustomProviderModelSection, { type ModelMutationMode } from "./CustomProviderModelSection";
+import CustomEndpointUnsavedDialog from "./CustomEndpointUnsavedDialog";
 import ProviderQualityCard from "./ProviderQualityCard";
 import ProviderDisconnectButton from "./provider-disconnect-button";
 import {
+  buildCustomProviderBaseline,
+  buildHeadersMap,
+  createModelAutoSaver,
+  CUSTOM_PROVIDER_ID_RE,
+  CUSTOM_PROVIDER_URL_RE,
   extractCustomProviderFormState,
   inferProviderNpmFromEndpoint,
   listExistingCustomProviders,
   PROVIDER_VARIANTS,
+  serializeConnectionFields,
+  serializeModelDrafts,
+  type CustomProviderBaseline,
+  type ModelAutoSaveState,
   type ModelProbeResult,
 } from "./custom-endpoint-helpers";
 
@@ -48,6 +69,11 @@ export default function CustomEndpointTab() {
   const [saving, setSaving] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
   const [feedback, setFeedback] = createSignal<{ ok: boolean; text: string } | null>(null);
+  const [savedBaseline, setSavedBaseline] = createSignal<CustomProviderBaseline>(
+    buildCustomProviderBaseline(extractCustomProviderFormState(null))
+  );
+  const [autoSaveStatus, setAutoSaveStatus] = createSignal<ModelAutoSaveState>({ state: "idle" });
+  const [pendingLeaveAction, setPendingLeaveAction] = createSignal<(() => void) | null>(null);
 
   const existingCustomProviders = createMemo(() => listExistingCustomProviders());
 
@@ -56,13 +82,130 @@ export default function CustomEndpointTab() {
     Boolean(workspace.editingProviderID && isImportedOpenCodeProvider(workspace.editingProviderID))
   );
 
+  const currentConnectionKey = createMemo(() =>
+    serializeConnectionFields({
+      providerID: providerID(),
+      displayName: displayName(),
+      npmPkg: npmPkg(),
+      baseURL: baseURL(),
+      apiKey: apiKey(),
+      preserveExistingKey: preserveExistingKey(),
+      headers: headers(),
+    })
+  );
+
+  const currentModelsKey = createMemo(() => serializeModelDrafts(models()));
+
+  const isConnectionDirty = createMemo(
+    () => !isReadOnlyImported() && currentConnectionKey() !== savedBaseline().connectionKey
+  );
+
+  const isModelsDirty = createMemo(
+    () => !isReadOnlyImported() && currentModelsKey() !== savedBaseline().modelsKey
+  );
+
+  const hasUnsavedChanges = createMemo(() => isConnectionDirty() || isModelsDirty());
+
+  const canSaveCurrentForm = createMemo(() => {
+    const pid = providerID().trim();
+    const url = baseURL().trim();
+    const validModels = models().filter((m) => m.id.trim().length > 0);
+    return (
+      CUSTOM_PROVIDER_ID_RE.test(pid) &&
+      CUSTOM_PROVIDER_URL_RE.test(url) &&
+      validModels.length > 0
+    );
+  });
+
   const maybeAutoInferNpm = (nextPid: string, nextUrl: string) => {
     if (isEditing() || manualNpmOverride()) return;
     const inferred = inferProviderNpmFromEndpoint(nextPid, nextUrl);
     if (inferred) setNpmPkg(inferred);
   };
 
+  const autoSaver = createModelAutoSaver<SaveCustomProviderInput>({
+    capturePayload: () => {
+      if (saving() || !isEditing() || isReadOnlyImported() || isConnectionDirty()) return null;
+      const pid = providerID().trim();
+      const url = baseURL().trim();
+      if (!CUSTOM_PROVIDER_ID_RE.test(pid) || !CUSTOM_PROVIDER_URL_RE.test(url)) return null;
+      const list = models();
+      if (list.length === 0 || list.some((m) => !m.id.trim())) return null;
+      const modelsKey = serializeModelDrafts(list);
+      if (modelsKey === savedBaseline().modelsKey) return null;
+      return {
+        modelsKey,
+        data: {
+          providerID: pid,
+          name: displayName().trim() || pid,
+          npm: npmPkg(),
+          baseURL: url,
+          apiKey: apiKey(),
+          preserveExistingKey:
+            preserveExistingKey() && (apiKey() === "" || apiKey() === MASKED_SECRET),
+          headers: buildHeadersMap(headers()),
+          models: list.map((m) => ({ ...m })),
+          preserveSelection: true,
+        },
+      };
+    },
+    persist: (data) => saveCustomProvider(data),
+    onSaved: (modelsKey) => setSavedBaseline((prev) => ({ ...prev, modelsKey })),
+    onStatusChange: (status) => setAutoSaveStatus(status),
+    onNoPayload: () => {
+      if (!isEditing() || isReadOnlyImported()) return;
+      if (!isModelsDirty()) {
+        const st = autoSaveStatus().state;
+        if (st === "pending-connection" || st === "pending-empty" || st === "error") {
+          setAutoSaveStatus({ state: "idle" });
+        }
+      } else if (isConnectionDirty()) {
+        setAutoSaveStatus({ state: "pending-connection" });
+      } else if (models().filter((m) => m.id.trim()).length === 0) {
+        setAutoSaveStatus({ state: "pending-empty" });
+      }
+    },
+    formatError: (err) => errorMessageOf(err, t("models.saveCustomProviderFailed")),
+  });
+
+  const scheduleModelAutoSave = (mode: ModelMutationMode) => {
+    if (!isEditing() || isReadOnlyImported()) return;
+    if (isConnectionDirty()) {
+      autoSaver.cancelPending();
+      if (isModelsDirty()) setAutoSaveStatus({ state: "pending-connection" });
+      return;
+    }
+    if (models().filter((m) => m.id.trim()).length === 0) {
+      autoSaver.cancelPending();
+      setAutoSaveStatus({ state: "pending-empty" });
+      return;
+    }
+    autoSaver.schedule(mode);
+  };
+
+  const guardNavigation = (proceed: () => void): boolean => {
+    if (saving()) return false;
+    if (pendingLeaveAction()) {
+      setPendingLeaveAction(null);
+      return false;
+    }
+    if (isReadOnlyImported()) return true;
+    if (isEditing() && !isConnectionDirty()) {
+      if (autoSaver.hasPendingTimer()) {
+        autoSaver.flush();
+        return true;
+      }
+      if (!isModelsDirty()) return true;
+      if (autoSaver.isInFlight() && autoSaveStatus().state !== "error") return true;
+    }
+    if (!hasUnsavedChanges()) return true;
+    setPendingLeaveAction(() => proceed);
+    return false;
+  };
+
   const loadProviderIntoForm = (editID: string | null) => {
+    autoSaver.reset();
+    setPendingLeaveAction(null);
     setFeedback(null);
     setFetchedModels([]);
     setModelProbes({});
@@ -77,11 +220,26 @@ export default function CustomEndpointTab() {
     setPreserveExistingKey(next.preserveExistingKey);
     setModels(next.models);
     setHeaders(next.headers);
+    setSavedBaseline(buildCustomProviderBaseline(next));
   };
 
   createEffect(() => {
     const editID = workspace.editingProviderID;
     untrack(() => loadProviderIntoForm(editID));
+  });
+
+  // If the user reverts temporary connection edits back to saved values while
+  // model changes are waiting, resume model auto-save automatically.
+  createEffect(() => {
+    if (!isConnectionDirty() && autoSaveStatus().state === "pending-connection") {
+      untrack(() => scheduleModelAutoSave("debounced-toggle"));
+    }
+  });
+
+  const unregisterGuard = registerSettingsNavigationGuard(guardNavigation);
+  onCleanup(() => {
+    autoSaver.dispose();
+    unregisterGuard();
   });
 
   const onFetchModels = async () => {
@@ -93,12 +251,7 @@ export default function CustomEndpointTab() {
     setFetching(true);
     setFeedback(null);
     try {
-      const hdrMap: Record<string, string> = {};
-      for (const h of headers()) {
-        if (h.key.trim() && h.value.trim()) {
-          hdrMap[h.key.trim()] = h.value.trim();
-        }
-      }
+      const hdrMap = buildHeadersMap(headers());
       const res = await hoxiAPI.fetchCustomProviderModels({
         baseURL: url,
         apiKey: apiKey().trim() || undefined,
@@ -129,8 +282,7 @@ export default function CustomEndpointTab() {
       return { ok: false, error: t("models.fillBaseUrlPrompt") };
     }
     setModelProbes((prev) => ({ ...prev, [cleanId]: { status: "testing" } }));
-    const hdrs: Record<string, string> = {};
-    for (const h of headers()) if (h.key.trim() && h.value.trim()) hdrs[h.key.trim()] = h.value.trim();
+    const hdrs = buildHeadersMap(headers());
     const pid = providerID().trim();
     try {
       const res = await probeProviderModel({
@@ -156,51 +308,99 @@ export default function CustomEndpointTab() {
     }
   };
 
-  const onSave = async (ev: Event) => {
-    ev.preventDefault();
-    if (saving()) return;
+  const performManualSave = async (updateEditingID = true): Promise<boolean> => {
+    if (saving()) return false;
 
     const pid = providerID().trim();
     const name = displayName().trim() || pid;
     const url = baseURL().trim();
     const validModels = models().filter((m) => m.id.trim().length > 0);
 
-    if (!pid || !/^[a-zA-Z0-9._-]+$/.test(pid)) {
+    if (!pid || !CUSTOM_PROVIDER_ID_RE.test(pid)) {
       setFeedback({ ok: false, text: t("models.providerIdRequired") });
-      return;
+      return false;
     }
-    if (!url || !/^https?:\/\/.+/.test(url)) {
+    if (!url || !CUSTOM_PROVIDER_URL_RE.test(url)) {
       setFeedback({ ok: false, text: t("models.validBaseUrlRequired") });
-      return;
+      return false;
     }
     if (validModels.length === 0) {
       setFeedback({ ok: false, text: t("models.atLeastOneModelRequired") });
-      return;
+      return false;
     }
 
-    const hdrMap: Record<string, string> = {};
-    for (const h of headers()) if (h.key.trim() && h.value.trim()) hdrMap[h.key.trim()] = h.value.trim();
+    autoSaver.cancelPending();
+    const hdrMap = buildHeadersMap(headers());
+    const wasEditing = isEditing();
 
     setSaving(true);
     setFeedback(null);
     try {
+      await autoSaver.waitForInFlight();
       await saveCustomProvider({
         providerID: pid,
         name,
         npm: npmPkg(),
         baseURL: url,
         apiKey: apiKey(),
-        preserveExistingKey: preserveExistingKey() && apiKey() === MASKED_SECRET,
+        preserveExistingKey:
+          preserveExistingKey() && (apiKey() === "" || apiKey() === MASKED_SECRET),
         headers: hdrMap,
         models: validModels,
       });
-      setWorkspace("editingProviderID", pid);
+      const rawKey = apiKey().trim();
+      const savedNewSecret =
+        rawKey.length > 0 && rawKey !== MASKED_SECRET && !/^\{env:[^}]+\}$/.test(rawKey);
+      const nextPreserveKey = savedNewSecret ? true : preserveExistingKey();
+      const nextApiKey = savedNewSecret ? MASKED_SECRET : apiKey();
+      if (savedNewSecret) {
+        setPreserveExistingKey(true);
+        setApiKey(MASKED_SECRET);
+      }
+      setSavedBaseline({
+        connectionKey: serializeConnectionFields({
+          providerID: pid,
+          displayName: displayName(),
+          npmPkg: npmPkg(),
+          baseURL: url,
+          apiKey: nextApiKey,
+          preserveExistingKey: nextPreserveKey,
+          headers: headers(),
+        }),
+        modelsKey: serializeModelDrafts(validModels),
+      });
+      setAutoSaveStatus({ state: "idle" });
+      if (!wasEditing && updateEditingID) {
+        setWorkspace("editingProviderID", pid);
+      }
       setFeedback({ ok: true, text: t("models.providerSaved", { name, count: validModels.length }) });
+      return true;
     } catch (err: any) {
       setFeedback({ ok: false, text: err?.message || t("models.saveCustomProviderFailed") });
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const onSave = (ev: Event) => {
+    ev.preventDefault();
+    void performManualSave(true);
+  };
+
+  const onConfirmSaveAndLeave = async () => {
+    const nextAction = pendingLeaveAction();
+    if (!nextAction) return;
+    const ok = await performManualSave(false);
+    setPendingLeaveAction(null);
+    if (ok) nextAction();
+  };
+
+  const onConfirmDiscardAndLeave = () => {
+    const nextAction = pendingLeaveAction();
+    autoSaver.cancelPending();
+    setPendingLeaveAction(null);
+    if (nextAction) nextAction();
   };
 
   const onForkToHoxiEdit = async () => {
@@ -209,8 +409,7 @@ export default function CustomEndpointTab() {
     const name = displayName().trim() || pid;
     const url = baseURL().trim();
     const validModels = models().filter((m) => m.id.trim().length > 0);
-    const hdrMap: Record<string, string> = {};
-    for (const h of headers()) if (h.key.trim() && h.value.trim()) hdrMap[h.key.trim()] = h.value.trim();
+    const hdrMap = buildHeadersMap(headers());
 
     setSaving(true);
     setFeedback(null);
@@ -225,6 +424,11 @@ export default function CustomEndpointTab() {
         headers: hdrMap,
         models: validModels,
       });
+      setSavedBaseline({
+        connectionKey: currentConnectionKey(),
+        modelsKey: serializeModelDrafts(validModels),
+      });
+      setAutoSaveStatus({ state: "idle" });
       setFeedback({ ok: true, text: t("models.forkToHoxiSuccess", { name }) });
     } catch (err: any) {
       setFeedback({ ok: false, text: err?.message || t("models.saveCustomProviderFailed") });
@@ -240,6 +444,8 @@ export default function CustomEndpointTab() {
     setDeleting(true);
     try {
       await disconnectProvider(pid);
+      autoSaver.cancelPending();
+      setPendingLeaveAction(null);
       openProviderModal("providers", null);
     } catch (err: any) {
       setFeedback({ ok: false, text: err?.message || t("models.disconnectFailed") });
@@ -255,7 +461,11 @@ export default function CustomEndpointTab() {
         <div class="flex items-center justify-between">
           <button
             type="button"
-            onClick={() => openProviderModal("providers", null)}
+            onClick={() => {
+              if (guardNavigation(() => openProviderModal("providers", null))) {
+                openProviderModal("providers", null);
+              }
+            }}
             class="hoxi-press inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 -ml-2 text-[13px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           >
             <ArrowLeft size={14} />
@@ -280,7 +490,16 @@ export default function CustomEndpointTab() {
             <div class="flex items-center gap-2 shrink-0">
               <select
                 value={workspace.editingProviderID || ""}
-                onChange={(e) => setWorkspace("editingProviderID", e.currentTarget.value || null)}
+                onChange={(e) => {
+                  const nextID = e.currentTarget.value || null;
+                  const selectEl = e.currentTarget;
+                  const proceed = () => setWorkspace("editingProviderID", nextID);
+                  if (guardNavigation(proceed)) {
+                    proceed();
+                  } else {
+                    selectEl.value = workspace.editingProviderID || "";
+                  }
+                }}
                 class="max-w-[240px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
               >
                 <option value="">+ {t("models.newCustomProvider")}</option>
@@ -296,7 +515,10 @@ export default function CustomEndpointTab() {
               <Show when={isEditing()}>
                 <button
                   type="button"
-                  onClick={() => setWorkspace("editingProviderID", null)}
+                  onClick={() => {
+                    const proceed = () => setWorkspace("editingProviderID", null);
+                    if (guardNavigation(proceed)) proceed();
+                  }}
                   class="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-primary)] hover:opacity-90 cursor-pointer"
                 >
                   <Plus size={12} />
@@ -470,6 +692,10 @@ export default function CustomEndpointTab() {
           modelProbes={modelProbes}
           onProbeModel={onProbeModel}
           readOnly={isReadOnlyImported}
+          onModelsMutated={scheduleModelAutoSave}
+          autoSaveStatus={autoSaveStatus}
+          onRetryAutoSave={() => autoSaver.runNow()}
+          isDraftProvider={() => !isEditing()}
         />
 
         <Show when={feedback()}>
@@ -524,19 +750,43 @@ export default function CustomEndpointTab() {
             </span>
           </div>
           <Show when={!isReadOnlyImported()}>
-            <button
-              type="submit"
-              disabled={saving()}
-              class="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-primary)] px-4 py-2 text-[13px] font-medium text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
-            >
-              <Show when={!saving()} fallback={<LoaderCircle size={14} class="animate-spin" />}>
-                <Check size={14} />
+            <div class="flex items-center gap-3">
+              <Show when={isEditing() && !hasUnsavedChanges() && autoSaveStatus().state !== "saving"}>
+                <span class="inline-flex items-center gap-1 text-[12px] text-[var(--ok-text)]">
+                  <Check size={13} />
+                  {t("models.allChangesSaved")}
+                </span>
               </Show>
-              {t("models.saveAndSelectModel")}
-            </button>
+              <button
+                type="submit"
+                disabled={saving()}
+                class={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-medium disabled:opacity-50 transition-opacity cursor-pointer ${
+                  !isEditing() || hasUnsavedChanges()
+                    ? "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
+                    : "border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Show when={!saving()} fallback={<LoaderCircle size={14} class="animate-spin" />}>
+                  <Check size={14} />
+                </Show>
+                {isEditing() && hasUnsavedChanges()
+                  ? t("models.saveChanges")
+                  : t("models.saveAndSelectModel")}
+              </button>
+            </div>
           </Show>
         </div>
       </div>
+
+      {/* Unsaved Changes Confirm Dialog */}
+      <CustomEndpointUnsavedDialog
+        open={() => Boolean(pendingLeaveAction())}
+        canSave={canSaveCurrentForm}
+        saving={saving}
+        onStay={() => setPendingLeaveAction(null)}
+        onDiscard={onConfirmDiscardAndLeave}
+        onSaveAndLeave={() => void onConfirmSaveAndLeave()}
+      />
     </form>
   );
 }

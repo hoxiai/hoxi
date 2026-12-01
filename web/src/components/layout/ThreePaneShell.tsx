@@ -17,7 +17,6 @@ import {
   appSettings,
   canFitRightPane,
   clampRightPaneWidth,
-  closeSettingsModal,
   companionState,
   DEFAULT_LEFT_WIDTH,
   DEFAULT_RIGHT_WIDTH,
@@ -32,6 +31,7 @@ import {
   openSessionDeepLink,
   openSettingsModal,
   parseSessionHashLink,
+  requestCloseSettingsModal,
   resolveEffectiveTheme,
   rightWidth,
   saveLayoutPrefs,
@@ -161,7 +161,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
       if ((ev.metaKey || ev.ctrlKey) && ev.key === ",") {
         ev.preventDefault();
         if (appSettings.modalOpen) {
-          closeSettingsModal();
+          requestCloseSettingsModal();
         } else {
           openSettingsModal("general");
         }
@@ -183,7 +183,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
         workspace.workspaceModalMode === null
       ) {
         ev.preventDefault();
-        closeSettingsModal();
+        requestCloseSettingsModal();
       }
     };
     const onNotificationClick = (event: Event) => {

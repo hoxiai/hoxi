@@ -43,6 +43,7 @@ export function ProviderConnectView(props: {
   onBack: () => void;
 }) {
   const initialBaseURL = () =>
+    workspace.hoxiProviders?.[props.provider.id]?.options?.baseURL ||
     workspace.globalConfig?.provider?.[props.provider.id]?.options?.baseURL ||
     props.provider.options?.baseURL ||
     "";
@@ -57,6 +58,7 @@ export function ProviderConnectView(props: {
   const [busy, setBusy] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
   const [probingModel, setProbingModel] = createSignal(false);
+  const [failedExtraModelID, setFailedExtraModelID] = createSignal<string | null>(null);
   const [feedback, setFeedback] = createSignal<{ ok: boolean; text: string } | null>(null);
 
   const isImported = createMemo(() => isImportedOpenCodeProvider(props.provider.id));
@@ -94,6 +96,12 @@ export function ProviderConnectView(props: {
   const isMcpAuthorizing = createMemo(
     () => providerMcpOAuthState.authorizingProviderID === props.provider.id
   );
+  const canQuickSaveExtraModel = createMemo(
+    () =>
+      props.connected &&
+      !apiKey().trim() &&
+      baseURL().trim() === initialBaseURL().trim()
+  );
 
   const onStartMcpOAuth = async () => {
     setFeedback(null);
@@ -116,9 +124,10 @@ export function ProviderConnectView(props: {
 
   const onProbeExtraModel = async () => {
     const mid = extraModelID().trim();
-    if (!mid || probingModel()) return true;
+    if (!mid || busy() || probingModel()) return true;
     setProbingModel(true);
     setFeedback(null);
+    setFailedExtraModelID(null);
     try {
       const res = await probeProviderModel({
         providerID: props.provider.id,
@@ -128,14 +137,58 @@ export function ProviderConnectView(props: {
         modelID: mid,
       });
       if (!res.ok) {
+        if (canQuickSaveExtraModel()) setFailedExtraModelID(mid);
         setFeedback({ ok: false, text: `${mid}: ${res.error || t("models.connectFailed")}` });
         return false;
       }
-      setFeedback({ ok: true, text: `✓ ${mid} (${res.latencyMs ?? 0}ms)` });
+      if (canQuickSaveExtraModel()) {
+        await connectProviderWithKey({
+          providerID: props.provider.id,
+          apiKey: "",
+          customModelID: mid,
+          preserveSelection: true,
+        });
+        setExtraModelID("");
+        setFeedback({
+          ok: true,
+          text: t("models.extraModelAddedSaved", { id: mid, ms: res.latencyMs ?? 0 }),
+        });
+        return true;
+      }
+      setFeedback({
+        ok: true,
+        text: `✓ ${mid} (${res.latencyMs ?? 0}ms) · ${t("models.extraModelSaveHint")}`,
+      });
       return true;
     } catch (err: any) {
+      if (canQuickSaveExtraModel()) setFailedExtraModelID(mid);
       setFeedback({ ok: false, text: err?.message || t("models.connectFailed") });
       return false;
+    } finally {
+      setProbingModel(false);
+    }
+  };
+
+  const onSaveExtraModelWithoutVerify = async () => {
+    const mid = extraModelID().trim();
+    if (!mid || busy() || probingModel()) return;
+    setProbingModel(true);
+    setFeedback(null);
+    try {
+      await connectProviderWithKey({
+        providerID: props.provider.id,
+        apiKey: "",
+        customModelID: mid,
+        preserveSelection: true,
+      });
+      setExtraModelID("");
+      setFailedExtraModelID(null);
+      setFeedback({
+        ok: true,
+        text: t("models.extraModelSavedWithoutVerify", { id: mid }),
+      });
+    } catch (err: any) {
+      setFeedback({ ok: false, text: err?.message || t("models.connectFailed") });
     } finally {
       setProbingModel(false);
     }
@@ -409,20 +462,45 @@ export function ProviderConnectView(props: {
                 spellcheck={false}
                 placeholder={t("models.extraModelPlaceholder")}
                 value={extraModelID()}
-                onInput={(e) => setExtraModelID(e.currentTarget.value)}
+                onInput={(e) => {
+                  setExtraModelID(e.currentTarget.value);
+                  if (failedExtraModelID()) setFailedExtraModelID(null);
+                }}
                 class="flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 font-mono text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] selectable-text"
               />
               <Show when={extraModelID().trim()}>
                 <button
                   type="button"
-                  disabled={probingModel()}
+                  disabled={probingModel() || busy()}
                   onClick={() => void onProbeExtraModel()}
                   class="shrink-0 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-surface)] px-3 py-2 text-[12px] font-medium text-[var(--accent-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                 >
-                  {probingModel() ? t("models.testing") : t("models.testConnection")}
+                  {probingModel()
+                    ? t("models.testing")
+                    : canQuickSaveExtraModel()
+                      ? t("models.verifyAndAddModel")
+                      : t("models.testConnection")}
                 </button>
               </Show>
             </div>
+            <Show
+              when={
+                canQuickSaveExtraModel() &&
+                failedExtraModelID() &&
+                failedExtraModelID() === extraModelID().trim()
+              }
+            >
+              <div class="mt-1.5 flex justify-end">
+                <button
+                  type="button"
+                  disabled={probingModel() || busy()}
+                  onClick={() => void onSaveExtraModelWithoutVerify()}
+                  class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                >
+                  {t("models.addWithoutVerify")}
+                </button>
+              </div>
+            </Show>
           </div>
         </Show>
 

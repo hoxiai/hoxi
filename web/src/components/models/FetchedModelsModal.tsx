@@ -15,6 +15,7 @@ import type { CustomProviderModelDraft, FetchedCustomModelItem } from "../../sto
 import { t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
 import { guessFetchedModelDraft, type ModelProbeResult } from "./custom-endpoint-helpers";
+import type { ModelAutoSaveState } from "./custom-endpoint-helpers";
 import { appendModels, verifyBatch, type ModelProbeFn } from "./model-probe-batch";
 
 export function FetchedModelsModal(props: {
@@ -24,6 +25,9 @@ export function FetchedModelsModal(props: {
   setFetchedModels: Setter<FetchedCustomModelItem[]>;
   modelProbes?: Accessor<Record<string, ModelProbeResult>>;
   onProbeModel?: ModelProbeFn;
+  onModelsCommitted?: () => void;
+  autoSaveStatus?: Accessor<ModelAutoSaveState>;
+  onRetryAutoSave?: () => void;
 }) {
   const [fetchSearch, setFetchSearch] = createSignal("");
   const [selected, setSelected] = createSignal<Record<string, boolean>>({});
@@ -103,6 +107,7 @@ export function FetchedModelsModal(props: {
     if (!props.onProbeModel) {
       appendModels(props.setModels, chosen.map(guessFetchedModelDraft));
       setSelected({});
+      props.onModelsCommitted?.();
       return;
     }
 
@@ -124,7 +129,10 @@ export function FetchedModelsModal(props: {
           errors[id] = res.error || t("models.connectFailed");
         }
       }
-      if (ok.length > 0) appendModels(props.setModels, ok.map(guessFetchedModelDraft));
+      if (ok.length > 0) {
+        appendModels(props.setModels, ok.map(guessFetchedModelDraft));
+        props.onModelsCommitted?.();
+      }
       setSelected((prev) => {
         const next = { ...prev };
         for (const m of ok) delete next[m.id.trim()];
@@ -138,6 +146,7 @@ export function FetchedModelsModal(props: {
 
   const handleAddWithoutVerify = (rm: FetchedCustomModelItem) => {
     appendModels(props.setModels, [guessFetchedModelDraft(rm)]);
+    props.onModelsCommitted?.();
     setSelected((prev) => {
       const next = { ...prev };
       delete next[rm.id.trim()];
@@ -336,9 +345,38 @@ export function FetchedModelsModal(props: {
 
           {/* Modal Footer */}
           <div class="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 px-5 py-3">
-            <span class="text-[12px] text-[var(--text-muted)]">
-              {t("models.modelsListTitle")}: {addedIdSet().size}
-            </span>
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-[12px] text-[var(--text-muted)] shrink-0">
+                {t("models.modelsListTitle")}: {addedIdSet().size}
+              </span>
+              <Show when={props.autoSaveStatus?.().state === "saving"}>
+                <span class="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                  <LoaderCircle size={11} class="animate-spin" />
+                  {t("models.autoSaving")}
+                </span>
+              </Show>
+              <Show when={props.autoSaveStatus?.().state === "saved"}>
+                <span class="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ok-text)]">
+                  <Check size={11} />
+                  {t("models.autoSaved")}
+                </span>
+              </Show>
+              <Show when={props.autoSaveStatus?.().state === "error"}>
+                <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--danger-text)] truncate">
+                  <AlertCircle size={11} class="shrink-0" />
+                  <span class="truncate">{t("models.autoSaveFailed")}</span>
+                  <Show when={props.onRetryAutoSave}>
+                    <button
+                      type="button"
+                      onClick={() => props.onRetryAutoSave?.()}
+                      class="underline hover:opacity-80 cursor-pointer shrink-0"
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </Show>
+                </span>
+              </Show>
+            </div>
             <div class="flex items-center gap-2">
               <button
                 type="button"

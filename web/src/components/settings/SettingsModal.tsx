@@ -25,12 +25,12 @@ import {
 } from "lucide-solid";
 import {
   appSettings,
-  closeSettingsModal,
   desktopAuth,
   formatMemberPoints,
   hasWindowsWindowControls,
   isMacDesktopPlatform,
-  openSettingsModal,
+  requestCloseSettingsModal,
+  requestSettingsTab,
   toggleTheme,
   workspace,
   type SettingsTab,
@@ -81,7 +81,7 @@ export default function SettingsModal() {
   };
 
   const selectTab = (tab: SettingsTab) => {
-    openSettingsModal(tab, tab === "custom" ? workspace.editingProviderID : null);
+    requestSettingsTab(tab, tab === "custom" ? workspace.editingProviderID : null);
   };
 
   const navGroups: Array<{
@@ -378,7 +378,7 @@ export default function SettingsModal() {
           <div class="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={closeSettingsModal}
+              onClick={requestCloseSettingsModal}
               style={{ "--wails-draggable": "no-drag" } as any}
               class="hoxi-press inline-flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer"
             >

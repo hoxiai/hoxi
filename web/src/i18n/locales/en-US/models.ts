@@ -567,4 +567,22 @@ export const models = {
   moreConnectedModels: "More Connected",
   viewAllModelsCount: "View all models ({count})",
   collapseMoreModels: "Collapse",
+  autoSaving: "Saving…",
+  autoSaved: "Auto-saved",
+  autoSaveFailed: "Auto-save failed",
+  allChangesSaved: "All changes saved",
+  saveChanges: "Save Changes",
+  unsavedDraftBadge: "Unsaved draft",
+  pendingSaveConnectionChanges: "Connection edits pending save",
+  unsavedChangesTitle: "Unsaved Changes",
+  unsavedChangesBody:
+    "Your endpoint changes haven't been saved yet. Save before leaving or discard them?",
+  unsavedIncompleteBody:
+    "This endpoint configuration is incomplete and hasn't been saved yet. Leave and discard changes?",
+  saveAndLeave: "Save & Leave",
+  discardChanges: "Discard Changes",
+  stayHere: "Keep Editing",
+  extraModelAddedSaved: "Verified and saved \"{id}\" ({ms}ms)",
+  extraModelSavedWithoutVerify: "Saved \"{id}\" to this provider",
+  extraModelSaveHint: "Verified — click \"Save & Connect\" below to persist this model",
 };

@@ -23,6 +23,22 @@ export interface ModelProbeResult {
   error?: string;
 }
 
+export type ModelAutoSaveState =
+  | { state: "idle" }
+  | { state: "saving" }
+  | { state: "saved" }
+  | { state: "pending-connection" }
+  | { state: "pending-empty" }
+  | { state: "error"; message: string };
+
+export interface CustomProviderBaseline {
+  connectionKey: string;
+  modelsKey: string;
+}
+
+export const CUSTOM_PROVIDER_ID_RE = /^[a-zA-Z0-9._-]+$/;
+export const CUSTOM_PROVIDER_URL_RE = /^https?:\/\/.+/;
+
 /** Default capability guess for a model fetched from a provider's model list. */
 export function guessFetchedModelDraft(rm: FetchedCustomModelItem): CustomProviderModelDraft {
   const cleanID = rm.id.trim().replace(/^models\/(?=gemini|imagen|gemma|veo|embedding|text-embedding)/i, "");
@@ -350,5 +366,282 @@ export function extractCustomProviderFormState(editID: string | null): CustomPro
     preserveExistingKey,
     models: loadedModels,
     headers: loadedHeaders,
+  };
+}
+
+export function buildHeadersMap(
+  headers: ReadonlyArray<{ key: string; value: string }>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const h of headers) {
+    const k = h.key.trim();
+    const v = h.value.trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
+export function serializeConnectionFields(fields: {
+  providerID: string;
+  displayName: string;
+  npmPkg: string;
+  baseURL: string;
+  apiKey: string;
+  preserveExistingKey: boolean;
+  headers: ReadonlyArray<{ key: string; value: string }>;
+}): string {
+  const normalizedHeaders = fields.headers
+    .map((h) => [h.key.trim(), h.value.trim()] as const)
+    .filter(([k, v]) => k.length > 0 && v.length > 0);
+  // Focusing the masked API key input clears it temporarily before blur restores MASKED_SECRET.
+  const effectiveKey =
+    fields.preserveExistingKey && (fields.apiKey === "" || fields.apiKey === MASKED_SECRET)
+      ? MASKED_SECRET
+      : fields.apiKey.trim();
+  return JSON.stringify({
+    providerID: fields.providerID.trim(),
+    displayName: fields.displayName.trim(),
+    npmPkg: fields.npmPkg,
+    baseURL: fields.baseURL.trim(),
+    apiKey: effectiveKey,
+    headers: normalizedHeaders,
+  });
+}
+
+export function serializeModelDrafts(models: ReadonlyArray<CustomProviderModelDraft>): string {
+  return JSON.stringify(
+    models
+      .filter((m) => m.id.trim().length > 0)
+      .map((m) => ({
+        id: m.id.trim(),
+        name: (m.name || m.id).trim(),
+        category: m.category || "chat",
+        modality: m.modality || "",
+        capabilityTags: m.capabilityTags ? [...m.capabilityTags] : null,
+        imageTranslateOutputModes: m.imageTranslateOutputModes
+          ? [...m.imageTranslateOutputModes]
+          : null,
+        reasoning: Boolean(m.reasoning),
+        image: Boolean(m.image),
+        toolCall: m.toolCall !== false,
+        pdf: Boolean(m.pdf),
+        media: Boolean(m.media),
+      }))
+  );
+}
+
+export function buildCustomProviderBaseline(state: CustomProviderFormState): CustomProviderBaseline {
+  return {
+    connectionKey: serializeConnectionFields(state),
+    modelsKey: serializeModelDrafts(state.models),
+  };
+}
+
+export type ModelAutoSaveScheduleMode = "immediate" | "debounced-toggle" | "debounced-text";
+
+export interface ModelAutoSaverOptions<T> {
+  capturePayload: () => { data: T; modelsKey: string } | null;
+  persist: (data: T) => Promise<void>;
+  onSaved: (modelsKey: string) => void;
+  onStatusChange: (status: ModelAutoSaveState) => void;
+  onNoPayload?: () => void;
+  formatError: (err: unknown) => string;
+  toggleDebounceMs?: number;
+  textDebounceMs?: number;
+  savedFadeMs?: number;
+}
+
+export interface ModelAutoSaver {
+  schedule: (mode: ModelAutoSaveScheduleMode) => void;
+  runNow: () => void;
+  flush: () => void;
+  cancelPending: () => void;
+  waitForInFlight: () => Promise<void>;
+  reset: () => void;
+  hasPendingTimer: () => boolean;
+  isInFlight: () => boolean;
+  dispose: () => void;
+}
+
+/**
+ * Serializes model-list auto-saves so rapid edits never race or overwrite newer drafts.
+ * Pending debounced saves flush cleanly before switching providers or unmounting.
+ */
+export function createModelAutoSaver<T>(opts: ModelAutoSaverOptions<T>): ModelAutoSaver {
+  const toggleDelay = opts.toggleDebounceMs ?? 160;
+  const textDelay = opts.textDebounceMs ?? 450;
+  const fadeDelay = opts.savedFadeMs ?? 2600;
+
+  let gen = 0;
+  let disposed = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let savedFadeTimer: ReturnType<typeof setTimeout> | undefined;
+  let inFlight: Promise<void> | null = null;
+  let rerun = false;
+
+  const clearDebounce = () => {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
+    }
+  };
+
+  const clearSavedFade = () => {
+    if (savedFadeTimer !== undefined) {
+      clearTimeout(savedFadeTimer);
+      savedFadeTimer = undefined;
+    }
+  };
+
+  const scheduleSavedFade = (runGen: number) => {
+    clearSavedFade();
+    if (fadeDelay > 0) {
+      savedFadeTimer = setTimeout(() => {
+        savedFadeTimer = undefined;
+        if (!disposed && gen === runGen) {
+          opts.onStatusChange({ state: "idle" });
+        }
+      }, fadeDelay);
+    }
+  };
+
+  const runNow = (capturedOverride?: { data: T; modelsKey: string }) => {
+    const runGen = gen;
+    const payload = capturedOverride ?? opts.capturePayload();
+    if (!payload) {
+      if (!capturedOverride) opts.onNoPayload?.();
+      return;
+    }
+    if (inFlight) {
+      rerun = true;
+      return;
+    }
+
+    clearSavedFade();
+    if (!disposed && gen === runGen) {
+      opts.onStatusChange({ state: "saving" });
+    }
+
+    let work: Promise<void> | null = null;
+    work = (async () => {
+      try {
+        await opts.persist(payload.data);
+        if (!disposed && gen === runGen) {
+          opts.onSaved(payload.modelsKey);
+          opts.onStatusChange({ state: "saved" });
+          scheduleSavedFade(runGen);
+        }
+      } catch (err: unknown) {
+        if (gen === runGen) {
+          rerun = false;
+          if (!disposed) {
+            opts.onStatusChange({ state: "error", message: opts.formatError(err) });
+          }
+        }
+      } finally {
+        if (inFlight === work) {
+          inFlight = null;
+        }
+        if (!disposed && rerun) {
+          rerun = false;
+          runNow();
+        } else {
+          rerun = false;
+        }
+      }
+    })();
+    inFlight = work;
+  };
+
+  const schedule = (mode: ModelAutoSaveScheduleMode) => {
+    clearDebounce();
+    if (mode === "immediate") {
+      runNow();
+      return;
+    }
+    const delay = mode === "debounced-text" ? textDelay : toggleDelay;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined;
+      runNow();
+    }, delay);
+  };
+
+  const flush = () => {
+    if (debounceTimer === undefined) return;
+    clearDebounce();
+    const payload = opts.capturePayload();
+    if (!payload) return;
+    if (inFlight) {
+      const prev = inFlight;
+      const runGen = gen;
+      rerun = false;
+      let chained: Promise<void> | null = null;
+      chained = prev
+        .catch(() => {})
+        .then(async () => {
+          try {
+            await opts.persist(payload.data);
+            if (!disposed && gen === runGen) {
+              opts.onSaved(payload.modelsKey);
+              opts.onStatusChange({ state: "saved" });
+              scheduleSavedFade(runGen);
+            }
+          } catch (err: unknown) {
+            if (!disposed && gen === runGen) {
+              opts.onStatusChange({ state: "error", message: opts.formatError(err) });
+            }
+          } finally {
+            if (inFlight === chained) {
+              inFlight = null;
+            }
+            if (!disposed && rerun) {
+              rerun = false;
+              runNow();
+            } else {
+              rerun = false;
+            }
+          }
+        });
+      inFlight = chained;
+      return;
+    }
+    runNow(payload);
+  };
+
+  const cancelPending = () => {
+    clearDebounce();
+    clearSavedFade();
+    rerun = false;
+  };
+
+  const waitForInFlight = async () => {
+    if (inFlight) {
+      await inFlight.catch(() => {});
+    }
+  };
+
+  const reset = () => {
+    flush();
+    gen++;
+    cancelPending();
+    if (!disposed) opts.onStatusChange({ state: "idle" });
+  };
+
+  const dispose = () => {
+    disposed = true;
+    clearSavedFade();
+    flush();
+  };
+
+  return {
+    schedule,
+    runNow: () => runNow(),
+    flush,
+    cancelPending,
+    waitForInFlight,
+    reset,
+    hasPendingTimer: () => debounceTimer !== undefined,
+    isInFlight: () => inFlight !== null,
+    dispose,
   };
 }

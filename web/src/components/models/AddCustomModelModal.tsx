@@ -34,6 +34,7 @@ import {
 import { t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
 import { guessFetchedModelDraft } from "./custom-endpoint-helpers";
+import type { ModelAutoSaveState } from "./custom-endpoint-helpers";
 import { appendModels, verifyBatch, type ModelProbeFn } from "./model-probe-batch";
 
 const DEFAULT_CANDIDATE_LIMIT = 60;
@@ -46,6 +47,9 @@ export function AddCustomModelModal(props: {
   models: Accessor<CustomProviderModelDraft[]>;
   setModels: Setter<CustomProviderModelDraft[]>;
   onProbeModel?: ModelProbeFn;
+  onModelsCommitted?: () => void;
+  autoSaveStatus?: Accessor<ModelAutoSaveState>;
+  onRetryAutoSave?: () => void;
 }) {
   const [query, setQuery] = createSignal("");
   const [rankedQuery, setRankedQuery] = createSignal("");
@@ -63,6 +67,7 @@ export function AddCustomModelModal(props: {
   const [draftMedia, setDraftMedia] = createSignal(false);
   const [manualCaps, setManualCaps] = createSignal(false);
   const [manualError, setManualError] = createSignal<string | null>(null);
+  const [addedInSession, setAddedInSession] = createSignal(false);
 
   createEffect(() => {
     if (!props.open()) return;
@@ -82,6 +87,7 @@ export function AddCustomModelModal(props: {
     setDraftMedia(false);
     setManualCaps(false);
     setManualError(null);
+    setAddedInSession(false);
   });
 
   // Ranking every keystroke over the whole catalog is wasted work while the
@@ -221,6 +227,8 @@ export function AddCustomModelModal(props: {
     setDraftMedia(false);
     setManualCaps(false);
     setManualError(null);
+    setAddedInSession(true);
+    props.onModelsCommitted?.();
   };
 
   const handleVerifyManual = async () => {
@@ -265,6 +273,8 @@ export function AddCustomModelModal(props: {
     if (!props.onProbeModel) {
       appendModels(props.setModels, chosen.map(toDraft));
       setSelected({});
+      setAddedInSession(true);
+      props.onModelsCommitted?.();
       return;
     }
 
@@ -285,7 +295,11 @@ export function AddCustomModelModal(props: {
           errors[m.modelID] = res.error || t("models.connectFailed");
         }
       }
-      if (ok.length > 0) appendModels(props.setModels, ok.map(toDraft));
+      if (ok.length > 0) {
+        appendModels(props.setModels, ok.map(toDraft));
+        setAddedInSession(true);
+        props.onModelsCommitted?.();
+      }
       setSelected((prev) => {
         const next = { ...prev };
         for (const m of ok) delete next[m.modelID];
@@ -301,6 +315,8 @@ export function AddCustomModelModal(props: {
     appendModels(props.setModels, [
       { id: m.modelID, name: m.modelName || m.modelID, reasoning: m.reasoning, image: m.image },
     ]);
+    setAddedInSession(true);
+    props.onModelsCommitted?.();
     setSelected((prev) => {
       const next = { ...prev };
       delete next[m.modelID];
@@ -659,9 +675,38 @@ export function AddCustomModelModal(props: {
           </div>
 
           <div class="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30 px-5 py-3">
-            <span class="text-[12px] text-[var(--text-muted)]">
-              {t("models.selectedCount", { count: selectedCandidates().length })}
-            </span>
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-[12px] text-[var(--text-muted)] shrink-0">
+                {t("models.selectedCount", { count: selectedCandidates().length })}
+              </span>
+              <Show when={props.autoSaveStatus?.().state === "saving"}>
+                <span class="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                  <LoaderCircle size={11} class="animate-spin" />
+                  {t("models.autoSaving")}
+                </span>
+              </Show>
+              <Show when={props.autoSaveStatus?.().state === "saved"}>
+                <span class="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ok-text)]">
+                  <Check size={11} />
+                  {t("models.autoSaved")}
+                </span>
+              </Show>
+              <Show when={props.autoSaveStatus?.().state === "error"}>
+                <span class="inline-flex items-center gap-1.5 text-[11px] text-[var(--danger-text)] truncate">
+                  <AlertCircle size={11} class="shrink-0" />
+                  <span class="truncate">{t("models.autoSaveFailed")}</span>
+                  <Show when={props.onRetryAutoSave}>
+                    <button
+                      type="button"
+                      onClick={() => props.onRetryAutoSave?.()}
+                      class="underline hover:opacity-80 cursor-pointer shrink-0"
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </Show>
+                </span>
+              </Show>
+            </div>
             <div class="flex items-center gap-2">
               <button
                 type="button"
@@ -669,7 +714,7 @@ export function AddCustomModelModal(props: {
                 onClick={props.onClose}
                 class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
               >
-                {t("common.cancel")}
+                {addedInSession() ? t("common.confirm") : t("common.cancel")}
               </button>
               <button
                 type="button"
