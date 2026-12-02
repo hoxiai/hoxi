@@ -17,6 +17,7 @@ type nativeSubagentBridge struct {
 	svc             *Service
 	parentSessionID string
 	modelID         string
+	modelLookup     func() (providerID, modelID string)
 	tr              *TurnTranslator
 
 	mu                sync.Mutex
@@ -184,8 +185,12 @@ func (b *nativeSubagentBridge) handleChildEvent(evt NativeEvent, nowMs int64) []
 	var childID string
 	switch evt.Kind {
 	case NativeEventSubtaskStart:
-		childProv := metaStr(evt.Metadata, "providerID")
-		childModel := firstNonEmptyStr(metaStr(evt.Metadata, "modelID"), b.modelID)
+		fallbackProv, fallbackModel := "", b.modelID
+		if b.modelLookup != nil {
+			fallbackProv, fallbackModel = b.modelLookup()
+		}
+		childProv := firstNonEmptyStr(metaStr(evt.Metadata, "providerID"), fallbackProv)
+		childModel := firstNonEmptyStr(metaStr(evt.Metadata, "modelID"), fallbackModel)
 		childMode := firstNonEmptyStr(metaStr(evt.Metadata, "mode"), "plan")
 		subType := metaStr(evt.Metadata, "subagent_type")
 		evts, childID = b.tr.OpenChildSession(parentCallID, ChildSessionSpec{

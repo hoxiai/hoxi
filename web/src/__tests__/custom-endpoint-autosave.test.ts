@@ -363,4 +363,55 @@ describe("custom endpoint auto-save & navigation guard", () => {
     requestCloseSettingsModal();
     assertTrue(!appSettings.modalOpen, "unregistered guard must allow direct close");
   });
+
+  it("saveCustomProvider preserves options.codexDirect marker when renaming an imported Codex Direct provider", async () => {
+    const origHoxiAPI = { ...hoxiAPI };
+    const origListRunnerModels = runnerAPI.listModels;
+    const savedWorkspace = structuredClone(unwrap(workspace));
+
+    let storedConfig: Record<string, any> = {
+      openai: {
+        name: "OpenAI Codex (Local)",
+        npm: "@ai-sdk/openai",
+        options: { defaultModel: "gpt-5-codex", codexDirect: true },
+        models: { "gpt-5-codex": { name: "GPT-5 Codex", tool_call: true } },
+      },
+    };
+
+    try {
+      hoxiAPI.saveHoxiProviderConfig = async (pid: string, cfg: Record<string, any>) => {
+        storedConfig = { ...storedConfig, [pid]: cfg };
+        return { ok: true, hoxiProviders: storedConfig, configPath: "test" };
+      };
+      hoxiAPI.listProviders = async () => ({ all: [], default: {}, connected: [] });
+      hoxiAPI.getGlobalConfig = async () => ({});
+      hoxiAPI.getProviderAuthMethods = async () => ({});
+      hoxiAPI.getHoxiModelsConfig = async () => ({
+        hoxiProviders: storedConfig,
+        openCodeProviders: [],
+        configPath: "test",
+      });
+      hoxiAPI.getLocalCLIStatus = async () => ({ tools: [] });
+      runnerAPI.listModels = async () => ({ installed: false, available: false, models: [], default: "" });
+      hoxiAPI.getMediaCapabilities = async () => ({ roles: {}, providers: [] } as any);
+
+      setWorkspace("hoxiProviders", storedConfig);
+      await saveCustomProvider({
+        providerID: "openai",
+        name: "My Renamed Codex",
+        npm: "@ai-sdk/openai",
+        baseURL: "",
+        apiKey: "",
+        models: [{ id: "gpt-5-codex", name: "GPT-5 Codex", reasoning: true, image: false, toolCall: true }],
+        preserveSelection: true,
+      });
+
+      assertEqual(storedConfig.openai?.name, "My Renamed Codex");
+      assertEqual(storedConfig.openai?.options?.codexDirect, true);
+    } finally {
+      Object.assign(hoxiAPI, origHoxiAPI);
+      runnerAPI.listModels = origListRunnerModels;
+      setWorkspace(reconcile(savedWorkspace));
+    }
+  });
 });

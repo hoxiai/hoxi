@@ -92,6 +92,49 @@ func TestOwnedProcessCancelWatchStopsPendingScanImmediately(t *testing.T) {
 	}
 }
 
+func TestOwnedProcessCancelWatchAllowsInFlightScanToRecordUntilEndOrForget(t *testing.T) {
+	l := NewOwnedLedger()
+	watch := l.StartWatch("ses_fast_bg", "call_1")
+	if watch == nil {
+		t.Fatal("expected watch to start")
+	}
+
+	// Tool call finishes quickly and cancels further periodic scan retries while
+	// the initial delay=0 scan is still in flight.
+	l.CancelWatch("ses_fast_bg", "call_1")
+	if watch.Wait(0) {
+		t.Fatal("cancelled watch must not start another scan iteration")
+	}
+
+	// Already in-flight scan finishes and records the detached background child.
+	l.RecordWatched("ses_fast_bg", "call_1", watch, 7777, "nohup ./bg-server &")
+	l.RecordWatchedPID("ses_fast_bg", "call_1", watch, 7778, 500, "bg-server.exe")
+	if got := l.groups["ses_fast_bg"]; len(got) != 1 || got[0].pgid != 7777 {
+		t.Fatalf("expected in-flight scan after CancelWatch to record pgid 7777, got %v", got)
+	}
+	if got := l.pids["ses_fast_bg"]; len(got) != 1 || got[0].pid != 7778 {
+		t.Fatalf("expected in-flight scan after CancelWatch to record pid 7778, got %v", got)
+	}
+
+	// Once EndWatch runs, the finished watch must not record again.
+	l.EndWatch("ses_fast_bg", "call_1", watch)
+	l.RecordWatched("ses_fast_bg", "call_1", watch, 8888, "after end")
+	if got := l.groups["ses_fast_bg"]; len(got) != 1 || got[0].pgid != 7777 {
+		t.Fatalf("ended watch must not record additional pgids: %v", got)
+	}
+
+	// Forget invalidates the session generation so even an unended cancelled watch
+	// cannot resurrect ownership after session cleanup.
+	watch2 := l.StartWatch("ses_fast_bg", "call_2")
+	l.CancelWatch("ses_fast_bg", "call_2")
+	l.Forget("ses_fast_bg")
+	l.RecordWatched("ses_fast_bg", "call_2", watch2, 9999, "after forget")
+	l.RecordWatchedPID("ses_fast_bg", "call_2", watch2, 9998, 600, "after forget")
+	if len(l.groups["ses_fast_bg"]) != 0 || len(l.pids["ses_fast_bg"]) != 0 {
+		t.Fatalf("forgotten session must reject late recordings: groups=%v pids=%v", l.groups["ses_fast_bg"], l.pids["ses_fast_bg"])
+	}
+}
+
 func TestOwnedProcessWindowsPIDLedgerVerifiesCreationTimeAndRejectsReuseAndOrphans(t *testing.T) {
 	l := NewOwnedLedger()
 	watchA := l.StartWatch("ses_win_a", "call_1")

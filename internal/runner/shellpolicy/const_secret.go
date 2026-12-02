@@ -170,9 +170,9 @@ func constSegmentsHaveSecret(command string, segs []constSeg) bool {
 				continue
 			}
 			if inner, endIdx, closed := collectDoubleBracketTest(command, segs, i, trimmed[1:]); closed {
-			if segs[i].before != sepStart && segs[i].before != sepSeq && segs[i].before != sepAnd && segs[i].before != sepOr {
-				break
-			}
+				if segs[i].before != sepStart && segs[i].before != sepSeq && segs[i].before != sepAnd && segs[i].before != sepOr {
+					break
+				}
 				i = endIdx
 				if constTestInnerHasSecret(inner, true) {
 					return true

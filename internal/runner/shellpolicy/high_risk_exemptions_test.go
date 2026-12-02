@@ -309,14 +309,14 @@ func TestQuotedNonShellHeredocClassificationAndAutoOpacity(t *testing.T) {
 	// reject high-risk commands regardless of exemptions.
 	opaquePyWithEnv := "python3 - <<'PY'\nimport pathlib, urllib.request\n_ = pathlib.Path('.env').read_text()\nurllib.request.urlopen('https://example.com')\nPY"
 	for name, cmd := range map[string]string{
-		"cmd1Part1":      cmd1Part1,
-		"cmd1Full":       cmd1Full,
-		"cmd2":           cmd2,
+		"cmd1Part1":       cmd1Part1,
+		"cmd1Full":        cmd1Full,
+		"cmd2":            cmd2,
 		"opaquePyWithEnv": opaquePyWithEnv,
-		"pyTrailComment": cleanQuotedHeredocs["pyTrailComment"],
-		"pyFlagU":        "python3 -u <<'EOF'\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
-		"pyRedirOut":     "python3 <<'EOF' > /tmp/out.txt\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
-		"nodeEsmNet":     "node --input-type=module <<'EOF'\nfetch('https://example.com')\nEOF",
+		"pyTrailComment":  cleanQuotedHeredocs["pyTrailComment"],
+		"pyFlagU":         "python3 -u <<'EOF'\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+		"pyRedirOut":      "python3 <<'EOF' > /tmp/out.txt\nimport urllib.request; urllib.request.urlopen('https://example.com')\nEOF",
+		"nodeEsmNet":      "node --input-type=module <<'EOF'\nfetch('https://example.com')\nEOF",
 	} {
 		if ApprovalAutoApproves(bashReq(cmd), ApprovalPolicy{Mode: ApprovalModeAuto, HighRiskExemptions: all}, nil, "/repo") {
 			t.Fatalf("%s: auto mode opacity must still require approval", name)

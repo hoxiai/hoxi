@@ -1,7 +1,6 @@
 package handoff
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/url"
@@ -149,36 +148,4 @@ func (g *Service) handleLocalCLIStatus(w http.ResponseWriter, r *http.Request) {
 	g.cacheMu.Unlock()
 
 	writeJSON(w, http.StatusOK, LocalCLIStatusResponse{Tools: tools})
-}
-
-func (g *Service) handleLocalCLIImport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
-		return
-	}
-	var req LocalCLIImportRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, LocalCLIImportResponse{Error: "Invalid JSON payload"})
-		return
-	}
-	var resp LocalCLIImportResponse
-	switch req.ToolID {
-	case ExternalToolGrok:
-		resp = g.importGrokCLIProvider()
-	case ExternalToolClaude:
-		resp = g.importClaudeCLIProvider()
-	case ExternalToolGemini:
-		resp = g.importGeminiCLIProvider()
-	case ExternalToolOpenCode:
-		resp = g.importOpenCodeCLIProvider()
-	case ExternalToolCodeBuddy, ExternalToolTrae, ExternalToolQoder:
-		resp = LocalCLIImportResponse{
-			OK:     false,
-			ToolID: string(req.ToolID),
-			Error:  "请通过「会话接管」导入历史会话与记忆 (Please use Session Handoff to import local conversations and memory)",
-		}
-	default:
-		resp = LocalCLIImportResponse{Error: "Unsupported toolID: " + string(req.ToolID)}
-	}
-	writeJSON(w, http.StatusOK, resp)
 }

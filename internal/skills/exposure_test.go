@@ -320,16 +320,16 @@ func TestGlobalSkillCatalogBudgetScopesByWorkspaceAndRespectsPins(t *testing.T) 
 	got := listExposures(t, svc, worktree)
 
 	want := map[string]struct{ exposure, reason string }{
-		"repo-lint":       {ExposureAuto, ""},
-		"skill-authoring": {ExposureAuto, ""},
-		"hoxi-site":       {ExposureAuto, ""},
-		"hoxi-app-dev":    {ExposureAuto, ""},
+		"repo-lint":             {ExposureAuto, ""},
+		"skill-authoring":       {ExposureAuto, ""},
+		"hoxi-site":             {ExposureAuto, ""},
+		"hoxi-app-dev":          {ExposureAuto, ""},
 		"ainode-dev":            {ExposureAuto, reasonConfigPinned},
 		"autoglm-browser-agent": {ExposureOnDemand, reasonGlobalCatalog},
 		"gopanel-ops":           {ExposureOnDemand, reasonGlobalCatalog},
-		"example-dev":      {ExposureOnDemand, reasonGlobalCatalog},
-		"example-deploy":  {ExposureOnDemand, reasonGlobalCatalog},
-		"tibosay-deploy":  {ExposureUnavailable, reasonConfigDenied},
+		"example-dev":           {ExposureOnDemand, reasonGlobalCatalog},
+		"example-deploy":        {ExposureOnDemand, reasonGlobalCatalog},
+		"tibosay-deploy":        {ExposureUnavailable, reasonConfigDenied},
 	}
 	for name, w := range want {
 		d, ok := got[name]

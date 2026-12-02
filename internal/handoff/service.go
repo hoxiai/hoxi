@@ -185,6 +185,11 @@ func isImportedCodexProvider(raw interface{}) bool {
 	if !ok || prov == nil {
 		return false
 	}
+	if opts, ok := prov["options"].(map[string]interface{}); ok {
+		if direct, _ := opts["codexDirect"].(bool); direct {
+			return true
+		}
+	}
 	return strings.TrimSpace(asString(prov["name"])) == "OpenAI Codex (Local)"
 }
 
@@ -261,7 +266,7 @@ func (g *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/handoff/preview", g.handleHandoffPreview)
 	mux.HandleFunc("/api/hoxi/handoff/import", g.handleHandoffImport)
 	mux.HandleFunc("/api/hoxi/local-cli/status", g.handleLocalCLIStatus)
-	mux.HandleFunc("/api/hoxi/local-cli/import", g.handleLocalCLIImportRoute)
+	mux.HandleFunc("/api/hoxi/local-cli/import", g.handleLocalCLIImport)
 	mux.HandleFunc("/api/hoxi/local-cli/disconnect", g.handleLocalCLIDisconnect)
 	mux.HandleFunc("/api/hoxi/bridge/grok-cli/", g.handleGrokCLIBridge)
 	mux.HandleFunc("/api/hoxi/bridge/gemini-antigravity/", g.handleAntigravityCLIBridge)

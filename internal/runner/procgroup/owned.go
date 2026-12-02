@@ -25,10 +25,13 @@ type OwnedLedger struct {
 	groups   map[string][]ownedProcessGroup
 	pids     map[string][]ownedProcessInstance
 	watching map[string]*OwnedWatch
+	gen      map[string]uint64
 }
 
 type OwnedWatch struct {
-	done chan struct{}
+	done       chan struct{}
+	sessionGen uint64
+	ended      bool
 }
 
 func (w *OwnedWatch) Done() <-chan struct{} {
@@ -62,6 +65,7 @@ func NewOwnedLedger() *OwnedLedger {
 		groups:   map[string][]ownedProcessGroup{},
 		pids:     map[string][]ownedProcessInstance{},
 		watching: map[string]*OwnedWatch{},
+		gen:      map[string]uint64{},
 	}
 }
 
@@ -75,16 +79,17 @@ func (l *OwnedLedger) StartWatch(sessionID, callID string) *OwnedWatch {
 	if l.watching[key] != nil {
 		return nil
 	}
-	watch := &OwnedWatch{done: make(chan struct{})}
+	watch := &OwnedWatch{done: make(chan struct{}), sessionGen: l.gen[sessionID]}
 	l.watching[key] = watch
 	return watch
 }
 
 func (l *OwnedLedger) EndWatch(sessionID, callID string, watch *OwnedWatch) {
-	if l == nil {
+	if l == nil || watch == nil {
 		return
 	}
 	l.mu.Lock()
+	watch.ended = true
 	key := sessionID + "\x00" + callID
 	if l.watching[key] == watch {
 		delete(l.watching, key)
@@ -92,8 +97,10 @@ func (l *OwnedLedger) EndWatch(sessionID, callID string, watch *OwnedWatch) {
 	l.mu.Unlock()
 }
 
-// CancelWatch stops an active process-scan watch for a completed tool call so
-// finished short-lived commands do not keep polling `ps`.
+// CancelWatch stops further periodic process-scan retries for a completed tool
+// call so finished short-lived commands do not keep polling `ps`, while still
+// allowing an already in-flight scan to record processes spawned by that call
+// unless Forget(sessionID) has since invalidated the session generation.
 func (l *OwnedLedger) CancelWatch(sessionID, callID string) {
 	if l == nil || sessionID == "" || callID == "" {
 		return
@@ -113,6 +120,10 @@ func (l *OwnedLedger) Forget(sessionID string) {
 	}
 	prefix := sessionID + "\x00"
 	l.mu.Lock()
+	if l.gen == nil {
+		l.gen = map[string]uint64{}
+	}
+	l.gen[sessionID]++
 	delete(l.groups, sessionID)
 	delete(l.pids, sessionID)
 	for k := range l.watching {
@@ -139,7 +150,7 @@ func (l *OwnedLedger) RecordWatched(sessionID, callID string, watch *OwnedWatch,
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.watching[sessionID+"\x00"+callID] == watch {
+	if !watch.ended && l.gen[sessionID] == watch.sessionGen {
 		l.recordLocked(sessionID, pgid, leaderArgs)
 	}
 }
@@ -165,7 +176,7 @@ func (l *OwnedLedger) RecordWatchedPID(sessionID, callID string, watch *OwnedWat
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.watching[sessionID+"\x00"+callID] == watch {
+	if !watch.ended && l.gen[sessionID] == watch.sessionGen {
 		l.recordPIDLocked(sessionID, pid, createTime, args)
 	}
 }

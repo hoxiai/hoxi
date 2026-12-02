@@ -126,4 +126,27 @@ wire_api = "chat"
 	if gotVer := asString(opts["codexVersion"]); gotVer != "0.165.0" {
 		t.Fatalf("codexVersion = %q, want 0.165.0", gotVer)
 	}
+	if direct, _ := opts["codexDirect"].(bool); !direct {
+		t.Fatalf("expected options.codexDirect=true on imported Codex provider, got %#v", opts["codexDirect"])
+	}
+}
+
+func TestIsImportedCodexProviderSurvivesDisplayNameRename(t *testing.T) {
+	if !isImportedCodexProvider(map[string]interface{}{
+		"name":    "My Custom OpenAI Name",
+		"options": map[string]interface{}{"codexDirect": true},
+	}) {
+		t.Fatal("expected provider with options.codexDirect=true to remain recognized after rename")
+	}
+	if !isImportedCodexProvider(map[string]interface{}{
+		"name": "OpenAI Codex (Local)",
+	}) {
+		t.Fatal("expected legacy OpenAI Codex (Local) display name to remain recognized")
+	}
+	if isImportedCodexProvider(map[string]interface{}{
+		"name":    "My Custom OpenAI Name",
+		"options": map[string]interface{}{"baseURL": "https://api.openai.com/v1"},
+	}) {
+		t.Fatal("plain custom OpenAI provider must not be classified as imported Codex Direct")
+	}
 }

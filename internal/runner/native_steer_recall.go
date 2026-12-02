@@ -10,256 +10,6 @@ import (
 
 const errCodeSteerAlreadyConsumed = "steer_already_consumed"
 
-func (q *nativeSteerQueue) pendingMessageIDsLocked() []string {
-	if len(q.items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(q.items))
-	for _, it := range q.items {
-		if id := strings.TrimSpace(it.UserMsgID); id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
-// PendingMessageIDs returns a snapshot of user message IDs still waiting in the
-// steer queue (not yet consumed by the running engine).
-func (q *nativeSteerQueue) PendingMessageIDs() []string {
-	if q == nil {
-		return nil
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.pendingMessageIDsLocked()
-}
-
-// RemoveByMsgID atomically removes a still-pending steer item by user message ID.
-// Because DrainItems pops q.items under the same mutex, RemoveByMsgID is strictly
-// serialized against engine consumption: either recall wins before drain, or
-// drain wins and RemoveByMsgID returns ok=false.
-//
-// When a non-tail steer item is recalled, its pre-steer rollback metadata is
-// spliced onto the next queued item so recalling the remaining tail still rolls
-// back cleanly to the original state.
-func (q *nativeSteerQueue) RemoveByMsgID(msgID string) (removed NativeSteerItem, remaining []string, wasTail bool, ok bool) {
-	if q == nil {
-		return NativeSteerItem{}, nil, false, false
-	}
-	target := strings.TrimSpace(msgID)
-	if target == "" {
-		return NativeSteerItem{}, q.PendingMessageIDs(), false, false
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	idx := -1
-	for i := range q.items {
-		if strings.TrimSpace(q.items[i].UserMsgID) == target {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return NativeSteerItem{}, q.pendingMessageIDsLocked(), false, false
-	}
-	removed = q.items[idx]
-	wasTail = idx == len(q.items)-1
-	if !wasTail {
-		q.items[idx+1].PrevMode = removed.PrevMode
-		q.items[idx+1].PrevProviderID = removed.PrevProviderID
-		q.items[idx+1].PrevModelID = removed.PrevModelID
-		q.items[idx+1].PrevLedger = removed.PrevLedger
-	}
-	q.items = append(q.items[:idx], q.items[idx+1:]...)
-	return removed, q.pendingMessageIDsLocked(), wasTail, true
-}
-
-// ClearPending closes the queue and drops any unconsumed steer items.
-func (q *nativeSteerQueue) ClearPending() bool {
-	return q.CloseAndClear()
-}
-
-func (q *nativeSteerQueue) IsClosed() bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	closed := q.closed
-	q.mu.Unlock()
-	return closed
-}
-
-// BeginPush reserves an in-flight steer submission slot before mutating store
-// or ledger state. Returns false if the turn has already closed its steer queue
-// for completion so the caller falls through to launching a fresh turn.
-func (q *nativeSteerQueue) BeginPush() bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	if q.closed {
-		q.mu.Unlock()
-		return false
-	}
-	q.inFlightPushes++
-	q.mu.Unlock()
-	return true
-}
-
-func (q *nativeSteerQueue) EndPush() {
-	if q == nil {
-		return
-	}
-	q.mu.Lock()
-	if q.inFlightPushes > 0 {
-		q.inFlightPushes--
-		if q.inFlightPushes == 0 && q.pushDoneCh != nil {
-			close(q.pushDoneCh)
-			q.pushDoneCh = nil
-		}
-	}
-	q.mu.Unlock()
-}
-
-// CommitPush enqueues item and releases the caller's BeginPush reservation.
-func (q *nativeSteerQueue) CommitPush(item NativeSteerItem) bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	accepted := !q.closed
-	if accepted {
-		q.items = append(q.items, item)
-		if q.notify != nil {
-			close(q.notify)
-			q.notify = nil
-		}
-	}
-	if q.inFlightPushes > 0 {
-		q.inFlightPushes--
-		if q.inFlightPushes == 0 && q.pushDoneCh != nil {
-			close(q.pushDoneCh)
-			q.pushDoneCh = nil
-		}
-	}
-	q.mu.Unlock()
-	return accepted
-}
-
-// TryCloseForFinish waits for any in-flight steer submissions to settle, then
-// atomically closes the queue if empty. Returns false when pending items exist
-// so the turn continues and executes them instead of dropping them at finish.
-func (q *nativeSteerQueue) TryCloseForFinish(ctx context.Context) bool {
-	if q == nil {
-		return true
-	}
-	for {
-		q.mu.Lock()
-		if q.closed {
-			q.mu.Unlock()
-			return true
-		}
-		if len(q.items) > 0 {
-			q.mu.Unlock()
-			return false
-		}
-		if q.inFlightPushes > 0 {
-			if q.pushDoneCh == nil {
-				q.pushDoneCh = make(chan struct{})
-			}
-			ch := q.pushDoneCh
-			q.mu.Unlock()
-			select {
-			case <-ch:
-			case <-ctx.Done():
-				q.CloseAndClear()
-				return true
-			}
-			continue
-		}
-		q.closed = true
-		q.mu.Unlock()
-		return true
-	}
-}
-
-// CloseAndClear immediately closes the queue and drops any unconsumed steer
-// items (used on turn abort, error, or final defer cleanup), recording dropped
-// user message IDs so turn teardown can clear their task-ledger entries.
-func (q *nativeSteerQueue) CloseAndClear() bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	q.closed = true
-	had := len(q.items) > 0
-	if had {
-		q.needsClearEmit = true
-	}
-	for _, it := range q.items {
-		if id := strings.TrimSpace(it.UserMsgID); id != "" {
-			q.droppedUserIDs = append(q.droppedUserIDs, id)
-		}
-	}
-	q.items = nil
-	if q.pushDoneCh != nil {
-		close(q.pushDoneCh)
-		q.pushDoneCh = nil
-	}
-	q.mu.Unlock()
-	return had
-}
-
-func (q *nativeSteerQueue) snapshotPendingIDsForEmit() []string {
-	if q == nil {
-		return []string{}
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.items) == 0 {
-		q.needsClearEmit = false
-		return []string{}
-	}
-	out := make([]string, 0, len(q.items))
-	for _, it := range q.items {
-		if id := strings.TrimSpace(it.UserMsgID); id != "" {
-			out = append(out, id)
-		}
-	}
-	if len(out) == 0 {
-		q.needsClearEmit = false
-	}
-	return out
-}
-
-func (q *nativeSteerQueue) consumeClearEmit() bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if !q.needsClearEmit || len(q.items) > 0 {
-		return false
-	}
-	q.needsClearEmit = false
-	return true
-}
-
-// DroppedUserMsgIDs returns a copy of user message IDs dropped by CloseAndClear.
-func (q *nativeSteerQueue) DroppedUserMsgIDs() []string {
-	if q == nil {
-		return nil
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.droppedUserIDs) == 0 {
-		return nil
-	}
-	out := make([]string, len(q.droppedUserIDs))
-	copy(out, q.droppedUserIDs)
-	return out
-}
-
 func (s *Service) steerNativeTurn(sessionID, promptText string) bool {
 	s.mu.Lock()
 	ap := s.procs[sessionID]
@@ -547,8 +297,8 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	removed, _, wasTail, found := q.RemoveByMsgID(msgID)
-	if !found {
+	res := q.RemoveByMsgIDDetailed(msgID)
+	if !res.Found {
 		remaining := s.broadcastPendingSteer(sessionID, q)
 		writeJSON(w, http.StatusConflict, map[string]interface{}{
 			"error":             "steer message has already been consumed or is no longer pending",
@@ -558,6 +308,7 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	removed := res.Removed
 
 	s.userSkillByMsg.Delete(msgID)
 
@@ -572,11 +323,13 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		if rec.Snapshots != nil {
 			delete(rec.Snapshots, msgID)
 		}
-		if wasTail {
+		if res.WasTail || res.RollbackMode {
 			if removed.PrevMode != "" && rec.Mode != removed.PrevMode {
 				rec.Mode = removed.PrevMode
 				metaChanged = true
 			}
+		}
+		if res.WasTail || res.RollbackModel {
 			if rec.ProviderID != removed.PrevProviderID {
 				rec.ProviderID = removed.PrevProviderID
 				metaChanged = true
@@ -592,8 +345,25 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		writeJSONError(w, http.StatusInternalServerError, updateErr.Error())
 		return
 	}
-	if wasTail && removed.PrevLedger != nil {
+	if res.WasTail && removed.PrevLedger != nil {
 		s.restoreInflightSteer(sessionID, msgID, removed.PrevLedger)
+	} else if !res.WasTail && (res.RollbackMode || res.RollbackModel) && s.ledger != nil {
+		if curEntry, ok := s.ledger.GetEntry(sessionID); ok {
+			nextEntry := curEntry
+			ledgerChanged := false
+			if res.RollbackMode && removed.PrevMode != "" && nextEntry.Mode != removed.PrevMode {
+				nextEntry.Mode = removed.PrevMode
+				ledgerChanged = true
+			}
+			if res.RollbackModel && (nextEntry.ProviderID != removed.PrevProviderID || nextEntry.ModelID != removed.PrevModelID) {
+				nextEntry.ProviderID = removed.PrevProviderID
+				nextEntry.ModelID = removed.PrevModelID
+				ledgerChanged = true
+			}
+			if ledgerChanged {
+				s.ledger.RestoreSteer(sessionID, curEntry.UserMsgID, nextEntry)
+			}
+		}
 	}
 
 	s.broadcast(sessionID, SSEEvent{

@@ -190,9 +190,32 @@ func (s *Service) launchNativeTurn(
 		}
 	}
 
+	var activeMu sync.Mutex
+	curUserMsgID := userInfo.ID
+	curAsstMsgID := asstMsgID
+	curMode := mode
+	curProviderID := rec.ProviderID
+	curModelID := modelID
+	currentModel := func() (string, string) {
+		activeMu.Lock()
+		defer activeMu.Unlock()
+		return curProviderID, curModelID
+	}
+
 	tr := NewTurnTranslator(rec.ID, string(RuntimeNative), asstMsgID, userInfo.ID, rec.ProviderID, modelID, mode, "")
-	tr.CreateChild = s.childSessionFactory(rec, modelID, "plan")
+	baseCreateChild := s.childSessionFactory(rec, modelID, "plan")
+	tr.CreateChild = func(spec ChildSessionSpec) (SessionInfo, bool) {
+		liveProv, liveModel := currentModel()
+		if strings.TrimSpace(spec.ProviderID) == "" {
+			spec.ProviderID = liveProv
+		}
+		if strings.TrimSpace(spec.ModelID) == "" {
+			spec.ModelID = liveModel
+		}
+		return baseCreateChild(spec)
+	}
 	subBridge := newNativeSubagentBridge(s, rec.ID, modelID, tr)
+	subBridge.modelLookup = currentModel
 	if resumeFromHistory {
 		s.broadcast(rec.ID, tr.ResumeEvents()...)
 	} else {
@@ -204,12 +227,6 @@ func (s *Service) launchNativeTurn(
 
 	go func() {
 		var terminalEvts []SSEEvent
-		var activeMu sync.Mutex
-		curUserMsgID := userInfo.ID
-		curAsstMsgID := asstMsgID
-		curMode := mode
-		curProviderID := rec.ProviderID
-		curModelID := modelID
 		emittedAnyPart := false
 
 		defer func() {
@@ -524,8 +541,11 @@ func (s *Service) launchNativeTurn(
 				if nextMode := strings.TrimSpace(evt.Text); nextMode != "" {
 					activeMu.Lock()
 					curMode = nextMode
+					tr.MsgInfo.Mode = nextMode
+					tr.MsgInfo.Agent = nextMode
+					promotedInfo := tr.MsgInfo
 					activeMu.Unlock()
-					s.applyNativeModePromotion(rec.ID, nextMode, tr)
+					s.broadcastNativeModePromotion(rec.ID, nextMode, &promotedInfo)
 				}
 			case NativeEventTurnFinish:
 				if f := strings.TrimSpace(evt.Finish); f != "" {
@@ -608,20 +628,20 @@ func (s *Service) launchNativeTurn(
 		}
 
 		turnReq := NativeTurnRequest{
-			SessionID:       rec.ID,
-			WorktreeDir:     rec.WorktreePath,
-			Mode:            mode,
-			ProviderID:      rec.ProviderID,
-			ModelID:         modelID,
-			Effort:          effort,
-			FastMode:        userInfo.ServiceTier == "fast",
-			Orchestrator:    orchestrator,
-			GoalActive:      userInfo.GoalActive,
-			System:          systemPrompt,
-			History:         history,
-			InitialTodos:    extractLatestSessionTodos(rec.Turns),
-			UserPrompt:      promptText,
-			UserBlocks:      userBlocks,
+			SessionID:    rec.ID,
+			WorktreeDir:  rec.WorktreePath,
+			Mode:         mode,
+			ProviderID:   rec.ProviderID,
+			ModelID:      modelID,
+			Effort:       effort,
+			FastMode:     userInfo.ServiceTier == "fast",
+			Orchestrator: orchestrator,
+			GoalActive:   userInfo.GoalActive,
+			System:       systemPrompt,
+			History:      history,
+			InitialTodos: extractLatestSessionTodos(rec.Turns),
+			UserPrompt:   promptText,
+			UserBlocks:   userBlocks,
 			SteerDrain: func() []string {
 				out := steerQ.Drain()
 				if len(out) > 0 {

@@ -12,6 +12,21 @@ func (s *Service) applyNativeModePromotion(sessionID, nextMode string, tr *TurnT
 	if s == nil || sessionID == "" || nextMode == "" {
 		return
 	}
+	var promoted *MessageInfo
+	if tr != nil {
+		tr.MsgInfo.Mode = nextMode
+		tr.MsgInfo.Agent = nextMode
+		cp := tr.MsgInfo
+		promoted = &cp
+	}
+	s.broadcastNativeModePromotion(sessionID, nextMode, promoted)
+}
+
+func (s *Service) broadcastNativeModePromotion(sessionID, nextMode string, info *MessageInfo) {
+	nextMode = strings.TrimSpace(nextMode)
+	if s == nil || sessionID == "" || nextMode == "" {
+		return
+	}
 	if updated, ok, err := s.store.UpdateMetadata(sessionID, func(meta *SessionMetadata) {
 		meta.Mode = nextMode
 	}); err == nil && ok {
@@ -20,12 +35,10 @@ func (s *Service) applyNativeModePromotion(sessionID, nextMode string, tr *TurnT
 			Properties: map[string]interface{}{"info": s.sessionInfo(updated)},
 		})
 	}
-	if tr != nil {
-		tr.MsgInfo.Mode = nextMode
-		tr.MsgInfo.Agent = nextMode
+	if info != nil {
 		s.broadcastRouted(sessionID, []SSEEvent{{
 			Type:       "message.updated",
-			Properties: map[string]interface{}{"info": tr.MsgInfo},
+			Properties: map[string]interface{}{"info": *info},
 		}})
 	}
 }

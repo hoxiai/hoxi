@@ -1,5 +1,6 @@
 // web/src/__tests__/diff-line-counts.test.ts
 import { createMemo, createRoot } from "solid-js";
+import { isServer } from "solid-js/web";
 import { countNetTextDiffLines } from "../components/timeline/diff-line-counts";
 import {
   collectCycleChangedFiles,
@@ -341,6 +342,159 @@ describe("collectCycleChangedFiles net diff merging", () => {
       } finally {
         setWorkspace("diffsBySession", sid, []);
         setWorkspace("worktreeDiffsBySession", sid, []);
+        dispose();
+      }
+    });
+  });
+
+  it("hydrates historical patch and fallback edit turns once when worktree/diffs arrive, then detaches from live edits", () => {
+    const patchSid = "ses_hist_hydrate_patch";
+    const patchTurns: MessageTurn[] = [
+      {
+        info: { id: "msg_patch_1", sessionID: patchSid, role: "assistant", time: { created: 1, completed: 2 } },
+        parts: [{ id: "prt_patch_1", sessionID: patchSid, messageID: "msg_patch_1", type: "patch", hash: "abc", files: ["src/a.ts"] }],
+      },
+    ];
+    let patchRuns = 0;
+    createRoot((dispose) => {
+      try {
+        const memo = createMemo(() => {
+          patchRuns++;
+          return collectCycleChangedFiles(patchTurns, patchSid, { trackSessionDiffs: false });
+        });
+        assertDeepEqual(memo(), []);
+        assertEqual(patchRuns, 1);
+
+        // Worktree metadata arrives before session diffs.
+        setWorkspace("worktreeBySession", patchSid, {
+          sessionID: patchSid,
+          directory: "/repo/.hoxi/worktrees/ses_hist_hydrate_patch",
+          projectDir: "/repo",
+          isolated: true,
+          dirty: true,
+          ahead: 0,
+          behind: 0,
+          branch: "hoxi/test",
+          baseBranch: "main",
+        } as any);
+        if (!isServer) {
+          assertDeepEqual(memo(), []);
+          assertEqual(patchRuns, 2);
+        } else {
+          assertDeepEqual(collectCycleChangedFiles(patchTurns, patchSid, { trackSessionDiffs: false }), []);
+        }
+
+        // Session diffs hydrate: historical patch turn populates once.
+        setWorkspace("diffsBySession", patchSid, [{ file: "src/a.ts", additions: 4, deletions: 1 }]);
+        const hydratedPatch = isServer
+          ? collectCycleChangedFiles(patchTurns, patchSid, { trackSessionDiffs: false })
+          : memo();
+        assertDeepEqual(
+          hydratedPatch.map((d) => ({ file: d.file, additions: d.additions, deletions: d.deletions })),
+          [{ file: "src/a.ts", additions: 4, deletions: 1 }]
+        );
+        if (!isServer) {
+          assertEqual(patchRuns, 3);
+        }
+
+        // Subsequent live edits in later turns must NOT re-evaluate the hydrated historical turn.
+        setWorkspace("diffsBySession", patchSid, [
+          { file: "src/a.ts", additions: 4, deletions: 1 },
+          { file: "src/later.ts", additions: 20, deletions: 0 },
+        ]);
+        setWorkspace("worktreeDiffsBySession", patchSid, [{ file: "src/later.ts", additions: 20, deletions: 0 }]);
+        if (!isServer) {
+          assertEqual(memo().length, 1);
+          assertEqual(patchRuns, 3);
+        }
+      } finally {
+        setWorkspace("diffsBySession", patchSid, undefined as any);
+        setWorkspace("worktreeDiffsBySession", patchSid, undefined as any);
+        setWorkspace("worktreeBySession", patchSid, undefined as any);
+        dispose();
+      }
+    });
+
+    const fallbackSid = "ses_hist_hydrate_fallback";
+    const fallbackTurns: MessageTurn[] = [
+      {
+        info: { id: "msg_fb_1", sessionID: fallbackSid, role: "assistant", time: { created: 1, completed: 2 } },
+        parts: [
+          {
+            id: "prt_fb_1",
+            sessionID: fallbackSid,
+            messageID: "msg_fb_1",
+            type: "tool",
+            callID: "call_fb_1",
+            tool: "edit",
+            state: {
+              status: "completed",
+              input: { filePath: "src/b.ts" },
+              output: "ok",
+              title: "Edit src/b.ts",
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          },
+        ],
+      },
+    ];
+    let fbRuns = 0;
+    createRoot((dispose) => {
+      try {
+        const memo = createMemo(() => {
+          fbRuns++;
+          return collectCycleChangedFiles(fallbackTurns, fallbackSid, { trackSessionDiffs: false });
+        });
+        assertDeepEqual(memo(), []);
+        assertEqual(fbRuns, 1);
+
+        setWorkspace("diffsBySession", fallbackSid, [{ file: "src/b.ts", additions: 7, deletions: 2 }]);
+        const hydratedFb = isServer
+          ? collectCycleChangedFiles(fallbackTurns, fallbackSid, { trackSessionDiffs: false })
+          : memo();
+        assertDeepEqual(
+          hydratedFb.map((d) => ({ file: d.file, additions: d.additions, deletions: d.deletions })),
+          [{ file: "src/b.ts", additions: 7, deletions: 2 }]
+        );
+        if (!isServer) {
+          assertEqual(fbRuns, 2);
+        }
+
+        setWorkspace("diffsBySession", fallbackSid, [
+          { file: "src/b.ts", additions: 7, deletions: 2 },
+          { file: "src/c.ts", additions: 9, deletions: 0 },
+        ]);
+        if (!isServer) {
+          assertEqual(memo().length, 1);
+          assertEqual(fbRuns, 2);
+        }
+
+        // Worktree diffs arriving later than non-empty diffsBySession still hydrate
+        // missing patch payloads once, then detach from subsequent live edits.
+        const wtPatch = "--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,2 +1,7 @@\n-old\n+new\n";
+        setWorkspace("worktreeDiffsBySession", fallbackSid, [
+          { file: "src/b.ts", additions: 7, deletions: 2, patch: wtPatch },
+        ]);
+        const enrichedFb = isServer
+          ? collectCycleChangedFiles(fallbackTurns, fallbackSid, { trackSessionDiffs: false })
+          : memo();
+        assertEqual(enrichedFb[0]?.patch, wtPatch);
+        if (!isServer) {
+          assertEqual(fbRuns, 3);
+        }
+
+        setWorkspace("worktreeDiffsBySession", fallbackSid, [
+          { file: "src/b.ts", additions: 7, deletions: 2, patch: wtPatch },
+          { file: "src/d.ts", additions: 12, deletions: 0 },
+        ]);
+        if (!isServer) {
+          assertEqual(memo().length, 1);
+          assertEqual(fbRuns, 3);
+        }
+      } finally {
+        setWorkspace("diffsBySession", fallbackSid, undefined as any);
+        setWorkspace("worktreeDiffsBySession", fallbackSid, undefined as any);
         dispose();
       }
     });

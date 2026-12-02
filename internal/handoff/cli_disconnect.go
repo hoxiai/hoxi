@@ -1,63 +1,13 @@
 package handoff
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/opencode/ocstate"
 )
-
-func (g *Service) handleLocalCLIImportRoute(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		g.handleLocalCLIImport(w, r)
-		return
-	}
-	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, LocalCLIImportResponse{Error: "Invalid JSON payload"})
-		return
-	}
-	var req LocalCLIImportRequest
-	if err := json.Unmarshal(rawBody, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, LocalCLIImportResponse{Error: "Invalid JSON payload"})
-		return
-	}
-	if req.ToolID == ExternalToolCodex {
-		switch req.Mode {
-		case "":
-			writeJSON(w, http.StatusOK, selectCodexCLIProvider())
-		case "direct":
-			g.clearDismissedExternalProviders("openai")
-			writeJSON(w, http.StatusOK, g.importCodexCLIProvider())
-		default:
-			writeJSON(w, http.StatusBadRequest, LocalCLIImportResponse{ToolID: string(req.ToolID), Error: "Unsupported Codex import mode"})
-		}
-		return
-	}
-	if req.ToolID == ExternalToolOpenCode && req.Overwrite {
-		resp := g.importOpenCodeCLIProviderWithOptions(true)
-		if resp.OK && strings.TrimSpace(resp.ProviderID) != "" {
-			g.clearDismissedExternalProviders(resp.ProviderID)
-		}
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	// Pre-clear suppression for target provider before delegating to standard import.
-	switch req.ToolID {
-	case ExternalToolGrok:
-		g.clearDismissedExternalProviders("grok-cli")
-	case ExternalToolClaude:
-		g.clearDismissedExternalProviders("claude-code")
-	case ExternalToolGemini:
-		g.clearDismissedExternalProviders("google")
-	}
-	r.Body = io.NopCloser(bytes.NewReader(rawBody))
-	g.handleLocalCLIImport(w, r)
-}
 
 func (g *Service) handleLocalCLIDisconnect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {

@@ -275,3 +275,31 @@ func TestCodexOAuthAdoptsRotatedLocalCLICredentialWithoutPoisoningRevoked(t *tes
 		t.Fatalf("expected ChatGPT-Account-Id acct_fresh_cli, got %v", gotHeaders)
 	}
 }
+
+func TestIsImportedCodexLocalProviderHonorsCodexDirectMarkerAfterRename(t *testing.T) {
+	hoxiHome := t.TempDir()
+	wsDir := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	t.Setenv("HOME", t.TempDir())
+
+	svc := NewService(0, "", wsDir, nil)
+	if err := svc.PersistHoxiConfigDoc(map[string]any{
+		"provider": map[string]any{
+			"openai": map[string]any{
+				"name": "Renamed Codex Gateway",
+				"npm":  "@ai-sdk/openai",
+				"options": map[string]any{
+					"codexDirect": true,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.isImportedCodexLocalProvider("openai") {
+		t.Fatal("expected options.codexDirect=true to keep Codex Direct OAuth detection working after rename")
+	}
+	if svc.isImportedCodexLocalProvider("anthropic") {
+		t.Fatal("non-openai provider must never match isImportedCodexLocalProvider")
+	}
+}

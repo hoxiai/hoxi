@@ -23,9 +23,10 @@ import { cleanupUnusedNewSession, newIsolatedSession } from "./session-sandbox";
 import { locale, t } from "../i18n";
 
 const [computerGrantRevision, setComputerGrantRevision] = createSignal(0);
+const computerActivityListeners = new Set<() => void>();
 
 export function notifyComputerActivity(): void {
-  setComputerGrantRevision((v) => v + 1);
+  for (const fn of computerActivityListeners) fn();
 }
 
 function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean {
@@ -88,6 +89,9 @@ export function createActiveComputerGrantsMonitor() {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active = true;
+    let inFlight = false;
+    let lastPollAt = 0;
+    let pendingActivity = false;
 
     const schedule = (delayMs: number) => {
       if (!active || abort.signal.aborted) return;
@@ -96,10 +100,13 @@ export function createActiveComputerGrantsMonitor() {
     };
 
     async function poll() {
-      if (!active || abort.signal.aborted) return;
+      if (!active || abort.signal.aborted || inFlight) return;
       if (typeof document !== "undefined" && document.hidden) {
         return;
       }
+      inFlight = true;
+      pendingActivity = false;
+      lastPollAt = Date.now();
       try {
         const res = await computerAPI.active(abort.signal);
         if (!active || abort.signal.aborted) return;
@@ -123,14 +130,43 @@ export function createActiveComputerGrantsMonitor() {
         if (untrack(grants).length > 0 || anyBusy) {
           schedule(4000);
         }
+      } finally {
+        inFlight = false;
+        if (
+          pendingActivity &&
+          active &&
+          !abort.signal.aborted &&
+          !untrack(disabled) &&
+          (typeof document === "undefined" || !document.hidden)
+        ) {
+          pendingActivity = false;
+          schedule(Math.max(0, 300 - (Date.now() - lastPollAt)));
+        }
       }
     }
 
     const onVisibility = () => {
       if (typeof document !== "undefined" && !document.hidden) {
+        clearTimeout(timer);
         void poll();
       }
     };
+    const onActivity = () => {
+      if (!active || abort.signal.aborted) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (inFlight) {
+        pendingActivity = true;
+        return;
+      }
+      const wait = 300 - (Date.now() - lastPollAt);
+      if (wait > 0) {
+        schedule(wait);
+        return;
+      }
+      clearTimeout(timer);
+      void poll();
+    };
+    computerActivityListeners.add(onActivity);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibility);
     }
@@ -139,6 +175,7 @@ export function createActiveComputerGrantsMonitor() {
       active = false;
       clearTimeout(timer);
       abort.abort();
+      computerActivityListeners.delete(onActivity);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }

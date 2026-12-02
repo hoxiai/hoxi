@@ -86,7 +86,15 @@ func (s *Service) MaterializeNativeHandoff(req NativeHandoffRequest) (map[string
 		return nil, err
 	}
 
-	sessionID := GenerateRunnerSessionID(string(RuntimeNative))
+	provID := strings.TrimSpace(req.ProviderID)
+	if provID == "" {
+		provID = "auto"
+	}
+	targetRuntime := string(RuntimeNative)
+	if provID == string(RuntimeCodex) {
+		targetRuntime = string(RuntimeCodex)
+	}
+	sessionID := GenerateRunnerSessionID(targetRuntime)
 	nowMs := time.Now().UnixMilli()
 	createdAt := req.CreatedAt
 	if createdAt <= 0 {
@@ -97,10 +105,6 @@ func (s *Service) MaterializeNativeHandoff(req NativeHandoffRequest) (map[string
 		updatedAt = req.UpdatedAt
 	}
 
-	provID := strings.TrimSpace(req.ProviderID)
-	if provID == "" {
-		provID = "auto"
-	}
 	modelID := strings.TrimSpace(req.ModelID)
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
@@ -183,7 +187,7 @@ func (s *Service) MaterializeNativeHandoff(req NativeHandoffRequest) (map[string
 		ID:               sessionID,
 		ProjectID:        projectID,
 		Surface:          surface,
-		Runtime:          string(RuntimeNative),
+		Runtime:          targetRuntime,
 		ProjectDir:       absDir,
 		WorktreePath:     absDir,
 		SandboxMode:      "local",

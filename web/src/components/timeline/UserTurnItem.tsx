@@ -43,8 +43,10 @@ export function UserTurnItem(props: {
   const [recallFeedback, setRecallFeedback] = createSignal<"alreadyRunning" | "failed" | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let unmounted = false;
 
   onCleanup(() => {
+    unmounted = true;
     if (copyTimer !== undefined) clearTimeout(copyTimer);
     if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
   });
@@ -60,6 +62,7 @@ export function UserTurnItem(props: {
   };
 
   const showRecallFeedback = (kind: "alreadyRunning" | "failed", durationMs = 2500) => {
+    if (unmounted) return;
     setRecallFeedback(kind);
     if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
     feedbackTimer = setTimeout(() => {
@@ -73,10 +76,12 @@ export function UserTurnItem(props: {
     if (!sid || isRecalling()) return;
     try {
       const outcome = await recallPendingSteer(sid, props.turn.info.id);
+      if (unmounted) return;
       if (outcome.alreadyConsumed) {
         showRecallFeedback("alreadyRunning", 2500);
       }
     } catch (err) {
+      if (unmounted) return;
       console.error("recall steer failed:", err);
       showRecallFeedback("failed", 2800);
     }
@@ -92,6 +97,7 @@ export function UserTurnItem(props: {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      if (unmounted) return;
       setCopied(true);
       if (copyTimer !== undefined) clearTimeout(copyTimer);
       copyTimer = setTimeout(() => {

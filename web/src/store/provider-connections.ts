@@ -284,6 +284,7 @@ export async function saveCustomProvider(input: SaveCustomProviderInput): Promis
   }
 
   const nextOptions: Record<string, any> = { baseURL: input.baseURL.trim() };
+  if (previous?.options?.codexDirect === true) nextOptions.codexDirect = true;
   if (Object.keys(nextHeaders).length > 0) nextOptions.headers = nextHeaders;
 
   const rawKey = (input.apiKey ?? "").trim();

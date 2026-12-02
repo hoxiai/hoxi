@@ -37,14 +37,20 @@ type PromptRequest struct {
 	ContinueTask    bool                `json:"continueTask,omitempty"`
 }
 
-func resolveRequestedPromptRuntime(body PromptRequest, currentRuntime string) string {
+func resolveRequestedPromptRuntime(body PromptRequest, currentRuntime, currentProviderID string) string {
 	if rt := strings.TrimSpace(body.Runtime); rt == "opencode" || IsValidRuntime(rt) {
 		return rt
 	}
 	if body.Model != nil {
-		if prov := strings.TrimSpace(body.Model.ProviderID); IsValidRuntime(prov) {
-			return prov
+		if prov := strings.TrimSpace(body.Model.ProviderID); prov != "" {
+			if IsValidRuntime(prov) {
+				return prov
+			}
+			return currentRuntime
 		}
+	}
+	if currentRuntime == string(RuntimeNative) && strings.TrimSpace(currentProviderID) == string(RuntimeCodex) {
+		return string(RuntimeCodex)
 	}
 	return currentRuntime
 }
@@ -144,7 +150,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	rec, ok := s.store.Get(sessionID)
 	unmanagedBusySteer := false
 	pendingAdopted := false
-	wantRuntime := resolveRequestedPromptRuntime(body, "opencode")
+	wantRuntime := resolveRequestedPromptRuntime(body, "opencode", "")
 	reqImageTurn := body.Model != nil && s.IsDedicatedMediaModel(body.Model.ProviderID, body.Model.ModelID)
 	hasStoreCtx := s.resolveSessionContextBlock(sessionID, directory) != ""
 	needsOpenCodeAdopt := body.SkillSelection != nil || reqImageTurn || hasStoreCtx || (wantRuntime != "" && wantRuntime != "opencode")
@@ -247,7 +253,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		return http.StatusBadRequest, PromptReceipt{}, err
 	}
 	runtimeSwitched := false
-	if targetRuntime := resolveRequestedPromptRuntime(body, rec.Runtime); targetRuntime != "" && targetRuntime != rec.Runtime && !unmanagedBusySteer {
+	if targetRuntime := resolveRequestedPromptRuntime(body, rec.Runtime, rec.ProviderID); targetRuntime != "" && targetRuntime != rec.Runtime && !unmanagedBusySteer {
 		s.mu.Lock()
 		ap := s.procs[sessionID]
 		busy := ap != nil && !ap.hasPendingError() && !ap.wasAborted()

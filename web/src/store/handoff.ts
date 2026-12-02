@@ -157,9 +157,16 @@ export async function importExternalSession(req: ExternalSessionImportRequest): 
   replaceSession(res.session);
   await selectSession(res.session.id);
   const { resolvedProviderID, resolvedModelID } = res;
-  if (resolvedProviderID && resolvedModelID &&
-      workspace.providers.some((p) => p.id === resolvedProviderID && Boolean(p.models?.[resolvedModelID]))) {
-    selectModel({ providerID: resolvedProviderID, modelID: resolvedModelID }, false);
+  if (resolvedProviderID && resolvedModelID) {
+    const prov = workspace.providers.find((p) => p.id === resolvedProviderID);
+    if (prov?.models?.[resolvedModelID]) {
+      selectModel({ providerID: resolvedProviderID, modelID: resolvedModelID }, false);
+    } else if (resolvedProviderID === "codex" && prov) {
+      const fallbackModel = workspace.defaultModels.codex || Object.keys(prov.models || {})[0];
+      if (fallbackModel) {
+        selectModel({ providerID: "codex", modelID: fallbackModel }, false);
+      }
+    }
   }
   return null;
 }

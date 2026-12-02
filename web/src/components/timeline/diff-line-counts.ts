@@ -1,6 +1,7 @@
 // web/src/components/timeline/diff-line-counts.ts
 // Exact line-level net diff counting and cycle merging for full-file edit snapshots.
 import type { SnapshotFileDiff } from "../../services/sse-types";
+import { countDiffLines } from "./tool-card-helpers";
 
 export interface TrackedFileDiff {
   diff: SnapshotFileDiff;
@@ -308,4 +309,49 @@ export function mergeCycleFileDiff(
 ): TrackedFileDiff | null {
   const acc = accumulateCycleFileDiff(prev, next);
   return acc ? finalizeCycleFileDiff(acc) : null;
+}
+
+export function normalizeToolDiffText(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('"')) {
+    const truncIdx = raw.lastIndexOf("\n<truncated ");
+    if (truncIdx >= 0 && raw.trimEnd().endsWith("bytes>")) {
+      return raw.slice(0, truncIdx);
+    }
+    return raw;
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed === "string") return parsed;
+  } catch {
+    const truncIdx = trimmed.lastIndexOf("<truncated ");
+    if (truncIdx > 0 && trimmed.endsWith("bytes>")) {
+      let prefix = trimmed.slice(0, truncIdx).replace(/[\r\n]+$/, "");
+      let bs = 0;
+      for (let i = prefix.length - 1; i >= 0 && prefix[i] === "\\"; i--) bs++;
+      if (bs % 2 === 1) prefix = prefix.slice(0, -1);
+      try {
+        const parsed = JSON.parse(`${prefix}"`);
+        if (typeof parsed === "string") return parsed;
+      } catch {
+        /* fall through */
+      }
+    }
+  }
+  return raw;
+}
+
+export function isRealFileDiff(d: SnapshotFileDiff | undefined): boolean {
+  if (!d || !d.file) return false;
+  if ((d.additions ?? 0) > 0 || (d.deletions ?? 0) > 0) return true;
+  if (d.status === "added" || d.status === "deleted" || Boolean(d.movedFrom)) return true;
+  if (typeof d.patch === "string" && d.patch.trim().length > 0) {
+    const counts = countDiffLines(d.patch);
+    return counts.additions > 0 || counts.deletions > 0;
+  }
+  if (typeof d.before === "string" && typeof d.after === "string") {
+    return d.before !== d.after;
+  }
+  return false;
 }

@@ -138,6 +138,11 @@ func (g *Service) isImportedCodexLocalProvider(providerID string) bool {
 	if !ok || rawProv == nil {
 		return false
 	}
+	if opts, ok := rawProv["options"].(map[string]any); ok {
+		if direct, _ := opts["codexDirect"].(bool); direct {
+			return true
+		}
+	}
 	name, _ := rawProv["name"].(string)
 	return strings.TrimSpace(name) == "OpenAI Codex (Local)"
 }

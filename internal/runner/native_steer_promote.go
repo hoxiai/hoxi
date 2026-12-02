@@ -20,14 +20,7 @@ import (
 
 const defaultRunnerSteerPromoteGrace = 250 * time.Millisecond
 
-var (
-	runnerSteerPromoteGraceNs atomic.Int64
-	closedSteerNotifyCh       = func() chan struct{} {
-		ch := make(chan struct{})
-		close(ch)
-		return ch
-	}()
-)
+var runnerSteerPromoteGraceNs atomic.Int64
 
 func init() {
 	runnerSteerPromoteGraceNs.Store(int64(defaultRunnerSteerPromoteGrace))
@@ -62,30 +55,6 @@ func (e *NativeBackgroundPromotedError) Error() string {
 		return "command promoted to background"
 	}
 	return fmt.Sprintf("command promoted to background (%s)", e.Proc.ProcID)
-}
-
-func (q *nativeSteerQueue) HasPending() bool {
-	if q == nil {
-		return false
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(q.items) > 0
-}
-
-func (q *nativeSteerQueue) NotifyCh() <-chan struct{} {
-	if q == nil {
-		return nil
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.items) > 0 {
-		return closedSteerNotifyCh
-	}
-	if q.notify == nil {
-		q.notify = make(chan struct{})
-	}
-	return q.notify
 }
 
 type runnerFgMode uint8

@@ -598,6 +598,7 @@ func buildCodexProviderEntry(snap agentcli.CodexCatalogSnapshot, apiKey string, 
 	for k, v := range existingOpts {
 		opts[k] = v
 	}
+	opts["codexDirect"] = true
 	opts["modelOrder"] = orderSlice
 	defaultModel := strings.TrimSpace(snap.DefaultModel)
 	if defaultModel == "" && len(slugs) > 0 {
