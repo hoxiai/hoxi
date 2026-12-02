@@ -105,6 +105,8 @@ export interface MessageInfo {
   serviceTier?: string;
   /** This user message resumes or steers the existing task. */
   continueTask?: boolean;
+  /** Tracks native steering separately from the original prompt. */
+  steerDelivery?: "pending" | "consumed" | "not_delivered";
   /** True for historical turns materialized from external CLI handoff imports. */
   imported?: boolean;
   mode?: string;

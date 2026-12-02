@@ -241,18 +241,23 @@ func (s *Service) launchNativeTurn(
 			}
 			s.cancelSessionApprovals(rec.ID, "the native agent turn ended")
 			steerQ.CloseAndClear()
+			dropped := steerQ.DroppedUserMsgIDs()
+			if !ap.wasRestarting() {
+				s.setNativeSteerDelivery(rec.ID, dropped, steerNotDelivered)
+			}
 			s.broadcastPendingSteerIfNeeded(rec.ID, steerQ)
 			activeMu.Lock()
 			latestUserID := curUserMsgID
 			activeMu.Unlock()
+			s.syncSessionMemoryFile(rec.ID)
+			// Persist delivery outcomes before removing their recovery checkpoint.
+			s.store.FlushSession(rec.ID)
 			if !ap.wasRestarting() {
 				s.clearInflightTurnForUserMsg(rec.ID, latestUserID)
-				for _, uid := range steerQ.DroppedUserMsgIDs() {
+				for _, uid := range dropped {
 					s.clearInflightTurnForUserMsg(rec.ID, uid)
 				}
 			}
-			s.syncSessionMemoryFile(rec.ID)
-			s.store.FlushSession(rec.ID)
 			s.releaseActiveProcess(rec.ID, ap)
 			if len(terminalEvts) > 0 && !ap.wasSteered() && !ap.wasRestarting() {
 				s.broadcastRouted(rec.ID, terminalEvts)
@@ -272,15 +277,15 @@ func (s *Service) launchNativeTurn(
 			if len(items) == 0 {
 				return nil
 			}
-			s.broadcastPendingSteer(rec.ID, steerQ)
 			nowMs := time.Now().UnixMilli()
-			lastUserMsgID := ""
-			for i := len(items) - 1; i >= 0; i-- {
-				if id := strings.TrimSpace(items[i].UserMsgID); id != "" {
-					lastUserMsgID = id
-					break
+			var userIDs []string
+			for _, item := range items {
+				if id := strings.TrimSpace(item.UserMsgID); id != "" {
+					userIDs = append(userIDs, id)
 				}
 			}
+			s.setNativeSteerDelivery(rec.ID, userIDs, steerConsumed)
+			s.broadcastPendingSteer(rec.ID, steerQ)
 			activeMu.Lock()
 			for _, it := range items {
 				if m := strings.TrimSpace(it.Mode); m != "" {
@@ -293,7 +298,7 @@ func (s *Service) launchNativeTurn(
 					curModelID = m
 				}
 			}
-			if lastUserMsgID == "" {
+			if len(userIDs) == 0 {
 				activeMu.Unlock()
 				return items
 			}
@@ -307,7 +312,7 @@ func (s *Service) launchNativeTurn(
 			}
 			totalUsage, latestParentStep, summaryUsage = NativeTokenUsage{}, NativeTokenUsage{}, NativeTokenUsage{}
 			nextAsstID := s.nextNativeAssistantMessageID(nowMs)
-			curUserMsgID = lastUserMsgID
+			curUserMsgID = userIDs[len(userIDs)-1]
 			curAsstMsgID = nextAsstID
 			emittedAnyPart = false
 			newInfo := MessageInfo{
@@ -647,11 +652,7 @@ func (s *Service) launchNativeTurn(
 			UserPrompt:   promptText,
 			UserBlocks:   userBlocks,
 			SteerDrain: func() []string {
-				out := steerQ.Drain()
-				if len(out) > 0 {
-					s.broadcastPendingSteer(rec.ID, steerQ)
-				}
-				return out
+				return nativeSteerTexts(drainSteerItems())
 			},
 			SteerDrainItems: drainSteerItems,
 			SteerHasPending: steerQ.HasPending,
@@ -679,7 +680,6 @@ func (s *Service) launchNativeTurn(
 			err = eng.RunTurn(ctx, turnReq)
 			if err != nil || ap.wasAborted() {
 				steerQ.CloseAndClear()
-				s.broadcastPendingSteerIfNeeded(rec.ID, steerQ)
 				break
 			}
 			activeMu.Lock()

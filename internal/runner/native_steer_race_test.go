@@ -15,7 +15,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
-func TestNativeTurnErrorWithQueuedSteerClearsLedger(t *testing.T) {
+func TestNativeTurnErrorWithQueuedSteerMarksUndeliveredAndClearsLedger(t *testing.T) {
 	repoDir := initTestGitRepo(t)
 	stateRoot := t.TempDir()
 	storeDir := filepath.Join(stateRoot, "sessions")
@@ -85,6 +85,104 @@ func TestNativeTurnErrorWithQueuedSteerClearsLedger(t *testing.T) {
 	}
 	if pending := svc.pendingSteerSessions(); len(pending) != 0 {
 		t.Fatalf("expected no pending steers after turn error, got %v", pending)
+	}
+	rec, ok := svc.store.Get(info.ID)
+	if !ok {
+		t.Fatal("missing failed session")
+	}
+	var status string
+	for _, turn := range rec.Turns {
+		if turn.Info.ID == steerReceipt.MessageID {
+			status = turn.Info.SteerDelivery
+			if len(turn.Parts) == 0 || turn.Parts[0].Text != "queued steer before error" {
+				t.Fatalf("missing draft to recover: %+v", turn.Parts)
+			}
+		}
+	}
+	if status != steerNotDelivered {
+		t.Fatalf("persisted steer delivery = %q, want %q", status, steerNotDelivered)
+	}
+	for _, msg := range svc.buildNativeHistory(rec.Turns) {
+		for _, block := range msg.Content {
+			if strings.Contains(block.Text, "queued steer before error") {
+				t.Fatal("undelivered steer leaked into a subsequent model request")
+			}
+		}
+	}
+}
+
+func TestNativeSteerAbandonedCheckpointMarksUndelivered(t *testing.T) {
+	for _, graceful := range []bool{false, true} {
+		name := "crash"
+		if graceful {
+			name = "stop_before_resume"
+		}
+		t.Run(name, func(t *testing.T) {
+			repoDir := initTestGitRepo(t)
+			stateRoot := t.TempDir()
+			t.Setenv("HOME", stateRoot)
+			svc := NewService(repoDir, worktree.NewManager(repoDir), statusbar.NewTracker(), filepath.Join(stateRoot, "sessions"))
+			defer svc.CloseAll()
+			info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
+			now := time.Now().UnixMilli()
+			const id = "msg_u_pending"
+			svc.store.UpsertTurnInfo(info.ID, MessageInfo{
+				ID: id, SessionID: info.ID, Role: "user", Time: MessageTime{Created: now}, SteerDelivery: steerDeliveryPending,
+			})
+			svc.recordInflightTurn(InflightTurnEntry{
+				SessionID: info.ID, UserMsgID: id, Runtime: string(RuntimeNative), StartedAt: now, UpdatedAt: now, GracefulRestart: graceful,
+			})
+			svc.settleStartupLedger()
+			if graceful {
+				if !svc.hasPendingOrActiveResume(info.ID) {
+					t.Fatal("graceful checkpoint did not queue for recovery")
+				}
+				svc.AbortSession(info.ID)
+			}
+			rec, ok := svc.store.Get(info.ID)
+			if !ok || len(rec.Turns) != 1 || rec.Turns[0].Info.SteerDelivery != steerNotDelivered {
+				t.Fatalf("abandoned pending steer must remain recoverable as a draft: %+v", rec.Turns)
+			}
+			if _, ok := svc.ledger.GetEntry(info.ID); ok {
+				t.Fatal("abandoned checkpoint is still active")
+			}
+		})
+	}
+}
+
+func TestNativeLateSteerProjectionExcludesPendingAndSpeculativeMessages(t *testing.T) {
+	repoDir := initTestGitRepo(t)
+	stateRoot := t.TempDir()
+	t.Setenv("HOME", stateRoot)
+	svc := NewService(repoDir, worktree.NewManager(repoDir), statusbar.NewTracker(), filepath.Join(stateRoot, "sessions"))
+	defer svc.CloseAll()
+	info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
+	add := func(id, role, delivery, text string) {
+		svc.store.UpsertTurnInfo(info.ID, MessageInfo{ID: id, SessionID: info.ID, Role: role, SteerDelivery: delivery})
+		svc.store.UpsertTurnPart(info.ID, MessagePart{ID: "prt_" + id, SessionID: info.ID, MessageID: id, Type: "text", Text: text})
+	}
+	add("original", "user", "", "original prompt")
+	add("answer", "assistant", "", "completed answer")
+	add("batch", "user", steerConsumed, "drained instruction")
+	add("queued", "user", steerDeliveryPending, "queued instruction")
+	add("speculative", "user", steerDeliveryPending, "not committed instruction")
+	q := &nativeSteerQueue{}
+	q.PushItem(NativeSteerItem{UserMsgID: "queued", Prompt: "queued instruction"})
+	if !q.BeginPush() {
+		t.Fatal("could not reserve speculative steer")
+	}
+	defer q.EndPush()
+	rec, _ := svc.store.Get(info.ID)
+	next, _ := svc.prepareLateSteerTurnRequest(rec, NativeTurnRequest{}, q,
+		[]NativeSteerItem{{UserMsgID: "batch", Prompt: "drained instruction"}}, "", "build", "openai", "gpt-5", "")
+	if len(next.History) != 2 || next.History[0].Content[0].Text != "original prompt" || next.History[1].Content[0].Text != "completed answer" {
+		t.Fatalf("late turn history included a pending steer or lost completed output: %+v", next.History)
+	}
+	if len(next.UserBlocks) != 1 || next.UserBlocks[0].Text != "drained instruction" {
+		t.Fatalf("late turn must send only the drained batch: %+v", next.UserBlocks)
+	}
+	if _, _, _, found := q.RemoveByMsgID("queued"); !found {
+		t.Fatal("queued instruction must still be recallable")
 	}
 }
 

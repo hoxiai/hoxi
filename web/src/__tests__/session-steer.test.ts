@@ -5,6 +5,7 @@ import {
   isMessagePendingSteer,
   recallPendingSteer,
   removeSessionTurnByID,
+  restoreUndeliveredSteerDraft,
   setSessionPendingSteer,
 } from "../store/session-steer";
 import { removeSessionFromStore } from "../store/session-lifecycle";
@@ -12,6 +13,32 @@ import { setWorkspace, workspace } from "../store/workspace-state";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
 describe("session pending steer and recall", () => {
+  it("copies only undelivered steering back to the composer without removing the transcript", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const sid = "ses_steer_undelivered";
+    const mid = "msg_u_steer_failed";
+    try {
+      setWorkspace("messagesBySession", sid, [{
+        info: { id: mid, sessionID: sid, role: "user", time: { created: 1 }, steerDelivery: "consumed" },
+        parts: [
+          { id: "p_text", sessionID: sid, messageID: mid, type: "text", text: "Fix tests first" },
+          { id: "p_file", sessionID: sid, messageID: mid, type: "file", mime: "image/png", filename: "failure.png", url: "data:image/png;base64,AA==" },
+        ],
+      }]);
+      restoreUndeliveredSteerDraft(sid, mid);
+      assertEqual(workspace.composerDraftEditBySession[sid], undefined);
+      setWorkspace("composerDraftEditBySession", sid, { id: "existing", text: "existing draft" });
+      setWorkspace("messagesBySession", sid, 0, "info", "steerDelivery", "not_delivered");
+      restoreUndeliveredSteerDraft(sid, mid);
+      const draft = workspace.composerDraftEditBySession[sid];
+      assertEqual(draft?.text, "existing draft\nFix tests first");
+      assertEqual(draft?.attachments?.[0]?.filename, "failure.png");
+      assertEqual(workspace.messagesBySession[sid][0].info.id, mid);
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
   it("recalls a pending steer into the composer even when message.removed SSE arrives before HTTP 200", async () => {
     const saved = structuredClone(unwrap(workspace));
     const savedFetch = globalThis.fetch;

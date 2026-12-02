@@ -151,7 +151,10 @@ func (q *nativeSteerQueue) TakeConfig() (mode, providerID, modelID, effort strin
 }
 
 func (q *nativeSteerQueue) Drain() []string {
-	items := q.DrainItems()
+	return nativeSteerTexts(q.DrainItems())
+}
+
+func nativeSteerTexts(items []NativeSteerItem) []string {
 	if len(items) == 0 {
 		return nil
 	}

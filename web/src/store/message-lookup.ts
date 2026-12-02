@@ -231,7 +231,9 @@ function bubbleTurnIntoOrder(list: MessageTurn[], idx: number) {
 export function upsertTurnInfo(list: MessageTurn[], info: MessageInfo) {
   let idx = findMessageIndex(list, info.id);
 
-  if (info.role === "user" && !isOptimisticID(info.id) && getIndexCache(list)?.hasOptimistic !== false) {
+  // A steer resolution is not a send acknowledgement, even if its original turn was paged out.
+  const isSteerResolution = info.steerDelivery === "consumed" || info.steerDelivery === "not_delivered";
+  if (info.role === "user" && !isSteerResolution && !isOptimisticID(info.id) && getIndexCache(list)?.hasOptimistic !== false) {
     const optIdx = list.findIndex((m) => isOptimisticID(m.info.id));
     if (optIdx >= 0 && idx < 0) {
       // Promote the optimistic turn in place: a new object would remount the bubble.
@@ -643,7 +645,10 @@ function isLocalPartAhead(local: MessagePart, remote: MessagePart): boolean {
 function mergeTurnInto(local: MessageTurn, remote: { info: MessageInfo; parts: MessagePart[] }) {
   if (!(isTurnSettled(local.info) && !isTurnSettled(remote.info))) {
     const prevCompleted = local.info.time?.completed;
+    const steer = local.info.steerDelivery;
     Object.assign(local.info, remote.info);
+    if ((steer === "consumed" || steer === "not_delivered") &&
+        (!remote.info.steerDelivery || remote.info.steerDelivery === "pending")) local.info.steerDelivery = steer;
     if (prevCompleted && local.info.time && !local.info.time.completed) {
       local.info.time = { ...local.info.time, completed: prevCompleted };
     }

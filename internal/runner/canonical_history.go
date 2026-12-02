@@ -407,6 +407,9 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 		role := strings.ToLower(strings.TrimSpace(t.Info.Role))
 		switch role {
 		case "user":
+			if t.Info.SteerDelivery == steerDeliveryPending || t.Info.SteerDelivery == steerNotDelivered {
+				continue
+			}
 			blocks := s.canonicalUserBlocks(t, targetModelID != "", supportsAttachment)
 			msgs = appendCanonicalMessage(msgs, "user", blocks)
 

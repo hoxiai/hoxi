@@ -34,6 +34,29 @@ const tool = (id: string, messageID: string, status: "running" | "completed"): M
   }) as MessagePart;
 
 describe("REST snapshot merge", () => {
+  it("does not attach a new optimistic send to an older steer resolution", () => {
+    const steer = { ...info("msg_steer", "user"), steerDelivery: "pending" as const };
+    for (const loaded of [false, true]) {
+      const turns: MessageTurn[] = [
+        ...(loaded ? [{ info: steer, parts: [text("prt_steer", steer.id, "older steer")] }] : []),
+        { info: info("optimistic_200", "user"), parts: [text("prt_next", "optimistic_200", "new prompt")] },
+      ];
+      upsertTurnInfo(turns, { ...steer, steerDelivery: "not_delivered" });
+      assertEqual(turns.length, 2);
+      assertEqual(turns.find((turn) => turn.info.id === steer.id)?.info.steerDelivery, "not_delivered");
+      assertEqual(turns.find((turn) => turn.info.id === "optimistic_200")?.parts[0].messageID, "optimistic_200");
+    }
+  });
+
+  it("does not revert terminal steer delivery to pending after a stale fetch", () => {
+    for (const steerDelivery of ["consumed", "not_delivered"] as const) {
+      const turn = { info: { ...info("msg_steer", "user"), steerDelivery }, parts: [] };
+      const turns: MessageTurn[] = [turn];
+      mergeServerTurnsInto(turns, [{ info: { ...turn.info, steerDelivery: "pending" }, parts: [] }]);
+      assertEqual(turns[0].info.steerDelivery, steerDelivery);
+    }
+  });
+
   it("indexes subagent parents from streamed, snapshot and oversized task parts", () => {
     const task = (id: string, state: Record<string, unknown>) =>
       ({ id, sessionID: sid, messageID: "msg_t", type: "tool", callID: id, tool: "task",

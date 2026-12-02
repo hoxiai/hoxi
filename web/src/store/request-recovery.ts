@@ -12,6 +12,8 @@ const active = new Map<string, Promise<void>>();
 const lastErrorBySession = new Map<string, string>();
 const [pendingVersion, setPendingVersion] = createSignal(0);
 
+export class PreviousPromptRecoveredError extends Error {}
+
 export interface PendingPromptRecord {
   sessionID: string;
   directory: string;

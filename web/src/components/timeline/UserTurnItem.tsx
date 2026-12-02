@@ -14,6 +14,8 @@ import {
   openImagePreview,
   parseCollabPrompt,
   recallPendingSteer,
+  restoreUndeliveredSteerDraft,
+  hasEditingQueuedPrompt,
   resolveTurnSkillStatus,
   revertToHere,
   workspace,
@@ -52,7 +54,8 @@ export function UserTurnItem(props: {
   });
 
   const turnSessionID = () => props.turn.info.sessionID || workspace.activeSessionID;
-  const isPendingSteer = () => isMessagePendingSteer(turnSessionID(), props.turn.info.id);
+  const isPendingSteer = () => props.turn.info.steerDelivery !== "not_delivered" &&
+    props.turn.info.steerDelivery !== "consumed" && isMessagePendingSteer(turnSessionID(), props.turn.info.id);
   const isRecalling = () => isRecallingSteerMessage(props.turn.info.id);
 
   const visibleRecallFeedback = () => {
@@ -350,7 +353,7 @@ export function UserTurnItem(props: {
       {/* User Message Pending Steer Bar / Hover Actions & Metadata */}
       <div
         class={`mt-1 flex flex-wrap items-center justify-end gap-1.5 px-1 text-[12px] text-[var(--text-faint)] transition-opacity ${
-          isPendingSteer() || recallFeedback()
+          isPendingSteer() || recallFeedback() || props.turn.info.steerDelivery === "not_delivered"
             ? "opacity-100"
             : "opacity-0 group-hover/turn:opacity-100"
         }`}
@@ -377,6 +380,18 @@ export function UserTurnItem(props: {
                 ? t("timeline.recallingSteerBtn")
                 : t("timeline.recallSteerBtn")}
             </span>
+          </button>
+        </Show>
+
+        <Show when={props.turn.info.steerDelivery === "not_delivered"}>
+          <span class="px-1 text-[11px] text-[var(--danger-text)]">{t("timeline.steerNotDelivered")}</span>
+          <button
+            type="button"
+            disabled={hasEditingQueuedPrompt(turnSessionID())}
+            onClick={() => restoreUndeliveredSteerDraft(props.turn.info.sessionID, props.turn.info.id)}
+            class="rounded-full border border-[var(--border-default)] px-2 py-0.5 text-[11px] hover:bg-[var(--accent-surface)] disabled:opacity-55"
+          >
+            {t("timeline.restoreSteerDraft")}
           </button>
         </Show>
 

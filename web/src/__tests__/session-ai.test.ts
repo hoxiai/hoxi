@@ -531,6 +531,41 @@ describe("session AI configuration", () => {
     });
   });
 
+  it("drains the next queued prompt when idle arrives before the previous send receipt", async () => {
+    await withAIFixture(async (id) => {
+      initializeSessionAI(id, configA);
+      enqueueSessionPrompt(id, "first");
+      enqueueSessionPrompt(id, "second");
+      const calls: string[] = [];
+      let sent!: () => void;
+      let release!: () => void;
+      const firstSent = new Promise<void>((resolve) => { sent = resolve; });
+      const firstReceipt = new Promise<void>((resolve) => { release = resolve; });
+      hoxiAPI.sendPromptAsync = async (_id, text) => {
+        calls.push(text);
+        if (text === "first") {
+          sent();
+          await firstReceipt;
+        }
+      };
+
+      const draining = drainNextQueuedPrompt(id);
+      await firstSent;
+      setWorkspace("statusBySession", id, { type: "idle" });
+      try {
+        // Two completion signals still produce just one send after unlock.
+        await drainNextQueuedPrompt(id);
+        await drainNextQueuedPrompt(id);
+        assertDeepEqual(calls, ["first"]);
+      } finally {
+        release();
+        await draining;
+      }
+      assertDeepEqual(calls, ["first", "second"]);
+      assertEqual(workspace.queuedPromptsBySession[id].length, 0);
+    });
+  });
+
   it("restores the queued prompt and preserves busy status when sendQueuedPromptNow fails on a running session", async () => {
     await withAIFixture(async (a) => {
       initializeSessionAI(a, configA);

@@ -6,9 +6,10 @@ import { produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import type { MessagePart } from "../services/sse-types";
 import { removeTurnByID } from "./message-lookup";
+import { getEditingQueuedPrompt } from "./prompt-queue";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { extractUserTurnSkillSelection } from "./skills";
-import { setWorkspace, workspace } from "./workspace-state";
+import { setWorkspace, workspace, type MessageTurn } from "./workspace-state";
 
 const [recallingSteerIDs, setRecallingSteerIDs] = createSignal<ReadonlySet<string>>(new Set());
 
@@ -103,6 +104,40 @@ export interface RecallPendingSteerOutcome {
   alreadyConsumed?: boolean;
 }
 
+function snapshotSteerDraft(targetTurn?: MessageTurn) {
+  if (!targetTurn) return undefined;
+  const text = targetTurn.parts
+    .filter((p): p is Extract<MessagePart, { type: "text" }> => p.type === "text")
+    .map((p) => p.text)
+    .join("\n")
+    .trim();
+  const attachments = targetTurn.parts
+    .filter((p): p is Extract<MessagePart, { type: "file" }> => p.type === "file")
+    .map((p) => ({ type: "file" as const, mime: p.mime, filename: p.filename, url: p.url }));
+  const skillSelection = extractUserTurnSkillSelection(targetTurn.parts) ?? undefined;
+  return text || attachments.length || skillSelection ? { text, attachments, skillSelection } : undefined;
+}
+
+function putSteerDraft(sessionID: string, id: string, draft: NonNullable<ReturnType<typeof snapshotSteerDraft>>) {
+  setWorkspace("composerDraftEditBySession", sessionID, (previous) => {
+    if (!previous || previous.queuedEdit) return { id, ...draft };
+    return {
+      id,
+      text: previous.text.trim() && draft.text ? `${previous.text}\n${draft.text}` : draft.text || previous.text,
+      attachments: [...(previous.attachments ?? []), ...draft.attachments],
+      skillSelection: draft.skillSelection ?? previous.skillSelection,
+    };
+  });
+}
+
+export function restoreUndeliveredSteerDraft(sessionID: string, messageID: string): void {
+  if (!sessionID || isSessionDeleted(sessionID) || getEditingQueuedPrompt(sessionID)) return;
+  const failed = workspace.messagesBySession[sessionID]?.find(({ info }) =>
+    info.id === messageID && info.role === "user" && info.steerDelivery === "not_delivered");
+  const draft = snapshotSteerDraft(failed);
+  if (draft) putSteerDraft(sessionID, `undelivered_${messageID}`, draft);
+}
+
 export async function recallPendingSteer(
   sessionID: string,
   messageID: string
@@ -115,26 +150,7 @@ export async function recallPendingSteer(
   const targetTurn = (workspace.messagesBySession[sessionID] ?? []).find(
     (m) => m.info.id === messageID && m.info.role === "user"
   );
-  const snapshotText = targetTurn
-    ? targetTurn.parts
-        .filter((p): p is Extract<MessagePart, { type: "text" }> => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-        .trim()
-    : "";
-  const snapshotAttachments = targetTurn
-    ? targetTurn.parts
-        .filter((p): p is Extract<MessagePart, { type: "file" }> => p.type === "file")
-        .map((p) => ({
-          type: "file" as const,
-          mime: p.mime,
-          filename: p.filename,
-          url: p.url,
-        }))
-    : [];
-  const snapshotSkill = targetTurn
-    ? extractUserTurnSkillSelection(targetTurn.parts) ?? undefined
-    : undefined;
+  const draft = snapshotSteerDraft(targetTurn);
 
   setRecallingSteerIDs((prev) => {
     const next = new Set(prev);
@@ -161,29 +177,7 @@ export async function recallPendingSteer(
     }
 
     removeSessionTurnByID(sessionID, messageID);
-    if (snapshotText || snapshotAttachments.length > 0 || snapshotSkill) {
-      setWorkspace("composerDraftEditBySession", sessionID, (previous) => {
-        if (previous && !previous.queuedEdit) {
-          const prevText = previous.text || "";
-          const mergedText =
-            prevText.trim() && snapshotText
-              ? `${prevText}\n${snapshotText}`
-              : snapshotText || prevText;
-          return {
-            id: `recall_${messageID}`,
-            text: mergedText,
-            attachments: [...(previous.attachments ?? []), ...snapshotAttachments],
-            skillSelection: snapshotSkill ?? previous.skillSelection,
-          };
-        }
-        return {
-          id: `recall_${messageID}`,
-          text: snapshotText,
-          attachments: snapshotAttachments,
-          skillSelection: snapshotSkill,
-        };
-      });
-    }
+    if (draft) putSteerDraft(sessionID, `recall_${messageID}`, draft);
     return { recalled: true };
   } finally {
     setRecallingSteerIDs((prev) => {

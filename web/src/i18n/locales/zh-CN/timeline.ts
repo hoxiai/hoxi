@@ -32,6 +32,8 @@ export const timeline: TimelineI18n = {
   queueSend: "加入队列",
   steerSend: "立即发送",
   steerPendingBadge: "等待生效",
+  steerNotDelivered: "未送达",
+  restoreSteerDraft: "复制到输入框",
   recallSteerBtn: "撤回",
   recallingSteerBtn: "撤回中…",
   recallSteerTooltip: "在 Agent 读取前将这条待生效消息撤回至输入框",

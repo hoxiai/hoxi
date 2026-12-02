@@ -134,11 +134,16 @@ func (s *Service) clearInflightTurnWithGuard(sessionID, userMsgID string, cancel
 				flight.cancel()
 			}
 		}
-		if s.status != nil {
-			s.mu.Lock()
-			stillRunning := s.procs[sid] != nil
-			s.mu.Unlock()
-			if !stillRunning {
+		s.mu.Lock()
+		stillRunning := s.procs[sid] != nil
+		s.mu.Unlock()
+		if !stillRunning {
+			if s.ledger != nil {
+				if entry, ok := s.ledger.GetEntry(sid); ok && entry.Runtime == string(RuntimeNative) {
+					s.abandonPendingNativeSteers(sid)
+				}
+			}
+			if s.status != nil {
 				s.status.SetSessionBusy(sid, false)
 			}
 		}
@@ -190,6 +195,9 @@ func (s *Service) settleStartupLedger() {
 	for _, entry := range s.ledger.ListEntries() {
 		rec, ok := s.store.Get(entry.SessionID)
 		if !ok || rec.Subagent || rec.ArchivedAt > 0 || validateSessionDirectory(rec) != nil {
+			if ok && rec.Runtime == string(RuntimeNative) {
+				s.abandonPendingNativeSteers(rec.ID)
+			}
 			s.ledger.DeleteEntry(entry.SessionID)
 			continue
 		}
@@ -206,6 +214,9 @@ func (s *Service) settleStartupLedger() {
 				s.status.SetSessionBusy(rec.ID, true)
 			}
 			continue
+		}
+		if rec.Runtime == string(RuntimeNative) {
+			s.abandonPendingNativeSteers(rec.ID)
 		}
 		s.ledger.DeleteEntry(entry.SessionID)
 		s.settleCrashedSessionOnDisk(rec.ID, nowMs)

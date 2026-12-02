@@ -258,23 +258,24 @@ type MessageError struct {
 }
 
 type MessageInfo struct {
-	GoalActive   bool           `json:"goalActive,omitempty"`
-	ID           string         `json:"id"`
-	SessionID    string         `json:"sessionID"`
-	Role         string         `json:"role"`
-	ParentID     string         `json:"parentID,omitempty"`
-	Time         MessageTime    `json:"time"`
-	ModelID      string         `json:"modelID,omitempty"`
-	ProviderID   string         `json:"providerID,omitempty"`
-	Mode         string         `json:"mode,omitempty"`
-	Agent        string         `json:"agent,omitempty"`
-	ServiceTier  string         `json:"serviceTier,omitempty"`
-	ContinueTask bool           `json:"continueTask,omitempty"`
-	Imported     bool           `json:"imported,omitempty"`
-	Cost         float64        `json:"cost,omitempty"`
-	Tokens       *MessageTokens `json:"tokens,omitempty"`
-	Finish       string         `json:"finish,omitempty"`
-	Error        *MessageError  `json:"error,omitempty"`
+	GoalActive    bool           `json:"goalActive,omitempty"`
+	ID            string         `json:"id"`
+	SessionID     string         `json:"sessionID"`
+	Role          string         `json:"role"`
+	ParentID      string         `json:"parentID,omitempty"`
+	Time          MessageTime    `json:"time"`
+	ModelID       string         `json:"modelID,omitempty"`
+	ProviderID    string         `json:"providerID,omitempty"`
+	Mode          string         `json:"mode,omitempty"`
+	Agent         string         `json:"agent,omitempty"`
+	ServiceTier   string         `json:"serviceTier,omitempty"`
+	ContinueTask  bool           `json:"continueTask,omitempty"`
+	SteerDelivery string         `json:"steerDelivery,omitempty"`
+	Imported      bool           `json:"imported,omitempty"`
+	Cost          float64        `json:"cost,omitempty"`
+	Tokens        *MessageTokens `json:"tokens,omitempty"`
+	Finish        string         `json:"finish,omitempty"`
+	Error         *MessageError  `json:"error,omitempty"`
 }
 
 type PartTime struct {

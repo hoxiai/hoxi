@@ -1,6 +1,7 @@
 // web/src/store/prompt-queue.ts
 // Per-session queue of prompts typed while the agent is busy, plus dispatch
 // bookkeeping. Pure state operations; sending is done by workspace-session-messages.
+import { createSignal } from "solid-js";
 import type { SkillSelection } from "../services/api";
 import { sessionAIConfig } from "./session-ai";
 import { isSessionDeleted } from "./session-query";
@@ -34,10 +35,12 @@ export interface StashedComposerDraft<TImage = any, TPaste = any, TContext = any
   skillSelection?: SkillSelection | null;
 }
 
-const drainingBySession = new Set<string>();
+type QueueDrain = { requested: boolean };
+const drainingBySession = new Map<string, QueueDrain>();
 const lastPromptDispatchAtBySession = new Map<string, number>();
 const promptDispatchSeqBySession = new Map<string, number>();
 const editingBySession = new Map<string, EditingQueuedPromptState>();
+const [queueEditRevision, setQueueEditRevision] = createSignal(0);
 const stashedDraftBySession = new Map<string, StashedComposerDraft>();
 let liveDraftGetter: ((sessionID: string) => LiveQueuedEditDraft | null) | null = null;
 let activeCancelHandler: ((sessionID: string) => boolean) | null = null;
@@ -135,7 +138,14 @@ export function removeQueuedPrompt(sessionID: string, itemID: string) {
 }
 
 export function hasEditingQueuedPrompt(sessionID?: string | null): boolean {
+  queueEditRevision();
   return Boolean(sessionID && editingBySession.has(sessionID));
+}
+
+function setQueueEdit(sessionID: string, entry?: EditingQueuedPromptState): void {
+  if (entry) editingBySession.set(sessionID, entry);
+  else if (!editingBySession.delete(sessionID)) return;
+  setQueueEditRevision((n) => n + 1);
 }
 
 export function getEditingQueuedPrompt(
@@ -153,7 +163,7 @@ export function takeEditingQueuedPrompt(
   sessionID: string
 ): EditingQueuedPromptState | undefined {
   const entry = editingBySession.get(sessionID);
-  if (entry) editingBySession.delete(sessionID);
+  if (entry) setQueueEdit(sessionID);
   return entry;
 }
 
@@ -162,7 +172,7 @@ export function restoreEditingQueuedPrompt(
   entry: EditingQueuedPromptState
 ) {
   if (!isSessionDeleted(sessionID)) {
-    editingBySession.set(sessionID, entry);
+    setQueueEdit(sessionID, entry);
   }
 }
 
@@ -172,7 +182,7 @@ export function flushEditingQueuedPromptToQueue(
 ): QueuedPromptItem | null {
   const entry = editingBySession.get(sessionID);
   if (!entry) return null;
-  editingBySession.delete(sessionID);
+  setQueueEdit(sessionID);
   if (workspace.composerDraftEditBySession[sessionID]?.id === entry.item.id) {
     setWorkspace("composerDraftEditBySession", sessionID, undefined);
   }
@@ -204,7 +214,7 @@ export function flushEditingQueuedPromptToQueue(
 export function cancelEditingQueuedPrompt(sessionID: string): QueuedPromptItem | null {
   const entry = editingBySession.get(sessionID);
   if (!entry) return null;
-  editingBySession.delete(sessionID);
+  setQueueEdit(sessionID);
   if (workspace.composerDraftEditBySession[sessionID]?.id === entry.item.id) {
     setWorkspace("composerDraftEditBySession", sessionID, undefined);
   }
@@ -228,7 +238,7 @@ export function commitEditingQueuedPromptToQueue(
 ): QueuedPromptItem | null {
   const entry = editingBySession.get(sessionID);
   if (!entry) return null;
-  editingBySession.delete(sessionID);
+  setQueueEdit(sessionID);
   const config = sessionAIConfig(sessionID);
   const model = options.model || entry.item.model || config.model;
   const fastMode = options.fastMode ?? entry.item.fastMode ?? config.fastMode;
@@ -260,7 +270,7 @@ export function editQueuedPrompt(sessionID: string, itemID: string) {
   const targetIdx = current.findIndex((item) => item.id === itemID);
   if (targetIdx < 0) return;
   const target = cloneQueuedPromptItem(current[targetIdx]);
-  editingBySession.set(sessionID, {
+  setQueueEdit(sessionID, {
     item: target,
     index: targetIdx,
     mountedInComposer: false,
@@ -517,15 +527,22 @@ export function restoreQueuedPromptAt(sessionID: string, item: QueuedPromptItem,
   setWorkspace("queuedPromptsBySession", sessionID, next);
 }
 
-/** Marks a queue drain as in flight; returns false when one is already running. */
-export function beginQueueDrain(sessionID: string): boolean {
-  if (drainingBySession.has(sessionID)) return false;
-  drainingBySession.add(sessionID);
-  return true;
+/** Coalesce idle notifications while the previous prompt's receipt is in flight. */
+export function beginQueueDrain(sessionID: string): QueueDrain | undefined {
+  const active = drainingBySession.get(sessionID);
+  if (active) {
+    active.requested = true;
+    return undefined;
+  }
+  const drain = { requested: false };
+  drainingBySession.set(sessionID, drain);
+  return drain;
 }
 
-export function endQueueDrain(sessionID: string): void {
+export function endQueueDrain(sessionID: string, drain: QueueDrain): boolean {
+  if (drainingBySession.get(sessionID) !== drain) return false;
   drainingBySession.delete(sessionID);
+  return drain.requested;
 }
 
 export function forgetPromptQueueState(sessionIDs: string[]): void {
@@ -533,7 +550,7 @@ export function forgetPromptQueueState(sessionIDs: string[]): void {
     drainingBySession.delete(id);
     lastPromptDispatchAtBySession.delete(id);
     promptDispatchSeqBySession.delete(id);
-    editingBySession.delete(id);
+    setQueueEdit(id);
     stashedDraftBySession.delete(id);
   }
 }

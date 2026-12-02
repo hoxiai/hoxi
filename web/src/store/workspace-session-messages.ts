@@ -28,7 +28,7 @@ import { compareMessageIDOrder } from "./message-lookup";
 import { cancelPendingSessionMessageLoads, loadSessionMessages, replaceSession } from "./workspace-sessions";
 import { renameSessionTitle } from "./session-lifecycle";
 import { currentPromptImageOptions } from "./media-options";
-import { hasPendingPrompt, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
+import { hasPendingPrompt, PreviousPromptRecoveredError, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
 import { buildWorkspaceFoldersSystemPrompt, normalizeFolderPath, workspaceFoldersForDir } from "./workspace-folders";
 import { isSessionBusy, isSessionDeleted, requestTimelineFollow, resolveSessionTargetRuntime, sessionDirectory, sessionRuntimeForID, timelineFollowRequest } from "./session-query";
 import { beginQueueDrain, commitEditingQueuedPromptToQueue, endQueueDrain, enqueueSessionPrompt, getEditingQueuedPrompt, isQueuedPromptDrainBlocked, markQueuedTurnShown, markSessionPromptDispatched, removeQueuedPrompt, restoreEditingQueuedPrompt, restoreQueuedPromptAt, takeEditingQueuedPrompt } from "./prompt-queue";
@@ -123,7 +123,7 @@ export async function dispatchSessionPrompt(
   if (id && hasPendingPrompt(id) && await recoverPendingPrompt(id)) {
     await loadSessionMessages(id);
     // Keep the user's new draft rather than silently treating it as sent.
-    throw new Error(t("timeline.previousRequestRecovered"));
+    throw new PreviousPromptRecoveredError(t("timeline.previousRequestRecovered"));
   }
   if (id && !workspace.aiBySession[id]) {
     await loadSessionMessages(id);
@@ -682,14 +682,16 @@ export async function sendQueuedPromptNow(sessionID: string, itemID: string): Pr
 }
 
 export async function drainNextQueuedPrompt(sessionID: string): Promise<void> {
-  if (!sessionID || isSessionBusy(sessionID)) return;
+  if (!sessionID || isSessionDeleted(sessionID) || isSessionBusy(sessionID)) return;
   if (workspace.interruptedBySession[sessionID] || isQueuedPromptDrainBlocked(sessionID)) return;
 
   const queue = workspace.queuedPromptsBySession[sessionID] ?? [];
   if (queue.length === 0) return;
 
   const next = queue[0];
-  if (!beginQueueDrain(sessionID)) return;
+  const drain = beginQueueDrain(sessionID);
+  if (!drain) return;
+  let canContinue = false;
   try {
     let validatedSkill = next.skillSelection;
     if (validatedSkill) {
@@ -732,14 +734,18 @@ export async function drainNextQueuedPrompt(sessionID: string): Promise<void> {
         followTimeline: false,
         fromQueue: true,
       });
+      canContinue = true;
     } catch (err) {
       restoreQueuedPromptAt(sessionID, next, 0);
       throw err;
     }
   } catch (err) {
-    console.error("drainNextQueuedPrompt failed:", err);
+    canContinue = err instanceof PreviousPromptRecoveredError;
+    if (!canContinue) console.error("drainNextQueuedPrompt failed:", err);
   } finally {
-    endQueueDrain(sessionID);
+    if (endQueueDrain(sessionID, drain) && canContinue) {
+      await drainNextQueuedPrompt(sessionID);
+    }
   }
 }
 

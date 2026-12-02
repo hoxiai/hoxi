@@ -31,6 +31,8 @@ export const timeline = {
   queueSend: "Add to queue",
   steerSend: "Send now",
   steerPendingBadge: "Waiting to take effect",
+  steerNotDelivered: "Not delivered",
+  restoreSteerDraft: "Copy to composer",
   recallSteerBtn: "Recall",
   recallingSteerBtn: "Recalling…",
   recallSteerTooltip: "Recall this pending message back to the composer before the agent reads it",

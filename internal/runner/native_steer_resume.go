@@ -141,14 +141,15 @@ func (s *Service) trySteerBusyNativePrompt(
 	}
 
 	userInfo := MessageInfo{
-		ID:           steerMsgID,
-		SessionID:    rec.ID,
-		Role:         "user",
-		Time:         MessageTime{Created: now},
-		Agent:        mode,
-		ModelID:      modelID,
-		ProviderID:   providerID,
-		ContinueTask: body.ContinueTask,
+		ID:            steerMsgID,
+		SessionID:     rec.ID,
+		Role:          "user",
+		Time:          MessageTime{Created: now},
+		Agent:         mode,
+		ModelID:       modelID,
+		ProviderID:    providerID,
+		ContinueTask:  body.ContinueTask,
+		SteerDelivery: steerDeliveryPending,
 	}
 	storedParts, deliveryParts, steerPrompt := s.prepareTurnAttachmentsForModel(rec, providerID, modelID, false, now, seq, steerMsgID, llmPromptText, fileParts)
 	if llmPromptText != promptText {
@@ -316,15 +317,17 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 	userMsgID := firstNonEmptyStr(entry.UserMsgID, fmt.Sprintf("msg_u_%d_%d", nowMs, seq))
 	asstMsgID := fmt.Sprintf("msg_a_%d_%d", nowMs+1, seq)
 
-	hasPersistedTurn := false
+	hasPersistedTurn, checkpointIndex := false, -1
 	if strings.TrimSpace(entry.UserMsgID) != "" {
-		for _, t := range rec.Turns {
+		for i, t := range rec.Turns {
 			if t.Info.ID == entry.UserMsgID {
 				hasPersistedTurn = true
+				checkpointIndex = i
 				break
 			}
 		}
 	}
+	s.recoverNativeSteerDelivery(&rec, checkpointIndex, entry.StartedAt)
 	if !hasPersistedTurn && entry.StartedAt > 0 && len(rec.Turns) > 0 {
 		last := rec.Turns[len(rec.Turns)-1]
 		if last.Info.Time.Created >= entry.StartedAt {

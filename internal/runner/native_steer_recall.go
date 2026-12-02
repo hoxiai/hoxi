@@ -10,6 +10,78 @@ import (
 
 const errCodeSteerAlreadyConsumed = "steer_already_consumed"
 
+const (
+	steerDeliveryPending = "pending"
+	steerConsumed        = "consumed"
+	steerNotDelivered    = "not_delivered"
+)
+
+// The queue has already transferred ownership of these IDs to its consumer
+// (drain or teardown). Recall cannot remove them now. Don't clone the transcript
+// or hold the store lock while publishing updates.
+func (s *Service) setNativeSteerDelivery(sessionID string, ids []string, delivery string) {
+	if len(ids) == 0 {
+		return
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	var infos []MessageInfo
+	s.store.VisitTurns(sessionID, func(rec SessionRecord) {
+		for i := len(rec.Turns) - 1; i >= 0 && len(wanted) > 0; i-- {
+			info := rec.Turns[i].Info
+			if _, ok := wanted[info.ID]; ok {
+				delete(wanted, info.ID)
+				if info.Role == "user" && info.SteerDelivery == steerDeliveryPending {
+					info.SteerDelivery = delivery
+					infos = append(infos, info)
+				}
+			}
+		}
+	})
+	for _, info := range infos {
+		s.broadcast(sessionID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": info}})
+	}
+}
+
+// Restart recovery explicitly consumes pending steers covered by its checkpoint.
+// Ordinary history replay must not consume them on its own.
+func (s *Service) recoverNativeSteerDelivery(rec *SessionRecord, checkpointIndex int, startedAt int64) {
+	var consumed, undelivered []string
+	for i := range rec.Turns {
+		info := &rec.Turns[i].Info
+		if info.SteerDelivery != steerDeliveryPending {
+			continue
+		}
+		if i <= checkpointIndex && info.Time.Created >= startedAt {
+			consumed = append(consumed, info.ID)
+			info.SteerDelivery = steerConsumed
+		} else {
+			undelivered = append(undelivered, info.ID)
+			info.SteerDelivery = steerNotDelivered
+		}
+	}
+	s.setNativeSteerDelivery(rec.ID, consumed, steerConsumed)
+	s.setNativeSteerDelivery(rec.ID, undelivered, steerNotDelivered)
+}
+
+// Called only when abandoning a stored native checkpoint with no live queue.
+func (s *Service) abandonPendingNativeSteers(sessionID string) {
+	var ids []string
+	s.store.VisitTurns(sessionID, func(rec SessionRecord) {
+		for _, turn := range rec.Turns {
+			if turn.Info.SteerDelivery == steerDeliveryPending {
+				ids = append(ids, turn.Info.ID)
+			}
+		}
+	})
+	if len(ids) > 0 {
+		s.setNativeSteerDelivery(sessionID, ids, steerNotDelivered)
+		s.store.FlushSession(sessionID)
+	}
+}
+
 func (s *Service) steerNativeTurn(sessionID, promptText string) bool {
 	s.mu.Lock()
 	ap := s.procs[sessionID]
