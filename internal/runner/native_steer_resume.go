@@ -38,6 +38,7 @@ type nativeSteerQueue struct {
 	inFlightPushes  int
 	pushDoneCh      chan struct{}
 	droppedUserIDs  []string
+	needsClearEmit  bool
 	pendingMode     string
 	pendingProvider string
 	pendingModel    string

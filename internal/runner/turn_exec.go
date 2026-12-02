@@ -592,9 +592,13 @@ func (s *Service) abortActiveProcess(sessionID string) {
 	s.mu.Lock()
 	ap := s.procs[sessionID]
 	s.mu.Unlock()
+	if ap != nil {
+		ap.beginAbort()
+	}
 	s.cancelSessionApprovals(sessionID, "the session was stopped")
 	if ap != nil {
-		ap.Abort()
+		s.broadcastPendingSteerIfNeeded(sessionID, ap.steerQueue)
+		ap.terminateProcess()
 	}
 	if s.status != nil && (ap == nil || !ap.wasSteered()) {
 		s.status.SetSessionBusy(sessionID, false)

@@ -410,3 +410,210 @@ func TestNativeLateSteerSyntheticPreservesCompletedAssistantInHistory(t *testing
 		t.Fatalf("expected populated assistant turn to stay in history for synthetic steer, got %+v", next.History)
 	}
 }
+
+func TestAbortActiveProcessClosesSteerQueueAndBroadcastsClear(t *testing.T) {
+	repoDir := initTestGitRepo(t)
+	stateRoot := t.TempDir()
+	storeDir := filepath.Join(stateRoot, "sessions")
+	t.Setenv("HOME", stateRoot)
+
+	wtMgr := worktree.NewManager(repoDir)
+	svc := NewService(repoDir, wtMgr, statusbar.NewTracker(), storeDir)
+	defer svc.CloseAll()
+
+	started := make(chan struct{}, 1)
+	ctxCancelled := make(chan struct{}, 1)
+	releaseRunTurn := make(chan struct{})
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(ctx context.Context, req NativeTurnRequest) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			select {
+			case ctxCancelled <- struct{}{}:
+			default:
+			}
+			<-releaseRunTurn
+			return ctx.Err()
+		},
+	})
+
+	info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
+	subCh, unsub := svc.Subscribe(info.ID)
+	defer unsub()
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	resp1 := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", `{"text":"first turn"}`)
+	if resp1.Code != http.StatusOK {
+		t.Fatalf("first prompt status = %d, body = %s", resp1.Code, resp1.Body.String())
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first turn to start")
+	}
+
+	// Queue one steer so pendingSteer is non-empty.
+	resp2 := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", `{"text":"queued steer"}`)
+	if resp2.Code != http.StatusOK {
+		t.Fatalf("steer prompt status = %d, body = %s", resp2.Code, resp2.Body.String())
+	}
+
+	// Drain SSE events until we observe the non-empty session.steer.updated event.
+	gotNonEmpty := false
+	deadline := time.After(3 * time.Second)
+	for !gotNonEmpty {
+		select {
+		case evt := <-subCh:
+			if evt.Type == "session.steer.updated" {
+				if ids, ok := evt.Properties["messageIDs"].([]string); ok && len(ids) == 1 {
+					gotNonEmpty = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for non-empty session.steer.updated")
+		}
+	}
+
+	// Simulate a racing steer push already past BeginPush() before abort runs.
+	svc.mu.Lock()
+	ap := svc.procs[info.ID]
+	svc.mu.Unlock()
+	if ap == nil || ap.steerQueue == nil {
+		t.Fatal("expected active native process with steerQueue")
+	}
+	if !ap.steerQueue.BeginPush() {
+		t.Fatal("BeginPush before abort must succeed")
+	}
+
+	// Abort while RunTurn is still held open on releaseRunTurn.
+	svc.abortActiveProcess(info.ID)
+
+	// 1. Racing CommitPush must immediately fail (cannot acknowledge a doomed turn).
+	if ap.steerQueue.CommitPush(NativeSteerItem{UserMsgID: "msg_u_racing", Prompt: "too late"}) {
+		t.Fatal("CommitPush must return false once abortActiveProcess begins abort")
+	}
+
+	// 2. Context cancellation and empty session.steer.updated must arrive BEFORE RunTurn exits.
+	select {
+	case <-ctxCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected turn ctx to be cancelled immediately by abortActiveProcess")
+	}
+	clearCount := 0
+	waitClear := time.After(2 * time.Second)
+	for clearCount == 0 {
+		select {
+		case evt := <-subCh:
+			if evt.Type == "session.steer.updated" {
+				if ids, ok := evt.Properties["messageIDs"].([]string); ok && len(ids) == 0 {
+					clearCount++
+				}
+			}
+		case <-waitClear:
+			t.Fatal("expected immediate empty session.steer.updated broadcast during abortActiveProcess")
+		}
+	}
+
+	// 3. Release RunTurn teardown and ensure no duplicate empty clear event is emitted.
+	close(releaseRunTurn)
+	select {
+	case <-ap.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for aborted turn goroutine to exit")
+	}
+	drainTimer := time.NewTimer(60 * time.Millisecond)
+	defer drainTimer.Stop()
+	for {
+		select {
+		case evt := <-subCh:
+			if evt.Type == "session.steer.updated" {
+				if ids, ok := evt.Properties["messageIDs"].([]string); ok && len(ids) == 0 {
+					clearCount++
+				}
+			}
+		case <-drainTimer.C:
+			if clearCount != 1 {
+				t.Fatalf("expected exactly 1 empty session.steer.updated clear event, got %d", clearCount)
+			}
+			return
+		}
+	}
+}
+
+func TestNativeTurnSteerModeChangeConcurrentPermissionNoRace(t *testing.T) {
+	repoDir := initTestGitRepo(t)
+	stateRoot := t.TempDir()
+	storeDir := filepath.Join(stateRoot, "sessions")
+	t.Setenv("HOME", stateRoot)
+
+	wtMgr := worktree.NewManager(repoDir)
+	svc := NewService(repoDir, wtMgr, statusbar.NewTracker(), storeDir)
+	defer svc.CloseAll()
+
+	started := make(chan struct{}, 1)
+	steerReady := make(chan struct{})
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(ctx context.Context, req NativeTurnRequest) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-steerReady
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 20; i++ {
+					_ = req.PermissionHook(ctx, NativePermissionRequest{
+						SessionID: req.SessionID,
+						CallID:    "call_read",
+						ToolName:  "todoread",
+						Input:     json.RawMessage(`{"reason":"check_` + string(rune('a'+i)) + `"}`),
+						IsRead:    true,
+					})
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				_ = req.SteerDrainItems()
+				for i := 0; i < 20; i++ {
+					req.Emit(NativeEvent{Kind: "mode_promoted", Text: "build"})
+				}
+			}()
+			wg.Wait()
+			return nil
+		},
+	})
+
+	info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	resp1 := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", `{"text":"initial plan","mode":"plan"}`)
+	if resp1.Code != http.StatusOK {
+		t.Fatalf("first prompt status = %d", resp1.Code)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn start")
+	}
+
+	resp2 := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", `{"text":"switch to build","mode":"build"}`)
+	if resp2.Code != http.StatusOK {
+		t.Fatalf("steer prompt status = %d", resp2.Code)
+	}
+	close(steerReady)
+
+	for dl := time.Now().Add(4 * time.Second); svc.isSessionBusy(info.ID) && time.Now().Before(dl); {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if svc.isSessionBusy(info.ID) {
+		t.Fatal("session remained busy after concurrent mode promotion + permission check")
+	}
+}

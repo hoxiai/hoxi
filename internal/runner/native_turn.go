@@ -219,9 +219,8 @@ func (s *Service) launchNativeTurn(
 				s.doomLoop.resetTurn(id)
 			}
 			s.cancelSessionApprovals(rec.ID, "the native agent turn ended")
-			if steerQ.CloseAndClear() {
-				s.broadcastPendingSteer(rec.ID, steerQ)
-			}
+			steerQ.CloseAndClear()
+			s.broadcastPendingSteerIfNeeded(rec.ID, steerQ)
 			activeMu.Lock()
 			latestUserID := curUserMsgID
 			activeMu.Unlock()
@@ -265,8 +264,6 @@ func (s *Service) launchNativeTurn(
 			for _, it := range items {
 				if m := strings.TrimSpace(it.Mode); m != "" {
 					curMode = m
-					mode = m
-					rec.Mode = m
 				}
 				if p := strings.TrimSpace(it.ProviderID); p != "" {
 					curProviderID = p
@@ -527,8 +524,6 @@ func (s *Service) launchNativeTurn(
 				if nextMode := strings.TrimSpace(evt.Text); nextMode != "" {
 					activeMu.Lock()
 					curMode = nextMode
-					mode = nextMode
-					rec.Mode = nextMode
 					activeMu.Unlock()
 					s.applyNativeModePromotion(rec.ID, nextMode, tr)
 				}
@@ -659,9 +654,8 @@ func (s *Service) launchNativeTurn(
 		for {
 			err = eng.RunTurn(ctx, turnReq)
 			if err != nil || ap.wasAborted() {
-				if steerQ.CloseAndClear() {
-					s.broadcastPendingSteer(rec.ID, steerQ)
-				}
+				steerQ.CloseAndClear()
+				s.broadcastPendingSteerIfNeeded(rec.ID, steerQ)
 				break
 			}
 			activeMu.Lock()

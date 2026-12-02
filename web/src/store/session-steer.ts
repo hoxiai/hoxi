@@ -12,7 +12,7 @@ import { setWorkspace, workspace } from "./workspace-state";
 
 const [recallingSteerIDs, setRecallingSteerIDs] = createSignal<ReadonlySet<string>>(new Set());
 
-function normalizePendingIDs(ids?: string[] | null): string[] {
+export function normalizePendingSteerIDs(ids?: string[] | null): string[] {
   if (!Array.isArray(ids) || ids.length === 0) return [];
   const out: string[] = [];
   const seen = new Set<string>();
@@ -42,7 +42,11 @@ export function isRecallingSteerMessage(messageID?: string | null): boolean {
 
 export function setSessionPendingSteer(sessionID?: string | null, messageIDs?: string[] | null): void {
   if (!sessionID) return;
-  const next = normalizePendingIDs(messageIDs);
+  if (isSessionDeleted(sessionID)) {
+    clearSessionPendingSteer(sessionID);
+    return;
+  }
+  const next = normalizePendingSteerIDs(messageIDs);
   setWorkspace(
     produce((state) => {
       if (next.length === 0) {

@@ -5,7 +5,8 @@ import { setWorkspace, workspace } from "./workspace-state";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import { loadSessionMessagesOnly } from "./workspace-sessions";
 import { advanceSessionGoal } from "./session-goal";
-import { activeDirectory, isManagedSession, sessionDirectory } from "./session-query";
+import { activeDirectory, isManagedSession, isSessionDeleted, sessionDirectory } from "./session-query";
+import { clearSessionPendingSteer, normalizePendingSteerIDs } from "./session-steer";
 import { resolveParentSessionID } from "./subagent-sessions";
 import { drainNextQueuedPrompt } from "./workspace-session-messages";
 import { lastPromptDispatchedAt } from "./prompt-queue";
@@ -41,6 +42,7 @@ export function collectStatusDirectories(extra?: string): Array<string | undefin
 function finishIdleSessions(sessionIDs: string[]): void {
   for (const sid of sessionIDs) {
     clearSessionPendingApprovals(sid);
+    clearSessionPendingSteer(sid);
     if (sid === workspace.activeSessionID || workspace.messagesBySession[sid] !== undefined) {
       void loadSessionMessagesOnly(sid).catch(() => {});
     }
@@ -106,8 +108,8 @@ export function applyManagedStatusSnapshot(
       if (pendingSteerBySession !== undefined) {
         const activePending = new Set<string>();
         for (const [sid, rawIDs] of Object.entries(pendingSteerBySession)) {
-          if (!Array.isArray(rawIDs)) continue;
-          const clean = rawIDs.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+          if (isSessionDeleted(sid)) continue;
+          const clean = normalizePendingSteerIDs(rawIDs);
           if (clean.length > 0) {
             state.pendingSteerBySession[sid] = clean;
             activePending.add(sid);
@@ -170,6 +172,9 @@ export async function syncSessionStatuses(directory?: string): Promise<void> {
           // restores it (e.g. after reconnecting) or drops it once idle.
           if (status?.type !== "busy") state.stalledSinceBySession[sid] = 0;
           else if (status.stalledSince) state.stalledSinceBySession[sid] = status.stalledSince;
+          if (status?.type === "idle") {
+            delete state.pendingSteerBySession[sid];
+          }
           if ((prev === "busy" || prev === "retry") && status?.type === "idle") {
             newlyIdleSessions.push(sid);
           }

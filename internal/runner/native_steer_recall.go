@@ -193,6 +193,9 @@ func (q *nativeSteerQueue) CloseAndClear() bool {
 	q.mu.Lock()
 	q.closed = true
 	had := len(q.items) > 0
+	if had {
+		q.needsClearEmit = true
+	}
 	for _, it := range q.items {
 		if id := strings.TrimSpace(it.UserMsgID); id != "" {
 			q.droppedUserIDs = append(q.droppedUserIDs, id)
@@ -205,6 +208,41 @@ func (q *nativeSteerQueue) CloseAndClear() bool {
 	}
 	q.mu.Unlock()
 	return had
+}
+
+func (q *nativeSteerQueue) snapshotPendingIDsForEmit() []string {
+	if q == nil {
+		return []string{}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items) == 0 {
+		q.needsClearEmit = false
+		return []string{}
+	}
+	out := make([]string, 0, len(q.items))
+	for _, it := range q.items {
+		if id := strings.TrimSpace(it.UserMsgID); id != "" {
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		q.needsClearEmit = false
+	}
+	return out
+}
+
+func (q *nativeSteerQueue) consumeClearEmit() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.needsClearEmit || len(q.items) > 0 {
+		return false
+	}
+	q.needsClearEmit = false
+	return true
 }
 
 // DroppedUserMsgIDs returns a copy of user message IDs dropped by CloseAndClear.
@@ -417,10 +455,7 @@ func (s *Service) broadcastPendingSteer(sessionID string, q *nativeSteerQueue) [
 		q.emitMu.Lock()
 		defer q.emitMu.Unlock()
 	}
-	ids := q.PendingMessageIDs()
-	if ids == nil {
-		ids = []string{}
-	}
+	ids := q.snapshotPendingIDsForEmit()
 	s.broadcast(sessionID, SSEEvent{
 		Type: "session.steer.updated",
 		Properties: map[string]interface{}{
@@ -429,6 +464,28 @@ func (s *Service) broadcastPendingSteer(sessionID string, q *nativeSteerQueue) [
 		},
 	})
 	return ids
+}
+
+// broadcastPendingSteerIfNeeded emits an empty session.steer.updated event at
+// most once after CloseAndClear dropped queued steers, coordinating under
+// q.emitMu so concurrent abort and turn-teardown paths never lose or duplicate
+// the clear notification.
+func (s *Service) broadcastPendingSteerIfNeeded(sessionID string, q *nativeSteerQueue) {
+	if s == nil || q == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	q.emitMu.Lock()
+	defer q.emitMu.Unlock()
+	if !q.consumeClearEmit() {
+		return
+	}
+	s.broadcast(sessionID, SSEEvent{
+		Type: "session.steer.updated",
+		Properties: map[string]interface{}{
+			"sessionID":  sessionID,
+			"messageIDs": []string{},
+		},
+	})
 }
 
 func (s *Service) restoreInflightSteer(sessionID, recalledMsgID string, prev *InflightTurnEntry) {

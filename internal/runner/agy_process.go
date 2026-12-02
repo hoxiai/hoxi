@@ -82,23 +82,38 @@ func (ap *activeProcess) openCodeRecord() SessionRecord {
 var abortInterruptGrace = 2 * time.Second
 
 func (ap *activeProcess) Abort() {
+	ap.beginAbort()
+	ap.terminateProcess()
+}
+
+// beginAbort marks the turn aborted, closes any native steer queue so racing
+// steer commits roll back instead of acknowledging a doomed turn, closes
+// abortCh, and cancels the turn context without blocking on OS subprocess exit.
+func (ap *activeProcess) beginAbort() {
 	ap.mu.Lock()
 	alreadyAborted := ap.aborted
 	ap.aborted = true
 	abortCh := ap.abortCh
-	var proc *os.Process
-	if ap.cmd != nil {
-		proc = ap.cmd.Process
-	}
-	stdin := ap.stdin
 	cancel := ap.cancel
+	steerQ := ap.steerQueue
 	ap.mu.Unlock()
+	steerQ.CloseAndClear()
 	if !alreadyAborted && abortCh != nil {
 		close(abortCh)
 	}
 	if cancel != nil {
 		cancel()
 	}
+}
+
+func (ap *activeProcess) terminateProcess() {
+	ap.mu.Lock()
+	var proc *os.Process
+	if ap.cmd != nil {
+		proc = ap.cmd.Process
+	}
+	stdin := ap.stdin
+	ap.mu.Unlock()
 
 	if stdin != nil {
 		_ = stdin.Close()

@@ -1,5 +1,5 @@
 import { reconcile, unwrap } from "solid-js/store";
-import { applyManagedStatusSnapshot } from "../store/session-status-sync";
+import { applyManagedStatusSnapshot, syncSessionStatuses } from "../store/session-status-sync";
 import {
   clearSessionPendingSteer,
   isMessagePendingSteer,
@@ -413,6 +413,88 @@ describe("session pending steer and recall", () => {
       const result = await recallPendingSteer(sid, msgID);
       assertEqual(result.recalled, false);
       assertEqual(workspace.composerDraftEditBySession[sid], undefined);
+      assertEqual(workspace.pendingSteerBySession[sid], undefined);
+    } finally {
+      globalThis.fetch = savedFetch;
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("ignores deleted sessions and trims/dedupes IDs in pending steer updates and snapshots", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const deletedSID = "ses_steer_deleted_guard";
+    const liveSID = "ses_steer_norm_guard";
+
+    try {
+      setWorkspace("sessions", [
+        {
+          id: deletedSID,
+          title: "Deleted",
+          directory: "/tmp/proj",
+          runtime: "native",
+          managed: true,
+          time: { created: 1, updated: 1 },
+        },
+        {
+          id: liveSID,
+          title: "Live",
+          directory: "/tmp/proj",
+          runtime: "native",
+          managed: true,
+          time: { created: 1, updated: 1 },
+        },
+      ]);
+      removeSessionFromStore(deletedSID);
+
+      setSessionPendingSteer(deletedSID, ["msg_u_ghost"]);
+      assertEqual(workspace.pendingSteerBySession[deletedSID], undefined);
+
+      applyManagedStatusSnapshot(
+        [liveSID],
+        {},
+        {
+          [deletedSID]: ["msg_u_ghost"],
+          [liveSID]: ["  msg_u_1 ", "msg_u_1", "", "msg_u_2"],
+        }
+      );
+      assertEqual(workspace.pendingSteerBySession[deletedSID], undefined);
+      assertDeepEqual(workspace.pendingSteerBySession[liveSID], ["msg_u_1", "msg_u_2"]);
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("clears pendingSteerBySession when syncSessionStatuses observes a session become idle", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const savedFetch = globalThis.fetch;
+    const sid = "ses_steer_sync_idle";
+
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        [sid]: { type: "idle" },
+      }),
+    }) as Response) as typeof fetch;
+
+    try {
+      setWorkspace("rootDir", "/tmp/proj");
+      setWorkspace("sessions", [
+        {
+          id: sid,
+          title: "Sync Idle",
+          directory: "/tmp/proj",
+          runtime: "native",
+          managed: true,
+          time: { created: 1, updated: 1 },
+        },
+      ]);
+      setWorkspace("statusBySession", sid, { type: "busy" });
+      setSessionPendingSteer(sid, ["msg_u_stale"]);
+      assertEqual(isMessagePendingSteer(sid, "msg_u_stale"), true);
+
+      await syncSessionStatuses("/tmp/proj");
+      assertEqual(workspace.statusBySession[sid]?.type, "idle");
       assertEqual(workspace.pendingSteerBySession[sid], undefined);
     } finally {
       globalThis.fetch = savedFetch;
