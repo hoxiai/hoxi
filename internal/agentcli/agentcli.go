@@ -66,6 +66,7 @@ func CommonUserBinDirs() []string {
 			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(home, ".local", "bin"),
 			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, "go", "bin"),
 			filepath.Join(home, "sdk", "node", "bin"),
 			filepath.Join(home, ".volta", "bin"),
 			filepath.Join(home, ".fnm", "current", "bin"),
@@ -93,8 +94,13 @@ func CommonUserBinDirs() []string {
 				filepath.Join(localApp, "Programs", "claude-code"),
 			)
 		}
+		if programFiles := strings.TrimSpace(os.Getenv("ProgramFiles")); programFiles != "" {
+			dirs = append(dirs, filepath.Join(programFiles, "Go", "bin"))
+		} else {
+			dirs = append(dirs, `C:\Program Files\Go\bin`)
+		}
 	} else {
-		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/go/bin", "/usr/local/bin")
 	}
 	return dirs
 }

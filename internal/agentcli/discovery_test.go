@@ -3,6 +3,7 @@ package agentcli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +198,12 @@ func TestWithUserBinPathPrependsMissingDirs(t *testing.T) {
 	}
 	if !strings.Contains(path, filepath.Join(".gemini", "antigravity-cli", "bin")) {
 		t.Fatalf("expected ~/.gemini/antigravity-cli/bin in prepended PATH, got %q", path)
+	}
+	if !strings.Contains(path, filepath.Join("go", "bin")) {
+		t.Fatalf("expected ~/go/bin in prepended PATH so native bash finds Go tools, got %q", path)
+	}
+	if runtime.GOOS != "windows" && !strings.Contains(path, "/usr/local/go/bin") {
+		t.Fatalf("expected /usr/local/go/bin in prepended PATH so native bash finds go, got %q", path)
 	}
 }
 
