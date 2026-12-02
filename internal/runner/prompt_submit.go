@@ -471,7 +471,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	ap := s.procs[sessionID]
 	s.mu.Unlock()
 	steeredTurn := false
-	if ap != nil && !ap.wasAborted() && !ap.hasPendingError() && RuntimeCapabilitiesForMode(rec.Runtime, rec.Subagent, openCodeDaemonUp).Steer {
+	if ap != nil && !ap.wasAborted() && !ap.hasPendingError() && !ap.steerQueue.IsClosed() && RuntimeCapabilitiesForMode(rec.Runtime, rec.Subagent, openCodeDaemonUp).Steer {
 		steeredTurn = true
 		ap.markSteered()
 		s.abortActiveProcess(sessionID)
@@ -491,7 +491,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			},
 		})
 	}
-	if ap != nil && (ap.wasAborted() || ap.hasPendingError()) {
+	if ap != nil && (ap.wasAborted() || ap.hasPendingError() || ap.steerQueue.IsClosed()) {
 		select {
 		case <-ap.done:
 		case <-ctx.Done():

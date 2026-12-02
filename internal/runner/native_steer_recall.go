@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -73,17 +74,91 @@ func (q *nativeSteerQueue) RemoveByMsgID(msgID string) (removed NativeSteerItem,
 	return removed, q.pendingMessageIDsLocked(), wasTail, true
 }
 
-// ClearPending drops any unconsumed steer items (e.g. when a turn aborts or
-// errors before draining) and reports whether any items were present.
+// ClearPending closes the queue and drops any unconsumed steer items.
 func (q *nativeSteerQueue) ClearPending() bool {
-	if q == nil {
+	return q.CloseAndClear()
+}
+
+func (s *Service) steerNativeTurn(sessionID, promptText string) bool {
+	s.mu.Lock()
+	ap := s.procs[sessionID]
+	s.mu.Unlock()
+	if ap == nil || ap.runtime != string(RuntimeNative) || ap.wasAborted() || ap.steerQueue == nil || ap.steerQueue.IsClosed() {
 		return false
 	}
-	q.mu.Lock()
-	had := len(q.items) > 0
-	q.items = nil
-	q.mu.Unlock()
-	return had
+	ap.steerQueue.Push(promptText)
+	return true
+}
+
+func closeOrDrainLateSteer(ctx context.Context, steerQ *nativeSteerQueue, drain func() []NativeSteerItem) []NativeSteerItem {
+	for !steerQ.TryCloseForFinish(ctx) {
+		if items := drain(); len(items) > 0 {
+			return items
+		}
+	}
+	return nil
+}
+
+// prepareLateSteerTurnRequest builds a continuation NativeTurnRequest for steer
+// items that arrived in the narrow window after eng.RunTurn completed its final
+// step check and before steerQ.TryCloseForFinish closed the queue.
+func (s *Service) prepareLateSteerTurnRequest(
+	rec SessionRecord,
+	base NativeTurnRequest,
+	steerQ *nativeSteerQueue,
+	items []NativeSteerItem,
+	curAsstID, curMode, curProviderID, curModelID, curEffort string,
+) (NativeTurnRequest, string) {
+	if m, p, mdl, eff := steerQ.TakeConfig(); eff != "" {
+		curEffort = eff
+		_, _, _ = m, p, mdl
+	}
+	next := base
+	if curMode != "" {
+		next.Mode = curMode
+	}
+	if curProviderID != "" {
+		next.ProviderID = curProviderID
+	}
+	if curModelID != "" {
+		next.ModelID = curModelID
+	}
+	next.Effort = curEffort
+
+	excludeIDs := make(map[string]struct{}, len(items)+1)
+	if strings.TrimSpace(curAsstID) != "" {
+		excludeIDs[strings.TrimSpace(curAsstID)] = struct{}{}
+	}
+	var prompts []string
+	var blocks []NativeContentBlock
+	for _, it := range items {
+		if id := strings.TrimSpace(it.UserMsgID); id != "" {
+			excludeIDs[id] = struct{}{}
+		}
+		if txt := strings.TrimSpace(it.Prompt); txt != "" {
+			prompts = append(prompts, txt)
+		}
+		if len(it.Blocks) > 0 {
+			blocks = append(blocks, it.Blocks...)
+		} else if txt := strings.TrimSpace(it.Prompt); txt != "" {
+			blocks = append(blocks, NativeContentBlock{Type: "text", Text: txt})
+		}
+	}
+	next.UserPrompt = strings.Join(prompts, "\n\n")
+	next.UserBlocks = blocks
+
+	if latest, ok := s.store.Get(rec.ID); ok {
+		prior := make([]MessageTurn, 0, len(latest.Turns))
+		for _, turn := range latest.Turns {
+			if _, skip := excludeIDs[strings.TrimSpace(turn.Info.ID)]; skip {
+				continue
+			}
+			prior = append(prior, turn)
+		}
+		next.History = s.projectCanonicalNativeHistory(rec.WorktreePath, prior, next.ProviderID, next.ModelID)
+		next.InitialTodos = extractLatestSessionTodos(latest.Turns)
+	}
+	return next, curEffort
 }
 
 // pendingSteerSessions maps each busy native session that currently has

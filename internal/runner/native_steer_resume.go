@@ -34,10 +34,131 @@ type nativeSteerQueue struct {
 	emitMu          sync.Mutex
 	items           []NativeSteerItem
 	notify          chan struct{}
+	closed          bool
+	inFlightPushes  int
+	pushDoneCh      chan struct{}
 	pendingMode     string
 	pendingProvider string
 	pendingModel    string
 	pendingEffort   string
+}
+
+func (q *nativeSteerQueue) IsClosed() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	closed := q.closed
+	q.mu.Unlock()
+	return closed
+}
+
+// BeginPush reserves an in-flight steer submission slot before mutating store
+// or ledger state. Returns false if the turn has already closed its steer queue
+// for completion so the caller falls through to launching a fresh turn.
+func (q *nativeSteerQueue) BeginPush() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	q.inFlightPushes++
+	q.mu.Unlock()
+	return true
+}
+
+func (q *nativeSteerQueue) EndPush() {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	if q.inFlightPushes > 0 {
+		q.inFlightPushes--
+		if q.inFlightPushes == 0 && q.pushDoneCh != nil {
+			close(q.pushDoneCh)
+			q.pushDoneCh = nil
+		}
+	}
+	q.mu.Unlock()
+}
+
+// CommitPush enqueues item and releases the caller's BeginPush reservation.
+func (q *nativeSteerQueue) CommitPush(item NativeSteerItem) bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	accepted := !q.closed
+	if accepted {
+		q.items = append(q.items, item)
+		if q.notify != nil {
+			close(q.notify)
+			q.notify = nil
+		}
+	}
+	if q.inFlightPushes > 0 {
+		q.inFlightPushes--
+		if q.inFlightPushes == 0 && q.pushDoneCh != nil {
+			close(q.pushDoneCh)
+			q.pushDoneCh = nil
+		}
+	}
+	q.mu.Unlock()
+	return accepted
+}
+
+// TryCloseForFinish waits for any in-flight steer submissions to settle, then
+// atomically closes the queue if empty. Returns false when pending items exist
+// so the turn continues and executes them instead of dropping them at finish.
+func (q *nativeSteerQueue) TryCloseForFinish(ctx context.Context) bool {
+	if q == nil {
+		return true
+	}
+	for {
+		q.mu.Lock()
+		if q.closed {
+			q.mu.Unlock()
+			return true
+		}
+		if len(q.items) > 0 {
+			q.mu.Unlock()
+			return false
+		}
+		if q.inFlightPushes > 0 {
+			if q.pushDoneCh == nil {
+				q.pushDoneCh = make(chan struct{})
+			}
+			ch := q.pushDoneCh
+			q.mu.Unlock()
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				q.CloseAndClear()
+				return true
+			}
+			continue
+		}
+		q.closed = true
+		q.mu.Unlock()
+		return true
+	}
+}
+
+// CloseAndClear immediately closes the queue and drops any unconsumed steer
+// items (used on turn abort, error, or final defer cleanup).
+func (q *nativeSteerQueue) CloseAndClear() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	q.closed = true
+	had := len(q.items) > 0
+	q.items = nil
+	q.mu.Unlock()
+	return had
 }
 
 func (q *nativeSteerQueue) Push(text string) {
@@ -53,6 +174,10 @@ func (q *nativeSteerQueue) Push(text string) {
 
 func (q *nativeSteerQueue) PushItem(item NativeSteerItem) {
 	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
 	q.items = append(q.items, item)
 	if q.notify != nil {
 		close(q.notify)
@@ -145,7 +270,7 @@ func (s *Service) trySteerBusyNativePrompt(
 ) (handled bool, httpStatus int, receipt PromptReceipt, err error) {
 	s.mu.Lock()
 	ap := s.procs[rec.ID]
-	busy := ap != nil && ap.runtime == string(RuntimeNative) && !ap.wasAborted() && !ap.hasPendingError() && ap.steerQueue != nil
+	busy := ap != nil && ap.runtime == string(RuntimeNative) && !ap.wasAborted() && !ap.hasPendingError() && ap.steerQueue != nil && !ap.steerQueue.IsClosed()
 	s.mu.Unlock()
 	if !busy {
 		return false, 0, PromptReceipt{}, nil
@@ -180,9 +305,20 @@ func (s *Service) trySteerBusyNativePrompt(
 		s.mu.Unlock()
 		return false, 0, PromptReceipt{}, nil
 	}
+	if !curAP.steerQueue.BeginPush() {
+		s.mu.Unlock()
+		return false, 0, PromptReceipt{}, nil
+	}
 	s.seqSeed++
 	seq := s.seqSeed
 	s.mu.Unlock()
+
+	committed := false
+	defer func() {
+		if !committed {
+			ap.steerQueue.EndPush()
+		}
+	}()
 
 	now := time.Now().UnixMilli()
 	steerMsgID := fmt.Sprintf("msg_u_%d_%d", now, seq)
@@ -280,7 +416,8 @@ func (s *Service) trySteerBusyNativePrompt(
 		}
 	}
 	s.updateInflightSteer(rec.ID, steerMsgID, mode, providerID, modelID, effort, steerPrompt)
-	ap.steerQueue.PushItem(NativeSteerItem{
+	committed = true
+	if ap.steerQueue.CommitPush(NativeSteerItem{
 		UserMsgID:      steerMsgID,
 		Prompt:         steerPrompt,
 		Blocks:         buildNativeUserBlocks(steerPrompt, deliveryParts),
@@ -292,8 +429,9 @@ func (s *Service) trySteerBusyNativePrompt(
 		PrevProviderID: prevProviderID,
 		PrevModelID:    prevModelID,
 		PrevLedger:     prevLedger,
-	})
-	s.broadcastPendingSteer(rec.ID, ap.steerQueue)
+	}) {
+		s.broadcastPendingSteer(rec.ID, ap.steerQueue)
+	}
 	ap.stall.touch(time.Now())
 
 	// If the turn is paused awaiting user approval or a question, supersede the

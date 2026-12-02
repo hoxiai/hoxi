@@ -124,17 +124,6 @@ func (s *Service) SetNativeEngine(eng NativeEngine) {
 	s.mu.Unlock()
 }
 
-func (s *Service) steerNativeTurn(sessionID, promptText string) bool {
-	s.mu.Lock()
-	ap := s.procs[sessionID]
-	s.mu.Unlock()
-	if ap == nil || ap.runtime != string(RuntimeNative) || ap.wasAborted() || ap.steerQueue == nil {
-		return false
-	}
-	ap.steerQueue.Push(promptText)
-	return true
-}
-
 func (s *Service) startNativeTurn(
 	rec SessionRecord,
 	mode, modelID, effort, systemPrompt, promptText string,
@@ -238,7 +227,7 @@ func (s *Service) launchNativeTurn(
 			}
 			s.syncSessionMemoryFile(rec.ID)
 			s.store.FlushSession(rec.ID)
-			if steerQ.ClearPending() {
+			if steerQ.CloseAndClear() {
 				s.broadcastPendingSteer(rec.ID, steerQ)
 			}
 			s.releaseActiveProcess(rec.ID, ap)
@@ -607,7 +596,7 @@ func (s *Service) launchNativeTurn(
 			return curAsstMsgID
 		}
 
-		err := eng.RunTurn(ctx, NativeTurnRequest{
+		turnReq := NativeTurnRequest{
 			SessionID:       rec.ID,
 			WorktreeDir:     rec.WorktreePath,
 			Mode:            mode,
@@ -649,7 +638,26 @@ func (s *Service) launchNativeTurn(
 				return s.nativeQuestionAsker(rec, currentAsstID(), subBridge.childSessionForToolCall)(qCtx, callID, rawJSON)
 			},
 			Emit: emit,
-		})
+		}
+		var err error
+		for {
+			err = eng.RunTurn(ctx, turnReq)
+			if err != nil || ap.wasAborted() {
+				if steerQ.CloseAndClear() {
+					s.broadcastPendingSteer(rec.ID, steerQ)
+				}
+				break
+			}
+			lateItems := closeOrDrainLateSteer(ctx, steerQ, drainSteerItems)
+			if len(lateItems) == 0 {
+				break
+			}
+			activeMu.Lock()
+			turnFinish = "stop"
+			cAsst, cMode, cProv, cModel := curAsstMsgID, curMode, curProviderID, curModelID
+			activeMu.Unlock()
+			turnReq, effort = s.prepareLateSteerTurnRequest(rec, turnReq, steerQ, lateItems, cAsst, cMode, cProv, cModel, effort)
+		}
 
 		nowCompleted := time.Now().UnixMilli()
 		activeMu.Lock()

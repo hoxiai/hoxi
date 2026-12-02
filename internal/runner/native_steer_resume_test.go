@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -528,5 +529,153 @@ func TestNativeSteerConfigPropagation(t *testing.T) {
 	if lastAsst.Info.Mode != "build" || lastAsst.Info.ProviderID != "anthropic" || lastAsst.Info.ModelID != "claude-sonnet" {
 		t.Fatalf("expected steered assistant turn metadata (build, anthropic, claude-sonnet), got (%q, %q, %q)",
 			lastAsst.Info.Mode, lastAsst.Info.ProviderID, lastAsst.Info.ModelID)
+	}
+}
+
+func TestNativeLateSteerBeforeFinishContinuesWithoutDropping(t *testing.T) {
+	repoDir := initTestGitRepo(t)
+	stateRoot := t.TempDir()
+	storeDir := filepath.Join(stateRoot, "sessions")
+	t.Setenv("HOME", stateRoot)
+
+	wtMgr := worktree.NewManager(repoDir)
+	svc := NewService(repoDir, wtMgr, statusbar.NewTracker(), storeDir)
+	defer svc.CloseAll()
+
+	firstStarted := make(chan struct{}, 1)
+	releaseFirst := make(chan struct{})
+	var mu sync.Mutex
+	var calls []NativeTurnRequest
+
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(ctx context.Context, req NativeTurnRequest) error {
+			mu.Lock()
+			callIdx := len(calls) + 1
+			calls = append(calls, req)
+			mu.Unlock()
+			if callIdx == 1 {
+				select {
+				case firstStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseFirst:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				// Simulate engine returning nil right after its final step without
+				// draining a steer that arrived in the tail window.
+				req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_1"})
+				req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_1", Text: "First turn done."})
+				req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_1", Text: "First turn done."})
+				req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
+				return nil
+			}
+			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_2"})
+			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_2", Text: "Late steer handled."})
+			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_2", Text: "Late steer handled."})
+			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
+			return nil
+		},
+	})
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	info := createSandboxSession(t, svc, string(RuntimeNative), repoDir, "local")
+	initResp := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async",
+		`{"text":"initial work","agent":"plan","model":{"providerID":"openai","modelID":"model-a"},"variant":"low"}`)
+	if initResp.Code != http.StatusOK {
+		t.Fatalf("init prompt = %d %s", initResp.Code, initResp.Body.String())
+	}
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first turn")
+	}
+
+	steerResp := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async",
+		`{"text":"do follow-up now","agent":"build","model":{"providerID":"anthropic","modelID":"claude-sonnet"},"variant":"high"}`)
+	if steerResp.Code != http.StatusOK {
+		t.Fatalf("late steer prompt = %d %s", steerResp.Code, steerResp.Body.String())
+	}
+
+	close(releaseFirst)
+	for dl := time.Now().Add(4 * time.Second); svc.isSessionBusy(info.ID) && time.Now().Before(dl); {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 2 {
+		t.Fatalf("expected late steer to trigger 2nd RunTurn call instead of dropping, got %d calls", len(calls))
+	}
+	second := calls[1]
+	if !strings.Contains(second.UserPrompt, "do follow-up now") {
+		t.Fatalf("expected 2nd RunTurn prompt to carry late steer text, got %q", second.UserPrompt)
+	}
+	if second.Mode != "build" || second.ProviderID != "anthropic" || second.ModelID != "claude-sonnet" || second.Effort != "high" {
+		t.Fatalf("expected 2nd RunTurn config updated to build/anthropic/claude-sonnet/high, got %s/%s/%s/%s",
+			second.Mode, second.ProviderID, second.ModelID, second.Effort)
+	}
+	foundFirstReply := false
+	for _, msg := range second.History {
+		for _, blk := range msg.Content {
+			if msg.Role == "assistant" && strings.Contains(blk.Text, "First turn done.") {
+				foundFirstReply = true
+			}
+		}
+	}
+	if !foundFirstReply {
+		t.Fatalf("expected 2nd RunTurn history to include completed first assistant reply, got %+v", second.History)
+	}
+	if pending := svc.pendingSteerSessions(); len(pending) != 0 {
+		t.Fatalf("expected no pending steers after finish, got %v", pending)
+	}
+}
+
+func TestNativeSteerQueueTryCloseWaitsForInflightPushAndBlocksAfterClose(t *testing.T) {
+	t.Parallel()
+	q := &nativeSteerQueue{}
+	if !q.BeginPush() {
+		t.Fatal("BeginPush on open queue must succeed")
+	}
+
+	closeRes := make(chan bool, 1)
+	go func() {
+		closeRes <- q.TryCloseForFinish(context.Background())
+	}()
+
+	select {
+	case got := <-closeRes:
+		t.Fatalf("TryCloseForFinish returned %v while push was still in flight", got)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	if !q.CommitPush(NativeSteerItem{UserMsgID: "msg_u_inflight", Prompt: "late"}) {
+		t.Fatal("CommitPush must succeed before queue closes")
+	}
+	if closed := <-closeRes; closed {
+		t.Fatal("TryCloseForFinish must return false when committed steer item is pending")
+	}
+	if q.IsClosed() {
+		t.Fatal("queue must stay open while pending steer has not been drained")
+	}
+
+	if drained := q.DrainItems(); len(drained) != 1 || drained[0].UserMsgID != "msg_u_inflight" {
+		t.Fatalf("unexpected drained items: %+v", drained)
+	}
+	if !q.TryCloseForFinish(context.Background()) {
+		t.Fatal("TryCloseForFinish must return true once empty with no in-flight pushes")
+	}
+	if !q.IsClosed() {
+		t.Fatal("queue must report closed after TryCloseForFinish succeeds")
+	}
+	if q.BeginPush() {
+		t.Fatal("BeginPush must return false after queue is closed")
+	}
+	q.PushItem(NativeSteerItem{UserMsgID: "msg_u_after_close", Prompt: "ignored"})
+	if q.HasPending() {
+		t.Fatal("PushItem on closed queue must not enqueue items")
 	}
 }
