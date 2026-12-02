@@ -1,6 +1,32 @@
 // web/src/components/approval/approval-helpers.ts
 import type { PermissionRequest, SnapshotFileDiff } from "../../services/sse-types";
 
+/** Preview only MCP discovery scope; never return any argument value for display. */
+export function mcpDoomLoopPreview(request: PermissionRequest) {
+  const tool = request.metadata?.tool ?? request.patterns?.[0];
+  const input: unknown = request.metadata?.input;
+  if (request.permission !== "doom_loop" || tool !== "mcp_list_tools") return;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+
+  // Match Go's case-insensitive fields (including ſ folding to s), but skip ambiguous aliases.
+  const args = new Map<string, unknown>();
+  for (const [key, value] of Object.entries(input)) {
+    const field = key.replaceAll("ſ", "s").toLowerCase();
+    if (field !== "server" && field !== "cursor") continue;
+    if (args.has(field)) return;
+    args.set(field, value);
+  }
+  const server = args.get("server");
+  const cursor = args.get("cursor");
+  if (server != null && typeof server !== "string") return;
+  if (cursor != null && typeof cursor !== "string") return;
+  // Go trims Unicode White_Space; JS trim() handles a different set.
+  const targeted = /\P{White_Space}/u.test(server ?? "");
+  const hasCursor = typeof cursor === "string";
+  if (!targeted && hasCursor) return;
+  return { targeted, hasCursor };
+}
+
 export interface ExtractedPermissionDiff {
   file: string;
   patch?: string;

@@ -47,6 +47,7 @@ import {
   deriveHierarchicalRules,
   extractPermissionDiffs,
   isPersistableRule,
+  mcpDoomLoopPreview,
   rulesForReply,
 } from "./approval-helpers";
 
@@ -126,6 +127,10 @@ export default function ApprovalGateCard(props: {
   const rules = createMemo(() => patchReason() ? [] : deriveHierarchicalRules(props.request, command()));
   const isDestructive = createMemo(() => isDestructivePermissionRequest(props.request));
   const isRunner = createMemo(() => isRunnerPermissionID(props.request.id));
+  const isDoomLoop = () => props.request.permission === "doom_loop";
+  // Presentation only: this request is still high-risk for approval policy.
+  const showHighRisk = () => isDestructive() && !isDoomLoop();
+  const mcpLoop = createMemo(() => mcpDoomLoopPreview(props.request));
   const sessionWorktree = createMemo(() => {
     const metaWt =
       typeof props.request.metadata?.worktree === "string"
@@ -255,6 +260,7 @@ export default function ApprovalGateCard(props: {
 
   const alwaysButtonLabel = createMemo(() => {
     if (isRunner()) {
+      if (isDoomLoop()) return t("approval.doomLoopSkipSession");
       if (props.request.permission === "tool") return t("approval.allowSessionToolCall");
       if (props.request.permission === "bash") return t("approval.allowSessionCommand");
     }
@@ -262,7 +268,9 @@ export default function ApprovalGateCard(props: {
   });
 
   const runnerScopeHint = createMemo(() => {
-    if (!isRunner() || isDestructive()) return "";
+    if (!isRunner()) return "";
+    if (isDoomLoop()) return t("approval.doomLoopSkipScope");
+    if (isDestructive()) return "";
     if (props.request.permission === "tool") return t("approval.sessionGrantScopeTool");
     if (props.request.permission === "bash") return t("approval.sessionGrantScopeCommand");
     return "";
@@ -342,7 +350,7 @@ export default function ApprovalGateCard(props: {
         props.embedded
           ? "flex flex-1 flex-col min-h-0"
           : `hoxi-item-pop rounded-xl border overflow-hidden shadow-sm ${
-              isDestructive()
+              showHighRisk()
                 ? "border-[var(--danger-border)]/80 bg-[var(--bg-elevated)]"
                 : "border-[var(--warn-border)] bg-[var(--warn-surface)]"
             }`
@@ -352,7 +360,7 @@ export default function ApprovalGateCard(props: {
         class={`flex items-center gap-2 px-3.5 py-2 border-b shrink-0 ${
           props.embedded
             ? "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
-            : isDestructive()
+            : showHighRisk()
               ? "border-[var(--danger-border)]/50 bg-[var(--danger-surface)]/45"
               : "border-[var(--warn-border)]"
         }`}
@@ -360,15 +368,15 @@ export default function ApprovalGateCard(props: {
         <ShieldAlert
           size={14}
           class={`shrink-0 ${
-            isDestructive() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
+            showHighRisk() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
           }`}
         />
         <span
           class={`whitespace-nowrap shrink-0 text-[12px] font-semibold ${
-            isDestructive() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
+            showHighRisk() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
           }`}
         >
-          {isDestructive() ? t("approval.highRiskBadge") : t("approval.title")}
+          {isDoomLoop() ? t("approval.doomLoopBadge") : showHighRisk() ? t("approval.highRiskBadge") : t("approval.title")}
         </span>
         <span
           class={`whitespace-nowrap shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] ${
@@ -401,7 +409,7 @@ export default function ApprovalGateCard(props: {
           props.embedded ? "flex-1 min-h-0 overflow-y-auto" : "max-h-[300px] overflow-y-auto"
         }`}
       >
-        <Show when={props.request.permission !== "doom_loop"}>
+        <Show when={!isDoomLoop()}>
           <div
             class={`flex items-start gap-1.5 rounded-md px-2.5 py-1.5 text-[11.5px] leading-snug ${
               approvalReason().severity === "danger"
@@ -436,7 +444,7 @@ export default function ApprovalGateCard(props: {
             {description()}
           </p>
         </Show>
-        <Show when={props.request.permission === "doom_loop"}>
+        <Show when={isDoomLoop()}>
           <div class="text-[12px] leading-relaxed text-[var(--warn-text)]">
             {t("approval.doomLoopNotice", {
               tool: String(props.request.metadata?.tool ?? props.request.patterns?.[0] ?? ""),
@@ -478,7 +486,15 @@ export default function ApprovalGateCard(props: {
             </details>
           </Show>
         </Show>
-        <Show when={!patchReason() && toolArgsText()}>
+        <Show when={mcpLoop()} keyed>
+          {({ targeted, hasCursor }) => (
+            <div class="text-[11.5px] text-[var(--text-secondary)] break-words">
+              {targeted ? t("approval.doomLoopMcpTargeted") : t("approval.doomLoopMcpAllServers")}
+              <Show when={hasCursor}><div>{t("approval.doomLoopMcpHasCursor")}</div></Show>
+            </div>
+          )}
+        </Show>
+        <Show when={!isDoomLoop() && !patchReason() && toolArgsText()}>
           <div class="space-y-1">
             <div class="text-[10.5px] font-medium text-[var(--text-muted)]">
               {t("approval.toolArgsLabel")}
@@ -639,7 +655,7 @@ export default function ApprovalGateCard(props: {
         class={`flex flex-wrap items-center gap-2 px-3.5 py-2 border-t shrink-0 ${
           props.embedded
             ? "border-[var(--border-subtle)] bg-[var(--bg-inset)]/40"
-            : isDestructive()
+            : showHighRisk()
               ? "border-[var(--danger-border)]/45 bg-[var(--bg-panel)]/50"
               : "border-[var(--warn-border)] bg-[var(--bg-panel)]/40"
         }`}
@@ -698,7 +714,7 @@ export default function ApprovalGateCard(props: {
                   !grantUnavailable() &&
                   !missingPatch() &&
                   (!patchReason() || sessionClasses().length > 0) &&
-                  (sessionClasses().length > 0 || !isDestructive() || props.request.permission === "doom_loop")
+                  (isDoomLoop() ? isRunner() : sessionClasses().length > 0 || !isDestructive())
                 }
               >
                 <button

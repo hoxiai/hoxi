@@ -491,7 +491,7 @@ export default function QuickApprovalPopover() {
                             return (
                               <>
                                 <ApprovalGateCard request={permItem().request} embedded />
-                                <Show when={isDestructivePermissionRequest(permItem().request)}>
+                                <Show when={permItem().request.permission !== "doom_loop" && isDestructivePermissionRequest(permItem().request)}>
                                   <div class="flex items-center gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-inset)]/45 px-3.5 py-1.5 text-[11px] text-[var(--text-muted)] shrink-0">
                                     <AlertTriangle size={11.5} class="shrink-0 text-[var(--danger-text)]/80" />
                                     <span class="leading-snug">

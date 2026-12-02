@@ -39,6 +39,18 @@ function buttonLabels(el: HTMLElement): string[] {
   return Array.from(el.querySelectorAll("button")).map((b) => (b.textContent ?? "").trim());
 }
 
+function repeatedDiscovery(id: string, input: unknown): PermissionRequest {
+  return {
+    id,
+    sessionID: "ses_approval_card",
+    permission: "doom_loop",
+    patterns: ["mcp_list_tools"],
+    always: ["mcp_list_tools"],
+    metadata: { tool: "mcp_list_tools", input },
+    expiresAt: Date.now() + 600_000,
+  };
+}
+
 /**
  * Real DOM regression; run with `npm run test:approval-card` (Chrome required).
  * The card offers "always" only when the gate keeps the grant: an opaque
@@ -179,6 +191,47 @@ export async function runBrowserTest(): Promise<string[]> {
     }
     results.push(s.always ? `${s.name} offers "${s.always}"` : `${s.name} offers no session grant${s.hint ? " and says why" : ""}`);
   }
+  const cursor = "opaque-cursor-value";
+  const credential = "fixture-secret-value";
+  const allServers = t("approval.doomLoopMcpAllServers");
+  const specificServer = t("approval.doomLoopMcpTargeted");
+  const server = "docs-prod";
+  const loopCases: { input: unknown; scope: string | null; paginated: boolean; openCode?: boolean }[] = [
+    { input: {}, scope: allServers, paginated: false },
+    { input: { ſerver: server, Cursor: cursor, token: credential }, scope: specificServer, paginated: true },
+    { input: { server: credential }, scope: specificServer, paginated: false },
+    { input: { server: "\u0085" }, scope: allServers, paginated: false },
+    { input: { server: "\ufeff" }, scope: specificServer, paginated: false },
+    { input: { cursor }, scope: null, paginated: false },
+    { input: {}, scope: allServers, paginated: false, openCode: true },
+  ];
+  for (const { input, scope, paginated, openCode } of loopCases) {
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const req = repeatedDiscovery(openCode ? "per_oc_mcp_loop" : "per_rnr_mcp_loop", input);
+    const dispose = render(() => <ApprovalGateCard request={req} />, el);
+    try {
+      await frame();
+      const text = el.textContent ?? "";
+      check(text.includes(t("approval.doomLoopBadge")) && !text.includes(t("approval.highRiskBadge")), "repeat guard has the wrong badge");
+      check(text.includes(t("approval.doomLoopNotice", { tool: "mcp_list_tools" })), "repeat reason is missing");
+      check(![cursor, credential, server].some((value) => text.includes(value)), "repeat preview leaked raw input");
+      check(text.includes(t("approval.doomLoopMcpHasCursor")) === paginated, "repeat preview misreported pagination");
+      check([allServers, specificServer].every((label) => text.includes(label) === (label === scope)), "wrong MCP repeat scope");
+      const countdown = el.querySelector(".tabular-nums")?.textContent ?? "";
+      const seconds = Number(countdown.match(/\d+/)?.[0]);
+      check(seconds > 0 && countdown === t("approval.expiresIn", { seconds }), "expiry countdown is missing");
+      const labels = buttonLabels(el);
+      check(labels.includes(t("approval.allowOnce")) && labels.includes(`${t("approval.reject")}…`), "repeat guard lost a reply option");
+      check(labels.includes(t("approval.doomLoopSkipSession")) === !openCode && !labels.includes(t("approval.allowAlways")), "repeat grant scope is misleading");
+      check(Array.from(el.querySelectorAll("button")).some((button) => button.title === t("approval.doomLoopSkipScope")) === !openCode, "repeat grant scope explanation mismatch");
+    } finally {
+      dispose();
+      el.remove();
+    }
+  }
+  results.push("MCP repeat guard shows scoped previews without leaking raw parameters and keeps the approval options");
+
   setWorkspace("sessions", [{ id: "ses_patch", title: "Patch", directory: "/project-a", time: { created: 1, updated: 1 } }]);
   for (const mode of ["local", "isolated"]) {
     const el = document.createElement("div");
@@ -395,11 +448,17 @@ export async function runBrowserTest(): Promise<string[]> {
       metadata: { command: "sudo reboot", source: "claude-code" },
       always: [],
     };
-    setWorkspace("pendingPermissions", [bgPrepended, bgSafe, bgDestructive]);
+    const bgLoop: PermissionRequest = {
+      ...repeatedDiscovery("per_rnr_bg_mcp_loop", {}),
+      sessionID: "ses_bg_review",
+      directory: "/repo-bg",
+      surface: "code",
+    };
+    setWorkspace("pendingPermissions", [bgPrepended, bgSafe, bgDestructive, bgLoop]);
     await frame();
     check(dialog()!.textContent?.includes("curl https://example.com"), "popover drifted when a new request arrived");
     check(!dialog()!.textContent?.includes("sudo reboot"), "prepended request hijacked active review card");
-    check(dialog()!.textContent?.includes("2 / 4"), "pager did not update locked item index");
+    check(dialog()!.textContent?.includes("2 / 5"), "pager did not update locked item index");
 
     // Step to destructive item -> high-risk hint shown, no session-always grant.
     const nextBtn = () => dialog()!.querySelector<HTMLButtonElement>(`button[aria-label="${t("approval.quickReviewNext")}"]`);
@@ -410,6 +469,12 @@ export async function runBrowserTest(): Promise<string[]> {
     check(dialog()!.textContent?.includes("rm -rf build"), "did not advance to destructive request");
     check(dialog()!.textContent?.includes(t("approval.quickReviewHighRiskHint")), "missing high-risk context warning");
 
+    nextBtn()!.click();
+    await frame();
+    check(dialog()!.textContent?.includes(t("approval.doomLoopBadge")), "did not advance to the repeat guard");
+    check(dialog()!.textContent?.includes(t("approval.doomLoopMcpAllServers")), "embedded repeat card missing MCP scope");
+    check(!dialog()!.textContent?.includes(t("approval.quickReviewHighRiskHint")), "quick review mislabeled the repeat guard as destructive");
+
     // Step to question item -> preview + Go Answer button only, never Allow Once.
     nextBtn()!.click();
     await frame();
@@ -417,11 +482,11 @@ export async function runBrowserTest(): Promise<string[]> {
     check(buttonLabels(dialog()!).some((l) => l.includes(t("approval.quickReviewGoAnswer"))), "go-to-session answer button missing");
     check(!buttonLabels(dialog()!).some((l) => l.includes(t("approval.allowOnce"))), "question item must never show Allow Once");
 
-    // Step back twice to safe command and approve in-place without switching active session.
-    prevBtn()!.click();
-    await frame();
-    prevBtn()!.click();
-    await frame();
+    // Step back to the safe command and approve in-place without switching active session.
+    for (let i = 0; i < 3; i++) {
+      prevBtn()!.click();
+      await frame();
+    }
     check(dialog()!.textContent?.includes("curl https://example.com"), "did not navigate back to safe request");
     const allowBtn = Array.from(dialog()!.querySelectorAll("button")).find((b) =>
       (b.textContent ?? "").includes(t("approval.allowOnce"))
