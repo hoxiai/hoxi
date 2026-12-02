@@ -113,3 +113,47 @@ func TestCompletionWriteFailureRetainsDurableAdmissionOnRestart(t *testing.T) {
 		t.Fatalf("lost completion allowed replay after restart: %+v", retry)
 	}
 }
+
+func TestRestoreSteerRestoresEmptyFieldsAndChecksExpectedUserMsgID(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ledger := NewStore(filepath.Join(root, "sessions"))
+	sid := "ses_restore_steer"
+
+	orig := InflightTurnEntry{
+		SessionID:  sid,
+		UserMsgID:  "msg_u_img_only",
+		Mode:       "plan",
+		ProviderID: "",
+		ModelID:    "",
+		Effort:     "",
+		PromptText: "",
+	}
+	ledger.PutEntry(orig)
+	ledger.UpdateSteer(sid, "msg_u_steer_1", "build", "anthropic", "claude-sonnet", "high", "steer prompt")
+
+	// Mismatched expectedUserMsgID must not clobber the current entry.
+	ledger.RestoreSteer(sid, "msg_u_other", orig)
+	got, ok := ledger.GetEntry(sid)
+	if !ok || got.UserMsgID != "msg_u_steer_1" || got.PromptText != "steer prompt" {
+		t.Fatalf("mismatched expectedUserMsgID unexpectedly modified ledger: ok=%v got=%+v", ok, got)
+	}
+
+	// Matching expectedUserMsgID restores even empty PromptText/ProviderID/ModelID/Effort.
+	ledger.RestoreSteer(sid, "msg_u_steer_1", orig)
+	got, ok = ledger.GetEntry(sid)
+	if !ok {
+		t.Fatalf("expected ledger entry for %s", sid)
+	}
+	if got.UserMsgID != orig.UserMsgID || got.Mode != "plan" ||
+		got.ProviderID != "" || got.ModelID != "" || got.Effort != "" || got.PromptText != "" {
+		t.Fatalf("RestoreSteer did not restore exact original fields: %+v", got)
+	}
+
+	// RestoreSteer must not recreate a deleted entry.
+	ledger.DeleteEntry(sid)
+	ledger.RestoreSteer(sid, orig.UserMsgID, orig)
+	if _, exists := ledger.GetEntry(sid); exists {
+		t.Fatal("RestoreSteer recreated a deleted entry")
+	}
+}

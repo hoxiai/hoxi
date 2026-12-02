@@ -114,7 +114,7 @@ export function applyManagedStatusSnapshot(
           }
         }
         for (const sid of Object.keys(state.pendingSteerBySession)) {
-          if (!activePending.has(sid) && isManagedSession(sid)) {
+          if (!activePending.has(sid)) {
             delete state.pendingSteerBySession[sid];
           }
         }

@@ -487,6 +487,47 @@ func (s *Store) UpdateSteer(sessionID, userMsgID, mode, providerID, modelID, eff
 	_ = s.persist(snap)
 }
 
+// RestoreSteer restores steer-overwritten fields of an existing inflight entry
+// when the tail pending steer is recalled, without recreating an entry that has
+// already been cleared or overwriting a newer turn's entry.
+func (s *Store) RestoreSteer(sessionID, expectedUserMsgID string, prev InflightTurnEntry) {
+	if s == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	s.mu.Lock()
+	e, ok := s.entries[sid]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	if exp := strings.TrimSpace(expectedUserMsgID); exp != "" && e.UserMsgID != "" && e.UserMsgID != exp {
+		s.mu.Unlock()
+		return
+	}
+	e.UserMsgID = strings.TrimSpace(prev.UserMsgID)
+	if m := strings.TrimSpace(prev.Mode); m != "" {
+		e.Mode = m
+	}
+	e.ProviderID = strings.TrimSpace(prev.ProviderID)
+	e.ModelID = strings.TrimSpace(prev.ModelID)
+	e.Effort = strings.TrimSpace(prev.Effort)
+	txt := prev.PromptText
+	if len(txt) > MaxLedgerPromptBytes {
+		txt = truncateUTF8(txt, MaxLedgerPromptBytes)
+	}
+	e.PromptText = txt
+	e.UpdatedAt = nowMs
+	s.entries[sid] = e
+	snap := s.snapshotLocked(nowMs)
+	s.mu.Unlock()
+	_ = s.persist(snap)
+}
+
 func (s *Store) DeleteEntry(sessionID string) {
 	s.DeleteEntryForUserMsg(sessionID, "")
 }

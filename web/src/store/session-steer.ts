@@ -54,6 +54,24 @@ export function setSessionPendingSteer(sessionID?: string | null, messageIDs?: s
   );
 }
 
+export function removePendingSteerID(sessionID?: string | null, messageID?: string | null): void {
+  if (!sessionID || !messageID) return;
+  const current = workspace.pendingSteerBySession[sessionID];
+  if (!current || !current.includes(messageID)) return;
+  setWorkspace(
+    produce((state) => {
+      const list = state.pendingSteerBySession[sessionID];
+      if (!list) return;
+      const next = list.filter((id) => id !== messageID);
+      if (next.length === 0) {
+        delete state.pendingSteerBySession[sessionID];
+      } else {
+        state.pendingSteerBySession[sessionID] = next;
+      }
+    })
+  );
+}
+
 export function clearSessionPendingSteer(sessionID?: string | null): void {
   if (!sessionID) return;
   if (!workspace.pendingSteerBySession[sessionID]) return;
@@ -122,7 +140,14 @@ export async function recallPendingSteer(
 
   try {
     const res = await hoxiAPI.recallSteer(sessionID, messageID, sessionDirectory(sessionID));
-    setSessionPendingSteer(sessionID, res.pendingMessageIDs);
+    // Only remove this messageID locally instead of overwriting the whole list
+    // with `res.pendingMessageIDs`: an HTTP 200/409 response can arrive out of
+    // order relative to `session.steer.updated` SSE events (serialized under
+    // q.emitMu on the server), so replacing the full list from HTTP could
+    // resurrect an already-drained steer or wipe out a newly-pushed steer.
+    if (res.recalled || res.alreadyConsumed) {
+      removePendingSteerID(sessionID, messageID);
+    }
 
     if (res.alreadyConsumed || !res.recalled) {
       return { recalled: false, alreadyConsumed: Boolean(res.alreadyConsumed) };
@@ -130,11 +155,26 @@ export async function recallPendingSteer(
 
     removeSessionTurnByID(sessionID, messageID);
     if (snapshotText || snapshotAttachments.length > 0 || snapshotSkill) {
-      setWorkspace("composerDraftEditBySession", sessionID, {
-        id: `recall_${messageID}`,
-        text: snapshotText,
-        attachments: snapshotAttachments,
-        skillSelection: snapshotSkill,
+      setWorkspace("composerDraftEditBySession", sessionID, (previous) => {
+        if (previous && !previous.queuedEdit) {
+          const prevText = previous.text || "";
+          const mergedText =
+            prevText.trim() && snapshotText
+              ? `${prevText}\n${snapshotText}`
+              : snapshotText || prevText;
+          return {
+            id: `recall_${messageID}`,
+            text: mergedText,
+            attachments: [...(previous.attachments ?? []), ...snapshotAttachments],
+            skillSelection: snapshotSkill ?? previous.skillSelection,
+          };
+        }
+        return {
+          id: `recall_${messageID}`,
+          text: snapshotText,
+          attachments: snapshotAttachments,
+          skillSelection: snapshotSkill,
+        };
       });
     }
     return { recalled: true };

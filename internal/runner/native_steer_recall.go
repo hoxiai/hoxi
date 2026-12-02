@@ -113,12 +113,13 @@ func (s *Service) pendingSteerSessions() map[string][]string {
 }
 
 // broadcastPendingSteer emits the authoritative pending steer message IDs for a
-// session. Acquiring q.emitMu around reading PendingMessageIDs + broadcasting
-// prevents an older goroutine (e.g. push) from delivering a stale non-empty list
-// after a newer goroutine (e.g. drain or recall) has already emitted [].
-func (s *Service) broadcastPendingSteer(sessionID string, q *nativeSteerQueue) {
+// session and returns that exact snapshot. Acquiring q.emitMu around reading
+// PendingMessageIDs + broadcasting prevents an older goroutine (e.g. push) from
+// delivering a stale non-empty list after a newer goroutine (e.g. drain or
+// recall) has already emitted [].
+func (s *Service) broadcastPendingSteer(sessionID string, q *nativeSteerQueue) []string {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
-		return
+		return []string{}
 	}
 	if q != nil {
 		q.emitMu.Lock()
@@ -135,21 +136,14 @@ func (s *Service) broadcastPendingSteer(sessionID string, q *nativeSteerQueue) {
 			"messageIDs": ids,
 		},
 	})
+	return ids
 }
 
-func (s *Service) restoreInflightSteer(sessionID string, prev *InflightTurnEntry) {
+func (s *Service) restoreInflightSteer(sessionID, recalledMsgID string, prev *InflightTurnEntry) {
 	if s == nil || s.ledger == nil || prev == nil {
 		return
 	}
-	s.ledger.UpdateSteer(
-		sessionID,
-		prev.UserMsgID,
-		prev.Mode,
-		prev.ProviderID,
-		prev.ModelID,
-		prev.Effort,
-		prev.PromptText,
-	)
+	s.ledger.RestoreSteer(sessionID, recalledMsgID, *prev)
 }
 
 func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Request, sessionID string) {
@@ -172,6 +166,12 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 	meta, ok := s.store.Meta(sessionID)
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if reqDir := strings.TrimSpace(r.URL.Query().Get("directory")); reqDir != "" &&
+		normalizeComparePath(reqDir) != normalizeComparePath(meta.WorktreePath) &&
+		normalizeComparePath(reqDir) != normalizeComparePath(meta.ProjectDir) {
+		writeJSONError(w, http.StatusForbidden, "session directory does not match its sandbox")
 		return
 	}
 	if meta.Subagent {
@@ -198,12 +198,9 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	removed, remaining, wasTail, found := q.RemoveByMsgID(msgID)
-	if remaining == nil {
-		remaining = []string{}
-	}
+	removed, _, wasTail, found := q.RemoveByMsgID(msgID)
 	if !found {
-		s.broadcastPendingSteer(sessionID, q)
+		remaining := s.broadcastPendingSteer(sessionID, q)
 		writeJSON(w, http.StatusConflict, map[string]interface{}{
 			"error":             "steer message has already been consumed or is no longer pending",
 			"code":              errCodeSteerAlreadyConsumed,
@@ -242,11 +239,12 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		}
 	})
 	if updateErr != nil {
+		s.broadcastPendingSteer(sessionID, q)
 		writeJSONError(w, http.StatusInternalServerError, updateErr.Error())
 		return
 	}
 	if wasTail && removed.PrevLedger != nil {
-		s.restoreInflightSteer(sessionID, removed.PrevLedger)
+		s.restoreInflightSteer(sessionID, msgID, removed.PrevLedger)
 	}
 
 	s.broadcast(sessionID, SSEEvent{
@@ -256,7 +254,7 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 			"messageID": msgID,
 		},
 	})
-	s.broadcastPendingSteer(sessionID, q)
+	remaining := s.broadcastPendingSteer(sessionID, q)
 	if updatedOK && metaChanged {
 		s.broadcast(sessionID, SSEEvent{
 			Type:       "session.updated",

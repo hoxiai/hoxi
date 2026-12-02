@@ -179,6 +179,13 @@ describe("session pending steer and recall", () => {
       applyManagedStatusSnapshot([sid], {}, {});
       assertEqual(isMessagePendingSteer(sid, "msg_u_s1"), false);
 
+      // Omitting from pendingSteer clears pending badges even when sessionIndex lacks managed metadata.
+      const unindexedSid = "ses_steer_unindexed";
+      setSessionPendingSteer(unindexedSid, ["msg_u_s_unindexed"]);
+      applyManagedStatusSnapshot([sid], {}, {});
+      assertEqual(isMessagePendingSteer(unindexedSid, "msg_u_s_unindexed"), false);
+      assertEqual(workspace.pendingSteerBySession[unindexedSid], undefined);
+
       // Re-populate and verify session deletion purges pendingSteerBySession cleanly.
       setSessionPendingSteer(sid, ["msg_u_s2"]);
       assertTrue(isMessagePendingSteer(sid, "msg_u_s2"));
@@ -188,6 +195,176 @@ describe("session pending steer and recall", () => {
       clearSessionPendingSteer(sid);
       assertEqual(workspace.pendingSteerBySession[sid], undefined);
     } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("does not resurrect drained steers or wipe newly-pushed steers when recall HTTP arrives after SSE", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const savedFetch = globalThis.fetch;
+    const sid = "ses_steer_http_sse_race";
+
+    try {
+      setWorkspace("sessions", [
+        {
+          id: sid,
+          title: "HTTP vs SSE Race",
+          directory: "/project/race",
+          runtime: "native",
+          managed: true,
+          time: { created: 1, updated: 1 },
+        },
+      ]);
+      setWorkspace("statusBySession", sid, { type: "busy" });
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_u_s1", sessionID: sid, role: "user", time: { created: 1 } },
+          parts: [{ id: "p_1", sessionID: sid, messageID: "msg_u_s1", type: "text", text: "first steer" }],
+        },
+        {
+          info: { id: "msg_u_s2", sessionID: sid, role: "user", time: { created: 2 } },
+          parts: [{ id: "p_2", sessionID: sid, messageID: "msg_u_s2", type: "text", text: "second steer" }],
+        },
+      ]);
+      setSessionPendingSteer(sid, ["msg_u_s1", "msg_u_s2"]);
+
+      // Case 1: While recall(S1) HTTP is in flight, SSE clears S2 (drained).
+      // Stale HTTP 200 carrying pendingMessageIDs: ["msg_u_s2"] must NOT resurrect S2.
+      globalThis.fetch = (async () => {
+        setSessionPendingSteer(sid, []);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            recalled: true,
+            messageID: "msg_u_s1",
+            pendingMessageIDs: ["msg_u_s2"],
+          }),
+        } as Response;
+      }) as typeof fetch;
+
+      const out1 = await recallPendingSteer(sid, "msg_u_s1");
+      assertEqual(out1.recalled, true);
+      assertEqual(isMessagePendingSteer(sid, "msg_u_s1"), false);
+      assertEqual(isMessagePendingSteer(sid, "msg_u_s2"), false, "stale HTTP must not resurrect drained S2");
+
+      // Case 2: While recall(S2) HTTP is in flight, user pushes S3 and SSE delivers [S3].
+      // Stale HTTP 200 carrying pendingMessageIDs: [] must NOT wipe out S3.
+      setSessionPendingSteer(sid, ["msg_u_s2"]);
+      globalThis.fetch = (async () => {
+        setSessionPendingSteer(sid, ["msg_u_s3"]);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            recalled: true,
+            messageID: "msg_u_s2",
+            pendingMessageIDs: [],
+          }),
+        } as Response;
+      }) as typeof fetch;
+
+      const out2 = await recallPendingSteer(sid, "msg_u_s2");
+      assertEqual(out2.recalled, true);
+      assertEqual(isMessagePendingSteer(sid, "msg_u_s2"), false);
+      assertEqual(isMessagePendingSteer(sid, "msg_u_s3"), true, "stale HTTP must not wipe newly-pushed S3");
+    } finally {
+      globalThis.fetch = savedFetch;
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("merges back-to-back recalled steers into composerDraftEditBySession without losing the first", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const savedFetch = globalThis.fetch;
+    const sid = "ses_steer_merge_recalls";
+
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body || "{}")) as { messageID?: string };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          recalled: true,
+          messageID: parsed.messageID,
+          pendingMessageIDs: [],
+        }),
+      } as Response;
+    }) as typeof fetch;
+
+    try {
+      setWorkspace("sessions", [
+        {
+          id: sid,
+          title: "Merge Recalls",
+          directory: "/project/merge",
+          runtime: "native",
+          managed: true,
+          time: { created: 1, updated: 1 },
+        },
+      ]);
+      setWorkspace("statusBySession", sid, { type: "busy" });
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_u_r1", sessionID: sid, role: "user", time: { created: 1 } },
+          parts: [
+            {
+              id: "p_1",
+              sessionID: sid,
+              messageID: "msg_u_r1",
+              type: "text",
+              text: "First steer note",
+              metadata: { hoxiSkill: { key: "skl_first", name: "first-skill", status: "requested" } },
+            },
+            {
+              id: "p_2",
+              sessionID: sid,
+              messageID: "msg_u_r1",
+              type: "file",
+              mime: "image/png",
+              filename: "one.png",
+              url: "data:image/png;base64,AA==",
+            },
+          ],
+        },
+        {
+          info: { id: "msg_u_r2", sessionID: sid, role: "user", time: { created: 2 } },
+          parts: [
+            { id: "p_3", sessionID: sid, messageID: "msg_u_r2", type: "text", text: "Second steer note" },
+            {
+              id: "p_4",
+              sessionID: sid,
+              messageID: "msg_u_r2",
+              type: "file",
+              mime: "image/png",
+              filename: "two.png",
+              url: "data:image/png;base64,BB==",
+            },
+          ],
+        },
+      ]);
+      setSessionPendingSteer(sid, ["msg_u_r1", "msg_u_r2"]);
+
+      // Recall both back-to-back before the composer consumes the first draft edit.
+      const [out1, out2] = await Promise.all([
+        recallPendingSteer(sid, "msg_u_r1"),
+        recallPendingSteer(sid, "msg_u_r2"),
+      ]);
+      assertEqual(out1.recalled, true);
+      assertEqual(out2.recalled, true);
+
+      const draft = workspace.composerDraftEditBySession[sid];
+      assertTrue(Boolean(draft), "merged draft must exist");
+      assertEqual(draft!.text, "First steer note\nSecond steer note");
+      assertEqual(draft!.attachments?.length, 2);
+      assertEqual(draft!.attachments?.[0]?.filename, "one.png");
+      assertEqual(draft!.attachments?.[1]?.filename, "two.png");
+      assertDeepEqual(draft!.skillSelection, { key: "skl_first", name: "first-skill" });
+    } finally {
+      globalThis.fetch = savedFetch;
       setWorkspace(reconcile(saved));
     }
   });

@@ -602,4 +602,54 @@ func TestNativeSteerRecallValidationAndRejectionPaths(t *testing.T) {
 	if subResp.Code != http.StatusConflict {
 		t.Fatalf("subagent session = %d, want 409", subResp.Code)
 	}
+
+	// Mismatched ?directory= must be rejected with 403 and leave active pending steer untouched.
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(ctx context.Context, req NativeTurnRequest) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
+			return nil
+		},
+	})
+	initResp := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", `{"text":"hold turn"}`)
+	if initResp.Code != http.StatusOK {
+		t.Fatalf("init prompt = %d %s", initResp.Code, initResp.Body.String())
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for engine start")
+	}
+	steerResp := postRunnerJSON(mux, "/api/hoxi/runner/sessions/"+info.ID+"/prompt_async", `{"text":"keep me pending"}`)
+	if steerResp.Code != http.StatusOK {
+		t.Fatalf("steer prompt = %d %s", steerResp.Code, steerResp.Body.String())
+	}
+	var steerReceipt PromptReceipt
+	if err := json.Unmarshal(steerResp.Body.Bytes(), &steerReceipt); err != nil {
+		t.Fatalf("decode steer receipt: %v", err)
+	}
+	otherDir := t.TempDir()
+	wrongDirResp := postRunnerJSON(mux,
+		"/api/hoxi/runner/sessions/"+info.ID+"/recall-steer?directory="+otherDir,
+		`{"messageID":"`+steerReceipt.MessageID+`"}`)
+	if wrongDirResp.Code != http.StatusForbidden {
+		t.Fatalf("mismatched directory recall = %d %s, want 403", wrongDirResp.Code, wrongDirResp.Body.String())
+	}
+	if pending := svc.pendingSteerSessions()[info.ID]; len(pending) != 1 || pending[0] != steerReceipt.MessageID {
+		t.Fatalf("mismatched directory recall mutated pending steer queue: %v", pending)
+	}
+	close(release)
+	for dl := time.Now().Add(4 * time.Second); svc.isSessionBusy(info.ID) && time.Now().Before(dl); {
+		time.Sleep(15 * time.Millisecond)
+	}
 }
