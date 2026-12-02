@@ -160,11 +160,42 @@ describe("BYOK provider selection", () => {
 });
 
 const cli: LocalCLIStatusItem = {
-  id: "codex-cli", name: "Codex", installed: true, authenticated: true,
-  connected: true, providerID: "openai", defaultModel: "stale", sessionCount: 0,
+  id: "grok-cli", name: "Grok", installed: true, authenticated: true,
+  connected: true, providerID: "grok-cli", defaultModel: "stale", sessionCount: 0,
 };
 
 describe("local CLI model sync", () => {
+  it("selects the Codex CLI runtime without importing credentials or choosing a same-named direct model", async () => {
+    await withProviders(async () => {
+      const modelID = "gpt-6.2-sol";
+      const codex: LocalCLIStatusItem = { ...cli, id: "codex-cli", name: "Codex CLI", providerID: "codex", authMode: "codex-runner", defaultModel: modelID };
+      hoxiAPI.getHoxiModelsConfig = async () => ({
+        hoxiProviders: { openai: { name: "OpenAI Codex (Local)", models: { [modelID]: { name: modelID } } } },
+        openCodeProviders: [], configPath: "test",
+      });
+      hoxiAPI.getLocalCLIStatus = async () => ({ tools: [codex] });
+      hoxiAPI.importLocalCLI = async () => { throw new Error("must not import Codex credentials"); };
+      runnerAPI.listModels = async (runtime) => runtime === "codex"
+        ? { installed: true, available: true, models: [{ id: modelID, name: modelID }], default: modelID }
+        : { installed: false, models: [] };
+      setWorkspace("activeSessionID", "ses_existing");
+      setWorkspace("aiBySession", "ses_existing", { ...workspace.defaultAI, model: { providerID: "openai", modelID } });
+
+      await syncLocalCLIModel(codex, { overwrite: true });
+
+      assertDeepEqual(workspace.selectedModel, { providerID: "codex", modelID });
+      assertDeepEqual(resolveSessionTargetRuntime("ses_existing", workspace.selectedModel?.providerID), "codex");
+      assertDeepEqual(workspace.hoxiProviders.openai?.name, "OpenAI Codex (Local)");
+
+      runnerAPI.listModels = async () => ({ installed: false, models: [] });
+      setWorkspace("aiBySession", "ses_existing", "model", { providerID: "openai", modelID });
+      let failed = false;
+      try { await syncLocalCLIModel(codex); } catch { failed = true; }
+      assertTrue(failed);
+      assertDeepEqual(workspace.selectedModel, { providerID: "openai", modelID });
+    });
+  });
+
   it("selects the freshly read CLI model even when the current selection is valid", async () => {
     await withProviders(async () => {
       setWorkspace("defaultAI", "model", { providerID: "unconnected", modelID: "remote" });

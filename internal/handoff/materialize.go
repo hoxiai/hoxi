@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/sqlitecli"
 )
@@ -381,7 +382,7 @@ func (g *Service) materializeExternalSession(ctx context.Context, req HandoffImp
 }
 
 func (g *Service) ensureHandoffModelReady(source ExternalToolID, providerID, modelID string, detail *ExternalSessionDetail) {
-	if providerID == "" || providerID == "auto" {
+	if providerID == "" || providerID == "auto" || providerID == agentcli.RuntimeCodex {
 		return
 	}
 	provMap, _ := g.loadHoxiConfigDoc()["provider"].(map[string]interface{})
@@ -397,8 +398,6 @@ func (g *Service) ensureHandoffModelReady(source ExternalToolID, providerID, mod
 		_ = g.importGrokCLIProvider()
 	case providerID == "google" && (!hasProv || hasDeprecatedBridge):
 		_ = g.importGeminiCLIProvider()
-	case providerID == "openai" && !hasProv:
-		_ = g.importCodexCLIProvider()
 	}
 
 	candidates := []string{modelID}
@@ -485,7 +484,7 @@ func (g *Service) resolveDefaultHandoffModel(sum ExternalSessionSummary, req Han
 		return "claude-code", firstNonEmpty(prefMod, sum.Model, defModel)
 	case ExternalToolCodex:
 		defModel, _, _ := readCodexLocalConfig()
-		return "openai", firstNonEmpty(prefMod, sum.Model, defModel)
+		return agentcli.RuntimeCodex, firstNonEmpty(prefMod, sum.Model, defModel)
 	case ExternalToolGemini:
 		_, defModel, _ := readGeminiLocalKeyAndModels()
 		return "google", firstNonEmpty(prefMod, sum.Model, defModel)

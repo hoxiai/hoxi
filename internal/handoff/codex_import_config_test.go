@@ -1,12 +1,76 @@
 package handoff
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hoxiai/hoxi/internal/provider"
+	"github.com/hoxiai/hoxi/internal/testutil/execstub"
 )
+
+func TestLocalCodexImportDefaultsToCLIWithoutCopyingCredentials(t *testing.T) {
+	workspaceDir := t.TempDir()
+	homeDir := setupSyntheticCLIHome(t, workspaceDir)
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOXI_CODEX_BIN", execstub.Write(t, t.TempDir(), "codex", `
+if [ "$1" = "--version" ]; then echo 'codex-cli 0.42.0'; exit 0; fi
+exit 1
+`))
+
+	if err := os.WriteFile(filepath.Join(homeDir, ".codex", "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"test-access","refresh_token":"test-refresh"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(0, "test", workspaceDir, provider.NewService(0, "test", workspaceDir, nil))
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	status := detectCodexCLIStatus()
+	if status.ProviderID != "codex" || status.AuthMode != "codex-runner" || !status.Authenticated || !status.Connected || status.DefaultModel != "o3" {
+		t.Fatalf("expected a signed-in Codex runner without any Hoxi import, got %+v", status)
+	}
+	selectCLI := func() LocalCLIImportResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		// Even the old UI's overwrite action must not import credentials by default.
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/hoxi/local-cli/import", bytes.NewBufferString(`{"toolID":"codex-cli","overwrite":true}`)))
+		var resp LocalCLIImportResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); w.Code != http.StatusOK || err != nil {
+			t.Fatalf("Codex selection HTTP %d: %v", w.Code, err)
+		}
+		return resp
+	}
+	if resp := selectCLI(); !resp.OK || resp.ProviderID != "codex" || len(resp.Models) == 0 {
+		t.Fatalf("expected runner selection, got %+v", resp)
+	}
+
+	svc.SetNativeMaterializer(func(_ context.Context, params NativeMaterializeParams) (map[string]interface{}, error) {
+		if params.ProviderID != "codex" || params.ModelID != "gpt-5-codex" {
+			t.Fatalf("expected handoff to select the original model on the CLI, got %s/%s", params.ProviderID, params.ModelID)
+		}
+		return map[string]interface{}{"id": "ses_nat_test"}, nil
+	})
+	imported, err := svc.materializeExternalSession(context.Background(), HandoffImportRequest{Source: ExternalToolCodex, SessionID: "codex-sess-1"})
+	if err != nil || !imported.OK || imported.ResolvedProviderID != "codex" {
+		t.Fatalf("default Codex handoff failed: %+v, %v", imported, err)
+	}
+
+	t.Setenv("HOXI_CODEX_BIN", filepath.Join(homeDir, "missing-codex"))
+	if status := detectCodexCLIStatus(); status.Connected {
+		t.Fatalf("session history and credentials should not count as a runnable CLI: %+v", status)
+	}
+	if resp := selectCLI(); resp.OK || resp.ProviderID != "" {
+		t.Fatalf("missing CLI must not fall back to Hoxi Direct: %+v", resp)
+	}
+	if len(svc.loadHoxiProvidersMap()) != 0 || len(readEngineOpenCodeAuthEntry("openai")) != 0 {
+		t.Fatal("Codex CLI selection or handoff wrote Hoxi model config or credentials")
+	}
+}
 
 func TestImportCodexCLIProviderHonorsCustomConfigTOMLBaseURLAndWireAPI(t *testing.T) {
 	homeDir := t.TempDir()

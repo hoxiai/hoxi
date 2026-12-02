@@ -114,15 +114,15 @@ func TestLocalCLIOAuthOnlyImportAndConnectedState(t *testing.T) {
 		}
 	}
 
-	bCodex, _ := json.Marshal(LocalCLIImportRequest{ToolID: ExternalToolCodex})
+	bCodex, _ := json.Marshal(LocalCLIImportRequest{ToolID: ExternalToolCodex, Mode: "direct"})
 	recCodex := httptest.NewRecorder()
 	mux.ServeHTTP(recCodex, httptest.NewRequest(http.MethodPost, "/api/hoxi/local-cli/import", bytes.NewReader(bCodex)))
 	var codexResp LocalCLIImportResponse
 	if err := json.Unmarshal(recCodex.Body.Bytes(), &codexResp); err != nil {
 		t.Fatalf("unmarshal codex import: %v", err)
 	}
-	if !codexResp.OK || len(codexResp.Models) == 0 {
-		t.Fatalf("expected OAuth-only import for codex to succeed, got %+v", codexResp)
+	if !codexResp.OK || codexResp.ProviderID != "openai" || len(codexResp.Models) == 0 {
+		t.Fatalf("expected explicit Codex direct import to succeed, got %+v", codexResp)
 	}
 }
 
@@ -271,7 +271,7 @@ exit 1
 		t.Fatalf("expected defaultModel=gpt-6.1-sol, got %q", gotDef)
 	}
 
-	// Simulate `codex update` adding gpt-6.2-sol while Hoxi is running, then trigger manual sync/import.
+	// Simulate `codex update` while Hoxi is running, then explicitly re-import for Hoxi Direct.
 	if err := os.WriteFile(verFile, []byte("codex-cli 0.171.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ exit 1
 		t.Fatal(err)
 	}
 
-	bCodex, _ := json.Marshal(LocalCLIImportRequest{ToolID: ExternalToolCodex})
+	bCodex, _ := json.Marshal(LocalCLIImportRequest{ToolID: ExternalToolCodex, Mode: "direct"})
 	recImp := httptest.NewRecorder()
 	mux.ServeHTTP(recImp, httptest.NewRequest(http.MethodPost, "/api/hoxi/local-cli/import", bytes.NewReader(bCodex)))
 	var impResp LocalCLIImportResponse

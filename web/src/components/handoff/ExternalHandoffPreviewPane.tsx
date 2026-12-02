@@ -91,7 +91,9 @@ export default function ExternalHandoffPreviewPane(props: {
                     · {t("leftNav.handoffChangedFilesTitle")} {props.detail?.changedFiles?.length}
                   </span>
                 </Show>
-                <Show when={props.detail?.fidelity?.targetRuntime}>
+                <Show when={cur().source === "codex-cli" && props.modelMode === "original"
+                  ? t("timeline.runtimeCodexLocal")
+                  : props.detail?.fidelity?.targetRuntime}>
                   {(engine) => (
                     <span class="font-mono">
                       · {t("leftNav.handoffTargetEngine", { engine: engine() })}

@@ -10,7 +10,7 @@ import {
 } from "../services/api";
 import { errorMessageOf } from "../services/http";
 import type { ProviderMcpOAuthPollResponse } from "../services/platform-api";
-import { desktopAuth } from "./auth-state";
+import { desktopAuth, desktopAuthGeneration } from "./auth-state";
 import { disposeOpenCodeInstance, patchGlobalConfig } from "./global-config";
 import {
   AUTO_PROVIDER_ID,
@@ -603,6 +603,9 @@ export async function syncLocalCLIModel(
   tool: LocalCLIStatusItem,
   options?: { overwrite?: boolean }
 ) {
+  const sessionID = workspace.activeSessionID;
+  const directory = workspace.rootDir;
+  const authGeneration = desktopAuthGeneration();
   const isRunner = isRunnerAuthMode(tool.authMode);
   let providerID = tool.providerID;
   if (!isRunner) {
@@ -616,9 +619,12 @@ export async function syncLocalCLIModel(
   await loadProviders(true);
   const status = await hoxiAPI.getLocalCLIStatus();
   setLocalCLIStatusItems(status.tools || []);
+  if (workspace.activeSessionID !== sessionID || workspace.rootDir !== directory || desktopAuthGeneration() !== authGeneration) {
+    return status;
+  }
   const current = status.tools.find((item) => item.id === tool.id);
   const modelID = current?.defaultModel || workspace.defaultModels[providerID] || current?.models?.[0];
-  if (!modelID || !workspace.providers.some((p) => p.id === providerID && p.models?.[modelID])) {
+  if (!modelID || !workspace.providers.some((p) => p.id === providerID && (!isRunner || p.source === "runner") && p.models?.[modelID])) {
     throw new Error(t("leftNav.handoffCliModelUnavailable", { model: modelID || tool.name }));
   }
   selectProviderModelPreservingBusySession({ providerID, modelID });

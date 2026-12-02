@@ -560,6 +560,7 @@ export const models = {
   freeSetupNoModelsError: "OpenCode is installed, but no free models were returned. Please try again",
   freeSetupDetectedToolsTitle: "Detected local tools",
   freeSetupImportToolBtn: "Import",
+  codexDirectProvider: "OpenAI Codex (Hoxi Direct)",
   freeSetupRescanBtn: "Rescan local tools",
   freeSetupOfficialBtn: "Sign in to Hoxi",
   defaultBadge: "Default",

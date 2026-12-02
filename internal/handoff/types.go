@@ -204,6 +204,7 @@ type LocalCLIStatusResponse struct {
 type LocalCLIImportRequest struct {
 	ToolID    ExternalToolID `json:"toolID"`
 	Overwrite bool           `json:"overwrite,omitempty"`
+	Mode      string         `json:"mode,omitempty"` // Codex only: "direct" explicitly imports credentials instead of using the CLI.
 }
 
 type LocalCLIImportResponse struct {

@@ -137,7 +137,7 @@ export default function LocalCliBridgeBanner() {
                     </div>
 
                     <Show
-                      when={!tool.connected && tool.authenticated}
+                      when={!isRunner() && !tool.connected && tool.authenticated}
                       fallback={
                         <Show
                           when={tool.connected}
@@ -166,7 +166,8 @@ export default function LocalCliBridgeBanner() {
                               type="button"
                               disabled={Boolean(busyID() || disconnectingID())}
                               onClick={() => void onImport(tool, !isRunner())}
-                              class="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                              aria-label={isRunner() ? t("leftNav.handoffCliUseRunner") : t("leftNav.handoffCliReimportTooltip")}
+                              class="inline-flex items-center rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                               title={
                                 isRunner()
                                   ? t("leftNav.handoffCliSyncModel")
@@ -177,6 +178,9 @@ export default function LocalCliBridgeBanner() {
                                 size={11}
                                 class={busyID() === tool.id ? "animate-spin" : ""}
                               />
+                              <Show when={tool.authMode === "codex-runner"}>
+                                <span class="ml-1 text-[11px] whitespace-nowrap">{t("leftNav.handoffCliUseRunner")}</span>
+                              </Show>
                             </button>
                             <Show when={!isRunner()}>
                               <ProviderDisconnectButton

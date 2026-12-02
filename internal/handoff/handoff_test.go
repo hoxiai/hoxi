@@ -328,9 +328,13 @@ func TestLocalCLIStatusAndImportEndpoints(t *testing.T) {
 		}
 	}
 
-	// 2. POST /api/hoxi/local-cli/import for all 4 CLI provider tools
+	// 2. POST /api/hoxi/local-cli/import credential imports, including Codex's explicit direct mode.
 	for _, toolID := range []ExternalToolID{ExternalToolGrok, ExternalToolClaude, ExternalToolCodex, ExternalToolGemini} {
-		b, _ := json.Marshal(LocalCLIImportRequest{ToolID: toolID})
+		importReq := LocalCLIImportRequest{ToolID: toolID}
+		if toolID == ExternalToolCodex {
+			importReq.Mode = "direct"
+		}
+		b, _ := json.Marshal(importReq)
 		req := httptest.NewRequest(http.MethodPost, "/api/hoxi/local-cli/import", bytes.NewReader(b))
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -354,7 +358,7 @@ func TestLocalCLIStatusAndImportEndpoints(t *testing.T) {
 
 	// Test Codex OAuth token fallback in auth.json
 	_ = os.WriteFile(filepath.Join(homeDir, ".codex", "auth.json"), []byte(`{"tokens":{"access_token":"acc","refresh_token":"ref","account_id":"id1"}}`), 0o644)
-	bCodex, _ := json.Marshal(LocalCLIImportRequest{ToolID: ExternalToolCodex})
+	bCodex, _ := json.Marshal(LocalCLIImportRequest{ToolID: ExternalToolCodex, Mode: "direct"})
 	recCodex := httptest.NewRecorder()
 	mux.ServeHTTP(recCodex, httptest.NewRequest(http.MethodPost, "/api/hoxi/local-cli/import", bytes.NewReader(bCodex)))
 	var codexResp LocalCLIImportResponse

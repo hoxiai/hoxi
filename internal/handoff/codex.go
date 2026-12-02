@@ -484,51 +484,64 @@ func extractCodexMessageText(content interface{}) string {
 	}
 }
 
-func detectCodexCLIStatus(g *Service, hoxiMap map[string]interface{}) LocalCLIStatusItem {
+func detectCodexCLIStatus() LocalCLIStatusItem {
 	cDir := codexHomeDir()
 	_, stats := scanCodexSessions("", "")
 	codexBin := agentcli.ResolveCodexBinary()
 	defaultModel, version, models := readCodexLocalConfig()
-	var authMode, accessToken, apiKey string
+	var hasLocalAuth bool
 	if cDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(cDir, "auth.json")); err == nil {
 			var doc map[string]interface{}
 			if json.Unmarshal(raw, &doc) == nil {
-				authMode = asString(doc["auth_mode"])
-				apiKey = asString(doc["OPENAI_API_KEY"])
+				hasLocalAuth = strings.TrimSpace(asString(doc["OPENAI_API_KEY"])) != ""
 				if tokens, ok := doc["tokens"].(map[string]interface{}); ok {
-					accessToken = asString(tokens["access_token"])
+					hasLocalAuth = hasLocalAuth || strings.TrimSpace(asString(tokens["access_token"])) != ""
 				}
 			}
 		}
 	}
-	_, inHoxi := hoxiMap["openai"]
-	hasStoredAuth := g.resolveStoredProviderKey("openai", "") != ""
 	return LocalCLIStatusItem{
 		ID:            ExternalToolCodex,
-		Name:          "OpenAI Codex",
+		Name:          "Codex CLI",
 		Installed:     stats.Installed || codexBin != "",
-		Authenticated: accessToken != "" || apiKey != "" || hasStoredAuth,
-		Connected:     inHoxi,
+		Authenticated: hasLocalAuth,
+		Connected:     codexBin != "",
 		Version:       version,
 		DefaultModel:  defaultModel,
 		Models:        models,
 		SessionCount:  stats.SessionCount,
-		AuthMode:      authMode,
-		ProviderID:    "openai",
+		AuthMode:      "codex-runner",
+		ProviderID:    agentcli.RuntimeCodex,
 		Quota:         collectCodexQuotaSnapshot(cDir, time.Now()),
 	}
 }
 
 func readCodexLocalConfig() (defaultModel, version string, models []string) {
 	snap := agentcli.DiscoverCodexCatalog(false)
-	models = make([]string, 0, len(snap.Models))
+	return snap.DefaultModel, snap.Version, codexCatalogSlugs(snap)
+}
+
+func codexCatalogSlugs(snap agentcli.CodexCatalogSnapshot) []string {
+	models := make([]string, 0, len(snap.Models))
 	for _, m := range snap.Models {
 		if m.Slug != "" {
 			models = appendUniqueString(models, m.Slug)
 		}
 	}
-	return snap.DefaultModel, snap.Version, models
+	return models
+}
+
+func selectCodexCLIProvider() LocalCLIImportResponse {
+	if agentcli.ResolveCodexBinary() == "" {
+		return LocalCLIImportResponse{ToolID: string(ExternalToolCodex), Error: "Codex CLI (codex) binary not found in PATH"}
+	}
+	return LocalCLIImportResponse{
+		OK:         true,
+		ToolID:     string(ExternalToolCodex),
+		ProviderID: agentcli.RuntimeCodex,
+		Models:     codexCatalogSlugs(agentcli.DiscoverCodexCatalog(true)),
+	}
 }
 
 func buildCodexProviderEntry(snap agentcli.CodexCatalogSnapshot, apiKey string, existingOpts map[string]interface{}) (map[string]interface{}, []string) {

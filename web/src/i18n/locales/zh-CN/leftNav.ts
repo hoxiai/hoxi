@@ -104,6 +104,7 @@ export const leftNav: LeftNavI18n = {
   handoffCliDisconnectConfirmTitle: "移除 {name} 导入的模型？",
   handoffCliDisconnectConfirmBody: "仅从 Hoxi 移除已导入的模型配置，不会改动本机 CLI 原文件，后续可随时重新导入",
   handoffCliSyncModel: "同步并选用 CLI 使用的模型",
+  handoffCliUseRunner: "使用本机 CLI",
   handoffCliModelUnavailable: "CLI 模型（{model}）不可用，已保留当前模型",
   handoffCliImporting: "导入中…",
   handoffCliConnected: "已接入",

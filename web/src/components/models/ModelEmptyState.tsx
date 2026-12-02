@@ -47,9 +47,9 @@ export function ModelEmptyState(props: {
     return localCLIStatusItems().filter(
       (item) =>
         item.installed &&
-        item.authenticated &&
-        !item.connected &&
-        !isRunnerAuthMode(item.authMode)
+        (item.authMode === "codex-runner"
+          ? item.connected
+          : item.authenticated && !item.connected && !isRunnerAuthMode(item.authMode))
     );
   });
 
@@ -190,7 +190,7 @@ export function ModelEmptyState(props: {
                     <Show when={importingID() === tool.id}>
                       <LoaderCircle size={10} class="animate-spin" />
                     </Show>
-                    {t("models.freeSetupImportToolBtn")}
+                    {tool.authMode === "codex-runner" ? t("leftNav.handoffCliUseRunner") : t("models.freeSetupImportToolBtn")}
                   </button>
                 </div>
               )}

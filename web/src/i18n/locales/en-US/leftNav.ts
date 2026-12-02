@@ -103,6 +103,7 @@ export const leftNav = {
   handoffCliDisconnectConfirmTitle: "Remove {name} imported models?",
   handoffCliDisconnectConfirmBody: "Only removes the imported models from Hoxi without modifying your local CLI files. You can re-import anytime.",
   handoffCliSyncModel: "Sync and select the CLI model",
+  handoffCliUseRunner: "Use local CLI",
   handoffCliModelUnavailable: "CLI model ({model}) is unavailable; keeping the current model.",
   handoffCliImporting: "Importing…",
   handoffCliConnected: "Connected",

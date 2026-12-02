@@ -26,6 +26,18 @@ func (g *Service) handleLocalCLIImportRoute(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, LocalCLIImportResponse{Error: "Invalid JSON payload"})
 		return
 	}
+	if req.ToolID == ExternalToolCodex {
+		switch req.Mode {
+		case "":
+			writeJSON(w, http.StatusOK, selectCodexCLIProvider())
+		case "direct":
+			g.clearDismissedExternalProviders("openai")
+			writeJSON(w, http.StatusOK, g.importCodexCLIProvider())
+		default:
+			writeJSON(w, http.StatusBadRequest, LocalCLIImportResponse{ToolID: string(req.ToolID), Error: "Unsupported Codex import mode"})
+		}
+		return
+	}
 	if req.ToolID == ExternalToolOpenCode && req.Overwrite {
 		resp := g.importOpenCodeCLIProviderWithOptions(true)
 		if resp.OK && strings.TrimSpace(resp.ProviderID) != "" {
@@ -38,8 +50,6 @@ func (g *Service) handleLocalCLIImportRoute(w http.ResponseWriter, r *http.Reque
 	switch req.ToolID {
 	case ExternalToolGrok:
 		g.clearDismissedExternalProviders("grok-cli")
-	case ExternalToolCodex:
-		g.clearDismissedExternalProviders("openai")
 	case ExternalToolClaude:
 		g.clearDismissedExternalProviders("claude-code")
 	case ExternalToolGemini:

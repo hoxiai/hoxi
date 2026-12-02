@@ -477,7 +477,9 @@ export async function loadProviders(forceRefresh = false): Promise<void> {
       byId.set(pid, {
         ...(existingProv || { id: pid, name: hProv.name || pid }),
         id: pid,
-        name: hProv.name || existingProv?.name || pid,
+        name: pid === "openai" && hProv.name === "OpenAI Codex (Local)"
+          ? t("models.codexDirectProvider")
+          : hProv.name || existingProv?.name || pid,
         npm:
           hProv.npm ||
           existingProv?.npm ||

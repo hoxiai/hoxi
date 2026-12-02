@@ -118,19 +118,22 @@ function preferredModelFor(req: ExternalSessionImportRequest): { providerID?: st
   if (!req.useOriginalModel) {
     return { providerID: workspace.selectedModel?.providerID, modelID: workspace.selectedModel?.modelID };
   }
+  if (item.source === "codex-cli") {
+    return { providerID: "codex", modelID: originalModel };
+  }
   const slashIdx = item.source === "opencode-cli" ? originalModel.indexOf("/") : -1;
   if (slashIdx > 0) {
     return { providerID: originalModel.slice(0, slashIdx), modelID: originalModel.slice(slashIdx + 1) };
   }
   const providerID = cli?.providerID ||
-    (item.source === "codex-cli" ? "openai" : item.source === "gemini-antigravity" ? "antigravity" : item.source);
+    (item.source === "gemini-antigravity" ? "antigravity" : item.source);
   return { providerID, modelID: originalModel };
 }
 
 /** Imports the session, switches to its workspace and selects it. Returns an error message on failure. */
 export async function importExternalSession(req: ExternalSessionImportRequest): Promise<string | null> {
   const { item, cli } = req;
-  if (req.useOriginalModel && cli && !isRunnerAuthMode(cli.authMode) && cli.authenticated && !cli.connected) {
+  if (req.useOriginalModel && item.source !== "codex-cli" && cli && !isRunnerAuthMode(cli.authMode) && cli.authenticated && !cli.connected) {
     await hoxiAPI.importLocalCLI(item.source).catch(() => null);
   }
   const preferred = preferredModelFor(req);

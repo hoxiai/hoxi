@@ -555,6 +555,7 @@ export const models: ModelsI18n = {
   freeSetupNoModelsError: "已安装 OpenCode，但未能获取到可用免费模型，请稍后重试",
   freeSetupDetectedToolsTitle: "检测到本机已安装工具",
   freeSetupImportToolBtn: "导入使用",
+  codexDirectProvider: "OpenAI Codex（Hoxi 直连）",
   freeSetupRescanBtn: "重新检测本机工具",
   freeSetupOfficialBtn: "登录官方账号",
   defaultBadge: "默认",

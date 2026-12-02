@@ -122,7 +122,7 @@ func (g *Service) handleLocalCLIStatus(w http.ResponseWriter, r *http.Request) {
 	detections := []func() LocalCLIStatusItem{
 		func() LocalCLIStatusItem { return detectGrokCLIStatus(hoxiMap) },
 		func() LocalCLIStatusItem { return detectClaudeCLIStatus(g, hoxiMap) },
-		func() LocalCLIStatusItem { return detectCodexCLIStatus(g, hoxiMap) },
+		detectCodexCLIStatus,
 		func() LocalCLIStatusItem { return detectGeminiCLIStatus(g, hoxiMap) },
 		func() LocalCLIStatusItem { return detectCodeBuddyCLIStatus(hoxiMap) },
 		func() LocalCLIStatusItem { return detectTraeCLIStatus() },
@@ -167,8 +167,6 @@ func (g *Service) handleLocalCLIImport(w http.ResponseWriter, r *http.Request) {
 		resp = g.importGrokCLIProvider()
 	case ExternalToolClaude:
 		resp = g.importClaudeCLIProvider()
-	case ExternalToolCodex:
-		resp = g.importCodexCLIProvider()
 	case ExternalToolGemini:
 		resp = g.importGeminiCLIProvider()
 	case ExternalToolOpenCode:
