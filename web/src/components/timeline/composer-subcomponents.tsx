@@ -91,6 +91,7 @@ export function ComposerSendButtons(props: {
   sendShortcut: string;
   onSend: () => void;
   onQueueSend: () => void;
+  onSteerSend: () => void;
   onSpawnSubtask: () => void;
   onStop: () => void;
 }) {
@@ -121,37 +122,24 @@ export function ComposerSendButtons(props: {
         <Show when={props.canSend && props.canSteer}>
           <button
             type="button"
+            data-steer-send=""
             class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors cursor-pointer"
             disabled={props.sending}
-            onClick={props.onQueueSend}
-            title={t("timeline.queueSend")}
+            onClick={props.onSteerSend}
+            title={`${t("timeline.steerSend")} (Alt+${sendShortcutLabel()})`}
           >
-            <Clock size={13} strokeWidth={2.2} class="shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            data-steer-send=""
-            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[var(--accent-foreground)] shadow-xs hover:opacity-90 disabled:opacity-50 transition-all cursor-pointer"
-            disabled={props.sending}
-            onClick={props.onSend}
-            title={`${t("timeline.steerSend")} (${sendShortcutLabel()})`}
-          >
-            <Show
-              when={!props.sending}
-              fallback={<LoaderCircle size={14} class="shrink-0 animate-spin" />}
-            >
-              <ArrowUp size={15} strokeWidth={2.5} class="shrink-0" />
-            </Show>
+            <ArrowUp size={14} strokeWidth={2.4} class="shrink-0" />
           </button>
         </Show>
 
-        <Show when={props.canSend && !props.canSteer}>
+        <Show when={props.canSend}>
           <button
             type="button"
-            class="inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-primary)] px-2.5 text-[var(--accent-foreground)] shadow-xs hover:opacity-90 transition-all cursor-pointer"
+            data-queue-send=""
+            class="inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-primary)] px-2.5 text-[var(--accent-foreground)] shadow-xs hover:opacity-90 disabled:opacity-50 transition-all cursor-pointer"
+            disabled={props.sending}
             onClick={props.onQueueSend}
-            title={t("timeline.queueSend")}
+            title={`${t("timeline.queueSend")} (${sendShortcutLabel()})`}
           >
             <Show
               when={!props.sending}
@@ -232,6 +220,7 @@ export function ComposerBottomToolbar(props: {
   onFork: () => void;
   onSend: () => void;
   onQueueSend: () => void;
+  onSteerSend: () => void;
   onSpawnSubtask: () => void;
   onStop: () => void;
   onInsertDictation?: (text: string) => void;
@@ -311,6 +300,7 @@ export function ComposerBottomToolbar(props: {
             sendShortcut={props.sendShortcut}
             onSend={props.onSend}
             onQueueSend={props.onQueueSend}
+            onSteerSend={props.onSteerSend}
             onSpawnSubtask={props.onSpawnSubtask}
             onStop={props.onStop}
           />

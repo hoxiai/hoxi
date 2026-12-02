@@ -413,7 +413,7 @@ export default function Composer() {
       const payload = needsAsync
         ? await buildPayloadWithReviews(withPastes, draftSessionID)
         : formatPayloadWithReviews(expandContextMentions(withPastes, draftSessionID), comments);
-      const shouldSteerNow = sendMode === "steer" || (sendMode !== "queue" && canSteer());
+      const shouldSteerNow = sendMode === "steer" && canSteer();
       const sendOpts = {
         directory: draftDirectory,
         attachments,
@@ -597,8 +597,10 @@ export default function Composer() {
       requestAnimationFrame(adjustHeight);
     },
     getSendShortcut: () => appSettings.sendShortcut,
-    onSend: () => void onSend(canSteer() ? "steer" : "queue"),
+    canSteer: () => canSteer(),
+    onSend: () => void onSend(),
     onQueueSend: () => void onSend("queue"),
+    onSteerSend: () => void onSend("steer"),
   });
 
   return (
@@ -744,8 +746,9 @@ export default function Composer() {
             onEnhance={() => void onEnhance()}
             onChooseFolder={() => void chooseFolder()}
             onFork={onFork}
-            onSend={() => void onSend(canSteer() ? "steer" : "queue")}
+            onSend={() => void onSend()}
             onQueueSend={() => void onSend("queue")}
+            onSteerSend={() => void onSend("steer")}
             onSpawnSubtask={() => void onSpawnSubtask()}
             onStop={() => void onStop()}
             onInsertDictation={insertMention}

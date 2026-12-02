@@ -25,8 +25,10 @@ export interface ComposerKeyDownDeps<TSuggestion = unknown> {
   navigateHistory: (dir: "up" | "down") => string | null;
   applyHistoryText: (next: string) => void;
   getSendShortcut: () => "enter" | "mod-enter";
+  canSteer?: () => boolean;
   onSend: () => void;
   onQueueSend?: () => void;
+  onSteerSend?: () => void;
 }
 
 export function createComposerKeyDownHandler<TSuggestion>(
@@ -113,8 +115,14 @@ export function createComposerKeyDownHandler<TSuggestion>(
           : !ev.shiftKey;
       if (shouldSend) {
         ev.preventDefault();
-        if (ev.altKey && deps.isBusy() && deps.onQueueSend) {
-          deps.onQueueSend();
+        if (deps.isBusy()) {
+          if (ev.altKey && deps.onSteerSend && (deps.canSteer?.() ?? true)) {
+            deps.onSteerSend();
+          } else if (deps.onQueueSend) {
+            deps.onQueueSend();
+          } else {
+            deps.onSend();
+          }
         } else {
           deps.onSend();
         }

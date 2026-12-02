@@ -78,7 +78,7 @@ export const timeline: TimelineI18n = {
   queuePlaceholder:
     "任务执行中，发送的消息将进入队列",
   steerPlaceholder:
-    "任务执行中 — 按 Enter 立即发送，Alt+Enter 加入队列",
+    "任务执行中 — 按 Enter 加入队列，Alt+Enter 立即发送",
   selectModelToSend: "请先选择模型再发送",
   modelUnavailableReselect: "模型 {model} 不可用，请重新选择",
   reads: "{count} 次读取",

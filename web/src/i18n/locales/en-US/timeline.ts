@@ -77,7 +77,7 @@ export const timeline = {
   queuePlaceholder:
     "Task is running. Sent messages will be queued.",
   steerPlaceholder:
-    "Task is running — Enter to send now, Alt+Enter to queue",
+    "Task is running — Enter to queue, Alt+Enter to send now",
   selectModelToSend: "Choose a model before sending",
   modelUnavailableReselect: "Model {model} is unavailable. Choose another model",
   reads: "{count} reads",

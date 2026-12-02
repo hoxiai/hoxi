@@ -713,6 +713,7 @@ describe("Slash command active chip, CJK command names, and mid-sentence hoistin
     const events: string[] = [];
     let autocompleteActive = true;
     let busy = true;
+    let steerCapable = true;
     let queuedEditActive = false;
     const handler = createComposerKeyDownHandler<string>({
       isComposing: () => false,
@@ -732,11 +733,14 @@ describe("Slash command active chip, CJK command names, and mid-sentence hoistin
         return true;
       },
       isBusy: () => busy,
+      canSteer: () => steerCapable,
       onStop: () => events.push("stop"),
       navigateHistory: () => null,
       applyHistoryText: () => {},
       getSendShortcut: () => "enter",
       onSend: () => events.push("send"),
+      onQueueSend: () => events.push("queue"),
+      onSteerSend: () => events.push("steer"),
     });
 
     // Autocomplete wins Tab over ghost suggestion
@@ -763,13 +767,17 @@ describe("Slash command active chip, CJK command names, and mid-sentence hoistin
     const escIdle = makeKey("Escape");
     handler(escIdle.ev);
     assertEqual(escIdle.isPrevented(), true);
-    assertDeepEqual(events, [
-      "ac:cmd",
-      "ghost:accept:run unit tests",
-      "ghost:accept:run unit tests",
-      "stop",
-      "ghost:dismiss:run unit tests",
-    ]);
+    assertDeepEqual(events, ["ac:cmd", "ghost:accept:run unit tests", "ghost:accept:run unit tests", "stop", "ghost:dismiss:run unit tests"]);
+
+    // Busy Enter queues by default; Alt+Enter steers only when canSteer() is true; idle Enter sends
+    busy = true;
+    handler(makeKey("Enter").ev);
+    handler(makeKey("Enter", { altKey: true }).ev);
+    steerCapable = false;
+    handler(makeKey("Enter", { altKey: true }).ev);
+    busy = false;
+    handler(makeKey("Enter").ev);
+    assertDeepEqual(events.slice(-4), ["queue", "steer", "queue", "send"]);
 
     // Clearing prompt history clears frecency suggestions as well
     createRoot((dispose) => {
@@ -786,7 +794,3 @@ describe("Slash command active chip, CJK command names, and mid-sentence hoistin
     });
   });
 });
-
-
-
-

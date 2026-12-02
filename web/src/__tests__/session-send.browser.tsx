@@ -201,8 +201,7 @@ async function testBusyQueueSendKeepsComposerFocus() {
   try {
     c.type("A short follow-up");
     const glass = c.host.querySelector<HTMLElement>(".chat-composer-glass")!;
-    const button = Array.from(c.host.querySelectorAll("button"))
-      .find((item) => item.title === t("timeline.queueSend"))!;
+    const button = c.host.querySelector<HTMLButtonElement>("[data-queue-send]")!;
     assertTrue(Boolean(button), "busy composer should offer queue send");
     button.focus();
     assertTrue(glass.matches(":focus-within"), "send button starts inside the focused composer");
@@ -216,8 +215,7 @@ async function testBusyQueueSendKeepsComposerFocus() {
     try {
       outside.focus();
       c.type("Follow-up from an external action");
-      Array.from(c.host.querySelectorAll("button"))
-        .find((item) => item.title === t("timeline.queueSend"))!.click();
+      c.host.querySelector<HTMLButtonElement>("[data-queue-send]")!.click();
       await frame();
       assertEqual(workspace.queuedPromptsBySession[sid]?.length, 2);
       assertTrue(document.activeElement === outside, "external actions must not steal focus into the composer");
@@ -377,7 +375,7 @@ async function testCompactDefaultsAndGhostCompletion() {
   }
 }
 
-async function testBusySteerImmediateAndAltEnterQueue() {
+async function testBusyQueueDefaultAndAltEnterSteer() {
   const { sid } = fixture();
   const dispatched: Array<{ text: string; continueTask?: boolean }> = [];
   hoxiAPI.sendPromptAsync = async (_id, promptText, opts) => {
@@ -386,29 +384,28 @@ async function testBusySteerImmediateAndAltEnterQueue() {
   setWorkspace("statusBySession", sid, { type: "busy" });
   const c = composer();
   try {
-    c.type("Pivot immediately via Enter");
+    c.type("Wait until finished via Enter");
     await frame();
     const steerBtn = c.host.querySelector<HTMLButtonElement>("[data-steer-send]");
-    const queueBtn = Array.from(c.host.querySelectorAll("button"))
-      .find((item) => item.title === t("timeline.queueSend"));
-    assertTrue(Boolean(steerBtn && queueBtn), "busy steer-capable composer should expose both steer and queue buttons");
+    const queueBtn = c.host.querySelector<HTMLButtonElement>("[data-queue-send]");
+    assertTrue(Boolean(steerBtn && queueBtn), "busy steer-capable composer should expose both queue and steer buttons");
 
-    // Pressing Enter steers immediately without queueing.
+    // Pressing Enter while busy queues by default without interrupting the active step.
     c.field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await frame();
-    assertEqual(dispatched.length, 1, "Enter while busy should dispatch immediate steer");
-    assertEqual(dispatched[0].text, "Pivot immediately via Enter");
-    assertTrue(Boolean(dispatched[0].continueTask), "busy steer should set continueTask=true");
-    assertEqual(workspace.queuedPromptsBySession[sid]?.length ?? 0, 0, "immediate steer must not enqueue");
+    assertEqual(dispatched.length, 0, "Enter while busy should queue without immediate dispatch");
+    assertEqual(workspace.queuedPromptsBySession[sid]?.length, 1);
+    assertEqual(workspace.queuedPromptsBySession[sid]?.[0]?.text, "Wait until finished via Enter");
 
-    // Pressing Alt+Enter queues instead of steering immediately.
-    c.type("Wait until finished");
+    // Pressing Alt+Enter steers immediately without queueing.
+    c.type("Pivot immediately via Alt+Enter");
     await frame();
     c.field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true }));
     await frame();
-    assertEqual(dispatched.length, 1, "Alt+Enter while busy must queue without immediate dispatch");
-    assertEqual(workspace.queuedPromptsBySession[sid]?.length, 1);
-    assertEqual(workspace.queuedPromptsBySession[sid]?.[0]?.text, "Wait until finished");
+    assertEqual(dispatched.length, 1, "Alt+Enter while busy should dispatch immediate steer");
+    assertEqual(dispatched[0].text, "Pivot immediately via Alt+Enter");
+    assertTrue(Boolean(dispatched[0].continueTask), "busy steer should set continueTask=true");
+    assertEqual(workspace.queuedPromptsBySession[sid]?.length, 1, "immediate steer must not enqueue");
 
     // Clicking the Steer button directly dispatches immediately.
     c.type("Click steer button directly");
@@ -417,6 +414,15 @@ async function testBusySteerImmediateAndAltEnterQueue() {
     await frame();
     assertEqual(dispatched.length, 2, "clicking steer button should dispatch immediately");
     assertEqual(dispatched[1].text, "Click steer button directly");
+
+    // Clicking the primary Queue button appends another queued follow-up.
+    c.type("Click queue button directly");
+    await frame();
+    c.host.querySelector<HTMLButtonElement>("[data-queue-send]")!.click();
+    await frame();
+    assertEqual(dispatched.length, 2, "clicking queue button must not dispatch immediately");
+    assertEqual(workspace.queuedPromptsBySession[sid]?.length, 2);
+    assertEqual(workspace.queuedPromptsBySession[sid]?.[1]?.text, "Click queue button directly");
   } finally { c.cleanup(); }
 }
 
@@ -533,7 +539,7 @@ export async function runBrowserTest(): Promise<string[]> {
     ["failed draft restoration preserves attachments and pasted blocks without duplicates", testDraftAttachments],
     ["a dispatched queued prompt replaces its bubble without blinking", testQueuedDispatchStaysVisible],
     ["queue send retains composer focus and its focus styling", testBusyQueueSendKeepsComposerFocus],
-    ["busy steer-capable sessions steer on Enter and queue on Alt+Enter", testBusySteerImmediateAndAltEnterQueue],
+    ["busy steer-capable sessions queue on Enter and steer on Alt+Enter", testBusyQueueDefaultAndAltEnterSteer],
     ["pending steer shows badge, recalls back to composer preserving draft, and handles 409 race", testPendingSteerBadgeRecallToComposerAndAlreadyRunningRace],
     ["pasted line chip opens an anchored edit popover and dispatches updated text", testPastedChipEditPopover],
     ["default toolbar controls are icon-only and Tab accepts frecency ghost completions", testCompactDefaultsAndGhostCompletion],
