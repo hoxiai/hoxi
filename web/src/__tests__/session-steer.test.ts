@@ -368,4 +368,55 @@ describe("session pending steer and recall", () => {
       setWorkspace(reconcile(saved));
     }
   });
+
+  it("does not write a recalled draft when the session is deleted while recall is in flight", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const savedFetch = globalThis.fetch;
+    const sid = "ses_steer_deleted_mid_recall";
+    const msgID = "msg_u_del_1";
+
+    globalThis.fetch = (async () => {
+      // Simulate user deleting the session before the recall HTTP response returns.
+      removeSessionFromStore(sid);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          recalled: true,
+          messageID: msgID,
+          pendingMessageIDs: [],
+        }),
+      } as Response;
+    }) as typeof fetch;
+
+    try {
+      setWorkspace("sessions", [
+        {
+          id: sid,
+          title: "To Delete",
+          directory: "/tmp/proj",
+          runtime: "native",
+          managed: true,
+          time: { created: 1, updated: 1 },
+        },
+      ]);
+      setWorkspace("statusBySession", sid, { type: "busy" });
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: msgID, sessionID: sid, role: "user", time: { created: 1 } },
+          parts: [{ id: "p_del_1", sessionID: sid, messageID: msgID, type: "text", text: "Ghost draft" }],
+        },
+      ]);
+      setSessionPendingSteer(sid, [msgID]);
+
+      const result = await recallPendingSteer(sid, msgID);
+      assertEqual(result.recalled, false);
+      assertEqual(workspace.composerDraftEditBySession[sid], undefined);
+      assertEqual(workspace.pendingSteerBySession[sid], undefined);
+    } finally {
+      globalThis.fetch = savedFetch;
+      setWorkspace(reconcile(saved));
+    }
+  });
 });

@@ -219,17 +219,20 @@ func (s *Service) launchNativeTurn(
 				s.doomLoop.resetTurn(id)
 			}
 			s.cancelSessionApprovals(rec.ID, "the native agent turn ended")
+			if steerQ.CloseAndClear() {
+				s.broadcastPendingSteer(rec.ID, steerQ)
+			}
 			activeMu.Lock()
 			latestUserID := curUserMsgID
 			activeMu.Unlock()
 			if !ap.wasRestarting() {
 				s.clearInflightTurnForUserMsg(rec.ID, latestUserID)
+				for _, uid := range steerQ.DroppedUserMsgIDs() {
+					s.clearInflightTurnForUserMsg(rec.ID, uid)
+				}
 			}
 			s.syncSessionMemoryFile(rec.ID)
 			s.store.FlushSession(rec.ID)
-			if steerQ.CloseAndClear() {
-				s.broadcastPendingSteer(rec.ID, steerQ)
-			}
 			s.releaseActiveProcess(rec.ID, ap)
 			if len(terminalEvts) > 0 && !ap.wasSteered() && !ap.wasRestarting() {
 				s.broadcastRouted(rec.ID, terminalEvts)
@@ -244,66 +247,77 @@ func (s *Service) launchNativeTurn(
 		partStartTimes := make(map[string]int64)
 		var partScope nativePartScope
 
-		drainSteerItems := func() []NativeSteerItem {
+		drainSteerItemsWithFinish := func(prevFinish string) []NativeSteerItem {
 			items := steerQ.DrainItems()
 			if len(items) == 0 {
 				return nil
 			}
 			s.broadcastPendingSteer(rec.ID, steerQ)
 			nowMs := time.Now().UnixMilli()
-			last := items[len(items)-1]
-			if strings.TrimSpace(last.UserMsgID) != "" {
-				activeMu.Lock()
-				oldAsstID := curAsstMsgID
-				hadParts := emittedAnyPart
-				prevInfo := tr.MsgInfo
-				hadUsage := totalUsage != (NativeTokenUsage{})
-				if hadUsage {
-					prevInfo.Tokens = buildNativeMessageTokens(totalUsage, latestParentStep, summaryUsage)
-					prevInfo.Cost = totalUsage.CostUSD
+			lastUserMsgID := ""
+			for i := len(items) - 1; i >= 0; i-- {
+				if id := strings.TrimSpace(items[i].UserMsgID); id != "" {
+					lastUserMsgID = id
+					break
 				}
-				totalUsage, latestParentStep, summaryUsage = NativeTokenUsage{}, NativeTokenUsage{}, NativeTokenUsage{}
-				nextAsstID := s.nextNativeAssistantMessageID(nowMs)
-				curUserMsgID = last.UserMsgID
-				curAsstMsgID = nextAsstID
-				for _, it := range items {
-					if m := strings.TrimSpace(it.Mode); m != "" {
-						curMode = m
-						mode = m
-						rec.Mode = m
-					}
-					if p := strings.TrimSpace(it.ProviderID); p != "" {
-						curProviderID = p
-					}
-					if m := strings.TrimSpace(it.ModelID); m != "" {
-						curModelID = m
-					}
-				}
-				emittedAnyPart = false
-				newInfo := MessageInfo{
-					ID:         nextAsstID,
-					SessionID:  rec.ID,
-					Role:       "assistant",
-					ParentID:   curUserMsgID,
-					Time:       MessageTime{Created: nowMs},
-					ModelID:    curModelID,
-					ProviderID: curProviderID,
-					Mode:       curMode,
-					Agent:      curMode,
-				}
-				tr.AdvanceMessage(nextAsstID, curUserMsgID, newInfo)
-				activeMu.Unlock()
-
-				if !hadParts && !hadUsage {
-					s.pruneEmptyAssistantTurn(rec.ID, oldAsstID)
-				} else {
-					prevInfo.Time.Completed = nowMs
-					prevInfo.Finish = "tool-calls"
-					s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": prevInfo}})
-				}
-				s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": newInfo}})
 			}
+			activeMu.Lock()
+			for _, it := range items {
+				if m := strings.TrimSpace(it.Mode); m != "" {
+					curMode = m
+					mode = m
+					rec.Mode = m
+				}
+				if p := strings.TrimSpace(it.ProviderID); p != "" {
+					curProviderID = p
+				}
+				if m := strings.TrimSpace(it.ModelID); m != "" {
+					curModelID = m
+				}
+			}
+			if lastUserMsgID == "" {
+				activeMu.Unlock()
+				return items
+			}
+			oldAsstID := curAsstMsgID
+			hadParts := emittedAnyPart
+			prevInfo := tr.MsgInfo
+			hadUsage := totalUsage != (NativeTokenUsage{})
+			if hadUsage {
+				prevInfo.Tokens = buildNativeMessageTokens(totalUsage, latestParentStep, summaryUsage)
+				prevInfo.Cost = totalUsage.CostUSD
+			}
+			totalUsage, latestParentStep, summaryUsage = NativeTokenUsage{}, NativeTokenUsage{}, NativeTokenUsage{}
+			nextAsstID := s.nextNativeAssistantMessageID(nowMs)
+			curUserMsgID = lastUserMsgID
+			curAsstMsgID = nextAsstID
+			emittedAnyPart = false
+			newInfo := MessageInfo{
+				ID:         nextAsstID,
+				SessionID:  rec.ID,
+				Role:       "assistant",
+				ParentID:   curUserMsgID,
+				Time:       MessageTime{Created: nowMs},
+				ModelID:    curModelID,
+				ProviderID: curProviderID,
+				Mode:       curMode,
+				Agent:      curMode,
+			}
+			tr.AdvanceMessage(nextAsstID, curUserMsgID, newInfo)
+			activeMu.Unlock()
+
+			if !hadParts && !hadUsage {
+				s.pruneEmptyAssistantTurn(rec.ID, oldAsstID)
+			} else {
+				prevInfo.Time.Completed = nowMs
+				prevInfo.Finish = firstNonEmptyStr(prevFinish, "tool-calls")
+				s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": prevInfo}})
+			}
+			s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": newInfo}})
 			return items
+		}
+		drainSteerItems := func() []NativeSteerItem {
+			return drainSteerItemsWithFinish("tool-calls")
 		}
 
 		stepMeta := func(step int) map[string]interface{} {
@@ -342,8 +356,9 @@ func (s *Service) launchNativeTurn(
 				activeMu.Lock()
 				emittedAnyPart = true
 				partStartTimes[partID] = nowMs
+				rProv, rModel := curProviderID, curModelID
 				activeMu.Unlock()
-				meta := buildNativeReasoningMeta(rec.ProviderID, modelID, evt)
+				meta := buildNativeReasoningMeta(rProv, rModel, evt)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
@@ -365,11 +380,12 @@ func (s *Service) launchNativeTurn(
 				activeMu.Lock()
 				emittedAnyPart = true
 				startMs := partStartTimes[partID]
+				rProv, rModel := curProviderID, curModelID
 				activeMu.Unlock()
 				if startMs == 0 {
 					startMs = nowMs
 				}
-				meta := buildNativeReasoningMeta(rec.ProviderID, modelID, evt)
+				meta := buildNativeReasoningMeta(rProv, rModel, evt)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
@@ -648,12 +664,19 @@ func (s *Service) launchNativeTurn(
 				}
 				break
 			}
-			lateItems := closeOrDrainLateSteer(ctx, steerQ, drainSteerItems)
+			activeMu.Lock()
+			completedFinish := firstNonEmptyStr(turnFinish, "stop")
+			activeMu.Unlock()
+			lateItems := closeOrDrainLateSteer(ctx, steerQ, func() []NativeSteerItem {
+				return drainSteerItemsWithFinish(completedFinish)
+			})
 			if len(lateItems) == 0 {
 				break
 			}
 			activeMu.Lock()
 			turnFinish = "stop"
+			partScope.nextRun()
+			clear(partStartTimes)
 			cAsst, cMode, cProv, cModel := curAsstMsgID, curMode, curProviderID, curModelID
 			activeMu.Unlock()
 			turnReq, effort = s.prepareLateSteerTurnRequest(rec, turnReq, steerQ, lateItems, cAsst, cMode, cProv, cModel, effort)
@@ -755,33 +778,4 @@ func (s *Service) nativeQuestionAsker(rec SessionRecord, asstMsgID string, subag
 
 func (s *Service) buildNativeHistory(turns []MessageTurn) []NativeMessage {
 	return s.projectCanonicalNativeHistory(s.rootDir, turns, "", "")
-}
-
-func nativeStepContextTokens(u NativeTokenUsage) int {
-	return u.Input + u.Output + u.Reasoning + u.CacheRead + u.CacheWrite
-}
-
-// buildNativeMessageTokens keeps cumulative billing buckets across all steps
-// and subagents in Input/Output/Reasoning/Cache while setting Total & Context
-// strictly to the latest parent step's real context-window occupancy.
-func buildNativeMessageTokens(total, latestParent, summary NativeTokenUsage) *MessageTokens {
-	ctxTokens := nativeStepContextTokens(latestParent)
-	if ctxTokens <= 0 {
-		ctxTokens = nativeStepContextTokens(total) - nativeStepContextTokens(summary)
-	}
-	tok := &MessageTokens{
-		Total:     ctxTokens,
-		Context:   ctxTokens,
-		Input:     total.Input,
-		Output:    total.Output,
-		Reasoning: total.Reasoning,
-	}
-	if summary != (NativeTokenUsage{}) {
-		tok.Summary = &summary
-	}
-	tok.ReportedCacheInput = total.ReportedCacheInput
-	tok.CacheDrop = total.CacheDrop
-	tok.Cache.Read = total.CacheRead
-	tok.Cache.Write = total.CacheWrite
-	return tok
 }

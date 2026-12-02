@@ -376,7 +376,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			return http.StatusOK, receipt, nil
 		}
 	}
-	if (rec.Runtime == string(RuntimeNative) || (rec.Runtime == "opencode" && !openCodeDaemonUp)) && !isImageTurn {
+	if rec.Runtime == "opencode" && !openCodeDaemonUp && !isImageTurn {
 		if handled, st, rcpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill); handled {
 			return st, rcpt, sErr
 		}

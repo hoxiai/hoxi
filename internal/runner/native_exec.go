@@ -510,7 +510,8 @@ type nativePartBinding struct {
 // never collide across turns or sessions in frontend dedup, output caches,
 // or DOM anchors.
 type nativePartScope struct {
-	byRaw map[string]nativePartBinding
+	byRaw    map[string]nativePartBinding
+	prevRuns map[string]int
 }
 
 func nativeScopedPartID(asstID, rawPartID string) string {
@@ -526,6 +527,29 @@ func nativeScopedPartID(asstID, rawPartID string) string {
 	return prefix + raw
 }
 
+// nextRun resets raw part bindings before a late-steer continuation RunTurn call
+// so reused engine-local part IDs (e.g. "text_1", "tool_1") bind to the new
+// assistant message instead of overwriting the completed previous turn's parts.
+func (s *nativePartScope) nextRun() {
+	if len(s.byRaw) == 0 {
+		return
+	}
+	if s.prevRuns == nil {
+		s.prevRuns = make(map[string]int)
+	}
+	seen := make(map[string]struct{}, 2)
+	for _, b := range s.byRaw {
+		if b.msgID == "" {
+			continue
+		}
+		if _, ok := seen[b.msgID]; !ok {
+			seen[b.msgID] = struct{}{}
+			s.prevRuns[b.msgID]++
+		}
+	}
+	s.byRaw = nil
+}
+
 func (s *nativePartScope) bind(asstID, rawPartID string) (string, string) {
 	raw := strings.TrimSpace(rawPartID)
 	if raw == "" {
@@ -537,7 +561,11 @@ func (s *nativePartScope) bind(asstID, rawPartID string) (string, string) {
 	if existing, ok := s.byRaw[raw]; ok {
 		return existing.msgID, existing.partID
 	}
-	scoped := nativeScopedPartID(asstID, raw)
+	scopedRaw := raw
+	if n := s.prevRuns[asstID]; n > 0 {
+		scopedRaw = fmt.Sprintf("c%d_%s", n, raw)
+	}
+	scoped := nativeScopedPartID(asstID, scopedRaw)
 	s.byRaw[raw] = nativePartBinding{msgID: asstID, partID: scoped}
 	return asstID, scoped
 }
@@ -600,4 +628,33 @@ func (s *Service) resolveNativeHistoryFileBlock(p MessagePart) (NativeContentBlo
 		Data:     b64Data,
 		Filename: p.Filename,
 	}, true
+}
+
+func nativeStepContextTokens(u NativeTokenUsage) int {
+	return u.Input + u.Output + u.Reasoning + u.CacheRead + u.CacheWrite
+}
+
+// buildNativeMessageTokens keeps cumulative billing buckets across all steps
+// and subagents in Input/Output/Reasoning/Cache while setting Total & Context
+// strictly to the latest parent step's real context-window occupancy.
+func buildNativeMessageTokens(total, latestParent, summary NativeTokenUsage) *MessageTokens {
+	ctxTokens := nativeStepContextTokens(latestParent)
+	if ctxTokens <= 0 {
+		ctxTokens = nativeStepContextTokens(total) - nativeStepContextTokens(summary)
+	}
+	tok := &MessageTokens{
+		Total:     ctxTokens,
+		Context:   ctxTokens,
+		Input:     total.Input,
+		Output:    total.Output,
+		Reasoning: total.Reasoning,
+	}
+	if summary != (NativeTokenUsage{}) {
+		tok.Summary = &summary
+	}
+	tok.ReportedCacheInput = total.ReportedCacheInput
+	tok.CacheDrop = total.CacheDrop
+	tok.Cache.Read = total.CacheRead
+	tok.Cache.Write = total.CacheWrite
+	return tok
 }

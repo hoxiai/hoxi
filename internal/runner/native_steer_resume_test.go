@@ -564,16 +564,18 @@ func TestNativeLateSteerBeforeFinishContinuesWithoutDropping(t *testing.T) {
 					return ctx.Err()
 				}
 				// Simulate engine returning nil right after its final step without
-				// draining a steer that arrived in the tail window.
+				// draining a steer that arrived in the tail window. Both RunTurn calls
+				// intentionally emit the same raw PartID ("txt_1") just like hoxi-agent's
+				// per-RunTurn partSeq counter does.
 				req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_1"})
 				req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_1", Text: "First turn done."})
 				req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_1", Text: "First turn done."})
 				req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
 				return nil
 			}
-			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_2"})
-			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_2", Text: "Late steer handled."})
-			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_2", Text: "Late steer handled."})
+			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_1"})
+			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_1", Text: "Late steer handled."})
+			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_1", Text: "Late steer handled."})
 			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
 			return nil
 		},
@@ -632,6 +634,35 @@ func TestNativeLateSteerBeforeFinishContinuesWithoutDropping(t *testing.T) {
 	if pending := svc.pendingSteerSessions(); len(pending) != 0 {
 		t.Fatalf("expected no pending steers after finish, got %v", pending)
 	}
+
+	// Verify both assistant turns exist in the persisted store with distinct part IDs,
+	// preserved text, and accurate finish reasons (no PartID collision overwrite).
+	rec, ok := svc.store.Get(info.ID)
+	if !ok {
+		t.Fatalf("expected session %s in store", info.ID)
+	}
+	var asstTurns []MessageTurn
+	for _, turn := range rec.Turns {
+		if turn.Info.Role == "assistant" {
+			asstTurns = append(asstTurns, turn)
+		}
+	}
+	if len(asstTurns) != 2 {
+		t.Fatalf("expected 2 persisted assistant turns, got %d (%+v)", len(asstTurns), asstTurns)
+	}
+	if asstTurns[0].Info.Finish != "stop" || asstTurns[1].Info.Finish != "stop" {
+		t.Fatalf("expected both assistant turns to finish with 'stop', got (%q, %q)",
+			asstTurns[0].Info.Finish, asstTurns[1].Info.Finish)
+	}
+	if len(asstTurns[0].Parts) == 0 || asstTurns[0].Parts[0].Text != "First turn done." {
+		t.Fatalf("expected first assistant turn to preserve 'First turn done.', got %+v", asstTurns[0].Parts)
+	}
+	if len(asstTurns[1].Parts) == 0 || asstTurns[1].Parts[0].Text != "Late steer handled." {
+		t.Fatalf("expected second assistant turn to contain 'Late steer handled.', got %+v", asstTurns[1].Parts)
+	}
+	if asstTurns[0].Parts[0].ID == asstTurns[1].Parts[0].ID {
+		t.Fatalf("expected distinct persisted part IDs across continuation runs, both were %q", asstTurns[0].Parts[0].ID)
+	}
 }
 
 func TestNativeSteerQueueTryCloseWaitsForInflightPushAndBlocksAfterClose(t *testing.T) {
@@ -674,7 +705,12 @@ func TestNativeSteerQueueTryCloseWaitsForInflightPushAndBlocksAfterClose(t *test
 	if q.BeginPush() {
 		t.Fatal("BeginPush must return false after queue is closed")
 	}
-	q.PushItem(NativeSteerItem{UserMsgID: "msg_u_after_close", Prompt: "ignored"})
+	if q.Push("ignored") {
+		t.Fatal("Push on closed queue must return false")
+	}
+	if q.PushItem(NativeSteerItem{UserMsgID: "msg_u_after_close", Prompt: "ignored"}) {
+		t.Fatal("PushItem on closed queue must return false")
+	}
 	if q.HasPending() {
 		t.Fatal("PushItem on closed queue must not enqueue items")
 	}

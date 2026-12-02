@@ -6,7 +6,7 @@ import { produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import type { MessagePart } from "../services/sse-types";
 import { removeTurnByID } from "./message-lookup";
-import { sessionDirectory } from "./session-query";
+import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { extractUserTurnSkillSelection } from "./skills";
 import { setWorkspace, workspace } from "./workspace-state";
 
@@ -140,6 +140,9 @@ export async function recallPendingSteer(
 
   try {
     const res = await hoxiAPI.recallSteer(sessionID, messageID, sessionDirectory(sessionID));
+    if (isSessionDeleted(sessionID)) {
+      return { recalled: false };
+    }
     // Only remove this messageID locally instead of overwriting the whole list
     // with `res.pendingMessageIDs`: an HTTP 200/409 response can arrive out of
     // order relative to `session.steer.updated` SSE events (serialized under

@@ -79,15 +79,217 @@ func (q *nativeSteerQueue) ClearPending() bool {
 	return q.CloseAndClear()
 }
 
+func (q *nativeSteerQueue) IsClosed() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	closed := q.closed
+	q.mu.Unlock()
+	return closed
+}
+
+// BeginPush reserves an in-flight steer submission slot before mutating store
+// or ledger state. Returns false if the turn has already closed its steer queue
+// for completion so the caller falls through to launching a fresh turn.
+func (q *nativeSteerQueue) BeginPush() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	q.inFlightPushes++
+	q.mu.Unlock()
+	return true
+}
+
+func (q *nativeSteerQueue) EndPush() {
+	if q == nil {
+		return
+	}
+	q.mu.Lock()
+	if q.inFlightPushes > 0 {
+		q.inFlightPushes--
+		if q.inFlightPushes == 0 && q.pushDoneCh != nil {
+			close(q.pushDoneCh)
+			q.pushDoneCh = nil
+		}
+	}
+	q.mu.Unlock()
+}
+
+// CommitPush enqueues item and releases the caller's BeginPush reservation.
+func (q *nativeSteerQueue) CommitPush(item NativeSteerItem) bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	accepted := !q.closed
+	if accepted {
+		q.items = append(q.items, item)
+		if q.notify != nil {
+			close(q.notify)
+			q.notify = nil
+		}
+	}
+	if q.inFlightPushes > 0 {
+		q.inFlightPushes--
+		if q.inFlightPushes == 0 && q.pushDoneCh != nil {
+			close(q.pushDoneCh)
+			q.pushDoneCh = nil
+		}
+	}
+	q.mu.Unlock()
+	return accepted
+}
+
+// TryCloseForFinish waits for any in-flight steer submissions to settle, then
+// atomically closes the queue if empty. Returns false when pending items exist
+// so the turn continues and executes them instead of dropping them at finish.
+func (q *nativeSteerQueue) TryCloseForFinish(ctx context.Context) bool {
+	if q == nil {
+		return true
+	}
+	for {
+		q.mu.Lock()
+		if q.closed {
+			q.mu.Unlock()
+			return true
+		}
+		if len(q.items) > 0 {
+			q.mu.Unlock()
+			return false
+		}
+		if q.inFlightPushes > 0 {
+			if q.pushDoneCh == nil {
+				q.pushDoneCh = make(chan struct{})
+			}
+			ch := q.pushDoneCh
+			q.mu.Unlock()
+			select {
+			case <-ch:
+			case <-ctx.Done():
+				q.CloseAndClear()
+				return true
+			}
+			continue
+		}
+		q.closed = true
+		q.mu.Unlock()
+		return true
+	}
+}
+
+// CloseAndClear immediately closes the queue and drops any unconsumed steer
+// items (used on turn abort, error, or final defer cleanup), recording dropped
+// user message IDs so turn teardown can clear their task-ledger entries.
+func (q *nativeSteerQueue) CloseAndClear() bool {
+	if q == nil {
+		return false
+	}
+	q.mu.Lock()
+	q.closed = true
+	had := len(q.items) > 0
+	for _, it := range q.items {
+		if id := strings.TrimSpace(it.UserMsgID); id != "" {
+			q.droppedUserIDs = append(q.droppedUserIDs, id)
+		}
+	}
+	q.items = nil
+	if q.pushDoneCh != nil {
+		close(q.pushDoneCh)
+		q.pushDoneCh = nil
+	}
+	q.mu.Unlock()
+	return had
+}
+
+// DroppedUserMsgIDs returns a copy of user message IDs dropped by CloseAndClear.
+func (q *nativeSteerQueue) DroppedUserMsgIDs() []string {
+	if q == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.droppedUserIDs) == 0 {
+		return nil
+	}
+	out := make([]string, len(q.droppedUserIDs))
+	copy(out, q.droppedUserIDs)
+	return out
+}
+
 func (s *Service) steerNativeTurn(sessionID, promptText string) bool {
 	s.mu.Lock()
 	ap := s.procs[sessionID]
 	s.mu.Unlock()
-	if ap == nil || ap.runtime != string(RuntimeNative) || ap.wasAborted() || ap.steerQueue == nil || ap.steerQueue.IsClosed() {
+	if ap == nil || ap.runtime != string(RuntimeNative) || ap.wasAborted() || ap.steerQueue == nil {
 		return false
 	}
-	ap.steerQueue.Push(promptText)
-	return true
+	return ap.steerQueue.Push(promptText)
+}
+
+// rollbackUncommittedNativeSteer undoes speculative store, snapshot, skill,
+// ledger, and request-admission writes when CommitPush loses a race against a
+// concurrent turn abort/error closing the steer queue, allowing the caller to
+// fall through cleanly to launching a fresh turn for the prompt.
+func (s *Service) rollbackUncommittedNativeSteer(
+	sessionID string,
+	ap *activeProcess,
+	steerMsgID, clientReqID, prevMode, prevProviderID, prevModelID string,
+	prevLedger *InflightTurnEntry,
+) {
+	s.userSkillByMsg.Delete(steerMsgID)
+	metaChanged := false
+	updated, updatedOK, _ := s.store.UpdateWithoutActivity(sessionID, func(rec *SessionRecord) {
+		for i := len(rec.Turns) - 1; i >= 0; i-- {
+			if rec.Turns[i].Info.ID == steerMsgID && rec.Turns[i].Info.Role == "user" {
+				rec.Turns = append(rec.Turns[:i], rec.Turns[i+1:]...)
+				break
+			}
+		}
+		if rec.Snapshots != nil {
+			delete(rec.Snapshots, steerMsgID)
+		}
+		if prevMode != "" && rec.Mode != prevMode {
+			rec.Mode = prevMode
+			metaChanged = true
+		}
+		if rec.ProviderID != prevProviderID {
+			rec.ProviderID = prevProviderID
+			metaChanged = true
+		}
+		if rec.ModelID != prevModelID {
+			rec.ModelID = prevModelID
+			metaChanged = true
+		}
+	})
+	if ap != nil && ap.wasRestarting() {
+		if prevLedger != nil {
+			s.restoreInflightSteer(sessionID, steerMsgID, prevLedger)
+		}
+	} else {
+		s.clearInflightTurnForUserMsg(sessionID, steerMsgID)
+	}
+	if clientReqID != "" && s.ledger != nil {
+		s.ledger.AbortUncommittedRequest(RequestKindPrompt, sessionID, clientReqID)
+	}
+	s.broadcast(sessionID, SSEEvent{
+		Type: "message.removed",
+		Properties: map[string]interface{}{
+			"sessionID": sessionID,
+			"messageID": steerMsgID,
+		},
+	})
+	if updatedOK && metaChanged {
+		s.broadcast(sessionID, SSEEvent{
+			Type:       "session.updated",
+			Properties: map[string]interface{}{"info": s.sessionInfo(updated)},
+		})
+	}
 }
 
 func closeOrDrainLateSteer(ctx context.Context, steerQ *nativeSteerQueue, drain func() []NativeSteerItem) []NativeSteerItem {
@@ -109,9 +311,19 @@ func (s *Service) prepareLateSteerTurnRequest(
 	items []NativeSteerItem,
 	curAsstID, curMode, curProviderID, curModelID, curEffort string,
 ) (NativeTurnRequest, string) {
-	if m, p, mdl, eff := steerQ.TakeConfig(); eff != "" {
-		curEffort = eff
-		_, _, _ = m, p, mdl
+	if m, p, mdl, eff := steerQ.TakeConfig(); m != "" || p != "" || mdl != "" || eff != "" {
+		if m != "" {
+			curMode = m
+		}
+		if p != "" {
+			curProviderID = p
+		}
+		if mdl != "" {
+			curModelID = mdl
+		}
+		if eff != "" {
+			curEffort = eff
+		}
 	}
 	next := base
 	if curMode != "" {
@@ -125,15 +337,13 @@ func (s *Service) prepareLateSteerTurnRequest(
 	}
 	next.Effort = curEffort
 
-	excludeIDs := make(map[string]struct{}, len(items)+1)
-	if strings.TrimSpace(curAsstID) != "" {
-		excludeIDs[strings.TrimSpace(curAsstID)] = struct{}{}
-	}
+	excludeUserIDs := make(map[string]struct{}, len(items))
+	trimmedCurAsstID := strings.TrimSpace(curAsstID)
 	var prompts []string
 	var blocks []NativeContentBlock
 	for _, it := range items {
 		if id := strings.TrimSpace(it.UserMsgID); id != "" {
-			excludeIDs[id] = struct{}{}
+			excludeUserIDs[id] = struct{}{}
 		}
 		if txt := strings.TrimSpace(it.Prompt); txt != "" {
 			prompts = append(prompts, txt)
@@ -150,7 +360,14 @@ func (s *Service) prepareLateSteerTurnRequest(
 	if latest, ok := s.store.Get(rec.ID); ok {
 		prior := make([]MessageTurn, 0, len(latest.Turns))
 		for _, turn := range latest.Turns {
-			if _, skip := excludeIDs[strings.TrimSpace(turn.Info.ID)]; skip {
+			tid := strings.TrimSpace(turn.Info.ID)
+			if _, skip := excludeUserIDs[tid]; skip {
+				continue
+			}
+			// Only exclude the newly-allocated empty assistant shell; if a
+			// synthetic steer did not advance curAsstID, keep the completed
+			// prior assistant turn in history.
+			if trimmedCurAsstID != "" && tid == trimmedCurAsstID && len(turn.Parts) == 0 {
 				continue
 			}
 			prior = append(prior, turn)
