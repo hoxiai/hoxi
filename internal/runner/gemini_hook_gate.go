@@ -332,23 +332,9 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 		}
 
 	case lowerTool == "read_file" || lowerTool == "read_many_files":
-		if multi := stringList(argsMap["paths"]); len(multi) > 0 {
-			allSafe := true
-			for _, item := range multi {
-				rp := resolveHookToolPath(baseDir, map[string]interface{}{"path": item})
-				if rp == "" || !pathWithin(rec.WorktreePath, rp) || isSecretFilePath(rp) {
-					allSafe = false
-					break
-				}
-			}
-			if allSafe {
-				return "allow", ""
-			}
-		} else {
-			path := resolveHookToolPath(baseDir, argsMap)
-			if path != "" && pathWithin(rec.WorktreePath, path) && !isSecretFilePath(path) {
-				return "allow", ""
-			}
+		readRoots, _ := s.sessionWorkspaceRoots(rec)
+		if allReadPathsSafeInRoots(baseDir, readRoots, argsMap, true) {
+			return "allow", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, callID, p.Cwd); approved {
 			return "allow", ""
@@ -357,10 +343,9 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 		}
 
 	case lowerTool == "list_directory" || lowerTool == "glob" || lowerTool == "search_file_content" || lowerTool == "grep_search" || lowerTool == "grep" || lowerTool == "ls":
-		path := resolveHookToolPath(baseDir, argsMap)
-		cwdOK := strings.TrimSpace(p.Cwd) == "" || pathWithin(rec.WorktreePath, p.Cwd)
-		if cwdOK && !hasRiskySearchSelector(lowerTool, argsMap) && (path == "" || pathWithin(rec.WorktreePath, path)) &&
-			!isSecretFilePath(path) && !isSecretFilePath(rawHookToolPath(argsMap)) {
+		readRoots, _ := s.sessionWorkspaceRoots(rec)
+		scope := resolveReadToolScope(baseDir, readRoots, lowerTool, argsMap)
+		if isSafeReadCwd(readRoots, p.Cwd) && isSafeReadScope(scope) {
 			return "allow", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, callID, p.Cwd); approved {

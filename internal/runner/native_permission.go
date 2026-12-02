@@ -214,16 +214,12 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		readRoots, writeRoots, grantedWriteRoots := s.sessionWorkspaceRootsWithGrants(effRec)
 		matchedToolRoot := effRec.WorktreePath
 		if req.IsRead {
-			rawTarget := rawHookToolPath(args)
-			target := resolveHookToolPath(effRec.WorktreePath, args)
-			root, inReadRoot := matchSessionRoot(readRoots, target)
-			if inReadRoot {
-				matchedToolRoot = root
+			scope := resolveReadToolScope(effRec.WorktreePath, readRoots, lowerTool, args)
+			if scope.inReadRoot {
+				matchedToolRoot = scope.matchedRoot
 			}
-			protectedCodeIdx := lowerTool == "hoxi_code_index" && target != "" && (!inReadRoot || isProtectedWorktreePath(root, target))
-			if !protectedCodeIdx && !hasRiskySearchSelector(lowerTool, args) &&
-				((rawTarget == "" && target == "") || (target != "" && inReadRoot && !isSensitiveExternalReadPath(target))) &&
-				!isSecretFilePath(target) && !isSecretFilePath(rawTarget) {
+			protectedCodeIdx := lowerTool == "hoxi_code_index" && scope.target != "" && (!scope.inReadRoot || isProtectedWorktreePath(scope.matchedRoot, scope.target))
+			if !protectedCodeIdx && isSafeReadScope(scope) {
 				return nil
 			}
 		} else if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
@@ -292,7 +288,9 @@ func (s *Service) gateNativeToolCall(
 		}
 		if root, ok := matchSessionRoot(roots, targetPath); ok {
 			baseRoot = root
-			externalDir = false
+			if allHookToolPathsInRoots(baseRoot, roots, args) {
+				externalDir = false
+			}
 			if editToolNames[lowerTool] && isProtectedWorktreePath(root, targetPath) {
 				destructive = true
 			}

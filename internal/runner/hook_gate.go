@@ -314,9 +314,9 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	case hookActionQuestion:
 		return s.gateQuestion(r, cred, rec, p.ToolCall.Name, p.ToolCall.Args, callID)
 	case hookActionRead:
-		if !destructive && ((isReadToolAllowedInWorktree(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args) &&
-			!isSecretFilePath(resolveHookToolPath(rec.WorktreePath, p.ToolCall.Args))) ||
-			isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) {
+		readRoots, _ := s.sessionWorkspaceRoots(rec)
+		if isReadToolAllowedInRoots(rec.WorktreePath, readRoots, p.ToolCall.Name, p.ToolCall.Args) ||
+			(!destructive && isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) {
 			return hookDecisionApprove, ""
 		}
 		approved, reason := s.gateToolCall(r, cred, p.ToolCall.Name, p.ToolCall.Args, callID)

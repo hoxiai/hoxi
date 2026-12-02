@@ -189,6 +189,10 @@ describe("new thread drafts", () => {
         !wtPrompt?.includes("may be read from and written to."),
         "isolated worktree prompt must not tell the model sibling folders are freely writable without confirmation"
       );
+      assertTrue(
+        Boolean(wtPrompt?.includes("pass that folder's absolute path in `path`")),
+        "multi-folder isolated prompt should guide glob/grep to use explicit path + relative pattern"
+      );
 
       // Worktree created on a non-primary workspace folder replaces THAT folder, never leaking its live base checkout.
       const nonPrimaryWtDir = "/repo-second-shared/.hoxi/worktrees/ses_wt_100";

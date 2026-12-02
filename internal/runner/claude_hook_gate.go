@@ -242,8 +242,8 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 		}
 
 	case lowerTool == "read" || lowerTool == "notebookread":
-		path := resolveHookToolPath(baseDir, argsMap)
-		if path != "" && pathWithin(rec.WorktreePath, path) && !isSecretFilePath(path) {
+		readRoots, _ := s.sessionWorkspaceRoots(rec)
+		if allReadPathsSafeInRoots(baseDir, readRoots, argsMap, true) {
 			return "", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, p.ToolUseID, p.Cwd); approved {
@@ -253,10 +253,9 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 		}
 
 	case lowerTool == "glob" || lowerTool == "grep" || lowerTool == "ls":
-		path := resolveHookToolPath(baseDir, argsMap)
-		cwdOK := strings.TrimSpace(p.Cwd) == "" || pathWithin(rec.WorktreePath, p.Cwd)
-		if cwdOK && !hasRiskySearchSelector(lowerTool, argsMap) && (path == "" || pathWithin(rec.WorktreePath, path)) &&
-			!isSecretFilePath(path) && !isSecretFilePath(rawHookToolPath(argsMap)) {
+		readRoots, _ := s.sessionWorkspaceRoots(rec)
+		scope := resolveReadToolScope(baseDir, readRoots, lowerTool, argsMap)
+		if isSafeReadCwd(readRoots, p.Cwd) && isSafeReadScope(scope) {
 			return "", ""
 		}
 		if approved, reason := s.gateToolCallIn(r, cred, p.ToolName, argsMap, p.ToolUseID, p.Cwd); approved {

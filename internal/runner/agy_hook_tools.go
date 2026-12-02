@@ -134,24 +134,19 @@ func (s *Service) discoveryReadHint(cred hookCredential, rec SessionRecord, ask 
 // must carry a path inside the session worktree; any other read tool that
 // carries a path argument must also stay inside the worktree.
 func isReadToolAllowedInWorktree(worktree, tool string, args map[string]interface{}) bool {
-	if hasRiskySearchSelector(tool, args) {
+	return isReadToolAllowedInRoots(worktree, []string{worktree}, tool, args)
+}
+
+func isReadToolAllowedInRoots(baseDir string, readRoots []string, tool string, args map[string]interface{}) bool {
+	lower := strings.ToLower(strings.TrimSpace(tool))
+	scope := resolveReadToolScope(baseDir, readRoots, lower, args)
+	if !isSafeReadScope(scope) {
 		return false
 	}
-	if multi := stringList(args["paths"]); len(multi) > 0 {
-		for _, p := range multi {
-			resolved := resolveHookToolPath(worktree, map[string]interface{}{"path": p})
-			if resolved == "" || !pathWithin(worktree, resolved) {
-				return false
-			}
-		}
-		return true
-	}
-	lower := strings.ToLower(strings.TrimSpace(tool))
-	path := resolveHookToolPath(worktree, args)
 	if hookPathScopedReadTools[lower] {
-		return path != "" && pathWithin(worktree, path)
+		return scope.target != "" && scope.inReadRoot
 	}
-	return path == "" || pathWithin(worktree, path)
+	return scope.target == "" || scope.inReadRoot
 }
 
 // resolveHookToolPath normalizes the file args agy uses across read/write
@@ -408,7 +403,7 @@ func (s *Service) inspectHookToolRiskIn(sessionID, tool, cwd string, args map[st
 			}
 		}
 	}
-	for _, p := range stringList(args["paths"]) {
+	for _, p := range allHookToolPaths(args) {
 		if p == rawPath {
 			continue // already checked as the primary path above
 		}

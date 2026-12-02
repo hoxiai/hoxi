@@ -293,31 +293,101 @@ function toolArgsObject(rawArgs) {
   return rawArgs && typeof rawArgs === "object" ? rawArgs : null;
 }
 
+const MAX_SELECTOR_BRACE_DEPTH = 6;
+const MAX_SELECTOR_BRACE_CANDIDATES = 64;
+
+function isRiskySearchSelectorAtom(p) {
+  return (
+    p.startsWith("/") ||
+    p.startsWith("~") ||
+    p[1] === ":" ||
+    `/${p}/`.includes("/../") ||
+    isSecretPath(p) ||
+    isSensitiveExternalReadPath(p)
+  );
+}
+
+function expandSelectorBraces(p, depth) {
+  if (!p.includes("{") && !p.includes("}")) return [p];
+  if (depth >= MAX_SELECTOR_BRACE_DEPTH) return null;
+  const openIdx = p.indexOf("{");
+  if (openIdx === -1) return null;
+  if (p.slice(0, openIdx).includes("}")) return null;
+  let closeIdx = -1;
+  let nesting = 0;
+  const parts = [];
+  let partStart = openIdx + 1;
+  for (let i = openIdx; i < p.length; i++) {
+    const ch = p[i];
+    if (ch === "{") {
+      nesting++;
+    } else if (ch === "}") {
+      nesting--;
+      if (nesting === 0) {
+        parts.push(p.slice(partStart, i));
+        closeIdx = i;
+        break;
+      }
+    } else if (ch === "," && nesting === 1) {
+      parts.push(p.slice(partStart, i));
+      partStart = i + 1;
+    }
+  }
+  if (closeIdx === -1) return null;
+  if (p.slice(openIdx + 1, closeIdx).includes("..")) return null;
+  const prefix = p.slice(0, openIdx);
+  const suffix = p.slice(closeIdx + 1);
+  const out = [];
+  for (const part of parts) {
+    const expandedPart = expandSelectorBraces(part, depth + 1);
+    if (!expandedPart) return null;
+    for (const ep of expandedPart) {
+      if (isRiskySearchSelectorAtom(ep.trim())) return null;
+      const rest = expandSelectorBraces(`${prefix}${ep}${suffix}`, depth + 1);
+      if (!rest || out.length + rest.length > MAX_SELECTOR_BRACE_CANDIDATES) return null;
+      out.push(...rest);
+    }
+  }
+  return out;
+}
+
+function isRiskySearchSelectorPattern(p) {
+  if (isRiskySearchSelectorAtom(p)) return true;
+  if (!p.includes("{") && !p.includes("}")) return false;
+  const candidates = expandSelectorBraces(p, 0);
+  if (!candidates) return true;
+  return candidates.some((cand) => isRiskySearchSelectorAtom(cand.trim()));
+}
+
 export function hasRiskySearchSelector(tool, rawArgs) {
   const args = toolArgsObject(rawArgs);
   if (!args) return false;
-  const keys = ["glob", "Glob", "include", "Include"];
-  if (tool !== "grep" && tool !== "search_file_content") keys.push("pattern", "Pattern");
-  for (const key of keys) {
-    for (const value of Array.isArray(args[key]) ? args[key] : [args[key]]) {
+  const normTool = String(tool || "").trim().toLowerCase();
+  const checkPattern = normTool !== "grep" && normTool !== "search_file_content";
+  for (const [key, rawVal] of Object.entries(args)) {
+    const lk = String(key || "").trim().toLowerCase();
+    if (lk !== "glob" && lk !== "include" && !(checkPattern && lk === "pattern")) continue;
+    for (const value of Array.isArray(rawVal) ? rawVal : [rawVal]) {
       if (typeof value !== "string") continue;
       let p = value.trim();
       if (p.startsWith('"') && p.endsWith('"')) {
         try { p = JSON.parse(p).trim(); } catch { return true; }
       }
       p = p.replaceAll("\\", "/");
-      if (p.startsWith("/") || p.startsWith("~") || p[1] === ":" || `/${p}/`.includes("/../") || isSecretPath(p)) return true;
+      if (isRiskySearchSelectorPattern(p)) return true;
     }
   }
   return false;
 }
 
+const TOOL_ARG_PATH_KEYS_LOWER = new Set(TOOL_ARG_PATH_KEYS.map((k) => k.trim().toLowerCase()));
+
 export function extractToolArgPaths(rawArgs) {
   const obj = toolArgsObject(rawArgs);
   if (!obj) return [];
   const out = [];
-  for (const key of TOOL_ARG_PATH_KEYS) {
-    const val = obj[key];
+  for (const [key, val] of Object.entries(obj)) {
+    if (!TOOL_ARG_PATH_KEYS_LOWER.has(String(key || "").trim().toLowerCase())) continue;
     if (typeof val === "string" && val.trim()) {
       out.push(val.trim());
     } else if (Array.isArray(val)) {

@@ -120,6 +120,9 @@ func isAbsOrRootedPath(p string) bool { return shellpolicy.IsAbsOrRootedPath(p) 
 func hasRiskySearchSelector(tool string, args map[string]interface{}) bool {
 	return shellpolicy.HasRiskySearchSelector(tool, args)
 }
+func splitGlobPatternPrefix(raw string) (string, string, bool) {
+	return shellpolicy.SplitGlobPatternPrefix(raw)
+}
 func isAttributionPreferenceReadRequest(item map[string]interface{}, worktree string) bool {
 	return shellpolicy.IsAttributionPreferenceReadRequest(item, worktree)
 }
@@ -192,6 +195,9 @@ func preferencePathEqual(path, allowed string) bool {
 	return shellpolicy.PreferencePathEqual(path, allowed)
 }
 func rawHookToolPath(args map[string]interface{}) string { return shellpolicy.RawHookToolPath(args) }
+func allHookToolPaths(args map[string]interface{}) []string {
+	return shellpolicy.AllHookToolPaths(args)
+}
 func recoverableCandidates(item map[string]interface{}, worktree string) ([]string, bool) {
 	return shellpolicy.RecoverableCandidates(item, worktree)
 }

@@ -724,6 +724,7 @@ export function buildWorkspaceFoldersSystemPrompt(
       ...additional.map((f) => `- Additional workspace folder (live checkout outside worktree): ${JSON.stringify(f.path)}`),
       "Edit files for the primary repository inside the isolated worktree path above, not its base checkout.",
       "Additional workspace folders are in scope for reading; editing them writes directly to their live checkouts outside the isolated worktree and requires one-time session approval from the user before subsequent edits in that folder proceed automatically.",
+      "When searching an additional workspace folder with glob or grep, pass that folder's absolute path in `path` and keep `pattern`/`include` relative (e.g. `path` set to the folder and `pattern` set to `**/*_test.go`).",
     ].join("\n");
   }
   return [
@@ -732,6 +733,7 @@ export function buildWorkspaceFoldersSystemPrompt(
     ...additional.map((f) => `- Additional workspace folder: ${JSON.stringify(f.path)}`),
     "All listed workspace folders are in scope and may be read from and written to.",
     "Use the primary folder as the default working directory, but consider every listed folder when locating or changing relevant files.",
+    "When searching an additional workspace folder with glob or grep, pass that folder's path in `path` and keep `pattern`/`include` relative (e.g. `path` set to the folder and `pattern` set to `**/*_test.go`).",
   ].join("\n");
 }
 

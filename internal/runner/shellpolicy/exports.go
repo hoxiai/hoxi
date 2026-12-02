@@ -132,6 +132,7 @@ func PermissionCategory(item map[string]interface{}) string { return permissionC
 func PermissionName(item map[string]interface{}) string     { return permissionName(item) }
 func PreferencePathEqual(path, allowed string) bool         { return preferencePathEqual(path, allowed) }
 func RawHookToolPath(args map[string]interface{}) string    { return rawHookToolPath(args) }
+func AllHookToolPaths(args map[string]interface{}) []string { return allHookToolPaths(args) }
 func RecoverableCandidates(item map[string]interface{}, worktree string) ([]string, bool) {
 	return recoverableCandidates(item, worktree)
 }

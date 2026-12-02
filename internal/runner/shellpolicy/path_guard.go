@@ -3,6 +3,7 @@ package shellpolicy
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -73,6 +74,25 @@ func isReadOnlyTaskControlCall(name string, args map[string]interface{}) bool {
 	return false
 }
 
+var hookToolPathKeyLower = func() map[string]bool {
+	m := make(map[string]bool, len(toolArgPathKeys)+1)
+	for _, k := range toolArgPathKeys {
+		m[strings.ToLower(strings.TrimSpace(k))] = true
+	}
+	m["target"] = true
+	return m
+}()
+
+func unquoteHookPathValue(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		if unquoted, err := strconv.Unquote(raw); err == nil {
+			raw = strings.TrimSpace(unquoted)
+		}
+	}
+	return raw
+}
+
 func rawHookToolPath(args map[string]interface{}) string {
 	raw := firstString(args["Path"], args["AbsolutePath"], args["absolute_path"], args["TargetFile"],
 		args["target_file"], args["file_path"], args["filePath"], args["filepath"], args["File"],
@@ -85,13 +105,45 @@ func rawHookToolPath(args map[string]interface{}) string {
 			raw = multi[0]
 		}
 	}
-	raw = strings.TrimSpace(raw)
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		if unquoted, err := strconv.Unquote(raw); err == nil {
-			raw = strings.TrimSpace(unquoted)
+	if raw == "" {
+		if all := allHookToolPaths(args); len(all) > 0 {
+			return all[0]
+		}
+		return ""
+	}
+	return unquoteHookPathValue(raw)
+}
+
+// allHookToolPaths extracts every path value from args across all recognized
+// path keys matched case-insensitively (mirroring Go's encoding/json struct
+// binding), so mixed-case keys (e.g. `pAtH`) or secondary path keys (e.g.
+// `Path` alongside `filePath`) cannot bypass read/write permission gates.
+func allHookToolPaths(args map[string]interface{}) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		if hookToolPathKeyLower[strings.ToLower(strings.TrimSpace(k))] {
+			keys = append(keys, k)
 		}
 	}
-	return raw
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Strings(keys)
+	var out []string
+	seen := make(map[string]bool)
+	for _, k := range keys {
+		for _, v := range stringList(args[k]) {
+			u := unquoteHookPathValue(v)
+			if u != "" && !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
 }
 
 func stripWorktreePrefix(slash string) string {

@@ -543,8 +543,10 @@ func parseToolArgs(raw interface{}) map[string]interface{} {
 func toolArgPaths(raw interface{}) []string {
 	args := parseToolArgs(raw)
 	var out []string
-	for _, key := range toolArgPathKeys {
-		out = append(out, stringList(args[key])...)
+	for key, val := range args {
+		if hookToolPathKeyLower[strings.ToLower(strings.TrimSpace(key))] {
+			out = append(out, stringList(val)...)
+		}
 	}
 	return out
 }
