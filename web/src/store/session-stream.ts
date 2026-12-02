@@ -103,14 +103,44 @@ function mutateUpsertPart(state: typeof workspace, part: MessagePart) {
   upsertTurnPart(list, part);
 }
 
+function isUserTurnMessage(
+  sessionID: string,
+  messageID: string,
+  batchInfos?: readonly MessageInfo[]
+): boolean {
+  if (!messageID) return false;
+  if (batchInfos) {
+    for (let i = batchInfos.length - 1; i >= 0; i--) {
+      const info = batchInfos[i];
+      if (info.sessionID === sessionID && info.id === messageID) {
+        return info.role === "user";
+      }
+    }
+  }
+  const turns = workspace.messagesBySession[sessionID];
+  if (turns) {
+    const idx = findMessageIndex(turns, messageID);
+    if (idx >= 0) return turns[idx].info.role === "user";
+  }
+  return messageID.startsWith("msg_u_") || messageID.startsWith("optimistic_");
+}
+
+function isAssistantOutputPart(
+  part: MessagePart,
+  batchInfos?: readonly MessageInfo[]
+): boolean {
+  if (part.type === "reasoning" && part.metadata?.discarded === true) return false;
+  if ((part as { type: string }).type === "compaction") return false;
+  return !isUserTurnMessage(part.sessionID, part.messageID, batchInfos);
+}
+
 export function upsertMessageInfo(info: MessageInfo) {
   recordAssistantTurnUpdated(info);
   setWorkspace(produce((state) => mutateUpsertInfo(state, info)));
 }
 
 export function upsertMessagePart(part: MessagePart) {
-  const isDiscardedReasoning = part.type === "reasoning" && part.metadata?.discarded === true;
-  if (!isDiscardedReasoning) {
+  if (isAssistantOutputPart(part)) {
     recordFirstToken(part.sessionID);
     clearSessionRetrying(part.sessionID);
   }
@@ -148,8 +178,10 @@ export function applyPartDeltaBatch(
   }>
 ) {
   for (const b of batches) {
-    recordFirstToken(b.sessionID);
-    clearSessionRetrying(b.sessionID);
+    if (!isUserTurnMessage(b.sessionID, b.messageID)) {
+      recordFirstToken(b.sessionID);
+      clearSessionRetrying(b.sessionID);
+    }
   }
   setWorkspace(
     produce((state) => {
@@ -181,8 +213,7 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
 
   let shouldRefreshActiveWorktree = false;
   for (const part of batch.parts) {
-    const isDiscardedReasoning = part.type === "reasoning" && part.metadata?.discarded === true;
-    if (!isDiscardedReasoning) {
+    if (isAssistantOutputPart(part, batch.infos)) {
       recordFirstToken(part.sessionID);
       clearSessionRetrying(part.sessionID);
     }
@@ -220,8 +251,10 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
   }
 
   for (const d of batch.deltas) {
-    recordFirstToken(d.sessionID);
-    clearSessionRetrying(d.sessionID);
+    if (!isUserTurnMessage(d.sessionID, d.messageID, batch.infos)) {
+      recordFirstToken(d.sessionID);
+      clearSessionRetrying(d.sessionID);
+    }
   }
 
   setWorkspace(

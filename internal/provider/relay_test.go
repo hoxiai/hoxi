@@ -517,3 +517,45 @@ func TestRelayAnthropicAndResponsesURLNormalization(t *testing.T) {
 		t.Fatalf("expected /codex/responses without double suffix, got %q", respPath)
 	}
 }
+
+func TestRelayStreamingRequestsIdentityEncoding(t *testing.T) {
+	seen := make(map[string]string)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path+"|"+r.Header.Get("Accept")] = r.Header.Get("Accept-Encoding")
+		if r.Header.Get("Accept") == "text/event-stream" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[{"message":{"role":"assistant","content":"hi"}}]}`))
+	}))
+	defer upstream.Close()
+
+	svc, mux := newRelayTestService(t, upstream.URL+"/v1")
+	mux.HandleFunc(relayResponsesPath, svc.ServeRelay)
+	_, token, err := svc.CreateRelayKey("sse-enc")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		path   string
+		body   string
+		accept string
+		want   string
+	}{
+		{"/v1/chat/completions", `{"model":"relay-up/gpt-test","stream":true,"messages":[{"role":"user","content":"hi"}]}`, "text/event-stream", "identity"},
+		{"/v1/responses", `{"model":"relay-up/gpt-test","stream":true,"input":"hi"}`, "text/event-stream", "identity"},
+		{"/v1/chat/completions", `{"model":"relay-up/gpt-test","stream":false,"messages":[{"role":"user","content":"hi"}]}`, "application/json", "gzip"},
+	} {
+		rec := doRelayReq(t, mux, http.MethodPost, tc.path, token, tc.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+		key := "/v1" + strings.TrimPrefix(tc.path, "/v1") + "|" + tc.accept
+		if got := seen[key]; got != tc.want {
+			t.Fatalf("%s (%s): expected Accept-Encoding=%q, got %q (seen=%v)", tc.path, tc.accept, tc.want, got, seen)
+		}
+	}
+}

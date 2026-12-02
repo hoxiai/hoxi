@@ -647,3 +647,58 @@ func TestOpenStreamSendsResponsesStickySessionHeadersOnGateway(t *testing.T) {
 		t.Fatalf("expected no Responses-only conversation_id on chat target, got %q", got)
 	}
 }
+
+func TestOpenStreamRequestsIdentityEncodingForSSE(t *testing.T) {
+	_, workspace := setupIsolatedEnv(t)
+	var gotAccept, gotAcceptEncoding string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAccept = r.Header.Get("Accept")
+		gotAcceptEncoding = r.Header.Get("Accept-Encoding")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(workspace, ".hoxi", "models.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"provider":{"sse-enc":{"npm":"@ai-sdk/openai","options":{"baseURL":"` + srv.URL + `/v1","apiKey":"sk-test"},"models":{"gpt-5":{}}}}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(0, "", workspace, nil)
+	target := svc.ResolveStreamTarget("sse-enc", "gpt-5")
+
+	// Default SSE stream must request identity encoding so Go's net/http does not inject gzip.
+	resp, err := svc.OpenStream(context.Background(), llm.StreamHTTPRequest{
+		Target: target,
+		Body:   []byte(`{"model":"gpt-5","stream":true}`),
+	})
+	if err != nil {
+		t.Fatalf("OpenStream failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if gotAccept != "text/event-stream" {
+		t.Fatalf("expected Accept=text/event-stream, got %q", gotAccept)
+	}
+	if gotAcceptEncoding != "identity" {
+		t.Fatalf("expected Accept-Encoding=identity for SSE stream, got %q", gotAcceptEncoding)
+	}
+
+	// Explicit caller override via ExtraHeaders still takes precedence.
+	resp, err = svc.OpenStream(context.Background(), llm.StreamHTTPRequest{
+		Target:       target,
+		Body:         []byte(`{"model":"gpt-5","stream":true}`),
+		ExtraHeaders: map[string]string{"Accept-Encoding": "br"},
+	})
+	if err != nil {
+		t.Fatalf("OpenStream with override failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if gotAcceptEncoding != "br" {
+		t.Fatalf("expected explicit ExtraHeaders Accept-Encoding=br to win, got %q", gotAcceptEncoding)
+	}
+}

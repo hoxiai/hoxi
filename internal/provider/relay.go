@@ -397,6 +397,7 @@ func (s *Service) serveRelayChat(w http.ResponseWriter, r *http.Request, appGran
 	outReq.Header.Set("Accept", "application/json")
 	if stream, _ := payload["stream"].(bool); stream {
 		outReq.Header.Set("Accept", "text/event-stream")
+		outReq.Header.Set("Accept-Encoding", "identity")
 	}
 	for k, v := range headers {
 		if k != "" && v != "" {

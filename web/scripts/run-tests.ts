@@ -114,6 +114,7 @@ import "../src/__tests__/file-save.test";
 import "../src/__tests__/data-profiles.test";
 import "../src/__tests__/custom-endpoint-autosave.test";
 import "../src/__tests__/session-steer.test";
+import "../src/__tests__/session-stream.test";
 
 // Guard against orphaned unit tests: every src/__tests__/*.test.{ts,tsx} file
 // must be imported above so newly added suites cannot silently go unexecuted.

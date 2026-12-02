@@ -665,6 +665,7 @@ func (s *Service) serveRelayResponses(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Set("Accept", "application/json")
 	if stream, _ := payload["stream"].(bool); stream {
 		outReq.Header.Set("Accept", "text/event-stream")
+		outReq.Header.Set("Accept-Encoding", "identity")
 	}
 	for k, v := range headers {
 		if k != "" && v != "" {

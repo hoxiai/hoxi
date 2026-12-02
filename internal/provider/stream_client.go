@@ -272,6 +272,9 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 			return nil, err
 		}
 		outReq.Header.Set("Accept", "text/event-stream")
+		if !management {
+			outReq.Header.Set("Accept-Encoding", "identity")
+		}
 		outReq.Header.Set("Content-Type", "application/json")
 		if sid := strings.TrimSpace(req.SessionID); sid != "" {
 			if isCodexChatGPTBackendURL(reqURL) {
