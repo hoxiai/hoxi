@@ -5,11 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/attachment"
 	"github.com/hoxiai/hoxi/internal/llm"
+	"github.com/hoxiai/hoxi/internal/runner/memstore"
 )
 
 func TestCanonicalHistoryAffinityAndOrphanToolRepair(t *testing.T) {
@@ -519,5 +523,220 @@ func TestCanonicalHistoryBeforeStepCompactionMatchesLivePrefixLayout(t *testing.
 	}
 	if !strings.Contains(abortedProj[1].Content[0].Text, "Understood. Continuing from the compacted checkpoint.") {
 		t.Fatalf("expected synthetic assistant ack when before_step tail starts with user turn, got: %+v", abortedProj[1])
+	}
+}
+
+func liveNativeTurnMessages(req NativeTurnRequest) []NativeMessage {
+	msgs := append([]NativeMessage(nil), req.History...)
+	userBlocks := req.UserBlocks
+	if len(userBlocks) == 0 {
+		userBlocks = []NativeContentBlock{{Type: "text", Text: req.UserPrompt}}
+	}
+	return append(msgs, NativeMessage{Role: "user", Content: userBlocks})
+}
+
+func runTestNativePrompt(t *testing.T, svc *Service, sessionID, ws string, req PromptRequest) {
+	t.Helper()
+	ch, unsub := svc.Subscribe(sessionID)
+	defer unsub()
+	status, _, err := svc.startPromptWithReceipt(context.Background(), sessionID, ws, req)
+	if err != nil || status != 200 {
+		t.Fatalf("startPrompt(%q): status=%d err=%v", req.Text, status, err)
+	}
+	waitForRunnerSessionIdle(t, ch)
+}
+
+func TestNativeTurnConsecutiveUserTurnsMatchReplayedHistory(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+
+	var mu sync.Mutex
+	var reqs []NativeTurnRequest
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(_ context.Context, req NativeTurnRequest) error {
+			mu.Lock()
+			reqs = append(reqs, req)
+			n := len(reqs)
+			mu.Unlock()
+			if n == 1 {
+				return errors.New("upstream 502 before any assistant output")
+			}
+			reply := "Reply 2"
+			if n != 2 {
+				reply = "Reply 3"
+			}
+			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_1"})
+			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_1", Text: reply})
+			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_1", Text: reply})
+			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
+			return nil
+		},
+	})
+
+	rec := SessionRecord{
+		ID: "ses_consec_users", Runtime: string(RuntimeNative),
+		ProviderID: "ainode-pro", ModelID: "gemini-4-neon-xhigh",
+		ProjectDir: ws, WorktreePath: ws,
+	}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := memstore.SaveMemoryDocument(ws, "session", rec.ID, "Keep replies concise"); err != nil {
+		t.Fatal(err)
+	}
+	model := &PromptModel{ProviderID: "ainode-pro", ModelID: "gemini-4-neon-xhigh"}
+	for _, text := range []string{"First prompt", "Second prompt", "Third prompt"} {
+		runTestNativePrompt(t, svc, rec.ID, ws, PromptRequest{Text: text, Runtime: string(RuntimeNative), Agent: "build", Model: model})
+	}
+
+	mu.Lock()
+	captured := append([]NativeTurnRequest(nil), reqs...)
+	mu.Unlock()
+	if len(captured) != 3 {
+		t.Fatalf("expected 3 captured turns, got %d", len(captured))
+	}
+	turn2Live := append(liveNativeTurnMessages(captured[1]), NativeMessage{
+		Role: "assistant", Content: []NativeContentBlock{{Type: "text", Text: "Reply 2"}},
+	})
+	if len(turn2Live) != 2 || turn2Live[0].Role != "user" || len(turn2Live[0].Content) != 3 {
+		t.Fatalf("expected Turn 2 live messages to coalesce [memory, First prompt, Second prompt] + assistant, got: %+v", turn2Live)
+	}
+	if !reflect.DeepEqual(turn2Live, captured[2].History) {
+		t.Fatalf("Turn 2 live layout diverged from Turn 3 replayed history:\nturn2Live=%+v\nturn3Hist=%+v", turn2Live, captured[2].History)
+	}
+}
+
+func TestCanonicalHistoryUnsignedOnlyReasoningTurnParity(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+
+	var mu sync.Mutex
+	var reqs []NativeTurnRequest
+	svc.SetNativeEngine(&scriptedNativeEngine{
+		runFn: func(_ context.Context, req NativeTurnRequest) error {
+			mu.Lock()
+			reqs = append(reqs, req)
+			n := len(reqs)
+			mu.Unlock()
+			if n == 1 {
+				// Interrupted after emitting unsigned reasoning and an unstarted read tool only.
+				req.Emit(NativeEvent{Kind: NativeEventThinkingStart, Step: 1, PartID: "th_1"})
+				req.Emit(NativeEvent{Kind: NativeEventThinkingDelta, Step: 1, PartID: "th_1", Text: "Thinking before drop"})
+				req.Emit(NativeEvent{Kind: NativeEventThinkingEnd, Step: 1, PartID: "th_1", Text: "Thinking before drop"})
+				req.Emit(NativeEvent{Kind: NativeEventToolPending, Step: 1, PartID: "tl_1", CallID: "call_pend", ToolName: "read", Input: map[string]any{"filePath": "a.go"}})
+				return errors.New("unexpected EOF: model stream ended before terminal frame")
+			}
+			req.Emit(NativeEvent{Kind: NativeEventThinkingStart, Step: 1, PartID: "th_ok"})
+			req.Emit(NativeEvent{Kind: NativeEventThinkingDelta, Step: 1, PartID: "th_ok", Text: "Checking context"})
+			req.Emit(NativeEvent{Kind: NativeEventThinkingEnd, Step: 1, PartID: "th_ok", Text: "Checking context"})
+			req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_ok"})
+			req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_ok", Text: "Recovered reply"})
+			req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_ok", Text: "Recovered reply"})
+			req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
+			return nil
+		},
+	})
+
+	rec := SessionRecord{
+		ID: "ses_unsigned_think_drop", Runtime: string(RuntimeNative),
+		ProviderID: "ainode-pro", ModelID: "grok-4.7", ProjectDir: ws, WorktreePath: ws,
+	}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	model := &PromptModel{ProviderID: "ainode-pro", ModelID: "grok-4.7"}
+	for _, text := range []string{"Inspect bug", "Retry with focus", "Verify fix"} {
+		runTestNativePrompt(t, svc, rec.ID, ws, PromptRequest{Text: text, Runtime: string(RuntimeNative), Agent: "build", Model: model})
+	}
+
+	mu.Lock()
+	captured := append([]NativeTurnRequest(nil), reqs...)
+	mu.Unlock()
+	if len(captured) != 3 {
+		t.Fatalf("expected 3 captured turns, got %d", len(captured))
+	}
+	turn2Live := append(liveNativeTurnMessages(captured[1]), NativeMessage{
+		Role: "assistant",
+		Content: []NativeContentBlock{
+			{Type: "thinking", Text: "Checking context"},
+			{Type: "text", Text: "Recovered reply"},
+		},
+	})
+	if len(turn2Live) != 2 || turn2Live[0].Role != "user" || len(turn2Live[0].Content) != 2 {
+		t.Fatalf("expected dropped unsigned-only assistant turn to coalesce user turns cleanly, got: %+v", turn2Live)
+	}
+	if !reflect.DeepEqual(turn2Live, captured[2].History) {
+		t.Fatalf("Turn 2 live layout diverged from Turn 3 replayed history:\nturn2Live=%+v\nturn3Hist=%+v", turn2Live, captured[2].History)
+	}
+}
+
+func TestNativeTurnAttachmentLiveMatchesReplayedCanonicalUserBlocks(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	for _, tc := range []struct {
+		name      string
+		withStore bool
+		filePart  MessagePart
+		wantMedia bool
+	}{
+		{"image_with_store", true, MessagePart{Type: "file", Mime: "image/png", Filename: "screen.png", URL: "data:image/png;base64,aGVsbG8="}, true},
+		{"text_file_with_store", true, MessagePart{Type: "file", Mime: "text/plain", Filename: "notes.txt", URL: "data:text/plain;base64,aGVsbG8="}, false},
+		{"text_file_fallback_empty_mime", false, MessagePart{Type: "file", Filename: "notes.txt", URL: "data:text/plain;base64,aGVsbG8="}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+			defer svc.CloseAll()
+			if tc.withStore {
+				svc.attachments = attachment.NewStore(t.TempDir())
+			}
+			capEng := &multiTurnCaptureEngine{}
+			svc.SetNativeEngine(capEng)
+			rec := SessionRecord{
+				ID: "ses_att_" + tc.name, Runtime: string(RuntimeNative),
+				ProviderID: "openai", ModelID: "gpt-5", ProjectDir: ws, WorktreePath: ws,
+			}
+			if err := svc.store.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+			model := &PromptModel{ProviderID: "openai", ModelID: "gpt-5"}
+			runTestNativePrompt(t, svc, rec.ID, ws, PromptRequest{
+				Text: "Review attachment", Parts: []MessagePart{tc.filePart},
+				Runtime: string(RuntimeNative), Agent: "build", Model: model,
+				System: "Base system.\n\n<hoxi_turn_directive>\nKeep output brief.\n</hoxi_turn_directive>",
+			})
+			runTestNativePrompt(t, svc, rec.ID, ws, PromptRequest{
+				Text: "Follow up", Runtime: string(RuntimeNative), Agent: "build", Model: model, System: "Base system.",
+			})
+
+			capEng.mu.Lock()
+			reqs := append([]NativeTurnRequest(nil), capEng.reqs...)
+			capEng.mu.Unlock()
+			if len(reqs) != 2 {
+				t.Fatalf("expected 2 captured turns, got %d", len(reqs))
+			}
+			turn1Live := append(liveNativeTurnMessages(reqs[0]), NativeMessage{
+				Role: "assistant", Content: []NativeContentBlock{{Type: "text", Text: "ack"}},
+			})
+			if !reflect.DeepEqual(turn1Live, reqs[1].History) {
+				t.Fatalf("Turn 1 live attachment blocks diverged from Turn 2 replayed history:\nlive=%+v\nreplay=%+v", turn1Live, reqs[1].History)
+			}
+			hasMedia := false
+			for _, b := range reqs[0].UserBlocks {
+				if b.Type == "media" {
+					hasMedia = true
+				}
+			}
+			if hasMedia != tc.wantMedia {
+				t.Fatalf("expected hasMedia=%v, got blocks=%+v", tc.wantMedia, reqs[0].UserBlocks)
+			}
+		})
 	}
 }

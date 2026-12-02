@@ -63,7 +63,7 @@ func (s *Service) canonicalUserBlocks(t MessageTurn, hasTarget bool, supportsAtt
 				}
 				continue
 			}
-			lowerMime := strings.ToLower(strings.TrimSpace(p.Mime))
+			lowerMime := s.resolveHistoryFileMime(p)
 			audio := strings.HasPrefix(lowerMime, "audio/")
 			video := strings.HasPrefix(lowerMime, "video/")
 			if (audio && !supportsAttachment(attachment.KindAudio)) || (video && !supportsAttachment(attachment.KindVideo)) {
@@ -91,7 +91,7 @@ func (s *Service) canonicalUserBlocks(t MessageTurn, hasTarget bool, supportsAtt
 				}
 				continue
 			}
-			if nativeModelText != "" && lowerMime != "" &&
+			if lowerMime != "" &&
 				!strings.HasPrefix(lowerMime, "image/") && lowerMime != "application/pdf" &&
 				!audio && !video {
 				continue
@@ -193,4 +193,58 @@ func (s *Service) missingPDFExtract(text string, userTextEnd int, p MessagePart)
 		return ""
 	}
 	return fmt.Sprintf("<attached_file name=%q mime=%q>\n%s\n</attached_file>", p.Filename, p.Mime, extract)
+}
+
+func (s *Service) resolveHistoryFileMime(p MessagePart) string {
+	if m := strings.ToLower(strings.TrimSpace(p.Mime)); m != "" {
+		return m
+	}
+	rawURL := strings.TrimSpace(p.URL)
+	if strings.HasPrefix(rawURL, "data:") {
+		if mimeType, _, _, ok := parseBase64DataURL(rawURL, ""); ok {
+			return strings.ToLower(strings.TrimSpace(mimeType))
+		}
+	}
+	if s != nil && s.attachments != nil && rawURL != "" {
+		if refID := attachment.ResolveRefID(rawURL); refID != "" {
+			if meta, _, err := s.attachments.Get(refID); err == nil {
+				return strings.ToLower(strings.TrimSpace(meta.Mime))
+			}
+		}
+	}
+	return ""
+}
+
+// hasReplayableAssistantStep reports whether an assistant step carries any
+// durable content that drivers actually replay (text, tool_use, or signed/
+// redacted thinking). Steps with only unsigned thinking from an aborted or
+// interrupted stream are dropped so Turn N and Turn N+1 share the exact same
+// message boundaries instead of emitting a phantom assistant turn.
+func hasReplayableAssistantStep(blocks []NativeContentBlock) bool {
+	for _, b := range blocks {
+		if b.Type != "thinking" {
+			return true
+		}
+		if strings.TrimSpace(b.Signature) != "" || strings.TrimSpace(b.Data) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeTrailingUserHistory mirrors canonicalAppendMessage's same-role user
+// coalescing for the live turn when projected history ends with a user message
+// (for example, an earlier unanswered/aborted user turn or an interrupted
+// assistant turn whose unsigned-only reasoning was dropped). Folding the
+// trailing user message into userBlocks keeps Turn N's live message layout
+// byte-identical to Turn N+1's replayed projectCanonicalNativeHistory output.
+func mergeTrailingUserHistory(history []NativeMessage, userBlocks []NativeContentBlock) ([]NativeMessage, []NativeContentBlock) {
+	if len(history) == 0 || history[len(history)-1].Role != "user" {
+		return history, userBlocks
+	}
+	last := history[len(history)-1]
+	merged := make([]NativeContentBlock, 0, len(last.Content)+len(userBlocks))
+	merged = append(merged, last.Content...)
+	merged = append(merged, userBlocks...)
+	return history[:len(history)-1], merged
 }

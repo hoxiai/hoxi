@@ -434,7 +434,9 @@ func (s *Service) prepareTurnAttachmentsForModel(
 		storedPart.ID = partID
 		storedPart.SessionID, storedPart.MessageID = rec.ID, userMsgID
 		storedFiles = append(storedFiles, storedPart)
-		deliveryFiles = append(deliveryFiles, storedPart)
+		if rec.Runtime != string(RuntimeNative) || s.canInlineNativeFallbackFile(rec, targetProviderID, targetModelID, isImageTurn, storedPart) {
+			deliveryFiles = append(deliveryFiles, storedPart)
+		}
 		if saved := materializeTurnAttachments(rec.WorktreePath, now, seq, []MessagePart{part}); len(saved) > 0 {
 			cliMediaNotes = append(cliMediaNotes, fmt.Sprintf("[Attached File: %s]", saved[0]))
 		}
@@ -498,6 +500,30 @@ func (s *Service) prepareTurnAttachmentsForModel(
 }
 
 const maxStagedNativeInlineBytes = 20 << 20
+
+func (s *Service) canInlineNativeFallbackFile(rec SessionRecord, targetProviderID, targetModelID string, isImageTurn bool, p MessagePart) bool {
+	mimeType, _, _, ok := parseBase64DataURL(p.URL, p.Mime)
+	if !ok {
+		return false
+	}
+	lowerMime := strings.ToLower(strings.TrimSpace(mimeType))
+	if strings.HasPrefix(lowerMime, "image/") {
+		return true
+	}
+	if isImageTurn {
+		return false
+	}
+	switch {
+	case lowerMime == "application/pdf":
+		return s.runtimeSupportsNativeAttachment(rec, targetProviderID, targetModelID, attachment.KindPDF)
+	case strings.HasPrefix(lowerMime, "audio/"):
+		return s.runtimeSupportsNativeAttachment(rec, targetProviderID, targetModelID, attachment.KindAudio)
+	case strings.HasPrefix(lowerMime, "video/"):
+		return s.runtimeSupportsNativeAttachment(rec, targetProviderID, targetModelID, attachment.KindVideo)
+	default:
+		return false
+	}
+}
 
 // Use the same immutable bytes on the live request and on all later turns. The
 // inline URL is also a usable snapshot when the attachment store is unavailable.

@@ -82,7 +82,7 @@ func (s *Service) completeWithReasoningFallback(ctx context.Context, call llmCom
 		}
 	}
 	proto := effectiveProviderProtocol(call.ProviderID, call.NPM, call.BaseURL)
-	isResponses := proto == "openai" && isOpenAIResponsesProtocol(call.NPM, call.BaseURL)
+	isResponses := proto == "openai" && isOpenAIResponsesProtocol(call.NPM, call.BaseURL, call.ModelID)
 	candidates := reasoningCandidates(proto, isResponses, call.BaseURL, call.ModelID, effort)
 
 	// Endpoints that reject a stricter thinking-disable or reasoning_effort mode
@@ -179,6 +179,49 @@ func hasModelFamilyToken(key string, families ...string) bool {
 		}
 	}
 	return false
+}
+
+func isGrokModelID(modelID string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(modelID)), "grok")
+}
+
+// isNonOpenAIModelFamily reports whether modelID clearly belongs to a
+// non-OpenAI (or open-weight OSS) model family that third-party multi-model
+// gateways serve over /v1/chat/completions (or /v1/messages for Claude) rather
+// than OpenAI's /v1/responses protocol.
+func isNonOpenAIModelFamily(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if lower == "" {
+		return false
+	}
+	if slash := strings.IndexByte(lower, '/'); slash > 0 {
+		switch lower[:slash] {
+		case "anthropic", "google", "x-ai", "xai", "deepseek", "qwen",
+			"meta-llama", "mistralai", "z-ai", "zhipu", "moonshotai",
+			"minimax", "cohere", "amazon", "nvidia", "bytedance", "perplexity":
+			return true
+		}
+	}
+	for _, sub := range []string{
+		"claude", "gemini", "grok", "deepseek", "minimax",
+		"mistral", "mixtral", "codestral", "devstral", "pixtral", "ministral", "magistral",
+		"gpt-oss", "oss-", "nano-banana", "moonshot", "doubao",
+		"hunyuan", "baichuan", "internlm", "nemotron", "perplexity", "cohere",
+	} {
+		if strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	canon := canonicalModelID(lower)
+	if hasModelFamilyToken(canon,
+		"qwen", "qwq", "qvq",
+		"glm", "chatglm", "codegeex",
+		"kimi", "abab", "llama", "gemma",
+		"phi", "ernie", "yi", "sonar", "nova", "jamba", "seed", "stepfun",
+	) {
+		return true
+	}
+	return hasSegmentRun(canon, "command", "r") || hasSegmentRun(canon, "command", "a")
 }
 
 func reasoningCandidates(proto string, isResponses bool, baseURL, modelID, effort string) []reasoningAttempt {
