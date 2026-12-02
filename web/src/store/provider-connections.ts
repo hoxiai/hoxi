@@ -628,6 +628,15 @@ export async function syncLocalCLIModel(
   if (!modelID || !workspace.providers.some((p) => p.id === providerID && (!isRunner || p.source === "runner") && p.models?.[modelID])) {
     throw new Error(t("leftNav.handoffCliModelUnavailable", { model: modelID || tool.name }));
   }
+  const disabledList = Array.isArray(workspace.globalConfig?.disabled_providers)
+    ? workspace.globalConfig.disabled_providers
+    : [];
+  if (disabledList.includes(providerID)) {
+    await toggleDisabledProvider(providerID, false);
+    if (workspace.activeSessionID !== sessionID || workspace.rootDir !== directory || desktopAuthGeneration() !== authGeneration) {
+      return status;
+    }
+  }
   selectProviderModelPreservingBusySession({ providerID, modelID });
   return status;
 }

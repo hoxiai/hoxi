@@ -19,7 +19,13 @@ import {
   syncLocalCLIModel,
 } from "../store/provider-connections";
 import { localCLIStatusItems, setLocalCLIStatusItems, setWorkspace, workspace } from "../store/workspace";
-import { extractFlattenedModels, rankModelSearch, resolveEffectiveModelEffort } from "../store/provider-catalog";
+import {
+  extractFlattenedModels,
+  isInternalLLMModel,
+  LOCAL_CLI_RUNTIME_PROVIDERS,
+  rankModelSearch,
+  resolveEffectiveModelEffort,
+} from "../store/provider-catalog";
 import { desktopAuth, logoutDesktopAccount, setDesktopAuth } from "../store/auth-state";
 import {
   defaultProviderNpm,
@@ -169,6 +175,12 @@ describe("local CLI model sync", () => {
     await withProviders(async () => {
       const modelID = "gpt-6.2-sol";
       const codex: LocalCLIStatusItem = { ...cli, id: "codex-cli", name: "Codex CLI", providerID: "codex", authMode: "codex-runner", defaultModel: modelID };
+      let disabledProviders = ["codex", "codebuddy"];
+      hoxiAPI.getGlobalConfig = async () => ({ disabled_providers: [...disabledProviders] });
+      hoxiAPI.updateGlobalConfig = async (patch: Record<string, any>) => {
+        if (Array.isArray(patch.disabled_providers)) disabledProviders = [...patch.disabled_providers];
+        return { disabled_providers: disabledProviders };
+      };
       hoxiAPI.getHoxiModelsConfig = async () => ({
         hoxiProviders: { openai: { name: "OpenAI Codex (Local)", models: { [modelID]: { name: modelID } } } },
         openCodeProviders: [], configPath: "test",
@@ -183,15 +195,20 @@ describe("local CLI model sync", () => {
 
       await syncLocalCLIModel(codex, { overwrite: true });
 
+      assertDeepEqual(disabledProviders, ["codebuddy"]);
       assertDeepEqual(workspace.selectedModel, { providerID: "codex", modelID });
       assertDeepEqual(resolveSessionTargetRuntime("ses_existing", workspace.selectedModel?.providerID), "codex");
       assertDeepEqual(workspace.hoxiProviders.openai?.name, "OpenAI Codex (Local)");
+      assertTrue(LOCAL_CLI_RUNTIME_PROVIDERS.has("codex"));
+      assertDeepEqual(isInternalLLMModel({ providerID: "codex", modelID }), false);
 
+      disabledProviders = ["codex"];
       runnerAPI.listModels = async () => ({ installed: false, models: [] });
       setWorkspace("aiBySession", "ses_existing", "model", { providerID: "openai", modelID });
       let failed = false;
       try { await syncLocalCLIModel(codex); } catch { failed = true; }
       assertTrue(failed);
+      assertDeepEqual(disabledProviders, ["codex"]);
       assertDeepEqual(workspace.selectedModel, { providerID: "openai", modelID });
     });
   });

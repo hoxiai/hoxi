@@ -21,9 +21,14 @@ import (
 
 func TestBuildCodexAndOpenCodeCLIArgs(t *testing.T) {
 	gotFresh := BuildCodexArgs("build", "gpt-5.4", "high", "")
-	wantFresh := []string{"exec", "--json", "--skip-git-repo-check", "--full-auto", "-m", "gpt-5.4", "-c", `model_reasoning_effort="high"`, "-"}
+	wantFresh := []string{"exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-m", "gpt-5.4", "-c", `model_reasoning_effort="high"`, "-"}
 	if !reflect.DeepEqual(gotFresh, wantFresh) {
 		t.Fatalf("BuildCodexArgs fresh = %v, want %v", gotFresh, wantFresh)
+	}
+	for _, arg := range gotFresh {
+		if arg == "--full-auto" {
+			t.Fatalf("BuildCodexArgs must not emit removed --full-auto flag: %v", gotFresh)
+		}
 	}
 
 	gotPlan := BuildCodexArgs("plan", "o3", "", "")

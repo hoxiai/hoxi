@@ -219,7 +219,7 @@ func BuildCodexArgsWithFast(mode, modelID, effort, externalThreadID string, fast
 	if IsReadOnlyMode(mode) {
 		args = append(args, "-s", "read-only")
 	} else {
-		args = append(args, "--full-auto")
+		args = append(args, "-s", "workspace-write")
 	}
 	if m != "" && !strings.EqualFold(m, "auto") {
 		args = append(args, "-m", m)

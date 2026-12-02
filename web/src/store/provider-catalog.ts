@@ -717,6 +717,7 @@ export function getConnectedProviderModelGroups(): ConnectedProviderGroup[] {
 
 export const LOCAL_CLI_RUNTIME_PROVIDERS: ReadonlySet<string> = new Set([
   "antigravity",
+  "codex",
   "gemini-cli",
   "claude-code",
   "codebuddy",

@@ -59,7 +59,7 @@ func TestClaudeAndCodexFastModeCLIArgs(t *testing.T) {
 	}
 
 	// Codex CLI: appends -c service_tier="fast" on eligible models for both fresh and resumed threads.
-	wantFresh := []string{"exec", "--json", "--skip-git-repo-check", "--full-auto", "-m", "gpt-5.4", "-c", `model_reasoning_effort="high"`, "-c", `service_tier="fast"`, "-"}
+	wantFresh := []string{"exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-m", "gpt-5.4", "-c", `model_reasoning_effort="high"`, "-c", `service_tier="fast"`, "-"}
 	if got := BuildCodexArgsWithFast("build", "gpt-5.4", "high", "", true); !reflect.DeepEqual(got, wantFresh) {
 		t.Fatalf("BuildCodexArgsWithFast fresh = %v, want %v", got, wantFresh)
 	}

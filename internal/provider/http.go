@@ -13,13 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/diagnostics"
 )
 
 var (
 	localTransport    = &http.Transport{Proxy: nil, IdleConnTimeout: 90 * time.Second}
 	providerTransport = &http.Transport{
-		Proxy:           http.ProxyFromEnvironment,
+		Proxy:           agentcli.SystemProxyURL,
 		DialContext:     (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
 		IdleConnTimeout: 30 * time.Second,
 		HTTP2: &http.HTTP2Config{
@@ -28,7 +29,7 @@ var (
 		},
 	}
 	titleTransport = &http.Transport{
-		Proxy:           http.ProxyFromEnvironment,
+		Proxy:           agentcli.SystemProxyURL,
 		DialContext:     (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
 		IdleConnTimeout: 90 * time.Second,
 	}

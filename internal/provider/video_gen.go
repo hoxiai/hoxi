@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/diagnostics"
 	"github.com/hoxiai/hoxi/internal/llm"
 )
@@ -401,7 +402,7 @@ func (rt safeVideoRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 	if isLoopbackHostname(host) && allowLoopback {
 		return localTransport.RoundTrip(req)
 	}
-	if proxyURL, _ := http.ProxyFromEnvironment(req); proxyURL != nil {
+	if proxyURL, _ := agentcli.SystemProxyURL(req); proxyURL != nil {
 		if _, err := resolveAndValidateMediaHost(req.Context(), host, allowLoopback, allowedProviderAddr); err != nil {
 			return nil, err
 		}

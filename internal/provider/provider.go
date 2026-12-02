@@ -210,16 +210,52 @@ func (g *Service) handleFetchProviderModels(w http.ResponseWriter, r *http.Reque
 	}
 
 	baseURL := strings.TrimSpace(g.localizeBridgeURL(req.BaseURL))
+	pid := strings.TrimSpace(req.ProviderID)
+	npm := strings.TrimSpace(req.NPM)
+	headers := map[string]string{}
+	for k, v := range req.Headers {
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			headers[k] = v
+		}
+	}
+	rawKey := strings.TrimSpace(req.APIKey)
+	hasExplicitKey := rawKey != "" && rawKey != "********"
+	if pid != "" {
+		cfgURL, cfgKey, cfgNPM, cfgHeaders := g.resolveEffectiveProviderConnection(pid, baseURL, npm)
+		if (baseURL == "" || (!hasExplicitKey && isDefaultOpenAIBaseURL(baseURL) && isCodexChatGPTBackendURL(cfgURL))) && cfgURL != "" {
+			baseURL = cfgURL
+		}
+		if npm == "" && cfgNPM != "" {
+			npm = cfgNPM
+		}
+		codexBackendMatch := isCodexChatGPTBackendURL(baseURL) && isCodexChatGPTBackendURL(cfgURL)
+		allowCfgHeaders := (!hasExplicitKey && codexBackendMatch) ||
+			(!isCodexChatGPTBackendURL(cfgURL) && g.isAuthorizedProviderBaseURL(pid, baseURL, cfgURL))
+		if allowCfgHeaders {
+			for hk, hv := range cfgHeaders {
+				exists := false
+				for existing := range headers {
+					if strings.EqualFold(existing, hk) {
+						exists = true
+						break
+					}
+				}
+				if !exists {
+					headers[hk] = hv
+				}
+			}
+		}
+		if !hasExplicitKey && codexBackendMatch && cfgKey != "" {
+			req.APIKey = cfgKey
+		}
+	}
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
 		writeJSON(w, http.StatusOK, fetchProviderModelsResponse{Error: "Base URL must start with http:// or https://"})
 		return
 	}
 
-	pid := strings.TrimSpace(req.ProviderID)
-	npm := strings.TrimSpace(req.NPM)
-	if npm == "" && pid != "" {
-		_, _, npm, _ = g.resolveProviderConnection(pid, baseURL, "")
-	}
 	proto := effectiveProviderProtocol(pid, npm, baseURL)
 	isAnthropic := proto == "anthropic"
 	isGoogle := proto == "google"
@@ -239,8 +275,11 @@ func (g *Service) handleFetchProviderModels(w http.ResponseWriter, r *http.Reque
 	}
 
 	trimmedBase := strings.TrimRight(baseURL, "/")
+	isCodexBackend := isCodexChatGPTBackendURL(trimmedBase)
 	var modelsURL string
-	if isGoogle {
+	if isCodexBackend {
+		modelsURL = buildCodexModelsEndpointURL(trimmedBase, headers["version"])
+	} else if isGoogle {
 		modelsURL = googleModelsBaseURL(trimmedBase)
 	} else if isAnthropic && !strings.HasSuffix(trimmedBase, "/v1") && !strings.HasSuffix(trimmedBase, "/models") {
 		modelsURL = trimmedBase + "/v1/models"
@@ -261,7 +300,7 @@ func (g *Service) handleFetchProviderModels(w http.ResponseWriter, r *http.Reque
 		outReq.Header.Set("Accept", "application/json")
 		outReq.Header.Set("Content-Type", "application/json")
 		hasCustomAuth := false
-		for k, v := range req.Headers {
+		for k, v := range headers {
 			k = strings.TrimSpace(k)
 			v = strings.TrimSpace(v)
 			if k != "" && v != "" {
@@ -305,7 +344,7 @@ func (g *Service) handleFetchProviderModels(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, fetchProviderModelsResponse{Error: redactSecretInText(err.Error(), apiKey)})
 		return
 	}
-	if !isGoogle && !isAnthropic && resp.StatusCode == http.StatusNotFound &&
+	if !isGoogle && !isAnthropic && !isCodexBackend && resp.StatusCode == http.StatusNotFound &&
 		!strings.HasSuffix(strings.ToLower(trimmedBase), "/v1") &&
 		!strings.HasSuffix(strings.ToLower(trimmedBase), "/models") {
 		if retryResp, retryBytes, retryErr := doFetch(trimmedBase+"/v1/models", false); retryErr == nil && retryResp != nil && retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
@@ -329,7 +368,13 @@ func (g *Service) handleFetchProviderModels(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	models := parseOpenAIModelsPayload(bodyBytes)
+	var models []fetchedModelItem
+	if isCodexBackend {
+		models = parseCodexFetchedModels(bodyBytes)
+	}
+	if len(models) == 0 {
+		models = parseOpenAIModelsPayload(bodyBytes)
+	}
 	writeJSON(w, http.StatusOK, fetchProviderModelsResponse{Models: models})
 }
 

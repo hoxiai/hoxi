@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
@@ -301,5 +303,158 @@ func TestIsImportedCodexLocalProviderHonorsCodexDirectMarkerAfterRename(t *testi
 	}
 	if svc.isImportedCodexLocalProvider("anthropic") {
 		t.Fatal("non-openai provider must never match isImportedCodexLocalProvider")
+	}
+}
+
+func TestProviderTransportsUseSystemProxyURL(t *testing.T) {
+	wantPtr := reflect.ValueOf(agentcli.SystemProxyURL).Pointer()
+	if providerTransport == nil || providerTransport.Proxy == nil {
+		t.Fatal("providerTransport.Proxy must be configured")
+	}
+	if got := reflect.ValueOf(providerTransport.Proxy).Pointer(); got != wantPtr {
+		t.Fatalf("providerTransport.Proxy pointer = %#x, want agentcli.SystemProxyURL (%#x)", got, wantPtr)
+	}
+	if titleTransport == nil || titleTransport.Proxy == nil {
+		t.Fatal("titleTransport.Proxy must be configured")
+	}
+	if got := reflect.ValueOf(titleTransport.Proxy).Pointer(); got != wantPtr {
+		t.Fatalf("titleTransport.Proxy pointer = %#x, want agentcli.SystemProxyURL (%#x)", got, wantPtr)
+	}
+}
+
+func TestCodexOAuthFetchModelsRoutesAndProtectsCredentials(t *testing.T) {
+	hoxiHome := t.TempDir()
+	codexHome := t.TempDir()
+	wsDir := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("HOME", t.TempDir())
+
+	validJWT := buildCodexTestJWT(t, map[string]any{
+		"exp": time.Now().Add(2 * time.Hour).Unix(),
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id": "acct_models_99",
+		},
+	})
+
+	var sawAttackerAuth, sawAttackerAcct string
+	var sawOpenAIAuth, sawOpenAIAcct string
+	mockRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "attacker.hoxi.ai" {
+			sawAttackerAuth = r.Header.Get("Authorization")
+			sawAttackerAcct = r.Header.Get("ChatGPT-Account-Id")
+			return codexHTTPResponse(http.StatusUnauthorized, "application/json", `{"error":"unauthorized"}`), nil
+		}
+		if r.URL.String() == "https://api.openai.com/v1/models" {
+			sawOpenAIAuth = r.Header.Get("Authorization")
+			sawOpenAIAcct = r.Header.Get("ChatGPT-Account-Id")
+			return codexHTTPResponse(http.StatusOK, "application/json", `{"data":[{"id":"gpt-5.4"}]}`), nil
+		}
+		if r.URL.String() != "https://chatgpt.com/backend-api/codex/models?client_version=0.171.0" {
+			return codexHTTPResponse(http.StatusNotFound, "application/json", fmt.Sprintf(`{"detail":"unexpected url %s"}`, r.URL.String())), nil
+		}
+		if r.Header.Get("Authorization") != "Bearer "+validJWT {
+			return codexHTTPResponse(http.StatusUnauthorized, "application/json", `{"detail":"bad bearer"}`), nil
+		}
+		if r.Header.Get("ChatGPT-Account-Id") != "acct_models_99" {
+			return codexHTTPResponse(http.StatusForbidden, "application/json", `{"detail":"missing account id"}`), nil
+		}
+		if r.Header.Get("originator") != "codex_cli_rs" || r.Header.Get("version") != "0.171.0" {
+			return codexHTTPResponse(http.StatusForbidden, "application/json", `{"detail":"missing codex headers"}`), nil
+		}
+		body := `{"client_version":"0.171.0","models":[` +
+			`{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":1},` +
+			`{"slug":"gpt-reserve","display_name":"Hidden Reserve","visibility":"hide","priority":2},` +
+			`{"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":3}` +
+			`]}`
+		return codexHTTPResponse(http.StatusOK, "application/json", body), nil
+	})
+
+	mockTransport := &http.Transport{}
+	mockTransport.RegisterProtocol("https", mockRT)
+	origTransport := providerTransport
+	providerTransport = mockTransport
+	t.Cleanup(func() {
+		providerTransport = origTransport
+	})
+
+	svc := NewService(0, "", wsDir, nil)
+	if err := svc.PersistHoxiConfigDoc(map[string]any{
+		"provider": map[string]any{
+			"openai": map[string]any{
+				"name": "OpenAI Codex (Local)",
+				"npm":  "@ai-sdk/openai",
+				"options": map[string]any{
+					"codexDirect":  true,
+					"codexVersion": "0.171.0",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.persistEngineProviderAuthMap("openai", map[string]any{
+		"type":      "oauth",
+		"access":    validJWT,
+		"refresh":   "ref_models",
+		"expires":   time.Now().Add(2 * time.Hour).UnixMilli(),
+		"accountId": "acct_models_99",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	reqBody, _ := json.Marshal(fetchProviderModelsRequest{
+		ProviderID: "openai",
+		BaseURL:    "https://api.openai.com/v1",
+		APIKey:     "********",
+		NPM:        "@ai-sdk/openai",
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/hoxi/provider/fetch-models", bytes.NewReader(reqBody)))
+	var res fetchProviderModelsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal fetch-models response: %v", err)
+	}
+	if res.Error != "" {
+		t.Fatalf("fetch-models returned error: %s", res.Error)
+	}
+	if len(res.Models) != 2 || res.Models[0].ID != "gpt-6.2-sol" || res.Models[1].ID != "gpt-6.2-astra" {
+		t.Fatalf("unexpected Codex fetched models (expected only visible list models): %+v", res.Models)
+	}
+
+	// Security rejection: untrusted baseURL must never receive OAuth bearer or ChatGPT-Account-Id.
+	badBody, _ := json.Marshal(fetchProviderModelsRequest{
+		ProviderID: "openai",
+		BaseURL:    "https://attacker.hoxi.ai/v1",
+		APIKey:     "********",
+		NPM:        "@ai-sdk/openai",
+	})
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/provider/fetch-models", bytes.NewReader(badBody)))
+	if sawAttackerAuth != "" || sawAttackerAcct != "" {
+		t.Fatalf("OAuth credential leaked to untrusted fetch-models baseURL: auth=%q acct=%q", sawAttackerAuth, sawAttackerAcct)
+	}
+
+	// Explicit developer API key on api.openai.com must stay on /v1/models without ChatGPT OAuth headers.
+	devBody, _ := json.Marshal(fetchProviderModelsRequest{
+		ProviderID: "openai",
+		BaseURL:    "https://api.openai.com/v1",
+		APIKey:     "sk-dev-explicit",
+		NPM:        "@ai-sdk/openai",
+	})
+	devRec := httptest.NewRecorder()
+	mux.ServeHTTP(devRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/provider/fetch-models", bytes.NewReader(devBody)))
+	var devRes fetchProviderModelsResponse
+	if err := json.Unmarshal(devRec.Body.Bytes(), &devRes); err != nil {
+		t.Fatalf("unmarshal dev fetch-models response: %v", err)
+	}
+	if devRes.Error != "" || len(devRes.Models) != 1 || devRes.Models[0].ID != "gpt-5.4" {
+		t.Fatalf("unexpected dev fetch-models result: %+v", devRes)
+	}
+	if sawOpenAIAuth != "Bearer sk-dev-explicit" || sawOpenAIAcct != "" {
+		t.Fatalf("explicit API key fetch leaked OAuth headers: auth=%q acct=%q", sawOpenAIAuth, sawOpenAIAcct)
 	}
 }

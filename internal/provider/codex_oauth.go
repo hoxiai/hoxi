@@ -441,6 +441,36 @@ func buildCodexModelsEndpointURL(trimmedBase, version string) string {
 	return u.String()
 }
 
+func parseCodexFetchedModels(raw []byte) []fetchedModelItem {
+	_, visible, _ := agentcli.ParseCodexCatalogJSON(raw)
+	if len(visible) == 0 {
+		return nil
+	}
+	out := make([]fetchedModelItem, 0, len(visible))
+	for _, spec := range visible {
+		id := strings.TrimSpace(spec.Slug)
+		if id == "" {
+			continue
+		}
+		name := strings.TrimSpace(spec.DisplayName)
+		if name == "" {
+			name = id
+		}
+		normalized := llm.NormalizeModelCapabilities(llm.ModelCapabilityInput{
+			ModelID: id,
+		})
+		out = append(out, fetchedModelItem{
+			ID:             id,
+			Name:           name,
+			Category:       inferModelCategory(id, "", ""),
+			Capabilities:   normalized.Capabilities,
+			ImageTranslate: normalized.ImageTranslate,
+			Slots:          llm.SlotsForCapabilities(normalized),
+		})
+	}
+	return out
+}
+
 func normalizeCodexBackendResponsesMap(payload map[string]any) {
 	llm.NormalizeCodexResponsesMap(payload)
 }
