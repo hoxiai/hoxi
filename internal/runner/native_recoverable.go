@@ -77,27 +77,33 @@ func (s *Service) nativeOnDemandSandboxProfile(sessionID, rootDir, command strin
 }
 
 func (s *Service) ensureCurrentTurnSnapshot(sessionID string) string {
-	rec, ok := s.store.Get(sessionID)
-	if !ok || strings.TrimSpace(rec.WorktreePath) == "" {
+	var (
+		hasWorktree bool
+		lastUserID  string
+		existing    string
+	)
+	if !s.store.VisitTurns(sessionID, func(rec SessionRecord) {
+		if strings.TrimSpace(rec.WorktreePath) == "" {
+			return
+		}
+		hasWorktree = true
+		for i := len(rec.Turns) - 1; i >= 0; i-- {
+			if rec.Turns[i].Info.Role == "user" {
+				lastUserID = strings.TrimSpace(rec.Turns[i].Info.ID)
+				break
+			}
+		}
+		if lastUserID != "" && rec.Snapshots != nil {
+			existing = strings.TrimSpace(rec.Snapshots[lastUserID])
+		}
+	}) || !hasWorktree || lastUserID == "" {
 		return ""
 	}
-	var lastUserID string
-	for i := len(rec.Turns) - 1; i >= 0; i-- {
-		if rec.Turns[i].Info.Role == "user" {
-			lastUserID = strings.TrimSpace(rec.Turns[i].Info.ID)
-			break
-		}
-	}
-	if lastUserID != "" && rec.Snapshots != nil {
-		if snap := strings.TrimSpace(rec.Snapshots[lastUserID]); snap != "" {
-			return snap
-		}
-	}
-	if lastUserID == "" {
-		return ""
+	if existing != "" {
+		return existing
 	}
 	s.recordTurnSnapshot(sessionID, lastUserID)
-	if updated, ok := s.store.Get(sessionID); ok && updated.Snapshots != nil {
+	if updated, ok := s.store.Meta(sessionID); ok && updated.Snapshots != nil {
 		return strings.TrimSpace(updated.Snapshots[lastUserID])
 	}
 	return ""

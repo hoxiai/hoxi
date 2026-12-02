@@ -24,6 +24,39 @@ import { locale, t } from "../i18n";
 
 const [computerGrantRevision, setComputerGrantRevision] = createSignal(0);
 
+export function notifyComputerActivity(): void {
+  setComputerGrantRevision((v) => v + 1);
+}
+
+function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.scope.sessionID !== y.scope.sessionID ||
+      x.scope.directory !== y.scope.directory ||
+      x.app.id !== y.app.id ||
+      x.app.name !== y.app.name ||
+      x.paused !== y.paused ||
+      x.active !== y.active ||
+      x.autoApprove !== y.autoApprove ||
+      x.executionMode !== y.executionMode ||
+      x.yieldToUser !== y.yieldToUser ||
+      x.inFlight !== y.inFlight ||
+      x.inFlightAction !== y.inFlightAction ||
+      x.yieldingToUser !== y.yieldingToUser ||
+      x.lastAction !== y.lastAction ||
+      x.lastActionAt !== y.lastActionAt ||
+      x.lastDispatchTier !== y.lastDispatchTier
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function stopAllComputerControl(): Promise<void> {
   await computerAPI.stop(AbortSignal.timeout(5000));
   setComputerGrantRevision((v) => v + 1);
@@ -42,9 +75,15 @@ export async function pauseComputerGrant(scope: ComputerScope, paused: boolean):
 export function createActiveComputerGrantsMonitor() {
   const [grants, setGrants] = createSignal<ComputerGrant[]>([]);
   const [disabled, setDisabled] = createSignal(false);
+  const hasAnyBusySession = createMemo(() =>
+    Object.values(workspace.statusBySession).some(
+      (st) => st?.type === "busy" || st?.type === "retry"
+    )
+  );
 
   createEffect(() => {
     computerGrantRevision();
+    const anyBusy = hasAnyBusySession();
     if (disabled()) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -59,24 +98,31 @@ export function createActiveComputerGrantsMonitor() {
     async function poll() {
       if (!active || abort.signal.aborted) return;
       if (typeof document !== "undefined" && document.hidden) {
-        schedule(3000);
         return;
       }
       try {
         const res = await computerAPI.active(abort.signal);
         if (!active || abort.signal.aborted) return;
         const list = Array.isArray(res.grants) ? res.grants : [];
-        setGrants(list);
-        schedule(list.length > 0 ? 900 : 3000);
+        if (!areComputerGrantsEqual(untrack(grants), list)) {
+          setGrants(list);
+        }
+        if (list.length > 0) {
+          schedule(900);
+        } else if (anyBusy) {
+          schedule(4000);
+        }
       } catch (err) {
         if (!active || abort.signal.aborted) return;
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("403") || msg.includes("computer_use_is_desktop_only") || msg.includes("computer_ui_origin_required")) {
-          setGrants([]);
+          if (untrack(grants).length > 0) setGrants([]);
           setDisabled(true);
           return;
         }
-        schedule(4000);
+        if (untrack(grants).length > 0 || anyBusy) {
+          schedule(4000);
+        }
       }
     }
 

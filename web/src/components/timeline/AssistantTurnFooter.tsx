@@ -202,7 +202,9 @@ export function AssistantTurnFooter(props: {
         cost,
         serviceTier,
         finalText: textChunks.join("\n\n").trim() || fallbackReasoningText(),
-        changedFiles: collectCycleChangedFiles(cycleTurns, props.info.sessionID),
+        changedFiles: collectCycleChangedFiles(cycleTurns, props.info.sessionID, {
+          trackSessionDiffs: isLatestExchange(),
+        }),
         revertMessageID,
       };
     }
@@ -230,7 +232,8 @@ export function AssistantTurnFooter(props: {
       finalText: texts || fallbackReasoningText(),
       changedFiles: collectCycleChangedFiles(
         [{ info: props.info, parts: props.parts }],
-        props.info.sessionID
+        props.info.sessionID,
+        { trackSessionDiffs: isLatestExchange() }
       ),
       revertMessageID: props.info.id,
     };

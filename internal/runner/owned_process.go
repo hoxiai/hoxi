@@ -43,9 +43,10 @@ func (s *Service) noteOpenCodeShellEvent(rec SessionRecord, evt SSEEvent) {
 		return
 	}
 	state, _ := part["state"].(map[string]interface{})
-	if state == nil || firstString(state["status"]) != "running" {
+	if state == nil {
 		return
 	}
+	status := firstString(state["status"])
 	engineSID, callID := firstString(part["sessionID"]), firstString(part["callID"])
 	if engineSID == "" || callID == "" {
 		return
@@ -57,6 +58,13 @@ func (s *Service) noteOpenCodeShellEvent(rec SessionRecord, evt SSEEvent) {
 		if ap == nil || !ap.isOpenCodeChild(engineSID) {
 			return
 		}
+	}
+	if status == "completed" || status == "error" {
+		s.ownedProcs.CancelWatch(rec.ID, callID)
+		return
+	}
+	if status != "running" {
+		return
 	}
 	marker := openCodeStopMarker(engineSID, callID)
 	u, err := url.Parse(strings.TrimSpace(s.openCode.BaseURL()))
@@ -89,10 +97,17 @@ func (s *Service) noteRuntimeShellEvent(sessionID string, evt SSEEvent) {
 		return
 	}
 	part, ok := evt.Properties["part"].(MessagePart)
-	if !ok || part.Type != "tool" || part.State == nil || part.State.Status != "running" || part.CallID == "" {
+	if !ok || part.Type != "tool" || part.State == nil || part.CallID == "" {
 		return
 	}
 	if !bashToolNames[strings.ToLower(strings.TrimSpace(part.Tool))] {
+		return
+	}
+	if part.State.Status == "completed" || part.State.Status == "error" {
+		s.ownedProcs.CancelWatch(sessionID, part.CallID)
+		return
+	}
+	if part.State.Status != "running" {
 		return
 	}
 	s.mu.Lock()
@@ -152,10 +167,16 @@ func (s *Service) runtimeRootPID(sessionID string) int {
 	s.mu.Lock()
 	ap := s.procs[sessionID]
 	s.mu.Unlock()
-	if ap == nil || ap.cmd == nil || ap.cmd.Process == nil {
+	if ap == nil {
 		return 0
 	}
-	return ap.cmd.Process.Pid
+	ap.mu.Lock()
+	var pid int
+	if ap.cmd != nil && ap.cmd.Process != nil {
+		pid = ap.cmd.Process.Pid
+	}
+	ap.mu.Unlock()
+	return pid
 }
 
 func (s *Service) ownedProcessVerifier(sessionID string) func(processControlTarget) bool {

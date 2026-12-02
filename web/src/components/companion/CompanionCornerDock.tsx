@@ -111,8 +111,10 @@ async function rasterizeHostToPngDataUrl(hostEl: HTMLElement | undefined): Promi
 export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) {
   const [clockTick, setClockTick] = createSignal(Date.now());
   let offscreenSvgHostRef: HTMLDivElement | undefined;
+  const isCompanionVisible = () => Boolean(companionState.enabled && companionState.showCornerDock);
 
   createEffect(() => {
+    if (!isCompanionVisible()) return;
     const pokeAt = companionState.lastPokeAt;
     const activeSid = workspace.activeSessionID;
     const finishedAt = activeSid ? workspace.sessionFinishedAt[activeSid] || 0 : 0;
@@ -128,32 +130,63 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
     onCleanup(() => clearTimeout(timer));
   });
 
-  const snap = createMemo(() => deriveCompanionSnapshot(clockTick()));
-  const badge = createMemo(() => resolveCompanionMoodBadge(snap()));
-  const dialogue = createMemo(() =>
-    resolveCompanionDialogue(snap(), appSettings.colorScheme)
-  );
+  const snap = createMemo(() => (isCompanionVisible() ? deriveCompanionSnapshot(clockTick()) : null));
+  const badge = createMemo(() => {
+    const cur = snap();
+    return cur ? resolveCompanionMoodBadge(cur) : { label: "", tone: "muted" as const };
+  });
+  const dialogue = createMemo(() => {
+    const cur = snap();
+    return cur ? resolveCompanionDialogue(cur, appSettings.colorScheme) : "";
+  });
 
-  const isUrgentGate = () =>
-    snap().mood === "gate-danger" || snap().mood === "gate-approval";
+  const isUrgentGate = () => {
+    const mood = snap()?.mood;
+    return mood === "gate-danger" || mood === "gate-approval";
+  };
 
   const shouldShowBubble = () => {
-    if (!companionState.showSpeechBubble) return false;
+    const cur = snap();
+    if (!cur || !companionState.showSpeechBubble) return false;
     if (isUrgentGate()) return true;
-    if (snap().mood !== "idle") return true;
-    return snap().isPoked;
+    if (cur.mood !== "idle") return true;
+    return cur.isPoked;
   };
 
   // Sync live state & standee art to the native floating desktop pet outside the window.
+  // When hidden/disabled, emit a single `{ visible: false }` sync without scanning
+  // transcripts or forcing `getComputedStyle`.
   createEffect(() => {
-    const visible = Boolean(companionState.enabled && companionState.showCornerDock);
+    const visible = isCompanionVisible();
+    if (!visible) {
+      void syncCompanionToDesktopHost(
+        {
+          visible: false,
+          minimized: false,
+          darkTheme: false,
+          persona: "hoxi-chan",
+          personaName: "",
+          mood: "idle",
+          badgeLabel: "",
+          levelText: "",
+          dialogue: "",
+          showBubble: false,
+          targetSessionID: "",
+          accentHex: "#2563eb",
+          avatarKey: "",
+        },
+        async () => ""
+      );
+      return;
+    }
+    const curSnap = snap();
+    if (!curSnap) return;
     const minimized = Boolean(companionState.minimized);
     const darkTheme = workspace.theme === "dark";
     const scheme = appSettings.colorScheme;
     const persona = companionState.persona;
     const customObjUrl = companionState.customAvatarObjectUrl;
     const customDataUrl = companionState.customAvatarDataUrl;
-    const curSnap = snap();
     const curBadge = badge().label;
     const curName = resolveCompanionPersonaName(persona);
     const bubbleOn = shouldShowBubble();
@@ -162,11 +195,9 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
     const accentHex = readThemeCssVar("--accent-primary", "#2563eb");
 
     const useCustomArt = persona === "custom" && Boolean(customDataUrl || customObjUrl);
-    const avatarKey = !visible
-      ? ""
-      : useCustomArt
-        ? `custom:${customObjUrl || "stored"}:${customDataUrl.length}`
-        : `svg:${persona}:${curSnap.mood}:${scheme}:${darkTheme ? "dark" : "light"}`;
+    const avatarKey = useCustomArt
+      ? `custom:${customObjUrl || "stored"}:${customDataUrl.length}`
+      : `svg:${persona}:${curSnap.mood}:${scheme}:${darkTheme ? "dark" : "light"}`;
 
     void syncCompanionToDesktopHost(
       {
@@ -219,7 +250,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
 
   const onAvatarActivate = () => {
     if (isUrgentGate()) {
-      const target = snap().targetSessionID;
+      const target = snap()?.targetSessionID;
       focusFirstAttentionSession(target || undefined);
       return;
     }
@@ -237,7 +268,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
         >
           <CompanionAvatar
             persona={companionState.persona}
-            mood={snap().mood}
+            mood={snap()?.mood ?? "idle"}
             size="stage"
             static
           />
@@ -258,7 +289,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
               >
                 <CompanionAvatar
                   persona={companionState.persona}
-                  mood={snap().mood}
+                  mood={snap()?.mood ?? "idle"}
                   customUrl={companionState.customAvatarObjectUrl}
                   size="mini"
                 />
@@ -270,9 +301,9 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
                 type="button"
                 onClick={onAvatarActivate}
                 class={`pointer-events-auto hoxi-companion-glass w-max max-w-[272px] rounded-2xl px-3.5 py-2.5 text-left text-[12px] leading-snug transition-all cursor-pointer ${
-                  snap().mood === "gate-danger"
+                  snap()?.mood === "gate-danger"
                     ? "border-[var(--danger-border)] text-[var(--danger-text)]"
-                    : snap().mood === "gate-approval"
+                    : snap()?.mood === "gate-approval"
                       ? "border-[var(--warn-border)] text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)]"
                 }`}
@@ -291,7 +322,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
 
             <div
               class={`pointer-events-auto group/dock hoxi-companion-glass relative flex w-max max-w-[272px] items-center gap-2.5 rounded-2xl p-1.5 pr-3 ${
-                snap().mood === "gate-danger" ? "border-[var(--danger-border)]" : ""
+                snap()?.mood === "gate-danger" ? "border-[var(--danger-border)]" : ""
               }`}
             >
               <button
@@ -306,7 +337,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
               >
                 <CompanionAvatar
                   persona={companionState.persona}
-                  mood={snap().mood}
+                  mood={snap()?.mood ?? "idle"}
                   customUrl={companionState.customAvatarObjectUrl}
                   size="dock"
                 />
@@ -314,7 +345,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
 
               <div class="min-w-0 pr-1">
                 <div class="flex items-center gap-1.5 whitespace-nowrap">
-                  <Show when={snap().mood === "gate-danger"}>
+                  <Show when={snap()?.mood === "gate-danger"}>
                     <ShieldAlert size={12} class="shrink-0 text-[var(--danger-text)] animate-pulse" />
                   </Show>
                   <span class="truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
@@ -322,7 +353,7 @@ export default function CompanionCornerDock(props: { hiddenByStage?: boolean }) 
                   </span>
                 </div>
                 <div class="font-mono text-[10.5px] text-[var(--text-muted)] whitespace-nowrap">
-                  {t("companion.levelBadge", { level: snap().tokenLevel })}
+                  {t("companion.levelBadge", { level: snap()?.tokenLevel ?? 1 })}
                 </div>
               </div>
 

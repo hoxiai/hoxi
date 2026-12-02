@@ -37,7 +37,7 @@ import { extractToolErrorBadge, extractToolErrorText } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
 import {
   extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveToolArgPills,
-  resolveToolFileDiagnostics, resolveToolFileDiff, resolveToolFileDiffs,
+  resolveToolFileDiagnostics, resolveToolFileDiffs,
   resolveToolTodoItems,
 } from "./tool-card-state";
 import { formatElapsedSeconds, startAdaptiveElapsedTimer } from "./duration-label";
@@ -197,10 +197,10 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
     const now = s.time.start + elapsed() * 1000;
     return Math.max(0, Math.floor((now - last) / 1000));
   });
-  const fileDiff = createMemo(() => resolveToolFileDiff(props.part, isEdit(), targetFile() || ""));
   const fileDiffs = createMemo(() =>
     resolveToolFileDiffs(props.part, isEdit(), targetFile() || "")
   );
+  const fileDiff = createMemo(() => fileDiffs()[0]);
   const totalDiffStats = createMemo(() => {
     if (isTask()) return subagentTelemetry().diffStats;
     const list = fileDiffs();

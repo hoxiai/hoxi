@@ -48,12 +48,13 @@ type Service struct {
 	inFlightCLIStatus *cliStatusCall
 	previewCache      map[string]cachedHandoffPreview
 
-	credSyncMu       sync.Mutex
-	credSyncStarted  bool
-	credSyncCancel   context.CancelFunc
-	credSyncStop     chan struct{}
-	credSyncDone     chan struct{}
-	codexAuthApplied string
+	credSyncMu           sync.Mutex
+	credSyncStarted      bool
+	credSyncCancel       context.CancelFunc
+	credSyncStop         chan struct{}
+	credSyncDone         chan struct{}
+	codexAuthFileApplied string
+	codexAuthApplied     string
 
 	nativeMatMu        sync.RWMutex
 	nativeMaterializer NativeSessionMaterializer
@@ -215,18 +216,25 @@ func (g *Service) syncCodexCredential() {
 		return
 	}
 	g.credSyncMu.Lock()
-	unchanged := fingerprint == g.codexAuthApplied
+	engineApplied := fingerprint == g.codexAuthApplied
+	fileApplied := fingerprint == g.codexAuthFileApplied
 	g.credSyncMu.Unlock()
-	if unchanged {
+	if engineApplied {
 		return
 	}
 	if isEngineOAuthNewer(readEngineOpenCodeAuthEntry("openai"), body) {
 		g.credSyncMu.Lock()
+		g.codexAuthFileApplied = fingerprint
 		g.codexAuthApplied = fingerprint
 		g.credSyncMu.Unlock()
 		return
 	}
-	g.mergeOpenCodeEngineAuthFile(map[string]interface{}{"openai": body})
+	if !fileApplied {
+		g.mergeOpenCodeEngineAuthFile(map[string]interface{}{"openai": body})
+		g.credSyncMu.Lock()
+		g.codexAuthFileApplied = fingerprint
+		g.credSyncMu.Unlock()
+	}
 	if g.pushCodexEngineAuth(body, 5*time.Second) {
 		g.credSyncMu.Lock()
 		g.codexAuthApplied = fingerprint
@@ -242,6 +250,7 @@ func (g *Service) NotifyProviderDisconnected(providerID string) {
 	}
 	if strings.TrimSpace(providerID) == "openai" {
 		g.credSyncMu.Lock()
+		g.codexAuthFileApplied = ""
 		g.codexAuthApplied = ""
 		g.credSyncMu.Unlock()
 	}

@@ -1,4 +1,6 @@
 // web/src/components/timeline/tool-card-state.ts
+import { untrack } from "solid-js";
+import { unwrap } from "solid-js/store";
 import type { MessagePart, SnapshotFileDiff } from "../../services/sse-types";
 import {
   ensureChildSubagentSessionLoaded,
@@ -23,7 +25,11 @@ import {
   type DiagnosticItem,
   type ToolPart,
 } from "./tool-card-helpers";
-import { mergeCycleFileDiff, type TrackedFileDiff } from "./diff-line-counts";
+import {
+  accumulateCycleFileDiff,
+  finalizeCycleFileDiff,
+  type TrackedFileDiff,
+} from "./diff-line-counts";
 
 export function normalizeWorkspaceRelPath(raw: string): string {
   let trimmed = (raw || "").trim();
@@ -361,7 +367,7 @@ export function extractTargetFiles(part: ToolPart): string[] {
     (v): v is string => typeof v === "string" && v.length > 0
   );
   if (patchText) {
-    for (const d of parseApplyPatchText(patchText, part.sessionID)) {
+    for (const d of parseApplyPatchText(patchText)) {
       add(d.file);
     }
   }
@@ -488,16 +494,24 @@ export function isRealFileDiff(d: SnapshotFileDiff | undefined): boolean {
   return false;
 }
 
+function maybeUntrack<T>(track: boolean, fn: () => T): T {
+  return track ? fn() : untrack(fn);
+}
+
 function resolveToolFileDiffsTracked(
   part: ToolPart,
   isEdit: boolean,
   primaryFile: string,
-  fallbackSessionID?: string
+  fallbackSessionID?: string,
+  trackSessionDiffs = true
 ): TrackedFileDiff[] {
   if (!isEdit || part.state.status === "error") return [];
   const state = part.state;
+  const rawState = unwrap(state) as object;
   const meta = state.status !== "pending" ? state.metadata : undefined;
   const diffSessionID = fallbackSessionID || part.sessionID;
+  const enrich = (entry: SnapshotFileDiff) => maybeUntrack(trackSessionDiffs, () => enrichToolDiffMeta(entry, diffSessionID));
+  const matchDiff = (file: string) => maybeUntrack(trackSessionDiffs, () => matchSessionDiff(diffSessionID, file));
 
   // 1. Multi-file metadata from OpenCode / native `apply_patch` (`metadata.files`)
   if (Array.isArray(meta?.files) && meta.files.length > 0) {
@@ -532,13 +546,13 @@ function resolveToolFileDiffsTracked(
           deletions: typeof item.deletions === "number" ? item.deletions : counts.deletions,
         };
         if (isRealFileDiff(entry)) {
-          list.push({ diff: enrichToolDiffMeta(entry, diffSessionID), fullSnapshot: before !== undefined && after !== undefined });
+          list.push({ diff: enrich(entry), fullSnapshot: before !== undefined && after !== undefined, firstState: rawState, lastState: rawState });
         }
         continue;
       }
-      const sessionDiff = matchSessionDiff(diffSessionID, file);
+      const sessionDiff = matchDiff(file);
       if (sessionDiff && isRealFileDiff(sessionDiff)) {
-        list.push({ diff: sessionDiff, fullSnapshot: false });
+        list.push({ diff: sessionDiff, fullSnapshot: false, firstState: rawState, lastState: rawState });
       }
     }
     if (list.length > 0) return list;
@@ -550,8 +564,10 @@ function resolveToolFileDiffsTracked(
     (v): v is string => typeof v === "string" && v.length > 0
   );
   if (rawPatchInput && (typeof input.patchText === "string" || (part.tool || "").toLowerCase() === "apply_patch")) {
-    const parsed = parseApplyPatchText(rawPatchInput, diffSessionID).filter(isRealFileDiff);
-    if (parsed.length > 0) return parsed.map((diff) => ({ diff, fullSnapshot: false }));
+    const parsed = (trackSessionDiffs
+      ? parseApplyPatchText(rawPatchInput, diffSessionID)
+      : untrack(() => parseApplyPatchText(rawPatchInput, diffSessionID))).filter(isRealFileDiff);
+    if (parsed.length > 0) return parsed.map((diff) => ({ diff, fullSnapshot: false, firstState: rawState, lastState: rawState }));
   }
 
   // 3. Single file `edit` / `multiedit` / `write` / `patch` / `replace_file_content` / `write_to_file`
@@ -610,11 +626,11 @@ function resolveToolFileDiffsTracked(
       deletions: meta?.filediff?.deletions ?? counts.deletions,
     };
     const fullSnapshot = metaBefore !== undefined && metaAfter !== undefined;
-    return isRealFileDiff(entry) ? [{ diff: enrichToolDiffMeta(entry, diffSessionID), fullSnapshot }] : [];
+    return isRealFileDiff(entry) ? [{ diff: enrich(entry), fullSnapshot, firstState: rawState, lastState: rawState }] : [];
   }
 
-  const sessionDiff = matchSessionDiff(diffSessionID, file);
-  return sessionDiff && isRealFileDiff(sessionDiff) ? [{ diff: sessionDiff, fullSnapshot: false }] : [];
+  const sessionDiff = matchDiff(file);
+  return sessionDiff && isRealFileDiff(sessionDiff) ? [{ diff: sessionDiff, fullSnapshot: false, firstState: rawState, lastState: rawState }] : [];
 }
 
 export function resolveToolFileDiffs(
@@ -663,29 +679,22 @@ export function resolveToolFileDiagnostics(
 export function collectCycleChangedFiles(
   cycleTurns: MessageTurn[],
   sessionID: string,
-  options: { includeScratch?: boolean } = {}
+  options: { includeScratch?: boolean; trackSessionDiffs?: boolean } = {}
 ): SnapshotFileDiff[] {
   const byFile = new Map<string, TrackedFileDiff>();
   const patchFiles: string[] = [];
-
+  const trackDiffs = options.trackSessionDiffs !== false;
   const recordDiff = (tracked: TrackedFileDiff) => {
     const norm = normalizeWorkspaceRelPath(tracked.diff.file);
-    if (!norm) return;
-    if (!options.includeScratch && isSessionScratchFile(norm, sessionID)) return;
-    const candidate = enrichToolDiffMeta({ ...tracked.diff, file: norm }, sessionID);
+    if (!norm || (!options.includeScratch && isSessionScratchFile(norm, sessionID))) return;
+    const candidate = maybeUntrack(trackDiffs, () => enrichToolDiffMeta({ ...tracked.diff, file: norm }, sessionID));
     if (!isRealFileDiff(candidate)) return;
-    const next: TrackedFileDiff = { diff: candidate, fullSnapshot: tracked.fullSnapshot };
+    const next: TrackedFileDiff = { ...tracked, diff: candidate };
     const prev = byFile.get(norm);
-    if (!prev) {
-      byFile.set(norm, next);
-      return;
-    }
-    const merged = mergeCycleFileDiff(prev, next);
-    if (!merged) {
-      byFile.delete(norm);
-      return;
-    }
-    byFile.set(norm, merged);
+    if (!prev) { byFile.set(norm, next); return; }
+    const merged = accumulateCycleFileDiff(prev, next);
+    if (!merged) byFile.delete(norm);
+    else byFile.set(norm, merged);
   };
 
   const visitedSessions = new Set<string>([sessionID]);
@@ -696,23 +705,14 @@ export function collectCycleChangedFiles(
           const childID = extractChildSubagentSessionId(p);
           if (childID && !visitedSessions.has(childID)) {
             visitedSessions.add(childID);
-            ensureChildSubagentSessionLoaded(
-              childID,
-              ownerSessionID,
-              p.state.status === "completed" || p.state.status === "error"
-            );
-            const childTurns = workspace.messagesBySession[childID] ?? [];
-            for (const ct of childTurns) scanParts(ct.parts, childID);
+            ensureChildSubagentSessionLoaded(childID, ownerSessionID, p.state.status === "completed" || p.state.status === "error");
+            for (const ct of workspace.messagesBySession[childID] ?? []) scanParts(ct.parts, childID);
           }
           continue;
         }
-        if (p.state.status !== "completed") continue;
-        if (isEditingTool(p.tool)) {
-          const primary = extractTargetFile(p) || "";
-          for (const d of resolveToolFileDiffsTracked(p, true, primary, sessionID)) {
-            recordDiff(d);
-          }
-        }
+        if (p.state.status !== "completed" || !isEditingTool(p.tool)) continue;
+        const primary = extractTargetFile(p) || "";
+        for (const d of resolveToolFileDiffsTracked(p, true, primary, sessionID, trackDiffs)) recordDiff(d);
       } else if (p.type === "patch" && Array.isArray(p.files)) {
         for (const rawFile of p.files) {
           const norm = normalizeWorkspaceRelPath(rawFile);
@@ -721,24 +721,21 @@ export function collectCycleChangedFiles(
       }
     }
   };
-
-  for (const step of cycleTurns) {
-    scanParts(step.parts, sessionID);
-  }
+  for (const step of cycleTurns) scanParts(step.parts, sessionID);
 
   // OpenCode `patch` parts snapshot the entire working tree, which in shared `local`
   // directories includes unrelated workspace changes. Only fall back to `patch` parts
   // when running in an isolated worktree and no editing tool parts were recorded.
-  if (byFile.size === 0 && patchFiles.length > 0 && workspace.worktreeBySession[sessionID]?.isolated) {
+  const isIsolated = maybeUntrack(trackDiffs, () => workspace.worktreeBySession[sessionID]?.isolated);
+  if (byFile.size === 0 && patchFiles.length > 0 && isIsolated) {
     for (const norm of patchFiles) {
-      const fromSession = matchSessionDiff(sessionID, norm);
+      const fromSession = maybeUntrack(trackDiffs, () => matchSessionDiff(sessionID, norm));
       if (fromSession && isRealFileDiff(fromSession)) {
         byFile.set(norm, { diff: { ...fromSession, file: norm }, fullSnapshot: false });
       }
     }
   }
-
-  return Array.from(byFile.values(), (entry) => entry.diff).filter(isRealFileDiff);
+  return Array.from(byFile.values(), (entry) => finalizeCycleFileDiff(entry).diff).filter(isRealFileDiff);
 }
 
 /**

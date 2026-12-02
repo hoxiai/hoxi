@@ -50,11 +50,9 @@ export default function MarkdownView(props: {
   const parseIncremental = createIncrementalMarkdownParser();
   const canAnimate = typeof requestAnimationFrame === "function";
   // While streaming, a table row is revealed only once its whole line has arrived.
-  const revealable = (content: string | undefined, streaming: boolean) => {
-    const text = (content || "").replace(/\r\n/g, "\n");
-    return streaming ? holdIncompleteTableRows(text) : text;
-  };
-  const initial = revealable(props.content, Boolean(props.streaming));
+  const revealableNormalized = (text: string, streaming: boolean) =>
+    streaming ? holdIncompleteTableRows(text) : text;
+  const initial = revealableNormalized((props.content || "").replace(/\r\n/g, "\n"), Boolean(props.streaming));
   const replay =
     Boolean(props.streaming) &&
     canAnimate &&
@@ -115,7 +113,7 @@ export default function MarkdownView(props: {
   createEffect(() => {
     const streaming = Boolean(props.streaming);
     const rawText = (props.content || "").replace(/\r\n/g, "\n");
-    let next = revealable(props.content, streaming);
+    let next = revealableNormalized(rawText, streaming);
     // Never let a transient table-row hold shrink the pacer target while raw
     // content is still growing; shrinking would reset the pacer and flash.
     if (

@@ -454,13 +454,20 @@ func sessionTurnsNeedReply(turns []MessageTurn) bool {
 }
 
 func (s *Service) evaluateAwaitingReplyLockedState(sessionID string) (SessionInfo, bool) {
-	rec, ok := s.store.Get(sessionID)
+	meta, ok := s.store.Meta(sessionID)
 	if !ok {
 		return SessionInfo{}, false
 	}
 	next := false
-	if !rec.Subagent && rec.ParentID == "" && rec.ArchivedAt == 0 {
-		next = sessionTurnsNeedReply(rec.Turns)
+	if !meta.Subagent && meta.ParentID == "" && meta.ArchivedAt == 0 {
+		found := s.store.VisitTurns(sessionID, func(rec SessionRecord) {
+			if !rec.Subagent && rec.ParentID == "" && rec.ArchivedAt == 0 {
+				next = sessionTurnsNeedReply(rec.Turns)
+			}
+		})
+		if !found {
+			return SessionInfo{}, false
+		}
 	}
 	updated, found, changed, err := s.store.SetAwaitingReply(sessionID, next)
 	if err != nil || !found || !changed {

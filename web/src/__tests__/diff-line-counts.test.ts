@@ -1,4 +1,5 @@
 // web/src/__tests__/diff-line-counts.test.ts
+import { createMemo, createRoot } from "solid-js";
 import { countNetTextDiffLines } from "../components/timeline/diff-line-counts";
 import {
   collectCycleChangedFiles,
@@ -8,6 +9,7 @@ import type { MessagePart } from "../services/sse-types";
 import {
   collectSessionTouchedPaths,
   filterLocalSessionDiffsByTurns,
+  setWorkspace,
   type MessageTurn,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
@@ -301,5 +303,46 @@ describe("collectCycleChangedFiles net diff merging", () => {
       "/repo"
     );
     assertDeepEqual(filtered.map((d) => d.file), ["src/new.ts"]);
+  });
+
+  it("defers contiguous net diff to finalization and skips live diff subscriptions when trackSessionDiffs is false", () => {
+    const b0 = "line 1\nline 2\nline 3\n";
+    const b1 = "line 1\nline 2a\nline 3\n";
+    const b2 = "line 1\nline 2b\nline 3\nline 4\n";
+    const b3 = "line 1\nline 2c\nline 3\nline 4\n";
+    const turns: MessageTurn[] = [
+      {
+        info: { id: "msg_hist_1", sessionID: sid, role: "assistant", time: { created: 1, completed: 2 } },
+        parts: [
+          nativeEditPart("he1", "src/multi.ts", b0, b1, 1, 1),
+          nativeEditPart("he2", "src/multi.ts", b1, b2, 2, 1),
+          nativeEditPart("he3", "src/multi.ts", b2, b3, 1, 1),
+        ],
+      },
+    ];
+    let runs = 0;
+    createRoot((dispose) => {
+      try {
+        const memo = createMemo(() => {
+          runs++;
+          return collectCycleChangedFiles(turns, sid, { trackSessionDiffs: false });
+        });
+        const initial = memo();
+        assertEqual(runs, 1);
+        assertDeepEqual(
+          initial.map((d) => ({ file: d.file, additions: d.additions, deletions: d.deletions })),
+          [{ file: "src/multi.ts", additions: 2, deletions: 1 }]
+        );
+        // Subsequent session/worktree diff refreshes must NOT re-evaluate historical turns.
+        setWorkspace("diffsBySession", sid, [{ file: "src/other.ts", additions: 9, deletions: 0 }]);
+        setWorkspace("worktreeDiffsBySession", sid, [{ file: "src/other.ts", additions: 9, deletions: 0 }]);
+        assertEqual(memo().length, 1);
+        assertEqual(runs, 1);
+      } finally {
+        setWorkspace("diffsBySession", sid, []);
+        setWorkspace("worktreeDiffsBySession", sid, []);
+        dispose();
+      }
+    });
   });
 });

@@ -42,7 +42,7 @@ export function formatSessionNavTime(ts?: number, now = Date.now()): string {
 
 let sharedNowSignal: (() => number) | null = null;
 
-export function useNowTicker(intervalMs = 30000): () => number {
+export function useNowTicker(intervalMs = 300_000): () => number {
   if (sharedNowSignal) return sharedNowSignal;
   const [now, setNow] = createSignal(Date.now());
   if (typeof window !== "undefined") {

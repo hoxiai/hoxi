@@ -72,6 +72,26 @@ func TestOwnedProcessForgottenScanCannotRestoreOwnership(t *testing.T) {
 	}
 }
 
+func TestOwnedProcessCancelWatchStopsPendingScanImmediately(t *testing.T) {
+	l := NewOwnedLedger()
+	watch := l.StartWatch("ses_cancel", "call_1")
+	other := l.StartWatch("ses_cancel", "call_2")
+	if watch == nil || other == nil {
+		t.Fatal("expected watches to start")
+	}
+	defer l.EndWatch("ses_cancel", "call_2", other)
+
+	l.CancelWatch("ses_cancel", "call_1")
+	if watch.Wait(time.Second) {
+		t.Fatal("cancelled watch must return false immediately")
+	}
+	select {
+	case <-other.Done():
+		t.Fatal("CancelWatch must only cancel the matching callID")
+	default:
+	}
+}
+
 func TestOwnedProcessWindowsPIDLedgerVerifiesCreationTimeAndRejectsReuseAndOrphans(t *testing.T) {
 	l := NewOwnedLedger()
 	watchA := l.StartWatch("ses_win_a", "call_1")

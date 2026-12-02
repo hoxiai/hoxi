@@ -92,6 +92,21 @@ func (l *OwnedLedger) EndWatch(sessionID, callID string, watch *OwnedWatch) {
 	l.mu.Unlock()
 }
 
+// CancelWatch stops an active process-scan watch for a completed tool call so
+// finished short-lived commands do not keep polling `ps`.
+func (l *OwnedLedger) CancelWatch(sessionID, callID string) {
+	if l == nil || sessionID == "" || callID == "" {
+		return
+	}
+	key := sessionID + "\x00" + callID
+	l.mu.Lock()
+	if watch := l.watching[key]; watch != nil {
+		close(watch.done)
+		delete(l.watching, key)
+	}
+	l.mu.Unlock()
+}
+
 func (l *OwnedLedger) Forget(sessionID string) {
 	if l == nil || sessionID == "" {
 		return

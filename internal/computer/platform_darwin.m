@@ -374,8 +374,10 @@ static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *
  @synchronized(self) {
   if (self.data) return;
   CIImage *image = [CIImage imageWithCVPixelBuffer:pixel];
-  CIContext *ctx = [CIContext contextWithOptions:nil];
-  CGImageRef cg = [ctx createCGImage:image fromRect:image.extent];
+  static CIContext *sharedCtx = nil;
+  static dispatch_once_t ctxOnce;
+  dispatch_once(&ctxOnce, ^{ sharedCtx = [CIContext contextWithOptions:nil]; });
+  CGImageRef cg = [sharedCtx createCGImage:image fromRect:image.extent];
   if (!cg) return;
   NSMutableData *data = [NSMutableData data];
   CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);

@@ -15,6 +15,7 @@ import { clearSessionRetrying } from "./auto-failover";
 import { scheduleRefreshWorktreeStatus } from "./session-diffs";
 import { findMessageIndex, findPartIndex, upsertTurnInfo, upsertTurnPart } from "./message-lookup";
 import { touchSessionTranscript } from "./session-transcripts";
+import { notifyComputerActivity } from "./computer";
 
 function isMutatingTool(toolName?: string): boolean {
   const t = (toolName || "").toLowerCase();
@@ -118,9 +119,11 @@ export function upsertMessagePart(part: MessagePart) {
       part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
     setWorkspace({ inspectorOpen: true, inspectorTab: "browser" });
   }
-  if (part.type === "tool" && part.tool === "hoxi_computer" &&
-      part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
-    setWorkspace({ inspectorOpen: true, inspectorTab: "computer" });
+  if (part.type === "tool" && part.tool === "hoxi_computer") {
+    notifyComputerActivity();
+    if (part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
+      setWorkspace({ inspectorOpen: true, inspectorTab: "computer" });
+    }
   }
   if (part.type === "tool" && isTaskLikeTool(part.tool)) {
     ensureChildSubagentSessionLoaded(
@@ -192,13 +195,14 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
     ) {
       setWorkspace({ inspectorOpen: true, inspectorTab: "browser" });
     }
-    if (
-      part.type === "tool" &&
-      part.tool === "hoxi_computer" &&
-      part.state.status === "running" &&
-      part.sessionID === workspace.activeSessionID
-    ) {
-      setWorkspace({ inspectorOpen: true, inspectorTab: "computer" });
+    if (part.type === "tool" && part.tool === "hoxi_computer") {
+      notifyComputerActivity();
+      if (
+        part.state.status === "running" &&
+        part.sessionID === workspace.activeSessionID
+      ) {
+        setWorkspace({ inspectorOpen: true, inspectorTab: "computer" });
+      }
     }
     if (part.type === "tool" && isTaskLikeTool(part.tool)) {
       ensureChildSubagentSessionLoaded(

@@ -101,8 +101,16 @@ export function createTimelineScroll(
     // Disable native browser scroll anchoring while JS auto-follow is active so
     // WebKit doesn't fight ResizeObserver's jumpToBottom() during streaming;
     // re-enable it when the reader scrolls up so their reading position stays anchored.
-    el.style.overflowAnchor = enabled() && following ? "none" : "auto";
-    if (el.dataset) el.dataset.followTail = enabled() && following ? "true" : "false";
+    const nextAnchor = enabled() && following ? "none" : "auto";
+    if (el.style.overflowAnchor !== nextAnchor) {
+      el.style.overflowAnchor = nextAnchor;
+    }
+    if (el.dataset) {
+      const nextFollow = enabled() && following ? "true" : "false";
+      if (el.dataset.followTail !== nextFollow) {
+        el.dataset.followTail = nextFollow;
+      }
+    }
   };
 
   const updatePosition = () => {

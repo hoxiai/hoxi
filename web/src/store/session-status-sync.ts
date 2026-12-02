@@ -111,7 +111,10 @@ export function applyManagedStatusSnapshot(
           if (isSessionDeleted(sid)) continue;
           const clean = normalizePendingSteerIDs(rawIDs);
           if (clean.length > 0) {
-            state.pendingSteerBySession[sid] = clean;
+            const prev = state.pendingSteerBySession[sid];
+            if (!prev || prev.length !== clean.length || !clean.every((id, i) => prev[i] === id)) {
+              state.pendingSteerBySession[sid] = clean;
+            }
             activePending.add(sid);
           }
         }

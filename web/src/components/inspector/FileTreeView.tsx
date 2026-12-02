@@ -227,7 +227,11 @@ export default function FileTreeView() {
     return p;
   });
 
+  const isFilesInspectorVisible = () =>
+    workspace.inspectorOpen && workspace.inspectorTab === "files";
+
   const activeDiff = createMemo(() => {
+    if (!isFilesInspectorVisible()) return undefined;
     const p = resolvedPreviewDiffPath();
     if (!p) return undefined;
     return resolveSessionDiffForFile(p, workspace.activeSessionID, previewDiff());
@@ -246,6 +250,7 @@ export default function FileTreeView() {
         ] as const;
       },
       ([path], prev) => {
+        if (!isFilesInspectorVisible()) return;
         if (!path || !prev || prev[0] !== path || loadingPreview()) return;
         if (isVideoPreviewable(path) || isAudioPreviewable(path)) return;
         const request = ++previewRequest;
@@ -269,9 +274,6 @@ export default function FileTreeView() {
       { defer: true }
     )
   );
-
-  const isFilesInspectorVisible = () =>
-    workspace.inspectorOpen && workspace.inspectorTab === "files";
 
   createEffect(() => {
     const dir = targetDirectory();

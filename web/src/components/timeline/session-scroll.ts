@@ -18,7 +18,15 @@ export function createSessionScrollController(options: {
   let hasTurns = false;
   let frame: number | undefined;
   let settling: number | undefined;
+  let captureFrame: number | undefined;
   let wasZeroHeight = false;
+
+  const cancelScheduledCapture = () => {
+    if (captureFrame !== undefined) {
+      cancelAnimationFrame(captureFrame);
+      captureFrame = undefined;
+    }
+  };
 
   const rememberPosition = (id: string, pos: Position) => {
     if (positions.has(id)) positions.delete(id);
@@ -98,13 +106,35 @@ export function createSessionScrollController(options: {
     if (frame === undefined) frame = requestAnimationFrame(restore);
   };
 
+  const scheduleCapture = () => {
+    if (!sessionID || pending) return;
+    if (typeof requestAnimationFrame !== "function") {
+      capture();
+      return;
+    }
+    if (captureFrame !== undefined) return;
+    captureFrame = requestAnimationFrame(() => {
+      captureFrame = undefined;
+      capture();
+    });
+  };
+
+  const flushScheduledCapture = () => {
+    if (captureFrame !== undefined) {
+      cancelScheduledCapture();
+      capture();
+    }
+  };
+
   return {
     capture,
+    scheduleCapture,
     isRestoring() {
       return Boolean(pending);
     },
     switchSession(id: string | null) {
       if (id === sessionID) return;
+      flushScheduledCapture();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (settling !== undefined) cancelAnimationFrame(settling);
       frame = settling = undefined;
@@ -126,6 +156,7 @@ export function createSessionScrollController(options: {
       else options.scroll.pause();
     },
     followToBottom() {
+      cancelScheduledCapture();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (settling !== undefined) cancelAnimationFrame(settling);
       frame = settling = undefined;
@@ -157,6 +188,7 @@ export function createSessionScrollController(options: {
     resized() {
       const el = options.scroller();
       if (el && el.clientHeight === 0) {
+        cancelScheduledCapture();
         wasZeroHeight = true;
         return;
       }
@@ -178,9 +210,10 @@ export function createSessionScrollController(options: {
       if (pending) {
         applyPending();
         if (ready) scheduleRestore();
-      } else capture();
+      } else scheduleCapture();
     },
     interrupt() {
+      cancelScheduledCapture();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (settling !== undefined) cancelAnimationFrame(settling);
       frame = settling = undefined;
@@ -191,6 +224,7 @@ export function createSessionScrollController(options: {
       pending = undefined;
     },
     dispose() {
+      cancelScheduledCapture();
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (settling !== undefined) cancelAnimationFrame(settling);
     },

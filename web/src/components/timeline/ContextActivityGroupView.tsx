@@ -397,11 +397,11 @@ export default function ContextActivityGroupView(props: {
             isRunning()
               ? `group/activity flex w-full items-center justify-between gap-2 rounded-md -mx-2 px-2 py-1.5 text-left text-[13px] leading-5 transition-colors cursor-pointer select-none ${
                   open()
-                    ? "sticky top-0 z-10 backdrop-blur-md bg-[var(--bg-app)]/90 hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                    ? "sticky top-0 z-10 bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                     : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
                 }`
               : open()
-                ? "group/activity sticky top-0 z-10 flex w-full items-center gap-1.5 rounded-md -mx-2 px-2 py-1.5 text-left text-[13px] leading-5 backdrop-blur-md bg-[var(--bg-app)]/90 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors cursor-pointer select-none"
+                ? "group/activity sticky top-0 z-10 flex w-full items-center gap-1.5 rounded-md -mx-2 px-2 py-1.5 text-left text-[13px] leading-5 bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition-colors cursor-pointer select-none"
                 : "group/activity flex w-fit max-w-full items-center gap-1.5 rounded-md -mx-2 px-2 py-1 text-left text-[12px] leading-5 text-[var(--text-faint)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/50 transition-colors cursor-pointer select-none"
           }
         >

@@ -268,7 +268,7 @@ func (s *Service) trySteerBusyNativePrompt(
 	attachNativeModelText(storedParts, steerPrompt)
 
 	var prevMode, prevProviderID, prevModelID string
-	_, _, _ = s.store.Update(rec.ID, func(r *SessionRecord) {
+	_, _, _ = s.store.UpdateMetadata(rec.ID, func(r *SessionMetadata) {
 		prevMode = r.Mode
 		prevProviderID = r.ProviderID
 		prevModelID = r.ModelID

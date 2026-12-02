@@ -325,7 +325,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     if (paused || scroller.scrollTop <= TOP_SCROLL_THRESHOLD_PX) {
       turnWindow.handleTopScroll(scroller);
     }
-    sessionScroll.capture();
+    sessionScroll.scheduleCapture();
   };
 
   const { scrollToTurn } = createMessageNavigation({

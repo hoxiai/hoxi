@@ -5,6 +5,61 @@ import type { SnapshotFileDiff } from "../../services/sse-types";
 export interface TrackedFileDiff {
   diff: SnapshotFileDiff;
   fullSnapshot: boolean;
+  /** Unwrapped first/last ToolPart state objects for GC-safe WeakMap net-diff memoization. */
+  firstState?: object;
+  lastState?: object;
+  /** True while contiguous full-snapshot edits are deferred until finalization. */
+  pendingNet?: boolean;
+  grossAdditions?: number;
+  grossDeletions?: number;
+  grossPatch?: string;
+}
+
+interface NetDiffCacheEntry {
+  before: string;
+  after: string;
+  result: { additions: number; deletions: number } | null;
+}
+
+// GC-safe two-level WeakMap keyed by unwrapped first/last tool state objects so
+// repeated reactive evaluations of settled edit cycles never re-run Myers O(ND).
+const netDiffByStates = new WeakMap<object, WeakMap<object, Map<string, NetDiffCacheEntry>>>();
+
+function countNetTextDiffLinesCached(
+  before: string,
+  after: string,
+  file: string,
+  firstState?: object,
+  lastState?: object
+): { additions: number; deletions: number } | null {
+  if (firstState && lastState) {
+    const byLast = netDiffByStates.get(firstState);
+    const byFile = byLast?.get(lastState);
+    const hit = byFile?.get(file);
+    if (hit && hit.before === before && hit.after === after) {
+      return hit.result;
+    }
+    const result = countNetTextDiffLines(before, after);
+    let inner = byLast;
+    if (!inner) {
+      inner = new WeakMap();
+      netDiffByStates.set(firstState, inner);
+    }
+    let fileMap = inner.get(lastState);
+    if (!fileMap) {
+      fileMap = new Map();
+      inner.set(lastState, fileMap);
+    }
+    fileMap.set(file, { before, after, result });
+    return result;
+  }
+  return countNetTextDiffLines(before, after);
+}
+
+function combineGrossPatches(prevPatch?: string, nextPatch?: string): string | undefined {
+  return prevPatch && nextPatch && prevPatch !== nextPatch
+    ? `${prevPatch.replace(/\n*$/, "\n")}${nextPatch.replace(/^---\s+a\/.*\n\+\+\+\s+b\/.*\n/, "")}`
+    : nextPatch || prevPatch;
 }
 
 const DEFAULT_MAX_EDIT_DISTANCE = 2000;
@@ -124,12 +179,55 @@ export function countNetTextDiffLines(
 }
 
 /**
- * Merges consecutive edits to the same file within a task cycle.
- * When both edits carry contiguous full-file before/after snapshots (`prev.after === next.before`),
- * computes the net line diff from the initial `before` to the latest `after` instead of grossly
- * summing intermediate edit counts, and returns `null` when later edits completely revert earlier ones.
+ * Resolves any deferred contiguous full-snapshot Myers net diff once per file.
  */
-export function mergeCycleFileDiff(
+export function finalizeCycleFileDiff(entry: TrackedFileDiff): TrackedFileDiff {
+  if (!entry.pendingNet) return entry;
+  const mergedBefore = entry.diff.before;
+  const mergedAfter = entry.diff.after;
+  if (typeof mergedBefore === "string" && typeof mergedAfter === "string") {
+    const net = countNetTextDiffLinesCached(
+      mergedBefore,
+      mergedAfter,
+      entry.diff.file,
+      entry.firstState,
+      entry.lastState
+    );
+    if (net !== null) {
+      return {
+        fullSnapshot: true,
+        firstState: entry.firstState,
+        lastState: entry.lastState,
+        diff: {
+          ...entry.diff,
+          additions: net.additions,
+          deletions: net.deletions,
+          patch: undefined,
+          stamp: undefined,
+        },
+      };
+    }
+  }
+  return {
+    fullSnapshot: false,
+    firstState: entry.firstState,
+    lastState: entry.lastState,
+    diff: {
+      ...entry.diff,
+      additions: entry.grossAdditions ?? entry.diff.additions ?? 0,
+      deletions: entry.grossDeletions ?? entry.diff.deletions ?? 0,
+      patch: entry.grossPatch ?? entry.diff.patch,
+    },
+  };
+}
+
+/**
+ * Accumulates consecutive edits to the same file within a task cycle without
+ * running Myers O(ND) on intermediate states; callers invoke `finalizeCycleFileDiff`
+ * once after scanning the cycle. Drops the file immediately if later edits revert
+ * earlier ones so subsequent edits in the same cycle track cleanly.
+ */
+export function accumulateCycleFileDiff(
   prev: TrackedFileDiff,
   next: TrackedFileDiff
 ): TrackedFileDiff | null {
@@ -153,43 +251,61 @@ export function mergeCycleFileDiff(
     if (mergedBefore === mergedAfter && !movedFrom) {
       return null;
     }
-    const net = countNetTextDiffLines(mergedBefore, mergedAfter);
-    if (net !== null) {
-      return {
-        fullSnapshot: true,
-        diff: {
-          ...prev.diff,
-          ...next.diff,
-          file: prev.diff.file,
-          movedFrom,
-          status,
-          additions: net.additions,
-          deletions: net.deletions,
-          patch: undefined,
-          stamp: undefined,
-          before: mergedBefore,
-          after: mergedAfter,
-        },
-      };
-    }
+    const grossAdditions = (prev.grossAdditions ?? prev.diff.additions ?? 0) + (next.diff.additions ?? 0);
+    const grossDeletions = (prev.grossDeletions ?? prev.diff.deletions ?? 0) + (next.diff.deletions ?? 0);
+    const grossPatch = combineGrossPatches(prev.grossPatch ?? prev.diff.patch, next.diff.patch);
+    return {
+      fullSnapshot: true,
+      pendingNet: true,
+      firstState: prev.firstState,
+      lastState: next.lastState,
+      grossAdditions,
+      grossDeletions,
+      grossPatch,
+      diff: {
+        ...prev.diff,
+        ...next.diff,
+        file: prev.diff.file,
+        movedFrom,
+        status,
+        additions: grossAdditions,
+        deletions: grossDeletions,
+        patch: undefined,
+        stamp: undefined,
+        before: mergedBefore,
+        after: mergedAfter,
+      },
+    };
   }
 
+  const settledPrev = prev.pendingNet ? finalizeCycleFileDiff(prev) : prev;
   return {
     fullSnapshot: false,
+    firstState: settledPrev.firstState,
+    lastState: next.lastState,
     diff: {
-      ...prev.diff,
+      ...settledPrev.diff,
       ...next.diff,
-      file: prev.diff.file,
-      movedFrom: next.diff.movedFrom ?? prev.diff.movedFrom,
+      file: settledPrev.diff.file,
+      movedFrom: next.diff.movedFrom ?? settledPrev.diff.movedFrom,
       status,
-      additions: (prev.diff.additions ?? 0) + (next.diff.additions ?? 0),
-      deletions: (prev.diff.deletions ?? 0) + (next.diff.deletions ?? 0),
-      patch:
-        prev.diff.patch && next.diff.patch && prev.diff.patch !== next.diff.patch
-          ? `${prev.diff.patch.replace(/\n*$/, "\n")}${next.diff.patch.replace(/^---\s+a\/.*\n\+\+\+\s+b\/.*\n/, "")}`
-          : next.diff.patch || prev.diff.patch,
-      before: prev.diff.before ?? next.diff.before,
-      after: next.diff.after ?? prev.diff.after,
+      additions: (settledPrev.diff.additions ?? 0) + (next.diff.additions ?? 0),
+      deletions: (settledPrev.diff.deletions ?? 0) + (next.diff.deletions ?? 0),
+      patch: combineGrossPatches(settledPrev.diff.patch, next.diff.patch),
+      before: settledPrev.diff.before ?? next.diff.before,
+      after: next.diff.after ?? settledPrev.diff.after,
     },
   };
+}
+
+/**
+ * Merges consecutive edits to the same file within a task cycle and immediately
+ * finalizes the net diff counts.
+ */
+export function mergeCycleFileDiff(
+  prev: TrackedFileDiff,
+  next: TrackedFileDiff
+): TrackedFileDiff | null {
+  const acc = accumulateCycleFileDiff(prev, next);
+  return acc ? finalizeCycleFileDiff(acc) : null;
 }

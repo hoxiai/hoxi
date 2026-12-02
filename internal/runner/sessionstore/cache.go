@@ -19,13 +19,18 @@ type transcriptCacheEntry struct {
 func (s *Store) lockSession(id string, create bool) *storedSession {
 	id = strings.TrimSpace(id)
 	for {
-		s.mu.Lock()
+		s.mu.RLock()
 		ss := s.records[id]
+		s.mu.RUnlock()
 		if ss == nil && create {
-			ss = &storedSession{rec: SessionRecord{ID: id}}
-			s.records[id] = ss
+			s.mu.Lock()
+			ss = s.records[id]
+			if ss == nil {
+				ss = &storedSession{rec: SessionRecord{ID: id}}
+				s.records[id] = ss
+			}
+			s.mu.Unlock()
 		}
-		s.mu.Unlock()
 		if ss == nil {
 			return nil
 		}

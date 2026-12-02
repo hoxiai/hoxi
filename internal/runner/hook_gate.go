@@ -256,7 +256,7 @@ func (s *Service) handleHookPreTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPayload) (string, string) {
-	rec, ok := s.store.Get(cred.sessionID)
+	rec, ok := s.store.Meta(cred.sessionID)
 	if !ok {
 		return hookDecisionDeny, "Hoxi session no longer exists"
 	}

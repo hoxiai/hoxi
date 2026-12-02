@@ -595,6 +595,7 @@ async function encodeBlobForNativePet(blob: Blob, objectUrl: string): Promise<st
 
 let avatarHydrateGen = 0;
 let lastSyncedAvatarKey = "";
+let lastSyncedPayloadJSON = "";
 let desktopSyncSeq = 0;
 
 export async function syncCompanionToDesktopHost(
@@ -602,6 +603,14 @@ export async function syncCompanionToDesktopHost(
   resolveAvatarDataURL: () => Promise<string>
 ): Promise<void> {
   if (typeof window === "undefined" || typeof fetch !== "function") return;
+  const payloadJSON = JSON.stringify(basePayload);
+  const avatarUnchanged =
+    !basePayload.visible ||
+    !basePayload.avatarKey ||
+    basePayload.avatarKey === lastSyncedAvatarKey;
+  if (payloadJSON === lastSyncedPayloadJSON && avatarUnchanged) {
+    return;
+  }
   const seq = ++desktopSyncSeq;
   try {
     let avatarDataURL: string | undefined;
@@ -618,6 +627,7 @@ export async function syncCompanionToDesktopHost(
       ...(avatarDataURL ? { avatarDataURL } : {}),
     });
     if (seq !== desktopSyncSeq) return;
+    lastSyncedPayloadJSON = payloadJSON;
     setCompanionState("nativeDesktopSupported", Boolean(res?.supported));
     if (!res?.supported) return;
     if (avatarDataURL && !res.needAvatar) {
@@ -687,6 +697,7 @@ export async function uploadCustomCompanionStandee(
     const dataUrl = await encodeBlobForNativePet(file, objUrl);
     if (gen !== avatarHydrateGen) return { ok: true };
     lastSyncedAvatarKey = "";
+    lastSyncedPayloadJSON = "";
     setCompanionState({
       enabled: true,
       persona: "custom",

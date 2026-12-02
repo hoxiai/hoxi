@@ -165,7 +165,7 @@ func (s *Service) handleClaudeHookPreTool(w http.ResponseWriter, r *http.Request
 // decideClaudeHookCall returns "allow", "deny", or "" to leave the call to
 // Claude Code's own permission mode.
 func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p claudeHookPayload) (string, string) {
-	rec, ok := s.store.Get(cred.sessionID)
+	rec, ok := s.store.Meta(cred.sessionID)
 	if !ok {
 		return "deny", "Hoxi session no longer exists"
 	}

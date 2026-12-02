@@ -310,16 +310,26 @@ static BOOL hoxiWindowAlive(pid_t pid, NSString *wanted) {
 static BOOL hoxiPostUnicodeTextBackground(pid_t pid, NSString *wanted, NSString *raw) {
  NSString *normalized = [[raw stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"] stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
  NSArray<NSString *> *lines = [normalized componentsSeparatedByString:@"\n"];
+ if (!hoxiWindowAlive(pid, wanted)) return NO;
+ CFAbsoluteTime lastAliveCheck = CFAbsoluteTimeGetCurrent();
  for (NSUInteger lineIdx = 0; lineIdx < lines.count; lineIdx++) {
   if (lineIdx > 0) {
-   if (!hoxiWindowAlive(pid, wanted)) return NO;
+   CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+   if (now - lastAliveCheck >= 0.1) {
+    if (!hoxiWindowAlive(pid, wanted)) return NO;
+    lastAliveCheck = now;
+   }
    hoxiPostKeyToPid(pid, 36, kCGEventFlagMaskShift);
    usleep(5000);
   }
   NSString *line = lines[lineIdx];
   NSUInteger i = 0;
   while (i < line.length) {
-   if (!hoxiWindowAlive(pid, wanted)) return NO;
+   CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+   if (now - lastAliveCheck >= 0.1) {
+    if (!hoxiWindowAlive(pid, wanted)) return NO;
+    lastAliveCheck = now;
+   }
    NSUInteger length = MIN((NSUInteger)16, line.length - i);
    UniChar chars[16];
    [line getCharacters:chars range:NSMakeRange(i, length)];

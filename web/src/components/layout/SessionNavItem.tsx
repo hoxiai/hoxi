@@ -66,7 +66,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
   const [deleting, setDeleting] = createSignal(false);
   let rowRef: HTMLDivElement | undefined;
 
-  const nowTick = useNowTicker(30000);
+  const nowTick = useNowTicker();
   const subagents = () => props.subagents ?? [];
   const hasSubagents = () => !props.isArchived && subagents().length > 0;
   const runningSubagents = createMemo(() => countRunningSubagents(subagents()));

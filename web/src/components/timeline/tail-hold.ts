@@ -61,7 +61,10 @@ export function createTailHeightHold(options: {
 
   const measure = () => {
     if (!list) return;
-    setSpacer(state.measure(list.offsetHeight, row?.offsetHeight ?? 0, options.waiting()));
+    const waiting = options.waiting();
+    // Skip forced synchronous offsetHeight layout reads when idle and no hold spacer is active.
+    if (!waiting && state.spacer === 0) return;
+    setSpacer(state.measure(list.offsetHeight, row?.offsetHeight ?? 0, waiting));
   };
   const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : undefined;
   onCleanup(() => observer?.disconnect());

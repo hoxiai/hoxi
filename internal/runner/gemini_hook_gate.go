@@ -255,7 +255,7 @@ func (s *Service) handleGeminiHookPreTool(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p geminiHookPayload) (string, string) {
-	rec, ok := s.store.Get(cred.sessionID)
+	rec, ok := s.store.Meta(cred.sessionID)
 	if !ok {
 		return "deny", "Hoxi session no longer exists"
 	}

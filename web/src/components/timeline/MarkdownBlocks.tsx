@@ -68,7 +68,13 @@ export default function MarkdownBlocks(props: {
   const markdownPortal = useMarkdownPortalMode();
   const isPortal = () => isAnyPortalMode() || markdownPortal();
   const blockBirth = createRevealBirths();
-  const headingSlugs = createMemo(() => computeHeadingSlugList(props.blocks));
+  const headingSlugs = createMemo(
+    () => computeHeadingSlugList(props.blocks),
+    [],
+    {
+      equals: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
+    }
+  );
 
   return (
     <Index each={props.blocks}>
