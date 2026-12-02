@@ -61,7 +61,8 @@ function finishIdleSessions(sessionIDs: string[]): void {
  */
 export function applyManagedStatusSnapshot(
   busySessionIDs: string[],
-  stalledBySession: Record<string, number> = {}
+  stalledBySession: Record<string, number> = {},
+  pendingSteerBySession?: Record<string, string[]>
 ): void {
   managedSnapshotSeen = true;
   const busy = new Set(busySessionIDs.filter((id) => typeof id === "string" && id));
@@ -98,8 +99,25 @@ export function applyManagedStatusSnapshot(
         if (now - lastPromptDispatchedAt(sid) <= 3500) continue;
         state.statusBySession[sid] = { type: "idle" };
         state.stalledSinceBySession[sid] = 0;
+        delete state.pendingSteerBySession[sid];
         state.sessionFinishedAt[sid] = now;
         newlyIdle.push(sid);
+      }
+      if (pendingSteerBySession !== undefined) {
+        const activePending = new Set<string>();
+        for (const [sid, rawIDs] of Object.entries(pendingSteerBySession)) {
+          if (!Array.isArray(rawIDs)) continue;
+          const clean = rawIDs.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+          if (clean.length > 0) {
+            state.pendingSteerBySession[sid] = clean;
+            activePending.add(sid);
+          }
+        }
+        for (const sid of Object.keys(state.pendingSteerBySession)) {
+          if (!activePending.has(sid) && isManagedSession(sid)) {
+            delete state.pendingSteerBySession[sid];
+          }
+        }
       }
     })
   );

@@ -498,13 +498,7 @@ func (s *Service) handleAntigravityModels(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Service) handleClaudeModels(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
-		return
-	}
-	bin := ResolveClaudeBinary()
-	models := DiscoverClaudeModels()
+func writeSimpleCLIModels(w http.ResponseWriter, bin string, models []agentcli.ModelItem) {
 	defaultModel := ""
 	if len(models) > 0 {
 		defaultModel = models[0].ID
@@ -516,6 +510,14 @@ func (s *Service) handleClaudeModels(w http.ResponseWriter, r *http.Request) {
 		"default":    defaultModel,
 		"models":     models,
 	})
+}
+
+func (s *Service) handleClaudeModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	writeSimpleCLIModels(w, ResolveClaudeBinary(), DiscoverClaudeModels())
 }
 
 func (s *Service) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
@@ -524,19 +526,7 @@ func (s *Service) handleGeminiModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
-	bin := ResolveGeminiBinary()
-	models := DiscoverGeminiModelsWithRefresh(forceRefresh)
-	defaultModel := ""
-	if len(models) > 0 {
-		defaultModel = models[0].ID
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"installed":  bin != "",
-		"available":  bin != "",
-		"binaryPath": bin,
-		"default":    defaultModel,
-		"models":     models,
-	})
+	writeSimpleCLIModels(w, ResolveGeminiBinary(), DiscoverGeminiModelsWithRefresh(forceRefresh))
 }
 
 func (s *Service) handleCodeBuddyModels(w http.ResponseWriter, r *http.Request) {
@@ -545,19 +535,7 @@ func (s *Service) handleCodeBuddyModels(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
-	bin := agentcli.ResolveCodeBuddyBinary()
-	models := agentcli.DiscoverCodeBuddyModelsWithRefresh(forceRefresh)
-	defaultModel := ""
-	if len(models) > 0 {
-		defaultModel = models[0].ID
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"installed":  bin != "",
-		"available":  bin != "",
-		"binaryPath": bin,
-		"default":    defaultModel,
-		"models":     models,
-	})
+	writeSimpleCLIModels(w, agentcli.ResolveCodeBuddyBinary(), agentcli.DiscoverCodeBuddyModelsWithRefresh(forceRefresh))
 }
 
 func (s *Service) handleQoderModels(w http.ResponseWriter, r *http.Request) {
@@ -644,6 +622,8 @@ func (s *Service) handleSessionSubroutes(w http.ResponseWriter, r *http.Request)
 		s.handleSessionAbort(w, r, sessionID)
 	case "stop-tool":
 		s.handleSessionStopTool(w, r, sessionID)
+	case "recall-steer":
+		s.handleSessionRecallSteer(w, r, sessionID)
 	case "summarize":
 		s.handleSessionSummarize(w, r, sessionID)
 	case "revert":

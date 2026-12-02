@@ -75,6 +75,7 @@ var tunnelRoutes = []tunnelRoute{
 	{http.MethodPost, "/api/hoxi/sessions/*/runtime"},
 	{http.MethodPost, "/api/hoxi/sessions/*/abort"},
 	{http.MethodPost, "/api/hoxi/sessions/*/stop-tool"},
+	{http.MethodPost, "/api/hoxi/sessions/*/recall-steer"},
 	{http.MethodPost, "/api/hoxi/sessions/*/revert"},
 	{http.MethodPost, "/api/hoxi/sessions/*/unrevert"},
 	{http.MethodPost, "/api/hoxi/sessions/*/fork"},

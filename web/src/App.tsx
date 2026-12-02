@@ -23,6 +23,7 @@ import {
   clearActiveTurnTelemetry,
   clearAutoFailoverPending,
   clearSessionPendingApprovals,
+  clearSessionPendingSteer,
   clearTurnDispatchState,
   handleSessionErrorEvent,
   handleSessionRetryStatus,
@@ -54,6 +55,7 @@ import {
   rememberQuestionReply,
   rememberQuestionRequest,
   removeSessionFromStore,
+  removeSessionTurnByID,
   replaceSessionFromEvent,
   resolveDefaultProjectDir,
   resolveParentSessionID,
@@ -62,6 +64,7 @@ import {
   selectSession,
   setDefaultWorkspaceDir,
   setRememberedCodeSurface,
+  setSessionPendingSteer,
   setSurfaceMode,
   setWorkspace,
   surfaceOnboardingOpen,
@@ -334,6 +337,12 @@ function DesktopApp() {
             case "message.part.updated":
               upsertMessagePart(evt.properties.part);
               break;
+            case "message.removed":
+              removeSessionTurnByID(evt.properties.sessionID, evt.properties.messageID);
+              break;
+            case "session.steer.updated":
+              setSessionPendingSteer(evt.properties.sessionID, evt.properties.messageIDs);
+              break;
             case "session.updated":
             case "session.created":
               indexSessionFromEvent(evt.properties.info, directory);
@@ -401,6 +410,7 @@ function DesktopApp() {
                 clearTurnDispatchState(sid);
                 clearActiveTurnTelemetry(sid);
                 clearSessionPendingApprovals(sid);
+                clearSessionPendingSteer(sid);
                 setWorkspace("sessionFinishedAt", sid, Date.now());
                 const parentID = resolveParentSessionID(sid);
                 if (wasBusy && parentID) {
@@ -453,6 +463,7 @@ function DesktopApp() {
                 clearTurnDispatchState(sid);
                 clearActiveTurnTelemetry(sid);
                 clearSessionPendingApprovals(sid);
+                clearSessionPendingSteer(sid);
                 setWorkspace("statusBySession", sid, { type: "idle" });
                 setWorkspace("stalledSinceBySession", sid, 0);
               }
@@ -546,7 +557,11 @@ function DesktopApp() {
               break;
             case "hoxi.status.snapshot":
               if (Array.isArray(evt.properties.busy)) {
-                applyManagedStatusSnapshot(evt.properties.busy, evt.properties.stalled ?? {});
+                applyManagedStatusSnapshot(
+                  evt.properties.busy,
+                  evt.properties.stalled ?? {},
+                  evt.properties.pendingSteer
+                );
               }
               break;
             case "session.error":

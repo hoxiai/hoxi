@@ -423,6 +423,10 @@ func (s *Service) nativePromotableStreamCommandRunner(
 
 			case <-steerNotify:
 				steerNotify = nil
+				if !ap.steerQueue.HasPending() {
+					steerNotify = ap.steerQueue.NotifyCh()
+					continue
+				}
 				grace := currentRunnerSteerPromoteGrace()
 				if grace <= 0 {
 					if proc, ok := tryPromote(); ok {
@@ -435,6 +439,10 @@ func (s *Service) nativePromotableStreamCommandRunner(
 
 			case <-graceCh:
 				graceCh = nil
+				if !ap.steerQueue.HasPending() {
+					steerNotify = ap.steerQueue.NotifyCh()
+					continue
+				}
 				if proc, ok := tryPromote(); ok {
 					return proc.Output, 0, &NativeBackgroundPromotedError{Proc: proc}
 				}

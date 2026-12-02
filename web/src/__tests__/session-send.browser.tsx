@@ -13,6 +13,7 @@ import {
   drainNextQueuedPrompt,
   enqueueSessionPrompt,
   setActiveAgent,
+  setSessionPendingSteer,
 } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 import "../styles.css";
@@ -419,6 +420,108 @@ async function testBusySteerImmediateAndAltEnterQueue() {
   } finally { c.cleanup(); }
 }
 
+async function testPendingSteerBadgeRecallToComposerAndAlreadyRunningRace() {
+  const { sid } = fixture();
+  const msg1 = "msg_u_pending_1";
+  const msg2 = "msg_u_pending_2";
+  setWorkspace("statusBySession", sid, { type: "busy" });
+  setWorkspace("messagesBySession", sid, [
+    {
+      info: { id: `msg_prior_${sid}`, sessionID: sid, role: "user", time: { created: 1 } },
+      parts: [{ id: `prt_prior_${sid}`, messageID: `msg_prior_${sid}`, sessionID: sid, type: "text", text: "Initial task" }],
+    },
+    {
+      info: { id: msg1, sessionID: sid, role: "user", time: { created: 2 } },
+      parts: [
+        { id: "prt_s1_txt", messageID: msg1, sessionID: sid, type: "text", text: "Recalled steer text" },
+        {
+          id: "prt_s1_img",
+          messageID: msg1,
+          sessionID: sid,
+          type: "file",
+          mime: "image/png",
+          filename: "recalled.png",
+          url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        },
+      ],
+    },
+    {
+      info: { id: msg2, sessionID: sid, role: "user", time: { created: 3 } },
+      parts: [{ id: "prt_s2_txt", messageID: msg2, sessionID: sid, type: "text", text: "Already started steer" }],
+    },
+  ]);
+  setSessionPendingSteer(sid, [msg1, msg2]);
+
+  const savedRecall = hoxiAPI.recallSteer;
+  hoxiAPI.recallSteer = async (_sessionID, messageID) => {
+    if (messageID === msg1) {
+      return { ok: true, recalled: true, messageID, pendingMessageIDs: [msg2] };
+    }
+    return { ok: false, recalled: false, messageID, pendingMessageIDs: [], alreadyConsumed: true };
+  };
+
+  const host = document.createElement("div");
+  host.style.width = "900px";
+  host.style.height = "700px";
+  host.style.display = "flex";
+  host.style.flexDirection = "column";
+  document.body.append(host);
+  const dispose = render(() => (
+    <div style="display:flex;flex-direction:column;height:700px;">
+      <MessageStream />
+      <Composer />
+    </div>
+  ), host);
+
+  try {
+    await frame();
+    await frame();
+
+    const field = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+    // Type an unsent draft in the composer BEFORE clicking Recall to ensure it is preserved.
+    field().value = "Keep my draft";
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+    await frame();
+
+    const turn1 = host.querySelector<HTMLElement>(`[data-turn-id="${msg1}"]`);
+    assertTrue(Boolean(turn1), "pending steer turn 1 must render");
+    assertEqual(turn1!.getAttribute("data-pending-steer"), "true");
+    assertTrue(Boolean(turn1!.querySelector('[data-testid="pending-steer-badge"]')), "pending badge must be visible");
+    const recallBtn1 = turn1!.querySelector<HTMLButtonElement>('[data-action="recall-steer"]');
+    assertTrue(Boolean(recallBtn1), "recall button must be visible on pending steer turn");
+
+    // Click Recall on turn 1 -> bubble disappears and merges text + attachment into composer.
+    recallBtn1!.click();
+    await frame();
+    await frame();
+
+    assertEqual(host.querySelector(`[data-turn-id="${msg1}"]`), null, "recalled steer bubble must be removed from DOM");
+    assertEqual(field().value, "Keep my draft\nRecalled steer text", "recall must preserve unsent draft and restore steer text");
+    assertTrue(Boolean(host.querySelector('img[alt="recalled.png"]')), "recalled attachment must be restored in composer");
+
+    // Click Recall on turn 2 -> 409 alreadyConsumed clears badge, keeps bubble, shows feedback, does not alter composer.
+    const turn2 = host.querySelector<HTMLElement>(`[data-turn-id="${msg2}"]`);
+    assertTrue(Boolean(turn2), "pending steer turn 2 must still exist");
+    const recallBtn2 = turn2!.querySelector<HTMLButtonElement>('[data-action="recall-steer"]');
+    assertTrue(Boolean(recallBtn2));
+    recallBtn2!.click();
+    await frame();
+    await frame();
+
+    const turn2After = host.querySelector<HTMLElement>(`[data-turn-id="${msg2}"]`);
+    assertTrue(Boolean(turn2After), "already-consumed steer bubble must stay in DOM");
+    assertEqual(turn2After!.getAttribute("data-pending-steer"), null, "pending attribute must clear on 409");
+    assertEqual(turn2After!.querySelector('[data-action="recall-steer"]'), null, "recall button must hide after 409");
+    const feedback = turn2After!.querySelector('[data-testid="recall-steer-feedback"]');
+    assertTrue(Boolean(feedback && feedback.textContent?.includes(t("timeline.recallSteerAlreadyRunning"))), "409 must show muted already-running hint");
+    assertEqual(field().value, "Keep my draft\nRecalled steer text", "409 must not overwrite composer");
+  } finally {
+    hoxiAPI.recallSteer = savedRecall;
+    dispose();
+    host.remove();
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   window.fetch = async () => new Response("{}", { headers: { "Content-Type": "application/json" } });
   const results: string[] = [];
@@ -431,6 +534,7 @@ export async function runBrowserTest(): Promise<string[]> {
     ["a dispatched queued prompt replaces its bubble without blinking", testQueuedDispatchStaysVisible],
     ["queue send retains composer focus and its focus styling", testBusyQueueSendKeepsComposerFocus],
     ["busy steer-capable sessions steer on Enter and queue on Alt+Enter", testBusySteerImmediateAndAltEnterQueue],
+    ["pending steer shows badge, recalls back to composer preserving draft, and handles 409 race", testPendingSteerBadgeRecallToComposerAndAlreadyRunningRace],
     ["pasted line chip opens an anchored edit popover and dispatches updated text", testPastedChipEditPopover],
     ["default toolbar controls are icon-only and Tab accepts frecency ghost completions", testCompactDefaultsAndGhostCompletion],
   ] as const) { await run(); results.push(name); }

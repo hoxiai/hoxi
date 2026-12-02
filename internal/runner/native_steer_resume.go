@@ -16,17 +16,22 @@ import (
 // and optional live mode/model/effort overrides) delivered to the running
 // in-process NativeEngine at the next safe interruption boundary.
 type NativeSteerItem struct {
-	UserMsgID  string
-	Prompt     string
-	Blocks     []NativeContentBlock
-	Mode       string
-	ProviderID string
-	ModelID    string
-	Effort     string
+	UserMsgID      string
+	Prompt         string
+	Blocks         []NativeContentBlock
+	Mode           string
+	ProviderID     string
+	ModelID        string
+	Effort         string
+	PrevMode       string
+	PrevProviderID string
+	PrevModelID    string
+	PrevLedger     *InflightTurnEntry
 }
 
 type nativeSteerQueue struct {
 	mu              sync.Mutex
+	emitMu          sync.Mutex
 	items           []NativeSteerItem
 	notify          chan struct{}
 	pendingMode     string
@@ -238,7 +243,11 @@ func (s *Service) trySteerBusyNativePrompt(
 	}
 	attachNativeModelText(storedParts, steerPrompt)
 
+	var prevMode, prevProviderID, prevModelID string
 	_, _, _ = s.store.Update(rec.ID, func(r *SessionRecord) {
+		prevMode = r.Mode
+		prevProviderID = r.ProviderID
+		prevModelID = r.ModelID
 		r.Mode = mode
 		if modelID != "" {
 			r.ModelID = modelID
@@ -263,16 +272,28 @@ func (s *Service) trySteerBusyNativePrompt(
 	}
 	s.broadcast(rec.ID, evts...)
 
+	var prevLedger *InflightTurnEntry
+	if s.ledger != nil {
+		if entry, ok := s.ledger.GetEntry(rec.ID); ok {
+			cp := entry
+			prevLedger = &cp
+		}
+	}
 	s.updateInflightSteer(rec.ID, steerMsgID, mode, providerID, modelID, effort, steerPrompt)
 	ap.steerQueue.PushItem(NativeSteerItem{
-		UserMsgID:  steerMsgID,
-		Prompt:     steerPrompt,
-		Blocks:     buildNativeUserBlocks(steerPrompt, deliveryParts),
-		Mode:       mode,
-		ProviderID: providerID,
-		ModelID:    modelID,
-		Effort:     effort,
+		UserMsgID:      steerMsgID,
+		Prompt:         steerPrompt,
+		Blocks:         buildNativeUserBlocks(steerPrompt, deliveryParts),
+		Mode:           mode,
+		ProviderID:     providerID,
+		ModelID:        modelID,
+		Effort:         effort,
+		PrevMode:       prevMode,
+		PrevProviderID: prevProviderID,
+		PrevModelID:    prevModelID,
+		PrevLedger:     prevLedger,
 	})
+	s.broadcastPendingSteer(rec.ID, ap.steerQueue)
 	ap.stall.touch(time.Now())
 
 	// If the turn is paused awaiting user approval or a question, supersede the

@@ -375,6 +375,7 @@ export interface WorkspaceState {
   bootstrappingSessions: boolean;
   statusBySession: Record<string, SessionStatus>;
   stalledSinceBySession: Record<string, number>;
+  pendingSteerBySession: Record<string, string[]>;
   diffsBySession: Record<string, SnapshotFileDiff[]>;
   worktreeDiffsBySession: Record<string, SnapshotFileDiff[]>;
   diffScope: "worktree" | "session";
@@ -580,6 +581,7 @@ const [workspace, rawSetWorkspace] = createStore<WorkspaceState>({
   bootstrappingSessions: true,
   statusBySession: {},
   stalledSinceBySession: {},
+  pendingSteerBySession: {},
   diffsBySession: {},
   worktreeDiffsBySession: {},
   diffScope: "worktree",

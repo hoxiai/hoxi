@@ -382,6 +382,20 @@ func (s *Store) ListEntries() []InflightTurnEntry {
 	return out
 }
 
+func (s *Store) GetEntry(sessionID string) (InflightTurnEntry, bool) {
+	if s == nil {
+		return InflightTurnEntry{}, false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return InflightTurnEntry{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[sid]
+	return e, ok
+}
+
 func (s *Store) PutEntry(e InflightTurnEntry) {
 	if s == nil {
 		return

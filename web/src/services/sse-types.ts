@@ -352,6 +352,20 @@ export type HoxiEvent =
       };
     }
   | {
+      type: "message.removed";
+      properties: {
+        sessionID: string;
+        messageID: string;
+      };
+    }
+  | {
+      type: "session.steer.updated";
+      properties: {
+        sessionID: string;
+        messageIDs: string[];
+      };
+    }
+  | {
       type: "permission.asked";
       properties: PermissionRequest;
     }
@@ -452,6 +466,8 @@ export type HoxiEvent =
         busy: string[];
         // sessionID -> unix ms when the turn was flagged as stalled.
         stalled?: Record<string, number>;
+        // sessionID -> ordered pending steer user message IDs waiting to be consumed.
+        pendingSteer?: Record<string, string[]>;
       };
     }
   | {

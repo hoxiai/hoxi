@@ -26,6 +26,7 @@ export * from "./session-task-control";
 export * from "./prompt-queue";
 export * from "./subagent-sessions";
 export * from "./session-revert";
+export * from "./session-steer";
 export * from "./session-stream";
 export * from "./session-sandbox";
 export * from "./session-status-sync";

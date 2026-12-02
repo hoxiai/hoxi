@@ -238,6 +238,9 @@ func (s *Service) launchNativeTurn(
 			}
 			s.syncSessionMemoryFile(rec.ID)
 			s.store.FlushSession(rec.ID)
+			if steerQ.ClearPending() {
+				s.broadcastPendingSteer(rec.ID, steerQ)
+			}
 			s.releaseActiveProcess(rec.ID, ap)
 			if len(terminalEvts) > 0 && !ap.wasSteered() && !ap.wasRestarting() {
 				s.broadcastRouted(rec.ID, terminalEvts)
@@ -257,6 +260,7 @@ func (s *Service) launchNativeTurn(
 			if len(items) == 0 {
 				return nil
 			}
+			s.broadcastPendingSteer(rec.ID, steerQ)
 			nowMs := time.Now().UnixMilli()
 			last := items[len(items)-1]
 			if strings.TrimSpace(last.UserMsgID) != "" {
@@ -618,7 +622,13 @@ func (s *Service) launchNativeTurn(
 			InitialTodos:    extractLatestSessionTodos(rec.Turns),
 			UserPrompt:      promptText,
 			UserBlocks:      userBlocks,
-			SteerDrain:      steerQ.Drain,
+			SteerDrain: func() []string {
+				out := steerQ.Drain()
+				if len(out) > 0 {
+					s.broadcastPendingSteer(rec.ID, steerQ)
+				}
+				return out
+			},
 			SteerDrainItems: drainSteerItems,
 			SteerHasPending: steerQ.HasPending,
 			SteerNotify:     steerQ.NotifyCh,

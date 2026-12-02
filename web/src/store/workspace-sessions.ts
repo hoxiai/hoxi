@@ -658,6 +658,7 @@ export function purgeSessionsFromStoreState(
     delete state.loadingMessagesBySession[id];
     delete state.statusBySession[id];
     delete state.stalledSinceBySession[id];
+    delete state.pendingSteerBySession[id];
     delete state.sessionFinishedAt[id];
     delete state.unreadCompletedBySession[id];
     delete state.awaitingReplyBySession[id];

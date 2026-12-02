@@ -28,6 +28,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{post, "/api/hoxi/sessions/ses_1/prompt"}, {post, "/api/hoxi/sessions/ses_1/prompt_async"},
 		{post, "/api/hoxi/sessions/ses_1/runtime"},
 		{post, "/api/hoxi/sessions/ses_1/abort"}, {post, "/api/hoxi/sessions/ses_1/stop-tool"},
+		{post, "/api/hoxi/sessions/ses_1/recall-steer"},
 		{post, "/api/hoxi/sessions/ses_1/revert"}, {post, "/api/hoxi/sessions/ses_1/unrevert"},
 		{post, "/api/hoxi/sessions/ses_1/fork"},
 		{get, "/api/hoxi/event"}, {get, "/api/hoxi/requests/req_1"}, {get, "/api/hoxi/permission"}, {post, "/api/hoxi/permission/per_1/reply"},
@@ -113,6 +114,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{http.MethodDelete, "/api/hoxi/workspaces"}, {get, "/api/hoxi/workspaces/ws_1"}, {get, "/api/hoxi/projects/resolve"},
 		// Unknown sub-routes under allowed domains default to deny.
 		{post, "/api/hoxi/sessions/ses_1/summarize"},
+		{get, "/api/hoxi/sessions/ses_1/recall-steer"}, {post, "/api/hoxi/sessions/ses_1/recall-steer/extra"},
 		{get, "/api/hoxi/sessions/ses_1/event"}, {get, "/api/hoxi/sessions/ses_1/message/extra"},
 		{get, "/api/hoxi/sessions/ses_1/unknown"}, {get, "/api/hoxi/skills/detail"}, {get, "/api/hoxi/attachments/a/b/c"},
 		// Installing a skill writes ~/.hoxi and changes agent capability.

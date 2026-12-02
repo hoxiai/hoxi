@@ -15,6 +15,14 @@ import type {
   SnapshotFileDiff,
 } from "./sse-types";
 
+export interface RecallSteerResult {
+  ok: boolean;
+  recalled: boolean;
+  messageID: string;
+  pendingMessageIDs: string[];
+  alreadyConsumed?: boolean;
+}
+
 export type {
   ApprovalAuditEntry,
   ApprovalGrant,
@@ -575,6 +583,57 @@ export const hoxiAPI = {
       method: "POST",
       body: JSON.stringify(input),
     });
+  },
+
+  async recallSteer(
+    sessionID: string,
+    messageID: string,
+    directory?: string
+  ): Promise<RecallSteerResult> {
+    try {
+      const res = await requestJSON<RecallSteerResult>(
+        withDir(`${sessionPath(sessionID)}/recall-steer`, directory),
+        {
+          method: "POST",
+          body: JSON.stringify({ messageID }),
+        }
+      );
+      return {
+        ok: Boolean(res?.ok),
+        recalled: Boolean(res?.recalled),
+        messageID: res?.messageID || messageID,
+        pendingMessageIDs: Array.isArray(res?.pendingMessageIDs)
+          ? res.pendingMessageIDs.filter((id) => typeof id === "string" && id.length > 0)
+          : [],
+      };
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("HTTP 409:")) {
+        const raw = err.message.slice("HTTP 409:".length).trim();
+        try {
+          const parsed = JSON.parse(raw) as {
+            code?: string;
+            messageID?: string;
+            pendingMessageIDs?: unknown;
+          };
+          if (parsed?.code === "steer_already_consumed") {
+            return {
+              ok: false,
+              recalled: false,
+              messageID: parsed.messageID || messageID,
+              pendingMessageIDs: Array.isArray(parsed.pendingMessageIDs)
+                ? parsed.pendingMessageIDs.filter(
+                    (id): id is string => typeof id === "string" && id.length > 0
+                  )
+                : [],
+              alreadyConsumed: true,
+            };
+          }
+        } catch {
+          /* fall through and rethrow original HTTP error */
+        }
+      }
+      throw err;
+    }
   },
 
   summarizeSession(

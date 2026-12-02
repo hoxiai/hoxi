@@ -283,6 +283,14 @@ export function upsertTurnInfo(list: MessageTurn[], info: MessageInfo) {
   }
 }
 
+export function removeTurnByID(list: MessageTurn[], messageID: string): boolean {
+  const idx = findMessageIndex(list, messageID);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  invalidateIndex(list);
+  return true;
+}
+
 export function upsertTurnPart(list: MessageTurn[], part: MessagePart) {
   let turnIdx = findMessageIndex(list, part.messageID);
 

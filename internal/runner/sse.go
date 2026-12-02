@@ -117,8 +117,12 @@ func (s *Service) statusSnapshotFrameAt(seq uint64) string {
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("data: {\"type\":%q,\"properties\":{\"scope\":%q,\"seq\":%d,\"busy\":%s,\"stalled\":%s}}\n\n",
-		statusSnapshotEventType, statusSnapshotScope, seq, busyRaw, stalledRaw)
+	pendingSteerRaw, err := json.Marshal(s.pendingSteerSessions())
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("data: {\"type\":%q,\"properties\":{\"scope\":%q,\"seq\":%d,\"busy\":%s,\"stalled\":%s,\"pendingSteer\":%s}}\n\n",
+		statusSnapshotEventType, statusSnapshotScope, seq, busyRaw, stalledRaw, pendingSteerRaw)
 }
 
 func (s *Service) serveSSE(w http.ResponseWriter, r *http.Request, sessionID string) {

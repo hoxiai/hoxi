@@ -7,10 +7,13 @@ import {
   canRevertSession,
   forkFromMessage,
   formatContextPromptForClipboard,
+  isMessagePendingSteer,
+  isRecallingSteerMessage,
   openAttachmentContextMenu,
   openAttachmentInInspector,
   openImagePreview,
   parseCollabPrompt,
+  recallPendingSteer,
   resolveTurnSkillStatus,
   revertToHere,
   workspace,
@@ -37,11 +40,47 @@ export function UserTurnItem(props: {
   isHighlighted: boolean;
 }) {
   const [copied, setCopied] = createSignal(false);
+  const [recallFeedback, setRecallFeedback] = createSignal<"alreadyRunning" | "failed" | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
 
   onCleanup(() => {
     if (copyTimer !== undefined) clearTimeout(copyTimer);
+    if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
   });
+
+  const turnSessionID = () => props.turn.info.sessionID || workspace.activeSessionID;
+  const isPendingSteer = () => isMessagePendingSteer(turnSessionID(), props.turn.info.id);
+  const isRecalling = () => isRecallingSteerMessage(props.turn.info.id);
+
+  const visibleRecallFeedback = () => {
+    const fb = recallFeedback();
+    if (!fb) return null;
+    return !isPendingSteer() || fb === "failed" ? fb : null;
+  };
+
+  const showRecallFeedback = (kind: "alreadyRunning" | "failed", durationMs = 2500) => {
+    setRecallFeedback(kind);
+    if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => {
+      feedbackTimer = undefined;
+      setRecallFeedback(null);
+    }, durationMs);
+  };
+
+  const onRecallSteer = async () => {
+    const sid = turnSessionID();
+    if (!sid || isRecalling()) return;
+    try {
+      const outcome = await recallPendingSteer(sid, props.turn.info.id);
+      if (outcome.alreadyConsumed) {
+        showRecallFeedback("alreadyRunning", 2500);
+      }
+    } catch (err) {
+      console.error("recall steer failed:", err);
+      showRecallFeedback("failed", 2800);
+    }
+  };
 
   const onCopyUserMessage = async () => {
     const rawText = props.turn.parts
@@ -96,14 +135,20 @@ export function UserTurnItem(props: {
 
   const bubbleClass = () => {
     const role = collabRole();
+    const pendingCls = isPendingSteer()
+      ? " border-dashed border-[var(--accent-primary)]/60"
+      : "";
     if (role === "pm") {
-      return "max-w-[88%] rounded-2xl border border-[var(--violet-border)]/80 border-l-[3px] border-l-[var(--violet-text)]/70 bg-[var(--violet-surface)]/80 px-3.5 py-2.5 space-y-2";
+      return `max-w-[88%] rounded-2xl border border-[var(--violet-border)]/80 border-l-[3px] border-l-[var(--violet-text)]/70 bg-[var(--violet-surface)]/80 px-3.5 py-2.5 space-y-2${pendingCls}`;
     }
     if (role === "op") {
-      return "max-w-[88%] rounded-2xl border border-[var(--accent-border)]/85 border-l-[3px] border-l-[var(--accent-primary)]/80 bg-[var(--accent-surface)]/80 px-3.5 py-2.5 space-y-2";
+      return `max-w-[88%] rounded-2xl border border-[var(--accent-border)]/85 border-l-[3px] border-l-[var(--accent-primary)]/80 bg-[var(--accent-surface)]/80 px-3.5 py-2.5 space-y-2${pendingCls}`;
     }
     if (role === "qa") {
-      return "max-w-[88%] rounded-2xl border border-[var(--warn-border)]/80 border-l-[3px] border-l-[var(--warn-text)]/75 bg-[var(--warn-surface)]/70 px-3.5 py-2.5 space-y-2";
+      return `max-w-[88%] rounded-2xl border border-[var(--warn-border)]/80 border-l-[3px] border-l-[var(--warn-text)]/75 bg-[var(--warn-surface)]/70 px-3.5 py-2.5 space-y-2${pendingCls}`;
+    }
+    if (isPendingSteer()) {
+      return "max-w-[88%] rounded-2xl border border-dashed border-[var(--accent-primary)]/60 bg-[var(--accent-surface)]/85 px-3.5 py-2.5 space-y-2";
     }
     return "max-w-[88%] rounded-2xl border border-[var(--accent-border)]/75 bg-[var(--accent-surface)] px-3.5 py-2.5 space-y-2";
   };
@@ -111,6 +156,7 @@ export function UserTurnItem(props: {
   return (
     <div
       data-turn-id={props.turn.info.id}
+      data-pending-steer={isPendingSteer() ? "true" : undefined}
       class={`${props.enterClass}group/turn flex flex-col items-end rounded-xl transition-colors ${
         props.index === 0 ? "mt-0" : "mt-6"
       } ${
@@ -295,9 +341,57 @@ export function UserTurnItem(props: {
         </Index>
       </div>
 
-      {/* Kilo-style User Message Hover Actions & Metadata */}
-      <div class="mt-1 flex items-center justify-end gap-1 px-1 text-[12px] text-[var(--text-faint)] opacity-0 group-hover/turn:opacity-100 transition-opacity">
-        <Show when={formatMessageTime(props.turn.info.time?.created)}>
+      {/* User Message Pending Steer Bar / Hover Actions & Metadata */}
+      <div
+        class={`mt-1 flex flex-wrap items-center justify-end gap-1.5 px-1 text-[12px] text-[var(--text-faint)] transition-opacity ${
+          isPendingSteer() || recallFeedback()
+            ? "opacity-100"
+            : "opacity-0 group-hover/turn:opacity-100"
+        }`}
+      >
+        <Show when={isPendingSteer()}>
+          <span
+            data-testid="pending-steer-badge"
+            class="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)]/75 bg-[var(--accent-surface)]/80 px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)] animate-pulse" />
+            <span>{t("timeline.steerPendingBadge")}</span>
+          </span>
+          <button
+            type="button"
+            data-action="recall-steer"
+            disabled={isRecalling()}
+            title={t("timeline.recallSteerTooltip")}
+            onClick={() => void onRecallSteer()}
+            class="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)]/80 bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)] hover:border-[var(--accent-primary)]/65 hover:bg-[var(--accent-surface)] disabled:cursor-not-allowed disabled:opacity-55 transition-colors cursor-pointer"
+          >
+            <Icon name="arrow-undo-down" size="small" class="shrink-0" />
+            <span>
+              {isRecalling()
+                ? t("timeline.recallingSteerBtn")
+                : t("timeline.recallSteerBtn")}
+            </span>
+          </button>
+        </Show>
+
+        <Show when={visibleRecallFeedback()}>
+          {(feedback) => (
+            <span
+              data-testid="recall-steer-feedback"
+              class={`mr-1 text-[11px] ${
+                feedback() === "failed"
+                  ? "text-[var(--danger-text)]"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              {feedback() === "failed"
+                ? t("timeline.recallSteerFailed")
+                : t("timeline.recallSteerAlreadyRunning")}
+            </span>
+          )}
+        </Show>
+
+        <Show when={!isPendingSteer() && formatMessageTime(props.turn.info.time?.created)}>
           <span class="mr-1 font-mono text-[12px]">{formatMessageTime(props.turn.info.time?.created)}</span>
         </Show>
 
@@ -313,7 +407,7 @@ export function UserTurnItem(props: {
           </Show>
         </ActionIconButton>
 
-        <Show when={props.isTaskActive}>
+        <Show when={props.isTaskActive && !isPendingSteer()}>
           <ActionIconButton
             disabled={!canForkSession(workspace.activeSessionID)}
             label={
