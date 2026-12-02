@@ -50,7 +50,7 @@ function agentIcon(name: string) {
 // Hoxi-owned agents injected by the runtime overlay; they cannot be removed.
 const BUILTIN_MODE_IDS = new Set(["build", "plan", "ask", "debug", "compaction"]);
 // Subagent-mode agents are configured in the Subagents tab.
-const SUBAGENT_ONLY_IDS = new Set(["general", "explore", "scout"]);
+const SUBAGENT_ONLY_IDS = new Set(["general", "explore", "scout", "review"]);
 
 export default function AgentRolesTab() {
   const [savingKey, setSavingKey] = createSignal<string | null>(null);

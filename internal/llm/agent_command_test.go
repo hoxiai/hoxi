@@ -237,6 +237,11 @@ func TestLoadAgentsAndTaskPermissions(t *testing.T) {
 		}
 	}
 
+	rev, ok := byKey["review"]
+	if !ok || rev.Mode != "subagent" || !rev.BuiltIn || !rev.ReadOnly || rev.Steps != 12 {
+		t.Fatalf("unexpected built-in review spec: ok=%v spec=%+v", ok, rev)
+	}
+
 	sec, ok := byKey["sec-audit"]
 	if !ok || sec.Mode != "subagent" || !sec.ReadOnly || sec.Steps != 7 {
 		t.Fatalf("unexpected sec-audit spec: ok=%v spec=%+v", ok, sec)
@@ -378,6 +383,7 @@ func TestHasAnyAllowedSubagent(t *testing.T) {
 			"general": map[string]any{"disable": true},
 			"explore": map[string]any{"disable": true},
 			"scout":   map[string]any{"disable": true},
+			"review":  map[string]any{"disable": true},
 		},
 	}
 	_, disabledMap := LoadAgents(wsDir, allDisabledCfg)

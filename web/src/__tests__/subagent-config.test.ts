@@ -1,5 +1,6 @@
 // web/src/__tests__/subagent-config.test.ts
 import { describe, it, assertDeepEqual, assertEqual } from "./test-harness";
+import { hoxiAPI } from "../services/api";
 import { setWorkspace, workspace } from "../store/workspace";
 import {
   buildDelegationTaskValue,
@@ -8,6 +9,7 @@ import {
   readDelegationPolicy,
   readGlobalTaskPolicy,
   readSubagents,
+  refreshSubagentCatalog,
   legacySubagentModel,
 } from "../store/subagent-config";
 
@@ -33,7 +35,7 @@ const config = {
 describe("subagent config", () => {
   it("lists builtin and custom subagents without primary or hidden system agents", () => {
     const ids = readSubagents(config).map((entry) => entry.id);
-    assertDeepEqual(ids, ["general", "explore", "scout", "reviewer"]);
+    assertDeepEqual(ids, ["general", "explore", "scout", "review", "reviewer"]);
   });
 
   it("maps agent fields onto the roster entry", () => {
@@ -66,7 +68,7 @@ describe("subagent config", () => {
   });
 
   it("resolves which subagents a primary agent may invoke", () => {
-    const ids = ["general", "explore", "scout", "reviewer"];
+    const ids = ["general", "explore", "scout", "review", "reviewer"];
     assertDeepEqual(effectiveAllowedSubagents("build", ids, config), ["reviewer"]);
     assertDeepEqual(effectiveAllowedSubagents("plan", ids, config), []);
     assertEqual(effectiveAllowedSubagents("debug", ids, config), null, "inherit allows all");
@@ -88,10 +90,31 @@ describe("subagent config", () => {
   });
 
   it("blocks reserved primary, system and builtin agent ids from custom creation", () => {
-    for (const id of ["build", "plan", "ask", "debug", "compaction", "title", "summary", "general", "explore", "scout"]) {
+    for (const id of ["build", "plan", "ask", "debug", "compaction", "title", "summary", "general", "explore", "scout", "review"]) {
       assertEqual(isReservedAgentID(id), true, `expected ${id} to be reserved`);
     }
+    assertEqual(isReservedAgentID("reviewer"), false);
     assertEqual(isReservedAgentID("custom-reviewer"), false);
+  });
+
+  it("propagates engine readOnly metadata onto unconfigured builtin subagents", async () => {
+    const origListAgents = hoxiAPI.listAgents;
+    try {
+      hoxiAPI.listAgents = async () => [
+        { name: "review", mode: "subagent", description: "Read-only reviewer", readOnly: true, builtIn: true },
+        { name: "general", mode: "subagent", description: "General subagent", readOnly: false, builtIn: true },
+      ];
+      await refreshSubagentCatalog();
+      const reviewEntry = readSubagents({}).find((entry) => entry.id === "review");
+      assertEqual(reviewEntry?.readOnly, true, "engine readOnly should propagate to builtin review");
+      assertEqual(reviewEntry?.description, "Read-only reviewer");
+      const generalEntry = readSubagents({}).find((entry) => entry.id === "general");
+      assertEqual(generalEntry?.readOnly, false);
+    } finally {
+      hoxiAPI.listAgents = async () => [];
+      await refreshSubagentCatalog();
+      hoxiAPI.listAgents = origListAgents;
+    }
   });
 
   it("excludes primary-only workspace agents from readSubagents when only model is configured", () => {

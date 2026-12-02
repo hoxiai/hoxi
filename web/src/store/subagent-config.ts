@@ -30,7 +30,7 @@ export interface SubagentEntry {
   prompt: string;
 }
 
-export const BUILTIN_SUBAGENT_IDS = ["general", "explore", "scout"] as const;
+export const BUILTIN_SUBAGENT_IDS = ["general", "explore", "scout", "review"] as const;
 
 // Hidden system agents and the primary modes Hoxi ships or upstream defines.
 // They are never part of the subagent roster even when `mode` is omitted.
@@ -87,7 +87,7 @@ export async function refreshSubagentCatalog(): Promise<void> {
           steps: 0,
           hidden: agent.hidden === true,
           disabled: false,
-          readOnly: false,
+          readOnly: agent.readOnly === true,
           prompt: "",
         }))
     );
@@ -146,6 +146,7 @@ function mergeEngineEntry(
     description: entry.description || engine.description,
     mode: typeof rawConfig.mode === "string" ? entry.mode : engine.mode,
     hidden: typeof rawConfig.hidden === "boolean" ? entry.hidden : engine.hidden,
+    readOnly: typeof rawConfig.permission?.edit === "string" ? entry.readOnly : engine.readOnly,
   };
 }
 

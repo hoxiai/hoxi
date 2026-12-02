@@ -71,7 +71,7 @@ func TestNativeHostOfflineRoutesAndSkillTool(t *testing.T) {
 	}
 
 	dirQuery := "?" + url.Values{"directory": {wsDir}}.Encode()
-	if raw := checkGET("/agent" + dirQuery); !strings.Contains(string(raw), `"build"`) || !strings.Contains(string(raw), `"explore"`) || !strings.Contains(string(raw), `"qa-bot"`) {
+	if raw := checkGET("/agent" + dirQuery); !strings.Contains(string(raw), `"build"`) || !strings.Contains(string(raw), `"explore"`) || !strings.Contains(string(raw), `"review"`) || !strings.Contains(string(raw), `"qa-bot"`) {
 		t.Fatalf("unexpected /agent payload: %s", string(raw))
 	}
 	if raw := checkGET("/command" + dirQuery); !strings.Contains(string(raw), `"compact"`) || !strings.Contains(string(raw), `"review"`) || !strings.Contains(string(raw), `"ship-check"`) {
