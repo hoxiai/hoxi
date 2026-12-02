@@ -29,7 +29,7 @@ export const timeline = {
   activityLength: "{label} ({count} characters)",
   forkHere: "Fork session",
   queueSend: "Add to queue",
-  steerSend: "Steer now",
+  steerSend: "Send now",
   stop: "Stop",
   enhancePrompt: "Enhance prompt",
   enhancingPrompt: "Enhancing…",
@@ -71,7 +71,7 @@ export const timeline = {
   queuePlaceholder:
     "Task is running. Sent messages will be queued.",
   steerPlaceholder:
-    "Task is running — Enter to steer immediately, Alt+Enter to queue",
+    "Task is running — Enter to send now, Alt+Enter to queue",
   selectModelToSend: "Choose a model before sending",
   modelUnavailableReselect: "Model {model} is unavailable. Choose another model",
   reads: "{count} reads",

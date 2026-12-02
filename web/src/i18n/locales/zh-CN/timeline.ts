@@ -30,7 +30,7 @@ export const timeline: TimelineI18n = {
   activityLength: "{label}（{count} 字符）",
   forkHere: "从此处新建分支对话",
   queueSend: "加入队列",
-  steerSend: "立即纠偏",
+  steerSend: "立即发送",
   stop: "中止",
   enhancePrompt: "增强提示词",
   enhancingPrompt: "正在增强…",
@@ -72,7 +72,7 @@ export const timeline: TimelineI18n = {
   queuePlaceholder:
     "任务执行中，发送的消息将进入队列",
   steerPlaceholder:
-    "任务执行中 — 按 Enter 立即纠偏，Alt+Enter 加入队列",
+    "任务执行中 — 按 Enter 立即发送，Alt+Enter 加入队列",
   selectModelToSend: "请先选择模型再发送",
   modelUnavailableReselect: "模型 {model} 不可用，请重新选择",
   reads: "{count} 次读取",
