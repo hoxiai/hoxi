@@ -4,8 +4,13 @@ import { hoxiAPI } from "../services/api";
 import {
   clearAutoFailoverPending,
   clearTurnDispatchState,
+  decideAutoFailover,
   dispatchSessionPrompt,
+  findAutoFailoverNotice,
   handleSessionErrorEvent,
+  isUpstreamRequestCanceled,
+  isUserAbortError,
+  recordAutoFailover,
   retryLastUserPrompt,
   setWorkspace,
   workspace,
@@ -243,6 +248,46 @@ describe("session error recovery on single-model turns", () => {
 });
 
 describe("restrained AssistantErrorCard view state across all error classes", () => {
+  it("shows new and historical upstream HTTP 499 errors but does not replay them", async () => {
+    const { resolveErrorCardViewState } = await import("../components/timeline/assistant-error-card");
+    const { t } = await import("../i18n");
+    const now = Date.now();
+    const from = { providerID: "test-provider", modelID: "test-model" };
+    const info = { id: "msg_499", sessionID: "ses_499", role: "assistant" as const, time: { created: now }, ...from };
+    recordAutoFailover({
+      sessionID: info.sessionID, from, to: { providerID: "backup", modelID: "backup" }, reason: "server", at: now + 1,
+    });
+    assertTrue(Boolean(findAutoFailoverNotice(info)), "a nearby notice would otherwise match");
+    const message = "HTTP 499: Request was canceled by the client";
+
+    for (const kind of ["upstream_canceled", "aborted", "outcome_unknown"]) {
+      const error = { name: "NativeAgentError", data: { statusCode: 499, kind, message } };
+      assertEqual(isUserAbortError({ ...info, error }), false);
+      assertEqual(findAutoFailoverNotice({ ...info, error }), undefined);
+      assertDeepEqual(decideAutoFailover(error, 0), { failover: false, penalize: false, reason: "other" });
+      const view = resolveErrorCardViewState({
+        kind: "api",
+        superseded: false,
+        hasSelectedModel: true,
+        hasFallbackModel: true,
+        isUpstreamCanceled: isUpstreamRequestCanceled(error),
+        rawErrorMessage: message,
+      });
+      assertEqual(view.title, t("timeline.upstreamCanceledTitle"));
+      assertEqual(view.showStatusCode, true);
+      assertEqual(view.rawDetails, message);
+      assertDeepEqual(view.actions, [
+        { id: "retryModel", primary: true },
+        { id: "fallback", primary: false },
+        { id: "diagnostics", primary: false },
+      ]);
+    }
+
+    const localStop = { name: "MessageAbortedError", data: { kind: "aborted", message: "Aborted" } };
+    assertEqual(isUserAbortError({ ...info, error: localStop }), true);
+    assertEqual(decideAutoFailover(localStop, 0).failover, false);
+  });
+
   it("denoises official & provider balance notices with stateful retry promotion", async () => {
     const { resolveErrorCardViewState } = await import("../components/timeline/assistant-error-card");
     const { locale, setLocale } = await import("../i18n");

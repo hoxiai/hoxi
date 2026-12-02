@@ -10,7 +10,7 @@ import {
 import type { MessageInfo, MessagePart } from "../services/sse-types";
 import { PROVIDER_TELEMETRY_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
 import { reportAutoCandidateOutcome } from "./auto-breaker";
-import { decideAutoFailover } from "./auto-failover";
+import { decideAutoFailover, isUpstreamRequestCanceled } from "./auto-failover";
 
 const MAX_SAMPLES = 30;
 const MAX_INCIDENTS = 10;
@@ -442,7 +442,7 @@ export function recordToolPartUpdate(part: MessagePart) {
 }
 
 export function isUserAbortError(info?: MessageInfo | null): boolean {
-  if (!info?.error) return false;
+  if (!info?.error || isUpstreamRequestCanceled(info.error)) return false;
   const kind = (info.error.data?.kind || "").trim();
   if (kind) return kind === "aborted";
   const name = (info.error.name || "").toLowerCase();

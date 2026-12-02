@@ -414,6 +414,7 @@ export type HoxiEvent =
       properties: {
         sessionID: string;
         status: SessionStatus;
+        turnStartedAt?: number;
       };
     }
   | {
@@ -442,7 +443,8 @@ export type HoxiEvent =
       type: "session.error";
       properties: {
         sessionID?: string;
-        error?: { name: string; data: Record<string, any> };
+        error?: MessageError;
+        turnStartedAt?: number;
       };
     }
   | {

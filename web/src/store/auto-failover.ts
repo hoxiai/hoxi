@@ -24,6 +24,7 @@ import {
 
 export type AutoFailoverFaultKind =
   | "aborted"
+  | "upstream_canceled"
   | "stalled"
   | "outcome_unknown"
   | "context"
@@ -45,6 +46,11 @@ export interface AutoFailoverError {
     kind?: AutoFailoverFaultKind | string;
     retryAfterMs?: number;
   };
+}
+
+export function isUpstreamRequestCanceled(error?: AutoFailoverError): boolean {
+  // Older transcripts used kind=aborted for an HTTP 499 from the model service.
+  return error?.data?.statusCode === 499 || error?.data?.kind === "upstream_canceled";
 }
 
 export type AutoFailoverReason =
@@ -116,6 +122,7 @@ export function decideAutoFailover(
   const notEndpoint = { failover: false, penalize: false, reason: "other" as const };
   const yes = (reason: AutoFailoverReason) => ({ failover: true, penalize: true, reason });
 
+  if (isUpstreamRequestCanceled(error)) return notEndpoint;
   if (name === "streaminterruptederror" && error.data?.isRetryable === false) {
     return notEndpoint;
   }
@@ -287,7 +294,9 @@ export function findAutoFailoverNotice(info: {
   providerID?: string;
   modelID?: string;
   time?: { created?: number; completed?: number };
+  error?: AutoFailoverError;
 }): AutoFailoverNotice | undefined {
+  if (isUpstreamRequestCanceled(info.error)) return undefined;
   const created = info.time?.created ?? 0;
   const end = (info.time?.completed ?? created) + NOTICE_MATCH_WINDOW_MS;
   const list = autoFailoverNotices();
@@ -482,6 +491,8 @@ export function selectNextDispatchTarget(
   cooldownUntil?: number;
   errText: string;
 } | null {
+  // Surface the failure and let the user decide whether to resend.
+  if (isUpstreamRequestCanceled(currentError)) return null;
   const errText = currentError.data?.message || currentError.name || "error";
   const status = currentError.data?.statusCode;
   const failed = autoState.target;

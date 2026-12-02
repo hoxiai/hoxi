@@ -228,6 +228,8 @@ export const timeline = {
   networkErrorTitle: "Network connection interrupted",
   networkErrorMessage:
     "Connection to the model service was closed or timed out after automatic retries. Check your network or proxy node and retry.",
+  upstreamCanceledTitle: "Model request canceled upstream",
+  upstreamCanceledMessage: "The model service returned a cancellation error. This is not a stop action in Hoxi.",
   retryWithModel: "Retry with {model}",
   autoFailoverTitle: "Switched model automatically",
   autoFailoverDesc: "{from} failed ({reason}), so the prompt was resent to {to}",

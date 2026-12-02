@@ -16,6 +16,7 @@ import {
   hasWarmPrefixForCandidate,
   isAutoFailoverPending,
   isPermanentRetryMessage,
+  isUpstreamRequestCanceled,
   markAutoFailoverPending,
   markSessionBackendRetried,
   MAX_TURN_RETRY_ATTEMPTS,
@@ -51,6 +52,13 @@ export function isRerouteAbortInFlight(sessionID: string): boolean {
   return Boolean(sessionID && rerouteAbortInFlightBySession.has(sessionID));
 }
 
+export function isStaleSessionTurnEvent(sessionID: string, turnStartedAt?: number): boolean {
+  // Only a reroute's abort can supersede a native attempt. A Steer changes the
+  // frontend dispatch time without necessarily starting another native attempt.
+  return Boolean(turnStartedAt && (isRerouteAbortInFlight(sessionID) ||
+    turnStartedAt < (lastRerouteAbortAtBySession.get(sessionID) ?? 0)));
+}
+
 export function hasRecentSessionInterrupt(sessionID: string): boolean {
   return lastInterruptAtBySession.has(sessionID);
 }
@@ -83,7 +91,8 @@ export function clearSessionInterrupted(sessionID: string) {
   if (!sessionID) return;
   rerouteGenBySession.delete(sessionID);
   rerouteAbortInFlightBySession.delete(sessionID);
-  lastRerouteAbortAtBySession.delete(sessionID);
+  // A new prompt can Steer an existing replacement. Keep its reroute cutoff
+  // so late terminal frames from the old attempt still cannot settle it.
   lastInterruptAtBySession.delete(sessionID);
   setWorkspace("interruptedBySession", sessionID, undefined);
 }
@@ -330,29 +339,22 @@ export function handleSessionRetryStatus(
 
 export async function handleSessionErrorEvent(
   sessionID: string,
-  error?: {
-    name: string;
-    data?: {
-      message?: string;
-      statusCode?: number;
-      isRetryable?: boolean;
-      kind?: string;
-      retryAfterMs?: number;
-    };
-  }
+  error?: AutoFailoverError,
+  turnStartedAt?: number,
 ): Promise<void> {
   if (!sessionID) return;
-  if (rerouteAbortInFlightBySession.has(sessionID)) return;
+  if (rerouteAbortInFlightBySession.has(sessionID) || isStaleSessionTurnEvent(sessionID, turnStartedAt)) return;
   const lowerErrName = (error?.name || "").toLowerCase();
   const lowerErrMsg = `${error?.data?.message || ""}`.toLowerCase();
-  const isAbortErr =
-    error?.data?.kind === "aborted" ||
-    lowerErrName === "messageabortederror" ||
-    /\baborted?\b/.test(lowerErrName) ||
-    (/\baborted?\b/.test(lowerErrMsg) && !/connection|network|socket|tcp/.test(lowerErrMsg));
+  const mightBeReroutedAbort = isUpstreamRequestCanceled(error)
+    ? !turnStartedAt && lowerErrName === "nativeagenterror"
+    : (error?.data?.kind === "aborted" ||
+      lowerErrName === "messageabortederror" ||
+      /\baborted?\b/.test(lowerErrName) ||
+      (/\baborted?\b/.test(lowerErrMsg) && !/connection|network|socket|tcp/.test(lowerErrMsg)));
   const lastRerouteAbortAt = lastRerouteAbortAtBySession.get(sessionID) ?? 0;
   if (
-    isAbortErr &&
+    mightBeReroutedAbort &&
     !workspace.interruptedBySession[sessionID] &&
     (isAutoFailoverPending(sessionID) || Date.now() - lastRerouteAbortAt < 5_000)
   ) {

@@ -206,6 +206,7 @@ func (s *Service) launchNativeTurn(
 	}
 
 	tr := NewTurnTranslator(rec.ID, string(RuntimeNative), asstMsgID, userInfo.ID, rec.ProviderID, modelID, mode, "")
+	turnStartedAt := tr.MsgInfo.Time.Created
 	baseCreateChild := s.childSessionFactory(rec, modelID, "plan")
 	tr.CreateChild = func(spec ChildSessionSpec) (SessionInfo, bool) {
 		liveProv, liveModel := currentModel()
@@ -741,8 +742,8 @@ func (s *Service) launchNativeTurn(
 			tr.MsgInfo.Finish = finish
 			s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": tr.MsgInfo}})
 			terminalEvts = append(terminalEvts,
-				SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": msgErr}},
-				SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}}},
+				SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": msgErr, "turnStartedAt": turnStartedAt}},
+				SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}, "turnStartedAt": turnStartedAt}},
 			)
 			return
 		}

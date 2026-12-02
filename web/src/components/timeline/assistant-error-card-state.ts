@@ -35,6 +35,7 @@ export interface ErrorCardViewInput {
   hasFallbackModel: boolean;
   isAuthError?: boolean;
   isNetworkError?: boolean;
+  isUpstreamCanceled?: boolean;
   isProviderDegraded?: boolean;
   configOpened?: boolean;
   rawErrorName?: string;
@@ -265,11 +266,11 @@ export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardV
         actions.push({ id: "diagnostics", primary: false });
       }
 
-      if (input.isNetworkError && !input.isAuthError) {
+      if (input.isUpstreamCanceled || (input.isNetworkError && !input.isAuthError)) {
         return {
           tone: "notice",
-          title: t("timeline.networkErrorTitle"),
-          message: t("timeline.networkErrorMessage"),
+          title: input.isUpstreamCanceled ? t("timeline.upstreamCanceledTitle") : t("timeline.networkErrorTitle"),
+          message: input.isUpstreamCanceled ? t("timeline.upstreamCanceledMessage") : t("timeline.networkErrorMessage"),
           rawDetails: input.rawErrorMessage || undefined,
           monoMessage: false,
           showStatusCode: true,

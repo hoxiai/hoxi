@@ -226,6 +226,8 @@ export const timeline: TimelineI18n = {
   networkErrorTitle: "网络连接中断",
   networkErrorMessage:
     "连接模型服务时被断开或超时（已自动重试），请检查本地代理或切换网络节点后重试",
+  upstreamCanceledTitle: "模型请求在上游被取消",
+  upstreamCanceledMessage: "模型服务返回了取消错误，并非在 Hoxi 中主动停止",
   retryWithModel: "使用 {model} 重试",
   autoFailoverTitle: "已自动切换模型",
   autoFailoverDesc: "{from} 失败（{reason}），已改用 {to} 重发本条消息",

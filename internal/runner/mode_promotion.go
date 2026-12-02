@@ -52,6 +52,12 @@ func classifyNativeAgentFailureError(err error, hasSideEffect bool) *MessageErro
 	classified := newClassifiedMessageError("NativeAgentError", boundEngineText(err.Error()), statusCode)
 	if classified != nil && classified.Data != nil {
 		if streamHTTPErr != nil {
+			// A 499 response from the model service is not a local Stop. The
+			// native turn handles local cancellation before reaching this path.
+			if statusCode == 499 {
+				classified.Data.Kind = "upstream_canceled"
+				classified.Data.IsRetryable = false
+			}
 			if streamHTTPErr.RetryAfter > 0 && classified.Data.RetryAfterMs <= 0 {
 				classified.Data.RetryAfterMs = streamHTTPErr.RetryAfter.Milliseconds()
 			}

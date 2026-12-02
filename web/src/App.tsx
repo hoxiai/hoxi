@@ -35,6 +35,7 @@ import {
   isManagedSession,
   isScheduledTurnSession,
   isSessionBusy,
+  isStaleSessionTurnEvent,
   isTesterPortalMode,
   indexSessionFromEvent,
   lastPromptDispatchedAt,
@@ -375,6 +376,7 @@ function DesktopApp() {
             case "session.status": {
               const sid = evt.properties.sessionID;
               if (
+                isStaleSessionTurnEvent(sid, evt.properties.turnStartedAt) ||
                 (evt.properties.status.type === "idle" && isAutoFailoverPending(sid)) ||
                 (evt.properties.status.type === "retry" && isRerouteAbortInFlight(sid))
               ) {
@@ -566,7 +568,7 @@ function DesktopApp() {
               break;
             case "session.error":
               if (evt.properties.sessionID) {
-                void handleSessionErrorEvent(evt.properties.sessionID, evt.properties.error as any);
+                void handleSessionErrorEvent(evt.properties.sessionID, evt.properties.error, evt.properties.turnStartedAt);
               }
               console.error("session error:", evt.properties);
               break;

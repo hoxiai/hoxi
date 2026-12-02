@@ -8,17 +8,21 @@ import {
   clearTurnDispatchState,
   getAutoCandidateCooldown,
   clearAutoPoolCooldowns,
+  clearSessionInterrupted,
   decideAutoFailover,
   deleteCustomAutoPool,
   dispatchSessionPrompt,
   findAutoFailoverNotice,
+  getTurnDispatchState,
   handleSessionErrorEvent,
   handleSessionRetryStatus,
   isAutoFailoverPending,
   isCandidateCoolingDown,
+  isStaleSessionTurnEvent,
   markSessionInterrupted,
   parseQuotaResetMs,
   purgeSessionsFromStoreState,
+  rememberTurnDispatch,
   resetAutoPoolToDefault,
   resolveAutoModelTarget,
   retryLastUserPrompt,
@@ -607,6 +611,27 @@ describe("auto-pool failover dispatch", () => {
         data: { message: "The operation was aborted", kind: "aborted" },
       });
       assertEqual(workspace.statusBySession[sid]?.type, "busy");
+      const replacement = getTurnDispatchState(sid);
+      if (!replacement) throw new Error("expected replacement turn dispatch");
+      const upstreamCancel = { name: "NativeAgentError", data: { statusCode: 499, kind: "upstream_canceled" } };
+      const previousTurnStartedAt = replacement.dispatchedAt - 1000;
+      await handleSessionErrorEvent(sid, { ...upstreamCancel, data: { statusCode: 499, kind: "aborted" } });
+      assertEqual(workspace.statusBySession[sid]?.type, "busy");
+      assertEqual(getTurnDispatchState(sid), replacement);
+      assertDeepEqual(events, ["send:alpha/m1", `abort:${sid}`, "send:beta/m2"]);
+
+      // A Steer only advances the frontend dispatch time. The replacement's own
+      // terminal events still apply to the underlying native attempt.
+      const replacementStartedAt = Date.now();
+      clearSessionInterrupted(sid);
+      rememberTurnDispatch(sid, { ...replacement, dispatchedAt: replacementStartedAt + 1000 });
+      assertEqual(isStaleSessionTurnEvent(sid, previousTurnStartedAt), true);
+      await handleSessionErrorEvent(sid, upstreamCancel, previousTurnStartedAt);
+      assertEqual(workspace.statusBySession[sid]?.type, "busy");
+      assertEqual(isStaleSessionTurnEvent(sid, replacementStartedAt), false);
+      await handleSessionErrorEvent(sid, upstreamCancel, replacementStartedAt);
+      assertEqual(workspace.statusBySession[sid]?.type, "idle");
+      assertDeepEqual(events, ["send:alpha/m1", `abort:${sid}`, "send:beta/m2"]);
     } finally {
       clearAutoFailoverPending(sid);
       clearTurnDispatchState(sid);
