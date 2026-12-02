@@ -416,6 +416,9 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 			sameModel := sameProducerModel(t.Info, targetProviderID, targetModelID)
 
 			flushStep := func() {
+				if !hasReplayableAssistantStep(asstBlocks) {
+					asstBlocks = nil
+				}
 				msgs = appendCanonicalMessage(msgs, "assistant", asstBlocks)
 				if len(mediaBlocks) > 0 {
 					resultBlocks = append(resultBlocks, mediaBlocks...)

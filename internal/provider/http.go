@@ -286,12 +286,21 @@ func isOfficialGoogleHost(rawURL string) bool {
 	return host == "generativelanguage.googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
 }
 
-func isOpenAIResponsesProtocol(npm, baseURL string) bool {
-	if strings.EqualFold(strings.TrimSpace(npm), "@ai-sdk/openai") || isCodexChatGPTBackendURL(baseURL) {
+func isOpenAIResponsesProtocol(npm, baseURL, modelID string) bool {
+	if isCodexChatGPTBackendURL(baseURL) {
 		return true
 	}
 	trimmed := strings.TrimRight(strings.ToLower(strings.TrimSpace(baseURL)), "/")
-	return strings.HasSuffix(trimmed, "/responses")
+	if strings.HasSuffix(trimmed, "/responses") {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(npm), "@ai-sdk/openai") {
+		return false
+	}
+	if isOfficialOpenAIHost(baseURL) {
+		return true
+	}
+	return !isNonOpenAIModelFamily(modelID)
 }
 
 // shouldSendBearerOnGoogleRetry avoids attaching Authorization: Bearer AIza...
@@ -461,7 +470,7 @@ func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, windo
 	proto := effectiveProviderProtocol(req.ProviderID, req.NPM, req.BaseURL)
 	isAnthropic := proto == "anthropic"
 	isGoogle := proto == "google"
-	isResponses := !isAnthropic && !isGoogle && isOpenAIResponsesProtocol(req.NPM, req.BaseURL)
+	isResponses := !isAnthropic && !isGoogle && isOpenAIResponsesProtocol(req.NPM, req.BaseURL, req.ModelID)
 	trimmedBase := strings.TrimRight(req.BaseURL, "/")
 	var targetURL string
 	var bodyMap map[string]any

@@ -115,7 +115,7 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 	case "google":
 		target.Protocol = llm.ProtocolGoogle
 	default:
-		if isOpenAIResponsesProtocol(npm, baseURL) {
+		if isOpenAIResponsesProtocol(npm, baseURL, mid) {
 			target.Protocol = llm.ProtocolOpenAIResponses
 		} else if s.shouldPromoteClaudeToAnthropicMessages(pid, mid, baseURL) {
 			target.Protocol = llm.ProtocolAnthropic
@@ -154,6 +154,9 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 	providers := s.loadOpenCodeImportedProviderMap()
 	for id, cfg := range s.loadHoxiProvidersMap() {
 		providers[id] = cfg
+	}
+	if isFlatLongContextGatewayHost(baseURL) {
+		target.NoLongContextCliff = true
 	}
 	var modelCfg map[string]any
 	if cfg, ok := providers[pid].(map[string]any); ok {
@@ -284,7 +287,7 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 					outReq.Header.Set("Session-Id", sid)
 					outReq.Header.Set("session_id", sid)
 				}
-				if isXAIHost(reqURL) {
+				if isXAIHost(reqURL) || (!isOfficialOpenAIHost(reqURL) && !isOfficialAnthropicHost(reqURL) && !isOfficialGoogleHost(reqURL) && isGrokModelID(req.Target.ModelID)) {
 					outReq.Header.Set("x-grok-conv-id", sid)
 				}
 			}
@@ -519,6 +522,17 @@ func isXAIHost(rawURL string) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	return host == "api.x.ai" || strings.HasSuffix(host, ".x.ai")
+}
+
+// isFlatLongContextGatewayHost reports whether rawURL points to a gateway known
+// to bill flat per-token rates without a >200K 2x long-context pricing cliff.
+func isFlatLongContextGatewayHost(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.ainode.run" || strings.HasSuffix(host, ".ainode.run")
 }
 
 func isOpenAIOnlyChatHost(rawURL string) bool {

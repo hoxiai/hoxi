@@ -161,6 +161,7 @@ func (s *Service) prepareLateSteerTurnRequest(
 			prior = append(prior, turn)
 		}
 		next.History = s.projectCanonicalNativeHistory(rec.WorktreePath, prior, next.ProviderID, next.ModelID)
+		next.History, next.UserBlocks = mergeTrailingUserHistory(next.History, next.UserBlocks)
 		next.InitialTodos = extractLatestSessionTodos(latest.Turns)
 	}
 	return next, curEffort

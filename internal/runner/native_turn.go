@@ -189,6 +189,9 @@ func (s *Service) launchNativeTurn(
 			history = append([]NativeMessage{{Role: "user", Content: []NativeContentBlock{block}}}, history...)
 		}
 	}
+	if !resumeFromHistory {
+		history, userBlocks = mergeTrailingUserHistory(history, userBlocks)
+	}
 
 	var activeMu sync.Mutex
 	curUserMsgID := userInfo.ID
