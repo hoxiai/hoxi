@@ -137,14 +137,13 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 	}
 	// Reuse the model options exposed to OpenCode so native turns honor the
 	// same legacy/adaptive thinking modes and explicit non-reasoning models.
-	if target.FallbackOpenAI && target.Protocol == llm.ProtocolAnthropic {
-		if !hasProxyBakedEffortSuffix(mid) {
-			target.Variants = defaultModelVariants(pid, "@ai-sdk/anthropic", mid)
-		}
+	bakedEffort := hasProxyBakedEffortSuffixForEndpoint(pid, baseURL, mid)
+	if bakedEffort {
+		target.Variants = nil
+	} else if target.FallbackOpenAI && target.Protocol == llm.ProtocolAnthropic {
+		target.Variants = defaultModelVariants(pid, "@ai-sdk/anthropic", mid)
 	} else if target.FallbackOpenAI && target.Protocol == llm.ProtocolOpenAIResponses {
-		if !hasProxyBakedEffortSuffix(mid) {
-			target.Variants = defaultModelVariants(pid, "@ai-sdk/openai", mid)
-		}
+		target.Variants = defaultModelVariants(pid, "@ai-sdk/openai", mid)
 	} else {
 		target.Variants = defaultModelVariants(pid, npm, mid)
 	}
@@ -187,7 +186,8 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 			}
 		}
 		if variants, ok := model["variants"].(map[string]any); ok {
-			if !(target.FallbackOpenAI && target.Protocol == llm.ProtocolAnthropic) || variantsContainThinkingMap(variants) {
+			if (!bakedEffort || (!hasAutoInjectedThinkingVariants(variants) && !variantsContainThinkingMap(variants))) &&
+				(!(target.FallbackOpenAI && target.Protocol == llm.ProtocolAnthropic) || variantsContainThinkingMap(variants)) {
 				target.Variants = variants
 			}
 		}
@@ -255,6 +255,8 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 	stallLimit := DefaultStreamStallTimeout
 	if s.streamStallTimeout > 0 {
 		stallLimit = s.streamStallTimeout
+	} else if req.Target.Protocol == llm.ProtocolOpenAIResponses && isOpenAIResponsesPromotableModel(req.Target.ModelID) {
+		stallLimit = 360 * time.Second
 	}
 
 	send := func(parent context.Context, method, reqURL string, body []byte, management, includeBearerWithQueryKey, forceHTTP1 bool) (*http.Response, error) {
@@ -568,16 +570,6 @@ func isOpenAIOnlyChatHost(rawURL string) bool {
 	return false
 }
 
-func hasProxyBakedEffortSuffix(modelID string) bool {
-	lower := strings.ToLower(strings.TrimSpace(modelID))
-	for _, suf := range []string{"-low", "-medium", "-high", "-xhigh", "-max", ":thinking"} {
-		if strings.HasSuffix(lower, suf) {
-			return true
-		}
-	}
-	return false
-}
-
 func variantsContainThinkingMap(variants map[string]any) bool {
 	for _, raw := range variants {
 		if m, ok := raw.(map[string]any); ok && m["thinking"] != nil {
@@ -602,11 +594,14 @@ func (s *Service) shouldPromoteClaudeToAnthropicMessages(providerID, modelID, ba
 	return true
 }
 
-var openAIResponsesPromotableModelRe = regexp.MustCompile(`(?i)(?:^|[/:_-])(?:codex|gpt-(?:5|6|7)(?:$|[._:-])|o[34](?:$|[._:-]))`)
+var (
+	openAIResponsesPromotableModelRe = regexp.MustCompile(`(?i)(?:^|[/:_-])(?:codex|gpt-(?:5|6|7)(?:$|[._:-])|o[34](?:$|[._:-]))`)
+	openAINonReasoningChatModelRe    = regexp.MustCompile(`(?i)(?:^|[/:_-])gpt-[567](?:\.\d+)?-chat(?:$|[._:-])`)
+)
 
 func isOpenAIResponsesPromotableModel(modelID string) bool {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
-	if lower == "" || strings.Contains(lower, "gpt-oss") || strings.Contains(lower, "oss-") {
+	if lower == "" || strings.Contains(lower, "gpt-oss") || strings.Contains(lower, "oss-") || openAINonReasoningChatModelRe.MatchString(lower) {
 		return false
 	}
 	return openAIResponsesPromotableModelRe.MatchString(lower)

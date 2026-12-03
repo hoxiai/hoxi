@@ -34,6 +34,7 @@ type TodoItem struct {
 type ContentBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`
+	Phase     string          `json:"phase,omitempty"`
 	MimeType  string          `json:"mime_type,omitempty"`
 	Data      string          `json:"data,omitempty"`
 	Filename  string          `json:"filename,omitempty"`

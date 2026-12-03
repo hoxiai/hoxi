@@ -444,7 +444,8 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 				mediaBlocks = nil
 			}
 
-			for pIdx, p := range t.Parts {
+			for _, entry := range orderAssistantTurnStepParts(t.Parts) {
+				pIdx, p := entry.origIdx, entry.part
 				if p.Type == "compaction" {
 					continue
 				}
@@ -473,7 +474,11 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 					}
 				case "text":
 					if strings.TrimSpace(p.Text) != "" {
-						asstBlocks = append(asstBlocks, NativeContentBlock{Type: "text", Text: p.Text})
+						var phase string
+						if sameModel {
+							phase = stringMetaField(p.Metadata, "phase")
+						}
+						asstBlocks = append(asstBlocks, NativeContentBlock{Type: "text", Text: p.Text, Phase: phase})
 					}
 				case "tool":
 					if p.State == nil {
@@ -591,29 +596,6 @@ func boolMetaField(meta map[string]interface{}, key string) bool {
 	}
 	b, _ := meta[key].(bool)
 	return b
-}
-
-func buildNativeReasoningMeta(providerID, modelID string, evt NativeEvent) map[string]interface{} {
-	meta := map[string]interface{}{
-		"providerID": providerID,
-		"modelID":    modelID,
-	}
-	if evt.Step > 0 {
-		meta["step"] = evt.Step
-	}
-	if strings.TrimSpace(evt.Signature) != "" {
-		meta["signature"] = strings.TrimSpace(evt.Signature)
-	}
-	if rd := stringMetaField(evt.Metadata, "redactedData"); rd != "" {
-		meta["redactedData"] = rd
-	}
-	if boolMetaField(evt.Metadata, "signatureInvalidated") {
-		meta["signatureInvalidated"] = true
-	}
-	if boolMetaField(evt.Metadata, "discarded") {
-		meta["discarded"] = true
-	}
-	return meta
 }
 
 func isIncompleteNativeStreamErr(err error) bool {

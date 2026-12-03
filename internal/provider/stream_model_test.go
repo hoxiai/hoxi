@@ -324,6 +324,10 @@ func TestCodexAndGPTModelsOnUnifiedGatewayPromoteToResponsesWithMemoizedFallback
 		"subapi":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"` + srv.URL + `/v1","apiKey":"sk-sub"},"models":{
 			"openai-codex-gpt-6.2-sol":{"limit":{"context":1050000,"output":128000}},
 			"gpt-5.4-codex":{"limit":{"context":400000,"output":128000}},
+			"gpt-5.1-codex-max":{"limit":{"context":400000,"output":128000}},
+			"qwen3-max":{"limit":{"context":1000000,"output":131072}},
+			"gpt-6-xhigh":{"limit":{"context":1050000,"output":128000},"variants":{"high":{"reasoningEffort":"high"}}},
+			"gpt-5-chat-latest":{"limit":{"context":400000,"output":128000}},
 			"gpt-4o":{"limit":{"context":128000,"output":16384}},
 			"openai/gpt-oss-120b":{"limit":{"context":131072,"output":16384}},
 			"Loomy-DeepSeek-V4.1-Flash":{"limit":{"context":128000,"output":16384}}
@@ -349,9 +353,19 @@ func TestCodexAndGPTModelsOnUnifiedGatewayPromoteToResponsesWithMemoizedFallback
 	if gpt5Target.Protocol != llm.ProtocolOpenAIResponses || !gpt5Target.FallbackOpenAI {
 		t.Fatalf("expected subapi gpt-5.4-codex to promote to ProtocolOpenAIResponses with FallbackOpenAI, got %+v", gpt5Target)
 	}
+	bakedTarget := svc.ResolveStreamTarget("subapi", "gpt-6-xhigh")
+	if bakedTarget.Variants != nil {
+		t.Fatalf("expected proxy-baked alias gpt-6-xhigh to clear auto-injected Variants, got %+v", bakedTarget.Variants)
+	}
+	for _, realMax := range []string{"gpt-5.1-codex-max", "qwen3-max"} {
+		if got := svc.ResolveStreamTarget("subapi", realMax); len(got.Variants) == 0 {
+			t.Fatalf("expected real model %s to keep Variants, got %+v", realMax, got)
+		}
+	}
 
 	// 2. Negative / rejection cases must stay ProtocolOpenAI without FallbackOpenAI.
 	for _, tc := range []struct{ pid, mid string }{
+		{"subapi", "gpt-5-chat-latest"},
 		{"subapi", "gpt-4o"},
 		{"subapi", "openai/gpt-oss-120b"},
 		{"subapi", "Loomy-DeepSeek-V4.1-Flash"},

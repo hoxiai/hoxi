@@ -455,7 +455,7 @@ func (s *Service) launchNativeTurn(
 						"part": MessagePart{
 							ID: partID, SessionID: rec.ID, MessageID: asstID,
 							Type: "text", Text: evt.Text, Time: &PartTime{Start: startMs, End: nowMs},
-							Metadata: stepMeta(evt.Step),
+							Metadata: buildNativeTextMeta(evt),
 						},
 					},
 				}})

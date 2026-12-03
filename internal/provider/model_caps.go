@@ -505,19 +505,31 @@ func normalizeGoogleBaseURL(rawBaseURL string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
+func isDirectOpenAIAPIHost(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.openai.com" || strings.HasSuffix(host, ".openai.com")
+}
+
 func providerRequiresOpenAIResponsesSDK(providerID, baseURL string, pObj map[string]interface{}) bool {
 	pid := strings.ToLower(strings.TrimSpace(providerID))
 	trimmedBase := strings.TrimSpace(baseURL)
-	if trimmedBase != "" && !isOfficialOpenAIHost(trimmedBase) && !isCodexChatGPTBackendURL(trimmedBase) {
+	if trimmedBase != "" && !isDirectOpenAIAPIHost(trimmedBase) && !isCodexChatGPTBackendURL(trimmedBase) {
 		return false
 	}
-	if pid != "openai" && !isOfficialOpenAIHost(trimmedBase) && !isCodexChatGPTBackendURL(trimmedBase) {
+	if pid != "openai" && !isDirectOpenAIAPIHost(trimmedBase) && !isCodexChatGPTBackendURL(trimmedBase) {
 		return false
 	}
 	mMap, _ := pObj["models"].(map[string]interface{})
 	for mid := range mMap {
 		canon := canonicalModelID(mid)
-		if hasToken(canon, "codex") || (hasToken(canon, "gpt") && versionAfter(canon, "gpt") >= 6) {
+		if hasToken(canon, "oss") {
+			continue
+		}
+		if hasToken(canon, "codex") || (hasToken(canon, "gpt") && versionAfter(canon, "gpt") >= 5) || isOSeriesModel(canon) {
 			return true
 		}
 	}
@@ -548,6 +560,28 @@ func normalizeProviderProtocolAndBaseURL(providerID string, pObj map[string]inte
 		}
 	}
 	return npm
+}
+
+func hasProxyBakedEffortSuffixForEndpoint(providerID, baseURL, modelID string) bool {
+	trimmedBase := strings.TrimSpace(baseURL)
+	if isOfficialOpenAIHost(trimmedBase) || isCodexChatGPTBackendURL(trimmedBase) ||
+		(trimmedBase == "" && strings.EqualFold(strings.TrimSpace(providerID), "openai")) {
+		return false
+	}
+	return hasProxyBakedEffortSuffix(modelID)
+}
+
+func hasProxyBakedEffortSuffix(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.HasSuffix(lower, "-codex-max") || (strings.Contains(lower, "qwen") && strings.HasSuffix(lower, "-max")) {
+		return false
+	}
+	for _, suf := range []string{"-low", "-medium", "-high", "-xhigh", "-max", ":thinking"} {
+		if strings.HasSuffix(lower, suf) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasAutoInjectedThinkingVariants(vMap map[string]interface{}) bool {
@@ -715,7 +749,9 @@ func normalizeDocModelVariants(doc map[string]interface{}) {
 			}
 			vMap, hasVariants := mObj["variants"].(map[string]interface{})
 			if !hasVariants || len(vMap) == 0 {
-				mObj["variants"] = defaultModelVariants(pid, npm, mid)
+				if !hasProxyBakedEffortSuffixForEndpoint(pid, baseURL, mid) {
+					mObj["variants"] = defaultModelVariants(pid, npm, mid)
+				}
 			}
 		}
 	}

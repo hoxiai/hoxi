@@ -229,11 +229,24 @@ func knownModelTokenLimit(key string) (modelTokenLimit, bool) {
 		return modelTokenLimit{Context: 1_048_576, Output: 65_536}, true
 
 	case hasToken(key, "gpt") || hasToken(key, "codex") || isOSeriesModel(key):
-		if hasAnyToken(key, "astra") || versionAfter(key, "gpt") >= 6 || hasSegmentRun(key, "5", "6") {
+		if hasToken(key, "oss") {
+			return modelTokenLimit{Context: 131_072, Output: 32_768}, true
+		}
+		if hasAnyToken(key, "astra") || versionAfter(key, "gpt") >= 6 || hasSegmentRun(key, "5", "6") ||
+			(hasSegmentRun(key, "5", "4") && !hasToken(key, "codex") && !hasToken(key, "mini") && !hasToken(key, "nano")) {
 			return modelTokenLimit{Context: 1_050_000, Output: 128_000}, true
 		}
 		if hasToken(key, "sol") || hasSegmentRun(key, "5", "5") {
 			return modelTokenLimit{Context: 1_000_000, Output: 128_000}, true
+		}
+		if hasSegmentRun(key, "4", "1") {
+			return modelTokenLimit{Context: 1_047_576, Output: 32_768}, true
+		}
+		if hasToken(key, "4o") {
+			return modelTokenLimit{Context: 128_000, Output: 16_384}, true
+		}
+		if isOSeriesModel(key) {
+			return modelTokenLimit{Context: 200_000, Output: 100_000}, true
 		}
 		return modelTokenLimit{Context: 400_000, Output: 128_000}, true
 

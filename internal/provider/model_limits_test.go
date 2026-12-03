@@ -47,7 +47,13 @@ func TestKnownModelTokenLimitFamilies(t *testing.T) {
 		{"gpt-6-astra", 1_050_000},
 		{"gpt-5.6", 1_050_000},
 		{"gpt-5.5", 1_000_000},
+		{"gpt-5.4", 1_050_000},
+		{"gpt-5.4-codex", 400_000},
 		{"gpt-4.6", 400_000},
+		{"gpt-4.1", 1_047_576},
+		{"gpt-4o", 128_000},
+		{"o3", 200_000},
+		{"o4-mini", 200_000},
 		{"gemini-3.7-flash", 1_048_576},
 		{"gemini-4-carbon", 1_048_576},
 		{"glm-5.3-flash-solo", 1_000_000},
@@ -321,5 +327,64 @@ func TestFrontier2026ParameterSanitizationAndProtocolNormalization(t *testing.T)
 	qwenObj := dsModels["qwen3.5-plus"].(map[string]interface{})
 	if !hasModalityEntry(qwenObj, "input", "video") {
 		t.Fatalf("expected qwen3.5-plus to advertise native video input: %+v", qwenObj["modalities"])
+	}
+
+	// 4. Official OpenAI provider carrying GPT-5 / o-series also upgrades to @ai-sdk/openai,
+	//    while Azure OpenAI and gpt-oss-only configs stay @ai-sdk/openai-compatible.
+	for _, mid := range []string{"gpt-5.4", "o4-mini"} {
+		d := map[string]interface{}{
+			"provider": map[string]interface{}{
+				"openai": map[string]interface{}{
+					"npm":    "@ai-sdk/openai-compatible",
+					"models": map[string]interface{}{mid: map[string]interface{}{"name": mid}},
+				},
+			},
+		}
+		normalizeDocModelVariants(d)
+		gotNPM := d["provider"].(map[string]interface{})["openai"].(map[string]interface{})["npm"]
+		if gotNPM != "@ai-sdk/openai" {
+			t.Fatalf("expected official openai provider with %s to upgrade to @ai-sdk/openai, got %v", mid, gotNPM)
+		}
+	}
+	negativeDoc := map[string]interface{}{
+		"provider": map[string]interface{}{
+			"azure-openai": map[string]interface{}{
+				"npm":     "@ai-sdk/openai-compatible",
+				"options": map[string]interface{}{"baseURL": "https://myres.openai.azure.com/openai/deployments/gpt-5"},
+				"models":  map[string]interface{}{"gpt-5": map[string]interface{}{"name": "GPT-5"}},
+			},
+			"openai": map[string]interface{}{
+				"npm":    "@ai-sdk/openai-compatible",
+				"models": map[string]interface{}{"openai/gpt-oss-120b": map[string]interface{}{"name": "GPT-OSS 120B"}},
+			},
+			"subapi": map[string]interface{}{
+				"npm":     "@ai-sdk/openai-compatible",
+				"options": map[string]interface{}{"baseURL": "https://proxy.example.com/v1"},
+				"models": map[string]interface{}{
+					"gpt-6-xhigh":       map[string]interface{}{"name": "GPT-6 xhigh"},
+					"gpt-5.1-codex-max": map[string]interface{}{"name": "GPT-5.1 Codex Max"},
+					"qwen3-max":         map[string]interface{}{"name": "Qwen 3 Max"},
+				},
+			},
+		},
+	}
+	normalizeDocModelVariants(negativeDoc)
+	if got := negativeDoc["provider"].(map[string]interface{})["azure-openai"].(map[string]interface{})["npm"]; got != "@ai-sdk/openai-compatible" {
+		t.Fatalf("Azure OpenAI deployment must not upgrade to @ai-sdk/openai, got %v", got)
+	}
+	if got := negativeDoc["provider"].(map[string]interface{})["openai"].(map[string]interface{})["npm"]; got != "@ai-sdk/openai-compatible" {
+		t.Fatalf("gpt-oss-only provider must not upgrade to @ai-sdk/openai, got %v", got)
+	}
+	if lim, ok := knownModelTokenLimit(canonicalModelID("openai/gpt-oss-120b")); !ok || lim.Context != 131_072 || lim.Output != 32_768 {
+		t.Fatalf("expected gpt-oss-120b limit 131072/32768, got %+v (ok=%v)", lim, ok)
+	}
+	subModels := negativeDoc["provider"].(map[string]interface{})["subapi"].(map[string]interface{})["models"].(map[string]interface{})
+	if _, has := subModels["gpt-6-xhigh"].(map[string]interface{})["variants"]; has {
+		t.Fatalf("proxy-baked gpt-6-xhigh must not receive auto-injected variants: %+v", subModels["gpt-6-xhigh"])
+	}
+	for _, realMax := range []string{"gpt-5.1-codex-max", "qwen3-max"} {
+		if v, _ := subModels[realMax].(map[string]interface{})["variants"].(map[string]interface{}); len(v) == 0 {
+			t.Fatalf("real model %s must retain variants, got %+v", realMax, subModels[realMax])
+		}
 	}
 }

@@ -152,8 +152,9 @@ func mapNativeBlocksToAgent(src []runner.NativeContentBlock) []agent.ContentBloc
 	blocks := make([]agent.ContentBlock, 0, len(src))
 	for _, b := range src {
 		blocks = append(blocks, agent.ContentBlock{
-			Type:              agent.ContentType(b.Type),
-			Text:              b.Text,
+			Type: agent.ContentType(b.Type),
+			Text: b.Text,
+			// TODO(hoxi-agent v0.1.10): forward Phase: b.Phase once go.mod bumps past v0.1.9.
 			MimeType:          b.MimeType,
 			Data:              b.Data,
 			Filename:          b.Filename,
