@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.12](docs/release-notes/v0.7.12.md) — 2026-12-03
+
+- **GPT-5 / GPT-6 / Codex Native Coding Upgrade (`hoxi-agent v0.1.11`)**: Aligned OpenAI Responses protocol replay (`phase`, interleaved `blockOrder`, stateless `encrypted_content`, native freeform `apply_patch`, `strict: false`, and `parallel_tool_calls`), fixed OpenAI/Codex effort defaults and clamping, raised fallback output limits to 32K with a 360s anti-stall timeout, hardened `apply_patch` matching and `commentary`-only recovery, and added the built-in `review` subagent and cross-turn cache probing.
+- **Busy Queueing, Step-Boundary Steer & Recall**: Defaulted busy `Enter` to queued sends with `Alt+Enter` step-boundary steering, added a pending steer indicator and race-free recall to the composer, and resolved end-of-turn steer-drop races, late-steer part collisions, and steer-aborted tool replay boundaries.
+- **Local Codex Handoff, System Proxy & Performance**: Defaulted local Codex integration to `codex-runner` CLI without copying credentials, wired macOS/Windows OS system proxies into native web/MCP transports, improved SSE streaming/TTFT/HTTP 499 reporting, included Go toolchain bin dirs in GUI `PATH`, allowed cross-folder workspace globs, and eliminated diff fan-out and hot-path transcript clone churn.
+
 ## [v0.7.11](docs/release-notes/v0.7.11.md) — 2026-12-01
 
 - **Immediate Steering by Default & Live Config Sync**: Busy native sessions now steer immediately instead of queueing, runtime config changes apply mid-turn without restart, completed steps show rounded durations, and the turn footer is simplified.
