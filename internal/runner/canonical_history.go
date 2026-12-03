@@ -162,6 +162,17 @@ func findLatestCompactionCheckpoint(turns []MessageTurn) (turnIdx int, summary, 
 	return -1, "", "", 0, false
 }
 
+// isSteerAbortedToolMeta reports whether a cancelled tool part came from
+// hoxi-agent's live steer-abort path (emitSteerAbortedTool), which retains the
+// paired tool_use + tool_result in live msgs for subsequent steps.
+func isSteerAbortedToolMeta(meta map[string]interface{}) bool {
+	if meta == nil {
+		return false
+	}
+	_, ok := meta["skippedBySteer"].(bool)
+	return ok
+}
+
 func appendCanonicalMessage(msgs []NativeMessage, role string, blocks []NativeContentBlock) []NativeMessage {
 	return canonicalAppendMessage(msgs, role, blocks)
 }
@@ -307,7 +318,8 @@ func collectKeptHistoryToolMediaEntries(turns []MessageTurn, startIdx, firstTurn
 				finishStep()
 			}
 			if p.Type != "tool" || p.State == nil || !matchTool(p.Tool) || firstNonEmptyStr(p.CallID, p.ID) == "" ||
-				p.State.Status == "pending" || stringMetaField(p.State.Metadata, "outcome") == ToolOutcomeCancelled ||
+				p.State.Status == "pending" ||
+				(stringMetaField(p.State.Metadata, "outcome") == ToolOutcomeCancelled && !isSteerAbortedToolMeta(p.State.Metadata)) ||
 				p.State.Status == "running" {
 				continue
 			}
@@ -475,9 +487,11 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 					status := strings.TrimSpace(p.State.Status)
 					outcome := stringMetaField(p.State.Metadata, "outcome")
 
-					// Drop unstarted pending calls or interrupted read-only running calls
-					// that never recorded a result so no orphan tool_use is sent upstream.
-					if status == "pending" || outcome == ToolOutcomeCancelled {
+					// Drop unstarted pending calls or user-aborted cancelled calls that
+					// never recorded a live tool_result. Steer-aborted tools (marked with
+					// skippedBySteer) stayed in live msgs and must replay identically to
+					// preserve cross-turn KV-cache prefixes.
+					if status == "pending" || (outcome == ToolOutcomeCancelled && !isSteerAbortedToolMeta(p.State.Metadata)) {
 						continue
 					}
 					if status == "running" && !isMutatingToolPart(p) {

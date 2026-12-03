@@ -232,17 +232,30 @@ func hasReplayableAssistantStep(blocks []NativeContentBlock) bool {
 	return false
 }
 
+func hasNativeToolResult(blocks []NativeContentBlock) bool {
+	for _, b := range blocks {
+		if b.Type == "tool_result" {
+			return true
+		}
+	}
+	return false
+}
+
 // mergeTrailingUserHistory mirrors canonicalAppendMessage's same-role user
-// coalescing for the live turn when projected history ends with a user message
-// (for example, an earlier unanswered/aborted user turn or an interrupted
-// assistant turn whose unsigned-only reasoning was dropped). Folding the
-// trailing user message into userBlocks keeps Turn N's live message layout
-// byte-identical to Turn N+1's replayed projectCanonicalNativeHistory output.
+// coalescing for the live turn when projected history ends with a plain user
+// message (for example, an earlier unanswered/aborted user turn or an
+// interrupted assistant turn whose unsigned-only reasoning was dropped). Folding
+// the trailing plain user message into userBlocks keeps Turn N's live message
+// layout byte-identical to Turn N+1's replayed projectCanonicalNativeHistory
+// output, while never absorbing a plain prompt into a tool_result message.
 func mergeTrailingUserHistory(history []NativeMessage, userBlocks []NativeContentBlock) ([]NativeMessage, []NativeContentBlock) {
 	if len(history) == 0 || history[len(history)-1].Role != "user" {
 		return history, userBlocks
 	}
 	last := history[len(history)-1]
+	if hasNativeToolResult(last.Content) || hasNativeToolResult(userBlocks) {
+		return history, userBlocks
+	}
 	merged := make([]NativeContentBlock, 0, len(last.Content)+len(userBlocks))
 	merged = append(merged, last.Content...)
 	merged = append(merged, userBlocks...)

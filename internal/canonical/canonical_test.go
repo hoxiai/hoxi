@@ -12,6 +12,16 @@ func TestAppendMessageAndMutatingClassification(t *testing.T) {
 		t.Fatalf("expected consecutive same-role blocks to merge into 2 messages, got %+v", msgs)
 	}
 
+	// Trailing tool_result user message must stay separate from a following plain user/steer message.
+	var withTool []Message
+	withTool = AppendMessage(withTool, "user", []ContentBlock{{Type: "text", Text: "run"}})
+	withTool = AppendMessage(withTool, "assistant", []ContentBlock{{Type: "tool_use", ID: "c1", Name: "bash"}})
+	withTool = AppendMessage(withTool, "user", []ContentBlock{{Type: "tool_result", ToolUseID: "c1", Text: "ok"}})
+	withTool = AppendMessage(withTool, "user", []ContentBlock{{Type: "text", Text: "steer pause"}})
+	if len(withTool) != 4 || len(withTool[2].Content) != 1 || len(withTool[3].Content) != 1 {
+		t.Fatalf("expected plain user turn after tool_result to remain a separate message, got %+v", withTool)
+	}
+
 	if IsMutatingToolCall("plan_consent", nil) {
 		t.Fatalf("expected plan_consent to be non-mutating")
 	}

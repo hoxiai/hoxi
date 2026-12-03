@@ -54,14 +54,27 @@ type Message struct {
 	Content []ContentBlock `json:"content"`
 }
 
+func hasToolResultBlock(blocks []ContentBlock) bool {
+	for _, b := range blocks {
+		if b.Type == "tool_result" {
+			return true
+		}
+	}
+	return false
+}
+
 // AppendMessage merges consecutive same-role blocks or appends a new Message.
+// Plain user turns never merge into a trailing tool_result user message so
+// replayed history stays byte-identical to hoxi-agent's live message layout.
 func AppendMessage(msgs []Message, role string, blocks []ContentBlock) []Message {
 	if len(blocks) == 0 {
 		return msgs
 	}
 	if len(msgs) > 0 && msgs[len(msgs)-1].Role == role {
-		msgs[len(msgs)-1].Content = append(msgs[len(msgs)-1].Content, blocks...)
-		return msgs
+		if role != "user" || (!hasToolResultBlock(msgs[len(msgs)-1].Content) && !hasToolResultBlock(blocks)) {
+			msgs[len(msgs)-1].Content = append(msgs[len(msgs)-1].Content, blocks...)
+			return msgs
+		}
 	}
 	copied := make([]ContentBlock, len(blocks))
 	copy(copied, blocks)
