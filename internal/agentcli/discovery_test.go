@@ -438,6 +438,28 @@ opencode/big-pickle
 	if !plainItems[0].Free || !plainItems[1].Free || plainItems[2].Free {
 		t.Fatalf("expected built-in opencode free models ranked first in plain mode, got %+v", plainItems)
 	}
+
+	// Verify InferVendorEffortSpec matches OpenAI API effort bounds and DefaultCodexCatalogModels avoids "low" default.
+	if effs, _ := InferVendorEffortSpec("openai", "o3", true); len(effs) != 3 || effs[2] != "high" {
+		t.Fatalf("expected o3 efforts capped at high, got %v", effs)
+	}
+	if effs, _ := InferVendorEffortSpec("openai", "gpt-5-pro-2025-10-06", true); len(effs) != 1 || effs[0] != "high" {
+		t.Fatalf("expected dated gpt-5-pro efforts=[high], got %v", effs)
+	}
+	if effs, _ := InferVendorEffortSpec("openai", "gpt-5.4-pro", true); len(effs) != 3 || effs[2] != "xhigh" {
+		t.Fatalf("expected gpt-5.4-pro efforts=[medium high xhigh], got %v", effs)
+	}
+	if effs, _ := InferVendorEffortSpec("openai", "openai/gpt-5.4-pro", true); len(effs) != 3 || effs[2] != "xhigh" {
+		t.Fatalf("expected provider-prefixed openai/gpt-5.4-pro efforts=[medium high xhigh], got %v", effs)
+	}
+	if effs, _ := InferVendorEffortSpec("openai", "openai/gpt-5.4", true); len(effs) != 4 || effs[3] != "xhigh" {
+		t.Fatalf("expected provider-prefixed openai/gpt-5.4 efforts=[low medium high xhigh], got %v", effs)
+	}
+	for _, m := range DefaultCodexCatalogModels() {
+		if m.DefaultEffort == "low" {
+			t.Fatalf("DefaultCodexCatalogModels entry %q must not default to low effort", m.Slug)
+		}
+	}
 }
 
 func TestDiscoverOpenCodeCLIModelsFallbackAndWorkBuddyPath(t *testing.T) {

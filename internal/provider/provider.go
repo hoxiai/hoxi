@@ -186,6 +186,10 @@ type fetchedModelItem struct {
 	Name           string                        `json:"name"`
 	Modality       string                        `json:"modality,omitempty"`
 	Category       string                        `json:"category,omitempty"`
+	ContextLimit   int                           `json:"contextLimit,omitempty"`
+	OutputLimit    int                           `json:"outputLimit,omitempty"`
+	Efforts        []string                      `json:"efforts,omitempty"`
+	DefaultEffort  string                        `json:"defaultEffort,omitempty"`
 	Capabilities   []llm.ModelCapability         `json:"capabilities,omitempty"`
 	ImageTranslate *llm.ImageTranslateCapability `json:"image_translate,omitempty"`
 	Slots          []llm.ModelSlot               `json:"slots,omitempty"`

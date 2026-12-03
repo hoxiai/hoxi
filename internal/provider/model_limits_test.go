@@ -390,4 +390,11 @@ func TestFrontier2026ParameterSanitizationAndProtocolNormalization(t *testing.T)
 	if hasProxyBakedEffortSuffixForEndpoint("openai", "https://us.api.openai.com/v1", "gpt-6-max") {
 		t.Fatal("official *.openai.com subdomain must not be treated as proxy-baked effort alias")
 	}
+	if got := canonicalModelID("gpt-5-pro-2025-10-06"); got != "gpt-5-pro" {
+		t.Fatalf("expected ISO-dated gpt-5-pro snapshot to canonicalize to gpt-5-pro, got %q", got)
+	}
+	codexParsed := parseCodexFetchedModels([]byte(`{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6 Astra","visibility":"list","context_window":1050000,"max_output_tokens":65536,"default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}]}]}`))
+	if len(codexParsed) != 1 || codexParsed[0].ContextLimit != 1_050_000 || codexParsed[0].OutputLimit != 65_536 || codexParsed[0].DefaultEffort != "high" || len(codexParsed[0].Efforts) != 5 {
+		t.Fatalf("expected parseCodexFetchedModels to preserve limits/efforts/defaultEffort, got %+v", codexParsed)
+	}
 }

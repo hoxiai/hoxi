@@ -207,6 +207,7 @@ type rawCodexModelItem struct {
 	Priority         *int     `json:"priority"`
 	ContextWindow    int      `json:"context_window"`
 	MaxContextWindow int      `json:"max_context_window"`
+	MaxOutputTokens  int      `json:"max_output_tokens"`
 	InputModalities  []string `json:"input_modalities"`
 	Upgrade          *struct {
 		Model string `json:"model"`
@@ -278,6 +279,10 @@ func ParseCodexCatalogJSON(raw []byte) (clientVersion string, visible []CodexMod
 			display = FormatCodexModelName(slug)
 		}
 
+		outLimit := item.MaxOutputTokens
+		if outLimit <= 0 {
+			outLimit = 128000
+		}
 		spec := CodexModelSpec{
 			Slug:          slug,
 			DisplayName:   display,
@@ -285,7 +290,7 @@ func ParseCodexCatalogJSON(raw []byte) (clientVersion string, visible []CodexMod
 			DefaultEffort: defEffort,
 			Image:         image,
 			ContextLimit:  ctxLimit,
-			OutputLimit:   128000,
+			OutputLimit:   outLimit,
 		}
 		if item.Priority != nil {
 			spec.Priority = *item.Priority
@@ -487,12 +492,12 @@ func DefaultCodexCatalogModels() []CodexModelSpec {
 	full := []string{"low", "medium", "high", "xhigh", "max"}
 	legacy := []string{"low", "medium", "high", "xhigh"}
 	return []CodexModelSpec{
-		{Slug: "gpt-6.1-sol", DisplayName: "GPT-6.1-Sol", Priority: 1, HasPriority: true, Efforts: full, DefaultEffort: "low", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
-		{Slug: "gpt-6-astra", DisplayName: "GPT-6-Astra", Priority: 2, HasPriority: true, Efforts: full, DefaultEffort: "low", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
+		{Slug: "gpt-6.1-sol", DisplayName: "GPT-6.1-Sol", Priority: 1, HasPriority: true, Efforts: full, DefaultEffort: "medium", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
+		{Slug: "gpt-6-astra", DisplayName: "GPT-6-Astra", Priority: 2, HasPriority: true, Efforts: full, DefaultEffort: "medium", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
 		{Slug: "gpt-6-sol", DisplayName: "GPT-6-Sol", Priority: 3, HasPriority: true, Efforts: full, DefaultEffort: "medium", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
 		{Slug: "gpt-6-luna", DisplayName: "GPT-6-Luna", Priority: 4, HasPriority: true, Efforts: full, DefaultEffort: "medium", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
-		{Slug: "gpt-5.6-sol", DisplayName: "GPT-5.6-Sol", Priority: 5, HasPriority: true, UpgradeTo: "gpt-6-sol", Efforts: full, DefaultEffort: "low", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
-		{Slug: "gpt-6.1-terra", DisplayName: "GPT-6.1 Terra", Priority: 7, HasPriority: true, Efforts: full, DefaultEffort: "low", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
+		{Slug: "gpt-5.6-sol", DisplayName: "GPT-5.6-Sol", Priority: 5, HasPriority: true, UpgradeTo: "gpt-6-sol", Efforts: full, DefaultEffort: "medium", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
+		{Slug: "gpt-6.1-terra", DisplayName: "GPT-6.1 Terra", Priority: 7, HasPriority: true, Efforts: full, DefaultEffort: "medium", Image: true, ContextLimit: 1050000, OutputLimit: 128000},
 		{Slug: "gpt-5.5", DisplayName: "GPT-5.5", Priority: 13, HasPriority: true, UpgradeTo: "gpt-6-sol", Efforts: legacy, DefaultEffort: "medium", Image: true, ContextLimit: 1000000, OutputLimit: 128000},
 	}
 }

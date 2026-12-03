@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"strconv"
 	"strings"
 
 	agentllm "github.com/hoxiai/hoxi-agent/llm"
@@ -98,13 +99,24 @@ func InferVendorEffortSpec(runtimeOrVendor, modelID string, reasoning bool) (eff
 		if strings.Contains(m, "oss-") {
 			return []string{"medium"}, "medium"
 		}
-		if strings.HasSuffix(m, "-pro") && majorAfterFamily(m, "gpt") >= 5 {
+		trimmed := trimISODateSuffix(m)
+		gptMajor := majorAfterFamily(trimmed, "gpt")
+		supportsXHigh := !IsOpenAIOSeriesModel(trimmed) && (gptMajor >= 6 ||
+			strings.Contains(trimmed, "codex-max") ||
+			hasGPT5MinorAtLeast2(trimmed))
+		if strings.HasSuffix(trimmed, "-pro") && gptMajor >= 5 {
+			if gptMajor == 5 && supportsXHigh {
+				return []string{"medium", "high", "xhigh"}, "high"
+			}
 			return []string{"high"}, "high"
 		}
-		if majorAfterFamily(m, "gpt") >= 6 {
+		if gptMajor >= 6 {
 			return []string{"low", "medium", "high", "xhigh", "max"}, "high"
 		}
-		return []string{"low", "medium", "high", "xhigh"}, "high"
+		if supportsXHigh {
+			return []string{"low", "medium", "high", "xhigh"}, "high"
+		}
+		return []string{"low", "medium", "high"}, "high"
 
 	case rv == RuntimeGeminiCLI || strings.Contains(m, "gemini") || strings.Contains(rv, "google"):
 		return []string{"low", "medium", "high", "max"}, "high"
@@ -112,4 +124,34 @@ func InferVendorEffortSpec(runtimeOrVendor, modelID string, reasoning bool) (eff
 	default:
 		return []string{"low", "medium", "high"}, "medium"
 	}
+}
+
+func trimISODateSuffix(s string) string {
+	parts := strings.Split(s, "-")
+	if len(parts) < 4 {
+		return s
+	}
+	yStr, mStr, dStr := parts[len(parts)-3], parts[len(parts)-2], parts[len(parts)-1]
+	if len(yStr) != 4 || len(mStr) != 2 || len(dStr) != 2 {
+		return s
+	}
+	y, yErr := strconv.Atoi(yStr)
+	m, mErr := strconv.Atoi(mStr)
+	d, dErr := strconv.Atoi(dStr)
+	if yErr != nil || mErr != nil || dErr != nil || y < 2020 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31 {
+		return s
+	}
+	return strings.Join(parts[:len(parts)-3], "-")
+}
+
+func hasGPT5MinorAtLeast2(lowerMID string) bool {
+	parts := strings.FieldsFunc(lowerMID, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' '
+	})
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] == "gpt" && parts[i+1] == "5" && len(parts[i+2]) == 1 && parts[i+2][0] >= '2' && parts[i+2][0] <= '9' {
+			return true
+		}
+	}
+	return false
 }

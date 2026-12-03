@@ -97,6 +97,24 @@ func isGemini30ProModel(lowerMID string) bool {
 	return ok && major == 3 && minor == 0
 }
 
+func openAIModelSupportsXHigh(canonKey string) bool {
+	if isOSeriesModel(canonKey) {
+		return false
+	}
+	if versionAfter(canonKey, "gpt") >= 6 {
+		return true
+	}
+	if strings.HasSuffix(canonKey, "-codex-max") || hasSegmentRun(canonKey, "codex", "max") {
+		return true
+	}
+	for _, minor := range []string{"2", "3", "4", "5", "6", "7", "8", "9"} {
+		if hasSegmentRun(canonKey, "gpt", "5", minor) {
+			return true
+		}
+	}
+	return false
+}
+
 func defaultModelVariants(providerID, npm, modelID string) map[string]interface{} {
 	lowerMID := strings.ToLower(strings.TrimSpace(modelID))
 	lowerPID := strings.ToLower(strings.TrimSpace(providerID))
@@ -180,12 +198,22 @@ func defaultModelVariants(providerID, npm, modelID string) map[string]interface{
 	if hasToken(canonKey, "gpt") || hasToken(canonKey, "codex") || isOSeriesModel(canonKey) ||
 		strings.Contains(lowerMID, "gpt") || strings.Contains(lowerMID, "codex") ||
 		strings.Contains(lowerPID, "openai") || strings.Contains(lowerPID, "codex") {
-		if strings.HasSuffix(canonKey, "-pro") && versionAfter(canonKey, "gpt") >= 5 {
+		gptVer := versionAfter(canonKey, "gpt")
+		if strings.HasSuffix(canonKey, "-pro") && gptVer >= 5 {
+			// gpt-5.2-pro / gpt-5.4-pro / gpt-5.5-pro support medium/high/xhigh,
+			// whereas gpt-5-pro and gpt-6-pro expose high-only.
+			if gptVer == 5 && openAIModelSupportsXHigh(canonKey) {
+				return map[string]interface{}{
+					"medium": map[string]interface{}{"reasoningEffort": "medium"},
+					"high":   map[string]interface{}{"reasoningEffort": "high"},
+					"xhigh":  map[string]interface{}{"reasoningEffort": "xhigh"},
+				}
+			}
 			return map[string]interface{}{
 				"high": map[string]interface{}{"reasoningEffort": "high"},
 			}
 		}
-		if versionAfter(canonKey, "gpt") >= 6 {
+		if gptVer >= 6 {
 			return map[string]interface{}{
 				"low":    map[string]interface{}{"reasoningEffort": "low"},
 				"medium": map[string]interface{}{"reasoningEffort": "medium"},
@@ -194,11 +222,18 @@ func defaultModelVariants(providerID, npm, modelID string) map[string]interface{
 				"max":    map[string]interface{}{"reasoningEffort": "max"},
 			}
 		}
+		if openAIModelSupportsXHigh(canonKey) {
+			return map[string]interface{}{
+				"low":    map[string]interface{}{"reasoningEffort": "low"},
+				"medium": map[string]interface{}{"reasoningEffort": "medium"},
+				"high":   map[string]interface{}{"reasoningEffort": "high"},
+				"xhigh":  map[string]interface{}{"reasoningEffort": "xhigh"},
+			}
+		}
 		return map[string]interface{}{
 			"low":    map[string]interface{}{"reasoningEffort": "low"},
 			"medium": map[string]interface{}{"reasoningEffort": "medium"},
 			"high":   map[string]interface{}{"reasoningEffort": "high"},
-			"xhigh":  map[string]interface{}{"reasoningEffort": "xhigh"},
 		}
 	}
 

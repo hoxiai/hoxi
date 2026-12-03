@@ -134,6 +134,9 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 	} else {
 		target.ContextLimit = 200_000
 		target.OutputLimit = 16_384
+		if isOpenAIResponsesPromotableModel(mid) {
+			target.OutputLimit = 32_768
+		}
 	}
 	// Reuse the model options exposed to OpenCode so native turns honor the
 	// same legacy/adaptive thinking modes and explicit non-reasoning models.
@@ -257,7 +260,8 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 	stallLimit := DefaultStreamStallTimeout
 	if s.streamStallTimeout > 0 {
 		stallLimit = s.streamStallTimeout
-	} else if req.Target.Protocol == llm.ProtocolOpenAIResponses && isOpenAIResponsesPromotableModel(req.Target.ModelID) {
+	} else if (req.Target.Protocol == llm.ProtocolOpenAIResponses || req.Target.Protocol == llm.ProtocolOpenAI) &&
+		isOpenAIResponsesPromotableModel(req.Target.ModelID) {
 		stallLimit = 360 * time.Second
 	}
 

@@ -321,12 +321,25 @@ func TestDefaultModelVariantsVersionParsing(t *testing.T) {
 			t.Fatalf("expected claude 4.7+ model %q to include xhigh variant, got %+v", mid, v)
 		}
 	}
-	for _, mid := range []string{"gpt-5-codex", "gpt-5.4", "o3", "o4-mini"} {
+	for _, mid := range []string{"gpt-5.1-codex-max", "gpt-5.2", "gpt-5.3-codex", "gpt-5.4", "gpt-5.4-pro"} {
 		v := defaultModelVariants("openai", "@ai-sdk/openai", mid)
 		xhigh, _ := v["xhigh"].(map[string]interface{})
 		if xhigh["reasoningEffort"] != "xhigh" {
 			t.Fatalf("expected openai model %q to include xhigh reasoningEffort, got %+v", mid, v)
 		}
+	}
+	for _, mid := range []string{"gpt-5", "gpt-5-codex", "o3", "o4-mini"} {
+		v := defaultModelVariants("openai", "@ai-sdk/openai", mid)
+		if _, hasXHigh := v["xhigh"]; hasXHigh {
+			t.Fatalf("expected openai model %q to cap variants at high (no unsupported xhigh), got %+v", mid, v)
+		}
+		high, _ := v["high"].(map[string]interface{})
+		if high["reasoningEffort"] != "high" {
+			t.Fatalf("expected openai model %q to include high reasoningEffort, got %+v", mid, v)
+		}
+	}
+	if v := defaultModelVariants("openai", "@ai-sdk/openai", "gpt-5-pro-2025-10-06"); len(v) != 1 || v["high"] == nil {
+		t.Fatalf("expected dated gpt-5-pro snapshot to expose high-only variant, got %+v", v)
 	}
 	gem3 := defaultModelVariants("google", "@ai-sdk/google", "gemini-4-argon")
 	gemMax, _ := gem3["max"].(map[string]interface{})

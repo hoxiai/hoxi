@@ -93,6 +93,18 @@ func stripParenthesized(s string) string {
 }
 
 func trimDateSuffix(s string) string {
+	// Strip OpenAI-style ISO snapshot dates "-YYYY-MM-DD" (e.g. gpt-5-pro-2025-10-06).
+	if parts := strings.Split(s, "-"); len(parts) >= 4 {
+		yStr, mStr, dStr := parts[len(parts)-3], parts[len(parts)-2], parts[len(parts)-1]
+		if len(yStr) == 4 && len(mStr) == 2 && len(dStr) == 2 {
+			y, yErr := strconv.Atoi(yStr)
+			m, mErr := strconv.Atoi(mStr)
+			d, dErr := strconv.Atoi(dStr)
+			if yErr == nil && mErr == nil && dErr == nil && y >= 2020 && y <= 2099 && m >= 1 && m <= 12 && d >= 1 && d <= 31 {
+				return strings.Join(parts[:len(parts)-3], "-")
+			}
+		}
+	}
 	idx := strings.LastIndex(s, "-")
 	if idx < 0 {
 		return s
