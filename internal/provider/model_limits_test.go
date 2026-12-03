@@ -387,4 +387,7 @@ func TestFrontier2026ParameterSanitizationAndProtocolNormalization(t *testing.T)
 			t.Fatalf("real model %s must retain variants, got %+v", realMax, subModels[realMax])
 		}
 	}
+	if hasProxyBakedEffortSuffixForEndpoint("openai", "https://us.api.openai.com/v1", "gpt-6-max") {
+		t.Fatal("official *.openai.com subdomain must not be treated as proxy-baked effort alias")
+	}
 }

@@ -304,7 +304,8 @@ func collectKeptHistoryToolMediaEntries(turns []MessageTurn, startIdx, firstTurn
 			continue
 		}
 		step := 0
-		for pIdx, p := range t.Parts {
+		for _, entry := range orderAssistantTurnStepParts(t.Parts) {
+			pIdx, p := entry.origIdx, entry.part
 			ps := partStep(p)
 			if p.Type == "compaction" || (idx == startIdx && ps > 0 && ps < firstTurnMinStep) {
 				continue

@@ -73,3 +73,35 @@ func TestCanonicalHistoryPersistsAndScopesResponsesPhase(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectKeptHistoryToolMediaEntriesHonorsBlockOrder(t *testing.T) {
+	// 5 browser screenshots persisted in reverse of blockOrder (completion order != live blockOrder).
+	// Trigger=4, keep=2 must retain blockOrder 4 and 5 (origIdx 1 and 0), matching live order.
+	parts := make([]MessagePart, 5)
+	for i := 0; i < 5; i++ {
+		parts[i] = MessagePart{
+			Type:     "tool",
+			Tool:     "hoxi_browser",
+			CallID:   "b_" + string(rune('a'+i)),
+			Metadata: map[string]any{"step": 1},
+			State: &ToolState{
+				Status: "completed",
+				Metadata: map[string]any{
+					"step":       1,
+					"blockOrder": 5 - i,
+					"mediaAttachments": []map[string]any{
+						{"id": "att_" + string(rune('a'+i)), "mime": "image/png", "filename": "shot.png"},
+					},
+				},
+			},
+		}
+	}
+	turns := []MessageTurn{{
+		Info:  MessageInfo{ID: "msg_a1", Role: "assistant"},
+		Parts: parts,
+	}}
+	kept := collectKeptHistoryToolMediaEntries(turns, 0, 0, replayToolMediaTrigger, replayToolMediaKeep, isEphemeralScreenshotHistoryTool)
+	if len(kept) != 2 || !kept[[3]int{0, 0, 0}] || !kept[[3]int{0, 1, 0}] {
+		t.Fatalf("expected blockOrder 5 & 4 (origIdx 0 & 1) to be kept, got %+v", kept)
+	}
+}

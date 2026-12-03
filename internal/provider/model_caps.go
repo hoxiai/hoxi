@@ -564,7 +564,7 @@ func normalizeProviderProtocolAndBaseURL(providerID string, pObj map[string]inte
 
 func hasProxyBakedEffortSuffixForEndpoint(providerID, baseURL, modelID string) bool {
 	trimmedBase := strings.TrimSpace(baseURL)
-	if isOfficialOpenAIHost(trimmedBase) || isCodexChatGPTBackendURL(trimmedBase) ||
+	if isDirectOpenAIAPIHost(trimmedBase) || isOfficialOpenAIHost(trimmedBase) || isCodexChatGPTBackendURL(trimmedBase) ||
 		(trimmedBase == "" && strings.EqualFold(strings.TrimSpace(providerID), "openai")) {
 		return false
 	}
