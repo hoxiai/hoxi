@@ -101,8 +101,10 @@ async function check(mode: Mode, steps: number) {
     input.value = "Next task please";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await frame();
-    const button = Array.from(composer.querySelectorAll("button"))
-      .find((item) => busyAtStart ? item.title === t("timeline.queueSend") : item.title.startsWith(`${t("timeline.send")} (`))!;
+    const button = busyAtStart
+      ? composer.querySelector<HTMLButtonElement>("[data-queue-send]")
+      : [...composer.querySelectorAll("button")].find((item) => item.title.startsWith(`${t("timeline.send")} (`));
+    if (!button || button.disabled) throw new Error(`Expected an enabled send button for ${mode}`);
     button.click();
     await wait(150);
     if (mode === "queue") {

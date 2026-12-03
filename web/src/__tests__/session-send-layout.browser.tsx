@@ -241,8 +241,10 @@ async function checkSend(busy: boolean, width: number, completedTools = 1, empty
     const footer = emptyTail ? root.querySelector('[data-turn-id="msg_empty"]') : undefined;
     if (emptyTail) assertTrue(Boolean(footer?.querySelector("[data-sandbox-merge-prompt]")), "empty completed tail should own the task summary and merge actions");
     const before = { top: composer.getBoundingClientRect().top, height: scroller.clientHeight, paragraph: paragraph.textContent };
-    const button = Array.from(composer.querySelectorAll("button"))
-      .find((item) => busy ? item.title === t("timeline.queueSend") : item.title.startsWith(`${t("timeline.send")} (`))!;
+    const button = busy
+      ? composer.querySelector<HTMLButtonElement>("[data-queue-send]")
+      : [...composer.querySelectorAll("button")].find((item) => item.title.startsWith(`${t("timeline.send")} (`));
+    if (!button || button.disabled) throw new Error(`Expected an enabled ${busy ? "queue" : "send"} button at ${width}px`);
     button.focus(); button.click();
     if (!busy && completedTools > 1) {
       assertTrue(

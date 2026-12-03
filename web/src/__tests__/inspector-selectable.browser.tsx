@@ -6,7 +6,16 @@ function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 320));
+async function waitForDiff(root: HTMLElement) {
+  const deadline = performance.now() + 5_000;
+  do {
+    const host = root.querySelector<HTMLElement>("diffs-container");
+    const line = host?.shadowRoot?.querySelector<HTMLElement>("[data-line]");
+    if (host && line) return { host, line };
+    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  } while (performance.now() < deadline);
+  throw new Error("Timed out waiting for the diff worker to render a code line");
+}
 
 /**
  * Real DOM regression; run with `npm run test:inspector-selectable`
@@ -42,12 +51,8 @@ export async function runBrowserTest(): Promise<string[]> {
   );
 
   try {
-    await settle();
-
-    const host = root.querySelector<HTMLElement>("diffs-container");
-    check(host, "the diff shadow host did not render");
-    const shadow = host.shadowRoot;
-    check(shadow, "the diff did not render into an open shadow root");
+    // The host can exist before the worker renders any code or applies the diff styles.
+    const { host, line } = await waitForDiff(root);
 
     const bodySelect = getComputedStyle(document.body).userSelect;
     check(bodySelect === "none", `body user-select should stay none, got ${bodySelect}`);
@@ -58,8 +63,6 @@ export async function runBrowserTest(): Promise<string[]> {
       `diff host should opt into text selection, got ${hostSelect}`,
     );
 
-    const line = shadow.querySelector<HTMLElement>("[data-line]");
-    check(line, "no diff code line rendered");
     const lineSelect = getComputedStyle(line).userSelect;
     check(
       lineSelect === "text",
@@ -93,7 +96,6 @@ export async function runBrowserTest(): Promise<string[]> {
     const ancestorLine = document.createElement("span");
     ancestorLine.textContent = "const alpha = 1;";
     ancestorShadow.append(ancestorLine);
-    await settle();
     const ancestorSelect = getComputedStyle(ancestorLine).userSelect;
     check(
       ancestorSelect === "text",
@@ -110,7 +112,6 @@ export async function runBrowserTest(): Promise<string[]> {
     const controlLine = document.createElement("span");
     controlLine.textContent = "const alpha = 1;";
     controlShadow.append(controlLine);
-    await settle();
     const controlSelect = getComputedStyle(controlLine).userSelect;
     check(
       controlSelect === "none",

@@ -2,7 +2,6 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Check, Copy, Download, ExternalLink, Maximize2, X, ZoomIn, ZoomOut } from "lucide-solid";
-import { Presence } from "../motion/Presence";
 import {
   attachmentContextMenu,
   closeAttachmentContextMenu,
@@ -30,20 +29,30 @@ export default function ImagePreviewOverlay() {
   const [copied, setCopied] = createSignal(false);
   let dragOrigin = { x: 0, y: 0 };
   let offsetOrigin = { x: 0, y: 0 };
+  let copyRequestId = 0;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearCopyTimer = () => {
+    if (copyTimer !== undefined) clearTimeout(copyTimer);
+    copyTimer = undefined;
+  };
 
   const reset = () => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
+    setDragging(false);
     setCopied(false);
   };
 
   createEffect(() => {
+    clearCopyTimer();
     if (imageViewer()) reset();
+    else setCopied(false);
   });
 
   onCleanup(() => {
-    if (copyTimer !== undefined) clearTimeout(copyTimer);
+    copyRequestId++;
+    clearCopyTimer();
   });
 
   const zoomBy = (factor: number) =>
@@ -52,10 +61,13 @@ export default function ImagePreviewOverlay() {
   const handleCopyImage = () => {
     const payload = imageViewer();
     if (!payload?.src) return;
+    const requestId = ++copyRequestId;
     void copyImageSourceToClipboard(payload.src).then((ok) => {
+      // Every open has a new payload, even when reopening the same source.
+      if (requestId !== copyRequestId || imageViewer() !== payload) return;
       if (ok) {
         setCopied(true);
-        if (copyTimer !== undefined) clearTimeout(copyTimer);
+        clearCopyTimer();
         copyTimer = setTimeout(() => {
           copyTimer = undefined;
           setCopied(false);
@@ -165,13 +177,11 @@ export default function ImagePreviewOverlay() {
   );
 
   return (
-    <Presence when={imageViewer() !== null}>
-      {(state) => {
-        const payload = () => imageViewer();
+    <Show when={imageViewer()}>
+      {(payload) => {
         return (
           <Portal>
             <div
-              data-state={state()}
               class="fixed inset-0 z-[120] flex items-center justify-center bg-[var(--overlay-backdrop)] p-6 backdrop-blur-[2px] select-none"
               onClick={(ev) => {
                 if (ev.target === ev.currentTarget) closeImagePreview();
@@ -183,21 +193,21 @@ export default function ImagePreviewOverlay() {
               >
                 <div class="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[var(--text-secondary)]">
                   <div class="min-w-0 truncate text-[12px] font-medium">
-                    {payload()?.filename || payload()?.alt || ""}
+                    {payload().filename || payload().alt}
                   </div>
                   <div class="flex shrink-0 items-center gap-0.5">
-                    <Show when={payload()?.onOpenOriginal}>
+                    <Show when={payload().onOpenOriginal}>
                       <button
                         type="button"
                         onClick={() => {
-                          payload()?.onOpenOriginal?.();
+                          payload().onOpenOriginal?.();
                           closeImagePreview();
                         }}
                         class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <ExternalLink size={13} />
                         <span>
-                          {payload()?.originalLabel ||
+                          {payload().originalLabel ||
                             t("timeline.openInInspectorTooltip")}
                         </span>
                       </button>
@@ -272,23 +282,19 @@ export default function ImagePreviewOverlay() {
                     "cursor-grabbing": dragging(),
                   }}
                 >
-                  <Show when={payload()}>
-                    {(img) => (
-                      <img
-                        src={img().src}
-                        alt={img().alt}
-                        draggable={false}
-                        class="max-h-[70vh] max-w-full object-contain"
-                        style={{
-                          transform: `translate3d(${offset().x}px, ${offset().y}px, 0) scale(${scale()})`,
-                          transition: dragging()
-                            ? "none"
-                            : "transform 120ms ease-out",
-                          "will-change": "transform",
-                        }}
-                      />
-                    )}
-                  </Show>
+                  <img
+                    src={payload().src}
+                    alt={payload().alt}
+                    draggable={false}
+                    class="max-h-[70vh] max-w-full object-contain"
+                    style={{
+                      transform: `translate3d(${offset().x}px, ${offset().y}px, 0) scale(${scale()})`,
+                      transition: dragging()
+                        ? "none"
+                        : "transform 120ms ease-out",
+                      "will-change": "transform",
+                    }}
+                  />
                 </div>
                 <div class="shrink-0 pb-2 pt-1 text-center font-mono text-[11px] text-[var(--text-muted)]">
                   {Math.round(scale() * 100)}%
@@ -298,6 +304,6 @@ export default function ImagePreviewOverlay() {
           </Portal>
         );
       }}
-    </Presence>
+    </Show>
   );
 }

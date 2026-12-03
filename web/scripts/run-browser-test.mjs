@@ -50,9 +50,13 @@ const config = {
       });
     },
     configurePreviewServer(vite) {
+      // Vite's library build extracts imported CSS instead of injecting it.
+      const stylesheet = existsSync(path.join(output, "browser-test.css"))
+        ? '<link rel="stylesheet" href="/browser-test.css">'
+        : "";
       vite.middlewares.use("/__browser_test", (_req, res) => {
         res.setHeader("Content-Type", "text/html");
-        res.end(`<html><body><script type="module">
+        res.end(`<html><head>${stylesheet}</head><body><script type="module">
           import { runBrowserTest } from "/browser-test.js";
           window.browserTestResult = await runBrowserTest().then(
             results => ({ results }), error => ({ error: error.stack || String(error) })
@@ -70,7 +74,7 @@ try {
   if (production) {
     await build({ ...config, logLevel: "warn", build: {
       outDir: output, emptyOutDir: true,
-      lib: { entry: path.resolve(webRoot, entry), formats: ["es"], fileName: () => "browser-test.js" },
+      lib: { entry: resolvedEntry, formats: ["es"], fileName: () => "browser-test.js", cssFileName: "browser-test" },
     } });
     server = await preview({
       ...config,
