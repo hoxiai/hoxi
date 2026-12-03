@@ -533,6 +533,12 @@ func TestNativeSteerConfigPropagation(t *testing.T) {
 }
 
 func TestNativeLateSteerBeforeFinishContinuesWithoutDropping(t *testing.T) {
+	t.Run("success", func(t *testing.T) { testNativeLateSteerBeforeFinish(t, nil, "stop") })
+	t.Run("terminal empty reply", func(t *testing.T) { testNativeLateSteerBeforeFinish(t, nonReplayableNativeError{}, "tool-calls") })
+}
+
+func testNativeLateSteerBeforeFinish(t *testing.T, firstErr error, firstFinish string) {
+	t.Helper()
 	repoDir := initTestGitRepo(t)
 	stateRoot := t.TempDir()
 	storeDir := filepath.Join(stateRoot, "sessions")
@@ -563,13 +569,16 @@ func TestNativeLateSteerBeforeFinishContinuesWithoutDropping(t *testing.T) {
 				case <-ctx.Done():
 					return ctx.Err()
 				}
-				// Simulate engine returning nil right after its final step without
+				// Simulate engine returning right after its final step without
 				// draining a steer that arrived in the tail window. Both RunTurn calls
 				// intentionally emit the same raw PartID ("txt_1") just like hoxi-agent's
 				// per-RunTurn partSeq counter does.
 				req.Emit(NativeEvent{Kind: NativeEventTextStart, Step: 1, PartID: "txt_1"})
 				req.Emit(NativeEvent{Kind: NativeEventTextDelta, Step: 1, PartID: "txt_1", Text: "First turn done."})
 				req.Emit(NativeEvent{Kind: NativeEventTextEnd, Step: 1, PartID: "txt_1", Text: "First turn done."})
+				if firstErr != nil {
+					return firstErr
+				}
 				req.Emit(NativeEvent{Kind: NativeEventTurnFinish, Step: 1, Finish: "stop"})
 				return nil
 			}
@@ -650,9 +659,9 @@ func TestNativeLateSteerBeforeFinishContinuesWithoutDropping(t *testing.T) {
 	if len(asstTurns) != 2 {
 		t.Fatalf("expected 2 persisted assistant turns, got %d (%+v)", len(asstTurns), asstTurns)
 	}
-	if asstTurns[0].Info.Finish != "stop" || asstTurns[1].Info.Finish != "stop" {
-		t.Fatalf("expected both assistant turns to finish with 'stop', got (%q, %q)",
-			asstTurns[0].Info.Finish, asstTurns[1].Info.Finish)
+	if asstTurns[0].Info.Finish != firstFinish || asstTurns[1].Info.Finish != "stop" {
+		t.Fatalf("expected assistant finish reasons (%q, stop), got (%q, %q)",
+			firstFinish, asstTurns[0].Info.Finish, asstTurns[1].Info.Finish)
 	}
 	if len(asstTurns[0].Parts) == 0 || asstTurns[0].Parts[0].Text != "First turn done." {
 		t.Fatalf("expected first assistant turn to preserve 'First turn done.', got %+v", asstTurns[0].Parts)

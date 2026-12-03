@@ -43,7 +43,21 @@ func (s *Service) broadcastNativeModePromotion(sessionID, nextMode string, info 
 	}
 }
 
+func isNativeTurnReplayBlocked(err error) bool {
+	// Treat an engine-exhausted retry as terminal without coupling to a
+	// particular engine version or matching provider error strings.
+	var noReplay interface{ NoTurnReplay() }
+	return errors.As(err, &noReplay)
+}
+
 func classifyNativeAgentFailureError(err error, hasSideEffect bool) *MessageError {
+	if isNativeTurnReplayBlocked(err) {
+		data := &MessageErrorData{Message: boundEngineText(err.Error()), Kind: "no_turn_replay"}
+		if hasSideEffect {
+			data.Kind = ToolOutcomeUnknown
+		}
+		return &MessageError{Name: "NativeAgentError", Data: data}
+	}
 	statusCode := 0
 	var streamHTTPErr *llm.StreamHTTPError
 	if errors.As(err, &streamHTTPErr) && streamHTTPErr != nil {

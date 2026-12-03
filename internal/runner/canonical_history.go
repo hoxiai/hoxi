@@ -711,7 +711,7 @@ func (s *Service) classifyNativeTurnFailure(sessionID, asstMsgID string, err err
 		}
 		return "error", cloned
 	}
-	if isIncompleteNativeStreamErr(err) {
+	if !isNativeTurnReplayBlocked(err) && isIncompleteNativeStreamErr(err) {
 		kind := string(llm.FaultKindNetwork)
 		if hasSideEffect {
 			kind = ToolOutcomeUnknown

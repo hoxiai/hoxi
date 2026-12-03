@@ -678,12 +678,12 @@ func (s *Service) launchNativeTurn(
 		var err error
 		for {
 			err = eng.RunTurn(ctx, turnReq)
-			if err != nil || ap.wasAborted() {
+			if ap.wasAborted() || (err != nil && !isNativeTurnReplayBlocked(err)) {
 				steerQ.CloseAndClear()
 				break
 			}
 			activeMu.Lock()
-			completedFinish := firstNonEmptyStr(turnFinish, "stop")
+			completedFinish := nativeSteerBoundaryFinish(err, turnFinish)
 			activeMu.Unlock()
 			lateItems := closeOrDrainLateSteer(ctx, steerQ, func() []NativeSteerItem {
 				return drainSteerItemsWithFinish(completedFinish)

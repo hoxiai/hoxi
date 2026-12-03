@@ -46,6 +46,46 @@ func TestClassifyNativeAgentFailureRetainsRedactedUpstreamDetails(t *testing.T) 
 	}
 }
 
+type nonReplayableNativeError struct{}
+
+func (nonReplayableNativeError) Error() string {
+	return "model returned no reply text or tool calls after retry"
+}
+func (nonReplayableNativeError) NoTurnReplay() {}
+
+type nonReplayableDisconnect struct{ error }
+
+func (nonReplayableDisconnect) NoTurnReplay() {}
+
+func TestNativeRecoveryDisconnectDoesNotReopenWholeTurn(t *testing.T) {
+	svc := NewService(t.TempDir(), nil, nil, t.TempDir())
+	defer svc.CloseAll()
+	cause := fmt.Errorf("retry after empty model reply failed: unexpected EOF: model stream ended before terminal frame")
+	if !isIncompleteNativeStreamErr(cause) {
+		t.Fatal("fixture must match the incomplete-stream detector")
+	}
+	finish, got := svc.classifyNativeTurnFailure("ses_empty", "msg_empty", nonReplayableDisconnect{cause}, nil)
+	if finish != "error" || got.Data.IsRetryable || got.Data.Kind != "no_turn_replay" || got.Data.Message != cause.Error() {
+		t.Fatalf("retry failure must remain terminal: finish=%q data=%+v", finish, got.Data)
+	}
+}
+
+func TestClassifyNativeAgentFailureBlocksWholeTurnReplay(t *testing.T) {
+	err := fmt.Errorf("native engine: %w", nonReplayableNativeError{})
+	for _, tc := range []struct {
+		sideEffect bool
+		kind       string
+	}{
+		{false, "no_turn_replay"},
+		{true, ToolOutcomeUnknown},
+	} {
+		got := classifyNativeAgentFailureError(err, tc.sideEffect)
+		if got.Data.IsRetryable || got.Data.Kind != tc.kind || got.Data.Message != err.Error() {
+			t.Fatalf("sideEffect=%v: got %+v, want visible non-replayable %q", tc.sideEffect, got.Data, tc.kind)
+		}
+	}
+}
+
 func TestApplyNativeModePromotionUpdatesStoreAndTranslator(t *testing.T) {
 	workDir := t.TempDir()
 	svc := NewService(workDir, nil, nil, t.TempDir())

@@ -26,6 +26,7 @@ export type AutoFailoverFaultKind =
   | "aborted"
   | "upstream_canceled"
   | "stalled"
+  | "no_turn_replay"
   | "outcome_unknown"
   | "context"
   | "policy"
@@ -130,6 +131,7 @@ export function decideAutoFailover(
   switch (kind) {
     case "aborted":
     case "stalled":
+    case "no_turn_replay":
     case "outcome_unknown":
     case "context":
     case "policy":
@@ -492,7 +494,7 @@ export function selectNextDispatchTarget(
   errText: string;
 } | null {
   // Surface the failure and let the user decide whether to resend.
-  if (isUpstreamRequestCanceled(currentError)) return null;
+  if (isUpstreamRequestCanceled(currentError) || currentError.data?.kind === "no_turn_replay") return null;
   const errText = currentError.data?.message || currentError.name || "error";
   const status = currentError.data?.statusCode;
   const failed = autoState.target;

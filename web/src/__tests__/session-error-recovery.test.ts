@@ -1,6 +1,7 @@
 // web/src/__tests__/session-error-recovery.test.ts
 import { reconcile } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
+import { selectNextDispatchTarget } from "../store/auto-failover";
 import {
   clearAutoFailoverPending,
   clearTurnDispatchState,
@@ -18,6 +19,24 @@ import {
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
 describe("session error recovery on single-model turns", () => {
+  it("surfaces an exhausted model reply instead of resending the turn", () => {
+    const error = {
+      name: "NativeAgentError",
+      data: { kind: "no_turn_replay", isRetryable: false, message: "model returned no reply text or tool calls after retry" },
+    };
+    assertEqual(decideAutoFailover(error, 100).failover, false);
+    assertEqual(selectNextDispatchTarget("ses_empty_reply", error, {
+      poolID: "test-pool",
+      target: { providerID: "model-a", modelID: "m" },
+      manualModel: { providerID: "model-b", modelID: "m" },
+      promptText: "Original task",
+      triedKeys: new Set(["model-a/m"]),
+      sameModelRetries: 0,
+      backendRetried: false,
+      dispatchedAt: Date.now(),
+    }), null);
+  });
+
   it("attaches error turn after a failed follow-up prompt without swallowing the user prompt or overwriting prior assistant turns", async () => {
     const sid = "ses_followup_error_keep";
     const orig = {

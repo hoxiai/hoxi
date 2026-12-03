@@ -152,6 +152,13 @@ func (s *Service) rollbackUncommittedNativeSteer(
 	}
 }
 
+func nativeSteerBoundaryFinish(err error, finish string) string {
+	if err != nil {
+		return "tool-calls" // The old response ended without a final answer; the accepted steer continues it.
+	}
+	return firstNonEmptyStr(finish, "stop")
+}
+
 func closeOrDrainLateSteer(ctx context.Context, steerQ *nativeSteerQueue, drain func() []NativeSteerItem) []NativeSteerItem {
 	for !steerQ.TryCloseForFinish(ctx) {
 		if items := drain(); len(items) > 0 {
