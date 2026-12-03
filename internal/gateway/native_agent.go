@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi-agent/agent"
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/codeindex"
 	"github.com/hoxiai/hoxi/internal/diagnostics"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
@@ -19,6 +20,7 @@ import (
 
 func init() {
 	agent.SetEngineAuthPathFunc(hoxipaths.EngineAuthPath)
+	agent.SetSystemProxyFunc(agentcli.SystemProxyURL)
 	agent.SetDiagnosticRecorder(func(e agent.DiagnosticEntry) {
 		diagnostics.Record(diagnostics.Entry{
 			Kind:       e.Kind,
@@ -152,9 +154,9 @@ func mapNativeBlocksToAgent(src []runner.NativeContentBlock) []agent.ContentBloc
 	blocks := make([]agent.ContentBlock, 0, len(src))
 	for _, b := range src {
 		blocks = append(blocks, agent.ContentBlock{
-			Type: agent.ContentType(b.Type),
-			Text: b.Text,
-			// TODO(hoxi-agent v0.1.10): forward Phase: b.Phase once go.mod bumps past v0.1.9.
+			Type:              agent.ContentType(b.Type),
+			Text:              b.Text,
+			Phase:             b.Phase,
 			MimeType:          b.MimeType,
 			Data:              b.Data,
 			Filename:          b.Filename,
@@ -179,6 +181,7 @@ func mapAgentBlocksToNative(src []agent.ContentBlock) []runner.NativeContentBloc
 		blocks = append(blocks, runner.NativeContentBlock{
 			Type:              string(b.Type),
 			Text:              b.Text,
+			Phase:             b.Phase,
 			MimeType:          b.MimeType,
 			Data:              b.Data,
 			Filename:          b.Filename,

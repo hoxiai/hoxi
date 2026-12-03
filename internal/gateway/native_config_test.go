@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hoxiai/hoxi/internal/provider"
+	"github.com/hoxiai/hoxi/internal/runner"
 )
 
 func TestNativeProjectConfigRoutesReportErrorsAndStayLocal(t *testing.T) {
@@ -31,5 +32,17 @@ func TestNativeProjectConfigRoutesReportErrorsAndStayLocal(t *testing.T) {
 	}
 	if !isTokenProtectedHoxiHostPath("/api/hoxi/provider/config") {
 		t.Fatal("project config missing local token protection")
+	}
+}
+
+func TestMapNativeBlocksPreservesPhase(t *testing.T) {
+	in := []runner.NativeContentBlock{{Type: "text", Text: "Checking...", Phase: "commentary"}}
+	mapped := mapNativeBlocksToAgent(in)
+	if len(mapped) != 1 || mapped[0].Phase != "commentary" {
+		t.Fatalf("mapNativeBlocksToAgent dropped Phase: %+v", mapped)
+	}
+	back := mapAgentBlocksToNative(mapped)
+	if len(back) != 1 || back[0].Phase != "commentary" {
+		t.Fatalf("mapAgentBlocksToNative dropped Phase: %+v", back)
 	}
 }

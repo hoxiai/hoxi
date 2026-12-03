@@ -716,3 +716,37 @@ func TestOpenStreamRequestsIdentityEncodingForSSE(t *testing.T) {
 		t.Fatalf("expected explicit ExtraHeaders Accept-Encoding=br to win, got %q", gotAcceptEncoding)
 	}
 }
+
+func TestResolveStreamTargetSetsEffortBakedInForProxyAliasesAndDisabledReasoning(t *testing.T) {
+	_, workspace := setupIsolatedEnv(t)
+	cfgPath := filepath.Join(workspace, ".hoxi", "models.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"provider":{
+		"proxy-gw":{"npm":"@ai-sdk/openai","options":{"baseURL":"https://proxy.example/v1","apiKey":"sk-p"},"models":{
+			"gpt-5-high":{},
+			"gpt-5-plain":{"reasoning":false,"attachment":true},
+			"gpt-5":{}
+		}},
+		"openai-direct":{"npm":"@ai-sdk/openai","options":{"baseURL":"https://api.openai.com/v1","apiKey":"sk-o"},"models":{
+			"gpt-5-high":{}
+		}}
+	}}`
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(0, "", workspace, nil)
+	if got := svc.ResolveStreamTarget("proxy-gw", "gpt-5-high"); !got.EffortBakedIn {
+		t.Fatalf("expected proxy baked-effort alias to set EffortBakedIn=true, got %+v", got)
+	}
+	if got := svc.ResolveStreamTarget("proxy-gw", "gpt-5-plain"); !got.EffortBakedIn {
+		t.Fatalf("expected explicit reasoning:false model to set EffortBakedIn=true, got %+v", got)
+	}
+	if got := svc.ResolveStreamTarget("proxy-gw", "gpt-5"); got.EffortBakedIn {
+		t.Fatalf("expected plain proxy model to keep EffortBakedIn=false, got %+v", got)
+	}
+	if got := svc.ResolveStreamTarget("openai-direct", "gpt-5-high"); got.EffortBakedIn {
+		t.Fatalf("expected direct official OpenAI host to keep EffortBakedIn=false, got %+v", got)
+	}
+}

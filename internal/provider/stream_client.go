@@ -140,7 +140,7 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 	bakedEffort := hasProxyBakedEffortSuffixForEndpoint(pid, baseURL, mid)
 	if bakedEffort {
 		target.Variants = nil
-		// TODO(hoxi-agent v0.1.10): set target.EffortBakedIn = true once go.mod bumps.
+		target.EffortBakedIn = true
 	} else if target.FallbackOpenAI && target.Protocol == llm.ProtocolAnthropic {
 		target.Variants = defaultModelVariants(pid, "@ai-sdk/anthropic", mid)
 	} else if target.FallbackOpenAI && target.Protocol == llm.ProtocolOpenAIResponses {
@@ -194,7 +194,7 @@ func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarg
 		}
 		if reasoning, ok := model["reasoning"].(bool); ok && !reasoning {
 			target.Variants = nil
-			// TODO(hoxi-agent v0.1.10): set target.EffortBakedIn = true once go.mod bumps.
+			target.EffortBakedIn = true
 		}
 	}
 	if modelCfg == nil {
