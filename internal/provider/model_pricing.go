@@ -127,9 +127,11 @@ func knownModelPricing(canon string) (llm.ModelPricing, bool) {
 		return llm.ModelPricing{InputPerM: 0.05, OutputPerM: 0.40, CacheReadPerM: 0.005, CacheWritePerM: 0.05}, true
 	case (strings.Contains(canon, "gpt-6") || strings.Contains(canon, "gpt-5")) && (strings.Contains(canon, "mini") || strings.Contains(canon, "luna")):
 		return llm.ModelPricing{InputPerM: 0.25, OutputPerM: 1.0, CacheReadPerM: 0.025, CacheWritePerM: 0.25}, true
+	case hasToken(canon, "sol"):
+		return llm.ModelPricing{InputPerM: 2.0, OutputPerM: 10.0, CacheReadPerM: 0.10, CacheWritePerM: 2.0}, true
 	case strings.HasPrefix(canon, "gpt-6") || strings.HasPrefix(canon, "gpt-5-6") || strings.Contains(canon, "astra"):
 		return llm.ModelPricing{InputPerM: 6.0, OutputPerM: 24.0, CacheReadPerM: 0.60, CacheWritePerM: 6.0}, true
-	case strings.HasPrefix(canon, "gpt-5-5") || strings.Contains(canon, "-sol"):
+	case strings.HasPrefix(canon, "gpt-5-5"):
 		return llm.ModelPricing{InputPerM: 3.0, OutputPerM: 12.0, CacheReadPerM: 0.30, CacheWritePerM: 3.0}, true
 	case strings.HasPrefix(canon, "gpt-5"):
 		return llm.ModelPricing{InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.125, CacheWritePerM: 1.25}, true
@@ -149,10 +151,14 @@ func knownModelPricing(canon string) (llm.ModelPricing, bool) {
 		return llm.ModelPricing{InputPerM: 2.0, OutputPerM: 8.0, CacheReadPerM: 0.50, CacheWritePerM: 2.0}, true
 
 	// Google Gemini families
-	case strings.HasPrefix(canon, "gemini-") && strings.Contains(canon, "flash-lite"):
+	case strings.HasPrefix(canon, "gemini-") && (strings.Contains(canon, "flash-lite") || strings.Contains(canon, "flash-light")):
 		return llm.ModelPricing{InputPerM: 0.10, OutputPerM: 0.40, CacheReadPerM: 0.025, CacheWritePerM: 0.10}, true
+	case strings.HasPrefix(canon, "gemini-3-8-flash"):
+		return llm.ModelPricing{InputPerM: 0.75, OutputPerM: 3.75, CacheReadPerM: 0.075, CacheWritePerM: 0.75}, true
 	case strings.HasPrefix(canon, "gemini-") && strings.Contains(canon, "flash"):
 		return llm.ModelPricing{InputPerM: 0.30, OutputPerM: 2.50, CacheReadPerM: 0.075, CacheWritePerM: 0.30}, true
+	case strings.HasPrefix(canon, "gemini-") && hasToken(canon, "neon"):
+		return llm.ModelPricing{InputPerM: 3.0, OutputPerM: 15.0, CacheReadPerM: 0.15, CacheWritePerM: 3.0}, true
 	case strings.HasPrefix(canon, "gemini-") && strings.Contains(canon, "pro"):
 		return llm.ModelPricing{InputPerM: 1.25, OutputPerM: 10.0, CacheReadPerM: 0.3125, CacheWritePerM: 1.25}, true
 
@@ -173,6 +179,8 @@ func knownModelPricing(canon string) (llm.ModelPricing, bool) {
 		return llm.ModelPricing{InputPerM: 1.20, OutputPerM: 6.0, CacheReadPerM: 0.24, CacheWritePerM: 1.20}, true
 	case strings.HasPrefix(canon, "qwen-plus"), strings.HasPrefix(canon, "qwen3-plus"):
 		return llm.ModelPricing{InputPerM: 0.40, OutputPerM: 1.20, CacheReadPerM: 0.10, CacheWritePerM: 0.40}, true
+	case strings.HasPrefix(canon, "qwen") && strings.Contains(canon, "flash"):
+		return llm.ModelPricing{InputPerM: 0.15, OutputPerM: 0.47, CacheReadPerM: 0.016, CacheWritePerM: 0.15}, true
 	case strings.HasPrefix(canon, "grok-4-fast"), strings.HasPrefix(canon, "grok-3-mini"):
 		return llm.ModelPricing{InputPerM: 0.20, OutputPerM: 0.50, CacheReadPerM: 0.05, CacheWritePerM: 0.20}, true
 	case strings.HasPrefix(canon, "grok-3"), strings.HasPrefix(canon, "grok-4"):

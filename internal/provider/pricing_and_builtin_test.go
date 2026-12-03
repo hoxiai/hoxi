@@ -52,6 +52,33 @@ func TestResolveModelPricingAndCostUSD(t *testing.T) {
 	if usd := ollamaTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 0, 0); usd != 0 {
 		t.Fatalf("expected $0 for local ollama model, got %f", usd)
 	}
+
+	// 4. Built-in fallback pricing for gpt-6.2-sol must not be shadowed by gpt-6/astra,
+	// and gemini-4-neon / gemini-3.8-flash / qwen3.8-flash must resolve non-zero rates.
+	solTarget := svc.ResolveStreamTarget("custom-corp", "gpt-6.2-sol")
+	if got := solTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 1_000_000, 0); math.Abs(got-12.10) > 1e-6 {
+		t.Fatalf("expected gpt-6.2-sol cost $12.10 ($2+$10+$0.10), got %.6f (pricing=%+v)", got, solTarget.Cost)
+	}
+	astraTarget := svc.ResolveStreamTarget("custom-corp", "gpt-6.2-astra")
+	if got := astraTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 1_000_000, 0); math.Abs(got-30.60) > 1e-6 {
+		t.Fatalf("expected gpt-6.2-astra cost $30.60 ($6+$24+$0.60), got %.6f (pricing=%+v)", got, astraTarget.Cost)
+	}
+	neonTarget := svc.ResolveStreamTarget("custom-corp", "gemini-4-neon-xhigh")
+	if got := neonTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 1_000_000, 0); math.Abs(got-18.15) > 1e-6 {
+		t.Fatalf("expected gemini-4-neon-xhigh cost $18.15 ($3+$15+$0.15), got %.6f (pricing=%+v)", got, neonTarget.Cost)
+	}
+	flashTarget := svc.ResolveStreamTarget("custom-corp", "gemini-3.8-flash-high")
+	if got := flashTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 1_000_000, 0); math.Abs(got-4.575) > 1e-6 {
+		t.Fatalf("expected gemini-3.8-flash-high cost $4.575, got %.6f (pricing=%+v)", got, flashTarget.Cost)
+	}
+	qwenFlashTarget := svc.ResolveStreamTarget("custom-corp", "qwen3.8-flash")
+	if got := qwenFlashTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 1_000_000, 0); math.Abs(got-0.636) > 1e-6 {
+		t.Fatalf("expected qwen3.8-flash cost $0.636, got %.6f (pricing=%+v)", got, qwenFlashTarget.Cost)
+	}
+	solarTarget := svc.ResolveStreamTarget("custom-corp", "upstage-solar-pro")
+	if got := solarTarget.Cost.ComputeUSD(1_000_000, 1_000_000, 0, 0, 0); got != 0 {
+		t.Fatalf("expected unknown model containing 'solar' not to match '-sol', got %.6f (pricing=%+v)", got, solarTarget.Cost)
+	}
 }
 
 func TestOfflineBuiltinProviderCatalogAndAuthActivation(t *testing.T) {

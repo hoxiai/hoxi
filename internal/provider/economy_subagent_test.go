@@ -79,3 +79,38 @@ func TestResolveEconomyModelStaysWithinSameProviderAndHonorsSelection(t *testing
 		t.Fatalf("expected existing economy model to be preserved, got %q (ok=%v)", gotSame, ok)
 	}
 }
+
+func TestResolveEconomyModelPrefersCachedWorkhorseOverGenericFlashAlphabeticalOrder(t *testing.T) {
+	hoxiHome := t.TempDir()
+	t.Setenv("HOXI_HOME", hoxiHome)
+	t.Setenv("HOME", t.TempDir())
+	wsDir := t.TempDir()
+
+	modelsJSON := `{
+  "provider": {
+    "multi-gw": {
+      "options": {
+        "baseURL": "https://api.multi.example/v1",
+        "apiKey": "sk-multi-key"
+      },
+      "models": {
+        "gpt-6.2-sol": { "name": "GPT 6.2 Sol" },
+        "deepseek-flash": { "name": "DeepSeek Flash", "family": "gemini-flash" },
+        "gemini-3.8-flash-high": { "name": "Gemini 3.8 Flash High", "family": "gemini-flash" },
+        "gemini-3.8-flash-light": { "name": "Gemini 3.8 Flash Light", "family": "gemini-flash" },
+        "glm-5.3-flash": { "name": "GLM 5.3 Flash", "family": "gemini-flash" },
+        "qwen3.8-flash": { "name": "Qwen 3.8 Flash", "family": "gemini-flash" }
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(hoxiHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(0, "", wsDir, nil)
+	got, ok := svc.ResolveEconomyModel("multi-gw", "gpt-6.2-sol")
+	if !ok || got != "gemini-3.8-flash-high" {
+		t.Fatalf("expected gemini-3.8-flash-high ahead of flash-light and qwen3.8-flash, got %q (ok=%v)", got, ok)
+	}
+}

@@ -9,7 +9,7 @@ import (
 var (
 	nonToolLegacyReasoningRe = regexp.MustCompile(`(?i)^o1(?:$|[-_/.])`)
 	economyTier1TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:haiku|flash|mini)(?:$|[-_/.0-9])`)
-	economyTier2TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:nano|lite|8b)(?:$|[-_/.0-9])`)
+	economyTier2TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:nano|lite|light|8b)(?:$|[-_/.0-9])`)
 )
 
 // ResolveEconomyModel selects a fast, low-cost, tool-capable chat model strictly
@@ -148,6 +148,20 @@ func economySubagentTier(modelID string, mObj map[string]interface{}) int {
 	return 0
 }
 
+func economyFamilyRank(id string) int {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	switch {
+	case strings.Contains(lower, "haiku"),
+		(strings.Contains(lower, "gemini") && strings.Contains(lower, "flash")),
+		(strings.Contains(lower, "gpt") && strings.Contains(lower, "mini")):
+		return 0
+	case strings.Contains(lower, "deepseek"):
+		return 1
+	default:
+		return 2
+	}
+}
+
 func sortEconomyModelIDs(ids []string) {
 	sort.Slice(ids, func(i, j int) bool {
 		a, b := ids[i], ids[j]
@@ -155,6 +169,9 @@ func sortEconomyModelIDs(ids []string) {
 		bExp := isExperimentalModelID(b)
 		if aExp != bExp {
 			return !aExp
+		}
+		if ra, rb := economyFamilyRank(a), economyFamilyRank(b); ra != rb {
+			return ra < rb
 		}
 		return a > b
 	})
