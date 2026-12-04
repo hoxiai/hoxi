@@ -2,10 +2,10 @@
 import { batch, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup, Show, Suspense } from "solid-js";
 import {
   appSettings, bindComposerQueuedEditBridge, cancelQueuedEditInComposer, canSteerSession,
-  defaultWorkspaceDir, drainNextQueuedPrompt, effectiveSessionRuntimeForModel, errorMessageOf, expandContextMentions,
+  defaultWorkspaceDir, drainNextQueuedPrompt, errorMessageOf, expandContextMentions,
   forkFromMessage, getComposerSkill, getComposerSkillNotice, getComposerSubagent,
   hasAsyncContextMentions, hasEditingQueuedPrompt, isPureLocalSlashCommand, isSessionBusy,
-  isSessionDeleted, listDelegatableSubagents, loadSkillDetail, loadSkillsCatalog,
+  isSessionDeleted, listSessionDelegatableSubagents, loadSkillDetail, loadSkillsCatalog,
   openSettingsModal, removeReviewComment, resolveEffectiveSandboxMode, selectComposerSkill,
   selectComposerSubagent, sessionAIConfig, sessionDirectory, sessionNeedsModelSelection,
   sessionRuntimeForID, setComposerSkillNotice, setWorkspace, spawnBackgroundSubtask,
@@ -121,12 +121,11 @@ export default function Composer() {
     const sid = sessionID();
     const id = getComposerSubagent(sid);
     if (!id) return null;
-    const aiCfg = sessionAIConfig(sid);
-    return listDelegatableSubagents({
-      primaryMode: aiCfg.agent || "build",
-      runtime: effectiveSessionRuntimeForModel(sid, aiCfg.model),
-      includeHidden: true,
-    }).find((item) => item.id.toLowerCase() === id.toLowerCase()) ?? null;
+    return (
+      listSessionDelegatableSubagents(sid, { includeHidden: true }).find(
+        (item) => item.id.toLowerCase() === id.toLowerCase()
+      ) ?? null
+    );
   });
   const selectedSubagent = () => delegatedSubagentEntry()?.id ?? null;
   const selectedSubagentMeta = () => {

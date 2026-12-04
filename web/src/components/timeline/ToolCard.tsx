@@ -444,7 +444,6 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                           agent={agentID()}
                           readOnly={props.part.state.metadata?.readOnly === true}
                           size="xs"
-                          tone="violet"
                         />
                       )}
                     </Show>

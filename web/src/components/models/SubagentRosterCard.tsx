@@ -3,7 +3,6 @@ import type { JSX } from "solid-js";
 import { Show } from "solid-js";
 import {
   AtSign,
-  Bot,
   Check,
   ChevronDown,
   ChevronUp,
@@ -12,8 +11,15 @@ import {
   Trash2,
 } from "lucide-solid";
 import { t } from "../../i18n";
-import type { SubagentEntry, updateSubagent } from "../../store/workspace";
+import {
+  defaultBuiltinSubagentDescription,
+  displaySubagentDescription,
+  type SubagentEntry,
+  type updateSubagent,
+} from "../../store/workspace";
 import { HelpTip } from "../settings/setting-controls";
+import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
+import { SubagentAvatar } from "../timeline/SubagentAvatar";
 import type { getConnectedProviderModelGroups } from "./model-selector-utils";
 import ModelRolePicker from "./ModelRolePicker";
 
@@ -58,14 +64,14 @@ export function SubagentRosterCard(props: SubagentRosterCardProps) {
     }
   };
 
+  const descriptionText = () => displaySubagentDescription(props.entry);
+
   return (
     <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-4 py-3 space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span class="inline-flex items-center gap-1 rounded-md border border-[var(--violet-border)] bg-[var(--violet-surface)] px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-[var(--violet-text)]">
-            <Bot size={11} class="shrink-0" />
-            <span class="truncate">@{props.entry.id}</span>
-          </span>
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <SubagentAvatar agent={props.entry.id} size="lg" />
+          <DelegatedAgentBadge agent={props.entry.id} readOnly={props.entry.readOnly} model={props.entry.model} size="sm" />
           <span class={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${sourceBadge().cls}`}>
             {sourceBadge().label}
           </span>
@@ -100,9 +106,6 @@ export function SubagentRosterCard(props: SubagentRosterCardProps) {
               {t("models.subagentsDisabledLabel")}
             </span>
           </Show>
-          <Show when={props.entry.description}>
-            <HelpTip text={props.entry.description} />
-          </Show>
         </div>
         <div class="flex shrink-0 items-center gap-1.5">
           {props.saveIndicator}
@@ -117,28 +120,32 @@ export function SubagentRosterCard(props: SubagentRosterCardProps) {
               <span>{t("models.subagentsDelegateAction")}</span>
             </button>
           </Show>
-          <Show when={!props.entry.builtin}>
+          <button
+            type="button"
+            onClick={() => props.onStartEdit(props.entry)}
+            class="rounded-lg p-1.5 text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            title={t("models.agentEditMode")}
+          >
+            <Pencil size={13} />
+          </button>
+          <Show when={!props.entry.builtin && props.entry.source === "global"}>
             <button
               type="button"
-              onClick={() => props.onStartEdit(props.entry)}
-              class="rounded-lg p-1.5 text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-              title={t("models.agentEditMode")}
+              onClick={() => props.onDelete(props.entry)}
+              class="rounded-lg p-1.5 text-[var(--text-faint)] hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer"
+              title={t("models.subagentsDelete")}
             >
-              <Pencil size={13} />
+              <Trash2 size={13} />
             </button>
-            <Show when={props.entry.source === "global"}>
-              <button
-                type="button"
-                onClick={() => props.onDelete(props.entry)}
-                class="rounded-lg p-1.5 text-[var(--text-faint)] hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer"
-                title={t("models.subagentsDelete")}
-              >
-                <Trash2 size={13} />
-              </button>
-            </Show>
           </Show>
         </div>
       </div>
+
+      <Show when={!props.editing && descriptionText()}>
+        <p class="text-[12px] leading-snug text-[var(--text-muted)]">
+          {descriptionText()}
+        </p>
+      </Show>
 
       <Show when={props.entry.source === "project"}>
         <div class="text-[11px] text-[var(--text-faint)]">
@@ -245,13 +252,22 @@ export function SubagentRosterCard(props: SubagentRosterCardProps) {
           <input
             type="text"
             value={props.editDesc}
-            placeholder={t("models.subagentsDescLabel")}
+            placeholder={
+              props.entry.builtin
+                ? defaultBuiltinSubagentDescription(props.entry.id) || t("models.subagentsDescLabel")
+                : t("models.subagentsDescLabel")
+            }
             onInput={(event) => props.onEditDescChange(event.currentTarget.value)}
             class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
           />
           <textarea
             rows={5}
             value={props.editPrompt}
+            placeholder={
+              props.entry.builtin
+                ? t("models.subagentsBuiltinPromptPlaceholder")
+                : t("models.subagentsPromptLabel")
+            }
             onInput={(event) => props.onEditPromptChange(event.currentTarget.value)}
             class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-2 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
           />

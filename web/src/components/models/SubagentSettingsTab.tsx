@@ -11,15 +11,16 @@ import {
 } from "lucide-solid";
 import {
   applyEconomyModelToReadOnlySubagents,
+  canDelegateSubagentsInSession,
   closeSettingsModal,
   createSubagent,
   deleteSubagent,
+  displaySubagentDescription,
   effectiveAllowedSubagents,
-  effectiveSessionRuntimeForModel,
   fetchGlobalConfig,
   isReservedAgentID,
   legacySubagentModel,
-  listDelegatableSubagents,
+  listSessionDelegatableSubagents,
   loadAgents,
   migrateLegacySubagentModel,
   recommendEconomySubagentModel,
@@ -28,7 +29,6 @@ import {
   readGlobalTaskPolicy,
   readSubagents,
   selectComposerSubagent,
-  sessionAIConfig,
   setDelegationPolicy,
   setGlobalTaskPolicy,
   updateSubagent,
@@ -95,22 +95,22 @@ export default function SubagentSettingsTab() {
       if (!q) return true;
       return (
         entry.id.toLowerCase().includes(q) ||
+        displaySubagentDescription(entry).toLowerCase().includes(q) ||
         entry.description.toLowerCase().includes(q) ||
         entry.model.toLowerCase().includes(q)
       );
     });
   });
-  const delegatableInActiveChatIDs = createMemo(() => {
-    const sid = workspace.activeSessionID;
-    const aiCfg = sessionAIConfig(sid);
-    return new Set(
-      listDelegatableSubagents({
-        primaryMode: aiCfg.agent || "build",
-        runtime: effectiveSessionRuntimeForModel(sid, aiCfg.model),
+  const activeChatCanDelegate = createMemo(() =>
+    canDelegateSubagentsInSession(workspace.activeSessionID)
+  );
+  const delegatableInActiveChatIDs = createMemo(() =>
+    new Set(
+      listSessionDelegatableSubagents(workspace.activeSessionID, {
         includeHidden: true,
       }).map((item) => item.id.toLowerCase())
-    );
-  });
+    )
+  );
   const delegateSubagentInChat = (entry: SubagentEntry) => {
     if (!delegatableInActiveChatIDs().has(entry.id.toLowerCase())) return;
     selectComposerSubagent(workspace.activeSessionID, entry.id);
@@ -255,16 +255,17 @@ export default function SubagentSettingsTab() {
 
   const startEdit = (entry: SubagentEntry) => {
     setEditingId(entry.id);
-    setEditDesc(entry.description);
-    setEditPrompt(entry.prompt);
+    setEditDesc(entry.builtin && !entry.descriptionCustomized ? "" : entry.description);
+    setEditPrompt(entry.builtin && !entry.promptCustomized ? "" : entry.prompt);
   };
 
   const saveEdit = async (id: string) => {
+    const entry = subagents().find((item) => item.id === id);
     const prompt = editPrompt().trim();
-    if (!prompt) return;
+    if (!entry?.builtin && !prompt) return;
     await saveEntry(id, {
       description: editDesc().trim() || null,
-      prompt,
+      prompt: prompt || null,
     });
     setEditingId(null);
   };
@@ -301,6 +302,12 @@ export default function SubagentSettingsTab() {
             />
           </div>
         </div>
+
+        <Show when={!activeChatCanDelegate()}>
+          <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+            {t("models.subagentsRuntimeUnsupportedNotice")}
+          </div>
+        </Show>
 
         <Show when={legacyModel() && !legacyDismissed()}>
           <div class="rounded-2xl border border-[var(--warning-border,var(--border-strong))] bg-[var(--bg-inset)] px-4 py-3">

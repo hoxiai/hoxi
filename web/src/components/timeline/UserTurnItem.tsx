@@ -192,7 +192,6 @@ export function UserTurnItem(props: {
                   readOnly={sub().readOnly}
                   model={sub().model}
                   size="sm"
-                  tone="violet"
                 />
               )}
             </Show>

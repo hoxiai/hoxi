@@ -272,7 +272,7 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
         </Show>
         <Show when={props.node.agent}>
           {(agentID) => (
-            <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" />
+            <DelegatedAgentBadge agent={agentID()} size="xs" />
           )}
         </Show>
         <Show when={props.node.kind === "convoy" && props.node.detail}>

@@ -2,16 +2,16 @@
 // Unified `@agent` badge for delegated tasks, subagent tool calls, convoy rows,
 // user turn bubbles, and subagent session headers.
 import { Show } from "solid-js";
-import { Bot } from "lucide-solid";
 import { t } from "../../i18n";
 import { normalizeAgentID } from "../../store/workspace";
+import { resolveSubagentVisual, SubagentGlyph } from "./SubagentAvatar";
 
 export interface DelegatedAgentBadgeProps {
   agent: string;
   model?: string;
   readOnly?: boolean;
   size?: "xs" | "sm";
-  tone?: "accent" | "violet" | "neutral";
+  tone?: "auto" | "accent" | "violet" | "neutral";
   title?: string;
   class?: string;
 }
@@ -41,8 +41,10 @@ export function DelegatedAgentBadge(props: DelegatedAgentBadgeProps) {
       case "accent":
         return "border-[var(--accent-border)] bg-[var(--accent-surface)] text-[var(--accent-text)]";
       case "violet":
-      default:
         return "border-[var(--violet-border)] bg-[var(--violet-surface)] text-[var(--violet-text)]";
+      case "auto":
+      default:
+        return resolveSubagentVisual(cleanAgent()).badgeClass;
     }
   };
 
@@ -55,7 +57,7 @@ export function DelegatedAgentBadge(props: DelegatedAgentBadgeProps) {
           class={`inline-flex max-w-full shrink-0 items-center rounded-md border font-mono font-medium ${sizeClass()} ${toneClass()} ${props.class ?? ""}`}
           title={tooltip()}
         >
-          <Bot size={iconSize()} class="shrink-0 opacity-90" />
+          <SubagentGlyph agent={id()} size={iconSize()} class="opacity-95" />
           <span class="truncate">@{id()}</span>
         </span>
       )}

@@ -9,17 +9,16 @@ import {
 } from "../../services/api";
 import {
   defaultWorkspaceDir,
-  effectiveSessionRuntimeForModel,
+  displaySubagentDescription,
   expandContextMentions,
   inspectPromptContextMentions,
   isSkillHidden,
-  listDelegatableSubagents,
+  listSessionDelegatableSubagents,
   recordSkillDescriptors,
   recordWorkspaceCommandNames,
   resolveContextMentionsForSend,
   selectComposerSkill,
   selectComposerSubagent,
-  sessionAIConfig,
   sessionDirectory,
   sessionRuntimeForID,
   setComposerSkillNotice,
@@ -80,8 +79,10 @@ export function buildMentionSuggestions(params: {
   const matchedSubagents = params.subagents
     .filter((entry) => {
       if (!qLower) return true;
+      const desc = displaySubagentDescription(entry).toLowerCase();
       return (
         entry.id.toLowerCase().includes(qLower) ||
+        desc.includes(qLower) ||
         entry.description.toLowerCase().includes(qLower)
       );
     })
@@ -97,7 +98,7 @@ export function buildMentionSuggestions(params: {
     .map<AutocompleteItem>((entry) => ({
       type: "subagent",
       label: `@${entry.id}`,
-      detail: entry.description || t("timeline.mentionSubagentDefaultDetail", { id: entry.id }),
+      detail: displaySubagentDescription(entry) || t("timeline.mentionSubagentDefaultDetail", { id: entry.id }),
       insertText: "",
       subagent: {
         id: entry.id,
@@ -563,10 +564,7 @@ export function createComposerAutocomplete(
     const reqID = ++requestGen;
     setTriggerMode("file");
     let cancelled = false;
-    const aiCfg = sessionAIConfig(sid);
-    const primaryMode = aiCfg.agent || "build";
-    const runtime = effectiveSessionRuntimeForModel(sid, aiCfg.model);
-    const delegatableSubagents = listDelegatableSubagents({ primaryMode, runtime });
+    const delegatableSubagents = listSessionDelegatableSubagents(sid);
 
     const buildContextItems = (): AutocompleteItem[] => {
       const contextItems: AutocompleteItem[] = [];

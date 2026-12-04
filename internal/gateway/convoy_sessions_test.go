@@ -635,4 +635,44 @@ Review security diffs only.
 	}); err == nil || !strings.Contains(err.Error(), "denied") {
 		t.Fatalf("expected permission.task deny error, got %v", err)
 	}
+
+	// 7. External CLI runtimes (antigravity / claude-code) reject explicit subagent delegation fail-closed,
+	//    while still permitting non-delegated convoy tasks.
+	agyParent, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
+		Title:       "AGY Parent",
+		Directory:   repo,
+		Runtime:     string(runner.RuntimeAntigravity),
+		SandboxMode: "local",
+	}, repo)
+	if err != nil {
+		t.Fatalf("create antigravity parent session: %v", err)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory:       repo,
+		ParentSessionID: agyParent.ID,
+		Title:           "Convoy · agy delegated",
+		Agent:           "review",
+	}); err == nil || !strings.Contains(err.Error(), "only supported on Native and OpenCode") {
+		t.Fatalf("expected antigravity convoy subagent delegation rejection, got %v", err)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · claude-code delegated",
+		Agent:     "review",
+		Provider:  string(runner.RuntimeClaudeCode),
+		Model:     "claude-sonnet-4-6",
+	}); err == nil || !strings.Contains(err.Error(), "only supported on Native and OpenCode") {
+		t.Fatalf("expected claude-code convoy subagent delegation rejection, got %v", err)
+	}
+	agyPlainID, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory:       repo,
+		ParentSessionID: agyParent.ID,
+		Title:           "Convoy · agy plain",
+	})
+	if err != nil {
+		t.Fatalf("expected non-delegated antigravity convoy task to succeed, got %v", err)
+	}
+	if agyRec, ok := svc.Store().Get(agyPlainID); !ok || agyRec.Runtime != string(runner.RuntimeAntigravity) {
+		t.Fatalf("unexpected plain antigravity convoy record: ok=%v rec=%+v", ok, agyRec)
+	}
 }

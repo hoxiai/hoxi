@@ -42,6 +42,7 @@ import {
 } from "./tool-card-helpers";
 import { collectCycleChangedFiles } from "./tool-card-state";
 import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
+import { SubagentAvatar } from "./SubagentAvatar";
 
 export interface SubagentStackItem {
   sessionID: string;
@@ -327,10 +328,14 @@ export function SubagentSessionBanner() {
                 </span>
               </Show>
 
+              <SubagentAvatar
+                agent={currentSub()?.agentType || resolveSessionDelegatedAgent(activeID()) || "subagent"}
+                size="sm"
+              />
+
               <DelegatedAgentBadge
                 agent={currentSub()?.agentType || resolveSessionDelegatedAgent(activeID()) || "subagent"}
                 size="xs"
-                tone="violet"
               />
 
               <span

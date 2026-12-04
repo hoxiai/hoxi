@@ -9,13 +9,13 @@ import {
 import { t } from "../../i18n";
 import {
   bindInlineConvoyPlan, buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt,
-  cancelConvoyPlan, clearBoundInlineConvoyPlan, computeSubtaskPlanCardKey, createConvoyPlan,
-  errorMessageOf, fetchConvoyPlan, getBoundInlineConvoyPlanID, getCachedConvoyPlan,
-  isConvoyPlanSettled, isConvoyPlanTerminal, isSessionBusy, isSubtaskRowExpanded,
-  listDelegatableSubagents, mergeConvoyPlan, parseSubtaskPlanBlock, recordSessionConvoyPlan,
-  resolveConvoyModelForSession, retryConvoyPlan, selectSession, sessionDirectory,
-  sessionRuntimeForID, setSubtaskRowsExpanded, sortConvoyTasksForMonitor, submitSessionPrompt,
-  summarizeConvoyPlanCounts, workspace,
+  cancelConvoyPlan, canDelegateSubagentsInSession, clearBoundInlineConvoyPlan,
+  computeSubtaskPlanCardKey, createConvoyPlan, errorMessageOf, fetchConvoyPlan,
+  getBoundInlineConvoyPlanID, getCachedConvoyPlan, isConvoyPlanSettled, isConvoyPlanTerminal,
+  isSessionBusy, isSubtaskRowExpanded, listSessionDelegatableSubagents, mergeConvoyPlan,
+  parseSubtaskPlanBlock, recordSessionConvoyPlan, resolveConvoyModelForSession, retryConvoyPlan,
+  selectSession, sessionDirectory, setSubtaskRowsExpanded, sortConvoyTasksForMonitor,
+  submitSessionPrompt, summarizeConvoyPlanCounts, workspace,
   type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState,
 } from "../../store/workspace";
 import {
@@ -57,9 +57,10 @@ export default function InlineSubtaskPlanCard(props: {
   let initializedSig = "";
   let fetchGen = 0;
 
+  const canDelegateAgents = createMemo(() => canDelegateSubagentsInSession(sessionID()));
   const delegatableAgents = createMemo(() =>
-    listDelegatableSubagents({
-      runtime: sessionRuntimeForID(sessionID()),
+    listSessionDelegatableSubagents(sessionID(), {
+      primaryMode: "build",
       includeHidden: true,
     })
   );
@@ -167,7 +168,7 @@ export default function InlineSubtaskPlanCard(props: {
       const id = item.id.trim();
       const prompt = item.prompt.trim();
       const taskTitle = item.title.replace(/\s+/g, " ").trim();
-      const taskAgent = item.agent.trim().replace(/^@+/, "");
+      const taskAgent = canDelegateAgents() ? item.agent.trim().replace(/^@+/, "") : "";
       if (!id || !prompt || seen.has(id)) return null;
       seen.add(id);
       const dependsOn = item.depends
@@ -513,6 +514,7 @@ export default function InlineSubtaskPlanCard(props: {
                 cardKey={cardKey()}
                 tasks={tasks()}
                 editing={editing()}
+                showAgentControls={canDelegateAgents()}
                 agentOptions={delegatableAgents()}
                 onUpdateTask={updateTask}
                 onRemoveTask={removeTask}

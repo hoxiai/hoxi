@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { Bot, ShieldAlert, Square } from "lucide-solid";
+import { ShieldAlert, Square } from "lucide-solid";
 import {
   resolveSessionDelegatedAgent,
   resolveSubagentTitle,
@@ -11,6 +11,7 @@ import { stopSessionTask } from "../../store/workspace-session-messages";
 import type { SessionInfo } from "../../services/sse-types";
 import { ArcSpinner, Spinner } from "../icons";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
+import { SubagentAvatar } from "../timeline/SubagentAvatar";
 import { t } from "../../i18n";
 import { badgeFor } from "./left-nav-helpers";
 import {
@@ -137,19 +138,16 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
             </Show>
           }
         >
-          <Bot
-            size={11.5}
-            class={`shrink-0 ${
-              isBusy() || props.active
-                ? "text-[var(--accent-primary)]"
-                : "text-[var(--text-faint)]"
-            }`}
+          <SubagentAvatar
+            agent={delegatedAgent() || "subagent"}
+            size="xs"
+            class={isBusy() || props.active ? "opacity-100" : "opacity-85"}
           />
         </Show>
 
         <Show when={delegatedAgent()}>
           {(agentID) => (
-            <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" class="max-w-[92px]" />
+            <DelegatedAgentBadge agent={agentID()} size="xs" class="max-w-[92px]" />
           )}
         </Show>
 

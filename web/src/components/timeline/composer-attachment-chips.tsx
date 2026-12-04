@@ -7,7 +7,6 @@ import { Portal } from "solid-js/web";
 import {
   AlertCircle,
   AtSign,
-  Bot,
   Check,
   ExternalLink,
   FileText,
@@ -28,6 +27,7 @@ import {
   resolveMediaPlaybackURL,
 } from "../../store/workspace";
 import { classifyAttachmentKind } from "./composer-hooks";
+import { resolveSubagentVisual, SubagentAvatar } from "./SubagentAvatar";
 import type {
   ActiveSlashCommandInfo,
   AutocompleteItem,
@@ -117,7 +117,7 @@ export function ComposerAutocompletePopover(props: {
                   >
                     <span class="flex w-full items-center gap-2 min-w-0 font-mono">
                       {item.type === "subagent" ? (
-                        <Bot size={12} class="text-[var(--violet-text)] shrink-0" />
+                        <SubagentAvatar agent={item.subagent?.id || item.label} size="xs" />
                       ) : item.source === "skill" ? (
                         <Sparkles size={12} class="text-[var(--accent-primary)] shrink-0" />
                       ) : item.type === "command" ? (
@@ -427,14 +427,16 @@ export function ComposerAttachmentChips(props: {
           </For>
           <Show when={props.selectedSubagent}>
             {(subagentID) => (
-              <div class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--violet-border)] bg-[var(--violet-surface)] px-2.5 py-1 text-[11px] text-[var(--violet-text)]">
+              <div
+                class={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] ${resolveSubagentVisual(subagentID()).badgeClass}`}
+              >
                 <button
                   type="button"
                   onClick={() => props.onOpenSubagents?.()}
                   title={t("timeline.delegatedSubagentChipTitle", { id: subagentID() })}
                   class="inline-flex items-center gap-1.5 font-mono font-medium hover:underline cursor-pointer"
                 >
-                  <Bot size={11} class="shrink-0" />
+                  <SubagentAvatar agent={subagentID()} size="xs" />
                   <span>@{subagentID()}</span>
                 </button>
                 <Show when={props.selectedSubagentMeta?.readOnly}>

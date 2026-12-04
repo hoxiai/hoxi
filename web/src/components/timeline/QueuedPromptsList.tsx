@@ -57,7 +57,7 @@ export default function QueuedPromptsList(props: {
                     <div class="flex flex-wrap items-center gap-1.5">
                       <Show when={item.subagent}>
                         {(subID) => (
-                          <DelegatedAgentBadge agent={subID()} size="xs" tone="violet" />
+                          <DelegatedAgentBadge agent={subID()} size="xs" />
                         )}
                       </Show>
                       <Show when={item.skillSelection}>

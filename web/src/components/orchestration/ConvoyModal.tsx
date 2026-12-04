@@ -13,10 +13,10 @@ import {
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
   buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, cancelConvoyPlan,
-  createConvoyHistoryLoader, createConvoyPlan, draftConvoyPlan, errorMessageOf, fetchConvoyPlan,
-  formatConvoyElapsed, formatConvoyTaskTitle, getCachedConvoyPlan, isConvoyPlanSettled,
-  listDelegatableSubagents, mergeConvoyPlan, recordSessionConvoyPlan, resolveConvoyModelForSession,
-  resolveSessionDelegatedAgent, retryConvoyPlan, selectSession, sessionRuntimeForID,
+  canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan, draftConvoyPlan,
+  errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyTaskTitle, getCachedConvoyPlan,
+  isConvoyPlanSettled, listSessionDelegatableSubagents, mergeConvoyPlan, recordSessionConvoyPlan,
+  resolveConvoyModelForSession, resolveSessionDelegatedAgent, retryConvoyPlan, selectSession,
   sortConvoyTasksForMonitor, submitSessionPrompt, summarizeConvoyPlanCounts, workspace,
   type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState, type ConvoyTaskStatus,
 } from "../../store/workspace";
@@ -72,9 +72,12 @@ export default function ConvoyModal(props: {
   const historyLoader = createConvoyHistoryLoader();
   onCleanup(() => historyLoader.invalidate());
 
+  const canDelegateAgents = createMemo(() =>
+    canDelegateSubagentsInSession(workspace.activeSessionID)
+  );
   const delegatableAgents = createMemo(() =>
-    listDelegatableSubagents({
-      runtime: sessionRuntimeForID(workspace.activeSessionID),
+    listSessionDelegatableSubagents(workspace.activeSessionID, {
+      primaryMode: "build",
       includeHidden: true,
     })
   );
@@ -252,7 +255,7 @@ export default function ConvoyModal(props: {
               id: task.id,
               title: task.title ?? "",
               prompt: task.prompt,
-              agent: task.agent ?? "",
+              agent: canDelegateAgents() ? (task.agent ?? "") : "",
               depends: (task.dependsOn ?? []).join(", "),
             }))
           : [newTask(1)]
@@ -273,7 +276,7 @@ export default function ConvoyModal(props: {
     for (const task of tasks()) {
       const id = task.id.trim();
       const taskTitle = task.title.replace(/\s+/g, " ").trim();
-      const taskAgent = task.agent.trim().replace(/^@+/, "");
+      const taskAgent = canDelegateAgents() ? task.agent.trim().replace(/^@+/, "") : "";
       const prompt = task.prompt.trim();
       if (!id || !prompt || ids.has(id)) {
         setError(t("timeline.convoyInvalidTasks"));
@@ -488,7 +491,7 @@ export default function ConvoyModal(props: {
                           placeholder={t("timeline.convoyTaskTitlePlaceholder")}
                           class="min-w-[140px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
-                        <Show when={delegatableAgents().length > 0 || task.agent.trim()}>
+                        <Show when={canDelegateAgents() && (delegatableAgents().length > 0 || task.agent.trim())}>
                           <select
                             value={task.agent}
                             onChange={(event) => updateTask(index(), { agent: event.currentTarget.value })}
@@ -614,7 +617,7 @@ export default function ConvoyModal(props: {
                               <ConvoyStatusIcon status={current().status} />
                               <Show when={current().agent?.trim() || resolveSessionDelegatedAgent(current().sessionID)}>
                                 {(agentID) => (
-                                  <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" />
+                                  <DelegatedAgentBadge agent={agentID()} size="xs" />
                                 )}
                               </Show>
                               <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">

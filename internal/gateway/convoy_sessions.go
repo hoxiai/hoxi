@@ -162,7 +162,18 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 			planMode = "build"
 		}
 	}
+	effectiveRuntime := runtime
+	if runner.IsValidRuntime(provider) {
+		effectiveRuntime = provider
+	}
 	if taskAgent != "" {
+		if !isNativeOrOpenCodeRuntime(effectiveRuntime) || !isNonExternalCLIProvider(provider) {
+			rtLabel := effectiveRuntime
+			if rtLabel == "" {
+				rtLabel = provider
+			}
+			return "", fmt.Errorf("subagent %q delegation is only supported on Native and OpenCode runtimes (current runtime: %s)", taskAgent, rtLabel)
+		}
 		cfgDoc, byKey, cfgErr := loadConvoyAgentConfig(req.Directory)
 		if cfgErr != nil {
 			return "", cfgErr

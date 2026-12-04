@@ -4,11 +4,16 @@
 // and which subagents a primary agent may invoke is `agent.<primary>.permission.task`.
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
+import { t } from "../i18n";
 import { hoxiAPI, type AgentInfo } from "../services/api";
 import type { MessagePart, SessionRuntime } from "../services/sse-types";
+import { AUTO_PROVIDER_ID } from "./auto-models";
+import { isImageGenerationModel, isVideoGenerationModel } from "./auto-pool-defaults";
 import { patchGlobalConfig } from "./global-config";
+import { sessionAIConfig } from "./session-ai";
+import { effectiveSessionRuntimeForModel } from "./session-query";
 import { normalizeFolderPath } from "./workspace-folders";
-import { workspace } from "./workspace-state";
+import { ORCHESTRATOR_PROVIDER_ID, workspace, type SelectedModel } from "./workspace-state";
 
 export type TaskPermissionMode = "allow" | "ask" | "deny";
 export type SubagentSource = "builtin" | "global" | "project";
@@ -30,6 +35,8 @@ export interface SubagentEntry {
   builtin: boolean;
   source: SubagentSource;
   description: string;
+  /** True when the user or project explicitly customized the description. */
+  descriptionCustomized?: boolean;
   mode: "subagent" | "all";
   model: string;
   /** Agentic iteration cap; 0 means unlimited. */
@@ -39,9 +46,49 @@ export interface SubagentEntry {
   /** Denies file edits: the agent can only read and report. */
   readOnly: boolean;
   prompt: string;
+  /** True when the user explicitly overrode the prompt in global config. */
+  promptCustomized?: boolean;
 }
 
 export const BUILTIN_SUBAGENT_IDS = ["general", "explore", "scout", "review"] as const;
+
+const BUILTIN_DEFAULT_ENGINE_DESCRIPTIONS: Record<string, string> = {
+  general: "General-purpose multi-step research and execution subagent with full tool access",
+  explore: "Broad read-only codebase and web exploration subagent",
+  scout: "Lightweight read-only multi-area symbol and file locator subagent",
+  review: "Cold-eyed read-only code review subagent for auditing diffs, concurrency races, security boundaries, and edge cases",
+};
+
+/** Returns the localized default description for a built-in subagent ID. */
+export function defaultBuiltinSubagentDescription(id?: string | null): string {
+  switch (normalizeAgentID(id).toLowerCase()) {
+    case "general":
+      return t("models.subagentBuiltinGeneralDesc");
+    case "explore":
+      return t("models.subagentBuiltinExploreDesc");
+    case "scout":
+      return t("models.subagentBuiltinScoutDesc");
+    case "review":
+      return t("models.subagentBuiltinReviewDesc");
+    default:
+      return "";
+  }
+}
+
+/**
+ * Returns the UI description for a subagent: respects explicit user/project
+ * customization first, falling back to localized copy for built-in subagents.
+ */
+export function displaySubagentDescription(
+  entry: Pick<SubagentEntry, "id" | "builtin" | "description" | "descriptionCustomized">
+): string {
+  const raw = (entry.description || "").trim();
+  if (!entry.builtin) return raw;
+  if (entry.descriptionCustomized) return raw || defaultBuiltinSubagentDescription(entry.id);
+  const builtinEng = BUILTIN_DEFAULT_ENGINE_DESCRIPTIONS[entry.id.toLowerCase()];
+  if (raw && (!builtinEng || raw !== builtinEng)) return raw;
+  return defaultBuiltinSubagentDescription(entry.id) || raw;
+}
 
 // Hidden system agents and the primary modes Hoxi ships or upstream defines.
 // They are never part of the subagent roster even when `mode` is omitted.
@@ -196,14 +243,19 @@ function mergeEngineEntry(
   if (!engine) return entry;
   const builtin = entry.builtin || engine.builtin;
   const source: SubagentSource = builtin ? "builtin" : hasGlobal ? "global" : "project";
+  const engineDesc = (engine.description || "").trim();
+  const builtinEngDesc = BUILTIN_DEFAULT_ENGINE_DESCRIPTIONS[entry.id.toLowerCase()];
+  const engineCustomizedDesc = Boolean(engineDesc && (!builtin || !builtinEngDesc || engineDesc !== builtinEngDesc));
   return {
     ...entry,
     builtin,
     source,
     description: entry.description || engine.description,
+    descriptionCustomized: Boolean(entry.descriptionCustomized || engineCustomizedDesc),
     model: entry.model || engine.model,
     steps: entry.steps > 0 ? entry.steps : engine.steps,
     prompt: entry.prompt || engine.prompt,
+    promptCustomized: entry.promptCustomized,
     mode: typeof rawConfig.mode === "string" ? entry.mode : engine.mode,
     hidden: typeof rawConfig.hidden === "boolean" ? entry.hidden : engine.hidden,
     readOnly: typeof rawConfig.permission?.edit === "string" ? entry.readOnly : engine.readOnly,
@@ -214,18 +266,22 @@ function toEntry(id: string, entry: Record<string, any>, hasGlobal = false): Sub
   const permission = entry.permission && typeof entry.permission === "object" ? entry.permission : {};
   const steps = typeof entry.steps === "number" ? entry.steps : typeof entry.maxSteps === "number" ? entry.maxSteps : 0;
   const builtin = (BUILTIN_SUBAGENT_IDS as readonly string[]).includes(id);
+  const rawDesc = typeof entry.description === "string" ? entry.description.trim() : "";
+  const rawPrompt = typeof entry.prompt === "string" ? entry.prompt : "";
   return {
     id,
     builtin,
     source: builtin ? "builtin" : hasGlobal ? "global" : "project",
-    description: typeof entry.description === "string" ? entry.description : "",
+    description: rawDesc,
+    descriptionCustomized: rawDesc.length > 0,
     mode: entry.mode === "subagent" ? "subagent" : "all",
     model: typeof entry.model === "string" ? entry.model : "",
     steps: Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0,
     hidden: entry.hidden === true,
     disabled: entry.disable === true,
     readOnly: permission.edit === "deny",
-    prompt: typeof entry.prompt === "string" ? entry.prompt : "",
+    prompt: rawPrompt,
+    promptCustomized: rawPrompt.trim().length > 0,
   };
 }
 
@@ -537,6 +593,68 @@ export function listDelegatableSubagents(options?: {
     .map((entry) =>
       primaryMode === "plan" && !entry.readOnly ? { ...entry, readOnly: true } : entry
     );
+}
+
+/** True when a concrete image/video generation model is explicitly pinned (cannot delegate). */
+export function isDedicatedMediaModelSelected(model?: SelectedModel | null): boolean {
+  if (!model?.providerID || !model?.modelID) return false;
+  if (model.providerID === AUTO_PROVIDER_ID || model.providerID === ORCHESTRATOR_PROVIDER_ID) {
+    return false;
+  }
+  return (
+    isImageGenerationModel(model.providerID, model.modelID) ||
+    isVideoGenerationModel(model.providerID, model.modelID)
+  );
+}
+
+function effectiveSessionModelForDelegation(
+  sessionID?: string | null,
+  overrideModel?: SelectedModel | null
+): SelectedModel | null | undefined {
+  if (overrideModel !== undefined) return overrideModel;
+  return sessionID ? workspace.aiBySession[sessionID]?.model : workspace.defaultAI.model;
+}
+
+/**
+ * Single source of truth for whether a session's active runtime and selected
+ * model support explicit `@agent` subagent delegation UI & dispatch.
+ */
+export function canDelegateSubagentsInSession(
+  sessionID?: string | null,
+  overrideModel?: SelectedModel | null
+): boolean {
+  const runtimeModel = effectiveSessionModelForDelegation(sessionID, overrideModel);
+  const runtime = effectiveSessionRuntimeForModel(sessionID, runtimeModel);
+  if (!supportsSubagentDelegationRuntime(runtime)) return false;
+  const mediaModel = runtimeModel ?? sessionAIConfig(sessionID ?? null).model;
+  return !isDedicatedMediaModelSelected(mediaModel);
+}
+
+/**
+ * Resolves the delegatable subagent roster for a specific session, gating by
+ * effective target runtime, non-media model capability, and `permission.task`.
+ */
+export function listSessionDelegatableSubagents(
+  sessionID?: string | null,
+  options?: {
+    primaryMode?: string;
+    includeHidden?: boolean;
+    config?: ConfigDoc;
+    overrideModel?: SelectedModel | null;
+  }
+): SubagentEntry[] {
+  const aiCfg = sessionAIConfig(sessionID ?? null);
+  const runtimeModel = effectiveSessionModelForDelegation(sessionID, options?.overrideModel);
+  const runtime = effectiveSessionRuntimeForModel(sessionID, runtimeModel);
+  if (!supportsSubagentDelegationRuntime(runtime)) return [];
+  const mediaModel = runtimeModel ?? aiCfg.model;
+  if (isDedicatedMediaModelSelected(mediaModel)) return [];
+  return listDelegatableSubagents({
+    primaryMode: options?.primaryMode ?? (aiCfg.agent || "build"),
+    runtime,
+    includeHidden: options?.includeHidden,
+    config: options?.config,
+  });
 }
 
 // ---------------------------------------------------------------------------

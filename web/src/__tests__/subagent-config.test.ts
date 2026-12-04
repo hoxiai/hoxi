@@ -1,9 +1,12 @@
 // web/src/__tests__/subagent-config.test.ts
 import { describe, it, assertDeepEqual, assertEqual } from "./test-harness";
+import { dictionaries, locale, setLocale } from "../i18n";
 import { hoxiAPI } from "../services/api";
 import { setWorkspace, workspace } from "../store/workspace";
 import {
   buildDelegationTaskValue,
+  canDelegateSubagentsInSession,
+  displaySubagentDescription,
   effectiveAllowedSubagents,
   evalTaskPolicyDecision,
   extractUserTurnSubagent,
@@ -12,6 +15,7 @@ import {
   isReservedAgentID,
   legacySubagentModel,
   listDelegatableSubagents,
+  listSessionDelegatableSubagents,
   migrateRootlessComposerSubagent,
   readDelegationPolicy,
   readGlobalTaskPolicy,
@@ -31,6 +35,7 @@ import {
 } from "../store/prompt-queue";
 import { parseSubtaskPlanBlock } from "../store/orchestration";
 import { buildMentionSuggestions } from "../components/timeline/composer-autocomplete";
+import { resolveSubagentVisual } from "../components/timeline/SubagentAvatar";
 
 const config = {
   permission: { task: "ask" },
@@ -370,6 +375,150 @@ describe("subagent config", () => {
       assertEqual(after[0].subagent, "review");
     } finally {
       forgetPromptQueueState([sid]);
+    }
+  });
+
+  it("gates session subagent delegation on runtime, switched model target, and dedicated media models", () => {
+    const prevSessions = workspace.sessions;
+    const prevAI = { ...workspace.aiBySession };
+    try {
+      setWorkspace("sessions", [
+        ...prevSessions,
+        { id: "ses_agy_gate", title: "AGY", runtime: "antigravity", time: { created: 1, updated: 1 } },
+        { id: "ses_claude_gate", title: "Claude", runtime: "claude-code", time: { created: 1, updated: 1 } },
+        { id: "ses_native_gate", title: "Native", runtime: "native", time: { created: 1, updated: 1 } },
+      ]);
+      // External CLIs (agy, claude-code) never expose subagent delegation.
+      assertEqual(canDelegateSubagentsInSession("ses_agy_gate"), false);
+      assertDeepEqual(listSessionDelegatableSubagents("ses_agy_gate", { config: {} }), []);
+      assertEqual(canDelegateSubagentsInSession("ses_claude_gate"), false);
+      assertDeepEqual(listSessionDelegatableSubagents("ses_claude_gate", { config: {} }), []);
+
+      // Native session with normal chat model supports delegation.
+      setWorkspace("aiBySession", "ses_native_gate", {
+        agent: "build",
+        model: { providerID: "openai", modelID: "gpt-5.4" },
+        effort: "",
+        fastMode: false,
+      });
+      assertEqual(canDelegateSubagentsInSession("ses_native_gate"), true);
+      assertEqual(
+        listSessionDelegatableSubagents("ses_native_gate", { config: {} }).some((e) => e.id === "review"),
+        true
+      );
+
+      // Switching the Composer model on a Native session to Antigravity immediately hides delegation.
+      setWorkspace("aiBySession", "ses_native_gate", {
+        agent: "build",
+        model: { providerID: "antigravity", modelID: "gemini-3-pro" },
+        effort: "",
+        fastMode: false,
+      });
+      assertEqual(canDelegateSubagentsInSession("ses_native_gate"), false);
+      assertDeepEqual(listSessionDelegatableSubagents("ses_native_gate", { config: {} }), []);
+
+      // Selecting a dedicated image-generation model hides delegation on Native too.
+      setWorkspace("aiBySession", "ses_native_gate", {
+        agent: "build",
+        model: { providerID: "openai", modelID: "gpt-image-1" },
+        effort: "",
+        fastMode: false,
+      });
+      assertEqual(canDelegateSubagentsInSession("ses_native_gate"), false);
+      assertDeepEqual(listSessionDelegatableSubagents("ses_native_gate", { config: {} }), []);
+    } finally {
+      setWorkspace("sessions", prevSessions);
+      setWorkspace("aiBySession", "ses_native_gate", prevAI["ses_native_gate"]);
+    }
+  });
+
+  it("assigns distinct semantic avatars and stable fallback palettes per subagent role", () => {
+    const explore = resolveSubagentVisual("@explore");
+    const scout = resolveSubagentVisual("scout");
+    const review = resolveSubagentVisual("review");
+    const general = resolveSubagentVisual("general");
+    const executor = resolveSubagentVisual("executor");
+    assertEqual(explore.icon, "compass");
+    assertEqual(explore.tone, "sky");
+    assertEqual(scout.icon, "radar");
+    assertEqual(scout.tone, "cyan");
+    assertEqual(review.icon, "shield");
+    assertEqual(review.tone, "amber");
+    assertEqual(general.icon, "wrench");
+    assertEqual(general.tone, "emerald");
+    assertEqual(executor.icon, "terminal");
+    assertEqual(executor.tone, "indigo");
+
+    // Keyword-based semantic inference for project/global custom subagents.
+    const secAudit = resolveSubagentVisual("sec-audit");
+    assertEqual(secAudit.icon, "shield");
+    assertEqual(secAudit.tone, "amber");
+    const qaRunner = resolveSubagentVisual("qa-e2e");
+    assertEqual(qaRunner.icon, "bug");
+    assertEqual(qaRunner.tone, "rose");
+    const dbMigrator = resolveSubagentVisual("db-migrator");
+    assertEqual(dbMigrator.icon, "database");
+    assertEqual(dbMigrator.tone, "teal");
+
+    // Arbitrary custom names hash deterministically to a stable palette.
+    const customA = resolveSubagentVisual("kestrel");
+    const customB = resolveSubagentVisual("@KESTREL");
+    assertEqual(customA.icon, "bot");
+    assertEqual(customA.tone, customB.tone);
+  });
+
+  it("localizes untouched built-in subagent descriptions and preserves user overrides", () => {
+    const prevLocale = locale();
+    try {
+      syncEngineSubagentsFromAgentList([
+        {
+          name: "review",
+          mode: "subagent",
+          builtIn: true,
+          readOnly: true,
+          description:
+            "Cold-eyed read-only code review subagent for auditing diffs, concurrency races, security boundaries, and edge cases",
+        },
+      ]);
+
+      // Untouched built-in follows the active UI locale.
+      const untouched = readSubagents({}).find((entry) => entry.id === "review")!;
+      assertEqual(untouched.descriptionCustomized, false);
+      setLocale("zh-CN");
+      assertEqual(
+        displaySubagentDescription(untouched),
+        dictionaries["zh-CN"].models.subagentBuiltinReviewDesc
+      );
+      setLocale("en-US");
+      assertEqual(
+        displaySubagentDescription(untouched),
+        dictionaries["en-US"].models.subagentBuiltinReviewDesc
+      );
+
+      // User override in config is preserved verbatim across locale switches.
+      const customized = readSubagents({
+        agent: {
+          review: { description: "Custom security diff reviewer" },
+        },
+      }).find((entry) => entry.id === "review")!;
+      assertEqual(customized.descriptionCustomized, true);
+      setLocale("zh-CN");
+      assertEqual(displaySubagentDescription(customized), "Custom security diff reviewer");
+
+      // Autocomplete surfaces localized built-in description when untouched.
+      const suggestions = buildMentionSuggestions({
+        query: "rev",
+        subagents: [untouched],
+        contextItems: [],
+        files: [],
+      });
+      assertEqual(
+        suggestions[0]?.detail,
+        dictionaries["zh-CN"].models.subagentBuiltinReviewDesc
+      );
+    } finally {
+      syncEngineSubagentsFromAgentList([]);
+      setLocale(prevLocale);
     }
   });
 });

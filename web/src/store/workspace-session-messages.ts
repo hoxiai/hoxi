@@ -4,7 +4,12 @@ import { t } from "../i18n";
 import { hoxiAPI, resolveRunnerRuntimeForProvider, type SkillSelection } from "../services/api";
 import type { MessagePart } from "../services/sse-types";
 import { extractUserTurnSkillSelection, revalidateSkillForTargetDirectory, setComposerSkillNotice, transferDraftComposerSkill } from "./skills";
-import { extractUserTurnSubagent, normalizeAgentID, transferDraftComposerSubagent } from "./subagent-config";
+import {
+  canDelegateSubagentsInSession,
+  extractUserTurnSubagent,
+  normalizeAgentID,
+  transferDraftComposerSubagent,
+} from "./subagent-config";
 import { recordPromptDispatched } from "./provider-telemetry";
 import { extractLocalFallbackTitle, isPlaceholderSessionTitle, summarizeAndRenameSession } from "./session-title";
 import { detectRequiredAttachmentModalities, evaluatePromptModalityIntent, isAutoModel, isImageGenerationModel, isNonChatUtilityModelID, markAutoCandidateCooldown, modelSupportsImageInput, resolveAutoModelTarget } from "./auto-models";
@@ -608,7 +613,11 @@ export async function retryLastUserPrompt(sessionID?: string | null): Promise<vo
           url: p.url,
         }));
       const skillSelection = extractUserTurnSkillSelection(turns[i].parts) ?? undefined;
-      const delegatedSubagent = extractUserTurnSubagent(turns[i].parts)?.id;
+      const rawDelegatedSubagent = extractUserTurnSubagent(turns[i].parts)?.id;
+      const delegatedSubagent =
+        rawDelegatedSubagent && canDelegateSubagentsInSession(id)
+          ? rawDelegatedSubagent
+          : undefined;
       if (text || attachments.length > 0 || skillSelection) {
         const tail = turns[turns.length - 1];
         const replaceFailedTail = Boolean(
@@ -649,9 +658,10 @@ export async function sendQueuedPromptNow(sessionID: string, itemID: string): Pr
   removeQueuedPrompt(sessionID, itemID);
 
   try {
+    const canDelegate = canDelegateSubagentsInSession(sessionID, target.model ?? undefined);
     await dispatchSessionPrompt(target.text, sessionID, {
       agent: target.agent,
-      ...(target.subagent ? { subagent: target.subagent } : {}),
+      ...(target.subagent && canDelegate ? { subagent: target.subagent } : {}),
       model: target.model,
       effort: target.effort,
       fastMode: target.fastMode,
@@ -708,9 +718,10 @@ export async function drainNextQueuedPrompt(sessionID: string): Promise<void> {
     }
     removeQueuedPrompt(sessionID, next.id);
     try {
+      const canDelegate = canDelegateSubagentsInSession(sessionID, next.model ?? undefined);
       await dispatchSessionPrompt(next.text, sessionID, {
         agent: next.agent,
-        ...(next.subagent ? { subagent: next.subagent } : {}),
+        ...(next.subagent && canDelegate ? { subagent: next.subagent } : {}),
         model: next.model,
         effort: next.effort,
         fastMode: next.fastMode,

@@ -136,6 +136,7 @@ export function DraftSubtaskList(props: {
   cardKey: string;
   tasks: EditableSubtask[];
   editing: boolean;
+  showAgentControls?: boolean;
   agentOptions?: readonly SubagentEntry[];
   defaultMode?: string;
   onUpdateTask: (index: number, patch: Partial<EditableSubtask>) => void;
@@ -162,9 +163,9 @@ export function DraftSubtaskList(props: {
                     <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-faint)] w-4 text-right tabular-nums">
                       {idx() + 1}
                     </span>
-                    <Show when={task.agent.trim()}>
+                    <Show when={props.showAgentControls !== false && task.agent.trim()}>
                       {(agentID) => (
-                        <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" />
+                        <DelegatedAgentBadge agent={agentID()} size="xs" />
                       )}
                     </Show>
                     <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
@@ -213,7 +214,7 @@ export function DraftSubtaskList(props: {
                   placeholder={t("timeline.convoyTaskTitlePlaceholder")}
                   class="min-w-[140px] flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                 />
-                <Show when={(props.agentOptions?.length ?? 0) > 0 || task.agent.trim()}>
+                <Show when={props.showAgentControls !== false && ((props.agentOptions?.length ?? 0) > 0 || task.agent.trim())}>
                   <select
                     value={task.agent}
                     onChange={(e) => props.onUpdateTask(idx(), { agent: e.currentTarget.value })}
@@ -331,7 +332,7 @@ export function LiveSubtaskRow(props: {
               <ConvoyStatusIcon status={current().status} />
               <Show when={current().agent?.trim() || resolveSessionDelegatedAgent(current().sessionID)}>
                 {(agentID) => (
-                  <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" />
+                  <DelegatedAgentBadge agent={agentID()} size="xs" />
                 )}
               </Show>
               <span class={`min-w-0 flex-1 truncate ${titleToneClass()}`}>
