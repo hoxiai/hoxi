@@ -141,10 +141,23 @@ export function handleScheduleUpdatedEvent(scheduleID?: string): void {
 export const SCHEDULES_POLL_MS = 10_000;
 
 export function startSchedulesPolling(): () => void {
+  const isHidden = () => typeof document !== "undefined" && document.hidden;
   const timer = setInterval(() => {
+    if (isHidden()) return;
     void loadSchedules().catch(() => {});
   }, SCHEDULES_POLL_MS);
-  return () => clearInterval(timer);
+  const onVis = () => {
+    if (!isHidden()) void loadSchedules().catch(() => {});
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVis);
+  }
+  return () => {
+    clearInterval(timer);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVis);
+    }
+  };
 }
 
 export async function createSchedule(payload: ScheduleUpsertPayload): Promise<ScheduleItem> {

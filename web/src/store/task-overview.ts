@@ -318,11 +318,25 @@ export const TASK_OVERVIEW_POLL_MS = 2500;
 
 /** Polls while any loaded plan is still active or pending finalization. Returns the stop function. */
 export function startTaskOverviewPolling(directory: string, sessionIDs: readonly string[]): () => void {
-  const timer = setInterval(() => {
+  const isHidden = () => typeof document !== "undefined" && document.hidden;
+  const pollIfActive = () => {
+    if (isHidden()) return;
     if (!taskOverviewPlans().some((plan) => !isConvoyPlanSettled(plan))) return;
     void loadTaskOverviewPlans(directory, sessionIDs);
-  }, TASK_OVERVIEW_POLL_MS);
-  return () => clearInterval(timer);
+  };
+  const timer = setInterval(pollIfActive, TASK_OVERVIEW_POLL_MS);
+  const onVis = () => {
+    if (!isHidden()) pollIfActive();
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVis);
+  }
+  return () => {
+    clearInterval(timer);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVis);
+    }
+  };
 }
 
 // Row expansion is keyed by node ID in a bounded LRU store so rebuilding nodes

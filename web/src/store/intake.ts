@@ -143,10 +143,23 @@ export const INTAKE_TASKS_POLL_MS = 3500;
 export function startIntakeTasksPolling(directory: string): () => void {
   const cleanDir = directory.trim();
   if (!cleanDir) return () => {};
+  const isHidden = () => typeof document !== "undefined" && document.hidden;
   const timer = setInterval(() => {
+    if (isHidden()) return;
     void loadIntakeTasks(cleanDir).catch(() => {});
   }, INTAKE_TASKS_POLL_MS);
-  return () => clearInterval(timer);
+  const onVis = () => {
+    if (!isHidden()) void loadIntakeTasks(cleanDir).catch(() => {});
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVis);
+  }
+  return () => {
+    clearInterval(timer);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVis);
+    }
+  };
 }
 
 export async function approveIntakeTask(

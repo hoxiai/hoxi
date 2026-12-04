@@ -117,14 +117,16 @@ func TestInstanceNamesPerVariant(t *testing.T) {
 	}
 }
 
-// The probe copies Wails' private window names and message ID; fail loudly
-// when a Wails upgrade changes them.
+// The probe copies Wails' private window names, lock filename, and message
+// channel; fail loudly when a Wails upgrade changes them.
 func TestWailsSingleInstanceContractUnchanged(t *testing.T) {
 	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/wailsapp/wails/v2").Output()
 	if err != nil {
 		t.Skipf("go list unavailable: %v", err)
 	}
-	src, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(out)), "internal", "frontend", "desktop", "windows", "single_instance.go"))
+	wailsDir := strings.TrimSpace(string(out))
+
+	winSrc, err := os.ReadFile(filepath.Join(wailsDir, "internal", "frontend", "desktop", "windows", "single_instance.go"))
 	if err != nil {
 		t.Skipf("wails source unavailable: %v", err)
 	}
@@ -136,8 +138,36 @@ func TestWailsSingleInstanceContractUnchanged(t *testing.T) {
 		`HWND_MESSAGE`,
 		`json.Unmarshal([]byte(serialized), &secondInstanceData)`,
 	} {
-		if !strings.Contains(string(src), want) {
-			t.Errorf("wails single_instance.go no longer contains %q; update single_instance*.go", want)
+		if !strings.Contains(string(winSrc), want) {
+			t.Errorf("wails windows/single_instance.go no longer contains %q; update single_instance*.go", want)
+		}
+	}
+
+	darwinSrc, err := os.ReadFile(filepath.Join(wailsDir, "internal", "frontend", "desktop", "darwin", "single_instance.go"))
+	if err != nil {
+		t.Skipf("wails darwin source unavailable: %v", err)
+	}
+	for _, want := range []string{
+		`lockFileName := uniqueID + ".lock"`,
+		`syscall.LOCK_EX|syscall.LOCK_NB`,
+		`C.GetMacOsNativeTempDir()`,
+		`C.SendDataToFirstInstance(`,
+	} {
+		if !strings.Contains(string(darwinSrc), want) {
+			t.Errorf("wails darwin/single_instance.go no longer contains %q; update single_instance_darwin.*", want)
+		}
+	}
+
+	darwinAppDelegate, err := os.ReadFile(filepath.Join(wailsDir, "internal", "frontend", "desktop", "darwin", "AppDelegate.m"))
+	if err != nil {
+		t.Skipf("wails darwin AppDelegate.m unavailable: %v", err)
+	}
+	for _, want := range []string{
+		`NSDistributedNotificationCenter defaultCenter`,
+		`NSTemporaryDirectory()`,
+	} {
+		if !strings.Contains(string(darwinAppDelegate), want) {
+			t.Errorf("wails darwin/AppDelegate.m no longer contains %q; update single_instance_darwin.m", want)
 		}
 	}
 }

@@ -256,6 +256,7 @@
 
 [data-component="text-shimmer"][data-paused] [data-slot="text-shimmer-char-shimmer"] {
   animation-play-state: paused;
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

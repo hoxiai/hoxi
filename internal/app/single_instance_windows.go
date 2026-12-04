@@ -44,6 +44,8 @@ func newInstanceProbe(uniqueID string) instanceProbe {
 	return &windowsInstanceProbe{className: className, windowName: windowName, claimName: launchClaimName(uniqueID)}
 }
 
+func markInstanceReady(string) {}
+
 // claim owns a named mutex for the life of the process. A mutex (not just its
 // existence) is used so a crashed primary leaves it abandoned and the next
 // launch takes over instead of waiting for a window that never comes.

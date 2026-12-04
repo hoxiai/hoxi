@@ -104,6 +104,16 @@ type DesktopApp struct {
 }
 
 func Run(distFS fs.FS) {
+	if isWailsBindingsBuild {
+		// Wails builds and executes the binary with `-tags bindings` to inspect
+		// options.App.Bind. Exit immediately without starting daemons, binding
+		// ports, or clobbering a running instance's runtime-endpoint file.
+		if err := wails.Run(&options.App{}); err != nil {
+			fmt.Fprintf(os.Stderr, "hoxi: wails bindings generation failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	// agy runs `hoxi agy-hook` as a short-lived PreToolUse hook; never start the app for it.
 	if len(os.Args) > 1 && os.Args[1] == agyhook.Subcommand {
 		os.Exit(agyhook.Run(os.Stdin, os.Stdout, os.Getenv))
@@ -602,6 +612,7 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	}
 	installNativeAbout(a.identity.Title, buildinfo.Version, hoxipaths.ServerBaseURL())
 	installNativeWebViewDownloads()
+	markInstanceReady(a.identity.BundleID)
 	for _, link := range launchURLs(os.Args[1:]) {
 		a.onURLOpen(link) // Windows: Hoxi was started by opening a hoxi:// link
 	}

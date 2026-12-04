@@ -18,6 +18,12 @@ import (
 
 var bypassLoopbackProxyOnce sync.Once
 
+func init() {
+	// Configure loopback proxy bypass once at process init before any goroutines
+	// or HTTP servers start reading http.DefaultTransport.Proxy concurrently.
+	ensureLoopbackBypassesDefaultProxy()
+}
+
 func ensureLoopbackBypassesDefaultProxy() {
 	bypassLoopbackProxyOnce.Do(func() {
 		tr, ok := http.DefaultTransport.(*http.Transport)
@@ -124,16 +130,22 @@ func assetServerMiddleware(gw http.Handler) assetserver.Middleware {
 			origHost := r.Host
 			origURL := *r.URL
 			origHeader := w.Header().Clone()
+			immutableAsset := isImmutableHashedAssetPath(r.URL.Path)
 			fbw := &badGatewayFallbackWriter{
 				ResponseWriter: w,
 				header:         origHeader.Clone(),
+				immutableAsset: immutableAsset,
 			}
 			next.ServeHTTP(fbw, r)
 			if fbw.badGateway {
 				r.Host = origHost
 				*r.URL = origURL
 				replaceHeaders(w.Header(), origHeader)
-				gw.ServeHTTP(w, r)
+				if immutableAsset {
+					gw.ServeHTTP(&immutableCacheResponseWriter{ResponseWriter: w}, r)
+				} else {
+					gw.ServeHTTP(w, r)
+				}
 				return
 			}
 			if !fbw.wroteHeader {
@@ -141,6 +153,83 @@ func assetServerMiddleware(gw http.Handler) assetserver.Middleware {
 			}
 		})
 	}
+}
+
+type immutableCacheResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *immutableCacheResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	if code == http.StatusOK && w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", immutableAssetCacheControl)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *immutableCacheResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		if w.Header().Get("Content-Type") == "" && len(p) > 0 {
+			w.Header().Set("Content-Type", http.DetectContentType(p))
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+const immutableAssetCacheControl = "public, max-age=31536000, immutable"
+
+// isImmutableHashedAssetPath matches Vite/Rollup's content-hashed build outputs
+// under `/assets/<name>-<hash>.<ext>` (including 8-character base64url hashes
+// that may contain `-` or `_`) so WKWebView caches static bundles and sprites
+// across re-mounts instead of re-fetching them through the custom URL scheme.
+func isImmutableHashedAssetPath(urlPath string) bool {
+	if !strings.HasPrefix(urlPath, "/assets/") {
+		return false
+	}
+	base := urlPath[len("/assets/"):]
+	if base == "" || strings.Contains(base, "/") {
+		return false
+	}
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot == len(base)-1 {
+		return false
+	}
+	stem := base[:dot]
+	// Vite/Rollup default: `<name>-<8 base64url chars>` (where hash itself may contain '-').
+	if len(stem) >= 10 && stem[len(stem)-9] == '-' && isHashLikeToken(stem[len(stem)-8:], true) {
+		return true
+	}
+	// Longer hex/alphanumeric hashes without interior hyphens.
+	dash := strings.LastIndexByte(stem, '-')
+	if dash <= 0 {
+		return false
+	}
+	hash := stem[dash+1:]
+	return len(hash) >= 8 && isHashLikeToken(hash, false)
+}
+
+func isHashLikeToken(s string, allowDash bool) bool {
+	if len(s) == 0 {
+		return false
+	}
+	hasDigitOrUpper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9', c >= 'A' && c <= 'Z':
+			hasDigitOrUpper = true
+		case c >= 'a' && c <= 'z', c == '_':
+		case allowDash && c == '-':
+		default:
+			return false
+		}
+	}
+	return hasDigitOrUpper
 }
 
 func replaceHeaders(dst, src http.Header) {
@@ -154,9 +243,10 @@ func replaceHeaders(dst, src http.Header) {
 
 type badGatewayFallbackWriter struct {
 	http.ResponseWriter
-	header      http.Header
-	wroteHeader bool
-	badGateway  bool
+	header         http.Header
+	immutableAsset bool
+	wroteHeader    bool
+	badGateway     bool
 }
 
 func (w *badGatewayFallbackWriter) Header() http.Header {
@@ -176,12 +266,18 @@ func (w *badGatewayFallbackWriter) WriteHeader(code int) {
 		w.badGateway = true
 		return
 	}
+	if w.immutableAsset && code == http.StatusOK && w.header.Get("Cache-Control") == "" {
+		w.header.Set("Cache-Control", immutableAssetCacheControl)
+	}
 	w.copyHeaders()
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *badGatewayFallbackWriter) Write(p []byte) (int, error) {
 	if !w.wroteHeader {
+		if w.header.Get("Content-Type") == "" && len(p) > 0 {
+			w.header.Set("Content-Type", http.DetectContentType(p))
+		}
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.badGateway {

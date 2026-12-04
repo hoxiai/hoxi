@@ -245,3 +245,9 @@ func TestNativeWKWebViewDownloadsAcrossIframes(t *testing.T) {
 		}
 	}
 }
+
+func TestDownloadDelegateHandlesWebContentTermination(t *testing.T) {
+	if !downloadDelegateHandlesTermination() {
+		t.Fatal("HoxiWebViewDownloadDelegate must implement webViewWebContentProcessDidTerminate:")
+	}
+}

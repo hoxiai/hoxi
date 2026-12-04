@@ -3,8 +3,16 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <sys/stat.h>
+
+typedef int (*hoxi_webcontent_terminated_cb)(void);
+static _Atomic(hoxi_webcontent_terminated_cb) hoxiWebContentTerminatedCallback = NULL;
+
+void hoxi_webview_set_terminated_callback(hoxi_webcontent_terminated_cb cb) {
+    atomic_store_explicit(&hoxiWebContentTerminatedCallback, cb, memory_order_release);
+}
 
 static NSString *hoxi_mime_extension(NSString *mimeType) {
     if (mimeType == nil || [mimeType length] == 0) {
@@ -176,6 +184,7 @@ static NSURL *hoxi_default_downloads_directory(void) {
 @interface HoxiWebViewDownloadDelegate : NSObject <WKNavigationDelegate, WKDownloadDelegate> {
     id<WKNavigationDelegate> _originalDelegate;
     WKWebView *_webView;
+    NSURL *_lastMainFrameURL;
     NSMutableSet *_activeDownloads;
     NSMapTable *_downloadDestinations;
 }
@@ -193,6 +202,7 @@ static NSURL *hoxi_default_downloads_directory(void) {
     if (self != nil) {
         _webView = webView;
         _originalDelegate = originalDelegate;
+        _lastMainFrameURL = [webView.URL copy];
         _activeDownloads = [[NSMutableSet alloc] init];
         _downloadDestinations = [[NSMapTable alloc] initWithKeyOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality
                                                          valueOptions:NSPointerFunctionsStrongMemory capacity:0];
@@ -201,6 +211,8 @@ static NSURL *hoxi_default_downloads_directory(void) {
 }
 
 - (void)dealloc {
+    [_lastMainFrameURL release];
+    _lastMainFrameURL = nil;
     [_downloadDestinations release];
     [_activeDownloads release];
     _activeDownloads = nil;
@@ -223,10 +235,61 @@ static NSURL *hoxi_default_downloads_directory(void) {
     return [super forwardingTargetForSelector:aSelector];
 }
 
+- (void)hoxiRememberMainFrameURL:(NSURL *)url {
+    if (url == nil) {
+        return;
+    }
+    NSString *scheme = [url.scheme lowercaseString];
+    if (scheme == nil || [scheme isEqualToString:@"blob"] || [scheme isEqualToString:@"data"] || [scheme isEqualToString:@"about"]) {
+        return;
+    }
+    NSString *abs = [url absoluteString];
+    if (abs == nil || [abs length] == 0) {
+        return;
+    }
+    if (![_lastMainFrameURL isEqual:url]) {
+        [_lastMainFrameURL release];
+        _lastMainFrameURL = [url copy];
+    }
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    [self hoxiRememberMainFrameURL:webView.URL];
     if (_originalDelegate != nil && [_originalDelegate respondsToSelector:@selector(webView:didFinishNavigation:)]) {
         [_originalDelegate webView:webView didFinishNavigation:navigation];
     }
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    if (_originalDelegate != nil &&
+        [_originalDelegate respondsToSelector:@selector(webViewWebContentProcessDidTerminate:)]) {
+        [_originalDelegate webViewWebContentProcessDidTerminate:webView];
+    }
+    hoxi_webcontent_terminated_cb cb = atomic_load_explicit(&hoxiWebContentTerminatedCallback, memory_order_acquire);
+    int delayMs = cb != NULL ? cb() : -1;
+    if (delayMs < 0 || webView == nil) {
+        return;
+    }
+    WKWebView *target = webView;
+    NSURL *candidateURL = webView.URL != nil ? webView.URL : _lastMainFrameURL;
+    NSURL *fallbackURL = [[candidateURL copy] autorelease];
+    // Block_copy inside dispatch_after retains target and fallbackURL under MRC
+    // and balances their releases automatically on Block_release.
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayMs * NSEC_PER_MSEC),
+        dispatch_get_main_queue(),
+        ^{
+            @autoreleasepool {
+                if (target.window != nil) {
+                    if (target.URL != nil) {
+                        [target reload];
+                    } else if (fallbackURL != nil) {
+                        [target loadRequest:[NSURLRequest requestWithURL:fallbackURL]];
+                    }
+                }
+            }
+        }
+    );
 }
 
 - (void)webView:(WKWebView *)webView
@@ -240,6 +303,9 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
         }
     }
 #endif
+    if (navigationAction.targetFrame != nil && navigationAction.targetFrame.isMainFrame) {
+        [self hoxiRememberMainFrameURL:navigationAction.request.URL];
+    }
     if (_originalDelegate != nil &&
         [_originalDelegate respondsToSelector:@selector(webView:decidePolicyForNavigationAction:decisionHandler:)]) {
         [_originalDelegate webView:webView decidePolicyForNavigationAction:navigationAction decisionHandler:decisionHandler];
@@ -458,5 +524,11 @@ int hoxi_test_is_attachment_disposition(const char *headerValue) {
     @autoreleasepool {
         NSString *nsHeader = headerValue != NULL ? [NSString stringWithUTF8String:headerValue] : nil;
         return hoxi_is_attachment_content_disposition(nsHeader) ? 1 : 0;
+    }
+}
+
+int hoxi_test_download_delegate_handles_termination(void) {
+    @autoreleasepool {
+        return [HoxiWebViewDownloadDelegate instancesRespondToSelector:@selector(webViewWebContentProcessDidTerminate:)] ? 1 : 0;
     }
 }

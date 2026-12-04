@@ -1,8 +1,9 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package app
 
-// newInstanceProbe returns nil off Windows: macOS hands repeat launches and
-// hoxi:// links to the running app through LaunchServices without starting a
-// new process, and Wails' own lock covers the rest.
+// newInstanceProbe returns nil on platforms without a custom pre-Wails probe;
+// Wails' own single-instance lock handles repeat launches there.
 func newInstanceProbe(string) instanceProbe { return nil }
+
+func markInstanceReady(string) {}

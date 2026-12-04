@@ -56,6 +56,12 @@ func launchClaimName(uniqueID string) string {
 	return "hoxi-launch-" + uniqueID
 }
 
+// launchReadyName is acquired once the primary desktop instance has finished
+// Wails initialization and is ready to receive second-instance handoffs.
+func launchReadyName(uniqueID string) string {
+	return "hoxi-ready-" + uniqueID
+}
+
 // secondInstancePayload is the JSON Wails' WM_COPYDATA handler decodes into
 // options.SecondInstanceData before calling OnSecondInstanceLaunch.
 func secondInstancePayload(args []string, workingDir string) (string, error) {

@@ -358,3 +358,88 @@ func TestAssetServerMiddlewareNormalizesZeroReadEOFBody(t *testing.T) {
 		t.Fatalf("expected underlying error propagated, got code=%d body=%q", errRec.Code, errRec.Body.String())
 	}
 }
+
+func TestAssetServerMiddlewareCachesHashedAssetsOnly(t *testing.T) {
+	mw := assetServerMiddleware(http.NotFoundHandler())
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assets/missing-D3xK9aPq.js" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/assets/custom-D3xK9aPq.js" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+
+	// Content-hashed Vite bundles (including base64url hashes containing '-') get immutable cache headers.
+	for _, p := range []string{
+		"/assets/sprite-C4mP8nQ1.svg",
+		"/assets/surface-work--tVTr-RV.js",
+		"/assets/mermaid.core-BzX0-OZV.js",
+		"/assets/elk-XV6XMXQE-ml_mU-Gm.js",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if got := rec.Header().Get("Cache-Control"); got != immutableAssetCacheControl {
+			t.Fatalf("hashed asset %q Cache-Control = %q, want %q", p, got, immutableAssetCacheControl)
+		}
+	}
+
+	// Unhashed assets (including lowercase hyphenated names) and root HTML must not be marked immutable.
+	for _, p := range []string{"/", "/index.html", "/assets/app.js", "/assets/short-1234.js", "/assets/icon-settings.svg", "/assets/app-manifest.json"} {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest(http.MethodGet, p, nil))
+		if got := r.Header().Get("Cache-Control"); got != "" {
+			t.Fatalf("path %q Cache-Control = %q, want empty", p, got)
+		}
+	}
+
+	// Implicit Write without explicit Content-Type must sniff Content-Type so Wails injects runtime.js.
+	htmlH := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<!DOCTYPE html><html><body>ok</body></html>"))
+	}))
+	rHTML := httptest.NewRecorder()
+	htmlH.ServeHTTP(rHTML, httptest.NewRequest(http.MethodGet, "/", nil))
+	if ct := rHTML.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("implicit HTML write Content-Type = %q, want text/html", ct)
+	}
+
+	// 404 responses must never be cached as immutable.
+	r404 := httptest.NewRecorder()
+	h.ServeHTTP(r404, httptest.NewRequest(http.MethodGet, "/assets/missing-D3xK9aPq.js", nil))
+	if got := r404.Header().Get("Cache-Control"); got != "" {
+		t.Fatalf("404 Cache-Control = %q, want empty", got)
+	}
+
+	// Explicit upstream Cache-Control must be preserved.
+	rCustom := httptest.NewRecorder()
+	h.ServeHTTP(rCustom, httptest.NewRequest(http.MethodGet, "/assets/custom-D3xK9aPq.js", nil))
+	if got := rCustom.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("custom Cache-Control = %q, want no-store", got)
+	}
+
+	// 502 fallback returning 404 must not cache the 404 as immutable; 200 fallback does.
+	fallbackMW := assetServerMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "missing") {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fallback"))
+	}))
+	h502 := fallbackMW(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	rFallback404 := httptest.NewRecorder()
+	h502.ServeHTTP(rFallback404, httptest.NewRequest(http.MethodGet, "/assets/missing-D3xK9aPq.js", nil))
+	if rFallback404.Code != http.StatusNotFound || rFallback404.Header().Get("Cache-Control") != "" {
+		t.Fatalf("502->404 got code=%d Cache-Control=%q, want 404 empty", rFallback404.Code, rFallback404.Header().Get("Cache-Control"))
+	}
+	rFallback200 := httptest.NewRecorder()
+	h502.ServeHTTP(rFallback200, httptest.NewRequest(http.MethodGet, "/assets/index-D3xK9aPq.js", nil))
+	if rFallback200.Code != http.StatusOK || rFallback200.Header().Get("Cache-Control") != immutableAssetCacheControl {
+		t.Fatalf("502->200 got code=%d Cache-Control=%q, want 200 %q", rFallback200.Code, rFallback200.Header().Get("Cache-Control"), immutableAssetCacheControl)
+	}
+}

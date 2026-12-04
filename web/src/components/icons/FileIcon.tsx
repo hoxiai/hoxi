@@ -1,42 +1,46 @@
 import type { Component, JSX } from "solid-js"
 import { createMemo, createSignal, createUniqueId, onMount, splitProps, Show } from "solid-js"
+import { mountInlineSvgSprite, parseAndScopeSvgSprite } from "./inline-svg-sprite"
 import sprite from "./file-icons/sprite.svg"
 import type { IconName } from "./file-icons/types"
 import { ICON_MAPS } from "./file-icons/icon-maps"
 
 const FILE_SPRITE_ID = "hoxi-file-icon-sprite"
 const [fileSpriteInlined, setFileSpriteInlined] = createSignal(false)
+const [fileSpriteFallback, setFileSpriteFallback] = createSignal(false)
 let fileSpriteLoading = false
 
 function ensureFileIconSprite() {
-  if (fileSpriteInlined() || fileSpriteLoading) return
+  if (fileSpriteInlined() || fileSpriteFallback() || fileSpriteLoading) return
   if (typeof document === "undefined") return
   if (document.getElementById(FILE_SPRITE_ID)) {
     setFileSpriteInlined(true)
     return
   }
+  if (typeof fetch !== "function") {
+    setFileSpriteFallback(true)
+    return
+  }
   fileSpriteLoading = true
   void fetch(sprite)
-    .then((res) => res.text())
+    .then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      return res.text()
+    })
     .then((raw) => {
       if (document.getElementById(FILE_SPRITE_ID)) {
         setFileSpriteInlined(true)
         return
       }
-      const wrapper = document.createElement("div")
-      wrapper.id = FILE_SPRITE_ID
-      wrapper.setAttribute("aria-hidden", "true")
-      wrapper.style.position = "absolute"
-      wrapper.style.width = "0"
-      wrapper.style.height = "0"
-      wrapper.style.overflow = "hidden"
-      wrapper.style.display = "none"
-      wrapper.innerHTML = raw.replace(/^<\?xml[^>]*\?>\s*/i, "")
-      document.body?.insertBefore(wrapper, document.body.firstChild)
+      const svg = parseAndScopeSvgSprite(raw, "hoxi-fi-")
+      if (!svg || !mountInlineSvgSprite(FILE_SPRITE_ID, svg)) {
+        throw new Error("invalid file icon sprite")
+      }
       setFileSpriteInlined(true)
     })
     .catch(() => {
       fileSpriteLoading = false
+      setFileSpriteFallback(true)
     })
 }
 
@@ -51,7 +55,11 @@ export const FileIcon: Component<FileIconProps> = (props) => {
   ensureFileIconSprite()
   onMount(ensureFileIconSprite)
   const name = createMemo(() => chooseIconName(local.node.path, local.node.type, local.expanded || false))
-  const href = createMemo(() => (fileSpriteInlined() ? `#${name()}` : `${sprite}#${name()}`))
+  const href = createMemo(() => {
+    if (fileSpriteInlined()) return `#${name()}`
+    if (fileSpriteFallback()) return `${sprite}#${name()}`
+    return ""
+  })
   const id = `file-icon-mono-${createUniqueId()}`
   return (
     <svg
@@ -62,13 +70,17 @@ export const FileIcon: Component<FileIconProps> = (props) => {
         [local.class ?? ""]: !!local.class,
       }}
     >
-      <Show when={local.mono} fallback={<use href={href()} />}>
-        <defs>
-          <mask id={id} mask-type="alpha">
-            <use href={href()} />
-          </mask>
-        </defs>
-        <rect width="100%" height="100%" fill="currentColor" mask={`url(#${id})`} />
+      <Show when={href()}>
+        {(target) => (
+          <Show when={local.mono} fallback={<use href={target()} />}>
+            <defs>
+              <mask id={id} mask-type="alpha">
+                <use href={target()} />
+              </mask>
+            </defs>
+            <rect width="100%" height="100%" fill="currentColor" mask={`url(#${id})`} />
+          </Show>
+        )}
       </Show>
     </svg>
   )
