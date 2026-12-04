@@ -53,6 +53,7 @@ import {
   extractChildSubagentSessionId,
   resolveParentSessionID,
 } from "./subagent-sessions";
+import { forgetComposerSubagents } from "./subagent-config";
 import { clearAutoFailoverPending, clearTurnDispatchState } from "./auto-failover";
 import { clearSessionAutoTarget } from "./auto-models";
 import { forgetSessionTelemetry } from "./provider-telemetry";
@@ -114,6 +115,8 @@ export function syncSessionFieldsInPlace(target: SessionInfo, source: SessionInf
   if (target.directory !== source.directory) target.directory = source.directory;
   if (target.parentID !== source.parentID) target.parentID = source.parentID;
   if (target.runtime !== source.runtime) target.runtime = source.runtime;
+  if (target.mode !== source.mode) target.mode = source.mode;
+  if (target.agent !== source.agent) target.agent = source.agent;
   if (target.managed !== source.managed) target.managed = source.managed;
   if (Boolean(target.awaitingReply) !== Boolean(source.awaitingReply)) {
     target.awaitingReply = source.awaitingReply ? true : undefined;
@@ -631,6 +634,7 @@ export function purgeSessionsFromStoreState(
   forgetSubagentLinks(allIDs);
   forgetSessionToolOutputs(allIDs);
   forgetPromptQueueState(allIDs);
+  forgetComposerSubagents(allIDs);
   forgetSessionRequests(allIDs);
   forgetSessionTelemetry(allIDs);
   let surfaceRemoved = false;

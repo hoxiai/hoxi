@@ -186,6 +186,7 @@ type SessionInfo struct {
 	Time           SessionTime          `json:"time"`
 	Runtime        string               `json:"runtime"`
 	Mode           string               `json:"mode,omitempty"`
+	Agent          string               `json:"agent,omitempty"`
 	ModelID        string               `json:"modelID,omitempty"`
 	ProviderID     string               `json:"providerID,omitempty"`
 	ExternalID     string               `json:"externalID,omitempty"`
@@ -355,6 +356,7 @@ type SessionRecord struct {
 	ModelID        string         `json:"modelID"`
 	ProviderID     string         `json:"providerID"`
 	Mode           string         `json:"mode,omitempty"`
+	Agent          string         `json:"agent,omitempty"`
 	Title          string         `json:"title"`
 	TitleUpdatedAt int64          `json:"titleUpdatedAt,omitempty"`
 	CreatedAt      int64          `json:"createdAt"`
@@ -436,6 +438,7 @@ func (r SessionRecord) ToSessionInfoForMode(openCodeUp bool) SessionInfo {
 		Time:           SessionTime{Created: r.CreatedAt, Updated: r.UpdatedAt, Archived: r.ArchivedAt},
 		Runtime:        r.Runtime,
 		Mode:           r.Mode,
+		Agent:          r.Agent,
 		ModelID:        r.ModelID,
 		ProviderID:     r.ProviderID,
 		ExternalID:     r.ExternalID,

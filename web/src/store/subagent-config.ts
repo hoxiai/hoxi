@@ -3,11 +3,21 @@
 // OpenCode has no `subagent_model` key: a subagent's model is `agent.<name>.model`,
 // and which subagents a primary agent may invoke is `agent.<primary>.permission.task`.
 import { createSignal } from "solid-js";
-import { hoxiAPI } from "../services/api";
+import { createStore } from "solid-js/store";
+import { hoxiAPI, type AgentInfo } from "../services/api";
+import type { MessagePart, SessionRuntime } from "../services/sse-types";
 import { patchGlobalConfig } from "./global-config";
+import { normalizeFolderPath } from "./workspace-folders";
 import { workspace } from "./workspace-state";
 
 export type TaskPermissionMode = "allow" | "ask" | "deny";
+export type SubagentSource = "builtin" | "global" | "project";
+
+export interface DelegatedUserTurnSubagent {
+  id: string;
+  readOnly?: boolean;
+  model?: string;
+}
 
 /** How one primary agent may delegate to subagents. */
 export type DelegationPolicy =
@@ -18,6 +28,7 @@ export type DelegationPolicy =
 export interface SubagentEntry {
   id: string;
   builtin: boolean;
+  source: SubagentSource;
   description: string;
   mode: "subagent" | "all";
   model: string;
@@ -64,39 +75,79 @@ function agentEntry(config: ConfigDoc, id: string): Record<string, any> {
   return entry && typeof entry === "object" ? entry : {};
 }
 
-// Engine-side agent metadata (descriptions and modes) as OpenCode reports it.
-// `/global/config` only carries Hoxi overrides, so builtin subagent descriptions
-// have to come from the engine's own agent list.
+// Engine-side agent metadata (descriptions, modes, project `.hoxi/agents/*.md`,
+// `hoxi.json` definitions) as reported by `/api/hoxi/agents`.
 const [engineSubagents, setEngineSubagents] = createSignal<SubagentEntry[]>([]);
 export { engineSubagents };
 
-/** Reloads the engine's agent list so the roster can show builtin descriptions. */
-export async function refreshSubagentCatalog(): Promise<void> {
-  try {
-    const list = await hoxiAPI.listAgents(workspace.rootDir || undefined);
-    if (!Array.isArray(list)) return;
-    setEngineSubagents(
-      list
-        .filter((agent) => agent?.name && agent.mode !== "primary" && !NON_SUBAGENT_IDS.has(agent.name))
-        .map((agent) => ({
+export function supportsSubagentDelegationRuntime(
+  runtime?: SessionRuntime | string | null
+): boolean {
+  const clean = (runtime || "").trim().toLowerCase();
+  return !clean || clean === "native" || clean === "opencode";
+}
+
+export function normalizeAgentID(raw?: string | null): string {
+  return (raw || "").trim().replace(/^@+/, "");
+}
+
+export function formatAgentMention(id?: string | null): string {
+  const clean = normalizeAgentID(id);
+  return clean ? `@${clean}` : "";
+}
+
+/** Syncs the reactive subagent catalog from an already-fetched `/api/hoxi/agents` payload. */
+export function syncEngineSubagentsFromAgentList(list: readonly AgentInfo[]): void {
+  if (!Array.isArray(list)) return;
+  const globalAgents = agentMap(workspace.globalConfig);
+  setEngineSubagents(
+    list
+      .filter((agent) => agent?.name && agent.mode !== "primary" && !NON_SUBAGENT_IDS.has(agent.name))
+      .map((agent) => {
+        const isBuiltin =
+          agent.builtIn === true ||
+          (BUILTIN_SUBAGENT_IDS as readonly string[]).includes(agent.name);
+        const hasGlobal = Object.prototype.hasOwnProperty.call(globalAgents, agent.name);
+        const source: SubagentSource = isBuiltin ? "builtin" : hasGlobal ? "global" : "project";
+        const steps = typeof agent.steps === "number" && Number.isFinite(agent.steps) && agent.steps > 0
+          ? Math.floor(agent.steps)
+          : 0;
+        return {
           id: agent.name,
-          builtin: (BUILTIN_SUBAGENT_IDS as readonly string[]).includes(agent.name),
+          builtin: isBuiltin,
+          source,
           description: agent.description || "",
           mode: agent.mode === "subagent" ? "subagent" : "all",
-          model: "",
-          steps: 0,
+          model: typeof agent.model === "string" ? agent.model : "",
+          steps,
           hidden: agent.hidden === true,
           disabled: false,
           readOnly: agent.readOnly === true,
-          prompt: "",
-        }))
-    );
+          prompt: typeof agent.prompt === "string" ? agent.prompt : "",
+        };
+      })
+  );
+}
+
+let subagentCatalogGen = 0;
+
+/** Reloads the engine's agent list so the roster can show builtin & project subagents. */
+export async function refreshSubagentCatalog(): Promise<void> {
+  const gen = ++subagentCatalogGen;
+  const targetDir = normalizeFolderPath(workspace.rootDir);
+  try {
+    const list = await hoxiAPI.listAgents(workspace.rootDir || undefined);
+    if (!Array.isArray(list)) return;
+    if (gen !== subagentCatalogGen || normalizeFolderPath(workspace.rootDir) !== targetDir) {
+      return;
+    }
+    syncEngineSubagentsFromAgentList(list);
   } catch {
     /* the roster still renders from config overrides */
   }
 }
 
-/** Reads every agent OpenCode can invoke as a subagent. */
+/** Reads every agent OpenCode/Native can invoke as a subagent. */
 export function readSubagents(config: ConfigDoc = workspace.globalConfig): SubagentEntry[] {
   const agents = agentMap(config);
   const primaryOnlyIDs = new Set(
@@ -121,8 +172,9 @@ export function readSubagents(config: ConfigDoc = workspace.globalConfig): Subag
   return [...ids]
     .filter((id) => !NON_SUBAGENT_IDS.has(id) && !primaryOnlyIDs.has(id.toLowerCase()))
     .map((id) => {
+      const hasGlobal = Object.prototype.hasOwnProperty.call(agents, id);
       const raw = agentEntry(config, id);
-      return mergeEngineEntry(toEntry(id, raw), raw, engineByID.get(id));
+      return mergeEngineEntry(toEntry(id, raw, hasGlobal), raw, engineByID.get(id), hasGlobal);
     })
     .sort((a, b) => {
       const builtinDelta = Number(b.builtin) - Number(a.builtin);
@@ -134,28 +186,38 @@ export function readSubagents(config: ConfigDoc = workspace.globalConfig): Subag
     });
 }
 
-/** The engine's description fills the gap for builtins the user never configured. */
+/** The engine's metadata fills gaps for builtins and project-defined subagents. */
 function mergeEngineEntry(
   entry: SubagentEntry,
   rawConfig: Record<string, any>,
-  engine?: SubagentEntry
+  engine?: SubagentEntry,
+  hasGlobal = false
 ): SubagentEntry {
   if (!engine) return entry;
+  const builtin = entry.builtin || engine.builtin;
+  const source: SubagentSource = builtin ? "builtin" : hasGlobal ? "global" : "project";
   return {
     ...entry,
+    builtin,
+    source,
     description: entry.description || engine.description,
+    model: entry.model || engine.model,
+    steps: entry.steps > 0 ? entry.steps : engine.steps,
+    prompt: entry.prompt || engine.prompt,
     mode: typeof rawConfig.mode === "string" ? entry.mode : engine.mode,
     hidden: typeof rawConfig.hidden === "boolean" ? entry.hidden : engine.hidden,
     readOnly: typeof rawConfig.permission?.edit === "string" ? entry.readOnly : engine.readOnly,
   };
 }
 
-function toEntry(id: string, entry: Record<string, any>): SubagentEntry {
+function toEntry(id: string, entry: Record<string, any>, hasGlobal = false): SubagentEntry {
   const permission = entry.permission && typeof entry.permission === "object" ? entry.permission : {};
   const steps = typeof entry.steps === "number" ? entry.steps : typeof entry.maxSteps === "number" ? entry.maxSteps : 0;
+  const builtin = (BUILTIN_SUBAGENT_IDS as readonly string[]).includes(id);
   return {
     id,
-    builtin: (BUILTIN_SUBAGENT_IDS as readonly string[]).includes(id),
+    builtin,
+    source: builtin ? "builtin" : hasGlobal ? "global" : "project",
     description: typeof entry.description === "string" ? entry.description : "",
     mode: entry.mode === "subagent" ? "subagent" : "all",
     model: typeof entry.model === "string" ? entry.model : "",
@@ -222,20 +284,80 @@ export function buildDelegationTaskValue(
   return value;
 }
 
+function normalizeTaskAction(raw: unknown): TaskPermissionMode | "" {
+  if (typeof raw !== "string") return "";
+  const clean = raw.trim().toLowerCase();
+  return clean === "allow" || clean === "ask" || clean === "deny" ? clean : "";
+}
+
+function globPatternToRegex(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+function evalWildcardTaskPolicy(raw: unknown, subagentID: string): TaskPermissionMode | "" {
+  const direct = normalizeTaskAction(raw);
+  if (direct) return direct;
+  if (!raw || typeof raw !== "object") return "";
+  const target = subagentID.trim();
+  if (!target) return "";
+  let bestAction: TaskPermissionMode | "" = "";
+  let bestSpecificity = -1;
+  let bestRank = -1;
+  const actionRank = (a: TaskPermissionMode) => (a === "deny" ? 3 : a === "ask" ? 2 : 1);
+  for (const [pattern, val] of Object.entries(raw as Record<string, unknown>)) {
+    const act = normalizeTaskAction(val);
+    if (!act) continue;
+    const trimmed = pattern.trim();
+    if (!trimmed) continue;
+    let specificity = -1;
+    if (trimmed === "*") {
+      specificity = 0;
+    } else if (!/[*?]/.test(trimmed)) {
+      if (trimmed.toLowerCase() === target.toLowerCase()) specificity = 2;
+    } else if (globPatternToRegex(trimmed).test(target)) {
+      specificity = 1;
+    }
+    if (specificity < 0) continue;
+    const rank = actionRank(act);
+    if (specificity > bestSpecificity || (specificity === bestSpecificity && rank > bestRank)) {
+      bestSpecificity = specificity;
+      bestRank = rank;
+      bestAction = act;
+    }
+  }
+  return bestAction;
+}
+
+/** Evaluates effective task delegation decision mirroring backend `llm.EvalTaskPolicyDecision`. */
+export function evalTaskPolicyDecision(
+  primaryID: string,
+  subagentID: string,
+  config: ConfigDoc = workspace.globalConfig
+): TaskPermissionMode {
+  const primaryDecision = evalWildcardTaskPolicy(agentEntry(config, primaryID).permission?.task, subagentID);
+  if (primaryDecision) return primaryDecision;
+  const globalDecision = evalWildcardTaskPolicy(config?.permission?.task, subagentID);
+  if (globalDecision) return globalDecision;
+  return "allow";
+}
+
 /** Ids a primary agent may invoke right now, or null when unrestricted. */
 export function effectiveAllowedSubagents(
   primaryID: string,
   subagentIDs: string[],
   config: ConfigDoc = workspace.globalConfig
 ): string[] | null {
-  const policy = readDelegationPolicy(primaryID, config);
-  if (policy.kind === "allowlist") {
-    return subagentIDs.filter((id) => policy.allow.includes(id));
+  const primaryTask = agentEntry(config, primaryID).permission?.task;
+  const globalTask = config?.permission?.task;
+  if (primaryTask === undefined && globalTask === undefined) return null;
+  const allowed = subagentIDs.filter((id) => evalTaskPolicyDecision(primaryID, id, config) !== "deny");
+  if (allowed.length === subagentIDs.length) {
+    const policy = readDelegationPolicy(primaryID, config);
+    if (policy.kind === "inherit" && readGlobalTaskPolicy(config) !== "deny") return null;
+    if (policy.kind === "all" && policy.action !== "deny") return null;
   }
-  if (policy.kind === "all" && policy.action === "deny") return [];
-  const globalPolicy = readGlobalTaskPolicy(config);
-  if (policy.kind === "inherit" && globalPolicy === "deny") return [];
-  return null;
+  return allowed;
 }
 
 /** Legacy `subagent_model`, written by older Hoxi versions but ignored by OpenCode. */
@@ -382,4 +504,133 @@ export async function applyEconomyModelToReadOnlySubagents(): Promise<string | n
     await patchGlobalConfig({ agent: patch });
   }
   return recommended;
+}
+
+/**
+ * Single source of truth for delegatable subagents in Composer `@` autocomplete,
+ * Convoy task pickers, and Subagent Roster actions.
+ */
+export function listDelegatableSubagents(options?: {
+  primaryMode?: string;
+  runtime?: SessionRuntime | string | null;
+  includeHidden?: boolean;
+  config?: ConfigDoc;
+}): SubagentEntry[] {
+  if (!supportsSubagentDelegationRuntime(options?.runtime)) {
+    return [];
+  }
+  const config = options?.config ?? workspace.globalConfig;
+  const primaryMode = (options?.primaryMode || "build").trim().toLowerCase() || "build";
+  const all = readSubagents(config).filter((entry) => !entry.disabled);
+  const allowed = effectiveAllowedSubagents(
+    primaryMode,
+    all.map((entry) => entry.id),
+    config
+  );
+  const allowedSet = allowed ? new Set(allowed.map((id) => id.toLowerCase())) : null;
+  return all
+    .filter((entry) => {
+      if (!options?.includeHidden && entry.hidden) return false;
+      if (allowedSet && !allowedSet.has(entry.id.toLowerCase())) return false;
+      return true;
+    })
+    .map((entry) =>
+      primaryMode === "plan" && !entry.readOnly ? { ...entry, readOnly: true } : entry
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Per-session Composer delegated subagent selection (`@review`, `@explore`, ...).
+
+const [composerSubagentStore, setComposerSubagentStore] = createStore<{
+  selectedBySession: Record<string, string | null>;
+}>({
+  selectedBySession: {},
+});
+
+function composerSubagentSessionKey(sessionID?: string | null, directory?: string | null): string {
+  if (sessionID) return sessionID;
+  const dir = normalizeFolderPath(directory ?? workspace.rootDir);
+  return dir ? `__new__:${dir}` : "__new__";
+}
+
+export function getComposerSubagent(
+  sessionID?: string | null,
+  directory?: string | null
+): string | null {
+  return composerSubagentStore.selectedBySession[composerSubagentSessionKey(sessionID, directory)] ?? null;
+}
+
+export function selectComposerSubagent(
+  sessionID: string | null | undefined,
+  subagentID: string | null,
+  directory?: string | null
+): void {
+  const key = composerSubagentSessionKey(sessionID, directory);
+  const clean = normalizeAgentID(subagentID);
+  setComposerSubagentStore("selectedBySession", key, clean || null);
+}
+
+export function transferDraftComposerSubagent(
+  toSessionID: string,
+  directory?: string | null
+): void {
+  const fromKey = composerSubagentSessionKey(null, directory);
+  const current = composerSubagentStore.selectedBySession[fromKey] ?? null;
+  setComposerSubagentStore("selectedBySession", fromKey, null);
+  setComposerSubagentStore("selectedBySession", toSessionID, current);
+}
+
+export function migrateRootlessComposerSubagent(toDirectory: string): void {
+  const nextDir = normalizeFolderPath(toDirectory);
+  if (!nextDir) return;
+  const rootless = composerSubagentStore.selectedBySession["__new__"] ?? null;
+  const nextKey = composerSubagentSessionKey(null, nextDir);
+  if (rootless && !composerSubagentStore.selectedBySession[nextKey]) {
+    setComposerSubagentStore("selectedBySession", nextKey, rootless);
+    setComposerSubagentStore("selectedBySession", "__new__", null);
+  }
+}
+
+export function forgetComposerSubagents(sessionIDs: readonly string[]): void {
+  for (const id of sessionIDs) {
+    if (!id) continue;
+    setComposerSubagentStore("selectedBySession", id, undefined as unknown as null);
+  }
+}
+
+/** Extracts persisted delegated subagent metadata from a user turn's parts. */
+export function extractUserTurnSubagent(
+  parts: readonly MessagePart[]
+): DelegatedUserTurnSubagent | null {
+  for (const part of parts) {
+    if (part.type !== "text") continue;
+    const meta = (part as { metadata?: Record<string, unknown> }).metadata;
+    const raw = meta?.hoxiSubagent;
+    if (!raw || typeof raw !== "object") continue;
+    const rec = raw as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? normalizeAgentID(rec.id) : "";
+    if (!id) continue;
+    return {
+      id,
+      ...(typeof rec.readOnly === "boolean" ? { readOnly: rec.readOnly } : {}),
+      ...(typeof rec.model === "string" && rec.model.trim() ? { model: rec.model.trim() } : {}),
+    };
+  }
+  return null;
+}
+
+/** Resolves the delegated subagent/agent ID owning a child or convoy session. */
+export function resolveSessionDelegatedAgent(sessionID?: string | null): string {
+  const sid = (sessionID || "").trim();
+  if (!sid) return "";
+  const session = workspace.sessions.find((item) => item.id === sid);
+  if (!session) return "";
+  const explicit = normalizeAgentID(session.agent);
+  if (explicit) return explicit;
+  const mode = normalizeAgentID(session.mode);
+  if (mode && !NON_SUBAGENT_IDS.has(mode.toLowerCase())) {
+    return mode;
+  }
+  return "";
 }

@@ -33,6 +33,7 @@ type PromptRequest struct {
 	ImageOptions    *PromptImageOptions `json:"imageOptions,omitempty"`
 	Parts           []MessagePart       `json:"parts"`
 	SkillSelection  *SkillSelection     `json:"skillSelection,omitempty"`
+	Subagent        string              `json:"subagent,omitempty"`
 	ClientRequestID string              `json:"clientRequestId,omitempty"`
 	ContinueTask    bool                `json:"continueTask,omitempty"`
 }
@@ -153,7 +154,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	wantRuntime := resolveRequestedPromptRuntime(body, "opencode", "")
 	reqImageTurn := body.Model != nil && s.IsDedicatedMediaModel(body.Model.ProviderID, body.Model.ModelID)
 	hasStoreCtx := s.resolveSessionContextBlock(sessionID, directory) != ""
-	needsOpenCodeAdopt := body.SkillSelection != nil || reqImageTurn || hasStoreCtx || (wantRuntime != "" && wantRuntime != "opencode")
+	needsOpenCodeAdopt := body.SkillSelection != nil || strings.TrimSpace(body.Subagent) != "" || reqImageTurn || hasStoreCtx || (wantRuntime != "" && wantRuntime != "opencode")
 	if !ok && (needsOpenCodeAdopt || (clientReqID != "" && s.openCode != nil && s.openCode.Available())) {
 		adopted, adoptErr := s.adoptOpenCodeSession(ctx, sessionID, directory)
 		if adoptErr != nil {
@@ -297,6 +298,14 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 		resolvedSkill = resolved
 	}
+	var delegatedSubagent *ResolvedDelegatedSubagent
+	if strings.TrimSpace(body.Subagent) != "" {
+		resolvedSub, subStatus, subErr := resolveDelegatedSubagent(rec.WorktreePath, requestedMode, body.Subagent, rec.Runtime)
+		if subErr != nil {
+			return subStatus, PromptReceipt{}, subErr
+		}
+		delegatedSubagent = &resolvedSub
+	}
 	candidateModelID, candidateProviderID := rec.ModelID, rec.ProviderID
 	if body.Model != nil && strings.TrimSpace(body.Model.ModelID) != "" {
 		candidateModelID = strings.TrimSpace(body.Model.ModelID)
@@ -306,7 +315,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	}
 	isImageTurn := s.IsDedicatedMediaModel(candidateProviderID, candidateModelID)
 	if rec.Runtime == string(RuntimeNative) && !isImageTurn {
-		if handled, st, recpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill); handled {
+		if handled, st, recpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill, delegatedSubagent); handled {
 			return st, recpt, sErr
 		}
 	}
@@ -353,7 +362,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 					}
 				}
 			}
-			steerSeq, steerMsgID, err := s.steerOpenCodeTurn(ctx, rec, firstNonEmptyStr(body.Agent, rec.Mode, "build"), modelID, providerID, body.Variant, body.System, promptText, body.Parts, body.SkillSelection)
+			steerSeq, steerMsgID, err := s.steerOpenCodeTurn(ctx, rec, firstNonEmptyStr(body.Agent, rec.Mode, "build"), modelID, providerID, body.Variant, body.System, promptText, body.Parts, body.SkillSelection, delegatedSubagent)
 			if err != nil {
 				if clientReqID != "" && s.ledger != nil {
 					s.ledger.MarkRequestUnknown(RequestKindPrompt, sessionID, clientReqID, err.Error())
@@ -383,7 +392,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 	}
 	if rec.Runtime == "opencode" && !openCodeDaemonUp && !isImageTurn {
-		if handled, st, rcpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill); handled {
+		if handled, st, rcpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill, delegatedSubagent); handled {
 			return st, rcpt, sErr
 		}
 	}
@@ -409,6 +418,13 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		openCodeDaemonUp,
 	)
 	mode = resolvedMode
+	if delegatedSubagent != nil && !strings.EqualFold(mode, requestedMode) {
+		reResolved, statusCode, subErr := resolveDelegatedSubagent(rec.WorktreePath, mode, body.Subagent, rec.Runtime)
+		if subErr != nil {
+			return statusCode, PromptReceipt{}, subErr
+		}
+		delegatedSubagent = &reResolved
+	}
 	rec.ProviderID = resolvedProvID
 	modelID = resolvedModelID
 	if nextCallerSys != callerSystem {
@@ -463,6 +479,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		return http.StatusBadRequest, PromptReceipt{}, errors.New(missingMsg)
 	}
 	isImageTurn = s.IsDedicatedMediaModel(rec.ProviderID, modelID)
+	if delegatedSubagent != nil && (isImageTurn || s.IsVideoModel(rec.ProviderID, modelID)) {
+		return http.StatusBadRequest, PromptReceipt{}, fmt.Errorf("explicit @%s delegation is not supported on dedicated media generation models", delegatedSubagent.ID)
+	}
 	if rec.Runtime == "opencode" && !isImageTurn && openCodeDaemonUp {
 		resolvedModel, checkErr := s.ensureOpenCodeModelAvailable(ctx, rec.WorktreePath, rec.ProviderID, modelID, true)
 		if checkErr != nil {
@@ -575,6 +594,10 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			deliveryParts,
 		)
 	}
+	if delegatedSubagent != nil {
+		s.recordUserSubagentOverride(userMsgID, promptText, delegatedSubagent)
+		storedParts, deliveryParts = applyDelegatedSubagentToTurnParts(sessionID, userMsgID, now, seq, promptText, delegatedSubagent, rec.Runtime == "opencode" && openCodeDaemonUp, storedParts, deliveryParts)
+	}
 
 	oldQoderBin, _ := agentcli.ResolveQoderBinaryForModel(rec.ModelID)
 	newQoderBin, _ := agentcli.ResolveQoderBinaryForModel(modelID)
@@ -592,7 +615,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		// The history is intact in the Protobuf store: keep resuming it.
 		resetAgySplitBrain = false
 	}
-	canResumePartialNative := rec.Runtime == string(RuntimeNative) && !isImageTurn && body.SkillSelection == nil && len(fileParts) == 0
+	canResumePartialNative := rec.Runtime == string(RuntimeNative) && !isImageTurn && body.SkillSelection == nil && delegatedSubagent == nil && len(fileParts) == 0
 	cycleMutated := s.computeRetryCycleMutated(rec, body.ContinueTask, canResumePartialNative)
 	var resumedUserInfo, clearedFailedAsst *MessageInfo
 	_, _, _ = s.store.Update(sessionID, func(r *SessionRecord) {
@@ -689,6 +712,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			if body.SkillSelection != nil {
 				promptInput = formatInlineSkillPrompt(body.SkillSelection.Name, resolvedSkill.Content, "") + "\n\n" + promptInput
 			}
+			if delegatedSubagent != nil {
+				promptInput = formatDelegatedSubagentDirective(*delegatedSubagent) + "\n\n" + promptInput
+			}
 			attachNativeModelText(storedParts, promptInput)
 			err = s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, promptInput, userInfo, storedParts, asstMsgID, false, toNativeOrchestrator(orchSpec), deliveryParts...)
 		}
@@ -696,6 +722,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		input := runtimeMemoryContext(rec) + runtimeContext(rec)
 		if body.SkillSelection != nil {
 			input += formatInlineSkillPrompt(body.SkillSelection.Name, resolvedSkill.Content, "") + "\n\n"
+		}
+		if delegatedSubagent != nil {
+			input += formatDelegatedSubagentDirective(*delegatedSubagent) + "\n\n"
 		}
 		if cliSys := s.nativeCLISystemForTurn(rec, callerSystem, body.System); cliSys != "" {
 			input += cliSys + "\n\n"

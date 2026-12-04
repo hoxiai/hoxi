@@ -5,6 +5,7 @@ import type { MessageTurn } from "../../store/workspace";
 import {
   canForkSession,
   canRevertSession,
+  extractUserTurnSubagent,
   forkFromMessage,
   formatContextPromptForClipboard,
   isMessagePendingSteer,
@@ -21,6 +22,7 @@ import {
   workspace,
 } from "../../store/workspace";
 import { FileIcon, Icon } from "../icons";
+import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
 import {
   ActionIconButton,
   formatMessageTime,
@@ -162,6 +164,12 @@ export function UserTurnItem(props: {
     return "max-w-[88%] rounded-2xl border border-[var(--accent-border)]/75 bg-[var(--accent-surface)] px-3.5 py-2.5 space-y-2";
   };
 
+  const delegatedSubagent = createMemo(() => extractUserTurnSubagent(props.turn.parts));
+
+  const turnSkillStatus = createMemo(() =>
+    resolveTurnSkillStatus(props.allTurns, props.globalIndex, props.isSessionBusy)
+  );
+
   return (
     <div
       data-turn-id={props.turn.info.id}
@@ -175,53 +183,60 @@ export function UserTurnItem(props: {
       }`}
     >
       <div class={bubbleClass()}>
-        <Show
-          when={resolveTurnSkillStatus(
-            props.allTurns,
-            props.globalIndex,
-            props.isSessionBusy
-          )}
-        >
-          {(skillInfo) => {
-            const statusLabel = () => {
-              const st = skillInfo().status;
-              const name = skillInfo().skill.name;
-              switch (st) {
-                case "requested":
-                  return `${name} · ${t("skills.statusRequested")}`;
-                case "loading":
-                  return `${name} · ${t("skills.statusLoading")}`;
-                case "loaded":
-                  return `${name} · ${t("skills.statusLoaded")}`;
-                case "error":
-                  return `${name} · ${t("skills.statusError")}`;
-                case "unconfirmed":
-                  return `${name} · ${t("skills.statusUnconfirmed")}`;
-              }
-            };
-            const statusClass = () => {
-              switch (skillInfo().status) {
-                case "loaded":
-                  return "border-emerald-500/30 bg-emerald-500/10 text-emerald-500";
-                case "error":
-                  return "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]";
-                case "unconfirmed":
-                  return "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]";
-                default:
-                  return "border-[var(--accent-border)] bg-[var(--bg-panel)]/85 text-[var(--accent-text)]";
-              }
-            };
-            return (
-              <div class="flex items-center">
-                <span
-                  class={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${statusClass()}`}
-                >
-                  <Icon name="brain" size="small" class="shrink-0" />
-                  <span>{statusLabel()}</span>
-                </span>
-              </div>
-            );
-          }}
+        <Show when={Boolean(delegatedSubagent()) || Boolean(turnSkillStatus())}>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Show when={delegatedSubagent()}>
+              {(sub) => (
+                <DelegatedAgentBadge
+                  agent={sub().id}
+                  readOnly={sub().readOnly}
+                  model={sub().model}
+                  size="sm"
+                  tone="violet"
+                />
+              )}
+            </Show>
+            <Show when={turnSkillStatus()}>
+              {(skillInfo) => {
+                const statusLabel = () => {
+                  const st = skillInfo().status;
+                  const name = skillInfo().skill.name;
+                  switch (st) {
+                    case "requested":
+                      return `${name} · ${t("skills.statusRequested")}`;
+                    case "loading":
+                      return `${name} · ${t("skills.statusLoading")}`;
+                    case "loaded":
+                      return `${name} · ${t("skills.statusLoaded")}`;
+                    case "error":
+                      return `${name} · ${t("skills.statusError")}`;
+                    case "unconfirmed":
+                      return `${name} · ${t("skills.statusUnconfirmed")}`;
+                  }
+                };
+                const statusClass = () => {
+                  switch (skillInfo().status) {
+                    case "loaded":
+                      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-500";
+                    case "error":
+                      return "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]";
+                    case "unconfirmed":
+                      return "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]";
+                    default:
+                      return "border-[var(--accent-border)] bg-[var(--bg-panel)]/85 text-[var(--accent-text)]";
+                  }
+                };
+                return (
+                  <span
+                    class={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${statusClass()}`}
+                  >
+                    <Icon name="brain" size="small" class="shrink-0" />
+                    <span>{statusLabel()}</span>
+                  </span>
+                );
+              }}
+            </Show>
+          </div>
         </Show>
         <Index each={props.turn.parts}>
           {(part) => (

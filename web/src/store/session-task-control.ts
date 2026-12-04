@@ -37,6 +37,7 @@ import {
   type SelectedModel,
 } from "./workspace-state";
 import { resolveEffectiveFastMode, sessionAIConfig } from "./session-ai";
+import { supportsSubagentDelegationRuntime } from "./subagent-config";
 import { loadSessionMessages } from "./workspace-sessions";
 import { isSessionBusy, isSessionDeleted, sessionDirectory } from "./session-query";
 import { pauseSessionGoal } from "./session-goal-state";
@@ -152,6 +153,7 @@ export async function rerouteRetryingTurnToModel(
     target: effectiveModel,
     promptText: prev.promptText,
     agent: prev.agent,
+    ...(prev.subagent ? { subagent: prev.subagent } : {}),
     effort: effectiveEffort || undefined,
     fastMode: resolveEffectiveFastMode(effectiveModel, cfg.fastMode ?? prev.fastMode) || undefined,
     attachments: prev.attachments,
@@ -196,10 +198,19 @@ export async function rerouteRetryingTurnToModel(
   markAutoFailoverPending(sessionID);
   markSessionPromptDispatched(sessionID);
   setWorkspace("statusBySession", sessionID, { type: "busy" });
+  const nextRuntime = resolvedOrch
+    ? "native"
+    : resolveRunnerRuntimeForProvider(
+        effectiveModel.providerID,
+        Boolean(workspace.hoxiProviders?.[effectiveModel.providerID || ""])
+      );
   try {
     await sendRecoverablePrompt(sessionID, nextState.promptText, {
       continueTask: true,
       agent: nextState.agent,
+      ...(nextState.subagent && supportsSubagentDelegationRuntime(nextRuntime)
+        ? { subagent: nextState.subagent }
+        : {}),
       model: effectiveModel,
       ...(resolvedOrch ? { orchestrator: resolvedOrch.orchestrator } : {}),
       variant: nextState.effort || undefined,
@@ -208,12 +219,7 @@ export async function rerouteRetryingTurnToModel(
       attachments: nextState.attachments,
       skillSelection: nextState.skillSelection,
       system: nextState.system,
-      runtime: resolvedOrch
-        ? "native"
-        : resolveRunnerRuntimeForProvider(
-            effectiveModel.providerID,
-            Boolean(workspace.hoxiProviders?.[effectiveModel.providerID || ""])
-          ),
+      runtime: nextRuntime,
     }, () => rerouteGenBySession.get(sessionID) === gen && getTurnDispatchState(sessionID) === nextState &&
       !isSessionDeleted(sessionID) && !workspace.archivedSessionIDs.includes(sessionID) && !workspace.interruptedBySession[sessionID]);
     if (
@@ -394,10 +400,17 @@ export async function handleSessionErrorEvent(
     markSessionPromptDispatched(sessionID);
     recordPromptDispatched(sessionID, nextStep.target.providerID, nextStep.target.modelID);
     setWorkspace("statusBySession", sessionID, { type: "busy" });
+    const failoverRuntime = resolveRunnerRuntimeForProvider(
+      nextStep.target.providerID,
+      Boolean(workspace.hoxiProviders?.[nextStep.target.providerID || ""])
+    );
     try {
       await sendRecoverablePrompt(sessionID, autoState.promptText, {
         continueTask: true,
         agent: autoState.agent,
+        ...(autoState.subagent && supportsSubagentDelegationRuntime(failoverRuntime)
+          ? { subagent: autoState.subagent }
+          : {}),
         model: nextStep.target,
         variant: autoState.effort || undefined,
         fastMode: resolveEffectiveFastMode(nextStep.target, autoState.fastMode) || undefined,
@@ -405,10 +418,7 @@ export async function handleSessionErrorEvent(
         attachments: autoState.attachments,
         skillSelection: autoState.skillSelection,
         system: autoState.system,
-        runtime: resolveRunnerRuntimeForProvider(
-          nextStep.target.providerID,
-          Boolean(workspace.hoxiProviders?.[nextStep.target.providerID || ""])
-        ),
+        runtime: failoverRuntime,
       }, () => !isStoppedOrSuperseded());
       if (isStoppedOrSuperseded()) {
         if (!isSuperseded()) {
@@ -503,16 +513,17 @@ export async function handleSessionErrorEvent(
           filename: att.filename,
           url: att.url,
         }));
-        if (autoState.promptText || autoState.skillSelection || recoveredParts.length === 0) {
+        if (autoState.promptText || autoState.skillSelection || autoState.subagent || recoveredParts.length === 0) {
+          const recoveredMeta: Record<string, unknown> = {};
+          if (autoState.skillSelection) recoveredMeta.hoxiSkill = { ...autoState.skillSelection };
+          if (autoState.subagent) recoveredMeta.hoxiSubagent = { id: autoState.subagent };
           recoveredParts.push({
             id: `prt_${userCreated}`,
             sessionID,
             messageID: recoveredMsgID,
             type: "text",
             text: autoState.promptText,
-            ...(autoState.skillSelection
-              ? { metadata: { hoxiSkill: { ...autoState.skillSelection } } }
-              : {}),
+            ...(Object.keys(recoveredMeta).length > 0 ? { metadata: recoveredMeta } : {}),
           });
         }
         list.push({

@@ -98,6 +98,7 @@ type canonicalPromptDigestPayload struct {
 	ImageOptions   *PromptImageOptions `json:"imageOptions,omitempty"`
 	Parts          []MessagePart       `json:"parts,omitempty"`
 	SkillSelection *SkillSelection     `json:"skillSelection,omitempty"`
+	Subagent       string              `json:"subagent,omitempty"`
 	ContinueTask   bool                `json:"continueTask,omitempty"`
 }
 
@@ -116,6 +117,7 @@ func PromptRequestDigest(sessionID string, body PromptRequest) string {
 		ImageOptions:   body.ImageOptions,
 		Parts:          body.Parts,
 		SkillSelection: body.SkillSelection,
+		Subagent:       strings.TrimSpace(body.Subagent),
 		ContinueTask:   body.ContinueTask,
 	}
 	raw, _ := json.Marshal(payload)

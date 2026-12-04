@@ -7,6 +7,7 @@ import { Portal } from "solid-js/web";
 import {
   AlertCircle,
   AtSign,
+  Bot,
   Check,
   ExternalLink,
   FileText,
@@ -66,61 +67,113 @@ export function ComposerAutocompletePopover(props: {
             ? t("timeline.slashCommandsHeader")
             : t("timeline.mentionFileOrContextHeader")}
         </div>
-        <div ref={listRef} class="max-h-56 overflow-y-auto space-y-0.5">
+        <div ref={listRef} class="max-h-60 overflow-y-auto space-y-0.5">
           <For each={props.suggestions}>
-            {(item, idx) => (
-              <button
-                type="button"
-                data-ac-index={idx()}
-                class={`w-full flex flex-col gap-0.5 rounded-lg px-2.5 py-1 text-left text-[13px] transition-colors cursor-pointer ${
-                  idx() === props.selectedIndex
-                    ? "bg-[var(--accent-surface)] text-[var(--accent-text)]"
-                    : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                }`}
-                onMouseEnter={() => props.onSelectIndex(idx())}
-                onClick={() => props.onApply(item)}
-              >
-                <span class="flex w-full items-center gap-2 min-w-0 font-mono">
-                  {item.source === "skill" ? (
-                    <Sparkles size={12} class="text-[var(--accent-primary)] shrink-0" />
-                  ) : item.type === "command" ? (
-                    <Terminal size={12} class="text-[var(--accent-primary)] shrink-0" />
-                  ) : item.type === "context" ? (
-                    <AtSign size={12} class="text-[var(--accent-primary)] shrink-0" />
-                  ) : item.type === "file" ? (
-                    <FileIcon
-                      node={{
-                        path: item.label,
-                        type: item.label.endsWith("/") ? "directory" : "file",
-                      }}
-                      class="w-3.5 h-3.5 shrink-0"
-                    />
-                  ) : null}
-                  <span class="truncate">
-                    {item.type === "context" ? item.label.replace(/^@/, "") : item.label}
-                  </span>
-                  <Show when={item.hints && item.hints.length > 0}>
-                    <span class="shrink-0 font-sans text-[11px] text-[var(--text-faint)]">
-                      {item.hints!.join(" ")}
-                    </span>
+            {(item, idx) => {
+              const showGroupHeader = () => {
+                if (props.triggerMode !== "file") return false;
+                if (idx() === 0) return true;
+                return props.suggestions[idx() - 1]?.type !== item.type;
+              };
+              const groupLabel = () => {
+                switch (item.type) {
+                  case "subagent":
+                    return t("timeline.mentionGroupSubagents");
+                  case "context":
+                    return t("timeline.mentionGroupContext");
+                  case "file":
+                    return t("timeline.mentionGroupFiles");
+                  default:
+                    return "";
+                }
+              };
+              const shortModel = () => {
+                const raw = item.subagent?.model?.trim();
+                if (!raw) return "";
+                const slash = raw.indexOf("/");
+                return slash >= 0 ? raw.slice(slash + 1) : raw;
+              };
+              return (
+                <>
+                  <Show when={showGroupHeader()}>
+                    <div
+                      class={`px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)] ${
+                        idx() === 0 ? "pt-0.5 pb-0.5" : "pt-2 pb-0.5 border-t border-[var(--border-subtle)] mt-1"
+                      }`}
+                    >
+                      {groupLabel()}
+                    </div>
                   </Show>
-                  <Show when={item.source}>
-                    <span class="ml-auto shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-sans text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                      {item.source === "skill"
-                        ? t("skills.groupSkills")
-                        : item.source === "mcp"
-                        ? t("skills.groupMcp")
-                        : t("skills.groupCommands")}
+                  <button
+                    type="button"
+                    data-ac-index={idx()}
+                    class={`w-full flex flex-col gap-0.5 rounded-lg px-2.5 py-1 text-left text-[13px] transition-colors cursor-pointer ${
+                      idx() === props.selectedIndex
+                        ? "bg-[var(--accent-surface)] text-[var(--accent-text)]"
+                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                    onMouseEnter={() => props.onSelectIndex(idx())}
+                    onClick={() => props.onApply(item)}
+                  >
+                    <span class="flex w-full items-center gap-2 min-w-0 font-mono">
+                      {item.type === "subagent" ? (
+                        <Bot size={12} class="text-[var(--violet-text)] shrink-0" />
+                      ) : item.source === "skill" ? (
+                        <Sparkles size={12} class="text-[var(--accent-primary)] shrink-0" />
+                      ) : item.type === "command" ? (
+                        <Terminal size={12} class="text-[var(--accent-primary)] shrink-0" />
+                      ) : item.type === "context" ? (
+                        <AtSign size={12} class="text-[var(--accent-primary)] shrink-0" />
+                      ) : item.type === "file" ? (
+                        <FileIcon
+                          node={{
+                            path: item.label,
+                            type: item.label.endsWith("/") ? "directory" : "file",
+                          }}
+                          class="w-3.5 h-3.5 shrink-0"
+                        />
+                      ) : null}
+                      <span class="truncate">
+                        {item.type === "context" ? item.label.replace(/^@/, "") : item.label}
+                      </span>
+                      <Show when={item.hints && item.hints.length > 0}>
+                        <span class="shrink-0 font-sans text-[11px] text-[var(--text-faint)]">
+                          {item.hints!.join(" ")}
+                        </span>
+                      </Show>
+                      <Show when={item.type === "subagent" && item.subagent}>
+                        <span class="ml-auto flex shrink-0 items-center gap-1 font-sans">
+                          <Show when={item.subagent?.readOnly}>
+                            <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-faint)]">
+                              {t("models.subagentsReadOnlyLabel")}
+                            </span>
+                          </Show>
+                          <Show when={shortModel()}>
+                            <span class="max-w-[140px] truncate rounded bg-[var(--violet-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--violet-text)]">
+                              {shortModel()}
+                            </span>
+                          </Show>
+                        </span>
+                      </Show>
+                      <Show when={item.source}>
+                        <span class="ml-auto shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-sans text-[10px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                          {item.source === "skill"
+                            ? t("skills.groupSkills")
+                            : item.source === "mcp"
+                            ? t("skills.groupMcp")
+                            : t("skills.groupCommands")}
+                        </span>
+                      </Show>
                     </span>
-                  </Show>
-                </span>
-                <Show when={item.detail}>
-                  <span class="w-full truncate font-sans text-[11px] leading-tight text-[var(--text-muted)]">
-                    {item.detail}
-                  </span>
-                </Show>
-              </button>
-            )}
+                    <Show when={item.detail}>
+                      <span class="w-full truncate font-sans text-[11px] leading-tight text-[var(--text-muted)]">
+                        {item.detail}
+                      </span>
+                    </Show>
+                  </button>
+                </>
+              );
+            }}
           </For>
         </div>
       </div>
@@ -146,6 +199,10 @@ export function ComposerAttachmentChips(props: {
   onDismissSkillNotice?: () => void;
   onRemoveSkill?: () => void;
   onInspectSkill?: (skill: SkillSelection) => void;
+  selectedSubagent?: string | null;
+  selectedSubagentMeta?: { readOnly?: boolean; model?: string } | null;
+  onRemoveSubagent?: () => void;
+  onOpenSubagents?: () => void;
   onRemoveImage: (id: string) => void;
   onUpdatePaste?: (id: string, content: string) => void;
   onRemovePaste: (id: string) => void;
@@ -257,6 +314,7 @@ export function ComposerAttachmentChips(props: {
       <Show
         when={
           Boolean(props.activeCommand) ||
+          Boolean(props.selectedSubagent) ||
           Boolean(props.selectedSkill) ||
           (props.contextMentions?.length ?? 0) > 0 ||
           props.images.length > 0 ||
@@ -367,6 +425,34 @@ export function ComposerAttachmentChips(props: {
               </div>
             )}
           </For>
+          <Show when={props.selectedSubagent}>
+            {(subagentID) => (
+              <div class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--violet-border)] bg-[var(--violet-surface)] px-2.5 py-1 text-[11px] text-[var(--violet-text)]">
+                <button
+                  type="button"
+                  onClick={() => props.onOpenSubagents?.()}
+                  title={t("timeline.delegatedSubagentChipTitle", { id: subagentID() })}
+                  class="inline-flex items-center gap-1.5 font-mono font-medium hover:underline cursor-pointer"
+                >
+                  <Bot size={11} class="shrink-0" />
+                  <span>@{subagentID()}</span>
+                </button>
+                <Show when={props.selectedSubagentMeta?.readOnly}>
+                  <span class="rounded bg-[var(--bg-panel)]/70 px-1 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                    {t("models.subagentsReadOnlyLabel")}
+                  </span>
+                </Show>
+                <button
+                  type="button"
+                  onClick={() => props.onRemoveSubagent?.()}
+                  title={t("timeline.removeDelegatedSubagent")}
+                  class="text-[var(--text-muted)] hover:text-[var(--danger-text)] cursor-pointer"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
+          </Show>
           <Show when={props.selectedSkill}>
             {(skill) => (
               <div class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2.5 py-1 text-[11px] text-[var(--accent-text)]">

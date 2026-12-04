@@ -18,6 +18,7 @@ import {
   peekOrchestratorConcreteModel,
 } from "./orchestrator-mode";
 import { splitAgyModelEffortSuffix } from "./provider-catalog";
+import { syncEngineSubagentsFromAgentList } from "./subagent-config";
 import { getTurnDispatchState } from "./auto-failover";
 import { parseModelString, sessionAIConfig, updateSessionAI } from "./session-ai";
 import {
@@ -66,7 +67,7 @@ const AGENTS_CACHE_TTL_MS = 60_000;
 const AGENTS_CACHE_MAX_DIRS = 32;
 const agentsCacheByDir = new Map<
   string,
-  { agents: AgentInfo[]; fetchedAt: number; fetcher: typeof hoxiAPI.listAgents }
+  { agents: AgentInfo[]; rawAgents: AgentInfo[]; fetchedAt: number; fetcher: typeof hoxiAPI.listAgents }
 >();
 const agentsInflightByDir = new Map<string, Promise<AgentInfo[]>>();
 let loadAgentsGeneration = 0;
@@ -83,6 +84,7 @@ export async function loadAgents(
   if (options?.preferCache && cached && cached.fetcher === fetcher) {
     if (!effectiveDir || normalizeFolderPath(workspace.rootDir) === effectiveDir) {
       setWorkspace("agents", cached.agents);
+      if (cached.rawAgents.length > 0) syncEngineSubagentsFromAgentList(cached.rawAgents);
     }
     if (Date.now() - cached.fetchedAt <= AGENTS_CACHE_TTL_MS) {
       return;
@@ -114,8 +116,9 @@ export async function loadAgents(
         resolved = primaries;
       }
     }
+    const rawList = Array.isArray(list) ? list : [];
     agentsCacheByDir.delete(cacheKey);
-    agentsCacheByDir.set(cacheKey, { agents: resolved, fetchedAt: Date.now(), fetcher });
+    agentsCacheByDir.set(cacheKey, { agents: resolved, rawAgents: rawList, fetchedAt: Date.now(), fetcher });
     while (agentsCacheByDir.size > AGENTS_CACHE_MAX_DIRS) {
       const oldest = agentsCacheByDir.keys().next().value;
       if (oldest === undefined) break;
@@ -123,6 +126,7 @@ export async function loadAgents(
     }
     if (isCurrentTarget()) {
       setWorkspace("agents", resolved);
+      if (rawList.length > 0) syncEngineSubagentsFromAgentList(rawList);
     }
   } catch (err) {
     console.error("load agents error:", err);

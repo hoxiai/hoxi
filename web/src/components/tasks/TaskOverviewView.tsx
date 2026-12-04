@@ -65,6 +65,7 @@ import {
 import { useAnchoredPopover } from "../layout/anchored-popover";
 import { surfaceExtension } from "../layout/surface-extension";
 import ScheduledTasksSection from "../schedules/ScheduledTasksSection";
+import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import IntakeLinksModal from "./IntakeLinksModal";
 import IntakeTasksSection from "./IntakeTasksSection";
 
@@ -268,6 +269,11 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
           >
             {props.node.title}
           </button>
+        </Show>
+        <Show when={props.node.agent}>
+          {(agentID) => (
+            <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" />
+          )}
         </Show>
         <Show when={props.node.kind === "convoy" && props.node.detail}>
           <span class="hidden shrink-0 font-mono text-[10px] text-[var(--text-faint)] group-hover:inline">

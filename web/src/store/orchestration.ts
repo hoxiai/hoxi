@@ -260,7 +260,7 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
 
   const idMap = new Map<string, string>();
   const usedIDs = new Set<string>();
-  const normalizedTasks: Array<{ id: string; title: string; prompt: string; rawDeps: string[] }> = [];
+  const normalizedTasks: Array<{ id: string; title: string; prompt: string; agent?: string; rawDeps: string[] }> = [];
 
   for (let i = 0; i < rawTasks.length; i++) {
     const item = rawTasks[i];
@@ -268,6 +268,8 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const prompt = typeof item.prompt === "string" ? item.prompt.trim() : "";
     if (!prompt) continue;
     const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
+    const rawAgent = typeof item.agent === "string" ? item.agent.trim().replace(/^@+/, "") : "";
+    const agent = rawAgent && /^[A-Za-z0-9._-]{1,64}$/.test(rawAgent) ? rawAgent : "";
     const rawID = typeof item.id === "string" ? item.id.trim() : "";
     let id = sanitizeSubtaskID(rawID) || `task-${i + 1}`;
     const base = id;
@@ -281,7 +283,7 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const rawDeps = Array.isArray(item.dependsOn)
       ? item.dependsOn.filter((d): d is string => typeof d === "string")
       : [];
-    normalizedTasks.push({ id, title, prompt, rawDeps });
+    normalizedTasks.push({ id, title, prompt, ...(agent ? { agent } : {}), rawDeps });
   }
 
   if (normalizedTasks.length === 0) return null;
@@ -299,6 +301,7 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
       id: t.id,
       ...(t.title ? { title: t.title } : {}),
       prompt: t.prompt,
+      ...(t.agent ? { agent: t.agent } : {}),
       ...(dependsOn.length > 0 ? { dependsOn } : {}),
     };
   });
@@ -344,7 +347,7 @@ export function computeSubtaskPlanCardKey(
   plan: ParsedSubtaskPlan,
   sessionID?: string | null
 ): string {
-  const sig = plan.tasks.map((t) => `${t.id}:${t.prompt.slice(0, 48)}`).join("|");
+  const sig = plan.tasks.map((t) => `${t.id}:${t.agent || ""}:${t.prompt.slice(0, 48)}`).join("|");
   return `${sessionID || "root"}::${plan.title}::${sig}`;
 }
 
@@ -432,7 +435,8 @@ export function buildConvoyConflictResolutionPrompt(
 export async function spawnBackgroundSubtask(
   promptText: string,
   parentSessionID?: string | null,
-  directory?: string | null
+  directory?: string | null,
+  agent?: string | null
 ): Promise<ConvoyPlan> {
   const cleanPrompt = promptText.trim();
   if (!cleanPrompt) {
@@ -443,6 +447,7 @@ export async function spawnBackgroundSubtask(
   if (!dir) {
     throw new Error("Workspace directory is required to spawn a subtask");
   }
+  const cleanAgent = (agent || "").trim().replace(/^@+/, "");
   const title = formatConvoyTaskTitle({ id: "subtask-1", prompt: cleanPrompt }, 64) || "Subtask";
   const selected = resolveConvoyModelForSession(sid);
   const created = await apiCreateConvoyPlan({
@@ -452,7 +457,7 @@ export async function spawnBackgroundSubtask(
     mode: "build",
     ...selected,
     concurrency: 1,
-    tasks: [{ id: "subtask-1", title, prompt: cleanPrompt }],
+    tasks: [{ id: "subtask-1", title, prompt: cleanPrompt, ...(cleanAgent ? { agent: cleanAgent } : {}) }],
   });
   recordSessionConvoyPlan(sid, created);
   return created;

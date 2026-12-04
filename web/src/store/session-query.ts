@@ -18,6 +18,7 @@ import {
   setPreferredAgentEngine,
   workspace,
   type AgentEngineMode,
+  type SelectedModel,
 } from "./workspace-state";
 
 export { AGENT_ENGINE_STORAGE_KEY, preferredAgentEngine, setPreferredAgentEngine };
@@ -251,4 +252,23 @@ export function sessionRuntimeForID(sessionID?: string | null): SessionRuntime {
   const found = workspace.sessions.find((s) => s.id === sessionID);
   if (found?.runtime) return found.runtime;
   return inferRunnerRuntimeFromSessionID(sessionID) || preferredAgentEngine();
+}
+
+/**
+ * Resolves the effective runtime a session will run on given its currently
+ * selected Composer model (including Auto/Orchestrator indirection).
+ */
+export function effectiveSessionRuntimeForModel(
+  sessionID?: string | null,
+  model?: SelectedModel | null
+): SessionRuntime {
+  if (model?.providerID === ORCHESTRATOR_PROVIDER_ID) return "native";
+  const resolved =
+    model?.providerID === AUTO_PROVIDER_ID
+      ? peekAutoModelTarget(model.modelID)
+      : model;
+  if (resolved?.providerID) {
+    return resolveSessionTargetRuntime(sessionID, resolved.providerID);
+  }
+  return sessionRuntimeForID(sessionID);
 }

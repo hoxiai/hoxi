@@ -736,6 +736,7 @@ func (s *Service) forgetOpenCodeMappings(id string, rec SessionRecord, ap *activ
 		for _, turn := range turns {
 			if turn.Info.ID != "" {
 				s.userSkillByMsg.Delete(turn.Info.ID)
+				s.userSubagentByMsg.Delete(turn.Info.ID)
 			}
 			for _, part := range turn.Parts {
 				if part.Type == "tool" && part.State != nil && isRunnerTaskTool(part.Tool) {

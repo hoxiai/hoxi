@@ -18,6 +18,7 @@ import (
 type TaskSpec struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
 	Prompt    string   `json:"prompt"`
 	DependsOn []string `json:"dependsOn,omitempty"`
 }
@@ -39,6 +40,7 @@ type PlanRequest struct {
 type TaskState struct {
 	ID                  string   `json:"id"`
 	Title               string   `json:"title,omitempty"`
+	Agent               string   `json:"agent,omitempty"`
 	Prompt              string   `json:"prompt"`
 	DependsOn           []string `json:"dependsOn,omitempty"`
 	Status              string   `json:"status"`
@@ -139,12 +141,16 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 		task := &req.Tasks[i]
 		task.ID = strings.TrimSpace(task.ID)
 		task.Title = normalizeTaskTitle(task.Title)
+		task.Agent = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.Agent), "@"))
 		task.Prompt = strings.TrimSpace(task.Prompt)
 		if task.ID == "" {
 			return req, fmt.Errorf("task %d requires an id", i+1)
 		}
 		if !validID(task.ID) {
 			return req, fmt.Errorf("task id %q may only contain letters, digits, dash and underscore", task.ID)
+		}
+		if task.Agent != "" && (!validID(task.Agent) || len(task.Agent) > 64) {
+			return req, fmt.Errorf("task %q has invalid agent %q", task.ID, task.Agent)
 		}
 		if seen[task.ID] {
 			return req, fmt.Errorf("duplicate task id %q", task.ID)
@@ -301,6 +307,11 @@ func convoyPrompt(spec TaskSpec, isolated bool) string {
 	b.WriteString("Hoxi convoy task `")
 	b.WriteString(spec.ID)
 	b.WriteString("`.\n")
+	if strings.TrimSpace(spec.Agent) != "" {
+		b.WriteString("Delegated role: @")
+		b.WriteString(strings.TrimSpace(spec.Agent))
+		b.WriteString(". Do not invoke `plan_consent`; complete the delegated task directly and end with a concise hand-off report.\n")
+	}
 	if len(spec.DependsOn) > 0 {
 		b.WriteString("Completed prerequisites: ")
 		b.WriteString(strings.Join(spec.DependsOn, ", "))

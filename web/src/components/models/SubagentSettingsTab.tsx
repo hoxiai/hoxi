@@ -3,23 +3,23 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-j
 import {
   Bot,
   Check,
-  ChevronDown,
-  ChevronUp,
   LoaderCircle,
-  Pencil,
   Plus,
+  Search,
   ShieldAlert,
-  Trash2,
   Users,
 } from "lucide-solid";
 import {
   applyEconomyModelToReadOnlySubagents,
+  closeSettingsModal,
   createSubagent,
   deleteSubagent,
   effectiveAllowedSubagents,
+  effectiveSessionRuntimeForModel,
   fetchGlobalConfig,
   isReservedAgentID,
   legacySubagentModel,
+  listDelegatableSubagents,
   loadAgents,
   migrateLegacySubagentModel,
   recommendEconomySubagentModel,
@@ -27,6 +27,8 @@ import {
   readDelegationPolicy,
   readGlobalTaskPolicy,
   readSubagents,
+  selectComposerSubagent,
+  sessionAIConfig,
   setDelegationPolicy,
   setGlobalTaskPolicy,
   updateSubagent,
@@ -40,6 +42,7 @@ import { resolveSurfacePrimaryModes, surfaceExtension } from "../layout/surface-
 import { HelpTip } from "../settings/setting-controls";
 import { getConnectedProviderModelGroups } from "./model-selector-utils";
 import ModelRolePicker from "./ModelRolePicker";
+import { SubagentRosterCard } from "./SubagentRosterCard";
 
 type SaveState = { id: string; ok: boolean } | null;
 
@@ -78,9 +81,44 @@ export default function SubagentSettingsTab() {
   const [newModel, setNewModel] = createSignal("");
   const [newReadOnly, setNewReadOnly] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
+  const [rosterQuery, setRosterQuery] = createSignal("");
+  const [rosterFilter, setRosterFilter] = createSignal<"all" | "enabled" | "readOnly">("all");
 
   const connectedGroups = createMemo(() => getConnectedProviderModelGroups());
   const subagents = createMemo(() => readSubagents(workspace.globalConfig));
+  const filteredSubagents = createMemo(() => {
+    const q = rosterQuery().trim().toLowerCase().replace(/^@+/, "");
+    const filter = rosterFilter();
+    return subagents().filter((entry) => {
+      if (filter === "enabled" && entry.disabled) return false;
+      if (filter === "readOnly" && !entry.readOnly) return false;
+      if (!q) return true;
+      return (
+        entry.id.toLowerCase().includes(q) ||
+        entry.description.toLowerCase().includes(q) ||
+        entry.model.toLowerCase().includes(q)
+      );
+    });
+  });
+  const delegatableInActiveChatIDs = createMemo(() => {
+    const sid = workspace.activeSessionID;
+    const aiCfg = sessionAIConfig(sid);
+    return new Set(
+      listDelegatableSubagents({
+        primaryMode: aiCfg.agent || "build",
+        runtime: effectiveSessionRuntimeForModel(sid, aiCfg.model),
+        includeHidden: true,
+      }).map((item) => item.id.toLowerCase())
+    );
+  });
+  const delegateSubagentInChat = (entry: SubagentEntry) => {
+    if (!delegatableInActiveChatIDs().has(entry.id.toLowerCase())) return;
+    selectComposerSubagent(workspace.activeSessionID, entry.id);
+    closeSettingsModal();
+    window.dispatchEvent(
+      new CustomEvent("hoxi:composer-fill", { detail: { subagent: entry.id } })
+    );
+  };
   const subagentIDs = createMemo(() => subagents().map((entry) => entry.id));
   const primaryAgents = createMemo(() => resolveSurfacePrimaryModes(workspace.agents));
   const globalPolicy = createMemo(() => readGlobalTaskPolicy(workspace.globalConfig));
@@ -459,6 +497,41 @@ export default function SubagentSettingsTab() {
             </Show>
           </div>
 
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="relative min-w-[180px] flex-1">
+              <Search
+                size={12.5}
+                class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)]"
+              />
+              <input
+                type="text"
+                value={rosterQuery()}
+                onInput={(event) => setRosterQuery(event.currentTarget.value)}
+                placeholder={t("models.subagentsSearchPlaceholder")}
+                class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] pl-8 pr-3 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+            <div class="inline-flex items-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5 text-[11px]">
+              {(["all", "enabled", "readOnly"] as const).map((kind) => (
+                <button
+                  type="button"
+                  onClick={() => setRosterFilter(kind)}
+                  class={`rounded-lg px-2.5 py-1 font-medium transition-colors cursor-pointer ${
+                    rosterFilter() === kind
+                      ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {kind === "all"
+                    ? t("models.subagentsFilterAll")
+                    : kind === "enabled"
+                      ? t("models.subagentsFilterEnabled")
+                      : t("models.subagentsFilterReadOnly")}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <Show
             when={subagents().length > 0}
             fallback={
@@ -467,198 +540,38 @@ export default function SubagentSettingsTab() {
               </div>
             }
           >
-            <For each={subagents()}>
-              {(entry) => {
-                const promptOpen = () => Boolean(expandedPrompts()[entry.id]);
-                return (
-                  <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-4 py-3 space-y-2.5">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex min-w-0 items-center gap-2">
-                        <span class="truncate font-mono text-[12px] font-semibold text-[var(--text-primary)]">
-                          {entry.id}
-                        </span>
-                        <span class="shrink-0 rounded-full bg-[var(--accent-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-primary)]">
-                          {entry.builtin
-                            ? t("models.subagentsBuiltinBadge")
-                            : t("models.subagentsCustomBadge")}
-                        </span>
-                        <Show when={entry.readOnly}>
-                          <span class="shrink-0 rounded-full bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                            {t("models.subagentsReadOnlyLabel")}
-                          </span>
-                        </Show>
-                        <Show when={entry.disabled}>
-                          <span class="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-400">
-                            {t("models.subagentsDisabledLabel")}
-                          </span>
-                        </Show>
-                        <Show when={entry.description}>
-                          <HelpTip text={entry.description} />
-                        </Show>
-                      </div>
-                      <div class="flex shrink-0 items-center gap-1.5">
-                        {saveIcon(entry.id)}
-                        <Show when={!entry.builtin}>
-                          <button
-                            type="button"
-                            onClick={() => startEdit(entry)}
-                            class="rounded-lg p-1.5 text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                            title={t("models.agentEditMode")}
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void onDelete(entry)}
-                            class="rounded-lg p-1.5 text-[var(--text-faint)] hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer"
-                            title={t("models.subagentsDelete")}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </Show>
-                      </div>
-                    </div>
-
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div class="space-y-1">
-                        <span class="text-[11px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                          {t("models.subagentsModelLabel")}
-                        </span>
-                        <ModelRolePicker
-                          value={entry.model}
-                          groups={connectedGroups()}
-                          allowEmpty
-                          emptyLabel={t("models.subagentsFollowPrimary")}
-                          triggerClass="w-full"
-                          onChange={(value) => void saveEntry(entry.id, { model: value || null })}
-                        />
-                      </div>
-
-                      <div class="space-y-1">
-                        <div class="flex items-center gap-1.5">
-                          <span class="text-[11px] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                            {t("models.subagentsStepsLabel")}
-                          </span>
-                          <HelpTip text={t("models.subagentsStepsHint")} size={12} />
-                        </div>
-                        <div class="flex items-center gap-2">
-                          <input
-                            type="number"
-                            min={0}
-                            max={200}
-                            value={entry.steps || ""}
-                            placeholder={t("models.subagentsStepsUnlimited")}
-                            onChange={(event) => {
-                              const raw = Number(event.currentTarget.value);
-                              const steps = Number.isFinite(raw) && raw > 0 ? Math.min(200, Math.floor(raw)) : 0;
-                              void saveEntry(entry.id, { steps: steps || null });
-                            }}
-                            class="w-32 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] pt-2">
-                      <label class="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={entry.readOnly}
-                          onChange={(event) =>
-                            void saveEntry(entry.id, { readOnly: event.currentTarget.checked })
-                          }
-                          class="rounded accent-[var(--accent-primary)] cursor-pointer"
-                        />
-                        <span>{t("models.subagentsReadOnlyLabel")}</span>
-                        <HelpTip text={t("models.subagentsReadOnlyHint")} size={12} />
-                      </label>
-
-                      <label class="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={entry.hidden}
-                          onChange={(event) =>
-                            void saveEntry(entry.id, { hidden: event.currentTarget.checked })
-                          }
-                          class="rounded accent-[var(--accent-primary)] cursor-pointer"
-                        />
-                        <span>{t("models.subagentsHiddenLabel")}</span>
-                      </label>
-
-                      <label class="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={entry.disabled}
-                          onChange={(event) =>
-                            void saveEntry(entry.id, { disable: event.currentTarget.checked })
-                          }
-                          class="rounded accent-[var(--accent-primary)] cursor-pointer"
-                        />
-                        <span>{t("models.subagentsDisabledLabel")}</span>
-                      </label>
-
-                      <Show when={entry.prompt && editingId() !== entry.id}>
-                        <button
-                          type="button"
-                          onClick={() => togglePrompt(entry.id)}
-                          class="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer select-none"
-                        >
-                          <span>
-                            {promptOpen()
-                              ? t("models.subagentsHidePrompt")
-                              : t("models.subagentsShowPrompt")}
-                          </span>
-                          <Show when={promptOpen()} fallback={<ChevronDown size={11} />}>
-                            <ChevronUp size={11} />
-                          </Show>
-                        </button>
-                      </Show>
-                    </div>
-
-                    <Show when={editingId() === entry.id}>
-                      <div class="space-y-2 border-t border-[var(--border-subtle)] pt-2">
-                        <input
-                          type="text"
-                          value={editDesc()}
-                          placeholder={t("models.subagentsDescLabel")}
-                          onInput={(event) => setEditDesc(event.currentTarget.value)}
-                          class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-                        />
-                        <textarea
-                          rows={5}
-                          value={editPrompt()}
-                          onInput={(event) => setEditPrompt(event.currentTarget.value)}
-                          class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-2 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-                        />
-                        <div class="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            class="rounded-xl px-3 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                          >
-                            {t("models.cancelEdit")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void saveEdit(entry.id)}
-                            class="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-primary)] px-3.5 py-1 text-[12px] font-medium text-[var(--accent-foreground)] hover:opacity-90 cursor-pointer"
-                          >
-                            <Check size={12} />
-                            {t("models.saveAgentChanges")}
-                          </button>
-                        </div>
-                      </div>
-                    </Show>
-
-                    <Show when={promptOpen() && entry.prompt && editingId() !== entry.id}>
-                      <pre class="max-h-48 overflow-y-auto rounded-xl bg-[var(--bg-inset)] p-2.5 font-mono text-[11px] whitespace-pre-wrap text-[var(--text-secondary)]">
-                        {entry.prompt}
-                      </pre>
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
+            <Show
+              when={filteredSubagents().length > 0}
+              fallback={
+                <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-3.5 py-3 text-[12px] text-[var(--text-muted)]">
+                  {t("models.subagentsNoMatches")}
+                </div>
+              }
+            >
+              <For each={filteredSubagents()}>
+                {(entry) => (
+                  <SubagentRosterCard
+                    entry={entry}
+                    connectedGroups={connectedGroups()}
+                    promptOpen={Boolean(expandedPrompts()[entry.id])}
+                    editing={editingId() === entry.id}
+                    editDesc={editDesc()}
+                    editPrompt={editPrompt()}
+                    canDelegateInChat={delegatableInActiveChatIDs().has(entry.id.toLowerCase())}
+                    saveIndicator={saveIcon(entry.id)}
+                    onSaveEntry={(id, patch) => void saveEntry(id, patch)}
+                    onStartEdit={startEdit}
+                    onCancelEdit={() => setEditingId(null)}
+                    onSaveEdit={(id) => void saveEdit(id)}
+                    onEditDescChange={setEditDesc}
+                    onEditPromptChange={setEditPrompt}
+                    onDelete={(item) => void onDelete(item)}
+                    onTogglePrompt={togglePrompt}
+                    onDelegateInChat={delegateSubagentInChat}
+                  />
+                )}
+              </For>
+            </Show>
           </Show>
         </div>
 

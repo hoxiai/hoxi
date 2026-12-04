@@ -206,6 +206,7 @@ func (t *TurnTranslator) handleAgySubagentStep(su *agyStepUpdate, now int64) []S
 				Title:      tr.role,
 				Prompt:     tr.prompt,
 				ModelID:    tr.model,
+				Agent:      firstNonEmptyStr(tr.typeName, tr.role),
 				ExternalID: tr.conversationID,
 			}, now)...)
 			if tr.conversationID != "" {

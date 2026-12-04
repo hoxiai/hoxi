@@ -685,6 +685,7 @@ func (s *Service) CreateConversation(ctx context.Context, body CreateSessionRequ
 		ModelID:        strings.TrimSpace(body.ModelID),
 		ProviderID:     strings.TrimSpace(body.ProviderID),
 		Mode:           firstNonEmptyStr(body.Mode, "build"),
+		Agent:          strings.TrimSpace(body.Agent),
 		Title:          title,
 		CreatedAt:      now,
 		UpdatedAt:      now,

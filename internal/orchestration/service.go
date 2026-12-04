@@ -47,7 +47,9 @@ type SessionRequest struct {
 	Directory       string
 	ParentSessionID string
 	Title           string
+	PlanMode        string
 	Mode            string
+	Agent           string
 	Provider        string
 	Model           string
 	// Isolated asks for a dedicated git worktree instead of Directory itself.
@@ -237,7 +239,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	}
 	for i, task := range request.Tasks {
 		plan.Tasks[i] = TaskState{
-			ID: task.ID, Title: task.Title, Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
+			ID: task.ID, Title: task.Title, Agent: task.Agent, Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -421,6 +423,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 		request.Tasks = append(request.Tasks, TaskSpec{
 			ID:        task.ID,
 			Title:     task.Title,
+			Agent:     task.Agent,
 			Prompt:    task.Prompt,
 			DependsOn: append([]string(nil), task.DependsOn...),
 		})
@@ -599,6 +602,11 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 		defer release()
 	}
 
+	taskReq := request
+	taskAgent := strings.TrimSpace(spec.Agent)
+	if taskAgent != "" {
+		taskReq.Mode = taskAgent
+	}
 	sessionID := existingSessionID
 	isResume := sessionID != ""
 	if !isResume {
@@ -607,12 +615,14 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			sessionLabel = clip(cleanTitle, 64)
 		}
 		createdID, err := s.sessions.Create(ctx, SessionRequest{
-			Directory:       request.Directory,
-			ParentSessionID: request.ParentSessionID,
+			Directory:       taskReq.Directory,
+			ParentSessionID: taskReq.ParentSessionID,
 			Title:           fmt.Sprintf("Convoy · %s · %s", planID, sessionLabel),
-			Mode:            request.Mode,
-			Provider:        request.Provider,
-			Model:           request.Model,
+			PlanMode:        request.Mode,
+			Mode:            taskReq.Mode,
+			Agent:           taskAgent,
+			Provider:        taskReq.Provider,
+			Model:           taskReq.Model,
 			Isolated:        isolated,
 		})
 		if err != nil {
@@ -656,7 +666,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			_ = s.persistAndNotify(mergedSnap)
 		}
 	}
-	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPrompt(spec, isolated), request, isResume)
+	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPrompt(spec, isolated), taskReq, isResume)
 	s.completeTask(planID, epoch, taskID, sessionID, clip(summary, 2000), err)
 }
 

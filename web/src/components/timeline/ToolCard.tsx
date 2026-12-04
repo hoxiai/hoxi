@@ -9,6 +9,7 @@ import {
   openChangedFileInInspector,
   openFileInInspector,
   openImagePreview,
+  resolveSessionDelegatedAgent,
   resolveSubagentTitle,
   revertToHere,
   selectSession,
@@ -23,6 +24,7 @@ import SubagentInlineTimeline, {
   useSubagentTelemetry,
 } from "./SubagentInlineTimeline";
 import SubagentTaskDetails from "./SubagentTaskDetails";
+import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
 
 import {
   ActionIconButton,
@@ -36,7 +38,7 @@ import { isSkillTool } from "./tool-taxonomy";
 import { extractToolErrorBadge, extractToolErrorText } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
 import {
-  extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveToolArgPills,
+  extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskSubagentType, resolveToolArgPills,
   resolveToolFileDiagnostics, resolveToolFileDiffs,
   resolveToolTodoItems,
 } from "./tool-card-state";
@@ -179,6 +181,11 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const todoItems = createMemo(() => (isTodo() ? resolveToolTodoItems(props.part) : []));
   const childSessionID = createMemo<string | undefined>(() =>
     isTask() ? extractChildSubagentSessionId(props.part) : undefined
+  );
+  const taskAgentID = createMemo(() =>
+    isTask()
+      ? resolveTaskSubagentType(props.part) || resolveSessionDelegatedAgent(childSessionID())
+      : ""
   );
   const subagentTelemetry = useSubagentTelemetry(childSessionID, isRunning);
   // A task's description often restates the session title; shorten or replace it.
@@ -431,6 +438,16 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                         />
                       </Show>
                     </span>
+                    <Show when={taskAgentID()}>
+                      {(agentID) => (
+                        <DelegatedAgentBadge
+                          agent={agentID()}
+                          readOnly={props.part.state.metadata?.readOnly === true}
+                          size="xs"
+                          tone="violet"
+                        />
+                      )}
+                    </Show>
                     <Show when={headerDescription().label}>
                       <span
                         class="text-[13px] text-[var(--text-muted)] truncate"

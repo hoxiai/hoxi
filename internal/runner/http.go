@@ -47,6 +47,7 @@ type turnLedgerState struct {
 	pendingResumes     syncMap[string, InflightTurnEntry] // sessionID -> graceful-restart entry awaiting boot resume
 	resumingFlights    syncMap[string, *resumeFlight]     // sessionID -> active singleflight boot-resume coordinator
 	userSkillByMsg     syncMap[string, userSkillOverride]
+	userSubagentByMsg  syncMap[string, userSubagentOverride]
 	stoppedTools       syncMap[string, bool] // sessionID\x00(part|call):id -> bool
 	turnStats          syncMap[string, *turnCounts]
 	promptReceipts     syncMap[string, cachedPromptReceipt]   // sessionID\x00clientRequestID -> cachedPromptReceipt

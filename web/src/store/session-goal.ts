@@ -313,7 +313,8 @@ export async function submitSessionPrompt(
       await spawnBackgroundSubtask(
         subtasksCommand.prompt,
         targetSessionID ?? workspace.activeSessionID,
-        options?.directory
+        options?.directory,
+        options?.subagent
       );
       return "";
     }

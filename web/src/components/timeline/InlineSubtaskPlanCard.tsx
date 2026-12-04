@@ -1,68 +1,26 @@
 // web/src/components/timeline/InlineSubtaskPlanCard.tsx
 import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onCleanup,
-  Show,
-  untrack,
+  createEffect, createMemo, createSignal, For, onCleanup, Show, untrack,
 } from "solid-js";
 import {
-  CheckCircle2,
-  Edit3,
-  GitMerge,
-  LoaderCircle,
-  MessageSquareShare,
-  Play,
-  Plus,
-  RotateCcw,
-  Square,
-  Workflow,
+  CheckCircle2, Edit3, GitMerge, LoaderCircle, MessageSquareShare,
+  Play, Plus, RotateCcw, Square, Workflow,
 } from "lucide-solid";
 import { t } from "../../i18n";
 import {
-  bindInlineConvoyPlan,
-  buildConvoyCompletionSummaryPrompt,
-  buildConvoyConflictResolutionPrompt,
-  cancelConvoyPlan,
-  clearBoundInlineConvoyPlan,
-  computeSubtaskPlanCardKey,
-  createConvoyPlan,
-  errorMessageOf,
-  fetchConvoyPlan,
-  getBoundInlineConvoyPlanID,
-  getCachedConvoyPlan,
-  isConvoyPlanSettled,
-  isConvoyPlanTerminal,
-  isSessionBusy,
-  isSubtaskRowExpanded,
-  mergeConvoyPlan,
-  parseSubtaskPlanBlock,
-  recordSessionConvoyPlan,
-  resolveConvoyModelForSession,
-  retryConvoyPlan,
-  selectSession,
-  sessionDirectory,
-  setSubtaskRowsExpanded,
-  sortConvoyTasksForMonitor,
-  submitSessionPrompt,
-  summarizeConvoyPlanCounts,
-  workspace,
-  type ConvoyPlan,
-  type ConvoyTaskSpec,
-  type ConvoyTaskState,
+  bindInlineConvoyPlan, buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt,
+  cancelConvoyPlan, clearBoundInlineConvoyPlan, computeSubtaskPlanCardKey, createConvoyPlan,
+  errorMessageOf, fetchConvoyPlan, getBoundInlineConvoyPlanID, getCachedConvoyPlan,
+  isConvoyPlanSettled, isConvoyPlanTerminal, isSessionBusy, isSubtaskRowExpanded,
+  listDelegatableSubagents, mergeConvoyPlan, parseSubtaskPlanBlock, recordSessionConvoyPlan,
+  resolveConvoyModelForSession, retryConvoyPlan, selectSession, sessionDirectory,
+  sessionRuntimeForID, setSubtaskRowsExpanded, sortConvoyTasksForMonitor, submitSessionPrompt,
+  summarizeConvoyPlanCounts, workspace,
+  type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState,
 } from "../../store/workspace";
 import {
-  CollapsibleSubtaskGroup,
-  ConvoyFinalizeBadge,
-  ConvoyNoticeBanner,
-  convoyStatusColor,
-  convoyStatusLabel,
-  DraftSubtaskList,
-  LiveSubtaskRow,
-  PlanProgressBar,
-  type EditableSubtask,
+  CollapsibleSubtaskGroup, ConvoyFinalizeBadge, ConvoyNoticeBanner, convoyStatusColor,
+  convoyStatusLabel, DraftSubtaskList, LiveSubtaskRow, PlanProgressBar, type EditableSubtask,
 } from "./inline-subtask-rows";
 
 const autoStartedInlineKeys = new Set<string>();
@@ -99,12 +57,19 @@ export default function InlineSubtaskPlanCard(props: {
   let initializedSig = "";
   let fetchGen = 0;
 
+  const delegatableAgents = createMemo(() =>
+    listDelegatableSubagents({
+      runtime: sessionRuntimeForID(sessionID()),
+      includeHidden: true,
+    })
+  );
+
   // Sync initial parsed tasks when the block finishes streaming
   createEffect(() => {
     const p = parsed();
     if (!p) return;
     const sig = `${p.title}::${p.concurrency}::${p.tasks
-      .map((item) => `${item.id}:${item.title ?? ""}:${item.prompt}`)
+      .map((item) => `${item.id}:${item.agent ?? ""}:${item.title ?? ""}:${item.prompt}`)
       .join("|")}`;
     if (sig === initializedSig) return;
     initializedSig = sig;
@@ -115,6 +80,7 @@ export default function InlineSubtaskPlanCard(props: {
         id: item.id,
         title: item.title ?? "",
         prompt: item.prompt,
+        agent: item.agent ?? "",
         depends: (item.dependsOn ?? []).join(", "),
       }))
     );
@@ -186,7 +152,7 @@ export default function InlineSubtaskPlanCard(props: {
   const addTask = () => {
     setTasks((current) => [
       ...current,
-      { id: `task-${current.length + 1}`, title: "", prompt: "", depends: "" },
+      { id: `task-${current.length + 1}`, title: "", prompt: "", agent: "", depends: "" },
     ]);
   };
 
@@ -201,6 +167,7 @@ export default function InlineSubtaskPlanCard(props: {
       const id = item.id.trim();
       const prompt = item.prompt.trim();
       const taskTitle = item.title.replace(/\s+/g, " ").trim();
+      const taskAgent = item.agent.trim().replace(/^@+/, "");
       if (!id || !prompt || seen.has(id)) return null;
       seen.add(id);
       const dependsOn = item.depends
@@ -211,6 +178,7 @@ export default function InlineSubtaskPlanCard(props: {
         id,
         ...(taskTitle ? { title: taskTitle } : {}),
         prompt,
+        ...(taskAgent ? { agent: taskAgent } : {}),
         ...(dependsOn.length > 0 ? { dependsOn } : {}),
       });
     }
@@ -545,6 +513,7 @@ export default function InlineSubtaskPlanCard(props: {
                 cardKey={cardKey()}
                 tasks={tasks()}
                 editing={editing()}
+                agentOptions={delegatableAgents()}
                 onUpdateTask={updateTask}
                 onRemoveTask={removeTask}
               />

@@ -101,3 +101,34 @@ func TestSortedReadyPropagatesBlockedTransitively(t *testing.T) {
 		t.Fatal("expected blockedAny = false on subsequent pass with no new blocks")
 	}
 }
+
+func TestNormalizePlanValidatesTaskAgent(t *testing.T) {
+	req, err := normalizePlan(PlanRequest{
+		Directory: "/repo",
+		Tasks: []TaskSpec{
+			{ID: "a", Agent: "@review", Prompt: "Audit diff"},
+			{ID: "b", Agent: "sec-audit", Prompt: "Check auth"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid task agents rejected: %v", err)
+	}
+	if req.Tasks[0].Agent != "review" || req.Tasks[1].Agent != "sec-audit" {
+		t.Fatalf("task agents not normalized: %+v", req.Tasks)
+	}
+
+	for _, bad := range []string{"bad agent", "../escape", strings.Repeat("a", 65)} {
+		if _, err := normalizePlan(PlanRequest{
+			Tasks: []TaskSpec{{ID: "a", Agent: bad, Prompt: "Work"}},
+		}); err == nil {
+			t.Fatalf("expected invalid task agent %q to be rejected", bad)
+		}
+	}
+}
+
+func TestConvoyPromptIncludesDelegatedRoleGuidance(t *testing.T) {
+	p := convoyPrompt(TaskSpec{ID: "review-1", Agent: "review", Prompt: "Audit API routes"}, false)
+	if !strings.Contains(p, "Delegated role: @review.") || !strings.Contains(p, "Audit API routes") {
+		t.Fatalf("expected delegated role guidance in convoyPrompt, got: %q", p)
+	}
+}

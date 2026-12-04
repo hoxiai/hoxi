@@ -143,3 +143,53 @@ func TestCreatePreservesTaskTitleAndUsesItForSessionTitle(t *testing.T) {
 		t.Fatalf("unexpected child session titles: %+v", sessions.created)
 	}
 }
+
+func TestDraftAndCreatePreserveTaskAgent(t *testing.T) {
+	client := &draftLLM{text: `{
+		"title": "Audit and fix",
+		"tasks": [
+			{"id": "audit", "title": "Audit", "agent": "@review", "prompt": "Audit auth"},
+			{"id": "fix", "title": "Fix", "agent": "../invalid", "prompt": "Fix bug", "dependsOn": ["audit"]}
+		]
+	}`}
+	dir := t.TempDir()
+	sessions := newFakeSessions(true)
+	svc := NewService(sessions, WithLLM(client))
+	rec := postDraft(t, svc, draftRequest{
+		Directory: dir, Goal: "Audit and fix", ProviderID: "p", ModelID: "m",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft status %d: %s", rec.Code, rec.Body.String())
+	}
+	var draft PlanRequest
+	if err := json.Unmarshal(rec.Body.Bytes(), &draft); err != nil {
+		t.Fatalf("decode draft: %v", err)
+	}
+	if draft.Tasks[0].Agent != "review" {
+		t.Fatalf("expected audit task agent=review, got %q", draft.Tasks[0].Agent)
+	}
+	if draft.Tasks[1].Agent != "" {
+		t.Fatalf("expected invalid agent to be dropped from draft, got %q", draft.Tasks[1].Agent)
+	}
+
+	created, err := svc.Create(draft)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	done := waitTerminal(t, svc, created.ID)
+	if done.Status != StatusSucceeded {
+		t.Fatalf("expected succeeded plan, got %+v", done)
+	}
+	if done.Tasks[0].Agent != "review" {
+		t.Fatalf("expected TaskState.Agent=review, got %q", done.Tasks[0].Agent)
+	}
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	byAgent := map[string]SessionRequest{}
+	for _, req := range sessions.created {
+		byAgent[req.Agent] = req
+	}
+	if req, ok := byAgent["review"]; !ok || req.Mode != "review" {
+		t.Fatalf("expected convoy session created with Agent=review and Mode=review, got %+v", sessions.created)
+	}
+}

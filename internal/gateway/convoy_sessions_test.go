@@ -476,3 +476,163 @@ func TestConvoyMergeConflictPreservesWorktreesAndBranches(t *testing.T) {
 		}
 	}
 }
+
+func TestConvoyTaskAgentPersistedAndDedicatedModelApplied(t *testing.T) {
+	repo := t.TempDir()
+	agentsDir := filepath.Join(repo, ".hoxi", "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agentMD := `---
+description: Dedicated security reviewer
+mode: subagent
+model: openai/gpt-5.4-mini
+permission:
+  edit: deny
+---
+Review security diffs only.
+`
+	if err := os.WriteFile(filepath.Join(agentsDir, "sec-review.md"), []byte(agentMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(repo, ".hoxi", "models.json"),
+		[]byte(`{"agent":{"scout":{"disable":true}}}`),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := runner.NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	backend := convoySessions{runner: svc}
+	ctx := context.Background()
+
+	// 1. Delegatable subagent persists Agent and uses its dedicated model on Native runtime.
+	id, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · sec-review",
+		Mode:      "sec-review",
+		Agent:     "sec-review",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("create sec-review convoy session: %v", err)
+	}
+	rec, ok := svc.Store().Get(id)
+	if !ok {
+		t.Fatal("sec-review session missing")
+	}
+	if rec.Agent != "sec-review" {
+		t.Fatalf("rec.Agent = %q, want sec-review", rec.Agent)
+	}
+	if rec.ProviderID != "openai" || rec.ModelID != "gpt-5.4-mini" {
+		t.Fatalf("expected dedicated subagent model openai/gpt-5.4-mini, got %q/%q", rec.ProviderID, rec.ModelID)
+	}
+	planReq := orchestration.PlanRequest{
+		Directory: repo,
+		Mode:      "build",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	}
+	secTurn := backend.buildPromptRequest(id, "Audit auth middleware", planReq)
+	if secTurn.Agent != "sec-review" {
+		t.Fatalf("buildPromptRequest(sec-review) Agent = %q, want sec-review", secTurn.Agent)
+	}
+	if secTurn.Model == nil || secTurn.Model.ProviderID != "openai" || secTurn.Model.ModelID != "gpt-5.4-mini" {
+		t.Fatalf("buildPromptRequest(sec-review) Model = %+v, want openai/gpt-5.4-mini", secTurn.Model)
+	}
+
+	// 2. Primary mode preserves explicit plan provider/model.
+	buildID, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · build",
+		Mode:      "build",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("create build convoy session: %v", err)
+	}
+	buildRec, _ := svc.Store().Get(buildID)
+	if buildRec.ProviderID != "anthropic" || buildRec.ModelID != "claude-sonnet-4-6" {
+		t.Fatalf("primary mode must keep explicit plan model, got %q/%q", buildRec.ProviderID, buildRec.ModelID)
+	}
+
+	// 3. Disabled subagent is rejected fail-closed.
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · disabled scout",
+		Mode:      "scout",
+		Agent:     "scout",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	}); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("expected disabled subagent error, got %v", err)
+	}
+
+	// 4. Unknown and primary-only agents are rejected fail-closed.
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · unknown",
+		Agent:     "does-not-exist",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	}); err == nil || !strings.Contains(err.Error(), "not available or disabled") {
+		t.Fatalf("expected unknown agent error, got %v", err)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · primary-only",
+		Agent:     "build",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	}); err == nil || !strings.Contains(err.Error(), "cannot be delegated") {
+		t.Fatalf("expected primary-only agent rejection, got %v", err)
+	}
+
+	// 5. PlanMode="plan" rejects write-capable subagent ("general") but permits read-only ("sec-review").
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · writable in plan",
+		Agent:     "general",
+		PlanMode:  "plan",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	}); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("expected plan-mode read-only rejection for general, got %v", err)
+	}
+	planSecID, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · read-only in plan",
+		Agent:     "sec-review",
+		PlanMode:  "plan",
+		Provider:  "native",
+		Model:     "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("expected read-only sec-review to succeed in plan mode with provider=native, got %v", err)
+	}
+	planSecRec, _ := svc.Store().Get(planSecID)
+	if planSecRec.ProviderID != "openai" || planSecRec.ModelID != "gpt-5.4-mini" {
+		t.Fatalf("provider=native must apply dedicated subagent model openai/gpt-5.4-mini, got %q/%q", planSecRec.ProviderID, planSecRec.ModelID)
+	}
+
+	// 6. Project permission.task deny blocks delegated convoy subagent fail-closed.
+	if err := os.WriteFile(
+		filepath.Join(repo, ".hoxi", "models.json"),
+		[]byte(`{"permission":{"task":{"*":"deny"}}}`),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repo,
+		Title:     "Convoy · denied by policy",
+		Agent:     "sec-review",
+		Provider:  "anthropic",
+		Model:     "claude-sonnet-4-6",
+	}); err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Fatalf("expected permission.task deny error, got %v", err)
+	}
+}

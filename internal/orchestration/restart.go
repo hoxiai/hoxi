@@ -171,6 +171,7 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 			req.Tasks = append(req.Tasks, TaskSpec{
 				ID:        strings.TrimSpace(task.ID),
 				Title:     task.Title,
+				Agent:     task.Agent,
 				Prompt:    task.Prompt,
 				DependsOn: append([]string(nil), task.DependsOn...),
 			})

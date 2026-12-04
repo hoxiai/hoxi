@@ -36,6 +36,7 @@ type draftPayload struct {
 type draftPayloadTask struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
 	Prompt    string   `json:"prompt"`
 	DependsOn []string `json:"dependsOn"`
 }
@@ -165,9 +166,14 @@ func parseDraft(raw string) (PlanRequest, error) {
 		used[id] = true
 		ids[strings.TrimSpace(task.ID)] = id
 		ids[id] = id
+		agentID := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.Agent), "@"))
+		if agentID != "" && (!validID(agentID) || len(agentID) > 64) {
+			agentID = ""
+		}
 		request.Tasks = append(request.Tasks, TaskSpec{
 			ID:     id,
 			Title:  strings.TrimSpace(task.Title),
+			Agent:  agentID,
 			Prompt: task.Prompt,
 		})
 	}

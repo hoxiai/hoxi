@@ -9,13 +9,17 @@ import {
 } from "../../services/api";
 import {
   defaultWorkspaceDir,
+  effectiveSessionRuntimeForModel,
   expandContextMentions,
   inspectPromptContextMentions,
   isSkillHidden,
+  listDelegatableSubagents,
   recordSkillDescriptors,
   recordWorkspaceCommandNames,
   resolveContextMentionsForSend,
   selectComposerSkill,
+  selectComposerSubagent,
+  sessionAIConfig,
   sessionDirectory,
   sessionRuntimeForID,
   setComposerSkillNotice,
@@ -23,6 +27,8 @@ import {
   skillsStore,
   workspace,
   type ContextMentionChipInfo,
+  type SubagentEntry,
+  type SubagentSource,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import {
@@ -49,13 +55,70 @@ export {
 };
 
 export interface AutocompleteItem {
-  type: "file" | "command" | "context";
+  type: "file" | "command" | "context" | "subagent";
   label: string;
   detail?: string;
   insertText: string;
   source?: "command" | "mcp" | "skill";
   hints?: string[];
   skillSelection?: SkillSelection;
+  subagent?: {
+    id: string;
+    readOnly?: boolean;
+    model?: string;
+    source?: SubagentSource;
+  };
+}
+
+export function buildMentionSuggestions(params: {
+  query: string;
+  subagents: readonly SubagentEntry[];
+  contextItems: readonly AutocompleteItem[];
+  files: readonly string[];
+}): AutocompleteItem[] {
+  const qLower = params.query.trim().toLowerCase();
+  const matchedSubagents = params.subagents
+    .filter((entry) => {
+      if (!qLower) return true;
+      return (
+        entry.id.toLowerCase().includes(qLower) ||
+        entry.description.toLowerCase().includes(qLower)
+      );
+    })
+    .sort((a, b) => {
+      if (qLower) {
+        const aExact = a.id.toLowerCase() === qLower ? 2 : a.id.toLowerCase().startsWith(qLower) ? 1 : 0;
+        const bExact = b.id.toLowerCase() === qLower ? 2 : b.id.toLowerCase().startsWith(qLower) ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+      }
+      return 0;
+    })
+    .slice(0, 6)
+    .map<AutocompleteItem>((entry) => ({
+      type: "subagent",
+      label: `@${entry.id}`,
+      detail: entry.description || t("timeline.mentionSubagentDefaultDetail", { id: entry.id }),
+      insertText: "",
+      subagent: {
+        id: entry.id,
+        readOnly: entry.readOnly,
+        ...(entry.model ? { model: entry.model } : {}),
+        source: entry.source,
+      },
+    }));
+
+  const fileItems: AutocompleteItem[] = (params.files ?? []).slice(0, 6).map((f) => ({
+    type: "file",
+    label: f,
+    detail: t("timeline.mentionWorkspaceFile"),
+    insertText: `@${f} `,
+  }));
+
+  return [
+    ...matchedSubagents,
+    ...params.contextItems.slice(0, 5),
+    ...fileItems,
+  ];
 }
 
 export function buildSlashCommandSuggestions(params: {
@@ -493,97 +556,114 @@ export function createComposerAutocomplete(
       return;
     }
 
-    // 2. @file, @changes, @session, or @worktree mention at cursor
+    // 2. @subagent, @file, @changes, @session, or @worktree mention at cursor
     const query = token.query;
     const trimmedQuery = query.trim();
     const qLower = trimmedQuery.toLowerCase();
     const reqID = ++requestGen;
     setTriggerMode("file");
     let cancelled = false;
+    const aiCfg = sessionAIConfig(sid);
+    const primaryMode = aiCfg.agent || "build";
+    const runtime = effectiveSessionRuntimeForModel(sid, aiCfg.model);
+    const delegatableSubagents = listDelegatableSubagents({ primaryMode, runtime });
+
+    const buildContextItems = (): AutocompleteItem[] => {
+      const contextItems: AutocompleteItem[] = [];
+      if ("changes".includes(qLower)) {
+        contextItems.push({
+          type: "context",
+          label: "@changes",
+          detail: t("timeline.mentionChangesDetail"),
+          insertText: "@changes ",
+        });
+      }
+      if ("terminal".includes(qLower)) {
+        contextItems.push({
+          type: "context",
+          label: "@terminal",
+          detail: t("timeline.mentionTerminalDetail"),
+          insertText: "@terminal ",
+        });
+      }
+
+      for (const [wtSid, wt] of Object.entries(workspace.worktreeBySession)) {
+        if (wtSid === sessionID()) continue;
+        const branchName = wt.branch || wtSid;
+        if (!qLower || "worktree".includes(qLower) || branchName.toLowerCase().includes(qLower)) {
+          contextItems.push({
+            type: "context",
+            label: `@worktree:${wtSid}`,
+            detail: t("timeline.mentionWorktreeDetail", { branch: branchName }),
+            insertText: `@worktree:${wtSid} `,
+          });
+        }
+      }
+
+      const sessionQuery = qLower.startsWith("session:")
+        ? qLower.slice("session:".length).trim()
+        : qLower;
+      let matchedSessions = 0;
+      for (const s of workspace.sessions) {
+        if (s.id === sessionID()) continue;
+        const title = s.title || s.id.slice(0, 8);
+        if (
+          !sessionQuery ||
+          "session".includes(sessionQuery) ||
+          title.toLowerCase().includes(sessionQuery) ||
+          s.id.toLowerCase().includes(sessionQuery)
+        ) {
+          contextItems.push({
+            type: "context",
+            label: `@session:${s.id}`,
+            detail: t("timeline.mentionSessionDetail", { title }),
+            insertText: `@session:${s.id} `,
+          });
+          matchedSessions++;
+          if (matchedSessions >= 5) break;
+        }
+      }
+      return contextItems;
+    };
+
     const cachedFiles = readCachedFileSearch(dir, trimmedQuery);
-    const delayMs = cachedFiles ? 0 : 90;
+    const contextItems = buildContextItems();
+    const publishMentions = (files: readonly string[]) => {
+      setSuggestions(
+        buildMentionSuggestions({
+          query: trimmedQuery,
+          subagents: delegatableSubagents,
+          contextItems,
+          files,
+        })
+      );
+      setSelectedIndex(0);
+    };
+
+    if (cachedFiles) {
+      publishMentions(cachedFiles);
+      return;
+    }
+
+    // Publish instant subagent + context suggestions immediately before file search completes.
+    publishMentions([]);
+
     const timer = setTimeout(async () => {
       try {
-        let files: string[] = cachedFiles ?? [];
-        if (!cachedFiles) {
-          if (trimmedQuery.length > 0) {
-            files = (await hoxiAPI.findFiles(trimmedQuery, dir)) ?? [];
-          } else {
-            const nodes = await hoxiAPI.listFiles("", dir);
-            files = (nodes ?? []).map((n) => n.path);
-          }
-          writeCachedFileSearch(dir, trimmedQuery, files);
+        let files: string[] = [];
+        if (trimmedQuery.length > 0) {
+          files = (await hoxiAPI.findFiles(trimmedQuery, dir)) ?? [];
+        } else {
+          const nodes = await hoxiAPI.listFiles("", dir);
+          files = (nodes ?? []).map((n) => n.path);
         }
+        writeCachedFileSearch(dir, trimmedQuery, files);
         if (cancelled || reqID !== requestGen) return;
-        const contextItems: AutocompleteItem[] = [];
-        if ("changes".includes(qLower)) {
-          contextItems.push({
-            type: "context",
-            label: "@changes",
-            detail: t("timeline.mentionChangesDetail"),
-            insertText: "@changes ",
-          });
-        }
-        if ("terminal".includes(qLower)) {
-          contextItems.push({
-            type: "context",
-            label: "@terminal",
-            detail: t("timeline.mentionTerminalDetail"),
-            insertText: "@terminal ",
-          });
-        }
-
-        for (const [sid, wt] of Object.entries(workspace.worktreeBySession)) {
-          if (sid === sessionID()) continue;
-          const branchName = wt.branch || sid;
-          if (!qLower || "worktree".includes(qLower) || branchName.toLowerCase().includes(qLower)) {
-            contextItems.push({
-              type: "context",
-              label: `@worktree:${sid}`,
-              detail: t("timeline.mentionWorktreeDetail", { branch: branchName }),
-              insertText: `@worktree:${sid} `,
-            });
-          }
-        }
-
-        const sessionQuery = qLower.startsWith("session:")
-          ? qLower.slice("session:".length).trim()
-          : qLower;
-        let matchedSessions = 0;
-        for (const s of workspace.sessions) {
-          if (s.id === sessionID()) continue;
-          const title = s.title || s.id.slice(0, 8);
-          if (
-            !sessionQuery ||
-            "session".includes(sessionQuery) ||
-            title.toLowerCase().includes(sessionQuery) ||
-            s.id.toLowerCase().includes(sessionQuery)
-          ) {
-            contextItems.push({
-              type: "context",
-              label: `@session:${s.id}`,
-              detail: t("timeline.mentionSessionDetail", { title }),
-              insertText: `@session:${s.id} `,
-            });
-            matchedSessions++;
-            if (matchedSessions >= 5) break;
-          }
-        }
-
-        setSuggestions([
-          ...contextItems.slice(0, 5),
-          ...(files ?? []).slice(0, 6).map((f) => ({
-            type: "file" as const,
-            label: f,
-            detail: t("timeline.mentionWorkspaceFile"),
-            insertText: `@${f} `,
-          })),
-        ]);
-        setSelectedIndex(0);
+        publishMentions(files);
       } catch {
-        if (!cancelled) setSuggestions([]);
+        if (!cancelled && reqID === requestGen) publishMentions([]);
       }
-    }, delayMs);
+    }, 90);
     onCleanup(() => {
       cancelled = true;
       clearTimeout(timer);
@@ -595,6 +675,31 @@ export function createComposerAutocomplete(
     const token =
       activeToken() ??
       findAutocompleteToken(val, cursorOffset ? cursorOffset() : val.length);
+    if (item.type === "subagent" && item.subagent) {
+      selectComposerSubagent(sessionID(), item.subagent.id);
+      if (token) {
+        const before = val.slice(0, token.start);
+        const rawAfter = val.slice(token.end);
+        const after =
+          before.length === 0 || /\s$/.test(before)
+            ? rawAfter.replace(/^\s+/, "")
+            : rawAfter;
+        const nextText = `${before}${after}`;
+        setText(nextText);
+        setTriggerMode(null);
+        setActiveToken(null);
+        setSuggestions([]);
+        onApplied?.(before.length);
+        return;
+      }
+      const stripped = val.replace(/@[^\s@]*\s*/, "");
+      setText(stripped);
+      setTriggerMode(null);
+      setActiveToken(null);
+      setSuggestions([]);
+      onApplied?.(stripped.length);
+      return;
+    }
     if (item.source === "skill" && item.skillSelection) {
       const sid = sessionID();
       selectComposerSkill(sid, item.skillSelection);

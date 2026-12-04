@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { hoxiAPI, resolveRunnerRuntimeForProvider, type SkillSelection } from "../services/api";
 import type { MessagePart } from "../services/sse-types";
 import { extractUserTurnSkillSelection, revalidateSkillForTargetDirectory, setComposerSkillNotice, transferDraftComposerSkill } from "./skills";
+import { extractUserTurnSubagent, normalizeAgentID, transferDraftComposerSubagent } from "./subagent-config";
 import { recordPromptDispatched } from "./provider-telemetry";
 import { extractLocalFallbackTitle, isPlaceholderSessionTitle, summarizeAndRenameSession } from "./session-title";
 import { detectRequiredAttachmentModalities, evaluatePromptModalityIntent, isAutoModel, isImageGenerationModel, isNonChatUtilityModelID, markAutoCandidateCooldown, modelSupportsImageInput, resolveAutoModelTarget } from "./auto-models";
@@ -11,14 +12,7 @@ import { clearSessionOrchestratorOverride, isOrchestratorModel, resolveOrchestra
 import { isVideoGenerationModel } from "./auto-pool-defaults";
 import { resolveEffectiveModelEffort } from "./provider-catalog";
 import { reportAutoCandidateOutcome } from "./auto-breaker";
-import {
-  clearAutoFailoverPending,
-  clearTurnDispatchState,
-  isSessionTurnRetrying,
-  noteTurnManualEffortSelection,
-  noteTurnManualModelSelection,
-  rememberTurnDispatch,
-} from "./auto-failover";
+import { clearAutoFailoverPending, clearTurnDispatchState, isSessionTurnRetrying, noteTurnManualEffortSelection, noteTurnManualModelSelection, rememberTurnDispatch } from "./auto-failover";
 import { cleanupUnusedNewSession, hasPendingSessionSandbox, newIsolatedSession, waitForSessionSandbox } from "./session-sandbox";
 import { appSettings, buildCombinedSystemPrompt } from "./settings";
 import { setWorkspace, workspace, type MessageTurn, type ReasoningEffort, type SelectedModel } from "./workspace-state";
@@ -32,30 +26,9 @@ import { hasPendingPrompt, PreviousPromptRecoveredError, recoverPendingPrompt, s
 import { buildWorkspaceFoldersSystemPrompt, normalizeFolderPath, workspaceFoldersForDir } from "./workspace-folders";
 import { isSessionBusy, isSessionDeleted, requestTimelineFollow, resolveSessionTargetRuntime, sessionDirectory, sessionRuntimeForID, timelineFollowRequest } from "./session-query";
 import { beginQueueDrain, commitEditingQueuedPromptToQueue, endQueueDrain, enqueueSessionPrompt, getEditingQueuedPrompt, isQueuedPromptDrainBlocked, markQueuedTurnShown, markSessionPromptDispatched, removeQueuedPrompt, restoreEditingQueuedPrompt, restoreQueuedPromptAt, takeEditingQueuedPrompt } from "./prompt-queue";
-import {
-  abortChildSubagentSessions,
-  applyOptimisticFailedTailRetry,
-  canResumeReadOnlyFailedCycle,
-  clearSessionInterrupted,
-  handleSessionErrorEvent,
-  hasRecentSessionInterrupt,
-  isRerouteAbortInFlight,
-  markSessionInterrupted,
-  rerouteRetryingTurnToModel,
-  stopSessionTask,
-  stopSessionToolCommand,
-} from "./session-task-control";
+import { abortChildSubagentSessions, applyOptimisticFailedTailRetry, canResumeReadOnlyFailedCycle, clearSessionInterrupted, handleSessionErrorEvent, hasRecentSessionInterrupt, isRerouteAbortInFlight, markSessionInterrupted, rerouteRetryingTurnToModel, stopSessionTask, stopSessionToolCommand } from "./session-task-control";
 
-export {
-  abortChildSubagentSessions,
-  clearSessionInterrupted,
-  handleSessionErrorEvent,
-  isRerouteAbortInFlight,
-  markSessionInterrupted,
-  rerouteRetryingTurnToModel,
-  stopSessionTask,
-  stopSessionToolCommand,
-};
+export { abortChildSubagentSessions, clearSessionInterrupted, handleSessionErrorEvent, isRerouteAbortInFlight, markSessionInterrupted, rerouteRetryingTurnToModel, stopSessionTask, stopSessionToolCommand };
 
 export async function resumePausedSession(
   sessionID?: string | null,
@@ -90,6 +63,7 @@ export async function dispatchSessionPrompt(
   targetSessionID?: string | null,
   options?: {
     agent?: string;
+    subagent?: string;
     model?: { providerID: string; modelID: string };
     effort?: ReasoningEffort;
     fastMode?: boolean;
@@ -133,6 +107,7 @@ export async function dispatchSessionPrompt(
   const editingQueued = !options?.forceImmediate && id ? getEditingQueuedPrompt(id) : undefined;
   if (options?.clientRequestId && editingQueued) throw new Error(t("timeline.requestAwaitingConfirmation"));
   const effectiveAgent = options?.agent || editingQueued?.item.agent || config.agent;
+  const effectiveSubagent = normalizeAgentID(options?.subagent) || undefined;
   const agentDedicatedModelKey = workspace.globalConfig?.agent?.[effectiveAgent]?.model;
   const agentDedicatedModel =
     !options?.model && typeof agentDedicatedModelKey === "string" && agentDedicatedModelKey
@@ -232,6 +207,7 @@ export async function dispatchSessionPrompt(
     if (options?.clientRequestId) throw new Error(t("timeline.requestAwaitingConfirmation"));
     const queueOpts = {
       agent: effectiveAgent,
+      ...(effectiveSubagent ? { subagent: effectiveSubagent } : {}),
       model: resolvedOrch ? chosenModel : effectiveModel,
       effort,
       fastMode: requestedFastMode || undefined,
@@ -320,14 +296,17 @@ export async function dispatchSessionPrompt(
             filename: att.filename,
             url: att.url,
           }));
-          if (promptText || effectiveSkill || optimisticParts.length === 0) {
+          if (promptText || effectiveSkill || effectiveSubagent || optimisticParts.length === 0) {
+            const optimisticMeta: Record<string, unknown> = {};
+            if (effectiveSkill) optimisticMeta.hoxiSkill = { ...effectiveSkill };
+            if (effectiveSubagent) optimisticMeta.hoxiSubagent = { id: effectiveSubagent };
             optimisticParts.push({
               id: `prt_${now}`,
               sessionID,
               messageID: optimisticMsgID,
               type: "text",
               text: promptText,
-              ...(effectiveSkill ? { metadata: { hoxiSkill: { ...effectiveSkill } } } : {}),
+              ...(Object.keys(optimisticMeta).length > 0 ? { metadata: optimisticMeta } : {}),
             });
           }
           priorTailID = list[list.length - 1]?.info.id;
@@ -365,6 +344,7 @@ export async function dispatchSessionPrompt(
       onSessionCreated: (createdID) => {
         if (isSessionDeleted(createdID)) return;
         transferDraftComposerSkill(createdID, requestedDir);
+        transferDraftComposerSubagent(createdID, requestedDir);
         stageOptimisticTurn(createdID);
       },
     });
@@ -425,6 +405,7 @@ export async function dispatchSessionPrompt(
         target: effectiveModel,
         promptText,
         agent: effectiveAgent,
+        ...(effectiveSubagent ? { subagent: effectiveSubagent } : {}),
         effort: effort || undefined,
         fastMode: fastMode || undefined,
         attachments,
@@ -447,6 +428,7 @@ export async function dispatchSessionPrompt(
       const delivery = await sendRecoverablePrompt(id, promptText, {
         clientRequestId: options?.clientRequestId,
         agent: effectiveAgent,
+        ...(effectiveSubagent ? { subagent: effectiveSubagent } : {}),
         model: effectiveModel,
         ...(resolvedOrch ? { orchestrator: resolvedOrch.orchestrator } : {}),
         ...(effectiveImageOptions ? { imageOptions: effectiveImageOptions } : {}),
@@ -626,6 +608,7 @@ export async function retryLastUserPrompt(sessionID?: string | null): Promise<vo
           url: p.url,
         }));
       const skillSelection = extractUserTurnSkillSelection(turns[i].parts) ?? undefined;
+      const delegatedSubagent = extractUserTurnSubagent(turns[i].parts)?.id;
       if (text || attachments.length > 0 || skillSelection) {
         const tail = turns[turns.length - 1];
         const replaceFailedTail = Boolean(
@@ -639,12 +622,14 @@ export async function retryLastUserPrompt(sessionID?: string | null): Promise<vo
           !replaceFailedTail &&
             attachments.length === 0 &&
             !skillSelection &&
+            !delegatedSubagent &&
             resolveSessionTargetRuntime(id, sessionAIConfig(id).model?.providerID) === "native" &&
             canResumeReadOnlyFailedCycle(turns, i)
         );
         await dispatchSessionPrompt(text, id, {
           attachments,
           skillSelection,
+          ...(delegatedSubagent ? { subagent: delegatedSubagent } : {}),
           continueTask: true,
           replaceFailedTail,
           resumeFailedTail,
@@ -666,6 +651,7 @@ export async function sendQueuedPromptNow(sessionID: string, itemID: string): Pr
   try {
     await dispatchSessionPrompt(target.text, sessionID, {
       agent: target.agent,
+      ...(target.subagent ? { subagent: target.subagent } : {}),
       model: target.model,
       effort: target.effort,
       fastMode: target.fastMode,
@@ -724,6 +710,7 @@ export async function drainNextQueuedPrompt(sessionID: string): Promise<void> {
     try {
       await dispatchSessionPrompt(next.text, sessionID, {
         agent: next.agent,
+        ...(next.subagent ? { subagent: next.subagent } : {}),
         model: next.model,
         effort: next.effort,
         fastMode: next.fastMode,

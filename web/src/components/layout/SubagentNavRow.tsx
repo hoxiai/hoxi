@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { Bot, ShieldAlert, Square } from "lucide-solid";
 import {
+  resolveSessionDelegatedAgent,
   resolveSubagentTitle,
   stripSubagentTitleSuffix,
   setWorkspace,
@@ -9,6 +10,7 @@ import {
 import { stopSessionTask } from "../../store/workspace-session-messages";
 import type { SessionInfo } from "../../services/sse-types";
 import { ArcSpinner, Spinner } from "../icons";
+import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import { t } from "../../i18n";
 import { badgeFor } from "./left-nav-helpers";
 import {
@@ -67,6 +69,8 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
 
   const timeText = () => formatSessionNavTime(finishedTimestamp(), props.nowTick);
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
+
+  const delegatedAgent = createMemo(() => resolveSessionDelegatedAgent(props.session.id));
 
   const displayTitle = createMemo(
     () =>
@@ -141,6 +145,12 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
                 : "text-[var(--text-faint)]"
             }`}
           />
+        </Show>
+
+        <Show when={delegatedAgent()}>
+          {(agentID) => (
+            <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" class="max-w-[92px]" />
+          )}
         </Show>
 
         <span

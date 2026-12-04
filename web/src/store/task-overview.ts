@@ -12,6 +12,7 @@ import {
   type ConvoyTaskStatus,
 } from "./orchestration";
 import { isSessionBusy } from "./session-query";
+import { resolveSessionDelegatedAgent } from "./subagent-config";
 import { collectChildSubagentSessionIDs, resolveParentSessionID } from "./subagent-sessions";
 import {
   collectTaskCycleTurns,
@@ -30,6 +31,8 @@ export interface TaskOverviewNode {
   kind: TaskNodeKind;
   title: string;
   status: TaskNodeStatus;
+  /** Optional delegated agent/subagent profile ID (`@review`, `@explore`, etc.). */
+  agent?: string;
   detail?: string;
   sessionID?: string;
   dependsOn?: string[];
@@ -139,18 +142,22 @@ function convoyPlanNode(plan: ConvoyPlan): TaskOverviewNode {
     kind: "convoy",
     title: plan.title,
     status: plan.status,
-    children: plan.tasks.map((task) => ({
-      id: `convoy:${plan.id}:${task.id}`,
-      kind: "convoy",
-      title: formatConvoyTaskTitle(task, 120),
-      status: task.status,
-      detail: task.id,
-      sessionID: task.sessionID,
-      // A retry starts a new attempt; do not apply the old attempt's dismissal.
-      dismissalKey: JSON.stringify([plan.id, task.id, task.sessionID ?? "", task.endedAt ?? 0]),
-      dependsOn: task.dependsOn,
-      children: [],
-    })),
+    children: plan.tasks.map((task) => {
+      const taskAgent = task.agent?.trim() || resolveSessionDelegatedAgent(task.sessionID);
+      return {
+        id: `convoy:${plan.id}:${task.id}`,
+        kind: "convoy",
+        title: formatConvoyTaskTitle(task, 120),
+        status: task.status,
+        ...(taskAgent ? { agent: taskAgent } : {}),
+        detail: task.id,
+        sessionID: task.sessionID,
+        // A retry starts a new attempt; do not apply the old attempt's dismissal.
+        dismissalKey: JSON.stringify([plan.id, task.id, task.sessionID ?? "", task.endedAt ?? 0]),
+        dependsOn: task.dependsOn,
+        children: [],
+      };
+    }),
   };
 }
 
@@ -163,11 +170,13 @@ function subagentNodes(
     if (seen.has(id)) continue;
     seen.add(id);
     const session = workspace.sessions.find((item) => item.id === id);
+    const agent = resolveSessionDelegatedAgent(id);
     const node: TaskOverviewNode = {
       id: `subagent:${id}`,
       kind: "subagent",
       title: session?.title?.trim() || id,
       status: subagentStatus(id),
+      ...(agent ? { agent } : {}),
       detail: id,
       sessionID: id,
       dismissalKey: `subagent:${id}`,

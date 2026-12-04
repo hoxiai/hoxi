@@ -327,6 +327,7 @@ export interface TurnDispatchState {
   target: { providerID: string; modelID: string };
   promptText: string;
   agent?: string;
+  subagent?: string;
   effort?: ReasoningEffort;
   fastMode?: boolean;
   attachments?: Array<{ type: "file"; mime: string; filename?: string; url: string }>;

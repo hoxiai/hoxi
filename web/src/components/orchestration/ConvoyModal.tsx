@@ -2,57 +2,29 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { Presence } from "../motion/Presence";
 import {
-  CheckCircle2,
-  ExternalLink,
-  GitMerge,
-  LoaderCircle,
-  MessageSquareShare,
-  MinusCircle,
-  Play,
-  Plus,
-  RotateCcw,
-  Sparkles,
-  Square,
-  Trash2,
-  Workflow,
-  X,
-  XCircle,
+  CheckCircle2, ExternalLink, GitMerge, LoaderCircle, MessageSquareShare, Play, Plus,
+  RotateCcw, Sparkles, Square, Trash2, Workflow, X,
 } from "lucide-solid";
 import { locale, t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
-import { ConvoyFinalizeBadge, ConvoyNoticeBanner } from "../timeline/inline-subtask-rows";
 import {
-  buildConvoyCompletionSummaryPrompt,
-  buildConvoyConflictResolutionPrompt,
-  cancelConvoyPlan,
-  createConvoyHistoryLoader,
-  createConvoyPlan,
-  draftConvoyPlan,
-  errorMessageOf,
-  fetchConvoyPlan,
-  formatConvoyElapsed,
-  formatConvoyTaskTitle,
-  getCachedConvoyPlan,
-  isConvoyPlanSettled,
-  mergeConvoyPlan,
-  recordSessionConvoyPlan,
-  resolveConvoyModelForSession,
-  retryConvoyPlan,
-  selectSession,
-  sortConvoyTasksForMonitor,
-  submitSessionPrompt,
-  summarizeConvoyPlanCounts,
-  workspace,
-  type ConvoyPlan,
-  type ConvoyTaskSpec,
-  type ConvoyTaskState,
-  type ConvoyTaskStatus,
+  ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, PlanProgressBar,
+} from "../timeline/inline-subtask-rows";
+import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
+import {
+  buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, cancelConvoyPlan,
+  createConvoyHistoryLoader, createConvoyPlan, draftConvoyPlan, errorMessageOf, fetchConvoyPlan,
+  formatConvoyElapsed, formatConvoyTaskTitle, getCachedConvoyPlan, isConvoyPlanSettled,
+  listDelegatableSubagents, mergeConvoyPlan, recordSessionConvoyPlan, resolveConvoyModelForSession,
+  resolveSessionDelegatedAgent, retryConvoyPlan, selectSession, sessionRuntimeForID,
+  sortConvoyTasksForMonitor, submitSessionPrompt, summarizeConvoyPlanCounts, workspace,
+  type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState, type ConvoyTaskStatus,
 } from "../../store/workspace";
 
-type DraftTask = { id: string; title: string; prompt: string; depends: string };
+type DraftTask = { id: string; title: string; prompt: string; agent: string; depends: string };
 
 function newTask(index: number): DraftTask {
-  return { id: `task-${index}`, title: "", prompt: "", depends: "" };
+  return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "" };
 }
 
 function parseDependencies(value: string): string[] {
@@ -74,31 +46,6 @@ const statusColor: Record<string, string> = {
   blocked: "text-[var(--danger-text)]",
   cancelled: "text-[var(--text-muted)]",
 };
-
-function StatusIcon(props: { status: ConvoyTaskStatus }) {
-  return (
-    <Show
-      when={props.status === "running"}
-      fallback={
-        <Show
-          when={props.status === "succeeded"}
-          fallback={
-            <Show
-              when={props.status === "failed" || props.status === "blocked"}
-              fallback={<MinusCircle size={13} class={statusColor[props.status]} />}
-            >
-              <XCircle size={13} class={statusColor[props.status]} />
-            </Show>
-          }
-        >
-          <CheckCircle2 size={13} class={statusColor[props.status]} />
-        </Show>
-      }
-    >
-      <LoaderCircle size={13} class="animate-spin text-[var(--accent-primary)]" />
-    </Show>
-  );
-}
 
 export default function ConvoyModal(props: {
   open: boolean;
@@ -124,6 +71,13 @@ export default function ConvoyModal(props: {
   let draftGeneration = 0;
   const historyLoader = createConvoyHistoryLoader();
   onCleanup(() => historyLoader.invalidate());
+
+  const delegatableAgents = createMemo(() =>
+    listDelegatableSubagents({
+      runtime: sessionRuntimeForID(workspace.activeSessionID),
+      includeHidden: true,
+    })
+  );
 
   const updateTask = (index: number, patch: Partial<DraftTask>) => {
     setTasks((current) => current.map((task, i) => (i === index ? { ...task, ...patch } : task)));
@@ -298,6 +252,7 @@ export default function ConvoyModal(props: {
               id: task.id,
               title: task.title ?? "",
               prompt: task.prompt,
+              agent: task.agent ?? "",
               depends: (task.dependsOn ?? []).join(", "),
             }))
           : [newTask(1)]
@@ -318,6 +273,7 @@ export default function ConvoyModal(props: {
     for (const task of tasks()) {
       const id = task.id.trim();
       const taskTitle = task.title.replace(/\s+/g, " ").trim();
+      const taskAgent = task.agent.trim().replace(/^@+/, "");
       const prompt = task.prompt.trim();
       if (!id || !prompt || ids.has(id)) {
         setError(t("timeline.convoyInvalidTasks"));
@@ -329,6 +285,7 @@ export default function ConvoyModal(props: {
         id,
         ...(taskTitle ? { title: taskTitle } : {}),
         prompt,
+        ...(taskAgent ? { agent: taskAgent } : {}),
         ...(dependsOn.length ? { dependsOn } : {}),
       });
     }
@@ -469,7 +426,7 @@ export default function ConvoyModal(props: {
                             onClick={() => setPlan(item)}
                             class="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--bg-hover)] cursor-pointer"
                           >
-                            <StatusIcon status={item.status} />
+                            <ConvoyStatusIcon status={item.status} />
                             <span class="min-w-0 flex-1 truncate text-[var(--text-primary)]">{item.title}</span>
                             <span class={`shrink-0 text-[11px] ${statusColor[item.status]}`}>{statusLabel(item.status)}</span>
                           </button>
@@ -531,6 +488,27 @@ export default function ConvoyModal(props: {
                           placeholder={t("timeline.convoyTaskTitlePlaceholder")}
                           class="min-w-[140px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
+                        <Show when={delegatableAgents().length > 0 || task.agent.trim()}>
+                          <select
+                            value={task.agent}
+                            onChange={(event) => updateTask(index(), { agent: event.currentTarget.value })}
+                            title={t("timeline.subtaskAgentLabel")}
+                            class="max-w-[140px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] cursor-pointer"
+                          >
+                            <option value="">{t("timeline.subtaskAgentDefault", { mode: "build" })}</option>
+                            <Show
+                              when={
+                                task.agent.trim() &&
+                                !delegatableAgents().some((opt) => opt.id === task.agent.trim())
+                              }
+                            >
+                              <option value={task.agent.trim()}>@{task.agent.trim()}</option>
+                            </Show>
+                            <For each={delegatableAgents()}>
+                              {(opt) => <option value={opt.id}>@{opt.id}</option>}
+                            </For>
+                          </select>
+                        </Show>
                         <input
                           value={task.depends}
                           onInput={(event) => updateTask(index(), { depends: event.currentTarget.value })}
@@ -602,26 +580,7 @@ export default function ConvoyModal(props: {
               </div>
             }
           >
-            <div class="flex h-[2.5px] w-full overflow-hidden bg-[var(--border-subtle)]/75">
-              <Show when={liveCounts().succeeded > 0}>
-                <div
-                  class="bg-[var(--ok-text)] transition-[width] duration-300"
-                  style={{ width: `${(liveCounts().succeeded / Math.max(1, liveCounts().total)) * 100}%` }}
-                />
-              </Show>
-              <Show when={liveCounts().attention > 0}>
-                <div
-                  class="bg-[var(--danger-text)] transition-[width] duration-300"
-                  style={{ width: `${(liveCounts().attention / Math.max(1, liveCounts().total)) * 100}%` }}
-                />
-              </Show>
-              <Show when={liveCounts().running > 0}>
-                <div
-                  class="bg-[var(--accent-primary)] animate-pulse transition-[width] duration-300"
-                  style={{ width: `${(liveCounts().running / Math.max(1, liveCounts().total)) * 100}%` }}
-                />
-              </Show>
-            </div>
+            <PlanProgressBar counts={liveCounts()} />
             <div class="max-h-[60vh] overflow-y-auto p-3">
               <div class="mb-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-[var(--text-muted)]">
                 <p class="min-w-0 flex-1">
@@ -652,7 +611,12 @@ export default function ConvoyModal(props: {
                             }`}
                           >
                             <div class="flex items-center gap-2 text-[12px]">
-                              <StatusIcon status={current().status} />
+                              <ConvoyStatusIcon status={current().status} />
+                              <Show when={current().agent?.trim() || resolveSessionDelegatedAgent(current().sessionID)}>
+                                {(agentID) => (
+                                  <DelegatedAgentBadge agent={agentID()} size="xs" tone="violet" />
+                                )}
+                              </Show>
                               <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
                                 {formatConvoyTaskTitle(current(), 92)}
                               </span>

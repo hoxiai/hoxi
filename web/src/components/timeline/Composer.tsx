@@ -1,39 +1,16 @@
 // web/src/components/timeline/Composer.tsx
 import { batch, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup, Show, Suspense } from "solid-js";
 import {
-  appSettings,
-  bindComposerQueuedEditBridge,
-  cancelQueuedEditInComposer,
-  canSteerSession,
-  defaultWorkspaceDir,
-  drainNextQueuedPrompt,
-  errorMessageOf,
-  expandContextMentions,
-  forkFromMessage,
-  getComposerSkill,
-  getComposerSkillNotice,
-  hasAsyncContextMentions,
-  hasEditingQueuedPrompt,
-  isPureLocalSlashCommand,
-  isSessionBusy,
-  isSessionDeleted,
-  loadSkillDetail,
-  loadSkillsCatalog,
-  removeReviewComment,
-  resolveEffectiveSandboxMode,
-  selectComposerSkill,
-  sessionDirectory,
-  sessionNeedsModelSelection,
-  sessionRuntimeForID,
-  setComposerSkillNotice,
-  setWorkspace,
-  spawnBackgroundSubtask,
-  stopSessionTask,
-  submitSessionPrompt,
-  switchActiveSessionEngine,
-  switchActiveSessionSandboxMode,
-  switchWorkspace,
-  workspace,
+  appSettings, bindComposerQueuedEditBridge, cancelQueuedEditInComposer, canSteerSession,
+  defaultWorkspaceDir, drainNextQueuedPrompt, effectiveSessionRuntimeForModel, errorMessageOf, expandContextMentions,
+  forkFromMessage, getComposerSkill, getComposerSkillNotice, getComposerSubagent,
+  hasAsyncContextMentions, hasEditingQueuedPrompt, isPureLocalSlashCommand, isSessionBusy,
+  isSessionDeleted, listDelegatableSubagents, loadSkillDetail, loadSkillsCatalog,
+  openSettingsModal, removeReviewComment, resolveEffectiveSandboxMode, selectComposerSkill,
+  selectComposerSubagent, sessionAIConfig, sessionDirectory, sessionNeedsModelSelection,
+  sessionRuntimeForID, setComposerSkillNotice, setWorkspace, spawnBackgroundSubtask,
+  stopSessionTask, submitSessionPrompt,
+  switchActiveSessionEngine, switchActiveSessionSandboxMode, switchWorkspace, workspace,
 } from "../../store/workspace";
 import ComposerShelf from "./ComposerShelf";
 import SessionGoalBar from "./SessionGoalBar";
@@ -140,6 +117,22 @@ export default function Composer() {
   });
   const selectedSkill = createMemo(() => getComposerSkill(sessionID()));
   const skillNotice = createMemo(() => getComposerSkillNotice(sessionID()));
+  const delegatedSubagentEntry = createMemo(() => {
+    const sid = sessionID();
+    const id = getComposerSubagent(sid);
+    if (!id) return null;
+    const aiCfg = sessionAIConfig(sid);
+    return listDelegatableSubagents({
+      primaryMode: aiCfg.agent || "build",
+      runtime: effectiveSessionRuntimeForModel(sid, aiCfg.model),
+      includeHidden: true,
+    }).find((item) => item.id.toLowerCase() === id.toLowerCase()) ?? null;
+  });
+  const selectedSubagent = () => delegatedSubagentEntry()?.id ?? null;
+  const selectedSubagentMeta = () => {
+    const entry = delegatedSubagentEntry();
+    return entry ? { readOnly: entry.readOnly, model: entry.model || undefined } : null;
+  };
   const openSkillsBrowser = (inspectKey?: string) => {
     const sid = sessionID();
     const dir = sessionDirectory(sid) || workspace.rootDir || "";
@@ -240,6 +233,7 @@ export default function Composer() {
     getContexts: () => contextAttach.contexts(), replaceContexts: (items) => contextAttach.replaceContexts(items),
     extractContextsFromText: (raw, append) => contextAttach.extractFromPromptText(raw, append),
     getSelectedSkill: () => selectedSkill() ?? null, selectSkill: (id, skill, dir) => selectComposerSkill(id, skill, undefined, dir),
+    getSelectedSubagent: () => selectedSubagent() ?? null, selectSubagent: (id, sub, dir) => selectComposerSubagent(id, sub, dir),
     resetHistoryCursor: () => promptHistory.resetHistoryCursor(),
     focusEnd: (len) => requestAnimationFrame(() => { adjustHeight(); textareaRef?.focus(); textareaRef?.setSelectionRange(len, len); }),
     onDrain: (sid) => void drainNextQueuedPrompt(sid),
@@ -256,10 +250,14 @@ export default function Composer() {
       if (isWorkSurface()) return;
       const detail = (ev as CustomEvent<{
         text?: string; contexts?: ContextEnvelope[]; appendContexts?: boolean;
-        skill?: { key: string; name: string } | null; send?: boolean;
+        skill?: { key: string; name: string } | null; subagent?: string | null; send?: boolean;
       }>).detail;
       if (!detail) return;
       if (detail.skill !== undefined) selectComposerSkill(sessionID(), detail.skill);
+      if (detail.subagent !== undefined) {
+        selectComposerSubagent(sessionID(), detail.subagent);
+        requestAnimationFrame(() => textareaRef?.focus());
+      }
       const hasExplicitContexts = Boolean(detail.contexts && detail.contexts.length > 0);
       if (hasExplicitContexts && detail.contexts) contextAttach.addContexts(detail.contexts, detail.appendContexts !== false);
       const keepExistingDraft = hasExplicitContexts && detail.appendContexts !== false && text().trim().length > 0;
@@ -356,6 +354,7 @@ export default function Composer() {
     const hasReviews = reviewComments().length > 0;
     const attachments = imgAttach.toPromptAttachments();
     const currentSkill = selectedSkill() ? { ...selectedSkill()! } : undefined;
+    const currentSubagent = selectedSubagent() || undefined;
     if ((!withPastes.trim() && !hasReviews && attachments.length === 0 && !currentSkill) || sending() || switchingSandbox()) return;
     setEnhanceState(null);
     setEnhanceError(null);
@@ -368,6 +367,7 @@ export default function Composer() {
       pastes: pasteCollapse.pastes(),
       contexts: contextAttach.contexts(),
       skill: currentSkill,
+      subagent: currentSubagent,
     };
 
     if (text().trim()) {
@@ -396,6 +396,7 @@ export default function Composer() {
       draftSync.clearCurrentDraft(draftSessionID, draftDirectory);
       if (targetSessionID && targetSessionID !== draftSessionID) {
         selectComposerSkill(targetSessionID, null, undefined, draftDirectory);
+        selectComposerSubagent(targetSessionID, null, draftDirectory);
         setComposerSkillNotice(targetSessionID, null, draftDirectory);
         draftSync.clearCurrentDraft(targetSessionID, draftDirectory);
       }
@@ -418,6 +419,7 @@ export default function Composer() {
         directory: draftDirectory,
         attachments,
         skillSelection: currentSkill,
+        ...(currentSubagent ? { subagent: currentSubagent } : {}),
         onTurnStaged: clearComposerInput,
         ...(shouldSteerNow ? { forceImmediate: true } : {}),
       };
@@ -447,6 +449,9 @@ export default function Composer() {
       const errMsg = errorMessageOf(err, t("common.error"));
       if (draft.skill && !getComposerSkill(restoreID, draftDirectory)) {
         selectComposerSkill(restoreID, draft.skill, undefined, draftDirectory);
+      }
+      if (draft.subagent && !getComposerSubagent(restoreID, draftDirectory)) {
+        selectComposerSubagent(restoreID, draft.subagent, draftDirectory);
       }
       draftSync.restoreFailedDraft(draft, restoreID, draftDirectory, errMsg);
     } finally {
@@ -530,17 +535,20 @@ export default function Composer() {
     const prevText = text();
     const prevPastes = pasteCollapse.pastes();
     const prevContexts = contextAttach.contexts();
+    const prevSubagent = selectedSubagent();
     setSpawningSubtask(true);
     setText("");
     pasteCollapse.clearPastes();
     contextAttach.clearContexts();
+    selectComposerSubagent(draftSessionID, null, draftDirectory);
     draftSync.clearCurrentDraft(draftSessionID, draftDirectory);
     ac.reset();
     if (textareaRef) textareaRef.style.height = "48px";
     try {
       const payload = await resolveContextMentionsForSend(raw, draftSessionID);
-      await spawnBackgroundSubtask(payload, draftSessionID, draftDirectory);
+      await spawnBackgroundSubtask(payload, draftSessionID, draftDirectory, prevSubagent);
     } catch (err) {
+      if (prevSubagent) selectComposerSubagent(draftSessionID, prevSubagent, draftDirectory);
       draftSync.restoreFailedDraft(
         { text: prevText, images: [], pastes: prevPastes, contexts: prevContexts },
         draftSessionID,
@@ -647,6 +655,10 @@ export default function Composer() {
             onDismissSkillNotice={() => setComposerSkillNotice(sessionID(), null)}
             onRemoveSkill={() => selectComposerSkill(sessionID(), null)}
             onInspectSkill={(sk) => openSkillsBrowser(sk.key)}
+            selectedSubagent={selectedSubagent()}
+            selectedSubagentMeta={selectedSubagentMeta()}
+            onRemoveSubagent={() => selectComposerSubagent(sessionID(), null)}
+            onOpenSubagents={() => openSettingsModal("subagents")}
             onRemoveImage={(id) => imgAttach.removeImage(id)}
             onUpdatePaste={(id, content) => pasteCollapse.updatePaste(id, content)}
             onRemovePaste={(id) => pasteCollapse.removePaste(id)}

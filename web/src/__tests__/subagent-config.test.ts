@@ -5,13 +5,32 @@ import { setWorkspace, workspace } from "../store/workspace";
 import {
   buildDelegationTaskValue,
   effectiveAllowedSubagents,
+  evalTaskPolicyDecision,
+  extractUserTurnSubagent,
+  forgetComposerSubagents,
+  getComposerSubagent,
   isReservedAgentID,
+  legacySubagentModel,
+  listDelegatableSubagents,
+  migrateRootlessComposerSubagent,
   readDelegationPolicy,
   readGlobalTaskPolicy,
   readSubagents,
   refreshSubagentCatalog,
-  legacySubagentModel,
+  resolveSessionDelegatedAgent,
+  selectComposerSubagent,
+  syncEngineSubagentsFromAgentList,
+  transferDraftComposerSubagent,
 } from "../store/subagent-config";
+import {
+  beginComposerDraftEdit,
+  editQueuedPrompt,
+  enqueueSessionPrompt,
+  flushEditingQueuedPromptToQueue,
+  forgetPromptQueueState,
+} from "../store/prompt-queue";
+import { parseSubtaskPlanBlock } from "../store/orchestration";
+import { buildMentionSuggestions } from "../components/timeline/composer-autocomplete";
 
 const config = {
   permission: { task: "ask" },
@@ -136,6 +155,221 @@ describe("subagent config", () => {
       );
     } finally {
       setWorkspace("agents", prevAgents);
+    }
+  });
+
+  it("filters delegatable subagents by runtime, disabled, hidden, policy, and plan readOnly", () => {
+    // External CLI runtimes cannot delegate subagents.
+    assertDeepEqual(
+      listDelegatableSubagents({ runtime: "claude-code", config }),
+      []
+    );
+    // In build mode with allowlist [reviewer], hidden reviewer is omitted by default
+    // unless includeHidden is true.
+    assertDeepEqual(
+      listDelegatableSubagents({ primaryMode: "build", runtime: "native", config }).map((e) => e.id),
+      []
+    );
+    assertDeepEqual(
+      listDelegatableSubagents({
+        primaryMode: "build",
+        runtime: "native",
+        includeHidden: true,
+        config,
+      }).map((e) => e.id),
+      ["reviewer"]
+    );
+    // In debug mode (inherit policy), disabled scout & hidden reviewer are excluded.
+    assertDeepEqual(
+      listDelegatableSubagents({ primaryMode: "debug", runtime: "native", config }).map((e) => e.id),
+      ["general", "explore", "review"]
+    );
+    // In plan mode with allow policy, returned subagents reflect readOnly: true.
+    const planAllowed = listDelegatableSubagents({
+      primaryMode: "plan",
+      runtime: "native",
+      config: { agent: { general: { mode: "subagent" } } },
+    });
+    const generalInPlan = planAllowed.find((e) => e.id === "general");
+    assertEqual(generalInPlan?.readOnly, true, "plan mode subagents must display readOnly");
+  });
+
+  it("tracks source provenance (builtin, global, project) from engine list and config", () => {
+    try {
+      syncEngineSubagentsFromAgentList([
+        { name: "review", mode: "subagent", builtIn: true, readOnly: true, description: "Builtin review" },
+        { name: "project-sec", mode: "subagent", readOnly: true, model: "openai/gpt-5.4-mini", description: "Project sec" },
+      ]);
+      const list = readSubagents({
+        agent: {
+          "global-qa": { mode: "subagent", description: "Global QA" },
+        },
+      });
+      assertEqual(list.find((e) => e.id === "review")?.source, "builtin");
+      assertEqual(list.find((e) => e.id === "global-qa")?.source, "global");
+      const proj = list.find((e) => e.id === "project-sec");
+      assertEqual(proj?.source, "project");
+      assertEqual(proj?.model, "openai/gpt-5.4-mini");
+    } finally {
+      syncEngineSubagentsFromAgentList([]);
+    }
+  });
+
+  it("manages per-session Composer delegated subagent state with draft transfer and cleanup", () => {
+    selectComposerSubagent(null, "@review", "/repo");
+    assertEqual(getComposerSubagent(null, "/repo"), "review");
+    transferDraftComposerSubagent("ses_del_1", "/repo");
+    assertEqual(getComposerSubagent(null, "/repo"), null);
+    assertEqual(getComposerSubagent("ses_del_1"), "review");
+    forgetComposerSubagents(["ses_del_1"]);
+    assertEqual(getComposerSubagent("ses_del_1"), null);
+  });
+
+  it("extracts user turn hoxiSubagent metadata and resolves session delegated agent", () => {
+    const sub = extractUserTurnSubagent([
+      {
+        id: "prt_1",
+        sessionID: "ses_1",
+        messageID: "msg_1",
+        type: "text",
+        text: "Audit auth",
+        metadata: { hoxiSubagent: { id: "review", readOnly: true, model: "openai/gpt-5.4-mini" } },
+      } as any,
+    ]);
+    assertDeepEqual(sub, { id: "review", readOnly: true, model: "openai/gpt-5.4-mini" });
+
+    const prevSessions = workspace.sessions;
+    try {
+      setWorkspace("sessions", [
+        {
+          id: "ses_child_rev",
+          title: "Review diff",
+          agent: "review",
+          time: { created: 1, updated: 1 },
+        },
+      ]);
+      assertEqual(resolveSessionDelegatedAgent("ses_child_rev"), "review");
+    } finally {
+      setWorkspace("sessions", prevSessions);
+    }
+  });
+
+  it("groups @ mention suggestions as subagent -> context -> file and ranks exact ID first", () => {
+    const items = buildMentionSuggestions({
+      query: "rev",
+      subagents: [
+        {
+          id: "code-reviewer",
+          builtin: false,
+          source: "global",
+          description: "Reviews code",
+          mode: "subagent",
+          model: "",
+          steps: 0,
+          hidden: false,
+          disabled: false,
+          readOnly: true,
+          prompt: "",
+        },
+        {
+          id: "review",
+          builtin: true,
+          source: "builtin",
+          description: "Read-only diff review",
+          mode: "subagent",
+          model: "",
+          steps: 0,
+          hidden: false,
+          disabled: false,
+          readOnly: true,
+          prompt: "",
+        },
+      ],
+      contextItems: [{ type: "context", label: "@changes", insertText: "@changes " }],
+      files: ["src/review.ts"],
+    });
+    assertDeepEqual(
+      items.map((i) => `${i.type}:${i.label}`),
+      ["subagent:@review", "subagent:@code-reviewer", "context:@changes", "file:src/review.ts"]
+    );
+  });
+
+  it("preserves and sanitizes optional per-task agent in parseSubtaskPlanBlock", () => {
+    const parsed = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Parallel audit",
+        concurrency: 2,
+        tasks: [
+          { id: "t1", title: "Audit", agent: "@review", prompt: "Audit auth" },
+          { id: "t2", title: "Invalid", agent: "../bad", prompt: "Should drop bad agent" },
+        ],
+      })
+    );
+    assertEqual(parsed?.tasks[0].agent, "review");
+    assertEqual(parsed?.tasks[1].agent, undefined);
+  });
+
+  it("evaluates wildcard and denylist permission.task maps consistently with backend", () => {
+    const wildcardConfig = {
+      permission: { task: { "*": "allow", "sec-*": "deny", "sec-review": "allow" } },
+      agent: {
+        "sec-audit": { mode: "subagent" },
+        "sec-review": { mode: "subagent" },
+        build: { mode: "primary", permission: { task: { "*": "allow", general: "deny" } } },
+      },
+    };
+    assertEqual(evalTaskPolicyDecision("build", "general", wildcardConfig), "deny");
+    assertEqual(evalTaskPolicyDecision("build", "review", wildcardConfig), "allow");
+    assertEqual(evalTaskPolicyDecision("debug", "sec-audit", wildcardConfig), "deny");
+    assertEqual(evalTaskPolicyDecision("debug", "sec-review", wildcardConfig), "allow");
+    assertDeepEqual(
+      effectiveAllowedSubagents("build", ["general", "explore", "review"], wildcardConfig),
+      ["explore", "review"]
+    );
+    assertDeepEqual(
+      effectiveAllowedSubagents("debug", ["sec-audit", "sec-review", "review"], wildcardConfig),
+      ["sec-review", "review"]
+    );
+  });
+
+  it("migrates rootless draft composer subagent when first workspace folder is chosen", () => {
+    selectComposerSubagent(null, "review", null);
+    assertEqual(getComposerSubagent(null, null), "review");
+    migrateRootlessComposerSubagent("/workspace/first");
+    assertEqual(getComposerSubagent(null, null), null);
+    assertEqual(getComposerSubagent(null, "/workspace/first"), "review");
+    selectComposerSubagent(null, null, "/workspace/first");
+  });
+
+  it("does not wedge queued-edit flush when text is cleared while a subagent chip remains", () => {
+    const sid = "ses_queue_subagent_test";
+    try {
+      const queued = enqueueSessionPrompt(sid, "Original queued prompt", {
+        subagent: "review",
+      });
+      editQueuedPrompt(sid, queued.id);
+      const draftEdit = workspace.composerDraftEditBySession[sid]!;
+      beginComposerDraftEdit(sid, draftEdit, {
+        text: "",
+        images: [],
+        pastes: [],
+        skillSelection: null,
+        subagent: null,
+      });
+      const restored = flushEditingQueuedPromptToQueue(sid, {
+        text: "   ",
+        attachments: [],
+        skillSelection: undefined,
+        subagent: "review",
+      });
+      assertEqual(restored?.text, "Original queued prompt");
+      assertEqual(restored?.subagent, "review");
+      const after = workspace.queuedPromptsBySession[sid] ?? [];
+      assertEqual(after.length, 1);
+      assertEqual(after[0].text, "Original queued prompt");
+      assertEqual(after[0].subagent, "review");
+    } finally {
+      forgetPromptQueueState([sid]);
     }
   });
 });

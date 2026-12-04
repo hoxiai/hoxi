@@ -11,17 +11,17 @@ import (
 // SessionMetadata exposes only fields that can change independently of history.
 // Transcript, worktree, runtime and revert mutations retain the full Update path.
 type SessionMetadata struct {
-	Title, ProjectID, ProviderID, ModelID, Mode, ExternalID string
-	TitleUpdatedAt                                          int64
-	ArchivedAt                                              int64
-	AutoArchived                                            bool
-	UnarchivedAt                                            int64
-	AwaitingReply                                           bool
-	ContextTurnCount                                        int
-	ContextPending                                          bool
-	ReadOnlyPaths                                           []string
-	WritablePaths                                           []string
-	CLISystemDigests                                        map[string][]string
+	Title, ProjectID, ProviderID, ModelID, Mode, Agent, ExternalID string
+	TitleUpdatedAt                                                 int64
+	ArchivedAt                                                     int64
+	AutoArchived                                                   bool
+	UnarchivedAt                                                   int64
+	AwaitingReply                                                  bool
+	ContextTurnCount                                               int
+	ContextPending                                                 bool
+	ReadOnlyPaths                                                  []string
+	WritablePaths                                                  []string
+	CLISystemDigests                                               map[string][]string
 }
 
 // UpdateMetadata persists small session changes without loading or cloning turns.
@@ -45,13 +45,13 @@ func (s *Store) updateMetadata(id string, touch bool, fn func(*SessionMetadata))
 		rwCopy = append([]string(nil), next.WritablePaths...)
 	}
 	meta := SessionMetadata{Title: next.Title, ProjectID: next.ProjectID, ProviderID: next.ProviderID,
-		ModelID: next.ModelID, Mode: next.Mode, ExternalID: next.ExternalID, TitleUpdatedAt: next.TitleUpdatedAt, ArchivedAt: next.ArchivedAt,
+		ModelID: next.ModelID, Mode: next.Mode, Agent: next.Agent, ExternalID: next.ExternalID, TitleUpdatedAt: next.TitleUpdatedAt, ArchivedAt: next.ArchivedAt,
 		AutoArchived: next.AutoArchived, UnarchivedAt: next.UnarchivedAt,
 		AwaitingReply: next.AwaitingReply, ContextTurnCount: next.ContextTurnCount, ContextPending: next.ContextPending,
 		ReadOnlyPaths: roCopy, WritablePaths: rwCopy, CLISystemDigests: CloneStringSliceMap(next.CLISystemDigests)}
 	fn(&meta)
 	next.Title, next.ProjectID, next.ProviderID = meta.Title, meta.ProjectID, meta.ProviderID
-	next.ModelID, next.Mode, next.ExternalID = meta.ModelID, meta.Mode, meta.ExternalID
+	next.ModelID, next.Mode, next.Agent, next.ExternalID = meta.ModelID, meta.Mode, meta.Agent, meta.ExternalID
 	next.TitleUpdatedAt = meta.TitleUpdatedAt
 	next.ArchivedAt, next.AutoArchived, next.UnarchivedAt = meta.ArchivedAt, meta.AutoArchived, meta.UnarchivedAt
 	next.AwaitingReply, next.ContextPending, next.ContextTurnCount = meta.AwaitingReply, meta.ContextPending, meta.ContextTurnCount

@@ -25,6 +25,7 @@ export interface LiveQueuedEditDraft {
   text: string;
   attachments: QueuedPromptAttachment[];
   skillSelection?: SkillSelection;
+  subagent?: string;
 }
 
 export interface StashedComposerDraft<TImage = any, TPaste = any, TContext = any> {
@@ -33,6 +34,7 @@ export interface StashedComposerDraft<TImage = any, TPaste = any, TContext = any
   pastes: TPaste[];
   contexts?: TContext[];
   skillSelection?: SkillSelection | null;
+  subagent?: string | null;
 }
 
 type QueueDrain = { requested: boolean };
@@ -52,6 +54,7 @@ function cloneQueuedPromptItem(item: QueuedPromptItem): QueuedPromptItem {
     text: item.text,
     createdAt: item.createdAt,
     agent: item.agent,
+    ...(item.subagent ? { subagent: item.subagent } : {}),
     model: item.model ? { ...item.model } : undefined,
     effort: item.effort,
     ...(item.fastMode ? { fastMode: true } : {}),
@@ -103,6 +106,7 @@ export function enqueueSessionPrompt(
   text: string,
   options?: {
     agent?: string;
+    subagent?: string;
     model?: SelectedModel;
     effort?: QueuedPromptItem["effort"];
     fastMode?: boolean;
@@ -114,12 +118,14 @@ export function enqueueSessionPrompt(
   const config = sessionAIConfig(sessionID);
   const model = options?.model || config.model;
   const fastMode = options?.fastMode ?? config.fastMode;
+  const subagent = options?.subagent?.trim();
   const item: QueuedPromptItem = {
     id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     sessionID,
     text,
     createdAt: Date.now(),
     agent: options?.agent || config.agent,
+    ...(subagent ? { subagent } : {}),
     model: model ? { ...model } : undefined,
     effort: options?.effort ?? config.effort,
     ...(fastMode ? { fastMode: true } : {}),
@@ -192,6 +198,7 @@ export function flushEditingQueuedPromptToQueue(
   const nextText = live ? live.text.trim() : "";
   const nextAttachments = live ? live.attachments : [];
   const nextSkill = live ? live.skillSelection : undefined;
+  const nextSubagent = live ? live.subagent?.trim() || undefined : undefined;
   const hasLiveContent =
     Boolean(live) &&
     (nextText.length > 0 || nextAttachments.length > 0 || Boolean(nextSkill));
@@ -202,10 +209,14 @@ export function flushEditingQueuedPromptToQueue(
         text: live!.text,
         attachments: nextAttachments.map((a) => ({ ...a })),
         ...(nextSkill ? { skillSelection: { ...nextSkill } } : {}),
+        ...(nextSubagent ? { subagent: nextSubagent } : {}),
       }
     : base;
   if (hasLiveContent && !nextSkill) {
     delete restored.skillSelection;
+  }
+  if (hasLiveContent && !nextSubagent) {
+    delete restored.subagent;
   }
   restoreQueuedPromptAt(sessionID, restored, entry.index);
   return restored;
@@ -228,6 +239,7 @@ export function commitEditingQueuedPromptToQueue(
   options: {
     text: string;
     agent?: string;
+    subagent?: string;
     model?: SelectedModel;
     effort?: QueuedPromptItem["effort"];
     fastMode?: boolean;
@@ -243,12 +255,14 @@ export function commitEditingQueuedPromptToQueue(
   const model = options.model || entry.item.model || config.model;
   const fastMode = options.fastMode ?? entry.item.fastMode ?? config.fastMode;
   const sys = options.system?.trim() || entry.item.system?.trim();
+  const subagent = options.subagent?.trim();
   const updated: QueuedPromptItem = {
     id: entry.item.id,
     sessionID,
     text: options.text,
     createdAt: entry.item.createdAt,
     agent: options.agent || entry.item.agent || config.agent,
+    ...(subagent ? { subagent } : {}),
     model: model ? { ...model } : undefined,
     effort: options.effort ?? entry.item.effort ?? config.effort,
     ...(fastMode ? { fastMode: true } : {}),
@@ -282,6 +296,7 @@ export function editQueuedPrompt(sessionID: string, itemID: string) {
     text: target.text,
     attachments: target.attachments.map((a) => ({ ...a })),
     skillSelection: target.skillSelection ? { ...target.skillSelection } : undefined,
+    ...(target.subagent ? { subagent: target.subagent } : {}),
     queuedEdit: true,
   });
 }
@@ -299,7 +314,8 @@ export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = an
       currentComposer.images.length > 0 ||
       currentComposer.pastes.length > 0 ||
       (currentComposer.contexts?.length ?? 0) > 0 ||
-      Boolean(currentComposer.skillSelection);
+      Boolean(currentComposer.skillSelection) ||
+      Boolean(currentComposer.subagent);
     if (
       !editing?.switchedFromAnotherQueuedItem &&
       !stashedDraftBySession.has(sessionID) &&
@@ -313,6 +329,7 @@ export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = an
         skillSelection: currentComposer.skillSelection
           ? { ...currentComposer.skillSelection }
           : null,
+        subagent: currentComposer.subagent ?? null,
       });
     }
     if (editing) {
@@ -373,6 +390,12 @@ export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TCon
     skill: SkillSelection | null,
     directory?: string
   ) => void;
+  getSelectedSubagent?: () => string | null;
+  selectSubagent?: (
+    sessionID: string | null,
+    subagent: string | null,
+    directory?: string
+  ) => void;
   resetHistoryCursor: () => void;
   focusEnd: (len: number) => void;
   onDrain: (sessionID: string) => void;
@@ -387,6 +410,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
           text: params.getExpandedText(),
           attachments: params.getPromptAttachments(),
           skillSelection: params.getSelectedSkill() ?? undefined,
+          subagent: params.getSelectedSubagent?.() ?? undefined,
         }
       : null;
   const applyInputs = (
@@ -396,6 +420,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
     pastes: TPaste[],
     contexts: TContext[],
     skill: SkillSelection | null,
+    subagent: string | null,
     directory?: string,
     focus = false
   ) => {
@@ -406,6 +431,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
     params.replaceImages(images);
     params.replaceContexts?.(contexts);
     params.selectSkill(id, skill, directory);
+    params.selectSubagent?.(id, subagent, directory);
     if (focus) params.focusEnd(nextText.length);
   };
   const cancelHandler = (sid: string): boolean => {
@@ -420,6 +446,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         stashed?.pastes ?? [],
         stashed?.contexts ?? [],
         stashed?.skillSelection ?? null,
+        stashed?.subagent ?? null,
         undefined,
         true
       );
@@ -442,6 +469,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         pastes: params.getPastes(),
         contexts: params.getContexts?.() ?? [],
         skillSelection: params.getSelectedSkill(),
+        subagent: params.getSelectedSubagent?.() ?? null,
       });
       params.resetHistoryCursor();
       if (replaceComposer) {
@@ -449,8 +477,10 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         params.replaceImages([]);
         params.replaceContexts?.([]);
         params.selectSkill(id, draft.skillSelection ?? null);
-      } else if (draft.skillSelection) {
-        params.selectSkill(id, draft.skillSelection);
+        params.selectSubagent?.(id, draft.subagent ?? null);
+      } else {
+        if (draft.skillSelection) params.selectSkill(id, draft.skillSelection);
+        if (draft.subagent) params.selectSubagent?.(id, draft.subagent);
       }
       const cleanDraftText = params.extractContextsFromText
         ? params.extractContextsFromText(draft.text || "", !replaceComposer)
@@ -484,11 +514,13 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
           stashed?.pastes ?? [],
           stashed?.contexts ?? [],
           stashed?.skillSelection ?? null,
+          stashed?.subagent ?? null,
           directory,
           false
         );
       } else {
         params.selectSkill(draftSessionID, stashed?.skillSelection ?? null, directory);
+        params.selectSubagent?.(draftSessionID, stashed?.subagent ?? null, directory);
       }
     },
     rollbackStashedOnError: (
@@ -504,6 +536,8 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         params.replaceImages([]);
         params.replaceContexts?.([]);
       }
+      params.selectSkill(restoreID, null);
+      params.selectSubagent?.(restoreID, null);
       return true;
     },
     dispose: () => {

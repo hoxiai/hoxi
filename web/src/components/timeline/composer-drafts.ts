@@ -5,11 +5,14 @@ import {
   drainNextQueuedPrompt,
   flushEditingQueuedPromptToQueue,
   getComposerSkill,
+  getComposerSubagent,
   hasEditingQueuedPrompt,
+  migrateRootlessComposerSubagent,
   normalizeFolderPath,
   parseHoxiContextPrompt,
   popStashedComposerDraft,
   selectComposerSkill,
+  selectComposerSubagent,
   serializeContextEnvelopes,
   workspace,
   type ComposerContextAttachment,
@@ -284,9 +287,11 @@ export function createSessionDraftSync(params: {
         text: params.contextAttach ? params.contextAttach.serializeIntoPrompt(expanded) : expanded,
         attachments: params.imgAttach.toPromptAttachments(),
         skillSelection: getComposerSkill(activeSessionID, activeDir) ?? undefined,
+        subagent: getComposerSubagent(activeSessionID, activeDir) ?? undefined,
       });
       const stashed = popStashedComposerDraft<ImageItem, CollapsedPasteItem>(activeSessionID);
       selectComposerSkill(activeSessionID, stashed?.skillSelection ?? null, undefined, activeDir);
+      selectComposerSubagent(activeSessionID, stashed?.subagent ?? null, activeDir);
       if (stashed && (stashed.text.trim() || stashed.images.length || stashed.pastes.length)) {
         setSessionDraft(activeKey, { text: stashed.text, images: stashed.images, pastes: stashed.pastes, notice: null });
       } else {
@@ -356,6 +361,9 @@ export function createSessionDraftSync(params: {
       ) {
         setSessionDraft(nextKey, sessionDrafts.get(activeKey)!);
         sessionDrafts.delete(activeKey);
+      }
+      if (!justEnabled && !activeSessionID && !activeDir && !nextSessionID && nextDir) {
+        migrateRootlessComposerSubagent(nextDir);
       }
 
       activeKey = nextKey;

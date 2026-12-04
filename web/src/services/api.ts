@@ -516,6 +516,8 @@ export const hoxiAPI = {
     text: string,
     options?: {
       agent?: "build" | "plan" | string;
+      /** Optional single-turn delegated subagent ID (`@review`, `@explore`, etc.). */
+      subagent?: string;
       model?: { providerID: string; modelID: string };
       orchestrator?: import("./provider-api").PromptOrchestrator;
       variant?: string;
@@ -546,6 +548,7 @@ export const hoxiAPI = {
         headers: { "X-Idempotency-Key": clientRequestId },
         body: JSON.stringify({
           agent: options?.agent || "build",
+          ...(options?.subagent?.trim() ? { subagent: options.subagent.trim() } : {}),
           clientRequestId,
           ...(options?.model ? { model: options.model } : {}),
           ...(options?.orchestrator ? { orchestrator: options.orchestrator } : {}),

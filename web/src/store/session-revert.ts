@@ -13,6 +13,7 @@ import { setWorkspace, workspace } from "./workspace-state";
 import { appSettings } from "./settings";
 import { refreshSessionDiff, scheduleRefreshWorktreeStatus } from "./session-diffs";
 import { extractUserTurnSkillSelection } from "./skills";
+import { extractUserTurnSubagent } from "./subagent-config";
 
 export interface PendingRevertRequest {
   sessionID: string;
@@ -116,8 +117,15 @@ export async function revertToHere(
         .filter((p): p is Extract<MessagePart, { type: "file" }> => p.type === "file")
         .map((p) => ({ type: "file" as const, mime: p.mime, filename: p.filename, url: p.url }));
       const skillSelection = extractUserTurnSkillSelection(targetTurn.parts) ?? undefined;
+      const subagent = extractUserTurnSubagent(targetTurn.parts)?.id;
       if (text || attachments.length > 0 || skillSelection) {
-        setWorkspace("composerDraftEditBySession", sessionID, { id: `revert_${messageID}`, text, attachments, skillSelection });
+        setWorkspace("composerDraftEditBySession", sessionID, {
+          id: `revert_${messageID}`,
+          text,
+          attachments,
+          skillSelection,
+          ...(subagent ? { subagent } : {}),
+        });
       }
     }
   }

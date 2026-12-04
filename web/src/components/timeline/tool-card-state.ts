@@ -425,12 +425,20 @@ export function resolveReadLineRange(part: ToolPart): string | undefined {
   return undefined;
 }
 
+export function resolveTaskSubagentType(part: ToolPart): string {
+  const input = resolveToolInput(part);
+  const meta = part.state.metadata as Record<string, unknown> | undefined;
+  const raw =
+    (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
+    (typeof meta?.subagentType === "string" && meta.subagentType.trim()) ||
+    (typeof meta?.subagent_type === "string" && meta.subagent_type.trim()) ||
+    "";
+  return raw.replace(/^@+/, "");
+}
+
 export function resolveToolArgPills(part: ToolPart): string[] {
   const input = resolveToolInput(part);
   const pills: string[] = [];
-  if (typeof input.subagent_type === "string" && input.subagent_type) {
-    pills.push(input.subagent_type);
-  }
   if (typeof input.pattern === "string" && input.pattern && extractTargetFile(part)) {
     pills.push(`pattern=${input.pattern}`);
   }

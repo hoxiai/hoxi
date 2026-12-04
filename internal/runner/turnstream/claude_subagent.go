@@ -35,6 +35,7 @@ func (t *TurnTranslator) startClaudeSubagent(callID, partID string, input map[st
 		Title:   firstString(input["description"], input["subagent_type"], "subagent"),
 		Prompt:  firstString(input["prompt"], input["description"]),
 		ModelID: firstString(input["model"]),
+		Agent:   firstString(input["subagent_type"]),
 	}, now)
 	if part := t.partsByID[partID]; part != nil && part.State != nil {
 		meta := map[string]interface{}{"runner": string(RuntimeClaudeCode), "lastActivityAt": now}

@@ -223,6 +223,7 @@ func (s *Service) normalizeOpenCodePart(rec SessionRecord, part *MessagePart, fi
 			part.Text = part.Text[:idx]
 		}
 		s.applyUserSkillOverride(rec.ID, part)
+		s.applyUserSubagentOverride(rec.ID, part)
 	}
 	return true
 }
@@ -404,7 +405,7 @@ func (s *Service) startOpenCodeTurn(rec SessionRecord, mode, modelID, effort, sy
 		if err == nil || ap.reasoningLoop.hasTriggered() || ap.stall.abortError() != nil || ap.wasRestarting() {
 			s.markContextDelivered(rec.ID)
 			s.reconcileOpenCodePostTurnMessages(rec, ap, user.ID, fileURLByMsgAndName)
-			if _, hasSkill := s.userSkillByMsg.Load(user.ID); hasSkill {
+			if _, hasSkill := s.userSkillByMsg.Load(user.ID); hasSkill || s.hasUserSubagentOverride(user.ID) {
 				hasUserTurn := false
 				if current, ok := s.store.Get(rec.ID); ok {
 					for _, t := range current.Turns {
@@ -665,7 +666,7 @@ func (s *Service) resolveUnmanagedSessionDir(sessionID, requestedDir string) str
 
 // Keep OpenCode's live steering on the backing session; its existing event
 // subscription continues to relay all subsequent tool steps to the same chat.
-func (s *Service) steerOpenCodeTurn(ctx context.Context, rec SessionRecord, mode, modelID, providerID, effort, system, text string, parts []MessagePart, skillSelection *SkillSelection) (int64, string, error) {
+func (s *Service) steerOpenCodeTurn(ctx context.Context, rec SessionRecord, mode, modelID, providerID, effort, system, text string, parts []MessagePart, skillSelection *SkillSelection, delegatedSubagent *ResolvedDelegatedSubagent) (int64, string, error) {
 	providerID, modelID = s.resolveOpenCodeModel(ctx, rec.WorktreePath, providerID, modelID)
 	effort = s.resolveOpenCodeVariant(ctx, rec.WorktreePath, providerID, modelID, effort)
 	s.mu.Lock()
@@ -696,6 +697,10 @@ func (s *Service) steerOpenCodeTurn(ctx context.Context, rec SessionRecord, mode
 			storedParts,
 			deliveryParts,
 		)
+	}
+	if delegatedSubagent != nil {
+		s.recordUserSubagentOverride(steerMsgID, text, delegatedSubagent)
+		storedParts, deliveryParts = applyDelegatedSubagentToTurnParts(rec.ID, steerMsgID, now, seq, text, delegatedSubagent, true, storedParts, deliveryParts)
 	}
 	if rec.ID != "" && s.OwnsSession(rec.ID) {
 		s.recordTurnSnapshot(rec.ID, steerMsgID)

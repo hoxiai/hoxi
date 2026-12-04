@@ -20,6 +20,7 @@ import {
   loadSessionMessagesOnly,
   resolveParentSessionID,
   resolveRootSessionID,
+  resolveSessionDelegatedAgent,
   resolveSubagentTitle,
   resumeSubagentTask,
   selectSession,
@@ -40,6 +41,7 @@ import {
   meaningfulToolTitle,
 } from "./tool-card-helpers";
 import { collectCycleChangedFiles } from "./tool-card-state";
+import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
 
 export interface SubagentStackItem {
   sessionID: string;
@@ -157,7 +159,7 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
         description,
         title: title.label,
         titleTooltip: title.full,
-        agentType: String(tp.state.input?.subagent_type || "general"),
+        agentType: String(tp.state.input?.subagent_type || resolveSessionDelegatedAgent(subId) || "general"),
         status,
         needsAttention,
         ...telemetry,
@@ -180,7 +182,7 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
       description: title.full,
       title: title.label,
       titleTooltip: title.full,
-      agentType: "subagent",
+      agentType: resolveSessionDelegatedAgent(s.id) || "subagent",
       status: childBusy ? "running" : childInterrupted ? "interrupted" : "completed",
       needsAttention,
       ...telemetry,
@@ -325,9 +327,11 @@ export function SubagentSessionBanner() {
                 </span>
               </Show>
 
-              <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-                {currentSub()?.agentType || "subagent"}
-              </span>
+              <DelegatedAgentBadge
+                agent={currentSub()?.agentType || resolveSessionDelegatedAgent(activeID()) || "subagent"}
+                size="xs"
+                tone="violet"
+              />
 
               <span
                 class="font-medium text-[var(--text-primary)] truncate"

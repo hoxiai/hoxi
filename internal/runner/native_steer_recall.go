@@ -103,6 +103,7 @@ func (s *Service) rollbackUncommittedNativeSteer(
 	prevLedger *InflightTurnEntry,
 ) {
 	s.userSkillByMsg.Delete(steerMsgID)
+	s.userSubagentByMsg.Delete(steerMsgID)
 	metaChanged := false
 	updated, updatedOK, _ := s.store.UpdateWithoutActivity(sessionID, func(rec *SessionRecord) {
 		for i := len(rec.Turns) - 1; i >= 0; i-- {
@@ -391,6 +392,7 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 	removed := res.Removed
 
 	s.userSkillByMsg.Delete(msgID)
+	s.userSubagentByMsg.Delete(msgID)
 
 	metaChanged := false
 	updated, updatedOK, updateErr := s.store.UpdateWithoutActivity(sessionID, func(rec *SessionRecord) {

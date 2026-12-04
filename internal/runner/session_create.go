@@ -24,6 +24,7 @@ type CreateSessionRequest struct {
 	ModelID        string   `json:"modelID"`
 	ProviderID     string   `json:"providerID"`
 	Mode           string   `json:"mode"`
+	Agent          string   `json:"agent,omitempty"`
 	SandboxMode    string   `json:"sandboxMode"`
 	CommandSandbox bool     `json:"commandSandbox"`
 	ReadOnlyPaths  []string `json:"readOnlyPaths,omitempty"`
@@ -171,6 +172,7 @@ func (s *Service) CreateSession(body CreateSessionRequest, directory string) (Se
 		ModelID:        modelID,
 		ProviderID:     provID,
 		Mode:           firstNonEmptyStr(body.Mode, "build"),
+		Agent:          strings.TrimSpace(body.Agent),
 		Title:          title,
 		CreatedAt:      now,
 		UpdatedAt:      now,

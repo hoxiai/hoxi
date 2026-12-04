@@ -35,6 +35,7 @@ func (s *Service) childSessionFactory(parent SessionRecord, modelID, mode string
 			ModelID:        firstNonEmptyStr(spec.ModelID, modelID),
 			ProviderID:     firstNonEmptyStr(spec.ProviderID, parent.ProviderID),
 			Mode:           firstNonEmptyStr(spec.Mode, mode),
+			Agent:          strings.TrimSpace(spec.Agent),
 			Title:          firstNonEmptyStr(spec.Title, "Subagent"),
 			CreatedAt:      now,
 			UpdatedAt:      now,

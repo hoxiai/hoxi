@@ -15,6 +15,8 @@ export interface ConvoyTaskSpec {
   id: string;
   title?: string;
   prompt: string;
+  /** Optional delegated subagent/agent ID (e.g. `review`, `explore`, `general`, or custom). */
+  agent?: string;
   dependsOn?: string[];
 }
 

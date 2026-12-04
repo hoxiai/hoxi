@@ -55,6 +55,7 @@ func (s *Service) trySteerBusyNativePrompt(
 	promptText, callerSystem, turnDirective, clientReqID, reqDigest string,
 	fileParts []MessagePart,
 	resolvedSkill ResolvedSkill,
+	delegatedSubagent *ResolvedDelegatedSubagent,
 ) (handled bool, httpStatus int, receipt PromptReceipt, err error) {
 	s.mu.Lock()
 	ap := s.procs[rec.ID]
@@ -89,6 +90,13 @@ func (s *Service) trySteerBusyNativePrompt(
 	)
 	if resolvedMode != modeBeforeSlash {
 		explicitMode = true
+		if delegatedSubagent != nil {
+			reResolved, statusCode, subErr := resolveDelegatedSubagent(rec.WorktreePath, resolvedMode, body.Subagent, string(RuntimeNative))
+			if subErr != nil {
+				return true, statusCode, PromptReceipt{}, subErr
+			}
+			delegatedSubagent = &reResolved
+		}
 	}
 	if resolvedProvID != providerBeforeSlash || resolvedModelID != modelBeforeSlash {
 		explicitModel = true
@@ -176,6 +184,21 @@ func (s *Service) trySteerBusyNativePrompt(
 			deliveryParts,
 		)
 		steerPrompt = formatInlineSkillPrompt(body.SkillSelection.Name, resolvedSkill.Content, "") + "\n\n" + steerPrompt
+	}
+	if delegatedSubagent != nil {
+		s.recordUserSubagentOverride(steerMsgID, promptText, delegatedSubagent)
+		storedParts, deliveryParts = applyDelegatedSubagentToTurnParts(
+			rec.ID,
+			steerMsgID,
+			now,
+			seq,
+			promptText,
+			delegatedSubagent,
+			false,
+			storedParts,
+			deliveryParts,
+		)
+		steerPrompt = formatDelegatedSubagentDirective(*delegatedSubagent) + "\n\n" + steerPrompt
 	}
 	attachNativeModelText(storedParts, steerPrompt)
 

@@ -2,11 +2,16 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/hoxiai/hoxi/internal/hoxiconfig"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/orchestration"
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/worktree"
@@ -29,6 +34,98 @@ func isVirtualConvoyProvider(provider string) bool {
 	default:
 		return false
 	}
+}
+
+func isNativeOrOpenCodeRuntime(rt string) bool {
+	trimmed := strings.TrimSpace(rt)
+	return trimmed == "" || trimmed == string(runner.RuntimeNative) || trimmed == string(runner.RuntimeOpenCode)
+}
+
+func isDelegatableConvoySubagent(spec llm.AgentSpec) bool {
+	if strings.EqualFold(strings.TrimSpace(spec.Mode), "primary") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Name)) {
+	case "", "build", "plan", "ask", "debug", "compaction", "title", "summary":
+		return false
+	default:
+		return true
+	}
+}
+
+func isNonExternalCLIProvider(provider string) bool {
+	p := strings.TrimSpace(provider)
+	return p == "" || p == string(runner.RuntimeNative) || !runner.IsValidRuntime(p)
+}
+
+func readConvoyJSONMap(path string) map[string]any {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	return doc
+}
+
+func loadConvoyAgentConfig(directory string) (map[string]any, map[string]llm.AgentSpec, error) {
+	var merged map[string]any
+	if p := strings.TrimSpace(hoxipaths.Join("models.json")); p != "" {
+		if base := readConvoyJSONMap(p); base != nil {
+			merged = base
+		}
+	}
+	if dir := strings.TrimSpace(directory); dir != "" {
+		if localModels := readConvoyJSONMap(filepath.Join(dir, ".hoxi", "models.json")); localModels != nil {
+			if merged == nil {
+				merged = localModels
+			} else {
+				merged = hoxiconfig.Overlay(merged, localModels)
+			}
+		}
+	}
+	projCfg, err := hoxiconfig.Load(directory)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load project hoxi.json: %w", err)
+	}
+	if projCfg != nil {
+		if merged == nil {
+			merged = projCfg
+		} else {
+			merged = hoxiconfig.Overlay(merged, projCfg)
+		}
+	}
+	_, byKey := llm.LoadAgents(directory, merged)
+	return merged, byKey, nil
+}
+
+func resolveConvoyAgentSpec(directory, agentID string) (llm.AgentSpec, bool) {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return llm.AgentSpec{}, false
+	}
+	_, byKey, err := loadConvoyAgentConfig(directory)
+	if err != nil {
+		return llm.AgentSpec{}, false
+	}
+	spec, ok := byKey[strings.ToLower(trimmed)]
+	return spec, ok
+}
+
+func applyConvoySubagentModel(provider, model, specModel string) (string, string) {
+	p, m := llm.SplitModelRef(specModel)
+	if m == "" {
+		return provider, model
+	}
+	if p != "" {
+		return p, m
+	}
+	if provider != "" && !runner.IsValidRuntime(provider) && !isVirtualConvoyProvider(provider) {
+		return provider, m
+	}
+	return provider, model
 }
 
 func (c convoySessions) Create(ctx context.Context, req orchestration.SessionRequest) (string, error) {
@@ -55,12 +152,53 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 		provider = ""
 		model = ""
 	}
+	taskAgent := strings.TrimLeft(strings.TrimSpace(req.Agent), "@")
+	taskMode := strings.TrimSpace(req.Mode)
+	planMode := strings.TrimSpace(req.PlanMode)
+	if planMode == "" {
+		if taskAgent == "" && taskMode != "" {
+			planMode = taskMode
+		} else {
+			planMode = "build"
+		}
+	}
+	if taskAgent != "" {
+		cfgDoc, byKey, cfgErr := loadConvoyAgentConfig(req.Directory)
+		if cfgErr != nil {
+			return "", cfgErr
+		}
+		spec, ok := byKey[strings.ToLower(taskAgent)]
+		if !ok || spec.Disable {
+			return "", fmt.Errorf("subagent %q is not available or disabled", taskAgent)
+		}
+		if !isDelegatableConvoySubagent(spec) {
+			return "", fmt.Errorf("agent %q is a primary/system mode and cannot be delegated as a convoy subagent", spec.Name)
+		}
+		if llm.EvalTaskPolicyDecision(planMode, spec.Name, byKey, cfgDoc) == "deny" {
+			return "", fmt.Errorf("subagent %q is denied by task delegation policy in %q mode", spec.Name, planMode)
+		}
+		if strings.EqualFold(planMode, "plan") && !spec.ReadOnly {
+			return "", fmt.Errorf("cannot delegate writable subagent %q inside a read-only plan convoy", spec.Name)
+		}
+		taskAgent = spec.Name
+		if taskMode == "" {
+			taskMode = spec.Name
+		}
+		if isNativeOrOpenCodeRuntime(runtime) && isNonExternalCLIProvider(provider) && strings.TrimSpace(spec.Model) != "" {
+			provider, model = applyConvoySubagentModel(provider, model, spec.Model)
+		}
+	} else if taskMode != "" {
+		if spec, ok := resolveConvoyAgentSpec(req.Directory, taskMode); ok && spec.Disable {
+			return "", fmt.Errorf("agent %q is disabled", spec.Name)
+		}
+	}
 	body := runner.CreateSessionRequest{
 		Title:       req.Title,
 		Directory:   req.Directory,
 		ParentID:    strings.TrimSpace(req.ParentSessionID),
 		Runtime:     runtime,
-		Mode:        req.Mode,
+		Mode:        taskMode,
+		Agent:       taskAgent,
 		ProviderID:  provider,
 		ModelID:     model,
 		SandboxMode: "local",
@@ -80,25 +218,51 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 }
 
 func (c convoySessions) Run(ctx context.Context, sessionID, prompt string, req orchestration.PlanRequest) (string, error) {
-	return c.runner.RunPromptAndWait(ctx, sessionID, c.buildPromptRequest(prompt, req))
+	return c.runner.RunPromptAndWait(ctx, sessionID, c.buildPromptRequest(sessionID, prompt, req))
 }
 
 func (c convoySessions) Resume(ctx context.Context, sessionID, prompt string, req orchestration.PlanRequest) (string, error) {
-	return c.runner.ResumeOrRunPromptAndWait(ctx, sessionID, c.buildPromptRequest(prompt, req))
+	return c.runner.ResumeOrRunPromptAndWait(ctx, sessionID, c.buildPromptRequest(sessionID, prompt, req))
 }
 
-func (c convoySessions) buildPromptRequest(prompt string, req orchestration.PlanRequest) runner.PromptRequest {
-	turn := runner.PromptRequest{Text: prompt, Agent: strings.TrimSpace(req.Mode)}
+func (c convoySessions) buildPromptRequest(sessionID, prompt string, req orchestration.PlanRequest) runner.PromptRequest {
+	mode := strings.TrimSpace(req.Mode)
 	provider := strings.TrimSpace(req.Provider)
 	model := strings.TrimSpace(req.Model)
-	if (isVirtualConvoyProvider(provider) || model == "") && strings.TrimSpace(req.ParentSessionID) != "" {
+	targetRuntime := ""
+	hasTaskAgent := false
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		if taskRec, ok := c.runner.Store().Get(sid); ok {
+			if rt := strings.TrimSpace(taskRec.Runtime); rt != "" {
+				targetRuntime = rt
+			}
+			if ag := strings.TrimSpace(taskRec.Agent); ag != "" {
+				mode = ag
+				hasTaskAgent = true
+			}
+			if hasTaskAgent && !isVirtualConvoyProvider(taskRec.ProviderID) && strings.TrimSpace(taskRec.ModelID) != "" {
+				provider = strings.TrimSpace(taskRec.ProviderID)
+				model = strings.TrimSpace(taskRec.ModelID)
+			}
+		}
+	}
+	turn := runner.PromptRequest{Text: prompt, Agent: mode}
+	if strings.TrimSpace(req.ParentSessionID) != "" {
 		if parent, ok := c.runner.Store().Get(strings.TrimSpace(req.ParentSessionID)); ok {
+			if targetRuntime == "" {
+				targetRuntime = parent.Runtime
+			}
 			if isVirtualConvoyProvider(provider) {
 				provider = strings.TrimSpace(parent.ProviderID)
 			}
-			if model == "" || isVirtualConvoyProvider(req.Provider) {
+			if model == "" || (isVirtualConvoyProvider(req.Provider) && !hasTaskAgent) {
 				model = strings.TrimSpace(parent.ModelID)
 			}
+		}
+	}
+	if mode != "" && !hasTaskAgent && isNativeOrOpenCodeRuntime(targetRuntime) && isNonExternalCLIProvider(provider) {
+		if spec, ok := resolveConvoyAgentSpec(req.Directory, mode); ok && !spec.Disable && isDelegatableConvoySubagent(spec) && strings.TrimSpace(spec.Model) != "" {
+			provider, model = applyConvoySubagentModel(provider, model, spec.Model)
 		}
 	}
 	if !isVirtualConvoyProvider(provider) && model != "" {

@@ -182,7 +182,7 @@ func TestSteerOpenCodeTurnSendsSameSystemAsStart(t *testing.T) {
 
 	current, _ := svc.store.Get(rec.ID)
 	steerParts := []MessagePart{{Type: "text", Text: "also check lint"}}
-	if _, _, err := svc.steerOpenCodeTurn(context.Background(), current, "build", "model", "test", "", baseSystem, "also check lint", steerParts, nil); err != nil {
+	if _, _, err := svc.steerOpenCodeTurn(context.Background(), current, "build", "model", "test", "", baseSystem, "also check lint", steerParts, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	steered := <-steerSystem

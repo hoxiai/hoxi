@@ -29,6 +29,8 @@ export interface SessionInfo {
   directory?: string;
   runtime?: SessionRuntime;
   mode?: string;
+  /** Delegated subagent/agent profile ID that owns this session (child subagent or convoy task). */
+  agent?: string;
   managed?: boolean;
   awaitingReply?: boolean;
   sandboxMode?: "local" | "worktree";

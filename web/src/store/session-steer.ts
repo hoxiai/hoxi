@@ -9,6 +9,7 @@ import { removeTurnByID } from "./message-lookup";
 import { getEditingQueuedPrompt } from "./prompt-queue";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { extractUserTurnSkillSelection } from "./skills";
+import { extractUserTurnSubagent } from "./subagent-config";
 import { setWorkspace, workspace, type MessageTurn } from "./workspace-state";
 
 const [recallingSteerIDs, setRecallingSteerIDs] = createSignal<ReadonlySet<string>>(new Set());
@@ -115,17 +116,22 @@ function snapshotSteerDraft(targetTurn?: MessageTurn) {
     .filter((p): p is Extract<MessagePart, { type: "file" }> => p.type === "file")
     .map((p) => ({ type: "file" as const, mime: p.mime, filename: p.filename, url: p.url }));
   const skillSelection = extractUserTurnSkillSelection(targetTurn.parts) ?? undefined;
-  return text || attachments.length || skillSelection ? { text, attachments, skillSelection } : undefined;
+  const subagent = extractUserTurnSubagent(targetTurn.parts)?.id;
+  return text || attachments.length || skillSelection
+    ? { text, attachments, skillSelection, ...(subagent ? { subagent } : {}) }
+    : undefined;
 }
 
 function putSteerDraft(sessionID: string, id: string, draft: NonNullable<ReturnType<typeof snapshotSteerDraft>>) {
   setWorkspace("composerDraftEditBySession", sessionID, (previous) => {
     if (!previous || previous.queuedEdit) return { id, ...draft };
+    const mergedSubagent = draft.subagent ?? previous.subagent;
     return {
       id,
       text: previous.text.trim() && draft.text ? `${previous.text}\n${draft.text}` : draft.text || previous.text,
       attachments: [...(previous.attachments ?? []), ...draft.attachments],
       skillSelection: draft.skillSelection ?? previous.skillSelection,
+      ...(mergedSubagent ? { subagent: mergedSubagent } : {}),
     };
   });
 }

@@ -216,6 +216,8 @@ export interface QueuedPromptItem {
   text: string;
   createdAt: number;
   agent?: string;
+  /** Optional single-turn delegated subagent ID (`@review`, `@explore`, etc.). */
+  subagent?: string;
   model?: SelectedModel;
   effort?: ReasoningEffort;
   fastMode?: boolean;
@@ -230,6 +232,7 @@ export interface ComposerDraftEdit {
   text: string;
   attachments: QueuedPromptAttachment[];
   skillSelection?: SkillSelection;
+  subagent?: string;
   queuedEdit?: boolean;
 }
 
