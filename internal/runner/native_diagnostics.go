@@ -61,6 +61,27 @@ func noteDiagToolBudgetExceeded(sessionID, extKey string) {
 	diagCooldownMu.Unlock()
 }
 
+// SetLSPDiagnosticsFunc injects a persistent LSP-backed diagnostics hook
+// (tried before cold CLI checkers, falling back seamlessly when unavailable).
+func (s *Service) SetLSPDiagnosticsFunc(fn func(ctx context.Context, dir, filePath string) (string, bool)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lspDiagFn = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) getLSPDiagnosticsFunc() func(ctx context.Context, dir, filePath string) (string, bool) {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	fn := s.lspDiagFn
+	s.mu.Unlock()
+	return fn
+}
+
 // RunNativeDiagnostics runs Hoxi's post-edit static diagnostic checks against
 // filePath within worktreeRoot using the same checker logic as native sessions.
 func (s *Service) RunNativeDiagnostics(ctx context.Context, sessionID, worktreeRoot, filePath string) string {
@@ -96,6 +117,21 @@ func (s *Service) nativeDiagnostics(rec SessionRecord) func(ctx context.Context,
 		ext := strings.ToLower(filepath.Ext(filePath))
 		if isDiagToolCoolingDown(rec.ID, ext) {
 			return "Not run: checker cooling down after a timeout."
+		}
+
+		// Prefer persistent LSP diagnostics with an isolated sub-timeout so a slow
+		// cold-starting LSP server never consumes the CLI fallback's budget or
+		// falsely triggers CLI checker cooldown.
+		if lspFn := s.getLSPDiagnosticsFunc(); lspFn != nil {
+			lspCtx, lspCancel := context.WithTimeout(ctx, 6*time.Second)
+			lspRes, handled := lspFn(lspCtx, worktreeRoot, filePath)
+			lspCancel()
+			if handled && strings.TrimSpace(lspRes) != "" {
+				return lspRes
+			}
+			if ctx.Err() != nil {
+				return "Not completed: static check cancelled."
+			}
 		}
 
 		diagCtx, cancel := context.WithTimeout(ctx, nativeDiagTimeout)
@@ -296,6 +332,9 @@ func (s *Service) runNativeJSDiagnostic(ctx context.Context, rec SessionRecord, 
 			return ""
 		}
 		if err == nil && code == 0 {
+			if lintRes := s.runNativeJSXDiagnostic(ctx, rec, worktreeRoot, filePath); lintRes != "" && lintRes != "Passed: oxlint." {
+				return lintRes
+			}
 			return "Passed: node --check."
 		}
 		if formatted := formatDiagnosticLines(out, filepath.Base(filePath), nativeDiagMaxLines, nativeDiagMaxOutputBytes); formatted != "" {

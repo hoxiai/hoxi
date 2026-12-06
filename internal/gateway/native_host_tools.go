@@ -74,6 +74,7 @@ func (g *Gateway) invokeNativeCodeIndexTool(ctx context.Context, tc agent.ToolCo
 		PathPrefix   string `json:"pathPrefix"`
 		StartLine    int    `json:"startLine"`
 		EndLine      int    `json:"endLine"`
+		Column       int    `json:"column"`
 		ContextLines *int   `json:"contextLines"`
 		Depth        int    `json:"depth"`
 		Limit        int    `json:"limit"`
@@ -84,9 +85,15 @@ func (g *Gateway) invokeNativeCodeIndexTool(ctx context.Context, tc agent.ToolCo
 	}
 	act := strings.ToLower(strings.TrimSpace(req.Action))
 	switch act {
+	case "definition", "hover", "implementations", "diagnostics":
+		relPath := strings.TrimSpace(req.Path)
+		if relPath == "" {
+			relPath = strings.TrimSpace(req.FilePath)
+		}
+		return g.invokeNativeLSPToolAction(ctx, tc, act, relPath, req.Symbol, req.StartLine, req.Column, req.Limit)
 	case "map", "context", "search", "inspect", "callers", "callees", "impact", "refresh":
 	default:
-		return agent.HostToolResult{Title: "hoxi_code_index"}, fmt.Errorf("invalid hoxi_code_index action %q (expected map|context|search|inspect|callers|callees|impact|refresh)", req.Action)
+		return agent.HostToolResult{Title: "hoxi_code_index"}, fmt.Errorf("invalid hoxi_code_index action %q (expected map|context|search|inspect|callers|callees|impact|definition|hover|implementations|diagnostics|refresh)", req.Action)
 	}
 
 	relPath := strings.TrimSpace(req.Path)
@@ -215,9 +222,13 @@ func (g *Gateway) invokeNativeCodeIndexTool(ctx context.Context, tc agent.ToolCo
 		}
 		return agent.HostToolResult{Title: "CodeIndex: " + act, Output: errMsg, Metadata: parsed}, fmt.Errorf("hoxi_code_index: %s", errMsg)
 	}
+	formatted := formatCodeIndexHostOutput(act, parsed)
+	if act == "callers" || act == "inspect" || act == "context" {
+		formatted = g.enrichCodeIndexWithLSP(ctx, tc.WorktreeDir, act, relPath, req.Symbol, req.StartLine, req.Limit, parsed, formatted)
+	}
 	return agent.HostToolResult{
 		Title:    "CodeIndex: " + act,
-		Output:   formatCodeIndexHostOutput(act, parsed),
+		Output:   formatted,
 		Metadata: parsed,
 	}, nil
 }

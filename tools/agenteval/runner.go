@@ -19,6 +19,7 @@ import (
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/codeindex"
 	"github.com/hoxiai/hoxi/internal/llm"
+	"github.com/hoxiai/hoxi/internal/lsp"
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
@@ -133,6 +134,12 @@ func runSingleTask(ctx context.Context, task Task, opts RunOptions) TaskResult {
 	engine := agent.NewDefaultEngine(streamClient)
 	runnerSvc := runner.NewService(workDir, nil, nil, filepath.Join(indexDir, "sessions.json"))
 	defer runnerSvc.CloseAll()
+	var lspMgr *lsp.Manager
+	if !opts.Smoke {
+		lspMgr = lsp.NewManager()
+		defer lspMgr.Close()
+		runnerSvc.SetLSPDiagnosticsFunc(lspMgr.DiagnoseFile)
+	}
 	idxSvc := codeindex.NewService(indexDir)
 	sessID := "ses_eval_" + task.ID
 
@@ -216,6 +223,9 @@ func runSingleTask(ctx context.Context, task Task, opts RunOptions) TaskResult {
 			mu.Lock()
 			if diag != "" {
 				res.DiagnosticsTriggered++
+				if strings.Contains(diag, " LSP") {
+					res.LSPDiagnosticsHits++
+				}
 				if strings.HasPrefix(diag, "Timed out:") {
 					res.DiagnosticTimeouts++
 				} else if isDiagnosticFailure(diag) {
@@ -225,8 +235,13 @@ func runSingleTask(ctx context.Context, task Task, opts RunOptions) TaskResult {
 			mu.Unlock()
 			return diag
 		},
-		RecordFileEdit: func(_ []string) {
+		RecordFileEdit: func(paths []string) {
 			idxSvc.MarkDirty(workDir)
+			if lspMgr != nil {
+				for _, p := range paths {
+					lspMgr.NotifyFileChanged(workDir, p)
+				}
+			}
 		},
 		CodeSearch:    searchHook,
 		SymbolInspect: inspectHook,

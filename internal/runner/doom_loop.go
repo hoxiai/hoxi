@@ -224,6 +224,13 @@ func matchesDoomLoopScope(key, sessionID string) bool {
 // modification in between): the user asking for the same check (`go test ./...`)
 // in consecutive turns, or re-running a check after editing a file, is not a loop.
 func (g *doomLoopGuard) observe(sessionID, turnID, tool string, input json.RawMessage) bool {
+	return g.observeWithThreshold(sessionID, turnID, tool, input, doomLoopThreshold)
+}
+
+func (g *doomLoopGuard) observeWithThreshold(sessionID, turnID, tool string, input json.RawMessage, threshold int) bool {
+	if threshold <= 0 {
+		threshold = doomLoopThreshold
+	}
 	if isDoomLoopPollingCall(tool, input) {
 		return false
 	}
@@ -245,11 +252,11 @@ func (g *doomLoopGuard) observe(sessionID, turnID, tool string, input json.RawMe
 		return false
 	}
 	calls := append(g.recent[sessionID], fp)
-	if len(calls) > doomLoopThreshold {
-		calls = calls[len(calls)-doomLoopThreshold:]
+	if len(calls) > threshold {
+		calls = calls[len(calls)-threshold:]
 	}
 	g.recent[sessionID] = calls
-	consecutiveMatch := len(calls) >= doomLoopThreshold
+	consecutiveMatch := len(calls) >= threshold
 	if consecutiveMatch {
 		for _, c := range calls {
 			if c != fp {
@@ -272,7 +279,7 @@ func (g *doomLoopGuard) observe(sessionID, turnID, tool string, input json.RawMe
 		g.sinceEdit[sessionID] = make(map[string]int)
 	}
 	g.sinceEdit[sessionID][fp]++
-	return g.sinceEdit[sessionID][fp] >= doomLoopNoEditThreshold
+	return g.sinceEdit[sessionID][fp] >= threshold
 }
 
 // settle clears the run after the user answered, so allowing a call once
@@ -401,6 +408,15 @@ func toolCallFingerprint(tool string, input json.RawMessage) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func isNativeEngineLoopGuardedReadTool(lowerTool string) bool {
+	switch lowerTool {
+	case "read", "grep", "glob", "hoxi_code_index", "code_search", "symbol_inspect", "impact_analysis":
+		return true
+	default:
+		return false
+	}
+}
+
 // gateDoomLoop asks the user before a repeated call runs. It reports whether
 // the call may proceed to the normal policy, and the reason when it may not.
 func (s *Service) gateDoomLoop(r *http.Request, cred hookCredential, tool string, input json.RawMessage, callID string) (bool, string) {
@@ -411,8 +427,12 @@ func (s *Service) gateDoomLoop(r *http.Request, cred hookCredential, tool string
 // cred.sessionID when the call came from a subagent) while asking the user in
 // cred's session.
 func (s *Service) gateDoomLoopKeyed(r *http.Request, cred hookCredential, guardKey, tool string, input json.RawMessage, callID string) (bool, string) {
+	return s.gateDoomLoopKeyedWithThreshold(r, cred, guardKey, tool, input, callID, doomLoopThreshold)
+}
+
+func (s *Service) gateDoomLoopKeyedWithThreshold(r *http.Request, cred hookCredential, guardKey, tool string, input json.RawMessage, callID string, threshold int) (bool, string) {
 	scopedKey := doomLoopScopedKey(cred.sessionID, guardKey)
-	if !s.doomLoop.observe(scopedKey, cred.messageID, tool, input) {
+	if !s.doomLoop.observeWithThreshold(scopedKey, cred.messageID, tool, input, threshold) {
 		return true, ""
 	}
 	var shown interface{}

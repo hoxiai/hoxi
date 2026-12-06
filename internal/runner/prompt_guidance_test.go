@@ -45,3 +45,18 @@ func TestRegisterPromptGuidanceAppendsAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected extra rule line once, got %d in:\n%s", count, got)
 	}
 }
+
+func TestBuildTurnSystemPromptUsesLeanGuidanceForNativeRuntime(t *testing.T) {
+	cliPrompt := buildTurnSystemPrompt(SessionRecord{Runtime: string(RuntimeClaudeCode)}, "Caller instruction")
+	nativePrompt := buildTurnSystemPrompt(SessionRecord{Runtime: string(RuntimeNative)}, "Caller instruction")
+
+	if !strings.Contains(nativePrompt, "<hoxi_identity>") || !strings.Contains(nativePrompt, "Caller instruction") {
+		t.Fatalf("native prompt missing identity or caller instruction:\n%s", nativePrompt)
+	}
+	if strings.Contains(nativePrompt, "hoxi code-index context") || strings.Contains(nativePrompt, "hoxi image generate") {
+		t.Fatalf("native prompt should omit duplicated CLI shell commands:\n%s", nativePrompt)
+	}
+	if len(nativePrompt) >= len(cliPrompt) {
+		t.Fatalf("expected native prompt (%d bytes) to be leaner than CLI prompt (%d bytes)", len(nativePrompt), len(cliPrompt))
+	}
+}

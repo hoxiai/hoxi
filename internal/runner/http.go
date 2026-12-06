@@ -97,6 +97,7 @@ type Service struct {
 	onSummary           func(sessionID, body string)
 	onDeleted           func(sessionID string)
 	scheduledTurnActive func(sessionID string) bool
+	lspDiagFn           func(ctx context.Context, dir, filePath string) (string, bool)
 
 	openCodeBridgeState
 	sessionDiffState

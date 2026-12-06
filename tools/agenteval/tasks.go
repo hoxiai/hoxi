@@ -40,6 +40,10 @@ func BuiltinTasks() []Task {
 		taskPyRateLimiter(),
 		taskKeyMigration(),
 		taskReportReplay(),
+		taskGoMultiPkgInterfaceRefactor(),
+		taskGoConcurrentWorkerPool(),
+		taskJSMultiModulePipeline(),
+		taskPyDependencyGraph(),
 	}
 }
 

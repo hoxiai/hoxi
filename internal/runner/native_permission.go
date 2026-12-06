@@ -24,7 +24,13 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 
 		if !(req.ForceAsk && lowerTool == "task") {
 			doomKey := doomLoopScopedKey(rec.ID, cred.subagentSessionID)
-			if ok, reason := s.gateDoomLoopKeyed(fakeHTTP, cred, doomKey, req.ToolName, req.Input, req.CallID); !ok {
+			threshold := doomLoopThreshold
+			if req.IsRead && isNativeEngineLoopGuardedReadTool(lowerTool) {
+				// Let hoxi-agent's stepLoopGuard warn on the 3rd identical read and
+				// auto-block on the 4th before interrupting the user with a modal gate.
+				threshold = doomLoopThreshold + 1
+			}
+			if ok, reason := s.gateDoomLoopKeyedWithThreshold(fakeHTTP, cred, doomKey, req.ToolName, req.Input, req.CallID, threshold); !ok {
 				return fmt.Errorf("%s", reason)
 			}
 		}

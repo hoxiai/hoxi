@@ -111,6 +111,15 @@ func (s *Service) HasEmbeddingModel() bool {
 	return ok
 }
 
+// HasLocalLoopbackEmbeddingModel reports whether the active embedding model
+// runs on a local loopback endpoint (e.g. Ollama/LM Studio) so background
+// pre-warming never uploads source code to external cloud providers or incurs
+// unsolicited API charges.
+func (s *Service) HasLocalLoopbackEmbeddingModel() bool {
+	target, ok := s.resolveEmbeddingTarget("", "")
+	return ok && isLoopbackURL(target.BaseURL)
+}
+
 // EmbedTexts computes normalized float32 vectors for up to 32 text inputs using
 // OpenAI /embeddings or Google Gemini :batchEmbedContents.
 func (s *Service) EmbedTexts(ctx context.Context, req llm.EmbeddingRequest) (llm.EmbeddingResponse, error) {

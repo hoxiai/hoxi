@@ -511,4 +511,19 @@ exit 0`)
 	if got := diagFn(context.Background(), root, badJSX); !strings.Contains(got, "[oxlint]") || !strings.Contains(got, "JSX") {
 		t.Fatalf("expected bad.jsx oxlint failure, got: %q", got)
 	}
+	badLintJS := filepath.Join(root, "lint_fail.js")
+	if err := os.WriteFile(badLintJS, []byte("const x = 'BAD_JSX';\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := diagFn(context.Background(), root, badLintJS); !strings.Contains(got, "[oxlint]") {
+		t.Fatalf("expected syntactically valid .js to still run workspace oxlint, got: %q", got)
+	}
+
+	// 4. Slow/unhandled LSP fallback must not poison the CLI checker's timeout or cooldown.
+	svc.SetLSPDiagnosticsFunc(func(_ context.Context, _, _ string) (string, bool) {
+		return "", false
+	})
+	if got := diagFn(context.Background(), root, goodMJS); got != "Passed: node --check." {
+		t.Fatalf("expected seamless CLI fallback when LSP returns unhandled, got: %q", got)
+	}
 }

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/dataprofiles"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/lsp"
 	"github.com/hoxiai/hoxi/internal/skills"
 	"github.com/hoxiai/hoxi/internal/termhost"
 )
@@ -33,6 +33,7 @@ type nativeHostState struct {
 	termSvc        TerminalHandler
 	dataProfileSvc DataProfileHandler
 	dataProfileMgr *dataprofiles.Service
+	lspMgr         *lsp.Manager
 	remoteHostMgr  interface {
 		RegisterRoutes(mux *http.ServeMux, isRemote func(*http.Request) bool)
 	}
@@ -56,6 +57,7 @@ func (g *Gateway) initNativeHost() {
 	g.dataProfileSvc = dp
 	g.dataProfileMgr = dp
 	g.remoteHostMgr = newDefaultRemoteHostService()
+	g.initNativeLSP()
 	if g.runner != nil {
 		g.runner.SetDataProfileSafetyChecker(func(profileID string) (string, bool, bool) {
 			pub, ok := dp.GetPublic(profileID)
@@ -75,6 +77,7 @@ func (g *Gateway) SetTerminalService(ts TerminalHandler) {
 }
 
 func (g *Gateway) closeNativeHost() {
+	g.closeNativeLSP()
 	g.originMu.RLock()
 	ts := g.termSvc
 	g.originMu.RUnlock()
@@ -596,62 +599,7 @@ func (g *Gateway) handleNativeLSPStatus(w http.ResponseWriter, r *http.Request) 
 	if dir == "" {
 		dir = g.rootDir
 	}
-	writeJSON(w, http.StatusOK, detectNativeLSPStatus(dir))
-}
-
-func detectNativeLSPStatus(dir string) []map[string]any {
-	if strings.TrimSpace(dir) == "" {
-		return []map[string]any{}
-	}
-	type lspProbe struct {
-		id       string
-		name     string
-		markers  []string
-		binaries []string
-	}
-	probes := []lspProbe{
-		{id: "gopls", name: "Go", markers: []string{"go.mod", "go.work"}, binaries: []string{"gopls", "go"}},
-		{id: "typescript", name: "TypeScript", markers: []string{"tsconfig.json", "package.json", "web/tsconfig.json"}, binaries: []string{"typescript-language-server", "tsc"}},
-		{id: "pyright", name: "Python", markers: []string{"pyproject.toml", "requirements.txt"}, binaries: []string{"pyright-langserver", "ruff", "python3"}},
-		{id: "rust-analyzer", name: "Rust", markers: []string{"Cargo.toml"}, binaries: []string{"rust-analyzer", "cargo"}},
-		{id: "dart", name: "Dart / Flutter", markers: []string{"pubspec.yaml", "client/pubspec.yaml"}, binaries: []string{"dart"}},
-	}
-	out := make([]map[string]any, 0, len(probes))
-	for _, p := range probes {
-		hasMarker := false
-		markerRoot := dir
-		for _, m := range p.markers {
-			cand := filepath.Join(dir, filepath.FromSlash(m))
-			if _, err := os.Stat(cand); err == nil {
-				hasMarker = true
-				markerRoot = filepath.Dir(cand)
-				break
-			}
-		}
-		if !hasMarker {
-			continue
-		}
-		status := "disconnected"
-		resolvedBin := ""
-		for _, b := range p.binaries {
-			if found, err := exec.LookPath(b); err == nil && found != "" {
-				status = "connected"
-				resolvedBin = filepath.Base(found)
-				break
-			}
-		}
-		lbl := p.name
-		if resolvedBin != "" {
-			lbl = p.name + " (" + resolvedBin + ")"
-		}
-		out = append(out, map[string]any{
-			"id":     p.id,
-			"name":   lbl,
-			"root":   markerRoot,
-			"status": status,
-		})
-	}
-	return out
+	writeJSON(w, http.StatusOK, g.lspStatusForDir(dir))
 }
 
 func (g *Gateway) handleNativeProjectRoute(w http.ResponseWriter, r *http.Request) {

@@ -216,13 +216,20 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if g.orchestration != nil {
 			g.orchestration.ForgetParentSession(sessionID)
 		}
+		if mgr := g.getLSPManager(); mgr != nil {
+			mgr.ForgetSessionWorktree(sessionID)
+		}
 	})
 	if g.codeIndex != nil {
 		g.codeIndex.SetEmbedder(providers)
 		runnerSvc.SetDirectoryWarmerContext(func(ctx context.Context, dir string) {
-			// Warm only the local lexical/AST index at startup; semantic vectors
-			// hydrate and embed lazily on demand when semantic search runs.
+			// Warm the local lexical/AST index at startup; only pre-warm semantic
+			// vectors automatically when the embedding model runs on local loopback
+			// (avoiding unsolicited cloud uploads or API spend).
 			_, _ = g.codeIndex.StatusContext(ctx, dir)
+			if providers.HasLocalLoopbackEmbeddingModel() {
+				_, _ = g.codeIndex.WarmVectorsContext(ctx, dir, 96)
+			}
 		})
 	}
 	g.initExtensions()
@@ -251,6 +258,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	nativeEngine := newGatewayNativeAgent(providers, searchHook, inspectHook, impactHook, providers.LoadHoxiConfigDoc, g.invokeNativeHostTool, g.buildNativeSkillCatalogPrompt)
 	nativeEngine.repoMap = buildNativeRepoMapHook(g.codeIndex)
 	nativeEngine.codeIndexDirty = g.codeIndex.MarkDirty
+	nativeEngine.onFilesEdited = g.notifyNativeLSPFilesEdited
 	nativeEngine.directoryConfig = providers.LoadNativeConfigDoc
 	nativeEngine.sessionMCP = g.extensionSessionMCPServers
 	runnerSvc.SetNativeEngine(nativeEngine)

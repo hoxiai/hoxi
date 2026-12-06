@@ -518,7 +518,26 @@ func (s *Service) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	directory, err := s.directoryParam(r)
+	directory := strings.TrimSpace(r.URL.Query().Get("directory"))
+	warmVectors := r.URL.Query().Get("warmVectors") == "1" || r.URL.Query().Get("warmVectors") == "true"
+	if directory == "" || !warmVectors {
+		var body struct {
+			Directory   string `json:"directory"`
+			WarmVectors bool   `json:"warmVectors"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err == nil {
+			if directory == "" {
+				directory = strings.TrimSpace(body.Directory)
+			}
+			if body.WarmVectors {
+				warmVectors = true
+			}
+		} else if directory == "" {
+			writeError(w, http.StatusBadRequest, "invalid request")
+			return
+		}
+	}
+	directory, err := canonicalDir(directory)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -527,6 +546,9 @@ func (s *Service) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if warmVectors {
+		_, _ = s.WarmVectorsContext(r.Context(), directory, 128)
 	}
 	writeJSON(w, http.StatusOK, status)
 }

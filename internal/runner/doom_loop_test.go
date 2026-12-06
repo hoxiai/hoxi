@@ -421,3 +421,22 @@ func TestSubagentDoomLoopAlwaysGrantScopesToParentSurvivesTurnResetAndRevokes(t 
 		t.Fatal("expected 3rd repeat after revoke to trip doom_loop again")
 	}
 }
+
+func TestNativeLoopGuardedReadThresholdDefersToEngineStepGuard(t *testing.T) {
+	g := newDoomLoopGuard()
+	in := json.RawMessage(`{"filePath":"main.go"}`)
+	if !isNativeEngineLoopGuardedReadTool("read") || !isNativeEngineLoopGuardedReadTool("hoxi_code_index") {
+		t.Fatal("expected read and hoxi_code_index to be engine loop-guarded")
+	}
+	if isNativeEngineLoopGuardedReadTool("bash") || isNativeEngineLoopGuardedReadTool("edit") {
+		t.Fatal("mutating/shell tools must never use relaxed threshold")
+	}
+	for i := 1; i <= 3; i++ {
+		if g.observeWithThreshold("ses_native", "turn_1", "read", in, doomLoopThreshold+1) {
+			t.Fatalf("native read call #%d should let stepLoopGuard warn before doom_loop fires", i)
+		}
+	}
+	if !g.observeWithThreshold("ses_native", "turn_1", "read", in, doomLoopThreshold+1) {
+		t.Fatal("expected 4th identical native read to still trip doom_loop safety floor")
+	}
+}

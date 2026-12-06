@@ -27,6 +27,7 @@ type TaskResult struct {
 	DiagnosticsTriggered   int      `json:"diagnosticsTriggered"`
 	DiagnosticErrorsCaught int      `json:"diagnosticErrorsCaught"`
 	DiagnosticTimeouts     int      `json:"diagnosticTimeouts,omitempty"`
+	LSPDiagnosticsHits     int      `json:"lspDiagnosticsHits,omitempty"`
 	InputTokens            int      `json:"inputTokens"`
 	OutputTokens           int      `json:"outputTokens"`
 	ReasoningTokens        int      `json:"reasoningTokens"`
@@ -52,9 +53,11 @@ type Summary struct {
 	TotalToolErrors        int      `json:"totalToolErrors"`
 	TotalEditPatchCalls    int      `json:"totalEditPatchCalls"`
 	TotalEditPatchErrors   int      `json:"totalEditPatchErrors"`
+	EditSuccessRate        float64  `json:"editSuccessRate,omitempty"`
 	DiagnosticsTriggered   int      `json:"diagnosticsTriggered"`
 	DiagnosticErrorsCaught int      `json:"diagnosticErrorsCaught"`
 	DiagnosticTimeouts     int      `json:"diagnosticTimeouts,omitempty"`
+	LSPDiagnosticsHits     int      `json:"lspDiagnosticsHits,omitempty"`
 	InputTokens            int      `json:"inputTokens"`
 	OutputTokens           int      `json:"outputTokens"`
 	ReasoningTokens        int      `json:"reasoningTokens"`
@@ -122,6 +125,7 @@ func ComputeSummary(results []TaskResult) Summary {
 		s.DiagnosticsTriggered += r.DiagnosticsTriggered
 		s.DiagnosticErrorsCaught += r.DiagnosticErrorsCaught
 		s.DiagnosticTimeouts += r.DiagnosticTimeouts
+		s.LSPDiagnosticsHits += r.LSPDiagnosticsHits
 		s.InputTokens += r.InputTokens
 		s.OutputTokens += r.OutputTokens
 		s.ReasoningTokens += r.ReasoningTokens
@@ -136,6 +140,9 @@ func ComputeSummary(results []TaskResult) Summary {
 	if s.ExecutedTasks > 0 {
 		s.PassRate = float64(s.PassedTasks) / float64(s.ExecutedTasks)
 		s.AvgSteps = float64(totalSteps) / float64(s.ExecutedTasks)
+	}
+	if s.TotalEditPatchCalls > 0 {
+		s.EditSuccessRate = float64(s.TotalEditPatchCalls-s.TotalEditPatchErrors) / float64(s.TotalEditPatchCalls)
 	}
 	s.CacheHitRate = computeCacheHitRate(s.InputTokens, s.CacheReadTokens, s.CacheWriteTokens, s.ReportedCacheInput)
 	return s
@@ -180,11 +187,12 @@ func FormatTable(rep Report) string {
 	}
 	b.WriteString(strings.Repeat("-", 104) + "\n")
 	s := rep.Summary
-	fmt.Fprintf(&b, "Summary: %d/%d passed (%.1f%%) | skipped=%d | avg_steps=%.1f | tools=%d (err=%d) | diag_caught=%d | diag_timeouts=%d | tokens=%d (cache=%s) | time=%.1fs\n",
+	fmt.Fprintf(&b, "Summary: %d/%d passed (%.1f%%) | skipped=%d | avg_steps=%.1f | tools=%d (err=%d) | edit_ok=%.0f%% | diag_caught=%d (lsp=%d) | diag_timeouts=%d | tokens=%d (cache=%s) | time=%.1fs\n",
 		s.PassedTasks, s.ExecutedTasks, s.PassRate*100,
 		s.SkippedTasks, s.AvgSteps,
 		s.TotalToolCalls, s.TotalToolErrors,
-		s.DiagnosticErrorsCaught, s.DiagnosticTimeouts,
+		s.EditSuccessRate*100,
+		s.DiagnosticErrorsCaught, s.LSPDiagnosticsHits, s.DiagnosticTimeouts,
 		s.TotalTokens, formatCacheRate(s.CacheHitRate),
 		float64(s.TotalDurationMs)/1000.0,
 	)
