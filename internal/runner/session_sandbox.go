@@ -42,6 +42,9 @@ func existingDirectory(directory string) (string, error) {
 }
 
 func validateSessionDirectory(rec SessionRecord) error {
+	if rec.WorktreeWritesOnly {
+		return validateTaskWorktree(rec)
+	}
 	if rec.SandboxModeValue() == "worktree" {
 		return ValidateWorktreeDir(rec.WorktreePath, rec.ProjectDir)
 	}
@@ -119,6 +122,9 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 	}
 	if !ok {
 		return SessionInfo{}, errors.New("runner session not found")
+	}
+	if rec.WorktreeWritesOnly && mode != "worktree" {
+		return SessionInfo{}, errors.New("this task requires an isolated worktree")
 	}
 	if rec.SandboxModeValue() == mode {
 		return s.sessionInfo(rec), nil
@@ -313,7 +319,7 @@ func (s *Service) reconcileRemovedWorktree(sessionID string) bool {
 		return false
 	}
 	rec, ok := s.store.Meta(sessionID)
-	if !ok || rec.Subagent || rec.SandboxModeValue() != "worktree" || strings.TrimSpace(rec.WorktreePath) == "" {
+	if !ok || rec.Subagent || rec.WorktreeWritesOnly || rec.SandboxModeValue() != "worktree" || strings.TrimSpace(rec.WorktreePath) == "" {
 		return false
 	}
 	if _, statErr := os.Stat(rec.WorktreePath); !errors.Is(statErr, os.ErrNotExist) {

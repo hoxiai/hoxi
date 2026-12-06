@@ -667,6 +667,7 @@ func TestIntakeBridgePropagatesPathScopeAndRejectsTunnelPUT(t *testing.T) {
 		Directory:     proj,
 		Title:         "QA · scoped",
 		Mode:          "build",
+		Provider:      "native",
 		ReadOnlyPaths: []string{"internal/auth"},
 		WritablePaths: []string{"web/src"},
 	})
@@ -693,15 +694,26 @@ func TestIntakeBridgePropagatesPathScopeAndRejectsTunnelPUT(t *testing.T) {
 		t.Fatalf("expected internal/auth/token.go violation, got %v", violations)
 	}
 
-	// Reopening with updated link scope refreshes the existing session's boundaries.
-	sid2, err := bridge.EnsureSession(context.Background(), intake.RunSessionRequest{
+	// Reopening refreshes the existing session's boundaries only when the next
+	// turn claims the idle session, not while EnsureSession prepares the request.
+	reopened := intake.RunSessionRequest{
 		Directory:     proj,
 		SessionID:     sid,
+		Prompt:        "Recheck the report",
 		ReadOnlyPaths: []string{"internal/auth", "web/src/policy"},
 		WritablePaths: nil,
-	})
+	}
+	sid2, err := bridge.EnsureSession(context.Background(), reopened)
 	if err != nil || sid2 != sid {
 		t.Fatalf("EnsureSession existing failed: sid2=%q err=%v", sid2, err)
+	}
+	stillActiveScope, _ := gw.runner.Store().Meta(sid)
+	if strings.Join(stillActiveScope.WritablePaths, ",") != "web/src" {
+		t.Fatalf("session scope changed before turn admission: %+v", stillActiveScope.WritablePaths)
+	}
+	gw.runner.SetNativeEngine(&captureNativeEngine{})
+	if _, err := bridge.RunTurn(t.Context(), sid, reopened); err != nil {
+		t.Fatal(err)
 	}
 	updated, _ := gw.runner.Store().Meta(sid)
 	if strings.Join(updated.ReadOnlyPaths, ",") != "internal/auth,web/src/policy" || len(updated.WritablePaths) != 0 {

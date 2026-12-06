@@ -10,23 +10,43 @@ import (
 	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
-// confineRuntimeCommand wraps a native runtime subprocess in the OS sandbox.
+var errIsolatedTaskNeedsCommandSandbox = errors.New("subprocesses in this intake task require a supported command sandbox; use Hoxi Native file tools if one is unavailable")
+
+// confineRuntimeCommand wraps a runtime subprocess in the OS sandbox.
 // The runtime itself still needs outbound network access for model calls, so
 // only the filesystem boundary is enforced here.
 func (s *Service) confineRuntimeCommand(rec SessionRecord, bin string, args []string) (string, []string, error) {
+	if rec.WorktreeWritesOnly && (!rec.CommandSandbox || !sandbox.CanApply()) {
+		return "", nil, errIsolatedTaskNeedsCommandSandbox
+	}
 	if !rec.CommandSandbox {
 		return bin, args, nil
 	}
 	if !sandbox.Available() {
 		return "", nil, errors.New(sandbox.UnavailableReason())
 	}
-	extraWritable := []string{writableGitDir(rec.ProjectDir)}
+	profile, err := s.runtimeCommandProfile(rec)
+	if err != nil {
+		return "", nil, err
+	}
+	return sandbox.WrapExec(profile, bin, args)
+}
+
+func (s *Service) runtimeCommandProfile(rec SessionRecord) (sandbox.Profile, error) {
+	var extraWritable []string
+	if rec.WorktreeWritesOnly {
+		if err := validateTaskWorktree(rec); err != nil {
+			return sandbox.Profile{}, err
+		}
+	} else {
+		extraWritable = append(extraWritable, writableGitDir(rec.ProjectDir))
+	}
 	if rec.Runtime == string(RuntimeGeminiCLI) {
 		extraWritable = append(extraWritable, geminiSandboxWritableDirs()...)
 	}
 	profile, err := sandbox.DefaultProfile(rec.WorktreePath, sandbox.NetworkAllow, extraWritable...)
 	if err != nil {
-		return "", nil, err
+		return sandbox.Profile{}, err
 	}
 	if bundle, bErr := s.ResolveSessionBundle(rec.ID, rec.WorktreePath); bErr == nil {
 		if len(bundle.AppIDs) > 0 {
@@ -43,10 +63,35 @@ func (s *Service) confineRuntimeCommand(rec SessionRecord, bin string, args []st
 	if scope := sessionPathScope(rec); !scope.IsEmpty() {
 		profile, err = sandbox.ApplyPathScope(profile, rec.WorktreePath, scope, rec.ProjectDir)
 		if err != nil {
-			return "", nil, err
+			return sandbox.Profile{}, err
 		}
 	}
-	return sandbox.WrapExec(profile, bin, args)
+	if rec.WorktreeWritesOnly {
+		// An explicit writable-path allowlist already covers both checkouts.
+		// Otherwise pin the primary repository read-only, even if it is under
+		// a default writable temp/cache path. Only this worktree may be edited.
+		if len(rec.WritablePaths) == 0 {
+			repo, err := filepath.EvalSymlinks(rec.ProjectDir)
+			if err != nil {
+				return sandbox.Profile{}, err
+			}
+			worktree, err := filepath.EvalSymlinks(rec.WorktreePath)
+			if err != nil {
+				return sandbox.Profile{}, err
+			}
+			profile.Filesystem.WriteRestrictions = append(profile.Filesystem.WriteRestrictions, sandbox.WriteScopeRestriction{
+				Root:       sandbox.PathRule{Path: repo, Kind: sandbox.PathSubtree},
+				AllowWrite: []sandbox.PathRule{{Path: worktree, Kind: sandbox.PathSubtree}},
+			})
+		}
+		// A reference under a normally writable cache/temp root must still stay read-only.
+		for _, root := range s.configuredIsolatedSiblingRoots(rec) {
+			rule := sandbox.PathRule{Path: root, Kind: sandbox.PathSubtree}
+			profile.Filesystem.DenyWrite = append(profile.Filesystem.DenyWrite, rule)
+			profile.Filesystem.DenyExec = append(profile.Filesystem.DenyExec, rule)
+		}
+	}
+	return profile, nil
 }
 
 // confineNativeCommandWithOnDemand wraps one native bash command in an approved
@@ -57,7 +102,9 @@ func (s *Service) confineNativeCommandWithOnDemand(rec SessionRecord, onDemandPr
 }
 
 func (s *Service) confineNativeCommandWithOnDemandIn(rec SessionRecord, rootDir, onDemandProfile, bin string, args []string) (string, []string, error) {
-	if strings.TrimSpace(onDemandProfile) != "" {
+	// A ticket offered before this session was upgraded to an isolated task
+	// cannot replace the profile that protects the current reference roots.
+	if !rec.WorktreeWritesOnly && strings.TrimSpace(onDemandProfile) != "" {
 		if !sandbox.Available() {
 			return "", nil, errors.New(sandbox.UnavailableReason())
 		}

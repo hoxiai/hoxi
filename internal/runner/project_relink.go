@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
 // RelinkProject moves every conversation rooted at oldRoot to newRoot after a
@@ -48,6 +50,9 @@ func (s *Service) relinkSession(sessionID, oldRoot, newRoot string) error {
 	if !ok || normalizeComparePath(rec.ProjectDir) != normalizeComparePath(oldRoot) {
 		return nil
 	}
+	if rec.WorktreeWritesOnly && !worktree.HasCommittedHead(newRoot) {
+		return errors.New("cannot relink an isolated task to a non-Git project")
+	}
 
 	manager := s.worktrees.ForDirectory(newRoot)
 	mode := rec.SandboxModeValue()
@@ -65,6 +70,9 @@ func (s *Service) relinkSession(sessionID, oldRoot, newRoot string) error {
 			if meta.Isolated {
 				newWorktree, branch, baseCommit = meta.Directory, meta.Branch, meta.BaseCommit
 			} else {
+				if rec.WorktreeWritesOnly {
+					return errors.New("cannot relink an isolated task to a non-Git project")
+				}
 				// The new root is not a Git repository: an isolated
 				// worktree is impossible, so the session runs locally
 				// instead of pretending apply/discard are isolated.
@@ -208,7 +216,7 @@ func (s *Service) healAndListProjectRecords(projectID, directory string) []Sessi
 }
 
 func (s *Service) staleSessionTargetRoot(rec SessionRecord) (string, bool) {
-	if rec.ID == "" || rec.Subagent || strings.TrimSpace(rec.ProjectID) == "" || strings.TrimSpace(rec.ProjectDir) == "" {
+	if rec.ID == "" || rec.Subagent || rec.WorktreeWritesOnly || strings.TrimSpace(rec.ProjectID) == "" || strings.TrimSpace(rec.ProjectDir) == "" {
 		return "", false
 	}
 	canonicalID, live := s.canonicalProjectID(rec.ProjectID)

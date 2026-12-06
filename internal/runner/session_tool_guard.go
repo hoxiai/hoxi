@@ -16,6 +16,7 @@ func applyEffectiveSessionPolicy(rec *SessionRecord, eff SessionRecord) {
 	}
 	rec.ReadOnlyPaths = eff.ReadOnlyPaths
 	rec.WritablePaths = eff.WritablePaths
+	rec.WorktreeWritesOnly = eff.WorktreeWritesOnly
 	rec.DeniedTools = eff.DeniedTools
 	if eff.CommandSandbox {
 		rec.CommandSandbox = true

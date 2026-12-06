@@ -369,11 +369,14 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 		cur.CompletedAt = now
 	case "cancel":
 		if run := s.running[taskID]; run != nil {
+			// The owned run binds cancellation to its own turn, not the next
+			// conversation turn that may already be using this session ID.
 			cancelFn = run.cancel
+		} else if _, external := s.externalRuns[taskID]; external {
+			abortSid = cur.SessionID
 		}
 		delete(s.running, taskID)
 		delete(s.externalRuns, taskID)
-		abortSid = cur.SessionID
 		cur.Status = StatusStaged
 	default:
 		s.mu.Unlock()

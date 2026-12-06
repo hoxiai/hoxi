@@ -149,12 +149,34 @@ func (s *Service) AbortSession(sessionID string) {
 
 // lastTurnOutcome reads the latest assistant message of a finished turn.
 func (s *Service) lastTurnOutcome(sessionID string) (string, error) {
+	return s.turnOutcome(sessionID, "")
+}
+
+// turnOutcome reads the response between the selected user message and the next
+// user message. An empty userMsgID selects the latest turn.
+func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 	var (
 		text    string
 		turnErr error
+		matched = userMsgID == ""
 	)
 	found := s.store.VisitTurns(sessionID, func(rec SessionRecord) {
-		for i := len(rec.Turns) - 1; i >= 0; i-- {
+		end := len(rec.Turns)
+		if userMsgID != "" {
+			for i := end - 1; i >= 0; i-- {
+				if info := rec.Turns[i].Info; info.Role == "user" {
+					if info.ID == userMsgID {
+						matched = true
+						break
+					}
+					end = i
+				}
+			}
+			if !matched {
+				return
+			}
+		}
+		for i := end - 1; i >= 0; i-- {
 			turn := rec.Turns[i]
 			if turn.Info.Role == "user" {
 				return
@@ -181,6 +203,9 @@ func (s *Service) lastTurnOutcome(sessionID string) (string, error) {
 	})
 	if !found {
 		return "", errors.New("runner session not found")
+	}
+	if !matched {
+		return "", errors.New("runner task turn not found")
 	}
 	if turnErr != nil {
 		return text, turnErr

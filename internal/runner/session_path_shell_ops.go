@@ -6,7 +6,12 @@ import (
 	"strings"
 )
 
-func checkReadOnlyExecTarget(rec SessionRecord, baseRoot, absTarget string) (string, bool) {
+func checkReadOnlyExecTarget(rec SessionRecord, baseRoot, absTarget string, references []string) (string, bool) {
+	for _, reference := range references {
+		if pathWithin(reference, absTarget) {
+			return "executing files from a read-only task reference folder is not allowed", true
+		}
+	}
 	if len(rec.ReadOnlyPaths) == 0 {
 		return "", false
 	}
@@ -38,7 +43,7 @@ func isShellExecCFlag(v string) bool {
 	return len(v) > 2 && v[0] == '-' && v[1] != '-' && strings.IndexByte(v[1:], 'c') >= 0
 }
 
-func checkInterpreterScriptExecDepth(rec SessionRecord, baseRoot, curDir, cmdBase string, args []shellToken, depth int) (string, bool) {
+func checkInterpreterScriptExecDepth(rec SessionRecord, baseRoot, curDir, cmdBase string, args []shellToken, depth int, references []string) (string, bool) {
 	i := 0
 	for i < len(args) {
 		v := args[i].value
@@ -62,7 +67,7 @@ func checkInterpreterScriptExecDepth(rec SessionRecord, baseRoot, curDir, cmdBas
 									subDir = next
 								}
 							}
-						} else if reason, bad := checkShellSegmentScopeViolationDepth(rec, baseRoot, subDir, sub, depth+1); bad {
+						} else if reason, bad := checkShellSegmentScopeViolationDepth(rec, baseRoot, subDir, sub, depth+1, references); bad {
 							return reason, true
 						}
 					}
@@ -85,18 +90,11 @@ func checkInterpreterScriptExecDepth(rec SessionRecord, baseRoot, curDir, cmdBas
 			i++
 			continue
 		}
-		if len(rec.ReadOnlyPaths) > 0 && !args[i].dynamic {
-			if target := resolveShellOperand(curDir, v); target != "" {
-				if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target); bad {
-					return reason, true
-				}
-			}
-		}
 		break
 	}
-	if len(rec.ReadOnlyPaths) > 0 && i < len(args) && !args[i].dynamic {
+	if (len(rec.ReadOnlyPaths) > 0 || len(references) > 0) && i < len(args) && !args[i].dynamic {
 		if target := resolveShellOperand(curDir, args[i].value); target != "" {
-			if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target); bad {
+			if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target, references); bad {
 				return reason, true
 			}
 		}

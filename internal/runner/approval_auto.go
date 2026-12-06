@@ -287,7 +287,7 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 				s.autoReplyOpenCodeMessage(id, sessionID, directory, "reject", reason, approvalSourcePathScope, nil, userFallback)
 				return true
 			}
-			if permissionName(item) == "bash" && !sandboxCoversOpacityWithScope(item, s.ApprovalPolicy().Mode, directory, scope) {
+			if permissionName(item) == "bash" && (rec.WorktreeWritesOnly || !sandboxCoversOpacityWithScope(item, s.ApprovalPolicy().Mode, directory, scope)) {
 				for _, cmd := range commandCandidates(item) {
 					if action, reason := sessionShellPolicyCheck(rec, directory, cmd); action == "require_approval" {
 						if s.ApprovalPolicy().Mode == ApprovalModeUnattended {

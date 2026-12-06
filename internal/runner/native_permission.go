@@ -631,6 +631,12 @@ func (s *Service) sessionWorkspaceRootsWithGrants(rec SessionRecord) (readRoots,
 	if s == nil || s.projectResolver == nil || strings.TrimSpace(rec.ProjectID) == "" {
 		return readRoots, writeRoots, grantedWriteRoots
 	}
+	if rec.WorktreeWritesOnly {
+		for _, root := range s.configuredIsolatedSiblingRoots(rec) {
+			addRead(root)
+		}
+		return readRoots, writeRoots, grantedWriteRoots
+	}
 	projID := strings.TrimSpace(rec.ProjectID)
 	if live, ok := s.canonicalProjectID(projID); ok && live != "" {
 		projID = live

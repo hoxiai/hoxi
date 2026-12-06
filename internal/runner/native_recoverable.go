@@ -62,6 +62,9 @@ func (s *Service) nativeOnDemandSandboxProfile(sessionID, rootDir, command strin
 	}
 	var scope sandbox.PathScope
 	if rec, ok := s.effectiveSessionRecord(sessionID); ok {
+		if rec.WorktreeWritesOnly {
+			return "" // Keep the session profile's explicit denies for reference folders.
+		}
 		scope = sessionPathScope(rec)
 	}
 	profile, err := sandbox.NewManager("").WriteOnDemandWithScope(rootDir, s.sandboxControlPorts(), scope)

@@ -14,7 +14,7 @@ import (
 //   - ("require_approval", reason) for non-readonly commands when OS Seatbelt
 //     confinement is not active to enforce path boundaries at the kernel layer
 //   - ("", "") when safe read-only or confined by Seatbelt without explicit violation
-func sessionShellPolicyCheck(rec SessionRecord, effectiveRoot, command string) (string, string) {
+func sessionShellPolicyCheck(rec SessionRecord, effectiveRoot, command string, references ...string) (string, string) {
 	if !rec.HasPathScope() {
 		return "", ""
 	}
@@ -48,7 +48,7 @@ func sessionShellPolicyCheck(rec SessionRecord, effectiveRoot, command string) (
 				} else {
 					opaqueCD = true
 				}
-			} else if reason, denied := checkShellSegmentScopeViolation(rec, baseRoot, curDir, seg); denied {
+			} else if reason, denied := checkShellSegmentScopeViolationDepth(rec, baseRoot, curDir, seg, 0, references); denied {
 				return "deny", reason
 			}
 		}
@@ -60,11 +60,14 @@ func sessionShellPolicyCheck(rec SessionRecord, effectiveRoot, command string) (
 		}
 	}
 
-	if !opaqueCD && decideCommandPermissionIn(unwrapped, baseRoot) == "allow" {
+	if !rec.WorktreeWritesOnly && !opaqueCD && decideCommandPermissionIn(unwrapped, baseRoot) == "allow" {
 		return "", ""
 	}
 	if sessionShellRuntimeConfined(rec, command) {
 		return "", ""
+	}
+	if rec.WorktreeWritesOnly {
+		return "deny", "shell commands in this intake task require a supported command sandbox; use the file tools or start a separate isolated repair"
 	}
 	return "require_approval", "command may write outside allowed paths or touch read-only protected paths without OS sandbox confinement"
 }
@@ -148,6 +151,10 @@ func sessionShellRuntimeConfined(rec SessionRecord, rawCommand string) bool {
 		string(RuntimeCodeBuddy):
 		return true
 	case string(RuntimeOpenCode):
+		if rec.WorktreeWritesOnly {
+			// The daemon owns its command profile, which does not carry reference-root restrictions.
+			return false
+		}
 		trimmed := strings.TrimSpace(rawCommand)
 		unwrapped := strings.TrimSpace(unwrapSandboxCommand(trimmed))
 		return unwrapped != "" && unwrapped != trimmed && !optsOutOfOnDemandSandbox(unwrapped)
@@ -412,11 +419,7 @@ func isSimpleEnvIdent(s string) bool {
 	return true
 }
 
-func checkShellSegmentScopeViolation(rec SessionRecord, baseRoot, curDir, seg string) (string, bool) {
-	return checkShellSegmentScopeViolationDepth(rec, baseRoot, curDir, seg, 0)
-}
-
-func checkShellSegmentScopeViolationDepth(rec SessionRecord, baseRoot, curDir, seg string, depth int) (string, bool) {
+func checkShellSegmentScopeViolationDepth(rec SessionRecord, baseRoot, curDir, seg string, depth int, references []string) (string, bool) {
 	words, redirs := scanScopeShellTokens(seg)
 	for _, r := range redirs {
 		if r.dynamic || r.value == "/dev/null" || r.value == "/dev/stdout" || r.value == "/dev/stderr" {
@@ -439,7 +442,7 @@ func checkShellSegmentScopeViolationDepth(rec SessionRecord, baseRoot, curDir, s
 
 	if strings.Contains(cmdRaw, "/") || strings.Contains(cmdRaw, `\`) {
 		if target := resolveShellOperand(curDir, cmdRaw); target != "" {
-			if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target); bad {
+			if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target, references); bad {
 				return reason, true
 			}
 		}
@@ -447,7 +450,7 @@ func checkShellSegmentScopeViolationDepth(rec SessionRecord, baseRoot, curDir, s
 
 	switch cmdBase {
 	case "sh", "bash", "zsh", "dash", "ksh", "source", ".", "python", "python3", "node", "deno", "bun", "ruby", "perl", "php":
-		if reason, bad := checkInterpreterScriptExecDepth(rec, baseRoot, curDir, cmdBase, args, depth); bad {
+		if reason, bad := checkInterpreterScriptExecDepth(rec, baseRoot, curDir, cmdBase, args, depth, references); bad {
 			return reason, true
 		}
 	case "go":
@@ -457,7 +460,7 @@ func checkShellSegmentScopeViolationDepth(rec SessionRecord, baseRoot, curDir, s
 					continue
 				}
 				if target := resolveShellOperand(curDir, strings.TrimSuffix(a.value, "/...")); target != "" {
-					if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target); bad {
+					if reason, bad := checkReadOnlyExecTarget(rec, baseRoot, target, references); bad {
 						return reason, true
 					}
 				}

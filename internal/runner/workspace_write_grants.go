@@ -99,6 +99,7 @@ func (s *Service) configuredIsolatedSiblingRoots(rec SessionRecord) []string {
 		}
 	}
 	seen := make(map[string]bool)
+	baseIncluded := false
 	var out []string
 	for _, rawRoot := range s.projectResolver.ProjectRoots(projID) {
 		root := strings.TrimSpace(rawRoot)
@@ -110,7 +111,14 @@ func (s *Service) configuredIsolatedSiblingRoots(rec SessionRecord) []string {
 			continue
 		}
 		realRoot, ok := resolvePathWithSymlinks(root, 0)
-		if !ok || !isSafeSiblingWorkspaceRoot(realRoot) {
+		if !ok {
+			continue
+		}
+		if realProjDir != "" && normalizeComparePath(realRoot) == normalizeComparePath(realProjDir) {
+			baseIncluded = true
+			continue
+		}
+		if !isSafeSiblingWorkspaceRoot(realRoot) || isIsolatedWorktree(realRoot) {
 			continue
 		}
 		if rootsOverlap(realRoot, rec.ProjectDir) || rootsOverlap(realRoot, realProjDir) ||
@@ -123,6 +131,9 @@ func (s *Service) configuredIsolatedSiblingRoots(rec SessionRecord) []string {
 		}
 		seen[key] = true
 		out = append(out, realRoot)
+	}
+	if !baseIncluded {
+		return nil // A stale ID must not borrow another repository's attached folders.
 	}
 	return out
 }

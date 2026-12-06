@@ -3,14 +3,18 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/sandbox"
+	"github.com/hoxiai/hoxi/internal/subproc"
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
@@ -23,6 +27,97 @@ func TestConfineRuntimeCommandDisabled(t *testing.T) {
 	}
 	if bin != "/bin/echo" || len(args) != 1 || args[0] != "hi" {
 		t.Fatalf("disabled sandbox must not wrap: %s %#v", bin, args)
+	}
+}
+
+func TestIsolatedTaskRejectsUnconfinedCLIs(t *testing.T) {
+	svc := &Service{}
+	for _, runtime := range []string{string(RuntimeQoder), string(RuntimeCodeBuddy), "opencode"} {
+		rec := SessionRecord{Runtime: runtime, WorktreeWritesOnly: true}
+		bin, args, err := svc.confineRuntimeCommand(rec, "/bin/echo", []string{"hi"})
+		if !errors.Is(err, errIsolatedTaskNeedsCommandSandbox) || bin != "" || len(args) != 0 {
+			t.Errorf("%s subprocess may start unconfined: %q %v %v", runtime, bin, args, err)
+		}
+	}
+}
+
+func TestIsolatedTaskCommandProfileKeepsTempCheckoutsReadOnly(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, ref := filepath.Join(base, "repo"), filepath.Join(base, "reference")
+	worktree := filepath.Join(repo, ".hoxi", "worktrees", "ses_task")
+	editable := filepath.Join(worktree, "editable")
+	for _, dir := range []string{filepath.Join(repo, ".git"), editable, ref} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	svc.SetProjectResolver(multiRootStubResolver{id: "proj_multi", roots: []string{repo, ref}})
+	for _, tc := range []struct {
+		name    string
+		scope   []string
+		allowed string
+	}{
+		{name: "worktree", allowed: worktree},
+		{name: "scoped worktree", scope: []string{"editable"}, allowed: editable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := SessionRecord{ID: "ses_task", Runtime: string(RuntimeNative), ProjectID: "proj_multi",
+				ProjectDir: repo, WorktreePath: worktree, SandboxMode: "worktree", CommandSandbox: true,
+				WorktreeWritesOnly: true, WritablePaths: tc.scope}
+			profile, err := svc.runtimeCommandProfile(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repoRule := sandbox.PathRule{Path: repo, Kind: sandbox.PathSubtree}
+			allowed := []sandbox.PathRule{{Path: tc.allowed, Kind: sandbox.PathSubtree}}
+			var restrictions int
+			for _, restriction := range profile.Filesystem.WriteRestrictions {
+				if restriction.Root == repoRule {
+					restrictions++
+					if !slices.Equal(restriction.AllowWrite, allowed) {
+						t.Fatalf("unexpected primary checkout exemptions: %v", restriction.AllowWrite)
+					}
+				}
+			}
+			if restrictions != 1 {
+				t.Fatalf("want one primary checkout restriction, got %d", restrictions)
+			}
+			refRule := sandbox.PathRule{Path: ref, Kind: sandbox.PathSubtree}
+			if !slices.Contains(profile.Filesystem.DenyWrite, refRule) || !slices.Contains(profile.Filesystem.DenyExec, refRule) {
+				t.Fatal("reference is not explicitly protected by the command profile")
+			}
+			if !sandbox.CanApply() {
+				t.Log("OS sandbox cannot be applied here; verified profile rules only")
+				return
+			}
+			blocked := []string{filepath.Join(repo, "primary.txt"), filepath.Join(ref, "reference.txt"), filepath.Join(repo, ".git", "metadata")}
+			if len(tc.scope) > 0 {
+				blocked = append(blocked, filepath.Join(worktree, "outside-allowlist.txt"))
+			}
+			probe := filepath.Join(tc.allowed, "editable.txt")
+			args := []string{"-c", `printf ok > "$1" || exit 1; shift; for path do (printf unsafe > "$path") && exit 2; done; exit 0`, "sh", probe}
+			bin, args, err := svc.confineRuntimeCommand(rec, "/bin/sh", append(args, blocked...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := subproc.CommandContext(ctx, bin, args...)
+			cmd.Dir = worktree
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("confined command did not enforce writes: %v\n%s", err, out)
+			}
+			for _, path := range blocked {
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("blocked path %s did not remain absent: %v", path, err)
+				}
+			}
+		})
 	}
 }
 

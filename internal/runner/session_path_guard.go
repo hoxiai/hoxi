@@ -59,17 +59,18 @@ func (s *Service) effectiveSessionRecord(sessionID string) (SessionRecord, bool)
 		return rec, true
 	}
 	curID := strings.TrimSpace(rec.ParentID)
-	hasOwnPathScope := rec.HasPathScope()
+	hasOwnPathScope := len(rec.ReadOnlyPaths) > 0 || len(rec.WritablePaths) > 0
 	for depth := 0; curID != "" && depth < 8; depth++ {
 		parent, pOK := s.store.Meta(curID)
 		if !pOK {
 			break
 		}
-		if !hasOwnPathScope && parent.HasPathScope() {
+		if !hasOwnPathScope && (len(parent.ReadOnlyPaths) > 0 || len(parent.WritablePaths) > 0) {
 			rec.ReadOnlyPaths = append([]string(nil), parent.ReadOnlyPaths...)
 			rec.WritablePaths = append([]string(nil), parent.WritablePaths...)
 			hasOwnPathScope = true
 		}
+		rec.WorktreeWritesOnly = rec.WorktreeWritesOnly || parent.WorktreeWritesOnly
 		if len(parent.DeniedTools) > 0 {
 			rec.DeniedTools = mergeUniqueToolRules(rec.DeniedTools, parent.DeniedTools)
 		}
@@ -150,6 +151,9 @@ func formatSessionPathScopeRule(rec SessionRecord) string {
 	var b strings.Builder
 	b.WriteString("<hoxi_path_scope>\n")
 	b.WriteString("Session path boundaries (hard-enforced by Hoxi tools and sandbox):\n")
+	if rec.WorktreeWritesOnly {
+		b.WriteString("- Write to the active worktree only. If a different repository needs a change, report it for the desktop owner to start a separate isolated repair.\n")
+	}
 	if len(rec.WritablePaths) > 0 {
 		b.WriteString("- Writable paths ONLY (all other workspace files are strictly read-only): ")
 		b.WriteString(strings.Join(rec.WritablePaths, ", "))
@@ -380,6 +384,14 @@ func sessionWriteTargetViolation(rec SessionRecord, rootDir, absTarget string) (
 	if !okReal {
 		return fmt.Sprintf("target path %q could not be verified against session path boundaries", cleaned), true
 	}
+	if rec.WorktreeWritesOnly {
+		realWorktree, ok := resolvePathWithSymlinks(rec.WorktreePath, 0)
+		_, inLexical := lexicalRelUnderRealBase(realWorktree, cleaned)
+		_, inReal := relWithinBase(realWorktree, realTarget)
+		if !ok || !inLexical || !inReal {
+			return "this task can only edit its isolated worktree; ask the desktop owner to start a separate repair in the target repository", true
+		}
+	}
 
 	roots := sessionScopeRoots(rec, rootDir)
 	wt := strings.TrimSpace(rec.WorktreePath)
@@ -577,8 +589,12 @@ func sessionOpenCodeItemViolation(rec SessionRecord, dir string, item map[string
 	}
 	perm := permissionName(item)
 	baseDir := firstNonEmptyStr(strings.TrimSpace(dir), rec.WorktreePath, rec.ProjectDir)
-	if perm == "bash" {
-		for _, cmd := range commandCandidates(item) {
+	if perm == "bash" || (rec.WorktreeWritesOnly && permissionCategory(item) == permissionCategoryBash) {
+		commands := commandCandidates(item)
+		if rec.WorktreeWritesOnly && len(commands) == 0 {
+			return "shell command could not be verified against the intake task's worktree", true
+		}
+		for _, cmd := range commands {
 			if action, reason := sessionShellPolicyCheck(rec, baseDir, cmd); action == "deny" {
 				return reason, true
 			}

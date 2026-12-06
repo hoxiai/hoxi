@@ -335,41 +335,43 @@ type SSEEvent struct {
 }
 
 type SessionRecord struct {
-	ID             string         `json:"id"`
-	ProjectID      string         `json:"projectID,omitempty"`
-	ParentID       string         `json:"parentID,omitempty"`
-	ScheduleID     string         `json:"scheduleID,omitempty"`
-	Surface        string         `json:"surface,omitempty"`
-	Subagent       bool           `json:"subagent,omitempty"`
-	Runtime        string         `json:"runtime"`
-	ExternalID     string         `json:"externalID,omitempty"`
-	ProjectDir     string         `json:"projectDir"`
-	WorktreePath   string         `json:"worktreePath"`
-	Branch         string         `json:"branch,omitempty"`
-	BaseCommit     string         `json:"baseCommit,omitempty"`
-	SandboxMode    string         `json:"sandboxMode,omitempty"`
-	CommandSandbox bool           `json:"commandSandbox,omitempty"`
-	ReadOnlyPaths  []string       `json:"readOnlyPaths,omitempty"`
-	WritablePaths  []string       `json:"writablePaths,omitempty"`
-	DeniedTools    []string       `json:"deniedTools,omitempty"`
-	RetainedBranch string         `json:"retainedBranch,omitempty"`
-	ModelID        string         `json:"modelID"`
-	ProviderID     string         `json:"providerID"`
-	Mode           string         `json:"mode,omitempty"`
-	Agent          string         `json:"agent,omitempty"`
-	Title          string         `json:"title"`
-	TitleUpdatedAt int64          `json:"titleUpdatedAt,omitempty"`
-	CreatedAt      int64          `json:"createdAt"`
-	UpdatedAt      int64          `json:"updatedAt"`
-	ArchivedAt     int64          `json:"archivedAt,omitempty"`
-	AutoArchived   bool           `json:"autoArchived,omitempty"`
-	UnarchivedAt   int64          `json:"unarchivedAt,omitempty"`
-	AwaitingReply  bool           `json:"awaitingReply,omitempty"`
-	Turns          []MessageTurn  `json:"turns,omitempty"`
-	Revert         *SessionRevert `json:"revert,omitempty"`
-	RevertedTurns  []MessageTurn  `json:"revertedTurns,omitempty"`
-	RevertSnapshot string         `json:"revertSnapshot,omitempty"`
-	RevertPaths    []string       `json:"revertPaths,omitempty"`
+	ID             string   `json:"id"`
+	ProjectID      string   `json:"projectID,omitempty"`
+	ParentID       string   `json:"parentID,omitempty"`
+	ScheduleID     string   `json:"scheduleID,omitempty"`
+	Surface        string   `json:"surface,omitempty"`
+	Subagent       bool     `json:"subagent,omitempty"`
+	Runtime        string   `json:"runtime"`
+	ExternalID     string   `json:"externalID,omitempty"`
+	ProjectDir     string   `json:"projectDir"`
+	WorktreePath   string   `json:"worktreePath"`
+	Branch         string   `json:"branch,omitempty"`
+	BaseCommit     string   `json:"baseCommit,omitempty"`
+	SandboxMode    string   `json:"sandboxMode,omitempty"`
+	CommandSandbox bool     `json:"commandSandbox,omitempty"`
+	ReadOnlyPaths  []string `json:"readOnlyPaths,omitempty"`
+	WritablePaths  []string `json:"writablePaths,omitempty"`
+	// WorktreeWritesOnly is set by trusted in-process workflows, never by a prompt or portal request.
+	WorktreeWritesOnly bool           `json:"worktreeWritesOnly,omitempty"`
+	DeniedTools        []string       `json:"deniedTools,omitempty"`
+	RetainedBranch     string         `json:"retainedBranch,omitempty"`
+	ModelID            string         `json:"modelID"`
+	ProviderID         string         `json:"providerID"`
+	Mode               string         `json:"mode,omitempty"`
+	Agent              string         `json:"agent,omitempty"`
+	Title              string         `json:"title"`
+	TitleUpdatedAt     int64          `json:"titleUpdatedAt,omitempty"`
+	CreatedAt          int64          `json:"createdAt"`
+	UpdatedAt          int64          `json:"updatedAt"`
+	ArchivedAt         int64          `json:"archivedAt,omitempty"`
+	AutoArchived       bool           `json:"autoArchived,omitempty"`
+	UnarchivedAt       int64          `json:"unarchivedAt,omitempty"`
+	AwaitingReply      bool           `json:"awaitingReply,omitempty"`
+	Turns              []MessageTurn  `json:"turns,omitempty"`
+	Revert             *SessionRevert `json:"revert,omitempty"`
+	RevertedTurns      []MessageTurn  `json:"revertedTurns,omitempty"`
+	RevertSnapshot     string         `json:"revertSnapshot,omitempty"`
+	RevertPaths        []string       `json:"revertPaths,omitempty"`
 	// RevertScope records which part of the workspace an unrevert may restore:
 	// the whole exclusive worktree or only RevertPaths (which may be empty).
 	RevertScope         string              `json:"revertScope,omitempty"`
@@ -401,7 +403,7 @@ func (r SessionRecord) SandboxModeValue() string {
 // HasPathScope reports whether this session restricts writes via read-only or
 // writable path boundaries.
 func (r SessionRecord) HasPathScope() bool {
-	return len(r.ReadOnlyPaths) > 0 || len(r.WritablePaths) > 0
+	return r.WorktreeWritesOnly || len(r.ReadOnlyPaths) > 0 || len(r.WritablePaths) > 0
 }
 
 func (r SessionRecord) ToSessionInfo() SessionInfo {

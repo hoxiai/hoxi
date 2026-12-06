@@ -240,12 +240,7 @@ func (b *gatewayIntakeSessions) EnsureSession(ctx context.Context, req intake.Ru
 		return "", errors.New("runner is unavailable")
 	}
 	if existing := strings.TrimSpace(req.SessionID); existing != "" {
-		if existingRec, ok := b.runner.Store().Meta(existing); ok {
-			if len(req.ReadOnlyPaths) > 0 || len(req.WritablePaths) > 0 || existingRec.HasPathScope() {
-				if _, err := b.runner.SetSessionPathScope(existing, req.ReadOnlyPaths, req.WritablePaths); err != nil {
-					return "", err
-				}
-			}
+		if _, ok := b.runner.Store().Meta(existing); ok {
 			return existing, nil
 		}
 	}
@@ -312,7 +307,9 @@ func (b *gatewayIntakeSessions) RunTurn(ctx context.Context, sessionID string, r
 		}
 		turn.Parts = parts
 	}
-	return b.runner.RunPromptAndWait(ctx, sessionID, turn)
+	return b.runner.RunIsolatedTaskAndWait(ctx, sessionID, runner.IsolatedTaskRequest{
+		ProjectDir: req.Directory, ReadOnlyPaths: req.ReadOnlyPaths, WritablePaths: req.WritablePaths, Prompt: turn,
+	})
 }
 
 func (b *gatewayIntakeSessions) SanitizedTimeline(sessionID string) (intake.SanitizedTimeline, bool) {

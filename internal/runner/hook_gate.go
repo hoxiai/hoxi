@@ -388,11 +388,7 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 	effectiveRoot := rec.WorktreePath
 	ask.cwd = firstNonEmptyStr(ask.cwd, effectiveRoot)
 	if eff, ok := s.effectiveSessionRecord(cred.sessionID); ok && eff.HasPathScope() {
-		rec.ReadOnlyPaths = eff.ReadOnlyPaths
-		rec.WritablePaths = eff.WritablePaths
-		if eff.CommandSandbox {
-			rec.CommandSandbox = true
-		}
+		applyEffectiveSessionPolicy(&rec, eff)
 	}
 	item := map[string]interface{}{
 		"permission": "bash",
@@ -400,7 +396,11 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 		"metadata":   map[string]interface{}{"command": ask.command, "source": ask.source},
 	}
 	stampSubagentOrigin(item, cred.subagentSessionID)
-	if scopeAction, scopeReason := sessionShellPolicyCheck(rec, effectiveRoot, ask.command); scopeAction == "deny" {
+	var references []string
+	if rec.WorktreeWritesOnly {
+		references = s.configuredIsolatedSiblingRoots(rec)
+	}
+	if scopeAction, scopeReason := sessionShellPolicyCheck(rec, effectiveRoot, ask.command, references...); scopeAction == "deny" {
 		item["id"] = runnerPermissionID + randomHex(12)
 		s.recordRunnerApprovalAudit(cred, item, "reject", approvalReply{Reply: "reject", Message: scopeReason, Source: approvalSourcePathScope})
 		return false, scopeReason
