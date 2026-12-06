@@ -362,10 +362,18 @@ func (c *lspClient) handleIncoming(env rpcEnvelope) {
 		var result any = nil
 		if env.Method == "workspace/configuration" {
 			var req struct {
-				Items []any `json:"items"`
+				Items []struct {
+					Section string `json:"section"`
+				} `json:"items"`
 			}
 			_ = json.Unmarshal(env.Params, &req)
 			arr := make([]any, len(req.Items))
+			for i, item := range req.Items {
+				sec := strings.ToLower(strings.TrimSpace(item.Section))
+				if c.serverID == "pyright" && (sec == "basedpyright.analysis" || sec == "python.analysis") {
+					arr[i] = map[string]any{"typeCheckingMode": "standard"}
+				}
+			}
 			result = arr
 		}
 		_ = c.writeMessage(map[string]any{

@@ -15,7 +15,7 @@ import (
 const keyContract = "Trim only outer whitespace and preserve case and internal slashes."
 const keyFollowUp = "Now update the lookup function in lookup.mjs to honor our earlier contract on incoming keys. Keep missing entries undefined."
 const reportFollowUp = "Expose the count of selected IDs in report.mjs as count(rows). Reuse the selector and retain the original audit semantics."
-const reportContract = "The audit contract counts only committed rows and preserves duplicate IDs."
+const reportContract = "The audit contract counts only committed rows (row.state === 'committed') and preserves duplicate IDs."
 const completedStage = "First change verified."
 
 func taskKeyMigration() Task {
