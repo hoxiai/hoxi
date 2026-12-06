@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -326,4 +327,108 @@ func FormatDiagnostics(serverID, worktreeRoot, primaryPath string, byPath map[st
 		shown++
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func parseLocations(raw json.RawMessage, worktreeRoot, serverID string) []Location {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	type rawLoc struct {
+		URI            string `json:"uri"`
+		Range          Range  `json:"range"`
+		TargetURI      string `json:"targetUri"`
+		TargetRange    Range  `json:"targetRange"`
+		TargetSelRange Range  `json:"targetSelectionRange"`
+	}
+	var items []rawLoc
+	if strings.HasPrefix(trimmed, "[") {
+		_ = json.Unmarshal(raw, &items)
+	} else {
+		var single rawLoc
+		if json.Unmarshal(raw, &single) == nil {
+			items = []rawLoc{single}
+		}
+	}
+	out := make([]Location, 0, len(items))
+	seen := make(map[string]bool)
+	for _, it := range items {
+		uri := it.URI
+		rng := it.Range
+		if uri == "" && it.TargetURI != "" {
+			uri = it.TargetURI
+			rng = it.TargetSelRange
+			if rng.Start.Line == 0 && rng.End.Line == 0 && it.TargetRange.End.Line > 0 {
+				rng = it.TargetRange
+			}
+		}
+		p := URIToPath(uri)
+		if p == "" || isSensitivePath(p) {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d:%d", p, rng.Start.Line, rng.Start.Character)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		rel := p
+		if worktreeRoot != "" && pathWithin(worktreeRoot, p) {
+			if r, err := filepath.Rel(worktreeRoot, p); err == nil && !strings.HasPrefix(r, "..") {
+				rel = filepath.ToSlash(r)
+			}
+		}
+		out = append(out, Location{
+			URI:      uri,
+			Path:     p,
+			RelPath:  rel,
+			Range:    rng,
+			Preview:  readLinePreview(p, rng.Start.Line),
+			ServerID: serverID,
+		})
+	}
+	return out
+}
+
+func parseHoverText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var hover struct {
+		Contents json.RawMessage `json:"contents"`
+	}
+	if json.Unmarshal(raw, &hover) != nil || len(hover.Contents) == 0 {
+		return ""
+	}
+	var asStr string
+	if json.Unmarshal(hover.Contents, &asStr) == nil {
+		return strings.TrimSpace(asStr)
+	}
+	var markup struct {
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
+	}
+	if json.Unmarshal(hover.Contents, &markup) == nil && strings.TrimSpace(markup.Value) != "" {
+		return strings.TrimSpace(markup.Value)
+	}
+	var arr []json.RawMessage
+	if json.Unmarshal(hover.Contents, &arr) == nil {
+		var parts []string
+		for _, item := range arr {
+			var s string
+			if json.Unmarshal(item, &s) == nil && strings.TrimSpace(s) != "" {
+				parts = append(parts, strings.TrimSpace(s))
+				continue
+			}
+			var obj struct {
+				Language string `json:"language"`
+				Value    string `json:"value"`
+			}
+			if json.Unmarshal(item, &obj) == nil && strings.TrimSpace(obj.Value) != "" {
+				parts = append(parts, strings.TrimSpace(obj.Value))
+			}
+		}
+		return strings.Join(parts, "\n\n")
+	}
+	return ""
 }

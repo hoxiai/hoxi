@@ -21,6 +21,7 @@ type commandCandidate struct {
 	Bin           string
 	Args          []string
 	CheckNodeBins bool
+	RequireTSGo   bool
 }
 
 var builtinServerSpecs = []serverSpec{
@@ -49,6 +50,8 @@ var builtinServerSpecs = []serverSpec{
 		},
 		Markers: []string{"tsconfig.json", "jsconfig.json", "package.json"},
 		Candidates: []commandCandidate{
+			{Bin: "tsgo", Args: []string{"--lsp", "--stdio"}, CheckNodeBins: true},
+			{Bin: "tsc", Args: []string{"--lsp", "--stdio"}, CheckNodeBins: true, RequireTSGo: true},
 			{Bin: "typescript-language-server", Args: []string{"--stdio"}, CheckNodeBins: true},
 		},
 	},
@@ -109,20 +112,50 @@ func specForFile(filePath string) (serverSpec, string, bool) {
 
 func resolveServerCommand(spec serverSpec, projectRoot, worktreeRoot string) (string, []string, bool) {
 	for _, cand := range spec.Candidates {
+		var resolved string
 		if cand.CheckNodeBins {
-			if p := findLocalNodeBin(cand.Bin, projectRoot, worktreeRoot); p != "" {
-				return p, cand.Args, true
+			resolved = findLocalNodeBin(cand.Bin, projectRoot, worktreeRoot)
+		}
+		if resolved == "" {
+			if p, err := exec.LookPath(cand.Bin); err == nil && p != "" {
+				resolved = p
 			}
 		}
-		if p, err := exec.LookPath(cand.Bin); err == nil && p != "" {
-			return p, cand.Args, true
+		if resolved == "" {
+			// Check common user Go/Cargo/Homebrew/Node paths when launched from GUI desktop app.
+			resolved = findCommonUserBin(cand.Bin)
 		}
-		// Check common user Go/Cargo/Homebrew paths when launched from GUI desktop app.
-		if p := findCommonUserBin(cand.Bin); p != "" {
-			return p, cand.Args, true
+		if resolved == "" {
+			continue
 		}
+		if cand.RequireTSGo && !isNativeTSGoTSC(resolved) {
+			continue
+		}
+		if cand.Bin == "typescript-language-server" && resolveTSServerJSPath(resolved, projectRoot, worktreeRoot) == "" {
+			continue
+		}
+		return resolved, cand.Args, true
 	}
 	return "", nil, false
+}
+
+// isNativeTSGoTSC returns true when tscBin belongs to TypeScript 7+ native
+// (typescript-go), which ships lib/getExePath.js and supports `tsc --lsp --stdio`.
+func isNativeTSGoTSC(tscBin string) bool {
+	realBin, err := filepath.EvalSymlinks(tscBin)
+	if err != nil || realBin == "" {
+		realBin = tscBin
+	}
+	dir := filepath.Dir(realBin)
+	for _, rel := range []string{
+		filepath.Join(dir, "..", "lib", "getExePath.js"),
+		filepath.Join(dir, "getExePath.js"),
+	} {
+		if st, sErr := os.Stat(filepath.Clean(rel)); sErr == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 func findLocalNodeBin(bin, projectRoot, worktreeRoot string) string {
@@ -157,6 +190,9 @@ func findCommonUserBin(bin string) string {
 		filepath.Join(home, "go", "bin"),
 		filepath.Join(home, ".cargo", "bin"),
 		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, "sdk", "node", "bin"),
+		filepath.Join(home, ".volta", "bin"),
+		filepath.Join(home, ".fnm", "current", "bin"),
 		"/opt/homebrew/bin",
 		"/usr/local/bin",
 	}
@@ -164,6 +200,62 @@ func findCommonUserBin(bin string) string {
 		cand := filepath.Join(dir, name)
 		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
 			return cand
+		}
+	}
+	return ""
+}
+
+// resolveServerInitOptions builds per-workspace LSP initializationOptions,
+// automatically locating local or global typescript/lib/tsserver.js for
+// typescript-language-server so workspaces without a local node_modules/typescript
+// still initialize cleanly.
+func resolveServerInitOptions(spec serverSpec, binPath, projectRoot, worktreeRoot string) map[string]any {
+	var opts map[string]any
+	if len(spec.InitOptions) > 0 {
+		opts = make(map[string]any, len(spec.InitOptions))
+		for k, v := range spec.InitOptions {
+			opts[k] = v
+		}
+	}
+	if spec.ID == "typescript" && filepath.Base(binPath) == "typescript-language-server" {
+		if tsPath := resolveTSServerJSPath(binPath, projectRoot, worktreeRoot); tsPath != "" {
+			if opts == nil {
+				opts = make(map[string]any)
+			}
+			opts["tsserver"] = map[string]any{"path": tsPath}
+		}
+	}
+	return opts
+}
+
+func resolveTSServerJSPath(binPath, projectRoot, worktreeRoot string) string {
+	var candidates []string
+	for _, root := range []string{projectRoot, worktreeRoot} {
+		if strings.TrimSpace(root) != "" {
+			candidates = append(candidates, filepath.Join(root, "node_modules", "typescript", "lib", "tsserver.js"))
+		}
+	}
+	if realBin, err := filepath.EvalSymlinks(binPath); err == nil && realBin != "" {
+		dir := filepath.Dir(realBin)
+		candidates = append(candidates,
+			filepath.Join(dir, "..", "..", "typescript", "lib", "tsserver.js"),
+			filepath.Join(dir, "..", "..", "..", "typescript", "lib", "tsserver.js"),
+			filepath.Join(dir, "..", "lib", "node_modules", "typescript", "lib", "tsserver.js"),
+		)
+	}
+	if tscPath, err := exec.LookPath("tsc"); err == nil && tscPath != "" {
+		if realTSC, rErr := filepath.EvalSymlinks(tscPath); rErr == nil && realTSC != "" {
+			candidates = append(candidates, filepath.Join(filepath.Dir(realTSC), "..", "lib", "tsserver.js"))
+		}
+	} else if tscPath := findCommonUserBin("tsc"); tscPath != "" {
+		if realTSC, rErr := filepath.EvalSymlinks(tscPath); rErr == nil && realTSC != "" {
+			candidates = append(candidates, filepath.Join(filepath.Dir(realTSC), "..", "lib", "tsserver.js"))
+		}
+	}
+	for _, cand := range candidates {
+		clean := filepath.Clean(cand)
+		if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+			return clean
 		}
 	}
 	return ""

@@ -336,3 +336,72 @@ func TestManagerRealGoplsSmoke(t *testing.T) {
 		t.Fatalf("expected gopls to report type error, handled=%v diag=%q", handled, errDiag)
 	}
 }
+
+func TestManagerRealTypeScriptLSPSmoke(t *testing.T) {
+	if _, err := exec.LookPath("typescript-language-server"); err != nil {
+		t.Skip("typescript-language-server not installed on PATH")
+	}
+	ws := t.TempDir()
+	mustWrite := func(rel, content string) string {
+		t.Helper()
+		full := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	mustWrite("tsconfig.json", `{"compilerOptions":{"strict":true,"noEmit":true}}`)
+	mustWrite("math.ts", "export function add(a: number, b: number): number {\n  return a + b;\n}\n")
+	appFile := mustWrite("app.ts", "import { add } from './math';\nexport const total: number = add('bad', 2);\n")
+
+	mgr := NewManager()
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	diag, handled := mgr.DiagnoseFile(ctx, ws, appFile)
+	if !handled || !strings.Contains(diag, "[typescript LSP]") || !strings.Contains(diag, "error") {
+		t.Fatalf("expected typescript-language-server to catch type error, handled=%v diag=%q", handled, diag)
+	}
+	defs, sid, err := mgr.Definition(ctx, ws, appFile, 2, 0, "add")
+	if err != nil || sid != "typescript" || len(defs) == 0 || defs[0].RelPath != "math.ts" {
+		t.Fatalf("expected TS definition in math.ts, sid=%q defs=%+v err=%v", sid, defs, err)
+	}
+	hover, _, err := mgr.Hover(ctx, ws, appFile, 2, 0, "add")
+	if err != nil || !strings.Contains(hover, "add") {
+		t.Fatalf("expected TS hover for add, got %q (err=%v)", hover, err)
+	}
+}
+
+func TestManagerRealBasedPyrightLSPSmoke(t *testing.T) {
+	if _, err := exec.LookPath("basedpyright-langserver"); err != nil {
+		t.Skip("basedpyright-langserver not installed on PATH")
+	}
+	ws := t.TempDir()
+	mustWrite := func(rel, content string) string {
+		t.Helper()
+		full := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	mustWrite("pyproject.toml", "[project]\nname = \"smoke\"\n")
+	appFile := mustWrite("app.py", "def greet(name: str) -> str:\n    return name\n\nx: int = greet('hi')\n")
+
+	mgr := NewManager()
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	diag, handled := mgr.DiagnoseFile(ctx, ws, appFile)
+	if !handled || !strings.Contains(diag, "[pyright LSP]") || !strings.Contains(diag, "error") {
+		t.Fatalf("expected basedpyright-langserver to catch type error, handled=%v diag=%q", handled, diag)
+	}
+	hover, sid, err := mgr.Hover(ctx, ws, appFile, 4, 0, "greet")
+	if err != nil || sid != "pyright" || !strings.Contains(hover, "greet") {
+		t.Fatalf("expected Python hover for greet, sid=%q hover=%q err=%v", sid, hover, err)
+	}
+}

@@ -74,10 +74,11 @@ type lspClient struct {
 	docMu    sync.Mutex
 	openDocs map[string]openDocState
 
-	diagMu     sync.Mutex
-	diagsByURI map[string][]Diagnostic
-	diagGen    map[string]uint64
-	waiters    map[*diagWaiter]struct{}
+	diagMu           sync.Mutex
+	diagsByURI       map[string][]Diagnostic
+	diagGen          map[string]uint64
+	waiters          map[*diagWaiter]struct{}
+	supportsPullDiag bool
 
 	closed   chan struct{}
 	closeErr error
@@ -88,7 +89,7 @@ type lspClient struct {
 	started  time.Time
 }
 
-func startLSPClient(ctx context.Context, spec serverSpec, binPath string, args []string, projectRoot string) (*lspClient, error) {
+func startLSPClient(ctx context.Context, spec serverSpec, binPath string, args []string, projectRoot, worktreeRoot string) (*lspClient, error) {
 	cmd := subproc.Command(binPath, args...)
 	cmd.Dir = projectRoot
 	cmd.Env = sanitizedLSPEnv()
@@ -128,7 +129,8 @@ func startLSPClient(ctx context.Context, spec serverSpec, binPath string, args [
 
 	initCtx, cancel := context.WithTimeout(ctx, lspInitTimeout)
 	defer cancel()
-	if err := c.initialize(initCtx, spec); err != nil {
+	initOpts := resolveServerInitOptions(spec, binPath, projectRoot, worktreeRoot)
+	if err := c.initialize(initCtx, initOpts); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("initialize %s: %w", spec.ID, err)
 	}
@@ -172,7 +174,7 @@ func (c *lspClient) openDocCount() int {
 	return len(c.openDocs)
 }
 
-func (c *lspClient) initialize(ctx context.Context, spec serverSpec) error {
+func (c *lspClient) initialize(ctx context.Context, initOpts map[string]any) error {
 	rootURI := PathToURI(c.projectRoot)
 	params := map[string]any{
 		"processId": os.Getpid(),
@@ -192,6 +194,9 @@ func (c *lspClient) initialize(ctx context.Context, spec serverSpec) error {
 				"publishDiagnostics": map[string]any{
 					"relatedInformation": true,
 				},
+				"diagnostic": map[string]any{
+					"relatedDocumentSupport": true,
+				},
 				"definition":     map[string]any{"linkSupport": true},
 				"implementation": map[string]any{"linkSupport": true},
 				"references":     map[string]any{},
@@ -205,11 +210,23 @@ func (c *lspClient) initialize(ctx context.Context, spec serverSpec) error {
 			},
 		},
 	}
-	if len(spec.InitOptions) > 0 {
-		params["initializationOptions"] = spec.InitOptions
+	if len(initOpts) > 0 {
+		params["initializationOptions"] = initOpts
 	}
-	if _, err := c.call(ctx, "initialize", params); err != nil {
+	rawInit, err := c.call(ctx, "initialize", params)
+	if err != nil {
 		return err
+	}
+	var initResp struct {
+		Capabilities struct {
+			DiagnosticProvider json.RawMessage `json:"diagnosticProvider"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(rawInit, &initResp) == nil {
+		dp := strings.TrimSpace(string(initResp.Capabilities.DiagnosticProvider))
+		if dp != "" && dp != "null" && dp != "false" {
+			c.supportsPullDiag = true
+		}
 	}
 	return c.notify("initialized", map[string]any{})
 }
@@ -526,6 +543,14 @@ func (c *lspClient) diagnoseFile(ctx context.Context, worktreeRoot, filePath, la
 		return nil, err
 	}
 
+	// LSP 3.17 pull diagnostics (e.g. TypeScript 7 typescript-go): query
+	// synchronously with zero blind wait timer.
+	if c.supportsPullDiag {
+		if pullErr := c.pullDocumentDiagnostics(ctx, uri); pullErr == nil {
+			return c.snapshotWorkspaceDiagnostics(worktreeRoot), nil
+		}
+	}
+
 	// Wait for fresh publishDiagnostics whenever the file was newly opened or edited.
 	if firstOpen || changed || prevGen == 0 {
 		waitDur := 2500 * time.Millisecond
@@ -556,6 +581,10 @@ func (c *lspClient) diagnoseFile(ctx context.Context, worktreeRoot, filePath, la
 		}
 	}
 
+	return c.snapshotWorkspaceDiagnostics(worktreeRoot), nil
+}
+
+func (c *lspClient) snapshotWorkspaceDiagnostics(worktreeRoot string) map[string][]Diagnostic {
 	c.diagMu.Lock()
 	defer c.diagMu.Unlock()
 	out := make(map[string][]Diagnostic, len(c.diagsByURI))
@@ -568,7 +597,38 @@ func (c *lspClient) diagnoseFile(ctx context.Context, worktreeRoot, filePath, la
 		copy(copied, list)
 		out[p] = copied
 	}
-	return out, nil
+	return out
+}
+
+func (c *lspClient) pullDocumentDiagnostics(ctx context.Context, uri string) error {
+	qCtx, cancel := context.WithTimeout(ctx, lspQueryTimeout)
+	defer cancel()
+	raw, err := c.call(qCtx, "textDocument/diagnostic", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	})
+	if err != nil {
+		return err
+	}
+	var report struct {
+		Kind             string       `json:"kind"`
+		Items            []Diagnostic `json:"items"`
+		RelatedDocuments map[string]struct {
+			Kind  string       `json:"kind"`
+			Items []Diagnostic `json:"items"`
+		} `json:"relatedDocuments"`
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return err
+	}
+	if report.Kind == "" || report.Kind == "full" {
+		c.recordDiagnostics(uri, report.Items)
+	}
+	for relURI, sub := range report.RelatedDocuments {
+		if sub.Kind == "" || sub.Kind == "full" {
+			c.recordDiagnostics(relURI, sub.Items)
+		}
+	}
+	return nil
 }
 
 func (c *lspClient) queryLocations(ctx context.Context, method, worktreeRoot, filePath, languageID string, pos Position, includeDecl bool) ([]Location, error) {
@@ -607,112 +667,6 @@ func (c *lspClient) queryHover(ctx context.Context, filePath, languageID string,
 		return "", err
 	}
 	return parseHoverText(raw), nil
-}
-
-func parseLocations(raw json.RawMessage, worktreeRoot, serverID string) []Location {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return nil
-	}
-	type rawLoc struct {
-		URI            string `json:"uri"`
-		Range          Range  `json:"range"`
-		TargetURI      string `json:"targetUri"`
-		TargetRange    Range  `json:"targetRange"`
-		TargetSelRange Range  `json:"targetSelectionRange"`
-	}
-	var items []rawLoc
-	if strings.HasPrefix(trimmed, "[") {
-		_ = json.Unmarshal(raw, &items)
-	} else {
-		var single rawLoc
-		if json.Unmarshal(raw, &single) == nil {
-			items = []rawLoc{single}
-		}
-	}
-	out := make([]Location, 0, len(items))
-	seen := make(map[string]bool)
-	for _, it := range items {
-		uri := it.URI
-		rng := it.Range
-		if uri == "" && it.TargetURI != "" {
-			uri = it.TargetURI
-			rng = it.TargetSelRange
-			if rng.Start.Line == 0 && rng.End.Line == 0 && it.TargetRange.End.Line > 0 {
-				rng = it.TargetRange
-			}
-		}
-		p := URIToPath(uri)
-		if p == "" || isSensitivePath(p) {
-			continue
-		}
-		key := fmt.Sprintf("%s:%d:%d", p, rng.Start.Line, rng.Start.Character)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		rel := p
-		if worktreeRoot != "" && pathWithin(worktreeRoot, p) {
-			if r, err := filepath.Rel(worktreeRoot, p); err == nil && !strings.HasPrefix(r, "..") {
-				rel = filepath.ToSlash(r)
-			}
-		}
-		out = append(out, Location{
-			URI:      uri,
-			Path:     p,
-			RelPath:  rel,
-			Range:    rng,
-			Preview:  readLinePreview(p, rng.Start.Line),
-			ServerID: serverID,
-		})
-	}
-	return out
-}
-
-func parseHoverText(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return ""
-	}
-	var hover struct {
-		Contents json.RawMessage `json:"contents"`
-	}
-	if json.Unmarshal(raw, &hover) != nil || len(hover.Contents) == 0 {
-		return ""
-	}
-	c := strings.TrimSpace(string(hover.Contents))
-	var asStr string
-	if json.Unmarshal(hover.Contents, &asStr) == nil {
-		return strings.TrimSpace(asStr)
-	}
-	var markup struct {
-		Kind  string `json:"kind"`
-		Value string `json:"value"`
-	}
-	if json.Unmarshal(hover.Contents, &markup) == nil && strings.TrimSpace(markup.Value) != "" {
-		return strings.TrimSpace(markup.Value)
-	}
-	var arr []json.RawMessage
-	if json.Unmarshal(hover.Contents, &arr) == nil {
-		var parts []string
-		for _, item := range arr {
-			var s string
-			if json.Unmarshal(item, &s) == nil && strings.TrimSpace(s) != "" {
-				parts = append(parts, strings.TrimSpace(s))
-				continue
-			}
-			var obj struct {
-				Language string `json:"language"`
-				Value    string `json:"value"`
-			}
-			if json.Unmarshal(item, &obj) == nil && strings.TrimSpace(obj.Value) != "" {
-				parts = append(parts, strings.TrimSpace(obj.Value))
-			}
-		}
-		return strings.Join(parts, "\n\n")
-	}
-	_ = c
-	return ""
 }
 
 func (c *lspClient) Close() {

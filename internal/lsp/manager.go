@@ -323,7 +323,7 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 		// falls back to CLI diagnostics immediately while the LSP finishes
 		// warming up for subsequent edits (and Close() still cancels cleanly).
 		go func() {
-			client, err := startLSPClient(startCtx, spec, binPath, args, projRoot)
+			client, err := startLSPClient(startCtx, spec, binPath, args, projRoot, worktreeDir)
 
 			var evicted *lspClient
 			m.mu.Lock()
