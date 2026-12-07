@@ -6,16 +6,17 @@ import SkillsInspectorView from "../skills/SkillsInspectorView";
 import TaskOverviewView from "../tasks/TaskOverviewView";
 import {
   activeDirectory,
+  activeWorkspaceFolders,
   canvasPreview,
   isSessionBusy,
   loadIntakeTasks,
   loadSchedules,
-  pendingIntakeCount,
   setWorkspace,
   unseenScheduleAlertsForWorkspace,
   workspace,
 } from "../../store/workspace";
 import { collectCycleChangedFiles } from "../timeline/tool-card-state";
+import { countPendingCollabForProject } from "../layout/collab-badge-helpers";
 import { isWorkSurface, surfaceExtension } from "../layout/surface-extension";
 import { t } from "../../i18n";
 
@@ -146,9 +147,10 @@ export default function InspectorPane() {
       case "preview":
         return t("inspector.tabs.preview");
       case "tasks": {
+        const dir = activeDirectory() || workspace.rootDir;
         const badgeCount =
-          pendingIntakeCount() +
-          unseenScheduleAlertsForWorkspace(activeDirectory() || workspace.rootDir, workspace.activeProjectID || undefined);
+          countPendingCollabForProject(dir, activeWorkspaceFolders()) +
+          unseenScheduleAlertsForWorkspace(dir, workspace.activeProjectID || undefined);
         return badgeCount > 0
           ? `${t("inspector.tabs.tasks")} (${badgeCount})`
           : t("inspector.tabs.tasks");

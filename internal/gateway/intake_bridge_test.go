@@ -720,3 +720,75 @@ func TestIntakeBridgePropagatesPathScopeAndRejectsTunnelPUT(t *testing.T) {
 		t.Fatalf("expected refreshed scope on existing session, got ro=%v rw=%v", updated.ReadOnlyPaths, updated.WritablePaths)
 	}
 }
+
+func TestGatewayIntakeBroadcastsDesktopSSEOnTaskSubmitAndFeedback(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOXI_HOME", filepath.Join(tmp, "hoxi-home"))
+	proj := filepath.Join(tmp, "proj-sse")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gw := New(0, "test-pass", proj, nil, nil)
+	t.Cleanup(gw.CloseBrowser)
+
+	evCh, unsub := gw.runner.Subscribe("")
+	defer unsub()
+
+	createBody, _ := json.Marshal(intake.CreateLinkInput{Directory: proj, Label: "QA"})
+	linkRec := httptest.NewRecorder()
+	gw.ServeHTTP(linkRec, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hoxi/intake/links", bytes.NewReader(createBody)))
+	if linkRec.Code != http.StatusOK {
+		t.Fatalf("create link failed (%d): %s", linkRec.Code, linkRec.Body.String())
+	}
+	var pub intake.PublicLink
+	if err := json.Unmarshal(linkRec.Body.Bytes(), &pub); err != nil {
+		t.Fatal(err)
+	}
+	tok := strings.TrimPrefix(pub.PortalPath, "/qa/")
+
+	waitIntakeEvent := func(wantTaskID string) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case evt := <-evCh:
+				if evt.Type != "hoxi.intake.updated" {
+					continue
+				}
+				if gotID, _ := evt.Properties["taskID"].(string); gotID == wantTaskID {
+					if dir, _ := evt.Properties["directory"].(string); strings.TrimSpace(dir) == "" {
+						t.Fatalf("expected non-empty directory in hoxi.intake.updated, got %+v", evt.Properties)
+					}
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for hoxi.intake.updated for %s", wantTaskID)
+			}
+		}
+	}
+
+	subBody, _ := json.Marshal(intake.SubmitTaskInput{Title: "New bug", Description: "Steps"})
+	subReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hoxi/intake/portal/tasks", bytes.NewReader(subBody))
+	subReq.Header.Set("X-Hoxi-Intake-Token", tok)
+	subRec := httptest.NewRecorder()
+	gw.ServeHTTP(subRec, subReq)
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("submit failed (%d): %s", subRec.Code, subRec.Body.String())
+	}
+	var created intake.PortalTask
+	if err := json.Unmarshal(subRec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	waitIntakeEvent(created.ID)
+
+	fbBody, _ := json.Marshal(intake.PortalFeedbackInput{TaskID: created.ID, Action: "reopen", Text: "Still fails"})
+	fbReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/hoxi/intake/portal/tasks/feedback", bytes.NewReader(fbBody))
+	fbReq.Header.Set("X-Hoxi-Intake-Token", tok)
+	fbRec := httptest.NewRecorder()
+	gw.ServeHTTP(fbRec, fbReq)
+	if fbRec.Code != http.StatusOK {
+		t.Fatalf("feedback failed (%d): %s", fbRec.Code, fbRec.Body.String())
+	}
+	waitIntakeEvent(created.ID)
+}

@@ -103,6 +103,7 @@ type Service struct {
 	sessions       Sessions
 	endpoints      func() EndpointInfo
 	onLinksChanged func()
+	onTasksChanged func(directory, taskID string)
 }
 
 // NewService opens the intake registry at storePath.
@@ -598,6 +599,7 @@ func (s *Service) SubmitPortalTask(link Link, in SubmitTaskInput) (PortalTask, e
 	}
 	s.deleteAttachmentBlobs(prunedBlobs)
 	s.broadcastPortal(link.ID, SanitizedStreamEvent{Type: "task.updated", TaskID: item.ID})
+	s.notifyTasksChanged(item.Directory, item.ID)
 	return toPortalTask(item, link.Token), nil
 }
 
@@ -726,6 +728,7 @@ func (s *Service) SubmitPortalFeedback(link Link, in PortalFeedbackInput) (Porta
 		return PortalTask{}, err
 	}
 	s.broadcastPortal(link.ID, SanitizedStreamEvent{Type: "task.updated", TaskID: item.ID})
+	s.notifyTasksChanged(item.Directory, item.ID)
 	return toPortalTask(item, link.Token), nil
 }
 
@@ -761,5 +764,7 @@ func (s *Service) ForgetSession(sessionID string) {
 	}
 	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
-	_ = s.store.saveSnapshot(seq, snap)
+	if err := s.store.saveSnapshot(seq, snap); err == nil {
+		s.notifyTasksChanged("", "")
+	}
 }

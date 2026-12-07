@@ -91,6 +91,11 @@ func newGatewayIntakeService(g *Gateway) *intake.Service {
 		sess = bridge
 	}
 	svc := intake.NewService(hoxipaths.IntakeStorePath(), att, sess, g.resolveIntakeEndpoints)
+	if g.runner != nil {
+		svc.SetOnTasksChanged(func(directory, taskID string) {
+			g.runner.BroadcastIntakeUpdated(directory, taskID)
+		})
+	}
 	if bridge != nil {
 		svc.SetSessionWatcher(func() func() {
 			return bridge.startSessionWatcher(svc)

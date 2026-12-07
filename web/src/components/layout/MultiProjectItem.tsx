@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSelector, createSignal, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
-import { CalendarClock, GripVertical, MoreHorizontal, FolderPlus, Pencil, Layers, Trash2, Plus } from "lucide-solid";
+import { CalendarClock, GripVertical, Inbox, MoreHorizontal, FolderPlus, Pencil, Layers, Trash2, Plus } from "lucide-solid";
 import {
   isSessionArchived,
   normalizeFolderPath,
@@ -35,6 +35,7 @@ import {
   useSessionHistory,
 } from "./SessionHistory";
 import { matchesProjectSearch, matchesSessionSearch } from "./session-search";
+import { countPendingCollabForProject } from "./collab-badge-helpers";
 import { isWorkSurface } from "./surface-extension";
 
 export function WorkspaceActionMenu(props: {
@@ -192,6 +193,7 @@ export default function MultiProjectTreeItem(props: {
   onToggleProject: (path: string, ev?: MouseEvent) => void;
   onToggleArchived: (path: string) => void;
   onCreateThread: (e: MouseEvent, path: string) => void;
+  onOpenCollabTasks?: (path: string) => void;
   onSelectSession: (path: string, sessionID: string) => void;
   onArchiveSession: (path: string, ev: MouseEvent, sessionID: string) => void;
   onUnarchiveSession: (path: string, ev: MouseEvent, sessionID: string) => void;
@@ -214,6 +216,10 @@ export default function MultiProjectTreeItem(props: {
       isActive() ? workspace.sessions : props.cachedSessions,
       props.proj.folders
     );
+  });
+  const pendingCollabCount = createMemo(() => {
+    if (isWorkSurface()) return 0;
+    return countPendingCollabForProject(props.proj.path, props.proj.folders);
   });
   const drawerMounted = useCollapsibleDrawerMount(() => props.expanded);
 
@@ -302,6 +308,24 @@ export default function MultiProjectTreeItem(props: {
           >
             {props.proj.name}
           </span>
+
+          <Show when={pendingCollabCount() > 0}>
+            <button
+              type="button"
+              data-project-collab-badge={props.proj.path}
+              onPointerDown={(ev) => ev.stopPropagation()}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                props.onOpenCollabTasks?.(props.proj.path);
+              }}
+              class="shrink-0 inline-flex items-center gap-1 rounded border border-[var(--warn-border)]/75 bg-[var(--warn-surface)] px-1.5 py-0.2 text-[11px] font-mono font-medium tabular-nums text-[var(--warn-text)] hover:border-[var(--warn)] transition-colors cursor-pointer"
+              title={t("leftNav.pendingCollabInProject", { count: pendingCollabCount() })}
+              aria-label={t("leftNav.pendingCollabInProject", { count: pendingCollabCount() })}
+            >
+              <Inbox size={10.5} class="shrink-0" />
+              <span>{pendingCollabCount()}</span>
+            </button>
+          </Show>
 
           <Show when={runningCount() > 0}>
             <span

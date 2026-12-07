@@ -5,13 +5,16 @@ import {
   PanelRight,
 } from "lucide-solid";
 import {
+  activeDirectory,
   activeSession,
+  activeWorkspaceFolders,
   defaultWorkspaceDir,
   hasWindowsWindowControls,
   isMacDesktopPlatform,
   normalizeFolderPath,
   openEditWorkspaceModal,
   resolveRootSessionID,
+  unseenScheduleAlertsForWorkspace,
   workspace,
   workspaceDisplayName,
 } from "../../store/workspace";
@@ -23,6 +26,7 @@ import HeaderOverflowMenu from "./HeaderOverflowMenu";
 import UpdateIndicator from "./UpdateIndicator";
 import NetworkStatusBanner from "./NetworkStatusBanner";
 import WindowControls, { handleFramelessHeaderDoubleClick } from "./WindowControls";
+import { countPendingCollabForProject } from "./collab-badge-helpers";
 import { isWorkSurface, surfaceExtension } from "./surface-extension";
 
 interface CompactHeaderProps {
@@ -60,6 +64,14 @@ export default function CompactHeader(props: CompactHeaderProps) {
   const showWinControls = hasWindowsWindowControls();
   const codeExtraView = () => surfaceExtension.codeSidebarExtraView;
   const codeExtraActive = () => !isWorkSurface() && Boolean(codeExtraView()?.active());
+  const inspectorPendingCount = createMemo(() => {
+    if (isWorkSurface()) return 0;
+    const dir = activeDirectory() || workspace.rootDir;
+    return (
+      countPendingCollabForProject(dir, activeWorkspaceFolders()) +
+      unseenScheduleAlertsForWorkspace(dir, workspace.activeProjectID || undefined)
+    );
+  });
 
   return (
     <header
@@ -176,16 +188,29 @@ export default function CompactHeader(props: CompactHeaderProps) {
         <HeaderOverflowMenu />
 
         <button
-          class={`hoxi-press inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer ${
+          data-header-inspector-toggle
+          class={`hoxi-press relative inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer ${
             props.inspectorOpen
               ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           }`}
           style={{ "--wails-draggable": "no-drag" } as any}
           onClick={props.onToggleInspector}
-          title={props.inspectorOpen ? t("header.inspectorHide") : t("header.inspectorShow")}
+          title={
+            props.inspectorOpen
+              ? t("header.inspectorHide")
+              : inspectorPendingCount() > 0
+                ? t("header.inspectorShowPending", { count: inspectorPendingCount() })
+                : t("header.inspectorShow")
+          }
         >
           <PanelRight size={15} />
+          <Show when={!props.inspectorOpen && inspectorPendingCount() > 0}>
+            <span
+              data-header-inspector-pending-dot
+              class="absolute top-1 right-1 h-2 w-2 rounded-full bg-[var(--warn)] ring-2 ring-[var(--bg-canvas)]"
+            />
+          </Show>
         </button>
 
         <WindowControls />

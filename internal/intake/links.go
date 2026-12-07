@@ -138,6 +138,23 @@ func (s *Service) notifyLinksChanged() {
 	}
 }
 
+// SetOnTasksChanged registers a callback invoked after persisted intake task
+// state changes so desktop SSE subscribers can refresh without background polling.
+func (s *Service) SetOnTasksChanged(fn func(directory, taskID string)) {
+	s.mu.Lock()
+	s.onTasksChanged = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) notifyTasksChanged(directory, taskID string) {
+	s.mu.Lock()
+	fn := s.onTasksChanged
+	s.mu.Unlock()
+	if fn != nil {
+		fn(directory, taskID)
+	}
+}
+
 // ActiveTokenHashes returns sorted SHA-256 hex digests of all active,
 // non-expired intake portal tokens. Raw tokens are never exposed.
 func (s *Service) ActiveTokenHashes() []string {

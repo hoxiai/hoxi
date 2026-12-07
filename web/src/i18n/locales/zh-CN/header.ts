@@ -30,6 +30,7 @@ export const header: HeaderI18n = {
   wallpaperQuickToggle: "毛玻璃壁纸",
   wallpaperQuickCustomize: "壁纸与透明度设置…",
   inspectorShow: "打开右侧栏",
+  inspectorShowPending: "打开右侧栏（{count} 项待处理任务）",
   inspectorHide: "收起右侧栏",
   leftNavShow: "展开侧边栏",
   leftNavHide: "收起侧边栏",

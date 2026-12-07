@@ -78,6 +78,24 @@ export interface SurfaceExtension {
   shouldHideDefaultIntakeSection?: () => boolean;
   renderExtraTasksSection?: (props: { directory: () => string; visible: () => boolean }) => JSX.Element;
   hasExtraTasks?: () => boolean;
+  /** Optional project-scoped pending collaborative tasks count (e.g. PM/OP co-dev tasks). */
+  pendingCollabCountForProject?: (
+    projectPath: string,
+    extraFolders?: ReadonlyArray<{ path: string } | string>,
+  ) => number;
+  /** Optional total pending collaborative tasks count across all projects. */
+  pendingCollabCountTotal?: () => number;
+  /** Optional cross-project pending collaborative task summaries for Attention view. */
+  pendingCollabProjects?: () => ReadonlyArray<{
+    directory: string;
+    projectName?: string;
+    count: number;
+    latestUpdatedAt?: number;
+  }>;
+  /** Optional bootstrap/reconnect sync hook for extension-owned collaborative tasks. */
+  syncCollabTasks?: () => void;
+  /** Optional SSE update handler for extension-owned collaborative tasks. */
+  onCollabUpdatedEvent?: (directory?: string) => void;
   hideGitControls?: boolean;
   hideCodeComposerControls?: boolean;
   preferFilePreview?: boolean;

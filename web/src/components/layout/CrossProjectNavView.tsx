@@ -2,7 +2,7 @@
 // Cross-project session views (Recent / Attention / Running) for the left sidebar.
 // Grouping and windowing live in ./cross-project-nav so they stay testable without a DOM.
 import { createMemo, createSelector, createSignal, For, Show } from "solid-js";
-import { Layers, Plus } from "lucide-solid";
+import { Inbox, Layers, Plus } from "lucide-solid";
 import {
   normalizeFolderPath,
   openHandoffModal,
@@ -17,12 +17,14 @@ import { Spinner } from "../icons";
 import { SessionNavItem } from "./SessionNavItem";
 import { COLLAPSED_SECTION_PAGE_SIZE } from "./session-history";
 import {
+  basename,
   dayLabel,
   FolderIcon,
   resolveActiveRootSessionID,
   shortenPath,
   type ProjectNavEntry,
 } from "./left-nav-helpers";
+import { collectPendingCollabProjects } from "./collab-badge-helpers";
 import {
   collectCrossProjectSessions,
   filterCrossProjectSessions,
@@ -40,6 +42,7 @@ export interface CrossProjectNavProps {
   isLoading?: boolean;
   filterQuery: string;
   pendingSessions: Set<string>;
+  onOpenCollabTasks?: (path: string) => void;
   onSelectSession: (path: string, sessionID: string) => void;
   onArchiveSession: (path: string, ev: MouseEvent, sessionID: string) => void;
   onDiscardSession: (path: string, ev: MouseEvent, sessionID: string) => Promise<void> | void;
@@ -331,6 +334,46 @@ export function AttentionNavView(props: CrossProjectNavProps) {
     [] as AttentionSectionID[],
     { equals: sameStringArray },
   );
+  const projectByNormPath = createMemo(() => {
+    const map = new Map<string, ProjectNavEntry>();
+    for (const proj of props.allProjects) {
+      map.set(normalizeFolderPath(proj.path), proj);
+      for (const f of proj.folders) {
+        const fp = normalizeFolderPath(f.path);
+        if (fp && !map.has(fp)) map.set(fp, proj);
+      }
+    }
+    return map;
+  });
+  const pendingCollabEntries = createMemo(() => {
+    const q = props.filterQuery.trim().toLowerCase();
+    const byPath = projectByNormPath();
+    const grouped = new Map<string, { directory: string; name: string; color?: string; count: number }>();
+    for (const entry of collectPendingCollabProjects()) {
+      const proj = byPath.get(entry.directory);
+      const directory = proj?.path || entry.directory;
+      const key = normalizeFolderPath(directory);
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.count += entry.count;
+      } else {
+        grouped.set(key, {
+          directory,
+          name: proj?.name || entry.projectName || basename(entry.directory),
+          color: proj?.color,
+          count: entry.count,
+        });
+      }
+    }
+    const list = Array.from(grouped.values());
+    if (!q) return list;
+    return list.filter(
+      (entry) => entry.name.toLowerCase().includes(q) || entry.directory.toLowerCase().includes(q),
+    );
+  });
+  const totalPendingCollab = createMemo(() =>
+    pendingCollabEntries().reduce((sum, entry) => sum + entry.count, 0),
+  );
 
   return (
     <div class="sidebar-scroll hoxi-view-enter flex-1 min-h-0 overflow-y-auto pl-1 pr-2 py-1 space-y-2">
@@ -346,13 +389,38 @@ export function AttentionNavView(props: CrossProjectNavProps) {
         </button>
       </div>
       <Show
-        when={sectionIDs().length > 0}
+        when={sectionIDs().length > 0 || pendingCollabEntries().length > 0}
         fallback={
           <div class="px-3 py-6 text-center text-[12px] text-[var(--text-faint)]">
             {t("leftNav.noAttentionTasks")}
           </div>
         }
       >
+        <Show when={pendingCollabEntries().length > 0}>
+          <div class="space-y-0.5" data-attention-collab-section>
+            <SectionHeader label={t("leftNav.attentionCollabTasks")} count={totalPendingCollab()} />
+            <For each={pendingCollabEntries()}>
+              {(entry) => (
+                <button
+                  type="button"
+                  data-attention-collab-project={entry.directory}
+                  onClick={() => props.onOpenCollabTasks?.(entry.directory)}
+                  title={`${shortenPath(entry.directory)} · ${t("leftNav.pendingCollabInProject", { count: entry.count })}`}
+                  class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <span class="flex items-center gap-1.5 min-w-0 flex-1">
+                    <FolderIcon open={false} color={entry.color} class="w-3.5 h-3.5 shrink-0" />
+                    <span class="truncate font-medium">{entry.name}</span>
+                  </span>
+                  <span class="shrink-0 inline-flex items-center gap-1 rounded border border-[var(--warn-border)]/75 bg-[var(--warn-surface)] px-1.5 py-0.2 text-[11px] font-mono font-medium tabular-nums text-[var(--warn-text)]">
+                    <Inbox size={10.5} class="shrink-0" />
+                    <span>{entry.count}</span>
+                  </span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <For each={sectionIDs()}>
           {(sectionID) => {
             const section = createMemo(() => sectionsByID().get(sectionID));

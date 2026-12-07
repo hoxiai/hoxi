@@ -9,6 +9,7 @@ import {
   workspace,
   type SidebarProjectMode,
 } from "../../store/workspace";
+import { countPendingCollabTotal } from "./collab-badge-helpers";
 import { surfaceExtension } from "./surface-extension";
 
 export default function SidebarModeMenu(props: {
@@ -33,6 +34,14 @@ export default function SidebarModeMenu(props: {
   const extraView = () => surfaceExtension.codeSidebarExtraView;
   const extraActive = () => Boolean(extraView()?.active());
   const extraBadge = () => extraView()?.badgeCount?.() ?? 0;
+  const attentionBadgeCount = () => props.pendingApprovalCount() + countPendingCollabTotal();
+  const hasHiddenCollabTasks = () =>
+    !extraActive() &&
+    countPendingCollabTotal() > 0 &&
+    !(
+      workspace.sidebarNavTab === "projects" &&
+      (workspace.sidebarProjectMode === "multi" || workspace.sidebarProjectMode === "attention")
+    );
   const isNonDefaultProjectMode = () =>
     extraActive() ||
     (workspace.sidebarNavTab === "projects" && workspace.sidebarProjectMode !== "multi");
@@ -68,6 +77,12 @@ export default function SidebarModeMenu(props: {
         <ArrowRightLeft size={14} class="block shrink-0" />
         <Show when={!extraActive() && extraBadge() > 0}>
           <span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]" />
+        </Show>
+        <Show when={!( !extraActive() && extraBadge() > 0 ) && hasHiddenCollabTasks()}>
+          <span
+            data-sidebar-mode-collab-dot
+            class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--warn)]"
+          />
         </Show>
       </button>
 
@@ -105,9 +120,9 @@ export default function SidebarModeMenu(props: {
                       <span>{opt.label()}</span>
                     </span>
                     <span class="inline-flex items-center gap-1.5">
-                      <Show when={opt.id === "attention" && props.pendingApprovalCount() > 0}>
+                      <Show when={opt.id === "attention" && attentionBadgeCount() > 0}>
                         <span class="rounded-full bg-[var(--status-warning)]/15 px-1.5 py-0.2 font-mono text-[10.5px] font-semibold text-[var(--status-warning)]">
-                          {props.pendingApprovalCount()}
+                          {attentionBadgeCount()}
                         </span>
                       </Show>
                       <Show when={isCurrentMode()}>

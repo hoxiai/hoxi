@@ -195,7 +195,7 @@ export const intakeAPI = {
     });
   },
 
-  async listTasks(directory: string): Promise<IntakeTaskItem[]> {
+  async listTasks(directory?: string): Promise<IntakeTaskItem[]> {
     const res = await requestJSON<{ tasks?: IntakeTaskItem[] }>(
       withDir("/api/hoxi/intake/tasks", directory)
     );

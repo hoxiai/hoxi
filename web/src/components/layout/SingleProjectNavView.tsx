@@ -2,7 +2,7 @@
 import { batch, createEffect, createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
-import { Plus, Pencil, Layers } from "lucide-solid";
+import { Inbox, Plus, Pencil, Layers } from "lucide-solid";
 import {
   activeWorkspaceFolders,
   getCachedProjectSessions,
@@ -35,11 +35,14 @@ import { WorkspaceActionMenu } from "./MultiProjectItem";
 import { t } from "../../i18n";
 import { ArchivedSessionsDrawer, SessionHistoryList, useSessionHistory } from "./SessionHistory";
 import { matchesSessionSearch } from "./session-search";
+import { countPendingCollabForProject, countPendingCollabTotal } from "./collab-badge-helpers";
+import { isWorkSurface } from "./surface-extension";
 
 export default function SingleProjectNavView(props: {
   allProjects: ProjectNavEntry[];
   filterQuery: string;
   pendingSessions: Set<string>;
+  onOpenCollabTasks?: (path: string) => void;
   onArchive: (ev: MouseEvent, sessionID: string) => void;
   onUnarchive: (ev: MouseEvent, sessionID: string) => void;
   onDiscard: (ev: MouseEvent, sessionID: string) => Promise<void> | void;
@@ -71,6 +74,14 @@ export default function SingleProjectNavView(props: {
   const currentProjectName = createMemo(() => workspaceDisplayName(workspace.rootDir));
   const currentProjectColor = createMemo(() => workspaceIdentityColor(workspace.rootDir));
   const currentFolders = createMemo(() => activeWorkspaceFolders());
+  const currentPendingCollab = createMemo(() => {
+    if (isWorkSurface()) return 0;
+    return countPendingCollabForProject(workspace.rootDir, currentFolders());
+  });
+  const otherProjectsPendingCollab = createMemo(() => {
+    if (isWorkSurface()) return 0;
+    return Math.max(0, countPendingCollabTotal() - currentPendingCollab());
+  });
   const isSelectedSession = createSelector<string | null, string>(() => resolveActiveRootSessionID());
 
   const dropdownProjectList = createMemo(() => {
@@ -161,14 +172,37 @@ export default function SingleProjectNavView(props: {
               </span>
             </Show>
           </div>
-          <Icon
-            name="chevron-down"
-            size="small"
-            class={`text-[var(--text-muted)] transition-transform duration-150 ${
-              projectMenuOpen() ? "rotate-180" : ""
-            }`}
-          />
+          <div class="flex items-center gap-1 shrink-0">
+            <Show when={otherProjectsPendingCollab() > 0}>
+              <span
+                data-other-projects-collab-dot
+                class="h-1.5 w-1.5 rounded-full bg-[var(--warn)] shrink-0"
+                title={t("leftNav.pendingCollabOtherProjects", { count: otherProjectsPendingCollab() })}
+              />
+            </Show>
+            <Icon
+              name="chevron-down"
+              size="small"
+              class={`text-[var(--text-muted)] transition-transform duration-150 ${
+                projectMenuOpen() ? "rotate-180" : ""
+              }`}
+            />
+          </div>
         </button>
+
+        <Show when={currentPendingCollab() > 0}>
+          <button
+            type="button"
+            data-single-project-collab-badge
+            onClick={() => props.onOpenCollabTasks?.(workspace.rootDir)}
+            class="shrink-0 inline-flex items-center gap-1 rounded-md border border-[var(--warn-border)]/75 bg-[var(--warn-surface)] px-1.5 py-0.5 text-[11px] font-mono font-medium tabular-nums text-[var(--warn-text)] hover:border-[var(--warn)] transition-colors cursor-pointer"
+            title={t("leftNav.pendingCollabInProject", { count: currentPendingCollab() })}
+            aria-label={t("leftNav.pendingCollabInProject", { count: currentPendingCollab() })}
+          >
+            <Inbox size={10.5} class="shrink-0" />
+            <span>{currentPendingCollab()}</span>
+          </button>
+        </Show>
 
         <Show when={workspace.rootDir}><WorkspaceActionMenu
           dirOrWorkspaceID={workspace.rootDir}
@@ -228,6 +262,9 @@ export default function SingleProjectNavView(props: {
                   const isActive = () =>
                     normalizeFolderPath(proj.path) ===
                     normalizeFolderPath(workspace.rootDir);
+                  const projPendingCollab = createMemo(() =>
+                    countPendingCollabForProject(proj.path, proj.folders)
+                  );
                   return (
                     <button
                       type="button"
@@ -246,6 +283,16 @@ export default function SingleProjectNavView(props: {
                           class="w-3.5 h-3.5 shrink-0"
                         />
                         <span class="truncate text-[13px]">{proj.name}</span>
+                        <Show when={projPendingCollab() > 0}>
+                          <span
+                            data-dropdown-project-collab-badge={proj.path}
+                            class="shrink-0 inline-flex items-center gap-1 rounded border border-[var(--warn-border)]/75 bg-[var(--warn-surface)] px-1.5 py-0.2 text-[11px] font-mono font-medium tabular-nums text-[var(--warn-text)]"
+                            title={t("leftNav.pendingCollabInProject", { count: projPendingCollab() })}
+                          >
+                            <Inbox size={10} class="shrink-0" />
+                            <span>{projPendingCollab()}</span>
+                          </span>
+                        </Show>
                         <Show when={proj.folders.length > 1}>
                           <span class="shrink-0 rounded px-1.5 py-0.2 text-[11px] font-mono bg-[var(--bg-inset)] text-[var(--text-muted)]">
                             {proj.folders.length}

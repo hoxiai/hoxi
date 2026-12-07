@@ -223,6 +223,7 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 	}
 	s.ensureSessionWatcher()
 	s.broadcastPortal(linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: taskID})
+	s.notifyTasksChanged(desktopOut.Directory, taskID)
 	go s.executeApprovedTurn(runCtx, runHandle, taskID, linkID, sid, runReq)
 	return desktopOut, nil
 }
@@ -324,6 +325,9 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 	}
 	s.flushTimelineBroadcast(linkID, taskID)
 	s.broadcastPortal(linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: taskID})
+	if shouldUpdate {
+		s.notifyTasksChanged(next.Directory, taskID)
+	}
 }
 
 // UpdateTaskStatus updates developer review state (mark awaiting_retest, reject, resolve, or cancel).
@@ -413,6 +417,7 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 		return TaskItem{}, err
 	}
 	s.broadcastPortal(linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: taskID})
+	s.notifyTasksChanged(out.Directory, taskID)
 	return out, nil
 }
 
@@ -623,6 +628,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 	}
 	type portalTarget struct {
 		linkID     string
+		directory  string
 		taskID     string
 		taskUpdate bool
 		immediate  bool
@@ -675,6 +681,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 			}
 			targets = append(targets, portalTarget{
 				linkID:     cur.LinkID,
+				directory:  cur.Directory,
 				taskID:     taskID,
 				taskUpdate: statusChanged,
 				immediate:  true,
@@ -702,6 +709,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 			}
 			targets = append(targets, portalTarget{
 				linkID:     cur.LinkID,
+				directory:  cur.Directory,
 				taskID:     taskID,
 				taskUpdate: statusChanged,
 				immediate:  true,
@@ -740,6 +748,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 			}
 			targets = append(targets, portalTarget{
 				linkID:     cur.LinkID,
+				directory:  cur.Directory,
 				taskID:     taskID,
 				taskUpdate: statusChanged,
 				immediate:  true,
@@ -782,6 +791,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 		}
 		if t.taskUpdate {
 			s.broadcastPortal(t.linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: t.taskID})
+			s.notifyTasksChanged(t.directory, t.taskID)
 		}
 	}
 }

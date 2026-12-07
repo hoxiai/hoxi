@@ -29,6 +29,7 @@ export const header = {
   wallpaperQuickToggle: "Frosted Wallpaper",
   wallpaperQuickCustomize: "Wallpaper & Glass Settings…",
   inspectorShow: "Show Inspector (Diffs, Files, Terminal)",
+  inspectorShowPending: "Show Inspector ({count} pending tasks)",
   inspectorHide: "Hide Inspector",
   leftNavShow: "Expand Sidebar",
   leftNavHide: "Collapse Sidebar",

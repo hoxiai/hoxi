@@ -23,6 +23,7 @@ import {
   resolveRootSessionID,
   selectSession,
   setProjectOrder,
+  setWorkspace,
   switchSidebarNavTab,
   switchWorkspace,
   unarchiveSession,
@@ -407,6 +408,19 @@ export default function LeftNav() {
     await selectSession(sessionID);
   };
 
+  const onOpenCollabTasks = async (path: string) => {
+    const normPath = normalizeFolderPath(path);
+    setWorkspace({ inspectorOpen: true, inspectorTab: "tasks" });
+    if (!normPath || normPath === normalizeFolderPath(workspace.rootDir)) return;
+    const cached = projectSessions()[normPath] ?? projectSessions()[path] ?? getCachedProjectSessions(normPath);
+    let switchPromise: Promise<void> | undefined;
+    batch(() => {
+      setExpandedProjects((prev) => (prev.has(normPath) ? prev : new Set([...prev, normPath])));
+      switchPromise = switchWorkspace(normPath, { selectInitial: true, cachedSessions: cached, fastSurfaceSwitch: cached !== undefined });
+    });
+    await switchPromise;
+  };
+
   const onArchiveInProject = async (projPath: string, ev: MouseEvent, sessionID: string) => {
     ev.stopPropagation();
     const normPath = normalizeFolderPath(projPath);
@@ -679,6 +693,7 @@ export default function LeftNav() {
                   onToggleProject={(p, ev) => void toggleProject(p, ev)}
                   onToggleArchived={toggleArchivedForProject}
                   onCreateThread={(e, p) => void onCreateThreadInProject(e, p)}
+                  onOpenCollabTasks={(p) => void onOpenCollabTasks(p)}
                   onSelectSession={(p, id) => void onSelectSessionInProject(p, id)}
                   onArchiveSession={(p, ev, id) => void onArchiveInProject(p, ev, id)}
                   onUnarchiveSession={(p, ev, id) => void onUnarchiveInProject(p, ev, id)}
@@ -723,6 +738,7 @@ export default function LeftNav() {
           projectSessions={projectSessions()}
           filterQuery={filterQuery()}
           pendingSessions={pendingSessions()}
+          onOpenCollabTasks={(p) => void onOpenCollabTasks(p)}
           onSelectSession={(p, id) => void onSelectSessionInProject(p, id)}
           onArchiveSession={(p, ev, id) => void onArchiveInProject(p, ev, id)}
           onDiscardSession={(p, ev, id) => onDiscardInProject(p, ev, id)}
@@ -748,6 +764,7 @@ export default function LeftNav() {
           allProjects={allProjects()}
           filterQuery={filterQuery()}
           pendingSessions={pendingSessions()}
+          onOpenCollabTasks={(p) => void onOpenCollabTasks(p)}
           onArchive={(ev, id) => void onArchiveInProject(workspace.rootDir, ev, id)}
           onUnarchive={(ev, id) => void onUnarchiveInProject(workspace.rootDir, ev, id)}
           onDiscard={(ev, id) => onDiscardInProject(workspace.rootDir, ev, id)}

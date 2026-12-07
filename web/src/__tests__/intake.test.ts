@@ -16,8 +16,16 @@ import {
   formatFullDateTime,
   formatSubmittedTime,
   formatTimestampISO,
+  handleIntakeUpdatedEvent,
   isIntakeTaskExpanded,
+  loadAllIntakeTasks,
+  loadIntakeTasks,
   parseScopedPathInput,
+  pendingIntakeCountForProject,
+  pendingIntakeProjects,
+  pendingIntakeTotalCount,
+  resetIntakeState,
+  resetScopedIntakeTasks,
   toggleIntakeTaskExpanded,
 } from "../store/workspace";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
@@ -238,5 +246,124 @@ describe("QA intake portal route & store helpers", () => {
     assertEqual(formatFullDateTime(1), "");
     assertEqual(formatTimestampISO(0), undefined);
     assertEqual(formatTimestampISO(1), undefined);
+  });
+
+  it("tracks cross-project pending counts with fine-grained per-project isolation and worktree normalization", async () => {
+    const originalFetch = globalThis.fetch;
+    let payload: Array<Record<string, unknown>> = [
+      {
+        id: "tsk_a1",
+        linkId: "lnk_a",
+        submitterLabel: "QA-1",
+        directory: "/repo-a",
+        projectName: "Repo A",
+        title: "Staged A",
+        description: "desc",
+        status: "staged",
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+      {
+        id: "tsk_a2",
+        linkId: "lnk_a",
+        submitterLabel: "QA-1",
+        directory: "/repo-a",
+        projectName: "Repo A",
+        title: "Done A",
+        description: "desc",
+        status: "resolved",
+        createdAt: 1100,
+        updatedAt: 1100,
+      },
+      {
+        id: "tsk_b1",
+        linkId: "lnk_b",
+        submitterLabel: "QA-2",
+        directory: "/repo-b/",
+        projectName: "Repo B",
+        title: "Reopened B",
+        description: "desc",
+        status: "reopened",
+        createdAt: 2000,
+        updatedAt: 2000,
+      },
+      {
+        id: "tsk_b2",
+        linkId: "lnk_b",
+        submitterLabel: "QA-2",
+        directory: "/repo-b-extra",
+        projectName: "Repo B Extra",
+        title: "Staged B2",
+        description: "desc",
+        status: "staged",
+        createdAt: 2500,
+        updatedAt: 2500,
+      },
+    ];
+    let fetchCount = 0;
+    const fetchedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/hoxi/intake/tasks")) {
+        fetchCount++;
+        fetchedUrls.push(url);
+        return Response.json({ tasks: payload });
+      }
+      return Response.json({});
+    }) as typeof fetch;
+
+    resetIntakeState();
+    try {
+      await loadAllIntakeTasks();
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 1);
+      assertEqual(pendingIntakeCountForProject("/repo-a/.hoxi/worktrees/fix-1"), 1);
+      assertEqual(pendingIntakeCountForProject("/repo-b"), 1);
+      assertEqual(
+        pendingIntakeCountForProject("/repo-b", [{ path: "/repo-b" }, { path: "/repo-b-extra" }]),
+        2
+      );
+      assertEqual(pendingIntakeCountForProject("/repo-empty"), 0);
+      assertEqual(pendingIntakeTotalCount(), 3);
+      assertEqual(pendingIntakeProjects()[0].directory, "/repo-b-extra");
+
+      // Scoped reset (e.g. closing Tasks panel on an empty directory) preserves global counts.
+      resetScopedIntakeTasks();
+      assertEqual(pendingIntakeTotalCount(), 3);
+
+      // Incremental update reflects new pending count cleanly.
+      payload = [
+        ...payload,
+        {
+          id: "tsk_b3",
+          linkId: "lnk_b",
+          submitterLabel: "QA-2",
+          directory: "/repo-b",
+          projectName: "Repo B",
+          title: "Second B",
+          description: "desc",
+          status: "staged",
+          createdAt: 3000,
+          updatedAt: 3000,
+        },
+      ];
+      await loadAllIntakeTasks();
+      assertEqual(pendingIntakeCountForProject("/repo-b"), 2);
+      assertEqual(pendingIntakeTotalCount(), 4);
+
+      // Scoped worktree load strips worktree suffix so tasks still resolve to the project root.
+      await loadIntakeTasks("/repo-a/.hoxi/worktrees/fix-1");
+      assertEqual(fetchedUrls[fetchedUrls.length - 1], "/api/hoxi/intake/tasks?directory=%2Frepo-a");
+
+      // Rapid SSE burst debounces into a single fetch.
+      const beforeBurst = fetchCount;
+      handleIntakeUpdatedEvent("/repo-b");
+      handleIntakeUpdatedEvent("/repo-b");
+      handleIntakeUpdatedEvent("/repo-a");
+      await new Promise((r) => setTimeout(r, 220));
+      assertEqual(fetchCount - beforeBurst, 1, "SSE burst must coalesce into one fetch");
+    } finally {
+      resetIntakeState();
+      globalThis.fetch = originalFetch;
+    }
   });
 });

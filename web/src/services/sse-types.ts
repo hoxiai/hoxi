@@ -483,6 +483,20 @@ export type HoxiEvent =
       };
     }
   | {
+      type: "hoxi.intake.updated";
+      properties: {
+        directory?: string;
+        taskID?: string;
+      };
+    }
+  | {
+      type: "hoxi.collab.updated";
+      properties: {
+        directory?: string;
+        itemID?: string;
+      };
+    }
+  | {
       type: "hoxi.orchestration.updated";
       properties: {
         planID?: string;

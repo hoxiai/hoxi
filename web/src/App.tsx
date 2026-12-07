@@ -83,8 +83,10 @@ import {
   upsertMessagePart,
   waitForSurfaceOnboarding,
   workspace,
+  handleIntakeUpdatedEvent,
   handleOrchestrationUpdatedEvent,
   handleScheduleUpdatedEvent,
+  loadAllIntakeTasks,
   loadSchedules,
   refreshDesktopMemberAfterTurn,
   startDesktopMemberAutoRefresh,
@@ -250,6 +252,10 @@ function DesktopApp() {
         void loadAgents();
         void loadGitAttribution();
         void loadSchedules().catch(() => {});
+        void loadAllIntakeTasks().catch(() => {});
+        if (surfaceExtension.enabled) {
+          surfaceExtension.syncCollabTasks?.();
+        }
         void syncPendingPermissions(eagerBootRoot || undefined);
         void syncPendingQuestions(eagerBootRoot || undefined);
 
@@ -298,6 +304,8 @@ function DesktopApp() {
             await Promise.allSettled([
               syncSessionStatuses(), syncPendingPermissions(), syncPendingQuestions(), resyncResidentTranscripts(),
               loadSchedules(),
+              loadAllIntakeTasks(),
+              surfaceExtension.enabled ? Promise.resolve(surfaceExtension.syncCollabTasks?.()) : Promise.resolve(),
               workspace.rootDir
                 ? bootstrapProjectSessions(workspace.rootDir, false, workspace.activeProjectID)
                 : Promise.resolve(),
@@ -511,6 +519,14 @@ function DesktopApp() {
               break;
             case "hoxi.schedule.updated":
               handleScheduleUpdatedEvent(evt.properties.scheduleID);
+              break;
+            case "hoxi.intake.updated":
+              handleIntakeUpdatedEvent(evt.properties.directory);
+              break;
+            case "hoxi.collab.updated":
+              if (surfaceExtension.enabled) {
+                surfaceExtension.onCollabUpdatedEvent?.(evt.properties.directory);
+              }
               break;
             case "hoxi.orchestration.updated":
               handleOrchestrationUpdatedEvent(evt.properties);

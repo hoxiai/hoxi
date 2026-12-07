@@ -43,7 +43,7 @@ import {
   loadSchedules,
   loadTaskOverviewPlans,
   openScheduleModal,
-  resetIntakeState,
+  resetScopedIntakeTasks,
   resetTaskOverviewPlans,
   restoreTaskOverviewNode,
   schedulesForWorkspace,
@@ -331,24 +331,30 @@ export default function TaskOverviewView() {
     const stopSchedules = startSchedulesPolling();
     if (!dir && sessionIDs.length === 0) {
       resetTaskOverviewPlans();
-      resetIntakeState();
+      resetScopedIntakeTasks();
       onCleanup(stopSchedules);
       return;
     }
     void loadTaskOverviewPlans(dir, sessionIDs);
     const stopPlans = startTaskOverviewPolling(dir, sessionIDs);
-    let stopIntake: (() => void) | undefined;
     if (dir) {
       void loadIntakeTasks(dir).catch(() => {});
-      stopIntake = startIntakeTasksPolling(dir);
     } else {
-      resetIntakeState();
+      resetScopedIntakeTasks();
     }
     onCleanup(() => {
       stopSchedules();
       stopPlans();
-      stopIntake?.();
     });
+  });
+
+  // SSE (`hoxi.intake.updated`) pushes mutations instantaneously; fall back to
+  // interval polling only while the Tasks tab is visible and SSE is disconnected.
+  createEffect(() => {
+    if (!visible() || workspace.connected) return;
+    const dir = directory();
+    if (!dir) return;
+    onCleanup(startIntakeTasksPolling(dir));
   });
 
   // Reconcile groups and nodes by stable ID so plan polling and stream flushes
