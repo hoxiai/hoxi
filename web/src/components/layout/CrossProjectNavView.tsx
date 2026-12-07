@@ -83,7 +83,6 @@ function SessionRow(props: {
   item: CrossProjectSession;
   filterQuery: string;
   showProjectBadge?: boolean;
-  defaultExpandSubagents?: boolean;
   isSelected: (id: string) => boolean;
   pendingSessions: Set<string>;
   onSelectSession: (path: string, sessionID: string) => void;
@@ -99,7 +98,6 @@ function SessionRow(props: {
       canDelete={true}
       isArchived={false}
       showBranchIcon={true}
-      defaultExpandSubagents={props.defaultExpandSubagents}
       projectName={props.showProjectBadge ? props.item.proj.name : undefined}
       projectTitle={props.showProjectBadge ? shortenPath(props.item.proj.path) : undefined}
       pendingSessions={props.pendingSessions}
@@ -187,7 +185,6 @@ export function RecentTasksNavView(props: CrossProjectNavProps) {
                     </Show>
                     <SessionRow
                       item={current()}
-                      defaultExpandSubagents={false}
                       filterQuery={props.filterQuery}
                       showProjectBadge={true}
                       isSelected={isSelectedSession}

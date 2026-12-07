@@ -10,8 +10,7 @@ import {
 import { stopSessionTask } from "../../store/workspace-session-messages";
 import type { SessionInfo } from "../../services/sse-types";
 import { ArcSpinner, Spinner } from "../icons";
-import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
-import { SubagentAvatar } from "../timeline/SubagentAvatar";
+import { resolveSubagentVisual, SubagentGlyph } from "../timeline/SubagentAvatar";
 import { t } from "../../i18n";
 import { badgeFor } from "./left-nav-helpers";
 import {
@@ -71,6 +70,7 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
 
   const delegatedAgent = createMemo(() => resolveSessionDelegatedAgent(props.session.id));
+  const agentVisual = createMemo(() => resolveSubagentVisual(delegatedAgent() || "subagent"));
 
   const displayTitle = createMemo(
     () =>
@@ -84,6 +84,16 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
       props.session.title ||
       t("leftNav.untitled"),
   );
+
+  const rowTooltip = () => {
+    const base = props.session.title || displayTitle();
+    const agent = delegatedAgent();
+    const titled =
+      agent && !base.toLowerCase().includes(`@${agent.toLowerCase()}`)
+        ? `@${agent} · ${base}`
+        : base;
+    return !isBusy() && fullDateTooltip() ? `${titled}\n${fullDateTooltip()}` : titled;
+  };
 
   const handleStop = async (ev: MouseEvent) => {
     ev.stopPropagation();
@@ -137,22 +147,20 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
             </Show>
           }
         >
-          <SubagentAvatar
+          <SubagentGlyph
             agent={delegatedAgent() || "subagent"}
-            size="xs"
-            class={isBusy() || props.active ? "opacity-100" : "opacity-85"}
+            size={12}
+            class={
+              isBusy() || props.active
+                ? `${agentVisual().textClass} opacity-90`
+                : "text-[var(--text-faint)] opacity-80"
+            }
           />
         </Show>
 
-        <Show when={delegatedAgent()}>
-          {(agentID) => (
-            <DelegatedAgentBadge agent={agentID()} size="xs" class="max-w-[92px]" />
-          )}
-        </Show>
-
         <span
-          class="truncate text-[12.5px] leading-snug min-w-0 flex-1"
-          title={props.session.title || displayTitle()}
+          class="truncate text-[12px] leading-snug min-w-0 flex-1"
+          title={rowTooltip()}
         >
           {displayTitle()}
         </span>

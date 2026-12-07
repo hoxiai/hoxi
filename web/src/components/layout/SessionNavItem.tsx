@@ -4,6 +4,7 @@ import { Bot, Check, ImageDown, Pencil, ShieldAlert, Square } from "lucide-solid
 import {
   countRunningSubagents,
   dismissSessionAwaitingReply,
+  filterSidebarSubagents,
   getSubagentVisibleLimit,
   isPlaceholderSessionTitle,
   isSubagentDrawerExpanded,
@@ -16,7 +17,6 @@ import {
   sessionDirectory,
   setSubagentDrawerExpanded,
   setWorkspace,
-  shouldAutoExpandSubagents,
   stripWorktreePath,
   workspace,
 } from "../../store/workspace";
@@ -46,7 +46,6 @@ export interface SessionNavItemProps {
   canDelete: boolean;
   isArchived?: boolean;
   showBranchIcon?: boolean;
-  defaultExpandSubagents?: boolean;
   projectName?: string;
   projectTitle?: string;
   pendingSessions: Set<string>;
@@ -59,30 +58,46 @@ export interface SessionNavItemProps {
   onDiscard: (ev: MouseEvent, sessionID: string) => Promise<void> | void;
 }
 
+const EMPTY_SUBAGENTS: SessionInfo[] = [];
+
 export function SessionNavItem(props: SessionNavItemProps) {
   const [editing, setEditing] = createSignal(false);
   const [confirmingDelete, setConfirmingDelete] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
   let rowRef: HTMLDivElement | undefined;
 
-  const subagents = () => props.subagents ?? [];
-  const hasSubagents = () => !props.isArchived && subagents().length > 0;
-  const runningSubagents = createMemo(() => countRunningSubagents(subagents()));
-  const autoExpand = createMemo(() =>
-    shouldAutoExpandSubagents(subagents(), props.pendingSessions, props.filterQuery)
-  );
-  const expanded = () =>
-    hasSubagents() &&
-    isSubagentDrawerExpanded(
-      props.session.id,
-      autoExpand(),
-      props.defaultExpandSubagents ?? true,
+  const subagents = () => props.subagents ?? EMPTY_SUBAGENTS;
+  const visibleSubagents = createMemo(() => {
+    if (props.isArchived) return EMPTY_SUBAGENTS;
+    const list = subagents();
+    if (list.length === 0) return EMPTY_SUBAGENTS;
+    return filterSidebarSubagents(
+      list,
+      props.pendingSessions,
+      workspace.activeSessionID,
+      props.filterQuery,
     );
+  });
+  const hasVisibleSubagents = () => visibleSubagents().length > 0;
+  const runningSubagents = createMemo(() => countRunningSubagents(visibleSubagents()));
+  const pendingSubagents = createMemo(() => {
+    let count = 0;
+    for (const sub of visibleSubagents()) {
+      if (props.pendingSessions.has(sub.id)) count++;
+    }
+    return count;
+  });
+  // Evaluate override state before short-circuiting so ending a live burst
+  // releases any manual suppression before the next burst begins.
+  const expanded = createMemo(() => {
+    const hasVisible = hasVisibleSubagents();
+    return isSubagentDrawerExpanded(props.session.id, hasVisible, false) && hasVisible;
+  });
   const subagentsMounted = useCollapsibleDrawerMount(expanded);
   const subagentSlice = createMemo(() =>
     subagentsMounted()
       ? partitionVisibleSubagents(
-          subagents(),
+          visibleSubagents(),
           getSubagentVisibleLimit(props.session.id),
           props.pendingSessions,
           workspace.activeSessionID,
@@ -101,7 +116,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
     return props.session.title || "";
   };
   const hasActiveSubagent = createMemo(() =>
-    subagents().some((sub) => sub.id === workspace.activeSessionID)
+    visibleSubagents().some((sub) => sub.id === workspace.activeSessionID)
   );
   const isEffectiveActive = () =>
     props.active && !(expanded() && hasActiveSubagent());
@@ -395,7 +410,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
           <Show when={!editing()}>
             <div
               class={`absolute ${
-                hasSubagents() && !confirmingDelete() ? "right-0" : "-right-1.5"
+                hasVisibleSubagents() && !confirmingDelete() ? "right-0" : "-right-1.5"
               } top-1/2 -translate-y-1/2 flex items-center z-10 transition-opacity duration-120 ease-out ${
                 confirmingDelete()
                   ? "visible opacity-100 pointer-events-auto"
@@ -569,7 +584,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
           </Show>
         </div>
 
-        <Show when={hasSubagents() && !confirmingDelete()}>
+        <Show when={hasVisibleSubagents() && !confirmingDelete()}>
           <button
             type="button"
             data-subagent-chevron
@@ -578,22 +593,24 @@ export function SessionNavItem(props: SessionNavItemProps) {
             title={
               expanded()
                 ? t("leftNav.collapseSubagents")
-                : t("leftNav.expandSubagents", { count: subagents().length })
+                : t("leftNav.expandSubagents", { count: visibleSubagents().length })
             }
             onClick={(ev) => {
               ev.stopPropagation();
-              setSubagentDrawerExpanded(props.session.id, !expanded(), autoExpand());
+              setSubagentDrawerExpanded(props.session.id, !expanded(), hasVisibleSubagents());
             }}
             class={`relative z-20 shrink-0 -mr-1 inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10.5px] font-mono leading-none tabular-nums select-none transition-colors cursor-pointer ${
-              runningSubagents() > 0
-                ? "bg-[var(--accent-surface)] text-[var(--accent-primary)] hover:opacity-85"
-                : expanded()
-                  ? "bg-[var(--bg-hover)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  : "text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              pendingSubagents() > 0
+                ? "bg-[var(--warn-surface)] text-[var(--warn-text)] hover:opacity-85"
+                : runningSubagents() > 0
+                  ? "bg-[var(--accent-surface)] text-[var(--accent-primary)] hover:opacity-85"
+                  : expanded()
+                    ? "bg-[var(--bg-hover)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    : "text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Bot size={10.5} class="shrink-0" />
-            <span>{subagents().length}</span>
+            <span>{visibleSubagents().length}</span>
             <span class="hoxi-chevron" data-open={expanded() ? "true" : "false"}>
               <Icon name="chevron-right" size="small" class="w-3 h-3" />
             </span>
@@ -610,7 +627,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
         </Show>
       </div>
 
-      <Show when={hasSubagents() && subagentsMounted()}>
+      <Show when={subagentsMounted()}>
         <div
           class="hoxi-drawer-grid"
           data-open={expanded() ? "true" : "false"}

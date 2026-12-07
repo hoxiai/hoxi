@@ -19,6 +19,7 @@ import {
   clearSubagentDrawerOverride,
   countRunningSubagents,
   DEFAULT_VISIBLE_SUBAGENTS,
+  filterSidebarSubagents,
   getSubagentVisibleLimit,
   groupSubagentsByRoot,
   healTransientSidebarProjectMode,
@@ -258,37 +259,72 @@ describe("Cross-project sidebar views", () => {
         assertEqual(stripSubagentTitleSuffix(subs[0].title), "Explore repo");
         assertEqual(stripSubagentTitleSuffix(subs[1].title), "task-b");
 
-        // Subagent drawer is expanded by default when a session has subtasks
+        // Idle completed subagents stay hidden in the sidebar until live, pending, active, or matched by search
+        assertDeepEqual(filterSidebarSubagents(subs, new Set(), null, ""), []);
         assertEqual(shouldAutoExpandSubagents(subs, new Set(), ""), false);
-        assertEqual(isSubagentDrawerExpanded("ses_root", false), true);
+        assertEqual(isSubagentDrawerExpanded("ses_root", false), false);
         assertEqual(countRunningSubagents(subs), 0);
 
-        // Selecting a child session triggers autoExpand
+        // Selecting a child session surfaces only that child and triggers autoExpand
         setWorkspace("activeSessionID", "ses_child_2");
+        assertDeepEqual(
+          filterSidebarSubagents(subs, new Set(), workspace.activeSessionID, "").map((s) => s.id),
+          ["ses_child_2"],
+        );
         assertEqual(shouldAutoExpandSubagents(subs, new Set(), ""), true);
         setWorkspace("activeSessionID", null);
+        assertDeepEqual(filterSidebarSubagents(subs, new Set(), null, ""), []);
 
-        // Pending approval on a child session triggers autoExpand
+        // Pending approval on a child session surfaces only that child and triggers autoExpand
+        assertDeepEqual(
+          filterSidebarSubagents(subs, new Set(["ses_grandchild"]), null, "").map((s) => s.id),
+          ["ses_grandchild"],
+        );
         assertEqual(shouldAutoExpandSubagents(subs, new Set(["ses_grandchild"]), ""), true);
 
-        // Search filter matching a child session triggers autoExpand
+        // Search filter matching a child session surfaces only matching children and triggers autoExpand
+        assertDeepEqual(
+          filterSidebarSubagents(subs, new Set(), null, "schema").map((s) => s.id),
+          ["ses_grandchild"],
+        );
         assertEqual(shouldAutoExpandSubagents(subs, new Set(), "schema"), true);
 
-        // Busy child session triggers autoExpand and counts as running
+        // Busy child session surfaces only the running child, triggers autoExpand, and counts as running
         setWorkspace("statusBySession", "ses_child_1", { type: "busy" });
+        assertDeepEqual(
+          filterSidebarSubagents(subs, new Set(), null, "").map((s) => s.id),
+          ["ses_child_1"],
+        );
         assertEqual(shouldAutoExpandSubagents(subs, new Set(), ""), true);
         assertEqual(countRunningSubagents(subs), 1);
 
-        // Manual collapse persists by session ID, and re-opens when autoExpand transitions false -> true
-        setSubagentDrawerExpanded("ses_root", false, false);
+        // Manual collapse when idle stays collapsed, yields to live bursts, and auto-retracts when idle again
+        clearSubagentDrawerOverride("ses_root");
         assertEqual(isSubagentDrawerExpanded("ses_root", false), false);
-        // When autoExpand transitions false -> true, the manual collapse yields to autoExpand and stays open
         assertEqual(isSubagentDrawerExpanded("ses_root", true), true);
-        assertEqual(isSubagentDrawerExpanded("ses_root", false), true);
-        // Manual collapse while autoExpand is true stays collapsed even after autoExpand returns to false
+        assertEqual(isSubagentDrawerExpanded("ses_root", false), false);
+
+        setSubagentDrawerExpanded("ses_root", false, false);
+        assertEqual(isSubagentDrawerExpanded("ses_root", false, true), false);
+        assertEqual(isSubagentDrawerExpanded("ses_root", true, true), true);
+        assertEqual(isSubagentDrawerExpanded("ses_root", false, true), false);
+
+        // Manual collapse during a live burst suppresses only that burst, then re-opens for the next live burst
         setSubagentDrawerExpanded("ses_root", false, true);
         assertEqual(isSubagentDrawerExpanded("ses_root", true), false);
+        // Burst finishes -> releases suppression cleanly
         assertEqual(isSubagentDrawerExpanded("ses_root", false), false);
+        // Next live burst auto-expands again, and auto-retracts when finished
+        assertEqual(isSubagentDrawerExpanded("ses_root", true), true);
+        assertEqual(isSubagentDrawerExpanded("ses_root", false), false);
+
+        // Re-expanding during a suppressed live burst clears suppression so it still auto-retracts when done
+        setSubagentDrawerExpanded("ses_root", false, true);
+        assertEqual(isSubagentDrawerExpanded("ses_root", true), false);
+        setSubagentDrawerExpanded("ses_root", true, true);
+        assertEqual(isSubagentDrawerExpanded("ses_root", true), true);
+        assertEqual(isSubagentDrawerExpanded("ses_root", false), false);
+        clearSubagentDrawerOverride("ses_root");
 
         // OpenCode child approvals rewritten to root sessionID with subagentSessionID
         // are attributed to the child and cleared individually when that child finishes.

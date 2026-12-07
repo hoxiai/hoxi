@@ -382,6 +382,35 @@ function matchesSubagentQuery(session: SessionInfo, queryLower: string): boolean
   );
 }
 
+const EMPTY_SIDEBAR_SUBAGENTS: SessionInfo[] = [];
+
+/**
+ * Filters a root session's subagents down to those relevant in the left sidebar:
+ * currently running, waiting on approval, actively viewed, or matching a sidebar search.
+ * Completed historical subagents stay in the main timeline and Inspector Tasks view.
+ */
+export function filterSidebarSubagents(
+  subagents: readonly SessionInfo[] | undefined,
+  pendingSessions: ReadonlySet<string>,
+  activeSessionID: string | null | undefined,
+  filterQuery?: string,
+): SessionInfo[] {
+  if (!subagents || subagents.length === 0) return EMPTY_SIDEBAR_SUBAGENTS;
+  const q = (filterQuery ?? "").trim().toLowerCase();
+  const visible: SessionInfo[] = [];
+  for (const sub of subagents) {
+    if (
+      sub.id === activeSessionID ||
+      isSessionBusy(sub.id) ||
+      pendingSessions.has(sub.id) ||
+      (q.length > 0 && matchesSubagentQuery(sub, q))
+    ) {
+      visible.push(sub);
+    }
+  }
+  return visible.length > 0 ? visible : EMPTY_SIDEBAR_SUBAGENTS;
+}
+
 /**
  * Returns true when the subagent drawer under a parent session should
  * automatically expand (running child, pending approval, active selection, or search match).
@@ -391,16 +420,14 @@ export function shouldAutoExpandSubagents(
   pendingSessions: ReadonlySet<string>,
   filterQuery?: string,
 ): boolean {
-  if (!subagents || subagents.length === 0) return false;
-  const activeID = workspace.activeSessionID;
-  const q = (filterQuery ?? "").trim().toLowerCase();
-  for (const sub of subagents) {
-    if (sub.id === activeID) return true;
-    if (isSessionBusy(sub.id)) return true;
-    if (pendingSessions.has(sub.id)) return true;
-    if (q && matchesSubagentQuery(sub, q)) return true;
-  }
-  return false;
+  return (
+    filterSidebarSubagents(
+      subagents,
+      pendingSessions,
+      workspace.activeSessionID,
+      filterQuery,
+    ).length > 0
+  );
 }
 
 export function countRunningSubagents(
@@ -414,10 +441,10 @@ export function countRunningSubagents(
   return count;
 }
 
-interface SubagentDrawerOverride {
-  manual: boolean;
-  autoSnapshot: boolean;
-}
+type SubagentDrawerOverride =
+  | { kind: "expanded" }
+  | { kind: "collapsed" }
+  | { kind: "suppressed"; released: boolean };
 
 const MAX_SUBAGENT_DRAWER_OVERRIDES = 512;
 export const DEFAULT_VISIBLE_SUBAGENTS = 10;
@@ -501,23 +528,17 @@ export function partitionVisibleSubagents(
 export function isSubagentDrawerExpanded(
   sessionID: string,
   autoExpand: boolean,
-  defaultExpanded = true,
+  defaultExpanded = false,
 ): boolean {
   const entry = subagentDrawerOverrides()[sessionID];
   if (!entry) return defaultExpanded || autoExpand;
-  if (!entry.manual) {
-    if (!entry.autoSnapshot && autoExpand) {
-      entry.manual = true;
-      entry.autoSnapshot = true;
-      return true;
-    }
-    if (entry.autoSnapshot && !autoExpand) {
-      entry.autoSnapshot = false;
-    }
+  if (entry.kind === "expanded") return true;
+  if (entry.kind === "collapsed") return autoExpand;
+  if (!autoExpand) {
+    entry.released = true;
     return false;
   }
-  entry.autoSnapshot = autoExpand;
-  return true;
+  return entry.released;
 }
 
 export function setSubagentDrawerExpanded(
@@ -527,6 +548,20 @@ export function setSubagentDrawerExpanded(
 ): void {
   if (!sessionID) return;
   if (!expanded) resetSubagentDrawerLimit(sessionID);
+  if (expanded && autoExpand) {
+    setSubagentDrawerOverrides((prev) => {
+      if (!(sessionID in prev)) return prev;
+      const next: Record<string, SubagentDrawerOverride> = { ...prev };
+      delete next[sessionID];
+      return next;
+    });
+    return;
+  }
+  const override: SubagentDrawerOverride = expanded
+    ? { kind: "expanded" }
+    : autoExpand
+      ? { kind: "suppressed", released: false }
+      : { kind: "collapsed" };
   setSubagentDrawerOverrides((prev) => {
     const next: Record<string, SubagentDrawerOverride> = { ...prev };
     delete next[sessionID];
@@ -534,7 +569,7 @@ export function setSubagentDrawerExpanded(
     if (keys.length >= MAX_SUBAGENT_DRAWER_OVERRIDES) {
       delete next[keys[0]!];
     }
-    next[sessionID] = { manual: expanded, autoSnapshot: autoExpand };
+    next[sessionID] = override;
     return next;
   });
 }
