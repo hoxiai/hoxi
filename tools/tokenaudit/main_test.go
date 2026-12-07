@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ func TestRunAuditAggregatesTokensCacheDropsAndToolErrors(t *testing.T) {
 		UpdatedAt:  now,
 	}, []string{
 		`{"info":{"id":"msg_u1","role":"user"}}`,
-		`{"info":{"id":"msg_a1","role":"assistant","providerID":"ainode-pro","modelID":"gemini-4-neon-xhigh","time":{"created":` + jsonInt(now) + `,"completed":` + jsonInt(now) + `},"tokens":{"input":4000,"output":300,"reasoning":200,"context":120000,"cache":{"read":36000,"write":0},"cacheDrop":{"cause":"history_mutated_at=4","before":140000,"after":18000},"summary":{"input":500,"output":100}}}}`,
+		`{"info":{"id":"msg_a1","role":"assistant","providerID":"ainode-pro","modelID":"gemini-4-neon-xhigh","time":{"created":` + jsonInt(now) + `,"completed":` + jsonInt(now) + `},"tokens":{"reportedCacheInput":40000,"input":4000,"output":300,"reasoning":200,"context":120000,"cache":{"read":36000,"write":0},"cacheDrop":{"cause":"history_mutated_at=4","before":140000,"after":18000},"summary":{"input":500,"output":100}}}}`,
 		`{"part":{"id":"prt_1","messageID":"msg_a1","type":"tool","tool":"apply_patch","state":{"status":"running"}}}`,
 		`{"part":{"id":"prt_1","messageID":"msg_a1","type":"tool","tool":"apply_patch","state":{"status":"error"}}}`,
 		`{"part":{"id":"prt_2","messageID":"msg_a1","type":"tool","tool":"edit","state":{"status":"completed"}}}`,
@@ -106,7 +107,7 @@ func TestRunAuditAggregatesTokensCacheDropsAndToolErrors(t *testing.T) {
 	if nat.ToolsTotal != 4 || nat.ToolsFailed != 1 || nat.ToolErrRatePct != 25.0 {
 		t.Fatalf("native tool stats mismatch: %+v", nat)
 	}
-	if nat.CacheHitPct != 90.0 || nat.UncachedInPerTool != 1000.0 || nat.OutputPerTool != 125.0 {
+	if nat.CacheHitPct == nil || *nat.CacheHitPct != 90.0 || nat.UncachedInPerTool != 1000.0 || nat.OutputPerTool != 125.0 {
 		t.Fatalf("native token stats mismatch: %+v", nat)
 	}
 	if nat.CompactionTurns != 1 || nat.CacheDropTotal != 1 || nat.CacheDropMutated != 1 {
@@ -148,4 +149,46 @@ func TestParseSinceAndRejectsInvalid(t *testing.T) {
 func jsonInt(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestCacheAccountingRequiresCompleteCoverage(t *testing.T) {
+	root := t.TempDir()
+	add := func(model, id string, input, read, write, covered int) {
+		meta := sessionMeta{ID: id, Runtime: "native", ModelID: model}
+		line := fmt.Sprintf(`{"info":{"id":"t","role":"assistant","tokens":{"input":%d,"cache":{"read":%d,"write":%d},"reportedCacheInput":%d}}}`, input, read, write, covered)
+		writeFixtureSession(t, root, id, meta, []string{line})
+	}
+	add("full", "a", 100, 900, 9000, 10000)
+	add("cold", "b", 0, 0, 1000, 1000)
+	add("missing", "c", 1000, 0, 0, 0)
+	add("mixed", "d", 0, 1000, 0, 1000)
+	add("mixed", "e", 20, 0, 0, 0)
+	rep, err := runAudit(auditOptions{Dir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.MatchedTurns != 5 || len(rep.Buckets) != 4 {
+		t.Fatalf("lost usage: %+v", rep)
+	}
+	for _, b := range rep.Buckets {
+		switch b.Model {
+		case "full", "cold":
+			want := 0.0
+			if b.Model == "full" {
+				want = 9.0
+			}
+			if b.CacheHitPct == nil || *b.CacheHitPct != want {
+				t.Errorf("%s: want %.1f%%, got %+v", b.Model, want, b)
+			}
+		default:
+			if b.CacheHitPct != nil {
+				t.Errorf("%s: incomplete coverage reported as %v", b.Model, *b.CacheHitPct)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	renderMarkdown(&buf, rep)
+	if strings.Count(buf.String(), "n/a") != 2 {
+		t.Errorf("missing unknown rates: %s", buf.String())
+	}
 }

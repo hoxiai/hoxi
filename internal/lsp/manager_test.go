@@ -77,8 +77,9 @@ func runMockLSPServer() {
 		case "textDocument/didOpen", "textDocument/didChange":
 			var p struct {
 				TextDocument struct {
-					URI  string `json:"uri"`
-					Text string `json:"text"`
+					URI     string `json:"uri"`
+					Text    string `json:"text"`
+					Version int    `json:"version"`
 				} `json:"textDocument"`
 				ContentChanges []struct {
 					Text string `json:"text"`
@@ -90,7 +91,20 @@ func runMockLSPServer() {
 			if len(p.ContentChanges) > 0 {
 				text = p.ContentChanges[0].Text
 			}
-			var diags []Diagnostic
+			if strings.Contains(text, "NO_CURRENT_REPORT") {
+				writeMsg(map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+					"params": map[string]any{"uri": lastURI, "diagnostics": []Diagnostic{}}})
+				continue
+			}
+			if strings.Contains(text, "DELAY_CURRENT_REPORT") {
+				writeMsg(map[string]any{
+					"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+					"params": map[string]any{"uri": lastURI, "version": p.TextDocument.Version - 1, "diagnostics": []Diagnostic{}},
+				})
+				time.Sleep(200 * time.Millisecond)
+			}
+
+			diags := []Diagnostic{}
 			if strings.Contains(text, "BROKEN_SYM") {
 				diags = append(diags, Diagnostic{
 					Range:    Range{Start: Position{Line: 1, Character: 4}, End: Position{Line: 1, Character: 14}},
@@ -101,7 +115,7 @@ func runMockLSPServer() {
 			writeMsg(map[string]any{
 				"jsonrpc": "2.0",
 				"method":  "textDocument/publishDiagnostics",
-				"params":  map[string]any{"uri": lastURI, "diagnostics": diags},
+				"params":  map[string]any{"uri": lastURI, "version": p.TextDocument.Version, "diagnostics": diags},
 			})
 		case "textDocument/definition":
 			writeMsg(map[string]any{
@@ -227,6 +241,22 @@ func TestManagerWithMockLSPServer(t *testing.T) {
 	diagClean, handled := mgr.DiagnoseFile(ctx, ws, srcPath)
 	if !handled || !strings.Contains(diagClean, "Passed: mock-lsp LSP (0 errors).") {
 		t.Fatalf("expected clean diagnostic after fix, handled=%v diag=%q", handled, diagClean)
+	}
+
+	// The desktop notifies an edit before asking for its diagnostics.
+	if err := os.WriteFile(srcPath, []byte("func Compute() { BROKEN_SYM } // DELAY_CURRENT_REPORT"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr.NotifyFileChanged(ws, srcPath)
+	if result, ok := mgr.DiagnoseFile(ctx, ws, srcPath); !ok || !strings.Contains(result, "undefined: BROKEN_SYM") {
+		t.Fatalf("used stale diagnostics: handled=%v %q", ok, result)
+	}
+	if err := os.WriteFile(srcPath, []byte("func Compute() {} // NO_CURRENT_REPORT"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mgr.NotifyFileChanged(ws, srcPath)
+	if result, ok := mgr.DiagnoseFile(ctx, ws, srcPath); ok || result != "" {
+		t.Fatalf("missing report must fall back: handled=%v %q", ok, result)
 	}
 
 	// 4. Navigation queries (Definition, References, Implementations, Hover)
@@ -404,4 +434,19 @@ func TestManagerRealBasedPyrightLSPSmoke(t *testing.T) {
 	if err != nil || sid != "pyright" || !strings.Contains(hover, "greet") {
 		t.Fatalf("expected Python hover for greet, sid=%q hover=%q err=%v", sid, hover, err)
 	}
+
+	// Follow the same notify-then-check sequence as native file edits.
+	mustWrite("app.py", "x: int = 1\n")
+	mgr.NotifyFileChanged(ws, appFile)
+	clean, handled := mgr.DiagnoseFile(ctx, ws, appFile)
+	if !handled || !strings.HasPrefix(clean, "Passed:") {
+		t.Fatalf("expected current clean revision, got %q", clean)
+	}
+	mustWrite("app.py", "x: int = 'hello'\n")
+	mgr.NotifyFileChanged(ws, appFile)
+	broken, handled := mgr.DiagnoseFile(ctx, ws, appFile)
+	if !handled || !strings.Contains(broken, "1 error(s)") {
+		t.Fatalf("expected current broken revision, got %q", broken)
+	}
+
 }

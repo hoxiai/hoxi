@@ -38,7 +38,7 @@
 │   ├── worktree/, workspace/         # [业务层] Git worktree 沙箱、Diff、快照 / 多工作区配置
 │   ├── browser/, computer/, termhost/# [业务层] Chrome 检视器、Chrome Link / 原生窗口读取与前台输入 / 宿主 PTY
 │   ├── handoff/, orchestration/, intake/, scheduler/ # [业务层] 跨 CLI 会话接管与桥接 / 多 Agent DAG Convoy 编排 / 单项目测试协作提单 / 本机工作区级定时任务调度
-│   ├── codeindex/, lsp/, recall/, forge/ # [业务层] 符号分块、调用链启发式与向量/BM25 索引 / 常驻多语言 LSP 客户端与诊断 / 跨会话 BM25 召回 / GitHub (gh CLI)
+│   ├── codeindex/, lsp/, recall/, forge/ # [业务层] 符号分块、调用链启发式与向量/BM25 索引 / 暂未接入运行时的常驻 LSP 客户端 / 跨会话 BM25 召回 / GitHub (gh CLI)
 │   ├── skills/, tools/               # [业务层] Agent Skills 与免 Key 工具网桥
 │   ├── tunnel/, pairing/, cloudflared/, remotehost/ # [业务层] GoPanel 隧道 / 扫码配对与 E2EE / Cloudflare Tunnel / 跨平台 `hoxi host` 无头宿主与挂载
 │   ├── auth/, attachment/, devpulse/, promptassist/, leaderboard/, sandbox/, updater/, telemetry/ # [业务层]

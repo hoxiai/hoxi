@@ -57,7 +57,8 @@ func (g *Gateway) initNativeHost() {
 	g.dataProfileSvc = dp
 	g.dataProfileMgr = dp
 	g.remoteHostMgr = newDefaultRemoteHostService()
-	g.initNativeLSP()
+	// Persistent language servers are not launched until their processes are
+	// session-confined and their IPC writes are cancellable. Keep CLI diagnostics.
 	if g.runner != nil {
 		g.runner.SetDataProfileSafetyChecker(func(profileID string) (string, bool, bool) {
 			pub, ok := dp.GetPublic(profileID)

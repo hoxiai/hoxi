@@ -10,7 +10,21 @@ import (
 	"testing"
 
 	"github.com/hoxiai/hoxi-agent/agent"
+	"github.com/hoxiai/hoxi/internal/lsp"
 )
+
+func TestNativeHostDoesNotEnablePersistentLSP(t *testing.T) {
+	ws := t.TempDir()
+	g := New(0, "pw", ws, nil, nil)
+	t.Cleanup(g.CloseBrowser)
+	if g.getLSPManager() != nil {
+		t.Fatal("native host must not launch persistent language servers")
+	}
+	_, err := g.invokeNativeLSPToolAction(context.Background(), agent.ToolContext{WorktreeDir: ws}, "hover", "main.go", "", 1, 1, 0)
+	if err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("expected persistent LSP to be disabled, got %v", err)
+	}
+}
 
 func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 	ws := t.TempDir()
@@ -33,6 +47,9 @@ func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 
 	g := New(0, "pw", ws, nil, nil)
 	defer g.CloseBrowser()
+	g.originMu.Lock()
+	g.lspMgr = lsp.NewManager()
+	g.originMu.Unlock()
 
 	tc := agent.ToolContext{WorktreeDir: ws}
 
@@ -88,7 +105,9 @@ func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 		t.Fatalf("expected LSP-enriched callers output, got: out=%q err=%v", callersRes.Output, err)
 	}
 
-	// 5. Runner diagnostics prefers active gopls LSP.
+	// 5. Runner diagnostics prefers gopls when a test wires in the hook.
+	g.runner.SetLSPDiagnosticsFunc(g.getLSPManager().DiagnoseFile)
+	t.Cleanup(func() { g.runner.SetLSPDiagnosticsFunc(nil) })
 	diag := g.runner.RunNativeDiagnostics(context.Background(), "ses_lsp_diag", ws, filepath.Join(ws, "pkg", "calc", "calc.go"))
 	if !strings.Contains(diag, "Passed: gopls LSP") {
 		t.Fatalf("expected runner diagnostics to use gopls LSP, got: %q", diag)

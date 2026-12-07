@@ -54,11 +54,6 @@ type openDocState struct {
 	Hash       string
 }
 
-type diagWaiter struct {
-	uri string
-	ch  chan struct{}
-}
-
 type lspClient struct {
 	serverID    string
 	binaryPath  string
@@ -71,13 +66,13 @@ type lspClient struct {
 	pendingMu sync.Mutex
 	pending   map[int64]chan rpcEnvelope
 
-	docMu    sync.Mutex
-	openDocs map[string]openDocState
+	syncMu         sync.Mutex              // order document notifications on the wire
+	openDocs       map[string]openDocState // guarded by diagMu
+	nextDocVersion int
 
 	diagMu           sync.Mutex
 	diagsByURI       map[string][]Diagnostic
-	diagGen          map[string]uint64
-	waiters          map[*diagWaiter]struct{}
+	diagChanged      chan struct{}
 	supportsPullDiag bool
 
 	closed   chan struct{}
@@ -118,8 +113,7 @@ func startLSPClient(ctx context.Context, spec serverSpec, binPath string, args [
 		pending:     make(map[int64]chan rpcEnvelope),
 		openDocs:    make(map[string]openDocState),
 		diagsByURI:  make(map[string][]Diagnostic),
-		diagGen:     make(map[string]uint64),
-		waiters:     make(map[*diagWaiter]struct{}),
+		diagChanged: make(chan struct{}),
 		closed:      make(chan struct{}),
 		started:     time.Now(),
 	}
@@ -169,8 +163,8 @@ func (c *lspClient) isAlive() bool {
 }
 
 func (c *lspClient) openDocCount() int {
-	c.docMu.Lock()
-	defer c.docMu.Unlock()
+	c.diagMu.Lock()
+	defer c.diagMu.Unlock()
 	return len(c.openDocs)
 }
 
@@ -193,6 +187,7 @@ func (c *lspClient) initialize(ctx context.Context, initOpts map[string]any) err
 				},
 				"publishDiagnostics": map[string]any{
 					"relatedInformation": true,
+					"versionSupport":     true,
 				},
 				"diagnostic": map[string]any{
 					"relatedDocumentSupport": true,
@@ -309,12 +304,6 @@ func (c *lspClient) readLoop(stdout io.ReadCloser) {
 			close(ch)
 		}
 		c.pendingMu.Unlock()
-		c.diagMu.Lock()
-		for w := range c.waiters {
-			delete(c.waiters, w)
-			close(w.ch)
-		}
-		c.diagMu.Unlock()
 		close(c.closed)
 	}()
 
@@ -390,9 +379,10 @@ func (c *lspClient) handleIncoming(env rpcEnvelope) {
 			var note struct {
 				URI         string       `json:"uri"`
 				Diagnostics []Diagnostic `json:"diagnostics"`
+				Version     *int         `json:"version"`
 			}
-			if json.Unmarshal(env.Params, &note) == nil && note.URI != "" {
-				c.recordDiagnostics(note.URI, note.Diagnostics)
+			if json.Unmarshal(env.Params, &note) == nil && note.URI != "" && note.Diagnostics != nil {
+				c.recordDiagnostics(note.URI, note.Diagnostics, note.Version)
 			}
 		}
 		return
@@ -415,26 +405,28 @@ func (c *lspClient) handleIncoming(env rpcEnvelope) {
 	}
 }
 
-func (c *lspClient) recordDiagnostics(uri string, diags []Diagnostic) {
-	normURI := normalizeDiagURI(uri)
+func (c *lspClient) signalDiagnosticsLocked() {
+	close(c.diagChanged)
+	c.diagChanged = make(chan struct{})
+}
+
+func (c *lspClient) recordDiagnostics(uri string, diags []Diagnostic, version *int) {
+	uri = normalizeDiagURI(uri)
 	c.diagMu.Lock()
-	if len(diags) == 0 {
-		delete(c.diagsByURI, normURI)
+	defer c.diagMu.Unlock()
+	doc, open := c.openDocs[uri]
+	// Unversioned workspace reports may describe closed files. Only accept
+	// an exact revision for an open document, including explicit clean reports.
+	if open && (version == nil || doc.Version != *version) || !open && version != nil {
+		return
+	}
+	// A present empty slice is an explicit clean report. A missing key is pending.
+	if !open && len(diags) == 0 {
+		delete(c.diagsByURI, uri)
 	} else {
-		copied := make([]Diagnostic, len(diags))
-		copy(copied, diags)
-		c.diagsByURI[normURI] = copied
+		c.diagsByURI[uri] = diags
 	}
-	c.diagGen[normURI]++
-	for w := range c.waiters {
-		if w.uri == "" || w.uri == normURI {
-			select {
-			case w.ch <- struct{}{}:
-			default:
-			}
-		}
-	}
-	c.diagMu.Unlock()
+	c.signalDiagnosticsLocked()
 }
 
 func normalizeDiagURI(rawURI string) string {
@@ -444,38 +436,39 @@ func normalizeDiagURI(rawURI string) string {
 	return rawURI
 }
 
-// syncFile opens or updates filePath in the language server. Returns
-// (uri, firstOpen, changed, err).
-func (c *lspClient) syncFile(filePath, languageID string) (string, bool, bool, error) {
+// syncFile returns the exact revision sent to the server.
+func (c *lspClient) syncFile(filePath, languageID string) (string, int, bool, error) {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
-		return "", false, false, err
+		return "", 0, false, err
 	}
 	if len(raw) > maxLSPDocBytes {
-		return "", false, false, fmt.Errorf("file exceeds LSP size cap")
+		return "", 0, false, fmt.Errorf("file exceeds LSP size cap")
 	}
 	sum := sha256.Sum256(raw)
 	hash := hex.EncodeToString(sum[:])
 	uri := PathToURI(filePath)
 	text := string(raw)
 
-	c.docMu.Lock()
+	c.diagMu.Lock()
 	prev, exists := c.openDocs[uri]
 	if exists && prev.Hash == hash {
-		c.docMu.Unlock()
-		return uri, false, false, nil
+		c.diagMu.Unlock()
+		return uri, prev.Version, false, nil
 	}
-	nextVer := 1
-	if exists {
-		nextVer = prev.Version + 1
-	}
+	c.nextDocVersion++
+	nextVer := c.nextDocVersion
+	delete(c.diagsByURI, uri)
+	c.signalDiagnosticsLocked()
 	c.openDocs[uri] = openDocState{
 		URI:        uri,
 		LanguageID: languageID,
 		Version:    nextVer,
 		Hash:       hash,
 	}
-	c.docMu.Unlock()
+	c.diagMu.Unlock()
 
 	if !exists {
 		if err := c.notify("textDocument/didOpen", map[string]any{
@@ -486,12 +479,12 @@ func (c *lspClient) syncFile(filePath, languageID string) (string, bool, bool, e
 				"text":       text,
 			},
 		}); err != nil {
-			c.docMu.Lock()
+			c.diagMu.Lock()
 			delete(c.openDocs, uri)
-			c.docMu.Unlock()
-			return uri, true, true, err
+			c.diagMu.Unlock()
+			return uri, nextVer, true, err
 		}
-		return uri, true, true, nil
+		return uri, nextVer, true, nil
 	}
 
 	if err := c.notify("textDocument/didChange", map[string]any{
@@ -503,26 +496,27 @@ func (c *lspClient) syncFile(filePath, languageID string) (string, bool, bool, e
 			{"text": text},
 		},
 	}); err != nil {
-		c.docMu.Lock()
+		c.diagMu.Lock()
 		c.openDocs[uri] = prev
-		c.docMu.Unlock()
-		return uri, false, true, err
+		c.diagMu.Unlock()
+		return uri, nextVer, false, err
 	}
 	_ = c.notify("textDocument/didSave", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"text":         text,
 	})
-	return uri, false, true, nil
+	return uri, nextVer, false, nil
 }
 
 func (c *lspClient) closeFile(filePath string) {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
 	uri := PathToURI(filePath)
-	c.docMu.Lock()
+	c.diagMu.Lock()
 	_, exists := c.openDocs[uri]
 	delete(c.openDocs, uri)
-	c.docMu.Unlock()
-	c.diagMu.Lock()
 	delete(c.diagsByURI, uri)
+	c.signalDiagnosticsLocked()
 	c.diagMu.Unlock()
 	if exists && c.isAlive() {
 		_ = c.notify("textDocument/didClose", map[string]any{
@@ -532,69 +526,62 @@ func (c *lspClient) closeFile(filePath string) {
 }
 
 func (c *lspClient) diagnoseFile(ctx context.Context, worktreeRoot, filePath, languageID string) (map[string][]Diagnostic, error) {
-	uri := PathToURI(filePath)
-	w := &diagWaiter{uri: uri, ch: make(chan struct{}, 1)}
-
-	c.diagMu.Lock()
-	prevGen := c.diagGen[uri]
-	hadPriorDiags := len(c.diagsByURI[uri]) > 0
-	c.waiters[w] = struct{}{}
-	c.diagMu.Unlock()
-	defer func() {
-		c.diagMu.Lock()
-		delete(c.waiters, w)
-		c.diagMu.Unlock()
-	}()
-
-	_, firstOpen, changed, err := c.syncFile(filePath, languageID)
+	uri, version, firstOpen, err := c.syncFile(filePath, languageID)
 	if err != nil {
 		return nil, err
 	}
-
-	// LSP 3.17 pull diagnostics (e.g. TypeScript 7 typescript-go): query
-	// synchronously with zero blind wait timer.
 	if c.supportsPullDiag {
-		if pullErr := c.pullDocumentDiagnostics(ctx, uri); pullErr == nil {
-			return c.snapshotWorkspaceDiagnostics(worktreeRoot), nil
-		}
+		// A failed pull can still be served by a versioned push.
+		_ = c.pullDocumentDiagnostics(ctx, uri, version)
 	}
-
-	// Wait for fresh publishDiagnostics whenever the file was newly opened or edited.
-	if firstOpen || changed || prevGen == 0 {
-		waitDur := 2500 * time.Millisecond
-		if firstOpen && time.Since(c.started) < 15*time.Second {
-			waitDur = 5000 * time.Millisecond
-		} else if !firstOpen && prevGen > 0 && !hadPriorDiags {
-			// Warm server on a previously clean file: some servers skip re-publishing
-			// an unchanged empty diagnostics slice, so use a shorter settle cap.
-			waitDur = 1200 * time.Millisecond
+	wait := 2500 * time.Millisecond
+	if firstOpen && time.Since(c.started) < 15*time.Second {
+		wait = 5 * time.Second
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	var waitedForPush bool
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		timer := time.NewTimer(waitDur)
-		defer timer.Stop()
-		select {
-		case <-w.ch:
-			// Brief settle window so cross-file diagnostics published right after
-			// the primary file arrive in the same snapshot.
-			settle := time.NewTimer(120 * time.Millisecond)
-			select {
-			case <-settle.C:
-			case <-ctx.Done():
-				settle.Stop()
+		c.diagMu.Lock()
+		if c.openDocs[uri].Version != version {
+			c.diagMu.Unlock()
+			return nil, errors.New("document changed during diagnostics")
+		}
+		if _, ready := c.diagsByURI[uri]; ready {
+			if waitedForPush {
+				// Allow follow-up diagnostics for other files in the same batch.
+				waitedForPush = false
+				c.diagMu.Unlock()
+				select {
+				case <-time.After(120 * time.Millisecond):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				continue
 			}
+			byPath := c.snapshotWorkspaceDiagnosticsLocked(worktreeRoot)
+			c.diagMu.Unlock()
+			return byPath, nil
+		}
+		changed := c.diagChanged
+		c.diagMu.Unlock()
+		select {
+		case <-changed:
+			waitedForPush = true
 		case <-timer.C:
+			return nil, errors.New("no current document diagnostics")
 		case <-c.closed:
 			return nil, errors.New("lsp server exited during diagnostics")
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-
-	return c.snapshotWorkspaceDiagnostics(worktreeRoot), nil
 }
 
-func (c *lspClient) snapshotWorkspaceDiagnostics(worktreeRoot string) map[string][]Diagnostic {
-	c.diagMu.Lock()
-	defer c.diagMu.Unlock()
+func (c *lspClient) snapshotWorkspaceDiagnosticsLocked(worktreeRoot string) map[string][]Diagnostic {
 	out := make(map[string][]Diagnostic, len(c.diagsByURI))
 	for dURI, list := range c.diagsByURI {
 		p := URIToPath(dURI)
@@ -608,7 +595,7 @@ func (c *lspClient) snapshotWorkspaceDiagnostics(worktreeRoot string) map[string
 	return out
 }
 
-func (c *lspClient) pullDocumentDiagnostics(ctx context.Context, uri string) error {
+func (c *lspClient) pullDocumentDiagnostics(ctx context.Context, uri string, version int) error {
 	qCtx, cancel := context.WithTimeout(ctx, lspQueryTimeout)
 	defer cancel()
 	raw, err := c.call(qCtx, "textDocument/diagnostic", map[string]any{
@@ -628,12 +615,13 @@ func (c *lspClient) pullDocumentDiagnostics(ctx context.Context, uri string) err
 	if err := json.Unmarshal(raw, &report); err != nil {
 		return err
 	}
-	if report.Kind == "" || report.Kind == "full" {
-		c.recordDiagnostics(uri, report.Items)
+	if report.Kind != "full" || report.Items == nil {
+		return errors.New("missing full document diagnostic report")
 	}
+	c.recordDiagnostics(uri, report.Items, &version)
 	for relURI, sub := range report.RelatedDocuments {
-		if sub.Kind == "" || sub.Kind == "full" {
-			c.recordDiagnostics(relURI, sub.Items)
+		if sub.Kind == "full" && sub.Items != nil {
+			c.recordDiagnostics(relURI, sub.Items, nil)
 		}
 	}
 	return nil

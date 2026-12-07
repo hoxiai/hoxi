@@ -37,8 +37,7 @@ import {
 } from "../approval/QuickApprovalPopover";
 import {
   formatExactTime,
-  formatSessionNavTime,
-  useNowTicker,
+  useSessionNavTime,
 } from "./session-time-helpers";
 
 export interface SessionNavItemProps {
@@ -66,7 +65,6 @@ export function SessionNavItem(props: SessionNavItemProps) {
   const [deleting, setDeleting] = createSignal(false);
   let rowRef: HTMLDivElement | undefined;
 
-  const nowTick = useNowTicker();
   const subagents = () => props.subagents ?? [];
   const hasSubagents = () => !props.isArchived && subagents().length > 0;
   const runningSubagents = createMemo(() => countRunningSubagents(subagents()));
@@ -101,15 +99,6 @@ export function SessionNavItem(props: SessionNavItemProps) {
     const collab = collabBadge();
     if (collab) return collab.cleanTitle;
     return props.session.title || "";
-  };
-  const rowTooltip = () => {
-    const title = isPlaceholderSessionTitle(props.session.title)
-      ? t("leftNav.newThread")
-      : props.session.title || "";
-    if (!props.projectName) return title;
-    return props.projectTitle
-      ? `[${props.projectName}] ${title}\n${props.projectTitle}`
-      : `[${props.projectName}] ${title}`;
   };
   const hasActiveSubagent = createMemo(() =>
     subagents().some((sub) => sub.id === workspace.activeSessionID)
@@ -187,8 +176,18 @@ export function SessionNavItem(props: SessionNavItemProps) {
     return Math.max(local || 0, updated || 0, created || 0);
   };
 
-  const timeText = () => formatSessionNavTime(finishedTimestamp(), nowTick());
+  const timeText = useSessionNavTime(() => isBusy() ? 0 : finishedTimestamp());
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
+  const rowTooltip = () => {
+    const title = isPlaceholderSessionTitle(props.session.title)
+      ? t("leftNav.newThread")
+      : props.session.title || "";
+    return [
+      props.projectName ? `[${props.projectName}] ${title}` : title,
+      props.projectName && props.projectTitle,
+      !isBusy() && fullDateTooltip(),
+    ].filter(Boolean).join("\n");
+  };
 
   createEffect(() => {
     if (!confirmingDelete()) return;
@@ -627,7 +626,6 @@ export function SessionNavItem(props: SessionNavItemProps) {
                     session={sub}
                     active={workspace.activeSessionID === sub.id}
                     pendingSessions={props.pendingSessions}
-                    nowTick={nowTick()}
                     onSelect={() => {
                       if (props.onSelectSubagent) {
                         props.onSelectSubagent(sub.id);

@@ -1,6 +1,5 @@
 // web/src/components/layout/session-time-helpers.ts
-import { createSignal } from "solid-js";
-import { t } from "../../i18n";
+import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
 import { formatExactDateTime, formatSimpleDateTime } from "../../i18n/format";
 import {
   formatFullDateTime,
@@ -17,32 +16,10 @@ export {
   normalizeTimestampMs,
 };
 
-const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/**
- * Formats a sidebar session timestamp: displays only `HH:mm` within 1 day,
- * and includes the date (`MM-DD HH:mm`, or `YYYY-MM-DD HH:mm` across years)
- * only when more than 1 day away.
- */
-export function formatSessionNavTime(ts?: number, now = Date.now()): string {
-  const actualMs = normalizeTimestampMs(ts);
-  if (actualMs <= 0) return "";
-  const date = new Date(actualMs);
-  if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return "";
-  const refMs = normalizeTimestampMs(now) || Date.now();
-  if (Math.abs(refMs - actualMs) > ONE_DAY_MS) {
-    return formatSimpleDateTime(actualMs, refMs);
-  }
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-}
-
+const NOW_TICK_MS = 300_000;
 let sharedNowSignal: (() => number) | null = null;
 
-export function useNowTicker(intervalMs = 300_000): () => number {
+export function useNowTicker(intervalMs = NOW_TICK_MS): () => number {
   if (sharedNowSignal) return sharedNowSignal;
   const [now, setNow] = createSignal(Date.now());
   if (typeof window !== "undefined") {
@@ -78,24 +55,57 @@ export function useNowTicker(intervalMs = 300_000): () => number {
   return now;
 }
 
-export function formatCompactRelativeTime(ts: number, now = Date.now()): string {
-  const actualTs = normalizeTimestampMs(ts);
-  if (actualTs <= 0) return "";
-  const diff = Math.max(0, now - actualTs);
-  const sec = Math.floor(diff / 1000);
-  if (sec < 60) return t("leftNav.timeNow") || "now";
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h`;
-  const day = Math.floor(hr / 24);
-  if (day < 7) return `${day}d`;
-  const week = Math.floor(day / 7);
-  if (week < 5) return `${week}w`;
-  const month = Math.floor(day / 30);
-  if (month < 12) return `${month}mo`;
-  const yr = Math.floor(day / 365);
-  return `${yr}y`;
+const DAY_MS = 86_400_000;
+const SESSION_NAV_TIME_UNITS = [
+  [1_000, "s"],
+  [60_000, "m"],
+  [3_600_000, "h"],
+  [DAY_MS, "d"],
+  [7 * DAY_MS, "w"],
+  [30 * DAY_MS, "mo"],
+  [365 * DAY_MS, "y"],
+] as const;
+
+export function sessionNavTime(ts?: number, now = Date.now()) {
+  const timestamp = normalizeTimestampMs(ts);
+  if (!(new Date(timestamp).getFullYear() >= 2000)) {
+    return { text: "", refreshInMs: Infinity };
+  }
+  const ref = normalizeTimestampMs(now) || Date.now();
+  const elapsed = Math.max(0, ref - timestamp);
+  let index = 0;
+  while (index + 1 < SESSION_NAV_TIME_UNITS.length && elapsed >= SESSION_NAV_TIME_UNITS[index + 1][0]) {
+    index++;
+  }
+  const [unitMs, suffix] = SESSION_NAV_TIME_UNITS[index];
+  const value = Math.floor(elapsed / unitMs);
+  const next = Math.min((value + 1) * unitMs, SESSION_NAV_TIME_UNITS[index + 1]?.[0] ?? Infinity);
+  return { text: `${value}${suffix}`, refreshInMs: timestamp + next - ref };
+}
+
+/** Keep short labels current without speeding up the clock that also drives list grouping. */
+export function useSessionNavTime(timestamp: Accessor<number>): Accessor<string> {
+  const nowTick = useNowTicker();
+  const [text, setText] = createSignal("");
+  createEffect(() => {
+    const ts = timestamp();
+    if (!ts) {
+      setText("");
+      return;
+    }
+    nowTick(); // Also refreshes immediately when the document becomes visible again.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = () => {
+      const label = sessionNavTime(ts);
+      setText(label.text);
+      if (label.refreshInMs < NOW_TICK_MS && typeof document !== "undefined" && !document.hidden) {
+        timer = setTimeout(refresh, label.refreshInMs);
+      }
+    };
+    refresh();
+    onCleanup(() => clearTimeout(timer));
+  });
+  return text;
 }
 
 export function formatExactTime(ts: number): string {

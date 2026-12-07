@@ -17,16 +17,6 @@ const (
 	lspDirectQueryTimeout = 8 * time.Second
 )
 
-func (g *Gateway) initNativeLSP() {
-	mgr := lsp.NewManager()
-	g.originMu.Lock()
-	g.lspMgr = mgr
-	g.originMu.Unlock()
-	if g.runner != nil {
-		g.runner.SetLSPDiagnosticsFunc(mgr.DiagnoseFile)
-	}
-}
-
 func (g *Gateway) closeNativeLSP() {
 	g.originMu.Lock()
 	mgr := g.lspMgr
@@ -75,7 +65,7 @@ func (g *Gateway) invokeNativeLSPToolAction(
 ) (agent.HostToolResult, error) {
 	mgr := g.getLSPManager()
 	if mgr == nil {
-		return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("LSP manager is not initialized")
+		return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("persistent language servers are disabled")
 	}
 	if strings.TrimSpace(relPath) == "" {
 		return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("path is required for hoxi_code_index action=%q", act)
@@ -98,7 +88,7 @@ func (g *Gateway) invokeNativeLSPToolAction(
 		if !handled {
 			return agent.HostToolResult{
 				Title:  "LSP: diagnostics",
-				Output: fmt.Sprintf("No active LSP server available for %s; edit/write diagnostics will use CLI checkers.", filepath.Base(absPath)),
+				Output: fmt.Sprintf("No current LSP diagnostics available for %s. Edit/write diagnostics fall back to CLI checkers.", filepath.Base(absPath)),
 			}, nil
 		}
 		return agent.HostToolResult{

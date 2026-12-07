@@ -236,8 +236,8 @@ CREATE TABLE threads (
 		t.Fatal(err)
 	}
 	lspRec := doJSON(http.MethodGet, "/lsp?directory="+projDir, nil)
-	if lspRec.Code != http.StatusOK || !strings.Contains(lspRec.Body.String(), "typescript") {
-		t.Fatalf("expected native /lsp to report TypeScript language diagnostics entry, got %d %s", lspRec.Code, lspRec.Body.String())
+	if lspRec.Code != http.StatusOK || strings.TrimSpace(lspRec.Body.String()) != "[]" {
+		t.Fatalf("expected native /lsp to return an empty list while persistent servers are disabled, got %d %s", lspRec.Code, lspRec.Body.String())
 	}
 	pAuthRec := doJSON(http.MethodGet, "/provider/auth", nil)
 	if pAuthRec.Code != http.StatusOK || !strings.Contains(pAuthRec.Body.String(), "openrouter") {

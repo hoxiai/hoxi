@@ -63,14 +63,15 @@ type summaryTokens struct {
 }
 
 type turnTokens struct {
-	Input     int            `json:"input"`
-	Output    int            `json:"output"`
-	Reasoning int            `json:"reasoning"`
-	Context   int            `json:"context"`
-	Total     int            `json:"total"`
-	CacheDrop *cacheDropInfo `json:"cacheDrop,omitempty"`
-	Summary   *summaryTokens `json:"summary,omitempty"`
-	Cache     struct {
+	ReportedCacheInput int64          `json:"reportedCacheInput,omitempty"`
+	Input              int            `json:"input"`
+	Output             int            `json:"output"`
+	Reasoning          int            `json:"reasoning"`
+	Context            int            `json:"context"`
+	Total              int            `json:"total"`
+	CacheDrop          *cacheDropInfo `json:"cacheDrop,omitempty"`
+	Summary            *summaryTokens `json:"summary,omitempty"`
+	Cache              struct {
 		Read  int `json:"read"`
 		Write int `json:"write"`
 	} `json:"cache"`
@@ -126,31 +127,32 @@ type bucketKey struct {
 }
 
 type BucketStats struct {
-	Runtime            string  `json:"runtime"`
-	Provider           string  `json:"provider"`
-	Model              string  `json:"model"`
-	Sessions           int     `json:"sessions"`
-	Turns              int     `json:"turns"`
-	ToolsTotal         int     `json:"toolsTotal"`
-	ToolsFailed        int     `json:"toolsFailed"`
-	ToolErrRatePct     float64 `json:"toolErrRatePct"`
-	InputTokens        int64   `json:"inputTokens"`
-	CacheReadTokens    int64   `json:"cacheReadTokens"`
-	CacheWriteTokens   int64   `json:"cacheWriteTokens"`
-	OutputTokens       int64   `json:"outputTokens"`
-	CacheHitPct        float64 `json:"cacheHitPct"`
-	UncachedInPerTool  float64 `json:"uncachedInPerTool"`
-	CacheReadPerTool   float64 `json:"cacheReadPerTool"`
-	OutputPerTool      float64 `json:"outputPerTool"`
-	Equiv10PerTool     float64 `json:"equiv10PerTool"`
-	Equiv25PerTool     float64 `json:"equiv25PerTool"`
-	PeakContextP50     int     `json:"peakContextP50"`
-	PeakContextMax     int     `json:"peakContextMax"`
-	CompactionTurns    int     `json:"compactionTurns"`
-	CacheDropTotal     int     `json:"cacheDropTotal"`
-	CacheDropMutated   int     `json:"cacheDropMutated"`
-	CacheDropUnchanged int     `json:"cacheDropUnchanged"`
-	CacheDropOther     int     `json:"cacheDropOther"`
+	Runtime            string   `json:"runtime"`
+	Provider           string   `json:"provider"`
+	Model              string   `json:"model"`
+	Sessions           int      `json:"sessions"`
+	Turns              int      `json:"turns"`
+	ToolsTotal         int      `json:"toolsTotal"`
+	ToolsFailed        int      `json:"toolsFailed"`
+	ToolErrRatePct     float64  `json:"toolErrRatePct"`
+	InputTokens        int64    `json:"inputTokens"`
+	CacheReadTokens    int64    `json:"cacheReadTokens"`
+	CacheWriteTokens   int64    `json:"cacheWriteTokens"`
+	OutputTokens       int64    `json:"outputTokens"`
+	ReportedCacheInput int64    `json:"reportedCacheInput"`
+	CacheHitPct        *float64 `json:"cacheHitPct"`
+	UncachedInPerTool  float64  `json:"uncachedInPerTool"`
+	CacheReadPerTool   float64  `json:"cacheReadPerTool"`
+	OutputPerTool      float64  `json:"outputPerTool"`
+	Equiv10PerTool     float64  `json:"equiv10PerTool"`
+	Equiv25PerTool     float64  `json:"equiv25PerTool"`
+	PeakContextP50     int      `json:"peakContextP50"`
+	PeakContextMax     int      `json:"peakContextMax"`
+	CompactionTurns    int      `json:"compactionTurns"`
+	CacheDropTotal     int      `json:"cacheDropTotal"`
+	CacheDropMutated   int      `json:"cacheDropMutated"`
+	CacheDropUnchanged int      `json:"cacheDropUnchanged"`
+	CacheDropOther     int      `json:"cacheDropOther"`
 	sessionSet         map[string]bool
 	contexts           []int
 }
@@ -499,7 +501,7 @@ func runAudit(opts auditOptions) (AuditReport, error) {
 			if provFilter != "" && !strings.Contains(strings.ToLower(tr.Provider), provFilter) {
 				continue
 			}
-			if tr.Tokens.Input == 0 && tr.Tokens.Cache.Read == 0 && tr.Tokens.Output == 0 && tr.Tokens.Reasoning == 0 {
+			if tr.Tokens.Input == 0 && tr.Tokens.Cache.Read == 0 && tr.Tokens.Cache.Write == 0 && tr.Tokens.Output == 0 && tr.Tokens.Reasoning == 0 {
 				continue
 			}
 
@@ -526,6 +528,7 @@ func runAudit(opts auditOptions) (AuditReport, error) {
 			st.InputTokens += int64(tr.Tokens.Input)
 			st.CacheReadTokens += int64(tr.Tokens.Cache.Read)
 			st.CacheWriteTokens += int64(tr.Tokens.Cache.Write)
+			st.ReportedCacheInput += tr.Tokens.ReportedCacheInput
 			st.OutputTokens += int64(tr.Tokens.Output + tr.Tokens.Reasoning)
 			if tr.Tokens.Context > 0 {
 				st.contexts = append(st.contexts, tr.Tokens.Context)
@@ -577,8 +580,9 @@ func runAudit(opts auditOptions) (AuditReport, error) {
 		if st.ToolsTotal > 0 {
 			st.ToolErrRatePct = round1(float64(st.ToolsFailed) * 100 / float64(st.ToolsTotal))
 		}
-		if totalIn := st.InputTokens + st.CacheReadTokens; totalIn > 0 {
-			st.CacheHitPct = round1(float64(st.CacheReadTokens) * 100 / float64(totalIn))
+		if totalIn := st.InputTokens + st.CacheReadTokens + st.CacheWriteTokens; totalIn > 0 && st.ReportedCacheInput == totalIn {
+			rate := round1(float64(st.CacheReadTokens) * 100 / float64(totalIn))
+			st.CacheHitPct = &rate
 		}
 		denom := float64(st.ToolsTotal)
 		if denom == 0 {
@@ -660,8 +664,12 @@ func renderMarkdown(w io.Writer, r AuditReport) {
 	fmt.Fprintln(w, "| Runtime | Provider | Model | Turns | Tools | Err% | CacheHit% | UncachedIn/Tool | CacheRead/Tool | Out/Tool | Equiv10/Tool | Equiv25/Tool | PeakCtx P50/Max | Compacts | Drops (Mut/Unch) |")
 	fmt.Fprintln(w, "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 	for _, b := range r.Buckets {
-		fmt.Fprintf(w, "| %s | %s | %s | %d | %d | %.1f%% | %.1f%% | %.0f | %.0f | %.0f | %.0f | %.0f | %d / %d | %d | %d (%d/%d) |\n",
-			b.Runtime, b.Provider, b.Model, b.Turns, b.ToolsTotal, b.ToolErrRatePct, b.CacheHitPct,
+		cacheHit := "n/a"
+		if b.CacheHitPct != nil {
+			cacheHit = fmt.Sprintf("%.1f%%", *b.CacheHitPct)
+		}
+		fmt.Fprintf(w, "| %s | %s | %s | %d | %d | %.1f%% | %s | %.0f | %.0f | %.0f | %.0f | %.0f | %d / %d | %d | %d (%d/%d) |\n",
+			b.Runtime, b.Provider, b.Model, b.Turns, b.ToolsTotal, b.ToolErrRatePct, cacheHit,
 			b.UncachedInPerTool, b.CacheReadPerTool, b.OutputPerTool, b.Equiv10PerTool, b.Equiv25PerTool,
 			b.PeakContextP50, b.PeakContextMax, b.CompactionTurns, b.CacheDropTotal, b.CacheDropMutated, b.CacheDropUnchanged)
 	}

@@ -20,7 +20,7 @@ import {
 } from "../approval/QuickApprovalPopover";
 import {
   formatExactTime,
-  formatSessionNavTime,
+  useSessionNavTime,
 } from "./session-time-helpers";
 
 export interface SubagentNavRowProps {
@@ -29,7 +29,6 @@ export interface SubagentNavRowProps {
   session: SessionInfo;
   active: boolean;
   pendingSessions: Set<string>;
-  nowTick: number;
   onSelect: () => void;
 }
 
@@ -68,7 +67,7 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
     return Math.max(local || 0, updated || 0, created || 0);
   };
 
-  const timeText = () => formatSessionNavTime(finishedTimestamp(), props.nowTick);
+  const timeText = useSessionNavTime(() => isBusy() ? 0 : finishedTimestamp());
   const fullDateTooltip = () => formatExactTime(finishedTimestamp());
 
   const delegatedAgent = createMemo(() => resolveSessionDelegatedAgent(props.session.id));

@@ -3,7 +3,7 @@
 // Expected strings are read from the active dictionary instead of being
 // written out as literals: the i18n guard treats any Chinese literal in
 // source as a hardcoded UI string, and test assertions are no exception.
-import { formatSessionNavTime } from "../components/layout/session-time-helpers";
+import { sessionNavTime } from "../components/layout/session-time-helpers";
 import { formatCompletedDurationSeconds } from "../components/timeline/duration-label";
 import { dictionaries, setLocale } from "../i18n";
 import {
@@ -161,25 +161,23 @@ describe("locale-aware compact units", () => {
     assertEqual(formatExactDateTime(0), "");
   });
 
-  it("shows dates in sidebar session times only when older than 1 day", () => {
+  it("uses compact relative times only for sidebar session labels", () => {
     const nowMs = new Date(2026, 11, 1, 10, 35, 0).getTime();
-    const todayMs = new Date(2026, 11, 1, 9, 5, 42).getTime();
-    const withinDayMs = new Date(2026, 10, 30, 22, 15, 0).getTime();
-    const exactOneDayMs = new Date(2026, 10, 30, 10, 35, 0).getTime();
-    const overOneDayMs = new Date(2026, 10, 30, 10, 34, 59).getTime();
-    const olderSameYearMs = new Date(2026, 10, 28, 18, 10, 7).getTime();
-    const crossYearMs = new Date(2025, 11, 30, 18, 10, 7).getTime();
-
-    assertEqual(formatSessionNavTime(todayMs, nowMs), "09:05");
-    assertEqual(formatSessionNavTime(Math.floor(todayMs / 1000), nowMs), "09:05");
-    assertEqual(formatSessionNavTime(withinDayMs, nowMs), "22:15");
-    assertEqual(formatSessionNavTime(exactOneDayMs, nowMs), "10:35");
-    assertEqual(formatSessionNavTime(overOneDayMs, nowMs), "11-30 10:34");
-    assertEqual(formatSessionNavTime(olderSameYearMs, nowMs), "11-28 18:10");
-    assertEqual(formatSessionNavTime(Math.floor(olderSameYearMs / 1000), nowMs), "11-28 18:10");
-    assertEqual(formatSessionNavTime(crossYearMs, nowMs), "2025-12-30 18:10");
-    assertEqual(formatSessionNavTime(0, nowMs), "");
-    assertEqual(formatSessionNavTime(undefined, nowMs), "");
+    const dayMs = 86_400_000;
+    assertEqual(sessionNavTime(nowMs + 1_000, nowMs).text, "0s");
+    assertEqual(sessionNavTime(nowMs - 1_000, nowMs).text, "1s");
+    assertEqual(sessionNavTime(nowMs - 59_500, nowMs).text, "59s");
+    assertEqual(sessionNavTime(nowMs - 59_500, nowMs).refreshInMs, 500);
+    assertEqual(sessionNavTime(nowMs - 60_000, nowMs).text, "1m");
+    assertEqual(sessionNavTime(nowMs - 3_600_000, nowMs).text, "1h");
+    assertEqual(sessionNavTime((nowMs - dayMs) / 1000, nowMs).text, "1d");
+    assertEqual(sessionNavTime(nowMs - 7 * dayMs, nowMs).text, "1w");
+    assertEqual(sessionNavTime(nowMs - 30 * dayMs + 1, nowMs).refreshInMs, 1);
+    assertEqual(sessionNavTime(nowMs - 30 * dayMs, nowMs).text, "1mo");
+    assertEqual(sessionNavTime(nowMs - 365 * dayMs, nowMs).text, "1y");
+    assertEqual(sessionNavTime(0, nowMs).text, "");
+    assertEqual(sessionNavTime(undefined, nowMs).text, "");
+    assertEqual(sessionNavTime(Infinity, nowMs).text, "");
   });
 
   it("rounds completed duration summaries >= 10s to whole seconds cleanly", () => {
