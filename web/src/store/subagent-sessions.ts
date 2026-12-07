@@ -384,6 +384,96 @@ function matchesSubagentQuery(session: SessionInfo, queryLower: string): boolean
 
 const EMPTY_SIDEBAR_SUBAGENTS: SessionInfo[] = [];
 
+export type SubagentSessionStatus =
+  | "approval"
+  | "running"
+  | "error"
+  | "interrupted"
+  | "completed";
+
+/**
+ * Lists all non-archived child subagent sessions (task tool & Convoy subtasks,
+ * including nested descendants) belonging to the root conversation of `sessionID`,
+ * sorted chronologically by spawn time.
+ */
+export function listRootSubagentSessions(
+  sessionID: string | null | undefined,
+): SessionInfo[] {
+  if (!sessionID) return EMPTY_SIDEBAR_SUBAGENTS;
+  const byID = new Map<string, SessionInfo>();
+  for (const s of workspace.sessions) {
+    if (s?.id) byID.set(s.id, s);
+  }
+  const rootID = resolveRootSessionID(sessionID, byID) || sessionID;
+  const bucket = new Map<string, SessionInfo>();
+  const addChild = (child: SessionInfo) => {
+    if (!child?.id || child.id === rootID || child.time?.archived) return;
+    if (!bucket.has(child.id)) bucket.set(child.id, child);
+  };
+
+  for (const s of workspace.sessions) {
+    if (!s?.id || s.id === rootID || s.time?.archived) continue;
+    if (resolveRootSessionID(s.id, byID) === rootID) {
+      addChild(s);
+    }
+  }
+
+  const queue = [rootID];
+  const visited = new Set<string>([rootID]);
+  let depth = 0;
+  while (queue.length > 0 && depth < 8) {
+    const levelSize = queue.length;
+    for (let i = 0; i < levelSize; i++) {
+      const parentID = queue.shift()!;
+      for (const childID of lookupSubagentChildren(parentID)) {
+        if (!childID || visited.has(childID)) continue;
+        visited.add(childID);
+        queue.push(childID);
+        const child = byID.get(childID);
+        if (child && !child.time?.archived) addChild(child);
+      }
+      const turnChildren = untrack(() =>
+        childSubagentIDsFromTurns(workspace.messagesBySession[parentID]),
+      );
+      for (const childID of turnChildren) {
+        if (!childID || visited.has(childID)) continue;
+        visited.add(childID);
+        queue.push(childID);
+        const child = byID.get(childID);
+        if (child && !child.time?.archived) addChild(child);
+      }
+    }
+    depth++;
+  }
+
+  if (bucket.size === 0) return EMPTY_SIDEBAR_SUBAGENTS;
+  return Array.from(bucket.values()).sort((a, b) => {
+    const ta = a.time?.created || a.time?.updated || 0;
+    const tb = b.time?.created || b.time?.updated || 0;
+    return ta !== tb ? ta - tb : a.id.localeCompare(b.id);
+  });
+}
+
+/** Resolves a concise display status for one subagent session. */
+export function resolveSubagentSessionStatus(
+  sessionID: string,
+  pendingSessions: ReadonlySet<string>,
+): SubagentSessionStatus {
+  if (pendingSessions.has(sessionID)) return "approval";
+  if (isSessionBusy(sessionID)) return "running";
+  if (workspace.interruptedBySession[sessionID]) return "interrupted";
+  const turns = workspace.messagesBySession[sessionID];
+  if (turns && turns.length > 0) {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].info.role !== "assistant") continue;
+      if (turns[i].info.error || turns[i].info.finish === "interrupted") return "error";
+      if (turns[i].info.finish === "aborted") return "interrupted";
+      break;
+    }
+  }
+  return "completed";
+}
+
 /**
  * Filters a root session's subagents down to those relevant in the left sidebar:
  * currently running, waiting on approval, actively viewed, or matching a sidebar search.

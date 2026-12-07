@@ -18,6 +18,7 @@ import {
 import { t } from "../../i18n";
 import { isPlaceholderSessionTitle } from "../../store/session-title";
 import BranchManagerPopover from "./BranchManagerPopover";
+import SessionSubagentsPopover from "./SessionSubagentsPopover";
 import HeaderOverflowMenu from "./HeaderOverflowMenu";
 import UpdateIndicator from "./UpdateIndicator";
 import NetworkStatusBanner from "./NetworkStatusBanner";
@@ -144,6 +145,7 @@ export default function CompactHeader(props: CompactHeaderProps) {
             {sessionTitle()}
           </span>
           <BranchManagerPopover />
+          <SessionSubagentsPopover />
         </div>
       </div>
 

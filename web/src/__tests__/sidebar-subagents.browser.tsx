@@ -3,8 +3,10 @@ import { render } from "solid-js/web";
 import "../styles.css";
 import "../transitions.css";
 import { SessionNavItem } from "../components/layout/SessionNavItem";
+import SessionSubagentsPopover from "../components/layout/SessionSubagentsPopover";
+import { t } from "../i18n";
 import type { SessionInfo } from "../services/sse-types";
-import { clearSubagentDrawerOverride, setWorkspace } from "../store/workspace";
+import { clearSubagentDrawerOverride, setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -140,6 +142,89 @@ export async function runBrowserTest(): Promise<string[]> {
     await wait(260);
     assertEqual(host.querySelectorAll("[data-subagent-row]").length, 0, "clearing search hides historical child");
     results.push("pending approval, active selection, and search surface only relevant subagents");
+
+    // 5. Header SessionSubagentsPopover: hidden with 0 subagents; shows quiet pill & sorted popover when subagents exist.
+    const emptyRoot = makeSession("ses_hdr_empty", "Standalone thread");
+    const hdrHost = document.createElement("div");
+    hdrHost.style.cssText = "padding:16px";
+    document.body.append(hdrHost);
+    const disposeHeader = render(() => <SessionSubagentsPopover />, hdrHost);
+    try {
+      setWorkspace({
+        activeSessionID: emptyRoot.id,
+        sessions: [emptyRoot, root, ...subagents],
+        statusBySession: {},
+        pendingPermissions: [],
+        pendingQuestions: [],
+        inspectorOpen: false,
+        inspectorTab: "diffs",
+      });
+      await nextFrames();
+      assertEqual(
+        hdrHost.querySelector("[data-header-subagents-trigger]"),
+        null,
+        "header trigger stays hidden when conversation has no subagents",
+      );
+
+      // Switch to conversation with 3 completed subagents -> quiet pill shows total count "3"
+      setWorkspace("activeSessionID", root.id);
+      await nextFrames();
+      const trigger = hdrHost.querySelector<HTMLButtonElement>("[data-header-subagents-trigger]");
+      assertTrue(Boolean(trigger), "header trigger appears when conversation has subagents");
+      assertEqual(trigger!.textContent?.trim(), "3", "settled trigger shows total count");
+
+      // While 1 of 3 is running -> shows "1/3" and pins running item first in popover
+      setWorkspace("statusBySession", liveChild.id, { type: "busy" });
+      await nextFrames();
+      assertEqual(trigger!.textContent?.trim(), "1/3", "running trigger shows active/total ratio");
+
+      trigger!.click();
+      await nextFrames();
+      const popover = document.querySelector<HTMLElement>("[data-header-subagents-popover]");
+      assertTrue(Boolean(popover), "clicking trigger opens subagents popover");
+      const popRows = Array.from(popover!.querySelectorAll<HTMLElement>("[data-header-subagent-row]"));
+      assertEqual(popRows.length, 3, "popover lists all subagents of the conversation");
+      assertEqual(popRows[0].dataset.headerSubagentRow, liveChild.id, "running subagent sorts to top");
+      assertTrue(Boolean(popRows[0].textContent?.includes("@review")), "popover row shows subtle @agent label");
+
+      // Clicking footer opens Inspector Tasks tab and closes popover
+      const openTasksBtn = Array.from(popover!.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes(t("header.subagentsOpenTasksPanel")),
+      );
+      assertTrue(Boolean(openTasksBtn), "footer provides shortcut to Tasks panel");
+      openTasksBtn!.click();
+      await nextFrames();
+      assertEqual(workspace.inspectorOpen, true, "clicking footer opens Inspector");
+      assertEqual(workspace.inspectorTab, "tasks", "clicking footer switches Inspector to tasks tab");
+
+      // Re-open while viewing a child subagent -> shows Back to main session button & hides redundant footer
+      setWorkspace("activeSessionID", doneChild.id);
+      await nextFrames();
+      trigger!.click();
+      await nextFrames();
+      const childPopover = document.querySelector<HTMLElement>("[data-header-subagents-popover]");
+      assertTrue(Boolean(childPopover), "popover works while viewing child subagent");
+      const backBtn = Array.from(childPopover!.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes(t("timeline.backToMainSession")),
+      );
+      assertTrue(Boolean(backBtn), "popover shows return-to-main action when viewing a child");
+      assertEqual(
+        Array.from(childPopover!.querySelectorAll("button")).some((btn) =>
+          btn.textContent?.includes(t("header.subagentsOpenTasksPanel")),
+        ),
+        false,
+        "footer hides once Inspector Tasks tab is already open",
+      );
+
+      // Escape closes the popover cleanly
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await wait(220);
+      assertEqual(document.querySelector("[data-header-subagents-popover]"), null, "Escape dismisses popover");
+      results.push("header subagents popover stays hidden when empty and surfaces all conversation subagents cleanly");
+    } finally {
+      disposeHeader();
+      hdrHost.remove();
+    }
 
     return results;
   } finally {

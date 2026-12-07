@@ -2,7 +2,12 @@
 import { describe, it, assertDeepEqual, assertEqual } from "./test-harness";
 import { dictionaries, locale, setLocale } from "../i18n";
 import { hoxiAPI } from "../services/api";
-import { setWorkspace, workspace } from "../store/workspace";
+import {
+  listRootSubagentSessions,
+  resolveSubagentSessionStatus,
+  setWorkspace,
+  workspace,
+} from "../store/workspace";
 import {
   buildDelegationTaskValue,
   canDelegateSubagentsInSession,
@@ -519,6 +524,69 @@ describe("subagent config", () => {
     } finally {
       syncEngineSubagentsFromAgentList([]);
       setLocale(prevLocale);
+    }
+  });
+
+  it("lists all non-archived descendants for a root conversation and resolves subagent statuses", () => {
+    const prevSessions = workspace.sessions;
+    const prevStatus = { ...workspace.statusBySession };
+    const prevInterrupted = { ...workspace.interruptedBySession };
+    const prevMessages = { ...workspace.messagesBySession };
+    try {
+      setWorkspace({
+        sessions: [
+          { id: "ses_hdr_root", title: "Main thread", directory: "/repo", time: { created: 10, updated: 10 } },
+          { id: "ses_hdr_other", title: "Other thread", directory: "/repo", time: { created: 11, updated: 11 } },
+          { id: "ses_hdr_c2", parentID: "ses_hdr_root", title: "Second", directory: "/repo", time: { created: 30, updated: 30 } },
+          { id: "ses_hdr_c1", parentID: "ses_hdr_root", title: "First", directory: "/repo", time: { created: 20, updated: 20 } },
+          { id: "ses_hdr_gc", parentID: "ses_hdr_c1", title: "Grandchild", directory: "/repo", time: { created: 40, updated: 40 } },
+          { id: "ses_hdr_arch", parentID: "ses_hdr_root", title: "Archived", directory: "/repo", time: { created: 50, updated: 50, archived: 60 } },
+        ],
+        statusBySession: { ses_hdr_c1: { type: "busy" } },
+        interruptedBySession: { ses_hdr_c2: "stopped" },
+        messagesBySession: {
+          ses_hdr_gc: [
+            {
+              info: {
+                id: "msg_err",
+                sessionID: "ses_hdr_gc",
+                role: "assistant",
+                error: { name: "Error", data: { message: "boom" } },
+                time: { created: 41 },
+              },
+              parts: [],
+            },
+          ],
+        },
+      });
+
+      // Empty conversation returns no subagents
+      assertDeepEqual(listRootSubagentSessions("ses_hdr_other"), []);
+      assertDeepEqual(listRootSubagentSessions(null), []);
+
+      // Works identically whether called with the root session ID or a child/grandchild ID
+      assertDeepEqual(
+        listRootSubagentSessions("ses_hdr_root").map((s) => s.id),
+        ["ses_hdr_c1", "ses_hdr_c2", "ses_hdr_gc"],
+      );
+      assertDeepEqual(
+        listRootSubagentSessions("ses_hdr_gc").map((s) => s.id),
+        ["ses_hdr_c1", "ses_hdr_c2", "ses_hdr_gc"],
+      );
+
+      // Status priority: approval > running > interrupted > error > completed
+      assertEqual(resolveSubagentSessionStatus("ses_hdr_c1", new Set(["ses_hdr_c1"])), "approval");
+      assertEqual(resolveSubagentSessionStatus("ses_hdr_c1", new Set()), "running");
+      assertEqual(resolveSubagentSessionStatus("ses_hdr_c2", new Set()), "interrupted");
+      assertEqual(resolveSubagentSessionStatus("ses_hdr_gc", new Set()), "error");
+      assertEqual(resolveSubagentSessionStatus("ses_hdr_other", new Set()), "completed");
+    } finally {
+      setWorkspace({
+        sessions: prevSessions,
+        statusBySession: prevStatus,
+        interruptedBySession: prevInterrupted,
+        messagesBySession: prevMessages,
+      });
     }
   });
 });
