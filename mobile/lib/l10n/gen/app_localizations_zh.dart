@@ -9,6 +9,75 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get webProjectsTab => '网页';
+
+  @override
+  String get webProjectsTitle => '网页项目';
+
+  @override
+  String get webProjectsDescription => '保存常用的网页控制台，用系统浏览器打开；登录状态由各网站管理';
+
+  @override
+  String get webProjectsEmpty => '还没有网页项目';
+
+  @override
+  String get webProjectsAdd => '添加网页项目';
+
+  @override
+  String get webProjectsEdit => '编辑网页项目';
+
+  @override
+  String get webProjectsRemove => '移除网页项目';
+
+  @override
+  String webProjectsRemoveConfirm(String name) {
+    return '从本机移除「$name」？';
+  }
+
+  @override
+  String get webProjectsUrl => '网页地址';
+
+  @override
+  String get webProjectsName => '项目名称（选填）';
+
+  @override
+  String get webProjectsScan => '扫描网页二维码';
+
+  @override
+  String get webProjectsScanHint => '把镜头对准包含 HTTPS 链接的二维码';
+
+  @override
+  String get webProjectsCameraUnavailable => '相机不可用，请返回后粘贴或输入网址';
+
+  @override
+  String get webProjectsInvalidLink => '请输入完整的 HTTPS 网页地址，而不是设备配对码';
+
+  @override
+  String get webProjectsTemporaryLink =>
+      '这个链接带有参数或片段，不会保存；系统也可能用关联的 App 打开，而不是浏览器';
+
+  @override
+  String get webProjectsOpenOnce => '直接打开，不保存';
+
+  @override
+  String get webProjectsDuplicate => '这个网页已经保存过了';
+
+  @override
+  String get webProjectsChanged => '项目已变更，请返回列表后重新打开';
+
+  @override
+  String get webProjectsLoadFailed => '无法加载网页项目';
+
+  @override
+  String get webProjectsSaveFailed => '无法保存网页项目';
+
+  @override
+  String get webProjectsRemoveFailed => '无法移除网页项目';
+
+  @override
+  String get webProjectsOpenFailed => '无法在浏览器中打开这个网页';
+
+  @override
   String get codeWsPatchReview => '确认文件变更';
 
   @override

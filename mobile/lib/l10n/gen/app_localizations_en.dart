@@ -9,6 +9,81 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get webProjectsTab => 'Web';
+
+  @override
+  String get webProjectsTitle => 'Web projects';
+
+  @override
+  String get webProjectsDescription =>
+      'Save web dashboards and open them in your browser. Each site manages its own sign-in.';
+
+  @override
+  String get webProjectsEmpty => 'No web projects yet';
+
+  @override
+  String get webProjectsAdd => 'Add web project';
+
+  @override
+  String get webProjectsEdit => 'Edit web project';
+
+  @override
+  String get webProjectsRemove => 'Remove web project';
+
+  @override
+  String webProjectsRemoveConfirm(String name) {
+    return 'Remove $name from this device?';
+  }
+
+  @override
+  String get webProjectsUrl => 'Website URL';
+
+  @override
+  String get webProjectsName => 'Project name (optional)';
+
+  @override
+  String get webProjectsScan => 'Scan website QR code';
+
+  @override
+  String get webProjectsScanHint =>
+      'Point your camera at a QR code containing an HTTPS link';
+
+  @override
+  String get webProjectsCameraUnavailable =>
+      'Camera unavailable. Go back to paste or type a URL.';
+
+  @override
+  String get webProjectsInvalidLink =>
+      'Use a complete HTTPS link, not a device pairing code';
+
+  @override
+  String get webProjectsTemporaryLink =>
+      'This link contains a query or fragment and will not be saved. Your device may open a linked app instead of the browser.';
+
+  @override
+  String get webProjectsOpenOnce => 'Open without saving';
+
+  @override
+  String get webProjectsDuplicate => 'This website is already saved';
+
+  @override
+  String get webProjectsChanged =>
+      'This project has changed. Go back and reopen it.';
+
+  @override
+  String get webProjectsLoadFailed => 'Could not load web projects';
+
+  @override
+  String get webProjectsSaveFailed => 'Could not save web project';
+
+  @override
+  String get webProjectsRemoveFailed => 'Could not remove web project';
+
+  @override
+  String get webProjectsOpenFailed =>
+      'Could not open the website in your browser';
+
+  @override
   String get codeWsPatchReview => 'Review file changes';
 
   @override

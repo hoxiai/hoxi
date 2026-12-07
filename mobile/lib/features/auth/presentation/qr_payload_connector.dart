@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/l10n.dart';
+import '../../../core/models/gopanel_mobile_pairing_link.dart';
 import '../../../core/storage/server_connection.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../shared/navigation/feature_route_registry.dart';
@@ -126,24 +127,15 @@ Future<String?> connectWithQrPayload({
     } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       final uri = Uri.tryParse(trimmed);
       final rawPath = uri?.path.replaceAll(RegExp(r'^/+|/+$'), '') ?? '';
-      final relayParam =
-          (uri?.queryParameters['relay'] ??
-                  uri?.queryParameters['relayUrl'] ??
-                  uri?.queryParameters['tunnelUrl'] ??
-                  '')
-              .trim();
+      final query = uri?.queryParameters ?? const <String, String>{};
+      final relayParam = gopanelMobilePairingRelay(query);
       if (payloadCustomName.isEmpty && uri != null) {
         payloadCustomName =
             (uri.queryParameters['name'] ?? uri.queryParameters['alias'] ?? '')
                 .trim();
       }
       final isGopanelMobileAuth =
-          uri != null &&
-          (uri.queryParameters.containsKey('mobilePairing') ||
-              ((rawPath.endsWith('mobile/auth') ||
-                      rawPath == 'mobile' ||
-                      relayParam.contains('/api/tunnel/gopanel-nodes/')) &&
-                  uri.queryParameters.containsKey('code')));
+          uri != null && isGopanelMobilePairingLink(uri.path, query);
       if (isGopanelMobileAuth) {
         final pairCode =
             (uri.queryParameters['mobilePairing'] ??

@@ -11,6 +11,8 @@ import 'package:hoxi/features/ai_workspace/presentation/controllers/ai_workspace
 import 'package:hoxi/features/ai_workspace/presentation/controllers/code_attention_controller.dart';
 import 'package:hoxi/features/ai_workspace/presentation/screens/code_hub_screen.dart';
 import 'package:hoxi/features/ai_workspace/presentation/widgets/code_hub_cards.dart';
+import 'package:hoxi/features/web_projects/data/web_projects_repository.dart';
+import 'package:hoxi/features/web_projects/models/web_project.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 AiDevSession _makeSession(int id, int projectId, String title) {
@@ -94,6 +96,39 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     await StorageService.init();
+  });
+
+  testWidgets('Web is a separate workbench tab with local projects', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          aiWorkspaceControllerProvider.overrideWith(
+            () => _StaticAiWorkspaceController(const AiWorkspaceState(isLoading: true)),
+          ),
+          codeAttentionControllerProvider.overrideWith(() => _FakeAttentionController([])),
+        ],
+        child: const MaterialApp(
+          locale: Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: CodeHubScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('添加网页项目'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('code_hub_tab_websites')));
+    await tester.pumpAndSettle();
+    expect(find.text('添加网页项目'), findsOneWidget);
+    expect(find.text('还没有网页项目'), findsOneWidget);
+    await WebProjectsRepository().save(WebProject.create('Remote', 'https://example.org/'));
+    final refresh = tester.element(find.byType(CodeHubScreen)).l10n.codeWsActionRefresh;
+    await tester.tap(find.byTooltip(refresh));
+    await tester.pumpAndSettle();
+    expect(find.text('Remote'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('code_hub_tab_projects')));
+    await tester.pump();
+    expect(find.text('添加网页项目'), findsNothing);
   });
 
   testWidgets(

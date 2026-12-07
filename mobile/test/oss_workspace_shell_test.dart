@@ -41,6 +41,13 @@ void main() {
     expect(find.byKey(const ValueKey('oss_scan_qr_button')), findsOneWidget);
     expect(find.byKey(const ValueKey('oss_connect_hoxi_button')), findsOneWidget);
     expect(find.text('Hoxi 桌面端'), findsOneWidget);
+
+    final webProjects = find.byKey(const ValueKey('oss_web_projects_button'));
+    await tester.ensureVisible(webProjects);
+    await tester.tap(webProjects);
+    await tester.pumpAndSettle();
+    expect(find.text('还没有网页项目'), findsOneWidget);
+    expect(StorageService.activeServerUrl, isNull);
   });
 
   testWidgets('OSS node picker shows only Hoxi Desktop and GoPanel', (

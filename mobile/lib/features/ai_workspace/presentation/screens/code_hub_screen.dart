@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/l10n/l10n.dart';
 import '../../../../core/navigation/navigation_guard.dart';
 import '../../../../core/theme/app_theme.dart';
+import '../../../web_projects/presentation/web_projects_controller.dart';
+import '../../../web_projects/presentation/web_projects_panel.dart';
 import '../../models/ai_dev_session.dart';
 import '../../models/code_task.dart';
 import '../../data/task_ai_utils.dart';
@@ -23,7 +25,7 @@ import 'code_project_terminal_sheet.dart';
 import 'code_session_sheet.dart';
 import 'code_terminal_screen.dart';
 
-enum CodeHubTab { recent, projects, apps }
+enum CodeHubTab { recent, projects, websites, apps }
 
 class CodeHubScreen extends ConsumerStatefulWidget {
   final List<Widget> extraActions;
@@ -268,8 +270,11 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
     final effectiveTab = (!hasDirectoryTab && _selectedTab == CodeHubTab.apps)
         ? CodeHubTab.recent
         : _selectedTab;
+    final isWebTab = effectiveTab == CodeHubTab.websites;
+    final refresh = isWebTab ? () => refreshWebProjects(ref) : _refresh;
     final int? tabCount = switch (effectiveTab) {
       CodeHubTab.projects => workspace.projects.length,
+      CodeHubTab.websites => null,
       CodeHubTab.recent =>
         workspace.tasks.isNotEmpty
             ? workspace.tasks.length
@@ -291,14 +296,14 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
                 ),
                 IconButton(
                   tooltip: context.l10n.codeWsActionRefresh,
-                  onPressed: workspace.isLoading ? null : _refresh,
+                  onPressed: !isWebTab && workspace.isLoading ? null : refresh,
                   icon: const Icon(Icons.refresh_rounded),
                 ),
               ],
             )
           : null,
       body: RefreshIndicator(
-        onRefresh: _refresh,
+        onRefresh: refresh,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(20, widget.showAppBar ? 4 : 14, 20, 28),
@@ -343,6 +348,15 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
                             () => _selectedTab = CodeHubTab.projects,
                           ),
                         ),
+                        const SizedBox(width: 8),
+                        _buildTabButton(
+                          key: const ValueKey('code_hub_tab_websites'),
+                          label: context.l10n.webProjectsTab,
+                          selected: effectiveTab == CodeHubTab.websites,
+                          onTap: () => setState(
+                            () => _selectedTab = CodeHubTab.websites,
+                          ),
+                        ),
                         if (hasDirectoryTab) ...[
                           const SizedBox(width: 8),
                           _buildTabButton(
@@ -371,6 +385,8 @@ class _CodeHubScreenState extends ConsumerState<CodeHubScreen> {
             const SizedBox(height: 12),
             if (effectiveTab == CodeHubTab.apps)
               widget.nodeDirectory!
+            else if (isWebTab)
+              const WebProjectsPanel()
             else
               ..._buildTaskList(workspace),
           ],

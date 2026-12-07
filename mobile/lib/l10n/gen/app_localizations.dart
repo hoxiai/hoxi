@@ -98,6 +98,138 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @webProjectsTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Web'**
+  String get webProjectsTab;
+
+  /// No description provided for @webProjectsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Web projects'**
+  String get webProjectsTitle;
+
+  /// No description provided for @webProjectsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Save web dashboards and open them in your browser. Each site manages its own sign-in.'**
+  String get webProjectsDescription;
+
+  /// No description provided for @webProjectsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No web projects yet'**
+  String get webProjectsEmpty;
+
+  /// No description provided for @webProjectsAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add web project'**
+  String get webProjectsAdd;
+
+  /// No description provided for @webProjectsEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit web project'**
+  String get webProjectsEdit;
+
+  /// No description provided for @webProjectsRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove web project'**
+  String get webProjectsRemove;
+
+  /// No description provided for @webProjectsRemoveConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name} from this device?'**
+  String webProjectsRemoveConfirm(String name);
+
+  /// No description provided for @webProjectsUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Website URL'**
+  String get webProjectsUrl;
+
+  /// No description provided for @webProjectsName.
+  ///
+  /// In en, this message translates to:
+  /// **'Project name (optional)'**
+  String get webProjectsName;
+
+  /// No description provided for @webProjectsScan.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan website QR code'**
+  String get webProjectsScan;
+
+  /// No description provided for @webProjectsScanHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Point your camera at a QR code containing an HTTPS link'**
+  String get webProjectsScanHint;
+
+  /// No description provided for @webProjectsCameraUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Camera unavailable. Go back to paste or type a URL.'**
+  String get webProjectsCameraUnavailable;
+
+  /// No description provided for @webProjectsInvalidLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a complete HTTPS link, not a device pairing code'**
+  String get webProjectsInvalidLink;
+
+  /// No description provided for @webProjectsTemporaryLink.
+  ///
+  /// In en, this message translates to:
+  /// **'This link contains a query or fragment and will not be saved. Your device may open a linked app instead of the browser.'**
+  String get webProjectsTemporaryLink;
+
+  /// No description provided for @webProjectsOpenOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'Open without saving'**
+  String get webProjectsOpenOnce;
+
+  /// No description provided for @webProjectsDuplicate.
+  ///
+  /// In en, this message translates to:
+  /// **'This website is already saved'**
+  String get webProjectsDuplicate;
+
+  /// No description provided for @webProjectsChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'This project has changed. Go back and reopen it.'**
+  String get webProjectsChanged;
+
+  /// No description provided for @webProjectsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load web projects'**
+  String get webProjectsLoadFailed;
+
+  /// No description provided for @webProjectsSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save web project'**
+  String get webProjectsSaveFailed;
+
+  /// No description provided for @webProjectsRemoveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not remove web project'**
+  String get webProjectsRemoveFailed;
+
+  /// No description provided for @webProjectsOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the website in your browser'**
+  String get webProjectsOpenFailed;
+
   /// No description provided for @codeWsPatchReview.
   ///
   /// In en, this message translates to:

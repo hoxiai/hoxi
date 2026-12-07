@@ -23,6 +23,7 @@ import '../../features/auth/presentation/controllers/auth_controller.dart';
 import '../../features/auth/presentation/screens/node_link_kind_screen.dart';
 import '../../features/auth/presentation/screens/qr_scanner_screen.dart';
 import '../../features/auth/presentation/screens/server_login_screen.dart';
+import '../../features/web_projects/presentation/web_projects_panel.dart';
 import '../../shared/models/task_entity.dart';
 import '../../shared/navigation/feature_route_registry.dart';
 
@@ -539,6 +540,21 @@ class _OssWorkspaceShellScreenState
               onPressed: () => context.push('/add_node'),
               icon: const Icon(Icons.dns_outlined, size: 18),
               label: Text(l10n.engineeringAddNode),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('oss_web_projects_button'),
+              onPressed: () => AppNavigationGuard.pushMaterialPage<void>(
+                context,
+                (context) => Scaffold(
+                  appBar: AppBar(title: Text(context.l10n.webProjectsTitle)),
+                  body: ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+                    children: const [WebProjectsPanel()],
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.language_rounded),
+              label: Text(l10n.webProjectsTitle),
             ),
             if (savedServers.isNotEmpty) ...[
               const SizedBox(height: 24),
