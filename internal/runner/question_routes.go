@@ -3,11 +3,298 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
+
+var (
+	ErrQuestionNotFound        = errors.New("question not found")
+	ErrQuestionForbidden       = errors.New("question does not belong to this session or is not allowed")
+	ErrQuestionAlreadyAnswered = errors.New("question already answered")
+)
+
+// IsPlanConsentQuestion reports whether a pending question payload is a Plan -> Build
+// consent prompt rather than a clarifying Q&A question.
+func IsPlanConsentQuestion(req map[string]interface{}) bool {
+	if len(req) == 0 {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(firstString(req["kind"])), "plan_consent") {
+		return true
+	}
+	if rawPlan, exists := req["plan"]; exists && rawPlan != nil {
+		if m, ok := rawPlan.(map[string]interface{}); ok {
+			return len(m) > 0
+		}
+		return true
+	}
+	return false
+}
+
+// HasPendingToolApproval reports whether sessionID currently has any pending tool or
+// command permission approval awaiting owner confirmation (excluding interactive questions).
+func (s *Service) HasPendingToolApproval(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || s == nil {
+		return false
+	}
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+	for _, p := range s.gate.pending {
+		if p != nil && p.sid == sid {
+			return true
+		}
+	}
+	for _, ask := range s.gate.openCodeAsks {
+		if ask.sessionID == sid {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneQuestionPayload(src map[string]interface{}) map[string]interface{} {
+	if src == nil {
+		return nil
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		cp := make(map[string]interface{}, len(src))
+		for k, v := range src {
+			cp[k] = v
+		}
+		return cp
+	}
+	var out map[string]interface{}
+	if json.Unmarshal(raw, &out) != nil {
+		return nil
+	}
+	return out
+}
+
+func questionCreatedAtMs(req map[string]interface{}) int64 {
+	switch v := req["createdAt"].(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case float64:
+		return int64(v)
+	default:
+		return 0
+	}
+}
+
+// ListSessionQuestions returns pending interactive questions strictly belonging to sessionID.
+func (s *Service) ListSessionQuestions(ctx context.Context, sessionID string) []map[string]interface{} {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || s == nil {
+		return nil
+	}
+	rec, ok := s.store.Meta(sid)
+	if !ok || rec.ArchivedAt > 0 {
+		return nil
+	}
+
+	seen := make(map[string]bool)
+	var out []map[string]interface{}
+
+	s.gate.mu.Lock()
+	for _, pq := range s.gate.questions {
+		if pq == nil || pq.sid != sid {
+			continue
+		}
+		if cp := cloneQuestionPayload(pq.req); cp != nil {
+			if qid := strings.TrimSpace(firstString(cp["id"])); qid != "" {
+				seen[qid] = true
+			}
+			out = append(out, cp)
+		}
+	}
+	s.gate.mu.Unlock()
+
+	if s.openCode != nil && rec.Runtime == string(RuntimeOpenCode) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		dir := firstNonEmptyStr(rec.WorktreePath, rec.ProjectDir)
+		for _, q := range s.listUnifiedQuestions(ctx, dir) {
+			if strings.TrimSpace(firstString(q["sessionID"])) != sid {
+				continue
+			}
+			qid := strings.TrimSpace(firstString(q["id"]))
+			if qid != "" && seen[qid] {
+				continue
+			}
+			if qid != "" {
+				seen[qid] = true
+			}
+			if cp := cloneQuestionPayload(q); cp != nil {
+				out = append(out, cp)
+			}
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		ci, cj := questionCreatedAtMs(out[i]), questionCreatedAtMs(out[j])
+		if ci != cj {
+			return ci < cj
+		}
+		return firstString(out[i]["id"]) < firstString(out[j]["id"])
+	})
+	return out
+}
+
+func isValidQuestionID(qid string) bool {
+	return qid != "" && len(qid) <= 128 && !strings.ContainsAny(qid, "/\\?#") && !strings.Contains(qid, "..")
+}
+
+// ReplySessionQuestion submits answers to a pending interactive question owned by sessionID.
+// When allowPlanConsent is false, plan_consent prompts are rejected with ErrQuestionForbidden.
+func (s *Service) ReplySessionQuestion(ctx context.Context, sessionID, questionID string, answers [][]string, source string, allowPlanConsent bool) error {
+	sid := strings.TrimSpace(sessionID)
+	qid := strings.TrimSpace(questionID)
+	if sid == "" || !isValidQuestionID(qid) || s == nil {
+		return ErrQuestionNotFound
+	}
+	if answers == nil {
+		return errors.New("answers array is required")
+	}
+	if strings.HasPrefix(qid, runnerQuestionID) {
+		s.gate.mu.Lock()
+		pq := s.gate.questions[qid]
+		s.gate.mu.Unlock()
+		if pq == nil {
+			return ErrQuestionNotFound
+		}
+		if pq.sid != sid {
+			return ErrQuestionForbidden
+		}
+		if !allowPlanConsent && IsPlanConsentQuestion(pq.req) {
+			return ErrQuestionForbidden
+		}
+		select {
+		case pq.reply <- questionReply{
+			Answers:  normalizeAnswerMatrix(answers, len(pq.questions)),
+			Rejected: false,
+			Source:   firstNonEmptyStr(strings.TrimSpace(source), "portal"),
+		}:
+			return nil
+		default:
+			return ErrQuestionAlreadyAnswered
+		}
+	}
+	return s.actOpenCodeSessionQuestion(ctx, sid, qid, "reply", answers, allowPlanConsent)
+}
+
+// RejectSessionQuestion skips/dismisses a pending interactive question owned by sessionID.
+// When allowPlanConsent is false, plan_consent prompts are rejected with ErrQuestionForbidden.
+func (s *Service) RejectSessionQuestion(ctx context.Context, sessionID, questionID, source string, allowPlanConsent bool) error {
+	sid := strings.TrimSpace(sessionID)
+	qid := strings.TrimSpace(questionID)
+	if sid == "" || !isValidQuestionID(qid) || s == nil {
+		return ErrQuestionNotFound
+	}
+	if strings.HasPrefix(qid, runnerQuestionID) {
+		s.gate.mu.Lock()
+		pq := s.gate.questions[qid]
+		s.gate.mu.Unlock()
+		if pq == nil {
+			return ErrQuestionNotFound
+		}
+		if pq.sid != sid {
+			return ErrQuestionForbidden
+		}
+		if !allowPlanConsent && IsPlanConsentQuestion(pq.req) {
+			return ErrQuestionForbidden
+		}
+		select {
+		case pq.reply <- questionReply{
+			Rejected: true,
+			Message:  questionDismissedReason,
+			Source:   firstNonEmptyStr(strings.TrimSpace(source), "portal"),
+		}:
+			return nil
+		default:
+			return ErrQuestionAlreadyAnswered
+		}
+	}
+	return s.actOpenCodeSessionQuestion(ctx, sid, qid, "reject", nil, allowPlanConsent)
+}
+
+func (s *Service) actOpenCodeSessionQuestion(ctx context.Context, sid, qid, action string, answers [][]string, allowPlanConsent bool) error {
+	if s.openCode == nil {
+		return ErrQuestionNotFound
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var matched map[string]interface{}
+	for _, q := range s.ListSessionQuestions(ctx, sid) {
+		if strings.TrimSpace(firstString(q["id"])) == qid {
+			matched = q
+			break
+		}
+	}
+	if matched == nil {
+		return ErrQuestionNotFound
+	}
+	if !allowPlanConsent && IsPlanConsentQuestion(matched) {
+		return ErrQuestionForbidden
+	}
+	var rawBody []byte
+	if action == "reply" {
+		b, err := json.Marshal(map[string]any{"answers": answers})
+		if err != nil {
+			return err
+		}
+		rawBody = b
+	}
+	dir := firstString(matched["directory"])
+	if dir == "" {
+		if rec, ok := s.store.Meta(sid); ok {
+			dir = firstNonEmptyStr(rec.WorktreePath, rec.ProjectDir)
+		}
+	}
+	var lastStatus int
+	var lastErr error
+	for _, candidateDir := range s.openCodeCandidateDirs(dir) {
+		lastStatus, _, lastErr = s.openCodeRaw(
+			ctx,
+			http.MethodPost,
+			"/question/"+url.PathEscape(qid)+"/"+action,
+			directoryQuery(candidateDir, nil),
+			rawBody,
+		)
+		if lastErr == nil && lastStatus >= 200 && lastStatus < 300 {
+			break
+		}
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	if (lastStatus >= 200 && lastStatus < 300) || lastStatus == http.StatusNotFound {
+		if s.status != nil {
+			s.status.SetPendingQuestion(qid, sid, false)
+		}
+	}
+	if lastStatus == http.StatusNotFound {
+		return ErrQuestionNotFound
+	}
+	if lastStatus == http.StatusConflict {
+		return ErrQuestionAlreadyAnswered
+	}
+	if lastStatus < 200 || lastStatus >= 300 {
+		return fmt.Errorf("question %s failed with status %d", action, lastStatus)
+	}
+	return nil
+}
 
 func (s *Service) listPendingQuestions(directory string) []map[string]interface{} {
 	dir := normalizeComparePath(directory)
