@@ -2,6 +2,11 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.14](docs/release-notes/v0.7.14.md) — 2026-12-07
+
+- **Windows Auto-Updates & CDN Mirrors**: Restored Windows in-app `.zip` self-updates for unsigned official releases (backed by HTTPS, SHA-256, PE architecture, and `--version` verification while preserving strict Authenticode publisher pinning on signed installs) and enabled automatic CDN mirror sync to `cdn.hoxi.dev`. Windows `v0.7.9`–`v0.7.13` users should install `v0.7.14` manually once to re-enable in-app updates.
+- **Cleaner Subagent Sidebar**: Surface only live, approval-waiting, actively viewed, or search-matched subagents in the left sidebar with simplified semantic glyph rows and auto-retracting drawers.
+
 ## [v0.7.13](docs/release-notes/v0.7.13.md) — 2026-12-07
 
 - **Subagent Delegation**: Delegate to subagents with `@agent`, see which runtimes support delegation, and identify built-in agents by their distinct avatars and localized descriptions.
