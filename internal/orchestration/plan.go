@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
@@ -97,6 +98,62 @@ const (
 	FinalizeFailed     = "failed"
 )
 
+const (
+	// MaxLocalCLIConcurrency caps parallel convoy tasks for consumer
+	// subscription CLI runtimes (Antigravity, Claude Code, Codex, Gemini CLI,
+	// Qoder, CodeBuddy) to avoid burst traffic that can trigger vendor rate
+	// limits or automated anti-abuse flags.
+	MaxLocalCLIConcurrency = 2
+)
+
+// ConcurrencyLimiter is optionally implemented by Sessions to cap convoy
+// concurrency using resolved session state (such as a parent session's runtime).
+type ConcurrencyLimiter interface {
+	MaxConcurrency(req PlanRequest) int
+}
+
+// IsSubscriptionCLIRuntime reports whether runtimeOrProvider identifies a local
+// consumer-subscription agent CLI runtime whose convoy parallelism should be
+// conservatively bounded.
+func IsSubscriptionCLIRuntime(runtimeOrProvider string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtimeOrProvider)) {
+	case agentcli.RuntimeAntigravity,
+		agentcli.RuntimeGeminiCLI,
+		agentcli.RuntimeClaudeCode,
+		agentcli.RuntimeCodex,
+		agentcli.RuntimeCodeBuddy,
+		agentcli.RuntimeQoder:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) capConcurrency(req PlanRequest, isolated bool) int {
+	if !isolated {
+		// Without per-task worktrees, parallel agents would edit the same files.
+		return 1
+	}
+	limit := req.Concurrency
+	if limit <= 0 {
+		limit = 3
+	}
+	if limit > 8 {
+		limit = 8
+	}
+	if IsSubscriptionCLIRuntime(req.Provider) && limit > MaxLocalCLIConcurrency {
+		limit = MaxLocalCLIConcurrency
+	}
+	if s != nil && s.sessions != nil {
+		if limiter, ok := s.sessions.(ConcurrencyLimiter); ok {
+			if maxN := limiter.MaxConcurrency(req); maxN > 0 && limit > maxN {
+				limit = maxN
+			}
+		}
+	}
+	return limit
+}
+
 func boolPtr(v bool) *bool { return &v }
 
 func resolveAutoFinalize(req PlanRequest, isolated bool) (autoFinalize, autoMerge bool) {
@@ -125,6 +182,9 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 	}
 	if req.Concurrency > 8 {
 		req.Concurrency = 8
+	}
+	if IsSubscriptionCLIRuntime(req.Provider) && req.Concurrency > MaxLocalCLIConcurrency {
+		req.Concurrency = MaxLocalCLIConcurrency
 	}
 	if req.Mode == "" {
 		req.Mode = "build"

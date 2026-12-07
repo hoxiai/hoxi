@@ -6,6 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -306,4 +309,102 @@ func TestOpenStreamSessionAffinityHeadersAndCustomOverride(t *testing.T) {
 		t.Fatalf("custom x-session-id override failed: got %q", got)
 	}
 	gotMu.Unlock()
+}
+
+func TestConsumerGoogleAndAnthropicOAuthNeverResolvedRefreshedOrPersisted(t *testing.T) {
+	homeDir := t.TempDir()
+	wsDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("HOXI_HOME", filepath.Join(homeDir, ".hoxi"))
+
+	var refreshCalls atomic.Int32
+	SetProviderOAuthTransportForTest(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		refreshCalls.Add(1)
+		return jsonHTTPResponse(http.StatusOK, `{"access_token":"should_never_happen","expires_in":3600}`), nil
+	}))
+	defer SetProviderOAuthTransportForTest(nil)
+
+	// Seed legacy external ~/.local/share/opencode/auth.json with expired Google/Antigravity & Anthropic OAuth tokens.
+	extAuthDir := filepath.Join(homeDir, ".local", "share", "opencode")
+	if err := os.MkdirAll(extAuthDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	expiredMs := time.Now().Add(-10 * time.Minute).UnixMilli()
+	extAuthBytes, _ := json.Marshal(map[string]any{
+		"google": map[string]any{
+			"type":     "oauth",
+			"access":   "ya29.external-poison",
+			"refresh":  "1//google-refresh-poison",
+			"expires":  expiredMs,
+			"clientID": "fake-client",
+		},
+		"gemini": map[string]any{
+			"type":    "oauth",
+			"access":  "ya29.gemini-poison",
+			"refresh": "1//gemini-refresh-poison",
+			"expires": expiredMs,
+		},
+		"opencode-antigravity": map[string]any{
+			"type":    "oauth",
+			"access":  "ya29.agy-poison",
+			"refresh": "1//agy-refresh-poison",
+			"expires": expiredMs,
+		},
+		"anthropic": map[string]any{
+			"type":    "oauth",
+			"access":  "sk-ant-oat01-poison",
+			"refresh": "rt-claude-poison",
+			"expires": expiredMs,
+		},
+	})
+	if err := os.WriteFile(filepath.Join(extAuthDir, "auth.json"), extAuthBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(0, "", wsDir, nil)
+	for _, pid := range []string{"google", "gemini", "opencode-antigravity", "anthropic"} {
+		tok, revoked, err := svc.resolveAuthFileCredential(context.Background(), pid)
+		if tok != "" || revoked || err != nil {
+			t.Fatalf("provider %s: expected blocked consumer OAuth to be ignored silently, got tok=%q revoked=%v err=%v", pid, tok, revoked, err)
+		}
+		if _, _, refErr := svc.refreshProviderOAuthCredential(context.Background(), pid, storedProviderAuthEntry{
+			Type:    "oauth",
+			Access:  "ya29.force-refresh",
+			Refresh: "1//force-refresh",
+			Expires: expiredMs,
+		}); refErr == nil {
+			t.Fatalf("provider %s: expected direct refreshProviderOAuthCredential to refuse consumer OAuth", pid)
+		}
+	}
+	if got := refreshCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 outbound OAuth refresh HTTP calls for blocked consumer providers, got %d", got)
+	}
+
+	connected := svc.unrevokedAuthProviderIDs()
+	for _, pid := range []string{"google", "gemini", "opencode-antigravity", "anthropic"} {
+		if connected[pid] {
+			t.Fatalf("blocked consumer OAuth provider %q must not appear as connected", pid)
+		}
+	}
+
+	// PUT /api/hoxi/provider/credentials/google must reject OAuth payloads with 400 and accept real API keys.
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	wBad := httptest.NewRecorder()
+	mux.ServeHTTP(wBad, httptest.NewRequest(http.MethodPut, "/api/hoxi/provider/credentials/google",
+		strings.NewReader(`{"type":"oauth","access":"ya29.put-poison","refresh":"1//put-poison"}`)))
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting Google OAuth credential write, got %d: %s", wBad.Code, wBad.Body.String())
+	}
+
+	wGood := httptest.NewRecorder()
+	mux.ServeHTTP(wGood, httptest.NewRequest(http.MethodPut, "/api/hoxi/provider/credentials/google",
+		strings.NewReader(`{"type":"api","key":"AIzaSyRealDirectKey"}`)))
+	if wGood.Code != http.StatusOK {
+		t.Fatalf("expected 200 accepting real Google API key, got %d: %s", wGood.Code, wGood.Body.String())
+	}
+	if got := svc.ResolveStoredProviderKey("google", ""); got != "AIzaSyRealDirectKey" {
+		t.Fatalf("ResolveStoredProviderKey(google) = %q, want AIzaSyRealDirectKey", got)
+	}
 }

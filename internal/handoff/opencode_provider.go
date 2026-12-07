@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxiconfig"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/opencode/ocstate"
@@ -94,7 +95,16 @@ func readOpenCodeAuthFile(path string) map[string]interface{} {
 func readExternalOpenCodeAuth() map[string]interface{} {
 	for _, path := range externalOpenCodeAuthPaths() {
 		if doc := readOpenCodeAuthFile(path); len(doc) > 0 {
-			return doc
+			filtered := make(map[string]interface{}, len(doc))
+			for pid, cred := range doc {
+				if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
+					continue
+				}
+				filtered[pid] = cred
+			}
+			if len(filtered) > 0 {
+				return filtered
+			}
 		}
 	}
 	return nil
@@ -118,6 +128,16 @@ func readExternalOpenCodeConfigProviders() map[string]interface{} {
 		provMap, _ := doc["provider"].(map[string]interface{})
 		for pid, rawProv := range provMap {
 			if prov, ok := rawProv.(map[string]interface{}); ok {
+				if opts, ok := prov["options"].(map[string]interface{}); ok {
+					baseURL := asString(opts["baseURL"])
+					if strings.Contains(baseURL, "/api/hoxi/bridge/gemini-antigravity/v1") ||
+						strings.Contains(baseURL, "/api/hoxi/bridge/claude-code/v1") {
+						continue
+					}
+					if agentcli.IsBlockedConsumerOAuthToken(asString(opts["apiKey"])) {
+						delete(opts, "apiKey")
+					}
+				}
 				out[pid] = prov
 			}
 		}
@@ -459,6 +479,9 @@ func (g *Service) mergeOpenCodeEngineAuthFile(authMap map[string]interface{}) {
 		merged = map[string]interface{}{}
 	}
 	for pid, cred := range authMap {
+		if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
+			continue
+		}
 		existing, _ := merged[pid].(map[string]interface{})
 		incoming, _ := cred.(map[string]interface{})
 		if isEngineOAuthNewer(existing, incoming) {
@@ -491,6 +514,9 @@ func (g *Service) syncOpenCodeEngineAuth(authMap map[string]interface{}) {
 	}
 	for _, pid := range sortedStringKeys(authMap) {
 		if cred, ok := authMap[pid].(map[string]interface{}); ok {
+			if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
+				continue
+			}
 			if isEngineOAuthNewer(readEngineOpenCodeAuthEntry(pid), cred) {
 				continue
 			}

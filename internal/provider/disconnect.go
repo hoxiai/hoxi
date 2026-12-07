@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
@@ -215,7 +216,7 @@ func hasHoxiEngineAuthEntry(providerID string) bool {
 	if json.Unmarshal(raw, &parsed) != nil {
 		return false
 	}
-	return isValidUnrevokedAuthEntry(parsed[pid])
+	return isValidUnrevokedAuthEntryForProvider(pid, parsed[pid])
 }
 
 func (g *Service) unrevokedAuthProviderIDs() map[string]bool {
@@ -238,14 +239,14 @@ func (g *Service) unrevokedAuthProviderIDs() map[string]bool {
 		}
 		for k, v := range parsed {
 			pid := strings.TrimSpace(k)
-			if pid == "" || decided[pid] {
+			if pid == "" || decided[pid] || agentcli.IsBlockedConsumerOAuthMap(pid, v) {
 				continue
 			}
 			if !isEngine && (dismissed[pid] || dismissed[strings.ToLower(pid)]) {
 				continue
 			}
 			decided[pid] = true
-			if isValidUnrevokedAuthEntry(v) {
+			if isValidUnrevokedAuthEntryForProvider(pid, v) {
 				authIDs[pid] = true
 			}
 		}
@@ -287,7 +288,7 @@ func matchingExternalOpenCodeKeys(providerID string) []string {
 			continue
 		}
 		for k, v := range parsed {
-			if (k == pid || strings.ToLower(strings.TrimSpace(k)) == lower) && isValidUnrevokedAuthEntry(v) {
+			if (k == pid || strings.ToLower(strings.TrimSpace(k)) == lower) && isValidUnrevokedAuthEntryForProvider(k, v) {
 				add(k)
 			}
 		}

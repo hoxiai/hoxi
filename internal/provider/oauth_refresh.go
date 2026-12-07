@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
@@ -162,6 +163,9 @@ func (g *Service) resolveAuthFileCredential(ctx context.Context, providerID stri
 		if !ok {
 			continue
 		}
+		if agentcli.IsBlockedConsumerOAuthEntry(providerID, entry.Type, entry.Key, entry.Access, entry.Refresh) {
+			continue
+		}
 		if entry.Revoked {
 			return "", true, fmt.Errorf("provider %q OAuth authorization was revoked (%s); please re-authorize in Settings", providerID, firstNonEmptyString(entry.RevokedReason, "token revoked"))
 		}
@@ -246,23 +250,23 @@ func defaultOAuthTokenEndpoint(providerID string, entry storedProviderAuthEntry)
 		return "https://" + host + "/copilot_internal/v2/token", "", true
 	case "openai", "codex":
 		return "https://auth.openai.com/oauth/token", "app_EMoamEEZ73f0CkXaXp7hrann", false
-	case "anthropic":
-		return "https://console.anthropic.com/v1/oauth/token", "9d1c250a-e61b-44d9-88ed-5944d1962f5e", false
-	case "google", "gemini":
-		return "https://oauth2.googleapis.com/token", strings.TrimSpace(entry.ClientID), false
 	default:
 		return "", strings.TrimSpace(entry.ClientID), false
 	}
 }
 
 func (g *Service) refreshProviderOAuthCredential(ctx context.Context, providerID string, entry storedProviderAuthEntry) (storedProviderAuthEntry, bool, error) {
+	if agentcli.IsBlockedConsumerOAuthEntry(providerID, entry.Type, entry.Key, entry.Access, entry.Refresh) {
+		return entry, false, fmt.Errorf("provider %q consumer OAuth tokens cannot be refreshed outside their official CLI runtime", providerID)
+	}
 	// Serialize refreshes per provider so concurrent subagents or parallel
 	// requests never replay the same single-use rotating refresh token.
 	lock := providerOAuthLock(providerID)
 	lock.Lock()
 	defer lock.Unlock()
 
-	if latest, ok := readProviderAuthEntry(hoxipaths.EngineAuthPath(), providerID); ok {
+	if latest, ok := readProviderAuthEntry(hoxipaths.EngineAuthPath(), providerID); ok &&
+		!agentcli.IsBlockedConsumerOAuthEntry(providerID, latest.Type, latest.Key, latest.Access, latest.Refresh) {
 		if latest.Revoked {
 			return latest, true, fmt.Errorf("provider %q OAuth token was revoked (%s); please re-authorize", providerID, latest.RevokedReason)
 		}
@@ -506,6 +510,13 @@ func (g *Service) handleConfigProvidersProxy(w http.ResponseWriter, r *http.Requ
 		"providers": providers,
 		"default":   offline["default"],
 	})
+}
+
+func isValidUnrevokedAuthEntryForProvider(providerID string, raw any) bool {
+	if agentcli.IsBlockedConsumerOAuthMap(providerID, raw) {
+		return false
+	}
+	return isValidUnrevokedAuthEntry(raw)
 }
 
 func isValidUnrevokedAuthEntry(raw any) bool {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
@@ -64,7 +65,11 @@ func (g *Service) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := g.persistEngineProviderAuthMap(providerID, cred); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			status := http.StatusInternalServerError
+			if errors.Is(err, errBlockedConsumerOAuth) {
+				status = http.StatusBadRequest
+			}
+			writeJSONError(w, status, err.Error())
 			return
 		}
 		g.reloadOpenCodeGlobalConfig()
@@ -87,10 +92,15 @@ func (g *Service) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var errBlockedConsumerOAuth = errors.New("consumer OAuth credentials for Antigravity/Google or Claude Code must stay inside their official CLI runtime; configure an API key or select the local CLI runtime instead")
+
 func (g *Service) persistEngineProviderAuthMap(providerID string, cred map[string]interface{}) error {
 	providerID = strings.TrimSpace(providerID)
 	if providerID == "" || len(cred) == 0 {
 		return nil
+	}
+	if agentcli.IsBlockedConsumerOAuthMap(providerID, cred) {
+		return errBlockedConsumerOAuth
 	}
 	g.configPersistMu.Lock()
 	var persistErr error
@@ -106,7 +116,7 @@ func (g *Service) persistEngineProviderAuthMap(providerID string, cred map[strin
 		merged[providerID] = cred
 		persistErr = writeJSONMapFile(path, merged)
 	}
-	if persistErr == nil && isValidUnrevokedAuthEntry(cred) {
+	if persistErr == nil && isValidUnrevokedAuthEntryForProvider(providerID, cred) {
 		doc := g.loadHoxiConfigDoc()
 		if g.clearProviderSuppressionLocked(doc, providerID) {
 			_ = g.persistHoxiConfigFiles(doc)

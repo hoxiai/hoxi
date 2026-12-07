@@ -180,3 +180,130 @@ func TestImportNeverTouchesOAuthTokensAndRequiresRunnerWhenNoAPIKey(t *testing.T
 		}
 	}
 }
+
+func TestOpenCodeImportAndStartupScrubBlockConsumerGoogleAndClaudeOAuth(t *testing.T) {
+	root := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("OPENCODE_DATA_DIR", "")
+
+	extConfigDir := filepath.Join(home, ".config", "opencode")
+	extDataDir := filepath.Join(home, ".local", "share", "opencode")
+	if err := os.MkdirAll(extConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(extDataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	extConfig := `{
+  "provider": {
+    "hoxi": {
+      "name": "Hoxi",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {"baseURL": "https://api.hoxi.ai/v1"},
+      "models": {"kimi-k3": {"name": "kimi-k3"}}
+    },
+    "google": {
+      "name": "Google",
+      "npm": "@ai-sdk/google",
+      "options": {"apiKey": "ya29.config-poison"},
+      "models": {"gemini-2.5-pro": {"name": "Gemini 2.5 Pro"}}
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(extConfigDir, "opencode.json"), []byte(extConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	extAuth := `{
+  "hoxi": {"type": "api", "key": "sk-hoxi-ok"},
+  "google": {"type": "oauth", "access": "ya29.auth-poison", "refresh": "1//google-refresh-poison"},
+  "opencode-antigravity-auth": {"type": "oauth", "access": "ya29.agy-poison", "refresh": "1//agy-refresh-poison"},
+  "anthropic": {"type": "oauth", "access": "sk-ant-oat01-poison", "refresh": "rt-claude-poison"}
+}`
+	extAuthPath := filepath.Join(extDataDir, "auth.json")
+	if err := os.WriteFile(extAuthPath, []byte(extAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-seed Hoxi's own engine auth.json with a legacy blocked OAuth entry and a legitimate entry.
+	engineAuthPath := filepath.Join(home, ".hoxi", "engine-data", "opencode", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(engineAuthPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleEngineAuth := `{
+  "google": {"type": "oauth", "access": "ya29.stale-engine-poison", "refresh": "1//stale"},
+  "anthropic": {"type": "oauth", "access": "sk-ant-oat01-stale", "refresh": "rt-stale"},
+  "github-copilot": {"type": "oauth", "access": "ghu_valid", "refresh": "ghr_valid"}
+}`
+	if err := os.WriteFile(engineAuthPath, []byte(staleEngineAuth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	provSvc := provider.NewService(0, "", root, nil)
+	svc := NewService(0, "", root, provSvc)
+	svc.SetWSBaseURL("ws://127.0.0.1:5410")
+	svc.StopCredentialSync()
+
+	// Startup sync must purge stale blocked consumer OAuth entries from Hoxi's engine auth.json.
+	afterScrubRaw, err := os.ReadFile(engineAuthPath)
+	if err != nil {
+		t.Fatalf("read scrubbed engine auth: %v", err)
+	}
+	if strings.Contains(string(afterScrubRaw), "poison") || strings.Contains(string(afterScrubRaw), "stale") {
+		t.Fatalf("stale consumer OAuth entries were not purged from Hoxi engine auth.json: %s", string(afterScrubRaw))
+	}
+	if !strings.Contains(string(afterScrubRaw), "github-copilot") {
+		t.Fatalf("legitimate github-copilot OAuth entry was unexpectedly removed: %s", string(afterScrubRaw))
+	}
+
+	// Importing OpenCode CLI must sync legitimate providers without copying blocked OAuth tokens.
+	resp := svc.importOpenCodeCLIProvider()
+	if !resp.OK {
+		t.Fatalf("expected OpenCode import to succeed for legitimate providers, got %+v", resp)
+	}
+
+	engineAuthAfterImport, err := os.ReadFile(engineAuthPath)
+	if err != nil {
+		t.Fatalf("read engine auth after import: %v", err)
+	}
+	if strings.Contains(string(engineAuthAfterImport), "poison") || strings.Contains(string(engineAuthAfterImport), "ya29.") || strings.Contains(string(engineAuthAfterImport), "sk-ant-oat") {
+		t.Fatalf("blocked consumer OAuth token leaked into Hoxi engine auth.json: %s", string(engineAuthAfterImport))
+	}
+	if !strings.Contains(string(engineAuthAfterImport), "sk-hoxi-ok") {
+		t.Fatalf("expected legitimate hoxi key in engine auth.json: %s", string(engineAuthAfterImport))
+	}
+
+	modelsRaw, _ := json.Marshal(svc.loadHoxiConfigDoc())
+	if strings.Contains(string(modelsRaw), "poison") || strings.Contains(string(modelsRaw), "ya29.") || strings.Contains(string(modelsRaw), "sk-ant-oat") {
+		t.Fatalf("blocked consumer OAuth token leaked into models.json: %s", string(modelsRaw))
+	}
+
+	// External ~/.local/share/opencode/auth.json must stay untouched (strictly read-only).
+	extAuthAfter, err := os.ReadFile(extAuthPath)
+	if err != nil || string(extAuthAfter) != extAuth {
+		t.Fatalf("external opencode auth.json must not be modified: err=%v", err)
+	}
+
+	// OpenCode status should report connected because blocked OAuth entries are excluded consistently.
+	if status := detectOpenCodeCLIStatus(svc); !status.Connected {
+		t.Fatalf("expected OpenCode CLI status to report connected after importing allowed providers, got %+v", status)
+	}
+
+	// Real Google API keys in external OpenCode auth.json must still import cleanly.
+	if err := os.WriteFile(extAuthPath, []byte(`{"hoxi":{"type":"api","key":"sk-hoxi-ok"},"google":{"type":"api","key":"AIzaSyRealOpenCodeKey"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if resp2 := svc.importOpenCodeCLIProvider(); !resp2.OK {
+		t.Fatalf("expected real Google API key OpenCode import to succeed, got %+v", resp2)
+	}
+	engineAuthFinal, _ := os.ReadFile(engineAuthPath)
+	if !strings.Contains(string(engineAuthFinal), "AIzaSyRealOpenCodeKey") {
+		t.Fatalf("expected real Google API key synced to engine auth.json, got %s", string(engineAuthFinal))
+	}
+}

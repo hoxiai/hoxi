@@ -176,6 +176,8 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 				DependsOn: append([]string(nil), task.DependsOn...),
 			})
 		}
+		run.plan.Concurrency = s.capConcurrency(req, run.plan.Isolated)
+		req.Concurrency = run.plan.Concurrency
 		run.plan.RestartPending = false
 		run.plan.RestartRecoveries++
 		if !finalizeOnly {

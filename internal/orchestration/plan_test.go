@@ -132,3 +132,59 @@ func TestConvoyPromptIncludesDelegatedRoleGuidance(t *testing.T) {
 		t.Fatalf("expected delegated role guidance in convoyPrompt, got: %q", p)
 	}
 }
+
+func TestNormalizePlanCapsSubscriptionCLIConcurrency(t *testing.T) {
+	for _, provider := range []string{"antigravity", "gemini-cli", "claude-code", "codex", "codebuddy", "qoder"} {
+		req, err := normalizePlan(PlanRequest{
+			Provider:    provider,
+			Concurrency: 8,
+			Tasks:       []TaskSpec{{ID: "a", Prompt: "x"}},
+		})
+		if err != nil {
+			t.Fatalf("provider %s: %v", provider, err)
+		}
+		if req.Concurrency != MaxLocalCLIConcurrency {
+			t.Fatalf("provider %s: concurrency = %d, want %d", provider, req.Concurrency, MaxLocalCLIConcurrency)
+		}
+
+		// Default (0) is also capped to MaxLocalCLIConcurrency instead of 3.
+		reqDefault, err := normalizePlan(PlanRequest{
+			Provider: provider,
+			Tasks:    []TaskSpec{{ID: "a", Prompt: "x"}},
+		})
+		if err != nil {
+			t.Fatalf("provider %s default: %v", provider, err)
+		}
+		if reqDefault.Concurrency != MaxLocalCLIConcurrency {
+			t.Fatalf("provider %s default concurrency = %d, want %d", provider, reqDefault.Concurrency, MaxLocalCLIConcurrency)
+		}
+
+		// Explicit concurrency of 1 is preserved.
+		reqOne, err := normalizePlan(PlanRequest{
+			Provider:    provider,
+			Concurrency: 1,
+			Tasks:       []TaskSpec{{ID: "a", Prompt: "x"}},
+		})
+		if err != nil {
+			t.Fatalf("provider %s one: %v", provider, err)
+		}
+		if reqOne.Concurrency != 1 {
+			t.Fatalf("provider %s explicit concurrency 1 = %d, want 1", provider, reqOne.Concurrency)
+		}
+	}
+
+	// API-key and native providers retain full concurrency range.
+	for _, provider := range []string{"", "native", "openai", "google", "anthropic"} {
+		req, err := normalizePlan(PlanRequest{
+			Provider:    provider,
+			Concurrency: 6,
+			Tasks:       []TaskSpec{{ID: "a", Prompt: "x"}},
+		})
+		if err != nil {
+			t.Fatalf("provider %q: %v", provider, err)
+		}
+		if req.Concurrency != 6 {
+			t.Fatalf("provider %q: concurrency = %d, want 6", provider, req.Concurrency)
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/skills"
 )
@@ -156,6 +157,16 @@ func loadOpenCodeImportedProvidersFromDisk() map[string]interface{} {
 		if provMap, ok := parsed["provider"].(map[string]interface{}); ok {
 			for k, v := range provMap {
 				if vm, ok := v.(map[string]interface{}); ok {
+					if opts, ok := vm["options"].(map[string]interface{}); ok {
+						baseURL, _ := opts["baseURL"].(string)
+						if strings.Contains(baseURL, "/api/hoxi/bridge/gemini-antigravity/v1") ||
+							strings.Contains(baseURL, "/api/hoxi/bridge/claude-code/v1") {
+							continue
+						}
+						if apiKey, _ := opts["apiKey"].(string); agentcli.IsBlockedConsumerOAuthToken(apiKey) {
+							delete(opts, "apiKey")
+						}
+					}
 					result[k] = vm
 				}
 			}

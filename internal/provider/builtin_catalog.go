@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/agentcli"
 )
 
 type builtinModelTemplate struct {
@@ -245,11 +247,11 @@ func unrevokedAuthProviderIDs() map[string]bool {
 		}
 		for k, v := range parsed {
 			pid := strings.TrimSpace(k)
-			if pid == "" || decided[pid] {
+			if pid == "" || decided[pid] || agentcli.IsBlockedConsumerOAuthMap(pid, v) {
 				continue
 			}
 			decided[pid] = true
-			if isValidUnrevokedAuthEntry(v) {
+			if isValidUnrevokedAuthEntryForProvider(pid, v) {
 				authIDs[pid] = true
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/opencode/ocapi"
 )
@@ -715,14 +716,14 @@ func (g *Service) resolveStoredProviderKey(providerID, requestedBaseURL string) 
 	if !g.isAuthorizedProviderBaseURL(providerID, requestedBaseURL, openCodeBaseURL) {
 		return ""
 	}
-	if openCodeKey != "" {
+	if openCodeKey != "" && !agentcli.IsBlockedConsumerOAuthToken(openCodeKey) {
 		return openCodeKey
 	}
 
 	// 2. Check .hoxi/models.json configured options
 	if hProv, ok := g.loadHoxiProvidersMap()[providerID].(map[string]interface{}); ok {
 		if opts, ok := hProv["options"].(map[string]interface{}); ok {
-			if optKey, ok := opts["apiKey"].(string); ok && strings.TrimSpace(optKey) != "" {
+			if optKey, ok := opts["apiKey"].(string); ok && strings.TrimSpace(optKey) != "" && !agentcli.IsBlockedConsumerOAuthToken(optKey) {
 				return strings.TrimSpace(optKey)
 			}
 		}

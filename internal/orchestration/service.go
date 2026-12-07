@@ -214,10 +214,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 		return Plan{}, errors.New("convoy sessions are unavailable")
 	}
 	isolated := s.sessions.CanIsolate(directory)
-	if !isolated {
-		// Without per-task worktrees, parallel agents would edit the same files.
-		request.Concurrency = 1
-	}
+	request.Concurrency = s.capConcurrency(request, isolated)
 	autoFinalize, autoMerge := resolveAutoFinalize(request, isolated)
 	plan := Plan{
 		Isolated:        isolated,
@@ -418,6 +415,8 @@ func (s *Service) Retry(id string) (Plan, error) {
 		AutoMerge:       boolPtr(run.plan.AutoMerge),
 		Tasks:           make([]TaskSpec, 0, len(run.plan.Tasks)),
 	}
+	run.plan.Concurrency = s.capConcurrency(request, run.plan.Isolated)
+	request.Concurrency = run.plan.Concurrency
 	for i := range run.plan.Tasks {
 		task := &run.plan.Tasks[i]
 		request.Tasks = append(request.Tasks, TaskSpec{

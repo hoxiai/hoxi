@@ -27,6 +27,29 @@ func (c convoySessions) CanIsolate(directory string) bool {
 	return worktree.HasCommittedHead(directory)
 }
 
+func (c convoySessions) MaxConcurrency(req orchestration.PlanRequest) int {
+	provider := strings.TrimSpace(req.Provider)
+	effectiveRuntime := ""
+	if runner.IsValidRuntime(provider) {
+		effectiveRuntime = provider
+	} else if c.runner != nil {
+		if parentID := strings.TrimSpace(req.ParentSessionID); parentID != "" {
+			if parent, ok := c.runner.Store().Get(parentID); ok {
+				effectiveRuntime = strings.TrimSpace(parent.Runtime)
+				if (effectiveRuntime == "" || effectiveRuntime == string(runner.RuntimeNative)) &&
+					isVirtualConvoyProvider(provider) &&
+					runner.IsValidRuntime(strings.TrimSpace(parent.ProviderID)) {
+					effectiveRuntime = strings.TrimSpace(parent.ProviderID)
+				}
+			}
+		}
+	}
+	if orchestration.IsSubscriptionCLIRuntime(effectiveRuntime) {
+		return orchestration.MaxLocalCLIConcurrency
+	}
+	return 0
+}
+
 func isVirtualConvoyProvider(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "", "auto", "hoxi-auto", "hoxi-orchestrator":

@@ -1,11 +1,15 @@
 package handoff
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
@@ -76,6 +80,18 @@ func (g *Service) syncLocalCLIBridgeURLs() {
 			}
 		}
 
+		for _, rawProv := range provMap {
+			pObj, ok := rawProv.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			opts, _ := pObj["options"].(map[string]interface{})
+			curKey, _ := opts["apiKey"].(string)
+			if agentcli.IsBlockedConsumerOAuthToken(curKey) {
+				delete(opts, "apiKey")
+			}
+		}
+
 		// Migrate the per-process port earlier versions stored to the neutral value.
 		if pObj, ok := provMap["grok-cli"].(map[string]interface{}); ok {
 			if opts, ok := pObj["options"].(map[string]interface{}); ok {
@@ -98,6 +114,37 @@ func (g *Service) syncLocalCLIBridgeURLs() {
 		doc["provider"] = provMap
 		return nil
 	})
+	g.purgeBlockedConsumerOAuthEngineAuth()
+}
+
+// purgeBlockedConsumerOAuthEngineAuth removes any prohibited Google/Antigravity
+// or Anthropic/Claude consumer OAuth entries from Hoxi's own engine auth.json
+// without ever modifying external CLI auth files.
+func (g *Service) purgeBlockedConsumerOAuthEngineAuth() {
+	dir := hoxipaths.EngineOpenCodeDir()
+	if dir == "" {
+		return
+	}
+	path := filepath.Join(dir, "auth.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	merged := map[string]interface{}{}
+	if json.Unmarshal(raw, &merged) != nil || len(merged) == 0 {
+		return
+	}
+	modified := false
+	for pid, cred := range merged {
+		if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
+			delete(merged, pid)
+			modified = true
+			g.sendEngineAuth(pid, nil, 3*time.Second)
+		}
+	}
+	if modified {
+		_ = writePrivateJSONFile(path, merged)
+	}
 }
 
 func (g *Service) handleLocalCLIStatus(w http.ResponseWriter, r *http.Request) {

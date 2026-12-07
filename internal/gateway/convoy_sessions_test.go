@@ -675,4 +675,22 @@ Review security diffs only.
 	if agyRec, ok := svc.Store().Get(agyPlainID); !ok || agyRec.Runtime != string(runner.RuntimeAntigravity) {
 		t.Fatalf("unexpected plain antigravity convoy record: ok=%v rec=%+v", ok, agyRec)
 	}
+
+	// 8. Convoy concurrency limiter caps inherited and explicit subscription CLI runtimes
+	//    while leaving Native/API-key sessions uncapped.
+	if got := backend.MaxConcurrency(orchestration.PlanRequest{ParentSessionID: agyParent.ID}); got != orchestration.MaxLocalCLIConcurrency {
+		t.Fatalf("MaxConcurrency(inherited antigravity parent) = %d, want %d", got, orchestration.MaxLocalCLIConcurrency)
+	}
+	if got := backend.MaxConcurrency(orchestration.PlanRequest{ParentSessionID: agyParent.ID, Provider: "auto"}); got != orchestration.MaxLocalCLIConcurrency {
+		t.Fatalf("MaxConcurrency(auto + antigravity parent) = %d, want %d", got, orchestration.MaxLocalCLIConcurrency)
+	}
+	if got := backend.MaxConcurrency(orchestration.PlanRequest{Provider: string(runner.RuntimeAntigravity)}); got != orchestration.MaxLocalCLIConcurrency {
+		t.Fatalf("MaxConcurrency(explicit antigravity) = %d, want %d", got, orchestration.MaxLocalCLIConcurrency)
+	}
+	if got := backend.MaxConcurrency(orchestration.PlanRequest{ParentSessionID: id}); got != 0 {
+		t.Fatalf("MaxConcurrency(native parent) = %d, want 0 (uncapped)", got)
+	}
+	if got := backend.MaxConcurrency(orchestration.PlanRequest{ParentSessionID: agyParent.ID, Provider: string(runner.RuntimeNative)}); got != 0 {
+		t.Fatalf("MaxConcurrency(explicit native override) = %d, want 0 (uncapped)", got)
+	}
 }
