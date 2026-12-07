@@ -172,7 +172,7 @@ func isProtectedRelPath(rel string) bool {
 	if slash == "." || slash == "" {
 		return false
 	}
-	if isRoutineAttachmentSubpath(slash) {
+	if isRoutineAttachmentSubpath(slash) || isProjectHoxiScratchPath(rel) {
 		return false
 	}
 	if slash == "hoxi.json" || strings.HasSuffix(slash, "/hoxi.json") ||
@@ -192,6 +192,9 @@ func isProtectedRelPath(rel string) bool {
 func isProtectedWorktreePath(base, target string) bool {
 	cleanBase := filepath.Clean(strings.TrimSpace(base))
 	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	if isGlobalHoxiHomePath(cleanTarget) {
+		return true
+	}
 	if isWindowsDriveAbs(cleanBase) && isWindowsDriveAbs(cleanTarget) {
 		if rel, ok := windowsRelPath(cleanBase, cleanTarget); ok && isProtectedRelPath(rel) {
 			return true
@@ -201,7 +204,7 @@ func isProtectedWorktreePath(base, target string) bool {
 	}
 	realBase, okBase := resolvePathWithSymlinks(base, 0)
 	realTarget, okTarget := resolvePathWithSymlinks(target, 0)
-	if !okBase || !okTarget {
+	if !okBase || !okTarget || isGlobalHoxiHomePath(realTarget) {
 		return true
 	}
 	if isWindowsDriveAbs(realBase) && isWindowsDriveAbs(realTarget) {

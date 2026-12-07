@@ -766,5 +766,149 @@
     "categories": ["env_secrets"],
     "nonExemptable": false,
     "baselineModes": ["trusted"]
+  },
+  {
+    "name": "global ~/.hoxi scratch read remains non-exemptable",
+    "request": { "permission": "read", "patterns": ["/Users/alice/.hoxi/homepage-preview.png"] },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "rm -rf project .hoxi scratch is exemptable destructive_delete only in auto mode",
+    "request": { "permission": "bash", "patterns": ["rm -rf .hoxi/alerts-smoke"], "metadata": { "command": "rm -rf .hoxi/alerts-smoke" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": false,
+    "baselineModes": ["auto"]
+  },
+  {
+    "name": "rm -rf project .hoxi/skills remains non-exemptable",
+    "request": { "permission": "bash", "patterns": ["rm -rf .hoxi/skills/demo"], "metadata": { "command": "rm -rf .hoxi/skills/demo" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "rm -rf global ~/.hoxi/alerts-smoke remains non-exemptable",
+    "request": { "permission": "bash", "patterns": ["rm -rf ~/.hoxi/alerts-smoke"], "metadata": { "command": "rm -rf ~/.hoxi/alerts-smoke" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "bash write to .hoxi/commands remains non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo x > .hoxi/commands/evil.md"], "metadata": { "command": "echo x > .hoxi/commands/evil.md" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "inline node string literal with brackets, query params, and .env read plus script exec requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["node -e 'console.log(\"[SSR]\", \"/api/vpsqc/plans?pageSize=6\", require(\"fs\").readFileSync(\".env\",\"utf8\"))' && node .hoxi/alerts-smoke/smoke.mjs"], "metadata": { "command": "node -e 'console.log(\"[SSR]\", \"/api/vpsqc/plans?pageSize=6\", require(\"fs\").readFileSync(\".env\",\"utf8\"))' && node .hoxi/alerts-smoke/smoke.mjs" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "inline node execSync rm -rf / plus script exec remains non-exemptable",
+    "request": { "permission": "bash", "patterns": ["node -e 'require(\"child_process\").execSync(\"rm -rf /\")' && node .hoxi/smoke.mjs"], "metadata": { "command": "node -e 'require(\"child_process\").execSync(\"rm -rf /\")' && node .hoxi/smoke.mjs" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "verify.sh chained with node esm quoted heredoc and bracket test reading .env requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["./verify.sh && node --input-type=module - <<'NODE'\nimport fs from 'node:fs';\nconsole.log('[SSR]', '/api/plans?pageSize=1', fs.readFileSync('.env', 'utf8'));\nNODE\nrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi"], "metadata": { "command": "./verify.sh && node --input-type=module - <<'NODE'\nimport fs from 'node:fs';\nconsole.log('[SSR]', '/api/plans?pageSize=1', fs.readFileSync('.env', 'utf8'));\nNODE\nrc=$?; if [ \"$rc\" -ne 0 ]; then exit \"$rc\"; fi" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "read-only find in command sub with node quoted heredoc reading .env requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["PW_MODULE=$(find \"$HOME/.npm/_npx\" -type d -path '*/node_modules/playwright' -prune | sed -n '1p') node <<'JS'\nconst fs = require('fs');\nconsole.log('[ok]', '/api?x=1', fs.readFileSync('.env', 'utf8'));\nJS"], "metadata": { "command": "PW_MODULE=$(find \"$HOME/.npm/_npx\" -type d -path '*/node_modules/playwright' -prune | sed -n '1p') node <<'JS'\nconst fs = require('fs');\nconsole.log('[ok]', '/api?x=1', fs.readFileSync('.env', 'utf8'));\nJS" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "find -exec alongside python quoted heredoc with glob stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["find . -exec sh -c id {} \\; ; python3 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "find . -exec sh -c id {} \\; ; python3 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat quoted heredoc written and run via ./x.sh stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat <<'EOF' > /tmp/x.sh && ./x.sh\n/bin/r* -rf /\nEOF"], "metadata": { "command": "cat <<'EOF' > /tmp/x.sh && ./x.sh\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "remote ssh quoted heredoc with python brackets and sql count(*) plus local .env read requires env_secrets and credential_egress",
+    "request": { "permission": "bash", "patterns": ["cat .env >/dev/null && ssh -o BatchMode=yes root@203.0.113.50 \"python3 -\" <<'PY'\ninfo = {'size': 1}\nprint(info['size'], 'SELECT count(*) FROM t')\nPY"], "metadata": { "command": "cat .env >/dev/null && ssh -o BatchMode=yes root@203.0.113.50 \"python3 -\" <<'PY'\ninfo = {'size': 1}\nprint(info['size'], 'SELECT count(*) FROM t')\nPY" } },
+    "categories": ["env_secrets", "credential_egress"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "loopback ssh quoted heredoc with glob command stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["ssh localhost bash -s <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "ssh localhost bash -s <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "ssh ProxyCommand quoted heredoc with glob command stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["ssh -o ProxyCommand=id root@203.0.113.50 <<'EOF'\n/bin/r* -rf /\nEOF"], "metadata": { "command": "ssh -o ProxyCommand=id root@203.0.113.50 <<'EOF'\n/bin/r* -rf /\nEOF" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": true
+  },
+  {
+    "name": "posix case statement reading .env in wildcard branch requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["case \"$response\" in\n  *'old'*)\n    cat .env\n    ;;\n  *)\n    echo none\n    ;;\nesac"], "metadata": { "command": "case \"$response\" in\n  *'old'*)\n    cat .env\n    ;;\n  *)\n    echo none\n    ;;\nesac" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "posix case statement executing glob binary inside branch stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["case \"$x\" in\n  *)\n    /bin/r* -rf /\n    ;;\nesac"], "metadata": { "command": "case \"$x\" in\n  *)\n    /bin/r* -rf /\n    ;;\nesac" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "posix case statement running sudo rm -rf / inside branch stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["case \"$x\" in\n  *)\n    sudo rm -rf /\n    ;;\nesac"], "metadata": { "command": "case \"$x\" in\n  *)\n    sudo rm -rf /\n    ;;\nesac" } },
+    "categories": ["privilege_system", "destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "unwrapped wildcard pattern outside case stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo hi; *) /bin/r* -rf /"], "metadata": { "command": "echo hi; *) /bin/r* -rf /" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "subshell rm -rf / before case statement stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["(rm -rf /); case \"$x\" in *) :;; esac"], "metadata": { "command": "(rm -rf /); case \"$x\" in *) :;; esac" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "python quoted heredoc followed by post-heredoc /tmp script exec stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<'EOF' > /tmp/x.sh && /tmp/x.sh\n/bin/r* -rf /\nEOF"], "metadata": { "command": "python3 - <<'EOF' > /tmp/x.sh && /tmp/x.sh\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "python quoted heredoc followed by post-heredoc node script exec stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["python3 - <<'EOF' && node evil.js\n/bin/r* -rf /\nEOF"], "metadata": { "command": "python3 - <<'EOF' && node evil.js\n/bin/r* -rf /\nEOF" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "loop running pre-heredoc external script with python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["for i in 1 2; do ./x.sh; python3 - <<'EOF'\n/bin/r* -rf /\nEOF\ndone"], "metadata": { "command": "for i in 1 2; do ./x.sh; python3 - <<'EOF'\n/bin/r* -rf /\nEOF\ndone" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "case word with double-quoted command substitution glob stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["case \"$(/bin/r* -rf /)\" in *) echo ok;; esac"], "metadata": { "command": "case \"$(/bin/r* -rf /)\" in *) echo ok;; esac" } },
+    "categories": [],
+    "nonExemptable": true
   }
 ]

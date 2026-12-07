@@ -123,6 +123,10 @@ func destructiveScanForms(cmd string) []string {
 }
 
 func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
+	return destructiveScanFormsOpts(cmd, allowGrantable, true)
+}
+
+func destructiveScanFormsOpts(cmd string, allowGrantable, includeInlineLiterals bool) []string {
 	raw := strings.TrimSpace(unwrapSandboxCommand(cmd))
 	hadBenignHeredoc := false
 	if strings.Contains(raw, "<<") {
@@ -164,7 +168,7 @@ func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 	} else {
 		forms = append(forms, maskCommandDataArguments(baseCmd))
 	}
-	if !allowGrantable || hasShellExecutorSegment(baseCmd) {
+	if includeInlineLiterals && (!allowGrantable || hasShellExecutorSegment(baseCmd)) {
 		if extra := unmaskedInlineScriptLiterals(baseCmd); extra != "" {
 			forms = append(forms, extra)
 		}
@@ -179,7 +183,7 @@ func destructiveScanFormsWith(cmd string, allowGrantable bool) []string {
 		} else {
 			forms = append(forms, maskCommandDataArguments(maskedExp))
 		}
-		if !allowGrantable || hasShellExecutorSegment(maskedExp) {
+		if includeInlineLiterals && (!allowGrantable || hasShellExecutorSegment(maskedExp)) {
 			if extra := unmaskedInlineScriptLiterals(maskedExp); extra != "" {
 				forms = append(forms, extra)
 			}

@@ -144,3 +144,115 @@ func TestNativePatchWaitPinsTargetsAndRejectsBlanketGrant(t *testing.T) {
 		t.Fatal("unexpected patch audit summary")
 	}
 }
+
+func TestNativePatchTrustedTempAndProjectHoxiScratch(t *testing.T) {
+	base := t.TempDir()
+	primary := filepath.Join(base, "repo")
+	sibling := filepath.Join(base, "sibling")
+	isolated := filepath.Join(primary, ".hoxi", "worktrees", "topic")
+	for _, d := range []string{isolated, sibling} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewService(primary, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeTrusted})
+	svc.gate.waitLimit = 30 * time.Millisecond
+
+	local := SessionRecord{ID: "ses_patch_local_tmp", Runtime: string(RuntimeNative), ProjectDir: primary, WorktreePath: primary, SandboxMode: "local"}
+	iso := SessionRecord{ID: "ses_patch_iso_tmp", Runtime: string(RuntimeNative), ProjectDir: primary, WorktreePath: isolated, SandboxMode: "worktree"}
+	sandboxed := SessionRecord{ID: "ses_patch_sbx_tmp", Runtime: string(RuntimeNative), ProjectDir: primary, WorktreePath: primary, SandboxMode: "local", CommandSandbox: true}
+	for _, rec := range []SessionRecord{local, iso, sandboxed} {
+		if err := svc.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tmpDir := filepath.Join(os.TempDir(), fmt.Sprintf("hoxi-patch-trusted-%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(tmpDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+
+	tmpFile := filepath.Join(tmpDir, "SKILL.md")
+	tmpEnv := filepath.Join(tmpDir, ".env")
+	tmpGitCfg := filepath.Join(tmpDir, ".git", "config")
+	tmpHoxiCfg := filepath.Join(tmpDir, "hoxi.json")
+	tmpHoxiSkill := filepath.Join(tmpDir, ".hoxi", "skills", "demo", "SKILL.md")
+	tmpEscape := filepath.Join(tmpDir, "etc-link")
+	hasEtcLink := os.Symlink("/etc", tmpEscape) == nil
+	wsLink := filepath.Join(primary, "tmp-link")
+	hasWsLink := os.Symlink(tmpDir, wsLink) == nil
+
+	n := 0
+	check := func(rec SessionRecord, wantReason string, force bool, targets ...string) {
+		t.Helper()
+		n++
+		args, _ := json.Marshal(map[string]string{"patch": fmt.Sprintf("patch %d", n)})
+		realTargets := make([]string, 0, len(targets))
+		for _, p := range targets {
+			real, ok := resolvePathWithSymlinks(p, 0)
+			if !ok {
+				t.Fatalf("resolve failed: %s", p)
+			}
+			realTargets = append(realTargets, real)
+		}
+		err := svc.nativePermissionHook(rec, "msg_tmp")(context.Background(), NativePermissionRequest{
+			ToolName:         "apply_patch",
+			CallID:           fmt.Sprintf("call_%d", n),
+			Input:            args,
+			PatchBody:        fmt.Sprintf("patch %d", n),
+			PatchTargets:     targets,
+			PatchRealTargets: realTargets,
+			ForceAsk:         force,
+		})
+		if (err == nil) != (wantReason == "") {
+			t.Fatalf("targets %v (rec=%s force=%v): err=%v wantReason=%q", targets, rec.ID, force, err, wantReason)
+		}
+		if wantReason != "" {
+			rows := svc.audit.list(rec.ID, 1)
+			if len(rows) != 1 || rows[0].Category != wantReason {
+				t.Fatalf("targets %v: got audit %+v, want category %q", targets, rows, wantReason)
+			}
+		}
+	}
+
+	// Allowed: trusted local apply_patch to an unrelated OS temp directory and
+	// to project-local .hoxi scratch artifacts.
+	check(local, "", false, tmpFile)
+	check(local, "", false, filepath.Join(primary, ".hoxi", "alerts-smoke", "smoke.mjs"))
+	check(local, "", false, filepath.Join(primary, ".hoxi", "homepage-preview.png"))
+
+	// Rejected bypasses: project .hoxi protected/state subpaths still ask.
+	check(local, "patch_protected", false, filepath.Join(primary, ".hoxi", "skills", "evil", "SKILL.md"))
+	check(local, "patch_secret", false, filepath.Join(primary, ".hoxi", "commands", "run.md"))
+	check(local, "patch_secret", false, filepath.Join(primary, ".hoxi", "hooks", "pre.sh"))
+	check(local, "patch_secret", false, filepath.Join(primary, ".hoxi", "approval-policy.json"))
+
+	// Rejected bypasses: temp secrets, temp protected/git/hoxi files, symlinks,
+	// sibling repo mixed with temp, isolated/sandboxed sessions, ForceAsk,
+	// non-trusted modes, and explicit edit=ask overrides.
+	check(local, "patch_secret", false, tmpEnv)
+	check(local, "patch_protected", false, tmpGitCfg)
+	check(local, "patch_protected", false, tmpHoxiCfg)
+	check(local, "patch_protected", false, tmpHoxiSkill)
+	if hasEtcLink {
+		check(local, "patch_protected", false, filepath.Join(tmpEscape, "hosts"))
+	}
+	if hasWsLink {
+		check(local, "patch_external", false, filepath.Join(wsLink, "SKILL.md"))
+	}
+	check(local, "patch_external", false, tmpFile, filepath.Join(sibling, "src.go"))
+	check(iso, "patch_external", false, tmpFile)
+	check(sandboxed, "patch_external", false, tmpFile)
+	check(local, "patch_external", true, tmpFile)
+
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeTrusted, Edit: "ask"})
+	check(local, "patch_policy", false, tmpFile)
+
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeAuto})
+	check(local, "patch_external", false, tmpFile)
+
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeManual})
+	check(local, "patch_external", false, tmpFile)
+}

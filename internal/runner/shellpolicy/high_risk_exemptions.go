@@ -82,7 +82,7 @@ var (
 	// .envrc, Hoxi state/policy files, Hoxi control APIs, BASH_ENV injection.
 	exNonExemptableShellRe = regexp.MustCompile(`(?i)` + strings.Join([]string{
 		`[>|]\s*(?:/etc/|(?:\~|\$HOME|\$\{HOME\})/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/skills/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
+		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
 		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
 		envrcFilePattern,
 		`\.hoxi/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
@@ -353,7 +353,7 @@ func classifySecretReadPathLexical(acc *highRiskAccumulator, rawPath string) {
 		return
 	}
 	for _, frag := range exNonExemptableHoxiFragments {
-		if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(slash) {
+		if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(slash) && !(frag == "/.hoxi/" && isProjectHoxiScratchPath(rawPath)) {
 			acc.nonExemptable = true
 			return
 		}
@@ -430,11 +430,19 @@ func classifyBashHighRiskCommand(acc *highRiskAccumulator, cmd, worktree string)
 			classifyBashDeobForm(acc, deob)
 		}
 	}
-	for _, shellForm := range shellSyntaxScanForms(cmd, forms) {
+	shellForms := shellSyntaxScanForms(cmd)
+	seenShell := make(map[string]bool, len(shellForms))
+	for _, shellForm := range shellForms {
+		seenShell[shellForm] = true
 		if hasBraceObfuscatedRisk(shellForm) {
 			acc.nonExemptable = true
 		}
-		classifyBashSegments(acc, shellForm, worktree, 0)
+		classifyBashSegments(acc, shellForm, worktree, 0, true)
+	}
+	for _, form := range forms {
+		if !seenShell[form] {
+			classifyBashSegments(acc, form, worktree, 0, false)
+		}
 	}
 }
 
@@ -443,7 +451,7 @@ func classifyBashForm(acc *highRiskAccumulator, form, worktree string) {
 	if hasBraceObfuscatedRisk(form) {
 		acc.nonExemptable = true
 	}
-	classifyBashSegments(acc, form, worktree, 0)
+	classifyBashSegments(acc, form, worktree, 0, true)
 }
 
 func classifyBashFormText(acc *highRiskAccumulator, form string) {
@@ -525,19 +533,35 @@ func classifyBashDeobForm(acc *highRiskAccumulator, deob string) {
 	}
 }
 
-func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, depth int) {
+func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, depth int, checkSyntax bool) {
 	if depth > 4 {
 		return
 	}
 	joined := joinLineContinuations(command)
 	if spans, ok := findSubshellSpans(joined); ok && len(spans) > 0 {
+		var realSpans [][2]int
 		for _, sp := range spans {
-			classifyBashSegments(acc, joined[sp[0]+1:sp[1]], worktree, depth+1)
+			if isSubshellBoundary(joined, sp[0]) {
+				realSpans = append(realSpans, sp)
+			}
 		}
-		joined = eraseSubshells(joined)
+		if len(realSpans) > 0 {
+			for _, sp := range realSpans {
+				classifyBashSegments(acc, joined[sp[0]+1:sp[1]], worktree, depth+1, checkSyntax)
+			}
+			var b strings.Builder
+			prev := 0
+			for _, sp := range realSpans {
+				b.WriteString(joined[prev:sp[0]])
+				b.WriteByte(':')
+				prev = sp[1] + 1
+			}
+			b.WriteString(joined[prev:])
+			joined = b.String()
+		}
 	}
 	cwd := worktree
-	segments, _ := splitCommandChainWithPipes(joined)
+	segments := splitTrustedCommandSegments(joined)
 	for _, seg := range segments {
 		words := stripShellKeywords(shellWords(seg))
 		for len(words) > 0 && envVarAssignmentWordRe.MatchString(words[0]) {
@@ -550,7 +574,7 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 		if !ok || len(words) == 0 {
 			continue
 		}
-		if isGlobCommandWord(words[0]) {
+		if checkSyntax && isGlobCommandWord(words[0]) {
 			acc.nonExemptable = true
 			continue
 		}
@@ -574,7 +598,7 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 			if len(words) == 0 {
 				continue
 			}
-			if isGlobCommandWord(words[0]) {
+			if checkSyntax && isGlobCommandWord(words[0]) {
 				acc.nonExemptable = true
 				continue
 			}
@@ -597,15 +621,15 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 				acc.nonExemptable = true
 			}
 			if inner := extractShellCScriptArg(words[1:]); inner != "" {
-				classifyBashSegments(acc, inner, cwd, depth+1)
+				classifyBashSegments(acc, inner, cwd, depth+1, true)
 			}
 		case "su":
 			if inner := extractSuCScriptArg(words[1:]); inner != "" {
-				classifyBashSegments(acc, inner, cwd, depth+1)
+				classifyBashSegments(acc, inner, cwd, depth+1, true)
 			}
 		case "eval":
 			if len(words) > 1 {
-				classifyBashSegments(acc, strings.Join(words[1:], " "), cwd, depth+1)
+				classifyBashSegments(acc, strings.Join(words[1:], " "), cwd, depth+1, true)
 			}
 		case "ssh", "scp":
 			if hasTrustedUnsafeSSHExecOpt(words[1:]) {
@@ -679,7 +703,7 @@ func isNonExemptableDestructiveTarget(tok, cwd string) bool {
 			return true
 		}
 		for _, frag := range exNonExemptableHoxiFragments {
-			if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(stripped) {
+			if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(stripped) && !(frag == "/.hoxi/" && isProjectHoxiScratchPath(raw)) {
 				return true
 			}
 		}

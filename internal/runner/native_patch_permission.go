@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/hoxiai/hoxi/internal/runner/shellpolicy"
 )
@@ -14,6 +15,16 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 	if req.PatchBody == "" || len(req.PatchTargets) == 0 || len(req.PatchRealTargets) != len(req.PatchTargets) || rec.WorktreePath == "" {
 		return fmt.Errorf("apply_patch has no verified patch body or workspace targets")
 	}
+	pol := s.ApprovalPolicy()
+	realWorktree, _ := resolvePathWithSymlinks(rec.WorktreePath, 0)
+	tempWorktreeParent := ""
+	if realWorktree != "" {
+		if parent := filepath.Dir(realWorktree); isTempPathArg(parent) {
+			tempWorktreeParent = parent
+		}
+	}
+	allowTrustedTemp := pol.Mode == ApprovalModeTrusted &&
+		!isIsolatedSessionRecord(rec) && !rec.HasPathScope() && !rec.CommandSandbox && !req.ForceAsk
 	_, roots, grantedWriteRoots := s.sessionWorkspaceRootsWithGrants(rec)
 	var external, protected, secret, policy string
 	grantableProtected := true
@@ -37,15 +48,38 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 			_, inside := relWithinBase(realRoot, real)
 			inRoot = ok && inside
 		}
+		lexUnderRoot := false
 		if !inRoot {
+			for _, candidateRoot := range roots {
+				if _, okLex := relWithinBase(candidateRoot, target); okLex {
+					lexUnderRoot = true
+					break
+				}
+				if resolvedRoot, okR := resolvePathWithSymlinks(candidateRoot, 0); okR {
+					if _, okLex := relWithinBase(resolvedRoot, target); okLex {
+						lexUnderRoot = true
+						break
+					}
+				}
+			}
+		}
+		isTrustedTemp := !inRoot && !lexUnderRoot && allowTrustedTemp &&
+			!strings.ContainsAny(target, "*?") && !strings.ContainsAny(real, "*?") &&
+			isTempPathArg(target) && isTempPathArg(real) &&
+			(tempWorktreeParent == "" || !pathWithin(tempWorktreeParent, real))
+		if !inRoot && !isTrustedTemp {
 			external = target
-		} else if _, viaGrant := matchSessionRoot(grantedWriteRoots, real); viaGrant {
-			usedGrantedSibling = true
+		} else if inRoot {
+			if _, viaGrant := matchSessionRoot(grantedWriteRoots, real); viaGrant {
+				usedGrantedSibling = true
+			}
 		}
 		switch {
 		case isSecretFilePath(target) || isSecretFilePath(real):
 			secret = target
-		case isSensitiveExternalPath(target) || isSensitiveExternalPath(real) || (inRoot && isProtectedWorktreePath(root, target)):
+		case isSensitiveExternalPath(target) || isSensitiveExternalPath(real) ||
+			(inRoot && isProtectedWorktreePath(root, target)) ||
+			(isTrustedTemp && (isProtectedRelPath(target) || isProtectedRelPath(real))):
 			protected = target
 			grantableProtected = grantableProtected && inRoot && isProtectedWorktreePath(root, target) && !isSensitiveExternalReadPath(real)
 		case inRoot:
@@ -54,9 +88,12 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 			} else if _, okLex := relWithinBase(root, target); okLex && !s.policyApprovesRootEdit(root, target) {
 				policy = target
 			}
+		case isTrustedTemp:
+			if !s.policyApprovesRootEdit(filepath.Dir(real), real) {
+				policy = target
+			}
 		}
 	}
-	pol := s.ApprovalPolicy()
 	exemptsPatchRemove := pol.ExemptsHighRisk(shellpolicy.HighRiskExemptionDestructiveDelete)
 	usedExemptionRemove := false
 	reason, blocked := "", ""

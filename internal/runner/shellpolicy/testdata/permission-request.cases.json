@@ -207,5 +207,20 @@
   {"name": "sqlite3 read-only SELECT with table.key is non-destructive", "destructive": false, "request": {"permission": "bash", "metadata": {"command": "sqlite3 data/app.db \"SELECT a.key FROM apps a WHERE a.status != 'shutdown'\""}}},
   {"name": "sqlite3 readfile(.env) remains destructive", "destructive": true, "reason": "secret_read", "request": {"permission": "bash", "metadata": {"command": "sqlite3 data/app.db \"SELECT readfile('.env')\""}}},
   {"name": "go test on http/authorization path is non-destructive", "destructive": false, "request": {"permission": "bash", "metadata": {"command": "go test ./internal/http/authorization/..."}}},
-  {"name": "curl with quoted ampersand before Authorization header remains secret_read", "destructive": false, "reason": "secret_read", "request": {"permission": "bash", "metadata": {"command": "curl \"https://example.com?a=1&b=2\" -H \"Authorization: Bearer tok\""}}}
+  {"name": "curl with quoted ampersand before Authorization header remains secret_read", "destructive": false, "reason": "secret_read", "request": {"permission": "bash", "metadata": {"command": "curl \"https://example.com?a=1&b=2\" -H \"Authorization: Bearer tok\""}}},
+  {"name": "read project .hoxi scratch preview png stays routine", "destructive": false, "request": {"permission": "read", "patterns": ["/repo/.hoxi/homepage-preview.png"]}},
+  {"name": "write project .hoxi scratch smoke script stays routine", "destructive": false, "request": {"permission": "write", "patterns": ["/repo/.hoxi/alerts-smoke/smoke.mjs"]}},
+  {"name": "read project .hoxi scratch inside isolated worktree stays routine", "destructive": false, "request": {"permission": "read", "patterns": ["/repo/.hoxi/worktrees/ses_1/.hoxi/alerts-smoke/smoke.mjs"]}},
+  {"name": "read global user ~/.hoxi scratch remains destructive", "destructive": true, "reason": "secret_read", "request": {"permission": "read", "patterns": ["/Users/alice/.hoxi/smoke.mjs"]}},
+  {"name": "write global user ~/.hoxi scratch remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/Users/alice/.hoxi/smoke.mjs"]}},
+  {"name": "write project .hoxi/commands remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/repo/.hoxi/commands/run.md"]}},
+  {"name": "write project .hoxi/agents remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/repo/.hoxi/agents/helper.md"]}},
+  {"name": "write project .hoxi/hooks remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/repo/.hoxi/hooks/pre.sh"]}},
+  {"name": "read project .hoxi/approval-policy.json remains destructive", "destructive": true, "reason": "secret_read", "request": {"permission": "read", "patterns": ["/repo/.hoxi/approval-policy.json"]}},
+  {"name": "read project .hoxi scratch nested .env remains destructive", "destructive": true, "reason": "secret_read", "request": {"permission": "read", "patterns": ["/repo/.hoxi/alerts-smoke/.env"]}},
+  {"name": "write project .hoxi traversal into .git/config remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/repo/.hoxi/../.git/config"]}},
+  {"name": "write parent traversal ../.hoxi/foo remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["../.hoxi/foo.txt"]}},
+  {"name": "read .ssh disguised worktree .hoxi scratch remains destructive", "destructive": true, "reason": "secret_read", "request": {"permission": "read", "patterns": ["/Users/alice/.ssh/.hoxi/worktrees/ses_1/.hoxi/smoke.mjs"]}},
+  {"name": "bash write to .hoxi/commands/evil.md remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/commands/evil.md"}}},
+  {"name": "bash write to .hoxi/hooks/pre.sh remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/hooks/pre.sh"}}}
 ]

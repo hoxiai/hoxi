@@ -29,7 +29,7 @@ var (
 		"sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh",
 		"eval", "exec", "source", ".", "xargs", "sandbox-exec", "osascript",
 		"sudo", "doas", "su", "ssh", "parallel", "pwsh", "powershell",
-		"watch", "script", "env", "find",
+		"watch", "script", "env",
 		"function", "coproc", "builtin", "trap", "alias", "case", "select",
 		"awk", "gawk", "mawk", "nawk", "make", "gmake",
 		"expect", "tclsh", "wish", "crontab", "at", "batch", "screen", "tmux",
@@ -43,9 +43,10 @@ var (
 )
 
 type nonShellHeredocChunk struct {
-	header   string
-	rawLines []string
-	strip    bool
+	header     string
+	rawLines   []string
+	ownerStart int
+	strip      bool
 }
 
 type quotedHeredocLineScan struct {
@@ -56,24 +57,33 @@ type quotedHeredocLineScan struct {
 	hasToken     bool
 }
 
-// shellSyntaxScanForms returns scan forms with quoted non-shell heredoc bodies
-// removed before line-continuation joining and process-substitution extraction.
-func shellSyntaxScanForms(cmd string, contentForms []string) []string {
+const (
+	heredocOwnerNone = iota
+	heredocOwnerDirect
+	heredocOwnerSSH
+	heredocOwnerFile
+)
+
+// shellSyntaxScanForms returns command-level scan forms with quoted non-shell
+// heredoc bodies removed before line-continuation joining and
+// process-substitution extraction, without inline-script data literals.
+func shellSyntaxScanForms(cmd string) []string {
 	raw := strings.TrimSpace(unwrapSandboxCommand(cmd))
+	baseForms := shellCommandScanForms(cmd)
 	if !strings.Contains(raw, "<<") {
-		return contentForms
+		return baseForms
 	}
 	if stripped, ok := stripNonShellQuotedHeredocs(raw); ok {
-		return destructiveScanForms(stripped)
+		return shellCommandScanForms(stripped)
 	}
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	if outer, ok := stripLiteralHeredocsWith(norm, true); ok && outer != norm {
-		out := make([]string, 0, len(contentForms)+2)
-		out = append(out, contentForms...)
-		out = append(out, destructiveScanForms(outer)...)
+		out := make([]string, 0, len(baseForms)+2)
+		out = append(out, baseForms...)
+		out = append(out, shellCommandScanForms(outer)...)
 		return out
 	}
-	return contentForms
+	return baseForms
 }
 
 // stripNonShellQuotedHeredocs strips top-level quoted heredoc bodies whose
@@ -90,7 +100,7 @@ func stripNonShellQuotedHeredocs(s string) (string, bool) {
 	lines := strings.Split(norm, "\n")
 	chunks := make([]nonShellHeredocChunk, 0, len(lines))
 	state := &heredocScan{}
-	anyStrip := false
+	anyStrip, hasFileHeredoc, hasSSHHeredoc := false, false, false
 	prevLineCont := false
 	prevDanglingPipe := false
 	for i := 0; i < len(lines); i++ {
@@ -128,17 +138,26 @@ func stripNonShellQuotedHeredocs(s string) (string, bool) {
 		if !found {
 			return s, false
 		}
-		allowed := m.quoted && nonShellQuotedHeredocOwner(taken.line, m.outPos, prevDanglingPipe)
+		owner, ownerStart := heredocOwnerNone, 0
+		if m.quoted {
+			owner, ownerStart = nonShellQuotedHeredocOwner(taken.line, m.outPos, prevDanglingPipe)
+		}
 		prevLineCont = false
 		prevDanglingPipe = taken.endsWithPipe
-		if !allowed {
+		if owner == heredocOwnerNone {
 			chunks = append(chunks, nonShellHeredocChunk{rawLines: rawLines})
 			continue
 		}
+		if owner == heredocOwnerFile {
+			hasFileHeredoc = true
+		} else if owner == heredocOwnerSSH {
+			hasSSHHeredoc = true
+		}
 		chunks = append(chunks, nonShellHeredocChunk{
-			header:   taken.line,
-			rawLines: rawLines,
-			strip:    true,
+			header:     taken.line,
+			rawLines:   rawLines,
+			ownerStart: ownerStart,
+			strip:      true,
 		})
 		anyStrip = true
 	}
@@ -146,17 +165,35 @@ func stripNonShellQuotedHeredocs(s string) (string, bool) {
 		return s, false
 	}
 	cand := make([]string, 0, len(lines))
+	firstStripOffset := -1
+	offset := 0
 	for _, ch := range chunks {
 		if ch.strip {
+			if firstStripOffset < 0 {
+				firstStripOffset = offset + ch.ownerStart
+			}
 			cand = append(cand, ch.header)
+			offset += len(ch.header) + 1
 		} else {
 			cand = append(cand, ch.rawLines...)
+			for _, rl := range ch.rawLines {
+				offset += len(rl) + 1
+			}
 		}
 	}
-	if hasPossibleShellExecutor(strings.Join(cand, "\n"), 0) {
+	joined := strings.Join(cand, "\n")
+	allowSafeSSH := !hasFileHeredoc && hasSSHHeredoc
+	if !hasFileHeredoc && firstStripOffset > 0 && !hasShellLoopKeyword(joined) {
+		if hasPossibleShellExecutorWith(joined[:firstStripOffset], 0, true, false) ||
+			hasPossibleShellExecutorWith(joined[firstStripOffset:], 0, false, allowSafeSSH) {
+			return s, false
+		}
+		return joined, true
+	}
+	if hasPossibleShellExecutorWith(joined, 0, false, allowSafeSSH) {
 		return s, false
 	}
-	return strings.Join(cand, "\n"), true
+	return joined, true
 }
 
 func scanQuotedHeredocLine(rawLine string, st *heredocScan) (quotedHeredocLineScan, bool) {
@@ -316,7 +353,7 @@ func scanQuotedHeredocLine(rawLine string, st *heredocScan) (quotedHeredocLineSc
 	}, true
 }
 
-func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) bool {
+func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) (int, int) {
 	var quote byte
 	parenDepth := 0
 	segStart := 0
@@ -324,6 +361,7 @@ func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) bo
 	lastOpBinary := false
 	ownerFound := false
 	ownerSeg := ""
+	ownerSegStart := 0
 	ownerPipedIn := false
 	ownerPipedOut := false
 	endIdx := len(line)
@@ -365,7 +403,7 @@ func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) bo
 		}
 		if parenDepth > 0 {
 			if i == outPos {
-				return false
+				return heredocOwnerNone, 0
 			}
 			continue
 		}
@@ -391,6 +429,7 @@ func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) bo
 			if !ownerFound && outPos >= segStart && outPos <= i {
 				ownerFound = true
 				ownerSeg = line[segStart:i]
+				ownerSegStart = segStart
 				ownerPipedIn = pipedIn
 				ownerPipedOut = nextPipe
 			}
@@ -401,31 +440,41 @@ func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) bo
 		}
 	}
 	if quote != 0 || parenDepth != 0 {
-		return false
+		return heredocOwnerNone, 0
 	}
 	if lastOpBinary && strings.TrimSpace(line[segStart:endIdx]) == "" {
-		return false
+		return heredocOwnerNone, 0
 	}
 	if !ownerFound && outPos >= segStart && outPos <= endIdx {
 		ownerFound = true
 		ownerSeg = line[segStart:endIdx]
+		ownerSegStart = segStart
 		ownerPipedIn = pipedIn
 		ownerPipedOut = false
 	}
 	if !ownerFound {
-		return false
+		return heredocOwnerNone, 0
 	}
-	return classifyNonShellHeredocSegment(ownerSeg, ownerPipedIn, ownerPipedOut)
+	return classifyNonShellHeredocSegment(ownerSeg, ownerPipedIn, ownerPipedOut), ownerSegStart
 }
 
-func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) bool {
+func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) int {
 	seg := strings.TrimSpace(rawSeg)
 	if seg == "" || pipedIn {
-		return false
+		return heredocOwnerNone
+	}
+	if strings.Contains(seg, "$(") {
+		unpacked := extractProcessSubstitutions(seg)
+		if unpacked == seg || hasUnquotedCommandOrProcSub(unpacked) {
+			return heredocOwnerNone
+		}
+		if nl := strings.IndexByte(unpacked, '\n'); nl >= 0 {
+			seg = strings.TrimSpace(unpacked[:nl])
+		}
 	}
 	spans := scanShellWordSpans(seg)
 	if len(spans) == 0 {
-		return false
+		return heredocOwnerNone
 	}
 	idx := 0
 	for idx < len(spans) {
@@ -438,12 +487,12 @@ func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) bool 
 	}
 	for idx < len(spans) && envVarAssignmentWordRe.MatchString(seg[spans[idx].start:spans[idx].end]) {
 		if isUnsafeExecEnvAssignment(spans[idx].word) {
-			return false
+			return heredocOwnerNone
 		}
 		idx++
 	}
 	if idx >= len(spans) {
-		return false
+		return heredocOwnerNone
 	}
 	words := make([]string, len(spans)-idx)
 	for k := idx; k < len(spans); k++ {
@@ -451,28 +500,31 @@ func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) bool 
 	}
 	rem, consumed, lookupOnly, ok := unwrapSafeExecPrefixes(words)
 	if !ok || lookupOnly || len(rem) == 0 {
-		return false
+		return heredocOwnerNone
 	}
 	for k := idx; k < idx+consumed; k++ {
 		rt := seg[spans[k].start:spans[k].end]
 		if !envVarAssignmentWordRe.MatchString(rt) && strings.ContainsAny(rt, "'\"\\<>$`*?[{()|&;") {
-			return false
+			return heredocOwnerNone
 		}
 	}
 	cmdIdx := idx + consumed
 	rawCmd := seg[spans[cmdIdx].start:spans[cmdIdx].end]
 	if strings.ContainsAny(rawCmd, "'\"\\<>$`*?[{()|&;") || isNonSystemPathExecutable(spans[cmdIdx].word) {
-		return false
+		return heredocOwnerNone
 	}
 	base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(spans[cmdIdx].word)))
 	_, isInline := inlineScriptTool(base)
 	if isInline || nonShellHeredocTools[base] {
-		return true
+		return heredocOwnerDirect
 	}
-	if (base == "cat" || base == "tee") && !pipedIn && !pipedOut {
-		return true
+	if base == "ssh" && !pipedOut && isSafeQuotedHeredocSSHWords(rem) {
+		return heredocOwnerSSH
 	}
-	return false
+	if (base == "cat" || base == "tee") && !pipedOut {
+		return heredocOwnerFile
+	}
+	return heredocOwnerNone
 }
 
 func isUnsafeExecEnvAssignment(word string) bool {
@@ -640,6 +692,10 @@ func hasUnquotedChar(s string, target byte) bool {
 }
 
 func hasPossibleShellExecutor(s string, depth int) bool {
+	return hasPossibleShellExecutorWith(s, depth, false, false)
+}
+
+func hasPossibleShellExecutorWith(s string, depth int, allowExternalExec, allowSafeSSH bool) bool {
 	if depth > 4 || hasUnquotedBacktick(s) {
 		return true
 	}
@@ -660,7 +716,7 @@ func hasPossibleShellExecutor(s string, depth int) bool {
 				(strings.TrimSpace(joined[sp[0]+1:sp[1]]) == "" && (sp[0] == 0 || joined[sp[0]-1] != '=')) {
 				return true
 			}
-			if hasPossibleShellExecutor(joined[sp[0]+1:sp[1]], depth+1) {
+			if hasPossibleShellExecutorWith(joined[sp[0]+1:sp[1]], depth+1, allowExternalExec, allowSafeSSH) {
 				return true
 			}
 		}
@@ -689,17 +745,29 @@ func hasPossibleShellExecutor(s string, depth int) bool {
 		}
 		unwrapped, _, lookupOnly, unwrapOK := unwrapSafeExecPrefixes(words)
 		if !unwrapOK {
+			if allowExternalExec && isNonSystemPathExecutable(words[0]) && !strings.ContainsAny(words[0], "$*?[{(`\\") {
+				continue
+			}
 			return true
 		}
 		if lookupOnly || len(unwrapped) == 0 {
 			continue
 		}
 		words = unwrapped
-		if strings.ContainsAny(words[0], "$*?[{(`\\") {
+		if words[0] != "[" && words[0] != "[[" && strings.ContainsAny(words[0], "$*?[{(`\\") {
 			return true
 		}
 		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
-		if possibleShellExecutors[base] || isNonSystemPathExecutable(words[0]) {
+		if base == "find" {
+			if isUnsafeFindHeredocArgs(words[1:]) {
+				return true
+			}
+			continue
+		}
+		if base == "ssh" && allowSafeSSH && !pipedIn[i] && isSafeQuotedHeredocSSHWords(words) {
+			continue
+		}
+		if possibleShellExecutors[base] || (!allowExternalExec && isNonSystemPathExecutable(words[0])) {
 			return true
 		}
 		if envDeclBuiltins[base] {
@@ -714,60 +782,9 @@ func hasPossibleShellExecutor(s string, depth int) bool {
 		}
 		_, isInline := inlineScriptTool(base)
 		if (isInline || trustedScriptRunners[base] || base == "nodejs" || base == "rscript") &&
-			(pipedIn[i] || hasUnquotedChar(seg, '<') || isPossibleScriptFileExec(base, words[1:])) {
+			(pipedIn[i] || hasUnquotedChar(seg, '<') || (!allowExternalExec && isPossibleScriptFileExec(base, words[1:]))) {
 			return true
 		}
-	}
-	return false
-}
-
-func hasGitConfigExecFlag(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" || !strings.HasPrefix(a, "-") {
-			return false
-		}
-		if a == "-c" || strings.HasPrefix(a, "-c") ||
-			a == "--config-env" || strings.HasPrefix(a, "--config-env=") ||
-			a == "--exec-path" || strings.HasPrefix(a, "--exec-path=") {
-			return true
-		}
-		if a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" || a == "--super-prefix" {
-			i++
-		}
-	}
-	return false
-}
-
-func isPossibleScriptFileExec(base string, args []string) bool {
-	family, isInline := inlineScriptTool(base)
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if devNullWordRe.MatchString(a) || dupStreamWordRe.MatchString(a) {
-			continue
-		}
-		if redirectWordRe.MatchString(a) {
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, ">") || strings.HasPrefix(a, "1>") || strings.HasPrefix(a, "2>") || strings.HasPrefix(a, "&>") {
-			continue
-		}
-		if a == "-v" || a == "-V" || a == "--version" || a == "-h" || a == "--help" {
-			continue
-		}
-		if a == "-" {
-			return false
-		}
-		if isInline && (family == "node" || family == "python" || family == "python3") {
-			if _, _, attached := attachedInlineCode(family, a); attached || unattendedInlineFlag(family, a) {
-				return false
-			}
-			if (family == "node" && inlineSafeNodeFlags[a]) || (family != "node" && inlineSafePyFlags[a]) {
-				continue
-			}
-		}
-		return true
 	}
 	return false
 }

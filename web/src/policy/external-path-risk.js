@@ -2,6 +2,21 @@
 // and OpenCode tool wrappers. Mirrors internal/runner/external_path_risk.go and
 // the path predicates in internal/runner/approval_decision.go.
 import { unwrapCommandPrefixes } from "./command-wrappers.js";
+import {
+  PROTECTED_PATH_SEGMENTS,
+  SENSITIVE_BASENAMES,
+  SENSITIVE_ENV_BASENAME_RE,
+  SENSITIVE_KEY_BASENAME_RE,
+  SENSITIVE_PATH_FRAGMENTS,
+  SENSITIVE_PATH_PREFIXES,
+  SENSITIVE_WINDOWS_STARTUP_FRAGMENT,
+  SENSITIVE_WINDOWS_SYSTEM_PATH_RE,
+  isGlobalHoxiHomePath,
+  isProjectHoxiScratchPath,
+  stripWorktreePrefix,
+} from "./hoxi-path-risk.js";
+
+export { isGlobalHoxiHomePath, isProjectHoxiScratchPath, stripWorktreePrefix };
 
 export const READ_PERMISSIONS = new Set(["read", "glob", "grep", "list", "lsp", "todoread"]);
 
@@ -11,34 +26,6 @@ export const EDIT_PERMISSIONS = new Set([
   "multi_replace_file_content", "sed_file",
 ]);
 
-const PROTECTED_PATH_SEGMENTS = new Set([".git", ".agents", ".opencode", ".claude", ".hoxi", ".envrc"]);
-
-// Shell/credential dotfiles and OS-level execution hooks are the only
-// cross-directory targets that stay manual: everything else outside the
-// session directory (sibling workspace folders, SDK caches) is routine.
-const SENSITIVE_BASENAMES = new Set([
-  ".zshrc", ".zshenv", ".zprofile", ".zlogin",
-  ".bashrc", ".bash_profile", ".bash_login", ".profile",
-  ".gitconfig", ".git-credentials", ".netrc", ".npmrc",
-  ".pypirc", ".curlrc", ".wgetrc", ".envrc", "authorized_keys",
-  "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".credentials.json", ".claude.json",
-  "oauth_creds.json", "jetski-standalone-oauth-token",
-]);
-
-const SENSITIVE_PATH_PREFIXES = ["/etc/", "/private/etc/", "/root/", "/var/root/", "/private/var/root/"];
-const SENSITIVE_WINDOWS_SYSTEM_PATH_RE = /^[a-z]:\/windows\/(?:$|system32\/|syswow64\/|sysnative\/)/i;
-const SENSITIVE_WINDOWS_STARTUP_FRAGMENT = "/appdata/roaming/microsoft/windows/start menu/programs/startup/";
-
-const SENSITIVE_PATH_FRAGMENTS = [
-  "/.config/opencode/", "/.local/share/opencode/", "/.config/hoxi/", "/.config/claude/", "/.config/gh/", "/.config/gcloud/",
-  "/.codex/", "/.hoxi/", "/.claude/", "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.docker/", "/.azure/",
-  "/library/keychains/", "/library/launchagents/", "/library/launchdaemons/", "/library/startupitems/",
-];
-
-const SENSITIVE_ENV_BASENAME_RE =
-  /^\.en(?:v(?:\.(?:local|prod(?:uction)?|dev(?:elopment)?|stag(?:e|ing)|test(?:ing)?|ci|preview|secret\w*|key\w*|private\w*|bak|backup)(?:\.local)?)?|\?|\*)$/i;
-const SENSITIVE_KEY_BASENAME_RE = /\.(?:pem|key|p12|pfx)$/i;
-
 const CLAUDE_SKILL_CREDENTIAL_NAMES = new Set(["auth.json", "credentials.json", "token.json", "tokens.json", "secrets.json", "oauth.json"]);
 const CLAUDE_SKILL_SHELL_READ_TOOLS = new Set(["cat", "head", "tail", "grep", "rg", "sed", "awk", "jq", "diff", "cmp", "stat", "file", "ls", "find", "wc", "nl", "cut"]);
 const CLAUDE_SKILL_READ_TOOL_DIRS = new Set(["/usr/local/go/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
@@ -46,7 +33,9 @@ const CLAUDE_SKILL_READ_TOOL_DIRS = new Set(["/usr/local/go/bin", "/usr/local/bi
 function isRoutineHoxiSubpath(slash) {
   return (
     slash.includes("/.hoxi/skills/") || slash.includes("/.hoxi/attachments/") || slash.includes("/.agents/skills/") ||
-    slash.startsWith(".hoxi/skills/") || slash.startsWith(".hoxi/attachments/") || slash.startsWith(".agents/skills/")
+    slash.includes("/.hoxi/work/packages/") || slash.includes("/.hoxi/work/runtimes/") ||
+    slash.startsWith(".hoxi/skills/") || slash.startsWith(".hoxi/attachments/") || slash.startsWith(".agents/skills/") ||
+    slash.startsWith(".hoxi/work/packages/") || slash.startsWith(".hoxi/work/runtimes/")
   );
 }
 
@@ -190,25 +179,9 @@ export function isSecretPath(rawPath) {
   if (!slash) return false;
   const base = slash.slice(slash.lastIndexOf("/") + 1);
   if (SENSITIVE_BASENAMES.has(base) || SENSITIVE_ENV_BASENAME_RE.test(base) || SENSITIVE_KEY_BASENAME_RE.test(base)) return true;
-  if (isRoutineHoxiSubpath(slash)) return false;
+  if (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(rawPath)) return false;
   const normalized = slash.replace(/^\/+/, "");
   return SENSITIVE_PATH_FRAGMENTS.some((p) => `/${normalized}/`.includes(p));
-}
-
-export function stripWorktreePrefix(slash) {
-  const marker = "/.hoxi/worktrees/";
-  const idx = slash.lastIndexOf(marker);
-  if (idx !== -1) {
-    const rest = slash.slice(idx + marker.length);
-    const nextSlash = rest.indexOf("/");
-    return nextSlash === -1 ? "" : rest.slice(nextSlash + 1);
-  }
-  if (slash.startsWith(".hoxi/worktrees/")) {
-    const rest = slash.slice(".hoxi/worktrees/".length);
-    const nextSlash = rest.indexOf("/");
-    return nextSlash === -1 ? "" : rest.slice(nextSlash + 1);
-  }
-  return slash;
 }
 
 export function isSensitiveExternalPath(rawPath) {
@@ -234,7 +207,7 @@ function isSensitiveExternalPathWith(rawPath, checkProtected) {
     const slashDir = slash === "/" ? "/" : `${slash}/`;
     const base = slash.slice(slash.lastIndexOf("/") + 1);
     if (SENSITIVE_BASENAMES.has(base) || SENSITIVE_ENV_BASENAME_RE.test(base) || SENSITIVE_KEY_BASENAME_RE.test(base)) return true;
-    if (isRoutineHoxiSubpath(slash)) continue;
+    if (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(cand)) continue;
     if (checkProtected && isProtectedPath(cand)) return true;
     if (SENSITIVE_PATH_PREFIXES.some((p) => slashDir.startsWith(p))) return true;
     if (SENSITIVE_WINDOWS_SYSTEM_PATH_RE.test(slashDir) || slashDir.includes(SENSITIVE_WINDOWS_STARTUP_FRAGMENT)) return true;
@@ -252,6 +225,8 @@ export function isProtectedPath(rawPath) {
   if (slash.includes("/.hoxi/attachments/") || slash.startsWith(".hoxi/attachments/")) {
     return false;
   }
+  if (isGlobalHoxiHomePath(rawPath)) return true;
+  if (isProjectHoxiScratchPath(rawPath)) return false;
   if (
     slash === "hoxi.json" ||
     slash.endsWith("/hoxi.json") ||
@@ -272,7 +247,7 @@ export function isProtectedShellReadPath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) return false;
   if (isClaudeSkillReadPath(rawPath)) return false;
   const slash = stripWorktreePrefix(rawPath.trim().replaceAll("\\", "/").toLowerCase());
-  return isRoutineHoxiSubpath(slash) ? false : isProtectedPath(rawPath);
+  return (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(rawPath)) ? false : isProtectedPath(rawPath);
 }
 
 const TOOL_ARG_PATH_KEYS = [

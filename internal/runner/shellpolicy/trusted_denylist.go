@@ -104,7 +104,7 @@ func isTrustedHighRiskCommand(cmd, worktree string) bool {
 			return true
 		}
 	}
-	for _, shellForm := range shellSyntaxScanForms(cmd, forms) {
+	for _, shellForm := range shellSyntaxScanForms(cmd) {
 		if hasTrustedHighRiskSegments(shellForm, worktree, 0) || hasBraceObfuscatedRisk(shellForm) {
 			return true
 		}
@@ -227,15 +227,31 @@ func hasTrustedHighRiskSegments(command, worktree string, depth int) bool {
 	}
 	joined := joinLineContinuations(command)
 	if spans, ok := findSubshellSpans(joined); ok && len(spans) > 0 {
+		var realSpans [][2]int
 		for _, sp := range spans {
-			if hasTrustedHighRiskSegments(joined[sp[0]+1:sp[1]], worktree, depth+1) {
-				return true
+			if isSubshellBoundary(joined, sp[0]) {
+				realSpans = append(realSpans, sp)
 			}
 		}
-		joined = eraseSubshells(joined)
+		if len(realSpans) > 0 {
+			for _, sp := range realSpans {
+				if hasTrustedHighRiskSegments(joined[sp[0]+1:sp[1]], worktree, depth+1) {
+					return true
+				}
+			}
+			var b strings.Builder
+			prev := 0
+			for _, sp := range realSpans {
+				b.WriteString(joined[prev:sp[0]])
+				b.WriteByte(':')
+				prev = sp[1] + 1
+			}
+			b.WriteString(joined[prev:])
+			joined = b.String()
+		}
 	}
 	cwd := worktree
-	segments, _ := splitCommandChainWithPipes(joined)
+	segments := splitTrustedCommandSegments(joined)
 	for _, seg := range segments {
 		words := stripShellKeywords(shellWords(seg))
 		for len(words) > 0 && envVarAssignmentWordRe.MatchString(words[0]) {

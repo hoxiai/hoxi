@@ -7,20 +7,22 @@ import {
   EDIT_PERMISSIONS, OWN_SESSION_EDIT_TOOLS, OWN_SESSION_READ_TOOLS, READ_PERMISSIONS,
   externalDirectoryTargets, extractToolArgPaths, hasNonCanonicalClaudeSkillPath, hasRiskySearchSelector,
   hasUnsafeClaudeSkillShellAccess, isAttributionPreferenceReadRequest, isAttributionPreferenceTarget,
-  isClaudeSkillReadPath, isClaudeSkillReadRequest, isOwnSessionRecordRead, isProtectedPath,
-  isReadOnlyTaskStatusRequest, isSecretPath, isSensitiveExternalPath, isSensitiveExternalReadPath,
+  isClaudeSkillReadPath, isClaudeSkillReadRequest, isOwnSessionRecordRead, isProjectHoxiScratchPath,
+  isProtectedPath, isReadOnlyTaskStatusRequest, isSecretPath, isSensitiveExternalPath,
+  isSensitiveExternalReadPath, stripWorktreePrefix,
 } from "./external-path-risk.js";
 import { hasProtectedGitOutput } from "./git-output.js";
 import {
   ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN, commandCandidates,
   hasMutatingHoxiScheduleCommand, isDestructivePermissionRequest, normalizeAbsoluteTool,
-  shellWords, splitCommandChain, splitCommandChainWithPipes, unwrapSandboxCommand,
+  shellWords, splitCommandChain, splitCommandChainWithPipes, stripOpenCodeStopMarkerText, unwrapSandboxCommand,
 } from "./permission-policy.js";
 import { cleanPolicyPath, isWindowsDriveRoot, joinPolicyPath } from "./policy-paths.js";
 import { stripNonShellQuotedHeredocs } from "./quoted-heredoc-syntax.js";
 import { inlineScriptTool } from "./script-interpreter.js";
 import { concretizeLiterals, eraseSubshells, findSubshellSpans, shellExpansionNames } from "./shell-constants.js";
-import { destructiveScanForms, extractProcessSubstitutions, joinLineContinuations, stripLiteralHeredocs, stripSafeHeredocs } from "./shell-substitution.js";
+import { destructiveScanForms, extractProcessSubstitutions, joinLineContinuations, shellCommandScanForms, stripLiteralHeredocs, stripSafeHeredocs } from "./shell-substitution.js";
+import { isGlobCommandWord, isSubshellBoundary, splitTrustedCommandSegments } from "./trusted-case-split.js";
 import { isCredentialEnvName, unattendedScriptCategoryWith } from "./unattended-policy.js";
 import { INDIRECT_EXPANSION, parseUnattendedScript } from "./unattended-shell.js";
 
@@ -93,7 +95,7 @@ const EX_SSH_EXEC_OPT_RE = /(?:proxycommand|localcommand|permitlocalcommand|know
 const EX_NON_EXEMPTABLE_RE = new RegExp(
   [
     String.raw`[>|]\s*(?:\/etc\/|(?:\~|\$HOME|\$\{HOME\})\/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/skills\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
+    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
     String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
     ENVRC_FILE_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
@@ -145,23 +147,6 @@ const NON_EXEMPTABLE_HOXI_FRAGMENTS = [
   "/library/launchagents/", "/library/launchdaemons/", "/library/startupitems/",
 ];
 const TRUSTED_VAR_REF_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)/g;
-
-function stripWorktreePrefix(slash) {
-  const marker = "/.hoxi/worktrees/";
-  const idx = slash.lastIndexOf(marker);
-  if (idx !== -1) {
-    const rest = slash.slice(idx + marker.length);
-    const next = rest.indexOf("/");
-    return next !== -1 ? rest.slice(next + 1) : "";
-  }
-  const relMarker = ".hoxi/worktrees/";
-  if (slash.startsWith(relMarker)) {
-    const rest = slash.slice(relMarker.length);
-    const next = rest.indexOf("/");
-    return next !== -1 ? rest.slice(next + 1) : "";
-  }
-  return slash;
-}
 
 function isRoutineHoxiSubpath(slash) {
   return (
@@ -338,7 +323,7 @@ function classifySecretReadPath(acc, rawPath) {
     SYSTEM_ROOT_PREFIXES.some((p) => slashDir.startsWith(p)) ||
     WIN_SYSTEM_RE.test(slashDir) ||
     slashDir.includes(WIN_STARTUP_FRAG) ||
-    (NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f)) && !isRoutineHoxiSubpath(slash)) ||
+    NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f) && !isRoutineHoxiSubpath(slash) && !(f === "/.hoxi/" && isProjectHoxiScratchPath(rawPath))) ||
     (normDir.includes("/.claude/") && base !== ".credentials.json" && !isClaudeSkillReadPath(rawPath, false)) ||
     normDir.includes("/.git/") ||
     base === ".git"
@@ -397,7 +382,7 @@ function isNonExemptableDestructiveTarget(tok, cwd) {
     if (isProtectedPath(raw) || SHELL_DOTFILES.has(base)) return true;
     if (SYSTEM_ROOT_PREFIXES.some((pre) => slashDir.startsWith(pre))) return true;
     if (WIN_SYSTEM_RE.test(slashDir) || slashDir.includes(WIN_STARTUP_FRAG)) return true;
-    if (NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f)) && !isRoutineHoxiSubpath(stripped)) return true;
+    if (NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f) && !isRoutineHoxiSubpath(stripped) && !(f === "/.hoxi/" && isProjectHoxiScratchPath(raw)))) return true;
     return false;
   };
   if (check(tok)) return true;
@@ -456,15 +441,20 @@ function classifyBashFormText(acc, form, isRaw) {
   }
 }
 
-function classifyBashSegments(acc, command, worktree, depth) {
+function classifyBashSegments(acc, command, worktree, depth, checkSyntax = true) {
   if (depth > 4) return;
   let joined = joinLineContinuations(command);
   const spans = findSubshellSpans(joined);
   if (spans && spans.length > 0) {
-    for (const [s, e] of spans) classifyBashSegments(acc, joined.slice(s + 1, e), worktree, depth + 1);
-    joined = eraseSubshells(joined);
+    let hasSubshell = false;
+    for (const [s, e] of spans) {
+      if (!isSubshellBoundary(joined, s)) continue;
+      hasSubshell = true;
+      classifyBashSegments(acc, joined.slice(s + 1, e), worktree, depth + 1, checkSyntax);
+    }
+    if (hasSubshell) joined = eraseSubshells(joined);
   }
-  const { segments } = splitCommandChainWithPipes(joined);
+  const segments = splitTrustedCommandSegments(stripOpenCodeStopMarkerText(joined));
   for (const seg of segments) {
     let words = shellWords(seg);
     while (words.length > 0 && (SHELL_KEYWORDS.has(words[0]) || ENV_ASSIGN_RE.test(words[0]))) words = words.slice(1);
@@ -472,7 +462,7 @@ function classifyBashSegments(acc, command, worktree, depth) {
     const unwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
     if (!unwrapped || unwrapped.words.length === 0) continue;
     words = unwrapped.words;
-    if (/[*?]/.test(words[0]) || assignsReferencedVar(joined, words[0])) {
+    if (checkSyntax && (isGlobCommandWord(words[0]) || assignsReferencedVar(joined, words[0]))) {
       acc.nonExemptable = true;
       continue;
     }
@@ -493,7 +483,7 @@ function classifyBashSegments(acc, command, worktree, depth) {
       if (words.length === 0) continue;
       const innerUnwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
       if (innerUnwrapped && innerUnwrapped.words.length > 0) words = innerUnwrapped.words;
-      if (/[*?]/.test(words[0])) { acc.nonExemptable = true; continue; }
+      if (checkSyntax && isGlobCommandWord(words[0])) { acc.nonExemptable = true; continue; }
       base = normalizeAbsoluteTool(words[0].replaceAll("\\", "")).replace(/^.*[\\/]/, "").toLowerCase();
     }
     if (DESTRUCTIVE_TARGET_TOOLS.has(base)) {
@@ -513,7 +503,7 @@ function classifyBashSegments(acc, command, worktree, depth) {
         if (a === "--") break;
         if (a === "-o" || a === "+o") { i++; continue; }
         if (a === "-c" || (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes("c"))) {
-          if (words[i + 1]) classifyBashSegments(acc, words[i + 1], worktree, depth + 1);
+          if (words[i + 1]) classifyBashSegments(acc, words[i + 1], worktree, depth + 1, true);
           break;
         }
         if (!a.startsWith("-") && !a.startsWith("+")) break;
@@ -522,17 +512,17 @@ function classifyBashSegments(acc, command, worktree, depth) {
     if (base === "su") {
       for (let i = 1; i < words.length; i++) {
         if ((words[i] === "-c" || words[i] === "--command") && words[i + 1]) {
-          classifyBashSegments(acc, words[i + 1], worktree, depth + 1);
+          classifyBashSegments(acc, words[i + 1], worktree, depth + 1, true);
           break;
         }
         if (words[i].startsWith("--command=")) {
-          classifyBashSegments(acc, words[i].slice("--command=".length), worktree, depth + 1);
+          classifyBashSegments(acc, words[i].slice("--command=".length), worktree, depth + 1, true);
           break;
         }
       }
     }
     if (base === "eval" && words.length > 1) {
-      classifyBashSegments(acc, words.slice(1).join(" "), worktree, depth + 1);
+      classifyBashSegments(acc, words.slice(1).join(" "), worktree, depth + 1, true);
     }
     if ((base === "ssh" || base === "scp") && words.some((w, i) => (w === "-o" && EX_SSH_EXEC_OPT_RE.test(words[i + 1] || "")) || (w.startsWith("-o") && w.length > 2 && EX_SSH_EXEC_OPT_RE.test(w.slice(2))))) {
       acc.cats.add("dynamic_exec");
@@ -645,15 +635,20 @@ function classifyBashCommand(acc, cmd, worktree) {
     if (deob !== form) classifyBashFormText(acc, deob, false);
   }
   const stripped = raw.includes("<<") ? stripNonShellQuotedHeredocs(raw, syntaxHelpers) : null;
-  let shellForms = stripped !== null ? destructiveScanForms(stripped) : forms;
+  const baseShellForms = shellCommandScanForms(cmd);
+  let shellForms = stripped !== null ? shellCommandScanForms(stripped) : baseShellForms;
   if (stripped === null && raw.includes("<<")) {
     const norm = raw.replaceAll("\r\n", "\n");
     const outer = stripLiteralHeredocs(norm, true);
-    if (outer !== null && outer !== norm) shellForms = [...forms, ...destructiveScanForms(outer)];
+    if (outer !== null && outer !== norm) shellForms = [...baseShellForms, ...shellCommandScanForms(outer)];
   }
+  const seenShell = new Set(shellForms);
   for (const shellForm of shellForms) {
     if (hasBraceObfuscatedRisk(shellForm)) acc.nonExemptable = true;
-    classifyBashSegments(acc, shellForm, worktree, 0);
+    classifyBashSegments(acc, shellForm, worktree, 0, true);
+  }
+  for (const form of forms) {
+    if (!seenShell.has(form)) classifyBashSegments(acc, form, worktree, 0, false);
   }
 }
 

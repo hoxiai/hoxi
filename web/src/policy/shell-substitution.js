@@ -23,6 +23,7 @@ import { hasPossibleShellExecutor } from "./quoted-heredoc-syntax.js";
 import { hasShellExecutorSegment, stripSafeInterpreterHeredocs, unmaskedInlineScriptLiterals } from "./readonly-heredoc.js";
 import { concretizeLiterals, eraseSubshells, findSubshellSpans, unwrapCommandPrefixes } from "./shell-constants.js";
 import { isReadOnlySedArgs, isSafeCurlOutputTarget, normalizeHomePrefixPath } from "./shell-loops.js";
+import { isNonLoopbackSSHHost, isSSHIdentityKeyArg } from "./trusted-case-split.js";
 
 let inlineReadOnlyJudge = null;
 let inlineGrantableJudge = null;
@@ -42,8 +43,6 @@ const PROCESS_SUBSTITUTION_PLACEHOLDER = "/dev/fd/63";
 export const CMD_SUBST_VAR = "__hoxi_cmdsub__";
 const MASKED_DATA_ARGUMENT = "Q";
 const HEREDOC_WORD_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const SSH_HOST_SPEC_RE = /^(?:[A-Za-z0-9_.-]+@)?([A-Za-z0-9_.-]+)$/;
-const SSH_NUMERIC_OR_ZERO_OCTET_IP_RE = /^(?:\d+|0x[0-9a-f]+|0\d+(?:\.[0-9a-fx]+)+)$/i;
 const SSH_SAFE_SHORT_FLAG_RE = /^-[TtnNqv46AaCxXYy]+$/;
 const SCP_SAFE_SHORT_FLAG_RE = /^-[rpfqvBC46OT]+$/;
 const SSH_UNSAFE_OPT_RE = /(?:proxycommand|localcommand|permitlocalcommand|knownhostscommand|identityfile|include|identityagent)/i;
@@ -58,7 +57,6 @@ const BENIGN_GIT_TEMP_SUBCOMMANDS = new Set(["commit", "tag", "merge", "notes", 
 const BENIGN_GH_TEMP_ENTITIES = new Set(["pr", "issue", "release"]);
 const BENIGN_GH_TEMP_ACTIONS = new Set(["create", "edit", "comment", "close", "reopen", "view", "status"]);
 const GIT_OUTPUT_OPT_RE = /^--(o(u[^=]*)?|ex(t[^=]*)?)(=|$)/;
-const SSH_BLOCKED_KEY_BASENAMES = new Set(["authorized_keys", "known_hosts", "config", "environment", "rc", ".ssh"]);
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
 
@@ -129,6 +127,16 @@ export function extractProcessSubstitutions(s) {
 // The texts the destructive patterns scan: the masked command, plus its
 // unpacked form when it uses `<(…)` (`cat <(cat .env)` → `cat .env`).
 export function destructiveScanForms(cmd) {
+  return destructiveScanFormsOpts(cmd, true);
+}
+
+// Command-level scan forms without raw inline-script string literals, so
+// shell-syntax analyzers do not mistake JS/Python data strings for shell words.
+export function shellCommandScanForms(cmd) {
+  return destructiveScanFormsOpts(cmd, false);
+}
+
+function destructiveScanFormsOpts(cmd, includeInlineLiterals) {
   let raw = unwrapSandboxCommand(cmd).trim();
   let hadBenignHeredoc = false;
   if (raw.includes("<<")) {
@@ -157,7 +165,7 @@ export function destructiveScanForms(cmd) {
   }
   const unpacked = extractProcessSubstitutions(scanBase);
   const forms = [maskCommandDataArguments(unpacked !== scanBase ? unpacked : scanBase)];
-  if (hasShellExecutorSegment(scanBase, execHelpers)) {
+  if (includeInlineLiterals && hasShellExecutorSegment(scanBase, execHelpers)) {
     const baseExtra = unmaskedInlineScriptLiterals(scanBase, mapTopLevelSegments, execHelpers);
     if (baseExtra) forms.push(baseExtra);
   }
@@ -167,7 +175,7 @@ export function destructiveScanForms(cmd) {
     const maskedExp = maskReadOnlyInlineScripts(maskRemoteSSHAndSCP(expanded.text));
     const again = extractProcessSubstitutions(maskedExp);
     forms.push(maskCommandDataArguments(again !== maskedExp ? again : maskedExp));
-    if (hasShellExecutorSegment(maskedExp, execHelpers)) {
+    if (includeInlineLiterals && hasShellExecutorSegment(maskedExp, execHelpers)) {
       const expExtra = unmaskedInlineScriptLiterals(maskedExp, mapTopLevelSegments, execHelpers);
       if (expExtra) forms.push(expExtra);
     }
@@ -621,36 +629,6 @@ function scanSSHSegmentWords(seg) {
   if (quote !== "") return null;
   if (inWord) tokens.push({ val: cur, quoted, unquotedRedir });
   return tokens;
-}
-
-function isSSHIdentityKeyArg(raw) {
-  let p = String(raw || "").trim();
-  if (!p || p.includes("..") || /[*?[`;&|<>()]/.test(p)) return false;
-  for (const pfx of ["~/", "$HOME/", "${HOME}/"]) {
-    if (p.startsWith(pfx) && p.length > pfx.length) {
-      p = "/Users/u/" + p.slice(pfx.length);
-      break;
-    }
-  }
-  if (p.includes("$")) return false;
-  const slash = p.replaceAll("\\", "/").toLowerCase();
-  if (!slash.includes("/.ssh/")) return false;
-  const base = slash.slice(slash.lastIndexOf("/") + 1);
-  return Boolean(base) && !SSH_BLOCKED_KEY_BASENAMES.has(base);
-}
-
-function isNonLoopbackSSHHost(target) {
-  if (!target || target.startsWith("-")) return false;
-  const m = SSH_HOST_SPEC_RE.exec(target);
-  if (!m) return false;
-  const host = m[1].toLowerCase().replace(/\.+$/, "");
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host === "localhost.localdomain") {
-    return false;
-  }
-  if (host === "0" || host === "0.0.0.0" || host === "::1" || host.startsWith("127.") || host.startsWith("0.")) {
-    return false;
-  }
-  return !SSH_NUMERIC_OR_ZERO_OCTET_IP_RE.test(host);
 }
 
 const SSH_OUT_REDIR_ONLY_RE = /^(?:[12]|&)?>>?$/;
