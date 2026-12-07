@@ -35,21 +35,6 @@ func windowsUpdatePowerShell() (string, error) {
 	return filepath.Join(dir, "WindowsPowerShell", "v1.0", "powershell.exe"), nil
 }
 
-// This is a cheap availability check, not a signature verification. Actual
-// Windows trust and signer matching remain mandatory on each update attempt.
-func windowsExecutableHasEmbeddedSignature(path string) bool {
-	f, err := pe.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	if h, ok := f.OptionalHeader.(*pe.OptionalHeader64); ok && h.NumberOfRvaAndSizes > pe.IMAGE_DIRECTORY_ENTRY_SECURITY {
-		entry := h.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_SECURITY]
-		return entry.VirtualAddress != 0 && entry.Size != 0
-	}
-	return false
-}
-
 func verifiedWindowsPublisherKey(ctx context.Context, ps, path string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -67,33 +52,6 @@ func verifiedWindowsPublisherKey(ctx context.Context, ps, path string) (string, 
 		return "", errors.New("Authenticode signer has no public key")
 	}
 	return key, nil
-}
-
-func verifyWindowsStagePublisher(stageDir, expectedKey string, signerKey func(string) (string, error)) error {
-	if expectedKey == "" {
-		return errors.New("no trusted publisher key for this installation")
-	}
-	for _, name := range []string{"Hoxi.exe", "opencode.exe", "sqlite3.exe"} {
-		path := filepath.Join(stageDir, name)
-		info, err := os.Lstat(path)
-		if name != "Hoxi.exe" && errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("inspect staged %s: %w", name, err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("staged %s is not a regular file", name)
-		}
-		key, err := signerKey(path)
-		if err != nil {
-			return fmt.Errorf("verify staged %s: %w", name, err)
-		}
-		if key != expectedKey {
-			return fmt.Errorf("staged %s has a different publisher key; download the official installer manually if the signing key has changed", name)
-		}
-	}
-	return nil
 }
 
 func verifyWindowsUpdateArchitecture(path string) error {

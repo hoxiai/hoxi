@@ -46,7 +46,7 @@ func TestWindowsStageRequiresSameTrustedPublisherForAllBinaries(t *testing.T) {
 	}
 }
 
-func TestWindowsPublisherRejectsUnsignedNativeExecutable(t *testing.T) {
+func TestWindowsPublisherUnsignedNativeExecutable(t *testing.T) {
 	exe, err := os.Executable() // The Go-generated test binary is a real unsigned PE.
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +55,14 @@ func TestWindowsPublisherRejectsUnsignedNativeExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if windowsExecutableHasEmbeddedSignature(exe) {
-		t.Fatal("unsigned installation must not offer in-app updates")
+		t.Fatal("Go test binary should not carry an embedded Authenticode signature")
+	}
+	if err := StartNative(func(bool) bool { return false }, func() {}); err != nil {
+		t.Fatalf("StartNative should allow unsigned Windows releases for SHA-256 self-updates: %v", err)
+	}
+	defer StopNative()
+	if !NativeAvailable() {
+		t.Fatal("NativeAvailable should be true after StartNative succeeds")
 	}
 	ps, err := windowsUpdatePowerShell()
 	if err != nil {

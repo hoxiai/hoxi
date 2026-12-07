@@ -40,19 +40,17 @@ sidecars by default, and packages both the NSIS installer
 (`Hoxi-<version>-windows-<arch>-setup.exe`) and the portable self-update archive
 (`Hoxi-<version>-windows-<arch>.zip`) along with SHA-256 checksums.
 
-To produce Windows candidates eligible for in-app updates, provision the
-Windows code-signing key through the release signer, configure `signtool.exe`
-on PATH and set `HOXI_WINDOWS_SIGN_THUMBPRINT` to its certificate thumbprint
-in the current user's certificate store. The Wails Windows post-build hook
-signs `Hoxi.exe` **before** NSIS embeds it. The build script signs a bundled
-sidecar, if present, and the final setup executable before checksums are made.
-An unset thumbprint produces unsigned development artifacts; do not publish
-them as update candidates. Official Windows builds require the publisher
-thumbprint and verify both the installer and the exact signed executable
-inside the ZIP before either artifact is uploaded. Use the configured Windows
-signing runner for production instead of uploading unsigned cross-builds.
-Existing unsigned installations (and changes of signing key) must bootstrap
-via a manually installed signed release.
+To produce Authenticode-signed Windows releases, provision the Windows
+code-signing key through the release signer, configure `signtool.exe` on PATH
+and set `HOXI_WINDOWS_SIGN_THUMBPRINT` to its certificate thumbprint in the
+current user's certificate store. The Wails Windows post-build hook signs
+`Hoxi.exe` **before** NSIS embeds it. The build script signs a bundled sidecar,
+if present, and the final setup executable before checksums are made. An unset
+thumbprint produces unsigned Windows builds, which still support in-app `.zip`
+self-updates via HTTPS + SHA-256 + PE architecture + `--version` verification
+while unsigned; once a user installs or updates onto a signed release, Hoxi
+enforces matching Windows-trusted Authenticode publisher keys on all subsequent
+updates (and signing-key rotations require a manual install).
 
 ### Windows interactive acceptance
 

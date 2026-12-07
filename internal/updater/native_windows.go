@@ -99,9 +99,6 @@ func StartNative(canInstall func(force bool) bool, release func()) error {
 	if real, err := filepath.EvalSymlinks(exe); err == nil && real != "" {
 		exe = real
 	}
-	if !windowsExecutableHasEmbeddedSignature(exe) {
-		return errors.New("in-app updates require an Authenticode-signed Hoxi installation; download the official signed installer manually")
-	}
 	winNativeMu.Lock()
 	winCanInstall = canInstall
 	winRelease = release
@@ -188,10 +185,14 @@ func CheckNativeWithOptions(opts InstallOptions) (installErr error) {
 		return fmt.Errorf("locate Windows PowerShell: %w", err)
 	}
 	verifyPublisher := func(path string) (string, error) { return verifiedWindowsPublisherKey(ctx, psBin, path) }
-	publisherKey, err := verifyPublisher(exePath)
+	publisherKey, requireSigned, err := resolveWindowsCurrentPublisherKey(
+		exePath,
+		windowsExecutableHasEmbeddedSignature,
+		verifyPublisher,
+	)
 	if err != nil {
 		cleanupAbort()
-		return fmt.Errorf("this installation has no trusted Authenticode signature; download the official signed installer manually: %w", err)
+		return err
 	}
 
 	targetDir := filepath.Dir(exePath)
@@ -211,7 +212,13 @@ func CheckNativeWithOptions(opts InstallOptions) (installErr error) {
 
 	stagedExe := filepath.Join(stageDir, "Hoxi.exe")
 	setInstallPhase("verifying")
-	if err := verifyWindowsStagePublisher(stageDir, publisherKey, verifyPublisher); err != nil {
+	if err := verifyWindowsStagedBinaries(
+		stageDir,
+		publisherKey,
+		requireSigned,
+		windowsExecutableHasEmbeddedSignature,
+		verifyPublisher,
+	); err != nil {
 		_ = os.RemoveAll(stageDir)
 		cleanupAbort()
 		return err
