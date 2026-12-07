@@ -220,11 +220,161 @@ async function testMermaidErrorCleansBody(): Promise<string> {
   }
 }
 
+async function testTimelineStepScannability(): Promise<string> {
+  const host = document.createElement("div");
+  host.style.cssText = "width:420px";
+  document.body.append(host);
+  const previousLocale = locale();
+  setLocaleState("zh-CN");
+  const sid = "ses_scannability";
+  const previousStatus = workspace.statusBySession[sid];
+  setWorkspace("statusBySession", sid, { type: "idle" });
+
+  const settledThoughtWithHeading: Extract<MessagePart, { type: "reasoning" }> = {
+    type: "reasoning",
+    id: "prt_thought_headed",
+    sessionID: sid,
+    messageID: "msg_scan",
+    text: "**Refining state-based fallback**\n\nCheck state transitions.",
+    time: { start: 1, end: 2 },
+  };
+  const liveSid = "ses_scannability_live";
+  const previousLiveStatus = workspace.statusBySession[liveSid];
+  setWorkspace("statusBySession", liveSid, { type: "busy" });
+  const streamingThought: Extract<MessagePart, { type: "reasoning" }> = {
+    type: "reasoning",
+    id: "prt_thought_live",
+    sessionID: liveSid,
+    messageID: "msg_scan_live",
+    text: "**Preparing build and PostgreSQL**\n\nStarting local database.",
+    time: { start: 1 },
+  };
+  const multiPatch: ToolPart = {
+    type: "tool",
+    id: "prt_multi_patch",
+    sessionID: sid,
+    messageID: "msg_scan",
+    callID: "call_patch",
+    tool: "apply_patch",
+    state: {
+      status: "completed",
+      input: {
+        patch: [
+          "*** Begin Patch",
+          "*** Update File: ops/activate-release.sh",
+          "@@",
+          "-a",
+          "+b",
+          "*** Update File: ops/check-gate.sh",
+          "@@",
+          "-c",
+          "+d",
+          "*** Update File: docs/release.md",
+          "@@",
+          "-e",
+          "+f",
+          "*** End Patch",
+        ].join("\n"),
+      },
+      output: "ok",
+      title: "patched",
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+  const nonZeroShell: ToolPart = {
+    type: "tool",
+    id: "prt_nonzero_shell",
+    sessionID: sid,
+    messageID: "msg_scan",
+    callID: "call_merge",
+    tool: "bash",
+    state: {
+      status: "completed",
+      input: { command: "set -euo pipefail\ngit merge --no-edit main || { git status; exit 1; }" },
+      output: "CONFLICT",
+      title: "bash",
+      metadata: { exitCode: 1 },
+      time: { start: 1, end: 2 },
+    },
+  };
+  const readShell: ToolPart = {
+    type: "tool",
+    id: "prt_read_shell",
+    sessionID: sid,
+    messageID: "msg_scan",
+    callID: "call_read",
+    tool: "bash",
+    state: {
+      status: "completed",
+      input: { command: "set -euo pipefail\nnl -ba ops/activate-release.sh | sed -n '1,195p'" },
+      output: "1\t#!/usr/bin/env bash",
+      title: "bash",
+      metadata: {},
+      time: { start: 1, end: 2 },
+    },
+  };
+
+  const dispose = render(
+    () => (
+      <div>
+        <div data-test="headed-thought"><ThoughtBox part={settledThoughtWithHeading} /></div>
+        <div data-test="live-thought"><ThoughtBox part={streamingThought} /></div>
+        <div data-test="multi-patch"><ToolCard part={multiPatch} /></div>
+        <div data-test="nonzero-shell"><ToolCard part={nonZeroShell} /></div>
+        <div data-test="read-shell"><ToolCard part={readShell} /></div>
+      </div>
+    ),
+    host
+  );
+
+  try {
+    await nextFrames();
+    const headedText = host.querySelector('[data-test="headed-thought"]')?.textContent?.trim() ?? "";
+    assertEqual(headedText, "Refining state-based fallback", "settled ThoughtBox with heading omits redundant prefix");
+    const liveText = host.querySelector('[data-test="live-thought"]')?.textContent?.trim() ?? "";
+    assertTrue(
+      liveText.includes(t("timeline.thinking")),
+      `streaming ThoughtBox must keep active thinking prefix, got: ${liveText}`
+    );
+
+    const patchEl = host.querySelector<HTMLElement>('[data-test="multi-patch"]')!;
+    const zhMoreFiles = t("toolCard.moreFilesBadge", { count: 2 });
+    assertTrue(patchEl.textContent?.includes(zhMoreFiles) ?? false, `multi-file patch must show explicit '${zhMoreFiles}', got: ${patchEl.textContent}`);
+    const badgeWithTitle = patchEl.querySelector<HTMLElement>('[title*="check-gate.sh"]');
+    assertTrue(Boolean(badgeWithTitle), "multi-file badge must list extra files in title tooltip");
+
+    const shellEl = host.querySelector<HTMLElement>('[data-test="nonzero-shell"]')!;
+    assertTrue(shellEl.textContent?.includes("git merge · git status") ?? false, `shell summary must drop set/exit, got: ${shellEl.textContent}`);
+    const errBadge = shellEl.querySelector<HTMLElement>('[data-tool-error-badge="true"]');
+    assertEqual(errBadge?.textContent?.trim(), "exit 1", "non-zero completed shell must show exit code badge");
+    assertTrue(Boolean(errBadge && getComputedStyle(errBadge).display !== "none"), "exit badge must remain visible in narrow panes");
+
+    const readEl = host.querySelector<HTMLElement>('[data-test="read-shell"]')!;
+    assertTrue(readEl.textContent?.includes("activate-release.sh") ?? false, "set+nl|sed shell must render as file read");
+    assertTrue(readEl.textContent?.includes(":1-195") ?? false, "set+nl|sed shell must preserve line range");
+    assertTrue(readEl.textContent?.includes("ops/") ?? false, "file read header must include parent directory");
+
+    setLocaleState("en-US");
+    await nextFrames();
+    assertTrue(patchEl.textContent?.includes("+2 files") ?? false, `en-US multi-file badge must show '+2 files', got: ${patchEl.textContent}`);
+
+    return "settled thoughts omit duplicate prefixes, shell summaries skip set/exit, and narrow error + multi-file badges render cleanly";
+  } finally {
+    dispose();
+    host.remove();
+    setLocaleState(previousLocale);
+    setWorkspace("statusBySession", sid, previousStatus);
+    setWorkspace("statusBySession", liveSid, previousLiveStatus);
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   return [
     await testEntranceLayers(),
     await testCollapsedThoughtAndToolReleaseDom(),
     await testSkillReadIsNotExpandable(),
     await testMermaidErrorCleansBody(),
+    await testTimelineStepScannability(),
   ];
 }

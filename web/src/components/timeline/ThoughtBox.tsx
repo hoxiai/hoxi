@@ -402,12 +402,17 @@ export default function ThoughtBox(props: {
     setOpen(next);
   };
 
+  const showThoughtPrefix = () => streaming() || !headerTitle();
+  const triggerTitle = () =>
+    headerTitle() ? `${streaming() ? t("timeline.thinking") : t("timeline.thought")} · ${headerTitle()}` : undefined;
+
   return (
     <Show when={hasContent() || streaming()}>
       <div>
         <button
           type="button"
-          class="group/trigger flex w-full items-center justify-between gap-2 px-2 py-1 -mx-2 rounded-lg text-[13px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          title={triggerTitle()}
+          class="group/trigger flex w-full items-center justify-between gap-2 px-2 py-1 -mx-2 rounded-lg text-[13px] text-[var(--text-muted)]/85 hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           onClick={toggleOpen}
         >
           <div class="flex items-center gap-2 min-w-0 flex-1">
@@ -420,21 +425,25 @@ export default function ThoughtBox(props: {
             >
               <Icon name="brain" size="small" />
             </span>
-            <span
-              class={
-                streaming()
-                  ? "shrink-0 text-[var(--accent-primary)] font-medium"
-                  : "shrink-0 text-[var(--text-muted)] group-hover/trigger:text-[var(--text-secondary)] transition-colors"
-              }
-            >
-              <TextShimmer
-                text={streaming() ? t("timeline.thinking") : t("timeline.thought")}
-                active={streaming()}
-              />
-            </span>
+            <Show when={showThoughtPrefix()}>
+              <span
+                class={
+                  streaming()
+                    ? "shrink-0 text-[var(--accent-primary)] font-medium"
+                    : "shrink-0 text-[var(--text-muted)]/85 group-hover/trigger:text-[var(--text-secondary)] transition-colors"
+                }
+              >
+                <TextShimmer
+                  text={streaming() ? t("timeline.thinking") : t("timeline.thought")}
+                  active={streaming()}
+                />
+              </span>
+            </Show>
             <Show when={headerTitle()}>
-              <span class="truncate text-[13px] font-normal text-[var(--text-muted)] group-hover/trigger:text-[var(--text-secondary)] transition-colors max-w-[540px] inline-flex items-center gap-1.5 min-w-0">
-                <span class="text-[var(--text-faint)] shrink-0">·</span>
+              <span class="truncate text-[13px] font-normal text-[var(--text-muted)]/85 group-hover/trigger:text-[var(--text-secondary)] transition-colors max-w-[540px] inline-flex items-center gap-1.5 min-w-0">
+                <Show when={showThoughtPrefix()}>
+                  <span class="text-[var(--text-faint)] shrink-0">·</span>
+                </Show>
                 <Show when={streaming()} fallback={<span class="truncate">{headerTitle()}</span>}>
                   <TextReveal text={headerTitle()} truncate minSwapMs={LIVE_STATUS_SWAP_MS} />
                 </Show>

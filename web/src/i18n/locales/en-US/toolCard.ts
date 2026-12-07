@@ -93,6 +93,8 @@ export const toolCard = {
   jsonItemsCount: "{count} items",
   jsonKeysCount: "{count} keys",
   openFileLineTooltip: "Open {file} at line {line}",
+  moreFileBadge: "+1 file",
+  moreFilesBadge: "+{count} files",
   richViewTab: "Card",
   jsonViewTab: "JSON",
 };

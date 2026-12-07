@@ -3,6 +3,21 @@ import type { MessagePart, ToolPart } from "../../services/sse-types";
 import { stripRootPrefix, workspace } from "../../store/workspace";
 import { isAttentionToolPart } from "./context-activity-parts";
 import { isReadTool, isSearchOrListTool, isShellTool } from "./tool-taxonomy";
+import {
+  extractLogicalShellLines,
+  hasUnquotedShellControl,
+  isPureReadOnlySetupLine,
+  SEARCH_VALUE_FLAGS,
+  shortBasename,
+  splitTopLevelPipeStages,
+  stripShellBoilerplate,
+  summarizeCommandStem as summarizeCommandStemCore,
+  summarizeScriptLines,
+  tokenizeShellWords,
+  unquoteShellWord,
+} from "./shell-command-stems";
+
+export { stripShellBoilerplate };
 
 export interface ShellCommandIntent {
   kind: "read" | "search" | "list" | "ssh" | "command";
@@ -17,133 +32,16 @@ export interface ShellCommandIntent {
   isReadOnlyExploration: boolean;
 }
 
-const LEADING_CD_RE =
-  /^(?:(?:cd|pushd)\s+(?:'[^']*'|"[^"]*"|[^\s;&|]+)(?:\s+>\s*\/dev\/null(?:\s+2>&1)?)?\s*(?:&&|;)\s*)+/;
-
-const TRAILING_PIPE_NOISE_RE =
-  /(?:\s+2>&1|\s+2>\/dev\/null|\s*\|\s*(?:head|tail)(?:\s+-(?:n\s*\d+|c\s*\d+|\d+))?|\s*\|\s*cat)\s*$/;
-
 const SSH_NO_ARG_FLAGS_RE = /^-[1246AaCfGgKkMNnqsTtVvXxYy]+$/;
 const SSH_ARG_FLAG_EXACT_RE = /^-[bcDEeFIiJLlmOopQRSWw]$/;
 const SSH_ARG_FLAG_INLINE_RE = /^-[bcDEeFIiJLlmOopQRSWw].+/;
-
-const SEARCH_VALUE_FLAGS = new Set([
-  "-e", "--regexp",
-  "-g", "--glob", "--iglob",
-  "-t", "--type", "--type-add", "--type-not",
-  "-A", "--after-context",
-  "-B", "--before-context",
-  "-C", "--context",
-  "-m", "--max-count",
-  "--max-depth", "--max-filesize",
-  "--encoding", "--color", "--colors",
-  "--path-separator", "--sort", "--sortr",
-  "--threads", "-j",
-  "--include", "--exclude", "--exclude-dir",
-]);
-
-function unquoteShellWord(word: string): string {
-  const trimmed = word.trim();
-  if (trimmed.length >= 2) {
-    if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
-      return trimmed.slice(1, -1).replace(/'\\''/g, "'");
-    }
-    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-      return trimmed.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
-    }
-  }
-  return trimmed;
-}
-
-function tokenizeShellWords(line: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else if (ch === "\\" && quote === '"' && i + 1 < line.length) {
-        current += line[++i];
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < line.length) {
-      current += line[++i];
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = "";
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current.length > 0) tokens.push(current);
-  return tokens;
-}
-
-function hasUnquotedShellControl(line: string, allowSinglePipe = false): boolean {
-  let quote: "'" | '"' | null = null;
-  let pipeCount = 0;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (ch === "\\" && quote === '"') i++;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === "\\") {
-      i++;
-      continue;
-    }
-    if (ch === ";" || ch === "`" || ch === ">" || ch === "<") return true;
-    if (ch === "$" && line[i + 1] === "(") return true;
-    if (ch === "&") return true;
-    if (ch === "|") {
-      if (line[i + 1] === "|") return true;
-      pipeCount++;
-      if (!allowSinglePipe || pipeCount > 1) return true;
-    }
-  }
-  return false;
-}
+const NL_VALUE_FLAGS = new Set(["-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w"]);
+const SED_RANGE_EXPR_RE = /^(\d+)(?:,\s*(\d+|\$))?p(?:\s*;\s*\d+q)?$/;
 
 function normalizeDisplayPath(rawPath: string): string {
   const cleaned = unquoteShellWord(rawPath).trim();
   if (!cleaned) return "";
   return stripRootPrefix(cleaned, workspace.rootDir) ?? cleaned;
-}
-
-function shortBasename(p: string): string {
-  const clean = p.replace(/[/\\]+$/, "");
-  const parts = clean.split(/[/\\]/).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : p;
-}
-
-export function stripShellBoilerplate(rawLine: string): string {
-  let cur = rawLine.trim();
-  const withoutCd = cur.replace(LEADING_CD_RE, "").trim();
-  if (withoutCd) cur = withoutCd;
-  for (let i = 0; i < 4; i++) {
-    const next = cur.replace(TRAILING_PIPE_NOISE_RE, "").trim();
-    if (!next || next === cur) break;
-    cur = next;
-  }
-  return cur;
 }
 
 function parseSshIntent(compact: string): ShellCommandIntent | null {
@@ -184,29 +82,92 @@ function parseSshIntent(compact: string): ShellCommandIntent | null {
   };
 }
 
-const SED_READ_RE =
-  /^(?:nl\s+(?:-[a-zA-Z0-9]+\s+)*([^\s|;&>]+)\s*\|\s*)?sed\s+-n\s+(['"]?\d+(?:,\s*(?:\d+|\$))?p(?:\s*;\s*\d+q)?['"]?)(?:\s+([^\s|;&>]+))?$/;
+function extractSingleFileFromSourceStage(tokens: string[]): string | null {
+  if (tokens.length < 2) return null;
+  const cmd = shortBasename(tokens[0]);
+  if (cmd !== "nl" && cmd !== "cat" && cmd !== "bat") return null;
+  const files: string[] = [];
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (cmd === "nl" && NL_VALUE_FLAGS.has(tok)) {
+      i++;
+      continue;
+    }
+    if (tok.startsWith("-")) continue;
+    files.push(tok);
+  }
+  return files.length === 1 ? files[0] : null;
+}
+
+function parseSedRangeStage(tokens: string[]): { range: string; file?: string } | null {
+  if (tokens.length < 3 || shortBasename(tokens[0]) !== "sed") return null;
+  let quiet = false;
+  let expr: string | undefined;
+  const positional: string[] = [];
+  for (let i = 1; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok === "-n" || tok === "--quiet" || tok === "--silent") {
+      quiet = true;
+      continue;
+    }
+    if (/^-[a-zA-Z]*n[a-zA-Z]*$/.test(tok)) {
+      quiet = true;
+      continue;
+    }
+    if ((tok === "-e" || tok === "--expression") && i + 1 < tokens.length) {
+      expr = expr ?? tokens[++i];
+      continue;
+    }
+    if (tok === "-f" || tok === "--file" || tok === "-i" || tok.startsWith("-i")) return null;
+    if (tok.startsWith("-")) continue;
+    if (expr === undefined) expr = tok;
+    else positional.push(tok);
+  }
+  if (!quiet || !expr || positional.length > 1) return null;
+  const match = SED_RANGE_EXPR_RE.exec(unquoteShellWord(expr).trim());
+  if (!match) return null;
+  const start = match[1];
+  const end = match[2] === "$" ? "end" : match[2];
+  const range = end && end !== start ? `${start}-${end}` : start;
+  return { range, file: positional[0] };
+}
 
 function parseReadIntent(compact: string): ShellCommandIntent | null {
-  const sedMatch = SED_READ_RE.exec(compact);
-  if (sedMatch && !hasUnquotedShellControl(compact, true)) {
-    const rawFile = sedMatch[3] || sedMatch[1];
-    const expr = unquoteShellWord(sedMatch[2]);
-    const rangeMatch = /^(\d+)(?:,\s*(\d+|\$))?p/.exec(expr);
-    if (rawFile && !rawFile.startsWith("-") && rangeMatch) {
-      const targetFile = normalizeDisplayPath(rawFile);
-      const start = rangeMatch[1];
-      const end = rangeMatch[2] === "$" ? "end" : rangeMatch[2];
-      const lineRange = end && end !== start ? `${start}-${end}` : start;
-      const base = shortBasename(targetFile);
-      return {
-        kind: "read",
-        targetFile,
-        lineRange,
-        summary: `${base}:${lineRange}`,
-        compactCommand: compact,
-        isReadOnlyExploration: true,
-      };
+  if (!hasUnquotedShellControl(compact, true)) {
+    const stages = splitTopLevelPipeStages(compact);
+    if (stages.length === 2) {
+      const srcFile = extractSingleFileFromSourceStage(tokenizeShellWords(stages[0]));
+      const sed = parseSedRangeStage(tokenizeShellWords(stages[1]));
+      if (srcFile && sed && !sed.file) {
+        const targetFile = normalizeDisplayPath(srcFile);
+        if (targetFile) {
+          const base = shortBasename(targetFile);
+          return {
+            kind: "read",
+            targetFile,
+            lineRange: sed.range,
+            summary: `${base}:${sed.range}`,
+            compactCommand: compact,
+            isReadOnlyExploration: true,
+          };
+        }
+      }
+    } else if (stages.length === 1) {
+      const sed = parseSedRangeStage(tokenizeShellWords(stages[0]));
+      if (sed?.file && !sed.file.startsWith("-")) {
+        const targetFile = normalizeDisplayPath(sed.file);
+        if (targetFile) {
+          const base = shortBasename(targetFile);
+          return {
+            kind: "read",
+            targetFile,
+            lineRange: sed.range,
+            summary: `${base}:${sed.range}`,
+            compactCommand: compact,
+            isReadOnlyExploration: true,
+          };
+        }
+      }
     }
   }
 
@@ -405,149 +366,10 @@ function parseSearchOrListIntent(compact: string): ShellCommandIntent | null {
   return null;
 }
 
-const PKG_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx"]);
-const PKG_VALUE_FLAGS = new Set(["--prefix", "-C", "--cwd", "--workspace", "-w", "--filter", "-F", "--config"]);
-const SUBCMD_CLIS = new Set([
-  "go", "git", "cargo", "docker", "kubectl", "helm", "terraform", "make", "cmake",
-  "gradle", "gradlew", "mvn", "dotnet", "poetry", "uv", "pip", "pip3", "brew",
-  "systemctl", "launchctl", "wails", "gh", "glab", "gcloud", "aws", "az", "rustup",
-  "flutter", "pod", "swift", "xcodebuild",
-]);
-const SUBCMD_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "-f", "--file", "-n", "--namespace", "--context"]);
-const INTERPRETERS = new Set([
-  "node", "python", "python3", "bash", "sh", "zsh", "ruby", "perl", "php",
-  "tsx", "ts-node", "deno", "pwsh", "powershell",
-]);
-const SHELL_WRAPPERS = new Set(["sudo", "env", "nohup", "time", "nice", "command", "exec", "stdbuf"]);
-
-function splitTopLevelShellSegments(line: string): string[] {
-  const segments: string[] = [];
-  let cur = "";
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote) {
-      cur += ch;
-      if (ch === quote) quote = null;
-      else if (ch === "\\" && quote === '"' && i + 1 < line.length) cur += line[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === "\\" && i + 1 < line.length) {
-      cur += ch + line[++i];
-      continue;
-    }
-    if (ch === ";") {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    if ((ch === "&" && line[i + 1] === "&") || (ch === "|" && line[i + 1] === "|")) {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      i++;
-      continue;
-    }
-    if (ch === "|") {
-      if (cur.trim()) segments.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) segments.push(cur.trim());
-  return segments;
-}
-
-function summarizeSingleSegmentStem(segment: string): string {
-  const tokens = tokenizeShellWords(segment);
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
-      i++;
-      continue;
-    }
-    if (SHELL_WRAPPERS.has(tok)) {
-      i++;
-      while (i < tokens.length && (tokens[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]))) {
-        i++;
-      }
-      continue;
-    }
-    if (tok === "timeout" && i + 2 < tokens.length) {
-      i += 2;
-      continue;
-    }
-    break;
-  }
-  if (i >= tokens.length) return "";
-  const rawBin = tokens[i++];
-  const binName = shortBasename(rawBin).replace(/\.(?:exe|cmd|bat)$/i, "");
-  const lower = binName.toLowerCase();
-  if (lower === "cd" || lower === "pushd" || lower === "popd" || lower === "true" || lower === ":") {
-    return "";
-  }
-
-  if (PKG_MANAGERS.has(lower)) {
-    const pos: string[] = [];
-    while (i < tokens.length && pos.length < 2) {
-      const tok = tokens[i++];
-      if (PKG_VALUE_FLAGS.has(tok)) {
-        i++;
-        continue;
-      }
-      if (tok.startsWith("-")) continue;
-      pos.push(tok);
-    }
-    if ((pos[0] === "run" || pos[0] === "exec") && pos[1]) return `${binName} ${pos[0]} ${pos[1]}`;
-    if (pos[0]) return `${binName} ${pos[0]}`;
-    return binName;
-  }
-
-  if (SUBCMD_CLIS.has(lower)) {
-    while (i < tokens.length) {
-      const tok = tokens[i++];
-      if (SUBCMD_VALUE_FLAGS.has(tok)) {
-        i++;
-        continue;
-      }
-      if (tok.startsWith("-")) continue;
-      if (lower === "make" && tok.includes("=")) continue;
-      return `${binName} ${tok}`;
-    }
-    return binName;
-  }
-
-  if (INTERPRETERS.has(lower)) {
-    while (i < tokens.length) {
-      const tok = tokens[i++];
-      if (tok === "-c" || tok === "-e" || tok === "-Command") return binName;
-      if (tok === "-m" && i < tokens.length) return `${binName} -m ${tokens[i]}`;
-      if (tok.startsWith("-")) continue;
-      return `${binName} ${shortBasename(tok)}`;
-    }
-    return binName;
-  }
-
-  return binName;
-}
+const tryParseReadSummary = (line: string): string | null => parseReadIntent(line)?.summary ?? null;
 
 export function summarizeCommandStem(rawLine: string): string {
-  const segments = splitTopLevelShellSegments(rawLine);
-  const stems: string[] = [];
-  for (const seg of segments) {
-    const stem = summarizeSingleSegmentStem(seg);
-    if (!stem) continue;
-    if (stems[stems.length - 1] !== stem) stems.push(stem);
-  }
-  if (stems.length === 0) return rawLine;
-  if (stems.length <= 3) return stems.join(" · ");
-  return `${stems.slice(0, 3).join(" · ")} +${stems.length - 3}`;
+  return summarizeCommandStemCore(rawLine, tryParseReadSummary);
 }
 
 export function analyzeShellCommand(rawCommand: string): ShellCommandIntent {
@@ -560,18 +382,17 @@ export function analyzeShellCommand(rawCommand: string): ShellCommandIntent {
       isReadOnlyExploration: false,
     };
   }
-  const lines = trimmed
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const firstLine = lines[0] ?? "";
-  const isMultiLine = lines.length > 1;
+  const logicalLines = extractLogicalShellLines(trimmed);
+  const nonSetupLines = logicalLines.filter((line) => !isPureReadOnlySetupLine(line));
+  const activeLines = nonSetupLines.length > 0 ? nonSetupLines : logicalLines;
+  const firstLine = activeLines[0] ?? trimmed;
+  const isMultiLine = activeLines.length > 1;
   const compact = stripShellBoilerplate(firstLine);
 
-  const sshIntent = parseSshIntent(compact);
-  if (sshIntent) return sshIntent;
-
   if (!isMultiLine) {
+    const sshIntent = parseSshIntent(compact);
+    if (sshIntent) return sshIntent;
+
     const readIntent = parseReadIntent(compact);
     if (readIntent) return readIntent;
 
@@ -580,9 +401,12 @@ export function analyzeShellCommand(rawCommand: string): ShellCommandIntent {
   }
 
   const baseCmd = compact || firstLine;
+  const summary =
+    summarizeScriptLines(activeLines, tryParseReadSummary, 0) ||
+    summarizeCommandStem(baseCmd);
   return {
     kind: "command",
-    summary: summarizeCommandStem(baseCmd),
+    summary,
     compactCommand: baseCmd,
     isReadOnlyExploration: false,
   };

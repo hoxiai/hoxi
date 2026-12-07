@@ -29,13 +29,14 @@ import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
 import {
   ActionIconButton,
   extractCommand, extractDescription, extractExitCode,
-  extractShellOutput, extractTargetFile, formatToolDisplayName, getDirectory, getFilename,
+  extractShellOutput, extractTargetFile, formatToolDisplayName,
   hasDistinctShellDescription, InlineDiagnosticsDisplay, isBrowserTool, isComputerTool, isEditingTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
   isTaskTool, isTodoTool, kiloToolIconName, processCarriageReturns, resolveToolMediaAttachments,
   ToolCardExpandedBody, type ToolPart,
 } from "./tool-card-helpers";
+import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
 import { isSkillTool } from "./tool-taxonomy";
-import { extractToolErrorBadge, extractToolErrorText } from "./ToolOutputView";
+import { extractToolErrorText, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
 import {
   extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskSubagentType, resolveToolArgPills,
@@ -64,31 +65,6 @@ export default function ToolCard(props: { part: ToolPart; defaultExpanded?: bool
     >
       <SkillReadRow part={props.part} />
     </Show>
-  );
-}
-
-function SkillReadRow(props: { part: ToolPart }) {
-  const status = () => props.part.state.status;
-  const skillName = createMemo(() => extractDescription(props.part));
-  const interrupted = () =>
-    (status() === "pending" || status() === "running") && !isSessionBusy(props.part.sessionID);
-  const label = () => {
-    if (interrupted()) return t("toolCard.skillReadInterrupted");
-    switch (status()) {
-      case "pending": return t("toolCard.skillReadPending");
-      case "running": return t("toolCard.skillReading");
-      case "error": return t("toolCard.skillReadFailed");
-      case "completed": return skillName() ? t("toolCard.skillRead") : t("toolCard.skillListRead");
-    }
-  };
-  const summary = () => skillName() ? `${label()} · ${skillName()}` : label();
-  const warning = () => status() === "error" || interrupted();
-
-  return (
-    <div class="flex items-center gap-2 min-w-0 py-1 text-[13px] text-[var(--text-muted)]">
-      <Icon name={warning() ? "warning" : "brain"} size="small" class="shrink-0" />
-      <span class="truncate" title={summary()}>{summary()}</span>
-    </div>
   );
 }
 
@@ -273,6 +249,14 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
       (props.part.state as { metadata?: Record<string, unknown> }).metadata?.stoppedByUser
     );
 
+  const shellExitCode = createMemo(() => (isShell() ? extractExitCode(props.part.state) : undefined));
+  const hasNonZeroShellExit = () =>
+    isShell() && status() === "completed" && !isStoppedByUser() && shellExitCode() !== undefined && shellExitCode() !== 0;
+  const isWarningTool = () => status() === "error" || isInterruptedTool() || hasNonZeroShellExit();
+  const collapsedErrorBadge = createMemo(() =>
+    resolveCollapsedToolErrorBadge(props.part, shellExitCode(), isStoppedByUser())
+  );
+
   const stopCommand = async (e: MouseEvent) => {
     e.stopPropagation();
     if (stoppingCmd()) return;
@@ -320,17 +304,15 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
             >
               <span
                 class={
-                  status() === "error" || isInterruptedTool()
-                    ? "shrink-0 text-[var(--warn-text)]/80 inline-flex items-center"
-                    : "shrink-0 text-[var(--text-faint)] group-hover/tool:text-[var(--text-secondary)] transition-colors inline-flex items-center"
+                  isWarningTool()
+                    ? "shrink-0 text-[var(--warn-text)]/85 inline-flex items-center"
+                    : isEdit()
+                      ? "shrink-0 text-[var(--text-muted)] group-hover/tool:text-[var(--text-primary)] transition-colors inline-flex items-center"
+                      : "shrink-0 text-[var(--text-faint)] group-hover/tool:text-[var(--text-secondary)] transition-colors inline-flex items-center"
                 }
               >
                 <Icon
-                  name={
-                    status() === "error" || isInterruptedTool()
-                      ? "warning"
-                      : toolIconName()
-                  }
+                  name={isWarningTool() ? "warning" : toolIconName()}
                   size="small"
                 />
               </span>
@@ -347,7 +329,15 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                       when={shellIntent()?.kind === "search" && shellIntent()?.searchPattern}
                       fallback={
                         <div class="flex items-center gap-2 min-w-0 flex-1">
-                          <span class="text-[13px] text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)] transition-colors truncate">
+                          <span
+                            class={`text-[13px] transition-colors truncate ${
+                              isWarningTool()
+                                ? "text-[var(--warn-text)]/90 group-hover/tool:text-[var(--warn-text)]"
+                                : isRunning()
+                                  ? "font-medium text-[var(--text-secondary)]"
+                                  : "text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)]"
+                            }`}
+                          >
                             <TextShimmer
                               text={
                                 hasCustomShellDesc()
@@ -383,36 +373,14 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                   }
                 >
                   {(file) => (
-                    <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                      <span class="text-[13px] text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)] transition-colors shrink-0">
-                        <TextShimmer text={t("toolCard.actionRead")} active={isRunning()} />
-                      </span>
-                      <FileIcon node={{ path: file(), type: "file" }} class="w-3.5 h-3.5 shrink-0 opacity-75 group-hover/tool:opacity-100 transition-opacity" />
-                      <span class="inline-flex items-baseline min-w-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openFileInInspector(file());
-                          }}
-                          class={`font-mono text-[13px] hover:text-[var(--accent-primary)] hover:underline truncate cursor-pointer transition-colors ${
-                            isRunning()
-                              ? "text-[var(--text-secondary)]"
-                              : "text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)]"
-                          }`}
-                          title={file()}
-                        >
-                          {getFilename(file())}
-                        </button>
-                        <Show when={shellIntent()?.lineRange}>
-                          {(range) => (
-                            <span class="font-mono text-[12px] text-[var(--text-faint)] shrink-0">
-                              :{range()}
-                            </span>
-                          )}
-                        </Show>
-                      </span>
-                    </div>
+                    <FileTargetHeader
+                      action={t("toolCard.actionRead")}
+                      file={file()}
+                      lineRange={shellIntent()?.lineRange}
+                      isRunning={isRunning()}
+                      warning={isWarningTool()}
+                      onOpenFile={() => openFileInInspector(file())}
+                    />
                   )}
                 </Show>
               }
@@ -421,7 +389,15 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                 when={targetFile()}
                 fallback={
                   <div class="flex items-center gap-2 min-w-0 flex-1">
-                    <span class="text-[13px] text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)] transition-colors shrink-0">
+                    <span
+                      class={`text-[13px] transition-colors shrink-0 ${
+                        isWarningTool()
+                          ? "text-[var(--warn-text)]/90 group-hover/tool:text-[var(--warn-text)]"
+                          : isRunning()
+                            ? "font-medium text-[var(--text-secondary)]"
+                            : "text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)]"
+                      }`}
+                    >
                       <Show
                         when={isTodo()}
                         fallback={
@@ -477,58 +453,21 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                 }
               >
                 {(file) => (
-                  <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                    <span class="text-[13px] text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)] transition-colors shrink-0">
-                      <TextShimmer
-                        text={formatToolDisplayName(props.part.tool, props.part)}
-                        active={isRunning()}
-                      />
-                    </span>
-                    <FileIcon node={{ path: file(), type: "file" }} class="w-3.5 h-3.5 shrink-0 opacity-75 group-hover/tool:opacity-100 transition-opacity" />
-                    <span class="inline-flex items-baseline min-w-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          isEdit()
-                            ? openChangedFileInInspector(fileDiff() ?? file())
-                            : openFileInInspector(file());
-                        }}
-                        class={`font-mono text-[13px] hover:text-[var(--accent-primary)] hover:underline truncate cursor-pointer transition-colors ${
-                          isRunning()
-                            ? "text-[var(--text-secondary)]"
-                            : "text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)]"
-                        }`}
-                        title={file()}
-                      >
-                        {getFilename(file())}
-                      </button>
-                      <Show when={readLineRange()}>
-                        {(range) => (
-                          <span class="font-mono text-[12px] text-[var(--text-faint)] shrink-0">
-                            :{range()}
-                          </span>
-                        )}
-                      </Show>
-                    </span>
-                    <Show when={!isRead() && getDirectory(file())}>
-                      <span class="hidden md:inline truncate font-mono text-[12px] text-[var(--text-faint)]">
-                        {getDirectory(file())}/
-                      </span>
-                    </Show>
-                    <Show when={extraTargetFiles().length > 0}>
-                      <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--text-muted)] shrink-0">
-                        +{extraTargetFiles().length}
-                      </span>
-                    </Show>
-                    <For each={toolArgPills()}>
-                      {(pill) => (
-                        <span class="hidden sm:inline-block font-mono text-[12px] text-[var(--text-faint)] truncate max-w-[200px]">
-                          {pill}
-                        </span>
-                      )}
-                    </For>
-                  </div>
+                  <FileTargetHeader
+                    action={formatToolDisplayName(props.part.tool, props.part)}
+                    file={file()}
+                    lineRange={readLineRange()}
+                    isRunning={isRunning()}
+                    emphasize={isEdit()}
+                    warning={isWarningTool()}
+                    extraFiles={extraTargetFiles()}
+                    argPills={toolArgPills()}
+                    onOpenFile={() =>
+                      isEdit()
+                        ? openChangedFileInInspector(fileDiff() ?? file())
+                        : openFileInInspector(file())
+                    }
+                  />
                 )}
               </Show>
             </Show>
@@ -643,17 +582,11 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </span>
             </Show>
 
-            <Show
-              when={
-                status() === "error" &&
-                !isStoppedByUser() &&
-                extractToolErrorBadge(props.part, extractExitCode(props.part.state))
-              }
-            >
+            <Show when={collapsedErrorBadge()}>
               {(badge) => (
                 <span
                   data-tool-error-badge="true"
-                  class="hidden sm:inline-block max-w-[200px] truncate rounded bg-[var(--danger-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--danger-text)]"
+                  class="inline-block max-w-[140px] sm:max-w-[200px] truncate rounded bg-[var(--danger-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--danger-text)]"
                   title={extractToolErrorText(props.part) || badge()}
                 >
                   {badge()}

@@ -15,6 +15,7 @@ import { parseShellOutputRuns } from "./ansi-output";
 import JsonTreeView, { tryParseStructuredJson } from "./JsonTreeView";
 import StructuredRichView from "./StructuredRichView";
 import { processCarriageReturns } from "./terminal-output-text";
+import { isShellTool } from "./tool-taxonomy";
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 
@@ -50,6 +51,30 @@ export function extractToolErrorBadge(part: ToolPart, exitCode?: number): string
     compact = next;
   }
   return compact.length > 44 ? `${compact.slice(0, 43)}…` : compact;
+}
+
+/**
+ * Resolves the collapsed header failure badge for a ToolCard, surfacing both
+ * explicit tool errors and completed shell commands that exited non-zero.
+ */
+export function resolveCollapsedToolErrorBadge(
+  part: ToolPart,
+  exitCode?: number,
+  stoppedByUser = false
+): string {
+  if (stoppedByUser) return "";
+  if (part.state.status === "error") {
+    return extractToolErrorBadge(part, exitCode);
+  }
+  if (
+    part.state.status === "completed" &&
+    isShellTool(part.tool) &&
+    typeof exitCode === "number" &&
+    exitCode !== 0
+  ) {
+    return `exit ${exitCode}`;
+  }
+  return "";
 }
 
 export function ToolErrorBlock(props: { error?: string }) {
