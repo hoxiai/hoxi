@@ -20,7 +20,7 @@ import (
 var (
 	nonShellHeredocTools = setOf(
 		"nodejs", "deno", "bun", "tsx", "ts-node", "lua", "rscript",
-		"jq", "sqlite3", "psql", "mysql", "bc",
+		"jq", "sqlite3", "psql", "mysql", "bc", "esbuild",
 	)
 	nonShellHeredocKeywords = setOf(
 		"while", "until", "do", "done", "if", "then", "else", "elif", "fi", "!",
@@ -140,7 +140,7 @@ func stripNonShellQuotedHeredocs(s string) (string, bool) {
 		}
 		owner, ownerStart := heredocOwnerNone, 0
 		if m.quoted {
-			owner, ownerStart = nonShellQuotedHeredocOwner(taken.line, m.outPos, prevDanglingPipe)
+			owner, ownerStart = nonShellQuotedHeredocOwner(taken.line, m.outPos, prevDanglingPipe, norm)
 		}
 		prevLineCont = false
 		prevDanglingPipe = taken.endsWithPipe
@@ -184,13 +184,13 @@ func stripNonShellQuotedHeredocs(s string) (string, bool) {
 	joined := strings.Join(cand, "\n")
 	allowSafeSSH := !hasFileHeredoc && hasSSHHeredoc
 	if !hasFileHeredoc && firstStripOffset > 0 && !hasShellLoopKeyword(joined) {
-		if hasPossibleShellExecutorWith(joined[:firstStripOffset], 0, true, false) ||
-			hasPossibleShellExecutorWith(joined[firstStripOffset:], 0, false, allowSafeSSH) {
+		if hasPossibleShellExecutorWith(joined[:firstStripOffset], 0, true, false, norm) ||
+			hasPossibleShellExecutorWith(joined[firstStripOffset:], 0, false, allowSafeSSH, norm) {
 			return s, false
 		}
 		return joined, true
 	}
-	if hasPossibleShellExecutorWith(joined, 0, false, allowSafeSSH) {
+	if hasPossibleShellExecutorWith(joined, 0, false, allowSafeSSH, norm) {
 		return s, false
 	}
 	return joined, true
@@ -353,7 +353,7 @@ func scanQuotedHeredocLine(rawLine string, st *heredocScan) (quotedHeredocLineSc
 	}, true
 }
 
-func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) (int, int) {
+func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool, fullSrc string) (int, int) {
 	var quote byte
 	parenDepth := 0
 	segStart := 0
@@ -455,10 +455,10 @@ func nonShellQuotedHeredocOwner(line string, outPos int, initialPipedIn bool) (i
 	if !ownerFound {
 		return heredocOwnerNone, 0
 	}
-	return classifyNonShellHeredocSegment(ownerSeg, ownerPipedIn, ownerPipedOut), ownerSegStart
+	return classifyNonShellHeredocSegment(ownerSeg, ownerPipedIn, ownerPipedOut, fullSrc), ownerSegStart
 }
 
-func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) int {
+func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool, fullSrc string) int {
 	seg := strings.TrimSpace(rawSeg)
 	if seg == "" || pipedIn {
 		return heredocOwnerNone
@@ -510,6 +510,9 @@ func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) int {
 	}
 	cmdIdx := idx + consumed
 	rawCmd := seg[spans[cmdIdx].start:spans[cmdIdx].end]
+	if !strings.ContainsAny(rawCmd, "'\"\\<>$`*?[{()|&;") && isSafeLocalEsbuildPath(spans[cmdIdx].word) && !pipedOut {
+		return heredocOwnerDirect
+	}
 	if strings.ContainsAny(rawCmd, "'\"\\<>$`*?[{()|&;") || isNonSystemPathExecutable(spans[cmdIdx].word) {
 		return heredocOwnerNone
 	}
@@ -518,7 +521,7 @@ func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) int {
 	if isInline || nonShellHeredocTools[base] {
 		return heredocOwnerDirect
 	}
-	if base == "ssh" && !pipedOut && isSafeQuotedHeredocSSHWords(rem) {
+	if base == "ssh" && !pipedOut && isSafeQuotedHeredocSSHWords(rem, fullSrc) {
 		return heredocOwnerSSH
 	}
 	if (base == "cat" || base == "tee") && !pipedOut {
@@ -527,40 +530,13 @@ func classifyNonShellHeredocSegment(rawSeg string, pipedIn, pipedOut bool) int {
 	return heredocOwnerNone
 }
 
-func isUnsafeExecEnvAssignment(word string) bool {
-	eq := strings.IndexByte(word, '=')
-	if eq <= 0 {
-		return false
-	}
-	name := strings.TrimSuffix(word[:eq], "+")
-	if !shellVarNameRe.MatchString(name) {
-		return false
-	}
-	if unsafeShellExecEnvNames[name] {
-		return true
-	}
-	if name != "PATH" {
-		return false
-	}
-	val := word[eq+1:]
-	if val == "" {
-		return true
-	}
-	for _, entry := range strings.Split(val, ":") {
-		if entry == "$PATH" || entry == "${PATH}" {
-			continue
-		}
-		if entry == "" || !strings.HasPrefix(entry, "/") || isNonSystemPathExecutable(strings.TrimRight(entry, "/")+"/x") {
-			return true
-		}
-	}
-	return false
-}
-
 func unwrapSafeExecPrefixes(words []string) (cmd []string, consumed int, lookupOnly, ok bool) {
 	origLen := len(words)
 	for len(words) > 0 {
 		if isNonSystemPathExecutable(words[0]) {
+			if isSafeLocalEsbuildPath(words[0]) {
+				return words, origLen - len(words), false, true
+			}
 			return words, origLen - len(words), false, false
 		}
 		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
@@ -692,10 +668,10 @@ func hasUnquotedChar(s string, target byte) bool {
 }
 
 func hasPossibleShellExecutor(s string, depth int) bool {
-	return hasPossibleShellExecutorWith(s, depth, false, false)
+	return hasPossibleShellExecutorWith(s, depth, false, false, s)
 }
 
-func hasPossibleShellExecutorWith(s string, depth int, allowExternalExec, allowSafeSSH bool) bool {
+func hasPossibleShellExecutorWith(s string, depth int, allowExternalExec, allowSafeSSH bool, fullSrc string) bool {
 	if depth > 4 || hasUnquotedBacktick(s) {
 		return true
 	}
@@ -716,7 +692,7 @@ func hasPossibleShellExecutorWith(s string, depth int, allowExternalExec, allowS
 				(strings.TrimSpace(joined[sp[0]+1:sp[1]]) == "" && (sp[0] == 0 || joined[sp[0]-1] != '=')) {
 				return true
 			}
-			if hasPossibleShellExecutorWith(joined[sp[0]+1:sp[1]], depth+1, allowExternalExec, allowSafeSSH) {
+			if hasPossibleShellExecutorWith(joined[sp[0]+1:sp[1]], depth+1, allowExternalExec, allowSafeSSH, fullSrc) {
 				return true
 			}
 		}
@@ -758,13 +734,24 @@ func hasPossibleShellExecutorWith(s string, depth int, allowExternalExec, allowS
 			return true
 		}
 		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(words[0])))
+		if base == "esbuild" && isSafeLocalEsbuildPath(words[0]) && !pipedIn[i] {
+			continue
+		}
 		if base == "find" {
 			if isUnsafeFindHeredocArgs(words[1:]) {
 				return true
 			}
 			continue
 		}
-		if base == "ssh" && allowSafeSSH && !pipedIn[i] && isSafeQuotedHeredocSSHWords(words) {
+		if base == "ssh" && allowSafeSSH && !pipedIn[i] && isSafeQuotedHeredocSSHWords(words, fullSrc) {
+			continue
+		}
+		if (base == "." || base == "source") && allowExternalExec && isSafeHeredocSourceArgs(words[1:]) {
+			continue
+		}
+		if base == "trap" && isSafeHeredocCleanupTrap(words[1:], func(body string) bool {
+			return !hasPossibleShellExecutorWith(body, depth+1, false, false, fullSrc)
+		}) {
 			continue
 		}
 		if possibleShellExecutors[base] || (!allowExternalExec && isNonSystemPathExecutable(words[0])) {

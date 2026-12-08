@@ -313,8 +313,7 @@ func (s *Service) decideGeminiHookCall(r *http.Request, cred hookCredential, p g
 	switch {
 	case lowerTool == "write_file" || lowerTool == "replace" || lowerTool == "edit" || lowerTool == "write":
 		path := resolveHookToolPath(baseDir, argsMap)
-		if path != "" && pathWithin(rec.WorktreePath, path) && !isProtectedWorktreePath(rec.WorktreePath, path) &&
-			s.policyApprovesWorktreeEdit(rec, path) {
+		if s.hookEditAutoApproved(cred, rec, baseDir, p.ToolName, argsMap, path, string(RuntimeGeminiCLI)) {
 			if ok, reason := s.acquireHookFileLease(r.Context(), cred.sessionID, path); !ok {
 				return "deny", reason
 			}

@@ -334,8 +334,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 			return hookDecisionDeny, reason
 		}
 		leaseSessionID := origin.leaseKey(cred.sessionID)
-		if pathWithin(rec.WorktreePath, path) && !isProtectedWorktreePath(rec.WorktreePath, path) &&
-			s.policyApprovesWorktreeEdit(rec, path) {
+		if s.hookEditAutoApproved(cred, rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args, path, string(RuntimeAntigravity)) {
 			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 				return hookDecisionDeny, reason
 			}

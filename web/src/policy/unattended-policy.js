@@ -19,6 +19,7 @@ import { hasProtectedGitOutput } from "./git-output.js";
 import { concretizeLiterals, shellExpansionNames } from "./shell-constants.js";
 import { attachedInlineCode } from "./inline-script-arguments.js";
 import { grantableInlineCodeCategory, unattendedInlineCodeCategory } from "./inline-script-capability.js";
+import { isLocalOnlyGitWords } from "./trusted-case-split.js";
 
 const publishRe = /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:git(?:\s+-C\s+\S+|\s+-c\s+\S+|\s+--git-dir=\S+|\s+--work-tree=\S+)*\s+push|gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\.\/)?scripts\/ai-release\.sh)\b/i;
 const sudoRe = /(?:^|[;&|(\n]|&&|\|\|)\s*(?:nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:sudo|su|doas)\b/i;
@@ -180,7 +181,7 @@ function argvWordsCategory(seg, words, depth, ctx) {
   const argv = words.map((w) => w.text);
   const cat = argvCategory(argv);
   if (cat) return cat;
-  if (NETWORK_TOOLS.has(base)) ctx.network = true;
+  if (NETWORK_TOOLS.has(base) && (base !== "git" || !isLocalOnlyGitWords(words))) ctx.network = true;
   if (ENV_DUMPERS.has(base) && dumpsEnv(base, argv.slice(1), ctx)) ctx.envDump = true;
   const args = words.slice(1);
   if (base === "eval") return "dynamic";

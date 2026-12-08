@@ -23,6 +23,7 @@ import {
   hasUnsafeClaudeSkillShellAccess,
   hasNonCanonicalClaudeSkillPath,
   isAttributionPreferenceReadRequest,
+  isProjectHoxiScratchConstPath,
   isProtectedPath,
   isProtectedShellReadPath,
   isReadOnlyTaskStatusRequest,
@@ -36,6 +37,7 @@ export {
   READ_PERMISSIONS,
   externalDirectoryTargets,
   isOwnSessionRecordRead,
+  isProjectHoxiScratchConstPath,
   isProtectedPath,
   isProtectedShellReadPath,
   isSecretPath,
@@ -774,7 +776,7 @@ export function decidePermission(input, options) {
 // secret check are enough for `D=.env; cat "$D"`.
 setLiteralJudge({
   opaqueCore: () => true,
-  isSecret: (p) => isSecretPath(p) || isSensitiveExternalPath(p),
+  isSecret: (p) => !isProjectHoxiScratchConstPath(p) && (isSecretPath(p) || isSensitiveExternalPath(p)),
   isProtected: isProtectedShellReadPath,
   normalizeAbsoluteTool,
   shellWords,

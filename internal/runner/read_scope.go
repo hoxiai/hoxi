@@ -209,3 +209,57 @@ func isSafeReadCwd(readRoots []string, cwd string) bool {
 	_, ok := isResolvedReadPathSafeInRoots(readRoots, trimmed, resolved)
 	return ok
 }
+
+// hookEditAutoApproved reports whether a hook-gated structured file edit may
+// auto-approve under the session's effective writable workspace roots
+// (rec.WorktreePath, plus configured workspace roots in local mode or
+// session-granted sibling roots in isolated mode). All path keys in args must
+// stay within writeRoots and avoid protected/secret files so secondary path
+// keys cannot smuggle an out-of-scope target.
+func (s *Service) hookEditAutoApproved(
+	cred hookCredential,
+	rec SessionRecord,
+	baseDir, tool string,
+	args map[string]interface{},
+	path, source string,
+) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, writeRoots, grantedWriteRoots := s.sessionWorkspaceRootsWithGrants(rec)
+	root, inWriteRoot := matchSessionRoot(writeRoots, path)
+	if !inWriteRoot {
+		return false
+	}
+	rawTarget := rawHookToolPath(args)
+	if isProtectedWorktreePath(root, path) || isSecretFilePath(path) || isSecretFilePath(rawTarget) {
+		return false
+	}
+	for _, raw := range allHookToolPaths(args) {
+		resolved := resolveHookToolPath(baseDir, map[string]interface{}{"path": raw})
+		if resolved == "" {
+			return false
+		}
+		r, ok := matchSessionRoot(writeRoots, resolved)
+		if !ok || isProtectedWorktreePath(r, resolved) || isSecretFilePath(resolved) || isSecretFilePath(raw) {
+			return false
+		}
+	}
+	if !s.policyApprovesRootEdit(root, path) {
+		return false
+	}
+	if _, viaGrant := matchSessionRoot(grantedWriteRoots, path); viaGrant {
+		s.recordRunnerApprovalAudit(cred, map[string]interface{}{
+			"id":         runnerPermissionID + randomHex(12),
+			"permission": "tool",
+			"patterns":   []string{tool},
+			"metadata": map[string]interface{}{
+				"tool":     tool,
+				"cwd":      root,
+				"filepath": path,
+				"source":   source,
+			},
+		}, "once", approvalReply{Reply: "once", Source: grantSourceSession})
+	}
+	return true
+}

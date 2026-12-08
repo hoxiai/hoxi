@@ -105,7 +105,7 @@ func classifyDynamicSegment(acc *highRiskAccumulator, j trustedJudge, seg, prev 
 			words, _ := unwrapUnattendedWrappers(stripTrustedSegPrefix(seg.words))
 			if len(words) > 0 && words[0].dynamic && src != "" && words[0].start >= 0 && words[0].end <= len(src) && words[0].start < words[0].end {
 				raw := src[words[0].start:words[0].end]
-				if assignsReferencedVar(src, raw) || (j.fullSrc != "" && j.fullSrc != src && assignsReferencedVar(j.fullSrc, raw)) {
+				if (assignsReferencedVar(src, raw) || (j.fullSrc != "" && j.fullSrc != src && assignsReferencedVar(j.fullSrc, raw))) && !isSafeVarDirLiteralBinaryWord(raw, j.fullSrc) {
 					// Variable-assembled command name (`x=su; y=do; $x$y`) is deliberate evasion.
 					acc.nonExemptable = true
 					return

@@ -94,8 +94,9 @@ var (
 	exWrappedPrivRe    = regexp.MustCompile(`(?i)\b(?:sudo|su|doas)\b`)
 	exWrappedPublishRe = regexp.MustCompile(`(?i)\b(?:gh\s+(?:release\s+create|pr\s+merge)|(?:npm|pnpm|yarn|bun)\s+(?:-r\s+|--recursive\s+)?publish|cargo\s+publish|twine\s+upload|gem\s+push|docker\s+push|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:install|upgrade)|(?:\./)?scripts/ai-release\.sh)\b`)
 
-	exDestructiveTargetTools = setOf("rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "mv", "cp")
-	exSystemRootPrefixes     = []string{
+	exDestructiveTargetTools        = setOf("rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "mv", "cp")
+	exDynamicTargetDestructiveTools = setOf("rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown")
+	exSystemRootPrefixes            = []string{
 		"/etc/", "/private/etc/", "/root/", "/var/root/", "/private/var/root/",
 		"/system/", "/usr/", "/bin/", "/sbin/", "/library/launchagents/", "/library/launchdaemons/", "/library/startupitems/",
 	}
@@ -353,14 +354,15 @@ func classifySecretReadPathLexical(acc *highRiskAccumulator, rawPath string) {
 		return
 	}
 	for _, frag := range exNonExemptableHoxiFragments {
-		if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(slash) && !(frag == "/.hoxi/" && isProjectHoxiScratchPath(rawPath)) {
+		if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(slash) &&
+			!(frag == "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath))) {
 			acc.nonExemptable = true
 			return
 		}
 	}
 	// .claude/.credentials.json is a credential file; other .claude/ files
-	// (settings, hooks) stay non-exemptable.
-	if strings.Contains(normDir, "/.claude/") && base != ".credentials.json" && !isClaudeSkillReadPath(rawPath, false) {
+	// (settings, hooks) stay non-exemptable except verified read-only project docs/skills.
+	if strings.Contains(normDir, "/.claude/") && base != ".credentials.json" && !isClaudeSkillReadPath(rawPath, false) && !isProjectClaudeConfigReadPath(rawPath) {
 		acc.nonExemptable = true
 		return
 	}
@@ -605,7 +607,7 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 			base = strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(words[0], "\\", ""))))
 		}
 		if exDestructiveTargetTools[base] {
-			checkDestructiveTargetFloor(acc, words[1:], cwd)
+			checkDestructiveTargetFloor(acc, base, words[1:], cwd)
 		}
 		switch base {
 		case "cd":
@@ -639,16 +641,17 @@ func classifyBashSegments(acc *highRiskAccumulator, command, worktree string, de
 	}
 }
 
-func checkDestructiveTargetFloor(acc *highRiskAccumulator, args []string, cwd string) {
+func checkDestructiveTargetFloor(acc *highRiskAccumulator, base string, args []string, cwd string) {
+	allowScratchConst := base == "cp" || base == "mv"
 	for _, raw := range args {
 		tok := strings.TrimSpace(raw)
 		if tok == "" || strings.HasPrefix(tok, "-") {
 			continue
 		}
-		if strings.Contains(tok, "$(") || strings.Contains(tok, "`") || strings.Contains(tok, cmdSubstVar) {
+		if exDynamicTargetDestructiveTools[base] && (strings.Contains(tok, "$(") || strings.Contains(tok, "`") || strings.Contains(tok, cmdSubstVar)) {
 			acc.add(HighRiskExemptionDynamicExec)
 		}
-		if isRootOrHomeDestructiveTarget(tok) || isNonExemptableDestructiveTarget(tok, cwd) {
+		if isRootOrHomeDestructiveTarget(tok) || isNonExemptableDestructiveTarget(tok, cwd, allowScratchConst) {
 			acc.nonExemptable = true
 			return
 		}
@@ -674,7 +677,7 @@ func isRootOrHomeDestructiveTarget(tok string) bool {
 	return false
 }
 
-func isNonExemptableDestructiveTarget(tok, cwd string) bool {
+func isNonExemptableDestructiveTarget(tok, cwd string, allowScratchConst bool) bool {
 	check := func(p string) bool {
 		raw := strings.TrimSpace(p)
 		if raw == "" {
@@ -691,6 +694,9 @@ func isNonExemptableDestructiveTarget(tok, cwd string) bool {
 		slashDir := stripped + "/"
 		normDir := "/" + strings.TrimLeft(slashDir, "/")
 		base := stripped[strings.LastIndex(stripped, "/")+1:]
+		if allowScratchConst && isProjectHoxiScratchConstPath(raw) {
+			return false
+		}
 		if isProtectedRelPath(raw) || exShellDotfiles[base] {
 			return true
 		}
@@ -703,7 +709,8 @@ func isNonExemptableDestructiveTarget(tok, cwd string) bool {
 			return true
 		}
 		for _, frag := range exNonExemptableHoxiFragments {
-			if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(stripped) && !(frag == "/.hoxi/" && isProjectHoxiScratchPath(raw)) {
+			if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(stripped) &&
+				!(frag == "/.hoxi/" && (isProjectHoxiScratchPath(raw) || (allowScratchConst && isProjectHoxiScratchConstPath(raw)))) {
 				return true
 			}
 		}

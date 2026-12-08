@@ -1,7 +1,10 @@
 // POSIX case-statement splitting, subshell-boundary checks, glob command-word
 // detection, and quoted-heredoc ssh/find/git helpers.
 // Mirrors internal/runner/shellpolicy/trusted_case_split.go.
+import { isProtectedPath, isSecretPath, isSensitiveExternalPath } from "./external-path-risk.js";
+import { isCredentialEnvNameLexical } from "./hoxi-path-risk.js";
 import { attachedInlineCode } from "./inline-script-arguments.js";
+import { cleanPolicyPath, isWindowsTempPath } from "./policy-paths.js";
 import { isNonSystemPathExecutable } from "./readonly-heredoc.js";
 import { inlineScriptTool } from "./script-interpreter.js";
 import { HARMLESS_ENV_VARS, shellExpansionNames } from "./shell-constants.js";
@@ -19,6 +22,37 @@ const DUP_STREAM_WORD_RE = /^\d*>&[12]$/;
 const SAFE_PY_FLAGS = new Set(["-u", "-B", "-E", "-s", "-S", "-O", "-OO", "-q", "-I"]);
 const SAFE_NODE_FLAGS = new Set(["--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check"]);
 const NODE_INLINE_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-pe", "-ep"]);
+const SSH_VAR_HOST_RE = /^(?:[A-Za-z0-9_.-]+@)?\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$/;
+const HEREDOC_CLEANUP_TRAP_SIGNALS = new Set(["EXIT", "0", "HUP", "INT", "TERM", "QUIT", "SIGHUP", "SIGINT", "SIGTERM", "SIGQUIT"]);
+const SAFE_NODE_BARE_PKG_RE = /^[A-Za-z0-9@][A-Za-z0-9@/_.-]*$/;
+const SAFE_VAR_DIR_PREFIX_RE = /^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})\/(.+)$/;
+const SAFE_VAR_DIR_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+const TRUSTED_VAR_REF_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)/g;
+const DOWNLOADER_RE = /(?:^|[\s;&|(])(?:\S*\/)?(?:curl|wget)\b/i;
+const MACOS_TEMP_RE = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/t\//i;
+const VAR_DIR_BLOCKED_BINARIES = new Set([
+  "sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd",
+  "sudo", "su", "doas", "rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "chflags", "xattr",
+  "dd", "diskutil", "hdiutil", "mount", "umount", "kill", "killall", "pkill", "reboot", "shutdown",
+  "eval", "exec", "env", "command", "nohup", "timeout", "gtimeout", "time", "nice", "setsid", "stdbuf", "caffeinate", "arch", "xcrun", "flock",
+  "xargs", "find", "parallel", "watch", "script", "make", "gmake", "crontab", "at", "batch", "screen", "tmux",
+  "python", "node", "nodejs", "perl", "ruby", "php", "lua", "deno", "rscript", "irb", "tclsh", "wish", "expect",
+  "cp", "mv", "ln", "install", "tee", "sed", "awk", "gawk", "mawk", "nawk", "tar", "unzip", "patch",
+  "curl", "wget", "http", "https", "xh", "httpie", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat",
+  "telnet", "ftp", "tftp", "openssl", "dig", "nslookup", "host", "ping", "mail", "sendmail",
+  "git", "gh", "npm", "pnpm", "yarn", "bun", "cargo", "docker", "podman", "kubectl", "terraform", "helm", "twine", "gem",
+  "aws", "gcloud", "az", "security", "osascript", "sandbox-exec", "printenv", "open", "launchctl", "systemctl",
+]);
+const HEREDOC_SOURCE_BLOCKED_NAME_RE = /(?:secret|token|password|passwd|credential|apikey|api_key|private|auth|_key\b)/i;
+const PYTHON_BINARY_NAME_RE = /^python\d*(?:\.\d+)*$/;
+const GIT_LOCAL_ONLY_SUBCOMMANDS = new Set([
+  "status", "diff", "log", "show", "add", "commit", "branch", "checkout", "switch", "restore", "reset",
+  "revert", "stash", "tag", "merge", "rebase", "cherry-pick", "rev-parse", "rev-list", "ls-files", "ls-tree",
+  "cat-file", "hash-object", "write-tree", "merge-base", "symbolic-ref", "describe", "blame", "shortlog",
+  "check-ignore", "check-attr", "clean", "rm", "mv", "grep", "worktree", "reflog", "init", "apply",
+  "format-patch", "notes", "for-each-ref", "show-ref", "name-rev", "count-objects", "fsck", "gc", "prune",
+  "verify-commit", "verify-tag", "version", "help", "archive",
+]);
 
 const SUBSHELL_INTRO_KEYWORDS = new Set([
   "if", "then", "elif", "else", "do", "while", "until", "!", "{", "time", "coproc", "noglob",
@@ -331,7 +365,29 @@ export function isNonLoopbackSSHHost(target) {
   return !SSH_NUMERIC_OR_ZERO_OCTET_IP_RE.test(host);
 }
 
-export function isSafeQuotedHeredocSSHWords(words, normalizeAbsoluteTool) {
+export function hasVarAssignmentInSource(src, name) {
+  if (!name) return false;
+  if (src.includes(`read ${name}`) || src.includes(`for ${name} `)) return true;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[\\s;&|(])${escaped}\\+?=`).test(src);
+}
+
+export function assignsReferencedVar(src, raw) {
+  for (const m of String(raw || "").matchAll(TRUSTED_VAR_REF_RE)) {
+    if (hasVarAssignmentInSource(src, m[1])) return true;
+  }
+  return false;
+}
+
+function isSafeSSHVarHost(target, fullSrc) {
+  const m = SSH_VAR_HOST_RE.exec(String(target || "").trim());
+  if (!m) return false;
+  const name = m[1] || m[2] || "";
+  if (!name || isCredentialEnvNameLexical(name)) return false;
+  return !fullSrc || !hasVarAssignmentInSource(fullSrc, name);
+}
+
+export function isSafeQuotedHeredocSSHWords(words, normalizeAbsoluteTool, fullSrc = "") {
   if (!words || words.length < 2 || isNonSystemPathExecutable(words[0])) return false;
   const tool = normalizeAbsoluteTool ? normalizeAbsoluteTool(words[0]) : words[0];
   if (baseName(tool).toLowerCase() !== "ssh") return false;
@@ -359,7 +415,8 @@ export function isSafeQuotedHeredocSSHWords(words, normalizeAbsoluteTool) {
     } else if (a.startsWith("-")) {
       return false;
     } else {
-      if (/[$`*?[\]]/.test(a)) return false;
+      if (a.includes("$")) return isSafeSSHVarHost(a, fullSrc);
+      if (/[`*?[\]]/.test(a)) return false;
       return isNonLoopbackSSHHost(a);
     }
   }
@@ -411,8 +468,94 @@ export function hasGitConfigExecFlag(args) {
   return false;
 }
 
+function isTempPathLexical(p) {
+  const cleaned = cleanPolicyPath(p);
+  return cleaned.startsWith("/tmp/") || cleaned.startsWith("/private/tmp/") || MACOS_TEMP_RE.test(cleaned) || isWindowsTempPath(cleaned);
+}
+
+export function isSafeLocalEsbuildPath(word) {
+  if (!word || /[$`*?[\]{}\\]/.test(word)) return false;
+  const slash = word.replaceAll("\\", "/");
+  const idx = slash.lastIndexOf("node_modules/.bin/esbuild");
+  if (idx < 0 || slash.slice(idx) !== "node_modules/.bin/esbuild") return false;
+  if (idx > 0 && slash[idx - 1] !== "/") return false;
+  return !isProtectedPath(word) && !isSensitiveExternalPath(word);
+}
+
+export function isSafeHeredocSourceArgs(args) {
+  if (!args || args.length !== 1) return false;
+  const p = String(args[0] || "").trim();
+  if (!p || p.startsWith("-") || p.startsWith("~") || /[$`*?[\]{}\\<>]/.test(p)) return false;
+  const lower = p.replaceAll("\\", "/").toLowerCase();
+  const base = lower.slice(lower.lastIndexOf("/") + 1);
+  if (!base.endsWith(".env") || base.startsWith(".") || HEREDOC_SOURCE_BLOCKED_NAME_RE.test(base)) return false;
+  return !isTempPathLexical(p) && !isSecretPath(p) && !isSensitiveExternalPath(p) && !isProtectedPath(p);
+}
+
+export function isSafeHeredocCleanupTrap(args, bodyIsSafe) {
+  if (!args || args.length < 2) return false;
+  const idx = args[0] === "--" ? 1 : 0;
+  if (args.length - idx < 2) return false;
+  const body = args[idx];
+  if (body.includes("$(") || body.includes("`")) return false;
+  for (const sig of args.slice(idx + 1)) {
+    if (!HEREDOC_CLEANUP_TRAP_SIGNALS.has(String(sig || "").trim().toUpperCase())) return false;
+  }
+  if (!body.trim() || body === "-") return true;
+  return typeof bodyIsSafe === "function" && bodyIsSafe(body);
+}
+
+export function isSafeVarDirLiteralBinaryWord(raw, fullSrc) {
+  if (fullSrc && DOWNLOADER_RE.test(fullSrc)) return false;
+  let s = String(raw || "").trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1);
+  if (!s || /['"\\`*?[\] \t\r\n]/.test(s)) return false;
+  const m = SAFE_VAR_DIR_PREFIX_RE.exec(s);
+  if (!m) return false;
+  const varName = m[1] || m[2] || "";
+  if (!varName || isCredentialEnvNameLexical(varName)) return false;
+  const tail = m[3];
+  if (/[${}]/.test(tail) || tail.includes("..")) return false;
+  const segs = tail.split("/");
+  if (segs.some((seg) => !SAFE_VAR_DIR_SEG_RE.test(seg))) return false;
+  const base = segs[segs.length - 1].toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+  return Boolean(base) && !base.startsWith("mkfs") && !PYTHON_BINARY_NAME_RE.test(base) && !VAR_DIR_BLOCKED_BINARIES.has(base);
+}
+
+export function isLocalOnlyGitWords(words) {
+  if (!words || words.length < 2) return false;
+  const args = words.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i].dynamic || args[i].procSub) return false;
+    const a = args[i].text;
+    if (a === "--") return false;
+    if (
+      a === "-c" || a.startsWith("-c") ||
+      a === "--config-env" || a.startsWith("--config-env=") ||
+      a === "--exec-path" || a.startsWith("--exec-path=")
+    ) {
+      return false;
+    }
+    if (a === "-C" || a === "--git-dir" || a === "--work-tree" || a === "--namespace" || a === "--super-prefix") {
+      i++;
+      continue;
+    }
+    if (a.startsWith("-")) continue;
+    if (!GIT_LOCAL_ONLY_SUBCOMMANDS.has(a)) return false;
+    if (a === "archive") {
+      for (const subArg of args.slice(i + 1)) {
+        if (subArg.dynamic || subArg.text.startsWith("--remote")) return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 export function isPossibleScriptFileExec(base, args) {
   const family = inlineScriptTool(base);
+  let nodeCheckOnly = false;
+  let nodeHasPreload = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (DEV_NULL_WORD_RE.test(a) || DUP_STREAM_WORD_RE.test(a)) continue;
@@ -427,7 +570,34 @@ export function isPossibleScriptFileExec(base, args) {
       if (attachedInlineCode(family, a) || (family === "node" ? NODE_INLINE_FLAGS.has(a) : a === "-c")) {
         return false;
       }
-      if (family === "node" ? SAFE_NODE_FLAGS.has(a) : SAFE_PY_FLAGS.has(a)) continue;
+      if (family === "node") {
+        if (a === "-c" || a === "--check") {
+          nodeCheckOnly = true;
+          continue;
+        }
+        if (
+          SAFE_NODE_FLAGS.has(a) ||
+          a === "--preserve-symlinks" ||
+          a === "--experimental-strip-types" ||
+          a === "--enable-source-maps" ||
+          a.startsWith("--disable-warning=") ||
+          a.startsWith("--max-old-space-size=") ||
+          a.startsWith("--conditions=")
+        ) {
+          continue;
+        }
+        if ((a === "--import" || a === "--loader") && i + 1 < args.length) {
+          const mod = args[i + 1];
+          if (!mod.startsWith(".") && !mod.startsWith("/") && !mod.includes("..") && SAFE_NODE_BARE_PKG_RE.test(mod)) {
+            nodeHasPreload = true;
+            i++;
+            continue;
+          }
+        }
+        if (nodeCheckOnly && !nodeHasPreload && !a.startsWith("-")) return false;
+      } else if (SAFE_PY_FLAGS.has(a)) {
+        continue;
+      }
     }
     return true;
   }

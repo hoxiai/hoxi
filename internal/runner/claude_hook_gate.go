@@ -223,8 +223,7 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	case lowerTool == "edit" || lowerTool == "multiedit" || lowerTool == "write" || lowerTool == "notebookedit":
 		path := resolveHookToolPath(baseDir, argsMap)
 		leaseSessionID := firstNonEmptyStr(cred.subagentSessionID, earlySubKey, cred.sessionID)
-		if path != "" && pathWithin(rec.WorktreePath, path) && !isProtectedWorktreePath(rec.WorktreePath, path) &&
-			s.policyApprovesWorktreeEdit(rec, path) {
+		if s.hookEditAutoApproved(cred, rec, baseDir, p.ToolName, argsMap, path, string(RuntimeClaudeCode)) {
 			if ok, reason := s.acquireHookFileLease(r.Context(), leaseSessionID, path); !ok {
 				return "deny", reason
 			}

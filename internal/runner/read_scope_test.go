@@ -397,3 +397,72 @@ func TestClaudeAndGeminiHooksAllowMultiFolderGlobAndRejectEscapes(t *testing.T) 
 		t.Fatalf("Gemini read_many_files with smuggled .env alongside Path must deny, got %+v", d)
 	}
 }
+
+func TestHooksMultiFolderEditAutoApproveAndIsolatedReject(t *testing.T) {
+	_, primary, sibling, _, _ := setupMultiFolderWorkspaceFixture(t)
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "escape.go")
+	if err := os.WriteFile(outsideFile, []byte("package outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	siblingFile := filepath.Join(sibling, "modules", "alerts", "rule_test.go")
+	siblingEnv := filepath.Join(sibling, ".env")
+
+	tracker := statusbar.NewTracker()
+	svc := NewService(primary, nil, tracker, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+	svc.SetProjectResolver(multiRootStubResolver{id: "proj_edit_multi", roots: []string{primary, sibling}})
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeAuto})
+
+	localCC := SessionRecord{
+		ID: "ses_cc_edit_local", ProjectID: "proj_edit_multi", Runtime: string(RuntimeClaudeCode),
+		ProjectDir: primary, WorktreePath: primary, ExternalID: "cc-edit-local",
+	}
+	isoWorktree := filepath.Join(primary, ".hoxi", "worktrees", "ses_cc_edit_iso")
+	if err := os.MkdirAll(isoWorktree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	isoCC := SessionRecord{
+		ID: "ses_cc_edit_iso", ProjectID: "proj_edit_multi", Runtime: string(RuntimeClaudeCode),
+		ProjectDir: primary, WorktreePath: isoWorktree, ExternalID: "cc-edit-iso",
+	}
+	localGem := SessionRecord{
+		ID: "ses_gem_edit_local", ProjectID: "proj_edit_multi", Runtime: string(RuntimeGeminiCLI),
+		ProjectDir: primary, WorktreePath: primary, Mode: "build",
+	}
+	for _, rec := range []SessionRecord{localCC, isoCC, localGem} {
+		if err := svc.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	credLocalCC := hookCredential{sessionID: localCC.ID, messageID: "msg_1"}
+	credIsoCC := hookCredential{sessionID: isoCC.ID, messageID: "msg_2"}
+	credLocalGem := hookCredential{sessionID: localGem.ID, messageID: "msg_3"}
+
+	// Local multi-folder session: ordinary sibling file edit auto-approves.
+	if !svc.hookEditAutoApproved(credLocalCC, localCC, primary, "Edit", map[string]interface{}{"file_path": siblingFile}, siblingFile, string(RuntimeClaudeCode)) {
+		t.Fatal("expected local multi-folder Claude edit in sibling workspace root to auto-approve")
+	}
+	if !svc.hookEditAutoApproved(credLocalGem, localGem, primary, "replace", map[string]interface{}{"file_path": siblingFile}, siblingFile, string(RuntimeGeminiCLI)) {
+		t.Fatal("expected local multi-folder Gemini edit in sibling workspace root to auto-approve")
+	}
+	// Protected, secret, outside, or secondary smuggled path keys MUST NOT auto-approve.
+	if svc.hookEditAutoApproved(credLocalCC, localCC, primary, "Edit", map[string]interface{}{"file_path": siblingEnv}, siblingEnv, string(RuntimeClaudeCode)) {
+		t.Fatal("must reject secret .env edit in sibling workspace root")
+	}
+	siblingProtected := filepath.Join(sibling, ".claude", "launch.json")
+	if svc.hookEditAutoApproved(credLocalCC, localCC, primary, "Edit", map[string]interface{}{"file_path": siblingProtected}, siblingProtected, string(RuntimeClaudeCode)) {
+		t.Fatal("must reject protected .claude/launch.json edit in sibling workspace root")
+	}
+	if svc.hookEditAutoApproved(credLocalCC, localCC, primary, "Edit", map[string]interface{}{"file_path": outsideFile}, outsideFile, string(RuntimeClaudeCode)) {
+		t.Fatal("must reject edit outside configured workspace roots")
+	}
+	if svc.hookEditAutoApproved(credLocalCC, localCC, primary, "Edit", map[string]interface{}{"file_path": siblingFile, "Path": outsideFile}, siblingFile, string(RuntimeClaudeCode)) {
+		t.Fatal("must reject edit with smuggled secondary path key outside workspace roots")
+	}
+	// Isolated worktree session: sibling root write MUST stay gated unless explicitly granted.
+	if svc.hookEditAutoApproved(credIsoCC, isoCC, isoWorktree, "Edit", map[string]interface{}{"file_path": siblingFile}, siblingFile, string(RuntimeClaudeCode)) {
+		t.Fatal("isolated worktree session must NOT auto-approve ungranted sibling workspace root edit")
+	}
+}

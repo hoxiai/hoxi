@@ -6,6 +6,7 @@ import { scanShellWordSpans, unquoteStrictInlineCodeArg } from "./command-data-a
 import { timeoutPrefixLength } from "./command-wrappers.js";
 import { attachedInlineCode } from "./inline-script-arguments.js";
 import { lexInlineScript } from "./inline-script-literals.js";
+import { cleanPolicyPath } from "./policy-paths.js";
 import { inlineScriptTool } from "./script-interpreter.js";
 
 const READONLY_HEREDOC_SAFE_ENV = new Set([
@@ -42,9 +43,15 @@ function cleanUnixDir(word) {
   return "/" + parts.join("/");
 }
 
+const HOMEBREW_CELLAR_BIN_RE = /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/[A-Za-z0-9._@+-]+\/[A-Za-z0-9._+-]+(?:\/libexec)?\/bin\/[A-Za-z0-9._+-]+$/;
+
 export function isNonSystemPathExecutable(word) {
   if (!word.includes("/") && !word.includes("\\")) return false;
-  if (word.startsWith("/")) return !EXEC_SYSTEM_DIRS.has(cleanUnixDir(word));
+  if (word.startsWith("/")) {
+    if (EXEC_SYSTEM_DIRS.has(cleanUnixDir(word))) return false;
+    if (!word.includes("..") && HOMEBREW_CELLAR_BIN_RE.test(cleanPolicyPath(word))) return false;
+    return true;
+  }
   return true;
 }
 

@@ -222,5 +222,17 @@
   {"name": "write parent traversal ../.hoxi/foo remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["../.hoxi/foo.txt"]}},
   {"name": "read .ssh disguised worktree .hoxi scratch remains destructive", "destructive": true, "reason": "secret_read", "request": {"permission": "read", "patterns": ["/Users/alice/.ssh/.hoxi/worktrees/ses_1/.hoxi/smoke.mjs"]}},
   {"name": "bash write to .hoxi/commands/evil.md remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/commands/evil.md"}}},
-  {"name": "bash write to .hoxi/hooks/pre.sh remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/hooks/pre.sh"}}}
+  {"name": "bash write to .hoxi/hooks/pre.sh remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/hooks/pre.sh"}}},
+  {"name": "read project bare .hoxi directory stays routine", "destructive": false, "request": {"permission": "tool", "patterns": ["read"], "metadata": {"tool": "read", "filepath": ".hoxi", "args": {"filePath": ".hoxi"}}}},
+  {"name": "read global user ~/.hoxi directory remains destructive", "destructive": true, "request": {"permission": "tool", "patterns": ["read"], "metadata": {"tool": "read", "filepath": "/Users/alice/.hoxi", "args": {"filePath": "/Users/alice/.hoxi"}}}},
+  {"name": "glob under project .hoxi scratch with safe brace alternatives stays routine", "destructive": false, "request": {"permission": "tool", "patterns": ["glob"], "metadata": {"tool": "glob", "args": {"pattern": ".hoxi/release-v1/**/{subscribe.post.*,package.json}"}}}},
+  {"name": "glob under project .hoxi scratch with .env in brace alternatives remains destructive", "destructive": true, "request": {"permission": "tool", "patterns": ["glob"], "metadata": {"tool": "glob", "args": {"pattern": ".hoxi/release-v1/**/{.env,package.json}"}}}},
+  {"name": "read dynamic route bracket filename inside project .hoxi scratch stays routine", "destructive": false, "request": {"permission": "read", "patterns": ["/repo/.hoxi/release-v1/api/[id].patch.ts"]}},
+  {"name": "read bracket-disguised .env inside project .hoxi scratch remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.hoxi/release-v1/[.e]nv"]}},
+  {"name": "read .git marker inside project .hoxi scratch stays routine", "destructive": false, "request": {"permission": "read", "patterns": ["/repo/.hoxi/release-v1/webapp/.git"]}},
+  {"name": "read .git/config inside project .hoxi scratch remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.hoxi/release-v1/webapp/.git/config"]}},
+  {"name": "read project-local .claude/launch.json stays routine", "destructive": false, "request": {"permission": "read", "patterns": ["/repo/.claude/launch.json"]}},
+  {"name": "write project-local .claude/launch.json remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/repo/.claude/launch.json"]}},
+  {"name": "read project-local .claude/settings.json remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.claude/settings.json"]}},
+  {"name": "read global ~/.claude/launch.json remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/Users/alice/.claude/launch.json"]}}
 ]

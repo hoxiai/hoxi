@@ -53,11 +53,8 @@ func isRiskySearchSelectorAtom(p string) bool {
 }
 
 func isRiskySearchSelectorPattern(p string) bool {
-	if isRiskySearchSelectorAtom(p) {
-		return true
-	}
 	if !strings.ContainsAny(p, "{}") {
-		return false
+		return isRiskySearchSelectorAtom(p)
 	}
 	candidates, ok := expandSelectorBraces(p, 0)
 	if !ok {

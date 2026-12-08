@@ -563,6 +563,9 @@ func constLiteralBad(v string) bool {
 }
 
 func constPathSecret(p string) bool {
+	if isProjectHoxiScratchConstPath(p) {
+		return false
+	}
 	return isSecretFilePath(p) || isSensitiveExternalPath(p)
 }
 

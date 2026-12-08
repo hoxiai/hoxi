@@ -81,7 +81,7 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 			(inRoot && isProtectedWorktreePath(root, target)) ||
 			(isTrustedTemp && (isProtectedRelPath(target) || isProtectedRelPath(real))):
 			protected = target
-			grantableProtected = grantableProtected && inRoot && isProtectedWorktreePath(root, target) && !isSensitiveExternalReadPath(real)
+			grantableProtected = grantableProtected && inRoot && isProtectedWorktreePath(root, target) && !isSensitiveExternalReadPath(real) && !fileGrantRefused(real)
 		case inRoot:
 			if !s.policyApprovesRootEdit(realRoot, real) {
 				policy = target

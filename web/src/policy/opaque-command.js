@@ -12,6 +12,7 @@ import {
   DOLLAR_EXPAND_RE,
   commandCandidates,
   isDestructivePermissionRequest,
+  isProjectHoxiScratchConstPath,
   isProtectedPath,
   isProtectedShellReadPath,
   isSecretPath,
@@ -761,7 +762,7 @@ function expansionsAreBounded(seg, words, vars, valueClass = false, scopedDirs =
 
 setLiteralJudge({
   opaqueCore: (inner) => opaqueShellCore(inner, "", "none", false),
-  isSecret: (p) => isSecretPath(p) || isSensitiveExternalPath(p),
+  isSecret: (p) => !isProjectHoxiScratchConstPath(p) && (isSecretPath(p) || isSensitiveExternalPath(p)),
   isProtected: isProtectedShellReadPath,
   normalizeAbsoluteTool,
   isSafeListingPipeline,

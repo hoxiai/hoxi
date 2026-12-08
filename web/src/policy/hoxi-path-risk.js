@@ -60,6 +60,67 @@ const HOXI_EXTRA_STATE_FILES = [
 
 const HOXI_EXTRA_KEY_EXTS = [".p8", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg"];
 
+// Keep in sync with internal/runner/shellpolicy/hoxi_path_risk.go.
+const PROJECT_CLAUDE_SAFE_DOC_SUBDIRS = new Set(["commands", "agents", "rules"]);
+const PROJECT_CLAUDE_SAFE_READ_FILES = new Set(["launch.json", "claude.md"]);
+const PROJECT_CLAUDE_BLOCKED_NAMES = new Set([
+  "settings.json", "settings.local.json", "hooks.json",
+  "credentials.json", ".credentials.json", "oauth_creds.json",
+]);
+
+// Mirrors isCredentialEnvName in internal/runner/shellpolicy & sandbox_env.go.
+const CREDENTIAL_ENV_NAMES = new Set([
+  "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO", "GIT_ASKPASS", "SSH_ASKPASS",
+  "SUDO_ASKPASS", "KUBECONFIG", "DOCKER_CONFIG", "NETRC", "AWS_SHARED_CREDENTIALS_FILE",
+  "AWS_CONFIG_FILE", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+]);
+const CREDENTIAL_ENV_FRAGMENTS = [
+  "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY",
+];
+const CREDENTIAL_ENV_PARTS = new Set(["AUTH", "PAT", "AUTHTOKEN"]);
+
+export function isCredentialEnvNameLexical(name) {
+  const upper = String(name ?? "").trim().toUpperCase();
+  if (!upper) return false;
+  if (CREDENTIAL_ENV_NAMES.has(upper) || upper.startsWith("GIT_CONFIG_KEY_") || upper.startsWith("GIT_CONFIG_VALUE_")) return true;
+  if (CREDENTIAL_ENV_FRAGMENTS.some((f) => upper.includes(f))) return true;
+  if (upper.split("_").some((p) => CREDENTIAL_ENV_PARTS.has(p))) return true;
+  return upper.endsWith("_KEY");
+}
+
+function referencesCredentialEnvVarLexical(s) {
+  let quote = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      continue;
+    }
+    if (c === "\\" && i + 1 < s.length) {
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (c === '"') {
+        quote = "";
+        continue;
+      }
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    if (c !== "$" || i + 1 >= s.length) continue;
+    if (s[i + 1] === "{") {
+      const m = /^\{[!#]?([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i + 1));
+      if (m && isCredentialEnvNameLexical(m[1])) return true;
+      continue;
+    }
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i + 1));
+    if (m && isCredentialEnvNameLexical(m[1])) return true;
+  }
+  return false;
+}
+
 export function stripWorktreePrefix(slash) {
   const marker = "/.hoxi/worktrees/";
   const idx = slash.lastIndexOf(marker);
@@ -121,22 +182,26 @@ function pathMatchesRootSlash(slash, root) {
   return Boolean(root) && (slash === root || slash.startsWith(`${root}/`));
 }
 
-function isLexicalUserHomeHoxi(slash) {
-  for (const rootPrefix of ["/private/var/root/.hoxi", "/var/root/.hoxi", "/root/.hoxi"]) {
+function isLexicalUserHomeDotDir(slash, dotDir) {
+  for (const rootPrefix of [`/private/var/root/${dotDir}`, `/var/root/${dotDir}`, `/root/${dotDir}`]) {
     if (pathMatchesRootSlash(slash, rootPrefix)) return true;
   }
   const parts = slash.replace(/^\/+/, "").split("/");
   if (slash.startsWith("/")) {
-    if (parts.length >= 3 && (parts[0] === "users" || parts[0] === "home") && parts[1] && parts[1] !== ".." && parts[2] === ".hoxi") {
+    if (parts.length >= 3 && (parts[0] === "users" || parts[0] === "home") && parts[1] && parts[1] !== ".." && parts[2] === dotDir) {
       return true;
     }
-    if (parts.length >= 4 && parts[0] === "private" && (parts[1] === "users" || parts[1] === "home") && parts[2] && parts[2] !== ".." && parts[3] === ".hoxi") {
+    if (parts.length >= 4 && parts[0] === "private" && (parts[1] === "users" || parts[1] === "home") && parts[2] && parts[2] !== ".." && parts[3] === dotDir) {
       return true;
     }
-  } else if (parts.length >= 4 && parts[0].length === 2 && parts[0][1] === ":" && parts[1] === "users" && parts[2] && parts[2] !== ".." && parts[3] === ".hoxi") {
+  } else if (parts.length >= 4 && parts[0].length === 2 && parts[0][1] === ":" && parts[1] === "users" && parts[2] && parts[2] !== ".." && parts[3] === dotDir) {
     return true;
   }
   return false;
+}
+
+function isLexicalUserHomeHoxi(slash) {
+  return isLexicalUserHomeDotDir(slash, ".hoxi");
 }
 
 export function isGlobalHoxiHomePath(rawPath) {
@@ -155,45 +220,68 @@ export function isGlobalHoxiHomePath(rawPath) {
   return isLexicalUserHomeHoxi(slash) || isLexicalUserHomeHoxi(cleaned);
 }
 
-// Reports whether rawPath points to an ordinary project-local runtime/scratch
-// artifact inside <project>/.hoxi/ (e.g. .hoxi/homepage-preview.png,
-// .hoxi/alerts-smoke/smoke.mjs, ../vpsqc/.hoxi/vue-tsc.log, or
-// $PWD/.hoxi/automation-pg.XXXXXX).
-export function isProjectHoxiScratchPath(rawPath) {
+function configuredClaudeHomeSlash() {
+  const env = globalThis.process?.env;
+  const userHome = env?.HOME?.trim() || env?.USERPROFILE?.trim();
+  if (!userHome) return "";
+  const cleaned = cleanPolicyPath(`${userHome.replace(/[\\/]+$/, "")}/.claude`).replace(/\/+$/, "").toLowerCase();
+  if (!cleaned.startsWith("/") && !/^[a-z]:\//.test(cleaned)) return "";
+  return cleaned;
+}
+
+function isGlobalClaudeHomePath(rawPath) {
   const trimmed = String(rawPath || "").trim();
-  if (!trimmed || /[\x00\r\n]/.test(trimmed)) return false;
-  if (isGlobalHoxiHomePath(trimmed)) return false;
+  if (!trimmed) return false;
+  const slash = trimmed.replaceAll("\\", "/").toLowerCase().replace(/\/+$/, "");
+  if (!slash) return false;
+  for (const prefix of ["~/.claude", "$home/.claude", "${home}/.claude", "/.claude"]) {
+    if (pathMatchesRootSlash(slash, prefix)) return true;
+  }
+  const cleaned = cleanPolicyPath(trimmed).replace(/\/+$/, "").toLowerCase();
+  const homeRoot = configuredClaudeHomeSlash();
+  if (homeRoot && (pathMatchesRootSlash(slash, homeRoot) || pathMatchesRootSlash(cleaned, homeRoot))) {
+    return true;
+  }
+  return isLexicalUserHomeDotDir(slash, ".claude") || isLexicalUserHomeDotDir(cleaned, ".claude");
+}
+
+function splitProjectDotDirPath(rawPath, dotDir, skipGlobal) {
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed || /[\x00\r\n]/.test(trimmed)) return null;
+  if (skipGlobal) {
+    if (dotDir === ".hoxi" && isGlobalHoxiHomePath(trimmed)) return null;
+    if (dotDir === ".claude" && isGlobalClaudeHomePath(trimmed)) return null;
+  }
   const rawSlash = trimmed.replaceAll("\\", "/").toLowerCase();
   let slash = stripWorktreePrefix(rawSlash);
   if (slash !== rawSlash) {
-    if (slash === ".." || slash.startsWith("../")) return false;
+    if (slash === ".." || slash.startsWith("../")) return null;
     let wtParent = rawSlash.slice(0, rawSlash.length - slash.length);
     const idx = wtParent.lastIndexOf("/.hoxi/worktrees/");
     if (idx >= 0) wtParent = wtParent.slice(0, idx);
     else if (wtParent.startsWith(".hoxi/worktrees/")) wtParent = "";
     if (wtParent) {
       const wtParentSlash = `/${wtParent.replace(/^\/+/, "")}/`;
-      if (SENSITIVE_PATH_PREFIXES.some((sp) => wtParentSlash.startsWith(sp))) return false;
-      if (SENSITIVE_PATH_FRAGMENTS.some((frag) => wtParentSlash.includes(frag))) return false;
-      if (wtParent.replace(/^\/+|\/+$/g, "").split("/").some((seg) => PROTECTED_PATH_SEGMENTS.has(seg))) return false;
+      if (SENSITIVE_PATH_PREFIXES.some((sp) => wtParentSlash.startsWith(sp))) return null;
+      if (SENSITIVE_PATH_FRAGMENTS.some((frag) => wtParentSlash.includes(frag))) return null;
+      if (wtParent.replace(/^\/+|\/+$/g, "").split("/").some((seg) => PROTECTED_PATH_SEGMENTS.has(seg))) return null;
     }
   }
   slash = slash.replace(/\/+$/, "");
-  if (!slash) return false;
+  if (!slash) return null;
   const isAbs = slash.startsWith("/");
   const parts = slash.replace(/^\/+/, "").split("/");
-  let hoxiIdx = -1;
+  let dotIdx = -1;
   for (let i = 0; i < parts.length; i++) {
-    if (parts[i] === ".hoxi") {
-      if (hoxiIdx >= 0) return false;
-      hoxiIdx = i;
+    if (parts[i] === dotDir) {
+      if (dotIdx >= 0) return null;
+      dotIdx = i;
     }
   }
-  if (hoxiIdx < 0) return false;
-  const prefix = parts.slice(0, hoxiIdx);
-  const suffix = parts.slice(hoxiIdx + 1);
-  if (suffix.length === 0) return false;
-  if (isAbs && prefix.length === 0) return false;
+  if (dotIdx < 0) return null;
+  const prefix = parts.slice(0, dotIdx);
+  const suffix = parts.slice(dotIdx + 1);
+  if (isAbs && prefix.length === 0) return null;
 
   let hasParentTraversal = false;
   for (let i = 0; i < prefix.length; i++) {
@@ -204,33 +292,130 @@ export function isProjectHoxiScratchPath(rawPath) {
       continue;
     }
     if (i === 0 && (seg === "$pwd" || seg === "${pwd}")) continue;
-    if (seg === "~" || seg.startsWith("~") || /[*?[\]{}`$]/.test(seg)) return false;
-    if (PROTECTED_PATH_SEGMENTS.has(seg)) return false;
+    if (seg === "~" || seg.startsWith("~") || /[*?[\]{}`$]/.test(seg)) return null;
+    if (PROTECTED_PATH_SEGMENTS.has(seg)) return null;
   }
   if (hasParentTraversal) {
-    if (prefix.length === 0) return false;
+    if (prefix.length === 0) return null;
     const last = prefix[prefix.length - 1];
-    if (!last || last === "." || last === ".." || last.includes("$")) return false;
+    if (!last || last === "." || last === ".." || last.includes("$")) return null;
     const homeBase = hoxiHomeParentBase();
-    if (homeBase && last === homeBase) return false;
+    if (homeBase && last === homeBase) return null;
   }
   const prefixSlash = `/${prefix.join("/")}/`;
-  if (isAbs && SENSITIVE_PATH_PREFIXES.some((sp) => prefixSlash.startsWith(sp))) return false;
+  if (isAbs && SENSITIVE_PATH_PREFIXES.some((sp) => prefixSlash.startsWith(sp))) return null;
   if (SENSITIVE_WINDOWS_SYSTEM_PATH_RE.test(`${prefix.join("/")}/`) || prefixSlash.includes(SENSITIVE_WINDOWS_STARTUP_FRAGMENT)) {
-    return false;
+    return null;
   }
-  if (SENSITIVE_PATH_FRAGMENTS.some((frag) => frag !== "/.hoxi/" && prefixSlash.includes(frag))) return false;
+  const excludedFrag = `/${dotDir}/`;
+  if (SENSITIVE_PATH_FRAGMENTS.some((frag) => frag !== excludedFrag && prefixSlash.includes(frag))) return null;
+  return { prefix, suffix };
+}
 
-  const first = suffix[0];
-  if (HOXI_RESERVED_SUBDIRS.has(first) || isHoxiProtectedStateFilename(first)) return false;
-  for (const seg of suffix) {
-    if (!seg || seg === "." || seg === ".." || /[*?[\]{}$`]/.test(seg)) return false;
-    if (PROTECTED_PATH_SEGMENTS.has(seg) || seg === "hooks" || seg === "hooks.json" || seg === "hoxi.json") return false;
-    if (SENSITIVE_BASENAMES.has(seg) || SENSITIVE_ENV_BASENAME_RE.test(seg) || SENSITIVE_KEY_BASENAME_RE.test(seg) || hasExtraKeyExt(seg)) {
-      return false;
+function isHoxiDisallowedScratchSeg(seg, allowGit) {
+  if (seg === "hooks" || seg === "hooks.json" || seg === "hoxi.json") return true;
+  if (PROTECTED_PATH_SEGMENTS.has(seg) && !(allowGit && seg === ".git")) return true;
+  return (
+    SENSITIVE_BASENAMES.has(seg) ||
+    SENSITIVE_ENV_BASENAME_RE.test(seg) ||
+    SENSITIVE_KEY_BASENAME_RE.test(seg) ||
+    hasExtraKeyExt(seg)
+  );
+}
+
+function isSafeDynamicRouteBracketSeg(seg) {
+  if (!seg || seg.startsWith(".") || /[*?{}$`\\!^]/.test(seg)) return false;
+  let depth = 0;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (c === "[") {
+      depth++;
+      if (depth > 2) return false;
+      if (i + 1 >= seg.length || seg[i + 1] === "]") return false;
+      if (seg[i + 1] === "." && !seg.slice(i + 1).startsWith("...")) return false;
+    } else if (c === "]") {
+      if (depth === 0) return false;
+      depth--;
+    } else if (depth > 0) {
+      if (!/[a-z0-9_.-]/.test(c)) return false;
     }
   }
-  const suffixSlash = `/${suffix.join("/")}/`;
+  if (depth !== 0) return false;
+  let stripped = seg.replaceAll("[", "").replaceAll("]", "");
+  if (seg.includes("[...") && stripped.startsWith("...")) stripped = stripped.slice(3);
+  if (!stripped || stripped === "." || stripped === ".." || stripped.startsWith(".")) return false;
+  return !isHoxiDisallowedScratchSeg(stripped, false) && !isHoxiProtectedStateFilename(stripped);
+}
+
+const HOXI_SCRATCH_GLOB_BAD_SUBSTRS = [
+  ".env", ".key", ".pem", ".p12", ".pfx", ".p8", ".jks", ".keystore", ".kdbx",
+  "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys", "credentials",
+  "hoxi.json", "hooks.json", "settings.json",
+];
+
+function isSafeHoxiScratchGlobSeg(seg) {
+  if (!seg || seg.startsWith(".") || /[{}$`\\]/.test(seg)) return false;
+  if (/[\[\]]/.test(seg) && !isSafeDynamicRouteBracketSeg(seg.replaceAll("*", "x").replaceAll("?", "x"))) {
+    return false;
+  }
+  return !HOXI_SCRATCH_GLOB_BAD_SUBSTRS.some((bad) => seg.includes(bad));
+}
+
+const HOXI_SCRATCH_DOLLAR_BAD_SUBSTRS = [
+  ".env", ".key", ".pem", ".p12", ".pfx", ".p8", ".git", ".ssh", ".claude", ".hoxi",
+  "hoxi.json", "hooks.json", "settings.json", "approval-policy",
+];
+
+function isSafeHoxiScratchDollarTailSeg(seg) {
+  if (!seg || seg.startsWith(".") || /[`\\]/.test(seg) || !seg.includes("$") || seg.includes("..")) {
+    return false;
+  }
+  return !HOXI_SCRATCH_DOLLAR_BAD_SUBSTRS.some((bad) => seg.includes(bad));
+}
+
+function matchProjectHoxiScratch(rawPath, allowGlob, allowGitRead, allowDollarTail) {
+  if (allowDollarTail && referencesCredentialEnvVarLexical(String(rawPath || ""))) return false;
+  const split = splitProjectDotDirPath(rawPath, ".hoxi", true);
+  if (!split || split.suffix.length === 0) return false;
+  const stack = [];
+  for (const seg of split.suffix) {
+    if (!seg || seg === ".") return false;
+    if (seg === "..") {
+      if (stack.length === 0) return false;
+      const prev = stack[stack.length - 1];
+      if (/[*?[\]{}$`]/.test(prev)) return false;
+      stack.pop();
+      continue;
+    }
+    if (stack.length === 0) {
+      if (/[*?[\]{}$`]/.test(seg)) return false;
+      if (HOXI_RESERVED_SUBDIRS.has(seg) || isHoxiProtectedStateFilename(seg) || isHoxiDisallowedScratchSeg(seg, false)) {
+        return false;
+      }
+      stack.push(seg);
+      continue;
+    }
+    if (/[*?[\]{}$`]/.test(seg)) {
+      const okBracket = !/[*?{}$`]/.test(seg) && isSafeDynamicRouteBracketSeg(seg);
+      const okGlob = allowGlob && isSafeHoxiScratchGlobSeg(seg);
+      const okDollar = allowDollarTail && isSafeHoxiScratchDollarTailSeg(seg);
+      if (!okBracket && !okGlob && !okDollar) return false;
+    }
+    if (isHoxiDisallowedScratchSeg(seg, allowGitRead)) return false;
+    stack.push(seg);
+  }
+  if (stack.length === 0) return false;
+  const first = stack[0];
+  if (/[*?[\]{}$`]/.test(first) || HOXI_RESERVED_SUBDIRS.has(first) || isHoxiProtectedStateFilename(first)) {
+    return false;
+  }
+  for (let i = 0; i < stack.length; i++) {
+    if (stack[i] === ".git" && i + 1 < stack.length) {
+      const next = stack[i + 1];
+      if (next === "config" || next === "hooks") return false;
+    }
+  }
+  const suffixSlash = `/${stack.join("/")}/`;
   if (
     suffixSlash.includes("/.vscode/settings.json/") ||
     suffixSlash.includes("/.gemini/settings.json/") ||
@@ -240,4 +425,42 @@ export function isProjectHoxiScratchPath(rawPath) {
   }
   if (SENSITIVE_PATH_FRAGMENTS.some((frag) => suffixSlash.includes(frag))) return false;
   return true;
+}
+
+export function isProjectHoxiBareDir(rawPath) {
+  const split = splitProjectDotDirPath(rawPath, ".hoxi", true);
+  return Boolean(split && split.suffix.length === 0);
+}
+
+// Reports whether rawPath points to an ordinary project-local runtime/scratch
+// artifact inside <project>/.hoxi/ (e.g. .hoxi/homepage-preview.png,
+// .hoxi/alerts-smoke/smoke.mjs, ../vpsqc/.hoxi/vue-tsc.log,
+// .hoxi/release-1/api/[id].patch.ts, or $PWD/.hoxi/a/../b/index.mjs).
+export function isProjectHoxiScratchPath(rawPath) {
+  return matchProjectHoxiScratch(rawPath, false, false, false);
+}
+
+export function isProjectHoxiScratchReadPath(rawPath) {
+  return matchProjectHoxiScratch(rawPath, true, true, false);
+}
+
+export function isProjectHoxiScratchConstPath(rawPath) {
+  return matchProjectHoxiScratch(rawPath, true, false, true);
+}
+
+export function isProjectClaudeConfigReadPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath || rawPath !== rawPath.trim()) return false;
+  const split = splitProjectDotDirPath(rawPath, ".claude", true);
+  if (!split || split.suffix.length === 0) return false;
+  for (const seg of split.suffix) {
+    if (!seg || seg === "." || seg === ".." || /[*?[\]{}$`\\]/.test(seg)) return false;
+    if (PROJECT_CLAUDE_BLOCKED_NAMES.has(seg) || seg === "hooks" || seg === "hoxi.json" || PROTECTED_PATH_SEGMENTS.has(seg)) {
+      return false;
+    }
+    if (SENSITIVE_BASENAMES.has(seg) || SENSITIVE_ENV_BASENAME_RE.test(seg) || SENSITIVE_KEY_BASENAME_RE.test(seg) || hasExtraKeyExt(seg)) {
+      return false;
+    }
+  }
+  if (split.suffix.length === 1) return PROJECT_CLAUDE_SAFE_READ_FILES.has(split.suffix[0]);
+  return PROJECT_CLAUDE_SAFE_DOC_SUBDIRS.has(split.suffix[0]);
 }

@@ -168,7 +168,7 @@ func executesUnknownText(seg *uSeg, src, fullSrc string) bool {
 			return true
 		}
 		raw := src[head.start:head.end]
-		if hasCommandSubstitution(raw) || assignsReferencedVar(src, raw) || (fullSrc != "" && fullSrc != src && assignsReferencedVar(fullSrc, raw)) {
+		if hasCommandSubstitution(raw) || ((assignsReferencedVar(src, raw) || (fullSrc != "" && fullSrc != src && assignsReferencedVar(fullSrc, raw))) && !isSafeVarDirLiteralBinaryWord(raw, fullSrc)) {
 			// A command name assembled from variables set in this same
 			// command (`x=su; y=do; $x$y`) only hides a literal command.
 			return true

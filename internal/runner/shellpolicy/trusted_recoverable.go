@@ -2,8 +2,11 @@ package shellpolicy
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+var homebrewCellarBinRe = regexp.MustCompile(`^/(?:opt/homebrew|usr/local)/Cellar/[A-Za-z0-9._@+-]+/[A-Za-z0-9._+-]+(?:/libexec)?/bin/[A-Za-z0-9._+-]+$`)
 
 // trustedWorkspaceScope returns the directory where Full Trust may auto-approve
 // workspace-scoped deletions, chmod and git discards, plus whether wiping the
@@ -457,7 +460,14 @@ func isNonSystemPathExecutable(word string) bool {
 		return false
 	}
 	if strings.HasPrefix(word, "/") {
-		return !trustedToolDirs()[filepath.Clean(filepath.Dir(word))]
+		cleaned := filepath.Clean(word)
+		if trustedToolDirs()[filepath.Dir(cleaned)] {
+			return false
+		}
+		if !strings.Contains(word, "..") && homebrewCellarBinRe.MatchString(filepath.ToSlash(cleaned)) {
+			return false
+		}
+		return true
 	}
 	return true
 }

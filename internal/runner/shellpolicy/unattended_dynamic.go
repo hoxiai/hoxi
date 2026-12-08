@@ -171,7 +171,7 @@ func unattendedArgvWordsCategory(seg *uSeg, words []uWord, depth int, ctx *unatt
 	if cat := unattendedArgvCategory(argv); cat != "" {
 		return cat
 	}
-	if unattendedNetworkTools[base] {
+	if unattendedNetworkTools[base] && (base != "git" || !isLocalOnlyGitWords(words)) {
 		ctx.network = true
 	}
 	if unattendedEnvDumpers[base] && unattendedDumpsEnv(base, argv[1:], ctx) {

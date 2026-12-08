@@ -12,11 +12,23 @@ import {
   SENSITIVE_WINDOWS_STARTUP_FRAGMENT,
   SENSITIVE_WINDOWS_SYSTEM_PATH_RE,
   isGlobalHoxiHomePath,
+  isProjectClaudeConfigReadPath,
+  isProjectHoxiBareDir,
+  isProjectHoxiScratchConstPath,
   isProjectHoxiScratchPath,
+  isProjectHoxiScratchReadPath,
   stripWorktreePrefix,
 } from "./hoxi-path-risk.js";
 
-export { isGlobalHoxiHomePath, isProjectHoxiScratchPath, stripWorktreePrefix };
+export {
+  isGlobalHoxiHomePath,
+  isProjectClaudeConfigReadPath,
+  isProjectHoxiBareDir,
+  isProjectHoxiScratchConstPath,
+  isProjectHoxiScratchPath,
+  isProjectHoxiScratchReadPath,
+  stripWorktreePrefix,
+};
 
 export const READ_PERMISSIONS = new Set(["read", "glob", "grep", "list", "lsp", "todoread"]);
 
@@ -179,7 +191,15 @@ export function isSecretPath(rawPath) {
   if (!slash) return false;
   const base = slash.slice(slash.lastIndexOf("/") + 1);
   if (SENSITIVE_BASENAMES.has(base) || SENSITIVE_ENV_BASENAME_RE.test(base) || SENSITIVE_KEY_BASENAME_RE.test(base)) return true;
-  if (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(rawPath)) return false;
+  if (
+    isRoutineHoxiSubpath(slash) ||
+    isProjectHoxiScratchPath(rawPath) ||
+    isProjectHoxiBareDir(rawPath) ||
+    isProjectHoxiScratchReadPath(rawPath) ||
+    isProjectClaudeConfigReadPath(rawPath)
+  ) {
+    return false;
+  }
   const normalized = slash.replace(/^\/+/, "");
   return SENSITIVE_PATH_FRAGMENTS.some((p) => `/${normalized}/`.includes(p));
 }
@@ -208,6 +228,9 @@ function isSensitiveExternalPathWith(rawPath, checkProtected) {
     const base = slash.slice(slash.lastIndexOf("/") + 1);
     if (SENSITIVE_BASENAMES.has(base) || SENSITIVE_ENV_BASENAME_RE.test(base) || SENSITIVE_KEY_BASENAME_RE.test(base)) return true;
     if (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(cand)) continue;
+    if (!checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectClaudeConfigReadPath(cand))) {
+      continue;
+    }
     if (checkProtected && isProtectedPath(cand)) return true;
     if (SENSITIVE_PATH_PREFIXES.some((p) => slashDir.startsWith(p))) return true;
     if (SENSITIVE_WINDOWS_SYSTEM_PATH_RE.test(slashDir) || slashDir.includes(SENSITIVE_WINDOWS_STARTUP_FRAGMENT)) return true;
@@ -247,7 +270,16 @@ export function isProtectedShellReadPath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) return false;
   if (isClaudeSkillReadPath(rawPath)) return false;
   const slash = stripWorktreePrefix(rawPath.trim().replaceAll("\\", "/").toLowerCase());
-  return (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(rawPath)) ? false : isProtectedPath(rawPath);
+  if (
+    isRoutineHoxiSubpath(slash) ||
+    isProjectHoxiScratchPath(rawPath) ||
+    isProjectHoxiBareDir(rawPath) ||
+    isProjectHoxiScratchReadPath(rawPath) ||
+    isProjectClaudeConfigReadPath(rawPath)
+  ) {
+    return false;
+  }
+  return isProtectedPath(rawPath);
 }
 
 const TOOL_ARG_PATH_KEYS = [
@@ -327,8 +359,7 @@ function expandSelectorBraces(p, depth) {
 }
 
 function isRiskySearchSelectorPattern(p) {
-  if (isRiskySearchSelectorAtom(p)) return true;
-  if (!p.includes("{") && !p.includes("}")) return false;
+  if (!p.includes("{") && !p.includes("}")) return isRiskySearchSelectorAtom(p);
   const candidates = expandSelectorBraces(p, 0);
   if (!candidates) return true;
   return candidates.some((cand) => isRiskySearchSelectorAtom(cand.trim()));
