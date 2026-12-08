@@ -562,3 +562,132 @@ func TestEnsureHoxiEngineDataDir(t *testing.T) {
 		}
 	}
 }
+
+func TestSeedOpenCodeAuthFiltersBlockedConsumerOAuth(t *testing.T) {
+	setupHome := func(t *testing.T) (string, string, string) {
+		t.Helper()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+		t.Setenv("HOXI_ENGINE_DATA_DIR", "")
+		t.Setenv("HOXI_ENGINE_STATE_DIR", "")
+		t.Setenv("OPENCODE_DB", "")
+		t.Setenv("HOXI_DB_PATH", "")
+		extDir := filepath.Join(home, ".local", "share", "opencode")
+		if err := os.MkdirAll(extDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return home, filepath.Join(extDir, "auth.json"), filepath.Join(home, ".hoxi", "engine-data", "opencode", "auth.json")
+	}
+
+	t.Run("mixed external auth drops blocked consumer OAuth and keeps allowed credentials", func(t *testing.T) {
+		_, extAuthPath, dstAuthPath := setupHome(t)
+		extRaw := `{
+  "openai": {"type": "api", "key": "sk-openai-ok"},
+  "github-copilot": {"type": "oauth", "access": "ghu_valid", "refresh": "ghr_valid"},
+  "google": {"type": "oauth", "access": "ya29.google-poison", "refresh": "1//google-refresh"},
+  "opencode-antigravity-auth": {"type": "oauth", "access": "ya29.agy-poison", "refresh": "1//agy-refresh"},
+  "anthropic": {"type": "oauth", "access": "sk-ant-oat01-poison", "refresh": "rt-claude-poison"},
+  "custom-flat": "ya29.flat-poison",
+  "google-api-custom": {"type": "api", "key": "AIzaSyRealKey"}
+}`
+		if err := os.WriteFile(extAuthPath, []byte(extRaw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		EnsureHoxiEngineDataDir()
+
+		seededRaw, err := os.ReadFile(dstAuthPath)
+		if err != nil {
+			t.Fatalf("read seeded engine auth.json: %v", err)
+		}
+		var seeded map[string]any
+		if err := json.Unmarshal(seededRaw, &seeded); err != nil {
+			t.Fatalf("unmarshal seeded engine auth.json: %v", err)
+		}
+		for _, blocked := range []string{"google", "opencode-antigravity-auth", "anthropic", "custom-flat"} {
+			if _, exists := seeded[blocked]; exists {
+				t.Fatalf("blocked consumer OAuth entry %q leaked into seeded auth.json: %s", blocked, string(seededRaw))
+			}
+		}
+		if strings.Contains(string(seededRaw), "poison") || strings.Contains(string(seededRaw), "ya29.") || strings.Contains(string(seededRaw), "sk-ant-oat") {
+			t.Fatalf("blocked token leaked into seeded auth.json: %s", string(seededRaw))
+		}
+		for _, allowed := range []string{"openai", "github-copilot", "google-api-custom"} {
+			if _, exists := seeded[allowed]; !exists {
+				t.Fatalf("allowed provider %q was unexpectedly dropped from seeded auth.json: %s", allowed, string(seededRaw))
+			}
+		}
+
+		extAfter, err := os.ReadFile(extAuthPath)
+		if err != nil || string(extAfter) != extRaw {
+			t.Fatalf("external auth.json must stay strictly read-only: err=%v", err)
+		}
+	})
+
+	t.Run("blocked-only external auth does not create engine auth file", func(t *testing.T) {
+		_, extAuthPath, dstAuthPath := setupHome(t)
+		extRaw := `{
+  "google": {"type": "oauth", "access": "ya29.only-poison"},
+  "opencode-antigravity-auth": {"type": "oauth", "access": "ya29.agy-only"},
+  "anthropic": {"type": "oauth", "access": "sk-ant-oat01-only"}
+}`
+		if err := os.WriteFile(extAuthPath, []byte(extRaw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		EnsureHoxiEngineDataDir()
+
+		if raw, err := os.ReadFile(dstAuthPath); !os.IsNotExist(err) {
+			t.Fatalf("expected no engine auth.json for blocked-only external auth, got %q (err=%v)", string(raw), err)
+		}
+	})
+
+	t.Run("unparseable external auth fails closed without copying raw bytes", func(t *testing.T) {
+		_, extAuthPath, dstAuthPath := setupHome(t)
+		if err := os.WriteFile(extAuthPath, []byte(`{"google":{"access":"ya29.corrupt-poison"`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		EnsureHoxiEngineDataDir()
+
+		if raw, err := os.ReadFile(dstAuthPath); !os.IsNotExist(err) {
+			t.Fatalf("expected fail-closed skip for unparseable external auth.json, got %q (err=%v)", string(raw), err)
+		}
+	})
+
+	t.Run("existing engine auth scrubs stale blocked consumer OAuth entries", func(t *testing.T) {
+		_, _, dstAuthPath := setupHome(t)
+		if err := os.MkdirAll(filepath.Dir(dstAuthPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stale := `{
+  "google": {"type": "oauth", "access": "ya29.stale-poison", "refresh": "1//stale"},
+  "anthropic": {"type": "api", "key": "sk-ant-api03-real"},
+  "github-copilot": {"type": "oauth", "access": "ghu_keep"}
+}`
+		if err := os.WriteFile(dstAuthPath, []byte(stale), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		EnsureHoxiEngineDataDir()
+
+		afterRaw, err := os.ReadFile(dstAuthPath)
+		if err != nil {
+			t.Fatalf("read scrubbed engine auth.json: %v", err)
+		}
+		var after map[string]any
+		if err := json.Unmarshal(afterRaw, &after); err != nil {
+			t.Fatalf("unmarshal scrubbed engine auth.json: %v", err)
+		}
+		if _, exists := after["google"]; exists {
+			t.Fatalf("stale google consumer OAuth entry was not scrubbed: %s", string(afterRaw))
+		}
+		if _, exists := after["anthropic"]; !exists {
+			t.Fatalf("real anthropic API key was unexpectedly dropped: %s", string(afterRaw))
+		}
+		if _, exists := after["github-copilot"]; !exists {
+			t.Fatalf("legitimate github-copilot OAuth was unexpectedly dropped: %s", string(afterRaw))
+		}
+	})
+}

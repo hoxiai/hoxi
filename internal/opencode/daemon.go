@@ -1,7 +1,9 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
+	"github.com/hoxiai/hoxi/internal/hoxiconfig"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/opencode/ocapi"
 	"github.com/hoxiai/hoxi/internal/opencode/ocstate"
@@ -55,12 +59,67 @@ func ensureHoxiDB() string {
 	return dbPath
 }
 
+func isBlockedOpenCodeAuthEntry(providerID string, raw any) bool {
+	if agentcli.IsBlockedConsumerOAuthMap(providerID, raw) {
+		return true
+	}
+	if s, ok := raw.(string); ok {
+		return agentcli.IsBlockedConsumerOAuthToken(s)
+	}
+	return false
+}
+
+func filterSeededOpenCodeAuth(raw []byte) (out []byte, keep bool, dropped bool, ok bool) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, false, false, false
+	}
+	var doc map[string]any
+	sanitized := false
+	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
+		cleaned, sErr := hoxiconfig.SanitizeJSONC(raw)
+		if sErr != nil || json.Unmarshal(cleaned, &doc) != nil || doc == nil {
+			return nil, false, false, false
+		}
+		sanitized = true
+	}
+	filtered := make(map[string]any, len(doc))
+	for pid, cred := range doc {
+		if isBlockedOpenCodeAuthEntry(pid, cred) {
+			dropped = true
+			continue
+		}
+		filtered[pid] = cred
+	}
+	if len(filtered) == 0 {
+		return nil, false, dropped, true
+	}
+	if !dropped && !sanitized {
+		return raw, true, false, true
+	}
+	encoded, err := json.MarshalIndent(filtered, "", "  ")
+	if err != nil {
+		return nil, false, dropped, false
+	}
+	return append(encoded, '\n'), true, dropped, true
+}
+
 func seedOpenCodeAuthIfNeeded(targetOpenCodeDir string) {
 	seedOpenCodeAuthMu.Lock()
 	defer seedOpenCodeAuthMu.Unlock()
 
 	dstAuth := filepath.Join(targetOpenCodeDir, "auth.json")
-	if _, err := os.Stat(dstAuth); err == nil || !os.IsNotExist(err) {
+	if existing, err := os.ReadFile(dstAuth); err == nil {
+		filtered, keep, dropped, ok := filterSeededOpenCodeAuth(existing)
+		if ok && dropped {
+			if !keep {
+				filtered = []byte("{}\n")
+			}
+			if err := hoxipaths.WriteFileAtomic(dstAuth, filtered, 0o600); err != nil {
+				slog.Warn("opencode: failed to scrub blocked OAuth entries from engine auth.json", "path", dstAuth, "err", err)
+			}
+		}
+		return
+	} else if !os.IsNotExist(err) {
 		return
 	}
 	home, err := os.UserHomeDir()
@@ -71,10 +130,20 @@ func seedOpenCodeAuthIfNeeded(targetOpenCodeDir string) {
 	if filepath.Clean(srcAuth) == filepath.Clean(dstAuth) {
 		return
 	}
-	if raw, err := os.ReadFile(srcAuth); err == nil && len(raw) > 0 {
-		if err := hoxipaths.WriteFileAtomic(dstAuth, raw, 0o600); err != nil {
-			slog.Warn("opencode: failed to seed engine auth.json", "path", dstAuth, "err", err)
-		}
+	raw, err := os.ReadFile(srcAuth)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	filtered, keep, _, ok := filterSeededOpenCodeAuth(raw)
+	if !ok {
+		slog.Warn("opencode: skipped seeding unparseable external auth.json", "path", srcAuth)
+		return
+	}
+	if !keep {
+		return
+	}
+	if err := hoxipaths.WriteFileAtomic(dstAuth, filtered, 0o600); err != nil {
+		slog.Warn("opencode: failed to seed engine auth.json", "path", dstAuth, "err", err)
 	}
 }
 
