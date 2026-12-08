@@ -369,3 +369,35 @@ func resolveSlashCommandAndAgentOverridesForRuntime(
 	}
 	return renderedPrompt, outMode, outProviderID, outModelID, outCallerSystem
 }
+
+func isVirtualNativeProviderID(providerID string) bool {
+	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	case "", "auto", "hoxi-auto", "hoxi-orchestrator":
+		return true
+	default:
+		return false
+	}
+}
+
+// resolveNativeTurnModel resolves virtual native selectors ("auto"/"",
+// "hoxi-auto/<pool>", "hoxi-orchestrator/...") before persistence, attachment
+// modality probing, history projection, and NativeEngine.RunTurn so the engine,
+// timeline, subagent routing, and compaction all see the concrete model.
+func (s *Service) resolveNativeTurnModel(providerID, modelID string) (turnProv, turnModel, persistProv, persistModel string) {
+	prov := strings.TrimSpace(providerID)
+	mdl := strings.TrimSpace(modelID)
+	persistProv, persistModel = prov, mdl
+	if s == nil || s.streamClient == nil || !isVirtualNativeProviderID(prov) {
+		return prov, mdl, persistProv, persistModel
+	}
+	target := s.streamClient.ResolveStreamTarget(prov, mdl)
+	if !target.HasEndpoint || strings.TrimSpace(target.ProviderID) == "" || strings.TrimSpace(target.ModelID) == "" {
+		return prov, mdl, persistProv, persistModel
+	}
+	turnProv = strings.TrimSpace(target.ProviderID)
+	turnModel = strings.TrimSpace(target.ModelID)
+	if !strings.EqualFold(prov, "hoxi-auto") && !strings.EqualFold(prov, "hoxi-orchestrator") {
+		persistProv, persistModel = turnProv, turnModel
+	}
+	return turnProv, turnModel, persistProv, persistModel
+}

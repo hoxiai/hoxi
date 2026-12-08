@@ -478,6 +478,13 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	if binPath == "" && (rec.Runtime != "opencode" || !openCodeDaemonUp) && rec.Runtime != string(RuntimeNative) {
 		return http.StatusBadRequest, PromptReceipt{}, errors.New(missingMsg)
 	}
+	turnProviderID, turnModelID, persistProviderID, persistModelID := rec.ProviderID, modelID, rec.ProviderID, modelID
+	nativeModelMaterialized := false
+	if rec.Runtime == string(RuntimeNative) {
+		turnProviderID, turnModelID, persistProviderID, persistModelID = s.resolveNativeTurnModel(rec.ProviderID, modelID)
+		nativeModelMaterialized = persistProviderID != rec.ProviderID || persistModelID != modelID
+		rec.ProviderID, modelID = turnProviderID, turnModelID
+	}
 	isImageTurn = s.IsDedicatedMediaModel(rec.ProviderID, modelID)
 	if delegatedSubagent != nil && (isImageTurn || s.IsVideoModel(rec.ProviderID, modelID)) {
 		return http.StatusBadRequest, PromptReceipt{}, fmt.Errorf("explicit @%s delegation is not supported on dedicated media generation models", delegatedSubagent.ID)
@@ -489,6 +496,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 		if resolvedModel != "" && resolvedModel != modelID {
 			modelID = resolvedModel
+			persistModelID = resolvedModel
 		}
 	}
 
@@ -622,15 +630,15 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		resumedUserInfo, clearedFailedAsst = prepareFailedTurnRetryLocked(
 			r, body.ContinueTask, canResumePartialNative, cycleMutated, promptText,
 		)
-		if runtimeSwitched {
+		if runtimeSwitched || nativeModelMaterialized {
 			r.Runtime = rec.Runtime
 			r.ExternalID = ""
 			r.ContextPending = len(r.Turns) > 0
 			r.ContextTurnCount = len(r.Turns)
 		}
-		r.ModelID = modelID
+		r.ModelID = persistModelID
 		r.Mode = mode
-		r.ProviderID = rec.ProviderID
+		r.ProviderID = persistProviderID
 		if resetGeminiResume || resetQoderResume || resetAgySplitBrain {
 			r.ExternalID = ""
 			r.ContextPending = len(r.Turns) > 0
@@ -643,6 +651,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	s.recordTurnSnapshot(sessionID, userMsgID)
 	if updated, ok := s.store.Get(sessionID); ok {
 		rec = updated
+		rec.ProviderID = turnProviderID
 	}
 
 	if clientReqID != "" && s.ledger != nil {
@@ -761,7 +770,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		finishSteerAbort()
 		return http.StatusInternalServerError, PromptReceipt{}, err
 	}
-	if runtimeSwitched {
+	if runtimeSwitched || nativeModelMaterialized {
 		if updated, ok := s.store.Get(sessionID); ok {
 			info := s.sessionInfo(updated)
 			s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})

@@ -19,8 +19,8 @@ func (s *Service) ResolveEconomyModel(providerID, currentModelID string) (string
 	if s == nil {
 		return "", false
 	}
-	pid, curMid := s.resolveBackendAutoCandidate(strings.TrimSpace(providerID), strings.TrimSpace(currentModelID))
-	if pid == "" || pid == AutoProviderID {
+	pid, curMid := s.resolveStreamTargetCandidate(strings.TrimSpace(providerID), strings.TrimSpace(currentModelID))
+	if isVirtualStreamProviderID(pid) {
 		return "", false
 	}
 	disabled := s.disabledProvidersSet()

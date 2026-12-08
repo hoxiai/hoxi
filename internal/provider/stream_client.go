@@ -96,7 +96,7 @@ func (r *stallReadCloser) Close() error {
 // ResolveStreamTarget resolves provider connection metadata and token limits
 // without exposing credentials outside internal/provider.
 func (s *Service) ResolveStreamTarget(providerID, modelID string) llm.StreamTarget {
-	pid, mid := s.resolveBackendAutoCandidate(strings.TrimSpace(providerID), strings.TrimSpace(modelID))
+	pid, mid := s.resolveStreamTargetCandidate(strings.TrimSpace(providerID), strings.TrimSpace(modelID))
 	target := llm.StreamTarget{
 		ProviderID: pid,
 		ModelID:    mid,
