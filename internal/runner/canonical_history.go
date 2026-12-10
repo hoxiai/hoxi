@@ -537,7 +537,7 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 						resultBlocks = append(resultBlocks, NativeContentBlock{
 							Type:      "tool_result",
 							ToolUseID: callID,
-							Text:      p.State.Output,
+							Text:      appendCanonicalToolOutputNotice(p.State.Output, stringMetaField(p.State.Metadata, "modelOutputNotice")),
 							IsError:   false,
 						})
 						mediaBlocks = s.appendToolMediaBlocks(toolName, p.State.Metadata, mediaBlocks, idx, pIdx, keptMedia, omitLabel)
@@ -554,6 +554,7 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 						if outcome == ToolOutcomeUnknown && !strings.Contains(errOut, "outcome_unknown") {
 							errOut = "[outcome_unknown] " + errOut
 						}
+						errOut = appendCanonicalToolOutputNotice(errOut, stringMetaField(p.State.Metadata, "modelOutputNotice"))
 						resultBlocks = append(resultBlocks, NativeContentBlock{
 							Type:      "tool_result",
 							ToolUseID: callID,

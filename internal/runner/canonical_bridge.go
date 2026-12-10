@@ -29,6 +29,18 @@ func canonicalIntMeta(meta map[string]interface{}, key string) int {
 	return canonical.IntMeta(meta, key)
 }
 
+func appendCanonicalToolOutputNotice(base, notice string) string {
+	notice = strings.TrimSpace(notice)
+	if notice == "" {
+		return base
+	}
+	trimmed := strings.TrimRight(base, "\n")
+	if trimmed == "" {
+		return notice
+	}
+	return trimmed + "\n\n" + notice
+}
+
 func canonicalAppendMessage(msgs []NativeMessage, role string, blocks []NativeContentBlock) []NativeMessage {
 	return canonical.AppendMessage(msgs, role, blocks)
 }
