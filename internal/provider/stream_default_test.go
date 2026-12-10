@@ -247,6 +247,33 @@ func TestResolveStreamTargetDefaultAutoModelResolution(t *testing.T) {
 			t.Fatalf("ResolveStreamTarget(hoxi-auto, free) on empty customized pool = %+v, want HasEndpoint=false", gotEmptyFree)
 		}
 
+		// Global default model set to an emptied hoxi-auto/free pool must ALSO remain
+		// unresolved on implicit ("auto", "") requests rather than scanning out-of-pool paid models.
+		if err := writeJSONMapFile(userHoxiModelsPath(), map[string]interface{}{
+			"model": "hoxi-auto/free",
+			"provider": map[string]interface{}{
+				"gw": map[string]interface{}{
+					"npm": "@ai-sdk/openai-compatible",
+					"options": map[string]interface{}{
+						"baseURL": "https://gw.invalid/v1",
+						"apiKey":  "sk-gw",
+					},
+					"models": map[string]interface{}{
+						"daily-pick": map[string]interface{}{},
+						"orch-pick":  map[string]interface{}{},
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if gotImplicitEmptyFree := svc.ResolveStreamTarget("auto", ""); gotImplicitEmptyFree.HasEndpoint {
+			t.Fatalf("ResolveStreamTarget(auto, \"\") with global default hoxi-auto/free on empty pool = %+v, want HasEndpoint=false", gotImplicitEmptyFree)
+		}
+		if gotImplicitBlank := svc.ResolveStreamTarget("", ""); gotImplicitBlank.HasEndpoint {
+			t.Fatalf("ResolveStreamTarget(\"\", \"\") with global default hoxi-auto/free on empty pool = %+v, want HasEndpoint=false", gotImplicitBlank)
+		}
+
 		// Orchestrator virtual provider resolves from orchestrator.json.
 		orchModel := "gw/orch-pick"
 		if _, err := svc.UpdateOrchestratorConfig(map[string]*string{"orchestratorModel": &orchModel}); err != nil {

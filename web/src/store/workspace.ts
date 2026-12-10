@@ -112,6 +112,7 @@ export * from "./companion";
 export * from "./host-profiles";
 export * from "./intake";
 export * from "./intake-portal";
+export * from "./pending-collab";
 export * from "./schedules";
 export type {
   ScheduleExecutionSpec,

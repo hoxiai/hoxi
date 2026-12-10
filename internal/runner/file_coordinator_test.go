@@ -737,11 +737,14 @@ func TestConcurrentLocalSessionNoticeDetectsSameAndNestedDirsOnly(t *testing.T) 
 
 	nestedRec, _ := svc.store.Meta(infoNested.ID)
 	gotNested := svc.prependConcurrentLocalSessionNotice(nestedRec, []NativeContentBlock{{Type: "text", Text: "implement upload"}})
-	if len(gotNested) != 2 || !strings.Contains(gotNested[0].Text, "<hoxi_concurrent_local_sessions>") || !strings.Contains(gotNested[0].Text, "Theme Split") {
-		t.Fatalf("expected nested local session to receive concurrent notice for parent session, got %+v", gotNested)
+	if len(gotNested) != 2 || !strings.Contains(gotNested[0].Text, "<hoxi_concurrent_local_sessions>") ||
+		!strings.Contains(gotNested[0].Text, "1 other active Hoxi local-mode session") {
+		t.Fatalf("expected nested local session to receive anonymous concurrent notice for parent session, got %+v", gotNested)
 	}
-	if strings.Contains(gotNested[0].Text, "Isolated Worktree") {
-		t.Fatalf("isolated worktree peer must not appear in local concurrency notice: %s", gotNested[0].Text)
+	for _, forbidden := range []string{"Theme Split", infoParent.ID, parentRepo, "Isolated Worktree", infoIsolated.ID} {
+		if strings.Contains(gotNested[0].Text, forbidden) {
+			t.Fatalf("concurrent local notice must not leak peer session metadata %q: %s", forbidden, gotNested[0].Text)
+		}
 	}
 
 	// Sibling with shared path prefix (/repo vs /repo-other) must NOT be treated as nested.

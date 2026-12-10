@@ -4,6 +4,7 @@
 import { createMemo, createSelector, createSignal, For, Show } from "solid-js";
 import { Inbox, Layers, Plus } from "lucide-solid";
 import {
+  collectPendingCollabProjects,
   normalizeFolderPath,
   openHandoffModal,
   sessionActivityTime,
@@ -24,7 +25,6 @@ import {
   shortenPath,
   type ProjectNavEntry,
 } from "./left-nav-helpers";
-import { collectPendingCollabProjects } from "./collab-badge-helpers";
 import {
   collectCrossProjectSessions,
   filterCrossProjectSessions,

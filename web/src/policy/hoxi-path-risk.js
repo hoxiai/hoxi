@@ -32,7 +32,7 @@ export const SENSITIVE_ENV_BASENAME_RE =
 export const SENSITIVE_KEY_BASENAME_RE = /\.(?:pem|key|p12|pfx)$/i;
 
 const HOXI_RESERVED_SUBDIRS = new Set([
-  "skills", "commands", "agents", "hooks", "worktrees", "sessions",
+  "skills", "commands", "agents", "hooks", "memory", "worktrees", "sessions",
   "apple-signing", "browser-profile", "browser-profile-sessions", "browser-profile-stores",
   "engine-data", "engine-state", "sandbox", "bin", "orchestration",
   "workspaces", "work", "code-index",

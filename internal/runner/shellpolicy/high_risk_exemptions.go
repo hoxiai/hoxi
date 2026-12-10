@@ -82,7 +82,7 @@ var (
 	// .envrc, Hoxi state/policy files, Hoxi control APIs, BASH_ENV injection.
 	exNonExemptableShellRe = regexp.MustCompile(`(?i)` + strings.Join([]string{
 		`[>|]\s*(?:/etc/|(?:\~|\$HOME|\$\{HOME\})/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
+		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?\.(?:git/(?:hooks/|config\b)|opencode/|claude/|agents/|hoxi/(?:skills|commands|agents|hooks|memory)/|vscode/settings\.json\b|gemini/(?:settings|config/hooks)\.json\b)`,
 		`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
 		envrcFilePattern,
 		`\.hoxi/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
@@ -457,7 +457,7 @@ func classifyBashForm(acc *highRiskAccumulator, form, worktree string) {
 }
 
 func classifyBashFormText(acc *highRiskAccumulator, form string) {
-	if hasProtectedGitOutput(form) || hasUnsafeClaudeSkillShellAccess(form) ||
+	if hasProtectedGitOutput(form) || hasProtectedHoxiShellWrite(form) || hasUnsafeClaudeSkillShellAccess(form) ||
 		hasMutatingHoxiScheduleCommand(form) || exNonExemptableShellRe.MatchString(form) {
 		acc.nonExemptable = true
 	}
@@ -501,7 +501,7 @@ func classifyBashFormText(acc *highRiskAccumulator, form string) {
 }
 
 func classifyBashDeobForm(acc *highRiskAccumulator, deob string) {
-	if hasProtectedGitOutput(deob) || hasUnsafeClaudeSkillShellAccess(deob) ||
+	if hasProtectedGitOutput(deob) || hasProtectedHoxiShellWrite(deob) || hasUnsafeClaudeSkillShellAccess(deob) ||
 		hasMutatingHoxiScheduleCommand(deob) || exNonExemptableShellRe.MatchString(deob) {
 		acc.nonExemptable = true
 	}

@@ -278,6 +278,7 @@ func (g *Service) handleFetchProviderModels(w http.ResponseWriter, r *http.Reque
 	if apiKey == "" && pid != "" {
 		apiKey = g.resolveStoredProviderKey(pid, baseURL)
 	}
+	apiKey, headers = sanitizeOutboundProviderAuth(apiKey, headers)
 
 	trimmedBase := strings.TrimRight(baseURL, "/")
 	isCodexBackend := isCodexChatGPTBackendURL(trimmedBase)
@@ -592,14 +593,14 @@ func (g *Service) resolveProviderConnection(providerID, hintBaseURL, hintNPM str
 			if baseURL == "" {
 				baseURL = configuredBaseURL
 			}
-			if k, ok := opts["apiKey"].(string); ok && k != "" && k != "********" {
+			if k, ok := opts["apiKey"].(string); ok && k != "" && k != "********" && !agentcli.IsBlockedConsumerOAuthToken(k) {
 				if g.isAuthorizedProviderBaseURL(providerID, baseURL, configuredBaseURL) {
 					apiKey = strings.TrimSpace(k)
 				}
 			}
 			if hMap, ok := opts["headers"].(map[string]any); ok {
 				for hk, hv := range hMap {
-					if vs, ok := hv.(string); ok {
+					if vs, ok := hv.(string); ok && !isBlockedConsumerOAuthHeaderValue(hk, vs) {
 						headers[hk] = vs
 					}
 				}
@@ -627,11 +628,14 @@ func (g *Service) resolveProviderConnection(providerID, hintBaseURL, hintNPM str
 	}
 	if g.isAuthorizedProviderBaseURL(providerID, baseURL, configuredBaseURL, liveURL) {
 		for hk, hv := range liveHeaders {
+			if isBlockedConsumerOAuthHeaderValue(hk, hv) {
+				continue
+			}
 			if _, exists := headers[hk]; !exists {
 				headers[hk] = hv
 			}
 		}
-		if apiKey == "" && liveKey != "" {
+		if apiKey == "" && liveKey != "" && !agentcli.IsBlockedConsumerOAuthToken(liveKey) {
 			apiKey = liveKey
 		}
 	}
@@ -641,6 +645,7 @@ func (g *Service) resolveProviderConnection(providerID, hintBaseURL, hintNPM str
 	if apiKey != "" {
 		apiKey = g.selectRotatedProviderKey(providerID, apiKey)
 	}
+	apiKey, headers = sanitizeOutboundProviderAuth(apiKey, headers)
 	return baseURL, apiKey, npm, headers
 }
 
@@ -730,7 +735,7 @@ func (g *Service) resolveStoredProviderKey(providerID, requestedBaseURL string) 
 	}
 
 	// 3. Fallback to Hoxi engine auth.json or legacy OpenCode auth.json with automatic OAuth refresh & revocation checks.
-	if key, _, err := g.resolveAuthFileCredential(context.Background(), providerID); err == nil && strings.TrimSpace(key) != "" {
+	if key, _, err := g.resolveAuthFileCredential(context.Background(), providerID); err == nil && strings.TrimSpace(key) != "" && !agentcli.IsBlockedConsumerOAuthToken(key) {
 		return strings.TrimSpace(key)
 	}
 	return ""

@@ -140,6 +140,7 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 	if apiKey == "" && pid != "" {
 		apiKey = g.resolveStoredProviderKey(pid, baseURL)
 	}
+	apiKey, headers = sanitizeOutboundProviderAuth(apiKey, headers)
 
 	var explicitCat, explicitMod string
 	if mObj := g.lookupConfiguredModelObject(pid, modelID); mObj != nil {

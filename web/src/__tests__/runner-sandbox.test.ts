@@ -386,4 +386,84 @@ describe("local CLI sandbox settings", () => {
       assertEqual(concurrentLocalPeerSessions("ses_sibling_prefix").length, 0);
     });
   });
+
+  it("matches Windows same and nested local peers case-insensitively without matching drive roots or sibling prefixes", async () => {
+    await withFixture(async () => {
+      setAppSettings("defaultSandboxMode", "local");
+      setWorkspace({
+        rootDir: "C:\\Users\\Hugh\\Repo",
+        activeSessionID: "ses_win_child",
+        sessions: [
+          {
+            id: "ses_win_parent",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Win Parent",
+            directory: "C:\\Users\\Hugh\\Repo",
+            time: { created: 1, updated: 2 },
+          },
+          {
+            id: "ses_win_same_lower",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Win Same Lower",
+            directory: "c:/users/hugh/repo/",
+            time: { created: 1, updated: 3 },
+          },
+          {
+            id: "ses_win_child",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Win Child Mixed Case",
+            directory: "c:\\users\\HUGH\\repo\\packages\\web",
+            time: { created: 1, updated: 4 },
+          },
+          {
+            id: "ses_win_sibling",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Win Sibling Prefix",
+            directory: "C:\\Users\\Hugh\\Repo-Other",
+            time: { created: 1, updated: 5 },
+          },
+          {
+            id: "ses_win_other_drive",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Win Other Drive",
+            directory: "D:\\Users\\Hugh\\Repo",
+            time: { created: 1, updated: 6 },
+          },
+          {
+            id: "ses_win_drive_root",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Win Drive Root",
+            directory: "C:\\",
+            time: { created: 1, updated: 7 },
+          },
+        ],
+        statusBySession: {
+          ses_win_parent: { type: "busy" },
+          ses_win_same_lower: { type: "busy" },
+          ses_win_child: { type: "busy" },
+          ses_win_sibling: { type: "busy" },
+          ses_win_other_drive: { type: "busy" },
+          ses_win_drive_root: { type: "busy" },
+        },
+      });
+
+      assertEqual(
+        concurrentLocalPeerSessions("ses_win_child").map((s) => s.id).join(","),
+        "ses_win_parent,ses_win_same_lower"
+      );
+      assertEqual(
+        concurrentLocalPeerSessions("ses_win_parent").map((s) => s.id).join(","),
+        "ses_win_same_lower,ses_win_child"
+      );
+      assertEqual(concurrentLocalPeerSessions("ses_win_sibling").length, 0);
+      assertEqual(concurrentLocalPeerSessions("ses_win_other_drive").length, 0);
+      assertEqual(concurrentLocalPeerSessions("ses_win_drive_root").length, 0);
+    });
+  });
 });

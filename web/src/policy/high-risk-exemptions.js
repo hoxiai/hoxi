@@ -5,7 +5,7 @@ import { maskCommandDataArguments } from "./command-data-args.js";
 import { unwrapCommandPrefixes } from "./command-wrappers.js";
 import {
   EDIT_PERMISSIONS, OWN_SESSION_EDIT_TOOLS, OWN_SESSION_READ_TOOLS, READ_PERMISSIONS,
-  externalDirectoryTargets, extractToolArgPaths, hasNonCanonicalClaudeSkillPath, hasRiskySearchSelector,
+  externalDirectoryTargets, extractToolArgPaths, hasNonCanonicalClaudeSkillPath, hasProtectedHoxiShellWrite, hasRiskySearchSelector,
   hasUnsafeClaudeSkillShellAccess, isAttributionPreferenceReadRequest, isAttributionPreferenceTarget,
   isClaudeSkillReadPath, isClaudeSkillReadRequest, isOwnSessionRecordRead, isProjectClaudeConfigReadPath,
   isProjectHoxiBareDir, isProjectHoxiScratchConstPath, isProjectHoxiScratchPath, isProjectHoxiScratchReadPath,
@@ -99,7 +99,7 @@ const EX_SSH_EXEC_OPT_RE = /(?:proxycommand|localcommand|permitlocalcommand|know
 const EX_NON_EXEMPTABLE_RE = new RegExp(
   [
     String.raw`[>|]\s*(?:\/etc\/|(?:\~|\$HOME|\$\{HOME\})\/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
+    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
     String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
     ENVRC_FILE_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
@@ -400,6 +400,7 @@ function isNonExemptableDestructiveTarget(tok, cwd, allowScratchConst = false) {
 function classifyBashFormText(acc, form, isRaw) {
   if (
     hasProtectedGitOutput(form, splitCommandChain, shellWords) ||
+    hasProtectedHoxiShellWrite(form, splitCommandChain, shellWords) ||
     hasUnsafeClaudeSkillShellAccess(form, splitCommandChain, shellWords) ||
     hasMutatingHoxiScheduleCommand(form) ||
     EX_NON_EXEMPTABLE_RE.test(form)

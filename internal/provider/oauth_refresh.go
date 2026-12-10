@@ -534,3 +534,65 @@ func isValidUnrevokedAuthEntry(raw any) bool {
 	}
 	return false
 }
+
+func isProviderAuthHeaderName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "x-api-key", "api-key", "x-goog-api-key":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBlockedConsumerOAuthHeaderValue(headerName, value string) bool {
+	if !isProviderAuthHeaderName(headerName) {
+		return false
+	}
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return false
+	}
+	if agentcli.IsBlockedConsumerOAuthToken(v) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(headerName), "authorization") {
+		if sp := strings.IndexAny(v, " \t"); sp > 0 {
+			scheme := strings.TrimSpace(v[:sp])
+			if strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") {
+				return agentcli.IsBlockedConsumerOAuthToken(strings.TrimSpace(v[sp+1:]))
+			}
+		}
+	}
+	return false
+}
+
+// sanitizeOutboundProviderAuth strips prohibited consumer OAuth tokens from
+// both apiKey and auth headers right before credentials are returned or wired
+// into outbound HTTP requests.
+func sanitizeOutboundProviderAuth(apiKey string, headers map[string]string) (string, map[string]string) {
+	cleanKey := strings.TrimSpace(apiKey)
+	if agentcli.IsBlockedConsumerOAuthToken(cleanKey) {
+		cleanKey = ""
+	}
+	if len(headers) == 0 {
+		return cleanKey, headers
+	}
+	var cleanHeaders map[string]string
+	for k, v := range headers {
+		if isBlockedConsumerOAuthHeaderValue(k, v) {
+			if cleanHeaders == nil {
+				cleanHeaders = make(map[string]string, len(headers))
+				for ck, cv := range headers {
+					if !isBlockedConsumerOAuthHeaderValue(ck, cv) {
+						cleanHeaders[ck] = cv
+					}
+				}
+			}
+			continue
+		}
+	}
+	if cleanHeaders != nil {
+		return cleanKey, cleanHeaders
+	}
+	return cleanKey, headers
+}

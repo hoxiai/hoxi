@@ -5,6 +5,8 @@ import { Presence } from "../motion/Presence";
 import { Inbox, Plus, Pencil, Layers } from "lucide-solid";
 import {
   activeWorkspaceFolders,
+  countPendingCollabForProject,
+  countPendingCollabTotal,
   getCachedProjectSessions,
   isSessionArchived,
   normalizeFolderPath,
@@ -35,7 +37,6 @@ import { WorkspaceActionMenu } from "./MultiProjectItem";
 import { t } from "../../i18n";
 import { ArchivedSessionsDrawer, SessionHistoryList, useSessionHistory } from "./SessionHistory";
 import { matchesSessionSearch } from "./session-search";
-import { countPendingCollabForProject, countPendingCollabTotal } from "./collab-badge-helpers";
 import { isWorkSurface } from "./surface-extension";
 
 export default function SingleProjectNavView(props: {

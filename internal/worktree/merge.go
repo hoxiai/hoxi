@@ -1,12 +1,10 @@
 package worktree
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,329 +15,6 @@ import (
 // ErrMergeConflict marks a MergeWorkingState call that could not combine the
 // changes cleanly; the target directory is left as it was.
 var ErrMergeConflict = errors.New("merge conflict")
-
-type txFileEntry struct {
-	rel        string
-	existed    bool
-	isSymlink  bool
-	linkTarget string
-	offset     int64
-	size       int64
-	mode       os.FileMode
-}
-
-type workingTreeTransaction struct {
-	repoRoot        string
-	tmpDir          string
-	indexPath       string
-	indexExisted    bool
-	indexMode       os.FileMode
-	indexBackupPath string
-	packPath        string
-	files           []txFileEntry
-}
-
-func resolveGitIndexFile(repoRoot string) (string, error) {
-	out, err := runGit(repoRoot, "rev-parse", "--git-path", "index")
-	if err != nil || strings.TrimSpace(out) == "" {
-		return "", fmt.Errorf("resolve git index path: %w", err)
-	}
-	idxPath := strings.TrimSpace(out)
-	if !filepath.IsAbs(idxPath) {
-		idxPath = filepath.Join(repoRoot, idxPath)
-	}
-	return filepath.Clean(idxPath), nil
-}
-
-func writeReaderAtomic(r io.Reader, dst string, mode os.FileMode, syncFile bool) error {
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	out, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".hoxi-tx-*")
-	if err != nil {
-		return err
-	}
-	tmpDst := out.Name()
-	perm := mode.Perm()
-	if perm == 0 {
-		perm = 0o600
-	}
-	if err := out.Chmod(perm); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmpDst)
-		return err
-	}
-	if _, err := io.Copy(out, r); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmpDst)
-		return err
-	}
-	if syncFile {
-		if err := out.Sync(); err != nil {
-			_ = out.Close()
-			_ = os.Remove(tmpDst)
-			return err
-		}
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmpDst)
-		return err
-	}
-	if err := os.Rename(tmpDst, dst); err != nil {
-		_ = os.Remove(tmpDst)
-		return err
-	}
-	return nil
-}
-
-func copyFileExact(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return writeReaderAtomic(in, dst, mode, false)
-}
-
-func copyFileDurable(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	return writeReaderAtomic(in, dst, mode, true)
-}
-
-func hasDotGitSegment(rel string) bool {
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		if seg == ".git" {
-			return true
-		}
-	}
-	return false
-}
-
-func beginWorkingTreeTransaction(dir string, rawPaths []string) (*workingTreeTransaction, error) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return nil, errors.New("directory is required")
-	}
-	topLevel, err := runGit(dir, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(topLevel) == "" {
-		return nil, fmt.Errorf("not a git repository: %w", err)
-	}
-	repoRoot := filepath.Clean(strings.TrimSpace(topLevel))
-	indexPath, err := resolveGitIndexFile(repoRoot)
-	if err != nil {
-		return nil, err
-	}
-	tmpDir, err := os.MkdirTemp("", "hoxi-merge-tx-*")
-	if err != nil {
-		return nil, err
-	}
-	tx := &workingTreeTransaction{
-		repoRoot:  repoRoot,
-		tmpDir:    tmpDir,
-		indexPath: indexPath,
-	}
-	var packFile *os.File
-	var packWriter *bufio.Writer
-	var copyBuf []byte
-	var packOffset int64
-	cleanupOnErr := func(retErr error) (*workingTreeTransaction, error) {
-		if packFile != nil {
-			_ = packFile.Close()
-		}
-		_ = os.RemoveAll(tmpDir)
-		return nil, retErr
-	}
-
-	if _, lockErr := os.Lstat(indexPath + ".lock"); lockErr == nil {
-		return cleanupOnErr(fmt.Errorf("git index is locked by another process: %s.lock", indexPath))
-	} else if !os.IsNotExist(lockErr) {
-		return cleanupOnErr(fmt.Errorf("stat git index lock: %w", lockErr))
-	}
-
-	if idxInfo, err := os.Lstat(indexPath); err == nil {
-		tx.indexExisted = true
-		tx.indexMode = idxInfo.Mode().Perm()
-		if tx.indexMode == 0 {
-			tx.indexMode = 0o600
-		}
-		tx.indexBackupPath = filepath.Join(tmpDir, "index.bak")
-		if err := copyFileExact(indexPath, tx.indexBackupPath, 0o600); err != nil {
-			return cleanupOnErr(fmt.Errorf("backup git index: %w", err))
-		}
-	} else if !os.IsNotExist(err) {
-		return cleanupOnErr(fmt.Errorf("stat git index: %w", err))
-	}
-
-	seen := make(map[string]struct{}, len(rawPaths))
-	for _, raw := range rawPaths {
-		if raw == "" {
-			continue
-		}
-		rel := normalizeSnapshotRepoRelPath(repoRoot, raw)
-		if rel == "" || hasDotGitSegment(rel) {
-			return cleanupOnErr(fmt.Errorf("invalid or protected path in merge transaction: %q", raw))
-		}
-		if _, ok := seen[rel]; ok {
-			continue
-		}
-		seen[rel] = struct{}{}
-
-		absPath := filepath.Join(repoRoot, filepath.FromSlash(rel))
-		info, err := os.Lstat(absPath)
-		if os.IsNotExist(err) {
-			tx.files = append(tx.files, txFileEntry{rel: rel, existed: false})
-			continue
-		}
-		if err != nil {
-			return cleanupOnErr(fmt.Errorf("inspect %s before merge: %w", rel, err))
-		}
-		if info.IsDir() {
-			continue
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			linkTarget, linkErr := os.Readlink(absPath)
-			if linkErr != nil {
-				return cleanupOnErr(fmt.Errorf("read symlink %s before merge: %w", rel, linkErr))
-			}
-			tx.files = append(tx.files, txFileEntry{
-				rel:        rel,
-				existed:    true,
-				isSymlink:  true,
-				linkTarget: linkTarget,
-				mode:       info.Mode(),
-			})
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			return cleanupOnErr(fmt.Errorf("unsupported file mode on %s", rel))
-		}
-		if packFile == nil {
-			tx.packPath = filepath.Join(tmpDir, "backup.pack")
-			packFile, err = os.OpenFile(tx.packPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-			if err != nil {
-				return cleanupOnErr(fmt.Errorf("create backup pack: %w", err))
-			}
-			packWriter = bufio.NewWriterSize(packFile, 256*1024)
-			copyBuf = make([]byte, 32*1024)
-		}
-		in, openErr := os.Open(absPath)
-		if openErr != nil {
-			return cleanupOnErr(fmt.Errorf("open %s before merge: %w", rel, openErr))
-		}
-		written, copyErr := io.CopyBuffer(packWriter, in, copyBuf)
-		_ = in.Close()
-		if copyErr != nil {
-			return cleanupOnErr(fmt.Errorf("backup %s before merge: %w", rel, copyErr))
-		}
-		perm := info.Mode().Perm()
-		if perm == 0 {
-			perm = 0o644
-		}
-		tx.files = append(tx.files, txFileEntry{
-			rel:     rel,
-			existed: true,
-			offset:  packOffset,
-			size:    written,
-			mode:    perm,
-		})
-		packOffset += written
-	}
-	if packFile != nil {
-		if err := packWriter.Flush(); err != nil {
-			return cleanupOnErr(fmt.Errorf("flush backup pack: %w", err))
-		}
-		if err := packFile.Close(); err != nil {
-			packFile = nil
-			return cleanupOnErr(fmt.Errorf("close backup pack: %w", err))
-		}
-	}
-	return tx, nil
-}
-
-func (tx *workingTreeTransaction) Close() {
-	if tx != nil && tx.tmpDir != "" {
-		_ = os.RemoveAll(tx.tmpDir)
-	}
-}
-
-func (tx *workingTreeTransaction) Rollback() error {
-	if tx == nil {
-		return nil
-	}
-	var errs []error
-	var packIn *os.File
-	if tx.packPath != "" {
-		f, err := os.Open(tx.packPath)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("open backup pack: %w", err))
-		} else {
-			packIn = f
-			defer packIn.Close()
-		}
-	}
-	for _, entry := range tx.files {
-		absPath := filepath.Join(tx.repoRoot, filepath.FromSlash(entry.rel))
-		if !entry.existed {
-			if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
-				errs = append(errs, fmt.Errorf("remove %s: %w", entry.rel, err))
-			}
-			pruneEmptyParents(tx.repoRoot, filepath.Dir(absPath))
-			continue
-		}
-		if entry.isSymlink {
-			if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-				errs = append(errs, fmt.Errorf("mkdir %s: %w", entry.rel, err))
-				continue
-			}
-			_ = os.RemoveAll(absPath)
-			if err := os.Symlink(entry.linkTarget, absPath); err != nil {
-				errs = append(errs, fmt.Errorf("restore symlink %s: %w", entry.rel, err))
-			}
-			continue
-		}
-		if packIn == nil {
-			errs = append(errs, fmt.Errorf("restore %s: backup pack unavailable", entry.rel))
-			continue
-		}
-		if info, statErr := os.Lstat(absPath); statErr == nil && info.IsDir() {
-			_ = os.RemoveAll(absPath)
-		}
-		section := io.NewSectionReader(packIn, entry.offset, entry.size)
-		if err := writeReaderAtomic(section, absPath, entry.mode, false); err != nil {
-			errs = append(errs, fmt.Errorf("restore %s: %w", entry.rel, err))
-		}
-	}
-
-	if _, lockErr := os.Lstat(tx.indexPath + ".lock"); os.IsNotExist(lockErr) {
-		if !tx.indexExisted {
-			if err := os.Remove(tx.indexPath); err != nil && !os.IsNotExist(err) {
-				errs = append(errs, fmt.Errorf("remove index: %w", err))
-			}
-		} else {
-			if err := copyFileDurable(tx.indexBackupPath, tx.indexPath, tx.indexMode); err != nil {
-				errs = append(errs, fmt.Errorf("restore git index: %w", err))
-			}
-		}
-	}
-	globalRepoDiffCache.invalidate(tx.repoRoot)
-	return errors.Join(errs...)
-}
-
-func pruneEmptyParents(repoRoot, dir string) {
-	cleanRoot := filepath.Clean(repoRoot)
-	cur := filepath.Clean(dir)
-	for cur != cleanRoot && strings.HasPrefix(cur, cleanRoot+string(filepath.Separator)) {
-		if err := os.Remove(cur); err != nil {
-			return
-		}
-		cur = filepath.Dir(cur)
-	}
-}
 
 type preparedMergeSource struct {
 	srcDir         string
@@ -629,6 +304,7 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 				return err
 			}
 		}
+		var beforeHead, beforeTree string
 		if requireChanges {
 			paths, err := runGitRaw(m.rootDir, "diff", "--name-only", "-z", "HEAD..."+source, "--")
 			if err != nil {
@@ -637,12 +313,32 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 			if paths == "" {
 				return ErrNoWorktreeChanges
 			}
+			beforeHead, err = runGit(m.rootDir, "rev-parse", "--verify", "HEAD")
+			if err != nil {
+				return fmt.Errorf("read target HEAD before merge: %w", err)
+			}
+			beforeTree, err = runGit(m.rootDir, "rev-parse", "--verify", "HEAD^{tree}")
+			if err != nil {
+				return fmt.Errorf("read target tree before merge: %w", err)
+			}
 		}
 		if _, err := runGit(m.rootDir, "merge", "--no-ff", "-m", appendHoxiCoAuthorFor(meta.Directory, mergeMsg), source); err != nil {
 			if postMergeHead, postErr := runGit(m.rootDir, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); postErr == nil && strings.TrimSpace(postMergeHead) != "" {
 				_, _ = runGit(m.rootDir, "merge", "--abort")
 			}
 			return fmt.Errorf("%w: %v", ErrMergeConflict, err)
+		}
+		if requireChanges {
+			afterTree, err := runGit(m.rootDir, "rev-parse", "--verify", "HEAD^{tree}")
+			if err != nil {
+				return fmt.Errorf("read target tree after merge: %w", err)
+			}
+			if strings.TrimSpace(afterTree) == strings.TrimSpace(beforeTree) {
+				if _, resetErr := runGit(m.rootDir, "reset", "--soft", strings.TrimSpace(beforeHead)); resetErr != nil {
+					return fmt.Errorf("revert no-op delivery merge: %w", resetErr)
+				}
+				return ErrNoWorktreeChanges
+			}
 		}
 		return nil
 	}
@@ -685,6 +381,21 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 			return fmt.Errorf("%w: git apply --3way failed: %s (restore failed: %v)", ErrMergeConflict, strings.TrimSpace(string(out)), restoreErr)
 		}
 		return fmt.Errorf("%w: git apply --3way failed: %s", ErrMergeConflict, strings.TrimSpace(string(out)))
+	}
+	if requireChanges {
+		changed, cmpErr := tx.hasFileChanges()
+		if cmpErr != nil {
+			if restoreErr := tx.Rollback(); restoreErr != nil {
+				return fmt.Errorf("verify patch changes: %v (restore failed: %v)", cmpErr, restoreErr)
+			}
+			return fmt.Errorf("verify patch changes: %w", cmpErr)
+		}
+		if !changed {
+			if restoreErr := tx.Rollback(); restoreErr != nil {
+				return fmt.Errorf("%w (restore failed: %v)", ErrNoWorktreeChanges, restoreErr)
+			}
+			return ErrNoWorktreeChanges
+		}
 	}
 	return nil
 }

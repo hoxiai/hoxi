@@ -49,6 +49,9 @@ func TestProjectHoxiScratchVsGlobalHome(t *testing.T) {
 		".hoxi/commands/run.md",
 		".hoxi/agents/helper.md",
 		".hoxi/hooks/pre.sh",
+		".hoxi/memory/project.md",
+		".hoxi/memory/sessions/ses_1.md",
+		".hoxi/smoke/../memory/project.md",
 		".hoxi/worktrees/wt1/file.txt",
 		".hoxi/sessions/ses_1/turns.jsonl",
 		".hoxi/approval-policy.json",
@@ -120,6 +123,8 @@ func TestTrustedModeFalsePositiveFixesAndBypasses(t *testing.T) {
 		`echo x > .hoxi/commands/evil.md`,
 		`echo x > .hoxi/agents/evil.md`,
 		`echo x > .hoxi/hooks/pre.sh`,
+		`echo x > .hoxi/memory/project.md`,
+		`echo x > .hoxi/smoke/../memory/project.md`,
 		// Inline script with real destructive payload alongside script exec still caught
 		`node -e 'require("child_process").execSync("rm -rf /")' && node .hoxi/smoke.mjs`,
 		// Quoted heredoc bypasses (find -exec, cat > x.sh && ./x.sh, post-heredoc script exec, loop + heredoc, loopback ssh, ssh ProxyCommand)
@@ -177,6 +182,7 @@ func TestRelaxedFalsePositiveSafeguardsAndBypasses(t *testing.T) {
 		".hoxi/release-v1/../../.git/config",
 		".hoxi/release-v1/../approval-policy.json",
 		".hoxi/release-v1/../hooks/pre.sh",
+		".hoxi/release-v1/../memory/project.md",
 	} {
 		if isProjectHoxiScratchPath(p) || isProjectHoxiScratchReadPath(p) || isProjectHoxiScratchConstPath(p) {
 			t.Errorf("expected scratch helpers to reject bypass %q", p)

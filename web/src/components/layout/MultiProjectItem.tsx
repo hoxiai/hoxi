@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
 import { CalendarClock, GripVertical, Inbox, MoreHorizontal, FolderPlus, Pencil, Layers, Trash2, Plus } from "lucide-solid";
 import {
+  countPendingCollabForProject,
   isSessionArchived,
   normalizeFolderPath,
   openCreateWorkspaceModal,
@@ -35,7 +36,6 @@ import {
   useSessionHistory,
 } from "./SessionHistory";
 import { matchesProjectSearch, matchesSessionSearch } from "./session-search";
-import { countPendingCollabForProject } from "./collab-badge-helpers";
 import { isWorkSurface } from "./surface-extension";
 
 export function WorkspaceActionMenu(props: {

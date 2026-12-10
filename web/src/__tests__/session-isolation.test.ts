@@ -33,7 +33,10 @@ import {
   applySessionDiffEvent,
   cancelScheduledWorktreeStatus,
   forgetSessionDiffState,
+  markSessionDiffStale,
+  needsSessionDiffRefresh,
   refreshSessionDiff,
+  refreshSessionDiffIfStale,
   refreshWorktreeStatus,
 } from "../store/session-diffs";
 import { hydratedSessionIDs } from "../store/session-transcripts";
@@ -175,6 +178,35 @@ describe("session worktree isolation", () => {
       resolvers[0]([]);
       await first;
       assertEqual(workspace.diffsBySession[id][0].file, "latest.ts");
+    });
+  });
+
+  it("discards an in-flight diff response and preserves stale flag after markSessionDiffStale", async () => {
+    await withSessionFixture(async (id) => {
+      let resolveOld!: (diffs: Awaited<ReturnType<typeof hoxiAPI.getSessionDiff>>) => void;
+      let calls = 0;
+      hoxiAPI.getSessionDiff = () => {
+        calls++;
+        if (calls === 1) {
+          return new Promise((resolve) => { resolveOld = resolve; });
+        }
+        return Promise.resolve([{ file: "after-bg-edit.ts", additions: 4, deletions: 1 }]);
+      };
+      setWorkspace("diffsBySession", id, [{ file: "initial.ts", additions: 1, deletions: 0 }]);
+
+      const inflight = refreshSessionDiff(id);
+      // Background edit arrives while the earlier GET diff is still in flight.
+      markSessionDiffStale(id);
+      resolveOld([{ file: "stale-before-edit.ts", additions: 1, deletions: 0 }]);
+      await inflight;
+
+      assertEqual(workspace.diffsBySession[id][0].file, "initial.ts");
+      assertEqual(needsSessionDiffRefresh(id), true);
+
+      await refreshSessionDiffIfStale(id);
+      assertEqual(calls, 2);
+      assertEqual(workspace.diffsBySession[id][0].file, "after-bg-edit.ts");
+      assertEqual(needsSessionDiffRefresh(id), false);
     });
   });
 

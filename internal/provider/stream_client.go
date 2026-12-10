@@ -242,6 +242,8 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 		return nil, llm.ErrUnavailable
 	}
 	baseURL, apiKey, npm, headers := s.resolveEffectiveProviderConnection(req.Target.ProviderID, req.Target.BaseURL, req.Target.NPM)
+	apiKey, headers = sanitizeOutboundProviderAuth(apiKey, headers)
+	_, extraHeaders := sanitizeOutboundProviderAuth("", req.ExtraHeaders)
 	if !isHTTPEndpoint(baseURL) {
 		return nil, llm.ErrUnavailable
 	}
@@ -315,7 +317,7 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 				outReq.Header.Set(k, v)
 			}
 		}
-		for k, v := range req.ExtraHeaders {
+		for k, v := range extraHeaders {
 			k = strings.TrimSpace(k)
 			v = strings.TrimSpace(v)
 			if k != "" && v != "" {

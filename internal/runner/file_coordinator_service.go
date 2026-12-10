@@ -437,16 +437,10 @@ func (s *Service) prependConcurrentLocalSessionNotice(rec SessionRecord, userBlo
 	}
 	var b strings.Builder
 	b.WriteString("<hoxi_concurrent_local_sessions>\n")
-	b.WriteString("Other active Hoxi local-mode session(s) are currently running in this same or nested working tree:\n")
-	for _, peer := range peers {
-		title := strings.TrimSpace(peer.Title)
-		if title == "" {
-			title = peer.ID
-		} else if runes := []rune(title); len(runes) > 120 {
-			title = string(runes[:120]) + "..."
-		}
-		dir := firstNonEmptyStr(peer.WorktreePath, peer.ProjectDir)
-		fmt.Fprintf(&b, "- %q (%s, %s)\n", title, peer.ID, dir)
+	if len(peers) == 1 {
+		b.WriteString("1 other active Hoxi local-mode session is currently running in this same or overlapping working tree.\n")
+	} else {
+		fmt.Fprintf(&b, "%d other active Hoxi local-mode sessions are currently running in this same or overlapping working tree.\n", len(peers))
 	}
 	b.WriteString("Hoxi's file coordinator only serializes direct edit tools (edit/write/apply_patch); it does NOT coordinate shell scripts, file moves, symlink rewrites, or nested Git repositories.\n")
 	b.WriteString("- Do NOT create ad-hoc git worktrees under .tmp/ or $TMPDIR, convert tracked files into cross-repo symlinks, or run bulk restructuring scripts across shared directories while peer sessions are active.\n")

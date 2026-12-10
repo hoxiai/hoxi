@@ -471,11 +471,18 @@ export function resolveEffectiveSandboxMode(sessionID?: string | null): "local" 
   return appSettings.defaultSandboxMode;
 }
 
+function isWindowsFolderPath(p: string): boolean {
+  return /^[A-Za-z]:(?:\/|$)/.test(p) || p.startsWith("//");
+}
+
 function isSameOrNestedFolderPath(a: string, b: string): boolean {
   if (!a || !b) return false;
-  if (a === b) return true;
-  if (a === "/" || b === "/" || /^[A-Za-z]:$/.test(a) || /^[A-Za-z]:$/.test(b)) return false;
-  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+  const winBoth = isWindowsFolderPath(a) && isWindowsFolderPath(b);
+  const left = winBoth ? a.toLowerCase() : a;
+  const right = winBoth ? b.toLowerCase() : b;
+  if (left === right) return true;
+  if (left === "/" || right === "/" || /^[a-z]:$/i.test(left) || /^[a-z]:$/i.test(right)) return false;
+  return left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 }
 
 /**

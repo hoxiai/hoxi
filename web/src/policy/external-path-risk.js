@@ -510,3 +510,62 @@ export function sensitiveOutsideOwnSession(input, paths, readOnly = false) {
   const isRisky = readOnly ? (p) => isSecretPath(p) || isSensitiveExternalReadPath(p) : (p) => isProtectedPath(p) || isSensitiveExternalPath(p);
   return paths.some((p) => isRisky(p) && !isOwnSessionRecordRead(input, p) && !isAttributionPreferenceReadRequest(input, p));
 }
+
+const HOXI_REDIRECT_WORD_RE = /^(?:\d*|&)>>?$/;
+const HOXI_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const HOXI_SHELL_KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "for", "while", "until", "case", "esac", "in", "!", "{", "}"]);
+const HOXI_WRITE_CMDS = new Set(["cp", "mv", "install", "ln", "rsync", "tee"]);
+
+function isProtectedHoxiWriteCandidate(target) {
+  if (!String(target || "").toLowerCase().includes(".hoxi")) return false;
+  return isProtectedPath(target) && !isProjectHoxiScratchConstPath(target);
+}
+
+function extractAttachedOutRedirectTarget(word) {
+  const idx = word.indexOf(">");
+  if (idx === -1) return "";
+  let i = idx + 1;
+  if (i < word.length && word[i] === ">") i++;
+  if (i >= word.length || word[i] === "&") return "";
+  return word.slice(i);
+}
+
+export function hasProtectedHoxiShellWrite(command, splitCommandChain, shellWords) {
+  if (typeof command !== "string" || !command.toLowerCase().includes(".hoxi")) return false;
+  for (const seg of splitCommandChain(command)) {
+    let words = shellWords(seg);
+    while (words.length > 0 && HOXI_SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if ((HOXI_REDIRECT_WORD_RE.test(w) || w.endsWith(">")) && i + 1 < words.length) {
+        if (isProtectedHoxiWriteCandidate(words[i + 1])) return true;
+        i++;
+        continue;
+      }
+      const target = extractAttachedOutRedirectTarget(w);
+      if (target && isProtectedHoxiWriteCandidate(target)) return true;
+    }
+    while (words.length > 0 && HOXI_ENV_ASSIGN_RE.test(words[0])) words = words.slice(1);
+    const unwrapped = unwrapCommandPrefixes(words);
+    if (!unwrapped || unwrapped.lookupOnly || unwrapped.words.length === 0) continue;
+    const cmdWords = unwrapped.words;
+    const rawCmd = cmdWords[0].replaceAll("\\", "");
+    const base = rawCmd.slice(rawCmd.lastIndexOf("/") + 1).toLowerCase();
+    let isWriteCmd = HOXI_WRITE_CMDS.has(base);
+    if (!isWriteCmd && base === "sed") {
+      for (let i = 1; i < cmdWords.length; i++) {
+        const a = cmdWords[i];
+        if (a === "--") break;
+        if (a === "--in-place" || a.startsWith("--in-place=") || (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes("i"))) {
+          isWriteCmd = true;
+          break;
+        }
+      }
+    }
+    if (!isWriteCmd) continue;
+    for (let i = 1; i < cmdWords.length; i++) {
+      if (isProtectedHoxiWriteCandidate(cmdWords[i])) return true;
+    }
+  }
+  return false;
+}

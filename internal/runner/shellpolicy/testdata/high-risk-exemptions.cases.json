@@ -799,6 +799,24 @@
     "nonExemptable": true
   },
   {
+    "name": "write tool to .hoxi/memory/project.md remains non-exemptable",
+    "request": { "permission": "write", "patterns": ["/repo/.hoxi/memory/project.md"] },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "bash write to .hoxi/memory/project.md remains non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo x > .hoxi/memory/project.md"], "metadata": { "command": "echo x > .hoxi/memory/project.md" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "bash write to .hoxi/memory via scratch traversal remains non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo x > .hoxi/smoke/../memory/project.md"], "metadata": { "command": "echo x > .hoxi/smoke/../memory/project.md" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
     "name": "inline node string literal with brackets, query params, and .env read plus script exec requires env_secrets only",
     "request": { "permission": "bash", "patterns": ["node -e 'console.log(\"[SSR]\", \"/api/vpsqc/plans?pageSize=6\", require(\"fs\").readFileSync(\".env\",\"utf8\"))' && node .hoxi/alerts-smoke/smoke.mjs"], "metadata": { "command": "node -e 'console.log(\"[SSR]\", \"/api/vpsqc/plans?pageSize=6\", require(\"fs\").readFileSync(\".env\",\"utf8\"))' && node .hoxi/alerts-smoke/smoke.mjs" } },
     "categories": ["env_secrets"],

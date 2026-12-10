@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
@@ -189,8 +190,11 @@ func (g *Service) selectRotatedProviderKey(providerID, primaryKey string) string
 		if rawList, ok := keyPools[providerID].([]interface{}); ok && len(rawList) > 0 {
 			keys := make([]string, 0, len(rawList))
 			for _, item := range rawList {
-				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" && s != "********" {
-					keys = append(keys, strings.TrimSpace(s))
+				if s, ok := item.(string); ok {
+					trimmed := strings.TrimSpace(s)
+					if trimmed != "" && trimmed != "********" && !agentcli.IsBlockedConsumerOAuthToken(trimmed) {
+						keys = append(keys, trimmed)
+					}
 				}
 			}
 			if len(keys) > 0 {
@@ -199,14 +203,38 @@ func (g *Service) selectRotatedProviderKey(providerID, primaryKey string) string
 			}
 		}
 		if strList, ok := keyPools[providerID].([]string); ok && len(strList) > 0 {
-			idx := atomic.AddUint64(&apiKeyCursor, 1) - 1
-			return strList[idx%uint64(len(strList))]
+			keys := make([]string, 0, len(strList))
+			for _, s := range strList {
+				trimmed := strings.TrimSpace(s)
+				if trimmed != "" && trimmed != "********" && !agentcli.IsBlockedConsumerOAuthToken(trimmed) {
+					keys = append(keys, trimmed)
+				}
+			}
+			if len(keys) > 0 {
+				idx := atomic.AddUint64(&apiKeyCursor, 1) - 1
+				return keys[idx%uint64(len(keys))]
+			}
 		}
 	}
-	keys := splitMultiAPIKeys(primaryKey)
-	if len(keys) > 1 {
+	rawKeys := splitMultiAPIKeys(primaryKey)
+	if len(rawKeys) > 0 {
+		keys := make([]string, 0, len(rawKeys))
+		for _, k := range rawKeys {
+			if !agentcli.IsBlockedConsumerOAuthToken(k) {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == 0 {
+			return ""
+		}
+		if len(keys) == 1 {
+			return keys[0]
+		}
 		idx := atomic.AddUint64(&apiKeyCursor, 1) - 1
 		return keys[idx%uint64(len(keys))]
+	}
+	if agentcli.IsBlockedConsumerOAuthToken(primaryKey) {
+		return ""
 	}
 	return primaryKey
 }

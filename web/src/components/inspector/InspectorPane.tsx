@@ -8,6 +8,7 @@ import {
   activeDirectory,
   activeWorkspaceFolders,
   canvasPreview,
+  countPendingCollabForProject,
   isSessionBusy,
   loadIntakeTasks,
   loadSchedules,
@@ -16,7 +17,6 @@ import {
   workspace,
 } from "../../store/workspace";
 import { collectCycleChangedFiles } from "../timeline/tool-card-state";
-import { countPendingCollabForProject } from "../layout/collab-badge-helpers";
 import { isWorkSurface, surfaceExtension } from "../layout/surface-extension";
 import { t } from "../../i18n";
 

@@ -16,6 +16,7 @@ const staleSessionDiffs = new Set<string>();
 
 export function markSessionDiffStale(sessionID: string): void {
   if (!sessionID || isSessionDeleted(sessionID)) return;
+  diffRevisions.set(sessionID, (diffRevisions.get(sessionID) ?? 0) + 1);
   staleSessionDiffs.add(sessionID);
 }
 

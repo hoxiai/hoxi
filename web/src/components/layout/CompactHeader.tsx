@@ -8,6 +8,7 @@ import {
   activeDirectory,
   activeSession,
   activeWorkspaceFolders,
+  countPendingCollabForProject,
   defaultWorkspaceDir,
   hasWindowsWindowControls,
   isMacDesktopPlatform,
@@ -26,7 +27,6 @@ import HeaderOverflowMenu from "./HeaderOverflowMenu";
 import UpdateIndicator from "./UpdateIndicator";
 import NetworkStatusBanner from "./NetworkStatusBanner";
 import WindowControls, { handleFramelessHeaderDoubleClick } from "./WindowControls";
-import { countPendingCollabForProject } from "./collab-badge-helpers";
 import { isWorkSurface, surfaceExtension } from "./surface-extension";
 
 interface CompactHeaderProps {

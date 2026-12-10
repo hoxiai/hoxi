@@ -10,13 +10,14 @@ import (
 
 var (
 	// hoxiReservedSubdirs are subdirectories under .hoxi/ that either control
-	// agent execution/behavior (skills, commands, agents, hooks), hold isolated
-	// worktrees, or belong to global ~/.hoxi runtime/credential stores.
+	// agent execution/behavior (skills, commands, agents, hooks, memory), hold
+	// isolated worktrees, or belong to global ~/.hoxi runtime/credential stores.
 	hoxiReservedSubdirs = map[string]bool{
 		"skills":                   true,
 		"commands":                 true,
 		"agents":                   true,
 		"hooks":                    true,
+		"memory":                   true,
 		"worktrees":                true,
 		"sessions":                 true,
 		"apple-signing":            true,
@@ -631,4 +632,85 @@ func isProjectClaudeConfigReadPath(rawPath string) bool {
 		return projectClaudeSafeReadFiles[suffix[0]]
 	}
 	return projectClaudeSafeDocSubdirs[suffix[0]]
+}
+
+func isProtectedHoxiWriteCandidate(target string) bool {
+	if !strings.Contains(strings.ToLower(target), ".hoxi") {
+		return false
+	}
+	return isProtectedRelPath(target) && !isProjectHoxiScratchConstPath(target)
+}
+
+func extractAttachedOutRedirectTarget(word string) (string, bool) {
+	idx := strings.IndexByte(word, '>')
+	if idx == -1 {
+		return "", false
+	}
+	i := idx + 1
+	if i < len(word) && word[i] == '>' {
+		i++
+	}
+	if i >= len(word) || word[i] == '&' {
+		return "", false
+	}
+	return word[i:], true
+}
+
+// hasProtectedHoxiShellWrite detects shell output redirections and file-write
+// tools targeting protected .hoxi paths (including internal `..` traversals
+// such as `.hoxi/smoke/../memory/project.md`) while keeping verified project
+// scratch paths exempt.
+func hasProtectedHoxiShellWrite(command string) bool {
+	if !strings.Contains(strings.ToLower(command), ".hoxi") {
+		return false
+	}
+	for _, seg := range splitCommandChain(command) {
+		words := stripShellKeywords(shellWords(seg))
+		for i := 0; i < len(words); i++ {
+			w := words[i]
+			if (redirectWordRe.MatchString(w) || strings.HasSuffix(w, ">")) && i+1 < len(words) {
+				if isProtectedHoxiWriteCandidate(words[i+1]) {
+					return true
+				}
+				i++
+				continue
+			}
+			if target, ok := extractAttachedOutRedirectTarget(w); ok && isProtectedHoxiWriteCandidate(target) {
+				return true
+			}
+		}
+		for len(words) > 0 && envVarAssignmentWordRe.MatchString(words[0]) {
+			words = words[1:]
+		}
+		words, lookup, ok := unwrapCommandPrefixes(words)
+		if !ok || lookup || len(words) == 0 {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(words[0], "\\", ""))))
+		isWriteCmd := false
+		switch base {
+		case "cp", "mv", "install", "ln", "rsync", "tee":
+			isWriteCmd = true
+		case "sed":
+			for _, a := range words[1:] {
+				if a == "--" {
+					break
+				}
+				if a == "--in-place" || strings.HasPrefix(a, "--in-place=") ||
+					(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "i")) {
+					isWriteCmd = true
+					break
+				}
+			}
+		}
+		if !isWriteCmd {
+			continue
+		}
+		for _, a := range words[1:] {
+			if isProtectedHoxiWriteCandidate(a) {
+				return true
+			}
+		}
+	}
+	return false
 }

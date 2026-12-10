@@ -8,6 +8,7 @@ import {
   READ_PERMISSIONS,
   extractToolArgPaths,
   externalDirectoryTargets,
+  hasProtectedHoxiShellWrite,
   isProtectedPath,
   isSecretPath,
 } from "./external-path-risk.js";
@@ -52,7 +53,7 @@ const SECRET_CMD_RE = new RegExp(
 const PROTECTED_WRITE_RE = new RegExp(
   [
     String.raw`[>|]\s*(?:\/etc\/|(?:\~|\$HOME|\$\{HOME\})\/\.(?:zshrc|zshenv|zprofile|bashrc|bash_profile|profile|ssh\b|gnupg\b|netrc\b|npmrc\b))`,
-    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/skills\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
+    String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
     String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
     String.raw`(?:^|[;&|(\n])\s*cd\s+(?:-[LPe@]+\s+)*(?:\/(?:private\/)?etc\b|\/(?:private\/var\/|var\/)?root\b)`,
     String.raw`(?:^|[;&|(\n])\s*(?:\S*\/)?(?:ba|z|da)?sh\s+(?:-[^\s]+\s+)*["']?(?:[^\s;&|()<>'"]*\/)?(?:\.git\/|\.hoxi\/attachments\/|\.claude\/|\.opencode\/)`,
@@ -267,7 +268,8 @@ function classifyBashRisk(candidates, fallbackHighRisk) {
   if (
     PROTECTED_WRITE_RE.test(blob) ||
     candidates.some((c) => BASH_ENV_RE.test(maskCommandDataArguments(unwrapSandboxCommand(c)))) ||
-    candidates.some((c) => hasProtectedGitOutput(c, splitCommandChain, shellWords))
+    candidates.some((c) => hasProtectedGitOutput(c, splitCommandChain, shellWords)) ||
+    candidates.some((c) => hasProtectedHoxiShellWrite(c, splitCommandChain, shellWords))
   ) {
     return { code: "protected_path", severity: "danger" };
   }

@@ -467,6 +467,7 @@ func buildOpenAIResponsesBody(req llmCompletionRequest, maxTokens int) map[strin
 }
 
 func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, window time.Duration) llmAttemptResult {
+	req.APIKey, req.Headers = sanitizeOutboundProviderAuth(req.APIKey, req.Headers)
 	proto := effectiveProviderProtocol(req.ProviderID, req.NPM, req.BaseURL)
 	isAnthropic := proto == "anthropic"
 	isGoogle := proto == "google"

@@ -1,12 +1,16 @@
 package provider
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func setupIsolatedEnv(t *testing.T) (homeDir, workspaceDir string) {
@@ -360,5 +364,147 @@ func TestLocalBridgeURLResolvesToOwnGateway(t *testing.T) {
 	}
 	if got := NewService(0, "pass", workspaceDir, nil).localizeBridgeURL(own); got != own {
 		t.Fatalf("without a gateway address the stored URL must be kept, got %q", got)
+	}
+}
+
+func TestResolveProviderConnectionBlocksConsumerOAuthAcrossAllSources(t *testing.T) {
+	home, workspaceDir := setupIsolatedEnv(t)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+
+	// Fake live OpenCode /provider endpoint returning a blocked consumer OAuth
+	// liveKey AND a blocked Authorization header.
+	ocServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/provider" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"all": []map[string]any{
+					{
+						"id":  "google",
+						"key": "ya29.live-consumer-oauth-token",
+						"options": map[string]any{
+							"baseURL": "https://generativelanguage.googleapis.com/v1beta",
+							"headers": map[string]any{
+								"Authorization":  "Bearer ya29.live-header-oauth",
+								"x-goog-api-key": "ya29.live-xgoog-oauth",
+								"X-Custom":       "keep-me",
+							},
+						},
+					},
+					{
+						"id":  "anthropic",
+						"key": "sk-ant-oat01-live-consumer-oauth",
+						"options": map[string]any{
+							"baseURL": "https://api.anthropic.com",
+							"headers": map[string]any{
+								"x-api-key": "sk-ant-oat01-header-oauth",
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ocServer.Close()
+
+	var ocPort int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(ocServer.URL, "http://127.0.0.1:"), "%d", &ocPort); err != nil || ocPort <= 0 {
+		t.Fatalf("failed to parse test OpenCode port from %q: %v", ocServer.URL, err)
+	}
+	svc := NewService(ocPort, "", workspaceDir, nil)
+
+	// 1. Live OpenCode consumer OAuth key & headers must never be returned.
+	_, gKey, _, gHeaders := svc.resolveEffectiveProviderConnection("google", "", "")
+	if gKey != "" {
+		t.Fatalf("google live consumer OAuth key leaked: %q", gKey)
+	}
+	if gHeaders["Authorization"] != "" || gHeaders["x-goog-api-key"] != "" {
+		t.Fatalf("google live consumer OAuth headers leaked: %+v", gHeaders)
+	}
+	if gHeaders["X-Custom"] != "keep-me" {
+		t.Fatalf("non-auth custom header should be preserved, got %+v", gHeaders)
+	}
+
+	_, aKey, _, aHeaders := svc.resolveEffectiveProviderConnection("anthropic", "", "")
+	if aKey != "" || aHeaders["x-api-key"] != "" {
+		t.Fatalf("anthropic live consumer OAuth credential leaked: key=%q headers=%+v", aKey, aHeaders)
+	}
+
+	// 2. Key rotation pool containing blocked consumer OAuth keys must filter them out
+	// while keeping real API keys, and must return empty when all pooled keys are blocked.
+	if err := writeJSONMapFile(userHoxiModelsPath(), map[string]any{
+		"provider": map[string]any{
+			"google": map[string]any{
+				"options": map[string]any{
+					"baseURL": "https://generativelanguage.googleapis.com/v1beta",
+					"apiKey":  "AIzaSyValidPrimaryKey",
+				},
+			},
+			"anthropic": map[string]any{
+				"options": map[string]any{
+					"baseURL": "https://api.anthropic.com",
+					"apiKey":  "sk-ant-oat01-only-blocked,ya29.second-blocked",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONMapFile(userAutoPoolsPath(), map[string]any{
+		"keyPools": map[string]any{
+			"google": []any{
+				"ya29.rotated-blocked-token",
+				"AIzaSyValidRotatedKey",
+			},
+			"anthropic": []any{
+				"sk-ant-oat01-rotated-blocked",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 6; i++ {
+		_, gotKey, _, _ := svc.resolveEffectiveProviderConnection("google", "", "")
+		if gotKey != "AIzaSyValidRotatedKey" {
+			t.Fatalf("iteration %d: expected only non-blocked rotated key, got %q", i, gotKey)
+		}
+	}
+	if _, gotBlocked, _, _ := svc.resolveEffectiveProviderConnection("anthropic", "", ""); gotBlocked != "" {
+		t.Fatalf("anthropic with only blocked pooled/primary keys must resolve to empty key, got %q", gotBlocked)
+	}
+
+	// 3. Direct callSimpleLLM outbound guard strips blocked tokens even if passed directly.
+	var capturedAuth, capturedXAPIKey, capturedXGoog, capturedQueryKey string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedAuth = r.Header.Get("Authorization")
+		capturedXAPIKey = r.Header.Get("x-api-key")
+		capturedXGoog = r.Header.Get("x-goog-api-key")
+		capturedQueryKey = r.URL.Query().Get("key")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{map[string]any{"message": map[string]any{"content": "ok"}}},
+		})
+	}))
+	defer upstream.Close()
+
+	_, err := callSimpleLLM(context.Background(), llmCompletionRequest{
+		ProviderID: "custom",
+		ModelID:    "m",
+		BaseURL:    upstream.URL,
+		APIKey:     "ya29.direct-blocked",
+		Headers: map[string]string{
+			"Authorization":  "Bearer sk-ant-oat01-direct-blocked",
+			"x-api-key":      "sk-ant-oat01-direct-blocked",
+			"x-goog-api-key": "ya29.direct-blocked",
+		},
+		Prompt:  "ping",
+		Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("callSimpleLLM failed: %v", err)
+	}
+	if capturedAuth != "" || capturedXAPIKey != "" || capturedXGoog != "" || capturedQueryKey != "" {
+		t.Fatalf("blocked consumer OAuth token escaped outbound HTTP request: auth=%q x-api-key=%q x-goog=%q query=%q",
+			capturedAuth, capturedXAPIKey, capturedXGoog, capturedQueryKey)
 	}
 }

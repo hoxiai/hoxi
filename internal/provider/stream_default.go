@@ -108,6 +108,10 @@ func (s *Service) resolveDefaultNativeStreamCandidate() (string, string) {
 			if p, m := s.resolveBackendAutoCandidate(defProv, defModel); s.isUsableNativeStreamCandidate(p, m, disabledSet) {
 				return p, m
 			}
+			// Explicit auto-pool default (e.g. an emptied hoxi-auto/free pool)
+			// must remain unresolved rather than falling back to out-of-pool
+			// providers that may incur unexpected charges.
+			return "", ""
 		case OrchestratorProviderID:
 			if p, m := s.resolveOrchestratorStreamCandidate(disabledSet); p != "" && m != "" {
 				return p, m

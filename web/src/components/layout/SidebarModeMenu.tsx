@@ -4,12 +4,12 @@ import { Activity, ArrowRightLeft, Bell, Check, Folder, Globe, Layers, Plus } fr
 import { Presence } from "../motion/Presence";
 import { t } from "../../i18n";
 import {
+  countPendingCollabTotal,
   openHandoffModal,
   setSidebarProjectMode,
   workspace,
   type SidebarProjectMode,
 } from "../../store/workspace";
-import { countPendingCollabTotal } from "./collab-badge-helpers";
 import { surfaceExtension } from "./surface-extension";
 
 export default function SidebarModeMenu(props: {

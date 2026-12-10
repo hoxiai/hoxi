@@ -13,10 +13,14 @@ import {
   type SanitizedExecutionTurn,
 } from "../services/intake-api";
 import {
+  collectPendingCollabProjects,
+  countPendingCollabForProject,
+  countPendingCollabTotal,
   formatFullDateTime,
   formatSubmittedTime,
   formatTimestampISO,
   handleIntakeUpdatedEvent,
+  intakeTasks,
   isIntakeTaskExpanded,
   loadAllIntakeTasks,
   loadIntakeTasks,
@@ -24,6 +28,7 @@ import {
   pendingIntakeCountForProject,
   pendingIntakeProjects,
   pendingIntakeTotalCount,
+  registerPendingCollabSource,
   resetIntakeState,
   resetScopedIntakeTasks,
   toggleIntakeTaskExpanded,
@@ -362,6 +367,143 @@ describe("QA intake portal route & store helpers", () => {
       await new Promise((r) => setTimeout(r, 220));
       assertEqual(fetchCount - beforeBurst, 1, "SSE burst must coalesce into one fetch");
     } finally {
+      resetIntakeState();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("keeps project task list and sidebar badge counts consistent when an older global fetch finishes after a newer scoped fetch", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveGlobal!: (res: Response) => void;
+    let resolveScoped!: (res: Response) => void;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("directory=")) {
+        return new Promise<Response>((resolve) => { resolveScoped = resolve; });
+      }
+      return new Promise<Response>((resolve) => { resolveGlobal = resolve; });
+    }) as typeof fetch;
+
+    resetIntakeState();
+    try {
+      const globalPromise = loadAllIntakeTasks();
+      const scopedPromise = loadIntakeTasks("/repo-a");
+
+      // Scoped fetch resolves first: task is already resolved (0 pending).
+      resolveScoped(Response.json({
+        tasks: [
+          {
+            id: "tsk_a1",
+            linkId: "lnk_a",
+            submitterLabel: "QA-1",
+            directory: "/repo-a",
+            projectName: "Repo A",
+            title: "Fixed Bug",
+            description: "desc",
+            status: "resolved",
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ],
+      }));
+      await scopedPromise;
+      assertEqual(intakeTasks().length, 1);
+      assertEqual(intakeTasks()[0].status, "resolved");
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 0);
+      assertEqual(pendingIntakeTotalCount(), 0);
+
+      // Earlier global fetch resolves later with stale "staged" snapshot for /repo-a
+      // plus a fresh pending item in /repo-b.
+      resolveGlobal(Response.json({
+        tasks: [
+          {
+            id: "tsk_a1",
+            linkId: "lnk_a",
+            submitterLabel: "QA-1",
+            directory: "/repo-a",
+            projectName: "Repo A",
+            title: "Fixed Bug",
+            description: "desc",
+            status: "staged",
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+          {
+            id: "tsk_b1",
+            linkId: "lnk_b",
+            submitterLabel: "QA-2",
+            directory: "/repo-b",
+            projectName: "Repo B",
+            title: "Other Pending",
+            description: "desc",
+            status: "staged",
+            createdAt: 1500,
+            updatedAt: 1500,
+          },
+        ],
+      }));
+      await globalPromise;
+
+      // /repo-a MUST remain resolved with 0 pending (never regress to 1), while /repo-b updates to 1.
+      assertEqual(intakeTasks()[0].status, "resolved");
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 0);
+      assertEqual(pendingIntakeCountForProject("/repo-b"), 1);
+      assertEqual(pendingIntakeTotalCount(), 1);
+      assertEqual(pendingIntakeProjects().map((p) => `${p.directory}:${p.count}`).join(","), "/repo-b:1");
+    } finally {
+      resetIntakeState();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("aggregates store-level pending collab sources across projects and cleans up on unregister", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({
+        tasks: [
+          {
+            id: "tsk_base",
+            linkId: "lnk_a",
+            submitterLabel: "QA-1",
+            directory: "/repo-a",
+            projectName: "",
+            title: "QA Item",
+            description: "desc",
+            status: "staged",
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      })) as typeof fetch;
+
+    resetIntakeState();
+    const unregister = registerPendingCollabSource("test-ext", {
+      countForProject: (dir) => (dir === "/repo-a" ? 2 : dir === "/repo-c" ? 3 : 0),
+      totalCount: () => 5,
+      projects: () => [
+        { directory: "/repo-a/", projectName: "Repo A Name", count: 2, latestUpdatedAt: 2500 },
+        { directory: "/repo-c", projectName: "Repo C", count: 3, latestUpdatedAt: 3000 },
+      ],
+    });
+    try {
+      await loadAllIntakeTasks();
+      assertEqual(countPendingCollabForProject("/repo-a"), 3);
+      assertEqual(countPendingCollabTotal(), 6);
+      const merged = collectPendingCollabProjects();
+      assertEqual(merged.length, 2);
+      assertEqual(merged[0].directory, "/repo-c");
+      assertEqual(merged[0].count, 3);
+      assertEqual(merged[1].directory, "/repo-a");
+      assertEqual(merged[1].count, 3);
+      assertEqual(merged[1].projectName, "Repo A Name");
+      assertEqual(merged[1].latestUpdatedAt, 2500);
+
+      unregister();
+      assertEqual(countPendingCollabForProject("/repo-a"), 1);
+      assertEqual(countPendingCollabTotal(), 1);
+      assertEqual(collectPendingCollabProjects().length, 1);
+    } finally {
+      unregister();
       resetIntakeState();
       globalThis.fetch = originalFetch;
     }

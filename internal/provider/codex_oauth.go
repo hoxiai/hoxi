@@ -384,7 +384,7 @@ func (g *Service) resolveEffectiveProviderConnection(providerID, hintBaseURL, hi
 			if ver, ok := opts["codexVersion"].(string); ok {
 				configuredCodexVer = strings.TrimSpace(ver)
 			}
-			if k, ok := opts["apiKey"].(string); ok && k != "" && k != "********" {
+			if k, ok := opts["apiKey"].(string); ok && k != "" && k != "********" && !agentcli.IsBlockedConsumerOAuthToken(k) {
 				explicitAPIKey = strings.TrimSpace(k)
 			}
 			if hMap, ok := opts["headers"].(map[string]any); ok {
@@ -408,6 +408,7 @@ func (g *Service) resolveEffectiveProviderConnection(providerID, hintBaseURL, hi
 					userHeaders[hk] = hv
 				}
 			}
+			oauthToken, userHeaders = sanitizeOutboundProviderAuth(oauthToken, userHeaders)
 			return oauthURL, oauthToken, outNPM, userHeaders
 		}
 	}
@@ -421,6 +422,7 @@ func (g *Service) resolveEffectiveProviderConnection(providerID, hintBaseURL, hi
 			}
 		}
 	}
+	apiKey, headers = sanitizeOutboundProviderAuth(apiKey, headers)
 	return baseURL, apiKey, npm, headers
 }
 
