@@ -203,6 +203,9 @@ func TestIsQuotaExhaustedKeepsPlainRateLimitsRetryable(t *testing.T) {
 	if !isQuotaExhausted([]byte(`{"error":{"message":"Your credit balance is too low to access the Anthropic API."}}`)) {
 		t.Fatal("an empty balance is permanent")
 	}
+	if !isQuotaExhausted([]byte(`{"error":{"message":"subscription quota exceeded","type":"subscription_quota_exceeded","code":"forbidden"}}`)) {
+		t.Fatal("a subscription quota exceeded error must be classified as quota exhaustion")
+	}
 }
 
 func TestCallSimpleLLMGivesSlowGenerationTheWholeBudget(t *testing.T) {

@@ -583,4 +583,15 @@ describe("restrained AssistantErrorCard view state across all error classes", ()
     // Empty input yields empty string (hides copy button)
     assertEqual(formatErrorCardCopyText({}), "");
   });
+
+  it("classifies HTTP 403 subscription quota exceeded as quota failover rather than auth", () => {
+    const decision = decideAutoFailover(
+      {
+        name: "NativeAgentError",
+        data: { message: "HTTP 403: subscription quota exceeded", statusCode: 403 },
+      },
+      6_000
+    );
+    assertDeepEqual(decision, { failover: true, penalize: true, reason: "quota" });
+  });
 });

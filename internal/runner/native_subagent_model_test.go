@@ -359,3 +359,76 @@ func TestNativeSubagentBridgeTracksToolCallAndAttributesApprovalsAndDoomLoop(t *
 		t.Fatalf("expected activeCallChild to be empty after subtask end, leaked=%d", leaked)
 	}
 }
+
+func TestNativeSubagentBridgePersistsChildFailureError(t *testing.T) {
+	t.Parallel()
+	svc := NewService(t.TempDir(), nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	parent := SessionRecord{
+		ID:           "ses_native_err_parent",
+		Runtime:      string(RuntimeNative),
+		ProviderID:   "openai",
+		ModelID:      "gpt-5",
+		Mode:         "build",
+		ProjectDir:   "/repo",
+		WorktreePath: "/repo",
+		Title:        "Parent Turn",
+	}
+	if err := svc.store.Put(parent); err != nil {
+		t.Fatal(err)
+	}
+	userMsg := MessageInfo{ID: "msg_u_err", SessionID: parent.ID, Role: "user"}
+	svc.store.UpsertTurnInfo(parent.ID, userMsg)
+
+	tr := NewTurnTranslator(parent.ID, string(RuntimeNative), "msg_a_err", userMsg.ID, parent.ProviderID, parent.ModelID, "build", "")
+	tr.CreateChild = svc.childSessionFactory(parent, parent.ModelID, "build")
+	bridge := newNativeSubagentBridge(svc, parent.ID, parent.ModelID, tr)
+	svc.broadcastRouted(parent.ID, tr.InitialEvents(userMsg, nil))
+
+	nowMs := int64(1700000000000)
+	startEvts := bridge.handleChildEvent(NativeEvent{
+		Kind:         NativeEventSubtaskStart,
+		ParentCallID: "call_sub_fail",
+		Title:        "Implement storage region",
+		Text:         "Edit files and verify",
+		Metadata: map[string]any{
+			"subagent_type": "general",
+			"providerID":    "openai",
+			"modelID":       "gpt-5",
+			"mode":          "build",
+		},
+	}, nowMs)
+	svc.broadcastRouted(parent.ID, startEvts)
+
+	endEvts := bridge.handleChildEvent(NativeEvent{
+		Kind:         NativeEventSubtaskEnd,
+		ParentCallID: "call_sub_fail",
+		ErrorText:    "HTTP 403: subscription quota exceeded",
+		Metadata: map[string]any{
+			"subagent_type": "general",
+			"statusCode":    http.StatusForbidden,
+			"mutated":       true,
+		},
+	}, nowMs+100)
+	svc.broadcastRouted(parent.ID, endEvts)
+
+	ids := tr.ChildSessionIDs()
+	if len(ids) != 1 {
+		t.Fatalf("expected 1 child session, got %v", ids)
+	}
+	childRec, ok := svc.store.Get(ids[0])
+	if !ok || len(childRec.Turns) < 2 {
+		t.Fatalf("expected persisted child assistant turn, ok=%v turns=%d", ok, len(childRec.Turns))
+	}
+	asst := childRec.Turns[1].Info
+	if asst.Finish != "aborted" {
+		t.Fatalf("expected child finish=aborted, got %q", asst.Finish)
+	}
+	if asst.Error == nil || asst.Error.Data == nil {
+		t.Fatalf("expected child MessageInfo.Error to be populated, got %+v", asst)
+	}
+	if asst.Error.Data.StatusCode != http.StatusForbidden ||
+		!strings.Contains(asst.Error.Data.Message, "subscription quota exceeded") ||
+		asst.Error.Data.Kind != "quota" {
+		t.Fatalf("expected classified quota/403 child error, got %+v", asst.Error.Data)
+	}
+}

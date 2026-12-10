@@ -181,9 +181,13 @@ func (t *TurnTranslator) FinishChildTool(key, callID, output string, isError boo
 }
 
 func (t *TurnTranslator) CloseChildSession(key string, isError bool, nowMs int64) ([]SSEEvent, string) {
+	return t.CloseChildSessionWithError(key, "", 0, isError, nowMs)
+}
+
+func (t *TurnTranslator) CloseChildSessionWithError(key, errMsg string, statusCode int, isError bool, nowMs int64) ([]SSEEvent, string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.closeChild(key, isError, nowMs), t.childSessionID(key)
+	return t.closeChildWithError(key, errMsg, statusCode, isError, nowMs), t.childSessionID(key)
 }
 
 func (c *childSink) partID(suffix string) string {
@@ -347,6 +351,10 @@ func (c *childSink) finishTool(callID, output string, isError bool, end int64) [
 
 // closeChild finishes the subagent's assistant message and marks it idle.
 func (t *TurnTranslator) closeChild(key string, failed bool, now int64) []SSEEvent {
+	return t.closeChildWithError(key, "", 0, failed, now)
+}
+
+func (t *TurnTranslator) closeChildWithError(key, errMsg string, statusCode int, failed bool, now int64) []SSEEvent {
 	c := t.children[key]
 	if c == nil || c.closed {
 		return nil
@@ -360,6 +368,9 @@ func (t *TurnTranslator) closeChild(key string, failed bool, now int64) []SSEEve
 	c.asst.Finish = "stop"
 	if failed {
 		c.asst.Finish = "aborted"
+		if trimmed := strings.TrimSpace(errMsg); trimmed != "" {
+			c.asst.Error = newClassifiedMessageError("SubagentError", trimmed, statusCode)
+		}
 	}
 	return append(evts,
 		SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}},
@@ -377,6 +388,7 @@ func (t *TurnTranslator) reopenChild(key string) []SSEEvent {
 	c.closed = false
 	c.asst.Time.Completed = 0
 	c.asst.Finish = ""
+	c.asst.Error = nil
 	return []SSEEvent{
 		{Type: "message.updated", Properties: map[string]interface{}{"info": c.asst}},
 		{Type: "session.status", Properties: map[string]interface{}{"sessionID": c.info.ID, "status": SessionStatus{Type: "busy"}}},

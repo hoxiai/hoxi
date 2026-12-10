@@ -75,6 +75,22 @@ func metaStr(meta map[string]any, key string) string {
 	return strings.TrimSpace(v)
 }
 
+func metaInt(meta map[string]any, key string) int {
+	if meta == nil {
+		return 0
+	}
+	switch v := meta[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
 func applyChildModelMeta(dst map[string]interface{}, childMeta map[string]any) {
 	if dst == nil || len(childMeta) == 0 {
 		return
@@ -237,7 +253,8 @@ func (b *nativeSubagentBridge) handleChildEvent(evt NativeEvent, nowMs int64) []
 		}
 
 	case NativeEventSubtaskEnd:
-		evts, childID = b.tr.CloseChildSession(parentCallID, strings.TrimSpace(evt.ErrorText) != "", nowMs)
+		errText := strings.TrimSpace(evt.ErrorText)
+		evts, childID = b.tr.CloseChildSessionWithError(parentCallID, errText, metaInt(evt.Metadata, "statusCode"), errText != "", nowMs)
 		b.mu.Lock()
 		for _, cid := range b.callsByParent[parentCallID] {
 			delete(b.activeCallChild, cid)

@@ -678,3 +678,76 @@ func TestFileCoordinatorSerializesParallelSiblingSubagentsAndDetectsCycle(t *tes
 		t.Fatalf("expected zero leaked subFileCoord state, got %d", leakedSub)
 	}
 }
+
+func TestConcurrentLocalSessionNoticeDetectsSameAndNestedDirsOnly(t *testing.T) {
+	parentRepo := initTestGitRepo(t)
+	nestedRepo := filepath.Join(parentRepo, "site", "themes", "storefront")
+	if err := os.MkdirAll(nestedRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	siblingPrefixRepo := parentRepo + "-other"
+	if err := os.MkdirAll(siblingPrefixRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(siblingPrefixRepo) })
+
+	svc := NewService(parentRepo, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	infoParent, _, err := svc.CreateSession(CreateSessionRequest{
+		Runtime: "native", Directory: parentRepo, SandboxMode: "local", Title: "Theme Split",
+		ProviderID: "openai", ModelID: "gpt-5",
+	}, parentRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoNested, _, err := svc.CreateSession(CreateSessionRequest{
+		Runtime: "native", Directory: nestedRepo, SandboxMode: "local", Title: "Direct Upload",
+		ProviderID: "openai", ModelID: "gpt-5",
+	}, nestedRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoSibling, _, err := svc.CreateSession(CreateSessionRequest{
+		Runtime: "native", Directory: siblingPrefixRepo, SandboxMode: "local", Title: "Unrelated Sibling",
+		ProviderID: "openai", ModelID: "gpt-5",
+	}, siblingPrefixRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoIsolated, _, err := svc.CreateSession(CreateSessionRequest{
+		Runtime: "native", Directory: parentRepo, SandboxMode: "worktree", Title: "Isolated Worktree",
+		ProviderID: "openai", ModelID: "gpt-5",
+	}, parentRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark parentRepo local session and isolated worktree session as active.
+	apParent := &activeProcess{sessionID: infoParent.ID, done: make(chan struct{})}
+	apIsolated := &activeProcess{sessionID: infoIsolated.ID, done: make(chan struct{})}
+	svc.mu.Lock()
+	svc.procs[infoParent.ID] = apParent
+	svc.procs[infoIsolated.ID] = apIsolated
+	svc.mu.Unlock()
+	t.Cleanup(func() {
+		svc.mu.Lock()
+		delete(svc.procs, infoParent.ID)
+		delete(svc.procs, infoIsolated.ID)
+		svc.mu.Unlock()
+	})
+
+	nestedRec, _ := svc.store.Meta(infoNested.ID)
+	gotNested := svc.prependConcurrentLocalSessionNotice(nestedRec, []NativeContentBlock{{Type: "text", Text: "implement upload"}})
+	if len(gotNested) != 2 || !strings.Contains(gotNested[0].Text, "<hoxi_concurrent_local_sessions>") || !strings.Contains(gotNested[0].Text, "Theme Split") {
+		t.Fatalf("expected nested local session to receive concurrent notice for parent session, got %+v", gotNested)
+	}
+	if strings.Contains(gotNested[0].Text, "Isolated Worktree") {
+		t.Fatalf("isolated worktree peer must not appear in local concurrency notice: %s", gotNested[0].Text)
+	}
+
+	// Sibling with shared path prefix (/repo vs /repo-other) must NOT be treated as nested.
+	siblingRec, _ := svc.store.Meta(infoSibling.ID)
+	gotSibling := svc.prependConcurrentLocalSessionNotice(siblingRec, []NativeContentBlock{{Type: "text", Text: "unrelated"}})
+	if len(gotSibling) != 1 || gotSibling[0].Text != "unrelated" {
+		t.Fatalf("prefix-colliding sibling must not receive concurrent local notice, got %+v", gotSibling)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -363,6 +365,98 @@ func (s *Service) nativeRecordFileEdit(rec SessionRecord) func([]string) {
 			s.fileCoord.RecordModified(ownerID, paths)
 		}
 	}
+}
+
+func sameOrNestedDirectory(a, b string) bool {
+	a = filepath.Clean(strings.TrimSpace(a))
+	b = filepath.Clean(strings.TrimSpace(b))
+	if a == "" || b == "" || a == "." || b == "." {
+		return false
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		a = strings.ToLower(a)
+		b = strings.ToLower(b)
+	}
+	if a == b {
+		return true
+	}
+	sep := string(filepath.Separator)
+	// Never treat filesystem roots ("/" or "c:\") as overlapping every repo.
+	if filepath.Dir(a) == a || filepath.Dir(b) == b {
+		return false
+	}
+	return strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
+}
+
+func (s *Service) activeOverlappingLocalPeerSessions(rec SessionRecord) []SessionRecord {
+	if s == nil || s.store == nil || rec.Subagent || rec.SandboxModeValue() != "local" {
+		return nil
+	}
+	targetDir := canonicalCoordFileKey(firstNonEmptyStr(rec.WorktreePath, rec.ProjectDir))
+	if targetDir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	activeIDs := make([]string, 0, len(s.procs))
+	for id, ap := range s.procs {
+		if id == rec.ID || ap == nil {
+			continue
+		}
+		if ap.wasAborted() && !ap.wasSteered() && !ap.wasRestarting() {
+			continue
+		}
+		activeIDs = append(activeIDs, id)
+	}
+	s.mu.Unlock()
+	if len(activeIDs) == 0 {
+		return nil
+	}
+	sort.Strings(activeIDs)
+	var peers []SessionRecord
+	for _, id := range activeIDs {
+		peer, ok := s.store.Meta(id)
+		if !ok || peer.Subagent || peer.SandboxModeValue() != "local" {
+			continue
+		}
+		peerDir := canonicalCoordFileKey(firstNonEmptyStr(peer.WorktreePath, peer.ProjectDir))
+		if !sameOrNestedDirectory(targetDir, peerDir) {
+			continue
+		}
+		peers = append(peers, peer)
+	}
+	return peers
+}
+
+func (s *Service) prependConcurrentLocalSessionNotice(rec SessionRecord, userBlocks []NativeContentBlock) []NativeContentBlock {
+	if len(userBlocks) == 0 {
+		return userBlocks
+	}
+	peers := s.activeOverlappingLocalPeerSessions(rec)
+	if len(peers) == 0 {
+		return userBlocks
+	}
+	var b strings.Builder
+	b.WriteString("<hoxi_concurrent_local_sessions>\n")
+	b.WriteString("Other active Hoxi local-mode session(s) are currently running in this same or nested working tree:\n")
+	for _, peer := range peers {
+		title := strings.TrimSpace(peer.Title)
+		if title == "" {
+			title = peer.ID
+		} else if runes := []rune(title); len(runes) > 120 {
+			title = string(runes[:120]) + "..."
+		}
+		dir := firstNonEmptyStr(peer.WorktreePath, peer.ProjectDir)
+		fmt.Fprintf(&b, "- %q (%s, %s)\n", title, peer.ID, dir)
+	}
+	b.WriteString("Hoxi's file coordinator only serializes direct edit tools (edit/write/apply_patch); it does NOT coordinate shell scripts, file moves, symlink rewrites, or nested Git repositories.\n")
+	b.WriteString("- Do NOT create ad-hoc git worktrees under .tmp/ or $TMPDIR, convert tracked files into cross-repo symlinks, or run bulk restructuring scripts across shared directories while peer sessions are active.\n")
+	b.WriteString("- Keep edits strictly within non-overlapping files, or stop and ask the user to switch to Hoxi Worktree isolation or finish/commit the peer task first.\n")
+	b.WriteString("</hoxi_concurrent_local_sessions>")
+	notice := NativeContentBlock{Type: "text", Text: b.String()}
+	out := make([]NativeContentBlock, 0, len(userBlocks)+1)
+	out = append(out, notice)
+	out = append(out, userBlocks...)
+	return out
 }
 
 func (s *Service) acquireNativeSubagentFileLeases(ctx context.Context, parentSessionID, subagentSessionID string, paths []string) (bool, string) {

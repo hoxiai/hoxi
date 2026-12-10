@@ -471,9 +471,16 @@ export function resolveEffectiveSandboxMode(sessionID?: string | null): "local" 
   return appSettings.defaultSandboxMode;
 }
 
+function isSameOrNestedFolderPath(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a === "/" || b === "/" || /^[A-Za-z]:$/.test(a) || /^[A-Za-z]:$/.test(b)) return false;
+  return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
 /**
- * Active root sessions sharing the same local (main-branch) project directory
- * as `sessionID` (or the current new-thread draft).
+ * Active root sessions sharing the same or nested local (main-branch) project
+ * directory as `sessionID` (or the current new-thread draft).
  */
 export function concurrentLocalPeerSessions(
   sessionID?: string | null,
@@ -488,7 +495,8 @@ export function concurrentLocalPeerSessions(
     if (isSessionArchived(s) || isSessionDeleted(s.id)) continue;
     if (resolveEffectiveSandboxMode(s.id) !== "local") continue;
     if (!isSessionTaskActive(s.id)) continue;
-    if (normalizeFolderPath(sessionDirectory(s.id)) !== targetDir) continue;
+    const peerDir = normalizeFolderPath(sessionDirectory(s.id));
+    if (!isSameOrNestedFolderPath(peerDir, targetDir)) continue;
     peers.push(s);
   }
   return peers;

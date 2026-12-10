@@ -341,4 +341,49 @@ describe("local CLI sandbox settings", () => {
       assertEqual(isSharedBranchNoticeDismissed("ses_local_b", ["ses_local_a"]), false);
     });
   });
+
+  it("detects concurrent active local peers across nested repos without matching prefix-similar siblings", async () => {
+    await withFixture(async () => {
+      setAppSettings("defaultSandboxMode", "local");
+      setWorkspace({
+        rootDir: "/runner-project",
+        activeSessionID: "ses_nested",
+        sessions: [
+          {
+            id: "ses_parent",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Parent Repo Task",
+            directory: "/runner-project",
+            time: { created: 1, updated: 2 },
+          },
+          {
+            id: "ses_nested",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Nested Theme Task",
+            directory: "/runner-project/site/themes/storefront",
+            time: { created: 1, updated: 3 },
+          },
+          {
+            id: "ses_sibling_prefix",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "Sibling Prefix Repo",
+            directory: "/runner-project-other",
+            time: { created: 1, updated: 4 },
+          },
+        ],
+        statusBySession: {
+          ses_parent: { type: "busy" },
+          ses_nested: { type: "busy" },
+          ses_sibling_prefix: { type: "busy" },
+        },
+      });
+
+      assertEqual(concurrentLocalPeerSessions("ses_nested").map((s) => s.id).join(","), "ses_parent");
+      assertEqual(concurrentLocalPeerSessions("ses_parent").map((s) => s.id).join(","), "ses_nested");
+      assertEqual(concurrentLocalPeerSessions("ses_sibling_prefix").length, 0);
+    });
+  });
 });
