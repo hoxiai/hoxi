@@ -9,7 +9,27 @@ import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { normalizeFolderPath, secondaryWorkspaceDirs } from "./workspace-folders";
 import { type MessageTurn, setWorkspace, workspace } from "./workspace-state";
 
+const SESSION_DIFF_COALESCE_MS = 1000;
 const diffRevisions = new Map<string, number>();
+const diffFetchedScopeBySession = new Map<string, { directory: string; at: number }>();
+const staleSessionDiffs = new Set<string>();
+
+export function markSessionDiffStale(sessionID: string): void {
+  if (!sessionID || isSessionDeleted(sessionID)) return;
+  staleSessionDiffs.add(sessionID);
+}
+
+export function needsSessionDiffRefresh(sessionID: string): boolean {
+  if (!sessionID || isSessionDeleted(sessionID)) return false;
+  if (workspace.diffsBySession[sessionID] === undefined) return true;
+  if (staleSessionDiffs.has(sessionID)) return true;
+  const fetched = diffFetchedScopeBySession.get(sessionID);
+  return !fetched || fetched.directory !== normalizeFolderPath(sessionDirectory(sessionID));
+}
+
+export function refreshSessionDiffIfStale(sessionID: string): Promise<void> {
+  return needsSessionDiffRefresh(sessionID) ? refreshSessionDiff(sessionID) : Promise.resolve();
+}
 
 function areDiffListsEqual(prev: SnapshotFileDiff[] | undefined, next: SnapshotFileDiff[]): boolean {
   if (!prev || prev.length !== next.length) return false;
@@ -47,6 +67,11 @@ export function applySessionDiffEvent(sessionID: string, diffs: SnapshotFileDiff
     ? diffs
     : scopeLocalSessionDiffs(sessionID, diffs);
   setDiffListIfChanged("diffsBySession", sessionID, next);
+  diffFetchedScopeBySession.set(sessionID, {
+    directory: normalizeFolderPath(sessionDirectory(sessionID)),
+    at: Date.now(),
+  });
+  staleSessionDiffs.delete(sessionID);
 }
 
 const diffRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -94,7 +119,11 @@ export async function refreshSessionDiff(
     } else if (!meta?.isolated) {
       diffs = scopeLocalSessionDiffs(sessionID, diffs);
     }
-    if (isCurrent()) setDiffListIfChanged("diffsBySession", sessionID, diffs);
+    if (isCurrent()) {
+      setDiffListIfChanged("diffsBySession", sessionID, diffs);
+      diffFetchedScopeBySession.set(sessionID, { directory: normDirectory, at: Date.now() });
+      staleSessionDiffs.delete(sessionID);
+    }
   } catch (err) {
     console.error("refresh session diff failed:", err);
   }
@@ -127,6 +156,8 @@ export function isWorktreeStatusLoadedOrInFlight(
 export function invalidateSessionDiffReads(id: string): void {
   diffRevisions.set(id, (diffRevisions.get(id) ?? 0) + 1);
   worktreeRevisions.set(id, (worktreeRevisions.get(id) ?? 0) + 1);
+  diffFetchedScopeBySession.delete(id);
+  staleSessionDiffs.delete(id);
   inFlightWorktreeStatusByKey.delete(id);
   cancelScheduledWorktreeStatus(id);
   cancelScheduledSessionDiff(id);
@@ -279,6 +310,8 @@ async function readWorktreeStatus(
           setWorkspace("worktreeDiffsBySession", key, undefined!);
           if (key === "__root__") {
             setWorkspace("diffsBySession", key, undefined!);
+          } else {
+            staleSessionDiffs.add(key);
           }
         }
         return;
@@ -300,7 +333,28 @@ async function readWorktreeStatus(
       if (key === "__root__") {
         setDiffListIfChanged("diffsBySession", key, diffs);
       } else {
-        await refreshSessionDiff(key, diffs);
+        const fetched = diffFetchedScopeBySession.get(key);
+        const normDir = normalizeFolderPath(dirArg);
+        const recentlyFetched = Boolean(
+          fetched &&
+          fetched.directory === normDir &&
+          Date.now() - fetched.at < SESSION_DIFF_COALESCE_MS &&
+          !staleSessionDiffs.has(key) &&
+          workspace.diffsBySession[key] !== undefined
+        );
+        const needsIsolatedFallback = Boolean(
+          nextMeta.isolated &&
+          nextMeta.dirty &&
+          diffs.length > 0 &&
+          (workspace.diffsBySession[key]?.length ?? 0) === 0
+        );
+        if (prevMeta && !statusSignatureUnchanged) {
+          await refreshSessionDiff(key, diffs);
+        } else if (needsIsolatedFallback && recentlyFetched) {
+          setDiffListIfChanged("diffsBySession", key, diffs);
+        } else if (!recentlyFetched) {
+          await refreshSessionDiff(key, diffs);
+        }
       }
     }
   } catch (err) {

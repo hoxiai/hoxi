@@ -15,6 +15,7 @@ import {
   desktopAuth,
   drainNextQueuedPrompt,
   ensureOfficialProviderConnected,
+  forgetSessionTaskHistory,
   getActiveWorkWorkspaceDir,
   handleIncomingPermissionRequest,
   hasStoredSurfaceMode,
@@ -421,6 +422,7 @@ function DesktopApp() {
                 clearActiveTurnTelemetry(sid);
                 clearSessionPendingApprovals(sid);
                 clearSessionPendingSteer(sid);
+                forgetSessionTaskHistory(sid);
                 setWorkspace("sessionFinishedAt", sid, Date.now());
                 const parentID = resolveParentSessionID(sid);
                 if (wasBusy && parentID) {
@@ -474,6 +476,7 @@ function DesktopApp() {
                 clearActiveTurnTelemetry(sid);
                 clearSessionPendingApprovals(sid);
                 clearSessionPendingSteer(sid);
+                forgetSessionTaskHistory(sid);
                 setWorkspace("statusBySession", sid, { type: "idle" });
                 setWorkspace("stalledSinceBySession", sid, 0);
               }

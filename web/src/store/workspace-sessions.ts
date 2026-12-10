@@ -44,7 +44,9 @@ import {
   cancelScheduledSessionDiff,
   cancelScheduledWorktreeStatus,
   forgetSessionDiffState,
+  markSessionDiffStale,
   refreshSessionDiff,
+  refreshSessionDiffIfStale,
   scheduleRefreshSessionDiff,
   scheduleRefreshWorktreeStatus,
 } from "./session-diffs";
@@ -529,7 +531,7 @@ export async function selectSession(sessionID: string): Promise<void> {
       Boolean(info?.parentID) &&
       info?.sandboxMode !== "worktree" &&
       !workspace.worktreeBySession[sessionID]?.isolated;
-    if (!isChildWithoutWorktree) void refreshSessionDiff(sessionID);
+    if (!isChildWithoutWorktree) void refreshSessionDiffIfStale(sessionID);
     return;
   }
   try {
@@ -562,7 +564,9 @@ export async function resyncResidentTranscripts(): Promise<void> {
   await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
     while (next < queue.length) {
       const id = queue[next++];
-      await loadSessionMessagesOnly(id).catch(() => {});
+      await loadSessionMessagesOnly(id)
+        .then(() => { markSessionDiffStale(id); })
+        .catch(() => {});
     }
   }));
 }

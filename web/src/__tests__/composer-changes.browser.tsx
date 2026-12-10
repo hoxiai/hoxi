@@ -4,7 +4,7 @@ import ComposerShelf from "../components/timeline/ComposerShelf";
 import { hoxiAPI } from "../services/api";
 import { t } from "../i18n";
 import {
-  collectCurrentTaskTurns, noteSessionHistoryTail, removeSessionFromStore,
+  collectCurrentTaskTurns, forgetSessionTaskHistory, noteSessionHistoryTail, removeSessionFromStore,
   setWorkspace, workspace, type MessageTurn,
 } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
@@ -26,6 +26,7 @@ function earlyHistory(sid: string): MessageTurn[] {
 }
 
 function seed(sid: string): void {
+  forgetSessionTaskHistory(sid);
   setWorkspace({ rootDir: "/repo", activeSessionID: sid,
     sessions: [{ id: sid, directory: "/repo", title: "Long task", time: { created: 1, updated: 1 } }],
     pendingPermissions: [], pendingQuestions: [],
@@ -69,6 +70,26 @@ export async function runBrowserTest(): Promise<string[]> {
     await tick();
     assertTrue(Boolean(pill()), "an explicit continuation keeps the task's earlier edits");
     assertEqual(calls, 1, "steering must retain the already loaded task prefix");
+
+    // Switching to another session and back while still busy must keep cached task history
+    // without re-fetching, while closing the open popover and isolating the other session.
+    const otherEdit = message(otherID, 501);
+    otherEdit.parts.push({ type: "tool", id: "prt_other", sessionID: otherID, messageID: otherEdit.info.id,
+      tool: "edit", callID: "edit_other", state: { status: "completed",
+        input: { filePath: "src/other.ts", oldString: "a", newString: "b" },
+        output: "", title: "", metadata: {}, time: { start: 1, end: 2 } } });
+    setWorkspace("sessions", (sessions) => [...sessions, { id: otherID, directory: "/repo", title: "Other task",
+      time: { created: 1, updated: 1 } }]);
+    setWorkspace("messagesBySession", otherID, [message(otherID, 500, "user"), otherEdit]);
+    setWorkspace("statusBySession", otherID, { type: "busy" });
+    setWorkspace("activeSessionID", otherID);
+    await tick();
+    assertTrue(!host.querySelector('[role="dialog"]'), "switching sessions closes the changed-files popover");
+    setWorkspace("activeSessionID", sid);
+    await tick();
+    assertTrue(Boolean(pill()), "switching back to a still-busy session retains its paged edits immediately");
+    assertEqual(calls, 1, "switching back to a still-busy session must not re-fetch task history");
+
     setWorkspace("statusBySession", sid, { type: "idle" });
     await tick();
     assertTrue(!pill(), "the transient chip hides after the task finishes");
@@ -83,7 +104,11 @@ export async function runBrowserTest(): Promise<string[]> {
 
     seed(sid);
     let finish!: (turns: MessageTurn[]) => void;
-    hoxiAPI.getMessages = () => new Promise((resolve) => { finish = resolve; });
+    let inFlightCalls = 0;
+    hoxiAPI.getMessages = () => {
+      inFlightCalls++;
+      return new Promise((resolve) => { finish = resolve; });
+    };
     dispose = render(() => <ComposerShelf />, host);
     await tick();
     setWorkspace("sessions", (sessions) => [...sessions, { id: otherID, directory: "/repo", title: "Other task",
@@ -94,11 +119,36 @@ export async function runBrowserTest(): Promise<string[]> {
     finish(earlyHistory(sid));
     await tick();
     assertTrue(!pill(), "late history from the previous session must not populate the new composer's chip");
+    setWorkspace("activeSessionID", sid);
+    await tick();
+    assertTrue(Boolean(pill()), "switching back reuses the in-flight response for the still-busy session");
+    assertEqual(inFlightCalls, 1, "switching away and back must not start a duplicate task-history read");
+    dispose();
+    dispose = undefined;
+
+    seed(sid);
+    let idleTestCalls = 0;
+    hoxiAPI.getMessages = () => {
+      idleTestCalls++;
+      return new Promise((resolve) => { finish = resolve; });
+    };
+    dispose = render(() => <ComposerShelf />, host);
+    await tick();
+    assertEqual(idleTestCalls, 1, "fresh busy session starts its task-history read");
+    setWorkspace("sessions", (sessions) => [...sessions, { id: otherID, directory: "/repo", title: "Other task",
+      time: { created: 1, updated: 1 } }]);
+    setWorkspace("messagesBySession", otherID, [message(otherID, 500, "user")]);
+    setWorkspace("statusBySession", otherID, { type: "busy" });
+    setWorkspace("activeSessionID", otherID);
+    setWorkspace("statusBySession", sid, { type: "idle" });
+    finish(earlyHistory(sid));
+    await tick();
+    assertTrue(!pill(), "idle background session must not populate the active composer's chip");
     assertEqual(collectCurrentTaskTurns(sid).some((turn) => turn.info.id === "msg_00001"), false);
     return [
       "paged early edits appear in the composer popover while the chat remains at 200 messages",
-      "streaming reuses history; continue retains edits; idle and new tasks release them",
-      "switching sessions discards late task-history responses",
+      "streaming and busy session switches reuse history; idle and new tasks release it",
+      "idle background sessions discard late task-history responses without polluting the active composer",
     ];
   } finally {
     dispose?.();

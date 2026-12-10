@@ -5,14 +5,14 @@ import type { StreamFrameBatch } from "../services/sse";
 import type { MessageInfo, MessagePart } from "../services/sse-types";
 import { setWorkspace, workspace } from "./workspace-state";
 import { ensureChildSubagentSessionLoaded } from "./workspace-sessions";
-import { extractChildSubagentSessionId } from "./subagent-sessions";
+import { extractChildSubagentSessionId, resolveRootSessionID } from "./subagent-sessions";
 import {
   recordAssistantTurnUpdated,
   recordFirstToken,
   recordToolPartUpdate,
 } from "./provider-telemetry";
 import { clearSessionRetrying } from "./auto-failover";
-import { scheduleRefreshWorktreeStatus } from "./session-diffs";
+import { markSessionDiffStale, scheduleRefreshWorktreeStatus } from "./session-diffs";
 import { findMessageIndex, findPartIndex, upsertTurnInfo, upsertTurnPart } from "./message-lookup";
 import { touchSessionTranscript } from "./session-transcripts";
 import { notifyComputerActivity } from "./computer";
@@ -72,16 +72,33 @@ function belongsToActiveSession(sessionID: string): boolean {
   return false;
 }
 
-function shouldRefreshWorktreeForPart(part: MessagePart): boolean {
+function isSettledMutatingToolPart(part: MessagePart): boolean {
   if (part.type !== "tool" ||
       (part.state.status !== "completed" && part.state.status !== "error") ||
-      !isMutatingTool(part.tool) || !belongsToActiveSession(part.sessionID)) {
+      !isMutatingTool(part.tool)) {
     return false;
   }
   const turns = workspace.messagesBySession[part.sessionID];
   const parts = turns?.[findMessageIndex(turns, part.messageID)]?.parts;
   const previous = parts?.[findPartIndex(parts, part.id)];
   return previous?.type !== "tool" || previous.state.status !== part.state.status;
+}
+
+function markBackgroundSessionDiffStale(sessionID: string): void {
+  if (!sessionID) return;
+  markSessionDiffStale(sessionID);
+  const rootID = resolveRootSessionID(sessionID);
+  if (rootID && rootID !== sessionID) markSessionDiffStale(rootID);
+}
+
+function classifyPartDiffRefresh(part: MessagePart): "active" | "background" | "none" {
+  if (isSettledMutatingToolPart(part)) {
+    return belongsToActiveSession(part.sessionID) ? "active" : "background";
+  }
+  if (part.type === "patch" && !belongsToActiveSession(part.sessionID)) {
+    return "background";
+  }
+  return "none";
 }
 
 function mutateUpsertInfo(state: typeof workspace, info: MessageInfo) {
@@ -162,8 +179,11 @@ export function upsertMessagePart(part: MessagePart) {
       part.state.status === "completed" || part.state.status === "error"
     );
   }
-  if (workspace.activeSessionID && shouldRefreshWorktreeForPart(part)) {
+  const diffImpact = classifyPartDiffRefresh(part);
+  if (diffImpact === "active" && workspace.activeSessionID) {
     scheduleRefreshWorktreeStatus(workspace.activeSessionID, 250);
+  } else if (diffImpact === "background") {
+    markBackgroundSessionDiffStale(part.sessionID);
   }
   setWorkspace(produce((state) => mutateUpsertPart(state, part)));
 }
@@ -242,8 +262,11 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
         part.state.status === "completed" || part.state.status === "error"
       );
     }
-    if (!shouldRefreshActiveWorktree && shouldRefreshWorktreeForPart(part)) {
+    const diffImpact = classifyPartDiffRefresh(part);
+    if (diffImpact === "active") {
       shouldRefreshActiveWorktree = true;
+    } else if (diffImpact === "background") {
+      markBackgroundSessionDiffStale(part.sessionID);
     }
   }
   if (shouldRefreshActiveWorktree && workspace.activeSessionID) {

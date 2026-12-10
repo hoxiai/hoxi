@@ -3,7 +3,7 @@ import { createStore, produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import { compareTurnOrder, subagentChildIDFromPart } from "./message-lookup";
 import { hasOlderSessionHistory, SESSION_HISTORY_PAGE_TURNS } from "./session-history";
-import { isSessionDeleted, sessionDirectory } from "./session-query";
+import { isSessionBusy, isSessionDeleted, sessionDirectory } from "./session-query";
 import { findTaskCycleStart } from "./task-progress";
 import { workspace, type MessageTurn } from "./workspace-state";
 
@@ -70,18 +70,22 @@ function compactTaskTurns(turns: MessageTurn[]): MessageTurn[] {
 /** Read only the missing prefix of this task; keep the chat's lazy paging intact. */
 export function loadCurrentTaskHistory(sessionID: string): Promise<void> {
   const resident = workspace.messagesBySession[sessionID] ?? [];
-  if (!resident.length || isSessionDeleted(sessionID) ||
+  const scope = currentTaskHistoryScope(sessionID);
+  if (history[sessionID] && history[sessionID]?.scope !== scope) {
+    setHistory(produce((state) => { delete state[sessionID]; }));
+  }
+  if (!resident.length || isSessionDeleted(sessionID) || !isSessionBusy(sessionID) ||
       !hasOlderSessionHistory(sessionID) || findTaskCycleStart(resident) >= 0) {
+    reads.delete(sessionID);
     return Promise.resolve();
   }
-  const scope = currentTaskHistoryScope(sessionID);
   const pending = reads.get(sessionID);
   if (pending?.scope === scope) return pending.promise;
   if (history[sessionID]?.scope === scope) return Promise.resolve();
   const directory = sessionDirectory(sessionID);
   const read = { scope, promise: Promise.resolve() };
   const isCurrent = () => reads.get(sessionID) === read &&
-    !isSessionDeleted(sessionID) && currentTaskHistoryScope(sessionID) === scope;
+    !isSessionDeleted(sessionID) && isSessionBusy(sessionID) && currentTaskHistoryScope(sessionID) === scope;
   read.promise = Promise.resolve().then(async () => {
     let cursor = resident[0].info;
     const seen = new Set(resident.map((turn) => turn.info.id));

@@ -41,6 +41,7 @@ import { supportsSubagentDelegationRuntime } from "./subagent-config";
 import { loadSessionMessages } from "./workspace-sessions";
 import { isSessionBusy, isSessionDeleted, sessionDirectory } from "./session-query";
 import { pauseSessionGoal } from "./session-goal-state";
+import { forgetSessionTaskHistory } from "./task-history";
 import { markSessionPromptDispatched, promptDispatchSeq } from "./prompt-queue";
 import { collectChildSubagentSessionIDs } from "./subagent-sessions";
 
@@ -82,6 +83,7 @@ export function markSessionInterrupted(
   lastRerouteAbortAtBySession.delete(sessionID);
   clearAutoFailoverPending(sessionID);
   clearTurnDispatchState(sessionID);
+  forgetSessionTaskHistory(sessionID);
   pauseSessionGoal(sessionID, "stopped");
   lastInterruptAtBySession.set(sessionID, Date.now());
   setWorkspace("interruptedBySession", sessionID, kind);
@@ -460,6 +462,7 @@ export async function handleSessionErrorEvent(
   }
   clearAutoFailoverPending(sessionID);
   clearTurnDispatchState(sessionID);
+  forgetSessionTaskHistory(sessionID);
   if (isGone() || workspace.interruptedBySession[sessionID]) {
     return;
   }

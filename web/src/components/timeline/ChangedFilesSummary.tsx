@@ -4,6 +4,7 @@ import {
   createSignal,
   createUniqueId,
   For,
+  on,
   onCleanup,
   Show,
 } from "solid-js";
@@ -57,6 +58,7 @@ export default function ChangedFilesSummary(props: {
   files: SnapshotFileDiff[];
   variant?: "card" | "pill";
   align?: "center" | "start";
+  resetKey?: string | null;
   onUndo?: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -102,6 +104,12 @@ export default function ChangedFilesSummary(props: {
   };
 
   onCleanup(clearHoverTimers);
+
+  createEffect(on(() => props.resetKey, () => {
+    clearHoverTimers();
+    setOpen(false);
+    setExpanded(false);
+  }, { defer: true }));
 
   createEffect(() => {
     if (props.files.length === 0) {

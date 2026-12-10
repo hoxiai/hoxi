@@ -26,14 +26,17 @@ import {
 } from "../store/workspace";
 import { newIsolatedSession, switchActiveSessionSandboxMode } from "../store/session-sandbox";
 import { loadSessionMessages, selectSession } from "../store/workspace-sessions";
+import { applyStreamFrameBatch } from "../store/session-stream";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
 import { sessionDirectory } from "../store/session-query";
 import {
   applySessionDiffEvent,
   cancelScheduledWorktreeStatus,
+  forgetSessionDiffState,
   refreshSessionDiff,
   refreshWorktreeStatus,
 } from "../store/session-diffs";
+import { hydratedSessionIDs } from "../store/session-transcripts";
 import { submitSessionPrompt } from "../store/session-goal";
 
 let nextID = 0;
@@ -216,6 +219,85 @@ describe("session worktree isolation", () => {
       assertEqual(workspace.diffsBySession[otherID][0].file, "b.ts");
       assertEqual(workspace.diffsBySession[otherID][0].additions, 7);
       assertEqual(gitDiffCalls, 0);
+    });
+  });
+
+  it("reuses cached session diffs when switching sessions until a background mutation marks them stale", async () => {
+    await withSessionFixture(async (id) => {
+      const otherID = `${id}_other`;
+      setWorkspace("sessions", [id, otherID].map((sessionID) => ({
+        id: sessionID, title: "test", directory: "/repo",
+        time: { created: 1, updated: 1 },
+      })));
+      hoxiAPI.getMessages = async () => [];
+      hoxiAPI.listPermissions = async () => [];
+      hoxiAPI.listQuestions = async () => [];
+      hoxiAPI.getWorktreeStatus = async (sessionID, directory) => ({
+        sessionID, directory: directory || "/repo", isolated: false, dirty: false,
+        changedFiles: 0, uncommittedLines: 0, additions: 0, deletions: 0,
+      });
+      const diffCalls: string[] = [];
+      let rev = 1;
+      hoxiAPI.getSessionDiff = async (sessionID) => {
+        diffCalls.push(sessionID);
+        return [{ file: `${sessionID}.ts`, additions: rev, deletions: 0 }];
+      };
+      try {
+        await selectSession(id);
+        await selectSession(otherID);
+        // Immediate worktree status read after loadSessionMessages must not double-fetch session diff.
+        await refreshWorktreeStatus(otherID);
+        assertEqual(diffCalls.filter((s) => s === id).length, 1);
+        assertEqual(diffCalls.filter((s) => s === otherID).length, 1);
+
+        // Switching back and forth without edits reuses cached diffs without new /diff requests.
+        await selectSession(id);
+        await selectSession(otherID);
+        assertEqual(diffCalls.length, 2);
+
+        // A background mutating tool settles in `id` while `otherID` is active -> marks `id` stale.
+        rev = 2;
+        applyStreamFrameBatch({
+          infos: [],
+          parts: [{
+            id: "prt_bg_edit",
+            sessionID: id,
+            messageID: "msg_bg_edit",
+            type: "tool",
+            callID: "edit_bg",
+            tool: "edit",
+            state: {
+              status: "completed",
+              input: { filePath: `${id}.ts`, oldString: "a", newString: "b" },
+              output: "",
+              title: "",
+              metadata: {},
+              time: { start: 1, end: 2 },
+            },
+          }],
+          deltas: [],
+        });
+        await selectSession(id);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assertEqual(diffCalls.filter((s) => s === id).length, 2);
+        assertEqual(workspace.diffsBySession[id][0].additions, 2);
+
+        // Switching back again is fresh again (no extra /diff call).
+        await selectSession(otherID);
+        await selectSession(id);
+        assertEqual(diffCalls.length, 3);
+
+        // Live SSE session.diff updates for a background session also keep it fresh on switch.
+        applySessionDiffEvent(otherID, [{ file: `${otherID}.ts`, additions: 9, deletions: 0 }]);
+        await selectSession(otherID);
+        assertEqual(diffCalls.length, 3);
+        assertEqual(workspace.diffsBySession[otherID][0].additions, 9);
+      } finally {
+        hydratedSessionIDs.delete(id);
+        hydratedSessionIDs.delete(otherID);
+        forgetSessionDiffState(id);
+        forgetSessionDiffState(otherID);
+      }
     });
   });
 

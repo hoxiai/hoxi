@@ -28,6 +28,7 @@ import {
   isConvoyPlanSettled,
   isConvoyPlanTerminal,
   isSessionBusy,
+  isSessionDeleted,
   isSharedBranchNoticeDismissed,
   hasOlderSessionHistory,
   loadCurrentTaskHistory,
@@ -129,9 +130,17 @@ export default function ComposerShelf() {
   });
   createEffect(on(taskHistoryKey, () => {
     const id = sessionID();
-    if (!id || !isSessionBusy(id)) return;
+    if (!id) return;
+    if (!isSessionBusy(id)) {
+      forgetSessionTaskHistory(id);
+      return;
+    }
     void loadCurrentTaskHistory(id).catch((err) => console.error("load task history failed:", err));
-    onCleanup(() => forgetSessionTaskHistory(id));
+    onCleanup(() => {
+      if (!isSessionBusy(id) || isSessionDeleted(id)) {
+        forgetSessionTaskHistory(id);
+      }
+    });
   }));
 
   // The chip remains transient, but its data is not limited to the newest page.
@@ -271,7 +280,7 @@ export default function ComposerShelf() {
           <AwaitingReplyBanner />
           <RevertBanner />
           <PlanFollowupBar />
-          <ChangedFilesSummary files={changedFiles()} variant="pill" />
+          <ChangedFilesSummary files={changedFiles()} variant="pill" resetKey={sessionID()} />
 
           <Show when={showSharedBranchPill()}>
             <div

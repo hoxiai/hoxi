@@ -137,7 +137,7 @@ describe("current task history", () => {
     });
   });
 
-  for (const invalidation of ["new task", "directory", "cleanup", "deletion", "revert"] as const) {
+  for (const invalidation of ["new task", "directory", "cleanup", "deletion", "revert", "idle"] as const) {
     it(`discards a late history response after ${invalidation}`, async () => {
       await fixture(async (sid) => {
         setWorkspace("messagesBySession", sid, [turn(sid, 200)]);
@@ -153,6 +153,7 @@ describe("current task history", () => {
         if (invalidation === "cleanup") forgetSessionTaskHistory(sid);
         if (invalidation === "deletion") removeSessionFromStore(sid);
         if (invalidation === "revert") setWorkspace("sessions", 0, "revert", { messageID: "msg_00100" });
+        if (invalidation === "idle") setWorkspace("statusBySession", sid, { type: "idle" });
         resolve([turn(sid, 0, "user"), edit(turn(sid, 1), "stale.ts")]);
         await pending;
         assertDeepEqual(files(sid), []);

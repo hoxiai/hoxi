@@ -7,6 +7,7 @@ import { loadSessionMessagesOnly } from "./workspace-sessions";
 import { advanceSessionGoal } from "./session-goal";
 import { activeDirectory, isManagedSession, isSessionDeleted, sessionDirectory } from "./session-query";
 import { clearSessionPendingSteer, normalizePendingSteerIDs } from "./session-steer";
+import { forgetSessionTaskHistory } from "./task-history";
 import { resolveParentSessionID } from "./subagent-sessions";
 import { drainNextQueuedPrompt } from "./workspace-session-messages";
 import { lastPromptDispatchedAt } from "./prompt-queue";
@@ -43,6 +44,7 @@ function finishIdleSessions(sessionIDs: string[]): void {
   for (const sid of sessionIDs) {
     clearSessionPendingApprovals(sid);
     clearSessionPendingSteer(sid);
+    forgetSessionTaskHistory(sid);
     if (sid === workspace.activeSessionID || workspace.messagesBySession[sid] !== undefined) {
       void loadSessionMessagesOnly(sid).catch(() => {});
     }
