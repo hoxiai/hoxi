@@ -535,18 +535,30 @@ func (m *worktreeManager) ApplyWithMessage(sessionID, mode, message string) erro
 }
 
 func (m *worktreeManager) applyWithReview(sessionID, mode, message string, expected *mergeReview) error {
+	return m.applyGuarded(sessionID, mode, message, expected, false)
+}
+
+// ApplyChangesWithMessage is for callers that record a delivery receipt: a
+// clean worktree is not a successful delivery. Ordinary Apply stays idempotent.
+func (m *worktreeManager) ApplyChangesWithMessage(sessionID, mode, message string) error {
+	return m.applyGuarded(sessionID, mode, message, nil, true)
+}
+
+var ErrNoWorktreeChanges = errors.New("no worktree changes to apply")
+
+func (m *worktreeManager) applyGuarded(sessionID, mode, message string, expected *mergeReview, requireChanges bool) error {
 	sessionID = sanitizeSessionID(sessionID)
 	m.roots.Lock()
 	guard := m.roots.applyGuard
 	m.roots.Unlock()
-	apply := func() error { return m.apply(sessionID, mode, message, expected) }
+	apply := func() error { return m.apply(sessionID, mode, message, expected, requireChanges) }
 	if guard != nil {
 		return guard(sessionID, apply)
 	}
 	return apply()
 }
 
-func (m *worktreeManager) apply(sessionID, mode, message string, expected *mergeReview) error {
+func (m *worktreeManager) apply(sessionID, mode, message string, expected *mergeReview, requireChanges bool) error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	sessionID = sanitizeSessionID(sessionID)
@@ -617,6 +629,15 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 				return err
 			}
 		}
+		if requireChanges {
+			paths, err := runGitRaw(m.rootDir, "diff", "--name-only", "-z", "HEAD..."+source, "--")
+			if err != nil {
+				return err
+			}
+			if paths == "" {
+				return ErrNoWorktreeChanges
+			}
+		}
 		if _, err := runGit(m.rootDir, "merge", "--no-ff", "-m", appendHoxiCoAuthorFor(meta.Directory, mergeMsg), source); err != nil {
 			if postMergeHead, postErr := runGit(m.rootDir, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); postErr == nil && strings.TrimSpace(postMergeHead) != "" {
 				_, _ = runGit(m.rootDir, "merge", "--abort")
@@ -636,6 +657,9 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 		return fmt.Errorf("generate worktree patch: %w", err)
 	}
 	if strings.TrimSpace(diffPatch) == "" {
+		if requireChanges {
+			return ErrNoWorktreeChanges
+		}
 		return nil
 	}
 
