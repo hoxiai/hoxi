@@ -17,6 +17,10 @@ export interface ConvoyTaskSpec {
   prompt: string;
   /** Optional delegated subagent/agent ID (e.g. `review`, `explore`, `general`, or custom). */
   agent?: string;
+  /** Optional target directory (relative to plan directory or inside it). */
+  directory?: string;
+  /** Optional target file/directory paths this task modifies. */
+  targetPaths?: string[];
   dependsOn?: string[];
 }
 

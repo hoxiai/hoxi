@@ -80,6 +80,7 @@ type approvalGate struct {
 	questions          map[string]*pendingQuestion
 	questionsByCallKey map[string]*pendingQuestion
 	resolvedQuestions  map[string]resolvedQuestion
+	resolvedQIDs       resolvedQuestionRegistry
 	always             map[string]map[string]ApprovalGrant
 	toolAlways         map[string]map[string]ApprovalGrant
 	classGrants        map[string]map[string]ApprovalGrant // session -> recoverable class
@@ -200,22 +201,11 @@ func (s *Service) cancelSessionApprovals(sessionID, reason string) {
 			targets = append(targets, p)
 		}
 	}
-	var qTargets []*pendingQuestion
-	for _, q := range s.gate.questions {
-		if q.sid == sessionID {
-			qTargets = append(qTargets, q)
-		}
-	}
+	s.gate.cancelSessionQuestionsLocked(sessionID, reason)
 	s.gate.mu.Unlock()
 	for _, p := range targets {
 		select {
 		case p.reply <- approvalReply{Reply: "reject", Message: reason, Source: "system"}:
-		default:
-		}
-	}
-	for _, q := range qTargets {
-		select {
-		case q.reply <- questionReply{Rejected: true, Message: reason, Source: "system"}:
 		default:
 		}
 	}
@@ -762,6 +752,7 @@ func (g *approvalGate) forgetSession(sessionID string) {
 			delete(g.resolvedQuestions, k)
 		}
 	}
+	g.resolvedQIDs.forgetSession(sessionID)
 }
 
 func writeHookDecision(w http.ResponseWriter, decision, reason string) {

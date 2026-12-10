@@ -75,7 +75,30 @@ void main() {
       WebProject.create('😀' * 80, 'https://example.org/').name,
       '😀' * 80,
     );
+    final longHost = '${'a' * 40}.${'b' * 40}.example.org';
+    expect(longHost.length, greaterThan(80));
+    expect(
+      () => WebProject.create('', 'https://$longHost/'),
+      throwsFormatException,
+    );
+    final namedLongHost = WebProject.create('Long Host', 'https://$longHost/');
+    expect(namedLongHost.name, 'Long Host');
+    expect(WebProject.fromJson(namedLongHost.toJson()).name, 'Long Host');
   });
+
+  test(
+    'explicitly named long-host web project survives repository save and reload',
+    () async {
+      final repo = WebProjectsRepository();
+      final longHost = '${'a' * 40}.${'b' * 40}.example.org';
+      final project = WebProject.create('Portal', 'https://$longHost/app');
+      final saved = await repo.save(project);
+      expect(saved.single.name, 'Portal');
+      final reloaded = await WebProjectsRepository().list();
+      expect(reloaded.single.name, 'Portal');
+      expect(reloaded.single.uri.host, longHost);
+    },
+  );
 
   test(
     'serializes writes, restores projects, and guards stale mutations',

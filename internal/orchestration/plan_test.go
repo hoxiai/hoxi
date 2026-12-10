@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -279,4 +280,111 @@ func TestPlanIsolatorOverridesCanIsolatePerRequest(t *testing.T) {
 	if got.Status != StatusSucceeded {
 		t.Fatalf("expected plan to succeed, got %s", got.Status)
 	}
+}
+
+func TestNormalizePlanValidatesTaskScopePaths(t *testing.T) {
+	req, err := normalizePlan(PlanRequest{
+		Directory: "/repo",
+		Tasks: []TaskSpec{
+			{
+				ID:          "a",
+				Directory:   "./client/",
+				TargetPaths: []string{"client/lib/main.dart", "client/lib/main.dart"},
+				Prompt:      "Edit client",
+			},
+			{
+				ID:        "b",
+				Directory: "/repo/modules/editor",
+				Prompt:    "Edit editor",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid task scope paths rejected: %v", err)
+	}
+	if req.Tasks[0].Directory != "client" {
+		t.Fatalf("task directory = %q, want client", req.Tasks[0].Directory)
+	}
+	if len(req.Tasks[0].TargetPaths) != 1 || req.Tasks[0].TargetPaths[0] != "client/lib/main.dart" {
+		t.Fatalf("task targetPaths = %v", req.Tasks[0].TargetPaths)
+	}
+
+	invalidCases := []struct {
+		name string
+		task TaskSpec
+	}{
+		{"relative directory escape", TaskSpec{ID: "a", Directory: "../outside", Prompt: "x"}},
+		{"relative targetPath escape", TaskSpec{ID: "a", TargetPaths: []string{"../../etc/passwd"}, Prompt: "x"}},
+		{"absolute outside plan directory", TaskSpec{ID: "a", Directory: "/other/repo", Prompt: "x"}},
+		{"empty targetPath entry", TaskSpec{ID: "a", TargetPaths: []string{"   "}, Prompt: "x"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := normalizePlan(PlanRequest{
+				Directory: "/repo",
+				Tasks:     []TaskSpec{tc.task},
+			}); err == nil {
+				t.Fatalf("expected invalid task scope %+v to be rejected", tc.task)
+			}
+		})
+	}
+}
+
+func TestSharedDirLocksDetectFilesystemIdentityOverlap(t *testing.T) {
+	base := t.TempDir()
+	upper := filepath.Join(base, "Workspace")
+	child := filepath.Join(upper, "child")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlinked alias to parent must conflict with parent/child on all platforms.
+	alias := filepath.Join(base, "workspace-alias")
+	if err := os.Symlink(upper, alias); err != nil {
+		t.Fatal(err)
+	}
+	var locks sharedDirLocks
+	releaseUpper, ok := locks.acquire(context.Background(), upper)
+	if !ok {
+		t.Fatal("failed to acquire upper lock")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, ok := locks.acquire(ctx, filepath.Join(alias, "child")); ok {
+		t.Fatal("symlinked child path must conflict with real parent lock")
+	}
+
+	// On case-insensitive volumes (e.g. macOS APFS), Workspace and workspace/child
+	// refer to the same parent directory and must conflict; on case-sensitive
+	// volumes, distinct directories must NOT conflict.
+	lowerParent := filepath.Join(base, "workspace")
+	lowerChild := filepath.Join(lowerParent, "child")
+	upperInfo, err := os.Stat(upper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowerInfo, lowerErr := os.Stat(lowerParent)
+	caseInsensitive := lowerErr == nil && os.SameFile(upperInfo, lowerInfo)
+	if caseInsensitive {
+		ciCtx, ciCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer ciCancel()
+		if _, ok := locks.acquire(ciCtx, lowerChild); ok {
+			t.Fatalf("case-insensitive volume: %q must conflict with held lock %q", lowerChild, upper)
+		}
+		ciCtx2, ciCancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer ciCancel2()
+		if _, ok := locks.acquire(ciCtx2, lowerParent); ok {
+			t.Fatalf("case-insensitive volume: %q must conflict with held lock %q", lowerParent, upper)
+		}
+	} else {
+		if err := os.MkdirAll(lowerChild, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rel, ok := locks.acquire(context.Background(), lowerChild)
+		if !ok {
+			t.Fatalf("case-sensitive volume: distinct directory %q must not conflict with %q", lowerChild, upper)
+		}
+		rel()
+	}
+	releaseUpper()
 }

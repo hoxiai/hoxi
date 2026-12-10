@@ -28,111 +28,42 @@ func (c convoySessions) CanIsolate(directory string) bool {
 }
 
 // CanIsolatePlan disables parent-repo worktree isolation when any convoy task
-// targets a nested Git repository inside req.Directory, because parent
-// `git worktree add` does not clone or merge nested repositories.
+// explicitly targets a nested Git repository inside req.Directory, because
+// parent `git worktree add` does not clone or merge nested repositories.
+// Isolation is driven strictly by structured task target fields (Directory and
+// TargetPaths) rather than prompt prose, so documentation or read-only
+// references to nested paths do not disable isolation.
 func (c convoySessions) CanIsolatePlan(req orchestration.PlanRequest) bool {
 	if !c.CanIsolate(req.Directory) {
 		return false
 	}
-	nested := worktree.NestedGitRepoPaths(req.Directory)
-	if len(nested) == 0 {
-		return true
-	}
-	return !convoyPlanTargetsNestedRepo(req, nested)
+	return !convoyPlanTargetsNestedRepo(req)
 }
 
-func convoyPlanTargetsNestedRepo(req orchestration.PlanRequest, nested []string) bool {
-	if len(nested) == 0 {
+func convoyPlanTargetsNestedRepo(req orchestration.PlanRequest) bool {
+	rootDir := strings.TrimSpace(req.Directory)
+	if rootDir == "" {
 		return false
-	}
-	baseDirs := make([]string, 0, 2)
-	if raw := strings.TrimSpace(req.Directory); raw != "" {
-		cleanSlash := strings.TrimRight(filepath.ToSlash(filepath.Clean(raw)), "/")
-		if cleanSlash != "" {
-			baseDirs = append(baseDirs, cleanSlash)
-		}
-		if resolved, err := filepath.EvalSymlinks(raw); err == nil {
-			resSlash := strings.TrimRight(filepath.ToSlash(filepath.Clean(resolved)), "/")
-			if resSlash != "" && resSlash != cleanSlash {
-				baseDirs = append(baseDirs, resSlash)
-			}
-		}
-	}
-	texts := make([]string, 0, 1+len(req.Tasks)*2)
-	if t := strings.TrimSpace(req.Title); t != "" {
-		texts = append(texts, t)
 	}
 	for _, task := range req.Tasks {
-		if t := strings.TrimSpace(task.Title); t != "" {
-			texts = append(texts, t)
+		taskDir := strings.TrimSpace(task.Directory)
+		if taskDir != "" && worktree.PathBelongsToNestedGitRepo(rootDir, taskDir) {
+			return true
 		}
-		if p := strings.TrimSpace(task.Prompt); p != "" {
-			texts = append(texts, p)
-		}
-	}
-	for _, rawText := range texts {
-		norm := strings.ReplaceAll(rawText, "\\", "/")
-		for _, rel := range nested {
-			if textReferencesNestedRepo(norm, baseDirs, rel) {
+		for _, target := range task.TargetPaths {
+			target = strings.TrimSpace(target)
+			if target == "" {
+				continue
+			}
+			if worktree.PathBelongsToNestedGitRepo(rootDir, target) {
 				return true
 			}
+			if taskDir != "" && !filepath.IsAbs(target) {
+				if worktree.PathBelongsToNestedGitRepo(rootDir, filepath.Join(taskDir, target)) {
+					return true
+				}
+			}
 		}
-	}
-	return false
-}
-
-func textReferencesNestedRepo(normText string, baseDirs []string, rel string) bool {
-	rel = strings.Trim(strings.TrimSpace(rel), "/")
-	if rel == "" {
-		return false
-	}
-	for _, base := range baseDirs {
-		if containsBoundedPathRef(normText, base+"/"+rel, true) {
-			return true
-		}
-	}
-	if containsBoundedPathRef(normText, "./"+rel, false) {
-		return true
-	}
-	if strings.Contains(rel, "/") {
-		return containsBoundedPathRef(normText, rel, false)
-	}
-	return containsBoundedPathPrefix(normText, rel+"/")
-}
-
-func isPathTokenChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
-}
-
-func containsBoundedPathRef(text, needle string, allowLeadingSlash bool) bool {
-	for offset := 0; offset < len(text); {
-		idx := strings.Index(text[offset:], needle)
-		if idx < 0 {
-			return false
-		}
-		start := offset + idx
-		end := start + len(needle)
-		leftOK := start == 0 || (!isPathTokenChar(text[start-1]) && (allowLeadingSlash || text[start-1] != '/'))
-		rightOK := end == len(text) || !isPathTokenChar(text[end])
-		if leftOK && rightOK {
-			return true
-		}
-		offset = start + 1
-	}
-	return false
-}
-
-func containsBoundedPathPrefix(text, prefix string) bool {
-	for offset := 0; offset < len(text); {
-		idx := strings.Index(text[offset:], prefix)
-		if idx < 0 {
-			return false
-		}
-		start := offset + idx
-		if start == 0 || (!isPathTokenChar(text[start-1]) && text[start-1] != '/') {
-			return true
-		}
-		offset = start + 1
 	}
 	return false
 }

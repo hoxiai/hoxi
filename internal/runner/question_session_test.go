@@ -1,8 +1,13 @@
 package runner
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -144,5 +149,114 @@ func TestSessionQuestionsOwnershipPlanConsentGuardAndApprovalSeparation(t *testi
 	svc.gate.mu.Unlock()
 	if svc.HasPendingToolApproval(infoA.ID) {
 		t.Fatal("expected HasPendingToolApproval=false after tool permission cleared")
+	}
+}
+
+func TestQuestionReplyAndRejectAreMutuallyExclusiveOneShot(t *testing.T) {
+	t.Setenv("HOXI_HOME", filepath.Join(t.TempDir(), "hoxi-home"))
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, "")
+	svc.gate.waitLimit = 5 * time.Second
+
+	info, _, err := svc.CreateConversation(t.Context(), CreateSessionRequest{
+		Title:       "OneShot",
+		Directory:   dir,
+		SandboxMode: "local",
+	}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := svc.Store().Get(info.ID)
+	if !ok {
+		t.Fatal("missing session")
+	}
+	events, unsub := svc.Subscribe(info.ID)
+	defer unsub()
+
+	// 1. Sequential: Reply followed immediately by Reject across 15 iterations
+	// (including HTTP route + service method combinations) must NEVER allow both
+	// to succeed; the second caller must always see ErrQuestionAlreadyAnswered / 409.
+	for i := 0; i < 15; i++ {
+		asker := svc.nativeQuestionAsker(rec, fmt.Sprintf("msg_seq_%d", i), nil)
+		doneCh := make(chan struct{}, 1)
+		go func(idx int) {
+			_, _, _ = asker(t.Context(), fmt.Sprintf("call_seq_%d", idx), `{"questions":[{"header":"Q","question":"Pick?","options":[{"label":"Yes"}]}]}`)
+			doneCh <- struct{}{}
+		}(i)
+		asked := waitForEvent(t, events, "question.asked")
+		qid := firstString(asked.Properties["id"])
+
+		if i%2 == 0 {
+			if err := svc.ReplySessionQuestion(t.Context(), info.ID, qid, [][]string{{"Yes"}}, "desktop", true); err != nil {
+				t.Fatalf("iter %d: first reply failed: %v", i, err)
+			}
+			// Immediately reject via both HTTP route and service method.
+			rejRec := httptest.NewRecorder()
+			svc.rejectRunnerQuestion(rejRec, httptest.NewRequest(http.MethodPost, "/api/hoxi/question/"+qid+"/reject", nil), qid)
+			if rejRec.Code != http.StatusConflict {
+				t.Fatalf("iter %d: immediate HTTP reject after reply got status %d (%s), want 409", i, rejRec.Code, rejRec.Body.String())
+			}
+			if err := svc.RejectSessionQuestion(t.Context(), info.ID, qid, "portal", true); !errors.Is(err, ErrQuestionAlreadyAnswered) {
+				t.Fatalf("iter %d: immediate service reject after reply = %v, want ErrQuestionAlreadyAnswered", i, err)
+			}
+		} else {
+			repRec := httptest.NewRecorder()
+			repReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/question/"+qid+"/reply", bytes.NewBufferString(`{"answers":[["Yes"]]}`))
+			svc.replyRunnerQuestion(repRec, repReq, qid)
+			if repRec.Code != http.StatusOK {
+				t.Fatalf("iter %d: HTTP reply got status %d (%s), want 200", i, repRec.Code, repRec.Body.String())
+			}
+			if err := svc.RejectSessionQuestion(t.Context(), info.ID, qid, "portal", true); !errors.Is(err, ErrQuestionAlreadyAnswered) {
+				t.Fatalf("iter %d: service reject after HTTP reply = %v, want ErrQuestionAlreadyAnswered", i, err)
+			}
+		}
+		<-doneCh
+		// After gateQuestion finishes and cleans up maps, a late reject still gets ErrQuestionAlreadyAnswered.
+		if err := svc.RejectSessionQuestion(t.Context(), info.ID, qid, "portal", true); !errors.Is(err, ErrQuestionAlreadyAnswered) {
+			t.Fatalf("iter %d: late reject after completion = %v, want ErrQuestionAlreadyAnswered", i, err)
+		}
+	}
+
+	// 2. Concurrent race: Reply and Reject racing across goroutines over 20 rounds.
+	for i := 0; i < 20; i++ {
+		asker := svc.nativeQuestionAsker(rec, fmt.Sprintf("msg_race_%d", i), nil)
+		doneCh := make(chan struct{}, 1)
+		go func(idx int) {
+			_, _, _ = asker(t.Context(), fmt.Sprintf("call_race_%d", idx), `{"questions":[{"header":"Q","question":"Race?","options":[{"label":"A"}]}]}`)
+			doneCh <- struct{}{}
+		}(i)
+		asked := waitForEvent(t, events, "question.asked")
+		qid := firstString(asked.Properties["id"])
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var replyErr, rejectErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			replyErr = svc.ReplySessionQuestion(t.Context(), info.ID, qid, [][]string{{"A"}}, "desktop", true)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			rejectErr = svc.RejectSessionQuestion(t.Context(), info.ID, qid, "portal", true)
+		}()
+		close(start)
+		wg.Wait()
+		<-doneCh
+
+		replyOK := replyErr == nil
+		rejectOK := rejectErr == nil
+		if replyOK == rejectOK {
+			t.Fatalf("round %d: expected exactly one winner, got replyErr=%v rejectErr=%v", i, replyErr, rejectErr)
+		}
+		loserErr := rejectErr
+		if rejectOK {
+			loserErr = replyErr
+		}
+		if !errors.Is(loserErr, ErrQuestionAlreadyAnswered) {
+			t.Fatalf("round %d: expected loser error ErrQuestionAlreadyAnswered, got %v", i, loserErr)
+		}
 	}
 }

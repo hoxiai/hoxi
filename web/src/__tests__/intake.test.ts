@@ -13,6 +13,7 @@ import {
   type SanitizedExecutionTurn,
 } from "../services/intake-api";
 import {
+  allIntakeTasks,
   collectPendingCollabProjects,
   countPendingCollabForProject,
   countPendingCollabTotal,
@@ -32,6 +33,7 @@ import {
   resetIntakeState,
   resetScopedIntakeTasks,
   toggleIntakeTaskExpanded,
+  updateIntakeTaskStatus,
 } from "../store/workspace";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -504,6 +506,85 @@ describe("QA intake portal route & store helpers", () => {
       assertEqual(collectPendingCollabProjects().length, 1);
     } finally {
       unregister();
+      resetIntakeState();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("preserves a newly mutated task without dropping sibling tasks returned by an in-flight global fetch", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveGlobal!: (res: Response) => void;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.method === "POST" || url.includes("/status")) {
+        return Promise.resolve(
+          Response.json({
+            id: "tsk_a1",
+            linkId: "lnk_a",
+            submitterLabel: "QA-1",
+            directory: "/repo-a",
+            projectName: "Repo A",
+            title: "Task A",
+            description: "desc",
+            status: "resolved",
+            createdAt: 1000,
+            updatedAt: 3000,
+          })
+        );
+      }
+      return new Promise<Response>((resolve) => { resolveGlobal = resolve; });
+    }) as typeof fetch;
+
+    resetIntakeState();
+    try {
+      // Seed directory scope so intakeTasks() mirrors /repo-a.
+      const globalPromise = loadAllIntakeTasks();
+
+      // While global refresh is in flight, resolve Task A via single-item mutation.
+      await updateIntakeTaskStatus({ taskId: "tsk_a1", status: "resolved" });
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 0);
+      assertEqual(pendingIntakeTotalCount(), 0);
+
+      // In-flight global refresh completes with stale Task A (staged) AND new sibling Task B (staged).
+      resolveGlobal(
+        Response.json({
+          tasks: [
+            {
+              id: "tsk_a1",
+              linkId: "lnk_a",
+              submitterLabel: "QA-1",
+              directory: "/repo-a",
+              projectName: "Repo A",
+              title: "Task A",
+              description: "desc",
+              status: "staged",
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+            {
+              id: "tsk_a2",
+              linkId: "lnk_a",
+              submitterLabel: "QA-2",
+              directory: "/repo-a",
+              projectName: "Repo A",
+              title: "New Task B",
+              description: "desc",
+              status: "staged",
+              createdAt: 2000,
+              updatedAt: 2000,
+            },
+          ],
+        })
+      );
+      await globalPromise;
+
+      // Task A MUST keep its newer "resolved" status, AND sibling Task B MUST NOT be dropped.
+      const byID = new Map(allIntakeTasks().map((item) => [item.id, item]));
+      assertEqual(byID.get("tsk_a1")?.status, "resolved");
+      assertEqual(byID.get("tsk_a2")?.status, "staged");
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 1);
+      assertEqual(pendingIntakeTotalCount(), 1);
+    } finally {
       resetIntakeState();
       globalThis.fetch = originalFetch;
     }

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,11 +19,13 @@ import (
 )
 
 type TaskSpec struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title,omitempty"`
-	Agent     string   `json:"agent,omitempty"`
-	Prompt    string   `json:"prompt"`
-	DependsOn []string `json:"dependsOn,omitempty"`
+	ID          string   `json:"id"`
+	Title       string   `json:"title,omitempty"`
+	Agent       string   `json:"agent,omitempty"`
+	Directory   string   `json:"directory,omitempty"`
+	TargetPaths []string `json:"targetPaths,omitempty"`
+	Prompt      string   `json:"prompt"`
+	DependsOn   []string `json:"dependsOn,omitempty"`
 }
 
 type PlanRequest struct {
@@ -42,6 +46,8 @@ type TaskState struct {
 	ID                  string   `json:"id"`
 	Title               string   `json:"title,omitempty"`
 	Agent               string   `json:"agent,omitempty"`
+	Directory           string   `json:"directory,omitempty"`
+	TargetPaths         []string `json:"targetPaths,omitempty"`
 	Prompt              string   `json:"prompt"`
 	DependsOn           []string `json:"dependsOn,omitempty"`
 	Status              string   `json:"status"`
@@ -146,14 +152,46 @@ func sameOrNestedLockKey(a, b string) bool {
 	if ca == cb {
 		return true
 	}
-	isWithin := func(parent, child string) bool {
-		rel, err := filepath.Rel(parent, child)
-		if err != nil || rel == "." || rel == ".." {
+	if isPathWithinOrSame(ca, cb) || isPathWithinOrSame(cb, ca) {
+		return true
+	}
+	return isFilesystemAncestorOrSame(ca, cb) || isFilesystemAncestorOrSame(cb, ca)
+}
+
+func isPathWithinOrSame(parent, child string) bool {
+	p, c := filepath.Clean(parent), filepath.Clean(child)
+	if runtime.GOOS == "windows" {
+		p, c = strings.ToLower(p), strings.ToLower(c)
+	}
+	if p == c {
+		return true
+	}
+	rel, err := filepath.Rel(p, c)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+// isFilesystemAncestorOrSame checks directory ancestry by real filesystem
+// identity (os.SameFile), catching case-insensitive volumes (such as macOS
+// APFS) and symlinked prefixes while preserving case-sensitive volume semantics.
+func isFilesystemAncestorOrSame(parent, child string) bool {
+	parentInfo, err := os.Stat(parent)
+	if err != nil {
+		return false
+	}
+	cur := filepath.Clean(child)
+	for {
+		if fi, statErr := os.Stat(cur); statErr == nil && os.SameFile(parentInfo, fi) {
+			return true
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
 			return false
 		}
-		return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		cur = next
 	}
-	return isWithin(ca, cb) || isWithin(cb, ca)
 }
 
 // IsSubscriptionCLIRuntime reports whether runtimeOrProvider identifies a local
@@ -247,6 +285,32 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 		task.Title = normalizeTaskTitle(task.Title)
 		task.Agent = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.Agent), "@"))
 		task.Prompt = strings.TrimSpace(task.Prompt)
+		if dir, err := normalizeTaskScopePath(req.Directory, task.Directory); err != nil {
+			return req, fmt.Errorf("task %q has invalid directory: %w", task.ID, err)
+		} else {
+			task.Directory = dir
+		}
+		if len(task.TargetPaths) > 64 {
+			return req, fmt.Errorf("task %q specifies too many target paths", task.ID)
+		}
+		if len(task.TargetPaths) > 0 {
+			normTargets := make([]string, 0, len(task.TargetPaths))
+			seenTarget := make(map[string]bool, len(task.TargetPaths))
+			for _, rawTarget := range task.TargetPaths {
+				normTarget, err := normalizeTaskScopePath(req.Directory, rawTarget)
+				if err != nil {
+					return req, fmt.Errorf("task %q has invalid target path: %w", task.ID, err)
+				}
+				if normTarget == "" {
+					return req, fmt.Errorf("task %q has empty target path", task.ID)
+				}
+				if !seenTarget[normTarget] {
+					seenTarget[normTarget] = true
+					normTargets = append(normTargets, normTarget)
+				}
+			}
+			task.TargetPaths = normTargets
+		}
 		if task.ID == "" {
 			return req, fmt.Errorf("task %d requires an id", i+1)
 		}
@@ -291,6 +355,31 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 		req.Title = "Convoy " + time.Now().Format("2006-01-02 15:04")
 	}
 	return req, nil
+}
+
+func normalizeTaskScopePath(planDir, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > 1024 || strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("path is too long or contains NUL")
+	}
+	if filepath.IsAbs(trimmed) {
+		clean := filepath.Clean(trimmed)
+		planDir = strings.TrimSpace(planDir)
+		if planDir != "" && filepath.IsAbs(planDir) {
+			if !isPathWithinOrSame(planDir, clean) && !isFilesystemAncestorOrSame(planDir, clean) {
+				return "", fmt.Errorf("path %q is outside plan directory", raw)
+			}
+		}
+		return clean, nil
+	}
+	norm := path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
+	if norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
+		return "", fmt.Errorf("path %q escapes plan directory", raw)
+	}
+	return norm, nil
 }
 
 func validID(value string) bool {
@@ -420,6 +509,16 @@ func convoyPrompt(spec TaskSpec, isolated bool) string {
 		b.WriteString("Completed prerequisites: ")
 		b.WriteString(strings.Join(spec.DependsOn, ", "))
 		b.WriteString(". Their changes are already in this workspace.\n")
+	}
+	if dir := strings.TrimSpace(spec.Directory); dir != "" {
+		b.WriteString("Target directory: `")
+		b.WriteString(dir)
+		b.WriteString("`.\n")
+	}
+	if len(spec.TargetPaths) > 0 {
+		b.WriteString("Target paths: ")
+		b.WriteString(strings.Join(spec.TargetPaths, ", "))
+		b.WriteString(".\n")
 	}
 	b.WriteString("Work only within the workspace, report the files you changed, and end with a short hand-off summary.\n")
 	if isolated {

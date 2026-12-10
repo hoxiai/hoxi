@@ -34,6 +34,8 @@ export type EditableSubtask = {
   prompt: string;
   agent: string;
   depends: string;
+  directory?: string;
+  targetPaths?: string[];
 };
 
 export const convoyStatusColor: Record<ConvoyTaskStatus, string> = {

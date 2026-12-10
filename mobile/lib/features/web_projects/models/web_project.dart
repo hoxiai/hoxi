@@ -66,12 +66,14 @@ class WebProject {
   factory WebProject.create(String name, String link) {
     final uri = parseWebsiteLink(link);
     final label = name.trim();
-    if (uri == null ||
-        !isBookmarkableWebsiteLink(uri) ||
-        label.characters.length > 80) {
+    if (uri == null || !isBookmarkableWebsiteLink(uri)) {
       throw const FormatException('Invalid website project');
     }
-    return WebProject._(label.isEmpty ? uri.host : label, uri);
+    final displayName = label.isEmpty ? uri.host : label;
+    if (displayName.isEmpty || displayName.characters.length > 80) {
+      throw const FormatException('Invalid website project');
+    }
+    return WebProject._(displayName, uri);
   }
 
   factory WebProject.fromJson(Object? json) {

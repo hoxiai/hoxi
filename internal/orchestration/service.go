@@ -157,6 +157,7 @@ func clonePlan(plan Plan) Plan {
 	tasks := make([]TaskState, len(plan.Tasks))
 	for i, task := range plan.Tasks {
 		task.DependsOn = append([]string(nil), task.DependsOn...)
+		task.TargetPaths = append([]string(nil), task.TargetPaths...)
 		tasks[i] = task
 	}
 	plan.Tasks = tasks
@@ -248,7 +249,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	}
 	for i, task := range request.Tasks {
 		plan.Tasks[i] = TaskState{
-			ID: task.ID, Title: task.Title, Agent: task.Agent, Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
+			ID: task.ID, Title: task.Title, Agent: task.Agent, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -432,11 +433,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 	for i := range run.plan.Tasks {
 		task := &run.plan.Tasks[i]
 		request.Tasks = append(request.Tasks, TaskSpec{
-			ID:        task.ID,
-			Title:     task.Title,
-			Agent:     task.Agent,
-			Prompt:    task.Prompt,
-			DependsOn: append([]string(nil), task.DependsOn...),
+			ID: task.ID, Title: task.Title, Agent: task.Agent, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: append([]string(nil), task.DependsOn...),
 		})
 		if task.Status == StatusSucceeded {
 			continue

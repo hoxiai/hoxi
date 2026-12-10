@@ -33,7 +33,9 @@ let intakeTasksSeq = 0;
 let allIntakeTasksSeq = 0;
 let intakeDataEpoch = 0;
 let globalCommittedEpoch = 0;
-const directoryCommittedEpoch = new Map<string, number>();
+const directorySnapshotEpoch = new Map<string, number>();
+const MAX_COMMITTED_ITEM_EPOCHS = 512;
+const itemCommittedEpoch = new Map<string, { epoch: number; dir: string; item: IntakeTaskItem }>();
 let intakeTasksScope = "";
 let intakeLinksSeq = 0;
 let intakeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -42,8 +44,41 @@ function normalizeIntakeDir(dir?: string | null): string {
   return stripWorktreePath(dir);
 }
 
-function committedEpochForDir(normDir: string): number {
-  return Math.max(globalCommittedEpoch, directoryCommittedEpoch.get(normDir) ?? 0);
+function snapshotEpochForDir(normDir: string): number {
+  return Math.max(globalCommittedEpoch, directorySnapshotEpoch.get(normDir) ?? 0);
+}
+
+function overlayNewerItemMutations(
+  items: readonly IntakeTaskItem[],
+  reqEpoch: number,
+  options?: { scopeDir?: string; skipDirs?: ReadonlySet<string> },
+): IntakeTaskItem[] {
+  if (itemCommittedEpoch.size === 0) return [...items];
+  const scopeDir = options?.scopeDir;
+  const skipDirs = options?.skipDirs;
+  const seenIDs = new Set<string>();
+  const out: IntakeTaskItem[] = [];
+  for (const item of items) {
+    seenIDs.add(item.id);
+    const pending = itemCommittedEpoch.get(item.id);
+    if (pending && pending.epoch > reqEpoch) {
+      out.push(pending.item);
+    } else {
+      out.push(item);
+    }
+  }
+  for (const [id, entry] of itemCommittedEpoch) {
+    if (scopeDir && entry.dir !== scopeDir) continue;
+    if (skipDirs && entry.dir && skipDirs.has(entry.dir)) continue;
+    if (entry.epoch <= reqEpoch) {
+      itemCommittedEpoch.delete(id);
+      continue;
+    }
+    if (!seenIDs.has(id)) {
+      out.push(entry.item);
+    }
+  }
+  return out;
 }
 
 export {
@@ -201,7 +236,8 @@ export function resetIntakeState(): void {
   allIntakeTasksSeq++;
   intakeLinksSeq++;
   globalCommittedEpoch = ++intakeDataEpoch;
-  directoryCommittedEpoch.clear();
+  directorySnapshotEpoch.clear();
+  itemCommittedEpoch.clear();
   intakeTasksScope = "";
   if (intakeRefreshTimer !== null) {
     clearTimeout(intakeRefreshTimer);
@@ -296,14 +332,19 @@ export async function loadAllIntakeTasks(): Promise<IntakeTaskItem[]> {
     return list;
   }
   const preservedDirs = new Set<string>();
-  for (const [dir, ver] of directoryCommittedEpoch) {
+  for (const [dir, ver] of directorySnapshotEpoch) {
     if (ver > reqEpoch) {
       preservedDirs.add(dir);
     } else {
-      directoryCommittedEpoch.delete(dir);
+      directorySnapshotEpoch.delete(dir);
     }
   }
   globalCommittedEpoch = Math.max(globalCommittedEpoch, reqEpoch);
+  const baseGlobal =
+    preservedDirs.size > 0
+      ? list.filter((item) => !preservedDirs.has(normalizeIntakeDir(item.directory)))
+      : list;
+  const freshGlobal = overlayNewerItemMutations(baseGlobal, reqEpoch, { skipDirs: preservedDirs });
   const merged: IntakeTaskItem[] = [];
   if (preservedDirs.size > 0) {
     for (const item of allIntakeTasks()) {
@@ -311,14 +352,8 @@ export async function loadAllIntakeTasks(): Promise<IntakeTaskItem[]> {
         merged.push(item);
       }
     }
-    for (const item of list) {
-      if (!preservedDirs.has(normalizeIntakeDir(item.directory))) {
-        merged.push(item);
-      }
-    }
-  } else {
-    merged.push(...list);
   }
+  merged.push(...freshGlobal);
   commitMergedIntakeTasks(merged);
   return list;
 }
@@ -339,10 +374,11 @@ export async function loadIntakeTasks(directory: string): Promise<IntakeTaskItem
   setIntakeLoading(true);
   try {
     const list = await intakeAPI.listTasks(rootDir);
-    if (reqEpoch >= committedEpochForDir(rootDir)) {
-      directoryCommittedEpoch.set(rootDir, reqEpoch);
+    if (reqEpoch >= snapshotEpochForDir(rootDir)) {
+      directorySnapshotEpoch.set(rootDir, reqEpoch);
+      const mergedDirItems = overlayNewerItemMutations(list, reqEpoch, { scopeDir: rootDir });
       const rest = allIntakeTasks().filter((item) => normalizeIntakeDir(item.directory) !== rootDir);
-      commitMergedIntakeTasks([...rest, ...list]);
+      commitMergedIntakeTasks([...rest, ...mergedDirItems]);
     }
     return list;
   } finally {
@@ -387,8 +423,14 @@ export function startIntakeTasksPolling(directory: string): () => void {
 function applyUpdatedIntakeItem(updated: IntakeTaskItem): void {
   const writeEpoch = ++intakeDataEpoch;
   const dir = normalizeIntakeDir(updated.directory || intakeTasksScope);
-  if (dir) {
-    directoryCommittedEpoch.set(dir, writeEpoch);
+  if (itemCommittedEpoch.has(updated.id)) {
+    itemCommittedEpoch.delete(updated.id);
+  }
+  itemCommittedEpoch.set(updated.id, { epoch: writeEpoch, dir, item: updated });
+  while (itemCommittedEpoch.size > MAX_COMMITTED_ITEM_EPOCHS) {
+    const oldest = itemCommittedEpoch.keys().next().value;
+    if (oldest === undefined) break;
+    itemCommittedEpoch.delete(oldest);
   }
   const prevAll = allIntakeTasks();
   const nextAll = prevAll.some((item) => item.id === updated.id)

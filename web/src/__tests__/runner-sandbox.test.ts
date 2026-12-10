@@ -466,4 +466,74 @@ describe("local CLI sandbox settings", () => {
       assertEqual(concurrentLocalPeerSessions("ses_win_drive_root").length, 0);
     });
   });
+
+  it("matches Windows UNC backslash and forward-slash share peers case-insensitively without matching bare hosts or sibling shares", async () => {
+    await withFixture(async () => {
+      setAppSettings("defaultSandboxMode", "local");
+      setWorkspace({
+        rootDir: "\\\\Filesrv\\TeamShare",
+        activeSessionID: "ses_unc_child",
+        sessions: [
+          {
+            id: "ses_unc_parent",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "UNC Parent",
+            directory: "\\\\Filesrv\\TeamShare",
+            time: { created: 1, updated: 2 },
+          },
+          {
+            id: "ses_unc_child",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "UNC Nested Backslash",
+            directory: "\\\\filesrv\\teamshare\\packages\\app",
+            time: { created: 1, updated: 3 },
+          },
+          {
+            id: "ses_unc_slash",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "UNC Nested Forward Slash",
+            directory: "//FILESRV/TeamShare/packages/",
+            time: { created: 1, updated: 4 },
+          },
+          {
+            id: "ses_unc_sibling",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "UNC Sibling Share",
+            directory: "\\\\Filesrv\\TeamShare-Other",
+            time: { created: 1, updated: 5 },
+          },
+          {
+            id: "ses_unc_bare_host",
+            runtime: "native",
+            sandboxMode: "local",
+            title: "UNC Bare Host",
+            directory: "\\\\Filesrv",
+            time: { created: 1, updated: 6 },
+          },
+        ],
+        statusBySession: {
+          ses_unc_parent: { type: "busy" },
+          ses_unc_child: { type: "busy" },
+          ses_unc_slash: { type: "busy" },
+          ses_unc_sibling: { type: "busy" },
+          ses_unc_bare_host: { type: "busy" },
+        },
+      });
+
+      assertEqual(
+        concurrentLocalPeerSessions("ses_unc_child").map((s) => s.id).join(","),
+        "ses_unc_parent,ses_unc_slash"
+      );
+      assertEqual(
+        concurrentLocalPeerSessions("ses_unc_parent").map((s) => s.id).join(","),
+        "ses_unc_child,ses_unc_slash"
+      );
+      assertEqual(concurrentLocalPeerSessions("ses_unc_sibling").length, 0);
+      assertEqual(concurrentLocalPeerSessions("ses_unc_bare_host").length, 0);
+    });
+  });
 });

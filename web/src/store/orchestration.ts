@@ -260,7 +260,15 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
 
   const idMap = new Map<string, string>();
   const usedIDs = new Set<string>();
-  const normalizedTasks: Array<{ id: string; title: string; prompt: string; agent?: string; rawDeps: string[] }> = [];
+  const normalizedTasks: Array<{
+    id: string;
+    title: string;
+    prompt: string;
+    agent?: string;
+    directory?: string;
+    targetPaths?: string[];
+    rawDeps: string[];
+  }> = [];
 
   for (let i = 0; i < rawTasks.length; i++) {
     const item = rawTasks[i];
@@ -270,6 +278,14 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
     const rawAgent = typeof item.agent === "string" ? item.agent.trim().replace(/^@+/, "") : "";
     const agent = rawAgent && /^[A-Za-z0-9._-]{1,64}$/.test(rawAgent) ? rawAgent : "";
+    const directory = typeof item.directory === "string" ? item.directory.trim() : "";
+    const targetPaths = Array.isArray(item.targetPaths)
+      ? item.targetPaths
+          .filter((p): p is string => typeof p === "string")
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .slice(0, 64)
+      : [];
     const rawID = typeof item.id === "string" ? item.id.trim() : "";
     let id = sanitizeSubtaskID(rawID) || `task-${i + 1}`;
     const base = id;
@@ -283,7 +299,15 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const rawDeps = Array.isArray(item.dependsOn)
       ? item.dependsOn.filter((d): d is string => typeof d === "string")
       : [];
-    normalizedTasks.push({ id, title, prompt, ...(agent ? { agent } : {}), rawDeps });
+    normalizedTasks.push({
+      id,
+      title,
+      prompt,
+      ...(agent ? { agent } : {}),
+      ...(directory ? { directory } : {}),
+      ...(targetPaths.length > 0 ? { targetPaths } : {}),
+      rawDeps,
+    });
   }
 
   if (normalizedTasks.length === 0) return null;
@@ -302,6 +326,8 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
       ...(t.title ? { title: t.title } : {}),
       prompt: t.prompt,
       ...(t.agent ? { agent: t.agent } : {}),
+      ...(t.directory ? { directory: t.directory } : {}),
+      ...(t.targetPaths?.length ? { targetPaths: t.targetPaths } : {}),
       ...(dependsOn.length > 0 ? { dependsOn } : {}),
     };
   });

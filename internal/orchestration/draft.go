@@ -34,11 +34,13 @@ type draftPayload struct {
 }
 
 type draftPayloadTask struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title,omitempty"`
-	Agent     string   `json:"agent,omitempty"`
-	Prompt    string   `json:"prompt"`
-	DependsOn []string `json:"dependsOn"`
+	ID          string   `json:"id"`
+	Title       string   `json:"title,omitempty"`
+	Agent       string   `json:"agent,omitempty"`
+	Directory   string   `json:"directory,omitempty"`
+	TargetPaths []string `json:"targetPaths,omitempty"`
+	Prompt      string   `json:"prompt"`
+	DependsOn   []string `json:"dependsOn"`
 }
 
 // HandleDraft turns a natural-language goal into a convoy draft. It never
@@ -88,7 +90,7 @@ func (s *Service) HandleDraft(w http.ResponseWriter, r *http.Request) {
 		writeOrchestrationError(w, http.StatusBadGateway, "the model could not draft a plan")
 		return
 	}
-	draft, err := parseDraft(raw)
+	draft, err := parseDraft(raw, strings.TrimSpace(req.Directory))
 	if err != nil {
 		writeOrchestrationError(w, http.StatusBadGateway, err.Error())
 		return
@@ -122,15 +124,16 @@ Rules:
 3. Use dependsOn only when a task truly needs an earlier task's output. Independent work must stay parallel.
 4. Task ids may only contain lowercase letters, digits, dashes, and underscores.
 5. Write the plan title, each task title (concise scannable label without repository paths or boilerplate), and every task prompt in %s.
-6. Return ONLY one JSON object with this exact shape, with no markdown fences and no commentary:
-{"title":"short plan title","tasks":[{"id":"task-1","title":"short task label","prompt":"self-contained instructions","dependsOn":[]}]}
+6. When a task explicitly edits a nested repository or specific file/directory paths, include optional "directory" and/or "targetPaths" (relative to the workspace root) for the paths that task modifies; omit paths only mentioned in documentation or read-only references.
+7. Return ONLY one JSON object with this exact shape, with no markdown fences and no commentary:
+{"title":"short plan title","tasks":[{"id":"task-1","title":"short task label","prompt":"self-contained instructions","directory":"","targetPaths":[],"dependsOn":[]}]}
 
 <user_goal>
 %s
 </user_goal>`, maxTasks, language, goal)
 }
 
-func parseDraft(raw string) (PlanRequest, error) {
+func parseDraft(raw, planDir string) (PlanRequest, error) {
 	text := strings.TrimSpace(llm.StripThinking(raw))
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
@@ -170,11 +173,30 @@ func parseDraft(raw string) (PlanRequest, error) {
 		if agentID != "" && (!validID(agentID) || len(agentID) > 64) {
 			agentID = ""
 		}
+		taskDir, dirErr := normalizeTaskScopePath(planDir, task.Directory)
+		if dirErr != nil {
+			taskDir = ""
+		}
+		var targetPaths []string
+		seenTarget := make(map[string]bool)
+		for _, rawTarget := range task.TargetPaths {
+			if len(targetPaths) >= 64 {
+				break
+			}
+			normTarget, pathErr := normalizeTaskScopePath(planDir, rawTarget)
+			if pathErr != nil || normTarget == "" || seenTarget[normTarget] {
+				continue
+			}
+			seenTarget[normTarget] = true
+			targetPaths = append(targetPaths, normTarget)
+		}
 		request.Tasks = append(request.Tasks, TaskSpec{
-			ID:     id,
-			Title:  strings.TrimSpace(task.Title),
-			Agent:  agentID,
-			Prompt: task.Prompt,
+			ID:          id,
+			Title:       strings.TrimSpace(task.Title),
+			Agent:       agentID,
+			Directory:   taskDir,
+			TargetPaths: targetPaths,
+			Prompt:      task.Prompt,
 		})
 	}
 	for i, task := range payload.Tasks {

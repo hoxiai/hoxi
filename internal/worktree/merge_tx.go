@@ -14,11 +14,17 @@ import (
 type txFileEntry struct {
 	rel        string
 	existed    bool
+	indexEntry string
 	isSymlink  bool
 	linkTarget string
 	offset     int64
 	size       int64
 	mode       os.FileMode
+}
+
+type txIndexEntry struct {
+	rel        string
+	stageEntry string
 }
 
 type workingTreeTransaction struct {
@@ -30,7 +36,15 @@ type workingTreeTransaction struct {
 	indexBackupPath string
 	packPath        string
 	files           []txFileEntry
-	skippedDirs     bool
+	indexEntries    []txIndexEntry
+}
+
+func readGitIndexStageEntry(repoRoot, rel string) (string, error) {
+	out, err := runGitRaw(repoRoot, "ls-files", "--stage", "-z", "--", rel)
+	if err != nil {
+		return "", fmt.Errorf("read git index entry for %s: %w", rel, err)
+	}
+	return out, nil
 }
 
 func resolveGitIndexFile(repoRoot string) (string, error) {
@@ -186,14 +200,22 @@ func beginWorkingTreeTransaction(dir string, rawPaths []string) (*workingTreeTra
 		absPath := filepath.Join(repoRoot, filepath.FromSlash(rel))
 		info, err := os.Lstat(absPath)
 		if os.IsNotExist(err) {
-			tx.files = append(tx.files, txFileEntry{rel: rel, existed: false})
+			stageEntry, idxErr := readGitIndexStageEntry(repoRoot, rel)
+			if idxErr != nil {
+				return cleanupOnErr(idxErr)
+			}
+			tx.files = append(tx.files, txFileEntry{rel: rel, existed: false, indexEntry: stageEntry})
 			continue
 		}
 		if err != nil {
 			return cleanupOnErr(fmt.Errorf("inspect %s before merge: %w", rel, err))
 		}
 		if info.IsDir() {
-			tx.skippedDirs = true
+			stageEntry, idxErr := readGitIndexStageEntry(repoRoot, rel)
+			if idxErr != nil {
+				return cleanupOnErr(idxErr)
+			}
+			tx.indexEntries = append(tx.indexEntries, txIndexEntry{rel: rel, stageEntry: stageEntry})
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -288,8 +310,17 @@ func (tx *workingTreeTransaction) hasFileChanges() (bool, error) {
 	if tx == nil {
 		return false, nil
 	}
+	for _, entry := range tx.indexEntries {
+		after, err := readGitIndexStageEntry(tx.repoRoot, entry.rel)
+		if err != nil {
+			return false, err
+		}
+		if after != entry.stageEntry {
+			return true, nil
+		}
+	}
 	if len(tx.files) == 0 {
-		return tx.skippedDirs, nil
+		return false, nil
 	}
 	var packIn *os.File
 	if tx.packPath != "" {
@@ -305,6 +336,13 @@ func (tx *workingTreeTransaction) hasFileChanges() (bool, error) {
 		info, err := os.Lstat(absPath)
 		if !entry.existed {
 			if os.IsNotExist(err) {
+				after, idxErr := readGitIndexStageEntry(tx.repoRoot, entry.rel)
+				if idxErr != nil {
+					return false, idxErr
+				}
+				if after != entry.indexEntry {
+					return true, nil
+				}
 				continue
 			}
 			if err != nil {

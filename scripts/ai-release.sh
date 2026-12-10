@@ -89,6 +89,13 @@ npm --prefix web test >&2
 npm --prefix web run build >&2
 go vet ./... >&2
 go test -race ./... >&2
+if [[ -f "internal/app/work_bridge.go" ]]; then
+  GOWORK=off go vet -tags oss ./... >&2
+  GOWORK=off go test -tags oss ./internal/subproc ./internal/agentcli ./internal/hoxiconfig ./internal/llm ./internal/provider ./internal/gateway >&2
+elif [[ -f "go.work" ]]; then
+  GOWORK=off go vet ./... >&2
+  GOWORK=off go test ./internal/subproc ./internal/agentcli ./internal/hoxiconfig ./internal/llm ./internal/provider ./internal/gateway >&2
+fi
 
 DMG_OUTPUT="build/bin/Hoxi.dmg"
 TARGET_DMG="build/bin/Hoxi-${VERSION}-darwin-${ARCH}.dmg"

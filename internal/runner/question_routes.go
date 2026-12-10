@@ -167,28 +167,34 @@ func (s *Service) ReplySessionQuestion(ctx context.Context, sessionID, questionI
 		return errors.New("answers array is required")
 	}
 	if strings.HasPrefix(qid, runnerQuestionID) {
-		s.gate.mu.Lock()
-		pq := s.gate.questions[qid]
-		s.gate.mu.Unlock()
-		if pq == nil {
-			return ErrQuestionNotFound
-		}
-		if pq.sid != sid {
-			return ErrQuestionForbidden
-		}
-		if !allowPlanConsent && IsPlanConsentQuestion(pq.req) {
-			return ErrQuestionForbidden
-		}
-		select {
-		case pq.reply <- questionReply{
-			Answers:  normalizeAnswerMatrix(answers, len(pq.questions)),
-			Rejected: false,
-			Source:   firstNonEmptyStr(strings.TrimSpace(source), "portal"),
-		}:
-			return nil
-		default:
-			return ErrQuestionAlreadyAnswered
-		}
+		return s.submitRunnerQuestionReply(
+			qid,
+			func(pq *pendingQuestion) error {
+				if pq.sid != sid {
+					return ErrQuestionForbidden
+				}
+				if !allowPlanConsent && IsPlanConsentQuestion(pq.req) {
+					return ErrQuestionForbidden
+				}
+				return nil
+			},
+			func(meta resolvedQuestionMeta) error {
+				if meta.sid != sid {
+					return ErrQuestionForbidden
+				}
+				if !allowPlanConsent && meta.isPlanConsent {
+					return ErrQuestionForbidden
+				}
+				return nil
+			},
+			func(pq *pendingQuestion) questionReply {
+				return questionReply{
+					Answers:  normalizeAnswerMatrix(answers, len(pq.questions)),
+					Rejected: false,
+					Source:   firstNonEmptyStr(strings.TrimSpace(source), "portal"),
+				}
+			},
+		)
 	}
 	return s.actOpenCodeSessionQuestion(ctx, sid, qid, "reply", answers, allowPlanConsent)
 }
@@ -202,28 +208,34 @@ func (s *Service) RejectSessionQuestion(ctx context.Context, sessionID, question
 		return ErrQuestionNotFound
 	}
 	if strings.HasPrefix(qid, runnerQuestionID) {
-		s.gate.mu.Lock()
-		pq := s.gate.questions[qid]
-		s.gate.mu.Unlock()
-		if pq == nil {
-			return ErrQuestionNotFound
-		}
-		if pq.sid != sid {
-			return ErrQuestionForbidden
-		}
-		if !allowPlanConsent && IsPlanConsentQuestion(pq.req) {
-			return ErrQuestionForbidden
-		}
-		select {
-		case pq.reply <- questionReply{
-			Rejected: true,
-			Message:  questionDismissedReason,
-			Source:   firstNonEmptyStr(strings.TrimSpace(source), "portal"),
-		}:
-			return nil
-		default:
-			return ErrQuestionAlreadyAnswered
-		}
+		return s.submitRunnerQuestionReply(
+			qid,
+			func(pq *pendingQuestion) error {
+				if pq.sid != sid {
+					return ErrQuestionForbidden
+				}
+				if !allowPlanConsent && IsPlanConsentQuestion(pq.req) {
+					return ErrQuestionForbidden
+				}
+				return nil
+			},
+			func(meta resolvedQuestionMeta) error {
+				if meta.sid != sid {
+					return ErrQuestionForbidden
+				}
+				if !allowPlanConsent && meta.isPlanConsent {
+					return ErrQuestionForbidden
+				}
+				return nil
+			},
+			func(_ *pendingQuestion) questionReply {
+				return questionReply{
+					Rejected: true,
+					Message:  questionDismissedReason,
+					Source:   firstNonEmptyStr(strings.TrimSpace(source), "portal"),
+				}
+			},
+		)
 	}
 	return s.actOpenCodeSessionQuestion(ctx, sid, qid, "reject", nil, allowPlanConsent)
 }
@@ -481,50 +493,56 @@ func (s *Service) replyRunnerQuestion(w http.ResponseWriter, r *http.Request, id
 		writeJSONError(w, http.StatusBadRequest, "answers array is required")
 		return
 	}
-	s.gate.mu.Lock()
-	pq := s.gate.questions[id]
-	s.gate.mu.Unlock()
-	if pq == nil {
+	sid, fallbackDir, found, _ := s.resolveRunnerQuestionMeta(id)
+	if !found {
 		writeJSONError(w, http.StatusNotFound, "QuestionNotFound")
 		return
 	}
-	if !s.matchesQuestionOrApprovalDirectory(pq.sid, firstString(pq.req["directory"]), r.URL.Query().Get("directory")) {
+	if !s.matchesQuestionOrApprovalDirectory(sid, fallbackDir, r.URL.Query().Get("directory")) {
 		writeJSONError(w, http.StatusForbidden, "session directory does not match its sandbox")
 		return
 	}
-	select {
-	case pq.reply <- questionReply{
-		Answers:  normalizeAnswerMatrix(body.Answers, len(pq.questions)),
-		Rejected: false,
-		Source:   requestApprovalSource(r),
-	}:
+	err := s.submitRunnerQuestionReply(id, nil, nil, func(pq *pendingQuestion) questionReply {
+		return questionReply{
+			Answers:  normalizeAnswerMatrix(body.Answers, len(pq.questions)),
+			Rejected: false,
+			Source:   requestApprovalSource(r),
+		}
+	})
+	switch {
+	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	default:
+	case errors.Is(err, ErrQuestionAlreadyAnswered):
 		writeJSONError(w, http.StatusConflict, "question already answered")
+	default:
+		writeJSONError(w, http.StatusNotFound, "QuestionNotFound")
 	}
 }
 
 func (s *Service) rejectRunnerQuestion(w http.ResponseWriter, r *http.Request, id string) {
-	s.gate.mu.Lock()
-	pq := s.gate.questions[id]
-	s.gate.mu.Unlock()
-	if pq == nil {
+	sid, fallbackDir, found, _ := s.resolveRunnerQuestionMeta(id)
+	if !found {
 		writeJSONError(w, http.StatusNotFound, "QuestionNotFound")
 		return
 	}
-	if !s.matchesQuestionOrApprovalDirectory(pq.sid, firstString(pq.req["directory"]), r.URL.Query().Get("directory")) {
+	if !s.matchesQuestionOrApprovalDirectory(sid, fallbackDir, r.URL.Query().Get("directory")) {
 		writeJSONError(w, http.StatusForbidden, "session directory does not match its sandbox")
 		return
 	}
-	select {
-	case pq.reply <- questionReply{
-		Rejected: true,
-		Message:  questionDismissedReason,
-		Source:   requestApprovalSource(r),
-	}:
+	err := s.submitRunnerQuestionReply(id, nil, nil, func(_ *pendingQuestion) questionReply {
+		return questionReply{
+			Rejected: true,
+			Message:  questionDismissedReason,
+			Source:   requestApprovalSource(r),
+		}
+	})
+	switch {
+	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	default:
+	case errors.Is(err, ErrQuestionAlreadyAnswered):
 		writeJSONError(w, http.StatusConflict, "question already answered")
+	default:
+		writeJSONError(w, http.StatusNotFound, "QuestionNotFound")
 	}
 }
 

@@ -4,10 +4,160 @@ import (
 	"bufio"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 )
+
+// PathBelongsToNestedGitRepo reports whether targetPath (relative to rootDir or
+// absolute inside rootDir) belongs to a nested Git repository (standalone repo
+// at any depth or .gitmodules submodule) beneath rootDir. Parent `git worktree
+// add` does not clone or isolate nested repositories.
+func PathBelongsToNestedGitRepo(rootDir, targetPath string) bool {
+	cleanRoot := filepath.Clean(strings.TrimSpace(rootDir))
+	rawTarget := strings.TrimSpace(targetPath)
+	if cleanRoot == "" || cleanRoot == "." || rawTarget == "" {
+		return false
+	}
+	rootInfo, err := os.Stat(cleanRoot)
+	if err != nil || !rootInfo.IsDir() {
+		return false
+	}
+	resolvedRoot := cleanRoot
+	if r, evalErr := filepath.EvalSymlinks(cleanRoot); evalErr == nil {
+		resolvedRoot = filepath.Clean(r)
+	}
+	relSlash, absTarget, ok := resolveTargetWithinRoot(cleanRoot, resolvedRoot, rootInfo, rawTarget)
+	if !ok {
+		return false
+	}
+	submodules := parseGitmodulesPaths(filepath.Join(cleanRoot, ".gitmodules"))
+	if targetHitsNestedRepo(cleanRoot, resolvedRoot, rootInfo, submodules, relSlash, absTarget) {
+		return true
+	}
+	if evalTarget, ok := resolveSymlinkedTargetPath(absTarget); ok && evalTarget != absTarget {
+		if rel2, abs2, ok2 := resolveTargetWithinRoot(cleanRoot, resolvedRoot, rootInfo, evalTarget); ok2 {
+			return targetHitsNestedRepo(cleanRoot, resolvedRoot, rootInfo, submodules, rel2, abs2)
+		}
+	}
+	return false
+}
+
+func resolveTargetWithinRoot(cleanRoot, resolvedRoot string, rootInfo os.FileInfo, rawTarget string) (string, string, bool) {
+	if !filepath.IsAbs(rawTarget) {
+		norm := path.Clean(strings.ReplaceAll(rawTarget, "\\", "/"))
+		if norm == "" || norm == "." || norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
+			return "", "", false
+		}
+		return norm, filepath.Join(cleanRoot, filepath.FromSlash(norm)), true
+	}
+	cleanTarget := filepath.Clean(rawTarget)
+	for _, base := range []string{cleanRoot, resolvedRoot} {
+		rel, err := filepath.Rel(base, cleanTarget)
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			relSlash := filepath.ToSlash(rel)
+			return relSlash, filepath.Join(cleanRoot, filepath.FromSlash(relSlash)), true
+		}
+	}
+	// Fall back to filesystem identity walk to handle case-insensitive volumes
+	// (e.g. macOS APFS) and symlinked ancestor prefixes.
+	var revSegs []string
+	cur := cleanTarget
+	for {
+		if fi, err := os.Stat(cur); err == nil && os.SameFile(rootInfo, fi) {
+			if len(revSegs) == 0 {
+				return "", "", false
+			}
+			for i, j := 0, len(revSegs)-1; i < j; i, j = i+1, j-1 {
+				revSegs[i], revSegs[j] = revSegs[j], revSegs[i]
+			}
+			relSlash := strings.Join(revSegs, "/")
+			return relSlash, filepath.Join(cleanRoot, filepath.FromSlash(relSlash)), true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", "", false
+		}
+		revSegs = append(revSegs, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func resolveSymlinkedTargetPath(absTarget string) (string, bool) {
+	var revTail []string
+	cur := filepath.Clean(absTarget)
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return "", false
+			}
+			out := filepath.Clean(resolved)
+			for i := len(revTail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, revTail[i])
+			}
+			return filepath.Clean(out), true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		revTail = append(revTail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func targetHitsNestedRepo(cleanRoot, resolvedRoot string, rootInfo os.FileInfo, submodules []string, relSlash, absTarget string) bool {
+	if relSlash == ".hoxi/worktrees" || strings.HasPrefix(relSlash, ".hoxi/worktrees/") {
+		return false
+	}
+	for _, sub := range submodules {
+		if relSlash == sub || strings.HasPrefix(relSlash, sub+"/") {
+			return true
+		}
+		subAbs := filepath.Join(cleanRoot, filepath.FromSlash(sub))
+		if isSameOrAncestorExistingDir(subAbs, absTarget) {
+			return true
+		}
+	}
+	cur := filepath.Clean(absTarget)
+	for {
+		if cur == cleanRoot || cur == resolvedRoot {
+			break
+		}
+		if fi, err := os.Stat(cur); err == nil && os.SameFile(rootInfo, fi) {
+			break
+		}
+		if hasGitMarker(cur) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false
+}
+
+func isSameOrAncestorExistingDir(ancestorDir, target string) bool {
+	ancInfo, err := os.Stat(ancestorDir)
+	if err != nil || !ancInfo.IsDir() {
+		return false
+	}
+	cur := filepath.Clean(target)
+	for {
+		if fi, statErr := os.Stat(cur); statErr == nil && os.SameFile(ancInfo, fi) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
 
 // NestedGitRepoPaths returns sorted slash-separated relative paths of nested
 // Git repositories (standalone nested repos and .gitmodules submodules) inside

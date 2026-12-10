@@ -193,3 +193,36 @@ func TestDraftAndCreatePreserveTaskAgent(t *testing.T) {
 		t.Fatalf("expected convoy session created with Agent=review and Mode=review, got %+v", sessions.created)
 	}
 }
+
+func TestDraftPreservesValidTargetPathsAndDropsEscapingPaths(t *testing.T) {
+	client := &draftLLM{text: `{
+		"title": "Nested repo update",
+		"tasks": [
+			{
+				"id": "editor",
+				"title": "Update editor",
+				"directory": "./modules/team/apps/editor",
+				"targetPaths": ["modules/team/apps/editor/entry.txt", "../escape.txt", "  "],
+				"prompt": "Update entry.txt"
+			}
+		]
+	}`}
+	dir := t.TempDir()
+	svc := NewService(newFakeSessions(true), WithLLM(client))
+	rec := postDraft(t, svc, draftRequest{
+		Directory: dir, Goal: "Update editor", ProviderID: "p", ModelID: "m",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("draft status %d: %s", rec.Code, rec.Body.String())
+	}
+	var draft PlanRequest
+	if err := json.Unmarshal(rec.Body.Bytes(), &draft); err != nil {
+		t.Fatalf("decode draft: %v", err)
+	}
+	if got := draft.Tasks[0].Directory; got != "modules/team/apps/editor" {
+		t.Fatalf("task directory = %q, want modules/team/apps/editor", got)
+	}
+	if len(draft.Tasks[0].TargetPaths) != 1 || draft.Tasks[0].TargetPaths[0] != "modules/team/apps/editor/entry.txt" {
+		t.Fatalf("task targetPaths = %v", draft.Tasks[0].TargetPaths)
+	}
+}

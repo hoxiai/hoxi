@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	runnerQuestionID        = "que_rnr_"
-	questionDismissedReason = "The user dismissed this question."
+	runnerQuestionID              = "que_rnr_"
+	questionDismissedReason       = "The user dismissed this question."
+	maxTrackedResolvedQuestionIDs = 512
 )
 
 type questionReply struct {
@@ -29,6 +30,142 @@ type pendingQuestion struct {
 	reply     chan questionReply
 	done      chan struct{}
 	result    questionReply
+	answered  bool
+}
+
+type resolvedQuestionMeta struct {
+	sid           string
+	directory     string
+	isPlanConsent bool
+}
+
+type resolvedQuestionRegistry struct {
+	byID  map[string]resolvedQuestionMeta
+	order []string
+}
+
+func (r *resolvedQuestionRegistry) record(id string, meta resolvedQuestionMeta) {
+	if id == "" {
+		return
+	}
+	if r.byID == nil {
+		r.byID = make(map[string]resolvedQuestionMeta)
+	}
+	if _, exists := r.byID[id]; exists {
+		return
+	}
+	r.byID[id] = meta
+	r.order = append(r.order, id)
+	for len(r.order) > maxTrackedResolvedQuestionIDs {
+		evicted := r.order[0]
+		r.order[0] = ""
+		r.order = r.order[1:]
+		delete(r.byID, evicted)
+	}
+	if cap(r.order) > maxTrackedResolvedQuestionIDs*2 && len(r.order) <= maxTrackedResolvedQuestionIDs {
+		r.order = append([]string(nil), r.order...)
+	}
+}
+
+func (r *resolvedQuestionRegistry) lookup(id string) (resolvedQuestionMeta, bool) {
+	if id == "" || r.byID == nil {
+		return resolvedQuestionMeta{}, false
+	}
+	meta, ok := r.byID[id]
+	return meta, ok
+}
+
+func (r *resolvedQuestionRegistry) forgetSession(sessionID string) {
+	if sessionID == "" || len(r.byID) == 0 {
+		return
+	}
+	kept := r.order[:0]
+	for _, id := range r.order {
+		if meta, ok := r.byID[id]; ok && meta.sid == sessionID {
+			delete(r.byID, id)
+			continue
+		}
+		kept = append(kept, id)
+	}
+	r.order = kept
+}
+
+func (g *approvalGate) claimQuestionLocked(id string, pq *pendingQuestion, reply questionReply) bool {
+	if pq == nil || pq.answered {
+		return false
+	}
+	pq.answered = true
+	g.resolvedQIDs.record(id, resolvedQuestionMeta{
+		sid:           pq.sid,
+		directory:     firstString(pq.req["directory"]),
+		isPlanConsent: IsPlanConsentQuestion(pq.req),
+	})
+	delete(g.questions, id)
+	select {
+	case pq.reply <- reply:
+	default:
+	}
+	return true
+}
+
+func (g *approvalGate) cancelSessionQuestionsLocked(sessionID, reason string) {
+	for id, q := range g.questions {
+		if q != nil && q.sid == sessionID && !q.answered {
+			g.claimQuestionLocked(id, q, questionReply{
+				Rejected: true,
+				Message:  reason,
+				Source:   "system",
+			})
+		}
+	}
+}
+
+func (s *Service) resolveRunnerQuestionMeta(qid string) (sid, dir string, found bool, alreadyAnswered bool) {
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+	if pq := s.gate.questions[qid]; pq != nil {
+		return pq.sid, firstString(pq.req["directory"]), true, pq.answered
+	}
+	if meta, ok := s.gate.resolvedQIDs.lookup(qid); ok {
+		return meta.sid, meta.directory, true, true
+	}
+	return "", "", false, false
+}
+
+// submitRunnerQuestionReply performs a single atomic state transition on a
+// pending runner question so concurrent Reply and Reject calls can never both
+// report success.
+func (s *Service) submitRunnerQuestionReply(
+	qid string,
+	validatePending func(*pendingQuestion) error,
+	validateResolved func(resolvedQuestionMeta) error,
+	buildReply func(*pendingQuestion) questionReply,
+) error {
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+	pq := s.gate.questions[qid]
+	if pq == nil {
+		meta, ok := s.gate.resolvedQIDs.lookup(qid)
+		if !ok {
+			return ErrQuestionNotFound
+		}
+		if validateResolved != nil {
+			if err := validateResolved(meta); err != nil {
+				return err
+			}
+		}
+		return ErrQuestionAlreadyAnswered
+	}
+	if validatePending != nil {
+		if err := validatePending(pq); err != nil {
+			return err
+		}
+	}
+	if pq.answered {
+		return ErrQuestionAlreadyAnswered
+	}
+	s.gate.claimQuestionLocked(qid, pq, buildReply(pq))
+	return nil
 }
 
 type resolvedQuestion struct {
@@ -155,8 +292,11 @@ func (s *Service) gateQuestion(r *http.Request, cred hookCredential, rec Session
 	}
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
+	gotReply := false
+	timedOut := false
 	select {
 	case result = <-pq.reply:
+		gotReply = true
 	case <-r.Context().Done():
 		result = questionReply{
 			Rejected: true,
@@ -164,6 +304,31 @@ func (s *Service) gateQuestion(r *http.Request, cred hookCredential, rec Session
 			Source:   "system",
 		}
 	case <-timer.C:
+		timedOut = true
+	}
+
+	// Atomically claim the one-shot transition if no client won yet, or honor
+	// a reply that already won and returned success right as timeout/cancel fired.
+	s.gate.mu.Lock()
+	if !pq.answered {
+		pq.answered = true
+		s.gate.resolvedQIDs.record(id, resolvedQuestionMeta{
+			sid:           pq.sid,
+			directory:     firstString(pq.req["directory"]),
+			isPlanConsent: IsPlanConsentQuestion(pq.req),
+		})
+		delete(s.gate.questions, id)
+	} else if !gotReply {
+		select {
+		case accepted := <-pq.reply:
+			result = accepted
+			timedOut = false
+		default:
+		}
+	}
+	s.gate.mu.Unlock()
+
+	if timedOut {
 		s.rememberDeferred(cred.sessionID, id, "timeout", "question")
 		s.noteTurn(cred.sessionID, "timeout")
 	}

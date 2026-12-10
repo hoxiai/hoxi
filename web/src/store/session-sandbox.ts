@@ -471,17 +471,42 @@ export function resolveEffectiveSandboxMode(sessionID?: string | null): "local" 
   return appSettings.defaultSandboxMode;
 }
 
+function normalizeCompareFolderPath(p: string): string {
+  const trimmed = p.trim();
+  if (!trimmed) return "";
+  if (trimmed === "/") return "/";
+  const stripped = trimmed.replace(/[\\/]+$/, "");
+  if (/^[A-Za-z]:(?:$|[\\/])/.test(stripped)) {
+    return `${stripped[0].toUpperCase()}:${stripped.slice(2).replace(/\\+/g, "/")}`;
+  }
+  if (/^(?:\\\\|\/\/)[^\\/]/.test(stripped)) {
+    return `//${stripped.slice(2).replace(/[\\/]+/g, "/")}`;
+  }
+  return stripped;
+}
+
 function isWindowsFolderPath(p: string): boolean {
   return /^[A-Za-z]:(?:\/|$)/.test(p) || p.startsWith("//");
 }
 
 function isSameOrNestedFolderPath(a: string, b: string): boolean {
-  if (!a || !b) return false;
-  const winBoth = isWindowsFolderPath(a) && isWindowsFolderPath(b);
-  const left = winBoth ? a.toLowerCase() : a;
-  const right = winBoth ? b.toLowerCase() : b;
+  const normA = normalizeCompareFolderPath(a);
+  const normB = normalizeCompareFolderPath(b);
+  if (!normA || !normB) return false;
+  const winBoth = isWindowsFolderPath(normA) && isWindowsFolderPath(normB);
+  const left = winBoth ? normA.toLowerCase() : normA;
+  const right = winBoth ? normB.toLowerCase() : normB;
   if (left === right) return true;
-  if (left === "/" || right === "/" || /^[a-z]:$/i.test(left) || /^[a-z]:$/i.test(right)) return false;
+  if (
+    left === "/" ||
+    right === "/" ||
+    /^[a-z]:$/i.test(left) ||
+    /^[a-z]:$/i.test(right) ||
+    /^\/\/[^/]+$/.test(left) ||
+    /^\/\/[^/]+$/.test(right)
+  ) {
+    return false;
+  }
   return left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
 }
 

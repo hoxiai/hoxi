@@ -21,7 +21,15 @@ import {
   type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState, type ConvoyTaskStatus,
 } from "../../store/workspace";
 
-type DraftTask = { id: string; title: string; prompt: string; agent: string; depends: string };
+type DraftTask = {
+  id: string;
+  title: string;
+  prompt: string;
+  agent: string;
+  depends: string;
+  directory?: string;
+  targetPaths?: string[];
+};
 
 function newTask(index: number): DraftTask {
   return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "" };
@@ -257,6 +265,8 @@ export default function ConvoyModal(props: {
               prompt: task.prompt,
               agent: canDelegateAgents() ? (task.agent ?? "") : "",
               depends: (task.dependsOn ?? []).join(", "),
+              ...(task.directory ? { directory: task.directory } : {}),
+              ...(task.targetPaths?.length ? { targetPaths: task.targetPaths } : {}),
             }))
           : [newTask(1)]
       );
@@ -289,6 +299,8 @@ export default function ConvoyModal(props: {
         ...(taskTitle ? { title: taskTitle } : {}),
         prompt,
         ...(taskAgent ? { agent: taskAgent } : {}),
+        ...(task.directory ? { directory: task.directory } : {}),
+        ...(task.targetPaths?.length ? { targetPaths: task.targetPaths } : {}),
         ...(dependsOn.length ? { dependsOn } : {}),
       });
     }

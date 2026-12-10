@@ -82,6 +82,8 @@ export function normalizeFolderPath(p?: string | null): string {
     const stripped = trimmed.replace(/[\\/]+$/, "");
     if (/^[A-Za-z]:(?:$|[\\/])/.test(stripped)) {
       result = `${stripped[0].toUpperCase()}:${stripped.slice(2).replace(/\\+/g, "/")}`;
+    } else if (/^(?:\\\\|\/\/)[^\\/]/.test(stripped)) {
+      result = `//${stripped.slice(2).replace(/[\\/]+/g, "/")}`;
     } else {
       result = stripped;
     }
@@ -106,7 +108,8 @@ export function stripRootPrefix(rawPath: string, rootDir?: string | null): strin
   const normPath = normalizeFolderPath(rawPath);
   const normRoot = normalizeFolderPath(rootDir);
   if (!normPath || !normRoot) return null;
-  const winBoth = /^[A-Za-z]:(?:\/|$)/.test(normPath) && /^[A-Za-z]:(?:\/|$)/.test(normRoot);
+  const isWinPath = (v: string) => /^[A-Za-z]:(?:\/|$)/.test(v) || v.startsWith("//");
+  const winBoth = isWinPath(normPath) && isWinPath(normRoot);
   const cmpPath = winBoth ? normPath.toLowerCase() : normPath;
   const cmpRoot = winBoth ? normRoot.toLowerCase() : normRoot;
   if (cmpPath === cmpRoot) return ".";

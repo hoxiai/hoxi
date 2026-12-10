@@ -83,6 +83,8 @@ export default function InlineSubtaskPlanCard(props: {
         prompt: item.prompt,
         agent: item.agent ?? "",
         depends: (item.dependsOn ?? []).join(", "),
+        ...(item.directory ? { directory: item.directory } : {}),
+        ...(item.targetPaths?.length ? { targetPaths: item.targetPaths } : {}),
       }))
     );
   });
@@ -180,6 +182,8 @@ export default function InlineSubtaskPlanCard(props: {
         ...(taskTitle ? { title: taskTitle } : {}),
         prompt,
         ...(taskAgent ? { agent: taskAgent } : {}),
+        ...(item.directory ? { directory: item.directory } : {}),
+        ...(item.targetPaths?.length ? { targetPaths: item.targetPaths } : {}),
         ...(dependsOn.length > 0 ? { dependsOn } : {}),
       });
     }
