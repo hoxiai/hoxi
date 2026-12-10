@@ -694,3 +694,83 @@ Review security diffs only.
 		t.Fatalf("MaxConcurrency(explicit native override) = %d, want 0 (uncapped)", got)
 	}
 }
+
+func TestConvoySessionsCanIsolatePlanWithNestedGitRepos(t *testing.T) {
+	repo := t.TempDir()
+	convoyTestGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	convoyTestGit(t, repo, "add", ".")
+	convoyTestGit(t, repo, "commit", "-q", "-m", "base")
+
+	for _, rel := range []string{"client", "work", filepath.Join("site", "themes", "storefront")} {
+		sub := filepath.Join(repo, rel)
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		convoyTestGit(t, sub, "init", "-q", "-b", "main")
+	}
+
+	backend := convoySessions{}
+	cases := []struct {
+		name string
+		req  orchestration.PlanRequest
+		want bool
+	}{
+		{
+			name: "parent files and prose word work stay isolated",
+			req: orchestration.PlanRequest{
+				Directory: repo,
+				Title:     "Do the work in internal/gateway",
+				Tasks:     []orchestration.TaskSpec{{ID: "a", Prompt: "Update main.go and inspect /api/client/orders"}},
+			},
+			want: true,
+		},
+		{
+			name: "single-segment nested path with slash disables isolation",
+			req: orchestration.PlanRequest{
+				Directory: repo,
+				Tasks:     []orchestration.TaskSpec{{ID: "a", Prompt: "Fix routing in `client/lib/main.dart`"}},
+			},
+			want: false,
+		},
+		{
+			name: "dot-slash single-segment nested path disables isolation",
+			req: orchestration.PlanRequest{
+				Directory: repo,
+				Tasks:     []orchestration.TaskSpec{{ID: "a", Prompt: "Run checks inside ./work"}},
+			},
+			want: false,
+		},
+		{
+			name: "multi-segment nested path disables isolation",
+			req: orchestration.PlanRequest{
+				Directory: repo,
+				Tasks:     []orchestration.TaskSpec{{ID: "a", Prompt: "Refactor header in site/themes/storefront"}},
+			},
+			want: false,
+		},
+		{
+			name: "prefix-similar multi-segment sibling stays isolated",
+			req: orchestration.PlanRequest{
+				Directory: repo,
+				Tasks:     []orchestration.TaskSpec{{ID: "a", Prompt: "Refactor header in site/themes/storefront-v2"}},
+			},
+			want: true,
+		},
+		{
+			name: "absolute path to nested repo disables isolation",
+			req: orchestration.PlanRequest{
+				Directory: repo,
+				Tasks:     []orchestration.TaskSpec{{ID: "a", Prompt: "Modify " + filepath.Join(repo, "client")}},
+			},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := backend.CanIsolatePlan(tc.req); got != tc.want {
+			t.Errorf("%s: CanIsolatePlan = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

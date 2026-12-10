@@ -74,53 +74,65 @@ type Service struct {
 	finalizeLocks sharedDirLocks
 }
 
-// sharedDirLocks is a per-directory mutex whose waiters honor cancellation.
+// sharedDirLocks serializes conflicting keys (exact match or overlapping
+// parent/nested absolute directories) while honoring caller cancellation.
 type sharedDirLocks struct {
-	mu   sync.Mutex
-	dirs map[string]*sharedDirLock
+	mu     sync.Mutex
+	held   map[string]int
+	notify chan struct{}
 }
 
-type sharedDirLock struct {
-	ch chan struct{}
-	// refs counts holders plus waiters so an idle directory can be forgotten.
-	refs int
+func (l *sharedDirLocks) conflictsLocked(key string) bool {
+	for active, count := range l.held {
+		if count > 0 && sameOrNestedLockKey(active, key) {
+			return true
+		}
+	}
+	return false
 }
 
-// acquire blocks until the directory is free or ctx is cancelled. It reports
-// false when the caller was cancelled before getting the lock.
-func (l *sharedDirLocks) acquire(ctx context.Context, directory string) (func(), bool) {
-	l.mu.Lock()
-	if l.dirs == nil {
-		l.dirs = make(map[string]*sharedDirLock)
+// acquire blocks until no conflicting key is held or ctx is cancelled. It
+// reports false when the caller was cancelled before getting the lock.
+func (l *sharedDirLocks) acquire(ctx context.Context, key string) (func(), bool) {
+	for {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		l.mu.Lock()
+		if !l.conflictsLocked(key) {
+			if l.held == nil {
+				l.held = make(map[string]int)
+			}
+			l.held[key]++
+			l.mu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					l.mu.Lock()
+					if l.held[key] <= 1 {
+						delete(l.held, key)
+					} else {
+						l.held[key]--
+					}
+					if l.notify != nil {
+						close(l.notify)
+						l.notify = nil
+					}
+					l.mu.Unlock()
+				})
+			}, true
+		}
+		if l.notify == nil {
+			l.notify = make(chan struct{})
+		}
+		waitCh := l.notify
+		l.mu.Unlock()
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return nil, false
+		}
 	}
-	entry := l.dirs[directory]
-	if entry == nil {
-		entry = &sharedDirLock{ch: make(chan struct{}, 1)}
-		l.dirs[directory] = entry
-	}
-	entry.refs++
-	l.mu.Unlock()
-
-	release := func() {
-		<-entry.ch
-		l.drop(directory, entry)
-	}
-	select {
-	case entry.ch <- struct{}{}:
-		return release, true
-	case <-ctx.Done():
-		l.drop(directory, entry)
-		return nil, false
-	}
-}
-
-func (l *sharedDirLocks) drop(directory string, entry *sharedDirLock) {
-	l.mu.Lock()
-	entry.refs--
-	if entry.refs == 0 && l.dirs[directory] == entry {
-		delete(l.dirs, directory)
-	}
-	l.mu.Unlock()
 }
 
 type planRun struct {
@@ -213,7 +225,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	if s.sessions == nil {
 		return Plan{}, errors.New("convoy sessions are unavailable")
 	}
-	isolated := s.sessions.CanIsolate(directory)
+	isolated := s.canIsolatePlan(request)
 	request.Concurrency = s.capConcurrency(request, isolated)
 	autoFinalize, autoMerge := resolveAutoFinalize(request, isolated)
 	plan := Plan{

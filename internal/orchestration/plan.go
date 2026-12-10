@@ -112,6 +112,50 @@ type ConcurrencyLimiter interface {
 	MaxConcurrency(req PlanRequest) int
 }
 
+// PlanIsolator is optionally implemented by Sessions to decide git worktree
+// isolation with access to the full PlanRequest (for example, serializing in
+// the shared directory when tasks target nested Git repositories that parent
+// `git worktree add` does not isolate).
+type PlanIsolator interface {
+	CanIsolatePlan(req PlanRequest) bool
+}
+
+func (s *Service) canIsolatePlan(req PlanRequest) bool {
+	if s == nil || s.sessions == nil {
+		return false
+	}
+	if isolator, ok := s.sessions.(PlanIsolator); ok {
+		return isolator.CanIsolatePlan(req)
+	}
+	return s.sessions.CanIsolate(req.Directory)
+}
+
+func sameOrNestedLockKey(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
+		return false
+	}
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	isWithin := func(parent, child string) bool {
+		rel, err := filepath.Rel(parent, child)
+		if err != nil || rel == "." || rel == ".." {
+			return false
+		}
+		return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return isWithin(ca, cb) || isWithin(cb, ca)
+}
+
 // IsSubscriptionCLIRuntime reports whether runtimeOrProvider identifies a local
 // consumer-subscription agent CLI runtime whose convoy parallelism should be
 // conservatively bounded.

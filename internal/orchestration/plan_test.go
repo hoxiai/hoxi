@@ -1,8 +1,11 @@
 package orchestration
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizePlanValidatesDependencies(t *testing.T) {
@@ -186,5 +189,94 @@ func TestNormalizePlanCapsSubscriptionCLIConcurrency(t *testing.T) {
 		if req.Concurrency != 6 {
 			t.Fatalf("provider %q: concurrency = %d, want 6", provider, req.Concurrency)
 		}
+	}
+}
+
+func TestSharedDirLocksSerializeNestedDirectoriesAndHonorCancel(t *testing.T) {
+	var locks sharedDirLocks
+	root := t.TempDir()
+	nested := filepath.Join(root, "subapp")
+	sibling := root + "-other"
+
+	releaseRoot, ok := locks.acquire(context.Background(), root)
+	if !ok {
+		t.Fatal("failed to acquire root lock")
+	}
+
+	// Prefix-similar sibling directory must NOT be blocked.
+	releaseSibling, ok := locks.acquire(context.Background(), sibling)
+	if !ok {
+		t.Fatal("sibling directory must not conflict with root lock")
+	}
+	releaseSibling()
+
+	// Non-path session IDs sharing a prefix must NOT conflict.
+	releaseSes1, ok := locks.acquire(context.Background(), "ses_1")
+	if !ok {
+		t.Fatal("failed to acquire ses_1")
+	}
+	releaseSes12, ok := locks.acquire(context.Background(), "ses_12")
+	if !ok {
+		t.Fatal("ses_12 must not conflict with ses_1")
+	}
+	releaseSes12()
+	releaseSes1()
+
+	// Nested directory must block while parent is held and honor cancellation.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, ok := locks.acquire(cancelCtx, nested); ok {
+		t.Fatal("nested directory must block while parent lock is held")
+	}
+
+	// Releasing root unblocks a waiting nested acquirer.
+	acquired := make(chan func(), 1)
+	go func() {
+		rel, got := locks.acquire(context.Background(), nested)
+		if got {
+			acquired <- rel
+		}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	releaseRoot()
+	select {
+	case rel := <-acquired:
+		rel()
+	case <-time.After(time.Second):
+		t.Fatal("nested directory lock did not unblock after parent released")
+	}
+}
+
+type planIsolatorStub struct {
+	*fakeSessions
+	isolatePlan bool
+}
+
+func (p *planIsolatorStub) CanIsolatePlan(PlanRequest) bool { return p.isolatePlan }
+
+func TestPlanIsolatorOverridesCanIsolatePerRequest(t *testing.T) {
+	dir := t.TempDir()
+	stub := &planIsolatorStub{
+		fakeSessions: newFakeSessions(true),
+		isolatePlan:  false,
+	}
+	svc := NewService(stub)
+	plan, err := svc.Create(PlanRequest{
+		Directory:   dir,
+		Concurrency: 4,
+		Tasks: []TaskSpec{
+			{ID: "a", Prompt: "edit nested repo"},
+			{ID: "b", Prompt: "edit nested repo 2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if plan.Isolated || plan.Concurrency != 1 {
+		t.Fatalf("expected PlanIsolator=false to serialize plan in shared dir, got isolated=%v concurrency=%d", plan.Isolated, plan.Concurrency)
+	}
+	got := waitTerminal(t, svc, plan.ID)
+	if got.Status != StatusSucceeded {
+		t.Fatalf("expected plan to succeed, got %s", got.Status)
 	}
 }

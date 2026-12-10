@@ -140,7 +140,11 @@ func shouldSkipNestedScanDir(name string) bool {
 }
 
 func scanNestedGitRepos(rootDir, currentDir string, depth int, visited *int, out *[]gitRepoTarget) {
-	if *visited >= maxNestedScanDirs || len(*out) >= maxEagerUmbrellaRepos {
+	scanNestedGitReposWithLimit(rootDir, currentDir, depth, maxNestedScanDirs, maxEagerUmbrellaRepos, visited, out)
+}
+
+func scanNestedGitReposWithLimit(rootDir, currentDir string, depth, maxVisited, maxRepos int, visited *int, out *[]gitRepoTarget) {
+	if *visited >= maxVisited || len(*out) >= maxRepos {
 		return
 	}
 	entries, err := os.ReadDir(currentDir)
@@ -156,7 +160,7 @@ func scanNestedGitRepos(rootDir, currentDir string, depth int, visited *int, out
 			continue
 		}
 		*visited++
-		if *visited > maxNestedScanDirs || len(*out) >= maxEagerUmbrellaRepos {
+		if *visited > maxVisited || len(*out) >= maxRepos {
 			return
 		}
 		childDir := filepath.Join(currentDir, name)
@@ -170,7 +174,7 @@ func scanNestedGitRepos(rootDir, currentDir string, depth int, visited *int, out
 			continue
 		}
 		if depth < maxNestedGitRepoDepth {
-			scanNestedGitRepos(rootDir, childDir, depth+1, visited, out)
+			scanNestedGitReposWithLimit(rootDir, childDir, depth+1, maxVisited, maxRepos, visited, out)
 		}
 	}
 }
