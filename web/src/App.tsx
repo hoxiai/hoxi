@@ -13,8 +13,6 @@ import {
   applyStreamFrameBatch,
   autoStartLiveTurnConvoyPlans,
   bootstrapProjectSessions,
-  clearSessionLiveStreamedMessages,
-  revokePausedInlineConvoyAutoStart,
   desktopAuth,
   drainNextQueuedPrompt,
   ensureOfficialProviderConnected,
@@ -26,12 +24,12 @@ import {
   markPermissionResolved,
   clearActiveTurnTelemetry,
   clearAutoFailoverPending,
-  clearLocalArchivedSessionFlag,
   clearSessionPendingApprovals,
   clearSessionPendingSteer,
   clearTurnDispatchState,
   handleSessionErrorEvent,
   handleSessionRetryStatus,
+  handleSessionUpsertedEvent,
   isActionableApprovalSession,
   isAutoFailoverPending,
   isRerouteAbortInFlight,
@@ -42,7 +40,6 @@ import {
   isSessionBusy,
   isStaleSessionTurnEvent,
   isTesterPortalMode,
-  indexSessionFromEvent,
   lastPromptDispatchedAt,
   loadAgents,
   loadApprovalPolicy,
@@ -62,7 +59,6 @@ import {
   rememberQuestionRequest,
   removeSessionFromStore,
   removeSessionTurnByID,
-  replaceSessionFromEvent,
   resolveDefaultProjectDir,
   resolveParentSessionID,
   resyncResidentTranscripts,
@@ -74,7 +70,6 @@ import {
   setSurfaceMode,
   setWorkspace,
   surfaceOnboardingOpen,
-  evictSessionTranscriptsNow,
   syncActiveProjectID,
   syncAutoArchiveDaysFromBackend,
   syncBrowserIdleMinutesFromBackend,
@@ -358,23 +353,9 @@ function DesktopApp() {
               setSessionPendingSteer(evt.properties.sessionID, evt.properties.messageIDs);
               break;
             case "session.updated":
-            case "session.created": {
-              const info = evt.properties.info;
-              const updID = info?.id;
-              const isArchived = Boolean(info?.time?.archived && info.time.archived > 0);
-              if (updID && isArchived) {
-                revokePausedInlineConvoyAutoStart(updID);
-                clearSessionLiveStreamedMessages(updID);
-              } else if (updID && info?.time) {
-                clearLocalArchivedSessionFlag(updID);
-              }
-              indexSessionFromEvent(info, directory);
-              replaceSessionFromEvent(info, directory);
-              if (updID && isArchived && updID !== workspace.activeSessionID) {
-                evictSessionTranscriptsNow([updID]);
-              }
+            case "session.created":
+              handleSessionUpsertedEvent(evt.properties.info, directory);
               break;
-            }
             case "session.deleted": {
               const delID = evt.properties.sessionID || evt.properties.info?.id;
               if (delID) {

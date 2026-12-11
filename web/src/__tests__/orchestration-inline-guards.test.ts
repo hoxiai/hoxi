@@ -648,7 +648,17 @@ describe("inline convoy model attribution, archive/list resume, per-task validat
           tasks: [],
         })
       );
-      await p1;
+      let staleRejected404 = false;
+      try {
+        await p1;
+      } catch (err) {
+        staleRejected404 = String(err).includes("HTTP 404");
+      }
+      assertEqual(
+        staleRejected404,
+        true,
+        "stale 200 resolving after newer 404 must be discarded before returning to caller"
+      );
       assertEqual(
         getCachedConvoyPlan("plan_ooo_404"),
         undefined,

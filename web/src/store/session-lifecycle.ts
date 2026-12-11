@@ -9,6 +9,12 @@ import {
   revokePausedInlineConvoyAutoStart,
 } from "./orchestration-inline";
 import { clearSessionPendingApprovals } from "./approval-mode";
+import {
+  beginLocalArchive,
+  finishLocalArchive,
+  isSessionArchiveUpdateFresh,
+  recordLocalSessionUnarchive,
+} from "./session-index";
 import { ARCHIVED_SESSIONS_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
 import {
   forgetSessionTitles,
@@ -38,10 +44,12 @@ import {
   deleteChildSubagentSessionsBackend,
 } from "./subagent-sessions";
 import {
+  indexSessionFromEvent,
   loadSessionMessages,
   nextActiveSessionCandidate,
   purgeSessionsFromStoreState,
   replaceSession,
+  replaceSessionFromEvent,
   selectSession,
 } from "./workspace-sessions";
 import { forgetSessionTaskControl } from "./session-task-control";
@@ -145,6 +153,7 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
   const targetDir =
     directory || existing?.directory || sessionDirectory(sessionID) || workspace.rootDir || undefined;
 
+  const archiveToken = beginLocalArchive(sessionID);
   if (!workspace.archivedSessionIDs.includes(sessionID)) {
     const nextArchived = [...workspace.archivedSessionIDs, sessionID];
     setWorkspace("archivedSessionIDs", nextArchived);
@@ -179,10 +188,14 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
   }
   evictSessionTranscriptsNow([sessionID]);
 
+  let synced = false;
   try {
     await hoxiAPI.archiveSession(sessionID, true, targetDir);
+    synced = true;
   } catch (err) {
     console.warn("archive session backend sync warning:", err);
+  } finally {
+    finishLocalArchive(sessionID, archiveToken, synced);
   }
 }
 
@@ -194,11 +207,40 @@ export function clearLocalArchivedSessionFlag(sessionID?: string | null): void {
   persistArchivedSessionIDs(nextArchived);
 }
 
+/**
+ * Applies a live `session.updated` / `session.created` event in freshness order:
+ * stale archived events must never revoke paused convoy autoStart or evict
+ * transcripts, and stale unarchived events must never clear an active archive.
+ */
+export function handleSessionUpsertedEvent(
+  info: SessionInfo | undefined | null,
+  directory?: string
+): void {
+  if (!info) return;
+  const updID = info.id;
+  const isArchived = Boolean(info.time?.archived && info.time.archived > 0);
+  const archiveAccepted = Boolean(updID && isSessionArchiveUpdateFresh(info));
+  if (updID && archiveAccepted) {
+    if (isArchived) {
+      revokePausedInlineConvoyAutoStart(updID);
+      clearSessionLiveStreamedMessages(updID);
+    } else if (info.time) {
+      clearLocalArchivedSessionFlag(updID);
+    }
+  }
+  indexSessionFromEvent(info, directory);
+  replaceSessionFromEvent(info, directory);
+  if (updID && archiveAccepted && isArchived && updID !== workspace.activeSessionID) {
+    evictSessionTranscriptsNow([updID]);
+  }
+}
+
 export async function unarchiveSession(sessionID: string, directory?: string): Promise<void> {
   const existing = workspace.sessions.find((s) => s.id === sessionID);
   const targetDir =
     directory || existing?.directory || sessionDirectory(sessionID) || workspace.rootDir || undefined;
 
+  recordLocalSessionUnarchive(sessionID);
   clearLocalArchivedSessionFlag(sessionID);
 
   setWorkspace(
@@ -214,6 +256,7 @@ export async function unarchiveSession(sessionID: string, directory?: string): P
 
   try {
     await hoxiAPI.archiveSession(sessionID, false, targetDir);
+    recordLocalSessionUnarchive(sessionID);
   } catch (err) {
     console.warn("unarchive session backend sync warning:", err);
   }

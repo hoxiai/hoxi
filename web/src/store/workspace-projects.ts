@@ -35,6 +35,7 @@ import {
 import { setDefaultWorkspaceDir, setSurfaceMode, surfaceMode, type SurfaceMode } from "./layout";
 import { pruneScheduledSessionDiffTimers, refreshWorktreeStatus } from "./session-diffs";
 import {
+  captureSessionIndexSnapshotSeq,
   filterProjectSessions, getCachedProjectSessions, setCachedProjectSessions,
 } from "./session-index";
 
@@ -304,11 +305,13 @@ export async function bootstrapProjectSessions(
       : normalizeFolderPath(workspace.rootDir) === cleaned
         ? workspace.activeProjectID
         : undefined;
+  let snapshotSeq = captureSessionIndexSnapshotSeq();
   let rawSessions: SessionInfo[];
   try {
     rawSessions = await hoxiAPI.listSessions(cleaned, effectiveProjectID || undefined);
   } catch {
     await new Promise((r) => setTimeout(r, 400));
+    snapshotSeq = captureSessionIndexSnapshotSeq();
     rawSessions = await hoxiAPI.listSessions(cleaned, effectiveProjectID || undefined);
   }
   if (normalizeFolderPath(workspace.rootDir) !== cleaned) return;
@@ -321,7 +324,7 @@ export async function bootstrapProjectSessions(
   const isLatest = revision > appliedProjectSessionRevision;
   if (isLatest) {
     appliedProjectSessionRevision = revision;
-    reconcileSessionsInPlace(titledSessions);
+    reconcileSessionsInPlace(titledSessions, { snapshotSeq });
     setCachedProjectSessions(cleaned, workspace.sessions.slice());
     lastBootstrappedAtByDir.set(cleaned, Date.now());
     setWorkspace(

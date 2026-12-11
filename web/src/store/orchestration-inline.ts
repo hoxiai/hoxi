@@ -12,6 +12,7 @@ import {
   fetchConvoyPlan,
   forgetSessionConvoyPlans,
   getCachedConvoyPlan,
+  isConvoyPlanEvicted,
   isSubtaskPlanCodeBlockLang,
   mayContainSubtaskPlanCodeBlock,
   parseSubtaskPlanBlock,
@@ -573,6 +574,10 @@ export async function restoreInlineConvoyPlan(
   const { directory: effectiveDir, plans: normalized } =
     await normalizeComparablePlansForRecovery(planDir, allComparable);
   if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
+    return null;
+  }
+  if (isConvoyPlanEvicted(loaded.id)) {
+    clearBoundInlineConvoyPlanIfMatches(legacyKey, legacyID);
     return null;
   }
   const normLoaded = normalized[0];

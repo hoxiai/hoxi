@@ -4,6 +4,9 @@ import {
   DEFAULT_AGENT_KEY,
   OFFICIAL_PROVIDER_ID,
   SESSION_AI_KEY,
+  SESSION_AI_ORIGIN_KEY,
+  initialSessionAIOrigins,
+  removeStorageItem,
   setWorkspace,
   workspace,
   writeStorageItem,
@@ -11,82 +14,233 @@ import {
   type MessageTurn,
   type SelectedModel,
   type SessionAIConfig,
+  type SessionModelOriginRecord,
 } from "./workspace-state";
 
 
 const pendingHistoryPatches = new Map<string, Partial<SessionAIConfig>>();
-const MAX_DEFAULT_RESTORED_MODEL_SESSIONS = 512;
-const defaultRestoredModelSessions = new Set<string>();
+const MAX_TRACKED_MODEL_ORIGINS = 512;
+const sessionModelOrigins = new Map<string, SessionModelOriginRecord>();
 
-function markDefaultRestoredModelSession(sessionID: string): void {
-  defaultRestoredModelSessions.delete(sessionID);
-  defaultRestoredModelSessions.add(sessionID);
-  while (defaultRestoredModelSessions.size > MAX_DEFAULT_RESTORED_MODEL_SESSIONS) {
-    const oldest = defaultRestoredModelSessions.values().next().value;
-    if (oldest === undefined) break;
-    defaultRestoredModelSessions.delete(oldest);
+function hydrateSessionModelOrigins(): void {
+  sessionModelOrigins.clear();
+  const stored = initialSessionAIOrigins();
+  for (const [sid, rec] of Object.entries(stored)) {
+    if (workspace.aiBySession[sid]) {
+      sessionModelOrigins.set(sid, rec);
+    }
   }
 }
 
-export function isSessionModelInheritedFromDefault(sessionID?: string | null): boolean {
+hydrateSessionModelOrigins();
+
+export function reloadSessionAIOriginsFromStorage(): void {
+  hydrateSessionModelOrigins();
+}
+
+function setSessionModelOrigin(sessionID: string, origin: SessionModelOriginRecord): void {
+  sessionModelOrigins.delete(sessionID);
+  sessionModelOrigins.set(sessionID, origin);
+  while (sessionModelOrigins.size > MAX_TRACKED_MODEL_ORIGINS) {
+    // Only evict purely inferred (non-customized, non-active) sessions and drop
+    // their synthetic aiBySession entry at the same time so an evicted fallback
+    // or history model can never masquerade as a user-selected model.
+    let victim: string | undefined;
+    for (const [candidate, meta] of sessionModelOrigins.entries()) {
+      if (candidate === sessionID || candidate === workspace.activeSessionID) continue;
+      if (meta.hasUserCustomization) continue;
+      victim = candidate;
+      break;
+    }
+    if (victim === undefined) break;
+    sessionModelOrigins.delete(victim);
+    if (workspace.aiBySession[victim]) {
+      setWorkspace(
+        produce((state) => {
+          delete state.aiBySession[victim!];
+        })
+      );
+    }
+  }
+}
+
+export function getSessionModelOrigin(
+  sessionID?: string | null
+): SessionModelOriginRecord | undefined {
   const sid = (sessionID || "").trim();
-  return Boolean(sid && defaultRestoredModelSessions.has(sid));
+  if (!sid || !workspace.aiBySession[sid]) return undefined;
+  return sessionModelOrigins.get(sid);
+}
+
+export function isSessionModelInheritedFromDefault(sessionID?: string | null): boolean {
+  return getSessionModelOrigin(sessionID)?.source === "default";
 }
 
 export function persistSessionAI(): void {
-  writeStorageJSON(SESSION_AI_KEY, workspace.aiBySession);
+  const toPersist: Record<string, SessionAIConfig> = {};
+  const originsToPersist: Record<string, SessionModelOriginRecord> = {};
+  for (const [sid, cfg] of Object.entries(workspace.aiBySession)) {
+    if (!cfg) continue;
+    const origin = sessionModelOrigins.get(sid);
+    // Pure default-inherited fallbacks carry no user choice and must never be
+    // written to localStorage when another session triggers persistSessionAI().
+    if (origin?.source === "default" && !origin.hasUserCustomization) {
+      continue;
+    }
+    toPersist[sid] = cfg;
+    if (origin) {
+      originsToPersist[sid] = origin;
+    }
+  }
+  writeStorageJSON(SESSION_AI_KEY, toPersist);
+  if (Object.keys(originsToPersist).length > 0) {
+    writeStorageJSON(SESSION_AI_ORIGIN_KEY, originsToPersist);
+  } else {
+    removeStorageItem(SESSION_AI_ORIGIN_KEY);
+  }
 }
 
 export function sessionAIConfig(sessionID: string | null = workspace.activeSessionID): SessionAIConfig {
   return (sessionID && workspace.aiBySession[sessionID]) || workspace.defaultAI;
 }
 
-export function initializeSessionAI(sessionID: string, config = workspace.defaultAI): void {
+function initializeSessionAIEntry(
+  sessionID: string,
+  config: SessionAIConfig,
+  origin?: SessionModelOriginRecord
+): void {
   if (workspace.aiBySession[sessionID]) return;
-  defaultRestoredModelSessions.delete(sessionID);
   setWorkspace("aiBySession", sessionID, {
     ...config,
     model: config.model ? { ...config.model } : null,
     ...(config.orchestratorOverride ? { orchestratorOverride: { ...config.orchestratorOverride } } : {}),
   });
+  if (origin) {
+    setSessionModelOrigin(sessionID, origin);
+  } else {
+    sessionModelOrigins.delete(sessionID);
+  }
   persistSessionAI();
+}
+
+export function initializeSessionAI(sessionID: string, config = workspace.defaultAI): void {
+  initializeSessionAIEntry(sessionID, config);
+}
+
+interface ExtractedHistoryModel {
+  model: SelectedModel;
+  fromTurn: boolean;
+  messageID?: string;
+  timestamp: number;
+}
+
+function extractExplicitHistoryModel(
+  sessionID: string,
+  latestTurns: readonly MessageTurn[]
+): ExtractedHistoryModel | null {
+  const turnInfo = latestTurns.find(
+    (turn) => turn.info.providerID?.trim() && turn.info.modelID?.trim()
+  )?.info;
+  if (turnInfo) {
+    const messageID = (turnInfo.id || "").trim() || undefined;
+    const timestamp = Math.max(turnInfo.time?.completed || 0, turnInfo.time?.created || 0);
+    return {
+      model: { providerID: turnInfo.providerID!.trim(), modelID: turnInfo.modelID!.trim() },
+      fromTurn: true,
+      ...(messageID ? { messageID } : {}),
+      timestamp,
+    };
+  }
+  const session = findCachedSessionByID(sessionID);
+  if (session?.providerID?.trim() && session?.modelID?.trim()) {
+    return {
+      model: { providerID: session.providerID.trim(), modelID: session.modelID.trim() },
+      fromTurn: false,
+      timestamp: session.time?.updated || session.time?.created || 0,
+    };
+  }
+  return null;
+}
+
+function sameModel(a: SelectedModel | null | undefined, b: SelectedModel | null | undefined): boolean {
+  return Boolean(a && b && a.providerID === b.providerID && a.modelID === b.modelID);
+}
+
+function isNewerHistoryModel(
+  prev: SessionModelOriginRecord,
+  incoming: ExtractedHistoryModel
+): boolean {
+  const prevTs = prev.timestamp || 0;
+  if (incoming.fromTurn) {
+    if (!prev.fromTurn) {
+      return prevTs === 0 || incoming.timestamp >= prevTs;
+    }
+    if (incoming.timestamp > prevTs) return true;
+    if (incoming.timestamp < prevTs) return false;
+    return Boolean(incoming.messageID && incoming.messageID !== prev.messageID);
+  }
+  if (prev.fromTurn) {
+    return incoming.timestamp > prevTs;
+  }
+  return prevTs === 0 || incoming.timestamp >= prevTs;
+}
+
+function historyOriginRecord(
+  extracted: ExtractedHistoryModel,
+  hasUserCustomization: boolean
+): SessionModelOriginRecord {
+  return {
+    source: "history",
+    ...(hasUserCustomization ? { hasUserCustomization: true } : {}),
+    ...(extracted.fromTurn ? { fromTurn: true } : {}),
+    ...(extracted.messageID ? { messageID: extracted.messageID } : {}),
+    ...(extracted.timestamp > 0 ? { timestamp: extracted.timestamp } : {}),
+  };
 }
 
 export function restoreSessionAI(sessionID: string, turns: MessageTurn[]): void {
   const pending = pendingHistoryPatches.get(sessionID);
   const existing = workspace.aiBySession[sessionID];
-  const session = findCachedSessionByID(sessionID);
   const latest = [...turns].reverse();
-  const model = latest.find(
-    (turn) => turn.info.providerID?.trim() && turn.info.modelID?.trim()
-  )?.info;
-  const explicitModel = model
-    ? { providerID: model.providerID!.trim(), modelID: model.modelID!.trim() }
-    : session?.providerID?.trim() && session?.modelID?.trim()
-      ? { providerID: session.providerID.trim(), modelID: session.modelID.trim() }
-      : null;
+  const explicit = extractExplicitHistoryModel(sessionID, latest);
   if (existing && !pending) {
-    if (defaultRestoredModelSessions.has(sessionID) && explicitModel) {
-      defaultRestoredModelSessions.delete(sessionID);
-      setWorkspace("aiBySession", sessionID, "model", explicitModel);
-      persistSessionAI();
+    const origin = sessionModelOrigins.get(sessionID);
+    if (origin && explicit) {
+      const hasCustom = Boolean(origin.hasUserCustomization);
+      if (origin.source === "default") {
+        setSessionModelOrigin(sessionID, historyOriginRecord(explicit, hasCustom));
+        setWorkspace("aiBySession", sessionID, "model", explicit.model);
+        persistSessionAI();
+      } else if (origin.source === "history" && isNewerHistoryModel(origin, explicit)) {
+        const changed = !sameModel(existing.model, explicit.model);
+        setSessionModelOrigin(sessionID, historyOriginRecord(explicit, hasCustom));
+        if (changed) {
+          setWorkspace("aiBySession", sessionID, "model", explicit.model);
+        }
+        persistSessionAI();
+      }
     }
     return;
   }
   const agent = latest.find((turn) => turn.info.agent)?.info.agent;
   const userSelectedModel = Boolean(pending && "model" in pending);
-  const inheritedDefault = !userSelectedModel && !explicitModel;
+  const inheritedDefault = !userSelectedModel && !explicit;
   const config: SessionAIConfig = {
     ...workspace.defaultAI,
-    model: explicitModel ?? workspace.defaultAI.model,
+    model: explicit?.model ?? workspace.defaultAI.model,
     agent: agent || workspace.defaultAI.agent,
     ...pending,
   };
   if (pending) {
     pendingHistoryPatches.delete(sessionID);
-    if (inheritedDefault) markDefaultRestoredModelSession(sessionID);
-    else defaultRestoredModelSessions.delete(sessionID);
     setWorkspace("aiBySession", sessionID, config);
+    if (userSelectedModel) {
+      sessionModelOrigins.delete(sessionID);
+    } else if (inheritedDefault) {
+      setSessionModelOrigin(sessionID, { source: "default", hasUserCustomization: true });
+    } else {
+      setSessionModelOrigin(sessionID, historyOriginRecord(explicit!, true));
+    }
     persistSessionAI();
   } else {
     setWorkspace("aiBySession", sessionID, {
@@ -95,9 +249,9 @@ export function restoreSessionAI(sessionID: string, turns: MessageTurn[]): void 
       ...(config.orchestratorOverride ? { orchestratorOverride: { ...config.orchestratorOverride } } : {}),
     });
     if (inheritedDefault) {
-      markDefaultRestoredModelSession(sessionID);
+      setSessionModelOrigin(sessionID, { source: "default" });
     } else {
-      defaultRestoredModelSessions.delete(sessionID);
+      setSessionModelOrigin(sessionID, historyOriginRecord(explicit!, false));
       persistSessionAI();
     }
   }
@@ -109,9 +263,21 @@ export function updateSessionAI(patch: Partial<SessionAIConfig>, sessionID = wor
       workspace.loadingMessagesBySession[sessionID]) {
       pendingHistoryPatches.set(sessionID, { ...pendingHistoryPatches.get(sessionID), ...patch });
     }
-    initializeSessionAI(sessionID);
-    if ("model" in patch) {
-      defaultRestoredModelSessions.delete(sessionID);
+    const hadEntry = Boolean(workspace.aiBySession[sessionID]);
+    const setsModel = "model" in patch;
+    if (!hadEntry) {
+      initializeSessionAIEntry(
+        sessionID,
+        workspace.defaultAI,
+        setsModel ? undefined : { source: "default", hasUserCustomization: true }
+      );
+    } else if (setsModel) {
+      sessionModelOrigins.delete(sessionID);
+    } else {
+      const origin = sessionModelOrigins.get(sessionID);
+      if (origin && !origin.hasUserCustomization) {
+        setSessionModelOrigin(sessionID, { ...origin, hasUserCustomization: true });
+      }
     }
     setWorkspace("aiBySession", sessionID, patch);
     persistSessionAI();
@@ -157,7 +323,7 @@ export function setActiveAgent(agent: string, sessionID = workspace.activeSessio
 export function forgetPendingSessionAI(sessionID: string): void {
   if (!sessionID) return;
   pendingHistoryPatches.delete(sessionID);
-  defaultRestoredModelSessions.delete(sessionID);
+  sessionModelOrigins.delete(sessionID);
 }
 
 const OPENAI_FAST_MODEL_RE = /(?:^|[/-])(?:gpt-(?:4o|5|6|7)|o[34](?:$|[.-])|codex)/i;
@@ -260,7 +426,17 @@ export function setFastMode(enabled: boolean, sessionID = workspace.activeSessio
       else delete prev.fastMode;
       pendingHistoryPatches.set(sessionID, prev);
     }
-    initializeSessionAI(sessionID);
+    if (!workspace.aiBySession[sessionID]) {
+      initializeSessionAIEntry(sessionID, workspace.defaultAI, {
+        source: "default",
+        hasUserCustomization: true,
+      });
+    } else {
+      const origin = sessionModelOrigins.get(sessionID);
+      if (origin && !origin.hasUserCustomization) {
+        setSessionModelOrigin(sessionID, { ...origin, hasUserCustomization: true });
+      }
+    }
     setWorkspace(
       produce((state) => {
         const entry = state.aiBySession[sessionID];

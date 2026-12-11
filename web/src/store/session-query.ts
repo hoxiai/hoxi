@@ -10,7 +10,7 @@ import {
 } from "../services/api";
 import type { SessionInfo, SessionRuntime } from "../services/sse-types";
 import { AUTO_PROVIDER_ID, peekAutoModelTarget } from "./auto-models";
-import { findCachedSessionByID, indexedSession } from "./session-index";
+import { findCachedSessionByID, indexedSession, isLocalArchivePending } from "./session-index";
 import {
   AGENT_ENGINE_STORAGE_KEY,
   ORCHESTRATOR_PROVIDER_ID,
@@ -36,15 +36,19 @@ export function requestTimelineFollow(sessionID: string): void {
 
 export function isSessionArchived(session: SessionInfo): boolean {
   if (session.time?.archived && session.time.archived > 0) return true;
+  if (isLocalArchivePending(session.id)) return true;
+  const indexed = indexedSession(session.id);
+  if (indexed?.archived !== undefined) return indexed.archived;
   return workspace.archivedSessionIDs.includes(session.id);
 }
 
 export function isSessionIDArchived(sessionID?: string | null): boolean {
   const sid = (sessionID || "").trim();
   if (!sid) return false;
-  if (workspace.archivedSessionIDs.includes(sid)) return true;
+  if (isLocalArchivePending(sid)) return true;
   const indexed = indexedSession(sid);
   if (indexed?.archived !== undefined) return indexed.archived;
+  if (workspace.archivedSessionIDs.includes(sid)) return true;
   const cached = findCachedSessionByID(sid);
   return Boolean(cached?.time?.archived && cached.time.archived > 0);
 }

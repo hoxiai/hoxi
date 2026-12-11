@@ -14,6 +14,7 @@ import { canDelegateSubagentsInSession } from "./subagent-config";
 
 const MAX_TRACKED_INLINE_DRAFTS = 200;
 const MAX_TRACKED_MANUAL_CONFIRM_KEYS = 512;
+const MAX_TRACKED_EVICTED_TURNS = 256;
 
 export interface InlineSubtaskCardDraft {
   autoReport: boolean;
@@ -32,7 +33,7 @@ const editingInlineCardKeys = new Set<string>();
 const inlineDraftByKey = new Map<string, InlineSubtaskCardDraft>();
 const inlineValidationErrorByKey = new Map<string, ConvoyTaskSpecsValidationError>();
 const manualConfirmRequiredKeys = new Set<string>();
-const evictedLiveDraftSessions = new Set<string>();
+const evictedLiveDraftTurns = new Set<string>();
 const [inlineDraftRev, setInlineDraftRev] = createSignal(0);
 
 function setBoundedEntry<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
@@ -63,21 +64,56 @@ function isLivePendingInlineDraftKey(cardKey: string): boolean {
   return isLiveStreamedAssistantMessage(parsed.sid, parsed.msgID);
 }
 
+function formatEvictedTurnKey(sid: string, msgID: string): string {
+  return `${sid}\0${msgID}`;
+}
+
+function isTurnInEvictedLiveDrafts(cardKey: string, sessionID?: string | null): boolean {
+  const parsed = parseCardKeySessionAndMessage(cardKey);
+  if (!parsed) return false;
+  const sid = (sessionID || "").trim() || parsed.sid;
+  return Boolean(sid && evictedLiveDraftTurns.has(formatEvictedTurnKey(sid, parsed.msgID)));
+}
+
+function pruneNonLiveEvictionRecords(): void {
+  for (const key of Array.from(manualConfirmRequiredKeys)) {
+    if (!isLivePendingInlineDraftKey(key)) {
+      manualConfirmRequiredKeys.delete(key);
+    }
+  }
+  for (const turnKey of Array.from(evictedLiveDraftTurns)) {
+    const sep = turnKey.indexOf("\0");
+    if (sep <= 0 || !isLiveStreamedAssistantMessage(turnKey.slice(0, sep), turnKey.slice(sep + 1))) {
+      evictedLiveDraftTurns.delete(turnKey);
+    }
+  }
+}
+
 function rememberEvictedLiveDraft(victimKey: string): void {
   manualConfirmRequiredKeys.delete(victimKey);
   manualConfirmRequiredKeys.add(victimKey);
+  if (manualConfirmRequiredKeys.size > MAX_TRACKED_MANUAL_CONFIRM_KEYS) {
+    pruneNonLiveEvictionRecords();
+  }
   while (manualConfirmRequiredKeys.size > MAX_TRACKED_MANUAL_CONFIRM_KEYS) {
-    const oldest = manualConfirmRequiredKeys.values().next().value;
+    let oldest: string | undefined;
+    for (const candidate of manualConfirmRequiredKeys) {
+      if (candidate !== victimKey) {
+        oldest = candidate;
+        break;
+      }
+    }
     if (oldest === undefined) break;
     manualConfirmRequiredKeys.delete(oldest);
     const parsed = parseCardKeySessionAndMessage(oldest);
-    if (parsed?.sid) {
-      evictedLiveDraftSessions.delete(parsed.sid);
-      evictedLiveDraftSessions.add(parsed.sid);
-      while (evictedLiveDraftSessions.size > MAX_TRACKED_INLINE_DRAFTS) {
-        const oldestSid = evictedLiveDraftSessions.values().next().value;
-        if (oldestSid === undefined) break;
-        evictedLiveDraftSessions.delete(oldestSid);
+    if (parsed?.sid && parsed?.msgID && isLiveStreamedAssistantMessage(parsed.sid, parsed.msgID)) {
+      const turnKey = formatEvictedTurnKey(parsed.sid, parsed.msgID);
+      evictedLiveDraftTurns.delete(turnKey);
+      evictedLiveDraftTurns.add(turnKey);
+      while (evictedLiveDraftTurns.size > MAX_TRACKED_EVICTED_TURNS) {
+        const oldestTurn = evictedLiveDraftTurns.values().next().value;
+        if (oldestTurn === undefined) break;
+        evictedLiveDraftTurns.delete(oldestTurn);
       }
     }
   }
@@ -123,8 +159,8 @@ export function requiresManualConfirmForInlineCard(
   const clean = cardKey.trim();
   if (!clean) return false;
   if (manualConfirmRequiredKeys.has(clean)) return true;
-  const sid = (sessionID || "").trim() || parseCardKeySessionAndMessage(clean)?.sid || "";
-  return Boolean(sid && evictedLiveDraftSessions.has(sid));
+  if (inlineDraftByKey.has(clean)) return false;
+  return isTurnInEvictedLiveDrafts(clean, sessionID);
 }
 
 export function clearManualConfirmForInlineCard(cardKey: string): void {
@@ -209,7 +245,14 @@ export function updateInlineSubtaskCardDraft(
 ): void {
   const clean = cardKey.trim();
   if (!clean) return;
-  const base = inlineDraftByKey.get(clean) ?? createInitialInlineSubtaskDraft(fallbackPlan);
+  const existing = inlineDraftByKey.get(clean);
+  if (!existing && isTurnInEvictedLiveDrafts(clean)) {
+    // Re-opening a draft from a turn that overflowed manualConfirmRequiredKeys
+    // must keep manual confirmation pinned so Edit -> Done cannot bypass it.
+    manualConfirmRequiredKeys.delete(clean);
+    manualConfirmRequiredKeys.add(clean);
+  }
+  const base = existing ?? createInitialInlineSubtaskDraft(fallbackPlan);
   const next = updater(base);
   setBoundedDraftEntry(clean, next);
   if (next.editing) {
@@ -310,7 +353,12 @@ export function forgetSessionInlineConvoyDrafts(sessionID?: string | null): void
       manualConfirmRequiredKeys.delete(key);
     }
   }
-  evictedLiveDraftSessions.delete(sid);
+  const turnPrefix = `${sid}\0`;
+  for (const turnKey of Array.from(evictedLiveDraftTurns)) {
+    if (turnKey.startsWith(turnPrefix)) {
+      evictedLiveDraftTurns.delete(turnKey);
+    }
+  }
   if (changed) setInlineDraftRev((v) => v + 1);
 }
 

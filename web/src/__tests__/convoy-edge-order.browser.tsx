@@ -407,7 +407,13 @@ export async function runBrowserTest(): Promise<string[]> {
         tasks: [],
       })
     );
-    await slowPromise;
+    let staleRejected404 = false;
+    try {
+      await slowPromise;
+    } catch (err) {
+      staleRejected404 = String(err).includes("HTTP 404");
+    }
+    assertTrue(staleRejected404, "late 200 after 404 must be discarded with 404 before returning");
     assertEqual(
       getCachedConvoyPlan("plan_eo_ooo_404"),
       undefined,

@@ -52,7 +52,16 @@ export interface SessionAIConfig {
 }
 
 export const SESSION_AI_KEY = "hoxi-session-ai:v1";
+export const SESSION_AI_ORIGIN_KEY = "hoxi-session-ai-origin:v1";
 export const DEFAULT_AGENT_KEY = "hoxi-default-agent:v1";
+
+export interface SessionModelOriginRecord {
+  source: "default" | "history";
+  hasUserCustomization?: boolean;
+  fromTurn?: boolean;
+  messageID?: string;
+  timestamp?: number;
+}
 export const ORCHESTRATOR_PROVIDER_ID = "hoxi-orchestrator";
 export const ORCHESTRATOR_MODEL_ID = "default";
 
@@ -170,6 +179,28 @@ export function initialSessionAI(): Record<string, SessionAIConfig> {
       ...(c.fastMode ? { fastMode: true } : {}),
       ...(orchestratorOverride ? { orchestratorOverride } : {}),
     };
+  }
+  return out;
+}
+
+export function initialSessionAIOrigins(): Record<string, SessionModelOriginRecord> {
+  const parsed = readStorageRecord<SessionModelOriginRecord | null>(SESSION_AI_ORIGIN_KEY);
+  const out: Record<string, SessionModelOriginRecord> = {};
+  for (const [sid, raw] of Object.entries(parsed)) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.source !== "default" && raw.source !== "history") continue;
+    const rec: SessionModelOriginRecord = { source: raw.source };
+    if (raw.hasUserCustomization === true) rec.hasUserCustomization = true;
+    if (raw.source === "history") {
+      if (raw.fromTurn === true) rec.fromTurn = true;
+      if (typeof raw.messageID === "string" && raw.messageID.trim()) {
+        rec.messageID = raw.messageID.trim();
+      }
+      if (typeof raw.timestamp === "number" && Number.isFinite(raw.timestamp) && raw.timestamp > 0) {
+        rec.timestamp = raw.timestamp;
+      }
+    }
+    out[sid] = rec;
   }
   return out;
 }

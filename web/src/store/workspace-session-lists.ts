@@ -1,7 +1,13 @@
 import { batch, createSignal, untrack } from "solid-js";
 import type { SessionInfo } from "../services/sse-types";
 import { hoxiAPI } from "../services/api";
-import { filterProjectSessions, indexSessions, setCachedProjectSessions } from "./session-index";
+import {
+  captureSessionIndexSnapshotSeq,
+  filterProjectSessions,
+  indexSessions,
+  reconcileSessionArchiveSnapshot,
+  setCachedProjectSessions,
+} from "./session-index";
 import { findWorkspaceProfileByDir, isInvalidProjectPath, normalizeFolderPath } from "./workspace-folders";
 import { bootstrapProjectSessions, loadProjects } from "./workspace-projects";
 import { isSessionDeleted } from "./session-query";
@@ -55,20 +61,22 @@ export function createProjectSessionLists() {
           // new active project's sessions into the old project's cache.
           if (isCurrent()) syncActive(path);
         } else {
+          const snapshotSeq = captureSessionIndexSnapshotSeq();
           const list = await hoxiAPI.listSessions(path, projectID);
           if (!isCurrent()) return;
           const owned = filtered(Array.isArray(list) ? list : [], path, projectID);
+          const normalizedOwned = owned.map(reconcileSessionArchiveSnapshot);
           const indexedInput = owned.map((s) => (s.directory ? s : { ...s, directory: path }));
-          setCachedProjectSessions(path, owned);
+          setCachedProjectSessions(path, normalizedOwned);
           batch(() => {
-            indexSessions(indexedInput);
+            indexSessions(indexedInput, { snapshotSeq });
             for (const info of indexedInput) {
               const next = Boolean(info.awaitingReply);
               if (Boolean(workspace.awaitingReplyBySession[info.id]) !== next) {
                 setWorkspace("awaitingReplyBySession", info.id, next);
               }
             }
-            setSessions((prev) => ({ ...prev, [path]: owned }));
+            setSessions((prev) => ({ ...prev, [path]: normalizedOwned }));
           });
         }
       } catch (err) {

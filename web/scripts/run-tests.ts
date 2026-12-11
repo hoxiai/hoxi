@@ -118,6 +118,7 @@ import "../src/__tests__/session-steer.test";
 import "../src/__tests__/session-stream.test";
 import "../src/__tests__/orchestration-scope.test";
 import "../src/__tests__/orchestration-inline-guards.test";
+import "../src/__tests__/orchestration-sync-guards.test";
 
 // Guard against orphaned unit tests: every src/__tests__/*.test.{ts,tsx} file
 // must be imported above so newly added suites cannot silently go unexecuted.

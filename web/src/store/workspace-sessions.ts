@@ -61,7 +61,15 @@ import { clearSessionAutoTarget } from "./auto-models";
 import { forgetSessionTelemetry } from "./provider-telemetry";
 import { forgetPromptQueueState } from "./prompt-queue";
 import { forgetSessionRequests } from "./request-recovery";
-import { indexSession, indexSessions, sessionBelongsToProject } from "./session-index";
+import {
+  forgetSessionIndexState,
+  indexSession,
+  indexedSession,
+  indexSessions,
+  reconcileSessionArchiveSnapshot,
+  sessionBelongsToProject,
+  type IndexSessionOptions,
+} from "./session-index";
 import { bumpSessionSurfaceRevision, normalizeFolderPath } from "./workspace-folders";
 
 const sessionMessageLoads = new Map<string, Promise<void>>();
@@ -134,9 +142,19 @@ export function syncSessionFieldsInPlace(target: SessionInfo, source: SessionInf
     if (!target.time) {
       target.time = { ...source.time };
     } else {
+      const authoritativeArchived = indexedSession(target.id)?.archived;
       if (target.time.created !== source.time.created) target.time.created = source.time.created;
-      if (target.time.updated !== source.time.updated) target.time.updated = source.time.updated;
-      if (target.time.archived !== source.time.archived) {
+      if (
+        source.time.updated !== target.time.updated &&
+        !(target.time.updated > 0 && source.time.updated > 0 && source.time.updated < target.time.updated)
+      ) {
+        target.time.updated = source.time.updated;
+      }
+      if (authoritativeArchived === false) {
+        if (target.time.archived !== undefined) delete target.time.archived;
+      } else if (authoritativeArchived === true && !(source.time.archived && source.time.archived > 0)) {
+        if (!target.time.archived) target.time.archived = Date.now();
+      } else if (target.time.archived !== source.time.archived) {
         if (source.time.archived === undefined) delete target.time.archived;
         else target.time.archived = source.time.archived;
       }
@@ -189,9 +207,12 @@ export function syncSessionsAwaitingReply(list: readonly SessionInfo[] | undefin
   });
 }
 
-export function reconcileSessionsInPlace(incomingList: SessionInfo[]): void {
+export function reconcileSessionsInPlace(
+  incomingList: SessionInfo[],
+  options?: IndexSessionOptions
+): void {
   batch(() => {
-    indexSessions(incomingList);
+    indexSessions(incomingList, options);
     syncSessionsAwaitingReply(incomingList);
     setWorkspace(
       produce((state) => {
@@ -214,7 +235,7 @@ export function reconcileSessionsInPlace(incomingList: SessionInfo[]): void {
         }
         let orderOrLengthChanged = state.sessions.length !== incomingList.length + next.length;
         for (let i = 0; i < incomingList.length; i++) {
-          const incoming = incomingList[i];
+          const incoming = reconcileSessionArchiveSnapshot(incomingList[i]);
           const existing = existingById.get(incoming.id);
           const targetIdx = next.length;
           if (existing) {
@@ -258,7 +279,7 @@ export function replaceSession(info: SessionInfo) {
   // after a workspace switch. Keep global metadata without adding a foreign row.
   if (!workspace.sessions.some((s) => s.id === info.id) &&
     !sessionBelongsToProject(info, workspace.rootDir, workspace.activeProjectID)) return;
-  const rawEffective = preserveSessionTitle(info);
+  const rawEffective = reconcileSessionArchiveSnapshot(preserveSessionTitle(info));
   const effectiveInfo =
     rawEffective.revert && shouldSuppressStaleRevert(rawEffective.id)
       ? { ...rawEffective, revert: undefined }
@@ -334,7 +355,7 @@ export function indexSessionFromEvent(info: SessionInfo, eventDirectory?: string
   if (!info?.id) return;
   const directory = info.directory || eventDirectory;
   const normalized = directory ? { ...info, directory } : info;
-  indexSession(normalized);
+  indexSession(normalized, { fromEvent: true });
   syncSessionAwaitingReply(normalized);
 }
 
@@ -650,6 +671,7 @@ export function purgeSessionsFromStoreState(
     clearSubagentDrawerOverride(id);
     clearSessionGoal(id);
     forgetPendingSessionAI(id);
+    forgetSessionIndexState(id);
     forgetRunnerSession(id);
     forgetSessionDiffState(id);
     forgetSessionHistory(id);
