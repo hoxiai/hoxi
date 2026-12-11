@@ -3,12 +3,16 @@ package worktree
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+
+	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
 type txFileEntry struct {
@@ -45,6 +49,21 @@ func readGitIndexStageEntry(repoRoot, rel string) (string, error) {
 		return "", fmt.Errorf("read git index entry for %s: %w", rel, err)
 	}
 	return out, nil
+}
+
+func readGitIndexStageEntryWithIndex(repoRoot, indexPath, rel string) (string, error) {
+	if strings.TrimSpace(indexPath) == "" {
+		return readGitIndexStageEntry(repoRoot, rel)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
+	defer cancel()
+	cmd := subproc.CommandContext(ctx, "git", "-C", repoRoot, "ls-files", "--stage", "-z", "--", rel)
+	cmd.Env = gitEnvWithIndex(indexPath)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("read git index entry for %s: %w", rel, err)
+	}
+	return string(out), nil
 }
 
 func resolveGitIndexFile(repoRoot string) (string, error) {
@@ -413,13 +432,44 @@ func (tx *workingTreeTransaction) Rollback() error {
 			defer packIn.Close()
 		}
 	}
+	// Phase 1: Remove newly created paths deepest-first before restoring pre-existing
+	// entries so dir<->file replacements never collide on ENOTDIR.
+	var toRemove []txFileEntry
+	var toRestore []txFileEntry
 	for _, entry := range tx.files {
-		absPath := filepath.Join(tx.repoRoot, filepath.FromSlash(entry.rel))
 		if !entry.existed {
-			if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+			toRemove = append(toRemove, entry)
+		} else {
+			toRestore = append(toRestore, entry)
+		}
+	}
+	sort.Slice(toRemove, func(i, j int) bool {
+		return len(toRemove[i].rel) > len(toRemove[j].rel)
+	})
+	for _, entry := range toRemove {
+		absPath := filepath.Join(tx.repoRoot, filepath.FromSlash(entry.rel))
+		if info, statErr := os.Lstat(absPath); statErr == nil && info.IsDir() {
+			if err := os.RemoveAll(absPath); err != nil && !os.IsNotExist(err) {
 				errs = append(errs, fmt.Errorf("remove %s: %w", entry.rel, err))
 			}
-			pruneEmptyParents(tx.repoRoot, filepath.Dir(absPath))
+		} else if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, fmt.Errorf("remove %s: %w", entry.rel, err))
+		}
+		pruneEmptyParents(tx.repoRoot, filepath.Dir(absPath))
+	}
+	for _, dirEntry := range tx.indexEntries {
+		absPath := filepath.Join(tx.repoRoot, filepath.FromSlash(dirEntry.rel))
+		if info, statErr := os.Lstat(absPath); statErr == nil && !info.IsDir() {
+			if err := os.Remove(absPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("remove file replacing directory %s: %w", dirEntry.rel, err))
+			}
+		}
+	}
+	// Phase 2: Restore pre-existing symlinks and regular files.
+	for _, entry := range toRestore {
+		absPath := filepath.Join(tx.repoRoot, filepath.FromSlash(entry.rel))
+		if err := clearNonDirAncestors(tx.repoRoot, entry.rel); err != nil {
+			errs = append(errs, fmt.Errorf("clear non-dir ancestor for %s: %w", entry.rel, err))
 			continue
 		}
 		if entry.isSymlink {
@@ -445,6 +495,15 @@ func (tx *workingTreeTransaction) Rollback() error {
 			errs = append(errs, fmt.Errorf("restore %s: %w", entry.rel, err))
 		}
 	}
+	// Phase 3: Recreate pre-existing directories (e.g. uninitialized submodule dirs) deleted by the failed apply.
+	for _, dirEntry := range tx.indexEntries {
+		absPath := filepath.Join(tx.repoRoot, filepath.FromSlash(dirEntry.rel))
+		if _, statErr := os.Lstat(absPath); os.IsNotExist(statErr) {
+			if err := os.MkdirAll(absPath, 0o755); err != nil {
+				errs = append(errs, fmt.Errorf("restore directory %s: %w", dirEntry.rel, err))
+			}
+		}
+	}
 
 	if _, lockErr := os.Lstat(tx.indexPath + ".lock"); os.IsNotExist(lockErr) {
 		if !tx.indexExisted {
@@ -461,9 +520,41 @@ func (tx *workingTreeTransaction) Rollback() error {
 				_, _ = runGit(tx.repoRoot, "update-index", "-q", "--refresh")
 			}
 		}
+	} else if lockErr == nil {
+		errs = append(errs, fmt.Errorf("restore git index blocked by lock file: %s.lock", tx.indexPath))
+	} else {
+		errs = append(errs, fmt.Errorf("stat git index lock during rollback: %w", lockErr))
 	}
 	globalRepoDiffCache.invalidate(tx.repoRoot)
 	return errors.Join(errs...)
+}
+
+func clearNonDirAncestors(repoRoot, relSlash string) error {
+	parts := strings.Split(relSlash, "/")
+	if len(parts) <= 1 {
+		return nil
+	}
+	cur := filepath.Clean(repoRoot)
+	for _, seg := range parts[:len(parts)-1] {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			if rmErr := os.Remove(cur); rmErr != nil && !os.IsNotExist(rmErr) {
+				return rmErr
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func pruneEmptyParents(repoRoot, dir string) {

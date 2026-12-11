@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -534,11 +535,23 @@ func (c *repoStatusCache) invalidate(repoDir string) {
 	c.order = nextOrder
 }
 
-func (c *repoDiffCache) get(repoDir, diffTarget, fingerprint string) ([]worktreeFileDiff, bool) {
+func diffCacheScopeKey(relPrefix, diffTarget string, nestedPrefixes map[string]struct{}) string {
+	if len(nestedPrefixes) == 0 {
+		return relPrefix + "\x00" + diffTarget
+	}
+	list := make([]string, 0, len(nestedPrefixes))
+	for p := range nestedPrefixes {
+		list = append(list, p)
+	}
+	sort.Strings(list)
+	return relPrefix + "\x00" + diffTarget + "\x00" + strings.Join(list, "\x1f")
+}
+
+func (c *repoDiffCache) get(repoDir, diffScope, fingerprint string) ([]worktreeFileDiff, bool) {
 	if fingerprint == "" {
 		return nil, false
 	}
-	key := repoDir + "\x00" + diffTarget
+	key := filepath.Clean(repoDir) + "\x00" + diffScope
 	c.mu.RLock()
 	entry, ok := c.entries[key]
 	c.mu.RUnlock()
@@ -550,11 +563,11 @@ func (c *repoDiffCache) get(repoDir, diffTarget, fingerprint string) ([]worktree
 	return out, true
 }
 
-func (c *repoDiffCache) put(repoDir, diffTarget, fingerprint string, diffs []worktreeFileDiff) {
+func (c *repoDiffCache) put(repoDir, diffScope, fingerprint string, diffs []worktreeFileDiff) {
 	if fingerprint == "" {
 		return
 	}
-	key := repoDir + "\x00" + diffTarget
+	key := filepath.Clean(repoDir) + "\x00" + diffScope
 	cloned := make([]worktreeFileDiff, len(diffs))
 	copy(cloned, diffs)
 
@@ -575,8 +588,12 @@ func (c *repoDiffCache) put(repoDir, diffTarget, fingerprint string, diffs []wor
 }
 
 func (c *repoDiffCache) invalidate(repoDir string) {
-	globalRepoStatusCache.invalidate(repoDir)
 	invalidateDiscoveredRepos(repoDir)
+	c.invalidateEntries(repoDir)
+}
+
+func (c *repoDiffCache) invalidateEntries(repoDir string) {
+	globalRepoStatusCache.invalidate(repoDir)
 	if strings.TrimSpace(repoDir) == "" {
 		return
 	}

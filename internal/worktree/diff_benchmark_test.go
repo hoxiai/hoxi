@@ -50,7 +50,7 @@ func BenchmarkGeneratedDiffPatches(b *testing.B) {
 	b.Run("bounded-bulk-list", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			diffs := computeDiffSingleRepo(gitRepoTarget{Dir: dir}, "HEAD", "", porcelain, nil)
+			diffs := computeDiffSingleRepo(gitRepoTarget{Dir: dir}, "HEAD", diffCacheScopeKey("", "HEAD", nil), "", porcelain, nil)
 			if len(diffs) != 2 || !diffs[0].Large || diffs[0].Patch != "" {
 				b.Fatal("generated file was not deferred")
 			}

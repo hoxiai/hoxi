@@ -171,13 +171,13 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 	if err := s.store.saveSnapshot(seq, snap); err != nil {
 		cancel()
 		s.mu.Lock()
+		if s.running[taskID] == runHandle {
+			delete(s.running, taskID)
+		}
 		if latest, exists := s.tasks[taskID]; exists && latest.Status == StatusRunning && latest.ApprovedAt == now {
 			prevTask.SessionID = sid
 			s.tasks[taskID] = prevTask
 			s.indexTaskSessionLocked(taskID, latest.SessionID, sid)
-			if s.running[taskID] == runHandle {
-				delete(s.running, taskID)
-			}
 		}
 		s.mu.Unlock()
 		return TaskItem{}, err
@@ -340,6 +340,10 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 	if !ok {
 		s.mu.Unlock()
 		return TaskItem{}, ErrTaskNotFound
+	}
+	if run := s.running[taskID]; run != nil && run.finalizing && action != "cancel" {
+		s.mu.Unlock()
+		return TaskItem{}, ErrTaskBusy
 	}
 	prevTask := cloneTask(cur)
 	now := s.now().UnixMilli()
@@ -641,12 +645,13 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 	now := s.now().UnixMilli()
 	var targets []portalTarget
 	prevTasks := make(map[string]TaskItem)
+	newRevs := make(map[string]int64)
 	prevExternal := make(map[string]string)
 	hadExternal := make(map[string]bool)
 	needSave := false
 
 	for taskID := range linked {
-		if run := s.running[taskID]; (run != nil && !run.finalizing) || s.approving[taskID] {
+		if s.running[taskID] != nil || s.approving[taskID] {
 			continue
 		}
 		cur, ok := s.tasks[taskID]
@@ -670,6 +675,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 				cur.Error = ""
 				stampTaskRevision(&cur, now)
 				s.tasks[taskID] = cur
+				newRevs[taskID] = cur.Revision
 				needSave = true
 				statusChanged = true
 			}
@@ -698,6 +704,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 				cur.Error = ScrubLocalPaths(errMsg)
 				stampTaskRevision(&cur, now)
 				s.tasks[taskID] = cur
+				newRevs[taskID] = cur.Revision
 				needSave = true
 				statusChanged = true
 			}
@@ -737,6 +744,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 				}
 				stampTaskRevision(&cur, now)
 				s.tasks[taskID] = cur
+				newRevs[taskID] = cur.Revision
 				needSave = true
 				statusChanged = true
 			}
@@ -761,7 +769,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 		if err := s.store.saveSnapshot(seq, snap); err != nil {
 			s.mu.Lock()
 			for taskID, prev := range prevTasks {
-				if latest, exists := s.tasks[taskID]; exists && latest.UpdatedAt == now {
+				if latest, exists := s.tasks[taskID]; exists && latest.Revision == newRevs[taskID] {
 					s.tasks[taskID] = prev
 					if hadExternal[taskID] {
 						s.externalRuns[taskID] = prevExternal[taskID]

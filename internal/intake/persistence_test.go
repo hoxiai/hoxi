@@ -1,7 +1,11 @@
 package intake
 
 import (
+	"bytes"
 	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestIntakeTaskStaysRunningUntilSnapshotPersistedAndCloseDrains(t *testing.T) {
@@ -413,4 +418,127 @@ func TestIntakeCompletionSnapshotFailureRetriesAndSurfacesPersistentError(t *tes
 			t.Fatalf("expected disk succeeded after restart, got %+v", disk)
 		}
 	})
+}
+
+func TestIntakeFinalizingBlocksSessionEventAndStatusMutations(t *testing.T) {
+	tmp := t.TempDir()
+	proj := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(tmp, "intake.json")
+	att := newFakeAttachments()
+	sess := &fakeSessions{}
+	svc := NewService(storePath, att, sess, nil)
+	defer svc.Close()
+
+	pub, err := svc.CreateLink(CreateLinkInput{Directory: proj, Label: "QA-Finalizing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := svc.AuthorizePortalToken(strings.TrimPrefix(pub.PortalPath, "/qa/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := svc.SubmitPortalTask(link, SubmitTaskInput{
+		Title:       "终态落盘期间防护",
+		Description: "验证 finalizing 期间忽略 SessionEventBusy 且拒绝状态改写",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var writes atomic.Int32
+	saveEntered := make(chan struct{})
+	releaseSave := make(chan struct{})
+	var enterOnce sync.Once
+	svc.store.writeHook = func() error {
+		if writes.Add(1) == 2 {
+			enterOnce.Do(func() { close(saveEntered) })
+			<-releaseSave
+		}
+		return nil
+	}
+
+	approved, err := svc.ApproveAndRun(t.Context(), ApproveTaskInput{TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-saveEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for finalizing saveSnapshot")
+	}
+
+	// SessionEventBusy during finalizing must not overwrite StatusSucceeded back to running.
+	svc.HandleSessionEvent(SessionEvent{SessionID: approved.SessionID, Kind: SessionEventBusy})
+	if _, err := svc.UpdateTaskStatus(UpdateTaskStatusInput{TaskID: task.ID, Status: "resolved"}); !errors.Is(err, ErrTaskBusy) {
+		t.Fatalf("expected ErrTaskBusy from UpdateTaskStatus during finalizing, got %v", err)
+	}
+	if _, err := svc.SubmitPortalFeedback(link, PortalFeedbackInput{TaskID: task.ID, Action: "pass"}); !errors.Is(err, ErrTaskBusy) {
+		t.Fatalf("expected ErrTaskBusy from status-changing SubmitPortalFeedback during finalizing, got %v", err)
+	}
+
+	close(releaseSave)
+	svc.Close()
+
+	reloaded := NewService(storePath, att, sess, nil)
+	defer reloaded.Close()
+	items := reloaded.ListDesktopTasks(proj)
+	if len(items) != 1 || items[0].Status != StatusSucceeded {
+		t.Fatalf("expected persisted StatusSucceeded after finalizing guards, got %+v", items)
+	}
+}
+
+func TestIntakeUTF8LabelTruncationAndUploadBodyLimit(t *testing.T) {
+	tmp := t.TempDir()
+	proj := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	att := newFakeAttachments()
+	svc := NewService(filepath.Join(tmp, "intake.json"), att, nil, nil)
+	defer svc.Close()
+
+	longCJK := strings.Repeat("测", 80)
+	pub, err := svc.CreateLink(CreateLinkInput{Directory: proj, Label: longCJK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(pub.Label) || utf8.RuneCountInString(pub.Label) != 64 {
+		t.Fatalf("CreateLink truncated CJK label badly: valid=%v runes=%d label=%q", utf8.ValidString(pub.Label), utf8.RuneCountInString(pub.Label), pub.Label)
+	}
+	updated, err := svc.UpdateLink(UpdateLinkInput{ID: pub.ID, Label: &longCJK})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(updated.Label) || utf8.RuneCountInString(updated.Label) != 64 {
+		t.Fatalf("UpdateLink truncated CJK label badly: valid=%v runes=%d", utf8.ValidString(updated.Label), utf8.RuneCountInString(updated.Label))
+	}
+
+	// Build a multipart body exceeding MaxBytesReader (maxBytes + 2 MiB).
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", "oversize.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte("A"), 1<<20)
+	for i := 0; i < 18; i++ {
+		if _, err := fw.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = mw.Close()
+
+	tok := strings.TrimPrefix(pub.PortalPath, "/qa/")
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/hoxi/intake/portal/attachments?token="+tok, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized portal upload, got %d (%s)", rec.Code, rec.Body.String())
+	}
 }

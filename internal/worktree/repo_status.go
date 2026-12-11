@@ -366,7 +366,7 @@ func computeStatusSingleRepo(
 	if summary.valid {
 		globalRepoStatusCache.put(repo.Dir, diffTarget, fingerprint, summary)
 		if changedFiles == 0 && additions == 0 && deletions == 0 && diffTarget == "HEAD" {
-			globalRepoDiffCache.put(repo.Dir, diffTarget, fingerprint, []worktreeFileDiff{})
+			globalRepoDiffCache.put(repo.Dir, diffCacheScopeKey(repo.RelPrefix, diffTarget, nil), fingerprint, []worktreeFileDiff{})
 		}
 	}
 	return summary

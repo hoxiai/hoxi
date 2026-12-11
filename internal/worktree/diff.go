@@ -64,6 +64,7 @@ func registerActiveSubRepo(baseDir, subRepoDir string) {
 	}
 	relSlash := filepath.ToSlash(rel)
 
+	added := false
 	discoveredReposMu.Lock()
 	byRoot := activeSubReposByRoot[baseDir]
 	if byRoot == nil {
@@ -76,8 +77,12 @@ func registerActiveSubRepo(baseDir, subRepoDir string) {
 			RelPrefix: relSlash,
 		}
 		delete(discoveredReposCache, baseDir)
+		added = true
 	}
 	discoveredReposMu.Unlock()
+	if added {
+		globalRepoDiffCache.invalidateEntries(baseDir)
+	}
 }
 
 func activeSubReposForRoot(baseDir string) []gitRepoTarget {
@@ -342,25 +347,26 @@ func parsePatchHeaderFile(chunk string) string {
 
 func diffSingleRepo(repo gitRepoTarget, diffTarget string, nestedPrefixes map[string]struct{}) []worktreeFileDiff {
 	fingerprint, _, porcelainZ, _ := computeRepoStateFingerprintWithPorcelain(repo.Dir, diffTarget)
-	if cached, hit := globalRepoDiffCache.get(repo.Dir, diffTarget, fingerprint); hit {
+	cacheScope := diffCacheScopeKey(repo.RelPrefix, diffTarget, nestedPrefixes)
+	if cached, hit := globalRepoDiffCache.get(repo.Dir, cacheScope, fingerprint); hit {
 		return cached
 	}
 	if st, stHit := globalRepoStatusCache.get(repo.Dir, diffTarget, fingerprint); stHit &&
 		st.changedFiles == 0 && st.additions == 0 && st.deletions == 0 && diffTarget == "HEAD" {
 		empty := []worktreeFileDiff{}
-		globalRepoDiffCache.put(repo.Dir, diffTarget, fingerprint, empty)
+		globalRepoDiffCache.put(repo.Dir, cacheScope, fingerprint, empty)
 		return empty
 	}
-	flightKey := filepath.Clean(repo.Dir) + "\x00" + repo.RelPrefix + "\x00" + diffTarget + "\x00" + fingerprint
+	flightKey := filepath.Clean(repo.Dir) + "\x00" + cacheScope + "\x00" + fingerprint
 	return diffFlightGroup.do(flightKey, func() []worktreeFileDiff {
-		if cached, hit := globalRepoDiffCache.get(repo.Dir, diffTarget, fingerprint); hit {
+		if cached, hit := globalRepoDiffCache.get(repo.Dir, cacheScope, fingerprint); hit {
 			return cached
 		}
-		return computeDiffSingleRepo(repo, diffTarget, fingerprint, porcelainZ, nestedPrefixes)
+		return computeDiffSingleRepo(repo, diffTarget, cacheScope, fingerprint, porcelainZ, nestedPrefixes)
 	})
 }
 
-func computeDiffSingleRepo(repo gitRepoTarget, diffTarget, fingerprint, porcelainZ string, nestedPrefixes map[string]struct{}) []worktreeFileDiff {
+func computeDiffSingleRepo(repo gitRepoTarget, diffTarget, cacheScope, fingerprint, porcelainZ string, nestedPrefixes map[string]struct{}) []worktreeFileDiff {
 	var repoBranch, repoDir string
 	if repo.RelPrefix != "" || repo.External {
 		repoBranch = resolveGitBranchFast(repo.Dir)
@@ -593,7 +599,7 @@ func computeDiffSingleRepo(repo gitRepoTarget, diffTarget, fingerprint, porcelai
 		})
 	}
 
-	globalRepoDiffCache.put(repo.Dir, diffTarget, fingerprint, results)
+	globalRepoDiffCache.put(repo.Dir, cacheScope, fingerprint, results)
 	return results
 }
 

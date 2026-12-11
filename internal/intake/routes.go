@@ -221,6 +221,10 @@ func (s *Service) handleUpdateTaskStatus(w http.ResponseWriter, r *http.Request)
 			writeJSONError(w, http.StatusNotFound, err.Error())
 			return
 		}
+		if errors.Is(err, ErrTaskBusy) {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -277,6 +281,8 @@ func (s *Service) ServePortalHTTP(w http.ResponseWriter, r *http.Request) {
 			status := http.StatusBadRequest
 			if errors.Is(fErr, ErrTaskNotFound) {
 				status = http.StatusNotFound
+			} else if errors.Is(fErr, ErrTaskBusy) {
+				status = http.StatusConflict
 			}
 			writeJSONError(w, status, fErr.Error())
 			return
@@ -307,10 +313,21 @@ func (s *Service) handlePortalUpload(w http.ResponseWriter, r *http.Request, lin
 	if s.attachments != nil && s.attachments.MaxBytes() > 0 {
 		maxBytes = s.attachments.MaxBytes()
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(maxBytes)+(2<<20))
 	if err := r.ParseMultipartForm(int64(maxBytes) + (1 << 20)); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "upload payload exceeds maximum allowed size")
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, "invalid multipart upload")
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "file field is required")
@@ -367,6 +384,9 @@ func (s *Service) handlePortalSSE(w http.ResponseWriter, r *http.Request, link L
 		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	ch, unsub := s.SubscribePortal(link.ID)
+	defer unsub()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("Connection", "keep-alive")
@@ -375,9 +395,6 @@ func (s *Service) handlePortalSSE(w http.ResponseWriter, r *http.Request, link L
 		return
 	}
 	flusher.Flush()
-
-	ch, unsub := s.SubscribePortal(link.ID)
-	defer unsub()
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()

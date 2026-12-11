@@ -16,9 +16,18 @@ import (
 // changes cleanly; the target directory is left as it was.
 var ErrMergeConflict = errors.New("merge conflict")
 
+type gitlinkPatchOp struct {
+	relPath string
+	oldMode string
+	newMode string
+	newSHA  string
+}
+
 type preparedMergeSource struct {
 	srcDir         string
+	diffBase       string
 	patch          string
+	hasGitlinks    bool
 	untrackedFiles []PortableUntrackedFile
 }
 
@@ -38,22 +47,38 @@ func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMer
 				diffBase = strings.TrimSpace(mb)
 			}
 		}
-		diffNames, err := runGitRaw(src, "diff", "--name-only", "--no-renames", "-z", diffBase)
+		rawDiff, err := runGitRaw(src, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", diffBase)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
 		}
-		if len(diffNames) >= maxGitCommandOutputBytes {
+		if len(rawDiff) >= maxGitCommandOutputBytes {
 			return nil, nil, fmt.Errorf("read changes in %s: tracked path list exceeds merge budget", src)
 		}
-		if diffNames != "" {
-			paths = append(paths, strings.Split(diffNames, "\x00")...)
+		hasGitlinks := false
+		if rawDiff != "" {
+			records := strings.Split(rawDiff, "\x00")
+			for i := 0; i+1 < len(records); i += 2 {
+				metaLine := strings.TrimPrefix(records[i], ":")
+				relPath := records[i+1]
+				if metaLine == "" || relPath == "" {
+					continue
+				}
+				paths = append(paths, relPath)
+				fields := strings.Fields(metaLine)
+				if len(fields) >= 5 && (fields[0] == "160000" || fields[1] == "160000") {
+					hasGitlinks = true
+				}
+			}
 		}
-		patch, err := runGitRaw(src, "diff", "--binary", "--full-index", diffBase)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
-		}
-		if len(patch) >= maxGitCommandOutputBytes {
-			return nil, nil, fmt.Errorf("read changes in %s: tracked patch exceeds merge budget", src)
+		patch := ""
+		if !hasGitlinks {
+			patch, err = runGitRaw(src, "diff", "--binary", "--full-index", diffBase)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read changes in %s: %w", src, err)
+			}
+			if len(patch) >= maxGitCommandOutputBytes {
+				return nil, nil, fmt.Errorf("read changes in %s: tracked patch exceeds merge budget", src)
+			}
 		}
 		untracked, err := captureMergeUntrackedFiles(src)
 		if err != nil {
@@ -64,7 +89,9 @@ func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMer
 		}
 		sources = append(sources, preparedMergeSource{
 			srcDir:         src,
+			diffBase:       diffBase,
 			patch:          patch,
+			hasGitlinks:    hasGitlinks,
 			untrackedFiles: untracked,
 		})
 	}
@@ -113,10 +140,63 @@ func MergeWorkingState(dstDir string, srcDirs ...string) error {
 	return nil
 }
 
+func propagateGitlinkOps(dstDir string, ops []gitlinkPatchOp) error {
+	for _, op := range ops {
+		var idxErr error
+		if op.newMode == "160000" {
+			_, idxErr = runGit(dstDir, "update-index", "--add", "--cacheinfo", fmt.Sprintf("160000,%s,%s", op.newSHA, op.relPath))
+		} else if op.oldMode == "160000" && op.newMode == "000000" {
+			_, idxErr = runGit(dstDir, "update-index", "--force-remove", "--", op.relPath)
+		}
+		if idxErr != nil {
+			return fmt.Errorf("update submodule gitlink %s: %w", op.relPath, idxErr)
+		}
+	}
+	return nil
+}
+
 func applyPreparedMergeSource(src preparedMergeSource, dstDir, dstRoot, scratchIndex string) error {
-	if strings.TrimSpace(src.patch) != "" {
-		if err := applyThreeWayWithIndex(dstDir, scratchIndex, src.patch); err != nil {
+	patch := src.patch
+	var excludeFromStage []string
+	var gitlinks []gitlinkPatchOp
+	if src.hasGitlinks {
+		var touched []string
+		var skippedSubmodules []string
+		var err error
+		touched, gitlinks, skippedSubmodules, err = planWorktreePatchPathsWithIndex(dstDir, scratchIndex, src.srcDir, src.diffBase)
+		if err != nil {
 			return fmt.Errorf("%w: %s: %v", ErrMergeConflict, filepath.Base(src.srcDir), err)
+		}
+		for _, op := range gitlinks {
+			excludeFromStage = append(excludeFromStage, op.relPath)
+		}
+		excludeFromStage = append(excludeFromStage, skippedSubmodules...)
+		if len(touched) > 0 {
+			diffArgs := []string{"diff", "--binary", "--full-index", "--no-renames", src.diffBase}
+			if len(skippedSubmodules) > 0 {
+				diffArgs = append(diffArgs, "--", ".")
+				for _, sub := range skippedSubmodules {
+					diffArgs = append(diffArgs, ":(exclude,literal)"+sub)
+				}
+			}
+			generated, genErr := runGitRaw(src.srcDir, diffArgs...)
+			if genErr != nil {
+				return fmt.Errorf("read changes in %s: %w", src.srcDir, genErr)
+			}
+			if len(generated) >= maxGitCommandOutputBytes {
+				return fmt.Errorf("read changes in %s: tracked patch exceeds merge budget", src.srcDir)
+			}
+			patch = generated
+		}
+	}
+	if strings.TrimSpace(patch) != "" {
+		if err := applyThreeWayWithIndex(dstDir, scratchIndex, patch, excludeFromStage); err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrMergeConflict, filepath.Base(src.srcDir), err)
+		}
+	}
+	if len(gitlinks) > 0 {
+		if err := propagateGitlinkOps(dstDir, gitlinks); err != nil {
+			return err
 		}
 	}
 	for _, file := range src.untrackedFiles {
@@ -151,11 +231,21 @@ func gitEnvWithIndex(indexPath string) []string {
 
 // applyThreeWayWithIndex applies patch with --3way --index against an isolated
 // temporary GIT_INDEX_FILE so the real staging area of dir is never modified.
-func applyThreeWayWithIndex(dir, scratchIndex, patch string) error {
+// excludeFromStage omits submodule gitlink paths from `git add -u` so stale
+// submodule working checkouts do not clobber gitlink commits recorded in the
+// scratch index.
+func applyThreeWayWithIndex(dir, scratchIndex, patch string, excludeFromStage []string) error {
 	env := gitEnvWithIndex(scratchIndex)
 	addCtx, addCancel := context.WithTimeout(context.Background(), gitCommandTimeout)
 	defer addCancel()
-	addCmd := subproc.CommandContext(addCtx, "git", "-C", dir, "add", "-u")
+	addArgs := []string{"-C", dir, "add", "-u"}
+	if len(excludeFromStage) > 0 {
+		addArgs = append(addArgs, "--", ".")
+		for _, rel := range excludeFromStage {
+			addArgs = append(addArgs, ":(exclude,literal)"+rel)
+		}
+	}
+	addCmd := subproc.CommandContext(addCtx, "git", addArgs...)
 	addCmd.Env = env
 	if output, err := addCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
@@ -344,12 +434,17 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 	}
 
 	// Default mode: "patch" — applies changes cleanly onto main workspace without polluting commit history
+	if idxPath, idxErr := resolveGitIndexFile(m.rootDir); idxErr == nil {
+		if _, lockErr := os.Lstat(idxPath + ".lock"); lockErr == nil {
+			return fmt.Errorf("%w: git index.lock already exists in %s", ErrMergeConflict, m.rootDir)
+		}
+	}
 	base, err := runGit(m.rootDir, "merge-base", "HEAD", meta.Branch)
 	if err != nil || strings.TrimSpace(base) == "" {
 		return fmt.Errorf("resolve apply base: %v", err)
 	}
 	baseRef := strings.TrimSpace(base)
-	touchedPaths, skippedSubmodules, err := planWorktreePatchPaths(m.rootDir, meta.Directory, baseRef)
+	touchedPaths, gitlinkOps, skippedSubmodules, err := planWorktreePatchPathsWithIndex(m.rootDir, "", meta.Directory, baseRef+"..HEAD")
 	if err != nil {
 		return fmt.Errorf("list worktree patch paths: %w", err)
 	}
@@ -360,7 +455,7 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 		return nil
 	}
 
-	diffArgs := []string{"diff", "--binary", "--no-renames", baseRef + "..HEAD"}
+	diffArgs := []string{"diff", "--binary", "--full-index", "--no-renames", baseRef + "..HEAD"}
 	if len(skippedSubmodules) > 0 {
 		diffArgs = append(diffArgs, "--", ".")
 		for _, sub := range skippedSubmodules {
@@ -370,6 +465,9 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 	diffPatch, err := runGitRaw(meta.Directory, diffArgs...)
 	if err != nil {
 		return fmt.Errorf("generate worktree patch: %w", err)
+	}
+	if len(diffPatch) >= maxGitCommandOutputBytes {
+		return fmt.Errorf("generate worktree patch: diff exceeds %d-byte budget", maxGitCommandOutputBytes)
 	}
 	if strings.TrimSpace(diffPatch) == "" {
 		if requireChanges {
@@ -384,17 +482,30 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 	}
 	defer tx.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
-	defer cancel()
-	cmd := subproc.CommandContext(ctx, "git", "-C", m.rootDir, "apply", "--3way", "-")
-	cmd.Env = nonInteractiveGitEnv()
-	cmd.Stdin = strings.NewReader(diffPatch)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		if restoreErr := tx.Rollback(); restoreErr != nil {
-			return fmt.Errorf("%w: git apply --3way failed: %s (restore failed: %v)", ErrMergeConflict, strings.TrimSpace(string(out)), restoreErr)
+	scratchIndex := filepath.Join(tx.tmpDir, "patch.index")
+	if tx.indexExisted {
+		if err := copyFileExact(tx.indexBackupPath, scratchIndex, 0o600); err != nil {
+			return fmt.Errorf("prepare scratch patch index: %w", err)
 		}
-		return fmt.Errorf("%w: git apply --3way failed: %s", ErrMergeConflict, strings.TrimSpace(string(out)))
+	}
+	excludeFromStage := make([]string, 0, len(gitlinkOps)+len(skippedSubmodules))
+	for _, op := range gitlinkOps {
+		excludeFromStage = append(excludeFromStage, op.relPath)
+	}
+	excludeFromStage = append(excludeFromStage, skippedSubmodules...)
+	if err := applyThreeWayWithIndex(m.rootDir, scratchIndex, diffPatch, excludeFromStage); err != nil {
+		if restoreErr := tx.Rollback(); restoreErr != nil {
+			return fmt.Errorf("%w: git apply --3way failed: %v (restore failed: %v)", ErrMergeConflict, err, restoreErr)
+		}
+		return fmt.Errorf("%w: git apply --3way failed: %v", ErrMergeConflict, err)
+	}
+	// Propagate explicit submodule gitlink pointer updates to the target repo's
+	// real index without staging regular file modifications.
+	if err := propagateGitlinkOps(m.rootDir, gitlinkOps); err != nil {
+		if restoreErr := tx.Rollback(); restoreErr != nil {
+			return fmt.Errorf("%v (restore failed: %v)", err, restoreErr)
+		}
+		return err
 	}
 	if requireChanges {
 		changed, cmpErr := tx.hasFileChanges()
@@ -414,18 +525,21 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 	return nil
 }
 
-// planWorktreePatchPaths inspects raw diff metadata for baseRef..HEAD in srcDir
-// and filters out gitlink (160000 submodule) entries whose target index already
-// matches the source commit (or where both sides already removed the submodule).
-// Git's `apply --3way` cannot 3-way merge gitlinks and fails with a false
-// conflict when target and source already point to the same submodule commit.
-func planWorktreePatchPaths(dstRoot, srcDir, baseRef string) (touched []string, skippedSubmodules []string, err error) {
-	rawDiff, err := runGitRaw(srcDir, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", baseRef+"..HEAD")
+// planWorktreePatchPathsWithIndex inspects raw diff metadata for diffSpec in
+// srcDir and filters out gitlink (160000 submodule) entries whose target index
+// already matches the source commit (or where both sides already removed the
+// submodule). Git's `apply --3way` cannot 3-way merge gitlinks and fails with a
+// false conflict when target and source already point to the same commit.
+func planWorktreePatchPathsWithIndex(dstRoot, indexPath, srcDir, diffSpec string) (touched []string, gitlinks []gitlinkPatchOp, skippedSubmodules []string, err error) {
+	rawDiff, err := runGitRaw(srcDir, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", diffSpec)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if len(rawDiff) >= maxGitCommandOutputBytes {
+		return nil, nil, nil, fmt.Errorf("tracked path list exceeds %d-byte budget", maxGitCommandOutputBytes)
 	}
 	if rawDiff == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	records := strings.Split(rawDiff, "\x00")
 	for i := 0; i+1 < len(records); i += 2 {
@@ -441,31 +555,33 @@ func planWorktreePatchPaths(dstRoot, srcDir, baseRef string) (touched []string, 
 		}
 		oldMode, newMode, newSHA := fields[0], fields[1], fields[3]
 		if (oldMode == "160000" || oldMode == "000000") && newMode == "160000" {
-			matched, idxErr := targetIndexHasExactGitlink(dstRoot, relPath, newSHA)
+			matched, idxErr := targetIndexHasExactGitlink(dstRoot, indexPath, relPath, newSHA)
 			if idxErr != nil {
-				return nil, nil, idxErr
+				return nil, nil, nil, idxErr
 			}
 			if matched {
 				skippedSubmodules = append(skippedSubmodules, relPath)
 				continue
 			}
+			gitlinks = append(gitlinks, gitlinkPatchOp{relPath: relPath, oldMode: oldMode, newMode: newMode, newSHA: newSHA})
 		} else if oldMode == "160000" && newMode == "000000" {
-			stageEntry, idxErr := readGitIndexStageEntry(dstRoot, relPath)
+			stageEntry, idxErr := readGitIndexStageEntryWithIndex(dstRoot, indexPath, relPath)
 			if idxErr != nil {
-				return nil, nil, idxErr
+				return nil, nil, nil, idxErr
 			}
 			if stageEntry == "" {
 				skippedSubmodules = append(skippedSubmodules, relPath)
 				continue
 			}
+			gitlinks = append(gitlinks, gitlinkPatchOp{relPath: relPath, oldMode: oldMode, newMode: newMode, newSHA: newSHA})
 		}
 		touched = append(touched, relPath)
 	}
-	return touched, skippedSubmodules, nil
+	return touched, gitlinks, skippedSubmodules, nil
 }
 
-func targetIndexHasExactGitlink(repoRoot, rel, wantSHA string) (bool, error) {
-	out, err := readGitIndexStageEntry(repoRoot, rel)
+func targetIndexHasExactGitlink(repoRoot, indexPath, rel, wantSHA string) (bool, error) {
+	out, err := readGitIndexStageEntryWithIndex(repoRoot, indexPath, rel)
 	if err != nil {
 		return false, err
 	}

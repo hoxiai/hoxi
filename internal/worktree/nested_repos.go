@@ -40,8 +40,28 @@ func PathBelongsToNestedGitRepo(rootDir, targetPath string) bool {
 		if rel2, abs2, ok2 := resolveTargetWithinRoot(cleanRoot, resolvedRoot, rootInfo, evalTarget); ok2 {
 			return targetHitsNestedRepo(cleanRoot, resolvedRoot, rootInfo, submodules, rel2, abs2)
 		}
+		// Symlink inside rootDir pointing to an external Git repository: parent
+		// `git worktree add` copies the symlink, so parallel tasks would mutate
+		// the same external repository without isolation.
+		if pathHasAncestorGitMarker(evalTarget) {
+			return true
+		}
 	}
 	return false
+}
+
+func pathHasAncestorGitMarker(target string) bool {
+	cur := filepath.Clean(target)
+	for {
+		if hasGitMarker(cur) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
 }
 
 func resolveTargetWithinRoot(cleanRoot, resolvedRoot string, rootInfo os.FileInfo, rawTarget string) (string, string, bool) {

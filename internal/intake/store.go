@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -257,4 +258,71 @@ func toDesktopTask(t TaskItem) TaskItem {
 		out.Comments[i].Attachments = desktopAttachments(out.Comments[i].Attachments)
 	}
 	return out
+}
+
+func (s *Service) pruneCompletedTasksLocked(directory string) ([]TaskItem, map[string]string, map[string]int64, []string) {
+	var dirTasks []TaskItem
+	for _, t := range s.tasks {
+		if t.Directory == directory {
+			dirTasks = append(dirTasks, t)
+		}
+	}
+	if len(dirTasks) <= MaxTasksPerProject {
+		return nil, nil, nil, nil
+	}
+	sort.Slice(dirTasks, func(i, j int) bool { return dirTasks[i].UpdatedAt < dirTasks[j].UpdatedAt })
+	excess := len(dirTasks) - MaxTasksPerProject
+	prunedCandidates := make(map[string]bool)
+	prunedSessionless := make(map[string]bool)
+	var prunedTasks []TaskItem
+	for _, t := range dirTasks {
+		if excess <= 0 {
+			break
+		}
+		if t.Status == StatusResolved || t.Status == StatusRejected {
+			hasSession := strings.TrimSpace(t.SessionID) != ""
+			for _, a := range t.Attachments {
+				prunedCandidates[a.ID] = true
+				if !hasSession {
+					prunedSessionless[a.ID] = true
+				}
+			}
+			for _, c := range t.Comments {
+				for _, a := range c.Attachments {
+					prunedCandidates[a.ID] = true
+					if !hasSession {
+						prunedSessionless[a.ID] = true
+					}
+				}
+			}
+			prunedTasks = append(prunedTasks, cloneTask(t))
+			s.indexTaskSessionLocked(t.ID, t.SessionID, "")
+			s.cleanupTaskRuntimeLocked(t.ID)
+			delete(s.tasks, t.ID)
+			excess--
+		}
+	}
+	if len(prunedCandidates) == 0 {
+		return prunedTasks, nil, nil, nil
+	}
+	referenced, sessionBacked := s.referencedAttachmentIDsLocked()
+	var blobsToDelete []string
+	prunedAttLinks := make(map[string]string)
+	prunedAttTimes := make(map[string]int64)
+	for attID := range prunedCandidates {
+		if !referenced[attID] {
+			if lID, ok := s.attachmentLink[attID]; ok {
+				prunedAttLinks[attID] = lID
+			}
+			if ts, ok := s.attachmentUploadedAt[attID]; ok {
+				prunedAttTimes[attID] = ts
+			}
+			delete(s.attachmentLink, attID)
+			delete(s.attachmentUploadedAt, attID)
+			if prunedSessionless[attID] && !sessionBacked[attID] {
+				blobsToDelete = append(blobsToDelete, attID)
+			}
+		}
+	}
+	return prunedTasks, prunedAttLinks, prunedAttTimes, blobsToDelete
 }

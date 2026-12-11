@@ -250,9 +250,7 @@ func (s *Service) CreateLink(in CreateLinkInput) (PublicLink, error) {
 	if label == "" {
 		label = "兼职测试"
 	}
-	if len(label) > 64 {
-		label = label[:64]
-	}
+	label = truncateRunes(label, 64)
 	projName := strings.TrimSpace(in.ProjectName)
 	if projName == "" {
 		projName = filepath.Base(dir)
@@ -348,14 +346,15 @@ func (s *Service) UpdateLink(in UpdateLinkInput) (PublicLink, error) {
 		if label == "" {
 			label = "兼职测试"
 		}
-		if len(label) > 64 {
-			label = label[:64]
-		}
+		label = truncateRunes(label, 64)
 		cur.Label = label
 	}
 	cur.ReadOnlyPaths = readOnlyPaths
 	cur.WritablePaths = writablePaths
 	cur.UpdatedAt = s.now().UnixMilli()
+	if cur.UpdatedAt <= prev.UpdatedAt {
+		cur.UpdatedAt = prev.UpdatedAt + 1
+	}
 	s.links[id] = cur
 	pub := s.toPublicLink(cur)
 	seq, snap := s.snapshotLocked()
@@ -439,4 +438,15 @@ func (s *Service) DeleteLink(id string) error {
 	s.deleteAttachmentBlobs(orphanIDs)
 	s.notifyLinksChanged()
 	return nil
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max])
 }

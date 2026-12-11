@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -590,13 +589,23 @@ func (s *Service) SubmitPortalTask(link Link, in SubmitTaskInput) (PortalTask, e
 		Revision:  1,
 	}
 	s.tasks[item.ID] = item
-	prunedBlobs := s.pruneCompletedTasksLocked(link.Directory)
+	prunedTasks, prunedAttLinks, prunedAttTimes, prunedBlobs := s.pruneCompletedTasksLocked(link.Directory)
 	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
 
 	if err := s.store.saveSnapshot(seq, snap); err != nil {
 		s.mu.Lock()
 		delete(s.tasks, item.ID)
+		for _, pt := range prunedTasks {
+			s.tasks[pt.ID] = pt
+			s.indexTaskSessionLocked(pt.ID, "", pt.SessionID)
+		}
+		for attID, lID := range prunedAttLinks {
+			s.attachmentLink[attID] = lID
+		}
+		for attID, ts := range prunedAttTimes {
+			s.attachmentUploadedAt[attID] = ts
+		}
 		s.mu.Unlock()
 		return PortalTask{}, err
 	}
@@ -604,63 +613,6 @@ func (s *Service) SubmitPortalTask(link Link, in SubmitTaskInput) (PortalTask, e
 	s.broadcastPortal(link.ID, SanitizedStreamEvent{Type: "task.updated", TaskID: item.ID})
 	s.notifyTasksChanged(item.Directory, item.ID)
 	return toPortalTask(item, link.Token), nil
-}
-
-func (s *Service) pruneCompletedTasksLocked(directory string) []string {
-	var dirTasks []TaskItem
-	for _, t := range s.tasks {
-		if t.Directory == directory {
-			dirTasks = append(dirTasks, t)
-		}
-	}
-	if len(dirTasks) <= MaxTasksPerProject {
-		return nil
-	}
-	sort.Slice(dirTasks, func(i, j int) bool { return dirTasks[i].UpdatedAt < dirTasks[j].UpdatedAt })
-	excess := len(dirTasks) - MaxTasksPerProject
-	prunedCandidates := make(map[string]bool)
-	prunedSessionless := make(map[string]bool)
-	for _, t := range dirTasks {
-		if excess <= 0 {
-			break
-		}
-		if t.Status == StatusResolved || t.Status == StatusRejected {
-			hasSession := strings.TrimSpace(t.SessionID) != ""
-			for _, a := range t.Attachments {
-				prunedCandidates[a.ID] = true
-				if !hasSession {
-					prunedSessionless[a.ID] = true
-				}
-			}
-			for _, c := range t.Comments {
-				for _, a := range c.Attachments {
-					prunedCandidates[a.ID] = true
-					if !hasSession {
-						prunedSessionless[a.ID] = true
-					}
-				}
-			}
-			s.indexTaskSessionLocked(t.ID, t.SessionID, "")
-			s.cleanupTaskRuntimeLocked(t.ID)
-			delete(s.tasks, t.ID)
-			excess--
-		}
-	}
-	if len(prunedCandidates) == 0 {
-		return nil
-	}
-	referenced, sessionBacked := s.referencedAttachmentIDsLocked()
-	var blobsToDelete []string
-	for attID := range prunedCandidates {
-		if !referenced[attID] {
-			delete(s.attachmentLink, attID)
-			delete(s.attachmentUploadedAt, attID)
-			if prunedSessionless[attID] && !sessionBacked[attID] {
-				blobsToDelete = append(blobsToDelete, attID)
-			}
-		}
-	}
-	return blobsToDelete
 }
 
 // SubmitPortalFeedback records tester pass / reopen / comment without auto-starting execution.
@@ -687,6 +639,10 @@ func (s *Service) SubmitPortalFeedback(link Link, in PortalFeedbackInput) (Porta
 	if !ok || item.LinkID != link.ID {
 		s.mu.Unlock()
 		return PortalTask{}, ErrTaskNotFound
+	}
+	if run := s.running[taskID]; run != nil && run.finalizing && action != "comment" {
+		s.mu.Unlock()
+		return PortalTask{}, ErrTaskBusy
 	}
 	prevItem := cloneTask(item)
 	refs, err := s.resolveLinkAttachmentsLocked(link.ID, in.AttachmentIDs)
@@ -744,7 +700,12 @@ func (s *Service) ForgetSession(sessionID string) {
 		return
 	}
 	s.mu.Lock()
-	changed := false
+	if s.loadErr != nil {
+		s.mu.Unlock()
+		return
+	}
+	type detachedTask struct{ linkID, taskID string }
+	var detached []detachedTask
 	for id, t := range s.tasks {
 		if t.SessionID == sid {
 			if run, ok := s.running[id]; ok {
@@ -761,16 +722,19 @@ func (s *Service) ForgetSession(sessionID string) {
 			}
 			stampTaskRevision(&t, s.now().UnixMilli())
 			s.tasks[id] = t
-			changed = true
+			detached = append(detached, detachedTask{linkID: t.LinkID, taskID: id})
 		}
 	}
-	if !changed || s.loadErr != nil {
+	if len(detached) == 0 {
 		s.mu.Unlock()
 		return
 	}
 	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
 	if err := s.store.saveSnapshot(seq, snap); err == nil {
+		for _, dt := range detached {
+			s.broadcastPortal(dt.linkID, SanitizedStreamEvent{Type: "task.updated", TaskID: dt.taskID})
+		}
 		s.notifyTasksChanged("", "")
 	}
 }

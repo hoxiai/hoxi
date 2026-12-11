@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -341,29 +339,5 @@ func randomToken() (string, error) {
 }
 
 func canonicalProjectDirectory(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", os.ErrInvalid
-	}
-	abs, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", err
-	}
-	st, err := os.Stat(abs)
-	if err != nil || !st.IsDir() {
-		return "", os.ErrNotExist
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != "" {
-		abs = resolved
-	}
-	if root := hoxipaths.ProjectRootForWorktree(abs); root != "" {
-		if rst, rErr := os.Stat(root); rErr == nil && rst.IsDir() {
-			if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != "" {
-				abs = resolved
-			} else {
-				abs = root
-			}
-		}
-	}
-	return filepath.Clean(abs), nil
+	return hoxipaths.CanonicalProjectDir(raw)
 }
