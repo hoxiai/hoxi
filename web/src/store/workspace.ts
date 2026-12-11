@@ -79,6 +79,8 @@ export { createTranscriptSearchClient } from "./transcript-search-client";
 export type { SearchPattern } from "./transcript-search-engine";
 export * from "./session-history";
 export * from "./orchestration";
+export * from "./orchestration-parser";
+export * from "./orchestration-polling";
 export * from "./orchestration-display";
 export * from "./orchestration-inline";
 export * from "./orchestration-inline-draft";

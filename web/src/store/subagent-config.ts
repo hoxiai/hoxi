@@ -626,7 +626,8 @@ export function canDelegateSubagentsInSession(
   const runtimeModel = effectiveSessionModelForDelegation(sessionID, overrideModel);
   const runtime = effectiveSessionRuntimeForModel(sessionID, runtimeModel);
   if (!supportsSubagentDelegationRuntime(runtime)) return false;
-  const mediaModel = runtimeModel ?? sessionAIConfig(sessionID ?? null).model;
+  const mediaModel =
+    overrideModel !== undefined ? overrideModel : (runtimeModel ?? sessionAIConfig(sessionID ?? null).model);
   return !isDedicatedMediaModelSelected(mediaModel);
 }
 
@@ -647,7 +648,8 @@ export function listSessionDelegatableSubagents(
   const runtimeModel = effectiveSessionModelForDelegation(sessionID, options?.overrideModel);
   const runtime = effectiveSessionRuntimeForModel(sessionID, runtimeModel);
   if (!supportsSubagentDelegationRuntime(runtime)) return [];
-  const mediaModel = runtimeModel ?? aiCfg.model;
+  const mediaModel =
+    options?.overrideModel !== undefined ? options.overrideModel : (runtimeModel ?? aiCfg.model);
   if (isDedicatedMediaModelSelected(mediaModel)) return [];
   return listDelegatableSubagents({
     primaryMode: options?.primaryMode ?? (aiCfg.agent || "build"),

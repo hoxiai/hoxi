@@ -15,6 +15,7 @@ import {
   normalizeFolderPath,
   openEditWorkspaceModal,
   resolveRootSessionID,
+  stripWorktreePath,
   unseenScheduleAlertsForWorkspace,
   workspace,
   workspaceDisplayName,
@@ -66,7 +67,7 @@ export default function CompactHeader(props: CompactHeaderProps) {
   const codeExtraActive = () => !isWorkSurface() && Boolean(codeExtraView()?.active());
   const inspectorPendingCount = createMemo(() => {
     if (isWorkSurface()) return 0;
-    const dir = activeDirectory() || workspace.rootDir;
+    const dir = stripWorktreePath(activeDirectory() || workspace.rootDir) || workspace.rootDir;
     return (
       countPendingCollabForProject(dir, activeWorkspaceFolders()) +
       unseenScheduleAlertsForWorkspace(dir, workspace.activeProjectID || undefined)

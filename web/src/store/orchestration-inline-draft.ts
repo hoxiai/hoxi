@@ -3,7 +3,8 @@
 // unified ConvoyPlanRequest preparation shared by manual Start and turn-end autoStart.
 import { createSignal } from "solid-js";
 import type { ConvoyPlanRequest } from "../services/orchestration-api";
-import { resolveConvoyModelForSession, type ParsedSubtaskPlan } from "./orchestration";
+import { resolveConvoyModelForSession } from "./orchestration";
+import type { ParsedSubtaskPlan } from "./orchestration-parser";
 import {
   buildConvoyTaskSpecs,
   type ConvoyTaskSpecsValidationError,
@@ -29,12 +30,10 @@ export type PrepareInlineConvoyRequestResult =
   | { request: ConvoyPlanRequest }
   | { error: ConvoyTaskSpecsValidationError };
 
-const editingInlineCardKeys = new Set<string>();
 const inlineDraftByKey = new Map<string, InlineSubtaskCardDraft>();
 const inlineValidationErrorByKey = new Map<string, ConvoyTaskSpecsValidationError>();
 const manualConfirmRequiredKeys = new Set<string>();
 const evictedLiveDraftTurns = new Set<string>();
-const [inlineDraftRev, setInlineDraftRev] = createSignal(0);
 
 function setBoundedEntry<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
   map.delete(key);
@@ -147,8 +146,8 @@ function setBoundedDraftEntry(key: string, value: InlineSubtaskCardDraft): void 
       rememberEvictedLiveDraft(victim);
     }
     inlineDraftByKey.delete(victim);
-    editingInlineCardKeys.delete(victim);
     inlineValidationErrorByKey.delete(victim);
+    bumpDraftKeySignal(victim);
   }
 }
 
@@ -225,17 +224,50 @@ export function findUnresolvedInlineDraftParseError(
   return !draft.tasksEdited ? (parsed?.validationError ?? null) : null;
 }
 
+const initialDraftByParsedPlan = new WeakMap<ParsedSubtaskPlan, InlineSubtaskCardDraft>();
+const INLINE_DRAFT_SIGNAL_BUCKETS = 64;
+const inlineDraftBucketSignals = Array.from(
+  { length: INLINE_DRAFT_SIGNAL_BUCKETS },
+  () => createSignal(0)
+);
+
+function draftBucketForKey(clean: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    h ^= clean.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % INLINE_DRAFT_SIGNAL_BUCKETS;
+}
+
+function trackDraftKeySignal(clean: string): void {
+  inlineDraftBucketSignals[draftBucketForKey(clean)]![0]();
+}
+
+function bumpDraftKeySignal(clean: string): void {
+  inlineDraftBucketSignals[draftBucketForKey(clean)]![1]((v) => v + 1);
+}
+
+function getCachedInitialInlineSubtaskDraft(parsed: ParsedSubtaskPlan): InlineSubtaskCardDraft {
+  let cached = initialDraftByParsedPlan.get(parsed);
+  if (!cached) {
+    cached = createInitialInlineSubtaskDraft(parsed);
+    initialDraftByParsedPlan.set(parsed, cached);
+  }
+  return cached;
+}
+
 export function getInlineSubtaskCardDraft(
   cardKey: string,
   fallbackPlan?: ParsedSubtaskPlan | null
 ): InlineSubtaskCardDraft | null {
-  void inlineDraftRev();
   const clean = cardKey.trim();
   if (clean) {
+    trackDraftKeySignal(clean);
     const saved = inlineDraftByKey.get(clean);
     if (saved) return saved;
   }
-  return fallbackPlan ? createInitialInlineSubtaskDraft(fallbackPlan) : null;
+  return fallbackPlan ? getCachedInitialInlineSubtaskDraft(fallbackPlan) : null;
 }
 
 export function updateInlineSubtaskCardDraft(
@@ -255,56 +287,34 @@ export function updateInlineSubtaskCardDraft(
   const base = existing ?? createInitialInlineSubtaskDraft(fallbackPlan);
   const next = updater(base);
   setBoundedDraftEntry(clean, next);
-  if (next.editing) {
-    editingInlineCardKeys.add(clean);
-  } else {
-    editingInlineCardKeys.delete(clean);
-  }
-  setInlineDraftRev((v) => v + 1);
+  bumpDraftKeySignal(clean);
 }
 
 export function clearInlineSubtaskCardDraft(cardKey: string): void {
   const clean = cardKey.trim();
   if (!clean) return;
   const removedDraft = inlineDraftByKey.delete(clean);
-  const removedEditing = editingInlineCardKeys.delete(clean);
   const removedErr = inlineValidationErrorByKey.delete(clean);
   manualConfirmRequiredKeys.delete(clean);
-  if (removedDraft || removedEditing || removedErr) {
-    setInlineDraftRev((v) => v + 1);
+  if (removedDraft || removedErr) {
+    bumpDraftKeySignal(clean);
   }
 }
 
 export function isInlineSubtaskCardEditing(cardKey: string): boolean {
-  void inlineDraftRev();
   const clean = cardKey.trim();
   if (!clean) return false;
-  const saved = inlineDraftByKey.get(clean);
-  if (saved) return saved.editing;
-  return editingInlineCardKeys.has(clean);
-}
-
-export function setInlineSubtaskCardEditing(cardKey: string, editing: boolean): void {
-  const clean = cardKey.trim();
-  if (!clean) return;
-  if (editing) {
-    editingInlineCardKeys.add(clean);
-  } else {
-    editingInlineCardKeys.delete(clean);
-  }
-  const saved = inlineDraftByKey.get(clean);
-  if (saved && saved.editing !== editing) {
-    setBoundedDraftEntry(clean, { ...saved, editing });
-    setInlineDraftRev((v) => v + 1);
-  }
+  trackDraftKeySignal(clean);
+  return Boolean(inlineDraftByKey.get(clean)?.editing);
 }
 
 export function getInlineConvoyValidationError(
   cardKey: string
 ): ConvoyTaskSpecsValidationError | null {
-  void inlineDraftRev();
   const clean = cardKey.trim();
-  return clean ? (inlineValidationErrorByKey.get(clean) ?? null) : null;
+  if (!clean) return null;
+  trackDraftKeySignal(clean);
+  return inlineValidationErrorByKey.get(clean) ?? null;
 }
 
 export function setInlineConvoyValidationError(
@@ -314,14 +324,14 @@ export function setInlineConvoyValidationError(
   const clean = cardKey.trim();
   if (!clean) return;
   setBoundedEntry(inlineValidationErrorByKey, clean, error, MAX_TRACKED_INLINE_DRAFTS);
-  setInlineDraftRev((v) => v + 1);
+  bumpDraftKeySignal(clean);
 }
 
 export function clearInlineConvoyValidationError(cardKey: string): void {
   const clean = cardKey.trim();
   if (!clean) return;
   if (inlineValidationErrorByKey.delete(clean)) {
-    setInlineDraftRev((v) => v + 1);
+    bumpDraftKeySignal(clean);
   }
 }
 
@@ -329,23 +339,17 @@ export function forgetSessionInlineConvoyDrafts(sessionID?: string | null): void
   const sid = (sessionID || "").trim();
   if (!sid) return;
   const prefix = `${sid}::`;
-  let changed = false;
+  const touchedKeys = new Set<string>();
   for (const key of Array.from(inlineDraftByKey.keys())) {
     if (key.startsWith(prefix)) {
       inlineDraftByKey.delete(key);
-      changed = true;
+      touchedKeys.add(key);
     }
   }
   for (const key of Array.from(inlineValidationErrorByKey.keys())) {
     if (key.startsWith(prefix)) {
       inlineValidationErrorByKey.delete(key);
-      changed = true;
-    }
-  }
-  for (const key of Array.from(editingInlineCardKeys)) {
-    if (key.startsWith(prefix)) {
-      editingInlineCardKeys.delete(key);
-      changed = true;
+      touchedKeys.add(key);
     }
   }
   for (const key of Array.from(manualConfirmRequiredKeys)) {
@@ -359,7 +363,9 @@ export function forgetSessionInlineConvoyDrafts(sessionID?: string | null): void
       evictedLiveDraftTurns.delete(turnKey);
     }
   }
-  if (changed) setInlineDraftRev((v) => v + 1);
+  for (const key of touchedKeys) {
+    bumpDraftKeySignal(key);
+  }
 }
 
 /**
@@ -385,7 +391,7 @@ export function prepareInlineConvoyPlanRequest(params: {
   const modelOverride =
     selectedModel.providerID && selectedModel.model
       ? { providerID: selectedModel.providerID, modelID: selectedModel.model }
-      : undefined;
+      : null;
   const allowAgent = canDelegateSubagentsInSession(sid || null, modelOverride);
   const built = buildConvoyTaskSpecs(draft.tasks, { allowAgent });
   if ("error" in built) {

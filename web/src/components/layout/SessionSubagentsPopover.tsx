@@ -251,9 +251,16 @@ function SessionSubagentsPanel(props: {
 }) {
   onCleanup(() => props.setPanelRef(undefined));
 
-  const sortedItems = createMemo(() =>
+  const subagentsByID = createMemo(() => {
+    const map = new Map<string, SessionInfo>();
+    for (const s of props.subagents) map.set(s.id, s);
+    return map;
+  });
+
+  const sortedSubagentIDs = createMemo(() =>
     props.subagents
       .map((session) => ({
+        id: session.id,
         session,
         status: resolveSubagentSessionStatus(session.id, props.pendingSessions),
       }))
@@ -261,17 +268,18 @@ function SessionSubagentsPanel(props: {
         const rankDiff = STATUS_RANK[a.status] - STATUS_RANK[b.status];
         if (rankDiff !== 0) return rankDiff;
         const ta = Math.max(
-          workspace.sessionFinishedAt[a.session.id] || 0,
+          workspace.sessionFinishedAt[a.id] || 0,
           a.session.time?.updated || 0,
           a.session.time?.created || 0,
         );
         const tb = Math.max(
-          workspace.sessionFinishedAt[b.session.id] || 0,
+          workspace.sessionFinishedAt[b.id] || 0,
           b.session.time?.updated || 0,
           b.session.time?.created || 0,
         );
-        return tb !== ta ? tb - ta : a.session.id.localeCompare(b.session.id);
-      }),
+        return tb !== ta ? tb - ta : a.id.localeCompare(b.id);
+      })
+      .map((item) => item.id),
   );
 
   return (
@@ -314,19 +322,23 @@ function SessionSubagentsPanel(props: {
       </div>
 
       <div class="max-h-[280px] overflow-y-auto p-1 space-y-0.5">
-        <For each={sortedItems()}>
-          {(item) => (
-            <SubagentPopoverRow
-              rootID={props.rootID}
-              rootTitle={props.rootTitle}
-              session={item.session}
-              status={item.status}
-              active={props.activeID === item.session.id}
-              onSelect={() => {
-                props.onClose();
-                void selectSession(item.session.id);
-              }}
-            />
+        <For each={sortedSubagentIDs()}>
+          {(subID) => (
+            <Show when={subagentsByID().get(subID)}>
+              {(session) => (
+                <SubagentPopoverRow
+                  rootID={props.rootID}
+                  rootTitle={props.rootTitle}
+                  session={session()}
+                  status={resolveSubagentSessionStatus(subID, props.pendingSessions)}
+                  active={props.activeID === subID}
+                  onSelect={() => {
+                    props.onClose();
+                    void selectSession(subID);
+                  }}
+                />
+              )}
+            </Show>
           )}
         </For>
       </div>

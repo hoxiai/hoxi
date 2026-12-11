@@ -1,7 +1,7 @@
 // web/src/store/session-task-control.ts
 import { batch } from "solid-js";
 import { produce } from "solid-js/store";
-import { hoxiAPI, resolveRunnerRuntimeForProvider } from "../services/api";
+import { hoxiAPI } from "../services/api";
 import { hasPendingPrompt, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
 import { RequestOutcomeUnknownError } from "../services/request-ledger";
 import type { MessagePart } from "../services/sse-types";
@@ -44,6 +44,7 @@ import {
   clearSessionLiveStreamedMessages,
   isSessionBusy,
   isSessionIDArchived, isSessionDeleted,
+  resolveSessionTargetRuntime,
   sessionDirectory,
 } from "./session-query";
 import { pauseSessionGoal } from "./session-goal-state";
@@ -211,10 +212,7 @@ export async function rerouteRetryingTurnToModel(
   setWorkspace("statusBySession", sessionID, { type: "busy" });
   const nextRuntime = resolvedOrch
     ? "native"
-    : resolveRunnerRuntimeForProvider(
-        effectiveModel.providerID,
-        Boolean(workspace.hoxiProviders?.[effectiveModel.providerID || ""])
-      );
+    : resolveSessionTargetRuntime(sessionID, effectiveModel.providerID);
   try {
     await sendRecoverablePrompt(sessionID, nextState.promptText, {
       continueTask: true,
@@ -411,10 +409,7 @@ export async function handleSessionErrorEvent(
     markSessionPromptDispatched(sessionID);
     recordPromptDispatched(sessionID, nextStep.target.providerID, nextStep.target.modelID);
     setWorkspace("statusBySession", sessionID, { type: "busy" });
-    const failoverRuntime = resolveRunnerRuntimeForProvider(
-      nextStep.target.providerID,
-      Boolean(workspace.hoxiProviders?.[nextStep.target.providerID || ""])
-    );
+    const failoverRuntime = resolveSessionTargetRuntime(sessionID, nextStep.target.providerID);
     try {
       await sendRecoverablePrompt(sessionID, autoState.promptText, {
         continueTask: true,

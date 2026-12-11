@@ -205,9 +205,15 @@ export function restoreSessionAI(sessionID: string, turns: MessageTurn[]): void 
     const origin = sessionModelOrigins.get(sessionID);
     if (origin && explicit) {
       const hasCustom = Boolean(origin.hasUserCustomization);
-      if (origin.source === "default") {
+      if (
+        origin.source === "default" ||
+        (origin.source === "legacy" && (!existing.model || sameModel(existing.model, explicit.model)))
+      ) {
+        const changed = !sameModel(existing.model, explicit.model);
         setSessionModelOrigin(sessionID, historyOriginRecord(explicit, hasCustom));
-        setWorkspace("aiBySession", sessionID, "model", explicit.model);
+        if (changed) {
+          setWorkspace("aiBySession", sessionID, "model", explicit.model);
+        }
         persistSessionAI();
       } else if (origin.source === "history" && isNewerHistoryModel(origin, explicit)) {
         const changed = !sameModel(existing.model, explicit.model);
@@ -260,6 +266,8 @@ export function updateSessionAI(patch: Partial<SessionAIConfig>, sessionID = wor
     if ((!workspace.aiBySession[sessionID] || pendingHistoryPatches.has(sessionID)) &&
       workspace.loadingMessagesBySession[sessionID]) {
       pendingHistoryPatches.set(sessionID, { ...pendingHistoryPatches.get(sessionID), ...patch });
+    } else {
+      pendingHistoryPatches.delete(sessionID);
     }
     const hadEntry = Boolean(workspace.aiBySession[sessionID]);
     const setsModel = "model" in patch;
@@ -281,6 +289,17 @@ export function updateSessionAI(patch: Partial<SessionAIConfig>, sessionID = wor
     persistSessionAI();
   } else {
     setWorkspace("defaultAI", patch);
+    if ("model" in patch && patch.model) {
+      let persistedChange = false;
+      for (const [sid, origin] of sessionModelOrigins.entries()) {
+        if (origin.source !== "default") continue;
+        const entry = workspace.aiBySession[sid];
+        if (!entry || entry.model) continue;
+        setWorkspace("aiBySession", sid, "model", { ...patch.model });
+        if (origin.hasUserCustomization) persistedChange = true;
+      }
+      if (persistedChange) persistSessionAI();
+    }
   }
 }
 
@@ -315,6 +334,18 @@ export function setActiveAgent(agent: string, sessionID = workspace.activeSessio
   updateSessionAI(patch, sessionID);
   if (!sessionID) {
     writeStorageItem(DEFAULT_AGENT_KEY, agent);
+  }
+}
+
+export function clearPendingHistoryPatch(sessionID: string): void {
+  if (!sessionID) return;
+  pendingHistoryPatches.delete(sessionID);
+}
+
+export function syncSessionAgentFromStream(sessionID: string, agent: string): void {
+  if (!sessionID || agent !== "build") return;
+  if (workspace.aiBySession[sessionID]?.agent === "plan") {
+    setWorkspace("aiBySession", sessionID, "agent", "build");
   }
 }
 
@@ -423,6 +454,8 @@ export function setFastMode(enabled: boolean, sessionID = workspace.activeSessio
       if (enabled) prev.fastMode = true;
       else delete prev.fastMode;
       pendingHistoryPatches.set(sessionID, prev);
+    } else {
+      pendingHistoryPatches.delete(sessionID);
     }
     if (!workspace.aiBySession[sessionID]) {
       initializeSessionAIEntry(sessionID, workspace.defaultAI, {

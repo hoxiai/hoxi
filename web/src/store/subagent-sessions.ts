@@ -11,7 +11,7 @@ import {
   lookupSubagentParent,
   subagentChildIDFromPart,
 } from "./message-lookup";
-import { isSessionBusy } from "./session-query";
+import { isSessionArchived, isSessionBusy } from "./session-query";
 import { indexedSession, resolveSessionSurface } from "./session-index";
 import { subagentDisplayTitle, type SubagentTitle } from "./session-title";
 import { getSessionIndexMutationVersion, workspace, type MessageTurn } from "./workspace-state";
@@ -265,7 +265,7 @@ export function groupSubagentsByRoot(
 
   const grouped = new Map<string, Map<string, SessionInfo>>();
   const addChild = (rootID: string, child: SessionInfo) => {
-    if (!rootID || !child?.id || child.id === rootID || child.time?.archived) return;
+    if (!rootID || !child?.id || child.id === rootID || isSessionArchived(child)) return;
     let bucket = grouped.get(rootID);
     if (!bucket) {
       bucket = new Map<string, SessionInfo>();
@@ -277,7 +277,7 @@ export function groupSubagentsByRoot(
   };
 
   for (const s of rawSessions) {
-    if (!s?.id || s.time?.archived) continue;
+    if (!s?.id || isSessionArchived(s)) continue;
     const rootID = resolveRootSessionID(s.id, combinedByID);
     if (rootID && rootID !== s.id) {
       addChild(rootID, s);
@@ -285,10 +285,10 @@ export function groupSubagentsByRoot(
   }
 
   for (const s of rawSessions) {
-    if (!s?.id || s.time?.archived || resolveParentSessionID(s.id, combinedByID)) continue;
+    if (!s?.id || isSessionArchived(s) || resolveParentSessionID(s.id, combinedByID)) continue;
     for (const childID of lookupSubagentChildren(s.id)) {
       const child = combinedByID.get(childID);
-      if (child && !child.time?.archived) {
+      if (child && !isSessionArchived(child)) {
         addChild(s.id, child);
       }
     }
@@ -298,7 +298,7 @@ export function groupSubagentsByRoot(
     const turnChildIDs = untrack(() => childSubagentIDsFromTurns(workspace.messagesBySession[s.id]));
     for (const childID of turnChildIDs) {
       const child = combinedByID.get(childID);
-      if (child && !child.time?.archived) {
+      if (child && !isSessionArchived(child)) {
         addChild(s.id, child);
       }
     }
@@ -407,12 +407,12 @@ export function listRootSubagentSessions(
   const rootID = resolveRootSessionID(sessionID, byID) || sessionID;
   const bucket = new Map<string, SessionInfo>();
   const addChild = (child: SessionInfo) => {
-    if (!child?.id || child.id === rootID || child.time?.archived) return;
+    if (!child?.id || child.id === rootID || isSessionArchived(child)) return;
     if (!bucket.has(child.id)) bucket.set(child.id, child);
   };
 
   for (const s of workspace.sessions) {
-    if (!s?.id || s.id === rootID || s.time?.archived) continue;
+    if (!s?.id || s.id === rootID || isSessionArchived(s)) continue;
     if (resolveRootSessionID(s.id, byID) === rootID) {
       addChild(s);
     }
@@ -430,7 +430,7 @@ export function listRootSubagentSessions(
         visited.add(childID);
         queue.push(childID);
         const child = byID.get(childID);
-        if (child && !child.time?.archived) addChild(child);
+        if (child && !isSessionArchived(child)) addChild(child);
       }
       const turnChildren = untrack(() =>
         childSubagentIDsFromTurns(workspace.messagesBySession[parentID]),
@@ -440,7 +440,7 @@ export function listRootSubagentSessions(
         visited.add(childID);
         queue.push(childID);
         const child = byID.get(childID);
-        if (child && !child.time?.archived) addChild(child);
+        if (child && !isSessionArchived(child)) addChild(child);
       }
     }
     depth++;
@@ -532,9 +532,9 @@ export function countRunningSubagents(
 }
 
 type SubagentDrawerOverride =
-  | { kind: "expanded" }
-  | { kind: "collapsed" }
-  | { kind: "suppressed"; released: boolean };
+  | { readonly kind: "expanded" }
+  | { readonly kind: "collapsed" }
+  | { readonly kind: "suppressed" };
 
 const MAX_SUBAGENT_DRAWER_OVERRIDES = 512;
 export const DEFAULT_VISIBLE_SUBAGENTS = 10;
@@ -542,6 +542,7 @@ export const DEFAULT_VISIBLE_SUBAGENTS = 10;
 const [subagentDrawerOverrides, setSubagentDrawerOverrides] = createSignal<
   Record<string, SubagentDrawerOverride>
 >({});
+const suppressedDrawerReleased = new Set<string>();
 
 const [subagentDrawerLimits, setSubagentDrawerLimits] = createSignal<
   Record<string, number>
@@ -625,10 +626,16 @@ export function isSubagentDrawerExpanded(
   if (entry.kind === "expanded") return true;
   if (entry.kind === "collapsed") return autoExpand;
   if (!autoExpand) {
-    entry.released = true;
+    suppressedDrawerReleased.delete(sessionID);
+    suppressedDrawerReleased.add(sessionID);
+    while (suppressedDrawerReleased.size > MAX_SUBAGENT_DRAWER_OVERRIDES) {
+      const oldest = suppressedDrawerReleased.values().next().value;
+      if (oldest === undefined) break;
+      suppressedDrawerReleased.delete(oldest);
+    }
     return false;
   }
-  return entry.released;
+  return suppressedDrawerReleased.has(sessionID);
 }
 
 export function setSubagentDrawerExpanded(
@@ -637,6 +644,7 @@ export function setSubagentDrawerExpanded(
   autoExpand: boolean,
 ): void {
   if (!sessionID) return;
+  suppressedDrawerReleased.delete(sessionID);
   if (!expanded) resetSubagentDrawerLimit(sessionID);
   if (expanded && autoExpand) {
     setSubagentDrawerOverrides((prev) => {
@@ -650,14 +658,16 @@ export function setSubagentDrawerExpanded(
   const override: SubagentDrawerOverride = expanded
     ? { kind: "expanded" }
     : autoExpand
-      ? { kind: "suppressed", released: false }
+      ? { kind: "suppressed" }
       : { kind: "collapsed" };
   setSubagentDrawerOverrides((prev) => {
     const next: Record<string, SubagentDrawerOverride> = { ...prev };
     delete next[sessionID];
     const keys = Object.keys(next);
     if (keys.length >= MAX_SUBAGENT_DRAWER_OVERRIDES) {
-      delete next[keys[0]!];
+      const evicted = keys[0]!;
+      delete next[evicted];
+      suppressedDrawerReleased.delete(evicted);
     }
     next[sessionID] = override;
     return next;
@@ -666,6 +676,7 @@ export function setSubagentDrawerExpanded(
 
 export function clearSubagentDrawerOverride(sessionID: string): void {
   if (!sessionID) return;
+  suppressedDrawerReleased.delete(sessionID);
   resetSubagentDrawerLimit(sessionID);
   setSubagentDrawerOverrides((prev) => {
     if (!(sessionID in prev)) return prev;

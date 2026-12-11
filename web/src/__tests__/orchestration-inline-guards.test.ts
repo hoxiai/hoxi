@@ -7,7 +7,6 @@ import {
   clearSessionInterrupted,
   clearSessionLiveStreamedMessages,
   computeSubtaskPlanCardKey,
-  extractVisibleAssistantText,
   fetchConvoyPlan,
   getBoundInlineConvoyPlanID,
   getCachedConvoyPlan,
@@ -18,11 +17,9 @@ import {
   isLiveStreamedAssistantMessage,
   isSessionIDArchived,
   isSessionModelInheritedFromDefault,
-  isSubtaskPlanCodeBlockLang,
   markLiveStreamedAssistantMessage,
   parseSubtaskPlanBlock,
   prepareInlineConvoyPlanRequest,
-  registerSubtaskMarkdownBlockExtractor,
   removeSessionFromStore,
   requiresManualConfirmForInlineCard,
   resolveConvoyModelForSession,
@@ -36,23 +33,6 @@ import {
   workspace,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
-
-function installTestExtractor(): void {
-  registerSubtaskMarkdownBlockExtractor((text, baseScope) => {
-    const visible = extractVisibleAssistantText(text);
-    const out: Array<{ code: string; blockScopeKey: string }> = [];
-    const re = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
-    let idx = 0;
-    for (const m of visible.matchAll(re)) {
-      const lang = (m[2] || "").trim().split(/\s+/)[0];
-      if (isSubtaskPlanCodeBlockLang(lang)) {
-        out.push({ code: m[3] || "", blockScopeKey: `${baseScope}:b${idx}` });
-      }
-      idx++;
-    }
-    return out;
-  });
-}
 
 describe("inline convoy model attribution, archive/list resume, per-task validation, eviction, and delete guards", () => {
   it("resolves convoy model from the owning background session and never borrows foreground selectedModel", () => {
@@ -147,7 +127,6 @@ describe("inline convoy model attribution, archive/list resume, per-task validat
     const sidRest = "ses_paused_rest_list";
     const created: Array<Record<string, unknown>> = [];
 
-    installTestExtractor();
     globalThis.fetch = (async (input, init) => {
       if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
@@ -511,7 +490,6 @@ describe("inline convoy model attribution, archive/list resume, per-task validat
     const liveKey = computeSubtaskPlanCardKey(dummyPlan, sid, "msg_ev_reopen:prt_1:b0");
     const liveChurnKeys: string[] = [];
 
-    installTestExtractor();
     try {
       // 1. Reopening editor (Edit -> Done) does NOT clear manual-confirm requirement after live eviction
       clearSessionInterrupted(sid);

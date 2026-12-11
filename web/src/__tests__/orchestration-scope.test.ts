@@ -25,7 +25,6 @@ import {
   normalizeComparablePlansForRecovery,
   normalizeScopePathForCompare,
   parseSubtaskPlanBlock,
-  registerSubtaskMarkdownBlockExtractor,
   resolveInlineConvoyDirectory,
   restoreInlineConvoyPlan,
   setWorkspace,
@@ -538,21 +537,6 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       "Visible reply",
       "leading think block is stripped before visible-text scanning"
     );
-
-    registerSubtaskMarkdownBlockExtractor((text, baseScope) => {
-      const visible = extractVisibleAssistantText(text);
-      const out: Array<{ code: string; blockScopeKey: string }> = [];
-      const re = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
-      let idx = 0;
-      for (const m of visible.matchAll(re)) {
-        const lang = (m[2] || "").trim().split(/\s+/)[0];
-        if (isSubtaskPlanCodeBlockLang(lang)) {
-          out.push({ code: m[3] || "", blockScopeKey: `${baseScope}:b${idx}` });
-        }
-        idx++;
-      }
-      return out;
-    });
 
     globalThis.fetch = (async (input, init) => {
       if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);

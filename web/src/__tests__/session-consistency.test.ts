@@ -2,11 +2,22 @@ import { reconcile, unwrap } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import type { SessionInfo } from "../services/sse-types";
 import {
-  archiveSession, captureSessionIndexSnapshotSeq, fetchConvoyPlan, getCachedConvoyPlan,
-  handleSessionUpsertedEvent, indexedSession, indexSessions, isLocalArchivePending,
-  isActionableApprovalSession, isSessionArchived, isSessionIDArchived, resolveConvoyModelForSession, resolveInlineConvoyDirectory,
-  reconcileSessionsInPlace, restoreSessionAI, retryConvoyPlan, setWorkspace, unarchiveSession, updateSessionAI, workspace,
+  applyManagedStatusSnapshot, applyStreamFrameBatch, archiveSession,
+  cancelPendingSessionMessageLoads, captureSessionIndexSnapshotSeq,
+  clearQuestionRecords, fetchConvoyPlan, fetchConvoyPlans,
+  forgetPendingSessionAI, getCachedConvoyPlan, handleSessionUpsertedEvent,
+  indexSessionFromEvent, indexedSession, indexSessions, isActionableApprovalSession,
+  isLiveStreamedAssistantMessage, isLocalArchivePending, isSessionArchived,
+  isSessionIDArchived, markSessionDeleted, parseSubtaskPlanBlock,
+  prepareInlineConvoyPlanRequest, recordSessionConvoyPlan, registerSessionIndexListener,
+  reconcileSessionsInPlace, replyQuestionRequest, resolveConvoyModelForSession,
+  resolveInlineConvoyDirectory, restoreSessionAI, retryConvoyPlan,
+  setWorkspace, settleIdleSessionTurn, syncPendingQuestions,
+  toggleHighRiskExemption, unarchiveSession, updateSessionAI, workspace,
 } from "../store/workspace";
+import { approvalPolicy } from "../store/approval-mode";
+import type { ApprovalPolicy, ApprovalPolicyState } from "../services/api";
+import type { ConvoyPlan } from "../services/orchestration-api";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
 
 const info = (id: string, directory: string, model: string, updated: number): SessionInfo =>
@@ -133,5 +144,316 @@ describe("Session consistency across asynchronous writers", () => {
       assertEqual(await retry, null);
       assertEqual(getCachedConvoyPlan(id), undefined);
     } finally { globalThis.fetch = original; }
+  });
+
+  it("applies a fresher list snapshot (updated > event) without self-poisoning after an earlier SSE event", () => {
+    const saved = structuredClone(unwrap(workspace));
+    try {
+      const sid = "ses_fresh_list_after_event";
+      const tree = `/p/.hoxi/worktrees/${sid}`;
+      setWorkspace({ rootDir: "/p", activeProjectID: "p", sessions: [] });
+      const snapSeq = captureSessionIndexSnapshotSeq();
+      // Earlier SSE event bumps eventSeq > snapSeq with updated=100
+      handleSessionUpsertedEvent({ ...info(sid, "/p", "A", 100), awaitingReply: false });
+      assertEqual(Boolean(workspace.awaitingReplyBySession[sid]), false);
+      // List snapshot started earlier in seq order, but server returned a strictly newer row (updated=200)
+      reconcileSessionsInPlace(
+        [{ ...info(sid, tree, "B", 200), sandboxMode: "worktree", awaitingReply: true }],
+        { snapshotSeq: snapSeq }
+      );
+      assertEqual(workspace.awaitingReplyBySession[sid], true, "fresher list snapshot must update awaitingReply");
+      assertEqual(workspace.sessions[0]?.awaitingReply, true, "session row reflects fresher awaitingReply");
+      assertEqual(workspace.worktreeBySession[sid]?.directory, tree, "fresher list snapshot updates worktree");
+    } finally { setWorkspace(reconcile(saved)); }
+  });
+
+  it("fires session-index listeners only after reconcileSessionsInPlace populates workspace.sessions", () => {
+    const saved = structuredClone(unwrap(workspace));
+    let observedInSessions = false;
+    const sid = "ses_listener_order";
+    const unsub = registerSessionIndexListener((ids) => {
+      if (ids.includes(sid)) {
+        observedInSessions = workspace.sessions.some((s) => s.id === sid);
+      }
+    });
+    try {
+      setWorkspace({ rootDir: "/p", activeProjectID: "p", sessions: [] });
+      reconcileSessionsInPlace([info(sid, "/p", "B", 50)]);
+      assertEqual(observedInSessions, true, "listener sees newly reconciled session in workspace.sessions");
+    } finally {
+      unsub();
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("settleIdleSessionTurn awaits settled message refresh before running post-settlement queue drain", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const origGetMessages = hoxiAPI.getMessages;
+    const origGetDiff = hoxiAPI.getSessionDiff;
+    const origGetStatus = hoxiAPI.getWorktreeStatus;
+    const msgGate = deferred<Awaited<ReturnType<typeof hoxiAPI.getMessages>>>();
+    const order: string[] = [];
+    const sid = "ses_idle_settle_order";
+    try {
+      setWorkspace({
+        rootDir: "/p",
+        activeProjectID: "p",
+        activeSessionID: sid,
+        sessions: [info(sid, "/p", "B", 10)],
+        statusBySession: { [sid]: { type: "idle" } },
+      });
+      hoxiAPI.getMessages = () => msgGate.promise;
+      hoxiAPI.getSessionDiff = async () => [];
+      hoxiAPI.getWorktreeStatus = async () => ({
+        sessionID: sid,
+        isolated: false,
+        directory: "/p",
+        dirty: false,
+        changedFiles: 0,
+        uncommittedLines: 0,
+        additions: 0,
+        deletions: 0,
+      });
+      settleIdleSessionTurn(sid, {
+        wasBusy: true,
+        onSettled: () => order.push("settled"),
+      });
+      assertDeepEqual(order, [], "onSettled must wait until getMessages resolves");
+      msgGate.resolve([]);
+      await new Promise((r) => setTimeout(r, 20));
+      assertDeepEqual(order, ["settled"], "onSettled runs after settled transcript refresh");
+    } finally {
+      hoxiAPI.getMessages = origGetMessages;
+      hoxiAPI.getSessionDiff = origGetDiff;
+      hoxiAPI.getWorktreeStatus = origGetStatus;
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("writes fresher fetchConvoyPlans through cache and accepts same-ms terminal transitions", async () => {
+    const original = globalThis.fetch;
+    const id = "plan_write_through_same_ms";
+    const runningPlan: ConvoyPlan = {
+      id,
+      directory: "/p",
+      title: "Test",
+      status: "running",
+      mode: "build",
+      concurrency: 2,
+      tasks: [],
+      createdAt: 100,
+      updatedAt: 500,
+    };
+    const terminalSameMs: ConvoyPlan = {
+      ...runningPlan,
+      status: "succeeded",
+      updatedAt: 500,
+    };
+    try {
+      recordSessionConvoyPlan("ses_convoy_wt", runningPlan);
+      assertEqual(getCachedConvoyPlan(id)?.status, "running");
+      globalThis.fetch = async () => Response.json([terminalSameMs]);
+      await fetchConvoyPlans("/p");
+      assertEqual(getCachedConvoyPlan(id)?.status, "succeeded", "same-ms terminal transition updates cache");
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it("does not leak foreground media-only model into background inline convoy agent validation", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const fgSid = "ses_fg_media";
+    const bgSid = "ses_bg_no_model";
+    try {
+      setWorkspace({
+        rootDir: "/p",
+        activeSessionID: fgSid,
+        providers: [
+          {
+            id: "media-prov",
+            name: "Media",
+            models: {
+              "img-only": {
+                id: "img-only",
+                name: "Image Only",
+                modalities: { input: ["text"], output: ["image"] },
+              },
+            },
+          },
+        ],
+        defaultAI: { agent: "build", model: { providerID: "media-prov", modelID: "img-only" }, effort: "" },
+        aiBySession: {
+          [fgSid]: { agent: "build", model: { providerID: "media-prov", modelID: "img-only" }, effort: "" },
+        },
+        agents: [
+          { name: "build", mode: "primary" },
+          { name: "coder", mode: "subagent" },
+        ],
+      });
+      const parsed = parseSubtaskPlanBlock(
+        JSON.stringify({
+          title: "BG plan",
+          tasks: [{ id: "t1", prompt: "Do work", agent: "coder" }],
+        })
+      );
+      assertEqual(Boolean(parsed), true);
+      const prepared = prepareInlineConvoyPlanRequest({
+        parsed: parsed!,
+        cardKey: `${bgSid}::msg_1:0::k`,
+        sessionID: bgSid,
+        directory: "/p",
+      });
+      assertEqual("request" in prepared, true);
+      if ("request" in prepared) {
+        assertEqual(
+          prepared.request.tasks[0]?.agent,
+          "coder",
+          "background session without explicit model must keep its delegated subagent"
+        );
+      }
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("clears pendingHistoryPatches on load cancel and propagates late defaultAI.model to null default entries", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const sid = "ses_pending_patch_and_boot_null";
+    try {
+      setWorkspace({
+        rootDir: "/p",
+        activeSessionID: sid,
+        defaultAI: { agent: "build", model: null, effort: "" },
+        aiBySession: {},
+        loadingMessagesBySession: { [sid]: true },
+      });
+      // Patch while loading, then cancel load — stale patch must not replay on later restore
+      updateSessionAI({ agent: "plan" }, sid);
+      cancelPendingSessionMessageLoads(sid);
+      setWorkspace("loadingMessagesBySession", sid, false);
+      updateSessionAI({ agent: "build" }, sid);
+      restoreSessionAI(sid, []);
+      assertEqual(workspace.aiBySession[sid]?.agent, "build", "cancelled pendingHistoryPatch must not overwrite agent");
+      assertEqual(workspace.aiBySession[sid]?.model, null);
+      // Late defaultAI.model selection propagates to default-inherited null model
+      updateSessionAI({ model: { providerID: "p-boot", modelID: "m-boot" } }, null);
+      assertDeepEqual(
+        workspace.aiBySession[sid]?.model,
+        { providerID: "p-boot", modelID: "m-boot" },
+        "default-inherited null model updates once defaultAI.model arrives"
+      );
+    } finally {
+      forgetPendingSessionAI(sid);
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("never resurrects deleted sessions or lets child subagents pollute liveStreamedAssistantMessages", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const delSid = "ses_deleted_no_resurrect";
+    const parentSid = "ses_parent_stream";
+    const childSid = "ses_child_stream";
+    try {
+      setWorkspace({
+        rootDir: "/p",
+        activeProjectID: "p",
+        sessions: [
+          info(parentSid, "/p", "B", 10),
+          { ...info(childSid, "/p", "B", 11), parentID: parentSid },
+        ],
+      });
+      markSessionDeleted(delSid);
+      handleSessionUpsertedEvent(info(delSid, "/p", "B", 99));
+      indexSessionFromEvent(info(delSid, "/p", "B", 99));
+      applyManagedStatusSnapshot([delSid]);
+      applyStreamFrameBatch({
+        infos: [{ id: "m_del", sessionID: delSid, role: "assistant", time: { created: 1 } }],
+        parts: [],
+        deltas: [],
+      });
+      assertEqual(indexedSession(delSid), undefined, "deleted session is not re-indexed");
+      assertEqual(workspace.statusBySession[delSid], undefined, "deleted session is not marked busy");
+      assertEqual(workspace.messagesBySession[delSid], undefined, "deleted session ignores late stream frames");
+
+      // Child subagent text streaming must not mark liveStreamedAssistantMessages
+      applyStreamFrameBatch({
+        infos: [{ id: "m_child", sessionID: childSid, role: "assistant", time: { created: 1 } }],
+        parts: [{ id: "p_child", sessionID: childSid, messageID: "m_child", type: "text", text: "hi" }],
+        deltas: [],
+      });
+      assertEqual(
+        isLiveStreamedAssistantMessage(childSid, "m_child"),
+        false,
+        "child subagent text must not pollute liveStreamedAssistantMessages"
+      );
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("prevents in-flight syncPendingQuestions from resurrecting answered questions and serializes policy toggles", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const origListQ = hoxiAPI.listQuestions;
+    const origReplyQ = hoxiAPI.replyQuestion;
+    const origUpdatePolicy = hoxiAPI.updateApprovalPolicy;
+    const listGate = deferred<Array<any>>();
+    const put1Gate = deferred<ApprovalPolicyState>();
+    const put2Gate = deferred<ApprovalPolicyState>();
+    const sentPayloads: ApprovalPolicy[] = [];
+    const sid = "ses_q_and_policy";
+    const req = {
+      id: "que_no_resurrect",
+      sessionID: sid,
+      directory: "/p",
+      questions: [{ question: "Proceed?", header: "Confirm", options: [{ label: "Yes", description: "" }] }],
+    };
+    try {
+      clearQuestionRecords();
+      setWorkspace({
+        rootDir: "/p",
+        activeProjectID: "p",
+        sessions: [info(sid, "/p", "B", 10)],
+        pendingQuestions: [req],
+      });
+      hoxiAPI.listQuestions = () => listGate.promise;
+      hoxiAPI.replyQuestion = async () => {};
+      const syncPromise = syncPendingQuestions("/p");
+      await replyQuestionRequest(req, [["Yes"]]);
+      assertEqual(workspace.pendingQuestions.length, 0);
+      listGate.resolve([req]);
+      await syncPromise;
+      assertEqual(workspace.pendingQuestions.length, 0, "stale syncPendingQuestions cannot resurrect answered question");
+
+      // Concurrent toggleHighRiskExemption calls must serialize and preserve both selections
+      let callCount = 0;
+      hoxiAPI.updateApprovalPolicy = (p: ApprovalPolicy) => {
+        sentPayloads.push(structuredClone(p));
+        callCount++;
+        return callCount === 1 ? put1Gate.promise : put2Gate.promise;
+      };
+      const t1 = toggleHighRiskExemption("env_secrets", true);
+      const t2 = toggleHighRiskExemption("publish_deploy", true);
+      await new Promise((r) => setTimeout(r, 10));
+      assertEqual(sentPayloads.length, 1, "second toggle waits for first PUT");
+      put1Gate.resolve({ exists: true, policy: { ...approvalPolicy(), highRiskExemptions: ["env_secrets"] } });
+      await new Promise((r) => setTimeout(r, 10));
+      assertEqual(sentPayloads.length, 2, "second toggle runs after first completes");
+      assertDeepEqual(
+        sentPayloads[1]?.highRiskExemptions,
+        ["env_secrets", "publish_deploy"],
+        "second toggle sees first toggle's committed exemptions"
+      );
+      put2Gate.resolve({
+        exists: true,
+        policy: { ...approvalPolicy(), highRiskExemptions: ["env_secrets", "publish_deploy"] },
+      });
+      await Promise.all([t1, t2]);
+    } finally {
+      clearQuestionRecords();
+      hoxiAPI.listQuestions = origListQ;
+      hoxiAPI.replyQuestion = origReplyQ;
+      hoxiAPI.updateApprovalPolicy = origUpdatePolicy;
+      setWorkspace(reconcile(saved));
+    }
   });
 });

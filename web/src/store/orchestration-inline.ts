@@ -6,6 +6,8 @@ import { errorMessageOf, httpErrorStatus } from "../services/http";
 import type { ConvoyPlan, ConvoyPlanRequest } from "../services/orchestration-api";
 import { extractVisibleAssistantText } from "./assistant-text";
 import { isAnyPortalMode } from "./intake-portal";
+import { parseMarkdownBlocks, parseNestedBlockquote } from "./markdown-blocks";
+import type { BlockToken } from "./markdown-types";
 import {
   createConvoyPlan,
   evictCachedConvoyPlan,
@@ -13,12 +15,14 @@ import {
   forgetSessionConvoyPlans,
   getCachedConvoyPlan,
   isConvoyPlanEvicted,
+  recordSessionConvoyPlan,
+} from "./orchestration";
+import {
   isSubtaskPlanCodeBlockLang,
   mayContainSubtaskPlanCodeBlock,
   parseSubtaskPlanBlock,
-  recordSessionConvoyPlan,
   type ParsedSubtaskPlan,
-} from "./orchestration";
+} from "./orchestration-parser";
 import {
   clearInlineConvoyValidationError,
   forgetSessionInlineConvoyDrafts,
@@ -63,15 +67,39 @@ export interface ExtractedScopedSubtaskBlock {
   blockScopeKey: string;
 }
 
-export type SubtaskMarkdownBlockExtractor = (
+function collectScopedSubtaskBlocks(
+  blocks: readonly BlockToken[],
+  baseScopeKey: string,
+  depth: number,
+  out: ExtractedScopedSubtaskBlock[]
+): void {
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const scope = baseScopeKey ? `${baseScopeKey}:b${i}` : `b${i}`;
+    if (block.type === "code" && isSubtaskPlanCodeBlockLang(block.lang)) {
+      out.push({ code: block.code, blockScopeKey: scope });
+      continue;
+    }
+    if (block.type === "blockquote" && depth < 2) {
+      const nested = parseNestedBlockquote(block.text);
+      if (nested) collectScopedSubtaskBlocks(nested, scope, depth + 1, out);
+      continue;
+    }
+    if (block.type === "details" && depth < 2 && block.body) {
+      collectScopedSubtaskBlocks(parseMarkdownBlocks(block.body), scope, depth + 1, out);
+    }
+  }
+}
+
+export function extractScopedSubtaskBlocksFromMarkdown(
   text: string,
   baseScopeKey: string
-) => ExtractedScopedSubtaskBlock[];
-
-let markdownBlockExtractor: SubtaskMarkdownBlockExtractor | null = null;
-
-export function registerSubtaskMarkdownBlockExtractor(fn: SubtaskMarkdownBlockExtractor): void {
-  markdownBlockExtractor = fn;
+): ExtractedScopedSubtaskBlock[] {
+  const visible = extractVisibleAssistantText(text);
+  if (!visible || !mayContainSubtaskPlanCodeBlock(visible)) return [];
+  const out: ExtractedScopedSubtaskBlock[] = [];
+  collectScopedSubtaskBlocks(parseMarkdownBlocks(visible), baseScopeKey, 0, out);
+  return out;
 }
 
 function loadStoredInlineConvoyMap(): Record<string, string> {
@@ -85,13 +113,14 @@ function loadStoredInlineConvoyMap(): Record<string, string> {
   return out;
 }
 
-function saveStoredInlineConvoyMap(map: Record<string, string>): void {
+function saveStoredInlineConvoyMap(map: Record<string, string>): Record<string, string> {
   const entries = Object.entries(map);
   const trimmed =
     entries.length > MAX_STORED_INLINE_CONVOYS
       ? Object.fromEntries(entries.slice(entries.length - MAX_STORED_INLINE_CONVOYS))
       : map;
   writeStorageJSON(INLINE_CONVOY_STORAGE_KEY, trimmed);
+  return trimmed;
 }
 
 const [inlineConvoyByKey, setInlineConvoyByKey] = createSignal<Record<string, string>>(
@@ -347,8 +376,7 @@ function writeBoundInlineConvoyPlan(cleanKey: string, cleanID: string): void {
   setInlineConvoyByKey((prev) => {
     if (prev[cleanKey] === cleanID) return prev;
     const next = { ...prev, [cleanKey]: cleanID };
-    saveStoredInlineConvoyMap(next);
-    return next;
+    return saveStoredInlineConvoyMap(next);
   });
 }
 
@@ -366,13 +394,13 @@ export function clearBoundInlineConvoyPlan(cardKey: string): void {
   const cleanKey = cardKey.trim();
   if (!cleanKey) return;
   bumpInlineBindingToken(cleanKey);
+  inFlightInlineCreates.delete(cleanKey);
   inlineCreateErrorByKey.delete(cleanKey);
   setInlineConvoyByKey((prev) => {
     if (!(cleanKey in prev)) return prev;
     const next = { ...prev };
     delete next[cleanKey];
-    saveStoredInlineConvoyMap(next);
-    return next;
+    return saveStoredInlineConvoyMap(next);
   });
   setInlineCreateRev((v) => v + 1);
 }
@@ -389,12 +417,12 @@ export function clearBoundInlineConvoyPlanIfMatches(
     if (prev[cleanKey] !== cleanExpected) return prev;
     const next = { ...prev };
     delete next[cleanKey];
-    saveStoredInlineConvoyMap(next);
     cleared = true;
-    return next;
+    return saveStoredInlineConvoyMap(next);
   });
   if (cleared) {
     bumpInlineBindingToken(cleanKey);
+    inFlightInlineCreates.delete(cleanKey);
     inlineCreateErrorByKey.delete(cleanKey);
     setInlineCreateRev((v) => v + 1);
   }
@@ -479,22 +507,9 @@ export function startInlineConvoyPlan(
 }
 
 function extractSubtaskPlansFromMarkdown(text: string): ParsedSubtaskPlan[] {
-  const visible = extractVisibleAssistantText(text);
-  if (!mayContainSubtaskPlanCodeBlock(visible)) return [];
-  if (markdownBlockExtractor) {
-    const out: ParsedSubtaskPlan[] = [];
-    for (const block of markdownBlockExtractor(visible, "")) {
-      const parsed = parseSubtaskPlanBlock(block.code);
-      if (parsed) out.push(parsed);
-    }
-    return out;
-  }
   const out: ParsedSubtaskPlan[] = [];
-  const fenceRe = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
-  for (const match of visible.matchAll(fenceRe)) {
-    const lang = (match[2] || "").trim().split(/\s+/)[0];
-    if (!isSubtaskPlanCodeBlockLang(lang)) continue;
-    const parsed = parseSubtaskPlanBlock(match[3] || "");
+  for (const block of extractScopedSubtaskBlocksFromMarkdown(text, "")) {
+    const parsed = parseSubtaskPlanBlock(block.code);
     if (parsed) out.push(parsed);
   }
   return out;
@@ -643,7 +658,6 @@ export function autoStartLiveTurnConvoyPlans(
 
   const dir = resolveInlineConvoyDirectory(sid);
   const turns = workspace.messagesBySession[sid] ?? [];
-  const extractor = markdownBlockExtractor;
   let pausedAny = false;
 
   for (const msgID of liveMsgIDs) {
@@ -653,10 +667,10 @@ export function autoStartLiveTurnConvoyPlans(
       }
       continue;
     }
-    if (!dir || !extractor) {
-      // Directory ownership is not yet confirmed (or markdown extractor not yet registered):
-      // pause creation rather than guessing the foreground project's rootDir.
-      if (!dir) pausedAny = true;
+    if (!dir) {
+      // Directory ownership is not yet confirmed: pause creation rather than
+      // guessing the foreground project's rootDir.
+      pausedAny = true;
       continue;
     }
     consumeLiveStreamedAssistantMessage(sid, msgID);
@@ -664,10 +678,8 @@ export function autoStartLiveTurnConvoyPlans(
     if (!turn || turn.info.role !== "assistant") continue;
     for (const part of turn.parts) {
       if (part.type !== "text" || !part.text) continue;
-      const visibleText = extractVisibleAssistantText(part.text);
-      if (!mayContainSubtaskPlanCodeBlock(visibleText)) continue;
       const baseScope = part.messageID ? `${part.messageID}:${part.id}` : part.id;
-      const blocks = extractor(visibleText, baseScope);
+      const blocks = extractScopedSubtaskBlocksFromMarkdown(part.text, baseScope);
       for (const block of blocks) {
         const parsed = parseSubtaskPlanBlock(block.code);
         if (!parsed?.autoStart) continue;

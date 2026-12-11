@@ -20,11 +20,11 @@ import {
   currentTaskHistoryScope,
   dismissSessionSpawnedConvoyPlan,
   dismissSharedBranchNotice,
-  pollConvoyPlan,
   forgetSessionTaskHistory,
   formatConvoyElapsed,
   formatConvoyTaskTitle,
   getSessionSpawnedConvoyPlans,
+  isActionableApprovalSession,
   isConvoyPlanSettled,
   isConvoyPlanTerminal,
   isSessionBusy,
@@ -42,6 +42,7 @@ import {
   setWorkspace,
   sortConvoyTasksForMonitor,
   submitSessionPrompt,
+  subscribeConvoyPlanPolling,
   summarizeConvoyPlanCounts,
   switchActiveSessionSandboxMode,
   workspace,
@@ -101,24 +102,23 @@ export default function ComposerShelf() {
     spawnedPlans().filter((p) => !isConvoyPlanTerminal(p.status))
   );
 
-  // Poll active spawned convoy plans for the current session
+  const activeSpawnedPlanIDsKey = createMemo(() =>
+    activeSpawnedPlans()
+      .map((p) => p.id)
+      .sort()
+      .join(",")
+  );
+
+  // Subscribe active spawned convoy plans to the shared store poller keyed by stable IDs
   createEffect(() => {
     const sid = sessionID();
-    const active = activeSpawnedPlans();
-    if (!sid || active.length === 0) return;
-    let disposed = false;
-    const timer = setInterval(() => {
-      for (const p of active) {
-        pollConvoyPlan(p.id)
-          .then((next) => {
-            if (!disposed) recordSessionConvoyPlan(sid, next);
-          })
-          .catch(() => {});
-      }
-    }, 1500);
+    const key = activeSpawnedPlanIDsKey();
+    if (!sid || !key) return;
+    const unsubs = key.split(",").map((planID) =>
+      subscribeConvoyPlanPolling(planID, { ownerSessionID: sid })
+    );
     onCleanup(() => {
-      disposed = true;
-      clearInterval(timer);
+      for (const stop of unsubs) stop();
     });
   });
 
@@ -164,10 +164,11 @@ export default function ComposerShelf() {
     if (!id) return [];
     return workspace.pendingPermissions.filter(
       (p) =>
-        p.sessionID === id ||
-        p.subagentSessionID === id ||
-        p.metadata?.subagentSessionID === id ||
-        resolveRootSessionID(p.sessionID) === id
+        isActionableApprovalSession(p.sessionID) &&
+        (p.sessionID === id ||
+          p.subagentSessionID === id ||
+          p.metadata?.subagentSessionID === id ||
+          resolveRootSessionID(p.sessionID) === id)
     );
   });
 
@@ -176,9 +177,10 @@ export default function ComposerShelf() {
     if (!id) return [];
     return workspace.pendingQuestions.filter(
       (q) =>
-        q.sessionID === id ||
-        q.subagentSessionID === id ||
-        resolveRootSessionID(q.sessionID) === id
+        isActionableApprovalSession(q.sessionID) &&
+        (q.sessionID === id ||
+          q.subagentSessionID === id ||
+          resolveRootSessionID(q.sessionID) === id)
     );
   });
 

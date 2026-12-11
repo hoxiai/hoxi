@@ -13,8 +13,16 @@ import {
   beginLocalArchive,
   finishLocalArchive,
   isSessionArchiveUpdateFresh,
+  notifySessionIndexListeners,
+  pruneCachedProjectSessions,
 } from "./session-index";
-import { ARCHIVED_SESSIONS_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
+import {
+  ARCHIVED_SESSIONS_KEY,
+  bumpSessionIndexStructureVersion,
+  setWorkspace,
+  workspace,
+  writeStorageJSON,
+} from "./workspace-state";
 import {
   forgetSessionTitles,
   getCustomSessionTitle,
@@ -31,6 +39,7 @@ import {
   clearSessionLiveStreamedMessages,
   isManagedSession,
   isSessionBusy,
+  isSessionDeleted,
   markSessionDeleted,
   sessionDirectory,
 } from "./session-query";
@@ -195,6 +204,7 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
       }
     })
   );
+  bumpSessionIndexStructureVersion();
   clearSessionPendingApprovals(sessionID);
   const write = syncArchiveChange(sessionID, true, targetDir, archiveToken);
 
@@ -228,7 +238,7 @@ export function handleSessionUpsertedEvent(
   info: SessionInfo | undefined | null,
   directory?: string
 ): void {
-  if (!info) return;
+  if (!info?.id || isSessionDeleted(info.id)) return;
   const updID = info.id;
   const isArchived = Boolean(info.time?.archived && info.time.archived > 0);
   const archiveAccepted = Boolean(updID && isSessionArchiveUpdateFresh(info));
@@ -236,12 +246,17 @@ export function handleSessionUpsertedEvent(
     if (isArchived) {
       revokePausedInlineConvoyAutoStart(updID);
       clearSessionLiveStreamedMessages(updID);
+      clearSessionPendingApprovals(updID);
+      if (workspace.awaitingReplyBySession[updID]) {
+        setWorkspace("awaitingReplyBySession", updID, false);
+      }
     } else if (info.time) {
       clearLocalArchivedSessionFlag(updID);
     }
   }
-  indexSessionFromEvent(info, directory);
-  replaceSessionFromEvent(info, directory);
+  const fresh = indexSessionFromEvent(info, directory, { deferNotify: true });
+  replaceSessionFromEvent(info, directory, { deferNotify: true, precomputedFresh: fresh });
+  notifySessionIndexListeners([updID]);
   if (updID && archiveAccepted && isArchived && updID !== workspace.activeSessionID) {
     evictSessionTranscriptsNow([updID]);
   }
@@ -265,6 +280,7 @@ export async function unarchiveSession(sessionID: string, directory?: string): P
       }
     })
   );
+  bumpSessionIndexStructureVersion();
 
   await syncArchiveChange(sessionID, false, targetDir, archiveToken);
 }
@@ -291,6 +307,7 @@ export function removeSessionsFromStore(sessionIDs: string[]): SessionInfo | und
   forgetSessionTitles(allIDs);
   evictCachedSessionTurns(allIDs);
   forgetSessionTaskOverview(allIDs);
+  pruneCachedProjectSessions(allSet);
   const nextCandidate = nextActiveSessionCandidate(allSet);
   if (workspace.archivedSessionIDs.some((id) => allSet.has(id))) {
     const nextArchived = workspace.archivedSessionIDs.filter((id) => !allSet.has(id));
@@ -298,6 +315,7 @@ export function removeSessionsFromStore(sessionIDs: string[]): SessionInfo | und
     persistArchivedSessionIDs(nextArchived);
   }
   setWorkspace(produce((state) => purgeSessionsFromStoreState(state, allIDs)));
+  bumpSessionIndexStructureVersion();
   persistSessionAI();
   return nextCandidate;
 }

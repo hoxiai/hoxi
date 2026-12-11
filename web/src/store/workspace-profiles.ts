@@ -2,6 +2,7 @@
 import { produce } from "solid-js/store";
 import { hoxiAPI, type SaveWorkspaceInput, type WorkspaceProfile } from "../services/api";
 import {
+  bumpSessionIndexStructureVersion,
   isValidStoredProjectPath,
   PROJECT_ORDER_KEY,
   RECENT_PROJECTS_KEY,
@@ -305,6 +306,7 @@ export async function saveWorkspaceProfile(
         }
       })
     );
+    bumpSessionIndexStructureVersion();
     bumpSessionSurfaceRevision();
   }
 

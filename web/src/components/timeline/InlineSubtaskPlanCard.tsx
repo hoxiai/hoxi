@@ -11,7 +11,7 @@ import {
   clearInlineConvoyValidationError, clearManualConfirmForInlineCard,
   computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
   ensureFullSessionHistory, errorMessageOf,
-  pollConvoyPlan, findUnresolvedInlineDraftParseError,
+  findUnresolvedInlineDraftParseError,
   getBoundInlineConvoyPlanID, getCachedConvoyPlan, isConvoyPlanEvicted, getInlineConvoyCreateError,
   getInlineConvoyValidationError, getInlineSubtaskCardDraft, getLegacyInlineConvoyPlanID,
   hasOlderSessionHistory, isConvoyPlanSettled, isConvoyPlanTerminal,
@@ -21,7 +21,7 @@ import {
   prepareInlineConvoyPlanRequest, recordSessionConvoyPlan, rememberAutoStartedInlineKey,
   resolveInlineConvoyDirectory, restoreInlineConvoyPlan, retainMountedInlineSubtaskCard,
   retryConvoyPlan, selectSession, setInlineConvoyValidationError, setSubtaskRowsExpanded,
-  startInlineConvoyPlan, submitSessionPrompt, summarizeConvoyPlanCounts,
+  startInlineConvoyPlan, submitSessionPrompt, subscribeConvoyPlanPolling, summarizeConvoyPlanCounts,
   updateInlineSubtaskCardDraft, workspace, type ConvoyPlan, type ConvoyTaskState,
 } from "../../store/workspace";
 import {
@@ -109,6 +109,7 @@ export default function InlineSubtaskPlanCard(props: {
   });
 
   let lastCardKey = "";
+  let cardGen = 0;
   let fetchGen = 0;
   let disposed = false;
   let armedLiveTurnScope = "";
@@ -118,11 +119,13 @@ export default function InlineSubtaskPlanCard(props: {
     const key = cardKey();
     if (key === lastCardKey) return;
     lastCardKey = key;
+    cardGen++;
     fetchGen++;
     batch(() => {
       setBoundPlanEntry((prev) => (prev && prev.cardKey === key ? prev : null));
       setRestoreState("unbound");
       setRestoreError(null);
+      setLoadingFullHistory(false);
       setRetrying(false);
       setMerging(false);
       setSummarizing(false);
@@ -146,9 +149,6 @@ export default function InlineSubtaskPlanCard(props: {
     const key = cardKey();
     const legacy = legacyCardKey();
     const creatingNow = starting();
-    const historyIncomplete = Boolean(
-      sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])
-    );
     if (!p || !key || creatingNow) {
       fetchGen++;
       setRestoreState("unbound");
@@ -182,6 +182,9 @@ export default function InlineSubtaskPlanCard(props: {
       setRestoreError(null);
       return;
     }
+    const historyIncomplete = Boolean(
+      !exactID && sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])
+    );
     if (!exactID && legacyID && historyIncomplete) {
       fetchGen++;
       setRestoreState("awaiting-history");
@@ -207,7 +210,10 @@ export default function InlineSubtaskPlanCard(props: {
           }
           return;
         }
-        if (untrack(plan)) return;
+        if (untrack(plan)) {
+          setRestoreState("unbound");
+          return;
+        }
         if (restored.legacyKey && getBoundInlineConvoyPlanID(key)) {
           setRestoreState("unbound");
           return;
@@ -254,36 +260,26 @@ export default function InlineSubtaskPlanCard(props: {
     }
   });
 
-  // Poll live status sequentially while tasks are running or backend finalization is pending
-  createEffect(() => {
+  const activePollingPlanID = createMemo(() => {
     const key = cardKey();
     const current = plan();
-    if (!key || !current || isConvoyPlanSettled(current)) return;
-    const activeID = current.id;
-    const ownerSessionID = sessionID();
-    let pollDisposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleNext = () => {
-      if (!pollDisposed) timer = setTimeout(pollOnce, 1500);
-    };
-    const pollOnce = () => {
-      timer = undefined;
-      if (pollDisposed) return;
-      void pollConvoyPlan(activeID)
-        .then((next) => {
-          if (pollDisposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== next.id) return;
+    return key && current && !isConvoyPlanSettled(current) ? current.id : "";
+  });
+
+  // Poll live status via shared store poller while tasks are running or finalization is pending
+  createEffect(() => {
+    const planID = activePollingPlanID();
+    if (!planID) return;
+    const key = untrack(cardKey);
+    const stop = subscribeConvoyPlanPolling(planID, {
+      ownerSessionID: untrack(sessionID),
+      onUpdate: (next) => {
+        if (!disposed && untrack(cardKey) === key && untrack(() => plan()?.id) === next.id) {
           setPlanForKey(key, next);
-          recordSessionConvoyPlan(ownerSessionID, next);
-        })
-        // The shared cache publishes definitive removal to every view. Transient errors retry.
-        .catch(() => {})
-        .finally(scheduleNext);
-    };
-    scheduleNext();
-    onCleanup(() => {
-      pollDisposed = true;
-      if (timer !== undefined) clearTimeout(timer);
+        }
+      },
     });
+    onCleanup(stop);
   });
 
   // Tick elapsed duration clock only while at least one task is running
@@ -298,6 +294,7 @@ export default function InlineSubtaskPlanCard(props: {
   onCleanup(() => {
     disposed = true;
     armedLiveTurnScope = "";
+    cardGen++;
     fetchGen++;
   });
 
@@ -379,15 +376,21 @@ export default function InlineSubtaskPlanCard(props: {
 
   const onLoadFullHistory = async () => {
     const sid = sessionID();
+    const key = cardKey();
+    const gen = cardGen;
     if (!sid || loadingFullHistory()) return;
     setLoadingFullHistory(true);
     setRestoreError(null);
     try {
       await ensureFullSessionHistory(sid);
     } catch (err) {
-      setRestoreError(errorMessageOf(err, t("timeline.inlineSubtasksRestoreFailed")));
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) {
+        setRestoreError(errorMessageOf(err, t("timeline.inlineSubtasksRestoreFailed")));
+      }
     } finally {
-      setLoadingFullHistory(false);
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) {
+        setLoadingFullHistory(false);
+      }
     }
   };
 
@@ -465,13 +468,14 @@ export default function InlineSubtaskPlanCard(props: {
     const boundID = key ? getBoundInlineConvoyPlanID(key) : undefined;
     if (!current || !key || isConvoyPlanTerminal(current.status)) return;
     if (boundID && boundID !== current.id) return;
+    const gen = cardGen;
     try {
       const updated = await cancelConvoyPlan(current.id);
-      if (untrack(cardKey) !== key || untrack(() => plan()?.id) !== current.id) return;
+      if (disposed || gen !== cardGen || untrack(cardKey) !== key || untrack(() => plan()?.id) !== current.id) return;
       setPlanForKey(key, updated);
       recordSessionConvoyPlan(sessionID(), updated);
     } catch (err) {
-      if (untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
     }
   };
 
@@ -481,17 +485,18 @@ export default function InlineSubtaskPlanCard(props: {
     const boundID = key ? getBoundInlineConvoyPlanID(key) : undefined;
     if (!current || !key || retrying()) return;
     if (boundID && boundID !== current.id) return;
+    const gen = cardGen;
     setRetrying(true);
     setError(null);
     try {
       const updated = await retryConvoyPlan(current.id);
-      if (untrack(cardKey) !== key || untrack(() => plan()?.id) !== current.id) return;
+      if (disposed || gen !== cardGen || untrack(cardKey) !== key || untrack(() => plan()?.id) !== current.id) return;
       setPlanForKey(key, updated);
       recordSessionConvoyPlan(sessionID(), updated);
     } catch (err) {
-      if (untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      if (untrack(cardKey) === key) setRetrying(false);
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setRetrying(false);
     }
   };
 
@@ -502,17 +507,18 @@ export default function InlineSubtaskPlanCard(props: {
     const boundID = key ? getBoundInlineConvoyPlanID(key) : undefined;
     if (!current || !key || !sid || merging()) return;
     if (boundID && boundID !== current.id) return;
+    const gen = cardGen;
     setMerging(true);
     setError(null);
     try {
       const updated = await mergeConvoyPlan(current.id, sid);
-      if (untrack(cardKey) !== key || untrack(() => plan()?.id) !== current.id) return;
+      if (disposed || gen !== cardGen || untrack(cardKey) !== key || untrack(() => plan()?.id) !== current.id) return;
       setPlanForKey(key, updated);
       recordSessionConvoyPlan(sid, updated);
     } catch (err) {
-      if (untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      if (untrack(cardKey) === key) setMerging(false);
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setMerging(false);
     }
   };
 
@@ -523,17 +529,19 @@ export default function InlineSubtaskPlanCard(props: {
     const boundID = key ? getBoundInlineConvoyPlanID(key) : undefined;
     if (!current || !key || !sid || summarizing()) return;
     if (boundID && boundID !== current.id) return;
+    const gen = cardGen;
     setSummarizing(true);
     try {
       await submitSessionPrompt(buildConvoyCompletionSummaryPrompt(current), sid);
     } catch (err) {
-      if (untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      if (untrack(cardKey) === key) setSummarizing(false);
+      if (!disposed && gen === cardGen && untrack(cardKey) === key) setSummarizing(false);
     }
   };
 
   const onResetPlan = () => {
+    cardGen++;
     fetchGen++;
     const key = cardKey();
     if (key) {
@@ -545,6 +553,10 @@ export default function InlineSubtaskPlanCard(props: {
       setBoundPlanEntry(null);
       setRestoreState("unbound");
       setRestoreError(null);
+      setLoadingFullHistory(false);
+      setRetrying(false);
+      setMerging(false);
+      setSummarizing(false);
       setError(null);
     });
   };

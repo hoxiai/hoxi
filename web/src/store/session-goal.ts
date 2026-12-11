@@ -4,11 +4,8 @@
 // dispatchSessionPrompt. Goal state itself lives in session-goal-state.
 import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
-import {
-  buildProposeSubtasksPrompt,
-  parseSubtasksCommand,
-  spawnBackgroundSubtask,
-} from "./orchestration";
+import { spawnBackgroundSubtask } from "./orchestration";
+import { buildProposeSubtasksPrompt, parseSubtasksCommand } from "./orchestration-parser";
 import { isSessionBusy, sessionDirectory } from "./session-query";
 import { hasEditingQueuedPrompt } from "./prompt-queue";
 import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";

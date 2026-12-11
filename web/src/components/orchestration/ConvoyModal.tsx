@@ -15,12 +15,12 @@ import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
   buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, buildConvoyTaskSpecs,
   cancelConvoyPlan, canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan,
-  draftConvoyPlan, errorMessageOf, pollConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
+  draftConvoyPlan, errorMessageOf, formatConvoyElapsed, formatConvoyScopeSummary,
   formatConvoyTaskTitle, formatEditableTargetPathsInput, getCachedConvoyPlan, isConvoyPlanEvicted, isConvoyPlanSettled,
   listSessionDelegatableSubagents, mergeConvoyPlan,
   recordSessionConvoyPlan, resolveConvoyModelForSession, resolveSessionDelegatedAgent,
   retryConvoyPlan, selectSession, sortConvoyTasksForMonitor, submitSessionPrompt,
-  summarizeConvoyPlanCounts, workspace,
+  subscribeConvoyPlanPolling, summarizeConvoyPlanCounts, workspace,
   type ConvoyPlan, type ConvoyTaskState, type ConvoyTaskStatus,
 } from "../../store/workspace";
 
@@ -117,6 +117,7 @@ export default function ConvoyModal(props: {
       lastDirectory = directory;
       invalidateActions();
       setPlan(null);
+      setError(null);
       setHistory([]);
       setTasks([newTask(1)]);
       setTitle("");
@@ -148,35 +149,36 @@ export default function ConvoyModal(props: {
     });
   });
 
-  // Mirror SSE-pushed plan snapshots into the open modal immediately
+  // Mirror SSE-pushed plan snapshots into the open modal immediately without regressing
   createEffect(() => {
-    const id = plan()?.id;
+    const current = plan();
+    const id = current?.id;
     const cached = id ? getCachedConvoyPlan(id) : undefined;
     if (id && isConvoyPlanEvicted(id)) setPlan(null);
-    else if (cached && cached !== untrack(plan)) setPlan(cached);
+    else if (cached && current && cached !== current && cached.updatedAt >= current.updatedAt) {
+      setPlan(cached);
+    }
     const items = history();
     const visible = items.filter(item => !isConvoyPlanEvicted(item.id));
     if (visible.length !== items.length) setHistory(visible);
   });
 
-  createEffect(() => {
+  const activePollingPlanID = createMemo(() => {
     const current = plan();
-    if (!props.open || !current || isConvoyPlanSettled(current)) return;
-    let disposed = false;
-    const timer = setInterval(() => {
-      pollConvoyPlan(current.id)
-        .then((next) => {
-          if (!disposed && untrack(() => plan())?.id === next.id) {
-            setPlan(next);
-            if (next.parentSessionID) recordSessionConvoyPlan(next.parentSessionID, next);
-          }
-        })
-        .catch(() => {});
-    }, 1500);
-    onCleanup(() => {
-      disposed = true;
-      clearInterval(timer);
+    return props.open && current && !isConvoyPlanSettled(current) ? current.id : "";
+  });
+
+  createEffect(() => {
+    const activeID = activePollingPlanID();
+    if (!activeID) return;
+    const owner = untrack(() => plan()?.parentSessionID);
+    const stop = subscribeConvoyPlanPolling(activeID, {
+      ownerSessionID: owner,
+      onUpdate: (next) => {
+        if (untrack(() => plan())?.id === next.id) setPlan(next);
+      },
     });
+    onCleanup(stop);
   });
 
   createEffect(() => {
@@ -214,6 +216,7 @@ export default function ConvoyModal(props: {
     setError(null);
     try {
       const updated = await retryConvoyPlan(current.id);
+      if (updated.parentSessionID) recordSessionConvoyPlan(updated.parentSessionID, updated);
       if (generation === viewGeneration && plan()?.id === current.id) setPlan(updated);
     } catch (err) {
       if (generation === viewGeneration && plan()?.id === current.id) setError(errorMessageOf(err, t("common.error")));
@@ -244,12 +247,14 @@ export default function ConvoyModal(props: {
     setDrafting(true);
     setError(null);
     try {
-      const model = workspace.selectedModel;
+      const selected = resolveConvoyModelForSession(workspace.activeSessionID);
       const draft = await draftConvoyPlan({
         directory: dir,
         goal: text,
         locale: locale(),
-        ...(model ? { providerID: model.providerID, modelID: model.modelID } : {}),
+        ...(selected.providerID && selected.model
+          ? { providerID: selected.providerID, modelID: selected.model }
+          : {}),
       });
       if (generation !== draftGeneration) return;
       setTitle(draft.title ?? "");
@@ -350,6 +355,7 @@ export default function ConvoyModal(props: {
     const generation = viewGeneration;
     try {
       const updated = await cancelConvoyPlan(current.id);
+      if (updated.parentSessionID) recordSessionConvoyPlan(updated.parentSessionID, updated);
       if (generation === viewGeneration && plan()?.id === current.id) setPlan(updated);
     } catch (err) {
       if (generation === viewGeneration && plan()?.id === current.id) setError(errorMessageOf(err, t("common.error")));
@@ -420,7 +426,11 @@ export default function ConvoyModal(props: {
                         {(item) => (
                           <button
                             type="button"
-                            onClick={() => setPlan(item)}
+                            onClick={() => {
+                              invalidateActions();
+                              setError(null);
+                              setPlan(item);
+                            }}
                             class="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--bg-hover)] cursor-pointer"
                           >
                             <ConvoyStatusIcon status={item.status} />

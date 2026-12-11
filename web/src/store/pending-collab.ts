@@ -50,7 +50,9 @@ export function registerPendingCollabSource(
     { id: key, source },
   ]);
   return () => {
-    setExtraCollabSources((prev) => prev.filter((entry) => entry.id !== key));
+    setExtraCollabSources((prev) =>
+      prev.filter((entry) => !(entry.id === key && entry.source === source))
+    );
   };
 }
 

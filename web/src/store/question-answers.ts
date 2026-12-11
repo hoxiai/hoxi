@@ -47,11 +47,30 @@ export interface QuestionItemView {
 
 const repliesByRequestID = new Map<string, QuestionReplyRecord>();
 const requestIDByCallID = new Map<string, string>();
+const resolvedQuestionIDs = new Set<string>();
 const MAX_QUESTION_RECORDS = 200;
+const MAX_RESOLVED_QUESTION_IDS = 256;
 // The records live in plain Maps; this version lets cards re-read them when a
 // question is asked, answered or skipped.
 const [recordsVersion, setRecordsVersion] = createSignal(0);
 const bumpRecords = () => setRecordsVersion((v) => v + 1);
+
+function markQuestionResolved(requestID?: string | null): void {
+  const id = (requestID || "").trim();
+  if (!id) return;
+  resolvedQuestionIDs.delete(id);
+  resolvedQuestionIDs.add(id);
+  while (resolvedQuestionIDs.size > MAX_RESOLVED_QUESTION_IDS) {
+    const oldest = resolvedQuestionIDs.values().next().value;
+    if (oldest === undefined) break;
+    resolvedQuestionIDs.delete(oldest);
+  }
+}
+
+export function isQuestionResolved(requestID?: string | null): boolean {
+  const id = (requestID || "").trim();
+  return Boolean(id && resolvedQuestionIDs.has(id));
+}
 
 function trimQuestionRecords(): void {
   while (repliesByRequestID.size > MAX_QUESTION_RECORDS) {
@@ -74,11 +93,14 @@ export function rememberQuestionRequest(request: QuestionRequest): void {
   const questions = Array.isArray(request.questions)
     ? request.questions.map(normalizeQuestion)
     : [];
+  const existing = repliesByRequestID.get(request.id);
   repliesByRequestID.set(request.id, {
     requestID: request.id,
-    sessionID: request.sessionID,
-    callID,
-    questions,
+    sessionID: request.sessionID || existing?.sessionID || "",
+    callID: callID ?? existing?.callID,
+    questions: questions.length > 0 ? questions : (existing?.questions ?? []),
+    ...(existing?.answers !== undefined ? { answers: existing.answers } : {}),
+    ...(existing?.rejected !== undefined ? { rejected: existing.rejected } : {}),
     updatedAt: Date.now(),
   });
   if (callID) requestIDByCallID.set(callID, request.id);
@@ -92,6 +114,7 @@ export function rememberQuestionReply(
   answers: string[][]
 ): void {
   if (!requestID) return;
+  markQuestionResolved(requestID);
   const existing = repliesByRequestID.get(requestID);
   repliesByRequestID.set(requestID, {
     requestID,
@@ -108,6 +131,7 @@ export function rememberQuestionReply(
 
 export function rememberQuestionReject(requestID: string, sessionID: string): void {
   if (!requestID) return;
+  markQuestionResolved(requestID);
   const existing = repliesByRequestID.get(requestID);
   repliesByRequestID.set(requestID, {
     requestID,
@@ -141,6 +165,7 @@ export async function replyQuestionRequest(request: QuestionRequest, answers: st
     await hoxiAPI.replyQuestion(request.id, answers, resolveQuestionRequestDirectory(request));
   } catch (err) {
     if (isQuestionGoneError(err)) {
+      markQuestionResolved(request.id);
       dropPendingQuestion(request.id);
       return;
     }
@@ -155,6 +180,7 @@ export async function rejectQuestionRequest(request: QuestionRequest): Promise<v
     await hoxiAPI.rejectQuestion(request.id, resolveQuestionRequestDirectory(request));
   } catch (err) {
     if (isQuestionGoneError(err)) {
+      markQuestionResolved(request.id);
       dropPendingQuestion(request.id);
       return;
     }
@@ -235,7 +261,7 @@ export async function syncPendingQuestions(directory?: string): Promise<void> {
       if (res.status !== "fulfilled" || !Array.isArray(res.value)) return;
       answeredScopes.add(scopes[index]);
       for (const req of res.value) {
-        if (req?.id && isActionableApprovalSession(req.sessionID)) {
+        if (req?.id && !isQuestionResolved(req.id) && isActionableApprovalSession(req.sessionID)) {
           merged.set(req.id, req);
         }
       }
@@ -248,6 +274,7 @@ export async function syncPendingQuestions(directory?: string): Promise<void> {
     setWorkspace("pendingQuestions", (prev) => {
       const kept = prev.filter(
         (q) =>
+          !isQuestionResolved(q?.id) &&
           isActionableApprovalSession(q?.sessionID) &&
           (remoteIDs.has(q.id) ||
             !isDirectoryInScopes(resolveQuestionDirectory(q), answeredScopes))
@@ -277,6 +304,7 @@ export function findQuestionReply(callID?: string): QuestionReplyRecord | undefi
 export function clearQuestionRecords(): void {
   repliesByRequestID.clear();
   requestIDByCallID.clear();
+  resolvedQuestionIDs.clear();
   bumpRecords();
 }
 

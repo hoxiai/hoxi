@@ -24,8 +24,6 @@ import {
   MAX_CONVOY_TARGET_PATHS,
   normalizeConvoyTargetPaths,
   parseSubtaskSpawnArgs,
-  validateConvoyTaskSpecs,
-  type ConvoyTaskSpecsValidationError,
   type ParsedSubtaskSpawnArgs,
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
@@ -38,22 +36,6 @@ export type {
   ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyPlan, ConvoyPlanRequest,
   ConvoyTaskSpec, ConvoyTaskState, ConvoyTaskStatus,
 };
-
-export interface ParsedSubtaskPlan {
-  title: string;
-  concurrency: number;
-  tasks: ConvoyTaskSpec[];
-  autoStart?: boolean;
-  validationError?: ConvoyTaskSpecsValidationError;
-  invalidDependencyTaskIndices?: number[];
-  duplicateRawIDByIndex?: Record<number, string>;
-}
-
-export type SubtasksCommand =
-  | { kind: "propose"; goal: string }
-  | { kind: "spawn"; prompt: string; directory?: string; targetPaths?: string[] }
-  | { kind: "usage" }
-  | { kind: "too-many-targets"; max: number };
 
 const [spawnedPlansBySession, setSpawnedPlansBySession] = createSignal<
   Record<string, ConvoyPlan[]>
@@ -85,20 +67,49 @@ function bumpConvoyPlanCacheVersion(planID: string): number {
   return next;
 }
 
-function cacheConvoyPlan(plan: ConvoyPlan, expectedVersion?: number): boolean {
+function isMoreAdvancedConvoyPlan(candidate: ConvoyPlan, existing: ConvoyPlan): boolean {
+  if (candidate.updatedAt !== existing.updatedAt) {
+    return candidate.updatedAt > existing.updatedAt;
+  }
+  if ((candidate.epoch ?? 0) !== (existing.epoch ?? 0)) {
+    return (candidate.epoch ?? 0) > (existing.epoch ?? 0);
+  }
+  if ((candidate.mergedAt ?? 0) !== (existing.mergedAt ?? 0)) {
+    return (candidate.mergedAt ?? 0) > (existing.mergedAt ?? 0);
+  }
+  if ((candidate.finalizedAt ?? 0) !== (existing.finalizedAt ?? 0)) {
+    return (candidate.finalizedAt ?? 0) > (existing.finalizedAt ?? 0);
+  }
+  if (isConvoyPlanSettled(candidate) !== isConvoyPlanSettled(existing)) {
+    return isConvoyPlanSettled(candidate);
+  }
+  const candTerminal = candidate.status === "succeeded" || candidate.status === "failed" || candidate.status === "cancelled";
+  const existTerminal = existing.status === "succeeded" || existing.status === "failed" || existing.status === "cancelled";
+  if (candTerminal !== existTerminal) return candTerminal;
+  return false;
+}
+
+function cacheConvoyPlan(plan: ConvoyPlan, expectedVersion?: number, preserveInFlight = false): boolean {
   const id = (plan?.id || "").trim();
   if (!id) return false;
   let version: number;
   if (expectedVersion !== undefined) {
     if (convoyPlanCacheVersionByID.get(id) !== expectedVersion) return false;
     version = expectedVersion;
+  } else if (preserveInFlight && inFlightConvoyPlanFetches.has(id)) {
+    // Do not bump the cache version over an in-flight newer fetch.
+    const existing = convoyPlansByID()[id];
+    if (existing && !isMoreAdvancedConvoyPlan(plan, existing)) return false;
+    version = convoyPlanCacheVersionByID.get(id) ?? bumpConvoyPlanCacheVersion(id);
   } else {
     version = bumpConvoyPlanCacheVersion(id);
   }
   const wasEvicted = evictedConvoyPlanVersionByID.delete(id);
   setBoundedVersionEntry(cachedConvoyPlanVersionByID, id, version);
   setConvoyPlansByID((prev) => {
-    const next = { ...prev, [id]: plan };
+    const next = { ...prev };
+    delete next[id];
+    next[id] = plan;
     const keys = Object.keys(next);
     if (keys.length > MAX_CACHED_CONVOY_PLANS) {
       for (const oldKey of keys.slice(0, keys.length - MAX_CACHED_CONVOY_PLANS)) {
@@ -109,6 +120,10 @@ function cacheConvoyPlan(plan: ConvoyPlan, expectedVersion?: number): boolean {
   });
   if (wasEvicted) notifyEviction(v => v + 1);
   return true;
+}
+
+export function listCachedConvoyPlans(): ConvoyPlan[] {
+  return Object.values(convoyPlansByID());
 }
 
 export function getCachedConvoyPlan(planID: string | null | undefined): ConvoyPlan | undefined {
@@ -179,6 +194,10 @@ function runVersionedConvoyPlanFetch(
             evictCachedConvoyPlan(id);
             throw err;
           }
+          if (options?.mutation) {
+            if (isConvoyPlanEvicted(id)) throw err;
+            return runVersionedConvoyPlanFetch(id);
+          }
           return resolveSupersededConvoyPlan(id, ver);
         }
         if (!options?.mutation && convoyPlanCacheVersionByID.get(id) !== ver) return resolveSupersededConvoyPlan(id, ver);
@@ -236,8 +255,10 @@ export function recordSessionConvoyPlan(sessionID: string | null | undefined, pl
   const sid = (sessionID || plan.parentSessionID || "").trim();
   if ((sid && isSessionDeleted(sid)) || isConvoyPlanEvicted(plan.id)) return;
   const current = getCachedConvoyPlan(plan.id);
-  if (current && current.updatedAt > plan.updatedAt) plan = current;
-  if (plan !== current) cacheConvoyPlan(plan);
+  if (current && current !== plan && !isMoreAdvancedConvoyPlan(plan, current)) {
+    plan = current;
+  }
+  if (plan !== current) cacheConvoyPlan(plan, undefined, true);
   if (!sid) return;
   setSpawnedPlansBySession((prev) => {
     const existing = prev[sid] ?? [];
@@ -253,12 +274,29 @@ export function recordSessionConvoyPlan(sessionID: string | null | undefined, pl
 export function forgetSessionConvoyPlans(sessionID?: string | null): void {
   const sid = (sessionID || "").trim();
   if (!sid) return;
+  const toEvict = new Set<string>();
+  for (const plan of spawnedPlansBySession()[sid] ?? []) {
+    if (plan?.id) toEvict.add(plan.id);
+  }
+  for (const plan of Object.values(convoyPlansByID())) {
+    if ((plan.parentSessionID || "").trim() === sid) {
+      toEvict.add(plan.id);
+    }
+  }
   setSpawnedPlansBySession((prev) => {
     if (!(sid in prev)) return prev;
     const next = { ...prev };
     delete next[sid];
     return next;
   });
+  for (const planID of toEvict) {
+    const timer = orchestrationRefreshTimers.get(planID);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      orchestrationRefreshTimers.delete(planID);
+    }
+    evictCachedConvoyPlan(planID);
+  }
 }
 
 export function getSessionSpawnedConvoyPlans(sessionID: string | null | undefined): ConvoyPlan[] {
@@ -280,235 +318,29 @@ export function dismissSessionSpawnedConvoyPlan(
   });
 }
 
-const SUBTASK_PLAN_CODE_BLOCK_LANGS = ["hoxi-subtasks", "hoxi-convoy", "subtasks-plan"] as const;
-const SUBTASK_PLAN_CODE_BLOCK_LANG_SET = new Set<string>(SUBTASK_PLAN_CODE_BLOCK_LANGS);
-
-export function isSubtaskPlanCodeBlockLang(lang?: string): boolean {
-  return SUBTASK_PLAN_CODE_BLOCK_LANG_SET.has((lang || "").trim().toLowerCase());
+function resolveConcreteConvoyModel(
+  raw: { providerID: string; modelID: string } | null | undefined,
+  sessionID?: string | null
+): { providerID?: string; model?: string } {
+  if (!raw) return {};
+  const sid = (sessionID || "").trim();
+  const resolved = isOrchestratorModel(raw)
+    ? peekOrchestratorConcreteModel(sid || null)
+    : isAutoModel(raw)
+      ? resolveAutoModelTarget(raw, { advance: false, sessionID: sid || undefined })
+      : raw;
+  if (!resolved || isAutoModel(resolved) || isOrchestratorModel(resolved)) return {};
+  const providerID = (resolved.providerID || "").trim();
+  const modelID = (resolved.modelID || "").trim();
+  if (!providerID || !modelID) return {};
+  return { providerID, model: modelID };
 }
 
-export function mayContainSubtaskPlanCodeBlock(text?: string | null): boolean {
-  if (!text) return false;
-  const lower = text.toLowerCase();
-  return SUBTASK_PLAN_CODE_BLOCK_LANGS.some((lang) => lower.includes(lang));
-}
-
-function sanitizeSubtaskID(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/-{2,}/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
-  const trimmed = (raw || "").trim();
-  if (!trimmed) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
-    if (start < 0 || end <= start) return null;
-    try {
-      parsed = JSON.parse(trimmed.slice(start, end + 1));
-    } catch {
-      return null;
-    }
-  }
-
-  const obj = Array.isArray(parsed)
-    ? { title: "", concurrency: 3, tasks: parsed }
-    : (parsed as Record<string, unknown> | null);
-  if (!obj || typeof obj !== "object" || !Array.isArray(obj.tasks)) return null;
-
-  const rawTasks = obj.tasks as Array<Record<string, unknown>>;
-  if (rawTasks.length === 0 || rawTasks.length > 20) return null;
-
-  interface CandidateTask {
-    rawID: string;
-    sanitizedID: string;
-    index: number;
-    title: string;
-    prompt: string;
-    agent?: string;
-    directory?: string;
-    targetPaths?: string[];
-    rawDeps: string[];
-    invalidDeps: boolean;
-  }
-
-  const candidates: CandidateTask[] = [];
-  const explicitIDs = new Set<string>();
-
-  for (let i = 0; i < rawTasks.length; i++) {
-    const item = rawTasks[i];
-    if (!item || typeof item !== "object") continue;
-    const prompt = typeof item.prompt === "string" ? item.prompt.trim() : "";
-    if (!prompt) continue;
-    const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
-    const rawAgent = typeof item.agent === "string" ? item.agent.trim().replace(/^@+/, "") : "";
-    const agent = rawAgent && /^[A-Za-z0-9._-]{1,64}$/.test(rawAgent) ? rawAgent : "";
-    const directory = typeof item.directory === "string" ? item.directory.trim() : "";
-    const targetPaths = Array.isArray(item.targetPaths)
-      ? normalizeConvoyTargetPaths(
-          item.targetPaths.filter((p): p is string => typeof p === "string")
-        ).paths
-      : [];
-    const rawID = typeof item.id === "string" ? item.id.trim() : "";
-    const sanitizedID = sanitizeSubtaskID(rawID);
-    if (sanitizedID) explicitIDs.add(sanitizedID);
-
-    const rawDeps: string[] = [];
-    let invalidDeps = false;
-    const preserveInvalidDep = (val: unknown) => {
-      if (val === null) {
-        rawDeps.push("null");
-      } else if (typeof val === "number" || typeof val === "boolean") {
-        rawDeps.push(String(val));
-      } else if (val && typeof val === "object") {
-        try {
-          const serialized = JSON.stringify(val);
-          if (serialized) rawDeps.push(serialized);
-        } catch {
-          /* ignore unserializable object */
-        }
-      }
-    };
-    const rawDependsField = item.dependsOn;
-    if (rawDependsField !== undefined && rawDependsField !== null) {
-      if (Array.isArray(rawDependsField)) {
-        for (const dep of rawDependsField) {
-          if (typeof dep === "string") {
-            const cleanDep = dep.trim();
-            if (!cleanDep) {
-              invalidDeps = true;
-            } else {
-              rawDeps.push(cleanDep);
-            }
-          } else {
-            invalidDeps = true;
-            preserveInvalidDep(dep);
-          }
-        }
-      } else {
-        invalidDeps = true;
-        if (typeof rawDependsField === "string") {
-          const cleanDep = rawDependsField.trim();
-          if (cleanDep) rawDeps.push(cleanDep);
-        } else {
-          preserveInvalidDep(rawDependsField);
-        }
-      }
-    }
-
-    candidates.push({
-      rawID,
-      sanitizedID,
-      index: i,
-      title,
-      prompt,
-      ...(agent ? { agent } : {}),
-      ...(directory ? { directory } : {}),
-      ...(targetPaths.length > 0 ? { targetPaths } : {}),
-      rawDeps,
-      invalidDeps,
-    });
-  }
-
-  if (candidates.length === 0) return null;
-
-  // Preserve duplicate explicit task IDs intact instead of silently renaming them
-  // (which would otherwise rewrite dependents to point at the wrong task).
-  const generatedFallbackIDs = new Set<string>();
-  const idCounts = new Map<string, number>();
-  const rawIDCounts = new Map<string, number>();
-  const normalizedTasks = candidates.map((item) => {
-    let id = item.sanitizedID;
-    if (!id) {
-      let n = item.index + 1;
-      id = `task-${n}`;
-      while (explicitIDs.has(id) || generatedFallbackIDs.has(id)) {
-        n++;
-        id = `task-${n}`;
-      }
-      generatedFallbackIDs.add(id);
-    }
-    idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
-    if (item.rawID) {
-      rawIDCounts.set(item.rawID, (rawIDCounts.get(item.rawID) ?? 0) + 1);
-    }
-    return { ...item, id };
-  });
-
-  // Only map unambiguous raw IDs to their unique sanitized ID.
-  const idMap = new Map<string, string>();
-  let duplicateError: ConvoyTaskSpecsValidationError | null = null;
-  let invalidDepsError: ConvoyTaskSpecsValidationError | null = null;
-  const invalidDependencyTaskIndices: number[] = [];
-  const duplicateRawIDByIndex: Record<number, string> = {};
-  for (let i = 0; i < normalizedTasks.length; i++) {
-    const t = normalizedTasks[i];
-    if ((idCounts.get(t.id) ?? 0) > 1) {
-      if (!duplicateError) duplicateError = { error: "duplicate-task-id", taskID: t.id };
-    } else if (t.rawID && (rawIDCounts.get(t.rawID) ?? 0) > 1) {
-      duplicateRawIDByIndex[i] = t.rawID;
-      if (!duplicateError) duplicateError = { error: "duplicate-task-id", taskID: t.rawID };
-    } else {
-      idMap.set(t.id, t.id);
-      if (t.rawID && rawIDCounts.get(t.rawID) === 1) {
-        idMap.set(t.rawID, t.id);
-      }
-    }
-    if (t.invalidDeps) {
-      invalidDependencyTaskIndices.push(i);
-      if (!invalidDepsError) {
-        invalidDepsError = { error: "invalid-dependencies", taskID: t.id };
-      }
-    }
-  }
-
-  const tasks: ConvoyTaskSpec[] = normalizedTasks.map((t) => {
-    const seen = new Set<string>();
-    const dependsOn: string[] = [];
-    for (const rawDep of t.rawDeps) {
-      const trimmedDep = rawDep.trim();
-      if (!trimmedDep) continue;
-      const resolved = idMap.get(trimmedDep) ?? trimmedDep;
-      if (seen.has(resolved)) continue;
-      seen.add(resolved);
-      dependsOn.push(resolved);
-    }
-    return {
-      id: t.id,
-      ...(t.title ? { title: t.title } : {}),
-      prompt: t.prompt,
-      ...(t.agent ? { agent: t.agent } : {}),
-      ...(t.directory ? { directory: t.directory } : {}),
-      ...(t.targetPaths?.length ? { targetPaths: t.targetPaths } : {}),
-      ...(dependsOn.length > 0 ? { dependsOn } : {}),
-    };
-  });
-
-  const validationError =
-    duplicateError ?? invalidDepsError ?? validateConvoyTaskSpecs(tasks) ?? undefined;
-
-  const rawConcurrency = typeof obj.concurrency === "number" ? Math.trunc(obj.concurrency) : 3;
-  const concurrency = Math.max(1, Math.min(8, rawConcurrency || 3));
-  const title = typeof obj.title === "string" ? obj.title.trim() : "";
-  const autoStart = obj.autoStart === true;
-
-  return {
-    title,
-    concurrency,
-    tasks,
-    ...(autoStart ? { autoStart: true } : {}),
-    ...(validationError ? { validationError } : {}),
-    ...(invalidDependencyTaskIndices.length > 0 ? { invalidDependencyTaskIndices } : {}),
-    ...(Object.keys(duplicateRawIDByIndex).length > 0 ? { duplicateRawIDByIndex } : {}),
-  };
+export function resolveDefaultConvoyModel(): {
+  providerID?: string;
+  model?: string;
+} {
+  return resolveConcreteConvoyModel(workspace.defaultAI.model, null);
 }
 
 export function resolveConvoyModelForSession(sessionID?: string | null): {
@@ -525,107 +357,7 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
     ? resolveSessionModelForConvoy(explicitSid) ||
       (explicitSid === activeSid ? workspace.defaultAI.model : null)
     : workspace.selectedModel || workspace.defaultAI.model;
-  if (!raw) return {};
-  const resolved = isOrchestratorModel(raw)
-    ? peekOrchestratorConcreteModel(sid || null)
-    : isAutoModel(raw)
-      ? resolveAutoModelTarget(raw, { advance: false, sessionID: sid || undefined })
-      : raw;
-  if (!resolved || isAutoModel(resolved) || isOrchestratorModel(resolved)) return {};
-  const providerID = (resolved.providerID || "").trim();
-  const modelID = (resolved.modelID || "").trim();
-  if (!providerID || !modelID) return {};
-  return { providerID, model: modelID };
-}
-
-export function parseSubtasksCommand(text: string): SubtasksCommand | null {
-  const trimmed = (text || "").trim();
-  const match = trimmed.match(/^\/(subtasks|convoy|subtask)(?:\s+([\s\S]*))?$/i);
-  if (!match) return null;
-  const cmd = match[1].toLowerCase();
-  const rest = (match[2] ?? "").trim();
-  if (cmd === "subtask") {
-    if (!rest) return { kind: "usage" };
-    const parsed = parseSubtaskSpawnArgs(rest);
-    if (parsed.invalidOption || !parsed.prompt) return { kind: "usage" };
-    if (parsed.tooManyTargets) return { kind: "too-many-targets", max: MAX_CONVOY_TARGET_PATHS };
-    return {
-      kind: "spawn",
-      prompt: parsed.prompt,
-      ...(parsed.directory ? { directory: parsed.directory } : {}),
-      ...(parsed.targetPaths?.length ? { targetPaths: parsed.targetPaths } : {}),
-    };
-  }
-  return { kind: "propose", goal: rest };
-}
-
-export function buildProposeSubtasksPrompt(goal?: string, planContext?: string): string {
-  const cleanGoal = (goal || "").trim();
-  const cleanContext = (planContext || "").trim();
-  const header = cleanGoal
-    ? `Please split the following objective into parallel coding subtasks:\n${cleanGoal}`
-    : cleanContext
-      ? `Please split our agreed plan below into parallel coding subtasks:\n\n${cleanContext}`
-      : "Please split the current task and our agreed approach in this conversation into parallel coding subtasks.";
-
-  return [
-    header,
-    "",
-    "Output a brief overview followed by a fenced `hoxi-subtasks` JSON block with this exact schema so I can review and launch them in isolated Git worktrees:",
-    "```hoxi-subtasks",
-    '{"title":"Short plan title","concurrency":3,"tasks":[{"id":"task-1","title":"Short scannable task label (no paths or boilerplate)","prompt":"Self-contained instructions, file scope, constraints, and verification command","directory":"","targetPaths":[],"dependsOn":[]}]}',
-    "```",
-    "Rules:",
-    "1. Use the fewest cohesive, self-contained subtasks needed (at most 6; keep it as 1 subtask if the work is small or tightly coupled rather than artificially splitting it). Each subtask runs in its own isolated Git worktree and cannot see the other subtasks' prompts.",
-    "2. Put independent tasks in parallel (`dependsOn: []`); only add `dependsOn` when a task genuinely requires an earlier task's merged changes.",
-    "3. When a task modifies a nested Git repository or specific files/directories, set optional `directory` and/or `targetPaths` (relative to the workspace root) to the paths it edits; omit paths only read or mentioned in documentation.",
-  ].join("\n");
-}
-
-export function buildConvoyCompletionSummaryPrompt(plan: ConvoyPlan): string {
-  const lines: string[] = [
-    `The parallel subtask convoy "${plan.title}" (${plan.id}) has finished with status: ${plan.status}.`,
-    plan.mergedAt
-      ? "All leaf subtask changes have been merged into this session's workspace."
-      : "Here are the results from each subtask:",
-    "",
-  ];
-  for (const task of plan.tasks) {
-    const statusTag = task.status.toUpperCase();
-    const detail = task.summary?.trim() || task.error?.trim() || "(no summary)";
-    lines.push(`- **${task.id}** [${statusTag}]${task.sessionID ? ` (session \`${task.sessionID}\`)` : ""}: ${detail}`);
-  }
-  lines.push(
-    "",
-    "Please review the completed subtask outcomes, verify the integrated state if needed, and summarize the final result."
-  );
-  return lines.join("\n");
-}
-
-export function buildConvoyConflictResolutionPrompt(
-  plan: ConvoyPlan,
-  errorDetail: string
-): string {
-  const lines: string[] = [
-    `Automatic 3-way merge for the completed subtask convoy "${plan.title || plan.id}" (${plan.id}) failed with a conflict:`,
-    "<convoy_merge_conflict>",
-    (errorDetail || "merge conflict").trim().slice(0, 1200),
-    "</convoy_merge_conflict>",
-    "",
-    "Subtask worktrees to integrate into this workspace:",
-  ];
-  for (const task of plan.tasks) {
-    if (task.status !== "succeeded" || !task.sessionID) continue;
-    const summary = task.summary?.trim() || task.prompt.trim().slice(0, 180);
-    lines.push(
-      `- **${task.id}** (session \`${task.sessionID}\`, branch \`hoxi/${task.sessionID}\`, worktree \`.hoxi/worktrees/${task.sessionID}\`): ${summary}`
-    );
-  }
-  lines.push(
-    "",
-    "Please inspect the diffs across those subtask worktrees/branches, semantically combine all of their changes into the current workspace without losing any subtask's work, and run the relevant tests to verify."
-  );
-  return lines.join("\n");
+  return resolveConcreteConvoyModel(raw, sid);
 }
 
 export async function spawnBackgroundSubtask(
@@ -710,12 +442,25 @@ export async function createConvoyPlan(request: ConvoyPlanRequest): Promise<Conv
   return created;
 }
 
-export function fetchConvoyPlans(directory: string): Promise<ConvoyPlan[]> {
-  return apiFetchConvoyPlans(directory);
+function writeThroughConvoyPlanList(plans: ConvoyPlan[]): ConvoyPlan[] {
+  if (!Array.isArray(plans)) return [];
+  for (const plan of plans) {
+    if (!plan?.id || isConvoyPlanEvicted(plan.id)) continue;
+    if (plan.parentSessionID && isSessionDeleted(plan.parentSessionID)) continue;
+    const existing = getCachedConvoyPlan(plan.id);
+    if (!existing || isMoreAdvancedConvoyPlan(plan, existing)) {
+      cacheConvoyPlan(plan, undefined, true);
+    }
+  }
+  return plans;
 }
 
-export function fetchConvoyPlansForSession(sessionID: string): Promise<ConvoyPlan[]> {
-  return apiFetchConvoyPlansForSession(sessionID);
+export async function fetchConvoyPlans(directory: string): Promise<ConvoyPlan[]> {
+  return writeThroughConvoyPlanList(await apiFetchConvoyPlans(directory));
+}
+
+export async function fetchConvoyPlansForSession(sessionID: string): Promise<ConvoyPlan[]> {
+  return writeThroughConvoyPlanList(await apiFetchConvoyPlansForSession(sessionID));
 }
 
 export function fetchConvoyPlan(planID: string): Promise<ConvoyPlan> {
@@ -724,7 +469,8 @@ export function fetchConvoyPlan(planID: string): Promise<ConvoyPlan> {
 
 /** Passive observers share a read so slow servers can still publish progress. */
 export function pollConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  return inFlightConvoyPlanFetches.get(planID)?.promise ?? fetchConvoyPlan(planID);
+  const id = (planID || "").trim();
+  return (id ? inFlightConvoyPlanFetches.get(id)?.promise : undefined) ?? fetchConvoyPlan(planID);
 }
 
 export function cancelConvoyPlan(planID: string): Promise<ConvoyPlan> {

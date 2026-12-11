@@ -7,7 +7,7 @@ import {
   type IntakeLinkItem,
   type IntakeTaskItem,
 } from "../services/intake-api";
-import { resolveConvoyModelForSession } from "./orchestration";
+import { resolveConvoyModelForSession, resolveDefaultConvoyModel } from "./orchestration";
 import { stripWorktreePath } from "./workspace-folders";
 import { bootstrapProjectSessions } from "./workspace-projects";
 import { selectSession } from "./workspace-sessions";
@@ -39,6 +39,7 @@ const MAX_COMMITTED_ITEM_EPOCHS = 512;
 const itemCommittedEpoch = new Map<string, { epoch: number; dir: string; item: IntakeTaskItem }>();
 let intakeTasksScope = "";
 let intakeLinksSeq = 0;
+let intakeLinksScope = "";
 let intakeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 function intakeTaskTimestamp(item: IntakeTaskItem): number {
@@ -262,6 +263,7 @@ export function pendingIntakeCountForProject(
 export function resetScopedIntakeTasks(): void {
   intakeTasksSeq++;
   intakeTasksScope = "";
+  intakeLinksScope = "";
   setIntakeTasks([]);
   setIntakeLoading(false);
 }
@@ -275,6 +277,7 @@ export function resetIntakeState(): void {
   directorySnapshotEpoch.clear();
   itemCommittedEpoch.clear();
   intakeTasksScope = "";
+  intakeLinksScope = "";
   if (intakeRefreshTimer !== null) {
     clearTimeout(intakeRefreshTimer);
     intakeRefreshTimer = null;
@@ -294,13 +297,18 @@ export function resetIntakeState(): void {
 
 export async function loadIntakeLinks(directory: string): Promise<IntakeLinkItem[]> {
   const cleanDir = directory.trim();
+  const normDir = normalizeIntakeDir(cleanDir);
   if (!cleanDir) {
+    intakeLinksSeq++;
+    intakeLinksScope = "";
     setIntakeLinks([]);
     return [];
   }
   const seq = ++intakeLinksSeq;
+  const startReset = intakeResetEpoch;
+  intakeLinksScope = normDir;
   const list = await intakeAPI.listLinks(cleanDir);
-  if (seq === intakeLinksSeq) {
+  if (seq === intakeLinksSeq && startReset === intakeResetEpoch && intakeLinksScope === normDir) {
     setIntakeLinks(list);
   }
   return list;
@@ -327,8 +335,17 @@ export async function createIntakeLink(payload: {
   writablePaths?: string[];
   expiresInHours?: number;
 }): Promise<IntakeLinkItem> {
+  const startReset = intakeResetEpoch;
+  const startLinksSeq = intakeLinksSeq;
+  const normDir = normalizeIntakeDir(payload.directory);
   const created = await intakeAPI.createLink(payload);
-  await loadIntakeLinks(payload.directory);
+  if (
+    startReset === intakeResetEpoch &&
+    startLinksSeq === intakeLinksSeq &&
+    (!intakeLinksScope || intakeLinksScope === normDir)
+  ) {
+    await loadIntakeLinks(payload.directory);
+  }
   return created;
 }
 
@@ -339,24 +356,42 @@ export async function updateIntakeLink(payload: {
   readOnlyPaths?: string[];
   writablePaths?: string[];
 }): Promise<IntakeLinkItem> {
+  const startReset = intakeResetEpoch;
+  const startLinksSeq = intakeLinksSeq;
+  const normDir = normalizeIntakeDir(payload.directory);
   const updated = await intakeAPI.updateLink({
     id: payload.id,
     label: payload.label,
     readOnlyPaths: payload.readOnlyPaths ?? [],
     writablePaths: payload.writablePaths ?? [],
   });
-  setIntakeLinks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-  if (payload.directory.trim()) {
-    void loadIntakeLinks(payload.directory).catch(() => {});
+  if (
+    startReset === intakeResetEpoch &&
+    startLinksSeq === intakeLinksSeq &&
+    (!intakeLinksScope || intakeLinksScope === normDir)
+  ) {
+    setIntakeLinks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    if (payload.directory.trim()) {
+      void loadIntakeLinks(payload.directory).catch(() => {});
+    }
   }
   return updated;
 }
 
 export async function removeIntakeLink(id: string, directory: string): Promise<void> {
+  const startReset = intakeResetEpoch;
+  const startLinksSeq = intakeLinksSeq;
+  const normDir = normalizeIntakeDir(directory);
   await intakeAPI.deleteLink(id);
-  setIntakeLinks((prev) => prev.filter((item) => item.id !== id));
-  if (directory.trim()) {
-    void loadIntakeLinks(directory).catch(() => {});
+  if (
+    startReset === intakeResetEpoch &&
+    startLinksSeq === intakeLinksSeq &&
+    (!intakeLinksScope || intakeLinksScope === normDir)
+  ) {
+    setIntakeLinks((prev) => prev.filter((item) => item.id !== id));
+    if (directory.trim()) {
+      void loadIntakeLinks(directory).catch(() => {});
+    }
   }
 }
 
@@ -489,17 +524,36 @@ export async function approveIntakeTask(
   options?: { openSession?: boolean }
 ): Promise<IntakeTaskItem> {
   const startResetEpoch = intakeResetEpoch;
-  const selected = resolveConvoyModelForSession(workspace.activeSessionID);
+  const knownTask =
+    intakeTasks().find((item) => item.id === taskID) ??
+    allIntakeTasks().find((item) => item.id === taskID);
+  const taskDir = normalizeIntakeDir(knownTask?.directory || intakeTasksScope || workspace.rootDir);
+  const activeDir = normalizeIntakeDir(workspace.rootDir);
+  const modelSessionID =
+    knownTask?.sessionID ||
+    (taskDir && activeDir && taskDir === activeDir ? workspace.activeSessionID : null);
+  const selected = modelSessionID
+    ? resolveConvoyModelForSession(modelSessionID)
+    : resolveDefaultConvoyModel();
   const updated = await intakeAPI.approveTask({
     taskId: taskID,
     ...selected,
   });
   applyUpdatedIntakeItem(updated, startResetEpoch);
+  if (startResetEpoch !== intakeResetEpoch) return updated;
   const dir = (updated.directory || intakeTasksScope || workspace.rootDir || "").trim();
-  if (dir) {
-    await bootstrapProjectSessions(dir).catch(() => {});
+  const normUpdatedDir = normalizeIntakeDir(dir);
+  const stillSameProject =
+    !normUpdatedDir || normUpdatedDir === normalizeIntakeDir(workspace.rootDir);
+  if (dir && stillSameProject) {
+    await bootstrapProjectSessions(dir, false).catch(() => {});
   }
-  if (options?.openSession !== false && updated.sessionID) {
+  if (
+    options?.openSession !== false &&
+    updated.sessionID &&
+    startResetEpoch === intakeResetEpoch &&
+    (!normUpdatedDir || normUpdatedDir === normalizeIntakeDir(workspace.rootDir))
+  ) {
     await selectSession(updated.sessionID).catch(() => {});
   }
   return updated;

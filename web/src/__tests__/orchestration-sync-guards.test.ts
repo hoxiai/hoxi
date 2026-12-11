@@ -16,7 +16,6 @@ import {
   computeSubtaskPlanCardKey,
   consumeLiveStreamedAssistantMessage,
   createProjectSessionLists,
-  extractVisibleAssistantText,
   fetchConvoyPlan,
   forgetPendingSessionAI,
   forgetSessionInlineConvoyDrafts,
@@ -31,10 +30,8 @@ import {
   isLiveStreamedAssistantMessage,
   isSessionIDArchived,
   isSessionModelInheritedFromDefault,
-  isSubtaskPlanCodeBlockLang,
   markLiveStreamedAssistantMessage,
   parseSubtaskPlanBlock,
-  registerSubtaskMarkdownBlockExtractor,
   reloadSessionAIOriginsFromStorage,
   requiresManualConfirmForInlineCard,
   resolveConvoyModelForSession,
@@ -49,23 +46,6 @@ import {
   workspace,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
-
-function installTestExtractor(): void {
-  registerSubtaskMarkdownBlockExtractor((text, baseScope) => {
-    const visible = extractVisibleAssistantText(text);
-    const out: Array<{ code: string; blockScopeKey: string }> = [];
-    const re = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
-    let idx = 0;
-    for (const m of visible.matchAll(re)) {
-      const lang = (m[2] || "").trim().split(/\s+/)[0];
-      if (isSubtaskPlanCodeBlockLang(lang)) {
-        out.push({ code: m[3] || "", blockScopeKey: `${baseScope}:b${idx}` });
-      }
-      idx++;
-    }
-    return out;
-  });
-}
 
 function makeMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -362,7 +342,6 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
     const sidOffline = "ses_offline_unarch";
     const sidPending = "ses_inflight_local_arch";
 
-    installTestExtractor();
     globalThis.fetch = (async (_input, init) => {
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
       created.push(body);
@@ -550,7 +529,6 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       JSON.stringify({ title: "Overflow Plan", autoStart: true, concurrency: 1, tasks: [{ id: "o1", prompt: "Run task" }] })
     )!;
 
-    installTestExtractor();
     globalThis.fetch = (async (_input, init) => {
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
       created.push(body);

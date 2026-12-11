@@ -2,11 +2,20 @@ import { produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import type { SessionStatus } from "../services/sse-types";
 import { setWorkspace, workspace } from "./workspace-state";
+import { clearTurnDispatchState } from "./auto-failover";
+import { clearActiveTurnTelemetry } from "./provider-telemetry";
 import { clearSessionPendingApprovals } from "./approval-mode";
-import { loadSessionMessagesOnly } from "./workspace-sessions";
+import { scheduleRefreshWorktreeStatus } from "./session-diffs";
+import { loadSessionMessagesOnly, refreshSettledSessionMessages } from "./workspace-sessions";
 import { advanceSessionGoal } from "./session-goal";
 import { autoStartLiveTurnConvoyPlans } from "./orchestration-inline";
-import { activeDirectory, isManagedSession, isSessionDeleted, sessionDirectory } from "./session-query";
+import {
+  activeDirectory,
+  clearSessionLiveStreamedMessages,
+  isManagedSession,
+  isSessionDeleted,
+  sessionDirectory,
+} from "./session-query";
 import { clearSessionPendingSteer, normalizePendingSteerIDs } from "./session-steer";
 import { forgetSessionTaskHistory } from "./task-history";
 import { resolveParentSessionID } from "./subagent-sessions";
@@ -41,24 +50,77 @@ export function collectStatusDirectories(extra?: string): Array<string | undefin
   return dirs.size > 0 ? Array.from(dirs) : [undefined];
 }
 
-function finishIdleSessions(sessionIDs: string[]): void {
-  for (const sid of sessionIDs) {
+export interface SettleIdleSessionOptions {
+  wasBusy: boolean;
+  skipStateCleanup?: boolean;
+  notifyCompletion?: boolean;
+  isScheduled?: boolean;
+  onSettled?: () => void;
+  onCompleteNotify?: () => void;
+}
+
+/**
+ * Single unified turn-idle settlement routine shared by `session.status:idle`,
+ * `session.idle`, and status-snapshot idle reconciliation. Always awaits
+ * settled transcript refresh + inline convoy auto-start BEFORE draining the
+ * next queued prompt or advancing a session goal.
+ */
+export function settleIdleSessionTurn(sid: string, options: SettleIdleSessionOptions): void {
+  if (!sid || isSessionDeleted(sid)) return;
+  if (!options.skipStateCleanup) {
+    clearTurnDispatchState(sid);
+    clearActiveTurnTelemetry(sid);
     clearSessionPendingApprovals(sid);
     clearSessionPendingSteer(sid);
     forgetSessionTaskHistory(sid);
-    autoStartLiveTurnConvoyPlans(sid);
-    if (sid === workspace.activeSessionID || workspace.messagesBySession[sid] !== undefined) {
-      void loadSessionMessagesOnly(sid)
-        .then(() => autoStartLiveTurnConvoyPlans(sid))
-        .catch(() => {});
-    }
-    if (sid !== workspace.activeSessionID &&
-        !workspace.interruptedBySession[sid] &&
-        !resolveParentSessionID(sid)) {
-      setWorkspace("unreadCompletedBySession", sid, true);
+  }
+  const parentID = resolveParentSessionID(sid);
+  if (parentID) {
+    clearSessionLiveStreamedMessages(sid);
+    if (options.wasBusy) {
+      void loadSessionMessagesOnly(sid).catch(() => {});
+      void loadSessionMessagesOnly(parentID).catch(() => {});
+      scheduleRefreshWorktreeStatus(parentID, 600);
     }
     void drainNextQueuedPrompt(sid);
-    void advanceSessionGoal(sid);
+    return;
+  }
+  const interrupted = Boolean(workspace.interruptedBySession[sid]);
+  if (options.wasBusy && sid !== workspace.activeSessionID && !interrupted) {
+    setWorkspace("unreadCompletedBySession", sid, true);
+  }
+  if (options.notifyCompletion && !interrupted && !options.isScheduled) {
+    options.onCompleteNotify?.();
+  }
+  if (options.wasBusy) {
+    autoStartLiveTurnConvoyPlans(sid);
+    const shouldRefresh =
+      sid === workspace.activeSessionID ||
+      workspace.messagesBySession[sid] !== undefined ||
+      options.notifyCompletion;
+    const settled = shouldRefresh
+      ? refreshSettledSessionMessages(sid)
+          .then(() => {
+            autoStartLiveTurnConvoyPlans(sid);
+            options.onSettled?.();
+          })
+          .catch(console.error)
+      : Promise.resolve().then(() => {
+          options.onSettled?.();
+        });
+    void settled.finally(() => {
+      if (isSessionDeleted(sid)) return;
+      void drainNextQueuedPrompt(sid);
+      void advanceSessionGoal(sid);
+    });
+  } else {
+    void drainNextQueuedPrompt(sid);
+  }
+}
+
+function finishIdleSessions(sessionIDs: string[]): void {
+  for (const sid of sessionIDs) {
+    settleIdleSessionTurn(sid, { wasBusy: true });
   }
 }
 
@@ -80,6 +142,7 @@ export function applyManagedStatusSnapshot(
   setWorkspace(
     produce((state) => {
       for (const sid of busy) {
+        if (isSessionDeleted(sid)) continue;
         const prevIdx = state.sessionIndex[sid];
         if (!prevIdx) {
           state.sessionIndex[sid] = { managed: true, updated: 0 };

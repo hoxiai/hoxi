@@ -10,7 +10,6 @@ import {
 import { t } from "../../i18n";
 import { Icon } from "../icons";
 import {
-  extractVisibleAssistantText,
   isAnyPortalMode,
   isChartCodeBlockLang,
   isMermaidCodeBlockLang,
@@ -18,9 +17,6 @@ import {
   isRichMetricsCodeBlockLang,
   isSubtaskPlanCodeBlockLang,
   isSvgCodeBlockLang,
-  mayContainSubtaskPlanCodeBlock,
-  registerSubtaskMarkdownBlockExtractor,
-  type ExtractedScopedSubtaskBlock,
 } from "../../store/workspace";
 import ChartBlockCard from "./ChartBlockCard";
 import CodeBlockCard from "./CodeBlockCard";
@@ -36,43 +32,6 @@ import {
   extractSingleMarkdownImage,
 } from "./rich-view-spec";
 import { createRevealBirths, revealBlock, useMarkdownPortalMode } from "./stream-reveal";
-
-function collectScopedSubtaskBlocks(
-  blocks: readonly BlockToken[],
-  baseScopeKey: string,
-  depth: number,
-  out: ExtractedScopedSubtaskBlock[]
-): void {
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    const scope = baseScopeKey ? `${baseScopeKey}:b${i}` : `b${i}`;
-    if (block.type === "code" && isSubtaskPlanCodeBlockLang(block.lang)) {
-      out.push({ code: block.code, blockScopeKey: scope });
-      continue;
-    }
-    if (block.type === "blockquote" && depth < 2) {
-      const nested = parseNestedBlockquote(block.text);
-      if (nested) collectScopedSubtaskBlocks(nested, scope, depth + 1, out);
-      continue;
-    }
-    if (block.type === "details" && depth < 2 && block.body) {
-      collectScopedSubtaskBlocks(parseMarkdownBlocks(block.body), scope, depth + 1, out);
-    }
-  }
-}
-
-export function extractScopedSubtaskBlocksFromMarkdown(
-  text: string,
-  baseScopeKey: string
-): ExtractedScopedSubtaskBlock[] {
-  const visible = extractVisibleAssistantText(text);
-  if (!visible || !mayContainSubtaskPlanCodeBlock(visible)) return [];
-  const out: ExtractedScopedSubtaskBlock[] = [];
-  collectScopedSubtaskBlocks(parseMarkdownBlocks(visible), baseScopeKey, 0, out);
-  return out;
-}
-
-registerSubtaskMarkdownBlockExtractor(extractScopedSubtaskBlocksFromMarkdown);
 
 function alertStyle(alert?: AlertKind): { border: string; badgeBg: string; label: string } {
   switch (alert) {

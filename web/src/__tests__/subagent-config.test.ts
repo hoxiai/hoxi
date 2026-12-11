@@ -38,7 +38,7 @@ import {
   flushEditingQueuedPromptToQueue,
   forgetPromptQueueState,
 } from "../store/prompt-queue";
-import { parseSubtaskPlanBlock } from "../store/orchestration";
+import { parseSubtaskPlanBlock } from "../store/orchestration-parser";
 import { buildMentionSuggestions } from "../components/timeline/composer-autocomplete";
 import { resolveSubagentVisual } from "../components/timeline/SubagentAvatar";
 

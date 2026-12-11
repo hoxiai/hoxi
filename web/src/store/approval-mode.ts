@@ -97,7 +97,9 @@ export {
   type DeferredEntry,
 };
 
-const [approvalPolicy, setApprovalPolicySignal] = createSignal<ApprovalPolicy>({ mode: "auto" });
+const [approvalPolicy, setApprovalPolicySignal] = createSignal<ApprovalPolicy>({
+  mode: appSettings.approvalMode || "auto",
+});
 
 export { approvalPolicy };
 
@@ -158,46 +160,61 @@ function legacyApprovalPolicy(): ApprovalPolicy {
   return { mode, edit: pick(perm.edit), webfetch: pick(perm.webfetch), bash };
 }
 
-let approvalPolicyGen = 0;
+let approvalLoadGen = 0;
+let approvalMutationSeq = 0;
+let pendingApprovalMutations = 0;
+let approvalMutationChain: Promise<void> = Promise.resolve();
+
+function enqueueApprovalPolicyUpdate(
+  buildNext: (cur: ApprovalPolicy) => ApprovalPolicy
+): Promise<void> {
+  approvalMutationSeq++;
+  pendingApprovalMutations++;
+  const run = approvalMutationChain.catch(() => {}).then(async () => {
+    try {
+      const state = await hoxiAPI.updateApprovalPolicy(buildNext(approvalPolicy()));
+      applyApprovalPolicy(state.policy);
+    } finally {
+      pendingApprovalMutations = Math.max(0, pendingApprovalMutations - 1);
+    }
+  });
+  approvalMutationChain = run.catch(() => {});
+  return run;
+}
 
 export async function loadApprovalPolicy(): Promise<void> {
-  const gen = ++approvalPolicyGen;
+  if (pendingApprovalMutations > 0) return;
+  const startMutation = approvalMutationSeq;
+  const gen = ++approvalLoadGen;
   let state = await hoxiAPI.fetchApprovalPolicy();
-  if (gen !== approvalPolicyGen) return;
+  if (gen !== approvalLoadGen || startMutation !== approvalMutationSeq || pendingApprovalMutations > 0) return;
   if (!state.exists) {
     try {
       await fetchGlobalConfig();
     } catch {
       /* use what is cached */
     }
-    if (gen !== approvalPolicyGen) return;
+    if (gen !== approvalLoadGen || startMutation !== approvalMutationSeq || pendingApprovalMutations > 0) return;
     state = await hoxiAPI.updateApprovalPolicy(legacyApprovalPolicy());
-    if (gen !== approvalPolicyGen) return;
+    if (gen !== approvalLoadGen || startMutation !== approvalMutationSeq || pendingApprovalMutations > 0) return;
   }
   applyApprovalPolicy(state.policy);
 }
 
 export async function setApprovalTimeout(seconds: number): Promise<void> {
-  const gen = ++approvalPolicyGen;
-  const state = await hoxiAPI.updateApprovalPolicy({ ...approvalPolicy(), approvalTimeoutSeconds: seconds });
-  if (gen !== approvalPolicyGen) return;
-  applyApprovalPolicy(state.policy);
+  return enqueueApprovalPolicyUpdate((cur) => ({ ...cur, approvalTimeoutSeconds: seconds }));
 }
 
 export async function setApprovalMode(mode: ApprovalMode): Promise<void> {
-  const gen = ++approvalPolicyGen;
-  const cur = approvalPolicy();
   // Switching approval modes clears per-tool overrides while keeping timeout
   // and explicit high-risk exemption selections.
-  const state = await hoxiAPI.updateApprovalPolicy({
+  return enqueueApprovalPolicyUpdate((cur) => ({
     mode,
     ...(cur.approvalTimeoutSeconds ? { approvalTimeoutSeconds: cur.approvalTimeoutSeconds } : {}),
     ...(cur.highRiskExemptions && cur.highRiskExemptions.length > 0
       ? { highRiskExemptions: cur.highRiskExemptions }
       : {}),
-  });
-  if (gen !== approvalPolicyGen) return;
-  applyApprovalPolicy(state.policy);
+  }));
 }
 
 export function configuredHighRiskExemptions(
@@ -215,31 +232,40 @@ export function activeHighRiskExemptions(
 }
 
 export async function setHighRiskExemptions(exemptions: HighRiskExemption[]): Promise<void> {
-  const gen = ++approvalPolicyGen;
-  const cur = approvalPolicy();
   const next = (HIGH_RISK_EXEMPTIONS as HighRiskExemption[]).filter((id) =>
     exemptions.includes(id)
   );
-  const payload: ApprovalPolicy = { ...cur };
-  if (next.length > 0) {
-    payload.highRiskExemptions = next;
-  } else {
-    delete payload.highRiskExemptions;
-  }
-  const state = await hoxiAPI.updateApprovalPolicy(payload);
-  if (gen !== approvalPolicyGen) return;
-  applyApprovalPolicy(state.policy);
+  return enqueueApprovalPolicyUpdate((cur) => {
+    const payload: ApprovalPolicy = { ...cur };
+    if (next.length > 0) {
+      payload.highRiskExemptions = next;
+    } else {
+      delete payload.highRiskExemptions;
+    }
+    return payload;
+  });
 }
 
 export async function toggleHighRiskExemption(
   id: HighRiskExemption,
   enabled: boolean
 ): Promise<void> {
-  const cur = configuredHighRiskExemptions();
-  const next = enabled
-    ? Array.from(new Set([...cur, id]))
-    : cur.filter((item) => item !== id);
-  await setHighRiskExemptions(next);
+  return enqueueApprovalPolicyUpdate((cur) => {
+    const existing = configuredHighRiskExemptions(cur);
+    const next = enabled
+      ? Array.from(new Set([...existing, id]))
+      : existing.filter((item) => item !== id);
+    const ordered = (HIGH_RISK_EXEMPTIONS as HighRiskExemption[]).filter((item) =>
+      next.includes(item)
+    );
+    const payload: ApprovalPolicy = { ...cur };
+    if (ordered.length > 0) {
+      payload.highRiskExemptions = ordered;
+    } else {
+      delete payload.highRiskExemptions;
+    }
+    return payload;
+  });
 }
 
 export async function clearHighRiskExemptions(): Promise<void> {
@@ -250,13 +276,11 @@ export async function updateToolPermissionRule(
   tool: "edit" | "webfetch" | "bash",
   value: "allow" | "smart" | "ask"
 ): Promise<void> {
-  const gen = ++approvalPolicyGen;
-  const cur = approvalPolicy();
-  const v = tool === "bash" ? value : value === "ask" ? "ask" : "allow";
-  const preset = presetRule(cur.mode, tool);
-  const state = await hoxiAPI.updateApprovalPolicy({ ...cur, [tool]: v === preset ? "" : v });
-  if (gen !== approvalPolicyGen) return;
-  applyApprovalPolicy(state.policy);
+  return enqueueApprovalPolicyUpdate((cur) => {
+    const v = tool === "bash" ? value : value === "ask" ? "ask" : "allow";
+    const preset = presetRule(cur.mode, tool);
+    return { ...cur, [tool]: v === preset ? "" : v };
+  });
 }
 
 export interface EffectivePermissionSummary {

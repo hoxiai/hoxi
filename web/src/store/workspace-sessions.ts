@@ -9,7 +9,7 @@ import {
   forgetSubagentLinks,
   mergeServerTurnsInto,
 } from "./message-lookup";
-import { forgetPendingSessionAI, restoreSessionAI } from "./session-ai";
+import { clearPendingHistoryPatch, forgetPendingSessionAI, restoreSessionAI } from "./session-ai";
 import { clearSessionGoal } from "./session-goal-state";
 import { forgetSessionTaskHistory } from "./task-history";
 import {
@@ -62,11 +62,13 @@ import { forgetSessionTelemetry } from "./provider-telemetry";
 import { forgetPromptQueueState } from "./prompt-queue";
 import { forgetSessionRequests } from "./request-recovery";
 import {
+  captureFreshnessMap,
   forgetSessionIndexState,
   indexSession,
   indexedSession,
   isSessionMetadataCurrent,
   indexSessions,
+  notifySessionIndexListeners,
   reconcileSessionSnapshot,
   sessionBelongsToProject,
   type IndexSessionOptions,
@@ -192,26 +194,43 @@ function syncWorktreeMetaFromSession(state: typeof workspace, info: SessionInfo)
 }
 
 /** Install confirmed worktree changes before indexing wakes any paused background plans. */
-export function syncSessionWorktrees(list: readonly SessionInfo[], options?: IndexSessionOptions): void {
-  const withWorktrees = list.filter(info => info.sandboxMode && info.directory && isSessionMetadataCurrent(info, options));
+export function syncSessionWorktrees(
+  list: readonly SessionInfo[],
+  options?: IndexSessionOptions,
+  freshness?: ReadonlyMap<string, boolean>
+): void {
+  const withWorktrees = list.filter((info) => {
+    if (!info.sandboxMode || !info.directory || isSessionDeleted(info.id)) return false;
+    return freshness?.has(info.id) ? Boolean(freshness.get(info.id)) : isSessionMetadataCurrent(info, options);
+  });
   if (withWorktrees.length) setWorkspace(produce(state => {
     for (const info of withWorktrees) syncWorktreeMetaFromSession(state, info);
   }));
 }
 
-export function syncSessionAwaitingReply(info: SessionInfo | undefined | null, options?: IndexSessionOptions): void {
-  if (!info?.id || !isSessionMetadataCurrent(info, options)) return;
+export function syncSessionAwaitingReply(
+  info: SessionInfo | undefined | null,
+  options?: IndexSessionOptions,
+  precomputedFresh?: boolean
+): void {
+  if (!info?.id || isSessionDeleted(info.id)) return;
+  const fresh = precomputedFresh !== undefined ? precomputedFresh : isSessionMetadataCurrent(info, options);
+  if (!fresh) return;
   const next = Boolean(info.awaitingReply);
   if (Boolean(workspace.awaitingReplyBySession[info.id]) !== next) {
     setWorkspace("awaitingReplyBySession", info.id, next);
   }
 }
 
-export function syncSessionsAwaitingReply(list: readonly SessionInfo[] | undefined | null, options?: IndexSessionOptions): void {
+export function syncSessionsAwaitingReply(
+  list: readonly SessionInfo[] | undefined | null,
+  options?: IndexSessionOptions,
+  freshness?: ReadonlyMap<string, boolean>
+): void {
   if (!Array.isArray(list) || list.length === 0) return;
   batch(() => {
     for (const info of list) {
-      syncSessionAwaitingReply(info, options);
+      syncSessionAwaitingReply(info, options, freshness?.get(info.id));
     }
   });
 }
@@ -220,14 +239,16 @@ export function reconcileSessionsInPlace(
   incomingList: SessionInfo[],
   options?: IndexSessionOptions
 ): void {
+  const liveIncoming = incomingList.filter((s) => s?.id && !isSessionDeleted(s.id));
+  const freshness = captureFreshnessMap(liveIncoming, options);
   batch(() => {
-    syncSessionWorktrees(incomingList, options);
-    indexSessions(incomingList, options);
-    syncSessionsAwaitingReply(incomingList, options);
+    syncSessionWorktrees(liveIncoming, options, freshness);
+    indexSessions(liveIncoming, { ...options, deferNotify: true });
+    syncSessionsAwaitingReply(liveIncoming, options, freshness);
     setWorkspace(
       produce((state) => {
         const existingById = new Map(state.sessions.map((s) => [s.id, s]));
-        const incomingIds = new Set(incomingList.map((s) => s.id));
+        const incomingIds = new Set(liveIncoming.map((s) => s.id));
         const root = normalizeFolderPath(state.rootDir);
         const next: SessionInfo[] = [];
         for (const s of state.sessions) {
@@ -243,10 +264,15 @@ export function reconcileSessionsInPlace(
             next.push(s);
           }
         }
-        let orderOrLengthChanged = state.sessions.length !== incomingList.length + next.length;
-        for (let i = 0; i < incomingList.length; i++) {
-          const existing = existingById.get(incomingList[i].id);
-          const incoming = reconcileSessionSnapshot(incomingList[i], options, existing);
+        let orderOrLengthChanged = state.sessions.length !== liveIncoming.length + next.length;
+        for (let i = 0; i < liveIncoming.length; i++) {
+          const existing = existingById.get(liveIncoming[i].id);
+          const incoming = reconcileSessionSnapshot(
+            liveIncoming[i],
+            options,
+            existing,
+            freshness.get(liveIncoming[i].id)
+          );
           const targetIdx = next.length;
           if (existing) {
             syncSessionFieldsInPlace(existing, incoming);
@@ -274,23 +300,36 @@ export function reconcileSessionsInPlace(
       })
     );
   });
+  if (!options?.deferNotify) {
+    notifySessionIndexListeners(liveIncoming.map((s) => s.id));
+  }
 }
 
-export function replaceSession(info: SessionInfo) {
+export function replaceSession(info: SessionInfo, options?: IndexSessionOptions & { precomputedFresh?: boolean }) {
   if (isSessionDeleted(info.id)) return;
-  const fresh = isSessionMetadataCurrent(info);
+  const fresh = options?.precomputedFresh !== undefined
+    ? options.precomputedFresh
+    : isSessionMetadataCurrent(info, options);
+  const freshness = new Map([[info.id, fresh]]);
   if (fresh) {
     registerRunnerSessions([info]);
-    syncSessionWorktrees([info]);
+    syncSessionWorktrees([info], options, freshness);
   }
-  indexSession(info);
-  if (!fresh && workspace.sessions.some(s => s.id === info.id)) return;
-  info = reconcileSessionSnapshot(info);
-  syncSessionAwaitingReply(info);
+  indexSession(info, { ...options, deferNotify: true });
+  if (!fresh && workspace.sessions.some(s => s.id === info.id)) {
+    if (!options?.deferNotify) notifySessionIndexListeners([info.id]);
+    return;
+  }
+  const existingRow = workspace.sessions.find((s) => s.id === info.id);
+  info = reconcileSessionSnapshot(info, options, existingRow, fresh);
+  syncSessionAwaitingReply(info, options, fresh);
   // Responses to background renames, sandbox changes and child loads can arrive
   // after a workspace switch. Keep global metadata without adding a foreign row.
-  if (!workspace.sessions.some((s) => s.id === info.id) &&
-    !sessionBelongsToProject(info, workspace.rootDir, workspace.activeProjectID)) return;
+  if (!existingRow &&
+    !sessionBelongsToProject(info, workspace.rootDir, workspace.activeProjectID)) {
+    if (!options?.deferNotify) notifySessionIndexListeners([info.id]);
+    return;
+  }
   const rawEffective = preserveSessionTitle(info);
   const effectiveInfo =
     rawEffective.revert && shouldSuppressStaleRevert(rawEffective.id)
@@ -306,9 +345,15 @@ export function replaceSession(info: SessionInfo) {
       }
     })
   );
+  if (!options?.deferNotify) notifySessionIndexListeners([info.id]);
 }
 
-export function replaceSessionFromEvent(info: SessionInfo, eventDirectory?: string): void {
+export function replaceSessionFromEvent(
+  info: SessionInfo,
+  eventDirectory?: string,
+  options?: { deferNotify?: boolean; precomputedFresh?: boolean }
+): void {
+  if (isSessionDeleted(info.id)) return;
   if (
     localSessionCreationDepth > 0 &&
     !info.parentID &&
@@ -357,19 +402,29 @@ export function replaceSessionFromEvent(info: SessionInfo, eventDirectory?: stri
   if (belongs(info, eventDirectory)) {
     const directory = info.directory || workspace.sessions.find((s) => s.id === info.id)?.directory ||
       eventDirectory;
-    replaceSession(directory ? { ...info, directory } : info);
+    replaceSession(directory ? { ...info, directory } : info, {
+      fromEvent: true,
+      deferNotify: options?.deferNotify,
+      precomputedFresh: options?.precomputedFresh,
+    });
   }
 }
 
 // Sessions from other projects still need to be known by directory so status,
 // approvals and prompts never get retargeted at the active project.
-export function indexSessionFromEvent(info: SessionInfo, eventDirectory?: string): void {
-  if (!info?.id) return;
+export function indexSessionFromEvent(
+  info: SessionInfo,
+  eventDirectory?: string,
+  options?: { deferNotify?: boolean }
+): boolean {
+  if (!info?.id || isSessionDeleted(info.id)) return false;
   const directory = info.directory || eventDirectory;
   const normalized = directory ? { ...info, directory } : info;
-  syncSessionWorktrees([normalized]);
-  indexSession(normalized, { fromEvent: true });
-  syncSessionAwaitingReply(normalized);
+  const fresh = isSessionMetadataCurrent(normalized, { fromEvent: true });
+  syncSessionWorktrees([normalized], { fromEvent: true }, new Map([[normalized.id, fresh]]));
+  indexSession(normalized, { fromEvent: true, deferNotify: options?.deferNotify });
+  syncSessionAwaitingReply(normalized, { fromEvent: true }, fresh);
+  return fresh;
 }
 
 // Idle turns an empty snapshot proves stale (cache seeds); busy sessions may still be persisting.
@@ -388,6 +443,7 @@ const settledSessionLoads = new Map<string, {
 export function cancelPendingSessionMessageLoads(sessionID: string): void {
   if (!sessionID) return;
   settledSessionLoads.delete(sessionID);
+  clearPendingHistoryPatch(sessionID);
   loadRequestRevisions.set(sessionID, (loadRequestRevisions.get(sessionID) ?? 0) + 1);
 }
 
@@ -481,6 +537,7 @@ export async function loadSessionMessages(sessionID: string): Promise<void> {
       }
     }
   } catch (err) {
+    clearPendingHistoryPatch(sessionID);
     if (!isSessionDeleted(sessionID) && workspace.messagesBySession[sessionID] === undefined) {
       setWorkspace("messagesBySession", sessionID, []);
     }

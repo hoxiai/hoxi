@@ -33,7 +33,7 @@ export function registerSessionIndexListener(fn: SessionIndexListener): () => vo
   };
 }
 
-function notifySessionIndexListeners(sessionIDs: readonly string[]): void {
+export function notifySessionIndexListeners(sessionIDs: readonly string[]): void {
   if (sessionIDs.length === 0 || sessionIndexListeners.size === 0) return;
   for (const listener of sessionIndexListeners) {
     listener(sessionIDs);
@@ -51,6 +51,8 @@ export interface IndexSessionOptions {
   fromEvent?: boolean;
   /** Snapshot sequence captured before starting a REST listSessions request. */
   snapshotSeq?: number;
+  /** When true, caller invokes notifySessionIndexListeners after updating workspace.sessions. */
+  deferNotify?: boolean;
 }
 
 let sessionArchiveEventSeq = 0;
@@ -74,8 +76,9 @@ export function isLocalArchivePending(sessionID?: string | null): boolean {
 function setIndexedArchiveFlag(sessionID: string, archived: boolean): void {
   const prev = workspace.sessionIndex[sessionID];
   if (prev) {
-    if (prev.archived === archived) return;
-    setSessionIndexQuiet(sessionID, { ...prev, archived });
+    const nextArchivedAt = archived ? prev.archivedAt : undefined;
+    if (prev.archived === archived && prev.archivedAt === nextArchivedAt) return;
+    setSessionIndexQuiet(sessionID, { ...prev, archived, archivedAt: nextArchivedAt });
   } else {
     setSessionIndexQuiet(sessionID, { archived, updated: 0 });
   }
@@ -107,6 +110,7 @@ export function forgetSessionIndexState(sessionID?: string | null): void {
 function isOlderSessionSnapshot(info: SessionInfo, previous?: SessionIndexEntry, options?: IndexSessionOptions): boolean {
   if (!previous) return false;
   const updated = info.time?.updated || info.time?.created || 0;
+  if (updated === 0 && previous.updated > 0) return true;
   if (updated > 0 && updated < previous.updated) return true;
   return options?.snapshotSeq !== undefined && (previous.eventSeq ?? 0) > options.snapshotSeq &&
     updated <= previous.updated;
@@ -114,6 +118,19 @@ function isOlderSessionSnapshot(info: SessionInfo, previous?: SessionIndexEntry,
 
 export function isSessionMetadataCurrent(info: SessionInfo, options?: IndexSessionOptions): boolean {
   return !isOlderSessionSnapshot(info, workspace.sessionIndex[info.id], options);
+}
+
+/** Captures per-session freshness against the current index before indexing mutates timestamps. */
+export function captureFreshnessMap(
+  list: readonly SessionInfo[],
+  options?: IndexSessionOptions
+): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const info of list) {
+    if (!info?.id) continue;
+    out.set(info.id, isSessionMetadataCurrent(info, options));
+  }
+  return out;
 }
 
 function isIncomingArchiveStale(info: SessionInfo, previous?: SessionIndexEntry, options?: IndexSessionOptions): boolean {
@@ -238,7 +255,9 @@ export function indexSession(
   if (res.surfaceChanged) {
     bumpSessionSurfaceRevision();
   }
-  notifySessionIndexListeners([info.id]);
+  if (!options?.deferNotify) {
+    notifySessionIndexListeners([info.id]);
+  }
 }
 
 export function indexSessions(
@@ -269,14 +288,21 @@ export function indexSessions(
       bumpSessionSurfaceRevision();
     }
   });
-  notifySessionIndexListeners(ids);
+  if (!options?.deferNotify) {
+    notifySessionIndexListeners(ids);
+  }
 }
 
 /** Projects authoritative session metadata into a list or event row. */
-export function reconcileSessionSnapshot(info: SessionInfo, options?: IndexSessionOptions, existing?: SessionInfo): SessionInfo {
+export function reconcileSessionSnapshot(
+  info: SessionInfo,
+  options?: IndexSessionOptions,
+  existing?: SessionInfo,
+  precomputedFresh?: boolean
+): SessionInfo {
   const indexed = workspace.sessionIndex[info.id];
   if (!indexed) return info;
-  const stale = isOlderSessionSnapshot(info, indexed, options);
+  const stale = precomputedFresh !== undefined ? !precomputedFresh : isOlderSessionSnapshot(info, indexed, options);
   if (stale && existing && (existing.time?.updated ?? 0) >= (info.time?.updated ?? 0)) info = existing;
   const awaitingReply = stale ? workspace.awaitingReplyBySession[info.id] || undefined : info.awaitingReply;
   const stamp = indexed.archived === undefined ? info.time?.archived :
@@ -426,6 +452,17 @@ export function deleteCachedProjectSessions(directory: string): void {
   const key = normalizeFolderPath(directory);
   if (!key) return;
   cachedProjectSessionsByDir.delete(key);
+}
+
+export function pruneCachedProjectSessions(deletedIDs: ReadonlySet<string>): void {
+  if (deletedIDs.size === 0 || cachedProjectSessionsByDir.size === 0) return;
+  for (const [dir, list] of cachedProjectSessionsByDir.entries()) {
+    if (!list.some((s) => deletedIDs.has(s.id))) continue;
+    cachedProjectSessionsByDir.set(
+      dir,
+      list.filter((s) => !deletedIDs.has(s.id))
+    );
+  }
 }
 
 /** Looks up a session across the active project and any cached background project lists. */

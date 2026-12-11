@@ -5,7 +5,12 @@ import type { StreamFrameBatch } from "../services/sse";
 import type { MessageInfo, MessagePart } from "../services/sse-types";
 import { setWorkspace, workspace } from "./workspace-state";
 import { ensureChildSubagentSessionLoaded } from "./workspace-sessions";
-import { extractChildSubagentSessionId, resolveRootSessionID } from "./subagent-sessions";
+import {
+  extractChildSubagentSessionId,
+  resolveParentSessionID,
+  resolveRootSessionID,
+} from "./subagent-sessions";
+import { syncSessionAgentFromStream } from "./session-ai";
 import {
   recordAssistantTurnUpdated,
   recordFirstToken,
@@ -16,7 +21,12 @@ import { markSessionDiffStale, scheduleRefreshWorktreeStatus } from "./session-d
 import { findMessageIndex, findPartIndex, upsertTurnInfo, upsertTurnPart } from "./message-lookup";
 import { touchSessionTranscript } from "./session-transcripts";
 import { notifyComputerActivity } from "./computer";
-import { markLiveStreamedAssistantMessage } from "./session-query";
+import { isSessionDeleted, markLiveStreamedAssistantMessage } from "./session-query";
+
+function trackLiveAssistantText(sessionID: string, messageID: string): void {
+  if (!sessionID || !messageID || resolveParentSessionID(sessionID)) return;
+  markLiveStreamedAssistantMessage(sessionID, messageID);
+}
 
 function isMutatingTool(toolName?: string): boolean {
   const t = (toolName || "").toLowerCase();
@@ -106,13 +116,6 @@ function mutateUpsertInfo(state: typeof workspace, info: MessageInfo) {
   touchSessionTranscript(info.sessionID);
   const list = (state.messagesBySession[info.sessionID] ||= []);
   upsertTurnInfo(list, info);
-  if (
-    info.role === "assistant" &&
-    (info.mode === "build" || info.agent === "build") &&
-    state.aiBySession[info.sessionID]?.agent === "plan"
-  ) {
-    state.aiBySession[info.sessionID].agent = "build";
-  }
 }
 
 function mutateUpsertPart(state: typeof workspace, part: MessagePart) {
@@ -174,14 +177,19 @@ function isAssistantTextPartTarget(
 }
 
 export function upsertMessageInfo(info: MessageInfo) {
+  if (!info?.sessionID || isSessionDeleted(info.sessionID)) return;
   recordAssistantTurnUpdated(info);
   setWorkspace(produce((state) => mutateUpsertInfo(state, info)));
+  if (info.role === "assistant" && (info.mode === "build" || info.agent === "build")) {
+    syncSessionAgentFromStream(info.sessionID, "build");
+  }
 }
 
 export function upsertMessagePart(part: MessagePart) {
+  if (!part?.sessionID || isSessionDeleted(part.sessionID)) return;
   if (isAssistantOutputPart(part)) {
     if (part.type === "text") {
-      markLiveStreamedAssistantMessage(part.sessionID, part.messageID);
+      trackLiveAssistantText(part.sessionID, part.messageID);
     }
     recordFirstToken(part.sessionID);
     clearSessionRetrying(part.sessionID);
@@ -206,6 +214,7 @@ export function upsertMessagePart(part: MessagePart) {
   }
   const diffImpact = classifyPartDiffRefresh(part);
   if (diffImpact === "active" && workspace.activeSessionID) {
+    markSessionDiffStale(workspace.activeSessionID);
     scheduleRefreshWorktreeStatus(workspace.activeSessionID, 250);
   } else if (diffImpact === "background") {
     markBackgroundSessionDiffStale(part.sessionID);
@@ -222,10 +231,12 @@ export function applyPartDeltaBatch(
     delta: string;
   }>
 ) {
-  for (const b of batches) {
+  const liveBatches = batches.filter((b) => b.sessionID && !isSessionDeleted(b.sessionID));
+  if (liveBatches.length === 0) return;
+  for (const b of liveBatches) {
     if (!isUserTurnMessage(b.sessionID, b.messageID)) {
       if (b.field === "text" && isAssistantTextPartTarget(b.sessionID, b.messageID, b.partID)) {
-        markLiveStreamedAssistantMessage(b.sessionID, b.messageID);
+        trackLiveAssistantText(b.sessionID, b.messageID);
       }
       recordFirstToken(b.sessionID);
       clearSessionRetrying(b.sessionID);
@@ -233,7 +244,7 @@ export function applyPartDeltaBatch(
   }
   setWorkspace(
     produce((state) => {
-      for (const b of batches) {
+      for (const b of liveBatches) {
         const list = state.messagesBySession[b.sessionID];
         if (!list) continue;
         const turn = list[findMessageIndex(list, b.messageID)];
@@ -255,15 +266,24 @@ function appendPartDelta(part: MessagePart | undefined, field: string, delta: st
 }
 
 export function applyStreamFrameBatch(batch: StreamFrameBatch) {
-  for (const info of batch.infos) {
+  const infos = batch.infos.filter((info) => info?.sessionID && !isSessionDeleted(info.sessionID));
+  const parts = batch.parts.filter((part) => part?.sessionID && !isSessionDeleted(part.sessionID));
+  const deltas = batch.deltas.filter((d) => d?.sessionID && !isSessionDeleted(d.sessionID));
+  if (infos.length === 0 && parts.length === 0 && deltas.length === 0) return;
+
+  const buildTransitionSessions = new Set<string>();
+  for (const info of infos) {
     recordAssistantTurnUpdated(info);
+    if (info.role === "assistant" && (info.mode === "build" || info.agent === "build")) {
+      buildTransitionSessions.add(info.sessionID);
+    }
   }
 
   let shouldRefreshActiveWorktree = false;
-  for (const part of batch.parts) {
-    if (isAssistantOutputPart(part, batch.infos)) {
+  for (const part of parts) {
+    if (isAssistantOutputPart(part, infos)) {
       if (part.type === "text") {
-        markLiveStreamedAssistantMessage(part.sessionID, part.messageID);
+        trackLiveAssistantText(part.sessionID, part.messageID);
       }
       recordFirstToken(part.sessionID);
       clearSessionRetrying(part.sessionID);
@@ -301,13 +321,14 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
     }
   }
   if (shouldRefreshActiveWorktree && workspace.activeSessionID) {
+    markSessionDiffStale(workspace.activeSessionID);
     scheduleRefreshWorktreeStatus(workspace.activeSessionID, 250);
   }
 
-  for (const d of batch.deltas) {
-    if (!isUserTurnMessage(d.sessionID, d.messageID, batch.infos)) {
-      if (d.field === "text" && isAssistantTextPartTarget(d.sessionID, d.messageID, d.partID, batch.parts)) {
-        markLiveStreamedAssistantMessage(d.sessionID, d.messageID);
+  for (const d of deltas) {
+    if (!isUserTurnMessage(d.sessionID, d.messageID, infos)) {
+      if (d.field === "text" && isAssistantTextPartTarget(d.sessionID, d.messageID, d.partID, parts)) {
+        trackLiveAssistantText(d.sessionID, d.messageID);
       }
       recordFirstToken(d.sessionID);
       clearSessionRetrying(d.sessionID);
@@ -316,13 +337,13 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
 
   setWorkspace(
     produce((state) => {
-      for (const info of batch.infos) {
+      for (const info of infos) {
         mutateUpsertInfo(state, info);
       }
-      for (const part of batch.parts) {
+      for (const part of parts) {
         mutateUpsertPart(state, part);
       }
-      for (const b of batch.deltas) {
+      for (const b of deltas) {
         const list = state.messagesBySession[b.sessionID];
         if (!list) continue;
         const turn = list[findMessageIndex(list, b.messageID)];
@@ -331,4 +352,7 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
       }
     })
   );
+  for (const sid of buildTransitionSessions) {
+    syncSessionAgentFromStream(sid, "build");
+  }
 }

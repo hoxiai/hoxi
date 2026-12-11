@@ -3,7 +3,7 @@
 // initial values it is created from. Domain modules import state from here (never
 // from the ./workspace barrel), so this file must stay free of runtime imports
 // from other store modules.
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import { createStore, type SetStoreFunction } from "solid-js/store";
 import type {
   MessageInfo,
@@ -556,9 +556,15 @@ function initialSessionSandboxMode(): "local" | "worktree" {
 }
 
 let sessionIndexMutationVersion = 0;
+const [sessionIndexStructureRev, setSessionIndexStructureRev] = createSignal(0);
 
 export function getSessionIndexMutationVersion(): number {
-  return sessionIndexMutationVersion;
+  return sessionIndexMutationVersion + sessionIndexStructureRev();
+}
+
+export function bumpSessionIndexStructureVersion(): void {
+  sessionIndexMutationVersion++;
+  setSessionIndexStructureRev((v) => v + 1);
 }
 
 const [workspace, rawSetWorkspace] = createStore<WorkspaceState>({
@@ -650,17 +656,38 @@ export { workspace };
 
 export const setWorkspace: SetStoreFunction<WorkspaceState> = ((...args: unknown[]) => {
   const first = args[0];
-  if (
+  const directIndexWrite =
     first === "sessionIndex" ||
-    typeof first === "function" ||
-    (typeof first === "object" && first !== null && "sessionIndex" in first)
-  ) {
+    (typeof first === "object" && first !== null && "sessionIndex" in first);
+  if (directIndexWrite) {
+    return batch(() => {
+      const res = (rawSetWorkspace as (...a: unknown[]) => unknown)(...args);
+      bumpSessionIndexStructureVersion();
+      return res;
+    });
+  }
+  const res = (rawSetWorkspace as (...a: unknown[]) => unknown)(...args);
+  if (typeof first === "function") {
+    // Non-reactive cache version bump for produce()/reconcile() without
+    // waking sidebar memos on high-frequency streaming frames.
     sessionIndexMutationVersion++;
   }
-  return (rawSetWorkspace as (...a: unknown[]) => unknown)(...args);
+  return res;
 }) as SetStoreFunction<WorkspaceState>;
 
 /** Updates a sessionIndex entry whose surface/directory bucket did not change. */
 export function setSessionIndexQuiet(id: string, entry: SessionIndexEntry): void {
+  const prev = workspace.sessionIndex[id];
+  const structuralChange =
+    prev?.parentID !== entry.parentID ||
+    prev?.archived !== entry.archived ||
+    prev?.surface !== entry.surface;
+  if (structuralChange) {
+    batch(() => {
+      rawSetWorkspace("sessionIndex", id, entry);
+      bumpSessionIndexStructureVersion();
+    });
+    return;
+  }
   rawSetWorkspace("sessionIndex", id, entry);
 }

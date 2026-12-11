@@ -6,27 +6,19 @@ import { hoxiAPI } from "./services/api";
 import { connectEventStream } from "./services/sse";
 import { watchNetworkStatus } from "./services/network";
 import {
-  advanceSessionGoal,
   applySessionDiffEvent,
   applyPartDeltaBatch,
   applyManagedStatusSnapshot,
   applyStreamFrameBatch,
-  autoStartLiveTurnConvoyPlans,
   bootstrapProjectSessions,
   desktopAuth,
-  drainNextQueuedPrompt,
   ensureOfficialProviderConnected,
-  forgetSessionTaskHistory,
   getActiveWorkWorkspaceDir,
   handleIncomingPermissionRequest,
   hasStoredSurfaceMode,
   hasWindowsWindowControls,
   markPermissionResolved,
-  clearActiveTurnTelemetry,
   clearAutoFailoverPending,
-  clearSessionPendingApprovals,
-  clearSessionPendingSteer,
-  clearTurnDispatchState,
   handleSessionErrorEvent,
   handleSessionRetryStatus,
   handleSessionUpsertedEvent,
@@ -45,15 +37,15 @@ import {
   loadApprovalPolicy,
   loadGitAttribution,
   loadProjects,
+  isQuestionResolved,
   loadProviders,
   loadProviderTelemetry,
+  refreshActiveConvoyPlans,
   refreshAuthStatus,
   syncProviderBreakers,
   loadSavedWorkspaces,
-  loadSessionMessagesOnly,
   normalizeFolderPath,
   recordSessionRetry,
-  refreshSettledSessionMessages,
   rememberQuestionReject,
   rememberQuestionReply,
   rememberQuestionRequest,
@@ -68,6 +60,7 @@ import {
   setRememberedCodeSurface,
   setSessionPendingSteer,
   setSurfaceMode,
+  settleIdleSessionTurn,
   setWorkspace,
   surfaceOnboardingOpen,
   syncActiveProjectID,
@@ -303,6 +296,7 @@ function DesktopApp() {
             resyncRequested = false;
             await Promise.allSettled([
               syncSessionStatuses(), syncPendingPermissions(), syncPendingQuestions(), resyncResidentTranscripts(),
+              refreshActiveConvoyPlans(),
               loadSchedules(),
               loadAllIntakeTasks(),
               surfaceExtension.enabled ? Promise.resolve(surfaceExtension.syncCollabTasks?.()) : Promise.resolve(),
@@ -408,37 +402,12 @@ function DesktopApp() {
                     if (oldest !== undefined) recentLocalTurnEnded.delete(oldest);
                   }
                 }
-                clearTurnDispatchState(sid);
-                clearActiveTurnTelemetry(sid);
-                clearSessionPendingApprovals(sid);
-                clearSessionPendingSteer(sid);
-                forgetSessionTaskHistory(sid);
                 setWorkspace("sessionFinishedAt", sid, Date.now());
-                const parentID = resolveParentSessionID(sid);
-                if (wasBusy && parentID) {
-                  void loadSessionMessagesOnly(sid);
-                  void loadSessionMessagesOnly(parentID);
-                  scheduleRefreshWorktreeStatus(parentID, 600);
-                } else if (wasBusy) {
-                  autoStartLiveTurnConvoyPlans(sid);
-                  void refreshSettledSessionMessages(sid)
-                    .then(() => {
-                      autoStartLiveTurnConvoyPlans(sid);
-                      refreshDesktopMemberAfterTurn(sid);
-                    })
-                    .catch(console.error);
-                }
-                if (
-                  wasBusy &&
-                  !parentID &&
-                  sid !== workspace.activeSessionID &&
-                  !workspace.interruptedBySession[sid]
-                ) {
-                  setWorkspace("unreadCompletedBySession", sid, true);
-                }
+                settleIdleSessionTurn(sid, {
+                  wasBusy,
+                  onSettled: () => refreshDesktopMemberAfterTurn(sid),
+                });
                 trimSessionTranscripts();
-                void drainNextQueuedPrompt(sid);
-                if (wasBusy && !parentID) void advanceSessionGoal(sid);
                 if (wasBusy) refreshDesktopMemberAfterTurn(sid);
               } else if (evt.properties.status.type === "retry") {
                 recordSessionRetry(
@@ -451,7 +420,7 @@ function DesktopApp() {
             }
             case "session.idle": {
               const sid = evt.properties.sessionID;
-              if (isAutoFailoverPending(sid)) {
+              if (isAutoFailoverPending(sid) || isRerouteAbortInFlight(sid)) {
                 break;
               }
               // Native runtimes send `session.status` idle right before this
@@ -466,38 +435,23 @@ function DesktopApp() {
               const nextPromptRunning =
                 isSessionBusy(sid) && Date.now() - lastPromptDispatchedAt(sid) <= 3500;
               if (!nextPromptRunning) {
-                clearTurnDispatchState(sid);
-                clearActiveTurnTelemetry(sid);
-                clearSessionPendingApprovals(sid);
-                clearSessionPendingSteer(sid);
-                forgetSessionTaskHistory(sid);
                 setWorkspace("statusBySession", sid, { type: "idle" });
                 setWorkspace("stalledSinceBySession", sid, 0);
               }
               setWorkspace("sessionFinishedAt", sid, Date.now());
               refreshDesktopMemberAfterTurn(sid);
-              const parentID = resolveParentSessionID(sid);
-              if (parentID) {
-                void loadSessionMessagesOnly(sid);
-                void loadSessionMessagesOnly(parentID);
-                scheduleRefreshWorktreeStatus(parentID, 600);
-              } else {
-                const interrupted = Boolean(workspace.interruptedBySession[sid]);
-                const scheduledTurn = !wasLocalDispatch && isScheduledTurnSession(sid);
-                if (sid !== workspace.activeSessionID && !interrupted) {
-                  setWorkspace("unreadCompletedBySession", sid, true);
-                }
-                if (!interrupted && !scheduledTurn) {
-                  triggerDesktopNotification("Hoxi", t("timeline.turnCompleted"), { sessionID: sid, kind: "complete" });
-                }
-                autoStartLiveTurnConvoyPlans(sid);
-                void refreshSettledSessionMessages(sid).then(() => {
-                  autoStartLiveTurnConvoyPlans(sid);
-                  refreshDesktopMemberAfterTurn(sid);
-                  void drainNextQueuedPrompt(sid);
-                  void advanceSessionGoal(sid);
-                }).catch(console.error);
-              }
+              settleIdleSessionTurn(sid, {
+                wasBusy: true,
+                skipStateCleanup: nextPromptRunning,
+                notifyCompletion: true,
+                isScheduled: !wasLocalDispatch && isScheduledTurnSession(sid),
+                onSettled: () => refreshDesktopMemberAfterTurn(sid),
+                onCompleteNotify: () =>
+                  triggerDesktopNotification("Hoxi", t("timeline.turnCompleted"), {
+                    sessionID: sid,
+                    kind: "complete",
+                  }),
+              });
               break;
             }
             case "session.stall":
@@ -545,7 +499,10 @@ function DesktopApp() {
               break;
             case "question.asked":
             case "question.v2.asked":
-              if (!isActionableApprovalSession(evt.properties?.sessionID)) {
+              if (
+                !isActionableApprovalSession(evt.properties?.sessionID) ||
+                isQuestionResolved(evt.properties?.id)
+              ) {
                 break;
               }
               rememberQuestionRequest(evt.properties);

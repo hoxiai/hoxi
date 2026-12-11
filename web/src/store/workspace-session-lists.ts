@@ -2,9 +2,11 @@ import { batch, createSignal, untrack } from "solid-js";
 import type { SessionInfo } from "../services/sse-types";
 import { hoxiAPI } from "../services/api";
 import {
+  captureFreshnessMap,
   captureSessionIndexSnapshotSeq,
   filterProjectSessions,
   indexSessions,
+  notifySessionIndexListeners,
   reconcileSessionSnapshot,
   setCachedProjectSessions,
 } from "./session-index";
@@ -67,15 +69,19 @@ export function createProjectSessionLists() {
           if (!isCurrent()) return;
           const owned = filtered(Array.isArray(list) ? list : [], path, projectID);
           const indexedInput = owned.map((s) => (s.directory ? s : { ...s, directory: path }));
+          const freshness = captureFreshnessMap(indexedInput, { snapshotSeq });
           batch(() => {
-            syncSessionWorktrees(indexedInput, { snapshotSeq });
-            indexSessions(indexedInput, { snapshotSeq });
-            syncSessionsAwaitingReply(indexedInput, { snapshotSeq });
+            syncSessionWorktrees(indexedInput, { snapshotSeq }, freshness);
+            indexSessions(indexedInput, { snapshotSeq, deferNotify: true });
+            syncSessionsAwaitingReply(indexedInput, { snapshotSeq }, freshness);
             const existing = new Map((untrack(sessions)[path] ?? []).map(row => [row.id, row]));
-            const normalizedOwned = owned.map(row => reconcileSessionSnapshot(row, { snapshotSeq }, existing.get(row.id)));
+            const normalizedOwned = owned.map((row) =>
+              reconcileSessionSnapshot(row, { snapshotSeq }, existing.get(row.id), freshness.get(row.id))
+            );
             setCachedProjectSessions(path, normalizedOwned);
             setSessions((prev) => ({ ...prev, [path]: normalizedOwned }));
           });
+          notifySessionIndexListeners(indexedInput.map((s) => s.id).filter(Boolean));
         }
       } catch (err) {
         console.error(`Failed to load sessions for ${path}:`, err);
@@ -156,6 +162,7 @@ export function createProjectSessionLists() {
         const item = info.id === sessionID ? update(info) : info;
         if (item) next.push(item);
       }
+      setCachedProjectSessions(path, next);
       return { ...prev, [path]: next };
     });
   }
