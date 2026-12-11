@@ -5,6 +5,7 @@ import { setWorkspace, workspace } from "./workspace-state";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import { loadSessionMessagesOnly } from "./workspace-sessions";
 import { advanceSessionGoal } from "./session-goal";
+import { autoStartLiveTurnConvoyPlans } from "./orchestration-inline";
 import { activeDirectory, isManagedSession, isSessionDeleted, sessionDirectory } from "./session-query";
 import { clearSessionPendingSteer, normalizePendingSteerIDs } from "./session-steer";
 import { forgetSessionTaskHistory } from "./task-history";
@@ -45,8 +46,11 @@ function finishIdleSessions(sessionIDs: string[]): void {
     clearSessionPendingApprovals(sid);
     clearSessionPendingSteer(sid);
     forgetSessionTaskHistory(sid);
+    autoStartLiveTurnConvoyPlans(sid);
     if (sid === workspace.activeSessionID || workspace.messagesBySession[sid] !== undefined) {
-      void loadSessionMessagesOnly(sid).catch(() => {});
+      void loadSessionMessagesOnly(sid)
+        .then(() => autoStartLiveTurnConvoyPlans(sid))
+        .catch(() => {});
     }
     if (sid !== workspace.activeSessionID &&
         !workspace.interruptedBySession[sid] &&

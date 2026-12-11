@@ -328,6 +328,8 @@ export interface EditableConvoyTaskInput extends EditableTargetPathsState {
 
 export type ConvoyTaskSpecsValidationError =
   | { error: "empty" | "invalid-task" | "unclosed-quote" | "too-many-targets" | "dependency-cycle" }
+  | { error: "duplicate-task-id"; taskID: string }
+  | { error: "invalid-dependencies"; taskID: string }
   | { error: "self-dependency"; taskID: string }
   | { error: "unknown-dependency"; taskID: string; depID: string };
 
@@ -372,7 +374,8 @@ export function validateConvoyTaskSpecs(
   for (const spec of specs) {
     const id = spec.id.trim();
     const prompt = spec.prompt.trim();
-    if (!id || !prompt || seen.has(id)) return { error: "invalid-task" };
+    if (!id || !prompt) return { error: "invalid-task" };
+    if (seen.has(id)) return { error: "duplicate-task-id", taskID: id };
     seen.add(id);
     if ((spec.targetPaths?.length ?? 0) > MAX_CONVOY_TARGET_PATHS) {
       return { error: "too-many-targets" };
@@ -662,30 +665,33 @@ export async function normalizeComparablePlansForRecovery<T extends SubtaskPlanC
       });
     }
   }
-  if (!hasExplicitScope || flattened.length === 0 || flattened.length > 200) {
+  if (!hasExplicitScope || flattened.length === 0) {
     return { directory: dir, plans: [...plans] };
   }
-  try {
-    const res = await normalizeConvoyScope({ directory: dir, tasks: flattened });
-    if (!res || !Array.isArray(res.tasks) || res.tasks.length !== flattened.length) {
-      return { directory: dir, plans: [...plans] };
+  const normalizedTasks: Array<{ directory?: string; targetPaths?: string[]; valid: boolean }> = [];
+  let effectiveDir = dir;
+  for (let offset = 0; offset < flattened.length; offset += 200) {
+    const batch = flattened.slice(offset, offset + 200);
+    const res = await normalizeConvoyScope({ directory: dir, tasks: batch });
+    if (!res || !Array.isArray(res.tasks) || res.tasks.length !== batch.length) {
+      throw new Error("Invalid scope normalization response");
     }
-    let cursor = 0;
-    const normalizedPlans = plans.map((plan) => {
-      const nextTasks = plan.tasks.map((task) => {
-        const norm = res.tasks[cursor++];
-        if (!norm || !norm.valid) return task;
-        return {
-          ...task,
-          directory: norm.directory || undefined,
-          targetPaths: norm.targetPaths?.length ? norm.targetPaths : undefined,
-        };
-      });
-      return { ...plan, directory: res.directory || plan.directory, tasks: nextTasks };
-    });
-    return { directory: res.directory || dir, plans: normalizedPlans };
-  } catch {
-    return { directory: dir, plans: [...plans] };
+    if (res.directory) effectiveDir = res.directory;
+    normalizedTasks.push(...res.tasks);
   }
+  let cursor = 0;
+  const normalizedPlans = plans.map((plan) => {
+    const nextTasks = plan.tasks.map((task) => {
+      const norm = normalizedTasks[cursor++];
+      if (!norm || !norm.valid) return task;
+      return {
+        ...task,
+        directory: norm.directory || undefined,
+        targetPaths: norm.targetPaths?.length ? norm.targetPaths : undefined,
+      };
+    });
+    return { ...plan, directory: effectiveDir || plan.directory, tasks: nextTasks };
+  });
+  return { directory: effectiveDir, plans: normalizedPlans };
 }
 

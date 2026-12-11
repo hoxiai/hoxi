@@ -79,6 +79,7 @@ export type { SearchPattern } from "./transcript-search-engine";
 export * from "./session-history";
 export * from "./orchestration";
 export * from "./orchestration-display";
+export * from "./orchestration-inline";
 export * from "./orchestration-scope";
 export * from "./task-progress";
 export * from "./task-overview";

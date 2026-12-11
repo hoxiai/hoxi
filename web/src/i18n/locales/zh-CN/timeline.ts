@@ -357,6 +357,8 @@ export const timeline: TimelineI18n = {
   convoyInvalidTargetPaths: "请检查目标路径中的引号是否闭合",
   convoySelfDependency: "任务“{id}”不能依赖自身",
   convoyUnknownDependency: "任务“{id}”依赖了不存在的任务“{dep}”",
+  convoyDuplicateTaskID: "任务 ID“{id}”重复",
+  convoyInvalidDependencies: "任务“{id}”的依赖格式无效，请检查并修改后再启动",
   convoyDependencyCycle: "任务依赖不能形成循环",
   convoyQueued: "排队中",
   convoyRunning: "执行中",

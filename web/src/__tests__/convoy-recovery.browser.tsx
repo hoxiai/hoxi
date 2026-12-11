@@ -39,6 +39,25 @@ export async function runBrowserTest(): Promise<string[]> {
 
   window.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/api/hoxi/orchestration/normalize-scope") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body || "{}")) as {
+        directory: string;
+        tasks: Array<{ directory?: string; targetPaths?: string[] }>;
+      };
+      const normalize = (p: string): string => {
+        const clean = p.replace(/\\/g, "/").replace(/\/+$/, "").replace(/^\.\//, "");
+        if (clean.startsWith(`${directory}/`)) return clean.slice(directory.length + 1);
+        return clean;
+      };
+      return Response.json({
+        directory,
+        tasks: (body.tasks || []).map((item) => ({
+          ...(item.directory ? { directory: normalize(item.directory) } : {}),
+          ...(item.targetPaths?.length ? { targetPaths: item.targetPaths.map(normalize) } : {}),
+          valid: true,
+        })),
+      });
+    }
     if (url.includes("/api/hoxi/orchestration/plans") && init?.method === "POST") {
       const body = JSON.parse(String(init.body || "{}")) as Record<string, unknown>;
       createdRequests.push(body);

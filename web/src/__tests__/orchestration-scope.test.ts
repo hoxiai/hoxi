@@ -1,19 +1,27 @@
 // web/src/__tests__/orchestration-scope.test.ts
 import {
   applyStreamFrameBatch,
+  bindInlineConvoyPlan,
   buildConvoyTaskSpecs,
+  clearBoundInlineConvoyPlan,
   clearSessionInterrupted,
   clearSessionLiveStreamedMessages,
   doesConvoyPlanMatchSubtaskPlan,
+  getBoundInlineConvoyPlanID,
   hasContradictingExplicitSubtaskScope,
   httpErrorStatus,
+  isInlineConvoyCreating,
   isLiveAssistantTurnCompletedNormally,
+  isLiveAssistantTurnInProgress,
+  isLiveAssistantTurnSettledAbnormally,
   isLiveStreamedAssistantMessage,
   markLiveStreamedAssistantMessage,
   markSessionInterrupted,
+  normalizeComparablePlansForRecovery,
   normalizeScopePathForCompare,
   parseSubtaskPlanBlock,
   setWorkspace,
+  startInlineConvoyPlan,
   upsertMessagePart,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
@@ -165,7 +173,7 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       setWorkspace("statusBySession", sid, { type: "idle" });
       assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "turn without time.completed is rejected");
 
-      // Normal completion returns true
+      // Normal completion returns true for explicit normal terminal finishes (stop / end_turn)
       setWorkspace("messagesBySession", sid, [
         {
           info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "stop", time: { created: 100, completed: 200 } },
@@ -174,14 +182,95 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       ]);
       assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), true, "normally completed live turn is eligible");
 
-      // Aborted finish or error rejects even if idle and completed timestamp is present
       setWorkspace("messagesBySession", sid, [
         {
-          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "aborted", time: { created: 100, completed: 200 } },
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "end_turn", time: { created: 100, completed: 200 } },
           parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
         },
       ]);
-      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "aborted turn is rejected");
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), true, "end_turn is eligible");
+
+      // Multi-step turn ending in stop is eligible, while dangling tool-calls is rejected
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "tool-calls", time: { created: 100, completed: 150 } },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+        {
+          info: { id: "msg_a2", sessionID: sid, role: "assistant", finish: "stop", time: { created: 160, completed: 200 } },
+          parts: [{ id: "prt_2", sessionID: sid, messageID: "msg_a2", type: "text", text: "done" }],
+        },
+      ]);
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), true, "multi-step turn ending in stop is eligible");
+
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "tool-calls", time: { created: 100, completed: 200 } },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+      ]);
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "terminal tool-calls finish is rejected");
+
+      // Truncated (length), content_filter, missing finish, aborted, or error turns are rejected
+      for (const badFinish of ["length", "content_filter", "", "aborted"]) {
+        setWorkspace("messagesBySession", sid, [
+          {
+            info: {
+              id: "msg_a1",
+              sessionID: sid,
+              role: "assistant",
+              ...(badFinish ? { finish: badFinish } : {}),
+              time: { created: 100, completed: 200 },
+            },
+            parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+          },
+        ]);
+        assertEqual(
+          isLiveAssistantTurnCompletedNormally(sid, "msg_a1"),
+          false,
+          `finish="${badFinish}" must not pass normal completion gate`
+        );
+        assertEqual(
+          isLiveAssistantTurnSettledAbnormally(sid, "msg_a1"),
+          true,
+          `finish="${badFinish}" is classified as settled abnormally`
+        );
+      }
+
+      // A past turn followed by a subsequent user turn must NEVER return eligible
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_u1", sessionID: sid, role: "user", time: { created: 90 } },
+          parts: [],
+        },
+        {
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "stop", time: { created: 100, completed: 200 } },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+        {
+          info: { id: "msg_u2", sessionID: sid, role: "user", time: { created: 300 } },
+          parts: [],
+        },
+        {
+          info: { id: "msg_a2", sessionID: sid, role: "assistant", finish: "stop", time: { created: 310, completed: 400 } },
+          parts: [{ id: "prt_2", sessionID: sid, messageID: "msg_a2", type: "text", text: "later reply" }],
+        },
+      ]);
+      assertEqual(
+        isLiveAssistantTurnCompletedNormally(sid, "msg_a1"),
+        false,
+        "past turn superseded by a subsequent user message must never autoStart"
+      );
+      assertEqual(
+        isLiveAssistantTurnInProgress(sid, "msg_a1"),
+        false,
+        "past turn superseded by a subsequent user message is not in progress"
+      );
+      assertEqual(
+        isLiveAssistantTurnSettledAbnormally(sid, "msg_a1"),
+        true,
+        "past turn superseded by a subsequent user message can be retired"
+      );
 
       setWorkspace("messagesBySession", sid, [
         {
@@ -234,5 +323,189 @@ describe("convoy scope normalization, dependency validation, and live assistant 
     assertEqual(httpErrorStatus(new Error("HTTP 404: not found")), 404);
     assertEqual(httpErrorStatus(new Error("HTTP 503: service unavailable")), 503);
     assertEqual(httpErrorStatus(new Error("network down")), null);
+  });
+
+  it("flags malformed dependsOn formats and duplicate task IDs without dropping or redirecting dependencies", () => {
+    // 1. Single-string dependsOn must not be silently dropped; draft preserves it and attaches validationError
+    const singleStrDep = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "String dep",
+        autoStart: true,
+        tasks: [
+          { id: "build", prompt: "Build project" },
+          { id: "deploy", prompt: "Deploy project", dependsOn: "build" },
+        ],
+      })
+    );
+    assertDeepEqual(singleStrDep?.tasks[1].dependsOn, ["build"]);
+    assertDeepEqual(singleStrDep?.validationError, {
+      error: "invalid-dependencies",
+      taskID: "deploy",
+    });
+
+    // 2. Non-string array element or blank entry inside dependsOn is flagged
+    const nonStringItem = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Non-string array dep",
+        autoStart: true,
+        tasks: [
+          { id: "build", prompt: "Build project" },
+          { id: "deploy", prompt: "Deploy project", dependsOn: ["build", 123] },
+        ],
+      })
+    );
+    assertDeepEqual(nonStringItem?.tasks[1].dependsOn, ["build", "123"]);
+    assertDeepEqual(nonStringItem?.validationError, {
+      error: "invalid-dependencies",
+      taskID: "deploy",
+    });
+
+    // 3. Duplicate task IDs must NOT be silently renamed to check-2 or redirect dependents to check-2
+    const dupIDs = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Duplicate check tasks",
+        autoStart: true,
+        tasks: [
+          { id: "check", prompt: "Run lint" },
+          { id: "check", prompt: "Run unit tests" },
+          { id: "deploy", prompt: "Deploy", dependsOn: ["check"] },
+        ],
+      })
+    );
+    assertEqual(dupIDs?.tasks[0].id, "check");
+    assertEqual(dupIDs?.tasks[1].id, "check");
+    assertDeepEqual(dupIDs?.tasks[2].dependsOn, ["check"]);
+    assertDeepEqual(dupIDs?.validationError, {
+      error: "duplicate-task-id",
+      taskID: "check",
+    });
+
+    // 4. Case/sanitization collisions ("Check" vs "check") also keep duplicate ID and flag error
+    const dupSanitized = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Sanitized collision",
+        autoStart: true,
+        tasks: [
+          { id: "Check", prompt: "Lint" },
+          { id: "check", prompt: "Test" },
+          { id: "deploy", prompt: "Deploy", dependsOn: ["Check"] },
+        ],
+      })
+    );
+    assertEqual(dupSanitized?.tasks[0].id, "check");
+    assertEqual(dupSanitized?.tasks[1].id, "check");
+    assertDeepEqual(dupSanitized?.tasks[2].dependsOn, ["Check"]);
+    assertDeepEqual(dupSanitized?.validationError, {
+      error: "duplicate-task-id",
+      taskID: "check",
+    });
+
+    // 5. Object dependsOn and duplicate raw non-ASCII IDs are preserved/flagged explicitly
+    const objDep = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Object dep",
+        autoStart: true,
+        tasks: [
+          { id: "build", prompt: "Build" },
+          { id: "deploy", prompt: "Deploy", dependsOn: { id: "build" } },
+        ],
+      })
+    );
+    assertDeepEqual(objDep?.tasks[1].dependsOn, ['{"id":"build"}']);
+    assertDeepEqual(objDep?.validationError, {
+      error: "invalid-dependencies",
+      taskID: "deploy",
+    });
+
+    const nonAsciiID = "\u68c0\u67e5";
+    const dupNonAscii = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Duplicate non-ASCII IDs",
+        autoStart: true,
+        tasks: [
+          { id: nonAsciiID, prompt: "Lint" },
+          { id: nonAsciiID, prompt: "Test" },
+        ],
+      })
+    );
+    assertDeepEqual(dupNonAscii?.validationError, {
+      error: "duplicate-task-id",
+      taskID: nonAsciiID,
+    });
+
+    // 6. buildConvoyTaskSpecs rejects duplicate IDs explicitly
+    assertDeepEqual(
+      buildConvoyTaskSpecs([
+        { id: "check", title: "", prompt: "Lint", agent: "", depends: "", directory: "", targetPaths: [] },
+        { id: "check", title: "", prompt: "Test", agent: "", depends: "", directory: "", targetPaths: [] },
+      ]),
+      { error: "duplicate-task-id", taskID: "check" }
+    );
+  });
+
+  it("propagates normalize-scope 503 errors and deduplicates in-flight inline plan creates", async () => {
+    const origFetch = globalThis.fetch;
+    const key = "ses_inflight::msg_1:prt_1:b0::Test::task-1::hash";
+    clearBoundInlineConvoyPlan(key);
+    try {
+      // 1. normalizeComparablePlansForRecovery must throw on HTTP 503 instead of swallowing
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: "service unavailable" }), { status: 503 })) as typeof fetch;
+      let caughtStatus: number | null = null;
+      try {
+        await normalizeComparablePlansForRecovery("/repo", [
+          { title: "P", tasks: [{ id: "t1", prompt: "Run", directory: "/alias/client" }] },
+        ]);
+      } catch (err) {
+        caughtStatus = httpErrorStatus(err);
+      }
+      assertEqual(caughtStatus, 503, "normalizeComparablePlansForRecovery must propagate HTTP 503");
+
+      // 2. startInlineConvoyPlan shares a single in-flight POST per cardKey and prevents late overwrite
+      let postCalls = 0;
+      let resolveFirst!: (res: Response) => void;
+      globalThis.fetch = (async () => {
+        postCalls++;
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }) as typeof fetch;
+
+      const req = {
+        directory: "/repo",
+        concurrency: 1,
+        tasks: [{ id: "task-1", prompt: "Do work" }],
+      };
+      const p1 = startInlineConvoyPlan(key, req);
+      assertEqual(isInlineConvoyCreating(key), true, "cardKey reports creating while POST is in flight");
+      const p2 = startInlineConvoyPlan(key, req);
+      assertEqual(postCalls, 1, "second concurrent startInlineConvoyPlan reuses in-flight request");
+      assertEqual(p1, p2, "returns identical in-flight promise");
+
+      // Simulate a newer binding winning before the slow first POST resolves
+      bindInlineConvoyPlan(key, "plan_newer");
+      resolveFirst(
+        Response.json({
+          id: "plan_stale_first",
+          title: "First",
+          directory: "/repo",
+          concurrency: 1,
+          status: "running",
+          createdAt: 1,
+          updatedAt: 1,
+          tasks: [{ id: "task-1", prompt: "Do work", status: "running" }],
+        })
+      );
+      await p1;
+      assertEqual(
+        getBoundInlineConvoyPlanID(key),
+        "plan_newer",
+        "late create response must not overwrite a newer card binding"
+      );
+      assertEqual(isInlineConvoyCreating(key), false, "creating flag clears once settled");
+    } finally {
+      clearBoundInlineConvoyPlan(key);
+      globalThis.fetch = origFetch;
+    }
   });
 });

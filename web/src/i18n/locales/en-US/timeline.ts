@@ -360,6 +360,8 @@ export const timeline = {
   convoyInvalidTargetPaths: "Check target path quotes before starting",
   convoySelfDependency: 'Task "{id}" cannot depend on itself',
   convoyUnknownDependency: 'Task "{id}" depends on unknown task "{dep}"',
+  convoyDuplicateTaskID: 'Duplicate task ID "{id}"',
+  convoyInvalidDependencies: 'Task "{id}" has an invalid dependency format — review and edit before starting',
   convoyDependencyCycle: "Task dependencies cannot form a cycle",
   convoyQueued: "Queued",
   convoyRunning: "Running",

@@ -5,38 +5,29 @@ import {
 import { Edit3, LoaderCircle, Workflow } from "lucide-solid";
 import { t } from "../../i18n";
 import {
-  bindInlineConvoyPlan, buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt,
+  buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt,
   buildConvoyTaskSpecs, cancelConvoyPlan, canDelegateSubagentsInSession,
-  clearBoundInlineConvoyPlan, computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
-  createConvoyPlan, ensureFullSessionHistory, errorMessageOf, fetchConvoyPlan,
-  getBoundInlineConvoyPlanID, getCachedConvoyPlan, getLegacyInlineConvoyPlanID,
-  hasLegacyInlineConvoyBinding, hasOlderSessionHistory, httpErrorStatus, isConvoyPlanSettled,
-  isConvoyPlanTerminal, isLiveAssistantTurnCompletedNormally, isSubtaskRowExpanded,
-  listSessionDelegatableSubagents, mergeConvoyPlan, migrateLegacyInlineConvoyPlan,
-  parseSubtaskPlanBlock, partitionConvoyTasksForMonitor, recordSessionConvoyPlan,
-  resolveConvoyModelForSession, restoreInlineConvoyPlan, retainMountedInlineSubtaskCard,
-  retryConvoyPlan, selectSession, sessionDirectory, setSubtaskRowsExpanded, submitSessionPrompt,
-  summarizeConvoyPlanCounts, workspace, type ConvoyPlan, type ConvoyTaskState,
+  clearBoundInlineConvoyPlan, clearInlineConvoyCreateError, computeLegacySubtaskPlanCardKey,
+  computeSubtaskPlanCardKey, consumeLiveStreamedAssistantMessage, ensureFullSessionHistory,
+  errorMessageOf, fetchConvoyPlan, getBoundInlineConvoyPlanID, getCachedConvoyPlan,
+  getInlineConvoyCreateError, getLegacyInlineConvoyPlanID, hasAutoStartedInlineKey,
+  hasLegacyInlineConvoyBinding, hasOlderSessionHistory, isConvoyPlanSettled, isConvoyPlanTerminal,
+  isInlineConvoyCreating, isLiveAssistantTurnCompletedNormally, isLiveAssistantTurnInProgress,
+  isSubtaskRowExpanded, listSessionDelegatableSubagents, mergeConvoyPlan,
+  migrateLegacyInlineConvoyPlan, parseSubtaskPlanBlock, partitionConvoyTasksForMonitor,
+  recordSessionConvoyPlan, rememberAutoStartedInlineKey, resolveConvoyModelForSession,
+  restoreInlineConvoyPlan, retainMountedInlineSubtaskCard, retryConvoyPlan, selectSession,
+  sessionDirectory, setInlineSubtaskCardEditing, setSubtaskRowsExpanded, startInlineConvoyPlan,
+  submitSessionPrompt, summarizeConvoyPlanCounts, workspace, type ConvoyPlan, type ConvoyTaskState,
 } from "../../store/workspace";
 import {
-  CollapsibleSubtaskGroup, ConvoyNoticeBanner, convoyStatusColor, convoyStatusLabel,
-  DraftSubtaskList, formatConvoyBuildSpecsError, LiveSubtaskRow, PlanProgressBar,
-  type EditableSubtask,
+  ConvoyNoticeBanner, convoyStatusColor, convoyStatusLabel, DraftSubtaskList,
+  formatConvoyBuildSpecsError, LiveSubtaskMonitorList, PlanProgressBar, type EditableSubtask,
 } from "./inline-subtask-rows";
 import {
   DraftSubtaskFooter, LiveSubtaskFooter, type InlinePlanRestoreState,
 } from "./inline-subtask-footer";
 
-const MAX_AUTO_STARTED_INLINE_KEYS = 200;
-const autoStartedInlineKeys = new Set<string>();
-function rememberAutoStartedInlineKey(key: string): void {
-  if (!key) return;
-  autoStartedInlineKeys.add(key);
-  if (autoStartedInlineKeys.size > MAX_AUTO_STARTED_INLINE_KEYS) {
-    const oldest = autoStartedInlineKeys.values().next().value;
-    if (oldest !== undefined) autoStartedInlineKeys.delete(oldest);
-  }
-}
 const LARGE_PLAN_THRESHOLD = 5;
 
 export default function InlineSubtaskPlanCard(props: {
@@ -72,6 +63,7 @@ export default function InlineSubtaskPlanCard(props: {
   });
 
   const [editing, setEditing] = createSignal(false);
+  const [draftEdited, setDraftEdited] = createSignal(false);
   const [title, setTitle] = createSignal("");
   const [concurrency, setConcurrency] = createSignal(3);
   const [tasks, setTasks] = createSignal<EditableSubtask[]>([]);
@@ -96,7 +88,8 @@ export default function InlineSubtaskPlanCard(props: {
   const [restoreError, setRestoreError] = createSignal<string | null>(null);
   const [restoreRetryNonce, setRestoreRetryNonce] = createSignal(0);
   const [loadingFullHistory, setLoadingFullHistory] = createSignal(false);
-  const [starting, setStarting] = createSignal(false);
+  const starting = createMemo(() => isInlineConvoyCreating(cardKey()));
+  const createError = createMemo(() => getInlineConvoyCreateError(cardKey()));
   const [retrying, setRetrying] = createSignal(false);
   const [merging, setMerging] = createSignal(false);
   const [summarizing, setSummarizing] = createSignal(false);
@@ -106,6 +99,8 @@ export default function InlineSubtaskPlanCard(props: {
   let initializedSig = "";
   let lastCardKey = "";
   let fetchGen = 0;
+  let disposed = false;
+  let armedLiveTurnScope = "";
 
   // Clear stale bound plan and per-card transient state immediately when this reused card switches keys
   createRenderEffect(() => {
@@ -117,13 +112,21 @@ export default function InlineSubtaskPlanCard(props: {
       setBoundPlanEntry((prev) => (prev && prev.cardKey === key ? prev : null));
       setRestoreState("unbound");
       setRestoreError(null);
-      setStarting(false);
       setRetrying(false);
       setMerging(false);
       setSummarizing(false);
       setEditing(false);
+      setDraftEdited(false);
       setError(null);
     });
+  });
+
+  createEffect(() => {
+    const key = cardKey();
+    const isEditing = editing();
+    if (!key || !isEditing) return;
+    setInlineSubtaskCardEditing(key, true);
+    onCleanup(() => setInlineSubtaskCardEditing(key, false));
   });
 
   const canDelegateAgents = createMemo(() => canDelegateSubagentsInSession(sessionID()));
@@ -139,7 +142,9 @@ export default function InlineSubtaskPlanCard(props: {
     const p = parsed();
     const key = cardKey();
     if (!p) return;
-    const sig = `${key}::${p.title}::${p.concurrency}::${p.tasks
+    const sig = `${key}::${p.title}::${p.concurrency}::${
+      p.validationError ? JSON.stringify(p.validationError) : ""
+    }::${p.tasks
       .map(
         (item) =>
           `${item.id}:${item.agent ?? ""}:${item.title ?? ""}:${item.directory ?? ""}:${(item.targetPaths ?? []).join(",")}:${(item.dependsOn ?? []).join(",")}:${item.prompt}`
@@ -147,6 +152,7 @@ export default function InlineSubtaskPlanCard(props: {
       .join("|")}`;
     if (sig === initializedSig) return;
     initializedSig = sig;
+    setDraftEdited(false);
     setTitle(p.title);
     setConcurrency(p.concurrency);
     setTasks(
@@ -171,19 +177,32 @@ export default function InlineSubtaskPlanCard(props: {
     const sid = sessionID();
     const key = cardKey();
     const legacy = legacyCardKey();
+    const creatingNow = starting();
     const historyIncomplete = Boolean(
       sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])
     );
-    if (!p || !key) {
+    if (!p || !key || creatingNow) {
       setRestoreState("unbound");
       setRestoreError(null);
       return;
     }
     const exactID = getBoundInlineConvoyPlanID(key);
-    if (exactID && untrack(() => plan()?.id) === exactID) {
-      setRestoreState("unbound");
-      setRestoreError(null);
-      return;
+    if (exactID) {
+      if (untrack(() => plan()?.id) === exactID) {
+        setRestoreState("unbound");
+        setRestoreError(null);
+        return;
+      }
+      const cached = untrack(() => getCachedConvoyPlan(exactID));
+      if (cached) {
+        batch(() => {
+          setPlanForKey(key, cached);
+          setRestoreState("unbound");
+          setRestoreError(null);
+          recordSessionConvoyPlan(sid, cached);
+        });
+        return;
+      }
     }
     const legacyID = exactID ? undefined : getLegacyInlineConvoyPlanID(legacy, key);
     if (!exactID && !legacyID) {
@@ -201,7 +220,7 @@ export default function InlineSubtaskPlanCard(props: {
     setRestoreError(null);
     restoreInlineConvoyPlan(p, sid, key, legacy)
       .then((restored) => {
-        if (gen !== fetchGen || untrack(cardKey) !== key || untrack(starting)) {
+        if (disposed || gen !== fetchGen || untrack(cardKey) !== key || untrack(starting)) {
           return;
         }
         if (!restored) {
@@ -239,12 +258,7 @@ export default function InlineSubtaskPlanCard(props: {
         });
       })
       .catch((err) => {
-        if (gen !== fetchGen || untrack(cardKey) !== key) return;
-        if (httpErrorStatus(err) === 404) {
-          setRestoreState("unbound");
-          setRestoreError(null);
-          return;
-        }
+        if (disposed || gen !== fetchGen || untrack(cardKey) !== key) return;
         setRestoreState("failed");
         setRestoreError(errorMessageOf(err, t("timeline.inlineSubtasksRestoreFailed")));
       });
@@ -293,14 +307,22 @@ export default function InlineSubtaskPlanCard(props: {
   });
 
   onCleanup(() => {
+    disposed = true;
+    armedLiveTurnScope = "";
     fetchGen++;
   });
 
   const updateTask = (index: number, patch: Partial<EditableSubtask>) => {
+    setDraftEdited(true);
+    setError(null);
+    clearInlineConvoyCreateError(cardKey());
     setTasks((current) => current.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   };
 
   const addTask = () => {
+    setDraftEdited(true);
+    setError(null);
+    clearInlineConvoyCreateError(cardKey());
     setTasks((current) => [
       ...current,
       { id: `task-${current.length + 1}`, title: "", prompt: "", agent: "", depends: "", directory: "", targetPaths: [] },
@@ -308,6 +330,9 @@ export default function InlineSubtaskPlanCard(props: {
   };
 
   const removeTask = (index: number) => {
+    setDraftEdited(true);
+    setError(null);
+    clearInlineConvoyCreateError(cardKey());
     setTasks((current) => (current.length <= 1 ? current : current.filter((_, i) => i !== index)));
   };
 
@@ -334,18 +359,24 @@ export default function InlineSubtaskPlanCard(props: {
     const dir = directory().trim();
     const key = cardKey();
     if (!dir || starting() || restoreState() !== "unbound" || plan()) return;
+    if (key && getBoundInlineConvoyPlanID(key)) return;
+    const parseErr = parsed()?.validationError;
+    if (!draftEdited() && parseErr) {
+      setError(formatConvoyBuildSpecsError(parseErr));
+      return;
+    }
     const built = buildConvoyTaskSpecs(tasks(), { allowAgent: canDelegateAgents() });
     if ("error" in built) {
       setError(formatConvoyBuildSpecsError(built));
       return;
     }
     fetchGen++;
-    setStarting(true);
     setError(null);
+    setEditing(false);
     const sid = sessionID();
     const selected = resolveConvoyModelForSession(sid);
     try {
-      const created = await createConvoyPlan({
+      const created = await startInlineConvoyPlan(key, {
         directory: dir,
         ...(sid ? { parentSessionID: sid, autoFinalize: autoReport(), autoMerge: autoReport() } : {}),
         ...(title().trim() ? { title: title().trim() } : {}),
@@ -354,9 +385,8 @@ export default function InlineSubtaskPlanCard(props: {
         concurrency: concurrency(),
         tasks: built.specs,
       });
-      if (key) bindInlineConvoyPlan(key, created.id);
-      recordSessionConvoyPlan(sid, created);
-      if (untrack(cardKey) !== key) return;
+      if (disposed || untrack(cardKey) !== key) return;
+      if (key && getBoundInlineConvoyPlanID(key) !== created.id) return;
       batch(() => {
         setPlanForKey(key, created);
         setRestoreState("unbound");
@@ -364,13 +394,12 @@ export default function InlineSubtaskPlanCard(props: {
         setEditing(false);
       });
     } catch (err) {
-      if (untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
-    } finally {
-      if (untrack(cardKey) === key) setStarting(false);
+      if (!disposed && untrack(cardKey) === key) setError(errorMessageOf(err, t("common.error")));
     }
   };
 
-  // Auto-launch background subtasks only for normally completed live-streamed assistant turns
+  // Auto-launch background subtasks only when this card witnesses its live turn complete normally;
+  // mounting an already-completed or historical card only restores and displays state.
   createEffect(() => {
     const p = parsed();
     const sid = sessionID();
@@ -378,8 +407,19 @@ export default function InlineSubtaskPlanCard(props: {
     const legacy = legacyCardKey();
     const dir = directory().trim();
     const msgID = cardMessageID();
+    const turnScope = sid && msgID ? `${sid}\0${msgID}` : "";
+    const completedNormally = isLiveAssistantTurnCompletedNormally(sid, msgID);
+    if (!completedNormally) {
+      if (turnScope && isLiveAssistantTurnInProgress(sid, msgID)) {
+        armedLiveTurnScope = turnScope;
+      } else if (armedLiveTurnScope === turnScope) {
+        armedLiveTurnScope = "";
+      }
+      return;
+    }
+    if (!turnScope || armedLiveTurnScope !== turnScope) return;
+    armedLiveTurnScope = "";
     if (!p?.autoStart || !key || !dir) return;
-    if (!isLiveAssistantTurnCompletedNormally(sid, msgID)) return;
     if (plan() || starting() || restoreState() !== "unbound" || editing() || tasks().length === 0) {
       return;
     }
@@ -395,11 +435,12 @@ export default function InlineSubtaskPlanCard(props: {
     if (
       getBoundInlineConvoyPlanID(key) ||
       hasLegacyInlineConvoyBinding(legacy) ||
-      autoStartedInlineKeys.has(key)
+      hasAutoStartedInlineKey(key)
     ) {
       return;
     }
     rememberAutoStartedInlineKey(key);
+    queueMicrotask(() => consumeLiveStreamedAssistantMessage(sid, msgID));
     void onStart();
   });
 
@@ -498,7 +539,7 @@ export default function InlineSubtaskPlanCard(props: {
 
   const draftRowKeys = createMemo(() => {
     const key = cardKey() || "draft";
-    return tasks().map((item, idx) => `draft:${key}:${item.id || idx}`);
+    return tasks().map((item, idx) => `draft:${key}:${idx}:${item.id || ""}`);
   });
 
   const allDraftExpanded = createMemo(() => {
@@ -574,8 +615,9 @@ export default function InlineSubtaskPlanCard(props: {
                   </Show>
                   <button
                     type="button"
+                    disabled={starting()}
                     onClick={() => setEditing((v) => !v)}
-                    class="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    class="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
                   >
                     <Edit3 size={11} />
                     <span>
@@ -625,7 +667,7 @@ export default function InlineSubtaskPlanCard(props: {
         </Show>
 
         <ConvoyNoticeBanner
-          error={error() || restoreError()}
+          error={error() || createError() || restoreError()}
           plan={plan()}
           canResolveConflict={Boolean(plan() && sessionID())}
           onResolveConflict={(err) => {
@@ -697,77 +739,13 @@ export default function InlineSubtaskPlanCard(props: {
         >
           {(livePlan) => (
             <div class="p-2.5 space-y-2">
-              <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 divide-y divide-[var(--border-subtle)]/65">
-                <Show
-                  when={liveGroups().compactAll}
-                  fallback={
-                    <>
-                      <For each={liveGroups().primaryIDs}>
-                        {(taskID) => (
-                          <LiveSubtaskRow
-                            planID={livePlan().id}
-                            taskID={taskID}
-                            resolveTask={resolveLiveTask}
-                            nowMs={nowMs()}
-                            onOpenSession={openTaskSession}
-                          />
-                        )}
-                      </For>
-                      <Show when={liveGroups().queuedIDs.length > 0}>
-                        <CollapsibleSubtaskGroup
-                          groupKey={`group:${livePlan().id}:queued`}
-                          label={t("timeline.inlineSubtasksGroupQueued", {
-                            count: liveGroups().queuedIDs.length,
-                          })}
-                          taskIDs={liveGroups().queuedIDs}
-                          resolveTask={resolveLiveTask}
-                          planID={livePlan().id}
-                          nowMs={nowMs()}
-                          onOpenSession={openTaskSession}
-                        />
-                      </Show>
-                      <Show when={liveGroups().doneIDs.length > 0}>
-                        <CollapsibleSubtaskGroup
-                          groupKey={`group:${livePlan().id}:done`}
-                          label={t("timeline.inlineSubtasksGroupDone", {
-                            count: liveGroups().doneIDs.length,
-                          })}
-                          taskIDs={liveGroups().doneIDs}
-                          resolveTask={resolveLiveTask}
-                          planID={livePlan().id}
-                          nowMs={nowMs()}
-                          onOpenSession={openTaskSession}
-                        />
-                      </Show>
-                      <Show when={liveGroups().cancelledIDs.length > 0}>
-                        <CollapsibleSubtaskGroup
-                          groupKey={`group:${livePlan().id}:cancelled`}
-                          label={t("timeline.inlineSubtasksGroupCancelled", {
-                            count: liveGroups().cancelledIDs.length,
-                          })}
-                          taskIDs={liveGroups().cancelledIDs}
-                          resolveTask={resolveLiveTask}
-                          planID={livePlan().id}
-                          nowMs={nowMs()}
-                          onOpenSession={openTaskSession}
-                        />
-                      </Show>
-                    </>
-                  }
-                >
-                  <For each={liveGroups().allSortedIDs}>
-                    {(taskID) => (
-                      <LiveSubtaskRow
-                        planID={livePlan().id}
-                        taskID={taskID}
-                        resolveTask={resolveLiveTask}
-                        nowMs={nowMs()}
-                        onOpenSession={openTaskSession}
-                      />
-                    )}
-                  </For>
-                </Show>
-              </div>
+              <LiveSubtaskMonitorList
+                planID={livePlan().id}
+                groups={liveGroups()}
+                resolveTask={resolveLiveTask}
+                nowMs={nowMs()}
+                onOpenSession={openTaskSession}
+              />
 
               <LiveSubtaskFooter
                 plan={livePlan()}

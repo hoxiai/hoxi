@@ -20,23 +20,17 @@ import {
 import { isAutoModel, resolveAutoModelTarget } from "./auto-models";
 import { formatConvoyTaskTitle } from "./orchestration-display";
 import {
-  computeLegacySubtaskPlanCardKey,
-  doesConvoyPlanMatchSubtaskPlan,
-  hasContradictingExplicitSubtaskScope,
   MAX_CONVOY_TARGET_PATHS,
-  normalizeComparablePlansForRecovery,
   normalizeConvoyTargetPaths,
   parseSubtaskSpawnArgs,
   validateConvoyTaskSpecs,
   type ConvoyTaskSpecsValidationError,
   type ParsedSubtaskSpawnArgs,
-  type SubtaskPlanComparable,
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
-import { hasOlderSessionHistory } from "./session-history";
 import { sessionDirectory } from "./session-query";
-import { readStorageRecord, workspace, writeStorageJSON } from "./workspace-state";
+import { workspace } from "./workspace-state";
 
 export type {
   ConvoyDraftRequest,
@@ -62,32 +56,6 @@ export type SubtasksCommand =
   | { kind: "usage" }
   | { kind: "too-many-targets"; max: number };
 
-const INLINE_CONVOY_STORAGE_KEY = "hoxi.inlineConvoyByKey";
-const MAX_STORED_INLINE_CONVOYS = 100;
-
-function loadStoredInlineConvoyMap(): Record<string, string> {
-  const parsed = readStorageRecord<unknown>(INLINE_CONVOY_STORAGE_KEY);
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(parsed)) {
-    if (typeof k === "string" && typeof v === "string" && v.trim()) {
-      out[k] = v.trim();
-    }
-  }
-  return out;
-}
-
-function saveStoredInlineConvoyMap(map: Record<string, string>): void {
-  const entries = Object.entries(map);
-  const trimmed =
-    entries.length > MAX_STORED_INLINE_CONVOYS
-      ? Object.fromEntries(entries.slice(entries.length - MAX_STORED_INLINE_CONVOYS))
-      : map;
-  writeStorageJSON(INLINE_CONVOY_STORAGE_KEY, trimmed);
-}
-
-const [inlineConvoyByKey, setInlineConvoyByKey] = createSignal<Record<string, string>>(
-  loadStoredInlineConvoyMap()
-);
 const [spawnedPlansBySession, setSpawnedPlansBySession] = createSignal<
   Record<string, ConvoyPlan[]>
 >({});
@@ -145,110 +113,6 @@ export function handleOrchestrationUpdatedEvent(payload?: {
       .catch(() => {});
   }, 150);
   orchestrationRefreshTimers.set(id, timer);
-}
-
-const mountedInlineCardsByLegacyKey = new Map<string, Map<string, ParsedSubtaskPlan>>();
-
-export function getBoundInlineConvoyPlanID(cardKey: string): string | undefined {
-  return inlineConvoyByKey()[cardKey];
-}
-
-export function hasLegacyInlineConvoyBinding(legacyKey: string): boolean {
-  const clean = legacyKey.trim();
-  return Boolean(clean && inlineConvoyByKey()[clean]);
-}
-
-export function getLegacyInlineConvoyPlanID(
-  legacyKey: string,
-  currentCardKey?: string
-): string | undefined {
-  const cleanLegacy = legacyKey.trim();
-  if (!cleanLegacy) return undefined;
-  const map = inlineConvoyByKey();
-  const planID = map[cleanLegacy];
-  if (!planID) return undefined;
-  const cleanCurrent = (currentCardKey || "").trim();
-  for (const [k, v] of Object.entries(map)) {
-    if (v === planID && k !== cleanLegacy && k !== cleanCurrent) return undefined;
-  }
-  return planID;
-}
-
-export function migrateLegacyInlineConvoyPlan(
-  legacyKey: string,
-  newCardKey: string,
-  planID: string
-): boolean {
-  const cleanLegacy = legacyKey.trim();
-  const cleanNew = newCardKey.trim();
-  const cleanID = planID.trim();
-  if (!cleanLegacy || !cleanNew || !cleanID) return false;
-  let migrated = false;
-  setInlineConvoyByKey((prev) => {
-    if (prev[cleanNew] === cleanID) {
-      migrated = true;
-      if (!(cleanLegacy in prev) || cleanLegacy === cleanNew) return prev;
-      const next = { ...prev };
-      delete next[cleanLegacy];
-      saveStoredInlineConvoyMap(next);
-      return next;
-    }
-    if (prev[cleanLegacy] !== cleanID) return prev;
-    for (const [k, v] of Object.entries(prev)) {
-      if (v === cleanID && k !== cleanLegacy && k !== cleanNew) return prev;
-    }
-    const next = { ...prev, [cleanNew]: cleanID };
-    if (cleanLegacy !== cleanNew) delete next[cleanLegacy];
-    saveStoredInlineConvoyMap(next);
-    migrated = true;
-    return next;
-  });
-  return migrated;
-}
-
-export function retainMountedInlineSubtaskCard(
-  cardKey: string,
-  legacyKey: string,
-  plan: ParsedSubtaskPlan
-): () => void {
-  const cleanCard = cardKey.trim();
-  const cleanLegacy = legacyKey.trim();
-  if (!cleanCard || !cleanLegacy) return () => {};
-  let group = mountedInlineCardsByLegacyKey.get(cleanLegacy);
-  if (!group) {
-    group = new Map();
-    mountedInlineCardsByLegacyKey.set(cleanLegacy, group);
-  }
-  group.set(cleanCard, plan);
-  return () => {
-    const active = mountedInlineCardsByLegacyKey.get(cleanLegacy);
-    if (!active) return;
-    active.delete(cleanCard);
-    if (active.size === 0) mountedInlineCardsByLegacyKey.delete(cleanLegacy);
-  };
-}
-
-export function bindInlineConvoyPlan(cardKey: string, planID: string): void {
-  const cleanKey = cardKey.trim();
-  const cleanID = planID.trim();
-  if (!cleanKey || !cleanID) return;
-  setInlineConvoyByKey((prev) => {
-    const next = { ...prev, [cleanKey]: cleanID };
-    saveStoredInlineConvoyMap(next);
-    return next;
-  });
-}
-
-export function clearBoundInlineConvoyPlan(cardKey: string): void {
-  const cleanKey = cardKey.trim();
-  if (!cleanKey) return;
-  setInlineConvoyByKey((prev) => {
-    if (!(cleanKey in prev)) return prev;
-    const next = { ...prev };
-    delete next[cleanKey];
-    saveStoredInlineConvoyMap(next);
-    return next;
-  });
 }
 
 export function recordSessionConvoyPlan(sessionID: string | null | undefined, plan: ConvoyPlan): void {
@@ -324,17 +188,21 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
   const rawTasks = obj.tasks as Array<Record<string, unknown>>;
   if (rawTasks.length === 0 || rawTasks.length > 20) return null;
 
-  const idMap = new Map<string, string>();
-  const usedIDs = new Set<string>();
-  const normalizedTasks: Array<{
-    id: string;
+  interface CandidateTask {
+    rawID: string;
+    sanitizedID: string;
+    index: number;
     title: string;
     prompt: string;
     agent?: string;
     directory?: string;
     targetPaths?: string[];
     rawDeps: string[];
-  }> = [];
+    invalidDeps: boolean;
+  }
+
+  const candidates: CandidateTask[] = [];
+  const explicitIDs = new Set<string>();
 
   for (let i = 0; i < rawTasks.length; i++) {
     const item = rawTasks[i];
@@ -351,30 +219,108 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
         ).paths
       : [];
     const rawID = typeof item.id === "string" ? item.id.trim() : "";
-    let id = sanitizeSubtaskID(rawID) || `task-${i + 1}`;
-    const base = id;
-    for (let n = 2; usedIDs.has(id); n++) {
-      id = `${base}-${n}`;
-    }
-    usedIDs.add(id);
-    if (rawID) idMap.set(rawID, id);
-    idMap.set(id, id);
+    const sanitizedID = sanitizeSubtaskID(rawID);
+    if (sanitizedID) explicitIDs.add(sanitizedID);
 
-    const rawDeps = Array.isArray(item.dependsOn)
-      ? item.dependsOn.filter((d): d is string => typeof d === "string")
-      : [];
-    normalizedTasks.push({
-      id,
+    const rawDeps: string[] = [];
+    let invalidDeps = false;
+    const preserveInvalidDep = (val: unknown) => {
+      if (typeof val === "number" || typeof val === "boolean") {
+        rawDeps.push(String(val));
+      } else if (val && typeof val === "object") {
+        try {
+          const serialized = JSON.stringify(val);
+          if (serialized) rawDeps.push(serialized);
+        } catch {
+          /* ignore unserializable object */
+        }
+      }
+    };
+    const rawDependsField = item.dependsOn;
+    if (rawDependsField !== undefined && rawDependsField !== null) {
+      if (Array.isArray(rawDependsField)) {
+        for (const dep of rawDependsField) {
+          if (typeof dep === "string") {
+            const cleanDep = dep.trim();
+            if (!cleanDep) {
+              invalidDeps = true;
+            } else {
+              rawDeps.push(cleanDep);
+            }
+          } else {
+            invalidDeps = true;
+            preserveInvalidDep(dep);
+          }
+        }
+      } else {
+        invalidDeps = true;
+        if (typeof rawDependsField === "string") {
+          const cleanDep = rawDependsField.trim();
+          if (cleanDep) rawDeps.push(cleanDep);
+        } else {
+          preserveInvalidDep(rawDependsField);
+        }
+      }
+    }
+
+    candidates.push({
+      rawID,
+      sanitizedID,
+      index: i,
       title,
       prompt,
       ...(agent ? { agent } : {}),
       ...(directory ? { directory } : {}),
       ...(targetPaths.length > 0 ? { targetPaths } : {}),
       rawDeps,
+      invalidDeps,
     });
   }
 
-  if (normalizedTasks.length === 0) return null;
+  if (candidates.length === 0) return null;
+
+  // Preserve duplicate explicit task IDs intact instead of silently renaming them
+  // (which would otherwise rewrite dependents to point at the wrong task).
+  const generatedFallbackIDs = new Set<string>();
+  const idCounts = new Map<string, number>();
+  const rawIDCounts = new Map<string, number>();
+  const normalizedTasks = candidates.map((item) => {
+    let id = item.sanitizedID;
+    if (!id) {
+      let n = item.index + 1;
+      id = `task-${n}`;
+      while (explicitIDs.has(id) || generatedFallbackIDs.has(id)) {
+        n++;
+        id = `task-${n}`;
+      }
+      generatedFallbackIDs.add(id);
+    }
+    idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+    if (item.rawID) {
+      rawIDCounts.set(item.rawID, (rawIDCounts.get(item.rawID) ?? 0) + 1);
+    }
+    return { ...item, id };
+  });
+
+  // Only map unambiguous raw IDs to their unique sanitized ID.
+  const idMap = new Map<string, string>();
+  let duplicateError: ConvoyTaskSpecsValidationError | null = null;
+  let invalidDepsError: ConvoyTaskSpecsValidationError | null = null;
+  for (const t of normalizedTasks) {
+    if ((idCounts.get(t.id) ?? 0) > 1) {
+      if (!duplicateError) duplicateError = { error: "duplicate-task-id", taskID: t.id };
+    } else if (t.rawID && (rawIDCounts.get(t.rawID) ?? 0) > 1) {
+      if (!duplicateError) duplicateError = { error: "duplicate-task-id", taskID: t.rawID };
+    } else {
+      idMap.set(t.id, t.id);
+      if (t.rawID && rawIDCounts.get(t.rawID) === 1) {
+        idMap.set(t.rawID, t.id);
+      }
+    }
+    if (t.invalidDeps && !invalidDepsError) {
+      invalidDepsError = { error: "invalid-dependencies", taskID: t.id };
+    }
+  }
 
   const tasks: ConvoyTaskSpec[] = normalizedTasks.map((t) => {
     const seen = new Set<string>();
@@ -398,7 +344,8 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     };
   });
 
-  const validationError = validateConvoyTaskSpecs(tasks);
+  const validationError =
+    duplicateError ?? invalidDepsError ?? validateConvoyTaskSpecs(tasks) ?? undefined;
 
   const rawConcurrency = typeof obj.concurrency === "number" ? Math.trunc(obj.concurrency) : 3;
   const concurrency = Math.max(1, Math.min(8, rawConcurrency || 3));
@@ -434,104 +381,6 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
     ...(resolved.providerID ? { providerID: resolved.providerID } : {}),
     ...(resolved.modelID ? { model: resolved.modelID } : {}),
   };
-}
-
-function extractSubtaskPlansFromMarkdown(text: string): ParsedSubtaskPlan[] {
-  if (!text || (!text.includes("hoxi-subtasks") && !text.includes("hoxi-convoy") && !text.includes("subtasks-plan"))) {
-    return [];
-  }
-  const out: ParsedSubtaskPlan[] = [];
-  const fenceRe = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
-  for (const match of text.matchAll(fenceRe)) {
-    const lang = (match[2] || "").trim().split(/\s+/)[0];
-    if (!isSubtaskPlanCodeBlockLang(lang)) continue;
-    const parsed = parseSubtaskPlanBlock(match[3] || "");
-    if (parsed) out.push(parsed);
-  }
-  return out;
-}
-
-function extractSessionSubtaskPlans(sessionID?: string | null): ParsedSubtaskPlan[] {
-  const sid = (sessionID || "").trim();
-  if (!sid) return [];
-  const out: ParsedSubtaskPlan[] = [];
-  for (const turn of workspace.messagesBySession[sid] ?? []) {
-    if (turn.info.role !== "assistant") continue;
-    for (const part of turn.parts) {
-      if (part.type === "text" && part.text) {
-        out.push(...extractSubtaskPlansFromMarkdown(part.text));
-      }
-    }
-  }
-  return out;
-}
-
-export async function restoreInlineConvoyPlan(
-  parsed: ParsedSubtaskPlan,
-  sessionID: string | null | undefined,
-  cardKey: string,
-  legacyKey: string
-): Promise<{ plan: ConvoyPlan; legacyKey?: string } | null> {
-  const exactID = getBoundInlineConvoyPlanID(cardKey);
-  if (exactID) {
-    return { plan: await fetchConvoyPlan(exactID) };
-  }
-  const sid = (sessionID || "").trim();
-  // Never guess or delete a legacy binding while older turns remain unloaded.
-  if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
-    return null;
-  }
-  const legacyID = getLegacyInlineConvoyPlanID(legacyKey, cardKey);
-  if (!legacyID) return null;
-  const loaded = await fetchConvoyPlan(legacyID);
-  if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
-    return null;
-  }
-  const planParent = (loaded.parentSessionID || "").trim();
-  if (sid && planParent && planParent !== sid) return null;
-
-  const sessionLegacyMatches = extractSessionSubtaskPlans(sid).filter(
-    (candidate) => computeLegacySubtaskPlanCardKey(candidate, sid) === legacyKey
-  );
-  const mountedLegacyMatches = Array.from(
-    mountedInlineCardsByLegacyKey.get(legacyKey.trim())?.values() ?? []
-  );
-  const planDir = loaded.directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "";
-  const allComparable: SubtaskPlanComparable[] = [
-    loaded,
-    parsed,
-    ...sessionLegacyMatches,
-    ...mountedLegacyMatches,
-  ];
-  const { directory: effectiveDir, plans: normalized } =
-    await normalizeComparablePlansForRecovery(planDir, allComparable);
-  if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
-    return null;
-  }
-  const normLoaded = normalized[0];
-  const normParsed = normalized[1];
-  const normSessionMatches = normalized.slice(2, 2 + sessionLegacyMatches.length);
-  const normMountedMatches = normalized.slice(2 + sessionLegacyMatches.length);
-
-  if (hasContradictingExplicitSubtaskScope(normLoaded, normParsed, effectiveDir)) return null;
-
-  const candidates = Math.max(normSessionMatches.length, normMountedMatches.length);
-  if (candidates > 1) {
-    if (!doesConvoyPlanMatchSubtaskPlan(normLoaded, normParsed, sid, effectiveDir)) return null;
-    if (
-      normSessionMatches.length > 1 &&
-      normSessionMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(normLoaded, c, sid, effectiveDir)).length !== 1
-    ) {
-      return null;
-    }
-    if (
-      normMountedMatches.length > 1 &&
-      normMountedMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(normLoaded, c, sid, effectiveDir)).length !== 1
-    ) {
-      return null;
-    }
-  }
-  return { plan: loaded, legacyKey };
 }
 
 export function parseSubtasksCommand(text: string): SubtasksCommand | null {

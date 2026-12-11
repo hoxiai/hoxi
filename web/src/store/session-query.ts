@@ -82,13 +82,13 @@ export function isSessionDeleted(id: string): boolean {
 const MAX_LIVE_STREAMED_MESSAGES = 256;
 const liveStreamedAssistantMessages = new Set<string>();
 const [liveStreamedVersion, setLiveStreamedVersion] = createSignal(0);
-const ABNORMAL_ASSISTANT_FINISH = new Set([
-  "aborted",
-  "cancelled",
-  "canceled",
-  "error",
-  "interrupted",
-  "stopped",
+const NORMAL_TERMINAL_ASSISTANT_FINISH = new Set(["stop", "end_turn"]);
+const INTERMEDIATE_ASSISTANT_FINISH = new Set([
+  "stop",
+  "end_turn",
+  "tool-calls",
+  "tool_calls",
+  "tool_use",
 ]);
 
 export function markLiveStreamedAssistantMessage(
@@ -120,6 +120,61 @@ export function isLiveStreamedAssistantMessage(
   return liveStreamedAssistantMessages.has(`${sid}\0${mid}`);
 }
 
+export function listLiveStreamedAssistantMessageIDs(
+  sessionID?: string | null
+): string[] {
+  void liveStreamedVersion();
+  const sid = (sessionID || "").trim();
+  if (!sid) return [];
+  const prefix = `${sid}\0`;
+  const ids: string[] = [];
+  for (const key of liveStreamedAssistantMessages) {
+    if (key.startsWith(prefix)) {
+      ids.push(key.slice(prefix.length));
+    }
+  }
+  return ids;
+}
+
+export function consumeLiveStreamedAssistantMessage(
+  sessionID?: string | null,
+  messageID?: string | null
+): void {
+  const sid = (sessionID || "").trim();
+  const mid = (messageID || "").trim();
+  if (!sid || !mid) return;
+  if (liveStreamedAssistantMessages.delete(`${sid}\0${mid}`)) {
+    setLiveStreamedVersion((v) => v + 1);
+  }
+}
+
+export function isLiveAssistantTurnInProgress(
+  sessionID?: string | null,
+  messageID?: string | null
+): boolean {
+  const sid = (sessionID || "").trim();
+  const mid = (messageID || "").trim();
+  if (!sid || !mid) return false;
+  if (!isLiveStreamedAssistantMessage(sid, mid)) return false;
+  if (workspace.interruptedBySession[sid]) return false;
+  const turns = workspace.messagesBySession[sid];
+  if (!turns || turns.length === 0) return isSessionBusy(sid);
+  const idx = turns.findIndex((turn) => turn.info.id === mid);
+  if (idx < 0) return isSessionBusy(sid);
+  if (turns[idx].info.role !== "assistant") return false;
+  for (let i = idx + 1; i < turns.length; i++) {
+    if (turns[i].info.role === "user") return false;
+  }
+  if (isSessionBusy(sid)) return true;
+  for (let i = idx; i < turns.length; i++) {
+    const info = turns[i].info;
+    if (info.role !== "assistant") continue;
+    if (info.error) return false;
+    if (!info.time?.completed || info.time.completed <= 0) return true;
+  }
+  return false;
+}
+
 export function isLiveAssistantTurnCompletedNormally(
   sessionID?: string | null,
   messageID?: string | null
@@ -134,16 +189,62 @@ export function isLiveAssistantTurnCompletedNormally(
   if (!turns || turns.length === 0) return false;
   const idx = turns.findIndex((turn) => turn.info.id === mid);
   if (idx < 0 || turns[idx].info.role !== "assistant") return false;
+  let lastAssistantIdx = -1;
   for (let i = idx; i < turns.length; i++) {
     const info = turns[i].info;
-    if (i > idx && info.role === "user") break;
+    // A subsequent user message means `mid` belongs to a past turn and must never auto-start retroactively.
+    if (i > idx && info.role === "user") return false;
+    if (info.role === "assistant") lastAssistantIdx = i;
+  }
+  if (lastAssistantIdx < idx) return false;
+  for (let i = idx; i <= lastAssistantIdx; i++) {
+    const info = turns[i].info;
     if (info.role !== "assistant") continue;
     if (info.error) return false;
-    const finish = (info.finish || "").trim().toLowerCase();
-    if (finish && ABNORMAL_ASSISTANT_FINISH.has(finish)) return false;
     if (!info.time?.completed || info.time.completed <= 0) return false;
+    const finish = (info.finish || "").trim().toLowerCase();
+    const allowed =
+      i === lastAssistantIdx
+        ? NORMAL_TERMINAL_ASSISTANT_FINISH
+        : INTERMEDIATE_ASSISTANT_FINISH;
+    if (!allowed.has(finish)) return false;
   }
   return true;
+}
+
+export function isLiveAssistantTurnSettledAbnormally(
+  sessionID?: string | null,
+  messageID?: string | null
+): boolean {
+  const sid = (sessionID || "").trim();
+  const mid = (messageID || "").trim();
+  if (!sid || !mid) return false;
+  if (workspace.interruptedBySession[sid]) return true;
+  if (isSessionBusy(sid)) return false;
+  const turns = workspace.messagesBySession[sid];
+  if (!turns || turns.length === 0) return false;
+  const idx = turns.findIndex((turn) => turn.info.id === mid);
+  if (idx < 0 || turns[idx].info.role !== "assistant") return false;
+  let lastAssistantIdx = -1;
+  for (let i = idx; i < turns.length; i++) {
+    const info = turns[i].info;
+    if (i > idx && info.role === "user") return true;
+    if (info.role === "assistant") lastAssistantIdx = i;
+  }
+  if (lastAssistantIdx < idx) return false;
+  for (let i = idx; i <= lastAssistantIdx; i++) {
+    const info = turns[i].info;
+    if (info.role !== "assistant") continue;
+    if (info.error) return true;
+    if (!info.time?.completed || info.time.completed <= 0) return false;
+    const finish = (info.finish || "").trim().toLowerCase();
+    const allowed =
+      i === lastAssistantIdx
+        ? NORMAL_TERMINAL_ASSISTANT_FINISH
+        : INTERMEDIATE_ASSISTANT_FINISH;
+    if (!allowed.has(finish)) return true;
+  }
+  return false;
 }
 
 export function clearSessionLiveStreamedMessages(sessionID?: string | null): void {

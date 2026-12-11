@@ -29,7 +29,7 @@ import { renameSessionTitle } from "./session-lifecycle";
 import { currentPromptImageOptions } from "./media-options";
 import { hasPendingPrompt, PreviousPromptRecoveredError, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
 import { buildWorkspaceFoldersSystemPrompt, normalizeFolderPath, workspaceFoldersForDir } from "./workspace-folders";
-import { isSessionBusy, isSessionDeleted, requestTimelineFollow, resolveSessionTargetRuntime, sessionDirectory, sessionRuntimeForID, timelineFollowRequest } from "./session-query";
+import { clearSessionLiveStreamedMessages, isSessionBusy, isSessionDeleted, requestTimelineFollow, resolveSessionTargetRuntime, sessionDirectory, sessionRuntimeForID, timelineFollowRequest } from "./session-query";
 import { beginQueueDrain, commitEditingQueuedPromptToQueue, endQueueDrain, enqueueSessionPrompt, getEditingQueuedPrompt, isQueuedPromptDrainBlocked, markQueuedTurnShown, markSessionPromptDispatched, removeQueuedPrompt, restoreEditingQueuedPrompt, restoreQueuedPromptAt, takeEditingQueuedPrompt } from "./prompt-queue";
 import { abortChildSubagentSessions, applyOptimisticFailedTailRetry, canResumeReadOnlyFailedCycle, clearSessionInterrupted, handleSessionErrorEvent, hasRecentSessionInterrupt, isRerouteAbortInFlight, markSessionInterrupted, rerouteRetryingTurnToModel, stopSessionTask, stopSessionToolCommand } from "./session-task-control";
 
@@ -254,6 +254,7 @@ export async function dispatchSessionPrompt(
         replaceSession({ ...currentSessionObj, revert: undefined });
       }
       clearSessionInterrupted(sessionID);
+      clearSessionLiveStreamedMessages(sessionID);
       setWorkspace(
         produce((state) => {
           const list = (state.messagesBySession[sessionID] ||= []);

@@ -25,6 +25,7 @@ import {
   toggleSubtaskRowExpanded,
   type BuildConvoyTaskSpecsResult,
   type ConvoyFinalizeStatus,
+  type ConvoyMonitorGroups,
   type ConvoyPlan,
   type ConvoyPlanCounts,
   type ConvoyTaskState,
@@ -47,6 +48,10 @@ export function formatConvoyBuildSpecsError(
       return t("timeline.convoySelfDependency", { id: result.taskID });
     case "unknown-dependency":
       return t("timeline.convoyUnknownDependency", { id: result.taskID, dep: result.depID });
+    case "duplicate-task-id":
+      return t("timeline.convoyDuplicateTaskID", { id: result.taskID });
+    case "invalid-dependencies":
+      return t("timeline.convoyInvalidDependencies", { id: result.taskID });
     case "dependency-cycle":
       return t("timeline.convoyDependencyCycle");
     default:
@@ -213,7 +218,7 @@ export function DraftSubtaskList(props: {
         <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 divide-y divide-[var(--border-subtle)]/65">
           <For each={props.tasks}>
             {(task, idx) => {
-              const rowKey = () => `draft:${props.cardKey || "draft"}:${task.id || idx()}`;
+              const rowKey = () => `draft:${props.cardKey || "draft"}:${idx()}:${task.id || ""}`;
               const expanded = () => isSubtaskRowExpanded(rowKey());
               const scopeSummary = () =>
                 formatConvoyScopeSummary(task.directory, resolveEditableTargetPaths(task).paths);
@@ -570,6 +575,88 @@ export function CollapsibleSubtaskGroup(props: {
             )}
           </For>
         </div>
+      </Show>
+    </div>
+  );
+}
+
+export function LiveSubtaskMonitorList(props: {
+  planID: string;
+  groups: ConvoyMonitorGroups;
+  resolveTask: (taskID: string) => ConvoyTaskState | undefined;
+  nowMs: number;
+  onOpenSession: (sessionID: string) => void;
+}) {
+  return (
+    <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 divide-y divide-[var(--border-subtle)]/65">
+      <Show
+        when={props.groups.compactAll}
+        fallback={
+          <>
+            <For each={props.groups.primaryIDs}>
+              {(taskID) => (
+                <LiveSubtaskRow
+                  planID={props.planID}
+                  taskID={taskID}
+                  resolveTask={props.resolveTask}
+                  nowMs={props.nowMs}
+                  onOpenSession={props.onOpenSession}
+                />
+              )}
+            </For>
+            <Show when={props.groups.queuedIDs.length > 0}>
+              <CollapsibleSubtaskGroup
+                groupKey={`group:${props.planID}:queued`}
+                label={t("timeline.inlineSubtasksGroupQueued", {
+                  count: props.groups.queuedIDs.length,
+                })}
+                taskIDs={props.groups.queuedIDs}
+                resolveTask={props.resolveTask}
+                planID={props.planID}
+                nowMs={props.nowMs}
+                onOpenSession={props.onOpenSession}
+              />
+            </Show>
+            <Show when={props.groups.doneIDs.length > 0}>
+              <CollapsibleSubtaskGroup
+                groupKey={`group:${props.planID}:done`}
+                label={t("timeline.inlineSubtasksGroupDone", {
+                  count: props.groups.doneIDs.length,
+                })}
+                taskIDs={props.groups.doneIDs}
+                resolveTask={props.resolveTask}
+                planID={props.planID}
+                nowMs={props.nowMs}
+                onOpenSession={props.onOpenSession}
+              />
+            </Show>
+            <Show when={props.groups.cancelledIDs.length > 0}>
+              <CollapsibleSubtaskGroup
+                groupKey={`group:${props.planID}:cancelled`}
+                label={t("timeline.inlineSubtasksGroupCancelled", {
+                  count: props.groups.cancelledIDs.length,
+                })}
+                taskIDs={props.groups.cancelledIDs}
+                resolveTask={props.resolveTask}
+                planID={props.planID}
+                nowMs={props.nowMs}
+                onOpenSession={props.onOpenSession}
+              />
+            </Show>
+          </>
+        }
+      >
+        <For each={props.groups.allSortedIDs}>
+          {(taskID) => (
+            <LiveSubtaskRow
+              planID={props.planID}
+              taskID={taskID}
+              resolveTask={props.resolveTask}
+              nowMs={props.nowMs}
+              onOpenSession={props.onOpenSession}
+            />
+          )}
+        </For>
       </Show>
     </div>
   );

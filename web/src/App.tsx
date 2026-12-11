@@ -11,6 +11,7 @@ import {
   applyPartDeltaBatch,
   applyManagedStatusSnapshot,
   applyStreamFrameBatch,
+  autoStartLiveTurnConvoyPlans,
   bootstrapProjectSessions,
   desktopAuth,
   drainNextQueuedPrompt,
@@ -430,8 +431,12 @@ function DesktopApp() {
                   void loadSessionMessagesOnly(parentID);
                   scheduleRefreshWorktreeStatus(parentID, 600);
                 } else if (wasBusy) {
+                  autoStartLiveTurnConvoyPlans(sid);
                   void refreshSettledSessionMessages(sid)
-                    .then(() => refreshDesktopMemberAfterTurn(sid))
+                    .then(() => {
+                      autoStartLiveTurnConvoyPlans(sid);
+                      refreshDesktopMemberAfterTurn(sid);
+                    })
                     .catch(console.error);
                 }
                 if (
@@ -496,7 +501,9 @@ function DesktopApp() {
                 if (!interrupted && !scheduledTurn) {
                   triggerDesktopNotification("Hoxi", t("timeline.turnCompleted"), { sessionID: sid, kind: "complete" });
                 }
+                autoStartLiveTurnConvoyPlans(sid);
                 void refreshSettledSessionMessages(sid).then(() => {
+                  autoStartLiveTurnConvoyPlans(sid);
                   refreshDesktopMemberAfterTurn(sid);
                   void drainNextQueuedPrompt(sid);
                   void advanceSessionGoal(sid);
