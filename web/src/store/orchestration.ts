@@ -30,10 +30,9 @@ import {
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
-import { getSessionModelOrigin } from "./session-ai";
-import { findCachedSessionByID } from "./session-index";
+import { resolveSessionModelForConvoy } from "./session-ai";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
-import { workspace, type SelectedModel } from "./workspace-state";
+import { workspace } from "./workspace-state";
 
 export type {
   ConvoyDraftRequest, ConvoyFinalizeStatus, ConvoyPlan, ConvoyPlanRequest,
@@ -67,6 +66,7 @@ let convoyPlanCacheVersionSeq = 0;
 const convoyPlanCacheVersionByID = new Map<string, number>();
 const cachedConvoyPlanVersionByID = new Map<string, number>();
 const evictedConvoyPlanVersionByID = new Map<string, number>();
+const [evictionRevision, notifyEviction] = createSignal(0);
 const inFlightConvoyPlanFetches = new Map<string, { ver: number; promise: Promise<ConvoyPlan> }>();
 
 function setBoundedVersionEntry(map: Map<string, number>, planID: string, version: number): void {
@@ -95,7 +95,7 @@ function cacheConvoyPlan(plan: ConvoyPlan, expectedVersion?: number): boolean {
   } else {
     version = bumpConvoyPlanCacheVersion(id);
   }
-  evictedConvoyPlanVersionByID.delete(id);
+  const wasEvicted = evictedConvoyPlanVersionByID.delete(id);
   setBoundedVersionEntry(cachedConvoyPlanVersionByID, id, version);
   setConvoyPlansByID((prev) => {
     const next = { ...prev, [id]: plan };
@@ -107,6 +107,7 @@ function cacheConvoyPlan(plan: ConvoyPlan, expectedVersion?: number): boolean {
     }
     return next;
   });
+  if (wasEvicted) notifyEviction(v => v + 1);
   return true;
 }
 
@@ -118,6 +119,7 @@ export function getCachedConvoyPlan(planID: string | null | undefined): ConvoyPl
 
 export function isConvoyPlanEvicted(planID: string | null | undefined): boolean {
   const id = (planID || "").trim();
+  evictionRevision();
   return Boolean(id && evictedConvoyPlanVersionByID.has(id) && !getCachedConvoyPlan(id));
 }
 
@@ -127,6 +129,7 @@ export function evictCachedConvoyPlan(planID: string | null | undefined): void {
   const ver = bumpConvoyPlanCacheVersion(id);
   setBoundedVersionEntry(evictedConvoyPlanVersionByID, id, ver);
   cachedConvoyPlanVersionByID.delete(id);
+  notifyEviction(v => v + 1);
   setConvoyPlansByID((prev) => {
     if (!(id in prev)) return prev;
     const next = { ...prev };
@@ -160,7 +163,7 @@ function resolveSupersededConvoyPlan(id: string, ver: number): Promise<ConvoyPla
 
 function runVersionedConvoyPlanFetch(
   planID: string,
-  options?: { fallbackParentSessionID?: string; recordForOwner?: boolean }
+  options?: { fallbackParentSessionID?: string; recordForOwner?: boolean; mutation?: () => Promise<ConvoyPlan> }
 ): Promise<ConvoyPlan> {
   const id = (planID || "").trim();
   if (!id) return apiFetchConvoyPlan(planID);
@@ -169,7 +172,7 @@ function runVersionedConvoyPlanFetch(
     try {
       let plan: ConvoyPlan;
       try {
-        plan = await apiFetchConvoyPlan(planID);
+        plan = await (options?.mutation ? options.mutation() : apiFetchConvoyPlan(planID));
       } catch (err) {
         if (httpErrorStatus(err) === 404) {
           if (convoyPlanCacheVersionByID.get(id) === ver) {
@@ -178,7 +181,18 @@ function runVersionedConvoyPlanFetch(
           }
           return resolveSupersededConvoyPlan(id, ver);
         }
+        if (!options?.mutation && convoyPlanCacheVersionByID.get(id) !== ver) return resolveSupersededConvoyPlan(id, ver);
         throw err;
+      }
+      if (plan.parentSessionID && isSessionDeleted(plan.parentSessionID)) {
+        if (convoyPlanCacheVersionByID.get(id) === ver) evictCachedConvoyPlan(id);
+        throw new Error("HTTP 404: convoy plan session deleted");
+      }
+      if (options?.mutation && convoyPlanCacheVersionByID.get(id) !== ver) {
+        if (isConvoyPlanEvicted(id)) return resolveSupersededConvoyPlan(id, ver);
+        // A read started during the write may predate the server-side change.
+        // Read the committed result; never repeat the mutation.
+        return runVersionedConvoyPlanFetch(id);
       }
       if (options?.recordForOwner) {
         const owner = (plan.parentSessionID || options.fallbackParentSessionID || "").trim();
@@ -220,8 +234,10 @@ export function handleOrchestrationUpdatedEvent(payload?: { planID?: string; par
 
 export function recordSessionConvoyPlan(sessionID: string | null | undefined, plan: ConvoyPlan): void {
   const sid = (sessionID || plan.parentSessionID || "").trim();
-  if (sid && isSessionDeleted(sid)) return;
-  cacheConvoyPlan(plan);
+  if ((sid && isSessionDeleted(sid)) || isConvoyPlanEvicted(plan.id)) return;
+  const current = getCachedConvoyPlan(plan.id);
+  if (current && current.updatedAt > plan.updatedAt) plan = current;
+  if (plan !== current) cacheConvoyPlan(plan);
   if (!sid) return;
   setSpawnedPlansBySession((prev) => {
     const existing = prev[sid] ?? [];
@@ -495,39 +511,6 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
   };
 }
 
-function resolveExplicitSessionModel(sid: string): SelectedModel | null {
-  const origin = getSessionModelOrigin(sid);
-  const configured = workspace.aiBySession[sid]?.model;
-  const cfgProvider = (configured?.providerID || "").trim();
-  const cfgModel = (configured?.modelID || "").trim();
-  const validConfigured = cfgProvider && cfgModel
-    ? { providerID: cfgProvider, modelID: cfgModel }
-    : null;
-  if (validConfigured && !origin) return validConfigured;
-
-  const turns = workspace.messagesBySession[sid];
-  if (turns && turns.length > 0) {
-    for (let i = turns.length - 1; i >= 0; i--) {
-      const info = turns[i]?.info;
-      const providerID = (info?.providerID || "").trim();
-      const modelID = (info?.modelID || "").trim();
-      if (providerID && modelID) return { providerID, modelID };
-    }
-  }
-
-  const cached = findCachedSessionByID(sid);
-  const cachedProvider = (cached?.providerID || "").trim();
-  const cachedModel = (cached?.modelID || "").trim();
-  if (cachedProvider && cachedModel) {
-    if (origin?.source === "history" && validConfigured && origin.fromTurn && (origin.timestamp || 0) > 0) {
-      const cachedUpdated = cached?.time?.updated || cached?.time?.created || 0;
-      if (cachedUpdated > 0 && cachedUpdated < origin.timestamp!) return validConfigured;
-    }
-    return { providerID: cachedProvider, modelID: cachedModel };
-  }
-  return validConfigured && origin?.source === "history" ? validConfigured : null;
-}
-
 export function resolveConvoyModelForSession(sessionID?: string | null): {
   providerID?: string;
   model?: string;
@@ -539,7 +522,7 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
   // defaultAI fallback for a background session; require a complete provider+model
   // pair, otherwise omit both so the backend inherits the parent session cleanly.
   const raw = explicitSid
-    ? resolveExplicitSessionModel(explicitSid) ||
+    ? resolveSessionModelForConvoy(explicitSid) ||
       (explicitSid === activeSid ? workspace.defaultAI.model : null)
     : workspace.selectedModel || workspace.defaultAI.model;
   if (!raw) return {};
@@ -739,22 +722,21 @@ export function fetchConvoyPlan(planID: string): Promise<ConvoyPlan> {
   return runVersionedConvoyPlanFetch(planID);
 }
 
-export async function cancelConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  const plan = await apiCancelConvoyPlan(planID);
-  cacheConvoyPlan(plan);
-  return plan;
+/** Passive observers share a read so slow servers can still publish progress. */
+export function pollConvoyPlan(planID: string): Promise<ConvoyPlan> {
+  return inFlightConvoyPlanFetches.get(planID)?.promise ?? fetchConvoyPlan(planID);
 }
 
-export async function retryConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  const plan = await apiRetryConvoyPlan(planID);
-  cacheConvoyPlan(plan);
-  return plan;
+export function cancelConvoyPlan(planID: string): Promise<ConvoyPlan> {
+  return runVersionedConvoyPlanFetch(planID, { mutation: () => apiCancelConvoyPlan(planID) });
 }
 
-export async function mergeConvoyPlan(planID: string, sessionID?: string): Promise<ConvoyPlan> {
-  const plan = await apiMergeConvoyPlan(planID, sessionID);
-  cacheConvoyPlan(plan);
-  return plan;
+export function retryConvoyPlan(planID: string): Promise<ConvoyPlan> {
+  return runVersionedConvoyPlanFetch(planID, { mutation: () => apiRetryConvoyPlan(planID) });
+}
+
+export function mergeConvoyPlan(planID: string, sessionID?: string): Promise<ConvoyPlan> {
+  return runVersionedConvoyPlanFetch(planID, { mutation: () => apiMergeConvoyPlan(planID, sessionID) });
 }
 
 export interface ConvoyHistoryLoader {

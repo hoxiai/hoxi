@@ -110,6 +110,9 @@ go run ./cmd/hoxi --no-desktop
 # 门禁校验与测试
 go run ./tools/contractcheck && go test -race ./internal/...
 npm --prefix web run lint && npm --prefix web test && npm --prefix web run build
+
+# 在无头 Chrome 中运行任务编排界面回归。自定义安装路径可通过 CHROME_BIN 指定。
+npm --prefix web run test:convoy
 ```
 
 <details>

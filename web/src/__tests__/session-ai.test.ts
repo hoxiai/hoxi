@@ -424,7 +424,7 @@ describe("session AI configuration", () => {
       initializeSessionAI(a, configA);
       initializeSessionAI(b, { model: null, agent: "build", effort: "" });
       persistSessionAI();
-      assertDeepEqual(JSON.parse(storage.getItem(SESSION_AI_KEY)!), unwrap(workspace.aiBySession));
+      assertEqual(JSON.parse(storage.getItem(SESSION_AI_KEY)!)[a].modelOrigin, "user");
       const restored = initialSessionAI();
       setWorkspace("aiBySession", reconcile({}));
       setWorkspace("aiBySession", reconcile(restored));

@@ -110,6 +110,9 @@ go run ./cmd/hoxi --no-desktop
 # Verification gates
 go run ./tools/contractcheck && go test -race ./internal/...
 npm --prefix web run lint && npm --prefix web test && npm --prefix web run build
+
+# Run the orchestration UI regressions in headless Chrome (set CHROME_BIN for a custom installation).
+npm --prefix web run test:convoy
 ```
 
 <details>

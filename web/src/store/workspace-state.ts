@@ -56,7 +56,7 @@ export const SESSION_AI_ORIGIN_KEY = "hoxi-session-ai-origin:v1";
 export const DEFAULT_AGENT_KEY = "hoxi-default-agent:v1";
 
 export interface SessionModelOriginRecord {
-  source: "default" | "history";
+  source: "default" | "history" | "legacy";
   hasUserCustomization?: boolean;
   fromTurn?: boolean;
   messageID?: string;
@@ -184,11 +184,18 @@ export function initialSessionAI(): Record<string, SessionAIConfig> {
 }
 
 export function initialSessionAIOrigins(): Record<string, SessionModelOriginRecord> {
-  const parsed = readStorageRecord<SessionModelOriginRecord | null>(SESSION_AI_ORIGIN_KEY);
+  const saved = readStorageRecord<{ modelOrigin?: "user" | SessionModelOriginRecord } | null>(SESSION_AI_KEY);
+  const oldOrigins = readStorageRecord<SessionModelOriginRecord | null>(SESSION_AI_ORIGIN_KEY);
   const out: Record<string, SessionModelOriginRecord> = {};
-  for (const [sid, raw] of Object.entries(parsed)) {
-    if (!raw || typeof raw !== "object") continue;
-    if (raw.source !== "default" && raw.source !== "history") continue;
+  for (const [sid, cfg] of Object.entries(saved)) {
+    if (!cfg || typeof cfg !== "object") continue;
+    if (cfg.modelOrigin === "user") continue;
+    const raw = cfg.modelOrigin ?? oldOrigins[sid];
+    if (!raw || typeof raw !== "object" || (raw.source !== "default" && raw.source !== "history")) {
+      // Older versions persisted inferred models and explicit selections identically.
+      out[sid] = { source: "legacy", hasUserCustomization: true };
+      continue;
+    }
     const rec: SessionModelOriginRecord = { source: raw.source };
     if (raw.hasUserCustomization === true) rec.hasUserCustomization = true;
     if (raw.source === "history") {
@@ -319,6 +326,10 @@ export interface SessionIndexEntry {
   parentID?: string;
   imported?: boolean;
   archived?: boolean;
+  archivedAt?: number;
+  eventSeq?: number;
+  model?: SelectedModel;
+  modelUpdated?: number;
   surface?: SessionInfo["surface"];
   managed?: boolean;
   runtime?: SessionInfo["runtime"];

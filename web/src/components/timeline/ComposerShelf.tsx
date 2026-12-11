@@ -20,7 +20,7 @@ import {
   currentTaskHistoryScope,
   dismissSessionSpawnedConvoyPlan,
   dismissSharedBranchNotice,
-  fetchConvoyPlan,
+  pollConvoyPlan,
   forgetSessionTaskHistory,
   formatConvoyElapsed,
   formatConvoyTaskTitle,
@@ -109,7 +109,7 @@ export default function ComposerShelf() {
     let disposed = false;
     const timer = setInterval(() => {
       for (const p of active) {
-        fetchConvoyPlan(p.id)
+        pollConvoyPlan(p.id)
           .then((next) => {
             if (!disposed) recordSessionConvoyPlan(sid, next);
           })

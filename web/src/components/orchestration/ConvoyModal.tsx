@@ -15,8 +15,8 @@ import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
   buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, buildConvoyTaskSpecs,
   cancelConvoyPlan, canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan,
-  draftConvoyPlan, errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
-  formatConvoyTaskTitle, formatEditableTargetPathsInput, getCachedConvoyPlan, isConvoyPlanSettled,
+  draftConvoyPlan, errorMessageOf, pollConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
+  formatConvoyTaskTitle, formatEditableTargetPathsInput, getCachedConvoyPlan, isConvoyPlanEvicted, isConvoyPlanSettled,
   listSessionDelegatableSubagents, mergeConvoyPlan,
   recordSessionConvoyPlan, resolveConvoyModelForSession, resolveSessionDelegatedAgent,
   retryConvoyPlan, selectSession, sortConvoyTasksForMonitor, submitSessionPrompt,
@@ -63,6 +63,11 @@ export default function ConvoyModal(props: {
   const [nowMs, setNowMs] = createSignal(Date.now());
   let lastDirectory = "";
   let draftGeneration = 0;
+  let viewGeneration = 0;
+  const invalidateActions = () => {
+    draftGeneration++; viewGeneration++;
+    setStarting(false); setRetrying(false); setMerging(false); setSummarizing(false);
+  };
   const historyLoader = createConvoyHistoryLoader();
   onCleanup(() => historyLoader.invalidate());
 
@@ -110,7 +115,7 @@ export default function ConvoyModal(props: {
     }
     if (directory !== lastDirectory) {
       lastDirectory = directory;
-      draftGeneration++;
+      invalidateActions();
       setPlan(null);
       setHistory([]);
       setTasks([newTask(1)]);
@@ -122,9 +127,10 @@ export default function ConvoyModal(props: {
     void historyLoader.load(directory).then((plans) => {
       // Stale-read guard: drop responses for another directory or a closed modal.
       if (!plans || untrack(() => !props.open || (props.directory?.trim() ?? "") !== directory)) return;
-      setHistory(plans);
+      const visible = plans.filter(item => !isConvoyPlanEvicted(item.id));
+      setHistory(visible);
       if (untrack(() => plan())) return;
-      const active = plans.find((item) => !isConvoyPlanSettled(item));
+      const active = visible.find((item) => !isConvoyPlanSettled(item));
       if (active) setPlan(active);
     });
   });
@@ -146,7 +152,11 @@ export default function ConvoyModal(props: {
   createEffect(() => {
     const id = plan()?.id;
     const cached = id ? getCachedConvoyPlan(id) : undefined;
-    if (cached && cached !== untrack(plan)) setPlan(cached);
+    if (id && isConvoyPlanEvicted(id)) setPlan(null);
+    else if (cached && cached !== untrack(plan)) setPlan(cached);
+    const items = history();
+    const visible = items.filter(item => !isConvoyPlanEvicted(item.id));
+    if (visible.length !== items.length) setHistory(visible);
   });
 
   createEffect(() => {
@@ -154,7 +164,7 @@ export default function ConvoyModal(props: {
     if (!props.open || !current || isConvoyPlanSettled(current)) return;
     let disposed = false;
     const timer = setInterval(() => {
-      fetchConvoyPlan(current.id)
+      pollConvoyPlan(current.id)
         .then((next) => {
           if (!disposed && untrack(() => plan())?.id === next.id) {
             setPlan(next);
@@ -199,14 +209,16 @@ export default function ConvoyModal(props: {
   const retry = async () => {
     const current = plan();
     if (!current || retrying()) return;
+    const generation = viewGeneration;
     setRetrying(true);
     setError(null);
     try {
-      setPlan(await retryConvoyPlan(current.id));
+      const updated = await retryConvoyPlan(current.id);
+      if (generation === viewGeneration && plan()?.id === current.id) setPlan(updated);
     } catch (err) {
-      setError(errorMessageOf(err, t("common.error")));
+      if (generation === viewGeneration && plan()?.id === current.id) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      setRetrying(false);
+      if (generation === viewGeneration) setRetrying(false);
     }
   };
 
@@ -218,9 +230,8 @@ export default function ConvoyModal(props: {
 
   createEffect(() => {
     if (!props.open) {
-      draftGeneration++;
+      invalidateActions();
       setError(null);
-      setStarting(false);
       setDrafting(false);
     }
   });
@@ -274,6 +285,7 @@ export default function ConvoyModal(props: {
       setError(formatConvoyBuildSpecsError(built));
       return;
     }
+    const generation = viewGeneration;
     setStarting(true);
     setError(null);
     const sid = workspace.activeSessionID;
@@ -287,11 +299,11 @@ export default function ConvoyModal(props: {
         concurrency: concurrency(),
         tasks: built.specs,
       });
-      setPlan(created);
+      if (generation === viewGeneration && props.open && sid === workspace.activeSessionID && !plan()) setPlan(created);
     } catch (err) {
-      setError(errorMessageOf(err, t("common.error")));
+      if (generation === viewGeneration) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      setStarting(false);
+      if (generation === viewGeneration) setStarting(false);
     }
   };
 
@@ -301,16 +313,17 @@ export default function ConvoyModal(props: {
     const current = plan();
     const sid = targetSessionID();
     if (!current || !sid || merging()) return;
+    const generation = viewGeneration;
     setMerging(true);
     setError(null);
     try {
       const updated = await mergeConvoyPlan(current.id, sid);
-      if (untrack(plan)?.id === updated.id) setPlan(updated);
+      if (generation === viewGeneration && untrack(plan)?.id === updated.id) setPlan(updated);
       recordSessionConvoyPlan(sid, updated);
     } catch (err) {
-      if (untrack(plan)?.id === current.id) setError(errorMessageOf(err, t("common.error")));
+      if (generation === viewGeneration && untrack(plan)?.id === current.id) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      setMerging(false);
+      if (generation === viewGeneration) setMerging(false);
     }
   };
 
@@ -318,30 +331,33 @@ export default function ConvoyModal(props: {
     const current = plan();
     const sid = targetSessionID();
     if (!current || !sid || summarizing()) return;
+    const generation = viewGeneration;
     setSummarizing(true);
     setError(null);
     try {
       await submitSessionPrompt(buildConvoyCompletionSummaryPrompt(current), sid);
-      props.onClose();
+      if (generation === viewGeneration && plan()?.id === current.id) props.onClose();
     } catch (err) {
-      setError(errorMessageOf(err, t("common.error")));
+      if (generation === viewGeneration && plan()?.id === current.id) setError(errorMessageOf(err, t("common.error")));
     } finally {
-      setSummarizing(false);
+      if (generation === viewGeneration) setSummarizing(false);
     }
   };
 
   const cancel = async () => {
     const current = plan();
     if (!current || isTerminal(current.status)) return;
+    const generation = viewGeneration;
     try {
-      setPlan(await cancelConvoyPlan(current.id));
+      const updated = await cancelConvoyPlan(current.id);
+      if (generation === viewGeneration && plan()?.id === current.id) setPlan(updated);
     } catch (err) {
-      setError(errorMessageOf(err, t("common.error")));
+      if (generation === viewGeneration && plan()?.id === current.id) setError(errorMessageOf(err, t("common.error")));
     }
   };
 
   const reset = () => {
-    draftGeneration++;
+    invalidateActions();
     setPlan(null);
     setError(null);
     setTitle("");

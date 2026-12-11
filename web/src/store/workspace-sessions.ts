@@ -65,8 +65,9 @@ import {
   forgetSessionIndexState,
   indexSession,
   indexedSession,
+  isSessionMetadataCurrent,
   indexSessions,
-  reconcileSessionArchiveSnapshot,
+  reconcileSessionSnapshot,
   sessionBelongsToProject,
   type IndexSessionOptions,
 } from "./session-index";
@@ -190,19 +191,27 @@ function syncWorktreeMetaFromSession(state: typeof workspace, info: SessionInfo)
   }
 }
 
-export function syncSessionAwaitingReply(info: SessionInfo | undefined | null): void {
-  if (!info?.id) return;
+/** Install confirmed worktree changes before indexing wakes any paused background plans. */
+export function syncSessionWorktrees(list: readonly SessionInfo[], options?: IndexSessionOptions): void {
+  const withWorktrees = list.filter(info => info.sandboxMode && info.directory && isSessionMetadataCurrent(info, options));
+  if (withWorktrees.length) setWorkspace(produce(state => {
+    for (const info of withWorktrees) syncWorktreeMetaFromSession(state, info);
+  }));
+}
+
+export function syncSessionAwaitingReply(info: SessionInfo | undefined | null, options?: IndexSessionOptions): void {
+  if (!info?.id || !isSessionMetadataCurrent(info, options)) return;
   const next = Boolean(info.awaitingReply);
   if (Boolean(workspace.awaitingReplyBySession[info.id]) !== next) {
     setWorkspace("awaitingReplyBySession", info.id, next);
   }
 }
 
-export function syncSessionsAwaitingReply(list: readonly SessionInfo[] | undefined | null): void {
+export function syncSessionsAwaitingReply(list: readonly SessionInfo[] | undefined | null, options?: IndexSessionOptions): void {
   if (!Array.isArray(list) || list.length === 0) return;
   batch(() => {
     for (const info of list) {
-      syncSessionAwaitingReply(info);
+      syncSessionAwaitingReply(info, options);
     }
   });
 }
@@ -212,8 +221,9 @@ export function reconcileSessionsInPlace(
   options?: IndexSessionOptions
 ): void {
   batch(() => {
+    syncSessionWorktrees(incomingList, options);
     indexSessions(incomingList, options);
-    syncSessionsAwaitingReply(incomingList);
+    syncSessionsAwaitingReply(incomingList, options);
     setWorkspace(
       produce((state) => {
         const existingById = new Map(state.sessions.map((s) => [s.id, s]));
@@ -235,8 +245,8 @@ export function reconcileSessionsInPlace(
         }
         let orderOrLengthChanged = state.sessions.length !== incomingList.length + next.length;
         for (let i = 0; i < incomingList.length; i++) {
-          const incoming = reconcileSessionArchiveSnapshot(incomingList[i]);
-          const existing = existingById.get(incoming.id);
+          const existing = existingById.get(incomingList[i].id);
+          const incoming = reconcileSessionSnapshot(incomingList[i], options, existing);
           const targetIdx = next.length;
           if (existing) {
             syncSessionFieldsInPlace(existing, incoming);
@@ -250,7 +260,6 @@ export function reconcileSessionsInPlace(
             );
             orderOrLengthChanged = true;
           }
-          syncWorktreeMetaFromSession(state, incoming);
         }
         if (orderOrLengthChanged) {
           const nextIds = new Set(next.map((s) => s.id));
@@ -269,17 +278,20 @@ export function reconcileSessionsInPlace(
 
 export function replaceSession(info: SessionInfo) {
   if (isSessionDeleted(info.id)) return;
-  registerRunnerSessions([info]);
-  indexSession(info);
-  syncSessionAwaitingReply(info);
-  if (info.sandboxMode && info.directory) {
-    setWorkspace(produce((state) => syncWorktreeMetaFromSession(state, info)));
+  const fresh = isSessionMetadataCurrent(info);
+  if (fresh) {
+    registerRunnerSessions([info]);
+    syncSessionWorktrees([info]);
   }
+  indexSession(info);
+  if (!fresh && workspace.sessions.some(s => s.id === info.id)) return;
+  info = reconcileSessionSnapshot(info);
+  syncSessionAwaitingReply(info);
   // Responses to background renames, sandbox changes and child loads can arrive
   // after a workspace switch. Keep global metadata without adding a foreign row.
   if (!workspace.sessions.some((s) => s.id === info.id) &&
     !sessionBelongsToProject(info, workspace.rootDir, workspace.activeProjectID)) return;
-  const rawEffective = reconcileSessionArchiveSnapshot(preserveSessionTitle(info));
+  const rawEffective = preserveSessionTitle(info);
   const effectiveInfo =
     rawEffective.revert && shouldSuppressStaleRevert(rawEffective.id)
       ? { ...rawEffective, revert: undefined }
@@ -355,6 +367,7 @@ export function indexSessionFromEvent(info: SessionInfo, eventDirectory?: string
   if (!info?.id) return;
   const directory = info.directory || eventDirectory;
   const normalized = directory ? { ...info, directory } : info;
+  syncSessionWorktrees([normalized]);
   indexSession(normalized, { fromEvent: true });
   syncSessionAwaitingReply(normalized);
 }

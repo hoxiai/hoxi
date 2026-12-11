@@ -43,7 +43,7 @@ import { loadSessionMessages } from "./workspace-sessions";
 import {
   clearSessionLiveStreamedMessages,
   isSessionBusy,
-  isSessionDeleted,
+  isSessionIDArchived, isSessionDeleted,
   sessionDirectory,
 } from "./session-query";
 import { pauseSessionGoal } from "./session-goal-state";
@@ -114,7 +114,7 @@ export async function rerouteRetryingTurnToModel(
   model?: SelectedModel | null,
   effort?: ReasoningEffort
 ): Promise<boolean> {
-  if (!sessionID || isSessionDeleted(sessionID) || workspace.archivedSessionIDs.includes(sessionID)) {
+  if (!sessionID || isSessionDeleted(sessionID) || isSessionIDArchived(sessionID)) {
     return false;
   }
   const prev = getTurnDispatchState(sessionID);
@@ -124,7 +124,7 @@ export async function rerouteRetryingTurnToModel(
     return true;
   }
   if (getTurnDispatchState(sessionID) !== prev || isSessionDeleted(sessionID) ||
-      workspace.archivedSessionIDs.includes(sessionID) || workspace.interruptedBySession[sessionID]) return true;
+      isSessionIDArchived(sessionID) || workspace.interruptedBySession[sessionID]) return true;
   const cfg = sessionAIConfig(sessionID);
   const chosen = model ?? prev.manualModel ?? cfg.model;
   if (!chosen?.providerID || !chosen?.modelID) return false;
@@ -200,7 +200,7 @@ export async function rerouteRetryingTurnToModel(
     rerouteGenBySession.get(sessionID) !== gen ||
     getTurnDispatchState(sessionID) !== nextState ||
     isSessionDeleted(sessionID) ||
-    workspace.archivedSessionIDs.includes(sessionID) ||
+    isSessionIDArchived(sessionID) ||
     Boolean(workspace.interruptedBySession[sessionID])
   ) {
     return true;
@@ -232,7 +232,7 @@ export async function rerouteRetryingTurnToModel(
       system: nextState.system,
       runtime: nextRuntime,
     }, () => rerouteGenBySession.get(sessionID) === gen && getTurnDispatchState(sessionID) === nextState &&
-      !isSessionDeleted(sessionID) && !workspace.archivedSessionIDs.includes(sessionID) && !workspace.interruptedBySession[sessionID]);
+      !isSessionDeleted(sessionID) && !isSessionIDArchived(sessionID) && !workspace.interruptedBySession[sessionID]);
     if (
       rerouteGenBySession.get(sessionID) === gen &&
       getTurnDispatchState(sessionID) === nextState &&
@@ -282,7 +282,7 @@ async function cutoffSessionRetry(
   if (
     rerouteGenBySession.get(sessionID) !== gen ||
     isSessionDeleted(sessionID) ||
-    workspace.archivedSessionIDs.includes(sessionID) ||
+    isSessionIDArchived(sessionID) ||
     Boolean(workspace.interruptedBySession[sessionID])
   ) {
     return;
@@ -383,7 +383,7 @@ export async function handleSessionErrorEvent(
   let initialReason: AutoFailoverReason | undefined;
   let initialCooldownUntil: number | undefined;
   const isGone = () =>
-    isSessionDeleted(sessionID) || workspace.archivedSessionIDs.includes(sessionID);
+    isSessionDeleted(sessionID) || isSessionIDArchived(sessionID);
   const isSuperseded = () => {
     const cur = getTurnDispatchState(sessionID);
     return cur !== undefined && cur !== autoState;

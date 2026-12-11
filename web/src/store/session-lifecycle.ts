@@ -13,7 +13,6 @@ import {
   beginLocalArchive,
   finishLocalArchive,
   isSessionArchiveUpdateFresh,
-  recordLocalSessionUnarchive,
 } from "./session-index";
 import { ARCHIVED_SESSIONS_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
 import {
@@ -148,6 +147,26 @@ export async function dismissSessionAwaitingReply(
   }
 }
 
+// Preserve click order at the server as well as in the optimistic local view.
+const archiveWrites = new Map<string, Promise<void>>();
+function syncArchiveChange(sid: string, archived: boolean, directory: string | undefined, token: number): Promise<void> {
+  const send = async () => {
+    let synced = false;
+    try {
+      await hoxiAPI.archiveSession(sid, archived, directory);
+      synced = true;
+    } catch (err) {
+      console.warn("archive session backend sync warning:", err);
+    } finally {
+      finishLocalArchive(sid, token, synced);
+    }
+  };
+  const previous = archiveWrites.get(sid);
+  const write = previous ? previous.then(send) : send();
+  archiveWrites.set(sid, write);
+  return write.finally(() => { if (archiveWrites.get(sid) === write) archiveWrites.delete(sid); });
+}
+
 export async function archiveSession(sessionID: string, directory?: string): Promise<void> {
   const existing = workspace.sessions.find((s) => s.id === sessionID);
   const targetDir =
@@ -177,6 +196,7 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
     })
   );
   clearSessionPendingApprovals(sessionID);
+  const write = syncArchiveChange(sessionID, true, targetDir, archiveToken);
 
   if (workspace.activeSessionID === sessionID) {
     const next = nextActiveSessionCandidate(sessionID);
@@ -188,15 +208,7 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
   }
   evictSessionTranscriptsNow([sessionID]);
 
-  let synced = false;
-  try {
-    await hoxiAPI.archiveSession(sessionID, true, targetDir);
-    synced = true;
-  } catch (err) {
-    console.warn("archive session backend sync warning:", err);
-  } finally {
-    finishLocalArchive(sessionID, archiveToken, synced);
-  }
+  await write;
 }
 
 export function clearLocalArchivedSessionFlag(sessionID?: string | null): void {
@@ -240,7 +252,7 @@ export async function unarchiveSession(sessionID: string, directory?: string): P
   const targetDir =
     directory || existing?.directory || sessionDirectory(sessionID) || workspace.rootDir || undefined;
 
-  recordLocalSessionUnarchive(sessionID);
+  const archiveToken = beginLocalArchive(sessionID, false);
   clearLocalArchivedSessionFlag(sessionID);
 
   setWorkspace(
@@ -254,12 +266,7 @@ export async function unarchiveSession(sessionID: string, directory?: string): P
     })
   );
 
-  try {
-    await hoxiAPI.archiveSession(sessionID, false, targetDir);
-    recordLocalSessionUnarchive(sessionID);
-  } catch (err) {
-    console.warn("unarchive session backend sync warning:", err);
-  }
+  await syncArchiveChange(sessionID, false, targetDir, archiveToken);
 }
 
 export function removeSessionsFromStore(sessionIDs: string[]): SessionInfo | undefined {

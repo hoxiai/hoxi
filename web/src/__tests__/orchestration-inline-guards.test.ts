@@ -148,7 +148,8 @@ describe("inline convoy model attribution, archive/list resume, per-task validat
     const created: Array<Record<string, unknown>> = [];
 
     installTestExtractor();
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
       created.push(body);
       return Response.json({
@@ -547,7 +548,8 @@ describe("inline convoy model attribution, archive/list resume, per-task validat
       assertEqual(isSessionIDArchived(sidUnarch), false, "older stale REST snapshot cannot overwrite newer unarchive event");
 
       // 3. Worktree status confirming directory immediately resumes paused autoStart
-      globalThis.fetch = (async (_input, init) => {
+      globalThis.fetch = (async (input, init) => {
+        if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);
         const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
         created.push(body);
         return Response.json({

@@ -10,11 +10,11 @@ import {
   clearBoundInlineConvoyPlan, clearBoundInlineConvoyPlanIfMatches, clearInlineConvoyCreateError,
   clearInlineConvoyValidationError, clearManualConfirmForInlineCard,
   computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
-  dismissSessionSpawnedConvoyPlan, ensureFullSessionHistory, errorMessageOf,
-  evictCachedConvoyPlan, fetchConvoyPlan, findUnresolvedInlineDraftParseError,
-  getBoundInlineConvoyPlanID, getCachedConvoyPlan, getInlineConvoyCreateError,
+  ensureFullSessionHistory, errorMessageOf,
+  pollConvoyPlan, findUnresolvedInlineDraftParseError,
+  getBoundInlineConvoyPlanID, getCachedConvoyPlan, isConvoyPlanEvicted, getInlineConvoyCreateError,
   getInlineConvoyValidationError, getInlineSubtaskCardDraft, getLegacyInlineConvoyPlanID,
-  hasOlderSessionHistory, httpErrorStatus, isConvoyPlanSettled, isConvoyPlanTerminal,
+  hasOlderSessionHistory, isConvoyPlanSettled, isConvoyPlanTerminal,
   isInlineConvoyCreating, isLiveAssistantTurnCompletedNormally, isLiveAssistantTurnInProgress,
   isSubtaskRowExpanded, listSessionDelegatableSubagents, mergeConvoyPlan,
   migrateLegacyInlineConvoyPlan, parseSubtaskPlanBlock, partitionConvoyTasksForMonitor,
@@ -242,7 +242,14 @@ export default function InlineSubtaskPlanCard(props: {
     const key = cardKey();
     const current = plan();
     const cached = current ? getCachedConvoyPlan(current.id) : undefined;
-    if (key && current && cached && cached !== current) {
+    if (key && current && isConvoyPlanEvicted(current.id)) {
+      batch(() => {
+        clearBoundInlineConvoyPlanIfMatches(key, current.id);
+        setPlanForKey(key, null);
+        setRestoreState("unbound");
+        setRestoreError(null);
+      });
+    } else if (key && current && cached && cached !== current) {
       setPlanForKey(key, cached);
     }
   });
@@ -262,31 +269,15 @@ export default function InlineSubtaskPlanCard(props: {
     const pollOnce = () => {
       timer = undefined;
       if (pollDisposed) return;
-      let clearedOn404 = false;
-      void fetchConvoyPlan(activeID)
+      void pollConvoyPlan(activeID)
         .then((next) => {
           if (pollDisposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== next.id) return;
           setPlanForKey(key, next);
           recordSessionConvoyPlan(ownerSessionID, next);
         })
-        .catch((err) => {
-          if (httpErrorStatus(err) !== 404) return;
-          if (pollDisposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== activeID) return;
-          clearedOn404 = true;
-          evictCachedConvoyPlan(activeID);
-          if (ownerSessionID) dismissSessionSpawnedConvoyPlan(ownerSessionID, activeID);
-          clearBoundInlineConvoyPlanIfMatches(key, activeID);
-          batch(() => {
-            setBoundPlanEntry((prev) =>
-              prev && prev.cardKey === key && prev.plan.id === activeID ? null : prev
-            );
-            setRestoreState("unbound");
-            setRestoreError(null);
-          });
-        })
-        .finally(() => {
-          if (!pollDisposed && !clearedOn404) scheduleNext();
-        });
+        // The shared cache publishes definitive removal to every view. Transient errors retry.
+        .catch(() => {})
+        .finally(scheduleNext);
     };
     scheduleNext();
     onCleanup(() => {

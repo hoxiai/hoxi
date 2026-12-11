@@ -5,13 +5,14 @@ import {
   captureSessionIndexSnapshotSeq,
   filterProjectSessions,
   indexSessions,
-  reconcileSessionArchiveSnapshot,
+  reconcileSessionSnapshot,
   setCachedProjectSessions,
 } from "./session-index";
 import { findWorkspaceProfileByDir, isInvalidProjectPath, normalizeFolderPath } from "./workspace-folders";
 import { bootstrapProjectSessions, loadProjects } from "./workspace-projects";
+import { syncSessionsAwaitingReply, syncSessionWorktrees } from "./workspace-sessions";
 import { isSessionDeleted } from "./session-query";
-import { setWorkspace, workspace } from "./workspace-state";
+import { workspace } from "./workspace-state";
 
 const BACKGROUND_LOAD_CONCURRENCY = 2;
 
@@ -65,17 +66,14 @@ export function createProjectSessionLists() {
           const list = await hoxiAPI.listSessions(path, projectID);
           if (!isCurrent()) return;
           const owned = filtered(Array.isArray(list) ? list : [], path, projectID);
-          const normalizedOwned = owned.map(reconcileSessionArchiveSnapshot);
           const indexedInput = owned.map((s) => (s.directory ? s : { ...s, directory: path }));
-          setCachedProjectSessions(path, normalizedOwned);
           batch(() => {
+            syncSessionWorktrees(indexedInput, { snapshotSeq });
             indexSessions(indexedInput, { snapshotSeq });
-            for (const info of indexedInput) {
-              const next = Boolean(info.awaitingReply);
-              if (Boolean(workspace.awaitingReplyBySession[info.id]) !== next) {
-                setWorkspace("awaitingReplyBySession", info.id, next);
-              }
-            }
+            syncSessionsAwaitingReply(indexedInput, { snapshotSeq });
+            const existing = new Map((untrack(sessions)[path] ?? []).map(row => [row.id, row]));
+            const normalizedOwned = owned.map(row => reconcileSessionSnapshot(row, { snapshotSeq }, existing.get(row.id)));
+            setCachedProjectSessions(path, normalizedOwned);
             setSessions((prev) => ({ ...prev, [path]: normalizedOwned }));
           });
         }

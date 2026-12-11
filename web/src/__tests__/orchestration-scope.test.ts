@@ -554,7 +554,8 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       return out;
     });
 
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
       created.push(body);
       return Response.json({

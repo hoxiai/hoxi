@@ -35,11 +35,10 @@ export function requestTimelineFollow(sessionID: string): void {
 }
 
 export function isSessionArchived(session: SessionInfo): boolean {
-  if (session.time?.archived && session.time.archived > 0) return true;
   if (isLocalArchivePending(session.id)) return true;
   const indexed = indexedSession(session.id);
   if (indexed?.archived !== undefined) return indexed.archived;
-  return workspace.archivedSessionIDs.includes(session.id);
+  return Boolean(session.time?.archived && session.time.archived > 0) || workspace.archivedSessionIDs.includes(session.id);
 }
 
 export function isSessionIDArchived(sessionID?: string | null): boolean {

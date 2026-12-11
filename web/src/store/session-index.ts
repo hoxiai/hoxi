@@ -54,21 +54,12 @@ export interface IndexSessionOptions {
 }
 
 let sessionArchiveEventSeq = 0;
-const MAX_TRACKED_ARCHIVE_EVENT_SEQS = 1024;
-const lastArchiveEventSeqBySession = new Map<string, number>();
 let localArchiveTokenSeq = 0;
-const pendingLocalArchiveTokens = new Map<string, number>();
+const pendingArchiveChanges = new Map<string, { token: number; archived: boolean }>();
 
-function recordArchiveEventSeq(sessionID: string): number {
-  const seq = ++sessionArchiveEventSeq;
-  lastArchiveEventSeqBySession.delete(sessionID);
-  lastArchiveEventSeqBySession.set(sessionID, seq);
-  while (lastArchiveEventSeqBySession.size > MAX_TRACKED_ARCHIVE_EVENT_SEQS) {
-    const oldest = lastArchiveEventSeqBySession.keys().next().value;
-    if (oldest === undefined) break;
-    lastArchiveEventSeqBySession.delete(oldest);
-  }
-  return seq;
+function recordArchiveEventSeq(sessionID: string): void {
+  const prev = workspace.sessionIndex[sessionID];
+  setSessionIndexQuiet(sessionID, { ...prev, updated: prev?.updated ?? 0, eventSeq: ++sessionArchiveEventSeq });
 }
 
 export function captureSessionIndexSnapshotSeq(): number {
@@ -77,7 +68,7 @@ export function captureSessionIndexSnapshotSeq(): number {
 
 export function isLocalArchivePending(sessionID?: string | null): boolean {
   const sid = (sessionID || "").trim();
-  return Boolean(sid && pendingLocalArchiveTokens.has(sid));
+  return Boolean(sid && pendingArchiveChanges.get(sid)?.archived);
 }
 
 function setIndexedArchiveFlag(sessionID: string, archived: boolean): void {
@@ -90,61 +81,45 @@ function setIndexedArchiveFlag(sessionID: string, archived: boolean): void {
   }
 }
 
-export function beginLocalArchive(sessionID: string): number {
+export function beginLocalArchive(sessionID: string, archived = true): number {
   const sid = (sessionID || "").trim();
   const token = ++localArchiveTokenSeq;
   if (!sid) return token;
-  pendingLocalArchiveTokens.set(sid, token);
+  pendingArchiveChanges.set(sid, { token, archived });
   recordArchiveEventSeq(sid);
-  setIndexedArchiveFlag(sid, true);
+  setIndexedArchiveFlag(sid, archived);
   return token;
 }
 
 export function finishLocalArchive(sessionID: string, token: number, synced = true): void {
   const sid = (sessionID || "").trim();
-  if (!sid || pendingLocalArchiveTokens.get(sid) !== token) return;
-  pendingLocalArchiveTokens.delete(sid);
+  if (!sid || pendingArchiveChanges.get(sid)?.token !== token) return;
+  pendingArchiveChanges.delete(sid);
   if (synced) recordArchiveEventSeq(sid);
-}
-
-export function recordLocalSessionUnarchive(sessionID: string): void {
-  const sid = (sessionID || "").trim();
-  if (!sid) return;
-  pendingLocalArchiveTokens.delete(sid);
-  recordArchiveEventSeq(sid);
-  setIndexedArchiveFlag(sid, false);
 }
 
 export function forgetSessionIndexState(sessionID?: string | null): void {
   const sid = (sessionID || "").trim();
   if (!sid) return;
-  pendingLocalArchiveTokens.delete(sid);
-  lastArchiveEventSeqBySession.delete(sid);
+  pendingArchiveChanges.delete(sid);
 }
 
-function isIncomingArchiveStale(
-  info: SessionInfo,
-  previous: SessionIndexEntry | undefined,
-  options?: IndexSessionOptions
-): boolean {
-  const incomingArchived = Boolean(info.time?.archived && info.time.archived > 0);
-  if (!incomingArchived && pendingLocalArchiveTokens.has(info.id)) {
-    return true;
-  }
-  if (!previous || previous.archived === undefined) {
-    return false;
-  }
-  const incomingUpdated = info.time?.updated || info.time?.created || 0;
-  if (previous.updated > 0 && incomingUpdated > 0 && incomingUpdated < previous.updated) {
-    return true;
-  }
-  if (options?.snapshotSeq !== undefined) {
-    const lastEventSeq = lastArchiveEventSeqBySession.get(info.id) ?? 0;
-    if (lastEventSeq > options.snapshotSeq && (incomingUpdated === 0 || incomingUpdated <= previous.updated)) {
-      return true;
-    }
-  }
-  return false;
+function isOlderSessionSnapshot(info: SessionInfo, previous?: SessionIndexEntry, options?: IndexSessionOptions): boolean {
+  if (!previous) return false;
+  const updated = info.time?.updated || info.time?.created || 0;
+  if (updated > 0 && updated < previous.updated) return true;
+  return options?.snapshotSeq !== undefined && (previous.eventSeq ?? 0) > options.snapshotSeq &&
+    updated <= previous.updated;
+}
+
+export function isSessionMetadataCurrent(info: SessionInfo, options?: IndexSessionOptions): boolean {
+  return !isOlderSessionSnapshot(info, workspace.sessionIndex[info.id], options);
+}
+
+function isIncomingArchiveStale(info: SessionInfo, previous?: SessionIndexEntry, options?: IndexSessionOptions): boolean {
+  const pending = pendingArchiveChanges.get(info.id);
+  return Boolean(pending && pending.archived !== Boolean(info.time?.archived && info.time.archived > 0)) ||
+    isOlderSessionSnapshot(info, previous, options);
 }
 
 export function isSessionArchiveUpdateFresh(
@@ -166,8 +141,15 @@ function clearReconciledLocalArchivedIDs(ids: ReadonlySet<string>): void {
 function entryFrom(
   info: SessionInfo,
   previous?: SessionIndexEntry,
-  isStaleArchiveSnapshot = false
+  isStaleArchiveSnapshot = false,
+  staleMetadata = false
 ): SessionIndexEntry | null {
+  // A late snapshot may fill an unknown directory, but cannot move a known session back.
+  if (staleMetadata && previous) {
+    info = { ...info, directory: previous.directory || info.directory, projectID: previous.projectID || info.projectID,
+      parentID: previous.parentID ?? info.parentID, surface: previous.surface ?? info.surface,
+      managed: previous.managed ?? info.managed, runtime: previous.runtime ?? info.runtime };
+  }
   const directory = (info.directory || "").trim() || previous?.directory;
   const projectID = (info.projectID || "").trim() || previous?.projectID;
   const parentID = info.parentID ?? previous?.parentID;
@@ -185,7 +167,13 @@ function entryFrom(
   const runtime = info.runtime ?? previous?.runtime;
   const updated = Math.max(incomingUpdated, previous?.updated || 0);
   if (!directory && !projectID && !parentID && !imported && archived === undefined && !surface && managed === undefined && !runtime) return null;
-  return { directory: directory || undefined, projectID: projectID || undefined, parentID, imported, archived, surface, managed, runtime, updated };
+  const p = info.providerID?.trim(), m = info.modelID?.trim();
+  const acceptsModel = p && m && (!staleMetadata || !previous?.model);
+  const model = acceptsModel ? { providerID: p, modelID: m } : previous?.model;
+  const archivedAt = archived ? (!isStaleArchiveSnapshot && info.time?.archived || previous?.archivedAt) : undefined;
+  return { directory: directory || undefined, projectID: projectID || undefined, parentID, imported, archived,
+    archivedAt, surface, managed, runtime, updated, eventSeq: previous?.eventSeq, model,
+    modelUpdated: acceptsModel ? incomingUpdated : previous?.modelUpdated };
 }
 
 function indexSessionInternal(
@@ -197,18 +185,18 @@ function indexSessionInternal(
   const staleArchive = isIncomingArchiveStale(info, prev, options);
   const incomingArchived = Boolean(info.time?.archived && info.time.archived > 0);
   const reconciledUnarchived = Boolean(!staleArchive && info.time && !incomingArchived);
-  if (options?.fromEvent && !staleArchive && info.time) {
-    recordArchiveEventSeq(info.id);
-  }
-  const entry = entryFrom(info, prev, staleArchive);
+  const entry = entryFrom(info, prev, staleArchive, isOlderSessionSnapshot(info, prev, options));
   if (!entry) return { surfaceChanged: false, reconciledUnarchived };
+  if (options?.fromEvent && !staleArchive && info.time) entry.eventSeq = ++sessionArchiveEventSeq;
   if (
     prev &&
     prev.directory === entry.directory &&
     prev.projectID === entry.projectID &&
     prev.parentID === entry.parentID &&
     prev.imported === entry.imported &&
-    prev.archived === entry.archived &&
+    prev.archived === entry.archived && prev.archivedAt === entry.archivedAt &&
+    prev.model?.providerID === entry.model?.providerID && prev.model?.modelID === entry.model?.modelID &&
+    prev.modelUpdated === entry.modelUpdated && prev.eventSeq === entry.eventSeq &&
     prev.surface === entry.surface &&
     prev.managed === entry.managed &&
     prev.runtime === entry.runtime &&
@@ -284,12 +272,23 @@ export function indexSessions(
   notifySessionIndexListeners(ids);
 }
 
-/** Strips stale archived timestamps from a list item when the index already holds a fresher unarchive. */
-export function reconcileSessionArchiveSnapshot(info: SessionInfo): SessionInfo {
-  if (!info.time?.archived || info.time.archived <= 0) return info;
-  if (workspace.sessionIndex[info.id]?.archived !== false) return info;
-  const { archived: _dropped, ...restTime } = info.time;
-  return { ...info, time: restTime };
+/** Projects authoritative session metadata into a list or event row. */
+export function reconcileSessionSnapshot(info: SessionInfo, options?: IndexSessionOptions, existing?: SessionInfo): SessionInfo {
+  const indexed = workspace.sessionIndex[info.id];
+  if (!indexed) return info;
+  const stale = isOlderSessionSnapshot(info, indexed, options);
+  if (stale && existing && (existing.time?.updated ?? 0) >= (info.time?.updated ?? 0)) info = existing;
+  const awaitingReply = stale ? workspace.awaitingReplyBySession[info.id] || undefined : info.awaitingReply;
+  const stamp = indexed.archived === undefined ? info.time?.archived :
+    indexed.archived ? indexed.archivedAt || info.time?.archived || indexed.updated || 1 : undefined;
+  const directory = indexed.directory || info.directory;
+  const projectID = indexed.projectID || info.projectID;
+  const providerID = indexed.model?.providerID ?? info.providerID;
+  const modelID = indexed.model?.modelID ?? info.modelID;
+  if (stamp === info.time?.archived && directory === info.directory && projectID === info.projectID &&
+    providerID === info.providerID && modelID === info.modelID && awaitingReply === info.awaitingReply) return info;
+  return { ...info, directory, projectID, providerID, modelID, awaitingReply,
+    time: { ...info.time, archived: stamp } };
 }
 
 export function indexedSession(sessionID: string | null | undefined): SessionIndexEntry | undefined {

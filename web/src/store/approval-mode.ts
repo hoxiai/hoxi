@@ -28,7 +28,7 @@ import {
 } from "./settings";
 import { setWorkspace, workspace } from "./workspace-state";
 import { indexedSession, resolveSessionSurface } from "./session-index";
-import { isSessionArchived, isSessionDeleted, sessionDirectory } from "./session-query";
+import { isSessionArchived, isSessionIDArchived, isSessionDeleted, sessionDirectory } from "./session-query";
 import { resolveParentSessionID, resolveRootSessionID } from "./subagent-sessions";
 import { isWorkSurfacePath, normalizeFolderPath } from "./workspace-folders";
 import { fetchGlobalConfig, updateGlobalPermissions } from "./global-config";
@@ -410,9 +410,9 @@ export function clearSessionPendingApprovals(sessionID: string): void {
 export function isActionableApprovalSession(sessionID?: string | null): boolean {
   const clean = sessionID?.trim();
   if (!clean) return false;
-  if (isSessionDeleted(clean) || workspace.archivedSessionIDs.includes(clean)) return false;
+  if (isSessionDeleted(clean) || isSessionIDArchived(clean)) return false;
   const rootID = resolveRootSessionID(clean) || clean;
-  if (isSessionDeleted(rootID) || workspace.archivedSessionIDs.includes(rootID)) return false;
+  if (isSessionDeleted(rootID) || isSessionIDArchived(rootID)) return false;
   const found = workspace.sessions.find((s) => s.id === rootID || s.id === clean);
   if (found && isSessionArchived(found)) return false;
   return true;

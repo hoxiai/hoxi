@@ -1,12 +1,10 @@
 import { produce } from "solid-js/store";
-import { findCachedSessionByID } from "./session-index";
+import { findCachedSessionByID, indexedSession } from "./session-index";
 import {
   DEFAULT_AGENT_KEY,
   OFFICIAL_PROVIDER_ID,
   SESSION_AI_KEY,
-  SESSION_AI_ORIGIN_KEY,
   initialSessionAIOrigins,
-  removeStorageItem,
   setWorkspace,
   workspace,
   writeStorageItem,
@@ -77,8 +75,7 @@ export function isSessionModelInheritedFromDefault(sessionID?: string | null): b
 }
 
 export function persistSessionAI(): void {
-  const toPersist: Record<string, SessionAIConfig> = {};
-  const originsToPersist: Record<string, SessionModelOriginRecord> = {};
+  const toPersist: Record<string, SessionAIConfig & { modelOrigin: SessionModelOriginRecord | "user" }> = {};
   for (const [sid, cfg] of Object.entries(workspace.aiBySession)) {
     if (!cfg) continue;
     const origin = sessionModelOrigins.get(sid);
@@ -87,17 +84,10 @@ export function persistSessionAI(): void {
     if (origin?.source === "default" && !origin.hasUserCustomization) {
       continue;
     }
-    toPersist[sid] = cfg;
-    if (origin) {
-      originsToPersist[sid] = origin;
-    }
+    toPersist[sid] = { ...cfg, modelOrigin: origin ?? "user" };
   }
   writeStorageJSON(SESSION_AI_KEY, toPersist);
-  if (Object.keys(originsToPersist).length > 0) {
-    writeStorageJSON(SESSION_AI_ORIGIN_KEY, originsToPersist);
-  } else {
-    removeStorageItem(SESSION_AI_ORIGIN_KEY);
-  }
+  // Each record includes its source in the same atomic storage write.
 }
 
 export function sessionAIConfig(sessionID: string | null = workspace.activeSessionID): SessionAIConfig {
@@ -138,28 +128,35 @@ function extractExplicitHistoryModel(
   sessionID: string,
   latestTurns: readonly MessageTurn[]
 ): ExtractedHistoryModel | null {
-  const turnInfo = latestTurns.find(
-    (turn) => turn.info.providerID?.trim() && turn.info.modelID?.trim()
-  )?.info;
-  if (turnInfo) {
-    const messageID = (turnInfo.id || "").trim() || undefined;
-    const timestamp = Math.max(turnInfo.time?.completed || 0, turnInfo.time?.created || 0);
-    return {
-      model: { providerID: turnInfo.providerID!.trim(), modelID: turnInfo.modelID!.trim() },
-      fromTurn: true,
-      ...(messageID ? { messageID } : {}),
-      timestamp,
-    };
+  let best: ExtractedHistoryModel | null = null;
+  function consider(model: SelectedModel, timestamp: number, messageID?: string): void {
+    const fromTurn = messageID !== undefined;
+    if (best && (timestamp < best.timestamp || (timestamp === best.timestamp && (best.fromTurn || !fromTurn)))) return;
+    best = { model, timestamp, fromTurn, messageID };
   }
+  const idx = indexedSession(sessionID);
+  if (idx?.model) consider(idx.model, idx.modelUpdated || 0);
   const session = findCachedSessionByID(sessionID);
-  if (session?.providerID?.trim() && session?.modelID?.trim()) {
-    return {
-      model: { providerID: session.providerID.trim(), modelID: session.modelID.trim() },
-      fromTurn: false,
-      timestamp: session.time?.updated || session.time?.created || 0,
-    };
+  if (session?.providerID?.trim() && session.modelID?.trim()) {
+    consider({ providerID: session.providerID.trim(), modelID: session.modelID.trim() }, session.time?.updated || session.time?.created || 0);
   }
-  return null;
+  for (const { info } of latestTurns) {
+    const providerID = info.providerID?.trim(), modelID = info.modelID?.trim();
+    if (providerID && modelID) consider({ providerID, modelID }, Math.max(info.time?.completed || 0, info.time?.created || 0), info.id);
+  }
+  return best;
+}
+
+/** Explicit picks stay pinned. Other choices must be backed by current parent-session evidence. */
+export function resolveSessionModelForConvoy(sid: string): SelectedModel | null {
+  const origin = getSessionModelOrigin(sid);
+  const cfg = workspace.aiBySession[sid]?.model;
+  const configured = cfg?.providerID?.trim() && cfg.modelID?.trim()
+    ? { providerID: cfg.providerID.trim(), modelID: cfg.modelID.trim() } : null;
+  if (configured && (!origin || (origin.source === "legacy" && sid === workspace.activeSessionID))) return configured;
+  const next = extractExplicitHistoryModel(sid, [...(workspace.messagesBySession[sid] ?? [])].reverse());
+  if (origin?.source === "history" && configured && (!next || !isNewerHistoryModel(origin, next))) return configured;
+  return next?.model ?? null;
 }
 
 function sameModel(a: SelectedModel | null | undefined, b: SelectedModel | null | undefined): boolean {
@@ -201,6 +198,7 @@ function historyOriginRecord(
 export function restoreSessionAI(sessionID: string, turns: MessageTurn[]): void {
   const pending = pendingHistoryPatches.get(sessionID);
   const existing = workspace.aiBySession[sessionID];
+  if (existing && !pending && !sessionModelOrigins.has(sessionID)) return;
   const latest = [...turns].reverse();
   const explicit = extractExplicitHistoryModel(sessionID, latest);
   if (existing && !pending) {
@@ -217,7 +215,7 @@ export function restoreSessionAI(sessionID: string, turns: MessageTurn[]): void 
         if (changed) {
           setWorkspace("aiBySession", sessionID, "model", explicit.model);
         }
-        persistSessionAI();
+        if (changed || explicit.timestamp !== origin.timestamp || explicit.messageID !== origin.messageID || explicit.fromTurn !== origin.fromTurn) persistSessionAI();
       }
     }
     return;
