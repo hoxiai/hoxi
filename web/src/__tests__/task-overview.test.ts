@@ -300,7 +300,7 @@ describe("unified task overview", () => {
         title: "Auth Refactor",
         concurrency: 4,
         tasks: [
-          { id: "Backend API", prompt: "Build endpoints", dependsOn: ["unknown", "Backend API"] },
+          { id: "Backend API", prompt: "Build endpoints" },
           { id: "Frontend UI", prompt: "Build components", dependsOn: ["Backend API"] },
         ],
       })
@@ -312,6 +312,22 @@ describe("unified task overview", () => {
         { id: "backend-api", prompt: "Build endpoints" },
         { id: "frontend-ui", prompt: "Build components", dependsOn: ["backend-api"] },
       ],
+    });
+
+    // Preserves invalid dependencies and attaches shared validationError for user correction
+    const withInvalidDeps = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Bad Deps",
+        autoStart: true,
+        tasks: [
+          { id: "Backend API", prompt: "Build endpoints", dependsOn: ["unknown", "Backend API"] },
+        ],
+      })
+    );
+    assertDeepEqual(withInvalidDeps?.tasks[0].dependsOn, ["unknown", "backend-api"]);
+    assertDeepEqual(withInvalidDeps?.validationError, {
+      error: "self-dependency",
+      taskID: "backend-api",
     });
 
     const autoStartParsed = parseSubtaskPlanBlock(
@@ -329,7 +345,7 @@ describe("unified task overview", () => {
       autoStart: true,
     });
 
-    // Rejects cyclic dependency graphs
+    // Flags cyclic dependency graphs via shared validationError while preserving draft
     const cyclic = parseSubtaskPlanBlock(
       JSON.stringify({
         tasks: [
@@ -338,7 +354,7 @@ describe("unified task overview", () => {
         ],
       })
     );
-    assertEqual(cyclic, null);
+    assertDeepEqual(cyclic?.validationError, { error: "dependency-cycle" });
 
     // Parses /subtasks, /convoy, and /subtask slash commands
     assertDeepEqual(parseSubtasksCommand("/subtasks split auth and ui"), {

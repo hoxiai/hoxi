@@ -24,9 +24,13 @@ import {
   doesConvoyPlanMatchSubtaskPlan,
   hasContradictingExplicitSubtaskScope,
   MAX_CONVOY_TARGET_PATHS,
+  normalizeComparablePlansForRecovery,
   normalizeConvoyTargetPaths,
   parseSubtaskSpawnArgs,
+  validateConvoyTaskSpecs,
+  type ConvoyTaskSpecsValidationError,
   type ParsedSubtaskSpawnArgs,
+  type SubtaskPlanComparable,
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
@@ -49,6 +53,7 @@ export interface ParsedSubtaskPlan {
   concurrency: number;
   tasks: ConvoyTaskSpec[];
   autoStart?: boolean;
+  validationError?: ConvoyTaskSpecsValidationError;
 }
 
 export type SubtasksCommand =
@@ -294,35 +299,6 @@ function sanitizeSubtaskID(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-function hasDependencyCycle(tasks: ConvoyTaskSpec[]): boolean {
-  const indegree = new Map<string, number>();
-  const edges = new Map<string, string[]>();
-  for (const t of tasks) {
-    const deps = t.dependsOn ?? [];
-    indegree.set(t.id, deps.length);
-    for (const dep of deps) {
-      const list = edges.get(dep) ?? [];
-      list.push(t.id);
-      edges.set(dep, list);
-    }
-  }
-  const queue: string[] = [];
-  for (const [id, deg] of indegree.entries()) {
-    if (deg === 0) queue.push(id);
-  }
-  let visited = 0;
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    visited++;
-    for (const next of edges.get(id) ?? []) {
-      const nextDeg = (indegree.get(next) ?? 0) - 1;
-      indegree.set(next, nextDeg);
-      if (nextDeg === 0) queue.push(next);
-    }
-  }
-  return visited !== tasks.length;
-}
-
 export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
   const trimmed = (raw || "").trim();
   if (!trimmed) return null;
@@ -404,10 +380,12 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const seen = new Set<string>();
     const dependsOn: string[] = [];
     for (const rawDep of t.rawDeps) {
-      const mapped = idMap.get(rawDep.trim());
-      if (!mapped || mapped === t.id || seen.has(mapped)) continue;
-      seen.add(mapped);
-      dependsOn.push(mapped);
+      const trimmedDep = rawDep.trim();
+      if (!trimmedDep) continue;
+      const resolved = idMap.get(trimmedDep) ?? trimmedDep;
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
+      dependsOn.push(resolved);
     }
     return {
       id: t.id,
@@ -420,7 +398,7 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     };
   });
 
-  if (hasDependencyCycle(tasks)) return null;
+  const validationError = validateConvoyTaskSpecs(tasks);
 
   const rawConcurrency = typeof obj.concurrency === "number" ? Math.trunc(obj.concurrency) : 3;
   const concurrency = Math.max(1, Math.min(8, rawConcurrency || 3));
@@ -432,6 +410,7 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     concurrency,
     tasks,
     ...(autoStart ? { autoStart: true } : {}),
+    ...(validationError ? { validationError } : {}),
   };
 }
 
@@ -510,8 +489,6 @@ export async function restoreInlineConvoyPlan(
   }
   const planParent = (loaded.parentSessionID || "").trim();
   if (sid && planParent && planParent !== sid) return null;
-  const planDir = loaded.directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "";
-  if (hasContradictingExplicitSubtaskScope(loaded, parsed, planDir)) return null;
 
   const sessionLegacyMatches = extractSessionSubtaskPlans(sid).filter(
     (candidate) => computeLegacySubtaskPlanCardKey(candidate, sid) === legacyKey
@@ -519,18 +496,37 @@ export async function restoreInlineConvoyPlan(
   const mountedLegacyMatches = Array.from(
     mountedInlineCardsByLegacyKey.get(legacyKey.trim())?.values() ?? []
   );
-  const candidates = Math.max(sessionLegacyMatches.length, mountedLegacyMatches.length);
+  const planDir = loaded.directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "";
+  const allComparable: SubtaskPlanComparable[] = [
+    loaded,
+    parsed,
+    ...sessionLegacyMatches,
+    ...mountedLegacyMatches,
+  ];
+  const { directory: effectiveDir, plans: normalized } =
+    await normalizeComparablePlansForRecovery(planDir, allComparable);
+  if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
+    return null;
+  }
+  const normLoaded = normalized[0];
+  const normParsed = normalized[1];
+  const normSessionMatches = normalized.slice(2, 2 + sessionLegacyMatches.length);
+  const normMountedMatches = normalized.slice(2 + sessionLegacyMatches.length);
+
+  if (hasContradictingExplicitSubtaskScope(normLoaded, normParsed, effectiveDir)) return null;
+
+  const candidates = Math.max(normSessionMatches.length, normMountedMatches.length);
   if (candidates > 1) {
-    if (!doesConvoyPlanMatchSubtaskPlan(loaded, parsed, sid, planDir)) return null;
+    if (!doesConvoyPlanMatchSubtaskPlan(normLoaded, normParsed, sid, effectiveDir)) return null;
     if (
-      sessionLegacyMatches.length > 1 &&
-      sessionLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid, planDir)).length !== 1
+      normSessionMatches.length > 1 &&
+      normSessionMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(normLoaded, c, sid, effectiveDir)).length !== 1
     ) {
       return null;
     }
     if (
-      mountedLegacyMatches.length > 1 &&
-      mountedLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid, planDir)).length !== 1
+      normMountedMatches.length > 1 &&
+      normMountedMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(normLoaded, c, sid, effectiveDir)).length !== 1
     ) {
       return null;
     }

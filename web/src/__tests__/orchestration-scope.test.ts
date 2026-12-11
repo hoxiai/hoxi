@@ -2,11 +2,17 @@
 import {
   applyStreamFrameBatch,
   buildConvoyTaskSpecs,
+  clearSessionInterrupted,
   clearSessionLiveStreamedMessages,
   doesConvoyPlanMatchSubtaskPlan,
   hasContradictingExplicitSubtaskScope,
+  httpErrorStatus,
+  isLiveAssistantTurnCompletedNormally,
   isLiveStreamedAssistantMessage,
+  markLiveStreamedAssistantMessage,
+  markSessionInterrupted,
   normalizeScopePathForCompare,
+  parseSubtaskPlanBlock,
   setWorkspace,
   upsertMessagePart,
 } from "../store/workspace";
@@ -138,5 +144,95 @@ describe("convoy scope normalization, dependency validation, and live assistant 
     } finally {
       clearSessionLiveStreamedMessages(sid);
     }
+  });
+
+  it("requires normal turn completion for autoStart and revokes eligibility on stop or error", () => {
+    const sid = "ses_turn_completion_gate";
+    clearSessionInterrupted(sid);
+    clearSessionLiveStreamedMessages(sid);
+    setWorkspace("statusBySession", sid, { type: "busy" });
+    setWorkspace("messagesBySession", sid, [
+      {
+        info: { id: "msg_a1", sessionID: sid, role: "assistant", time: { created: 100 } },
+        parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+      },
+    ]);
+    try {
+      markLiveStreamedAssistantMessage(sid, "msg_a1");
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "busy turn is not completed");
+
+      // Idle without completed timestamp must still return false
+      setWorkspace("statusBySession", sid, { type: "idle" });
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "turn without time.completed is rejected");
+
+      // Normal completion returns true
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "stop", time: { created: 100, completed: 200 } },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+      ]);
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), true, "normally completed live turn is eligible");
+
+      // Aborted finish or error rejects even if idle and completed timestamp is present
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "aborted", time: { created: 100, completed: 200 } },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+      ]);
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "aborted turn is rejected");
+
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: {
+            id: "msg_a1",
+            sessionID: sid,
+            role: "assistant",
+            finish: "error",
+            error: { name: "APIError", data: { message: "boom" } },
+            time: { created: 100, completed: 200 },
+          },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+      ]);
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "errored turn is rejected");
+
+      // markSessionInterrupted clears live-streamed flags and blocks late re-marking
+      setWorkspace("messagesBySession", sid, [
+        {
+          info: { id: "msg_a1", sessionID: sid, role: "assistant", finish: "stop", time: { created: 100, completed: 200 } },
+          parts: [{ id: "prt_1", sessionID: sid, messageID: "msg_a1", type: "text", text: "plan" }],
+        },
+      ]);
+      markSessionInterrupted(sid, "stopped");
+      assertEqual(isLiveStreamedAssistantMessage(sid, "msg_a1"), false, "stop clears live-streamed eligibility");
+      markLiveStreamedAssistantMessage(sid, "msg_a1");
+      assertEqual(isLiveStreamedAssistantMessage(sid, "msg_a1"), false, "late SSE delta after stop cannot re-arm eligibility");
+      assertEqual(isLiveAssistantTurnCompletedNormally(sid, "msg_a1"), false, "interrupted session cannot autoStart");
+    } finally {
+      clearSessionInterrupted(sid);
+      clearSessionLiveStreamedMessages(sid);
+    }
+  });
+
+  it("preserves unknown/self dependencies in parseSubtaskPlanBlock and classifies HTTP error status", () => {
+    const unknown = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Missing prereq",
+        autoStart: true,
+        tasks: [{ id: "step-1", prompt: "Run", dependsOn: ["missing-step"] }],
+      })
+    );
+    assertDeepEqual(unknown?.tasks[0].dependsOn, ["missing-step"]);
+    assertDeepEqual(unknown?.validationError, {
+      error: "unknown-dependency",
+      taskID: "step-1",
+      depID: "missing-step",
+    });
+
+    assertEqual(httpErrorStatus(new Error("HTTP 404: not found")), 404);
+    assertEqual(httpErrorStatus(new Error("HTTP 503: service unavailable")), 503);
+    assertEqual(httpErrorStatus(new Error("network down")), null);
   });
 });

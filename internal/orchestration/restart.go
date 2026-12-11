@@ -204,10 +204,28 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 
 	for _, item := range launches {
 		_ = s.persistAndNotify(item.snap)
-		if item.finalizeOnly {
-			go s.finalizeParent(item.ctx, item.id, item.req, item.epoch)
+		launch := item
+		if launch.finalizeOnly {
+			s.spawn(func() { s.finalizeParent(launch.ctx, launch.id, launch.req, launch.epoch) })
 		} else {
-			go s.run(item.ctx, item.id, item.req, item.epoch)
+			s.spawn(func() { s.run(launch.ctx, launch.id, launch.req, launch.epoch) })
 		}
 	}
+}
+
+func (s *Service) spawn(fn func()) {
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		fn()
+	}()
+}
+
+// WaitIdle blocks until all background plan schedulers, task workers, and
+// finalization/persistence goroutines started by this Service have exited.
+func (s *Service) WaitIdle() {
+	if s == nil {
+		return
+	}
+	s.bg.Wait()
 }

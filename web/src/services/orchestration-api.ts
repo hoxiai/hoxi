@@ -135,3 +135,33 @@ export async function mergeConvoyPlan(planID: string, sessionID?: string): Promi
     }
   );
 }
+
+export interface ConvoyScopeNormalizeTaskInput {
+  directory?: string;
+  targetPaths?: string[];
+}
+
+export interface ConvoyScopeNormalizeRequest {
+  directory: string;
+  tasks: ConvoyScopeNormalizeTaskInput[];
+}
+
+export interface ConvoyScopeNormalizeTaskOutput {
+  directory?: string;
+  targetPaths?: string[];
+  valid: boolean;
+}
+
+export interface ConvoyScopeNormalizeResponse {
+  directory: string;
+  tasks: ConvoyScopeNormalizeTaskOutput[];
+}
+
+export async function normalizeConvoyScope(
+  request: ConvoyScopeNormalizeRequest
+): Promise<ConvoyScopeNormalizeResponse> {
+  return requestJSON<ConvoyScopeNormalizeResponse>("/api/hoxi/orchestration/normalize-scope", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}

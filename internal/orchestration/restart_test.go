@@ -107,6 +107,7 @@ func TestGracefulRestartResumesConvoyDAGWithoutRerunningOrDoubleMerging(t *testi
 	// Checkpoint for graceful restart and release old blocked goroutine.
 	svc1.PrepareForRestart()
 	close(sessions1.release)
+	svc1.WaitIdle()
 
 	// Boot new Service instance and resume checkpointed plans.
 	sessions2 := newResumableFakeSessions(true, "")
@@ -119,14 +120,11 @@ func TestGracefulRestartResumesConvoyDAGWithoutRerunningOrDoubleMerging(t *testi
 
 	svc2.ResumeAfterRestart(context.Background())
 	final := waitTerminal(t, svc2, plan.ID)
-	// Drain background finalizePlan persistence before TempDir cleanup runs.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if settled, ok := svc2.Get(plan.ID); ok && settled.FinalizeStatus != FinalizePending {
-			final = settled
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Drain all background schedulers, finalizers, and final snapshot writes
+	// before assertions and TempDir cleanup run.
+	svc2.WaitIdle()
+	if settled, ok := svc2.Get(plan.ID); ok {
+		final = settled
 	}
 	if final.Status != StatusSucceeded {
 		t.Fatalf("resumed plan status = %s (err=%q), want succeeded", final.Status, final.Error)

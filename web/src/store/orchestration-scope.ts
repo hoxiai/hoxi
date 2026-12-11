@@ -1,5 +1,5 @@
 // web/src/store/orchestration-scope.ts
-import type { ConvoyTaskSpec } from "../services/orchestration-api";
+import { normalizeConvoyScope, type ConvoyTaskSpec } from "../services/orchestration-api";
 
 export const MAX_CONVOY_TARGET_PATHS = 64;
 
@@ -326,11 +326,14 @@ export interface EditableConvoyTaskInput extends EditableTargetPathsState {
   directory: string;
 }
 
-export type BuildConvoyTaskSpecsResult =
-  | { specs: ConvoyTaskSpec[] }
+export type ConvoyTaskSpecsValidationError =
   | { error: "empty" | "invalid-task" | "unclosed-quote" | "too-many-targets" | "dependency-cycle" }
   | { error: "self-dependency"; taskID: string }
   | { error: "unknown-dependency"; taskID: string; depID: string };
+
+export type BuildConvoyTaskSpecsResult =
+  | { specs: ConvoyTaskSpec[] }
+  | ConvoyTaskSpecsValidationError;
 
 function hasTaskSpecDependencyCycle(tasks: readonly ConvoyTaskSpec[]): boolean {
   const indegree = new Map<string, number>();
@@ -361,6 +364,38 @@ function hasTaskSpecDependencyCycle(tasks: readonly ConvoyTaskSpec[]): boolean {
   return visited !== tasks.length;
 }
 
+export function validateConvoyTaskSpecs(
+  specs: readonly ConvoyTaskSpec[]
+): ConvoyTaskSpecsValidationError | null {
+  if (specs.length === 0) return { error: "empty" };
+  const seen = new Set<string>();
+  for (const spec of specs) {
+    const id = spec.id.trim();
+    const prompt = spec.prompt.trim();
+    if (!id || !prompt || seen.has(id)) return { error: "invalid-task" };
+    seen.add(id);
+    if ((spec.targetPaths?.length ?? 0) > MAX_CONVOY_TARGET_PATHS) {
+      return { error: "too-many-targets" };
+    }
+    for (const rawDep of spec.dependsOn ?? []) {
+      const dep = rawDep.trim();
+      if (!dep) continue;
+      if (dep === id) return { error: "self-dependency", taskID: id };
+    }
+  }
+  for (const spec of specs) {
+    for (const rawDep of spec.dependsOn ?? []) {
+      const dep = rawDep.trim();
+      if (!dep) continue;
+      if (!seen.has(dep)) {
+        return { error: "unknown-dependency", taskID: spec.id, depID: dep };
+      }
+    }
+  }
+  if (hasTaskSpecDependencyCycle(specs)) return { error: "dependency-cycle" };
+  return null;
+}
+
 export function buildConvoyTaskSpecs(
   items: readonly EditableConvoyTaskInput[],
   options?: { allowAgent?: boolean }
@@ -368,14 +403,11 @@ export function buildConvoyTaskSpecs(
   if (items.length === 0) return { error: "empty" };
   const allowAgent = options?.allowAgent !== false;
   const specs: ConvoyTaskSpec[] = [];
-  const seen = new Set<string>();
   for (const item of items) {
     const id = item.id.trim();
     const prompt = item.prompt.trim();
     const taskTitle = item.title.replace(/\s+/g, " ").trim();
     const taskAgent = allowAgent ? item.agent.trim().replace(/^@+/, "") : "";
-    if (!id || !prompt || seen.has(id)) return { error: "invalid-task" };
-    seen.add(id);
     const seenDeps = new Set<string>();
     const dependsOn: string[] = [];
     for (const rawDep of item.depends.split(",")) {
@@ -400,14 +432,8 @@ export function buildConvoyTaskSpecs(
       ...(dependsOn.length > 0 ? { dependsOn } : {}),
     });
   }
-  for (const spec of specs) {
-    for (const dep of spec.dependsOn ?? []) {
-      if (!seen.has(dep)) {
-        return { error: "unknown-dependency", taskID: spec.id, depID: dep };
-      }
-    }
-  }
-  if (hasTaskSpecDependencyCycle(specs)) return { error: "dependency-cycle" };
+  const validationError = validateConvoyTaskSpecs(specs);
+  if (validationError) return validationError;
   return { specs };
 }
 
@@ -615,5 +641,51 @@ export function hasContradictingExplicitSubtaskScope(
     }
   }
   return false;
+}
+
+export async function normalizeComparablePlansForRecovery<T extends SubtaskPlanComparable>(
+  planDirectory: string,
+  plans: readonly T[]
+): Promise<{ directory: string; plans: T[] }> {
+  const dir = (planDirectory || "").trim();
+  if (!dir || plans.length === 0) return { directory: dir, plans: [...plans] };
+  const flattened: Array<{ directory?: string; targetPaths?: string[] }> = [];
+  let hasExplicitScope = false;
+  for (const plan of plans) {
+    for (const task of plan.tasks) {
+      const taskDir = (task.directory || "").trim();
+      const targetPaths = task.targetPaths?.length ? [...task.targetPaths] : undefined;
+      if (taskDir || targetPaths?.length) hasExplicitScope = true;
+      flattened.push({
+        ...(taskDir ? { directory: taskDir } : {}),
+        ...(targetPaths ? { targetPaths } : {}),
+      });
+    }
+  }
+  if (!hasExplicitScope || flattened.length === 0 || flattened.length > 200) {
+    return { directory: dir, plans: [...plans] };
+  }
+  try {
+    const res = await normalizeConvoyScope({ directory: dir, tasks: flattened });
+    if (!res || !Array.isArray(res.tasks) || res.tasks.length !== flattened.length) {
+      return { directory: dir, plans: [...plans] };
+    }
+    let cursor = 0;
+    const normalizedPlans = plans.map((plan) => {
+      const nextTasks = plan.tasks.map((task) => {
+        const norm = res.tasks[cursor++];
+        if (!norm || !norm.valid) return task;
+        return {
+          ...task,
+          directory: norm.directory || undefined,
+          targetPaths: norm.targetPaths?.length ? norm.targetPaths : undefined,
+        };
+      });
+      return { ...plan, directory: res.directory || plan.directory, tasks: nextTasks };
+    });
+    return { directory: res.directory || dir, plans: normalizedPlans };
+  } catch {
+    return { directory: dir, plans: [...plans] };
+  }
 }
 

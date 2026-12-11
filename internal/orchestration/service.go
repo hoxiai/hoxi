@@ -72,6 +72,7 @@ type Service struct {
 	sharedLocks sharedDirLocks
 	// finalizeLocks serializes auto-merge and wrap-up dispatch per parent session.
 	finalizeLocks sharedDirLocks
+	bg            sync.WaitGroup
 }
 
 // sharedDirLocks serializes conflicting keys (exact match or overlapping
@@ -211,6 +212,7 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/orchestration/plans", s.handlePlans)
 	mux.HandleFunc("/api/hoxi/orchestration/plans/", s.handlePlan)
 	mux.HandleFunc("/api/hoxi/orchestration/draft", s.HandleDraft)
+	mux.HandleFunc("/api/hoxi/orchestration/normalize-scope", s.handleNormalizeScope)
 }
 
 func (s *Service) Create(request PlanRequest) (Plan, error) {
@@ -268,7 +270,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 		_ = s.store.Delete(id)
 	}
 	s.notifyPlan(snap.plan)
-	go s.run(ctx, plan.ID, request, epoch)
+	s.spawn(func() { s.run(ctx, plan.ID, request, epoch) })
 	snapshot, _ := s.Get(plan.ID)
 	return snapshot, nil
 }
@@ -385,11 +387,11 @@ func (s *Service) Cancel(id string) (Plan, error) {
 	if cancel != nil {
 		cancel()
 	}
-	go func() {
+	s.spawn(func() {
 		for _, sessionID := range live {
 			s.sessions.Abort(sessionID)
 		}
-	}()
+	})
 	return plan, nil
 }
 
@@ -478,7 +480,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 		prevCancel()
 	}
 	s.notifyPlan(snap.plan)
-	go s.run(ctx, id, request, epoch)
+	s.spawn(func() { s.run(ctx, id, request, epoch) })
 	return plan, nil
 }
 
@@ -530,7 +532,7 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 				_ = s.persistAndNotify(snap)
 			}
 			if shouldFinalize {
-				go s.finalizeParent(ctx, id, request, epoch)
+				s.spawn(func() { s.finalizeParent(ctx, id, request, epoch) })
 			} else {
 				s.releaseRunCancel(id, epoch)
 			}
@@ -548,12 +550,13 @@ func (s *Service) run(ctx context.Context, id string, request PlanRequest, epoch
 
 		for _, index := range launch {
 			spec := request.Tasks[index]
-			go func(index int, spec TaskSpec) {
+			idx := index
+			s.spawn(func() {
 				defer func() {
 					doneCh <- spec.ID
 				}()
-				s.executeTask(ctx, id, index, spec, request, epoch)
-			}(index, spec)
+				s.executeTask(ctx, id, idx, spec, request, epoch)
+			})
 		}
 
 		// Wait for any running task to finish before re-evaluating ready tasks

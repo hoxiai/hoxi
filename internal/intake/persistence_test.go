@@ -307,4 +307,110 @@ func TestIntakeCompletionSnapshotFailureRetriesAndSurfacesPersistentError(t *tes
 			t.Fatalf("expected failed after restart on persistent write failure, got %+v", disk)
 		}
 	})
+
+	t.Run("concurrent_comment_persists_succeeded_even_when_higher_retry_fails", func(t *testing.T) {
+		tmp := t.TempDir()
+		proj := filepath.Join(tmp, "proj")
+		if err := os.MkdirAll(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		storePath := filepath.Join(tmp, "intake.json")
+		att := newFakeAttachments()
+		sess := &fakeSessions{}
+		svc := NewService(storePath, att, sess, nil)
+		defer svc.Close()
+
+		pub, err := svc.CreateLink(CreateLinkInput{Directory: proj, Label: "QA-LowerSeqSucceeded"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := svc.AuthorizePortalToken(strings.TrimPrefix(pub.PortalPath, "/qa/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := svc.SubmitPortalTask(link, SubmitTaskInput{
+			Title:       "低序号并发评论已落盘终态",
+			Description: "验证重试序号更高且失败时，不把已落盘的 succeeded 误报为 failed",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Sequence:
+		//   write 1: ApproveAndRun (succeeds)
+		//   write 2: initial completion attempt (seq N) fails; test immediately starts a
+		//            concurrent comment (seq N+1) whose write pauses until retry 1 enters
+		//   write 3: comment's saveSnapshot (seq N+1) pauses until retry 1 (seq N+2) enters,
+		//            then persists StatusSucceeded to disk
+		//   write 4+: retry 1 (seq N+2) releases write 3, waits for write 3 to finish persisting,
+		//             and then returns an I/O error
+		var writes atomic.Int32
+		initialFailed := make(chan struct{})
+		commentEntered := make(chan struct{})
+		releaseComment := make(chan struct{})
+		commentDone := make(chan struct{})
+		var initOnce, commentOnce, releaseOnce sync.Once
+		svc.store.writeHook = func() error {
+			n := writes.Add(1)
+			switch n {
+			case 1:
+				return nil
+			case 2:
+				initOnce.Do(func() { close(initialFailed) })
+				// Hold briefly until the concurrent comment grabs seq N+1 and enters writeHook
+				// so retry 1 will definitely mint seq N+2 > commentSeq.
+				<-commentEntered
+				return errors.New("initial completion write failed")
+			case 3:
+				commentOnce.Do(func() { close(commentEntered) })
+				<-releaseComment
+				return nil
+			default:
+				releaseOnce.Do(func() { close(releaseComment) })
+				<-commentDone
+				return errors.New("retry completion write failed")
+			}
+		}
+
+		if _, err := svc.ApproveAndRun(t.Context(), ApproveTaskInput{TaskID: task.ID}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-initialFailed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for initial completion write attempt")
+		}
+
+		commentErrCh := make(chan error, 1)
+		go func() {
+			_, err := svc.SubmitPortalFeedback(link, PortalFeedbackInput{
+				TaskID: task.ID,
+				Action: "comment",
+				Text:   "并发评论已携带成功终态",
+			})
+			close(commentDone)
+			commentErrCh <- err
+		}()
+		select {
+		case err := <-commentErrCh:
+			if err != nil {
+				t.Fatalf("concurrent comment failed: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for concurrent comment to persist")
+		}
+
+		svc.Close()
+
+		mem := svc.ListDesktopTasks(proj)
+		if len(mem) != 1 || mem[0].Status != StatusSucceeded {
+			t.Fatalf("expected in-memory succeeded when comment snapshot already persisted terminal state, got %+v", mem)
+		}
+		reloaded := NewService(storePath, att, sess, nil)
+		defer reloaded.Close()
+		disk := reloaded.ListDesktopTasks(proj)
+		if len(disk) != 1 || disk[0].Status != StatusSucceeded {
+			t.Fatalf("expected disk succeeded after restart, got %+v", disk)
+		}
+	})
 }

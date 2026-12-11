@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 )
 
@@ -109,4 +110,92 @@ func writeOrchestrationJSON(w http.ResponseWriter, status int, value interface{}
 
 func writeOrchestrationError(w http.ResponseWriter, status int, message string) {
 	writeOrchestrationJSON(w, status, map[string]string{"error": message})
+}
+
+type scopeNormalizeTaskInput struct {
+	Directory   string   `json:"directory,omitempty"`
+	TargetPaths []string `json:"targetPaths,omitempty"`
+}
+
+type scopeNormalizeRequest struct {
+	Directory string                    `json:"directory"`
+	Tasks     []scopeNormalizeTaskInput `json:"tasks"`
+}
+
+type scopeNormalizeTaskOutput struct {
+	Directory   string   `json:"directory,omitempty"`
+	TargetPaths []string `json:"targetPaths,omitempty"`
+	Valid       bool     `json:"valid"`
+}
+
+type scopeNormalizeResponse struct {
+	Directory string                     `json:"directory"`
+	Tasks     []scopeNormalizeTaskOutput `json:"tasks"`
+}
+
+func (s *Service) handleNormalizeScope(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeOrchestrationError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req scopeNormalizeRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
+		writeOrchestrationError(w, http.StatusBadRequest, "invalid scope normalization request")
+		return
+	}
+	planDir := strings.TrimSpace(req.Directory)
+	if planDir == "" {
+		writeOrchestrationError(w, http.StatusBadRequest, "directory is required")
+		return
+	}
+	if canon, err := canonicalDirectory(planDir); err == nil {
+		planDir = canon
+	} else {
+		planDir = filepath.Clean(planDir)
+	}
+	if len(req.Tasks) > 200 {
+		writeOrchestrationError(w, http.StatusBadRequest, "too many tasks to normalize")
+		return
+	}
+	out := make([]scopeNormalizeTaskOutput, len(req.Tasks))
+	for i, task := range req.Tasks {
+		entry := scopeNormalizeTaskOutput{Valid: true}
+		if dir := strings.TrimSpace(task.Directory); dir != "" {
+			if normDir, err := normalizeTaskScopePath(planDir, dir); err == nil {
+				entry.Directory = normDir
+			} else {
+				entry.Directory = dir
+				entry.Valid = false
+			}
+		}
+		if len(task.TargetPaths) > 64 {
+			entry.TargetPaths = append([]string(nil), task.TargetPaths...)
+			entry.Valid = false
+		} else if len(task.TargetPaths) > 0 {
+			normTargets := make([]string, 0, len(task.TargetPaths))
+			seen := make(map[string]bool, len(task.TargetPaths))
+			for _, rawTarget := range task.TargetPaths {
+				trimmed := strings.TrimSpace(rawTarget)
+				if trimmed == "" {
+					entry.Valid = false
+					continue
+				}
+				normTarget, err := normalizeTaskScopePath(planDir, trimmed)
+				if err != nil {
+					entry.Valid = false
+					normTarget = trimmed
+				}
+				if !seen[normTarget] {
+					seen[normTarget] = true
+					normTargets = append(normTargets, normTarget)
+				}
+			}
+			entry.TargetPaths = normTargets
+		}
+		out[i] = entry
+	}
+	writeOrchestrationJSON(w, http.StatusOK, scopeNormalizeResponse{
+		Directory: planDir,
+		Tasks:     out,
+	})
 }

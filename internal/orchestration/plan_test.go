@@ -1,7 +1,11 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -453,4 +457,67 @@ func TestSharedDirLocksDetectFilesystemIdentityOverlap(t *testing.T) {
 		rel()
 	}
 	releaseUpper()
+}
+
+func TestHandleNormalizeScopeResolvesSymlinkedProjectAlias(t *testing.T) {
+	base := t.TempDir()
+	realProject := filepath.Join(base, "real-project")
+	clientDir := filepath.Join(realProject, "client", "src")
+	if err := os.MkdirAll(clientDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	aliasProject := filepath.Join(base, "alias-project")
+	if err := os.Symlink(realProject, aliasProject); err != nil {
+		t.Fatal(err)
+	}
+	resolvedProject, err := canonicalDirectory(realProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(newFakeSessions(true))
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	body, err := json.Marshal(scopeNormalizeRequest{
+		Directory: resolvedProject,
+		Tasks: []scopeNormalizeTaskInput{
+			{
+				Directory:   filepath.Join(aliasProject, "client"),
+				TargetPaths: []string{filepath.Join(aliasProject, "client", "src", "main.ts"), "./client/src/main.ts"},
+			},
+			{
+				Directory:   "/outside/elsewhere",
+				TargetPaths: []string{"../escape.ts"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/hoxi/orchestration/normalize-scope", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var resp scopeNormalizeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Directory != resolvedProject {
+		t.Fatalf("resp.Directory = %q, want %q", resp.Directory, resolvedProject)
+	}
+	if len(resp.Tasks) != 2 {
+		t.Fatalf("len(resp.Tasks) = %d, want 2", len(resp.Tasks))
+	}
+	if !resp.Tasks[0].Valid || resp.Tasks[0].Directory != "client" {
+		t.Fatalf("task[0] = %#v, want valid directory=client", resp.Tasks[0])
+	}
+	if strings.Join(resp.Tasks[0].TargetPaths, ",") != "client/src/main.ts" {
+		t.Fatalf("task[0].TargetPaths = %#v, want [client/src/main.ts]", resp.Tasks[0].TargetPaths)
+	}
+	if resp.Tasks[1].Valid {
+		t.Fatalf("task[1] outside project should be marked invalid, got %#v", resp.Tasks[1])
+	}
 }

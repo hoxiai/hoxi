@@ -119,6 +119,12 @@ function rawErrorMessage(err: unknown): string {
   return "";
 }
 
+export function httpErrorStatus(err: unknown): number | null {
+  const raw = rawErrorMessage(err).trim();
+  const match = HTTP_ERROR_RE.exec(raw);
+  return match ? Number(match[1]) : null;
+}
+
 /**
  * Turns an error thrown by requestJSON ("HTTP 403: {\"error\":\"...\"}") into
  * the text a user should read: the server's own message when the body carries

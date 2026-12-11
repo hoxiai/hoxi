@@ -1,4 +1,5 @@
 // web/src/store/session-task-control.ts
+import { batch } from "solid-js";
 import { produce } from "solid-js/store";
 import { hoxiAPI, resolveRunnerRuntimeForProvider } from "../services/api";
 import { hasPendingPrompt, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
@@ -39,7 +40,12 @@ import {
 import { resolveEffectiveFastMode, sessionAIConfig } from "./session-ai";
 import { supportsSubagentDelegationRuntime } from "./subagent-config";
 import { loadSessionMessages } from "./workspace-sessions";
-import { isSessionBusy, isSessionDeleted, sessionDirectory } from "./session-query";
+import {
+  clearSessionLiveStreamedMessages,
+  isSessionBusy,
+  isSessionDeleted,
+  sessionDirectory,
+} from "./session-query";
 import { pauseSessionGoal } from "./session-goal-state";
 import { forgetSessionTaskHistory } from "./task-history";
 import { markSessionPromptDispatched, promptDispatchSeq } from "./prompt-queue";
@@ -86,8 +92,11 @@ export function markSessionInterrupted(
   forgetSessionTaskHistory(sessionID);
   pauseSessionGoal(sessionID, "stopped");
   lastInterruptAtBySession.set(sessionID, Date.now());
-  setWorkspace("interruptedBySession", sessionID, kind);
-  setWorkspace("statusBySession", sessionID, { type: "idle" });
+  batch(() => {
+    clearSessionLiveStreamedMessages(sessionID);
+    setWorkspace("interruptedBySession", sessionID, kind);
+    setWorkspace("statusBySession", sessionID, { type: "idle" });
+  });
 }
 
 export function clearSessionInterrupted(sessionID: string) {
@@ -468,8 +477,11 @@ export async function handleSessionErrorEvent(
   }
   pauseSessionGoal(sessionID, "error");
   lastInterruptAtBySession.set(sessionID, Date.now());
-  setWorkspace("statusBySession", sessionID, { type: "idle" });
-  setWorkspace("unreadCompletedBySession", sessionID, false);
+  batch(() => {
+    clearSessionLiveStreamedMessages(sessionID);
+    setWorkspace("statusBySession", sessionID, { type: "idle" });
+    setWorkspace("unreadCompletedBySession", sessionID, false);
+  });
   const settledDispatchSeq = promptDispatchSeq(sessionID);
   await loadSessionMessages(sessionID);
   if (

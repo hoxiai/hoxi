@@ -266,7 +266,7 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 	s.mu.Unlock()
 
 	if shouldUpdate {
-		saveErr := s.persistCompletedTurnSnapshot(taskID, runHandle, seq, snap)
+		saveErr := s.persistCompletedTurnSnapshot(seq, snap)
 		s.mu.Lock()
 		if saveErr != nil && s.store.persistedSeq() < runHandle.finalSeq {
 			if latest, exists := s.tasks[taskID]; exists && latest.Status == next.Status && latest.Status != StatusFailed {
@@ -300,28 +300,24 @@ func (s *Service) projectTaskLocked(t TaskItem) TaskItem {
 	return t
 }
 
-func (s *Service) persistCompletedTurnSnapshot(taskID string, runHandle *activeRun, seq uint64, snap storeDoc) error {
-	err := s.store.saveSnapshot(seq, snap)
-	if err == nil || s.store.persistedSeq() >= seq {
+func (s *Service) persistCompletedTurnSnapshot(minTerminalSeq uint64, snap storeDoc) error {
+	err := s.store.saveSnapshot(minTerminalSeq, snap)
+	if err == nil || s.store.persistedSeq() >= minTerminalSeq {
 		return nil
 	}
 	const retryAttempts = 2
 	for attempt := 0; attempt < retryAttempts; attempt++ {
 		time.Sleep(15 * time.Millisecond)
-		if s.store.persistedSeq() >= seq {
+		if s.store.persistedSeq() >= minTerminalSeq {
 			return nil
 		}
 		s.mu.Lock()
 		retrySeq, retrySnap := s.snapshotLocked()
-		if s.running[taskID] == runHandle {
-			runHandle.finalSeq = retrySeq
-		}
 		s.mu.Unlock()
 		err = s.store.saveSnapshot(retrySeq, retrySnap)
-		if err == nil || s.store.persistedSeq() >= retrySeq {
+		if err == nil || s.store.persistedSeq() >= minTerminalSeq {
 			return nil
 		}
-		seq = retrySeq
 	}
 	return err
 }

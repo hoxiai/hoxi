@@ -160,4 +160,4 @@ export type { CliLinkStatus } from "../services/platform-api";
 export * from "./app-grants";
 export * from "./desktop-window";
 export * from "./time-format";
-export { errorMessageOf } from "../services/http";
+export { errorMessageOf, httpErrorStatus } from "../services/http";

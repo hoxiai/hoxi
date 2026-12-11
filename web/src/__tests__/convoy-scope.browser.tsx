@@ -486,6 +486,20 @@ export async function runBrowserTest(): Promise<string[]> {
     cleanupKeys.push(liveKey);
     clearBoundInlineConvoyPlan(liveKey);
     clearSessionLiveStreamedMessages(sessionID);
+    setWorkspace("messagesBySession", sessionID, [
+      {
+        info: { id: "msg_live", sessionID, role: "assistant", time: { created: 1000 } },
+        parts: [
+          {
+            id: "prt_live",
+            sessionID,
+            messageID: "msg_live",
+            type: "text",
+            text: "```hoxi-subtasks\n" + liveAutoBlock + "\n```",
+          },
+        ],
+      },
+    ]);
     markLiveStreamedAssistantMessage(sessionID, "msg_live");
     setWorkspace("statusBySession", sessionID, { type: "busy" });
 
@@ -502,6 +516,26 @@ export async function runBrowserTest(): Promise<string[]> {
     try {
       await flush(3);
       assertEqual(createdRequests.length, beforeLiveCreates, "live autoStart waits while session is busy");
+      setWorkspace("messagesBySession", sessionID, [
+        {
+          info: {
+            id: "msg_live",
+            sessionID,
+            role: "assistant",
+            finish: "stop",
+            time: { created: 1000, completed: 1500 },
+          },
+          parts: [
+            {
+              id: "prt_live",
+              sessionID,
+              messageID: "msg_live",
+              type: "text",
+              text: "```hoxi-subtasks\n" + liveAutoBlock + "\n```",
+            },
+          ],
+        },
+      ]);
       setWorkspace("statusBySession", sessionID, { type: "idle" });
       await flush(5);
       assertEqual(createdRequests.length, beforeLiveCreates + 1, "live autoStart fires once turn finishes");

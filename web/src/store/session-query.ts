@@ -82,6 +82,14 @@ export function isSessionDeleted(id: string): boolean {
 const MAX_LIVE_STREAMED_MESSAGES = 256;
 const liveStreamedAssistantMessages = new Set<string>();
 const [liveStreamedVersion, setLiveStreamedVersion] = createSignal(0);
+const ABNORMAL_ASSISTANT_FINISH = new Set([
+  "aborted",
+  "cancelled",
+  "canceled",
+  "error",
+  "interrupted",
+  "stopped",
+]);
 
 export function markLiveStreamedAssistantMessage(
   sessionID?: string | null,
@@ -90,6 +98,7 @@ export function markLiveStreamedAssistantMessage(
   const sid = (sessionID || "").trim();
   const mid = (messageID || "").trim();
   if (!sid || !mid) return;
+  if (workspace.interruptedBySession[sid]) return;
   const key = `${sid}\0${mid}`;
   if (liveStreamedAssistantMessages.has(key)) return;
   liveStreamedAssistantMessages.add(key);
@@ -109,6 +118,32 @@ export function isLiveStreamedAssistantMessage(
   const mid = (messageID || "").trim();
   if (!sid || !mid) return false;
   return liveStreamedAssistantMessages.has(`${sid}\0${mid}`);
+}
+
+export function isLiveAssistantTurnCompletedNormally(
+  sessionID?: string | null,
+  messageID?: string | null
+): boolean {
+  const sid = (sessionID || "").trim();
+  const mid = (messageID || "").trim();
+  if (!sid || !mid) return false;
+  if (!isLiveStreamedAssistantMessage(sid, mid)) return false;
+  if (workspace.interruptedBySession[sid]) return false;
+  if (isSessionBusy(sid)) return false;
+  const turns = workspace.messagesBySession[sid];
+  if (!turns || turns.length === 0) return false;
+  const idx = turns.findIndex((turn) => turn.info.id === mid);
+  if (idx < 0 || turns[idx].info.role !== "assistant") return false;
+  for (let i = idx; i < turns.length; i++) {
+    const info = turns[i].info;
+    if (i > idx && info.role === "user") break;
+    if (info.role !== "assistant") continue;
+    if (info.error) return false;
+    const finish = (info.finish || "").trim().toLowerCase();
+    if (finish && ABNORMAL_ASSISTANT_FINISH.has(finish)) return false;
+    if (!info.time?.completed || info.time.completed <= 0) return false;
+  }
+  return true;
 }
 
 export function clearSessionLiveStreamedMessages(sessionID?: string | null): void {
