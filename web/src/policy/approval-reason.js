@@ -304,7 +304,7 @@ function classifyBashRisk(candidates, fallbackHighRisk) {
   // egress headers) by their parsed arguments. Search patterns stay data.
   if (
     candidates.some((cmd) => {
-      const cat = unattendedScriptCategoryWith(unwrapSandboxCommand(cmd), () => "");
+      const cat = unattendedScriptCategoryWith(unwrapSandboxCommand(cmd), () => "", { allowAnyNodeFlags: true });
       return cat === "secret" || cat === "egress";
     })
   ) {

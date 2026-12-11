@@ -32,17 +32,22 @@ const DOWNLOADER_RE = /(?:^|[\s;&|(])(?:\S*\/)?(?:curl|wget)\b/i;
 const MACOS_TEMP_RE = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/t\//i;
 const VAR_DIR_BLOCKED_BINARIES = new Set([
   "sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd",
-  "sudo", "su", "doas", "rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "chflags", "xattr",
+  "sudo", "su", "doas", "pkexec", "busybox", "chroot", "nsenter", "unshare", "rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "chflags", "xattr",
   "dd", "diskutil", "hdiutil", "mount", "umount", "kill", "killall", "pkill", "reboot", "shutdown",
   "eval", "exec", "env", "command", "nohup", "timeout", "gtimeout", "time", "nice", "setsid", "stdbuf", "caffeinate", "arch", "xcrun", "flock",
-  "xargs", "find", "parallel", "watch", "script", "make", "gmake", "crontab", "at", "batch", "screen", "tmux",
-  "python", "node", "nodejs", "perl", "ruby", "php", "lua", "deno", "rscript", "irb", "tclsh", "wish", "expect",
+  "xargs", "find", "parallel", "watch", "script", "make", "gmake", "crontab", "at", "batch", "screen", "tmux", "gdb", "lldb", "vim", "vi", "nvim", "emacs",
+  "python", "node", "nodejs", "perl", "ruby", "php", "lua", "deno", "rscript", "irb", "tclsh", "wish", "expect", "go", "npx", "pnpx", "bunx", "tsx", "wrangler",
   "cp", "mv", "ln", "install", "tee", "sed", "awk", "gawk", "mawk", "nawk", "tar", "unzip", "patch",
   "curl", "wget", "http", "https", "xh", "httpie", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat",
   "telnet", "ftp", "tftp", "openssl", "dig", "nslookup", "host", "ping", "mail", "sendmail",
   "git", "gh", "npm", "pnpm", "yarn", "bun", "cargo", "docker", "podman", "kubectl", "terraform", "helm", "twine", "gem",
   "aws", "gcloud", "az", "security", "osascript", "sandbox-exec", "printenv", "open", "launchctl", "systemctl",
+  "dscl", "dseditgroup", "tccutil", "sqlite3", "defaults", "plutil", "scutil", "networksetup", "pmset",
 ]);
+const VAR_DIR_PLANTING_TOOLS = new Set(["ln", "cp", "mv", "install", "chmod"]);
+const VAR_DIR_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const VAR_DIR_SKIP_PREFIXES = new Set(["env", "command", "nohup", "time", "nice", "timeout", "gtimeout", "stdbuf", "caffeinate", "arch", "flock", "setsid"]);
+const VAR_DIR_SHELL_KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "in", "case", "esac", "!", "{", "}"]);
 const HEREDOC_SOURCE_BLOCKED_NAME_RE = /(?:secret|token|password|passwd|credential|apikey|api_key|private|auth|_key\b)/i;
 const PYTHON_BINARY_NAME_RE = /^python\d*(?:\.\d+)*$/;
 const GIT_LOCAL_ONLY_SUBCOMMANDS = new Set([
@@ -62,9 +67,10 @@ const CASE_LEADING_INTRO_KEYWORDS = new Set([
 ]);
 
 const CASE_EXPECT_WORD = 1;
-const CASE_EXPECT_IN = 2;
-const CASE_IN_PATTERN = 3;
-const CASE_IN_BODY = 4;
+const CASE_SCAN_WORD = 2;
+const CASE_EXPECT_IN = 3;
+const CASE_IN_PATTERN = 4;
+const CASE_IN_BODY = 5;
 
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
@@ -92,32 +98,49 @@ export function isSubshellBoundary(s, openIdx) {
   return SUBSHELL_INTRO_KEYWORDS.has(s.slice(j + 1, end));
 }
 
-// Single-pass split of a shell command into executable segments for structural
-// checks, tracking POSIX `case <word> in <pat>[|<pat>]) <body...>;; esac`.
-export function splitTrustedCommandSegments(command) {
+// Single-pass split of a shell command into executable segments + pipe flags,
+// tracking POSIX `case <word> in <pat>[|<pat>]) <body...>;; esac` and nested
+// `$(...)` / backtick substitutions.
+export function splitShellCommandWithPipes(command, options = {}) {
   const s = String(command || "");
+  const stripComments = Boolean(options?.stripComments);
+  const stripSubshellParen = Boolean(options?.stripSubshellParen);
   const segments = [];
+  const pipedIn = [];
   let cur = "";
   let quote = "";
+  let lastPipe = false;
   const caseStack = [];
+  const subStack = [];
 
-  const topState = () => (caseStack.length > 0 ? caseStack[caseStack.length - 1] : 0);
+  const topState = () =>
+    caseStack.length > 0 && caseStack[caseStack.length - 1].subDepth === subStack.length
+      ? caseStack[caseStack.length - 1].state
+      : 0;
   const setTopState = (st) => {
-    if (caseStack.length > 0) caseStack[caseStack.length - 1] = st;
+    if (caseStack.length > 0 && caseStack[caseStack.length - 1].subDepth === subStack.length) {
+      caseStack[caseStack.length - 1].state = st;
+    }
   };
   const popCase = () => {
-    if (caseStack.length > 0) caseStack.pop();
+    if (caseStack.length > 0 && caseStack[caseStack.length - 1].subDepth === subStack.length) {
+      caseStack.pop();
+    }
   };
 
-  const flush = () => {
+  const flush = (nextPipe = false) => {
     const seg = cur.replace(TRAILING_PAREN_RE, "").trim();
     cur = "";
-    if (!seg) return;
-    if (seg === "esac" && caseStack.length > 0) {
+    if (seg === "esac" && topState() !== 0) {
       popCase();
+      lastPipe = nextPipe;
       return;
     }
-    segments.push(seg);
+    if (seg) {
+      segments.push(seg);
+      pipedIn.push(lastPipe);
+    }
+    lastPipe = nextPipe;
   };
 
   const readBareWord = (start) => {
@@ -182,13 +205,15 @@ export function splitTrustedCommandSegments(command) {
         quote = "";
         cur += c;
       } else if (c === "$" && next === "(") {
-        if (topState() === CASE_IN_PATTERN) popCase();
-        flush();
+        flush(false);
+        quote = "";
+        subStack.push({ kind: "(", depth: 1, fromDQ: true });
         atSegStart = true;
         i++;
       } else if (c === "`") {
-        if (topState() === CASE_IN_PATTERN) popCase();
-        flush();
+        flush(false);
+        quote = "";
+        subStack.push({ kind: "`", depth: 0, fromDQ: true });
         atSegStart = true;
       } else {
         cur += c;
@@ -196,7 +221,7 @@ export function splitTrustedCommandSegments(command) {
       continue;
     }
 
-    if (c === "#" && (i === 0 || " \t\r\n;&|()".includes(s[i - 1]))) {
+    if (stripComments && c === "#" && (i === 0 || " \t\r\n;&|()".includes(s[i - 1]))) {
       while (i < s.length && s[i] !== "\n") i++;
       i--;
       continue;
@@ -207,13 +232,18 @@ export function splitTrustedCommandSegments(command) {
       if (" \t\r\n".includes(c)) continue;
       const nextIdx = skipOneShellWord(i);
       if (nextIdx < 0) {
-        popCase();
-        cur += c;
+        setTopState(CASE_SCAN_WORD);
         atSegStart = false;
+        i--;
         continue;
       }
       setTopState(CASE_EXPECT_IN);
       i = nextIdx - 1;
+      continue;
+    }
+    if (st === CASE_SCAN_WORD && " \t\r\n;".includes(c)) {
+      cur = "";
+      setTopState(CASE_EXPECT_IN);
       continue;
     }
     if (st === CASE_EXPECT_IN) {
@@ -246,12 +276,12 @@ export function splitTrustedCommandSegments(command) {
         quote = c;
         cur += c;
       } else if (c === "`") {
-        popCase();
-        flush();
+        flush(false);
+        subStack.push({ kind: "`", depth: 0, fromDQ: false });
         atSegStart = true;
       } else if (c === "$" && next === "(") {
-        popCase();
-        flush();
+        flush(false);
+        subStack.push({ kind: "(", depth: 1, fromDQ: false });
         atSegStart = true;
         i++;
       } else if (c === ")") {
@@ -271,15 +301,16 @@ export function splitTrustedCommandSegments(command) {
       cur += c;
       continue;
     }
-    if (atSegStart && c === "(" && !cur.trim() && isSubshellBoundary(s, i)) {
+    if (stripSubshellParen && atSegStart && c === "(" && !cur.trim() && isSubshellBoundary(s, i)) {
+      if (subStack.length > 0 && subStack[subStack.length - 1].kind === "(") subStack[subStack.length - 1].depth++;
       continue;
     }
-    if (atSegStart) {
+    if (atSegStart && st !== CASE_SCAN_WORD) {
       const bare = readBareWord(i);
       if (bare) {
         if (bare.word === "case") {
           cur = "";
-          caseStack.push(CASE_EXPECT_WORD);
+          caseStack.push({ state: CASE_EXPECT_WORD, subDepth: subStack.length });
           i = bare.nextIdx - 1;
           continue;
         }
@@ -302,37 +333,87 @@ export function splitTrustedCommandSegments(command) {
       quote = c;
       cur += c;
     } else if (st === CASE_IN_BODY && c === ";" && next === ";") {
-      flush();
+      flush(false);
       i++;
       if (i + 1 < s.length && s[i + 1] === "&") i++;
       setTopState(CASE_IN_PATTERN);
       atSegStart = true;
     } else if (st === CASE_IN_BODY && c === ";" && next === "&") {
-      flush();
+      flush(false);
       i++;
       setTopState(CASE_IN_PATTERN);
       atSegStart = true;
-    } else if ((c === "&" && next === "&") || (c === "|" && next === "|") || (c === "$" && next === "(") || (c === "|" && next === "&")) {
-      flush();
+    } else if (c === "$" && next === "(") {
+      flush(false);
+      subStack.push({ kind: "(", depth: 1, fromDQ: false });
       atSegStart = true;
       i++;
-    } else if (c === "|" || c === ";" || c === "`" || c === "\n") {
-      flush();
+    } else if (c === "(") {
+      if (subStack.length > 0 && subStack[subStack.length - 1].kind === "(") subStack[subStack.length - 1].depth++;
+      cur += c;
+    } else if (c === ")") {
+      if (subStack.length > 0 && subStack[subStack.length - 1].kind === "(") {
+        const top = subStack[subStack.length - 1];
+        if (--top.depth === 0) {
+          subStack.pop();
+          flush(false);
+          if (top.fromDQ) quote = '"';
+          atSegStart = !top.fromDQ;
+          continue;
+        }
+      }
+      cur += c;
+    } else if ((c === "&" && next === "&") || (c === "|" && next === "|")) {
+      flush(false);
+      atSegStart = true;
+      i++;
+    } else if (c === "|" && next === "&") {
+      flush(true);
+      atSegStart = true;
+      i++;
+    } else if (c === "|") {
+      flush(true);
+      atSegStart = true;
+    } else if (c === "\n") {
+      const trimmed = cur.trim();
+      if (!stripComments && lastPipe && (!trimmed || trimmed.startsWith("#"))) cur = "";
+      else flush(false);
+      atSegStart = true;
+    } else if (c === "`") {
+      if (subStack.length > 0 && subStack[subStack.length - 1].kind === "`") {
+        const top = subStack.pop();
+        flush(false);
+        if (top.fromDQ) quote = '"';
+        atSegStart = !top.fromDQ;
+        continue;
+      }
+      flush(false);
+      subStack.push({ kind: "`", depth: 0, fromDQ: false });
+      atSegStart = true;
+    } else if (c === ";") {
+      flush(false);
       atSegStart = true;
     } else if (c === "&" && (i === 0 || s[i - 1] !== ">") && next !== ">") {
-      flush();
+      flush(false);
       atSegStart = true;
     } else {
       cur += c;
     }
   }
   if (topState() !== CASE_IN_PATTERN) {
-    flush();
+    flush(false);
   } else {
     const rem = cur.trim();
-    if (rem && rem !== "esac") segments.push(rem);
+    if (rem && rem !== "esac") {
+      segments.push(rem);
+      pipedIn.push(lastPipe);
+    }
   }
-  return segments;
+  return { segments, pipedIn };
+}
+
+export function splitTrustedCommandSegments(command) {
+  return splitShellCommandWithPipes(command, { stripComments: true, stripSubshellParen: true }).segments;
 }
 
 export function isSSHIdentityKeyArg(raw) {
@@ -505,8 +586,43 @@ export function isSafeHeredocCleanupTrap(args, bodyIsSafe) {
   return typeof bodyIsSafe === "function" && bodyIsSafe(body);
 }
 
+function hasVerifiedVarDirBuildAndNoPlanting(fullSrc) {
+  let hasBuild = false;
+  for (const seg of splitTrustedCommandSegments(String(fullSrc || "").replace(/\\\r?\n/g, ""))) {
+    const tokens = [];
+    let w = "", q = "";
+    for (let i = 0; i < seg.length; i++) {
+      const c = seg[i];
+      if (q === "'") { if (c === "'") q = ""; else w += c; continue; }
+      if (c === "\\" && i + 1 < seg.length) { w += seg[++i]; continue; }
+      if (q === '"') { if (c === '"') q = ""; else w += c; continue; }
+      if (c === "'" || c === '"') { q = c; continue; }
+      if (" \t\r\n".includes(c)) { if (w) { tokens.push(w); w = ""; } continue; }
+      w += c;
+    }
+    if (w) tokens.push(w);
+    let idx = 0;
+    while (idx < tokens.length && (VAR_DIR_SHELL_KEYWORDS.has(tokens[idx]) || VAR_DIR_ENV_ASSIGN_RE.test(tokens[idx]))) idx++;
+    while (idx < tokens.length) {
+      const b = baseName(tokens[idx].replaceAll("\\", "")).toLowerCase();
+      if (!VAR_DIR_SKIP_PREFIXES.has(b)) break;
+      idx++;
+      while (idx < tokens.length && (tokens[idx].startsWith("-") || VAR_DIR_ENV_ASSIGN_RE.test(tokens[idx]))) idx++;
+    }
+    if (idx >= tokens.length) continue;
+    const base = baseName(tokens[idx].replaceAll("\\", "")).toLowerCase();
+    if (VAR_DIR_PLANTING_TOOLS.has(base)) return false;
+    const sub = (tokens[idx + 1] || "").trim().toLowerCase();
+    if (base === "go" && (sub === "build" || sub === "test")) hasBuild = true;
+    else if ((base === "cargo" || base === "swift" || base === "zig") && sub === "build") hasBuild = true;
+    else if (["swiftc", "clang", "clang++", "gcc", "g++", "cc", "c++", "rustc"].includes(base)) hasBuild = true;
+    else if (base === "cmake" && tokens.slice(idx + 1).includes("--build")) hasBuild = true;
+  }
+  return hasBuild;
+}
+
 export function isSafeVarDirLiteralBinaryWord(raw, fullSrc) {
-  if (fullSrc && DOWNLOADER_RE.test(fullSrc)) return false;
+  if (!fullSrc || DOWNLOADER_RE.test(fullSrc) || !hasVerifiedVarDirBuildAndNoPlanting(fullSrc)) return false;
   let s = String(raw || "").trim();
   if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1);
   if (!s || /['"\\`*?[\] \t\r\n]/.test(s)) return false;

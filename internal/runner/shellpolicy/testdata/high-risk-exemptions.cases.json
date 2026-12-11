@@ -1033,5 +1033,71 @@
     "categories": ["env_secrets", "credential_egress"],
     "nonExemptable": false,
     "baselineModes": ["trusted"]
+  },
+  {
+    "name": "unresolved variable tail writing under .hoxi scratch stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["X=a; X=../hooks/evil.sh; echo pwn > .hoxi/tmp/$X"], "metadata": { "command": "X=a; X=../hooks/evil.sh; echo pwn > .hoxi/tmp/$X" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "cp into unresolved variable tail under .hoxi scratch stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["X=a; X=../../.git/hooks/pre-commit; cp evil.sh .hoxi/tmp/$X"], "metadata": { "command": "X=a; X=../../.git/hooks/pre-commit; cp evil.sh .hoxi/tmp/$X" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "double-quoted nested command substitution with glob binary stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo \"$( (true); /bin/r* -rf / )\""], "metadata": { "command": "echo \"$( (true); /bin/r* -rf / )\"" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "double-quoted backtick with glob binary stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["echo \"`echo ok; /bin/r* -rf /`\""], "metadata": { "command": "echo \"`echo ok; /bin/r* -rf /`\"" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "recursive traversal of bare .hoxi directory stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["find .hoxi -type f"], "metadata": { "command": "find .hoxi -type f" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "symlink planted binary inside variable directory stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["D=/tmp/b; X=1; X=su; Y=1; Y=do; ln -s \"/usr/bin/$X$Y\" \"$D/ok\"; \"$D/ok\" id"], "metadata": { "command": "D=/tmp/b; X=1; X=su; Y=1; Y=do; ln -s \"/usr/bin/$X$Y\" \"$D/ok\"; \"$D/ok\" id" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "read-only tool targeting ~otheruser path stays non-exemptable",
+    "request": { "permission": "tool", "patterns": ["read"], "metadata": { "tool": "read", "args": { "file_path": "~root/.env" } } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "single-segment dirname placeholder cannot neutralize dot-dot into protected .hoxi",
+    "request": { "permission": "bash", "patterns": ["echo pwn > .hoxi/tmp/$(dirname foo)/../approval-policy.json"], "metadata": { "command": "echo pwn > .hoxi/tmp/$(dirname foo)/../approval-policy.json" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "case pattern inside double-quoted command substitution cannot swallow protected write",
+    "request": { "permission": "bash", "patterns": ["echo \"$(case a in a) echo ok; cp evil.sh .hoxi/hooks/evil.sh ;; esac)\""], "metadata": { "command": "echo \"$(case a in a) echo ok; cp evil.sh .hoxi/hooks/evil.sh ;; esac)\"" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "case with command substitution word inside double-quoted substitution catches glob binary",
+    "request": { "permission": "bash", "patterns": ["echo \"$(case $(echo a) in a) echo ok; /bin/r* -rf / ;; esac)\""], "metadata": { "command": "echo \"$(case $(echo a) in a) echo ok; /bin/r* -rf / ;; esac)\"" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "node with non-default flags followed by keychain read surfaces system_credentials",
+    "request": { "permission": "bash", "patterns": ["node --max-old-space-size=4096 app.js && security find-generic-password -w"], "metadata": { "command": "node --max-old-space-size=4096 app.js && security find-generic-password -w" } },
+    "categories": ["system_credentials"],
+    "nonExemptable": false
   }
 ]

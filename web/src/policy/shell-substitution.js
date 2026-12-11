@@ -4,6 +4,7 @@
 // a placeholder argument and `$(cmd)` the $__hoxi_cmdsub__ variable, and cmd
 // is appended as its own line, so it is judged like any other command.
 import { maskCommandDataArguments, rewriteReadOnlyInlineSegment, unwrapLiteralShellSegment } from "./command-data-args.js";
+import { isSafeBenignDirnameCmd } from "./hoxi-path-risk.js";
 import {
   CD_SEGMENT_RE,
   DOLLAR_EXPAND_RE,
@@ -93,8 +94,9 @@ export function extractProcessSubstitutions(s) {
     } else if (c === "$" && s[i + 1] === "(") {
       const end = processSubstitutionEnd(s, i + 2);
       if (end < 0) return s; // `$((…))` arithmetic or nesting stays opaque
-      inner.push(s.slice(i + 2, end));
-      out += "$" + CMD_SUBST_VAR;
+      const sub = s.slice(i + 2, end);
+      inner.push(sub);
+      out += isSafeBenignDirnameCmd(sub) ? "_hoxi_dirname_" : "$" + CMD_SUBST_VAR;
       i = end;
       continue;
     } else if (quote === '"') {

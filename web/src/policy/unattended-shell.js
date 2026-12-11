@@ -142,7 +142,12 @@ class Parser {
       } else if (c === ")") {
         this.endWord();
         this.flush(false);
-        if (nested && this.depth === 0) return this.pending.length === 0 ? this.i : -1;
+        if (nested && this.depth === 0) {
+          if (this.out.segs.some((seg) => seg.words.some((w) => !w.dynamic && w.text === "case"))) {
+            return -1;
+          }
+          return this.pending.length === 0 ? this.i : -1;
+        }
         if (this.depth > 0) this.depth--;
         this.i++;
       } else if (c === "<" || c === ">") {

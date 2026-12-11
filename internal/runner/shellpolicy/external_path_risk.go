@@ -1,7 +1,6 @@
 package shellpolicy
 
 import (
-	"encoding/json"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -173,12 +172,9 @@ func externalDirectoryTargets(item map[string]interface{}) []string {
 	for _, f := range metadataFilePaths(meta) {
 		add(f)
 	}
-	if rawArgs := firstString(meta["args"]); strings.HasPrefix(strings.TrimSpace(rawArgs), "{") {
-		var parsed map[string]interface{}
-		if json.Unmarshal([]byte(rawArgs), &parsed) == nil {
-			if p := rawHookToolPath(parsed); p != "" {
-				add(p)
-			}
+	if parsed := parseToolArgs(meta["args"]); len(parsed) > 0 {
+		for _, p := range allHookToolPaths(parsed) {
+			add(p)
 		}
 	}
 	return out

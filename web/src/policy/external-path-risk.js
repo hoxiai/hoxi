@@ -2,6 +2,7 @@
 // and OpenCode tool wrappers. Mirrors internal/runner/external_path_risk.go and
 // the path predicates in internal/runner/approval_decision.go.
 import { unwrapCommandPrefixes } from "./command-wrappers.js";
+import { cleanPolicyPath } from "./policy-paths.js";
 import {
   PROTECTED_PATH_SEGMENTS,
   SENSITIVE_BASENAMES,
@@ -242,13 +243,15 @@ function isSensitiveExternalPathWith(rawPath, checkProtected) {
 
 export function isProtectedPath(rawPath) {
   if (typeof rawPath !== "string" || !rawPath.trim()) return false;
+  if (isGlobalHoxiHomePath(rawPath)) return true;
   const rawSlash = rawPath.trim().replaceAll("\\", "/").toLowerCase();
-  const slash = stripWorktreePrefix(rawSlash);
+  const cleaned = /[$`*]/.test(rawSlash) ? rawSlash : cleanPolicyPath(rawSlash);
+  const slash = stripWorktreePrefix(cleaned);
   if (!slash) return false;
-  if (slash.includes("/.hoxi/attachments/") || slash.startsWith(".hoxi/attachments/")) {
+  const hasSubstTraversal = rawSlash.includes("..") && (rawSlash.includes("$(") || rawSlash.includes("_dirname_") || rawSlash.includes("_hoxi_dirname_"));
+  if (!hasSubstTraversal && (slash.includes("/.hoxi/attachments/") || slash.startsWith(".hoxi/attachments/"))) {
     return false;
   }
-  if (isGlobalHoxiHomePath(rawPath)) return true;
   if (isProjectHoxiScratchPath(rawPath)) return false;
   if (
     slash === "hoxi.json" ||
@@ -562,10 +565,34 @@ export function hasProtectedHoxiShellWrite(command, splitCommandChain, shellWord
         }
       }
     }
+    if (isRecursiveBareHoxiTraversal(base, cmdWords.slice(1))) return true;
     if (!isWriteCmd) continue;
     for (let i = 1; i < cmdWords.length; i++) {
       if (isProtectedHoxiWriteCandidate(cmdWords[i])) return true;
     }
   }
   return false;
+}
+
+const HOXI_RECURSIVE_READ_CMDS = new Set(["find", "fd", "rg", "ripgrep", "ag", "ack", "tree", "du", "tar", "zip"]);
+function isRecursiveBareHoxiTraversal(base, args) {
+  let recursive = HOXI_RECURSIVE_READ_CMDS.has(base);
+  if (!recursive && (base === "grep" || base === "egrep" || base === "fgrep")) {
+    for (const a of args) {
+      if (a === "--") break;
+      if (a === "--recursive" || a === "--dereference-recursive" || (a.startsWith("-") && !a.startsWith("--") && /[rR]/.test(a.slice(1)))) {
+        recursive = true;
+        break;
+      }
+    }
+  } else if (!recursive && base === "ls") {
+    for (const a of args) {
+      if (a === "--") break;
+      if (a === "--recursive" || (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes("R"))) {
+        recursive = true;
+        break;
+      }
+    }
+  }
+  return recursive && args.some((a) => isProjectHoxiBareDir(a));
 }

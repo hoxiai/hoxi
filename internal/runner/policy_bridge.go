@@ -194,6 +194,7 @@ func permissionName(item map[string]interface{}) string { return shellpolicy.Per
 func preferencePathEqual(path, allowed string) bool {
 	return shellpolicy.PreferencePathEqual(path, allowed)
 }
+func isProjectHoxiBareDir(rawPath string) bool           { return shellpolicy.IsProjectHoxiBareDir(rawPath) }
 func rawHookToolPath(args map[string]interface{}) string { return shellpolicy.RawHookToolPath(args) }
 func allHookToolPaths(args map[string]interface{}) []string {
 	return shellpolicy.AllHookToolPaths(args)

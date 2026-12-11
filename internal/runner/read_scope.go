@@ -84,9 +84,19 @@ func allReadPathsSafeInRoots(baseDir string, readRoots []string, args map[string
 // the static prefix (and literal suffix, if wildcard-free) is resolved with
 // symlink evaluation against readRoots and the remaining suffix plus all other
 // selector keys are re-checked with hasRiskySearchSelector.
+func isRecursiveReadSearchTool(lowerTool string) bool {
+	switch lowerTool {
+	case "grep", "glob", "grep_search", "search_file_content", "find_by_name", "ripgrep", "rg", "find":
+		return true
+	default:
+		return false
+	}
+}
+
 func resolveReadToolScope(baseDir string, readRoots []string, lowerTool string, args map[string]interface{}) resolvedReadToolScope {
 	rawPaths := allHookToolPaths(args)
 	riskySelector := hasRiskySearchSelector(lowerTool, args)
+	recursiveSearch := isRecursiveReadSearchTool(lowerTool)
 
 	if len(rawPaths) > 0 {
 		rawTarget := rawHookToolPath(args)
@@ -98,6 +108,10 @@ func resolveReadToolScope(baseDir string, readRoots []string, lowerTool string, 
 		allSafe := true
 		for _, raw := range rawPaths {
 			resolved := resolveCanonicalReadPath(baseDir, raw)
+			if recursiveSearch && (isProjectHoxiBareDir(raw) || isProjectHoxiBareDir(resolved)) {
+				allSafe = false
+				break
+			}
 			if _, ok := isResolvedReadPathSafeInRoots(readRoots, raw, resolved); !ok {
 				allSafe = false
 				break
@@ -116,7 +130,7 @@ func resolveReadToolScope(baseDir string, readRoots []string, lowerTool string, 
 	if lowerTool == "glob" && riskySelector {
 		if prefix, suffix, checkedArgs, ok := extractScopedGlobArgs(args); ok {
 			resolvedPrefix := resolveCanonicalReadPath(baseDir, prefix)
-			if !hasRiskySearchSelector(lowerTool, checkedArgs) {
+			if !isProjectHoxiBareDir(prefix) && !isProjectHoxiBareDir(resolvedPrefix) && !hasRiskySearchSelector(lowerTool, checkedArgs) {
 				if matchedRoot, okRoot := isResolvedReadPathSafeInRoots(readRoots, prefix, resolvedPrefix); okRoot {
 					literalOK := true
 					if !strings.ContainsAny(suffix, "*?[]{}") {
@@ -241,7 +255,7 @@ func (s *Service) hookEditAutoApproved(
 			return false
 		}
 		r, ok := matchSessionRoot(writeRoots, resolved)
-		if !ok || isProtectedWorktreePath(r, resolved) || isSecretFilePath(resolved) || isSecretFilePath(raw) {
+		if !ok || isProtectedWorktreePath(r, resolved) || isSecretFilePath(resolved) || isSecretFilePath(raw) || !s.policyApprovesRootEdit(r, resolved) {
 			return false
 		}
 	}

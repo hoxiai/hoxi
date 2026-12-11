@@ -358,35 +358,68 @@ function isSafeHoxiScratchGlobSeg(seg) {
   if (/[\[\]]/.test(seg) && !isSafeDynamicRouteBracketSeg(seg.replaceAll("*", "x").replaceAll("?", "x"))) {
     return false;
   }
-  return !HOXI_SCRATCH_GLOB_BAD_SUBSTRS.some((bad) => seg.includes(bad));
+  const stripped = seg.replaceAll("[", "").replaceAll("]", "");
+  return !HOXI_SCRATCH_GLOB_BAD_SUBSTRS.some((bad) => seg.includes(bad) || stripped.includes(bad));
 }
 
-const HOXI_SCRATCH_DOLLAR_BAD_SUBSTRS = [
-  ".env", ".key", ".pem", ".p12", ".pfx", ".p8", ".git", ".ssh", ".claude", ".hoxi",
-  "hoxi.json", "hooks.json", "settings.json", "approval-policy",
-];
-
-function isSafeHoxiScratchDollarTailSeg(seg) {
-  if (!seg || seg.startsWith(".") || /[`\\]/.test(seg) || !seg.includes("$") || seg.includes("..")) {
+function isSafeBenignDirnameArg(raw) {
+  let arg = String(raw || "").trim();
+  if (arg.length >= 2 && ((arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith("'") && arg.endsWith("'")))) {
+    arg = arg.slice(1, -1);
+  }
+  if (!arg || arg.startsWith("/") || arg.startsWith("~") || arg.startsWith("-") || /[$`\\;|&<>()*?[\]{}"' \t\r\n]/.test(arg)) {
     return false;
   }
-  return !HOXI_SCRATCH_DOLLAR_BAD_SUBSTRS.some((bad) => seg.includes(bad));
+  for (const part of arg.replaceAll("\\", "/").split("/")) {
+    if (!part || part === "." || part === ".." || part.startsWith(".")) return false;
+    const lower = part.toLowerCase();
+    if (isHoxiDisallowedScratchSeg(lower, false) || isHoxiProtectedStateFilename(lower)) return false;
+  }
+  return true;
+}
+
+export function isSafeBenignDirnameCmd(inner) {
+  const m = /^(dirname|basename)[ \t]+(.+)$/.exec(String(inner || "").trim());
+  return Boolean(m && isSafeBenignDirnameArg(m[2]));
+}
+
+function replaceBenignScratchDirnameSub(rawPath) {
+  const s = String(rawPath || "");
+  if (!s.includes("$(")) return s;
+  let out = "";
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "$" && s[i + 1] === "(") {
+      const end = s.indexOf(")", i + 2);
+      if (end > i + 2 && isSafeBenignDirnameCmd(s.slice(i + 2, end))) {
+        out += "_dirname_";
+        i = end + 1;
+        continue;
+      }
+    }
+    out += s[i++];
+  }
+  return out;
 }
 
 function matchProjectHoxiScratch(rawPath, allowGlob, allowGitRead, allowDollarTail) {
-  if (allowDollarTail && referencesCredentialEnvVarLexical(String(rawPath || ""))) return false;
+  if (allowDollarTail) {
+    if (referencesCredentialEnvVarLexical(String(rawPath || ""))) return false;
+    rawPath = replaceBenignScratchDirnameSub(rawPath);
+  }
   const split = splitProjectDotDirPath(rawPath, ".hoxi", true);
   if (!split || split.suffix.length === 0) return false;
   const stack = [];
+  let sawDirnameSub = false;
   for (const seg of split.suffix) {
     if (!seg || seg === ".") return false;
     if (seg === "..") {
-      if (stack.length === 0) return false;
+      if (stack.length === 0 || sawDirnameSub) return false;
       const prev = stack[stack.length - 1];
-      if (/[*?[\]{}$`]/.test(prev)) return false;
+      if (prev === "_dirname_" || prev === "_hoxi_dirname_" || /[*?[\]{}$`]/.test(prev)) return false;
       stack.pop();
       continue;
     }
+    if (seg === "_dirname_" || seg === "_hoxi_dirname_") sawDirnameSub = true;
     if (stack.length === 0) {
       if (/[*?[\]{}$`]/.test(seg)) return false;
       if (HOXI_RESERVED_SUBDIRS.has(seg) || isHoxiProtectedStateFilename(seg) || isHoxiDisallowedScratchSeg(seg, false)) {
@@ -398,8 +431,7 @@ function matchProjectHoxiScratch(rawPath, allowGlob, allowGitRead, allowDollarTa
     if (/[*?[\]{}$`]/.test(seg)) {
       const okBracket = !/[*?{}$`]/.test(seg) && isSafeDynamicRouteBracketSeg(seg);
       const okGlob = allowGlob && isSafeHoxiScratchGlobSeg(seg);
-      const okDollar = allowDollarTail && isSafeHoxiScratchDollarTailSeg(seg);
-      if (!okBracket && !okGlob && !okDollar) return false;
+      if (!okBracket && !okGlob) return false;
     }
     if (isHoxiDisallowedScratchSeg(seg, allowGitRead)) return false;
     stack.push(seg);

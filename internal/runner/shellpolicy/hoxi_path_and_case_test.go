@@ -350,6 +350,30 @@ func TestRelaxedFalsePositiveSafeguardsAndBypasses(t *testing.T) {
 		"stage=\"$PWD/.hoxi/release-v1\"\nrm -rf \"$stage/$(echo /etc)\"",
 		// Scratch glob targeting .env via brace expansion
 		"ls -ld .hoxi/release-v1/{.env,saas}",
+		// Unresolved variable / command substitution tail bypassing .hoxi or .git write guard
+		"X=a; X=../hooks/evil.sh; echo pwn > .hoxi/tmp/$X",
+		"X=a; X=../../.git/hooks/pre-commit; cp evil.sh .hoxi/tmp/$X",
+		"echo pwn > .hoxi/tmp/$(echo ../hooks/evil.sh)",
+		"cp evil.sh .hoxi/tmp/$(dirname \"../hooks/a\")",
+		// Double-quoted nested command substitution / backtick quote-state escape
+		"echo \"$( (true); /bin/r* -rf / )\"",
+		"echo \"`echo ok; /bin/r* -rf /`\"",
+		// Recursive search/traversal of bare .hoxi directory
+		"find .hoxi -type f",
+		"rg -uuu \"\" .hoxi",
+		"grep -rn \"\" .hoxi",
+		"ls -R .hoxi",
+		// Symlink planting or unlisted executable inside var-dir
+		"D=/tmp/b; X=1; X=su; Y=1; Y=do; ln -s \"/usr/bin/$X$Y\" \"$D/ok\"; \"$D/ok\" id",
+		"D=/usr/bin; \"$D/pkexec\" id",
+		"D=/tmp/b; # go build\ncat /usr/bin/sudo > \"$D/ok\"; chmod +x \"$D/ok\"; \"$D/ok\" id",
+		// Single-segment dirname (evaluates to `.`, 0 depth) popping fake placeholder via `..`
+		"echo pwn > .hoxi/tmp/$(dirname foo)/../skills/evil/SKILL.md",
+		"echo pwn > .hoxi/tmp/$(dirname foo)/../approval-policy.json",
+		// Case patterns inside double-quoted command substitution hijacking subStack
+		"echo \"$(case a in a) echo ok; cp evil.sh .hoxi/hooks/evil.sh ;; esac)\"",
+		"echo \"$(case a in a) echo ok; find .hoxi -type f ;; esac)\"",
+		"echo \"$(case $(echo a) in a) echo ok; /bin/r* -rf / ;; esac)\"",
 	}
 	for _, cmd := range rejectedBash {
 		if approvalAutoApproves(bashReq(cmd), trusted, nil, checkout) {

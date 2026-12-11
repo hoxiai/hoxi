@@ -117,6 +117,7 @@ func IsSafeScriptOutput(rawTarget, base, worktree string) bool {
 func IsSecretFilePath(p string) bool            { return isSecretFilePath(p) }
 func IsSensitiveExternalPath(p string) bool     { return isSensitiveExternalPath(p) }
 func IsSensitiveExternalReadPath(p string) bool { return isSensitiveExternalReadPath(p) }
+func IsProjectHoxiBareDir(rawPath string) bool  { return isProjectHoxiBareDir(rawPath) }
 func IsTempPathArg(arg string) bool             { return isTempPathArg(arg) }
 func ItemMetadata(item map[string]interface{}) map[string]interface{} {
 	return itemMetadata(item)

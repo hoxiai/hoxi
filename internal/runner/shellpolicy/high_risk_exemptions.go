@@ -244,16 +244,18 @@ func classifyHighRiskRequest(item map[string]interface{}, worktree string) HighR
 			acc.nonExemptable = true
 			return acc.finish()
 		}
-		if rawPath := rawHookToolPath(args); strings.HasPrefix(rawPath, "~") && rawPath != "~" && !strings.HasPrefix(rawPath, "~/") {
-			acc.nonExemptable = true
-			return acc.finish()
-		}
 		var paths []string
 		for _, key := range []string{"filepath", "filePath", "path", "target"} {
 			paths = append(paths, stringList(meta[key])...)
 		}
 		paths = append(paths, metadataFilePaths(meta)...)
 		paths = append(paths, toolArgPaths(meta["args"])...)
+		for _, p := range paths {
+			if t := strings.TrimSpace(p); strings.HasPrefix(t, "~") && t != "~" && !strings.HasPrefix(t, "~/") && !strings.HasPrefix(t, "~\\") {
+				acc.nonExemptable = true
+				return acc.finish()
+			}
+		}
 		if len(paths) == 0 {
 			if req.destructive || req.externalDir {
 				acc.nonExemptable = true

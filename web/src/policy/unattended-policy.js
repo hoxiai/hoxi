@@ -117,8 +117,14 @@ export function unattendedDynamicCategory(command) {
 // Mirrors unattendedScriptCategory with a codeJudge in the Go context:
 // codeJudge(family, code) replaces the inline-code judge (auto mode's
 // read-only check in inline-script-readonly.js).
-export function unattendedScriptCategoryWith(command, codeJudge) {
-  return scriptCategory(String(command ?? ""), 0, { credRef: false, envDump: false, network: false, codeJudge });
+export function unattendedScriptCategoryWith(command, codeJudge, options = {}) {
+  return scriptCategory(String(command ?? ""), 0, {
+    credRef: false,
+    envDump: false,
+    network: false,
+    codeJudge,
+    allowAnyNodeFlags: Boolean(options?.allowAnyNodeFlags),
+  });
 }
 
 function scriptCategory(text, depth, ctx) {
@@ -375,6 +381,7 @@ function stdinScriptCategory(seg, judge) {
 }
 
 function interpreterFamily(base) {
+  if (base === "nodejs") return "node";
   const family = inlineScriptTool(base);
   if (family) return family;
   return EXTRA_INTERPRETERS.has(base) ? base : "";
@@ -483,7 +490,7 @@ function interpreterCategory(seg, family, args, ctx) {
     }
     if (t === "-" || isStdinPath(t)) break;
     if (t.startsWith("-")) {
-      if (ctx?.codeJudge && family === "node" && !["--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check"].includes(t)) return "dynamic";
+      if (ctx?.codeJudge && !ctx.allowAnyNodeFlags && family === "node" && !["--no-warnings", "--input-type=module", "--input-type=commonjs", "-c", "--check"].includes(t)) return "dynamic";
       options.push(t);
       if (INTERP_VALUE_FLAGS.has(t)) {
         if (i + 1 < args.length) options.push(args[i + 1].text);

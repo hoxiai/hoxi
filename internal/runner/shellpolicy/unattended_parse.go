@@ -194,6 +194,9 @@ func (p *uParser) run(nested bool) (int, bool) {
 			p.endWord()
 			p.flush(false)
 			if nested && p.depth == 0 {
+				if p.hasCaseKeyword() {
+					return 0, false
+				}
 				return p.i, len(p.pending) == 0
 			}
 			if p.depth > 0 {
@@ -215,6 +218,20 @@ func (p *uParser) run(nested bool) (int, bool) {
 	p.endWord()
 	p.flush(false)
 	return len(p.s), len(p.pending) == 0
+}
+
+func (p *uParser) hasCaseKeyword() bool {
+	for _, seg := range p.out.segs {
+		for _, w := range seg.words {
+			if w.dynamic {
+				continue
+			}
+			if w.text == "case" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *uParser) peek(off int) byte {

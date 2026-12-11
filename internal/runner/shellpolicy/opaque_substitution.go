@@ -43,7 +43,7 @@ func extractProcessSubstitutions(s string) string {
 				return s // `$((…))` arithmetic or nesting stays opaque
 			}
 			inner = append(inner, s[i+2:end])
-			out.WriteString("$" + cmdSubstVar)
+			out.WriteString(cmdSubstPlaceholder(s[i+2 : end]))
 			i = end
 			continue
 		case quote == '"':

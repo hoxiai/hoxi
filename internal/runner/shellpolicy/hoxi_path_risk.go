@@ -465,35 +465,83 @@ func isSafeHoxiScratchGlobSeg(seg string) bool {
 	if strings.ContainsAny(seg, "[]") && !isSafeDynamicRouteBracketSeg(strings.NewReplacer("*", "x", "?", "x").Replace(seg)) {
 		return false
 	}
+	stripped := strings.NewReplacer("[", "", "]", "").Replace(seg)
 	for _, bad := range []string{".env", ".key", ".pem", ".p12", ".pfx", ".p8", ".jks", ".keystore", ".kdbx", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "authorized_keys", "credentials", "hoxi.json", "hooks.json", "settings.json"} {
-		if strings.Contains(seg, bad) {
+		if strings.Contains(seg, bad) || strings.Contains(stripped, bad) {
 			return false
 		}
 	}
 	return true
 }
 
-func isSafeHoxiScratchDollarTailSeg(seg string) bool {
-	if seg == "" || strings.HasPrefix(seg, ".") || strings.ContainsAny(seg, "`\\") {
+func isSafeBenignDirnameArg(raw string) bool {
+	arg := strings.TrimSpace(raw)
+	if len(arg) >= 2 && ((arg[0] == '"' && arg[len(arg)-1] == '"') || (arg[0] == '\'' && arg[len(arg)-1] == '\'')) {
+		arg = arg[1 : len(arg)-1]
+	}
+	if arg == "" || strings.HasPrefix(arg, "/") || strings.HasPrefix(arg, "~") || strings.HasPrefix(arg, "-") ||
+		strings.ContainsAny(arg, "$`\\;|&<>()*?[]{}\"' \t\r\n") {
 		return false
 	}
-	if !strings.Contains(seg, "$") {
-		return false
-	}
-	if strings.Contains(seg, "..") {
-		return false
-	}
-	for _, bad := range []string{".env", ".key", ".pem", ".p12", ".pfx", ".p8", ".git", ".ssh", ".claude", ".hoxi", "hoxi.json", "hooks.json", "settings.json", "approval-policy"} {
-		if strings.Contains(seg, bad) {
+	for _, part := range strings.Split(strings.ReplaceAll(arg, "\\", "/"), "/") {
+		if part == "" || part == "." || part == ".." || strings.HasPrefix(part, ".") {
+			return false
+		}
+		lower := strings.ToLower(part)
+		if isHoxiDisallowedScratchSeg(lower, false) || isHoxiProtectedStateFilename(lower) {
 			return false
 		}
 	}
 	return true
+}
+
+func cmdSubstPlaceholder(sub string) string {
+	if isSafeBenignDirnameCmd(sub) {
+		return "_hoxi_dirname_"
+	}
+	return "$" + cmdSubstVar
+}
+
+func isSafeBenignDirnameCmd(inner string) bool {
+	trimmed := strings.TrimSpace(inner)
+	sp := strings.IndexAny(trimmed, " \t")
+	if sp <= 0 {
+		return false
+	}
+	fn := trimmed[:sp]
+	return (fn == "dirname" || fn == "basename") && isSafeBenignDirnameArg(trimmed[sp+1:])
+}
+
+// replaceBenignScratchDirnameSub replaces verified `$(dirname <literal>)` and
+// `$(basename <literal>)` substitutions (after literal variable expansion) with
+// a benign placeholder segment so unresolved `$X` or arbitrary `$(...)` never
+// bypass `.hoxi/` write protection.
+func replaceBenignScratchDirnameSub(rawPath string) string {
+	if !strings.Contains(rawPath, "$(") {
+		return rawPath
+	}
+	var out strings.Builder
+	for i := 0; i < len(rawPath); {
+		if rawPath[i] == '$' && i+1 < len(rawPath) && rawPath[i+1] == '(' {
+			end := strings.IndexByte(rawPath[i+2:], ')')
+			if end > 0 && isSafeBenignDirnameCmd(rawPath[i+2:i+2+end]) {
+				out.WriteString("_dirname_")
+				i = i + 2 + end + 1
+				continue
+			}
+		}
+		out.WriteByte(rawPath[i])
+		i++
+	}
+	return out.String()
 }
 
 func matchProjectHoxiScratch(rawPath string, allowGlob, allowGitRead, allowDollarTail bool) bool {
-	if allowDollarTail && referencesCredentialEnvVar(rawPath) {
-		return false
+	if allowDollarTail {
+		if referencesCredentialEnvVar(rawPath) {
+			return false
+		}
+		rawPath = replaceBenignScratchDirnameSub(rawPath)
 	}
 	_, suffix, ok := splitProjectDotDirPath(rawPath, ".hoxi", true)
 	if !ok || len(suffix) == 0 {
@@ -502,20 +550,24 @@ func matchProjectHoxiScratch(rawPath string, allowGlob, allowGitRead, allowDolla
 	// Resolve safe internal `..` within the project .hoxi/ directory without
 	// ever escaping above .hoxi/ or bouncing through reserved/protected entries.
 	stack := make([]string, 0, len(suffix))
+	sawDirnameSub := false
 	for _, seg := range suffix {
 		if seg == "" || seg == "." {
 			return false
 		}
 		if seg == ".." {
-			if len(stack) == 0 {
+			if len(stack) == 0 || sawDirnameSub {
 				return false
 			}
 			prev := stack[len(stack)-1]
-			if strings.ContainsAny(prev, "*?[]{}$`") {
+			if prev == "_dirname_" || prev == "_hoxi_dirname_" || strings.ContainsAny(prev, "*?[]{}$`") {
 				return false
 			}
 			stack = stack[:len(stack)-1]
 			continue
+		}
+		if seg == "_dirname_" || seg == "_hoxi_dirname_" {
+			sawDirnameSub = true
 		}
 		if len(stack) == 0 {
 			if strings.ContainsAny(seg, "*?[]{}$`") {
@@ -531,7 +583,6 @@ func matchProjectHoxiScratch(rawPath string, allowGlob, allowGitRead, allowDolla
 			switch {
 			case !strings.ContainsAny(seg, "*?{}$`") && isSafeDynamicRouteBracketSeg(seg):
 			case allowGlob && isSafeHoxiScratchGlobSeg(seg):
-			case allowDollarTail && isSafeHoxiScratchDollarTailSeg(seg):
 			default:
 				return false
 			}
@@ -632,85 +683,4 @@ func isProjectClaudeConfigReadPath(rawPath string) bool {
 		return projectClaudeSafeReadFiles[suffix[0]]
 	}
 	return projectClaudeSafeDocSubdirs[suffix[0]]
-}
-
-func isProtectedHoxiWriteCandidate(target string) bool {
-	if !strings.Contains(strings.ToLower(target), ".hoxi") {
-		return false
-	}
-	return isProtectedRelPath(target) && !isProjectHoxiScratchConstPath(target)
-}
-
-func extractAttachedOutRedirectTarget(word string) (string, bool) {
-	idx := strings.IndexByte(word, '>')
-	if idx == -1 {
-		return "", false
-	}
-	i := idx + 1
-	if i < len(word) && word[i] == '>' {
-		i++
-	}
-	if i >= len(word) || word[i] == '&' {
-		return "", false
-	}
-	return word[i:], true
-}
-
-// hasProtectedHoxiShellWrite detects shell output redirections and file-write
-// tools targeting protected .hoxi paths (including internal `..` traversals
-// such as `.hoxi/smoke/../memory/project.md`) while keeping verified project
-// scratch paths exempt.
-func hasProtectedHoxiShellWrite(command string) bool {
-	if !strings.Contains(strings.ToLower(command), ".hoxi") {
-		return false
-	}
-	for _, seg := range splitCommandChain(command) {
-		words := stripShellKeywords(shellWords(seg))
-		for i := 0; i < len(words); i++ {
-			w := words[i]
-			if (redirectWordRe.MatchString(w) || strings.HasSuffix(w, ">")) && i+1 < len(words) {
-				if isProtectedHoxiWriteCandidate(words[i+1]) {
-					return true
-				}
-				i++
-				continue
-			}
-			if target, ok := extractAttachedOutRedirectTarget(w); ok && isProtectedHoxiWriteCandidate(target) {
-				return true
-			}
-		}
-		for len(words) > 0 && envVarAssignmentWordRe.MatchString(words[0]) {
-			words = words[1:]
-		}
-		words, lookup, ok := unwrapCommandPrefixes(words)
-		if !ok || lookup || len(words) == 0 {
-			continue
-		}
-		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(words[0], "\\", ""))))
-		isWriteCmd := false
-		switch base {
-		case "cp", "mv", "install", "ln", "rsync", "tee":
-			isWriteCmd = true
-		case "sed":
-			for _, a := range words[1:] {
-				if a == "--" {
-					break
-				}
-				if a == "--in-place" || strings.HasPrefix(a, "--in-place=") ||
-					(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a[1:], "i")) {
-					isWriteCmd = true
-					break
-				}
-			}
-		}
-		if !isWriteCmd {
-			continue
-		}
-		for _, a := range words[1:] {
-			if isProtectedHoxiWriteCandidate(a) {
-				return true
-			}
-		}
-	}
-	return false
 }

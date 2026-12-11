@@ -167,12 +167,16 @@ func stripWorktreePrefix(slash string) string {
 }
 
 func isProtectedRelPath(rel string) bool {
+	if isGlobalHoxiHomePath(rel) {
+		return true
+	}
 	rawSlash := strings.ToLower(filepath.ToSlash(filepath.Clean(rel)))
 	slash := stripWorktreePrefix(rawSlash)
 	if slash == "." || slash == "" {
 		return false
 	}
-	if isRoutineAttachmentSubpath(slash) || isProjectHoxiScratchPath(rel) {
+	hasSubstTraversal := strings.Contains(rel, "..") && (strings.Contains(rel, "$(") || strings.Contains(rel, "_dirname_") || strings.Contains(rel, "_hoxi_dirname_"))
+	if (!hasSubstTraversal && isRoutineAttachmentSubpath(slash)) || isProjectHoxiScratchPath(rel) {
 		return false
 	}
 	if slash == "hoxi.json" || strings.HasSuffix(slash, "/hoxi.json") ||

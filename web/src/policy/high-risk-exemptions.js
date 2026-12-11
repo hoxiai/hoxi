@@ -602,7 +602,7 @@ function classifyDynamicCommand(acc, cmd) {
   if (hasNetwork && (acc.cats.has("env_secrets") || acc.cats.has("system_credentials"))) {
     acc.cats.add("credential_egress");
   }
-  const cat = unattendedScriptCategoryWith(text, () => "");
+  const cat = unattendedScriptCategoryWith(text, () => "", { allowAnyNodeFlags: true });
   if (cat === "egress") acc.cats.add("credential_egress");
   else if (cat === "privilege") acc.cats.add("privilege_system");
 }
@@ -729,6 +729,10 @@ export function classifyHighRiskRequest(input, options = {}) {
       ...(Array.isArray(meta.files) ? meta.files.flatMap((f) => [f?.filePath || f?.filepath || f?.file || f?.path || "", f?.movePath || ""]) : []),
       ...extractToolArgPaths(meta.args),
     ].filter((p) => typeof p === "string" && p.trim());
+    if (paths.some((p) => { const t = p.trim(); return t.startsWith("~") && t !== "~" && !t.startsWith("~/") && !t.startsWith("~\\"); })) {
+      acc.nonExemptable = true;
+      return finish(acc);
+    }
     if (paths.length === 0) {
       if (meta.destructive === true || meta.externalDirectory === true) acc.nonExemptable = true;
       return finish(acc);

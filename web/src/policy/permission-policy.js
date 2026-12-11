@@ -5,6 +5,7 @@
 // port: internal/runner/shellpolicy/testdata/permission-policy.cases.json covers commands and
 // internal/runner/shellpolicy/testdata/permission-request.cases.json covers whole requests.
 import { isSafeKillProbeArgs } from "./script-interpreter.js";
+import { splitShellCommandWithPipes } from "./trusted-case-split.js";
 import { setLiteralJudge } from "./shell-constants.js";
 import { destructiveScanForms } from "./shell-substitution.js";
 import { hasProtectedGitOutput } from "./git-output.js";
@@ -324,76 +325,7 @@ export function splitCommandChain(command) {
 }
 
 export function splitCommandChainWithPipes(command) {
-  const s = stripOpenCodeStopMarkerText(command);
-  const segments = [];
-  const pipedIn = [];
-  let cur = "";
-  let quote = "";
-  let lastPipe = false;
-  const flush = (nextPipe = false) => {
-    const seg = cur.replace(TRAILING_PAREN_RE, "").trim();
-    if (seg) {
-      segments.push(seg);
-      pipedIn.push(lastPipe);
-    }
-    cur = "";
-    lastPipe = nextPipe;
-  };
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    const next = i + 1 < s.length ? s[i + 1] : "";
-    if (quote === "'") {
-      if (c === "'") quote = "";
-      cur += c;
-      continue;
-    }
-    if (c === "\\" && i + 1 < s.length) {
-      cur += c + next;
-      i++;
-      continue;
-    }
-    if (quote === '"') {
-      if (c === '"') {
-        quote = "";
-        cur += c;
-      } else if (c === "$" && next === "(") {
-        flush(false);
-        i++;
-      } else if (c === "`") {
-        flush(false);
-      } else {
-        cur += c;
-      }
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      quote = c;
-      cur += c;
-    } else if ((c === "&" && next === "&") || (c === "|" && next === "|") || (c === "$" && next === "(")) {
-      flush(false);
-      i++;
-    } else if (c === "|" && next === "&") {
-      flush(true);
-      i++;
-    } else if (c === "|") {
-      flush(true);
-    } else if (c === "\n") {
-      const trimmed = cur.trim();
-      if (lastPipe && (!trimmed || trimmed.startsWith("#"))) {
-        cur = "";
-      } else {
-        flush(false);
-      }
-    } else if (c === ";" || c === "`") {
-      flush(false);
-    } else if (c === "&" && (i === 0 || s[i - 1] !== ">") && next !== ">") {
-      flush(false);
-    } else {
-      cur += c;
-    }
-  }
-  flush(false);
-  return { segments, pipedIn };
+  return splitShellCommandWithPipes(stripOpenCodeStopMarkerText(command));
 }
 
 export function stripNullRedirects(words) {
@@ -675,7 +607,7 @@ function isMutatingHoxiData(input) {
     try { argsObj = JSON.parse(meta.args); } catch {}
   }
   const act = String(meta.action || argsObj?.action || "").trim().toLowerCase();
-  if (act === "list") return false;
+  if (act === "list" || act === "test") return false;
   if (act === "http_request") {
     const method = String(meta.method || argsObj?.method || "").trim().toUpperCase();
     return method !== "" && method !== "GET" && method !== "HEAD" && method !== "OPTIONS";

@@ -276,16 +276,66 @@ func splitCommandChainWithPipes(command string) ([]string, []bool) {
 	var cur strings.Builder
 	var quote byte
 	lastPipe := false
+	type caseFrame struct {
+		state    int
+		subDepth int
+	}
+	type subFrame struct {
+		kind       byte
+		parenDepth int
+		fromDQ     bool
+	}
+	var caseStack []caseFrame
+	var subStack []subFrame
+	topCase := func() int {
+		if len(caseStack) == 0 || caseStack[len(caseStack)-1].subDepth != len(subStack) {
+			return caseStateNone
+		}
+		return caseStack[len(caseStack)-1].state
+	}
+	setTopCase := func(st int) {
+		if len(caseStack) > 0 && caseStack[len(caseStack)-1].subDepth == len(subStack) {
+			caseStack[len(caseStack)-1].state = st
+		}
+	}
+	popCase := func() {
+		if len(caseStack) > 0 && caseStack[len(caseStack)-1].subDepth == len(subStack) {
+			caseStack = caseStack[:len(caseStack)-1]
+		}
+	}
 	flush := func(nextPipe bool) {
 		seg := strings.TrimSpace(trailingParenRe.ReplaceAllString(cur.String(), ""))
+		cur.Reset()
+		if seg == "esac" && topCase() != caseStateNone {
+			popCase()
+			lastPipe = nextPipe
+			return
+		}
 		if seg != "" {
 			segments = append(segments, seg)
 			pipedIn = append(pipedIn, lastPipe)
 		}
-		cur.Reset()
 		lastPipe = nextPipe
 	}
 	s := stripOpenCodeStopMarkerText(command)
+	readBareWord := func(start int) (string, int, bool) {
+		j := start
+		for j < len(s) {
+			c := s[j]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' {
+				break
+			}
+			if c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`' {
+				return "", start, false
+			}
+			j++
+		}
+		if j == start {
+			return "", start, false
+		}
+		return s[start:j], j, true
+	}
+	atSegStart := true
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		next := byte(0)
@@ -312,40 +362,206 @@ func splitCommandChainWithPipes(command string) ([]string, []bool) {
 				cur.WriteByte(c)
 			case c == '$' && next == '(':
 				flush(false)
+				quote = 0
+				subStack = append(subStack, subFrame{kind: '(', parenDepth: 1, fromDQ: true})
+				atSegStart = true
 				i++
 			case c == '`':
 				flush(false)
+				quote = 0
+				subStack = append(subStack, subFrame{kind: '`', fromDQ: true})
+				atSegStart = true
 			default:
 				cur.WriteByte(c)
 			}
 			continue
 		}
+		st := topCase()
+		if st == caseStateExpectWord {
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				continue
+			}
+			setTopCase(caseStateScanWord)
+			atSegStart = false
+			i--
+			continue
+		}
+		if st == caseStateScanWord && (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';') {
+			cur.Reset()
+			setTopCase(caseStateExpectIn)
+			continue
+		}
+		if st == caseStateExpectIn {
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';' {
+				continue
+			}
+			if w, nextIdx, ok := readBareWord(i); ok && w == "in" {
+				setTopCase(caseStateInPattern)
+				cur.Reset()
+				atSegStart = true
+				i = nextIdx - 1
+				continue
+			}
+			popCase()
+			cur.WriteByte(c)
+			atSegStart = false
+			continue
+		}
+		if st == caseStateInPattern {
+			if strings.TrimSpace(cur.String()) == "" {
+				if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';' {
+					continue
+				}
+				if w, nextIdx, ok := readBareWord(i); ok && w == "esac" {
+					popCase()
+					atSegStart = true
+					i = nextIdx - 1
+					continue
+				}
+			}
+			switch {
+			case c == '\'' || c == '"':
+				quote = c
+				cur.WriteByte(c)
+			case c == '`':
+				flush(false)
+				subStack = append(subStack, subFrame{kind: '`'})
+				atSegStart = true
+			case c == '$' && next == '(':
+				flush(false)
+				subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
+				atSegStart = true
+				i++
+			case c == ')':
+				cur.Reset()
+				setTopCase(caseStateInBody)
+				atSegStart = true
+			case c == ';' && next == ';':
+				cur.Reset()
+				i++
+			default:
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if atSegStart && (c == ' ' || c == '\t' || c == '\r') {
+			cur.WriteByte(c)
+			continue
+		}
+		if atSegStart && st != caseStateScanWord {
+			if w, nextIdx, ok := readBareWord(i); ok {
+				if w == "case" {
+					cur.Reset()
+					caseStack = append(caseStack, caseFrame{state: caseStateExpectWord, subDepth: len(subStack)})
+					i = nextIdx - 1
+					continue
+				}
+				if w == "esac" && st == caseStateInBody {
+					cur.Reset()
+					popCase()
+					i = nextIdx - 1
+					continue
+				}
+				if caseLeadingIntroKeywords[w] {
+					cur.WriteString(w)
+					i = nextIdx - 1
+					continue
+				}
+			}
+			if c != '\n' && c != ';' {
+				atSegStart = false
+			}
+		}
 		switch {
 		case c == '\'' || c == '"':
 			quote = c
 			cur.WriteByte(c)
-		case c == '&' && next == '&', c == '|' && next == '|', c == '$' && next == '(':
+		case st == caseStateInBody && c == ';' && next == ';':
 			flush(false)
+			i++
+			if i+1 < len(s) && s[i+1] == '&' {
+				i++
+			}
+			setTopCase(caseStateInPattern)
+			atSegStart = true
+		case st == caseStateInBody && c == ';' && next == '&':
+			flush(false)
+			i++
+			setTopCase(caseStateInPattern)
+			atSegStart = true
+		case c == '$' && next == '(':
+			flush(false)
+			subStack = append(subStack, subFrame{kind: '(', parenDepth: 1})
+			atSegStart = true
+			i++
+		case c == '(':
+			if len(subStack) > 0 && subStack[len(subStack)-1].kind == '(' {
+				subStack[len(subStack)-1].parenDepth++
+			}
+			cur.WriteByte(c)
+		case c == ')':
+			if len(subStack) > 0 && subStack[len(subStack)-1].kind == '(' {
+				top := &subStack[len(subStack)-1]
+				top.parenDepth--
+				if top.parenDepth == 0 {
+					fromDQ := top.fromDQ
+					subStack = subStack[:len(subStack)-1]
+					flush(false)
+					if fromDQ {
+						quote = '"'
+					}
+					atSegStart = !fromDQ
+					continue
+				}
+			}
+			cur.WriteByte(c)
+		case c == '&' && next == '&', c == '|' && next == '|':
+			flush(false)
+			atSegStart = true
 			i++
 		case c == '|' && next == '&':
 			flush(true)
+			atSegStart = true
 			i++
 		case c == '|':
 			flush(true)
+			atSegStart = true
 		case c == '\n':
 			if trimmed := strings.TrimSpace(cur.String()); lastPipe && (trimmed == "" || strings.HasPrefix(trimmed, "#")) {
 				cur.Reset()
 			} else {
 				flush(false)
 			}
-		case c == ';', c == '`':
+			atSegStart = true
+		case c == '`':
+			if len(subStack) > 0 && subStack[len(subStack)-1].kind == '`' {
+				fromDQ := subStack[len(subStack)-1].fromDQ
+				subStack = subStack[:len(subStack)-1]
+				flush(false)
+				if fromDQ {
+					quote = '"'
+				}
+				atSegStart = !fromDQ
+				continue
+			}
 			flush(false)
+			subStack = append(subStack, subFrame{kind: '`'})
+			atSegStart = true
+		case c == ';':
+			flush(false)
+			atSegStart = true
 		case c == '&' && (i == 0 || s[i-1] != '>') && next != '>':
 			flush(false)
+			atSegStart = true
 		default:
 			cur.WriteByte(c)
 		}
 	}
-	flush(false)
+	if topCase() != caseStateInPattern {
+		flush(false)
+	} else if rem := strings.TrimSpace(cur.String()); rem != "" && rem != "esac" {
+		segments = append(segments, rem)
+		pipedIn = append(pipedIn, lastPipe)
+	}
 	return segments, pipedIn
 }
