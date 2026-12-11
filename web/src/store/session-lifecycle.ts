@@ -186,21 +186,25 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
   }
 }
 
+export function clearLocalArchivedSessionFlag(sessionID?: string | null): void {
+  const sid = (sessionID || "").trim();
+  if (!sid || !workspace.archivedSessionIDs.includes(sid)) return;
+  const nextArchived = workspace.archivedSessionIDs.filter((id) => id !== sid);
+  setWorkspace("archivedSessionIDs", nextArchived);
+  persistArchivedSessionIDs(nextArchived);
+}
+
 export async function unarchiveSession(sessionID: string, directory?: string): Promise<void> {
   const existing = workspace.sessions.find((s) => s.id === sessionID);
   const targetDir =
     directory || existing?.directory || sessionDirectory(sessionID) || workspace.rootDir || undefined;
 
-  if (workspace.archivedSessionIDs.includes(sessionID)) {
-    const nextArchived = workspace.archivedSessionIDs.filter((id) => id !== sessionID);
-    setWorkspace("archivedSessionIDs", nextArchived);
-    persistArchivedSessionIDs(nextArchived);
-  }
+  clearLocalArchivedSessionFlag(sessionID);
 
   setWorkspace(
     produce((state) => {
       const idxEntry = state.sessionIndex[sessionID];
-      if (idxEntry?.archived) delete idxEntry.archived;
+      if (idxEntry) idxEntry.archived = false;
       const target = state.sessions.find((s) => s.id === sessionID);
       if (target?.time) {
         delete target.time.archived;

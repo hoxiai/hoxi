@@ -38,7 +38,7 @@ import {
   type AgentEngineMode,
 } from "./session-query";
 import { refreshWorktreeStatus } from "./session-diffs";
-import { indexSession } from "./session-index";
+import { indexSession, notifySessionDirectoryConfirmed } from "./session-index";
 import { surfaceMode } from "./layout";
 import { isWorkSurfacePath, normalizeFolderPath } from "./workspace-folders";
 
@@ -77,6 +77,7 @@ async function prepareWorktree(sessionID: string, directory: string): Promise<vo
       throw new Error(t("timeline.worktreeIsolationUnavailable"));
     }
     setWorkspace("worktreeBySession", sessionID, meta);
+    notifySessionDirectoryConfirmed(sessionID);
   });
 }
 

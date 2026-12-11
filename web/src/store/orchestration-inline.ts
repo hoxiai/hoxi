@@ -39,6 +39,8 @@ import { indexedSession, registerSessionIndexListener } from "./session-index";
 import {
   clearSessionLiveStreamedMessages,
   consumeLiveStreamedAssistantMessage,
+  hasAnyLiveStreamedAssistantMessages,
+  hasLiveStreamedAssistantMessagesForSession,
   isLiveAssistantTurnCompletedNormally,
   isLiveAssistantTurnSettledAbnormally,
   isLiveStreamedAssistantMessage,
@@ -702,15 +704,21 @@ export function autoStartLiveTurnConvoyPlans(
 }
 
 registerSessionIndexListener((sessionIDs) => {
+  if (pausedAutoStartSessions.size === 0 && !hasAnyLiveStreamedAssistantMessages()) {
+    return;
+  }
   for (const rawID of sessionIDs) {
     const sid = (rawID || "").trim();
     if (!sid) continue;
+    const isPaused = pausedAutoStartSessions.has(sid);
+    const hasLive = hasLiveStreamedAssistantMessagesForSession(sid);
+    if (!isPaused && !hasLive) continue;
     if (isSessionIDArchived(sid) || isSessionDeleted(sid)) {
       pausedAutoStartSessions.delete(sid);
       clearSessionLiveStreamedMessages(sid);
       continue;
     }
-    if (!pausedAutoStartSessions.has(sid)) continue;
+    if (!isPaused) continue;
     if (!resolveInlineConvoyDirectory(sid)) continue;
     pausedAutoStartSessions.delete(sid);
     autoStartLiveTurnConvoyPlans(sid);

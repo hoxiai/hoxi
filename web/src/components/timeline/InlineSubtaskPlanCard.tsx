@@ -8,7 +8,8 @@ import {
   autoStartLiveTurnConvoyPlans, buildConvoyCompletionSummaryPrompt,
   buildConvoyConflictResolutionPrompt, cancelConvoyPlan, canDelegateSubagentsInSession,
   clearBoundInlineConvoyPlan, clearBoundInlineConvoyPlanIfMatches, clearInlineConvoyCreateError,
-  clearInlineConvoyValidationError, computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
+  clearInlineConvoyValidationError, clearManualConfirmForInlineCard,
+  computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
   dismissSessionSpawnedConvoyPlan, ensureFullSessionHistory, errorMessageOf,
   evictCachedConvoyPlan, fetchConvoyPlan, findUnresolvedInlineDraftParseError,
   getBoundInlineConvoyPlanID, getCachedConvoyPlan, getInlineConvoyCreateError,
@@ -246,24 +247,32 @@ export default function InlineSubtaskPlanCard(props: {
     }
   });
 
-  // Poll live status while tasks are running or backend finalization is pending
+  // Poll live status sequentially while tasks are running or backend finalization is pending
   createEffect(() => {
     const key = cardKey();
     const current = plan();
     if (!key || !current || isConvoyPlanSettled(current)) return;
     const activeID = current.id;
     const ownerSessionID = sessionID();
-    let disposed = false;
-    const timer = setInterval(() => {
-      fetchConvoyPlan(activeID)
+    let pollDisposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleNext = () => {
+      if (!pollDisposed) timer = setTimeout(pollOnce, 1500);
+    };
+    const pollOnce = () => {
+      timer = undefined;
+      if (pollDisposed) return;
+      let clearedOn404 = false;
+      void fetchConvoyPlan(activeID)
         .then((next) => {
-          if (disposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== next.id) return;
+          if (pollDisposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== next.id) return;
           setPlanForKey(key, next);
           recordSessionConvoyPlan(ownerSessionID, next);
         })
         .catch((err) => {
           if (httpErrorStatus(err) !== 404) return;
-          if (disposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== activeID) return;
+          if (pollDisposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== activeID) return;
+          clearedOn404 = true;
           evictCachedConvoyPlan(activeID);
           if (ownerSessionID) dismissSessionSpawnedConvoyPlan(ownerSessionID, activeID);
           clearBoundInlineConvoyPlanIfMatches(key, activeID);
@@ -274,11 +283,15 @@ export default function InlineSubtaskPlanCard(props: {
             setRestoreState("unbound");
             setRestoreError(null);
           });
+        })
+        .finally(() => {
+          if (!pollDisposed && !clearedOn404) scheduleNext();
         });
-    }, 1500);
+    };
+    scheduleNext();
     onCleanup(() => {
-      disposed = true;
-      clearInterval(timer);
+      pollDisposed = true;
+      if (timer !== undefined) clearTimeout(timer);
     });
   });
 
@@ -414,6 +427,7 @@ export default function InlineSubtaskPlanCard(props: {
     setError(null);
     if (key) {
       clearInlineConvoyValidationError(key);
+      clearManualConfirmForInlineCard(key);
       rememberAutoStartedInlineKey(key);
       updateInlineSubtaskCardDraft(key, p, (prev) =>
         prev.editing ? { ...prev, editing: false } : prev

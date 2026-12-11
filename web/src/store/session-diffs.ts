@@ -5,6 +5,7 @@ import { unwrap } from "solid-js/store";
 import { hoxiAPI, isRunnerSessionID, type WorktreeMeta, type WorktreeRepoStatus } from "../services/api";
 import type { SnapshotFileDiff } from "../services/sse-types";
 import { hasOlderSessionHistory } from "./session-history";
+import { notifySessionDirectoryConfirmed } from "./session-index";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { normalizeFolderPath, secondaryWorkspaceDirs } from "./workspace-folders";
 import { type MessageTurn, setWorkspace, workspace } from "./workspace-state";
@@ -427,6 +428,9 @@ export function setWorktreeMetaIfChanged(key: string, next: WorktreeMeta): void 
     return;
   }
   setWorkspace("worktreeBySession", key, next);
+  if (key !== "__root__" && next.directory?.trim()) {
+    notifySessionDirectoryConfirmed(key);
+  }
 }
 
 const SESSION_EDITING_TOOLS = new Set([

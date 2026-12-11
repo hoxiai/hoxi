@@ -44,7 +44,7 @@ export function isSessionIDArchived(sessionID?: string | null): boolean {
   if (!sid) return false;
   if (workspace.archivedSessionIDs.includes(sid)) return true;
   const indexed = indexedSession(sid);
-  if (indexed?.archived) return true;
+  if (indexed?.archived !== undefined) return indexed.archived;
   const cached = findCachedSessionByID(sid);
   return Boolean(cached?.time?.archived && cached.time.archived > 0);
 }
@@ -91,6 +91,7 @@ export function isSessionDeleted(id: string): boolean {
 
 const MAX_LIVE_STREAMED_MESSAGES = 256;
 const liveStreamedAssistantMessages = new Set<string>();
+const liveStreamedCountBySession = new Map<string, number>();
 const [liveStreamedVersion, setLiveStreamedVersion] = createSignal(0);
 const NORMAL_TERMINAL_ASSISTANT_FINISH = new Set(["stop", "end_turn"]);
 const INTERMEDIATE_ASSISTANT_FINISH = new Set([
@@ -100,6 +101,21 @@ const INTERMEDIATE_ASSISTANT_FINISH = new Set([
   "tool_calls",
   "tool_use",
 ]);
+
+function adjustLiveStreamedSessionCount(sid: string, delta: number): void {
+  const next = (liveStreamedCountBySession.get(sid) ?? 0) + delta;
+  if (next > 0) liveStreamedCountBySession.set(sid, next);
+  else liveStreamedCountBySession.delete(sid);
+}
+
+export function hasAnyLiveStreamedAssistantMessages(): boolean {
+  return liveStreamedAssistantMessages.size > 0;
+}
+
+export function hasLiveStreamedAssistantMessagesForSession(sessionID?: string | null): boolean {
+  const sid = (sessionID || "").trim();
+  return Boolean(sid && (liveStreamedCountBySession.get(sid) ?? 0) > 0);
+}
 
 export function markLiveStreamedAssistantMessage(
   sessionID?: string | null,
@@ -112,9 +128,14 @@ export function markLiveStreamedAssistantMessage(
   const key = `${sid}\0${mid}`;
   if (liveStreamedAssistantMessages.has(key)) return;
   liveStreamedAssistantMessages.add(key);
+  adjustLiveStreamedSessionCount(sid, 1);
   if (liveStreamedAssistantMessages.size > MAX_LIVE_STREAMED_MESSAGES) {
     const oldest = liveStreamedAssistantMessages.values().next().value;
-    if (oldest !== undefined) liveStreamedAssistantMessages.delete(oldest);
+    if (oldest !== undefined) {
+      liveStreamedAssistantMessages.delete(oldest);
+      const sep = oldest.indexOf("\0");
+      if (sep > 0) adjustLiveStreamedSessionCount(oldest.slice(0, sep), -1);
+    }
   }
   setLiveStreamedVersion((v) => v + 1);
 }
@@ -154,6 +175,7 @@ export function consumeLiveStreamedAssistantMessage(
   const mid = (messageID || "").trim();
   if (!sid || !mid) return;
   if (liveStreamedAssistantMessages.delete(`${sid}\0${mid}`)) {
+    adjustLiveStreamedSessionCount(sid, -1);
     setLiveStreamedVersion((v) => v + 1);
   }
 }
@@ -260,6 +282,7 @@ export function isLiveAssistantTurnSettledAbnormally(
 export function clearSessionLiveStreamedMessages(sessionID?: string | null): void {
   const sid = (sessionID || "").trim();
   if (!sid) return;
+  if (!liveStreamedCountBySession.has(sid)) return;
   const prefix = `${sid}\0`;
   let changed = false;
   for (const key of Array.from(liveStreamedAssistantMessages)) {
@@ -268,6 +291,7 @@ export function clearSessionLiveStreamedMessages(sessionID?: string | null): voi
       changed = true;
     }
   }
+  liveStreamedCountBySession.delete(sid);
   if (changed) setLiveStreamedVersion((v) => v + 1);
 }
 

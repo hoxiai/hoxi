@@ -26,6 +26,7 @@ import {
   markPermissionResolved,
   clearActiveTurnTelemetry,
   clearAutoFailoverPending,
+  clearLocalArchivedSessionFlag,
   clearSessionPendingApprovals,
   clearSessionPendingSteer,
   clearTurnDispatchState,
@@ -364,6 +365,8 @@ function DesktopApp() {
               if (updID && isArchived) {
                 revokePausedInlineConvoyAutoStart(updID);
                 clearSessionLiveStreamedMessages(updID);
+              } else if (updID && info?.time) {
+                clearLocalArchivedSessionFlag(updID);
               }
               indexSessionFromEvent(info, directory);
               replaceSessionFromEvent(info, directory);

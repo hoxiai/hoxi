@@ -1,4 +1,5 @@
 import { produce } from "solid-js/store";
+import { findCachedSessionByID } from "./session-index";
 import {
   DEFAULT_AGENT_KEY,
   OFFICIAL_PROVIDER_ID,
@@ -14,6 +15,23 @@ import {
 
 
 const pendingHistoryPatches = new Map<string, Partial<SessionAIConfig>>();
+const MAX_DEFAULT_RESTORED_MODEL_SESSIONS = 512;
+const defaultRestoredModelSessions = new Set<string>();
+
+function markDefaultRestoredModelSession(sessionID: string): void {
+  defaultRestoredModelSessions.delete(sessionID);
+  defaultRestoredModelSessions.add(sessionID);
+  while (defaultRestoredModelSessions.size > MAX_DEFAULT_RESTORED_MODEL_SESSIONS) {
+    const oldest = defaultRestoredModelSessions.values().next().value;
+    if (oldest === undefined) break;
+    defaultRestoredModelSessions.delete(oldest);
+  }
+}
+
+export function isSessionModelInheritedFromDefault(sessionID?: string | null): boolean {
+  const sid = (sessionID || "").trim();
+  return Boolean(sid && defaultRestoredModelSessions.has(sid));
+}
 
 export function persistSessionAI(): void {
   writeStorageJSON(SESSION_AI_KEY, workspace.aiBySession);
@@ -25,6 +43,7 @@ export function sessionAIConfig(sessionID: string | null = workspace.activeSessi
 
 export function initializeSessionAI(sessionID: string, config = workspace.defaultAI): void {
   if (workspace.aiBySession[sessionID]) return;
+  defaultRestoredModelSessions.delete(sessionID);
   setWorkspace("aiBySession", sessionID, {
     ...config,
     model: config.model ? { ...config.model } : null,
@@ -35,26 +54,53 @@ export function initializeSessionAI(sessionID: string, config = workspace.defaul
 
 export function restoreSessionAI(sessionID: string, turns: MessageTurn[]): void {
   const pending = pendingHistoryPatches.get(sessionID);
-  if (workspace.aiBySession[sessionID] && !pending) return;
-  const session = workspace.sessions.find((s) => s.id === sessionID);
+  const existing = workspace.aiBySession[sessionID];
+  const session = findCachedSessionByID(sessionID);
   const latest = [...turns].reverse();
-  const model = latest.find((turn) => turn.info.providerID && turn.info.modelID)?.info;
-  const fallbackModel =
-    session?.providerID && session?.modelID
-      ? { providerID: session.providerID, modelID: session.modelID }
-      : workspace.defaultAI.model;
+  const model = latest.find(
+    (turn) => turn.info.providerID?.trim() && turn.info.modelID?.trim()
+  )?.info;
+  const explicitModel = model
+    ? { providerID: model.providerID!.trim(), modelID: model.modelID!.trim() }
+    : session?.providerID?.trim() && session?.modelID?.trim()
+      ? { providerID: session.providerID.trim(), modelID: session.modelID.trim() }
+      : null;
+  if (existing && !pending) {
+    if (defaultRestoredModelSessions.has(sessionID) && explicitModel) {
+      defaultRestoredModelSessions.delete(sessionID);
+      setWorkspace("aiBySession", sessionID, "model", explicitModel);
+      persistSessionAI();
+    }
+    return;
+  }
   const agent = latest.find((turn) => turn.info.agent)?.info.agent;
+  const userSelectedModel = Boolean(pending && "model" in pending);
+  const inheritedDefault = !userSelectedModel && !explicitModel;
   const config: SessionAIConfig = {
     ...workspace.defaultAI,
-    model: model ? { providerID: model.providerID!, modelID: model.modelID! } : fallbackModel,
+    model: explicitModel ?? workspace.defaultAI.model,
     agent: agent || workspace.defaultAI.agent,
     ...pending,
   };
   if (pending) {
     pendingHistoryPatches.delete(sessionID);
+    if (inheritedDefault) markDefaultRestoredModelSession(sessionID);
+    else defaultRestoredModelSessions.delete(sessionID);
     setWorkspace("aiBySession", sessionID, config);
     persistSessionAI();
-  } else initializeSessionAI(sessionID, config);
+  } else {
+    setWorkspace("aiBySession", sessionID, {
+      ...config,
+      model: config.model ? { ...config.model } : null,
+      ...(config.orchestratorOverride ? { orchestratorOverride: { ...config.orchestratorOverride } } : {}),
+    });
+    if (inheritedDefault) {
+      markDefaultRestoredModelSession(sessionID);
+    } else {
+      defaultRestoredModelSessions.delete(sessionID);
+      persistSessionAI();
+    }
+  }
 }
 
 export function updateSessionAI(patch: Partial<SessionAIConfig>, sessionID = workspace.activeSessionID): void {
@@ -64,6 +110,9 @@ export function updateSessionAI(patch: Partial<SessionAIConfig>, sessionID = wor
       pendingHistoryPatches.set(sessionID, { ...pendingHistoryPatches.get(sessionID), ...patch });
     }
     initializeSessionAI(sessionID);
+    if ("model" in patch) {
+      defaultRestoredModelSessions.delete(sessionID);
+    }
     setWorkspace("aiBySession", sessionID, patch);
     persistSessionAI();
   } else {
@@ -108,6 +157,7 @@ export function setActiveAgent(agent: string, sessionID = workspace.activeSessio
 export function forgetPendingSessionAI(sessionID: string): void {
   if (!sessionID) return;
   pendingHistoryPatches.delete(sessionID);
+  defaultRestoredModelSessions.delete(sessionID);
 }
 
 const OPENAI_FAST_MODEL_RE = /(?:^|[/-])(?:gpt-(?:4o|5|6|7)|o[34](?:$|[.-])|codex)/i;

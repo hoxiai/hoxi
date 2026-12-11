@@ -38,22 +38,37 @@ function notifySessionIndexListeners(sessionIDs: readonly string[]): void {
   }
 }
 
+export function notifySessionDirectoryConfirmed(sessionID?: string | null): void {
+  const sid = (sessionID || "").trim();
+  if (!sid || sid === "__root__") return;
+  notifySessionIndexListeners([sid]);
+}
+
 function entryFrom(info: SessionInfo, previous?: SessionIndexEntry): SessionIndexEntry | null {
   const directory = (info.directory || "").trim() || previous?.directory;
   const projectID = (info.projectID || "").trim() || previous?.projectID;
   const parentID = info.parentID ?? previous?.parentID;
   const imported = previous?.imported || isImportedSessionTitle(info.title) ? true : undefined;
-  const archived =
-    info.time?.archived && info.time.archived > 0
+  const incomingUpdated = info.time?.updated || info.time?.created || 0;
+  const isStaleArchiveSnapshot = Boolean(
+    previous &&
+    previous.archived !== undefined &&
+    previous.updated > 0 &&
+    incomingUpdated > 0 &&
+    incomingUpdated < previous.updated
+  );
+  const archived = isStaleArchiveSnapshot
+    ? previous!.archived
+    : info.time?.archived && info.time.archived > 0
       ? true
       : info.time
-        ? undefined
+        ? false
         : previous?.archived;
   const surface = info.surface ?? previous?.surface;
   const managed = info.managed ?? previous?.managed;
   const runtime = info.runtime ?? previous?.runtime;
-  const updated = info.time?.updated || info.time?.created || previous?.updated || 0;
-  if (!directory && !projectID && !parentID && !imported && !archived && !surface && managed === undefined && !runtime) return null;
+  const updated = Math.max(incomingUpdated, previous?.updated || 0);
+  if (!directory && !projectID && !parentID && !imported && archived === undefined && !surface && managed === undefined && !runtime) return null;
   return { directory: directory || undefined, projectID: projectID || undefined, parentID, imported, archived, surface, managed, runtime, updated };
 }
 

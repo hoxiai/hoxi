@@ -86,7 +86,6 @@ function rememberEvictedLiveDraft(victimKey: string): void {
 function setBoundedDraftEntry(key: string, value: InlineSubtaskCardDraft): void {
   inlineDraftByKey.delete(key);
   inlineDraftByKey.set(key, value);
-  manualConfirmRequiredKeys.delete(key);
   while (inlineDraftByKey.size > MAX_TRACKED_INLINE_DRAFTS) {
     // Prefer evicting historical / non-live drafts so pending live autoStart
     // cards retain user choices (autoMerge=false, edits, open editing).
@@ -124,9 +123,14 @@ export function requiresManualConfirmForInlineCard(
   const clean = cardKey.trim();
   if (!clean) return false;
   if (manualConfirmRequiredKeys.has(clean)) return true;
-  if (inlineDraftByKey.has(clean)) return false;
   const sid = (sessionID || "").trim() || parseCardKeySessionAndMessage(clean)?.sid || "";
   return Boolean(sid && evictedLiveDraftSessions.has(sid));
+}
+
+export function clearManualConfirmForInlineCard(cardKey: string): void {
+  const clean = cardKey.trim();
+  if (!clean) return;
+  manualConfirmRequiredKeys.delete(clean);
 }
 
 export function parsedSubtaskPlanToEditableTasks(

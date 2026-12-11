@@ -1,5 +1,6 @@
 // web/src/store/orchestration.ts
 import { createSignal } from "solid-js";
+import { httpErrorStatus } from "../services/http";
 import {
   cancelConvoyPlan as apiCancelConvoyPlan,
   createConvoyPlan as apiCreateConvoyPlan,
@@ -29,6 +30,7 @@ import {
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
+import { isSessionModelInheritedFromDefault } from "./session-ai";
 import { findCachedSessionByID } from "./session-index";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
 import { workspace, type SelectedModel } from "./workspace-state";
@@ -63,12 +65,32 @@ const [spawnedPlansBySession, setSpawnedPlansBySession] = createSignal<
   Record<string, ConvoyPlan[]>
 >({});
 const MAX_CACHED_CONVOY_PLANS = 100;
+const MAX_TRACKED_CONVOY_CACHE_VERSIONS = 256;
 const [convoyPlansByID, setConvoyPlansByID] = createSignal<Record<string, ConvoyPlan>>({});
 const orchestrationRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let convoyPlanCacheVersionSeq = 0;
+const convoyPlanCacheVersionByID = new Map<string, number>();
 
-function cacheConvoyPlan(plan: ConvoyPlan): void {
+function bumpConvoyPlanCacheVersion(planID: string): number {
+  const next = ++convoyPlanCacheVersionSeq;
+  convoyPlanCacheVersionByID.delete(planID);
+  convoyPlanCacheVersionByID.set(planID, next);
+  while (convoyPlanCacheVersionByID.size > MAX_TRACKED_CONVOY_CACHE_VERSIONS) {
+    const oldest = convoyPlanCacheVersionByID.keys().next().value;
+    if (oldest === undefined) break;
+    convoyPlanCacheVersionByID.delete(oldest);
+  }
+  return next;
+}
+
+function cacheConvoyPlan(plan: ConvoyPlan, expectedVersion?: number): boolean {
   const id = (plan?.id || "").trim();
-  if (!id) return;
+  if (!id) return false;
+  if (expectedVersion !== undefined) {
+    if (convoyPlanCacheVersionByID.get(id) !== expectedVersion) return false;
+  } else {
+    bumpConvoyPlanCacheVersion(id);
+  }
   setConvoyPlansByID((prev) => {
     const next = { ...prev, [id]: plan };
     const keys = Object.keys(next);
@@ -79,6 +101,7 @@ function cacheConvoyPlan(plan: ConvoyPlan): void {
     }
     return next;
   });
+  return true;
 }
 
 export function getCachedConvoyPlan(planID: string | null | undefined): ConvoyPlan | undefined {
@@ -90,6 +113,7 @@ export function getCachedConvoyPlan(planID: string | null | undefined): ConvoyPl
 export function evictCachedConvoyPlan(planID: string | null | undefined): void {
   const id = (planID || "").trim();
   if (!id) return;
+  bumpConvoyPlanCacheVersion(id);
   setConvoyPlansByID((prev) => {
     if (!(id in prev)) return prev;
     const next = { ...prev };
@@ -118,14 +142,19 @@ export function handleOrchestrationUpdatedEvent(payload?: {
   if (existingTimer !== undefined) clearTimeout(existingTimer);
   const timer = setTimeout(() => {
     orchestrationRefreshTimers.delete(id);
+    const ver = bumpConvoyPlanCacheVersion(id);
     void apiFetchConvoyPlan(id)
       .then((plan) => {
         const owner = (plan.parentSessionID || payload?.parentSessionID || "").trim();
         if (owner && isSessionDeleted(owner)) return;
-        cacheConvoyPlan(plan);
+        if (!cacheConvoyPlan(plan, ver)) return;
         if (owner) recordSessionConvoyPlan(owner, plan);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (httpErrorStatus(err) === 404 && convoyPlanCacheVersionByID.get(id) === ver) {
+          evictCachedConvoyPlan(id);
+        }
+      });
   }, 150);
   orchestrationRefreshTimers.set(id, timer);
 }
@@ -408,8 +437,12 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
 }
 
 function resolveExplicitSessionModel(sid: string): SelectedModel | null {
-  const configured = workspace.aiBySession[sid]?.model;
-  if (configured) return configured;
+  if (!isSessionModelInheritedFromDefault(sid)) {
+    const configured = workspace.aiBySession[sid]?.model;
+    const cfgProvider = (configured?.providerID || "").trim();
+    const cfgModel = (configured?.modelID || "").trim();
+    if (cfgProvider && cfgModel) return { providerID: cfgProvider, modelID: cfgModel };
+  }
 
   const turns = workspace.messagesBySession[sid];
   if (turns && turns.length > 0) {
@@ -417,14 +450,14 @@ function resolveExplicitSessionModel(sid: string): SelectedModel | null {
       const info = turns[i]?.info;
       const providerID = (info?.providerID || "").trim();
       const modelID = (info?.modelID || "").trim();
-      if (providerID || modelID) return { providerID, modelID };
+      if (providerID && modelID) return { providerID, modelID };
     }
   }
 
   const cached = findCachedSessionByID(sid);
   const cachedProvider = (cached?.providerID || "").trim();
   const cachedModel = (cached?.modelID || "").trim();
-  if (cachedProvider || cachedModel) {
+  if (cachedProvider && cachedModel) {
     return { providerID: cachedProvider, modelID: cachedModel };
   }
   return null;
@@ -437,9 +470,9 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
   const explicitSid = (sessionID || "").trim();
   const activeSid = (workspace.activeSessionID || "").trim();
   const sid = explicitSid || activeSid;
-  // Never borrow the foreground session's selectedModel for a background session
-  // whose own model isn't cached yet; omitting providerID/model lets the backend
-  // inherit the parent session's persisted model configuration cleanly.
+  // Never borrow the foreground session's selectedModel or a history-restored
+  // defaultAI fallback for a background session; require a complete provider+model
+  // pair, otherwise omit both so the backend inherits the parent session cleanly.
   const raw = explicitSid
     ? resolveExplicitSessionModel(explicitSid) ||
       (explicitSid === activeSid ? workspace.defaultAI.model : null)
@@ -451,10 +484,10 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
       ? resolveAutoModelTarget(raw, { advance: false, sessionID: sid || undefined })
       : raw;
   if (!resolved || isAutoModel(resolved) || isOrchestratorModel(resolved)) return {};
-  return {
-    ...(resolved.providerID ? { providerID: resolved.providerID } : {}),
-    ...(resolved.modelID ? { model: resolved.modelID } : {}),
-  };
+  const providerID = (resolved.providerID || "").trim();
+  const modelID = (resolved.modelID || "").trim();
+  if (!providerID || !modelID) return {};
+  return { providerID, model: modelID };
 }
 
 export function parseSubtasksCommand(text: string): SubtasksCommand | null {
@@ -638,9 +671,18 @@ export function fetchConvoyPlansForSession(sessionID: string): Promise<ConvoyPla
 }
 
 export async function fetchConvoyPlan(planID: string): Promise<ConvoyPlan> {
-  const plan = await apiFetchConvoyPlan(planID);
-  cacheConvoyPlan(plan);
-  return plan;
+  const id = (planID || "").trim();
+  const ver = id ? bumpConvoyPlanCacheVersion(id) : undefined;
+  try {
+    const plan = await apiFetchConvoyPlan(planID);
+    cacheConvoyPlan(plan, ver);
+    return plan;
+  } catch (err) {
+    if (id && httpErrorStatus(err) === 404 && convoyPlanCacheVersionByID.get(id) === ver) {
+      evictCachedConvoyPlan(id);
+    }
+    throw err;
+  }
 }
 
 export async function cancelConvoyPlan(planID: string): Promise<ConvoyPlan> {
