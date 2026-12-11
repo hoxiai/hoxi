@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.15](docs/release-notes/v0.7.15.md) — 2026-12-11
+
+- **Parallel Tasks & Worktree Delivery**: Improved inline task-group recovery, launch validation, event ordering, and archive/restore. Worktree delivery handles nested repositories and submodules more reliably and rejects empty deliveries.
+- **Project Collaboration**: Added live task updates and pending counts, in-portal questions, and stronger recovery after reconnect or restart. Hoxi Remote adds web projects to the workbench.
+- **Session & Runtime Reliability**: Improved default model resolution, replay of tool notices, approval scoping, and cleanup of native runtime processes. Kept session and subagent state consistent across switches and reconnects.
+
 ## [v0.7.14](docs/release-notes/v0.7.14.md) — 2026-12-07
 
 - **Windows Auto-Updates & CDN Mirrors**: Restored Windows in-app `.zip` self-updates for unsigned official releases (backed by HTTPS, SHA-256, PE architecture, and `--version` verification while preserving strict Authenticode publisher pinning on signed installs) and enabled automatic CDN mirror sync to `cdn.hoxi.dev`. Windows `v0.7.9`–`v0.7.13` users should install `v0.7.14` manually once to re-enable in-app updates.
