@@ -308,6 +308,9 @@ func TestNormalizePlanValidatesTaskScopePaths(t *testing.T) {
 	if len(req.Tasks[0].TargetPaths) != 1 || req.Tasks[0].TargetPaths[0] != "client/lib/main.dart" {
 		t.Fatalf("task targetPaths = %v", req.Tasks[0].TargetPaths)
 	}
+	if req.Tasks[1].Directory != "modules/editor" {
+		t.Fatalf("absolute task directory was not relativized: got %q, want modules/editor", req.Tasks[1].Directory)
+	}
 
 	invalidCases := []struct {
 		name string
@@ -316,6 +319,7 @@ func TestNormalizePlanValidatesTaskScopePaths(t *testing.T) {
 		{"relative directory escape", TaskSpec{ID: "a", Directory: "../outside", Prompt: "x"}},
 		{"relative targetPath escape", TaskSpec{ID: "a", TargetPaths: []string{"../../etc/passwd"}, Prompt: "x"}},
 		{"absolute outside plan directory", TaskSpec{ID: "a", Directory: "/other/repo", Prompt: "x"}},
+		{"absolute sibling prefix outside plan directory", TaskSpec{ID: "a", TargetPaths: []string{"/repo-other/README.md"}, Prompt: "x"}},
 		{"empty targetPath entry", TaskSpec{ID: "a", TargetPaths: []string{"   "}, Prompt: "x"}},
 	}
 	for _, tc := range invalidCases {
@@ -327,6 +331,68 @@ func TestNormalizePlanValidatesTaskScopePaths(t *testing.T) {
 				t.Fatalf("expected invalid task scope %+v to be rejected", tc.task)
 			}
 		})
+	}
+}
+
+func TestIsolatedPlanRelativizesAbsoluteTargetPathsInTaskPrompt(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	docsDir := filepath.Join(repo, "docs")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docFile := filepath.Join(docsDir, "guide.md")
+	if err := os.WriteFile(docFile, []byte("# Guide\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "repo-alias")
+	if err := os.Symlink(repo, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := newFakeSessions(true)
+	svc := NewService(sessions)
+	plan, err := svc.Create(PlanRequest{
+		Directory: repo,
+		Tasks: []TaskSpec{
+			{
+				ID:          "docs",
+				Directory:   filepath.Join(alias, "docs"),
+				TargetPaths: []string{docFile, filepath.Join(alias, "docs", "new-file.md"), "docs/guide.md"},
+				Prompt:      "Update the documentation",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if !plan.Isolated {
+		t.Fatal("expected plan to remain isolated")
+	}
+	if plan.Tasks[0].Directory != "docs" {
+		t.Fatalf("plan task directory = %q, want docs", plan.Tasks[0].Directory)
+	}
+	if len(plan.Tasks[0].TargetPaths) != 2 ||
+		plan.Tasks[0].TargetPaths[0] != "docs/guide.md" ||
+		plan.Tasks[0].TargetPaths[1] != "docs/new-file.md" {
+		t.Fatalf("plan task targetPaths = %v, want [docs/guide.md docs/new-file.md]", plan.Tasks[0].TargetPaths)
+	}
+
+	done := waitTerminal(t, svc, plan.ID)
+	if done.Status != StatusSucceeded {
+		t.Fatalf("expected plan to succeed, got %+v", done)
+	}
+	sessions.mu.Lock()
+	prompt := sessions.prompts[done.Tasks[0].SessionID]
+	sessions.mu.Unlock()
+	if !strings.Contains(prompt, "Target directory: `docs`.") {
+		t.Fatalf("expected relative target directory in prompt, got: %q", prompt)
+	}
+	if !strings.Contains(prompt, "Target paths: docs/guide.md, docs/new-file.md.") {
+		t.Fatalf("expected relative target paths in prompt, got: %q", prompt)
+	}
+	if strings.Contains(prompt, repo) || strings.Contains(prompt, alias) {
+		t.Fatalf("isolated task prompt must not contain main workspace absolute path: %q", prompt)
 	}
 }
 

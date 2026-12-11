@@ -314,7 +314,13 @@ export async function submitSessionPrompt(
         subtasksCommand.prompt,
         targetSessionID ?? workspace.activeSessionID,
         options?.directory,
-        options?.subagent
+        options?.subagent,
+        {
+          ...(subtasksCommand.directory ? { directory: subtasksCommand.directory } : {}),
+          ...(subtasksCommand.targetPaths?.length
+            ? { targetPaths: subtasksCommand.targetPaths }
+            : {}),
+        }
       );
       return "";
     }

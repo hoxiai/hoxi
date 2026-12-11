@@ -348,7 +348,26 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 	if err != nil || strings.TrimSpace(base) == "" {
 		return fmt.Errorf("resolve apply base: %v", err)
 	}
-	diffPatch, err := runGitRaw(meta.Directory, "diff", "--binary", "--no-renames", strings.TrimSpace(base)+"..HEAD")
+	baseRef := strings.TrimSpace(base)
+	touchedPaths, skippedSubmodules, err := planWorktreePatchPaths(m.rootDir, meta.Directory, baseRef)
+	if err != nil {
+		return fmt.Errorf("list worktree patch paths: %w", err)
+	}
+	if len(touchedPaths) == 0 {
+		if requireChanges {
+			return ErrNoWorktreeChanges
+		}
+		return nil
+	}
+
+	diffArgs := []string{"diff", "--binary", "--no-renames", baseRef + "..HEAD"}
+	if len(skippedSubmodules) > 0 {
+		diffArgs = append(diffArgs, "--", ".")
+		for _, sub := range skippedSubmodules {
+			diffArgs = append(diffArgs, ":(exclude,literal)"+sub)
+		}
+	}
+	diffPatch, err := runGitRaw(meta.Directory, diffArgs...)
 	if err != nil {
 		return fmt.Errorf("generate worktree patch: %w", err)
 	}
@@ -359,11 +378,6 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 		return nil
 	}
 
-	changedNames, err := runGitRaw(meta.Directory, "diff", "--name-only", "--no-renames", "-z", strings.TrimSpace(base)+"..HEAD")
-	if err != nil {
-		return fmt.Errorf("list worktree patch paths: %w", err)
-	}
-	touchedPaths := strings.Split(changedNames, "\x00")
 	tx, err := beginWorkingTreeTransaction(m.rootDir, touchedPaths)
 	if err != nil {
 		return fmt.Errorf("prepare patch rollback: %w", err)
@@ -398,4 +412,64 @@ func (m *worktreeManager) apply(sessionID, mode, message string, expected *merge
 		}
 	}
 	return nil
+}
+
+// planWorktreePatchPaths inspects raw diff metadata for baseRef..HEAD in srcDir
+// and filters out gitlink (160000 submodule) entries whose target index already
+// matches the source commit (or where both sides already removed the submodule).
+// Git's `apply --3way` cannot 3-way merge gitlinks and fails with a false
+// conflict when target and source already point to the same submodule commit.
+func planWorktreePatchPaths(dstRoot, srcDir, baseRef string) (touched []string, skippedSubmodules []string, err error) {
+	rawDiff, err := runGitRaw(srcDir, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", baseRef+"..HEAD")
+	if err != nil {
+		return nil, nil, err
+	}
+	if rawDiff == "" {
+		return nil, nil, nil
+	}
+	records := strings.Split(rawDiff, "\x00")
+	for i := 0; i+1 < len(records); i += 2 {
+		metaLine := strings.TrimPrefix(records[i], ":")
+		relPath := records[i+1]
+		if metaLine == "" || relPath == "" {
+			continue
+		}
+		fields := strings.Fields(metaLine)
+		if len(fields) < 5 {
+			touched = append(touched, relPath)
+			continue
+		}
+		oldMode, newMode, newSHA := fields[0], fields[1], fields[3]
+		if (oldMode == "160000" || oldMode == "000000") && newMode == "160000" {
+			matched, idxErr := targetIndexHasExactGitlink(dstRoot, relPath, newSHA)
+			if idxErr != nil {
+				return nil, nil, idxErr
+			}
+			if matched {
+				skippedSubmodules = append(skippedSubmodules, relPath)
+				continue
+			}
+		} else if oldMode == "160000" && newMode == "000000" {
+			stageEntry, idxErr := readGitIndexStageEntry(dstRoot, relPath)
+			if idxErr != nil {
+				return nil, nil, idxErr
+			}
+			if stageEntry == "" {
+				if _, statErr := os.Lstat(filepath.Join(dstRoot, filepath.FromSlash(relPath))); os.IsNotExist(statErr) {
+					skippedSubmodules = append(skippedSubmodules, relPath)
+					continue
+				}
+			}
+		}
+		touched = append(touched, relPath)
+	}
+	return touched, skippedSubmodules, nil
+}
+
+func targetIndexHasExactGitlink(repoRoot, rel, wantSHA string) (bool, error) {
+	out, err := readGitIndexStageEntry(repoRoot, rel)
+	if err != nil {
+		return false, err
+	}
+	return out == fmt.Sprintf("160000 %s 0\t%s\x00", wantSHA, rel), nil
 }

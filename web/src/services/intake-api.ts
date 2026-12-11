@@ -66,6 +66,7 @@ export interface IntakeTaskItem {
   error?: string;
   createdAt: number;
   updatedAt: number;
+  revision?: number;
   approvedAt?: number;
   completedAt?: number;
 }

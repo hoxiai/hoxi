@@ -11,12 +11,12 @@ import {
   bindInlineConvoyPlan, buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt,
   cancelConvoyPlan, canDelegateSubagentsInSession, clearBoundInlineConvoyPlan,
   computeSubtaskPlanCardKey, createConvoyPlan, errorMessageOf, fetchConvoyPlan,
-  getBoundInlineConvoyPlanID, getCachedConvoyPlan, isConvoyPlanSettled, isConvoyPlanTerminal,
-  isSessionBusy, isSubtaskRowExpanded, listSessionDelegatableSubagents, mergeConvoyPlan,
-  parseSubtaskPlanBlock, recordSessionConvoyPlan, resolveConvoyModelForSession, retryConvoyPlan,
-  selectSession, sessionDirectory, setSubtaskRowsExpanded, sortConvoyTasksForMonitor,
-  submitSessionPrompt, summarizeConvoyPlanCounts, workspace,
-  type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState,
+  formatConvoyTargetPaths, getBoundInlineConvoyPlanID, getCachedConvoyPlan, isConvoyPlanSettled,
+  isConvoyPlanTerminal, isSessionBusy, isSubtaskRowExpanded, listSessionDelegatableSubagents,
+  mergeConvoyPlan, parseConvoyTargetPaths, parseSubtaskPlanBlock, recordSessionConvoyPlan,
+  resolveConvoyModelForSession, retryConvoyPlan, selectSession, sessionDirectory,
+  setSubtaskRowsExpanded, sortConvoyTasksForMonitor, submitSessionPrompt, summarizeConvoyPlanCounts,
+  workspace, type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState,
 } from "../../store/workspace";
 import {
   CollapsibleSubtaskGroup, ConvoyFinalizeBadge, ConvoyNoticeBanner, convoyStatusColor,
@@ -28,6 +28,7 @@ const LARGE_PLAN_THRESHOLD = 5;
 
 export default function InlineSubtaskPlanCard(props: {
   code: string;
+  blockScopeKey?: string;
   ref?: (el: HTMLElement) => void;
 }) {
   const parsed = createMemo(() => parseSubtaskPlanBlock(props.code));
@@ -38,7 +39,7 @@ export default function InlineSubtaskPlanCard(props: {
 
   const cardKey = createMemo(() => {
     const p = parsed();
-    return p ? computeSubtaskPlanCardKey(p, sessionID()) : "";
+    return p ? computeSubtaskPlanCardKey(p, sessionID(), props.blockScopeKey) : "";
   });
 
   const [editing, setEditing] = createSignal(false);
@@ -70,7 +71,10 @@ export default function InlineSubtaskPlanCard(props: {
     const p = parsed();
     if (!p) return;
     const sig = `${p.title}::${p.concurrency}::${p.tasks
-      .map((item) => `${item.id}:${item.agent ?? ""}:${item.title ?? ""}:${item.prompt}`)
+      .map(
+        (item) =>
+          `${item.id}:${item.agent ?? ""}:${item.title ?? ""}:${item.directory ?? ""}:${(item.targetPaths ?? []).join(",")}:${(item.dependsOn ?? []).join(",")}:${item.prompt}`
+      )
       .join("|")}`;
     if (sig === initializedSig) return;
     initializedSig = sig;
@@ -83,8 +87,8 @@ export default function InlineSubtaskPlanCard(props: {
         prompt: item.prompt,
         agent: item.agent ?? "",
         depends: (item.dependsOn ?? []).join(", "),
-        ...(item.directory ? { directory: item.directory } : {}),
-        ...(item.targetPaths?.length ? { targetPaths: item.targetPaths } : {}),
+        directory: item.directory ?? "",
+        targetPaths: formatConvoyTargetPaths(item.targetPaths),
       }))
     );
   });
@@ -155,7 +159,7 @@ export default function InlineSubtaskPlanCard(props: {
   const addTask = () => {
     setTasks((current) => [
       ...current,
-      { id: `task-${current.length + 1}`, title: "", prompt: "", agent: "", depends: "" },
+      { id: `task-${current.length + 1}`, title: "", prompt: "", agent: "", depends: "", directory: "", targetPaths: "" },
     ]);
   };
 
@@ -177,13 +181,15 @@ export default function InlineSubtaskPlanCard(props: {
         .split(",")
         .map((d) => d.trim())
         .filter((d) => Boolean(d) && d !== id);
+      const taskDirectory = item.directory.trim();
+      const targetPaths = parseConvoyTargetPaths(item.targetPaths);
       specs.push({
         id,
         ...(taskTitle ? { title: taskTitle } : {}),
         prompt,
         ...(taskAgent ? { agent: taskAgent } : {}),
-        ...(item.directory ? { directory: item.directory } : {}),
-        ...(item.targetPaths?.length ? { targetPaths: item.targetPaths } : {}),
+        ...(taskDirectory ? { directory: taskDirectory } : {}),
+        ...(targetPaths.length > 0 ? { targetPaths } : {}),
         ...(dependsOn.length > 0 ? { dependsOn } : {}),
       });
     }

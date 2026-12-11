@@ -349,6 +349,11 @@ export const timeline = {
   convoyClose: "Close",
   convoyTaskID: "Task ID",
   convoyTaskTitlePlaceholder: "Short title (optional)",
+  convoyTaskDirectoryLabel: "Target directory",
+  convoyTaskDirectoryPlaceholder: "Target directory (optional, e.g. client or subrepo)",
+  convoyTaskTargetPathsLabel: "Target paths",
+  convoyTaskTargetPathsPlaceholder: "Target paths (optional, comma separated)",
+  convoyTaskScopeLabel: "Scope: {scope}",
   convoyEmptyTasks: "Add at least one task",
   convoyInvalidTasks: "Every task needs a unique id and a prompt",
   convoyQueued: "Queued",
@@ -445,7 +450,7 @@ export const timeline = {
   worktreeSetupFailed: "Worktree setup failed",
   worktreeSetupRetry: "Retry Setup",
   subtasksCommandUsage:
-    "Usage: /subtasks [goal] (propose parallel subtasks) · /subtask <prompt> (spawn background subtask)",
+    "Usage: /subtasks [goal] (propose parallel subtasks) · /subtask [--dir <path>] [--target <paths>] <prompt> (spawn background subtask)",
   subtasksSlashDescription: "Split work into parallel subtasks with isolated Git worktrees",
   subtaskSpawnSlashDescription:
     "Spawn a background subtask in an isolated worktree without interrupting",

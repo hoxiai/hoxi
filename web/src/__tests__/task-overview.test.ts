@@ -13,19 +13,24 @@ import {
   buildConvoyCompletionSummaryPrompt,
   buildProposeSubtasksPrompt,
   clearBoundInlineConvoyPlan,
+  computeSubtaskPlanCardKey,
   formatConvoyElapsed,
+  formatConvoyScopeSummary,
+  formatConvoyTargetPaths,
   formatConvoyTaskTitle,
   getBoundInlineConvoyPlanID,
   getCachedConvoyPlan,
   isConvoyPlanSettled,
   isSubtaskPlanCodeBlockLang,
   isSubtaskRowExpanded,
+  parseConvoyTargetPaths,
   parseSubtaskPlanBlock,
   parseSubtasksCommand,
   recordSessionConvoyPlan,
   setSubtaskRowsExpanded,
   setWorkspace,
   sortConvoyTasksForMonitor,
+  spawnBackgroundSubtask,
   summarizeConvoyPlanCounts,
   toggleSubtaskRowExpanded,
   workspace,
@@ -516,5 +521,144 @@ describe("unified task overview", () => {
     recordSessionConvoyPlan("ses_parent_cache", cachedPlan);
     assertEqual(getCachedConvoyPlan("plan_cached_finalize")?.finalizeStatus, "dispatched");
     assertEqual(getCachedConvoyPlan("plan_cached_finalize")?.mergedAt, 42);
+  });
+
+  it("propagates explicit directory and targetPaths from /subtask and spawnBackgroundSubtask", async () => {
+    assertDeepEqual(
+      parseSubtasksCommand("/subtask --dir modules/team/apps/editor update entry.txt"),
+      {
+        kind: "spawn",
+        prompt: "update entry.txt",
+        directory: "modules/team/apps/editor",
+      }
+    );
+    assertDeepEqual(
+      parseSubtasksCommand(
+        '/subtask --dir="packages/my app" --target modules/team/apps/editor/entry.txt,README.md --path docs/guide.md fix header'
+      ),
+      {
+        kind: "spawn",
+        prompt: "fix header",
+        directory: "packages/my app",
+        targetPaths: ["modules/team/apps/editor/entry.txt", "README.md", "docs/guide.md"],
+      }
+    );
+    assertDeepEqual(
+      parseSubtasksCommand("/subtask --dir client -- --literal-flag prompt"),
+      {
+        kind: "spawn",
+        prompt: "--literal-flag prompt",
+        directory: "client",
+      }
+    );
+    assertDeepEqual(parseSubtasksCommand("/subtask --dir client"), { kind: "usage" });
+    assertDeepEqual(parseSubtasksCommand("/subtask --target"), { kind: "usage" });
+
+    assertDeepEqual(
+      parseConvoyTargetPaths("client/README.md, server/README.md\nclient/README.md；docs/a.md"),
+      ["client/README.md", "server/README.md", "docs/a.md"]
+    );
+    assertEqual(formatConvoyTargetPaths(["client/README.md", "server/README.md"]), "client/README.md, server/README.md");
+    assertEqual(formatConvoyScopeSummary("client", ["client/README.md"]), "client · client/README.md");
+    assertEqual(formatConvoyScopeSummary("", ""), "");
+
+    const propose = buildProposeSubtasksPrompt("Update nested repo");
+    assertTrue(propose.includes('"targetPaths"'), "propose prompt must document targetPaths");
+    assertTrue(propose.includes('"directory"'), "propose prompt must document directory");
+
+    const originalFetch = globalThis.fetch;
+    const sentBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body && typeof init.body === "string") {
+        sentBodies.push(JSON.parse(init.body));
+      }
+      return Response.json(
+        convoyPlan({
+          id: `plan_spawn_${sentBodies.length}`,
+          parentSessionID: "ses_spawn_parent",
+          status: "running",
+          tasks: [{ id: "subtask-1", prompt: "ok", status: "queued" }],
+        })
+      );
+    }) as typeof fetch;
+
+    try {
+      await spawnBackgroundSubtask(
+        "Update nested editor entry",
+        "ses_spawn_parent",
+        "/repo",
+        null,
+        {
+          directory: "modules/team/apps/editor",
+          targetPaths: ["modules/team/apps/editor/entry.txt"],
+        }
+      );
+      await spawnBackgroundSubtask(
+        "--target modules/team/apps/editor/entry.txt Update nested editor entry",
+        "ses_spawn_parent",
+        "/repo"
+      );
+      assertEqual(sentBodies.length, 2);
+      const firstTasks = sentBodies[0].tasks as Array<Record<string, unknown>>;
+      assertEqual(firstTasks[0].directory, "modules/team/apps/editor");
+      assertDeepEqual(firstTasks[0].targetPaths, ["modules/team/apps/editor/entry.txt"]);
+      const secondTasks = sentBodies[1].tasks as Array<Record<string, unknown>>;
+      assertEqual(secondTasks[0].prompt, "Update nested editor entry");
+      assertDeepEqual(secondTasks[0].targetPaths, ["modules/team/apps/editor/entry.txt"]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("distinguishes inline subtask plan card keys across different targetPaths and message blocks", () => {
+    const clientPlan = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Docs update",
+        concurrency: 2,
+        tasks: [
+          {
+            id: "task-1",
+            prompt: "Update README instructions",
+            targetPaths: ["client/README.md"],
+          },
+        ],
+      })
+    )!;
+    const serverPlan = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Docs update",
+        concurrency: 2,
+        tasks: [
+          {
+            id: "task-1",
+            prompt: "Update README instructions",
+            targetPaths: ["server/README.md"],
+          },
+        ],
+      })
+    )!;
+
+    const keyClient = computeSubtaskPlanCardKey(clientPlan, "ses_same");
+    const keyServer = computeSubtaskPlanCardKey(serverPlan, "ses_same");
+    assertTrue(
+      keyClient !== keyServer,
+      "cards with different targetPaths must never share a binding key"
+    );
+
+    const keyMsg1 = computeSubtaskPlanCardKey(clientPlan, "ses_same", "msg_1:prt_1:b1");
+    const keyMsg2 = computeSubtaskPlanCardKey(clientPlan, "ses_same", "msg_2:prt_2:b1");
+    assertTrue(
+      keyMsg1 !== keyMsg2,
+      "identical cards in different message blocks must receive distinct binding keys"
+    );
+
+    bindInlineConvoyPlan(keyClient, "plan_client_1");
+    try {
+      assertEqual(getBoundInlineConvoyPlanID(keyClient), "plan_client_1");
+      assertEqual(getBoundInlineConvoyPlanID(keyServer), undefined);
+      assertEqual(getBoundInlineConvoyPlanID(keyMsg2), undefined);
+    } finally {
+      clearBoundInlineConvoyPlan(keyClient);
+    }
   });
 });

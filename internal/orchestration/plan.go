@@ -368,18 +368,103 @@ func normalizeTaskScopePath(planDir, raw string) (string, error) {
 	if filepath.IsAbs(trimmed) {
 		clean := filepath.Clean(trimmed)
 		planDir = strings.TrimSpace(planDir)
-		if planDir != "" && filepath.IsAbs(planDir) {
-			if !isPathWithinOrSame(planDir, clean) && !isFilesystemAncestorOrSame(planDir, clean) {
-				return "", fmt.Errorf("path %q is outside plan directory", raw)
-			}
+		if planDir == "" || !filepath.IsAbs(planDir) {
+			return "", fmt.Errorf("absolute path %q requires an absolute plan directory", raw)
 		}
-		return clean, nil
+		rel, ok := relativizeScopePath(planDir, clean)
+		if !ok {
+			return "", fmt.Errorf("path %q is outside plan directory", raw)
+		}
+		norm := path.Clean(filepath.ToSlash(rel))
+		if norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
+			return "", fmt.Errorf("path %q escapes plan directory", raw)
+		}
+		return norm, nil
 	}
 	norm := path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
 	if norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
 		return "", fmt.Errorf("path %q escapes plan directory", raw)
 	}
 	return norm, nil
+}
+
+func relativizeScopePath(planDir, absTarget string) (string, bool) {
+	cleanRoot := filepath.Clean(planDir)
+	cleanTarget := filepath.Clean(absTarget)
+	if rel, ok := lexicalRelWithin(cleanRoot, cleanTarget); ok {
+		return rel, true
+	}
+	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		resolvedRoot = filepath.Clean(resolvedRoot)
+		if resolvedRoot != cleanRoot {
+			if rel, ok := lexicalRelWithin(resolvedRoot, cleanTarget); ok {
+				return rel, true
+			}
+		}
+	}
+	rootInfo, err := os.Stat(cleanRoot)
+	if err != nil {
+		return "", false
+	}
+	var revSegs []string
+	cur := cleanTarget
+	for {
+		if fi, statErr := os.Stat(cur); statErr == nil && os.SameFile(rootInfo, fi) {
+			if len(revSegs) == 0 {
+				return ".", true
+			}
+			for i, j := 0, len(revSegs)-1; i < j; i, j = i+1, j-1 {
+				revSegs[i], revSegs[j] = revSegs[j], revSegs[i]
+			}
+			return filepath.Join(revSegs...), true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		revSegs = append(revSegs, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func lexicalRelWithin(base, target string) (string, bool) {
+	sep := string(filepath.Separator)
+	rel, err := filepath.Rel(base, target)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+sep) && !filepath.IsAbs(rel) {
+		return rel, true
+	}
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(base, target) {
+			return ".", true
+		}
+		baseVol := filepath.VolumeName(base)
+		targetVol := filepath.VolumeName(target)
+		if !strings.EqualFold(baseVol, targetVol) {
+			return "", false
+		}
+		splitTrim := func(p string) []string {
+			trimmed := strings.Trim(p, `\/`)
+			if trimmed == "" {
+				return nil
+			}
+			return strings.Split(trimmed, sep)
+		}
+		baseSegs := splitTrim(base[len(baseVol):])
+		targetSegs := splitTrim(target[len(targetVol):])
+		if len(targetSegs) < len(baseSegs) {
+			return "", false
+		}
+		for i, seg := range baseSegs {
+			if !strings.EqualFold(seg, targetSegs[i]) {
+				return "", false
+			}
+		}
+		if len(targetSegs) == len(baseSegs) {
+			return ".", true
+		}
+		return filepath.Join(targetSegs[len(baseSegs):]...), true
+	}
+	return "", false
 }
 
 func validID(value string) bool {

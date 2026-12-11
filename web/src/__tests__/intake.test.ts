@@ -589,4 +589,105 @@ describe("QA intake portal route & store helpers", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("ignores a late single-item awaiting_retest response after a global refresh already observed tester reopen", async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveLateRetest!: (res: Response) => void;
+    let refreshMode: "updatedAt" | "sameMsRevision" = "updatedAt";
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.method === "POST" || url.includes("/status")) {
+        return new Promise<Response>((resolve) => {
+          resolveLateRetest = resolve;
+        });
+      }
+      return Promise.resolve(
+        Response.json({
+          tasks: [
+            {
+              id: "tsk_race_1",
+              linkId: "lnk_a",
+              submitterLabel: "QA-1",
+              directory: "/repo-a",
+              projectName: "Repo A",
+              title: "Reopened Task",
+              description: "desc",
+              status: "reopened",
+              createdAt: 1000,
+              updatedAt: refreshMode === "updatedAt" ? 3000 : 2000,
+              ...(refreshMode === "sameMsRevision" ? { revision: 3 } : {}),
+            },
+          ],
+        })
+      );
+    }) as typeof fetch;
+
+    resetIntakeState();
+    try {
+      // Case 1: Global refresh shows tester reopened (updatedAt=3000) before earlier awaiting_retest (updatedAt=2000) returns.
+      const retestPromise = updateIntakeTaskStatus({
+        taskId: "tsk_race_1",
+        status: "awaiting_retest",
+      });
+      await loadAllIntakeTasks();
+      assertEqual(allIntakeTasks()[0]?.status, "reopened");
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 1);
+      assertEqual(pendingIntakeTotalCount(), 1);
+
+      resolveLateRetest(
+        Response.json({
+          id: "tsk_race_1",
+          linkId: "lnk_a",
+          submitterLabel: "QA-1",
+          directory: "/repo-a",
+          projectName: "Repo A",
+          title: "Reopened Task",
+          description: "desc",
+          status: "awaiting_retest",
+          createdAt: 1000,
+          updatedAt: 2000,
+        })
+      );
+      await retestPromise;
+
+      assertEqual(allIntakeTasks()[0]?.status, "reopened");
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 1);
+      assertEqual(pendingIntakeTotalCount(), 1);
+
+      // Case 2: Same-millisecond tie broken cleanly by monotonic server revision.
+      resetIntakeState();
+      refreshMode = "sameMsRevision";
+      const sameMsRetest = updateIntakeTaskStatus({
+        taskId: "tsk_race_1",
+        status: "awaiting_retest",
+      });
+      await loadAllIntakeTasks();
+      assertEqual(allIntakeTasks()[0]?.status, "reopened");
+      assertEqual(pendingIntakeTotalCount(), 1);
+
+      resolveLateRetest(
+        Response.json({
+          id: "tsk_race_1",
+          linkId: "lnk_a",
+          submitterLabel: "QA-1",
+          directory: "/repo-a",
+          projectName: "Repo A",
+          title: "Reopened Task",
+          description: "desc",
+          status: "awaiting_retest",
+          createdAt: 1000,
+          updatedAt: 2000,
+          revision: 2,
+        })
+      );
+      await sameMsRetest;
+
+      assertEqual(allIntakeTasks()[0]?.status, "reopened");
+      assertEqual(pendingIntakeCountForProject("/repo-a"), 1);
+      assertEqual(pendingIntakeTotalCount(), 1);
+    } finally {
+      resetIntakeState();
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

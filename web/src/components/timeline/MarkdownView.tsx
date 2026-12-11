@@ -46,6 +46,7 @@ export default function MarkdownView(props: {
   streaming?: boolean;
   baseFilePath?: string;
   portal?: boolean;
+  blockScopeKey?: string;
 }) {
   const parseIncremental = createIncrementalMarkdownParser();
   const canAnimate = typeof requestAnimationFrame === "function";
@@ -184,7 +185,11 @@ export default function MarkdownView(props: {
         }`}
         style={props.density === "compact" ? undefined : { "font-size": "var(--app-chat-text-size)" }}
       >
-        <MarkdownBlocks blocks={blocks()} density={props.density ?? "chat"} />
+        <MarkdownBlocks
+          blocks={blocks()}
+          density={props.density ?? "chat"}
+          blockScopeKey={props.blockScopeKey}
+        />
       </div>
     </StreamRevealContext.Provider>
   );

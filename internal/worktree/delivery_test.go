@@ -195,3 +195,119 @@ func TestPatchDeliveryPreservesSubmodulePointerUpdateWhenRegularFileUnchanged(t 
 		t.Fatal("expected hasFileChanges() = false when submodule index entry did not change")
 	}
 }
+
+func TestPatchDeliveryHandlesIdenticalAndDivergentSubmoduleCommits(t *testing.T) {
+	subOrigin := initTempGitRepo(t)
+	if err := os.WriteFile(filepath.Join(subOrigin, "lib.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(subOrigin, "add", "lib.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(subOrigin, "commit", "-m", "sub v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	root := initTempGitRepo(t)
+	if _, err := runGit(root, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "commit", "-m", "add submodule"); err != nil {
+		t.Fatal(err)
+	}
+
+	commitSubVersion := func(content, msg string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(subOrigin, "lib.txt"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(subOrigin, "add", "lib.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(subOrigin, "commit", "-m", msg); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := runGit(subOrigin, "rev-parse", "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(sha)
+	}
+	subCommit2 := commitSubVersion("v2\n", "sub v2")
+	subCommit3 := commitSubVersion("v3\n", "sub v3")
+
+	mgr := NewManager(root)
+
+	// Case 1: Both main repo and session branch commit the exact same submodule commit.
+	const sidSame = "ses_submod_same"
+	wtSame, err := mgr.Create(sidSame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "update-index", "--cacheinfo", "160000,"+subCommit2+",deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "commit", "-m", "main bumps submodule to v2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wtSame.Directory, "update-index", "--cacheinfo", "160000,"+subCommit2+",deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wtSame.Directory, "commit", "-m", "session bumps submodule to v2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ApplyChangesWithMessage(sidSame, "patch", "repeat submodule"); !errors.Is(err, ErrNoWorktreeChanges) {
+		t.Fatalf("expected ErrNoWorktreeChanges when both sides point to same submodule commit, got %v", err)
+	}
+	if err := mgr.Apply(sidSame, "patch"); err != nil {
+		t.Fatalf("ordinary Apply should succeed as no-op when both sides point to same submodule commit, got %v", err)
+	}
+
+	// Case 2: Session also modifies a regular file alongside the already-matching submodule commit.
+	if err := os.WriteFile(filepath.Join(wtSame.Directory, "extra.txt"), []byte("delivered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wtSame.Directory, "add", "extra.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wtSame.Directory, "commit", "-m", "add extra file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ApplyChangesWithMessage(sidSame, "patch", "deliver extra"); err != nil {
+		t.Fatalf("expected extra.txt to apply cleanly alongside matching submodule commit, got %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "extra.txt")); err != nil || string(got) != "delivered\n" {
+		t.Fatalf("extra.txt = %q (%v), want delivered", got, err)
+	}
+
+	// Case 3: Divergent submodule commits (main=v2, session=v3) must still report ErrMergeConflict.
+	const sidConflict = "ses_submod_conflict"
+	wtConflict, err := mgr.Create(sidConflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wtConflict.Directory, "update-index", "--cacheinfo", "160000,"+subCommit3+",deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wtConflict.Directory, "commit", "-m", "session bumps submodule to v3"); err != nil {
+		t.Fatal(err)
+	}
+	// Advance main to v4 so main=v4 and wtConflict=v3 both diverge from common base v2.
+	subCommit4 := commitSubVersion("v4\n", "sub v4")
+	if _, err := runGit(root, "update-index", "--cacheinfo", "160000,"+subCommit4+",deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "commit", "-m", "main bumps submodule to v4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ApplyChangesWithMessage(sidConflict, "patch", "conflicting submodule"); !errors.Is(err, ErrMergeConflict) {
+		t.Fatalf("expected ErrMergeConflict when submodule commits diverge (main=v4, session=v3), got %v", err)
+	}
+	stageOut, err := runGit(root, "ls-files", "--stage", "--", "deps/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stageOut, "160000 "+subCommit4) {
+		t.Fatalf("expected rollback to preserve main submodule commit %s, got %q", subCommit4, stageOut)
+	}
+}

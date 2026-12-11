@@ -118,7 +118,7 @@ func NewService(storePath string, attachments Attachments, sessions Sessions, en
 		if t.Status == StatusRunning {
 			t.Status = StatusFailed
 			t.Error = "interrupted by host restart"
-			t.UpdatedAt = now
+			stampTaskRevision(&t, now)
 			doc.Tasks[id] = t
 			recovered = true
 		}
@@ -585,6 +585,7 @@ func (s *Service) SubmitPortalTask(link Link, in SubmitTaskInput) (PortalTask, e
 		Status:    StatusStaged, // Strictly staged: never executes until owner approves.
 		CreatedAt: now,
 		UpdatedAt: now,
+		Revision:  1,
 	}
 	s.tasks[item.ID] = item
 	prunedBlobs := s.pruneCompletedTasksLocked(link.Directory)
@@ -716,7 +717,7 @@ func (s *Service) SubmitPortalFeedback(link Link, in PortalFeedbackInput) (Porta
 			item.Status = StatusReopened // Staged for owner re-approval; never auto-executes.
 		}
 	}
-	item.UpdatedAt = now
+	stampTaskRevision(&item, now)
 	s.tasks[item.ID] = item
 	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -754,6 +755,7 @@ func (s *Service) ForgetSession(sessionID string) {
 			if t.Status == StatusRunning {
 				t.Status = StatusStaged
 			}
+			stampTaskRevision(&t, s.now().UnixMilli())
 			s.tasks[id] = t
 			changed = true
 		}

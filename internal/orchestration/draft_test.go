@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/hoxiai/hoxi/internal/llm"
@@ -195,6 +196,12 @@ func TestDraftAndCreatePreserveTaskAgent(t *testing.T) {
 }
 
 func TestDraftPreservesValidTargetPathsAndDropsEscapingPaths(t *testing.T) {
+	dir := t.TempDir()
+	absDoc := filepath.Join(dir, "docs", "guide.md")
+	absDocJSON, err := json.Marshal(absDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	client := &draftLLM{text: `{
 		"title": "Nested repo update",
 		"tasks": [
@@ -202,12 +209,11 @@ func TestDraftPreservesValidTargetPathsAndDropsEscapingPaths(t *testing.T) {
 				"id": "editor",
 				"title": "Update editor",
 				"directory": "./modules/team/apps/editor",
-				"targetPaths": ["modules/team/apps/editor/entry.txt", "../escape.txt", "  "],
+				"targetPaths": ["modules/team/apps/editor/entry.txt", ` + string(absDocJSON) + `, "../escape.txt", "  "],
 				"prompt": "Update entry.txt"
 			}
 		]
 	}`}
-	dir := t.TempDir()
 	svc := NewService(newFakeSessions(true), WithLLM(client))
 	rec := postDraft(t, svc, draftRequest{
 		Directory: dir, Goal: "Update editor", ProviderID: "p", ModelID: "m",
@@ -222,7 +228,9 @@ func TestDraftPreservesValidTargetPathsAndDropsEscapingPaths(t *testing.T) {
 	if got := draft.Tasks[0].Directory; got != "modules/team/apps/editor" {
 		t.Fatalf("task directory = %q, want modules/team/apps/editor", got)
 	}
-	if len(draft.Tasks[0].TargetPaths) != 1 || draft.Tasks[0].TargetPaths[0] != "modules/team/apps/editor/entry.txt" {
+	if len(draft.Tasks[0].TargetPaths) != 2 ||
+		draft.Tasks[0].TargetPaths[0] != "modules/team/apps/editor/entry.txt" ||
+		draft.Tasks[0].TargetPaths[1] != "docs/guide.md" {
 		t.Fatalf("task targetPaths = %v", draft.Tasks[0].TargetPaths)
 	}
 }

@@ -138,6 +138,7 @@ type TaskItem struct {
 	Error          string          `json:"error,omitempty"`
 	CreatedAt      int64           `json:"createdAt"`
 	UpdatedAt      int64           `json:"updatedAt"`
+	Revision       int64           `json:"revision,omitempty"`
 	ApprovedAt     int64           `json:"approvedAt,omitempty"`
 	CompletedAt    int64           `json:"completedAt,omitempty"`
 }
@@ -160,6 +161,7 @@ type PortalTask struct {
 	Error          string          `json:"error,omitempty"`
 	CreatedAt      int64           `json:"createdAt"`
 	UpdatedAt      int64           `json:"updatedAt"`
+	Revision       int64           `json:"revision,omitempty"`
 	ApprovedAt     int64           `json:"approvedAt,omitempty"`
 	CompletedAt    int64           `json:"completedAt,omitempty"`
 }
@@ -263,6 +265,22 @@ type Sessions interface {
 // diffs against session ReadOnlyPaths / WritablePaths boundaries.
 type PathScopeVerifier interface {
 	VerifyPathScope(sessionID string) ([]string, error)
+}
+
+func stampTaskRevision(t *TaskItem, nowMs int64) {
+	t.UpdatedAt = nowMs
+	t.Revision++
+}
+
+func mergeCompletedTurnTask(next, latest TaskItem) TaskItem {
+	next.Comments = latest.Comments
+	if latest.UpdatedAt > next.UpdatedAt {
+		next.UpdatedAt = latest.UpdatedAt
+	}
+	if latest.Revision >= next.Revision {
+		next.Revision = latest.Revision + 1
+	}
+	return next
 }
 
 func randomID(prefix string, numBytes int) string {

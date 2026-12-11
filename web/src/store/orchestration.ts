@@ -18,6 +18,12 @@ import {
   type ConvoyTaskStatus,
 } from "../services/orchestration-api";
 import { isAutoModel, resolveAutoModelTarget } from "./auto-models";
+import { formatConvoyTaskTitle } from "./orchestration-display";
+import {
+  parseSubtaskSpawnArgs,
+  type ParsedSubtaskSpawnArgs,
+  type SubtaskSpawnScope,
+} from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
 import { sessionDirectory } from "./session-query";
 import { readStorageRecord, workspace, writeStorageJSON } from "./workspace-state";
@@ -41,7 +47,7 @@ export interface ParsedSubtaskPlan {
 
 export type SubtasksCommand =
   | { kind: "propose"; goal: string }
-  | { kind: "spawn"; prompt: string }
+  | { kind: "spawn"; prompt: string; directory?: string; targetPaths?: string[] }
   | { kind: "usage" };
 
 const INLINE_CONVOY_STORAGE_KEY = "hoxi.inlineConvoyByKey";
@@ -369,12 +375,41 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
   };
 }
 
+function hashPlanSignature(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ ((code + i) & 0xffff), 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
 export function computeSubtaskPlanCardKey(
   plan: ParsedSubtaskPlan,
-  sessionID?: string | null
+  sessionID?: string | null,
+  blockID?: string | null
 ): string {
-  const sig = plan.tasks.map((t) => `${t.id}:${t.agent || ""}:${t.prompt.slice(0, 48)}`).join("|");
-  return `${sessionID || "root"}::${plan.title}::${sig}`;
+  const sid = (sessionID || "").trim() || "root";
+  const stableBlock = (blockID || "").trim();
+  const taskPayload = plan.tasks
+    .map((t) =>
+      JSON.stringify([
+        t.id,
+        t.title || "",
+        t.agent || "",
+        t.directory || "",
+        t.targetPaths ?? [],
+        t.dependsOn ?? [],
+        t.prompt,
+      ])
+    )
+    .join("|");
+  const digest = hashPlanSignature(`${plan.title}\0${plan.concurrency}\0${taskPayload}`);
+  const scope = stableBlock ? `${sid}::${stableBlock}` : sid;
+  const shortSig = plan.tasks.map((t) => `${t.id}:${t.agent || ""}`).join("|");
+  return `${scope}::${plan.title}::${shortSig}::${digest}`;
 }
 
 export function parseSubtasksCommand(text: string): SubtasksCommand | null {
@@ -385,7 +420,14 @@ export function parseSubtasksCommand(text: string): SubtasksCommand | null {
   const rest = (match[2] ?? "").trim();
   if (cmd === "subtask") {
     if (!rest) return { kind: "usage" };
-    return { kind: "spawn", prompt: rest };
+    const parsed = parseSubtaskSpawnArgs(rest);
+    if (parsed.invalidOption || !parsed.prompt) return { kind: "usage" };
+    return {
+      kind: "spawn",
+      prompt: parsed.prompt,
+      ...(parsed.directory ? { directory: parsed.directory } : {}),
+      ...(parsed.targetPaths?.length ? { targetPaths: parsed.targetPaths } : {}),
+    };
   }
   return { kind: "propose", goal: rest };
 }
@@ -404,11 +446,12 @@ export function buildProposeSubtasksPrompt(goal?: string, planContext?: string):
     "",
     "Output a brief overview followed by a fenced `hoxi-subtasks` JSON block with this exact schema so I can review and launch them in isolated Git worktrees:",
     "```hoxi-subtasks",
-    '{"title":"Short plan title","concurrency":3,"tasks":[{"id":"task-1","title":"Short scannable task label (no paths or boilerplate)","prompt":"Self-contained instructions, file scope, constraints, and verification command","dependsOn":[]}]}',
+    '{"title":"Short plan title","concurrency":3,"tasks":[{"id":"task-1","title":"Short scannable task label (no paths or boilerplate)","prompt":"Self-contained instructions, file scope, constraints, and verification command","directory":"","targetPaths":[],"dependsOn":[]}]}',
     "```",
     "Rules:",
     "1. Use the fewest cohesive, self-contained subtasks needed (at most 6; keep it as 1 subtask if the work is small or tightly coupled rather than artificially splitting it). Each subtask runs in its own isolated Git worktree and cannot see the other subtasks' prompts.",
     "2. Put independent tasks in parallel (`dependsOn: []`); only add `dependsOn` when a task genuinely requires an earlier task's merged changes.",
+    "3. When a task modifies a nested Git repository or specific files/directories, set optional `directory` and/or `targetPaths` (relative to the workspace root) to the paths it edits; omit paths only read or mentioned in documentation.",
   ].join("\n");
 }
 
@@ -462,11 +505,38 @@ export async function spawnBackgroundSubtask(
   promptText: string,
   parentSessionID?: string | null,
   directory?: string | null,
-  agent?: string | null
+  agent?: string | null,
+  scope?: SubtaskSpawnScope
 ): Promise<ConvoyPlan> {
-  const cleanPrompt = promptText.trim();
-  if (!cleanPrompt) {
+  const rawPrompt = promptText.trim();
+  if (!rawPrompt) {
     throw new Error("Subtask prompt is required");
+  }
+  const hasExplicitScope =
+    Boolean(scope?.directory?.trim()) || Boolean(scope?.targetPaths?.some((p) => p.trim()));
+  let cleanPrompt = rawPrompt;
+  let parsedScope: ParsedSubtaskSpawnArgs | null = null;
+  if (!hasExplicitScope) {
+    const slashMatch = rawPrompt.match(/^\/subtask(?:\s+([\s\S]*))?$/i);
+    const argSource = slashMatch ? (slashMatch[1] ?? "").trim() : rawPrompt;
+    if (slashMatch || /^--(?:dir|directory|target|targets|path)(?:=|\s|$)/i.test(argSource)) {
+      parsedScope = parseSubtaskSpawnArgs(argSource);
+      if (parsedScope.invalidOption || !parsedScope.prompt) {
+        throw new Error("Subtask prompt is required");
+      }
+      cleanPrompt = parsedScope.prompt;
+    }
+  }
+  const taskDirectory = (scope?.directory ?? parsedScope?.directory ?? "").trim();
+  const rawTargets = scope?.targetPaths ?? parsedScope?.targetPaths ?? [];
+  const targetPaths: string[] = [];
+  const seenTargets = new Set<string>();
+  for (const item of rawTargets) {
+    const clean = item.trim();
+    if (!clean || seenTargets.has(clean)) continue;
+    seenTargets.add(clean);
+    targetPaths.push(clean);
+    if (targetPaths.length >= 64) break;
   }
   const sid = parentSessionID ?? workspace.activeSessionID;
   const dir = (directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "").trim();
@@ -483,7 +553,16 @@ export async function spawnBackgroundSubtask(
     mode: "build",
     ...selected,
     concurrency: 1,
-    tasks: [{ id: "subtask-1", title, prompt: cleanPrompt, ...(cleanAgent ? { agent: cleanAgent } : {}) }],
+    tasks: [
+      {
+        id: "subtask-1",
+        title,
+        prompt: cleanPrompt,
+        ...(cleanAgent ? { agent: cleanAgent } : {}),
+        ...(taskDirectory ? { directory: taskDirectory } : {}),
+        ...(targetPaths.length > 0 ? { targetPaths } : {}),
+      },
+    ],
   });
   recordSessionConvoyPlan(sid, created);
   return created;
@@ -563,219 +642,4 @@ export function createConvoyHistoryLoader(
       generation++;
     },
   };
-}
-
-// ---- Display helpers & bounded expansion state for subtask orchestration UI ----
-
-// Matches common Chinese workspace-path prefixes such as
-// "在仓库 /path/to/repo 中完成 " or "在附属工作区 /path 中" (escaped for check:i18n).
-const REPO_PREFIX_ZH =
-  /^(?:\u8bf7)?(?:\u5728)?(?:\u5f53\u524d)?(?:\u9644\u5c5e\u5de5\u4f5c\u533a|\u5b50\u5de5\u4f5c\u533a|\u5de5\u4f5c\u533a|\u5b50\u4ed3\u5e93|\u4ed3\u5e93|\u9879\u76ee\u76ee\u5f55|\u76ee\u5f55)\s*[`"'\u300c\u300e]?(?:\/[^\s`"'\u300d\u300f\uff0c\u3002,:\uff1a]+|~\/[^\s`"'\u300d\u300f\uff0c\u3002,:\uff1a]+|[A-Za-z]:\\[^\s`"'\u300d\u300f\uff0c\u3002,:\uff1a]+)[`"'\u300d\u300f]?\s*(?:\u4e2d|\u5185|\u4e0b|\u91cc)?\s*(?:\u5b8c\u6210|\u8fdb\u884c)?[:\uff1a\s]*/;
-
-// Matches generic Chinese workspace prefixes without an explicit path ("在仓库中完成").
-const REPO_GENERIC_PREFIX_ZH =
-  /^(?:\u8bf7)?(?:\u5728)?(?:\u5f53\u524d)?(?:\u9644\u5c5e\u5de5\u4f5c\u533a|\u5b50\u5de5\u4f5c\u533a|\u5de5\u4f5c\u533a|\u4ed3\u5e93|\u9879\u76ee)\s*(?:\u4e2d|\u5185|\u4e0b|\u91cc)\s*(?:\u5b8c\u6210|\u8fdb\u884c)?[:\uff1a\s]*/;
-
-const REPO_PREFIX_EN =
-  /^(?:please\s+)?in\s+(?:the\s+)?(?:attached\s+workspace|workspace|repository|repo|directory)\s+[`"']?(?:\/[^\s`"',:;]+|~\/[^\s`"',:;]+|[A-Za-z]:\\[^\s`"',:;]+)[`"']?[,:;\s]+/i;
-
-// Strips trailing reference parentheticals like "(see docs/...)" or "（参考 docs/...）".
-const TRAILING_REF_PARENS =
-  /\s*(?:\uff08\u53c2\u8003[^\uff09]{1,120}\uff09|\((?:see|ref\.?|reference)[^)]{1,120}\))\s*$/i;
-
-function clipText(value: string, maxLen: number): string {
-  const chars = Array.from(value);
-  if (chars.length <= maxLen) return value;
-  return `${chars.slice(0, Math.max(1, maxLen - 1)).join("").trimEnd()}…`;
-}
-
-/**
- * Derives a short, human-scannable title for a convoy task. Uses the explicit
- * `task.title` when present; otherwise extracts the core objective from the
- * first line of `task.prompt`, stripping repeated workspace-path boilerplate.
- */
-export function formatConvoyTaskTitle(
-  task: Pick<ConvoyTaskSpec, "id" | "title" | "prompt">,
-  maxLen = 72
-): string {
-  const explicit = (task.title ?? "").replace(/\s+/g, " ").trim();
-  if (explicit) return clipText(explicit, maxLen);
-
-  const rawPrompt = (task.prompt ?? "").trim();
-  if (!rawPrompt) return task.id || "";
-
-  const firstLine =
-    rawPrompt
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find(Boolean) ?? rawPrompt;
-
-  const withoutBullet = firstLine.replace(/^(?:#{1,6}\s+|[-*•]\s+|\d+[.)]\s+)/, "").trim();
-  let cleaned = withoutBullet
-    .replace(REPO_PREFIX_ZH, "")
-    .replace(REPO_GENERIC_PREFIX_ZH, "")
-    .replace(REPO_PREFIX_EN, "")
-    .trim();
-
-  // Keep only the first sentence when the line continues into boilerplate rules
-  // (e.g. "。改动前务必阅读 AGENTS.md..." or ". Before editing...").
-  const sentenceBreak = cleaned.search(/。|[.!?]\s+/);
-  if (sentenceBreak >= 8) {
-    cleaned = cleaned.slice(0, sentenceBreak).trim();
-  }
-
-  const withoutRef = cleaned.replace(TRAILING_REF_PARENS, "").trim();
-  if (withoutRef.length >= 6) {
-    cleaned = withoutRef;
-  }
-
-  cleaned = cleaned.replace(/[。；;:,，]+$/, "").replace(/\s+/g, " ").trim();
-  const base = cleaned.length >= 2 ? cleaned : withoutBullet || firstLine;
-  return clipText(base, maxLen);
-}
-
-const MONITOR_STATUS_ORDER: Record<ConvoyTaskStatus, number> = {
-  running: 0,
-  failed: 1,
-  blocked: 2,
-  queued: 3,
-  succeeded: 4,
-  cancelled: 5,
-};
-
-export function sortConvoyTasksForMonitor(tasks: readonly ConvoyTaskState[]): ConvoyTaskState[] {
-  return tasks
-    .map((task, index) => ({ task, index }))
-    .sort((a, b) => {
-      const diff =
-        (MONITOR_STATUS_ORDER[a.task.status] ?? 9) -
-        (MONITOR_STATUS_ORDER[b.task.status] ?? 9);
-      return diff !== 0 ? diff : a.index - b.index;
-    })
-    .map((entry) => entry.task);
-}
-
-export interface ConvoyPlanCounts {
-  total: number;
-  running: number;
-  queued: number;
-  succeeded: number;
-  failed: number;
-  blocked: number;
-  cancelled: number;
-  attention: number;
-}
-
-export function summarizeConvoyPlanCounts(tasks: readonly ConvoyTaskState[]): ConvoyPlanCounts {
-  let running = 0;
-  let queued = 0;
-  let succeeded = 0;
-  let failed = 0;
-  let blocked = 0;
-  let cancelled = 0;
-  for (const task of tasks) {
-    switch (task.status) {
-      case "running":
-        running++;
-        break;
-      case "queued":
-        queued++;
-        break;
-      case "succeeded":
-        succeeded++;
-        break;
-      case "failed":
-        failed++;
-        break;
-      case "blocked":
-        blocked++;
-        break;
-      case "cancelled":
-        cancelled++;
-        break;
-    }
-  }
-  return {
-    total: tasks.length,
-    running,
-    queued,
-    succeeded,
-    failed,
-    blocked,
-    cancelled,
-    attention: failed + blocked,
-  };
-}
-
-export function formatConvoyElapsed(
-  startedAt?: number,
-  endedAt?: number,
-  nowMs: number = Date.now()
-): string {
-  if (!startedAt || startedAt <= 0) return "";
-  const end = endedAt && endedAt >= startedAt ? endedAt : Math.max(startedAt, nowMs);
-  const totalSeconds = Math.max(0, Math.floor((end - startedAt) / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) {
-    return `${hours}h ${String(minutes).padStart(2, "0")}m`;
-  }
-  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
-}
-
-const MAX_EXPANDED_SUBTASK_KEYS = 512;
-const [expandedSubtaskKeys, setExpandedSubtaskKeys] = createSignal<ReadonlySet<string>>(new Set());
-
-function writeBoundedExpandedKey(key: string, expanded: boolean): void {
-  const clean = key.trim();
-  if (!clean) return;
-  setExpandedSubtaskKeys((prev) => {
-    const has = prev.has(clean);
-    if (has === expanded) return prev;
-    const next = new Set(prev);
-    if (expanded) {
-      next.add(clean);
-      while (next.size > MAX_EXPANDED_SUBTASK_KEYS) {
-        const oldest = next.values().next().value;
-        if (oldest === undefined) break;
-        next.delete(oldest);
-      }
-    } else {
-      next.delete(clean);
-    }
-    return next;
-  });
-}
-
-export function isSubtaskRowExpanded(rowKey: string): boolean {
-  return expandedSubtaskKeys().has(rowKey);
-}
-
-export function toggleSubtaskRowExpanded(rowKey: string): void {
-  writeBoundedExpandedKey(rowKey, !expandedSubtaskKeys().has(rowKey));
-}
-
-export function setSubtaskRowsExpanded(rowKeys: readonly string[], expanded: boolean): void {
-  if (rowKeys.length === 0) return;
-  setExpandedSubtaskKeys((prev) => {
-    const next = new Set(prev);
-    for (const key of rowKeys) {
-      const clean = key.trim();
-      if (!clean) continue;
-      if (expanded) {
-        next.delete(clean);
-        next.add(clean);
-      } else {
-        next.delete(clean);
-      }
-    }
-    while (next.size > MAX_EXPANDED_SUBTASK_KEYS) {
-      const oldest = next.values().next().value;
-      if (oldest === undefined) break;
-      next.delete(oldest);
-    }
-    return next;
-  });
 }

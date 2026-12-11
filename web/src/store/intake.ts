@@ -32,6 +32,7 @@ const [pendingIntakeTotalCount, setPendingIntakeTotalCount] = createSignal(0);
 let intakeTasksSeq = 0;
 let allIntakeTasksSeq = 0;
 let intakeDataEpoch = 0;
+let intakeResetEpoch = 0;
 let globalCommittedEpoch = 0;
 const directorySnapshotEpoch = new Map<string, number>();
 const MAX_COMMITTED_ITEM_EPOCHS = 512;
@@ -39,6 +40,35 @@ const itemCommittedEpoch = new Map<string, { epoch: number; dir: string; item: I
 let intakeTasksScope = "";
 let intakeLinksSeq = 0;
 let intakeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function intakeTaskTimestamp(item: IntakeTaskItem): number {
+  return Math.max(item.updatedAt || 0, item.createdAt || 0);
+}
+
+function isOlderIntakeTask(candidate: IntakeTaskItem, current: IntakeTaskItem): boolean {
+  const candRev =
+    typeof candidate.revision === "number" && Number.isFinite(candidate.revision)
+      ? candidate.revision
+      : 0;
+  const currRev =
+    typeof current.revision === "number" && Number.isFinite(current.revision)
+      ? current.revision
+      : 0;
+  if (candRev > 0 && currRev > 0 && candRev !== currRev) {
+    return candRev < currRev;
+  }
+  const candTs = intakeTaskTimestamp(candidate);
+  const currTs = intakeTaskTimestamp(current);
+  if (candTs !== currTs) {
+    return candTs < currTs;
+  }
+  const candComments = candidate.comments?.length ?? 0;
+  const currComments = current.comments?.length ?? 0;
+  if (candComments !== currComments) {
+    return candComments < currComments;
+  }
+  return false;
+}
 
 function normalizeIntakeDir(dir?: string | null): string {
   return stripWorktreePath(dir);
@@ -62,7 +92,12 @@ function overlayNewerItemMutations(
     seenIDs.add(item.id);
     const pending = itemCommittedEpoch.get(item.id);
     if (pending && pending.epoch > reqEpoch) {
-      out.push(pending.item);
+      if (isOlderIntakeTask(pending.item, item)) {
+        itemCommittedEpoch.delete(item.id);
+        out.push(item);
+      } else {
+        out.push(pending.item);
+      }
     } else {
       out.push(item);
     }
@@ -235,6 +270,7 @@ export function resetIntakeState(): void {
   intakeTasksSeq++;
   allIntakeTasksSeq++;
   intakeLinksSeq++;
+  intakeResetEpoch++;
   globalCommittedEpoch = ++intakeDataEpoch;
   directorySnapshotEpoch.clear();
   itemCommittedEpoch.clear();
@@ -420,7 +456,17 @@ export function startIntakeTasksPolling(directory: string): () => void {
   };
 }
 
-function applyUpdatedIntakeItem(updated: IntakeTaskItem): void {
+function applyUpdatedIntakeItem(updated: IntakeTaskItem, startResetEpoch: number): void {
+  if (startResetEpoch !== intakeResetEpoch) return;
+  const prevAll = allIntakeTasks();
+  const existing = prevAll.find((item) => item.id === updated.id);
+  const pending = itemCommittedEpoch.get(updated.id)?.item;
+  if (
+    (existing && isOlderIntakeTask(updated, existing)) ||
+    (pending && isOlderIntakeTask(updated, pending))
+  ) {
+    return;
+  }
   const writeEpoch = ++intakeDataEpoch;
   const dir = normalizeIntakeDir(updated.directory || intakeTasksScope);
   if (itemCommittedEpoch.has(updated.id)) {
@@ -432,8 +478,7 @@ function applyUpdatedIntakeItem(updated: IntakeTaskItem): void {
     if (oldest === undefined) break;
     itemCommittedEpoch.delete(oldest);
   }
-  const prevAll = allIntakeTasks();
-  const nextAll = prevAll.some((item) => item.id === updated.id)
+  const nextAll = existing
     ? prevAll.map((item) => (item.id === updated.id ? updated : item))
     : [...prevAll, updated];
   commitMergedIntakeTasks(nextAll);
@@ -443,12 +488,13 @@ export async function approveIntakeTask(
   taskID: string,
   options?: { openSession?: boolean }
 ): Promise<IntakeTaskItem> {
+  const startResetEpoch = intakeResetEpoch;
   const selected = resolveConvoyModelForSession(workspace.activeSessionID);
   const updated = await intakeAPI.approveTask({
     taskId: taskID,
     ...selected,
   });
-  applyUpdatedIntakeItem(updated);
+  applyUpdatedIntakeItem(updated, startResetEpoch);
   const dir = (updated.directory || intakeTasksScope || workspace.rootDir || "").trim();
   if (dir) {
     await bootstrapProjectSessions(dir).catch(() => {});
@@ -472,8 +518,9 @@ export async function updateIntakeTaskStatus(payload: {
   status: "awaiting_retest" | "rejected" | "resolved" | "cancel";
   developerNote?: string;
 }): Promise<IntakeTaskItem> {
+  const startResetEpoch = intakeResetEpoch;
   const updated = await intakeAPI.updateTaskStatus(payload);
-  applyUpdatedIntakeItem(updated);
+  applyUpdatedIntakeItem(updated, startResetEpoch);
   return updated;
 }
 

@@ -61,8 +61,11 @@ export default function MarkdownBlocks(props: {
   blocks: BlockToken[];
   density?: "chat" | "compact" | "document";
   depth?: number;
+  blockScopeKey?: string;
 }) {
   const depth = () => props.depth ?? 0;
+  const scopedBlockKey = (idx: number) =>
+    props.blockScopeKey ? `${props.blockScopeKey}:b${idx}` : `b${idx}`;
   const compact = () => props.density === "compact";
   const isDoc = () => props.density === "document";
   const markdownPortal = useMarkdownPortalMode();
@@ -111,6 +114,7 @@ export default function MarkdownBlocks(props: {
             <InlineSubtaskPlanCard
               ref={(el) => revealBlock(el, blockBirth(blockIdx))}
               code={(block() as Extract<BlockToken, { type: "code" }>).code}
+              blockScopeKey={scopedBlockKey(blockIdx)}
             />
           </Match>
           <Match
@@ -366,6 +370,7 @@ export default function MarkdownBlocks(props: {
                           blocks={inner()}
                           density="compact"
                           depth={depth() + 1}
+                          blockScopeKey={scopedBlockKey(blockIdx)}
                         />
                       </div>
                     )}
@@ -411,6 +416,7 @@ export default function MarkdownBlocks(props: {
                               blocks={inner()}
                               density="compact"
                               depth={depth() + 1}
+                              blockScopeKey={scopedBlockKey(blockIdx)}
                             />
                           </div>
                         )}

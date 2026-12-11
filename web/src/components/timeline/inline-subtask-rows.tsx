@@ -1,5 +1,5 @@
 // web/src/components/timeline/inline-subtask-rows.tsx
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, Index, Show } from "solid-js";
 import {
   CheckCircle2,
   ChevronDown,
@@ -14,6 +14,7 @@ import {
 import { t } from "../../i18n";
 import {
   formatConvoyElapsed,
+  formatConvoyScopeSummary,
   formatConvoyTaskTitle,
   isSandboxMergeConflictError,
   isSubtaskRowExpanded,
@@ -34,9 +35,42 @@ export type EditableSubtask = {
   prompt: string;
   agent: string;
   depends: string;
-  directory?: string;
-  targetPaths?: string[];
+  directory: string;
+  targetPaths: string;
 };
+
+export function ConvoyTaskScopeInputs(props: {
+  directory: string;
+  targetPaths: string;
+  compact?: boolean;
+  onDirectoryInput: (value: string) => void;
+  onTargetPathsInput: (value: string) => void;
+}) {
+  const inputClass = () =>
+    props.compact
+      ? "rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+      : "rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]";
+  return (
+    <div class="flex flex-wrap items-center gap-1.5">
+      <input
+        value={props.directory}
+        onInput={(e) => props.onDirectoryInput(e.currentTarget.value)}
+        placeholder={t("timeline.convoyTaskDirectoryPlaceholder")}
+        aria-label={t("timeline.convoyTaskDirectoryLabel")}
+        data-convoy-field="directory"
+        class={`w-48 ${inputClass()}`}
+      />
+      <input
+        value={props.targetPaths}
+        onInput={(e) => props.onTargetPathsInput(e.currentTarget.value)}
+        placeholder={t("timeline.convoyTaskTargetPathsPlaceholder")}
+        aria-label={t("timeline.convoyTaskTargetPathsLabel")}
+        data-convoy-field="targetPaths"
+        class={`min-w-[180px] flex-1 ${inputClass()}`}
+      />
+    </div>
+  );
+}
 
 export const convoyStatusColor: Record<ConvoyTaskStatus, string> = {
   queued: "text-[var(--text-muted)]",
@@ -154,6 +188,7 @@ export function DraftSubtaskList(props: {
             {(task, idx) => {
               const rowKey = () => `draft:${props.cardKey || "draft"}:${task.id || idx()}`;
               const expanded = () => isSubtaskRowExpanded(rowKey());
+              const scopeSummary = () => formatConvoyScopeSummary(task.directory, task.targetPaths);
               return (
                 <div>
                   <button
@@ -173,6 +208,16 @@ export function DraftSubtaskList(props: {
                     <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
                       {formatConvoyTaskTitle(task, 96)}
                     </span>
+                    <Show when={scopeSummary()}>
+                      {(scope) => (
+                        <span
+                          title={t("timeline.convoyTaskScopeLabel", { scope: scope() })}
+                          class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] max-w-[180px] truncate"
+                        >
+                          {scope()}
+                        </span>
+                      )}
+                    </Show>
                     <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-faint)]">
                       {task.id}
                     </span>
@@ -188,8 +233,15 @@ export function DraftSubtaskList(props: {
                     </span>
                   </button>
                   <Show when={expanded()}>
-                    <div class="border-t border-[var(--border-subtle)]/50 bg-[var(--bg-inset)]/45 px-3.5 py-2 text-[12px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words">
-                      {task.prompt}
+                    <div class="border-t border-[var(--border-subtle)]/50 bg-[var(--bg-inset)]/45 px-3.5 py-2 space-y-1.5 text-[12px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words">
+                      <Show when={scopeSummary()}>
+                        {(scope) => (
+                          <div class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                            {t("timeline.convoyTaskScopeLabel", { scope: scope() })}
+                          </div>
+                        )}
+                      </Show>
+                      <div>{task.prompt}</div>
                     </div>
                   </Show>
                 </div>
@@ -200,37 +252,37 @@ export function DraftSubtaskList(props: {
       }
     >
       <div class="space-y-2">
-        <For each={props.tasks}>
+        <Index each={props.tasks}>
           {(task, idx) => (
             <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 px-3 py-2 space-y-1.5">
               <div class="flex flex-wrap items-center gap-1.5">
                 <input
-                  value={task.id}
-                  onInput={(e) => props.onUpdateTask(idx(), { id: e.currentTarget.value })}
+                  value={task().id}
+                  onInput={(e) => props.onUpdateTask(idx, { id: e.currentTarget.value })}
                   placeholder={t("timeline.convoyTaskID")}
                   class="w-24 rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                 />
                 <input
-                  value={task.title}
-                  onInput={(e) => props.onUpdateTask(idx(), { title: e.currentTarget.value })}
+                  value={task().title}
+                  onInput={(e) => props.onUpdateTask(idx, { title: e.currentTarget.value })}
                   placeholder={t("timeline.convoyTaskTitlePlaceholder")}
                   class="min-w-[140px] flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                 />
-                <Show when={props.showAgentControls !== false && ((props.agentOptions?.length ?? 0) > 0 || task.agent.trim())}>
+                <Show when={props.showAgentControls !== false && ((props.agentOptions?.length ?? 0) > 0 || task().agent.trim())}>
                   <select
-                    value={task.agent}
-                    onChange={(e) => props.onUpdateTask(idx(), { agent: e.currentTarget.value })}
+                    value={task().agent}
+                    onChange={(e) => props.onUpdateTask(idx, { agent: e.currentTarget.value })}
                     title={t("timeline.subtaskAgentLabel")}
                     class="max-w-[136px] rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] cursor-pointer"
                   >
                     <option value="">{t("timeline.subtaskAgentDefault", { mode: defaultModeLabel() })}</option>
                     <Show
                       when={
-                        task.agent.trim() &&
-                        !(props.agentOptions ?? []).some((opt) => opt.id === task.agent.trim())
+                        task().agent.trim() &&
+                        !(props.agentOptions ?? []).some((opt) => opt.id === task().agent.trim())
                       }
                     >
-                      <option value={task.agent.trim()}>@{task.agent.trim()}</option>
+                      <option value={task().agent.trim()}>@{task().agent.trim()}</option>
                     </Show>
                     <For each={props.agentOptions ?? []}>
                       {(opt) => <option value={opt.id}>@{opt.id}</option>}
@@ -238,14 +290,14 @@ export function DraftSubtaskList(props: {
                   </select>
                 </Show>
                 <input
-                  value={task.depends}
-                  onInput={(e) => props.onUpdateTask(idx(), { depends: e.currentTarget.value })}
+                  value={task().depends}
+                  onInput={(e) => props.onUpdateTask(idx, { depends: e.currentTarget.value })}
                   placeholder={t("timeline.convoyDependsPlaceholder")}
                   class="w-40 rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                 />
                 <button
                   type="button"
-                  onClick={() => props.onRemoveTask(idx())}
+                  onClick={() => props.onRemoveTask(idx)}
                   disabled={props.tasks.length <= 1}
                   title={t("timeline.convoyRemoveTask")}
                   class="rounded p-1 text-[var(--text-muted)] hover:text-[var(--danger-text)] disabled:opacity-30 cursor-pointer"
@@ -253,15 +305,22 @@ export function DraftSubtaskList(props: {
                   <Trash2 size={12} />
                 </button>
               </div>
+              <ConvoyTaskScopeInputs
+                compact
+                directory={task().directory}
+                targetPaths={task().targetPaths}
+                onDirectoryInput={(directory) => props.onUpdateTask(idx, { directory })}
+                onTargetPathsInput={(targetPaths) => props.onUpdateTask(idx, { targetPaths })}
+              />
               <textarea
-                value={task.prompt}
-                onInput={(e) => props.onUpdateTask(idx(), { prompt: e.currentTarget.value })}
+                value={task().prompt}
+                onInput={(e) => props.onUpdateTask(idx, { prompt: e.currentTarget.value })}
                 rows={2}
                 class="w-full resize-y rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
               />
             </div>
           )}
-        </For>
+        </Index>
       </div>
     </Show>
   );
@@ -387,6 +446,13 @@ export function LiveSubtaskRow(props: {
 
           <Show when={expanded()}>
             <div class="border-t border-[var(--border-subtle)]/50 bg-[var(--bg-inset)]/45 px-3.5 py-2 space-y-1.5 text-[11.5px]">
+              <Show when={formatConvoyScopeSummary(current().directory, current().targetPaths)}>
+                {(scope) => (
+                  <div class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {t("timeline.convoyTaskScopeLabel", { scope: scope() })}
+                  </div>
+                )}
+              </Show>
               <Show when={current().dependsOn && current().dependsOn!.length > 0}>
                 <div class="font-mono text-[10.5px] text-[var(--text-muted)]">
                   {t("timeline.inlineSubtasksDependsOn", {

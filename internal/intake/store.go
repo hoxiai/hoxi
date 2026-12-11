@@ -231,6 +231,7 @@ func toPortalTask(t TaskItem, token string) PortalTask {
 		Error:          ScrubLocalPaths(t.Error),
 		CreatedAt:      t.CreatedAt,
 		UpdatedAt:      t.UpdatedAt,
+		Revision:       t.Revision,
 		ApprovedAt:     t.ApprovedAt,
 		CompletedAt:    t.CompletedAt,
 	}

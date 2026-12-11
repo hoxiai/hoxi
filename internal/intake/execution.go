@@ -192,7 +192,7 @@ func (s *Service) ApproveAndRun(ctx context.Context, in ApproveTaskInput) (TaskI
 	cur.Status = StatusRunning
 	cur.Error = ""
 	cur.ApprovedAt = now
-	cur.UpdatedAt = now
+	stampTaskRevision(&cur, now)
 	s.tasks[taskID] = cur
 	s.indexTaskSessionLocked(taskID, prevTask.SessionID, sid)
 	linkID := cur.LinkID
@@ -299,7 +299,7 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 			next.Error = ""
 			next.CompletedAt = now
 		}
-		next.UpdatedAt = now
+		stampTaskRevision(&next, now)
 		seq, snap = s.snapshotLocked()
 		snap.Tasks[taskID] = cloneTask(next)
 	} else {
@@ -317,8 +317,7 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 			delete(s.running, taskID)
 			delete(s.externalRuns, taskID)
 			if latest, exists := s.tasks[taskID]; exists && latest.Status == StatusRunning {
-				next.Comments = latest.Comments
-				s.tasks[taskID] = next
+				s.tasks[taskID] = mergeCompletedTurnTask(next, latest)
 			}
 		}
 		s.mu.Unlock()
@@ -395,7 +394,7 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 			CreatedAt:  now,
 		})
 	}
-	cur.UpdatedAt = now
+	stampTaskRevision(&cur, now)
 	s.tasks[taskID] = cur
 	linkID := cur.LinkID
 	out := toDesktopTask(cur)
@@ -674,7 +673,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 				s.externalRuns[taskID] = cur.Status
 				cur.Status = StatusRunning
 				cur.Error = ""
-				cur.UpdatedAt = now
+				stampTaskRevision(&cur, now)
 				s.tasks[taskID] = cur
 				needSave = true
 				statusChanged = true
@@ -702,7 +701,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 				}
 				cur.Status = StatusFailed
 				cur.Error = ScrubLocalPaths(errMsg)
-				cur.UpdatedAt = now
+				stampTaskRevision(&cur, now)
 				s.tasks[taskID] = cur
 				needSave = true
 				statusChanged = true
@@ -741,7 +740,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 					cur.Error = ""
 					cur.CompletedAt = now
 				}
-				cur.UpdatedAt = now
+				stampTaskRevision(&cur, now)
 				s.tasks[taskID] = cur
 				needSave = true
 				statusChanged = true

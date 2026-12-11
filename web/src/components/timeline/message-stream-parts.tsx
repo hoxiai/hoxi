@@ -254,6 +254,7 @@ export function PartView(props: {
                   }
                   density={props.inActivityGroup ? "compact" : "chat"}
                   streaming={Boolean(props.streaming) && partIdx() === expanded().length - 1}
+                  blockScopeKey={part.messageID ? `${part.messageID}:${part.id}` : part.id}
                 />
               </div>
             </Match>

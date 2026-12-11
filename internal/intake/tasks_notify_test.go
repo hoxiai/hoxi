@@ -55,26 +55,37 @@ func TestOnTasksChangedFiresOnMutationsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if task.Revision != 1 {
+		t.Fatalf("expected initial task revision = 1, got %d", task.Revision)
+	}
 	if got := popAll(); len(got) != 1 || got[0].taskID != task.ID || got[0].dir == "" {
 		t.Fatalf("expected 1 submit notification for %s, got %+v", task.ID, got)
 	}
 
-	if _, err := svc.UpdateTaskStatus(UpdateTaskStatusInput{
+	retestTask, err := svc.UpdateTaskStatus(UpdateTaskStatusInput{
 		TaskID: task.ID,
 		Status: StatusAwaitingRetest,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if retestTask.Revision != 2 {
+		t.Fatalf("expected revision = 2 after status update, got %d", retestTask.Revision)
 	}
 	if got := popAll(); len(got) != 1 || got[0].taskID != task.ID {
 		t.Fatalf("expected 1 status notification, got %+v", got)
 	}
 
-	if _, err := svc.SubmitPortalFeedback(link, PortalFeedbackInput{
+	reopenedTask, err := svc.SubmitPortalFeedback(link, PortalFeedbackInput{
 		TaskID: task.ID,
 		Action: "reopen",
 		Text:   "Still empty on Safari",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if reopenedTask.Revision != 3 {
+		t.Fatalf("expected revision = 3 after tester reopen, got %d", reopenedTask.Revision)
 	}
 	if got := popAll(); len(got) != 1 || got[0].taskID != task.ID {
 		t.Fatalf("expected 1 reopen notification, got %+v", got)

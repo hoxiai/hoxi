@@ -6,11 +6,11 @@ import { createStore } from "solid-js/store";
 import {
   fetchConvoyPlans,
   fetchConvoyPlansForSession,
-  formatConvoyTaskTitle,
   isConvoyPlanSettled,
   type ConvoyPlan,
   type ConvoyTaskStatus,
 } from "./orchestration";
+import { formatConvoyTaskTitle } from "./orchestration-display";
 import { isSessionBusy } from "./session-query";
 import { resolveSessionDelegatedAgent } from "./subagent-config";
 import { collectChildSubagentSessionIDs, resolveParentSessionID } from "./subagent-sessions";

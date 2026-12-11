@@ -1,5 +1,5 @@
 // web/src/components/orchestration/ConvoyModal.tsx
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
 import { Presence } from "../motion/Presence";
 import {
   CheckCircle2, ExternalLink, GitMerge, LoaderCircle, MessageSquareShare, Play, Plus,
@@ -8,14 +8,15 @@ import {
 import { locale, t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
 import {
-  ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, PlanProgressBar,
+  ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, ConvoyTaskScopeInputs, PlanProgressBar,
 } from "../timeline/inline-subtask-rows";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
   buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, cancelConvoyPlan,
   canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan, draftConvoyPlan,
-  errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyTaskTitle, getCachedConvoyPlan,
-  isConvoyPlanSettled, listSessionDelegatableSubagents, mergeConvoyPlan, recordSessionConvoyPlan,
+  errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
+  formatConvoyTargetPaths, formatConvoyTaskTitle, getCachedConvoyPlan, isConvoyPlanSettled,
+  listSessionDelegatableSubagents, mergeConvoyPlan, parseConvoyTargetPaths, recordSessionConvoyPlan,
   resolveConvoyModelForSession, resolveSessionDelegatedAgent, retryConvoyPlan, selectSession,
   sortConvoyTasksForMonitor, submitSessionPrompt, summarizeConvoyPlanCounts, workspace,
   type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState, type ConvoyTaskStatus,
@@ -27,12 +28,12 @@ type DraftTask = {
   prompt: string;
   agent: string;
   depends: string;
-  directory?: string;
-  targetPaths?: string[];
+  directory: string;
+  targetPaths: string;
 };
 
 function newTask(index: number): DraftTask {
-  return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "" };
+  return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "", directory: "", targetPaths: "" };
 }
 
 function parseDependencies(value: string): string[] {
@@ -127,6 +128,7 @@ export default function ConvoyModal(props: {
       draftGeneration++;
       setPlan(null);
       setHistory([]);
+      setTasks([newTask(1)]);
       setTitle("");
       setGoal("");
       setDraftedBy("");
@@ -265,8 +267,8 @@ export default function ConvoyModal(props: {
               prompt: task.prompt,
               agent: canDelegateAgents() ? (task.agent ?? "") : "",
               depends: (task.dependsOn ?? []).join(", "),
-              ...(task.directory ? { directory: task.directory } : {}),
-              ...(task.targetPaths?.length ? { targetPaths: task.targetPaths } : {}),
+              directory: task.directory ?? "",
+              targetPaths: formatConvoyTargetPaths(task.targetPaths),
             }))
           : [newTask(1)]
       );
@@ -294,13 +296,15 @@ export default function ConvoyModal(props: {
       }
       ids.add(id);
       const dependsOn = parseDependencies(task.depends);
+      const taskDirectory = task.directory.trim();
+      const targetPaths = parseConvoyTargetPaths(task.targetPaths);
       specs.push({
         id,
         ...(taskTitle ? { title: taskTitle } : {}),
         prompt,
         ...(taskAgent ? { agent: taskAgent } : {}),
-        ...(task.directory ? { directory: task.directory } : {}),
-        ...(task.targetPaths?.length ? { targetPaths: task.targetPaths } : {}),
+        ...(taskDirectory ? { directory: taskDirectory } : {}),
+        ...(targetPaths.length ? { targetPaths } : {}),
         ...(dependsOn.length ? { dependsOn } : {}),
       });
     }
@@ -487,37 +491,37 @@ export default function ConvoyModal(props: {
                   placeholder={t("timeline.convoyTitlePlaceholder")}
                   class="mb-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                 />
-                <For each={tasks()}>
+                <Index each={tasks()}>
                   {(task, index) => (
                     <div class="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
                       <div class="flex flex-wrap items-center gap-2">
                         <input
-                          value={task.id}
-                          onInput={(event) => updateTask(index(), { id: event.currentTarget.value })}
+                          value={task().id}
+                          onInput={(event) => updateTask(index, { id: event.currentTarget.value })}
                           placeholder={t("timeline.convoyTaskID")}
                           class="w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
                         <input
-                          value={task.title}
-                          onInput={(event) => updateTask(index(), { title: event.currentTarget.value })}
+                          value={task().title}
+                          onInput={(event) => updateTask(index, { title: event.currentTarget.value })}
                           placeholder={t("timeline.convoyTaskTitlePlaceholder")}
                           class="min-w-[140px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
-                        <Show when={canDelegateAgents() && (delegatableAgents().length > 0 || task.agent.trim())}>
+                        <Show when={canDelegateAgents() && (delegatableAgents().length > 0 || task().agent.trim())}>
                           <select
-                            value={task.agent}
-                            onChange={(event) => updateTask(index(), { agent: event.currentTarget.value })}
+                            value={task().agent}
+                            onChange={(event) => updateTask(index, { agent: event.currentTarget.value })}
                             title={t("timeline.subtaskAgentLabel")}
                             class="max-w-[140px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] cursor-pointer"
                           >
                             <option value="">{t("timeline.subtaskAgentDefault", { mode: "build" })}</option>
                             <Show
                               when={
-                                task.agent.trim() &&
-                                !delegatableAgents().some((opt) => opt.id === task.agent.trim())
+                                task().agent.trim() &&
+                                !delegatableAgents().some((opt) => opt.id === task().agent.trim())
                               }
                             >
-                              <option value={task.agent.trim()}>@{task.agent.trim()}</option>
+                              <option value={task().agent.trim()}>@{task().agent.trim()}</option>
                             </Show>
                             <For each={delegatableAgents()}>
                               {(opt) => <option value={opt.id}>@{opt.id}</option>}
@@ -525,14 +529,14 @@ export default function ConvoyModal(props: {
                           </select>
                         </Show>
                         <input
-                          value={task.depends}
-                          onInput={(event) => updateTask(index(), { depends: event.currentTarget.value })}
+                          value={task().depends}
+                          onInput={(event) => updateTask(index, { depends: event.currentTarget.value })}
                           placeholder={t("timeline.convoyDependsPlaceholder")}
                           class="w-44 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                         />
                         <button
                           type="button"
-                          onClick={() => removeTask(index())}
+                          onClick={() => removeTask(index)}
                           disabled={tasks().length <= 1}
                           title={t("timeline.convoyRemoveTask")}
                           class="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--danger-text)] disabled:opacity-30 cursor-pointer"
@@ -540,16 +544,24 @@ export default function ConvoyModal(props: {
                           <Trash2 size={13} />
                         </button>
                       </div>
+                      <div class="mt-1.5">
+                        <ConvoyTaskScopeInputs
+                          directory={task().directory}
+                          targetPaths={task().targetPaths}
+                          onDirectoryInput={(directory) => updateTask(index, { directory })}
+                          onTargetPathsInput={(targetPaths) => updateTask(index, { targetPaths })}
+                        />
+                      </div>
                       <textarea
-                        value={task.prompt}
-                        onInput={(event) => updateTask(index(), { prompt: event.currentTarget.value })}
+                        value={task().prompt}
+                        onInput={(event) => updateTask(index, { prompt: event.currentTarget.value })}
                         placeholder={t("timeline.convoyTaskPlaceholder")}
                         rows={2}
                         class="mt-2 w-full resize-y rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1.5 text-[12px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
                       />
                     </div>
                   )}
-                </For>
+                </Index>
 
                 <div class="mt-1 flex flex-wrap items-center gap-2">
                   <button
@@ -635,6 +647,11 @@ export default function ConvoyModal(props: {
                               <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
                                 {formatConvoyTaskTitle(current(), 92)}
                               </span>
+                              <Show when={formatConvoyScopeSummary(current().directory, current().targetPaths)}>
+                                {(scope) => (
+                                  <span title={t("timeline.convoyTaskScopeLabel", { scope: scope() })} class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] max-w-[160px] truncate">{scope()}</span>
+                                )}
+                              </Show>
                               <Show when={current().status === "blocked" || current().status === "cancelled"}>
                                 <span class={`shrink-0 text-[10.5px] font-medium ${statusColor[current().status]}`}>
                                   {statusLabel(current().status)}

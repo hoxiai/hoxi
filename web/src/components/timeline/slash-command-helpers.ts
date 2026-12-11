@@ -165,7 +165,7 @@ export function getBuiltinFrontendCommands(): CommandInfo[] {
     { name: "undo", description: t("commandPalette.slashUndoDesc"), source: "command" },
     { name: "goal", description: t("timeline.goalSlashDescription"), source: "command", hints: ["<objective>"] },
     { name: "subtasks", description: t("timeline.subtasksSlashDescription"), source: "command", hints: ["[goal]"] },
-    { name: "subtask", description: t("timeline.subtaskSpawnSlashDescription"), source: "command", hints: ["<prompt>"] },
+    { name: "subtask", description: t("timeline.subtaskSpawnSlashDescription"), source: "command", hints: ["[--dir <path>]", "[--target <paths>]", "<prompt>"] },
   ];
 }
 
