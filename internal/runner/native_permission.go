@@ -35,10 +35,9 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			}
 		}
 
-		var args map[string]interface{}
-		_ = json.Unmarshal(req.Input, &args)
-		if args == nil {
-			args = map[string]interface{}{}
+		args, err := decodeNativePermissionArgs(req.Input)
+		if err != nil {
+			return err
 		}
 
 		effRec := rec
@@ -55,55 +54,46 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			return fmt.Errorf("%s", reason)
 		}
 
-		if req.ForceAsk {
+		if isQuestionToolName(lowerTool) || lowerTool == "todowrite" || lowerTool == "todoread" ||
+			lowerTool == "skill" || lowerTool == "goal_report" || lowerTool == "hoxi_computer" {
+			if !req.ForceAsk {
+				return nil
+			}
 			approved, reason := s.gateExplicitAskToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
-			if !req.IsRead && isNativeEditToolName(lowerTool) {
-				if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
-					leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
-					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
-						return fmt.Errorf("%s", leaseReason)
-					}
-				}
-			}
-			return nil
-		}
-
-		if isQuestionToolName(lowerTool) || lowerTool == "todowrite" || lowerTool == "todoread" ||
-			lowerTool == "skill" || lowerTool == "goal_report" || lowerTool == "hoxi_computer" {
 			return nil
 		}
 		if lowerTool == "hoxi_browser" {
-			act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
-			if act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait" {
+			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+			if !req.ForceAsk && (act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait") {
 				return nil
 			}
-			approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
 			return nil
 		}
 		if lowerTool == "hoxi_tools" {
-			act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
-			if act == "discover" || act == "inspect" {
+			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+			if !req.ForceAsk && (act == "discover" || act == "inspect") {
 				return nil
 			}
-			approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
 			return nil
 		}
 		if lowerTool == "hoxi_schedule" {
-			act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
+			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
 			if act == "list" || act == "get" {
-				if s.ApprovalPolicy().Mode != ApprovalModeManual {
+				if !req.ForceAsk && s.ApprovalPolicy().Mode != ApprovalModeManual {
 					return nil
 				}
-				approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+				approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 				if !approved {
 					return fmt.Errorf("%s", reason)
 				}
@@ -115,63 +105,65 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
 				return fmt.Errorf("scheduled task changes require desktop confirmation and are unavailable in unattended mode")
 			}
-			approved, reason := s.gateScheduleMutation(fakeHTTP, cred, rec, args, req.CallID)
+			approved, reason := s.gateScheduleMutation(fakeHTTP, cred, effRec, args, req.CallID)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
 			return nil
 		}
 		if lowerTool == "hoxi_remote" || lowerTool == "hoxi_data" {
-			act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
-			if act == "list" || act == "test" {
-				return nil
-			}
-			mode := s.ApprovalPolicy().Mode
-			if lowerTool == "hoxi_data" && (mode == ApprovalModeAuto || mode == ApprovalModeTrusted) {
-				switch act {
-				case "http_request":
-					m := strings.ToUpper(strings.TrimSpace(firstString(args["method"])))
-					if m == "" || m == http.MethodGet || m == http.MethodHead {
-						return nil
-					}
-				case "sql_query":
-					if ro, _ := isReadOnlyDataSQLQuery(firstString(args["query"])); ro {
-						return nil
-					}
-				case "ssh_exec":
-					if s.isSafeReadOnlySSHProfileCall(firstString(args["profile"]), firstString(args["command"])) {
-						return nil
+			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+			if !req.ForceAsk {
+				if act == "list" || act == "test" {
+					return nil
+				}
+				mode := s.ApprovalPolicy().Mode
+				if lowerTool == "hoxi_data" && (mode == ApprovalModeAuto || mode == ApprovalModeTrusted) {
+					switch act {
+					case "http_request":
+						m := strings.ToUpper(strings.TrimSpace(foldedStringArg(args, "method")))
+						if m == "" || m == http.MethodGet || m == http.MethodHead {
+							return nil
+						}
+					case "sql_query":
+						if ro, _ := isReadOnlyDataSQLQuery(foldedStringArg(args, "query")); ro {
+							return nil
+						}
+					case "ssh_exec":
+						if s.isSafeReadOnlySSHProfileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "command")) {
+							return nil
+						}
 					}
 				}
 			}
-			approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
 			return nil
 		}
 		if lowerTool == "hoxi_image" || lowerTool == "hoxi_video" || lowerTool == "hoxi_speech" {
-			if s.nativeImageCallAutoAllowed(rec, args) {
+			if !req.ForceAsk && s.nativeImageCallAutoAllowed(effRec, args) {
 				return nil
 			}
-			approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
 			return nil
 		}
 		if lowerTool == "mcp_list_tools" {
-			if s.ApprovalPolicy().Mode != ApprovalModeManual {
+			if !req.ForceAsk && s.ApprovalPolicy().Mode != ApprovalModeManual {
 				return nil
 			}
-			approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
 			return nil
 		}
 		if lowerTool == "webfetch" || lowerTool == "websearch" || lowerTool == "mcp_call_tool" {
-			approved, reason := s.gateToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
@@ -179,7 +171,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		}
 		if lowerTool == "bash" {
 			act := ""
-			if rawAct, exists := args["action"]; exists && rawAct != nil {
+			if rawAct, exists := foldedArg(args, "action"); exists && rawAct != nil {
 				sAct, ok := rawAct.(string)
 				if !ok {
 					return fmt.Errorf("invalid bash action type")
@@ -188,24 +180,38 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			}
 			switch act {
 			case "", "run":
-				cmd, _ := args["command"].(string)
-				cwd := strings.TrimSpace(firstString(args["workdir"], args["cwd"], rec.WorktreePath))
+				cmd := ""
+				if rawCmd, exists := foldedArg(args, "command"); exists && rawCmd != nil {
+					sCmd, ok := rawCmd.(string)
+					if !ok {
+						return fmt.Errorf("invalid bash command type")
+					}
+					cmd = sCmd
+				}
+				cwd := strings.TrimSpace(firstNonEmptyStr(foldedStringArg(args, "workdir", "cwd"), effRec.WorktreePath))
 				approved, reason := s.gateCommand(fakeHTTP, cred, effRec, approvalAsk{
-					command: cmd, cwd: cwd, callID: req.CallID, source: string(RuntimeNative),
+					command: cmd, cwd: cwd, callID: req.CallID, source: string(RuntimeNative), forceAsk: req.ForceAsk,
 				})
 				if !approved {
 					return fmt.Errorf("%s", reason)
 				}
 				return nil
 			case "output", "list":
+				if !req.ForceAsk {
+					return nil
+				}
+				approved, reason := s.gateExplicitAskToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+				if !approved {
+					return fmt.Errorf("%s", reason)
+				}
 				return nil
 			case "stop":
-				procID := strings.TrimSpace(firstString(args["procId"]))
+				procID := strings.TrimSpace(foldedStringArg(args, "procId"))
 				pol, _ := s.policy.get()
-				if pol.Mode != ApprovalModeManual && s.bgProcs != nil && s.bgProcs.owns(rec.ID, procID) {
+				if !req.ForceAsk && pol.Mode != ApprovalModeManual && s.bgProcs != nil && s.bgProcs.owns(rec.ID, procID) {
 					s.recordRunnerApprovalAudit(cred, map[string]interface{}{
 						"permission": "bash",
-						"metadata":   map[string]interface{}{"tool": "bash", "command": "stop " + procID, "cwd": rec.WorktreePath},
+						"metadata":   map[string]interface{}{"tool": "bash", "command": "stop " + procID, "cwd": effRec.WorktreePath},
 					}, "once", approvalReply{Reply: "once", Source: approvalSourceOwnProcess})
 					return nil
 				}
@@ -218,9 +224,16 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				return fmt.Errorf("unsupported bash action %q", act)
 			}
 		}
+		if req.ForceAsk && !isNativeEditToolName(lowerTool) {
+			approved, reason := s.gateExplicitAskToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			if !approved {
+				return fmt.Errorf("%s", reason)
+			}
+			return nil
+		}
 		readRoots, writeRoots, _ := s.sessionWorkspaceRootsWithGrants(effRec)
 		matchedToolRoot := effRec.WorktreePath
-		if req.IsRead {
+		if req.IsRead && !req.ForceAsk {
 			scope := resolveReadToolScope(effRec.WorktreePath, readRoots, lowerTool, args)
 			if scope.inReadRoot {
 				matchedToolRoot = scope.matchedRoot
@@ -234,7 +247,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				if root, inWriteRoot := matchSessionRoot(writeRoots, target); inWriteRoot {
 					matchedToolRoot = root
 				}
-				if s.hookEditAutoApproved(cred, effRec, effRec.WorktreePath, req.ToolName, args, target, string(RuntimeNative)) {
+				if !req.ForceAsk && s.hookEditAutoApproved(cred, effRec, effRec.WorktreePath, req.ToolName, args, target, string(RuntimeNative)) {
 					leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
 					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
 						return fmt.Errorf("%s", leaseReason)
@@ -243,7 +256,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				}
 			}
 		}
-		approved, reason := s.gateNativeToolCall(fakeHTTP, cred, effRec, req.ToolName, args, req.CallID, matchedToolRoot)
+		approved, reason := s.gateNativeToolCall(fakeHTTP, cred, effRec, req.ToolName, args, req.CallID, matchedToolRoot, req.ForceAsk)
 		if !approved {
 			return fmt.Errorf("%s", reason)
 		}
@@ -284,6 +297,13 @@ func isNativeEditToolName(lowerTool string) bool {
 	return lowerTool == "write" || lowerTool == "edit" || lowerTool == "multiedit" || lowerTool == "multi_edit" || editToolNames[lowerTool]
 }
 
+func (s *Service) gateToolOrExplicitAsk(r *http.Request, cred hookCredential, tool string, args map[string]interface{}, callID string, forceAsk bool) (bool, string) {
+	if forceAsk {
+		return s.gateExplicitAskToolCall(r, cred, tool, args, callID)
+	}
+	return s.gateToolCall(r, cred, tool, args, callID)
+}
+
 func (s *Service) gateNativeToolCall(
 	r *http.Request,
 	cred hookCredential,
@@ -291,6 +311,7 @@ func (s *Service) gateNativeToolCall(
 	tool string,
 	args map[string]interface{},
 	callID, matchedRoot string,
+	forceAsk bool,
 ) (bool, string) {
 	baseRoot := firstNonEmptyStr(strings.TrimSpace(matchedRoot), rec.WorktreePath)
 	key := hookToolGrantKey(tool, args)
@@ -312,7 +333,7 @@ func (s *Service) gateNativeToolCall(
 			}
 		}
 	}
-	if !destructive && s.gate.hasToolAlways(cred.sessionID, key) {
+	if !forceAsk && !destructive && s.gate.hasToolAlways(cred.sessionID, key) {
 		return true, ""
 	}
 	id := runnerPermissionID + randomHex(12)
@@ -321,6 +342,9 @@ func (s *Service) gateNativeToolCall(
 		"tool":   tool,
 		"args":   string(pretty),
 		"source": string(RuntimeNative),
+	}
+	if forceAsk {
+		meta["explicitAsk"] = true
 	}
 	if baseRoot != "" {
 		meta["cwd"] = baseRoot
@@ -355,6 +379,10 @@ func (s *Service) gateNativeToolCall(
 			s.recordUnattendedDeny(cred, permReq, category)
 			return false, unattendedDenyReason(category)
 		}
+		if forceAsk {
+			s.recordUnattendedDeny(cred, permReq, unattendedCategoryTool)
+			return false, unattendedDenyReason(unattendedCategoryTool)
+		}
 		if unattendedIsolated(rec) && s.policyApprovesIsolated(permReq, baseRoot, true) {
 			s.recordPolicyApproval(cred, permReq)
 			s.noteTurn(cred.sessionID, "allow")
@@ -362,7 +390,7 @@ func (s *Service) gateNativeToolCall(
 		}
 	}
 	lowerToolName := strings.ToLower(strings.TrimSpace(tool))
-	isTrustedTempEdit := s.ApprovalPolicy().Mode == ApprovalModeTrusted && !destructive &&
+	isTrustedTempEdit := !forceAsk && s.ApprovalPolicy().Mode == ApprovalModeTrusted && !destructive &&
 		!isIsolatedWorktree(rec.WorktreePath) && rec.SandboxModeValue() != "worktree" &&
 		isTempPathArg(targetPath)
 	isExternalEdit := externalDir && editToolNames[lowerToolName] && !isTrustedTempEdit
@@ -373,13 +401,13 @@ func (s *Service) gateNativeToolCall(
 			meta["workspaceFolderRoot"] = sibRoot
 		}
 	}
-	if !isExternalEdit {
+	if !forceAsk && !isExternalEdit {
 		if approved, viaExemption, cats := s.policyApprovesDetail(permReq, baseRoot); approved {
 			s.recordPolicyDecisionApproval(cred, permReq, viaExemption, cats)
 			return true, ""
 		}
 	}
-	if s.classGrantApproves(permReq, cred.sessionID, baseRoot) || s.workspaceDirGrantApproves(rec, permReq) {
+	if !forceAsk && (s.classGrantApproves(permReq, cred.sessionID, baseRoot) || s.workspaceDirGrantApproves(rec, permReq)) {
 		s.recordRunnerApprovalAudit(cred, permReq, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		return true, ""
 	}
@@ -388,7 +416,7 @@ func (s *Service) gateNativeToolCall(
 	answer := s.awaitReply(r, cred, id, permReq)
 	switch answer.Reply {
 	case "always":
-		if !destructive && firstString(meta["externalEditScope"]) == "" {
+		if !forceAsk && !destructive && firstString(meta["externalEditScope"]) == "" {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)
 		}
 		return true, ""
@@ -411,19 +439,21 @@ func (s *Service) gateScheduleMutation(
 ) (bool, string) {
 	id := runnerPermissionID + randomHex(12)
 	pretty, _ := json.MarshalIndent(args, "", "  ")
-	act := strings.ToLower(strings.TrimSpace(firstString(args["action"])))
+	act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
 	if act == "" {
 		act = "mutate"
 	}
-	name := strings.TrimSpace(firstString(args["name"], args["id"]))
+	name := strings.TrimSpace(foldedStringArg(args, "name", "id"))
 	summary := "hoxi_schedule " + act
 	if name != "" {
 		summary += ": " + name
 	}
-	if cronExpr := strings.TrimSpace(firstString(args["cron"])); cronExpr != "" {
+	if cronExpr := strings.TrimSpace(foldedStringArg(args, "cron")); cronExpr != "" {
 		summary += " (" + cronExpr + ")"
-	} else if iv, ok := args["intervalMinutes"].(float64); ok && iv > 0 {
-		summary += fmt.Sprintf(" (every %dm)", int(iv))
+	} else if rawIV, ok := foldedArg(args, "intervalMinutes"); ok {
+		if iv, ok := rawIV.(float64); ok && iv > 0 {
+			summary += fmt.Sprintf(" (every %dm)", int(iv))
+		}
 	}
 	meta := map[string]interface{}{
 		"tool":        "hoxi_schedule",
@@ -466,7 +496,7 @@ func (s *Service) gateScheduleMutation(
 func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, tool string, args map[string]interface{}, callID string) (bool, string) {
 	key := hookToolGrantKey(tool, args)
 	targetPath, worktree, destructive, externalDir := s.inspectHookToolRiskIn(cred.sessionID, tool, "", args)
-	if !destructive && s.gate.hasToolAlways(cred.sessionID, key) {
+	if !destructive && !externalDir && s.gate.hasToolAlways(cred.sessionID, key) {
 		return true, ""
 	}
 	id := runnerPermissionID + randomHex(12)
@@ -515,7 +545,7 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 	answer := s.awaitReply(r, cred, id, permReq)
 	switch answer.Reply {
 	case "always":
-		if !destructive {
+		if !destructive && !externalDir {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)
 		}
 		return true, ""
@@ -527,68 +557,6 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 		reason += ": " + msg
 	}
 	return false, reason
-}
-
-func extractNativePatchTargets(worktree string, args map[string]interface{}) []string {
-	raw := firstString(args["patch"], args["diff"])
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	var out []string
-	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		var rel string
-		switch {
-		case strings.HasPrefix(trimmed, "*** Add File:"):
-			rel = strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Add File:"))
-		case strings.HasPrefix(trimmed, "*** Update File:"):
-			rel = strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Update File:"))
-		case strings.HasPrefix(trimmed, "*** Delete File:"):
-			rel = strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Delete File:"))
-		case strings.HasPrefix(trimmed, "*** Move to:"):
-			rel = strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Move to:"))
-		case strings.HasPrefix(trimmed, "+++ ") && trimmed != "+++ /dev/null":
-			cand := strings.TrimSpace(strings.TrimPrefix(trimmed, "+++ "))
-			if idx := strings.IndexByte(cand, '\t'); idx >= 0 {
-				cand = strings.TrimSpace(cand[:idx])
-			}
-			cand = strings.TrimPrefix(strings.TrimPrefix(cand, "b/"), "a/")
-			rel = cand
-		}
-		if rel == "" {
-			continue
-		}
-		resolved := resolveHookToolPath(worktree, map[string]interface{}{"path": rel})
-		if resolved == "" {
-			return nil
-		}
-		out = append(out, resolved)
-	}
-	return out
-}
-
-func (s *Service) nativeImageCallAutoAllowed(rec SessionRecord, args map[string]interface{}) bool {
-	if strings.TrimSpace(rec.WorktreePath) == "" {
-		return false
-	}
-	for _, inPath := range stringList(args["inputPaths"]) {
-		resolvedIn := resolveHookToolPath(rec.WorktreePath, map[string]interface{}{"path": inPath})
-		if resolvedIn == "" || !pathWithin(rec.WorktreePath, resolvedIn) ||
-			isProtectedWorktreePath(rec.WorktreePath, resolvedIn) ||
-			isSecretFilePath(resolvedIn) || isSensitiveExternalReadPath(resolvedIn) {
-			return false
-		}
-	}
-	outPath := strings.TrimSpace(firstString(args["outputPath"]))
-	if outPath == "" {
-		return s.ApprovalPolicy().Mode != ApprovalModeManual
-	}
-	resolvedOut := resolveHookToolPath(rec.WorktreePath, map[string]interface{}{"path": outPath})
-	if resolvedOut == "" || !pathWithin(rec.WorktreePath, resolvedOut) ||
-		isProtectedWorktreePath(rec.WorktreePath, resolvedOut) || isSecretFilePath(resolvedOut) {
-		return false
-	}
-	return s.policyApprovesWorktreeEdit(rec, resolvedOut)
 }
 
 // sessionWorkspaceRoots returns the directories a session may read and write

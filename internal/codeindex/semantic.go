@@ -284,7 +284,10 @@ func (s *Service) WarmVectorsContext(ctx context.Context, directory string, maxC
 	return warmed, nil
 }
 
-func (s *Service) embedDocsAndQuery(c *cachedIndex, query string, chunks []*Chunk) ([]float32, [][]float32, bool) {
+func (s *Service) embedDocsAndQuery(parentCtx context.Context, c *cachedIndex, query string, chunks []*Chunk) ([]float32, [][]float32, bool) {
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return nil, nil, false
+	}
 	embedder := s.getEmbedder()
 	if embedder == nil || !embedder.HasEmbeddingModel() || s.semCache == nil {
 		return nil, nil, false
@@ -324,7 +327,11 @@ func (s *Service) embedDocsAndQuery(c *cachedIndex, query string, chunks []*Chun
 	}
 
 	if len(missingInputs) > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), semanticTimeout)
+		baseCtx := parentCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, semanticTimeout)
 		resp, err := embedder.EmbedTexts(ctx, llm.EmbeddingRequest{Inputs: missingInputs})
 		cancel()
 		if err != nil || len(resp.Vectors) != len(missingInputs) {
@@ -405,12 +412,16 @@ func selectSemanticCandidateDocs(c *cachedIndex, normPrefix string, exclude map[
 }
 
 func (s *Service) applySemanticHybridSearch(
+	ctx context.Context,
 	c *cachedIndex,
 	query string,
 	normPrefix string,
 	matches []scoredDocMatch,
 	limit int,
 ) []scoredDocMatch {
+	if ctx != nil && ctx.Err() != nil {
+		return matches
+	}
 	embedder := s.getEmbedder()
 	if embedder == nil || !embedder.HasEmbeddingModel() || !shouldApplySemanticRerank(query, len(matches)) {
 		return matches
@@ -467,7 +478,7 @@ func (s *Service) applySemanticHybridSearch(
 		chunks[i] = c.docs[docIdx].chunk
 	}
 
-	qVec, chunkVecs, ok := s.embedDocsAndQuery(c, query, chunks)
+	qVec, chunkVecs, ok := s.embedDocsAndQuery(ctx, c, query, chunks)
 	if !ok {
 		return matches
 	}

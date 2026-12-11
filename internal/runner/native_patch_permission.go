@@ -95,6 +95,7 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 		}
 	}
 	exemptsPatchRemove := pol.ExemptsHighRisk(shellpolicy.HighRiskExemptionDestructiveDelete)
+	unattendedInWorktreeRemove := pol.Mode == ApprovalModeUnattended && unattendedIsolated(rec)
 	usedExemptionRemove := false
 	reason, blocked := "", ""
 	switch {
@@ -104,12 +105,12 @@ func (s *Service) gateNativePatch(r *http.Request, cred hookCredential, rec Sess
 		reason, blocked = "patch_protected", protected
 	case external != "":
 		reason, blocked = "patch_external", external
-	case req.PatchRemoves && ((pol.Mode != ApprovalModeTrusted && !exemptsPatchRemove) || req.ForceAsk || policy != ""):
+	case req.PatchRemoves && ((pol.Mode != ApprovalModeTrusted && !exemptsPatchRemove && !unattendedInWorktreeRemove) || req.ForceAsk || policy != ""):
 		reason = "patch_remove"
 	case req.ForceAsk || policy != "":
 		reason, blocked = "patch_policy", policy
 	default:
-		if req.PatchRemoves && pol.Mode != ApprovalModeTrusted && exemptsPatchRemove {
+		if req.PatchRemoves && pol.Mode != ApprovalModeTrusted && !unattendedInWorktreeRemove && exemptsPatchRemove {
 			usedExemptionRemove = true
 		}
 		if ok, leaseReason := s.acquireNativeSubagentFileLeases(r.Context(), rec.ID, cred.subagentSessionID, req.PatchTargets); !ok {

@@ -223,29 +223,33 @@ func (q *nativeSteerQueue) RemoveByMsgIDDetailed(msgID string) steerRecallResult
 	}
 	removed := q.items[idx]
 	wasTail := idx == len(q.items)-1
-	rollbackMode := wasTail
+	rollbackMode := wasTail && removed.ExplicitMode
 	rollbackModel := wasTail
 	if !wasTail {
 		q.items[idx+1].PrevLedger = removed.PrevLedger
 
-		modeOverriddenLater := false
-		for i := idx + 1; i < len(q.items); i++ {
-			if q.items[i].ExplicitMode {
-				q.items[i].PrevMode = removed.PrevMode
-				modeOverriddenLater = true
-				break
-			}
-			q.items[i].Mode = removed.PrevMode
-			q.items[i].PrevMode = removed.PrevMode
-			if i+1 < len(q.items) && q.items[i+1].PrevLedger != nil {
-				cp := cloneLedgerEntryPtr(q.items[i+1].PrevLedger)
-				if removed.PrevMode != "" {
-					cp.Mode = removed.PrevMode
+		if removed.ExplicitMode {
+			modeOverriddenLater := false
+			for i := idx + 1; i < len(q.items); i++ {
+				if q.items[i].ExplicitMode {
+					q.items[i].PrevMode = removed.PrevMode
+					modeOverriddenLater = true
+					break
 				}
-				q.items[i+1].PrevLedger = cp
+				q.items[i].Mode = removed.PrevMode
+				q.items[i].PrevMode = removed.PrevMode
+				if i+1 < len(q.items) && q.items[i+1].PrevLedger != nil {
+					cp := cloneLedgerEntryPtr(q.items[i+1].PrevLedger)
+					if removed.PrevMode != "" {
+						cp.Mode = removed.PrevMode
+					}
+					q.items[i+1].PrevLedger = cp
+				}
 			}
+			rollbackMode = !modeOverriddenLater
+		} else {
+			rollbackMode = false
 		}
-		rollbackMode = !modeOverriddenLater
 
 		modelOverriddenLater := false
 		for i := idx + 1; i < len(q.items); i++ {

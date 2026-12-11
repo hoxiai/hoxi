@@ -154,12 +154,9 @@ func (s *Service) nativeCheckpointRecoverable(rec SessionRecord, ask approvalAsk
 	if cmd == "" || strings.Contains(cmd, "<<") || strings.ContainsAny(cmd, "$\\`*?[](){}") {
 		return nil, false
 	}
-	// Reject pipes into or out of destructive segments.
-	if strings.Contains(cmd, "|") {
-		for _, part := range strings.Split(cmd, "|") {
-			if strings.Contains(part, "||") {
-				continue
-			}
+	// Reject single pipes into or out of destructive segments while allowing `||`.
+	if hasSinglePipe(cmd) {
+		for _, part := range splitSinglePipes(cmd) {
 			if isDestructiveCommand(part) {
 				return nil, false
 			}
@@ -471,16 +468,46 @@ func stripPlainNullRedirects(words []string) []string {
 	return out
 }
 
+func hasSinglePipe(cmd string) bool {
+	for i := 0; i < len(cmd); i++ {
+		if cmd[i] == '|' {
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func splitSinglePipes(cmd string) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(cmd); i++ {
+		if cmd[i] == '|' {
+			if i+1 < len(cmd) && cmd[i+1] == '|' {
+				i++
+				continue
+			}
+			parts = append(parts, cmd[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, cmd[start:])
+	return parts
+}
+
 func validateSafeWorkspaceTargetAncestors(rootDir, absTarget string) bool {
 	cleanRoot := filepath.Clean(rootDir)
 	cur := filepath.Dir(filepath.Clean(absTarget))
 	for {
+		if normalizeComparePath(cur) == normalizeComparePath(cleanRoot) {
+			return true
+		}
 		info, err := os.Lstat(cur)
 		if err == nil && info.Mode()&os.ModeSymlink != 0 {
 			return false
-		}
-		if normalizeComparePath(cur) == normalizeComparePath(cleanRoot) {
-			return true
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

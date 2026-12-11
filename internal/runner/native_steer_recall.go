@@ -405,7 +405,7 @@ func (s *Service) handleSessionRecallSteer(w http.ResponseWriter, r *http.Reques
 		if rec.Snapshots != nil {
 			delete(rec.Snapshots, msgID)
 		}
-		if res.WasTail || res.RollbackMode {
+		if res.RollbackMode {
 			if removed.PrevMode != "" && rec.Mode != removed.PrevMode {
 				rec.Mode = removed.PrevMode
 				metaChanged = true

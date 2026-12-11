@@ -575,6 +575,28 @@ function matchesDestructive(blob) {
   return DESTRUCTIVE_RE.test(blob) || DESTRUCTIVE_GIT_RE.test(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob, splitCommandChain, shellWords) || hasProtectedHoxiShellWrite(blob, splitCommandChain, shellWords) || hasUnsafeClaudeSkillShellAccess(blob, splitCommandChain, shellWords) || hasMutatingHoxiScheduleCommand(blob);
 }
 
+function foldedArgString(argsObj, key) {
+  if (!argsObj || typeof argsObj !== "object") return { value: "", conflict: false };
+  const target = key.toLowerCase();
+  let found = 0;
+  let value = "";
+  for (const [k, v] of Object.entries(argsObj)) {
+    if (k.toLowerCase() !== target) continue;
+    found++;
+    if (found > 1) return { value: "", conflict: true };
+    value = typeof v === "string" ? v : v == null ? "" : String(v);
+  }
+  return { value, conflict: false };
+}
+
+function parseMetaArgsObj(rawArgs) {
+  if (rawArgs && typeof rawArgs === "object") return rawArgs;
+  if (typeof rawArgs === "string" && rawArgs.trim().startsWith("{")) {
+    try { return JSON.parse(rawArgs); } catch {}
+  }
+  return null;
+}
+
 function hoxiToolsAction(input) {
   const perm = String(input?.permission || input?.type || "").trim().toLowerCase();
   const meta = input?.metadata || {};
@@ -583,11 +605,10 @@ function hoxiToolsAction(input) {
     return { isHoxiTools: false, action: "" };
   }
   if (toolName.startsWith("hoxi_tools_")) return { isHoxiTools: true, action: toolName.slice("hoxi_tools_".length) };
-  let argsAction = meta.args && typeof meta.args === "object" ? String(meta.args.action || "") : "";
-  if (!argsAction && typeof meta.args === "string" && meta.args.trim().startsWith("{")) {
-    try { argsAction = String(JSON.parse(meta.args)?.action || ""); } catch {}
-  }
-  const act = String(meta.action || argsAction || "").trim().toLowerCase();
+  const argsObj = parseMetaArgsObj(meta.args);
+  const argAct = foldedArgString(argsObj, "action");
+  if (argAct.conflict) return { isHoxiTools: true, action: "run" };
+  const act = String(meta.action || argAct.value || "").trim().toLowerCase();
   if (act) return { isHoxiTools: true, action: act };
   for (const pat of [...(Array.isArray(input?.patterns) ? input.patterns : []), input?.pattern]) {
     if (typeof pat !== "string" || !pat.trim()) continue;
@@ -602,14 +623,15 @@ function isMutatingHoxiData(input) {
   const meta = input?.metadata || {};
   const toolName = String(meta.tool || input?.tool?.name || (Array.isArray(input?.patterns) ? input.patterns[0] : "") || "").trim().toLowerCase();
   if (perm !== "hoxi_data" && toolName !== "hoxi_data") return false;
-  let argsObj = meta.args && typeof meta.args === "object" ? meta.args : null;
-  if (!argsObj && typeof meta.args === "string" && meta.args.trim().startsWith("{")) {
-    try { argsObj = JSON.parse(meta.args); } catch {}
-  }
-  const act = String(meta.action || argsObj?.action || "").trim().toLowerCase();
+  const argsObj = parseMetaArgsObj(meta.args);
+  const argAct = foldedArgString(argsObj, "action");
+  if (argAct.conflict) return true;
+  const act = String(meta.action || argAct.value || "").trim().toLowerCase();
   if (act === "list" || act === "test") return false;
   if (act === "http_request") {
-    const method = String(meta.method || argsObj?.method || "").trim().toUpperCase();
+    const argMethod = foldedArgString(argsObj, "method");
+    if (argMethod.conflict) return true;
+    const method = String(meta.method || argMethod.value || "").trim().toUpperCase();
     return method !== "" && method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
   }
   return true;
@@ -620,13 +642,10 @@ function isMutatingHoxiSchedule(input) {
   const meta = input?.metadata || {};
   const toolName = String(meta.tool || input?.tool?.name || input?.patterns?.[0] || "").trim().toLowerCase();
   if (permission !== "hoxi_schedule" && toolName !== "hoxi_schedule") return false;
-  let argsObj = null;
-  if (meta.args && typeof meta.args === "object") {
-    argsObj = meta.args;
-  } else if (typeof meta.args === "string" && meta.args.trim().startsWith("{")) {
-    try { argsObj = JSON.parse(meta.args); } catch { /* ignore */ }
-  }
-  const act = String(meta.action || argsObj?.action || "").trim().toLowerCase();
+  const argsObj = parseMetaArgsObj(meta.args);
+  const argAct = foldedArgString(argsObj, "action");
+  if (argAct.conflict) return true;
+  const act = String(meta.action || argAct.value || "").trim().toLowerCase();
   return act !== "list" && act !== "get";
 }
 

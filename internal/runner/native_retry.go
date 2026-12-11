@@ -1,6 +1,10 @@
 package runner
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 )
@@ -139,8 +143,19 @@ func prepareFailedTurnRetryLocked(
 	cycleMutated bool,
 	promptText string,
 ) (resumedUser *MessageInfo, clearedAsst *MessageInfo) {
+	resumed, cleared, _ := prepareFailedTurnRetryWithRemovedLocked(r, continueTask, canResumePartialNative, cycleMutated, promptText)
+	return resumed, cleared
+}
+
+func prepareFailedTurnRetryWithRemovedLocked(
+	r *SessionRecord,
+	continueTask bool,
+	canResumePartialNative bool,
+	cycleMutated bool,
+	promptText string,
+) (resumedUser *MessageInfo, clearedAsst *MessageInfo, removedIDs []string) {
 	if r == nil || !continueTask || len(r.Turns) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	for i := len(r.Turns) - 1; i >= 0; i-- {
 		errObj := r.Turns[i].Info.Error
@@ -152,28 +167,33 @@ func prepareFailedTurnRetryLocked(
 
 	trimmedPrompt := strings.TrimSpace(promptText)
 	if trimmedPrompt == "" || len(r.Turns) < 2 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	lastIdx := len(r.Turns) - 1
 	last := r.Turns[lastIdx]
 	if last.Info.Role != "assistant" || last.Info.Error == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if last.Info.Error.Data != nil && last.Info.Error.Data.Kind == ToolOutcomeUnknown {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// Case 1: Empty failed assistant turn immediately following the matching user turn -> replace in place.
 	prev := r.Turns[lastIdx-1]
 	if len(last.Parts) == 0 && prev.Info.Role == "user" && extractUserTurnPlainText(prev.Parts) == trimmedPrompt {
+		removedIDs = append(removedIDs, prev.Info.ID, last.Info.ID)
+		if r.Snapshots != nil {
+			delete(r.Snapshots, prev.Info.ID)
+			delete(r.Snapshots, last.Info.ID)
+		}
 		r.Turns = r.Turns[:lastIdx-1]
-		return nil, nil
+		return nil, nil, removedIDs
 	}
 
 	// Case 2: Partial read-only Native turn with completed tool steps -> clear error and resume from completed steps.
 	if !canResumePartialNative || cycleMutated {
-		return nil, nil
+		return nil, nil, nil
 	}
 	cycleStart := -1
 	for i := lastIdx; i >= 0; i-- {
@@ -183,12 +203,12 @@ func prepareFailedTurnRetryLocked(
 		}
 	}
 	if cycleStart < 0 || extractUserTurnPlainText(r.Turns[cycleStart].Parts) != trimmedPrompt {
-		return nil, nil
+		return nil, nil, nil
 	}
 	hasCompletedTool := false
 	for i := cycleStart + 1; i <= lastIdx; i++ {
 		if r.Turns[i].Info.Role != "assistant" {
-			return nil, nil
+			return nil, nil, nil
 		}
 		for _, p := range r.Turns[i].Parts {
 			if p.Type == "tool" && p.State != nil && p.State.Status == "completed" {
@@ -197,18 +217,19 @@ func prepareFailedTurnRetryLocked(
 		}
 	}
 	if !hasCompletedTool {
-		return nil, nil
+		return nil, nil, nil
 	}
 	for len(r.Turns) > cycleStart+1 {
 		tail := r.Turns[len(r.Turns)-1]
 		if tail.Info.Role == "assistant" && tail.Info.Error != nil && len(tail.Parts) == 0 {
+			removedIDs = append(removedIDs, tail.Info.ID)
 			r.Turns = r.Turns[:len(r.Turns)-1]
 			continue
 		}
 		break
 	}
 	if len(r.Turns) <= cycleStart+1 {
-		return nil, nil
+		return nil, nil, removedIDs
 	}
 	targetAsst := &r.Turns[len(r.Turns)-1]
 	if targetAsst.Info.Error != nil {
@@ -218,5 +239,73 @@ func prepareFailedTurnRetryLocked(
 		clearedAsst = &copiedAsst
 	}
 	copiedUser := cloneMessageInfo(r.Turns[cycleStart].Info)
-	return &copiedUser, clearedAsst
+	return &copiedUser, clearedAsst, removedIDs
+}
+
+func (s *Service) broadcastRemovedRetryMessages(sessionID string, removedIDs []string) {
+	if s == nil || len(removedIDs) == 0 {
+		return
+	}
+	evts := make([]SSEEvent, 0, len(removedIDs))
+	for _, id := range removedIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		evts = append(evts, SSEEvent{
+			Type:       "message.removed",
+			Properties: map[string]interface{}{"sessionID": sessionID, "messageID": id},
+		})
+	}
+	if len(evts) > 0 {
+		s.broadcast(sessionID, evts...)
+	}
+}
+
+func (s *Service) clearNativeTurnOverrides(initialID, latestID string, extraIDs []string) {
+	if s == nil {
+		return
+	}
+	del := func(id string) {
+		if id = strings.TrimSpace(id); id != "" {
+			s.userSkillByMsg.Delete(id)
+			s.userSubagentByMsg.Delete(id)
+		}
+	}
+	del(initialID)
+	del(latestID)
+	for _, id := range extraIDs {
+		del(id)
+	}
+}
+
+func (s *Service) nativeQuestionAsker(rec SessionRecord, asstMsgID string, subagentLookup func(string) string) func(context.Context, string, string) (string, map[string]any, error) {
+	return func(ctx context.Context, callID, rawJSON string) (string, map[string]any, error) {
+		var rawArgs map[string]interface{}
+		_ = json.Unmarshal([]byte(rawJSON), &rawArgs)
+		if rawArgs == nil {
+			rawArgs = map[string]interface{}{}
+		}
+		var subID string
+		if subagentLookup != nil {
+			subID = strings.TrimSpace(subagentLookup(callID))
+		}
+		fakeHTTP, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+		cred := hookCredential{
+			runtime:           string(RuntimeNative),
+			sessionID:         rec.ID,
+			subagentSessionID: subID,
+			messageID:         asstMsgID,
+		}
+		_, reason := s.gateQuestion(fakeHTTP, cred, rec, "question", rawArgs, callID)
+		if resolved, ok := s.lookupSessionQuestion(rec.ID, callID); ok {
+			meta := map[string]any{}
+			if resolved.rejected {
+				meta["rejected"] = true
+				return "", meta, fmt.Errorf("%s", firstNonEmptyStr(resolved.reason, questionDismissedReason))
+			}
+			meta["answers"] = resolved.answers
+			return firstNonEmptyStr(resolved.output, reason), meta, nil
+		}
+		return reason, nil, nil
+	}
 }

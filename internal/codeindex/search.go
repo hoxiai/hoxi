@@ -1,6 +1,7 @@
 package codeindex
 
 import (
+	"context"
 	"math"
 	"sort"
 	"strings"
@@ -144,13 +145,13 @@ type scoredDocMatch struct {
 	score  float64
 }
 
-func (s *Service) rankWithPath(directory, query, pathPrefix string, limit int) (*cachedIndex, []Result) {
-	c, err := s.ensure(directory)
+func (s *Service) rankWithPathContext(ctx context.Context, directory, query, pathPrefix string, limit int) (*cachedIndex, []Result, error) {
+	c, err := s.ensureContext(ctx, directory)
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
 	if strings.TrimSpace(query) == "" || len(c.docs) == 0 {
-		return c, []Result{}
+		return c, []Result{}, nil
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 12
@@ -226,7 +227,7 @@ func (s *Service) rankWithPath(directory, query, pathPrefix string, limit int) (
 		}
 		return matches[i].docIdx < matches[j].docIdx
 	})
-	matches = s.applySemanticHybridSearch(c, query, normPrefix, matches, limit)
+	matches = s.applySemanticHybridSearch(ctx, c, query, normPrefix, matches, limit)
 	if len(matches) > limit {
 		matches = matches[:limit]
 	}
@@ -234,5 +235,5 @@ func (s *Service) rankWithPath(directory, query, pathPrefix string, limit int) (
 	for i, match := range matches {
 		results[i] = match.result
 	}
-	return c, results
+	return c, results, nil
 }

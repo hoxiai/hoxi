@@ -186,10 +186,8 @@ func resolveHookToolPath(base string, args map[string]interface{}) string {
 	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
 		return resolveInBase(resolved)
 	}
-	if info, err := os.Lstat(cleaned); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		if resolved, ok := resolvePathWithSymlinks(cleaned, 0); ok && resolved != "" {
-			return resolveInBase(resolved)
-		}
+	if resolved, ok := resolvePathWithSymlinks(cleaned, 0); ok && resolved != "" {
+		return resolveInBase(resolved)
 	}
 	return cleaned
 }

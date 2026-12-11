@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	nonToolLegacyReasoningRe = regexp.MustCompile(`(?i)^o1(?:$|[-_/.])`)
+	nonToolLegacyReasoningRe = regexp.MustCompile(`(?i)(?:^|[-_/.])o1(?:$|[-_/.])`)
 	economyTier1TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:haiku|flash|mini)(?:$|[-_/.0-9])`)
 	economyTier2TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:nano|lite|light|8b)(?:$|[-_/.0-9])`)
 )
@@ -31,12 +31,6 @@ func (s *Service) ResolveEconomyModel(providerID, currentModelID string) (string
 	if !isHTTPEndpoint(baseURL) || (apiKey == "" && !hasExplicitAuthHeader(headers) && !isLoopbackURL(baseURL)) {
 		return "", false
 	}
-	if curMid != "" && economySubagentTier(curMid, nil) > 0 && !isNonChatUtilityModel(curMid) {
-		if s.ResolveStreamTarget(pid, curMid).HasEndpoint {
-			return curMid, true
-		}
-	}
-
 	hoxiMap := s.loadHoxiProvidersMap()
 	importedMap := s.loadOpenCodeImportedProviderMap()
 	keep := hoxiSelectedModels(pid, hoxiMap)
@@ -73,6 +67,20 @@ func (s *Service) ResolveEconomyModel(providerID, currentModelID string) (string
 	if len(mergedModels) == 0 && keep == nil && s.unrevokedAuthProviderIDs()[pid] {
 		if tplMap, _, hasTpl := builtinProviderConfigMap(pid); hasTpl {
 			collectFrom(map[string]interface{}{pid: tplMap})
+		}
+	}
+
+	if curMid != "" {
+		curObj := mergedModels[curMid]
+		curHealthy := true
+		if s.breaker != nil {
+			curHealthy, _ = s.breaker.Evaluate(pid, curMid)
+		}
+		if curHealthy && !nonToolLegacyReasoningRe.MatchString(curMid) &&
+			!isNonChatUtilityCandidate(curMid, curObj) &&
+			economySubagentTier(curMid, curObj) > 0 &&
+			s.ResolveStreamTarget(pid, curMid).HasEndpoint {
+			return curMid, true
 		}
 	}
 	if len(mergedModels) == 0 {

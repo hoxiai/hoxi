@@ -284,7 +284,11 @@ func (g *Gateway) invokeNativeHostTool(
 
 	case "hoxi_tools":
 		var payload map[string]any
-		_ = json.Unmarshal(input, &payload)
+		if len(bytes.TrimSpace(input)) > 0 {
+			if err := json.Unmarshal(input, &payload); err != nil {
+				return agent.HostToolResult{Title: toolName}, fmt.Errorf("invalid hoxi_tools arguments: %w", err)
+			}
+		}
 		act, _ := payload["action"].(string)
 		act = strings.ToLower(strings.TrimSpace(act))
 		if act != "discover" && act != "inspect" && act != "run" {
@@ -326,7 +330,11 @@ func (g *Gateway) invokeNativeSkillTool(ctx context.Context, tc agent.ToolContex
 	var args struct {
 		Name string `json:"name"`
 	}
-	_ = json.Unmarshal(input, &args)
+	if len(bytes.TrimSpace(input)) > 0 {
+		if err := json.Unmarshal(input, &args); err != nil {
+			return agent.HostToolResult{Title: "skill"}, fmt.Errorf("invalid skill arguments: %w", err)
+		}
+	}
 	want := strings.TrimSpace(args.Name)
 
 	q := url.Values{

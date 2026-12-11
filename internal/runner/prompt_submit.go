@@ -626,8 +626,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	canResumePartialNative := rec.Runtime == string(RuntimeNative) && !isImageTurn && body.SkillSelection == nil && delegatedSubagent == nil && len(fileParts) == 0
 	cycleMutated := s.computeRetryCycleMutated(rec, body.ContinueTask, canResumePartialNative)
 	var resumedUserInfo, clearedFailedAsst *MessageInfo
+	var removedRetryIDs []string
 	_, _, _ = s.store.Update(sessionID, func(r *SessionRecord) {
-		resumedUserInfo, clearedFailedAsst = prepareFailedTurnRetryLocked(
+		resumedUserInfo, clearedFailedAsst, removedRetryIDs = prepareFailedTurnRetryWithRemovedLocked(
 			r, body.ContinueTask, canResumePartialNative, cycleMutated, promptText,
 		)
 		if runtimeSwitched {
@@ -698,6 +699,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		UpdatedAt:       now,
 	})
 
+	s.broadcastRemovedRetryMessages(sessionID, removedRetryIDs)
 	var err error
 	if s.IsVideoModel(rec.ProviderID, modelID) {
 		err = s.startVideoGenerationTurn(rec, mode, modelID, userInfo, storedParts, deliveryParts, asstMsgID, promptText, body.ImageOptions)

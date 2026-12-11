@@ -137,19 +137,6 @@ func (req permissionRequestView) isComputerUse() bool {
 	return req.permission == "hoxi_computer" || strings.EqualFold(firstString(req.meta["tool"]), "hoxi_computer")
 }
 
-func isMutatingHoxiSchedule(item map[string]interface{}) bool {
-	perm := permissionName(item)
-	meta := itemMetadata(item)
-	toolObj, _ := item["tool"].(map[string]interface{})
-	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
-	if perm != "hoxi_schedule" && toolName != "hoxi_schedule" {
-		return false
-	}
-	args := parseToolArgs(meta["args"])
-	act := strings.ToLower(strings.TrimSpace(firstString(meta["action"], args["action"])))
-	return act != "list" && act != "get"
-}
-
 func (req permissionRequestView) resolveWorktree(fallback string) string {
 	if fallback != "" {
 		return fallback
@@ -354,57 +341,6 @@ func isReadOnlyTaskStatusItem(item map[string]interface{}) bool {
 	args := parseToolArgs(meta["args"])
 	act := firstString(meta["action"], args["Action"], args["action"])
 	return isReadOnlyTaskControlCall(toolName, map[string]interface{}{"Action": act})
-}
-
-func hoxiToolsAction(item map[string]interface{}) (bool, string) {
-	perm := permissionName(item)
-	meta := itemMetadata(item)
-	toolObj, _ := item["tool"].(map[string]interface{})
-	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
-	if perm != "hoxi_tools" && toolName != "hoxi_tools" && !strings.HasPrefix(toolName, "hoxi_tools_") {
-		return false, ""
-	}
-	if strings.HasPrefix(toolName, "hoxi_tools_") {
-		return true, strings.TrimPrefix(toolName, "hoxi_tools_")
-	}
-	args := parseToolArgs(meta["args"])
-	if act := strings.ToLower(strings.TrimSpace(firstString(meta["action"], args["action"]))); act != "" {
-		return true, act
-	}
-	for _, pat := range append(stringList(item["patterns"]), stringList(item["pattern"])...) {
-		fields := strings.Fields(strings.ToLower(strings.TrimSpace(pat)))
-		if len(fields) > 0 && (fields[0] == "discover" || fields[0] == "inspect" || fields[0] == "run") {
-			return true, fields[0]
-		}
-	}
-	return true, "run"
-}
-
-func isMutatingHoxiData(item map[string]interface{}) bool {
-	perm := permissionName(item)
-	meta := itemMetadata(item)
-	toolObj, _ := item["tool"].(map[string]interface{})
-	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
-	if perm != "hoxi_data" && toolName != "hoxi_data" {
-		return false
-	}
-	args := parseToolArgs(meta["args"])
-	act := strings.ToLower(strings.TrimSpace(firstString(meta["action"], args["action"])))
-	switch act {
-	case "list", "test":
-		return false
-	case "http_request":
-		method := strings.ToUpper(strings.TrimSpace(firstString(meta["method"], args["method"])))
-		return method != "" && method != "GET" && method != "HEAD" && method != "OPTIONS"
-	case "sql_query":
-		ro, _ := isReadOnlyDataSQLQuery(firstString(meta["query"], args["query"]))
-		return !ro
-	case "ssh_exec":
-		ro, _ := isReadOnlyDataSSHCommand(firstString(meta["command"], args["command"]))
-		return !ro
-	default:
-		return true
-	}
 }
 
 func stripOpenCodeStopMarkerText(raw string) string {

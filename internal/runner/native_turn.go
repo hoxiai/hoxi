@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -258,6 +257,7 @@ func (s *Service) launchNativeTurn(
 					s.clearInflightTurnForUserMsg(rec.ID, uid)
 				}
 			}
+			s.clearNativeTurnOverrides(userInfo.ID, latestUserID, dropped)
 			s.releaseActiveProcess(rec.ID, ap)
 			if len(terminalEvts) > 0 && !ap.wasSteered() && !ap.wasRestarting() {
 				s.broadcastRouted(rec.ID, terminalEvts)
@@ -285,6 +285,7 @@ func (s *Service) launchNativeTurn(
 				}
 			}
 			s.setNativeSteerDelivery(rec.ID, userIDs, steerConsumed)
+			s.clearNativeTurnOverrides("", "", userIDs)
 			s.broadcastPendingSteer(rec.ID, steerQ)
 			activeMu.Lock()
 			for _, it := range items {
@@ -296,6 +297,9 @@ func (s *Service) launchNativeTurn(
 				}
 				if m := strings.TrimSpace(it.ModelID); m != "" {
 					curModelID = m
+				}
+				if e := strings.TrimSpace(it.Effort); e != "" {
+					effort = e
 				}
 			}
 			if len(userIDs) == 0 {
@@ -550,9 +554,12 @@ func (s *Service) launchNativeTurn(
 				if nextMode := strings.TrimSpace(evt.Text); nextMode != "" {
 					activeMu.Lock()
 					curMode = nextMode
-					tr.MsgInfo.Mode = nextMode
-					tr.MsgInfo.Agent = nextMode
+					tr.MsgInfo.Mode, tr.MsgInfo.Agent = nextMode, nextMode
 					promotedInfo := tr.MsgInfo
+					if totalUsage != (NativeTokenUsage{}) {
+						promotedInfo.Tokens = buildNativeMessageTokens(totalUsage, latestParentStep, summaryUsage)
+						promotedInfo.Cost = totalUsage.CostUSD
+					}
 					activeMu.Unlock()
 					s.broadcastNativeModePromotion(rec.ID, nextMode, &promotedInfo)
 				}
@@ -760,38 +767,6 @@ func (s *Service) launchNativeTurn(
 	}()
 
 	return nil
-}
-
-func (s *Service) nativeQuestionAsker(rec SessionRecord, asstMsgID string, subagentLookup func(string) string) func(context.Context, string, string) (string, map[string]any, error) {
-	return func(ctx context.Context, callID, rawJSON string) (string, map[string]any, error) {
-		var rawArgs map[string]interface{}
-		_ = json.Unmarshal([]byte(rawJSON), &rawArgs)
-		if rawArgs == nil {
-			rawArgs = map[string]interface{}{}
-		}
-		var subID string
-		if subagentLookup != nil {
-			subID = strings.TrimSpace(subagentLookup(callID))
-		}
-		fakeHTTP, _ := http.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
-		cred := hookCredential{
-			runtime:           string(RuntimeNative),
-			sessionID:         rec.ID,
-			subagentSessionID: subID,
-			messageID:         asstMsgID,
-		}
-		_, reason := s.gateQuestion(fakeHTTP, cred, rec, "question", rawArgs, callID)
-		if resolved, ok := s.lookupSessionQuestion(rec.ID, callID); ok {
-			meta := map[string]any{}
-			if resolved.rejected {
-				meta["rejected"] = true
-				return "", meta, fmt.Errorf("%s", firstNonEmptyStr(resolved.reason, questionDismissedReason))
-			}
-			meta["answers"] = resolved.answers
-			return firstNonEmptyStr(resolved.output, reason), meta, nil
-		}
-		return reason, nil, nil
-	}
 }
 
 func (s *Service) buildNativeHistory(turns []MessageTurn) []NativeMessage {

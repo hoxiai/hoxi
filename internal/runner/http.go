@@ -185,6 +185,7 @@ func (s *Service) notifySessionDeleted(id string) {
 		s.bgProcs.stopSession(trimmed)
 	}
 	cleanupSessionTSCCache(trimmed)
+	clearDiagCooldownForSession(trimmed)
 	s.mu.Lock()
 	eng := s.nativeEngine
 	s.mu.Unlock()
@@ -267,7 +268,9 @@ func (s *Service) CloseAll() {
 	}
 	s.stopBackgroundOpenCodeMigration()
 	if s.bgProcs != nil {
-		s.bgProcs.stopAll()
+		// Prevent any new background jobs or promotions while active turns tear down.
+		s.bgProcs.markClosing()
+		defer s.bgProcs.stopAll()
 	}
 	var flights []*resumeFlight
 	s.resumingFlights.Range(func(sid string, f *resumeFlight) bool {
@@ -697,6 +700,14 @@ func (s *Service) handleSingleSession(w http.ResponseWriter, r *http.Request, se
 			s.clearInflightTurn(sessionID)
 			s.gate.forgetSession(sessionID)
 			s.abortActiveProcess(sessionID)
+			if s.bgProcs != nil {
+				s.bgProcs.stopSession(sessionID)
+			}
+			if s.ownedProcs != nil {
+				s.ownedProcs.Forget(sessionID)
+			}
+			cleanupSessionTSCCache(sessionID)
+			clearDiagCooldownForSession(sessionID)
 			if updated.Runtime == "opencode" || len(updated.OpenCodeIDs) > 0 {
 				s.rejectOpenCodeSessionPermissions(r.Context(), updated)
 			}

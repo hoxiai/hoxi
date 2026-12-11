@@ -47,6 +47,7 @@ type approvalAsk struct {
 	callID      string
 	source      string
 	onceReason  string
+	forceAsk    bool
 }
 
 type approvalReply struct {
@@ -190,11 +191,20 @@ func (g *approvalGate) lookup(token string) (hookCredential, bool) {
 	return cred, ok
 }
 
-// cancelSessionApprovals rejects every pending request of a stopped session.
 func (s *Service) cancelSessionApprovals(sessionID, reason string) {
+	s.cancelSessionApprovalsWithTickets(sessionID, reason, true)
+}
+
+func (s *Service) cancelPendingSessionApprovals(sessionID, reason string) {
+	s.cancelSessionApprovalsWithTickets(sessionID, reason, false)
+}
+
+func (s *Service) cancelSessionApprovalsWithTickets(sessionID, reason string, clearTickets bool) {
 	s.gate.mu.Lock()
-	delete(s.gate.onDemandTickets, sessionID)
-	delete(s.gate.checkpointPaths, sessionID)
+	if clearTickets {
+		delete(s.gate.onDemandTickets, sessionID)
+		delete(s.gate.checkpointPaths, sessionID)
+	}
 	var targets []*pendingApproval
 	for _, p := range s.gate.pending {
 		if p.sid == sessionID {
@@ -411,6 +421,14 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 			s.recordUnattendedDeny(cred, item, category)
 			return false, unattendedDenyReason(category)
 		}
+		if ask.forceAsk {
+			itemMetadata(item)["explicitAsk"] = true
+			s.recordUnattendedDeny(cred, item, unattendedCategoryTool)
+			return false, unattendedDenyReason(unattendedCategoryTool)
+		}
+	}
+	if ask.forceAsk {
+		return s.awaitApproval(r, cred, ask)
 	}
 	if s.gate.hasAlways(cred.sessionID, ask.cwd, ask.command) {
 		item["id"] = runnerPermissionID + randomHex(12)
@@ -465,6 +483,9 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	if ask.onceReason != "" {
 		meta[approvalOnceReasonKey] = ask.onceReason
 	}
+	if ask.forceAsk {
+		meta["explicitAsk"] = true
+	}
 	if desc := strings.TrimSpace(ask.description); desc != "" {
 		meta["description"] = desc
 	}
@@ -484,7 +505,7 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	answer := s.awaitReply(r, cred, id, req)
 	switch answer.Reply {
 	case "always":
-		if ask.onceReason == "" && s.gate.addAlways(cred.sessionID, grantKey, command, answer.Source) {
+		if !ask.forceAsk && ask.onceReason == "" && s.gate.addAlways(cred.sessionID, grantKey, command, answer.Source) {
 			go s.reconcilePendingApprovals()
 		}
 		return true, ""

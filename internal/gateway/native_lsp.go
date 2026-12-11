@@ -223,7 +223,11 @@ func (g *Gateway) enrichCodeIndexWithLSP(
 		cancel()
 		if err == nil && serverID != "" && strings.TrimSpace(hoverText) != "" {
 			if len(hoverText) > 500 {
-				hoverText = hoverText[:500] + "…"
+				cut := 500
+				for cut > 0 && (hoverText[cut]&0xC0) == 0x80 {
+					cut--
+				}
+				hoverText = hoverText[:cut] + "…"
 			}
 			additions = append(additions, fmt.Sprintf("LSP type (%s):\n%s", serverID, strings.TrimSpace(hoverText)))
 		}
@@ -286,6 +290,9 @@ func extractCodeIndexTarget(relPath, symbol string, startLine int, parsed map[st
 	}
 
 	readObj(parsed)
+	if insp, ok := parsed["inspect"].(map[string]any); ok {
+		readObj(insp)
+	}
 	if target, ok := parsed["target"].(map[string]any); ok {
 		readObj(target)
 	}

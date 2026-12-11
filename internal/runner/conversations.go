@@ -590,6 +590,14 @@ func (s *Service) SetSessionAutoArchived(id string, archivedAt int64) (SessionIn
 	}
 	if archivedAt > 0 {
 		s.gate.forgetSession(id)
+		if s.bgProcs != nil {
+			s.bgProcs.stopSession(id)
+		}
+		if s.ownedProcs != nil {
+			s.ownedProcs.Forget(id)
+		}
+		cleanupSessionTSCCache(id)
+		clearDiagCooldownForSession(id)
 	}
 	info := s.sessionInfo(updated)
 	s.broadcast(id, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})

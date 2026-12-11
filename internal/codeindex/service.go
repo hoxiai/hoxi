@@ -153,15 +153,29 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 }
 
 func (s *Service) Search(directory, query string, limit int) (SearchResponse, error) {
-	return s.SearchWithPath(directory, query, "", limit)
+	return s.SearchWithPathContext(context.Background(), directory, query, "", limit)
+}
+
+func (s *Service) SearchContext(ctx context.Context, directory, query string, limit int) (SearchResponse, error) {
+	return s.SearchWithPathContext(ctx, directory, query, "", limit)
 }
 
 func (s *Service) SearchWithPath(directory, query, pathPrefix string, limit int) (SearchResponse, error) {
+	return s.SearchWithPathContext(context.Background(), directory, query, pathPrefix, limit)
+}
+
+func (s *Service) SearchWithPathContext(ctx context.Context, directory, query, pathPrefix string, limit int) (SearchResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return SearchResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return SearchResponse{}, err
 	}
-	c, results := s.rankWithPath(directory, query, pathPrefix, limit)
+	c, results, err := s.rankWithPathContext(ctx, directory, query, pathPrefix, limit)
+	if err != nil {
+		return SearchResponse{}, err
+	}
 	if c == nil {
 		return SearchResponse{}, errors.New("code index unavailable")
 	}
@@ -195,11 +209,18 @@ func (s *Service) StatusContext(ctx context.Context, directory string) (StatusIn
 }
 
 func (s *Service) Refresh(directory string) (StatusInfo, error) {
+	return s.RefreshContext(context.Background(), directory)
+}
+
+func (s *Service) RefreshContext(ctx context.Context, directory string) (StatusInfo, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return StatusInfo{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return StatusInfo{}, err
 	}
-	c, err := s.ensureIndexContext(context.Background(), directory, true)
+	c, err := s.ensureIndexContext(ctx, directory, true)
 	if err != nil {
 		return StatusInfo{}, err
 	}
@@ -259,6 +280,39 @@ func (s *Service) ensure(directory string) (*cachedIndex, error) {
 	return s.ensureIndexContext(context.Background(), directory, false)
 }
 
+func (s *Service) ensureContext(ctx context.Context, directory string) (*cachedIndex, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.ensureIndexContext(ctx, directory, false)
+}
+
+func truncateUTF8Snippet(s string, maxBytes int, suffix string) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + suffix
+}
+
+func parseContextLinesParam(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil {
+		return 0
+	}
+	if n <= 0 {
+		return -1
+	}
+	return n
+}
+
 func (s *Service) ensureIndexContext(ctx context.Context, directory string, forceRebuild bool) (*cachedIndex, error) {
 	for {
 		if ctx != nil && ctx.Err() != nil {
@@ -297,8 +351,18 @@ func (s *Service) ensureIndexContext(ctx context.Context, directory string, forc
 		}
 		prevCached := s.cache[directory]
 		var previous *Index
-		if prevCached != nil {
-			previous = prevCached.index
+		if prevCached != nil && prevCached.index != nil {
+			// Snapshot immutable index metadata plus a cloned Vectors map under s.mu
+			// so concurrent persistChunkVectors writes never race with s.build reads.
+			snap := *prevCached.index
+			if len(prevCached.index.Vectors) > 0 {
+				vecs := make(map[string][]float32, len(prevCached.index.Vectors))
+				for k, v := range prevCached.index.Vectors {
+					vecs[k] = v
+				}
+				snap.Vectors = vecs
+			}
+			previous = &snap
 		}
 		flight := &indexFlight{
 			done:         make(chan struct{}),
@@ -329,10 +393,17 @@ func (s *Service) ensureIndexContext(ctx context.Context, directory string, forc
 			}
 			if err == nil {
 				if !forceRebuild && !changed && prevCached != nil {
-					reused := *prevCached
-					reused.index = index
-					reused.builtGen = wantGen
-					cached = &reused
+					// Copy only immutable fields (skip mutable access counter updated under s.mu).
+					cached = &cachedIndex{
+						index:       index,
+						docs:        prevCached.docs,
+						avgLen:      prevCached.avgLen,
+						postings:    prevCached.postings,
+						symbols:     prevCached.symbols,
+						sortedPaths: prevCached.sortedPaths,
+						bytes:       prevCached.bytes,
+						builtGen:    wantGen,
+					}
 				} else {
 					cached = buildDocs(index)
 					cached.builtGen = wantGen
@@ -480,14 +551,14 @@ func (s *Service) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if q.Get("refresh") == "1" || q.Get("refresh") == "true" {
-		_, _ = s.Refresh(directory)
+		_, _ = s.RefreshContext(r.Context(), directory)
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	pathPrefix := q.Get("path")
 	if pathPrefix == "" {
 		pathPrefix = q.Get("pathPrefix")
 	}
-	result, err := s.SearchWithPath(directory, q.Get("q"), pathPrefix, limit)
+	result, err := s.SearchWithPathContext(r.Context(), directory, q.Get("q"), pathPrefix, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -505,7 +576,7 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	status, err := s.Status(directory)
+	status, err := s.StatusContext(r.Context(), directory)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -542,7 +613,7 @@ func (s *Service) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	status, err := s.Refresh(directory)
+	status, err := s.RefreshContext(r.Context(), directory)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

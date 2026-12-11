@@ -101,6 +101,15 @@ func (g *gatewayNativeAgent) revisionTrackerForSession(sessionID string) *agent.
 		g.revBySess = make(map[string]*agent.FileRevisionTracker)
 	}
 	if tr, ok := g.revBySess[sid]; ok && tr != nil {
+		// Promote active session to tail of revOrder for true LRU eviction.
+		for i, id := range g.revOrder {
+			if id == sid {
+				if i < len(g.revOrder)-1 {
+					g.revOrder = append(append(g.revOrder[:i], g.revOrder[i+1:]...), sid)
+				}
+				break
+			}
+		}
 		return tr
 	}
 	for len(g.revOrder) >= maxTrackedNativeRevisionSessions {
@@ -593,7 +602,7 @@ func buildNativeCodeIndexHooks(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		res, err := idx.SearchWithPath(dir, query, pathPrefix, limit)
+		res, err := idx.SearchWithPathContext(ctx, dir, query, pathPrefix, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -614,7 +623,7 @@ func buildNativeCodeIndexHooks(
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		insp, err := idx.Inspect(dir, relPath, symbol, 0, 0, 5)
+		insp, err := idx.InspectContext(ctx, dir, relPath, symbol, 0, 0, 5)
 		if err != nil {
 			return "", err
 		}
@@ -629,7 +638,7 @@ func buildNativeCodeIndexHooks(
 			if targetSym == "" {
 				targetSym = symbol
 			}
-			if callers, cErr := idx.Callers(dir, targetSym, insp.Path, 12); cErr == nil {
+			if callers, cErr := idx.CallersContext(ctx, dir, targetSym, insp.Path, 12); cErr == nil {
 				if len(callers.Callers) > 0 {
 					b.WriteString("\n\n" + codeIndexCountHeading("Callers", len(callers.Callers), callers.TotalCallers) + "\n")
 					for _, c := range callers.Callers {
@@ -650,7 +659,7 @@ func buildNativeCodeIndexHooks(
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		imp, err := idx.Impact(dir, symbol, relPath, depth, limit)
+		imp, err := idx.ImpactContext(ctx, dir, symbol, relPath, depth, limit)
 		if err != nil {
 			return "", err
 		}

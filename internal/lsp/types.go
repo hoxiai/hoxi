@@ -223,10 +223,7 @@ func readLinePreview(filePath string, line0 int) string {
 	for len(text) > 0 {
 		line, rest, found := strings.Cut(text, "\n")
 		if cur == line0 {
-			s := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-			if len(s) > 160 {
-				s = s[:160] + "…"
-			}
+			s := truncateUTF8Ellipsis(strings.TrimSpace(strings.TrimSuffix(line, "\r")), 160)
 			return s
 		}
 		if !found {
@@ -313,10 +310,7 @@ func FormatDiagnostics(serverID, worktreeRoot, primaryPath string, byPath map[st
 		if e.d.Severity == 2 {
 			sevLabel = "warning"
 		}
-		msg := strings.TrimSpace(strings.ReplaceAll(e.d.Message, "\n", " "))
-		if len(msg) > 220 {
-			msg = msg[:220] + "…"
-		}
+		msg := truncateUTF8Ellipsis(strings.TrimSpace(strings.ReplaceAll(e.d.Message, "\n", " ")), 220)
 		fmt.Fprintf(&b, "%s:%d:%d: %s: %s\n",
 			e.rel,
 			e.d.Range.Start.Line+1,
@@ -372,21 +366,37 @@ func parseLocations(raw json.RawMessage, worktreeRoot, serverID string) []Locati
 		}
 		seen[key] = true
 		rel := p
-		if worktreeRoot != "" && pathWithin(worktreeRoot, p) {
+		inWorktree := worktreeRoot == "" || pathWithin(worktreeRoot, p)
+		if worktreeRoot != "" && inWorktree {
 			if r, err := filepath.Rel(worktreeRoot, p); err == nil && !strings.HasPrefix(r, "..") {
 				rel = filepath.ToSlash(r)
 			}
+		}
+		preview := ""
+		if inWorktree {
+			preview = readLinePreview(p, rng.Start.Line)
 		}
 		out = append(out, Location{
 			URI:      uri,
 			Path:     p,
 			RelPath:  rel,
 			Range:    rng,
-			Preview:  readLinePreview(p, rng.Start.Line),
+			Preview:  preview,
 			ServerID: serverID,
 		})
 	}
 	return out
+}
+
+func truncateUTF8Ellipsis(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 func parseHoverText(raw json.RawMessage) string {

@@ -97,7 +97,7 @@ func TestNativeGlobMultiFolderWorkspaceScopeAndBypasses(t *testing.T) {
 		err := hook(ctx, NativePermissionRequest{
 			SessionID: sid, CallID: t.Name(), ToolName: tool, IsRead: true, Input: json.RawMessage(input),
 		})
-		if (err != nil) != wantAsk || (err != nil && !strings.Contains(err.Error(), "approval hook was interrupted")) {
+		if (err != nil) != wantAsk || (err != nil && !strings.Contains(err.Error(), "approval hook was interrupted") && !strings.Contains(err.Error(), "ambiguous duplicate tool argument key")) {
 			t.Fatalf("tool=%s input=%s: ask=%v, want %v (err=%v)", tool, input, err != nil, wantAsk, err)
 		}
 	}

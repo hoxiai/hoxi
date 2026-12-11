@@ -86,6 +86,7 @@ type lspClient struct {
 
 func startLSPClient(ctx context.Context, spec serverSpec, binPath string, args []string, projectRoot, worktreeRoot string) (*lspClient, error) {
 	cmd := subproc.Command(binPath, args...)
+	subproc.SetProcessGroup(cmd)
 	cmd.Dir = projectRoot
 	cmd.Env = sanitizedLSPEnv()
 	cmd.Stderr = io.Discard
@@ -295,8 +296,29 @@ func (c *lspClient) call(ctx context.Context, method string, params any) (json.R
 func (c *lspClient) readLoop(stdout io.ReadCloser) {
 	defer func() {
 		_ = stdout.Close()
+		// Close stdin (without taking writeMu, so a blocked writeMessage on a
+		// full pipe is unblocked rather than deadlocking cleanup) and terminate
+		// the server process group if readLoop exits (e.g. framing error or
+		// oversized payload) before calling cmd.Wait, otherwise Wait() can hang
+		// forever on a still-running language server.
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
 		if c.cmd != nil {
-			_ = c.cmd.Wait()
+			waitDone := make(chan struct{})
+			go func() {
+				_ = c.cmd.Wait()
+				close(waitDone)
+			}()
+			select {
+			case <-waitDone:
+			case <-time.After(300 * time.Millisecond):
+				_ = subproc.KillProcessGroup(c.cmd)
+				select {
+				case <-waitDone:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
 		}
 		c.pendingMu.Lock()
 		for id, ch := range c.pending {
@@ -365,11 +387,15 @@ func (c *lspClient) handleIncoming(env rpcEnvelope) {
 			}
 			result = arr
 		}
-		_ = c.writeMessage(map[string]any{
+		// Reply asynchronously so readLoop never blocks on writeMu while a
+		// concurrent caller is writing a large didOpen/didChange to stdin
+		// (breaking the bidirectional stdio pipe deadlock).
+		reply := map[string]any{
 			"jsonrpc": "2.0",
 			"id":      env.ID,
 			"result":  result,
-		})
+		}
+		go func() { _ = c.writeMessage(reply) }()
 		return
 	}
 
@@ -679,9 +705,17 @@ func (c *lspClient) Close() {
 
 	if c.isAlive() {
 		sdCtx, cancel := context.WithTimeout(context.Background(), lspShutdownTimeout)
-		_, _ = c.call(sdCtx, "shutdown", nil)
+		sdDone := make(chan struct{})
+		go func() {
+			defer close(sdDone)
+			_, _ = c.call(sdCtx, "shutdown", nil)
+			_ = c.notify("exit", nil)
+		}()
+		select {
+		case <-sdDone:
+		case <-sdCtx.Done():
+		}
 		cancel()
-		_ = c.notify("exit", nil)
 	}
 	if c.stdin != nil {
 		_ = c.stdin.Close()
@@ -692,7 +726,7 @@ func (c *lspClient) Close() {
 	case <-time.After(500 * time.Millisecond):
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+		_ = subproc.KillProcessGroup(c.cmd)
 	}
 	select {
 	case <-c.closed:

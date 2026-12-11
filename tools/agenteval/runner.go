@@ -333,7 +333,11 @@ func truncateLine(s string, maxChars int) string {
 	if len(clean) <= maxChars {
 		return clean
 	}
-	return clean[:maxChars] + "…"
+	cut := maxChars
+	for cut > 0 && (clean[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return clean[:cut] + "…"
 }
 
 func summarizeEvalToolCall(evt agent.EngineEvent) string {

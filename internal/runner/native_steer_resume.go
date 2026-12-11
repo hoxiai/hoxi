@@ -208,7 +208,9 @@ func (s *Service) trySteerBusyNativePrompt(
 		prevMode = r.Mode
 		prevProviderID = r.ProviderID
 		prevModelID = r.ModelID
-		r.Mode = mode
+		if explicitMode {
+			r.Mode = mode
+		}
 		if persistModelID != "" {
 			r.ModelID = persistModelID
 		}
@@ -241,11 +243,15 @@ func (s *Service) trySteerBusyNativePrompt(
 	}
 	s.updateInflightSteer(rec.ID, steerMsgID, mode, providerID, modelID, effort, steerPrompt)
 	committed = true
+	steerItemMode := ""
+	if explicitMode {
+		steerItemMode = mode
+	}
 	if !ap.steerQueue.CommitPush(NativeSteerItem{
 		UserMsgID:      steerMsgID,
 		Prompt:         steerPrompt,
 		Blocks:         buildNativeUserBlocks(steerPrompt, deliveryParts),
-		Mode:           mode,
+		Mode:           steerItemMode,
 		ProviderID:     providerID,
 		ModelID:        modelID,
 		Effort:         effort,
@@ -265,7 +271,7 @@ func (s *Service) trySteerBusyNativePrompt(
 	// If the turn is paused awaiting user approval or a question, supersede the
 	// unexecuted tool call cleanly so the engine advances immediately to the next
 	// safe step and consumes the queued steer instruction without running the tool.
-	s.cancelSessionApprovals(rec.ID, "Superseded by a new user steering message — follow the latest user instructions instead.")
+	s.cancelPendingSessionApprovals(rec.ID, "Superseded by a new user steering message — follow the latest user instructions instead.")
 
 	_ = ctx
 	receipt = PromptReceipt{

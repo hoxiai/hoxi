@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hoxiai/hoxi/internal/runner/procgroup"
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
@@ -179,13 +180,25 @@ type nativeSessionBgBucket struct {
 
 type nativeBgRegistry struct {
 	mu       sync.Mutex
+	closed   bool
+	stopGen  map[string]uint64
 	sessions map[string]*nativeSessionBgBucket
 }
 
 func newNativeBgRegistry() *nativeBgRegistry {
 	return &nativeBgRegistry{
+		stopGen:  make(map[string]uint64),
 		sessions: make(map[string]*nativeSessionBgBucket),
 	}
+}
+
+func (r *nativeBgRegistry) markClosing() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 }
 
 func (r *nativeBgRegistry) owns(sessionID, procID string) bool {
@@ -249,6 +262,10 @@ func (r *nativeBgRegistry) stopSession(sessionID string) {
 		return
 	}
 	r.mu.Lock()
+	if r.stopGen == nil {
+		r.stopGen = make(map[string]uint64)
+	}
+	r.stopGen[sid]++
 	b := r.sessions[sid]
 	delete(r.sessions, sid)
 	var jobs []*nativeBgJob
@@ -270,6 +287,7 @@ func (r *nativeBgRegistry) stopAll() {
 		return
 	}
 	r.mu.Lock()
+	r.closed = true
 	var jobs []*nativeBgJob
 	for sid, b := range r.sessions {
 		delete(r.sessions, sid)
@@ -301,8 +319,16 @@ func (s *Service) nativeBackgroundManager(rec SessionRecord) NativeBackgroundMan
 }
 
 func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) (NativeBackgroundProc, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return NativeBackgroundProc{}, ctx.Err()
+	}
 	s := m.svc
 	rec := m.rec
+	if s != nil {
+		if latest, ok := s.effectiveSessionRecord(rec.ID); ok {
+			rec = latest
+		}
+	}
 	onDemandProfile := ""
 	if s != nil && s.gate != nil {
 		onDemandProfile = s.gate.consumeNativeOnDemand(rec.ID, command)
@@ -319,6 +345,11 @@ func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) 
 	}
 
 	s.bgProcs.mu.Lock()
+	if s.bgProcs.closed {
+		s.bgProcs.mu.Unlock()
+		return NativeBackgroundProc{}, errors.New("background command registry is closed")
+	}
+	startGen := s.bgProcs.stopGen[rec.ID]
 	bucket := s.bgProcs.sessions[rec.ID]
 	if bucket == nil {
 		bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
@@ -365,19 +396,49 @@ func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) 
 	}
 	_ = outW.Close()
 
-	if s.ownedProcs != nil && cmd.Process != nil {
-		if runtime.GOOS == "windows" {
-			s.ownedProcs.RecordWindowsSubtree(rec.ID, cmd.Process.Pid)
-		} else {
-			s.ownedProcs.Record(rec.ID, cmd.Process.Pid, command)
-		}
+	var leaderArgs string
+	if s.ownedProcs != nil && cmd.Process != nil && runtime.GOOS != "windows" {
+		leaderArgs = nativeOwnedLeaderArgs(cmd.Process.Pid, shellBin, shellArgs)
+	}
+
+	abortSpawned := func(reason error) (NativeBackgroundProc, error) {
+		waitCh := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(waitCh)
+		}()
+		terminateNativeCommandTree(cmd.Process, waitCh)
+		_ = outR.Close()
+		return NativeBackgroundProc{}, reason
 	}
 
 	s.bgProcs.mu.Lock()
+	if s.bgProcs.closed || s.bgProcs.stopGen[rec.ID] != startGen {
+		s.bgProcs.mu.Unlock()
+		return abortSpawned(errors.New("session background commands were stopped"))
+	}
 	bucket = s.bgProcs.sessions[rec.ID]
 	if bucket == nil {
 		bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
 		s.bgProcs.sessions[rec.ID] = bucket
+	}
+	runningCount = 0
+	for _, j := range bucket.jobs {
+		j.mu.Lock()
+		if j.running {
+			runningCount++
+		}
+		j.mu.Unlock()
+	}
+	if runningCount >= maxNativeBgRunningPerSession {
+		s.bgProcs.mu.Unlock()
+		return abortSpawned(fmt.Errorf(
+			"maximum concurrent background commands (%d) reached in this session; call bash with action=\"stop\" on an unneeded procId first",
+			maxNativeBgRunningPerSession,
+		))
+	}
+	if s.ownedProcs != nil && cmd.Process != nil && runtime.GOOS != "windows" {
+		s.ownedProcs.Record(rec.ID, cmd.Process.Pid, leaderArgs)
 	}
 	id := fmt.Sprintf("bg_%d", bucket.seq.Add(1))
 	job := &nativeBgJob{
@@ -415,6 +476,10 @@ func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) 
 	bucket.jobs[id] = job
 	bucket.order = append(bucket.order, id)
 	s.bgProcs.mu.Unlock()
+
+	if s.ownedProcs != nil && cmd.Process != nil && runtime.GOOS == "windows" {
+		s.ownedProcs.RecordWindowsSubtree(rec.ID, cmd.Process.Pid)
+	}
 
 	go func() {
 		defer close(job.readerDone)
@@ -654,4 +719,25 @@ func (m sessionNativeBgManager) List(_ context.Context) ([]NativeBackgroundProc,
 		})
 	}
 	return res, nil
+}
+
+func nativeLeaderArgsFallback(bin string, args []string) string {
+	parts := make([]string, 0, 1+len(args))
+	parts = append(parts, bin)
+	parts = append(parts, args...)
+	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+// nativeOwnedLeaderArgs returns the exact command-line string reported by `ps`
+// for pid so procgroup.OwnedLedger.LiveGroups recognizes live shell leaders
+// (falling back to the joined shell invocation when ps is unavailable).
+func nativeOwnedLeaderArgs(pid int, shellBin string, shellArgs []string) string {
+	if pid > 1 && runtime.GOOS != "windows" {
+		if byPID, _ := procgroup.ReadProcessSnapshots(); len(byPID) > 0 {
+			if snap, ok := byPID[pid]; ok && strings.TrimSpace(snap.Args) != "" {
+				return snap.Args
+			}
+		}
+	}
+	return nativeLeaderArgsFallback(shellBin, shellArgs)
 }

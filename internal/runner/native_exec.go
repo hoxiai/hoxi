@@ -98,6 +98,11 @@ func (s *Service) execNativeConfinedWithProfile(
 	capture io.Writer,
 	onProgress func(string),
 ) (string, int, error) {
+	if s != nil {
+		if latest, ok := s.effectiveSessionRecord(rec.ID); ok {
+			rec = latest
+		}
+	}
 	bin, args, err := s.confineNativeCommandWithOnDemand(rec, onDemandProfile, rawBin, rawArgs)
 	if err != nil {
 		return err.Error(), 1, err
@@ -135,8 +140,12 @@ func (s *Service) execNativeConfinedWithProfile(
 			ap.mu.Unlock()
 		}()
 	}
-	if ownedLabel != "" && s.ownedProcs != nil && runtime.GOOS != "windows" && cmd.Process != nil {
-		s.ownedProcs.Record(rec.ID, cmd.Process.Pid, ownedLabel)
+	if ownedLabel != "" && s.ownedProcs != nil && cmd.Process != nil {
+		if runtime.GOOS == "windows" {
+			s.ownedProcs.RecordWindowsSubtree(rec.ID, cmd.Process.Pid)
+		} else {
+			s.ownedProcs.Record(rec.ID, cmd.Process.Pid, nativeLeaderArgsFallback(rawBin, rawArgs))
+		}
 	}
 
 	writer := &nativeLimitedWriter{limit: maxBytes, capture: capture, onProgress: onProgress}

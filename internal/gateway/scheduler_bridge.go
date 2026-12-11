@@ -327,7 +327,7 @@ func (g *Gateway) invokeNativeScheduleTool(
 			return agent.HostToolResult{Title: "hoxi_schedule get"}, errors.New("id is required")
 		}
 		sch, ok := g.scheduler.Get(id)
-		if !ok {
+		if !ok || !scheduleBelongsToWorkspace(sch, projectID, workspaceDir) {
 			return agent.HostToolResult{Title: "hoxi_schedule get"}, scheduler.ErrScheduleNotFound
 		}
 		runs, _ := g.scheduler.History(id)
@@ -420,6 +420,10 @@ func (g *Gateway) invokeNativeScheduleTool(
 		if id == "" {
 			return agent.HostToolResult{Title: "hoxi_schedule " + act}, errors.New("id is required")
 		}
+		existing, ok := g.scheduler.Get(id)
+		if !ok || !scheduleBelongsToWorkspace(existing, projectID, workspaceDir) {
+			return agent.HostToolResult{Title: "hoxi_schedule " + act}, scheduler.ErrScheduleNotFound
+		}
 		enabled := act == "resume"
 		updated, err := g.scheduler.Update(id, scheduler.PatchInput{Enabled: &enabled})
 		if err != nil {
@@ -437,7 +441,7 @@ func (g *Gateway) invokeNativeScheduleTool(
 			return agent.HostToolResult{Title: "hoxi_schedule update"}, errors.New("id is required")
 		}
 		existing, ok := g.scheduler.Get(id)
-		if !ok {
+		if !ok || !scheduleBelongsToWorkspace(existing, projectID, workspaceDir) {
 			return agent.HostToolResult{Title: "hoxi_schedule update"}, scheduler.ErrScheduleNotFound
 		}
 		patch := scheduler.PatchInput{}
@@ -531,6 +535,10 @@ func (g *Gateway) invokeNativeScheduleTool(
 		if id == "" {
 			return agent.HostToolResult{Title: "hoxi_schedule delete"}, errors.New("id is required")
 		}
+		existing, ok := g.scheduler.Get(id)
+		if !ok || !scheduleBelongsToWorkspace(existing, projectID, workspaceDir) {
+			return agent.HostToolResult{Title: "hoxi_schedule delete"}, scheduler.ErrScheduleNotFound
+		}
 		if err := g.scheduler.Delete(id); err != nil {
 			return agent.HostToolResult{Title: "hoxi_schedule delete"}, err
 		}
@@ -542,4 +550,28 @@ func (g *Gateway) invokeNativeScheduleTool(
 	default:
 		return agent.HostToolResult{Title: "hoxi_schedule"}, fmt.Errorf("unsupported hoxi_schedule action %q", act)
 	}
+}
+
+func scheduleBelongsToWorkspace(sch scheduler.Schedule, projectID, workspaceDir string) bool {
+	wantProj := strings.TrimSpace(projectID)
+	wantDir := filepath.Clean(strings.TrimSpace(workspaceDir))
+	if wantProj == "" && (wantDir == "" || wantDir == ".") {
+		return true
+	}
+	if wantProj != "" && strings.TrimSpace(sch.ProjectID) != "" {
+		return strings.TrimSpace(sch.ProjectID) == wantProj
+	}
+	schDir := filepath.Clean(strings.TrimSpace(sch.Directory))
+	if wantDir != "" && wantDir != "." && schDir != "" && schDir != "." {
+		if schDir == wantDir {
+			return true
+		}
+		if realWant, err1 := filepath.EvalSymlinks(wantDir); err1 == nil {
+			if realSch, err2 := filepath.EvalSymlinks(schDir); err2 == nil && filepath.Clean(realWant) == filepath.Clean(realSch) {
+				return true
+			}
+		}
+		return false
+	}
+	return wantProj == "" || strings.TrimSpace(sch.ProjectID) == wantProj
 }

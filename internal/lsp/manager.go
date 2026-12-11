@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,9 +25,11 @@ type serverKey struct {
 }
 
 type startFlight struct {
-	done   chan struct{}
-	client *lspClient
-	err    error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	aborted bool
+	client  *lspClient
+	err     error
 }
 
 // Manager coordinates bounded, lazy-started persistent LSP servers across
@@ -125,11 +128,21 @@ func (m *Manager) ForgetWorkspace(worktreeDir string) {
 		return
 	}
 	var toClose []*lspClient
+	var cancels []context.CancelFunc
 	m.mu.Lock()
 	for k, c := range m.clients {
 		if pathWithin(worktreeDir, k.projectRoot) {
 			delete(m.clients, k)
 			toClose = append(toClose, c)
+		}
+	}
+	for k, f := range m.inflight {
+		if pathWithin(worktreeDir, k.projectRoot) {
+			f.aborted = true
+			if f.cancel != nil {
+				cancels = append(cancels, f.cancel)
+			}
+			delete(m.inflight, k)
 		}
 	}
 	for k := range m.failedUntil {
@@ -138,6 +151,9 @@ func (m *Manager) ForgetWorkspace(worktreeDir string) {
 		}
 	}
 	m.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	for _, c := range toClose {
 		c.Close()
 	}
@@ -152,12 +168,23 @@ func (m *Manager) ForgetSessionWorktree(sessionID string) {
 	}
 	marker := "/.hoxi/worktrees/" + sid
 	var toClose []*lspClient
+	var cancels []context.CancelFunc
 	m.mu.Lock()
 	for k, c := range m.clients {
 		slash := filepath.ToSlash(k.projectRoot)
 		if strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/") {
 			delete(m.clients, k)
 			toClose = append(toClose, c)
+		}
+	}
+	for k, f := range m.inflight {
+		slash := filepath.ToSlash(k.projectRoot)
+		if strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/") {
+			f.aborted = true
+			if f.cancel != nil {
+				cancels = append(cancels, f.cancel)
+			}
+			delete(m.inflight, k)
 		}
 	}
 	for k := range m.failedUntil {
@@ -167,6 +194,9 @@ func (m *Manager) ForgetSessionWorktree(sessionID string) {
 		}
 	}
 	m.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 	for _, c := range toClose {
 		c.Close()
 	}
@@ -314,23 +344,33 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 			m.mu.Unlock()
 			return nil, "", nil
 		}
-		flight := &startFlight{done: make(chan struct{})}
+		startCtx, startCancel := context.WithCancel(m.rootCtx)
+		flight := &startFlight{done: make(chan struct{}), cancel: startCancel}
 		m.inflight[key] = flight
-		startCtx := m.rootCtx
 		m.mu.Unlock()
 
 		// Run startup in a manager-scoped goroutine so a short caller deadline
 		// falls back to CLI diagnostics immediately while the LSP finishes
 		// warming up for subsequent edits (and Close() still cancels cleanly).
 		go func() {
+			defer startCancel()
 			client, err := startLSPClient(startCtx, spec, binPath, args, projRoot, worktreeDir)
 
 			var evicted *lspClient
 			m.mu.Lock()
-			delete(m.inflight, key)
-			if err != nil || m.closed {
-				if err != nil && startCtx.Err() == nil {
+			if m.inflight[key] == flight {
+				delete(m.inflight, key)
+			}
+			if err != nil || m.closed || flight.aborted {
+				if err != nil && startCtx.Err() == nil && !flight.aborted {
 					m.failedUntil[key] = time.Now().Add(serverFailureCooldown)
+				}
+				if err == nil {
+					if m.closed {
+						err = errors.New("lsp manager closed")
+					} else {
+						err = errors.New("lsp workspace forgotten")
+					}
 				}
 				flight.err = err
 				close(flight.done)

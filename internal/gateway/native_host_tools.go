@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,32 +31,53 @@ func isDisallowedCodeIndexPath(worktreeDir, rawPath string) bool {
 		target = filepath.Join(base, target)
 	}
 	target = filepath.Clean(target)
+	candidates := []string{target}
+	realBase := base
 	if base != "" {
-		rel, err := filepath.Rel(base, target)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
+		if rb, err := filepath.EvalSymlinks(base); err == nil && rb != "" {
+			realBase = filepath.Clean(rb)
 		}
-		slashRel := strings.ToLower(filepath.ToSlash(rel))
-		if slashRel == ".vscode/settings.json" || strings.HasSuffix(slashRel, "/.vscode/settings.json") {
-			return true
+	}
+	if rt, err := filepath.EvalSymlinks(target); err == nil && rt != "" {
+		rtClean := filepath.Clean(rt)
+		if rtClean != target {
+			candidates = append(candidates, rtClean)
 		}
-		for _, part := range strings.Split(slashRel, "/") {
-			switch part {
-			case ".git", ".opencode", ".claude", ".hoxi", ".agents", ".gemini", ".envrc":
+	}
+	for i, cand := range candidates {
+		checkBase := base
+		if i > 0 && realBase != "" {
+			checkBase = realBase
+		}
+		if checkBase != "" {
+			rel, err := filepath.Rel(checkBase, cand)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				return true
 			}
+			slashRel := strings.ToLower(filepath.ToSlash(rel))
+			if slashRel == ".vscode/settings.json" || strings.HasSuffix(slashRel, "/.vscode/settings.json") {
+				return true
+			}
+			for _, part := range strings.Split(slashRel, "/") {
+				switch part {
+				case ".git", ".opencode", ".claude", ".hoxi", ".agents", ".gemini", ".envrc", ".ssh", ".aws", ".gnupg":
+					return true
+				}
+			}
 		}
-	}
-	if hoxipaths.IsDeniedDocOrSpreadsheetPath(target) {
-		return true
-	}
-	lowerBase := strings.ToLower(filepath.Base(target))
-	if lowerBase == ".env" || strings.HasPrefix(lowerBase, ".env.") || lowerBase == ".envrc" {
-		return true
-	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
-		if strings.HasSuffix(lowerBase, ext) {
+		if hoxipaths.IsDeniedDocOrSpreadsheetPath(cand) {
 			return true
+		}
+		lowerBase := strings.ToLower(filepath.Base(cand))
+		if lowerBase == ".env" || strings.HasPrefix(lowerBase, ".env.") || lowerBase == ".envrc" ||
+			lowerBase == ".npmrc" || lowerBase == ".netrc" || lowerBase == ".git-credentials" ||
+			lowerBase == "credentials.json" || strings.HasPrefix(lowerBase, "id_rsa") || strings.HasPrefix(lowerBase, "id_ed25519") {
+			return true
+		}
+		for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
+			if strings.HasSuffix(lowerBase, ext) {
+				return true
+			}
 		}
 	}
 	return false
@@ -478,7 +500,11 @@ func formatCodeIndexHostOutput(action string, payload map[string]any) string {
 
 func (g *Gateway) invokeNativeImageTool(ctx context.Context, tc agent.ToolContext, input json.RawMessage) (agent.HostToolResult, error) {
 	var payload map[string]any
-	_ = json.Unmarshal(input, &payload)
+	if len(bytes.TrimSpace(input)) > 0 {
+		if err := json.Unmarshal(input, &payload); err != nil {
+			return agent.HostToolResult{Title: "hoxi_image"}, fmt.Errorf("invalid hoxi_image arguments: %w", err)
+		}
+	}
 	if payload == nil {
 		payload = map[string]any{}
 	}
@@ -521,9 +547,6 @@ func (g *Gateway) invokeNativeImageTool(ctx context.Context, tc agent.ToolContex
 	rawImages, _ := parsed["images"].([]any)
 
 	count := len(rawImages)
-	if count == 0 {
-		count = 1
-	}
 	lines := []string{fmt.Sprintf("Generated %d image(s) via %s/%s.", count, provID, modID)}
 	if strings.TrimSpace(note) != "" {
 		lines = append(lines, "Model note: "+strings.TrimSpace(note))
@@ -575,7 +598,11 @@ func (g *Gateway) invokeNativeImageTool(ctx context.Context, tc agent.ToolContex
 
 func (g *Gateway) invokeNativeVideoTool(ctx context.Context, tc agent.ToolContext, input json.RawMessage) (agent.HostToolResult, error) {
 	var payload map[string]any
-	_ = json.Unmarshal(input, &payload)
+	if len(bytes.TrimSpace(input)) > 0 {
+		if err := json.Unmarshal(input, &payload); err != nil {
+			return agent.HostToolResult{Title: "hoxi_video"}, fmt.Errorf("invalid hoxi_video arguments: %w", err)
+		}
+	}
 	if payload == nil {
 		payload = map[string]any{}
 	}
@@ -618,9 +645,6 @@ func (g *Gateway) invokeNativeVideoTool(ctx context.Context, tc agent.ToolContex
 	rawVideos, _ := parsed["videos"].([]any)
 
 	count := len(rawVideos)
-	if count == 0 {
-		count = 1
-	}
 	lines := []string{fmt.Sprintf("Generated %d video(s) via %s/%s.", count, provID, modID)}
 	if strings.TrimSpace(note) != "" {
 		lines = append(lines, "Model note: "+strings.TrimSpace(note))
@@ -672,7 +696,11 @@ func (g *Gateway) invokeNativeVideoTool(ctx context.Context, tc agent.ToolContex
 
 func (g *Gateway) invokeNativeSpeechTool(ctx context.Context, tc agent.ToolContext, input json.RawMessage) (agent.HostToolResult, error) {
 	var payload map[string]any
-	_ = json.Unmarshal(input, &payload)
+	if len(bytes.TrimSpace(input)) > 0 {
+		if err := json.Unmarshal(input, &payload); err != nil {
+			return agent.HostToolResult{Title: "hoxi_speech"}, fmt.Errorf("invalid hoxi_speech arguments: %w", err)
+		}
+	}
 	if payload == nil {
 		payload = map[string]any{}
 	}

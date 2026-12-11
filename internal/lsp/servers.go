@@ -217,7 +217,9 @@ func resolveServerInitOptions(spec serverSpec, binPath, projectRoot, worktreeRoo
 			opts[k] = v
 		}
 	}
-	if spec.ID == "typescript" && filepath.Base(binPath) == "typescript-language-server" {
+	baseBin := strings.ToLower(filepath.Base(strings.ReplaceAll(binPath, "\\", "/")))
+	baseBin = strings.TrimSuffix(strings.TrimSuffix(baseBin, ".cmd"), ".exe")
+	if spec.ID == "typescript" && baseBin == "typescript-language-server" {
 		if tsPath := resolveTSServerJSPath(binPath, projectRoot, worktreeRoot); tsPath != "" {
 			if opts == nil {
 				opts = make(map[string]any)
@@ -329,13 +331,45 @@ func pathWithin(root, target string) bool {
 }
 
 func isSensitivePath(filePath string) bool {
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(filePath)))
-	if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".envrc" {
-		return true
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return false
 	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
-		if strings.HasSuffix(base, ext) {
+	candidates := []string{filepath.Clean(trimmed)}
+	if real, err := filepath.EvalSymlinks(trimmed); err == nil && real != "" {
+		realClean := filepath.Clean(real)
+		if realClean != candidates[0] {
+			candidates = append(candidates, realClean)
+		}
+	}
+	for _, cand := range candidates {
+		slash := strings.ToLower(filepath.ToSlash(cand))
+		checkSlash := slash
+		if idx := strings.LastIndex(slash, "/.hoxi/worktrees/"); idx != -1 {
+			rest := slash[idx+len("/.hoxi/worktrees/"):]
+			if next := strings.IndexByte(rest, '/'); next != -1 {
+				checkSlash = rest[next+1:]
+			}
+		}
+		for _, seg := range strings.Split(checkSlash, "/") {
+			switch seg {
+			case ".git", ".opencode", ".claude", ".hoxi", ".agents", ".gemini", ".ssh", ".aws", ".gnupg":
+				return true
+			}
+		}
+		if strings.HasSuffix(checkSlash, "/.vscode/settings.json") || checkSlash == ".vscode/settings.json" {
 			return true
+		}
+		base := strings.ToLower(filepath.Base(cand))
+		if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".envrc" ||
+			base == ".npmrc" || base == ".netrc" || base == ".git-credentials" ||
+			base == "credentials.json" || strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") {
+			return true
+		}
+		for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
+			if strings.HasSuffix(base, ext) {
+				return true
+			}
 		}
 	}
 	return false

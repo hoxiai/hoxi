@@ -3,8 +3,6 @@ package runner
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,54 +10,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	maxTrackedTSCCacheSessions = 128
-	diagToolCooldownDuration   = 60 * time.Second
-	maxNativeJSONDiagBytes     = 8 << 20
+	maxNativeJSONDiagBytes = 8 << 20
 )
-
-var (
-	tscCacheMu       sync.Mutex
-	tscCacheFiles    = make(map[string][]string)
-	tscCacheOrder    []string
-	diagCooldownMu   sync.Mutex
-	diagToolCooldown = make(map[string]time.Time)
-)
-
-func isDiagToolCoolingDown(sessionID, extKey string) bool {
-	if sessionID == "" || extKey == "" {
-		return false
-	}
-	key := sessionID + "\x00" + extKey
-	diagCooldownMu.Lock()
-	defer diagCooldownMu.Unlock()
-	until, ok := diagToolCooldown[key]
-	if !ok {
-		return false
-	}
-	if time.Now().After(until) {
-		delete(diagToolCooldown, key)
-		return false
-	}
-	return true
-}
-
-func noteDiagToolBudgetExceeded(sessionID, extKey string) {
-	if sessionID == "" || extKey == "" {
-		return
-	}
-	diagCooldownMu.Lock()
-	if len(diagToolCooldown) >= 256 {
-		clear(diagToolCooldown)
-	}
-	diagToolCooldown[sessionID+"\x00"+extKey] = time.Now().Add(diagToolCooldownDuration)
-	diagCooldownMu.Unlock()
-}
 
 // SetLSPDiagnosticsFunc injects a persistent LSP-backed diagnostics hook
 // (tried before cold CLI checkers, falling back seamlessly when unavailable).
@@ -107,8 +64,24 @@ func (s *Service) nativeDiagnostics(rec SessionRecord) func(ctx context.Context,
 		if worktreeRoot == "" {
 			worktreeRoot = rec.WorktreePath
 		}
-		if worktreeRoot == "" || strings.TrimSpace(filePath) == "" || !pathWithin(worktreeRoot, filePath) {
+		if worktreeRoot == "" || strings.TrimSpace(filePath) == "" {
 			return ""
+		}
+		if !pathWithin(worktreeRoot, filePath) {
+			effRec := rec
+			if s != nil {
+				if latest, ok := s.effectiveSessionRecord(rec.ID); ok {
+					effRec = latest
+				}
+				_, writeRoots, _ := s.sessionWorkspaceRootsWithGrants(effRec)
+				if matchedRoot, ok := matchSessionRoot(writeRoots, filePath); ok {
+					worktreeRoot = matchedRoot
+				} else {
+					return ""
+				}
+			} else {
+				return ""
+			}
 		}
 		if st, err := os.Stat(filePath); err != nil || st.IsDir() {
 			return ""
@@ -244,77 +217,6 @@ func (s *Service) runNativeTSCDiagnostic(ctx context.Context, rec SessionRecord,
 	}
 	return scopedDiagnostic("tsc --noEmit --project "+diagnosticRelativePath(worktreeRoot, tsconfigPath),
 		diagnosticRelativePath(tsRoot, filePath), out, code, err)
-}
-
-func nativeTSCBuildInfoPath(sessionID, tsconfigPath string) string {
-	tmpBase := strings.TrimSpace(os.TempDir())
-	if tmpBase == "" {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(tmpBase); err == nil && resolved != "" {
-		tmpBase = resolved
-	}
-	cacheDir := filepath.Join(tmpBase, "hoxi-tsc-cache")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return ""
-	}
-	sid := strings.TrimSpace(sessionID)
-	sum := sha256.Sum256([]byte(sid + "\x00" + filepath.Clean(tsconfigPath)))
-	filePath := filepath.Join(cacheDir, hex.EncodeToString(sum[:12])+".tsbuildinfo")
-	recordSessionTSCCacheFile(sid, filePath)
-	return filePath
-}
-
-func recordSessionTSCCacheFile(sessionID, filePath string) {
-	if sessionID == "" || filePath == "" {
-		return
-	}
-	tscCacheMu.Lock()
-	var evictedPaths []string
-	if _, exists := tscCacheFiles[sessionID]; !exists {
-		for len(tscCacheOrder) >= maxTrackedTSCCacheSessions {
-			oldest := tscCacheOrder[0]
-			tscCacheOrder = tscCacheOrder[1:]
-			evictedPaths = append(evictedPaths, tscCacheFiles[oldest]...)
-			delete(tscCacheFiles, oldest)
-		}
-		tscCacheOrder = append(tscCacheOrder, sessionID)
-	}
-	list := tscCacheFiles[sessionID]
-	already := false
-	for _, p := range list {
-		if p == filePath {
-			already = true
-			break
-		}
-	}
-	if !already && len(list) < 16 {
-		tscCacheFiles[sessionID] = append(list, filePath)
-	}
-	tscCacheMu.Unlock()
-	for _, p := range evictedPaths {
-		_ = os.Remove(p)
-	}
-}
-
-func cleanupSessionTSCCache(sessionID string) {
-	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		return
-	}
-	tscCacheMu.Lock()
-	paths := tscCacheFiles[sid]
-	delete(tscCacheFiles, sid)
-	for i, k := range tscCacheOrder {
-		if k == sid {
-			tscCacheOrder = append(tscCacheOrder[:i], tscCacheOrder[i+1:]...)
-			break
-		}
-	}
-	tscCacheMu.Unlock()
-	for _, p := range paths {
-		_ = os.Remove(p)
-	}
 }
 
 func isUnsupportedTSCIncrementalError(out string) bool {

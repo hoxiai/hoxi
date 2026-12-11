@@ -30,6 +30,7 @@ type storedProviderAuthEntry struct {
 	AccountID     string `json:"accountId,omitempty"`
 	EnterpriseURL string `json:"enterpriseUrl,omitempty"`
 	TokenURL      string `json:"tokenURL,omitempty"`
+	TokenEncoding string `json:"tokenEncoding,omitempty"`
 	ClientID      string `json:"clientID,omitempty"`
 	Revoked       bool   `json:"revoked,omitempty"`
 	RevokedReason string `json:"revokedReason,omitempty"`
@@ -321,6 +322,19 @@ func (g *Service) refreshProviderOAuthCredential(ctx context.Context, providerID
 			httpReq.Header.Set("Authorization", "token "+refreshTok)
 			httpReq.Header.Set("User-Agent", "Hoxi-Native/1.0")
 		}
+	} else if strings.EqualFold(strings.TrimSpace(entry.TokenEncoding), "form") {
+		form := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {refreshTok},
+		}
+		if clientID != "" {
+			form.Set("client_id", clientID)
+		}
+		httpReq, err = http.NewRequestWithContext(reqCtx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+		if err == nil {
+			httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			httpReq.Header.Set("Accept", "application/json")
+		}
 	} else {
 		payload := map[string]string{
 			"grant_type":    "refresh_token",
@@ -430,6 +444,9 @@ func (g *Service) refreshProviderOAuthCredential(ctx context.Context, providerID
 	}
 	if tokenURL != "" && !isCopilot {
 		saveMap["tokenURL"] = tokenURL
+	}
+	if strings.TrimSpace(updated.TokenEncoding) != "" {
+		saveMap["tokenEncoding"] = strings.TrimSpace(updated.TokenEncoding)
 	}
 	if clientID != "" {
 		saveMap["clientID"] = clientID

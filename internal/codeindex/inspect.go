@@ -2,6 +2,7 @@ package codeindex
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -61,6 +62,13 @@ var nonMethodKeywords = map[string]bool{
 }
 
 func (s *Service) Inspect(directory, relPath, symbol string, startLine, endLine, contextLines int) (InspectResponse, error) {
+	return s.InspectContext(context.Background(), directory, relPath, symbol, startLine, endLine, contextLines)
+}
+
+func (s *Service) InspectContext(ctx context.Context, directory, relPath, symbol string, startLine, endLine, contextLines int) (InspectResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return InspectResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return InspectResponse{}, err
@@ -73,7 +81,7 @@ func (s *Service) Inspect(directory, relPath, symbol string, startLine, endLine,
 		return InspectResponse{}, errors.New("path or symbol is required")
 	}
 	if relPath == "" {
-		c, err := s.ensure(directory)
+		c, err := s.ensureContext(ctx, directory)
 		if err != nil {
 			return InspectResponse{}, err
 		}
@@ -212,6 +220,13 @@ func shortSymbolName(symbol string) string {
 }
 
 func (s *Service) Callers(directory, symbol, excludePath string, limit int) (CallersResponse, error) {
+	return s.CallersContext(context.Background(), directory, symbol, excludePath, limit)
+}
+
+func (s *Service) CallersContext(ctx context.Context, directory, symbol, excludePath string, limit int) (CallersResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return CallersResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return CallersResponse{}, err
@@ -223,7 +238,7 @@ func (s *Service) Callers(directory, symbol, excludePath string, limit int) (Cal
 	if limit <= 0 || limit > 40 {
 		limit = 16
 	}
-	c, err := s.ensure(directory)
+	c, err := s.ensureContext(ctx, directory)
 	if err != nil {
 		return CallersResponse{}, err
 	}
@@ -320,10 +335,7 @@ func (c *cachedIndex) symbolCallerHits(symbol, excludePath string, paths []strin
 					continue
 				}
 				seen[key] = struct{}{}
-				snippet := strings.TrimSpace(line)
-				if len(snippet) > 200 {
-					snippet = snippet[:200] + "..."
-				}
+				snippet := truncateUTF8Snippet(strings.TrimSpace(line), 200, "...")
 				encSym := enclosingSymbolAt(lines, i, ch.Symbol)
 				score := fileScore
 				if isCallInvocation(cleaned, callIdent) {
@@ -758,8 +770,8 @@ func (s *Service) handleInspect(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	startLine, _ := strconv.Atoi(q.Get("startLine"))
 	endLine, _ := strconv.Atoi(q.Get("endLine"))
-	contextLines, _ := strconv.Atoi(q.Get("contextLines"))
-	res, err := s.Inspect(directory, q.Get("path"), q.Get("symbol"), startLine, endLine, contextLines)
+	contextLines := parseContextLinesParam(q.Get("contextLines"))
+	res, err := s.InspectContext(r.Context(), directory, q.Get("path"), q.Get("symbol"), startLine, endLine, contextLines)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -779,7 +791,7 @@ func (s *Service) handleCallers(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	res, err := s.Callers(directory, q.Get("symbol"), q.Get("path"), limit)
+	res, err := s.CallersContext(r.Context(), directory, q.Get("symbol"), q.Get("path"), limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

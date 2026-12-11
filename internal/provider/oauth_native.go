@@ -31,6 +31,7 @@ type pendingProviderOAuthFlow struct {
 	FlowKind     string // "openrouter_pkce" | "github_device" | "custom_pkce"
 	CodeVerifier string
 	DeviceCode   string
+	IntervalSec  int
 	RedirectURI  string
 	AuthorizeURL string
 	TokenURL     string
@@ -209,16 +210,22 @@ func (g *Service) handleNativeProviderOAuthAuthorize(w http.ResponseWriter, r *h
 			DeviceCode      string `json:"device_code"`
 			UserCode        string `json:"user_code"`
 			VerificationURI string `json:"verification_uri"`
+			Interval        int    `json:"interval"`
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&devResp) != nil || devResp.DeviceCode == "" {
 			writeJSONError(w, http.StatusBadGateway, "GitHub device authorization failed")
 			return
+		}
+		intervalSec := devResp.Interval
+		if intervalSec < 5 {
+			intervalSec = 5
 		}
 		storePendingProviderOAuth(&pendingProviderOAuthFlow{
 			ProviderID:  providerID,
 			MethodIndex: body.Method,
 			FlowKind:    "github_device",
 			DeviceCode:  devResp.DeviceCode,
+			IntervalSec: intervalSec,
 			ClientID:    ghClientID,
 			TokenURL:    "https://github.com/login/oauth/access_token",
 			CreatedAt:   time.Now(),
@@ -279,6 +286,7 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 	var body struct {
 		Method int    `json:"method"`
 		Code   string `json:"code"`
+		State  string `json:"state"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
 
@@ -328,6 +336,10 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 		return
 
 	case "github_device":
+		pollInterval := time.Duration(flow.IntervalSec) * time.Second
+		if pollInterval < 5*time.Second {
+			pollInterval = 5 * time.Second
+		}
 		deadline := time.Now().Add(45 * time.Second)
 		for time.Now().Before(deadline) {
 			form := url.Values{
@@ -350,6 +362,7 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 			var ghTok struct {
 				AccessToken string `json:"access_token"`
 				Error       string `json:"error"`
+				Interval    int    `json:"interval"`
 			}
 			_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&ghTok)
 			_ = resp.Body.Close()
@@ -359,12 +372,15 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 					Refresh: strings.TrimSpace(ghTok.AccessToken),
 				}
 				if _, _, refErr := g.refreshProviderOAuthCredential(r.Context(), providerID, entry); refErr != nil {
-					_ = g.persistEngineProviderAuthMap(providerID, map[string]any{
+					if pErr := g.persistEngineProviderAuthMap(providerID, map[string]any{
 						"type":    "oauth",
 						"refresh": entry.Refresh,
 						"access":  entry.Refresh,
 						"expires": 0,
-					})
+					}); pErr != nil {
+						writeJSONError(w, http.StatusInternalServerError, pErr.Error())
+						return
+					}
 				}
 				clearPendingProviderOAuth(providerID)
 				writeJSON(w, http.StatusOK, true)
@@ -374,52 +390,88 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 				writeJSONError(w, http.StatusBadRequest, firstNonEmptyString(ghTok.Error, "device authorization denied"))
 				return
 			}
+			if ghTok.Error == "slow_down" {
+				if ghTok.Interval > 0 && time.Duration(ghTok.Interval)*time.Second > pollInterval {
+					pollInterval = time.Duration(ghTok.Interval) * time.Second
+				} else {
+					pollInterval += 5 * time.Second
+				}
+			}
 			select {
 			case <-r.Context().Done():
 				writeJSONError(w, http.StatusRequestTimeout, "authorization cancelled")
 				return
-			case <-time.After(1500 * time.Millisecond):
+			case <-time.After(pollInterval):
 			}
 		}
 		writeJSONError(w, http.StatusRequestTimeout, "GitHub device authorization timed out")
 		return
 
 	case "custom_pkce":
-		code := extractOAuthCodeInput(body.Code)
+		code, cbState := extractOAuthCodeAndState(body.Code, body.State)
 		if code == "" {
 			writeJSONError(w, http.StatusBadRequest, "authorization code is required")
 			return
 		}
-		payload := map[string]string{
+		if flow.State != "" && cbState != "" && cbState != flow.State {
+			writeJSONError(w, http.StatusBadRequest, "OAuth state mismatch")
+			return
+		}
+		formVals := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {flow.CodeVerifier},
+			"redirect_uri":  {flow.RedirectURI},
+		}
+		jsonPayload := map[string]string{
 			"grant_type":    "authorization_code",
 			"code":          code,
 			"code_verifier": flow.CodeVerifier,
 			"redirect_uri":  flow.RedirectURI,
 		}
 		if flow.ClientID != "" {
-			payload["client_id"] = flow.ClientID
+			formVals.Set("client_id", flow.ClientID)
+			jsonPayload["client_id"] = flow.ClientID
 		}
-		rawReq, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, flow.TokenURL, bytes.NewReader(rawReq))
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		resp, err := g.oauthClient(flow.TokenURL, 12*time.Second).Do(req)
-		if err != nil {
-			writeJSONError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		defer resp.Body.Close()
-		var tok struct {
+		type oauthTokenResp struct {
 			AccessToken  string `json:"access_token"`
 			RefreshToken string `json:"refresh_token"`
 			ExpiresIn    int64  `json:"expires_in"`
 			Error        string `json:"error"`
 		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 || json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&tok) != nil || strings.TrimSpace(tok.AccessToken) == "" {
+		doExchange := func(contentType string, reqBody []byte) (int, oauthTokenResp, error) {
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, flow.TokenURL, bytes.NewReader(reqBody))
+			if err != nil {
+				return 0, oauthTokenResp{}, err
+			}
+			req.Header.Set("Content-Type", contentType)
+			req.Header.Set("Accept", "application/json")
+			resp, err := g.oauthClient(flow.TokenURL, 12*time.Second).Do(req)
+			if err != nil {
+				return 0, oauthTokenResp{}, err
+			}
+			defer resp.Body.Close()
+			var tok oauthTokenResp
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&tok)
+			return resp.StatusCode, tok, nil
+		}
+		// RFC 6749 §4.1.3 requires application/x-www-form-urlencoded; fall back once
+		// to JSON only for non-standard servers that reject form bodies without invalid_grant.
+		tokenEncoding := "form"
+		statusCode, tok, exErr := doExchange("application/x-www-form-urlencoded", []byte(formVals.Encode()))
+		if exErr != nil {
+			writeJSONError(w, http.StatusBadGateway, exErr.Error())
+			return
+		}
+		if (statusCode < 200 || statusCode >= 300 || strings.TrimSpace(tok.AccessToken) == "") &&
+			!strings.EqualFold(strings.TrimSpace(tok.Error), "invalid_grant") {
+			rawJSON, _ := json.Marshal(jsonPayload)
+			if jStatus, jTok, jErr := doExchange("application/json", rawJSON); jErr == nil && jStatus >= 200 && jStatus < 300 && strings.TrimSpace(jTok.AccessToken) != "" {
+				statusCode, tok = jStatus, jTok
+				tokenEncoding = "json"
+			}
+		}
+		if statusCode < 200 || statusCode >= 300 || strings.TrimSpace(tok.AccessToken) == "" {
 			writeJSONError(w, http.StatusBadRequest, firstNonEmptyString(tok.Error, "OAuth token exchange failed"))
 			return
 		}
@@ -429,12 +481,13 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 			expMs = nowMs + tok.ExpiresIn*1000
 		}
 		authRecord := map[string]any{
-			"type":     "oauth",
-			"access":   strings.TrimSpace(tok.AccessToken),
-			"refresh":  strings.TrimSpace(tok.RefreshToken),
-			"issuedAt": nowMs,
-			"expires":  expMs,
-			"tokenURL": flow.TokenURL,
+			"type":          "oauth",
+			"access":        strings.TrimSpace(tok.AccessToken),
+			"refresh":       strings.TrimSpace(tok.RefreshToken),
+			"issuedAt":      nowMs,
+			"expires":       expMs,
+			"tokenURL":      flow.TokenURL,
+			"tokenEncoding": tokenEncoding,
 		}
 		if flow.ClientID != "" {
 			authRecord["clientID"] = flow.ClientID
@@ -451,25 +504,39 @@ func (g *Service) handleNativeProviderOAuthCallback(w http.ResponseWriter, r *ht
 	writeJSONError(w, http.StatusBadRequest, "unsupported OAuth callback flow")
 }
 
-func extractOAuthCodeInput(raw string) string {
+func extractOAuthCodeAndState(raw, explicitState string) (string, string) {
+	state := strings.TrimSpace(explicitState)
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return ""
+		return "", state
 	}
 	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
 		if u, err := url.Parse(trimmed); err == nil {
+			if state == "" {
+				state = strings.TrimSpace(u.Query().Get("state"))
+			}
 			if c := strings.TrimSpace(u.Query().Get("code")); c != "" {
-				return c
+				return c, state
 			}
 		}
 	}
 	if idx := strings.IndexByte(trimmed, '#'); idx > 0 {
-		return strings.TrimSpace(trimmed[:idx])
+		return strings.TrimSpace(trimmed[:idx]), state
 	}
-	return trimmed
+	return trimmed, state
+}
+
+func extractOAuthCodeInput(raw string) string {
+	code, _ := extractOAuthCodeAndState(raw, "")
+	return code
+}
+
+func oauthFlowKey(providerID string) string {
+	return strings.ToLower(strings.TrimSpace(providerID))
 }
 
 func storePendingProviderOAuth(flow *pendingProviderOAuthFlow) {
+	key := oauthFlowKey(flow.ProviderID)
 	providerOAuthFlowsMu.Lock()
 	now := time.Now()
 	for k, v := range providerOAuthFlows {
@@ -477,23 +544,25 @@ func storePendingProviderOAuth(flow *pendingProviderOAuthFlow) {
 			delete(providerOAuthFlows, k)
 		}
 	}
-	providerOAuthFlows[flow.ProviderID] = flow
+	providerOAuthFlows[key] = flow
 	providerOAuthFlowsMu.Unlock()
 }
 
 func lookupPendingProviderOAuth(providerID string) *pendingProviderOAuthFlow {
+	key := oauthFlowKey(providerID)
 	providerOAuthFlowsMu.Lock()
 	defer providerOAuthFlowsMu.Unlock()
-	flow := providerOAuthFlows[providerID]
+	flow := providerOAuthFlows[key]
 	if flow == nil || time.Since(flow.CreatedAt) > providerOAuthTTL {
-		delete(providerOAuthFlows, providerID)
+		delete(providerOAuthFlows, key)
 		return nil
 	}
 	return flow
 }
 
 func clearPendingProviderOAuth(providerID string) {
+	key := oauthFlowKey(providerID)
 	providerOAuthFlowsMu.Lock()
-	delete(providerOAuthFlows, providerID)
+	delete(providerOAuthFlows, key)
 	providerOAuthFlowsMu.Unlock()
 }

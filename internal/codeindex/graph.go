@@ -2,6 +2,7 @@ package codeindex
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -369,6 +370,13 @@ func minInt(a, b int) int {
 }
 
 func (s *Service) Callees(directory, symbol, relPath string, limit int) (CalleesResponse, error) {
+	return s.CalleesContext(context.Background(), directory, symbol, relPath, limit)
+}
+
+func (s *Service) CalleesContext(ctx context.Context, directory, symbol, relPath string, limit int) (CalleesResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return CalleesResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return CalleesResponse{}, err
@@ -376,7 +384,7 @@ func (s *Service) Callees(directory, symbol, relPath string, limit int) (Callees
 	if limit <= 0 || limit > 40 {
 		limit = 16
 	}
-	c, err := s.ensure(directory)
+	c, err := s.ensureContext(ctx, directory)
 	if err != nil {
 		return CalleesResponse{}, err
 	}
@@ -434,10 +442,7 @@ func (s *Service) Callees(directory, symbol, relPath string, limit int) (Callees
 				if len(callees) >= limit {
 					continue
 				}
-				snippet := strings.TrimSpace(rawLine)
-				if len(snippet) > 200 {
-					snippet = snippet[:200] + "..."
-				}
+				snippet := truncateUTF8Snippet(strings.TrimSpace(rawLine), 200, "...")
 				callees = append(callees, CalleeHit{
 					Possible:  possible,
 					Path:      decl.Path,
@@ -462,6 +467,13 @@ func (s *Service) Callees(directory, symbol, relPath string, limit int) (Callees
 }
 
 func (s *Service) Impact(directory, symbol, relPath string, depth, limit int) (ImpactResponse, error) {
+	return s.ImpactContext(context.Background(), directory, symbol, relPath, depth, limit)
+}
+
+func (s *Service) ImpactContext(ctx context.Context, directory, symbol, relPath string, depth, limit int) (ImpactResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return ImpactResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return ImpactResponse{}, err
@@ -488,7 +500,7 @@ func (s *Service) Impact(directory, symbol, relPath string, depth, limit int) (I
 	if limit <= 0 || limit > 40 {
 		limit = 16
 	}
-	c, err := s.ensure(directory)
+	c, err := s.ensureContext(ctx, directory)
 	if err != nil {
 		return ImpactResponse{}, err
 	}
@@ -516,6 +528,13 @@ func (s *Service) Impact(directory, symbol, relPath string, depth, limit int) (I
 }
 
 func (s *Service) Context(directory, relPath, symbol, query string, contextLines, limit int) (ContextResponse, error) {
+	return s.ContextWithCtx(context.Background(), directory, relPath, symbol, query, contextLines, limit)
+}
+
+func (s *Service) ContextWithCtx(ctx context.Context, directory, relPath, symbol, query string, contextLines, limit int) (ContextResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return ContextResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return ContextResponse{}, err
@@ -549,13 +568,13 @@ func (s *Service) Context(directory, relPath, symbol, query string, contextLines
 		limit = 12
 	}
 
-	inspected, err := s.Inspect(directory, relPath, symbol, 0, 0, contextLines)
+	inspected, err := s.InspectContext(ctx, directory, relPath, symbol, 0, 0, contextLines)
 	if err != nil && relPath == "" {
 		searchTerm := query
 		if searchTerm == "" {
 			searchTerm = symbol
 		}
-		if searchRes, sErr := s.Search(directory, searchTerm, 5); sErr == nil && len(searchRes.Results) > 0 {
+		if searchRes, sErr := s.SearchContext(ctx, directory, searchTerm, 5); sErr == nil && len(searchRes.Results) > 0 {
 			top := searchRes.Results[0]
 			for _, cand := range searchRes.Results {
 				if cand.Symbol != "" {
@@ -563,7 +582,7 @@ func (s *Service) Context(directory, relPath, symbol, query string, contextLines
 					break
 				}
 			}
-			inspected, err = s.Inspect(directory, top.Path, top.Symbol, top.StartLine, top.EndLine, contextLines)
+			inspected, err = s.InspectContext(ctx, directory, top.Path, top.Symbol, top.StartLine, top.EndLine, contextLines)
 		}
 	}
 	if err != nil {
@@ -571,7 +590,7 @@ func (s *Service) Context(directory, relPath, symbol, query string, contextLines
 	}
 
 	var imports []string
-	if c, cErr := s.ensure(directory); cErr == nil {
+	if c, cErr := s.ensureContext(ctx, directory); cErr == nil {
 		if rec := c.index.Files[inspected.Path]; rec != nil {
 			imports = rec.Imports
 		}
@@ -590,14 +609,14 @@ func (s *Service) Context(directory, relPath, symbol, query string, contextLines
 	var totalCallees int
 
 	if targetSym != "" || inspected.Path != "" {
-		if calleesRes, cErr := s.Callees(directory, targetSym, inspected.Path, limit); cErr == nil {
+		if calleesRes, cErr := s.CalleesContext(ctx, directory, targetSym, inspected.Path, limit); cErr == nil {
 			callees = calleesRes.Callees
 			totalCallees = calleesRes.TotalCallees
 			if len(imports) == 0 {
 				imports = calleesRes.Imports
 			}
 		}
-		if impactRes, iErr := s.Impact(directory, targetSym, inspected.Path, 2, limit); iErr == nil {
+		if impactRes, iErr := s.ImpactContext(ctx, directory, targetSym, inspected.Path, 2, limit); iErr == nil {
 			callers = impactRes.DirectCallers
 			totals = impactRes.CallerTotals
 			transitive = impactRes.TransitiveCallers
@@ -632,7 +651,7 @@ func (s *Service) handleCallees(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	res, err := s.Callees(directory, q.Get("symbol"), q.Get("path"), limit)
+	res, err := s.CalleesContext(r.Context(), directory, q.Get("symbol"), q.Get("path"), limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -653,7 +672,7 @@ func (s *Service) handleImpact(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	depth, _ := strconv.Atoi(q.Get("depth"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	res, err := s.Impact(directory, q.Get("symbol"), q.Get("path"), depth, limit)
+	res, err := s.ImpactContext(r.Context(), directory, q.Get("symbol"), q.Get("path"), depth, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -672,9 +691,9 @@ func (s *Service) handleContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	contextLines, _ := strconv.Atoi(q.Get("contextLines"))
+	contextLines := parseContextLinesParam(q.Get("contextLines"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	res, err := s.Context(directory, q.Get("path"), q.Get("symbol"), q.Get("q"), contextLines, limit)
+	res, err := s.ContextWithCtx(r.Context(), directory, q.Get("path"), q.Get("symbol"), q.Get("q"), contextLines, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

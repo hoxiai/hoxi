@@ -1,6 +1,7 @@
 package codeindex
 
 import (
+	"context"
 	"errors"
 	"math"
 	"net/http"
@@ -301,6 +302,13 @@ func validateSafeRepoPrefix(directory, rawPrefix string) (string, error) {
 // Map computes a Personalized PageRank architectural map of the workspace (or a
 // scoped subdirectory/query focus), ranking hub files and their top referenced symbols.
 func (s *Service) Map(directory, pathPrefix, query string, limit int) (RepoMapResponse, error) {
+	return s.MapContext(context.Background(), directory, pathPrefix, query, limit)
+}
+
+func (s *Service) MapContext(ctx context.Context, directory, pathPrefix, query string, limit int) (RepoMapResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return RepoMapResponse{}, ctx.Err()
+	}
 	directory, err := canonicalDir(directory)
 	if err != nil {
 		return RepoMapResponse{}, err
@@ -314,7 +322,7 @@ func (s *Service) Map(directory, pathPrefix, query string, limit int) (RepoMapRe
 	} else if limit > maxRepoMapLimit {
 		limit = maxRepoMapLimit
 	}
-	c, err := s.ensure(directory)
+	c, err := s.ensureContext(ctx, directory)
 	if err != nil {
 		return RepoMapResponse{}, err
 	}
@@ -568,7 +576,7 @@ func (s *Service) handleMap(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if q.Get("refresh") == "1" || q.Get("refresh") == "true" {
-		_, _ = s.Refresh(directory)
+		_, _ = s.RefreshContext(r.Context(), directory)
 	}
 	pathPrefix := q.Get("path")
 	if pathPrefix == "" {
@@ -579,7 +587,7 @@ func (s *Service) handleMap(w http.ResponseWriter, r *http.Request) {
 		query = q.Get("query")
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	res, err := s.Map(directory, pathPrefix, query, limit)
+	res, err := s.MapContext(r.Context(), directory, pathPrefix, query, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

@@ -242,5 +242,9 @@
   {"name": "read project-local .claude/launch.json stays routine", "destructive": false, "request": {"permission": "read", "patterns": ["/repo/.claude/launch.json"]}},
   {"name": "write project-local .claude/launch.json remains destructive", "destructive": true, "request": {"permission": "write", "patterns": ["/repo/.claude/launch.json"]}},
   {"name": "read project-local .claude/settings.json remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.claude/settings.json"]}},
-  {"name": "read global ~/.claude/launch.json remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/Users/alice/.claude/launch.json"]}}
+  {"name": "read global ~/.claude/launch.json remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/Users/alice/.claude/launch.json"]}},
+  {"name": "hoxi_data mixed-case Method DELETE requires approval", "destructive": true, "request": {"permission": "tool", "patterns": ["hoxi_data"], "metadata": {"tool": "hoxi_data", "args": "{\"action\":\"http_request\",\"Method\":\"DELETE\",\"endpoint\":\"/orders/1\"}"}}},
+  {"name": "hoxi_data colliding action keys fail closed", "destructive": true, "request": {"permission": "tool", "patterns": ["hoxi_data"], "metadata": {"tool": "hoxi_data", "args": "{\"action\":\"list\",\"Action\":\"ssh_exec\"}"}}},
+  {"name": "hoxi_schedule colliding action keys fail closed", "destructive": true, "request": {"permission": "tool", "patterns": ["hoxi_schedule"], "metadata": {"tool": "hoxi_schedule", "args": "{\"action\":\"list\",\"Action\":\"create\"}"}}},
+  {"name": "hoxi_tools colliding action keys fail closed", "destructive": true, "request": {"permission": "tool", "patterns": ["hoxi_tools"], "metadata": {"tool": "hoxi_tools", "args": "{\"action\":\"discover\",\"Action\":\"run\"}"}}}
 ]

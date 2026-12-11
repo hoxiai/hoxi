@@ -80,28 +80,32 @@ func (s *Service) nativePromotableStreamCommandRunner(
 		return s.nativeStreamCommandRunner(rec, ap)
 	}
 	return func(ctx context.Context, dir, command string, capture io.Writer, onOutput func(string)) (string, int, error) {
+		effRec := rec
+		if latest, ok := s.effectiveSessionRecord(rec.ID); ok {
+			effRec = latest
+		}
 		onDemandProfile := ""
 		if s.gate != nil {
-			onDemandProfile = s.gate.consumeNativeOnDemand(rec.ID, command)
+			onDemandProfile = s.gate.consumeNativeOnDemand(effRec.ID, command)
 		}
 		workDir := strings.TrimSpace(dir)
 		if workDir == "" {
-			workDir = rec.WorktreePath
+			workDir = effRec.WorktreePath
 		}
-		if rec.WorktreePath != "" && !pathWithin(rec.WorktreePath, workDir) {
+		if effRec.WorktreePath != "" && !pathWithin(effRec.WorktreePath, workDir) {
 			err := errors.New("command working directory is outside this session's directory")
 			return err.Error(), 1, err
 		}
 
 		shellBin, shellArgs := nativeShellCommand(command)
-		bin, args, err := s.confineNativeCommandWithOnDemand(rec, onDemandProfile, shellBin, shellArgs)
+		bin, args, err := s.confineNativeCommandWithOnDemand(effRec, onDemandProfile, shellBin, shellArgs)
 		if err != nil {
 			return err.Error(), 1, err
 		}
 
 		cmd := subproc.Command(bin, args...)
 		cmd.Dir = workDir
-		cmd.Env = s.applySessionBundleEnv(rec, nativeSubprocessEnv(rec))
+		cmd.Env = s.applySessionBundleEnv(effRec, nativeSubprocessEnv(effRec))
 		setProcessGroup(cmd)
 
 		outR, outW, err := os.Pipe()
@@ -132,9 +136,9 @@ func (s *Service) nativePromotableStreamCommandRunner(
 
 		if s.ownedProcs != nil && cmd.Process != nil {
 			if runtime.GOOS == "windows" {
-				s.ownedProcs.RecordWindowsSubtree(rec.ID, cmd.Process.Pid)
+				s.ownedProcs.RecordWindowsSubtree(effRec.ID, cmd.Process.Pid)
 			} else {
-				s.ownedProcs.Record(rec.ID, cmd.Process.Pid, command)
+				s.ownedProcs.Record(effRec.ID, cmd.Process.Pid, nativeLeaderArgsFallback(shellBin, shellArgs))
 			}
 		}
 
@@ -253,100 +257,123 @@ func (s *Service) nativePromotableStreamCommandRunner(
 		}()
 
 		tryPromote := func() (NativeBackgroundProc, bool) {
-			if ap.wasAborted() {
-				return NativeBackgroundProc{}, false
-			}
-			s.bgProcs.mu.Lock()
-			defer s.bgProcs.mu.Unlock()
-
-			bucket := s.bgProcs.sessions[rec.ID]
-			if bucket == nil {
-				bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
-				s.bgProcs.sessions[rec.ID] = bucket
-			}
-			runningCount := 0
-			for _, j := range bucket.jobs {
-				j.mu.Lock()
-				if j.running {
-					runningCount++
+			proc, ok := func() (NativeBackgroundProc, bool) {
+				s.bgProcs.mu.Lock()
+				defer s.bgProcs.mu.Unlock()
+				if s.bgProcs.closed {
+					return NativeBackgroundProc{}, false
 				}
-				j.mu.Unlock()
-			}
-			if runningCount >= maxNativeBgRunningPerSession {
-				return NativeBackgroundProc{}, false
-			}
+				// Check abort state and detach foreground cmd atomically under ap.mu so
+				// AbortSession can never race past promotion and leave an orphaned job.
+				ap.mu.Lock()
+				aborted := ap.aborted
+				if aborted {
+					ap.mu.Unlock()
+					return NativeBackgroundProc{}, false
+				}
 
-			stateMu.Lock()
-			if exited || mode != runnerFgModeActive {
+				bucket := s.bgProcs.sessions[effRec.ID]
+				if bucket == nil {
+					bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
+					s.bgProcs.sessions[effRec.ID] = bucket
+				}
+				runningCount := 0
+				for _, j := range bucket.jobs {
+					j.mu.Lock()
+					if j.running {
+						runningCount++
+					}
+					j.mu.Unlock()
+				}
+				if runningCount >= maxNativeBgRunningPerSession {
+					ap.mu.Unlock()
+					return NativeBackgroundProc{}, false
+				}
+
+				stateMu.Lock()
+				if exited || mode != runnerFgModeActive {
+					stateMu.Unlock()
+					ap.mu.Unlock()
+					return NativeBackgroundProc{}, false
+				}
+				var seed []byte
+				if fgWriter.totalBytes <= int64(fgWriter.limit) {
+					seed = append([]byte(nil), fgWriter.head.Bytes()...)
+				} else {
+					seed = []byte(fgWriter.String())
+				}
+				if len(seed) > maxNativeBgBufferBytes {
+					seed = append([]byte(nil), seed[len(seed)-maxNativeBgBufferBytes:]...)
+				}
+				id := fmt.Sprintf("bg_%d", bucket.seq.Add(1))
+				job := &nativeBgJob{
+					id:          id,
+					sessionID:   effRec.ID,
+					command:     command,
+					startedAt:   startedAt,
+					proc:        cmd.Process,
+					outR:        outR,
+					stopReq:     make(chan struct{}),
+					waitDone:    waitDone,
+					readerDone:  readerDone,
+					settledDone: settledDone,
+					buf:         seed,
+					totalBytes:  int64(len(seed)),
+					readCursor:  int64(len(seed)),
+					running:     true,
+					notify:      make(chan struct{}),
+				}
+				adoptedJob = job
+				mode = runnerFgModePromoted
 				stateMu.Unlock()
-				return NativeBackgroundProc{}, false
-			}
-			var seed []byte
-			if fgWriter.totalBytes <= int64(fgWriter.limit) {
-				seed = append([]byte(nil), fgWriter.head.Bytes()...)
-			} else {
-				seed = []byte(fgWriter.String())
-			}
-			if len(seed) > maxNativeBgBufferBytes {
-				seed = append([]byte(nil), seed[len(seed)-maxNativeBgBufferBytes:]...)
-			}
-			id := fmt.Sprintf("bg_%d", bucket.seq.Add(1))
-			job := &nativeBgJob{
-				id:          id,
-				sessionID:   rec.ID,
-				command:     command,
-				startedAt:   startedAt,
-				proc:        cmd.Process,
-				outR:        outR,
-				stopReq:     make(chan struct{}),
-				waitDone:    waitDone,
-				readerDone:  readerDone,
-				settledDone: settledDone,
-				buf:         seed,
-				totalBytes:  int64(len(seed)),
-				readCursor:  int64(len(seed)),
-				running:     true,
-				notify:      make(chan struct{}),
-			}
-			adoptedJob = job
-			mode = runnerFgModePromoted
-			stateMu.Unlock()
 
-			clearForegroundCmd()
+				if ap.cmd == cmd {
+					ap.cmd = nil
+				}
+				ap.mu.Unlock()
 
-			for len(bucket.order) >= maxNativeBgRetainedPerSession {
-				evicted := false
-				for i, k := range bucket.order {
-					cand := bucket.jobs[k]
-					cand.mu.Lock()
-					done := !cand.running
-					cand.mu.Unlock()
-					if done {
-						delete(bucket.jobs, k)
-						bucket.order = append(bucket.order[:i], bucket.order[i+1:]...)
-						evicted = true
+				for len(bucket.order) >= maxNativeBgRetainedPerSession {
+					evicted := false
+					for i, k := range bucket.order {
+						cand := bucket.jobs[k]
+						cand.mu.Lock()
+						done := !cand.running
+						cand.mu.Unlock()
+						if done {
+							delete(bucket.jobs, k)
+							bucket.order = append(bucket.order[:i], bucket.order[i+1:]...)
+							evicted = true
+							break
+						}
+					}
+					if !evicted {
 						break
 					}
 				}
-				if !evicted {
-					break
+				bucket.jobs[id] = job
+				bucket.order = append(bucket.order, id)
+
+				pid := 0
+				if cmd.Process != nil {
+					pid = cmd.Process.Pid
+				}
+				return NativeBackgroundProc{
+					ProcID:    id,
+					Command:   command,
+					PID:       pid,
+					Running:   true,
+					StartedAt: startedAt,
+					Output:    subproc.DecodeOutputBytes(seed),
+				}, true
+			}()
+			if ok && s.ownedProcs != nil && cmd.Process != nil && runtime.GOOS != "windows" {
+				select {
+				case <-waitDone:
+				default:
+					s.ownedProcs.Record(effRec.ID, cmd.Process.Pid, nativeOwnedLeaderArgs(cmd.Process.Pid, shellBin, shellArgs))
 				}
 			}
-			bucket.jobs[id] = job
-			bucket.order = append(bucket.order, id)
-
-			pid := 0
-			if cmd.Process != nil {
-				pid = cmd.Process.Pid
-			}
-			return NativeBackgroundProc{
-				ProcID:    id,
-				Command:   command,
-				PID:       pid,
-				Running:   true,
-				StartedAt: startedAt,
-				Output:    subproc.DecodeOutputBytes(seed),
-			}, true
+			return proc, ok
 		}
 
 		steerNotify := ap.steerQueue.NotifyCh()
