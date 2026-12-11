@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,8 +23,15 @@ type storeDoc struct {
 type diskStore struct {
 	path        string
 	writeMu     sync.Mutex
-	persistedSq uint64
+	persistedSq atomic.Uint64
 	writeHook   func() error // test hook to simulate atomic write failures
+}
+
+func (ds *diskStore) persistedSeq() uint64 {
+	if ds == nil {
+		return 0
+	}
+	return ds.persistedSq.Load()
 }
 
 func newDiskStore(storePath string) *diskStore {
@@ -122,6 +130,11 @@ func (ds *diskStore) saveSnapshot(seq uint64, doc storeDoc) error {
 		}
 	}
 	if ds.path == "" {
+		ds.writeMu.Lock()
+		if seq > ds.persistedSq.Load() {
+			ds.persistedSq.Store(seq)
+		}
+		ds.writeMu.Unlock()
 		return nil
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
@@ -130,13 +143,13 @@ func (ds *diskStore) saveSnapshot(seq uint64, doc storeDoc) error {
 	}
 	ds.writeMu.Lock()
 	defer ds.writeMu.Unlock()
-	if seq <= ds.persistedSq {
+	if seq <= ds.persistedSq.Load() {
 		return nil
 	}
 	if err := writeAtomic0600(ds.path, append(raw, '\n')); err != nil {
 		return err
 	}
-	ds.persistedSq = seq
+	ds.persistedSq.Store(seq)
 	return nil
 }
 

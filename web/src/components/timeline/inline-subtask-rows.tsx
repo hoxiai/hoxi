@@ -19,9 +19,11 @@ import {
   formatEditableTargetPathsInput,
   isSandboxMergeConflictError,
   isSubtaskRowExpanded,
+  MAX_CONVOY_TARGET_PATHS,
   resolveEditableTargetPaths,
   resolveSessionDelegatedAgent,
   toggleSubtaskRowExpanded,
+  type BuildConvoyTaskSpecsResult,
   type ConvoyFinalizeStatus,
   type ConvoyPlan,
   type ConvoyPlanCounts,
@@ -30,6 +32,27 @@ import {
   type SubagentEntry,
 } from "../../store/workspace";
 import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
+
+export function formatConvoyBuildSpecsError(
+  result: Exclude<BuildConvoyTaskSpecsResult, { specs: unknown }>
+): string {
+  switch (result.error) {
+    case "empty":
+      return t("timeline.convoyEmptyTasks");
+    case "unclosed-quote":
+      return t("timeline.convoyInvalidTargetPaths");
+    case "too-many-targets":
+      return t("timeline.convoyTooManyTargetPaths", { max: MAX_CONVOY_TARGET_PATHS });
+    case "self-dependency":
+      return t("timeline.convoySelfDependency", { id: result.taskID });
+    case "unknown-dependency":
+      return t("timeline.convoyUnknownDependency", { id: result.taskID, dep: result.depID });
+    case "dependency-cycle":
+      return t("timeline.convoyDependencyCycle");
+    default:
+      return t("timeline.convoyInvalidTasks");
+  }
+}
 
 export type EditableSubtask = {
   id: string;

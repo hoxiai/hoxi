@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,4 +182,129 @@ func TestIntakeCommentDuringCompletionSnapshotPersistsSucceededAcrossRestart(t *
 	if len(items[0].Comments) != 2 || items[0].Comments[1].Text != "补充复测说明" {
 		t.Fatalf("expected comment to survive restart alongside succeeded status, got %+v", items[0].Comments)
 	}
+}
+
+func TestIntakeCompletionSnapshotFailureRetriesAndSurfacesPersistentError(t *testing.T) {
+	t.Run("transient_single_failure_recovers_succeeded", func(t *testing.T) {
+		tmp := t.TempDir()
+		proj := filepath.Join(tmp, "proj")
+		if err := os.MkdirAll(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		storePath := filepath.Join(tmp, "intake.json")
+		att := newFakeAttachments()
+		sess := &fakeSessions{}
+		svc := NewService(storePath, att, sess, nil)
+		defer svc.Close()
+
+		pub, err := svc.CreateLink(CreateLinkInput{Directory: proj, Label: "QA-Transient"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := svc.AuthorizePortalToken(strings.TrimPrefix(pub.PortalPath, "/qa/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := svc.SubmitPortalTask(link, SubmitTaskInput{
+			Title:       "单次落盘失败自动重试",
+			Description: "验证单次完成快照写入失败后能重试成功并在重启后保持 succeeded",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Fail only the first completion snapshot attempt (2nd write overall).
+		var writes atomic.Int32
+		failedOnce := make(chan struct{})
+		var failOnce sync.Once
+		svc.store.writeHook = func() error {
+			if writes.Add(1) == 2 {
+				failOnce.Do(func() { close(failedOnce) })
+				return errors.New("transient rename lock")
+			}
+			return nil
+		}
+
+		if _, err := svc.ApproveAndRun(t.Context(), ApproveTaskInput{TaskID: task.ID}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-failedOnce:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for first completion snapshot attempt")
+		}
+		svc.Close()
+
+		mem := svc.ListDesktopTasks(proj)
+		if len(mem) != 1 || mem[0].Status != StatusSucceeded {
+			t.Fatalf("expected succeeded after transient retry, got %+v", mem)
+		}
+		reloaded := NewService(storePath, att, sess, nil)
+		defer reloaded.Close()
+		disk := reloaded.ListDesktopTasks(proj)
+		if len(disk) != 1 || disk[0].Status != StatusSucceeded {
+			t.Fatalf("expected succeeded after restart, got %+v", disk)
+		}
+	})
+
+	t.Run("persistent_failure_does_not_confirm_succeeded", func(t *testing.T) {
+		tmp := t.TempDir()
+		proj := filepath.Join(tmp, "proj")
+		if err := os.MkdirAll(proj, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		storePath := filepath.Join(tmp, "intake.json")
+		att := newFakeAttachments()
+		sess := &fakeSessions{}
+		svc := NewService(storePath, att, sess, nil)
+		defer svc.Close()
+
+		pub, err := svc.CreateLink(CreateLinkInput{Directory: proj, Label: "QA-PersistFail"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := svc.AuthorizePortalToken(strings.TrimPrefix(pub.PortalPath, "/qa/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, err := svc.SubmitPortalTask(link, SubmitTaskInput{
+			Title:       "持续落盘失败不误报成功",
+			Description: "验证持续写盘失败时内存显式报错而不确认 succeeded",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var writes atomic.Int32
+		failedOnce := make(chan struct{})
+		var failOnce sync.Once
+		svc.store.writeHook = func() error {
+			if writes.Add(1) >= 2 {
+				failOnce.Do(func() { close(failedOnce) })
+				return errors.New("read-only filesystem")
+			}
+			return nil
+		}
+
+		if _, err := svc.ApproveAndRun(t.Context(), ApproveTaskInput{TaskID: task.ID}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-failedOnce:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for completion snapshot write failure")
+		}
+		svc.Close()
+
+		mem := svc.ListDesktopTasks(proj)
+		if len(mem) != 1 || mem[0].Status != StatusFailed || !strings.Contains(mem[0].Error, "failed to persist task completion") {
+			t.Fatalf("expected explicit failed persistence error in memory instead of unpersisted succeeded, got %+v", mem)
+		}
+		reloaded := NewService(storePath, att, sess, nil)
+		defer reloaded.Close()
+		disk := reloaded.ListDesktopTasks(proj)
+		if len(disk) != 1 || disk[0].Status != StatusFailed {
+			t.Fatalf("expected failed after restart on persistent write failure, got %+v", disk)
+		}
+	})
 }

@@ -589,6 +589,7 @@ export default function SkillsInspectorView(props: { alwaysActive?: boolean }) {
                                     content={detail().content || ""}
                                     density="document"
                                     baseFilePath={detail().sourceLabel || detail().location}
+                                    readOnly
                                   />
                                 </div>
                               </Show>

@@ -46,6 +46,7 @@ export default function MarkdownView(props: {
   streaming?: boolean;
   baseFilePath?: string;
   portal?: boolean;
+  readOnly?: boolean;
   blockScopeKey?: string;
 }) {
   const parseIncremental = createIncrementalMarkdownParser();
@@ -188,6 +189,7 @@ export default function MarkdownView(props: {
         <MarkdownBlocks
           blocks={blocks()}
           density={props.density ?? "chat"}
+          readOnly={props.readOnly}
           blockScopeKey={props.blockScopeKey}
         />
       </div>

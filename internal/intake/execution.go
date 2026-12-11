@@ -26,7 +26,7 @@ func (s *Service) ListDesktopTasks(directory string) []TaskItem {
 		if canon != "" && t.Directory != canon {
 			continue
 		}
-		out = append(out, toDesktopTask(t))
+		out = append(out, toDesktopTask(s.projectTaskLocked(t)))
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -46,7 +46,7 @@ func (s *Service) ListPortalTasks(link Link) []PortalTask {
 		if t.LinkID != link.ID {
 			continue
 		}
-		out = append(out, toPortalTask(t, link.Token))
+		out = append(out, toPortalTask(s.projectTaskLocked(t), link.Token))
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -254,8 +254,9 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 		next = buildCompletedTurnTask(cur, summary, runErr, now)
 		s.tasks[taskID] = next
 		delete(s.externalRuns, taskID)
-		runHandle.finalizing = true
 		seq, snap = s.snapshotLocked()
+		runHandle.finalizing = true
+		runHandle.finalSeq = seq
 	} else {
 		if s.running[taskID] == runHandle {
 			delete(s.running, taskID)
@@ -265,8 +266,18 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 	s.mu.Unlock()
 
 	if shouldUpdate {
-		_ = s.store.saveSnapshot(seq, snap)
+		saveErr := s.persistCompletedTurnSnapshot(taskID, runHandle, seq, snap)
 		s.mu.Lock()
+		if saveErr != nil && s.store.persistedSeq() < runHandle.finalSeq {
+			if latest, exists := s.tasks[taskID]; exists && latest.Status == next.Status && latest.Status != StatusFailed {
+				latest.Status = StatusFailed
+				latest.CompletedAt = 0
+				latest.Error = "failed to persist task completion: " + ScrubLocalPaths(saveErr.Error())
+				stampTaskRevision(&latest, s.now().UnixMilli())
+				s.tasks[taskID] = latest
+				next = latest
+			}
+		}
 		if s.running[taskID] == runHandle {
 			delete(s.running, taskID)
 		}
@@ -277,6 +288,42 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 	if shouldUpdate {
 		s.notifyTasksChanged(next.Directory, taskID)
 	}
+}
+
+func (s *Service) projectTaskLocked(t TaskItem) TaskItem {
+	if run := s.running[t.ID]; run != nil && run.finalizing && s.store.persistedSeq() < run.finalSeq {
+		projected := cloneTask(t)
+		projected.Status = StatusRunning
+		projected.CompletedAt = 0
+		return projected
+	}
+	return t
+}
+
+func (s *Service) persistCompletedTurnSnapshot(taskID string, runHandle *activeRun, seq uint64, snap storeDoc) error {
+	err := s.store.saveSnapshot(seq, snap)
+	if err == nil || s.store.persistedSeq() >= seq {
+		return nil
+	}
+	const retryAttempts = 2
+	for attempt := 0; attempt < retryAttempts; attempt++ {
+		time.Sleep(15 * time.Millisecond)
+		if s.store.persistedSeq() >= seq {
+			return nil
+		}
+		s.mu.Lock()
+		retrySeq, retrySnap := s.snapshotLocked()
+		if s.running[taskID] == runHandle {
+			runHandle.finalSeq = retrySeq
+		}
+		s.mu.Unlock()
+		err = s.store.saveSnapshot(retrySeq, retrySnap)
+		if err == nil || s.store.persistedSeq() >= retrySeq {
+			return nil
+		}
+		seq = retrySeq
+	}
+	return err
 }
 
 // UpdateTaskStatus updates developer review state (mark awaiting_retest, reject, resolve, or cancel).

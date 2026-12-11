@@ -73,6 +73,7 @@ type UpdateTaskStatusInput struct {
 type activeRun struct {
 	cancel     context.CancelFunc
 	finalizing bool
+	finalSeq   uint64
 }
 
 // Service coordinates project-scoped tester intake links, staged tasks, and sanitized streams.

@@ -61,6 +61,7 @@ export default function MarkdownBlocks(props: {
   blocks: BlockToken[];
   density?: "chat" | "compact" | "document";
   depth?: number;
+  readOnly?: boolean;
   blockScopeKey?: string;
 }) {
   const depth = () => props.depth ?? 0;
@@ -108,6 +109,8 @@ export default function MarkdownBlocks(props: {
             when={
               block().type === "code" &&
               !isPortal() &&
+              !props.readOnly &&
+              !isDoc() &&
               isSubtaskPlanCodeBlockLang((block() as Extract<BlockToken, { type: "code" }>).lang)
             }
           >
@@ -370,6 +373,7 @@ export default function MarkdownBlocks(props: {
                           blocks={inner()}
                           density="compact"
                           depth={depth() + 1}
+                          readOnly={props.readOnly}
                           blockScopeKey={scopedBlockKey(blockIdx)}
                         />
                       </div>
@@ -416,6 +420,7 @@ export default function MarkdownBlocks(props: {
                               blocks={inner()}
                               density="compact"
                               depth={depth() + 1}
+                              readOnly={props.readOnly}
                               blockScopeKey={scopedBlockKey(blockIdx)}
                             />
                           </div>

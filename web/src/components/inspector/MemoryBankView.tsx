@@ -468,6 +468,7 @@ export default function MemoryBankView() {
                 content={content()}
                 density="document"
                 baseFilePath={activeFile()}
+                readOnly
               />
             </div>
           </Show>

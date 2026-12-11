@@ -61,7 +61,7 @@ export default function SubagentTaskDetails(props: { part: ToolPart; running: bo
             {t("toolCard.subagentReport")}
           </div>
           <div class="max-h-80 overflow-auto selectable-text">
-            <MarkdownView content={report()} />
+            <MarkdownView content={report()} readOnly />
           </div>
         </div>
       </Show>

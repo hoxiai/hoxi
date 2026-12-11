@@ -491,7 +491,7 @@ export default function ThoughtBox(props: {
                 }`}
               >
                 <div ref={setInnerEl}>
-                  <MarkdownView content={bodyContent()} streaming={streaming()} />
+                  <MarkdownView content={bodyContent()} streaming={streaming()} readOnly />
                 </div>
               </div>
             </div>

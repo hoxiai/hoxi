@@ -119,6 +119,15 @@ func TestGracefulRestartResumesConvoyDAGWithoutRerunningOrDoubleMerging(t *testi
 
 	svc2.ResumeAfterRestart(context.Background())
 	final := waitTerminal(t, svc2, plan.ID)
+	// Drain background finalizePlan persistence before TempDir cleanup runs.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if settled, ok := svc2.Get(plan.ID); ok && settled.FinalizeStatus != FinalizePending {
+			final = settled
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if final.Status != StatusSucceeded {
 		t.Fatalf("resumed plan status = %s (err=%q), want succeeded", final.Status, final.Error)
 	}

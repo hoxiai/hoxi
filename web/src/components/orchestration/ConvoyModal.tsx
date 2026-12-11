@@ -9,7 +9,7 @@ import { locale, t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
 import {
   ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, ConvoyTaskScopeInputs,
-  PlanProgressBar, type EditableSubtask,
+  formatConvoyBuildSpecsError, PlanProgressBar, type EditableSubtask,
 } from "../timeline/inline-subtask-rows";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
@@ -17,7 +17,7 @@ import {
   cancelConvoyPlan, canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan,
   draftConvoyPlan, errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
   formatConvoyTaskTitle, formatEditableTargetPathsInput, getCachedConvoyPlan, isConvoyPlanSettled,
-  listSessionDelegatableSubagents, MAX_CONVOY_TARGET_PATHS, mergeConvoyPlan,
+  listSessionDelegatableSubagents, mergeConvoyPlan,
   recordSessionConvoyPlan, resolveConvoyModelForSession, resolveSessionDelegatedAgent,
   retryConvoyPlan, selectSession, sortConvoyTasksForMonitor, submitSessionPrompt,
   summarizeConvoyPlanCounts, workspace,
@@ -271,15 +271,7 @@ export default function ConvoyModal(props: {
     if (!dir || starting()) return;
     const built = buildConvoyTaskSpecs(tasks(), { allowAgent: canDelegateAgents() });
     if ("error" in built) {
-      setError(
-        built.error === "empty"
-          ? t("timeline.convoyEmptyTasks")
-          : built.error === "unclosed-quote"
-            ? t("timeline.convoyInvalidTargetPaths")
-            : built.error === "too-many-targets"
-              ? t("timeline.convoyTooManyTargetPaths", { max: MAX_CONVOY_TARGET_PATHS })
-              : t("timeline.convoyInvalidTasks")
-      );
+      setError(formatConvoyBuildSpecsError(built));
       return;
     }
     setStarting(true);

@@ -196,6 +196,50 @@ export function toggleSubtaskRowExpanded(rowKey: string): void {
   writeBoundedExpandedKey(rowKey, !expandedSubtaskKeys().has(rowKey));
 }
 
+export interface ConvoyMonitorGroups {
+  compactAll: boolean;
+  allSortedIDs: string[];
+  primaryIDs: string[];
+  queuedIDs: string[];
+  doneIDs: string[];
+  cancelledIDs: string[];
+}
+
+export function partitionConvoyTasksForMonitor(
+  plan: { status: ConvoyTaskStatus; tasks: readonly ConvoyTaskState[] } | null | undefined,
+  largePlanThreshold = 5
+): ConvoyMonitorGroups {
+  if (!plan) {
+    return {
+      compactAll: false,
+      allSortedIDs: [],
+      primaryIDs: [],
+      queuedIDs: [],
+      doneIDs: [],
+      cancelledIDs: [],
+    };
+  }
+  const allSorted = sortConvoyTasksForMonitor(plan.tasks);
+  const terminal =
+    plan.status === "succeeded" || plan.status === "failed" || plan.status === "cancelled";
+  const primaryIDs = allSorted
+    .filter((item) => item.status === "running" || item.status === "failed" || item.status === "blocked")
+    .map((item) => item.id);
+  const queuedIDs = allSorted.filter((item) => item.status === "queued").map((item) => item.id);
+  const doneIDs = allSorted.filter((item) => item.status === "succeeded").map((item) => item.id);
+  const cancelledIDs = allSorted.filter((item) => item.status === "cancelled").map((item) => item.id);
+  const compactAll =
+    allSorted.length <= largePlanThreshold || (terminal && primaryIDs.length === 0);
+  return {
+    compactAll,
+    allSortedIDs: allSorted.map((item) => item.id),
+    primaryIDs,
+    queuedIDs,
+    doneIDs,
+    cancelledIDs,
+  };
+}
+
 export function setSubtaskRowsExpanded(rowKeys: readonly string[], expanded: boolean): void {
   if (rowKeys.length === 0) return;
   setExpandedSubtaskKeys((prev) => {

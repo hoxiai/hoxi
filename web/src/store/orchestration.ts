@@ -30,6 +30,7 @@ import {
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
+import { hasOlderSessionHistory } from "./session-history";
 import { sessionDirectory } from "./session-query";
 import { readStorageRecord, workspace, writeStorageJSON } from "./workspace-state";
 
@@ -496,13 +497,21 @@ export async function restoreInlineConvoyPlan(
   if (exactID) {
     return { plan: await fetchConvoyPlan(exactID) };
   }
+  const sid = (sessionID || "").trim();
+  // Never guess or delete a legacy binding while older turns remain unloaded.
+  if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
+    return null;
+  }
   const legacyID = getLegacyInlineConvoyPlanID(legacyKey, cardKey);
   if (!legacyID) return null;
   const loaded = await fetchConvoyPlan(legacyID);
-  const sid = (sessionID || "").trim();
+  if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
+    return null;
+  }
   const planParent = (loaded.parentSessionID || "").trim();
   if (sid && planParent && planParent !== sid) return null;
-  if (hasContradictingExplicitSubtaskScope(loaded, parsed)) return null;
+  const planDir = loaded.directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "";
+  if (hasContradictingExplicitSubtaskScope(loaded, parsed, planDir)) return null;
 
   const sessionLegacyMatches = extractSessionSubtaskPlans(sid).filter(
     (candidate) => computeLegacySubtaskPlanCardKey(candidate, sid) === legacyKey
@@ -512,16 +521,16 @@ export async function restoreInlineConvoyPlan(
   );
   const candidates = Math.max(sessionLegacyMatches.length, mountedLegacyMatches.length);
   if (candidates > 1) {
-    if (!doesConvoyPlanMatchSubtaskPlan(loaded, parsed, sid)) return null;
+    if (!doesConvoyPlanMatchSubtaskPlan(loaded, parsed, sid, planDir)) return null;
     if (
       sessionLegacyMatches.length > 1 &&
-      sessionLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid)).length !== 1
+      sessionLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid, planDir)).length !== 1
     ) {
       return null;
     }
     if (
       mountedLegacyMatches.length > 1 &&
-      mountedLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid)).length !== 1
+      mountedLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid, planDir)).length !== 1
     ) {
       return null;
     }

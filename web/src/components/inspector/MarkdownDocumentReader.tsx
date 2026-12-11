@@ -156,6 +156,7 @@ export default function MarkdownDocumentReader(props: MarkdownDocumentReaderProp
             content={props.content}
             density="document"
             baseFilePath={props.baseFilePath}
+            readOnly
           />
         </article>
 

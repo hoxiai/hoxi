@@ -311,6 +311,7 @@ export interface SubtaskPlanComparableTask {
 
 export interface SubtaskPlanComparable {
   title: string;
+  directory?: string;
   concurrency?: number;
   parentSessionID?: string;
   tasks: readonly SubtaskPlanComparableTask[];
@@ -327,7 +328,38 @@ export interface EditableConvoyTaskInput extends EditableTargetPathsState {
 
 export type BuildConvoyTaskSpecsResult =
   | { specs: ConvoyTaskSpec[] }
-  | { error: "empty" | "invalid-task" | "unclosed-quote" | "too-many-targets" };
+  | { error: "empty" | "invalid-task" | "unclosed-quote" | "too-many-targets" | "dependency-cycle" }
+  | { error: "self-dependency"; taskID: string }
+  | { error: "unknown-dependency"; taskID: string; depID: string };
+
+function hasTaskSpecDependencyCycle(tasks: readonly ConvoyTaskSpec[]): boolean {
+  const indegree = new Map<string, number>();
+  const edges = new Map<string, string[]>();
+  for (const t of tasks) {
+    const deps = t.dependsOn ?? [];
+    indegree.set(t.id, deps.length);
+    for (const dep of deps) {
+      const list = edges.get(dep) ?? [];
+      list.push(t.id);
+      edges.set(dep, list);
+    }
+  }
+  const queue: string[] = [];
+  for (const [id, deg] of indegree.entries()) {
+    if (deg === 0) queue.push(id);
+  }
+  let visited = 0;
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    visited++;
+    for (const next of edges.get(id) ?? []) {
+      const nextDeg = (indegree.get(next) ?? 0) - 1;
+      indegree.set(next, nextDeg);
+      if (nextDeg === 0) queue.push(next);
+    }
+  }
+  return visited !== tasks.length;
+}
 
 export function buildConvoyTaskSpecs(
   items: readonly EditableConvoyTaskInput[],
@@ -344,10 +376,16 @@ export function buildConvoyTaskSpecs(
     const taskAgent = allowAgent ? item.agent.trim().replace(/^@+/, "") : "";
     if (!id || !prompt || seen.has(id)) return { error: "invalid-task" };
     seen.add(id);
-    const dependsOn = item.depends
-      .split(",")
-      .map((d) => d.trim())
-      .filter((d) => Boolean(d) && d !== id);
+    const seenDeps = new Set<string>();
+    const dependsOn: string[] = [];
+    for (const rawDep of item.depends.split(",")) {
+      const dep = rawDep.trim();
+      if (!dep) continue;
+      if (dep === id) return { error: "self-dependency", taskID: id };
+      if (seenDeps.has(dep)) continue;
+      seenDeps.add(dep);
+      dependsOn.push(dep);
+    }
     const taskDirectory = item.directory.trim();
     const resolvedTargets = resolveEditableTargetPaths(item);
     if (resolvedTargets.unclosedQuote) return { error: "unclosed-quote" };
@@ -362,6 +400,14 @@ export function buildConvoyTaskSpecs(
       ...(dependsOn.length > 0 ? { dependsOn } : {}),
     });
   }
+  for (const spec of specs) {
+    for (const dep of spec.dependsOn ?? []) {
+      if (!seen.has(dep)) {
+        return { error: "unknown-dependency", taskID: spec.id, depID: dep };
+      }
+    }
+  }
+  if (hasTaskSpecDependencyCycle(specs)) return { error: "dependency-cycle" };
   return { specs };
 }
 
@@ -411,12 +457,101 @@ export function computeLegacySubtaskPlanCardKey(
   return `${sid}::${plan.title}::${sig}`;
 }
 
-function normalizeScopeForCompare(value?: string): string {
-  return (value || "").trim().replace(/\\/g, "/").replace(/\/+$/g, "");
+function cleanPosixRelative(raw: string): string {
+  const parts = raw.split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") {
+        stack.pop();
+      } else {
+        stack.push("..");
+      }
+      continue;
+    }
+    stack.push(part);
+  }
+  return stack.length === 0 ? "." : stack.join("/");
 }
 
-function normalizeScopeListForCompare(paths?: readonly string[]): string[] {
-  return normalizeConvoyTargetPaths(paths).paths.map(normalizeScopeForCompare);
+interface ParsedAbsolutePath {
+  root: string;
+  caseInsensitive: boolean;
+  segments: string[];
+}
+
+function parseAbsoluteScopePath(slashPath: string): ParsedAbsolutePath | null {
+  let root = "";
+  let rest = "";
+  let caseInsensitive = false;
+  const drive = slashPath.match(/^([A-Za-z]:)(?:\/(.*))?$/);
+  if (drive) {
+    root = drive[1].toLowerCase() + "/";
+    rest = drive[2] ?? "";
+    caseInsensitive = true;
+  } else if (slashPath.startsWith("//")) {
+    const unc = slashPath.match(/^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/);
+    if (!unc) return null;
+    root = `//${unc[1].toLowerCase()}/${unc[2].toLowerCase()}/`;
+    rest = unc[3] ?? "";
+    caseInsensitive = true;
+  } else if (slashPath.startsWith("/")) {
+    root = "/";
+    rest = slashPath.slice(1);
+  } else {
+    return null;
+  }
+  const segments: string[] = [];
+  for (const part of rest.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0) segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return { root, caseInsensitive, segments };
+}
+
+export function normalizeScopePathForCompare(value?: string, planDirectory?: string): string {
+  const trimmed = (value || "").trim();
+  if (!trimmed) return "";
+  const slash = trimmed.replace(/\\/g, "/");
+  const absVal = parseAbsoluteScopePath(slash);
+  if (absVal) {
+    const cleanDir = (planDirectory || "").trim().replace(/\\/g, "/");
+    const absRoot = cleanDir ? parseAbsoluteScopePath(cleanDir) : null;
+    if (absRoot && absVal.root === absRoot.root && absVal.segments.length >= absRoot.segments.length) {
+      let within = true;
+      for (let i = 0; i < absRoot.segments.length; i++) {
+        const a = absVal.segments[i];
+        const b = absRoot.segments[i];
+        if (absVal.caseInsensitive ? a.toLowerCase() !== b.toLowerCase() : a !== b) {
+          within = false;
+          break;
+        }
+      }
+      if (within) {
+        const rel = absVal.segments.slice(absRoot.segments.length);
+        return rel.length === 0 ? "." : rel.join("/");
+      }
+    }
+    return absVal.root + absVal.segments.join("/");
+  }
+  return cleanPosixRelative(slash);
+}
+
+function normalizeScopeListForCompare(paths?: readonly string[], planDirectory?: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of normalizeConvoyTargetPaths(paths).paths) {
+    const norm = normalizeScopePathForCompare(item, planDirectory);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
 }
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
@@ -426,20 +561,32 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 export function doesConvoyPlanMatchSubtaskPlan(
   plan: SubtaskPlanComparable,
   parsed: SubtaskPlanComparable,
-  sessionID?: string | null
+  sessionID?: string | null,
+  planDirectory?: string
 ): boolean {
   const sid = (sessionID || "").trim();
   const planParent = (plan.parentSessionID || "").trim();
   if (sid && planParent && planParent !== sid) return false;
   if (plan.tasks.length !== parsed.tasks.length) return false;
+  const rootDir = planDirectory || plan.directory || parsed.directory;
   for (let i = 0; i < parsed.tasks.length; i++) {
     const a = plan.tasks[i];
     const b = parsed.tasks[i];
     if (a.id !== b.id) return false;
     if ((a.agent || "").trim() !== (b.agent || "").trim()) return false;
     if (a.prompt.trim() !== b.prompt.trim()) return false;
-    if (normalizeScopeForCompare(a.directory) !== normalizeScopeForCompare(b.directory)) return false;
-    if (!sameStringArray(normalizeScopeListForCompare(a.targetPaths), normalizeScopeListForCompare(b.targetPaths))) {
+    if (
+      normalizeScopePathForCompare(a.directory, rootDir) !==
+      normalizeScopePathForCompare(b.directory, rootDir)
+    ) {
+      return false;
+    }
+    if (
+      !sameStringArray(
+        normalizeScopeListForCompare(a.targetPaths, rootDir),
+        normalizeScopeListForCompare(b.targetPaths, rootDir)
+      )
+    ) {
       return false;
     }
     if (!sameStringArray(a.dependsOn ?? [], b.dependsOn ?? [])) return false;
@@ -449,18 +596,20 @@ export function doesConvoyPlanMatchSubtaskPlan(
 
 export function hasContradictingExplicitSubtaskScope(
   plan: SubtaskPlanComparable,
-  parsed: SubtaskPlanComparable
+  parsed: SubtaskPlanComparable,
+  planDirectory?: string
 ): boolean {
   if (plan.tasks.length !== parsed.tasks.length) return false;
+  const rootDir = planDirectory || plan.directory || parsed.directory;
   for (let i = 0; i < parsed.tasks.length; i++) {
     const a = plan.tasks[i];
     const b = parsed.tasks[i];
     if (a.id !== b.id) return false;
-    const dirA = normalizeScopeForCompare(a.directory);
-    const dirB = normalizeScopeForCompare(b.directory);
+    const dirA = normalizeScopePathForCompare(a.directory, rootDir);
+    const dirB = normalizeScopePathForCompare(b.directory, rootDir);
     if (dirA && dirB && dirA !== dirB) return true;
-    const targetsA = normalizeScopeListForCompare(a.targetPaths);
-    const targetsB = normalizeScopeListForCompare(b.targetPaths);
+    const targetsA = normalizeScopeListForCompare(a.targetPaths, rootDir);
+    const targetsB = normalizeScopeListForCompare(b.targetPaths, rootDir);
     if (targetsA.length > 0 && targetsB.length > 0 && !sameStringArray(targetsA, targetsB)) {
       return true;
     }
