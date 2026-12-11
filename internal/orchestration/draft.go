@@ -90,12 +90,16 @@ func (s *Service) HandleDraft(w http.ResponseWriter, r *http.Request) {
 		writeOrchestrationError(w, http.StatusBadGateway, "the model could not draft a plan")
 		return
 	}
-	draft, err := parseDraft(raw, strings.TrimSpace(req.Directory))
+	draftDir := strings.TrimSpace(req.Directory)
+	if canon, cErr := canonicalDirectory(draftDir); cErr == nil {
+		draftDir = canon
+	}
+	draft, err := parseDraft(raw, draftDir)
 	if err != nil {
 		writeOrchestrationError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	draft.Directory = strings.TrimSpace(req.Directory)
+	draft.Directory = draftDir
 	draft.Provider = target.ProviderID
 	draft.Model = target.ModelID
 	if len(draft.Tasks) > maxDraftTasks {

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/appbridge"
@@ -246,7 +247,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if dir := hoxipaths.Join("orchestration"); dir != "" {
 			options = append(options, orchestration.WithStore(orchestration.NewStore(dir)))
 		}
-		g.orchestration = orchestration.NewService(convoySessions{runner: g.runner}, options...)
+		g.orchestration = orchestration.NewService(convoySessions{runner: g.runner, providers: g.providers}, options...)
 	}
 	g.skills = skills.NewService(openCode.BaseURL(), password, g.resolveSkillContext)
 	g.skills.SetMarketplace(skills.NewMarketplaceService("", nil))
@@ -378,9 +379,10 @@ func (g *Gateway) CloseBrowser() {
 	agent.CloseStdioMCPPool()
 	if g.runner != nil {
 		g.runner.CloseAll()
-		if store := g.runner.Store(); store != nil {
-			store.ClosePersistence()
-		}
+	}
+	g.orchestration.Close(3 * time.Second)
+	if g.runner != nil && g.runner.Store() != nil {
+		g.runner.Store().ClosePersistence()
 	}
 	if g.handoff != nil {
 		g.handoff.StopCredentialSync()

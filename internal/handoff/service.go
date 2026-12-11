@@ -35,7 +35,7 @@ type handoffScanCall struct {
 }
 
 type cliStatusCall struct {
-	wg    sync.WaitGroup
+	done  chan struct{}
 	tools []LocalCLIStatusItem
 }
 

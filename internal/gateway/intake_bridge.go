@@ -255,12 +255,12 @@ func (b *gatewayIntakeSessions) EnsureSession(ctx context.Context, req intake.Ru
 	provider := strings.TrimSpace(req.Provider)
 	model := strings.TrimSpace(req.Model)
 	runtime := ""
-	if provider == "hoxi-auto" {
+	if isVirtualConvoyProvider(provider) {
 		provider = ""
 		model = ""
 	}
-	if runner.IsValidRuntime(provider) {
-		runtime = provider
+	if runner.IsValidRuntime(strings.ToLower(provider)) {
+		runtime = strings.ToLower(provider)
 	}
 	info, _, err := b.runner.CreateConversation(ctx, runner.CreateSessionRequest{
 		Title:         req.Title,
@@ -297,7 +297,7 @@ func (b *gatewayIntakeSessions) RunTurn(ctx context.Context, sessionID string, r
 	}
 	provider := strings.TrimSpace(req.Provider)
 	model := strings.TrimSpace(req.Model)
-	if provider != "" && provider != "hoxi-auto" && model != "" {
+	if !isVirtualConvoyProvider(provider) && model != "" {
 		turn.Model = &runner.PromptModel{ProviderID: provider, ModelID: model}
 	}
 	if len(req.Attachments) > 0 {

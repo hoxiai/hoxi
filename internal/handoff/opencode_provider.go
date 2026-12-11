@@ -137,6 +137,9 @@ func readExternalOpenCodeConfigProviders() map[string]interface{} {
 					if agentcli.IsBlockedConsumerOAuthToken(asString(opts["apiKey"])) {
 						delete(opts, "apiKey")
 					}
+					if hdrs, ok := opts["headers"].(map[string]interface{}); ok {
+						agentcli.ScrubBlockedConsumerOAuthHeaders(hdrs)
+					}
 				}
 				out[pid] = prov
 			}
@@ -471,25 +474,22 @@ func (g *Service) mergeOpenCodeEngineAuthFile(authMap map[string]interface{}) {
 		return
 	}
 	path := filepath.Join(dir, "auth.json")
-	merged := map[string]interface{}{}
-	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &merged)
-	}
-	if merged == nil {
-		merged = map[string]interface{}{}
-	}
-	for pid, cred := range authMap {
-		if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
-			continue
+	_ = ocstate.UpdateEngineAuthMap(path, true, func(merged map[string]any) (bool, error) {
+		changed := false
+		for pid, cred := range authMap {
+			if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
+				continue
+			}
+			existing, _ := merged[pid].(map[string]interface{})
+			incoming, _ := cred.(map[string]interface{})
+			if isEngineOAuthNewer(existing, incoming) {
+				continue
+			}
+			merged[pid] = cred
+			changed = true
 		}
-		existing, _ := merged[pid].(map[string]interface{})
-		incoming, _ := cred.(map[string]interface{})
-		if isEngineOAuthNewer(existing, incoming) {
-			continue
-		}
-		merged[pid] = cred
-	}
-	_ = writePrivateJSONFile(path, merged)
+		return changed, nil
+	})
 }
 
 // sendEngineAuth mirrors one credential into the running engine's
@@ -536,29 +536,28 @@ func (g *Service) purgeStaleConsoleSessionAuth(externalAuth map[string]interface
 		return
 	}
 	path := filepath.Join(dir, "auth.json")
-	merged := map[string]interface{}{}
-	raw, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(raw, &merged) != nil {
-		return
-	}
-	modified := false
-	for _, pid := range []string{"opencode-go", "opencode"} {
-		if _, inExternal := externalAuth[pid]; inExternal {
-			continue
+	var purged []string
+	_ = ocstate.UpdateEngineAuthMap(path, false, func(merged map[string]any) (bool, error) {
+		modified := false
+		for _, pid := range []string{"opencode-go", "opencode"} {
+			if _, inExternal := externalAuth[pid]; inExternal {
+				continue
+			}
+			cred, ok := merged[pid].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			key := strings.TrimSpace(asString(cred["key"]))
+			if strings.HasPrefix(key, "st_") {
+				delete(merged, pid)
+				modified = true
+				purged = append(purged, pid)
+			}
 		}
-		cred, ok := merged[pid].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		key := strings.TrimSpace(asString(cred["key"]))
-		if strings.HasPrefix(key, "st_") {
-			delete(merged, pid)
-			modified = true
-			g.sendEngineAuth(pid, nil, 3*time.Second)
-		}
-	}
-	if modified {
-		_ = writePrivateJSONFile(path, merged)
+		return modified, nil
+	})
+	for _, pid := range purged {
+		g.sendEngineAuth(pid, nil, 3*time.Second)
 	}
 }
 

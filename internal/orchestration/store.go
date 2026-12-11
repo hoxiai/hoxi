@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
@@ -79,7 +81,8 @@ func (s *Store) Load() ([]Plan, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
-		file, err := os.Open(filepath.Join(s.dir, entry.Name()))
+		fullPath := filepath.Join(s.dir, entry.Name())
+		file, err := os.Open(fullPath)
 		if err != nil {
 			continue
 		}
@@ -90,6 +93,7 @@ func (s *Store) Load() ([]Plan, error) {
 		}
 		var plan Plan
 		if json.Unmarshal(data, &plan) != nil || !validID(plan.ID) {
+			_ = os.Rename(fullPath, fullPath+".corrupt-"+strconv.FormatInt(time.Now().UnixMilli(), 10))
 			continue
 		}
 		plans = append(plans, plan)

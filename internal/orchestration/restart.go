@@ -143,6 +143,14 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 	var launches []pendingLaunch
 	now := time.Now().UnixMilli()
 
+	type pendingCandidate struct {
+		id           string
+		req          PlanRequest
+		isolated     bool
+		finalizeOnly bool
+	}
+	var candidates []pendingCandidate
+
 	s.mu.Lock()
 	for id, run := range s.plans {
 		if run == nil || !run.plan.RestartPending {
@@ -178,11 +186,32 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 				DependsOn:   append([]string(nil), task.DependsOn...),
 			})
 		}
-		run.plan.Concurrency = s.capConcurrency(req, run.plan.Isolated)
-		req.Concurrency = run.plan.Concurrency
+		candidates = append(candidates, pendingCandidate{
+			id:           id,
+			req:          req,
+			isolated:     run.plan.Isolated,
+			finalizeOnly: finalizeOnly,
+		})
+	}
+	s.mu.Unlock()
+
+	capped := make(map[string]int, len(candidates))
+	for _, c := range candidates {
+		capped[c.id] = s.capConcurrency(c.req, c.isolated)
+	}
+
+	s.mu.Lock()
+	for _, c := range candidates {
+		run := s.plans[c.id]
+		if run == nil || !run.plan.RestartPending {
+			continue
+		}
+		req := c.req
+		req.Concurrency = capped[c.id]
+		run.plan.Concurrency = req.Concurrency
 		run.plan.RestartPending = false
 		run.plan.RestartRecoveries++
-		if !finalizeOnly {
+		if !c.finalizeOnly {
 			run.plan.Status = StatusRunning
 			run.plan.Error = ""
 		}
@@ -192,12 +221,12 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		planCtx, cancel := context.WithCancel(ctx)
 		run.cancel = cancel
 		launches = append(launches, pendingLaunch{
-			id:           id,
+			id:           c.id,
 			req:          req,
 			epoch:        run.epoch,
 			ctx:          planCtx,
 			snap:         snapshotLocked(run),
-			finalizeOnly: finalizeOnly,
+			finalizeOnly: c.finalizeOnly,
 		})
 	}
 	s.mu.Unlock()
@@ -228,4 +257,40 @@ func (s *Service) WaitIdle() {
 		return
 	}
 	s.bg.Wait()
+}
+
+// Close cancels any active (non-restart-checkpointed) plan contexts and waits
+// up to timeout for background orchestration goroutines to finish before
+// shutdown tears down underlying session storage.
+func (s *Service) Close(timeout time.Duration) {
+	if s == nil {
+		return
+	}
+	var cancels []context.CancelFunc
+	s.mu.Lock()
+	for _, run := range s.plans {
+		if run != nil && run.cancel != nil {
+			cancels = append(cancels, run.cancel)
+			run.cancel = nil
+		}
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if timeout <= 0 {
+		s.bg.Wait()
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bg.Wait()
+		close(done)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }

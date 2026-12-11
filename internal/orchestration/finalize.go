@@ -192,6 +192,8 @@ func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
 		return Plan{}, ErrPlanMergeInProgress
 	}
 	run.merging = true
+	run.mergeToken++
+	mergeToken := run.mergeToken
 	sources := leafSessionIDs(run.plan)
 	epoch := run.epoch
 	s.mu.Unlock()
@@ -210,7 +212,9 @@ func (s *Service) Merge(id, targetSessionID string) (Plan, error) {
 		}
 		return Plan{}, ErrPlanNotFound
 	}
-	run.merging = false
+	if run.mergeToken == mergeToken {
+		run.merging = false
+	}
 	if mergeErr != nil {
 		s.mu.Unlock()
 		return Plan{}, mergeErr
@@ -408,6 +412,8 @@ func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID s
 		return true, true
 	}
 	run.merging = true
+	run.mergeToken++
+	mergeToken := run.mergeToken
 	sources := leafSessionIDs(run.plan)
 	s.mu.Unlock()
 
@@ -422,7 +428,9 @@ func (s *Service) autoMergeLeafWorktrees(ctx context.Context, planID, parentID s
 		s.mu.Unlock()
 		return false, false
 	}
-	run.merging = false
+	if run.mergeToken == mergeToken {
+		run.merging = false
+	}
 	if run.epoch != epoch || ctx.Err() != nil {
 		s.mu.Unlock()
 		return false, false

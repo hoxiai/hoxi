@@ -50,10 +50,9 @@ type turnLedgerState struct {
 	userSubagentByMsg  syncMap[string, userSubagentOverride]
 	stoppedTools       syncMap[string, bool] // sessionID\x00(part|call):id -> bool
 	turnStats          syncMap[string, *turnCounts]
-	promptReceipts     syncMap[string, cachedPromptReceipt]   // sessionID\x00clientRequestID -> cachedPromptReceipt
-	permissionReplies  syncMap[string, cachedPermissionReply] // permissionID\x00clientRequestID -> cachedPermissionReply
-	cliSystemDelivered syncMap[string, string]                // sessionID\x00runtime -> last delivered caller system prompt
-	cliSystemDigests   syncMap[string, []string]              // sessionID\x00runtime -> delivered system block digests
+	promptReceipts     syncMap[string, cachedPromptReceipt] // sessionID\x00clientRequestID -> cachedPromptReceipt
+	cliSystemDelivered syncMap[string, string]              // sessionID\x00runtime -> last delivered caller system prompt
+	cliSystemDigests   syncMap[string, []string]            // sessionID\x00runtime -> delivered system block digests
 	turnRetryDelays    []time.Duration
 }
 

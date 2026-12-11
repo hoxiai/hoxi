@@ -625,7 +625,11 @@ func buildNativeCodeIndexHooks(
 		}
 		b.WriteString("\n" + insp.Content)
 		if includeCallers {
-			if callers, cErr := idx.Callers(dir, symbol, insp.Path, 12); cErr == nil {
+			targetSym := strings.TrimSpace(insp.Symbol)
+			if targetSym == "" {
+				targetSym = symbol
+			}
+			if callers, cErr := idx.Callers(dir, targetSym, insp.Path, 12); cErr == nil {
 				if len(callers.Callers) > 0 {
 					b.WriteString("\n\n" + codeIndexCountHeading("Callers", len(callers.Callers), callers.TotalCallers) + "\n")
 					for _, c := range callers.Callers {

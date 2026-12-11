@@ -166,6 +166,9 @@ func loadOpenCodeImportedProvidersFromDisk() map[string]interface{} {
 						if apiKey, _ := opts["apiKey"].(string); agentcli.IsBlockedConsumerOAuthToken(apiKey) {
 							delete(opts, "apiKey")
 						}
+						if hdrs, ok := opts["headers"].(map[string]interface{}); ok {
+							agentcli.ScrubBlockedConsumerOAuthHeaders(hdrs)
+						}
 					}
 					result[k] = vm
 				}

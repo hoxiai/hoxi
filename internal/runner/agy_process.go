@@ -213,6 +213,7 @@ func (s *Service) releaseActiveProcess(sessionID string, ap *activeProcess) {
 			s.fileCoord.ReleaseTurn(rootID)
 		}
 		s.releaseSubagentLeasesForRoot(rootID)
+		deletePrefixedKeys(&s.stoppedTools, []string{sessionID + "\x00"})
 	}
 	if s.status != nil {
 		if ap == nil || !ap.wasSteered() {

@@ -371,8 +371,8 @@ func (g *Service) refreshProviderOAuthCredential(ctx context.Context, providerID
 	}
 	_ = json.Unmarshal(rawResp, &tokResp)
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
-		tokResp.Error == "invalid_grant" || tokResp.Error == "access_denied" || tokResp.Error == "expired_token" {
+	isExplicitRevokeErr := tokResp.Error == "invalid_grant" || tokResp.Error == "access_denied" || tokResp.Error == "expired_token" || tokResp.Error == "unauthorized_client"
+	if resp.StatusCode == http.StatusUnauthorized || isExplicitRevokeErr || (isCopilot && resp.StatusCode == http.StatusForbidden) {
 		clearUncertainOAuthRotation(providerID)
 		reason := firstNonEmptyString(tokResp.ErrorDescription, tokResp.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
 		_ = g.persistEngineProviderAuthMap(providerID, map[string]any{
@@ -391,7 +391,6 @@ func (g *Service) refreshProviderOAuthCredential(ctx context.Context, providerID
 	if newAccess == "" {
 		return entry, false, fmt.Errorf("provider %q OAuth refresh returned empty access token", providerID)
 	}
-	clearUncertainOAuthRotation(providerID)
 	newRefresh := strings.TrimSpace(firstNonEmptyString(tokResp.RefreshToken, entry.Refresh))
 	nowMs := time.Now().UnixMilli()
 	var newExpiresMs int64
@@ -435,7 +434,13 @@ func (g *Service) refreshProviderOAuthCredential(ctx context.Context, providerID
 	if clientID != "" {
 		saveMap["clientID"] = clientID
 	}
-	_ = g.persistEngineProviderAuthMap(providerID, saveMap)
+	if persistErr := g.persistEngineProviderAuthMap(providerID, saveMap); persistErr != nil {
+		if !isCopilot {
+			recordUncertainOAuthRotation(providerID, entry.Refresh)
+		}
+		return updated, false, fmt.Errorf("provider %q OAuth refresh succeeded but failed to persist rotated token: %w", providerID, persistErr)
+	}
+	clearUncertainOAuthRotation(providerID)
 	return updated, false, nil
 }
 

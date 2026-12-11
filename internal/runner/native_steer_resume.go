@@ -102,8 +102,9 @@ func (s *Service) trySteerBusyNativePrompt(
 		explicitModel = true
 	}
 	mode = resolvedMode
-	providerID = resolvedProvID
-	modelID = resolvedModelID
+	turnProviderID, turnModelID, persistProviderID, persistModelID := s.resolveNativeTurnModel(resolvedProvID, resolvedModelID)
+	providerID = turnProviderID
+	modelID = turnModelID
 	effort := strings.TrimSpace(body.Variant)
 
 	s.mu.Lock()
@@ -208,11 +209,11 @@ func (s *Service) trySteerBusyNativePrompt(
 		prevProviderID = r.ProviderID
 		prevModelID = r.ModelID
 		r.Mode = mode
-		if modelID != "" {
-			r.ModelID = modelID
+		if persistModelID != "" {
+			r.ModelID = persistModelID
 		}
-		if providerID != "" {
-			r.ProviderID = providerID
+		if persistProviderID != "" {
+			r.ProviderID = persistProviderID
 		}
 	})
 	s.recordTurnSnapshot(rec.ID, steerMsgID)
@@ -299,25 +300,29 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 	s.clearInterruptedTurnAbortError(rec.ID)
 
 	mode := firstNonEmptyStr(entry.Mode, rec.Mode, "build")
-	providerID := firstNonEmptyStr(entry.ProviderID, rec.ProviderID)
-	modelID := firstNonEmptyStr(entry.ModelID, rec.ModelID)
+	rawProviderID := firstNonEmptyStr(entry.ProviderID, rec.ProviderID)
+	rawModelID := firstNonEmptyStr(entry.ModelID, rec.ModelID)
+	providerID, modelID, persistProviderID, persistModelID := s.resolveNativeTurnModel(rawProviderID, rawModelID)
 	effort := strings.TrimSpace(entry.Effort)
 
 	updated, _, _ := s.store.Update(rec.ID, func(r *SessionRecord) {
 		r.Runtime = string(RuntimeNative)
 		r.ExternalID = ""
 		r.Mode = mode
-		if providerID != "" {
-			r.ProviderID = providerID
+		if persistProviderID != "" {
+			r.ProviderID = persistProviderID
 		}
-		if modelID != "" {
-			r.ModelID = modelID
+		if persistModelID != "" {
+			r.ModelID = persistModelID
 		}
 	})
 	if updated.ID != "" {
 		rec = updated
 	} else if latest, ok := s.store.Get(rec.ID); ok {
 		rec = latest
+	}
+	if providerID != "" {
+		rec.ProviderID = providerID
 	}
 
 	callerSys := strings.TrimSpace(entry.CallerSystem)

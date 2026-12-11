@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-type cachedPermissionReply struct {
-	reply     string
-	rawBody   []byte
-	expiresAt time.Time
-}
-
 func (s *Service) lookupPermissionReply(permissionID, clientRequestID, reply string) ([]byte, bool) {
 	clientRequestID = strings.TrimSpace(clientRequestID)
 	if clientRequestID == "" || s.ledger == nil {

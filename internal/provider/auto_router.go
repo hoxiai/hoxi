@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -672,7 +673,7 @@ func (g *Service) handleAutoPoolsConfig(w http.ResponseWriter, r *http.Request) 
 
 	case http.MethodPost, http.MethodPut:
 		var req saveAutoPoolRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "Invalid JSON payload")
 			return
 		}

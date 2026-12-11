@@ -61,8 +61,9 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				return fmt.Errorf("%s", reason)
 			}
 			if !req.IsRead && isNativeEditToolName(lowerTool) {
-				if target := resolveHookToolPath(rec.WorktreePath, args); target != "" {
-					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
+				if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
+					leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
+					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
 						return fmt.Errorf("%s", leaseReason)
 					}
 				}
@@ -217,7 +218,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 				return fmt.Errorf("unsupported bash action %q", act)
 			}
 		}
-		readRoots, writeRoots, grantedWriteRoots := s.sessionWorkspaceRootsWithGrants(effRec)
+		readRoots, writeRoots, _ := s.sessionWorkspaceRootsWithGrants(effRec)
 		matchedToolRoot := effRec.WorktreePath
 		if req.IsRead {
 			scope := resolveReadToolScope(effRec.WorktreePath, readRoots, lowerTool, args)
@@ -228,28 +229,15 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			if !protectedCodeIdx && isSafeReadScope(scope) {
 				return nil
 			}
-		} else if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
-			rawTarget := rawHookToolPath(args)
-			if root, inWriteRoot := matchSessionRoot(writeRoots, target); inWriteRoot {
-				matchedToolRoot = root
-				if !isProtectedWorktreePath(root, target) && !isSecretFilePath(target) && !isSecretFilePath(rawTarget) && s.policyApprovesRootEdit(root, target) {
-					if isNativeEditToolName(lowerTool) {
-						if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
-							return fmt.Errorf("%s", leaseReason)
-						}
-					}
-					if _, viaGrant := matchSessionRoot(grantedWriteRoots, target); viaGrant {
-						s.recordRunnerApprovalAudit(cred, map[string]interface{}{
-							"id":         runnerPermissionID + randomHex(12),
-							"permission": "tool",
-							"patterns":   []string{req.ToolName},
-							"metadata": map[string]interface{}{
-								"tool":     req.ToolName,
-								"cwd":      root,
-								"filepath": target,
-								"source":   string(RuntimeNative),
-							},
-						}, "once", approvalReply{Reply: "once", Source: grantSourceSession})
+		} else if isNativeEditToolName(lowerTool) {
+			if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
+				if root, inWriteRoot := matchSessionRoot(writeRoots, target); inWriteRoot {
+					matchedToolRoot = root
+				}
+				if s.hookEditAutoApproved(cred, effRec, effRec.WorktreePath, req.ToolName, args, target, string(RuntimeNative)) {
+					leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
+					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
+						return fmt.Errorf("%s", leaseReason)
 					}
 					return nil
 				}
@@ -260,14 +248,36 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			return fmt.Errorf("%s", reason)
 		}
 		if !req.IsRead && isNativeEditToolName(lowerTool) {
-			if target := resolveHookToolPath(rec.WorktreePath, args); target != "" {
-				if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, []string{target}); !ok {
+			if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
+				leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
+				if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
 					return fmt.Errorf("%s", leaseReason)
 				}
 			}
 		}
 		return nil
 	}
+}
+
+func resolveAllHookToolPaths(baseDir string, args map[string]interface{}, primary string) []string {
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	add(primary)
+	for _, raw := range allHookToolPaths(args) {
+		add(resolveHookToolPath(baseDir, map[string]interface{}{"path": raw}))
+	}
+	return out
 }
 
 func isNativeEditToolName(lowerTool string) bool {

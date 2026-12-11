@@ -26,13 +26,28 @@ type NativeFileEditCoordination struct {
 	ModifiedByPeer map[string]bool
 }
 
+const maxCoordHashFileSize = 2 << 20
+
 type diskFileStamp struct {
-	exists bool
-	size   int64
-	sha256 [32]byte
+	exists      bool
+	size        int64
+	modTimeNano int64
+	hashed      bool
+	sha256      [32]byte
 }
 
 func probeDiskFileStamp(path string) diskFileStamp {
+	info, err := os.Stat(path)
+	if err != nil {
+		return diskFileStamp{}
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxCoordHashFileSize {
+		return diskFileStamp{
+			exists:      true,
+			size:        info.Size(),
+			modTimeNano: info.ModTime().UnixNano(),
+		}
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return diskFileStamp{}
@@ -40,6 +55,7 @@ func probeDiskFileStamp(path string) diskFileStamp {
 	return diskFileStamp{
 		exists: true,
 		size:   int64(len(raw)),
+		hashed: true,
 		sha256: sha256.Sum256(raw),
 	}
 }

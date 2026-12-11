@@ -518,9 +518,13 @@ func (s *Service) finalizeQuestionToolPart(cred hookCredential, callID string, r
 	} else {
 		existing.Tool = "question"
 	}
+	existingTitle := ""
+	if existing.State != nil {
+		existingTitle = existing.State.Title
+	}
 	existing.State = &ToolState{
 		Status:   status,
-		Title:    firstNonEmptyStr(existing.State.Title, defaultTitle),
+		Title:    firstNonEmptyStr(existingTitle, defaultTitle),
 		Input:    input,
 		Output:   output,
 		Error:    errMsg,
@@ -549,14 +553,24 @@ func (s *Service) lookupSessionQuestion(sessionID, callID string) (resolvedQuest
 		if p := s.gate.questionsByCallKey[callKey]; p != nil {
 			return resolvedQuestion{questions: p.questions}, true
 		}
+		// Never fall back to session-wide latest or arbitrary map entries when an
+		// explicit callID was requested; concurrent questions would cross-contaminate.
+		return resolvedQuestion{}, false
 	}
 	if r, ok := s.gate.resolvedQuestions[sessionID+"\x00latest"]; ok {
 		return r, true
 	}
+	var sole *pendingQuestion
 	for _, p := range s.gate.questions {
 		if p.sid == sessionID {
-			return resolvedQuestion{questions: p.questions}, true
+			if sole != nil {
+				return resolvedQuestion{}, false
+			}
+			sole = p
 		}
+	}
+	if sole != nil {
+		return resolvedQuestion{questions: sole.questions}, true
 	}
 	return resolvedQuestion{}, false
 }

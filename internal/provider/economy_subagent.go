@@ -27,8 +27,8 @@ func (s *Service) ResolveEconomyModel(providerID, currentModelID string) (string
 	if disabled[pid] || disabled[strings.ToLower(pid)] {
 		return "", false
 	}
-	baseURL, apiKey, _, _ := s.resolveProviderConnection(pid, "", "")
-	if !isHTTPEndpoint(baseURL) || (apiKey == "" && !isLoopbackURL(baseURL)) {
+	baseURL, apiKey, _, headers := s.resolveEffectiveProviderConnection(pid, "", "")
+	if !isHTTPEndpoint(baseURL) || (apiKey == "" && !hasExplicitAuthHeader(headers) && !isLoopbackURL(baseURL)) {
 		return "", false
 	}
 	if curMid != "" && economySubagentTier(curMid, nil) > 0 && !isNonChatUtilityModel(curMid) {

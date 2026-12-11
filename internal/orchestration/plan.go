@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
-	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -134,64 +131,6 @@ func (s *Service) canIsolatePlan(req PlanRequest) bool {
 		return isolator.CanIsolatePlan(req)
 	}
 	return s.sessions.CanIsolate(req.Directory)
-}
-
-func sameOrNestedLockKey(a, b string) bool {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
-		return false
-	}
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if ca == cb {
-		return true
-	}
-	if isPathWithinOrSame(ca, cb) || isPathWithinOrSame(cb, ca) {
-		return true
-	}
-	return isFilesystemAncestorOrSame(ca, cb) || isFilesystemAncestorOrSame(cb, ca)
-}
-
-func isPathWithinOrSame(parent, child string) bool {
-	p, c := filepath.Clean(parent), filepath.Clean(child)
-	if runtime.GOOS == "windows" {
-		p, c = strings.ToLower(p), strings.ToLower(c)
-	}
-	if p == c {
-		return true
-	}
-	rel, err := filepath.Rel(p, c)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false
-	}
-	return true
-}
-
-// isFilesystemAncestorOrSame checks directory ancestry by real filesystem
-// identity (os.SameFile), catching case-insensitive volumes (such as macOS
-// APFS) and symlinked prefixes while preserving case-sensitive volume semantics.
-func isFilesystemAncestorOrSame(parent, child string) bool {
-	parentInfo, err := os.Stat(parent)
-	if err != nil {
-		return false
-	}
-	cur := filepath.Clean(child)
-	for {
-		if fi, statErr := os.Stat(cur); statErr == nil && os.SameFile(parentInfo, fi) {
-			return true
-		}
-		next := filepath.Dir(cur)
-		if next == cur {
-			return false
-		}
-		cur = next
-	}
 }
 
 // IsSubscriptionCLIRuntime reports whether runtimeOrProvider identifies a local
@@ -358,113 +297,7 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 }
 
 func normalizeTaskScopePath(planDir, raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	if len(trimmed) > 1024 || strings.ContainsRune(trimmed, 0) {
-		return "", errors.New("path is too long or contains NUL")
-	}
-	if filepath.IsAbs(trimmed) {
-		clean := filepath.Clean(trimmed)
-		planDir = strings.TrimSpace(planDir)
-		if planDir == "" || !filepath.IsAbs(planDir) {
-			return "", fmt.Errorf("absolute path %q requires an absolute plan directory", raw)
-		}
-		rel, ok := relativizeScopePath(planDir, clean)
-		if !ok {
-			return "", fmt.Errorf("path %q is outside plan directory", raw)
-		}
-		norm := path.Clean(filepath.ToSlash(rel))
-		if norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
-			return "", fmt.Errorf("path %q escapes plan directory", raw)
-		}
-		return norm, nil
-	}
-	norm := path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
-	if norm == ".." || strings.HasPrefix(norm, "../") || strings.HasPrefix(norm, "/") {
-		return "", fmt.Errorf("path %q escapes plan directory", raw)
-	}
-	return norm, nil
-}
-
-func relativizeScopePath(planDir, absTarget string) (string, bool) {
-	cleanRoot := filepath.Clean(planDir)
-	cleanTarget := filepath.Clean(absTarget)
-	if rel, ok := lexicalRelWithin(cleanRoot, cleanTarget); ok {
-		return rel, true
-	}
-	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
-		resolvedRoot = filepath.Clean(resolvedRoot)
-		if resolvedRoot != cleanRoot {
-			if rel, ok := lexicalRelWithin(resolvedRoot, cleanTarget); ok {
-				return rel, true
-			}
-		}
-	}
-	rootInfo, err := os.Stat(cleanRoot)
-	if err != nil {
-		return "", false
-	}
-	var revSegs []string
-	cur := cleanTarget
-	for {
-		if fi, statErr := os.Stat(cur); statErr == nil && os.SameFile(rootInfo, fi) {
-			if len(revSegs) == 0 {
-				return ".", true
-			}
-			for i, j := 0, len(revSegs)-1; i < j; i, j = i+1, j-1 {
-				revSegs[i], revSegs[j] = revSegs[j], revSegs[i]
-			}
-			return filepath.Join(revSegs...), true
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return "", false
-		}
-		revSegs = append(revSegs, filepath.Base(cur))
-		cur = parent
-	}
-}
-
-func lexicalRelWithin(base, target string) (string, bool) {
-	sep := string(filepath.Separator)
-	rel, err := filepath.Rel(base, target)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+sep) && !filepath.IsAbs(rel) {
-		return rel, true
-	}
-	if runtime.GOOS == "windows" {
-		if strings.EqualFold(base, target) {
-			return ".", true
-		}
-		baseVol := filepath.VolumeName(base)
-		targetVol := filepath.VolumeName(target)
-		if !strings.EqualFold(baseVol, targetVol) {
-			return "", false
-		}
-		splitTrim := func(p string) []string {
-			trimmed := strings.Trim(p, `\/`)
-			if trimmed == "" {
-				return nil
-			}
-			return strings.Split(trimmed, sep)
-		}
-		baseSegs := splitTrim(base[len(baseVol):])
-		targetSegs := splitTrim(target[len(targetVol):])
-		if len(targetSegs) < len(baseSegs) {
-			return "", false
-		}
-		for i, seg := range baseSegs {
-			if !strings.EqualFold(seg, targetSegs[i]) {
-				return "", false
-			}
-		}
-		if len(targetSegs) == len(baseSegs) {
-			return ".", true
-		}
-		return filepath.Join(targetSegs[len(baseSegs):]...), true
-	}
-	return "", false
+	return hoxipaths.NormalizeRelScopePath(planDir, raw)
 }
 
 func validID(value string) bool {
@@ -615,31 +448,17 @@ func convoyPrompt(spec TaskSpec, isolated bool) string {
 }
 
 func canonicalDirectory(directory string) (string, error) {
-	directory = strings.TrimSpace(directory)
-	if directory == "" {
+	if strings.TrimSpace(directory) == "" {
 		return "", errors.New("directory is required")
 	}
-	abs, err := filepath.Abs(directory)
+	dir, err := hoxipaths.CanonicalProjectDir(directory)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", errors.New("directory does not exist")
+		}
 		return "", err
 	}
-	st, err := os.Stat(abs)
-	if err != nil || !st.IsDir() {
-		return "", errors.New("directory does not exist")
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = resolved
-	}
-	if root := hoxipaths.ProjectRootForWorktree(abs); root != "" {
-		if st, err := os.Stat(root); err == nil && st.IsDir() {
-			if resolved, err := filepath.EvalSymlinks(root); err == nil {
-				abs = resolved
-			} else {
-				abs = root
-			}
-		}
-	}
-	return abs, nil
+	return dir, nil
 }
 
 func newPlanID() string {

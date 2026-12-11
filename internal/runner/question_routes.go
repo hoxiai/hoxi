@@ -547,6 +547,10 @@ func (s *Service) rejectRunnerQuestion(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *Service) forwardOpenCodeQuestionAction(w http.ResponseWriter, r *http.Request, id, action string) {
+	if !isValidQuestionID(id) {
+		writeJSONError(w, http.StatusBadRequest, "invalid question id")
+		return
+	}
 	if s.openCode == nil {
 		writeJSONError(w, http.StatusNotFound, "QuestionNotFound")
 		return
@@ -565,15 +569,30 @@ func (s *Service) forwardOpenCodeQuestionAction(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	dir := r.URL.Query().Get("directory")
+	dir := strings.TrimSpace(r.URL.Query().Get("directory"))
+	if dir != "" {
+		for _, q := range s.listUnifiedQuestions(r.Context(), "") {
+			if strings.TrimSpace(firstString(q["id"])) != id {
+				continue
+			}
+			qSid := strings.TrimSpace(firstString(q["sessionID"], q["session_id"]))
+			qDir := strings.TrimSpace(firstString(q["directory"]))
+			if !s.matchesQuestionOrApprovalDirectory(qSid, qDir, dir) {
+				writeJSONError(w, http.StatusForbidden, "session directory does not match its sandbox")
+				return
+			}
+			break
+		}
+	}
 	var lastStatus int
 	var lastRaw []byte
 	var lastErr error
+	escapedPath := "/question/" + url.PathEscape(id) + "/" + action
 	for _, candidateDir := range s.openCodeCandidateDirs(dir) {
 		lastStatus, lastRaw, lastErr = s.openCodeRaw(
 			r.Context(),
 			http.MethodPost,
-			"/question/"+id+"/"+action,
+			escapedPath,
 			directoryQuery(candidateDir, nil),
 			raw,
 		)

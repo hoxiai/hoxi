@@ -31,7 +31,6 @@ var (
 	cachedOpenCodeVerMu    sync.Mutex
 	cachedOpenCodeVersions = make(map[string]string)
 	inflightOpenCodeVer    = make(map[string]chan struct{})
-	seedOpenCodeAuthMu     sync.Mutex
 )
 
 // EnsureHoxiEngineDataDir prepares Hoxi's private engine data and state directories
@@ -104,47 +103,105 @@ func filterSeededOpenCodeAuth(raw []byte) (out []byte, keep bool, dropped bool, 
 }
 
 func seedOpenCodeAuthIfNeeded(targetOpenCodeDir string) {
-	seedOpenCodeAuthMu.Lock()
-	defer seedOpenCodeAuthMu.Unlock()
-
-	dstAuth := filepath.Join(targetOpenCodeDir, "auth.json")
-	if existing, err := os.ReadFile(dstAuth); err == nil {
-		filtered, keep, dropped, ok := filterSeededOpenCodeAuth(existing)
-		if ok && dropped {
-			if !keep {
-				filtered = []byte("{}\n")
+	_ = ocstate.WithEngineAuthLock(func() error {
+		dstAuth := filepath.Join(targetOpenCodeDir, "auth.json")
+		if existing, err := os.ReadFile(dstAuth); err == nil {
+			filtered, keep, dropped, ok := filterSeededOpenCodeAuth(existing)
+			if ok && dropped {
+				if !keep {
+					filtered = []byte("{}\n")
+				}
+				if err := hoxipaths.WriteFileAtomic(dstAuth, filtered, 0o600); err != nil {
+					slog.Warn("opencode: failed to scrub blocked OAuth entries from engine auth.json", "path", dstAuth, "err", err)
+				}
 			}
-			if err := hoxipaths.WriteFileAtomic(dstAuth, filtered, 0o600); err != nil {
-				slog.Warn("opencode: failed to scrub blocked OAuth entries from engine auth.json", "path", dstAuth, "err", err)
+			return nil
+		} else if !os.IsNotExist(err) {
+			return nil
+		}
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return nil
+		}
+		srcAuth := filepath.Join(home, ".local", "share", "opencode", "auth.json")
+		if filepath.Clean(srcAuth) == filepath.Clean(dstAuth) {
+			return nil
+		}
+		raw, err := os.ReadFile(srcAuth)
+		if err != nil || len(raw) == 0 {
+			return nil
+		}
+		filtered, keep, _, ok := filterSeededOpenCodeAuth(raw)
+		if !ok {
+			slog.Warn("opencode: skipped seeding unparseable external auth.json", "path", srcAuth)
+			return nil
+		}
+		if !keep {
+			return nil
+		}
+		if err := hoxipaths.WriteFileAtomic(dstAuth, filtered, 0o600); err != nil {
+			slog.Warn("opencode: failed to seed engine auth.json", "path", dstAuth, "err", err)
+		}
+		return nil
+	})
+}
+
+// mergeNoProxyEnv ensures every host in extras is present in NO_PROXY (and
+// no_proxy if set) without emitting duplicate environment keys.
+func mergeNoProxyEnv(env []string, extras ...string) []string {
+	mergeVal := func(existing string) string {
+		seen := make(map[string]struct{})
+		var parts []string
+		for _, tok := range strings.Split(existing, ",") {
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			lower := strings.ToLower(t)
+			if _, ok := seen[lower]; ok {
+				continue
+			}
+			seen[lower] = struct{}{}
+			parts = append(parts, t)
+		}
+		for _, extra := range extras {
+			lower := strings.ToLower(strings.TrimSpace(extra))
+			if lower == "" {
+				continue
+			}
+			if _, ok := seen[lower]; !ok {
+				seen[lower] = struct{}{}
+				parts = append(parts, extra)
 			}
 		}
-		return
-	} else if !os.IsNotExist(err) {
-		return
+		return strings.Join(parts, ",")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return
+
+	out := make([]string, 0, len(env)+1)
+	hasUpper := false
+	lowerVal := ""
+	for _, entry := range env {
+		name, val, hasEq := strings.Cut(entry, "=")
+		if hasEq && strings.EqualFold(name, "NO_PROXY") {
+			if name == "NO_PROXY" {
+				out = append(out, "NO_PROXY="+mergeVal(val))
+				hasUpper = true
+			} else {
+				if lowerVal == "" {
+					lowerVal = val
+				} else if val != "" {
+					lowerVal = lowerVal + "," + val
+				}
+				out = append(out, name+"="+mergeVal(val))
+			}
+			continue
+		}
+		out = append(out, entry)
 	}
-	srcAuth := filepath.Join(home, ".local", "share", "opencode", "auth.json")
-	if filepath.Clean(srcAuth) == filepath.Clean(dstAuth) {
-		return
+	if !hasUpper {
+		out = append(out, "NO_PROXY="+mergeVal(lowerVal))
 	}
-	raw, err := os.ReadFile(srcAuth)
-	if err != nil || len(raw) == 0 {
-		return
-	}
-	filtered, keep, _, ok := filterSeededOpenCodeAuth(raw)
-	if !ok {
-		slog.Warn("opencode: skipped seeding unparseable external auth.json", "path", srcAuth)
-		return
-	}
-	if !keep {
-		return
-	}
-	if err := hoxipaths.WriteFileAtomic(dstAuth, filtered, 0o600); err != nil {
-		slog.Warn("opencode: failed to seed engine auth.json", "path", dstAuth, "err", err)
-	}
+	return out
 }
 
 // envWithout returns env with the named keys removed (case-sensitive on unix).
@@ -317,14 +374,13 @@ func StartDaemonWithBin(
 	// subscriptions) into the isolated engine database before it boots.
 	ocstate.SeedConsoleAccount(hoxiDBPath)
 	dataDir, stateDir := EnsureHoxiEngineDataDir()
-	child.Env = append(os.Environ(),
+	child.Env = mergeNoProxyEnv(append(os.Environ(),
 		"OPENCODE_SERVER_HOSTNAME=127.0.0.1",
 		"OPENCODE_SERVER_PORT="+strconv.Itoa(port),
 		"OPENCODE_SERVER_USERNAME="+ocapi.Username,
 		"OPENCODE_SERVER_PASSWORD="+password,
 		"OPENCODE_DISABLE_CONFIG_DEPENDENCY_INSTALL=1",
-		"NO_PROXY=127.0.0.1,localhost",
-	)
+	), "127.0.0.1", "localhost")
 	if hoxiDBPath != "" && strings.TrimSpace(os.Getenv("OPENCODE_DB")) == "" {
 		child.Env = append(child.Env, "OPENCODE_DB="+hoxiDBPath)
 	}

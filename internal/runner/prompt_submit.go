@@ -630,11 +630,13 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		resumedUserInfo, clearedFailedAsst = prepareFailedTurnRetryLocked(
 			r, body.ContinueTask, canResumePartialNative, cycleMutated, promptText,
 		)
-		if runtimeSwitched || nativeModelMaterialized {
+		if runtimeSwitched {
 			r.Runtime = rec.Runtime
 			r.ExternalID = ""
 			r.ContextPending = len(r.Turns) > 0
 			r.ContextTurnCount = len(r.Turns)
+		} else if nativeModelMaterialized {
+			r.Runtime = rec.Runtime
 		}
 		r.ModelID = persistModelID
 		r.Mode = mode

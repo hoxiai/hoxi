@@ -17,6 +17,7 @@ var (
 	ErrPlanNotFound          = errors.New("orchestration plan not found")
 	ErrPlanActive            = errors.New("orchestration plan is still running")
 	ErrPlanStopping          = errors.New("a task is still stopping; try again shortly")
+	ErrPlanAlreadySucceeded  = errors.New("orchestration plan already succeeded")
 	ErrPlanNotSucceeded      = errors.New("orchestration plan has not succeeded")
 	ErrPlanNotIsolated       = errors.New("orchestration plan is not isolated")
 	ErrTargetSessionRequired = errors.New("target session is required")
@@ -75,67 +76,6 @@ type Service struct {
 	bg            sync.WaitGroup
 }
 
-// sharedDirLocks serializes conflicting keys (exact match or overlapping
-// parent/nested absolute directories) while honoring caller cancellation.
-type sharedDirLocks struct {
-	mu     sync.Mutex
-	held   map[string]int
-	notify chan struct{}
-}
-
-func (l *sharedDirLocks) conflictsLocked(key string) bool {
-	for active, count := range l.held {
-		if count > 0 && sameOrNestedLockKey(active, key) {
-			return true
-		}
-	}
-	return false
-}
-
-// acquire blocks until no conflicting key is held or ctx is cancelled. It
-// reports false when the caller was cancelled before getting the lock.
-func (l *sharedDirLocks) acquire(ctx context.Context, key string) (func(), bool) {
-	for {
-		if ctx.Err() != nil {
-			return nil, false
-		}
-		l.mu.Lock()
-		if !l.conflictsLocked(key) {
-			if l.held == nil {
-				l.held = make(map[string]int)
-			}
-			l.held[key]++
-			l.mu.Unlock()
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					l.mu.Lock()
-					if l.held[key] <= 1 {
-						delete(l.held, key)
-					} else {
-						l.held[key]--
-					}
-					if l.notify != nil {
-						close(l.notify)
-						l.notify = nil
-					}
-					l.mu.Unlock()
-				})
-			}, true
-		}
-		if l.notify == nil {
-			l.notify = make(chan struct{})
-		}
-		waitCh := l.notify
-		l.mu.Unlock()
-		select {
-		case <-waitCh:
-		case <-ctx.Done():
-			return nil, false
-		}
-	}
-}
-
 type planRun struct {
 	plan   Plan
 	cancel context.CancelFunc
@@ -146,7 +86,8 @@ type planRun struct {
 	// Service.mu cannot overwrite a newer state.
 	seq uint64
 	// merging guards manual and automatic worktree merges for this plan.
-	merging bool
+	merging    bool
+	mergeToken uint64
 }
 
 type planSnapshot struct {
@@ -409,6 +350,54 @@ func (s *Service) Retry(id string) (Plan, error) {
 		s.mu.Unlock()
 		return Plan{}, ErrPlanActive
 	}
+	if run.merging {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanMergeInProgress
+	}
+	if run.plan.Status == StatusSucceeded {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanAlreadySucceeded
+	}
+	for _, task := range run.plan.Tasks {
+		if task.Status == StatusRunning {
+			s.mu.Unlock()
+			return Plan{}, ErrPlanStopping
+		}
+	}
+	probeReq := PlanRequest{
+		Directory:       run.plan.Directory,
+		ParentSessionID: run.plan.ParentSessionID,
+		Title:           run.plan.Title,
+		Mode:            run.plan.Mode,
+		Model:           run.plan.Model,
+		Provider:        run.plan.Provider,
+		Concurrency:     run.plan.Concurrency,
+		AutoFinalize:    boolPtr(run.plan.AutoFinalize),
+		AutoMerge:       boolPtr(run.plan.AutoMerge),
+	}
+	isolated := run.plan.Isolated
+	s.mu.Unlock()
+
+	cappedConcurrency := s.capConcurrency(probeReq, isolated)
+
+	s.mu.Lock()
+	run = s.plans[id]
+	if run == nil {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanNotFound
+	}
+	if !terminal(run.plan.Status) {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanActive
+	}
+	if run.merging {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanMergeInProgress
+	}
+	if run.plan.Status == StatusSucceeded {
+		s.mu.Unlock()
+		return Plan{}, ErrPlanAlreadySucceeded
+	}
 	for _, task := range run.plan.Tasks {
 		if task.Status == StatusRunning {
 			s.mu.Unlock()
@@ -425,13 +414,12 @@ func (s *Service) Retry(id string) (Plan, error) {
 		Mode:            run.plan.Mode,
 		Model:           run.plan.Model,
 		Provider:        run.plan.Provider,
-		Concurrency:     run.plan.Concurrency,
+		Concurrency:     cappedConcurrency,
 		AutoFinalize:    boolPtr(run.plan.AutoFinalize),
 		AutoMerge:       boolPtr(run.plan.AutoMerge),
 		Tasks:           make([]TaskSpec, 0, len(run.plan.Tasks)),
 	}
-	run.plan.Concurrency = s.capConcurrency(request, run.plan.Isolated)
-	request.Concurrency = run.plan.Concurrency
+	run.plan.Concurrency = cappedConcurrency
 	for i := range run.plan.Tasks {
 		task := &run.plan.Tasks[i]
 		request.Tasks = append(request.Tasks, TaskSpec{

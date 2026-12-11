@@ -1,11 +1,9 @@
 package handoff
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/opencode/ocstate"
 )
 
 // grokCLIStoredBridgeURL is the process-neutral value kept in the shared
@@ -90,6 +89,9 @@ func (g *Service) syncLocalCLIBridgeURLs() {
 			if agentcli.IsBlockedConsumerOAuthToken(curKey) {
 				delete(opts, "apiKey")
 			}
+			if hdrs, ok := opts["headers"].(map[string]interface{}); ok {
+				agentcli.ScrubBlockedConsumerOAuthHeaders(hdrs)
+			}
 		}
 
 		// Migrate the per-process port earlier versions stored to the neutral value.
@@ -126,24 +128,20 @@ func (g *Service) purgeBlockedConsumerOAuthEngineAuth() {
 		return
 	}
 	path := filepath.Join(dir, "auth.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	merged := map[string]interface{}{}
-	if json.Unmarshal(raw, &merged) != nil || len(merged) == 0 {
-		return
-	}
-	modified := false
-	for pid, cred := range merged {
-		if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
-			delete(merged, pid)
-			modified = true
-			g.sendEngineAuth(pid, nil, 3*time.Second)
+	var purged []string
+	_ = ocstate.UpdateEngineAuthMap(path, false, func(merged map[string]any) (bool, error) {
+		modified := false
+		for pid, cred := range merged {
+			if agentcli.IsBlockedConsumerOAuthMap(pid, cred) {
+				delete(merged, pid)
+				modified = true
+				purged = append(purged, pid)
+			}
 		}
-	}
-	if modified {
-		_ = writePrivateJSONFile(path, merged)
+		return modified, nil
+	})
+	for _, pid := range purged {
+		g.sendEngineAuth(pid, nil, 3*time.Second)
 	}
 }
 
@@ -155,14 +153,26 @@ func (g *Service) handleLocalCLIStatus(w http.ResponseWriter, r *http.Request) {
 	g.cacheMu.Lock()
 	if call := g.inFlightCLIStatus; call != nil {
 		g.cacheMu.Unlock()
-		call.wg.Wait()
-		writeJSON(w, http.StatusOK, LocalCLIStatusResponse{Tools: call.tools})
+		select {
+		case <-call.done:
+			writeJSON(w, http.StatusOK, LocalCLIStatusResponse{Tools: call.tools})
+		case <-r.Context().Done():
+			writeJSONError(w, http.StatusRequestTimeout, "request cancelled")
+		}
 		return
 	}
-	call := &cliStatusCall{}
-	call.wg.Add(1)
+	call := &cliStatusCall{done: make(chan struct{})}
 	g.inFlightCLIStatus = call
 	g.cacheMu.Unlock()
+
+	defer func() {
+		g.cacheMu.Lock()
+		if g.inFlightCLIStatus == call {
+			g.inFlightCLIStatus = nil
+		}
+		g.cacheMu.Unlock()
+		close(call.done)
+	}()
 
 	hoxiMap := g.loadHoxiProvidersMap()
 	detections := []func() LocalCLIStatusItem{
@@ -187,12 +197,5 @@ func (g *Service) handleLocalCLIStatus(w http.ResponseWriter, r *http.Request) {
 	scans.Wait()
 
 	call.tools = tools
-	call.wg.Done()
-	g.cacheMu.Lock()
-	if g.inFlightCLIStatus == call {
-		g.inFlightCLIStatus = nil
-	}
-	g.cacheMu.Unlock()
-
 	writeJSON(w, http.StatusOK, LocalCLIStatusResponse{Tools: tools})
 }

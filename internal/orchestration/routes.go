@@ -67,7 +67,7 @@ func (s *Service) handlePlan(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case errors.Is(err, ErrPlanNotFound):
 				writeOrchestrationError(w, http.StatusNotFound, err.Error())
-			case errors.Is(err, ErrPlanActive), errors.Is(err, ErrPlanStopping):
+			case errors.Is(err, ErrPlanActive), errors.Is(err, ErrPlanStopping), errors.Is(err, ErrPlanMergeInProgress), errors.Is(err, ErrPlanAlreadySucceeded):
 				writeOrchestrationError(w, http.StatusConflict, err.Error())
 			default:
 				writeOrchestrationError(w, http.StatusInternalServerError, err.Error())

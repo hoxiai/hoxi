@@ -13,6 +13,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/orchestration"
+	"github.com/hoxiai/hoxi/internal/provider"
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
@@ -20,7 +21,8 @@ import (
 // convoySessions backs orchestration with the runner, so convoy tasks are
 // ordinary Hoxi conversations on the unified session plane.
 type convoySessions struct {
-	runner *runner.Service
+	runner    *runner.Service
+	providers *provider.Service
 }
 
 func (c convoySessions) CanIsolate(directory string) bool {
@@ -58,9 +60,18 @@ func convoyPlanTargetsNestedRepo(req orchestration.PlanRequest) bool {
 			if worktree.PathBelongsToNestedGitRepo(rootDir, target) {
 				return true
 			}
+			// TargetPaths from normalized plans are already relative to rootDir.
+			// Only combine with taskDir as a fallback for legacy/unnormalized
+			// task-relative entries that do not exist under rootDir directly.
 			if taskDir != "" && !filepath.IsAbs(target) {
-				if worktree.PathBelongsToNestedGitRepo(rootDir, filepath.Join(taskDir, target)) {
-					return true
+				tdSlash := strings.Trim(filepath.ToSlash(filepath.Clean(taskDir)), "/")
+				tgSlash := strings.Trim(filepath.ToSlash(filepath.Clean(target)), "/")
+				if tdSlash != "" && tdSlash != "." && tgSlash != tdSlash && !strings.HasPrefix(tgSlash, tdSlash+"/") {
+					if _, rootErr := os.Lstat(filepath.Join(rootDir, filepath.FromSlash(tgSlash))); os.IsNotExist(rootErr) {
+						if worktree.PathBelongsToNestedGitRepo(rootDir, filepath.Join(taskDir, target)) {
+							return true
+						}
+					}
 				}
 			}
 		}
@@ -71,16 +82,19 @@ func convoyPlanTargetsNestedRepo(req orchestration.PlanRequest) bool {
 func (c convoySessions) MaxConcurrency(req orchestration.PlanRequest) int {
 	provider := strings.TrimSpace(req.Provider)
 	effectiveRuntime := ""
-	if runner.IsValidRuntime(provider) {
-		effectiveRuntime = provider
+	if runner.IsValidRuntime(strings.ToLower(provider)) {
+		effectiveRuntime = strings.ToLower(provider)
 	} else if c.runner != nil {
 		if parentID := strings.TrimSpace(req.ParentSessionID); parentID != "" {
 			if parent, ok := c.runner.Store().Get(parentID); ok {
-				effectiveRuntime = strings.TrimSpace(parent.Runtime)
+				effectiveRuntime = strings.ToLower(strings.TrimSpace(parent.Runtime))
+				if !isVirtualConvoyProvider(provider) && isNonExternalCLIProvider(provider) && !isNativeOrOpenCodeRuntime(effectiveRuntime) {
+					effectiveRuntime = ""
+				}
 				if (effectiveRuntime == "" || effectiveRuntime == string(runner.RuntimeNative)) &&
 					isVirtualConvoyProvider(provider) &&
-					runner.IsValidRuntime(strings.TrimSpace(parent.ProviderID)) {
-					effectiveRuntime = strings.TrimSpace(parent.ProviderID)
+					runner.IsValidRuntime(strings.ToLower(strings.TrimSpace(parent.ProviderID))) {
+					effectiveRuntime = strings.ToLower(strings.TrimSpace(parent.ProviderID))
 				}
 			}
 		}
@@ -101,7 +115,7 @@ func isVirtualConvoyProvider(provider string) bool {
 }
 
 func isNativeOrOpenCodeRuntime(rt string) bool {
-	trimmed := strings.TrimSpace(rt)
+	trimmed := strings.ToLower(strings.TrimSpace(rt))
 	return trimmed == "" || trimmed == string(runner.RuntimeNative) || trimmed == string(runner.RuntimeOpenCode)
 }
 
@@ -118,31 +132,54 @@ func isDelegatableConvoySubagent(spec llm.AgentSpec) bool {
 }
 
 func isNonExternalCLIProvider(provider string) bool {
-	p := strings.TrimSpace(provider)
+	p := strings.ToLower(strings.TrimSpace(provider))
 	return p == "" || p == string(runner.RuntimeNative) || !runner.IsValidRuntime(p)
 }
 
-func readConvoyJSONMap(path string) map[string]any {
+func readConvoyJSONCMap(path string) (map[string]any, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", filepath.Base(path), err)
+	}
+	clean, err := hoxiconfig.SanitizeJSONC(raw)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filepath.Base(path), err)
 	}
 	var doc map[string]any
-	if json.Unmarshal(raw, &doc) != nil {
-		return nil
+	if err := json.Unmarshal(clean, &doc); err != nil {
+		return nil, fmt.Errorf("decode %s: %w", filepath.Base(path), err)
 	}
-	return doc
+	return doc, nil
 }
 
-func loadConvoyAgentConfig(directory string) (map[string]any, map[string]llm.AgentSpec, error) {
+func (c convoySessions) loadConvoyAgentConfig(directory string) (map[string]any, map[string]llm.AgentSpec, error) {
+	if c.providers != nil {
+		merged, err := c.providers.LoadProjectConfigDoc(directory)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to load project config: %w", err)
+		}
+		_, byKey := llm.LoadAgents(directory, merged)
+		return merged, byKey, nil
+	}
 	var merged map[string]any
 	if p := strings.TrimSpace(hoxipaths.Join("models.json")); p != "" {
-		if base := readConvoyJSONMap(p); base != nil {
+		base, err := readConvoyJSONCMap(p)
+		if err != nil {
+			return nil, nil, err
+		}
+		if base != nil {
 			merged = base
 		}
 	}
 	if dir := strings.TrimSpace(directory); dir != "" {
-		if localModels := readConvoyJSONMap(filepath.Join(dir, ".hoxi", "models.json")); localModels != nil {
+		localModels, err := readConvoyJSONCMap(filepath.Join(dir, ".hoxi", "models.json"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if localModels != nil {
 			if merged == nil {
 				merged = localModels
 			} else {
@@ -165,17 +202,17 @@ func loadConvoyAgentConfig(directory string) (map[string]any, map[string]llm.Age
 	return merged, byKey, nil
 }
 
-func resolveConvoyAgentSpec(directory, agentID string) (llm.AgentSpec, bool) {
+func (c convoySessions) resolveConvoyAgentSpec(directory, agentID string) (llm.AgentSpec, bool, error) {
 	trimmed := strings.TrimSpace(agentID)
 	if trimmed == "" {
-		return llm.AgentSpec{}, false
+		return llm.AgentSpec{}, false, nil
 	}
-	_, byKey, err := loadConvoyAgentConfig(directory)
+	_, byKey, err := c.loadConvoyAgentConfig(directory)
 	if err != nil {
-		return llm.AgentSpec{}, false
+		return llm.AgentSpec{}, false, err
 	}
 	spec, ok := byKey[strings.ToLower(trimmed)]
-	return spec, ok
+	return spec, ok, nil
 }
 
 func applyConvoySubagentModel(provider, model, specModel string) (string, string) {
@@ -196,18 +233,19 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 	if c.runner == nil {
 		return "", errors.New("runner is unavailable")
 	}
-	provider := strings.TrimSpace(req.Provider)
+	reqProvider := strings.TrimSpace(req.Provider)
+	provider := reqProvider
 	model := strings.TrimSpace(req.Model)
 	runtime := ""
 	if parentID := strings.TrimSpace(req.ParentSessionID); parentID != "" {
 		if parent, ok := c.runner.Store().Get(parentID); ok {
 			if parent.Runtime != "" {
-				runtime = parent.Runtime
+				runtime = strings.ToLower(strings.TrimSpace(parent.Runtime))
 			}
-			if isVirtualConvoyProvider(provider) {
+			if isVirtualConvoyProvider(reqProvider) {
 				provider = strings.TrimSpace(parent.ProviderID)
-			}
-			if model == "" || isVirtualConvoyProvider(req.Provider) {
+				model = strings.TrimSpace(parent.ModelID)
+			} else if model == "" && strings.EqualFold(reqProvider, strings.TrimSpace(parent.ProviderID)) {
 				model = strings.TrimSpace(parent.ModelID)
 			}
 		}
@@ -227,8 +265,12 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 		}
 	}
 	effectiveRuntime := runtime
-	if runner.IsValidRuntime(provider) {
-		effectiveRuntime = provider
+	lowerProvider := strings.ToLower(provider)
+	if runner.IsValidRuntime(lowerProvider) {
+		effectiveRuntime = lowerProvider
+	} else if !isVirtualConvoyProvider(reqProvider) && isNonExternalCLIProvider(provider) && !isNativeOrOpenCodeRuntime(effectiveRuntime) {
+		// Explicit API provider overrides a parent session running on an external CLI.
+		effectiveRuntime = ""
 	}
 	if taskAgent != "" {
 		if !isNativeOrOpenCodeRuntime(effectiveRuntime) || !isNonExternalCLIProvider(provider) {
@@ -238,7 +280,7 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 			}
 			return "", fmt.Errorf("subagent %q delegation is only supported on Native and OpenCode runtimes (current runtime: %s)", taskAgent, rtLabel)
 		}
-		cfgDoc, byKey, cfgErr := loadConvoyAgentConfig(req.Directory)
+		cfgDoc, byKey, cfgErr := c.loadConvoyAgentConfig(req.Directory)
 		if cfgErr != nil {
 			return "", cfgErr
 		}
@@ -259,28 +301,31 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 		if taskMode == "" {
 			taskMode = spec.Name
 		}
-		if isNativeOrOpenCodeRuntime(runtime) && isNonExternalCLIProvider(provider) && strings.TrimSpace(spec.Model) != "" {
+		if isNativeOrOpenCodeRuntime(effectiveRuntime) && isNonExternalCLIProvider(provider) && strings.TrimSpace(spec.Model) != "" {
 			provider, model = applyConvoySubagentModel(provider, model, spec.Model)
 		}
 	} else if taskMode != "" {
-		if spec, ok := resolveConvoyAgentSpec(req.Directory, taskMode); ok && spec.Disable {
+		spec, ok, cfgErr := c.resolveConvoyAgentSpec(req.Directory, taskMode)
+		if cfgErr != nil {
+			return "", cfgErr
+		}
+		if ok && spec.Disable {
 			return "", fmt.Errorf("agent %q is disabled", spec.Name)
 		}
+	}
+	if runner.IsValidRuntime(strings.ToLower(provider)) {
+		effectiveRuntime = strings.ToLower(provider)
 	}
 	body := runner.CreateSessionRequest{
 		Title:       req.Title,
 		Directory:   req.Directory,
 		ParentID:    strings.TrimSpace(req.ParentSessionID),
-		Runtime:     runtime,
+		Runtime:     effectiveRuntime,
 		Mode:        taskMode,
 		Agent:       taskAgent,
 		ProviderID:  provider,
 		ModelID:     model,
 		SandboxMode: "local",
-	}
-	if runner.IsValidRuntime(provider) {
-		// Native runtimes are addressed by their runtime ID as the provider.
-		body.Runtime = provider
 	}
 	if req.Isolated {
 		body.SandboxMode = "worktree"
@@ -329,14 +374,16 @@ func (c convoySessions) buildPromptRequest(sessionID, prompt string, req orchest
 			}
 			if isVirtualConvoyProvider(provider) {
 				provider = strings.TrimSpace(parent.ProviderID)
-			}
-			if model == "" || (isVirtualConvoyProvider(req.Provider) && !hasTaskAgent) {
+				if !hasTaskAgent {
+					model = strings.TrimSpace(parent.ModelID)
+				}
+			} else if model == "" && !hasTaskAgent && strings.EqualFold(provider, strings.TrimSpace(parent.ProviderID)) {
 				model = strings.TrimSpace(parent.ModelID)
 			}
 		}
 	}
 	if mode != "" && !hasTaskAgent && isNativeOrOpenCodeRuntime(targetRuntime) && isNonExternalCLIProvider(provider) {
-		if spec, ok := resolveConvoyAgentSpec(req.Directory, mode); ok && !spec.Disable && isDelegatableConvoySubagent(spec) && strings.TrimSpace(spec.Model) != "" {
+		if spec, ok, err := c.resolveConvoyAgentSpec(req.Directory, mode); err == nil && ok && !spec.Disable && isDelegatableConvoySubagent(spec) && strings.TrimSpace(spec.Model) != "" {
 			provider, model = applyConvoySubagentModel(provider, model, spec.Model)
 		}
 	}

@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/opencode/ocstate"
 )
 
 func extractAuthProviderID(requestPath string) string {
@@ -106,20 +105,20 @@ func (g *Service) persistEngineProviderAuthMap(providerID string, cred map[strin
 	var persistErr error
 	if dir := hoxipaths.EngineOpenCodeDir(); dir != "" {
 		path := filepath.Join(dir, "auth.json")
-		merged := map[string]interface{}{}
-		if raw, err := os.ReadFile(path); err == nil {
-			_ = json.Unmarshal(raw, &merged)
-		}
-		if merged == nil {
-			merged = map[string]interface{}{}
-		}
-		merged[providerID] = cred
-		persistErr = writeJSONMapFile(path, merged)
+		persistErr = ocstate.UpdateEngineAuthMap(path, true, func(merged map[string]any) (bool, error) {
+			merged[providerID] = cred
+			return true, nil
+		})
 	}
-	if persistErr == nil && isValidUnrevokedAuthEntryForProvider(providerID, cred) {
-		doc := g.loadHoxiConfigDoc()
-		if g.clearProviderSuppressionLocked(doc, providerID) {
-			_ = g.persistHoxiConfigFiles(doc)
+	if persistErr == nil {
+		if incomingRef, _ := cred["refresh"].(string); !isUncertainOAuthRotation(providerID, incomingRef) {
+			clearUncertainOAuthRotation(providerID)
+		}
+		if isValidUnrevokedAuthEntryForProvider(providerID, cred) {
+			doc := g.loadHoxiConfigDoc()
+			if g.clearProviderSuppressionLocked(doc, providerID) {
+				_ = g.persistHoxiConfigFiles(doc)
+			}
 		}
 	}
 	g.configPersistMu.Unlock()
@@ -143,19 +142,16 @@ func (g *Service) removeEngineProviderAuth(providerID string) error {
 	var persistErr error
 	if dir := hoxipaths.EngineOpenCodeDir(); dir != "" {
 		path := filepath.Join(dir, "auth.json")
-		if raw, err := os.ReadFile(path); err == nil {
-			var merged map[string]interface{}
-			if err := json.Unmarshal(raw, &merged); err != nil {
-				persistErr = fmt.Errorf("read engine credentials: %w", err)
-			} else if merged != nil {
-				if _, exists := merged[providerID]; exists {
-					delete(merged, providerID)
-					persistErr = writeJSONMapFile(path, merged)
-				}
+		persistErr = ocstate.UpdateEngineAuthMap(path, false, func(merged map[string]any) (bool, error) {
+			if _, exists := merged[providerID]; exists {
+				delete(merged, providerID)
+				return true, nil
 			}
-		} else if !os.IsNotExist(err) {
-			persistErr = err
-		}
+			return false, nil
+		})
+	}
+	if persistErr == nil {
+		clearUncertainOAuthRotation(providerID)
 	}
 	g.configPersistMu.Unlock()
 	var engineErr error
@@ -198,6 +194,14 @@ func (g *Service) handleGlobalConfigProxy(w http.ResponseWriter, r *http.Request
 		if err == nil && len(raw) > 0 {
 			var patch map[string]interface{}
 			if json.Unmarshal(raw, &patch) == nil && patch != nil {
+				if provPatch, ok := patch["provider"].(map[string]interface{}); ok {
+					for pid, rawCfg := range provPatch {
+						if cfgMap, ok := rawCfg.(map[string]interface{}); ok && agentcli.IsBlockedConsumerOAuthProviderConfig(pid, cfgMap) {
+							writeJSONError(w, http.StatusForbidden, errBlockedConsumerOAuth.Error())
+							return
+						}
+					}
+				}
 				g.configPersistMu.Lock()
 				doc := g.loadHoxiConfigDoc()
 				deepMergeMap(doc, patch)
