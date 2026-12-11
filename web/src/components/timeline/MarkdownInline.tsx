@@ -38,14 +38,7 @@ import {
   useMarkdownStreaming,
 } from "./stream-reveal";
 
-function hasNestedInlineSyntax(text: string): boolean {
-  return (
-    text.includes("`") ||
-    /<br\s*\/?>/i.test(text) ||
-    text.includes("~~") ||
-    /\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\n]*\)/.test(text)
-  );
-}
+const MAX_INLINE_NEST_DEPTH = 2;
 
 function isCodeOrFileLinkLabel(rawLabel: string): boolean {
   const trimmed = rawLabel.trim();
@@ -188,7 +181,8 @@ function InlineCodeSpan(props: { text: string; unclosed?: boolean }) {
   );
 }
 
-export default function MarkdownInline(props: { text: string }) {
+export default function MarkdownInline(props: { text: string; depth?: number }) {
+  const depth = () => props.depth ?? 0;
   const text = createMemo(() => props.text);
   const streaming = useMarkdownStreaming();
   const markdownPortal = useMarkdownPortalMode();
@@ -293,10 +287,10 @@ export default function MarkdownInline(props: { text: string }) {
               return (
                 <strong class="font-semibold text-[var(--text-primary)]">
                   <Show
-                    when={hasNestedInlineSyntax(inner())}
+                    when={depth() < MAX_INLINE_NEST_DEPTH}
                     fallback={<StreamRevealText text={inner()} />}
                   >
-                    <MarkdownInline text={inner()} />
+                    <MarkdownInline text={inner()} depth={depth() + 1} />
                   </Show>
                 </strong>
               );
@@ -308,10 +302,10 @@ export default function MarkdownInline(props: { text: string }) {
               return (
                 <em class="italic">
                   <Show
-                    when={hasNestedInlineSyntax(inner())}
+                    when={depth() < MAX_INLINE_NEST_DEPTH}
                     fallback={<StreamRevealText text={inner()} />}
                   >
-                    <MarkdownInline text={inner()} />
+                    <MarkdownInline text={inner()} depth={depth() + 1} />
                   </Show>
                 </em>
               );
@@ -323,10 +317,10 @@ export default function MarkdownInline(props: { text: string }) {
               return (
                 <del class="line-through text-[var(--text-muted)]">
                   <Show
-                    when={hasNestedInlineSyntax(inner())}
+                    when={depth() < MAX_INLINE_NEST_DEPTH}
                     fallback={<StreamRevealText text={inner()} />}
                   >
-                    <MarkdownInline text={inner()} />
+                    <MarkdownInline text={inner()} depth={depth() + 1} />
                   </Show>
                 </del>
               );
@@ -451,10 +445,10 @@ export default function MarkdownInline(props: { text: string }) {
                           fallback={
                             <span ref={inlineRevealRef}>
                               <Show
-                                when={hasNestedInlineSyntax(linkSpan().text)}
+                                when={depth() < MAX_INLINE_NEST_DEPTH}
                                 fallback={<StreamRevealText text={linkSpan().text} />}
                               >
-                                <MarkdownInline text={linkSpan().text} />
+                                <MarkdownInline text={linkSpan().text} depth={depth() + 1} />
                               </Show>
                             </span>
                           }
@@ -472,10 +466,10 @@ export default function MarkdownInline(props: { text: string }) {
                             class="text-[var(--accent-primary)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-85 break-all cursor-pointer"
                           >
                             <Show
-                              when={hasNestedInlineSyntax(linkSpan().text)}
+                              when={depth() < MAX_INLINE_NEST_DEPTH}
                               fallback={<StreamRevealText text={linkSpan().text} />}
                             >
-                              <MarkdownInline text={linkSpan().text} />
+                              <MarkdownInline text={linkSpan().text} depth={depth() + 1} />
                             </Show>
                           </a>
                         </Show>
@@ -498,10 +492,10 @@ export default function MarkdownInline(props: { text: string }) {
                           class="text-[var(--accent-primary)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-85 break-all cursor-pointer"
                         >
                           <Show
-                            when={hasNestedInlineSyntax(linkSpan().text)}
+                            when={depth() < MAX_INLINE_NEST_DEPTH}
                             fallback={<StreamRevealText text={linkSpan().text} />}
                           >
-                            <MarkdownInline text={linkSpan().text} />
+                            <MarkdownInline text={linkSpan().text} depth={depth() + 1} />
                           </Show>
                         </a>
                         <button

@@ -56,7 +56,17 @@ interface PendingChunk {
   el: HTMLSpanElement;
   text: string;
   done: boolean;
-  timer: ReturnType<typeof setTimeout>;
+  expiresAt: number;
+}
+
+/**
+ * Subtle inline breathing indicator shown at the active tail of a live-streaming
+ * `MarkdownView` so readers can tell output is still alive during provider pauses
+ * or while incomplete table rows are buffered. Keeps `textContent === ""` and
+ * `user-select: none` so copy/paste and DOM text assertions stay unaffected.
+ */
+export function StreamCursor() {
+  return <span class="hoxi-stream-cursor" aria-hidden="true" />;
 }
 
 /**
@@ -64,9 +74,9 @@ interface PendingChunk {
  * - Outside a streaming `MarkdownView`, returns a single bare `Text` node.
  * - Inside a streaming `MarkdownView`, keeps settled text in a leading `Text`
  *   node (`prefixNode`) and wraps each newly revealed slice in a transient
- *   `<span class="hoxi-stream-chunk">` that softly fades from faint to solid
- *   (`opacity: 0.06 -> 0.42 -> 1` over `REVEAL_CHUNK_MS`) before merging in FIFO
- *   order into `prefixNode`.
+ *   `<span class="hoxi-stream-chunk">` that softly fades from soft contrast to solid
+ *   (`opacity: 0.16 -> 0.58 -> 1` over `REVEAL_CHUNK_MS`) before merging in FIFO
+ *   order into `prefixNode`, using a single coalesced fallback timer per run.
  */
 export function StreamRevealText(props: { text: string }) {
   const reveal = useContext(StreamRevealContext);
@@ -89,21 +99,50 @@ export function StreamRevealText(props: { text: string }) {
   host.appendChild(prefixNode);
   let shownText = "";
   const chunks: PendingChunk[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cancelFlushTimer = () => {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+  };
 
   const clearChunks = () => {
+    cancelFlushTimer();
     for (const chunk of chunks) {
-      clearTimeout(chunk.timer);
       chunk.el.remove();
     }
     chunks.length = 0;
   };
 
+  const scheduleFallbackFlush = () => {
+    cancelFlushTimer();
+    if (chunks.length === 0) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const waitMs = Math.max(0, Math.ceil(chunks[0]!.expiresAt - now));
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined;
+      const at = typeof performance !== "undefined" ? performance.now() : Date.now();
+      for (const chunk of chunks) {
+        if (chunk.expiresAt <= at) chunk.done = true;
+      }
+      flushDoneChunks();
+    }, waitMs);
+  };
+
   const flushDoneChunks = () => {
-    while (chunks.length > 0 && chunks[0].done) {
+    let flushed = false;
+    while (chunks.length > 0 && chunks[0]!.done) {
       const first = chunks.shift()!;
-      clearTimeout(first.timer);
       prefixNode.appendData(first.text);
       first.el.remove();
+      flushed = true;
+    }
+    if (chunks.length === 0) {
+      cancelFlushTimer();
+    } else if (flushed || flushTimer === undefined) {
+      scheduleFallbackFlush();
     }
   };
 
@@ -111,14 +150,12 @@ export function StreamRevealText(props: { text: string }) {
     const el = document.createElement("span");
     el.className = "hoxi-stream-chunk";
     el.textContent = delta;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const entry: PendingChunk = {
       el,
       text: delta,
       done: false,
-      timer: setTimeout(() => {
-        entry.done = true;
-        flushDoneChunks();
-      }, REVEAL_CHUNK_MS + 32),
+      expiresAt: now + REVEAL_CHUNK_MS + 32,
     };
     el.addEventListener(
       "animationend",
@@ -130,6 +167,9 @@ export function StreamRevealText(props: { text: string }) {
     );
     chunks.push(entry);
     host.appendChild(el);
+    if (flushTimer === undefined) {
+      scheduleFallbackFlush();
+    }
   };
 
   const trimTrailingChars = (dropCount: number) => {
@@ -138,7 +178,6 @@ export function StreamRevealText(props: { text: string }) {
       const last = chunks[chunks.length - 1]!;
       if (last.text.length <= remaining) {
         remaining -= last.text.length;
-        clearTimeout(last.timer);
         last.el.remove();
         chunks.pop();
       } else {
@@ -147,6 +186,7 @@ export function StreamRevealText(props: { text: string }) {
         remaining = 0;
       }
     }
+    if (chunks.length === 0) cancelFlushTimer();
     if (remaining > 0 && prefixNode.data.length > 0) {
       prefixNode.data = prefixNode.data.slice(
         0,

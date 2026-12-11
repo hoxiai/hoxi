@@ -230,6 +230,53 @@ const STREAM_LINE_PREFIX_REGEX =
 /** A Markdown table separator line such as `|---|:---:|`. */
 export const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 
+/**
+ * Reports whether `offset` sits inside an unclosed CommonMark fenced code block
+ * (```` ``` ```` or `~~~`) opened on an earlier line of `text`.
+ * Fast-paths to `false` when no fence opener appears before `offset`.
+ */
+export function isInsideOpenCodeFence(text: string, offset: number): boolean {
+  if (!text || offset <= 0) return false;
+  const limit = Math.min(offset, text.length);
+  const backtickIdx = text.indexOf("```");
+  const tildeIdx = text.indexOf("~~~");
+  const hasBacktick = backtickIdx !== -1 && backtickIdx < limit;
+  const hasTilde = tildeIdx !== -1 && tildeIdx < limit;
+  if (!hasBacktick && !hasTilde) return false;
+
+  let openMarker: "`" | "~" | null = null;
+  let openCount = 0;
+  let pos = 0;
+  while (pos < limit) {
+    const nl = text.indexOf("\n", pos);
+    const lineEnd = nl === -1 || nl >= limit ? limit : nl;
+    let i = pos;
+    while (i < lineEnd && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i++;
+    const ch = i < lineEnd ? text[i] : "";
+    if (ch === "`" || ch === "~") {
+      let count = 0;
+      while (i + count < lineEnd && text[i + count] === ch) count++;
+      if (count >= 3) {
+        const rest = text.slice(i + count, lineEnd);
+        if (openMarker === null) {
+          if (ch === "~" || !rest.includes("`")) {
+            openMarker = ch;
+            openCount = count;
+          }
+        } else if (ch === openMarker && count >= openCount && /^\s*$/.test(rest)) {
+          openMarker = null;
+          openCount = 0;
+        }
+      }
+    }
+    if (nl === -1 || nl >= limit) break;
+    pos = nl + 1;
+  }
+  return openMarker !== null;
+}
+
+const CLOSING_FENCE_LINE_RE = /^\s*(?:`{3,}|~{3,})\s*$/;
+
 export function advanceStreamingSlice(
   target: string,
   currentLen: number,
@@ -248,6 +295,16 @@ export function advanceStreamingSlice(
   const lineEndIdx = target.indexOf("\n", lineStart);
   const lineEnd = lineEndIdx === -1 ? target.length : lineEndIdx;
   const line = target.slice(lineStart, lineEnd);
+
+  // Inside an open fenced code block, never apply prose inline token snapping or
+  // Markdown table row rules; only snap a complete closing fence line.
+  if (isInsideOpenCodeFence(target, lineStart)) {
+    if (CLOSING_FENCE_LINE_RE.test(line)) {
+      return lineEndIdx === -1 ? lineEnd : lineEnd + 1;
+    }
+    return nextLen;
+  }
+
   let relPos = nextLen - lineStart;
 
   // Reveal table rows (header, separator, body) a whole line at a time so the block

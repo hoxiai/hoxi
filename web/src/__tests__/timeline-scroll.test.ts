@@ -1,4 +1,4 @@
-import { createTimelineScroll } from "../components/timeline/timeline-scroll";
+import { createTimelineScroll, isStreamChunkMutationOnly } from "../components/timeline/timeline-scroll";
 import { assertEqual, describe, it } from "./test-harness";
 
 describe("Timeline layout following", () => {
@@ -246,6 +246,34 @@ describe("Timeline layout following", () => {
       assertEqual(frames.size, 0);
     } finally {
       Object.assign(g, originals);
+    }
+  });
+
+  it("ignores MutationObserver batches that only add or remove hoxi-stream-chunk spans", () => {
+    const g = globalThis as Record<string, unknown>;
+    const originalElement = g.Element;
+    class FakeElement {
+      classList: { contains: (cls: string) => boolean };
+      constructor(classes: string[]) {
+        this.classList = { contains: (cls: string) => classes.includes(cls) };
+      }
+    }
+    g.Element = FakeElement;
+    try {
+      const chunkEl = new FakeElement(["hoxi-stream-chunk"]);
+      const paragraphEl = new FakeElement(["prose"]);
+      const makeRecord = (added: unknown[], removed: unknown[], type = "childList"): MutationRecord =>
+        ({ type, addedNodes: added, removedNodes: removed }) as unknown as MutationRecord;
+
+      assertEqual(isStreamChunkMutationOnly([makeRecord([chunkEl], [])]), true);
+      assertEqual(isStreamChunkMutationOnly([makeRecord([], [chunkEl])]), true);
+      assertEqual(isStreamChunkMutationOnly([makeRecord([chunkEl], [chunkEl])]), true);
+      assertEqual(isStreamChunkMutationOnly([makeRecord([chunkEl, paragraphEl], [])]), false);
+      assertEqual(isStreamChunkMutationOnly([makeRecord([], [paragraphEl])]), false);
+      assertEqual(isStreamChunkMutationOnly([makeRecord([{ nodeType: 3 }], [])]), false);
+      assertEqual(isStreamChunkMutationOnly([]), false);
+    } finally {
+      g.Element = originalElement;
     }
   });
 });

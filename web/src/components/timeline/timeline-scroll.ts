@@ -77,6 +77,34 @@ export function isFollowingLiveTail(scroller: HTMLElement): boolean {
   return scroller.dataset?.followTail === "true";
 }
 
+/**
+ * Returns true when a MutationObserver batch consists solely of transient
+ * `<span class="hoxi-stream-chunk">` insertions/removals from `StreamRevealText`.
+ * Actual line-wrap height growth is already observed synchronously by
+ * `ResizeObserver`, so skipping `schedule()` for chunk-only DOM churn avoids
+ * redundant 60/120Hz layout reads (`scrollHeight`) while streaming within a line.
+ */
+export function isStreamChunkMutationOnly(records: Iterable<MutationRecord>): boolean {
+  let sawRecord = false;
+  for (const record of records) {
+    sawRecord = true;
+    if (record.type !== "childList") return false;
+    for (let i = 0; i < record.addedNodes.length; i++) {
+      const node = record.addedNodes[i];
+      if (!(node instanceof Element) || !node.classList.contains("hoxi-stream-chunk")) {
+        return false;
+      }
+    }
+    for (let i = 0; i < record.removedNodes.length; i++) {
+      const node = record.removedNodes[i];
+      if (!(node instanceof Element) || !node.classList.contains("hoxi-stream-chunk")) {
+        return false;
+      }
+    }
+  }
+  return sawRecord;
+}
+
 // Keep following layout changes without pulling readers away from older messages.
 export function createTimelineScroll(
   getScroller: () => HTMLDivElement | undefined,
@@ -260,7 +288,10 @@ export function createTimelineScroll(
       }
       let mutationObserver: MutationObserver | undefined;
       if (typeof MutationObserver === "function" && typeof Node !== "undefined" && content instanceof Node) {
-        mutationObserver = new MutationObserver(schedule);
+        mutationObserver = new MutationObserver((records) => {
+          if (isStreamChunkMutationOnly(records)) return;
+          schedule();
+        });
         mutationObserver.observe(content, {
           childList: true,
           subtree: true,

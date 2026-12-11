@@ -3,6 +3,7 @@ import {
   createIncrementalMarkdownParser,
   inlineCodeRenderer,
   isInlineCodeFileChip,
+  isInsideOpenCodeFence,
   parseInline,
   parseMarkdownBlocks,
 } from "../components/timeline/markdown-parser";
@@ -274,6 +275,41 @@ describe("streamed table rows", () => {
     assertDeepEqual(parseInline("\u8bf4\u660e\uff1a~"), [{ type: "text", text: "\u8bf4\u660e\uff1a~" }]);
     assertDeepEqual(parseInline("Result. *"), [{ type: "text", text: "Result. *" }]);
     assertDeepEqual(parseInline("See ["), [{ type: "text", text: "See [" }]);
+  });
+
+  it("adapts smoothly to bursty 800ms chunks instead of bursting in 100ms and stalling", () => {
+    const text =
+      "A steady prose sentence verifying that slow bursty chunks spread across multiple frames instead of dumping at once. ".repeat(
+        6
+      );
+    const { perFrame } = simulate(text, 60, 800);
+    // After the first couple of bursts adapt the interval upward, chunks should spread over >12 frames (~200ms+)
+    const activeFrames = perFrame.filter((n) => n > 0).length;
+    assertTrue(activeFrames >= 60, `expected bursty stream to spread across frames, activeFrames=${activeFrames}`);
+  });
+
+  it("ignores pipe lines and prose inline tokens inside open fenced code blocks", () => {
+    const sqlFence = "```sql\n| id | name |\n|---";
+    assertEqual(isInsideOpenCodeFence(sqlFence, sqlFence.lastIndexOf("\n") + 1), true);
+    assertEqual(holdIncompleteTableRows(sqlFence), sqlFence);
+
+    const closedThenTable = "```sql\n| id |\n```\n\n| Real | Table |\n";
+    assertEqual(isInsideOpenCodeFence(closedThenTable, closedThenTable.lastIndexOf("\n") + 1), false);
+    assertEqual(holdIncompleteTableRows(closedThenTable), "```sql\n| id |\n```\n\n");
+
+    const codeBody = "```ts\nconst x = a ** b; // [note]\n| pipe\n```\n";
+    const bodyStart = codeBody.indexOf("const x");
+    assertEqual(advanceStreamingSlice(codeBody, bodyStart, bodyStart + 14), bodyStart + 14);
+    const pipeStart = codeBody.indexOf("| pipe");
+    assertEqual(advanceStreamingSlice(codeBody, pipeStart, pipeStart + 2), pipeStart + 2);
+    const closeStart = codeBody.lastIndexOf("```");
+    assertEqual(advanceStreamingSlice(codeBody, closeStart, closeStart + 1), codeBody.length);
+
+    // Tilde fences and info strings containing backticks
+    const tildeFence = "~~~\n| col |\n";
+    assertEqual(isInsideOpenCodeFence(tildeFence, tildeFence.length), true);
+    const notFence = "```inline` not a fence\n| col |\n";
+    assertEqual(isInsideOpenCodeFence(notFence, notFence.length), false);
   });
 
   it("preserves the same reasoning wrapper object reference across pure thinking to inline answer transitions", () => {

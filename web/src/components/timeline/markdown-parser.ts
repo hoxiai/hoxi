@@ -35,6 +35,7 @@ export { isSameInlineSpan, parseInline } from "./markdown/inline";
 export {
   advanceStreamingSlice,
   createIncrementalMarkdownParser,
+  isInsideOpenCodeFence,
   isSameBlockToken,
   stabilizeBlockToken,
 } from "./markdown/stream";

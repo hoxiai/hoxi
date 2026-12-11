@@ -17,7 +17,7 @@ import {
 import { t } from "../../i18n";
 import type { TableAlign } from "./markdown-parser";
 import MarkdownInline from "./MarkdownInline";
-import { createRevealBirths, revealBlock } from "./stream-reveal";
+import { createRevealBirths, revealBlock, StreamCursor, useMarkdownStreaming } from "./stream-reveal";
 import {
   extractChartFromMarkdownTable,
   markdownTableToCsv,
@@ -37,8 +37,10 @@ export default function MarkdownTableCard(props: {
   aligns: TableAlign[];
   rows: string[][];
   tableBirth: number;
+  isLiveTail?: boolean;
   ref?: (el: HTMLDivElement) => void;
 }) {
+  const streaming = useMarkdownStreaming();
   const rowBirth = createRevealBirths();
   const [sortCol, setSortCol] = createSignal<number | null>(null);
   const [sortDir, setSortDir] = createSignal<"asc" | "desc">("asc");
@@ -127,6 +129,9 @@ export default function MarkdownTableCard(props: {
         }`}
       >
         <div class="flex items-center gap-1.5 min-w-0">
+          <Show when={props.isLiveTail && streaming()}>
+            <StreamCursor />
+          </Show>
           <Show when={filterOpen()}>
             <div class="flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5">
               <Search size={10} class="text-[var(--text-muted)] shrink-0" />

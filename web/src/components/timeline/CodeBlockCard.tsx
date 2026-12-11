@@ -1,5 +1,5 @@
 // web/src/components/timeline/CodeBlockCard.tsx
-import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, untrack } from "solid-js";
 import { ChevronDown, ChevronUp, Eye, PanelRightOpen } from "lucide-solid";
 import { t } from "../../i18n";
 import {
@@ -19,7 +19,7 @@ import {
 } from "../../store/workspace";
 import { Icon } from "../icons";
 import { ActionIconButton } from "./tool-card-helpers";
-import { useMarkdownPortalMode, useMarkdownStreaming } from "./stream-reveal";
+import { StreamCursor, useMarkdownPortalMode, useMarkdownStreaming } from "./stream-reveal";
 
 export const CODE_COLLAPSE_THRESHOLD_LINES = 28;
 export const CODE_COLLAPSE_PREVIEW_LINES = 18;
@@ -85,6 +85,7 @@ export function streamingHighlightDelayMs(codeLength: number): number {
 export default function CodeBlockCard(props: {
   lang: string;
   code: string;
+  isLiveTail?: boolean;
   ref?: (el: HTMLDivElement) => void;
 }) {
   const streaming = useMarkdownStreaming();
@@ -96,6 +97,24 @@ export default function CodeBlockCard(props: {
   const [manualExpand, setManualExpand] = createSignal<boolean | undefined>(
     codeExpandOverrides.get(blockKey())
   );
+  // Keep code blocks that just streamed live expanded once streaming finishes so
+  // the transcript does not collapse hundreds of pixels right under the reader's eyes.
+  const [keptExpandedAfterStream, setKeptExpandedAfterStream] = createSignal(
+    Boolean(untrack(streaming))
+  );
+  let lastCodeSnapshot = untrack(() => props.code);
+  createEffect(() => {
+    const isLive = streaming();
+    const curCode = props.code;
+    if (isLive) {
+      setKeptExpandedAfterStream(true);
+    } else if (!curCode.startsWith(lastCodeSnapshot) && !lastCodeSnapshot.startsWith(curCode)) {
+      // Closing a streamed fence strips the trailing newline before ```; treat
+      // prefix-equivalent snapshots as the same block while resetting unrelated reuse.
+      setKeptExpandedAfterStream(false);
+    }
+    lastCodeSnapshot = curCode;
+  });
   createEffect(
     on(
       blockKey,
@@ -115,7 +134,8 @@ export default function CodeBlockCard(props: {
   const isCollapsed = createMemo(() => {
     if (!canCollapse()) return false;
     const override = manualExpand();
-    return override !== undefined ? !override : true;
+    if (override !== undefined) return !override;
+    return !keptExpandedAfterStream();
   });
   const displayCode = createMemo(() =>
     isCollapsed() ? rawLines().slice(0, CODE_COLLAPSE_PREVIEW_LINES).join("\n") : props.code
@@ -394,13 +414,26 @@ export default function CodeBlockCard(props: {
                             </Index>
                           )}
                         </Show>
+                        <Show when={props.isLiveTail && streaming() && index === displayLines().length - 1}>
+                          <StreamCursor />
+                        </Show>
                       </span>
                     );
                   }}
                 </Index>
               }
             >
-              <Show when={visibleHighlight()} fallback={displayCode() || "\u00A0"}>
+              <Show
+                when={visibleHighlight()}
+                fallback={
+                  <>
+                    {displayCode() || "\u00A0"}
+                    <Show when={props.isLiveTail && streaming()}>
+                      <StreamCursor />
+                    </Show>
+                  </>
+                }
+              >
                 {(result) => (
                   <>
                     <Index each={result().tokens}>
@@ -425,6 +458,9 @@ export default function CodeBlockCard(props: {
                       )}
                     </Index>
                     {displayCode().slice(result().code.length)}
+                    <Show when={props.isLiveTail && streaming()}>
+                      <StreamCursor />
+                    </Show>
                   </>
                 )}
               </Show>

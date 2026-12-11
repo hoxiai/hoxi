@@ -31,7 +31,13 @@ import {
   extractMarkdownParagraphGallery,
   extractSingleMarkdownImage,
 } from "./rich-view-spec";
-import { createRevealBirths, revealBlock, useMarkdownPortalMode } from "./stream-reveal";
+import {
+  createRevealBirths,
+  revealBlock,
+  StreamCursor,
+  useMarkdownPortalMode,
+  useMarkdownStreaming,
+} from "./stream-reveal";
 
 function alertStyle(alert?: AlertKind): { border: string; badgeBg: string; label: string } {
   switch (alert) {
@@ -63,6 +69,7 @@ export default function MarkdownBlocks(props: {
   depth?: number;
   readOnly?: boolean;
   blockScopeKey?: string;
+  isTail?: boolean;
 }) {
   const depth = () => props.depth ?? 0;
   const scopedBlockKey = (idx: number) =>
@@ -71,6 +78,10 @@ export default function MarkdownBlocks(props: {
   const isDoc = () => props.density === "document";
   const markdownPortal = useMarkdownPortalMode();
   const isPortal = () => isAnyPortalMode() || markdownPortal();
+  const streaming = useMarkdownStreaming();
+  const isTailScope = () => props.isTail !== false;
+  const isLiveTailBlock = (idx: number) =>
+    streaming() && isTailScope() && idx === props.blocks.length - 1;
   const blockBirth = createRevealBirths();
   const headingSlugs = createMemo(
     () => computeHeadingSlugList(props.blocks),
@@ -81,6 +92,12 @@ export default function MarkdownBlocks(props: {
   );
 
   return (
+    <>
+    <Show when={streaming() && depth() === 0 && isTailScope() && props.blocks.length === 0}>
+      <p class="leading-[1.7]">
+        <StreamCursor />
+      </p>
+    </Show>
     <Index each={props.blocks}>
       {(block, blockIdx) => (
         <Switch>
@@ -171,6 +188,7 @@ export default function MarkdownBlocks(props: {
               ref={(el) => revealBlock(el, blockBirth(blockIdx))}
               lang={(block() as Extract<BlockToken, { type: "code" }>).lang}
               code={(block() as Extract<BlockToken, { type: "code" }>).code}
+              isLiveTail={isLiveTailBlock(blockIdx)}
             />
           </Match>
           <Match
@@ -194,6 +212,9 @@ export default function MarkdownBlocks(props: {
               <MarkdownInline
                 text={(block() as Extract<BlockToken, { type: "heading" }>).text || "\u00A0"}
               />
+              <Show when={isLiveTailBlock(blockIdx)}>
+                <StreamCursor />
+              </Show>
             </h1>
           </Match>
           <Match
@@ -217,6 +238,9 @@ export default function MarkdownBlocks(props: {
               <MarkdownInline
                 text={(block() as Extract<BlockToken, { type: "heading" }>).text || "\u00A0"}
               />
+              <Show when={isLiveTailBlock(blockIdx)}>
+                <StreamCursor />
+              </Show>
             </h2>
           </Match>
           <Match
@@ -238,6 +262,9 @@ export default function MarkdownBlocks(props: {
               <MarkdownInline
                 text={(block() as Extract<BlockToken, { type: "heading" }>).text || "\u00A0"}
               />
+              <Show when={isLiveTailBlock(blockIdx)}>
+                <StreamCursor />
+              </Show>
             </h3>
           </Match>
           <Match when={block().type === "heading"}>
@@ -254,6 +281,9 @@ export default function MarkdownBlocks(props: {
               <MarkdownInline
                 text={(block() as Extract<BlockToken, { type: "heading" }>).text || "\u00A0"}
               />
+              <Show when={isLiveTailBlock(blockIdx)}>
+                <StreamCursor />
+              </Show>
             </h4>
           </Match>
           <Match when={block().type === "list"}>
@@ -293,6 +323,9 @@ export default function MarkdownBlocks(props: {
                                 <MarkdownInline
                                   text={item().text || "\u00A0"}
                                 />
+                                <Show when={isLiveTailBlock(blockIdx) && itemIdx === listBlock().items.length - 1}>
+                                  <StreamCursor />
+                                </Show>
                               </div>
                             </div>
                           }
@@ -327,6 +360,9 @@ export default function MarkdownBlocks(props: {
                                   }`}
                                 >
                                   <MarkdownInline text={tm()[2]} />
+                                  <Show when={isLiveTailBlock(blockIdx) && itemIdx === listBlock().items.length - 1}>
+                                    <StreamCursor />
+                                  </Show>
                                 </div>
                               </div>
                             );
@@ -365,7 +401,14 @@ export default function MarkdownBlocks(props: {
                   </Show>
                   <Show
                     when={nested()}
-                    fallback={<MarkdownInline text={bq().text} />}
+                    fallback={
+                      <>
+                        <MarkdownInline text={bq().text} />
+                        <Show when={isLiveTailBlock(blockIdx)}>
+                          <StreamCursor />
+                        </Show>
+                      </>
+                    }
                   >
                     {(inner) => (
                       <div class={`flex flex-col ${compact() ? "gap-y-2" : "gap-y-3"}`}>
@@ -375,6 +418,7 @@ export default function MarkdownBlocks(props: {
                           depth={depth() + 1}
                           readOnly={props.readOnly}
                           blockScopeKey={scopedBlockKey(blockIdx)}
+                          isTail={isLiveTailBlock(blockIdx)}
                         />
                       </div>
                     )}
@@ -422,6 +466,7 @@ export default function MarkdownBlocks(props: {
                               depth={depth() + 1}
                               readOnly={props.readOnly}
                               blockScopeKey={scopedBlockKey(blockIdx)}
+                              isTail={isLiveTailBlock(blockIdx)}
                             />
                           </div>
                         )}
@@ -443,6 +488,7 @@ export default function MarkdownBlocks(props: {
                   aligns={tb().aligns}
                   rows={tb().rows}
                   tableBirth={tableAt()}
+                  isLiveTail={isLiveTailBlock(blockIdx)}
                 />
               );
             }}
@@ -507,6 +553,9 @@ export default function MarkdownBlocks(props: {
                       class="whitespace-pre-wrap break-words leading-[1.7]"
                     >
                       <MarkdownInline text={paraText()} />
+                      <Show when={isLiveTailBlock(blockIdx)}>
+                        <StreamCursor />
+                      </Show>
                     </p>
                   </Match>
                 </Switch>
@@ -516,5 +565,6 @@ export default function MarkdownBlocks(props: {
         </Switch>
       )}
     </Index>
+    </>
   );
 }

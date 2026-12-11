@@ -7,6 +7,7 @@ import TaskTimelineBar from "../components/timeline/TaskTimelineBar";
 import ContextProgressPill from "../components/timeline/ContextProgressPill";
 import { highlightCode } from "../components/timeline/syntax-highlight";
 import CodeBlockCard from "../components/timeline/CodeBlockCard";
+import ThoughtBox from "../components/timeline/ThoughtBox";
 import { expandInlineThinkingParts } from "../components/timeline/context-activity-parts";
 import { createContextContributors } from "../store/context-contributors";
 import { createTimelineActivity } from "../store/timeline-activity";
@@ -49,20 +50,26 @@ async function realTypeScriptStream(): Promise<string> {
       await wait(8);
     }
     const body = lines.join("\n");
+    // Real LLM streams emit the trailing newline before the closing ``` fence,
+    // which parseMarkdownBlocks drops once the closing fence arrives.
+    setContent(`\`\`\`typescript\n${body}\n`);
+    await wait(24);
     setContent(`\`\`\`typescript\n${body}\n\`\`\``);
     setStreaming(false);
     for (let i = 0; i < 300; i++) {
-      // Completed blocks longer than CODE_COLLAPSE_THRESHOLD_LINES auto-collapse once the stream pacer drains;
-      // expand it to verify full-body integrity and off-main-thread worker highlighting across all 450 lines.
-      if (host.querySelector('[data-code-collapsed="true"]')) {
-        host.querySelector<HTMLButtonElement>('[data-code-expand-btn="true"]')?.click();
-      }
       if (host.querySelector("code")?.textContent === body && host.querySelector("code span[style]")) break;
       await wait(10);
     }
     assertEqual(host.querySelector("code")?.textContent, body, "continuous code stream lost text");
+    assertEqual(
+      host.querySelector('[data-code-collapsed]')?.getAttribute("data-code-collapsed"),
+      "false",
+      "just-streamed long code block must stay expanded after streaming finishes"
+    );
+    assertTrue(Boolean(host.querySelector('[data-code-expand-btn="true"]')), "collapse button must still be available");
     assertTrue(Boolean(host.querySelector("code span[style]")), "real TypeScript must eventually be highlighted");
     assertEqual(mainCalls, 0, "chat streaming must not tokenize code on the UI thread");
+    assertEqual(host.querySelectorAll(".hoxi-stream-cursor").length, 0, "settled stream must remove cursor");
     longTasks.push(...observer.takeRecords());
     const longest = Math.max(0, ...longTasks.filter((entry) => entry.startTime >= started).map((entry) => entry.duration));
     return `real ${body.length}-character TS stream: ${mainCalls} main-thread tokenizations; longest task ${longest.toFixed(1)}ms; heartbeat delay ${maxBeatDelay.toFixed(1)}ms`;
@@ -241,6 +248,78 @@ async function highlightScopeSwitch(): Promise<string> {
   } finally { dispose(); host.remove(); setWorkspace("theme", "dark"); }
 }
 
+async function streamUxPolishRegression(): Promise<string> {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const [content, setContent] = createSignal("| Col A | Col B |\n|---");
+  const [streaming, setStreaming] = createSignal(true);
+  const disposeMd = render(() => <MarkdownView content={content()} streaming={streaming()} />, host);
+  try {
+    // 1. Leading buffered table shows live cursor instead of blank space.
+    await wait(20);
+    assertTrue(Boolean(host.querySelector(".hoxi-stream-cursor")), "held leading table should show streaming cursor");
+
+    // 2. Bold text streaming into nested inline code keeps its leading StreamRevealText node mounted.
+    setContent("**check ");
+    await wait(80);
+    const strongEl = host.querySelector("strong");
+    const firstTextSpan = strongEl?.firstChild;
+    assertTrue(Boolean(strongEl && firstTextSpan), "bold span mounted while streaming");
+    setContent("**check `foo.ts`** done");
+    await wait(280);
+    assertEqual(host.querySelector("strong")?.firstChild, firstTextSpan, "nested inline code inside bold must not remount leading text span");
+    assertTrue(Boolean(host.querySelector("strong code")), "nested inline code rendered inside bold");
+    assertTrue(Boolean(host.querySelector(".hoxi-stream-cursor")), "active stream keeps trailing cursor");
+
+    setStreaming(false);
+    await wait(280);
+    assertEqual(host.querySelectorAll(".hoxi-stream-cursor").length, 0, "cursor unmounts once settled");
+
+    // 3. Expanded ThoughtBox does not duplicate the streaming heading into the body before body text arrives.
+    const thoughtHost = document.createElement("div");
+    document.body.append(thoughtHost);
+    const [thoughtText, setThoughtText] = createSignal("**Analyzing");
+    const [thoughtEnd, setThoughtEnd] = createSignal<number | undefined>(undefined);
+    const disposeThought = render(
+      () => (
+        <ThoughtBox
+          part={{
+            id: "prt_thought_smooth",
+            sessionID: "",
+            messageID: "msg_1",
+            type: "reasoning",
+            text: thoughtText(),
+            time: { start: 1, end: thoughtEnd() },
+          }}
+          revealKey="open-once"
+        />
+      ),
+      thoughtHost
+    );
+    try {
+      await wait(40);
+      const bodyEl = thoughtHost.querySelector("[data-thought-box-body]");
+      assertTrue(Boolean(bodyEl), "ThoughtBox expanded");
+      assertEqual(bodyEl!.textContent?.trim() ?? "", "", "streaming heading must not duplicate into body");
+      assertTrue(Boolean(bodyEl!.querySelector(".hoxi-stream-cursor")), "empty streaming body shows cursor");
+
+      setThoughtText("**Analyzing**\nInspecting files");
+      await wait(300);
+      assertEqual(bodyEl!.textContent?.trim(), "Inspecting files", "body streams cleanly once line 2 arrives");
+      setThoughtEnd(200);
+      await wait(260);
+      assertEqual(bodyEl!.querySelectorAll(".hoxi-stream-cursor").length, 0, "settled ThoughtBox removes cursor");
+    } finally {
+      disposeThought();
+      thoughtHost.remove();
+    }
+    return "streaming cursor, bold->nested-code DOM stability, and ThoughtBox heading-to-body continuity verified";
+  } finally {
+    disposeMd();
+    host.remove();
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
-  return [await realTypeScriptStream(), timelineHistoryWork(), openContextStatsWork(), reactiveMetricCorrections(), await highlightScopeSwitch()];
+  return [await realTypeScriptStream(), await streamUxPolishRegression(), timelineHistoryWork(), openContextStatsWork(), reactiveMetricCorrections(), await highlightScopeSwitch()];
 }

@@ -379,7 +379,12 @@ export default function ThoughtBox(props: {
     if (!open()) return prev ?? "";
     const full = normalizeReasoningText(props.part.text ?? "");
     const parsed = reasoningHeading(full, streaming());
-    return parsed.body || full;
+    if (parsed.body) return parsed.body;
+    // While the opening heading line is still streaming in the header ticker,
+    // keep the body empty so transitioning to line 2 stays monotonic ("" -> body)
+    // instead of duplicating the heading and resetting MarkdownView's pacer.
+    if (streaming() && parsed.title) return "";
+    return full;
   }, "");
 
   const durationSec = () => {

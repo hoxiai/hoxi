@@ -1,11 +1,11 @@
 // web/src/components/timeline/markdown/reveal.ts
-import { advanceStreamingSlice, TABLE_SEPARATOR_RE } from "./stream";
+import { advanceStreamingSlice, isInsideOpenCodeFence, TABLE_SEPARATOR_RE } from "./stream";
 
 /**
  * Duration (ms) for each newly revealed inline text slice to softly fade from
- * faint (`opacity: 0.06`) to full body contrast (`opacity: 1`).
+ * soft contrast (`opacity: 0.16`) to full body contrast (`opacity: 1`).
  */
-export const REVEAL_CHUNK_MS = 320;
+export const REVEAL_CHUNK_MS = 200;
 
 /**
  * Duration (ms) for a newly mounted block or row (code card, blockquote, table row,
@@ -29,9 +29,11 @@ export function streamRenderIntervalMs(length: number): number {
 
 const DEFAULT_INTERVAL_MS = 96;
 const MIN_INTERVAL_MS = 16;
-// Gaps longer than this represent a pause (tool call, slow first token) rather
-// than steady token delivery rate, so they do not skew the interval EWMA.
-const MAX_INTERVAL_MS = 600;
+// Gaps beyond this represent a real pause (tool call, slow first token) rather
+// than chunk cadence; moderate gaps (e.g. 400–1200ms bursty CLI/proxy chunks)
+// still adapt the EWMA up to MAX_PACED_INTERVAL_MS so bursts drain smoothly.
+const MAX_INTERVAL_MS = 1200;
+const MAX_PACED_INTERVAL_MS = 380;
 const INTERVAL_EWMA_ALPHA = 0.3;
 // Drain slightly slower than the expected arrival interval so the next SSE chunk
 // usually lands before the buffer runs dry, keeping typing motion continuous.
@@ -39,7 +41,7 @@ const DRAIN_LEAD = 1.15;
 const MIN_DRAIN_RATIO = 0.35;
 const CATCHUP_CHARS = 180;
 const CATCHUP_RATIO_PER_FRAME = 0.14;
-const MIN_CHARS_PER_SECOND = 48;
+const MIN_CHARS_PER_SECOND = 56;
 const FRAME_MS = 1000 / 60;
 
 const TABLE_LINE_RE = /^\s*\|/;
@@ -54,6 +56,7 @@ const TABLE_LINE_RE = /^\s*\|/;
  */
 export function holdIncompleteTableRows(text: string): string {
   const partialStart = text.lastIndexOf("\n") + 1;
+  if (isInsideOpenCodeFence(text, partialStart)) return text;
   const partial = text.slice(partialStart);
   if (!/^\s*$/.test(partial) && !TABLE_LINE_RE.test(partial)) return text;
   // The complete lines just before the one being written, newest first.
@@ -133,7 +136,8 @@ export function createStreamPacer(initial = "", now = 0) {
       if (!next.startsWith(target)) return false;
       const gap = at - lastArrival;
       if (gap >= MIN_INTERVAL_MS && gap <= MAX_INTERVAL_MS) {
-        interval = interval * (1 - INTERVAL_EWMA_ALPHA) + gap * INTERVAL_EWMA_ALPHA;
+        const sample = Math.min(gap, MAX_PACED_INTERVAL_MS);
+        interval = interval * (1 - INTERVAL_EWMA_ALPHA) + sample * INTERVAL_EWMA_ALPHA;
       }
       lastArrival = at;
       target = next;

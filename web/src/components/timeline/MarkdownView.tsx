@@ -69,6 +69,7 @@ export default function MarkdownView(props: {
   const [revealActive, setRevealActive] = createSignal(replay);
   let rafId: number | undefined;
   let lastPublishedAt = clock();
+  let publishedLen = mounted.length;
 
   const cancelFrame = () => {
     if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
@@ -82,6 +83,7 @@ export default function MarkdownView(props: {
     const full = pacer.target;
     pacer.reset(full, clock());
     setRevealActive(streaming && canAnimate && !isDocumentHidden() && !prefersReducedMotion());
+    publishedLen = full.length;
     setDisplayed(full);
     lastPublishedAt = clock();
   };
@@ -92,10 +94,10 @@ export default function MarkdownView(props: {
       snapToTarget(Boolean(untrack(() => props.streaming)));
       return;
     }
-    const prev = pacer.shown;
     const next = pacer.step(ts);
-    if (next !== prev && (ts-lastPublishedAt >= streamRenderIntervalMs(pacer.target.length) || !pacer.pending)) {
+    if (next !== publishedLen && (ts - lastPublishedAt >= streamRenderIntervalMs(pacer.target.length) || !pacer.pending)) {
       lastPublishedAt = ts;
+      publishedLen = next;
       setRevealActive(true);
       setDisplayed(pacer.target.slice(0, next));
     }
@@ -133,11 +135,14 @@ export default function MarkdownView(props: {
       !prefersReducedMotion() &&
       (streaming || pacer.pending || untrack(revealActive));
 
+    const wasEmpty = pacer.shown === 0 && pacer.target.length === 0;
     if (!shouldPace || !pacer.push(next, at)) {
       cancelFrame();
       setRevealActive(false);
       pacer.reset(next, at);
+      publishedLen = next.length;
       setDisplayed(next);
+      lastPublishedAt = at;
       if (streaming && canAnimate && !isDocumentHidden() && !prefersReducedMotion()) {
         setRevealActive(true);
       }
@@ -145,11 +150,25 @@ export default function MarkdownView(props: {
     }
 
     if (streaming) setRevealActive(true);
+    // When a view mounted empty (e.g. expanded ThoughtBox awaiting body text),
+    // reveal the first visible slice synchronously on arrival to avoid an extra blank frame.
+    if (wasEmpty && next.length > 0 && pacer.pending) {
+      const firstSlice = initialRevealSlice(next);
+      if (firstSlice.length > 0 && firstSlice.length <= next.length) {
+        pacer.reset(firstSlice, at);
+        pacer.push(next, at);
+        publishedLen = firstSlice.length;
+        setDisplayed(firstSlice);
+        lastPublishedAt = at;
+      }
+    }
     if (pacer.pending) {
       ensureFrame();
     } else if (!streaming) {
       setRevealActive(false);
+      publishedLen = next.length;
       setDisplayed(next);
+      lastPublishedAt = at;
     }
   });
 
