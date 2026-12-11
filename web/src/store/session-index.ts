@@ -21,17 +21,40 @@ import {
   stripWorktreePath,
 } from "./workspace-folders";
 
+type SessionIndexListener = (sessionIDs: readonly string[]) => void;
+const sessionIndexListeners = new Set<SessionIndexListener>();
+
+export function registerSessionIndexListener(fn: SessionIndexListener): () => void {
+  sessionIndexListeners.add(fn);
+  return () => {
+    sessionIndexListeners.delete(fn);
+  };
+}
+
+function notifySessionIndexListeners(sessionIDs: readonly string[]): void {
+  if (sessionIDs.length === 0 || sessionIndexListeners.size === 0) return;
+  for (const listener of sessionIndexListeners) {
+    listener(sessionIDs);
+  }
+}
+
 function entryFrom(info: SessionInfo, previous?: SessionIndexEntry): SessionIndexEntry | null {
   const directory = (info.directory || "").trim() || previous?.directory;
   const projectID = (info.projectID || "").trim() || previous?.projectID;
   const parentID = info.parentID ?? previous?.parentID;
   const imported = previous?.imported || isImportedSessionTitle(info.title) ? true : undefined;
+  const archived =
+    info.time?.archived && info.time.archived > 0
+      ? true
+      : info.time
+        ? undefined
+        : previous?.archived;
   const surface = info.surface ?? previous?.surface;
   const managed = info.managed ?? previous?.managed;
   const runtime = info.runtime ?? previous?.runtime;
   const updated = info.time?.updated || info.time?.created || previous?.updated || 0;
-  if (!directory && !projectID && !parentID && !imported && !surface && managed === undefined && !runtime) return null;
-  return { directory: directory || undefined, projectID: projectID || undefined, parentID, imported, surface, managed, runtime, updated };
+  if (!directory && !projectID && !parentID && !imported && !archived && !surface && managed === undefined && !runtime) return null;
+  return { directory: directory || undefined, projectID: projectID || undefined, parentID, imported, archived, surface, managed, runtime, updated };
 }
 
 function indexSessionInternal(info: SessionInfo | undefined | null): boolean {
@@ -45,6 +68,7 @@ function indexSessionInternal(info: SessionInfo | undefined | null): boolean {
     prev.projectID === entry.projectID &&
     prev.parentID === entry.parentID &&
     prev.imported === entry.imported &&
+    prev.archived === entry.archived &&
     prev.surface === entry.surface &&
     prev.managed === entry.managed &&
     prev.runtime === entry.runtime &&
@@ -75,16 +99,20 @@ function indexSessionInternal(info: SessionInfo | undefined | null): boolean {
 
 /** Records metadata from a session list or stream event; never drops known fields. */
 export function indexSession(info: SessionInfo | undefined | null): void {
+  if (!info?.id) return;
   if (indexSessionInternal(info)) {
     bumpSessionSurfaceRevision();
   }
+  notifySessionIndexListeners([info.id]);
 }
 
 export function indexSessions(list: SessionInfo[] | undefined | null): void {
   if (!Array.isArray(list) || list.length === 0) return;
+  const ids: string[] = [];
   batch(() => {
     let anySurfaceChanged = false;
     for (const info of list) {
+      if (info?.id) ids.push(info.id);
       if (indexSessionInternal(info)) {
         anySurfaceChanged = true;
       }
@@ -93,6 +121,7 @@ export function indexSessions(list: SessionInfo[] | undefined | null): void {
       bumpSessionSurfaceRevision();
     }
   });
+  notifySessionIndexListeners(ids);
 }
 
 export function indexedSession(sessionID: string | null | undefined): SessionIndexEntry | undefined {

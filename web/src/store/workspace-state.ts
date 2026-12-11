@@ -287,6 +287,7 @@ export interface SessionIndexEntry {
   projectID?: string;
   parentID?: string;
   imported?: boolean;
+  archived?: boolean;
   surface?: SessionInfo["surface"];
   managed?: boolean;
   runtime?: SessionInfo["runtime"];

@@ -7,11 +7,13 @@ import { t } from "../../i18n";
 import {
   autoStartLiveTurnConvoyPlans, buildConvoyCompletionSummaryPrompt,
   buildConvoyConflictResolutionPrompt, cancelConvoyPlan, canDelegateSubagentsInSession,
-  clearBoundInlineConvoyPlan, clearInlineConvoyCreateError, clearInlineConvoyValidationError,
-  computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey, ensureFullSessionHistory,
-  errorMessageOf, fetchConvoyPlan, getBoundInlineConvoyPlanID, getCachedConvoyPlan,
-  getInlineConvoyCreateError, getInlineConvoyValidationError, getInlineSubtaskCardDraft,
-  getLegacyInlineConvoyPlanID, hasOlderSessionHistory, isConvoyPlanSettled, isConvoyPlanTerminal,
+  clearBoundInlineConvoyPlan, clearBoundInlineConvoyPlanIfMatches, clearInlineConvoyCreateError,
+  clearInlineConvoyValidationError, computeLegacySubtaskPlanCardKey, computeSubtaskPlanCardKey,
+  dismissSessionSpawnedConvoyPlan, ensureFullSessionHistory, errorMessageOf,
+  evictCachedConvoyPlan, fetchConvoyPlan, findUnresolvedInlineDraftParseError,
+  getBoundInlineConvoyPlanID, getCachedConvoyPlan, getInlineConvoyCreateError,
+  getInlineConvoyValidationError, getInlineSubtaskCardDraft, getLegacyInlineConvoyPlanID,
+  hasOlderSessionHistory, httpErrorStatus, isConvoyPlanSettled, isConvoyPlanTerminal,
   isInlineConvoyCreating, isLiveAssistantTurnCompletedNormally, isLiveAssistantTurnInProgress,
   isSubtaskRowExpanded, listSessionDelegatableSubagents, mergeConvoyPlan,
   migrateLegacyInlineConvoyPlan, parseSubtaskPlanBlock, partitionConvoyTasksForMonitor,
@@ -100,7 +102,7 @@ export default function InlineSubtaskPlanCard(props: {
     const key = cardKey();
     const storedValidation = key ? getInlineConvoyValidationError(key) : null;
     if (storedValidation) return formatConvoyBuildSpecsError(storedValidation);
-    const parseErr = !draft()?.tasksEdited ? parsed()?.validationError : undefined;
+    const parseErr = findUnresolvedInlineDraftParseError(draft(), parsed());
     if (parseErr) return formatConvoyBuildSpecsError(parseErr);
     return createError() || restoreError();
   });
@@ -259,7 +261,20 @@ export default function InlineSubtaskPlanCard(props: {
           setPlanForKey(key, next);
           recordSessionConvoyPlan(ownerSessionID, next);
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (httpErrorStatus(err) !== 404) return;
+          if (disposed || untrack(cardKey) !== key || untrack(() => plan()?.id) !== activeID) return;
+          evictCachedConvoyPlan(activeID);
+          if (ownerSessionID) dismissSessionSpawnedConvoyPlan(ownerSessionID, activeID);
+          clearBoundInlineConvoyPlanIfMatches(key, activeID);
+          batch(() => {
+            setBoundPlanEntry((prev) =>
+              prev && prev.cardKey === key && prev.plan.id === activeID ? null : prev
+            );
+            setRestoreState("unbound");
+            setRestoreError(null);
+          });
+        });
     }, 1500);
     onCleanup(() => {
       disposed = true;
@@ -317,7 +332,13 @@ export default function InlineSubtaskPlanCard(props: {
     updateDraft((prev) => ({
       ...prev,
       tasksEdited: true,
-      tasks: prev.tasks.map((item, i) => (i === index ? { ...item, ...patch } : item)),
+      tasks: prev.tasks.map((item, i) => {
+        if (i !== index) return item;
+        const next: EditableSubtask = { ...item, ...patch };
+        if ("depends" in patch) next.dependsInvalid = false;
+        if ("id" in patch) next.duplicateRawID = undefined;
+        return next;
+      }),
     }));
   };
 

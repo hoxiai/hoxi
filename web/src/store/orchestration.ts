@@ -29,8 +29,9 @@ import {
   type SubtaskSpawnScope,
 } from "./orchestration-scope";
 import { isOrchestratorModel, peekOrchestratorConcreteModel } from "./orchestrator-mode";
-import { sessionDirectory } from "./session-query";
-import { workspace } from "./workspace-state";
+import { findCachedSessionByID } from "./session-index";
+import { isSessionDeleted, sessionDirectory } from "./session-query";
+import { workspace, type SelectedModel } from "./workspace-state";
 
 export type {
   ConvoyDraftRequest,
@@ -48,6 +49,8 @@ export interface ParsedSubtaskPlan {
   tasks: ConvoyTaskSpec[];
   autoStart?: boolean;
   validationError?: ConvoyTaskSpecsValidationError;
+  invalidDependencyTaskIndices?: number[];
+  duplicateRawIDByIndex?: Record<number, string>;
 }
 
 export type SubtasksCommand =
@@ -117,8 +120,9 @@ export function handleOrchestrationUpdatedEvent(payload?: {
     orchestrationRefreshTimers.delete(id);
     void apiFetchConvoyPlan(id)
       .then((plan) => {
-        cacheConvoyPlan(plan);
         const owner = (plan.parentSessionID || payload?.parentSessionID || "").trim();
+        if (owner && isSessionDeleted(owner)) return;
+        cacheConvoyPlan(plan);
         if (owner) recordSessionConvoyPlan(owner, plan);
       })
       .catch(() => {});
@@ -127,8 +131,9 @@ export function handleOrchestrationUpdatedEvent(payload?: {
 }
 
 export function recordSessionConvoyPlan(sessionID: string | null | undefined, plan: ConvoyPlan): void {
-  cacheConvoyPlan(plan);
   const sid = (sessionID || plan.parentSessionID || "").trim();
+  if (sid && isSessionDeleted(sid)) return;
+  cacheConvoyPlan(plan);
   if (!sid) return;
   setSpawnedPlansBySession((prev) => {
     const existing = prev[sid] ?? [];
@@ -138,6 +143,17 @@ export function recordSessionConvoyPlan(sessionID: string | null | undefined, pl
         ? existing.map((item, i) => (i === idx ? plan : item))
         : [plan, ...existing].slice(0, 12);
     return { ...prev, [sid]: nextList };
+  });
+}
+
+export function forgetSessionConvoyPlans(sessionID?: string | null): void {
+  const sid = (sessionID || "").trim();
+  if (!sid) return;
+  setSpawnedPlansBySession((prev) => {
+    if (!(sid in prev)) return prev;
+    const next = { ...prev };
+    delete next[sid];
+    return next;
   });
 }
 
@@ -244,7 +260,9 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const rawDeps: string[] = [];
     let invalidDeps = false;
     const preserveInvalidDep = (val: unknown) => {
-      if (typeof val === "number" || typeof val === "boolean") {
+      if (val === null) {
+        rawDeps.push("null");
+      } else if (typeof val === "number" || typeof val === "boolean") {
         rawDeps.push(String(val));
       } else if (val && typeof val === "object") {
         try {
@@ -325,10 +343,14 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
   const idMap = new Map<string, string>();
   let duplicateError: ConvoyTaskSpecsValidationError | null = null;
   let invalidDepsError: ConvoyTaskSpecsValidationError | null = null;
-  for (const t of normalizedTasks) {
+  const invalidDependencyTaskIndices: number[] = [];
+  const duplicateRawIDByIndex: Record<number, string> = {};
+  for (let i = 0; i < normalizedTasks.length; i++) {
+    const t = normalizedTasks[i];
     if ((idCounts.get(t.id) ?? 0) > 1) {
       if (!duplicateError) duplicateError = { error: "duplicate-task-id", taskID: t.id };
     } else if (t.rawID && (rawIDCounts.get(t.rawID) ?? 0) > 1) {
+      duplicateRawIDByIndex[i] = t.rawID;
       if (!duplicateError) duplicateError = { error: "duplicate-task-id", taskID: t.rawID };
     } else {
       idMap.set(t.id, t.id);
@@ -336,8 +358,11 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
         idMap.set(t.rawID, t.id);
       }
     }
-    if (t.invalidDeps && !invalidDepsError) {
-      invalidDepsError = { error: "invalid-dependencies", taskID: t.id };
+    if (t.invalidDeps) {
+      invalidDependencyTaskIndices.push(i);
+      if (!invalidDepsError) {
+        invalidDepsError = { error: "invalid-dependencies", taskID: t.id };
+      }
     }
   }
 
@@ -377,18 +402,48 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     tasks,
     ...(autoStart ? { autoStart: true } : {}),
     ...(validationError ? { validationError } : {}),
+    ...(invalidDependencyTaskIndices.length > 0 ? { invalidDependencyTaskIndices } : {}),
+    ...(Object.keys(duplicateRawIDByIndex).length > 0 ? { duplicateRawIDByIndex } : {}),
   };
+}
+
+function resolveExplicitSessionModel(sid: string): SelectedModel | null {
+  const configured = workspace.aiBySession[sid]?.model;
+  if (configured) return configured;
+
+  const turns = workspace.messagesBySession[sid];
+  if (turns && turns.length > 0) {
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const info = turns[i]?.info;
+      const providerID = (info?.providerID || "").trim();
+      const modelID = (info?.modelID || "").trim();
+      if (providerID || modelID) return { providerID, modelID };
+    }
+  }
+
+  const cached = findCachedSessionByID(sid);
+  const cachedProvider = (cached?.providerID || "").trim();
+  const cachedModel = (cached?.modelID || "").trim();
+  if (cachedProvider || cachedModel) {
+    return { providerID: cachedProvider, modelID: cachedModel };
+  }
+  return null;
 }
 
 export function resolveConvoyModelForSession(sessionID?: string | null): {
   providerID?: string;
   model?: string;
 } {
-  const sid = (sessionID || workspace.activeSessionID || "").trim();
-  const raw =
-    (sid && workspace.aiBySession[sid]?.model) ||
-    workspace.selectedModel ||
-    workspace.defaultAI.model;
+  const explicitSid = (sessionID || "").trim();
+  const activeSid = (workspace.activeSessionID || "").trim();
+  const sid = explicitSid || activeSid;
+  // Never borrow the foreground session's selectedModel for a background session
+  // whose own model isn't cached yet; omitting providerID/model lets the backend
+  // inherit the parent session's persisted model configuration cleanly.
+  const raw = explicitSid
+    ? resolveExplicitSessionModel(explicitSid) ||
+      (explicitSid === activeSid ? workspace.defaultAI.model : null)
+    : workspace.selectedModel || workspace.defaultAI.model;
   if (!raw) return {};
   const resolved = isOrchestratorModel(raw)
     ? peekOrchestratorConcreteModel(sid || null)
@@ -565,9 +620,11 @@ export function draftConvoyPlan(request: ConvoyDraftRequest): Promise<ConvoyPlan
 
 export async function createConvoyPlan(request: ConvoyPlanRequest): Promise<ConvoyPlan> {
   const created = await apiCreateConvoyPlan(request);
+  const owner = (request.parentSessionID || created.parentSessionID || "").trim();
+  if (owner && isSessionDeleted(owner)) return created;
   cacheConvoyPlan(created);
-  if (request.parentSessionID) {
-    recordSessionConvoyPlan(request.parentSessionID, created);
+  if (owner) {
+    recordSessionConvoyPlan(owner, created);
   }
   return created;
 }

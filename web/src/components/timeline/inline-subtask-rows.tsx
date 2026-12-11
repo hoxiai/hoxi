@@ -30,6 +30,7 @@ import {
   type ConvoyPlanCounts,
   type ConvoyTaskState,
   type ConvoyTaskStatus,
+  type EditableConvoyTaskInput,
   type SubagentEntry,
 } from "../../store/workspace";
 import { DelegatedAgentBadge } from "./DelegatedAgentBadge";
@@ -59,17 +60,7 @@ export function formatConvoyBuildSpecsError(
   }
 }
 
-export type EditableSubtask = {
-  id: string;
-  title: string;
-  prompt: string;
-  agent: string;
-  depends: string;
-  directory: string;
-  targetPaths: string[];
-  targetPathsInput?: string;
-  targetPathsDirty?: boolean;
-};
+export type EditableSubtask = EditableConvoyTaskInput;
 
 export function ConvoyTaskScopeInputs(props: {
   directory: string;

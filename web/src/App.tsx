@@ -13,7 +13,8 @@ import {
   applyStreamFrameBatch,
   autoStartLiveTurnConvoyPlans,
   bootstrapProjectSessions,
-  resolveInlineConvoyDirectory,
+  clearSessionLiveStreamedMessages,
+  revokePausedInlineConvoyAutoStart,
   desktopAuth,
   drainNextQueuedPrompt,
   ensureOfficialProviderConnected,
@@ -357,19 +358,16 @@ function DesktopApp() {
               break;
             case "session.updated":
             case "session.created": {
-              const updID = evt.properties.info?.id;
-              const hadConfirmedDir = updID ? Boolean(resolveInlineConvoyDirectory(updID)) : false;
-              indexSessionFromEvent(evt.properties.info, directory);
-              replaceSessionFromEvent(evt.properties.info, directory);
-              if (updID && !hadConfirmedDir && resolveInlineConvoyDirectory(updID)) {
-                autoStartLiveTurnConvoyPlans(updID);
+              const info = evt.properties.info;
+              const updID = info?.id;
+              const isArchived = Boolean(info?.time?.archived && info.time.archived > 0);
+              if (updID && isArchived) {
+                revokePausedInlineConvoyAutoStart(updID);
+                clearSessionLiveStreamedMessages(updID);
               }
-              if (
-                updID &&
-                evt.properties.info.time?.archived &&
-                evt.properties.info.time.archived > 0 &&
-                updID !== workspace.activeSessionID
-              ) {
+              indexSessionFromEvent(info, directory);
+              replaceSessionFromEvent(info, directory);
+              if (updID && isArchived && updID !== workspace.activeSessionID) {
                 evictSessionTranscriptsNow([updID]);
               }
               break;

@@ -4,7 +4,10 @@ import type { SessionInfo } from "../services/sse-types";
 import { hoxiAPI } from "../services/api";
 import { persistSessionAI } from "./session-ai";
 import { forgetSessionHistory } from "./session-history";
-import { forgetSessionInlineConvoyState } from "./orchestration-inline";
+import {
+  forgetSessionInlineConvoyState,
+  revokePausedInlineConvoyAutoStart,
+} from "./orchestration-inline";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import { ARCHIVED_SESSIONS_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
 import {
@@ -20,6 +23,7 @@ import {
   hydratedSessionIDs,
 } from "./session-transcripts";
 import {
+  clearSessionLiveStreamedMessages,
   isManagedSession,
   isSessionBusy,
   markSessionDeleted,
@@ -148,9 +152,13 @@ export async function archiveSession(sessionID: string, directory?: string): Pro
   }
 
   const now = Date.now();
+  revokePausedInlineConvoyAutoStart(sessionID);
+  clearSessionLiveStreamedMessages(sessionID);
   setWorkspace(
     produce((state) => {
       state.awaitingReplyBySession[sessionID] = false;
+      const idxEntry = state.sessionIndex[sessionID];
+      if (idxEntry) idxEntry.archived = true;
       const target = state.sessions.find((s) => s.id === sessionID);
       if (target) {
         target.awaitingReply = undefined;
@@ -191,6 +199,8 @@ export async function unarchiveSession(sessionID: string, directory?: string): P
 
   setWorkspace(
     produce((state) => {
+      const idxEntry = state.sessionIndex[sessionID];
+      if (idxEntry?.archived) delete idxEntry.archived;
       const target = state.sessions.find((s) => s.id === sessionID);
       if (target?.time) {
         delete target.time.archived;

@@ -10,6 +10,7 @@ import {
   createConvoyPlan,
   evictCachedConvoyPlan,
   fetchConvoyPlan,
+  forgetSessionConvoyPlans,
   getCachedConvoyPlan,
   isSubtaskPlanCodeBlockLang,
   mayContainSubtaskPlanCodeBlock,
@@ -22,6 +23,7 @@ import {
   forgetSessionInlineConvoyDrafts,
   isInlineSubtaskCardEditing,
   prepareInlineConvoyPlanRequest,
+  requiresManualConfirmForInlineCard,
   setInlineConvoyValidationError,
 } from "./orchestration-inline-draft";
 import {
@@ -33,13 +35,16 @@ import {
   type SubtaskPlanComparable,
 } from "./orchestration-scope";
 import { hasOlderSessionHistory } from "./session-history";
-import { indexedSession } from "./session-index";
+import { indexedSession, registerSessionIndexListener } from "./session-index";
 import {
+  clearSessionLiveStreamedMessages,
   consumeLiveStreamedAssistantMessage,
   isLiveAssistantTurnCompletedNormally,
   isLiveAssistantTurnSettledAbnormally,
   isLiveStreamedAssistantMessage,
   isSessionBusy,
+  isSessionDeleted,
+  isSessionIDArchived,
   listLiveStreamedAssistantMessageIDs,
   sessionDirectory,
 } from "./session-query";
@@ -91,9 +96,11 @@ const [inlineConvoyByKey, setInlineConvoyByKey] = createSignal<Record<string, st
 );
 const mountedInlineCardsByLegacyKey = new Map<string, Map<string, ParsedSubtaskPlan>>();
 const autoStartedInlineKeys = new Set<string>();
+const pausedAutoStartSessions = new Set<string>();
 
 interface InFlightInlineCreate {
   token: number;
+  parentSessionID?: string;
   promise: Promise<ConvoyPlan>;
 }
 
@@ -170,12 +177,37 @@ export function rememberAutoStartedInlineKey(key: string): void {
   }
 }
 
+function markPausedAutoStartSession(sid: string): void {
+  pausedAutoStartSessions.delete(sid);
+  pausedAutoStartSessions.add(sid);
+  while (pausedAutoStartSessions.size > MAX_TRACKED_INLINE_KEYS) {
+    const oldest = pausedAutoStartSessions.values().next().value;
+    if (oldest === undefined) break;
+    pausedAutoStartSessions.delete(oldest);
+  }
+}
+
+export function revokePausedInlineConvoyAutoStart(sessionID?: string | null): void {
+  const sid = (sessionID || "").trim();
+  if (!sid) return;
+  pausedAutoStartSessions.delete(sid);
+}
+
 export function forgetSessionInlineConvoyState(sessionID?: string | null): void {
   const sid = (sessionID || "").trim();
   if (!sid) return;
+  pausedAutoStartSessions.delete(sid);
   forgetSessionInlineConvoyDrafts(sid);
+  forgetSessionConvoyPlans(sid);
   const prefix = `${sid}::`;
   let createChanged = false;
+  for (const [key, entry] of Array.from(inFlightInlineCreates.entries())) {
+    if (key.startsWith(prefix) || entry.parentSessionID === sid) {
+      bumpInlineBindingToken(key);
+      inFlightInlineCreates.delete(key);
+      createChanged = true;
+    }
+  }
   for (const key of Array.from(autoStartedInlineKeys)) {
     if (key.startsWith(prefix)) {
       autoStartedInlineKeys.delete(key);
@@ -187,6 +219,21 @@ export function forgetSessionInlineConvoyState(sessionID?: string | null): void 
       createChanged = true;
     }
   }
+  setInlineConvoyByKey((prev) => {
+    let changed = false;
+    const next: Record<string, string> = {};
+    for (const [k, v] of Object.entries(prev)) {
+      if (k.startsWith(prefix)) {
+        changed = true;
+        bumpInlineBindingToken(k);
+        continue;
+      }
+      next[k] = v;
+    }
+    if (!changed) return prev;
+    saveStoredInlineConvoyMap(next);
+    return next;
+  });
   if (createChanged) setInlineCreateRev((v) => v + 1);
 }
 
@@ -361,6 +408,10 @@ export function startInlineConvoyPlan(
   request: ConvoyPlanRequest
 ): Promise<ConvoyPlan> {
   const cleanKey = cardKey.trim();
+  const parentSid = (request.parentSessionID || "").trim();
+  if (parentSid && isSessionDeleted(parentSid)) {
+    return Promise.reject(new Error("Session has been deleted"));
+  }
   if (cleanKey) {
     const existing = inFlightInlineCreates.get(cleanKey);
     if (existing) return existing.promise;
@@ -377,7 +428,8 @@ export function startInlineConvoyPlan(
   }
   const promise = createConvoyPlan(request)
     .then((created) => {
-      if (cleanKey) {
+      const parentGone = Boolean(parentSid && isSessionDeleted(parentSid));
+      if (cleanKey && !parentGone) {
         const currentToken = latestInlineBindingTokenByKey.get(cleanKey);
         const currentInFlight = inFlightInlineCreates.get(cleanKey);
         const stillCurrent =
@@ -388,13 +440,14 @@ export function startInlineConvoyPlan(
           writeBoundInlineConvoyPlan(cleanKey, created.id);
         }
       }
-      if (request.parentSessionID) {
-        recordSessionConvoyPlan(request.parentSessionID, created);
+      if (parentSid && !parentGone) {
+        recordSessionConvoyPlan(parentSid, created);
       }
       return created;
     })
     .catch((err) => {
-      if (cleanKey && latestInlineBindingTokenByKey.get(cleanKey) === token) {
+      const parentGone = Boolean(parentSid && isSessionDeleted(parentSid));
+      if (cleanKey && !parentGone && latestInlineBindingTokenByKey.get(cleanKey) === token) {
         setBoundedMapEntry(
           inlineCreateErrorByKey,
           cleanKey,
@@ -412,7 +465,11 @@ export function startInlineConvoyPlan(
     });
 
   if (cleanKey) {
-    inFlightInlineCreates.set(cleanKey, { token, promise });
+    inFlightInlineCreates.set(cleanKey, {
+      token,
+      ...(parentSid ? { parentSessionID: parentSid } : {}),
+      promise,
+    });
     setInlineCreateRev((v) => v + 1);
   }
   return promise;
@@ -556,7 +613,13 @@ export function autoStartLiveTurnConvoyPlans(
   options?: { messageID?: string | null }
 ): void {
   const sid = (sessionID || "").trim();
-  if (!sid || isAnyPortalMode() || isSessionBusy(sid) || workspace.interruptedBySession[sid]) {
+  if (!sid) return;
+  if (isSessionDeleted(sid) || isSessionIDArchived(sid)) {
+    pausedAutoStartSessions.delete(sid);
+    clearSessionLiveStreamedMessages(sid);
+    return;
+  }
+  if (isAnyPortalMode() || isSessionBusy(sid) || workspace.interruptedBySession[sid]) {
     return;
   }
   if (resolveParentSessionID(sid)) return;
@@ -566,11 +629,15 @@ export function autoStartLiveTurnConvoyPlans(
       ? [targetMsgID]
       : []
     : listLiveStreamedAssistantMessageIDs(sid);
-  if (liveMsgIDs.length === 0) return;
+  if (liveMsgIDs.length === 0) {
+    pausedAutoStartSessions.delete(sid);
+    return;
+  }
 
   const dir = resolveInlineConvoyDirectory(sid);
   const turns = workspace.messagesBySession[sid] ?? [];
   const extractor = markdownBlockExtractor;
+  let pausedAny = false;
 
   for (const msgID of liveMsgIDs) {
     if (!isLiveAssistantTurnCompletedNormally(sid, msgID)) {
@@ -582,6 +649,7 @@ export function autoStartLiveTurnConvoyPlans(
     if (!dir || !extractor) {
       // Directory ownership is not yet confirmed (or markdown extractor not yet registered):
       // pause creation rather than guessing the foreground project's rootDir.
+      if (!dir) pausedAny = true;
       continue;
     }
     consumeLiveStreamedAssistantMessage(sid, msgID);
@@ -601,6 +669,7 @@ export function autoStartLiveTurnConvoyPlans(
         if (
           !key ||
           isInlineSubtaskCardEditing(key) ||
+          requiresManualConfirmForInlineCard(key, sid) ||
           getBoundInlineConvoyPlanID(key) ||
           hasLegacyInlineConvoyBinding(legacy) ||
           hasAutoStartedInlineKey(key) ||
@@ -624,4 +693,26 @@ export function autoStartLiveTurnConvoyPlans(
       }
     }
   }
+
+  if (pausedAny) {
+    markPausedAutoStartSession(sid);
+  } else if (!targetMsgID || listLiveStreamedAssistantMessageIDs(sid).length === 0) {
+    pausedAutoStartSessions.delete(sid);
+  }
 }
+
+registerSessionIndexListener((sessionIDs) => {
+  for (const rawID of sessionIDs) {
+    const sid = (rawID || "").trim();
+    if (!sid) continue;
+    if (isSessionIDArchived(sid) || isSessionDeleted(sid)) {
+      pausedAutoStartSessions.delete(sid);
+      clearSessionLiveStreamedMessages(sid);
+      continue;
+    }
+    if (!pausedAutoStartSessions.has(sid)) continue;
+    if (!resolveInlineConvoyDirectory(sid)) continue;
+    pausedAutoStartSessions.delete(sid);
+    autoStartLiveTurnConvoyPlans(sid);
+  }
+});

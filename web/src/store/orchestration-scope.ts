@@ -323,6 +323,8 @@ export interface EditableConvoyTaskInput extends EditableTargetPathsState {
   prompt: string;
   agent: string;
   depends: string;
+  dependsInvalid?: boolean;
+  duplicateRawID?: string;
   directory: string;
 }
 
@@ -405,9 +407,21 @@ export function buildConvoyTaskSpecs(
 ): BuildConvoyTaskSpecsResult {
   if (items.length === 0) return { error: "empty" };
   const allowAgent = options?.allowAgent !== false;
+  const dupRawCounts = new Map<string, number>();
+  for (const item of items) {
+    if (item.duplicateRawID) {
+      dupRawCounts.set(item.duplicateRawID, (dupRawCounts.get(item.duplicateRawID) ?? 0) + 1);
+    }
+  }
   const specs: ConvoyTaskSpec[] = [];
   for (const item of items) {
     const id = item.id.trim();
+    if (item.duplicateRawID && (dupRawCounts.get(item.duplicateRawID) ?? 0) > 1) {
+      return { error: "duplicate-task-id", taskID: item.duplicateRawID };
+    }
+    if (item.dependsInvalid) {
+      return { error: "invalid-dependencies", taskID: id || item.id };
+    }
     const prompt = item.prompt.trim();
     const taskTitle = item.title.replace(/\s+/g, " ").trim();
     const taskAgent = allowAgent ? item.agent.trim().replace(/^@+/, "") : "";
