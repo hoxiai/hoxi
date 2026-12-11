@@ -57,6 +57,7 @@ type gatewayNativeAgent struct {
 	directoryConfig func(string) map[string]any
 	sessionMCP      func(sessionID, directory string) map[string]any
 	hostInvoke      agent.HostInvokeHook
+	lspEnabled      func() bool
 	skillCatalog    func(ctx context.Context, sessionID, worktreeDir string) string
 
 	revMu     sync.Mutex
@@ -415,6 +416,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 		ModelID:            req.ModelID,
 		Effort:             req.Effort,
 		FastMode:           req.FastMode,
+		CodeIndexLSP:       g.lspEnabled != nil && g.lspEnabled(),
 		Orchestrator:       orchCfg,
 		GoalActive:         req.GoalActive,
 		System:             sysPrompt,

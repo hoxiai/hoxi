@@ -42,6 +42,7 @@ type RunOptions struct {
 	TaskTimeout        time.Duration
 	Verbose            bool
 	Smoke              bool
+	EnableLSP          bool
 	StreamClient       llm.StreamClient
 	LogWriter          io.Writer
 }
@@ -135,7 +136,7 @@ func runSingleTask(ctx context.Context, task Task, opts RunOptions) TaskResult {
 	runnerSvc := runner.NewService(workDir, nil, nil, filepath.Join(indexDir, "sessions.json"))
 	defer runnerSvc.CloseAll()
 	var lspMgr *lsp.Manager
-	if !opts.Smoke {
+	if opts.EnableLSP && !opts.Smoke {
 		lspMgr = lsp.NewManager()
 		defer lspMgr.Close()
 		runnerSvc.SetLSPDiagnosticsFunc(lspMgr.DiagnoseFile)

@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,8 +12,91 @@ import (
 	"testing"
 
 	"github.com/hoxiai/hoxi-agent/agent"
+	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/lsp"
+	"github.com/hoxiai/hoxi/internal/runner"
 )
+
+type captureSchemaStreamClient struct {
+	lastBody []byte
+}
+
+func (c *captureSchemaStreamClient) ResolveStreamTarget(providerID, modelID string) llm.StreamTarget {
+	return llm.StreamTarget{
+		ProviderID:   providerID,
+		ModelID:      modelID,
+		BaseURL:      "https://api.anthropic.com/v1",
+		Protocol:     llm.ProtocolAnthropic,
+		ContextLimit: 200_000,
+		OutputLimit:  8_192,
+		HasEndpoint:  true,
+	}
+}
+
+func (c *captureSchemaStreamClient) OpenStream(_ context.Context, req llm.StreamHTTPRequest) (*http.Response, error) {
+	c.lastBody = append([]byte(nil), req.Body...)
+	sse := strings.Join([]string{
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"OK"}}`,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}`,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+	}, "\n") + "\n\n"
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(sse))}, nil
+}
+
+func (c *captureSchemaStreamClient) ReportStreamOutcome(string, string, int64, error) {}
+
+func TestNativeGatewayCodeIndexSchemaReflectsLSPAvailability(t *testing.T) {
+	ws := t.TempDir()
+	checkHasHover := func(lspEnabled bool) bool {
+		t.Helper()
+		stream := &captureSchemaStreamClient{}
+		na := newGatewayNativeAgent(stream, nil, nil, nil, nil, nil)
+		na.lspEnabled = func() bool { return lspEnabled }
+		err := na.RunTurn(context.Background(), runner.NativeTurnRequest{
+			SessionID:   "ses_gw_lsp_schema",
+			WorktreeDir: ws,
+			Mode:        "build",
+			ProviderID:  "anthropic",
+			ModelID:     "claude-sonnet-4-6",
+			UserPrompt:  "Check code index schema",
+		})
+		if err != nil {
+			t.Fatalf("RunTurn(lspEnabled=%v) failed: %v", lspEnabled, err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(stream.lastBody, &payload); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		tools, _ := payload["tools"].([]any)
+		for _, raw := range tools {
+			tm, _ := raw.(map[string]any)
+			if tm["name"] != "hoxi_code_index" {
+				continue
+			}
+			schema, _ := tm["input_schema"].(map[string]any)
+			props, _ := schema["properties"].(map[string]any)
+			actions, _ := props["action"].(map[string]any)["enum"].([]any)
+			for _, a := range actions {
+				if a == "hover" {
+					return true
+				}
+			}
+			return false
+		}
+		t.Fatal("hoxi_code_index tool missing from gateway payload")
+		return false
+	}
+
+	if checkHasHover(false) {
+		t.Fatal("expected hoxi_code_index to omit LSP actions when gateway lspMgr is disabled")
+	}
+	if !checkHasHover(true) {
+		t.Fatal("expected hoxi_code_index to include LSP actions when gateway lspMgr is enabled")
+	}
+}
 
 func TestNativeHostDoesNotEnablePersistentLSP(t *testing.T) {
 	ws := t.TempDir()

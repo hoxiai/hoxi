@@ -29,6 +29,7 @@ func main() {
 	outFlag := flag.String("out", "", "optional path to write structured JSON report")
 	compareFlag := flag.String("compare", "", "optional path to a baseline JSON report for delta comparison")
 	smokeFlag := flag.Bool("smoke", false, "run offline deterministic smoke check through the real engine, diagnostics, and go test")
+	lspFlag := flag.Bool("lsp", false, "enable persistent LSP diagnostics during live evals (disabled by default to match production)")
 	verboseFlag := flag.Bool("verbose", false, "log each tool call as tasks execute")
 	flag.Parse()
 
@@ -57,6 +58,7 @@ func main() {
 		TaskTimeout:        *timeoutFlag,
 		Verbose:            *verboseFlag,
 		Smoke:              *smokeFlag,
+		EnableLSP:          *lspFlag,
 		LogWriter:          os.Stderr,
 	}
 

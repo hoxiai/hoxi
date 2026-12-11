@@ -259,6 +259,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	nativeEngine.repoMap = buildNativeRepoMapHook(g.codeIndex)
 	nativeEngine.codeIndexDirty = g.codeIndex.MarkDirty
 	nativeEngine.onFilesEdited = g.notifyNativeLSPFilesEdited
+	nativeEngine.lspEnabled = func() bool { return g.getLSPManager() != nil }
 	nativeEngine.directoryConfig = providers.LoadNativeConfigDoc
 	nativeEngine.sessionMCP = g.extensionSessionMCPServers
 	runnerSvc.SetNativeEngine(nativeEngine)
