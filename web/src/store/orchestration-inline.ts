@@ -1,39 +1,48 @@
 // web/src/store/orchestration-inline.ts
-// Inline subtask plan card bindings, per-card single-flight creation,
-// legacy recovery, and turn-end auto-start orchestration.
+// Inline subtask plan card bindings, single-flight creation, legacy recovery,
+// confirmed session directory lookup, and unified turn-end auto-start orchestration.
 import { createSignal } from "solid-js";
 import { errorMessageOf, httpErrorStatus } from "../services/http";
 import type { ConvoyPlan, ConvoyPlanRequest } from "../services/orchestration-api";
+import { extractVisibleAssistantText } from "./assistant-text";
 import { isAnyPortalMode } from "./intake-portal";
 import {
   createConvoyPlan,
+  evictCachedConvoyPlan,
   fetchConvoyPlan,
   getCachedConvoyPlan,
   isSubtaskPlanCodeBlockLang,
+  mayContainSubtaskPlanCodeBlock,
   parseSubtaskPlanBlock,
   recordSessionConvoyPlan,
-  resolveConvoyModelForSession,
   type ParsedSubtaskPlan,
 } from "./orchestration";
+import {
+  clearInlineConvoyValidationError,
+  forgetSessionInlineConvoyDrafts,
+  isInlineSubtaskCardEditing,
+  prepareInlineConvoyPlanRequest,
+  setInlineConvoyValidationError,
+} from "./orchestration-inline-draft";
 import {
   computeLegacySubtaskPlanCardKey,
   computeSubtaskPlanCardKey,
   doesConvoyPlanMatchSubtaskPlan,
   hasContradictingExplicitSubtaskScope,
   normalizeComparablePlansForRecovery,
-  validateConvoyTaskSpecs,
   type SubtaskPlanComparable,
 } from "./orchestration-scope";
 import { hasOlderSessionHistory } from "./session-history";
+import { indexedSession } from "./session-index";
 import {
   consumeLiveStreamedAssistantMessage,
   isLiveAssistantTurnCompletedNormally,
   isLiveAssistantTurnSettledAbnormally,
+  isLiveStreamedAssistantMessage,
   isSessionBusy,
   listLiveStreamedAssistantMessageIDs,
   sessionDirectory,
 } from "./session-query";
-import { canDelegateSubagentsInSession } from "./subagent-config";
 import { resolveParentSessionID } from "./subagent-sessions";
 import { readStorageRecord, workspace, writeStorageJSON } from "./workspace-state";
 
@@ -81,7 +90,6 @@ const [inlineConvoyByKey, setInlineConvoyByKey] = createSignal<Record<string, st
   loadStoredInlineConvoyMap()
 );
 const mountedInlineCardsByLegacyKey = new Map<string, Map<string, ParsedSubtaskPlan>>();
-const editingInlineCardKeys = new Set<string>();
 const autoStartedInlineKeys = new Set<string>();
 
 interface InFlightInlineCreate {
@@ -113,6 +121,38 @@ function bumpInlineBindingToken(cardKey: string): number {
   return next;
 }
 
+function hasConfirmedSessionOwnership(sid: string): boolean {
+  if (workspace.worktreeBySession[sid]?.directory) return true;
+  if (workspace.sessions.some((s) => s.id === sid)) return true;
+  const indexed = indexedSession(sid);
+  if (indexed?.directory) return true;
+  const parentID = indexed?.parentID;
+  if (parentID) {
+    if (workspace.worktreeBySession[parentID]?.directory) return true;
+    if (indexedSession(parentID)?.directory) return true;
+    if (workspace.sessions.find((s) => s.id === parentID)?.directory) return true;
+  }
+  const activeProjectID = (workspace.activeProjectID || "").trim();
+  if (indexed?.projectID && activeProjectID && indexed.projectID === activeProjectID) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves the workspace directory for an inline convoy plan without ever
+ * falling back to the foreground project's rootDir when a session belongs to
+ * another project or its directory ownership has not yet been confirmed.
+ */
+export function resolveInlineConvoyDirectory(sessionID?: string | null): string {
+  const sid = (sessionID || "").trim();
+  if (!sid) return (workspace.rootDir || "").trim();
+  const dir = (sessionDirectory(sid) || "").trim();
+  if (!dir) return "";
+  if (sid === workspace.activeSessionID) return dir;
+  return hasConfirmedSessionOwnership(sid) ? dir : "";
+}
+
 export function hasAutoStartedInlineKey(key: string): boolean {
   const clean = key.trim();
   return Boolean(clean && autoStartedInlineKeys.has(clean));
@@ -130,14 +170,24 @@ export function rememberAutoStartedInlineKey(key: string): void {
   }
 }
 
-export function setInlineSubtaskCardEditing(cardKey: string, editing: boolean): void {
-  const clean = cardKey.trim();
-  if (!clean) return;
-  if (editing) {
-    editingInlineCardKeys.add(clean);
-  } else {
-    editingInlineCardKeys.delete(clean);
+export function forgetSessionInlineConvoyState(sessionID?: string | null): void {
+  const sid = (sessionID || "").trim();
+  if (!sid) return;
+  forgetSessionInlineConvoyDrafts(sid);
+  const prefix = `${sid}::`;
+  let createChanged = false;
+  for (const key of Array.from(autoStartedInlineKeys)) {
+    if (key.startsWith(prefix)) {
+      autoStartedInlineKeys.delete(key);
+    }
   }
+  for (const key of Array.from(inlineCreateErrorByKey.keys())) {
+    if (key.startsWith(prefix)) {
+      inlineCreateErrorByKey.delete(key);
+      createChanged = true;
+    }
+  }
+  if (createChanged) setInlineCreateRev((v) => v + 1);
 }
 
 export function isInlineConvoyCreating(cardKey: string): boolean {
@@ -236,7 +286,6 @@ export function retainMountedInlineSubtaskCard(
   }
   group.set(cleanCard, plan);
   return () => {
-    editingInlineCardKeys.delete(cleanCard);
     const active = mountedInlineCardsByLegacyKey.get(cleanLegacy);
     if (!active) return;
     active.delete(cleanCard);
@@ -276,6 +325,30 @@ export function clearBoundInlineConvoyPlan(cardKey: string): void {
     return next;
   });
   setInlineCreateRev((v) => v + 1);
+}
+
+export function clearBoundInlineConvoyPlanIfMatches(
+  cardKey: string,
+  expectedPlanID: string
+): boolean {
+  const cleanKey = cardKey.trim();
+  const cleanExpected = expectedPlanID.trim();
+  if (!cleanKey || !cleanExpected) return false;
+  let cleared = false;
+  setInlineConvoyByKey((prev) => {
+    if (prev[cleanKey] !== cleanExpected) return prev;
+    const next = { ...prev };
+    delete next[cleanKey];
+    saveStoredInlineConvoyMap(next);
+    cleared = true;
+    return next;
+  });
+  if (cleared) {
+    bumpInlineBindingToken(cleanKey);
+    inlineCreateErrorByKey.delete(cleanKey);
+    setInlineCreateRev((v) => v + 1);
+  }
+  return cleared;
 }
 
 /**
@@ -346,17 +419,19 @@ export function startInlineConvoyPlan(
 }
 
 function extractSubtaskPlansFromMarkdown(text: string): ParsedSubtaskPlan[] {
-  if (
-    !text ||
-    (!text.includes("hoxi-subtasks") &&
-      !text.includes("hoxi-convoy") &&
-      !text.includes("subtasks-plan"))
-  ) {
-    return [];
+  const visible = extractVisibleAssistantText(text);
+  if (!mayContainSubtaskPlanCodeBlock(visible)) return [];
+  if (markdownBlockExtractor) {
+    const out: ParsedSubtaskPlan[] = [];
+    for (const block of markdownBlockExtractor(visible, "")) {
+      const parsed = parseSubtaskPlanBlock(block.code);
+      if (parsed) out.push(parsed);
+    }
+    return out;
   }
   const out: ParsedSubtaskPlan[] = [];
   const fenceRe = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
-  for (const match of text.matchAll(fenceRe)) {
+  for (const match of visible.matchAll(fenceRe)) {
     const lang = (match[2] || "").trim().split(/\s+/)[0];
     if (!isSubtaskPlanCodeBlockLang(lang)) continue;
     const parsed = parseSubtaskPlanBlock(match[3] || "");
@@ -391,7 +466,11 @@ export async function restoreInlineConvoyPlan(
     try {
       return { plan: await fetchConvoyPlan(exactID) };
     } catch (err) {
-      if (httpErrorStatus(err) === 404) return null;
+      if (httpErrorStatus(err) === 404) {
+        evictCachedConvoyPlan(exactID);
+        clearBoundInlineConvoyPlanIfMatches(cardKey, exactID);
+        return null;
+      }
       throw err;
     }
   }
@@ -406,7 +485,11 @@ export async function restoreInlineConvoyPlan(
   try {
     loaded = await fetchConvoyPlan(legacyID);
   } catch (err) {
-    if (httpErrorStatus(err) === 404) return null;
+    if (httpErrorStatus(err) === 404) {
+      evictCachedConvoyPlan(legacyID);
+      clearBoundInlineConvoyPlanIfMatches(legacyKey, legacyID);
+      return null;
+    }
     throw err;
   }
   if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
@@ -421,7 +504,7 @@ export async function restoreInlineConvoyPlan(
   const mountedLegacyMatches = Array.from(
     mountedInlineCardsByLegacyKey.get(legacyKey.trim())?.values() ?? []
   );
-  const planDir = loaded.directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "";
+  const planDir = loaded.directory || resolveInlineConvoyDirectory(sid);
   const allComparable: SubtaskPlanComparable[] = [
     loaded,
     parsed,
@@ -462,23 +545,31 @@ export async function restoreInlineConvoyPlan(
 }
 
 /**
- * Evaluates live-streamed assistant turns right when their session settles to idle.
- * Normal terminal completions launch valid autoStart plans once and retire the turn's
- * live-streamed flag; abnormal completions or superseded turns retire without launching.
+ * Single decision entry for turn-end inline convoy autoStart (used both by
+ * background idle handlers and by mounted cards witnessing turn completion).
+ * Reads only visible assistant body text (stripping leading `<think>` blocks),
+ * honors per-card saved edits and autoReport preferences, pauses when directory
+ * ownership is unconfirmed, and skips drafts currently open for editing.
  */
-export function autoStartLiveTurnConvoyPlans(sessionID?: string | null): void {
+export function autoStartLiveTurnConvoyPlans(
+  sessionID?: string | null,
+  options?: { messageID?: string | null }
+): void {
   const sid = (sessionID || "").trim();
   if (!sid || isAnyPortalMode() || isSessionBusy(sid) || workspace.interruptedBySession[sid]) {
     return;
   }
   if (resolveParentSessionID(sid)) return;
-  const liveMsgIDs = listLiveStreamedAssistantMessageIDs(sid);
+  const targetMsgID = (options?.messageID || "").trim();
+  const liveMsgIDs = targetMsgID
+    ? isLiveStreamedAssistantMessage(sid, targetMsgID)
+      ? [targetMsgID]
+      : []
+    : listLiveStreamedAssistantMessageIDs(sid);
   if (liveMsgIDs.length === 0) return;
 
-  const dir = ((sid ? sessionDirectory(sid) : "") || workspace.rootDir || "").trim();
+  const dir = resolveInlineConvoyDirectory(sid);
   const turns = workspace.messagesBySession[sid] ?? [];
-  const allowAgent = canDelegateSubagentsInSession(sid);
-  const selectedModel = resolveConvoyModelForSession(sid);
   const extractor = markdownBlockExtractor;
 
   for (const msgID of liveMsgIDs) {
@@ -488,34 +579,28 @@ export function autoStartLiveTurnConvoyPlans(sessionID?: string | null): void {
       }
       continue;
     }
+    if (!dir || !extractor) {
+      // Directory ownership is not yet confirmed (or markdown extractor not yet registered):
+      // pause creation rather than guessing the foreground project's rootDir.
+      continue;
+    }
     consumeLiveStreamedAssistantMessage(sid, msgID);
-    if (!dir || !extractor) continue;
     const turn = turns.find((item) => item.info.id === msgID);
     if (!turn || turn.info.role !== "assistant") continue;
     for (const part of turn.parts) {
       if (part.type !== "text" || !part.text) continue;
-      if (
-        !part.text.includes("hoxi-subtasks") &&
-        !part.text.includes("hoxi-convoy") &&
-        !part.text.includes("subtasks-plan")
-      ) {
-        continue;
-      }
+      const visibleText = extractVisibleAssistantText(part.text);
+      if (!mayContainSubtaskPlanCodeBlock(visibleText)) continue;
       const baseScope = part.messageID ? `${part.messageID}:${part.id}` : part.id;
-      const blocks = extractor(part.text, baseScope);
+      const blocks = extractor(visibleText, baseScope);
       for (const block of blocks) {
         const parsed = parseSubtaskPlanBlock(block.code);
-        if (!parsed?.autoStart || parsed.validationError || parsed.tasks.length === 0) continue;
-        const specs = parsed.tasks.map((task) => {
-          const { agent, ...rest } = task;
-          return allowAgent && agent ? { ...rest, agent } : rest;
-        });
-        if (validateConvoyTaskSpecs(specs)) continue;
+        if (!parsed?.autoStart) continue;
         const key = computeSubtaskPlanCardKey(parsed, sid, block.blockScopeKey);
         const legacy = computeLegacySubtaskPlanCardKey(parsed, sid);
         if (
           !key ||
-          editingInlineCardKeys.has(key) ||
+          isInlineSubtaskCardEditing(key) ||
           getBoundInlineConvoyPlanID(key) ||
           hasLegacyInlineConvoyBinding(legacy) ||
           hasAutoStartedInlineKey(key) ||
@@ -523,18 +608,19 @@ export function autoStartLiveTurnConvoyPlans(sessionID?: string | null): void {
         ) {
           continue;
         }
-        rememberAutoStartedInlineKey(key);
-        void startInlineConvoyPlan(key, {
+        const prepared = prepareInlineConvoyPlanRequest({
+          parsed,
+          cardKey: key,
+          sessionID: sid,
           directory: dir,
-          parentSessionID: sid,
-          autoFinalize: true,
-          autoMerge: true,
-          ...(parsed.title ? { title: parsed.title } : {}),
-          mode: "build",
-          ...selectedModel,
-          concurrency: parsed.concurrency,
-          tasks: specs,
-        }).catch(() => {});
+        });
+        if ("error" in prepared) {
+          setInlineConvoyValidationError(key, prepared.error);
+          continue;
+        }
+        clearInlineConvoyValidationError(key);
+        rememberAutoStartedInlineKey(key);
+        void startInlineConvoyPlan(key, prepared.request).catch(() => {});
       }
     }
   }

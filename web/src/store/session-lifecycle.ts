@@ -4,6 +4,7 @@ import type { SessionInfo } from "../services/sse-types";
 import { hoxiAPI } from "../services/api";
 import { persistSessionAI } from "./session-ai";
 import { forgetSessionHistory } from "./session-history";
+import { forgetSessionInlineConvoyState } from "./orchestration-inline";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import { ARCHIVED_SESSIONS_KEY, setWorkspace, workspace, writeStorageJSON } from "./workspace-state";
 import {
@@ -219,6 +220,7 @@ export function removeSessionsFromStore(sessionIDs: string[]): SessionInfo | und
     cancelScheduledWorktreeStatus(id);
     hydratedSessionIDs.delete(id);
     forgetSessionHistory(id);
+    forgetSessionInlineConvoyState(id);
     forgetSessionTaskControl(id);
     markSessionDeleted(id);
   }

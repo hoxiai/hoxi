@@ -1,28 +1,37 @@
 // web/src/__tests__/orchestration-scope.test.ts
 import {
   applyStreamFrameBatch,
+  autoStartLiveTurnConvoyPlans,
   bindInlineConvoyPlan,
   buildConvoyTaskSpecs,
   clearBoundInlineConvoyPlan,
   clearSessionInterrupted,
   clearSessionLiveStreamedMessages,
   doesConvoyPlanMatchSubtaskPlan,
+  extractVisibleAssistantText,
   getBoundInlineConvoyPlanID,
   hasContradictingExplicitSubtaskScope,
   httpErrorStatus,
+  indexSession,
   isInlineConvoyCreating,
   isLiveAssistantTurnCompletedNormally,
   isLiveAssistantTurnInProgress,
   isLiveAssistantTurnSettledAbnormally,
   isLiveStreamedAssistantMessage,
+  isSubtaskPlanCodeBlockLang,
   markLiveStreamedAssistantMessage,
   markSessionInterrupted,
+  mayContainSubtaskPlanCodeBlock,
   normalizeComparablePlansForRecovery,
   normalizeScopePathForCompare,
   parseSubtaskPlanBlock,
+  registerSubtaskMarkdownBlockExtractor,
+  resolveInlineConvoyDirectory,
+  restoreInlineConvoyPlan,
   setWorkspace,
   startInlineConvoyPlan,
   upsertMessagePart,
+  workspace,
 } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -505,6 +514,172 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       assertEqual(isInlineConvoyCreating(key), false, "creating flag clears once settled");
     } finally {
       clearBoundInlineConvoyPlan(key);
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("pauses background autoStart when directory ownership is unconfirmed and matches uppercase plan tags", async () => {
+    const origFetch = globalThis.fetch;
+    const prevRoot = workspace.rootDir;
+    const prevProjectID = workspace.activeProjectID;
+    const prevActiveSid = workspace.activeSessionID;
+    const prevSessions = workspace.sessions;
+    const sidA = "ses_fg_proj_a";
+    const sidB = "ses_bg_proj_b";
+    const sidUnknown = "ses_bg_unindexed";
+    const created: Array<Record<string, unknown>> = [];
+
+    assertTrue(isSubtaskPlanCodeBlockLang("HOXI-SUBTASKS"), "uppercase HOXI-SUBTASKS lang recognized");
+    assertTrue(mayContainSubtaskPlanCodeBlock("```HOXI-SUBTASKS\n{}\n```"), "uppercase HOXI-SUBTASKS prefilter matches");
+    assertTrue(mayContainSubtaskPlanCodeBlock("```Hoxi-Convoy\n{}\n```"), "mixed-case Hoxi-Convoy prefilter matches");
+    assertTrue(mayContainSubtaskPlanCodeBlock("```SUBTASKS-PLAN\n{}\n```"), "uppercase SUBTASKS-PLAN prefilter matches");
+    assertEqual(
+      extractVisibleAssistantText("<think>\n```hoxi-subtasks\n{}\n```\n</think>\nVisible reply"),
+      "Visible reply",
+      "leading think block is stripped before visible-text scanning"
+    );
+
+    registerSubtaskMarkdownBlockExtractor((text, baseScope) => {
+      const visible = extractVisibleAssistantText(text);
+      const out: Array<{ code: string; blockScopeKey: string }> = [];
+      const re = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
+      let idx = 0;
+      for (const m of visible.matchAll(re)) {
+        const lang = (m[2] || "").trim().split(/\s+/)[0];
+        if (isSubtaskPlanCodeBlockLang(lang)) {
+          out.push({ code: m[3] || "", blockScopeKey: `${baseScope}:b${idx}` });
+        }
+        idx++;
+      }
+      return out;
+    });
+
+    globalThis.fetch = (async (_input, init) => {
+      const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+      created.push(body);
+      return Response.json({
+        id: `plan_dir_${created.length}`,
+        parentSessionID: body.parentSessionID,
+        title: String(body.title || "Convoy"),
+        directory: String(body.directory || ""),
+        concurrency: 1,
+        status: "running",
+        createdAt: 1,
+        updatedAt: 1,
+        tasks: [],
+      });
+    }) as typeof fetch;
+
+    try {
+      setWorkspace({
+        rootDir: "/proj-a",
+        activeProjectID: "proj_a",
+        activeSessionID: sidA,
+        sessions: [{ id: sidA, title: "A", directory: "/proj-a", projectID: "proj_a", time: { created: 1, updated: 1 } }],
+      });
+      setWorkspace("sessionIndex", sidB, { projectID: "proj_b", managed: true, updated: 1 });
+      assertEqual(resolveInlineConvoyDirectory(sidA), "/proj-a", "active project A session resolves to /proj-a");
+      assertEqual(resolveInlineConvoyDirectory(sidB), "", "background project B session without directory returns empty");
+      assertEqual(resolveInlineConvoyDirectory(sidUnknown), "", "unindexed background session never falls back to /proj-a");
+
+      const upperPlan = JSON.stringify({
+        title: "Uppercase BG Plan",
+        autoStart: true,
+        concurrency: 1,
+        tasks: [{ id: "t1", prompt: "Run in project B" }],
+      });
+      setWorkspace("messagesBySession", sidB, [
+        {
+          info: { id: "msg_b1", sessionID: sidB, role: "assistant", finish: "stop", time: { created: 10, completed: 20 } },
+          parts: [
+            {
+              id: "prt_b1",
+              sessionID: sidB,
+              messageID: "msg_b1",
+              type: "text",
+              text: "```HOXI-SUBTASKS\n" + upperPlan + "\n```",
+            },
+          ],
+        },
+      ]);
+      markLiveStreamedAssistantMessage(sidB, "msg_b1");
+      setWorkspace("statusBySession", sidB, { type: "idle" });
+
+      autoStartLiveTurnConvoyPlans(sidB);
+      assertEqual(created.length, 0, "unconfirmed directory pauses autoStart without falling back to /proj-a");
+      assertEqual(isLiveStreamedAssistantMessage(sidB, "msg_b1"), true, "paused live turn remains pending for confirmed directory");
+
+      indexSession({ id: sidB, title: "B", directory: "/proj-b", projectID: "proj_b", time: { created: 1, updated: 2 } });
+      assertEqual(resolveInlineConvoyDirectory(sidB), "/proj-b", "confirmed directory resolves to /proj-b");
+      autoStartLiveTurnConvoyPlans(sidB);
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      assertEqual(created.length, 1, "confirmed directory resumes autoStart for uppercase HOXI-SUBTASKS block");
+      assertEqual(created[0].directory, "/proj-b", "create request targets project B directory");
+      assertEqual(created[0].parentSessionID, sidB, "create request targets background session B");
+    } finally {
+      clearSessionLiveStreamedMessages(sidB);
+      setWorkspace({
+        rootDir: prevRoot,
+        activeProjectID: prevProjectID,
+        activeSessionID: prevActiveSid,
+        sessions: prevSessions,
+      });
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("clears stale exact binding on HTTP 404 only when unchanged, while keeping bindings on 503", async () => {
+    const origFetch = globalThis.fetch;
+    const key404 = "ses_404::msg_404:prt_404:b0::Test::t1::hash404";
+    const keyRace = "ses_404::msg_race:prt_race:b0::Test::t1::hashrace";
+    const key503 = "ses_404::msg_503:prt_503:b0::Test::t1::hash503";
+    const parsed = parseSubtaskPlanBlock(
+      JSON.stringify({ title: "Test", concurrency: 1, tasks: [{ id: "t1", prompt: "Run" }] })
+    )!;
+    let resolveRace!: (res: Response) => void;
+    globalThis.fetch = (async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("plan_gone_404")) {
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      }
+      if (url.includes("plan_race_404")) {
+        return new Promise<Response>((resolve) => {
+          resolveRace = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+    }) as typeof fetch;
+
+    try {
+      bindInlineConvoyPlan(key404, "plan_gone_404");
+      const res404 = await restoreInlineConvoyPlan(parsed, "ses_404", key404, "legacy_404");
+      assertEqual(res404, null, "404 returns null");
+      assertEqual(getBoundInlineConvoyPlanID(key404), undefined, "404 clears stale unchanged binding");
+
+      bindInlineConvoyPlan(keyRace, "plan_race_404");
+      const racePromise = restoreInlineConvoyPlan(parsed, "ses_404", keyRace, "legacy_race");
+      bindInlineConvoyPlan(keyRace, "plan_newer_binding");
+      resolveRace(new Response(JSON.stringify({ error: "not found" }), { status: 404 }));
+      await racePromise;
+      assertEqual(
+        getBoundInlineConvoyPlanID(keyRace),
+        "plan_newer_binding",
+        "stale 404 must not clear a newer binding"
+      );
+
+      bindInlineConvoyPlan(key503, "plan_temp_503");
+      let caught = 0;
+      try {
+        await restoreInlineConvoyPlan(parsed, "ses_404", key503, "legacy_503");
+      } catch (err) {
+        caught = httpErrorStatus(err) ?? 0;
+      }
+      assertEqual(caught, 503, "503 rethrows for retry UI");
+      assertEqual(getBoundInlineConvoyPlanID(key503), "plan_temp_503", "503 preserves existing binding");
+    } finally {
+      clearBoundInlineConvoyPlan(key404);
+      clearBoundInlineConvoyPlan(keyRace);
+      clearBoundInlineConvoyPlan(key503);
       globalThis.fetch = origFetch;
     }
   });

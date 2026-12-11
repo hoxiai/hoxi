@@ -10,6 +10,7 @@ import {
 import { t } from "../../i18n";
 import { Icon } from "../icons";
 import {
+  extractVisibleAssistantText,
   isAnyPortalMode,
   isChartCodeBlockLang,
   isMermaidCodeBlockLang,
@@ -17,6 +18,7 @@ import {
   isRichMetricsCodeBlockLang,
   isSubtaskPlanCodeBlockLang,
   isSvgCodeBlockLang,
+  mayContainSubtaskPlanCodeBlock,
   registerSubtaskMarkdownBlockExtractor,
   type ExtractedScopedSubtaskBlock,
 } from "../../store/workspace";
@@ -63,9 +65,10 @@ export function extractScopedSubtaskBlocksFromMarkdown(
   text: string,
   baseScopeKey: string
 ): ExtractedScopedSubtaskBlock[] {
-  if (!text) return [];
+  const visible = extractVisibleAssistantText(text);
+  if (!visible || !mayContainSubtaskPlanCodeBlock(visible)) return [];
   const out: ExtractedScopedSubtaskBlock[] = [];
-  collectScopedSubtaskBlocks(parseMarkdownBlocks(text), baseScopeKey, 0, out);
+  collectScopedSubtaskBlocks(parseMarkdownBlocks(visible), baseScopeKey, 0, out);
   return out;
 }
 

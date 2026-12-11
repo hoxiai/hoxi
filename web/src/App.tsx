@@ -13,6 +13,7 @@ import {
   applyStreamFrameBatch,
   autoStartLiveTurnConvoyPlans,
   bootstrapProjectSessions,
+  resolveInlineConvoyDirectory,
   desktopAuth,
   drainNextQueuedPrompt,
   ensureOfficialProviderConnected,
@@ -355,18 +356,24 @@ function DesktopApp() {
               setSessionPendingSteer(evt.properties.sessionID, evt.properties.messageIDs);
               break;
             case "session.updated":
-            case "session.created":
+            case "session.created": {
+              const updID = evt.properties.info?.id;
+              const hadConfirmedDir = updID ? Boolean(resolveInlineConvoyDirectory(updID)) : false;
               indexSessionFromEvent(evt.properties.info, directory);
               replaceSessionFromEvent(evt.properties.info, directory);
+              if (updID && !hadConfirmedDir && resolveInlineConvoyDirectory(updID)) {
+                autoStartLiveTurnConvoyPlans(updID);
+              }
               if (
-                evt.properties.info?.id &&
+                updID &&
                 evt.properties.info.time?.archived &&
                 evt.properties.info.time.archived > 0 &&
-                evt.properties.info.id !== workspace.activeSessionID
+                updID !== workspace.activeSessionID
               ) {
-                evictSessionTranscriptsNow([evt.properties.info.id]);
+                evictSessionTranscriptsNow([updID]);
               }
               break;
+            }
             case "session.deleted": {
               const delID = evt.properties.sessionID || evt.properties.info?.id;
               if (delID) {

@@ -84,6 +84,17 @@ export function getCachedConvoyPlan(planID: string | null | undefined): ConvoyPl
   return convoyPlansByID()[id];
 }
 
+export function evictCachedConvoyPlan(planID: string | null | undefined): void {
+  const id = (planID || "").trim();
+  if (!id) return;
+  setConvoyPlansByID((prev) => {
+    if (!(id in prev)) return prev;
+    const next = { ...prev };
+    delete next[id];
+    return next;
+  });
+}
+
 export function isConvoyPlanSettled(
   plan: Pick<ConvoyPlan, "status" | "finalizeStatus">
 ): boolean {
@@ -149,9 +160,17 @@ export function dismissSessionSpawnedConvoyPlan(
   });
 }
 
+const SUBTASK_PLAN_CODE_BLOCK_LANGS = ["hoxi-subtasks", "hoxi-convoy", "subtasks-plan"] as const;
+const SUBTASK_PLAN_CODE_BLOCK_LANG_SET = new Set<string>(SUBTASK_PLAN_CODE_BLOCK_LANGS);
+
 export function isSubtaskPlanCodeBlockLang(lang?: string): boolean {
-  const clean = (lang || "").trim().toLowerCase();
-  return clean === "hoxi-subtasks" || clean === "hoxi-convoy" || clean === "subtasks-plan";
+  return SUBTASK_PLAN_CODE_BLOCK_LANG_SET.has((lang || "").trim().toLowerCase());
+}
+
+export function mayContainSubtaskPlanCodeBlock(text?: string | null): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return SUBTASK_PLAN_CODE_BLOCK_LANGS.some((lang) => lower.includes(lang));
 }
 
 function sanitizeSubtaskID(value: string): string {

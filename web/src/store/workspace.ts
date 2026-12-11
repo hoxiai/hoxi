@@ -3,6 +3,7 @@
 // domain module owns its own actions; this file only re-exports them so that
 // components can import everything from "store/workspace".
 export * from "./workspace-state";
+export * from "./assistant-text";
 export * from "./layout";
 export * from "./inspector";
 export * from "./session-query";
@@ -80,6 +81,7 @@ export * from "./session-history";
 export * from "./orchestration";
 export * from "./orchestration-display";
 export * from "./orchestration-inline";
+export * from "./orchestration-inline-draft";
 export * from "./orchestration-scope";
 export * from "./task-progress";
 export * from "./task-overview";
