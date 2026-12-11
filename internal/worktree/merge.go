@@ -455,10 +455,8 @@ func planWorktreePatchPaths(dstRoot, srcDir, baseRef string) (touched []string, 
 				return nil, nil, idxErr
 			}
 			if stageEntry == "" {
-				if _, statErr := os.Lstat(filepath.Join(dstRoot, filepath.FromSlash(relPath))); os.IsNotExist(statErr) {
-					skippedSubmodules = append(skippedSubmodules, relPath)
-					continue
-				}
+				skippedSubmodules = append(skippedSubmodules, relPath)
+				continue
 			}
 		}
 		touched = append(touched, relPath)

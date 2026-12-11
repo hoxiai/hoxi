@@ -233,4 +233,10 @@ func TestDraftPreservesValidTargetPathsAndDropsEscapingPaths(t *testing.T) {
 		draft.Tasks[0].TargetPaths[1] != "docs/guide.md" {
 		t.Fatalf("task targetPaths = %v", draft.Tasks[0].TargetPaths)
 	}
+	prompt := draftPrompt("Update nested repo", "en-US", 4)
+	for _, want := range []string{`"directory":""`, `"targetPaths":[]`, "nested repository"} {
+		if !bytes.Contains([]byte(prompt), []byte(want)) {
+			t.Fatalf("draftPrompt missing unified scope guidance %q", want)
+		}
+	}
 }

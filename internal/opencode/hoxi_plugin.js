@@ -37,8 +37,9 @@ export const HOXI_FALLBACK_GUIDANCE =
   "Handle normal requests directly in the main turn without emitting a hoxi-subtasks block. " +
   "ONLY when the user explicitly asks to spawn/start a background subtask and continue chatting in the main thread, or explicitly asks to split work into isolated parallel coding subtasks, " +
   "do NOT call the synchronous task tool (which blocks the turn); instead output a fenced hoxi-subtasks JSON block " +
-  '(`{"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","title":"short scannable label","prompt":"self-contained instructions and verification","dependsOn":[]}]}`) ' +
-  'and end your turn immediately so Hoxi launches the subtask(s) asynchronously in the background (set "autoStart":true only when the user explicitly asks to start immediately).';
+  '(`{"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","title":"short scannable label","prompt":"self-contained instructions and verification","directory":"","targetPaths":[],"dependsOn":[]}]}`) ' +
+  'and end your turn immediately so Hoxi launches the subtask(s) asynchronously in the background (set "autoStart":true only when the user explicitly asks to start immediately). ' +
+  'When a task modifies a nested Git repository or specific files/directories, set optional "directory" and/or "targetPaths" (relative to the workspace root) to the paths it edits; omit paths only read or mentioned in documentation.';
 
 function createGoalReportTool() {
   return tool({

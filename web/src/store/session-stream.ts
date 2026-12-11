@@ -16,6 +16,7 @@ import { markSessionDiffStale, scheduleRefreshWorktreeStatus } from "./session-d
 import { findMessageIndex, findPartIndex, upsertTurnInfo, upsertTurnPart } from "./message-lookup";
 import { touchSessionTranscript } from "./session-transcripts";
 import { notifyComputerActivity } from "./computer";
+import { markLiveStreamedAssistantMessage } from "./session-query";
 
 function isMutatingTool(toolName?: string): boolean {
   const t = (toolName || "").toLowerCase();
@@ -152,12 +153,16 @@ function isAssistantOutputPart(
 }
 
 export function upsertMessageInfo(info: MessageInfo) {
+  if (info.role === "assistant" && !info.time?.completed) {
+    markLiveStreamedAssistantMessage(info.sessionID, info.id);
+  }
   recordAssistantTurnUpdated(info);
   setWorkspace(produce((state) => mutateUpsertInfo(state, info)));
 }
 
 export function upsertMessagePart(part: MessagePart) {
   if (isAssistantOutputPart(part)) {
+    markLiveStreamedAssistantMessage(part.sessionID, part.messageID);
     recordFirstToken(part.sessionID);
     clearSessionRetrying(part.sessionID);
   }
@@ -199,6 +204,7 @@ export function applyPartDeltaBatch(
 ) {
   for (const b of batches) {
     if (!isUserTurnMessage(b.sessionID, b.messageID)) {
+      markLiveStreamedAssistantMessage(b.sessionID, b.messageID);
       recordFirstToken(b.sessionID);
       clearSessionRetrying(b.sessionID);
     }
@@ -228,12 +234,16 @@ function appendPartDelta(part: MessagePart | undefined, field: string, delta: st
 
 export function applyStreamFrameBatch(batch: StreamFrameBatch) {
   for (const info of batch.infos) {
+    if (info.role === "assistant" && !info.time?.completed) {
+      markLiveStreamedAssistantMessage(info.sessionID, info.id);
+    }
     recordAssistantTurnUpdated(info);
   }
 
   let shouldRefreshActiveWorktree = false;
   for (const part of batch.parts) {
     if (isAssistantOutputPart(part, batch.infos)) {
+      markLiveStreamedAssistantMessage(part.sessionID, part.messageID);
       recordFirstToken(part.sessionID);
       clearSessionRetrying(part.sessionID);
     }
@@ -275,6 +285,7 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
 
   for (const d of batch.deltas) {
     if (!isUserTurnMessage(d.sessionID, d.messageID, batch.infos)) {
+      markLiveStreamedAssistantMessage(d.sessionID, d.messageID);
       recordFirstToken(d.sessionID);
       clearSessionRetrying(d.sessionID);
     }

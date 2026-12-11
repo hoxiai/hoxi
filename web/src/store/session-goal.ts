@@ -309,6 +309,9 @@ export async function submitSessionPrompt(
     if (subtasksCommand.kind === "usage") {
       throw new Error(t("timeline.subtasksCommandUsage"));
     }
+    if (subtasksCommand.kind === "too-many-targets") {
+      throw new Error(t("timeline.convoyTooManyTargetPaths", { max: subtasksCommand.max }));
+    }
     if (subtasksCommand.kind === "spawn") {
       await spawnBackgroundSubtask(
         subtasksCommand.prompt,

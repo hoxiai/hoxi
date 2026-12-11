@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -267,19 +268,61 @@ type PathScopeVerifier interface {
 	VerifyPathScope(sessionID string) ([]string, error)
 }
 
+func collectInitialTaskAttachments(t TaskItem) []AttachmentRef {
+	seen := make(map[string]bool)
+	var out []AttachmentRef
+	for _, a := range t.Attachments {
+		if !seen[a.ID] {
+			seen[a.ID] = true
+			out = append(out, a)
+		}
+	}
+	for _, c := range t.Comments {
+		if c.AuthorRole != "tester" {
+			continue
+		}
+		for _, a := range c.Attachments {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func latestTesterAttachments(t TaskItem) []AttachmentRef {
+	for i := len(t.Comments) - 1; i >= 0; i-- {
+		if t.Comments[i].AuthorRole == "tester" {
+			return cloneAttachments(t.Comments[i].Attachments)
+		}
+	}
+	return nil
+}
+
 func stampTaskRevision(t *TaskItem, nowMs int64) {
 	t.UpdatedAt = nowMs
 	t.Revision++
 }
 
-func mergeCompletedTurnTask(next, latest TaskItem) TaskItem {
-	next.Comments = latest.Comments
-	if latest.UpdatedAt > next.UpdatedAt {
-		next.UpdatedAt = latest.UpdatedAt
+func buildCompletedTurnTask(cur TaskItem, summary string, runErr error, now int64) TaskItem {
+	next := cloneTask(cur)
+	if strings.TrimSpace(summary) != "" {
+		next.Summary = SanitizeAssistantText(summary)
 	}
-	if latest.Revision >= next.Revision {
-		next.Revision = latest.Revision + 1
+	if runErr != nil {
+		if errors.Is(runErr, context.Canceled) {
+			next.Status = StatusStaged
+		} else {
+			next.Status = StatusFailed
+			next.Error = ScrubLocalPaths(runErr.Error())
+		}
+	} else {
+		next.Status = StatusSucceeded
+		next.Error = ""
+		next.CompletedAt = now
 	}
+	stampTaskRevision(&next, now)
 	return next
 }
 

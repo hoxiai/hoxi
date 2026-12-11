@@ -11,8 +11,10 @@ import {
 import {
   bindInlineConvoyPlan,
   buildConvoyCompletionSummaryPrompt,
+  buildConvoyTaskSpecs,
   buildProposeSubtasksPrompt,
   clearBoundInlineConvoyPlan,
+  computeLegacySubtaskPlanCardKey,
   computeSubtaskPlanCardKey,
   formatConvoyElapsed,
   formatConvoyScopeSummary,
@@ -23,7 +25,9 @@ import {
   isConvoyPlanSettled,
   isSubtaskPlanCodeBlockLang,
   isSubtaskRowExpanded,
+  MAX_CONVOY_TARGET_PATHS,
   parseConvoyTargetPaths,
+  parseConvoyTargetPathsDetailed,
   parseSubtaskPlanBlock,
   parseSubtasksCommand,
   recordSessionConvoyPlan,
@@ -657,8 +661,118 @@ describe("unified task overview", () => {
       assertEqual(getBoundInlineConvoyPlanID(keyClient), "plan_client_1");
       assertEqual(getBoundInlineConvoyPlanID(keyServer), undefined);
       assertEqual(getBoundInlineConvoyPlanID(keyMsg2), undefined);
+      assertEqual(
+        computeLegacySubtaskPlanCardKey(clientPlan, "ses_same"),
+        computeLegacySubtaskPlanCardKey(serverPlan, "ses_same")
+      );
     } finally {
       clearBoundInlineConvoyPlan(keyClient);
     }
+  });
+
+  it("preserves Windows drive/UNC backslashes, comma-containing targetPaths, and errors cleanly above 64 targets", async () => {
+    assertDeepEqual(
+      parseSubtasksCommand(
+        '/subtask --dir "C:\\My Project\\editor" --target "C:\\My Project\\editor\\src\\main.ts" fix layout'
+      ),
+      {
+        kind: "spawn",
+        prompt: "fix layout",
+        directory: "C:\\My Project\\editor",
+        targetPaths: ["C:\\My Project\\editor\\src\\main.ts"],
+      }
+    );
+    assertDeepEqual(
+      parseSubtasksCommand(
+        '/subtask --dir="\\\\server\\share\\My Project\\editor" --target="\\\\server\\share\\My Project\\editor\\entry.txt" fix unc'
+      ),
+      {
+        kind: "spawn",
+        prompt: "fix unc",
+        directory: "\\\\server\\share\\My Project\\editor",
+        targetPaths: ["\\\\server\\share\\My Project\\editor\\entry.txt"],
+      }
+    );
+    assertDeepEqual(
+      parseSubtasksCommand(
+        '/subtask --dir "C:\\My Project\\\\" --target "apps/report,archive/src/index.ts" fix comma'
+      ),
+      {
+        kind: "spawn",
+        prompt: "fix comma",
+        directory: "C:\\My Project\\",
+        targetPaths: ["apps/report,archive/src/index.ts"],
+      }
+    );
+
+    const commaPaths = ["apps/report,archive/src/index.ts", "C:\\My Project\\a,b\\file.ts", "README.md"];
+    const formatted = formatConvoyTargetPaths(commaPaths);
+    assertDeepEqual(parseConvoyTargetPathsDetailed(formatted), {
+      paths: commaPaths,
+      exceededLimit: false,
+      unclosedQuote: false,
+    });
+    assertDeepEqual(
+      buildConvoyTaskSpecs([
+        {
+          id: "task-1",
+          title: "Keep commas",
+          prompt: "Edit file",
+          agent: "",
+          depends: "",
+          directory: "",
+          targetPaths: ["apps/report,archive/src/index.ts"],
+          targetPathsDirty: false,
+        },
+      ]),
+      {
+        specs: [
+          {
+            id: "task-1",
+            title: "Keep commas",
+            prompt: "Edit file",
+            targetPaths: ["apps/report,archive/src/index.ts"],
+          },
+        ],
+      }
+    );
+
+    const overLimit = Array.from({ length: MAX_CONVOY_TARGET_PATHS + 1 }, (_, i) => `src/file-${i}.ts`);
+    assertEqual(parseConvoyTargetPathsDetailed(overLimit.join(", ")).exceededLimit, true);
+    assertEqual(parseConvoyTargetPathsDetailed(overLimit.join(", ")).paths.length, 65);
+    assertDeepEqual(
+      parseSubtasksCommand(`/subtask --target ${overLimit.join(",")} run check`),
+      { kind: "too-many-targets", max: MAX_CONVOY_TARGET_PATHS }
+    );
+    const parsedOver = parseSubtaskPlanBlock(
+      JSON.stringify({
+        title: "Too many",
+        tasks: [{ id: "task-1", prompt: "Check", targetPaths: overLimit }],
+      })
+    )!;
+    assertEqual(parsedOver.tasks[0].targetPaths?.length, 65);
+    assertDeepEqual(
+      buildConvoyTaskSpecs([
+        {
+          id: "task-1",
+          title: "",
+          prompt: "Check",
+          agent: "",
+          depends: "",
+          directory: "",
+          targetPaths: overLimit,
+          targetPathsDirty: false,
+        },
+      ]),
+      { error: "too-many-targets" }
+    );
+
+    let spawnErr = "";
+    try {
+      await spawnBackgroundSubtask("Check", "ses_over", "/repo", null, { targetPaths: overLimit });
+    } catch (err) {
+      spawnErr = err instanceof Error ? err.message : String(err);
+    }
+    assertTrue(spawnErr.includes("64"), "spawnBackgroundSubtask rejects >64 targets instead of truncating");
   });
 });

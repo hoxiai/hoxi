@@ -79,8 +79,55 @@ export function isSessionDeleted(id: string): boolean {
   return deletedSessionIDs.has(id);
 }
 
+const MAX_LIVE_STREAMED_MESSAGES = 256;
+const liveStreamedAssistantMessages = new Set<string>();
+const [liveStreamedVersion, setLiveStreamedVersion] = createSignal(0);
+
+export function markLiveStreamedAssistantMessage(
+  sessionID?: string | null,
+  messageID?: string | null
+): void {
+  const sid = (sessionID || "").trim();
+  const mid = (messageID || "").trim();
+  if (!sid || !mid) return;
+  const key = `${sid}\0${mid}`;
+  if (liveStreamedAssistantMessages.has(key)) return;
+  liveStreamedAssistantMessages.add(key);
+  if (liveStreamedAssistantMessages.size > MAX_LIVE_STREAMED_MESSAGES) {
+    const oldest = liveStreamedAssistantMessages.values().next().value;
+    if (oldest !== undefined) liveStreamedAssistantMessages.delete(oldest);
+  }
+  setLiveStreamedVersion((v) => v + 1);
+}
+
+export function isLiveStreamedAssistantMessage(
+  sessionID?: string | null,
+  messageID?: string | null
+): boolean {
+  void liveStreamedVersion();
+  const sid = (sessionID || "").trim();
+  const mid = (messageID || "").trim();
+  if (!sid || !mid) return false;
+  return liveStreamedAssistantMessages.has(`${sid}\0${mid}`);
+}
+
+export function clearSessionLiveStreamedMessages(sessionID?: string | null): void {
+  const sid = (sessionID || "").trim();
+  if (!sid) return;
+  const prefix = `${sid}\0`;
+  let changed = false;
+  for (const key of Array.from(liveStreamedAssistantMessages)) {
+    if (key.startsWith(prefix)) {
+      liveStreamedAssistantMessages.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) setLiveStreamedVersion((v) => v + 1);
+}
+
 export function markSessionDeleted(id: string): void {
   deletedSessionIDs.add(id);
+  clearSessionLiveStreamedMessages(id);
   const prefix = `${id}\0`;
   let removed = false;
   for (const key of Array.from(dismissedSharedBranchKeys)) {

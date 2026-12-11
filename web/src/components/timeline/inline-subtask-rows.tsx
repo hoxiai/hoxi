@@ -16,8 +16,10 @@ import {
   formatConvoyElapsed,
   formatConvoyScopeSummary,
   formatConvoyTaskTitle,
+  formatEditableTargetPathsInput,
   isSandboxMergeConflictError,
   isSubtaskRowExpanded,
+  resolveEditableTargetPaths,
   resolveSessionDelegatedAgent,
   toggleSubtaskRowExpanded,
   type ConvoyFinalizeStatus,
@@ -36,7 +38,9 @@ export type EditableSubtask = {
   agent: string;
   depends: string;
   directory: string;
-  targetPaths: string;
+  targetPaths: string[];
+  targetPathsInput?: string;
+  targetPathsDirty?: boolean;
 };
 
 export function ConvoyTaskScopeInputs(props: {
@@ -188,7 +192,8 @@ export function DraftSubtaskList(props: {
             {(task, idx) => {
               const rowKey = () => `draft:${props.cardKey || "draft"}:${task.id || idx()}`;
               const expanded = () => isSubtaskRowExpanded(rowKey());
-              const scopeSummary = () => formatConvoyScopeSummary(task.directory, task.targetPaths);
+              const scopeSummary = () =>
+                formatConvoyScopeSummary(task.directory, resolveEditableTargetPaths(task).paths);
               return (
                 <div>
                   <button
@@ -308,9 +313,11 @@ export function DraftSubtaskList(props: {
               <ConvoyTaskScopeInputs
                 compact
                 directory={task().directory}
-                targetPaths={task().targetPaths}
+                targetPaths={formatEditableTargetPathsInput(task())}
                 onDirectoryInput={(directory) => props.onUpdateTask(idx, { directory })}
-                onTargetPathsInput={(targetPaths) => props.onUpdateTask(idx, { targetPaths })}
+                onTargetPathsInput={(targetPathsInput) =>
+                  props.onUpdateTask(idx, { targetPathsInput, targetPathsDirty: true })
+                }
               />
               <textarea
                 value={task().prompt}

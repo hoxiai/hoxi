@@ -59,4 +59,26 @@ func TestBuildTurnSystemPromptUsesLeanGuidanceForNativeRuntime(t *testing.T) {
 	if len(nativePrompt) >= len(cliPrompt) {
 		t.Fatalf("expected native prompt (%d bytes) to be leaner than CLI prompt (%d bytes)", len(nativePrompt), len(cliPrompt))
 	}
+	for name, prompt := range map[string]string{"cli": cliPrompt, "native": nativePrompt} {
+		for _, want := range []string{
+			`"directory":""`,
+			`"targetPaths":[]`,
+			"nested Git repository",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("%s guidance missing unified subtask scope contract %q:\n%s", name, want, prompt)
+			}
+		}
+		// Keep the entire hoxi-subtasks schema + scope clause on the single line
+		// containing "hoxi-subtasks" so child subagent prompt stripping drops it cleanly.
+		var subtaskLines []string
+		for _, line := range strings.Split(prompt, "\n") {
+			if strings.Contains(line, "hoxi-subtasks") {
+				subtaskLines = append(subtaskLines, line)
+			}
+		}
+		if len(subtaskLines) != 1 || !strings.Contains(subtaskLines[0], `"targetPaths":[]`) || !strings.Contains(subtaskLines[0], "nested Git repository") {
+			t.Fatalf("%s guidance must keep hoxi-subtasks schema and scope rule on a single strippable line, got %q", name, subtaskLines)
+		}
+	}
 }

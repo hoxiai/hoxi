@@ -4,8 +4,14 @@ import MarkdownBlocks from "../components/timeline/MarkdownBlocks";
 import { parseMarkdownBlocks } from "../components/timeline/markdown-parser";
 import { t } from "../i18n";
 import {
+  bindInlineConvoyPlan,
   clearBoundInlineConvoyPlan,
+  clearSessionLiveStreamedMessages,
+  computeLegacySubtaskPlanCardKey,
   computeSubtaskPlanCardKey,
+  getBoundInlineConvoyPlanID,
+  markLiveStreamedAssistantMessage,
+  MAX_CONVOY_TARGET_PATHS,
   parseSubtaskPlanBlock,
   setWorkspace,
 } from "../store/workspace";
@@ -28,24 +34,25 @@ export async function runBrowserTest(): Promise<string[]> {
   const originalFetch = window.fetch;
   const createdRequests: Array<Record<string, unknown>> = [];
   let planCounter = 0;
+  let draftResponse: Record<string, unknown> = {
+    title: "Editor update",
+    concurrency: 2,
+    model: "test-model",
+    tasks: [
+      {
+        id: "task-1",
+        title: "Edit nested repo",
+        prompt: "Edit modules/team/apps/editor/entry.txt",
+        directory: "modules/team/apps/editor",
+        targetPaths: ["modules/team/apps/editor/entry.txt"],
+      },
+    ],
+  };
 
   window.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("/api/hoxi/orchestration/draft")) {
-      return Response.json({
-        title: "Editor update",
-        concurrency: 2,
-        model: "test-model",
-        tasks: [
-          {
-            id: "task-1",
-            title: "Edit nested repo",
-            prompt: "Edit modules/team/apps/editor/entry.txt",
-            directory: "modules/team/apps/editor",
-            targetPaths: ["modules/team/apps/editor/entry.txt"],
-          },
-        ],
-      });
+      return Response.json(draftResponse);
     }
     if (url.includes("/api/hoxi/orchestration/plans") && init?.method === "POST") {
       const body = JSON.parse(String(init.body || "{}")) as Record<string, unknown>;
@@ -241,10 +248,278 @@ export async function runBrowserTest(): Promise<string[]> {
       );
     } finally {
       disposeCards();
+      host.innerHTML = "";
+    }
+
+    // 3. Starting an unedited draft preserves comma-containing targetPaths and rejects >64 targets.
+    const commaTarget = "apps/report,archive/src/index.ts";
+    draftResponse = {
+      title: "Comma path draft",
+      concurrency: 1,
+      model: "test-model",
+      tasks: [{ id: "task-1", title: "Comma file", prompt: "Edit comma file", targetPaths: [commaTarget] }],
+    };
+    const disposeCommaModal = render(
+      () => <ConvoyModal open={true} directory={directory} onClose={() => {}} />,
+      host
+    );
+    try {
+      await flush();
+      const goalInput = host.querySelector<HTMLTextAreaElement>(
+        `textarea[placeholder="${t("timeline.convoyDraftPlaceholder")}"]`
+      )!;
+      setInputValue(goalInput, "Edit comma path");
+      Array.from(host.querySelectorAll("button"))
+        .find((btn) => btn.textContent?.includes(t("timeline.convoyDraftGenerate")))!
+        .click();
+      await flush();
+      const beforeCount = createdRequests.length;
+      Array.from(host.querySelectorAll("button"))
+        .find((btn) => btn.textContent?.includes(t("timeline.convoyStart")))!
+        .click();
+      await flush();
+      assertEqual(createdRequests.length, beforeCount + 1, "unedited comma-path draft submits");
+      const commaTasks = createdRequests[createdRequests.length - 1].tasks as Array<Record<string, unknown>>;
+      assertDeepEqual(
+        commaTasks[0].targetPaths,
+        [commaTarget],
+        "unedited ConvoyModal draft must not split comma-containing targetPaths"
+      );
+    } finally {
+      disposeCommaModal();
+      host.innerHTML = "";
+    }
+
+    const overLimitTargets = Array.from({ length: MAX_CONVOY_TARGET_PATHS + 1 }, (_, i) => `pkg/file-${i}.ts`);
+    const overLimitBlock = JSON.stringify({
+      title: "Too many targets",
+      concurrency: 1,
+      tasks: [{ id: "task-1", prompt: "Check", targetPaths: overLimitTargets }],
+    });
+    const disposeOverCard = render(
+      () => (
+        <MarkdownBlocks
+          blocks={parseMarkdownBlocks("```hoxi-subtasks\n" + overLimitBlock + "\n```")}
+          blockScopeKey="msg_over:prt_over"
+        />
+      ),
+      host
+    );
+    try {
+      await flush();
+      const beforeCount = createdRequests.length;
+      const startLabel = t("timeline.inlineSubtasksStartBtn", { count: 1 });
+      Array.from(host.querySelectorAll("button"))
+        .find((btn) => btn.textContent?.includes(startLabel))!
+        .click();
+      await flush();
+      assertEqual(createdRequests.length, beforeCount, ">64 targets must not submit silently");
+      assertTrue(
+        Boolean(host.textContent?.includes(t("timeline.convoyTooManyTargetPaths", { max: MAX_CONVOY_TARGET_PATHS }))),
+        ">64 targets surfaces explicit limit error"
+      );
+    } finally {
+      disposeOverCard();
+      host.innerHTML = "";
+    }
+
+    // 4. Opening a pre-upgrade session with a legacy-bound autoStart card restores it without re-creating.
+    const legacyAutoBlock = JSON.stringify({
+      title: "Legacy auto plan",
+      autoStart: true,
+      concurrency: 1,
+      tasks: [{ id: "task-1", prompt: "Run pre-upgrade background task" }],
+    });
+    const parsedLegacyAuto = parseSubtaskPlanBlock(legacyAutoBlock)!;
+    const legacyAutoKey = computeLegacySubtaskPlanCardKey(parsedLegacyAuto, sessionID);
+    const migratedAutoKey = computeSubtaskPlanCardKey(parsedLegacyAuto, sessionID, "msg_old:prt_old:b0");
+    cleanupKeys.push(legacyAutoKey, migratedAutoKey);
+    clearBoundInlineConvoyPlan(migratedAutoKey);
+    bindInlineConvoyPlan(legacyAutoKey, "plan_legacy_done");
+
+    const beforeLegacyCreates = createdRequests.length;
+    const disposeLegacyCard = render(
+      () => (
+        <MarkdownBlocks
+          blocks={parseMarkdownBlocks("```hoxi-subtasks\n" + legacyAutoBlock + "\n```")}
+          blockScopeKey="msg_old:prt_old"
+        />
+      ),
+      host
+    );
+    try {
+      await flush(6);
+      assertEqual(
+        createdRequests.length,
+        beforeLegacyCreates,
+        "opening a pre-upgrade bound autoStart card must never create a duplicate plan"
+      );
+      assertEqual(
+        getBoundInlineConvoyPlanID(migratedAutoKey),
+        "plan_legacy_done",
+        "legacy binding migrates to the scoped card key"
+      );
+      assertEqual(
+        getBoundInlineConvoyPlanID(legacyAutoKey),
+        undefined,
+        "migrated legacy key is cleaned up after migration"
+      );
+      const startLabel = t("timeline.inlineSubtasksStartBtn", { count: 1 });
+      assertEqual(
+        Array.from(host.querySelectorAll("button")).some((btn) => btn.textContent?.includes(startLabel)),
+        false,
+        "restored legacy card displays completed plan instead of draft"
+      );
+    } finally {
+      disposeLegacyCard();
+      host.innerHTML = "";
+    }
+
+    // 5. Historical unconfirmed autoStart card requires manual start, even if a later turn runs.
+    const historicalUnboundBlock = JSON.stringify({
+      title: "Historical unconfirmed plan",
+      autoStart: true,
+      concurrency: 1,
+      tasks: [{ id: "task-1", prompt: "Older unconfirmed task" }],
+    });
+    const parsedHist = parseSubtaskPlanBlock(historicalUnboundBlock)!;
+    const histKey = computeSubtaskPlanCardKey(parsedHist, sessionID, "msg_hist:prt_hist:b0");
+    cleanupKeys.push(histKey);
+    clearBoundInlineConvoyPlan(histKey);
+    const beforeHistCreates = createdRequests.length;
+    const disposeHistCard = render(
+      () => (
+        <MarkdownBlocks
+          blocks={parseMarkdownBlocks("```hoxi-subtasks\n" + historicalUnboundBlock + "\n```")}
+          blockScopeKey="msg_hist:prt_hist"
+        />
+      ),
+      host
+    );
+    try {
+      await flush(4);
+      setWorkspace("statusBySession", sessionID, { type: "busy" });
+      await flush(2);
+      setWorkspace("statusBySession", sessionID, { type: "idle" });
+      await flush(4);
+      assertEqual(
+        createdRequests.length,
+        beforeHistCreates,
+        "historical unconfirmed autoStart card must require manual start"
+      );
+      const startLabel = t("timeline.inlineSubtasksStartBtn", { count: 1 });
+      assertTrue(
+        Array.from(host.querySelectorAll("button")).some((btn) => btn.textContent?.includes(startLabel)),
+        "historical unconfirmed autoStart card keeps manual Start button"
+      );
+    } finally {
+      disposeHistCard();
+      host.innerHTML = "";
+    }
+
+    // 5b. Ambiguous duplicate legacy-bound autoStart cards stay manual and do not steal each other's binding.
+    const dupLegacyBlock = JSON.stringify({
+      title: "Ambiguous legacy plan",
+      autoStart: true,
+      concurrency: 1,
+      tasks: [{ id: "task-1", prompt: "Duplicate legacy task" }],
+    });
+    const parsedDupLegacy = parseSubtaskPlanBlock(dupLegacyBlock)!;
+    const dupLegacyKey = computeLegacySubtaskPlanCardKey(parsedDupLegacy, sessionID);
+    const dupKey1 = computeSubtaskPlanCardKey(parsedDupLegacy, sessionID, "msg_dup1:prt_dup1:b0");
+    const dupKey2 = computeSubtaskPlanCardKey(parsedDupLegacy, sessionID, "msg_dup2:prt_dup2:b0");
+    cleanupKeys.push(dupLegacyKey, dupKey1, dupKey2);
+    clearBoundInlineConvoyPlan(dupKey1);
+    clearBoundInlineConvoyPlan(dupKey2);
+    bindInlineConvoyPlan(dupLegacyKey, "plan_dup_legacy");
+    const beforeDupLegacyCreates = createdRequests.length;
+    const disposeDupLegacy = render(
+      () => (
+        <div>
+          <MarkdownBlocks
+            blocks={parseMarkdownBlocks("```hoxi-subtasks\n" + dupLegacyBlock + "\n```")}
+            blockScopeKey="msg_dup1:prt_dup1"
+          />
+          <MarkdownBlocks
+            blocks={parseMarkdownBlocks("```hoxi-subtasks\n" + dupLegacyBlock + "\n```")}
+            blockScopeKey="msg_dup2:prt_dup2"
+          />
+        </div>
+      ),
+      host
+    );
+    try {
+      await flush(6);
+      assertEqual(
+        createdRequests.length,
+        beforeDupLegacyCreates,
+        "ambiguous duplicate legacy autoStart cards must not auto-create"
+      );
+      assertEqual(getBoundInlineConvoyPlanID(dupKey1), undefined, "ambiguous duplicate card 1 stays unbound");
+      assertEqual(getBoundInlineConvoyPlanID(dupKey2), undefined, "ambiguous duplicate card 2 stays unbound");
+      const startLabel = t("timeline.inlineSubtasksStartBtn", { count: 1 });
+      const manualButtons = Array.from(host.querySelectorAll("button")).filter((btn) =>
+        btn.textContent?.includes(startLabel)
+      );
+      assertEqual(manualButtons.length, 2, "both ambiguous duplicate legacy cards require manual start");
+    } finally {
+      disposeDupLegacy();
+      host.innerHTML = "";
+    }
+
+    // 6. Live-streamed autoStart card auto-starts once when the turn finishes.
+    const liveAutoBlock = JSON.stringify({
+      title: "Live auto plan",
+      autoStart: true,
+      concurrency: 1,
+      tasks: [
+        {
+          id: "task-1",
+          prompt: "Edit modules/team/apps/editor/entry.txt",
+          directory: "modules/team/apps/editor",
+          targetPaths: ["modules/team/apps/editor/entry.txt"],
+        },
+      ],
+    });
+    const parsedLive = parseSubtaskPlanBlock(liveAutoBlock)!;
+    const liveKey = computeSubtaskPlanCardKey(parsedLive, sessionID, "msg_live:prt_live:b0");
+    cleanupKeys.push(liveKey);
+    clearBoundInlineConvoyPlan(liveKey);
+    clearSessionLiveStreamedMessages(sessionID);
+    markLiveStreamedAssistantMessage(sessionID, "msg_live");
+    setWorkspace("statusBySession", sessionID, { type: "busy" });
+
+    const beforeLiveCreates = createdRequests.length;
+    const disposeLiveCard = render(
+      () => (
+        <MarkdownBlocks
+          blocks={parseMarkdownBlocks("```hoxi-subtasks\n" + liveAutoBlock + "\n```")}
+          blockScopeKey="msg_live:prt_live"
+        />
+      ),
+      host
+    );
+    try {
+      await flush(3);
+      assertEqual(createdRequests.length, beforeLiveCreates, "live autoStart waits while session is busy");
+      setWorkspace("statusBySession", sessionID, { type: "idle" });
+      await flush(5);
+      assertEqual(createdRequests.length, beforeLiveCreates + 1, "live autoStart fires once turn finishes");
+      const liveSubmitted = createdRequests[createdRequests.length - 1].tasks as Array<Record<string, unknown>>;
+      assertEqual(liveSubmitted[0].directory, "modules/team/apps/editor", "live autoStart preserves directory");
+      assertDeepEqual(
+        liveSubmitted[0].targetPaths,
+        ["modules/team/apps/editor/entry.txt"],
+        "live autoStart preserves targetPaths"
+      );
+    } finally {
+      disposeLiveCard();
+      clearSessionLiveStreamedMessages(sessionID);
+      host.innerHTML = "";
     }
 
     return [
-      "ConvoyModal exposes and submits edited/cleared directory & targetPaths, and inline subtask plan cards bind independently across distinct targets and message blocks",
+      "ConvoyModal and inline subtask cards preserve structured targetPaths, reject >64 targets, migrate legacy autoStart bindings without duplicate creation, and gate autoStart to live turns",
     ];
   } finally {
     for (const key of cleanupKeys) clearBoundInlineConvoyPlan(key);

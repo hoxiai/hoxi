@@ -20,6 +20,11 @@ import {
 import { isAutoModel, resolveAutoModelTarget } from "./auto-models";
 import { formatConvoyTaskTitle } from "./orchestration-display";
 import {
+  computeLegacySubtaskPlanCardKey,
+  doesConvoyPlanMatchSubtaskPlan,
+  hasContradictingExplicitSubtaskScope,
+  MAX_CONVOY_TARGET_PATHS,
+  normalizeConvoyTargetPaths,
   parseSubtaskSpawnArgs,
   type ParsedSubtaskSpawnArgs,
   type SubtaskSpawnScope,
@@ -48,7 +53,8 @@ export interface ParsedSubtaskPlan {
 export type SubtasksCommand =
   | { kind: "propose"; goal: string }
   | { kind: "spawn"; prompt: string; directory?: string; targetPaths?: string[] }
-  | { kind: "usage" };
+  | { kind: "usage" }
+  | { kind: "too-many-targets"; max: number };
 
 const INLINE_CONVOY_STORAGE_KEY = "hoxi.inlineConvoyByKey";
 const MAX_STORED_INLINE_CONVOYS = 100;
@@ -135,8 +141,85 @@ export function handleOrchestrationUpdatedEvent(payload?: {
   orchestrationRefreshTimers.set(id, timer);
 }
 
+const mountedInlineCardsByLegacyKey = new Map<string, Map<string, ParsedSubtaskPlan>>();
+
 export function getBoundInlineConvoyPlanID(cardKey: string): string | undefined {
   return inlineConvoyByKey()[cardKey];
+}
+
+export function hasLegacyInlineConvoyBinding(legacyKey: string): boolean {
+  const clean = legacyKey.trim();
+  return Boolean(clean && inlineConvoyByKey()[clean]);
+}
+
+export function getLegacyInlineConvoyPlanID(
+  legacyKey: string,
+  currentCardKey?: string
+): string | undefined {
+  const cleanLegacy = legacyKey.trim();
+  if (!cleanLegacy) return undefined;
+  const map = inlineConvoyByKey();
+  const planID = map[cleanLegacy];
+  if (!planID) return undefined;
+  const cleanCurrent = (currentCardKey || "").trim();
+  for (const [k, v] of Object.entries(map)) {
+    if (v === planID && k !== cleanLegacy && k !== cleanCurrent) return undefined;
+  }
+  return planID;
+}
+
+export function migrateLegacyInlineConvoyPlan(
+  legacyKey: string,
+  newCardKey: string,
+  planID: string
+): boolean {
+  const cleanLegacy = legacyKey.trim();
+  const cleanNew = newCardKey.trim();
+  const cleanID = planID.trim();
+  if (!cleanLegacy || !cleanNew || !cleanID) return false;
+  let migrated = false;
+  setInlineConvoyByKey((prev) => {
+    if (prev[cleanNew] === cleanID) {
+      migrated = true;
+      if (!(cleanLegacy in prev) || cleanLegacy === cleanNew) return prev;
+      const next = { ...prev };
+      delete next[cleanLegacy];
+      saveStoredInlineConvoyMap(next);
+      return next;
+    }
+    if (prev[cleanLegacy] !== cleanID) return prev;
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === cleanID && k !== cleanLegacy && k !== cleanNew) return prev;
+    }
+    const next = { ...prev, [cleanNew]: cleanID };
+    if (cleanLegacy !== cleanNew) delete next[cleanLegacy];
+    saveStoredInlineConvoyMap(next);
+    migrated = true;
+    return next;
+  });
+  return migrated;
+}
+
+export function retainMountedInlineSubtaskCard(
+  cardKey: string,
+  legacyKey: string,
+  plan: ParsedSubtaskPlan
+): () => void {
+  const cleanCard = cardKey.trim();
+  const cleanLegacy = legacyKey.trim();
+  if (!cleanCard || !cleanLegacy) return () => {};
+  let group = mountedInlineCardsByLegacyKey.get(cleanLegacy);
+  if (!group) {
+    group = new Map();
+    mountedInlineCardsByLegacyKey.set(cleanLegacy, group);
+  }
+  group.set(cleanCard, plan);
+  return () => {
+    const active = mountedInlineCardsByLegacyKey.get(cleanLegacy);
+    if (!active) return;
+    active.delete(cleanCard);
+    if (active.size === 0) mountedInlineCardsByLegacyKey.delete(cleanLegacy);
+  };
 }
 
 export function bindInlineConvoyPlan(cardKey: string, planID: string): void {
@@ -286,11 +369,9 @@ export function parseSubtaskPlanBlock(raw: string): ParsedSubtaskPlan | null {
     const agent = rawAgent && /^[A-Za-z0-9._-]{1,64}$/.test(rawAgent) ? rawAgent : "";
     const directory = typeof item.directory === "string" ? item.directory.trim() : "";
     const targetPaths = Array.isArray(item.targetPaths)
-      ? item.targetPaths
-          .filter((p): p is string => typeof p === "string")
-          .map((p) => p.trim())
-          .filter(Boolean)
-          .slice(0, 64)
+      ? normalizeConvoyTargetPaths(
+          item.targetPaths.filter((p): p is string => typeof p === "string")
+        ).paths
       : [];
     const rawID = typeof item.id === "string" ? item.id.trim() : "";
     let id = sanitizeSubtaskID(rawID) || `task-${i + 1}`;
@@ -375,41 +456,77 @@ export function resolveConvoyModelForSession(sessionID?: string | null): {
   };
 }
 
-function hashPlanSignature(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ code, 0x01000193);
-    h2 = Math.imul(h2 ^ ((code + i) & 0xffff), 0x85ebca6b);
+function extractSubtaskPlansFromMarkdown(text: string): ParsedSubtaskPlan[] {
+  if (!text || (!text.includes("hoxi-subtasks") && !text.includes("hoxi-convoy") && !text.includes("subtasks-plan"))) {
+    return [];
   }
-  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+  const out: ParsedSubtaskPlan[] = [];
+  const fenceRe = /(?:^|\n)([`~]{3,})([^\n]*)\n([\s\S]*?)\n\1(?=\n|$)/g;
+  for (const match of text.matchAll(fenceRe)) {
+    const lang = (match[2] || "").trim().split(/\s+/)[0];
+    if (!isSubtaskPlanCodeBlockLang(lang)) continue;
+    const parsed = parseSubtaskPlanBlock(match[3] || "");
+    if (parsed) out.push(parsed);
+  }
+  return out;
 }
 
-export function computeSubtaskPlanCardKey(
-  plan: ParsedSubtaskPlan,
-  sessionID?: string | null,
-  blockID?: string | null
-): string {
-  const sid = (sessionID || "").trim() || "root";
-  const stableBlock = (blockID || "").trim();
-  const taskPayload = plan.tasks
-    .map((t) =>
-      JSON.stringify([
-        t.id,
-        t.title || "",
-        t.agent || "",
-        t.directory || "",
-        t.targetPaths ?? [],
-        t.dependsOn ?? [],
-        t.prompt,
-      ])
-    )
-    .join("|");
-  const digest = hashPlanSignature(`${plan.title}\0${plan.concurrency}\0${taskPayload}`);
-  const scope = stableBlock ? `${sid}::${stableBlock}` : sid;
-  const shortSig = plan.tasks.map((t) => `${t.id}:${t.agent || ""}`).join("|");
-  return `${scope}::${plan.title}::${shortSig}::${digest}`;
+function extractSessionSubtaskPlans(sessionID?: string | null): ParsedSubtaskPlan[] {
+  const sid = (sessionID || "").trim();
+  if (!sid) return [];
+  const out: ParsedSubtaskPlan[] = [];
+  for (const turn of workspace.messagesBySession[sid] ?? []) {
+    if (turn.info.role !== "assistant") continue;
+    for (const part of turn.parts) {
+      if (part.type === "text" && part.text) {
+        out.push(...extractSubtaskPlansFromMarkdown(part.text));
+      }
+    }
+  }
+  return out;
+}
+
+export async function restoreInlineConvoyPlan(
+  parsed: ParsedSubtaskPlan,
+  sessionID: string | null | undefined,
+  cardKey: string,
+  legacyKey: string
+): Promise<{ plan: ConvoyPlan; legacyKey?: string } | null> {
+  const exactID = getBoundInlineConvoyPlanID(cardKey);
+  if (exactID) {
+    return { plan: await fetchConvoyPlan(exactID) };
+  }
+  const legacyID = getLegacyInlineConvoyPlanID(legacyKey, cardKey);
+  if (!legacyID) return null;
+  const loaded = await fetchConvoyPlan(legacyID);
+  const sid = (sessionID || "").trim();
+  const planParent = (loaded.parentSessionID || "").trim();
+  if (sid && planParent && planParent !== sid) return null;
+  if (hasContradictingExplicitSubtaskScope(loaded, parsed)) return null;
+
+  const sessionLegacyMatches = extractSessionSubtaskPlans(sid).filter(
+    (candidate) => computeLegacySubtaskPlanCardKey(candidate, sid) === legacyKey
+  );
+  const mountedLegacyMatches = Array.from(
+    mountedInlineCardsByLegacyKey.get(legacyKey.trim())?.values() ?? []
+  );
+  const candidates = Math.max(sessionLegacyMatches.length, mountedLegacyMatches.length);
+  if (candidates > 1) {
+    if (!doesConvoyPlanMatchSubtaskPlan(loaded, parsed, sid)) return null;
+    if (
+      sessionLegacyMatches.length > 1 &&
+      sessionLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid)).length !== 1
+    ) {
+      return null;
+    }
+    if (
+      mountedLegacyMatches.length > 1 &&
+      mountedLegacyMatches.filter((c) => doesConvoyPlanMatchSubtaskPlan(loaded, c, sid)).length !== 1
+    ) {
+      return null;
+    }
+  }
+  return { plan: loaded, legacyKey };
 }
 
 export function parseSubtasksCommand(text: string): SubtasksCommand | null {
@@ -422,6 +539,7 @@ export function parseSubtasksCommand(text: string): SubtasksCommand | null {
     if (!rest) return { kind: "usage" };
     const parsed = parseSubtaskSpawnArgs(rest);
     if (parsed.invalidOption || !parsed.prompt) return { kind: "usage" };
+    if (parsed.tooManyTargets) return { kind: "too-many-targets", max: MAX_CONVOY_TARGET_PATHS };
     return {
       kind: "spawn",
       prompt: parsed.prompt,
@@ -524,20 +642,20 @@ export async function spawnBackgroundSubtask(
       if (parsedScope.invalidOption || !parsedScope.prompt) {
         throw new Error("Subtask prompt is required");
       }
+      if (parsedScope.tooManyTargets) {
+        throw new Error(`Each task supports at most ${MAX_CONVOY_TARGET_PATHS} target paths`);
+      }
       cleanPrompt = parsedScope.prompt;
     }
   }
   const taskDirectory = (scope?.directory ?? parsedScope?.directory ?? "").trim();
-  const rawTargets = scope?.targetPaths ?? parsedScope?.targetPaths ?? [];
-  const targetPaths: string[] = [];
-  const seenTargets = new Set<string>();
-  for (const item of rawTargets) {
-    const clean = item.trim();
-    if (!clean || seenTargets.has(clean)) continue;
-    seenTargets.add(clean);
-    targetPaths.push(clean);
-    if (targetPaths.length >= 64) break;
+  const normalizedTargets = normalizeConvoyTargetPaths(
+    scope?.targetPaths ?? parsedScope?.targetPaths ?? []
+  );
+  if (normalizedTargets.exceededLimit) {
+    throw new Error(`Each task supports at most ${MAX_CONVOY_TARGET_PATHS} target paths`);
   }
+  const targetPaths = normalizedTargets.paths;
   const sid = parentSessionID ?? workspace.activeSessionID;
   const dir = (directory || (sid ? sessionDirectory(sid) : "") || workspace.rootDir || "").trim();
   if (!dir) {

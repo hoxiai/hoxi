@@ -391,7 +391,7 @@ describe("local CLI sandbox settings", () => {
     await withFixture(async () => {
       setAppSettings("defaultSandboxMode", "local");
       setWorkspace({
-        rootDir: "C:\\Users\\Hugh\\Repo",
+        rootDir: "C:\\Users\\Alice\\Repo",
         activeSessionID: "ses_win_child",
         sessions: [
           {
@@ -399,7 +399,7 @@ describe("local CLI sandbox settings", () => {
             runtime: "native",
             sandboxMode: "local",
             title: "Win Parent",
-            directory: "C:\\Users\\Hugh\\Repo",
+            directory: "C:\\Users\\Alice\\Repo",
             time: { created: 1, updated: 2 },
           },
           {
@@ -407,7 +407,7 @@ describe("local CLI sandbox settings", () => {
             runtime: "native",
             sandboxMode: "local",
             title: "Win Same Lower",
-            directory: "c:/users/hugh/repo/",
+            directory: "c:/users/alice/repo/",
             time: { created: 1, updated: 3 },
           },
           {
@@ -415,7 +415,7 @@ describe("local CLI sandbox settings", () => {
             runtime: "native",
             sandboxMode: "local",
             title: "Win Child Mixed Case",
-            directory: "c:\\users\\HUGH\\repo\\packages\\web",
+            directory: "c:\\users\\ALICE\\repo\\packages\\web",
             time: { created: 1, updated: 4 },
           },
           {
@@ -423,7 +423,7 @@ describe("local CLI sandbox settings", () => {
             runtime: "native",
             sandboxMode: "local",
             title: "Win Sibling Prefix",
-            directory: "C:\\Users\\Hugh\\Repo-Other",
+            directory: "C:\\Users\\Alice\\Repo-Other",
             time: { created: 1, updated: 5 },
           },
           {
@@ -431,7 +431,7 @@ describe("local CLI sandbox settings", () => {
             runtime: "native",
             sandboxMode: "local",
             title: "Win Other Drive",
-            directory: "D:\\Users\\Hugh\\Repo",
+            directory: "D:\\Users\\Alice\\Repo",
             time: { created: 1, updated: 6 },
           },
           {

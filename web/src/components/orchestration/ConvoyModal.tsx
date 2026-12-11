@@ -8,39 +8,24 @@ import {
 import { locale, t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
 import {
-  ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, ConvoyTaskScopeInputs, PlanProgressBar,
+  ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, ConvoyTaskScopeInputs,
+  PlanProgressBar, type EditableSubtask,
 } from "../timeline/inline-subtask-rows";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import {
-  buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, cancelConvoyPlan,
-  canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan, draftConvoyPlan,
-  errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
-  formatConvoyTargetPaths, formatConvoyTaskTitle, getCachedConvoyPlan, isConvoyPlanSettled,
-  listSessionDelegatableSubagents, mergeConvoyPlan, parseConvoyTargetPaths, recordSessionConvoyPlan,
-  resolveConvoyModelForSession, resolveSessionDelegatedAgent, retryConvoyPlan, selectSession,
-  sortConvoyTasksForMonitor, submitSessionPrompt, summarizeConvoyPlanCounts, workspace,
-  type ConvoyPlan, type ConvoyTaskSpec, type ConvoyTaskState, type ConvoyTaskStatus,
+  buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, buildConvoyTaskSpecs,
+  cancelConvoyPlan, canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan,
+  draftConvoyPlan, errorMessageOf, fetchConvoyPlan, formatConvoyElapsed, formatConvoyScopeSummary,
+  formatConvoyTaskTitle, formatEditableTargetPathsInput, getCachedConvoyPlan, isConvoyPlanSettled,
+  listSessionDelegatableSubagents, MAX_CONVOY_TARGET_PATHS, mergeConvoyPlan,
+  recordSessionConvoyPlan, resolveConvoyModelForSession, resolveSessionDelegatedAgent,
+  retryConvoyPlan, selectSession, sortConvoyTasksForMonitor, submitSessionPrompt,
+  summarizeConvoyPlanCounts, workspace,
+  type ConvoyPlan, type ConvoyTaskState, type ConvoyTaskStatus,
 } from "../../store/workspace";
 
-type DraftTask = {
-  id: string;
-  title: string;
-  prompt: string;
-  agent: string;
-  depends: string;
-  directory: string;
-  targetPaths: string;
-};
-
-function newTask(index: number): DraftTask {
-  return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "", directory: "", targetPaths: "" };
-}
-
-function parseDependencies(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
+function newTask(index: number): EditableSubtask {
+  return { id: `task-${index}`, title: "", prompt: "", agent: "", depends: "", directory: "", targetPaths: [] };
 }
 
 function isTerminal(status: ConvoyTaskStatus): boolean {
@@ -61,7 +46,7 @@ export default function ConvoyModal(props: {
   directory?: string | null;
   onClose: () => void;
 }) {
-  const [tasks, setTasks] = createSignal<DraftTask[]>([newTask(1)]);
+  const [tasks, setTasks] = createSignal<EditableSubtask[]>([newTask(1)]);
   const [title, setTitle] = createSignal("");
   const [goal, setGoal] = createSignal("");
   const [draftedBy, setDraftedBy] = createSignal("");
@@ -91,7 +76,7 @@ export default function ConvoyModal(props: {
     })
   );
 
-  const updateTask = (index: number, patch: Partial<DraftTask>) => {
+  const updateTask = (index: number, patch: Partial<EditableSubtask>) => {
     setTasks((current) => current.map((task, i) => (i === index ? { ...task, ...patch } : task)));
   };
 
@@ -268,7 +253,8 @@ export default function ConvoyModal(props: {
               agent: canDelegateAgents() ? (task.agent ?? "") : "",
               depends: (task.dependsOn ?? []).join(", "),
               directory: task.directory ?? "",
-              targetPaths: formatConvoyTargetPaths(task.targetPaths),
+              targetPaths: [...(task.targetPaths ?? [])],
+              targetPathsDirty: false,
             }))
           : [newTask(1)]
       );
@@ -283,33 +269,17 @@ export default function ConvoyModal(props: {
   const start = async () => {
     const dir = props.directory?.trim();
     if (!dir || starting()) return;
-    const specs: ConvoyTaskSpec[] = [];
-    const ids = new Set<string>();
-    for (const task of tasks()) {
-      const id = task.id.trim();
-      const taskTitle = task.title.replace(/\s+/g, " ").trim();
-      const taskAgent = canDelegateAgents() ? task.agent.trim().replace(/^@+/, "") : "";
-      const prompt = task.prompt.trim();
-      if (!id || !prompt || ids.has(id)) {
-        setError(t("timeline.convoyInvalidTasks"));
-        return;
-      }
-      ids.add(id);
-      const dependsOn = parseDependencies(task.depends);
-      const taskDirectory = task.directory.trim();
-      const targetPaths = parseConvoyTargetPaths(task.targetPaths);
-      specs.push({
-        id,
-        ...(taskTitle ? { title: taskTitle } : {}),
-        prompt,
-        ...(taskAgent ? { agent: taskAgent } : {}),
-        ...(taskDirectory ? { directory: taskDirectory } : {}),
-        ...(targetPaths.length ? { targetPaths } : {}),
-        ...(dependsOn.length ? { dependsOn } : {}),
-      });
-    }
-    if (specs.length === 0) {
-      setError(t("timeline.convoyEmptyTasks"));
+    const built = buildConvoyTaskSpecs(tasks(), { allowAgent: canDelegateAgents() });
+    if ("error" in built) {
+      setError(
+        built.error === "empty"
+          ? t("timeline.convoyEmptyTasks")
+          : built.error === "unclosed-quote"
+            ? t("timeline.convoyInvalidTargetPaths")
+            : built.error === "too-many-targets"
+              ? t("timeline.convoyTooManyTargetPaths", { max: MAX_CONVOY_TARGET_PATHS })
+              : t("timeline.convoyInvalidTasks")
+      );
       return;
     }
     setStarting(true);
@@ -323,7 +293,7 @@ export default function ConvoyModal(props: {
         ...(title().trim() ? { title: title().trim() } : {}),
         ...selected,
         concurrency: concurrency(),
-        tasks: specs,
+        tasks: built.specs,
       });
       setPlan(created);
     } catch (err) {
@@ -547,9 +517,11 @@ export default function ConvoyModal(props: {
                       <div class="mt-1.5">
                         <ConvoyTaskScopeInputs
                           directory={task().directory}
-                          targetPaths={task().targetPaths}
+                          targetPaths={formatEditableTargetPathsInput(task())}
                           onDirectoryInput={(directory) => updateTask(index, { directory })}
-                          onTargetPathsInput={(targetPaths) => updateTask(index, { targetPaths })}
+                          onTargetPathsInput={(targetPathsInput) =>
+                            updateTask(index, { targetPathsInput, targetPathsDirty: true })
+                          }
                         />
                       </div>
                       <textarea

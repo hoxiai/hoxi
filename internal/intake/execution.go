@@ -58,38 +58,6 @@ func (s *Service) ListPortalTasks(link Link) []PortalTask {
 	return out
 }
 
-func collectInitialTaskAttachments(t TaskItem) []AttachmentRef {
-	seen := make(map[string]bool)
-	var out []AttachmentRef
-	for _, a := range t.Attachments {
-		if !seen[a.ID] {
-			seen[a.ID] = true
-			out = append(out, a)
-		}
-	}
-	for _, c := range t.Comments {
-		if c.AuthorRole != "tester" {
-			continue
-		}
-		for _, a := range c.Attachments {
-			if !seen[a.ID] {
-				seen[a.ID] = true
-				out = append(out, a)
-			}
-		}
-	}
-	return out
-}
-
-func latestTesterAttachments(t TaskItem) []AttachmentRef {
-	for i := len(t.Comments) - 1; i >= 0; i-- {
-		if t.Comments[i].AuthorRole == "tester" {
-			return cloneAttachments(t.Comments[i].Attachments)
-		}
-	}
-	return nil
-}
-
 // ApproveAndRun transitions a staged/reopened/failed task into execution in an isolated session.
 // Concurrent approvals on the same taskID are serialized via s.approving, and disk write failures
 // roll back in-memory state cleanly so tasks are never wedged in StatusRunning.
@@ -283,25 +251,11 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 	var seq uint64
 	var snap storeDoc
 	if shouldUpdate {
-		next = cloneTask(cur)
-		if strings.TrimSpace(summary) != "" {
-			next.Summary = SanitizeAssistantText(summary)
-		}
-		if runErr != nil {
-			if errors.Is(runErr, context.Canceled) {
-				next.Status = StatusStaged
-			} else {
-				next.Status = StatusFailed
-				next.Error = ScrubLocalPaths(runErr.Error())
-			}
-		} else {
-			next.Status = StatusSucceeded
-			next.Error = ""
-			next.CompletedAt = now
-		}
-		stampTaskRevision(&next, now)
+		next = buildCompletedTurnTask(cur, summary, runErr, now)
+		s.tasks[taskID] = next
+		delete(s.externalRuns, taskID)
+		runHandle.finalizing = true
 		seq, snap = s.snapshotLocked()
-		snap.Tasks[taskID] = cloneTask(next)
 	} else {
 		if s.running[taskID] == runHandle {
 			delete(s.running, taskID)
@@ -315,10 +269,6 @@ func (s *Service) executeApprovedTurn(ctx context.Context, runHandle *activeRun,
 		s.mu.Lock()
 		if s.running[taskID] == runHandle {
 			delete(s.running, taskID)
-			delete(s.externalRuns, taskID)
-			if latest, exists := s.tasks[taskID]; exists && latest.Status == StatusRunning {
-				s.tasks[taskID] = mergeCompletedTurnTask(next, latest)
-			}
 		}
 		s.mu.Unlock()
 	}
@@ -410,7 +360,9 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 	if err := s.store.saveSnapshot(seq, snap); err != nil {
 		if action != "cancel" {
 			s.mu.Lock()
-			s.tasks[taskID] = prevTask
+			if latest, exists := s.tasks[taskID]; exists && latest.Revision == cur.Revision {
+				s.tasks[taskID] = prevTask
+			}
 			s.mu.Unlock()
 		}
 		return TaskItem{}, err
@@ -651,7 +603,7 @@ func (s *Service) HandleSessionEvent(evt SessionEvent) {
 	needSave := false
 
 	for taskID := range linked {
-		if s.running[taskID] != nil || s.approving[taskID] {
+		if run := s.running[taskID]; (run != nil && !run.finalizing) || s.approving[taskID] {
 			continue
 		}
 		cur, ok := s.tasks[taskID]

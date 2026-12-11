@@ -353,6 +353,8 @@ export const timeline: TimelineI18n = {
   convoyTaskScopeLabel: "目标范围：{scope}",
   convoyEmptyTasks: "至少添加一个任务",
   convoyInvalidTasks: "每个任务都需要唯一 ID 和描述",
+  convoyTooManyTargetPaths: "单个任务最多指定 {max} 个目标路径",
+  convoyInvalidTargetPaths: "请检查目标路径中的引号是否闭合",
   convoyQueued: "排队中",
   convoyRunning: "执行中",
   convoySucceeded: "已完成",

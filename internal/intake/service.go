@@ -71,7 +71,8 @@ type UpdateTaskStatusInput struct {
 }
 
 type activeRun struct {
-	cancel context.CancelFunc
+	cancel     context.CancelFunc
+	finalizing bool
 }
 
 // Service coordinates project-scoped tester intake links, staged tasks, and sanitized streams.
@@ -724,7 +725,9 @@ func (s *Service) SubmitPortalFeedback(link Link, in PortalFeedbackInput) (Porta
 
 	if err := s.store.saveSnapshot(seq, snap); err != nil {
 		s.mu.Lock()
-		s.tasks[item.ID] = prevItem
+		if latest, exists := s.tasks[item.ID]; exists && latest.Revision == item.Revision {
+			s.tasks[item.ID] = prevItem
+		}
 		s.mu.Unlock()
 		return PortalTask{}, err
 	}

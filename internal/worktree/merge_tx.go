@@ -454,6 +454,11 @@ func (tx *workingTreeTransaction) Rollback() error {
 		} else {
 			if err := copyFileDurable(tx.indexBackupPath, tx.indexPath, tx.indexMode); err != nil {
 				errs = append(errs, fmt.Errorf("restore git index: %w", err))
+			} else if len(tx.files) > 0 {
+				// Atomic file restoration replaces inodes/mtimes; refresh git's
+				// stat cache so a subsequent `git apply --3way` does not see
+				// stale stat metadata as "does not match index".
+				_, _ = runGit(tx.repoRoot, "update-index", "-q", "--refresh")
 			}
 		}
 	}

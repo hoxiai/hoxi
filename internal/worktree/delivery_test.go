@@ -311,3 +311,129 @@ func TestPatchDeliveryHandlesIdenticalAndDivergentSubmoduleCommits(t *testing.T)
 		t.Fatalf("expected rollback to preserve main submodule commit %s, got %q", subCommit4, stageOut)
 	}
 }
+
+func TestPatchDeliveryHandlesBothSidesRemovedSubmoduleWithLocalCheckout(t *testing.T) {
+	subOrigin := initTempGitRepo(t)
+	if err := os.WriteFile(filepath.Join(subOrigin, "lib.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(subOrigin, "add", "lib.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(subOrigin, "commit", "-m", "sub v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	root := initTempGitRepo(t)
+	if _, err := runGit(root, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "commit", "-m", "add submodule"); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(root)
+	const sid = "ses_submod_rm_both"
+	wt, err := mgr.Create(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Main stops tracking the submodule (matching git rm's index + .gitmodules removal)
+	// while keeping the real local submodule checkout directory on disk.
+	if _, err := runGit(root, "rm", "--cached", "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".gitmodules"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "add", ".gitmodules"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root, "commit", "-m", "main stops tracking submodule"); err != nil {
+		t.Fatal(err)
+	}
+	localMarker := filepath.Join(root, "deps", "sub", "local-untracked.txt")
+	if err := os.WriteFile(localMarker, []byte("keep-local-checkout\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Session worktree independently commits removing the same submodule gitlink.
+	if _, err := runGit(wt.Directory, "rm", "-f", "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wt.Directory, "commit", "-m", "session removes submodule"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mgr.ApplyChangesWithMessage(sid, "patch", "repeat submodule removal"); !errors.Is(err, ErrNoWorktreeChanges) {
+		t.Fatalf("expected ErrNoWorktreeChanges when both sides already removed submodule, got %v", err)
+	}
+	if err := mgr.Apply(sid, "patch"); err != nil {
+		t.Fatalf("ordinary Apply should succeed as no-op when both sides removed submodule, got %v", err)
+	}
+	if got, err := os.ReadFile(localMarker); err != nil || string(got) != "keep-local-checkout\n" {
+		t.Fatalf("expected user's local checkout directory to stay intact, got %q (%v)", got, err)
+	}
+
+	// Session adds a regular file alongside the already-removed submodule: regular file must apply cleanly
+	// without disturbing the user's local checkout directory.
+	if err := os.WriteFile(filepath.Join(wt.Directory, "after-remove.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wt.Directory, "add", "after-remove.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wt.Directory, "commit", "-m", "add regular file after submodule removal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.ApplyChangesWithMessage(sid, "patch", "deliver regular file alongside removed submodule"); err != nil {
+		t.Fatalf("expected patch delivery to apply after-remove.txt cleanly, got %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "after-remove.txt")); err != nil || string(got) != "ok\n" {
+		t.Fatalf("after-remove.txt = %q (%v), want ok", got, err)
+	}
+	if got, err := os.ReadFile(localMarker); err != nil || string(got) != "keep-local-checkout\n" {
+		t.Fatalf("expected user's local checkout directory to stay intact after regular patch, got %q (%v)", got, err)
+	}
+
+	// Negative case: if target replaced deps/sub with a tracked file inside deps/sub,
+	// git ls-files --stage reports a non-empty entry so deletion still surfaces ErrMergeConflict.
+	const sidReplaced = "ses_submod_replaced"
+	root2 := initTempGitRepo(t)
+	if _, err := runGit(root2, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root2, "commit", "-m", "add submodule"); err != nil {
+		t.Fatal(err)
+	}
+	mgr2 := NewManager(root2)
+	wt2, err := mgr2.Create(sidReplaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root2, "rm", "-f", "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root2, "deps", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root2, "deps", "sub", "tracked.txt"), []byte("replaced\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root2, "add", "deps/sub/tracked.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(root2, "commit", "-m", "replace submodule with tracked directory"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wt2.Directory, "rm", "-f", "deps/sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(wt2.Directory, "commit", "-m", "remove submodule in worktree"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr2.ApplyChangesWithMessage(sidReplaced, "patch", "delete vs replaced dir"); !errors.Is(err, ErrMergeConflict) {
+		t.Fatalf("expected ErrMergeConflict when target replaced submodule with tracked files, got %v", err)
+	}
+}

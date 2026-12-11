@@ -356,6 +356,8 @@ export const timeline = {
   convoyTaskScopeLabel: "Scope: {scope}",
   convoyEmptyTasks: "Add at least one task",
   convoyInvalidTasks: "Every task needs a unique id and a prompt",
+  convoyTooManyTargetPaths: "Each task supports at most {max} target paths",
+  convoyInvalidTargetPaths: "Check target path quotes before starting",
   convoyQueued: "Queued",
   convoyRunning: "Running",
   convoySucceeded: "Done",
