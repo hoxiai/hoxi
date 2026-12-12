@@ -20,6 +20,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDashed,
+  ExternalLink,
   Link2,
   ListTodo,
   LoaderCircle,
@@ -45,6 +46,7 @@ import {
   openScheduleModal,
   resetScopedIntakeTasks,
   resetTaskOverviewPlans,
+  resolveRootSessionID,
   restoreTaskOverviewNode,
   schedulesForWorkspace,
   selectSession,
@@ -68,6 +70,7 @@ import ScheduledTasksSection from "../schedules/ScheduledTasksSection";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
 import IntakeLinksModal from "./IntakeLinksModal";
 import IntakeTasksSection from "./IntakeTasksSection";
+import TaskSessionExecutionPanel from "./TaskSessionExecutionPanel";
 
 const statusTextColor: Record<TaskNodeStatus, string> = {
   queued: "text-[var(--text-muted)]",
@@ -203,7 +206,10 @@ function TaskRowActions(props: { onRemove: () => void }) {
         aria-label={t("tasks.rowActions")}
         aria-haspopup="menu"
         aria-expanded={open()}
-        onClick={() => setOpen(!open())}
+        onClick={(ev) => {
+          ev.stopPropagation();
+          setOpen(!open());
+        }}
         class="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)]"
       >
         <MoreHorizontal size={14} />
@@ -219,7 +225,11 @@ function TaskRowActions(props: { onRemove: () => void }) {
             <button
               type="button"
               role="menuitem"
-              onClick={() => { setOpen(false); props.onRemove(); }}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setOpen(false);
+                props.onRemove();
+              }}
               class="w-full cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <span class="block font-medium">{t("tasks.removeFromList")}</span>
@@ -233,8 +243,13 @@ function TaskRowActions(props: { onRemove: () => void }) {
 }
 
 function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (node: TaskOverviewNode) => void }) {
-  const expanded = () => isTaskNodeExpanded(props.node.id, props.depth);
+  const hasExecution = () => Boolean(props.node.sessionID);
   const hasChildren = () => props.node.children.length > 0;
+  const canExpand = () => hasExecution() || hasChildren();
+  const defaultExpanded = () => !hasExecution() && props.depth === 0;
+  const expanded = () => isTaskNodeExpanded(props.node.id, props.depth, defaultExpanded());
+  const toggleExpanded = () => toggleTaskNodeExpanded(props.node.id, props.depth, defaultExpanded());
+  const isActiveSession = () => Boolean(props.node.sessionID && props.node.sessionID === workspace.activeSessionID);
   const openSession = () => {
     const id = props.node.sessionID;
     if (id) void selectSession(id);
@@ -242,19 +257,43 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
 
   return (
     <div>
-      <div class="group flex items-center gap-1.5 rounded-lg px-1.5 py-1 hover:bg-[var(--bg-hover)]">
+      <div
+        data-task-node={props.node.id}
+        onClick={() => {
+          if (canExpand()) toggleExpanded();
+        }}
+        class={`group flex items-center gap-1.5 rounded-lg px-1.5 py-1 transition-colors ${
+          isActiveSession()
+            ? "bg-[var(--bg-selected)]/75"
+            : "hover:bg-[var(--bg-hover)]"
+        } ${canExpand() ? "cursor-pointer" : ""}`}
+      >
         <button
           type="button"
-          onClick={() => toggleTaskNodeExpanded(props.node.id, props.depth)}
+          aria-expanded={canExpand() ? expanded() : undefined}
+          aria-label={
+            hasExecution()
+              ? expanded()
+                ? t("tasks.collapseExecution")
+                : t("tasks.expandExecution")
+              : canExpand()
+                ? props.node.title
+                : undefined
+          }
+          tabIndex={canExpand() ? 0 : -1}
+          onClick={(ev) => {
+            ev.stopPropagation();
+            if (canExpand()) toggleExpanded();
+          }}
           class={`shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--text-primary)] cursor-pointer ${
-            hasChildren() ? "" : "invisible"
+            canExpand() ? "" : "invisible pointer-events-none"
           }`}
         >
           {expanded() ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </button>
         <StatusIcon status={props.node.status} />
         <Show
-          when={props.node.sessionID}
+          when={canExpand()}
           fallback={
             <span class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]">
               {props.node.title}
@@ -263,9 +302,17 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
         >
           <button
             type="button"
-            onClick={openSession}
-            title={t("tasks.openSession")}
-            class="min-w-0 flex-1 truncate rounded text-left text-[12px] text-[var(--text-primary)] hover:text-[var(--accent-primary)] cursor-pointer"
+            aria-expanded={expanded()}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              toggleExpanded();
+            }}
+            title={hasExecution() ? t("tasks.toggleExecution") : props.node.title}
+            class={`min-w-0 flex-1 truncate rounded text-left text-[12px] cursor-pointer ${
+              isActiveSession()
+                ? "font-medium text-[var(--text-primary)]"
+                : "text-[var(--text-primary)] group-hover:text-[var(--accent-primary)]"
+            }`}
           >
             {props.node.title}
           </button>
@@ -283,8 +330,24 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
         <span class={`shrink-0 text-[10px] ${statusTextColor[props.node.status]}`}>
           {statusLabel(props.node.status)}
         </span>
+        <Show when={props.node.sessionID}>
+          <button
+            type="button"
+            onClick={(ev) => {
+              ev.stopPropagation();
+              openSession();
+            }}
+            title={t("tasks.openSession")}
+            aria-label={t("tasks.openSession")}
+            class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--accent-primary)]"
+          >
+            <ExternalLink size={11} />
+          </button>
+        </Show>
         <Show when={canDismissTaskOverviewNode(props.node)}>
-          <TaskRowActions onRemove={() => props.onRemove(props.node)} />
+          <div onClick={(ev) => ev.stopPropagation()}>
+            <TaskRowActions onRemove={() => props.onRemove(props.node)} />
+          </div>
         </Show>
       </div>
       <Show when={props.node.dependsOn && props.node.dependsOn.length > 0}>
@@ -292,7 +355,16 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
           {t("tasks.dependsOn", { ids: (props.node.dependsOn ?? []).join(", ") })}
         </p>
       </Show>
-      <Show when={expanded() && hasChildren()}>
+      <Show when={expanded() ? props.node.sessionID : undefined}>
+        {(sessionID) => (
+          <TaskSessionExecutionPanel
+            sessionID={sessionID()}
+            running={props.node.status === "running"}
+            onOpenSession={openSession}
+          />
+        )}
+      </Show>
+      <Show when={hasChildren() && (hasExecution() || expanded())}>
         <div class="ml-3 border-l border-[var(--border-subtle)]/50 pl-1">
           <For each={props.node.children}>
             {(child) => <TaskNodeRow node={child} depth={props.depth + 1} onRemove={props.onRemove} />}
@@ -305,14 +377,18 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
 
 export default function TaskOverviewView() {
   const directory = createMemo(() => activeDirectory() ?? "");
+  const rootSessionID = createMemo(() => {
+    const id = workspace.activeSessionID;
+    return id ? resolveRootSessionID(id) || id : null;
+  });
   const [lastRemoval, setLastRemoval] = createSignal<{ key: string; sessionID: string | null }>();
   const undoKey = () => {
     const removal = lastRemoval();
-    return removal?.sessionID === workspace.activeSessionID ? removal?.key : undefined;
+    return removal?.sessionID === rootSessionID() ? removal?.key : undefined;
   };
   const onRemove = (node: TaskOverviewNode) => {
     const key = dismissTaskOverviewNode(node);
-    if (key) setLastRemoval({ key, sessionID: workspace.activeSessionID });
+    if (key) setLastRemoval({ key, sessionID: rootSessionID() });
   };
   // Joined-ID equality keeps stream flushes from re-triggering plan loads.
   const relatedSessionIDs = createMemo(

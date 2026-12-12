@@ -3,6 +3,7 @@
 // preference; it never modifies a convoy, a child session or a todo plan.
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
+import { extractVisibleAssistantText } from "./assistant-text";
 import {
   fetchConvoyPlans,
   fetchConvoyPlansForSession,
@@ -13,7 +14,11 @@ import {
 import { formatConvoyTaskTitle } from "./orchestration-display";
 import { isSessionBusy } from "./session-query";
 import { resolveSessionDelegatedAgent } from "./subagent-config";
-import { collectChildSubagentSessionIDs, resolveParentSessionID } from "./subagent-sessions";
+import {
+  collectChildSubagentSessionIDs,
+  resolveParentSessionID,
+  resolveRootSessionID,
+} from "./subagent-sessions";
 import {
   collectTaskCycleTurns,
   findLatestTodoPart,
@@ -103,9 +108,10 @@ export function buildTaskOverview(plans: ConvoyPlan[]): TaskOverviewGroup[] {
         plan.tasks.some((task) => Boolean(task.sessionID && relatedSessions.has(task.sessionID)))
     )
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  const subagentRootID = resolveRootSessionID(activeSessionID) || activeSessionID;
   return [
     { id: "convoy", nodes: visibleConvoyNodes(relevantPlans, dismissed) },
-    { id: "subagents", nodes: subagentNodes(activeSessionID, new Set([activeSessionID]), 0, dismissed) },
+    { id: "subagents", nodes: subagentNodes(subagentRootID, new Set([subagentRootID]), 0, dismissed) },
     { id: "todos", nodes: todoNodes(activeSessionID) },
   ];
 }
@@ -355,12 +361,96 @@ const MAX_TASK_NODE_EXPANSIONS = 512;
 const taskNodeExpansionOrder: string[] = [];
 const [taskNodeExpansion, setTaskNodeExpansion] = createStore<Record<string, boolean | undefined>>({});
 
-export function isTaskNodeExpanded(nodeID: string, depth: number): boolean {
-  return taskNodeExpansion[nodeID] ?? depth === 0;
+const EXEC_TODO_TOOLS = new Set(["todowrite", "todoread", "taskcreate", "taskupdate", "tasklist"]);
+
+export interface TaskSessionExecutionSummary {
+  loaded: boolean;
+  stepCount: number;
+  hasReasoning: boolean;
+  latestReply: string;
+  errorMessage: string;
 }
 
-export function toggleTaskNodeExpanded(nodeID: string, depth: number): void {
-  const next = !isTaskNodeExpanded(nodeID, depth);
+function extractAssistantErrorMessage(error: unknown): string {
+  if (!error) return "";
+  if (typeof error === "string") return error.trim();
+  if (typeof error === "object") {
+    const rec = error as { data?: { message?: unknown }; message?: unknown; name?: unknown };
+    if (typeof rec.data?.message === "string" && rec.data.message.trim()) {
+      return rec.data.message.trim();
+    }
+    if (typeof rec.message === "string" && rec.message.trim()) {
+      return rec.message.trim();
+    }
+    if (typeof rec.name === "string" && rec.name.trim()) {
+      return rec.name.trim();
+    }
+  }
+  return "";
+}
+
+/** Summarizes a subtask session's transcript for inline execution preview. */
+export function summarizeTaskSessionExecution(
+  turns: readonly MessageTurn[] | undefined
+): TaskSessionExecutionSummary {
+  if (turns === undefined) {
+    return { loaded: false, stepCount: 0, hasReasoning: false, latestReply: "", errorMessage: "" };
+  }
+  let stepCount = 0;
+  let hasReasoning = false;
+  for (const turn of turns) {
+    for (const part of turn.parts ?? []) {
+      if (part.type === "tool") {
+        if (!EXEC_TODO_TOOLS.has((part.tool || "").toLowerCase())) stepCount++;
+      } else if (part.type === "reasoning" && (part.text || "").trim()) {
+        hasReasoning = true;
+      }
+    }
+  }
+
+  let latestReply = "";
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn.info.role !== "assistant") continue;
+    const chunks: string[] = [];
+    for (const part of turn.parts ?? []) {
+      if (part.type === "text") {
+        const visible = extractVisibleAssistantText(part.text).trim();
+        if (visible) chunks.push(visible);
+      }
+    }
+    if (chunks.length > 0) {
+      latestReply = chunks.join("\n\n");
+      break;
+    }
+  }
+
+  const lastAssistant = lastAssistantTurn(turns);
+  const errorMessage = extractAssistantErrorMessage(lastAssistant?.info.error);
+
+  return {
+    loaded: true,
+    stepCount,
+    hasReasoning,
+    latestReply,
+    errorMessage,
+  };
+}
+
+export function isTaskNodeExpanded(
+  nodeID: string,
+  depth: number,
+  defaultExpanded = depth === 0
+): boolean {
+  return taskNodeExpansion[nodeID] ?? defaultExpanded;
+}
+
+export function toggleTaskNodeExpanded(
+  nodeID: string,
+  depth: number,
+  defaultExpanded = depth === 0
+): void {
+  const next = !isTaskNodeExpanded(nodeID, depth, defaultExpanded);
   const existingIdx = taskNodeExpansionOrder.indexOf(nodeID);
   if (existingIdx >= 0) taskNodeExpansionOrder.splice(existingIdx, 1);
   taskNodeExpansionOrder.push(nodeID);

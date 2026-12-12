@@ -137,6 +137,8 @@ export function useSubagentTelemetry(
 export default function SubagentInlineTimeline(props: {
   childSessionID: string;
   parentRunning: boolean;
+  class?: string;
+  hideEmptyFallback?: boolean;
 }) {
   const childAlive = createMemo(
     () => props.parentRunning || isSessionBusy(props.childSessionID)
@@ -156,13 +158,15 @@ export default function SubagentInlineTimeline(props: {
   });
 
   return (
-    <div class="mt-1 ml-3 border-l-2 border-[var(--border-subtle)] pl-3 py-0.5 space-y-1">
+    <div class={props.class ?? "mt-1 ml-3 border-l-2 border-[var(--border-subtle)] pl-3 py-0.5 space-y-1"}>
       <Show
         when={childToolParts().length > 0}
         fallback={
-          <div class="py-1 text-[12px] text-[var(--text-muted)]">
-            {t("timeline.subagentLiveActivity", { count: 0 })}
-          </div>
+          <Show when={!props.hideEmptyFallback}>
+            <div class="py-1 text-[12px] text-[var(--text-muted)]">
+              {t("timeline.subagentLiveActivity", { count: 0 })}
+            </div>
+          </Show>
         }
       >
         <For each={childToolParts()}>

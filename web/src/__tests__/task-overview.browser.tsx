@@ -20,6 +20,47 @@ export async function runBrowserTest(): Promise<string[]> {
   window.fetch = async (input, init) => {
     requests.push(init?.method ?? "GET");
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(`/api/hoxi/sessions/${busy}/message`)) {
+      return Response.json([
+        {
+          info: { id: "msg_busy_a", sessionID: busy, role: "assistant", time: { created: 4 } },
+          parts: [
+            {
+              id: "prt_busy_read",
+              sessionID: busy,
+              messageID: "msg_busy_a",
+              type: "tool",
+              callID: "call_busy_read",
+              tool: "read",
+              state: {
+                status: "running",
+                input: { filePath: "web/src/components/tasks/TaskOverviewView.tsx" },
+                output: "",
+                title: "Read TaskOverviewView.tsx",
+                metadata: {},
+                time: { start: 4 },
+              },
+            },
+          ],
+        },
+      ]);
+    }
+    if (url.includes(`/api/hoxi/sessions/${done}/message`)) {
+      return Response.json([
+        {
+          info: { id: "msg_done_a", sessionID: done, role: "assistant", time: { created: 5, completed: 6 } },
+          parts: [
+            {
+              id: "prt_done_txt",
+              sessionID: done,
+              messageID: "msg_done_a",
+              type: "text",
+              text: "Audit finished cleanly",
+            },
+          ],
+        },
+      ]);
+    }
     if (url.includes("/api/hoxi/intake/tasks")) {
       return Response.json({
         tasks: [
@@ -75,6 +116,7 @@ export async function runBrowserTest(): Promise<string[]> {
       { id: busy, title: "Running child", parentID: root, time: { created: 3, updated: 3 } },
     ],
     statusBySession: { [busy]: { type: "busy" } },
+    messagesBySession: {},
   });
   const host = document.createElement("div");
   document.body.append(host);
@@ -84,11 +126,59 @@ export async function runBrowserTest(): Promise<string[]> {
     (element) => element.textContent?.trim().startsWith(label)
   );
   const actionSelector = `button[aria-label="${t("tasks.rowActions")}"]`;
+  const openSessionSelector = `button[aria-label="${t("tasks.openSession")}"]`;
+  const flushAsync = async () => {
+    await Promise.resolve();
+    await settleMenu();
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  };
   try {
+    // Clicking a running subtask row expands its inline execution process instead of switching activeSessionID.
+    assertEqual(host.querySelector(`[data-task-execution-panel="${busy}"]`), null, "subtask execution starts collapsed");
+    button(host, "Running child")!.click();
+    await flushAsync();
+    assertEqual(workspace.activeSessionID, root, "clicking a subtask row must not switch activeSessionID");
+    const busyPanel = host.querySelector(`[data-task-execution-panel="${busy}"]`);
+    assertTrue(Boolean(busyPanel), "clicking a subtask row expands its inline execution panel");
+    assertTrue(
+      busyPanel?.textContent?.includes("TaskOverviewView.tsx") ?? false,
+      `expanded execution panel renders child tool steps, got: ${busyPanel?.textContent}`
+    );
+
+    // Clicking the row surface again collapses the inline execution panel without switching sessions.
+    host.querySelector<HTMLElement>(`[data-task-node="subagent:${busy}"]`)!.click();
+    await settleMenu();
+    assertEqual(host.querySelector(`[data-task-execution-panel="${busy}"]`), null, "second click collapses execution panel");
+    assertEqual(workspace.activeSessionID, root, "collapsing subtask keeps activeSessionID on root");
+
+    // Clicking a finished text-only subtask expands its final output reply inline, then collapses cleanly.
+    button(host, "Finished child")!.click();
+    await flushAsync();
+    assertEqual(workspace.activeSessionID, root, "expanding finished subtask must not switch activeSessionID");
+    const donePanel = host.querySelector(`[data-task-execution-panel="${done}"]`);
+    assertTrue(
+      donePanel?.textContent?.includes("Audit finished cleanly") ?? false,
+      `finished subtask execution panel renders output summary, got: ${donePanel?.textContent}`
+    );
+    button(host, "Finished child")!.click();
+    await settleMenu();
+    assertEqual(host.querySelector(`[data-task-execution-panel="${done}"]`), null, "finished subtask collapses cleanly");
+
+    // Clicking the explicit open-session action switches activeSessionID while keeping sibling subtasks visible.
+    const runningRow = host.querySelector<HTMLElement>(`[data-task-node="subagent:${busy}"]`)!;
+    runningRow.querySelector<HTMLButtonElement>(openSessionSelector)!.click();
+    await flushAsync();
+    assertEqual(workspace.activeSessionID, busy, "explicit open-session icon switches to child session");
+    assertTrue(Boolean(button(host, "Finished child")), "sibling subtasks remain visible when viewing a child session");
+    assertTrue(Boolean(button(host, "Running child")), "active child subtask remains visible in the list");
+    setWorkspace("activeSessionID", root);
+    await settleMenu();
+
     assertEqual(host.querySelectorAll(actionSelector).length, 1, "only finished subtask has row actions");
     const trigger = host.querySelector<HTMLButtonElement>(actionSelector)!;
     trigger.click();
     await settleMenu();
+    assertEqual(host.querySelector(`[data-task-execution-panel="${done}"]`), null, "opening row actions menu must not expand execution panel");
     assertEqual(trigger.getAttribute("aria-expanded"), "true", "menu opens");
     assertEqual(document.activeElement, button(document, t("tasks.removeFromList")), "menu focuses remove button");
     // A background plan poll while the menu is open must keep the row and menu intact.
@@ -127,7 +217,7 @@ export async function runBrowserTest(): Promise<string[]> {
         `collapsed PM co-dev item shows submitted time (${expectedCollabTime}), got: ${renderedTimes.join(", ")}`
       );
     }
-    return ["A finished subtask can be removed and restored without mutating its session; running tasks cannot be removed, plan reloads keep menus open, and QA/co-dev lists display submission times even when collapsed"];
+    return ["Clicking a subtask row toggles its inline execution timeline without switching activeSessionID, explicit open-session switches while preserving the sibling list, finished subtasks can be removed/restored without mutating sessions, and QA/co-dev lists display submission times"];
   } finally {
     dispose();
     host.remove();
