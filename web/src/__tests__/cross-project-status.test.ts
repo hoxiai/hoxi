@@ -12,6 +12,31 @@ import { setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, describe, it } from "./test-harness";
 
 describe("cross-project execution status", () => {
+  it("restores and clears automatic compaction without ending a busy turn", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const original = hoxiAPI.getSessionStatuses;
+    const sid = "ses_nat_compact";
+    try {
+      const request = () => {
+        const status = workspace.statusBySession[sid];
+        return status?.type === "busy" ? status.compactionRequest : undefined;
+      };
+      applyManagedStatusSnapshot([sid], {}, {}, { [sid]: 2 });
+      assertEqual(request(), 2);
+      applyManagedStatusSnapshot([sid], {}, {}, { [sid]: 3 });
+      assertEqual(request(), 3);
+      hoxiAPI.getSessionStatuses = async () => ({ [sid]: { type: "busy", compactionRequest: 3 } });
+      const poll = syncSessionStatuses("/repo");
+      applyManagedStatusSnapshot([sid], {}, {}, {});
+      await poll;
+      assertEqual(request(), undefined);
+      assertEqual(workspace.statusBySession[sid]?.type, "busy");
+    } finally {
+      hoxiAPI.getSessionStatuses = original;
+      setWorkspace(reconcile(saved));
+    }
+  });
+
   it("keeps a running session busy after switching to another project", async () => {
     const saved = structuredClone(unwrap(workspace));
     const originalAPI = { ...hoxiAPI };

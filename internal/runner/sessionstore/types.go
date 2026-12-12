@@ -222,6 +222,8 @@ type SessionStatus struct {
 	Message string `json:"message,omitempty"`
 	// Next is when a retry fires (unix ms).
 	Next int64 `json:"next,omitempty"`
+	// CompactionRequest is the active automatic summary request while busy.
+	CompactionRequest int `json:"compactionRequest,omitempty"`
 }
 
 type MessageTime struct {

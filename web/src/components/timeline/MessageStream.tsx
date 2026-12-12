@@ -184,6 +184,10 @@ export default function MessageStream(props: { hidden?: boolean }) {
   });
 
   const activeCycle = createMemo(() => resolveActiveExecutionCycle(turns()));
+  const compactionRequest = createMemo(() => {
+    const status = activeStatus();
+    return status.type === "busy" ? status.compactionRequest ?? 0 : 0;
+  });
 
   // Keep the bottom live execution status bar continuously visible ("不断档") while busy
   const showThinkingPlaceholder = createMemo(() => {
@@ -196,6 +200,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
 
     const cycle = activeCycle();
     if (!cycle) return false;
+    if (compactionRequest() > 0) return true;
     if (hasLiveTailRenderedOutput(cycle.cycleTurns)) return false;
 
     return true;
@@ -237,7 +242,9 @@ export default function MessageStream(props: { hidden?: boolean }) {
     return {
       count: completedCount,
       steps,
-      activeStepLabel: resolveActiveCycleStepLabel(cycleTurns),
+      activeStepLabel: compactionRequest() > 0
+        ? t("timeline.compactingContext", { request: compactionRequest() })
+        : resolveActiveCycleStepLabel(cycleTurns),
     };
   });
 

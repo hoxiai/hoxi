@@ -333,7 +333,7 @@ export interface QuestionRequest {
 
 export type SessionStatus =
   | { type: "idle" }
-  | { type: "busy"; stalledSince?: number }
+  | { type: "busy"; stalledSince?: number; compactionRequest?: number }
   | { type: "retry"; attempt: number; message: string; next: number };
 
 export type HoxiEvent =
@@ -474,6 +474,7 @@ export type HoxiEvent =
         stalled?: Record<string, number>;
         // sessionID -> ordered pending steer user message IDs waiting to be consumed.
         pendingSteer?: Record<string, string[]>;
+        compacting?: Record<string, number>;
       };
     }
   | {

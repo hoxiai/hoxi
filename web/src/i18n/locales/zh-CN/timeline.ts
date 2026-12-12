@@ -283,6 +283,7 @@ export const timeline: TimelineI18n = {
   turnPaused: "已暂停",
   turnTruncated: "输出截断",
   executing: "执行中…",
+  compactingContext: "正在压缩上下文 · 第 {request} 次请求",
   executionElapsed: "{time}",
   executionStepsDone: "{count} 步",
   stalledHint: "{minutes} 分钟无新输出，任务可能卡住。可停止或发送消息纠正",

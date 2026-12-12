@@ -106,6 +106,18 @@ func (s *Service) statusSnapshotFrame() string {
 	return s.statusSnapshotFrameAt(s.CurrentEventSeq())
 }
 
+func (s *Service) compactingSessions() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int)
+	for id, ap := range s.procs {
+		if ap != nil && ap.compactionRequest > 0 && !ap.wasAborted() {
+			out[id] = ap.compactionRequest
+		}
+	}
+	return out
+}
+
 func (s *Service) statusSnapshotFrameAt(seq uint64) string {
 	busy := s.busySessionIDs()
 	sort.Strings(busy)
@@ -121,8 +133,12 @@ func (s *Service) statusSnapshotFrameAt(seq uint64) string {
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("data: {\"type\":%q,\"properties\":{\"scope\":%q,\"seq\":%d,\"busy\":%s,\"stalled\":%s,\"pendingSteer\":%s}}\n\n",
-		statusSnapshotEventType, statusSnapshotScope, seq, busyRaw, stalledRaw, pendingSteerRaw)
+	compactingRaw, err := json.Marshal(s.compactingSessions())
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("data: {\"type\":%q,\"properties\":{\"scope\":%q,\"seq\":%d,\"busy\":%s,\"stalled\":%s,\"pendingSteer\":%s,\"compacting\":%s}}\n\n",
+		statusSnapshotEventType, statusSnapshotScope, seq, busyRaw, stalledRaw, pendingSteerRaw, compactingRaw)
 }
 
 func (s *Service) serveSSE(w http.ResponseWriter, r *http.Request, sessionID string) {

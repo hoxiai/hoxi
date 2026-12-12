@@ -285,6 +285,7 @@ export const timeline = {
   turnPaused: "Paused",
   turnTruncated: "Output truncated",
   executing: "Executing…",
+  compactingContext: "Compacting context · Request {request}",
   executionElapsed: "{time}",
   executionStepsDone: "{count} steps",
   stalledHint:

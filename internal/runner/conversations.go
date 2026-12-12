@@ -341,6 +341,11 @@ func (s *Service) conversationStatuses(ctx context.Context, projectID, directory
 			out[id] = json.RawMessage(`{"type":"busy"}`)
 		}
 	}
+	for id, request := range s.compactingSessions() {
+		if allowed[id] {
+			out[id] = json.RawMessage(fmt.Sprintf(`{"type":"busy","compactionRequest":%d}`, request))
+		}
+	}
 	// Reconnecting clients restore the stall notice from the snapshot.
 	for id, since := range s.stalledSessions() {
 		if allowed[id] {

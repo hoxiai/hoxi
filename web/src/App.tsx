@@ -1,4 +1,5 @@
 import { Show, Suspense, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { reconcile } from "solid-js/store";
 import PaneErrorBoundary from "./components/layout/PaneErrorBoundary";
 import ThreePaneShell from "./components/layout/ThreePaneShell";
 import WindowControls from "./components/layout/WindowControls";
@@ -386,7 +387,8 @@ function DesktopApp() {
               }
               const previousStatus = workspace.statusBySession[sid]?.type;
               const wasBusy = previousStatus === "busy" || previousStatus === "retry";
-              setWorkspace("statusBySession", sid, evt.properties.status);
+              // Busy → busy can end compaction. Replace omitted fields, don't merge them.
+              setWorkspace("statusBySession", sid, reconcile(evt.properties.status));
               setWorkspace("stalledSinceBySession", sid, 0);
               if (evt.properties.status.type === "busy") {
                 if (lastPromptDispatchedAt(sid) === 0) {
@@ -534,7 +536,8 @@ function DesktopApp() {
                 applyManagedStatusSnapshot(
                   evt.properties.busy,
                   evt.properties.stalled ?? {},
-                  evt.properties.pendingSteer
+                  evt.properties.pendingSteer,
+                  evt.properties.compacting
                 );
               }
               break;

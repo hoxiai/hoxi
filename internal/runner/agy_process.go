@@ -31,6 +31,8 @@ type activeProcess struct {
 	reasoningLoop openCodeReasoningGuard
 	pendingErr    *SSEEvent
 	openCodeRec   SessionRecord
+	// Owned by the live turn under Service.mu, never persisted in a transcript.
+	compactionRequest int
 	// openCodeChildren holds the OpenCode subagent session IDs spawned by
 	// this turn, so their activity counts toward the parent's watchdog.
 	openCodeChildren syncMap[string, bool]
