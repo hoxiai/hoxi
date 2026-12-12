@@ -248,6 +248,14 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 		return nil, llm.ErrUnavailable
 	}
 	targetURL := resolveStreamEndpointURL(baseURL, req.Target)
+	videoRead := llm.SupportsClientVideoRead(req.Target)
+	if videoRead {
+		actual := req.Target
+		actual.BaseURL = targetURL
+		if !llm.SupportsClientVideoRead(actual) {
+			return nil, errors.New("video read destination changed; reselect the OpenAI provider")
+		}
+	}
 	reqBody := req.Body
 	if isCodexChatGPTBackendURL(targetURL) {
 		reqBody = normalizeCodexBackendResponsesPayload(reqBody)
@@ -363,6 +371,8 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 		client := &http.Client{Transport: transport}
 		if management {
 			outReq.Header.Set("Accept", "application/json")
+		}
+		if management || videoRead {
 			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		}
 		resp, doErr := client.Do(outReq)

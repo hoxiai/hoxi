@@ -6,7 +6,7 @@ import {
   type MediaRolePrefs,
   type PromptImageOptions,
 } from "../services/api";
-import { AUTO_PROVIDER_ID } from "./auto-pool-defaults";
+import { AUTO_PROVIDER_ID, isUnavailableVideoTarget } from "./auto-pool-defaults";
 import {
   matchesModelSlot,
   normalizeStoredModelCapabilities,
@@ -114,6 +114,7 @@ export function getSlotModelGroups(slot: ModelSlot): ConnectedProviderGroup[] {
     const p = (pid || "").trim();
     const m = (mid || "").trim();
     if (!p || !m || p === AUTO_PROVIDER_ID) return;
+    if (slot === "video" && isUnavailableVideoTarget(p, m)) return;
     let group = byProv.get(p);
     if (!group) {
       group = { name: provNameLookup.get(p) || p, models: new Map() };

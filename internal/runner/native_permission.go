@@ -495,8 +495,9 @@ func (s *Service) gateScheduleMutation(
 // cannot silently auto-approve it without user confirmation.
 func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, tool string, args map[string]interface{}, callID string) (bool, string) {
 	key := hookToolGrantKey(tool, args)
+	oneShot := strings.EqualFold(tool, "video_read")
 	targetPath, worktree, destructive, externalDir := s.inspectHookToolRiskIn(cred.sessionID, tool, "", args)
-	if !destructive && !externalDir && s.gate.hasToolAlways(cred.sessionID, key) {
+	if !oneShot && !destructive && !externalDir && s.gate.hasToolAlways(cred.sessionID, key) {
 		return true, ""
 	}
 	id := runnerPermissionID + randomHex(12)
@@ -537,6 +538,11 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 			"callID":    callID,
 		},
 	}
+	if oneShot {
+		permReq["permission"] = "video_read"
+		permReq["always"] = []string{}
+		meta["desktopOnly"] = true
+	}
 	stampSubagentOrigin(permReq, cred.subagentSessionID)
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
 		s.recordUnattendedDeny(cred, permReq, unattendedCategoryTool)
@@ -545,11 +551,17 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 	answer := s.awaitReply(r, cred, id, permReq)
 	switch answer.Reply {
 	case "always":
+		if oneShot {
+			return false, "video read requires one-time approval"
+		}
 		if !destructive && !externalDir {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)
 		}
 		return true, ""
 	case "once":
+		if oneShot && answer.Source != "desktop" {
+			return false, "video read requires desktop confirmation"
+		}
 		return true, ""
 	}
 	reason := "The user rejected the " + tool + " call in Hoxi"

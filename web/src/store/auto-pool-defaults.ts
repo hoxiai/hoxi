@@ -1,6 +1,7 @@
 // web/src/store/auto-pool-defaults.ts
 import { createSignal } from "solid-js";
 import { parseHoxiContextPrompt } from "./context-protocol";
+import { matchesModelSlot, normalizeStoredModelCapabilities } from "./model-capabilities";
 import { leaderboardAPI } from "../services/api";
 import { preferredAgentEngine, workspace } from "./workspace-state";
 
@@ -262,33 +263,29 @@ export function isImageGenerationModel(
   return false;
 }
 
+export function isUnavailableVideoTarget(pid: string, mid: string): boolean {
+  if (mid.toLowerCase() === "gpt-6.3-astra") return true;
+  const base = workspace.hoxiProviders?.[pid]?.options?.baseURL ||
+    workspace.providers.find((p) => p.id === pid)?.options?.baseURL;
+  if (!base) return pid === "openai" || pid === "codex";
+  try {
+    const host = new URL(base).hostname.toLowerCase().replace(/\.$/, "");
+    return host === "api.openai.com" || host === "chatgpt.com";
+  } catch { return true; }
+}
+
 export function isVideoGenerationModel(
   providerID?: string | null,
   modelID?: string | null
 ): boolean {
   const mid = (modelID || "").trim();
   if (!mid) return false;
-  if (inferDedicatedMediaModality(mid) === "video") return true;
   const pid = (providerID || "").trim();
-  if (!pid) return false;
-  const hoxiModel =
-    workspace.hoxiProviders?.[pid]?.models?.[mid] ??
-    workspace.hoxiProviders?.[pid]?.mediaModels?.[mid];
-  if (hoxiModel && typeof hoxiModel === "object") {
-    if (hoxiModel.category === "video") return true;
-    if (Array.isArray(hoxiModel.modalities?.output) && hoxiModel.modalities.output.includes("video")) {
-      return true;
-    }
-  }
-  const prov = workspace.providers.find((p) => p.id === pid);
-  const mInfo = prov?.models?.[mid] as Record<string, any> | undefined;
-  if (mInfo && typeof mInfo === "object") {
-    if (mInfo.category === "video") return true;
-    if (Array.isArray(mInfo.modalities?.output) && mInfo.modalities.output.includes("video")) {
-      return true;
-    }
-  }
-  return false;
+  const config = workspace.hoxiProviders?.[pid];
+  const info = config?.models?.[mid] ?? config?.mediaModels?.[mid] ??
+    workspace.providers.find((p) => p.id === pid)?.models?.[mid];
+  return matchesModelSlot(normalizeStoredModelCapabilities(mid, info), "video") &&
+    !isUnavailableVideoTarget(pid, mid);
 }
 
 export function hasConfiguredImageGenerationModel(): boolean {
@@ -526,9 +523,22 @@ function requestsMedia(clauses: string[], action: RegExp, selection: RegExp, exp
     }
     const debugging = MEDIA_DEBUG_ACTION.exec(clause);
     if (debugging && debugging.index <= actionStart) continue;
+    if (action === VIDEO_INTENT_RE && isVideoDiscussion(clause, match)) continue;
     if (!MEDIA_CODE_OBJECT.test(clause.slice(match.index + match[0].length))) return true;
   }
   return !declined && (selection.test(explicitMeta) || action.test(explicitMeta));
+}
+
+// A capability question or analysis of an existing clip isn't a request to render.
+// Keep this local to the clause so a subsequent explicit request still wins.
+function isVideoDiscussion(clause: string, match: RegExpExecArray): boolean {
+  const before = clause.slice(0, match.index);
+  const after = clause.slice(match.index + match[0].length).trim();
+  if (/(?:\u5e2e\u6211|\u7ed9\u6211|\u8bf7\u4f60|\u8bf7\u76f4\u63a5|\bplease)\s*$/i.test(before)) return false;
+  if (/(?:\u662f\u4e0d\u662f|\u662f\u5426|\u80fd\u5426|\u80fd\u4e0d\u80fd|\u53ef\u4e0d\u53ef\u4ee5|\u652f\u6301|\u5982\u4f55|\u600e\u4e48|\u4e3a\u4ec0\u4e48|\u5206\u6790|\u89e3\u8bfb|\u590d\u76d8|\u68c0\u67e5)|\b(?:does|can|could|how|whether|explain|analy[sz]e|review)\b/i.test(before)) {
+    return !/\b(?:can|could)\s+you\s*$/i.test(before) || !after;
+  }
+  return /^(?:\u4e86?\u5417|\u7684?\u80fd\u529b|\u7684(?:\u4ee3\u7801|\u5b9e\u73b0|\u6a21\u578b|\u63a5\u53e3|\u539f\u7406))/.test(after);
 }
 
 function evaluatePromptModalityIntentUntagged(promptText: string, opts?: PromptIntentOptions): PromptIntentEvaluation {
@@ -662,6 +672,10 @@ export function modelSupportsModalityInput(
     return false;
   }
   const hoxiModel = workspace.hoxiProviders?.[providerID]?.models?.[modelID];
+  if (modality === "video" && modelID.toLowerCase() === "gpt-6.3-astra") {
+    return preferredAgentEngine() === "native" &&
+      workspace.providers.find((p) => p.id === providerID)?.models?.[modelID]?.nativeTools?.videoRead === true;
+  }
   if (hoxiModel && typeof hoxiModel === "object") {
     if (hoxiModel.capabilities?.input?.[modality] === true) return true;
     if (Array.isArray(hoxiModel.modalities?.input)) {

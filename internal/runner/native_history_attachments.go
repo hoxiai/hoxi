@@ -37,6 +37,10 @@ func (s *Service) canonicalUserBlocks(t MessageTurn, hasTarget bool, supportsAtt
 				blocks = append(blocks, NativeContentBlock{Type: "text", Text: p.Text})
 			}
 		case "file":
+			if p.Metadata["clientVideo"] == true {
+				blocks = append(blocks, NativeContentBlock{Type: "text", Text: "[Prior local video; ask the user to reattach it for new reads.]"})
+				continue
+			}
 			rawURL := strings.TrimSpace(p.URL)
 			if strings.HasPrefix(rawURL, "/api/hoxi/file/content?") {
 				if nativeModelText != "" {

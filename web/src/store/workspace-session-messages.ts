@@ -14,7 +14,7 @@ import { recordPromptDispatched } from "./provider-telemetry";
 import { extractLocalFallbackTitle, isPlaceholderSessionTitle, summarizeAndRenameSession } from "./session-title";
 import { detectRequiredAttachmentModalities, evaluatePromptModalityIntent, isAutoModel, isImageGenerationModel, isNonChatUtilityModelID, markAutoCandidateCooldown, modelSupportsImageInput, resolveAutoModelTarget } from "./auto-models";
 import { clearSessionOrchestratorOverride, isOrchestratorModel, resolveOrchestratorDispatchTarget } from "./orchestrator-mode";
-import { isVideoGenerationModel } from "./auto-pool-defaults";
+import { inferDedicatedMediaModality, isUnavailableVideoTarget, isVideoGenerationModel } from "./auto-pool-defaults";
 import { resolveEffectiveModelEffort } from "./provider-catalog";
 import { reportAutoCandidateOutcome } from "./auto-breaker";
 import { clearAutoFailoverPending, clearTurnDispatchState, isSessionTurnRetrying, noteTurnManualEffortSelection, noteTurnManualModelSelection, rememberTurnDispatch } from "./auto-failover";
@@ -141,13 +141,13 @@ export async function dispatchSessionPrompt(
         })
       : null;
   let effectiveModel = resolvedOrch ? { ...resolvedOrch.model } : resolvedConcrete ? { ...resolvedConcrete } : chosenModel ? { ...chosenModel } : undefined;
-  const explicitlySelectedImageModel =
-    !isAuto &&
-    Boolean(
-      effectiveModel &&
-        (isImageGenerationModel(effectiveModel.providerID, effectiveModel.modelID) ||
-          isVideoGenerationModel(effectiveModel.providerID, effectiveModel.modelID))
-    );
+  if (effectiveModel && inferDedicatedMediaModality(effectiveModel.modelID) === "video" &&
+      isUnavailableVideoTarget(effectiveModel.providerID, effectiveModel.modelID)) {
+    throw new Error(t("timeline.modelUnavailableReselect", { model: `${effectiveModel.providerID}/${effectiveModel.modelID}` }));
+  }
+  const explicitlySelectedImageModel = !isAuto && Boolean(effectiveModel &&
+    (isImageGenerationModel(effectiveModel.providerID, effectiveModel.modelID) ||
+      isVideoGenerationModel(effectiveModel.providerID, effectiveModel.modelID)));
   // Guardrail: if the user selected a non-media utility endpoint (e.g. embedding/tts) or
   // auto-pool resolved a text-only model for a visual turn, reroute to a Vision + Tool-Calling
   // model. Never hijack an explicitly selected native image or video generation model in chat.

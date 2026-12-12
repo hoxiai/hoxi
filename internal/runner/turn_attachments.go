@@ -42,6 +42,16 @@ func (s *Service) isNativeGoogleStreamProtocol(providerID, modelID string) bool 
 	return lp == "google" || lp == "gemini" || strings.HasPrefix(lp, "google-")
 }
 
+// Client reads are scoped to the submitted turn. They are not a native inline
+// video modality: never upgrade a historical attachment to raw video on replay.
+func (s *Service) clientVideoTarget(rec SessionRecord, pid, mid string) bool {
+	if rec.Runtime != string(RuntimeNative) || s.streamClient == nil || mid != "gpt-6.3-astra" {
+		return false
+	}
+	t := s.streamClient.ResolveStreamTarget(pid, mid)
+	return t.ProviderID == pid && t.ModelID == mid && llm.SupportsClientVideoRead(t)
+}
+
 func (s *Service) runtimeSupportsNativeAttachment(rec SessionRecord, providerID, modelID string, kind attachment.Kind) bool {
 	if kind != attachment.KindPDF && kind != attachment.KindAudio && kind != attachment.KindVideo {
 		return false
@@ -196,6 +206,20 @@ func (s *Service) prepareTurnAttachmentsForModel(
 	var docBlocks []string
 	pdfExtractFiles := make(map[int]int)
 	var cliMediaNotes []string
+	clientVideo := len(fileParts) > 0 && !isImageTurn && s.clientVideoTarget(rec, targetProviderID, targetModelID)
+	var videoBytes int64
+	appendClientVideo := func(stored, file MessagePart, size int64) {
+		// Keep the timeline playable but never include a local path in the prompt.
+		stored.Metadata = map[string]any{"clientVideo": true}
+		storedFiles = append(storedFiles, stored)
+		if size <= 0 || size > maxStagedNativeInlineBytes-videoBytes || !strings.HasPrefix(file.URL, "data:video/") {
+			docBlocks = append(docBlocks, "[Video unavailable: attach a local clip within the 20 MiB per-turn limit.]")
+			return
+		}
+		videoBytes += size
+		file.Metadata = stored.Metadata
+		deliveryFiles = append(deliveryFiles, file)
+	}
 
 	for index, part := range fileParts {
 		if part.Type != "file" || strings.TrimSpace(part.URL) == "" {
@@ -226,6 +250,19 @@ func (s *Service) prepareTurnAttachmentsForModel(
 		}
 
 		if hasMeta {
+			if clientVideo && meta.Kind == attachment.KindVideo {
+				file := MessagePart{ID: partID, SessionID: rec.ID, MessageID: userMsgID, Type: "file", Mime: meta.Mime, Filename: meta.Filename, URL: meta.URL}
+				if (meta.SessionID != "" && meta.SessionID != rec.ID) || (meta.Directory != "" && normalizeComparePath(meta.Directory) != normalizeComparePath(rec.WorktreePath)) {
+					docBlocks = append(docBlocks, "[Video unavailable: attachment is outside this session.]")
+					continue
+				}
+				stored := file
+				if meta.Size <= maxStagedNativeInlineBytes-videoBytes {
+					_, file.URL, _ = s.attachments.ReadAsDataURL(meta.ID)
+				}
+				appendClientVideo(stored, file, meta.Size)
+				continue
+			}
 			storedFiles = append(storedFiles, MessagePart{
 				ID:        partID,
 				SessionID: rec.ID,
@@ -337,7 +374,6 @@ func (s *Service) prepareTurnAttachmentsForModel(
 			storedPart := part
 			storedPart.ID = partID
 			storedPart.SessionID, storedPart.MessageID = rec.ID, userMsgID
-			storedFiles = append(storedFiles, storedPart)
 
 			localPath, relPath := resolveStagedWorkspaceFilePath(rawURL, rec.WorktreePath)
 			fname := strings.TrimSpace(part.Filename)
@@ -366,6 +402,18 @@ func (s *Service) prepareTurnAttachmentsForModel(
 				kind = attachment.KindPDF
 				label = "PDF"
 			}
+			if clientVideo && kind == attachment.KindVideo {
+				raw := readStagedClientVideo(rec.WorktreePath, localPath, maxStagedNativeInlineBytes-videoBytes)
+				file := storedPart
+				if len(raw) > 0 {
+					file.Mime, file.Filename = attachment.DetectFileMimeType(localPath, nil), filepath.Base(localPath)
+					file.URL = "data:" + file.Mime + ";base64," + base64.StdEncoding.EncodeToString(raw)
+					storedPart, file = s.snapshotStagedMedia(rec, file, raw)
+				}
+				appendClientVideo(storedPart, file, int64(len(raw)))
+				continue
+			}
+			storedFiles = append(storedFiles, storedPart)
 			if localPath != "" {
 				cliMediaNotes = append(cliMediaNotes, fmt.Sprintf("[Attached %s: %s]", label, localPath))
 			}
@@ -433,6 +481,11 @@ func (s *Service) prepareTurnAttachmentsForModel(
 		storedPart := part
 		storedPart.ID = partID
 		storedPart.SessionID, storedPart.MessageID = rec.ID, userMsgID
+		if clientVideo && (strings.HasPrefix(part.URL, "data:video/") || strings.HasPrefix(part.Mime, "video/")) {
+			_, _, raw, _ := parseBase64DataURL(part.URL, part.Mime)
+			appendClientVideo(storedPart, storedPart, int64(len(raw)))
+			continue
+		}
 		storedFiles = append(storedFiles, storedPart)
 		if rec.Runtime != string(RuntimeNative) || s.canInlineNativeFallbackFile(rec, targetProviderID, targetModelID, isImageTurn, storedPart) {
 			deliveryFiles = append(deliveryFiles, storedPart)
@@ -547,6 +600,46 @@ func (s *Service) snapshotStagedMedia(rec SessionRecord, file MessagePart, raw [
 	stored = file
 	stored.URL = meta.URL
 	return stored, file
+}
+
+// Only desktop-staged inputs/<filename> are valid for local video reads.
+// A forged MIME or a symlink to a different file must not create a snapshot.
+func readStagedClientVideo(dir, path string, limit int64) []byte {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil || filepath.Dir(rel) != "inputs" || !strings.HasPrefix(attachment.DetectFileMimeType(path, nil), "video/") {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	if info, err := root.Lstat("inputs"); err != nil || !info.IsDir() {
+		return nil
+	}
+	inputs, err := root.OpenRoot("inputs")
+	if err != nil {
+		return nil
+	}
+	defer inputs.Close()
+	name := filepath.Base(rel)
+	info, err := inputs.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return nil
+	}
+	file, err := inputs.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil
+	}
+	return data
 }
 
 // Read through a rooted handle so symlinks cannot escape the session workspace.

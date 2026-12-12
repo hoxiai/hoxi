@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strconv"
@@ -151,7 +152,9 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 
 	start := time.Now()
 	var err error
-	if g.IsImageModel(pid, modelID) || inferredCat == "image" {
+	if inferredCat == "video" && unavailableVideoEndpoint(baseURL) {
+		err = errors.New("video generation is unavailable on this endpoint; OpenAI retired its Videos API")
+	} else if g.IsImageModel(pid, modelID) || inferredCat == "image" {
 		err = g.probeImageModel(r.Context(), imageGenConn{
 			ProviderID: pid,
 			ModelID:    modelID,

@@ -16,6 +16,8 @@ import (
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
+const missingVideoModel = "No video generation model is available. Configure Veo, Wan, Seedance, Kling or CogVideo in Settings -> Providers, or use hoxi_tools if external video synthesis was requested."
+
 type mediaVideoRequest struct {
 	Prompt          string   `json:"prompt"`
 	ProviderID      string   `json:"providerID,omitempty"`
@@ -150,11 +152,15 @@ func (g *Gateway) handleMediaVideo(w http.ResponseWriter, r *http.Request) {
 		if writeAppMediaFailure(w, r, llm.ErrUnavailable) {
 			return
 		}
+		if strings.TrimSpace(req.ModelID) != "" || strings.TrimSpace(req.ProviderID) != "" {
+			writeJSONError(w, http.StatusBadRequest, "selected provider/model cannot generate video; select a configured video generation model")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":                false,
 			"missingCapability": "video",
 			"fallbackTool":      "hoxi_tools",
-			"error":             "neither the active model nor any configured local provider supports video generation; configure a Veo, Sora, Wan, Seedance, Kling, or CogVideo model in Settings -> Providers, or fall back to hoxi_tools (discover -> inspect -> run) if cloud video synthesis APIs are available",
+			"error":             missingVideoModel,
 		})
 		return
 	}
@@ -177,7 +183,7 @@ func (g *Gateway) handleMediaVideo(w http.ResponseWriter, r *http.Request) {
 				"ok":                false,
 				"missingCapability": "video",
 				"fallbackTool":      "hoxi_tools",
-				"error":             "neither the active model nor any configured local provider supports video generation; configure a Veo, Sora, Wan, Seedance, Kling, or CogVideo model in Settings -> Providers, or fall back to hoxi_tools (discover -> inspect -> run) if cloud video synthesis APIs are available",
+				"error":             missingVideoModel,
 			})
 			return
 		}

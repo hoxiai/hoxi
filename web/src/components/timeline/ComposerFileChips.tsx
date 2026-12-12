@@ -4,7 +4,7 @@ import { ExternalLink, FileText, Play, X } from "lucide-solid";
 import { t } from "../../i18n";
 import {
   closeImagePreview, imageViewer, isLoopbackMediaURL, openImagePreview,
-  openStagedMediaExternally, resolveMediaPlaybackURL,
+  openStagedMediaExternally, resolveMediaPlaybackURL, sessionAIConfig, sessionRuntimeForID, workspace,
 } from "../../store/workspace";
 import { classifyAttachmentKind, type ImageItem } from "./composer-hooks";
 
@@ -59,8 +59,23 @@ function PlaybackDialog(props: {
 
 export function ComposerFileChips(props: { items: ImageItem[]; onRemove: (id: string) => void }) {
   const [playingID, setPlayingID] = createSignal<string | null>(null);
+  const videoNotice = createMemo(() => {
+    const videos = props.items.filter((item) => (item.kind || classifyAttachmentKind(item.filename, item.mime)) === "video");
+    if (!videos.length) return "";
+    const sid = workspace.activeSessionID;
+    const model = sessionAIConfig(sid).model || workspace.selectedModel;
+    if (!model || model.modelID !== "gpt-6.3-astra") return "";
+    const info = workspace.providers.find((p) => p.id === model.providerID)?.models?.[model.modelID];
+    if (sessionRuntimeForID(sid) !== "native" || !info?.nativeTools?.videoRead) return t("timeline.videoReadUnavailable");
+    return videos.reduce((n, item) => n + (item.size || 0), 0) > 20 * 1024 * 1024
+      ? t("timeline.videoReadLimit") : t("timeline.videoReadNotice");
+  });
   const nameClass = "max-w-[130px] truncate font-mono text-[var(--text-secondary)]";
   return (
+    <>
+    <Show when={videoNotice()}>
+      <span role="note" class="basis-full text-[11px] text-[var(--text-secondary)]">{videoNotice()}</span>
+    </Show>
     <For each={props.items}>{(item) => {
       const kind = createMemo(() => classifyAttachmentKind(item.filename, item.mime) ?? item.kind);
       const src = createMemo(() => {
@@ -121,5 +136,6 @@ export function ComposerFileChips(props: { items: ImageItem[]; onRemove: (id: st
         </div>
       );
     }}</For>
+    </>
   );
 }

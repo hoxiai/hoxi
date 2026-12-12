@@ -7,24 +7,28 @@ import (
 )
 
 func (s *Service) isProviderUsableForLocalMedia(providerID string) bool {
+	return s.localMediaProviderURL(providerID) != ""
+}
+
+func (s *Service) localMediaProviderURL(providerID string) string {
 	pid := strings.TrimSpace(providerID)
 	if pid == "" || pid == AutoProviderID || pid == "opencode" || pid == "opencode-go" {
-		return false
+		return ""
 	}
 	if pid == officialProviderID && s.officialBlocked.Load() {
-		return false
+		return ""
 	}
 	if s.disabledProvidersSet()[pid] {
-		return false
+		return ""
 	}
 	baseURL, apiKey, _, headers := s.resolveEffectiveProviderConnection(pid, "", "")
 	if !isHTTPEndpoint(baseURL) || isCodexChatGPTBackendURL(baseURL) {
-		return false
+		return ""
 	}
 	if apiKey != "" || len(headers) > 0 || isLoopbackURL(baseURL) {
-		return true
+		return baseURL
 	}
-	return false
+	return ""
 }
 
 func scoreImageModelPreference(modelID string) int {

@@ -82,9 +82,15 @@ func (s *Service) GenerateVideo(ctx context.Context, req llm.VideoRequest) (resp
 		}
 		pid, mid = resolvedPID, resolvedMID
 	}
+	if !s.CanModelGenerateVideo(pid, mid) {
+		return llm.VideoResponse{}, llm.ErrUnavailable
+	}
 	conn, err := s.resolveImageConnection(pid, mid)
 	if err != nil {
 		return llm.VideoResponse{}, err
+	}
+	if unavailableVideoEndpoint(conn.BaseURL) {
+		return llm.VideoResponse{}, llm.ErrUnavailable
 	}
 	timeout := req.Timeout
 	if timeout <= 0 {

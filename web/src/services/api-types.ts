@@ -338,6 +338,7 @@ export interface SystemRuntimeInfo {
 
 export interface ProviderModelInfo {
   id: string;
+  nativeTools?: { videoRead?: boolean };
   name?: string;
   family?: string;
   free?: boolean;

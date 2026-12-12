@@ -99,6 +99,7 @@ export const providerAndAssistAPI = {
   },
   getHoxiModelsConfig(): Promise<{
     hoxiProviders: Record<string, any>;
+    videoReadModels?: Record<string, string>;
     openCodeProviders: string[];
     configPath: string;
   }> {

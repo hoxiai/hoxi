@@ -325,6 +325,10 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusForbidden, "computer input requires one-time approval on the desktop")
 		return
 	}
+	if permissionName(pa.req) == "video_read" && (body.Reply == "always" || body.GrantClass || isRemoteApprovalSource(source)) {
+		writeJSONError(w, http.StatusForbidden, "video read requires one-time approval on the desktop")
+		return
+	}
 	if problem := runnerExactGrantError(pa.req); problem != "" && body.Reply == "always" {
 		writeJSONError(w, http.StatusBadRequest, problem)
 		return

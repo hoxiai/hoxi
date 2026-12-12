@@ -387,6 +387,7 @@ export async function loadProviders(forceRefresh = false): Promise<void> {
       hoxiAPI.getProviderAuthMethods(dir).catch(() => ({})),
       hoxiAPI.getHoxiModelsConfig().catch(() => ({
         hoxiProviders: {} as Record<string, any>,
+        videoReadModels: {} as Record<string, string>,
         openCodeProviders: [] as string[],
         configPath: ".hoxi/models.json",
       })),
@@ -500,6 +501,14 @@ export async function loadProviders(forceRefresh = false): Promise<void> {
       }
       if (!connected.includes(pid)) {
         connected.push(pid);
+      }
+    }
+
+    // Only the gateway knows the effective protocol/endpoint (including OAuth).
+    for (const [pid, prov] of byId) {
+      const mid = "gpt-6.3-astra";
+      if (prov.models[mid]) {
+        prov.models[mid] = { ...prov.models[mid], nativeTools: { videoRead: hoxiCfg.videoReadModels?.[pid] === mid } };
       }
     }
 

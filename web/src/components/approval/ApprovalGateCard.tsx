@@ -145,6 +145,7 @@ export default function ApprovalGateCard(props: {
   const oneTimePathScope = createMemo(() => props.request.metadata?.hoxiApprovalOnceReason === "path_scope");
   const sessionClasses = createMemo(() => grantableClasses(props.request));
   const approvalReasonText = createMemo(() => {
+    if (props.request.permission === "video_read") return t("timeline.videoReadApproval");
     if (oneTimePathScope()) return t("approval.reasonPathScope");
     switch (patchReason()) {
       case "patch_external":
@@ -711,6 +712,7 @@ export default function ApprovalGateCard(props: {
                 when={
                   props.request.permission !== "hoxi_computer" &&
                   props.request.permission !== "hoxi_schedule" &&
+                  props.request.permission !== "video_read" &&
                   !grantUnavailable() &&
                   !missingPatch() &&
                   (!patchReason() || sessionClasses().length > 0) &&

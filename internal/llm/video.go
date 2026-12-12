@@ -5,6 +5,13 @@ import (
 	"time"
 )
 
+// SupportsClientVideoRead is negotiated with the linked engine. An older
+// standalone hoxi-agent module must not be sent video bytes it cannot handle.
+func SupportsClientVideoRead(t StreamTarget) bool {
+	reader, ok := any(t).(interface{ SupportsClientVideoRead() bool })
+	return ok && t.HasEndpoint && reader.SupportsClientVideoRead()
+}
+
 // GeneratedVideo holds one decoded video clip returned by a video generation model.
 type GeneratedVideo struct {
 	Mime            string

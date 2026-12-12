@@ -19,6 +19,7 @@ import (
 
 type hoxiModelsConfigResponse struct {
 	HoxiProviders     map[string]interface{} `json:"hoxiProviders"`
+	VideoReadModels   map[string]string      `json:"videoReadModels,omitempty"`
 	OpenCodeProviders []string               `json:"openCodeProviders"`
 	ConfigPath        string                 `json:"configPath"`
 }
@@ -550,6 +551,7 @@ func (g *Service) handleModelsConfig(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(openCodeIDs)
 		writeJSON(w, http.StatusOK, hoxiModelsConfigResponse{
 			HoxiProviders:     hoxiMap,
+			VideoReadModels:   g.videoReadModels(hoxiMap, importedMap),
 			OpenCodeProviders: openCodeIDs,
 			ConfigPath:        ".hoxi/models.json",
 		})

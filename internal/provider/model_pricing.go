@@ -127,6 +127,8 @@ func knownModelPricing(canon string) (llm.ModelPricing, bool) {
 		return llm.ModelPricing{InputPerM: 0.05, OutputPerM: 0.40, CacheReadPerM: 0.005, CacheWritePerM: 0.05}, true
 	case (strings.Contains(canon, "gpt-6") || strings.Contains(canon, "gpt-5")) && (strings.Contains(canon, "mini") || strings.Contains(canon, "luna")):
 		return llm.ModelPricing{InputPerM: 0.25, OutputPerM: 1.0, CacheReadPerM: 0.025, CacheWritePerM: 0.25}, true
+	case canon == "gpt-6-3-astra":
+		return llm.ModelPricing{InputPerM: 8, OutputPerM: 40, CacheReadPerM: 0.40, CacheWritePerM: 10}, true
 	case hasToken(canon, "sol"):
 		return llm.ModelPricing{InputPerM: 2.0, OutputPerM: 10.0, CacheReadPerM: 0.10, CacheWritePerM: 2.0}, true
 	case strings.HasPrefix(canon, "gpt-6") || strings.HasPrefix(canon, "gpt-5-6") || strings.Contains(canon, "astra"):

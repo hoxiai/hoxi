@@ -589,8 +589,12 @@ func buildNativeUserBlocks(promptText string, deliveryParts []MessagePart) []Nat
 			continue
 		}
 		if mimeType, b64Data, _, ok := parseBase64DataURL(p.URL, p.Mime); ok {
+			kind := "media"
+			if p.Metadata["clientVideo"] == true && strings.HasPrefix(mimeType, "video/") {
+				kind = "client_video"
+			}
 			blocks = append(blocks, NativeContentBlock{
-				Type:     "media",
+				Type:     kind,
 				MimeType: mimeType,
 				Data:     b64Data,
 				Filename: p.Filename,

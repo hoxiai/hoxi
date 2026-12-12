@@ -435,6 +435,37 @@ describe("Gemini custom endpoint & session image generation support", () => {
     }
   });
 
+  it("keeps video questions, analysis and code outside the creation route", () => {
+    for (const question of [
+      "gpt-6.3-astra \u662f\u4e0d\u662f\u53ef\u4ee5\u76f4\u63a5\u751f\u6210\u89c6\u9891\u4e86\uff1f",
+      "\u80fd\u5426\u751f\u6210\u89c6\u9891\uff1f", "\u8bf7\u5206\u6790\u751f\u6210\u89c6\u9891\u7684\u539f\u7406",
+      "\u600e\u4e48\u505a\u4e00\u4e2a\u89c6\u9891\uff1f", "\u5206\u6790\u8fd9\u6bb5\u89c6\u9891",
+      "Can Astra generate a video?", "How do I make a video?", "review the generate video API",
+    ]) assertEqual(evaluatePromptModalityIntent(question).mediaRoutingDirective, undefined, question);
+    for (const prompt of ["\u5e2e\u6211\u751f\u6210\u4e00\u4e2a\u89c6\u9891", "\u80fd\u5426\u751f\u6210\u89c6\u9891\uff1f\u8bf7\u751f\u6210\u4e00\u6bb5\u89c6\u9891", "Can you generate a video of waves?"]) {
+      assertEqual(evaluatePromptModalityIntent(prompt).kind, "video_gen", prompt);
+    }
+  });
+
+  it("separates negotiated Astra reads from video outputs and excludes retired official Videos API", () => {
+    const mid = "gpt-6.3-astra";
+    setWorkspace("hoxiProviders", {});
+    setWorkspace("providers", [
+      { id: "openai", name: "OpenAI", models: {
+        [mid]: { id: mid, nativeTools: { videoRead: true }, modalities: { input: ["text"], output: ["text"] } },
+        "sora-2": { id: "sora-2" },
+      } },
+      { id: "proxy", name: "Proxy", models: { [mid]: { id: mid, modalities: { input: ["video"] } } } },
+    ]);
+    assertEqual(modelSupportsModalityInput("openai", mid, "video"), true);
+    assertEqual(modelSupportsModalityInput("proxy", mid, "video"), false);
+    assertEqual(isVideoGenerationModel("openai", mid), false);
+    assertEqual(isVideoGenerationModel("openai", "sora-2"), false);
+    assertEqual(hasConfiguredVideoGenerationModel(), false);
+    assertEqual(getMediaRoleModelGroups("video").some((g) => g.providerID === "openai"), false);
+    assertEqual(isVideoGenerationModel("proxy", "sora-2"), true);
+  });
+
   it("self-checks native/configured video capability before routing to hoxi_video vs hoxi_tools and preserves explicit video model in chat", async () => {
     const origSend = hoxiAPI.sendPromptAsync;
     let capturedModel: { providerID: string; modelID: string } | undefined;

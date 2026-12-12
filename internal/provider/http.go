@@ -290,6 +290,11 @@ func isOpenAIResponsesProtocol(npm, baseURL, modelID string) bool {
 	if isCodexChatGPTBackendURL(baseURL) {
 		return true
 	}
+	// A direct Astra API key may have been saved before the SDK hint was
+	// normalized. Use Responses without promoting arbitrary compatible hosts.
+	if modelID == "gpt-6.3-astra" && isDefaultOpenAIBaseURL(baseURL) {
+		return true
+	}
 	trimmed := strings.TrimRight(strings.ToLower(strings.TrimSpace(baseURL)), "/")
 	if strings.HasSuffix(trimmed, "/responses") {
 		return true

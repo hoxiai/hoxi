@@ -234,7 +234,11 @@ func (s *Service) ListModelsBySlot(slot llm.ModelSlot) []llm.SlotModelOption {
 	seen := map[string]bool{}
 
 	for _, pid := range sortedKeys(merged) {
-		if !s.isProviderUsableForLocalMedia(pid) {
+		if slot == llm.ModelSlotVideo {
+			if !s.usableVideoProvider(pid) {
+				continue
+			}
+		} else if !s.isProviderUsableForLocalMedia(pid) {
 			continue
 		}
 		pObj, ok := merged[pid].(map[string]interface{})
@@ -249,7 +253,7 @@ func (s *Service) ListModelsBySlot(slot llm.ModelSlot) []llm.SlotModelOption {
 			for _, mid := range sortedKeys(mMap) {
 				mObj, _ := mMap[mid].(map[string]interface{})
 				caps := extractModelCapabilitiesFromConfig(mid, mObj)
-				if !llm.MatchesModelSlot(caps, slot) {
+				if !llm.MatchesModelSlot(caps, slot) || (slot == llm.ModelSlotVideo && strings.EqualFold(mid, "gpt-6.3-astra")) {
 					continue
 				}
 				key := pid + "/" + mid
@@ -332,6 +336,9 @@ func (s *Service) modelMatchesSlot(providerID, modelID string, slot llm.ModelSlo
 	if !s.isProviderUsableForLocalMedia(providerID) {
 		return false
 	}
+	if slot == llm.ModelSlotVideo && !s.CanModelGenerateVideo(providerID, modelID) {
+		return false
+	}
 	mObj := s.lookupConfiguredModelObject(providerID, modelID)
 	caps := extractModelCapabilitiesFromConfig(modelID, mObj)
 	return llm.MatchesModelSlot(caps, slot)
@@ -348,6 +355,9 @@ func (s *Service) ResolveModelForSlot(
 ) (string, string, string, bool) {
 	if s == nil || !llm.IsValidModelSlot(string(slot)) {
 		return "", "", "", false
+	}
+	if slot == llm.ModelSlotVideo {
+		return s.ResolveVideoModelForSession(preferredProviderID, preferredModelID, "", "")
 	}
 	pid := strings.TrimSpace(preferredProviderID)
 	mid := strings.TrimSpace(preferredModelID)
