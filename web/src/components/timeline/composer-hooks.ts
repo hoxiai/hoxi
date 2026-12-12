@@ -445,7 +445,7 @@ export function createImageAttachments(
         `/api/hoxi/file/content?path=${encodeURIComponent(data.path)}&directory=${encodeURIComponent(targetDir)}&raw=1`;
       let localPreviewUrl: string | undefined;
       if (
-        (kind === "video" || kind === "image") &&
+        (kind === "audio" || kind === "video" || kind === "image") &&
         typeof URL !== "undefined" &&
         typeof URL.createObjectURL === "function"
       ) {
