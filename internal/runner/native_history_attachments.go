@@ -117,6 +117,11 @@ func (s *Service) canonicalUserBlocks(t MessageTurn, hasTarget bool, supportsAtt
 			}
 		}
 	}
+	// Keep the original block boundary. PDF and audio substitution above must
+	// still see the model-facing user text, not the peer notice, at index 0.
+	if len(t.Parts) > 0 {
+		return prependLocalPeerSnapshot(blocks, intMetaField(t.Parts[0].Metadata, nativeLocalPeersKey))
+	}
 	return blocks
 }
 

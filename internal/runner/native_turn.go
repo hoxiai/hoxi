@@ -173,7 +173,7 @@ func (s *Service) launchNativeTurn(
 	go s.watchStall(ap)
 
 	history := s.projectCanonicalNativeHistory(rec.WorktreePath, rec.Turns, rec.ProviderID, modelID)
-	userBlocks := s.prependConcurrentLocalSessionNotice(rec, buildNativeUserBlocks(promptText, deliveryParts))
+	userBlocks := s.prependConcurrentLocalSessionNotice(rec, buildNativeUserBlocks(promptText, deliveryParts), storedParts)
 	projectMemory, handoffMemory := memstore.NativeMemoryBlocks(rec, resumeFromHistory)
 	if projectMemory != "" && !strings.Contains(systemPrompt, "<project_memory>") {
 		systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + projectMemory)

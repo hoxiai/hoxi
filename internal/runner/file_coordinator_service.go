@@ -427,20 +427,39 @@ func (s *Service) activeOverlappingLocalPeerSessions(rec SessionRecord) []Sessio
 	return peers
 }
 
-func (s *Service) prependConcurrentLocalSessionNotice(rec SessionRecord, userBlocks []NativeContentBlock) []NativeContentBlock {
+// Persist only the anonymous count, never peer IDs, paths or arbitrary prompt
+// text. Keep this renderer stable for existing turns across session reloads.
+const nativeLocalPeersKey = "nativeLocalPeersV1"
+
+func (s *Service) prependConcurrentLocalSessionNotice(rec SessionRecord, userBlocks []NativeContentBlock, storedParts []MessagePart) []NativeContentBlock {
 	if len(userBlocks) == 0 {
 		return userBlocks
 	}
-	peers := s.activeOverlappingLocalPeerSessions(rec)
-	if len(peers) == 0 {
+	count := len(s.activeOverlappingLocalPeerSessions(rec))
+	if count == 0 {
+		return userBlocks
+	}
+	// A synthetic restart prompt has no new durable user message.
+	if len(storedParts) > 0 {
+		if storedParts[0].Metadata == nil {
+			storedParts[0].Metadata = make(map[string]interface{})
+		}
+		storedParts[0].Metadata[nativeLocalPeersKey] = count
+	}
+	return prependLocalPeerSnapshot(userBlocks, count)
+}
+
+func prependLocalPeerSnapshot(userBlocks []NativeContentBlock, count int) []NativeContentBlock {
+	if count <= 0 || len(userBlocks) == 0 {
 		return userBlocks
 	}
 	var b strings.Builder
 	b.WriteString("<hoxi_concurrent_local_sessions>\n")
-	if len(peers) == 1 {
-		b.WriteString("1 other active Hoxi local-mode session is currently running in this same or overlapping working tree.\n")
+	b.WriteString("Snapshot for this turn only; do not infer current activity from past notices.\n")
+	if count == 1 {
+		b.WriteString("1 other active Hoxi local-mode session is running in this same or overlapping working tree.\n")
 	} else {
-		fmt.Fprintf(&b, "%d other active Hoxi local-mode sessions are currently running in this same or overlapping working tree.\n", len(peers))
+		fmt.Fprintf(&b, "%d other active Hoxi local-mode sessions are running in this same or overlapping working tree.\n", count)
 	}
 	b.WriteString("Hoxi's file coordinator only serializes direct edit tools (edit/write/apply_patch); it does NOT coordinate shell scripts, file moves, symlink rewrites, or nested Git repositories.\n")
 	b.WriteString("- Do NOT create ad-hoc git worktrees under .tmp/ or $TMPDIR, convert tracked files into cross-repo symlinks, or run bulk restructuring scripts across shared directories while peer sessions are active.\n")

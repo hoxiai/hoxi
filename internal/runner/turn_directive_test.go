@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -64,6 +65,70 @@ func (e *multiTurnCaptureEngine) RunTurn(_ context.Context, req NativeTurnReques
 
 func (e *multiTurnCaptureEngine) Summarize(_ context.Context, _, _, _ string) (string, error) {
 	return "summary", nil
+}
+
+func TestNativeConcurrentNoticeStableAcrossTurns(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	defer svc.CloseAll()
+	eng := &multiTurnCaptureEngine{}
+	svc.SetNativeEngine(eng)
+	session := createSandboxSession(t, svc, string(RuntimeNative), ws, "local")
+	peer := createSandboxSession(t, svc, string(RuntimeNative), ws, "local")
+	svc.mu.Lock()
+	svc.procs[peer.ID] = &activeProcess{sessionID: peer.ID, done: make(chan struct{})}
+	svc.mu.Unlock()
+	stopPeer := func() {
+		svc.mu.Lock()
+		delete(svc.procs, peer.ID)
+		svc.mu.Unlock()
+	}
+	defer stopPeer()
+	run := func(text, system string) NativeTurnRequest {
+		t.Helper()
+		ch, unsub := svc.Subscribe(session.ID)
+		defer unsub()
+		code, err := svc.startPrompt(context.Background(), session.ID, ws, PromptRequest{
+			Text: text, System: system, Model: &PromptModel{ProviderID: "offline", ModelID: "offline"},
+		})
+		if err != nil || code != 200 {
+			t.Fatalf("start: %d %v", code, err)
+		}
+		waitForRunnerSessionIdle(t, ch)
+		eng.mu.Lock()
+		defer eng.mu.Unlock()
+		return eng.reqs[len(eng.reqs)-1]
+	}
+	first := run("inspect", "<hoxi_turn_directive>only inspect</hoxi_turn_directive>")
+	if len(first.UserBlocks) != 2 || !strings.Contains(first.UserBlocks[0].Text, "<hoxi_concurrent_local_sessions>") ||
+		!strings.Contains(first.UserBlocks[1].Text, "only inspect") {
+		t.Fatalf("missing live notice or directive: %+v", first.UserBlocks)
+	}
+	stopPeer()
+	second := run("continue", "")
+	if len(second.UserBlocks) != 1 || second.UserBlocks[0].Text != "continue" || first.System != second.System {
+		t.Fatalf("peer state leaked into the current prompt: %+v", second.UserBlocks)
+	}
+	if len(second.History) < 2 || !reflect.DeepEqual(first.UserBlocks, second.History[0].Content) {
+		t.Fatal("the first turn's live prefix changed after the peer stopped")
+	}
+	stored, ok := svc.store.Get(session.ID)
+	if !ok || len(stored.Turns) == 0 || len(stored.Turns[0].Parts) != 1 || stored.Turns[0].Parts[0].Text != "inspect" {
+		t.Fatal("notice changed the user's visible message")
+	}
+	raw, err := json.Marshal(stored.Turns[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored []MessageTurn
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	replayed := svc.projectCanonicalNativeHistory(ws, restored, "offline", "offline")
+	if len(replayed) != 1 || !reflect.DeepEqual(first.UserBlocks, replayed[0].Content) {
+		t.Fatal("peer snapshot changed after a JSON round trip")
+	}
 }
 
 func TestNativeTurnDirectiveReplaysByteIdenticalOnNextTurn(t *testing.T) {

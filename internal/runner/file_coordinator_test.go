@@ -736,7 +736,7 @@ func TestConcurrentLocalSessionNoticeDetectsSameAndNestedDirsOnly(t *testing.T) 
 	})
 
 	nestedRec, _ := svc.store.Meta(infoNested.ID)
-	gotNested := svc.prependConcurrentLocalSessionNotice(nestedRec, []NativeContentBlock{{Type: "text", Text: "implement upload"}})
+	gotNested := svc.prependConcurrentLocalSessionNotice(nestedRec, []NativeContentBlock{{Type: "text", Text: "implement upload"}}, nil)
 	if len(gotNested) != 2 || !strings.Contains(gotNested[0].Text, "<hoxi_concurrent_local_sessions>") ||
 		!strings.Contains(gotNested[0].Text, "1 other active Hoxi local-mode session") {
 		t.Fatalf("expected nested local session to receive anonymous concurrent notice for parent session, got %+v", gotNested)
@@ -749,7 +749,7 @@ func TestConcurrentLocalSessionNoticeDetectsSameAndNestedDirsOnly(t *testing.T) 
 
 	// Sibling with shared path prefix (/repo vs /repo-other) must NOT be treated as nested.
 	siblingRec, _ := svc.store.Meta(infoSibling.ID)
-	gotSibling := svc.prependConcurrentLocalSessionNotice(siblingRec, []NativeContentBlock{{Type: "text", Text: "unrelated"}})
+	gotSibling := svc.prependConcurrentLocalSessionNotice(siblingRec, []NativeContentBlock{{Type: "text", Text: "unrelated"}}, nil)
 	if len(gotSibling) != 1 || gotSibling[0].Text != "unrelated" {
 		t.Fatalf("prefix-colliding sibling must not receive concurrent local notice, got %+v", gotSibling)
 	}
