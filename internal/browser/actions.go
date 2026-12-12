@@ -276,6 +276,11 @@ func (sc *scope) withTab(ctx context.Context, tasks ...chromedp.Action) error {
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
 	defer cancel()
+	if sc.pendingViewportReset[sc.tabID] {
+		if err := sc.restorePanelViewport(op, sc.tabID); err != nil {
+			return err
+		}
+	}
 	if !sc.window && sc.viewports[sc.tabID] != sc.viewport() {
 		if err := chromedp.Run(op, sc.viewport().action()); err != nil {
 			return err
@@ -777,6 +782,7 @@ func (sc *scope) releaseTab(id string) {
 	}
 	sc.tabMu.Unlock()
 	delete(sc.viewports, id)
+	delete(sc.pendingViewportReset, id)
 	delete(sc.diagnostics, id)
 	sc.clearSnapshotRefs(id)
 	if sc.workflows != nil {

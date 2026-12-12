@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { browserWorkflowAPI, type BrowserDiagnostic } from "../services/browser-workflows";
 import type { BrowserScope } from "../services/browser";
 import { hoxiAPI } from "../services/api";
@@ -6,11 +6,12 @@ import { setWorkspace } from "./workspace-state";
 import { formatBrowserError } from "./browser";
 import { t } from "../i18n";
 
-// "actual" keeps a linked Chrome tab at its own window size.
+// "actual" keeps desktop and linked Chrome tabs at their own window size.
 // "page" fits the panel width and renders the whole document height so the
 // preview scrolls the full page instead of the single panel viewport.
 export type BrowserViewportMode = "fit" | "page" | "desktop" | "mobile" | "actual";
-export type BrowserPreviewScale = "fit" | "0.5" | "1" | "1.5";
+// Preview scale is local only; it must never trigger a Chrome resize.
+export type BrowserPreviewScale = "fill" | "fit" | "contain" | "0.5" | "1" | "1.5";
 export const browserViewportPresets = {
   desktop: { width: 1440, height: 900, deviceScaleFactor: 1 },
   mobile: { width: 390, height: 844, deviceScaleFactor: 1 },
@@ -26,8 +27,14 @@ interface Options {
 
 export function createBrowserDeveloper(options: Options) {
   const [open, setOpen] = createSignal(false);
-  const [viewportMode, setViewportMode] = createSignal<BrowserViewportMode>("page");
-  const [previewScale, setPreviewScale] = createSignal<BrowserPreviewScale>("fit");
+  const [viewportMode, setMode] = createSignal<BrowserViewportMode>("actual");
+  const [previewScale, setPreviewScale] = createSignal<BrowserPreviewScale>("fill");
+  function setViewportMode(mode: BrowserViewportMode) {
+    batch(() => {
+      setMode(mode);
+      setPreviewScale(mode === "actual" ? "fill" : "fit");
+    });
+  }
   const [diagnostics, setDiagnostics] = createSignal<BrowserDiagnostic[]>([]);
   const [error, setError] = createSignal("");
   const [capturing, setCapturing] = createSignal(false);

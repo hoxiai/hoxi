@@ -1,6 +1,6 @@
 import { createEffect, For, onCleanup, Show } from "solid-js";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, Power, RefreshCw, SlidersHorizontal, X } from "lucide-solid";
-import { createBrowserController, openExternalURL, normalizeBrowserAddress } from "../../store/workspace";
+import { AppWindow, ArrowLeft, ArrowRight, ExternalLink, Eye, EyeOff, Globe, Plus, Power, RefreshCw, Scan, SlidersHorizontal, X } from "lucide-solid";
+import { createBrowserController, openExternalURL, normalizeBrowserAddress, type BrowserPreviewScale } from "../../store/workspace";
 import { t } from "../../i18n";
 import BrowserPreview from "./BrowserPreview";
 import BrowserStatusBar, { browserPhaseLabel } from "./BrowserStatusBar";
@@ -27,6 +27,13 @@ export default function BrowserInspector() {
   const typeText = browser.typeText;
   const navigateAddress = browser.navigateAddress;
   const isFrameCurrent = browser.isFrameCurrent;
+  const previewToggle = () => t(browser.previewEnabled() ? "inspector.browser.hidePreview" : "inspector.browser.showPreview");
+  const followsPanel = () => browser.developer.viewportMode() === "fit";
+  const canFitPanel = () => chromeLinked() ? state()?.connected !== false : state()?.canFitPanel === true;
+  const viewportHint = () => {
+    if (chromeLinked()) return t("inspector.browser.chromeViewportHint");
+    if (browser.windowMode()) return t(canFitPanel() ? "inspector.browser.windowViewportHint" : "inspector.browser.viewportUnavailable");
+  };
   let input: HTMLTextAreaElement | undefined;
   let composing = false;
   let composingURL = false;
@@ -79,10 +86,10 @@ export default function BrowserInspector() {
     if (!active) return false;
     const nav = state()?.navigation;
     const hasNavIssue = Boolean(nav?.error) || (nav?.httpStatus ?? 0) >= 400;
-    return browser.phase() !== "ready" || browser.streamPhase() === "reconnecting" || hasNavIssue;
+    return browser.phase() !== "ready" || hasNavIssue;
   };
   return (
-    <div class="relative h-full flex flex-col min-w-0 text-[var(--text-primary)] text-xs">
+    <div class="relative h-full flex flex-col min-w-0 bg-[var(--bg-panel)] text-[var(--text-primary)] text-xs">
       <Show when={browser.clipboard.menu()}>{menu => <BrowserContextMenu menu={menu()}
         onClose={browser.clipboard.closeMenu} onCopy={() => void browser.clipboard.copySelection()}
         onCopyLink={() => void browser.clipboard.copyLink()} onPaste={() => void browser.clipboard.paste()}
@@ -171,27 +178,58 @@ export default function BrowserInspector() {
           </Show>
         </div>
         <Show when={showStatusBar()}>
-          <BrowserStatusBar phase={browser.phase()} stream={browser.streamPhase()} navigation={state()?.navigation}
-            manual={state()?.manual ?? false} disabled={busy() || browser.stopping()} onRetry={browser.retry} />
+          {/* Connection notices must not change the measured viewport and trigger another resize. */}
+          <div classList={{ "absolute inset-x-0 bottom-0 z-10 bg-[var(--bg-panel)]": ["connecting", "reconnecting", "delayed"].includes(browser.phase()) }}>
+            <BrowserStatusBar phase={browser.phase()} stream={browser.streamPhase()} navigation={state()?.navigation}
+              manual={state()?.manual ?? false} disabled={busy() || browser.stopping()} onRetry={browser.retry} />
+          </div>
         </Show>
         <BrowserWindowCard browser={browser} />
         <Show when={running()}>
-          <div class="flex items-center gap-1 px-2 py-0.5 border-b border-[var(--border-subtle)]">
+          <div class="flex shrink-0 items-center gap-1 px-2 py-1 border-b border-[var(--border-subtle)]">
             <div class="flex flex-1 min-w-0 overflow-x-auto no-scrollbar gap-1" role="tablist" aria-label={t("inspector.browser.tabs")}>
               <For each={state()?.tabs}>{(tab) => (
-                <div class="flex shrink-0 items-center rounded border border-[var(--border-subtle)] text-[11px]" classList={{ "bg-[var(--accent-surface)] text-[var(--accent-primary)]": state()?.tabID === tab.id }}>
-                  <button role="tab" aria-selected={state()?.tabID === tab.id} class="max-w-32 truncate px-1.5 py-0.5 cursor-pointer" disabled={busy()} title={tab.url === "about:blank" ? t("inspector.browser.untitled") : tab.url} onClick={() => send({ action: "tab_select", tabID: tab.id })}>{(tab.title && tab.title !== "about:blank") ? tab.title : (tab.url && tab.url !== "about:blank") ? tab.url : t("inspector.browser.untitled")}</button>
+                <div class="flex max-w-full shrink-0 items-center rounded border border-[var(--border-subtle)] text-[11px]" classList={{ "bg-[var(--accent-surface)] text-[var(--accent-primary)]": state()?.tabID === tab.id }}>
+                  <button role="tab" aria-selected={state()?.tabID === tab.id} class="max-w-48 truncate px-1.5 py-0.5 cursor-pointer" disabled={busy()} title={tab.url === "about:blank" ? t("inspector.browser.untitled") : tab.url} onClick={() => send({ action: "tab_select", tabID: tab.id })}>{(tab.title && tab.title !== "about:blank") ? tab.title : (tab.url && tab.url !== "about:blank") ? tab.url : t("inspector.browser.untitled")}</button>
                   <Show when={!chromeLinked() || (state()?.tabs.length ?? 0) > 1}><button class="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer" disabled={busy()} aria-label={t("inspector.browser.closeTab")} onClick={() => send({ action: "tab_close", tabID: tab.id })}><X size={11} /></button></Show>
                 </div>
               )}</For>
             </div>
             <button class={iconBtn} disabled={busy()} title={t("inspector.browser.newTab")} aria-label={t("inspector.browser.newTab")} onClick={() => send({ action: "tab_new", url: "about:blank" })}><Plus size={13} /></button>
+            <Show when={browser.effectivePreview()}>
+              <select aria-label={t("inspector.browser.previewScale")} title={t("inspector.browser.previewScale")}
+                value={browser.developer.previewScale()} onChange={event => browser.developer.setPreviewScale(event.currentTarget.value as BrowserPreviewScale)}
+                class="shrink-0 cursor-pointer rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                <option value="fill">{t("inspector.browser.previewFill")}</option>
+                <option value="fit">{t("inspector.browser.previewWidth")}</option>
+                <option value="contain">{t("inspector.browser.previewContain")}</option>
+                <option value="0.5">50%</option><option value="1">100%</option><option value="1.5">150%</option>
+              </select>
+              <Show when={browser.windowMode() || chromeLinked()}>
+                <button type="button" class={iconBtn} classList={{ "bg-[var(--accent-surface)] text-[var(--accent-primary)]": followsPanel() }}
+                  disabled={busy() || !canFitPanel()} aria-pressed={followsPanel()}
+                  aria-label={t("inspector.browser.viewportFit")} title={viewportHint()}
+                  onClick={() => browser.developer.setViewportMode(followsPanel() ? "actual" : "fit")}><Scan size={14} /></button>
+              </Show>
+            </Show>
+            <Show when={browser.windowMode() || chromeLinked()}>
+              <button type="button" class={iconBtn} disabled={busy()} title={t("inspector.browser.focusWindow")} aria-label={t("inspector.browser.focusWindow")} onClick={browser.focusWindow}>
+                <AppWindow size={14} />
+              </button>
+              <button type="button" class={iconBtn} title={previewToggle()} aria-label={previewToggle()} aria-pressed={browser.previewEnabled()} onClick={browser.togglePreview}>
+                <Show when={browser.previewEnabled()} fallback={<Eye size={14} />}><EyeOff size={14} /></Show>
+              </button>
+            </Show>
           </div>
         </Show>
         <Show when={error() || pollError()}><p role="alert" class="px-2 py-1 text-[11px] text-red-500 break-words border-b border-[var(--border-subtle)]">{t("inspector.browser.error", { error: error() || pollError() })}</p></Show>
         <BrowserWorkflows workflows={browser.workflows} url={state()?.url || ""} />
-        <Show when={running()}><BrowserDeveloper developer={browser.developer} chrome={chromeLinked()} window={browser.windowMode()} resetZoom={() => send({ action: "zoom_reset" })} /></Show>
-        <div ref={observeViewport} class="flex-1 min-h-0 overflow-auto [scrollbar-gutter:stable]">
+        <Show when={running()}>
+          <BrowserDeveloper developer={browser.developer} chrome={chromeLinked()} window={browser.windowMode()}
+            viewportHint={viewportHint()} canFitPanel={canFitPanel()}
+            resetZoom={() => send({ action: "zoom_reset" })} />
+        </Show>
+        <div ref={observeViewport} class="relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
           <Show when={browser.effectivePreview() && frame()} fallback={
             <Show when={!running() || browser.effectivePreview()}>
               <div class="flex min-h-full flex-col items-center justify-center gap-4 px-6 py-10 text-center text-[var(--text-muted)]">
@@ -223,13 +261,13 @@ export default function BrowserInspector() {
               </div>
             </Show>
           }>
-            <div class="relative">
+            <div class="absolute inset-0">
               <BrowserPreview image={frame()!} width={browser.frameSize().width} height={browser.frameSize().height}
                 identity={`${scope()?.sessionID}:${scope()?.directory}:${state()?.tabID}`}
                 isCurrent={isFrameCurrent()} scale={browser.developer.previewScale()}
                 onContextMenu={point => void browser.clipboard.openMenu(point)}
                 onAction={send} onKeyboardFocus={() => input?.focus({ preventScroll: true })} />
-              <textarea ref={input} class="absolute left-0 top-0 w-px h-px opacity-0" aria-label={t("inspector.browser.keyboard")} autocapitalize="off" autocomplete="off" spellcheck={false}
+              <textarea ref={input} class="pointer-events-none absolute left-0 top-0 w-px h-px opacity-0" aria-label={t("inspector.browser.keyboard")} autocapitalize="off" autocomplete="off" spellcheck={false}
                 onKeyDown={keydown}
                 onCompositionStart={() => { composing = true; }}
                 onCompositionEnd={(event) => { composing = false; typeText(event.currentTarget.value); event.currentTarget.value = ""; }}

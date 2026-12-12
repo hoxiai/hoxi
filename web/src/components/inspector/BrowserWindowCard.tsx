@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import { AppWindow, CircleHelp, Copy, Check, Eye, EyeOff } from "lucide-solid";
+import { CircleHelp, Copy, Check } from "lucide-solid";
 import { appSettings, type createBrowserController } from "../../store/workspace";
 import { t } from "../../i18n";
 
@@ -38,7 +38,7 @@ export default function BrowserWindowCard(props: Props) {
 
   return (
     <div class="flex flex-col border-b border-[var(--border-subtle)]">
-      <div class="flex items-center gap-1.5 px-2 py-1.5">
+      <div class="flex items-center gap-1 px-2 py-1">
         <div class="flex flex-1 min-w-0 items-center gap-0.5 rounded-lg bg-[var(--bg-inset)] p-0.5 border border-[var(--border-subtle)]">
           <button
             type="button"
@@ -76,7 +76,6 @@ export default function BrowserWindowCard(props: Props) {
           <button
             type="button"
             class="flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
-            title={currentModeTip()}
             aria-label={currentModeTip()}
           >
             <CircleHelp size={13} />
@@ -90,6 +89,7 @@ export default function BrowserWindowCard(props: Props) {
                 {t("inspector.browser.persistentLoginHint")}
               </p>
               <p class="mt-1 text-[var(--text-muted)]">{t("inspector.browser.windowModeHint")}</p>
+              <p class="mt-1">{t(b().running() && !state()?.canFitPanel ? "inspector.browser.viewportUnavailable" : "inspector.browser.windowViewportHint")}</p>
             </Show>
             <Show when={b().headlessMode() && !b().pairing()}>
               <p>{headlessHint()}</p>
@@ -105,6 +105,9 @@ export default function BrowserWindowCard(props: Props) {
               <p class="mt-1 text-[var(--text-muted)]">
                 {t("inspector.browser.chromeNativeFiles")}
               </p>
+            </Show>
+            <Show when={b().running() && b().effectivePreview()}>
+              <p class="mt-2 border-t border-[var(--border-subtle)] pt-2">{t("inspector.browser.gestureHint")}</p>
             </Show>
           </div>
         </div>
@@ -163,48 +166,6 @@ export default function BrowserWindowCard(props: Props) {
               ? t("inspector.browser.chromeCodeExpires", { seconds: b().pairSeconds() })
               : t("inspector.browser.chromeCodeExpired")}
           </span>
-        </div>
-      </Show>
-
-      {/* Compact single-row window bar (control status and Take over live in toolbar/status bar) */}
-      <Show when={b().running() && (b().windowMode() || b().chromeLinked())}>
-        <div class="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-inset)]/60 px-2 py-1">
-          <div
-            class="flex min-w-0 flex-1 items-center gap-1.5"
-            title={
-              state()?.url && state()?.url !== "about:blank"
-                ? state()?.url
-                : t("inspector.browser.windowModeHint")
-            }
-          >
-            <AppWindow size={12} class="shrink-0 text-[var(--accent-primary)]" />
-            <span class="truncate text-[11px] font-medium text-[var(--text-secondary)]">
-              {state()?.title || t("inspector.browser.windowModeTitle")}
-            </span>
-          </div>
-          <div class="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 rounded bg-[var(--accent-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
-              disabled={b().busy()}
-              onClick={() => b().focusWindow()}
-            >
-              {t("inspector.browser.focusWindow")}
-            </button>
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 rounded bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-              aria-pressed={b().previewEnabled()}
-              onClick={() => b().togglePreview()}
-            >
-              <Show when={b().previewEnabled()} fallback={<Eye size={11} />}>
-                <EyeOff size={11} />
-              </Show>
-              <span>
-                {t(b().previewEnabled() ? "inspector.browser.hidePreview" : "inspector.browser.showPreview")}
-              </span>
-            </button>
-          </div>
         </div>
       </Show>
     </div>

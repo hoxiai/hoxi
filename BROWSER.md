@@ -2,7 +2,7 @@
 
 Hoxi provides three browser modes in the right-hand Browser inspector and for the built-in `hoxi_browser` tool (available in both the default Go Native Agent and the OpenCode plugin):
 
-1. **Desktop Window (`window`, default)**: Opens a real, visible desktop Chrome window backed by a persistent profile at `~/.hoxi/browser-profile` (`hoxipaths.BrowserProfileDir()`). Sign-ins, cookies, and extensions persist across sessions and restarts, native file pickers/downloads and full Chrome DevTools work out of the box, and the inspector does not force viewport emulation or stream live JPEG frames unless you explicitly toggle **Show live preview**.
+1. **Desktop Window (`window`, default)**: Opens a real, visible desktop Chrome window backed by a persistent profile at `~/.hoxi/browser-profile` (`hoxipaths.BrowserProfileDir()`). Sign-ins, cookies, and extensions persist across sessions and restarts. Native file pickers/downloads and full Chrome DevTools work out of the box. The inspector shows a live preview by default without resizing the window. Use the eye button to hide or show it.
 2. **Daily Chrome (`chrome`, Chrome Link extension)**: Connects to tabs in your already-open daily Chrome via the unpacked `extensions/chrome` MV3 extension. After the first 2-minute pairing code handshake, a persistent `linkToken` is saved in `chrome.storage.local` and `~/.hoxi/browser-profile/.hoxi-extension-token`, allowing one-click reconnect without entering a new code. Supports opening/switching/closing secondary tabs and automatically follows newly opened child/popup tabs (`openerTabId`).
 3. **Headless Sandbox (`headless`, or `HOXI_BROWSER_HEADLESS=1`)**: Runs an isolated headless Chrome with a temporary profile that is deleted on close or after 60 minutes of inactivity, streaming a live CDP JPEG screencast into the inspector panel.
 
@@ -34,6 +34,24 @@ Click the page preview to focus an element, then type, paste, use IME, or send k
 shortcuts. Scroll over the preview to scroll the page. The inspector can be
 maximized using its existing expand button.
 
+### Preview size versus page layout
+
+The tab strip's scale menu changes only the local picture. **Fill panel** (desktop
+and linked Chrome default) preserves the aspect ratio and centers wide pages.
+Pan sideways with a trackpad or Shift + wheel to reach either edge. **Fit width**
+keeps both edges visible; **Full view** fits the whole captured frame. Fixed
+scales use the page's CSS pixels. When the image is taller than the panel, scroll
+through it first; further scrolling at an edge goes to the page.
+
+For responsive layout instead, toggle **Fit page to panel** next to the scale
+menu. In Desktop Window mode this temporarily reflows the current conversation's
+tab, not the OS window. Chrome also displays the reflowed page. Switching off,
+hiding the preview or ending its stream restores the original viewport. Headless
+mode follows the panel by default; **Full page · fit width** remains available
+under **Preview and diagnostics**.
+
+### Page interaction
+
 Right-click the preview for **Copy selected text**, **Copy link address**, **Paste**
 and opening the current page or link in the external browser. **Cmd+C / Ctrl+C**
 copies the remote selection to the system clipboard; native paste shortcuts and
@@ -51,7 +69,7 @@ The preview forwards hover, left/middle presses, double/triple clicks and
 captured drags, so you can select text, drag page controls and move scrollbars.
 Losing pointer capture, hiding the window or switching sessions releases held
 buttons. Dragging external files into the page remains unsupported.
-Horizontal trackpad swipes go back/forward once per gesture. Horizontal scrollers,
+When the image fits horizontally, trackpad swipes go back/forward once per gesture. Horizontal scrollers,
 overscroll containment, frames, canvases, video and sliders retain their wheel
 input instead. Vertical and diagonal wheel input scroll normally. Pinch zoom
 supports macOS WebKit gesture events and Chromium Ctrl+wheel, and zooms the
@@ -86,8 +104,8 @@ loaded, not published to the Chrome Web Store. Opening Chrome DevTools may detac
 automation. After detachment, Hoxi shows disconnected state and requires explicit
 reconnection rather than silently starting a new Chrome instance. Chrome Link uses
 periodic JPEG captures (quality 80, approximately one frame per 750 ms) rather than
-a high-frame-rate CDP screencast. With the default **Fit panel** page size, the
-linked tab renders at the inspector's size (`Emulation.setDeviceMetricsOverride`,
+a high-frame-rate CDP screencast. Chrome Link defaults to **Actual window size**.
+With **Fit page to panel** enabled, the linked tabs render at the inspector's size (`Emulation.setDeviceMetricsOverride`,
 so it shows letterboxed in the Chrome window); detaching or choosing **Actual
 window size** (`viewport_reset`) restores the tab's own viewport. Extensions older
 than 0.3.1 lack the `viewport` capability and keep the real viewport.

@@ -8,6 +8,7 @@ export interface BrowserScope {
 export interface BrowserState {
   navigation?: { status: "loading" | "ready" | "failed" | "stopped"; url?: string; error?: string; httpStatus?: number; startedAt?: number };
   navigationControls?: boolean;
+  canFitPanel?: boolean;
   mode?: "chrome" | "window" | "headless";
   connected?: boolean;
   pairing?: boolean;
@@ -121,21 +122,27 @@ export interface BrowserFrame {
   tabID: string;
 }
 
-export function browserStreamURL(scope: BrowserScope, base: string): string {
-  return `${base.replace(/\/$/, "")}${browserURL("stream", scope)}`;
+type BrowserStreamPanel = Pick<BrowserFrame, "tabID" | "width" | "height">;
+
+export function browserStreamURL(scope: BrowserScope, base: string, panel?: BrowserStreamPanel): string {
+  const url = `${base.replace(/\/$/, "")}${browserURL("stream", scope)}`;
+  if (!panel) return url;
+  return `${url}&${new URLSearchParams({
+    panelTabID: panel.tabID, panelWidth: String(panel.width), panelHeight: String(panel.height),
+  })}`;
 }
 
 // Display ACKs bound network buffering; CDP keeps only the latest pending frame.
 export function connectBrowserStream(scope: BrowserScope, base: string,
   display: (frame: BrowserFrame) => Promise<void>, onError: (error: string) => void,
-  onStatus?: (status: "connecting" | "connected" | "reconnecting") => void): () => void {
+  onStatus?: (status: "connecting" | "connected" | "reconnecting") => void, panel?: BrowserStreamPanel): () => void {
   let disposed = false;
   let socket: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function connect() {
     if (disposed) return;
     onStatus?.("connecting");
-    const current = new WebSocket(browserStreamURL(scope, base));
+    const current = new WebSocket(browserStreamURL(scope, base, panel));
     socket = current;
     current.onopen = () => { if (!disposed && socket === current) onStatus?.("connected"); };
     let displaying = false;

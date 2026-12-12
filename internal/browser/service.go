@@ -75,6 +75,7 @@ type scope struct {
 	scale                  float64
 	fullPage               bool
 	viewports              map[string]viewport
+	pendingViewportReset   map[string]bool
 	stream                 *screencast
 	closed                 bool
 	extension              *extensionBridge
@@ -587,6 +588,7 @@ func (sc *scope) forgetCallerSession(sessionID string) {
 		return
 	}
 	sc.tabMu.Lock()
+	bound := sc.sessionTabs[sessionID] != ""
 	delete(sc.sessionTabs, sessionID)
 	for tabID, owner := range sc.tabOwners {
 		if owner == sessionID {
@@ -594,6 +596,15 @@ func (sc *scope) forgetCallerSession(sessionID string) {
 		}
 	}
 	sc.tabMu.Unlock()
+	if bound {
+		// Wait only on the bound scope, never while holding tabMu or service.mu.
+		// A queued fit request can no longer pass the binding check.
+		sc.gate <- struct{}{}
+		if sc.stream != nil && sc.stream.panelOwner == sessionID {
+			sc.stopStream()
+		}
+		<-sc.gate
+	}
 }
 
 func (sc *scope) hasBusySession(keySession string, isBusy func(string) bool) bool {

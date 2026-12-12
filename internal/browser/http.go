@@ -483,6 +483,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := map[string]any{"url": state.URL, "title": state.Title, "tabs": state.Tabs, "tabID": state.TabID, "manual": state.Manual}
+	if !agent && sc.window {
+		result["canFitPanel"] = sc.canFitPanel(state.TabID, callerSession)
+	}
 	if state.Mode != "" {
 		result["mode"] = state.Mode
 	}

@@ -1,29 +1,29 @@
 import { For, Show } from "solid-js";
 import { CircleHelp } from "lucide-solid";
-import type { BrowserPreviewScale, BrowserViewportMode, createBrowserDeveloper } from "../../store/workspace";
+import type { BrowserViewportMode, createBrowserDeveloper } from "../../store/workspace";
 import { t } from "../../i18n";
 
 export default function BrowserDeveloper(props: {
   developer: ReturnType<typeof createBrowserDeveloper>;
   chrome: boolean;
   window: boolean;
+  canFitPanel: boolean;
+  viewportHint?: string;
   resetZoom: () => void;
 }) {
   const button = "rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer";
   return <Show when={props.developer.open()}>
     <div class="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-inset)]/35 space-y-2 px-2 py-2 text-[11px]">
       <div class="flex flex-wrap items-center gap-2">
-        <label title={props.chrome ? t("inspector.browser.chromeViewportHint") : props.window ? t("inspector.browser.windowViewportHint") : undefined}>{t("inspector.browser.viewportPreset")} <select value={props.chrome || props.developer.viewportMode() !== "actual" ? props.developer.viewportMode() : "fit"} disabled={props.window}
+        <label title={props.viewportHint}>{t("inspector.browser.viewportPreset")} <select value={props.developer.viewportMode()} disabled={(props.window || props.chrome) && !props.canFitPanel}
           class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 disabled:opacity-50" onChange={event => props.developer.setViewportMode(event.currentTarget.value as BrowserViewportMode)}>
+          <Show when={props.chrome || props.window}><option value="actual">{t("inspector.browser.viewportActual")}</option></Show>
           <option value="fit">{t("inspector.browser.viewportFit")}</option>
-          <option value="page">{t("inspector.browser.viewportPage")}</option>
-          <option value="desktop">{t("inspector.browser.viewportDesktop")}</option>
-          <option value="mobile">{t("inspector.browser.viewportMobile")}</option>
-          <Show when={props.chrome}><option value="actual">{t("inspector.browser.viewportActual")}</option></Show>
-        </select></label>
-        <label>{t("inspector.browser.previewScale")} <select value={props.developer.previewScale()}
-          class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5" onChange={event => props.developer.setPreviewScale(event.currentTarget.value as BrowserPreviewScale)}>
-          <option value="fit">{t("inspector.browser.viewportFit")}</option><option value="0.5">50%</option><option value="1">100%</option><option value="1.5">150%</option>
+          <Show when={!props.window && !props.chrome}><option value="page">{t("inspector.browser.viewportPage")}</option></Show>
+          <Show when={!props.window}>
+            <option value="desktop">{t("inspector.browser.viewportDesktop")}</option>
+            <option value="mobile">{t("inspector.browser.viewportMobile")}</option>
+          </Show>
         </select></label>
         <button class={button} onClick={props.resetZoom}>{t("inspector.browser.resetZoom")}</button>
         <button class={button} disabled={props.developer.capturing()} onClick={() => void props.developer.attachScreenshot()}>{t(props.developer.capturing() ? "inspector.browser.screenshotAttaching" : "inspector.browser.attachScreenshot")}</button>

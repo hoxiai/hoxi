@@ -6,10 +6,12 @@ import (
 	"errors"
 	"image/jpeg"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 	"github.com/gorilla/websocket"
@@ -26,13 +28,39 @@ type streamFrame struct {
 }
 
 type screencast struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	tab    context.Context
-	window bool
-	frame  streamFrame
-	events chan *page.EventScreencastFrame
-	latest chan string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	tab        context.Context
+	window     bool
+	panelOwner string
+	frame      streamFrame
+	events     chan *page.EventScreencastFrame
+	latest     chan string
+}
+
+func (sc *scope) canFitPanel(tabID, caller string) bool {
+	if !sc.window || sc.extension != nil || tabID == "" || caller == "" || sc.tabOwnedByOtherSession(tabID, caller) {
+		return false
+	}
+	// A shared profile may show its current tab to an unbound conversation.
+	// Only the bound conversation can temporarily change that tab's layout.
+	sc.tabMu.Lock()
+	defer sc.tabMu.Unlock()
+	return sc.sessionID == caller || sc.sessionTabs[caller] == tabID
+}
+
+// A transient CDP timeout must not leave an override on the next native view.
+func (sc *scope) restorePanelViewport(ctx context.Context, tabID string) error {
+	err := chromedp.Run(ctx, emulation.ClearDeviceMetricsOverride())
+	if err == nil {
+		delete(sc.pendingViewportReset, tabID)
+	} else {
+		if sc.pendingViewportReset == nil {
+			sc.pendingViewportReset = make(map[string]bool)
+		}
+		sc.pendingViewportReset[tabID] = true
+	}
+	return err
 }
 
 // Called only under the scope gate. Cancellation never waits on a socket write.
@@ -45,6 +73,11 @@ func (sc *scope) stopStream() {
 	st.cancel()
 	if st.tab == nil {
 		return
+	}
+	if st.panelOwner != "" {
+		ctx, cancel := context.WithTimeout(st.tab, 3*time.Second)
+		_ = sc.restorePanelViewport(ctx, st.frame.TabID)
+		cancel()
 	}
 	ctx, cancel := context.WithTimeout(st.tab, 3*time.Second)
 	defer cancel()
@@ -87,13 +120,7 @@ func (st *screencast) pump() {
 			// Chrome may emit frames at the stale view size before it re-derives
 			// the emulated one. The UI maps clicks over the whole image, so never
 			// show a frame that does not cover the viewport.
-			if st.window {
-				w, h := st.decodeDimensions(ev.Data)
-				if w <= 0 || h <= 0 {
-					continue
-				}
-				st.frame.Width, st.frame.Height = w, h
-			} else if !st.coversViewport(ev.Data) {
+			if !st.window && !st.coversViewport(ev.Data) {
 				continue
 			}
 			// CDP ACKs are independent of display ACKs. Keep only the newest image.
@@ -131,6 +158,27 @@ func (st *screencast) coversViewport(data string) bool {
 	return max(diff, -diff) <= max(w, h, width, height)
 }
 
+// A desktop page can explicitly follow the inspector for the lifetime of one
+// preview. Do not store this size on the scope: that would affect other tabs,
+// future launches and sessions sharing the same desktop Chrome profile.
+func streamPanel(r *http.Request) (streamFrame, error) {
+	q := r.URL.Query()
+	if !q.Has("panelWidth") && !q.Has("panelHeight") && !q.Has("panelTabID") {
+		return streamFrame{}, nil
+	}
+	width, werr := strconv.Atoi(q.Get("panelWidth"))
+	height, herr := strconv.Atoi(q.Get("panelHeight"))
+	tab := q.Get("panelTabID")
+	if len(q["panelWidth"]) != 1 || len(q["panelHeight"]) != 1 || len(q["panelTabID"]) != 1 ||
+		werr != nil || herr != nil || tab == "" || len(tab) > 256 {
+		return streamFrame{}, errors.New("expected one panel size and tab ID")
+	}
+	if err := validateAction(Action{Action: "resize", Width: &width, Height: &height}, false); err != nil {
+		return streamFrame{}, err
+	}
+	return streamFrame{Width: width, Height: height, TabID: tab}, nil
+}
+
 func (s *Service) serveStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	agent, err := s.authenticate(r)
@@ -141,6 +189,11 @@ func (s *Service) serveStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		fail(w, 405, errors.New("method not allowed"))
+		return
+	}
+	panel, err := streamPanel(r)
+	if err != nil {
+		fail(w, 400, err)
 		return
 	}
 	key, callerSession, err := s.requestScopeWithCaller(r)
@@ -161,6 +214,11 @@ func (s *Service) serveStream(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("browser not started"))
 		return
 	}
+	if panel.TabID != "" && !sc.canFitPanel(panel.TabID, callerSession) {
+		<-sc.gate
+		fail(w, 409, errors.New("panel sizing requires this session's desktop tab"))
+		return
+	}
 	if sc.browser == nil {
 		if sc.extension != nil {
 			<-sc.gate
@@ -178,6 +236,11 @@ func (s *Service) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Attach/apply metrics and start CDP under the gate, never upgrade or write there.
 	sc.prepareCallerTab(setup, callerSession, Action{})
+	if panel.TabID != "" && panel.TabID != sc.tabID {
+		<-sc.gate
+		fail(w, 409, errors.New("desktop preview tab changed"))
+		return
+	}
 	sc.stopStream()
 	err = sc.withTab(setup)
 	if err == nil && !sc.window {
@@ -205,10 +268,16 @@ func (s *Service) serveStream(w http.ResponseWriter, r *http.Request) {
 		st = &screencast{ctx: ctx, cancel: stop, tab: tab, window: sc.window,
 			frame:  streamFrame{Width: sc.width, Height: sc.height, TabID: sc.tabID},
 			events: make(chan *page.EventScreencastFrame, 8), latest: make(chan string, 1)}
+		var start []chromedp.Action
+		if panel.TabID != "" {
+			st.window, st.panelOwner, st.frame = false, callerSession, panel
+			start = append(start, emulation.SetDeviceMetricsOverride(int64(panel.Width), int64(panel.Height), 1, false))
+		}
 		chromedp.ListenTarget(ctx, st.receive)
 		sc.stream = st
 		go st.pump()
-		err = sc.withTab(setup, page.StartScreencast().WithFormat(page.ScreencastFormatJpeg).WithQuality(92))
+		start = append(start, page.StartScreencast().WithFormat(page.ScreencastFormatJpeg).WithQuality(92))
+		err = sc.withTab(setup, start...)
 	}
 	if err != nil && st != nil {
 		sc.stopStream()
@@ -286,6 +355,14 @@ func (st *screencast) serve(conn *websocket.Conn) {
 			ready = st.latest
 		case image := <-ready:
 			frame := st.frame
+			if st.window {
+				// A native window may resize while awaiting an ACK. Pair dimensions
+				// with the actual outgoing JPEG, not the producer's newest frame.
+				frame.Width, frame.Height = st.decodeDimensions(image)
+				if frame.Width <= 0 || frame.Height <= 0 {
+					continue
+				}
+			}
 			frame.Image = image
 			awaiting.Store(true)
 			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))

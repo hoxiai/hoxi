@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { BrowserInputBuffer } from "./browser-input";
 import { workspace, setWorkspace } from "./workspace-state";
 import { surfaceMode } from "./layout";
@@ -36,7 +36,7 @@ const NAV_ACTIONS = new Set<BrowserAction["action"]>([
   "navigate", "back", "forward", "reload", "tab_new", "tab_select", "tab_close", "close", "control", "mode",
 ]);
 const TAB_EPOCH_ACTIONS = new Set<BrowserAction["action"]>([
-  "tab_new", "tab_select", "tab_close", "resize", "close", "mode",
+  "tab_new", "tab_select", "tab_close", "resize", "viewport_reset", "close", "mode",
 ]);
 
 export function createBrowserController() {
@@ -57,7 +57,7 @@ export function createBrowserController() {
   const [previewEnabled, setPreviewEnabled] = createSignal(true);
   const [layoutViewport, setViewport] = createSignal<{ width: number; height: number; deviceScaleFactor: number } | null>(null);
   const [streamGeneration, setStreamGeneration] = createSignal(0);
-  let frameSize = { width: 0, height: 0 };
+  const [frameSize, setFrameSize] = createSignal({ width: 0, height: 0 });
   const scope = createMemo(() => {
     const sessionID = resolveBrowserInspectorSessionID(surfaceMode(), workspace.activeBrowserScopeID, workspace.activeSessionID);
     const directory = workspace.activeSessionID
@@ -99,8 +99,16 @@ export function createBrowserController() {
 
   function applyState(next: BrowserState) {
     if (next.mode === "chrome") setPairCode("");
-    if (state()?.tabID !== next.tabID) replaceFrame(null);
-    setState(next);
+    const previous = state();
+    batch(() => {
+      if (previous?.tabID !== next.tabID || previous?.mode !== next.mode) replaceFrame(null);
+      // Viewport emulation is opt-in per connection, not a cross-session preference.
+      if (!previous || previous.mode !== next.mode || (previous.tabs.length && !next.tabs.length) ||
+        (next.mode === "window" && !next.canFitPanel && developer.viewportMode() === "fit")) {
+        developer.setViewportMode(next.mode === "window" || next.mode === "chrome" ? "actual" : "fit");
+      }
+      setState(next);
+    });
     if (!editingURL) {
       const address = next.navigation?.status === "loading" || next.navigation?.status === "failed" ? next.navigation.url : next.url;
       if (address === "about:blank" || (!address && !next.tabs.length)) {
@@ -114,6 +122,9 @@ export function createBrowserController() {
 
   function enqueueAction(connection: Connection, action: BrowserAction, guard = () => true): Promise<BrowserActionResult | undefined> | undefined {
     if (!valid(connection)) return;
+    const needsFrame = action.action === "wheel" || action.action === "zoom" || action.action === "context" ||
+      (action.action === "pointer" && action.phase !== "up" && action.phase !== "cancel");
+    const inputSize = needsFrame ? frameSize() : undefined;
     const sizing = action.action === "resize" || action.action === "viewport_reset";
     if (!sizing) connection.revision++;
     const isNav = NAV_ACTIONS.has(action.action);
@@ -135,6 +146,9 @@ export function createBrowserController() {
     const result = connection.queue.then(async () => {
       try {
         if (!valid(connection) || !guard()) return;
+        // A queued interaction must not hit a new viewport. Releases still
+        // reach Chrome even after the previous frame becomes invalid.
+        if (inputSize && (!isFrameCurrent() || frameSize() !== inputSize)) return;
         if (requiresBrowserTakeover(action) && !state()?.manual) throw new Error(t("inspector.browser.takeoverFailed"));
         const next = await executeBrowserAction(connection.scope, action, connection.controller.signal);
         if (valid(connection)) {
@@ -196,8 +210,11 @@ export function createBrowserController() {
     enabled: () => workspace.inspectorOpen && workspace.inspectorTab === "browser" && visible(), error: setError });
   const viewport = createMemo(() => {
     const mode = developer.viewportMode();
-    return mode === "fit" || mode === "page" || mode === "actual" ? layoutViewport() : browserViewportPresets[mode];
+    if (mode === "actual") return null;
+    return mode === "fit" || mode === "page" ? layoutViewport() : browserViewportPresets[mode];
   });
+  const desktopPanel = createMemo(() => windowMode() && state()?.canFitPanel && developer.viewportMode() === "fit" ? layoutViewport() : null);
+  const headlessRunning = createMemo(() => running() && headlessMode());
   const fullPageMode = () => developer.viewportMode() === "page" && headlessMode();
 
   function flushBufferedInputs(connection: Connection) {
@@ -341,11 +358,13 @@ export function createBrowserController() {
       streamGeneration();
       const tabID = selectedTab();
       const showPreview = effectivePreview();
+      const panel = desktopPanel();
       const base = workspace.wsBaseURL || `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}`;
       if (!visible() || !tabID || !showPreview) {
         replaceFrame(null);
         return;
       }
+      setStreamPhase(untrack(frame) ? "reconnecting" : "connecting");
       if (connection.pending > 0) { connection.streamDirty = true; return; }
       const epoch = connection.tabEpoch;
       let disposed = false;
@@ -353,7 +372,6 @@ export function createBrowserController() {
       let finish: (() => void) | undefined;
       let receivedFrame = false;
       let pendingFrameURL: string | undefined;
-      setStreamPhase(untrack(frame) ? "reconnecting" : "connecting");
       const frameTimer = setTimeout(() => {
         if (!disposed && valid(connection) && !receivedFrame) setStreamPhase("delayed");
       }, 8000);
@@ -371,19 +389,22 @@ export function createBrowserController() {
             pendingFrameURL = undefined;
             finish = undefined;
             if (!disposed && valid(connection) && epoch === connection.tabEpoch && next.tabID === state()?.tabID) {
-              frameSize = { width: next.width, height: next.height };
-              frameEpoch = epoch;
-              replaceFrame(src);
-              receivedFrame = true;
-              clearTimeout(frameTimer);
-              setStreamPhase("live");
+              batch(() => {
+                setFrameSize(size => size.width === next.width && size.height === next.height
+                  ? size : { width: next.width, height: next.height });
+                frameEpoch = epoch;
+                replaceFrame(src);
+                receivedFrame = true;
+                clearTimeout(frameTimer);
+                setStreamPhase("live");
+              });
             } else URL.revokeObjectURL(src);
             resolve();
           });
         });
       }, () => { if (!disposed && valid(connection)) setStreamPhase("reconnecting"); }, status => {
         if (!disposed && valid(connection) && status === "reconnecting") setStreamPhase("reconnecting");
-      });
+      }, panel ? { ...panel, tabID } : undefined);
       onCleanup(() => {
         disposed = true; clearTimeout(frameTimer); stop(); cancelAnimationFrame(raf);
         if (pendingFrameURL) URL.revokeObjectURL(pendingFrameURL);
@@ -391,18 +412,21 @@ export function createBrowserController() {
       });
     });
     createEffect(() => {
+      if (!headlessRunning()) return;
       const size = viewport();
-      // An idle panel only remembers its size; navigate/tab_new sends it on startup.
-      if (size) untrack(() => { if (running() && headlessMode()) enqueueAction(connection, { action: "resize", ...size, fullPage: fullPageMode() }); });
+      const fullPage = developer.viewportMode() === "page";
+      if (size) untrack(() => enqueueAction(connection, { action: "resize", ...size, fullPage },
+        () => headlessRunning() && size === viewport() && fullPage === fullPageMode()));
     });
     createEffect(() => {
-      // Chrome Link renders the tab at the panel's size unless the user keeps
-      // its actual window size; the tab is restored when the link ends.
+      // Restore any earlier Chrome Link override once on connection, never on
+      // panel resizes while the user keeps the actual window size.
       if (!chromeViewportLinked()) return;
       const size = viewport();
       const actual = developer.viewportMode() === "actual";
       if (!actual && !size) return;
-      untrack(() => enqueueAction(connection, actual ? { action: "viewport_reset" } : { action: "resize", ...size! }));
+      untrack(() => enqueueAction(connection, actual ? { action: "viewport_reset" } : { action: "resize", ...size! },
+        () => chromeViewportLinked() && size === viewport()));
     });
     let measuredPageKey = "";
     createEffect(() => {
@@ -417,7 +441,8 @@ export function createBrowserController() {
       const size = viewport();
       if (!size) return;
       measuredPageKey = key;
-      untrack(() => enqueueAction(connection, { action: "resize", ...size, fullPage: true }));
+      untrack(() => enqueueAction(connection, { action: "resize", ...size, fullPage: true },
+        () => headlessRunning() && fullPageMode() && size === viewport()));
     });
     untrack(consumePendingBrowserURL);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -461,7 +486,7 @@ export function createBrowserController() {
   }
 
   function isFrameCurrent() {
-    return current !== null && frameEpoch === current.tabEpoch && streamPhase() === "live" && !stopping();
+    return streamPhase() === "live" && current !== null && frameEpoch === current.tabEpoch && !stopping();
   }
 
   function navigateAddress(address = url()) {
@@ -509,7 +534,7 @@ export function createBrowserController() {
     pairing, send, pairChrome, copyChromeCode, pairCopied,
     pairSeconds: () => Math.max(0, Math.ceil((pairExpires() - now()) / 1000)), connectExistingChrome,
     typeText, navigateAddress, isFrameCurrent,
-    frameSize: () => frameSize, setViewport, setEditingURL: (value: boolean) => { editingURL = value; },
+    frameSize, setViewport, setEditingURL: (value: boolean) => { editingURL = value; },
     phase, streamPhase, loading, stopping, canStop, stopLoading, retry, clipboard, workflows, developer,
   };
 }

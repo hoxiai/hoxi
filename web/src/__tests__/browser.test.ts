@@ -225,7 +225,7 @@ describe("Browser inspector", () => {
     }
   });
 
-  it("keeps desktop window mode active when developer viewportMode defaults to page", () => {
+  it("fills the preview without overriding the desktop window by default", () => {
     const originalDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
     let dispose = () => {};
     try {
@@ -241,7 +241,8 @@ describe("Browser inspector", () => {
         dispose = d;
         return createBrowserController();
       });
-      assertEqual(controller.developer.viewportMode(), "page");
+      assertEqual(controller.developer.viewportMode(), "actual");
+      assertEqual(controller.developer.previewScale(), "fill");
       assertEqual(controller.windowMode(), true);
       assertEqual(controller.headlessMode(), false);
     } finally {

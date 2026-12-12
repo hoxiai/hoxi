@@ -17,7 +17,7 @@ All UI/agent endpoints under `/api/hoxi/browser/` (except `/api/hoxi/browser/ext
 
 | Route | Method | Audience | Description |
 | :--- | :--- | :--- | :--- |
-| `/api/hoxi/browser/state` | `GET` | UI & Agent | Returns `{mode, url, title, tabs:[{id,title,url}], tabID, manual, navigation?, idleClosed?, idleMinutes?}` |
+| `/api/hoxi/browser/state` | `GET` | UI & Agent | Returns `{mode, url, title, tabs:[{id,title,url}], tabID, manual, navigation?, idleClosed?, idleMinutes?, canFitPanel?}`. `canFitPanel` is a desktop UI capability for the current tab. |
 | `/api/hoxi/browser/frame` | `GET` | UI & Agent | Standalone JPEG screenshot of the current viewport (`404` if not started) |
 | `/api/hoxi/browser/stream` | `GET` (WS) | UI only | Continuous JPEG frame stream (`{image, width, height, tabID}`) with client `"ack"` backpressure. Quality is **92** for CDP screencast (`window` / `headless`) and **80** for Chrome Link periodic capture (`~750ms`) and standalone `capture`/`screenshot` actions |
 | `/api/hoxi/browser/action` | `POST` | UI & Agent | Executes browser actions (`navigate`, `back`, `forward`, `reload`, `stop_loading`, `click`, `type`, `key`, `scroll`, `pointer`, `wheel`, `zoom`, `context`, `copy`, `paste`, `snapshot`, `screenshot`, `evaluate`, `tab_new`, `tab_select`, `tab_close`, `control`, `pair`, `resize`, `viewport_reset`, `upload_cancel`, `close`) |
@@ -26,6 +26,8 @@ All UI/agent endpoints under `/api/hoxi/browser/` (except `/api/hoxi/browser/ext
 | `/api/hoxi/browser/download-{save,open,reveal,cancel}` | `POST` | UI only | Saves, opens, reveals in Finder/Explorer, or cancels a tracked browser download (`{requestID}`) |
 | `/api/hoxi/browser/diagnostics` | `GET` / `POST` | UI only | Returns (and on `POST`, clears) up to 100 console error/warning, uncaught exception, and failed network request diagnostics for the active tab |
 | `/api/hoxi/browser/extension` | `GET` (WS) | Chrome Link | Accepts only `chrome-extension://<32-char-id>` Origin on loopback Host. Authenticates first frame `{token, features}` via either a 2-minute one-time `pairToken` or the persisted 64-hex `linkToken` (`~/.hoxi/browser-profile/.hoxi-extension-token`), supports multi-tab (`tab_new`, `tab_select`, `tab_close`), child/popup auto-attach (`openerTabId`), and `viewport` emulation |
+
+Desktop previews may opt into temporary tab reflow by adding `panelTabID`, `panelWidth` and `panelHeight` together to the stream URL. The service checks the caller's tab binding and active target under the scope gate, enforces the `resize` limits at 1×, and clears the override on stream teardown. These parameters never change the shared window size or the scope's saved viewport. Other modes use the ordinary stream without these parameters.
 
 ## Verification
 

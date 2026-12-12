@@ -286,9 +286,22 @@ func TestForgetSessionCleansSharedWindowCallerBindings(t *testing.T) {
 	sc.browser = context.Background()
 	sc.bindCallerTab("ses_deleted", "tab_1")
 	sc.bindCallerTab("ses_kept", "tab_2")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sc.stream = &screencast{ctx: ctx, cancel: cancel, panelOwner: "ses_deleted"}
+	if sc.window && (!sc.canFitPanel("tab_1", "ses_deleted") || sc.canFitPanel("tab_1", "ses_kept")) {
+		t.Fatal("only the owner may fit a shared tab")
+	}
 	<-sc.gate
 
+	s.ForgetSession("unrelated")
+	if ctx.Err() != nil {
+		t.Fatal("deleting an unrelated session closed the stream")
+	}
 	s.ForgetSession("ses_deleted")
+	if ctx.Err() == nil || sc.stream != nil || sc.canFitPanel("tab_1", "ses_deleted") {
+		t.Fatal("deleted conversation retained its preview or sizing permission")
+	}
 	if liveScope(s, key) != sc || sc.closed {
 		t.Fatal("ForgetSession closed shared workstore_default scope")
 	}

@@ -1,7 +1,7 @@
 import { createEffect, onCleanup, onMount } from "solid-js";
 import {
   BrowserPointerTracker, browserPoint, observeBrowserZoom, observeBrowserInputCancellation,
-  type BrowserAction, type BrowserMenuPoint,
+  type BrowserAction, type BrowserMenuPoint, type BrowserPreviewScale,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 
@@ -14,14 +14,59 @@ interface Props {
   onAction: (action: BrowserAction) => void;
   onKeyboardFocus: () => void;
   onContextMenu: (point: BrowserMenuPoint) => void;
-  scale?: "fit" | "0.5" | "1" | "1.5";
+  scale: BrowserPreviewScale;
 }
 
 export default function BrowserPreview(props: Props) {
+  let scroller!: HTMLDivElement;
   let image!: HTMLImageElement;
   let captured: number | null = null;
   let hostContextPress = false;
   const pointer = new BrowserPointerTracker();
+
+  // Size the image itself, not an object-fit box: getBoundingClientRect must
+  // always describe the entire page, including portions panned out of view.
+  function previewWidth() {
+    const atHeight = `${100 * props.width / props.height}cqh`;
+    switch (props.scale) {
+      case "fill": return `max(100%, ${atHeight})`;
+      case "contain": return `min(100%, ${atHeight})`;
+      case "fit": return "100%";
+      default: return `${props.width * Number(props.scale)}px`;
+    }
+  }
+
+  function positionPreview() {
+    // Center wide desktop pages, keep their top visible, and leave both
+    // edges reachable. Ordinary frame updates must not undo a user's pan.
+    scroller.scrollLeft = props.scale === "fill" ? (scroller.scrollWidth - scroller.clientWidth) / 2 : 0;
+    scroller.scrollTop = 0;
+  }
+
+  function wheel(event: WheelEvent) {
+    event.preventDefault();
+    if (event.ctrlKey) return;
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+    const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+    const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
+    // Panning is local. Never navigate history or take control of Chrome
+    // just because a horizontal swipe reached the edge of a zoomed preview.
+    const horizontal = Math.abs(dx) > Math.abs(dy);
+    const wide = scroller.scrollWidth > scroller.clientWidth;
+    if (horizontal && wide) {
+      scroller.scrollLeft += dx * unit;
+      return;
+    }
+    const bottom = scroller.scrollHeight - scroller.clientHeight;
+    if (!horizontal && ((dy > 0 && scroller.scrollTop < bottom - 0.5) || (dy < 0 && scroller.scrollTop > 0.5))) {
+      scroller.scrollTop += dy * unit;
+      return;
+    }
+    if (!props.isCurrent) return;
+    const at = point(event.clientX, event.clientY);
+    const remoteUnit = event.deltaMode === 2 ? props.height : unit;
+    if (at) props.onAction({ action: "wheel", ...at, deltaX: wide ? 0 : dx * remoteUnit, deltaY: dy * remoteUnit });
+  }
 
   function cancel() {
     // A scope or tab change resets the tracker first, so this only releases
@@ -77,6 +122,10 @@ export default function BrowserPreview(props: Props) {
   }
 
   onMount(() => {
+    const observer = new ResizeObserver(positionPreview);
+    observer.observe(scroller);
+    observer.observe(image);
+    onCleanup(() => observer.disconnect());
     const stopZoom = observeBrowserZoom(image, (scaleFactor, x, y) => {
       if (!props.isCurrent || pointer.pressed) return;
       const bounds = image.getBoundingClientRect();
@@ -88,23 +137,19 @@ export default function BrowserPreview(props: Props) {
     onCleanup(() => { stopZoom(); stopCancellation(); cancel(); });
   });
 
-  return <img ref={image} src={props.image} alt={t("inspector.browser.viewport")} title={t("inspector.browser.gestureHint")}
-    draggable={false} class="block h-auto rounded-sm select-none touch-none max-w-none"
-    style={{ width: !props.scale || props.scale === "fit" ? "100%" : `${props.width * Number(props.scale)}px` }}
-    onPointerDown={handlePointer} onPointerMove={handlePointer} onPointerUp={handlePointer}
-    onPointerCancel={cancel} onLostPointerCapture={cancel}
-    onAuxClick={event => event.preventDefault()}
-    onContextMenu={event => {
-      event.preventDefault();
-      if (event.shiftKey || !props.isCurrent) return;
-      const at = point(event.clientX, event.clientY);
-      if (at) { cancel(); props.onContextMenu({ ...at, clientX: event.clientX, clientY: event.clientY }); }
-    }}
-    onWheel={event => {
-      event.preventDefault();
-      if (event.ctrlKey || !props.isCurrent) return;
-      const at = point(event.clientX, event.clientY);
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? props.height : 1;
-      if (at) props.onAction({ action: "wheel", ...at, deltaX: event.deltaX * unit, deltaY: event.deltaY * unit });
-    }} />;
+  return <div ref={scroller} class="absolute inset-0 flex items-start overflow-auto overscroll-contain [container-type:size] [overflow-anchor:none]">
+    <img ref={image} src={props.image} alt={t("inspector.browser.viewport")}
+      draggable={false} class="m-auto block h-auto w-full max-w-none shrink-0 select-none touch-none"
+      style={{ width: previewWidth(), "aspect-ratio": `${props.width} / ${props.height}` }}
+      onPointerDown={handlePointer} onPointerMove={handlePointer} onPointerUp={handlePointer}
+      onPointerCancel={cancel} onLostPointerCapture={cancel}
+      onAuxClick={event => event.preventDefault()}
+      onContextMenu={event => {
+        event.preventDefault();
+        if (event.shiftKey || !props.isCurrent) return;
+        const at = point(event.clientX, event.clientY);
+        if (at) { cancel(); props.onContextMenu({ ...at, clientX: event.clientX, clientY: event.clientY }); }
+      }}
+      onWheel={wheel} />
+  </div>;
 }

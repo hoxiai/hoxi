@@ -427,6 +427,7 @@ func (sc *scope) resetBrowser() {
 	sc.tabMu.Unlock()
 	clear(sc.tabCancels)
 	clear(sc.viewports)
+	clear(sc.pendingViewportReset)
 	clear(sc.diagnostics)
 	clear(sc.snapshotRefs)
 	if sc.allocatorCancel != nil {
