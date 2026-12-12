@@ -29,6 +29,9 @@ export interface ShellCommandIntent {
   searchPath?: string;
   sshHost?: string;
   sshRemoteCommand?: string;
+  // A compact stem can omit setup lines, pipelines or chained operations.
+  // Only label the whole step as a single action when the source supports it.
+  isCompound?: boolean;
   isReadOnlyExploration: boolean;
 }
 
@@ -408,6 +411,7 @@ export function analyzeShellCommand(rawCommand: string): ShellCommandIntent {
     kind: "command",
     summary,
     compactCommand: baseCmd,
+    isCompound: isMultiLine || hasUnquotedShellControl(baseCmd),
     isReadOnlyExploration: false,
   };
 }

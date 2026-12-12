@@ -442,8 +442,13 @@ function summarizeCurlSegment(tokens: string[], startIdx: number): string {
   for (let i = startIdx; i < tokens.length; i++) {
     const tok = tokens[i];
     if (/^https?:\/\//i.test(tok) && !isVariableToken(tok)) {
-      const compact = tok.replace(/^https?:\/\//i, "").replace(/\/$/, "");
-      return `curl ${truncateText(compact, 28)}`;
+      // A compact title must not promote URL credentials or query tokens.
+      try {
+        const url = new URL(tok);
+        return `curl ${truncateText(url.host + url.pathname.replace(/\/$/, ""), 28)}`;
+      } catch {
+        return "curl";
+      }
     }
   }
   return "curl";
@@ -550,7 +555,10 @@ function summarizeSingleSegment(
         if (inner) return { text: inner, lowSignal: false };
         return { text: binName, lowSignal: false };
       }
-      if (tok === "-c" || tok === "-e" || tok === "-Command") return { text: binName, lowSignal: false };
+      if (tok === "-c" || tok === "-e" || tok === "-Command" ||
+        (lower === "node" && /^(?:-p|-pe|-ep|--eval|--print)$/.test(tok))) {
+        return { text: binName, lowSignal: false };
+      }
       if (tok === "-m" && i < tokens.length && !isVariableToken(tokens[i])) {
         return { text: `${binName} -m ${tokens[i]}`, lowSignal: false };
       }

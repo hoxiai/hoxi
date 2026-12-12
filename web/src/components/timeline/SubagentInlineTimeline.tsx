@@ -16,14 +16,13 @@ import {
   formatToolDisplayName,
   formatToolStatusLabel,
   getFilename,
-  hasDistinctShellDescription,
   isEditingTool,
   isShellTool,
   isTodoTool,
   kiloToolIconName,
   type ToolPart,
 } from "./tool-card-helpers";
-import { analyzeShellCommand } from "./shell-command-summary";
+import { formatShellStep, resolveShellStep } from "./shell-step-display";
 import { collectCycleChangedFiles, resolveToolFileDiff } from "./tool-card-state";
 
 export function resolveSubagentCurrentStepLabel(
@@ -45,15 +44,11 @@ export function resolveSubagentCurrentStepLabel(
       .find((tp) => tp.state.status === "running" || tp.state.status === "pending") ??
     tools[tools.length - 1];
   if (!activeTool) return undefined;
+  if (isShellTool(activeTool.tool)) return formatShellStep(resolveShellStep(activeTool));
   const file = extractTargetFile(activeTool);
   const cmd = extractCommand(activeTool);
   const desc = extractDescription(activeTool);
-  const shellSummary = isShellTool(activeTool.tool)
-    ? hasDistinctShellDescription(desc, cmd)
-      ? desc
-      : analyzeShellCommand(cmd).summary
-    : "";
-  const detail = file ? getFilename(file) : shellSummary || (cmd ? `$ ${cmd}` : desc || "");
+  const detail = file ? getFilename(file) : cmd ? `$ ${cmd}` : desc;
   const toolLabel = formatToolDisplayName(activeTool.tool);
   return detail ? `${toolLabel} ${detail}` : toolLabel;
 }
@@ -175,15 +170,11 @@ export default function SubagentInlineTimeline(props: {
               toolPart.state.status === "pending" || toolPart.state.status === "running";
             const running = () => rawRunning() && childAlive();
             const interrupted = () => rawRunning() && !childAlive();
-            const file = () => extractTargetFile(toolPart);
+            const shellStep = createMemo(() => isShellTool(toolPart.tool) ? resolveShellStep(toolPart) : undefined);
+            const file = () => shellStep() ? null : extractTargetFile(toolPart);
             const desc = () => {
-              if (isShellTool(toolPart.tool)) {
-                const rawDesc = extractDescription(toolPart);
-                const cmd = extractCommand(toolPart);
-                if (hasDistinctShellDescription(rawDesc, cmd)) return rawDesc;
-                const summary = analyzeShellCommand(cmd).summary;
-                if (summary) return summary;
-              }
+              const shell = shellStep();
+              if (shell) return shell.detail;
               return (
                 extractDescription(toolPart) ||
                 (extractCommand(toolPart) ? `$ ${extractCommand(toolPart)}` : "") ||
@@ -239,8 +230,8 @@ export default function SubagentInlineTimeline(props: {
                     </Show>
                   </Show>
 
-                  <span class="font-medium text-[12px] text-[var(--text-secondary)] shrink-0">
-                    {formatToolDisplayName(toolPart.tool)}
+                  <span class="font-medium text-[12px] text-[var(--text-secondary)] shrink-0 max-w-[65%] truncate" title={shellStep()?.action}>
+                    {shellStep()?.action ?? formatToolDisplayName(toolPart.tool)}
                   </span>
 
                   <Show

@@ -490,11 +490,17 @@ export default function ContextActivityGroupView(props: {
                   </span>
                 }
               >
-                <span class="font-medium text-[var(--accent-primary)] shrink-0">
-                  <TextShimmer text={activeStepDisplay().action} active={!hasPendingApproval()} />
-                </span>
+                <Show when={activeStepDisplay().action}>
+                  {(action) => (
+                    <span class="font-medium text-[var(--accent-primary)] shrink-0">
+                      <TextShimmer text={action()} active={!hasPendingApproval()} />
+                    </span>
+                  )}
+                </Show>
                 <Show when={activeStepDisplay().detail}>
-                  <span class="font-mono text-[12px] text-[var(--text-secondary)] truncate max-w-[360px] inline-flex items-center min-w-0">
+                  <span class={`truncate inline-flex items-center min-w-0 ${activeStepDisplay().action
+                    ? "font-mono text-[12px] text-[var(--text-secondary)] max-w-[360px]"
+                    : "font-medium text-[var(--accent-primary)]"}`}>
                     <TextReveal text={activeStepDisplay().detail} truncate minSwapMs={LIVE_STATUS_SWAP_MS} />
                   </span>
                 </Show>

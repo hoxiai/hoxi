@@ -27,6 +27,23 @@ export function extractToolErrorText(part: ToolPart): string {
   return processCarriageReturns(String(part.state.error || "")).trim();
 }
 
+// Only surface a compiler location, never arbitrary log text or a suspected cause.
+// Limit work on collapsed cards even when the command produced megabytes of output.
+export function firstShellDiagnostic(part: ToolPart): string {
+  const state = part.state;
+  if (!isShellTool(part.tool) || (state.status !== "error" && state.status !== "completed")) return "";
+  const sources = [state.status === "error" ? state.error : state.output, state.metadata?.stderr, state.metadata?.output];
+  for (const source of sources) {
+    if (typeof source !== "string") continue;
+    const text = processCarriageReturns(source.slice(0, 8192));
+    const ts = /^\s*(?:[^\s]+[\\/])?([\w.+-]+\.(?:[cm]?[jt]sx?|vue|svelte))(?:\((\d+),\d+\)|:(\d+):\d+)\s*[:-]\s*error (TS\d+):/m.exec(text);
+    if (ts) return `${ts[1]}:${ts[2] || ts[3]} · ${ts[4]}`;
+    const go = /^\s*(?:[^\s]+[\\/])?([\w.+-]+\.go):(\d+):\d+:\s+\S/m.exec(text);
+    if (go) return `${go[1]}:${go[2]}`;
+  }
+  return "";
+}
+
 /**
  * Extracts a short, single-line failure summary (`exit 1` or concise error head)
  * for collapsed failed ToolCard headers so errors are scannable without expanding.

@@ -75,6 +75,25 @@ func TestDoomLoopGuardIgnoresPollingAndKeyOrder(t *testing.T) {
 	}
 }
 
+func TestDoomLoopBashDescriptionCannotHideRepeats(t *testing.T) {
+	t.Parallel()
+	g := newDoomLoopGuard()
+	for i, args := range []string{
+		`{"command":"go test ./..."}`,
+		`{"command":"go test ./...","description":"Run tests"}`,
+		`{"description":"Retry tests","command":"go test ./..."}`,
+	} {
+		if g.observe("s", "m", "bash", json.RawMessage(args)) != (i == 2) {
+			t.Fatalf("unexpected repeat decision at step %d", i+1)
+		}
+	}
+	for _, tool := range []string{"task", "custom"} {
+		if toolCallFingerprint(tool, json.RawMessage(`{"description":"A"}`)) == toolCallFingerprint(tool, json.RawMessage(`{"description":"B"}`)) {
+			t.Fatalf("%s descriptions should still distinguish calls", tool)
+		}
+	}
+}
+
 func TestDoomLoopGuardResetsBetweenTurns(t *testing.T) {
 	t.Parallel()
 	g := newDoomLoopGuard()

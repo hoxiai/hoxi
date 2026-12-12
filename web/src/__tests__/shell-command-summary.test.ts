@@ -4,7 +4,10 @@ import {
   stripShellBoilerplate,
   summarizeCommandStem,
 } from "../components/timeline/shell-command-summary";
-import { resolveCollapsedToolErrorBadge } from "../components/timeline/ToolOutputView";
+import { firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "../components/timeline/ToolOutputView";
+import { formatShellStep, resolveShellStep } from "../components/timeline/shell-step-display";
+import { computeActivityStepSummary, createPrefixCache, resolveActiveStepDisplay } from "../components/timeline/context-activity-summary";
+import { dictionaries, locale, setLocaleState, t } from "../i18n";
 import type { ToolPart, ToolState } from "../services/sse-types";
 import { setWorkspace, workspace } from "../store/workspace-state";
 import { assertEqual, describe, it } from "./test-harness";
@@ -172,7 +175,99 @@ describe("shell command summary — boilerplate skipping and multi-line scripts"
   });
 });
 
+describe("shell timeline purposes", () => {
+  const running = (input: Record<string, unknown>, title?: string) =>
+    makeToolPart("bash", { status: "running", input, title, time: { start: 1 } });
+  const label = (part: ToolPart) => formatShellStep(resolveShellStep(part));
+
+  it("keeps the actual stem alongside a distinct purpose through pending, running, error and completion", () => {
+    const input = { command: `node -e 'checkRoutes()'`, description: "Verify checkout routes" };
+    const states: ToolState[] = [
+      { status: "pending", input: {}, raw: JSON.stringify(input) },
+      { status: "running", input, time: { start: 1 } },
+      { status: "error", input, error: "failed", time: { start: 1, end: 2 } },
+      { status: "completed", input, title: input.command, output: "ok", metadata: {}, time: { start: 1, end: 2 } },
+    ];
+    for (const state of states) {
+      const part = makeToolPart("bash", state);
+      const original = JSON.stringify(part);
+      assertEqual(label(part), "Verify checkout routes · node");
+      assertEqual(JSON.stringify(part), original);
+    }
+    const cli = running({ CommandLine: "npm --prefix web test", toolSummary: "Test frontend routes" });
+    cli.tool = "run_command";
+    assertEqual(label(cli), "Test frontend routes · npm test");
+    cli.state.input.toolSummary = "Test frontend routes · npm test";
+    assertEqual(label(cli), "Test frontend routes · npm test");
+    cli.state.input.toolSummary = t("toolCard.actionShell");
+    assertEqual(label(cli), `${t("toolCard.shellTest")} · npm test`);
+    assertEqual(label(running({ command: "git push", description: "Review repository" })), "Review repository · git push");
+    assertEqual(label(running({ command: "cat docs/file.md", description: "Inspect docs" })), `${t("toolCard.actionRead")} · file.md`);
+  });
+
+  it("localizes conservative fallbacks, not script contents, tool names or outcome guesses", () => {
+    const before = locale();
+    try {
+      setLocaleState("zh-CN");
+      const zh = dictionaries["zh-CN"].toolCard;
+      for (const [command, action, detail] of [
+        ["git status --short", zh.shellGitStatus, "git status"],
+        ["git diff --stat", zh.shellGitDiff, "git diff"],
+        ["go test -v ./...", zh.shellTest, "go test"],
+        ["npm --prefix web run build", zh.shellBuild, "npm run build"],
+        ["pnpm run lint", zh.shellLint, "pnpm run lint"],
+        ["tsc", zh.shellCompile.replace("{language}", "TypeScript"), "tsc"],
+        ["npx vue-tsc --noEmit --pretty false", zh.shellTypeCheck.replace("{language}", "Vue"), "npx vue-tsc"],
+        ["node -e 'const chromium = 42'", zh.shellScript, "node"],
+        ["node --eval 'neverShowThis()'", zh.shellScript, "node"],
+        ["python3 scripts/update.py", zh.shellScript, "python3 update.py"],
+        ["bash ops/site.sh", zh.shellScript, "bash site.sh"],
+        ["vue-tsc --noEmit && node -e 'other()'", zh.actionShell, "vue-tsc · node"],
+        ["git diff; git push", zh.actionShell, "git diff · git push"],
+        ["node --version", zh.actionShell, "node"],
+        ["curl https://user:test@example.com/check?key=hidden", zh.actionShell, "curl example.com/check"],
+        ["ssh staging 'git status --short'", zh.shellSSH, "ssh staging · git status --short"],
+      ]) assertEqual(label(running({ command }, command)), `${action} · ${detail}`, command);
+      setLocaleState("en-US");
+      assertEqual(label(running({ command: "tsc --noEmit" })), "Check TypeScript types · tsc");
+      assertEqual(label(running({ command: "git diff --stat" }, "git diff")), "Review changes · git diff");
+    } finally { setLocaleState(before); }
+  });
+
+  it("identifies native background commands without echoing their environment or confusing paged logs", () => {
+    const command = `cd /tmp/example && exec env -i PATH="$PATH" HOME="$HOME" HOST=127.0.0.1 node server.mjs`;
+    const part = makeToolPart("bash", { status: "completed", input: { command, run_in_background: true },
+      title: `${command} [bg_2]`, metadata: { procId: "bg_2" }, output: "", time: { start: 1, end: 2 } });
+    assertEqual(label(part), `${t("toolCard.shellBackground")} · bg_2 · node server.mjs`);
+    part.state.input.description = "Start preview server";
+    assertEqual(label(part), "Start preview server · bg_2 · node server.mjs");
+    assertEqual(label(running({ action: "list" })), t("toolCard.shellBackgroundList"));
+    assertEqual(label(running({ action: "stop", procId: "bg_2", description: "List files" })), `${t("toolCard.shellBackgroundStop")} · bg_2`);
+    assertEqual(label(running({ action: "output", procId: "bg_2", waitForExit: true })), `${t("toolCard.shellBackgroundWait")} · bg_2`);
+    assertEqual(label(running({}, "bash output bg_2")), `${t("toolCard.shellBackgroundOutput")} · bg_2`);
+    assertEqual(label(running({ action: "output", procId: "log_abc" })), `${t("toolCard.shellLogOutput")} · log_abc`);
+  });
+
+  it("keeps the known purpose and command together when a parallel step is still receiving arguments", () => {
+    const part = running({ command: "node -e 'check()'", description: "Verify routes" });
+    const pending = makeToolPart("bash", { status: "pending", input: {}, raw: "" });
+    pending.id = "prt_waiting";
+    const summary = computeActivityStepSummary([part, pending], 1, { current: createPrefixCache() });
+    assertEqual(resolveActiveStepDisplay(summary).action, "");
+    assertEqual(resolveActiveStepDisplay(summary).detail, "Verify routes · node (+1)");
+  });
+});
+
 describe("collapsed ToolCard error badge resolution", () => {
+  it("shows actual compiler locations rather than raw log text or guesses from an exit code", () => {
+    const failed = (error: string) => makeToolPart("bash", {
+      status: "error", input: { command: "npm test" }, error, metadata: { exitCode: 2 }, time: { start: 1, end: 2 },
+    });
+    assertEqual(firstShellDiagnostic(failed("banner\nsrc/cart.vue(128,6): error TS2322: details")), "cart.vue:128 · TS2322");
+    assertEqual(firstShellDiagnostic(failed("src/cart.ts:3:8 - error TS2304: details")), "cart.ts:3 · TS2304");
+    assertEqual(firstShellDiagnostic(failed("./main.go:5:3: undefined: fn")), "main.go:5");
+    assertEqual(firstShellDiagnostic(failed("custom failure: 2\n(exit code 2)")), "");
+  });
   it("surfaces explicit tool errors and non-zero completed shell exits while respecting user stop", () => {
     const errShell = makeToolPart("bash", {
       status: "error",

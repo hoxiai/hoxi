@@ -52,11 +52,10 @@ import {
   extractTargetFile,
   formatToolDisplayName,
   getFilename,
-  hasDistinctShellDescription,
   isShellTool,
   type ToolPart,
 } from "./tool-card-helpers";
-import { analyzeShellCommand } from "./shell-command-summary";
+import { formatShellStep, resolveShellStep } from "./shell-step-display";
 import ExecutionWaitingIndicator from "./ExecutionWaitingIndicator";
 import StalledNotice from "./StalledNotice";
 import { AssistantTurnFooter } from "./AssistantTurnFooter";
@@ -94,18 +93,15 @@ export function resolveActiveCycleStepLabel(
   }
   if (runningTools.length > 0) {
     const active = runningTools[runningTools.length - 1];
+    const extra = runningTools.length > 1 ? ` (+${runningTools.length - 1})` : "";
+    if (isShellTool(active.tool)) return formatShellStep(resolveShellStep(active)) + extra;
     const toolName = formatToolDisplayName(active.tool, active);
     const file = extractTargetFile(active);
     const cmd = extractCommand(active);
     const desc = extractDescription(active);
-    const shellSummary = isShellTool(active.tool)
-      ? hasDistinctShellDescription(desc, cmd)
-        ? desc
-        : analyzeShellCommand(cmd).summary
-      : "";
-    const detail = file ? getFilename(file) : shellSummary || (cmd ? `$ ${cmd}` : desc || "");
+    const detail = file ? getFilename(file) : cmd ? `$ ${cmd}` : desc;
     const base = detail ? `${toolName} · ${detail}` : toolName;
-    return runningTools.length > 1 ? `${base} (+${runningTools.length - 1})` : base;
+    return base + extra;
   }
   const lastTurn = cycleTurns[cycleTurns.length - 1];
   if (lastTurn && !lastTurn.info.time?.completed) {

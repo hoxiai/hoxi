@@ -145,7 +145,7 @@ function extractRawField(raw: string, key: string): string | undefined {
 
 const RAW_KEYS = [
   "filePath", "file_path", "path", "file", "TargetFile", "targetFile", "target_file", "command", "cmd",
-  "description", "toolSummary", "toolAction", "pattern", "include", "url", "subagent_type", "patchText", "patch", "diff", "name", "action", "key", "text",
+  "description", "toolSummary", "toolAction", "pattern", "include", "url", "subagent_type", "patchText", "patch", "diff", "name", "action", "procId", "key", "text",
 ] as const;
 
 export function resolveToolInput(part: ToolPart): Record<string, any> {
@@ -241,7 +241,8 @@ function cleanShellDisplayText(text: string): string {
 }
 
 export function hasDistinctShellDescription(description: string, command: string): boolean {
-  const desc = description.trim();
+  // The native background runner appends its ID to an otherwise verbatim command.
+  const desc = description.trim().replace(/\s+\[bg_[\w-]+\]$/, "");
   const cmd = command.trim();
   if (!desc || !cmd) return false;
   const firstLine = cmd.split(/\r?\n/, 1)[0].trim();
@@ -578,11 +579,13 @@ export function ToolCardExpandedBody(props: {
         >
           <div class="flex items-center justify-between border-b border-white/10 bg-white/[0.03] px-3.5 py-1.5 text-[11px] text-[#8b949e]">
             <div class="flex items-center gap-2 min-w-0 truncate">
-              <span class="text-[#58a6ff] font-semibold">$</span>
-              <code class="truncate text-[#e6edf3] selectable-text">{props.shellCmd}</code>
+              <Show when={props.shellCmd}>
+                <span class="text-[#58a6ff] font-semibold">$</span>
+                <code class="min-w-0 max-h-24 overflow-auto whitespace-pre-wrap break-all text-[#e6edf3] selectable-text">{props.shellCmd}</code>
+              </Show>
             </div>
             <div class="flex items-center gap-1 shrink-0">
-              <Show when={props.isRunning && props.onStopCommand}>
+              <Show when={props.shellCmd && props.isRunning && props.onStopCommand}>
                 <button
                   type="button"
                   disabled={props.stoppingCmd}
@@ -624,11 +627,10 @@ export function ToolCardExpandedBody(props: {
             when={props.shellOut.trim().length > 0}
             fallback={
               <div class="px-3.5 py-2.5 text-[12px] text-[#8b949e] italic" role="status">
-                {props.awaitingFirstOutput
-                  ? t("toolCard.outputPendingHint")
-                  : status() === "running"
-                    ? t("toolCard.waitingForOutput")
-                    : t("toolCard.noOutput")}
+                {!props.isRunning ? t("toolCard.noOutput")
+                  : status() === "pending" ? t("toolCard.statePending")
+                  : props.awaitingFirstOutput ? t("toolCard.outputPendingHint")
+                  : t("toolCard.waitingForOutput")}
               </div>
             }
           >

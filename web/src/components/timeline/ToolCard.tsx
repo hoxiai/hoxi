@@ -30,13 +30,13 @@ import {
   ActionIconButton,
   extractCommand, extractDescription, extractExitCode,
   extractShellOutput, extractTargetFile, formatToolDisplayName,
-  hasDistinctShellDescription, InlineDiagnosticsDisplay, isBrowserTool, isComputerTool, isEditingTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
+  InlineDiagnosticsDisplay, isBrowserTool, isComputerTool, isEditingTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
   isTaskTool, isTodoTool, kiloToolIconName, processCarriageReturns, resolveToolMediaAttachments,
   ToolCardExpandedBody, type ToolPart,
 } from "./tool-card-helpers";
 import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
 import { isSkillTool } from "./tool-taxonomy";
-import { extractToolErrorText, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
+import { extractToolErrorText, firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
 import {
   extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskSubagentType, resolveToolArgPills,
@@ -45,6 +45,7 @@ import {
 } from "./tool-card-state";
 import { formatElapsedSeconds, startAdaptiveElapsedTimer } from "./duration-label";
 import { analyzeShellCommand } from "./shell-command-summary";
+import { resolveShellStep } from "./shell-step-display";
 
 // Silence shorter than this is normal model latency, not worth flagging.
 const RUNNER_IDLE_HINT_SECONDS = 15;
@@ -128,15 +129,15 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const shellCmd = createMemo(() => (isShell() ? extractCommand(props.part) : ""));
   const description = createMemo(() => extractDescription(props.part));
   const shellIntent = createMemo(() => (isShell() ? analyzeShellCommand(shellCmd()) : undefined));
-  const hasCustomShellDesc = createMemo(
-    () => isShell() && hasDistinctShellDescription(description(), shellCmd())
-  );
+  const shellStep = createMemo(() => isShell()
+    ? resolveShellStep(props.part, shellCmd(), shellIntent(), description())
+    : undefined);
   const toolIconName = createMemo(() => {
     const intent = shellIntent();
     if (intent) {
       if (intent.kind === "read" && intent.targetFile) return "glasses";
       if (intent.kind === "search" && intent.searchPattern) return "magnifying-glass-menu";
-      if (intent.kind === "list" && !hasCustomShellDesc()) return "bullet-list";
+      if (intent.kind === "list" && !shellStep()?.specific) return "bullet-list";
     }
     return kiloToolIconName(props.part.tool);
   });
@@ -144,7 +145,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
     isShell() && bodyPresence.mounted() ? extractShellOutput(props.part.state, props.part.id) : ""
   );
   const awaitingFirstOutput = createMemo(() =>
-    expanded() &&
+    !!shellCmd() &&
     isShellAwaitingFirstOutput(props.part, isRunning(), elapsed()) &&
     !sessionsWithPendingPermission().has(props.part.sessionID)
   );
@@ -229,7 +230,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
 
   const copyCommand = async (e: MouseEvent) => {
     e.stopPropagation();
-    const text = shellOut() ? `$ ${shellCmd()}\n${shellOut()}` : shellCmd();
+    const text = shellCmd() && shellOut() ? `$ ${shellCmd()}\n${shellOut()}` : shellCmd() || shellOut();
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -256,6 +257,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const collapsedErrorBadge = createMemo(() =>
     resolveCollapsedToolErrorBadge(props.part, shellExitCode(), isStoppedByUser())
   );
+  const diagnostic = createMemo(() => collapsedErrorBadge() && !expanded() ? firstShellDiagnostic(props.part) : "");
 
   const stopCommand = async (e: MouseEvent) => {
     e.stopPropagation();
@@ -282,7 +284,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
 
   return (
     <div>
-      <div class="group/tool relative">
+      <div class="group/tool relative @container/tool">
         {/* Clean borderless single-line tool trigger */}
         <div
           class={`flex items-center justify-between px-2 py-1 -mx-2 rounded-lg cursor-pointer select-none transition-colors gap-2 ${
@@ -330,25 +332,24 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                       fallback={
                         <div class="flex items-center gap-2 min-w-0 flex-1">
                           <span
-                            class={`text-[13px] transition-colors truncate ${
+                            title={shellStep()?.action}
+                            class={`min-w-0 text-[13px] transition-colors truncate ${
                               isWarningTool()
                                 ? "text-[var(--warn-text)]/90 group-hover/tool:text-[var(--warn-text)]"
                                 : isRunning()
-                                  ? "font-medium text-[var(--text-secondary)]"
+                                  ? "font-medium text-[var(--text-primary)]"
                                   : "text-[var(--text-muted)] group-hover/tool:text-[var(--text-secondary)]"
                             }`}
                           >
-                            <TextShimmer
-                              text={
-                                hasCustomShellDesc()
-                                  ? description()
-                                  : shellIntent()?.summary ||
-                                    description() ||
-                                    (shellCmd() ? `$ ${shellCmd()}` : t("toolCard.actionShell"))
-                              }
-                              active={isRunning()}
-                            />
+                            <TextShimmer text={shellStep()?.action ?? ""} active={isRunning()} />
                           </span>
+                          <Show when={shellStep()?.detail}>
+                            {(detail) => (
+                              <span class="min-w-0 max-w-[55%] shrink-0 truncate font-mono text-[12px] text-[var(--text-faint)]" title={detail()}>
+                                {detail()}
+                              </span>
+                            )}
+                          </Show>
                         </div>
                       }
                     >
@@ -475,6 +476,11 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
 
           {/* Right side: Subagent Resume / link / Diff +/- stats / Exit code / Revert / Duration / Chevron */}
           <div class="flex items-center gap-2 shrink-0">
+            <Show when={!expanded() && awaitingFirstOutput()}>
+              <span class="hidden @lg/tool:inline text-[11px] text-[var(--text-muted)]" title={t("toolCard.outputPendingHint")}>
+                {t("toolCard.waitingForOutput")}
+              </span>
+            </Show>
             <Show when={idleSeconds() >= RUNNER_IDLE_HINT_SECONDS}>
               <span class="hidden sm:inline font-mono text-[11px] text-[var(--text-faint)]">
                 {t("toolCard.lastActivity", { seconds: idleSeconds() })}
@@ -561,7 +567,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </ActionIconButton>
             </Show>
 
-            <Show when={isShell() && isRunning() && !expanded()}>
+            <Show when={shellCmd() && isRunning() && !expanded()}>
               <button
                 type="button"
                 disabled={stoppingCmd()}
@@ -582,6 +588,13 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </span>
             </Show>
 
+            <Show when={diagnostic()}>
+              {(location) => (
+                <span class="hidden @xl/tool:inline-block max-w-[200px] truncate font-mono text-[11px] text-[var(--warn-text)]" title={location()}>
+                  {location()}
+                </span>
+              )}
+            </Show>
             <Show when={collapsedErrorBadge()}>
               {(badge) => (
                 <span

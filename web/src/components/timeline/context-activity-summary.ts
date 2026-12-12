@@ -16,7 +16,6 @@ import {
   extractTargetFile,
   formatToolDisplayName,
   getFilename,
-  hasDistinctShellDescription,
   isEditingTool,
   isReadTool,
   isSearchOrListTool,
@@ -24,13 +23,14 @@ import {
   isTaskTool,
 } from "./tool-card-helpers";
 import { analyzeShellCommand } from "./shell-command-summary";
+import { formatShellStep, resolveShellStep } from "./shell-step-display";
 import {
   isSessionScratchFile,
   normalizeWorkspaceRelPath,
   resolveReadLineRange,
   resolveToolFileDiffs,
 } from "./tool-card-state";
-import { t as tI18n } from "../../i18n";
+import { locale, t as tI18n } from "../../i18n";
 import { isAttentionToolPart, isTodoToolPart } from "./context-activity-parts";
 
 export type StepDisplay = { action: string; detail: string };
@@ -40,7 +40,14 @@ function basename(p: string): string {
   return parts.length ? parts[parts.length - 1] : p;
 }
 
+function shellTarget(part: ToolPart) {
+  const command = extractCommand(part);
+  const intent = analyzeShellCommand(command);
+  return { kind: intent.kind, target: resolveShellStep(part, command, intent).target };
+}
+
 export function summarizeStepTarget(part: ToolPart): string {
+  if (isShellTool(part.tool)) return shellTarget(part).target;
   if (isTaskTool(part.tool)) {
     const childID = extractChildSubagentSessionId(part);
     const rawDesc = extractDescription(part);
@@ -57,18 +64,6 @@ export function summarizeStepTarget(part: ToolPart): string {
       if (range) return `${name}:${range}`;
     }
     return name;
-  }
-  if (isShellTool(part.tool)) {
-    const desc = extractDescription(part);
-    const cmd = extractCommand(part);
-    const intent = analyzeShellCommand(cmd);
-    if ((intent.kind === "read" || intent.kind === "search") && intent.summary) {
-      return intent.summary;
-    }
-    if (hasDistinctShellDescription(desc, cmd)) return desc;
-    if (intent.summary) return intent.summary;
-    if (desc) return desc;
-    return "";
   }
   const desc = extractDescription(part);
   if (desc) return desc;
@@ -191,6 +186,7 @@ const isSnapValid = (raw: MessagePart | undefined, s: PrefixSnap): boolean => {
 };
 
 export interface ActivityPrefixCache {
+  locale: string;
   cursor: number;
   snaps: PrefixSnap[];
   editIndices: number[];
@@ -214,6 +210,7 @@ export interface ActivityPrefixCache {
 
 export function createPrefixCache(): ActivityPrefixCache {
   return {
+    locale: locale(),
     cursor: 0,
     snaps: [],
     editIndices: [],
@@ -259,7 +256,8 @@ function accumulatePrefixStep(prefixCache: ActivityPrefixCache, p: MessagePart, 
   }
   if (p.type !== "tool" || isTodoToolPart(p)) return;
   prefixCache.lastTool = p;
-  const target = summarizeStepTarget(p);
+  const shell = isShellTool(p.tool) ? shellTarget(p) : undefined;
+  const target = shell?.target ?? summarizeStepTarget(p);
   if (isReadTool(p.tool)) {
     prefixCache.reads++;
     addBucketTarget(prefixCache.readBucket, target);
@@ -267,8 +265,8 @@ function accumulatePrefixStep(prefixCache: ActivityPrefixCache, p: MessagePart, 
     prefixCache.edits++;
     prefixCache.editIndices.push(index);
     addBucketTarget(prefixCache.editBucket, target);
-  } else if (isShellTool(p.tool)) {
-    const shellKind = analyzeShellCommand(extractCommand(p)).kind;
+  } else if (shell) {
+    const shellKind = shell.kind;
     if (shellKind === "read") {
       prefixCache.reads++;
       addBucketTarget(prefixCache.readBucket, target);
@@ -324,7 +322,7 @@ export function computeActivityStepSummary(
   let prefixCache = cacheRef.current;
   const len = parts.length;
   const rawParts = rawOf(parts);
-  let cacheValid = len >= prefixCache.cursor;
+  let cacheValid = prefixCache.locale === locale() && len >= prefixCache.cursor;
   for (let i = 0; cacheValid && i < prefixCache.cursor; i++) {
     cacheValid = isSnapValid(rawOf(rawParts[i]), prefixCache.snaps[i]);
   }
@@ -411,7 +409,8 @@ export function computeActivityStepSummary(
             : isSessionBusy(p.sessionID);
         }
       }
-      const target = summarizeStepTarget(p);
+      const shell = isShellTool(p.tool) ? shellTarget(p) : undefined;
+      const target = shell?.target ?? summarizeStepTarget(p);
       if (isReadTool(p.tool)) {
         reads++;
         if (target) tailReads.push(target);
@@ -419,8 +418,8 @@ export function computeActivityStepSummary(
         edits++;
         if (target) tailEdits.push(target);
         recordToolDiffs(p);
-      } else if (isShellTool(p.tool)) {
-        const shellKind = analyzeShellCommand(extractCommand(p)).kind;
+      } else if (shell) {
+        const shellKind = shell.kind;
         if (shellKind === "read") {
           reads++;
           if (target) tailReads.push(target);
@@ -500,18 +499,13 @@ export function computeActivityStepSummary(
   };
 }
 
-function resolveStepActionName(part: ToolPart): string {
-  if (isShellTool(part.tool)) {
-    const desc = extractDescription(part);
-    const cmd = extractCommand(part);
-    const intent = analyzeShellCommand(cmd);
-    if (intent.kind === "read") return tI18n("toolCard.actionRead");
-    if (intent.kind === "search") return tI18n("toolCard.actionSearch");
-    if (!hasDistinctShellDescription(desc, cmd) && intent.kind === "list") {
-      return tI18n("toolCard.actionList");
-    }
-  }
-  return formatToolDisplayName(part.tool, part);
+function stepDisplay(part: ToolPart): StepDisplay {
+  if (!isShellTool(part.tool)) return { action: formatToolDisplayName(part.tool, part), detail: summarizeStepTarget(part) };
+  const step = resolveShellStep(part);
+  if (!step.specific) return { action: step.action, detail: step.detail };
+  // Keep purpose and command in the same paced TextReveal, so a fast swap
+  // cannot pair a new purpose with the preceding command for one second.
+  return { action: "", detail: formatShellStep(step) };
 }
 
 export function resolveActiveStepDisplay(
@@ -521,13 +515,14 @@ export function resolveActiveStepDisplay(
   const { runningTools, activeReasoning, lastTool } = summary;
   if (runningTools.length > 0) {
     // Show the newest running step whose target is known; steps whose arguments haven't arrived keep the bar as it was.
-    const targeted = runningTools.findLast((tool) => summarizeStepTarget(tool) !== "");
-    const awaitingArgs = runningTools.every((tool) => Object.keys(tool.state.input ?? {}).length === 0);
-    if (!targeted && awaitingArgs && previous?.detail) return previous;
-    const active = targeted ?? runningTools[runningTools.length - 1];
-    const detail = targeted ? summarizeStepTarget(targeted) : "";
-    const extra = detail && runningTools.length > 1 ? ` (+${runningTools.length - 1})` : "";
-    return { action: resolveStepActionName(active), detail: `${detail}${extra}`.trim() };
+    for (let i = runningTools.length - 1; i >= 0; i--) {
+      const step = stepDisplay(runningTools[i]);
+      if (!step.detail) continue;
+      const extra = runningTools.length > 1 ? ` (+${runningTools.length - 1})` : "";
+      return { action: step.action, detail: step.detail + extra };
+    }
+    if (previous?.detail && runningTools.every((tool) => Object.keys(tool.state.input ?? {}).length === 0)) return previous;
+    return stepDisplay(runningTools[runningTools.length - 1]);
   }
 
   if (activeReasoning) {
@@ -539,12 +534,7 @@ export function resolveActiveStepDisplay(
   }
 
   // Fallback during brief transitions between steps while `isLiveTail` is true
-  if (lastTool) {
-    return {
-      action: resolveStepActionName(lastTool),
-      detail: summarizeStepTarget(lastTool),
-    };
-  }
+  if (lastTool) return stepDisplay(lastTool);
 
   return {
     action: tI18n("timeline.executing"),

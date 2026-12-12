@@ -400,6 +400,10 @@ func toolCallFingerprint(tool string, input json.RawMessage) string {
 	canonical := []byte(strings.TrimSpace(string(input)))
 	var v interface{}
 	if json.Unmarshal(input, &v) == nil {
+		// Match the native step guard: a new timeline label is not a new command.
+		if args, ok := v.(map[string]any); ok && strings.EqualFold(tool, "bash") {
+			delete(args, "description")
+		}
 		if raw, err := json.Marshal(v); err == nil {
 			canonical = raw
 		}
