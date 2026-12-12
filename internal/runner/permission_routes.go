@@ -498,7 +498,7 @@ func (s *Service) rejectStaleOpenCodeQuestion(qid, dir string) {
 }
 
 func (s *Service) listUnifiedPermissions(ctx context.Context, directory string) []map[string]interface{} {
-	if s.openCode == nil {
+	if !s.openCodeDaemonUp() {
 		return s.listPendingApprovals(directory)
 	}
 	engineToHoxi, sessionDirByID, archivedHoxi := s.openCodeEngineSessionMap()

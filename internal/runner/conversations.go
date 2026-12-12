@@ -332,24 +332,26 @@ func (s *Service) conversationStatuses(ctx context.Context, projectID, directory
 			}
 		}
 	}
-	allowed := make(map[string]bool)
-	for _, rec := range s.store.ListProjectRecords(projectID, s.projectScopeDirectory(projectID, directory)) {
-		allowed[rec.ID] = true
-	}
+	active := make(map[string]bool)
 	for _, id := range s.busySessionIDs() {
-		if allowed[id] {
-			out[id] = json.RawMessage(`{"type":"busy"}`)
-		}
+		active[id] = true
 	}
-	for id, request := range s.compactingSessions() {
-		if allowed[id] {
-			out[id] = json.RawMessage(fmt.Sprintf(`{"type":"busy","compactionRequest":%d}`, request))
-		}
+	compacting, stalled := s.compactingSessions(), s.stalledSessions()
+	for id := range compacting {
+		active[id] = true
 	}
-	// Reconnecting clients restore the stall notice from the snapshot.
-	for id, since := range s.stalledSessions() {
-		if allowed[id] {
+	for id := range stalled {
+		active[id] = true
+	}
+	for _, rec := range s.store.ProjectRecordsForIDs(projectID, s.projectScopeDirectory(projectID, directory), active) {
+		id := rec.ID
+		// Preserve the existing precedence for reconnecting clients.
+		if since, ok := stalled[id]; ok {
 			out[id] = json.RawMessage(fmt.Sprintf(`{"type":"busy","stalledSince":%d}`, since))
+		} else if request, ok := compacting[id]; ok {
+			out[id] = json.RawMessage(fmt.Sprintf(`{"type":"busy","compactionRequest":%d}`, request))
+		} else {
+			out[id] = json.RawMessage(`{"type":"busy"}`)
 		}
 	}
 	return out

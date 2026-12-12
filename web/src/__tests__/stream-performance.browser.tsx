@@ -11,11 +11,46 @@ import ThoughtBox from "../components/timeline/ThoughtBox";
 import { expandInlineThinkingParts } from "../components/timeline/context-activity-parts";
 import { createContextContributors } from "../store/context-contributors";
 import { createTimelineActivity } from "../store/timeline-activity";
+import { resolveParentSessionID } from "../store/subagent-sessions";
 import { setWorkspace, workspace, type MessageTurn } from "../store/workspace-state";
 import type { MessagePart } from "../services/sse-types";
 import { assertEqual, assertTrue } from "./test-harness";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function backgroundParentLookups(): string {
+  const previous = workspace.sessions;
+  let reads = 0;
+  const sessions = Array.from({ length: 1000 }, (_, index) => ({
+    get id() { reads++; return `probe_${index}`; },
+    title: "Probe", time: { created: 1, updated: 1 },
+    parentID: index === 999 ? "probe_998" : undefined,
+  }));
+  try {
+    setWorkspace("sessions", sessions);
+    assertEqual(resolveParentSessionID("probe_999"), "probe_998");
+    reads = 0;
+    const start = performance.now();
+    for (let i = 0; i < 200; i++) {
+      assertEqual(resolveParentSessionID(`foreign_${i % 8}`), null);
+      assertEqual(resolveParentSessionID("probe_999"), "probe_998");
+    }
+    const ms = performance.now() - start;
+    const warmReads = reads;
+    assertEqual(warmReads, 0, "stream classification scanned project rows after warmup");
+    setWorkspace("sessions", 999, "parentID", "probe_500");
+    assertEqual(resolveParentSessionID("probe_999"), "probe_500");
+    setWorkspace(produce((state) => {
+      state.sessions[500] = { id: "new_parent", title: "New", time: { created: 1, updated: 1 } };
+    }));
+    assertEqual(resolveParentSessionID("probe_999"), null, "removed parent remained indexed");
+    setWorkspace("sessions", 999, "parentID", "new_parent");
+    assertEqual(resolveParentSessionID("probe_999"), "new_parent");
+    setWorkspace("sessions", []);
+    assertEqual(resolveParentSessionID("probe_999"), null, "project switch retained the prior child");
+    return `1000 sessions / 400 parent lookups: ${warmReads} historical ID reads, ${ms.toFixed(2)}ms`;
+  } finally { setWorkspace("sessions", previous); }
+}
 
 async function realTypeScriptStream(): Promise<string> {
   setWorkspace("theme", "dark");
@@ -321,5 +356,5 @@ async function streamUxPolishRegression(): Promise<string> {
 }
 
 export async function runBrowserTest(): Promise<string[]> {
-  return [await realTypeScriptStream(), await streamUxPolishRegression(), timelineHistoryWork(), openContextStatsWork(), reactiveMetricCorrections(), await highlightScopeSwitch()];
+  return [backgroundParentLookups(), await realTypeScriptStream(), await streamUxPolishRegression(), timelineHistoryWork(), openContextStatsWork(), reactiveMetricCorrections(), await highlightScopeSwitch()];
 }

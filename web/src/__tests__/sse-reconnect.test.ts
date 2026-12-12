@@ -19,8 +19,12 @@ class FakeEventSource {
     this.readyState = 2;
   }
 
-  emit(type: string): void {
-    this.onmessage?.({ data: JSON.stringify({ type, properties: {} }) });
+  emit(type: string, properties: unknown = {}): void {
+    this.onmessage?.({ data: JSON.stringify({ type, properties }) });
+  }
+
+  delta(sessionID: string, delta: string): void {
+    this.emit("message.part.delta", { sessionID, messageID: "m", partID: "p", field: "text", delta });
   }
 }
 
@@ -29,7 +33,8 @@ type Timer = { at: number; fn: () => void };
 // Runs the stream against fake EventSource and timers; `advance` moves the clock.
 function withFakes(body: (advance: (ms: number) => void) => void): void {
   const g = globalThis as Record<string, unknown>;
-  const originals = { EventSource: g.EventSource, setTimeout: g.setTimeout, clearTimeout: g.clearTimeout };
+  const originals = { EventSource: g.EventSource, setTimeout: g.setTimeout, clearTimeout: g.clearTimeout,
+    requestAnimationFrame: g.requestAnimationFrame, cancelAnimationFrame: g.cancelAnimationFrame };
   const timers = new Map<number, Timer>();
   let now = 0;
   let seq = 0;
@@ -41,6 +46,8 @@ function withFakes(body: (advance: (ms: number) => void) => void): void {
   g.clearTimeout = (id: number) => {
     timers.delete(id);
   };
+  g.requestAnimationFrame = (fn: () => void) => setTimeout(fn, 16);
+  g.cancelAnimationFrame = g.clearTimeout;
   const advance = (ms: number) => {
     const end = now + ms;
     for (;;) {
@@ -59,6 +66,73 @@ function withFakes(body: (advance: (ms: number) => void) => void): void {
     Object.assign(g, originals);
   }
 }
+
+describe("SSE foreground and background scheduling", () => {
+  it("does not pull eight background sessions into every foreground animation frame", () => {
+    withFakes((advance) => {
+      const frames: string[][] = [];
+      const stop = connectEventStream({
+        isFocusedSession: (id) => id === "current",
+        onFrameBatch: ({ deltas }) => frames.push(deltas.map((d) => `${d.sessionID}:${d.delta}`)),
+        onEvent: () => {}, onDeltaBatch: () => {},
+      });
+      const source = FakeEventSource.instances[0];
+      for (let i = 0; i < 10; i++) {
+        for (let j = 0; j < 8; j++) source.delta(`bg${j}`, String(i));
+        source.delta("current", "x");
+        advance(16);
+        assertEqual(frames[i].join(","), "current:x");
+      }
+      advance(19);
+      assertEqual(frames.length, 10);
+      source.delta("current", "y");
+      advance(1);
+      assertEqual(frames[10].length, 8);
+      frames[10].forEach((entry, i) => assertEqual(entry, `bg${i}:0123456789`));
+      advance(15);
+      assertEqual(frames[11].join(","), "current:y");
+      stop();
+    });
+  });
+
+  it("moves a session's pending snapshots and deltas together when focus changes", () => {
+    withFakes((advance) => {
+      let focused = "a";
+      const seen: string[] = [];
+      const stop = connectEventStream({
+        isFocusedSession: (id) => id === focused,
+        onFrameBatch: ({ infos, parts, deltas }) => {
+          for (const i of infos) seen.push(`info:${i.sessionID}`);
+          for (const p of parts) if (p.type === "text") seen.push(`part:${p.text}`);
+          for (const d of deltas) seen.push(`${d.sessionID}:${d.delta}`);
+        },
+        onEvent: (evt) => seen.push(evt.type), onDeltaBatch: () => {},
+        onResync: () => seen.push("resync"),
+      });
+      const source = FakeEventSource.instances[0];
+      source.delta("c", "wait");
+      source.emit("message.updated", { info: { id: "m", sessionID: "b" } });
+      source.delta("b", "superseded");
+      focused = "b";
+      source.emit("message.part.updated", { part: { id: "p", messageID: "m", sessionID: "b", type: "text", text: "reset" } });
+      source.delta("b", "1");
+      focused = "a";
+      source.delta("b", "2");
+      advance(16);
+      assertEqual(seen.join(","), "info:b,part:reset,b:12");
+      source.emit("session.deleted", { sessionID: "c" });
+      assertEqual(seen.slice(-2).join(","), "c:wait,session.deleted");
+      source.delta("b", "before");
+      source.emit("hoxi.stream.resync");
+      assertEqual(seen.slice(-2).join(","), "b:before,resync");
+      source.delta("b", "drop");
+      source.delta("a", "drop");
+      stop();
+      advance(500);
+      assertEqual(seen.length, 7);
+    });
+  });
+});
 
 describe("SSE client heartbeat watchdog & resync", () => {
   it("replaces a silent connection and reports the drop", () => {

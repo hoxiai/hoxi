@@ -575,9 +575,34 @@ func (s *Store) EachMeta(fn func(SessionRecord)) {
 }
 
 func (s *Store) ListProjectRecords(projectID, directory string) []SessionRecord {
+	metas, canonical := s.SnapshotMetas()
+	out := filterProjectRecords(projectID, directory, metas, canonical)
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
+	return out
+}
+
+// ProjectRecordsForIDs applies the same ownership rules as ListProjectRecords
+// to a small candidate set, without copying or sorting the whole registry.
+func (s *Store) ProjectRecordsForIDs(projectID, directory string, ids map[string]bool) []SessionRecord {
+	if len(ids) == 0 {
+		return nil
+	}
+	metas := make([]SessionRecord, 0, len(ids))
+	s.mu.RLock()
+	canonical := s.canonicalProject
+	for id := range ids {
+		if ss := s.records[id]; ss != nil && ss.meta.ID != "" {
+			metas = append(metas, ss.meta)
+		}
+	}
+	s.mu.RUnlock()
+	// Path normalization and the project resolver must run outside the lock.
+	return filterProjectRecords(projectID, directory, metas, canonical)
+}
+
+func filterProjectRecords(projectID, directory string, metas []SessionRecord, canonical func(string) (string, bool)) []SessionRecord {
 	projectID = strings.TrimSpace(projectID)
 	normFilter := normalizeComparePath(directory)
-	metas, canonical := s.SnapshotMetas()
 	type resolvedOwner struct {
 		id   string
 		live bool
@@ -617,7 +642,6 @@ func (s *Store) ListProjectRecords(projectID, directory string) []SessionRecord 
 		}
 		out = append(out, rec)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
 	return out
 }
 

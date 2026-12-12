@@ -415,7 +415,7 @@ func (s *Service) filterAndMergeQuestions(questions []map[string]interface{}, di
 }
 
 func (s *Service) listUnifiedQuestions(ctx context.Context, directory string) []map[string]interface{} {
-	if s.openCode == nil {
+	if !s.openCodeDaemonUp() {
 		return s.listPendingQuestions(directory)
 	}
 	var questions []map[string]interface{}

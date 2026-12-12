@@ -15,20 +15,18 @@ export interface StreamFrameBatch {
 
 export interface SSEHandlers {
   onEvent: (event: HoxiEvent, directory?: string) => void;
-  onDeltaBatch: (
-    batches: Array<{
-      sessionID: string;
-      messageID: string;
-      partID: string;
-      field: string;
-      delta: string;
-    }>
-  ) => void;
+  onDeltaBatch: (batches: StreamFrameBatch["deltas"]) => void;
   onFrameBatch?: (batch: StreamFrameBatch) => void;
   onConnectionChange?: (connected: boolean) => void;
   /** Stream events may have been missed; reload anything event-driven. */
   onResync?: () => void;
   isFocusedSession?: (sessionID: string) => boolean;
+}
+
+interface PendingSessionFrame {
+  infos: Map<string, MessageInfo>;
+  parts: Map<string, MessagePart>;
+  deltas: Map<string, StreamFrameBatch["deltas"][number]>;
 }
 
 const BACKGROUND_FLUSH_MS = 180;
@@ -51,56 +49,41 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
     return `${base}/api/hoxi/event${qs ? `?${qs}` : ""}`;
   };
 
-  const infoMap = new Map<string, MessageInfo>();
-  const partMap = new Map<string, MessagePart>();
-  const deltaMap = new Map<
-    string,
-    { sessionID: string; messageID: string; partID: string; field: string; delta: string }
-  >();
+  const foreground = new Map<string, PendingSessionFrame>();
+  const background = new Map<string, PendingSessionFrame>();
   let rafID: number | null = null;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let bgFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const isFocused = (sessionID: string): boolean =>
-    handlers.isFocusedSession ? handlers.isFocusedSession(sessionID) : true;
-
-  const scheduleFlush = (focused = true) => {
-    if (focused) {
-      if (bgFlushTimer !== null) {
-        clearTimeout(bgFlushTimer);
-        bgFlushTimer = null;
-      }
-      if (rafID === null && flushTimer === null) {
-        if (typeof requestAnimationFrame === "function") {
-          rafID = requestAnimationFrame(flushFrame);
-        }
-        // WebViews may suspend rAF while hidden (and Node/Workers lack rAF); keep draining in batches.
-        flushTimer = setTimeout(flushFrame, 100);
-      }
-      return;
-    }
-    if (rafID === null && flushTimer === null && bgFlushTimer === null) {
-      bgFlushTimer = setTimeout(flushFrame, BACKGROUND_FLUSH_MS);
-    }
-  };
-
-  const flushFrame = () => {
+  const cancelForeground = () => {
     if (rafID !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafID);
     }
     if (flushTimer !== null) clearTimeout(flushTimer);
-    if (bgFlushTimer !== null) clearTimeout(bgFlushTimer);
     rafID = null;
     flushTimer = null;
+  };
+  const cancelBackground = () => {
+    if (bgFlushTimer !== null) clearTimeout(bgFlushTimer);
     bgFlushTimer = null;
-    if (infoMap.size === 0 && partMap.size === 0 && deltaMap.size === 0) return;
+  };
 
-    const infos = Array.from(infoMap.values());
-    const parts = Array.from(partMap.values());
-    const deltas = Array.from(deltaMap.values());
-    infoMap.clear();
-    partMap.clear();
-    deltaMap.clear();
+  const flushFrame = (scope: "foreground" | "background" | "all") => {
+    const queues = scope === "all" ? [foreground, background] : [scope === "foreground" ? foreground : background];
+    if (scope !== "background") cancelForeground();
+    if (scope !== "foreground") cancelBackground();
+    if (queues.every((queue) => queue.size === 0)) return;
+    const infos: MessageInfo[] = [];
+    const parts: MessagePart[] = [];
+    const deltas: StreamFrameBatch["deltas"] = [];
+    for (const queue of queues) {
+      for (const frame of queue.values()) {
+        for (const info of frame.infos.values()) infos.push(info);
+        for (const part of frame.parts.values()) parts.push(part);
+        for (const delta of frame.deltas.values()) deltas.push(delta);
+      }
+      queue.clear();
+    }
 
     if (handlers.onFrameBatch) {
       handlers.onFrameBatch({ infos, parts, deltas });
@@ -115,6 +98,30 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
         handlers.onDeltaBatch(deltas);
       }
     }
+  };
+
+  const flushForeground = () => flushFrame("foreground");
+  const flushBackground = () => flushFrame("background");
+
+  // Keep one buffer per session. A focus change can promote the whole buffer,
+  // never split a snapshot and its deltas between two independently timed flushes.
+  const pendingFrame = (sessionID: string): PendingSessionFrame => {
+    const pending = foreground.get(sessionID);
+    if (pending) return pending;
+    const frame = background.get(sessionID) ?? { infos: new Map(), parts: new Map(), deltas: new Map() };
+    if (handlers.isFocusedSession?.(sessionID) ?? true) {
+      if (background.delete(sessionID) && background.size === 0) cancelBackground();
+      foreground.set(sessionID, frame);
+      if (flushTimer === null) {
+        if (typeof requestAnimationFrame === "function") rafID = requestAnimationFrame(flushForeground);
+        // WebViews may suspend rAF while hidden (and Node/Workers lack rAF).
+        flushTimer = setTimeout(flushForeground, 100);
+      }
+    } else {
+      background.set(sessionID, frame);
+      if (bgFlushTimer === null) bgFlushTimer = setTimeout(flushBackground, BACKGROUND_FLUSH_MS);
+    }
+    return frame;
   };
 
   const handleMessage = (msg: MessageEvent, streamDirectory?: string) => {
@@ -139,7 +146,7 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
         } else if (frameSeq > 0) {
           lastSeenSeq = frameSeq;
         }
-        flushFrame();
+        flushFrame("all");
         handlers.onResync?.();
         return;
       }
@@ -157,14 +164,15 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
 
       if (evt.type === "message.updated") {
         const info = evt.properties.info;
-        infoMap.set(`${info.sessionID}:${info.id}`, info);
-        scheduleFlush(isFocused(info.sessionID));
+        pendingFrame(info.sessionID).infos.set(info.id, info);
         return;
       }
 
       if (evt.type === "message.part.updated") {
         const part = evt.properties.part;
-        partMap.set(`${part.sessionID}:${part.messageID}:${part.id}`, part);
+        const frame = pendingFrame(part.sessionID);
+        const key = `${part.messageID}:${part.id}`;
+        frame.parts.set(key, part);
         // A full snapshot supersedes earlier deltas, including when text is reset
         // or an aborted reasoning part is discarded before an in-step retry.
         if (
@@ -172,27 +180,26 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
           (typeof part.text === "string" ||
             (part.type === "reasoning" && part.metadata?.discarded === true))
         ) {
-          deltaMap.delete(`${part.sessionID}:${part.messageID}:${part.id}:text`);
+          frame.deltas.delete(`${key}:text`);
         }
-        scheduleFlush(isFocused(part.sessionID));
         return;
       }
 
       if (evt.type === "message.part.delta") {
         const { sessionID, messageID, partID, field, delta } = evt.properties;
-        const key = `${sessionID}:${messageID}:${partID}:${field}`;
+        const deltaMap = pendingFrame(sessionID).deltas;
+        const key = `${messageID}:${partID}:${field}`;
         const existing = deltaMap.get(key);
         if (existing) {
           existing.delta += delta;
         } else {
           deltaMap.set(key, { sessionID, messageID, partID, field, delta });
         }
-        scheduleFlush(isFocused(sessionID));
         return;
       }
 
       // Preserve stream ordering before status/removal events observe the store.
-      flushFrame();
+      flushFrame("all");
       handlers.onEvent(evt, eventDirectory);
     } catch {
       // Ignore malformed keepalive frames
@@ -268,16 +275,12 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
 
   return () => {
     disposed = true;
-    if (rafID !== null) {
-      cancelAnimationFrame(rafID);
-    }
-    if (flushTimer !== null) clearTimeout(flushTimer);
-    if (bgFlushTimer !== null) clearTimeout(bgFlushTimer);
+    cancelForeground();
+    cancelBackground();
     if (reconnectTimer !== null) clearTimeout(reconnectTimer);
     clearWatchdog();
-    infoMap.clear();
-    partMap.clear();
-    deltaMap.clear();
+    foreground.clear();
+    background.clear();
     source?.close();
     source = null;
   };

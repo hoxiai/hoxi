@@ -14,6 +14,74 @@ import (
 	"github.com/hoxiai/hoxi/internal/statusbar"
 )
 
+func TestOpenCodePollWithoutEndpointOnlyReadsLocalRequests(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	for _, rec := range []SessionRecord{
+		{ID: "local", ProjectDir: dir, Runtime: "native"},
+		{ID: "other", ProjectDir: t.TempDir(), Runtime: "native"},
+		{ID: "archived", ProjectDir: dir, ArchivedAt: 1},
+	} {
+		if err := svc.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		svc.gate.pending[rec.ID] = &pendingApproval{sid: rec.ID, req: map[string]any{"id": "perm_" + rec.ID}}
+		svc.gate.questions[rec.ID] = &pendingQuestion{sid: rec.ID, req: map[string]any{"id": "ask_" + rec.ID}}
+	}
+	ctx := context.Background()
+	poll := func() {
+		if ids := listedIDs(svc.listUnifiedPermissions(ctx, dir)); len(ids) != 1 || ids[0] != "perm_local" {
+			t.Fatalf("unexpected local permissions: %v", ids)
+		}
+		if ids := listedIDs(svc.listUnifiedQuestions(ctx, dir)); len(ids) != 1 || ids[0] != "ask_local" {
+			t.Fatalf("unexpected local questions: %v", ids)
+		}
+	}
+	local := testing.AllocsPerRun(10, poll)
+	// The gateway always configures a client, even when its endpoint is empty.
+	svc.ConfigureOpenCode("", "")
+	if got := testing.AllocsPerRun(10, poll); got > local {
+		t.Fatalf("daemonless poll allocated %.0f objects vs %.0f for local requests only", got, local)
+	}
+}
+
+func TestConversationStatusesOnlyCheckActiveSessionOwnership(t *testing.T) {
+	t.Parallel()
+	dir, other := t.TempDir(), t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	for _, rec := range []SessionRecord{
+		{ID: "idle", ProjectID: "cold", ProjectDir: other},
+		{ID: "alias", ProjectID: "merged", ProjectDir: other},
+		{ID: "foreign", ProjectID: "foreign", ProjectDir: dir},
+		{ID: "legacy", ProjectDir: dir},
+		{ID: "orphan", ProjectID: "removed", ProjectDir: dir},
+		{ID: "nested", ProjectDir: filepath.Join(dir, "nested")},
+	} {
+		if err := svc.store.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.ID != "idle" {
+			svc.childBusy[rec.ID] = true
+		}
+	}
+	svc.childBusy["deleted"] = true
+	svc.store.SetCanonicalProject(func(id string) (string, bool) {
+		switch id {
+		case "cold":
+			t.Error("status poll resolved an idle session's project")
+		case "merged":
+			return "target", true
+		case "removed":
+			return "", false
+		}
+		return id, true
+	})
+	got := svc.conversationStatuses(context.Background(), "target", dir)
+	if len(got) != 3 || got["alias"] == nil || got["legacy"] == nil || got["orphan"] == nil {
+		t.Fatalf("unexpected scoped status set: %v", got)
+	}
+}
+
 func TestOpenCodePollSkipsCleanIdleWorktreesAndRunsConcurrently(t *testing.T) {
 	t.Parallel()
 	projectDir := t.TempDir()

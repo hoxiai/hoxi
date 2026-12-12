@@ -1,8 +1,9 @@
 // web/src/store/subagent-sessions.ts
 // Subagent (task tool) session tree: child-ID resolution, titles, liveness,
 // parent/root lookups, code-session partitioning and drawer expansion state.
-import { createSignal, untrack } from "solid-js";
+import { createMemo, createRoot, createSignal, untrack } from "solid-js";
 import { unwrap } from "solid-js/store";
+import { isServer } from "solid-js/web";
 import { hoxiAPI } from "../services/api";
 import type { SessionInfo, ToolPart } from "../services/sse-types";
 import {
@@ -183,6 +184,20 @@ export async function deleteChildSubagentSessionsBackend(
   );
 }
 
+// The SSE focus check runs before batching. Index only the current project's
+// rows and IDs, reading parentID from the live row so reparenting stays reactive.
+// Solid's server build evaluates memos only once, so use a direct lookup there.
+const projectSessionByID = isServer
+  ? (id: string) => workspace.sessions.find((session) => session.id === id)
+  : createRoot(() => {
+      const rows = createMemo(() => {
+        const byID = new Map<string, SessionInfo>();
+        for (const session of workspace.sessions) byID.set(session.id, session);
+        return byID;
+      });
+      return (id: string) => rows().get(id);
+    });
+
 function isKnownParentSession(
   parentID: string | null | undefined,
   sessionID: string,
@@ -191,7 +206,7 @@ function isKnownParentSession(
   const clean = (parentID || "").trim();
   if (!clean || clean === sessionID) return null;
   if (byID) return byID.has(clean) ? clean : null;
-  if (workspace.sessions.some((s) => s.id === clean)) return clean;
+  if (projectSessionByID(clean)) return clean;
   if (indexedSession(clean)) return clean;
   if (workspace.messagesBySession[clean]) return clean;
   return null;
@@ -214,7 +229,7 @@ export function resolveParentSessionID(
     if (indexedParent) return indexedParent;
     return isKnownParentSession(lookupSubagentParent(sessionID), sessionID, byID);
   }
-  const info = workspace.sessions.find((s) => s.id === sessionID);
+  const info = projectSessionByID(sessionID);
   const directParent = isKnownParentSession(info?.parentID, sessionID, byID);
   if (directParent) return directParent;
   const indexedParent = isKnownParentSession(indexedSession(sessionID)?.parentID, sessionID, byID);
