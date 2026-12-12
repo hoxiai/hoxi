@@ -1,6 +1,10 @@
 package diagnostics
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/hoxiai/hoxi/internal/llm"
+)
 
 // ClassifyErrorName maps engine errors whose own code is too generic onto a
 // stable classification. reason is only inspected, never persisted, so
@@ -56,6 +60,8 @@ func SessionError(name, reason string, status int) *Entry {
 		return &Entry{Kind: "request", Level: "ERROR", Message: message, Status: status}
 	}
 	switch {
+	case (status == 402 || status == 403 || status == 429) && llm.IsQuotaExhausted(reason):
+		message = "model provider quota exhausted"
 	case status == 401 || status == 403:
 		message = "model provider authentication failed"
 	case status == 429:

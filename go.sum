@@ -103,6 +103,8 @@ github.com/hoxiai/hoxi-agent v0.1.15 h1:avAbom/BnmQOEnv7zxo6GwK+hJi2BH8F4dSvcaII
 github.com/hoxiai/hoxi-agent v0.1.15/go.mod h1:ndXxJfoKu7bYc4bCCuJ9HY2P1qT1aO/msVT4ojE6puQ=
 github.com/hoxiai/hoxi-agent v0.1.16 h1:UZ9ENL9lwzlWHisaGNR5uKIoqRxT5lzG7fmp5eUHQeY=
 github.com/hoxiai/hoxi-agent v0.1.16/go.mod h1:ndXxJfoKu7bYc4bCCuJ9HY2P1qT1aO/msVT4ojE6puQ=
+github.com/hoxiai/hoxi-agent v0.1.17 h1:idwSNjuN2IlQU4/4WTbzJNae6v+XvpKncE6R2OzjcOI=
+github.com/hoxiai/hoxi-agent v0.1.17/go.mod h1:ndXxJfoKu7bYc4bCCuJ9HY2P1qT1aO/msVT4ojE6puQ=
 github.com/itchyny/gojq v0.12.13/go.mod h1:JzwzAqenfhrPUuwbmEz3nu3JQmFLlQTQMUcOdnu/Sf4=
 github.com/itchyny/timefmt-go v0.1.5/go.mod h1:nEP7L+2YmAbT2kZ2HfSs1d8Xtw9LY8D2stDBckWakZ8=
 github.com/jackmordaunt/icns v1.0.0/go.mod h1:7TTQVEuGzVVfOPPlLNHJIkzA6CoV7aH1Dv9dW351oOo=

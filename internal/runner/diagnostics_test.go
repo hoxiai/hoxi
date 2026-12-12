@@ -15,6 +15,10 @@ func TestSessionErrorDiagnostic(t *testing.T) {
 		want    string
 	}{
 		{"APIError", 429, "private prompt", "model provider rate limited"},
+		{"NativeAgentError", 403, "subscription quota exceeded: private detail", "model provider quota exhausted"},
+		{"NativeAgentError", 402, "insufficient balance: private detail", "model provider quota exhausted"},
+		{"APIError", 429, "insufficient_quota: private detail", "model provider quota exhausted"},
+		{"NativeAgentError", 403, "forbidden: private detail", "model provider authentication failed"},
 		{"ProviderAuthError", 0, "private prompt", "model provider authentication failed"},
 		{"ProviderModelNotFoundError", 500, "private prompt", "model is not in the runtime model catalog"},
 		{"NotFoundError", 404, "private prompt", "runtime session not found"},
