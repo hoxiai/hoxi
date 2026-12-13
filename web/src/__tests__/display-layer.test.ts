@@ -17,6 +17,7 @@ import {
 import {
   parseShellOutputRuns,
   processCarriageReturnsPreservingAnsi,
+  stabilizeShellOutputRuns,
 } from "../components/timeline/ansi-output";
 import {
   createIncrementalMarkdownParser,
@@ -413,5 +414,37 @@ describe("display layer — code diff tinting, in-file search, line quote, and t
     assertEqual(runs[0].style, undefined);
     const link = runs.find((r) => r.fileRef?.path === "web/src/app.tsx");
     assertEqual(link?.fileRef?.line, 42);
+  });
+
+  it("stabilizes ShellOutputView AnsiRun object references across appends, carriage returns, and rolling-window shifts", () => {
+    const baseLines = Array.from({ length: 12 }, (_, i) => `=== RUN Test_${i}\n--- PASS: Test_${i} (0.01s)`);
+    const initial = parseShellOutputRuns(baseLines.join("\n"));
+
+    // Identical output returns the exact same array reference.
+    const same = stabilizeShellOutputRuns(initial, parseShellOutputRuns(baseLines.join("\n")));
+    assert(same === initial, "identical output must reuse previous runs array reference");
+
+    // Append-only streaming reuses every unchanged prefix run reference.
+    const appendedRaw = [...baseLines, "=== RUN Test_12\n--- PASS: Test_12 (0.01s)"].join("\n");
+    const appended = stabilizeShellOutputRuns(initial, parseShellOutputRuns(appendedRaw));
+    for (let i = 0; i < initial.length; i++) {
+      assert(appended[i] === initial[i], `expected prefix run ${i} to keep object identity`);
+    }
+    assert(appended.length > initial.length, "appended output adds tail runs");
+
+    // In-place \r progress overwrite on the trailing line reuses all earlier lines.
+    const progress1 = parseShellOutputRuns("step 1\nstep 2\ndownloading 10%");
+    const progress2 = stabilizeShellOutputRuns(progress1, parseShellOutputRuns("step 1\nstep 2\ndownloading 10%\rdownloading 60%"));
+    for (let i = 0; i < progress1.length - 1; i++) {
+      assert(progress2[i] === progress1[i], `expected line before progress tail (${i}) to stay stable`);
+    }
+    assertEqual(progress2[progress2.length - 1]?.text, "downloading 60%");
+
+    // Rolling-window shift (dropping leading lines + partial first line, adding tail lines) preserves middle runs.
+    const rolledRaw = ["artial_cut_line", ...baseLines.slice(3), "=== RUN Test_13\n--- PASS: Test_13 (0.01s)"].join("\n");
+    const rolled = stabilizeShellOutputRuns(initial, parseShellOutputRuns(rolledRaw));
+    const initialSet = new Set(initial);
+    const reusedCount = rolled.filter((run) => initialSet.has(run)).length;
+    assert(reusedCount >= (baseLines.length - 3) * 2, `expected rolling window to reuse middle runs, got ${reusedCount}`);
   });
 });

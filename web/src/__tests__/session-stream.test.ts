@@ -14,6 +14,7 @@ import {
   upsertMessageInfo,
   upsertMessagePart,
 } from "../store/session-stream";
+import { mergeServerTurnsInto } from "../store/message-lookup";
 import { setWorkspace, workspace } from "../store/workspace";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
 
@@ -199,5 +200,80 @@ describe("session stream first-token and retry attribution", () => {
       setWorkspace("messagesBySession", sessionID, undefined as any);
       setWorkspace("providerTelemetry", prov, undefined as any);
     }
+  });
+
+  it("keeps live running shell output when a REST snapshot arrives with empty running metadata", () => {
+    const sessionID = "ses_running_shell_merge";
+    const turns: any[] = [
+      {
+        info: { id: "msg_a_1", sessionID, role: "assistant", time: { created: 1000 } },
+        parts: [
+          {
+            id: "prt_shell_1",
+            sessionID,
+            messageID: "msg_a_1",
+            type: "tool",
+            callID: "call_1",
+            tool: "bash",
+            state: {
+              status: "running",
+              input: { command: "go test ./..." },
+              metadata: { output: "=== RUN TestA\n--- PASS: TestA" },
+              time: { start: 1001 },
+            },
+          },
+        ],
+      },
+    ];
+
+    mergeServerTurnsInto(turns, [
+      {
+        info: { id: "msg_a_1", sessionID, role: "assistant", time: { created: 1000 } },
+        parts: [
+          {
+            id: "prt_shell_1",
+            sessionID,
+            messageID: "msg_a_1",
+            type: "tool",
+            callID: "call_1",
+            tool: "bash",
+            state: {
+              status: "running",
+              input: { command: "go test ./..." },
+              metadata: {},
+              time: { start: 1001 },
+            },
+          },
+        ],
+      },
+    ]);
+    assertEqual(turns[0].parts[0].state.metadata?.output, "=== RUN TestA\n--- PASS: TestA");
+
+    // Once completed, the authoritative completed snapshot replaces running state.
+    mergeServerTurnsInto(turns, [
+      {
+        info: { id: "msg_a_1", sessionID, role: "assistant", time: { created: 1000, completed: 2000 } },
+        parts: [
+          {
+            id: "prt_shell_1",
+            sessionID,
+            messageID: "msg_a_1",
+            type: "tool",
+            callID: "call_1",
+            tool: "bash",
+            state: {
+              status: "completed",
+              input: { command: "go test ./..." },
+              output: "PASS\n",
+              title: "go test ./...",
+              metadata: {},
+              time: { start: 1001, end: 1990 },
+            },
+          },
+        ],
+      },
+    ]);
+    assertEqual(turns[0].parts[0].state.status, "completed");
+    assertEqual(turns[0].parts[0].state.output, "PASS\n");
   });
 });

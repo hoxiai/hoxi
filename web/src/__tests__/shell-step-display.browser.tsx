@@ -74,6 +74,83 @@ export async function runBrowserTest(): Promise<string[]> {
     setPart({ ...base, state: { status: "pending", input: {}, raw: "" } });
     assertTrue(terminal.textContent!.includes(t("toolCard.statePending")));
     results.push("Log polling has no empty command or stop control, and pending calls don't claim completion");
+
+    // Streaming running terminal: no container-type ancestor above the scroller,
+    // prefix DOM nodes stay mounted across chunks, and scrollTop pins in the same frame.
+    const makeLines = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => `=== RUN TestCase_${from + i}\n--- PASS: TestCase_${from + i} (0.01s)`).join("\n");
+    setPart({
+      ...base,
+      state: {
+        status: "running",
+        input: { command: "go test -v ./...", description: "Run streaming test suite" },
+        metadata: { output: makeLines(0, 28) },
+        time: { start },
+      },
+    });
+    await wait(60);
+    const pre = host.querySelector<HTMLPreElement>("[data-shell-output-scroller]")!;
+    assertTrue(Boolean(pre) && pre.scrollHeight > pre.clientHeight, "streaming shell output must overflow its bounded scroller");
+    for (let ancestor: HTMLElement | null = pre.parentElement; ancestor && ancestor !== host; ancestor = ancestor.parentElement) {
+      assertEqual(getComputedStyle(ancestor).containerType, "normal", "expanded terminal scroller must not sit inside a CSS size container");
+    }
+    const maxBefore = pre.scrollHeight - pre.clientHeight;
+    assertTrue(Math.abs(pre.scrollTop - maxBefore) <= 2, `initial expanded running terminal should pin to bottom (${pre.scrollTop}/${maxBefore})`);
+
+    const preservedPrefixNode = pre.childNodes[0];
+    let removedNodes = 0;
+    const observer = new MutationObserver((records) => {
+      for (const r of records) removedNodes += r.removedNodes.length;
+    });
+    observer.observe(pre, { childList: true });
+    setPart({
+      ...base,
+      state: {
+        status: "running",
+        input: { command: "go test -v ./...", description: "Run streaming test suite" },
+        metadata: { output: makeLines(0, 34) },
+        time: { start },
+      },
+    });
+    // Synchronous same-frame check: scrollTop must already be at the new bottom without waiting for next rAF.
+    const maxAfterAppend = pre.scrollHeight - pre.clientHeight;
+    assertTrue(Math.abs(pre.scrollTop - maxAfterAppend) <= 2, `append must pin scrollTop in the same frame (${pre.scrollTop}/${maxAfterAppend})`);
+    assertTrue(pre.childNodes[0] === preservedPrefixNode, "unchanged prefix DOM node must not be replaced on append");
+    await Promise.resolve();
+    assertEqual(removedNodes, 0, "append-only shell output must remove 0 existing DOM nodes");
+
+    // Rolling-window shift preserves overlapping middle DOM nodes and stays pinned.
+    const middleBefore = Array.from(pre.childNodes).find((n) => n.textContent?.includes("TestCase_15"));
+    assertTrue(Boolean(middleBefore), "expected middle line node before rolling shift");
+    setPart({
+      ...base,
+      state: {
+        status: "running",
+        input: { command: "go test -v ./...", description: "Run streaming test suite" },
+        metadata: { output: `cut_head\n${makeLines(4, 34)}` },
+        time: { start },
+      },
+    });
+    const middleAfter = Array.from(pre.childNodes).find((n) => n.textContent?.includes("TestCase_15"));
+    assertTrue(middleAfter === middleBefore, "rolling-window shift must preserve overlapping middle DOM node");
+    const maxAfterRoll = pre.scrollHeight - pre.clientHeight;
+    assertTrue(Math.abs(pre.scrollTop - maxAfterRoll) <= 2, `rolling shift must stay pinned in the same frame (${pre.scrollTop}/${maxAfterRoll})`);
+
+    // Manual scroll-up pauses auto-follow; subsequent streaming output must not yank scrollTop back to bottom.
+    pre.scrollTop = 40;
+    pre.dispatchEvent(new Event("scroll"));
+    setPart({
+      ...base,
+      state: {
+        status: "running",
+        input: { command: "go test -v ./...", description: "Run streaming test suite" },
+        metadata: { output: `cut_head\n${makeLines(4, 38)}` },
+        time: { start },
+      },
+    });
+    assertEqual(pre.scrollTop, 40, "streaming output must not yank a reader who scrolled up");
+    observer.disconnect();
+    results.push("Expanded running terminal preserves DOM nodes, pins scrollTop in the same frame, avoids size containers, and respects scroll-up");
     return results;
   } finally {
     dispose();

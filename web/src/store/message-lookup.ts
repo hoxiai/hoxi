@@ -625,7 +625,11 @@ function isTurnSettled(info: MessageInfo): boolean {
 // same part further. Parts only move forward (status rank, text growth, reasoning end).
 function isLocalPartAhead(local: MessagePart, remote: MessagePart): boolean {
   if (local.type === "tool" && remote.type === "tool") {
-    return (toolStatusRank[local.state.status] ?? 0) > (toolStatusRank[remote.state.status] ?? 0);
+    const diff = (toolStatusRank[local.state.status] ?? 0) - (toolStatusRank[remote.state.status] ?? 0);
+    if (diff !== 0 || local.state.status !== "running") return diff > 0;
+    const lOut = local.state.metadata?.output ?? local.state.metadata?.stdout;
+    const rOut = remote.state.metadata?.output ?? remote.state.metadata?.stdout;
+    return typeof lOut === "string" && lOut.length > 0 && (typeof rOut !== "string" || rOut.length === 0);
   }
   if (local.type === "reasoning" && remote.type === "reasoning") {
     const localDiscarded = local.metadata?.discarded === true;

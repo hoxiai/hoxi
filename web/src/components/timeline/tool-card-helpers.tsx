@@ -547,6 +547,7 @@ export function InlineDiagnosticsDisplay(props: { diagnostics: DiagnosticItem[] 
 export function ToolCardExpandedBody(props: {
   part: ToolPart;
   isShell: boolean;
+  isExpanded?: boolean;
   isRunning?: boolean;
   awaitingFirstOutput?: boolean;
   stoppingCmd?: boolean;
@@ -558,7 +559,6 @@ export function ToolCardExpandedBody(props: {
   shellOut: string;
   copiedCmd: boolean;
   onCopyCommand: (e: MouseEvent) => void;
-  setOutputRef: (el: HTMLPreElement | undefined) => void;
   todoItems: Array<{ content: string; status: string }>;
   fileDiff: SnapshotFileDiff | undefined;
   fileDiffs?: SnapshotFileDiff[];
@@ -637,7 +637,7 @@ export function ToolCardExpandedBody(props: {
             <ShellOutputView
               rawOutput={truncateToolOutput(getFullToolOutput(props.part.id) ?? rawShellOutputFromState(props.part.state))}
               plainOutput={props.shellOut}
-              setRef={props.setOutputRef}
+              autoFollow={Boolean(props.isRunning && props.isExpanded)}
             />
           </Show>
         </div>

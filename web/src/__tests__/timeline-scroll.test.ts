@@ -1,4 +1,4 @@
-import { createTimelineScroll, isStreamChunkMutationOnly } from "../components/timeline/timeline-scroll";
+import { createTimelineScroll, isInternalStreamMutationOnly, isStreamChunkMutationOnly } from "../components/timeline/timeline-scroll";
 import { assertEqual, describe, it } from "./test-harness";
 
 describe("Timeline layout following", () => {
@@ -272,6 +272,37 @@ describe("Timeline layout following", () => {
       assertEqual(isStreamChunkMutationOnly([makeRecord([], [paragraphEl])]), false);
       assertEqual(isStreamChunkMutationOnly([makeRecord([{ nodeType: 3 }], [])]), false);
       assertEqual(isStreamChunkMutationOnly([]), false);
+    } finally {
+      g.Element = originalElement;
+    }
+  });
+
+  it("ignores childList mutations inside nested shell output scrollers while keeping outer mutations", () => {
+    const g = globalThis as Record<string, unknown>;
+    const originalElement = g.Element;
+    class FakeElement {
+      classList: { contains: (cls: string) => boolean };
+      private insideShell: boolean;
+      constructor(classes: string[], insideShell = false) {
+        this.classList = { contains: (cls: string) => classes.includes(cls) };
+        this.insideShell = insideShell;
+      }
+      closest(selector: string) {
+        return selector === "[data-shell-output-scroller]" && this.insideShell ? this : null;
+      }
+    }
+    g.Element = FakeElement;
+    try {
+      const shellPre = new FakeElement([], true);
+      const outerDiv = new FakeElement([], false);
+      const chunkEl = new FakeElement(["hoxi-stream-chunk"]);
+      const makeRecord = (target: unknown, added: unknown[], removed: unknown[] = []): MutationRecord =>
+        ({ type: "childList", target, addedNodes: added, removedNodes: removed }) as unknown as MutationRecord;
+
+      assertEqual(isInternalStreamMutationOnly([makeRecord(shellPre, [{ nodeType: 3 }])]), true);
+      assertEqual(isInternalStreamMutationOnly([makeRecord(shellPre, [{ nodeType: 3 }]), makeRecord(outerDiv, [chunkEl])]), true);
+      assertEqual(isInternalStreamMutationOnly([makeRecord(outerDiv, [{ nodeType: 3 }])]), false);
+      assertEqual(isInternalStreamMutationOnly([]), false);
     } finally {
       g.Element = originalElement;
     }

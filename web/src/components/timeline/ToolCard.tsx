@@ -90,14 +90,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const [copiedCmd, setCopiedCmd] = createSignal(false);
   const [stoppingCmd, setStoppingCmd] = createSignal(false);
   const [stopFailed, setStopFailed] = createSignal(false);
-  let outputRef: HTMLPreElement | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
-
-  createEffect(() => {
-    if (!bodyPresence.mounted()) {
-      outputRef = undefined;
-    }
-  });
 
   onCleanup(() => {
     if (copyTimer !== undefined) clearTimeout(copyTimer);
@@ -129,9 +122,19 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const shellCmd = createMemo(() => (isShell() ? extractCommand(props.part) : ""));
   const description = createMemo(() => extractDescription(props.part));
   const shellIntent = createMemo(() => (isShell() ? analyzeShellCommand(shellCmd()) : undefined));
-  const shellStep = createMemo(() => isShell()
-    ? resolveShellStep(props.part, shellCmd(), shellIntent(), description())
-    : undefined);
+  const shellStep = createMemo(
+    () => (isShell() ? resolveShellStep(props.part, shellCmd(), shellIntent(), description()) : undefined),
+    undefined,
+    {
+      equals: (a, b) =>
+        a === b ||
+        (Boolean(a && b) &&
+          a!.action === b!.action &&
+          a!.detail === b!.detail &&
+          a!.specific === b!.specific &&
+          a!.target === b!.target),
+    }
+  );
   const toolIconName = createMemo(() => {
     const intent = shellIntent();
     if (intent) {
@@ -202,27 +205,31 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   );
   const mediaAttachments = createMemo(() => resolveToolMediaAttachments(props.part.state));
 
-  // Auto-scroll shell output while streaming
-  createEffect(() => {
-    if (!isShell() || !isRunning() || !expanded()) return;
-    void shellOut();
-    requestAnimationFrame(() => {
-      if (outputRef) outputRef.scrollTop = outputRef.scrollHeight;
-    });
-  });
+  const toolTiming = createMemo(
+    () => {
+      const s = props.part.state;
+      return {
+        status: s.status,
+        start: s.status === "pending" ? 0 : s.time?.start ?? 0,
+        end: s.status === "completed" || s.status === "error" ? s.time?.end ?? 0 : 0,
+      };
+    },
+    undefined,
+    { equals: (a, b) => a.status === b.status && a.start === b.start && a.end === b.end }
+  );
 
   // Live duration ticker while actively running (100ms under 60s, 1s thereafter)
   createEffect(() => {
-    const s = props.part.state;
-    if (s.status === "running" && isRunning()) {
-      const start = s.time.start;
+    const timing = toolTiming();
+    if (timing.status === "running" && isRunning()) {
+      const start = timing.start;
       const stop = startAdaptiveElapsedTimer(
         () => start,
         (nowMs) => setElapsed(Math.max(0, (nowMs - start) / 1000))
       );
       onCleanup(stop);
-    } else if (s.status === "completed" || s.status === "error") {
-      setElapsed(Math.max(0, (s.time.end - s.time.start) / 1000));
+    } else if (timing.status === "completed" || timing.status === "error") {
+      setElapsed(Math.max(0, (timing.end - timing.start) / 1000));
     } else {
       setElapsed(0);
     }
@@ -284,10 +291,10 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
 
   return (
     <div>
-      <div class="group/tool relative @container/tool">
-        {/* Clean borderless single-line tool trigger */}
+      <div class="group/tool relative">
+        {/* Clean borderless single-line tool trigger (keep @container off the expanded scroller for WebKit) */}
         <div
-          class={`flex items-center justify-between px-2 py-1 -mx-2 rounded-lg cursor-pointer select-none transition-colors gap-2 ${
+          class={`@container/tool flex items-center justify-between px-2 py-1 -mx-2 rounded-lg cursor-pointer select-none transition-colors gap-2 ${
             expanded()
               ? "bg-[var(--bg-hover)]/70"
               : "hover:bg-[var(--bg-hover)]/60"
@@ -677,6 +684,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                 <ToolCardExpandedBody
                   part={props.part}
                   isShell={isShell()}
+                  isExpanded={expanded()}
                   isRunning={isRunning()}
                   awaitingFirstOutput={awaitingFirstOutput()}
                   stoppingCmd={stoppingCmd()}
@@ -688,9 +696,6 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                   shellOut={shellOut()}
                   copiedCmd={copiedCmd()}
                   onCopyCommand={(e) => void copyCommand(e)}
-                  setOutputRef={(el) => {
-                    outputRef = el;
-                  }}
                   todoItems={todoItems()}
                   fileDiff={fileDiff()}
                   fileDiffs={fileDiffs()}

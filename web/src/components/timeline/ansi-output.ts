@@ -253,3 +253,117 @@ export function parseShellOutputRuns(
   }
   return runs;
 }
+
+function isSameAnsiStyle(a?: AnsiStyle, b?: AnsiStyle): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.fg === b.fg &&
+    a.bg === b.bg &&
+    a.bold === b.bold &&
+    a.dim === b.dim &&
+    a.italic === b.italic &&
+    a.underline === b.underline
+  );
+}
+
+export function isSameAnsiRun(a: AnsiRun, b: AnsiRun): boolean {
+  if (a === b) return true;
+  if (a.text !== b.text) return false;
+  if (!isSameAnsiStyle(a.style, b.style)) return false;
+  if (a.fileRef === b.fileRef) return true;
+  if (!a.fileRef || !b.fileRef) return false;
+  return a.fileRef.path === b.fileRef.path && a.fileRef.line === b.fileRef.line;
+}
+
+const MAX_ROLLING_ANCHOR_PROBES = 64;
+
+/**
+ * Reuses identical `AnsiRun` object references from `prev` across both
+ * append-only growth and rolling-window shifts so SolidJS `<For>` keeps
+ * unchanged DOM nodes, scroll anchors, and text selections intact.
+ */
+export function stabilizeShellOutputRuns(prev: AnsiRun[], next: AnsiRun[]): AnsiRun[] {
+  if (prev.length === 0 || next.length === 0) return next;
+
+  const minLen = Math.min(prev.length, next.length);
+  let prefix = 0;
+  while (prefix < minLen && isSameAnsiRun(prev[prefix], next[prefix])) {
+    prefix++;
+  }
+  if (prefix === prev.length && prefix === next.length) {
+    return prev;
+  }
+
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    isSameAnsiRun(prev[prev.length - 1 - suffix], next[next.length - 1 - suffix])
+  ) {
+    suffix++;
+  }
+
+  if (prefix > 0 || suffix > 0) {
+    const out = next.slice();
+    for (let i = 0; i < prefix; i++) out[i] = prev[i];
+    for (let i = 0; i < suffix; i++) {
+      out[out.length - 1 - i] = prev[prev.length - 1 - i];
+    }
+    return out;
+  }
+
+  // Rolling live tail drops leading runs and appends trailing runs.
+  // Align on early non-blank runs from `next` to preserve overlapping middle DOM.
+  let bestStartPrev = -1;
+  let bestStartNext = -1;
+  let bestLen = 0;
+  const maxAnchorProbe = Math.min(next.length, 16);
+  const triedOffsets = new Set<number>();
+  let anchorsChecked = 0;
+  let offsetProbes = 0;
+
+  for (let k = 0; k < maxAnchorProbe && anchorsChecked < 6 && offsetProbes < MAX_ROLLING_ANCHOR_PROBES; k++) {
+    if (next[k].text.trim().length === 0) continue;
+    anchorsChecked++;
+    for (let p = 0; p < prev.length && offsetProbes < MAX_ROLLING_ANCHOR_PROBES; p++) {
+      if (!isSameAnsiRun(prev[p], next[k])) continue;
+      const offset = p - k;
+      if (offset <= 0 || triedOffsets.has(offset)) continue;
+      triedOffsets.add(offset);
+      offsetProbes++;
+
+      let startK = k;
+      let startP = p;
+      while (startK > 0 && startP > 0 && isSameAnsiRun(prev[startP - 1], next[startK - 1])) {
+        startK--;
+        startP--;
+      }
+      let len = k - startK + 1;
+      while (
+        startK + len < next.length &&
+        startP + len < prev.length &&
+        isSameAnsiRun(prev[startP + len], next[startK + len])
+      ) {
+        len++;
+      }
+      if (len > bestLen) {
+        bestLen = len;
+        bestStartPrev = startP;
+        bestStartNext = startK;
+        if (startP + len >= prev.length - 2 && len >= 4) break;
+      }
+    }
+    if (bestLen >= 4 && bestStartPrev + bestLen >= prev.length - 2) break;
+  }
+
+  if (bestLen >= 2) {
+    const out = next.slice();
+    for (let i = 0; i < bestLen; i++) {
+      out[bestStartNext + i] = prev[bestStartPrev + i];
+    }
+    return out;
+  }
+
+  return next;
+}

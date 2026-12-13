@@ -84,23 +84,52 @@ export function isFollowingLiveTail(scroller: HTMLElement): boolean {
  * `ResizeObserver`, so skipping `schedule()` for chunk-only DOM churn avoids
  * redundant 60/120Hz layout reads (`scrollHeight`) while streaming within a line.
  */
+function isStreamChunkRecord(record: MutationRecord): boolean {
+  if (record.type !== "childList") return false;
+  for (let i = 0; i < record.addedNodes.length; i++) {
+    const node = record.addedNodes[i];
+    if (!(node instanceof Element) || !node.classList.contains("hoxi-stream-chunk")) {
+      return false;
+    }
+  }
+  for (let i = 0; i < record.removedNodes.length; i++) {
+    const node = record.removedNodes[i];
+    if (!(node instanceof Element) || !node.classList.contains("hoxi-stream-chunk")) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function isStreamChunkMutationOnly(records: Iterable<MutationRecord>): boolean {
   let sawRecord = false;
   for (const record of records) {
     sawRecord = true;
-    if (record.type !== "childList") return false;
-    for (let i = 0; i < record.addedNodes.length; i++) {
-      const node = record.addedNodes[i];
-      if (!(node instanceof Element) || !node.classList.contains("hoxi-stream-chunk")) {
-        return false;
-      }
+    if (!isStreamChunkRecord(record)) return false;
+  }
+  return sawRecord;
+}
+
+/**
+ * Ignores internal streaming churn that cannot grow the outer timeline without
+ * also firing ResizeObserver (StreamRevealText chunks and nested shell output).
+ */
+export function isInternalStreamMutationOnly(records: Iterable<MutationRecord>): boolean {
+  let sawRecord = false;
+  for (const record of records) {
+    sawRecord = true;
+    if (isStreamChunkRecord(record)) continue;
+    const target = record.target;
+    if (
+      record.type === "childList" &&
+      typeof Element !== "undefined" &&
+      target instanceof Element &&
+      typeof target.closest === "function" &&
+      target.closest("[data-shell-output-scroller]")
+    ) {
+      continue;
     }
-    for (let i = 0; i < record.removedNodes.length; i++) {
-      const node = record.removedNodes[i];
-      if (!(node instanceof Element) || !node.classList.contains("hoxi-stream-chunk")) {
-        return false;
-      }
-    }
+    return false;
   }
   return sawRecord;
 }
@@ -289,7 +318,7 @@ export function createTimelineScroll(
       let mutationObserver: MutationObserver | undefined;
       if (typeof MutationObserver === "function" && typeof Node !== "undefined" && content instanceof Node) {
         mutationObserver = new MutationObserver((records) => {
-          if (isStreamChunkMutationOnly(records)) return;
+          if (isInternalStreamMutationOnly(records)) return;
           schedule();
         });
         mutationObserver.observe(content, {
