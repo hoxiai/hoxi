@@ -301,7 +301,9 @@ func containerDaemonSocketRules() []PathRule {
 func protectedStateRules() []PathRule {
 	var rules []PathRule
 	if hoxi := hoxipaths.Home(); hoxi != "" {
+		hoxi = resolvePathSymlinks(hoxi)
 		rules = append(rules, PathRule{Path: filepath.Join(hoxi, "sessions"), Kind: PathSubtree})
+		rules = append(rules, PathRule{Path: filepath.Join(hoxi, "browser-profile-background"), Kind: PathSubtree})
 		for _, name := range hoxipaths.ProtectedStateFiles() {
 			rules = append(rules, PathRule{Path: filepath.Join(hoxi, name), Kind: PathLiteral})
 		}
@@ -404,6 +406,8 @@ func secretReadRules(workspace string) []PathRule {
 	// /usr/bin/security from login.keychain-db on every turn. Tool and shell
 	// reads of ~/Library/Keychains remain blocked by the approval plane.
 	if hoxi := hoxipaths.Home(); hoxi != "" {
+		hoxi = resolvePathSymlinks(hoxi)
+		rules = append(rules, PathRule{Path: filepath.Join(hoxi, "browser-profile-background"), Kind: PathSubtree})
 		for _, name := range hoxipaths.ProtectedStateFiles() {
 			rules = append(rules, PathRule{Path: filepath.Join(hoxi, name), Kind: PathLiteral})
 		}

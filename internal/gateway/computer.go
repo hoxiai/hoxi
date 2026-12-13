@@ -61,8 +61,12 @@ func (g *Gateway) defaultComputerAutoApprove() bool {
 // dialog, whoever asked. Without a dialog (headless mode) nothing is granted.
 // Agent requests show one dialog at a time so a model cannot stack prompts.
 func (g *Gateway) grantComputerApp(ctx context.Context, scope computer.Scope, app computer.App, locale string, byAgent, autoApprove bool) (*computer.Grant, int, error) {
+	return g.confirmComputerGrant(ctx, scope, app, locale, byAgent, computer.GrantOptions{AutoApprove: autoApprove})
+}
+
+func (g *Gateway) confirmComputerGrant(ctx context.Context, scope computer.Scope, app computer.App, locale string, byAgent bool, opts computer.GrantOptions) (*computer.Grant, int, error) {
 	if g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
-		autoApprove = false
+		opts.AutoApprove = false
 	}
 	if byAgent {
 		if !g.computerConfirming.CompareAndSwap(false, true) {
@@ -83,14 +87,14 @@ func (g *Gateway) grantComputerApp(ctx context.Context, scope computer.Scope, ap
 		return nil, http.StatusServiceUnavailable, errors.New("native_desktop_app_confirmation_required")
 	}
 	version := g.computer.AuthorizationVersion()
-	accepted, err := confirm(ctx, ComputerAppConfirmation{App: app, Scope: scope, Locale: locale, RequestedByAgent: byAgent, AutoApprove: autoApprove})
+	accepted, err := confirm(ctx, ComputerAppConfirmation{App: app, Scope: scope, Locale: locale, RequestedByAgent: byAgent, AutoApprove: opts.AutoApprove})
 	if err != nil || !accepted || ctx.Err() != nil || version != g.computer.AuthorizationVersion() {
 		return nil, http.StatusForbidden, errors.New("app_permission_not_granted")
 	}
 	if g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
-		autoApprove = false
+		opts.AutoApprove = false
 	}
-	grant, err := g.computer.AuthorizeConfirmedWithAutoApprove(ctx, scope, app.ID, version, autoApprove)
+	grant, err := g.computer.AuthorizeWithOptions(ctx, scope, app.ID, version, opts)
 	if err != nil {
 		return nil, http.StatusConflict, err
 	}
@@ -228,6 +232,25 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, permission)
 		return
 	}
+	if operation == "background-only" {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, 405, "POST_required")
+			return
+		}
+		var req struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if decodeComputerJSON(w, r, &req) != nil || req.Enabled == nil {
+			writeJSONError(w, 400, "enabled_required")
+			return
+		}
+		if err := g.computer.SetBackgroundOnly(*req.Enabled); err != nil {
+			writeJSONError(w, 500, "computer_settings_unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"backgroundOnly": *req.Enabled})
+		return
+	}
 	if operation == "active" {
 		if r.Method != "GET" {
 			writeJSONError(w, 405, "GET_required")
@@ -298,18 +321,12 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		if req.AutoApprove != nil {
 			autoApprove = *req.AutoApprove
 		}
-		grant, status, err := g.grantComputerApp(ctx, scope, *app, req.Locale, false, autoApprove)
+		grant, status, err := g.confirmComputerGrant(ctx, scope, *app, req.Locale, false, computer.GrantOptions{
+			AutoApprove: autoApprove, Mode: execMode, YieldToUser: req.YieldToUser,
+		})
 		if err != nil {
 			writeJSONError(w, status, err.Error())
 			return
-		}
-		if execMode != "" {
-			_ = g.computer.SetExecutionMode(scope, execMode)
-			grant = g.computer.Current(scope)
-		}
-		if req.YieldToUser != nil {
-			g.computer.SetYieldToUser(scope, *req.YieldToUser)
-			grant = g.computer.Current(scope)
 		}
 		writeJSON(w, 200, map[string]any{"grant": grant})
 	case "revoke":
@@ -341,6 +358,12 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 403, "desktop_input_unavailable_in_unattended_mode")
 			return
 		}
+		if parsedMode != "" {
+			if err := g.computer.SetExecutionModeForApp(scope, strings.TrimSpace(req.AppID), parsedMode); err != nil {
+				writeJSONError(w, 409, err.Error())
+				return
+			}
+		}
 		if req.Paused != nil {
 			g.computer.Pause(scope, *req.Paused)
 			if *req.Paused {
@@ -356,9 +379,6 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			} else {
 				g.computer.SetAutoApprove(scope, *req.AutoApprove)
 			}
-		}
-		if parsedMode != "" {
-			_ = g.computer.SetExecutionMode(scope, parsedMode)
 		}
 		if req.YieldToUser != nil {
 			g.computer.SetYieldToUser(scope, *req.YieldToUser)

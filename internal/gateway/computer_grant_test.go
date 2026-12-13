@@ -483,6 +483,26 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"executionMode":"auto"`) || !strings.Contains(updated.Body.String(), `"yieldToUser":true`) {
 		t.Fatalf("updating executionMode/yieldToUser failed: %d %s", updated.Code, updated.Body.String())
 	}
+	for _, body := range []string{`{}`, `{"enabled":false,"extra":1}`, `{"enabled":true}{}`} {
+		if res := uiReq(http.MethodPost, "background-only", body); res.Code != 400 {
+			t.Fatalf("invalid setting accepted: %s", body)
+		}
+	}
+	if res := uiReq(http.MethodPost, "background-only", `{"enabled":true}`); res.Code != 200 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	if res := uiReq(http.MethodGet, "permissions", ""); !strings.Contains(res.Body.String(), `"backgroundOnly":true`) {
+		t.Fatal(res.Body.String())
+	}
+	if res := uiReq(http.MethodPost, "pause", `{"executionMode":"auto","autoApprove":true}`); res.Code != 409 {
+		t.Fatal("allowed fallback despite global restriction", res.Body.String())
+	}
+	if res := uiReq(http.MethodPost, "grant", `{"appID":"1:1","executionMode":"foreground"}`); res.Code != 409 {
+		t.Fatal("allowed regrant to override background-only", res.Body.String())
+	}
+	if res := uiReq(http.MethodGet, "active", ""); !strings.Contains(res.Body.String(), `"executionMode":"background"`) {
+		t.Fatal("existing grant not restricted", res.Body.String())
+	}
 }
 
 func mustJSON(t *testing.T, v any) []byte {

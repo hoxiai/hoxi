@@ -207,7 +207,9 @@ func (s *Service) idleState(key scopeKey) State {
 	notice, closed := s.idleClosed[key]
 	window := s.defaultWindow
 	s.mu.Unlock()
-	if window {
+	if background, err := s.savedBackground(key); background || err != nil {
+		state.Mode = backgroundMode
+	} else if window {
 		state.Mode = "window"
 	}
 	if closed {

@@ -66,6 +66,8 @@ type scope struct {
 	profile                string
 	profileRootUsed        string
 	persistentProfile      bool
+	background             bool // dedicated persistent headless profile
+	releaseProfile         func()
 	window                 bool
 	ledger                 *reclaim.Ledger
 	ledgerID               string
@@ -101,6 +103,7 @@ type Service struct {
 	ctx                       context.Context
 	cancel                    context.CancelFunc
 	scopes                    map[scopeKey]*scope
+	forgetting                map[string]bool
 	token                     string
 	linkToken                 string
 	profileRoot               string
@@ -178,6 +181,7 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		ctx:         ctx,
 		cancel:      cancel,
 		scopes:      make(map[scopeKey]*scope),
+		forgetting:  make(map[string]bool),
 		token:       hex.EncodeToString(secret),
 		linkToken:   hex.EncodeToString(linkSecret),
 		uiOrigins:   make(map[string]bool),
@@ -311,12 +315,19 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 	}
 	callerSession := key.session
 	s.mu.Lock()
-	if isolated := s.scopes[key]; isolated != nil && !isolated.closed && !isolated.window {
+	if s.forgetting[callerSession] {
+		s.mu.Unlock()
+		return scopeKey{}, "", errSessionDeleting
+	}
+	if isolated := s.scopes[key]; isolated != nil && !isolated.window {
 		s.mu.Unlock()
 		return key, callerSession, nil
 	}
 	s.mu.Unlock()
 	if resolveProfile != nil {
+		if saved, err := s.savedBackground(key); err != nil || saved {
+			return key, callerSession, err
+		}
 		if storeKey := strings.TrimSpace(resolveProfile(key.session, key.directory)); storeKey != "" {
 			if storeKey == "default" && !defaultWindow && !strings.HasPrefix(key.session, "workstore_") {
 				return key, callerSession, nil
@@ -326,7 +337,7 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 				key.session = unified
 				s.mu.Lock()
 				for existingKey, existingScope := range s.scopes {
-					if existingKey.session == unified && existingScope != nil && !existingScope.closed {
+					if existingKey.session == unified && existingScope != nil {
 						key.directory = existingKey.directory
 						break
 					}
@@ -339,10 +350,22 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 }
 
 func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scope, error) {
+	var background bool
+	if create {
+		var err error
+		background, err = s.savedBackground(key)
+		if err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return nil, errors.New("service closed")
+	}
+	if s.forgetting[key.session] {
+		s.mu.Unlock()
+		return nil, errSessionDeleting
 	}
 	sc := s.scopes[key]
 	if sc == nil && create {
@@ -351,7 +374,9 @@ func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scop
 			return nil, errors.New("browser scope limit reached")
 		}
 		life, cancel := context.WithCancel(s.ctx)
-		sc = &scope{service: s, sessionID: key.session, directory: key.directory, window: s.defaultWindow, gate: make(chan struct{}, 1), ctx: life, cancel: cancel, tabs: make(map[string]context.Context), sessionTabs: make(map[string]string), tabOwners: make(map[string]string), tabCancels: make(map[string]context.CancelFunc), width: 1280, height: 800, scale: 1, viewports: make(map[string]viewport), ledger: s.ledger, lastUsed: s.now(), pointerHold: s.pointerHold}
+		sc = &scope{service: s, sessionID: key.session, directory: key.directory,
+			window: s.defaultWindow && !background, background: background,
+			gate: make(chan struct{}, 1), ctx: life, cancel: cancel, tabs: make(map[string]context.Context), sessionTabs: make(map[string]string), tabOwners: make(map[string]string), tabCancels: make(map[string]context.CancelFunc), width: 1280, height: 800, scale: 1, viewports: make(map[string]viewport), ledger: s.ledger, lastUsed: s.now(), pointerHold: s.pointerHold}
 		sc.workflows = &workflowTracker{uploads: make(map[string]UploadRequest), dialogs: make(map[string]PageDialog), tabs: make(map[string]context.Context)}
 		s.scopes[key] = sc
 		delete(s.idleClosed, key)
@@ -362,9 +387,13 @@ func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scop
 	}
 	select {
 	case sc.gate <- struct{}{}:
-		if sc.closed {
+		if sc.closed || sc.ctx.Err() != nil {
 			<-sc.gate
 			return nil, errors.New("scope closed; retry request")
+		}
+		if err := sc.checkBackgroundBinding(); err != nil {
+			<-sc.gate
+			return nil, err
 		}
 		return sc, nil
 	case <-ctx.Done():
@@ -453,7 +482,15 @@ func (sc *scope) start(ctx context.Context) error {
 		return envErr
 	}
 	fp := desiredEnv.fingerprint()
-	if sc.browser != nil && sc.envFingerprint != fp {
+	var backgroundDir string
+	if sc.background {
+		var err error
+		backgroundDir, err = sc.service.backgroundProfile(sc, desiredEnv)
+		if err != nil {
+			return err
+		}
+	}
+	if sc.browser != nil && (sc.envFingerprint != fp || sc.background && backgroundDir != sc.profile) {
 		if sc.manual {
 			return errors.New("store isolation settings changed while manual control is active; close browser first")
 		}
@@ -491,7 +528,13 @@ func (sc *scope) start(ctx context.Context) error {
 		ledgerID string
 		err      error
 	)
-	if sc.window && sc.service != nil {
+	if sc.background {
+		if err = sc.reserveBackgroundProfile(backgroundDir); err != nil {
+			sc.resetBrowser()
+			return err
+		}
+		profile, sc.persistentProfile = backgroundDir, true
+	} else if sc.window && sc.service != nil {
 		profile, err = sc.service.acquirePersistentProfile(sc)
 		if err != nil {
 			sc.resetBrowser()

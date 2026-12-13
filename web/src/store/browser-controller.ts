@@ -12,7 +12,7 @@ import {
   connectBrowserStream, createChromePairing, displayBrowserAddress, executeBrowserAction, fetchBrowserState,
   formatBrowserError, normalizeBrowserAddress, releaseBrowserPointer, resolveBrowserInspectorSessionID,
   resolveChromeConnectPlan, observeBrowserVisibility, decodeBrowserFrame,
-  browserLoadPhase, requiresBrowserTakeover,
+  browserLoadPhase, requiresBrowserTakeover, isPassiveBrowserPreview,
   type BrowserAction, type BrowserActionResult, type BrowserScope, type BrowserState, type BrowserStreamPhase,
 } from "./browser";
 
@@ -75,6 +75,8 @@ export function createBrowserController() {
     return currentState ? currentState.mode === "window" : true;
   };
   const headlessMode = () => !windowMode() && !chromeLinked();
+  const backgroundMode = () => state()?.mode === "background";
+  const passivePreview = createMemo(() => isPassiveBrowserPreview(state()));
   const chromeViewportLinked = createMemo(() => chromeLinked() && state()?.connected !== false);
   // Memoized so the frame stream effect subscribes to a boolean that only
   // notifies on real flips, not to every poll/action state object. Reading
@@ -209,13 +211,14 @@ export function createBrowserController() {
   const developer = createBrowserDeveloper({ scope, tab: () => state()?.tabID, frame,
     enabled: () => workspace.inspectorOpen && workspace.inspectorTab === "browser" && visible(), error: setError });
   const viewport = createMemo(() => {
+    if (passivePreview()) return null;
     const mode = developer.viewportMode();
     if (mode === "actual") return null;
     return mode === "fit" || mode === "page" ? layoutViewport() : browserViewportPresets[mode];
   });
   const desktopPanel = createMemo(() => windowMode() && state()?.canFitPanel && developer.viewportMode() === "fit" ? layoutViewport() : null);
-  const headlessRunning = createMemo(() => running() && headlessMode());
-  const fullPageMode = () => developer.viewportMode() === "page" && headlessMode();
+  const headlessRunning = createMemo(() => running() && headlessMode() && !passivePreview());
+  const fullPageMode = () => !passivePreview() && developer.viewportMode() === "page" && headlessMode();
 
   function flushBufferedInputs(connection: Connection) {
     if (!valid(connection)) return;
@@ -237,6 +240,7 @@ export function createBrowserController() {
     // A user gesture proves the panel is interactive even when WKWebView's
     // visibility state lags behind showing/restoring the native window.
     const release = action.action === "pointer" && (action.phase === "cancel" || action.phase === "up");
+    if (passivePreview() && !release && (action.action === "pointer" || requiresBrowserTakeover(action))) return;
     if (action.action !== "pointer" || action.phase !== "cancel") setVisible(true);
     const connection = current;
     // Releases are never dropped, or the page would stay pressed.
@@ -527,9 +531,10 @@ export function createBrowserController() {
   }
 
   return { scope, state, frame, url, setURL, error, setError, pollError, busy, pairCode,
-    running, chromeLinked, windowMode, headlessMode, previewEnabled, effectivePreview,
+    running, chromeLinked, windowMode, headlessMode, backgroundMode, passivePreview, previewEnabled, effectivePreview,
     togglePreview: () => setPreviewEnabled(value => !value),
     switchMode: (window: boolean) => send({ action: "mode", window }),
+    switchToBackground: () => send({ action: "mode", window: false, background: true }),
     focusWindow: () => send({ action: "focus" }),
     pairing, send, pairChrome, copyChromeCode, pairCopied,
     pairSeconds: () => Math.max(0, Math.ceil((pairExpires() - now()) / 1000)), connectExistingChrome,

@@ -15,6 +15,7 @@ interface Props {
   onKeyboardFocus: () => void;
   onContextMenu: (point: BrowserMenuPoint) => void;
   scale: BrowserPreviewScale;
+  passive: boolean;
 }
 
 export default function BrowserPreview(props: Props) {
@@ -62,7 +63,7 @@ export default function BrowserPreview(props: Props) {
 
   function wheel(event: WheelEvent) {
     event.preventDefault();
-    if (event.ctrlKey) return;
+    if (event.ctrlKey || props.passive) return;
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
     const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
     const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
@@ -166,7 +167,7 @@ export default function BrowserPreview(props: Props) {
   });
 
   return <div ref={scroller} onScroll={handleScrollerScroll} class="absolute inset-0 flex items-start overflow-auto overscroll-contain [container-type:size] [overflow-anchor:none]">
-    <img ref={image} src={props.image} alt={t("inspector.browser.viewport")}
+    <img ref={image} src={props.image} alt={t("inspector.browser.viewport")} inert={props.passive}
       draggable={false} class="m-auto block h-auto w-full max-w-none shrink-0 select-none touch-none"
       style={{ width: previewWidth(), "aspect-ratio": `${props.width} / ${props.height}` }}
       onPointerDown={handlePointer} onPointerMove={handlePointer} onPointerUp={handlePointer}

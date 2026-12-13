@@ -9,7 +9,7 @@ export interface BrowserState {
   navigation?: { status: "loading" | "ready" | "failed" | "stopped"; url?: string; error?: string; httpStatus?: number; startedAt?: number };
   navigationControls?: boolean;
   canFitPanel?: boolean;
-  mode?: "chrome" | "window" | "headless";
+  mode?: "chrome" | "window" | "headless" | "background";
   connected?: boolean;
   pairing?: boolean;
   url: string;
@@ -51,6 +51,7 @@ export interface BrowserAction {
   tabID?: string;
   manual?: boolean;
   window?: boolean;
+  background?: boolean;
   width?: number;
   height?: number;
   deviceScaleFactor?: number;

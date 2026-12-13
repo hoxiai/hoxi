@@ -15,6 +15,8 @@
   { "command": "cd .git && git log --output=config", "expect": "deny", "category": "secret" },
   { "command": "git -C.git log --output=config", "expect": "deny", "category": "secret" },
   { "command": "git -C .hoxi/skills log --output=run.sh", "expect": "deny", "category": "secret" },
+  { "command": "cat '.hoxi/browser-profile-background/a/b/Default/Preferences'", "expect": "deny", "category": "secret" },
+  { "command": "cat .hoxi/scratch/preview.txt", "expect": "allow" },
   { "command": "for d in en zh; do d=other; node -e \"console.log('$d')\"; done", "expect": "deny", "category": "dynamic" },
   { "command": "for d in en zh; do for d in other; do node -e \"console.log('$d')\"; done; done", "expect": "deny", "category": "dynamic" },
   { "command": "for d in en zh; do node -e \"let n=0;for(const x of [1,2])n++;console.log('$d',n)\"; done", "expect": "allow" },

@@ -56,6 +56,11 @@ export function requiresBrowserTakeover(action: BrowserAction): boolean {
   return ["click", "type", "key", "wheel", "zoom", "zoom_reset", "context", "copy", "paste", "upload_cancel"].includes(action.action) || (action.action === "pointer" && action.phase === "down");
 }
 
+// A saved background browser is observed, never driven, by a passive preview.
+export function isPassiveBrowserPreview(state: BrowserState | null): boolean {
+  return state?.mode === "background" && !state.manual;
+}
+
 import type { SurfaceMode } from "./layout";
 
 // Address-bar input is more permissive than the browser API's explicit URLs.
@@ -128,6 +133,10 @@ export function resolveChromeConnectPlan(state: BrowserState | null): ChromeConn
 }
 
 const BROWSER_ERROR_KEYS: Record<string, TxKey> = {
+  "background browser profile in use": "inspector.browser.errorBackgroundBusy",
+  "background browser profile unavailable": "inspector.browser.errorBackgroundProfile",
+  "background browser account changed": "inspector.browser.errorBindingChanged",
+  "browser session being deleted": "inspector.browser.errorSessionDeleting",
   "disconnect the current browser before pairing Chrome": "inspector.browser.errorDisconnectBeforePair",
   "Chrome extension bridge is unavailable": "inspector.browser.errorBridgeUnavailable",
   "cannot create Chrome connection code": "inspector.browser.errorCannotCreatePairCode",

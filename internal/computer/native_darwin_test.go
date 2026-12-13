@@ -21,10 +21,12 @@ import (
 //go:embed testdata/fixture_darwin.m
 var desktopFixtureSource string
 
-// Opt in because this test creates and controls its own foreground test app.
+// Opt in because this test creates and controls its own test app. The
+// background variant uses open -g and never requests foreground activation.
 // It never requests OS permissions and never targets an existing user app.
 func TestNativeComputerFixture(t *testing.T) {
-	if os.Getenv("HOXI_COMPUTER_NATIVE_TEST") != "1" {
+	background := os.Getenv("HOXI_COMPUTER_NATIVE_TEST") == "background"
+	if !background && os.Getenv("HOXI_COMPUTER_NATIVE_TEST") != "1" {
 		t.Skip("set HOXI_COMPUTER_NATIVE_TEST=1 to control the test fixture")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -57,7 +59,11 @@ func TestNativeComputerFixture(t *testing.T) {
 	statePath := filepath.Join(root, "state.json")
 	// Launch the bundle through LaunchServices so NSWorkspace reports its
 	// launch identity; executing Contents/MacOS directly can omit that identity.
-	if output, err := exec.CommandContext(ctx, "/usr/bin/open", "-n", "-a", bundle, "--args", statePath).CombinedOutput(); err != nil {
+	args := []string{"-n", "-a", bundle, "--args", statePath}
+	if background {
+		args = []string{"-g", "-n", "-a", bundle, "--args", statePath, "background"}
+	}
+	if output, err := exec.CommandContext(ctx, "/usr/bin/open", args...).CombinedOutput(); err != nil {
 		t.Fatalf("fixture launch: %v: %s", err, output)
 	}
 	t.Cleanup(func() {
@@ -81,6 +87,12 @@ func TestNativeComputerFixture(t *testing.T) {
 	}
 	service := newService(backend)
 	defer service.Stop()
+	if background {
+		t.Setenv("HOXI_HOME", filepath.Join(root, "test-home"))
+		if err := service.SetBackgroundOnly(true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var target App
 	ready := false
 	var previous Window
@@ -150,6 +162,9 @@ func TestNativeComputerFixture(t *testing.T) {
 		if err := service.Execute(ctx, scope, action); err != nil {
 			t.Fatalf("fixture %s: %v", action.Action, err)
 		}
+		if background && service.Current(scope).LastDispatchTier != DispatchTierSemantic {
+			t.Fatalf("expected semantic %s, got %s", action.Action, service.Current(scope).LastDispatchTier)
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	fixtureElement := func(snapshot Snapshot, role, name string) int {
@@ -162,14 +177,26 @@ func TestNativeComputerFixture(t *testing.T) {
 		t.Fatal("fixture element not found", role)
 		return 0
 	}
-	button := observe()
-	run(button, Action{Action: "click", ElementID: fixtureElement(button, "AXButton", "Fixture click")})
-	field := observe()
 	text := "Hoxi fixture \u4e2d\u6587"
-	run(field, Action{Action: "type", ElementID: fixtureElement(field, "AXTextField", ""), Text: text, Clear: true, Key: "Tab"})
+	click := func() {
+		button := observe()
+		run(button, Action{Action: "click", ElementID: fixtureElement(button, "AXButton", "Fixture click")})
+	}
+	fill := func(key string) {
+		field := observe()
+		run(field, Action{Action: "type", ElementID: fixtureElement(field, "AXTextField", ""), Text: text, Clear: true, Key: key})
+	}
+	if background {
+		fill("")
+		click() // The click handler records the field even without a focus change.
+	} else {
+		click()
+		fill("Tab")
+	}
 	var state struct {
-		Clicks int    `json:"clicks"`
-		Text   string `json:"text"`
+		Clicks    int    `json:"clicks"`
+		Text      string `json:"text"`
+		Activated bool   `json:"activated"`
 	}
 	for i := 0; i < 30; i++ {
 		raw, err := os.ReadFile(statePath)
@@ -184,5 +211,12 @@ func TestNativeComputerFixture(t *testing.T) {
 	if state.Clicks != 1 || state.Text != text {
 		t.Fatalf("fixture input did not complete: clicks=%d text=%q", state.Clicks, state.Text)
 	}
-	t.Log("owned fixture: single-window JPEG, accessibility tree, click and targeted clear+Unicode+Tab verified")
+	if background {
+		if state.Activated {
+			t.Fatal("fixture activated during background input")
+		}
+		t.Log("owned fixture: AXValue Unicode input and AXPress verified without activating the app")
+	} else {
+		t.Log("owned fixture: single-window JPEG, accessibility tree, click and targeted clear+Unicode+Tab verified")
+	}
 }

@@ -48,6 +48,7 @@ function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean
       x.inFlight !== y.inFlight ||
       x.inFlightAction !== y.inFlightAction ||
       x.yieldingToUser !== y.yieldingToUser ||
+      x.blockedAction !== y.blockedAction ||
       x.lastAction !== y.lastAction ||
       x.lastActionAt !== y.lastActionAt ||
       x.lastDispatchTier !== y.lastDispatchTier
@@ -499,6 +500,26 @@ export function createComputerController() {
       if (valid(connection) && connection.revision === revision) report(err);
     }
   }
+  async function setBackgroundOnly(enabled: boolean) {
+    const connection = current;
+    if (!connection || !valid(connection) || busy()) return;
+    const revision = ++connection.revision;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await computerAPI.setBackgroundOnly(enabled, connection.abort.signal);
+      if (!valid(connection) || connection.revision !== revision) return;
+      setPermissions(prev => prev && { ...prev, backgroundOnly: next.backgroundOnly });
+    } catch (err) {
+      if (valid(connection) && connection.revision === revision) report(err);
+    } finally {
+      if (valid(connection) && connection.revision === revision) {
+        connection.revision++;
+        setBusy(false);
+        setComputerGrantRevision((v) => v + 1);
+      }
+    }
+  }
   async function setExecutionMode(mode: ComputerExecutionMode) {
     const connection = current,
       activeGrant = grant();
@@ -510,7 +531,8 @@ export function createComputerController() {
       const next = await computerAPI.setExecutionMode(
         connection.scope,
         mode,
-        connection.abort.signal
+        connection.abort.signal,
+        activeGrant.app.id
       );
       if (valid(connection) && connection.revision === revision) setGrant(next.grant);
       setComputerGrantRevision((v) => v + 1);
@@ -614,6 +636,8 @@ export function createComputerController() {
       user_active_foreground_deferred: "computer.errorUserActiveDeferred",
       action_not_supported_in_background_mode: "computer.errorBackgroundUnsupported",
       background_mode_requires_foreground: "computer.errorBackgroundUnsupported",
+      computer_background_only_enabled: "computer.backgroundOnlyHint",
+      computer_settings_unavailable: "computer.settingsUnavailable",
       target_window_occluded: "computer.errorWindowOccluded",
       secure_field_requires_manual_input: "computer.errorSecureField",
     } as const;
@@ -656,6 +680,7 @@ export function createComputerController() {
     authorize,
     updateAccess,
     toggleAutoApprove,
+    setBackgroundOnly,
     setExecutionMode,
     toggleYieldToUser,
     inspect,

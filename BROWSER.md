@@ -1,10 +1,17 @@
 # Browser Workspace
 
-Hoxi provides three browser modes in the right-hand Browser inspector and for the built-in `hoxi_browser` tool (available in both the default Go Native Agent and the OpenCode plugin):
+Hoxi provides four browser modes in the right-hand Browser inspector and for the built-in `hoxi_browser` tool (available in both the default Go Native Agent and the OpenCode plugin):
 
 1. **Desktop Window (`window`, default)**: Opens a real, visible desktop Chrome window backed by a persistent profile at `~/.hoxi/browser-profile` (`hoxipaths.BrowserProfileDir()`). Sign-ins, cookies, and extensions persist across sessions and restarts. Native file pickers/downloads and full Chrome DevTools work out of the box. The inspector shows a live preview by default without resizing the window. Use the eye button to hide or show it.
 2. **Daily Chrome (`chrome`, Chrome Link extension)**: Connects to tabs in your already-open daily Chrome via the unpacked `extensions/chrome` MV3 extension. After the first 2-minute pairing code handshake, a persistent `linkToken` is saved in `chrome.storage.local` and `~/.hoxi/browser-profile/.hoxi-extension-token`, allowing one-click reconnect without entering a new code. Supports opening/switching/closing secondary tabs and automatically follows newly opened child/popup tabs (`openerTabId`).
-3. **Headless Sandbox (`headless`, or `HOXI_BROWSER_HEADLESS=1`)**: Runs an isolated headless Chrome with a temporary profile that is deleted on close or after 60 minutes of inactivity, streaming a live CDP JPEG screencast into the inspector panel.
+3. **Background (`background`)**: Runs Chrome without a desktop window. The selection and a private profile survive closing the browser, idle cleanup and Hoxi restarts. Sign in separately; Hoxi does not copy your daily Chrome or desktop profile.
+4. **Temporary (`headless`, also the default with `HOXI_BROWSER_HEADLESS=1` for scopes without an explicit background selection)**: Runs an isolated headless Chrome with a temporary profile that is deleted on close or idle cleanup.
+
+### Work in another app while Chrome runs
+
+In the target conversation, select **Background** before opening a URL. Use **Take over** in the inspector to interact with the page, then **Return to AI**. While AI has control the preview is read-only: hovering, scrolling and resizing the panel do not send input or change the page viewport. You can switch conversations or close the **panel** while a turn runs. The browser power button closes Chrome; changing modes may close open tabs, so save unfinished work first.
+
+Background data lives under `~/.hoxi/browser-profile-background/`, separated by resolved conversation, canonical working directory and account binding. Another process cannot silently claim the same profile or switch to a fresh one if it is busy. Switching to Temporary or Desktop stops using the saved login but does not erase it. Deleting the conversation removes its background profiles; cleanup of a leased profile waits for release or a later startup. Only site data that Chrome and the site persist can be reused. Session cookies, open tabs, expired credentials and a running turn are not restored by this feature.
 
 ## Usage
 
@@ -13,7 +20,7 @@ Hoxi provides three browser modes in the right-hand Browser inspector and for th
 3. Select a session and open the Browser inspector, or ask the agent to open a URL.
 4. Approve agent browser interactions through the existing permission cards.
 5. Choose **Take over** before entering credentials or completing site verification.
-   Deliberate page input also takes control automatically, before input is sent.
+   Outside Background mode, deliberate page input also takes control automatically, before input is sent.
    Choose **Return to AI** to let the agent continue. Manual control blocks all agent browser
    requests, including screenshots and snapshots.
 
@@ -46,9 +53,10 @@ through it first; further scrolling at an edge goes to the page.
 For responsive layout instead, toggle **Fit page to panel** next to the scale
 menu. In Desktop Window mode this temporarily reflows the current conversation's
 tab, not the OS window. Chrome also displays the reflowed page. Switching off,
-hiding the preview or ending its stream restores the original viewport. Headless
+hiding the preview or ending its stream restores the original viewport. Temporary
 mode follows the panel by default; **Full page · fit width** remains available
-under **Preview and diagnostics**.
+under **Preview and diagnostics**. Background mode waits for explicit takeover
+before changing the page size.
 
 ### Page interaction
 
@@ -120,7 +128,7 @@ persistent profile at `~/.hoxi/browser-profile` (or `~/.hoxi/browser-profile-sto
 when bound to a Work store account). Conversations sharing a persistent window
 profile reuse the running Chrome instance and its signed-in cookies while opening
 and tracking a dedicated tab per conversation so sessions never overwrite each
-other's active page. When running in **Headless Sandbox (`headless`)** mode, each
+other's active page. When running in **Temporary (`headless`)** mode, each
 session/directory pair receives a separate headless Chrome process and temporary
 profile. Up to eight browser scopes can coexist. Closing an isolated headless
 browser frees its slot and deletes its temporary profile; app shutdown closes all
@@ -142,7 +150,7 @@ All mutating actions (everything except `snapshot`, `screenshot`, `diagnostics`,
   frame retained server-side. Input does not wait for display acknowledgments.
   JPEG quality is 92. Stream frames are captured at CSS-pixel density (the
   headless window renders at 1x); `deviceScaleFactor` applies to the page and to
-  screenshots. Before each stream starts, Hoxi steps the emulated height by one
+  screenshots. In Temporary mode, before each stream starts Hoxi steps the emulated height by one
   pixel and back so Chrome captures the emulated viewport instead of the headless
   window (whose minimum width is 500px), and frames whose aspect ratio does not
   cover the viewport are dropped. The page therefore sees two resize events per
@@ -166,10 +174,9 @@ All mutating actions (everything except `snapshot`, `screenshot`, `diagnostics`,
   - **JavaScript dialogs**: `alert` / `confirm` / `prompt` / `beforeunload` dialogs are tracked in `/api/hoxi/browser/workflows` and handled via `POST /api/hoxi/browser/workflows` (`accept`, optional `text`).
   - **Downloads**: Tracked in `/api/hoxi/browser/workflows` (up to 32 items, 512 MiB per file) and managed through `POST /api/hoxi/browser/download-{save,open,reveal,cancel}` with temporary storage recorded in `~/.hoxi/reclaim.json`.
   - **Diagnostics**: Console errors/warnings, uncaught exceptions, and failed HTTP/network requests (up to 100 items per tab, URLs sanitized without query/credentials) are exposed at `GET|POST /api/hoxi/browser/diagnostics` (`POST` clears the buffer).
-- Desktop Window (`window`) mode persists cookies and sign-ins in `~/.hoxi/browser-profile`; Headless Sandbox (`headless`) profiles are temporary and deleted on close; Chrome Link preserves the user's daily Chrome profile.
-- An isolated browser left unused for 60 minutes while its session is idle is closed the same way as
-  `close`: Chrome stops and its temporary profile is deleted, so open pages and
-  sign-ins are lost. Use means any UI or agent `state`, `frame` or `action`
+- Desktop Window (`window`) mode persists cookies and sign-ins in `~/.hoxi/browser-profile`; Background uses separate persistent profiles; Chrome Link preserves the user's daily Chrome profile.
+- An isolated browser left unused for 30 minutes by default (configurable, 0 disables) while its session is idle is closed the same way as
+  `close`: Chrome stops and only temporary profiles are deleted. Use means any UI or agent `state`, `frame` or `action`
   request, plus an open `stream` connection (idle time starts again when the
   stream ends). The inspector polls `state` once per second only while the
   Browser panel shows that session in a visible window, so an open panel counts

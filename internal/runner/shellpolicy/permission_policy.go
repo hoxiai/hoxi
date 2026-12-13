@@ -50,6 +50,7 @@ var (
 		`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*/)?library/keychains/`,
 		`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*/)?\.(?:netrc|npmrc|pypirc|git-credentials|credentials\.json|claude\.json)(?:$|[\s;&|)'"*?])`,
 		`\.claude/\.credentials\.json`,
+		backgroundControlPattern,
 		`\.hoxi/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
 		`\.docker/config\.json`,
 		// .env / .env.* / .envrc and private key files

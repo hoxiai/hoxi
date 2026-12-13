@@ -11,7 +11,7 @@ export default function BrowserWindowCard(props: Props) {
   const b = () => props.browser;
   const state = () => b().state();
   const modeBtn = (active: boolean) =>
-    `flex-1 rounded-md px-2 py-1 text-[11px] font-medium transition-all cursor-pointer disabled:opacity-40 truncate ${
+    `flex-auto rounded-md px-1.5 py-1 text-[11px] font-medium transition-all cursor-pointer disabled:opacity-40 truncate ${
       active
         ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]"
         : "text-[var(--text-muted)] hover:text-[var(--text-primary)] border border-transparent"
@@ -33,7 +33,7 @@ export default function BrowserWindowCard(props: Props) {
     if (b().windowMode()) {
       return `${t("inspector.browser.persistentLoginHint")} · ${t("inspector.browser.windowModeHint")}`;
     }
-    return headlessHint();
+    return b().backgroundMode() ? t("inspector.browser.backgroundHint") : headlessHint();
   };
 
   return (
@@ -62,9 +62,19 @@ export default function BrowserWindowCard(props: Props) {
           </button>
           <button
             type="button"
-            class={modeBtn(b().headlessMode() && !b().pairing())}
+            class={modeBtn(b().backgroundMode() && !b().pairing())}
             disabled={b().busy()}
-            aria-pressed={b().headlessMode() && !b().pairing()}
+            aria-pressed={b().backgroundMode() && !b().pairing()}
+            title={t("inspector.browser.backgroundHint")}
+            onClick={() => b().switchToBackground()}
+          >
+            {t("inspector.browser.modeBackground")}
+          </button>
+          <button
+            type="button"
+            class={modeBtn(b().headlessMode() && !b().backgroundMode() && !b().pairing())}
+            disabled={b().busy()}
+            aria-pressed={b().headlessMode() && !b().backgroundMode() && !b().pairing()}
             title={headlessHint()}
             onClick={() => b().switchMode(false)}
           >
@@ -92,7 +102,7 @@ export default function BrowserWindowCard(props: Props) {
               <p class="mt-1">{t(b().running() && !state()?.canFitPanel ? "inspector.browser.viewportUnavailable" : "inspector.browser.windowViewportHint")}</p>
             </Show>
             <Show when={b().headlessMode() && !b().pairing()}>
-              <p>{headlessHint()}</p>
+              <p>{currentModeTip()}</p>
             </Show>
             <Show when={b().chromeLinked() || b().pairing()}>
               <p class="font-medium text-[var(--text-primary)]">
@@ -106,12 +116,18 @@ export default function BrowserWindowCard(props: Props) {
                 {t("inspector.browser.chromeNativeFiles")}
               </p>
             </Show>
-            <Show when={b().running() && b().effectivePreview()}>
+            <Show when={b().running() && b().effectivePreview() && !b().passivePreview()}>
               <p class="mt-2 border-t border-[var(--border-subtle)] pt-2">{t("inspector.browser.gestureHint")}</p>
             </Show>
           </div>
         </div>
       </div>
+
+      <Show when={b().backgroundMode() && !b().pairing() && (!b().running() || b().passivePreview())}>
+        <p class="px-3 pb-1.5 text-[11px] leading-snug text-[var(--text-muted)]">
+          {t(b().running() ? "inspector.browser.backgroundPreview" : "inspector.browser.backgroundHint")}
+        </p>
+      </Show>
 
       <Show when={b().pairCode()}>
         <div class="mx-2 mb-2 flex flex-col gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-hover)] p-2.5">

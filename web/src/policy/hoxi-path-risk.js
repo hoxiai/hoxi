@@ -3,6 +3,8 @@
 // in internal/runner/shellpolicy/external_path_risk.go.
 import { cleanPolicyPath } from "./policy-paths.js";
 
+export const BACKGROUND_CONTROL_PATTERN = String.raw`(?:\.hoxi/(?:browser-profile-background|computer-background-only)|/api/hoxi/computer/background-only)(?:$|[/\s;&|)'"*?.])`;
+
 export const PROTECTED_PATH_SEGMENTS = new Set([".git", ".agents", ".opencode", ".claude", ".hoxi", ".envrc"]);
 
 // Shell/credential dotfiles and OS-level execution hooks are the only
@@ -33,7 +35,7 @@ export const SENSITIVE_KEY_BASENAME_RE = /\.(?:pem|key|p12|pfx)$/i;
 
 const HOXI_RESERVED_SUBDIRS = new Set([
   "skills", "commands", "agents", "hooks", "memory", "worktrees", "sessions",
-  "apple-signing", "browser-profile", "browser-profile-sessions", "browser-profile-stores",
+  "apple-signing", "browser-profile", "browser-profile-sessions", "browser-profile-stores", "browser-profile-background",
   "engine-data", "engine-state", "sandbox", "bin", "orchestration",
   "workspaces", "work", "code-index",
 ]);
@@ -43,7 +45,7 @@ const HOXI_PROTECTED_STATE_FILES = [
   "telemetry.json", "tunnel.json", "tunnel-dev.json", "node-relay.json", "node-relay-dev.json",
   "pairing.json", "cloudflared.json", "approval-audit.json", "approval-policy.json",
   "relay-keys.json", "app-grants.json", "app-grants.json.lock", "runtime-endpoint.json",
-  "runtime-endpoint.json.lock", "git-attribution.json", "browser-settings.json",
+  "runtime-endpoint.json.lock", "git-attribution.json", "browser-settings.json", "computer-background-only",
   "window-state.json", "work-apps.json", "dataprofiles.json", "dataprofiles.json.lock",
   "host-daemon.json", "remote-hosts.json", "remote-hosts.json.lock", "intake.json",
   "intake.json.lock", "collab.json", "collab.json.lock", "collab-joined.json",

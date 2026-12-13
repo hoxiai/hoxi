@@ -13,6 +13,7 @@ import {
   isSensitiveExternalReadPath, stripWorktreePrefix,
 } from "./external-path-risk.js";
 import { hasProtectedGitOutput } from "./git-output.js";
+import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
 import {
   ENVRC_FILE_PATTERN, ENV_FILE_PATTERN, KEY_FILE_PATTERN, commandCandidates,
   hasMutatingHoxiScheduleCommand, isDestructivePermissionRequest, normalizeAbsoluteTool,
@@ -102,6 +103,7 @@ const EX_NON_EXEMPTABLE_RE = new RegExp(
     String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?\.(?:git\/(?:hooks\/|config\b)|opencode\/|claude\/|agents\/|hoxi\/(?:skills|commands|agents|hooks|memory)\/|vscode\/settings\.json\b|gemini\/(?:settings|config\/hooks)\.json\b)`,
     String.raw`(?:>>?|\b(?:cp|mv|install|ln|rsync|tee)\b[^\n;&|]*|\bsed\b[^\n;&|]*[ \t]-[a-z0-9]*i[^\n;&|]*)[ \t]*(?:[^\s;&|]*\/)?hoxi\.json(?:$|[\s;&|)'"*?])`,
     ENVRC_FILE_PATTERN,
+    BACKGROUND_CONTROL_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
     String.raw`(?:^|[\s'"=(@<>:,])(?:~|\$HOME|\$\{HOME\})\/\.hoxi(?:\/[*?]|\/?(?:$|[\s;&|)'"]))`,
     String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop))\b`,

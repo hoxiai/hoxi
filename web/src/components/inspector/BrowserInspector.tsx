@@ -31,6 +31,7 @@ export default function BrowserInspector() {
   const followsPanel = () => browser.developer.viewportMode() === "fit";
   const canFitPanel = () => chromeLinked() ? state()?.connected !== false : state()?.canFitPanel === true;
   const viewportHint = () => {
+    if (browser.passivePreview()) return t("inspector.browser.backgroundPreview");
     if (chromeLinked()) return t("inspector.browser.chromeViewportHint");
     if (browser.windowMode()) return t(canFitPanel() ? "inspector.browser.windowViewportHint" : "inspector.browser.viewportUnavailable");
   };
@@ -150,7 +151,7 @@ export default function BrowserInspector() {
                   ? "border-[var(--accent-primary)] bg-[var(--accent-surface)] text-[var(--accent-primary)]"
                   : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
-              title={t(state()?.manual ? "inspector.browser.manualHint" : "inspector.browser.agentHint")}
+              title={t(state()?.manual ? "inspector.browser.manualHint" : browser.passivePreview() ? "inspector.browser.backgroundPreview" : "inspector.browser.agentHint")}
               aria-pressed={state()?.manual ?? false}
               disabled={busy() || browser.stopping()}
               onClick={() => send({ action: "control", manual: !state()?.manual })}
@@ -226,7 +227,7 @@ export default function BrowserInspector() {
         <BrowserWorkflows workflows={browser.workflows} url={state()?.url || ""} />
         <Show when={running()}>
           <BrowserDeveloper developer={browser.developer} chrome={chromeLinked()} window={browser.windowMode()}
-            viewportHint={viewportHint()} canFitPanel={canFitPanel()}
+            viewportHint={viewportHint()} canFitPanel={canFitPanel()} passive={browser.passivePreview()}
             resetZoom={() => send({ action: "zoom_reset" })} />
         </Show>
         <div ref={observeViewport} class="relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
@@ -244,6 +245,7 @@ export default function BrowserInspector() {
                       {t(
                         browser.windowMode()
                           ? "inspector.browser.idleClosedWindow"
+                          : browser.backgroundMode() ? "inspector.browser.idleClosedBackground"
                           : "inspector.browser.idleClosed",
                         { minutes: state()!.idleMinutes! }
                       )}
@@ -264,10 +266,10 @@ export default function BrowserInspector() {
             <div class="absolute inset-0">
               <BrowserPreview image={frame()!} width={browser.frameSize().width} height={browser.frameSize().height}
                 identity={`${scope()?.sessionID}:${scope()?.directory}:${state()?.tabID}`}
-                isCurrent={isFrameCurrent()} scale={browser.developer.previewScale()}
+                isCurrent={isFrameCurrent()} scale={browser.developer.previewScale()} passive={browser.passivePreview()}
                 onContextMenu={point => void browser.clipboard.openMenu(point)}
                 onAction={send} onKeyboardFocus={() => input?.focus({ preventScroll: true })} />
-              <textarea ref={input} class="pointer-events-none absolute left-0 top-0 w-px h-px opacity-0" aria-label={t("inspector.browser.keyboard")} autocapitalize="off" autocomplete="off" spellcheck={false}
+              <textarea ref={input} inert={browser.passivePreview()} class="pointer-events-none absolute left-0 top-0 w-px h-px opacity-0" aria-label={t("inspector.browser.keyboard")} autocapitalize="off" autocomplete="off" spellcheck={false}
                 onKeyDown={keydown}
                 onCompositionStart={() => { composing = true; }}
                 onCompositionEnd={(event) => { composing = false; typeText(event.currentTarget.value); event.currentTarget.value = ""; }}

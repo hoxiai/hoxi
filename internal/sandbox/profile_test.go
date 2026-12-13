@@ -214,6 +214,7 @@ func TestEnforcedWriteProtectsHoxiStateAndHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
 	for _, dir := range []string{filepath.Join(home, ".hoxi"), filepath.Join(home, ".gemini", "config")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -225,6 +226,8 @@ func TestEnforcedWriteProtectsHoxiStateAndHooks(t *testing.T) {
 	}
 	for _, target := range []string{
 		filepath.Join(home, ".hoxi", "models.json"),
+		filepath.Join(home, ".hoxi", "computer-background-only"),
+		filepath.Join(home, ".hoxi", "browser-profile-background", "sid", "id.enabled"),
 		filepath.Join(home, ".hoxi", "sessions", "ses_x.json"),
 		filepath.Join(home, ".gemini", "config", "hooks.json"),
 		filepath.Join(home, ".gemini", "settings.json"),
@@ -255,6 +258,7 @@ func TestSandboxDeniesSecretReadsUnderFakeHome(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
 	secret := filepath.Join(home, ".ssh", "id_ed25519")
 	if err := os.MkdirAll(filepath.Dir(secret), 0o700); err != nil {
 		t.Fatal(err)
@@ -284,6 +288,17 @@ func TestSandboxDeniesSecretReadsUnderFakeHome(t *testing.T) {
 	}
 	if err := runCommand(bin, args...); err == nil {
 		t.Fatal("sandboxed read of a fake ~/.ssh key succeeded")
+	}
+	cookies := filepath.Join(home, ".hoxi", "browser-profile-background", "sid", "Default", "Cookies")
+	if err := os.MkdirAll(filepath.Dir(cookies), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cookies, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin, args, err = WrapShell(profile, "head -c1 "+shellQuote(cookies))
+	if err != nil || runCommand(bin, args...) == nil {
+		t.Fatal("sandbox should deny reading background Chrome data", err)
 	}
 	bin, args, err = WrapShell(profile, "head -c5 "+shellQuote(plain))
 	if err != nil {

@@ -8,30 +8,33 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
+const backgroundControlPattern = `(?:\.hoxi/(?:browser-profile-background|computer-background-only)|/api/hoxi/computer/background-only)(?:$|[/\s;&|)'"*?.])`
+
 var (
 	// hoxiReservedSubdirs are subdirectories under .hoxi/ that either control
 	// agent execution/behavior (skills, commands, agents, hooks, memory), hold
 	// isolated worktrees, or belong to global ~/.hoxi runtime/credential stores.
 	hoxiReservedSubdirs = map[string]bool{
-		"skills":                   true,
-		"commands":                 true,
-		"agents":                   true,
-		"hooks":                    true,
-		"memory":                   true,
-		"worktrees":                true,
-		"sessions":                 true,
-		"apple-signing":            true,
-		"browser-profile":          true,
-		"browser-profile-sessions": true,
-		"browser-profile-stores":   true,
-		"engine-data":              true,
-		"engine-state":             true,
-		"sandbox":                  true,
-		"bin":                      true,
-		"orchestration":            true,
-		"workspaces":               true,
-		"work":                     true,
-		"code-index":               true,
+		"skills":                     true,
+		"commands":                   true,
+		"agents":                     true,
+		"hooks":                      true,
+		"memory":                     true,
+		"worktrees":                  true,
+		"sessions":                   true,
+		"apple-signing":              true,
+		"browser-profile":            true,
+		"browser-profile-sessions":   true,
+		"browser-profile-stores":     true,
+		"browser-profile-background": true,
+		"engine-data":                true,
+		"engine-state":               true,
+		"sandbox":                    true,
+		"bin":                        true,
+		"orchestration":              true,
+		"workspaces":                 true,
+		"work":                       true,
+		"code-index":                 true,
 	}
 
 	// hoxiExtraStateFiles supplements hoxipaths.ProtectedStateFiles with

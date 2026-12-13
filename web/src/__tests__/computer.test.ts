@@ -56,6 +56,12 @@ describe("desktop computer transport", () => {
       assertDeepEqual(JSON.parse(calls[11].init.body as string), { permission: "reset" });
       await computerAPI.requestPermission("reveal", signal);
       assertDeepEqual(JSON.parse(calls[12].init.body as string), { permission: "reveal" });
+      await computerAPI.setBackgroundOnly(true, signal);
+      assertEqual(calls[13].url.pathname, "/api/hoxi/computer/background-only");
+      assertEqual(calls[13].url.search, "");
+      assertDeepEqual(JSON.parse(calls[13].init.body as string), { enabled: true });
+      await computerAPI.setExecutionMode(scope, "background", signal, "app-one");
+      assertDeepEqual(JSON.parse(calls[14].init.body as string), { executionMode: "background", appID: "app-one" });
       assertTrue(!("input" in computerAPI), "UI must not expose an input bypass");
     } finally { globalThis.fetch = previous.fetch; setGatewayToken(previous.token); }
   });

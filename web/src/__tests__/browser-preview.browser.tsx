@@ -13,7 +13,7 @@ export async function runBrowserTest(): Promise<string[]> {
   root.style.cssText = "width:560px;height:720px";
   document.body.append(root);
   const originalFetch = window.fetch, OriginalSocket = window.WebSocket;
-  const sessions = ["window", "chrome", "headless"].map(mode => ({
+  const sessions = ["window", "chrome", "headless", "background"].map(mode => ({
     id: `ses_${mode}`, directory: "/fixture", title: mode, time: { created: 1, updated: 1 },
   }));
   const tab = { id: "one", url: "https://example.com/", title: "A page with a long title to check narrow toolbar sizing" };
@@ -159,7 +159,15 @@ export async function runBrowserTest(): Promise<string[]> {
     setWorkspace("activeSessionID", sessions[2].id);
     await wait(() => actions.some(a => a.action === "resize"), "headless follows the panel");
     check(actions.every(a => a.action === "resize" && !a.fullPage) && scale().value === "fit", "no full-page emulation by default");
-    return ["Aspect ratio, fill, panning, live pointer coordinates and zoom", "Desktop fit, resize and cleanup", "Linked and headless browser sizing"];
+    actions.length = 0;
+    setWorkspace("activeSessionID", sessions[3].id);
+    await wait(() => current().query.get("sessionID") === sessions[3].id, "passive stream");
+    await current().display(1280, 720);
+    await change("fill");
+    root.style.width = "360px";
+    await delay(180);
+    check(image().inert && !actions.length && !current().query.has("panelWidth"), "passive preview remains local");
+    return ["Aspect ratio, fill, panning, live pointer coordinates and zoom", "Desktop fit, resize and cleanup", "Linked, temporary and read-only browser sizing"];
   } finally {
     dispose();
     root.remove();

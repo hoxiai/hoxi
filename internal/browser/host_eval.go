@@ -51,8 +51,19 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 		}
 	}
 
-	compatible := func(sc *scope) bool {
-		if sc == nil || sc.closed {
+	compatible := func(sc *scope, requireStore bool) bool {
+		if sc == nil || sc.background && (sc.sessionID != resolvedSession || sc.directory != directory) {
+			return false
+		}
+		// Never wait for a scope gate under s.mu. A busy exact scope will be
+		// checked under its gate by the caller, not replaced by a different one.
+		select {
+		case sc.gate <- struct{}{}:
+			defer func() { <-sc.gate }()
+		default:
+			return !requireStore && sc.sessionID == resolvedSession && sc.directory == directory
+		}
+		if sc.closed || requireStore && sc.env.StoreID != storeID {
 			return false
 		}
 		liveBrowser := sc.browser != nil && sc.browser.Err() == nil
@@ -67,8 +78,21 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 	}
 
 	if resolvedSession != "" && directory != "" {
-		if exact := s.scopes[scopeKey{directory: directory, session: resolvedSession}]; compatible(exact) {
+		key := scopeKey{directory: directory, session: resolvedSession}
+		exact := s.scopes[key]
+		if compatible(exact, false) {
 			return exact
+		}
+		if exact != nil && exact.background {
+			return nil
+		}
+		// An idle/closed background session may never borrow a shared window.
+		if path, err := backgroundMarker(s.profileRoot, key); err != nil {
+			return nil
+		} else if path != "" {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				return nil
+			}
 		}
 	}
 
@@ -83,7 +107,7 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 	}
 
 	for k, sc := range s.scopes {
-		if !compatible(sc) {
+		if !compatible(sc, false) {
 			continue
 		}
 		if unified != "" && k.session == unified {
@@ -96,7 +120,7 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 
 	if storeID != "" {
 		for _, sc := range s.scopes {
-			if compatible(sc) && sc.env.StoreID == storeID {
+			if compatible(sc, true) {
 				return sc
 			}
 		}
@@ -105,7 +129,7 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 	// Only match workstore_default when the resolved profile explicitly maps to "default".
 	if profKey == "default" || sessionID == "workstore_default" {
 		for k, sc := range s.scopes {
-			if compatible(sc) && k.session == "workstore_default" {
+			if compatible(sc, false) && k.session == "workstore_default" {
 				return sc
 			}
 		}
@@ -221,6 +245,15 @@ func (s *Service) EvaluateHostScriptFiltered(
 		sc.lastUsed = s.now()
 		<-sc.gate
 	}()
+	if err := sc.checkBackgroundBinding(); err != nil {
+		return nil, emptyState(), err
+	}
+	if storeID != "" && sc.env.StoreID != "" && sc.env.StoreID != strings.TrimSpace(storeID) {
+		return nil, emptyState(), errBindingChanged
+	}
+	if sc.background && sc.manual {
+		return nil, emptyState(), errors.New("manual control is active")
+	}
 
 	if sc.extension != nil {
 		var preTabs []Tab

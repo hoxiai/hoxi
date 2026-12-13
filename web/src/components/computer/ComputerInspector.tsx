@@ -367,6 +367,22 @@ export default function ComputerInspector() {
           )}
         </Show>
 
+        <Show when={control.permissions()?.supported}>
+          <div class="space-y-1 rounded-xl bg-[var(--bg-inset)]/60 px-2.5 py-2">
+            <label class="flex items-center justify-between gap-2 text-[11.5px] font-medium cursor-pointer">
+              {t("computer.backgroundOnly")}
+              <input type="checkbox" role="switch" class="h-3.5 w-3.5 accent-[var(--accent-primary)]"
+                checked={Boolean(control.permissions()?.backgroundOnly)} disabled={control.busy()}
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  event.currentTarget.checked = !enabled;
+                  void control.setBackgroundOnly(enabled);
+                }} />
+            </label>
+            <p class="text-[11px] leading-snug text-[var(--text-muted)]">{t("computer.backgroundOnlyHint")}</p>
+          </div>
+        </Show>
+
         {/* Primary Area: Active Grant OR App Picker */}
         <Show
           when={control.canAuthorize()}
@@ -532,7 +548,7 @@ export default function ComputerInspector() {
                               role="radio"
                               aria-checked={active()}
                               title={t(item.hintKey)}
-                              disabled={control.busy()}
+                              disabled={control.busy() || (control.permissions()?.backgroundOnly && item.id !== "background")}
                               onClick={() => void control.setExecutionMode(item.id)}
                               class={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                 active()
@@ -556,6 +572,11 @@ export default function ComputerInspector() {
                   </div>
 
                   {/* Single-Row Continuous Input Toggle */}
+                  <Show when={grant().blockedAction}>
+                    {(action) => <p role="status" class="text-[11px] text-[var(--warn-text)]">
+                      {t("computer.backgroundBlocked", { action: action() })}
+                    </p>}
+                  </Show>
                   <div class="space-y-1">
                     <label class="flex items-center justify-between gap-2 cursor-pointer select-none">
                       <span

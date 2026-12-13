@@ -289,11 +289,11 @@ func (s *Service) acquirePreviewScope(ctx context.Context, key scopeKey, origin 
 		return sc, err
 	}
 	// Preview scopes must NEVER launch a visible desktop Chrome window or touch persistent profiles.
-	if sc.window {
+	if sc.window || sc.background {
 		if sc.browser != nil {
 			sc.resetBrowser()
 		}
-		sc.window = false
+		sc.setMode(false, false)
 	}
 	if sc.previewOrigin != "" && sc.previewOrigin != origin {
 		if sc.browser != nil {

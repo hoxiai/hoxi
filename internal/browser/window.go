@@ -37,6 +37,11 @@ func (s *Service) SetProfileRoot(dir string) {
 	dir = strings.TrimSpace(dir)
 	var persistedToken string
 	if dir != "" {
+		for _, sessionDir := range hashedDirectories(filepath.Clean(dir) + "-background") {
+			if pendingBackgroundDeletion(sessionDir) {
+				removeBackgroundData(sessionDir)
+			}
+		}
 		tokenPath := filepath.Join(dir, ".hoxi-extension-token")
 		if raw, err := os.ReadFile(tokenPath); err == nil {
 			candidate := strings.TrimSpace(string(raw))
@@ -88,12 +93,6 @@ func (s *Service) SetDefaultWindowMode(window bool) {
 	s.mu.Lock()
 	s.defaultWindow = window
 	s.mu.Unlock()
-}
-
-func (s *Service) defaultModeWindow() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.defaultWindow
 }
 
 // allocateLoopbackDebugPort reserves and releases an unused non-zero loopback
@@ -152,10 +151,17 @@ func (sc *scope) allocatorOptions(profile string) []chromedp.ExecAllocatorOption
 
 func (sc *scope) allocatorOptionsWithDebugPort(profile string, debugPort int) []chromedp.ExecAllocatorOption {
 	var opts []chromedp.ExecAllocatorOption
-	if sc.window {
+	if sc.window || sc.background {
 		opts = []chromedp.ExecAllocatorOption{
 			chromedp.NoFirstRun,
 			chromedp.NoDefaultBrowserCheck,
+		}
+		if sc.background {
+			// Never use the test allocator's mock keychain, plaintext password
+			// store or reduced site isolation for real saved logins.
+			opts = append(opts, chromedp.Headless, chromedp.Flag("disable-extensions", true),
+				chromedp.Flag("disable-background-timer-throttling", true),
+				chromedp.Flag("disable-renderer-backgrounding", true))
 		}
 		if debugPort > 0 && debugPort <= 65535 {
 			opts = append(opts, chromedp.Flag("remote-debugging-port", strconv.Itoa(debugPort)))
@@ -224,9 +230,10 @@ func (s *Service) acquirePersistentProfile(sc *scope) (string, error) {
 		return "", nil
 	}
 	s.mu.Lock()
+	isBusy := s.isSessionBusy
 	var others []*scope
 	for _, other := range s.scopes {
-		if other != sc {
+		if other != sc && other.window {
 			others = append(others, other)
 		}
 	}
@@ -241,7 +248,7 @@ func (s *Service) acquirePersistentProfile(sc *scope) (string, error) {
 		case other.gate <- struct{}{}:
 			if !other.closed && other.browser != nil {
 				if other.profile == root {
-					if other.manual {
+					if other.manual || other.hasBusySession(other.sessionID, isBusy) {
 						busyPrimary = true
 					} else {
 						other.resetBrowser()
@@ -433,6 +440,10 @@ func (sc *scope) resetBrowser() {
 	if sc.allocatorCancel != nil {
 		sc.allocatorCancel()
 		sc.allocatorCancel = nil
+	}
+	if sc.releaseProfile != nil {
+		sc.releaseProfile()
+		sc.releaseProfile = nil
 	}
 	sc.browser = nil
 	sc.tabID = ""

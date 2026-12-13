@@ -19,6 +19,7 @@ export default function ComputerActivityPill() {
     return (
       list.find((g) => g.yieldingToUser) ??
       list.find((g) => g.inFlight) ??
+      list.find((g) => !g.paused && g.blockedAction) ??
       list.find((g) => g.scope.sessionID === workspace.activeSessionID) ??
       list[0]
     );
@@ -46,6 +47,7 @@ export default function ComputerActivityPill() {
     if (g.inFlight && g.inFlightAction) {
       return t("computer.statusRunningAction", { action: g.inFlightAction });
     }
+    if (g.blockedAction) return t("computer.blockedBadge", { action: g.blockedAction });
     const mode = g.executionMode ?? "auto";
     if (mode === "background") return t("computer.modeBackground");
     if (mode === "foreground") return t("computer.modeForeground");

@@ -82,6 +82,7 @@ var protectedStateFiles = []string{
 	"runtime-endpoint.json.lock",
 	"git-attribution.json",
 	"browser-settings.json",
+	"computer-background-only",
 	"window-state.json",
 	"work-apps.json",
 	"dataprofiles.json",

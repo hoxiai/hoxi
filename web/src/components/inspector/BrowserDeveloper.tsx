@@ -9,13 +9,14 @@ export default function BrowserDeveloper(props: {
   window: boolean;
   canFitPanel: boolean;
   viewportHint?: string;
+  passive: boolean;
   resetZoom: () => void;
 }) {
   const button = "rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer";
   return <Show when={props.developer.open()}>
     <div class="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-inset)]/35 space-y-2 px-2 py-2 text-[11px]">
       <div class="flex flex-wrap items-center gap-2">
-        <label title={props.viewportHint}>{t("inspector.browser.viewportPreset")} <select value={props.developer.viewportMode()} disabled={(props.window || props.chrome) && !props.canFitPanel}
+        <label title={props.viewportHint}>{t("inspector.browser.viewportPreset")} <select value={props.developer.viewportMode()} disabled={props.passive || ((props.window || props.chrome) && !props.canFitPanel)}
           class="rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 disabled:opacity-50" onChange={event => props.developer.setViewportMode(event.currentTarget.value as BrowserViewportMode)}>
           <Show when={props.chrome || props.window}><option value="actual">{t("inspector.browser.viewportActual")}</option></Show>
           <option value="fit">{t("inspector.browser.viewportFit")}</option>
@@ -25,7 +26,7 @@ export default function BrowserDeveloper(props: {
             <option value="mobile">{t("inspector.browser.viewportMobile")}</option>
           </Show>
         </select></label>
-        <button class={button} onClick={props.resetZoom}>{t("inspector.browser.resetZoom")}</button>
+        <button class={button} disabled={props.passive} onClick={props.resetZoom}>{t("inspector.browser.resetZoom")}</button>
         <button class={button} disabled={props.developer.capturing()} onClick={() => void props.developer.attachScreenshot()}>{t(props.developer.capturing() ? "inspector.browser.screenshotAttaching" : "inspector.browser.attachScreenshot")}</button>
       </div>
       <Show when={props.developer.notice()}><p role="status">{props.developer.notice()}</p></Show>

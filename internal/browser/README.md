@@ -1,6 +1,8 @@
 # Browser Service (`internal/browser`)
 
-Package `browser` implements Hoxi's multi-mode Chrome workspace (`window` persistent desktop Chrome window at `~/.hoxi/browser-profile`, `chrome` Chrome Link MV3 extension bridge, and `headless` isolated temporary-profile Chrome) and exposes the `/api/hoxi/browser/*` HTTP/WebSocket API consumed by the frontend Browser inspector and the embedded `hoxi_browser` OpenCode plugin.
+Package `browser` implements Hoxi's multi-mode Chrome workspace (`window` persistent desktop Chrome window at `~/.hoxi/browser-profile`, `chrome` Chrome Link MV3 extension bridge, `background` private persistent headless Chrome, and `headless` isolated temporary-profile Chrome) and exposes the `/api/hoxi/browser/*` HTTP/WebSocket API consumed by the frontend Browser inspector and the embedded `hoxi_browser` OpenCode plugin.
+
+Only the desktop UI may opt in via `{"action":"mode","window":false,"background":true}`. The state returns `mode: "background"` even after an idle close. The existing `{"action":"mode","window":false}` selects Temporary, and `window:true` selects Desktop. Neither action deletes saved login data. Preview scopes are never eligible for persistent background storage.
 
 For full user-facing behavior, mode semantics, and plugin build instructions, see [`../../BROWSER.md`](../../BROWSER.md).
 
@@ -33,5 +35,7 @@ Desktop previews may opt into temporary tab reflow by adding `panelTabID`, `pane
 
 ```sh
 go test -race ./internal/browser
+HOXI_BROWSER_TEST=1 go test -race ./internal/browser -run '^TestBackground' -v -count=1
+node web/scripts/run-browser-test.mjs src/__tests__/background-control.browser.tsx
 HOXI_BROWSER_TEST=1 go test -race ./internal/browser -count=1
 ```

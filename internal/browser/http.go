@@ -33,6 +33,7 @@ type Action struct {
 	TabID             string   `json:"tabID,omitempty"`
 	Manual            *bool    `json:"manual,omitempty"`
 	Window            *bool    `json:"window,omitempty"`
+	Background        *bool    `json:"background,omitempty"`
 	Width             *int     `json:"width,omitempty"`
 	Height            *int     `json:"height,omitempty"`
 	DeviceScaleFactor *float64 `json:"deviceScaleFactor,omitempty"`
@@ -266,12 +267,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "action" && action.Action == "close" {
 		s.remove(key, sc)
-		state := emptyState()
-		if s.defaultModeWindow() {
-			state.Mode = "window"
-		}
-		s.applyStoreMetadata(key.session, key.directory, &state)
-		writeJSON(w, 200, state)
+		writeJSON(w, 200, s.idleState(key))
 		return
 	}
 	if path == "action" && action.Action == "pair" {
@@ -282,18 +278,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, errors.New("Chrome pairing pending; connect the extension or cancel pairing first"))
 		return
 	}
-	if sc.extension != nil {
-		if path == "action" && action.Action == "mode" {
-			sc.extension.close()
-			sc.extension = nil
-			sc.window = *action.Window
-		} else {
-			if path == "action" && action.Action == "control" {
-				sc.manual = *action.Manual
-			}
-			s.serveExtensionAction(w, ctx, sc, path, action)
-			return
+	if sc.extension != nil && !(path == "action" && action.Action == "mode") {
+		if path == "action" && action.Action == "control" {
+			sc.manual = *action.Manual
 		}
+		s.serveExtensionAction(w, ctx, sc, path, action)
+		return
 	}
 	if sc.browser != nil && sc.browser.Err() != nil {
 		sc.resetBrowser()
@@ -302,6 +292,17 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if path == "action" && action.Action == "control" {
 		sc.manual = *action.Manual
 	} else if path == "action" && action.Action == "mode" {
+		background := action.Background != nil && *action.Background
+		if background != sc.background {
+			if err := s.saveBackground(key, background); err != nil {
+				fail(w, 409, err)
+				return
+			}
+		}
+		if sc.extension != nil {
+			sc.extension.close()
+			sc.extension = nil
+		}
 		if *action.Window && !sc.window && callerSession != "" && key.session == callerSession && s.hasUnifiedWindowScope(callerSession, key.directory) {
 			s.remove(key, sc)
 			state := emptyState()
@@ -309,11 +310,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, state)
 			return
 		}
-		if sc.window != *action.Window {
+		if sc.window != *action.Window || sc.background != background {
 			if sc.browser != nil {
 				sc.resetBrowser()
 			}
-			sc.window = *action.Window
+			sc.setMode(*action.Window, background)
 		}
 		sc.pairToken = ""
 	} else if path == "action" && action.Action == "resize" {
@@ -335,8 +336,8 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, errors.New("browser not started; navigate to a URL first"))
 			return
 		}
-		if action.Window != nil && sc.browser == nil {
-			sc.window = *action.Window
+		if action.Window != nil && sc.browser == nil && !sc.background {
+			sc.setMode(*action.Window, false)
 		}
 		wasStopped := sc.browser == nil
 		if err = sc.start(ctx); err != nil {
@@ -356,9 +357,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		state := emptyState()
 		state.Manual = sc.manual
-		if sc.window {
-			state.Mode = "window"
-		}
+		state.Mode = sc.mode()
 		s.applyStoreMetadata(sc.sessionID, sc.directory, &state)
 		if sc.pairToken != "" {
 			resp := map[string]any{"tabs": []Tab{}, "tabID": "", "url": "", "title": "", "manual": sc.manual, "pairing": true}
@@ -436,9 +435,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			if readOnlyProbe {
 				idle := emptyState()
 				idle.Manual = sc.manual
-				if sc.window {
-					idle.Mode = "window"
-				}
+				idle.Mode = sc.mode()
 				s.applyStoreMetadata(sc.sessionID, sc.directory, &idle)
 				writeJSON(w, 200, idle)
 				return
@@ -472,9 +469,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			sc.resetBrowser()
 			fallback := emptyState()
 			fallback.Manual = sc.manual
-			if sc.window {
-				fallback.Mode = "window"
-			}
+			fallback.Mode = sc.mode()
 			s.applyStoreMetadata(sc.sessionID, sc.directory, &fallback)
 			writeJSON(w, 200, fallback)
 			return

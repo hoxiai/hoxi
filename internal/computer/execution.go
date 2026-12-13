@@ -91,14 +91,29 @@ func ParseExecutionMode(raw string) (ExecutionMode, error) {
 }
 
 func (s *Service) SetExecutionMode(scope Scope, mode ExecutionMode) error {
+	return s.SetExecutionModeForApp(scope, "", mode)
+}
+
+func (s *Service) SetExecutionModeForApp(scope Scope, appID string, mode ExecutionMode) error {
 	normalized, err := ParseExecutionMode(string(mode))
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if grant := s.grants[scope]; grant != nil {
-		grant.ExecutionMode = normalized
+	if s.backgroundOnly && normalized != ExecutionModeBackground {
+		s.mu.Unlock()
+		return errBackgroundOnly
+	}
+	grant := s.grants[scope]
+	if grant == nil || appID != "" && grant.App.ID != appID {
+		s.mu.Unlock()
+		return errors.New("app_grant_changed_or_paused")
+	}
+	setModeLocked(grant, normalized)
+	drain := normalized == ExecutionModeBackground && grant.InFlight
+	s.mu.Unlock()
+	if drain {
+		s.drainForeground()
 	}
 	return nil
 }
@@ -202,7 +217,7 @@ func (s *Service) dispatchBackgroundOnly(
 	markUncertain func(),
 ) (string, string, error) {
 	if a.Action == "focus" || a.Action == "drag" || a.Action == "move" {
-		return "", "", errors.New("action_not_supported_in_background_mode")
+		return "", "", errBackgroundActionUnsupported
 	}
 	if isSemanticCandidate(a, element) {
 		if sem, ok := s.backend.(SemanticBackend); ok {
@@ -220,14 +235,14 @@ func (s *Service) dispatchBackgroundOnly(
 	}
 	bg, ok := s.backend.(BackgroundBackend)
 	if !ok {
-		return "", "", errors.New("background_mode_requires_foreground")
+		return "", "", errBackgroundRequiresForeground
 	}
 	err := bg.BackgroundInput(op, target, window, element, a)
 	if err == nil {
 		return DispatchTierBackground, "", nil
 	}
 	if errors.Is(err, ErrBackgroundUnsupported) {
-		return "", "", errors.New("background_mode_requires_foreground")
+		return "", "", errBackgroundRequiresForeground
 	}
 	if !isPreDispatchRefusal(err) {
 		markUncertain()
@@ -298,6 +313,16 @@ func (s *Service) dispatchForeground(
 		if err := s.waitForUserIdle(op, scope, epoch); err != nil {
 			return "", fallbackReason, err
 		}
+	}
+	// Check again after the idle wait, not just when the operation began.
+	s.foregroundMu.Lock()
+	defer s.foregroundMu.Unlock()
+	s.mu.Lock()
+	grant := s.grants[scope]
+	allowed := epoch.matches(grant) && !s.backgroundOnly && grant.ExecutionMode != ExecutionModeBackground
+	s.mu.Unlock()
+	if !allowed || op.Err() != nil {
+		return "", fallbackReason, context.Canceled
 	}
 	markUncertain()
 	err := s.sendInput(op, target, window, a, element)

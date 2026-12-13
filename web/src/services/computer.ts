@@ -12,6 +12,7 @@ export interface ComputerPermissions {
   foregroundOnly: boolean;
   semanticSupported?: boolean;
   backgroundInput?: boolean;
+  backgroundOnly?: boolean;
   appName?: string;
   bundleID?: string;
   appPath?: string;
@@ -28,6 +29,7 @@ export interface ComputerGrant {
   lastAction?: string;
   lastActionAt?: number;
   lastDispatchTier?: ComputerDispatchTier;
+  blockedAction?: string;
   inFlight?: boolean;
   inFlightAction?: string;
   yieldingToUser?: boolean;
@@ -55,7 +57,8 @@ export const computerAPI = {
   revoke: (scope: ComputerScope, signal: AbortSignal) => request<{ grant: null }>("revoke", signal, scope, {}),
   pause: (scope: ComputerScope, paused: boolean, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { paused }),
   setAutoApprove: (scope: ComputerScope, autoApprove: boolean, signal: AbortSignal, appID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { autoApprove, ...(appID ? { appID } : {}) }),
-  setExecutionMode: (scope: ComputerScope, executionMode: ComputerExecutionMode, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { executionMode }),
+  setExecutionMode: (scope: ComputerScope, executionMode: ComputerExecutionMode, signal: AbortSignal, appID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { executionMode, ...(appID ? { appID } : {}) }),
+  setBackgroundOnly: (enabled: boolean, signal: AbortSignal) => request<{ backgroundOnly: boolean }>("background-only", signal, undefined, { enabled }),
   setYieldToUser: (scope: ComputerScope, yieldToUser: boolean, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { yieldToUser }),
   observe: (scope: ComputerScope, windowID: string, signal: AbortSignal, withImage = true) => request<ComputerSnapshot>("action", signal, scope, { action: withImage ? "screenshot" : "state", ...(windowID ? { windowID } : {}) }),
   stop: (signal: AbortSignal) => request<{ stopped: boolean }>("stop", signal, undefined, {}),

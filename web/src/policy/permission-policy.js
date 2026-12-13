@@ -34,6 +34,7 @@ import {
   isSensitiveExternalReadPath,
   sensitiveOutsideOwnSession,
 } from "./external-path-risk.js";
+import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
 
 export {
   READ_PERMISSIONS,
@@ -71,6 +72,7 @@ const DESTRUCTIVE_RE = new RegExp(
     String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?library\/keychains\/`,
     String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.(?:netrc|npmrc|pypirc|git-credentials|credentials\.json|claude\.json)(?:$|[\s;&|)'"*?])`,
     String.raw`\.claude\/\.credentials\.json`,
+    BACKGROUND_CONTROL_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
     String.raw`\.docker\/config\.json`,
     // .env / .env.* / .envrc and private key files

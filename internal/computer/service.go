@@ -33,6 +33,7 @@ type Permissions struct {
 	ForegroundOnly    bool   `json:"foregroundOnly"`
 	SemanticSupported bool   `json:"semanticSupported,omitempty"`
 	BackgroundInput   bool   `json:"backgroundInput,omitempty"`
+	BackgroundOnly    bool   `json:"backgroundOnly"`
 	AppName           string `json:"appName,omitempty"`
 	BundleID          string `json:"bundleID,omitempty"`
 	AppPath           string `json:"appPath,omitempty"`
@@ -110,6 +111,7 @@ type Grant struct {
 	LastAction       string        `json:"lastAction,omitempty"`
 	LastActionAt     int64         `json:"lastActionAt,omitempty"`
 	LastDispatchTier string        `json:"lastDispatchTier,omitempty"`
+	BlockedAction    string        `json:"blockedAction,omitempty"`
 	InFlight         bool          `json:"inFlight,omitempty"`
 	InFlightAction   string        `json:"inFlightAction,omitempty"`
 	YieldingToUser   bool          `json:"yieldingToUser,omitempty"`
@@ -144,6 +146,9 @@ type sessionGrant struct {
 }
 type Service struct {
 	mu                        sync.Mutex
+	settingsMu                sync.Mutex
+	foregroundMu              sync.Mutex // native foreground call barrier, never acquired under mu
+	backgroundOnly            bool
 	operation                 chan struct{}
 	backend                   Backend
 	grants                    map[Scope]*sessionGrant
@@ -159,6 +164,7 @@ type Service struct {
 
 func New() *Service {
 	s := newService(nativeBackend{})
+	s.backgroundOnly = loadBackgroundOnly()
 	s.postInputDelay = 120 * time.Millisecond
 	s.stepDelay = 60 * time.Millisecond
 	return s
@@ -191,7 +197,11 @@ func opaqueID() string {
 	return hex.EncodeToString(raw[:])
 }
 func (s *Service) Permissions(ctx context.Context, prompt string) (Permissions, error) {
-	return s.backend.Permissions(ctx, prompt)
+	permissions, err := s.backend.Permissions(ctx, prompt)
+	s.mu.Lock()
+	permissions.BackgroundOnly = s.backgroundOnly
+	s.mu.Unlock()
+	return permissions, err
 }
 func (s *Service) Apps(ctx context.Context) ([]App, error) {
 	apps, err := s.backend.Apps(ctx)
@@ -219,16 +229,26 @@ func (s *Service) AuthorizationVersion() uint64 {
 	return s.generation
 }
 func (s *Service) Authorize(ctx context.Context, scope Scope, appID string) (*Grant, error) {
-	return s.authorize(ctx, scope, appID, nil, false)
+	return s.authorize(ctx, scope, appID, nil, GrantOptions{})
 }
 
 // AuthorizeConfirmed atomically rejects confirmations superseded by a stop,
 // revoke, pause or another grant, including while native permission checks ran.
 func (s *Service) AuthorizeConfirmed(ctx context.Context, scope Scope, appID string, version uint64) (*Grant, error) {
-	return s.authorize(ctx, scope, appID, &version, false)
+	return s.authorize(ctx, scope, appID, &version, GrantOptions{})
 }
 func (s *Service) AuthorizeConfirmedWithAutoApprove(ctx context.Context, scope Scope, appID string, version uint64, autoApprove bool) (*Grant, error) {
-	return s.authorize(ctx, scope, appID, &version, autoApprove)
+	return s.authorize(ctx, scope, appID, &version, GrantOptions{AutoApprove: autoApprove})
+}
+
+type GrantOptions struct {
+	AutoApprove bool
+	Mode        ExecutionMode
+	YieldToUser *bool
+}
+
+func (s *Service) AuthorizeWithOptions(ctx context.Context, scope Scope, appID string, version uint64, opts GrantOptions) (*Grant, error) {
+	return s.authorize(ctx, scope, appID, &version, opts)
 }
 func (s *Service) ResolveApp(ctx context.Context, query string) (*App, error) {
 	q := strings.TrimSpace(query)
@@ -268,7 +288,7 @@ func (s *Service) ResolveApp(ctx context.Context, query string) (*App, error) {
 	}
 	return nil, errors.New("target_app_not_allowed")
 }
-func (s *Service) authorize(ctx context.Context, scope Scope, appID string, version *uint64, autoApprove bool) (*Grant, error) {
+func (s *Service) authorize(ctx context.Context, scope Scope, appID string, version *uint64, opts GrantOptions) (*Grant, error) {
 	target, err := s.ResolveApp(ctx, appID)
 	if err != nil {
 		return nil, err
@@ -301,6 +321,10 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 			return nil, errors.New("app_owned_by_another_session")
 		}
 	}
+	mode, err := s.initialModeLocked(scope, opts.Mode)
+	if err != nil {
+		return nil, err
+	}
 	if previous := s.grants[scope]; previous != nil {
 		signalGrantStateLocked(previous, false)
 		if previous.cancel != nil {
@@ -313,9 +337,9 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 			App:           *target,
 			Scope:         scope,
 			Active:        true,
-			AutoApprove:   autoApprove,
-			ExecutionMode: ExecutionModeAuto,
-			YieldToUser:   true,
+			AutoApprove:   opts.AutoApprove,
+			ExecutionMode: mode,
+			YieldToUser:   opts.YieldToUser == nil || *opts.YieldToUser,
 		},
 		generation:   s.generation,
 		observations: make(map[string]observation),
@@ -722,10 +746,18 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 	}
 	tier, fallbackReason, err := s.dispatchAction(op, scope, epoch, target, window, a, element, mode, yieldToUser, markUncertain)
 	if err != nil {
+		if errors.Is(err, errBackgroundRequiresForeground) || errors.Is(err, errBackgroundActionUnsupported) {
+			s.mu.Lock()
+			if epoch.matches(s.grants[scope]) && grant.ExecutionMode == ExecutionModeBackground {
+				grant.BlockedAction = a.Action
+			}
+			s.mu.Unlock()
+		}
 		return err
 	}
 	s.mu.Lock()
 	if epoch.matches(s.grants[scope]) {
+		grant.BlockedAction = ""
 		grant.LastAction = a.Action
 		grant.LastActionAt = s.now().UnixMilli()
 		grant.LastDispatchTier = tier

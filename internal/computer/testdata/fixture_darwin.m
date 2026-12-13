@@ -5,15 +5,22 @@
 @property(nonatomic, strong) NSTextField *field;
 @property(nonatomic, copy) NSString *output;
 @property(nonatomic) NSInteger clicks;
+@property(nonatomic) BOOL background;
+@property(nonatomic) BOOL activated;
 @end
 
 @implementation ComputerFixture
 - (void)save {
-    NSDictionary *state = @{ @"clicks": @(self.clicks), @"text": self.field.stringValue };
+    NSDictionary *state = @{ @"clicks": @(self.clicks), @"text": self.field.stringValue,
+                             @"activated": @(self.activated || NSApp.isActive) };
     NSData *data = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
     [data writeToFile:self.output atomically:YES];
 }
 - (void)clicked:(id)sender { self.clicks++; [self save]; }
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    self.activated = YES;
+    if (self.field) [self save];
+}
 - (void)controlTextDidChange:(NSNotification *)notification { [self save]; }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     // AppKit routes Command+A through the standard Edit-menu responder action.
@@ -42,8 +49,12 @@
     button.action = @selector(clicked:);
     [self.window.contentView addSubview:button];
     [self.window center];
-    [self.window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    if (self.background) {
+        [self.window orderBack:nil];
+    } else {
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
     [self save];
     NSString *stop = [self.output stringByAppendingString:@".stop"];
     NSString *stopped = [self.output stringByAppendingString:@".stopped"];
@@ -60,10 +71,11 @@
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2) return 1;
+        if (argc != 2 && argc != 3) return 1;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         ComputerFixture *fixture = [ComputerFixture new];
+        fixture.background = argc == 3;
         fixture.output = [NSString stringWithUTF8String:argv[1]];
         NSApp.delegate = fixture;
         [NSApp run];

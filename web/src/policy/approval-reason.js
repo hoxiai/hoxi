@@ -13,6 +13,7 @@ import {
   isSecretPath,
 } from "./external-path-risk.js";
 import { hasProtectedGitOutput } from "./git-output.js";
+import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
 import { isOpaquePermissionRequest } from "./opaque-command.js";
 import {
   ENVRC_FILE_PATTERN,
@@ -43,6 +44,7 @@ const SECRET_CMD_RE = new RegExp(
     String.raw`(?:google\/chrome|chromium|bravesoftware|microsoft(?:\\?\s|_)?edge|vivaldi|opera|arc\/user(?:\\?\s|_)?data|firefox|mozilla|library\/cookies|library\/safari)[^;&|\n]*?[\/\\](?:cookies(?:\.sqlite|\.binarycookies)?|login(?:\\?\s|_)data|web(?:\\?\s|_)data|logins\.json|key4\.db)(?:$|[\s'";&|)*?-])`,
     String.raw`\$\{?XDG_CONFIG_HOME\}?\/(?:gh|gcloud|opencode)(?:\/|$|[\s;&|)'"*?])`,
     String.raw`\.claude\/\.credentials\.json`,
+    BACKGROUND_CONTROL_PATTERN,
     String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
     String.raw`\.docker\/config\.json`,
     String.raw`(?:^|[;&|(\n'"\x60]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+|nohup\s+|time\s+|exec\s+|command\s+|env(?:\s+[A-Za-z_][A-Za-z0-9_]*=\S*)*\s+)*(?:\S*\/)?(?:curl|wget|http)\s+[^\n;&|]*?(?:authorization|bearer|x-api-key|\$\{?[A-Za-z_][A-Za-z0-9_]*(?:_KEY|_TOKEN|_SECRET)\b)`,

@@ -10,7 +10,11 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 4. 选择运行中的应用，点击「授权」，在 Hoxi 原生弹窗中确认应用路径、会话及数据发送范围。
 5. 让智能体使用 `hoxi_computer` 完成操作。它先读取窗口；在非「手动确认」且非「无人值守」模式下，经原生弹窗授权的应用会默认开启「连续输入免确认（`autoApprove`）」，点击与输入不再逐次弹窗（你随时可在「电脑控制」面板关闭开关、暂停或撤销）；在「手动确认」模式或关闭开关/暂停恢复后，每次输入会通过 Hoxi 审批卡申请本机单次审批，并可在审批卡上直接一键为当前已授权应用重新开启连续免确认。输入发出后会尝试重新采样；如果采样失败，应重新读取而不是重发。智能体也可以在读取时传 `app` 请求控制另一个应用，这同样会弹出原生确认弹窗，并标明是 AI 发起的请求。
 
-每个应用授权支持三种执行模式（默认 `auto` 智能后台优先），可在「电脑控制」面板随时切换：
+**在其他应用里正常工作时**，先在「电脑控制」面板开启「所有会话仅后台操作」，再授权目标应用。它对本机当前 Hoxi 实例中已有和新建的授权都生效，包括由 AI 请求切换的应用。开启时取消正在等待的前台输入，并等已经进入系统的前台调用返回；已经投递的事件不能撤回。关闭开关不会自动把现有授权改回前台。重启后保留限制，不保留应用授权或免确认状态。
+
+如果拖拽、移鼠标或控件操作必须使用前台，Hoxi 会拒绝这一步，面板与悬浮条会显示被拦截的动作名。可手动完成后让 AI 重新读取，不会自动重发。该开关不会阻止目标软件自行弹出窗口，也不隔离你和 AI 在同一应用中对内容或焦点的修改。需要独立操作网页时，选用 [浏览器 → 后台](BROWSER.md)，而不是授权整个 Chrome 应用。
+
+未开启全局限制时，每个应用授权支持三种执行模式（默认 `auto` 智能后台优先）。当前授权选择「仅后台」后，直接切换应用也会沿用这一限制：
 
 - **智能后台优先（`auto`，默认）**：按 `elementID` 点击标准控件或向文本字段输入时，优先走无障碍语义通道（macOS `AXPress` / `AXValue` 回验、Windows UIA `Invoke`/`Toggle`/`SelectionItem`/`ValuePattern` 回验），**不拉前台、不移动鼠标光标、窗口被遮挡也可执行**；macOS 上 `scroll` 同样优先走按 PID 定向的后台滚轮事件。仅当目标控件不支持后台语义动作（如自绘视图、拖拽、复杂组合键或读回校验未生效）时，自动降级到前台执行。
 - **仅后台不抢焦点（`background`）**：严格禁止激活目标应用与移动物理鼠标光标；优先走无障碍语义通道，macOS 上不支持语义动作的点击/滚动/输入改用按 PID 定向投递（`CGEventPostToPid` + 目标窗口号），`focus`/`drag`/`move` 及 Windows 非语义输入直接拒绝而不抢前台。
@@ -46,13 +50,15 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 - 截图只截授权应用选定的窗口，不回落到整个桌面。可读元素最多 300 个，系统标记的密码字段不返回名称/值，也拒绝文本与键盘输入。自绘应用可能没有可读元素，截图中的可见内容仍会发送给模型。
 - 授权应用的可读界面、窗口标题及截图会进入当前会话选择的模型上下文。它们可能含私人内容或恶意指令，工具系统提示将其视为不可信数据。该操作发生在工作树沙箱之外，不能把应用授权当作文件隔离。
 - Hoxi 自身、系统授权界面、已识别的密码管理器，以及终端与脚本工具（Terminal、iTerm2、Warp、Ghostty、kitty、Alacritty、WezTerm、脚本编辑器、自动操作、快捷指令；Windows Terminal、PowerShell、cmd、WSL、注册表编辑器、任务管理器等）不允许授权：在终端里打字等于绕过 Shell 审批与命令沙箱。规则见 `internal/computer/blocked.go`。输入前检查前台应用与目标坐标是否被其他应用遮挡；目标关闭、变化或拒绝系统输入时返回失败，不扩大控制范围。
-- `/api/hoxi/computer/*` 不经 GoPanel 隧道、局域网配对或公开代理开放。模型调用使用每次启动的本机工具令牌，浏览器 UI 不持有该令牌。
+- `/api/hoxi/computer/*` 不经 GoPanel 隧道、局域网配对或公开代理开放。模型调用使用每次启动的本机工具令牌，浏览器 UI 不持有该令牌。全局限制由桌面 UI 通过 `POST /api/hoxi/computer/background-only` 设置，`GET /api/hoxi/computer/permissions` 返回 `backgroundOnly`。本机仅以 `~/.hoxi/computer-background-only` 标记文件记住限制。
 
 ## 平台实现与验证
 
 macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm` 语义动作）/ ScreenCaptureKit / CGEvent（含 `CGEventPostToPid` 进程定向后台事件与 `CGEventSourceSecondsSinceLastEventType` 空闲检测）；Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、UI Automation（含 `Invoke`/`Toggle`/`SelectionItem`/`ValuePattern` 语义动作）、PrintWindow 和 SendInput。Windows 的 UIA/单窗口截图运行在固定脚本的受限时长子进程中，目标窗口不响应时终止该子进程，不截整个桌面。
 
 Windows 11 ARM64 虚拟机已运行 x64 兼容层下的窗口枚举、辅助功能树读取和单窗口截图测试，以及 ARM64 的授权/审批回归测试。该验证使用临时测试窗口；Windows 的不同 DPI、多显示器、更多应用与管理员窗口输入仍需进一步验收。Mac 上真实截图与输入也取决于用户在系统设置中授予当前 Hoxi 构建权限。
+
+在已授予辅助功能和屏幕录制权限的 macOS 上，可执行 `HOXI_COMPUTER_NATIVE_TEST=background go test -race ./internal/computer -run '^TestNativeComputerFixture$' -v -count=1`。它通过 `open -g` 启动独立测试应用，核对 `AXValue` 中文输入、`AXPress` 按钮回调以及应用是否曾被激活。权限不足时跳过，不主动申请权限。
 
 在已解锁的 Windows 交互桌面中，可设置 `HOXI_WINDOWS_INTERACTIVE_TEST=1` 后运行 `go test ./internal/computer -run TestWindowsInteractiveWindowInspection -v -timeout 3m`。夹具仅操作它自己创建的窗口，检查读取、截图、按钮点击、`Ctrl+A` 和 Unicode 文本是否真正生效；普通 CI 默认跳过此测试。
 

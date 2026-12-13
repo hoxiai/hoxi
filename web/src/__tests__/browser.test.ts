@@ -4,6 +4,7 @@ import {
   browserLoadPhase,
   displayBrowserAddress,
   formatBrowserError,
+  isPassiveBrowserPreview,
   normalizeBrowserAddress,
   requiresBrowserTakeover,
   resolveBrowserInspectorSessionID,
@@ -16,6 +17,23 @@ import { setWorkspace, workspace } from "../store/workspace-state";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
 
 describe("Browser inspector", () => {
+  it("keeps saved background previews passive until explicit takeover", async () => {
+    const state = { mode: "background" as const, tabs: [], manual: false, title: "", tabID: "", url: "" };
+    const original = globalThis.fetch;
+    const scope = { sessionID: "ses_bg", directory: "/work" };
+    try {
+      globalThis.fetch = async (url, init) => {
+        assertEqual(String(url), browserURL("action", scope));
+        assertDeepEqual(JSON.parse(String(init?.body)), { action: "mode", window: false, background: true });
+        return Response.json(state);
+      };
+      const result = await browserAPI.action(scope, { action: "mode", window: false, background: true }, new AbortController().signal);
+      assertEqual(isPassiveBrowserPreview(result), true);
+      assertEqual(isPassiveBrowserPreview({ ...result, manual: true }), false);
+      assertEqual(isPassiveBrowserPreview({ ...result, mode: "headless" }), false);
+      assertEqual(formatBrowserError(new Error("background browser profile in use")), t("inspector.browser.errorBackgroundBusy"));
+    } finally { globalThis.fetch = original; }
+  });
   it("distinguishes startup, slow navigation, page failure, and preview connection", () => {
     const state = { url: "https://example.com", title: "", tabID: "one", tabs: [{ id: "one", title: "", url: "" }], manual: false };
     assertEqual(browserLoadPhase(null, false, "connecting", "", 20000), "idle");

@@ -52,6 +52,9 @@ func validateAction(a Action, agent bool) error {
 	if a.Window != nil && (agent || (a.Action != "mode" && a.Action != "navigate" && a.Action != "tab_new")) {
 		return errors.New("window is only valid for UI mode, navigate or tab_new")
 	}
+	if a.Background != nil && (agent || a.Action != "mode" || a.Window == nil || *a.Window) {
+		return errors.New("background is only valid for UI headless mode")
+	}
 	if a.Action != "pointer" && (a.Phase != "" || a.Button != "" || a.ClickCount != 0 || a.Modifiers != 0) {
 		return errors.New("phase, button, clickCount and modifiers are only valid for pointer")
 	}
@@ -179,9 +182,7 @@ func (sc *scope) state(ctx context.Context) (State, error) {
 	}
 	state := emptyState()
 	state.Manual = sc.manual
-	if sc.window {
-		state.Mode = "window"
-	}
+	state.Mode = sc.mode()
 	state.StoreID = sc.env.StoreID
 	if sc.env.RedactedProxy != "" {
 		state.StoreProxy = sc.env.RedactedProxy

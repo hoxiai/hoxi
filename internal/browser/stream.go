@@ -243,7 +243,7 @@ func (s *Service) serveStream(w http.ResponseWriter, r *http.Request) {
 	}
 	sc.stopStream()
 	err = sc.withTab(setup)
-	if err == nil && !sc.window {
+	if err == nil && !sc.window && !sc.background {
 		// Chrome sizes screencast frames from the browser view, which can still be
 		// the headless window's content area rather than the emulated viewport
 		// (always so right after launch). Only a real metrics change re-derives it,
