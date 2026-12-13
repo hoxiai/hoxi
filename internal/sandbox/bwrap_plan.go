@@ -128,6 +128,11 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		}
 	}
 
+	// Hide even future siblings. The ordinary AllowWrite bind below exposes
+	// only the selected leaf, before applying nested credential masks.
+	if view := profile.partition; view != nil {
+		args = append(args, "--tmpfs", view.root, "--dir", view.leaf, "--remount-ro", view.root)
+	}
 	// Mount AllowWrite shallowest-first; paths strictly inside a WriteRestriction
 	// root are mounted in the restriction step below so they are not bound twice.
 	boundRW := make(map[string]bool)

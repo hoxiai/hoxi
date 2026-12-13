@@ -55,10 +55,27 @@ func TestUnconfinedCommandCancellationDiscardsLateAnswer(t *testing.T) {
 	cancel()
 	select {
 	case ok := <-result:
-		if ok || g.ConfirmUnconfinedCommand(t.Context(), "other", dir, []string{dir}) {
+		g.SetHostNetworkConfirmation(func(context.Context, string) (bool, error) { return true, nil })
+		if ok || g.ConfirmUnconfinedCommand(t.Context(), "other", dir, []string{dir}) || g.ConfirmHostNetwork(t.Context(), "other", dir, []string{dir}) {
 			t.Fatal("canceled or stacked request was accepted")
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancellation blocked on modal dialog")
+	}
+}
+
+func TestHostNetworkConfirmationIsDistinct(t *testing.T) {
+	g := &Gateway{}
+	dir := t.TempDir()
+	argv := []string{filepath.Join(dir, "service")}
+	allow := func(context.Context, string) (bool, error) { return true, nil }
+	g.SetUnconfinedCommandConfirmation(allow)
+	if g.ConfirmHostNetwork(t.Context(), "network", dir, argv) {
+		t.Fatal("reused unconfined approval")
+	}
+	g.SetUnconfinedCommandConfirmation(nil)
+	g.SetHostNetworkConfirmation(allow)
+	if !g.ConfirmHostNetwork(t.Context(), "network", dir, argv) || g.ConfirmUnconfinedCommand(t.Context(), "run", dir, argv) {
+		t.Fatal("incorrect confirmation boundary")
 	}
 }

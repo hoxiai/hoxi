@@ -30,6 +30,7 @@ type securityGateState struct {
 	confirmFileAccess    func(context.Context, FileAccessConfirmation) (bool, error)
 	fileAccessConfirming atomic.Bool
 	confirmUnconfined    func(context.Context, string) (bool, error)
+	confirmHostNetwork   func(context.Context, string) (bool, error)
 	unconfinedConfirming atomic.Bool
 }
 

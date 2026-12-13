@@ -332,6 +332,21 @@ func ProfileText(profile Profile) (string, error) {
 	if execRule != "" {
 		sections = append(sections, execRule)
 	}
+	if view := profile.partition; view != nil {
+		sections = append(sections, "(deny network-bind)\n(deny network-inbound)")
+		if view.listenPort != 0 {
+			sections = append(sections, fmt.Sprintf(`(allow network-bind network-inbound (local tcp "localhost:%d"))`, view.listenPort))
+		}
+		root, err := pathFilter(PathRule{Path: view.root, Kind: PathSubtree})
+		if err != nil {
+			return "", err
+		}
+		leaf, err := pathFilter(PathRule{Path: view.leaf, Kind: PathSubtree})
+		if err != nil {
+			return "", err
+		}
+		sections = append(sections, "(deny file-read* (require-all "+root+" (require-not "+leaf+")))")
+	}
 	return strings.Join(sections, "\n"), nil
 }
 

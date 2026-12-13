@@ -82,6 +82,7 @@ type NetworkProfile struct {
 type Profile struct {
 	Filesystem FilesystemProfile
 	Network    NetworkProfile
+	partition  *partitionView
 }
 
 func NormalizeNetworkMode(mode string) (NetworkMode, error) {

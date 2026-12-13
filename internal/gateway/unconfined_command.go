@@ -19,6 +19,22 @@ func (g *Gateway) SetUnconfinedCommandConfirmation(fn func(context.Context, stri
 // ConfirmUnconfinedCommand asks once for one direct invocation when an
 // extension cannot use an OS sandbox. Never use it to bypass a failed launch.
 func (g *Gateway) ConfirmUnconfinedCommand(ctx context.Context, label, dir string, argv []string) bool {
+	return g.confirmDirectCommand(ctx, label, dir, argv, false)
+}
+
+// SetHostNetworkConfirmation uses a distinct native warning: filesystem
+// isolation stays enabled, but the backend cannot enforce destination scope.
+func (g *Gateway) SetHostNetworkConfirmation(fn func(context.Context, string) (bool, error)) {
+	g.originMu.Lock()
+	g.confirmHostNetwork = fn
+	g.originMu.Unlock()
+}
+
+func (g *Gateway) ConfirmHostNetwork(ctx context.Context, label, dir string, argv []string) bool {
+	return g.confirmDirectCommand(ctx, label, dir, argv, true)
+}
+
+func (g *Gateway) confirmDirectCommand(ctx context.Context, label, dir string, argv []string, networkOnly bool) bool {
 	if ctx.Err() != nil || strings.TrimSpace(label) == "" || !filepath.IsAbs(dir) || len(argv) == 0 || !filepath.IsAbs(argv[0]) {
 		return false
 	}
@@ -30,6 +46,9 @@ func (g *Gateway) ConfirmUnconfinedCommand(ctx context.Context, label, dir strin
 	}
 	g.originMu.RLock()
 	confirm := g.confirmUnconfined
+	if networkOnly {
+		confirm = g.confirmHostNetwork
+	}
 	g.originMu.RUnlock()
 	if confirm == nil || !g.unconfinedConfirming.CompareAndSwap(false, true) {
 		return false

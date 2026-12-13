@@ -387,6 +387,7 @@ func cloneProfile(p Profile) Profile {
 		}
 	}
 	return Profile{
+		partition: p.partition,
 		Filesystem: FilesystemProfile{
 			AllowWrite:         append([]PathRule(nil), p.Filesystem.AllowWrite...),
 			DenyWrite:          append([]PathRule(nil), p.Filesystem.DenyWrite...),
