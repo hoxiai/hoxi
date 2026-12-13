@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
@@ -91,5 +92,41 @@ func TestVideoReadVersusGenerationRoutes(t *testing.T) {
 	var httpErr *llm.StreamHTTPError
 	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTemporaryRedirect || requests.Load() != 1 {
 		t.Fatalf("redirect should stop after one request: %v", err)
+	}
+}
+
+func TestVideoReadModelsCoversImportedAndAuthProviders(t *testing.T) {
+	home, ws := setupIsolatedEnv(t)
+	const astra = "gpt-6.3-astra"
+	// Case 1: hoxiMap has openai without gpt-6.3-astra, while importedMap defines it.
+	if err := os.MkdirAll(filepath.Join(ws, ".hoxi"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	hoxiCfg := `{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1","apiKey":"test"},"models":{"gpt-5":{}}}}}`
+	if err := os.WriteFile(filepath.Join(ws, ".hoxi", "models.json"), []byte(hoxiCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(0, "", ws, nil)
+	imported := map[string]any{
+		"openai": map[string]any{"models": map[string]any{astra: map[string]any{}}},
+	}
+	if got := s.videoReadModels(s.loadHoxiProvidersMap(), imported); got["openai"] != astra {
+		t.Fatalf("hoxiMap entry without astra shadowed importedMap: %v", got)
+	}
+
+	// Case 2: openai is connected only via auth.json (not in hoxiMap/importedMap).
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+	if err := os.WriteFile(filepath.Join(ws, ".hoxi", "models.json"), []byte(`{"provider":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	authPath := hoxipaths.EngineAuthPath()
+	if err := os.MkdirAll(filepath.Dir(authPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authPath, []byte(`{"openai":{"type":"api","key":"sk-test"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.videoReadModels(map[string]any{}); got["openai"] != astra {
+		t.Fatalf("auth.json-connected openai missing from videoReadModels: %v", got)
 	}
 }

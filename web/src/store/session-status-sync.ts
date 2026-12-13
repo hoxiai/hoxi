@@ -232,35 +232,39 @@ export async function syncSessionStatuses(directory?: string): Promise<void> {
         for (const [sid, status] of Object.entries(remoteStatuses)) {
           if (isSessionDeleted(sid)) continue;
           // A directory poll may have started before the last progress event.
-          // Only SSE updates managed compaction once the stream is established.
+          // Only SSE updates managed compaction once the stream is established,
+          // while still letting non-busy states transition to busy.
           const streamManaged = managedSnapshotSeen && isManagedSession(sid);
-          if (streamManaged && status?.type === "busy" && status.compactionRequest) continue;
+          const effectiveStatus =
+            streamManaged && status?.type === "busy" && status.compactionRequest
+              ? { type: "busy" as const, ...(status.stalledSince ? { stalledSince: status.stalledSince } : {}) }
+              : status;
           if (
-            status?.type === "idle" &&
+            effectiveStatus?.type === "idle" &&
             now - lastPromptDispatchedAt(sid) <= 3500
           ) {
             continue;
           }
-          if (status?.type === "retry" && handleSessionRetryStatus(sid, status)) {
+          if (effectiveStatus?.type === "retry" && handleSessionRetryStatus(sid, effectiveStatus)) {
             continue;
           }
           const prevStatus = state.statusBySession[sid];
           const prev = prevStatus?.type;
           const prevMsg = prevStatus?.type === "retry" ? prevStatus.message : undefined;
-          const nextMsg = status?.type === "retry" ? status.message : undefined;
-          const progressChanged = !streamManaged && prevStatus?.type === "busy" && status?.type === "busy" &&
-            prevStatus.compactionRequest !== status.compactionRequest;
-          if (prev !== status?.type || prevMsg !== nextMsg || progressChanged) {
-            state.statusBySession[sid] = status;
+          const nextMsg = effectiveStatus?.type === "retry" ? effectiveStatus.message : undefined;
+          const progressChanged = !streamManaged && prevStatus?.type === "busy" && effectiveStatus?.type === "busy" &&
+            prevStatus.compactionRequest !== effectiveStatus.compactionRequest;
+          if (prev !== effectiveStatus?.type || prevMsg !== nextMsg || progressChanged) {
+            state.statusBySession[sid] = effectiveStatus;
           }
           // Live `session.stall` events clear the flag; a snapshot only
           // restores it (e.g. after reconnecting) or drops it once idle.
-          if (status?.type !== "busy") state.stalledSinceBySession[sid] = 0;
-          else if (status.stalledSince) state.stalledSinceBySession[sid] = status.stalledSince;
-          if (status?.type === "idle") {
+          if (effectiveStatus?.type !== "busy") state.stalledSinceBySession[sid] = 0;
+          else if (effectiveStatus.stalledSince) state.stalledSinceBySession[sid] = effectiveStatus.stalledSince;
+          if (effectiveStatus?.type === "idle") {
             delete state.pendingSteerBySession[sid];
           }
-          if ((prev === "busy" || prev === "retry") && status?.type === "idle") {
+          if ((prev === "busy" || prev === "retry") && effectiveStatus?.type === "idle") {
             newlyIdleSessions.push(sid);
           }
         }

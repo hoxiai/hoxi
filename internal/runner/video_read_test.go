@@ -96,6 +96,34 @@ func TestClientVideoSnapshotsAreScopedAndNeverReplayedInline(t *testing.T) {
 			t.Fatal("unsupported endpoint: " + base)
 		}
 	}
+	stream.base = "https://api.openai.com/v1"
+	rec.ID = "ses_clip"
+	// Oversized raw data:video/ URLs must never persist raw base64 blobs into stored history.
+	oversized := MessagePart{
+		Type: "file", Filename: "huge.mp4", Mime: "video/mp4",
+		URL: "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(make([]byte, maxStagedNativeInlineBytes+1)),
+	}
+	storedOversized, liveOversized := prepare(oversized)
+	for _, p := range storedOversized {
+		if strings.HasPrefix(p.URL, "data:") {
+			t.Fatal("oversized raw data:video/ blob persisted in stored history")
+		}
+	}
+	if len(liveOversized) != 1 || !strings.Contains(liveOversized[0].Text, "20 MiB") {
+		t.Fatalf("expected 20 MiB limit notice, got %+v", liveOversized)
+	}
+	// A raw data:video/ clip between 15 MiB and 20 MiB must snapshot into attachments instead of storing inline base64.
+	midClip := MessagePart{
+		Type: "file", Filename: "medium.mp4", Mime: "video/mp4",
+		URL: "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(make([]byte, attachment.MaxAttachmentBytes+1024)),
+	}
+	storedMid, liveMid := prepare(midClip)
+	if len(storedMid) != 2 || attachment.ResolveRefID(storedMid[1].URL) == "" || strings.HasPrefix(storedMid[1].URL, "data:") {
+		t.Fatalf("expected 15-20 MiB data:video/ clip to snapshot cleanly, got %+v", storedMid)
+	}
+	if len(liveMid) != 2 || liveMid[1].Type != "client_video" {
+		t.Fatalf("expected client_video block for 15-20 MiB data:video/, got %+v", liveMid)
+	}
 }
 
 func TestClientVideoApprovalIsOneShot(t *testing.T) {
@@ -137,8 +165,27 @@ func TestClientVideoApprovalIsOneShot(t *testing.T) {
 			t.Fatalf("reply %s: %v", reply, err)
 		}
 	}
+	// Even if a caller omits ForceAsk, video_read must still require desktop one-shot confirmation.
+	noForceReq := req
+	noForceReq.ForceAsk = false
+	noForceReq.CallID = "call_no_force"
+	noForceReq.Input = json.RawMessage(`{"videoID":"clip_no_force","action":"video_read_call","destination":"https://api.openai.com/v1/responses"}`)
+	noForceResult := make(chan error, 1)
+	go func() { noForceResult <- hook(context.Background(), noForceReq) }()
+	askedNoForce := waitForEvent(t, events, "permission.asked").Properties
+	if askedNoForce["permission"] != "video_read" || askedNoForce["metadata"].(map[string]any)["desktopOnly"] != true {
+		t.Fatalf("video_read without ForceAsk bypassed desktop one-shot gate: %+v", askedNoForce)
+	}
+	replyTestPermission(t, s, firstString(askedNoForce["id"]), "reject", "")
+	if err := <-noForceResult; err == nil {
+		t.Fatal("rejected video_read without ForceAsk unexpectedly succeeded")
+	}
+
 	setTestApprovalPolicy(t, s, ApprovalPolicy{Mode: ApprovalModeUnattended})
 	if err := hook(t.Context(), req); err == nil {
 		t.Fatal("unattended video read must fail closed")
+	}
+	if err := hook(t.Context(), noForceReq); err == nil {
+		t.Fatal("unattended video read without ForceAsk must fail closed")
 	}
 }

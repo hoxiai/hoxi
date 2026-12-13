@@ -46,22 +46,36 @@ func (s *Service) usableVideoProvider(pid string) bool {
 func (s *Service) videoReadModels(configs ...map[string]any) map[string]string {
 	const model = "gpt-6.3-astra"
 	result := make(map[string]string)
-	seen := make(map[string]bool)
+	checked := make(map[string]bool)
+	check := func(pid string) {
+		if checked[pid] {
+			return
+		}
+		checked[pid] = true
+		target := s.ResolveStreamTarget(pid, model)
+		if target.ProviderID == pid && llm.SupportsClientVideoRead(target) {
+			result[pid] = model
+		}
+	}
 	for _, providers := range configs {
 		for pid, entry := range providers {
-			if seen[pid] {
+			if checked[pid] {
 				continue
 			}
-			seen[pid] = true
 			cfg, _ := entry.(map[string]any)
 			models, _ := cfg["models"].(map[string]any)
 			if _, ok := models[model]; !ok {
+				if len(models) == 0 && s.localMediaProviderURL(pid) != "" {
+					check(pid)
+				}
 				continue
 			}
-			target := s.ResolveStreamTarget(pid, model)
-			if target.ProviderID == pid && llm.SupportsClientVideoRead(target) {
-				result[pid] = model
-			}
+			check(pid)
+		}
+	}
+	for pid, ok := range s.unrevokedAuthProviderIDs() {
+		if ok {
+			check(pid)
 		}
 	}
 	return result

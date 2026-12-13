@@ -22,12 +22,15 @@ export default function BrowserPreview(props: Props) {
   let image!: HTMLImageElement;
   let captured: number | null = null;
   let hostContextPress = false;
+  let userScrolled = false;
+  let lastProgrammaticLeft = 0;
+  let lastProgrammaticTop = 0;
   const pointer = new BrowserPointerTracker();
 
   // Size the image itself, not an object-fit box: getBoundingClientRect must
   // always describe the entire page, including portions panned out of view.
   function previewWidth() {
-    const atHeight = `${100 * props.width / props.height}cqh`;
+    const atHeight = props.height > 0 ? `${100 * props.width / props.height}cqh` : "100%";
     switch (props.scale) {
       case "fill": return `max(100%, ${atHeight})`;
       case "contain": return `min(100%, ${atHeight})`;
@@ -37,10 +40,24 @@ export default function BrowserPreview(props: Props) {
   }
 
   function positionPreview() {
+    if (!scroller) return;
     // Center wide desktop pages, keep their top visible, and leave both
-    // edges reachable. Ordinary frame updates must not undo a user's pan.
-    scroller.scrollLeft = props.scale === "fill" ? (scroller.scrollWidth - scroller.clientWidth) / 2 : 0;
+    // edges reachable. Ordinary frame updates or panel-height changes must
+    // not undo a user's manual pan or scroll position.
+    const nextLeft = props.scale === "fill" ? (scroller.scrollWidth - scroller.clientWidth) / 2 : 0;
+    scroller.scrollLeft = nextLeft;
     scroller.scrollTop = 0;
+    lastProgrammaticLeft = scroller.scrollLeft;
+    lastProgrammaticTop = scroller.scrollTop;
+  }
+
+  function handleScrollerScroll() {
+    if (
+      Math.abs(scroller.scrollLeft - lastProgrammaticLeft) > 1 ||
+      Math.abs(scroller.scrollTop - lastProgrammaticTop) > 1
+    ) {
+      userScrolled = true;
+    }
   }
 
   function wheel(event: WheelEvent) {
@@ -55,11 +72,13 @@ export default function BrowserPreview(props: Props) {
     const wide = scroller.scrollWidth > scroller.clientWidth;
     if (horizontal && wide) {
       scroller.scrollLeft += dx * unit;
+      userScrolled = true;
       return;
     }
     const bottom = scroller.scrollHeight - scroller.clientHeight;
     if (!horizontal && ((dy > 0 && scroller.scrollTop < bottom - 0.5) || (dy < 0 && scroller.scrollTop > 0.5))) {
       scroller.scrollTop += dy * unit;
+      userScrolled = true;
       return;
     }
     if (!props.isCurrent) return;
@@ -121,8 +140,17 @@ export default function BrowserPreview(props: Props) {
     }
   }
 
+  createEffect(() => {
+    void props.identity;
+    void props.scale;
+    userScrolled = false;
+    positionPreview();
+  });
+
   onMount(() => {
-    const observer = new ResizeObserver(positionPreview);
+    const observer = new ResizeObserver(() => {
+      if (!userScrolled) positionPreview();
+    });
     observer.observe(scroller);
     observer.observe(image);
     onCleanup(() => observer.disconnect());
@@ -137,7 +165,7 @@ export default function BrowserPreview(props: Props) {
     onCleanup(() => { stopZoom(); stopCancellation(); cancel(); });
   });
 
-  return <div ref={scroller} class="absolute inset-0 flex items-start overflow-auto overscroll-contain [container-type:size] [overflow-anchor:none]">
+  return <div ref={scroller} onScroll={handleScrollerScroll} class="absolute inset-0 flex items-start overflow-auto overscroll-contain [container-type:size] [overflow-anchor:none]">
     <img ref={image} src={props.image} alt={t("inspector.browser.viewport")}
       draggable={false} class="m-auto block h-auto w-full max-w-none shrink-0 select-none touch-none"
       style={{ width: previewWidth(), "aspect-ratio": `${props.width} / ${props.height}` }}

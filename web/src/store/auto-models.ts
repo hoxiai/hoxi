@@ -403,7 +403,7 @@ export function resolveAutoModelTarget(
   if (reqMods.size > 0 && allCands.length > 0) {
     const modList = [...reqMods];
     const fullMatch = allCands.filter((c) =>
-      modList.every((m) => modelSupportsModalityInput(c.providerID, c.modelID, m))
+      modList.every((m) => modelSupportsModalityInput(c.providerID, c.modelID, m, opts?.sessionID))
     );
     if (fullMatch.length > 0) {
       allCands = fullMatch;
@@ -411,7 +411,7 @@ export function resolveAutoModelTarget(
       let bestCount = 0;
       const scored = allCands.map((c) => {
         const count = modList.filter((m) =>
-          modelSupportsModalityInput(c.providerID, c.modelID, m)
+          modelSupportsModalityInput(c.providerID, c.modelID, m, opts?.sessionID)
         ).length;
         if (count > bestCount) bestCount = count;
         return { c, count };

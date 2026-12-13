@@ -17,9 +17,11 @@ import {
   mediaRolePrefs,
   modelSupportsImageInput,
   modelSupportsModalityInput,
+  preferredAgentEngine,
   recommendEconomySubagentModel,
   resolveAutoModelTarget,
   saveAutoPool,
+  setPreferredAgentEngine,
   setSelectedImageAspectRatio,
   setSelectedImageSize,
   setWorkspace,
@@ -464,6 +466,23 @@ describe("Gemini custom endpoint & session image generation support", () => {
     assertEqual(hasConfiguredVideoGenerationModel(), false);
     assertEqual(getMediaRoleModelGroups("video").some((g) => g.providerID === "openai"), false);
     assertEqual(isVideoGenerationModel("proxy", "sora-2"), true);
+
+    const prevEngine = preferredAgentEngine();
+    try {
+      setWorkspace("sessions", [
+        { id: "ses_astra_native", title: "Native", runtime: "native", time: { created: 1, updated: 1 } },
+        { id: "ses_astra_oc", title: "OpenCode", runtime: "opencode", time: { created: 2, updated: 2 } },
+      ]);
+      setPreferredAgentEngine("opencode");
+      assertEqual(modelSupportsModalityInput("openai", mid, "video", "ses_astra_native"), true);
+      assertEqual(modelSupportsModalityInput("openai", mid, "video", "ses_astra_oc"), false);
+      setPreferredAgentEngine("native");
+      assertEqual(modelSupportsModalityInput("openai", mid, "video", "ses_astra_oc"), false);
+      assertEqual(modelSupportsModalityInput("openai", mid, "video", "ses_astra_native"), true);
+    } finally {
+      setPreferredAgentEngine(prevEngine);
+      setWorkspace("sessions", []);
+    }
   });
 
   it("self-checks native/configured video capability before routing to hoxi_video vs hoxi_tools and preserves explicit video model in chat", async () => {

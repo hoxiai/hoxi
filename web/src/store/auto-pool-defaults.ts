@@ -2,7 +2,7 @@
 import { createSignal } from "solid-js";
 import { parseHoxiContextPrompt } from "./context-protocol";
 import { matchesModelSlot, normalizeStoredModelCapabilities } from "./model-capabilities";
-import { leaderboardAPI } from "../services/api";
+import { inferRunnerRuntimeFromSessionID, leaderboardAPI } from "../services/api";
 import { preferredAgentEngine, workspace } from "./workspace-state";
 
 export const AUTO_PROVIDER_ID = "hoxi-auto";
@@ -664,7 +664,8 @@ export function modelSupportsImageInput(providerID: string, modelID: string): bo
 export function modelSupportsModalityInput(
   providerID: string,
   modelID: string,
-  modality: AttachmentModality
+  modality: AttachmentModality,
+  sessionID?: string | null
 ): boolean {
   if (modality === "image") return modelSupportsImageInput(providerID, modelID);
   if (!providerID || !modelID) return false;
@@ -673,8 +674,15 @@ export function modelSupportsModalityInput(
   }
   const hoxiModel = workspace.hoxiProviders?.[providerID]?.models?.[modelID];
   if (modality === "video" && modelID.toLowerCase() === "gpt-6.3-astra") {
-    return preferredAgentEngine() === "native" &&
-      workspace.providers.find((p) => p.id === providerID)?.models?.[modelID]?.nativeTools?.videoRead === true;
+    const sid = (sessionID || "").trim();
+    const runtime = sid
+      ? workspace.sessions.find((s) => s.id === sid)?.runtime ||
+        inferRunnerRuntimeFromSessionID(sid) ||
+        preferredAgentEngine()
+      : preferredAgentEngine();
+    const prov = workspace.providers.find((p) => p.id === providerID);
+    const modelInfo = prov?.models?.[modelID] ?? prov?.models?.["gpt-6.3-astra"];
+    return runtime === "native" && modelInfo?.nativeTools?.videoRead === true;
   }
   if (hoxiModel && typeof hoxiModel === "object") {
     if (hoxiModel.capabilities?.input?.[modality] === true) return true;

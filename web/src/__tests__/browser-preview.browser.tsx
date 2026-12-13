@@ -98,6 +98,14 @@ export async function runBrowserTest(): Promise<string[]> {
     await change("1");
     await native.display(1000, 900);
     check(img.clientWidth === 1000 && img.clientHeight === 900, "native size follows the new frame");
+    img.dispatchEvent(new WheelEvent("wheel", { deltaX: 40, bubbles: true, cancelable: true }));
+    img.dispatchEvent(new WheelEvent("wheel", { deltaY: 60, bubbles: true, cancelable: true }));
+    check(scroll.scrollLeft === 40 && scroll.scrollTop === 60, "local pan and scroll moved preview");
+    button(t("inspector.browser.developerTools")).click();
+    await delay(50);
+    check(scroll.scrollLeft === 40 && scroll.scrollTop === 60, "panel height resize must not reset manual scroll/pan");
+    button(t("inspector.browser.developerTools")).click();
+    await delay(50);
     const rect = img.getBoundingClientRect();
     img.dispatchEvent(new PointerEvent("pointermove", { clientX: rect.left + 120, clientY: rect.top + 80, button: -1, isPrimary: true, bubbles: true }));
     await wait(() => actions.length > 0, "hover mapped");

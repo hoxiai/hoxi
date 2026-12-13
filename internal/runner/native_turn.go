@@ -525,20 +525,9 @@ func (s *Service) launchNativeTurn(
 				s.noteToolEvents(rec.ID, sseEvts)
 				s.broadcastRouted(rec.ID, sseEvts)
 			case NativeEventCompactionProgress:
-				request := max(0, intFromMap(evt.Metadata, "request"))
-				s.mu.Lock()
-				current := s.procs[rec.ID] == ap && !ap.wasAborted()
-				if current {
-					ap.compactionRequest = request
-				}
-				s.mu.Unlock()
-				if current {
-					s.broadcast(rec.ID, SSEEvent{Type: "session.status", Properties: map[string]interface{}{
-						"sessionID": rec.ID, "turnStartedAt": turnStartedAt,
-						"status": SessionStatus{Type: "busy", CompactionRequest: request},
-					}})
-				}
+				s.setCompactionProgress(rec.ID, ap, turnStartedAt, intFromMap(evt.Metadata, "request"), false)
 			case NativeEventContextCompacted:
+				s.setCompactionProgress(rec.ID, ap, turnStartedAt, 0, true)
 				if strings.TrimSpace(evt.Text) != "" {
 					activeMu.Lock()
 					emittedAnyPart = true
@@ -615,7 +604,7 @@ func (s *Service) launchNativeTurn(
 					Type: "session.status",
 					Properties: map[string]interface{}{
 						"sessionID": rec.ID,
-						"status":    SessionStatus{Type: "busy"},
+						"status":    SessionStatus{Type: "busy", CompactionRequest: s.activeCompactionRequest(rec.ID, ap)},
 					},
 				}})
 			case NativeEventThinkingSignatureReset:

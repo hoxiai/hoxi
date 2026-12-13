@@ -53,6 +53,13 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		if reason, denied := sessionToolWriteViolation(effRec, effRec.WorktreePath, req.ToolName, args); denied {
 			return fmt.Errorf("%s", reason)
 		}
+		if lowerTool == "video_read" {
+			approved, reason := s.gateExplicitAskToolCall(fakeHTTP, cred, req.ToolName, args, req.CallID)
+			if !approved {
+				return fmt.Errorf("%s", reason)
+			}
+			return nil
+		}
 
 		if isQuestionToolName(lowerTool) || lowerTool == "todowrite" || lowerTool == "todoread" ||
 			lowerTool == "skill" || lowerTool == "goal_report" || lowerTool == "hoxi_computer" {

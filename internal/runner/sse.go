@@ -118,6 +118,31 @@ func (s *Service) compactingSessions() map[string]int {
 	return out
 }
 
+func (s *Service) activeCompactionRequest(sessionID string, ap *activeProcess) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.procs[sessionID] == ap && !ap.wasAborted() {
+		return ap.compactionRequest
+	}
+	return 0
+}
+
+func (s *Service) setCompactionProgress(sessionID string, ap *activeProcess, turnStartedAt int64, request int, onlyIfActive bool) {
+	request = max(0, request)
+	s.mu.Lock()
+	current := s.procs[sessionID] == ap && !ap.wasAborted() && (!onlyIfActive || ap.compactionRequest > 0)
+	if current {
+		ap.compactionRequest = request
+	}
+	s.mu.Unlock()
+	if current {
+		s.broadcast(sessionID, SSEEvent{Type: "session.status", Properties: map[string]interface{}{
+			"sessionID": sessionID, "turnStartedAt": turnStartedAt,
+			"status": SessionStatus{Type: "busy", CompactionRequest: request},
+		}})
+	}
+}
+
 func (s *Service) statusSnapshotFrameAt(seq uint64) string {
 	busy := s.busySessionIDs()
 	sort.Strings(busy)

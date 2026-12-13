@@ -209,13 +209,17 @@ func (s *Service) prepareTurnAttachmentsForModel(
 	clientVideo := len(fileParts) > 0 && !isImageTurn && s.clientVideoTarget(rec, targetProviderID, targetModelID)
 	var videoBytes int64
 	appendClientVideo := func(stored, file MessagePart, size int64) {
-		// Keep the timeline playable but never include a local path in the prompt.
+		// Keep the timeline playable, never include a local path in the prompt,
+		// and never persist oversized/rejected raw data: video blobs to disk.
 		stored.Metadata = map[string]any{"clientVideo": true}
-		storedFiles = append(storedFiles, stored)
 		if size <= 0 || size > maxStagedNativeInlineBytes-videoBytes || !strings.HasPrefix(file.URL, "data:video/") {
+			if !strings.HasPrefix(strings.TrimSpace(stored.URL), "data:") {
+				storedFiles = append(storedFiles, stored)
+			}
 			docBlocks = append(docBlocks, "[Video unavailable: attach a local clip within the 20 MiB per-turn limit.]")
 			return
 		}
+		storedFiles = append(storedFiles, stored)
 		videoBytes += size
 		file.Metadata = stored.Metadata
 		deliveryFiles = append(deliveryFiles, file)
@@ -236,13 +240,17 @@ func (s *Service) prepareTurnAttachmentsForModel(
 					hasMeta = true
 				}
 			} else if strings.HasPrefix(strings.TrimSpace(part.URL), "data:") {
-				if m, err := s.attachments.Save(attachment.SaveRequest{
+				saveReq := attachment.SaveRequest{
 					SessionID: rec.ID,
 					Directory: rec.WorktreePath,
 					Filename:  part.Filename,
 					Mime:      part.Mime,
 					DataURL:   part.URL,
-				}); err == nil {
+				}
+				if clientVideo && (strings.HasPrefix(strings.TrimSpace(part.URL), "data:video/") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(part.Mime)), "video/")) {
+					saveReq.MaxBytes = maxStagedNativeInlineBytes
+				}
+				if m, err := s.attachments.Save(saveReq); err == nil {
 					meta = m
 					hasMeta = true
 				}

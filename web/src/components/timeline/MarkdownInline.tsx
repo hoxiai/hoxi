@@ -91,7 +91,7 @@ function scrollToHeadingAnchor(e: MouseEvent, rawHref: string) {
 
 // Every inline code span, file path or not, so a streamed span keeps one
 // component (and one fade-in) from its first character to its file check.
-function InlineCodeSpan(props: { text: string; unclosed?: boolean }) {
+function InlineCodeSpan(props: { text: string; unclosed?: boolean; nonInteractive?: boolean }) {
   const inlineRevealRef = useInlineRevealRef();
   const baseFilePath = useMarkdownBaseFilePath();
   const markdownPortal = useMarkdownPortalMode();
@@ -107,7 +107,7 @@ function InlineCodeSpan(props: { text: string; unclosed?: boolean }) {
   const checkKey = () => `${directory()}\n${effectivePath()}`;
   const [checked, setChecked] = createSignal<{ key: string; exists: boolean }>();
   const verified = createMemo(() => {
-    if (props.unclosed || isPortal()) return false;
+    if (props.nonInteractive || props.unclosed || isPortal()) return false;
     const result = checked();
     const known =
       getCachedFileCheck(effectivePath(), directory()) ??
@@ -120,7 +120,7 @@ function InlineCodeSpan(props: { text: string; unclosed?: boolean }) {
     const raw = effectivePath();
     const dir = directory();
     const key = checkKey();
-    if (props.unclosed || isPortal() || !isLikelyFilePath(props.text)) return;
+    if (props.nonInteractive || props.unclosed || isPortal() || !isLikelyFilePath(props.text)) return;
     if (getCachedFileCheck(raw, dir) !== undefined) return;
     // Only query backend when connected or when we have a rootDir
     if (!workspace.connected && !dir) return;
@@ -181,7 +181,7 @@ function InlineCodeSpan(props: { text: string; unclosed?: boolean }) {
   );
 }
 
-export default function MarkdownInline(props: { text: string; depth?: number }) {
+export default function MarkdownInline(props: { text: string; depth?: number; inLink?: boolean }) {
   const depth = () => props.depth ?? 0;
   const text = createMemo(() => props.text);
   const streaming = useMarkdownStreaming();
@@ -219,6 +219,7 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
           </Match>
           <Match
             when={
+              !props.inLink &&
               span().type === "code" &&
               inlineCodeRenderer(span() as Extract<InlineSpan, { type: "code" }>) === "url"
             }
@@ -279,6 +280,7 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
             <InlineCodeSpan
               text={(span() as Extract<InlineSpan, { type: "code" }>).text}
               unclosed={(span() as Extract<InlineSpan, { type: "code" }>).unclosed}
+              nonInteractive={props.inLink}
             />
           </Match>
           <Match when={span().type === "bold"}>
@@ -290,7 +292,7 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
                     when={depth() < MAX_INLINE_NEST_DEPTH}
                     fallback={<StreamRevealText text={inner()} />}
                   >
-                    <MarkdownInline text={inner()} depth={depth() + 1} />
+                    <MarkdownInline text={inner()} depth={depth() + 1} inLink={props.inLink} />
                   </Show>
                 </strong>
               );
@@ -305,7 +307,7 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
                     when={depth() < MAX_INLINE_NEST_DEPTH}
                     fallback={<StreamRevealText text={inner()} />}
                   >
-                    <MarkdownInline text={inner()} depth={depth() + 1} />
+                    <MarkdownInline text={inner()} depth={depth() + 1} inLink={props.inLink} />
                   </Show>
                 </em>
               );
@@ -320,11 +322,14 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
                     when={depth() < MAX_INLINE_NEST_DEPTH}
                     fallback={<StreamRevealText text={inner()} />}
                   >
-                    <MarkdownInline text={inner()} depth={depth() + 1} />
+                    <MarkdownInline text={inner()} depth={depth() + 1} inLink={props.inLink} />
                   </Show>
                 </del>
               );
             }}
+          </Match>
+          <Match when={props.inLink && span().type === "link"}>
+            <StreamRevealText text={(span() as Extract<InlineSpan, { type: "link" }>).text} />
           </Match>
           <Match when={span().type === "link"}>
             {(_) => {
@@ -445,10 +450,10 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
                           fallback={
                             <span ref={inlineRevealRef}>
                               <Show
-                                when={depth() < MAX_INLINE_NEST_DEPTH}
+                                when={depth() < MAX_INLINE_NEST_DEPTH && linkSpan().text !== linkSpan().href}
                                 fallback={<StreamRevealText text={linkSpan().text} />}
                               >
-                                <MarkdownInline text={linkSpan().text} depth={depth() + 1} />
+                                <MarkdownInline text={linkSpan().text} depth={depth() + 1} inLink={props.inLink} />
                               </Show>
                             </span>
                           }
@@ -466,10 +471,10 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
                             class="text-[var(--accent-primary)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-85 break-all cursor-pointer"
                           >
                             <Show
-                              when={depth() < MAX_INLINE_NEST_DEPTH}
+                              when={depth() < MAX_INLINE_NEST_DEPTH && linkSpan().text !== linkSpan().href}
                               fallback={<StreamRevealText text={linkSpan().text} />}
                             >
-                              <MarkdownInline text={linkSpan().text} depth={depth() + 1} />
+                              <MarkdownInline text={linkSpan().text} depth={depth() + 1} inLink />
                             </Show>
                           </a>
                         </Show>
@@ -492,10 +497,10 @@ export default function MarkdownInline(props: { text: string; depth?: number }) 
                           class="text-[var(--accent-primary)] underline decoration-[var(--accent-border)] underline-offset-2 hover:opacity-85 break-all cursor-pointer"
                         >
                           <Show
-                            when={depth() < MAX_INLINE_NEST_DEPTH}
+                            when={depth() < MAX_INLINE_NEST_DEPTH && linkSpan().text !== linkSpan().href}
                             fallback={<StreamRevealText text={linkSpan().text} />}
                           >
-                            <MarkdownInline text={linkSpan().text} depth={depth() + 1} />
+                            <MarkdownInline text={linkSpan().text} depth={depth() + 1} inLink />
                           </Show>
                         </a>
                         <button

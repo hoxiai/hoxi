@@ -310,6 +310,16 @@ async function streamUxPolishRegression(): Promise<string> {
     await wait(280);
     assertEqual(host.querySelectorAll(".hoxi-stream-cursor").length, 0, "cursor unmounts once settled");
 
+    // 2b. Bare URLs and links containing URLs/file paths never nest <a> or duplicate external-link buttons.
+    setContent("Visit https://example.com/docs and [**bold** https://example.com](https://target.example) or [see src/app.ts](https://code.example)");
+    await wait(40);
+    const links = Array.from(host.querySelectorAll("a"));
+    assertEqual(links.length, 3, `expected 3 top-level links, got ${links.length}`);
+    assertEqual(host.querySelectorAll("a a").length, 0, "links must never nest <a> inside <a>");
+    assertEqual(host.querySelectorAll("a button").length, 0, "links must never nest <button> inside <a>");
+    assertEqual(host.querySelectorAll("button").length, 3, `expected 1 external-link button per HTTP link, got ${host.querySelectorAll("button").length}`);
+    assertTrue(Boolean(links[1]?.querySelector("strong")), "bold formatting inside link label still renders");
+
     // 3. Expanded ThoughtBox does not duplicate the streaming heading into the body before body text arrives.
     const thoughtHost = document.createElement("div");
     document.body.append(thoughtHost);

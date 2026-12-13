@@ -31,6 +31,12 @@ describe("cross-project execution status", () => {
       await poll;
       assertEqual(request(), undefined);
       assertEqual(workspace.statusBySession[sid]?.type, "busy");
+      // When local status is idle/missing, a poll reporting busy+compaction must
+      // still transition to busy (while letting SSE own compactionRequest).
+      setWorkspace("statusBySession", sid, { type: "idle" });
+      await syncSessionStatuses("/repo");
+      assertEqual(workspace.statusBySession[sid]?.type, "busy");
+      assertEqual(request(), undefined);
     } finally {
       hoxiAPI.getSessionStatuses = original;
       setWorkspace(reconcile(saved));

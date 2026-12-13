@@ -92,6 +92,14 @@ func TestDoomLoopBashDescriptionCannotHideRepeats(t *testing.T) {
 			t.Fatalf("%s descriptions should still distinguish calls", tool)
 		}
 	}
+	if toolCallFingerprint("run_shell_command", json.RawMessage(`{"command":"go test ./...","description":"First"}`)) !=
+		toolCallFingerprint("run_shell_command", json.RawMessage(`{"command":"go test ./...","description":"Second"}`)) {
+		t.Fatal("run_shell_command description must not hide repeated commands")
+	}
+	if toolCallFingerprint("run_command", json.RawMessage(`{"CommandLine":"go test ./...","toolSummary":"First"}`)) !=
+		toolCallFingerprint("run_command", json.RawMessage(`{"CommandLine":"go test ./...","toolSummary":"Second"}`)) {
+		t.Fatal("run_command toolSummary must not hide repeated commands")
+	}
 }
 
 func TestDoomLoopGuardResetsBetweenTurns(t *testing.T) {

@@ -66,6 +66,7 @@ export const toolCard: ToolCardI18n = {
   actionBackgroundTask: "后台任务",
   actionImage: "生成图片",
   actionVideo: "生成视频",
+  actionVideoRead: "分析视频",
   actionSpeech: "语音合成",
   actionResource: "读取资源",
   actionWorkflow: "运行工作流",

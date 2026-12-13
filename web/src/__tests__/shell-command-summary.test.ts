@@ -5,6 +5,7 @@ import {
   summarizeCommandStem,
 } from "../components/timeline/shell-command-summary";
 import { firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "../components/timeline/ToolOutputView";
+import { formatToolDisplayName, isReadTool, kiloToolIconName } from "../components/timeline/tool-taxonomy";
 import { formatShellStep, resolveShellStep } from "../components/timeline/shell-step-display";
 import { computeActivityStepSummary, createPrefixCache, resolveActiveStepDisplay } from "../components/timeline/context-activity-summary";
 import { dictionaries, locale, setLocaleState, t } from "../i18n";
@@ -255,6 +256,13 @@ describe("shell timeline purposes", () => {
     const summary = computeActivityStepSummary([part, pending], 1, { current: createPrefixCache() });
     assertEqual(resolveActiveStepDisplay(summary).action, "");
     assertEqual(resolveActiveStepDisplay(summary).detail, "Verify routes · node (+1)");
+  });
+
+  it("does not misclassify video_read as a file read tool", () => {
+    assertEqual(isReadTool("video_read"), false);
+    assertEqual(isReadTool("file_read"), true);
+    assertEqual(kiloToolIconName("video_read"), "video");
+    assertEqual(formatToolDisplayName("video_read"), t("toolCard.actionVideoRead"));
   });
 });
 

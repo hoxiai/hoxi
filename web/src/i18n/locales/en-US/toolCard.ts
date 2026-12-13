@@ -65,6 +65,7 @@ export const toolCard = {
   actionBackgroundTask: "Background task",
   actionImage: "Image",
   actionVideo: "Video",
+  actionVideoRead: "Read video",
   actionSpeech: "Speech",
   actionResource: "Resource",
   actionWorkflow: "Workflow",
