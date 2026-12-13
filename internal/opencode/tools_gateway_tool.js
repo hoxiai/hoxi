@@ -50,8 +50,14 @@ export function createToolsGatewayTool() {
     args: toolsArgs,
     async execute(input, context) {
       const req = toolsSchema.parse(input);
-      const rawBase = process.env.HOXI_GATEWAY_URL || process.env.HOXI_BROWSER_URL;
-      if (!rawBase) throw new Error("Hoxi gateway URL is unavailable");
+      const token = process.env.HOXI_BROWSER_TOKEN;
+      const rawBase = process.env.HOXI_BROWSER_URL;
+      if (!token || !rawBase) throw new Error("Hoxi agent bridge is unavailable");
+      const url = new URL(rawBase);
+      if (!["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]"].includes(url.hostname) || url.username || url.password || url.search || url.hash) {
+        throw new Error("Hoxi agent bridge requires a loopback URL");
+      }
+      url.pathname = `/api/hoxi/tools/${req.action}`;
       context.abort.throwIfAborted();
       if (req.action === "inspect" && !req.provider) {
         throw new Error("provider is required for hoxi_tools inspect");
@@ -69,8 +75,6 @@ export function createToolsGatewayTool() {
         });
       }
       context.abort.throwIfAborted();
-      const base = rawBase.replace(/\/$/, "");
-      const url = new URL(`${base}/api/hoxi/tools/${req.action}`);
       const payload = {};
       if (req.action === "discover") {
         if (req.query) payload.query = req.query;
@@ -89,7 +93,7 @@ export function createToolsGatewayTool() {
       }
       const response = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(payload),
         signal: context.abort,
         redirect: "error",

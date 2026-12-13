@@ -297,7 +297,13 @@ func (g *Gateway) invokeNativeHostTool(
 		if act != "discover" && act != "inspect" && act != "run" {
 			return agent.HostToolResult{Title: toolName}, fmt.Errorf("invalid hoxi_tools action %q", act)
 		}
-		status, raw, err := g.doInternalMuxJSON(ctx, http.MethodPost, "/api/hoxi/tools/"+act, payload, "")
+		if act == "run" && !tc.PermissionVetted {
+			return agent.HostToolResult{Title: toolName}, fmt.Errorf("cloud tool execution requires approval")
+		}
+		g.originMu.RLock()
+		tok := g.browserAgentToken
+		g.originMu.RUnlock()
+		status, raw, err := g.doInternalMuxJSON(ctx, http.MethodPost, "/api/hoxi/tools/"+act, payload, tok)
 		if err != nil {
 			return agent.HostToolResult{Title: toolName}, err
 		}

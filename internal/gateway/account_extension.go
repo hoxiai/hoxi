@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -27,11 +28,30 @@ func (g *Gateway) BindDesktopAccount(account *auth.Service, tools http.Handler) 
 	}
 	if tools != nil {
 		g.cloudTools = true
+		bridge := g.authenticatedCloudTools(tools)
 		for _, action := range []string{"discover", "inspect", "run"} {
-			mux.Handle("/api/hoxi/tools/"+action, tools)
+			mux.Handle("/api/hoxi/tools/"+action, bridge)
 		}
 	}
 	g.accountRoutes = mux
+}
+
+// The gateway's UI token and cookies do not grant access to the agent bridge.
+// Use the same per-boot agent credential as browser/computer, never a device
+// token. The extension obtains any upstream credentials from its own store.
+func (g *Gateway) authenticatedCloudTools(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.originMu.RLock()
+		token := g.browserAgentToken
+		g.originMu.RUnlock()
+		if token == "" || len(r.Header.Values("Authorization")) != 1 ||
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+			writeJSONError(w, http.StatusForbidden, "agent authentication required")
+			return
+		}
+		r.Header.Del("Authorization")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (g *Gateway) cloudToolsAvailable() bool {

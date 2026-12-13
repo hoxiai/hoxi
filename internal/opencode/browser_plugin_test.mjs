@@ -427,6 +427,13 @@ test("standalone browser plugin", async (t) => {
       return Response.json({ code: 0, data: { ok: true } });
     };
 
+    delete process.env.HOXI_BROWSER_TOKEN;
+    await assert.rejects(execTools({ action: "discover" }, context), /unavailable/);
+    process.env.HOXI_BROWSER_TOKEN = "secret";
+    process.env.HOXI_BROWSER_URL = "https://example.invalid/";
+    await assert.rejects(execTools({ action: "discover" }, context), /loopback/);
+    process.env.HOXI_BROWSER_URL = "http://127.0.0.1:9000/";
+    assert.equal(requests.length, 0);
     const discRes = await execTools({ action: "discover", query: "amazon reviews", limit: 5 }, context);
     assert.equal(asks.length, 0);
     assert.equal(requests.length, 1);
@@ -458,6 +465,10 @@ test("standalone browser plugin", async (t) => {
     assert.deepEqual(asks[0].patterns, ["run apify /apidojo/tweet-scraper"]);
     assert.equal(requests.length, 3);
     assert.equal(requests[2].url.pathname, "/api/hoxi/tools/run");
+    for (const { options } of requests) {
+      assert.equal(options.headers.Authorization, "Bearer secret");
+      assert.equal(options.redirect, "error");
+    }
     assert.deepEqual(JSON.parse(requests[2].options.body), {
       provider: "apify",
       endpoint: "/apidojo/tweet-scraper",

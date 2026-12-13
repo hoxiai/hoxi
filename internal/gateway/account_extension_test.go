@@ -61,7 +61,7 @@ func TestCloudBridgeDispatchRequiresExtensionAndOnlineMode(t *testing.T) {
 	var calls int
 	g.BindDesktopAccount(auth.NewService(nil), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.Method != "POST" || r.URL.Path != "/api/hoxi/tools/inspect" {
+		if r.Method != "POST" || r.URL.Path != "/api/hoxi/tools/inspect" || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected tool request")
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -71,11 +71,24 @@ func TestCloudBridgeDispatchRequiresExtensionAndOnlineMode(t *testing.T) {
 		_, err := g.invokeNativeHostTool(t.Context(), agent.ToolContext{}, "hoxi_tools", raw)
 		return err
 	}
-	if invoke("inspect") != nil || invoke("inspect/../run") == nil {
+	if invoke("inspect") == nil {
+		t.Fatal("agent bridge accepted an uninitialized credential")
+	}
+	g.browserAgentToken = "agent"
+	for _, headers := range [][]string{nil, {"Bearer boot"}, {"Bearer agent", "Bearer other"}} {
+		r := localRequest("POST", "/api/hoxi/tools/run", strings.NewReader("{}"))
+		r.Header["Authorization"] = headers
+		w := httptest.NewRecorder()
+		g.mux.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("untrusted tool request returned %d", w.Code)
+		}
+	}
+	if invoke("inspect") != nil || invoke("inspect/../run") == nil || invoke("run") == nil {
 		t.Fatal("unexpected native action dispatch")
 	}
 	t.Setenv("HOXI_OFFLINE", "1")
-	if invoke("run") == nil || calls != 1 {
+	if invoke("inspect") == nil || calls != 1 {
 		t.Fatal("unexpected call through disabled or invalid tool")
 	}
 }
