@@ -194,6 +194,9 @@ export interface MemberCheckinStatus {
   rewardStatus?: string;
   rewardOperationId?: string | null;
   rewardError?: string | null;
+  rewardCapReason?: string | null;
+  monthlyCapReached?: boolean;
+  rewardPartiallyCapped?: boolean;
   rule?: {
     version?: string;
     randomEnabled?: boolean;

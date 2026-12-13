@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { authAPI } from "../services/api";
 import { errorMessageOf } from "../services/http";
 import type { MemberCheckinStatus } from "../services/platform-api";
@@ -214,9 +215,24 @@ describe("desktop auth member state & race protection", () => {
     assertEqual(desktopCheckinTitle().includes("5,000"), false);
     assertEqual(desktopCheckinSubtitle().includes("100,000"), false);
 
-    setDesktopAuth("member", { checkedInToday: true, todayPoints: 12500 });
+    setDesktopAuth("member", { checkedInToday: true, todayPoints: 12500, rewardStatus: "succeeded", monthlyCapReached: false });
     assertEqual(desktopCheckinTitle().includes("12,500"), true);
     assertEqual(desktopCheckinSubtitle().includes("100,000"), false);
+
+    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "capped", monthlyCapReached: true });
+    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInCappedTitle"));
+
+    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "pending", monthlyCapReached: false });
+    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInBtn"));
+
+    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "failed", monthlyCapReached: false });
+    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInBtn"));
+
+    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "none", monthlyCapReached: true });
+    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInCappedTitle"));
+
+    setDesktopAuth("member", { checkedInToday: false, todayPoints: 0, rewardStatus: "none", monthlyCapReached: true });
+    assertEqual(desktopCheckinTitle().includes("5,000"), false);
   });
 });
 

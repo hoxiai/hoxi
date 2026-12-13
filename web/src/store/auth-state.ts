@@ -22,6 +22,8 @@ export interface DesktopMemberState {
   points: number;
   pendingPoints: number;
   rewardStatus: string;
+  rewardCapReason: string | null;
+  monthlyCapReached: boolean;
   nextMilestone: { day: number; points: number; daysLeft: number } | null;
   error: string | null;
 }
@@ -52,6 +54,8 @@ const DEFAULT_MEMBER_STATE: DesktopMemberState = {
   points: 0,
   pendingPoints: 0,
   rewardStatus: "none",
+  rewardCapReason: null,
+  monthlyCapReached: false,
   nextMilestone: null,
   error: null,
 };
@@ -166,9 +170,18 @@ export function desktopUserInitial(): string {
 export function desktopCheckinTitle(): string {
   const m = desktopAuth.member;
   if (m.checkedInToday) {
+    if (m.rewardStatus === "capped" || (m.monthlyCapReached && m.todayPoints <= 0)) {
+      return t("settings.accountCheckedInCappedTitle");
+    }
+    if (m.todayPoints <= 0) {
+      return t("settings.accountCheckedInBtn");
+    }
     return t("settings.accountCheckedInTitle", {
       points: formatMemberPoints(m.todayPoints),
     });
+  }
+  if (m.monthlyCapReached) {
+    return t("settings.accountCheckinCappedTitle");
   }
   return t("settings.accountCheckinTitle");
 }
@@ -220,6 +233,8 @@ function applyMemberStatus(status: MemberCheckinStatus) {
     points: Number.isFinite(walletPts) ? walletPts : 0,
     pendingPoints: toFiniteNumber(status.pendingPoints, 0),
     rewardStatus: String(status.rewardStatus || "none"),
+    rewardCapReason: typeof status.rewardCapReason === "string" && status.rewardCapReason ? status.rewardCapReason : null,
+    monthlyCapReached: Boolean(status.monthlyCapReached),
     nextMilestone: status.nextMilestone ?? null,
     error: null,
   });
