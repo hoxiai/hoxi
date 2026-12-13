@@ -29,6 +29,8 @@ type securityGateState struct {
 	// credential/protected path. Remote controllers never reach it.
 	confirmFileAccess    func(context.Context, FileAccessConfirmation) (bool, error)
 	fileAccessConfirming atomic.Bool
+	confirmUnconfined    func(context.Context, string) (bool, error)
+	unconfinedConfirming atomic.Bool
 }
 
 const (

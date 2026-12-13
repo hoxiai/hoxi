@@ -418,6 +418,7 @@ func Run(distFS fs.FS) {
 	app.configureBrowserFiles(gw)
 	app.configureComputer(gw)
 	app.configureFileAccess(gw)
+	app.configureUnconfinedCommand(gw)
 	app.configureDesktopCompanion(gw)
 	gw.SetAppConnectRedirect(func(ctx context.Context, target string) error {
 		if err := appbridge.ValidateRedirectURI(target); err != nil {

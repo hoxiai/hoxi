@@ -106,12 +106,13 @@ func TestExecRootsAndInstallerRejectInvalidInputsAndSymlinkEscapes(t *testing.T)
 	if _, err := WithReadOnlyExecRoots(Profile{}); err == nil {
 		t.Fatal("expected empty root list to fail")
 	}
+	scratch := resolvePathSymlinks(t.TempDir())
 	for _, bad := range []string{"", " ", "../stores", "a/b", ".git", "current", "hoxi.json"} {
 		if _, err := WithReadOnlyExecRoots(Profile{}, bad); err == nil {
 			t.Errorf("expected invalid root %q to be rejected", bad)
 		}
-		if _, err := WorkSetupInstallerProfile(bad, NetworkDeny); err == nil {
-			t.Errorf("expected installer invalid appId %q to be rejected", bad)
+		if _, err := InstallerProfile(NetworkDeny, scratch, bad); err == nil {
+			t.Errorf("expected installer invalid root %q to be rejected", bad)
 		}
 	}
 
@@ -120,6 +121,9 @@ func TestExecRootsAndInstallerRejectInvalidInputsAndSymlinkEscapes(t *testing.T)
 	pkgAppDir := filepath.Join(home, ".hoxi", "work", "packages", "evil-app")
 	if err := os.MkdirAll(sshDir, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := InstallerProfile(NetworkAllow, scratch, sshDir); err == nil {
+		t.Fatal("credential directory must not become an installation root")
 	}
 	if err := os.MkdirAll(pkgAppDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -142,7 +146,7 @@ func TestExecRootsAndInstallerRejectInvalidInputsAndSymlinkEscapes(t *testing.T)
 	if _, err := WithReadOnlyExecRoots(Profile{}, filepath.Join(runtimesRoot, "evil-rt")); err == nil {
 		t.Fatal("expected symlink escape from runtimes/<appId> to fail")
 	}
-	if _, err := WorkSetupInstallerProfile("evil-rt", NetworkDeny); err == nil {
+	if _, err := InstallerProfile(NetworkDeny, scratch, filepath.Join(runtimesRoot, "evil-rt")); err == nil {
 		t.Fatal("expected installer profile to reject symlinked runtime escaping runtimes root")
 	}
 	alias := filepath.Join(runtimesRoot, "alias")
@@ -150,13 +154,13 @@ func TestExecRootsAndInstallerRejectInvalidInputsAndSymlinkEscapes(t *testing.T)
 	if err := os.Symlink(sibling, alias); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WorkSetupInstallerProfile("alias", NetworkDeny); err == nil {
+	if _, err := InstallerProfile(NetworkDeny, scratch, alias); err == nil {
 		t.Fatal("installer accepted a dangling runtime link")
 	}
 	if err := os.Mkdir(sibling, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WorkSetupInstallerProfile("alias", NetworkDeny); err == nil {
+	if _, err := InstallerProfile(NetworkDeny, scratch, alias); err == nil {
 		t.Fatal("installer granted writes to another runtime")
 	}
 }
@@ -211,22 +215,26 @@ func TestWithReadOnlyExecRootsValidatesAndDeniesWrites(t *testing.T) {
 	}
 }
 
-func TestWorkSetupInstallerProfileStrictlyConfinesWritesAndHardDeniesTargets(t *testing.T) {
+func TestInstallerProfileStrictlyConfinesWritesAndHardDeniesTargets(t *testing.T) {
 	home := resolvePathSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOXI_HOME", "")
 
-	profile, err := WorkSetupInstallerProfile("ecom-ops", NetworkAllow)
-	if err != nil {
-		t.Fatalf("WorkSetupInstallerProfile failed: %v", err)
-	}
-
 	toolchains := resolvePathSymlinks(hoxipaths.WorkToolchainsDir())
-	appRuntime := resolvePathSymlinks(filepath.Join(hoxipaths.WorkRuntimesDir(), "ecom-ops"))
-	allowedTempSet := make(map[string]bool)
-	for _, rule := range canonicalSubtrees([]string{os.TempDir(), "/tmp", "/private/tmp", "/private/var/folders"}) {
-		allowedTempSet[rule.Path] = true
+	appRuntime := resolvePathSymlinks(filepath.Join(hoxipaths.WorkRuntimesDir(), "demo"))
+	scratch := resolvePathSymlinks(t.TempDir())
+	for _, dir := range []string{toolchains, appRuntime, hoxipaths.WorkStoresDir()} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile, err := InstallerProfile(NetworkAllow, scratch, toolchains, appRuntime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profile.Filesystem.AllowWrite) != 3 || profile.Filesystem.TemporaryDirectory != scratch {
+		t.Fatal("expected only the explicit writable roots and the run scratch directory")
 	}
 
 	if !hasPathRule(profile.Filesystem.AllowWrite, toolchains, PathSubtree) {
@@ -239,7 +247,7 @@ func TestWorkSetupInstallerProfileStrictlyConfinesWritesAndHardDeniesTargets(t *
 		if rule.Kind != PathSubtree {
 			t.Fatalf("unexpected AllowWrite rule kind: %+v", rule)
 		}
-		if rule.Path != toolchains && rule.Path != appRuntime && !allowedTempSet[rule.Path] {
+		if rule.Path != toolchains && rule.Path != appRuntime && rule.Path != scratch {
 			t.Fatalf("installer AllowWrite contains unauthorized path: %s", rule.Path)
 		}
 	}
@@ -305,17 +313,14 @@ func TestWorkSetupInstallerProfileStrictlyConfinesWritesAndHardDeniesTargets(t *
 		}
 	}
 
-	// Also verify RestrictToWorkSetupInstaller narrows a broad DefaultProfile.
-	broad, err := DefaultProfile(resolvePathSymlinks(t.TempDir()), NetworkDeny)
-	if err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{home, hoxipaths.Home(), hoxipaths.WorkRuntimesDir(), hoxipaths.WorkStoresDir(), resolvePathSymlinks(os.TempDir()), ""} {
+		if _, err := InstallerProfile(NetworkDeny, scratch, dir); err == nil {
+			t.Fatalf("accepted unsafe root %q", dir)
+		}
 	}
-	restricted, err := RestrictToWorkSetupInstaller(broad, "ecom-ops")
-	if err != nil {
-		t.Fatalf("RestrictToWorkSetupInstaller failed: %v", err)
-	}
-	if len(restricted.Filesystem.AllowWrite) != len(profile.Filesystem.AllowWrite) {
-		t.Fatalf("RestrictToWorkSetupInstaller kept extra AllowWrite rules: %+v", restricted.Filesystem.AllowWrite)
+	probe, err := InstallerProfile("", scratch)
+	if err != nil || probe.Network.Mode != NetworkDeny || len(probe.Filesystem.AllowWrite) != 1 || probe.Filesystem.AllowWrite[0].Path != scratch {
+		t.Fatalf("probe should have scratch-only access: %+v %v", probe, err)
 	}
 }
 
@@ -381,7 +386,8 @@ func TestWorkSandboxRulesEnforcedWhenSeatbeltAvailable(t *testing.T) {
 		t.Fatal("unbound session modified an installed runtime")
 	}
 
-	instProfile, err := WorkSetupInstallerProfile("demo-app", NetworkDeny)
+	scratch := resolvePathSymlinks(t.TempDir())
+	instProfile, err := InstallerProfile(NetworkDeny, scratch, toolchains, rtDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +398,7 @@ func TestWorkSandboxRulesEnforcedWhenSeatbeltAvailable(t *testing.T) {
 		t.Fatalf("installer could not write app runtime: %v", err)
 	}
 	for _, blocked := range []string{
+		filepath.Join(workspace, "other-temp.txt"),
 		filepath.Join(pkgCurrent, "evil.txt"),
 		filepath.Join(storesDir, "evil.txt"),
 		filepath.Join(home, ".zshrc"),

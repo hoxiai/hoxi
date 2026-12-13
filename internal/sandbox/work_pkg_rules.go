@@ -95,17 +95,11 @@ func WithReadOnlyExecRoots(profile Profile, execRoots ...string) (Profile, error
 	return out, nil
 }
 
-// WorkSetupInstallerProfile builds a strictly confined profile for an app's
-// setup/runtime installer: AllowWrite is restricted strictly to
-// ~/.hoxi/work/toolchains, ~/.hoxi/work/runtimes/<appId>, and temp dirs, while
-// hard-denying ~/.hoxi protected files, .git, hoxi.json, home shell rc files,
-// and global system directories.
-func WorkSetupInstallerProfile(appID string, network NetworkMode) (Profile, error) {
-	validAppID, err := hoxipaths.ValidateWorkAppID(appID)
-	if err != nil {
-		return Profile{}, err
-	}
-	mode, err := normalizeInstallerNetworkMode(network)
+// InstallerProfile confines a direct executable to caller-selected, existing
+// installation roots and one private scratch directory. The caller owns package
+// selection. A probe can omit all installation roots to allow scratch only.
+func InstallerProfile(network NetworkMode, scratch string, writable ...string) (Profile, error) {
+	mode, err := NormalizeNetworkMode(string(network))
 	if err != nil {
 		return Profile{}, err
 	}
@@ -113,55 +107,36 @@ func WorkSetupInstallerProfile(appID string, network NetworkMode) (Profile, erro
 	if err != nil {
 		return Profile{}, err
 	}
-	runtimeDir := filepath.Join(roots.runtimes, validAppID)
-	if err := checkManagedDirectory(runtimeDir); err != nil {
-		return Profile{}, err
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return Profile{}, errors.New("installer needs a user home directory")
 	}
-	return buildInstallerProfile(roots, runtimeDir, mode), nil
-}
-
-// WorkToolchainInstallerProfile builds a confined installer profile when setting
-// up shared toolchains only (AllowWrite restricted strictly to ~/.hoxi/work/toolchains
-// and temp dirs, with ~/.hoxi/work/runtimes also write-denied).
-func WorkToolchainInstallerProfile(network NetworkMode) (Profile, error) {
-	mode, err := normalizeInstallerNetworkMode(network)
-	if err != nil {
-		return Profile{}, err
+	protected := append(secretReadRules(""), agentCredentialRules()...)
+	var allow []PathRule
+	for i, dir := range append([]string{scratch}, writable...) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil || !filepath.IsAbs(dir) || resolved != dir || strings.TrimSpace(dir) != dir || strings.ContainsAny(dir, "\x00\r\n") {
+			return Profile{}, fmt.Errorf("installer requires a canonical directory: %q", dir)
+		}
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return Profile{}, fmt.Errorf("invalid installation directory: %q", dir)
+		}
+		for _, broad := range []string{home, roots.hoxiHome, os.TempDir(), "/tmp", "/private/tmp", "/private/var/folders", "/var/tmp"} {
+			if isSameOrSubpath(dir, resolvePathSymlinks(broad)) {
+				return Profile{}, fmt.Errorf("overly broad installation directory: %q", dir)
+			}
+		}
+		if isSameOrSubpath(roots.hoxiHome, dir) && (i == 0 || !(isSameOrSubpath(roots.toolchains, dir) || isStrictSubpath(roots.runtimes, dir))) {
+			return Profile{}, fmt.Errorf("protected installation directory: %q", dir)
+		}
+		for _, rule := range protected {
+			if rule.Kind != PathRegex && (isSameOrSubpath(rule.Path, dir) || isSameOrSubpath(dir, rule.Path)) {
+				return Profile{}, fmt.Errorf("installation directory intersects protected state: %q", dir)
+			}
+		}
+		allow = appendUniqueRule(allow, PathRule{Path: dir, Kind: PathSubtree})
 	}
-	roots, err := validatedWorkRoots()
-	if err != nil {
-		return Profile{}, err
-	}
-	return buildInstallerProfile(roots, "", mode), nil
-}
-
-// RestrictToWorkSetupInstaller narrows an existing Profile to setup-installer
-// write confinement for appID while preserving valid network port/socket denials.
-func RestrictToWorkSetupInstaller(profile Profile, appID string) (Profile, error) {
-	mode := profile.Network.Mode
-	if mode == "" {
-		mode = NetworkDeny
-	}
-	installer, err := WorkSetupInstallerProfile(appID, mode)
-	if err != nil {
-		return Profile{}, err
-	}
-	out := cloneProfile(profile)
-	out.Filesystem.AllowWrite = installer.Filesystem.AllowWrite
-	out.Filesystem.NameDenyExemptions = nil
-	out.Filesystem.TemporaryDirectory = installer.Filesystem.TemporaryDirectory
-	out.Filesystem.DenyNames = ensureDenyNames(out.Filesystem.DenyNames, ".git", "hoxi.json")
-	for _, rule := range installer.Filesystem.DenyWrite {
-		out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, rule)
-	}
-	for _, rule := range installer.Filesystem.DenyRead {
-		out.Filesystem.DenyRead = appendUniqueRule(out.Filesystem.DenyRead, rule)
-	}
-	out.Network.Mode = installer.Network.Mode
-	for _, sock := range installer.Network.DenySockets {
-		out.Network.DenySockets = appendUniqueRule(out.Network.DenySockets, sock)
-	}
-	return out, nil
+	return buildInstallerProfile(roots, scratch, allow, mode), nil
 }
 
 type resolvedWorkRoots struct {
@@ -242,14 +217,7 @@ func validatedWorkRoots() (resolvedWorkRoots, error) {
 	}, nil
 }
 
-func buildInstallerProfile(roots resolvedWorkRoots, runtimeDir string, mode NetworkMode) Profile {
-	allowCandidates := []string{roots.toolchains}
-	if runtimeDir != "" {
-		allowCandidates = append(allowCandidates, runtimeDir)
-	}
-	allowCandidates = append(allowCandidates, os.TempDir(), "/tmp", "/private/tmp", "/private/var/folders")
-	allow := canonicalSubtrees(allowCandidates)
-
+func buildInstallerProfile(roots resolvedWorkRoots, scratch string, allow []PathRule, mode NetworkMode) Profile {
 	var denyWrite []PathRule
 	for _, dir := range []string{
 		DefaultRoot(),
@@ -271,9 +239,6 @@ func buildInstallerProfile(roots resolvedWorkRoots, runtimeDir string, mode Netw
 		if resolved != "" && resolved != string(filepath.Separator) {
 			denyWrite = appendUniqueRule(denyWrite, PathRule{Path: resolved, Kind: PathSubtree})
 		}
-	}
-	if runtimeDir == "" {
-		denyWrite = appendUniqueRule(denyWrite, PathRule{Path: roots.runtimes, Kind: PathSubtree})
 	}
 	for _, file := range []string{roots.envProfile, roots.envProfile + ".lock"} {
 		denyWrite = appendUniqueRule(denyWrite, PathRule{Path: file, Kind: PathLiteral})
@@ -305,17 +270,20 @@ func buildInstallerProfile(roots resolvedWorkRoots, runtimeDir string, mode Netw
 	denyRead = appendUniqueRule(denyRead, PathRule{Path: roots.envProfile, Kind: PathLiteral})
 	denyRead = appendUniqueRule(denyRead, PathRule{Path: roots.envProfile + ".lock", Kind: PathLiteral})
 
+	sockets := append(credentialSocketRules(), containerDaemonSocketRules()...)
+	denyRead = append(denyRead, containerDaemonSocketRules()...)
+	denyWrite = append(denyWrite, containerDaemonSocketRules()...)
 	return Profile{
 		Filesystem: FilesystemProfile{
 			AllowWrite:         allow,
 			DenyWrite:          denyWrite,
 			DenyRead:           denyRead,
 			DenyNames:          []string{".git", "hoxi.json"},
-			TemporaryDirectory: "/private/tmp",
+			TemporaryDirectory: scratch,
 		},
 		Network: NetworkProfile{
 			Mode:        mode,
-			DenySockets: credentialSocketRules(),
+			DenySockets: sockets,
 		},
 	}
 }
@@ -398,17 +366,6 @@ func validateReadOnlyExecRoot(raw string, roots resolvedWorkRoots) (string, erro
 		}
 	}
 	return resolved, nil
-}
-
-func normalizeInstallerNetworkMode(mode NetworkMode) (NetworkMode, error) {
-	switch mode {
-	case "":
-		return NetworkDeny, nil
-	case NetworkAllow, NetworkDeny, NetworkLocal:
-		return mode, nil
-	default:
-		return "", fmt.Errorf("unsupported sandbox network mode: %s", mode)
-	}
 }
 
 func normalizeRulePath(rule PathRule) PathRule {
