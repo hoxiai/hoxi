@@ -56,15 +56,6 @@ type approvalReply struct {
 	Source  string
 }
 
-type pendingApproval struct {
-	req     map[string]interface{}
-	sid     string
-	callKey string
-	reply   chan approvalReply
-	done    chan struct{}
-	result  approvalReply
-}
-
 type nativeOnDemandTicket struct {
 	command string
 	profile string
@@ -76,6 +67,8 @@ type approvalGate struct {
 	autoInstall        bool
 	tokens             map[[32]byte]hookCredential
 	pending            map[string]*pendingApproval
+	desktopClosed      bool
+	deletingSessions   map[string]int // only while removing a session and its execution handles
 	byCallKey          map[string]*pendingApproval
 	dedupWaiters       map[string]int
 	questions          map[string]*pendingQuestion
@@ -192,33 +185,32 @@ func (g *approvalGate) lookup(token string) (hookCredential, bool) {
 }
 
 func (s *Service) cancelSessionApprovals(sessionID, reason string) {
-	s.cancelSessionApprovalsWithTickets(sessionID, reason, true)
+	s.cancelApprovals(sessionID, reason, true, true)
+}
+
+// A UI review belongs to the session, not to a concurrent CLI/native turn.
+// A turn that initiated a review owns its caller context instead.
+func (s *Service) finishTurnApprovals(sessionID, reason string) {
+	s.cancelApprovals(sessionID, reason, true, false)
 }
 
 func (s *Service) cancelPendingSessionApprovals(sessionID, reason string) {
-	s.cancelSessionApprovalsWithTickets(sessionID, reason, false)
+	s.cancelApprovals(sessionID, reason, false, false)
 }
 
-func (s *Service) cancelSessionApprovalsWithTickets(sessionID, reason string, clearTickets bool) {
+func (s *Service) cancelApprovals(sessionID, reason string, clearTickets, includeDesktop bool) {
 	s.gate.mu.Lock()
 	if clearTickets {
 		delete(s.gate.onDemandTickets, sessionID)
 		delete(s.gate.checkpointPaths, sessionID)
 	}
-	var targets []*pendingApproval
 	for _, p := range s.gate.pending {
-		if p.sid == sessionID {
-			targets = append(targets, p)
+		if p.sid == sessionID && (includeDesktop || !p.desktopOnce) {
+			p.tryReplyLocked(approvalReply{Reply: "reject", Message: reason, Source: "system"})
 		}
 	}
 	s.gate.cancelSessionQuestionsLocked(sessionID, reason)
 	s.gate.mu.Unlock()
-	for _, p := range targets {
-		select {
-		case p.reply <- approvalReply{Reply: "reject", Message: reason, Source: "system"}:
-		default:
-		}
-	}
 }
 
 // authorizeHook checks a hook callback's loopback origin and credential.
@@ -519,131 +511,6 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	return false, reason
 }
 
-// approvalDedupWaiters reports how many hook calls are currently coalesced onto
-// an already-pending approval. Tests use it to wait for a duplicate to join
-// before answering, instead of racing the answer against the duplicate's
-// arrival (which would make the duplicate a fresh request).
-func (s *Service) approvalDedupWaiters() int {
-	s.gate.mu.Lock()
-	defer s.gate.mu.Unlock()
-	total := 0
-	for _, n := range s.gate.dedupWaiters {
-		total += n
-	}
-	return total
-}
-
-func pendingCallKey(sessionID string, req map[string]interface{}) string {
-	toolMap, _ := req["tool"].(map[string]interface{})
-	callID, _ := toolMap["callID"].(string)
-	callID = strings.TrimSpace(callID)
-	if sessionID == "" || callID == "" {
-		return ""
-	}
-	perm, _ := req["permission"].(string)
-	return sessionID + "\x00" + perm + "\x00" + callID
-}
-
-// awaitReply publishes a permission request and blocks until the user
-// answers, the hook call is interrupted, or the wait limit passes.
-func (s *Service) awaitReply(r *http.Request, cred hookCredential, id string, req map[string]interface{}) approvalReply {
-	s.stampApprovalSessionScope(req, cred.sessionID, "", true)
-	stampSubagentOrigin(req, cred.subagentSessionID)
-	callKey := pendingCallKey(cred.sessionID, req)
-	s.gate.mu.Lock()
-	if callKey != "" {
-		if existing := s.gate.byCallKey[callKey]; existing != nil {
-			// Track deduplicated waiters so callers (tests, diagnostics) can
-			// tell a duplicate has actually joined before the first answer
-			// lands. A duplicate that arrives after the answer is a genuine
-			// new request, so this is the only observable "coalesced" signal.
-			s.gate.dedupWaiters[callKey]++
-			s.gate.mu.Unlock()
-			defer func() {
-				s.gate.mu.Lock()
-				if remaining := s.gate.dedupWaiters[callKey] - 1; remaining > 0 {
-					s.gate.dedupWaiters[callKey] = remaining
-				} else {
-					delete(s.gate.dedupWaiters, callKey)
-				}
-				s.gate.mu.Unlock()
-			}()
-			select {
-			case <-existing.done:
-				return existing.result
-			case <-r.Context().Done():
-				return approvalReply{Reply: "reject", Message: "approval hook was interrupted", Source: "system"}
-			}
-		}
-	}
-	limit := s.approvalWaitLimit()
-	nowMs := time.Now().UnixMilli()
-	req["createdAt"] = nowMs
-	if limit > 0 {
-		req["expiresAt"] = nowMs + limit.Milliseconds()
-	}
-	pa := &pendingApproval{
-		req:     req,
-		sid:     cred.sessionID,
-		callKey: callKey,
-		reply:   make(chan approvalReply, 1),
-		done:    make(chan struct{}),
-	}
-	s.gate.pending[id] = pa
-	if callKey != "" {
-		s.gate.byCallKey[callKey] = pa
-	}
-	s.gate.mu.Unlock()
-	if s.status != nil {
-		s.status.SetPendingApproval(id, cred.sessionID, true)
-	}
-	s.broadcast(cred.sessionID, SSEEvent{Type: "permission.asked", Properties: req})
-
-	policy := s.ApprovalPolicy()
-	timeoutText := approvalTimeoutReason(policy)
-	if policy.Mode == ApprovalModeUnattended && isQuestionRequest(req) {
-		timeoutText = unattendedQuestionTimeoutReason()
-	}
-	answer := approvalReply{Reply: "reject", Message: timeoutText, Source: approvalSourceTimeout}
-	decision := "timeout"
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case answer = <-pa.reply:
-		decision = answer.Reply
-		if answer.Source == "system" && answer.Reply == "reject" && answer.Message != "approval timed out" {
-			decision = "interrupted"
-		}
-	case <-r.Context().Done():
-		answer = approvalReply{Reply: "reject", Message: "approval hook was interrupted", Source: "system"}
-		decision = "interrupted"
-	case <-timer.C:
-		s.rememberDeferred(cred.sessionID, id, "timeout", permissionSummaryText(req))
-		s.noteTurn(cred.sessionID, "timeout")
-	}
-
-	s.gate.mu.Lock()
-	pa.result = answer
-	close(pa.done)
-	delete(s.gate.pending, id)
-	if callKey != "" && s.gate.byCallKey[callKey] == pa {
-		delete(s.gate.byCallKey, callKey)
-	}
-	s.gate.mu.Unlock()
-	if s.status != nil {
-		s.status.SetPendingApproval(id, cred.sessionID, false)
-	}
-	s.recordRunnerApprovalAudit(cred, req, decision, answer)
-	s.broadcast(cred.sessionID, SSEEvent{Type: "permission.replied", Properties: map[string]interface{}{
-		"sessionID": cred.sessionID,
-		"requestID": id,
-		"reply":     answer.Reply,
-		"source":    firstNonEmptyStr(answer.Source, "desktop"),
-		"reason":    answer.Message,
-	}})
-	return answer
-}
-
 // Session "always" grants live in Hoxi only, never in agy's global settings,
 // and only cover what sessionGrantRefusal accepts (AGENTS.md rule 6).
 func (g *approvalGate) addAlways(sessionID, key, command, source string) bool {
@@ -761,6 +628,11 @@ func (g *approvalGate) consumeNativeOnDemand(sessionID, command string) string {
 func (g *approvalGate) forgetSession(sessionID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.forgetSessionLocked(sessionID)
+}
+
+func (g *approvalGate) forgetSessionLocked(sessionID string) {
+	g.cancelDesktopApprovalsLocked(sessionID)
 	delete(g.always, sessionID)
 	delete(g.toolAlways, sessionID)
 	delete(g.classGrants, sessionID)

@@ -128,7 +128,7 @@ func (s *Service) deleteChildSessions(parentID string) {
 			s.setChildBusy(info.ID, false)
 			s.doomLoop.forget(doomLoopScopedKey(parentID, info.ID))
 			s.doomLoop.forget(info.ID)
-			s.gate.forgetSession(info.ID)
+			finishDelete := s.gate.beginSessionDeletion(info.ID)
 			s.forgetOpenCodeMappings(info.ID, fullRec, nil)
 			if s.attachments != nil {
 				s.attachments.DeleteBySession(info.ID)
@@ -136,6 +136,7 @@ func (s *Service) deleteChildSessions(parentID string) {
 			if s.store.Delete(info.ID) == nil {
 				s.notifySessionDeleted(info.ID)
 			}
+			finishDelete()
 			s.broadcast(info.ID, SSEEvent{Type: "session.deleted", Properties: map[string]interface{}{"sessionID": info.ID}})
 		}
 	}

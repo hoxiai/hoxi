@@ -241,7 +241,7 @@ func (s *Service) launchNativeTurn(
 				s.doomLoop.resetTurn(doomLoopScopedKey(rec.ID, id))
 				s.doomLoop.resetTurn(id)
 			}
-			s.cancelSessionApprovals(rec.ID, "the native agent turn ended")
+			s.finishTurnApprovals(rec.ID, "the native agent turn ended")
 			steerQ.CloseAndClear()
 			dropped := steerQ.DroppedUserMsgIDs()
 			if !ap.wasRestarting() {

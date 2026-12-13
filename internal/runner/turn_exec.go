@@ -231,7 +231,7 @@ func (s *Service) startTurnProcessWithMode(
 				s.doomLoop.resetTurn(id)
 			}
 			revokeHook()
-			s.cancelSessionApprovals(rec.ID, "the CLI process exited")
+			s.finishTurnApprovals(rec.ID, "the CLI process exited")
 			if !ap.wasRestarting() {
 				s.clearInflightTurnForUserMsg(rec.ID, userInfo.ID)
 			}

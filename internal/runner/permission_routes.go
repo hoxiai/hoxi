@@ -87,7 +87,7 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 		writeCodedRunnerError(w, http.StatusServiceUnavailable, ErrCodeRequestStorageUnavailable, "request ledger could not be loaded; restore it and restart before replying", "")
 		return
 	}
-	if strings.HasPrefix(id, runnerPermissionID) {
+	if strings.HasPrefix(strings.TrimSpace(id), runnerPermissionID) {
 		s.replyRunnerPermission(w, r, id)
 		return
 	}
@@ -290,6 +290,10 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 		clientReqID = strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
 	}
 	source := requestApprovalSource(r)
+	if invalidDesktopReply(r, id, body.Reply, body.GrantClass) {
+		writeJSONError(w, http.StatusForbidden, "this action requires one-time approval on the desktop")
+		return
+	}
 	if isRemoteApprovalSource(source) && body.Reply == "always" {
 		writeJSONError(w, http.StatusForbidden, "always approval is not allowed over the remote tunnel")
 		return
@@ -298,8 +302,15 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 	permMeta := map[string]string{"reply": body.Reply}
 	if clientReqID != "" && s.ledger != nil {
 		permDigest = PermissionReplyDigest(id, body.Reply, body.Message, body.GrantClass)
+		if strings.HasPrefix(id, desktopApprovalPrefix) {
+			permMeta["directory"] = normalizeComparePath(r.URL.Query().Get("directory"))
+		}
 		if prev, found := s.ledger.peekRequest(RequestKindPermissionReply, id, clientReqID, permDigest, permMeta); found {
 			if prev.State == RequestAdmissionDone {
+				if !s.matchesDesktopReceipt(id, clientReqID, permMeta["directory"]) {
+					writeJSONError(w, http.StatusForbidden, "desktop approval directory does not match")
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Hoxi-Deduplicated", "true")
 				w.WriteHeader(prev.HTTPStatus)
@@ -317,7 +328,7 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 		writeJSONError(w, http.StatusNotFound, "permission request not found")
 		return
 	}
-	if !s.matchesQuestionOrApprovalDirectory(pa.sid, firstString(pa.req["directory"]), r.URL.Query().Get("directory")) {
+	if !s.matchesPermissionDirectory(pa, r.URL.Query().Get("directory")) {
 		writeJSONError(w, http.StatusForbidden, "session directory does not match its sandbox")
 		return
 	}
@@ -331,10 +342,6 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 	}
 	if problem := runnerExactGrantError(pa.req); problem != "" && body.Reply == "always" {
 		writeJSONError(w, http.StatusBadRequest, problem)
-		return
-	}
-	if permissionName(pa.req) == "hoxi_work_publish" && (body.Reply == "always" || body.GrantClass || isRemoteApprovalSource(source)) {
-		writeJSONError(w, http.StatusForbidden, "store publication requires one-time approval on the desktop")
 		return
 	}
 	if permissionName(pa.req) == "hoxi_schedule" && (body.Reply == "always" || body.GrantClass || isRemoteApprovalSource(source)) {
@@ -380,7 +387,7 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	if s.gate.deliverReplyWithClassGrants(pa, reply, granted, source) {
+	if s.gate.deliverReplyWithClassGrants(id, pa, reply, granted, source) {
 		if len(granted) > 0 {
 			go s.reconcilePendingApprovals()
 		}

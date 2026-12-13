@@ -200,6 +200,11 @@ func (s *Service) handleInspectRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqDir := strings.TrimSpace(q.Get("directory"))
+	desktop := kind == RequestKindPermissionReply && strings.HasPrefix(scope, desktopApprovalPrefix)
+	if desktop && !desktopRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "desktop approval receipt requires the desktop")
+		return
+	}
 	if kind == RequestKindPrompt || (kind == RequestKindWorktreeCommit && !strings.HasPrefix(scope, "dir:")) {
 		if !s.matchesQuestionOrApprovalDirectory(scope, "", reqDir) {
 			writeJSONError(w, http.StatusForbidden, "session directory does not match its sandbox")
@@ -220,6 +225,10 @@ func (s *Service) handleInspectRequest(w http.ResponseWriter, r *http.Request) {
 			ClientRequestID: id,
 			Status:          RequestStatusNotAdmitted,
 		})
+		return
+	}
+	if desktop && rec.Meta["directory"] != normalizeComparePath(reqDir) {
+		writeJSONError(w, http.StatusForbidden, "desktop approval directory does not match")
 		return
 	}
 	if rec.SessionID != "" && !s.matchesQuestionOrApprovalDirectory(rec.SessionID, "", reqDir) {

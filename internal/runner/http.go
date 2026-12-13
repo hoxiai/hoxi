@@ -238,6 +238,12 @@ func (s *Service) Attachments() *attachment.Store {
 }
 
 func (s *Service) CloseAll() {
+	if s.gate != nil {
+		s.gate.mu.Lock()
+		s.gate.desktopClosed = true
+		s.gate.cancelDesktopApprovalsLocked("")
+		s.gate.mu.Unlock()
+	}
 	if s.store != nil {
 		defer s.store.Flush()
 	}

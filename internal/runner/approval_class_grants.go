@@ -132,18 +132,30 @@ func (g *approvalGate) addClassGrants(sessionID string, classes []string, source
 // deliverReplyWithClassGrants atomically delivers reply to pa and persists any
 // granted session classes under g.mu so the woken tool goroutine immediately
 // observes the new grants on its very next call.
-func (g *approvalGate) deliverReplyWithClassGrants(pa *pendingApproval, reply approvalReply, granted []string, source string) bool {
+func (g *approvalGate) deliverReplyWithClassGrants(id string, pa *pendingApproval, reply approvalReply, granted []string, source string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	select {
-	case pa.reply <- reply:
-		if len(granted) > 0 {
-			g.addClassGrantsLocked(pa.sid, granted, source)
-		}
-		return true
-	default:
+	if g.pending[id] != pa {
 		return false
 	}
+	if pa.desktopOnce {
+		if g.desktopClosed || g.deletingSessions[pa.sid] > 0 || !time.Now().Before(pa.expiresAt) || source != "desktop" ||
+			len(granted) != 0 || (reply.Reply != "once" && reply.Reply != "reject") {
+			return false
+		}
+		select {
+		case <-pa.callerDone:
+			return false
+		default:
+		}
+	}
+	if !pa.tryReplyLocked(reply) {
+		return false
+	}
+	if len(granted) > 0 {
+		g.addClassGrantsLocked(pa.sid, granted, source)
+	}
+	return true
 }
 
 func (g *approvalGate) addClassGrantsLocked(sessionID string, classes []string, source string) {

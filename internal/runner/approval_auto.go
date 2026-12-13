@@ -577,6 +577,12 @@ func (s *Service) reconcilePendingApprovals() {
 	s.gate.mu.Unlock()
 	unattended := s.ApprovalPolicy().Mode == ApprovalModeUnattended
 	for _, pa := range pending {
+		if pa.desktopOnce {
+			if unattended {
+				s.gate.rejectDesktopApproval(pa, approvalSourceUnattended, "desktop approval unavailable in unattended mode")
+			}
+			continue
+		}
 		// Native patches are assessed atomically against all execution targets.
 		// The generic per-tool policy cannot re-evaluate that scope.
 		if firstString(itemMetadata(pa.req)["nativePatchReason"]) != "" {
@@ -587,9 +593,6 @@ func (s *Service) reconcilePendingApprovals() {
 				default:
 				}
 			}
-			continue
-		}
-		if permissionName(pa.req) == "hoxi_work_publish" {
 			continue
 		}
 		dir, isolated := s.sessionIsolated(pa.sid)
