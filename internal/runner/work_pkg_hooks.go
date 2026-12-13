@@ -9,8 +9,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
-	"weak"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
@@ -30,15 +28,7 @@ type SessionBundleSpec struct {
 // and its working directory. Unbound sessions return an empty spec and nil error.
 type SessionBundleResolver func(sessionID, directory string) (SessionBundleSpec, error)
 
-type sessionBundleEntry struct {
-	resolver SessionBundleResolver
-	cleanup  runtime.Cleanup
-}
-
 var (
-	sessionBundleMu        sync.RWMutex
-	sessionBundleResolvers = make(map[weak.Pointer[Service]]sessionBundleEntry)
-
 	envVarKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 	bundleSecretValuePattern = regexp.MustCompile(
@@ -111,58 +101,9 @@ func (s *Service) SetSessionBundleResolver(fn SessionBundleResolver) {
 	if s == nil {
 		return
 	}
-	key := weak.Make(s)
-	sessionBundleMu.Lock()
-	defer sessionBundleMu.Unlock()
-
-	if prev, exists := sessionBundleResolvers[key]; exists {
-		prev.cleanup.Stop()
-		delete(sessionBundleResolvers, key)
-	}
-	if fn == nil {
-		return
-	}
-	cleanup := runtime.AddCleanup(s, func(k weak.Pointer[Service]) {
-		sessionBundleMu.Lock()
-		delete(sessionBundleResolvers, k)
-		sessionBundleMu.Unlock()
-	}, key)
-	sessionBundleResolvers[key] = sessionBundleEntry{
-		resolver: fn,
-		cleanup:  cleanup,
-	}
-}
-
-// IsAppDevSession reports whether sessionID (or its owning parent when it is a
-// delegated subagent) is currently running in Work App Dev mode ("app-dev").
-// User-forked non-subagent sessions only match when their own mode is "app-dev".
-func (s *Service) IsAppDevSession(sessionID string) bool {
-	if s == nil || s.store == nil {
-		return false
-	}
-	cur := strings.TrimSpace(sessionID)
-	if cur == "" {
-		return false
-	}
-	seen := make(map[string]bool, 4)
-	for depth := 0; depth < 8 && cur != ""; depth++ {
-		if seen[cur] {
-			return false
-		}
-		seen[cur] = true
-		rec, exists := s.lookupSessionMeta(cur)
-		if !exists {
-			return false
-		}
-		if isAppDevPromptMode(rec.Mode, "") {
-			return true
-		}
-		if !rec.Subagent {
-			return false
-		}
-		cur = strings.TrimSpace(rec.ParentID)
-	}
-	return false
+	s.sessionHooks.mu.Lock()
+	s.sessionHooks.bundle = fn
+	s.sessionHooks.mu.Unlock()
 }
 
 // ResolveSessionBundle resolves, validates, and sanitizes the optional
@@ -172,11 +113,10 @@ func (s *Service) ResolveSessionBundle(sessionID, directory string) (SessionBund
 	if s == nil {
 		return SessionBundleSpec{}, nil
 	}
-	key := weak.Make(s)
-	sessionBundleMu.RLock()
-	entry, ok := sessionBundleResolvers[key]
-	sessionBundleMu.RUnlock()
-	if !ok || entry.resolver == nil {
+	s.sessionHooks.mu.RLock()
+	resolve, policy := s.sessionHooks.bundle, s.sessionHooks.policy
+	s.sessionHooks.mu.RUnlock()
+	if resolve == nil {
 		return SessionBundleSpec{}, nil
 	}
 
@@ -191,14 +131,12 @@ func (s *Service) ResolveSessionBundle(sessionID, directory string) (SessionBund
 		if matched && effectiveDir == "" {
 			effectiveDir = resolvedDir
 		}
-		// App-dev sessions author/debug app source code rather than running the
-		// installed runtime package, so do not inject installed bundle skills/PATH/env.
-		if s.IsAppDevSession(trimmedSessionID) {
+		if s.isRuntimeIsolated(trimmedSessionID, policy) {
 			return SessionBundleSpec{}, nil
 		}
 	}
 
-	raw, err := entry.resolver(trimmedSessionID, effectiveDir)
+	raw, err := resolve(trimmedSessionID, effectiveDir)
 	if err != nil {
 		return SessionBundleSpec{}, err
 	}

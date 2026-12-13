@@ -52,9 +52,8 @@ func (s *Service) trySteerBusyNativePrompt(
 	ctx context.Context,
 	rec SessionRecord,
 	body PromptRequest,
-	promptText, callerSystem, turnDirective, clientReqID, reqDigest string,
+	promptText, turnDirective, clientReqID, reqDigest string,
 	fileParts []MessagePart,
-	resolvedSkill ResolvedSkill,
 	delegatedSubagent *ResolvedDelegatedSubagent,
 ) (handled bool, httpStatus int, receipt PromptReceipt, err error) {
 	s.mu.Lock()
@@ -85,8 +84,6 @@ func (s *Service) trySteerBusyNativePrompt(
 		mode,
 		providerID,
 		modelID,
-		callerSystem,
-		string(RuntimeNative),
 	)
 	if resolvedMode != modeBeforeSlash {
 		explicitMode = true
@@ -102,6 +99,10 @@ func (s *Service) trySteerBusyNativePrompt(
 		explicitModel = true
 	}
 	mode = resolvedMode
+	resolvedSkill, skillErr := s.resolveTurnSkill(ctx, rec, mode, body.SkillSelection)
+	if skillErr != nil {
+		return true, http.StatusConflict, PromptReceipt{}, skillErr
+	}
 	turnProviderID, turnModelID, persistProviderID, persistModelID := s.resolveNativeTurnModel(resolvedProvID, resolvedModelID)
 	providerID = turnProviderID
 	modelID = turnModelID
@@ -331,17 +332,8 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 		rec.ProviderID = providerID
 	}
 
-	callerSys := strings.TrimSpace(entry.CallerSystem)
-	if storeCtx := s.resolveSessionContextBlock(rec.ID, rec.WorktreePath); storeCtx != "" &&
-		!strings.Contains(callerSys, "<hoxi_work_store_profile>") &&
-		!strings.Contains(callerSys, "<hoxi_work_app>") {
-		if callerSys == "" {
-			callerSys = storeCtx
-		} else {
-			callerSys = storeCtx + "\n\n" + callerSys
-		}
-	}
-	nativeSystem := buildTurnSystemPrompt(rec, callerSys)
+	nativeSystem := s.restoredCallerSystem(rec, mode, entry.CallerSystem)
+	nativeSystem.text = buildTurnSystemPrompt(rec, nativeSystem.text)
 
 	s.mu.Lock()
 	s.seqSeed++

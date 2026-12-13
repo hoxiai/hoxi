@@ -105,33 +105,27 @@ func (g *Gateway) resolveSkillContext(ctx context.Context, directory, sessionID,
 				if reqRT := strings.TrimSpace(requestedRuntime); reqRT != "" && (reqRT == "opencode" || runner.IsValidRuntime(reqRT)) {
 					rt = reqRT
 				}
-				var extraSkillDirs []string
-				if bundle, bErr := g.runner.ResolveSessionBundle(sessionID, effDir); bErr == nil && len(bundle.ExtraSkillDirs) > 0 {
-					extraSkillDirs = bundle.ExtraSkillDirs
+				rc := skills.RequestContext{
+					SessionID:    sessionID,
+					Runtime:      rt,
+					Directory:    effDir,
+					ProjectRoot:  projDir,
+					AllowedRoots: allowedRoots,
+					CloudTools:   g.cloudToolsAvailable(),
+					Surface:      "code",
 				}
-				var extraMCPServers []string
-				if dynMCP := g.extensionSessionMCPServers(sessionID, effDir); len(dynMCP) > 0 {
-					extraMCPServers = make([]string, 0, len(dynMCP))
-					for name := range dynMCP {
-						extraMCPServers = append(extraMCPServers, name)
-					}
-					sort.Strings(extraMCPServers)
+				if g.runner.IsSkillContextIsolated(ctx, sessionID) {
+					return rc, nil
 				}
-				surface := g.skillSurface(projDir, effDir)
-				if g.runner.IsAppDevSession(sessionID) {
-					surface = "code"
+				rc.Surface = g.skillSurface(projDir, effDir)
+				if bundle, bErr := g.runner.ResolveSessionBundle(sessionID, effDir); bErr == nil {
+					rc.ExtraSkillDirs = bundle.ExtraSkillDirs
 				}
-				return skills.RequestContext{
-					SessionID:       sessionID,
-					Runtime:         rt,
-					Directory:       effDir,
-					ProjectRoot:     projDir,
-					AllowedRoots:    allowedRoots,
-					ExtraSkillDirs:  extraSkillDirs,
-					ExtraMCPServers: extraMCPServers,
-					CloudTools:      g.cloudToolsAvailable(),
-					Surface:         surface,
-				}, nil
+				for name := range g.extensionSessionMCPServers(sessionID, effDir) {
+					rc.ExtraMCPServers = append(rc.ExtraMCPServers, name)
+				}
+				sort.Strings(rc.ExtraMCPServers)
+				return rc, nil
 			}
 		}
 		if g.worktrees != nil {

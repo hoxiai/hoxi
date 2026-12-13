@@ -150,7 +150,7 @@ func (g *Gateway) extensionSessionMCPServers(sessionID, directory string) map[st
 	if g == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	if g.runner != nil && g.runner.IsAppDevSession(sessionID) {
+	if g.runner != nil && g.runner.IsSessionRuntimeIsolated(sessionID) {
 		return nil
 	}
 	var merged map[string]any

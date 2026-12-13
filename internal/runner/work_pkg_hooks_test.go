@@ -333,7 +333,7 @@ func TestSessionBundleResolverConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
-func TestAppDevSessionSkipsRuntimeBundleAndMCP(t *testing.T) {
+func TestSessionContextPolicySkipsRuntimeBundleAndMCP(t *testing.T) {
 	home := resolveExistingAncestors(t.TempDir())
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -353,9 +353,12 @@ func TestAppDevSessionSkipsRuntimeBundleAndMCP(t *testing.T) {
 
 	for _, rec := range []SessionRecord{
 		{ID: "ses_build", Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "build"},
-		{ID: "ses_appdev", Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "app-dev"},
-		{ID: "ses_appdev_sub", ParentID: "ses_appdev", Subagent: true, Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "explore"},
-		{ID: "ses_appdev_fork", ParentID: "ses_appdev", Subagent: false, Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "build"},
+		{ID: "ses_source", Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "source", ExternalID: "ext_source"},
+		{ID: "ses_sub", ParentID: "ses_source", Subagent: true, Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "explore"},
+		{ID: "ses_nested", ParentID: "ses_sub", Subagent: true, Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "explore"},
+		{ID: "ses_fork", ParentID: "ses_source", Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir, Mode: "build"},
+		{ID: "ses_cycle", ParentID: "ses_cycle", Subagent: true, Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir},
+		{ID: "ses_orphan", ParentID: "ses_missing", Subagent: true, Runtime: string(RuntimeNative), ProjectDir: projectDir, WorktreePath: projectDir},
 	} {
 		if err := svc.store.Put(rec); err != nil {
 			t.Fatal(err)
@@ -372,15 +375,14 @@ func TestAppDevSessionSkipsRuntimeBundleAndMCP(t *testing.T) {
 		return map[string]any{"work-local-demo-app": map[string]any{"type": "remote", "url": "http://127.0.0.1:5400/mcp"}}
 	})
 
-	if !svc.IsAppDevSession("ses_appdev") || !svc.IsAppDevSession("ses_appdev_sub") {
-		t.Fatalf("expected app-dev session and its delegated subagent to be detected as app-dev")
+	if svc.IsSessionRuntimeIsolated("ses_source") {
+		t.Fatal("mode should have no special meaning without an extension")
 	}
-	if svc.IsAppDevSession("ses_build") || svc.IsAppDevSession("ses_appdev_fork") {
-		t.Fatalf("expected build and user-forked build session not to be detected as app-dev")
-	}
-
-	// app-dev and its subagent must skip runtime bundle and MCP injection.
-	for _, id := range []string{"ses_appdev", "ses_appdev_sub"} {
+	svc.SetSessionContextPolicy(SessionContextPolicy{IsolateRuntime: func(mode string) bool { return mode == "source" }})
+	for _, id := range []string{"ses_source", "ext_source", "ses_sub", "ses_nested", "ses_orphan", "ses_cycle"} {
+		if !svc.IsSessionRuntimeIsolated(id) {
+			t.Fatalf("%s should be isolated", id)
+		}
 		spec, err := svc.ResolveSessionBundle(id, projectDir)
 		if err != nil || !spec.IsEmpty() {
 			t.Fatalf("ResolveSessionBundle(%s) = (%+v, %v), want empty spec", id, spec, err)
@@ -389,13 +391,13 @@ func TestAppDevSessionSkipsRuntimeBundleAndMCP(t *testing.T) {
 			t.Fatalf("resolveSessionMCPServers(%s) = %v, want empty", id, mcp)
 		}
 	}
-	// Directory mismatch rejection must still run before app-dev early return.
-	if _, err := svc.ResolveSessionBundle("ses_appdev", otherDir); err == nil {
-		t.Fatalf("expected ResolveSessionBundle to reject foreign directory even in app-dev mode")
+	// Directory mismatch rejection must still run before the isolation early return.
+	if _, err := svc.ResolveSessionBundle("ses_source", otherDir); err == nil {
+		t.Fatal("expected ResolveSessionBundle to reject a foreign directory even when isolated")
 	}
 
 	// Normal build and non-subagent forked build sessions keep bundle and MCP.
-	for _, id := range []string{"ses_build", "ses_appdev_fork"} {
+	for _, id := range []string{"ses_build", "ses_fork"} {
 		spec, err := svc.ResolveSessionBundle(id, projectDir)
 		if err != nil || len(spec.AppIDs) != 1 || spec.AppIDs[0] != "demo-app" {
 			t.Fatalf("ResolveSessionBundle(%s) = (%+v, %v), want demo-app bundle", id, spec, err)

@@ -13,10 +13,38 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/auth"
 	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/runner"
 )
+
+func TestNativeWorkflowScopeOnWire(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	stream := &captureSchemaStreamClient{}
+	native := newGatewayNativeAgent(stream, nil, nil, nil, nil, nil)
+	const instructions = "Use the supplied workflow tools."
+	_, supported := any(&agent.TurnRequest{}).(interface{ SetWorkflowGuidance(string) })
+	turn := runner.NativeTurnRequest{
+		WorktreeDir: t.TempDir(), SessionID: "ses_workflow", Mode: "build", UserPrompt: "inspect",
+		ProviderID: "anthropic", ModelID: "claude-sonnet-4-6", System: "<target>local</target>",
+	}
+	for _, guidance := range []string{"", instructions, ""} {
+		turn.WorkflowGuidance = guidance
+		if err := native.RunTurn(t.Context(), turn); err != nil {
+			t.Fatal(err)
+		}
+		var payload struct{ Tools json.RawMessage }
+		if err := json.Unmarshal(stream.lastBody, &payload); err != nil {
+			t.Fatal(err)
+		}
+		enabled := supported && guidance != ""
+		if bytes.Contains(payload.Tools, []byte(`"hoxi_code_index"`)) == enabled ||
+			bytes.Contains(stream.lastBody, []byte(instructions)) != enabled || !bytes.Contains(stream.lastBody, []byte("hoxi_tool_safety")) {
+			t.Fatalf("unexpected workflow visibility: SDK supports setter=%t, enabled=%t", supported, enabled)
+		}
+	}
+}
 
 // Run this contract both with the SDK workspace and with GOWORK=off -tags oss.
 func TestNativeHostToolWireScope(t *testing.T) {

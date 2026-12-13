@@ -333,8 +333,8 @@ func TestFreshRetryFallbackSkipsAlreadyDeliveredCallerBlocks(t *testing.T) {
 	svc := NewService(t.TempDir(), nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
 	defer svc.CloseAll()
 
-	staticBlk := "<hoxi_work_app>Static app context</hoxi_work_app>"
-	newBlk := "<hoxi_work_store_profile>Updated store</hoxi_work_store_profile>"
+	staticBlk := "<rules>Static rules</rules>"
+	newBlk := "<target>Updated target</target>"
 	svc.recordCLISystemDelivered("ses_fresh", string(RuntimeAntigravity), staticBlk+"\n\n"+newBlk)
 
 	// Retry prompt already contains newBlk from nativeCLISystemForTurn, but lacks commandExecutionGuidance and staticBlk.

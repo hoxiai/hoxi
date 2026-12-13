@@ -13,7 +13,7 @@ import (
 )
 
 func TestSplitTurnDirectiveKeepsSystemPrefixStable(t *testing.T) {
-	stableBlock := "<hoxi_work_store_profile>store</hoxi_work_store_profile>\n\nAlways answer in Chinese."
+	stableBlock := "<target>local</target>\n\nAlways answer in Chinese."
 	withDirective := stableBlock + "\n\n<hoxi_turn_directive>\n[Modality Router: Image]\n- Invoke hoxi_image.\n</hoxi_turn_directive>"
 	stable, directive := splitTurnDirective(withDirective)
 	plain, none := splitTurnDirective(stableBlock)

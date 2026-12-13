@@ -87,8 +87,7 @@ type Service struct {
 	videoClient         llm.VideoClient
 	audioClient         llm.AudioClient
 	skillResolver       func(ctx context.Context, directory, sessionID string, sel SkillSelection) (ResolvedSkill, error)
-	sessionContext      func(sessionID, directory string) string
-	sessionMCP          SessionMCPResolver
+	sessionHooks        sessionHooks
 	projectResolver     ProjectResolver
 	permissionRules     func() map[string]interface{}
 	dataProfileChecker  DataProfileSafetyChecker
@@ -102,17 +101,6 @@ type Service struct {
 	sessionDiffState
 	prewarmState
 	turnLedgerState
-}
-
-// SetSessionContextResolver injects optional per-session operational context
-// (such as a bound Work store's credential-scrubbed profile) into turn prompts.
-func (s *Service) SetSessionContextResolver(fn func(sessionID, directory string) string) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.sessionContext = fn
-	s.mu.Unlock()
 }
 
 // SetScheduledTurnChecker injects a callback reporting whether a session is
@@ -137,19 +125,6 @@ func (s *Service) isScheduledTurnActive(sessionID string) bool {
 		return false
 	}
 	return fn(sessionID)
-}
-
-func (s *Service) resolveSessionContextBlock(sessionID, directory string) string {
-	if s == nil {
-		return ""
-	}
-	s.mu.Lock()
-	fn := s.sessionContext
-	s.mu.Unlock()
-	if fn == nil {
-		return ""
-	}
-	return strings.TrimSpace(fn(sessionID, directory))
 }
 
 // SetSummaryNotifier receives the end-of-turn count line. The body contains

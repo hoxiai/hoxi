@@ -100,8 +100,8 @@ const (
 // delivered caller system blocks inside user messages of a resumed native CLI
 // conversation (--resume / --conversation), where an earlier turn already placed
 // them in the CLI's persistent history. Delivered block digests are persisted on
-// SessionRecord so restarts and partial callerSystem changes (e.g. store switch
-// or hot-reloaded app context) only emit newly added or modified blocks rather
+// SessionRecord so restarts and partial callerSystem changes (e.g. hot-reloaded
+// session context) only emit newly added or modified blocks rather
 // than re-appending multi-kilobyte mode prompts.
 func (s *Service) nativeCLISystemForTurn(rec SessionRecord, callerSystem, fullSystem string) string {
 	if strings.TrimSpace(rec.ExternalID) == "" || rec.ContextPending {
@@ -303,7 +303,7 @@ func cliSystemBlockDigest(block string) string {
 // splitCLISystemBlocks segments callerSystem into atomic top-level tagged
 // sections (<tag>...</tag>, preserving internal blank lines) and blank-line-
 // delimited prose paragraphs so updating one dynamic section never forces
-// unchanged static sections (like app-dev mode rules) to be re-sent.
+// unchanged static sections (like agent mode rules) to be re-sent.
 func splitCLISystemBlocks(s string) []string {
 	rem := strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
 	if rem == "" {
@@ -381,14 +381,6 @@ func matchLeadingTaggedBlockEnd(s string) (int, bool) {
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-// isAppDevPromptMode reports whether the active mode or its resolved prompt is
-// the Work App development mode, where runtime packaged-app no-source-diving
-// context (<hoxi_work_app>) must not be injected.
-func isAppDevPromptMode(mode, agentPrompt string) bool {
-	return strings.EqualFold(strings.TrimSpace(mode), "app-dev") ||
-		strings.Contains(agentPrompt, "<hoxi_work_app_dev_mode>")
 }
 
 // stripTaggedPromptSection removes every matching openTag..closeTag section from

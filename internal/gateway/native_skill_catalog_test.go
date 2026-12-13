@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,7 +58,7 @@ func (s stubSessionMCPExt) RegisterRoutes(*http.ServeMux)                   {}
 func (s stubSessionMCPExt) Close()                                          {}
 func (s stubSessionMCPExt) SessionMCPServers(string, string) map[string]any { return s.servers }
 
-func TestAppDevSessionIsolatesSkillSurfaceAndSessionMCP(t *testing.T) {
+func TestSessionContextPolicyIsolatesSkillSurfaceAndSessionMCP(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -69,6 +70,7 @@ func TestAppDevSessionIsolatesSkillSurfaceAndSessionMCP(t *testing.T) {
 	}
 	svc := runner.NewService(workDir, nil, nil, filepath.Join(home, "runner-sessions.json"))
 	t.Cleanup(svc.CloseAll)
+	svc.SetSessionContextPolicy(runner.SessionContextPolicy{IsolateRuntime: func(mode string) bool { return mode == "source" || mode == "plan" }})
 
 	normalSess, _, err := svc.CreateSession(runner.CreateSessionRequest{
 		Directory:   workDir,
@@ -84,7 +86,7 @@ func TestAppDevSessionIsolatesSkillSurfaceAndSessionMCP(t *testing.T) {
 		Directory:   workDir,
 		Runtime:     string(runner.RuntimeNative),
 		Surface:     "work",
-		Mode:        "app-dev",
+		Mode:        "source",
 		SandboxMode: "local",
 	}, workDir)
 	if err != nil {
@@ -111,18 +113,39 @@ func TestAppDevSessionIsolatesSkillSurfaceAndSessionMCP(t *testing.T) {
 		t.Fatalf("normal Work session ExtraMCPServers = %v, want [work-local-demo]", normalCtx.ExtraMCPServers)
 	}
 
-	// App-dev session demotes surface to "code" and drops runtime Work App MCP servers.
+	// An isolated session uses only the code surface and no extension MCP servers.
 	devCtx, err := gw.resolveSkillContext(context.Background(), workDir, devSess.ID, "native")
 	if err != nil {
-		t.Fatalf("resolveSkillContext app-dev failed: %v", err)
+		t.Fatalf("resolveSkillContext source failed: %v", err)
 	}
 	if devCtx.Surface != "code" {
-		t.Fatalf("app-dev session Surface = %q, want code", devCtx.Surface)
+		t.Fatalf("isolated session Surface = %q, want code", devCtx.Surface)
 	}
 	if len(devCtx.ExtraMCPServers) != 0 {
-		t.Fatalf("app-dev session ExtraMCPServers = %v, want empty", devCtx.ExtraMCPServers)
+		t.Fatalf("isolated session ExtraMCPServers = %v, want empty", devCtx.ExtraMCPServers)
 	}
 	if gotMCP := gw.extensionSessionMCPServers(devSess.ID, workDir); len(gotMCP) != 0 {
-		t.Fatalf("extensionSessionMCPServers(app-dev) = %v, want empty", gotMCP)
+		t.Fatalf("extensionSessionMCPServers(source) = %v, want empty", gotMCP)
+	}
+
+	// A skill selected in the same request as a mode change must not be
+	// verified against the previous mode's runtime package. Reject before
+	// persisting anything, including the pending mode itself.
+	denied := errors.New("runtime-only skill unavailable")
+	svc.SetSkillResolver(func(ctx context.Context, dir, id string, sel runner.SkillSelection) (runner.ResolvedSkill, error) {
+		rc, err := gw.resolveSkillContext(ctx, dir, id, sel.Runtime)
+		if err != nil || rc.Surface != "code" || len(rc.ExtraMCPServers)+len(rc.ExtraSkillDirs) != 0 {
+			t.Fatalf("pending mode exposed runtime context: %+v err=%v", rc, err)
+		}
+		return runner.ResolvedSkill{}, denied
+	})
+	for _, req := range []runner.PromptRequest{{Text: "inspect", Agent: "source"}, {Text: "/review files", Agent: "build"}} {
+		req.SkillSelection = &runner.SkillSelection{Key: "skl_runtime", Name: "demo"}
+		if started, err := svc.StartPromptIfIdle(t.Context(), normalSess.ID, req); started || !errors.Is(err, denied) {
+			t.Fatalf("invalid skill selection: started=%v err=%v", started, err)
+		}
+		if after, ok := svc.Store().Get(normalSess.ID); !ok || after.Mode != "build" || len(after.Turns) != 0 {
+			t.Fatal("rejected selection changed the session")
+		}
 	}
 }

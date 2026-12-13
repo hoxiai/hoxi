@@ -16,7 +16,7 @@ import (
 
 // SessionMCPResolver returns dynamic per-session MCP server definitions
 // (keyed by server name, matching native MCP config entries) contributed by
-// host extensions such as Work app packages.
+// optional host extensions.
 type SessionMCPResolver func(sessionID, directory string) map[string]any
 
 var sessionMCPServerNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -33,28 +33,24 @@ type sessionMCPServer struct {
 }
 
 // SetSessionMCPResolver registers an optional per-session MCP server resolver
-// used to mount dynamic session-scoped MCP servers (such as Work package
-// work-local-<appId> services) on external CLI runtimes as well as native turns.
+// used to mount dynamic session-scoped servers on external CLI runtimes.
 func (s *Service) SetSessionMCPResolver(fn SessionMCPResolver) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	s.sessionMCP = fn
-	s.mu.Unlock()
+	s.sessionHooks.mu.Lock()
+	s.sessionHooks.mcp = fn
+	s.sessionHooks.mu.Unlock()
 }
 
 func (s *Service) resolveSessionMCPServers(sessionID, directory string) map[string]any {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	if s.IsAppDevSession(sessionID) {
-		return nil
-	}
-	s.mu.Lock()
-	fn := s.sessionMCP
-	s.mu.Unlock()
-	if fn == nil {
+	s.sessionHooks.mu.RLock()
+	fn, policy := s.sessionHooks.mcp, s.sessionHooks.policy
+	s.sessionHooks.mu.RUnlock()
+	if fn == nil || s.isRuntimeIsolated(sessionID, policy) {
 		return nil
 	}
 	return fn(sessionID, directory)

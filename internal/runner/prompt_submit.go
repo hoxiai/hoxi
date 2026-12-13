@@ -153,8 +153,8 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	pendingAdopted := false
 	wantRuntime := resolveRequestedPromptRuntime(body, "opencode", "")
 	reqImageTurn := body.Model != nil && s.IsDedicatedMediaModel(body.Model.ProviderID, body.Model.ModelID)
-	hasStoreCtx := s.resolveSessionContextBlock(sessionID, directory) != ""
-	needsOpenCodeAdopt := body.SkillSelection != nil || strings.TrimSpace(body.Subagent) != "" || reqImageTurn || hasStoreCtx || (wantRuntime != "" && wantRuntime != "opencode")
+	needsOpenCodeAdopt := body.SkillSelection != nil || strings.TrimSpace(body.Subagent) != "" || reqImageTurn ||
+		(wantRuntime != "" && wantRuntime != "opencode") || (!ok && s.hasSessionContext(sessionID, directory))
 	if !ok && (needsOpenCodeAdopt || (clientReqID != "" && s.openCode != nil && s.openCode.Available())) {
 		adopted, adoptErr := s.adoptOpenCodeSession(ctx, sessionID, directory)
 		if adoptErr != nil {
@@ -277,27 +277,6 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	}
 	callerSystem, turnDirective := splitTurnDirective(body.System)
 	requestedMode := firstNonEmptyStr(body.Agent, rec.Mode, "build")
-	if storeCtx := s.resolveSessionContextBlock(rec.ID, rec.WorktreePath); storeCtx != "" {
-		if isAppDevPromptMode(requestedMode, "") {
-			storeCtx = stripTaggedPromptSection(storeCtx, "<hoxi_work_app>", "</hoxi_work_app>")
-		}
-		if storeCtx != "" && !strings.Contains(callerSystem, "<hoxi_work_store_profile>") && !strings.Contains(callerSystem, "<hoxi_work_app>") {
-			if callerSystem == "" {
-				callerSystem = storeCtx
-			} else {
-				callerSystem = storeCtx + "\n\n" + callerSystem
-			}
-		}
-	}
-	body.System = buildTurnSystemPrompt(rec, callerSystem)
-	var resolvedSkill ResolvedSkill
-	if body.SkillSelection != nil {
-		resolved, err := s.resolveSkillSelection(ctx, rec.WorktreePath, rec.ID, rec.Runtime, *body.SkillSelection)
-		if err != nil {
-			return http.StatusConflict, PromptReceipt{}, err
-		}
-		resolvedSkill = resolved
-	}
 	var delegatedSubagent *ResolvedDelegatedSubagent
 	if strings.TrimSpace(body.Subagent) != "" {
 		resolvedSub, subStatus, subErr := resolveDelegatedSubagent(rec.WorktreePath, requestedMode, body.Subagent, rec.Runtime)
@@ -315,7 +294,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	}
 	isImageTurn := s.IsDedicatedMediaModel(candidateProviderID, candidateModelID)
 	if rec.Runtime == string(RuntimeNative) && !isImageTurn {
-		if handled, st, recpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill, delegatedSubagent); handled {
+		if handled, st, recpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, turnDirective, clientReqID, reqDigest, fileParts, delegatedSubagent); handled {
 			return st, recpt, sErr
 		}
 	}
@@ -326,6 +305,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		busy := unmanagedBusySteer || (ap != nil && ap.runtime == "opencode" && !ap.hasPendingError() && !ap.wasAborted())
 		s.mu.Unlock()
 		if busy {
+			if _, err := s.resolveTurnSkill(ctx, rec, requestedMode, body.SkillSelection); err != nil {
+				return http.StatusConflict, PromptReceipt{}, err
+			}
 			modelID, providerID := rec.ModelID, rec.ProviderID
 			if body.Model != nil {
 				modelID, providerID = body.Model.ModelID, body.Model.ProviderID
@@ -362,7 +344,8 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 					}
 				}
 			}
-			steerSeq, steerMsgID, err := s.steerOpenCodeTurn(ctx, rec, firstNonEmptyStr(body.Agent, rec.Mode, "build"), modelID, providerID, body.Variant, body.System, promptText, body.Parts, body.SkillSelection, delegatedSubagent)
+			system := buildTurnSystemPrompt(rec, s.restoredCallerSystem(rec, requestedMode, callerSystem).text)
+			steerSeq, steerMsgID, err := s.steerOpenCodeTurn(ctx, rec, requestedMode, modelID, providerID, body.Variant, system, promptText, body.Parts, body.SkillSelection, delegatedSubagent)
 			if err != nil {
 				if clientReqID != "" && s.ledger != nil {
 					s.ledger.MarkRequestUnknown(RequestKindPrompt, sessionID, clientReqID, err.Error())
@@ -392,12 +375,11 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 	}
 	if rec.Runtime == "opencode" && !openCodeDaemonUp && !isImageTurn {
-		if handled, st, rcpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, callerSystem, turnDirective, clientReqID, reqDigest, fileParts, resolvedSkill, delegatedSubagent); handled {
+		if handled, st, rcpt, sErr := s.trySteerBusyNativePrompt(ctx, rec, body, promptText, turnDirective, clientReqID, reqDigest, fileParts, delegatedSubagent); handled {
 			return st, rcpt, sErr
 		}
 	}
 
-	mode := firstNonEmptyStr(body.Agent, rec.Mode, "build")
 	modelID := rec.ModelID
 	if body.Model != nil && strings.TrimSpace(body.Model.ModelID) != "" {
 		modelID = strings.TrimSpace(body.Model.ModelID)
@@ -407,17 +389,8 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			rec.ProviderID = ""
 		}
 	}
-	llmPromptText, resolvedMode, resolvedProvID, resolvedModelID, nextCallerSys := resolveSlashCommandAndAgentOverridesForRuntime(
-		promptText,
-		rec.WorktreePath,
-		mode,
-		rec.ProviderID,
-		modelID,
-		callerSystem,
-		rec.Runtime,
-		openCodeDaemonUp,
-	)
-	mode = resolvedMode
+	llmPromptText, mode, resolvedProvID, resolvedModelID, spec := resolveSlashCommandAndAgentOverrides(
+		promptText, rec.WorktreePath, requestedMode, rec.ProviderID, modelID)
 	if delegatedSubagent != nil && !strings.EqualFold(mode, requestedMode) {
 		reResolved, statusCode, subErr := resolveDelegatedSubagent(rec.WorktreePath, mode, body.Subagent, rec.Runtime)
 		if subErr != nil {
@@ -425,12 +398,12 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 		delegatedSubagent = &reResolved
 	}
+	resolvedSkill, skillErr := s.resolveTurnSkill(ctx, rec, mode, body.SkillSelection)
+	if skillErr != nil {
+		return http.StatusConflict, PromptReceipt{}, skillErr
+	}
 	rec.ProviderID = resolvedProvID
 	modelID = resolvedModelID
-	if nextCallerSys != callerSystem {
-		callerSystem = nextCallerSys
-		body.System = buildTurnSystemPrompt(rec, callerSystem)
-	}
 	effort := strings.TrimSpace(body.Variant)
 	if rec.Runtime == string(RuntimeAntigravity) {
 		modelID, effort = ResolveAgyModelAndEffort(modelID, effort)
@@ -478,6 +451,10 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	if binPath == "" && (rec.Runtime != "opencode" || !openCodeDaemonUp) && rec.Runtime != string(RuntimeNative) {
 		return http.StatusBadRequest, PromptReceipt{}, errors.New(missingMsg)
 	}
+	// Only the final runtime knows whether its engine owns the agent prompt.
+	resolvedPrompt := s.turnCallerSystem(rec, mode, spec, callerSystem, openCodeDaemonUp)
+	callerSystem = resolvedPrompt.text
+	body.System = buildTurnSystemPrompt(rec, callerSystem)
 	turnProviderID, turnModelID, persistProviderID, persistModelID := rec.ProviderID, modelID, rec.ProviderID, modelID
 	nativeModelMaterialized := false
 	if rec.Runtime == string(RuntimeNative) {
@@ -708,7 +685,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	} else if rec.Runtime == "opencode" && openCodeDaemonUp {
 		err = s.startOpenCodeTurn(rec, mode, modelID, effort, joinPromptSections(body.System, turnDirective), userInfo, storedParts, deliveryParts)
 	} else if rec.Runtime == string(RuntimeNative) {
-		nativeSystem := body.System
+		nativeSystem := sessionPrompt{text: body.System, workflowGuidance: resolvedPrompt.workflowGuidance}
 		if clearedFailedAsst != nil {
 			s.broadcast(sessionID, SSEEvent{
 				Type:       "message.updated",

@@ -26,6 +26,7 @@ type NativeEngine interface {
 type NativeTurnRequest struct {
 	GoalActive          bool
 	SessionID           string
+	WorkflowGuidance    string
 	WorktreeDir         string
 	Mode                string
 	ProviderID          string
@@ -132,12 +133,12 @@ func (s *Service) startNativeTurn(
 	asstMsgID string,
 	deliveryParts ...MessagePart,
 ) error {
-	return s.launchNativeTurn(rec, mode, modelID, effort, systemPrompt, promptText, userInfo, storedParts, asstMsgID, false, nil, deliveryParts...)
+	return s.launchNativeTurn(rec, mode, modelID, effort, sessionPrompt{text: systemPrompt}, promptText, userInfo, storedParts, asstMsgID, false, nil, deliveryParts...)
 }
 
 func (s *Service) launchNativeTurn(
 	rec SessionRecord,
-	mode, modelID, effort, systemPrompt, promptText string,
+	mode, modelID, effort string, system sessionPrompt, promptText string,
 	userInfo MessageInfo,
 	storedParts []MessagePart,
 	asstMsgID string,
@@ -176,6 +177,7 @@ func (s *Service) launchNativeTurn(
 	history := s.projectCanonicalNativeHistory(rec.WorktreePath, rec.Turns, rec.ProviderID, modelID)
 	userBlocks := s.prependConcurrentLocalSessionNotice(rec, buildNativeUserBlocks(promptText, deliveryParts), storedParts)
 	projectMemory, handoffMemory := memstore.NativeMemoryBlocks(rec, resumeFromHistory)
+	systemPrompt := system.text
 	if projectMemory != "" && !strings.Contains(systemPrompt, "<project_memory>") {
 		systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + projectMemory)
 	}
@@ -648,20 +650,21 @@ func (s *Service) launchNativeTurn(
 		}
 
 		turnReq := NativeTurnRequest{
-			SessionID:    rec.ID,
-			WorktreeDir:  rec.WorktreePath,
-			Mode:         mode,
-			ProviderID:   rec.ProviderID,
-			ModelID:      modelID,
-			Effort:       effort,
-			FastMode:     userInfo.ServiceTier == "fast",
-			Orchestrator: orchestrator,
-			GoalActive:   userInfo.GoalActive,
-			System:       systemPrompt,
-			History:      history,
-			InitialTodos: extractLatestSessionTodos(rec.Turns),
-			UserPrompt:   promptText,
-			UserBlocks:   userBlocks,
+			WorkflowGuidance: system.workflowGuidance,
+			SessionID:        rec.ID,
+			WorktreeDir:      rec.WorktreePath,
+			Mode:             mode,
+			ProviderID:       rec.ProviderID,
+			ModelID:          modelID,
+			Effort:           effort,
+			FastMode:         userInfo.ServiceTier == "fast",
+			Orchestrator:     orchestrator,
+			GoalActive:       userInfo.GoalActive,
+			System:           systemPrompt,
+			History:          history,
+			InitialTodos:     extractLatestSessionTodos(rec.Turns),
+			UserPrompt:       promptText,
+			UserBlocks:       userBlocks,
 			SteerDrain: func() []string {
 				return nativeSteerTexts(drainSteerItems())
 			},

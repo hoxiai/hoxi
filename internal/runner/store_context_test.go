@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,192 +9,185 @@ import (
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
-func TestSessionStoreContextInjectionAndNativeCLIDedup(t *testing.T) {
+func TestSessionContextInjectionAndNativeCLIDedup(t *testing.T) {
 	tmp := t.TempDir()
 	svc := NewService(tmp, nil, nil, filepath.Join(tmp, "runner-sessions.json"))
 	t.Cleanup(svc.CloseAll)
-
-	currentBlock := "<hoxi_work_store_profile>\nBound Store: AnkerHome US (ID: amz-us-main, Platform: amazon, Marketplace: US, Currency: USD)\n</hoxi_work_store_profile>"
-	svc.SetSessionContextResolver(func(sessionID, _ string) string {
-		if sessionID == "ses_bound_1" {
-			return "  " + currentBlock + "\n"
+	rec := SessionRecord{ID: "ses_bound", Runtime: string(RuntimeClaudeCode), ProjectDir: tmp, WorktreePath: tmp}
+	current := "<target>alpha</target>"
+	svc.SetSessionContextResolver(func(sessionID, dir string) string {
+		if sessionID == rec.ID && dir == tmp {
+			return "  " + current + "\n"
 		}
 		return ""
 	})
-
-	if got := svc.resolveSessionContextBlock("ses_unbound", tmp); got != "" {
-		t.Fatalf("expected empty context block for unbound session, got %q", got)
+	if svc.hasSessionContext("ses_unbound", tmp) || !svc.hasSessionContext(rec.ID, tmp) {
+		t.Fatal("unexpected adoption decision")
 	}
-	resolved := svc.resolveSessionContextBlock("ses_bound_1", tmp)
-	if resolved != currentBlock {
-		t.Fatalf("unexpected resolved context block: %q", resolved)
+	const caller = "Preserve the public API."
+	turn := func() (string, string) {
+		prefix := svc.turnCallerSystem(rec, "build", llm.AgentSpec{}, caller, false).text
+		return prefix, svc.nativeCLISystemForTurn(rec, prefix, buildTurnSystemPrompt(rec, prefix))
 	}
-
-	buildTurnSystems := func(userSystem string) (callerSys, fullSys string) {
-		callerSys = strings.TrimSpace(userSystem)
-		if storeCtx := svc.resolveSessionContextBlock("ses_bound_1", tmp); storeCtx != "" && !strings.Contains(callerSys, "<hoxi_work_store_profile>") {
-			if callerSys == "" {
-				callerSys = storeCtx
-			} else {
-				callerSys = storeCtx + "\n\n" + callerSys
-			}
-		}
-		fullSys = strings.TrimSpace(commandExecutionGuidance + "\n\n" + callerSys)
-		return callerSys, fullSys
+	prefix, full := turn()
+	if prefix != current+"\n\n"+caller || !strings.Contains(full, "hoxi code-index") || !strings.Contains(full, prefix) {
+		t.Fatalf("unexpected first system: %s", full)
 	}
-
-	rec := SessionRecord{
-		ID:         "ses_bound_1",
-		Runtime:    string(RuntimeClaudeCode),
-		ProjectDir: tmp,
+	if got := svc.restoredCallerSystem(rec, "build", prefix).text; got != prefix {
+		t.Fatalf("duplicated resolver on resume: %q", got)
 	}
-
-	// Turn 1 (fresh CLI conversation): delivers commandExecutionGuidance + store profile + user system.
-	caller1, full1 := buildTurnSystems("Follow brand voice.")
-	sys1 := svc.nativeCLISystemForTurn(rec, caller1, full1)
-	if !strings.Contains(sys1, "hoxi code-index") || !strings.Contains(sys1, "amz-us-main") || !strings.Contains(sys1, "Follow brand voice.") {
-		t.Fatalf("expected Turn 1 system to include execution guidance, store profile, and caller system, got:\n%s", sys1)
-	}
-	svc.recordCLISystemDelivered(rec.ID, rec.Runtime, caller1)
-
-	// Turn 2 (resumed CLI conversation with unchanged store binding): deduplicated to empty string.
+	svc.recordCLISystemDelivered(rec.ID, rec.Runtime, prefix)
 	rec.ExternalID = "cld_conv_1"
-	caller2, full2 := buildTurnSystems("Follow brand voice.")
-	if sys2 := svc.nativeCLISystemForTurn(rec, caller2, full2); sys2 != "" {
-		t.Fatalf("expected unchanged resumed Turn 2 system to be deduplicated, got:\n%s", sys2)
+	if _, resumed := turn(); resumed != "" {
+		t.Fatalf("identical resumed turn re-sent %q", resumed)
 	}
-
-	// Turn 3 (resumed CLI conversation after store switch / updated economics): re-delivers only the changed store profile.
-	currentBlock = "<hoxi_work_store_profile>\nBound Store: AnkerHome UK (ID: amz-uk-2, Platform: amazon, Marketplace: UK, Currency: GBP)\n</hoxi_work_store_profile>"
-	caller3, full3 := buildTurnSystems("Follow brand voice.")
-	sys3 := svc.nativeCLISystemForTurn(rec, caller3, full3)
-	if !strings.Contains(sys3, "amz-uk-2") {
-		t.Fatalf("expected updated store profile on Turn 3 after binding change, got:\n%s", sys3)
+	current = "<target>beta</target>"
+	if _, changed := turn(); changed != current {
+		t.Fatalf("expected only the changed target, got %q", changed)
 	}
-	if strings.Contains(sys3, "Follow brand voice.") {
-		t.Fatalf("expected unchanged caller block to be omitted on Turn 3, got:\n%s", sys3)
+	svc.SetSessionContextResolver(nil)
+	if got, _ := turn(); got != caller || svc.hasSessionContext(rec.ID, tmp) {
+		t.Fatalf("resolver not cleared: %s", got)
 	}
 }
 
 func TestNativeCLISystemSectionDedupPersistsAcrossRestartAndHotReload(t *testing.T) {
 	storeDir := filepath.Join(t.TempDir(), "sessions")
-	wsDir := t.TempDir()
-	svc := NewService(wsDir, nil, nil, storeDir)
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, storeDir)
 	t.Cleanup(svc.CloseAll)
-
-	rec := SessionRecord{
-		ID:           "ses_appdev_cli",
-		Runtime:      string(RuntimeClaudeCode),
-		ProjectDir:   wsDir,
-		WorktreePath: wsDir,
-		SandboxMode:  "local",
-	}
+	rec := SessionRecord{ID: "ses_cli", Runtime: string(RuntimeClaudeCode), ProjectDir: ws, WorktreePath: ws, SandboxMode: "local"}
 	if err := svc.store.Put(rec); err != nil {
-		t.Fatalf("store.Put: %v", err)
+		t.Fatal(err)
 	}
-
-	appDevBlock := "<hoxi_work_app_dev_mode>\n### 1. Rules\nLine A\n\n### 2. Schema\nLine B\n</hoxi_work_app_dev_mode>"
-	wsBlock := "Workspace context for this session:\n- Primary folder: " + wsDir
-	storeV1 := "<hoxi_work_store_profile>\nStore: V1\n</hoxi_work_store_profile>"
-	storeV2 := "<hoxi_work_store_profile>\nStore: V2\n</hoxi_work_store_profile>"
-
-	caller1 := strings.Join([]string{appDevBlock, storeV1, wsBlock}, "\n\n")
-	full1 := strings.TrimSpace(commandExecutionGuidance + "\n\n" + caller1)
-	if got := svc.nativeCLISystemForTurn(rec, caller1, full1); got != full1 {
-		t.Fatalf("Turn 1 should deliver fullSystem")
+	const rules = "<mode_rules>\n### Rules\nLine A\n\n### Schema\nLine B\n</mode_rules>"
+	workspace := "Workspace context for this session:\n- Primary folder: " + ws
+	const v1, v2 = "<target>V1</target>", "<target>V2</target>"
+	first := strings.Join([]string{rules, v1, workspace}, "\n\n")
+	svc.recordCLISystemDeliveredForTurn(rec, first)
+	if _, _, err := svc.store.UpdateMetadata(rec.ID, func(sm *SessionMetadata) { sm.ExternalID = "cld_thread_42" }); err != nil {
+		t.Fatal(err)
 	}
-	svc.recordCLISystemDeliveredForTurn(rec, caller1)
-
-	// Simulate ExternalID captured on Turn 1 and persisted.
-	if _, _, err := svc.store.UpdateMetadata(rec.ID, func(sm *SessionMetadata) {
-		sm.ExternalID = "cld_thread_42"
-	}); err != nil {
-		t.Fatalf("UpdateMetadata: %v", err)
-	}
-
-	// Simulate Hoxi restart: brand-new Service instance with empty in-memory maps.
-	restarted := NewService(wsDir, nil, nil, storeDir)
+	svc.store.FlushSession(rec.ID)
+	restarted := NewService(ws, nil, nil, storeDir)
 	t.Cleanup(restarted.CloseAll)
-	reloaded, ok := restarted.store.Get(rec.ID)
-	if !ok {
-		t.Fatalf("expected session reloaded after restart")
-	}
-
-	// Turn 2 after restart with identical callerSystem must NOT re-inject fullSystem or appDevBlock.
-	if got := restarted.nativeCLISystemForTurn(reloaded, caller1, full1); got != "" {
-		t.Fatalf("expected empty system after restart for unchanged callerSystem, got:\n%s", got)
-	}
-
-	// Turn 3 after dynamic store block changes must ONLY deliver storeV2, never re-sending appDevBlock or wsBlock.
-	caller3 := strings.Join([]string{appDevBlock, storeV2, wsBlock}, "\n\n")
-	full3 := strings.TrimSpace(commandExecutionGuidance + "\n\n" + caller3)
-	got3 := restarted.nativeCLISystemForTurn(reloaded, caller3, full3)
-	if got3 != storeV2 {
-		t.Fatalf("expected only updated store block on Turn 3, got:\n%s", got3)
-	}
-	restarted.recordCLISystemDeliveredForTurn(reloaded, caller3)
-	reloaded, _ = restarted.store.Get(rec.ID)
-
-	// Turn 4 toggling mode away (build) and back (app-dev) must not re-inject appDevBlock.
-	callerBuild := strings.Join([]string{storeV2, wsBlock}, "\n\n")
-	if got := restarted.nativeCLISystemForTurn(reloaded, callerBuild, commandExecutionGuidance+"\n\n"+callerBuild); got != "" {
-		t.Fatalf("expected empty system when toggling to build, got:\n%s", got)
-	}
-	restarted.recordCLISystemDeliveredForTurn(reloaded, callerBuild)
-	reloaded, _ = restarted.store.Get(rec.ID)
-	if got := restarted.nativeCLISystemForTurn(reloaded, caller3, full3); got != "" {
-		t.Fatalf("expected appDevBlock not to be re-injected when toggling back to app-dev, got:\n%s", got)
-	}
-
-	// Turn 5 switching active store BACK from V2 -> V1 must re-deliver storeV1
-	// (replacing stale active tag state) while still omitting appDevBlock and wsBlock.
-	if got := restarted.nativeCLISystemForTurn(reloaded, caller1, full1); got != storeV1 {
-		t.Fatalf("expected storeV1 re-delivered when switching store V2 -> V1, got:\n%s", got)
+	second := strings.Join([]string{rules, v2, workspace}, "\n\n")
+	for _, step := range []struct{ caller, want string }{
+		{first, ""}, {second, v2}, {v2 + "\n\n" + workspace, ""}, {second, ""}, {first, v1},
+	} {
+		loaded, ok := restarted.store.Get(rec.ID)
+		if !ok {
+			t.Fatal("expected session reloaded after restart")
+		}
+		got := restarted.nativeCLISystemForTurn(loaded, step.caller, buildTurnSystemPrompt(loaded, step.caller))
+		if got != step.want {
+			t.Fatalf("after restart for %q got %q, want %q", step.caller, got, step.want)
+		}
+		restarted.recordCLISystemDeliveredForTurn(loaded, step.caller)
 	}
 }
 
-func TestAppDevModeOverridesAvoidOpenCodeDoubleInjectionAndStripPackagedAppContext(t *testing.T) {
-	const testMode = "app-dev"
-	const devPrompt = "<hoxi_work_app_dev_mode>\nBuild self-contained Work Apps.\n</hoxi_work_app_dev_mode>"
-	llm.RegisterBuiltinAgent(llm.AgentSpec{
-		Name:        testMode,
-		Description: "App Dev test mode",
-		Mode:        "primary",
-		Prompt:      devPrompt,
+func TestSessionContextModeAndRuntimePromptOwnership(t *testing.T) {
+	const rules = "<mode_rules>Review sources</mode_rules>"
+	const packaged = "<runtime>Generated files</runtime>"
+	const stable = "<target>fixture</target>\n\nWorkspace context"
+	rec := SessionRecord{ID: "ses_override", WorktreePath: t.TempDir(), Runtime: string(RuntimeNative)}
+	svc := NewService(rec.WorktreePath, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	t.Cleanup(svc.CloseAll)
+	spec := llm.AgentSpec{Mode: "primary", Prompt: rules, BuiltIn: true}
+	caller := packaged + "\n\n" + stable
+	if got := svc.turnCallerSystem(rec, "review-source", spec, caller, false).text; got != caller {
+		t.Fatalf("without an extension, mode and tags must be opaque: %q", got)
+	}
+	sections := []SessionContextSection{
+		{Tag: "runtime", Suppress: func(mode, prompt string) bool { return mode == "review-source" || prompt == rules }},
+		{Tag: "target", Resolve: func(_, _ string) string {
+			t.Fatal("mixed a new binding into an existing snapshot")
+			return ""
+		}},
+	}
+	svc.SetSessionContextPolicy(SessionContextPolicy{Sections: sections})
+	sections[0].Suppress = nil // caller-owned slice cannot mutate the installed policy
+	for _, tt := range []struct {
+		runtime RuntimeType
+		daemon  bool
+		want    string
+	}{
+		{RuntimeOpenCode, true, stable},
+		{RuntimeOpenCode, false, rules + "\n\n" + stable},
+		{RuntimeClaudeCode, false, rules + "\n\n" + stable},
+		{RuntimeNative, false, stable},
+	} {
+		rec.Runtime = string(tt.runtime)
+		got := svc.turnCallerSystem(rec, "alias", spec, caller+"\n\n"+packaged, tt.daemon).text
+		if got != tt.want || svc.turnCallerSystem(rec, "alias", spec, got, tt.daemon).text != got {
+			t.Fatalf("runtime=%s daemon=%v: got %q, want %q exactly once", tt.runtime, tt.daemon, got, tt.want)
+		}
+	}
+}
+
+func TestSessionContextNativeSubmitAndLedgerRecovery(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	t.Cleanup(svc.CloseAll)
+	engine := &multiTurnCaptureEngine{}
+	svc.SetNativeEngine(engine)
+	rec := SessionRecord{ID: "ses_policy", Runtime: string(RuntimeNative), ProjectDir: ws, WorktreePath: ws, Mode: "build", ProviderID: "offline", ModelID: "offline"}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	const runtimeBlock = "<runtime>Installed</runtime>"
+	const target = "<target>local</target>"
+	calls := 0
+	svc.SetSessionContextPolicy(SessionContextPolicy{
+		HasContext: func(id string) bool { return id == "ses_external" },
+		Sections: []SessionContextSection{
+			{Tag: "runtime", Suppress: func(mode, _ string) bool { return mode == "plan" }, Resolve: func(_, _ string) string {
+				t.Fatal("suppressed resolver was called")
+				return ""
+			}},
+			{Tag: "target", NativeWorkflowGuidance: "trusted instructions", Resolve: func(id, dir string) string {
+				if id != rec.ID || dir != ws {
+					t.Fatalf("wrong scope: %q %q", id, dir)
+				}
+				calls++
+				return target
+			}},
+		},
 	})
-	t.Cleanup(func() { llm.UnregisterBuiltinAgent(testMode) })
-
-	wsDir := t.TempDir()
-	packagedCtx := "<hoxi_work_app>\nActive Work App: Demo\nDo NOT browse the app package directory.\n</hoxi_work_app>\n\n<hoxi_work_store_profile>\nStore: Demo\n</hoxi_work_store_profile>\n\nWorkspace context"
-
-	// 1. OpenCode daemon already mounts built-in primary agents via OPENCODE_CONFIG_CONTENT:
-	// must NOT re-inject devPrompt into callerSystem, and must strip <hoxi_work_app>.
-	_, _, _, _, ocDaemonSys := resolveSlashCommandAndAgentOverridesForRuntime("Fix UI", wsDir, testMode, "openai", "gpt-5", packagedCtx, string(RuntimeOpenCode), true)
-	if strings.Contains(ocDaemonSys, "<hoxi_work_app_dev_mode>") {
-		t.Fatalf("OpenCode daemon must not double-inject built-in app-dev prompt into system, got:\n%s", ocDaemonSys)
+	if !svc.hasSessionContext("ses_external", ws) || svc.hasSessionContext(rec.ID, ws) || calls != 0 {
+		t.Fatal("adoption probe should not render a prompt")
 	}
-	if strings.Contains(ocDaemonSys, "<hoxi_work_app>") {
-		t.Fatalf("app-dev mode must strip conflicting <hoxi_work_app> block, got:\n%s", ocDaemonSys)
+	body := PromptRequest{Text: "/review files", System: runtimeBlock + "\n\nworkspace"}
+	if st, err := svc.startPrompt(t.Context(), rec.ID, t.TempDir(), body); st != http.StatusForbidden || err == nil || calls != 0 {
+		t.Fatalf("foreign directory: status=%d err=%v resolutions=%d", st, err, calls)
 	}
-	if !strings.Contains(ocDaemonSys, "<hoxi_work_store_profile>") || !strings.Contains(ocDaemonSys, "Workspace context") {
-		t.Fatalf("expected non-conflicting context preserved, got:\n%s", ocDaemonSys)
+	ch, unsubscribe := svc.Subscribe(rec.ID)
+	defer unsubscribe()
+	if st, err := svc.startPrompt(t.Context(), rec.ID, ws, body); st != http.StatusOK || err != nil {
+		t.Fatalf("start: %d %v", st, err)
 	}
-
-	// 2. OpenCode CLI (daemon unavailable) only passes --agent build|plan, so it STILL receives devPrompt once.
-	_, _, _, _, ocCLISys := resolveSlashCommandAndAgentOverridesForRuntime("Fix UI", wsDir, testMode, "openai", "gpt-5", packagedCtx, string(RuntimeOpenCode), false)
-	if strings.Count(ocCLISys, "<hoxi_work_app_dev_mode>") != 1 || strings.Contains(ocCLISys, "<hoxi_work_app>") {
-		t.Fatalf("OpenCode CLI should inject devPrompt once and strip <hoxi_work_app>, got:\n%s", ocCLISys)
+	waitForRunnerSessionIdle(t, ch)
+	if calls != 1 {
+		t.Fatalf("expected one resolution on submit, got %d", calls)
 	}
-
-	// 3. External CLI (Claude Code) injects devPrompt once and strips <hoxi_work_app>.
-	_, _, _, _, claudeSys := resolveSlashCommandAndAgentOverridesForRuntime("Fix UI", wsDir, testMode, "claude-code", "claude-sonnet-4-6", packagedCtx, string(RuntimeClaudeCode), false)
-	if strings.Count(claudeSys, "<hoxi_work_app_dev_mode>") != 1 || strings.Contains(claudeSys, "<hoxi_work_app>") {
-		t.Fatalf("Claude CLI should inject devPrompt once and strip <hoxi_work_app>, got:\n%s", claudeSys)
+	entry := InflightTurnEntry{SessionID: rec.ID, Mode: "plan", CallerSystem: runtimeBlock + "\n\n" + target + "\n\nworkspace", PromptText: "resume"}
+	if err := svc.resumeNativeTurnFromLedger(t.Context(), rec, entry); err != nil {
+		t.Fatal(err)
 	}
-
-	// 4. Native runtime skips prompt injection here (Engine.RunTurn injects it) and still strips <hoxi_work_app>.
-	_, _, _, _, nativeSys := resolveSlashCommandAndAgentOverridesForRuntime("Fix UI", wsDir, testMode, "openai", "gpt-5", packagedCtx, string(RuntimeNative), false)
-	if strings.Contains(nativeSys, "<hoxi_work_app_dev_mode>") || strings.Contains(nativeSys, "<hoxi_work_app>") {
-		t.Fatalf("Native runner override should leave devPrompt to Engine.RunTurn and strip <hoxi_work_app>, got:\n%s", nativeSys)
+	waitForRunnerSessionIdle(t, ch)
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if calls != 1 || len(engine.reqs) != 2 {
+		t.Fatalf("expected replay without another live binding: resolutions=%d requests=%d", calls, len(engine.reqs))
+	}
+	for _, req := range engine.reqs {
+		if req.WorkflowGuidance != "trusted instructions" || strings.Contains(req.System, req.WorkflowGuidance) {
+			t.Fatal("native workflow guidance must travel separately on submit and recovery")
+		}
+		if req.Mode != "plan" || strings.Contains(req.System, runtimeBlock) || strings.Count(req.System, target) != 1 || !strings.Contains(req.System, target+"\n\nworkspace") {
+			t.Fatalf("unexpected %q system: %s", req.Mode, req.System)
+		}
 	}
 }

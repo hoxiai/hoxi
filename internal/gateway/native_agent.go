@@ -462,6 +462,11 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 		HostInvoke:          g.hostInvoke,
 		Sink:                sink,
 	}
+	// The pinned v0.1.18 SDK still selects its built-in preset internally.
+	// Newer SDKs accept trusted host guidance separately from the system text.
+	if preset, ok := any(&turn).(interface{ SetWorkflowGuidance(string) }); ok {
+		preset.SetWorkflowGuidance(req.WorkflowGuidance)
+	}
 	return g.runScopedTurn(ctx, &turn)
 }
 

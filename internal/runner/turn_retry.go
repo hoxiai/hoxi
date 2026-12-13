@@ -294,32 +294,12 @@ func (s *Service) stampAbortedTurnErrorOnStore(sessionID string, abortErr *Messa
 }
 
 func resolveSlashCommandAndAgentOverrides(
-	rawPrompt string,
-	worktreeDir string,
-	mode string,
-	providerID string,
-	modelID string,
-	callerSystem string,
-	runtimeName string,
-) (renderedPrompt, outMode, outProviderID, outModelID, outCallerSystem string) {
-	return resolveSlashCommandAndAgentOverridesForRuntime(rawPrompt, worktreeDir, mode, providerID, modelID, callerSystem, runtimeName, false)
-}
-
-func resolveSlashCommandAndAgentOverridesForRuntime(
-	rawPrompt string,
-	worktreeDir string,
-	mode string,
-	providerID string,
-	modelID string,
-	callerSystem string,
-	runtimeName string,
-	openCodeDaemonUp bool,
-) (renderedPrompt, outMode, outProviderID, outModelID, outCallerSystem string) {
+	rawPrompt, worktreeDir, mode, providerID, modelID string,
+) (renderedPrompt, outMode, outProviderID, outModelID string, spec llm.AgentSpec) {
 	renderedPrompt = rawPrompt
 	outMode = mode
 	outProviderID = providerID
 	outModelID = modelID
-	outCallerSystem = callerSystem
 
 	if expanded, ok := llm.ExpandSlashCommand(rawPrompt, worktreeDir, nil); ok {
 		renderedPrompt = expanded.RenderedPrompt
@@ -338,36 +318,30 @@ func resolveSlashCommandAndAgentOverridesForRuntime(
 	}
 
 	_, agentMap := llm.LoadAgents(worktreeDir, nil)
-	spec, hasSpec := agentMap[strings.ToLower(strings.TrimSpace(outMode))]
-	if isAppDevPromptMode(outMode, spec.Prompt) {
-		outCallerSystem = stripTaggedPromptSection(outCallerSystem, "<hoxi_work_app>", "</hoxi_work_app>")
-	}
-	if hasSpec {
-		if strings.TrimSpace(outModelID) == "" && strings.TrimSpace(spec.Model) != "" {
-			if p, m := llm.SplitModelRef(spec.Model); m != "" {
-				if p != "" {
-					outProviderID = p
-				}
-				outModelID = m
+	spec = agentMap[strings.ToLower(strings.TrimSpace(outMode))]
+	if strings.TrimSpace(outModelID) == "" && strings.TrimSpace(spec.Model) != "" {
+		if p, m := llm.SplitModelRef(spec.Model); m != "" {
+			if p != "" {
+				outProviderID = p
 			}
-		}
-		// Native injects spec.Prompt inside Engine.RunTurn; OpenCode daemon already
-		// mounts built-in primary/all agents (ask, debug, app-dev, ...) via
-		// OPENCODE_CONFIG_CONTENT and receives payload["agent"]=mode, so repeating
-		// spec.Prompt in payload["system"] would double-inject it every turn.
-		handledByRuntimeAgentConfig := runtimeName == string(RuntimeNative) ||
-			(openCodeDaemonUp && runtimeName == string(RuntimeOpenCode) && spec.BuiltIn && (spec.Mode == "primary" || spec.Mode == "all"))
-		if !handledByRuntimeAgentConfig {
-			if p := strings.TrimSpace(spec.Prompt); p != "" && !strings.Contains(outCallerSystem, p) {
-				if outCallerSystem == "" {
-					outCallerSystem = p
-				} else {
-					outCallerSystem = p + "\n\n" + outCallerSystem
-				}
-			}
+			outModelID = m
 		}
 	}
-	return renderedPrompt, outMode, outProviderID, outModelID, outCallerSystem
+	return renderedPrompt, outMode, outProviderID, outModelID, spec
+}
+
+func (s *Service) turnCallerSystem(rec SessionRecord, mode string, spec llm.AgentSpec, caller string, openCodeDaemonUp bool) sessionPrompt {
+	result := s.sessionContextPolicy().sessionCallerSystem(rec, mode, spec.Prompt, caller)
+	// Native injects the agent prompt inside RunTurn. The OpenCode daemon
+	// mounts built-in primary agents via config; the standalone CLI does not.
+	if rec.Runtime == string(RuntimeNative) ||
+		(openCodeDaemonUp && rec.Runtime == string(RuntimeOpenCode) && spec.BuiltIn && (spec.Mode == "primary" || spec.Mode == "all")) {
+		return result
+	}
+	if p := strings.TrimSpace(spec.Prompt); p != "" && !strings.Contains(result.text, p) {
+		result.text = joinPromptSections(p, result.text)
+	}
+	return result
 }
 
 func isVirtualNativeProviderID(providerID string) bool {
