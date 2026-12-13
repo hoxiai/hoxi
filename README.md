@@ -49,8 +49,8 @@
 
 1. **Out of Claude Code / Codex Quota? Seamless Multi-CLI Handoff + Built-In Go Engine**
    Run directly on Hoxi's zero-sidecar **Go Native Agent Engine** with your own API keys, OpenAI-compatible relays, or local Ollama/vLLM — or unify **Claude Code**, **OpenAI Codex CLI**, **OpenCode**, **Antigravity (`agy`)**, **Gemini CLI**, **Qoder**, and **CodeBuddy** in one native 3-pane workspace. Hit a rate limit or quota cap? Import your local CLI session in one click and switch runtimes mid-session without losing context or **8-dimension persistent memory**, with `hoxi-auto` circuit-breaking slow or degraded endpoints automatically. *(Qoder and CodeBuddy run read-only Plan mode only.)*
-2. **Scoped Remote Collaboration: You Own the Architecture, Collaborators Drive Delivery Safely**
-   Let PMs, QA testers, or clients collaborate against your local project without setting up a dev environment or exposing your source code. Generate project-scoped collaboration links (`/qa/<token>` over LAN/Tailscale, Cloudflare Tunnel, or GoPanel Reverse Tunnel), enforce **Directory Access Boundaries** (read-only protected paths or strict writable allowlists), approve every submitted issue before the agent executes, and close the loop with live sanitized progress streaming and **Ready for retest → Reopen / Retest passed** verification.
+2. **Project-scoped QA collaboration (optional extension)**
+   Share a `/qa/<token>` link so testers can report issues, follow sanitized progress and verify fixes without setting up a development environment. You control which directories the agent can modify and approve execution on the desktop. The link does not grant desktop access.
 3. **Git Worktree Isolation & Multi-Model Arena**
    Give every agent session its own `.hoxi/worktrees/<session-id>` branch so parallel tasks never clobber uncommitted code. Dispatch one prompt to **2–4 models concurrently**, compare diffs side-by-side, merge the winner in one click, or `/revert` and `/fork` any turn (code + conversation together).
 4. **Unified Safety Gate, OS Sandboxing & E2EE Mobile Control**
@@ -63,7 +63,7 @@
   1. Open your repository in Hoxi and configure your own API key, OpenAI-compatible relay, or local Ollama/vLLM.
   2. Click **Import Session** to pull in your existing local Claude Code / Codex CLI thread.
   3. Switch the runtime to **Hoxi Native** (or another CLI) and keep going with full conversation history and 8-dimension memory intact.
-- **Let a PM / QA collaborator file &amp; verify fixes on your machine**:
+- **Let a collaborator report and retest issues (requires the QA extension)**:
   1. Scaffold your repo architecture and open **QA Links** in the project's task panel.
   2. Lock down core directories via **Read-only protected paths** (e.g. `internal/auth, migrations`) or a **Writable allowlist** (e.g. `web/src/pages, docs`), then share the LAN or tunnel link.
   3. Your collaborator submits issues with screenshots and follows sanitized progress in real time; you approve execution, inspect diffs, mark **Ready for retest**, and they either **Reopen** or click **Retest passed**.
@@ -131,7 +131,9 @@ npm --prefix web run test:convoy
 
 ## Open-Core & License
 
-This repository is the **Apache-2.0 upstream for the Code desktop and CLI workbench**. It includes native agent integration, multi-CLI handoff, Git worktrees, OS sandboxing, BYOK, the existing single-project QA portal and the desktop security boundary. Standalone builds use your configured providers and local CLIs without loading a Hoxi account. Desktop sign-in, the hosted model channel and directory, cloud tools, check-in and points require optional extensions. Local browser and computer control keep their approval and isolation rules in the open core.
+This repository is the **Apache-2.0 upstream for the Code desktop and CLI workbench**. It includes native agent integration, multi-CLI handoff, Git worktrees, OS sandboxing, BYOK and the desktop security boundary. Local browser and computer control keep their approval and isolation rules in the open core.
+
+Standalone builds use your configured providers and local CLIs without loading a Hoxi account. Desktop sign-in, the hosted model channel and directory, cloud tools, check-in, points and QA collaboration require optional extensions. Without the QA extension, Hoxi does not serve existing QA links or read or modify the local QA ledger. Builds with the extension reuse that ledger and honor links that are still valid.
 
 **Hoxi Remote is archived.** The last [public mobile source at v0.7.16](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) remains available under Apache-2.0. New desktop tags no longer publish Remote APKs. The current app is a separate installation: pair it again, then revoke the old pairing on the desktop.
 

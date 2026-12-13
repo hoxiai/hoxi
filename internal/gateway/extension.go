@@ -347,9 +347,6 @@ func (g *Gateway) ActiveIntakeTokenHashes() []string {
 			}
 		}
 	}
-	if g.intake != nil {
-		appendHashes(g.intake.ActiveTokenHashes())
-	}
 	for _, ext := range g.extensions {
 		if portal, ok := ext.(PublicPortalExtension); ok {
 			appendHashes(portal.ActivePublicPortalTokenHashes())
@@ -364,9 +361,6 @@ func (g *Gateway) ActiveIntakeTokenHashes() []string {
 func (g *Gateway) SetIntakeLinksChangedHook(fn func()) {
 	if g == nil {
 		return
-	}
-	if g.intake != nil {
-		g.intake.SetOnLinksChanged(fn)
 	}
 	for _, ext := range g.extensions {
 		if portal, ok := ext.(PublicPortalExtension); ok {
@@ -420,7 +414,7 @@ func (g *Gateway) serveExtensionPublicPortal(w http.ResponseWriter, r *http.Requ
 // IsIntakePublicSurfaceRequest reports whether r targets an isolated public
 // portal SPA shell, static bundle assets, or token-authenticated portal API.
 func (g *Gateway) IsIntakePublicSurfaceRequest(r *http.Request) bool {
-	return isIntakePublicSurfaceRequest(r) || g.isExtensionPublicPortalRequest(r)
+	return g.isExtensionPublicPortalRequest(r)
 }
 
 // ServeIntakeRelayRequest serves ONLY isolated public portal SPA shells,
@@ -431,9 +425,7 @@ func (g *Gateway) ServeIntakeRelayRequest(w http.ResponseWriter, r *http.Request
 	if g == nil || r == nil || r.URL == nil || denyRemoteAppProtocol(w, r.URL.Path) {
 		return
 	}
-	isIntake := isIntakePublicSurfaceRequest(r)
-	isExtPortal := g.isExtensionPublicPortalRequest(r)
-	if !isIntake && !isExtPortal {
+	if !g.isExtensionPublicPortalRequest(r) {
 		writeJSONError(w, http.StatusForbidden, "route is not available on this relay")
 		return
 	}
@@ -441,8 +433,7 @@ func (g *Gateway) ServeIntakeRelayRequest(w http.ResponseWriter, r *http.Request
 	isExtPortalAPI := g.isExtensionPublicPortalAPIPath(r.URL.Path)
 	for key := range r.Header {
 		lower := strings.ToLower(strings.TrimSpace(key))
-		if lower == "authorization" &&
-			(strings.HasPrefix(r.URL.Path, "/api/hoxi/intake/portal/") || isExtPortalAPI) {
+		if lower == "authorization" && isExtPortalAPI {
 			continue
 		}
 		if droppedRemoteHeader(key) {
@@ -450,11 +441,7 @@ func (g *Gateway) ServeIntakeRelayRequest(w http.ResponseWriter, r *http.Request
 		}
 	}
 	stripGatewayTokenFromRequest(r)
-	if isExtPortal && !isIntake {
-		g.serveExtensionPublicPortal(w, r)
-		return
-	}
-	g.serveIntakePublicSurface(w, r)
+	g.serveExtensionPublicPortal(w, r)
 }
 
 // ResolvePublicPortalEndpoints returns the loopback, LAN, and public relay base
@@ -463,12 +450,7 @@ func (g *Gateway) ResolvePublicPortalEndpoints() PublicPortalEndpoints {
 	if g == nil {
 		return PublicPortalEndpoints{}
 	}
-	ep := g.resolveIntakeEndpoints()
-	return PublicPortalEndpoints{
-		LocalBaseURL: ep.LocalBaseURL,
-		LANBaseURL:   ep.LANBaseURL,
-		RelayBaseURL: ep.RelayBaseURL,
-	}
+	return g.resolvePublicPortalEndpoints()
 }
 
 // IsPublicPortalStaticAssetPath reports whether requestPath is a whitelisted

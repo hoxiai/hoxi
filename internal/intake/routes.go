@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -231,6 +232,27 @@ func (s *Service) handleUpdateTaskStatus(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, item)
 }
 
+// Portal callers can see validation errors but never the desktop ledger or
+// attachment paths carried by filesystem errors (including failed renames).
+func writePortalError(w http.ResponseWriter, err error) {
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	switch {
+	case errors.Is(err, ErrUnauthorizedToken):
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthorizedToken.Error())
+	case errors.Is(err, ErrTaskNotFound):
+		writeJSONError(w, http.StatusNotFound, ErrTaskNotFound.Error())
+	case errors.Is(err, ErrTaskBusy):
+		writeJSONError(w, http.StatusConflict, ErrTaskBusy.Error())
+	case errors.Is(err, ErrTooManyPending), errors.Is(err, ErrAttachmentQuotaExceeded), errors.Is(err, ErrUploadRateLimited):
+		writeJSONError(w, http.StatusTooManyRequests, err.Error())
+	case errors.As(err, &pathErr), errors.As(err, &linkErr):
+		writeJSONError(w, http.StatusInternalServerError, "portal storage unavailable")
+	default:
+		writeJSONError(w, http.StatusBadRequest, ScrubLocalPaths(err.Error()))
+	}
+}
+
 // ServePortalHTTP serves strictly authenticated, project-scoped tester portal requests.
 func (s *Service) ServePortalHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -249,10 +271,15 @@ func (s *Service) ServePortalHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.URL.Path == "/api/hoxi/intake/portal/info" && r.Method == http.MethodGet:
+		tasks := s.ListPortalTasks(link)
+		if tasks == nil {
+			writePortalError(w, ErrUnauthorizedToken)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"projectName": link.ProjectName,
 			"label":       link.Label,
-			"tasks":       s.ListPortalTasks(link),
+			"tasks":       tasks,
 		})
 	case r.URL.Path == "/api/hoxi/intake/portal/tasks" && r.Method == http.MethodPost:
 		var in SubmitTaskInput
@@ -262,11 +289,7 @@ func (s *Service) ServePortalHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		created, sErr := s.SubmitPortalTask(link, in)
 		if sErr != nil {
-			status := http.StatusBadRequest
-			if errors.Is(sErr, ErrTooManyPending) {
-				status = http.StatusTooManyRequests
-			}
-			writeJSONError(w, status, sErr.Error())
+			writePortalError(w, sErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, created)
@@ -278,13 +301,7 @@ func (s *Service) ServePortalHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		updated, fErr := s.SubmitPortalFeedback(link, in)
 		if fErr != nil {
-			status := http.StatusBadRequest
-			if errors.Is(fErr, ErrTaskNotFound) {
-				status = http.StatusNotFound
-			} else if errors.Is(fErr, ErrTaskBusy) {
-				status = http.StatusConflict
-			}
-			writeJSONError(w, status, fErr.Error())
+			writePortalError(w, fErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, updated)
@@ -297,7 +314,7 @@ func (s *Service) ServePortalHTTP(w http.ResponseWriter, r *http.Request) {
 		taskID := strings.TrimSpace(r.URL.Query().Get("taskId"))
 		tl, tErr := s.PortalTimeline(link, taskID)
 		if tErr != nil {
-			writeJSONError(w, http.StatusNotFound, tErr.Error())
+			writePortalError(w, tErr)
 			return
 		}
 		writeJSON(w, http.StatusOK, tl)
@@ -336,18 +353,12 @@ func (s *Service) handlePortalUpload(w http.ResponseWriter, r *http.Request, lin
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		writeJSONError(w, http.StatusBadRequest, "could not read upload")
 		return
 	}
 	ref, err := s.SavePortalAttachment(link, hdr.Filename, hdr.Header.Get("Content-Type"), data)
 	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, ErrAttachmentQuotaExceeded) || errors.Is(err, ErrUploadRateLimited) {
-			status = http.StatusTooManyRequests
-		} else if errors.Is(err, ErrUnauthorizedToken) {
-			status = http.StatusUnauthorized
-		}
-		writeJSONError(w, status, err.Error())
+		writePortalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ref)
@@ -386,6 +397,22 @@ func (s *Service) handlePortalSSE(w http.ResponseWriter, r *http.Request, link L
 	}
 	ch, unsub := s.SubscribePortal(link.ID)
 	defer unsub()
+	active := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, ok := s.currentPortalLinkLocked(link)
+		return ok
+	}
+	if !active() {
+		writeJSONError(w, http.StatusUnauthorized, ErrUnauthorizedToken.Error())
+		return
+	}
+	var expired <-chan time.Time
+	if link.ExpiresAt > 0 {
+		timer := time.NewTimer(time.UnixMilli(link.ExpiresAt).Sub(s.now()))
+		defer timer.Stop()
+		expired = timer.C
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
@@ -399,18 +426,27 @@ func (s *Service) handlePortalSSE(w http.ResponseWriter, r *http.Request, link L
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 
+stream:
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-expired:
+			break stream
 		case <-ticker.C:
+			if !active() {
+				continue
+			}
 			if _, err := fmt.Fprint(w, "data: {\"type\":\"heartbeat\"}\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		case evt, ok := <-ch:
 			if !ok {
-				return
+				break stream
+			}
+			if !active() {
+				continue
 			}
 			encoded, err := json.Marshal(evt)
 			if err != nil {
@@ -419,6 +455,17 @@ func (s *Service) handlePortalSSE(w http.ResponseWriter, r *http.Request, link L
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", encoded); err != nil {
 				return
 			}
+			flusher.Flush()
+		}
+	}
+	// The relay may already have forgotten the token hash by the time a
+	// reconnect arrives. Signal revocation on the existing stream, not on
+	// service shutdown (which is a recoverable disconnect).
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if !closed && r.Context().Err() == nil {
+		if _, err := fmt.Fprint(w, "data: {\"type\":\"revoked\"}\n\n"); err == nil {
 			flusher.Flush()
 		}
 	}

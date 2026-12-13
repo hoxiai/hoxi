@@ -214,6 +214,9 @@ func (s *Service) Close() {
 		return
 	}
 	s.closed = true
+	for id := range s.portalSubs {
+		s.closePortalStreamsLocked(id)
+	}
 	s.watchStarter = nil
 	watchStop := s.watchStop
 	s.watchStop = nil
@@ -405,16 +408,12 @@ func (s *Service) SavePortalAttachment(link Link, filename, mime string, data []
 		s.mu.Unlock()
 		return AttachmentRef{}, err
 	}
-	curLink, ok := s.links[link.ID]
-	if !ok || !curLink.Enabled {
+	curLink, ok := s.currentPortalLinkLocked(link)
+	if !ok {
 		s.mu.Unlock()
 		return AttachmentRef{}, ErrUnauthorizedToken
 	}
 	nowMs := s.now().UnixMilli()
-	if curLink.ExpiresAt > 0 && nowMs > curLink.ExpiresAt {
-		s.mu.Unlock()
-		return AttachmentRef{}, ErrUnauthorizedToken
-	}
 	evicted := s.sweepExpiredOrphansLocked(nowMs)
 	_, quotaErr := s.checkLinkUploadQuotaLocked(link.ID, nowMs)
 	var preSweepSeq uint64
@@ -434,7 +433,7 @@ func (s *Service) SavePortalAttachment(link Link, filename, mime string, data []
 		return AttachmentRef{}, quotaErr
 	}
 
-	meta, err := s.attachments.Save(link.Directory, filename, mime, data)
+	meta, err := s.attachments.Save(curLink.Directory, filename, mime, data)
 	if err != nil {
 		return AttachmentRef{}, err
 	}
@@ -446,8 +445,7 @@ func (s *Service) SavePortalAttachment(link Link, filename, mime string, data []
 		_ = s.attachments.Delete(meta.ID)
 		return AttachmentRef{}, loadErr
 	}
-	curLink, ok = s.links[link.ID]
-	if !ok || !curLink.Enabled {
+	if _, ok := s.currentPortalLinkLocked(link); !ok {
 		s.mu.Unlock()
 		_ = s.attachments.Delete(meta.ID)
 		return AttachmentRef{}, ErrUnauthorizedToken
@@ -483,13 +481,20 @@ func (s *Service) ReadPortalAttachment(link Link, attID string) (AttachmentRef, 
 		return AttachmentRef{}, nil, ErrUnauthorizedToken
 	}
 	attID = strings.TrimSpace(attID)
-	s.mu.Lock()
-	ownerLink := s.attachmentLink[attID]
-	s.mu.Unlock()
-	if ownerLink == "" || ownerLink != link.ID {
+	canRead := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_, active := s.currentPortalLinkLocked(link)
+		return active && s.attachmentLink[attID] == link.ID
+	}
+	if !canRead() {
 		return AttachmentRef{}, nil, ErrUnauthorizedToken
 	}
-	return s.attachments.ReadBytes(attID)
+	meta, data, err := s.attachments.ReadBytes(attID)
+	if !canRead() {
+		return AttachmentRef{}, nil, ErrUnauthorizedToken
+	}
+	return meta, data, err
 }
 
 func (s *Service) resolveLinkAttachmentsLocked(linkID string, ids []string) ([]AttachmentRef, error) {
@@ -547,6 +552,11 @@ func (s *Service) SubmitPortalTask(link Link, in SubmitTaskInput) (PortalTask, e
 	if s.loadErr != nil {
 		s.mu.Unlock()
 		return PortalTask{}, s.loadErr
+	}
+	link, active := s.currentPortalLinkLocked(link)
+	if !active {
+		s.mu.Unlock()
+		return PortalTask{}, ErrUnauthorizedToken
 	}
 	pendingCount := 0
 	for _, t := range s.tasks {
@@ -634,6 +644,11 @@ func (s *Service) SubmitPortalFeedback(link Link, in PortalFeedbackInput) (Porta
 	if s.loadErr != nil {
 		s.mu.Unlock()
 		return PortalTask{}, s.loadErr
+	}
+	link, active := s.currentPortalLinkLocked(link)
+	if !active {
+		s.mu.Unlock()
+		return PortalTask{}, ErrUnauthorizedToken
 	}
 	item, ok := s.tasks[taskID]
 	if !ok || item.LinkID != link.ID {

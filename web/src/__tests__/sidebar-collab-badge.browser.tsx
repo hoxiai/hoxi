@@ -15,6 +15,7 @@ import {
   setWorkspace,
 } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
+import { installIntakeFixture } from "./intake-fixture";
 
 const nextFrames = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -46,6 +47,7 @@ export async function runBrowserTest(): Promise<string[]> {
     return Response.json([]);
   };
 
+  const restore = installIntakeFixture();
   resetIntakeState();
   setWorkspace({
     rootDir: projA.path,
@@ -278,6 +280,7 @@ export async function runBrowserTest(): Promise<string[]> {
     dispose();
     host.remove();
     resetIntakeState();
+    restore();
     window.fetch = originalFetch;
   }
 }

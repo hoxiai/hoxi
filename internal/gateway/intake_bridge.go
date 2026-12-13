@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"strings"
 	"sync"
 
 	"github.com/hoxiai/hoxi/internal/attachment"
-	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/intake"
 	"github.com/hoxiai/hoxi/internal/runner"
 	"github.com/hoxiai/hoxi/internal/worktree"
@@ -79,7 +77,9 @@ func (a gatewayIntakeAttachments) Delete(id string) error {
 	return a.store.Delete(id)
 }
 
-func newGatewayIntakeService(g *Gateway) *intake.Service {
+// NewIntakeExtension is an opt-in adapter for the existing QA ledger. Only a
+// registered factory may open it: startup recovery can modify interrupted tasks.
+func (g *Gateway) NewIntakeExtension(storePath string) Extension {
 	var att intake.Attachments
 	var bridge *gatewayIntakeSessions
 	var sess intake.Sessions
@@ -90,7 +90,9 @@ func newGatewayIntakeService(g *Gateway) *intake.Service {
 		bridge = &gatewayIntakeSessions{runner: g.runner}
 		sess = bridge
 	}
-	svc := intake.NewService(hoxipaths.IntakeStorePath(), att, sess, g.resolveIntakeEndpoints)
+	svc := intake.NewService(storePath, att, sess, func() intake.EndpointInfo {
+		return intake.EndpointInfo(g.ResolvePublicPortalEndpoints())
+	})
 	if g.runner != nil {
 		svc.SetOnTasksChanged(func(directory, taskID string) {
 			g.runner.BroadcastIntakeUpdated(directory, taskID)
@@ -101,15 +103,35 @@ func newGatewayIntakeService(g *Gateway) *intake.Service {
 			return bridge.startSessionWatcher(svc)
 		})
 	}
-	return svc
+	return &intakeExtension{host: g, service: svc}
 }
 
-func (g *Gateway) resolveIntakeEndpoints() intake.EndpointInfo {
-	var info intake.EndpointInfo
-	if ws := strings.TrimSpace(g.wsBaseURL); ws != "" {
-		httpBase := strings.Replace(strings.Replace(ws, "wss://", "https://", 1), "ws://", "http://", 1)
-		info.LocalBaseURL = strings.TrimRight(httpBase, "/")
-	}
+type intakeExtension struct {
+	host    *Gateway
+	service *intake.Service
+}
+
+var _ PublicPortalExtension = (*intakeExtension)(nil)
+
+func (e *intakeExtension) HasSessionContext(string) bool { return false }
+func (e *intakeExtension) ForgetSession(id string)       { e.service.ForgetSession(id) }
+func (e *intakeExtension) Close()                        { e.service.Close() }
+
+func (e *intakeExtension) ActivePublicPortalTokenHashes() []string {
+	return e.service.ActiveTokenHashes()
+}
+
+func (e *intakeExtension) SetPublicPortalLinksChangedHook(fn func()) {
+	e.service.SetOnLinksChanged(fn)
+}
+
+func (e *intakeExtension) RegisterRoutes(mux *http.ServeMux) {
+	e.service.RegisterRoutes(mux, isRemoteRequest, e.host.verifyStrictDesktopTokenRequest("Intake management"))
+	mux.Handle("/qa/{token}", DesktopOnlyHandler("route is not available", http.HandlerFunc(e.ServePublicPortal)))
+}
+
+func (g *Gateway) resolvePublicPortalEndpoints() PublicPortalEndpoints {
+	info := PublicPortalEndpoints{LocalBaseURL: g.LoopbackBaseURL()}
 	if g.pairing != nil {
 		primary, _ := g.pairing.LanEndpoints()
 		info.LANBaseURL = strings.TrimRight(strings.TrimSpace(primary), "/")
@@ -160,10 +182,11 @@ func isIntakeStaticAssetPath(requestPath string) bool {
 	return false
 }
 
-// isIntakePublicSurfaceRequest reports whether an incoming LAN (:5417) or
-// reverse-proxy ingress (:5418) request targets the isolated tester portal
-// rather than the paired owner controller plane.
-func isIntakePublicSurfaceRequest(r *http.Request) bool {
+func (e *intakeExtension) IsPublicPortalAPIPath(requestPath string) bool {
+	return intake.IsPortalAPIPath(requestPath)
+}
+
+func (e *intakeExtension) IsPublicPortalRequest(r *http.Request) bool {
 	if r == nil || r.URL == nil || r.URL.RawPath != "" {
 		return false
 	}
@@ -176,53 +199,16 @@ func isIntakePublicSurfaceRequest(r *http.Request) bool {
 	return false
 }
 
-// serveIntakePublicSurface serves ONLY the isolated tester portal SPA shell,
-// static bundle assets, and token-authenticated /api/hoxi/intake/portal/* routes.
-// It never touches g.mux, OpenCode passthrough, or desktop/paired routes.
-func (g *Gateway) serveIntakePublicSurface(w http.ResponseWriter, r *http.Request) {
-	if g.intake == nil || !isIntakePublicSurfaceRequest(r) {
+func (e *intakeExtension) ServePublicPortal(w http.ResponseWriter, r *http.Request) {
+	if !e.IsPublicPortalRequest(r) {
 		writeJSONError(w, http.StatusForbidden, "route is not available")
 		return
 	}
 	if intake.IsPortalAPIPath(r.URL.Path) {
-		g.intake.ServePortalHTTP(w, r)
+		e.service.ServePortalHTTP(w, r)
 		return
 	}
-	if g.distFS == nil {
-		http.NotFound(w, r)
-		return
-	}
-	if isIntakePagePath(r.URL.Path) {
-		data, err := g.distFS.Open("index.html")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		defer data.Close()
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		_, _ = io.Copy(w, data)
-		return
-	}
-	cleanAsset := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	f, err := g.distFS.Open(cleanAsset)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	st, statErr := f.Stat()
-	_ = f.Close()
-	if statErr != nil || st.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if strings.HasPrefix(cleanAsset, "assets/") {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	}
-	http.FileServer(http.FS(g.distFS)).ServeHTTP(w, r)
+	e.host.ServePublicPortalShell(w, r, isIntakePagePath(r.URL.Path))
 }
 
 type gatewayIntakeSessions struct {

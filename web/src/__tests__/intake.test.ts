@@ -9,7 +9,9 @@ import {
 } from "../components/tasks/portal-timeline-helpers";
 import {
   extractPortalRouteToken,
+  intakeAPI,
   type IntakeTaskComment,
+  type IntakeTaskItem,
   type SanitizedExecutionTurn,
 } from "../services/intake-api";
 import {
@@ -24,20 +26,116 @@ import {
   intakeTasks,
   isIntakeTaskExpanded,
   loadAllIntakeTasks,
+  loadIntakeLinks,
   loadIntakeTasks,
+  mountTesterPortal,
   parseScopedPathInput,
   pendingIntakeCountForProject,
   pendingIntakeProjects,
   pendingIntakeTotalCount,
+  portalAuthFailed,
+  portalProjectName,
+  refreshActivePortalTimeline,
+  refreshPortalInfo,
   registerPendingCollabSource,
   resetIntakeState,
   resetScopedIntakeTasks,
+  startIntakeTasksPolling,
+  submitTesterNewTask,
   toggleIntakeTaskExpanded,
   updateIntakeTaskStatus,
 } from "../store/workspace";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
+import { installIntakeFixture } from "./intake-fixture";
+
+function withIntake(name: string, test: () => Promise<void>) {
+  it(name, async () => {
+    const restore = installIntakeFixture();
+    try { await test(); } finally { restore(); }
+  });
+}
 
 describe("QA intake portal route & store helpers", () => {
+  it("makes no requests or poll subscriptions without a QA adapter and fails writes closed", async () => {
+    assertEqual(intakeAPI, undefined);
+    const originals = { fetch: globalThis.fetch, setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
+    let calls = 0;
+    const count = () => ++calls;
+    Object.assign(globalThis, {
+      fetch: async () => { calls++; return Response.json({}); },
+      setInterval: count, setTimeout: count,
+    });
+    try {
+      assertEqual((await loadAllIntakeTasks()).length, 0);
+      assertEqual((await loadIntakeTasks("/repo")).length, 0);
+      assertEqual((await loadIntakeLinks("/repo")).length, 0);
+      handleIntakeUpdatedEvent("/repo");
+      startIntakeTasksPolling("/repo")();
+      mountTesterPortal("hqa_" + "a".repeat(32))();
+      const [write] = await Promise.allSettled([updateIntakeTaskStatus({ taskId: "old", status: "resolved" })]);
+      assertEqual(write.status, "rejected");
+      assertEqual(calls, 0);
+    } finally {
+      Object.assign(globalThis, originals);
+    }
+  });
+
+  it("clears folder counts and ignores late snapshots after the extension detaches", async () => {
+    const task: IntakeTaskItem = {
+      id: "qa-1", linkId: "old", submitterLabel: "Tester", projectName: "Extra", directory: "/extra",
+      title: "Test", description: "Report", status: "staged", createdAt: 1, updatedAt: 1,
+    };
+    let finish!: (items: IntakeTaskItem[]) => void;
+    const late = new Promise<IntakeTaskItem[]>((resolve) => { finish = resolve; });
+    const restore = installIntakeFixture({ listTasks: async (dir) => dir ? late : [task] });
+    try {
+      await loadAllIntakeTasks();
+      assertEqual(countPendingCollabForProject("/repo", ["/extra", "/extra/.hoxi/worktrees/one"]), 1);
+      const loading = loadIntakeTasks("/extra");
+      restore();
+      finish([task]);
+      await loading;
+      assertEqual(countPendingCollabTotal(), 0);
+      assertEqual(countPendingCollabForProject("/repo", ["/extra"]), 0);
+      assertEqual(intakeTasks().length, 0);
+    } finally {
+      finish([]);
+      restore();
+    }
+  });
+
+  it("clears the current portal on detail or write 401 but ignores a previous mount's 401", async () => {
+    const unauthorized = Object.assign(new Error("revoked"), { status: 401 });
+    let rejectOld!: (err: Error) => void;
+    const old = new Promise<never>((_, reject) => { rejectOld = reject; });
+    let closed = 0;
+    const restore = installIntakeFixture({
+      getPortalInfo: async (token) => ({ projectName: token, label: "", tasks: [] }),
+      connectPortalStream: () => () => { closed++; },
+      getPortalTimeline: async (token) => { if (token === "old") return old; throw unauthorized; },
+      submitPortalTask: async () => { throw unauthorized; },
+    });
+    try {
+      const stopOld = mountTesterPortal("old");
+      const late = refreshActivePortalTimeline("task");
+      mountTesterPortal("current");
+      stopOld();
+      rejectOld(unauthorized);
+      await late;
+      await refreshPortalInfo();
+      assertEqual(portalProjectName(), "current");
+      await refreshActivePortalTimeline("task");
+      assertTrue(portalAuthFailed());
+      assertEqual(portalProjectName(), "");
+      mountTesterPortal("another");
+      await refreshPortalInfo();
+      await Promise.allSettled([submitTesterNewTask({ title: "test", description: "details" })]);
+      assertTrue(portalAuthFailed());
+      assertEqual(portalProjectName(), "");
+      assertEqual(closed, 3);
+    } finally { restore(); }
+  });
+
   it("extracts valid hqa_ portal tokens and rejects desktop or malformed paths", () => {
     const validTok = "hqa_" + "a1b2c3d4".repeat(8);
     assertEqual(extractPortalRouteToken(`/qa/${validTok}`), validTok);
@@ -255,7 +353,7 @@ describe("QA intake portal route & store helpers", () => {
     assertEqual(formatTimestampISO(1), undefined);
   });
 
-  it("tracks cross-project pending counts with fine-grained per-project isolation and worktree normalization", async () => {
+  withIntake("tracks cross-project pending counts with fine-grained per-project isolation and worktree normalization", async () => {
     const originalFetch = globalThis.fetch;
     let payload: Array<Record<string, unknown>> = [
       {
@@ -374,7 +472,7 @@ describe("QA intake portal route & store helpers", () => {
     }
   });
 
-  it("keeps project task list and sidebar badge counts consistent when an older global fetch finishes after a newer scoped fetch", async () => {
+  withIntake("keeps project task list and sidebar badge counts consistent when an older global fetch finishes after a newer scoped fetch", async () => {
     const originalFetch = globalThis.fetch;
     let resolveGlobal!: (res: Response) => void;
     let resolveScoped!: (res: Response) => void;
@@ -458,7 +556,7 @@ describe("QA intake portal route & store helpers", () => {
     }
   });
 
-  it("aggregates store-level pending collab sources across projects and cleans up on unregister", async () => {
+  withIntake("aggregates store-level pending collab sources across projects and cleans up on unregister", async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       Response.json({
@@ -511,7 +609,7 @@ describe("QA intake portal route & store helpers", () => {
     }
   });
 
-  it("preserves a newly mutated task without dropping sibling tasks returned by an in-flight global fetch", async () => {
+  withIntake("preserves a newly mutated task without dropping sibling tasks returned by an in-flight global fetch", async () => {
     const originalFetch = globalThis.fetch;
     let resolveGlobal!: (res: Response) => void;
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -590,7 +688,7 @@ describe("QA intake portal route & store helpers", () => {
     }
   });
 
-  it("ignores a late single-item awaiting_retest response after a global refresh already observed tester reopen", async () => {
+  withIntake("ignores a late single-item awaiting_retest response after a global refresh already observed tester reopen", async () => {
     const originalFetch = globalThis.fetch;
     let resolveLateRetest!: (res: Response) => void;
     let refreshMode: "updatedAt" | "sameMsRevision" = "updatedAt";

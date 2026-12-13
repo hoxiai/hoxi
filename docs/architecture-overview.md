@@ -37,7 +37,7 @@
 │   ├── provider/                     # [业务层] 提供商配置、llm.Client 实现、本机中转、官方直连、自动池与熔断
 │   ├── worktree/, workspace/         # [业务层] Git worktree 沙箱、Diff、快照 / 多工作区配置
 │   ├── browser/, computer/, termhost/# [业务层] Chrome 检视器、Chrome Link / 原生窗口读取与前台输入 / 宿主 PTY
-│   ├── handoff/, orchestration/, intake/, scheduler/ # [业务层] 跨 CLI 会话接管与桥接 / 多 Agent DAG Convoy 编排 / 单项目测试协作提单 / 本机工作区级定时任务调度
+│   ├── handoff/, orchestration/, intake/, scheduler/ # [业务层] 跨 CLI 会话接管与桥接 / 多 Agent DAG Convoy 编排 / 单项目测试协作提单（扩展启用） / 本机工作区级定时任务调度
 │   ├── codeindex/, lsp/, recall/, forge/ # [业务层] 符号分块、调用链启发式与向量/BM25 索引 / 暂未接入运行时的常驻 LSP 客户端 / 跨会话 BM25 召回 / GitHub (gh CLI)
 │   ├── skills/                       # [业务层] Agent Skills 与技能可用性检查
 │   ├── tunnel/, pairing/, cloudflared/, remotehost/ # [业务层] GoPanel 隧道 / 扫码配对与 E2EE / Cloudflare Tunnel / 跨平台 `hoxi host` 无头宿主与挂载
@@ -65,6 +65,8 @@
 ### 1.4 可选客户端与扩展
 
 - **手机控制**：[Hoxi Remote 历史源码](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile)停止同步；Hoxi 客户端独立发布。桌面端仍负责配对、E2EE、隧道白名单、撤销和最终审批，详见[远程契约](remote-access-e2e-contract.md)。
+- **QA 测试协作**：独立构建不读写原 QA 账本，不显示协作入口或轮询任务。网关保留 `/qa` 和 `/api/hoxi/intake` 命名空间，缺扩展时不回退到桌面页面或 CLI 代理。扩展在中继启动前通过 `Gateway.NewIntakeExtension` 接入原账本，通过 `registerIntakeAPI` 和界面插槽启用门户与任务面板。门户令牌只授权对应链接下的提单、反馈、附件和脱敏进度。链接管理和执行审批仍限本机桌面，未新增配对隧道路由。
+  - 链接删除落盘成功或到期时，已有 SSE 连接发送 `revoked` 后关闭。门户收到该事件或 HTTP 401 时清空数据并停止重连。中继移除令牌哈希后可能返回与桌面离线相同的 503；此时门户清空旧快照、退避重试，不把临时离线判作撤权。
 - **模型目录**：独立构建使用本地模型信息，不请求在线定价、免费额度或推荐网关。扩展可通过 `registerModelDirectory` 注入数据源，并用 `gateway.Extension.RegisterRoutes` 注册桌面路由；缺失时对应路由在本地返回 404，不转发至 CLI。此项不改变已配置的模型请求或其他[辅助联网](telemetry.md)。
 - **桌面账号与官方渠道**：独立构建不加载或验签桌面账号，不使用磁盘残留的 `hoxi-official` 凭据。扩展启动时通过 `BindDesktopAccount` 绑定账号和 `RegisterOfficialRoutes`；清理回调就绪后才执行 `VerifyStoredAccount`。注销或 401 清理关联凭据。Web 通过 `registerDesktopAccount` 注入请求，并由扩展提供菜单和设置页。缺扩展时 `/api/hoxi/{auth,provider/official,tools}` 及其子路由在本地返回 404，远程始终拒绝。
 - **账号权益**：扩展通过 `registerAccountBenefits` 接入状态。会员查询与签到校验本机 UI、启动令牌及离线设置；`auth.Service.AccountAction` 只访问注册时指定的 JSON 资源，并在取凭据时校验 `/api/hoxi/auth/status` 返回的 `accountRevision`（请求头 `X-Hoxi-Account-Revision`）。版本冲突时重新读取身份，不重放写操作。

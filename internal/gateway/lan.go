@@ -23,10 +23,6 @@ func (g *Gateway) ServeLANRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "the LAN pairing listener only serves local-network clients")
 		return
 	}
-	if isIntakePublicSurfaceRequest(r) {
-		g.serveIntakePublicSurface(w, r)
-		return
-	}
 	if g.isExtensionPublicPortalRequest(r) {
 		g.serveExtensionPublicPortal(w, r)
 		return

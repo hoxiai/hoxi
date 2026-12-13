@@ -40,10 +40,6 @@ func (g *Gateway) servePairedRequest(w http.ResponseWriter, r *http.Request, sou
 // an AES-256-GCM envelope (X-Hoxi-E2EE: v1) so TLS-terminating relays cannot
 // read prompts, diffs, or workspace files.
 func (g *Gateway) ServeIngressRequest(w http.ResponseWriter, r *http.Request) {
-	if isIntakePublicSurfaceRequest(r) {
-		g.serveIntakePublicSurface(w, r)
-		return
-	}
 	if g.isExtensionPublicPortalRequest(r) {
 		g.serveExtensionPublicPortal(w, r)
 		return

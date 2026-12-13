@@ -4,6 +4,7 @@ import { errorMessageOf } from "../services/http";
 import {
   extractPortalRouteToken,
   intakeAPI,
+  requireIntakeAPI,
   type IntakeAttachmentRef,
   type IntakeTaskItem,
   type SanitizedExecutionTimeline,
@@ -24,6 +25,36 @@ const [portalError, setPortalError] = createSignal<string | null>(null);
 
 let portalInfoSeq = 0;
 let portalTimelineSeq = 0;
+let portalSnapshotEpoch = 0;
+let portalGeneration = 0;
+let releasePortal: (() => void) | undefined;
+
+function clearPortalSnapshot(): void {
+  portalSnapshotEpoch++;
+  portalInfoSeq++;
+  portalTimelineSeq++;
+  setActivePortalTaskID(null);
+  setPortalTasks([]);
+  setPortalTimeline(null);
+  setPortalTesterLabel("");
+  setPortalProjectName("");
+}
+
+export function stopTesterPortal(): void {
+  portalGeneration++;
+  releasePortal?.();
+  releasePortal = undefined;
+  clearPortalSnapshot();
+  setPortalConnected(false);
+  setPortalLoading(false);
+  setPortalError(null);
+  setPortalToken(initialRouteToken);
+}
+
+function revokeTesterPortal(): void {
+  stopTesterPortal();
+  setPortalAuthFailed(true);
+}
 
 export {
   activePortalTaskID,
@@ -65,38 +96,51 @@ export const activePortalTask = createMemo(() => {
   return portalTasks().find((t) => t.id === id) ?? null;
 });
 
+// Any endpoint can be the first to observe a revoked grant. A late 401 from
+// an earlier mount must not tear down the next portal or its event stream.
+async function portalRequest<T>(request: Promise<T>): Promise<T> {
+  const generation = portalGeneration;
+  try {
+    return await request;
+  } catch (err) {
+    if (generation === portalGeneration && (err as { status?: number } | null)?.status === 401) {
+      revokeTesterPortal();
+    }
+    throw err;
+  }
+}
+
 export async function refreshPortalInfo(): Promise<void> {
   const tok = portalToken();
-  if (!tok) return;
+  if (!tok || !intakeAPI || portalAuthFailed()) return;
   const seq = ++portalInfoSeq;
   try {
-    const info = await intakeAPI.getPortalInfo(tok);
+    const info = await portalRequest(intakeAPI.getPortalInfo(tok));
     if (seq !== portalInfoSeq) return;
     setPortalProjectName(info.projectName || "");
     setPortalTesterLabel(info.label || "");
     setPortalTasks(info.tasks || []);
     setPortalAuthFailed(false);
-  } catch (err: any) {
+  } catch (err) {
     if (seq !== portalInfoSeq) return;
-    if (err?.status === 401 || String(err?.message || "").includes("HTTP 401")) {
-      setPortalAuthFailed(true);
-    } else {
-      setPortalError(errorMessageOf(err, "Failed to load portal tasks"));
-    }
+    // A relay with no route for this token returns 503 for both a revoked
+    // link and an offline desktop. Hide stale data but allow reconnection.
+    if (!portalConnected() || (err as { status?: number } | null)?.status === 503) clearPortalSnapshot();
+    setPortalError(errorMessageOf(err, "Failed to load portal tasks"));
   }
 }
 
 export async function refreshActivePortalTimeline(targetTaskID?: string | null): Promise<void> {
   const tok = portalToken();
   const tid = targetTaskID !== undefined ? targetTaskID : activePortalTaskID();
-  if (!tok || !tid) {
+  if (!tok || !tid || !intakeAPI || portalAuthFailed()) {
     portalTimelineSeq++;
     setPortalTimeline(null);
     return;
   }
   const seq = ++portalTimelineSeq;
   try {
-    const tl = await intakeAPI.getPortalTimeline(tok, tid);
+    const tl = await portalRequest(intakeAPI.getPortalTimeline(tok, tid));
     if (seq === portalTimelineSeq && activePortalTaskID() === tid) {
       setPortalTimeline(tl);
     }
@@ -117,31 +161,53 @@ export function selectPortalTask(taskID: string | null): void {
 }
 
 export function mountTesterPortal(explicitToken?: string): () => void {
-  const tok = (explicitToken ?? portalToken() ?? "").trim();
-  if (!tok) return () => {};
+  stopTesterPortal();
+  const tok = (explicitToken ?? initialRouteToken ?? "").trim();
+  if (!tok || !intakeAPI) {
+    setPortalAuthFailed(true);
+    return () => {};
+  }
+  const generation = portalGeneration;
+  setPortalAuthFailed(false);
   setPortalToken(tok);
   setPortalLoading(true);
   void refreshPortalInfo()
     .then(() => {
+      if (generation !== portalGeneration) return;
       const list = portalTasks();
       if (list.length > 0 && !activePortalTaskID()) {
         selectPortalTask(list[0].id);
       }
     })
-    .finally(() => setPortalLoading(false));
+    .finally(() => {
+      if (generation === portalGeneration) setPortalLoading(false);
+    });
 
-  let hasConnectedOnce = false;
+  let needsResync = false;
   const disconnect = intakeAPI.connectPortalStream(tok, {
-    onConnectionChange: (ok) => setPortalConnected(ok),
+    onConnectionChange: (ok) => {
+      if (generation !== portalGeneration) return;
+      setPortalConnected(ok);
+      // EventSource hides HTTP status. Revalidate after a dropped stream so
+      // revoked credentials cannot trigger endless reconnects or stale views.
+      if (!ok) {
+        needsResync = true;
+        void refreshPortalInfo();
+      }
+    },
     onEvent: (evt) => {
-      if (evt.type === "connected") {
-        if (hasConnectedOnce) {
+      if (generation !== portalGeneration) return;
+      if (evt.type === "revoked") {
+        revokeTesterPortal();
+      } else if (evt.type === "connected") {
+        if (needsResync) {
+          setPortalError(null);
           void refreshPortalInfo();
           if (activePortalTaskID()) {
             void refreshActivePortalTimeline(activePortalTaskID());
           }
         }
-        hasConnectedOnce = true;
+        needsResync = true;
       } else if (evt.type === "task.updated") {
         void refreshPortalInfo();
         if (evt.taskId && evt.taskId === activePortalTaskID()) {
@@ -167,16 +233,20 @@ export function mountTesterPortal(explicitToken?: string): () => void {
     }
   }, 3000);
 
-  return () => {
+  releasePortal = () => {
     clearInterval(pollTimer);
     disconnect();
+  };
+  return () => {
+    if (generation === portalGeneration) stopTesterPortal();
   };
 }
 
 export async function uploadTesterAttachment(file: File): Promise<IntakeAttachmentRef> {
   const tok = portalToken();
   if (!tok) throw new Error("Missing tester token");
-  return intakeAPI.uploadPortalFile(tok, file);
+  if (portalAuthFailed()) throw new Error("Inactive tester link");
+  return portalRequest(requireIntakeAPI().uploadPortalFile(tok, file));
 }
 
 export async function submitTesterNewTask(input: {
@@ -187,7 +257,10 @@ export async function submitTesterNewTask(input: {
 }): Promise<IntakeTaskItem> {
   const tok = portalToken();
   if (!tok) throw new Error("Missing tester token");
-  const created = await intakeAPI.submitPortalTask(tok, input);
+  if (portalAuthFailed()) throw new Error("Inactive tester link");
+  const snapshot = portalSnapshotEpoch;
+  const created = await portalRequest(requireIntakeAPI().submitPortalTask(tok, input));
+  if (snapshot !== portalSnapshotEpoch) return created;
   setPortalTasks((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
   selectPortalTask(created.id);
   return created;
@@ -201,7 +274,10 @@ export async function submitTesterTaskFeedback(input: {
 }): Promise<IntakeTaskItem> {
   const tok = portalToken();
   if (!tok) throw new Error("Missing tester token");
-  const updated = await intakeAPI.submitPortalFeedback(tok, input);
+  if (portalAuthFailed()) throw new Error("Inactive tester link");
+  const snapshot = portalSnapshotEpoch;
+  const updated = await portalRequest(requireIntakeAPI().submitPortalFeedback(tok, input));
+  if (snapshot !== portalSnapshotEpoch) return updated;
   setPortalTasks((prev) =>
     prev.map((item) => (item.id === updated.id ? updated : item))
   );

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -38,9 +37,14 @@ func (s *Service) ListDesktopTasks(directory string) []TaskItem {
 	return out
 }
 
-// ListPortalTasks returns sanitized tasks belonging exclusively to link.
+// ListPortalTasks returns sanitized tasks belonging exclusively to link, or
+// nil if the grant is no longer valid. A live empty list is non-nil.
 func (s *Service) ListPortalTasks(link Link) []PortalTask {
 	s.mu.Lock()
+	if _, ok := s.currentPortalLinkLocked(link); !ok {
+		s.mu.Unlock()
+		return nil
+	}
 	out := make([]PortalTask, 0, 8)
 	for _, t := range s.tasks {
 		if t.LinkID != link.ID {
@@ -423,8 +427,12 @@ func (s *Service) UpdateTaskStatus(in UpdateTaskStatusInput) (TaskItem, error) {
 func (s *Service) PortalTimeline(link Link, taskID string) (SanitizedTimeline, error) {
 	taskID = strings.TrimSpace(taskID)
 	s.mu.Lock()
+	_, active := s.currentPortalLinkLocked(link)
 	cur, ok := s.tasks[taskID]
 	s.mu.Unlock()
+	if !active {
+		return SanitizedTimeline{}, ErrUnauthorizedToken
+	}
 	if !ok || cur.LinkID != link.ID {
 		return SanitizedTimeline{}, ErrTaskNotFound
 	}
@@ -437,6 +445,18 @@ func (s *Service) PortalTimeline(link Link, taskID string) (SanitizedTimeline, e
 		}, nil
 	}
 	tl, found := s.sessions.SanitizedTimeline(sid)
+	// The runner read is outside our lock. Do not publish a snapshot after
+	// revocation, session deletion or a change of the task's session.
+	s.mu.Lock()
+	_, active = s.currentPortalLinkLocked(link)
+	cur, ok = s.tasks[taskID]
+	s.mu.Unlock()
+	if !active {
+		return SanitizedTimeline{}, ErrUnauthorizedToken
+	}
+	if !ok || cur.LinkID != link.ID || strings.TrimSpace(cur.SessionID) != sid {
+		return SanitizedTimeline{}, ErrTaskNotFound
+	}
 	if !found {
 		return SanitizedTimeline{
 			TaskID: taskID,
@@ -449,52 +469,6 @@ func (s *Service) PortalTimeline(link Link, taskID string) (SanitizedTimeline, e
 		tl.Busy = true
 	}
 	return tl, nil
-}
-
-// SubscribePortal subscribes to real-time sanitized task & timeline updates for linkID.
-func (s *Service) SubscribePortal(linkID string) (<-chan SanitizedStreamEvent, func()) {
-	ch := make(chan SanitizedStreamEvent, 32)
-	s.mu.Lock()
-	subs := s.portalSubs[linkID]
-	if subs == nil {
-		subs = make(map[chan SanitizedStreamEvent]struct{})
-		s.portalSubs[linkID] = subs
-	}
-	subs[ch] = struct{}{}
-	s.mu.Unlock()
-
-	var once sync.Once
-	return ch, func() {
-		once.Do(func() {
-			s.mu.Lock()
-			if set := s.portalSubs[linkID]; set != nil {
-				delete(set, ch)
-				if len(set) == 0 {
-					delete(s.portalSubs, linkID)
-				}
-			}
-			s.mu.Unlock()
-		})
-	}
-}
-
-func (s *Service) broadcastPortal(linkID string, evt SanitizedStreamEvent) {
-	if linkID == "" {
-		return
-	}
-	s.mu.Lock()
-	set := s.portalSubs[linkID]
-	targets := make([]chan SanitizedStreamEvent, 0, len(set))
-	for ch := range set {
-		targets = append(targets, ch)
-	}
-	s.mu.Unlock()
-	for _, ch := range targets {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
 }
 
 const portalTimelineThrottle = 120 * time.Millisecond

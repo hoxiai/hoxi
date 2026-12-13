@@ -28,7 +28,6 @@ import (
 	"github.com/hoxiai/hoxi/internal/forge"
 	"github.com/hoxiai/hoxi/internal/handoff"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
-	"github.com/hoxiai/hoxi/internal/intake"
 	"github.com/hoxiai/hoxi/internal/opencode/ocapi"
 	"github.com/hoxiai/hoxi/internal/orchestration"
 	"github.com/hoxiai/hoxi/internal/pairing"
@@ -73,7 +72,6 @@ type Gateway struct {
 	codeIndex     *codeindex.Service
 	recallSvc     *recall.Service
 	orchestration *orchestration.Service
-	intake        *intake.Service
 	scheduler     *scheduler.Service
 	forge         *forge.Service
 	tunnel        *tunnel.Manager
@@ -199,9 +197,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if g.sandbox != nil {
 			_ = g.sandbox.Remove(sessionID)
 		}
-		if g.intake != nil {
-			g.intake.ForgetSession(sessionID)
-		}
 		if g.scheduler != nil {
 			g.scheduler.ForgetSession(sessionID)
 		}
@@ -307,7 +302,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		return g.extensionRemoteRelayDeviceID()
 	})
 	g.pairing.SetDefaultShortCodeRelayURL(g.extensionDefaultShortCodeRelayURL)
-	g.intake = newGatewayIntakeService(g)
 	g.scheduler = newGatewaySchedulerService(g)
 	workspaces.SetFolderRelinkHandler(func(projectID, oldPath, newPath string) error {
 		err := runnerSvc.RelinkProject(projectID, oldPath, newPath)
@@ -364,9 +358,6 @@ func (g *Gateway) HandleAuthCallback(ctx context.Context, rawURL string) error {
 func (g *Gateway) CloseBrowser() {
 	if g.scheduler != nil {
 		g.scheduler.Stop()
-	}
-	if g.intake != nil {
-		g.intake.Close()
 	}
 	g.closeExtensions()
 	g.browser.Close()
@@ -487,12 +478,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.browser.ServeExtension(w, r)
 		return
 	}
-	if !isRemoteRequest(r) && intake.IsPortalAPIPath(r.URL.Path) && g.intake != nil {
-		if !trustedHost(r.Host) {
-			http.Error(w, "untrusted Host", http.StatusForbidden)
-			return
-		}
-		g.intake.ServePortalHTTP(w, r)
+	// Encoded separators can make ServeMux see a different set of path
+	// segments than the decoded URL. Never proxy a QA token on such a path.
+	if r.URL.RawPath != "" && (r.URL.Path == "/api/hoxi/intake" || strings.HasPrefix(r.URL.Path, "/api/hoxi/intake/") || strings.HasPrefix(r.URL.Path, "/qa/")) {
+		http.NotFound(w, r)
 		return
 	}
 	if !isRemoteRequest(r) && g.isExtensionPublicPortalAPIPath(r.URL.Path) {
@@ -696,9 +685,6 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	if g.orchestration != nil {
 		g.orchestration.RegisterRoutes(g.mux)
 	}
-	if g.intake != nil {
-		g.intake.RegisterRoutes(g.mux, isRemoteRequest, g.verifyStrictDesktopTokenRequest("Intake management"))
-	}
 	if g.scheduler != nil {
 		g.scheduler.RegisterRoutes(g.mux, isRemoteRequest, g.verifyStrictDesktopTokenRequest("Scheduled tasks"))
 	}
@@ -718,6 +704,10 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	// forward these requests (or any credentials) to the /api/ CLI proxy.
 	g.mux.Handle("/api/hoxi/models/", http.NotFoundHandler())
 	g.mux.Handle("/api/hoxi/gateways/", http.NotFoundHandler())
+	// A missing portal must never fall through to the desktop SPA or CLI proxy.
+	for _, p := range []string{"/qa", "/qa/", "/api/hoxi/intake", "/api/hoxi/intake/"} {
+		g.mux.Handle(p, DesktopOnlyHandler("route is not available", http.NotFoundHandler()))
+	}
 
 	g.registerNativeHostRoutes()
 

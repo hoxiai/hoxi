@@ -160,17 +160,13 @@ func (s *Service) notifyTasksChanged(directory, taskID string) {
 func (s *Service) ActiveTokenHashes() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now().UnixMilli()
 	out := make([]string, 0, len(s.links))
-	for _, l := range s.links {
-		if !l.Enabled || (l.ExpiresAt > 0 && now > l.ExpiresAt) {
+	for id := range s.links {
+		l, active := s.activeLinkLocked(id)
+		if !active || !IsValidPortalTokenFormat(l.Token) {
 			continue
 		}
-		tok := strings.TrimSpace(l.Token)
-		if tok == "" {
-			continue
-		}
-		sum := sha256.Sum256([]byte(tok))
+		sum := sha256.Sum256([]byte(l.Token))
 		out = append(out, hex.EncodeToString(sum[:]))
 	}
 	sort.Strings(out)
@@ -207,6 +203,19 @@ func (s *Service) toPublicLink(l Link) PublicLink {
 	return pub
 }
 
+// A request can outlive the token check (upload, JSON decoding, SSE). Resolve
+// the live link under the same lock as the operation, never a stale snapshot.
+func (s *Service) activeLinkLocked(id string) (Link, bool) {
+	l, ok := s.links[id]
+	return l, ok && id != "" && l.ID == id && !s.closed && s.loadErr == nil && l.Enabled &&
+		(l.ExpiresAt == 0 || s.now().UnixMilli() < l.ExpiresAt)
+}
+
+func (s *Service) currentPortalLinkLocked(link Link) (Link, bool) {
+	l, ok := s.activeLinkLocked(link.ID)
+	return l, ok && l.Token != "" && subtle.ConstantTimeCompare([]byte(l.Token), []byte(link.Token)) == 1
+}
+
 // AuthorizePortalToken performs constant-time lookup of an active, non-expired link.
 func (s *Service) AuthorizePortalToken(rawToken string) (Link, error) {
 	tok := strings.TrimSpace(rawToken)
@@ -217,23 +226,18 @@ func (s *Service) AuthorizePortalToken(rawToken string) (Link, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now().UnixMilli()
-	var matched Link
-	found := false
-	for _, l := range s.links {
+	var matched string
+	for id, l := range s.links {
 		cand := []byte(l.Token)
 		if len(cand) == len(tokBytes) && subtle.ConstantTimeCompare(cand, tokBytes) == 1 {
-			matched = l
-			found = true
+			matched = id
 		}
 	}
-	if !found || !matched.Enabled {
+	link, ok := s.activeLinkLocked(matched)
+	if matched == "" || !ok {
 		return Link{}, ErrUnauthorizedToken
 	}
-	if matched.ExpiresAt > 0 && now > matched.ExpiresAt {
-		return Link{}, ErrUnauthorizedToken
-	}
-	return matched, nil
+	return link, nil
 }
 
 // CreateLink creates a new project-scoped tester intake link.
@@ -419,7 +423,6 @@ func (s *Service) DeleteLink(id string) error {
 		}
 	}
 	delete(s.links, id)
-	delete(s.uploadHistory, id)
 	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
 
@@ -435,6 +438,12 @@ func (s *Service) DeleteLink(id string) error {
 		s.mu.Unlock()
 		return err
 	}
+	// Only announce a terminal revocation once the deletion is durable. No
+	// task data can be sent while the link is absent during persistence.
+	s.mu.Lock()
+	s.closePortalStreamsLocked(id)
+	delete(s.uploadHistory, id)
+	s.mu.Unlock()
 	s.deleteAttachmentBlobs(orphanIDs)
 	s.notifyLinksChanged()
 	return nil

@@ -146,8 +146,11 @@ export async function runBrowserTest(): Promise<string[]> {
   };
   try {
     await flushAsync();
-    assertEqual(listRequests.length, 4, `expected schedules, intake, directory and root plans once each, got ${listRequests.join(", ")}`);
-    assertEqual(new Set(listRequests).size, 4);
+    const expectedLists = surfaceExtension.enabled ? 4 : 3;
+    assertEqual(listRequests.length, expectedLists, `unexpected initial requests: ${listRequests.join(", ")}`);
+    assertEqual(new Set(listRequests).size, expectedLists);
+    assertEqual(listRequests.some((url) => url.includes("/intake/")), surfaceExtension.enabled);
+    assertEqual(Boolean(button(host, surfaceExtension.collaborationLinksButtonLabel?.() ?? t("tasks.intakeLinksBtn"))), surfaceExtension.enabled);
     // Clicking a running subtask row expands its inline execution process instead of switching activeSessionID.
     assertEqual(host.querySelector(`[data-task-execution-panel="${busy}"]`), null, "subtask execution starts collapsed");
     button(host, "Running child")!.click();
@@ -184,7 +187,7 @@ export async function runBrowserTest(): Promise<string[]> {
     runningRow.querySelector<HTMLButtonElement>(openSessionSelector)!.click();
     await flushAsync();
     assertEqual(workspace.activeSessionID, busy, "explicit open-session icon switches to child session");
-    assertEqual(listRequests.filter((url) => !url.includes("/orchestration/")).length, 2, "opening a child in the same directory should not reload schedules or intake");
+    assertEqual(listRequests.filter((url) => !url.includes("/orchestration/")).length, expectedLists - 2, "opening a child in the same directory should not reload schedules or intake");
     assertTrue(Boolean(button(host, "Finished child")), "sibling subtasks remain visible when viewing a child session");
     assertTrue(Boolean(button(host, "Running child")), "active child subtask remains visible in the list");
     setWorkspace("activeSessionID", root);
@@ -222,10 +225,7 @@ export async function runBrowserTest(): Promise<string[]> {
     const renderedTimes = Array.from(host.querySelectorAll("time")).map((el) =>
       el.textContent?.trim()
     );
-    assertTrue(
-      renderedTimes.includes(expectedIntakeTime),
-      `collapsed external QA task shows submitted time (${expectedIntakeTime}), got: ${renderedTimes.join(", ")}`
-    );
+    assertEqual(renderedTimes.includes(expectedIntakeTime), surfaceExtension.enabled, "only bundled QA tasks show submission times");
     if (surfaceExtension.enabled) {
       const expectedCollabTime = formatSubmittedTime(collabSubmittedAt);
       assertTrue(
@@ -249,8 +249,8 @@ export async function runBrowserTest(): Promise<string[]> {
     });
     await flushAsync();
     assertEqual(host.querySelector('[data-task-node="convoy:plan_live"]'), null, "previous project's plan leaked");
-    assertEqual(listRequests.length, 3, "switching directories should reload only intake and both plan lists");
-    assertTrue(listRequests.some((url) => url.includes("/intake/tasks?directory=%2Fother")));
+    assertEqual(listRequests.length, expectedLists - 1, "switching directories should reload only directory-scoped lists");
+    assertEqual(listRequests.some((url) => url.includes("/intake/tasks?directory=%2Fother")), surfaceExtension.enabled);
     assertTrue(listRequests.some((url) => url.includes("/orchestration/plans?directory=%2Fother")));
     assertTrue(listRequests.some((url) => url.includes(`/orchestration/plans?session=${other}`)));
     return [

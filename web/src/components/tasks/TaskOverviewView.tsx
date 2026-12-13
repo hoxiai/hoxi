@@ -38,7 +38,6 @@ import {
   collectAncestorSessionIDs,
   dismissTaskOverviewNode,
   intakeLinksModalOpen,
-  intakeTasks,
   isTaskNodeExpanded,
   loadIntakeTasks,
   loadSchedules,
@@ -68,8 +67,6 @@ import { useAnchoredPopover } from "../layout/anchored-popover";
 import { surfaceExtension } from "../layout/surface-extension";
 import ScheduledTasksSection from "../schedules/ScheduledTasksSection";
 import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
-import IntakeLinksModal from "./IntakeLinksModal";
-import IntakeTasksSection from "./IntakeTasksSection";
 import TaskSessionExecutionPanel from "./TaskSessionExecutionPanel";
 
 const statusTextColor: Record<TaskNodeStatus, string> = {
@@ -478,7 +475,7 @@ export default function TaskOverviewView() {
             <CalendarClock size={11} class="text-[var(--accent-primary)]" />
             <span>{t("schedules.manageBtn")}</span>
           </button>
-          <Show when={directory()}>
+          <Show when={directory() && surfaceExtension.enabled && surfaceExtension.renderCollaborationLinksModal}>
             <button
               type="button"
               onClick={() => setIntakeLinksModalOpen(true)}
@@ -500,15 +497,11 @@ export default function TaskOverviewView() {
         {surfaceExtension.enabled
           ? surfaceExtension.renderExtraTasksSection?.({ directory, visible })
           : null}
-        <Show when={!(surfaceExtension.enabled && surfaceExtension.shouldHideDefaultIntakeSection?.())}>
-          <IntakeTasksSection />
-        </Show>
         <Show
           when={workspace.activeSessionID}
           fallback={
             <Show
               when={
-                intakeTasks().length === 0 &&
                 !(surfaceExtension.enabled && surfaceExtension.hasExtraTasks?.()) &&
                 schedulesForWorkspace(directory(), workspace.activeProjectID || undefined).length === 0
               }
@@ -524,7 +517,6 @@ export default function TaskOverviewView() {
             fallback={
               <Show
                 when={
-                  intakeTasks().length === 0 &&
                   !(surfaceExtension.enabled && surfaceExtension.hasExtraTasks?.()) &&
                   schedulesForWorkspace(directory(), workspace.activeProjectID || undefined).length === 0
                 }
@@ -568,26 +560,11 @@ export default function TaskOverviewView() {
         </Show>
       </div>
 
-      <Show
-        when={
-          surfaceExtension.enabled &&
-          surfaceExtension.isCustomCollaborationLinksModalActive?.() &&
-          surfaceExtension.renderCollaborationLinksModal
-        }
-        fallback={
-          <IntakeLinksModal
-            open={intakeLinksModalOpen()}
-            directory={directory()}
-            onClose={() => setIntakeLinksModalOpen(false)}
-          />
-        }
-      >
-        {surfaceExtension.renderCollaborationLinksModal?.({
-          open: intakeLinksModalOpen,
-          directory,
-          onClose: () => setIntakeLinksModalOpen(false),
-        })}
-      </Show>
+      {surfaceExtension.enabled && surfaceExtension.renderCollaborationLinksModal?.({
+        open: intakeLinksModalOpen,
+        directory,
+        onClose: () => setIntakeLinksModalOpen(false),
+      })}
     </div>
   );
 }

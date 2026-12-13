@@ -4,9 +4,13 @@ import { createStore } from "solid-js/store";
 import { errorMessageOf } from "../services/http";
 import {
   intakeAPI,
+  requireIntakeAPI,
+  setIntakeAPI,
+  type IntakeAPI,
   type IntakeLinkItem,
   type IntakeTaskItem,
 } from "../services/intake-api";
+import { stopTesterPortal } from "./intake-portal";
 import { resolveConvoyModelForSession, resolveDefaultConvoyModel } from "./orchestration";
 import { stripWorktreePath } from "./workspace-folders";
 import { bootstrapProjectSessions } from "./workspace-projects";
@@ -41,6 +45,19 @@ let intakeTasksScope = "";
 let intakeLinksSeq = 0;
 let intakeLinksScope = "";
 let intakeRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let stopIntakePolling: (() => void) | undefined;
+
+// Installed by the optional surface before the desktop or portal mounts.
+export function registerIntakeAPI(api: IntakeAPI | undefined): void {
+  if (api === intakeAPI) return;
+  if (intakeAPI) {
+    stopIntakePolling?.();
+    stopTesterPortal();
+    resetIntakeState();
+    setIntakeLinksModalOpen(false);
+  }
+  setIntakeAPI(api);
+}
 
 function intakeTaskTimestamp(item: IntakeTaskItem): number {
   return Math.max(item.updatedAt || 0, item.createdAt || 0);
@@ -262,8 +279,10 @@ export function pendingIntakeCountForProject(
 
 export function resetScopedIntakeTasks(): void {
   intakeTasksSeq++;
+  intakeLinksSeq++;
   intakeTasksScope = "";
   intakeLinksScope = "";
+  setIntakeLinks([]);
   setIntakeTasks([]);
   setIntakeLoading(false);
 }
@@ -296,6 +315,7 @@ export function resetIntakeState(): void {
 }
 
 export async function loadIntakeLinks(directory: string): Promise<IntakeLinkItem[]> {
+  if (!intakeAPI) return [];
   const cleanDir = directory.trim();
   const normDir = normalizeIntakeDir(cleanDir);
   if (!cleanDir) {
@@ -306,6 +326,7 @@ export async function loadIntakeLinks(directory: string): Promise<IntakeLinkItem
   }
   const seq = ++intakeLinksSeq;
   const startReset = intakeResetEpoch;
+  if (intakeLinksScope !== normDir) setIntakeLinks([]);
   intakeLinksScope = normDir;
   const list = await intakeAPI.listLinks(cleanDir);
   if (seq === intakeLinksSeq && startReset === intakeResetEpoch && intakeLinksScope === normDir) {
@@ -338,7 +359,7 @@ export async function createIntakeLink(payload: {
   const startReset = intakeResetEpoch;
   const startLinksSeq = intakeLinksSeq;
   const normDir = normalizeIntakeDir(payload.directory);
-  const created = await intakeAPI.createLink(payload);
+  const created = await requireIntakeAPI().createLink(payload);
   if (
     startReset === intakeResetEpoch &&
     startLinksSeq === intakeLinksSeq &&
@@ -359,7 +380,7 @@ export async function updateIntakeLink(payload: {
   const startReset = intakeResetEpoch;
   const startLinksSeq = intakeLinksSeq;
   const normDir = normalizeIntakeDir(payload.directory);
-  const updated = await intakeAPI.updateLink({
+  const updated = await requireIntakeAPI().updateLink({
     id: payload.id,
     label: payload.label,
     readOnlyPaths: payload.readOnlyPaths ?? [],
@@ -382,7 +403,7 @@ export async function removeIntakeLink(id: string, directory: string): Promise<v
   const startReset = intakeResetEpoch;
   const startLinksSeq = intakeLinksSeq;
   const normDir = normalizeIntakeDir(directory);
-  await intakeAPI.deleteLink(id);
+  await requireIntakeAPI().deleteLink(id);
   if (
     startReset === intakeResetEpoch &&
     startLinksSeq === intakeLinksSeq &&
@@ -396,6 +417,7 @@ export async function removeIntakeLink(id: string, directory: string): Promise<v
 }
 
 export async function loadAllIntakeTasks(): Promise<IntakeTaskItem[]> {
+  if (!intakeAPI) return [];
   const seq = ++allIntakeTasksSeq;
   const reqEpoch = ++intakeDataEpoch;
   const list = await intakeAPI.listTasks();
@@ -430,6 +452,7 @@ export async function loadAllIntakeTasks(): Promise<IntakeTaskItem[]> {
 }
 
 export async function loadIntakeTasks(directory: string): Promise<IntakeTaskItem[]> {
+  if (!intakeAPI) return [];
   const rootDir = normalizeIntakeDir(directory);
   if (!rootDir) {
     resetScopedIntakeTasks();
@@ -461,6 +484,7 @@ export async function loadIntakeTasks(directory: string): Promise<IntakeTaskItem
 }
 
 export function handleIntakeUpdatedEvent(_directory?: string): void {
+  if (!intakeAPI) return;
   if (intakeRefreshTimer !== null) clearTimeout(intakeRefreshTimer);
   intakeRefreshTimer = setTimeout(() => {
     intakeRefreshTimer = null;
@@ -471,9 +495,11 @@ export function handleIntakeUpdatedEvent(_directory?: string): void {
 export const INTAKE_TASKS_POLL_MS = 3500;
 
 export function startIntakeTasksPolling(directory: string): () => void {
+  stopIntakePolling?.();
   const cleanDir = normalizeIntakeDir(directory);
-  if (!cleanDir) return () => {};
+  if (!intakeAPI || !cleanDir) return () => {};
   const poll = () => {
+    if (stopIntakePolling !== stop) return;
     if (typeof document !== "undefined" && document.hidden) return;
     if (intakeTasksScope === cleanDir && intakeLoading()) return;
     void loadIntakeTasks(cleanDir).catch(() => {});
@@ -482,12 +508,16 @@ export function startIntakeTasksPolling(directory: string): () => void {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", poll);
   }
-  return () => {
+  const stop = () => {
+    if (stopIntakePolling !== stop) return;
+    stopIntakePolling = undefined;
     clearInterval(timer);
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", poll);
     }
   };
+  stopIntakePolling = stop;
+  return stop;
 }
 
 function applyUpdatedIntakeItem(updated: IntakeTaskItem, startResetEpoch: number): void {
@@ -534,8 +564,9 @@ export async function approveIntakeTask(
   const selected = modelSessionID
     ? resolveConvoyModelForSession(modelSessionID)
     : resolveDefaultConvoyModel();
-  const updated = await intakeAPI.approveTask({
+  const updated = await requireIntakeAPI().approveTask({
     taskId: taskID,
+    directory: taskDir || undefined,
     ...selected,
   });
   applyUpdatedIntakeItem(updated, startResetEpoch);
@@ -572,7 +603,7 @@ export async function updateIntakeTaskStatus(payload: {
   developerNote?: string;
 }): Promise<IntakeTaskItem> {
   const startResetEpoch = intakeResetEpoch;
-  const updated = await intakeAPI.updateTaskStatus(payload);
+  const updated = await requireIntakeAPI().updateTaskStatus(payload);
   applyUpdatedIntakeItem(updated, startResetEpoch);
   return updated;
 }

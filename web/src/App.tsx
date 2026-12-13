@@ -1,4 +1,4 @@
-import { Show, Suspense, createEffect, createSignal, lazy, onCleanup, onMount } from "solid-js";
+import { Show, Suspense, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { reconcile } from "solid-js/store";
 import PaneErrorBoundary from "./components/layout/PaneErrorBoundary";
 import ThreePaneShell from "./components/layout/ThreePaneShell";
@@ -88,18 +88,7 @@ import {
 import { isWorkSurface, surfaceExtension } from "./components/layout/surface-extension";
 import { t } from "./i18n";
 
-const TesterPortalApp = lazy(() => import("./components/tasks/TesterPortalApp"));
-
 export default function App() {
-  if (isTesterPortalMode()) {
-    return (
-      <PaneErrorBoundary fullPage>
-        <Suspense>
-          <TesterPortalApp />
-        </Suspense>
-      </PaneErrorBoundary>
-    );
-  }
   if (
     surfaceExtension.enabled &&
     surfaceExtension.isExternalPortalActive?.() &&
@@ -110,6 +99,10 @@ export default function App() {
         <Suspense>{surfaceExtension.renderExternalPortal()}</Suspense>
       </PaneErrorBoundary>
     );
+  }
+  // An old link or a development SPA fallback must not enter desktop bootstrap.
+  if (isTesterPortalMode() || /^\/qa(?:\/|$)/.test(window.location.pathname)) {
+    return <main>{t("tasks.portalInvalidTitle")}</main>;
   }
   return (
     <PaneErrorBoundary fullPage>

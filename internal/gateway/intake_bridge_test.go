@@ -33,6 +33,7 @@ func TestIntakePortalIsolationAndSanitizedTimeline(t *testing.T) {
 	}
 	gw := New(0, "test-pass", proj, distFS, nil)
 	t.Cleanup(gw.CloseBrowser)
+	gw.AttachExtension(gw.NewIntakeExtension(filepath.Join(tmp, "intake.json")))
 
 	// 1. Desktop creates a tester intake link for proj.
 	createBody, _ := json.Marshal(intake.CreateLinkInput{
@@ -247,6 +248,7 @@ func TestRelayEndpointExtensionAndServeIntakeRelayRequest(t *testing.T) {
 	}
 	gw := New(0, "test-pass", proj, distFS, nil)
 	t.Cleanup(gw.CloseBrowser)
+	gw.AttachExtension(gw.NewIntakeExtension(filepath.Join(tmp, "intake.json")))
 	gw.AttachExtension(stubRelayEndpointExt{
 		intakeBase: "https://coller.node.example.test",
 		remoteBase: "https://coller.node.example.test",
@@ -293,6 +295,7 @@ func TestIntakeManagementRoutesRequireGatewayToken(t *testing.T) {
 	}
 	gw := New(0, "test-pass", proj, nil, nil)
 	t.Cleanup(gw.CloseBrowser)
+	gw.AttachExtension(gw.NewIntakeExtension(filepath.Join(tmp, "intake.json")))
 	const tok = "intake-boot-token-123"
 	gw.SetGatewayToken(tok)
 
@@ -731,6 +734,7 @@ func TestGatewayIntakeBroadcastsDesktopSSEOnTaskSubmitAndFeedback(t *testing.T) 
 
 	gw := New(0, "test-pass", proj, nil, nil)
 	t.Cleanup(gw.CloseBrowser)
+	gw.AttachExtension(gw.NewIntakeExtension(filepath.Join(tmp, "intake.json")))
 
 	evCh, unsub := gw.runner.Subscribe("")
 	defer unsub()
