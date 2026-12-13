@@ -41,7 +41,7 @@
   ```powershell
   irm https://raw.githubusercontent.com/hoxiai/hoxi/main/scripts/install.ps1 | iex
   ```
-- **配套移动端（可选）**：每个 [GitHub Release](https://github.com/hoxiai/hoxi/releases) 均附带预签名的开源版 **`Hoxi Remote`** Android APK（`ai.hoxi.remote`，零账号、零遥测）。
+- **手机控制（可选）**：Hoxi 手机应用单独分发，桌面端[配对与加密协议](docs/remote-access-e2e-contract.md)继续公开供审计。
 
 ---
 
@@ -115,18 +115,6 @@ npm --prefix web run lint && npm --prefix web test && npm --prefix web run build
 npm --prefix web run test:convoy
 ```
 
-<details>
-<summary><b>配套移动端源码构建（`mobile/`，Flutter）</b></summary>
-
-```bash
-cd mobile
-flutter pub get && flutter gen-l10n
-flutter analyze && flutter test
-flutter run
-```
-
-</details>
-
 ---
 
 ## 文档索引
@@ -143,7 +131,9 @@ flutter run
 
 ## 开源核心与协议
 
-本仓库（`hoxiai/hoxi`）是 Hoxi 核心工程工作台（`Code` 模式）与开源移动端控制器（`mobile/`，**`Hoxi Remote`**）的 **Apache-2.0 上游研发主仓**，源码完整包含内置 Go 自研引擎、跨 CLI 接管、Git Worktree 隔离、OS 进程沙箱以及**单项目测试协作门户**（`/qa` 协作链接、目录边界保护、审批执行与复测闭环）。
+本仓库是 Hoxi **Code 桌面端与 CLI 的 Apache-2.0 上游研发主仓**，包含原生 Agent 接入、跨 CLI 接管、Git Worktree 隔离、系统沙箱、BYOK、现有单项目 QA 门户和桌面端安全边界。本地使用不依赖在线模型目录。
+
+**Hoxi Remote 已停止维护**。[v0.7.16 手机端源码](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile)仍按 Apache-2.0 提供，后续桌面版本不再附带 Remote APK。新版 Hoxi 手机应用需要单独安装并重新配对，请在桌面端撤销旧配对。
 
 源码自编译即可获得零闭源依赖的完整开源构建；发布在 [GitHub Releases](https://github.com/hoxiai/hoxi/releases) 与 [hoxi.ai](https://hoxi.ai) 的官方公证安装包额外联编可选商业扩展（如 `Work` 工作台模式及多角色 PM / QA 远程协同接入视图）。
 

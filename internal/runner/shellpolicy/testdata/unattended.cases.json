@@ -35,6 +35,7 @@
   {"command": "bash -c 'git push'", "expect": "deny", "category": "publish"},
   {"command": "echo $(git push)", "expect": "deny", "category": "publish"},
   {"command": "npm publish", "expect": "deny", "category": "publish"},
+  {"command": "./.maintainer/scripts/ai-release.sh 1.0.0", "expect": "deny", "category": "publish"},
   {"command": "pnpm -r publish", "expect": "deny", "category": "publish"},
   {"command": "docker push x", "expect": "deny", "category": "publish"},
   {"command": "gh release create v1", "expect": "deny", "category": "publish"},

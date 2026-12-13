@@ -274,6 +274,7 @@ func TestOpaqueShellCommandsRequireApprovalInAutoAndTrusted(t *testing.T) {
 		`helm install app ./chart`,
 		`kubectl apply -f deploy.yaml`,
 		`./scripts/ai-release.sh 1.0.0 "release"`,
+		`./.maintainer/scripts/ai-release.sh 1.0.0 "release"`,
 	} {
 		if approvalAutoApproves(req("bash", command), ApprovalPolicy{Mode: ApprovalModeTrusted}, nil, worktree) {
 			t.Errorf("trusted denylist failed to block publish/deploy command %q", command)

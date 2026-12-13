@@ -10,9 +10,8 @@ by default without bundling external CLI sidecars. Official macOS `arm64`
 release bundles include the `Sparkle.framework` updater, and optional builds
 with `HOXI_BUNDLE_OPENCODE=1` may include a standalone `opencode` sidecar. Go
 modules are statically linked into the Hoxi binary. Frontend runtime packages
-are bundled into the web assets (`web/package-lock.json`), and the open-source
-Flutter mobile companion (`mobile/pubspec.yaml`) declares its Dart/Flutter
-runtime packages below.
+are bundled into the web assets (`web/package-lock.json`). The historical
+mobile notices below apply only to the archived Hoxi Remote distribution.
 
 ## Optional bundled executables and frameworks
 
@@ -99,7 +98,7 @@ runtime packages below.
 | `shiki` | `4.5.0` | MIT | Copyright (c) 2021 Pine Wu; 2023 Anthony Fu |
 | `solid-js` | `1.9.17` | MIT | Copyright (c) 2016-2025 Ryan Carniato |
 
-## Mobile companion packages (`mobile/pubspec.yaml`)
+## Archived mobile companion packages ([v0.7.16](https://github.com/hoxiai/hoxi/blob/v0.7.16/mobile/pubspec.yaml))
 
 | Package | Version | License | Copyright |
 | --- | --- | --- | --- |

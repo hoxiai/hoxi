@@ -25,7 +25,11 @@ FORBIDDEN_DIR_PREFIXES = (
     '.agents/',
     '.claude/',
     '.opencode/',
-    'mobile/android/app/src/cn/',
+    '.maintainer/',
+    'mobile/',
+    'internal/leaderboard/',
+    'tools/agenteval/',
+    'tools/tokenaudit/',
 )
 
 FORBIDDEN_EXACT_PATHS = {
@@ -34,7 +38,14 @@ FORBIDDEN_EXACT_PATHS = {
     'go.work.sum',
     'internal/app/work_bridge.go',
     '.github/workflows/release.yml',
+    '.github/workflows/release-cross-platform.yml',
     '.github/workflows/ci-work-integration.yml',
+    'scripts/ai-release.sh',
+    'scripts/export-opensource.sh',
+    'scripts/release-publisher.mjs',
+    'scripts/setup-notary-profile.sh',
+    'scripts/sync-release-locales.mjs',
+    'scripts/upload-cdn.mjs',
 }
 
 FORBIDDEN_PATH_RES = (
@@ -70,11 +81,6 @@ TEXT_EXTS = {
 
 PRIVATE_KEY_HEADER_RE = re.compile(
     r'-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----'
-)
-
-FORBIDDEN_INTERNAL_REF_RE = re.compile(
-    r'(?:node|relay)\.hoxi\.work|hoxi\.work-package|work\.hoxi\.app|HOXI_CN_BUNDLE_ID|\bhoxi-pro\b|workcatalog|workapps',
-    re.IGNORECASE,
 )
 
 PERSONAL_HOME_RE = re.compile(
@@ -131,10 +137,12 @@ def scan_repo(root: Path, use_git: bool = True) -> tuple[int, list[str]]:
         p = root / rel
         if not p.exists() and not p.is_symlink():
             continue
-        if rel in FORBIDDEN_EXACT_PATHS or any(rel.startswith(pref) for pref in FORBIDDEN_DIR_PREFIXES):
+        # A gitlink appears as a directory name with no trailing slash.
+        name = rel.lower()
+        if name in FORBIDDEN_EXACT_PATHS or (name + '/').startswith(FORBIDDEN_DIR_PREFIXES):
             violations.append(f'{rel}: forbidden private or workspace-local path is tracked')
             continue
-        if any(rx.match(rel) for rx in FORBIDDEN_PATH_RES):
+        if any(rx.match(name) for rx in FORBIDDEN_PATH_RES):
             violations.append(f'{rel}: forbidden private script path is tracked')
             continue
 
@@ -161,14 +169,7 @@ def scan_repo(root: Path, use_git: bool = True) -> tuple[int, list[str]]:
 
         scanned_text += 1
         test_file = is_test_or_fixture(rel)
-        is_self = rel == 'scripts/check-oss-hygiene.py'
         for idx, line in enumerate(content.splitlines(), 1):
-            if not is_self:
-                ref_match = FORBIDDEN_INTERNAL_REF_RE.search(line)
-                if ref_match:
-                    violations.append(
-                        f'{rel}:{idx}: forbidden internal reference "{ref_match.group(0)}" -> {line.strip()[:120]}'
-                    )
             if not test_file and PRIVATE_KEY_HEADER_RE.search(line):
                 violations.append(f'{rel}:{idx}: private key PEM block detected')
             if not test_file:

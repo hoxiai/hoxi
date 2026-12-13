@@ -296,33 +296,23 @@ export const cliLinkAPI = {
   },
 };
 
-export const leaderboardAPI = {
-  async getConnectableGateways(
-    lang: string = "en"
-  ): Promise<ConnectableGatewayItem[]> {
-    const json = await requestJSON<ConnectableGatewaysResponse>(
-      `/api/hoxi/gateways/connectable?lang=${encodeURIComponent(lang)}`
-    );
-    return json.data?.items || [];
-  },
-  async getModelPricing(
-    forceRefresh: boolean = false
-  ): Promise<ModelPricingItem[]> {
-    const q = forceRefresh ? "?refresh=1" : "";
-    const json = await requestJSON<ModelPricingResponse>(
-      `/api/hoxi/models/pricing${q}`
-    );
-    return json.data?.items || [];
-  },
-  async getFreeTiers(
-    lang: string = "en"
-  ): Promise<FreeTierGuideRemoteItem[]> {
-    const json = await requestJSON<FreeTiersResponse>(
-      `/api/hoxi/models/free-tiers?lang=${encodeURIComponent(lang)}`
-    );
-    return json.data?.items || [];
-  },
+export interface ModelDirectory {
+  getConnectableGateways(lang?: string): Promise<ConnectableGatewayItem[]>;
+  getModelPricing(forceRefresh?: boolean): Promise<ModelPricingItem[]>;
+  getFreeTiers(lang?: string): Promise<FreeTierGuideRemoteItem[]>;
+}
+
+// No directory is required for BYOK. Empty lists preserve local pricing and
+// suppress optional recommendations without probing the network on startup.
+export let leaderboardAPI: ModelDirectory = {
+  async getConnectableGateways() { return []; },
+  async getModelPricing() { return []; },
+  async getFreeTiers() { return []; },
 };
+
+export function registerModelDirectory(directory: ModelDirectory): void {
+  leaderboardAPI = directory;
+}
 
 export interface ProviderMcpOAuthModelItem {
   id: string;

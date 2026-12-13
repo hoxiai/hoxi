@@ -17,6 +17,18 @@ func localRequest(method, target string, body io.Reader) *http.Request {
 	return r
 }
 
+func TestUnregisteredModelDirectoryCannotFallThroughToProxy(t *testing.T) {
+	g := New(0, "test", t.TempDir(), nil, nil)
+	t.Cleanup(g.CloseBrowser)
+	for _, path := range []string{"/api/hoxi/models/pricing", "/api/hoxi/models/free-tiers/", "/api/hoxi/gateways/connectable", "/api/hoxi/models/other"} {
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, localRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d, want local 404", path, rec.Code)
+		}
+	}
+}
+
 func TestRequestSecurityBoundary(t *testing.T) {
 	g := New(0, "test", t.TempDir(), nil, nil)
 	g.SetBrowserUIOrigins("http://127.0.0.1:5089", "http://localhost:5173", "http://127.0.0.1:5173", "http://wails.localhost", "http://localhost:34115", "wails://wails.localhost:34115")

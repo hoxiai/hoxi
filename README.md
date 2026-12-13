@@ -41,7 +41,7 @@
   ```powershell
   irm https://raw.githubusercontent.com/hoxiai/hoxi/main/scripts/install.ps1 | iex
   ```
-- **Mobile Companion (optional)**: Signed open-source **`Hoxi Remote`** Android APK (`ai.hoxi.remote`, zero-account, zero-telemetry) is attached to every [GitHub Release](https://github.com/hoxiai/hoxi/releases).
+- **Mobile control (optional)**: The Hoxi app is distributed separately. The desktop [pairing and encryption protocol](docs/remote-access-e2e-contract.md) remains open for review.
 
 ---
 
@@ -115,18 +115,6 @@ npm --prefix web run lint && npm --prefix web test && npm --prefix web run build
 npm --prefix web run test:convoy
 ```
 
-<details>
-<summary><b>Mobile Companion (`mobile/`, Flutter)</b></summary>
-
-```bash
-cd mobile
-flutter pub get && flutter gen-l10n
-flutter analyze && flutter test
-flutter run
-```
-
-</details>
-
 ---
 
 ## Documentation
@@ -143,7 +131,9 @@ flutter run
 
 ## Open-Core & License
 
-This repository (`hoxiai/hoxi`) is the **Apache-2.0 upstream development repository** for Hoxi's core `Code` desktop/CLI workbench — including the Go Native Agent Engine, multi-CLI handoff, Git worktree isolation, OS sandboxing, single-project scoped QA collaboration portal (`/qa` links, directory access boundaries, approval & retest loop) — plus the open-source **`Hoxi Remote`** mobile controller (`mobile/`).
+This repository is the **Apache-2.0 upstream for the Code desktop and CLI workbench**. It includes native agent integration, multi-CLI handoff, Git worktrees, OS sandboxing, BYOK, the existing single-project QA portal and the desktop security boundary. The optional online model directory is not required for local use.
+
+**Hoxi Remote is archived.** The last [public mobile source at v0.7.16](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) remains available under Apache-2.0. New desktop tags no longer publish Remote APKs. The current app is a separate installation: pair it again, then revoke the old pairing on the desktop.
 
 Building from source produces the complete, zero-proprietary-dependency open-source build. Official signed installers on [GitHub Releases](https://github.com/hoxiai/hoxi/releases) and [hoxi.ai](https://hoxi.ai) additionally bundle optional commercial extensions (such as the `Work` surface and multi-role PM / QA remote collaboration workspace switcher) with notarization.
 

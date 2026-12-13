@@ -9,9 +9,7 @@ import {
   normalizeVersion, maximumMacOS, minimumFromMachO, sidecarPolicy, configureApp, verifyApp,
   validateAppMetadata, validatePublication,
 } from "./release-artifact.mjs";
-import { releasePayload, publishRelease, loadLocalizedReleaseNotes } from "./release-publisher.mjs";
-import { sparkleConfig, validateSparkle, validateSparkleApp, frameworkFiles, verifyUpdateSignature, resolveSparkleEnclosureURL } from "./sparkle.mjs";
-import { hasCdnConfig, resolveCdnConfig, resolveCdnBaseUrl, signedRequest, uploadToCdn, syncDesktopRelease, desktopReleaseFiles } from "./upload-cdn.mjs";
+import { sparkleConfig, validateSparkleApp, frameworkFiles, verifyUpdateSignature } from "./sparkle.mjs";
 import { loadOpenCodeLock, parseOpenCodeVersion, verifyBinaryVersion } from "./opencode-lock.mjs";
 import { verifySQLiteArchive, sqliteAsset } from "./sqlite-tools.mjs";
 
@@ -78,106 +76,12 @@ test("publication requires explicit success; skipped and dry-run cannot become r
   validatePublication({ success: true, mode: "db" });
 });
 
-const payload = releasePayload({ version: "0.2.1", notes: "Release test", sha256: "a".repeat(64), size: 1234 });
-
-test("tracked publisher sends verified artifact metadata, keeps credentials out of URLs and rejects redirects", async () => {
-  const result = await publishRelease(payload, { key: "test-secret", url: "http://127.0.0.1:1234/publish",
-    fetchImpl: async (url, init) => {
-      assert.equal(url.pathname, "/publish");
-      assert.equal(url.search, "");
-      assert.equal(init.headers.Authorization, "Bearer test-secret");
-      assert.equal(init.redirect, "error");
-      const body = JSON.parse(init.body);
-      assert.equal(body.appKey, "hoxi-desktop");
-      assert.equal(body.channel, "stable");
-      assert.equal(body.version, "0.2.1");
-      assert.equal(body.dryRun, undefined);
-      assert.equal(body.locales.en.body, "Release test");
-      assert.equal(body.locales.zh, undefined);
-      const mac = body.assets.find((asset) => asset.platform === "macos" && asset.arch === "arm64");
-      assert.equal(mac.sha256, "a".repeat(64));
-      assert.equal(mac.size, 1234);
-      assert.ok(mac.browser_download_url.endsWith("/v0.2.1/Hoxi-0.2.1-darwin-arm64.dmg"));
-      const macIntel = body.assets.find((asset) => asset.platform === "macos" && asset.arch === "x64");
-      assert.ok(macIntel.browser_download_url.endsWith("/v0.2.1/Hoxi-0.2.1-darwin-amd64.dmg"));
-      assert.equal(macIntel.name, "Hoxi-0.2.1-darwin-amd64.dmg");
-      const win = body.assets.find((asset) => asset.platform === "windows" && asset.arch === "x64");
-      assert.ok(win.browser_download_url.endsWith("/v0.2.1/Hoxi-0.2.1-windows-amd64-setup.exe"));
-      const winArm = body.assets.find((asset) => asset.platform === "windows" && asset.arch === "arm64");
-      assert.ok(winArm.browser_download_url.endsWith("/v0.2.1/Hoxi-0.2.1-windows-arm64-setup.exe"));
-      assert.equal(body.assets.length, 5);
-      return Response.json({ success: true, data: { version: "0.2.1" } });
-    } });
-  assert.equal(result.mode, "api");
-  assert.equal(result.success, true);
-});
-
-test("publisher rejects HTTP errors, non-confirmations and confirmations for a different version", async () => {
-  for (const body of [{}, { success: false }, { success: false, code: 0 },
-    { success: true, dryRun: true }, { success: true, data: { dryRun: true } },
-    { success: true, data: { version: "0.2.0" } }, { success: true, publication: "skipped" }]) {
-    await assert.rejects(publishRelease(payload, { key: "test", fetchImpl: async () => Response.json(body) }));
-  }
-  await assert.rejects(publishRelease(payload, { key: "test",
-    fetchImpl: async () => Response.json({ success: true }, { status: 403 }) }), /HTTP 403/);
-  await assert.rejects(publishRelease(payload, { key: "" }), /HOXI_RELEASE_KEY/);
-  await assert.rejects(publishRelease(payload, { key: "test", url: "http://external.example/publish" }), /HTTPS/);
-  await assert.rejects(publishRelease(payload, { key: "test", url: "https://secret@hoxi.ai/publish" }), /Credentials/);
-  assert.equal((await publishRelease(payload, { key: "test",
-    fetchImpl: async () => Response.json({ code: 0, data: { version: "0.2.1" } }) })).success, true);
-});
-
-// Test shell routing in a disposable project. Native DMG verification is exercised
-// separately against a real packaged app; this fixture isolates orchestration.
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 
-test("opencode.lock pins every platform while release workflows ship lean sidecar-free bundles by default", () => {
+test("opencode.lock pins every platform and installers support sidecar-free bundles", () => {
   const lock = loadOpenCodeLock();
   assert.match(lock.version, /^\d+\.\d+\.\d+$/);
   assert.equal(Object.keys(lock.assets).length, 6);
-
-  const macWorkflowPath = path.join(scripts, "../.github/workflows/release.yml");
-  const hasDesktopWorkflows = fs.existsSync(macWorkflowPath);
-  const crossWorkflow = fs.readFileSync(path.join(scripts, "../.github/workflows/release-cross-platform.yml"), "utf8");
-
-  if (hasDesktopWorkflows) {
-    const macWorkflow = fs.readFileSync(macWorkflowPath, "utf8");
-    assert.match(macWorkflow, /node scripts\/opencode-lock\.mjs verify/);
-    assert.match(macWorkflow, /HOXI_BUNDLE_OPENCODE:\s*"0"/);
-    assert.doesNotMatch(macWorkflow, /opencode-arm64\.zip|opencode-amd64\.zip|opencode-windows-|opencode-linux-/);
-    assert.doesNotMatch(macWorkflow, /vars\.HOXI_OPENCODE_ARCHIVE_(URL|SHA256)/);
-    assert.doesNotMatch(macWorkflow, /releases\/latest\/download/);
-    assert.match(macWorkflow, /HOXI_RELEASE_REPO:\s*\$\{\{ vars\.HOXI_RELEASE_REPO \}\}/);
-    assert.match(macWorkflow, /HOXI_PUBLIC_RELEASE_TOKEN:\?/);
-    // Unified desktop workflow builds macOS, Windows (amd64 + arm64), and Linux before one atomic publish job.
-    assert.match(macWorkflow, /^  preflight:$/m);
-    assert.match(macWorkflow, /^  build-macos:$/m);
-    assert.match(macWorkflow, /^  build-windows:$/m);
-    assert.match(macWorkflow, /^  build-linux:$/m);
-    assert.match(macWorkflow, /^  publish-release:$/m);
-    assert.match(macWorkflow, /needs:\s*\[preflight,\s*build-macos,\s*build-windows,\s*build-linux\]/);
-    assert.match(macWorkflow, /arch: \[amd64, arm64\]/);
-    assert.match(macWorkflow, /wails build -platform windows\/\$\{\{ matrix\.arch \}\} -nsis/);
-    assert.match(macWorkflow, /Hoxi-\$\{RELEASE_VERSION\}-windows-\$\{\{ matrix\.arch \}\}-setup\.exe/);
-    assert.match(macWorkflow, /Hoxi-\$\{RELEASE_VERSION\}-windows-\$\{\{ matrix\.arch \}\}\.zip/);
-    assert.match(macWorkflow, /test ! -f build\/bin\/opencode\.exe/);
-    assert.match(macWorkflow, /test ! -f build\/bin\/sqlite3\.exe/);
-    assert.match(macWorkflow, /pe-arch\.mjs verify \$\{\{ matrix\.arch \}\} build\/bin\/Hoxi\.exe$/m);
-    assert.match(macWorkflow, /7z a "\$ZIP_NAME" Hoxi\.exe$/m);
-    assert.match(macWorkflow, /tar -czf "\$TAR_NAME" Hoxi hoxi\.desktop hoxi\.png/);
-    assert.match(macWorkflow, /Hoxi-\$\{\{ env\.RELEASE_VERSION \}\}-linux-amd64\.tar\.gz\.sha256/);
-    assert.equal((macWorkflow.match(/uses:\s*softprops\/action-gh-release@v2/g) || []).length, 1,
-      "Desktop release workflow must upload all platform assets in one atomic publish-release step");
-    assert.equal((macWorkflow.match(/repository:\s*\$\{\{ env\.RELEASE_TARGET_REPO \}\}/g) || []).length, 1);
-  }
-  // Cross-platform workflow stays scoped strictly to Hoxi Remote Android APK so desktop jobs never collide with OSS mirror tags.
-  assert.doesNotMatch(crossWorkflow, /^\s+build-(windows|linux):/m);
-  assert.doesNotMatch(crossWorkflow, /HOXI_WORK_TOKEN|HOXI_RELEASE_REPO|HOXI_PUBLIC_RELEASE_TOKEN/);
-  assert.match(crossWorkflow, /build-mobile-android:/);
-  assert.match(crossWorkflow, /applicationId = "ai\.hoxi\.remote"/);
-  assert.match(crossWorkflow, /Hoxi-Remote-\$\{\{ env\.RELEASE_VERSION \}\}-android\.apk/);
-  assert.match(crossWorkflow, /Hoxi-Remote-\$\{\{ env\.RELEASE_VERSION \}\}-android\.apk\.sha256/);
-  assert.match(crossWorkflow, /rm -f mobile\/android\/hoxi-release\.jks/);
 
   const nsisProject = fs.readFileSync(path.join(scripts, "../build/windows/installer/project.nsi"), "utf8");
   assert.match(nsisProject, /!define WAILS_INSTALL_SCOPE "user"/);
@@ -242,133 +146,6 @@ test("verifyBinaryVersion accepts only the pinned OpenCode version and rejects d
   const brokenBin = path.join(dir, "opencode-broken");
   fs.writeFileSync(brokenBin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   assert.throws(() => verifyBinaryVersion(brokenBin), /failed to execute/);
-});
-
-test("tag workflow gates publication on tests, versioned artifacts and notarization", (t) => {
-  const workflowPath = path.join(scripts, "../.github/workflows/release.yml");
-  if (!fs.existsSync(workflowPath)) {
-    t.skip("Desktop macOS release workflow is maintained outside the OSS export");
-    return;
-  }
-  const workflow = fs.readFileSync(workflowPath, "utf8");
-  const required = [
-    'version "$RELEASE_TAG"',
-    'MACOS_CERTIFICATE:?MACOS_CERTIFICATE is required',
-    'APPLE_API_ISSUER:?APPLE_API_ISSUER is required',
-    "npm --prefix web run lint",
-    "npm --prefix web test",
-    "node --test scripts/release.test.mjs internal/opencode/browser_plugin_test.mjs",
-    "npm --prefix web run build",
-    "go vet ./...",
-    "go test -race -count=1 ./...",
-    "go build -tags desktop ./...",
-    "- name: Import Apple Developer Certificate",
-    "security list-keychains -d user -s",
-    "- name: Setup Apple Notarization Profile",
-    '--issuer "$APPLE_API_ISSUER"',
-    "- name: Install Rosetta for Intel artifact verification",
-    '--version "$RELEASE_VERSION" --notarize --notary-profile "hoxi-notary"',
-    'verify-dmg "$DMG" "$RELEASE_VERSION"',
-    'verify-distribution "$DMG"',
-    "shasum -a 256",
-    "if: always()",
-    'security delete-keychain "$KEYCHAIN_PATH"',
-    'rm -f "${APPLE_API_KEY_PATH:-}"',
-    "needs: [preflight, build-macos, build-windows, build-linux]",
-    "- name: Resolve release notes",
-    'docs/release-notes/v${RELEASE_VERSION}.md',
-    "awk '{sub(/\\r$/, \"\"); print}'",
-    "sha256sum -c",
-    "- name: Mirror release artifacts to CDN",
-    "uses: softprops/action-gh-release@v2",
-    "body: ${{ env.RELEASE_NOTES }}",
-    "build/bin/Hoxi-${{ env.RELEASE_VERSION }}-darwin-arm64.dmg",
-    "build/bin/Hoxi-${{ env.RELEASE_VERSION }}-darwin-amd64.dmg",
-    "build/bin/Hoxi-${{ env.RELEASE_VERSION }}-windows-amd64-setup.exe",
-    "build/bin/Hoxi-${{ env.RELEASE_VERSION }}-windows-arm64-setup.exe",
-    "build/bin/Hoxi-${{ env.RELEASE_VERSION }}-linux-amd64.tar.gz",
-    "fail_on_unmatched_files: true",
-  ];
-  let position = -1;
-  for (const gate of required) {
-    const next = workflow.indexOf(gate, position + 1);
-    assert.ok(next > position, `Missing or out-of-order release gate: ${gate}`);
-    position = next;
-  }
-  assert.doesNotMatch(workflow, /Optional|CAN_NOTARIZE|\|\| true|build\/bin\/\*\.dmg|generate_release_notes/);
-  assert.equal((workflow.match(/^\s+if:/gm) || []).length, 1, "Only cleanup may be conditional");
-  for (const secret of ["MACOS_CERTIFICATE", "MACOS_CERTIFICATE_PWD", "APPLE_API_KEY",
-    "APPLE_API_KEY_ID", "APPLE_API_ISSUER"]) {
-    assert.ok(workflow.includes(`\${${secret}:?`), `Missing required credential: ${secret}`);
-  }
-  for (const block of workflow.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm)) {
-    const shell = block[1].replace(/^          /gm, "");
-    const result = spawnSync("bash", ["-n"], { input: shell, encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-  }
-});
-
-function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-release-test-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(root, "scripts"));
-  fs.mkdirSync(path.join(root, "bin"));
-  fs.mkdirSync(path.join(root, "build/bin"), { recursive: true });
-  fs.copyFileSync(path.join(scripts, "ai-release.sh"), path.join(root, "scripts/ai-release.sh"));
-  fs.copyFileSync(path.join(scripts, "release-artifact.mjs"), path.join(root, "scripts/policy.mjs"));
-  fs.copyFileSync(path.join(scripts, "sparkle.mjs"), path.join(root, "scripts/sparkle.mjs"));
-  fs.copyFileSync(path.join(scripts, "upload-cdn.mjs"), path.join(root, "scripts/upload-cdn.mjs"));
-  fs.copyFileSync(path.join(scripts, "opencode-lock.mjs"), path.join(root, "scripts/opencode-lock.mjs"));
-  fs.writeFileSync(path.join(root, "scripts/release-artifact.mjs"), `
-import fs from 'node:fs';
-import crypto from 'node:crypto';
-import {normalizeVersion, validatePublication} from './policy.mjs';
-export {normalizeVersion};
-const [command, file, version] = process.argv.slice(2);
-try {
-  if (command === 'version') console.log(normalizeVersion(file));
-  else if (command === 'verify-dmg') {
-    const bytes=fs.readFileSync(file);const data=JSON.parse(bytes);
-    if (data.version !== version) throw new Error('version mismatch');
-    console.log(JSON.stringify({version,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),size:bytes.length}));
-  } else if (command === 'verify-distribution') {
-    if (process.env.TEST_ADHOC) throw new Error('Developer ID required');
-  } else if (command === 'verify-publication') console.log(JSON.stringify(validatePublication(JSON.parse(fs.readFileSync(0,'utf8')))));
-  else throw new Error('Unexpected command');
-} catch(error) {console.error(error.message);process.exitCode=1;}
-`);
-  for (const tool of ["npm", "go", "git"]) {
-    fs.writeFileSync(path.join(root, "bin", tool), `#!/bin/sh\nprintf '%s\\n' '${tool}' >> "$TEST_CALLS"\nexit 0\n`, { mode: 0o755 });
-  }
-  fs.writeFileSync(path.join(root, "build-desktop.sh"), `#!/bin/bash
-printf '%s\\n' "$*" >> "$TEST_CALLS"
-while [[ $# -gt 0 ]]; do if [[ "$1" == --version ]]; then version="$2"; shift; fi; shift; done
-printf '{"version":"%s"}' "$version" > build/bin/Hoxi.dmg
-`, { mode: 0o755 });
-  const publisher = path.join(root, "scripts/release-publisher.mjs");
-  fs.writeFileSync(publisher, `import fs from 'node:fs';fs.appendFileSync(process.env.TEST_CALLS,'publisher\\n');console.log(process.env.TEST_PUBLISH_RESULT || '{"success":true,"mode":"api"}');`);
-  const calls = path.join(root, "calls");
-  const env = { ...process.env, PATH: path.join(root, "bin") + path.delimiter + process.env.PATH,
-    HOXI_RELEASE_KEY: "fixture-key", HOXI_RELEASE_API_URL: "", TEST_CALLS: calls };
-  delete env.DATABASE_URL;
-  for (const key of Object.keys(env)) if (key.startsWith("HOXI_SPARKLE_")) delete env[key];
-  return {
-    root, env, publisher,
-    calls: () => fs.existsSync(calls) ? fs.readFileSync(calls, "utf8") : "",
-    dmg: (version, name = "Hoxi.dmg") => fs.writeFileSync(path.join(root, "build/bin", name), JSON.stringify({ version })),
-    run: (args, overrides = {}) => spawnSync("bash", ["scripts/ai-release.sh", ...args],
-      { cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 30_000 }),
-  };
-}
-
-test("invalid versions and missing publisher/credentials stop before building or tagging", (t) => {
-  const f = fixture(t);
-  assert.notEqual(f.run(["0.2.0garbage", "--tag"]).status, 0);
-  assert.notEqual(f.run(["--version"]).status, 0);
-  assert.notEqual(f.run(["0.2.1"], { HOXI_RELEASE_KEY: "" }).status, 0);
-  fs.unlinkSync(f.publisher);
-  assert.notEqual(f.run(["0.2.1", "--tag"]).status, 0);
-  assert.equal(f.calls(), "");
 });
 
 const sparkle = {
@@ -451,32 +228,6 @@ test("Sparkle is opt-in, rejects partial config and only accepts explicit offici
   assert.throws(() => sparkleConfig({ ...env, HOXI_SPARKLE_PUBLIC_KEY: "bad" }), /32 bytes/);
 });
 
-test("Sparkle payload validates signature/key lengths, version, URL and byte length", () => {
-  const data = releasePayload({ version: "0.2.1", notes: "test", size: 1234, sha256: "a".repeat(64), sparkle });
-  assert.deepEqual(data.metaData.sparkle, sparkle);
-  const mac = data.assets.find((asset) => asset.platform === "macos" && asset.arch === "arm64");
-  assert.equal(mac.browser_download_url, sparkle.url);
-  assert.equal(mac.edSignature, sparkle.edSignature);
-  for (const patch of [{ edSignature: "bad" }, { publicKey: "bad" }, { version: "0.2.2" },
-    { length: 1235 }, { url: "https://hoxi.ai/app.dmg" }, { feedURL: "http://hoxi.ai/feed" }]) {
-    assert.throws(() => validateSparkle({ ...sparkle, ...patch }, "0.2.1", 1234));
-  }
-});
-
-test("website must explicitly accept exact Sparkle metadata, not merely generic release success", async () => {
-  const data = releasePayload({ version: "0.2.1", size: 1234, sha256: "a".repeat(64), sparkle });
-  const macAsset = { platform: "macos", arch: "arm64", package: "desktop", edSignature: sparkle.edSignature, size: sparkle.length };
-  for (const confirmation of [{ version: "0.2.1" },
-    { version: "0.2.1", assets: [{ ...macAsset, edSignature: undefined }] },
-    { version: "0.2.1", assets: [{ ...macAsset, edSignature: Buffer.alloc(64, 9).toString("base64") }] },
-    { version: "0.2.1", assets: [{ ...macAsset, size: 5 }] }]) {
-    await assert.rejects(publishRelease(data, { key: "test", fetchImpl: async () =>
-      Response.json({ success: true, data: confirmation }) }));
-  }
-  assert.equal((await publishRelease(data, { key: "test", fetchImpl: async () =>
-    Response.json({ success: true, data: { version: "0.2.1", assets: [macAsset] } }) })).success, true);
-});
-
 test("Sparkle framework validation requires executable and helpers, and follows distribution symlinks", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-sparkle-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -500,81 +251,10 @@ test("signature is checked against the configured public key and exact final DMG
   assert.throws(() => verifyUpdateSignature(Buffer.from("modified"), metadata), /does not match/);
 });
 
-test("Sparkle workflow signs only the final stapled DMG and uploads before website publication", () => {
-  const workflowPath = path.join(scripts, "../.github/workflows/release.yml");
-  if (fs.existsSync(workflowPath)) {
-    const workflow = fs.readFileSync(workflowPath, "utf8");
-    const gates = ['verify-distribution "$DMG"', 'sign-update "$DMG"', "uses: softprops/action-gh-release@v2",
-      "- name: Publish website metadata after asset upload", "node scripts/release-publisher.mjs"];
-    let position = -1;
-    for (const gate of gates) { const next = workflow.indexOf(gate, position + 1); assert.ok(next > position); position = next; }
-    assert.match(workflow, /shasum -a 256 -c -/);
-    assert.match(workflow, /HOXI_SPARKLE_PUBLIC_KEY:\s*\$\{\{ secrets\./);
-  }
+test("desktop builds configure Sparkle before signing and never run remote installers", () => {
   const build = fs.readFileSync(path.join(scripts, "../build-desktop.sh"), "utf8");
   assert.ok(build.indexOf('sparkle.mjs configure') < build.indexOf('sparkle.mjs sign-framework'));
   assert.doesNotMatch(build, /opencode.ai\/install/);
-});
-
-test("dry runs and build-only candidates work without a publisher and never publish or tag", (t) => {
-  const f = fixture(t);
-  fs.unlinkSync(f.publisher);
-  f.dmg("0.2.1");
-  for (const mode of ["--dry-run", "--build-only"]) {
-    const result = f.run(["0.2.1", "--skip-build", mode, "--json"], { HOXI_RELEASE_KEY: "" });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).publication, mode === "--dry-run" ? "dry-run" : "not-requested");
-  }
-  assert.equal(f.calls().includes("publisher"), false);
-  assert.equal(f.calls().includes("git"), false);
-});
-
-test("a mismatched DMG cannot be renamed into a release", (t) => {
-  const f = fixture(t);
-  f.dmg("0.2.0");
-  const result = f.run(["0.2.1", "--skip-build", "--dry-run"]);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /version mismatch/);
-  assert.equal(fs.existsSync(path.join(f.root, "build/bin/Hoxi-0.2.1-darwin-arm64.dmg")), false);
-});
-
-test("named candidates take precedence over an unrelated generic DMG", (t) => {
-  const f = fixture(t);
-  f.dmg("0.2.0");
-  f.dmg("0.2.1", "Hoxi-0.2.1-darwin-arm64.dmg");
-  assert.equal(f.run(["0.2.1", "--skip-build", "--dry-run"]).status, 0);
-});
-
-test("fresh production builds receive version and notarization flags, and must publish before tagging", (t) => {
-  const f = fixture(t);
-  const result = f.run(["0.2.1", "--json"]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).success, true);
-  assert.match(f.calls(), /--version 0\.2\.1/);
-  assert.match(f.calls(), /--notarize/);
-  assert.match(f.calls(), /--no-install/);
-  assert.match(f.calls(), /publisher/);
-});
-
-test("skipped publisher results and local signatures fail without creating a tag", (t) => {
-  const f = fixture(t);
-  f.dmg("0.2.1");
-  assert.notEqual(f.run(["0.2.1", "--skip-build", "--tag"],
-    { TEST_PUBLISH_RESULT: '{"publication":"skipped"}' }).status, 0);
-  assert.equal(f.calls().includes("git"), false);
-  const before = f.calls();
-  assert.notEqual(f.run(["0.2.1", "--skip-build"], { TEST_ADHOC: "1" }).status, 0);
-  assert.equal(f.calls().slice(before.length).includes("publisher"), false);
-});
-
-test("ai-release.sh resolves docs/release-notes/v<version>.md when notes argument is omitted", (t) => {
-  const f = fixture(t);
-  f.dmg("0.2.1");
-  fs.mkdirSync(path.join(f.root, "docs/release-notes"), { recursive: true });
-  fs.writeFileSync(path.join(f.root, "docs/release-notes/v0.2.1.md"), "Hoxi Desktop v0.2.1\n\n- Audited note\n");
-  const result = f.run(["0.2.1", "--skip-build", "--dry-run", "--json"], { HOXI_RELEASE_KEY: "" });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(JSON.parse(result.stdout).notes, /Audited note/);
 });
 
 test("release version metadata, release notes and root CHANGELOG stay synchronized", () => {
@@ -795,43 +475,6 @@ test("configureApp and verifyApp validate lean pure-Go bundles and opt-in OpenCo
   );
 });
 
-test("export-opensource.sh preserves tracked .hoxi/skills while excluding runtime secrets and .agents", () => {
-  const repoRoot = path.join(scripts, "..");
-  const exportScript = fs.readFileSync(path.join(repoRoot, "scripts/export-opensource.sh"), "utf8");
-  const start = exportScript.indexOf("rsync -a --delete");
-  const end = exportScript.indexOf('\npython3 "${PROJECT_ROOT}/client/scripts/export_mobile_oss.py"', start);
-  assert.ok(start > 0 && end > start, "Expected rsync block in scripts/export-opensource.sh");
-  const rsyncCmd = exportScript.slice(start, end);
-
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-oss-export-"));
-  try {
-    const src = path.join(tmp, "src");
-    const dst = path.join(tmp, "dst");
-    fs.mkdirSync(path.join(src, ".hoxi/skills/tools"), { recursive: true });
-    fs.mkdirSync(path.join(src, ".hoxi/memory"), { recursive: true });
-    fs.mkdirSync(path.join(src, ".agents/skills/private"), { recursive: true });
-    fs.mkdirSync(path.join(src, "internal/app"), { recursive: true });
-    fs.mkdirSync(dst, { recursive: true });
-    fs.writeFileSync(path.join(src, ".hoxi/skills/tools/SKILL.md"), "# Tools\n");
-    fs.writeFileSync(path.join(src, ".hoxi/models.json"), '{"secret":"k"}\n');
-    fs.writeFileSync(path.join(src, ".hoxi/memory/notes.md"), "private\n");
-    fs.writeFileSync(path.join(src, ".agents/skills/private/SKILL.md"), "private\n");
-    fs.writeFileSync(path.join(src, "internal/app/work_bridge.go"), "package app\n");
-    fs.writeFileSync(path.join(src, ".env.local"), "KEY=1\n");
-
-    const run = spawnSync("bash", ["-c", `set -euo pipefail\nPROJECT_ROOT="$1"\nTARGET_ABS="$2"\n${rsyncCmd}`, "bash", src, dst], { encoding: "utf8" });
-    assert.equal(run.status, 0, run.stderr);
-    assert.equal(fs.existsSync(path.join(dst, ".hoxi/skills/tools/SKILL.md")), true);
-    assert.equal(fs.existsSync(path.join(dst, ".hoxi/models.json")), false);
-    assert.equal(fs.existsSync(path.join(dst, ".hoxi/memory")), false);
-    assert.equal(fs.existsSync(path.join(dst, ".agents")), false);
-    assert.equal(fs.existsSync(path.join(dst, "internal/app/work_bridge.go")), false);
-    assert.equal(fs.existsSync(path.join(dst, ".env.local")), false);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
 test("Windows build script and Vite config support Work surface staging and Windows paths", () => {
   const repoRoot = path.join(scripts, "..");
   const winBuild = fs.readFileSync(path.join(repoRoot, "scripts/build-windows.ps1"), "utf8");
@@ -854,7 +497,7 @@ test("Windows build script and Vite config support Work surface staging and Wind
   assert.match(viteCfg, /process\.platform === "win32"/);
 });
 
-test("stage-host.sh writes Windows-compatible portable go.work paths and commercial release workflows gate Work", (t) => {
+test("stage-host.sh writes Windows-compatible portable go.work paths", (t) => {
   const repoRoot = path.join(scripts, "..");
   const stageHostPath = path.join(repoRoot, "work/go/stage-host.sh");
   if (!fs.existsSync(stageHostPath)) {
@@ -866,97 +509,6 @@ test("stage-host.sh writes Windows-compatible portable go.work paths and commerc
   assert.match(stageHostSrc, /to_go_work_dir\(\)/);
   assert.match(stageHostSrc, /cygpath -m/);
   assert.match(stageHostSrc, /pwd -W/);
-
-  const crossWorkflow = fs.readFileSync(path.join(repoRoot, ".github/workflows/release-cross-platform.yml"), "utf8");
-  assert.doesNotMatch(crossWorkflow, /default:\s*"v0\.2\.1"/);
-  assert.match(crossWorkflow, /group:.*\bgithub\.ref_name\b/);
-  assert.doesNotMatch(crossWorkflow, /group:.*\bgithub\.ref\b(?!_name)/);
-  assert.match(crossWorkflow, /ANDROID_KEYSTORE_BASE64:\?/);
-  assert.match(crossWorkflow, /tag_name: \$\{\{ env\.RELEASE_TAG_NAME \}\}/);
-  for (const block of crossWorkflow.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm)) {
-    const shell = block[1].replace(/^          /gm, "");
-    const check = spawnSync("bash", ["-n"], { input: shell, encoding: "utf8" });
-    assert.equal(check.status, 0, check.stderr);
-  }
-
-  const desktopWorkflowPath = path.join(repoRoot, ".github/workflows/release.yml");
-  if (fs.existsSync(desktopWorkflowPath)) {
-    const desktopWorkflow = fs.readFileSync(desktopWorkflowPath, "utf8");
-    assert.match(desktopWorkflow, /group:.*\bgithub\.ref_name\b/);
-    assert.doesNotMatch(desktopWorkflow, /group:.*\bgithub\.ref\b(?!_name)/);
-    assert.match(desktopWorkflow, /HOXI_WORK_TOKEN:\?[^\n]*desktop releases/);
-    assert.match(desktopWorkflow, /HOXI_WORK_TOKEN cannot access/);
-    assert.match(desktopWorkflow, /HOXI_WORK_TOKEN:\?[^\n]*macOS releases/);
-    assert.match(desktopWorkflow, /HOXI_WORK_TOKEN:\?[^\n]*Windows releases/);
-    assert.match(desktopWorkflow, /HOXI_WORK_TOKEN:\?[^\n]*Linux releases/);
-    assert.match(desktopWorkflow, /persist-credentials: false/);
-    assert.match(desktopWorkflow, /git -C "\$\{RUNNER_TEMP:-\/tmp\}" -c "http\.https:\/\/github\.com\/\.extraheader=" -c "http\.https:\/\/github\.com\/\.extraheader=\$\{WORK_AUTH\}" ls-remote "\$WORK_REPO_URL"/);
-    assert.match(desktopWorkflow, /ls-remote "\$WORK_REPO_URL"/);
-    assert.match(desktopWorkflow, /fetch --depth 1 origin "\$WORK_SHA"/);
-    assert.doesNotMatch(desktopWorkflow, /clone --depth 1 https:\/\/github\.com\/hoxiai\/hoxi-ext\.git \.\.\/hoxi-ext/);
-    assert.doesNotMatch(desktopWorkflow, /default:\s*"v0\.2\.1"/);
-    assert.match(desktopWorkflow, /cygpath -m "\$WORK_DIR"/);
-    assert.match(desktopWorkflow, /GOWORK="\$GO_WORK_FILE" go vet \.\/\.\.\./);
-    assert.match(desktopWorkflow, /grep -q "modeExecuteLabel" web\/dist\/assets\/\*\.js/);
-    assert.match(desktopWorkflow, /go version -m "build\/bin\/Hoxi\.app\/Contents\/MacOS\/Hoxi" \| grep -Fq "\$BRIDGE_PKG"/);
-    assert.match(desktopWorkflow, /go version -m build\/bin\/Hoxi\.exe \| grep -Fq "\$BRIDGE_PKG"/);
-    assert.match(desktopWorkflow, /go version -m build\/bin\/Hoxi \| grep -Fq "\$BRIDGE_PKG"/);
-    assert.match(desktopWorkflow, /git\/ref\/tags\/\$\{encodeURIComponent\(tag\)\}/);
-    assert.match(desktopWorkflow, /res\.status === 401 \|\| res\.status === 403/);
-    assert.match(desktopWorkflow, /res\.status !== 404 \|\| Date\.now\(\) >= deadline/);
-    assert.doesNotMatch(desktopWorkflow, /if \[\[ -f "internal\/app\/work_bridge\.go" \]\]/);
-    assert.match(desktopWorkflow, /ref: \$\{\{ needs\.preflight\.outputs\.release_tag \}\}/);
-    assert.match(desktopWorkflow, /repository: \$\{\{ env\.RELEASE_TARGET_REPO \}\}/);
-    assert.match(desktopWorkflow, /tag_name: \$\{\{ env\.RELEASE_TAG_NAME \}\}/);
-  }
-
-  const workCIPath = path.join(repoRoot, ".github/workflows/ci-work-integration.yml");
-  if (fs.existsSync(workCIPath)) {
-    const workCI = fs.readFileSync(workCIPath, "utf8");
-    assert.match(workCI, /clone --depth 1 https:\/\/github\.com\/hoxiai\/hoxi-ext\.git work/);
-    assert.match(workCI, /npm --prefix web run lint/);
-    assert.match(workCI, /npm --prefix web run build/);
-    assert.match(workCI, /grep -q "modeExecuteLabel" web\/dist\/assets\/\*\.js/);
-    assert.match(workCI, /go run \.\/tools\/contractcheck/);
-    for (const block of workCI.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm)) {
-      const shell = block[1].replace(/^          /gm, "");
-      const check = spawnSync("bash", ["-n"], { input: shell, encoding: "utf8" });
-      assert.equal(check.status, 0, check.stderr);
-    }
-  }
-
-  // Release notes delimiter framing must survive files lacking a trailing newline or using CRLF.
-  const notesTmp = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-release-notes-eof-"));
-  t.after(() => fs.rmSync(notesTmp, { recursive: true, force: true }));
-  const noEofNotes = path.join(notesTmp, "notes.md");
-  fs.writeFileSync(noEofNotes, "Line 1\r\nLine 2 without newline");
-  const awkCheck = spawnSync("bash", ["-c", 'awk \'{sub(/\\r$/, ""); print}\' "$1" && printf "DELIM\\n"', "bash", noEofNotes], { encoding: "utf8" });
-  assert.equal(awkCheck.status, 0, awkCheck.stderr);
-  assert.equal(awkCheck.stdout, "Line 1\nLine 2 without newline\nDELIM\n");
-
-  const verifyOssPath = path.join(repoRoot, "client/scripts/verify_oss_root.py");
-  if (fs.existsSync(verifyOssPath)) {
-    const ossStage = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-oss-workflows-"));
-    t.after(() => fs.rmSync(ossStage, { recursive: true, force: true }));
-    fs.mkdirSync(path.join(ossStage, ".github/workflows"), { recursive: true });
-    fs.writeFileSync(path.join(ossStage, ".github/workflows/release.yml"), "name: Release Desktop\n");
-    fs.writeFileSync(path.join(ossStage, ".github/workflows/ci-work-integration.yml"), "name: CI Work Integration\n");
-    fs.copyFileSync(path.join(repoRoot, ".github/workflows/release-cross-platform.yml"), path.join(ossStage, ".github/workflows/release-cross-platform.yml"));
-    const pyRun = spawnSync("python3", [verifyOssPath, ossStage], { encoding: "utf8" });
-    assert.equal(pyRun.status, 0, pyRun.stderr || pyRun.stdout);
-    assert.equal(fs.existsSync(path.join(ossStage, ".github/workflows/release.yml")), false, "OSS export must remove release.yml so public mirror cannot overwrite official desktop builds");
-    assert.equal(fs.existsSync(path.join(ossStage, ".github/workflows/ci-work-integration.yml")), false, "OSS export must remove ci-work-integration.yml");
-    const ossCross = fs.readFileSync(path.join(ossStage, ".github/workflows/release-cross-platform.yml"), "utf8");
-    assert.match(ossCross, /^name: Release Hoxi Remote \(Android\)$/m);
-    assert.match(ossCross, /^  build-mobile-android:$/m);
-    assert.doesNotMatch(ossCross, /^  build-(windows|linux):$/m);
-    assert.doesNotMatch(ossCross, /HOXI_WORK_TOKEN|HOXI_RELEASE_REPO|HOXI_PUBLIC_RELEASE_TOKEN/);
-    for (const block of ossCross.matchAll(/^        run: \|\n((?:          .*\n|\n)+)/gm)) {
-      const shell = block[1].replace(/^          /gm, "");
-      const check = spawnSync("bash", ["-n"], { input: shell, encoding: "utf8" });
-      assert.equal(check.status, 0, check.stderr);
-    }
-  }
 
   const modMatch = stageHostSrc.match(/WORK_MODULES=\(([^)]+)\)/);
   assert.ok(modMatch, "Expected WORK_MODULES declaration in stage-host.sh");
@@ -1005,144 +557,6 @@ test("stage-host.sh writes Windows-compatible portable go.work paths and commerc
   }
   assert.match(siblingGoWork, /replace github\.com\/hoxiai\/hoxi v0\.0\.0 => \./);
   assert.doesNotMatch(siblingGoWork, /"\/[a-z]\//i);
-});
-
-test("CDN mirror config fails closed on partial env, signs SigV4, skips identical digests, and publishes CDN + GitHub mirrors", async (t) => {
-  assert.equal(hasCdnConfig({}), false);
-  assert.throws(() => hasCdnConfig({ HOXI_CDN_PUBLIC_URL: "https://cdn.hoxi.dev" }), /Incomplete CDN/);
-  assert.throws(() => resolveCdnConfig({
-    HOXI_CDN_ENDPOINT: "http://insecure.r2.local",
-    HOXI_CDN_BUCKET: "hoxi",
-    HOXI_CDN_ACCESS_KEY_ID: "ak",
-    HOXI_CDN_SECRET_ACCESS_KEY: "sk",
-    HOXI_CDN_PUBLIC_URL: "https://cdn.hoxi.dev",
-  }), /HTTPS/);
-
-  const env = {
-    HOXI_CDN_ENDPOINT: "https://acc.r2.cloudflarestorage.com",
-    HOXI_CDN_BUCKET: "hoxi",
-    HOXI_CDN_ACCESS_KEY_ID: "token-id",
-    HOXI_CDN_TOKEN: "cfut_secret_token",
-    HOXI_CDN_PUBLIC_URL: "https://cdn.hoxi.dev/",
-  };
-  assert.equal(hasCdnConfig(env), true);
-  assert.equal(resolveCdnBaseUrl(env), "https://cdn.hoxi.dev/hoxi-desktop");
-  assert.equal(
-    resolveSparkleEnclosureURL("0.7.3", env),
-    "https://cdn.hoxi.dev/hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg"
-  );
-  assert.equal(
-    resolveSparkleEnclosureURL("0.7.3", {}),
-    "https://github.com/hoxiai/hoxi/releases/download/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg"
-  );
-
-  const cfg = resolveCdnConfig(env);
-  const req = signedRequest({
-    method: "PUT",
-    ...cfg,
-    key: "hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg",
-    body: Buffer.from("payload"),
-    headers: { "x-amz-meta-sha256": "a".repeat(64) },
-  });
-  assert.match(req.init.headers.authorization, /^AWS4-HMAC-SHA256 Credential=token-id\/\d{8}\/auto\/s3\/aws4_request/);
-  assert.match(req.init.headers.authorization, /x-amz-meta-sha256/);
-  assert.equal(req.url, "https://acc.r2.cloudflarestorage.com/hoxi/hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg");
-
-  // Virtual-hosted-style S3 endpoints (e.g. OSS/COS) auto-detect bucket host prefix without duplicating /bucket/.
-  const vhCfg = resolveCdnConfig({
-    ...env,
-    HOXI_CDN_ENDPOINT: "https://hoxi-dl.oss-cn-hangzhou.aliyuncs.com",
-    HOXI_CDN_BUCKET: "hoxi-dl",
-    HOXI_CDN_REGION: "oss-cn-hangzhou",
-  });
-  assert.equal(vhCfg.addressingStyle, "virtual");
-  const vhReq = signedRequest({
-    method: "PUT",
-    ...vhCfg,
-    key: "hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg",
-    body: Buffer.from("payload"),
-  });
-  assert.equal(vhReq.url, "https://hoxi-dl.oss-cn-hangzhou.aliyuncs.com/hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg");
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-cdn-sync-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const files = desktopReleaseFiles("0.7.3");
-  assert.equal(files.length, 16);
-  for (const item of files) {
-    fs.writeFileSync(path.join(dir, item.name), `content:${item.name}`);
-  }
-
-  const stored = new Map();
-  const mockFetch = async (url, init) => {
-    if (init.method === "HEAD") {
-      const hit = stored.get(url);
-      if (!hit) return new Response(null, { status: 404 });
-      return new Response(null, {
-        status: 200,
-        headers: { "x-amz-meta-sha256": hit.sha256, "content-length": String(hit.bytes.length) },
-      });
-    }
-    if (init.method === "PUT") {
-      const bytes = Buffer.from(init.body);
-      stored.set(url, { bytes, sha256: init.headers["x-amz-meta-sha256"] });
-      return new Response(null, { status: 200 });
-    }
-    return new Response(null, { status: 405 });
-  };
-
-  const first = await syncDesktopRelease({ version: "0.7.3", dir, config: cfg, fetchImpl: mockFetch });
-  assert.equal(first.uploaded, 16);
-  assert.equal(first.skipped, 0);
-  assert.equal(first.cdnBaseUrl, "https://cdn.hoxi.dev/hoxi-desktop");
-
-  // Re-running with identical bytes skips all 16 uploads without overwriting.
-  const second = await syncDesktopRelease({ version: "0.7.3", dir, config: cfg, fetchImpl: mockFetch });
-  assert.equal(second.uploaded, 0);
-  assert.equal(second.skipped, 16);
-
-  // Tampered overwrite attempt must fail closed.
-  fs.writeFileSync(path.join(dir, "checksums.txt"), "mutated-bytes");
-  await assert.rejects(
-    uploadToCdn({
-      config: cfg,
-      file: path.join(dir, "checksums.txt"),
-      key: "hoxi-desktop/v0.7.3/checksums.txt",
-      fetchImpl: async (url, init) => {
-        if (init.method === "HEAD") return new Response(null, { status: 200, headers: { "x-amz-meta-sha256": "0".repeat(64) } });
-        if (init.method === "GET") return new Response(stored.get(url).bytes, { status: 200 });
-        return new Response(null, { status: 500 });
-      },
-    }),
-    /different bytes/
-  );
-
-  // Sparkle and releasePayload accept cdn.hoxi.dev while preserving GitHub mirror metadata.
-  const cdnSparkle = {
-    ...sparkle,
-    version: "0.7.3",
-    url: "https://cdn.hoxi.dev/hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg",
-  };
-  const cdnPayload = releasePayload({
-    version: "0.7.3",
-    notes: "CDN release",
-    sha256: "a".repeat(64),
-    size: 1234,
-    sparkle: cdnSparkle,
-    cdnBaseUrl: "https://cdn.hoxi.dev/hoxi-desktop",
-    assetsMeta: {
-      "Hoxi-0.7.3-darwin-amd64.dmg": { sha256: "b".repeat(64), size: 2345 },
-      "Hoxi-0.7.3-windows-amd64-setup.exe": { sha256: "c".repeat(64), size: 3456 },
-    },
-  });
-  const macArm = cdnPayload.assets.find((a) => a.platform === "macos" && a.arch === "arm64");
-  const macIntel = cdnPayload.assets.find((a) => a.platform === "macos" && a.arch === "x64");
-  assert.equal(macArm.browser_download_url, "https://cdn.hoxi.dev/hoxi-desktop/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg");
-  assert.equal(macArm.mirrors.cdn, macArm.browser_download_url);
-  assert.equal(macArm.mirrors.global, "https://github.com/hoxiai/hoxi/releases/download/v0.7.3/Hoxi-0.7.3-darwin-arm64.dmg");
-  assert.equal(macIntel.sha256, "b".repeat(64));
-  assert.equal(macIntel.size, 2345);
-  assert.equal(cdnPayload.metaData.mirrors["windows-x64-zip"].cdn, "https://cdn.hoxi.dev/hoxi-desktop/v0.7.3/Hoxi-0.7.3-windows-amd64.zip");
-  assert.equal(cdnPayload.metaData.mirrors["windows-x64-zip"].global, "https://github.com/hoxiai/hoxi/releases/download/v0.7.3/Hoxi-0.7.3-windows-amd64.zip");
 });
 
 test("package-dmg.sh sizes HFS+ DMG explicitly with headroom to avoid hdiutil ENOSPC", () => {
@@ -1278,6 +692,12 @@ test("check-oss-hygiene.py passes on tracked host files and rejects secrets, pri
   fs.writeFileSync(path.join(fixtureDir, "internal/app/work_bridge.go"), "package app\n");
   fs.writeFileSync(path.join(fixtureDir, ".ai/STATE.md"), "# state\n");
   fs.writeFileSync(path.join(fixtureDir, ".github/workflows/release.yml"), "name: Release\n");
+  const prohibited = ["mobile/pubspec.yaml", ".maintainer/README.md", "tools/agenteval/main.go",
+    "tools/tokenaudit/main.go", "scripts/upload-cdn.mjs", ".github/workflows/release-cross-platform.yml"];
+  for (const rel of prohibited) {
+    fs.mkdirSync(path.dirname(path.join(fixtureDir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(fixtureDir, rel), "");
+  }
   fs.writeFileSync(path.join(fixtureDir, "notes.md"), "Local path: /Users/privateuser/code/app\n");
 
   const failRun = spawnSync("python3", [hygieneScript, "--dir", fixtureDir], { encoding: "utf8" });
@@ -1288,56 +708,5 @@ test("check-oss-hygiene.py passes on tracked host files and rejects secrets, pri
   assert.match(failRun.stderr, /\.ai\/STATE\.md:/);
   assert.match(failRun.stderr, /\.github\/workflows\/release\.yml:/);
   assert.match(failRun.stderr, /hardcoded personal home path for "privateuser"/);
-});
-
-test("releasePayload strips a leading heading that duplicates the release title and builds localized notes with English default", () => {
-  const deduped = releasePayload({
-    version: "0.7.9",
-    notes: "Hoxi Desktop v0.7.9\n\n## Highlights\n- Fix A\n",
-    localesNotes: {
-      en: "Hoxi Desktop v0.7.9\n\n## Highlights\n- Fix A\n",
-      zh: "Hoxi Desktop v0.7.9\n\n本次更新\n- 修复 A\n",
-      ja: "# Hoxi Desktop v0.7.9\n\n- 修正 A\n",
-    },
-    sha256: "a".repeat(64),
-    size: 1234,
-  });
-  assert.equal(deduped.locales.en.title, "Hoxi Desktop v0.7.9");
-  assert.equal(deduped.locales.en.body, "## Highlights\n- Fix A");
-  assert.equal(deduped.locales.zh.title, "Hoxi Desktop v0.7.9");
-  assert.equal(deduped.locales.zh.body, "本次更新\n- 修复 A");
-  assert.equal(deduped.locales.ja.body, "- 修正 A");
-  assert.equal(deduped.locales.ko, undefined);
-
-  const markdownHeading = releasePayload({
-    version: "0.7.9",
-    notes: "# Hoxi Desktop v0.7.9\r\n\r\n- Fix B\r\n",
-    sha256: "a".repeat(64),
-    size: 1234,
-  });
-  assert.equal(markdownHeading.locales.en.body, "- Fix B");
-  assert.equal(markdownHeading.locales.zh, undefined);
-
-  const titleOnly = releasePayload({
-    version: "0.7.9",
-    notes: "Hoxi Desktop v0.7.9",
-    sha256: "a".repeat(64),
-    size: 1234,
-  });
-  assert.equal(titleOnly.locales.en.body, "Hoxi Desktop v0.7.9");
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-release-locales-"));
-  try {
-    fs.writeFileSync(path.join(tmpDir, "v0.7.10.md"), "# Hoxi Desktop v0.7.10\n\n- English note\n");
-    fs.writeFileSync(path.join(tmpDir, "v0.7.10.zh.md"), "Hoxi Desktop v0.7.10\n\n- 中文说明\n");
-    fs.writeFileSync(path.join(tmpDir, "v0.7.10.zh-HK.md"), "Hoxi Desktop v0.7.10\n\n- 繁體說明\n");
-    const loaded = loadLocalizedReleaseNotes("0.7.10", { notesDir: tmpDir });
-    assert.match(loaded.notes, /English note/);
-    assert.match(loaded.localesNotes.en, /English note/);
-    assert.match(loaded.localesNotes.zh, /中文说明/);
-    assert.match(loaded.localesNotes["zh-HK"], /繁體說明/);
-    assert.equal(loaded.localesNotes.ja, undefined);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  for (const rel of prohibited) assert.ok(failRun.stderr.includes(`${rel}:`), rel);
 });

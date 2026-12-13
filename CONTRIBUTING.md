@@ -43,16 +43,11 @@ npm --prefix web run build
 `npm --prefix web run lint` also runs `check:i18n` and `check:lines`. The latter
 enforces the 800-line source limit and the frontend layering boundaries.
 
-If your change touches the Flutter mobile companion (`mobile/`), also run:
+## Scope of new work
 
-```bash
-cd mobile
-python3 scripts/check_source_lines.py
-python3 scripts/check_network_boundary.py
-python3 scripts/check_feature_boundaries.py
-flutter pub get && flutter gen-l10n
-flutter analyze && flutter test
-```
+Keep local coding, BYOK, manual parallel worktrees and security enforcement independently buildable and auditable. Remote protocol changes need desktop allow/deny tests. The [archived controller](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) is no longer built here.
+
+Use optional extensions for new hosted catalogs, membership benefits, team workflows, managed automation and content production. Keep fixes to existing features and shared security contracts upstream. Test with the extension absent: no background probes, broken controls or fallback to the CLI proxy. Do not include maintainer publishing tools or private evaluation suites.
 
 ## Engineering rules
 

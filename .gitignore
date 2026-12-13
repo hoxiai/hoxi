@@ -24,6 +24,8 @@ build/windows/installer/wails_tools.nsh
 .opencode/
 
 # Private sibling sub-repositories & local workspace wiring
+/.maintainer/
+/mobile/
 client/
 work/
 site/

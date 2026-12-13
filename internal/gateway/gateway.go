@@ -29,7 +29,6 @@ import (
 	"github.com/hoxiai/hoxi/internal/handoff"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/intake"
-	"github.com/hoxiai/hoxi/internal/leaderboard"
 	"github.com/hoxiai/hoxi/internal/opencode/ocapi"
 	"github.com/hoxiai/hoxi/internal/orchestration"
 	"github.com/hoxiai/hoxi/internal/pairing"
@@ -70,7 +69,6 @@ type Gateway struct {
 	extensions    []Extension
 	tools         *tools.Service
 	updater       *updater.Checker
-	leaderboard   *leaderboard.Service
 	sandbox       *sandbox.Manager
 	codeIndex     *codeindex.Service
 	recallSvc     *recall.Service
@@ -169,7 +167,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	providers.SetAuthSource(authSvc)
 	authSvc.SetOnClear(providers.ClearOfficialProvider)
 	updaterSvc := updater.NewChecker(buildinfo.Version, nil)
-	leaderboardSvc := leaderboard.NewService("", nil)
 	forgeSvc := forge.NewService()
 
 	g := &Gateway{
@@ -191,7 +188,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		auth:         authSvc,
 		tools:        tools.NewService(authSvc),
 		updater:      updaterSvc,
-		leaderboard:  leaderboardSvc,
 		sandbox:      sandbox.NewManager(""),
 		codeIndex:    codeindex.NewService(""),
 		forge:        forgeSvc,
@@ -723,15 +719,10 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 		g.mux.Handle("/api/hoxi/updater", h)
 		g.mux.Handle("/api/hoxi/updater/", h)
 	}
-	if g.leaderboard != nil {
-		h := leaderboard.NewHTTPHandler(g.leaderboard)
-		g.mux.Handle("/api/hoxi/models/pricing", h)
-		g.mux.Handle("/api/hoxi/models/pricing/", h)
-		g.mux.Handle("/api/hoxi/models/free-tiers", h)
-		g.mux.Handle("/api/hoxi/models/free-tiers/", h)
-		g.mux.Handle("/api/hoxi/gateways/connectable", h)
-		g.mux.Handle("/api/hoxi/gateways/connectable/", h)
-	}
+	// Reserve optional model directory namespaces. Without an extension, never
+	// forward these requests (or any credentials) to the /api/ CLI proxy.
+	g.mux.Handle("/api/hoxi/models/", http.NotFoundHandler())
+	g.mux.Handle("/api/hoxi/gateways/", http.NotFoundHandler())
 
 	g.registerNativeHostRoutes()
 

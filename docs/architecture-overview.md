@@ -41,14 +41,14 @@
 │   ├── codeindex/, lsp/, recall/, forge/ # [业务层] 符号分块、调用链启发式与向量/BM25 索引 / 暂未接入运行时的常驻 LSP 客户端 / 跨会话 BM25 召回 / GitHub (gh CLI)
 │   ├── skills/, tools/               # [业务层] Agent Skills 与免 Key 工具网桥
 │   ├── tunnel/, pairing/, cloudflared/, remotehost/ # [业务层] GoPanel 隧道 / 扫码配对与 E2EE / Cloudflare Tunnel / 跨平台 `hoxi host` 无头宿主与挂载
-│   ├── auth/, attachment/, devpulse/, promptassist/, leaderboard/, sandbox/, updater/, telemetry/ # [业务层]
+│   ├── auth/, attachment/, devpulse/, promptassist/, sandbox/, updater/, telemetry/ # [业务层]
 │   └── hoxipaths/, hoxiconfig/, canonical/, llm/, agentcli/, agyhook/, claudeconfig/, dataprofiles/, diagnostics/, buildinfo/, notify/, osopen/, reclaim/, sqlitecli/, statusbar/, subproc/, textindex/, testutil/execstub/ # [底座层/测试辅助]
 ├── web/src/{components,store,services,policy,i18n,__tests__}/ # 按域 UI、响应式 Store（workspace.ts 扁平导出）、网络层、审批策略 JS 镜像、双语词条与单测
 ├── web/scripts/                      # check-i18n.ts, check-lines.ts（800 行与分层门禁）, check-cycles.ts, run-tests.ts
 ├── extensions/chrome/                # Chrome Link MV3 扩展（worker.js, protocol.js, popup）
 ├── .hoxi/{skills,memory}/            # Hoxi 项目配置与状态根：.hoxi/skills/ 可随仓库共享，.hoxi/{memory,worktrees,attachments}/ 为 git-ignored
-├── tools/{contractcheck,agenteval}/  # 架构契约门禁（DAG/800行/传输层/插件同步）与原生 Agent 真实编码评测基准
-└── docs/, scripts/                   # 架构护栏、隧道、更新与发版指南 / 一键发版与打包脚本
+├── tools/contractcheck/              # 架构契约门禁（DAG/800行/传输层/插件同步）
+└── docs/, scripts/                   # 架构护栏、隧道、更新与构建指南 / 安装、打包与公开检查脚本
 ```
 
 ---
@@ -62,11 +62,10 @@
 - 执行上述操作前必须成功落盘准入记录；失败返回 `503 request_storage_unavailable` 并拒绝启动对应操作，存储恢复后使用原 ID 重试。完成回执丢失时，重启依据已落盘的准入记录保守报告 `outcome_unknown`，而不是重新执行。此保证不扩展到未携带请求 ID 的调用或其他写接口
 - SSE 的初始快照、事件、心跳写失败立即结束连接并释放订阅；统一流同时取消其上游事件泵，不依赖外层请求稍后取消。补帧继续复用 `after_seq` 与 `hoxi.stream.resync`，不因重连重发业务命令
 
-### 1.4 移动端双包协同与身份隔离
+### 1.4 可选客户端与扩展
 
-- **双包并行分发**：移动端按能力边界拆分为两个独立包名与应用名的客户端，可在同一部手机并存且互不覆盖安全存储：
-  - **完整版 `Hoxi`（`ai.hoxi.app`，`hoxi://`）**：面向全功能随身工作台（含账号连接同步、语音通话、iOS APNs 审批计数提醒与完整门户生态），经官网 CDN（`hoxi-mobile`）与应用商店 / TestFlight 分发。
-  - **轻量开源版 `Hoxi Remote`（仓库 `mobile/`，`ai.hoxi.remote`，`hoxi-remote://`）**：零账号、零遥测的纯净远程控制器（仅含局域网 `:5417` / Cloudflare `:5418` / GoPanel 隧道的 `hoxi-e2ee-v1` + X25519 配对、编码会话流、审批确认、Git 审查与终端），随 GitHub Releases 附带正式签名的 `Hoxi-Remote-<version>-android.apk`（支持 Obtainium 订阅更新），iOS 端提供源码供 Xcode 真机编译。
+- **手机控制**：[Hoxi Remote 历史源码](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile)停止同步；Hoxi 客户端独立发布。桌面端仍负责配对、E2EE、隧道白名单、撤销和最终审批，详见[远程契约](remote-access-e2e-contract.md)。
+- **模型目录**：独立构建使用本地模型信息，不请求在线定价、免费额度或推荐网关。扩展可通过 `registerModelDirectory` 注入数据源，并用 `gateway.Extension.RegisterRoutes` 注册桌面路由；缺失时对应路由在本地返回 404，不转发至 CLI。此项不改变官方登录、已配置的模型请求或其他[辅助联网](telemetry.md)。
 
 ## 二、规划（未实现）
 

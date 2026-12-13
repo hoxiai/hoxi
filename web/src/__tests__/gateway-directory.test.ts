@@ -28,6 +28,26 @@ function reset() {
 }
 
 describe("gateway directory", () => {
+  it("keeps the standalone catalog local even on forced refresh", async () => {
+    const previous = globalThis.fetch;
+    let calls = 0;
+    try {
+      globalThis.fetch = async () => {
+        calls++;
+        throw new Error("unexpected directory request");
+      };
+      await fetchGateways();
+      assertEqual(leaderboardState.gatewaysError, null);
+      assertEqual(leaderboardState.gateways.length, 0);
+      assertEqual((await leaderboardAPI.getModelPricing(true)).length, 0);
+      assertEqual((await leaderboardAPI.getFreeTiers()).length, 0);
+      assertEqual(calls, 0);
+    } finally {
+      globalThis.fetch = previous;
+      reset();
+    }
+  });
+
   it("fetches the recommended providers on every call instead of caching", async () => {
     const original = leaderboardAPI.getConnectableGateways;
     let hits = 0;

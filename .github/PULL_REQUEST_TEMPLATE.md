@@ -9,6 +9,7 @@
 - [ ] Source files stay under 800 lines and respect unidirectional layering (`AGENTS.md`)
 - [ ] Bilingual i18n keys (`en-US` & `zh-CN`) updated in lockstep (if UI text changed)
 - [ ] No secrets, tokens, personal paths, or build artifacts included
+- [ ] Local Code works without optional services; new hosted or team features use extension hooks (see CONTRIBUTING.md)
 
 ## Security & Boundary Impact
 
