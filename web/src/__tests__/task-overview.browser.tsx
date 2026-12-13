@@ -1,6 +1,6 @@
 import { render } from "solid-js/web";
+import InspectorPane from "../components/inspector/InspectorPane";
 import { surfaceExtension } from "../components/layout/surface-extension";
-import TaskOverviewView from "../components/tasks/TaskOverviewView";
 import { t } from "../i18n";
 import {
   evictCachedConvoyPlan, formatSubmittedTime, loadTaskOverviewPlans, recordSessionConvoyPlan,
@@ -24,9 +24,14 @@ export async function runBrowserTest(): Promise<string[]> {
   const originalFetch = window.fetch;
   const originalStorage = localStorage.getItem(storageKey);
   const requests: string[] = [];
+  const listRequests: string[] = [];
   window.fetch = async (input, init) => {
     requests.push(init?.method ?? "GET");
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const path = url.split("?")[0];
+    if (path === "/api/hoxi/schedules" || path === "/api/hoxi/intake/tasks" || path === "/api/hoxi/orchestration/plans") {
+      listRequests.push(url);
+    }
     if (url.includes(`/api/hoxi/sessions/${busy}/message`)) {
       return Response.json([
         {
@@ -127,7 +132,7 @@ export async function runBrowserTest(): Promise<string[]> {
   });
   const host = document.createElement("div");
   document.body.append(host);
-  const dispose = render(() => <TaskOverviewView />, host);
+  const dispose = render(() => <InspectorPane />, host);
   const settleMenu = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   const button = (scope: ParentNode, label: string) => Array.from(scope.querySelectorAll("button")).find(
     (element) => element.textContent?.trim().startsWith(label)
@@ -140,6 +145,9 @@ export async function runBrowserTest(): Promise<string[]> {
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
   };
   try {
+    await flushAsync();
+    assertEqual(listRequests.length, 4, `expected schedules, intake, directory and root plans once each, got ${listRequests.join(", ")}`);
+    assertEqual(new Set(listRequests).size, 4);
     // Clicking a running subtask row expands its inline execution process instead of switching activeSessionID.
     assertEqual(host.querySelector(`[data-task-execution-panel="${busy}"]`), null, "subtask execution starts collapsed");
     button(host, "Running child")!.click();
@@ -176,6 +184,7 @@ export async function runBrowserTest(): Promise<string[]> {
     runningRow.querySelector<HTMLButtonElement>(openSessionSelector)!.click();
     await flushAsync();
     assertEqual(workspace.activeSessionID, busy, "explicit open-session icon switches to child session");
+    assertEqual(listRequests.filter((url) => !url.includes("/orchestration/")).length, 2, "opening a child in the same directory should not reload schedules or intake");
     assertTrue(Boolean(button(host, "Finished child")), "sibling subtasks remain visible when viewing a child session");
     assertTrue(Boolean(button(host, "Running child")), "active child subtask remains visible in the list");
     setWorkspace("activeSessionID", root);
@@ -231,8 +240,24 @@ export async function runBrowserTest(): Promise<string[]> {
     await flushAsync();
     assertTrue(host.textContent?.includes("Settled live plan") ?? false, "new plan failed to settle");
     assertEqual(host.querySelectorAll('[data-task-node="convoy:plan_live"]').length, 1);
-    return ["Subtask execution, session switching, dismissal, undo and submission times verified",
-      "An initially empty plan list picks up new and completed plans without reopening the Tasks tab"];
+
+    listRequests.length = 0;
+    const other = "ses_other_project";
+    setWorkspace({
+      activeSessionID: other, rootDir: "/other",
+      sessions: [{ id: other, title: "Other", directory: "/other", time: { created: 1, updated: 1 } }],
+    });
+    await flushAsync();
+    assertEqual(host.querySelector('[data-task-node="convoy:plan_live"]'), null, "previous project's plan leaked");
+    assertEqual(listRequests.length, 3, "switching directories should reload only intake and both plan lists");
+    assertTrue(listRequests.some((url) => url.includes("/intake/tasks?directory=%2Fother")));
+    assertTrue(listRequests.some((url) => url.includes("/orchestration/plans?directory=%2Fother")));
+    assertTrue(listRequests.some((url) => url.includes(`/orchestration/plans?session=${other}`)));
+    return [
+      "The inspector loads each task list once and refreshes only the changed scope",
+      "Subtask execution, session switching, dismissal, undo and submission times verified",
+      "An initially empty plan list picks up new and completed plans without reopening the Tasks tab",
+    ];
   } finally {
     dispose();
     evictCachedConvoyPlan(plan.id);

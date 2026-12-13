@@ -398,30 +398,30 @@ export default function TaskOverviewView() {
   );
   const visible = () => workspace.inspectorOpen && workspace.inspectorTab === "tasks";
 
-  // Fetch and poll only while the Tasks tab is visible.
+  // Global schedules and directory intake remain valid across sibling switches.
+  createEffect(() => {
+    if (!visible()) return;
+    void loadSchedules().catch(() => {});
+    onCleanup(startSchedulesPolling());
+  });
+
+  createEffect(() => {
+    if (!visible()) return;
+    const dir = directory();
+    if (dir) void loadIntakeTasks(dir).catch(() => {});
+    else resetScopedIntakeTasks();
+  });
+
   createEffect(() => {
     if (!visible()) return;
     const dir = directory();
     const sessionIDs = relatedSessionIDs();
-    void loadSchedules().catch(() => {});
-    const stopSchedules = startSchedulesPolling();
     if (!dir && sessionIDs.length === 0) {
       resetTaskOverviewPlans();
-      resetScopedIntakeTasks();
-      onCleanup(stopSchedules);
       return;
     }
     void loadTaskOverviewPlans(dir, sessionIDs);
-    const stopPlans = startTaskOverviewPolling(dir, sessionIDs);
-    if (dir) {
-      void loadIntakeTasks(dir).catch(() => {});
-    } else {
-      resetScopedIntakeTasks();
-    }
-    onCleanup(() => {
-      stopSchedules();
-      stopPlans();
-    });
+    onCleanup(startTaskOverviewPolling(dir, sessionIDs));
   });
 
   // SSE (`hoxi.intake.updated`) pushes mutations instantaneously; fall back to

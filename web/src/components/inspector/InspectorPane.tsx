@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, Show, Suspense } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Show, Suspense, untrack } from "solid-js";
 import { Maximize2, Minimize2 } from "lucide-solid";
 import MemoryBankView from "./MemoryBankView";
 import FileTreeView from "./FileTreeView";
@@ -63,10 +63,13 @@ export default function InspectorPane() {
     setVisitedTabs((prev) => (prev[active] ? prev : { ...prev, [active]: true }));
   });
 
+  // Refresh badges on open or a directory change. The visible Tasks pane
+  // handles its own initial loads, including when entered from another tab.
+  const badgeDirectory = createMemo(() => workspace.inspectorOpen ? (activeDirectory() ?? "").trim() : null);
   createEffect(() => {
-    if (!workspace.inspectorOpen) return;
+    const dir = badgeDirectory();
+    if (dir === null || untrack(() => workspace.inspectorTab === "tasks" && !activeCustomTabID())) return;
     void loadSchedules().catch(() => {});
-    const dir = (activeDirectory() ?? "").trim();
     if (dir) {
       void loadIntakeTasks(dir).catch(() => {});
     }

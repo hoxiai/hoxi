@@ -1,5 +1,6 @@
 import type { ConvoyPlan } from "../services/orchestration-api";
 import { loadIntakeTasks, resetIntakeState, startIntakeTasksPolling } from "../store/intake";
+import { evictCachedConvoyPlan } from "../store/orchestration";
 import { loadSchedules, startSchedulesPolling } from "../store/schedules";
 import {
   loadTaskOverviewPlans, resetTaskOverviewPlans, startTaskOverviewPolling,
@@ -59,6 +60,22 @@ describe("task overview polling", () => {
         bySession: async () => [active],
       });
       assertEqual(taskOverviewPlans()[0].status, "succeeded");
+    } finally {
+      resetTaskOverviewPlans();
+    }
+  });
+
+  it("drops evicted plans immediately and ignores a late list containing them", async () => {
+    const removed = { ...active, id: "plan_removed_from_overview" };
+    const fetchers = { byDirectory: async () => [removed], bySession: async () => [] };
+    try {
+      await loadTaskOverviewPlans("/repo", [], fetchers);
+      assertEqual(taskOverviewPlans().length, 1);
+      const loading = loadTaskOverviewPlans("/repo", [], fetchers);
+      evictCachedConvoyPlan(removed.id);
+      assertEqual(taskOverviewPlans().length, 0, "removed plan is still visible");
+      await loading;
+      assertEqual(taskOverviewPlans().length, 0, "late snapshot revived the removed plan");
     } finally {
       resetTaskOverviewPlans();
     }

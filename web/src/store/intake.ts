@@ -1,5 +1,5 @@
 // web/src/store/intake.ts
-import { batch, createMemo, createSignal } from "solid-js";
+import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { errorMessageOf } from "../services/http";
 import {
@@ -439,7 +439,8 @@ export async function loadIntakeTasks(directory: string): Promise<IntakeTaskItem
   const reqEpoch = ++intakeDataEpoch;
   if (rootDir !== normalizeIntakeDir(intakeTasksScope)) {
     intakeTasksScope = rootDir;
-    const cached = allIntakeTasks().filter((item) => normalizeIntakeDir(item.directory) === rootDir);
+    // Seeding the new scope must not subscribe the loading effect to its own response.
+    const cached = untrack(allIntakeTasks).filter((item) => normalizeIntakeDir(item.directory) === rootDir);
     setIntakeTasks(cached);
   }
   setIntakeLoading(true);

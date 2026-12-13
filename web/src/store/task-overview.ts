@@ -8,6 +8,7 @@ import {
   fetchConvoyPlans,
   fetchConvoyPlansForSession,
   getSessionSpawnedConvoyPlans,
+  isConvoyPlanEvicted,
   isConvoyPlanSettled,
   isMoreAdvancedConvoyPlan,
   type ConvoyPlan,
@@ -288,7 +289,9 @@ function mergeTaskOverviewPlans(lists: ConvoyPlan[][]): ConvoyPlan[] {
 export function taskOverviewPlans(sessionIDs: readonly string[] = []): ConvoyPlan[] {
   const loaded = loadedTaskOverviewPlans();
   const spawned = sessionIDs.flatMap(getSessionSpawnedConvoyPlans);
-  return spawned.length ? mergeTaskOverviewPlans([loaded, spawned]) : loaded;
+  const plans = spawned.length ? mergeTaskOverviewPlans([loaded, spawned]) : loaded;
+  // A confirmed deletion takes precedence over an older in-flight list.
+  return plans.filter((plan) => !isConvoyPlanEvicted(plan.id));
 }
 
 export interface TaskOverviewPlanFetchers {
@@ -366,16 +369,13 @@ export function startTaskOverviewPolling(directory: string, sessionIDs: readonly
     void loadTaskOverviewPlans(directory, sessionIDs);
   };
   const timer = setInterval(pollIfActive, TASK_OVERVIEW_POLL_MS);
-  const onVis = () => {
-    if (!isHidden()) pollIfActive();
-  };
   if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("visibilitychange", pollIfActive);
   }
   return () => {
     clearInterval(timer);
     if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("visibilitychange", pollIfActive);
     }
   };
 }
