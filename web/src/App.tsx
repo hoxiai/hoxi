@@ -14,6 +14,7 @@ import {
   bootstrapProjectSessions,
   desktopAuth,
   ensureOfficialProviderConnected,
+  hasDesktopAccount,
   getActiveWorkWorkspaceDir,
   handleIncomingPermissionRequest,
   hasStoredSurfaceMode,
@@ -130,7 +131,7 @@ function DesktopApp() {
   // Auto-provision the official Hoxi channel once the account is signed in so
   // its models are always selectable in the model picker.
   createEffect(() => {
-    if (desktopAuth.isLoggedIn) {
+    if (hasDesktopAccount() && desktopAuth.isLoggedIn) {
       void ensureOfficialProviderConnected();
     }
   });
@@ -237,8 +238,8 @@ function DesktopApp() {
         const approvalReady = loadApprovalPolicy().catch((e) => {
           console.warn("Failed to load approval policy:", e);
         });
-        void Promise.all([loadProviders(), refreshAuthStatus(), approvalReady])
-          .then(() => ensureOfficialProviderConnected())
+        void Promise.all([loadProviders(), hasDesktopAccount() ? refreshAuthStatus() : null, approvalReady])
+          .then(() => hasDesktopAccount() ? ensureOfficialProviderConnected() : undefined)
           .catch(() => {});
         void loadProviderTelemetry();
         void syncProviderBreakers();
@@ -311,7 +312,7 @@ function DesktopApp() {
         onConnectionChange: (connected) => {
           setWorkspace("connected", connected);
           if (connected) {
-            void refreshAuthStatus();
+            if (hasDesktopAccount()) void refreshAuthStatus();
             void loadProviders();
             void loadProviderTelemetry();
             void syncProviderBreakers();

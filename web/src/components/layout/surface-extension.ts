@@ -69,7 +69,9 @@ export interface SurfaceExtension {
   };
   customInspectorTabs?: () => CustomInspectorTabSpec[];
   remoteAccessTabs?: () => RemoteAccessTabSpec[];
-  renderAccountBenefits?: () => JSX.Element;
+  renderAccountMenu?: () => JSX.Element;
+  renderAccountSettings?: () => JSX.Element;
+  renderOfficialChannel?: () => JSX.Element;
   isExternalPortalActive?: () => boolean;
   renderExternalPortal?: () => JSX.Element;
   collaborationLinksButtonLabel?: () => string;

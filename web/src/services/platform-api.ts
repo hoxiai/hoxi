@@ -182,35 +182,56 @@ export type PortalTarget =
   | "account"
   | "feedback";
 
+// Only a bundled extension may install the desktop account transport. Keep
+// stable delegates because the provider API captures its methods at import.
+export interface DesktopAccountAPI {
+  getStatus(signal?: AbortSignal): Promise<AuthStatusSnapshot>;
+  startAuth(): Promise<StartAuthResponse>;
+  cancelAuth(): Promise<{ success: boolean }>;
+  exchange(handoffToken: string, state: string): Promise<{ success: boolean; user: AuthUserProfile }>;
+  logout(): Promise<{ success: boolean }>;
+  openPortalPage(target: PortalTarget): Promise<{ success: boolean; url: string }>;
+  models(): Promise<OfficialChannelModelsResponse>;
+  connect(): Promise<OfficialChannelConnectResponse>;
+}
+
+let account: DesktopAccountAPI | undefined;
+
+export function registerDesktopAccount(api: DesktopAccountAPI | undefined) {
+  account = api;
+}
+
+export function hasDesktopAccount(): boolean {
+  return account !== undefined;
+}
+
+function unavailable(): Promise<never> {
+  return Promise.reject(new Error("Desktop account extension unavailable"));
+}
+
 export const authAPI = {
   getStatus(signal?: AbortSignal): Promise<AuthStatusSnapshot> {
-    return requestJSON("/api/hoxi/auth/status", { signal, cache: "no-store" });
+    return account?.getStatus(signal) ?? unavailable();
   },
   startAuth(): Promise<StartAuthResponse> {
-    return requestJSON("/api/hoxi/auth/start", { method: "POST" });
+    return account?.startAuth() ?? unavailable();
   },
   cancelAuth(): Promise<{ success: boolean }> {
-    return requestJSON("/api/hoxi/auth/cancel", { method: "POST" });
+    return account?.cancelAuth() ?? unavailable();
   },
   exchange(
     handoffToken: string,
     state: string
   ): Promise<{ success: boolean; user: AuthUserProfile }> {
-    return requestJSON("/api/hoxi/auth/exchange", {
-      method: "POST",
-      body: JSON.stringify({ handoffToken, state }),
-    });
+    return account?.exchange(handoffToken, state) ?? unavailable();
   },
   logout(): Promise<{ success: boolean }> {
-    return requestJSON("/api/hoxi/auth/logout", { method: "POST" });
+    return account?.logout() ?? unavailable();
   },
   openPortalPage(
     target: PortalTarget
   ): Promise<{ success: boolean; url: string }> {
-    return requestJSON("/api/hoxi/auth/open-url", {
-      method: "POST",
-      body: JSON.stringify({ target }),
-    });
+    return account?.openPortalPage(target) ?? unavailable();
   },
 };
 
@@ -364,13 +385,10 @@ export interface OfficialChannelConnectResponse {
 // the official gateway channel via the account device token (no browser OAuth).
 export const officialChannelAPI = {
   models(): Promise<OfficialChannelModelsResponse> {
-    return requestJSON("/api/hoxi/provider/official/models");
+    return account?.models() ?? unavailable();
   },
   connect(): Promise<OfficialChannelConnectResponse> {
-    return requestJSON("/api/hoxi/provider/official/connect", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
+    return account?.connect() ?? unavailable();
   },
 };
 

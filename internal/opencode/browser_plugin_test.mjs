@@ -6,16 +6,29 @@ import { test } from "node:test";
 import BrowserPlugin from "./browser_plugin.mjs";
 
 test("standalone browser plugin", async (t) => {
-  const previous = { fetch: globalThis.fetch, url: process.env.HOXI_BROWSER_URL, token: process.env.HOXI_BROWSER_TOKEN };
+  const previous = { fetch: globalThis.fetch, url: process.env.HOXI_BROWSER_URL, token: process.env.HOXI_BROWSER_TOKEN, tools: process.env.HOXI_CLOUD_TOOLS };
   t.after(() => {
     globalThis.fetch = previous.fetch;
-    for (const [key, value] of [["HOXI_BROWSER_URL", previous.url], ["HOXI_BROWSER_TOKEN", previous.token]]) {
+    for (const [key, value] of [["HOXI_BROWSER_URL", previous.url], ["HOXI_BROWSER_TOKEN", previous.token], ["HOXI_CLOUD_TOOLS", previous.tools]]) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   });
   process.env.HOXI_BROWSER_URL = "http://127.0.0.1:9000/";
   process.env.HOXI_BROWSER_TOKEN = "secret";
+  delete process.env.HOXI_CLOUD_TOOLS;
+  await t.test("without a cloud extension only local host tools are registered", async () => {
+    const local = await BrowserPlugin();
+    const cfg = { permission: "allow" };
+    await local.config(cfg);
+    assert.equal(cfg.permission.hoxi_tools, "deny");
+    assert.equal(local.tool.hoxi_tools, undefined);
+    for (const name of ["hoxi_browser", "hoxi_computer", "hoxi_image", "hoxi_video", "hoxi_speech"]) {
+      assert.equal(typeof local.tool[name].execute, "function");
+      assert.doesNotMatch(local.tool[name].description, /hoxi_tools/);
+    }
+  });
+  process.env.HOXI_CLOUD_TOOLS = "1";
   const hooks = await BrowserPlugin({ directory: "/wrong/factory" });
   await t.test("config hook forces browser and tools approval and preserves other permissions", async () => {
     for (const permission of [undefined, "allow", "ask", "deny",
@@ -427,6 +440,11 @@ test("standalone browser plugin", async (t) => {
     assert.equal(requests[1].url.pathname, "/api/hoxi/tools/inspect");
     assert.deepEqual(JSON.parse(requests[1].options.body), { provider: "apify", endpoint: "/apidojo/tweet-scraper" });
     assert.equal(inspRes.title, "HoxiTools: inspect (apify)");
+
+    const paid = { action: "run", provider: "apify", endpoint: "/example" };
+    await assert.rejects(execTools(paid, { ...context, ask: undefined }), /requires approval/);
+    await assert.rejects(execTools(paid, { ...context, ask: async () => { throw new Error("denied"); } }), /denied/);
+    assert.equal(requests.length, 2);
 
     const runRes = await execTools({
       action: "run",

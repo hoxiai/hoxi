@@ -283,6 +283,9 @@ func (g *Gateway) invokeNativeHostTool(
 		return g.invokeNativeSpeechTool(ctx, tc, input)
 
 	case "hoxi_tools":
+		if !g.cloudToolsAvailable() {
+			return agent.HostToolResult{Title: toolName}, fmt.Errorf("cloud tools unavailable; use configured providers only")
+		}
 		var payload map[string]any
 		if len(bytes.TrimSpace(input)) > 0 {
 			if err := json.Unmarshal(input, &payload); err != nil {

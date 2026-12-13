@@ -5,7 +5,9 @@ import { t } from "../i18n";
 import { authAPI, type AuthStatusSnapshot, type AuthUserProfile } from "../services/api";
 import { openExternalBrowserURL } from "../services/desktop-events";
 import { errorMessageOf } from "../services/http";
-import type { PortalTarget } from "../services/platform-api";
+import { hasDesktopAccount, type PortalTarget } from "../services/platform-api";
+
+export { hasDesktopAccount };
 
 // An optional account extension owns its data, refresh policy and UI. A missing
 // balance means unknown, not zero. Install once before mounting the application.
@@ -194,6 +196,7 @@ export function resolveOfficialGatewayBaseURL(): string {
 }
 
 export async function openDesktopPortalPage(target: PortalTarget): Promise<void> {
+  if (!hasDesktopAccount()) return;
   try {
     await authAPI.openPortalPage(target);
   } catch {
@@ -216,13 +219,14 @@ export async function refreshAuthStatus(options?: { signal?: AbortSignal; skipBe
     const wasLoggedIn = desktopAuth.isLoggedIn;
     const changed =
       wasLoggedIn !== snap.isLoggedIn ||
+      revision !== nextRevision ||
       desktopAuth.user?.id !== snap.user?.id ||
       desktopAuth.serverBaseUrl !== snap.serverBaseUrl;
     const loggedOut = !snap.isLoggedIn && !snap.isAuthorizing;
     // Effects must never see an old identity paired with a new balance or vice versa.
     batch(() => {
       if (changed) authGeneration++;
-      if (changed || loggedOut || revision !== nextRevision) accountBenefits?.reset();
+      if (changed || loggedOut) accountBenefits?.reset();
       setDesktopAuth({
         isLoggedIn: snap.isLoggedIn,
         accountRevision: nextRevision,

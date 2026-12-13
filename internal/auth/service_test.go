@@ -307,6 +307,40 @@ func TestSaveAndLogoutRemainOrdered(t *testing.T) {
 	}
 }
 
+func TestStoredAccountVerificationWaitsForRegistration(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOXI_OFFLINE", "0")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/api/hoxi/device-tokens/verify" || r.Header.Get("Authorization") != "Bearer old" {
+			t.Error("unexpected verification request")
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	t.Setenv("HOXI_AUTH_URL", server.URL)
+	if err := NewTokenStore().SaveForServer(server.URL, &StoredAuth{DeviceToken: "old", User: UserProfile{ID: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(nil)
+	cleared := make(chan bool, 1)
+	s.AddOnClear(func() error {
+		cleared <- !s.Snapshot().IsLoggedIn
+		return nil
+	})
+	t.Setenv("HOXI_OFFLINE", "1")
+	s.VerifyStoredAccount()
+	if calls.Load() != 0 || !s.Snapshot().IsLoggedIn {
+		t.Fatal("offline verification touched stored account")
+	}
+	t.Setenv("HOXI_OFFLINE", "0")
+	s.VerifyStoredAccount()
+	if !await(t, cleared) || calls.Load() != 1 {
+		t.Fatal("verification did not invalidate revoked credentials exactly once")
+	}
+}
+
 func TestStaleVerificationCannotChangeAuth(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusOK} {
 		t.Run(http.StatusText(status), func(t *testing.T) {

@@ -104,7 +104,6 @@ var allowedDomainImports = map[string]map[string]bool{
 	"runner/memstore":    {"worktree": true},
 	"runner/procgroup":   {"runner/shellpolicy": true},
 	"runner/shellpolicy": {"sandbox": true, "worktree": true},
-	"telemetry":          {"auth": true},
 }
 
 // Files in internal/provider permitted to construct &http.Client{Transport: ...}.

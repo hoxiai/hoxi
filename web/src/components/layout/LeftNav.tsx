@@ -18,6 +18,7 @@ import {
   normalizeFolderPath,
   openCreateWorkspaceModal,
   openHandoffModal,
+  openSettingsModal,
   reorderProjects,
   resolveDefaultProjectDir,
   resolveRootSessionID,
@@ -36,7 +37,6 @@ import { buildAllProjects, collectPendingApprovalRoots, collectPendingSessionIDs
 import MultiProjectTreeItem from "./MultiProjectItem";
 import SingleProjectNavView from "./SingleProjectNavView";
 import { AttentionNavView, RecentTasksNavView, RunningNavView } from "./CrossProjectNavView";
-import UserAccountMenu from "./UserAccountMenu";
 import SidebarModeMenu from "./SidebarModeMenu";
 import QuickApprovalPopover, {
   closeQuickApprovalPopover,
@@ -787,8 +787,12 @@ export default function LeftNav() {
       </Show>
       </div>
 
-      {/* Bottom Bar: Account Popover + Settings Gear */}
-      <UserAccountMenu />
+      {surfaceExtension.renderAccountMenu?.() ?? (
+        <button type="button" onClick={() => openSettingsModal("general")}
+          class="mt-auto flex items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+          <Icon name="settings-gear" size="small" />{t("settings.modalTitle")}
+        </button>
+      )}
       <QuickApprovalPopover />
     </aside>
   );

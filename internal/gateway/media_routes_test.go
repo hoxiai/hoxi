@@ -140,7 +140,7 @@ func TestMediaRoutesRejectRemoteTunnelAndProtectedPaths(t *testing.T) {
 		t.Fatalf("expected writeMediaOutputFile to fail when outputPath is an existing directory")
 	}
 
-	// Unconfigured local image/video/speech returns ok=false with missingCapability + fallbackTool="hoxi_tools"
+	// Missing BYOK providers must not advertise an absent or offline extension.
 	for _, tc := range []struct {
 		ep   string
 		want string
@@ -150,14 +150,24 @@ func TestMediaRoutesRejectRemoteTunnelAndProtectedPaths(t *testing.T) {
 		{"/api/hoxi/media/speech", "speech"},
 	} {
 		raw, _ := json.Marshal(map[string]any{"prompt": "test", "text": "test", "directory": wsDir})
-		rec := httptest.NewRecorder()
-		g.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.ep, bytes.NewReader(raw)))
-		var res map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &res)
-		if res["ok"] != false || res["fallbackTool"] != "hoxi_tools" || res["missingCapability"] != tc.want {
-			t.Fatalf("expected ok=false, missingCapability=%s, fallbackTool=hoxi_tools on %s, got %+v", tc.want, tc.ep, res)
+		for _, mode := range []string{"standalone", "extension", "offline"} {
+			g.cloudTools = mode != "standalone"
+			t.Setenv("HOXI_OFFLINE", "0")
+			if mode == "offline" {
+				t.Setenv("HOXI_OFFLINE", "1")
+			}
+			rec := httptest.NewRecorder()
+			g.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.ep, bytes.NewReader(raw)))
+			var res map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &res)
+			if res["ok"] != false || res["missingCapability"] != tc.want || (res["fallbackTool"] == "hoxi_tools") != (mode == "extension") ||
+				(mode != "extension" && bytes.Contains(rec.Body.Bytes(), []byte("hoxi_tools"))) {
+				t.Fatalf("unexpected media failure on %s in %s: %+v", tc.ep, mode, res)
+			}
 		}
 	}
+	g.cloudTools = false
+	t.Setenv("HOXI_OFFLINE", "0")
 
 	// Media role preferences round-trip via PUT / GET /api/hoxi/media/roles
 	putRoleRec := httptest.NewRecorder()

@@ -46,7 +46,7 @@ export function createToolsGatewayTool() {
 
   return tool({
     description:
-      "Discover, inspect, and execute 220+ external Agent APIs (SEO, Ahrefs, DataForSEO, Apify scrapers, e-commerce reviews, social media, B2B lead enrichment, AI media) via the Hoxi Tools Gateway. Prefer hoxi_browser / Chrome Link for public web pages or logged-in seller portals (0 points). For structured APIs, follow: discover -> inspect -> run (run requires approval and uses Hoxi Account Points).",
+      "Use the optional cloud tools gateway: discover -> inspect -> run. Run requires approval and may incur charges. Prefer local tools where possible.",
     args: toolsArgs,
     async execute(input, context) {
       const req = toolsSchema.parse(input);
@@ -60,14 +60,13 @@ export function createToolsGatewayTool() {
         if (!req.provider || !req.endpoint) {
           throw new Error("provider and endpoint are required for hoxi_tools run");
         }
-        if (typeof context.ask === "function") {
-          await context.ask({
-            permission: "hoxi_tools",
-            patterns: [`run ${req.provider} ${req.endpoint}`],
-            always: [],
-            metadata: { tool: "hoxi_tools", ...req, sessionID: context.sessionID, directory: context.directory },
-          });
-        }
+        if (typeof context.ask !== "function") throw new Error("hoxi_tools run requires approval");
+        await context.ask({
+          permission: "hoxi_tools",
+          patterns: [`run ${req.provider} ${req.endpoint}`],
+          always: [],
+          metadata: { tool: "hoxi_tools", ...req, sessionID: context.sessionID, directory: context.directory },
+        });
       }
       context.abort.throwIfAborted();
       const base = rawBase.replace(/\/$/, "");

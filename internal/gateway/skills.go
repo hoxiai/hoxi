@@ -129,6 +129,7 @@ func (g *Gateway) resolveSkillContext(ctx context.Context, directory, sessionID,
 					AllowedRoots:    allowedRoots,
 					ExtraSkillDirs:  extraSkillDirs,
 					ExtraMCPServers: extraMCPServers,
+					CloudTools:      g.cloudToolsAvailable(),
 					Surface:         surface,
 				}, nil
 			}
@@ -153,6 +154,7 @@ func (g *Gateway) resolveSkillContext(ctx context.Context, directory, sessionID,
 					ProjectRoot:  proj,
 					AllowedRoots: allowedRoots,
 					Surface:      g.skillSurface(proj, binding.Directory),
+					CloudTools:   g.cloudToolsAvailable(),
 				}, nil
 			}
 		}
@@ -195,6 +197,7 @@ func (g *Gateway) resolveSkillContext(ctx context.Context, directory, sessionID,
 		AllowedRoots:   allowedRoots,
 		ExtraSkillDirs: extraSkillDirs,
 		Surface:        surface,
+		CloudTools:     g.cloudToolsAvailable(),
 	}, nil
 }
 

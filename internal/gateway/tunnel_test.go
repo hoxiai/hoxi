@@ -64,6 +64,9 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		// The Cloudflare connector token and control must stay desktop-only.
 		{get, "/api/hoxi/cloudflared/status"}, {post, "/api/hoxi/cloudflared/enable"}, {post, "/api/hoxi/cloudflared/disable"},
 		{get, "/api/hoxi/auth"}, {post, "/api/hoxi/auth/cancel"}, {get, "/api/hoxi/models-config"},
+		{get, "/api/hoxi/auth/status"}, {post, "/api/hoxi/auth/exchange"}, {post, "/api/hoxi/auth/mcp-token"},
+		{get, "/api/hoxi/provider/official/models"}, {post, "/api/hoxi/provider/official/connect"},
+		{post, "/api/hoxi/tools/discover"}, {post, "/api/hoxi/tools/inspect"}, {post, "/api/hoxi/tools/run"},
 		{get, "/api/hoxi/dataprofiles"}, {post, "/api/hoxi/dataprofiles"}, {http.MethodDelete, "/api/hoxi/dataprofiles/p1"},
 		// Operations collaboration management and portal planes stay off the GoPanel tunnel.
 		{get, "/api/hoxi/ops/links"}, {post, "/api/hoxi/ops/links"}, {get, "/api/hoxi/ops/items"},

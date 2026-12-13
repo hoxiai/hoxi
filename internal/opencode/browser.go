@@ -8,13 +8,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/reclaim"
 	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
 //go:embed browser_plugin.mjs
 var browserPlugin []byte
+
+var cloudToolsRegistered atomic.Bool
+
+// EnableCloudTools is called at startup by the extension providing the bridge.
+func EnableCloudTools() { cloudToolsRegistered.Store(true) }
 
 //go:embed sandbox_plugin.mjs
 var sandboxPlugin []byte
@@ -102,12 +109,17 @@ func PrepareBrowserPlugin(baseURL, token string, ledger *reclaim.Ledger) (env []
 	if err != nil {
 		return nil, cleanup, fmt.Errorf("encode browser plugin overlay: %w", err)
 	}
+	cloudTools := "0"
+	if cloudToolsRegistered.Load() && !hoxipaths.AuxiliaryNetworkDisabled() {
+		cloudTools = "1"
+	}
 	return []string{
 		"OPENCODE_CONFIG_CONTENT=" + string(merged),
 		"HOXI_GATEWAY_URL=" + baseURL,
 		"HOXI_BROWSER_URL=" + baseURL,
 		"HOXI_BROWSER_TOKEN=" + token,
 		"HOXI_SANDBOX_ROOT=" + sandbox.DefaultRoot(),
+		"HOXI_CLOUD_TOOLS=" + cloudTools,
 	}, cleanup, nil
 }
 

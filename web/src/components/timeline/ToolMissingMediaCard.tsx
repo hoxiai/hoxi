@@ -1,15 +1,20 @@
 // web/src/components/timeline/ToolMissingMediaCard.tsx
-import { createMemo, Show } from "solid-js";
-import { KeyRound, Sparkles, WandSparkles } from "lucide-solid";
+import { createMemo, Show, type JSX } from "solid-js";
+import { KeyRound, WandSparkles } from "lucide-solid";
 import { t } from "../../i18n";
 import type { MessagePart } from "../../services/sse-types";
 import {
-  desktopAuth,
   dispatchSessionPrompt,
   openProviderModal,
-  openSettingsModal,
   workspace,
 } from "../../store/workspace";
+
+// Registered once before mount. Do not import the surface here: it renders
+// the same timeline in its session dock.
+let renderMediaFallback: ((sessionID: string) => JSX.Element) | undefined;
+export function registerMediaFallback(render: (sessionID: string) => JSX.Element) {
+  renderMediaFallback = render;
+}
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 export type MissingMediaCapability = "image" | "video" | "speech";
@@ -71,18 +76,6 @@ export default function ToolMissingMediaCard(props: { part: ToolPart }) {
     openProviderModal(workspace.providers.length > 0 ? "models" : "providers");
   };
 
-  const handleCloudTools = (e: MouseEvent) => {
-    e.stopPropagation();
-    if (!desktopAuth.isLoggedIn) {
-      openSettingsModal("account");
-      return;
-    }
-    void dispatchSessionPrompt(
-      t("toolCard.cloudToolsFallbackPrompt"),
-      props.part.sessionID
-    );
-  };
-
   const handleSvgFallback = (e: MouseEvent) => {
     e.stopPropagation();
     void dispatchSessionPrompt(
@@ -109,18 +102,7 @@ export default function ToolMissingMediaCard(props: { part: ToolPart }) {
               <span>{t("toolCard.configureLocalMediaModel")}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleCloudTools}
-              class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-            >
-              <Sparkles size={11} />
-              <span>
-                {desktopAuth.isLoggedIn
-                  ? t("toolCard.continueWithCloudTools")
-                  : t("toolCard.signInForCloudTools")}
-              </span>
-            </button>
+            {renderMediaFallback?.(props.part.sessionID)}
 
             <Show when={cap() === "image"}>
               <button

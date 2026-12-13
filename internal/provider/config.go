@@ -356,6 +356,7 @@ func stringsToInterfaces(values []string) []interface{} {
 
 func (g *Service) loadOpenCodeImportedProviderMap() map[string]interface{} {
 	raw := loadOpenCodeImportedProvidersFromDisk()
+	g.filterAccountProviders(raw)
 	dismissed := g.dismissedExternalProvidersSet()
 	if len(dismissed) == 0 {
 		return raw
@@ -408,9 +409,7 @@ func (g *Service) loadHoxiConfigDoc() map[string]interface{} {
 func (g *Service) loadHoxiProvidersMap() map[string]interface{} {
 	doc := g.loadHoxiConfigDoc()
 	if provMap, ok := doc["provider"].(map[string]interface{}); ok && provMap != nil {
-		if g.officialBlocked.Load() {
-			delete(provMap, officialProviderID)
-		}
+		g.filterAccountProviders(provMap)
 		return provMap
 	}
 	return map[string]interface{}{}
@@ -536,9 +535,7 @@ func (g *Service) handleModelsConfig(w http.ResponseWriter, r *http.Request) {
 		doc := g.loadHoxiConfigDoc()
 		g.configPersistMu.Unlock()
 		hoxiMap, _ := doc["provider"].(map[string]interface{})
-		if g.officialBlocked.Load() {
-			delete(hoxiMap, officialProviderID)
-		}
+		g.filterAccountProviders(hoxiMap)
 		if hoxiMap == nil {
 			hoxiMap = map[string]interface{}{}
 		}

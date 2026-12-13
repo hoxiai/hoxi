@@ -177,7 +177,7 @@ export function createVideoGenerationTool() {
 
   return tool({
     description:
-      "Generate text-to-video or image-to-video clips: checks the active session model's native video capability first, then configured local video models (Veo, Sora, Wan, Seedance, Kling, CogVideo), and saves the video to disk (fall back to hoxi_tools only if unavailable).",
+      "Generate text-to-video or image-to-video clips: checks the active session model's native video capability first, then configured local video models (Veo, Sora, Wan, Seedance, Kling, CogVideo), and saves the video to disk.",
     args: videoArgs,
     async execute(input, context) {
       const req = videoSchema.parse(input);
@@ -304,7 +304,7 @@ export function createSpeechSynthesisTool() {
 
   return tool({
     description:
-      "Synthesize spoken audio (TTS / voiceover) from text: checks the active session model's native audio capability first, then configured local TTS models, and saves the audio to disk (fall back to hoxi_tools only if unavailable).",
+      "Synthesize spoken audio (TTS / voiceover) from text: checks the active session model's native audio capability first, then configured local TTS models, and saves the audio to disk.",
     args: speechArgs,
     async execute(input, context) {
       const req = speechSchema.parse(input);

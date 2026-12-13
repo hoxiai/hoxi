@@ -485,7 +485,7 @@ describe("Gemini custom endpoint & session image generation support", () => {
     }
   });
 
-  it("self-checks native/configured video capability before routing to hoxi_video vs hoxi_tools and preserves explicit video model in chat", async () => {
+  it("checks video capability without automatic cloud fallback and preserves explicit video model in chat", async () => {
     const origSend = hoxiAPI.sendPromptAsync;
     let capturedModel: { providerID: string; modelID: string } | undefined;
     (hoxiAPI as any).sendPromptAsync = async (
@@ -511,7 +511,8 @@ describe("Gemini custom endpoint & session image generation support", () => {
       assertEqual(hasConfiguredVideoGenerationModel(), false);
       const noLocalVid = evaluatePromptModalityIntent("generate video of ocean waves");
       assertEqual(noLocalVid.kind, "video_gen");
-      assertEqual(Boolean(noLocalVid.mediaRoutingDirective?.includes("hoxi_tools")), true);
+      assertEqual(noLocalVid.mediaRoutingDirective?.includes("hoxi_video"), true);
+      assertEqual(noLocalVid.mediaRoutingDirective?.includes("hoxi_tools"), false);
 
       setWorkspace("providers", [
         {

@@ -50,7 +50,7 @@ func TestSeedDefaultsInstallsBundledSkills(t *testing.T) {
 }
 
 func TestDefaultSkillMatchesRepoCopy(t *testing.T) {
-	for _, slug := range []string{"office-docs", "skill-authoring", "tools"} {
+	for _, slug := range []string{"office-docs", "skill-authoring"} {
 		embedded, err := defaultSkillFiles.ReadFile("defaults/" + slug + "/SKILL.md")
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", slug, err)
@@ -115,7 +115,7 @@ func TestClassifyHoxiDefaultSkill(t *testing.T) {
 	}
 }
 
-func TestSeedDefaultsMigratesLegacyAndUpgradesOutdatedBundledSkill(t *testing.T) {
+func TestSeedDefaultsPreservesPreviouslyInstalledExtensionSkill(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
@@ -138,12 +138,8 @@ func TestSeedDefaultsMigratesLegacyAndUpgradesOutdatedBundledSkill(t *testing.T)
 		t.Fatal(err)
 	}
 
-	seeded, err := SeedDefaults()
-	if err != nil {
+	if _, err := SeedDefaults(); err != nil {
 		t.Fatal(err)
-	}
-	if seeded < 2 {
-		t.Fatalf("expected skill-authoring install + tools upgrade, got seeded=%d", seeded)
 	}
 	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
 		t.Fatalf("expected legacy ~/.hoxi/skills/hoxi-tools to be removed, stat err=%v", err)
@@ -152,9 +148,35 @@ func TestSeedDefaultsMigratesLegacyAndUpgradesOutdatedBundledSkill(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(upgraded), `version: "1.3.0"`) {
-		t.Fatalf("expected tools/SKILL.md to be upgraded to 1.3.0, got:\n%s", string(upgraded))
+	if string(upgraded) != oldTools {
+		t.Fatal("the host must not replace an extension skill")
 	}
+	svc := NewService("", "", nil)
+	rc := RequestContext{Runtime: "native", Directory: t.TempDir(), Surface: "work"}
+	check := func(want string) {
+		t.Helper()
+		entries, err := svc.loadOpenCodeCatalog(t.Context(), rc, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.detail.Name == "tools" {
+				if entry.detail.Exposure != want {
+					t.Fatalf("tools exposure=%s, want %s", entry.detail.Exposure, want)
+				}
+				return
+			}
+		}
+		t.Fatal("missing installed skill")
+	}
+	check(ExposureUnavailable)
+	rc.CloudTools = true
+	check(ExposureAuto)
+	rc.CloudTools = false
+	if err := os.WriteFile(filepath.Join(toolsDir, "SKILL.md"), []byte(strings.Replace(oldTools, "Hoxi", "Custom", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(ExposureAuto)
 }
 
 func TestSeedDefaultsInstallsCoreBundledSkills(t *testing.T) {
@@ -166,7 +188,10 @@ func TestSeedDefaultsInstallsCoreBundledSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, slug := range []string{"office-docs", "skill-authoring", "tools"} {
+	if _, err := os.Stat(filepath.Join(DefaultUserDir(), "tools", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("standalone build seeded the cloud tools skill: %v", err)
+	}
+	for _, slug := range []string{"office-docs", "skill-authoring"} {
 		target := filepath.Join(home, ".hoxi", "skills", slug, "SKILL.md")
 		data, err := os.ReadFile(target)
 		if err != nil {

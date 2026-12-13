@@ -16,7 +16,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
-const missingVideoModel = "No video generation model is available. Configure Veo, Wan, Seedance, Kling or CogVideo in Settings -> Providers, or use hoxi_tools if external video synthesis was requested."
+const missingVideoModel = "No video generation model is available. Configure Veo, Wan, Seedance, Kling or CogVideo in Settings -> Providers."
 
 type mediaVideoRequest struct {
 	Prompt          string   `json:"prompt"`
@@ -156,12 +156,7 @@ func (g *Gateway) handleMediaVideo(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "selected provider/model cannot generate video; select a configured video generation model")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                false,
-			"missingCapability": "video",
-			"fallbackTool":      "hoxi_tools",
-			"error":             missingVideoModel,
-		})
+		g.writeMissingMediaModel(w, "video", missingVideoModel)
 		return
 	}
 
@@ -179,12 +174,7 @@ func (g *Gateway) handleMediaVideo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, llm.ErrUnavailable) {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":                false,
-				"missingCapability": "video",
-				"fallbackTool":      "hoxi_tools",
-				"error":             missingVideoModel,
-			})
+			g.writeMissingMediaModel(w, "video", missingVideoModel)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})

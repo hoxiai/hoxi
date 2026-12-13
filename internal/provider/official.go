@@ -26,8 +26,7 @@ type AuthSource interface {
 	WithCurrentDeviceToken(token, baseURL string, commit func() error) (bool, error)
 }
 
-// SetAuthSource wires the desktop account used by the official gateway connect
-// flow. When unset the official routes answer 401.
+// SetAuthSource wires the desktop account used by the optional gateway channel.
 func (s *Service) SetAuthSource(a AuthSource) {
 	signedIn := a != nil && a.CurrentDeviceToken() != ""
 	s.authMu.Lock()
@@ -98,6 +97,37 @@ func providerAPIKey(provider map[string]interface{}) string {
 	return strings.TrimSpace(key)
 }
 
+// Hide account-managed entries from runtime snapshots, never from the raw
+// read-modify-write document. A standalone edit must preserve extension data.
+func (s *Service) filterAccountProviders(providers map[string]any) {
+	if s.officialBlocked.Load() {
+		delete(providers, officialProviderID)
+		if legacyOfficialProvider(providers) {
+			delete(providers, "ainode")
+		}
+	}
+}
+
+func legacyOfficialProvider(providers map[string]any) bool {
+	legacy, _ := providers["ainode"].(map[string]any)
+	name, _ := legacy["name"].(string)
+	return strings.TrimSpace(name) == officialProviderName
+}
+
+func (s *Service) accountProviderBlocked(id string) bool {
+	if !s.officialBlocked.Load() {
+		return false
+	}
+	switch strings.TrimSpace(id) {
+	case officialProviderID:
+		return true
+	case "ainode":
+		providers, _ := s.loadHoxiConfigDoc()["provider"].(map[string]any)
+		return legacyOfficialProvider(providers)
+	}
+	return false
+}
+
 const (
 	officialProviderID         = "hoxi-official"
 	officialProviderName       = "Hoxi Official"
@@ -155,6 +185,12 @@ func (s *Service) officialAuth() (AuthSource, string, string) {
 		return nil, "", ""
 	}
 	return auth, site, strings.TrimSpace(token)
+}
+
+// RegisterOfficialRoutes is separate from the local provider and BYOK plane.
+func (s *Service) RegisterOfficialRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/hoxi/provider/official/models", s.handleOfficialModels)
+	mux.HandleFunc("/api/hoxi/provider/official/connect", s.handleOfficialConnect)
 }
 
 // handleOfficialModels previews the models the signed-in Hoxi account may call
@@ -737,7 +773,9 @@ func (s *Service) fetchOfficialSiteJSON(ctx context.Context, method, targetURL, 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := s.mcpOAuthHTTPClient(targetURL, officialSiteRequestTimeout).Do(req)
+	client := s.mcpOAuthHTTPClient(targetURL, officialSiteRequestTimeout)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}

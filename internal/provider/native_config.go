@@ -30,6 +30,8 @@ func (s *Service) LoadNativeConfigDoc(directory string) map[string]any {
 		}
 	}
 	ensureCompactionDefaults(doc)
+	providers, _ := doc["provider"].(map[string]any)
+	s.filterAccountProviders(providers)
 	return doc
 }
 

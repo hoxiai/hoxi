@@ -76,6 +76,17 @@ type exposureDecision struct {
 	missingTools []string
 }
 
+// Older desktops seeded this skill in the shared user directory. Leave the
+// files alone and do not shadow project or user-authored skills named tools.
+func isBundledToolsSkill(root, location, name, content string) bool {
+	if root == "" || name != "tools" || location != filepath.Join(root, "tools", "SKILL.md") {
+		return false
+	}
+	author, _ := extractFrontmatterMeta([]byte(content))
+	// OpenCode may strip the frontmatter from the indexed body.
+	return strings.EqualFold(author, "Hoxi") || (author == "" && strings.Contains(content, "# Hoxi Tools") && strings.Contains(content, "hoxi_tools"))
+}
+
 // classifyExposure decides a skill's exposure from, in order: a permission
 // rule that denies it, an exact-name permission rule that keeps it, MCP tools
 // it needs but the runtime lacks, then where it was installed. Skills with no

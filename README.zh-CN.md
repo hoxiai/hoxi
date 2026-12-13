@@ -131,7 +131,7 @@ npm --prefix web run test:convoy
 
 ## 开源核心与协议
 
-本仓库是 Hoxi **Code 桌面端与 CLI 的 Apache-2.0 上游研发主仓**，包含原生 Agent 接入、跨 CLI 接管、Git Worktree 隔离、系统沙箱、BYOK、现有单项目 QA 门户和桌面端安全边界。使用自带密钥在本地编码无需登录 Hoxi 账号。在线模型目录、每日签到和积分余额由可选扩展提供。
+本仓库是 Hoxi **Code 桌面端与 CLI 的 Apache-2.0 上游研发主仓**，包含原生 Agent 接入、跨 CLI 接管、Git Worktree 隔离、系统沙箱、BYOK、现有单项目 QA 门户和桌面端安全边界。独立构建直接使用你配置的模型服务商和本机 CLI，不加载 Hoxi 账号。桌面登录、官方模型通道与在线目录、云工具、签到和积分由可选扩展启用。本地浏览器和电脑控制及其审批、隔离规则仍在开源核心中。
 
 **Hoxi Remote 已停止维护**。[v0.7.16 手机端源码](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile)仍按 Apache-2.0 提供，后续桌面版本不再附带 Remote APK。新版 Hoxi 手机应用需要单独安装并重新配对，请在桌面端撤销旧配对。
 

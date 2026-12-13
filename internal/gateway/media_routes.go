@@ -19,6 +19,14 @@ import (
 
 const maxLocalMediaUploadBytes = 25 << 20
 
+func (g *Gateway) writeMissingMediaModel(w http.ResponseWriter, kind, message string) {
+	result := map[string]any{"ok": false, "missingCapability": kind, "error": message}
+	if g.cloudToolsAvailable() {
+		result["fallbackTool"] = "hoxi_tools"
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (g *Gateway) registerMediaRoutes() {
 	g.mux.HandleFunc("/api/hoxi/media/capabilities", g.handleMediaCapabilities)
 	g.mux.HandleFunc("/api/hoxi/media/roles", g.handleMediaRoles)
@@ -430,17 +438,12 @@ func (g *Gateway) handleMediaImage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		missingKind := "image"
-		missingMsg := "neither the active model nor any configured local provider supports image generation; configure a Gemini Image, Imagen, GPT-Image, Flux, or Seedream model in Settings -> Providers, or fall back to hoxi_tools (discover -> inspect -> run) if cloud media APIs are available"
+		missingMsg := "neither the active model nor any configured local provider supports image generation; configure a Gemini Image, Imagen, GPT-Image, Flux, or Seedream model in Settings -> Providers"
 		if wantEditSlot {
 			missingKind = "image_edit"
 			missingMsg = "no configured local provider supports image editing/inpainting; configure an image_edit-capable model (such as GPT-Image, Qwen-Image-Edit, Flux-Kontext, Seedream, or Gemini Image) in Settings -> Providers"
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                false,
-			"missingCapability": missingKind,
-			"fallbackTool":      "hoxi_tools",
-			"error":             missingMsg,
-		})
+		g.writeMissingMediaModel(w, missingKind, missingMsg)
 		return
 	}
 
@@ -493,12 +496,7 @@ func (g *Gateway) handleMediaImage(w http.ResponseWriter, r *http.Request) {
 			if wantEditSlot {
 				missingKind = "image_edit"
 			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":                false,
-				"missingCapability": missingKind,
-				"fallbackTool":      "hoxi_tools",
-				"error":             "no configured local image model is supported by its upstream gateway (" + err.Error() + "); configure a working image model in Settings -> Providers, or fall back to hoxi_tools / canvas cutout",
-			})
+			g.writeMissingMediaModel(w, missingKind, "no configured local image model is supported by its upstream gateway ("+err.Error()+"); configure a working image model in Settings -> Providers")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})

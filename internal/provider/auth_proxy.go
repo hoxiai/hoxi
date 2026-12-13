@@ -176,11 +176,8 @@ func (g *Service) handleGlobalConfigProxy(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if g.officialBlocked.Load() {
-			if providers, ok := doc["provider"].(map[string]any); ok {
-				delete(providers, officialProviderID)
-			}
-		}
+		providers, _ := doc["provider"].(map[string]any)
+		g.filterAccountProviders(providers)
 		writeJSON(w, http.StatusOK, doc)
 		return
 	}
@@ -236,9 +233,7 @@ func (g *Service) handleGlobalConfigProxy(w http.ResponseWriter, r *http.Request
 								}
 							}
 						}
-						if g.officialBlocked.Load() {
-							delete(provMap, officialProviderID)
-						}
+						g.filterAccountProviders(provMap)
 					}
 					writeJSON(w, status, cfg)
 					return
@@ -334,7 +329,7 @@ func (g *Service) filterProviderProxyPayload(payload map[string]interface{}) {
 					if p, ok := item.(map[string]interface{}); ok {
 						id, _ = p["id"].(string)
 					}
-					if id != officialProviderID {
+					if !g.accountProviderBlocked(id) {
 						kept = append(kept, item)
 					}
 				}

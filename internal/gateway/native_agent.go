@@ -57,6 +57,7 @@ type gatewayNativeAgent struct {
 	directoryConfig func(string) map[string]any
 	sessionMCP      func(sessionID, directory string) map[string]any
 	hostInvoke      agent.HostInvokeHook
+	cloudTools      func() bool
 	lspEnabled      func() bool
 	skillCatalog    func(ctx context.Context, sessionID, worktreeDir string) string
 
@@ -295,6 +296,11 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	}
 
 	sysPrompt := req.System
+	// The pinned SDK lists optional host tools even without a handler. Keep
+	// its built-in registry and safety rules intact; dispatch also fails closed.
+	if g.cloudTools == nil || !g.cloudTools() {
+		sysPrompt += "\nThe tools gateway (hoxi_tools) is unavailable. Do not load or invoke it, including as a media fallback. Use configured providers only."
+	}
 	if g.skillCatalog != nil &&
 		!strings.Contains(sysPrompt, "<available_skills>") &&
 		!strings.Contains(sysPrompt, "On-demand skills, listed by name only:") {

@@ -40,7 +40,6 @@ import (
 	"github.com/hoxiai/hoxi/internal/scheduler"
 	"github.com/hoxiai/hoxi/internal/skills"
 	"github.com/hoxiai/hoxi/internal/statusbar"
-	"github.com/hoxiai/hoxi/internal/tools"
 	"github.com/hoxiai/hoxi/internal/tunnel"
 	"github.com/hoxiai/hoxi/internal/updater"
 	"github.com/hoxiai/hoxi/internal/workspace"
@@ -67,7 +66,8 @@ type Gateway struct {
 	computer      *computer.Service
 	auth          *auth.Service
 	extensions    []Extension
-	tools         *tools.Service
+	accountRoutes *http.ServeMux
+	cloudTools    bool
 	updater       *updater.Checker
 	sandbox       *sandbox.Manager
 	codeIndex     *codeindex.Service
@@ -163,9 +163,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	if status != nil {
 		status.SetSessionResolver(runnerSvc.ResolveSessionTarget)
 	}
-	authSvc := auth.NewService(nil)
-	providers.SetAuthSource(authSvc)
-	authSvc.SetOnClear(providers.ClearOfficialProvider)
 	updaterSvc := updater.NewChecker(buildinfo.Version, nil)
 	forgeSvc := forge.NewService()
 
@@ -185,8 +182,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		runner:       runnerSvc,
 		browser:      browser.New(),
 		computer:     computer.New(),
-		auth:         authSvc,
-		tools:        tools.NewService(authSvc),
 		updater:      updaterSvc,
 		sandbox:      sandbox.NewManager(""),
 		codeIndex:    codeindex.NewService(""),
@@ -253,6 +248,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	runnerSvc.SetStreamClient(providers)
 	searchHook, inspectHook, impactHook := buildNativeCodeIndexHooks(g.codeIndex)
 	nativeEngine := newGatewayNativeAgent(providers, searchHook, inspectHook, impactHook, providers.LoadHoxiConfigDoc, g.invokeNativeHostTool, g.buildNativeSkillCatalogPrompt)
+	nativeEngine.cloudTools = g.cloudToolsAvailable
 	nativeEngine.repoMap = buildNativeRepoMapHook(g.codeIndex)
 	nativeEngine.codeIndexDirty = g.codeIndex.MarkDirty
 	nativeEngine.onFilesEdited = g.notifyNativeLSPFilesEdited
@@ -322,6 +318,9 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	})
 
 	g.registerRoutes(distFS)
+	if g.auth != nil {
+		g.auth.VerifyStoredAccount()
+	}
 	return g
 }
 
@@ -356,6 +355,9 @@ func (g *Gateway) SetEngineInstaller(fn func(context.Context, bool) (string, err
 }
 
 func (g *Gateway) HandleAuthCallback(ctx context.Context, rawURL string) error {
+	if g.auth == nil {
+		return errors.New("desktop account extension is unavailable")
+	}
 	return g.auth.HandleCallback(ctx, rawURL)
 }
 
@@ -704,15 +706,8 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 		g.forge.RegisterRoutes(g.mux)
 	}
 
-	if g.auth != nil {
-		authHandler := auth.NewHTTPHandler(g.auth)
-		g.mux.Handle("/api/hoxi/auth", authHandler)
-		g.mux.Handle("/api/hoxi/auth/", authHandler)
-	}
+	g.reserveAccountRoutes()
 	g.registerExtensionRoutes()
-	if g.tools != nil {
-		g.mux.Handle("/api/hoxi/tools/", tools.NewHTTPHandler(g.tools))
-	}
 	if g.updater != nil {
 		h := updater.NewHTTPHandler(g.updater)
 		h.SetDraining(g.UpdateDraining)

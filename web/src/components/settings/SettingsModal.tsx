@@ -41,7 +41,7 @@ import AgentPolicyMcpTab from "../models/AgentPolicyMcpTab";
 import AutoModelPoolTab from "../models/AutoModelPoolTab";
 import CustomEndpointTab from "../models/CustomEndpointTab";
 import ModelsRoleTab from "../models/ModelsRoleTab";
-import OfficialChannelTab from "../models/OfficialChannelTab";
+import { surfaceExtension } from "../layout/surface-extension";
 import ProviderCatalogTab from "../models/ProviderCatalogTab";
 import { ChatComposerTab, GeneralAppearanceTab } from "./SettingsGeneralChatTabs";
 import { PrivacySettingsTab } from "./PrivacyControls";
@@ -54,7 +54,6 @@ import {
   UsageSettingsTab,
 } from "./SettingsMergedTabs";
 import { WorkspaceGitSettingsTab } from "./SettingsWorkspaceTerminalTabs";
-import { AccountSettingsTab } from "./AccountSettingsTab";
 
 export default function SettingsModal() {
   const [searchQuery, setSearchQuery] = createSignal("");
@@ -305,11 +304,11 @@ export default function SettingsModal() {
 
   const filteredNavGroups = createMemo(() => {
     const q = searchQuery().trim().toLowerCase();
-    if (!q) return navGroups;
     return navGroups
       .map((grp) => {
-        const groupMatch = grp.groupLabel().toLowerCase().includes(q);
+        const groupMatch = !q || grp.groupLabel().toLowerCase().includes(q);
         const items = grp.items.filter((item) => {
+          if (item.id === "account" && !surfaceExtension.renderAccountSettings) return false;
           if (groupMatch) return true;
           if (item.label().toLowerCase().includes(q)) return true;
           if (item.id.toLowerCase().includes(q)) return true;
@@ -446,6 +445,7 @@ export default function SettingsModal() {
                 </div>
               </div>
 
+              <Show when={surfaceExtension.renderOfficialChannel}>
               <button
                 type="button"
                 onClick={() => selectTab("official")}
@@ -465,6 +465,7 @@ export default function SettingsModal() {
                   </span>
                 </Show>
               </button>
+              </Show>
 
               <Show
                 when={filteredNavGroups().length > 0}
@@ -532,7 +533,7 @@ export default function SettingsModal() {
               </Show>
               <Show when={activeTab() === "official"}>
                 <div class="flex-1 min-h-0 flex flex-col hoxi-view-enter">
-                  <OfficialChannelTab />
+                  {surfaceExtension.renderOfficialChannel?.()}
                 </div>
               </Show>
               <Show when={activeTab() === "custom"}>
@@ -567,7 +568,7 @@ export default function SettingsModal() {
                 <div class={`mx-auto w-full ${activeTab() === "usage" || activeTab() === "diagnostics" ? "max-w-6xl" : "max-w-4xl"}`}>
                   <Show when={activeTab() === "account"}>
                     <div class="hoxi-view-enter">
-                      <AccountSettingsTab />
+                      {surfaceExtension.renderAccountSettings?.()}
                     </div>
                   </Show>
                   <Show when={activeTab() === "general"}>

@@ -93,6 +93,44 @@ func newOfficialTestSite(t *testing.T, unauthorized bool) *httptest.Server {
 	return server
 }
 
+func TestStandaloneProviderRestartKeepsBYOKAndBlocksAccountCredentials(t *testing.T) {
+	_, workspace := setupIsolatedEnv(t)
+	writeLegacyOfficialConfig(t, "custom", "My provider")
+	linked := NewService(0, "", workspace, nil)
+	if err := linked.persistOfficialProvider("https://api.hoxi.ai/v1", "sk-account", []officialModelView{{ID: "hosted"}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(0, "", workspace, nil)
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+	for _, path := range []string{"models", "connect"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/hoxi/provider/official/"+path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s unexpectedly mounted", path)
+		}
+	}
+	for _, doc := range []map[string]any{svc.LoadHoxiConfigDoc(), svc.LoadNativeConfigDoc(workspace)} {
+		providers, _ := doc["provider"].(map[string]any)
+		if providers[officialProviderID] != nil || providers["custom"] == nil {
+			t.Fatal("incorrect provider snapshot after restart")
+		}
+	}
+	if svc.ResolveStoredProviderKey(officialProviderID, "") != "" || svc.ResolveStreamTarget(officialProviderID, "hosted").HasEndpoint {
+		t.Fatal("standalone restart exposed the account provider")
+	}
+	if svc.ResolveStoredProviderKey("custom", "") != "sk-legacy" || !svc.ResolveStreamTarget("custom", "glm-5.3-flash").HasEndpoint {
+		t.Fatal("BYOK stopped working on standalone restart")
+	}
+	if err := svc.PersistHoxiConfigDoc(svc.LoadHoxiConfigDoc()); err != nil {
+		t.Fatal(err)
+	}
+	svc.SetAuthSource(&fakeAuthSource{site: "https://hoxi.ai", token: "device"})
+	if svc.LoadHoxiProvidersMap()[officialProviderID] == nil || svc.ResolveStoredProviderKey(officialProviderID, "") != "sk-account" {
+		t.Fatal("standalone save erased account configuration")
+	}
+}
+
 func TestOfficialModelsPreview(t *testing.T) {
 	t.Setenv("HOXI_HOME", t.TempDir())
 	server := newOfficialTestSite(t, false)
@@ -101,7 +139,7 @@ func TestOfficialModelsPreview(t *testing.T) {
 	svc.SetAuthSource(&fakeAuthSource{site: server.URL, token: "hox_dt_test"})
 
 	mux := http.NewServeMux()
-	svc.RegisterRoutes(mux)
+	svc.RegisterOfficialRoutes(mux)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/hoxi/provider/official/models", nil))
@@ -137,7 +175,7 @@ func TestOfficialConnectProvisionsProvider(t *testing.T) {
 	svc.SetAuthSource(&fakeAuthSource{site: server.URL, token: "hox_dt_test"})
 
 	mux := http.NewServeMux()
-	svc.RegisterRoutes(mux)
+	svc.RegisterOfficialRoutes(mux)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/hoxi/provider/official/connect", bytes.NewReader([]byte(`{}`))))
@@ -212,7 +250,7 @@ func TestOfficialRoutesRequireLogin(t *testing.T) {
 	svc.SetAuthSource(&fakeAuthSource{site: "https://hoxi.ai", token: ""})
 
 	mux := http.NewServeMux()
-	svc.RegisterRoutes(mux)
+	svc.RegisterOfficialRoutes(mux)
 
 	modelsRec := httptest.NewRecorder()
 	mux.ServeHTTP(modelsRec, httptest.NewRequest(http.MethodGet, "/api/hoxi/provider/official/models", nil))
@@ -242,7 +280,7 @@ func TestOfficialConnectInvalidatesRevokedToken(t *testing.T) {
 	auth.onClear = svc.ClearOfficialProvider
 
 	mux := http.NewServeMux()
-	svc.RegisterRoutes(mux)
+	svc.RegisterOfficialRoutes(mux)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/hoxi/provider/official/connect", nil))

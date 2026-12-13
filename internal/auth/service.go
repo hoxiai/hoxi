@@ -75,19 +75,30 @@ func NewService(logger *slog.Logger) *Service {
 		siteBaseURL:   hoxipaths.ServerBaseURL(),
 		launchBrowser: launch,
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 
 	// 启动时按当前服务端地址加载对应的本地凭据，避免 dev 与正式环境串用或误清
 	if stored, err := svc.store.LoadForServer(svc.serverBaseURL); err == nil && stored != nil {
 		svc.current = stored
-		if !hoxipaths.AuxiliaryNetworkDisabled() {
-			go svc.verifyBackground(stored, svc.serverBaseURL, svc.generation)
-		}
 	}
 
 	return svc
+}
+
+// VerifyStoredAccount starts the optional startup check only after all owners
+// of account credentials have installed their invalidation callbacks.
+func (s *Service) VerifyStoredAccount() {
+	if hoxipaths.AuxiliaryNetworkDisabled() {
+		return
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.current != nil && s.current.DeviceToken != "" {
+		go s.verifyBackground(s.current, s.serverBaseURL, s.generation)
+	}
 }
 
 func (s *Service) ServerBaseURL() string {

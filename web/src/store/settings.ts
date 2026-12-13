@@ -21,6 +21,7 @@ import {
   type ProviderModalTab,
 } from "./workspace-state";
 import { resetAllCompanionSettings } from "./companion";
+import { hasDesktopAccount } from "../services/platform-api";
 import { evictSessionTranscriptsNow } from "./session-transcripts";
 import { resetAllWallpaperSettings, syncWallpaperDOM } from "./wallpaper";
 
@@ -384,11 +385,19 @@ if (typeof window !== "undefined" && window.matchMedia) {
   });
 }
 
+function resolveSettingsTab(tab: SettingsTab): SettingsTab {
+  if (!hasDesktopAccount()) {
+    if (tab === "official") return "providers";
+    if (tab === "account") return "general";
+  }
+  return tab === "terminal" ? "general" : tab;
+}
+
 export function openSettingsModal(
   tab: SettingsTab = "general",
   editProviderID: string | null = null
 ) {
-  const resolvedTab: SettingsTab = tab === "terminal" ? "general" : tab;
+  const resolvedTab = resolveSettingsTab(tab);
   setWorkspace("editingProviderID", resolvedTab === "custom" ? editProviderID : null);
   setAppSettings({ activeTab: resolvedTab, modalOpen: true });
 }
@@ -437,7 +446,7 @@ export function requestSettingsTab(
   tab: SettingsTab,
   editProviderID: string | null = null
 ) {
-  const resolvedTab: SettingsTab = tab === "terminal" ? "general" : tab;
+  const resolvedTab = resolveSettingsTab(tab);
   const targetEditID = resolvedTab === "custom" ? editProviderID : null;
   if (
     appSettings.modalOpen &&

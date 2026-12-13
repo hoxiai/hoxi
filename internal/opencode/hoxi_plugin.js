@@ -33,7 +33,7 @@ export const HOXI_FALLBACK_GUIDANCE =
   "context (symbol source, callers, callees, blast radius and tests in one call) or search -> inspect the target lines -> " +
   "callers / callees / impact. Reviews and questions are read-only; edit, then refresh the index and verify, only when the task asks for changes. " +
   "For Office and PDF documents (.xlsx, .xls, .ods, .csv, .tsv, .docx, .pptx, .pdf), prefer the built-in zero-dependency 'hoxi doc inspect|read|write-xlsx|set-cell|write-docx|write-pptx|write-pdf' CLI before installing third-party packages. " +
-  "When generating or editing raster images/illustrations/UI assets, prefer the built-in 'hoxi_image' tool; for video clips, prefer 'hoxi_video' (both check the active model's native capability first, then configured local models, before falling back to hoxi_tools). " +
+  "When generating or editing raster images/illustrations/UI assets, prefer the built-in 'hoxi_image' tool; for video clips, prefer 'hoxi_video' (both check the active model's native capability first, then configured local models). " +
   "Handle normal requests directly in the main turn without emitting a hoxi-subtasks block. " +
   "ONLY when the user explicitly asks to spawn/start a background subtask and continue chatting in the main thread, or explicitly asks to split work into isolated parallel coding subtasks, " +
   "do NOT call the synchronous task tool (which blocks the turn); instead output a fenced hoxi-subtasks JSON block " +
@@ -61,6 +61,7 @@ function createGoalReportTool() {
 }
 
 export default async function HoxiPlugin({ directory: factoryDir } = {}) {
+  const cloudTools = process.env.HOXI_CLOUD_TOOLS === "1";
   const resolveFrozenProjectMemory = createFrozenProjectMemoryResolver(factoryDir);
   const skillCatalog = createSkillCatalog(factoryDir);
   return {
@@ -72,14 +73,14 @@ export default async function HoxiPlugin({ directory: factoryDir } = {}) {
       delete cfg.permission.hoxi_tools;
       delete cfg.permission.hoxi_computer;
       cfg.permission.hoxi_browser = "ask";
-      cfg.permission.hoxi_tools = "ask";
+      cfg.permission.hoxi_tools = cloudTools ? "ask" : "deny";
       cfg.permission.hoxi_computer = "ask";
     },
     tool: {
       hoxi_code_index: createCodeIndexTool(),
       hoxi_browser: createBrowserTool(),
       hoxi_computer: createComputerTool(),
-      hoxi_tools: createToolsGatewayTool(),
+      ...(cloudTools ? { hoxi_tools: createToolsGatewayTool() } : {}),
       hoxi_image: createImageGenerationTool(),
       hoxi_video: createVideoGenerationTool(),
       hoxi_speech: createSpeechSynthesisTool(),

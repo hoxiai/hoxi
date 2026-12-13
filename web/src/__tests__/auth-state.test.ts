@@ -1,5 +1,7 @@
-import { authAPI } from "../services/api";
+import { authAPI, hoxiAPI } from "../services/api";
 import { errorMessageOf } from "../services/http";
+import { hasDesktopAccount, officialChannelAPI } from "../services/platform-api";
+import { appSettings, openSettingsModal, requestSettingsTab, setAppSettings } from "../store/settings";
 import {
   accountBenefits,
   cancelDesktopAuthorization,
@@ -23,34 +25,84 @@ import {
   setDesktopAuth,
   startDesktopAuthorization,
 } from "../store/auth-state";
-import { officialChannelState, setOfficialChannelState } from "../store/provider-official";
+import { connectOfficialChannel, officialChannelState, setOfficialChannelState } from "../store/provider-official";
 import { OFFICIAL_PROVIDER_ID, setWorkspace, workspace } from "../store/workspace-state";
 import { assertEqual, describe, it } from "./test-harness";
 
 describe("desktop auth state & race protection", () => {
-  it("loads identity without any follow-up requests when no extension is installed", async () => {
+  it("makes no account or hosted model requests and redirects stale tabs without an extension", async () => {
     const previousFetch = globalThis.fetch;
-    const paths: string[] = [];
+    const previous = { activeTab: appSettings.activeTab, modalOpen: appSettings.modalOpen };
+    const editing = workspace.editingProviderID;
+    let calls = 0;
     try {
       assertEqual(accountBenefits, undefined);
+      assertEqual(hasDesktopAccount(), false);
+      globalThis.fetch = async () => { calls++; throw new Error("unexpected network request"); };
+      assertEqual(await refreshAuthStatus(), null);
+      const results = await Promise.allSettled([officialChannelAPI.models(), officialChannelAPI.connect()]);
+      assertEqual(results.every((r) => r.status === "rejected"), true);
+      openSettingsModal("account");
+      assertEqual(appSettings.activeTab, "general");
+      requestSettingsTab("official");
+      assertEqual(appSettings.activeTab, "providers");
+      assertEqual(calls, 0);
+    } finally {
+      globalThis.fetch = previousFetch;
+      setAppSettings(previous);
+      setWorkspace("editingProviderID", editing);
+    }
+  });
+
+  it("invalidates only the matching account generation", async () => {
+    const previousStatus = authAPI.getStatus;
+    try {
       setDesktopAuth({ isLoggedIn: false, user: null });
       const previousGeneration = desktopAuthGeneration();
-      globalThis.fetch = async (path) => {
-        paths.push(String(path));
-        return Response.json({
-          isLoggedIn: true, isAuthorizing: false, serverBaseUrl: "https://hoxi.ai",
-          user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
-        });
-      };
+      authAPI.getStatus = async () => ({
+        isLoggedIn: true, isAuthorizing: false, serverBaseUrl: "https://hoxi.ai",
+        user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
+      });
       await refreshAuthStatus();
-      assertEqual(paths.join(","), "/api/hoxi/auth/status");
       invalidateDesktopAuth(previousGeneration);
       assertEqual(desktopAuth.isLoggedIn, true);
       invalidateDesktopAuth(desktopAuthGeneration());
       assertEqual(desktopAuth.isLoggedIn, false);
       assertEqual(desktopAuth.user, null);
     } finally {
-      globalThis.fetch = previousFetch;
+      authAPI.getStatus = previousStatus;
+    }
+  });
+
+  it("resyncs revoked provisioning once and ignores a late 401 after same-user reauthorization", async () => {
+    const saved = { auth: { ...desktopAuth }, get: authAPI.getStatus, connect: hoxiAPI.connectOfficialChannelProvider };
+    const user = { id: 1, email: "dev@hoxi.ai", nickname: "Dev" };
+    const serverBaseUrl = "https://hoxi.ai";
+    let calls = 0;
+    let reads = 0;
+    try {
+      setDesktopAuth({ isLoggedIn: true, user, serverBaseUrl, accountRevision: "first" });
+      authAPI.getStatus = async () => {
+        reads++;
+        return reads === 1
+          ? { isLoggedIn: true, user, isAuthorizing: false, serverBaseUrl, accountRevision: "second" }
+          : { isLoggedIn: false, isAuthorizing: false, serverBaseUrl };
+      };
+      hoxiAPI.connectOfficialChannelProvider = async () => {
+        if (++calls === 1) await refreshAuthStatus();
+        throw new Error("HTTP 401: not logged in");
+      };
+      await connectOfficialChannel().catch(() => {});
+      assertEqual(desktopAuth.accountRevision, "second");
+      assertEqual(reads, 1);
+      await connectOfficialChannel().catch(() => {});
+      assertEqual(reads, 2);
+      assertEqual(calls, 2);
+      assertEqual(desktopAuth.isLoggedIn, false);
+    } finally {
+      setDesktopAuth(saved.auth);
+      authAPI.getStatus = saved.get;
+      hoxiAPI.connectOfficialChannelProvider = saved.connect;
     }
   });
 

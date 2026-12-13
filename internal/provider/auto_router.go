@@ -344,6 +344,13 @@ func (g *Service) selectFastReviewCandidate() (string, string) {
 func (g *Service) disabledProvidersSet() map[string]bool {
 	out := map[string]bool{}
 	doc := g.loadHoxiConfigDoc()
+	if g.officialBlocked.Load() {
+		out[officialProviderID] = true
+		providers, _ := doc["provider"].(map[string]any)
+		if legacyOfficialProvider(providers) {
+			out["ainode"] = true
+		}
+	}
 	switch raw := doc["disabled_providers"].(type) {
 	case []interface{}:
 		for _, item := range raw {

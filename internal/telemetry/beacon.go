@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoxiai/hoxi/internal/auth"
 	"github.com/hoxiai/hoxi/internal/buildinfo"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
@@ -69,7 +68,7 @@ func newInstallID() string {
 }
 
 // ReportLaunch 上报一次启动事件。首次启动（新 installId）上报 event=install，其余为 launch。
-// 已登录设备会附带对应服务端的设备令牌，便于服务端关联到用户；上报失败仅记日志。
+// 启动统计与桌面账号独立，不读取设备凭据。
 func ReportLaunch(logger *slog.Logger) {
 	if !Enabled() {
 		return
@@ -77,11 +76,11 @@ func ReportLaunch(logger *slog.Logger) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 		defer cancel()
-		sendLaunchBeacon(ctx, &http.Client{Timeout: requestTimeout}, hoxipaths.ServerBaseURL(), auth.NewTokenStore(), logger)
+		sendLaunchBeacon(ctx, nil, hoxipaths.ServerBaseURL(), logger)
 	}()
 }
 
-func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string, store *auth.TokenStore, logger *slog.Logger) {
+func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string, logger *slog.Logger) {
 	id, created, err := LoadOrCreateInstallID()
 	if err != nil && logger != nil {
 		logger.Warn("telemetry install id persistence failed", "error", err)
@@ -114,14 +113,11 @@ func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", buildinfo.UserAgent())
-	if store != nil {
-		if stored, loadErr := store.LoadForServer(serverURL); loadErr == nil && stored != nil && stored.DeviceToken != "" {
-			req.Header.Set("Authorization", "Bearer "+stored.DeviceToken)
-		}
-	}
-
 	if client == nil {
-		client = &http.Client{Timeout: requestTimeout}
+		client = &http.Client{
+			Timeout:       requestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

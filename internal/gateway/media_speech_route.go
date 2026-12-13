@@ -14,6 +14,8 @@ import (
 	"github.com/hoxiai/hoxi/internal/llm"
 )
 
+const missingSpeechModel = "neither the active model nor any configured local provider supports speech synthesis; configure a TTS model (OpenAI gpt-4o-mini-tts / tts-1, Gemini TTS, CosyVoice, ElevenLabs, FishAudio) in Settings -> Providers"
+
 type mediaSpeechRequest struct {
 	Text       string  `json:"text"`
 	Prompt     string  `json:"prompt,omitempty"`
@@ -103,12 +105,7 @@ func (g *Gateway) handleMediaSpeech(w http.ResponseWriter, r *http.Request) {
 		if writeAppMediaFailure(w, r, llm.ErrUnavailable) {
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                false,
-			"missingCapability": "speech",
-			"fallbackTool":      "hoxi_tools",
-			"error":             "neither the active model nor any configured local provider supports speech synthesis; configure a TTS model (OpenAI gpt-4o-mini-tts / tts-1, Gemini TTS, CosyVoice, ElevenLabs, FishAudio) in Settings -> Providers, or fall back to hoxi_tools (elevenlabs / fishaudio)",
-		})
+		g.writeMissingMediaModel(w, "speech", missingSpeechModel)
 		return
 	}
 
@@ -125,12 +122,7 @@ func (g *Gateway) handleMediaSpeech(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, llm.ErrUnavailable) {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":                false,
-				"missingCapability": "speech",
-				"fallbackTool":      "hoxi_tools",
-				"error":             "neither the active model nor any configured local provider supports speech synthesis; configure a TTS model (OpenAI gpt-4o-mini-tts / tts-1, Gemini TTS, CosyVoice, ElevenLabs, FishAudio) in Settings -> Providers, or fall back to hoxi_tools (elevenlabs / fishaudio)",
-			})
+			g.writeMissingMediaModel(w, "speech", missingSpeechModel)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})

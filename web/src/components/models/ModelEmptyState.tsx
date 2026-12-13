@@ -15,6 +15,7 @@ import {
   ensureLocalCLIStatusLoaded,
   errorMessageOf,
   freeOpenCodeSetupState,
+  hasDesktopAccount,
   isRunnerAuthMode,
   localCLIStatusItems,
   openProviderModal,
@@ -212,7 +213,7 @@ export function ModelEmptyState(props: {
           {t("models.connectProviderOrAdd")}
         </button>
 
-        <Show when={props.mode === "empty" && !desktopAuth.isLoggedIn}>
+        <Show when={hasDesktopAccount() && props.mode === "empty" && !desktopAuth.isLoggedIn}>
           <button
             type="button"
             onClick={() => {

@@ -561,8 +561,8 @@ function evaluatePromptModalityIntentUntagged(promptText: string, opts?: PromptI
       mediaModality: "video",
       defaultAspectRatio: "9:16",
       mediaRoutingDirective: hasLocalVideo
-        ? "[Modality Router: Video & Storyboard Generation]\n- Keep the session orchestrator on a tool-calling Vision chat model.\n- When the user is requesting video rendering (not merely auditing code or reviewing a report): Invoke `hoxi_video` (checks the active model's native video capability first, then configured local video models) to render and save video to disk; fall back to `hoxi_tools` only if local rendering is unavailable."
-        : "[Modality Router: Video & Storyboard Generation]\n- Keep the session orchestrator on a tool-calling Vision chat model.\n- When the user is requesting video creation, structure shot lists and `.srt` captions in the workspace; invoke `hoxi_video` if a local video model is configured, otherwise invoke `hoxi_tools` video synthesis endpoints when external video rendering is requested.",
+        ? "[Modality Router: Video & Storyboard Generation]\n- Keep the session orchestrator on a tool-calling Vision chat model.\n- When the user is requesting video rendering (not merely auditing code or reviewing a report): Invoke `hoxi_video` (checks the active model's native video capability first, then configured local video models) to render and save video to disk."
+        : "[Modality Router: Video & Storyboard Generation]\n- Keep the session orchestrator on a tool-calling Vision chat model.\n- When the user is requesting video creation, structure shot lists and `.srt` captions in the workspace; invoke `hoxi_video` to check for a configured video model and report any missing capability.",
     };
   }
 
@@ -592,7 +592,7 @@ function evaluatePromptModalityIntentUntagged(promptText: string, opts?: PromptI
       defaultAspectRatio: ratio,
       mediaRoutingDirective: hasLocalImage
         ? "[Modality Router: Image & Visual Asset Generation]\n- When the user is asking to create or edit a visual deliverable (not merely auditing code or reviewing a pasted report), do NOT stop at a text-only description — invoke `hoxi_image` (checks the active model's native capability first, then configured local image models) to save the visual output to disk."
-        : "[Modality Router: Image & Visual Asset Generation]\n- When the user is asking to create or edit a visual deliverable (not merely auditing code or reviewing a pasted report), do NOT stop at a text-only description — invoke `hoxi_image` (or generate deterministic SVG assets in the workspace, or fall back to `hoxi_tools` when no local raster image model is configured) to save the visual output to disk.",
+        : "[Modality Router: Image & Visual Asset Generation]\n- When the user is asking to create or edit a visual deliverable (not merely auditing code or reviewing a pasted report), do NOT stop at a text-only description — invoke `hoxi_image` or generate deterministic SVG assets in the workspace to save the visual output to disk.",
     };
   }
 
@@ -606,8 +606,8 @@ function evaluatePromptModalityIntentUntagged(promptText: string, opts?: PromptI
       mediaModality: "audio",
       defaultAspectRatio: "9:16",
       mediaRoutingDirective: hasLocalSpeech
-        ? "[Modality Router: Voiceover & Subtitle Alignment]\n- When the user is requesting spoken audio output (not merely auditing code or reviewing a report), generate time-aligned `.srt` subtitles in the workspace and invoke `hoxi_speech` (checks the active model's native audio capability first, then configured local TTS models) to save spoken audio to disk; fall back to `hoxi_tools` only if unavailable."
-        : "[Modality Router: Voiceover & Subtitle Alignment]\n- When the user is requesting spoken audio output, generate time-aligned `.srt` subtitles in the workspace; invoke `hoxi_speech` if a local TTS model is configured, otherwise invoke `hoxi_tools` (`elevenlabs` / `fishaudio`) when audio synthesis is requested.",
+        ? "[Modality Router: Voiceover & Subtitle Alignment]\n- When the user is requesting spoken audio output (not merely auditing code or reviewing a report), generate time-aligned `.srt` subtitles in the workspace and invoke `hoxi_speech` (checks the active model's native audio capability first, then configured local TTS models) to save spoken audio to disk."
+        : "[Modality Router: Voiceover & Subtitle Alignment]\n- When the user is requesting spoken audio output, generate time-aligned `.srt` subtitles in the workspace; invoke `hoxi_speech` to check for a configured TTS model and report any missing capability.",
     };
   }
 

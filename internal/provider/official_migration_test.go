@@ -67,12 +67,15 @@ func TestSetAuthSourceKeepsLegacyOfficialProviderWhenSignedOut(t *testing.T) {
 	svc := NewService(0, "", workspace, nil)
 	svc.SetAuthSource(&fakeAuthSource{site: "https://hoxi.ai"})
 
-	providers, _ := svc.LoadHoxiConfigDoc()["provider"].(map[string]interface{})
+	providers, _ := svc.loadHoxiConfigDoc()["provider"].(map[string]interface{})
 	if _, ok := providers[officialProviderID]; ok {
 		t.Fatal("signed-out account must not gain the official provider")
 	}
 	if _, ok := providers["ainode"]; !ok {
 		t.Fatal("signed-out migration must not touch legacy config")
+	}
+	if _, ok := svc.LoadHoxiProvidersMap()["ainode"]; ok || svc.ResolveStoredProviderKey("ainode", "") != "" {
+		t.Fatal("signed-out account can still use the legacy official credential")
 	}
 }
 
@@ -81,6 +84,9 @@ func TestSetAuthSourceLeavesThirdPartyAinodeGateway(t *testing.T) {
 	writeLegacyOfficialConfig(t, "ainode", "My AINode Gateway")
 
 	svc := NewService(0, "", workspace, nil)
+	if svc.ResolveStoredProviderKey("ainode", "") != "sk-legacy" {
+		t.Fatal("standalone build must preserve BYOK for a non-official provider")
+	}
 	svc.SetAuthSource(&fakeAuthSource{site: "https://hoxi.ai", token: "device-token"})
 
 	providers, _ := svc.LoadHoxiConfigDoc()["provider"].(map[string]interface{})

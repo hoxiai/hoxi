@@ -1,6 +1,7 @@
 // web/src/store/provider-official.ts
 import { createStore } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
+import { httpErrorStatus } from "../services/http";
 import type { OfficialChannelModel } from "../services/platform-api";
 import { t } from "../i18n";
 import {
@@ -123,7 +124,12 @@ export async function connectOfficialChannel(): Promise<OfficialChannelConnectRe
   const account = desktopAuthGeneration();
   const current = () => account === desktopAuthGeneration() && desktopAuth.isLoggedIn;
   if (!current()) throw new Error(t("models.officialConnectLoginRequired"));
-  const res = await hoxiAPI.connectOfficialChannelProvider();
+  const res = await hoxiAPI.connectOfficialChannelProvider().catch(async (error) => {
+    // A rejected device credential may already have been cleared by the
+    // gateway. Read the current identity; never replay key provisioning.
+    if (current() && httpErrorStatus(error) === 401) await refreshAuthStatus();
+    throw error;
+  });
   if (!current() || !res?.authenticated) {
     throw new Error(t("models.officialConnectLoginRequired"));
   }
@@ -137,6 +143,7 @@ export async function connectOfficialChannel(): Promise<OfficialChannelConnectRe
     selectProviderModelPreservingBusySession({ providerID: pid, modelID: firstModelID });
   }
   await loadOfficialChannelModels(true);
+  if (!current()) throw new Error(t("models.officialConnectLoginRequired"));
   return {
     providerId: pid,
     baseUrl: res.baseUrl,
@@ -167,7 +174,9 @@ export async function ensureOfficialProviderConnected(): Promise<void> {
   } catch (err: any) {
     // Keep the failure visible in the official settings entry instead of only
     // surfacing it later as a generic engine 500 on the selected model.
-    setOfficialChannelState({ error: err?.message || t("models.officialConnectFailed") });
+    if (account === desktopAuthGeneration() && desktopAuth.isLoggedIn) {
+      setOfficialChannelState({ error: err?.message || t("models.officialConnectFailed") });
+    }
   } finally {
     if (officialAutoConnectGeneration === account) officialAutoConnectGeneration = null;
   }

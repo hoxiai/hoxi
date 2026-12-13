@@ -224,7 +224,6 @@ const GO_ALLOWED_DOMAIN_IMPORTS: Record<string, string[]> = {
   "runner/memstore": ["worktree"],
   "runner/procgroup": ["runner/shellpolicy"],
   "runner/shellpolicy": ["sandbox", "worktree"],
-  telemetry: ["auth"],
 };
 
 const SOURCE_EXT = /\.(go|ts|tsx|js|m)$/;

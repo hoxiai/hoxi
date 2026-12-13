@@ -85,6 +85,7 @@ type RequestContext struct {
 	AllowedRoots    []string
 	ExtraSkillDirs  []string
 	ExtraMCPServers []string
+	CloudTools      bool // Set by the host, never by project configuration.
 	// Surface is "work" for Work workspaces, where Hoxi-managed workflow
 	// skills stay in the automatic catalog; anything else is a code project.
 	Surface string
@@ -405,7 +406,7 @@ func (s *Service) resolveContext(ctx context.Context, directory, sessionID, requ
 }
 
 func catalogCacheKey(rc RequestContext) string {
-	return rc.Runtime + "\x00" + rc.Directory + "\x00" + rc.SessionID + "\x00" + rc.Surface + "\x00" + strings.Join(rc.ExtraSkillDirs, "\x1f") + "\x00" + strings.Join(rc.ExtraMCPServers, "\x1f")
+	return fmt.Sprintf("%t\x00", rc.CloudTools) + rc.Runtime + "\x00" + rc.Directory + "\x00" + rc.SessionID + "\x00" + rc.Surface + "\x00" + strings.Join(rc.ExtraSkillDirs, "\x1f") + "\x00" + strings.Join(rc.ExtraMCPServers, "\x1f")
 }
 
 func (s *Service) loadOpenCodeCatalog(ctx context.Context, rc RequestContext, forceRefresh bool) ([]cachedSkillEntry, error) {
@@ -477,6 +478,9 @@ func (s *Service) loadOpenCodeCatalog(ctx context.Context, rc RequestContext, fo
 		seenNames[name] = true
 		entry := buildSkillEntry(rc, item)
 		decision := classifyExposure(engineCfg, hoxiDir, rc.Surface, name, entry.resolvedPath, item.Content)
+		if !rc.CloudTools && isBundledToolsSkill(hoxiDir, entry.resolvedPath, name, item.Content) {
+			decision = exposureDecision{exposure: ExposureUnavailable, reason: reasonMissingTools, missingTools: []string{"hoxi_tools"}}
+		}
 		if action, _ := (engineSkillConfig{rules: localSkillRules}).ruleFor(name); action == "deny" {
 			decision = exposureDecision{exposure: ExposureUnavailable, reason: reasonConfigDenied}
 		}

@@ -363,7 +363,7 @@ func (g *Service) resolveCodexOAuthConnection(ctx context.Context, providerID, c
 }
 
 func (g *Service) resolveEffectiveProviderConnection(providerID, hintBaseURL, hintNPM string) (baseURL, apiKey, npm string, headers map[string]string) {
-	if providerID == officialProviderID && g.officialBlocked.Load() {
+	if g.accountProviderBlocked(providerID) {
 		return "", "", "", nil
 	}
 	hintURL := strings.TrimSpace(g.localizeBridgeURL(hintBaseURL))

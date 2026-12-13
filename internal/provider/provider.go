@@ -96,8 +96,6 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/provider/test-model", s.handleTestProviderModel)
 	mux.HandleFunc("/api/hoxi/provider/mcp-oauth/start", s.handleProviderMCPOAuthStart)
 	mux.HandleFunc("/api/hoxi/provider/mcp-oauth/poll", s.handleProviderMCPOAuthPoll)
-	mux.HandleFunc("/api/hoxi/provider/official/models", s.handleOfficialModels)
-	mux.HandleFunc("/api/hoxi/provider/official/connect", s.handleOfficialConnect)
 	for _, action := range assistActions {
 		mux.HandleFunc("/api/hoxi/provider/"+action, s.serveAssist(action))
 	}
@@ -149,7 +147,10 @@ func (s *Service) ResolveStoredProviderKey(providerID, requestedBaseURL string) 
 }
 
 func (s *Service) LoadHoxiConfigDoc() map[string]interface{} {
-	return s.loadHoxiConfigDoc()
+	doc := s.loadHoxiConfigDoc()
+	providers, _ := doc["provider"].(map[string]any)
+	s.filterAccountProviders(providers)
+	return doc
 }
 
 func (s *Service) LoadHoxiProvidersMap() map[string]interface{} {
@@ -568,7 +569,7 @@ func (g *Service) isAuthorizedProviderBaseURL(providerID, requestedBaseURL strin
 }
 
 func (g *Service) resolveProviderConnection(providerID, hintBaseURL, hintNPM string) (baseURL, apiKey, npm string, headers map[string]string) {
-	if providerID == officialProviderID && g.officialBlocked.Load() {
+	if g.accountProviderBlocked(providerID) {
 		return "", "", "", nil
 	}
 	baseURL = strings.TrimSpace(g.localizeBridgeURL(hintBaseURL))
@@ -713,7 +714,7 @@ func (g *Service) resolveOpenCodeLiveModelConfig(providerID, modelID string) (ba
 }
 
 func (g *Service) resolveStoredProviderKey(providerID, requestedBaseURL string) string {
-	if providerID == officialProviderID && g.officialBlocked.Load() {
+	if g.accountProviderBlocked(providerID) {
 		return ""
 	}
 	openCodeBaseURL, openCodeKey, _, _ := g.resolveOpenCodeLiveModelConfig(providerID, "")

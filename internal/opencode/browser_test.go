@@ -16,12 +16,13 @@ import (
 func TestBrowserOverlay(t *testing.T) {
 	raw := `{"model":"test/model","plugin":["existing",["configured",{"enabled":true}]],"permission":{"edit":"ask"}}`
 	t.Setenv("OPENCODE_CONFIG_CONTENT", raw)
+	t.Setenv("HOXI_CLOUD_TOOLS", "1") // An inherited value cannot opt the host in.
 	env, cleanup, err := PrepareBrowserPlugin("http://127.0.0.1:9000", "secret", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	if len(env) != 5 || env[1] != "HOXI_GATEWAY_URL=http://127.0.0.1:9000" || env[2] != "HOXI_BROWSER_URL=http://127.0.0.1:9000" || env[3] != "HOXI_BROWSER_TOKEN=secret" || !strings.HasPrefix(env[4], "HOXI_SANDBOX_ROOT=") {
+	if len(env) != 6 || env[1] != "HOXI_GATEWAY_URL=http://127.0.0.1:9000" || env[2] != "HOXI_BROWSER_URL=http://127.0.0.1:9000" || env[3] != "HOXI_BROWSER_TOKEN=secret" || !strings.HasPrefix(env[4], "HOXI_SANDBOX_ROOT=") || env[5] != "HOXI_CLOUD_TOOLS=0" {
 		t.Fatalf("unexpected overlay: %v", env)
 	}
 	var config map[string]json.RawMessage
@@ -97,6 +98,10 @@ func TestBrowserOverlayInvalidConfig(t *testing.T) {
 }
 
 func TestBrowserOverlayWithoutConfig(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOXI_OFFLINE", "0")
+	EnableCloudTools()
+	t.Cleanup(func() { cloudToolsRegistered.Store(false) })
 	old, exists := os.LookupEnv("OPENCODE_CONFIG_CONTENT")
 	_ = os.Unsetenv("OPENCODE_CONFIG_CONTENT")
 	t.Cleanup(func() {
@@ -111,10 +116,19 @@ func TestBrowserOverlayWithoutConfig(t *testing.T) {
 			_ = os.Setenv("OPENCODE_CONFIG_CONTENT", raw)
 		}
 		env, cleanup, err := PrepareBrowserPlugin("http://127.0.0.1:9000", "secret", nil)
-		if err != nil || len(env) != 5 {
+		if err != nil || len(env) != 6 || env[5] != "HOXI_CLOUD_TOOLS=1" {
 			t.Fatalf("valid empty config rejected: %v", err)
 		}
 		cleanup()
+	}
+	t.Setenv("HOXI_OFFLINE", "1")
+	env, cleanup, err := PrepareBrowserPlugin("http://127.0.0.1:9000", "secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if env[5] != "HOXI_CLOUD_TOOLS=0" {
+		t.Fatal("offline overlay exposed cloud tools")
 	}
 }
 

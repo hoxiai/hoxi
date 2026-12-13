@@ -25,6 +25,7 @@ import {
   fetchGateways,
   freeOpenCodeSetupState,
   getProviderSourceLabel,
+  hasDesktopAccount,
   isCustomOrConfiguredProvider,
   isImportedOpenCodeProvider,
   leaderboardState,
@@ -95,7 +96,7 @@ export default function ProviderCatalogTab() {
   });
 
   createEffect(() => {
-    if (desktopAuth.isLoggedIn) {
+    if (hasDesktopAccount() && desktopAuth.isLoggedIn) {
       void loadOfficialChannelModels();
     }
   });
@@ -280,7 +281,7 @@ export default function ProviderCatalogTab() {
             )}
           </Show>
 
-          <Show when={desktopAuth.isLoggedIn}>
+          <Show when={hasDesktopAccount() && desktopAuth.isLoggedIn}>
             <button
               type="button"
               onClick={() => openSettingsModal("official")}
