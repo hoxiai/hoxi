@@ -106,6 +106,8 @@ export function ComposerSendButtons(props: {
             type="button"
             disabled={props.spawningSubtask || props.sending}
             onClick={props.onSpawnSubtask}
+            data-spawn-subtask=""
+            aria-label={t("timeline.spawnSubtaskAside")}
             title={t("timeline.spawnSubtaskAsideTooltip")}
             class="inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[var(--accent-border)] bg-[var(--accent-surface)]/70 px-2.5 text-[11px] font-medium leading-none text-[var(--accent-primary)] hover:bg-[var(--accent-surface)] disabled:opacity-50 transition-colors cursor-pointer"
           >
@@ -280,7 +282,7 @@ export function ComposerBottomToolbar(props: {
           </Show>
         </div>
 
-        <div class="composer-toolbar-right flex flex-wrap items-center justify-end gap-1.5 self-end">
+        <div class="composer-toolbar-right flex flex-wrap items-center justify-end gap-1.5 self-end" data-busy={props.busy ? "" : undefined}>
           <ContextProgressPill />
           <ApprovalModePill runtime={props.runtime} sandboxMode={props.sandboxMode} />
           <ComposerVoiceInputButton

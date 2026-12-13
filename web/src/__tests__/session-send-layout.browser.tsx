@@ -60,7 +60,7 @@ function assertToolbarGeometry(toolbar: HTMLElement, context: string) {
 
 async function checkCrowdedBusyComposer(opts: {
   language: "en-US" | "zh-CN";
-  approvalMode: "trusted" | "unattended";
+  approvalMode: "auto" | "trusted" | "unattended";
   fontScale: "compact" | "default" | "comfortable" | "large";
   width: number;
   isolated?: boolean;
@@ -69,6 +69,7 @@ async function checkCrowdedBusyComposer(opts: {
   agentMode?: string;
 }) {
   const exemptCount = opts.exemptCount ?? 0;
+  const compactControls = opts.approvalMode === "auto";
   const agentMode = opts.agentMode ?? "build";
   const dirty = opts.dirty ?? Boolean(opts.isolated);
   const sid = `ses_crowded_${opts.language}_${opts.approvalMode}_${opts.fontScale}_${opts.width}_${Boolean(opts.isolated)}_${dirty}_${exemptCount}_${agentMode}`;
@@ -113,14 +114,14 @@ async function checkCrowdedBusyComposer(opts: {
         id: "google", name: "Google",
         models: {
           "gemini-4-neon": {
-            id: "gemini-4-neon", name: "Gemini 4 Neon (XHigh)",
+            id: "gemini-4-neon", name: compactControls ? "Gemini" : "Gemini 4 Neon (XHigh)",
             reasoning: true, variants, limit: { context: 200000, output: 16384 },
           },
-          "whisper-1": { id: "whisper-1", name: "Whisper" },
+          ...(!compactControls && { "whisper-1": { id: "whisper-1", name: "Whisper" } }),
         },
       }],
     });
-    setWorkspace("aiBySession", sid, { model, agent: agentMode, effort: "xhigh" });
+    setWorkspace("aiBySession", sid, { model, agent: agentMode, effort: compactControls ? "" : "xhigh" });
     setWorkspace("worktreeBySession", sid, meta);
     setWorkspace("messagesBySession", sid, turns);
     setWorkspace("statusBySession", sid, { type: "busy" });
@@ -138,6 +139,12 @@ async function checkCrowdedBusyComposer(opts: {
     const composer = root.querySelector<HTMLElement>(".chat-composer-glass")!;
     const toolbar = composer.querySelector<HTMLElement>(".composer-toolbar")!;
     const label = `${opts.language}/${opts.approvalMode}/${opts.fontScale}/${opts.width}px/${isolated ? "worktree" : dirty ? "local-dirty" : "local"}/exempt=${exemptCount}/${agentMode}`;
+    if (compactControls) {
+      // Content width of the composer with both side panes open.
+      composer.style.boxSizing = "content-box";
+      composer.style.width = "505px";
+      assertEqual(getComputedStyle(toolbar).flexDirection, "row", `compact controls fit alongside Stop (${label})`);
+    }
     const expectSplitAtMidWide =
       opts.width === 1100 &&
       isolated &&
@@ -308,6 +315,7 @@ export async function runBrowserTest(): Promise<string[]> {
   await checkSend(false, 780, 1, true);
   results.push("resending retains the footer of a completed task with an empty final assistant step");
   for (const language of ["zh-CN", "en-US"] as const) {
+    await checkCrowdedBusyComposer({ language, approvalMode: "auto", fontScale: "comfortable", width: 780, isolated: true });
     for (const approvalMode of ["trusted", "unattended"] as const) {
       for (const width of [420, 560, 780, 1100]) {
         await checkCrowdedBusyComposer({ language, approvalMode, fontScale: "default", width });

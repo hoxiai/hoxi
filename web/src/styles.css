@@ -421,6 +421,51 @@ body {
     0 0 0 3px color-mix(in srgb, var(--accent-primary) 10%, transparent);
 }
 
+/* In a three-pane workspace, let the two groups share a row when they fit.
+   Keep the roomier stacked layout for explicit approval labels and warnings. */
+@container (480px <= width < 716px) {
+  .composer-toolbar:has([data-composer-compact-approval]) {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 4px;
+
+    .composer-toolbar-left,
+    .composer-toolbar-right {
+      gap: 2px;
+    }
+
+    .composer-toolbar-right {
+      margin-inline-start: auto;
+      align-self: center;
+    }
+
+    [data-spawn-subtask] {
+      width: 1.75rem;
+      padding-inline: 0;
+    }
+
+    [data-spawn-subtask] > span {
+      display: none;
+    }
+
+    [data-queue-send] {
+      width: 36px;
+      padding-inline: 0;
+    }
+
+    /* Budget for subtask, steer and queue even with an empty draft. Keep the
+       space before the group so Stop stays pinned and typing never moves it. */
+    .composer-toolbar-right[data-busy] {
+      --slot: calc(1.75rem + 2px);
+      padding-inline-start: calc(var(--subtask-space, 0px) + var(--steer-space, 0px) + var(--queue-space, 0px));
+
+      &:not(:has([data-spawn-subtask])) { --subtask-space: var(--slot); }
+      &:not(:has([data-steer-send])) { --steer-space: var(--slot); }
+      &:not(:has([data-queue-send])) { --queue-space: 38px; }
+    }
+  }
+}
+
 /* Keep narrow toolbars on two rows when draft-only send actions disappear. */
 @container (min-width: 716px) {
   .composer-toolbar {

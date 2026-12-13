@@ -173,6 +173,7 @@ export default function ApprovalModePill(props: {
       <button
         ref={buttonRef}
         type="button"
+        data-composer-compact-approval={isDefaultAuto() ? "" : undefined}
         onClick={() => setOpen((v) => !v)}
         class={`inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg transition-colors cursor-pointer ${
           isDefaultAuto() ? "w-7" : "gap-1 px-2 text-[12px] font-medium leading-none"
