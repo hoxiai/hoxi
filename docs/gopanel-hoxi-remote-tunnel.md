@@ -165,6 +165,9 @@ Type(1B) | StreamID(8B, BigEndian uint64) | Payload(≤ 4MB)
 
   - **已安装 Work 应用目录、关联会话与受控新建会话**：开放 `GET /api/hoxi/work/apps-summary`、`GET /api/hoxi/work/apps-overview`、`GET /api/hoxi/work/app-sessions/*` 与 `POST /api/hoxi/work/app-sessions/*`，均禁止任何查询参数。`apps-summary` 保留严格 3 字段向后兼容格式 `{"items":[{"id":"demo","name":"Demo","status":"installed"}]}`；`apps-overview` 额外返回脱敏简介及非归档会话/运行中/待审批计数；`GET /api/hoxi/work/app-sessions/*` 校验应用已安装后返回脱敏 `SessionInfo` 列表、运行态 `statuses`、待审批计数 `pendingApprovals` 及只读静态元数据 `app`（简介、`slots.launchpad` 静态快捷指令、`canCreateSession`、以及账号绑定类应用的 `hasAccountBinding` 与仅展示名称的脱敏 `activeAccountLabel`，不含 `storeId`/代理/Cookie/凭据）；`POST /api/hoxi/work/app-sessions/*` 仅接收严格白名单字段（`title`/`runtime`/`providerID`/`modelID`/`clientRequestId`，拒绝 `directory`/`storeId`/`sandboxMode` 等未知字段），由桌面端在应用专属默认工作区目录创建会话并原子绑定应用上下文（绑定失败自动回滚删除会话；未安装返回 404，未联编 Work 返回 501，读取/写入失败返回 503）。绝不拉云目录、启动服务或返回 manifest 权限、路径配置、店铺凭据/代理或授权。相邻路由、其他方法及 `/api/hoxi/work/apps`、`/api/hoxi/work/packages` 管理接口一律不放行。
 
+    - **扩展边界**：宿主检查配对来源、方法、路径、应用 ID 和创建请求（最多 8 KiB），只向 `RemoteAppExtension` 传递类型化参数。未挂载时四个入口均返回 501，不创建目录或会话。扩展不能借此新增远程路由，网关也不透传内部报错。
+    - **创建去重**：可用 `clientRequestId` 或 `X-Idempotency-Key`，两者同时提供时须一致，重复请求头返回 400。相同键并发请求等待创建者完成，等待取消返回 408；同键不同应用或参数返回 409。重放前重新核对安装和绑定，已卸载返回 404，已解绑或已归档不返回旧会话。回执仅在当前扩展实例内有界保留，不保证重启或会话删除后去重。
+
   其余所有路由（包括隧道与账号管理、`/api/hoxi/models-config` 及其它 `/api/hoxi/provider/*` 接口、**本机模型中转**、Runner Hook 与旧版 `/api/hoxi/runner/*` 会话接口、浏览器、剪贴板、对话框、更新器以及 `/session`、`/pty`、`/config`、`/auth`、`/file` 等 OpenCode 原始透传）一律返回 403。
 - **本机模型中转不进隧道**：`POST /v1/chat/completions`、`GET /v1/models` 与中转 Key 管理 `GET|POST|DELETE /api/hoxi/provider/relay/keys` 只监听回环地址，**永远不加入隧道白名单**。中转 Key（`hk-*`）能驱动用户已配置的全部服务商并消耗其额度，等同于上游凭据的代理凭证；因此配对即授权的远程端不得创建、查看或使用它。`internal/gateway/tunnel_test.go` 同时断言这几条路径被拒绝。
 - **本机网关令牌不出机器**：网关在转发隧道请求前显式剥离 `X-Hoxi-Token` 且绝不注入本机令牌（受令牌保护的 OpenCode 原始透传对隧道始终不可达）；`/api/hoxi/bootstrap` 对隧道请求不返回 `gatewayToken`，也不种令牌 Cookie。

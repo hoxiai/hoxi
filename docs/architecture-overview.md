@@ -23,6 +23,8 @@
 
 - **任务总览与定时任务**（`internal/scheduler` + `web/src/store/task-overview.ts` + `web/src/store/schedules.ts`）：已完成、失败或取消的编队子任务和子会话可从桌面任务列表移除（本地显示偏好，不删除会话或代码改动；运行中的行不可移除）。工作区级定时任务存本机 `~/.hoxi/schedules.json`（受 `hoxipaths` 与审批策略保护、不入远程隧道），支持 Cron/固定间隔、绑定固定会话或按次新建会话（默认 `local` 不强制 worktree，可选 `worktree` 与命令沙箱）、可选绑定 Skill 与显式模型配置，并可通过原生 `hoxi_schedule` 工具经桌面一次性审批确认创建（定时会话自身禁止递归修改）及 `hoxi schedule` CLI 管理。
 
+- **配对控制器的应用会话**：`internal/gateway/work_app_summary.go` 保留既有[远程协议](gopanel-hoxi-remote-tunnel.md)的配对检查、请求校验和响应字段。已安装应用的会话统计、专属目录准备、创建去重、绑定与失败回滚由可选 `RemoteAppExtension` 实现。未挂载时返回 501，不影响本机定时任务、会话和多 Agent 编排。
+
 ### 1.2 目录结构
 
 - **应用联动**：[`hoxi-app/v1`](hoxi-app-protocol.md) 由 `internal/appbridge` 管理本机 PKCE、授权令牌与一次性审批，`internal/gateway` 暴露回环能力 HTTP 和 Host MCP，桌面负责深链、系统回调和授权界面；不加入远程白名单。
