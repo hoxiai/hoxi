@@ -136,4 +136,7 @@ func TestBackgroundOnlyPersistenceFailureDoesNotRelaxPolicy(t *testing.T) {
 	if err := s.SetBackgroundOnly(true); err == nil || s.Current(scope).ExecutionMode != ExecutionModeBackground || !New().backgroundOnly {
 		t.Fatal("must fail closed on inaccessible settings", err)
 	}
+	if err := s.SetBackgroundOnly(false); err == nil || !s.backgroundOnly {
+		t.Fatal("must not disable background-only when settings home is inaccessible", err)
+	}
 }
