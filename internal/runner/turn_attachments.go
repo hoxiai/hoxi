@@ -358,7 +358,7 @@ func (s *Service) prepareTurnAttachmentsForModel(
 				extracted := s.attachments.ExtractText(meta.ID, 48000)
 				header := fmt.Sprintf(`<attached_file name=%q mime=%q`, meta.Filename, meta.Mime)
 				if localPath != "" {
-					header += fmt.Sprintf(` path=%q cli_hint="hoxi doc inspect|read|set-cell|write-xlsx|write-docx|write-pptx|write-pdf"`, localPath)
+					header += fmt.Sprintf(` path=%q cli_hint="hoxi doc inspect|read"`, localPath)
 				}
 				header += ">"
 				if extracted != "" {

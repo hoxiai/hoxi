@@ -141,6 +141,8 @@ test("standalone browser plugin", async (t) => {
     const output = { system: ["existing"] };
     await hooks["experimental.chat.system.transform"]({}, output);
     assert.equal(output.system[0], "existing");
+    assert.match(output.system.join("\n"), /hoxi doc help/);
+    assert.doesNotMatch(output.system.join("\n"), /write-(xlsx|pdf|docx|pptx)|set-cell/);
     for (const word of ["hoxi_code_index", "hoxi_browser", "untrusted", "prompt injection", "approval", "evaluate", "Manual mode"]) {
       assert.ok(output.system[1].includes(word));
     }

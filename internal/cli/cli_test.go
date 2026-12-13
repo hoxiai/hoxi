@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -586,94 +587,65 @@ func TestCLICodeIndexSubcommand(t *testing.T) {
 	}
 }
 
-func TestDocCommandReadWriteAndProtectedPaths(t *testing.T) {
+func TestDocCommandStandaloneReadAndProtectedPaths(t *testing.T) {
 	dir := t.TempDir()
 	var outBuf, errBuf bytes.Buffer
-
-	// 1. Create an .xlsx spreadsheet with write-xlsx
-	xlsxPath := filepath.Join(dir, "report.xlsx")
-	code := runDocCommand([]string{
-		"write-xlsx", xlsxPath,
-		"--sheet", "营收汇总",
-		"--rows-json", `[["月份","GMV","成本"],["10月","120000","45000"]]`,
-	}, dir, nil, &outBuf, &errBuf)
-	if code != 0 {
-		t.Fatalf("write-xlsx failed (code=%d): out=%s err=%s", code, outBuf.String(), errBuf.String())
-	}
-
-	// 2. Edit cells & append rows with set-cell
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{
-		"set-cell", xlsxPath,
-		"--sheet", "营收汇总",
-		"--append-json", `[["11月","158000","52000"]]`,
-		"D1=毛利", "D2==B2-C2", "D3==B3-C3",
-	}, dir, nil, &outBuf, &errBuf)
-	if code != 0 {
-		t.Fatalf("set-cell failed (code=%d): out=%s err=%s", code, outBuf.String(), errBuf.String())
-	}
-
-	// 3. Inspect and read as markdown table
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{"inspect", xlsxPath}, dir, nil, &outBuf, &errBuf)
-	if code != 0 || !strings.Contains(outBuf.String(), "营收汇总") {
-		t.Fatalf("doc inspect failed (code=%d): out=%s err=%s", code, outBuf.String(), errBuf.String())
-	}
-
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{"read", xlsxPath, "--format", "md"}, dir, nil, &outBuf, &errBuf)
-	if code != 0 || !strings.Contains(outBuf.String(), "| 11月 | 158000 | 52000 |") {
-		t.Fatalf("doc read md failed (code=%d): out=%s err=%s", code, outBuf.String(), errBuf.String())
-	}
-
-	// 4. Write and read .docx and .pdf inside .hoxi/attachments/ (exempt directory)
 	attDir := filepath.Join(dir, ".hoxi", "attachments")
 	if err := os.MkdirAll(attDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	docxPath := filepath.Join(attDir, "memo.docx")
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{"write-docx", docxPath, "--title", "周报纪要", "--text", "# 进展\n\n- 完成表格读写闭环"}, dir, nil, &outBuf, &errBuf)
-	if code != 0 {
-		t.Fatalf("write-docx in .hoxi/attachments failed (code=%d): %s", code, errBuf.String())
+	file := filepath.Join(attDir, "report.csv")
+	if err := os.WriteFile(file, []byte("月份,收入,成本\n11月,158000,52000\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{"read", docxPath}, dir, nil, &outBuf, &errBuf)
-	if code != 0 || !strings.Contains(outBuf.String(), "完成表格读写闭环") {
-		t.Fatalf("read docx failed (code=%d): out=%s err=%s", code, outBuf.String(), errBuf.String())
-	}
-
-	pptxPath := filepath.Join(attDir, "deck.pptx")
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{"write-pptx", pptxPath, "--title", "季度汇报", "--text", "# 核心看点\n- 转化率提升 35%"}, dir, nil, &outBuf, &errBuf)
-	if code != 0 {
-		t.Fatalf("write-pptx in .hoxi/attachments failed (code=%d): %s", code, errBuf.String())
-	}
-	outBuf.Reset()
-	errBuf.Reset()
-	code = runDocCommand([]string{"read", pptxPath}, dir, nil, &outBuf, &errBuf)
-	if code != 0 || !strings.Contains(outBuf.String(), "转化率提升 35%") {
-		t.Fatalf("read pptx failed (code=%d): out=%s err=%s", code, outBuf.String(), errBuf.String())
+	for _, action := range []string{"inspect", "read", "extract"} {
+		outBuf.Reset()
+		want := "| 11月 | 158000 | 52000 |"
+		if action == "inspect" {
+			want = `"columns": 3`
+		}
+		if code := runDocCommand([]string{action, file, "--format", "md"}, dir, nil, &outBuf, &errBuf); code != 0 || !strings.Contains(outBuf.String(), want) {
+			t.Fatalf("%s: code=%d out=%s err=%s", action, code, &outBuf, &errBuf)
+		}
 	}
 
-	// 5. Refuses sensitive / protected paths (.env and .hoxi/cloudflared.json)
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("API_KEY=secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, ".hoxi", "cloudflared.json"), []byte(`{"token":"sec"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, forbidden := range []string{".env", ".hoxi/cloudflared.json", ".git/config"} {
+	for _, forbidden := range []string{".env", ".hoxi/cloudflared.json", ".git/config", "hoxi.json"} {
 		outBuf.Reset()
 		errBuf.Reset()
-		if c := runDocCommand([]string{"read", forbidden, "--dir", dir}, dir, nil, &outBuf, &errBuf); c == 0 {
+		if c := runDocCommand([]string{"read", forbidden, "--dir", dir}, dir, nil, &outBuf, &errBuf); c == 0 || !strings.Contains(errBuf.String(), "forbidden") {
 			t.Fatalf("expected hoxi doc read %q to fail, got code=0 out=%s", forbidden, outBuf.String())
 		}
+	}
+}
+
+func TestDocCommandNoWritersOrOverrides(t *testing.T) {
+	RegisterSubcommand("doc", "replacement", func(context.Context, SubcommandContext) int { return 0 })
+	if isRegisteredSubcommand("doc") {
+		t.Fatal("doc dispatcher can be replaced")
+	}
+	for _, name := range []string{"inspect", " READ ", "extract", "help"} {
+		RegisterDocAction(name, "replacement", func(*flag.FlagSet) DocAction { return nil })
+	}
+	var help, stderr bytes.Buffer
+	if runDocCommand([]string{"--help"}, "", nil, &help, &stderr) != 0 || !strings.Contains(help.String(), "doc inspect") || strings.Contains(help.String(), "replacement") {
+		t.Fatalf("unexpected standalone help: %s, %s", &help, &stderr)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"write-docx", "write-pptx", "write-pdf", "write-xlsx", "set-cell", "edit-xlsx"} {
+		var out, errOut bytes.Buffer
+		src := strings.NewReader("document")
+		code := Run(t.Context(), []string{"hoxi", "doc", name, filepath.Join(dir, "output"), "--from", "-"}, src, &out, &errOut, "", nil)
+		if strings.Contains(help.String(), name) || code != 2 || !strings.Contains(errOut.String(), "Unknown doc action") || out.Len() != 0 || src.Len() != len("document") {
+			t.Fatalf("%s: code=%d out=%s err=%s help=%s", name, code, &out, &errOut, &help)
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("unexpected document output: %v, %v", files, err)
 	}
 }

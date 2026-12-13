@@ -419,14 +419,7 @@ func TestNativePDFReplayReplacesOnlyExtractsOnModelSwitch(t *testing.T) {
 	const user = "Keep my words: unique PDF phrase"
 	files := []MessagePart{}
 	for _, name := range []string{"one.pdf", "two.pdf"} {
-		path := filepath.Join(dir, name)
-		if err := attachment.WritePDFFile(path, name, "unique PDF phrase"); err != nil {
-			t.Fatal(err)
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw := []byte("%PDF-1.4\n1 0 obj\n<< >>\nstream\nBT (" + name + ") Tj (unique PDF phrase) Tj ET\nendstream\nendobj\n%%EOF\n")
 		meta, err := store.Save(attachment.SaveRequest{SessionID: rec.ID, Filename: name, Mime: "application/pdf", Data: raw})
 		if err != nil {
 			t.Fatal(err)
@@ -523,20 +516,12 @@ func TestDaemonlessOpenCodeCLIFallsBackToAttachmentExtractionAndASR(t *testing.T
 	workDir := t.TempDir()
 	store := attachment.NewStore(attDir)
 
-	pdfPath := filepath.Join(workDir, "brief.pdf")
-	if err := attachment.WritePDFFile(pdfPath, "brief.pdf", "DAEMONLESS_OPENCODE_PDF_CONTENT"); err != nil {
-		t.Fatal(err)
-	}
-	pdfBytes, err := os.ReadFile(pdfPath)
-	if err != nil {
-		t.Fatal(err)
-	}
 	pdfMeta, err := store.Save(attachment.SaveRequest{
 		SessionID: "ses_oc_cli_att",
 		Directory: workDir,
 		Filename:  "brief.pdf",
 		Mime:      "application/pdf",
-		Data:      pdfBytes,
+		Data:      []byte("%PDF-1.4\n1 0 obj\n<< >>\nstream\nBT (DAEMONLESS_OPENCODE_PDF_CONTENT) Tj ET\nendstream\nendobj\n%%EOF\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -576,6 +561,9 @@ func TestDaemonlessOpenCodeCLIFallsBackToAttachmentExtractionAndASR(t *testing.T
 	}
 	if strings.Contains(cliPrompt, `native_multimodal="true"`) {
 		t.Fatalf("daemonless OpenCode CLI must not mark attachments native_multimodal: %q", cliPrompt)
+	}
+	if !strings.Contains(cliPrompt, `cli_hint="hoxi doc inspect|read"`) {
+		t.Fatalf("attachment should suggest only built-in document actions: %q", cliPrompt)
 	}
 	if !strings.Contains(cliPrompt, "DAEMONLESS_OPENCODE_PDF_CONTENT") {
 		t.Fatalf("expected extracted PDF text in cliPrompt for daemonless OpenCode CLI, got: %q", cliPrompt)

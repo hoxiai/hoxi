@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/attachment"
@@ -27,74 +28,83 @@ func resolveSafeDocPath(rawPath, cwd string) (string, error) {
 		}
 		cleaned = filepath.Join(base, cleaned)
 	}
-	if abs, err := filepath.Abs(cleaned); err == nil {
-		cleaned = abs
+	abs, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", err
 	}
-	cleaned = filepath.Clean(cleaned)
-	checkPath := cleaned
-	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
-		checkPath = filepath.Clean(resolved)
-	} else if parentResolved, pErr := filepath.EvalSymlinks(filepath.Dir(cleaned)); pErr == nil && parentResolved != "" {
-		checkPath = filepath.Join(filepath.Clean(parentResolved), filepath.Base(cleaned))
+	// Writers can create multiple directories. Resolve the deepest existing
+	// ancestor and reject dangling links or other lookup failures.
+	ancestor := abs
+	for {
+		_, err := os.Lstat(ancestor)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(ancestor)
+		if !os.IsNotExist(err) || parent == ancestor {
+			return "", err
+		}
+		ancestor = parent
 	}
-
-	if isDeniedDocPath(cleaned) || isDeniedDocPath(checkPath) {
+	resolved, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(ancestor, abs)
+	if err != nil {
+		return "", err
+	}
+	if isDeniedDocPath(abs) || isDeniedDocPath(filepath.Join(resolved, rel)) {
 		return "", fmt.Errorf("access to protected or credential path %q is forbidden", rawPath)
 	}
-	return cleaned, nil
+	return abs, nil
 }
 
 func isDeniedDocPath(p string) bool {
-	return hoxipaths.IsDeniedDocOrSpreadsheetPath(p)
+	return strings.EqualFold(filepath.Base(p), "hoxi.json") || hoxipaths.IsDeniedDocOrSpreadsheetPath(p)
 }
 
 func runDocCommand(args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
 	action := "inspect"
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		printDocHelp(stdout)
+		return 0
+	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action = strings.ToLower(strings.TrimSpace(args[0]))
 		args = args[1:]
 	}
-	if action == "help" || action == "-h" || action == "--help" {
+	if action == "help" {
 		printDocHelp(stdout)
 		return 0
 	}
 
 	fs := flag.NewFlagSet("hoxi doc", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var (
-		dir        string
-		filePath   string
-		outPath    string
-		sheetName  string
-		format     string
-		title      string
-		fromPath   string
-		fromJSON   string
-		fromCSV    string
-		fromTSV    string
-		rowsJSON   string
-		appendJSON string
-		textFlag   string
-		maxRows    int
-		maxChars   int
-	)
+	var dir, filePath, sheetName, format string
+	var maxRows, maxChars int
+	var run DocAction
 	fs.StringVar(&dir, "dir", cwd, "workspace directory")
 	fs.StringVar(&filePath, "file", "", "target document file path")
 	fs.StringVar(&filePath, "f", "", "shorthand for --file")
-	fs.StringVar(&outPath, "out", "", "output file path (for set-cell)")
-	fs.StringVar(&outPath, "o", "", "shorthand for --out")
-	fs.StringVar(&sheetName, "sheet", "", "target worksheet name")
-	fs.StringVar(&format, "format", "text", "output format for read: text | md | csv | tsv | json")
-	fs.StringVar(&title, "title", "", "document title (for write-docx / write-pdf)")
-	fs.StringVar(&fromPath, "from", "", "input text/Markdown file path or '-' for stdin")
-	fs.StringVar(&fromJSON, "from-json", "", "input JSON file path or '-' for stdin (for write-xlsx)")
-	fs.StringVar(&fromCSV, "from-csv", "", "input CSV file path or '-' for stdin (for write-xlsx)")
-	fs.StringVar(&fromTSV, "from-tsv", "", "input TSV file path or '-' for stdin (for write-xlsx)")
-	fs.StringVar(&rowsJSON, "rows-json", "", "inline JSON rows or sheets (for write-xlsx)")
-	fs.StringVar(&appendJSON, "append-json", "", "inline JSON 2D array of rows to append (for set-cell)")
-	fs.StringVar(&textFlag, "text", "", "inline text/Markdown content (for write-docx / write-pdf)")
-	fs.IntVar(&maxRows, "max-rows", 400, "maximum rows per sheet to read")
-	fs.IntVar(&maxChars, "max-chars", 64000, "maximum characters to extract")
+	switch action {
+	case "inspect", "read", "extract":
+		fs.StringVar(&sheetName, "sheet", "", "target worksheet name")
+		fs.StringVar(&format, "format", "text", "output format for read: text | md | csv | tsv | json")
+		fs.IntVar(&maxRows, "max-rows", 400, "maximum rows per sheet to read")
+		fs.IntVar(&maxChars, "max-chars", 64000, "maximum characters to extract")
+	default:
+		subcmdMu.RLock()
+		entry := docActions[action]
+		subcmdMu.RUnlock()
+		if entry.bind != nil {
+			run = entry.bind(fs)
+		}
+		if run == nil {
+			fmt.Fprintf(stderr, "Unknown doc action %q; see 'hoxi doc help' for available actions\n", action)
+			return 2
+		}
+	}
 	posArgs, err := parseFlagsInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -116,28 +126,8 @@ func runDocCommand(args []string, cwd string, stdin io.Reader, stdout, stderr io
 		return runDocInspect(targetPath, maxRows, stdout, stderr)
 	case "read", "extract":
 		return runDocRead(targetPath, sheetName, format, maxRows, maxChars, stdout, stderr)
-	case "write-xlsx":
-		return runDocWriteXLSX(targetPath, sheetName, fromJSON, fromCSV, fromTSV, rowsJSON, dir, stdin, stdout, stderr)
-	case "set-cell", "edit-xlsx":
-		effOut := targetPath
-		if strings.TrimSpace(outPath) != "" {
-			resolvedOut, outErr := resolveSafeDocPath(outPath, dir)
-			if outErr != nil {
-				fmt.Fprintf(stderr, "Error: %v\n", outErr)
-				return 1
-			}
-			effOut = resolvedOut
-		}
-		return runDocSetCell(targetPath, effOut, sheetName, appendJSON, posArgs, stdout, stderr)
-	case "write-docx":
-		return runDocWriteDOCX(targetPath, title, fromPath, textFlag, dir, stdin, stdout, stderr)
-	case "write-pptx":
-		return runDocWritePPTX(targetPath, title, fromPath, textFlag, dir, stdin, stdout, stderr)
-	case "write-pdf":
-		return runDocWritePDF(targetPath, title, fromPath, textFlag, dir, stdin, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "Unknown doc action %q (supported: inspect, read, write-xlsx, set-cell, write-docx, write-pptx, write-pdf)\n", action)
-		return 2
+		return run(targetPath, SubcommandContext{Args: posArgs, Cwd: dir, Stdin: stdin, Stdout: stdout, Stderr: stderr})
 	}
 }
 
@@ -325,238 +315,22 @@ func formatSheetsAsMarkdown(sheets []attachment.SpreadsheetSheet) string {
 	return strings.TrimSpace(out.String())
 }
 
-func readInputSource(srcPath, inlineText, cwd string, stdin io.Reader) ([]byte, error) {
-	if strings.TrimSpace(inlineText) != "" {
-		return []byte(inlineText), nil
-	}
-	trimmed := strings.TrimSpace(srcPath)
-	if trimmed == "-" {
-		if stdin == nil {
-			return nil, fmt.Errorf("stdin is empty")
-		}
-		return io.ReadAll(io.LimitReader(stdin, 16*1024*1024))
-	}
-	if trimmed != "" {
-		safeSrc, err := resolveSafeDocPath(trimmed, cwd)
-		if err != nil {
-			return nil, err
-		}
-		return os.ReadFile(safeSrc)
-	}
-	return nil, fmt.Errorf("input content is required (use --from, --text, or source flags)")
-}
-
-func parseJSONSheetsPayload(raw []byte, defaultSheetName string) ([]attachment.SpreadsheetSheet, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, fmt.Errorf("empty JSON payload")
-	}
-	var wrapped struct {
-		Sheets []attachment.SpreadsheetSheet `json:"sheets"`
-	}
-	if err := json.Unmarshal(trimmed, &wrapped); err == nil && len(wrapped.Sheets) > 0 {
-		return wrapped.Sheets, nil
-	}
-	var sheets []attachment.SpreadsheetSheet
-	if err := json.Unmarshal(trimmed, &sheets); err == nil && len(sheets) > 0 && (sheets[0].Name != "" || sheets[0].Rows != nil) {
-		return sheets, nil
-	}
-	var rawRows [][]any
-	if err := json.Unmarshal(trimmed, &rawRows); err == nil {
-		rows := make([][]string, 0, len(rawRows))
-		for _, r := range rawRows {
-			row := make([]string, len(r))
-			for i, cell := range r {
-				if cell == nil {
-					row[i] = ""
-				} else {
-					row[i] = fmt.Sprint(cell)
-				}
-			}
-			rows = append(rows, row)
-		}
-		name := strings.TrimSpace(defaultSheetName)
-		if name == "" {
-			name = "Sheet1"
-		}
-		return []attachment.SpreadsheetSheet{{Name: name, Rows: rows, TotalRows: len(rows)}}, nil
-	}
-	return nil, fmt.Errorf("invalid JSON spreadsheet payload (expected [{\"name\":\"Sheet1\",\"rows\":[[...]]}] or [[\"col1\",\"col2\"], ...])")
-}
-
-func runDocWriteXLSX(
-	targetPath, sheetName, fromJSON, fromCSV, fromTSV, rowsJSON, cwd string,
-	stdin io.Reader, stdout, stderr io.Writer,
-) int {
-	var sheets []attachment.SpreadsheetSheet
-	switch {
-	case strings.TrimSpace(rowsJSON) != "" || strings.TrimSpace(fromJSON) != "":
-		raw, err := readInputSource(fromJSON, rowsJSON, cwd, stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error reading JSON input: %v\n", err)
-			return 1
-		}
-		parsed, err := parseJSONSheetsPayload(raw, sheetName)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error: %v\n", err)
-			return 1
-		}
-		sheets = parsed
-	case strings.TrimSpace(fromCSV) != "" || strings.TrimSpace(fromTSV) != "":
-		src := fromCSV
-		comma := ','
-		if strings.TrimSpace(fromTSV) != "" {
-			src = fromTSV
-			comma = '\t'
-		}
-		raw, err := readInputSource(src, "", cwd, stdin)
-		if err != nil {
-			fmt.Fprintf(stderr, "Error reading delimited input: %v\n", err)
-			return 1
-		}
-		r := csv.NewReader(bytes.NewReader(raw))
-		r.Comma = comma
-		r.FieldsPerRecord = -1
-		r.LazyQuotes = true
-		rows, err := r.ReadAll()
-		if err != nil {
-			fmt.Fprintf(stderr, "Error parsing delimited input: %v\n", err)
-			return 1
-		}
-		name := strings.TrimSpace(sheetName)
-		if name == "" {
-			name = "Sheet1"
-		}
-		sheets = []attachment.SpreadsheetSheet{{Name: name, Rows: rows, TotalRows: len(rows)}}
-	default:
-		fmt.Fprintln(stderr, "Error: write-xlsx requires --rows-json, --from-json, --from-csv, or --from-tsv")
-		return 2
-	}
-
-	if err := attachment.WriteXLSXFile(targetPath, sheets); err != nil {
-		fmt.Fprintf(stderr, "Error writing %s: %v\n", targetPath, err)
-		return 1
-	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{
-		"ok":     true,
-		"path":   targetPath,
-		"sheets": len(sheets),
-	})
-	return 0
-}
-
-func runDocSetCell(
-	inPath, outPath, sheetName, appendJSON string,
-	assignments []string,
-	stdout, stderr io.Writer,
-) int {
-	edits := make(map[string]string)
-	for _, item := range assignments {
-		eq := strings.IndexByte(item, '=')
-		if eq <= 0 {
-			fmt.Fprintf(stderr, "Error: invalid cell assignment %q (expected Cell=Value like B2=1280)\n", item)
-			return 2
-		}
-		ref := strings.ToUpper(strings.TrimSpace(item[:eq]))
-		val := item[eq+1:]
-		edits[ref] = val
-	}
-
-	var appendRows [][]string
-	if strings.TrimSpace(appendJSON) != "" {
-		parsed, err := parseJSONSheetsPayload([]byte(appendJSON), sheetName)
-		if err != nil || len(parsed) == 0 {
-			fmt.Fprintf(stderr, "Error parsing --append-json: %v\n", err)
-			return 2
-		}
-		appendRows = parsed[0].Rows
-	}
-
-	if len(edits) == 0 && len(appendRows) == 0 {
-		fmt.Fprintln(stderr, "Error: set-cell requires at least one Cell=Value argument or --append-json")
-		return 2
-	}
-
-	sheets, err := attachment.ApplySpreadsheetEdits(inPath, outPath, sheetName, edits, appendRows)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error updating spreadsheet: %v\n", err)
-		return 1
-	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{
-		"ok":           true,
-		"path":         outPath,
-		"updatedCells": len(edits),
-		"appendedRows": len(appendRows),
-		"sheets":       len(sheets),
-	})
-	return 0
-}
-
-func runDocWriteDOCX(targetPath, title, fromPath, inlineText, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
-	raw, err := readInputSource(fromPath, inlineText, cwd, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
-	}
-	if err := attachment.WriteDOCXFile(targetPath, title, string(raw)); err != nil {
-		fmt.Fprintf(stderr, "Error writing .docx: %v\n", err)
-		return 1
-	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{
-		"ok":   true,
-		"path": targetPath,
-	})
-	return 0
-}
-
-func runDocWritePPTX(targetPath, title, fromPath, inlineText, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
-	raw, err := readInputSource(fromPath, inlineText, cwd, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
-	}
-	if err := attachment.WritePPTXFile(targetPath, title, string(raw)); err != nil {
-		fmt.Fprintf(stderr, "Error writing .pptx: %v\n", err)
-		return 1
-	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{
-		"ok":   true,
-		"path": targetPath,
-	})
-	return 0
-}
-
-func runDocWritePDF(targetPath, title, fromPath, inlineText, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
-	raw, err := readInputSource(fromPath, inlineText, cwd, stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
-		return 2
-	}
-	if err := attachment.WritePDFFile(targetPath, title, string(raw)); err != nil {
-		fmt.Fprintf(stderr, "Error writing .pdf: %v\n", err)
-		return 1
-	}
-	_ = json.NewEncoder(stdout).Encode(map[string]any{
-		"ok":   true,
-		"path": targetPath,
-	})
-	return 0
-}
-
 func printDocHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage:
   hoxi doc inspect <file>                                     Inspect document/spreadsheet metadata & sheets
-  hoxi doc read <file> [--sheet <name>] [--format text|md|csv|json]
+  hoxi doc read <file> [--sheet <name>] [--format text|md|csv|tsv|json]
                                                               Extract text or structured rows from PDF/Excel/Word/PPT
-  hoxi doc write-xlsx <out.xlsx> [--sheet <name>] (--rows-json <json> | --from-json <file> | --from-csv <file>)
-                                                              Create an .xlsx spreadsheet without Python
-  hoxi doc set-cell <file.xlsx> [--sheet <name>] [--out <out.xlsx>] [A1=Value ...] [--append-json <rows>]
-                                                              Update cells or append rows in an .xlsx/.xls/.csv file
-  hoxi doc write-docx <out.docx> [--title <title>] (--from <md-file> | --text <markdown>)
-                                                              Generate a Word (.docx) document from Markdown
-  hoxi doc write-pptx <out.pptx> [--title <title>] (--from <md-file> | --text <markdown>)
-                                                              Generate a PowerPoint (.pptx) presentation from Markdown
-  hoxi doc write-pdf <out.pdf> [--title <title>] (--from <file> | --text <content>)
-                                                              Generate a PDF document from text/Markdown
 `)
+	var lines []string
+	subcmdMu.RLock()
+	for _, entry := range docActions {
+		if entry.usage != "" {
+			lines = append(lines, entry.usage)
+		}
+	}
+	subcmdMu.RUnlock()
+	slices.Sort(lines)
+	for _, line := range lines {
+		fmt.Fprintln(w, line)
+	}
 }

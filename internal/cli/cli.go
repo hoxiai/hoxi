@@ -405,7 +405,7 @@ Usage:
   hoxi handoff [list|import]          Inspect or import sessions across Claude/Codex/AGY/OpenCode
   hoxi worktree [list|diff|apply]     Manage isolated Git worktree sandboxes
   hoxi code-index <action> [flags]    Navigate code via worktree index (map|context|search|inspect|callers|callees|impact|refresh|status)
-  hoxi doc <action> [flags]           Read, inspect, create or edit PDF/Excel/Word/CSV documents (inspect|read|write-xlsx|set-cell|write-docx|write-pdf)
+  hoxi doc <action> [flags]           Inspect and read documents and spreadsheets (see 'hoxi doc help' for available actions)
   hoxi image <generate|models>        Generate or edit images via configured image models
   hoxi tui                            Launch native OpenCode TUI with Hoxi plugins
   hoxi host <start|status|token|pair-uri> Manage cross-platform headless development host

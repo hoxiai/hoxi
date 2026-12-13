@@ -138,7 +138,7 @@ func extractPDFText(pdfPath string) string {
 			}
 		}
 	}
-	return extractPDFTextPureGo(pdfPath)
+	return ExtractPDFTextPureGo(pdfPath)
 }
 
 func extractMacTextUtil(docPath string) string {

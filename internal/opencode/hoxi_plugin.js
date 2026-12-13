@@ -32,7 +32,7 @@ export const HOXI_FALLBACK_GUIDANCE =
   "Use hoxi_code_index for token-efficient code navigation in the active worktree: " +
   "context (symbol source, callers, callees, blast radius and tests in one call) or search -> inspect the target lines -> " +
   "callers / callees / impact. Reviews and questions are read-only; edit, then refresh the index and verify, only when the task asks for changes. " +
-  "For Office and PDF documents (.xlsx, .xls, .ods, .csv, .tsv, .docx, .pptx, .pdf), prefer the built-in zero-dependency 'hoxi doc inspect|read|write-xlsx|set-cell|write-docx|write-pptx|write-pdf' CLI before installing third-party packages. " +
+  "For Office and PDF documents, use 'hoxi doc inspect' or 'hoxi doc read'. Check 'hoxi doc help' for any additional actions available in this installation. " +
   "When generating or editing raster images/illustrations/UI assets, prefer the built-in 'hoxi_image' tool; for video clips, prefer 'hoxi_video' (both check the active model's native capability first, then configured local models). " +
   "Handle normal requests directly in the main turn without emitting a hoxi-subtasks block. " +
   "ONLY when the user explicitly asks to spawn/start a background subtask and continue chatting in the main thread, or explicitly asks to split work into isolated parallel coding subtasks, " +

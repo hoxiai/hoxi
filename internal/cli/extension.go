@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"io"
 	"strings"
 	"sync"
@@ -38,7 +39,8 @@ var (
 // RegisterSubcommand registers an optional CLI subcommand (e.g. from a local extension).
 func RegisterSubcommand(name, helpLine string, handler SubcommandHandler) {
 	key := strings.TrimSpace(name)
-	if key == "" || handler == nil {
+	// Shell policy trusts doc inspect/read. Never replace their dispatcher.
+	if key == "" || key == "doc" || handler == nil {
 		return
 	}
 	subcmdMu.Lock()
@@ -80,6 +82,33 @@ func registeredHelpLines() []string {
 		}
 	}
 	return lines
+}
+
+// DocAction receives a validated target and the remaining positional arguments.
+// Additional input/output paths must go through ResolveSafeDocPath as well.
+type DocAction func(targetPath string, sc SubcommandContext) int
+
+type docActionRegistration struct {
+	usage string
+	bind  func(*flag.FlagSet) DocAction
+}
+
+var docActions = make(map[string]docActionRegistration)
+
+// RegisterDocAction extends hoxi doc without shadowing the read-only built-ins.
+// The binder creates fresh flag storage for each invocation.
+func RegisterDocAction(name, usage string, bind func(*flag.FlagSet) DocAction) {
+	key := strings.ToLower(strings.TrimSpace(name))
+	switch key {
+	case "", "inspect", "read", "extract", "help":
+		return
+	}
+	if bind == nil || strings.HasPrefix(key, "-") || strings.ContainsAny(key, " \t\n\r") {
+		return
+	}
+	subcmdMu.Lock()
+	defer subcmdMu.Unlock()
+	docActions[key] = docActionRegistration{usage: usage, bind: bind}
 }
 
 // ResolveSafeDocPath validates and resolves a document/spreadsheet path against

@@ -193,7 +193,7 @@ func TestExtractPDFTextPureGo(t *testing.T) {
 	if err := os.WriteFile(path, pdfBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := extractPDFTextPureGo(path)
+	got := ExtractPDFTextPureGo(path)
 	if !strings.Contains(got, "Hello Windows PDF") || !strings.Contains(got, "Second Line") {
 		t.Fatalf("extractPDFTextPureGo = %q, want both lines", got)
 	}
@@ -416,37 +416,32 @@ func TestExtractXLSFormatsAndDocReadWrite(t *testing.T) {
 	if len(parsedSheets[0].Rows) != 3 || parsedSheets[0].Rows[1][1] != "56000" || parsedSheets[0].Rows[2][0] != "11月" {
 		t.Fatalf("unexpected rows after edit: %+v", parsedSheets[0].Rows)
 	}
+}
 
-	// 4. WriteDOCXFile + ExtractFileText roundtrip
-	docxPath := filepath.Join(tmpDir, "summary.docx")
-	mdContent := "# 季度复盘\n\n- 核心指标达成率 115%\n\n| 指标 | 数值 |\n| --- | --- |\n| GMV | 128万 |\n"
-	if err := WriteDOCXFile(docxPath, "2026 Q4 经营报告", mdContent); err != nil {
-		t.Fatalf("WriteDOCXFile failed: %v", err)
-	}
-	docxExtracted := ExtractFileText(docxPath, 4000)
-	if !strings.Contains(docxExtracted, "2026 Q4 经营报告") || !strings.Contains(docxExtracted, "GMV") || !strings.Contains(docxExtracted, "128万") {
-		t.Fatalf("unexpected docx extracted text:\n%s", docxExtracted)
-	}
-
-	// 5. WritePDFFile + ExtractFileText roundtrip
-	pdfPath := filepath.Join(tmpDir, "brief.pdf")
-	if err := WritePDFFile(pdfPath, "Executive Brief", "Quarterly target achieved Ahead of Schedule."); err != nil {
-		t.Fatalf("WritePDFFile failed: %v", err)
-	}
-	pdfExtracted := ExtractFileText(pdfPath, 4000)
-	if !strings.Contains(pdfExtracted, "Executive Brief") || !strings.Contains(pdfExtracted, "Quarterly target achieved") {
-		t.Fatalf("unexpected pdf extracted text:\n%s", pdfExtracted)
-	}
-
-	// 6. WritePPTXFile + ExtractFileText roundtrip
-	pptxPath := filepath.Join(tmpDir, "roadmap.pptx")
-	slidesMD := "# 2027 战略目标\n- 营收增长 150%\n- 自动化覆盖率 90%\n---\n## Q1 关键里程碑\n- 发布多运行时工作台\n"
-	if err := WritePPTXFile(pptxPath, "年度战略规划", slidesMD); err != nil {
-		t.Fatalf("WritePPTXFile failed: %v", err)
-	}
-	pptxExtracted := ExtractFileText(pptxPath, 4000)
-	if !strings.Contains(pptxExtracted, "2027 战略目标") || !strings.Contains(pptxExtracted, "Q1 关键里程碑") || !strings.Contains(pptxExtracted, "发布多运行时工作台") {
-		t.Fatalf("unexpected pptx extracted text:\n%s", pptxExtracted)
+func TestExtractOfficeTextFromOpenXML(t *testing.T) {
+	for _, tc := range []struct{ filename, entry, xml string }{
+		{"memo.docx", "word/document.xml", `<w:document xmlns:w="urn:word"><w:body><w:p><w:r><w:t>需求说明</w:t></w:r></w:p></w:body></w:document>`},
+		{"deck.pptx", "ppt/slides/slide1.xml", `<p:sld xmlns:p="urn:ppt" xmlns:a="urn:drawing"><a:p><a:r><a:t>需求说明</a:t></a:r></a:p></p:sld>`},
+	} {
+		var buf bytes.Buffer
+		z := zip.NewWriter(&buf)
+		w, err := z.Create(tc.entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, tc.xml); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), tc.filename)
+		if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := ExtractFileText(path, 4000); !strings.Contains(got, "需求说明") {
+			t.Fatalf("%s: unexpected extracted text: %q", tc.filename, got)
+		}
 	}
 }
 

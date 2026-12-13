@@ -2,7 +2,9 @@ package skills
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -190,6 +192,17 @@ func shouldUpgradeBundledSkill(existing, embedded []byte) bool {
 	existAuthor, existVer := extractFrontmatterMeta(existing)
 	embedAuthor, embedVer := extractFrontmatterMeta(embedded)
 	if !strings.EqualFold(existAuthor, "Hoxi") || !strings.EqualFold(embedAuthor, "Hoxi") {
+		return false
+	}
+	// Two different office-docs bodies shipped as 1.0.0. Replace only the
+	// original copies, not local edits that retained our frontmatter.
+	if existVer == "1.0.0" && embedVer != existVer && frontmatterName(embedded) == "office-docs" {
+		normalized := bytes.ReplaceAll(existing, []byte("\r\n"), []byte("\n"))
+		switch fmt.Sprintf("%x", sha256.Sum256(normalized)) {
+		case "cc59af9031f6e7b5d72a719919f54b9f07dd5bf94c44bf9746d9df16abf46e99", // 982ee90d
+			"e81dd581cb40fc6ef8fb35a02825c23ea09da609a3d8a159af5c195c060ce16e": // 55f92db0
+			return true
+		}
 		return false
 	}
 	return embedVer != "" && existVer != embedVer

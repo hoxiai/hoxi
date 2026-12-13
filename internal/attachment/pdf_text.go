@@ -18,9 +18,9 @@ type pdfTextContext struct {
 	winAnsi   bool
 }
 
-// extractPDFTextPureGo extracts text literals and Unicode hex strings from
+// ExtractPDFTextPureGo extracts text literals and Unicode hex strings from
 // uncompressed and FlateDecode PDF content streams without requiring external tools.
-func extractPDFTextPureGo(pdfPath string) string {
+func ExtractPDFTextPureGo(pdfPath string) string {
 	raw, err := os.ReadFile(pdfPath)
 	if err != nil || len(raw) == 0 {
 		return ""

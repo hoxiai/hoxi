@@ -179,6 +179,21 @@ func TestSeedDefaultsPreservesPreviouslyInstalledExtensionSkill(t *testing.T) {
 	check(ExposureAuto)
 }
 
+func TestSeedDefaultsPreservesEditedOfficeSkill(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	target := filepath.Join(DefaultUserDir(), "office-docs", "SKILL.md")
+	custom := []byte("---\nname: office-docs\nmetadata:\n  author: Hoxi\n  version: 1.0.0\n---\nLocal notes\n")
+	if err := writeNewSkillFile(target, custom); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SeedDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, custom) {
+		t.Fatalf("user-edited document instructions were not preserved: %v", err)
+	}
+}
+
 func TestSeedDefaultsInstallsCoreBundledSkills(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -199,6 +214,9 @@ func TestSeedDefaultsInstallsCoreBundledSkills(t *testing.T) {
 		}
 		if got := frontmatterName(data); got != slug {
 			t.Fatalf("frontmatter name for %s = %q, want %q", slug, got, slug)
+		}
+		if slug == "office-docs" && (!bytes.Contains(data, []byte("hoxi doc help")) || bytes.Contains(data, []byte("hoxi doc write-")) || bytes.Contains(data, []byte("hoxi doc set-cell"))) {
+			t.Fatal("the default document skill must discover optional actions, not assume they exist")
 		}
 		author, ver := extractFrontmatterMeta(data)
 		if author != "Hoxi" || ver == "" {
