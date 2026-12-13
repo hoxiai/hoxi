@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
 
+## [v0.7.16](docs/release-notes/v0.7.16.md) — 2026-12-13
+
+- **Background Browser & Computer Control**: Added persistent per-conversation Background browser mode with isolated local profiles and read-only previews until takeover, inspector-fitted previews with on-demand tab reflow, and a global Computer background-only lock with sandbox/shellpolicy protection.
+- **Native Agent (`hoxi-agent v0.1.18`) & Video Analysis**: Upgraded the built-in Go native engine to `v0.1.18` with approval-gated Astra video analysis (`video_read`), live compaction progress, provider quota-exhaustion reporting, and preserved concurrent session notices.
+- **Timeline, Composer, Tasks & Performance**: Refined chat streaming reveal and scroll hygiene, added timeline shell command purposes, pre-send media attachment previews, inline subtask execution in Tasks, monthly check-in cap status, background stream isolation, and fixes for Markdown inline links, `video_read`, compaction state, and preview scrolling.
+
 ## [v0.7.15](docs/release-notes/v0.7.15.md) — 2026-12-11
 
 - **Parallel Tasks & Worktree Delivery**: Improved inline task-group recovery, launch validation, event ordering, and archive/restore. Worktree delivery handles nested repositories and submodules more reliably and rejects empty deliveries.
