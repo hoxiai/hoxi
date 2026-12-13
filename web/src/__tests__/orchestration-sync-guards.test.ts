@@ -262,7 +262,12 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       // Order A: restore GET suspended, background refresh hits 404 first, then restore GET returns stale 200.
       let resolveOld200A!: (res: Response) => void;
       let callsA = 0;
-      globalThis.fetch = (async () => {
+      // Other store timers can fire during the race. Only the two GETs for
+      // this plan may consume a response slot or install a deferred resolver.
+      globalThis.fetch = (async (input, init) => {
+        if (String(input) !== "/api/hoxi/orchestration/plans/plan_race_404_a" || (init?.method ?? "GET") !== "GET") {
+          return origFetch(input, init);
+        }
         callsA++;
         if (callsA === 1) return new Promise<Response>((resolve) => { resolveOld200A = resolve; });
         return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
@@ -272,6 +277,7 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       const restorePromiseA = restoreInlineConvoyPlan(parsed, sid, key1, legacy1);
       handleOrchestrationUpdatedEvent({ planID: "plan_race_404_a", parentSessionID: sid });
       await new Promise<void>((r) => setTimeout(r, 190));
+      assertEqual(callsA, 2, "restore and event refresh both fetched plan A");
 
       resolveOld200A(
         Response.json({
@@ -296,9 +302,13 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       let resolveOld200B!: (res: Response) => void;
       let resolveNew404B!: (res: Response) => void;
       let callsB = 0;
-      globalThis.fetch = (async () => {
+      globalThis.fetch = (async (input, init) => {
+        if (String(input) !== "/api/hoxi/orchestration/plans/plan_race_404_b" || (init?.method ?? "GET") !== "GET") {
+          return origFetch(input, init);
+        }
         callsB++;
         if (callsB === 1) return new Promise<Response>((resolve) => { resolveOld200B = resolve; });
+        if (callsB !== 2) throw new Error("unexpected additional refresh of plan B");
         return new Promise<Response>((resolve) => { resolveNew404B = resolve; });
       }) as typeof fetch;
 
@@ -319,6 +329,7 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
         })
       );
       await new Promise<void>((r) => setTimeout(r, 10));
+      assertEqual(callsB, 2, "only the restore and background refresh fetched plan B");
       resolveNew404B(new Response(JSON.stringify({ error: "not found" }), { status: 404 }));
       const [restoredB] = await Promise.all([restorePromiseB, bgPromiseB]);
       assertEqual(restoredB, null, "coalesced stale 200 must also discard when newer in-flight fetch gets 404");
