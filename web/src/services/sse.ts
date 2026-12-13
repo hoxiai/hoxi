@@ -68,21 +68,35 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
     bgFlushTimer = null;
   };
 
-  const flushFrame = (scope: "foreground" | "background" | "all") => {
-    const queues = scope === "all" ? [foreground, background] : [scope === "foreground" ? foreground : background];
-    if (scope !== "background") cancelForeground();
-    if (scope !== "foreground") cancelBackground();
-    if (queues.every((queue) => queue.size === 0)) return;
+  const flushFrame = (scope: "foreground" | "background" | "all" | { sessionID: string }) => {
+    const frames: PendingSessionFrame[] = [];
+    if (typeof scope === "object") {
+      const queue = foreground.has(scope.sessionID) ? foreground : background;
+      const frame = queue.get(scope.sessionID);
+      if (!frame) return;
+      queue.delete(scope.sessionID);
+      frames.push(frame);
+    } else {
+      if (scope !== "background") {
+        for (const frame of foreground.values()) frames.push(frame);
+        foreground.clear();
+      }
+      if (scope !== "foreground") {
+        for (const frame of background.values()) frames.push(frame);
+        background.clear();
+      }
+    }
+    if (foreground.size === 0) cancelForeground();
+    if (background.size === 0) cancelBackground();
+    if (!frames.length) return;
+
     const infos: MessageInfo[] = [];
     const parts: MessagePart[] = [];
     const deltas: StreamFrameBatch["deltas"] = [];
-    for (const queue of queues) {
-      for (const frame of queue.values()) {
-        for (const info of frame.infos.values()) infos.push(info);
-        for (const part of frame.parts.values()) parts.push(part);
-        for (const delta of frame.deltas.values()) deltas.push(delta);
-      }
-      queue.clear();
+    for (const frame of frames) {
+      for (const info of frame.infos.values()) infos.push(info);
+      for (const part of frame.parts.values()) parts.push(part);
+      for (const delta of frame.deltas.values()) deltas.push(delta);
     }
 
     if (handlers.onFrameBatch) {
@@ -198,8 +212,19 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
         return;
       }
 
-      // Preserve stream ordering before status/removal events observe the store.
-      flushFrame("all");
+      // These notifications refresh separate lists and never read the transcript.
+      if (evt.type === "hoxi.orchestration.updated" || evt.type === "hoxi.schedule.updated" ||
+          evt.type === "hoxi.intake.updated" || evt.type === "hoxi.collab.updated") {
+        handlers.onEvent(evt, eventDirectory);
+        return;
+      }
+
+      // A status or removal observes its own pending output. Global snapshots
+      // and unscoped events still observe all pending sessions in stream order.
+      const props = evt.properties;
+      const sessionID = (props && "sessionID" in props && props.sessionID) ||
+        (props && "info" in props && props.info?.id);
+      flushFrame(sessionID ? { sessionID } : "all");
       handlers.onEvent(evt, eventDirectory);
     } catch {
       // Ignore malformed keepalive frames

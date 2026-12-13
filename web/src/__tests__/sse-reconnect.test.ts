@@ -132,6 +132,57 @@ describe("SSE foreground and background scheduling", () => {
       assertEqual(seen.length, 7);
     });
   });
+
+  it("flushes only the affected session before its status event", () => {
+    withFakes((advance) => {
+      const seen: string[] = [];
+      const stop = connectEventStream({
+        isFocusedSession: (id) => id === "current",
+        onFrameBatch: ({ deltas }) => seen.push(...deltas.map((d) => `${d.sessionID}:${d.delta}`)),
+        onEvent: (evt) => seen.push(evt.type),
+        onDeltaBatch: () => {},
+      });
+      const source = FakeEventSource.instances[0];
+      source.delta("current", "foreground");
+      source.delta("background", "first");
+      source.delta("ending", "last");
+      source.emit("session.status", { sessionID: "ending", status: { type: "idle" } });
+      assertEqual(seen.join(","), "ending:last,session.status");
+      source.delta("background", " second");
+      advance(16);
+      assertEqual(seen.at(-1), "current:foreground");
+      advance(164);
+      assertEqual(seen.at(-1), "background:first second");
+      stop();
+    });
+  });
+
+  it("keeps interleaved task notifications off the transcript queues until a global snapshot", () => {
+    withFakes((advance) => {
+      const seen: string[] = [];
+      const stop = connectEventStream({
+        isFocusedSession: () => false,
+        onDeltaBatch: (deltas) => seen.push(...deltas.map((d) => d.delta)),
+        onEvent: (evt) => seen.push(evt.type),
+      });
+      const source = FakeEventSource.instances[0];
+      for (let i = 0; i < 8; i++) {
+        for (let j = 0; j < 8; j++) source.delta(`bg${j}`, String(i));
+        source.emit("session.diff", { sessionID: "other", diff: [] });
+        source.emit("hoxi.orchestration.updated", { planID: "plan", parentSessionID: "other" });
+      }
+      assertEqual(seen.length, 16, "only notifications should have fired");
+      advance(180);
+      assertEqual(seen.length, 24);
+      assertTrue(seen.slice(16).every((text) => text === "01234567"));
+      source.delta("a", "A");
+      source.delta("b", "B");
+      source.emit("session.deleted", { info: { id: "b" } });
+      source.emit("hoxi.status.snapshot", { scope: "managed", busy: [] });
+      assertEqual(seen.slice(24).join(","), "B,session.deleted,A,hoxi.status.snapshot");
+      stop();
+    });
+  });
 });
 
 describe("SSE client heartbeat watchdog & resync", () => {

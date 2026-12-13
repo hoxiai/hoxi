@@ -141,21 +141,18 @@ export function handleScheduleUpdatedEvent(scheduleID?: string): void {
 export const SCHEDULES_POLL_MS = 10_000;
 
 export function startSchedulesPolling(): () => void {
-  const isHidden = () => typeof document !== "undefined" && document.hidden;
-  const timer = setInterval(() => {
-    if (isHidden()) return;
+  const poll = () => {
+    if (schedulesLoading() || (typeof document !== "undefined" && document.hidden)) return;
     void loadSchedules().catch(() => {});
-  }, SCHEDULES_POLL_MS);
-  const onVis = () => {
-    if (!isHidden()) void loadSchedules().catch(() => {});
   };
+  const timer = setInterval(poll, SCHEDULES_POLL_MS);
   if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("visibilitychange", poll);
   }
   return () => {
     clearInterval(timer);
     if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("visibilitychange", poll);
     }
   };
 }

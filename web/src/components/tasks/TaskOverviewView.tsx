@@ -435,10 +435,15 @@ export default function TaskOverviewView() {
 
   // Reconcile groups and nodes by stable ID so plan polling and stream flushes
   // update rows in place without unmounting open row-action menus or stealing focus.
+  const plans = createMemo(
+    () => visible() ? taskOverviewPlans(relatedSessionIDs()) : [],
+    [],
+    { equals: (prev, next) => prev.length === next.length && prev.every((plan, i) => plan === next[i]) }
+  );
   const [renderedGroups, setRenderedGroups] = createStore<TaskOverviewGroup[]>([]);
   createComputed(() => {
     const next = visible()
-      ? buildTaskOverview(taskOverviewPlans()).filter((group) => group.nodes.length > 0)
+      ? buildTaskOverview(plans()).filter((group) => group.nodes.length > 0)
       : [];
     setRenderedGroups(reconcile(next, { key: "id" }));
   });

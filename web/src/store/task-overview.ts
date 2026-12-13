@@ -7,7 +7,9 @@ import { extractVisibleAssistantText } from "./assistant-text";
 import {
   fetchConvoyPlans,
   fetchConvoyPlansForSession,
+  getSessionSpawnedConvoyPlans,
   isConvoyPlanSettled,
+  isMoreAdvancedConvoyPlan,
   type ConvoyPlan,
   type ConvoyTaskStatus,
 } from "./orchestration";
@@ -16,6 +18,7 @@ import { isSessionBusy } from "./session-query";
 import { resolveSessionDelegatedAgent } from "./subagent-config";
 import {
   collectChildSubagentSessionIDs,
+  projectSessionByID,
   resolveParentSessionID,
   resolveRootSessionID,
 } from "./subagent-sessions";
@@ -175,7 +178,7 @@ function subagentNodes(
   for (const id of collectChildSubagentSessionIDs(parentID)) {
     if (seen.has(id)) continue;
     seen.add(id);
-    const session = workspace.sessions.find((item) => item.id === id);
+    const session = projectSessionByID(id);
     const agent = resolveSessionDelegatedAgent(id);
     const node: TaskOverviewNode = {
       id: `subagent:${id}`,
@@ -224,7 +227,7 @@ function subagentStatus(sessionID: string): TaskNodeStatus {
 
 function sessionCreatedAt(sessionID?: string): number {
   if (!sessionID) return 0;
-  return workspace.sessions.find((item) => item.id === sessionID)?.time?.created ?? 0;
+  return projectSessionByID(sessionID)?.time?.created ?? 0;
 }
 
 function todoNodes(sessionID: string): TaskOverviewNode[] {
@@ -261,13 +264,32 @@ function todoStatus(status: NormalizedTodoItem["status"], sessionID: string): Ta
 
 // ---- Plan loading, polling and row expansion for the Tasks inspector ----
 
-const [taskOverviewPlans, setTaskOverviewPlans] = createSignal<ConvoyPlan[]>([]);
+const [loadedTaskOverviewPlans, setTaskOverviewPlans] = createSignal<ConvoyPlan[]>([]);
 const [taskOverviewLoading, setTaskOverviewLoading] = createSignal(false);
 const [taskOverviewFailed, setTaskOverviewFailed] = createSignal(false);
 let taskOverviewRequestSeq = 0;
 let taskOverviewScope = "";
 
-export { taskOverviewFailed, taskOverviewLoading, taskOverviewPlans };
+export { taskOverviewFailed, taskOverviewLoading };
+
+function mergeTaskOverviewPlans(lists: ConvoyPlan[][]): ConvoyPlan[] {
+  const merged = new Map<string, ConvoyPlan>();
+  for (const list of lists) {
+    for (const plan of list) {
+      const previous = merged.get(plan.id);
+      if (!previous || isMoreAdvancedConvoyPlan(plan, previous)) merged.set(plan.id, plan);
+    }
+  }
+  return [...merged.values()];
+}
+
+// A new or retried plan can arrive via SSE while the loaded list is idle.
+// Use the same scoped view for the panel and its decision to resume polling.
+export function taskOverviewPlans(sessionIDs: readonly string[] = []): ConvoyPlan[] {
+  const loaded = loadedTaskOverviewPlans();
+  const spawned = sessionIDs.flatMap(getSessionSpawnedConvoyPlans);
+  return spawned.length ? mergeTaskOverviewPlans([loaded, spawned]) : loaded;
+}
 
 export interface TaskOverviewPlanFetchers {
   byDirectory: (directory: string) => Promise<ConvoyPlan[]>;
@@ -310,18 +332,22 @@ export async function loadTaskOverviewPlans(
   }
   setTaskOverviewLoading(true);
   try {
-    const [byDirectory, ...bySession] = await Promise.all([
-      directory ? fetchers.byDirectory(directory) : Promise.resolve([] as ConvoyPlan[]),
-      ...sessionIDs.map((id) => fetchers.bySession(id).catch(() => [] as ConvoyPlan[])),
-    ]);
+    // A failed directory read must not release the polling guard while the
+    // session reads from this round are still pending.
+    const reads: Promise<ConvoyPlan[]>[] = [];
+    if (directory) reads.push(fetchers.byDirectory(directory));
+    for (const id of sessionIDs) reads.push(fetchers.bySession(id));
+    const results = await Promise.allSettled(reads);
     if (seq !== taskOverviewRequestSeq) return;
-    const merged = new Map<string, ConvoyPlan>();
-    for (const plan of byDirectory) merged.set(plan.id, plan);
-    for (const list of bySession) {
-      for (const plan of list) merged.set(plan.id, plan);
+    const failed = results.some((result) => result.status === "rejected");
+    // Keep missing rows on partial failure until a complete snapshot can
+    // confirm removal. Different sources can straddle the same plan's retry.
+    const lists = failed ? [loadedTaskOverviewPlans()] : [];
+    for (const result of results) {
+      if (result.status === "fulfilled") lists.push(result.value);
     }
-    setTaskOverviewPlans([...merged.values()]);
-    setTaskOverviewFailed(false);
+    setTaskOverviewPlans(mergeTaskOverviewPlans(lists));
+    setTaskOverviewFailed(failed);
   } catch {
     if (seq === taskOverviewRequestSeq) setTaskOverviewFailed(true);
   } finally {
@@ -335,8 +361,8 @@ export const TASK_OVERVIEW_POLL_MS = 2500;
 export function startTaskOverviewPolling(directory: string, sessionIDs: readonly string[]): () => void {
   const isHidden = () => typeof document !== "undefined" && document.hidden;
   const pollIfActive = () => {
-    if (isHidden()) return;
-    if (!taskOverviewPlans().some((plan) => !isConvoyPlanSettled(plan))) return;
+    if (isHidden() || taskOverviewLoading()) return;
+    if (!taskOverviewPlans(sessionIDs).some((plan) => !isConvoyPlanSettled(plan))) return;
     void loadTaskOverviewPlans(directory, sessionIDs);
   };
   const timer = setInterval(pollIfActive, TASK_OVERVIEW_POLL_MS);

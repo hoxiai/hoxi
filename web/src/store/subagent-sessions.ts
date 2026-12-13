@@ -30,9 +30,8 @@ export function extractChildSubagentSessionId(tp: ToolPart): string | undefined 
     }
   }
   if (tp.sessionID && desc) {
-    const matched = workspace.sessions.find(
+    const matched = projectChildren(tp.sessionID).find(
       (s) =>
-        s.parentID === tp.sessionID &&
         typeof s.title === "string" &&
         (s.title === desc || s.title.startsWith(`${desc} (`) || s.title.includes(desc))
     );
@@ -54,8 +53,7 @@ export function subagentOrdinal(parentID?: string | null, childID?: string | nul
       if (id === childID) return seen.size;
     }
   }
-  const siblings = workspace.sessions
-    .filter((s) => s.parentID === parentID)
+  const siblings = projectChildren(parentID).slice()
     .sort((a, b) => (a.time?.created || 0) - (b.time?.created || 0));
   return siblings.findIndex((s) => s.id === childID) + 1;
 }
@@ -71,9 +69,9 @@ export function resolveSubagentTitle(
     parentTitleHint !== undefined
       ? parentTitleHint
       : parentID
-        ? workspace.sessions.find((s) => s.id === parentID)?.title
+        ? projectSessionByID(parentID)?.title
         : undefined;
-  const fallback = rawTitle || (childID ? workspace.sessions.find((s) => s.id === childID)?.title : undefined);
+  const fallback = rawTitle || (childID ? projectSessionByID(childID)?.title : undefined);
   return subagentDisplayTitle(parentTitle, fallback, () => subagentOrdinal(parentID, childID));
 }
 
@@ -152,9 +150,7 @@ export function childSubagentIDsFromTurns(
 
 export function collectChildSubagentSessionIDs(parentSessionID: string): string[] {
   const childIDs = new Set<string>();
-  for (const s of workspace.sessions) {
-    if (s.parentID === parentSessionID) childIDs.add(s.id);
-  }
+  for (const s of projectChildren(parentSessionID)) childIDs.add(s.id);
   for (const cid of lookupSubagentChildren(parentSessionID)) {
     childIDs.add(cid);
   }
@@ -187,7 +183,7 @@ export async function deleteChildSubagentSessionsBackend(
 // The SSE focus check runs before batching. Index only the current project's
 // rows and IDs, reading parentID from the live row so reparenting stays reactive.
 // Solid's server build evaluates memos only once, so use a direct lookup there.
-const projectSessionByID = isServer
+export const projectSessionByID = isServer
   ? (id: string) => workspace.sessions.find((session) => session.id === id)
   : createRoot(() => {
       const rows = createMemo(() => {
@@ -196,6 +192,25 @@ const projectSessionByID = isServer
         return byID;
       });
       return (id: string) => rows().get(id);
+    });
+
+// A task tree visits every child, including leaves. Group the live project rows
+// once per membership/parent change instead of scanning the project per node.
+const projectChildren = isServer
+  ? (parentID: string) => workspace.sessions.filter((session) => session.parentID === parentID)
+  : createRoot(() => {
+      const rows = createMemo(() => {
+        const byParent = new Map<string, SessionInfo[]>();
+        for (const session of workspace.sessions) {
+          const parentID = session.parentID;
+          if (!parentID) continue;
+          const children = byParent.get(parentID);
+          if (children) children.push(session);
+          else byParent.set(parentID, [session]);
+        }
+        return byParent;
+      });
+      return (parentID: string): readonly SessionInfo[] => rows().get(parentID) ?? [];
     });
 
 function isKnownParentSession(

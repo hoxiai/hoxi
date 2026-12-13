@@ -12,6 +12,7 @@ import { expandInlineThinkingParts } from "../components/timeline/context-activi
 import { createContextContributors } from "../store/context-contributors";
 import { createTimelineActivity } from "../store/timeline-activity";
 import { resolveParentSessionID } from "../store/subagent-sessions";
+import { buildTaskOverview } from "../store/task-overview";
 import { setWorkspace, workspace, type MessageTurn } from "../store/workspace-state";
 import type { MessagePart } from "../services/sse-types";
 import { assertEqual, assertTrue } from "./test-harness";
@@ -50,6 +51,44 @@ function backgroundParentLookups(): string {
     assertEqual(resolveParentSessionID("probe_999"), null, "project switch retained the prior child");
     return `1000 sessions / 400 parent lookups: ${warmReads} historical ID reads, ${ms.toFixed(2)}ms`;
   } finally { setWorkspace("sessions", previous); }
+}
+
+function taskTreeLookups(): string {
+  const previous = workspace.sessions;
+  const previousID = workspace.activeSessionID;
+  const root = "ses_probe_root";
+  let reads = 0;
+  const history = Array.from({ length: 1000 }, (_, index) => ({
+    get id() { reads++; return `ses_old_${index}`; },
+    get parentID() { reads++; return undefined; },
+    title: "History", time: { created: index, updated: index },
+  }));
+  const children = Array.from({ length: 64 }, (_, index) => ({
+    id: `ses_child_${index}`, parentID: root, title: "Child", agent: "review",
+    time: { created: 100 - index, updated: 100 },
+  }));
+  try {
+    setWorkspace({
+      activeSessionID: root,
+      sessions: [...history, { id: root, title: "Root", time: { created: 1, updated: 1 } }, ...children],
+    });
+    reads = 0;
+    const start = performance.now();
+    const nodes = buildTaskOverview([])[1].nodes;
+    const elapsed = performance.now() - start;
+    const treeReads = reads;
+    assertEqual(nodes.length, 64);
+    assertEqual(nodes[0].sessionID, "ses_child_63");
+    assertEqual(nodes[0].agent, "review");
+    assertTrue(treeReads <= history.length * 3, `64 children caused ${treeReads} history reads in ${elapsed.toFixed(2)}ms`);
+    setWorkspace("sessions", history.length + 1, "parentID", "ses_child_63");
+    const moved = buildTaskOverview([])[1].nodes;
+    assertEqual(moved.length, 63);
+    assertEqual(moved[0].children[0].sessionID, "ses_child_0");
+    return `1000 historical sessions / 64 children: ${treeReads} history reads, ${elapsed.toFixed(2)}ms`;
+  } finally {
+    setWorkspace({ sessions: previous, activeSessionID: previousID });
+  }
 }
 
 async function realTypeScriptStream(): Promise<string> {
@@ -366,5 +405,5 @@ async function streamUxPolishRegression(): Promise<string> {
 }
 
 export async function runBrowserTest(): Promise<string[]> {
-  return [backgroundParentLookups(), await realTypeScriptStream(), await streamUxPolishRegression(), timelineHistoryWork(), openContextStatsWork(), reactiveMetricCorrections(), await highlightScopeSwitch()];
+  return [backgroundParentLookups(), taskTreeLookups(), await realTypeScriptStream(), await streamUxPolishRegression(), timelineHistoryWork(), openContextStatsWork(), reactiveMetricCorrections(), await highlightScopeSwitch()];
 }

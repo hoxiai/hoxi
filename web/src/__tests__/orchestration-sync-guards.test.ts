@@ -342,7 +342,8 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
     const sidOffline = "ses_offline_unarch";
     const sidPending = "ses_inflight_local_arch";
 
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
       created.push(body);
       return Response.json({
@@ -529,7 +530,8 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       JSON.stringify({ title: "Overflow Plan", autoStart: true, concurrency: 1, tasks: [{ id: "o1", prompt: "Run task" }] })
     )!;
 
-    globalThis.fetch = (async (_input, init) => {
+    globalThis.fetch = (async (input, init) => {
+      if (init?.method !== "POST" || String(input).split("?")[0] !== "/api/hoxi/orchestration/plans") return Response.json([]);
       const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
       created.push(body);
       return Response.json({
@@ -598,6 +600,7 @@ describe("orchestration reload, cross-device sync, stale archive, and turn-scope
       autoStartLiveTurnConvoyPlans(sid);
       await new Promise<void>((r) => setTimeout(r, 15));
       assertEqual(created.length, 1, "new card in same session auto-starts cleanly after old >512 draft overflow");
+      assertEqual(created[0].parentSessionID, sid);
       clearBoundInlineConvoyPlan(freshKey);
     } finally {
       forgetSessionInlineConvoyDrafts(sid);

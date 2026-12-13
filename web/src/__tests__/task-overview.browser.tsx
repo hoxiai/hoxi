@@ -2,7 +2,10 @@ import { render } from "solid-js/web";
 import { surfaceExtension } from "../components/layout/surface-extension";
 import TaskOverviewView from "../components/tasks/TaskOverviewView";
 import { t } from "../i18n";
-import { formatSubmittedTime, loadTaskOverviewPlans, setWorkspace, workspace } from "../store/workspace";
+import {
+  evictCachedConvoyPlan, formatSubmittedTime, loadTaskOverviewPlans, recordSessionConvoyPlan,
+  setWorkspace, workspace, type ConvoyPlan,
+} from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 
 export async function runBrowserTest(): Promise<string[]> {
@@ -10,6 +13,10 @@ export async function runBrowserTest(): Promise<string[]> {
   const done = "ses_tasks_browser_done";
   const busy = "ses_tasks_browser_busy";
   const directory = "/task-overview-test";
+  const plan: ConvoyPlan = {
+    id: "plan_live", parentSessionID: root, title: "New live plan", directory, concurrency: 1,
+    status: "running", tasks: [], createdAt: 1, updatedAt: 1,
+  };
   const storageKey = "hoxi.task-overview.dismissed:v1";
   const intakeCreatedAt = new Date(2026, 10, 30, 14, 25, 0).getTime();
   const collabCreatedAt = new Date(2026, 10, 29, 9, 10, 0).getTime();
@@ -217,9 +224,18 @@ export async function runBrowserTest(): Promise<string[]> {
         `collapsed PM co-dev item shows submitted time (${expectedCollabTime}), got: ${renderedTimes.join(", ")}`
       );
     }
-    return ["Clicking a subtask row toggles its inline execution timeline without switching activeSessionID, explicit open-session switches while preserving the sibling list, finished subtasks can be removed/restored without mutating sessions, and QA/co-dev lists display submission times"];
+    recordSessionConvoyPlan(root, plan);
+    await flushAsync();
+    assertTrue(host.textContent?.includes(plan.title) ?? false, "new plan missing after the initial empty list");
+    recordSessionConvoyPlan(root, { ...plan, title: "Settled live plan", updatedAt: 2, status: "succeeded" });
+    await flushAsync();
+    assertTrue(host.textContent?.includes("Settled live plan") ?? false, "new plan failed to settle");
+    assertEqual(host.querySelectorAll('[data-task-node="convoy:plan_live"]').length, 1);
+    return ["Subtask execution, session switching, dismissal, undo and submission times verified",
+      "An initially empty plan list picks up new and completed plans without reopening the Tasks tab"];
   } finally {
     dispose();
+    evictCachedConvoyPlan(plan.id);
     host.remove();
     window.fetch = originalFetch;
     if (originalStorage === null) localStorage.removeItem(storageKey);

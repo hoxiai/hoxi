@@ -470,23 +470,21 @@ export function handleIntakeUpdatedEvent(_directory?: string): void {
 export const INTAKE_TASKS_POLL_MS = 3500;
 
 export function startIntakeTasksPolling(directory: string): () => void {
-  const cleanDir = directory.trim();
+  const cleanDir = normalizeIntakeDir(directory);
   if (!cleanDir) return () => {};
-  const isHidden = () => typeof document !== "undefined" && document.hidden;
-  const timer = setInterval(() => {
-    if (isHidden()) return;
+  const poll = () => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (intakeTasksScope === cleanDir && intakeLoading()) return;
     void loadIntakeTasks(cleanDir).catch(() => {});
-  }, INTAKE_TASKS_POLL_MS);
-  const onVis = () => {
-    if (!isHidden()) void loadIntakeTasks(cleanDir).catch(() => {});
   };
+  const timer = setInterval(poll, INTAKE_TASKS_POLL_MS);
   if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("visibilitychange", poll);
   }
   return () => {
     clearInterval(timer);
     if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("visibilitychange", poll);
     }
   };
 }

@@ -12,6 +12,7 @@ import { isImageGenerationModel, isVideoGenerationModel } from "./auto-pool-defa
 import { patchGlobalConfig } from "./global-config";
 import { sessionAIConfig } from "./session-ai";
 import { effectiveSessionRuntimeForModel } from "./session-query";
+import { projectSessionByID } from "./subagent-sessions";
 import { normalizeFolderPath } from "./workspace-folders";
 import { ORCHESTRATOR_PROVIDER_ID, workspace, type SelectedModel } from "./workspace-state";
 
@@ -744,7 +745,7 @@ export function extractUserTurnSubagent(
 export function resolveSessionDelegatedAgent(sessionID?: string | null): string {
   const sid = (sessionID || "").trim();
   if (!sid) return "";
-  const session = workspace.sessions.find((item) => item.id === sid);
+  const session = projectSessionByID(sid);
   if (!session) return "";
   const explicit = normalizeAgentID(session.agent);
   if (explicit) return explicit;

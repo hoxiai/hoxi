@@ -67,7 +67,7 @@ function bumpConvoyPlanCacheVersion(planID: string): number {
   return next;
 }
 
-function isMoreAdvancedConvoyPlan(candidate: ConvoyPlan, existing: ConvoyPlan): boolean {
+export function isMoreAdvancedConvoyPlan(candidate: ConvoyPlan, existing: ConvoyPlan): boolean {
   if (candidate.updatedAt !== existing.updatedAt) {
     return candidate.updatedAt > existing.updatedAt;
   }
