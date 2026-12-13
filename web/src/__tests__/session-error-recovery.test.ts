@@ -313,42 +313,37 @@ describe("restrained AssistantErrorCard view state across all error classes", ()
     const prevLocale = locale();
     try {
       setLocale("en-US");
-      const checkedIn = resolveErrorCardViewState({
+      const unchanged = resolveErrorCardViewState({
         kind: "officialBalance",
         superseded: false,
         hasSelectedModel: true,
         hasFallbackModel: true,
-        memberLoaded: true,
         points: 120.38,
         pointsIncreased: false,
-        canCheckin: false,
-        checkinError: false,
         topUpInitiated: false,
       });
-      assertEqual(checkedIn.tone, "notice");
-      assertEqual(checkedIn.monoMessage, false);
-      assertEqual(checkedIn.showStatusCode, false);
-      assertEqual(checkedIn.showHealthBadge, false);
-      assertEqual(checkedIn.message, "Remaining 120.38 points — not enough for this request");
-      assertDeepEqual(checkedIn.actions, [
+      assertEqual(unchanged.tone, "notice");
+      assertEqual(unchanged.monoMessage, false);
+      assertEqual(unchanged.showStatusCode, false);
+      assertEqual(unchanged.showHealthBadge, false);
+      assertEqual(unchanged.message, "Remaining 120.38 points — not enough for this request");
+      assertDeepEqual(unchanged.actions, [
         { id: "topup", primary: true },
         { id: "fallback", primary: false },
       ]);
 
-      const unChecked = resolveErrorCardViewState({
+      const available = resolveErrorCardViewState({
         kind: "officialBalance",
         superseded: false,
         hasSelectedModel: true,
         hasFallbackModel: true,
-        memberLoaded: true,
-        points: 12,
         pointsIncreased: false,
-        canCheckin: true,
-        checkinError: false,
+        canClaim: true,
         topUpInitiated: false,
       });
-      assertDeepEqual(unChecked.actions, [
-        { id: "checkin", primary: true },
+      assertEqual(available.message, "Not enough points in this account for this request");
+      assertDeepEqual(available.actions, [
+        { id: "claim", primary: true },
         { id: "fallback", primary: false },
       ]);
 
@@ -357,11 +352,8 @@ describe("restrained AssistantErrorCard view state across all error classes", ()
         superseded: false,
         hasSelectedModel: true,
         hasFallbackModel: false,
-        memberLoaded: true,
         points: 620.38,
         pointsIncreased: true,
-        canCheckin: false,
-        checkinError: false,
         topUpInitiated: true,
       });
       assertEqual(toppedUp.message, "Points updated to 620.38 — ready to retry this request");

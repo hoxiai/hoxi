@@ -40,6 +40,7 @@ type Service struct {
 
 	current       *StoredAuth
 	pending       *authorization
+	instanceID    string
 	generation    uint64
 	launchBrowser func(string)
 	onClear       func() error
@@ -67,6 +68,7 @@ func NewService(logger *slog.Logger) *Service {
 		launch = nil
 	}
 	svc := &Service{
+		instanceID:    rand.Text(),
 		store:         NewTokenStore(),
 		logger:        logger,
 		serverBaseURL: hoxipaths.AuthBaseURL(),
@@ -172,6 +174,15 @@ func (s *Service) SetServerBaseURL(urlStr string) {
 	}
 }
 
+// accountRevisionLocked is a non-secret precondition, not a credential. Bind it
+// to this process as well as the account so old windows cannot act after restart.
+func (s *Service) accountRevisionLocked() string {
+	if s.current == nil || s.current.DeviceToken == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s-%d-%d", s.instanceID, s.generation, s.current.User.ID)
+}
+
 func (s *Service) Snapshot() AuthStatusSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -181,9 +192,10 @@ func (s *Service) Snapshot() AuthStatusSnapshot {
 		siteBase = s.serverBaseURL
 	}
 	snap := AuthStatusSnapshot{
-		IsLoggedIn:    s.current != nil && s.current.DeviceToken != "",
-		ServerBaseURL: s.serverBaseURL,
-		SiteBaseURL:   siteBase,
+		AccountRevision: s.accountRevisionLocked(),
+		IsLoggedIn:      s.current != nil && s.current.DeviceToken != "",
+		ServerBaseURL:   s.serverBaseURL,
+		SiteBaseURL:     siteBase,
 	}
 	if s.pending != nil && time.Now().Before(s.pending.expiresAt) && s.pending.ctx.Err() == nil {
 		snap.IsAuthorizing = true
@@ -618,25 +630,22 @@ func (e *UpstreamAPIError) Error() string {
 	return fmt.Sprintf("upstream returned HTTP %d", e.StatusCode)
 }
 
-func (s *Service) FetchMemberStatus(ctx context.Context) (map[string]any, error) {
-	return s.callMemberEndpoint(ctx, http.MethodGet, "/api/hoxi/member/checkin", nil)
-}
-
-func (s *Service) PerformCheckin(ctx context.Context) (map[string]any, error) {
-	return s.callMemberEndpoint(ctx, http.MethodPost, "/api/hoxi/member/checkin", []byte(`{}`))
-}
-
 // MintMCPToken 使用本地已授权的设备凭据向 hoxi.ai 申请签发符合 Hoxi MCP 规范的 Scoped Token
 func (s *Service) MintMCPToken(ctx context.Context, req MCPTokenRequest) (map[string]any, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	return s.callMemberEndpoint(ctx, http.MethodPost, "/api/hoxi/mcp/token", body)
+	return s.callAccountEndpoint(ctx, http.MethodPost, "/api/hoxi/mcp/token", body, nil)
 }
 
-func (s *Service) callMemberEndpoint(ctx context.Context, method, endpoint string, body []byte) (map[string]any, error) {
+func (s *Service) callAccountEndpoint(ctx context.Context, method, endpoint string, body []byte, expectedRevision *string) (map[string]any, error) {
 	s.mu.RLock()
+	revision := s.accountRevisionLocked()
+	if expectedRevision != nil && revision != "" && revision != *expectedRevision {
+		s.mu.RUnlock()
+		return nil, &UpstreamAPIError{StatusCode: http.StatusConflict, Message: "account snapshot is stale"}
+	}
 	var auth *StoredAuth
 	if s.current != nil && s.current.DeviceToken != "" {
 		copied := *s.current
@@ -667,14 +676,23 @@ func (s *Service) callMemberEndpoint(ctx context.Context, method, endpoint strin
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := s.httpClient.Do(req)
+	// Never replay a signed action or follow a redirect with a device credential.
+	client := *s.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var payload map[string]any
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload)
+	const maxResponse = 1 << 20
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	s.mu.RLock()
+	current := s.accountRevisionLocked() == revision && s.serverBaseURL == baseURL && s.current != nil && s.current.DeviceToken == auth.DeviceToken
+	s.mu.RUnlock()
+	if !current {
+		return nil, &UpstreamAPIError{StatusCode: http.StatusConflict, Message: "account changed during request"}
+	}
 
 	if resp.StatusCode == http.StatusUnauthorized {
 		if err := s.invalidateDeviceToken(auth.DeviceToken, baseURL, &generation); err != nil {
@@ -683,6 +701,12 @@ func (s *Service) callMemberEndpoint(ctx context.Context, method, endpoint strin
 		return nil, ErrNotLoggedIn
 	}
 
+	// Accept exactly one bounded JSON object; never forward a decoded prefix
+	// from a truncated response or a partial object from a failed unmarshal.
+	var payload map[string]any
+	if readErr != nil || len(raw) > maxResponse || json.Unmarshal(raw, &payload) != nil {
+		payload = nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := ""
 		if payload != nil {
@@ -701,7 +725,7 @@ func (s *Service) callMemberEndpoint(ctx context.Context, method, endpoint strin
 	}
 
 	if payload == nil {
-		payload = map[string]any{}
+		return nil, errors.New("invalid account response")
 	}
 	return payload, nil
 }

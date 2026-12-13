@@ -131,7 +131,7 @@ npm --prefix web run test:convoy
 
 ## Open-Core & License
 
-This repository is the **Apache-2.0 upstream for the Code desktop and CLI workbench**. It includes native agent integration, multi-CLI handoff, Git worktrees, OS sandboxing, BYOK, the existing single-project QA portal and the desktop security boundary. The optional online model directory is not required for local use.
+This repository is the **Apache-2.0 upstream for the Code desktop and CLI workbench**. It includes native agent integration, multi-CLI handoff, Git worktrees, OS sandboxing, BYOK, the existing single-project QA portal and the desktop security boundary. Local coding with your own keys requires no Hoxi account. The online model directory, daily check-in and points balance are optional extensions.
 
 **Hoxi Remote is archived.** The last [public mobile source at v0.7.16](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) remains available under Apache-2.0. New desktop tags no longer publish Remote APKs. The current app is a separate installation: pair it again, then revoke the old pairing on the desktop.
 

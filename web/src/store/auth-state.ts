@@ -1,35 +1,37 @@
 // web/src/store/auth-state.ts
+import { batch } from "solid-js";
 import { createStore } from "solid-js/store";
 import { t } from "../i18n";
 import { authAPI, type AuthStatusSnapshot, type AuthUserProfile } from "../services/api";
 import { openExternalBrowserURL } from "../services/desktop-events";
 import { errorMessageOf } from "../services/http";
-import type { MemberCheckinStatus, PortalTarget } from "../services/platform-api";
-import { telemetry } from "./telemetry";
-import { OFFICIAL_PROVIDER_ID, workspace } from "./workspace-state";
+import type { PortalTarget } from "../services/platform-api";
 
-export interface DesktopMemberState {
-  loaded: boolean;
-  loading: boolean;
-  checkingIn: boolean;
-  checkedInToday: boolean;
-  streak: number;
-  maxStreak: number;
-  todayPoints: number;
-  nextPoints: number;
-  todayPointsRange: { min: number; max: number };
-  nextPointsRange: { min: number; max: number };
-  points: number;
-  pendingPoints: number;
-  rewardStatus: string;
-  rewardCapReason: string | null;
-  monthlyCapReached: boolean;
-  nextMilestone: { day: number; points: number; daysLeft: number } | null;
-  error: string | null;
+// An optional account extension owns its data, refresh policy and UI. A missing
+// balance means unknown, not zero. Install once before mounting the application.
+export interface AccountBenefits {
+  readonly balance: number | null;
+  readonly claimLabel: string;
+  readonly canClaim: boolean;
+  readonly claiming: boolean;
+  readonly error: string | null;
+  claim(): Promise<boolean>;
+  openTopUp(): void;
+  refresh(minIntervalMs?: number): Promise<void>;
+  afterTurn(sessionID: string): void;
+  start(): () => void;
+  reset(): void;
+}
+
+export let accountBenefits: AccountBenefits | undefined;
+
+export function registerAccountBenefits(benefits: AccountBenefits | undefined): void {
+  accountBenefits = benefits;
 }
 
 export interface DesktopAuthState {
   isLoggedIn: boolean;
+  accountRevision: string;
   isAuthorizing: boolean;
   user: AuthUserProfile | null;
   expiresAt: string | null;
@@ -37,31 +39,11 @@ export interface DesktopAuthState {
   siteBaseUrl: string;
   lastCheckedAt: string | null;
   error: string | null;
-  member: DesktopMemberState;
 }
-
-const DEFAULT_MEMBER_STATE: DesktopMemberState = {
-  loaded: false,
-  loading: false,
-  checkingIn: false,
-  checkedInToday: false,
-  streak: 0,
-  maxStreak: 0,
-  todayPoints: 0,
-  nextPoints: 0,
-  todayPointsRange: { min: 0, max: 0 },
-  nextPointsRange: { min: 0, max: 0 },
-  points: 0,
-  pendingPoints: 0,
-  rewardStatus: "none",
-  rewardCapReason: null,
-  monthlyCapReached: false,
-  nextMilestone: null,
-  error: null,
-};
 
 export const [desktopAuth, setDesktopAuth] = createStore<DesktopAuthState>({
   isLoggedIn: false,
+  accountRevision: "",
   isAuthorizing: false,
   user: null,
   expiresAt: null,
@@ -69,46 +51,18 @@ export const [desktopAuth, setDesktopAuth] = createStore<DesktopAuthState>({
   siteBaseUrl: "",
   lastCheckedAt: null,
   error: null,
-  member: { ...DEFAULT_MEMBER_STATE },
 });
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let authGeneration = 0;
 let authFlowSeq = 0;
 let startingAuth = false;
-let memberRequestSeq = 0;
-
-// Points change outside this window (official-model turns, top-ups on the
-// website), so the balance is re-fetched on these triggers.
-export const MEMBER_FOCUS_REFRESH_MIN_MS = 30_000;
-export const MEMBER_POLL_INTERVAL_MS = 5 * 60_000;
-export const MEMBER_TURN_REFRESH_DELAY_MS = 1_500;
-let lastMemberRefreshAt = 0;
-let turnRefreshTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearTurnRefreshTimer() {
-  if (turnRefreshTimer) {
-    clearTimeout(turnRefreshTimer);
-    turnRefreshTimer = null;
-  }
-}
 
 function stopPolling() {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-}
-
-function toFiniteNumber(val: unknown, fallback: number): number {
-  if (val === null || val === undefined || val === "") return fallback;
-  const n = typeof val === "number" ? val : Number(val);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function isUnauthorizedError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /^HTTP 401\b/i.test(msg) || msg.toLowerCase().includes("not logged in");
 }
 
 const authChangeListeners = new Set<() => void>();
@@ -134,18 +88,6 @@ export function formatMemberPoints(value: number): string {
   });
 }
 
-export function formatMemberPointsRange(
-  range: { min: number; max: number } | undefined,
-  fallback: number
-): string {
-  const min = Number(range?.min || 0);
-  const max = Number(range?.max || 0);
-  if (min > 0 && max > min) {
-    return `${formatMemberPoints(min)}~${formatMemberPoints(max)}`;
-  }
-  return formatMemberPoints(max > 0 ? max : fallback);
-}
-
 export function desktopUserDisplayName(): string {
   return (desktopAuth.user?.nickname || desktopAuth.user?.username || "Developer").trim();
 }
@@ -167,189 +109,25 @@ export function desktopUserInitial(): string {
   return name ? name.charAt(0).toUpperCase() : "U";
 }
 
-export function desktopCheckinTitle(): string {
-  const m = desktopAuth.member;
-  if (m.checkedInToday) {
-    if (m.rewardStatus === "capped" || (m.monthlyCapReached && m.todayPoints <= 0)) {
-      return t("settings.accountCheckedInCappedTitle");
-    }
-    if (m.todayPoints <= 0) {
-      return t("settings.accountCheckedInBtn");
-    }
-    return t("settings.accountCheckedInTitle", {
-      points: formatMemberPoints(m.todayPoints),
-    });
-  }
-  if (m.monthlyCapReached) {
-    return t("settings.accountCheckinCappedTitle");
-  }
-  return t("settings.accountCheckinTitle");
-}
-
-export function desktopCheckinSubtitle(): string {
-  return t("settings.accountCheckinStreakDesc", {
-    streak: desktopAuth.member.streak,
-  });
+export function invalidateDesktopAuth(generation: number): void {
+  if (generation === authGeneration) resetLoggedOutState();
 }
 
 function resetLoggedOutState() {
   stopPolling();
-  clearTurnRefreshTimer();
   authGeneration++;
-  memberRequestSeq++;
-  setDesktopAuth({
-    isLoggedIn: false,
-    isAuthorizing: false,
-    user: null,
-    expiresAt: null,
-    error: null,
-    member: { ...DEFAULT_MEMBER_STATE },
-  });
-  notifyAccountChanged();
-}
-
-function applyMemberStatus(status: MemberCheckinStatus) {
-  const walletPts =
-    typeof status.walletPoints === "number" && Number.isFinite(status.walletPoints)
-      ? status.walletPoints
-      : toFiniteNumber(status.balance, 0);
-  const todayPts = toFiniteNumber(status.todayPoints, 0);
-  const nextPts = toFiniteNumber(status.nextPoints, 0);
-  const todayMin = toFiniteNumber(status.todayPointsRange?.min, todayPts);
-  const todayMax = Math.max(todayMin, toFiniteNumber(status.todayPointsRange?.max, todayPts));
-  const nextMin = toFiniteNumber(status.nextPointsRange?.min, nextPts);
-  const nextMax = Math.max(nextMin, toFiniteNumber(status.nextPointsRange?.max, nextPts));
-  setDesktopAuth("member", {
-    loaded: true,
-    loading: false,
-    checkingIn: false,
-    checkedInToday: Boolean(status.checkedInToday),
-    streak: toFiniteNumber(status.streak, 0),
-    maxStreak: toFiniteNumber(status.maxStreak, 0),
-    todayPoints: todayPts,
-    nextPoints: nextPts,
-    todayPointsRange: { min: todayMin, max: todayMax },
-    nextPointsRange: { min: nextMin, max: nextMax },
-    points: Number.isFinite(walletPts) ? walletPts : 0,
-    pendingPoints: toFiniteNumber(status.pendingPoints, 0),
-    rewardStatus: String(status.rewardStatus || "none"),
-    rewardCapReason: typeof status.rewardCapReason === "string" && status.rewardCapReason ? status.rewardCapReason : null,
-    monthlyCapReached: Boolean(status.monthlyCapReached),
-    nextMilestone: status.nextMilestone ?? null,
-    error: null,
-  });
-}
-
-export async function refreshDesktopMember(): Promise<MemberCheckinStatus | null> {
-  if (!desktopAuth.isLoggedIn || desktopAuth.member.checkingIn || telemetry.offline) return null;
-  const generation = authGeneration;
-  const seq = ++memberRequestSeq;
-  lastMemberRefreshAt = Date.now();
-  setDesktopAuth("member", "loading", true);
-  setDesktopAuth("member", "error", null);
-  try {
-    const status = await authAPI.getMemberStatus();
-    if (generation !== authGeneration || seq !== memberRequestSeq) return null;
-    applyMemberStatus(status);
-    return status;
-  } catch (err: any) {
-    if (generation !== authGeneration) return null;
-    if (isUnauthorizedError(err)) {
-      resetLoggedOutState();
-      return null;
-    }
-    if (seq !== memberRequestSeq) return null;
-    setDesktopAuth("member", {
-      loading: false,
-      error: errorMessageOf(err, "Failed to load member status"),
+  batch(() => {
+    accountBenefits?.reset();
+    setDesktopAuth({
+      isLoggedIn: false,
+      accountRevision: "",
+      isAuthorizing: false,
+      user: null,
+      expiresAt: null,
+      error: null,
     });
-    return null;
-  }
-}
-
-/** Re-fetches the balance unless it was fetched within `minIntervalMs`. */
-export function refreshDesktopMemberIfStale(minIntervalMs: number): void {
-  if (!desktopAuth.isLoggedIn) return;
-  if (Date.now() - lastMemberRefreshAt < minIntervalMs) return;
-  void refreshDesktopMember();
-}
-
-/** Refreshes on window focus / tab wake and on a slow interval while visible. */
-export function startDesktopMemberAutoRefresh(): () => void {
-  if (typeof window === "undefined" || typeof document === "undefined") return () => {};
-  const onFocus = () => refreshDesktopMemberIfStale(MEMBER_FOCUS_REFRESH_MIN_MS);
-  const onVisibility = () => {
-    if (document.visibilityState === "visible") onFocus();
-  };
-  window.addEventListener("focus", onFocus);
-  document.addEventListener("visibilitychange", onVisibility);
-  const timer = setInterval(() => {
-    if (document.visibilityState === "hidden") return;
-    refreshDesktopMemberIfStale(MEMBER_POLL_INTERVAL_MS - 1_000);
-  }, MEMBER_POLL_INTERVAL_MS);
-  return () => {
-    window.removeEventListener("focus", onFocus);
-    document.removeEventListener("visibilitychange", onVisibility);
-    clearInterval(timer);
-  };
-}
-
-/** Whether the latest turn (assistant replies after the last user message) used the official provider. */
-export function sessionLastTurnUsedOfficialModel(sessionID: string): boolean {
-  const turns = workspace.messagesBySession[sessionID] || [];
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const info = turns[i]?.info;
-    if (!info) continue;
-    if (info.providerID === OFFICIAL_PROVIDER_ID) return true;
-    if (info.role === "user") break;
-  }
-  if (turns.length === 0) {
-    if (workspace.aiBySession[sessionID]?.model?.providerID === OFFICIAL_PROVIDER_ID) {
-      return true;
-    }
-    const sess = workspace.sessions.find((s) => s.id === sessionID);
-    if (sess?.providerID === OFFICIAL_PROVIDER_ID) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Called when a session turn ends; only official-model turns spend points. */
-export function refreshDesktopMemberAfterTurn(sessionID: string): void {
-  if (!desktopAuth.isLoggedIn || !sessionLastTurnUsedOfficialModel(sessionID)) return;
-  clearTurnRefreshTimer();
-  turnRefreshTimer = setTimeout(() => {
-    turnRefreshTimer = null;
-    void refreshDesktopMember();
-  }, MEMBER_TURN_REFRESH_DELAY_MS);
-}
-
-export async function performDesktopCheckin(): Promise<MemberCheckinStatus | null> {
-  if (!desktopAuth.isLoggedIn || desktopAuth.member.checkingIn || desktopAuth.member.checkedInToday) {
-    return null;
-  }
-  const generation = authGeneration;
-  const seq = ++memberRequestSeq;
-  setDesktopAuth("member", { loading: false, checkingIn: true, error: null });
-  try {
-    const status = await authAPI.checkin();
-    if (generation !== authGeneration || seq !== memberRequestSeq) return null;
-    applyMemberStatus(status);
-    return status;
-  } catch (err: any) {
-    if (generation !== authGeneration) return null;
-    if (isUnauthorizedError(err)) {
-      resetLoggedOutState();
-      return null;
-    }
-    if (seq !== memberRequestSeq) return null;
-    setDesktopAuth("member", {
-      checkingIn: false,
-      error: errorMessageOf(err, "Check-in failed"),
-    });
-    return null;
-  }
+    notifyAccountChanged();
+  });
 }
 
 const OFFICIAL_SERVER_ORIGINS = new Set([
@@ -427,46 +205,43 @@ export async function openDesktopPortalPage(target: PortalTarget): Promise<void>
   }
 }
 
-export async function refreshAuthStatus(): Promise<AuthStatusSnapshot | null> {
+export async function refreshAuthStatus(options?: { signal?: AbortSignal; skipBenefits?: boolean }): Promise<AuthStatusSnapshot | null> {
   const generation = authGeneration;
   const flowSeq = authFlowSeq;
+  const revision = desktopAuth.accountRevision;
   try {
-    const snap = await authAPI.getStatus();
-    if (generation !== authGeneration || flowSeq !== authFlowSeq) return null;
+    const snap = await authAPI.getStatus(options?.signal);
+    if (options?.signal?.aborted || generation !== authGeneration || flowSeq !== authFlowSeq || revision !== desktopAuth.accountRevision) return null;
+    const nextRevision = snap.accountRevision ?? "";
     const wasLoggedIn = desktopAuth.isLoggedIn;
-    const accountSwitched =
-      wasLoggedIn &&
-      (!snap.isLoggedIn ||
-        desktopAuth.user?.id !== snap.user?.id ||
-        desktopAuth.serverBaseUrl !== snap.serverBaseUrl);
     const changed =
       wasLoggedIn !== snap.isLoggedIn ||
       desktopAuth.user?.id !== snap.user?.id ||
       desktopAuth.serverBaseUrl !== snap.serverBaseUrl;
-    if (changed) {
-      authGeneration++;
-      memberRequestSeq++;
-      if (accountSwitched) notifyAccountChanged();
-    }
-    setDesktopAuth({
-      isLoggedIn: snap.isLoggedIn,
-      isAuthorizing: snap.isAuthorizing,
-      user: snap.user || null,
-      expiresAt: snap.expiresAt || null,
-      serverBaseUrl: snap.serverBaseUrl,
-      siteBaseUrl: snap.siteBaseUrl || "",
-      lastCheckedAt: new Date().toISOString(),
-      error: null,
+    const loggedOut = !snap.isLoggedIn && !snap.isAuthorizing;
+    // Effects must never see an old identity paired with a new balance or vice versa.
+    batch(() => {
+      if (changed) authGeneration++;
+      if (changed || loggedOut || revision !== nextRevision) accountBenefits?.reset();
+      setDesktopAuth({
+        isLoggedIn: snap.isLoggedIn,
+        accountRevision: nextRevision,
+        isAuthorizing: snap.isAuthorizing,
+        user: snap.user || null,
+        expiresAt: snap.expiresAt || null,
+        serverBaseUrl: snap.serverBaseUrl,
+        siteBaseUrl: snap.siteBaseUrl || "",
+        lastCheckedAt: new Date().toISOString(),
+        error: null,
+      });
+      if ((wasLoggedIn && changed) || loggedOut) notifyAccountChanged();
     });
 
     if (snap.isLoggedIn && snap.user) {
       stopPolling();
-      void refreshDesktopMember();
-    } else if (!snap.isAuthorizing) {
+      if (!options?.skipBenefits) void accountBenefits?.refresh();
+    } else if (loggedOut) {
       stopPolling();
-      memberRequestSeq++;
-      setDesktopAuth("member", { ...DEFAULT_MEMBER_STATE });
-      notifyAccountChanged();
     }
 
     return snap;

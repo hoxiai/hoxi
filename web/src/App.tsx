@@ -82,8 +82,7 @@ import {
   handleScheduleUpdatedEvent,
   loadAllIntakeTasks,
   loadSchedules,
-  refreshDesktopMemberAfterTurn,
-  startDesktopMemberAutoRefresh,
+  accountBenefits,
 } from "./store/workspace";
 import { isWorkSurface, surfaceExtension } from "./components/layout/surface-extension";
 import { t } from "./i18n";
@@ -146,7 +145,7 @@ function DesktopApp() {
       setOnline(isOnline);
       if (isOnline) retryEventStream?.();
     });
-    const stopMemberAutoRefresh = startDesktopMemberAutoRefresh();
+    const stopBenefits = accountBenefits?.start();
     const COLD_TRIM_INTERVAL_MS = 5 * 60_000;
     let lastColdTrimAt = Date.now();
     const startupColdTrimTimer = setTimeout(() => {
@@ -187,7 +186,7 @@ function DesktopApp() {
       clearInterval(watchdogTimer);
       disconnectStream?.();
       stopWatchingNetwork();
-      stopMemberAutoRefresh();
+      stopBenefits?.();
       recentLocalTurnEnded.clear();
     });
 
@@ -407,10 +406,10 @@ function DesktopApp() {
                 setWorkspace("sessionFinishedAt", sid, Date.now());
                 settleIdleSessionTurn(sid, {
                   wasBusy,
-                  onSettled: () => refreshDesktopMemberAfterTurn(sid),
+                  onSettled: () => accountBenefits?.afterTurn(sid),
                 });
                 trimSessionTranscripts();
-                if (wasBusy) refreshDesktopMemberAfterTurn(sid);
+                if (wasBusy) accountBenefits?.afterTurn(sid);
               } else if (evt.properties.status.type === "retry") {
                 recordSessionRetry(
                   sid,
@@ -441,13 +440,13 @@ function DesktopApp() {
                 setWorkspace("stalledSinceBySession", sid, 0);
               }
               setWorkspace("sessionFinishedAt", sid, Date.now());
-              refreshDesktopMemberAfterTurn(sid);
+              accountBenefits?.afterTurn(sid);
               settleIdleSessionTurn(sid, {
                 wasBusy: true,
                 skipStateCleanup: nextPromptRunning,
                 notifyCompletion: true,
                 isScheduled: !wasLocalDispatch && isScheduledTurnSession(sid),
-                onSettled: () => refreshDesktopMemberAfterTurn(sid),
+                onSettled: () => accountBenefits?.afterTurn(sid),
                 onCompleteNotify: () =>
                   triggerDesktopNotification("Hoxi", t("timeline.turnCompleted"), {
                     sessionID: sid,

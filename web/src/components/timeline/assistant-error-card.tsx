@@ -5,6 +5,7 @@ import {
   compactSessionContext,
   computeProviderHealth,
   decideAutoFailover,
+  accountBenefits,
   desktopAuth,
   findAutoFailoverNotice,
   findBestFallbackModel,
@@ -21,12 +22,8 @@ import {
   LOCAL_CLI_RUNTIME_PROVIDERS,
   MAX_TURN_RETRY_DELAY_MS,
   OFFICIAL_PROVIDER_ID,
-  openDesktopPortalPage,
   openDiagnostics,
   openProviderModal,
-  performDesktopCheckin,
-  refreshDesktopMember,
-  refreshDesktopMemberIfStale,
   refreshProviders,
   resolveAutoModelTarget,
   retryLastUserPrompt,
@@ -163,6 +160,7 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
   const isModelUnavailable = () => isModelUnavailableError(props.info);
   const isBalance = () => !isStall() && isBalanceError(props.info);
   const isOfficialBalance = () =>
+    Boolean(accountBenefits) &&
     isBalance() &&
     (props.info.providerID || workspace.selectedModel?.providerID) === OFFICIAL_PROVIDER_ID;
 
@@ -174,32 +172,34 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
   const [configOpened, setConfigOpened] = createSignal(false);
 
   let trackedMsgID = "";
+  let trackedAccount = "";
   createEffect(() => {
     const msgID = props.info.id;
-    if (msgID !== trackedMsgID) {
+    const account = desktopAuth.accountRevision || `${desktopAuth.serverBaseUrl}:${desktopAuth.user?.id ?? ""}`;
+    if (msgID !== trackedMsgID || account !== trackedAccount) {
       trackedMsgID = msgID;
+      trackedAccount = account;
       setBaselinePoints(null);
       setTopUpInitiated(false);
       setConfigOpened(false);
       setCompactNotice("");
     }
     if (!isOfficialBalance()) return;
-    refreshDesktopMemberIfStale(BALANCE_REFRESH_MIN_MS);
-    if (desktopAuth.member.loaded && baselinePoints() === null) {
-      setBaselinePoints(desktopAuth.member.points);
+    void accountBenefits?.refresh(BALANCE_REFRESH_MIN_MS);
+    if (accountBenefits?.balance != null && baselinePoints() === null) {
+      setBaselinePoints(accountBenefits.balance);
     }
   });
 
   const pointsIncreased = () => {
     const base = baselinePoints();
-    return base !== null && desktopAuth.member.loaded && desktopAuth.member.points > base;
+    return base !== null && accountBenefits?.balance != null && accountBenefits.balance > base;
   };
 
-  const canCheckin = () =>
+  const canClaim = () =>
     isOfficialBalance() &&
     desktopAuth.isLoggedIn &&
-    desktopAuth.member.loaded &&
-    !desktopAuth.member.checkedInToday;
+    Boolean(accountBenefits?.canClaim);
 
   const statusCode = () => props.info.error?.data?.statusCode;
   const providerID = () => props.info.providerID || workspace.selectedModel?.providerID || "";
@@ -313,11 +313,10 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
       configOpened: configOpened(),
       rawErrorName: props.info.error?.name,
       rawErrorMessage: props.info.error?.data?.message,
-      memberLoaded: desktopAuth.member.loaded,
-      points: desktopAuth.member.points,
+      points: accountBenefits?.balance ?? undefined,
       pointsIncreased: pointsIncreased(),
-      canCheckin: canCheckin(),
-      checkinError: Boolean(desktopAuth.member.error),
+      canClaim: canClaim(),
+      claimError: Boolean(accountBenefits?.error),
       topUpInitiated: topUpInitiated(),
     })
   );
@@ -376,18 +375,21 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
     }
   };
 
-  const onCheckinClick = async () => {
-    const res = await performDesktopCheckin();
-    if (res) setTopUpInitiated(true);
+  const onClaimClick = async () => {
+    const msgID = props.info.id;
+    const revision = desktopAuth.accountRevision;
+    if (await accountBenefits?.claim() && props.info.id === msgID && revision === desktopAuth.accountRevision) {
+      setTopUpInitiated(true);
+    }
   };
 
   const onTopUpClick = () => {
     setTopUpInitiated(true);
-    void openDesktopPortalPage("rewards");
+    accountBenefits?.openTopUp();
   };
 
   const onBalanceRetryClick = () => {
-    if (isOfficialBalance()) void refreshDesktopMember();
+    if (isOfficialBalance()) void accountBenefits?.refresh();
     void retryLastUserPrompt(props.info.sessionID);
   };
 
@@ -437,17 +439,17 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
           </button>
         );
       }
-      case "checkin":
+      case "claim":
         return (
           <button
             type="button"
-            disabled={desktopAuth.member.checkingIn}
-            aria-busy={desktopAuth.member.checkingIn}
-            onClick={() => void onCheckinClick()}
+            disabled={accountBenefits?.claiming}
+            aria-busy={accountBenefits?.claiming}
+            onClick={() => void onClaimClick()}
             class={cls()}
           >
             <Icon name="star-filled" size="small" />
-            <span>{t("timeline.balanceCheckin")}</span>
+            <span>{accountBenefits?.claimLabel}</span>
           </button>
         );
       case "topup":

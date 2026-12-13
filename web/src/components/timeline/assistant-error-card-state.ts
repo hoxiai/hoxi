@@ -14,7 +14,7 @@ export type ErrorCardActionID =
   | "compactRetry"
   | "reloadAndRetry"
   | "reloadCatalog"
-  | "checkin"
+  | "claim"
   | "topup"
   | "balanceRetry"
   | "retryModel"
@@ -40,11 +40,10 @@ export interface ErrorCardViewInput {
   configOpened?: boolean;
   rawErrorName?: string;
   rawErrorMessage?: string;
-  memberLoaded?: boolean;
   points?: number;
   pointsIncreased?: boolean;
-  canCheckin?: boolean;
-  checkinError?: boolean;
+  canClaim?: boolean;
+  claimError?: boolean;
   topUpInitiated?: boolean;
 }
 
@@ -160,12 +159,11 @@ export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardV
     }
 
     case "officialBalance": {
-      const formatted = formatMemberPoints(input.points ?? 0);
-      const message = input.memberLoaded
-        ? input.pointsIncreased
-          ? t("timeline.balanceOfficialUpdatedMessage", { points: formatted })
-          : t("timeline.balanceOfficialPointsMessage", { points: formatted })
-        : t("timeline.balanceOfficialMessage");
+      const message = input.points == null
+        ? t("timeline.balanceOfficialMessage")
+        : t(input.pointsIncreased ? "timeline.balanceOfficialUpdatedMessage" : "timeline.balanceOfficialPointsMessage", {
+            points: formatMemberPoints(input.points),
+          });
 
       const readyToRetry =
         !input.superseded &&
@@ -176,9 +174,9 @@ export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardV
       if (readyToRetry) {
         actions.push({ id: "balanceRetry", primary: true });
         actions.push({ id: "topup", primary: false });
-      } else if (input.canCheckin) {
-        actions.push({ id: "checkin", primary: true });
-        if (input.checkinError) {
+      } else if (input.canClaim) {
+        actions.push({ id: "claim", primary: true });
+        if (input.claimError) {
           actions.push({ id: "topup", primary: false });
         }
       } else {

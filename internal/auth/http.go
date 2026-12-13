@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -39,10 +40,6 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleExchange(w, r)
 	case path == "/logout" && r.Method == http.MethodPost:
 		h.handleLogout(w, r)
-	case path == "/member" && r.Method == http.MethodGet:
-		h.handleMember(w, r)
-	case path == "/checkin" && r.Method == http.MethodPost:
-		h.handleCheckin(w, r)
 	case path == "/mcp-token" && r.Method == http.MethodPost:
 		h.handleMCPToken(w, r)
 	case path == "/open-url" && r.Method == http.MethodPost:
@@ -53,6 +50,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandler) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	snap := h.service.Snapshot()
 	_ = json.NewEncoder(w).Encode(snap)
 }
@@ -102,22 +100,43 @@ func (h *HTTPHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
 }
 
-func (h *HTTPHandler) handleMember(w http.ResponseWriter, r *http.Request) {
-	data, err := h.service.FetchMemberStatus(r.Context())
-	if err != nil {
-		h.writeMemberError(w, err)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(data)
-}
+var accountResource = regexp.MustCompile(`^/api/hoxi/[a-z0-9-]+(/[a-z0-9-]+)*$`)
 
-func (h *HTTPHandler) handleCheckin(w http.ResponseWriter, r *http.Request) {
-	data, err := h.service.PerformCheckin(r.Context())
-	if err != nil {
-		h.writeMemberError(w, err)
-		return
+// AccountAction binds an extension's fixed JSON action at registration time.
+// Callers must enforce desktop access. No URL, query, headers or payload from
+// the incoming request are forwarded to the account server.
+func (s *Service) AccountAction(method, resource string) http.Handler {
+	if s == nil || (method != http.MethodGet && method != http.MethodPost) || !accountResource.MatchString(resource) {
+		return http.NotFoundHandler()
 	}
-	_ = json.NewEncoder(w).Encode(data)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != method {
+			w.Header().Set("Allow", method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body []byte
+		if method == http.MethodPost {
+			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || mediaType != "application/json" {
+				w.WriteHeader(http.StatusUnsupportedMediaType)
+				return
+			}
+			body = []byte(`{}`)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		var revision string
+		if values := r.Header.Values("X-Hoxi-Account-Revision"); len(values) == 1 {
+			revision = values[0]
+		}
+		data, err := s.callAccountEndpoint(r.Context(), method, resource, body, &revision)
+		if err != nil {
+			writeAccountError(w, err)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(data)
+	})
 }
 
 func (h *HTTPHandler) handleMCPToken(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +150,7 @@ func (h *HTTPHandler) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := h.service.MintMCPToken(r.Context(), req)
 	if err != nil {
-		h.writeMemberError(w, err)
+		writeAccountError(w, err)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(data)
@@ -158,7 +177,7 @@ func (h *HTTPHandler) handleOpenURL(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *HTTPHandler) writeMemberError(w http.ResponseWriter, err error) {
+func writeAccountError(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrNotLoggedIn) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})

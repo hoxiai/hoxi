@@ -262,7 +262,6 @@ export const timeline = {
   balanceTitle: "Balance or quota exhausted",
   balanceMessage: "Provider account balance or quota is exhausted",
   balanceTopUp: "Get points",
-  balanceCheckin: "Check in for points",
   balanceRetry: "Retry request",
   configureModels: "Configure Models & Keys",
   retryingInSeconds: "Retrying in {seconds}s",

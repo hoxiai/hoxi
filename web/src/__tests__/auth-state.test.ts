@@ -1,32 +1,25 @@
-import { t } from "../i18n";
 import { authAPI } from "../services/api";
 import { errorMessageOf } from "../services/http";
-import type { MemberCheckinStatus } from "../services/platform-api";
 import {
+  accountBenefits,
   cancelDesktopAuthorization,
   clearDesktopAuthError,
   desktopAuth,
-  desktopCheckinSubtitle,
-  desktopCheckinTitle,
+  desktopAuthGeneration,
   desktopUserDisplayName,
   desktopUserInitial,
   desktopUserPlan,
   formatMemberPoints,
-  formatMemberPointsRange,
+  invalidateDesktopAuth,
   isCustomAuthServer,
   isOfficialAuthServer,
   logoutDesktopAccount,
-  performDesktopCheckin,
   refreshAuthStatus,
-  refreshDesktopMember,
-  refreshDesktopMemberAfterTurn,
-  refreshDesktopMemberIfStale,
   resolveOfficialAuthURL,
   resolveOfficialGatewayBaseURL,
   resolveOfficialHostLabel,
   resolveOfficialMcpURL,
   resolveOfficialWebURL,
-  sessionLastTurnUsedOfficialModel,
   setDesktopAuth,
   startDesktopAuthorization,
 } from "../store/auth-state";
@@ -34,107 +27,34 @@ import { officialChannelState, setOfficialChannelState } from "../store/provider
 import { OFFICIAL_PROVIDER_ID, setWorkspace, workspace } from "../store/workspace-state";
 import { assertEqual, describe, it } from "./test-harness";
 
-describe("desktop auth member state & race protection", () => {
-  it("resets login state when member status or check-in returns HTTP 401", async () => {
-    const origGetMember = authAPI.getMemberStatus;
-    const origCheckin = authAPI.checkin;
+describe("desktop auth state & race protection", () => {
+  it("loads identity without any follow-up requests when no extension is installed", async () => {
+    const previousFetch = globalThis.fetch;
+    const paths: string[] = [];
     try {
-      setDesktopAuth({
-        isLoggedIn: true,
-        user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
-      });
-
-      authAPI.getMemberStatus = async () => {
-        throw new Error('HTTP 401: {"error":"not logged in"}');
-      };
-
-      const res = await refreshDesktopMember();
-      assertEqual(res, null);
-      assertEqual(desktopAuth.isLoggedIn, false);
-      assertEqual(desktopAuth.user, null);
-
-      setDesktopAuth({
-        isLoggedIn: true,
-        user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
-      });
-
-      authAPI.checkin = async () => {
-        throw new Error('HTTP 401: {"error":"not logged in"}');
-      };
-
-      const checkinRes = await performDesktopCheckin();
-      assertEqual(checkinRes, null);
-      assertEqual(desktopAuth.isLoggedIn, false);
-      assertEqual(desktopAuth.user, null);
-    } finally {
-      authAPI.getMemberStatus = origGetMember;
-      authAPI.checkin = origCheckin;
-    }
-  });
-
-  it("ignores stale refreshDesktopMember response when performDesktopCheckin starts and preserves zero points", async () => {
-    const origGetMember = authAPI.getMemberStatus;
-    const origCheckin = authAPI.checkin;
-    try {
-      setDesktopAuth({
-        isLoggedIn: true,
-        user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
-        member: {
-          ...desktopAuth.member,
-          checkingIn: false,
-          checkedInToday: false,
-          points: 10,
-        },
-      });
-
-      let resolveStaleGet!: (v: MemberCheckinStatus) => void;
-      authAPI.getMemberStatus = () =>
-        new Promise<MemberCheckinStatus>((resolve) => {
-          resolveStaleGet = resolve;
+      assertEqual(accountBenefits, undefined);
+      setDesktopAuth({ isLoggedIn: false, user: null });
+      const previousGeneration = desktopAuthGeneration();
+      globalThis.fetch = async (path) => {
+        paths.push(String(path));
+        return Response.json({
+          isLoggedIn: true, isAuthorizing: false, serverBaseUrl: "https://hoxi.ai",
+          user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" },
         });
-
-      authAPI.checkin = async (): Promise<MemberCheckinStatus> => ({
-        checkedInToday: true,
-        streak: 4,
-        maxStreak: 4,
-        todayPoints: 0,
-        nextPoints: 0,
-        balance: 25,
-        walletPoints: 25,
-      });
-
-      const pendingRefresh = refreshDesktopMember();
-      const checkinResult = await performDesktopCheckin();
-      assertEqual(checkinResult?.checkedInToday, true);
-      assertEqual(desktopAuth.member.checkedInToday, true);
-      assertEqual(desktopAuth.member.points, 25);
-      assertEqual(desktopAuth.member.todayPoints, 0);
-      assertEqual(desktopAuth.member.nextPoints, 0);
-
-      // Now let the earlier GET /member resolve with pre-checkin stale data.
-      resolveStaleGet({
-        checkedInToday: false,
-        streak: 3,
-        maxStreak: 3,
-        todayPoints: 8,
-        nextPoints: 9,
-        balance: 10,
-        walletPoints: 10,
-      });
-      await pendingRefresh;
-
-      assertEqual(desktopAuth.member.checkedInToday, true);
-      assertEqual(desktopAuth.member.points, 25);
-      assertEqual(desktopAuth.member.streak, 4);
-      assertEqual(desktopAuth.member.todayPoints, 0);
-      assertEqual(desktopAuth.member.nextPoints, 0);
+      };
+      await refreshAuthStatus();
+      assertEqual(paths.join(","), "/api/hoxi/auth/status");
+      invalidateDesktopAuth(previousGeneration);
+      assertEqual(desktopAuth.isLoggedIn, true);
+      invalidateDesktopAuth(desktopAuthGeneration());
+      assertEqual(desktopAuth.isLoggedIn, false);
+      assertEqual(desktopAuth.user, null);
     } finally {
-      authAPI.getMemberStatus = origGetMember;
-      authAPI.checkin = origCheckin;
+      globalThis.fetch = previousFetch;
     }
   });
 
-  it("purges hoxi-official provider state and catalog on logout or HTTP 401", async () => {
+  it("purges hoxi-official provider state and catalog on logout", async () => {
     const origLogout = authAPI.logout;
     const prevHoxiProviders = workspace.hoxiProviders;
     const prevConnected = workspace.connectedProviders;
@@ -192,47 +112,13 @@ describe("desktop auth member state & race protection", () => {
     assertEqual(formatMemberPoints(1200), "1,200");
     assertEqual(formatMemberPoints(12.5), "12.5");
     assertEqual(formatMemberPoints(12.567), "12.57");
-    assertEqual(formatMemberPointsRange({ min: 5, max: 5 }, 5), "5");
-    assertEqual(formatMemberPointsRange({ min: 5, max: 20 }, 5), "5~20");
-    assertEqual(formatMemberPointsRange(undefined, 8), "8");
-
     setDesktopAuth({
       isLoggedIn: true,
       user: { id: 1, email: "alice@hoxi.ai", nickname: "Alice", plan: "Pro" },
-      member: {
-        ...desktopAuth.member,
-        checkedInToday: false,
-        streak: 3,
-        todayPoints: 5000,
-        nextPoints: 100000,
-        todayPointsRange: { min: 5000, max: 100000 },
-        nextPointsRange: { min: 5000, max: 100000 },
-      },
     });
     assertEqual(desktopUserDisplayName(), "Alice");
     assertEqual(desktopUserPlan(), "Pro");
     assertEqual(desktopUserInitial(), "A");
-    assertEqual(desktopCheckinTitle().includes("5,000"), false);
-    assertEqual(desktopCheckinSubtitle().includes("100,000"), false);
-
-    setDesktopAuth("member", { checkedInToday: true, todayPoints: 12500, rewardStatus: "succeeded", monthlyCapReached: false });
-    assertEqual(desktopCheckinTitle().includes("12,500"), true);
-    assertEqual(desktopCheckinSubtitle().includes("100,000"), false);
-
-    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "capped", monthlyCapReached: true });
-    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInCappedTitle"));
-
-    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "pending", monthlyCapReached: false });
-    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInBtn"));
-
-    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "failed", monthlyCapReached: false });
-    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInBtn"));
-
-    setDesktopAuth("member", { checkedInToday: true, todayPoints: 0, rewardStatus: "none", monthlyCapReached: true });
-    assertEqual(desktopCheckinTitle(), t("settings.accountCheckedInCappedTitle"));
-
-    setDesktopAuth("member", { checkedInToday: false, todayPoints: 0, rewardStatus: "none", monthlyCapReached: true });
-    assertEqual(desktopCheckinTitle().includes("5,000"), false);
   });
 });
 
@@ -282,94 +168,6 @@ describe("logout model and credential cleanup", () => {
   });
 });
 
-describe("member points auto refresh", () => {
-  const memberStatus = (walletPoints: number) => ({ walletPoints } as unknown as MemberCheckinStatus);
-  const turn = (id: string, role: "user" | "assistant", providerID?: string) => ({
-    info: { id, sessionID: "", role, time: { created: 0 }, providerID },
-    parts: [],
-  });
-
-  it("refreshes after a turn only when that turn used the official provider", async () => {
-    const origGetMember = authAPI.getMemberStatus;
-    const origSetTimeout = globalThis.setTimeout;
-    const official = "ses_points_official";
-    const other = "ses_points_other";
-    const scheduled: Array<() => void> = [];
-    let calls = 0;
-    try {
-      globalThis.setTimeout = ((fn: () => void) => {
-        scheduled.push(fn);
-        return scheduled.length as any;
-      }) as typeof setTimeout;
-      authAPI.getMemberStatus = async () => {
-        calls++;
-        return memberStatus(42);
-      };
-      setDesktopAuth({ isLoggedIn: true, member: { ...desktopAuth.member, checkingIn: false, points: 100 } });
-      setWorkspace("messagesBySession", official, [
-        turn("msg_1", "user"),
-        turn("msg_2", "assistant", OFFICIAL_PROVIDER_ID),
-      ] as any);
-      // An earlier official turn must not count once a later turn used another provider.
-      setWorkspace("messagesBySession", other, [
-        turn("msg_1", "user"),
-        turn("msg_2", "assistant", OFFICIAL_PROVIDER_ID),
-        turn("msg_3", "user"),
-        turn("msg_4", "assistant", "anthropic"),
-      ] as any);
-
-      assertEqual(sessionLastTurnUsedOfficialModel(official), true);
-      assertEqual(sessionLastTurnUsedOfficialModel(other), false);
-      assertEqual(sessionLastTurnUsedOfficialModel("ses_points_missing"), false);
-
-      refreshDesktopMemberAfterTurn(other);
-      assertEqual(scheduled.length, 0);
-
-      refreshDesktopMemberAfterTurn(official);
-      assertEqual(scheduled.length, 1);
-      scheduled[0]();
-      await Promise.resolve();
-      await Promise.resolve();
-      assertEqual(calls, 1);
-      assertEqual(desktopAuth.member.points, 42);
-
-      setDesktopAuth("isLoggedIn", false);
-      refreshDesktopMemberAfterTurn(official);
-      assertEqual(scheduled.length, 1);
-    } finally {
-      globalThis.setTimeout = origSetTimeout;
-      authAPI.getMemberStatus = origGetMember;
-      setWorkspace("messagesBySession", official, undefined as any);
-      setWorkspace("messagesBySession", other, undefined as any);
-    }
-  });
-
-  it("throttles stale refreshes and skips them when logged out", async () => {
-    const origGetMember = authAPI.getMemberStatus;
-    let calls = 0;
-    try {
-      authAPI.getMemberStatus = async () => {
-        calls++;
-        return memberStatus(7);
-      };
-      setDesktopAuth({ isLoggedIn: false });
-      refreshDesktopMemberIfStale(0);
-      assertEqual(calls, 0);
-
-      setDesktopAuth({ isLoggedIn: true, member: { ...desktopAuth.member, checkingIn: false } });
-      await refreshDesktopMember();
-      assertEqual(calls, 1);
-      refreshDesktopMemberIfStale(60_000);
-      assertEqual(calls, 1);
-      refreshDesktopMemberIfStale(0);
-      await Promise.resolve();
-      assertEqual(calls, 2);
-    } finally {
-      authAPI.getMemberStatus = origGetMember;
-    }
-  });
-});
-
 describe("readable server error text", () => {
   it("shows the server's message instead of the raw JSON body", () => {
     const zh = "\u8bf7\u5148\u5b8c\u6210\u90ae\u7bb1\u9a8c\u8bc1";
@@ -390,22 +188,6 @@ describe("readable server error text", () => {
     assertEqual(errorMessageOf(null, "fallback"), "fallback");
   });
 
-  it("stores the server's message when check-in is refused", async () => {
-    const origCheckin = authAPI.checkin;
-    try {
-      setDesktopAuth({ isLoggedIn: true, user: { id: 1, email: "dev@hoxi.ai", nickname: "Dev" } });
-      setDesktopAuth("member", { checkingIn: false, checkedInToday: false, error: null });
-      authAPI.checkin = async () => {
-        throw new Error('HTTP 403: {"error":"verify your email first"}');
-      };
-      assertEqual(await performDesktopCheckin(), null);
-      assertEqual(desktopAuth.isLoggedIn, true);
-      assertEqual(desktopAuth.member.error, "verify your email first");
-      assertEqual(desktopAuth.member.checkingIn, false);
-    } finally {
-      authAPI.checkin = origCheckin;
-    }
-  });
 });
 
 describe("desktop authorization start and cancel flow", () => {

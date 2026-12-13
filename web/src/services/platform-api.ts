@@ -14,6 +14,7 @@ export interface AuthUserProfile {
 
 export interface AuthStatusSnapshot {
   isLoggedIn: boolean;
+  accountRevision?: string;
   isAuthorizing: boolean;
   pendingState?: string;
   user?: AuthUserProfile;
@@ -172,44 +173,6 @@ export interface FreeTiersResponse {
   };
 }
 
-export interface MemberCheckinStatus {
-  accountLinked?: boolean;
-  userId?: number;
-  email?: string;
-  emailVerified?: boolean;
-  gatewayAvailable?: boolean;
-  date?: string;
-  checkedInToday: boolean;
-  alreadyCheckedIn?: boolean;
-  streak: number;
-  maxStreak?: number;
-  todayPoints: number;
-  nextPoints: number;
-  todayPointsRange?: { min: number; max: number };
-  nextPointsRange?: { min: number; max: number };
-  balance: number;
-  walletPoints?: number;
-  pendingPoints?: number;
-  totalDays?: number;
-  rewardStatus?: string;
-  rewardOperationId?: string | null;
-  rewardError?: string | null;
-  rewardCapReason?: string | null;
-  monthlyCapReached?: boolean;
-  rewardPartiallyCapped?: boolean;
-  rule?: {
-    version?: string;
-    randomEnabled?: boolean;
-    randomMinPoints?: number;
-    randomMaxPoints?: number;
-    basePoints: number;
-    streakStep: number;
-    maxPoints: number;
-  };
-  milestones?: Array<{ day: number; points: number }>;
-  nextMilestone?: { day: number; points: number; daysLeft: number } | null;
-}
-
 export type PortalTarget =
   | "dashboard"
   | "rewards"
@@ -220,8 +183,8 @@ export type PortalTarget =
   | "feedback";
 
 export const authAPI = {
-  getStatus(): Promise<AuthStatusSnapshot> {
-    return requestJSON("/api/hoxi/auth/status");
+  getStatus(signal?: AbortSignal): Promise<AuthStatusSnapshot> {
+    return requestJSON("/api/hoxi/auth/status", { signal, cache: "no-store" });
   },
   startAuth(): Promise<StartAuthResponse> {
     return requestJSON("/api/hoxi/auth/start", { method: "POST" });
@@ -240,15 +203,6 @@ export const authAPI = {
   },
   logout(): Promise<{ success: boolean }> {
     return requestJSON("/api/hoxi/auth/logout", { method: "POST" });
-  },
-  getMemberStatus(): Promise<MemberCheckinStatus> {
-    return requestJSON("/api/hoxi/auth/member");
-  },
-  checkin(): Promise<MemberCheckinStatus> {
-    return requestJSON("/api/hoxi/auth/checkin", {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
   },
   openPortalPage(
     target: PortalTarget

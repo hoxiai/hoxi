@@ -302,7 +302,6 @@ describe("official provider account lifecycle", () => {
   it("keeps a new account catalog when an old account request arrives later", async () => {
     const origModels = hoxiAPI.fetchOfficialChannelModels;
     const origStatus = authAPI.getStatus;
-    const origMember = authAPI.getMemberStatus;
     try {
       setDesktopAuth({ isLoggedIn: true, user: { id: 1, email: "old@example.com", nickname: "Old" }, serverBaseUrl: "https://hoxi.ai" });
       resetOfficialChannelState();
@@ -310,7 +309,6 @@ describe("official provider account lifecycle", () => {
       hoxiAPI.fetchOfficialChannelModels = () => new Promise((resolve) => { resolveOld = resolve; });
       const pending = loadOfficialChannelModels(true);
       authAPI.getStatus = async () => ({ isLoggedIn: true, isAuthorizing: false, user: { id: 2, email: "new@example.com", nickname: "New" }, serverBaseUrl: "https://hoxi.ai" });
-      authAPI.getMemberStatus = async () => ({ checkedInToday: false, streak: 0, maxStreak: 0, todayPoints: 0, nextPoints: 0, balance: 0 });
       await refreshAuthStatus();
       hoxiAPI.fetchOfficialChannelModels = async () => ({ authenticated: true, gatewayAvailable: true, baseUrl: "https://new-account", models: [{ id: "new", name: "New", inputPointsPerM: 1, outputPointsPerM: 1, perCallPoints: 0 }] });
       await loadOfficialChannelModels(true);
@@ -321,13 +319,11 @@ describe("official provider account lifecycle", () => {
     } finally {
       hoxiAPI.fetchOfficialChannelModels = origModels;
       authAPI.getStatus = origStatus;
-      authAPI.getMemberStatus = origMember;
     }
   });
 
   it("preserves persisted hoxi-official provider and selected model during startup auth hydration", async () => {
     const origStatus = authAPI.getStatus;
-    const origMember = authAPI.getMemberStatus;
     const prevProviders = workspace.providers;
     const prevHoxiProviders = workspace.hoxiProviders;
     const prevConnected = workspace.connectedProviders;
@@ -350,15 +346,6 @@ describe("official provider account lifecycle", () => {
         user: { id: 1, email: "user@hoxi.ai", nickname: "User" },
         serverBaseUrl: "https://hoxi.ai",
       });
-      authAPI.getMemberStatus = async () => ({
-        checkedInToday: false,
-        streak: 0,
-        maxStreak: 0,
-        todayPoints: 0,
-        nextPoints: 0,
-        balance: 100,
-      });
-
       await refreshAuthStatus();
 
       assertEqual(desktopAuth.isLoggedIn, true);
@@ -368,7 +355,6 @@ describe("official provider account lifecycle", () => {
       assertEqual(workspace.selectedModel?.modelID, "gpt-5.4");
     } finally {
       authAPI.getStatus = origStatus;
-      authAPI.getMemberStatus = origMember;
       setWorkspace({
         providers: prevProviders,
         hoxiProviders: prevHoxiProviders,

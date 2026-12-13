@@ -1,21 +1,17 @@
 // web/src/components/settings/AccountSettingsTab.tsx
 // Dedicated Hoxi account overview inside Settings. The bottom-left account
 // popover stays the quick surface; this tab is the stable, deep-linkable page
-// for identity, membership points and account actions. It reads the same
+// for identity and account actions. It reads the same
 // auth-state store so there is a single source of truth.
 import { createSignal, onMount, Show } from "solid-js";
 import {
   ChevronRight,
   CircleHelp,
-  CreditCard,
   Cpu,
   ExternalLink,
-  Flame,
-  Gift,
   KeyRound,
   LogOut,
   RefreshCw,
-  Sparkles,
   User,
   X,
 } from "lucide-solid";
@@ -23,25 +19,22 @@ import { t } from "../../i18n";
 import {
   cancelDesktopAuthorization,
   desktopAuth,
-  desktopCheckinTitle,
   desktopUserAvatar,
   desktopUserDisplayName,
   desktopUserEmail,
   desktopUserInitial,
   desktopUserPlan,
-  formatMemberPoints,
   isCustomAuthServer,
   logoutDesktopAccount,
   openDesktopPortalPage,
   openProviderModal,
-  performDesktopCheckin,
   refreshAuthStatus,
-  refreshDesktopMember,
   startDesktopAuthorization,
   workspace,
 } from "../../store/workspace";
 import { Spinner } from "../icons";
-import { HelpTip, SettingGroup, SettingRow } from "./setting-controls";
+import { surfaceExtension } from "../layout/surface-extension";
+import { HelpTip, SettingGroup } from "./setting-controls";
 
 const actionRowClass =
   "w-full flex items-center justify-between gap-3 px-5 py-3 text-left text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer";
@@ -61,14 +54,9 @@ export function AccountSettingsTab() {
     setRefreshing(true);
     try {
       await refreshAuthStatus();
-      await refreshDesktopMember();
     } finally {
       setRefreshing(false);
     }
-  };
-
-  const handleCheckin = async () => {
-    await performDesktopCheckin();
   };
 
   const handleSignOut = async () => {
@@ -192,73 +180,10 @@ export function AccountSettingsTab() {
           </div>
         </div>
 
-        {/* Membership & points */}
-        <SettingGroup title={t("settings.accountMembershipTitle")}>
-          <SettingRow icon={Sparkles} label={t("settings.accountPointsBalanceLabel")}>
-            <button
-              type="button"
-              onClick={() => void openDesktopPortalPage("billing")}
-              title={t("settings.accountPointsTooltip")}
-              class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] px-3 py-1 font-mono text-[13px] font-semibold tabular-nums text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              <Sparkles size={12} class="text-amber-500 shrink-0" />
-              <span>{formatMemberPoints(desktopAuth.member.points)}</span>
-            </button>
-          </SettingRow>
-
-          <Show when={(desktopAuth.member.pendingPoints ?? 0) > 0}>
-            <SettingRow icon={CreditCard} label={t("settings.accountPendingPointsLabel")}>
-              <span class="font-mono text-[13px] font-semibold tabular-nums text-[var(--text-secondary)]">
-                {formatMemberPoints(desktopAuth.member.pendingPoints)}
-              </span>
-            </SettingRow>
-          </Show>
-
-          <SettingRow
-            icon={Flame}
-            label={t("settings.accountStreakLabel")}
-            tip={desktopCheckinTitle()}
-          >
-            <span class="font-mono text-[13px] font-medium tabular-nums text-[var(--text-secondary)]">
-              {t("settings.accountStreakValue", { streak: desktopAuth.member.streak })}
-            </span>
-            <button
-              type="button"
-              disabled={desktopAuth.member.checkingIn || desktopAuth.member.checkedInToday}
-              onClick={() => void handleCheckin()}
-              class={`shrink-0 rounded-lg px-3 py-1.5 text-[12px] font-semibold transition-all ${
-                desktopAuth.member.checkedInToday
-                  ? "bg-[var(--bg-panel)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-default"
-                  : "bg-[var(--text-primary)] text-[var(--bg-panel)] hover:opacity-90 active:scale-95 cursor-pointer shadow-2xs"
-              }`}
-            >
-              {desktopAuth.member.checkingIn
-                ? t("settings.accountCheckingInBtn")
-                : desktopAuth.member.checkedInToday
-                ? t("settings.accountCheckedInBtn")
-                : t("settings.accountCheckinBtn")}
-            </button>
-          </SettingRow>
-        </SettingGroup>
-
-        <Show when={desktopAuth.member.error}>
-          <div class="px-1 text-[12px] text-rose-500">{desktopAuth.member.error}</div>
-        </Show>
+        {surfaceExtension.renderAccountBenefits?.()}
 
         {/* Account actions */}
         <SettingGroup title={t("settings.accountActionsTitle")}>
-          <button
-            type="button"
-            onClick={() => void openDesktopPortalPage("rewards")}
-            class={actionRowClass}
-          >
-            <span class="inline-flex items-center gap-2.5">
-              <Gift size={15} class="text-[var(--text-muted)] shrink-0" />
-              <span>{t("settings.accountRewardsEntry")}</span>
-            </span>
-            <ChevronRight size={14} class="text-[var(--text-faint)] shrink-0" />
-          </button>
-
           <button
             type="button"
             onClick={() => void openDesktopPortalPage("account")}
@@ -279,18 +204,6 @@ export function AccountSettingsTab() {
             <span class="inline-flex items-center gap-2.5">
               <KeyRound size={15} class="text-[var(--text-muted)] shrink-0" />
               <span>{t("settings.accountApiKeysEntry")}</span>
-            </span>
-            <ChevronRight size={14} class="text-[var(--text-faint)] shrink-0" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void openDesktopPortalPage("billing")}
-            class={actionRowClass}
-          >
-            <span class="inline-flex items-center gap-2.5">
-              <CreditCard size={15} class="text-[var(--text-muted)] shrink-0" />
-              <span>{t("settings.accountBillingEntry")}</span>
             </span>
             <ChevronRight size={14} class="text-[var(--text-faint)] shrink-0" />
           </button>

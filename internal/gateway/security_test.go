@@ -368,14 +368,14 @@ func TestDesktopIframeRouteCrossSitePolicy(t *testing.T) {
 	preflight := localRequest(http.MethodOptions, "/api/hoxi/work/apps/1688/service/v1/catalog/assets/save", nil)
 	preflight.Header.Set("Origin", "wails://wails")
 	preflight.Header.Set("Access-Control-Request-Method", "POST")
-	preflight.Header.Set("Access-Control-Request-Headers", "content-type, authorization, x-hoxi-work-ui, x-hoxi-work-app, x-hoxi-store-id")
+	preflight.Header.Set("Access-Control-Request-Headers", "content-type, authorization, x-hoxi-account-revision, x-hoxi-work-ui, x-hoxi-work-app, x-hoxi-store-id")
 	preRec := httptest.NewRecorder()
 	g.ServeHTTP(preRec, preflight)
 	if preRec.Code != http.StatusNoContent {
 		t.Fatalf("Wails CORS preflight status = %d, want 204", preRec.Code)
 	}
 	allowHeaders := preRec.Header().Get("Access-Control-Allow-Headers")
-	for _, hdr := range []string{"X-Hoxi-Work-UI", "X-Hoxi-Work-App", "X-Hoxi-Store-Id"} {
+	for _, hdr := range []string{"X-Hoxi-Account-Revision", "X-Hoxi-Work-UI", "X-Hoxi-Work-App", "X-Hoxi-Store-Id"} {
 		if !strings.Contains(allowHeaders, hdr) {
 			t.Fatalf("Access-Control-Allow-Headers missing %q: %q", hdr, allowHeaders)
 		}

@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { Check, ExternalLink, LoaderCircle, RefreshCw, Sparkles, X } from "lucide-solid";
 import {
   AUTO_PROVIDER_ID,
+  accountBenefits,
   autoPools,
   cancelDesktopAuthorization,
   connectOfficialChannel,
@@ -105,9 +106,9 @@ export default function OfficialChannelTab() {
               <HelpTip text={t("models.officialCardDesc")} />
             </div>
           </div>
-          <Show when={desktopAuth.isLoggedIn}>
+          <Show when={desktopAuth.isLoggedIn && accountBenefits?.balance != null}>
             <span class="shrink-0 rounded-full bg-[var(--bg-inset)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-primary)]">
-              {t("models.officialPointsLabel", { points: formatMemberPoints(desktopAuth.member.points) })}
+              {t("models.officialPointsLabel", { points: formatMemberPoints(accountBenefits?.balance ?? 0) })}
             </span>
           </Show>
         </div>

@@ -23,14 +23,15 @@ type StoredAuth struct {
 
 // AuthStatusSnapshot 前端读取的认证状态快照
 type AuthStatusSnapshot struct {
-	IsLoggedIn     bool         `json:"isLoggedIn"`
-	IsAuthorizing  bool         `json:"isAuthorizing"`
-	PendingState   string       `json:"pendingState,omitempty"`
-	User           *UserProfile `json:"user,omitempty"`
-	ExpiresAt      string       `json:"expiresAt,omitempty"`
-	ServerBaseURL  string       `json:"serverBaseUrl"`
-	SiteBaseURL    string       `json:"siteBaseUrl,omitempty"`
-	LastVerifiedAt string       `json:"lastVerifiedAt,omitempty"`
+	IsLoggedIn      bool         `json:"isLoggedIn"`
+	AccountRevision string       `json:"accountRevision,omitempty"`
+	IsAuthorizing   bool         `json:"isAuthorizing"`
+	PendingState    string       `json:"pendingState,omitempty"`
+	User            *UserProfile `json:"user,omitempty"`
+	ExpiresAt       string       `json:"expiresAt,omitempty"`
+	ServerBaseURL   string       `json:"serverBaseUrl"`
+	SiteBaseURL     string       `json:"siteBaseUrl,omitempty"`
+	LastVerifiedAt  string       `json:"lastVerifiedAt,omitempty"`
 }
 
 // StartAuthResponse 发起一键授权的响应体

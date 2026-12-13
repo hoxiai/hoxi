@@ -25,7 +25,7 @@ import {
 } from "lucide-solid";
 import {
   appSettings,
-  desktopAuth,
+  accountBenefits,
   formatMemberPoints,
   hasWindowsWindowControls,
   isMacDesktopPlatform,
@@ -104,10 +104,8 @@ export default function SettingsModal() {
           keywords: () => [
             t("settings.accountMenuTitle"),
             t("settings.accountPlanBadge"),
-            t("settings.accountPointsTooltip"),
             "Account",
-            "Membership",
-            "Points",
+            ...(accountBenefits ? [accountBenefits.claimLabel] : []),
           ],
         },
       ],
@@ -461,9 +459,9 @@ export default function SettingsModal() {
                   <Sparkles size={15} class="shrink-0 text-[var(--accent-primary)]" />
                   <span class="whitespace-nowrap sm:truncate">{t("models.tabOfficial")}</span>
                 </span>
-                <Show when={desktopAuth.isLoggedIn && desktopAuth.member.points > 0}>
+                <Show when={(accountBenefits?.balance ?? 0) > 0}>
                   <span class="shrink-0 rounded-full bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                    {formatMemberPoints(desktopAuth.member.points)}
+                    {formatMemberPoints(accountBenefits?.balance ?? 0)}
                   </span>
                 </Show>
               </button>

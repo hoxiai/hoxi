@@ -260,7 +260,6 @@ export const timeline: TimelineI18n = {
   balanceTitle: "余额或额度不足",
   balanceMessage: "当前服务商账户余额或额度已用完",
   balanceTopUp: "获取积分",
-  balanceCheckin: "签到领积分",
   balanceRetry: "重试本次请求",
   configureModels: "配置模型与密钥",
   retryingInSeconds: "{seconds} 秒后重试",

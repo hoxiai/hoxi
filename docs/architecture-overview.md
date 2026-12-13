@@ -66,6 +66,7 @@
 
 - **手机控制**：[Hoxi Remote 历史源码](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile)停止同步；Hoxi 客户端独立发布。桌面端仍负责配对、E2EE、隧道白名单、撤销和最终审批，详见[远程契约](remote-access-e2e-contract.md)。
 - **模型目录**：独立构建使用本地模型信息，不请求在线定价、免费额度或推荐网关。扩展可通过 `registerModelDirectory` 注入数据源，并用 `gateway.Extension.RegisterRoutes` 注册桌面路由；缺失时对应路由在本地返回 404，不转发至 CLI。此项不改变官方登录、已配置的模型请求或其他[辅助联网](telemetry.md)。
+- **账号权益**：独立构建保留登录、注销和官方渠道凭据清理，不注册签到和积分查询路由，也不轮询余额。可选扩展通过 `registerAccountBenefits` 和 `renderAccountBenefits` 接入状态和界面。桌面端扩展必须校验本机 UI、启动令牌及离线设置；`auth.Service.AccountAction` 只访问注册时指定的 JSON 资源，并在取凭据时校验 `/api/hoxi/auth/status` 返回的 `accountRevision`（请求头 `X-Hoxi-Account-Revision`）。版本冲突时重新读取身份，不重放写操作；账号接口不开放给隧道。
 
 ## 二、规划（未实现）
 
