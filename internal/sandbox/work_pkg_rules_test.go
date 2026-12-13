@@ -9,7 +9,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
-func TestSessionAppPackageRulesGrantReadExecAndEnforceDenyWrite(t *testing.T) {
+func TestSessionExecRootsPreserveDenialsAndEnforceDenyWrite(t *testing.T) {
 	home := resolvePathSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -31,20 +31,7 @@ func TestSessionAppPackageRulesGrantReadExecAndEnforceDenyWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rules, err := BuildWorkAppPackageRules("ecom-ops")
-	if err != nil {
-		t.Fatalf("BuildWorkAppPackageRules failed: %v", err)
-	}
-	for _, wantRead := range []string{currentLink, versionDir, runtimeDir} {
-		if !hasPathRule(rules.AllowRead, wantRead, PathSubtree) {
-			t.Errorf("expected AllowRead to include subtree %s, got %+v", wantRead, rules.AllowRead)
-		}
-		if !hasPathRule(rules.DenyWrite, wantRead, PathSubtree) {
-			t.Errorf("expected DenyWrite to include subtree %s, got %+v", wantRead, rules.DenyWrite)
-		}
-	}
-
-	// Pass package/runtime in extraWritable to verify WithWorkAppPackageAccess strips them!
+	// A writable alias for a selected directory must not survive the overlay.
 	base, err := DefaultProfile(workspace, NetworkDeny, currentLink, runtimeDir)
 	if err != nil {
 		t.Fatal(err)
@@ -55,9 +42,10 @@ func TestSessionAppPackageRulesGrantReadExecAndEnforceDenyWrite(t *testing.T) {
 		Kind: PathSubtree,
 	})
 
-	profile, err := WithWorkAppPackageAccess(base, "ecom-ops")
+	base.Filesystem.DenyRead = append(base.Filesystem.DenyRead, PathRule{Path: runtimeDir, Kind: PathLiteral})
+	profile, err := WithReadOnlyExecRoots(base, versionDir, runtimeDir)
 	if err != nil {
-		t.Fatalf("WithWorkAppPackageAccess failed: %v", err)
+		t.Fatal(err)
 	}
 
 	for _, stripped := range []string{currentLink, versionDir, runtimeDir} {
@@ -87,8 +75,9 @@ func TestSessionAppPackageRulesGrantReadExecAndEnforceDenyWrite(t *testing.T) {
 	if !hasPathRule(profile.Filesystem.DenyRead, envProfile, PathLiteral) {
 		t.Errorf("DenyRead missing env-profile.json literal %s", envProfile)
 	}
-	if hasPathRule(profile.Filesystem.DenyRead, filepath.Join(home, ".hoxi", "work", "packages"), PathSubtree) {
-		t.Errorf("DenyRead must unblock bound package root")
+	if !hasPathRule(profile.Filesystem.DenyRead, filepath.Join(home, ".hoxi", "work", "packages"), PathSubtree) ||
+		!hasPathRule(profile.Filesystem.DenyRead, runtimeDir, PathLiteral) {
+		t.Error("bundle removed an inherited read denial")
 	}
 
 	text, err := ProfileText(profile)
@@ -108,19 +97,18 @@ func TestSessionAppPackageRulesGrantReadExecAndEnforceDenyWrite(t *testing.T) {
 	}
 }
 
-func TestWorkAppPackageRulesRejectInvalidIDsAndSymlinkEscapes(t *testing.T) {
+func TestExecRootsAndInstallerRejectInvalidInputsAndSymlinkEscapes(t *testing.T) {
 	home := resolvePathSymlinks(t.TempDir())
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOXI_HOME", "")
 
-	workspace := resolvePathSymlinks(t.TempDir())
-	if _, err := BuildWorkAppPackageRules(); err == nil {
-		t.Fatal("expected empty appIDs list to fail")
+	if _, err := WithReadOnlyExecRoots(Profile{}); err == nil {
+		t.Fatal("expected empty root list to fail")
 	}
 	for _, bad := range []string{"", " ", "../stores", "a/b", ".git", "current", "hoxi.json"} {
-		if _, err := WorkPackageSessionProfile(workspace, NetworkDeny, []string{bad}); err == nil {
-			t.Errorf("expected invalid appId %q to be rejected", bad)
+		if _, err := WithReadOnlyExecRoots(Profile{}, bad); err == nil {
+			t.Errorf("expected invalid root %q to be rejected", bad)
 		}
 		if _, err := WorkSetupInstallerProfile(bad, NetworkDeny); err == nil {
 			t.Errorf("expected installer invalid appId %q to be rejected", bad)
@@ -139,7 +127,7 @@ func TestWorkAppPackageRulesRejectInvalidIDsAndSymlinkEscapes(t *testing.T) {
 	if err := os.Symlink(sshDir, filepath.Join(pkgAppDir, "current")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := BuildWorkAppPackageRules("evil-app"); err == nil {
+	if _, err := WithReadOnlyExecRoots(Profile{}, filepath.Join(pkgAppDir, "current")); err == nil {
 		t.Fatal("expected symlink escape from packages/<appId>/current to ~/.ssh to fail")
 	}
 
@@ -151,11 +139,25 @@ func TestWorkAppPackageRulesRejectInvalidIDsAndSymlinkEscapes(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, ".hoxi"), filepath.Join(runtimesRoot, "evil-rt")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := BuildWorkAppPackageRules("evil-rt"); err == nil {
+	if _, err := WithReadOnlyExecRoots(Profile{}, filepath.Join(runtimesRoot, "evil-rt")); err == nil {
 		t.Fatal("expected symlink escape from runtimes/<appId> to fail")
 	}
 	if _, err := WorkSetupInstallerProfile("evil-rt", NetworkDeny); err == nil {
 		t.Fatal("expected installer profile to reject symlinked runtime escaping runtimes root")
+	}
+	alias := filepath.Join(runtimesRoot, "alias")
+	sibling := filepath.Join(runtimesRoot, "other")
+	if err := os.Symlink(sibling, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WorkSetupInstallerProfile("alias", NetworkDeny); err == nil {
+		t.Fatal("installer accepted a dangling runtime link")
+	}
+	if err := os.Mkdir(sibling, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WorkSetupInstallerProfile("alias", NetworkDeny); err == nil {
+		t.Fatal("installer granted writes to another runtime")
 	}
 }
 
@@ -221,7 +223,7 @@ func TestWorkSetupInstallerProfileStrictlyConfinesWritesAndHardDeniesTargets(t *
 	}
 
 	toolchains := resolvePathSymlinks(hoxipaths.WorkToolchainsDir())
-	appRuntime := resolvePathSymlinks(hoxipaths.WorkRuntimeDir("ecom-ops"))
+	appRuntime := resolvePathSymlinks(filepath.Join(hoxipaths.WorkRuntimesDir(), "ecom-ops"))
 	allowedTempSet := make(map[string]bool)
 	for _, rule := range canonicalSubtrees([]string{os.TempDir(), "/tmp", "/private/tmp", "/private/var/folders"}) {
 		allowedTempSet[rule.Path] = true
@@ -345,7 +347,11 @@ func TestWorkSandboxRulesEnforcedWhenSeatbeltAvailable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sessProfile, err := WorkPackageSessionProfile(workspace, NetworkDeny, []string{"demo-app"})
+	base, err := DefaultProfile(workspace, NetworkDeny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessProfile, err := WithReadOnlyExecRoots(base, pkgCurrent, rtDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,6 +373,12 @@ func TestWorkSandboxRulesEnforcedWhenSeatbeltAvailable(t *testing.T) {
 	}
 	if err := execCheck(sessProfile, "cat "+shellQuote(storeSecret)); err == nil {
 		t.Fatal("session read protected work store secret")
+	}
+	if err := execCheck(base, "cat "+shellQuote(storeSecret)); err == nil {
+		t.Fatal("unbound session read protected state")
+	}
+	if err := execCheck(base, "echo tamper > "+shellQuote(filepath.Join(rtDir, "unbound.txt"))); err == nil {
+		t.Fatal("unbound session modified an installed runtime")
 	}
 
 	instProfile, err := WorkSetupInstallerProfile("demo-app", NetworkDeny)
@@ -463,15 +475,11 @@ func TestCloneProfilePreservesDenyExecAndWriteRestrictions(t *testing.T) {
 	}
 
 	// Higher-level wrappers using cloneProfile must also retain DenyExec and WriteRestrictions.
-	withPkg, err := WithWorkAppPackageAccess(scoped, "demo-app")
-	if err != nil {
-		t.Fatalf("WithWorkAppPackageAccess failed: %v", err)
-	}
 	withExec, err := WithReadOnlyExecRoots(scoped, pkgCurrent)
 	if err != nil {
 		t.Fatalf("WithReadOnlyExecRoots failed: %v", err)
 	}
-	for name, p := range map[string]Profile{"WithWorkAppPackageAccess": withPkg, "WithReadOnlyExecRoots": withExec} {
+	for name, p := range map[string]Profile{"clone": cloneProfile(scoped), "WithReadOnlyExecRoots": withExec} {
 		if !hasPathRule(p.Filesystem.DenyExec, roDir, PathSubtree) {
 			t.Errorf("%s dropped DenyExec for %s: %+v", name, roDir, p.Filesystem.DenyExec)
 		}

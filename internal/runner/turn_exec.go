@@ -3,9 +3,11 @@ package runner
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -47,6 +49,31 @@ func shouldDeferCLIEvent(parentID string, evt SSEEvent) bool {
 	}
 	sid := eventSessionID(evt)
 	return sid == "" || sid == parentID
+}
+
+// Allocate the caller-owned output pipe before StdinPipe so every failure
+// before Start has a matching close, both at first launch and on retries.
+func startCLIProcess(cmd *exec.Cmd, stderr *bytes.Buffer) (io.WriteCloser, *os.File, error) {
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer stdoutW.Close()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = stdoutR.Close()
+		return nil, nil, err
+	}
+	// Wait must return even if an orphaned grandchild holds the write end.
+	cmd.Stdout, cmd.Stderr = stdoutW, stderr
+	cmd.WaitDelay = orphanDrainGrace
+	setProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		return nil, nil, err
+	}
+	return stdin, stdoutR, nil
 }
 
 func (s *Service) startTurnProcess(
@@ -113,42 +140,19 @@ func (s *Service) startTurnProcessWithMode(
 	if base := strings.TrimSpace(s.hookBaseURL()); base != "" {
 		hookEnv = append(hookEnv, "HOXI_GATEWAY_URL="+base, "HOXI_BRIDGE_URL="+base)
 	}
-	procEnv := s.applySessionBundleEnv(rec, runtimeProcessEnv(rec, os.Environ(), hookEnv))
-	launchBin, launchArgs := unwrapTurnCommand(rawBinPath, args, procEnv)
-	binPath, args, err := s.confineRuntimeCommand(rec, launchBin, launchArgs)
+	baseEnv := runtimeProcessEnv(rec, os.Environ(), hookEnv)
+	cmd, bundle, err := s.prepareCLICommand(rec, rawBinPath, args, baseEnv, nil)
 	if err != nil {
 		revokeHook()
 		return err
 	}
-	cmd := subproc.Command(binPath, args...)
-	cmd.Dir = rec.WorktreePath
-	cmd.Env = procEnv
 
-	stdinPipe, err := cmd.StdinPipe()
-	if err != nil {
-		revokeHook()
-		return err
-	}
-	// Hoxi owns the stdout pipe (instead of StdoutPipe) so Wait returns when
-	// the CLI exits even if an orphaned grandchild still holds the write end.
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		revokeHook()
-		return err
-	}
-	cmd.Stdout = stdoutW
 	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-	cmd.WaitDelay = orphanDrainGrace
-	setProcessGroup(cmd)
-
-	if err := cmd.Start(); err != nil {
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
+	stdinPipe, stdoutR, err := startCLIProcess(cmd, &stderrBuf)
+	if err != nil {
 		revokeHook()
 		return err
 	}
-	_ = stdoutW.Close()
 	s.markContextDelivered(rec.ID)
 
 	ap := &activeProcess{
@@ -446,11 +450,11 @@ func (s *Service) startTurnProcessWithMode(
 				}
 				emitMu.Unlock()
 
-				started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, procEnv, retryInput, ap, &stderrBuf, true, feedStdout)
+				started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, baseEnv, bundle, retryInput, ap, &stderrBuf, true, feedStdout)
+				waitErr = retryWaitErr
 				if !started {
 					break
 				}
-				waitErr = retryWaitErr
 				continue
 			}
 
@@ -510,7 +514,9 @@ func (s *Service) startTurnProcessWithMode(
 					buildTurnCLIArgsWithFast(rec.Runtime, mode, rec.ProviderID, modelID, effort, "", geminiUsesAgy, fastMode, claudeHookArgs),
 					mcpArgs,
 				)
-				if started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, procEnv, retryInput, ap, &stderrBuf, false, feedStdout); started {
+				started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, baseEnv, bundle, retryInput, ap, &stderrBuf, false, feedStdout)
+				waitErr = retryWaitErr
+				if started {
 					if caller, ok := s.cliSystemDelivered.Load(rec.ID + "\x00" + rec.Runtime); ok {
 						s.recordCLISystemDeliveredWithReset(rec.ID, rec.Runtime, caller, true)
 					}
@@ -519,7 +525,6 @@ func (s *Service) startTurnProcessWithMode(
 							sr.ExternalID = ""
 						})
 					}
-					waitErr = retryWaitErr
 					continue
 				}
 			}
@@ -690,44 +695,31 @@ func (s *Service) runRetrySubprocess(
 	rec SessionRecord,
 	rawBinPath string,
 	retryArgs []string,
-	procEnv []string,
+	baseEnv []string,
+	bundle SessionBundleSpec,
 	retryInput []byte,
 	ap *activeProcess,
 	stderrBuf *bytes.Buffer,
 	emitBusy bool,
 	feedStdout func(*os.File) <-chan struct{},
 ) (bool, error) {
-	launchBin, launchArgs := unwrapTurnCommand(rawBinPath, retryArgs, procEnv)
-	retryBin, wrappedArgs, wrapErr := s.confineRuntimeCommand(rec, launchBin, launchArgs)
+	stderrBuf.Reset()
+	retryCmd, _, wrapErr := s.prepareCLICommand(rec, rawBinPath, retryArgs, baseEnv, &bundle)
 	if wrapErr != nil {
-		return false, nil
-	}
-	retryCmd := subproc.Command(retryBin, wrappedArgs...)
-	retryCmd.Dir = rec.WorktreePath
-	retryCmd.Env = procEnv
-	retryStdin, inErr := retryCmd.StdinPipe()
-	if inErr != nil {
-		return false, nil
-	}
-	retryOutR, retryOutW, pipeErr := os.Pipe()
-	if pipeErr != nil {
-		_ = retryStdin.Close()
-		return false, nil
+		return false, wrapErr
 	}
 	var retryStderr bytes.Buffer
-	retryCmd.Stdout = retryOutW
-	retryCmd.Stderr = &retryStderr
-	retryCmd.WaitDelay = orphanDrainGrace
-	setProcessGroup(retryCmd)
-	if startErr := retryCmd.Start(); startErr != nil {
-		_ = retryStdin.Close()
-		_ = retryOutR.Close()
-		_ = retryOutW.Close()
+	// Abort must either prevent launch or see the new child, never the old one.
+	ap.mu.Lock()
+	if ap.aborted {
+		ap.mu.Unlock()
 		return false, nil
 	}
-	_ = retryOutW.Close()
-	stderrBuf.Reset()
-	ap.mu.Lock()
+	retryStdin, retryOutR, err := startCLIProcess(retryCmd, &retryStderr)
+	if err != nil {
+		ap.mu.Unlock()
+		return false, err
+	}
 	ap.cmd = retryCmd
 	ap.stdin = retryStdin
 	ap.mu.Unlock()

@@ -17,7 +17,6 @@ import (
 // toolchain/runtime PATH additions, non-secret environment variables, and
 // read-only executable roots bound to a session.
 type SessionBundleSpec struct {
-	AppIDs            []string          `json:"appIds,omitempty"`
 	ExtraSkillDirs    []string          `json:"extraSkillDirs,omitempty"`
 	ExtraPathDirs     []string          `json:"extraPathDirs,omitempty"`
 	ExtraEnv          map[string]string `json:"extraEnv,omitempty"`
@@ -128,7 +127,7 @@ func (s *Service) ResolveSessionBundle(sessionID, directory string) (SessionBund
 		if err != nil {
 			return SessionBundleSpec{}, err
 		}
-		if matched && effectiveDir == "" {
+		if matched {
 			effectiveDir = resolvedDir
 		}
 		if s.isRuntimeIsolated(trimmedSessionID, policy) {
@@ -143,6 +142,23 @@ func (s *Service) ResolveSessionBundle(sessionID, directory string) (SessionBund
 	return SanitizeSessionBundleSpec(raw)
 }
 
+// Do not use the session list's path cache for authorization. A symlink in a
+// requested directory can be retargeted between discovery and execution.
+func matchesBundleDirectory(bound, requested string) bool {
+	if !filepath.IsAbs(bound) {
+		return false
+	}
+	st, err := os.Stat(bound)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	if requested == "" || requested == bound {
+		return true
+	}
+	other, err := os.Stat(requested)
+	return err == nil && filepath.IsAbs(requested) && os.SameFile(st, other)
+}
+
 func (s *Service) validateBundleSessionDirectory(sessionID, directory string) (string, bool, error) {
 	if s.store != nil {
 		if rec, exists := s.lookupSessionMeta(sessionID); exists {
@@ -150,10 +166,11 @@ func (s *Service) validateBundleSessionDirectory(sessionID, directory string) (s
 			if bound == "" {
 				bound = rec.ProjectDir
 			}
-			if directory != "" && bound != "" &&
-				normalizeComparePath(directory) != normalizeComparePath(bound) &&
-				normalizeComparePath(directory) != normalizeComparePath(rec.ProjectDir) {
+			if rec.ArchivedAt > 0 || !matchesBundleDirectory(bound, directory) {
 				return "", true, errors.New("session directory does not match its sandbox")
+			}
+			if prev := rec.OpenCodeDirectories[sessionID]; prev != "" && !matchesBundleDirectory(bound, prev) {
+				return "", true, errors.New("session handle belongs to another sandbox")
 			}
 			return bound, true, nil
 		}
@@ -161,8 +178,8 @@ func (s *Service) validateBundleSessionDirectory(sessionID, directory string) (s
 	if s.worktrees != nil {
 		if binding, bound, err := s.worktrees.BindingForSession(sessionID); err != nil {
 			return "", true, err
-		} else if bound && binding.Directory != "" {
-			if directory != "" && normalizeComparePath(directory) != normalizeComparePath(binding.Directory) {
+		} else if bound {
+			if !matchesBundleDirectory(binding.Directory, directory) {
 				return "", true, errors.New("session directory does not match its sandbox")
 			}
 			return binding.Directory, true, nil
@@ -171,25 +188,11 @@ func (s *Service) validateBundleSessionDirectory(sessionID, directory string) (s
 	return directory, false, nil
 }
 
-// SanitizeSessionBundleSpec validates all bundle IDs and directory paths (failing
+// SanitizeSessionBundleSpec validates all bundle directory paths (failing
 // closed on invalid, missing, symlink-escaping, temporary, or sensitive paths)
 // and strips secret or dangerous environment keys/values from ExtraEnv.
 func SanitizeSessionBundleSpec(spec SessionBundleSpec) (SessionBundleSpec, error) {
 	var out SessionBundleSpec
-
-	if len(spec.AppIDs) > 0 {
-		seen := make(map[string]bool, len(spec.AppIDs))
-		for _, rawID := range spec.AppIDs {
-			id, err := hoxipaths.ValidateWorkAppID(rawID)
-			if err != nil {
-				return SessionBundleSpec{}, err
-			}
-			if !seen[id] {
-				seen[id] = true
-				out.AppIDs = append(out.AppIDs, id)
-			}
-		}
-	}
 
 	var err error
 	if out.ExtraSkillDirs, err = validateBundleDirs(spec.ExtraSkillDirs, bundleDirSkill); err != nil {
@@ -205,15 +208,22 @@ func SanitizeSessionBundleSpec(spec SessionBundleSpec) (SessionBundleSpec, error
 	return out, nil
 }
 
-func (s *Service) applySessionBundleEnv(rec SessionRecord, base []string) []string {
-	if s == nil || rec.ID == "" {
-		return base
+// An empty session ID is reserved for draft skill discovery, never execution.
+func (s *Service) commandBundle(rec SessionRecord) (SessionBundleSpec, error) {
+	if strings.TrimSpace(rec.ID) == "" {
+		return SessionBundleSpec{}, nil
 	}
-	bundle, err := s.ResolveSessionBundle(rec.ID, rec.WorktreePath)
-	if err != nil || bundle.IsEmpty() {
-		return base
+	b, err := s.ResolveSessionBundle(rec.ID, rec.WorktreePath)
+	if err != nil || b.IsEmpty() {
+		return b, err
 	}
-	return bundle.ApplyEnv(base)
+	// Discovery also supports external handles. Only a live runner session
+	// can launch a process, including after a slow resolver or a CLI backoff.
+	live, ok := s.effectiveSessionRecord(rec.ID)
+	if !ok || live.ArchivedAt > 0 || rec.WorktreePath == "" || !matchesBundleDirectory(live.WorktreePath, rec.WorktreePath) {
+		return SessionBundleSpec{}, errors.New("session bundle no longer belongs to an active worktree")
+	}
+	return b, nil
 }
 
 // IsBlockedBundleEnv reports whether an ExtraEnv key/value pair is invalid,
@@ -267,10 +277,9 @@ func SanitizeBundleEnv(env map[string]string) map[string]string {
 	return out
 }
 
-// IsEmpty reports whether the bundle carries no app IDs, directories, or env entries.
+// IsEmpty reports whether the bundle carries no directories or env entries.
 func (b SessionBundleSpec) IsEmpty() bool {
-	return len(b.AppIDs) == 0 &&
-		len(b.ExtraSkillDirs) == 0 &&
+	return len(b.ExtraSkillDirs) == 0 &&
 		len(b.ExtraPathDirs) == 0 &&
 		len(b.ExtraEnv) == 0 &&
 		len(b.ReadOnlyExecRoots) == 0
@@ -286,7 +295,6 @@ func (b SessionBundleSpec) Clone() SessionBundleSpec {
 		}
 	}
 	return SessionBundleSpec{
-		AppIDs:            append([]string(nil), b.AppIDs...),
 		ExtraSkillDirs:    append([]string(nil), b.ExtraSkillDirs...),
 		ExtraPathDirs:     append([]string(nil), b.ExtraPathDirs...),
 		ExtraEnv:          envCopy,
@@ -416,6 +424,10 @@ func validateBundleDirectory(raw string, kind bundleDirKind) (string, error) {
 		return "", fmt.Errorf("resolve bundle path symlinks: %w", err)
 	}
 	resolved = filepath.Clean(resolved)
+	if strings.ContainsRune(resolved, os.PathListSeparator) || strings.TrimSpace(resolved) != resolved ||
+		strings.IndexFunc(resolved, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+		return "", fmt.Errorf("unsafe resolved bundle path: %q", raw)
+	}
 	if isFilesystemRoot(resolved) {
 		return "", fmt.Errorf("bundle path refuses filesystem root: %q", raw)
 	}
@@ -433,33 +445,25 @@ func validateBundleDirectory(raw string, kind bundleDirKind) (string, error) {
 		if isBundleSamePath(hoxiHome, resolved) {
 			return "", fmt.Errorf("bundle path refuses hoxi home root: %q", raw)
 		}
-		workDir := resolveExistingAncestors(hoxipaths.WorkDir())
-		pkgRoot := resolveExistingAncestors(hoxipaths.WorkPackagesDir())
-		rtRoot := resolveExistingAncestors(hoxipaths.WorkRuntimesDir())
-		tcRoot := resolveExistingAncestors(hoxipaths.WorkToolchainsDir())
+		// Anchor the managed zones at the canonical home, not at the target
+		// of a potentially redirected packages/runtimes/toolchains directory.
+		workDir := filepath.Join(hoxiHome, hoxipaths.WorkDirName)
+		pkgRoot := filepath.Join(workDir, hoxipaths.WorkPackagesDirName)
+		rtRoot := filepath.Join(workDir, hoxipaths.WorkRuntimesDirName)
+		tcRoot := filepath.Join(workDir, hoxipaths.WorkToolchainsDirName)
 
 		cleanedRaw := canonicalizeAboveHoxiHome(raw, hoxipaths.Home(), hoxiHome)
-		// Prevent symlinks inside ~/.hoxi/work/{packages,runtimes,toolchains} from escaping their roots or sibling app dirs.
-		if pkgRoot != "" && isBundleSameOrSubpath(pkgRoot, cleanedRaw) {
-			if !isBundleStrictSubpath(pkgRoot, resolved) {
-				return "", fmt.Errorf("bundle package path escapes packages root: %q", raw)
+		for _, zone := range []string{pkgRoot, rtRoot, tcRoot} {
+			if !isBundleSameOrSubpath(zone, cleanedRaw) && !isBundleSameOrSubpath(zone, resolved) {
+				continue
 			}
-			appBucket := firstSubdirUnder(pkgRoot, cleanedRaw)
-			if appBucket != "" && !isBundleSameOrSubpath(filepath.Join(pkgRoot, appBucket), resolved) {
-				return "", fmt.Errorf("bundle package path escapes its app package directory: %q", raw)
+			if zone == tcRoot && isBundleSamePath(cleanedRaw, zone) && isBundleSamePath(resolved, zone) {
+				continue
 			}
-		}
-		if rtRoot != "" && isBundleSameOrSubpath(rtRoot, cleanedRaw) {
-			if !isBundleStrictSubpath(rtRoot, resolved) {
-				return "", fmt.Errorf("bundle runtime path escapes runtimes root: %q", raw)
+			bucket := firstSubdirUnder(zone, cleanedRaw)
+			if bucket == "" || !isBundleSameOrSubpath(filepath.Join(zone, bucket), resolved) {
+				return "", fmt.Errorf("bundle path crosses a managed directory boundary: %q", raw)
 			}
-			appBucket := firstSubdirUnder(rtRoot, cleanedRaw)
-			if appBucket != "" && !isBundleSameOrSubpath(filepath.Join(rtRoot, appBucket), resolved) {
-				return "", fmt.Errorf("bundle runtime path escapes its app runtime directory: %q", raw)
-			}
-		}
-		if tcRoot != "" && isBundleSameOrSubpath(tcRoot, cleanedRaw) && !isBundleSameOrSubpath(tcRoot, resolved) {
-			return "", fmt.Errorf("bundle toolchain path escapes toolchains root: %q", raw)
 		}
 
 		if isBundleSameOrSubpath(hoxiHome, resolved) {

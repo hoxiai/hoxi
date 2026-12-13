@@ -98,14 +98,15 @@ func (s *Service) nativePromotableStreamCommandRunner(
 		}
 
 		shellBin, shellArgs := nativeShellCommand(command)
-		bin, args, err := s.confineNativeCommandWithOnDemand(effRec, onDemandProfile, shellBin, shellArgs)
+		cmd, err := s.prepareNativeCommand(effRec, onDemandProfile, shellBin, shellArgs)
 		if err != nil {
 			return err.Error(), 1, err
 		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err().Error(), 1, ctx.Err()
+		}
 
-		cmd := subproc.Command(bin, args...)
 		cmd.Dir = workDir
-		cmd.Env = s.applySessionBundleEnv(effRec, nativeSubprocessEnv(effRec))
 		setProcessGroup(cmd)
 
 		outR, outW, err := os.Pipe()
@@ -273,19 +274,7 @@ func (s *Service) nativePromotableStreamCommandRunner(
 				}
 
 				bucket := s.bgProcs.sessions[effRec.ID]
-				if bucket == nil {
-					bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
-					s.bgProcs.sessions[effRec.ID] = bucket
-				}
-				runningCount := 0
-				for _, j := range bucket.jobs {
-					j.mu.Lock()
-					if j.running {
-						runningCount++
-					}
-					j.mu.Unlock()
-				}
-				if runningCount >= maxNativeBgRunningPerSession {
+				if bucket.full() {
 					ap.mu.Unlock()
 					return NativeBackgroundProc{}, false
 				}
@@ -295,6 +284,10 @@ func (s *Service) nativePromotableStreamCommandRunner(
 					stateMu.Unlock()
 					ap.mu.Unlock()
 					return NativeBackgroundProc{}, false
+				}
+				if bucket == nil {
+					bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
+					s.bgProcs.sessions[effRec.ID] = bucket
 				}
 				var seed []byte
 				if fgWriter.totalBytes <= int64(fgWriter.limit) {

@@ -178,6 +178,23 @@ type nativeSessionBgBucket struct {
 	order []string
 }
 
+// Caller holds the registry lock. A preflight check must not allocate a
+// session entry before the command has been validated and started.
+func (b *nativeSessionBgBucket) full() bool {
+	if b == nil {
+		return false
+	}
+	running := 0
+	for _, j := range b.jobs {
+		j.mu.Lock()
+		if j.running {
+			running++
+		}
+		j.mu.Unlock()
+	}
+	return running >= maxNativeBgRunningPerSession
+}
+
 type nativeBgRegistry struct {
 	mu       sync.Mutex
 	closed   bool
@@ -319,19 +336,19 @@ func (s *Service) nativeBackgroundManager(rec SessionRecord) NativeBackgroundMan
 }
 
 func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) (NativeBackgroundProc, error) {
+	s := m.svc
+	rec := m.rec
+	onDemandProfile := ""
+	if s != nil && s.gate != nil {
+		onDemandProfile = s.gate.consumeNativeOnDemand(rec.ID, command)
+	}
 	if ctx != nil && ctx.Err() != nil {
 		return NativeBackgroundProc{}, ctx.Err()
 	}
-	s := m.svc
-	rec := m.rec
 	if s != nil {
 		if latest, ok := s.effectiveSessionRecord(rec.ID); ok {
 			rec = latest
 		}
-	}
-	onDemandProfile := ""
-	if s != nil && s.gate != nil {
-		onDemandProfile = s.gate.consumeNativeOnDemand(rec.ID, command)
 	}
 	if s == nil || s.bgProcs == nil {
 		return NativeBackgroundProc{}, errors.New("background command registry is unavailable")
@@ -350,20 +367,7 @@ func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) 
 		return NativeBackgroundProc{}, errors.New("background command registry is closed")
 	}
 	startGen := s.bgProcs.stopGen[rec.ID]
-	bucket := s.bgProcs.sessions[rec.ID]
-	if bucket == nil {
-		bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
-		s.bgProcs.sessions[rec.ID] = bucket
-	}
-	runningCount := 0
-	for _, j := range bucket.jobs {
-		j.mu.Lock()
-		if j.running {
-			runningCount++
-		}
-		j.mu.Unlock()
-	}
-	if runningCount >= maxNativeBgRunningPerSession {
+	if s.bgProcs.sessions[rec.ID].full() {
 		s.bgProcs.mu.Unlock()
 		return NativeBackgroundProc{}, fmt.Errorf(
 			"maximum concurrent background commands (%d) reached in this session; call bash with action=\"stop\" on an unneeded procId first",
@@ -373,14 +377,15 @@ func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) 
 	s.bgProcs.mu.Unlock()
 
 	shellBin, shellArgs := nativeShellCommand(command)
-	bin, args, err := s.confineNativeCommandWithOnDemand(rec, onDemandProfile, shellBin, shellArgs)
+	cmd, err := s.prepareNativeCommand(rec, onDemandProfile, shellBin, shellArgs)
 	if err != nil {
 		return NativeBackgroundProc{}, err
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return NativeBackgroundProc{}, ctx.Err()
+	}
 
-	cmd := subproc.Command(bin, args...)
 	cmd.Dir = workDir
-	cmd.Env = s.applySessionBundleEnv(rec, nativeSubprocessEnv(rec))
 	setProcessGroup(cmd)
 
 	outR, outW, err := os.Pipe()
@@ -417,20 +422,12 @@ func (m sessionNativeBgManager) Start(ctx context.Context, dir, command string) 
 		s.bgProcs.mu.Unlock()
 		return abortSpawned(errors.New("session background commands were stopped"))
 	}
-	bucket = s.bgProcs.sessions[rec.ID]
+	bucket := s.bgProcs.sessions[rec.ID]
 	if bucket == nil {
 		bucket = &nativeSessionBgBucket{jobs: make(map[string]*nativeBgJob)}
 		s.bgProcs.sessions[rec.ID] = bucket
 	}
-	runningCount = 0
-	for _, j := range bucket.jobs {
-		j.mu.Lock()
-		if j.running {
-			runningCount++
-		}
-		j.mu.Unlock()
-	}
-	if runningCount >= maxNativeBgRunningPerSession {
+	if bucket.full() {
 		s.bgProcs.mu.Unlock()
 		return abortSpawned(fmt.Errorf(
 			"maximum concurrent background commands (%d) reached in this session; call bash with action=\"stop\" on an unneeded procId first",

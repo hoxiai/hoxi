@@ -176,6 +176,13 @@ func DefaultProfile(workspace string, network NetworkMode, extraWritable ...stri
 		}
 	}
 	deny = append(deny, protectedStateRules()...)
+	// These zones outlive any particular extension or session. Even a plain
+	// local session with a writable Hoxi home must not modify installed code.
+	for _, dir := range []string{hoxipaths.WorkPackagesDir(), hoxipaths.WorkRuntimesDir(), hoxipaths.WorkToolchainsDir(), hoxipaths.WorkStoresDir()} {
+		if dir != "" {
+			deny = append(deny, PathRule{Path: resolvePathSymlinks(dir), Kind: PathSubtree})
+		}
+	}
 	deny = append(deny, containerDaemonSocketRules()...)
 	denyRead := append(secretReadRules(workspace), containerDaemonSocketRules()...)
 	denySockets := append(credentialSocketRules(), containerDaemonSocketRules()...)
@@ -372,14 +379,17 @@ func resolvePathSymlinks(p string) string {
 // username. Worktree .env files are denied at any depth (worktreeEnvRules);
 // `.env.example` stays readable.
 func secretReadRules(workspace string) []PathRule {
+	var rules []PathRule
+	if stores := hoxipaths.WorkStoresDir(); stores != "" {
+		rules = append(rules, PathRule{Path: resolvePathSymlinks(stores), Kind: PathSubtree})
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return nil
+		return rules
 	}
 	if resolved, err := filepath.EvalSymlinks(home); err == nil {
 		home = resolved
 	}
-	var rules []PathRule
 	for _, dir := range []string{".ssh", ".aws", ".gnupg", ".kube", ".azure", filepath.Join(".config", "gh"), filepath.Join(".config", "gcloud"), filepath.Join(".config", "op")} {
 		rules = append(rules, PathRule{Path: filepath.Join(home, dir), Kind: PathSubtree})
 	}

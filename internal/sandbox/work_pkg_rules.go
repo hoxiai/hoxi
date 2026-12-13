@@ -11,14 +11,6 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
-// WorkAppPackageRules describes the explicit read+exec grants and write/read
-// denials for one or more session-bound work app packages.
-type WorkAppPackageRules struct {
-	AllowRead []PathRule
-	DenyWrite []PathRule
-	DenyRead  []PathRule
-}
-
 var (
 	homeShellRCFiles = []string{
 		".zshrc",
@@ -66,119 +58,9 @@ var (
 	}
 )
 
-// BuildWorkAppPackageRules computes validated read+exec and immutable write-deny
-// rules for session-bound work app bundles (packages/<appId>/current and runtimes/<appId>).
-func BuildWorkAppPackageRules(appIDs ...string) (WorkAppPackageRules, error) {
-	if len(appIDs) == 0 {
-		return WorkAppPackageRules{}, errors.New("at least one work app id is required")
-	}
-	roots, err := validatedWorkRoots()
-	if err != nil {
-		return WorkAppPackageRules{}, err
-	}
-
-	var allowRead []PathRule
-	var denyWrite []PathRule
-	seenApps := make(map[string]bool, len(appIDs))
-
-	for _, rawID := range appIDs {
-		appID, err := hoxipaths.ValidateWorkAppID(rawID)
-		if err != nil {
-			return WorkAppPackageRules{}, err
-		}
-		if seenApps[appID] {
-			continue
-		}
-		seenApps[appID] = true
-
-		pkgAppLex := filepath.Join(roots.packages, appID)
-		pkgAppRes := resolvePathSymlinks(pkgAppLex)
-		if !isStrictSubpath(roots.packages, pkgAppRes) {
-			return WorkAppPackageRules{}, fmt.Errorf("work package directory for %q escapes packages root", appID)
-		}
-
-		currentLex := filepath.Join(pkgAppRes, "current")
-		currentRes := resolvePathSymlinks(currentLex)
-		if !isSameOrSubpath(pkgAppRes, currentRes) || isSamePath(pkgAppRes, currentRes) {
-			return WorkAppPackageRules{}, fmt.Errorf("work package current target for %q escapes package root", appID)
-		}
-		for _, p := range uniquePaths(currentLex, currentRes) {
-			allowRead = appendUniqueRule(allowRead, PathRule{Path: p, Kind: PathSubtree})
-			denyWrite = appendUniqueRule(denyWrite, PathRule{Path: p, Kind: PathSubtree})
-		}
-
-		runtimeLex := filepath.Join(roots.runtimes, appID)
-		runtimeRes := resolvePathSymlinks(runtimeLex)
-		if !isStrictSubpath(roots.runtimes, runtimeRes) {
-			return WorkAppPackageRules{}, fmt.Errorf("work runtime directory for %q escapes runtimes root", appID)
-		}
-		for _, p := range uniquePaths(runtimeLex, runtimeRes) {
-			allowRead = appendUniqueRule(allowRead, PathRule{Path: p, Kind: PathSubtree})
-			denyWrite = appendUniqueRule(denyWrite, PathRule{Path: p, Kind: PathSubtree})
-		}
-	}
-
-	// Enforce immutability across all work bundle/toolchain/store roots so an AI
-	// session cannot mutate installed bundles even when ~/.hoxi is writable.
-	for _, dir := range []string{roots.packages, roots.runtimes, roots.toolchains, roots.stores} {
-		denyWrite = appendUniqueRule(denyWrite, PathRule{Path: dir, Kind: PathSubtree})
-	}
-	for _, file := range []string{roots.envProfile, roots.envProfile + ".lock"} {
-		denyWrite = appendUniqueRule(denyWrite, PathRule{Path: file, Kind: PathLiteral})
-	}
-
-	denyRead := []PathRule{
-		{Path: roots.stores, Kind: PathSubtree},
-		{Path: roots.envProfile, Kind: PathLiteral},
-		{Path: roots.envProfile + ".lock", Kind: PathLiteral},
-	}
-
-	return WorkAppPackageRules{
-		AllowRead: allowRead,
-		DenyWrite: denyWrite,
-		DenyRead:  denyRead,
-	}, nil
-}
-
-// WithWorkAppPackageAccess returns a copy of profile configured with read+exec
-// access to packages/<appId>/current and runtimes/<appId> while strictly
-// enforcing DenyWrite on app packages, runtimes, toolchains, and stores.
-func WithWorkAppPackageAccess(profile Profile, appIDs ...string) (Profile, error) {
-	rules, err := BuildWorkAppPackageRules(appIDs...)
-	if err != nil {
-		return Profile{}, err
-	}
-	roots, err := validatedWorkRoots()
-	if err != nil {
-		return Profile{}, err
-	}
-	out := cloneProfile(profile)
-	immutableRoots := []string{roots.packages, roots.runtimes, roots.toolchains, roots.stores}
-	out.Filesystem.AllowWrite = filterRulesOutsideSubtrees(out.Filesystem.AllowWrite, immutableRoots, roots.envProfile)
-	out.Filesystem.NameDenyExemptions = filterRulesOutsideSubtrees(out.Filesystem.NameDenyExemptions, immutableRoots, roots.envProfile)
-	out.Filesystem.DenyRead = unblockAllowedReadRoots(out.Filesystem.DenyRead, rules.AllowRead, roots.work, roots.packages, roots.runtimes)
-	for _, rule := range rules.DenyRead {
-		out.Filesystem.DenyRead = appendUniqueRule(out.Filesystem.DenyRead, rule)
-	}
-	for _, rule := range rules.DenyWrite {
-		out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, rule)
-	}
-	out.Filesystem.DenyNames = ensureDenyNames(out.Filesystem.DenyNames, ".git", "hoxi.json")
-	return out, nil
-}
-
-// WorkPackageSessionProfile builds a session DefaultProfile with opt-in read+exec
-// access to the specified work app packages and strict DenyWrite bundle protection.
-func WorkPackageSessionProfile(workspace string, network NetworkMode, appIDs []string, extraWritable ...string) (Profile, error) {
-	base, err := DefaultProfile(workspace, network, extraWritable...)
-	if err != nil {
-		return Profile{}, err
-	}
-	return WithWorkAppPackageAccess(base, appIDs...)
-}
-
-// WithReadOnlyExecRoots returns a copy of profile granting read+exec access on
-// validated read-only bundle roots while strictly enforcing DenyWrite on each root.
+// WithReadOnlyExecRoots pins a session's already-resolved directories read-only.
+// Execution is subject to the original profile: an extension cannot remove an
+// explicit denial, even when the denied path is an ancestor of a bundle root.
 func WithReadOnlyExecRoots(profile Profile, execRoots ...string) (Profile, error) {
 	if len(execRoots) == 0 {
 		return Profile{}, errors.New("at least one read-only exec root is required")
@@ -187,14 +69,12 @@ func WithReadOnlyExecRoots(profile Profile, execRoots ...string) (Profile, error
 	if err != nil {
 		return Profile{}, err
 	}
-	var allowRead []PathRule
 	var strippedSubtrees []string
 	for _, raw := range execRoots {
 		resolved, err := validateReadOnlyExecRoot(raw, roots)
 		if err != nil {
 			return Profile{}, err
 		}
-		allowRead = appendUniqueRule(allowRead, PathRule{Path: resolved, Kind: PathSubtree})
 		strippedSubtrees = append(strippedSubtrees, resolved)
 	}
 
@@ -202,12 +82,7 @@ func WithReadOnlyExecRoots(profile Profile, execRoots ...string) (Profile, error
 	strippedSubtrees = append(strippedSubtrees, roots.packages, roots.runtimes, roots.toolchains, roots.stores)
 	out.Filesystem.AllowWrite = filterRulesOutsideSubtrees(out.Filesystem.AllowWrite, strippedSubtrees, roots.envProfile)
 	out.Filesystem.NameDenyExemptions = filterRulesOutsideSubtrees(out.Filesystem.NameDenyExemptions, strippedSubtrees, roots.envProfile)
-	out.Filesystem.DenyRead = unblockAllowedReadRoots(out.Filesystem.DenyRead, allowRead, roots.work, roots.packages, roots.runtimes)
-
-	for _, rule := range allowRead {
-		out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, rule)
-	}
-	for _, dir := range []string{roots.packages, roots.runtimes, roots.toolchains, roots.stores} {
+	for _, dir := range strippedSubtrees {
 		out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: dir, Kind: PathSubtree})
 	}
 	for _, file := range []string{roots.envProfile, roots.envProfile + ".lock"} {
@@ -238,9 +113,9 @@ func WorkSetupInstallerProfile(appID string, network NetworkMode) (Profile, erro
 	if err != nil {
 		return Profile{}, err
 	}
-	runtimeDir := resolvePathSymlinks(filepath.Join(roots.runtimes, validAppID))
-	if !isStrictSubpath(roots.runtimes, runtimeDir) {
-		return Profile{}, fmt.Errorf("work runtime directory for %q escapes runtimes root", validAppID)
+	runtimeDir := filepath.Join(roots.runtimes, validAppID)
+	if err := checkManagedDirectory(runtimeDir); err != nil {
+		return Profile{}, err
 	}
 	return buildInstallerProfile(roots, runtimeDir, mode), nil
 }
@@ -300,18 +175,37 @@ type resolvedWorkRoots struct {
 	envProfile string
 }
 
+// Installers may create missing directories. A link (including a dangling
+// one or a sibling alias) must never redirect the installer write grant.
+func checkManagedDirectory(dir string) error {
+	st, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("invalid managed directory %q", dir)
+	}
+	return nil
+}
+
 func validatedWorkRoots() (resolvedWorkRoots, error) {
 	rawHome := strings.TrimSpace(hoxipaths.Home())
 	if rawHome == "" {
 		return resolvedWorkRoots{}, errors.New("hoxi home directory is unavailable")
 	}
 	hoxiHome := resolvePathSymlinks(rawHome)
-	if hoxiHome == "" || hoxiHome == string(filepath.Separator) {
+	if !filepath.IsAbs(hoxiHome) || filepath.Dir(hoxiHome) == hoxiHome {
 		return resolvedWorkRoots{}, errors.New("invalid hoxi home directory")
 	}
 	work := resolvePathSymlinks(hoxipaths.WorkDir())
-	if !isStrictSubpath(hoxiHome, work) {
+	if !isSamePath(work, filepath.Join(hoxiHome, hoxipaths.WorkDirName)) {
 		return resolvedWorkRoots{}, errors.New("hoxi work directory escapes hoxi home")
+	}
+	if err := checkManagedDirectory(hoxipaths.WorkDir()); err != nil {
+		return resolvedWorkRoots{}, err
 	}
 	packages := resolvePathSymlinks(hoxipaths.WorkPackagesDir())
 	toolchains := resolvePathSymlinks(hoxipaths.WorkToolchainsDir())
@@ -319,19 +213,22 @@ func validatedWorkRoots() (resolvedWorkRoots, error) {
 	workspace := resolvePathSymlinks(hoxipaths.WorkWorkspaceDir())
 	stores := resolvePathSymlinks(hoxipaths.WorkStoresDir())
 	for name, sub := range map[string]string{
-		"packages":   packages,
-		"toolchains": toolchains,
-		"runtimes":   runtimes,
-		"workspace":  workspace,
-		"stores":     stores,
+		hoxipaths.WorkPackagesDirName:   packages,
+		hoxipaths.WorkToolchainsDirName: toolchains,
+		hoxipaths.WorkRuntimesDirName:   runtimes,
+		hoxipaths.WorkWorkspaceDirName:  workspace,
+		hoxipaths.WorkStoresDirName:     stores,
 	} {
-		if !isStrictSubpath(work, sub) {
-			return resolvedWorkRoots{}, fmt.Errorf("hoxi work %s directory escapes work root", name)
+		if !isSamePath(sub, filepath.Join(work, name)) {
+			return resolvedWorkRoots{}, fmt.Errorf("hoxi work %s directory was redirected", name)
+		}
+		if err := checkManagedDirectory(filepath.Join(work, name)); err != nil {
+			return resolvedWorkRoots{}, err
 		}
 	}
 	envProfile := resolvePathSymlinks(hoxipaths.WorkEnvProfilePath())
-	if !isStrictSubpath(work, envProfile) {
-		return resolvedWorkRoots{}, errors.New("hoxi work env-profile.json escapes work root")
+	if !isSamePath(envProfile, filepath.Join(work, hoxipaths.WorkEnvProfileFileName)) || !isSamePath(resolvePathSymlinks(envProfile+".lock"), envProfile+".lock") {
+		return resolvedWorkRoots{}, errors.New("hoxi work environment profile was redirected")
 	}
 	return resolvedWorkRoots{
 		hoxiHome:   hoxiHome,
@@ -467,9 +364,9 @@ func validateReadOnlyExecRoot(raw string, roots resolvedWorkRoots) (string, erro
 	if err != nil || !st.IsDir() {
 		return "", fmt.Errorf("read-only exec root is not an existing directory: %q", raw)
 	}
-	resolved := resolvePathSymlinks(raw)
-	if resolved == "" || resolved == string(filepath.Separator) {
-		return "", fmt.Errorf("read-only exec root refuses filesystem root: %q", raw)
+	resolved, err := filepath.EvalSymlinks(raw)
+	if err != nil || filepath.Dir(resolved) == resolved || !isSamePath(raw, resolved) {
+		return "", fmt.Errorf("read-only exec root changed or is not canonical: %q", raw)
 	}
 	for _, tempRoot := range []string{os.TempDir(), "/tmp", "/private/tmp", "/var/tmp", "/private/var/folders"} {
 		if strings.TrimSpace(tempRoot) == "" {
@@ -579,39 +476,6 @@ func filterRulesOutsideSubtrees(rules []PathRule, subtrees []string, exactFiles 
 			}
 		}
 		out = append(out, r)
-	}
-	return out
-}
-
-func unblockAllowedReadRoots(denyRead []PathRule, allowRead []PathRule, parentRoots ...string) []PathRule {
-	var out []PathRule
-	for _, dr := range denyRead {
-		if dr.Kind == PathRegex {
-			out = append(out, dr)
-			continue
-		}
-		dp := resolvePathSymlinks(dr.Path)
-		drop := false
-		for _, ar := range allowRead {
-			ap := resolvePathSymlinks(ar.Path)
-			if dr.Kind == PathSubtree && isSameOrSubpath(dp, ap) {
-				// Only drop broad work/packages/runtimes subtree blocks, never unrelated secret dirs.
-				for _, pr := range parentRoots {
-					if pr != "" && isSameOrSubpath(pr, dp) {
-						drop = true
-						break
-					}
-				}
-			} else if dr.Kind == PathLiteral && isSamePath(dp, ap) {
-				drop = true
-			}
-			if drop {
-				break
-			}
-		}
-		if !drop {
-			out = append(out, dr)
-		}
 	}
 	return out
 }

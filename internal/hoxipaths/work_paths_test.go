@@ -43,26 +43,13 @@ func TestWorkPathHelpersRespectHomeAndHOXIHome(t *testing.T) {
 	if got := WorkDir(); got != customWork {
 		t.Fatalf("WorkDir() with HOXI_HOME = %q, want %q", got, customWork)
 	}
-	if got, want := WorkPackageDir("ecom-suite"), filepath.Join(customWork, "packages", "ecom-suite"); got != want {
-		t.Fatalf("WorkPackageDir() = %q, want %q", got, want)
-	}
-	if got, want := WorkPackageCurrentDir("ecom-suite"), filepath.Join(customWork, "packages", "ecom-suite", "current"); got != want {
-		t.Fatalf("WorkPackageCurrentDir() = %q, want %q", got, want)
-	}
-	if got, want := WorkPackageVersionDir("ecom-suite", "1.2.0"), filepath.Join(customWork, "packages", "ecom-suite", "versions", "1.2.0"); got != want {
-		t.Fatalf("WorkPackageVersionDir() = %q, want %q", got, want)
-	}
-	if got, want := WorkRuntimeDir("ecom-suite"), filepath.Join(customWork, "runtimes", "ecom-suite"); got != want {
-		t.Fatalf("WorkRuntimeDir() = %q, want %q", got, want)
-	}
-	if got, want := WorkToolchainDir("python-3.12"), filepath.Join(customWork, "toolchains", "python-3.12"); got != want {
-		t.Fatalf("WorkToolchainDir() = %q, want %q", got, want)
-	}
-	if got, want := WorkStoreDir("amz-us"), filepath.Join(customWork, "stores", "amz-us"); got != want {
-		t.Fatalf("WorkStoreDir() = %q, want %q", got, want)
-	}
-	if got, want := WorkStoreFilePath("amz-us"), filepath.Join(customWork, "stores", "amz-us.json"); got != want {
-		t.Fatalf("WorkStoreFilePath() = %q, want %q", got, want)
+	for name, got := range map[string]string{
+		"packages": WorkPackagesDir(), "runtimes": WorkRuntimesDir(), "workspace": WorkWorkspaceDir(),
+		"stores": WorkStoresDir(), "toolchains": WorkToolchainsDir(), "env-profile.json": WorkEnvProfilePath(),
+	} {
+		if want := filepath.Join(customWork, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -104,18 +91,9 @@ func TestWorkIdentifierValidationRejectsTraversalAndReservedNames(t *testing.T) 
 		if _, err := ValidateWorkAppID(bad); err == nil {
 			t.Errorf("ValidateWorkAppID(%q) unexpectedly succeeded", bad)
 		}
-		if got := WorkPackageDir(bad); got != "" {
-			t.Errorf("WorkPackageDir(%q) = %q, want empty", bad, got)
-		}
-		if got := WorkPackageCurrentDir(bad); got != "" {
-			t.Errorf("WorkPackageCurrentDir(%q) = %q, want empty", bad, got)
-		}
-		if got := WorkRuntimeDir(bad); got != "" {
-			t.Errorf("WorkRuntimeDir(%q) = %q, want empty", bad, got)
-		}
 	}
-	if got := WorkPackageVersionDir("ecom-ops", "../1.0.0"); got != "" {
-		t.Fatalf("WorkPackageVersionDir with traversal version = %q, want empty", got)
+	if _, err := ValidateWorkSegment("../1.0.0"); err == nil {
+		t.Fatal("accepted a traversal segment")
 	}
 }
 
@@ -146,8 +124,8 @@ func TestSensitiveWorkStateFilesRemainProtected(t *testing.T) {
 		WorkEnvProfilePath(),
 		WorkEnvProfilePath() + ".lock",
 		WorkStoresDir(),
-		WorkStoreDir("shopify-main"),
-		WorkStoreFilePath("shopify-main"),
+		filepath.Join(WorkStoresDir(), "demo"),
+		filepath.Join(WorkStoresDir(), "demo.json"),
 		filepath.Join(WorkStoresDir(), "nested", "token.json"),
 		filepath.Join("/Users/alice/.hoxi/work/env-profile.json"),
 		filepath.Join("/Users/alice/.hoxi/work/stores/amz.json"),
@@ -176,9 +154,9 @@ func TestSensitiveWorkStateFilesRemainProtected(t *testing.T) {
 		"",
 		WorkWorkspaceDir(),
 		filepath.Join(WorkWorkspaceDir(), "draft.md"),
-		WorkPackageCurrentDir("ecom-ops"),
-		filepath.Join(WorkPackageCurrentDir("ecom-ops"), "SKILL.md"),
-		WorkRuntimeDir("ecom-ops"),
+		filepath.Join(WorkPackagesDir(), "demo"),
+		filepath.Join(WorkPackagesDir(), "demo", "SKILL.md"),
+		filepath.Join(WorkRuntimesDir(), "demo"),
 		WorkToolchainsDir(),
 	}
 	for _, p := range nonProtectedPaths {

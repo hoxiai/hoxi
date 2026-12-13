@@ -51,10 +51,9 @@ func TestSessionBundleResolverLifecycleValidationAndEnvScrubbing(t *testing.T) {
 			return SessionBundleSpec{}, nil
 		}
 		return SessionBundleSpec{
-			AppIDs:            []string{"ecom-ops", "ecom-ops"},
 			ExtraSkillDirs:    []string{filepath.Join(currentLink, "skills"), skillDir},
 			ExtraPathDirs:     []string{runtimeBin, toolchainBin, runtimeBin},
-			ReadOnlyExecRoots: []string{currentLink, runtimeRoot},
+			ReadOnlyExecRoots: []string{currentLink, runtimeRoot, versionDir},
 			ExtraEnv: map[string]string{
 				// Safe keys that must survive:
 				"HOXI_WORK_APP_ID":         "ecom-ops",
@@ -106,9 +105,6 @@ func TestSessionBundleResolverLifecycleValidationAndEnvScrubbing(t *testing.T) {
 	spec, err := svc.ResolveSessionBundle("ses_bound", projectDir)
 	if err != nil {
 		t.Fatalf("ResolveSessionBundle failed: %v", err)
-	}
-	if len(spec.AppIDs) != 1 || spec.AppIDs[0] != "ecom-ops" {
-		t.Fatalf("AppIDs = %v, want [ecom-ops]", spec.AppIDs)
 	}
 	if len(spec.ExtraSkillDirs) != 1 || spec.ExtraSkillDirs[0] != skillDir {
 		t.Fatalf("ExtraSkillDirs = %v, want [%s]", spec.ExtraSkillDirs, skillDir)
@@ -212,7 +208,7 @@ func TestSessionBundleRejectsUnsafePathsAndSandboxMismatch(t *testing.T) {
 		name string
 		spec SessionBundleSpec
 	}{
-		{"invalid appId", SessionBundleSpec{AppIDs: []string{"../evil"}}},
+		{"relative execution root", SessionBundleSpec{ReadOnlyExecRoots: []string{"../evil"}}},
 		{"relative skill dir", SessionBundleSpec{ExtraSkillDirs: []string{"skills/local"}}},
 		{"tilde path dir", SessionBundleSpec{ExtraPathDirs: []string{"~/bin"}}},
 		{"whitespace padded path", SessionBundleSpec{ExtraPathDirs: []string{" " + otherDir}}},
@@ -300,7 +296,6 @@ func TestSessionBundleResolverConcurrentAccess(t *testing.T) {
 				}
 				svc.SetSessionBundleResolver(func(sessionID, _ string) (SessionBundleSpec, error) {
 					return SessionBundleSpec{
-						AppIDs:         []string{"app-a"},
 						ExtraSkillDirs: []string{skillDir},
 						ExtraEnv: map[string]string{
 							"WORK_SESSION":   sessionID,
@@ -367,7 +362,6 @@ func TestSessionContextPolicySkipsRuntimeBundleAndMCP(t *testing.T) {
 
 	svc.SetSessionBundleResolver(func(sessionID, _ string) (SessionBundleSpec, error) {
 		return SessionBundleSpec{
-			AppIDs:         []string{"demo-app"},
 			ExtraSkillDirs: []string{skillDir},
 		}, nil
 	})
@@ -399,7 +393,7 @@ func TestSessionContextPolicySkipsRuntimeBundleAndMCP(t *testing.T) {
 	// Normal build and non-subagent forked build sessions keep bundle and MCP.
 	for _, id := range []string{"ses_build", "ses_fork"} {
 		spec, err := svc.ResolveSessionBundle(id, projectDir)
-		if err != nil || len(spec.AppIDs) != 1 || spec.AppIDs[0] != "demo-app" {
+		if err != nil || len(spec.ExtraSkillDirs) != 1 || spec.ExtraSkillDirs[0] != skillDir {
 			t.Fatalf("ResolveSessionBundle(%s) = (%+v, %v), want demo-app bundle", id, spec, err)
 		}
 		if mcp := svc.resolveSessionMCPServers(id, projectDir); len(mcp) != 1 {

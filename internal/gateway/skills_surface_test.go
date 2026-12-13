@@ -48,7 +48,6 @@ func TestResolveSkillContextDraftWorkSurfaceResolvesActiveBundle(t *testing.T) {
 	rnr.SetSessionBundleResolver(func(sessionID, directory string) (runner.SessionBundleSpec, error) {
 		if sessionID == "" {
 			return runner.SessionBundleSpec{
-				AppIDs:         []string{"demo-ops"},
 				ExtraSkillDirs: []string{skillDir},
 			}, nil
 		}

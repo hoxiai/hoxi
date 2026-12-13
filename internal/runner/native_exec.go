@@ -28,7 +28,7 @@ const (
 )
 
 // nativeCommandRunner executes bash tool calls for the in-process Go Agent,
-// enforcing Seatbelt OS confinement (confineRuntimeCommand), credential-scrubbed
+// enforcing OS confinement (prepareNativeCommand), credential-scrubbed
 // non-interactive environments, process-group isolation, owned-process ledger
 // tracking, and bounded orphan-safe output capture.
 func (s *Service) nativeCommandRunner(rec SessionRecord, ap *activeProcess) func(ctx context.Context, dir, command string) (string, int, error) {
@@ -103,14 +103,15 @@ func (s *Service) execNativeConfinedWithProfile(
 			rec = latest
 		}
 	}
-	bin, args, err := s.confineNativeCommandWithOnDemand(rec, onDemandProfile, rawBin, rawArgs)
+	cmd, err := s.prepareNativeCommand(rec, onDemandProfile, rawBin, rawArgs)
 	if err != nil {
 		return err.Error(), 1, err
 	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err().Error(), 1, ctx.Err()
+	}
 
-	cmd := subproc.Command(bin, args...)
 	cmd.Dir = workDir
-	cmd.Env = s.applySessionBundleEnv(rec, nativeSubprocessEnv(rec))
 	cmd.WaitDelay = orphanDrainGrace
 	setProcessGroup(cmd)
 

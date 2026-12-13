@@ -2,12 +2,16 @@ package runner
 
 import (
 	"errors"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/sandbox"
+	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
 var errIsolatedTaskNeedsCommandSandbox = errors.New("subprocesses in this intake task require a supported command sandbox; use Hoxi Native file tools if one is unavailable")
@@ -16,6 +20,37 @@ var errIsolatedTaskNeedsCommandSandbox = errors.New("subprocesses in this intake
 // The runtime itself still needs outbound network access for model calls, so
 // only the filesystem boundary is enforced here.
 func (s *Service) confineRuntimeCommand(rec SessionRecord, bin string, args []string) (string, []string, error) {
+	return s.confineNativeCommandWithOnDemand(rec, "", bin, args)
+}
+
+// The environment and sandbox of a single process must use the same resolver
+// snapshot. A CLI retry also reuses the original prompt, hooks and MCP config:
+// never silently combine them with a different bundle.
+func (s *Service) prepareCLICommand(rec SessionRecord, bin string, args, baseEnv []string, retry *SessionBundleSpec) (*exec.Cmd, SessionBundleSpec, error) {
+	b, err := s.commandBundle(rec)
+	if err != nil {
+		return nil, SessionBundleSpec{}, err
+	}
+	if retry != nil && (!slices.Equal(b.ReadOnlyExecRoots, retry.ReadOnlyExecRoots) ||
+		!slices.Equal(b.ExtraPathDirs, retry.ExtraPathDirs) || !slices.Equal(b.ExtraSkillDirs, retry.ExtraSkillDirs) ||
+		!maps.Equal(b.ExtraEnv, retry.ExtraEnv)) {
+		return nil, SessionBundleSpec{}, errors.New("session bundle changed before retry")
+	}
+	env := baseEnv
+	if !b.IsEmpty() {
+		env = b.ApplyEnv(env)
+	}
+	bin, args = unwrapTurnCommand(bin, args, env)
+	bin, args, err = s.wrapRuntimeCommand(rec, bin, args, b.ReadOnlyExecRoots)
+	if err != nil {
+		return nil, SessionBundleSpec{}, err
+	}
+	cmd := subproc.Command(bin, args...)
+	cmd.Dir, cmd.Env = rec.WorktreePath, env
+	return cmd, b, nil
+}
+
+func (s *Service) wrapRuntimeCommand(rec SessionRecord, bin string, args, roots []string) (string, []string, error) {
 	if rec.WorktreeWritesOnly && (!rec.CommandSandbox || !sandbox.CanApply()) {
 		return "", nil, errIsolatedTaskNeedsCommandSandbox
 	}
@@ -25,7 +60,7 @@ func (s *Service) confineRuntimeCommand(rec SessionRecord, bin string, args []st
 	if !sandbox.Available() {
 		return "", nil, errors.New(sandbox.UnavailableReason())
 	}
-	profile, err := s.runtimeCommandProfile(rec)
+	profile, err := s.commandProfileWithRoots(rec, roots)
 	if err != nil {
 		return "", nil, err
 	}
@@ -33,6 +68,14 @@ func (s *Service) confineRuntimeCommand(rec SessionRecord, bin string, args []st
 }
 
 func (s *Service) runtimeCommandProfile(rec SessionRecord) (sandbox.Profile, error) {
+	bundle, err := s.commandBundle(rec)
+	if err != nil {
+		return sandbox.Profile{}, err
+	}
+	return s.commandProfileWithRoots(rec, bundle.ReadOnlyExecRoots)
+}
+
+func (s *Service) commandProfileWithRoots(rec SessionRecord, roots []string) (sandbox.Profile, error) {
 	var extraWritable []string
 	if rec.WorktreeWritesOnly {
 		if err := validateTaskWorktree(rec); err != nil {
@@ -48,16 +91,10 @@ func (s *Service) runtimeCommandProfile(rec SessionRecord) (sandbox.Profile, err
 	if err != nil {
 		return sandbox.Profile{}, err
 	}
-	if bundle, bErr := s.ResolveSessionBundle(rec.ID, rec.WorktreePath); bErr == nil {
-		if len(bundle.AppIDs) > 0 {
-			if withApps, aErr := sandbox.WithWorkAppPackageAccess(profile, bundle.AppIDs...); aErr == nil {
-				profile = withApps
-			}
-		}
-		if len(bundle.ReadOnlyExecRoots) > 0 {
-			if withRoots, rErr := sandbox.WithReadOnlyExecRoots(profile, bundle.ReadOnlyExecRoots...); rErr == nil {
-				profile = withRoots
-			}
+	if len(roots) > 0 {
+		profile, err = sandbox.WithReadOnlyExecRoots(profile, roots...)
+		if err != nil {
+			return sandbox.Profile{}, err
 		}
 	}
 	if scope := sessionPathScope(rec); !scope.IsEmpty() {
@@ -96,25 +133,55 @@ func (s *Service) runtimeCommandProfile(rec SessionRecord) (sandbox.Profile, err
 
 // confineNativeCommandWithOnDemand wraps one native bash command in an approved
 // on-demand Seatbelt profile when present (replacing any session-wide profile
-// so Seatbelt is never nested), or falls back to confineRuntimeCommand.
+// so Seatbelt is never nested), or applies the session profile.
 func (s *Service) confineNativeCommandWithOnDemand(rec SessionRecord, onDemandProfile, bin string, args []string) (string, []string, error) {
-	return s.confineNativeCommandWithOnDemandIn(rec, rec.WorktreePath, onDemandProfile, bin, args)
+	bundle, err := s.commandBundle(rec)
+	if err != nil {
+		return "", nil, err
+	}
+	return s.wrapNativeCommand(rec, onDemandProfile, bin, args, bundle.ReadOnlyExecRoots)
 }
 
-func (s *Service) confineNativeCommandWithOnDemandIn(rec SessionRecord, rootDir, onDemandProfile, bin string, args []string) (string, []string, error) {
+func (s *Service) prepareNativeCommand(rec SessionRecord, onDemandProfile, bin string, args []string) (*exec.Cmd, error) {
+	bundle, err := s.commandBundle(rec)
+	if err != nil {
+		return nil, err
+	}
+	bin, args, err = s.wrapNativeCommand(rec, onDemandProfile, bin, args, bundle.ReadOnlyExecRoots)
+	if err != nil {
+		return nil, err
+	}
+	cmd := subproc.Command(bin, args...)
+	cmd.Env = nativeSubprocessEnv(rec)
+	if !bundle.IsEmpty() {
+		cmd.Env = bundle.ApplyEnv(cmd.Env)
+	}
+	return cmd, nil
+}
+
+func (s *Service) wrapNativeCommand(rec SessionRecord, onDemandProfile, bin string, args, roots []string) (string, []string, error) {
 	// A ticket offered before this session was upgraded to an isolated task
 	// cannot replace the profile that protects the current reference roots.
 	if !rec.WorktreeWritesOnly && strings.TrimSpace(onDemandProfile) != "" {
 		if !sandbox.Available() {
 			return "", nil, errors.New(sandbox.UnavailableReason())
 		}
-		trustedRoot := firstNonEmptyStr(strings.TrimSpace(rootDir), rec.WorktreePath)
-		if !sandbox.NewManager("").OnDemandTrustedWithScope(onDemandProfile, trustedRoot, sessionPathScope(rec)) {
+		if !sandbox.NewManager("").OnDemandTrustedWithScope(onDemandProfile, rec.WorktreePath, sessionPathScope(rec)) {
 			return "", nil, errors.New("on-demand sandbox profile is not trusted for this workspace")
+		}
+		// The ticket already denies writes to Hoxi home. It cannot be amended
+		// to cover an arbitrary extra root under a writable workspace or cache.
+		if len(roots) != 0 {
+			home := resolveExistingAncestors(hoxipaths.Home())
+			for _, root := range roots {
+				if !isBundleStrictSubpath(home, root) {
+					return "", nil, errors.New("on-demand sandbox does not cover this execution root")
+				}
+			}
 		}
 		return sandbox.WrapProfileFile(onDemandProfile, bin, args)
 	}
-	return s.confineRuntimeCommand(rec, bin, args)
+	return s.wrapRuntimeCommand(rec, bin, args, roots)
 }
 
 func geminiSandboxWritableDirs() []string {
