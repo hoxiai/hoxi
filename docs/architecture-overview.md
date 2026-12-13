@@ -68,7 +68,8 @@
 - **模型目录**：独立构建使用本地模型信息，不请求在线定价、免费额度或推荐网关。扩展可通过 `registerModelDirectory` 注入数据源，并用 `gateway.Extension.RegisterRoutes` 注册桌面路由；缺失时对应路由在本地返回 404，不转发至 CLI。此项不改变已配置的模型请求或其他[辅助联网](telemetry.md)。
 - **桌面账号与官方渠道**：独立构建不加载或验签桌面账号，不使用磁盘残留的 `hoxi-official` 凭据。扩展启动时通过 `BindDesktopAccount` 绑定账号和 `RegisterOfficialRoutes`；清理回调就绪后才执行 `VerifyStoredAccount`。注销或 401 清理关联凭据。Web 通过 `registerDesktopAccount` 注入请求，并由扩展提供菜单和设置页。缺扩展时 `/api/hoxi/{auth,provider/official,tools}` 及其子路由在本地返回 404，远程始终拒绝。
 - **账号权益**：扩展通过 `registerAccountBenefits` 接入状态。会员查询与签到校验本机 UI、启动令牌及离线设置；`auth.Service.AccountAction` 只访问注册时指定的 JSON 资源，并在取凭据时校验 `/api/hoxi/auth/status` 返回的 `accountRevision`（请求头 `X-Hoxi-Account-Revision`）。版本冲突时重新读取身份，不重放写操作。
-- **云工具**：`/api/hoxi/tools/{discover,inspect,run}`、工具技能与 `registerMediaFallback` 对应的按钮由扩展启用，离线时禁止调用。旧版已安装的 Hoxi `tools` 技能保留在磁盘上，缺服务时标记为不可用。OpenCode 只在启用时注册工具；固定版本原生 SDK 的工具枚举仍含 `hoxi_tools`，由宿主明确提示不可用并在执行前拒绝。审批策略始终保留，`run` 须审批。
+- **云工具**：`/api/hoxi/tools/{discover,inspect,run}`、工具技能与 `registerMediaFallback` 对应的按钮由扩展启用，离线时禁止调用。旧版已安装的 Hoxi `tools` 技能保留在磁盘上，缺服务时标记为不可用。工具桥要求本机每次启动生成的 Agent 令牌，不接受 UI 令牌或匿名回环请求；`run` 仍须审批。
+- **原生工具目录**：宿主在每轮指定可用的可选工具。支持 `TurnRequest.SetAllowedHostTools` 的 SDK 同时限制提示、按需加载、直接调用及子任务；独立构建固定的 `v0.1.18` 由网关在协议序列化前过滤工具定义和旧加载结果，并在审批前拒绝未启用的云工具。实际执行仍需通过网关实时检查。OpenCode 插件只在扩展启用且联网时注册云工具。
 
 ## 二、规划（未实现）
 

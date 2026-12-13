@@ -47,6 +47,7 @@ type nativeSearchHit struct {
 
 type gatewayNativeAgent struct {
 	engine          *agent.Engine
+	legacyScopes    sync.Map // active v0.1.18 turns only: session ID -> []string
 	codeSearch      func(ctx context.Context, dir, query, pathPrefix string, limit int) ([]nativeSearchHit, error)
 	symbolInspect   func(ctx context.Context, dir, relPath, symbol string, includeCallers bool) (string, error)
 	impactInspect   func(ctx context.Context, dir, relPath, symbol string, depth, limit int) (string, error)
@@ -79,7 +80,7 @@ func newGatewayNativeAgent(
 	if len(skillCatalogFns) > 0 {
 		skillCatFn = skillCatalogFns[0]
 	}
-	return &gatewayNativeAgent{
+	native := &gatewayNativeAgent{
 		engine:        agent.NewDefaultEngine(stream),
 		codeSearch:    searchFn,
 		symbolInspect: inspectFn,
@@ -89,6 +90,10 @@ func newGatewayNativeAgent(
 		skillCatalog:  skillCatFn,
 		revBySess:     make(map[string]*agent.FileRevisionTracker),
 	}
+	if _, ok := any(&agent.TurnRequest{}).(nativeHostToolLimiter); !ok {
+		agent.WithDriverFactory(legacyHostDriverFactory{agent.NewDefaultDriverFactory(), &native.legacyScopes})(native.engine)
+	}
+	return native
 }
 
 func (g *gatewayNativeAgent) revisionTrackerForSession(sessionID string) *agent.FileRevisionTracker {
@@ -296,11 +301,6 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	}
 
 	sysPrompt := req.System
-	// The pinned SDK lists optional host tools even without a handler. Keep
-	// its built-in registry and safety rules intact; dispatch also fails closed.
-	if g.cloudTools == nil || !g.cloudTools() {
-		sysPrompt += "\nThe tools gateway (hoxi_tools) is unavailable. Do not load or invoke it, including as a media fallback. Use configured providers only."
-	}
 	if g.skillCatalog != nil &&
 		!strings.Contains(sysPrompt, "<available_skills>") &&
 		!strings.Contains(sysPrompt, "On-demand skills, listed by name only:") {
@@ -423,7 +423,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 			ExecutorEffort:     strings.TrimSpace(req.Orchestrator.ExecutorEffort),
 		}
 	}
-	return g.engine.RunTurn(ctx, agent.TurnRequest{
+	turn := agent.TurnRequest{
 		SessionID:          req.SessionID,
 		WorktreeDir:        req.WorktreeDir,
 		Mode:               req.Mode,
@@ -461,7 +461,8 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 		MCPConfig:           config,
 		HostInvoke:          g.hostInvoke,
 		Sink:                sink,
-	})
+	}
+	return g.runScopedTurn(ctx, &turn)
 }
 
 type nativeBgManagerAdapter struct {
