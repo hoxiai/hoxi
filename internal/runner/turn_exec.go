@@ -37,6 +37,18 @@ const subagentPollInterval = 3 * time.Second
 // exits before leftover holders are treated as orphans.
 var orphanDrainGrace = 2 * time.Second
 
+// Only the process owner's terminal events must wait for CLI teardown. Child
+// idle events release file leases that the still-running parent may need.
+func shouldDeferCLIEvent(parentID string, evt SSEEvent) bool {
+	terminal := evt.Type == "session.error" || evt.Type == "session.idle" ||
+		(evt.Type == "session.status" && isOpenCodeIdleStatus(evt.Properties["status"]))
+	if !terminal {
+		return false
+	}
+	sid := eventSessionID(evt)
+	return sid == "" || sid == parentID
+}
+
 func (s *Service) startTurnProcess(
 	rec SessionRecord,
 	binPath, mode, modelID, effort, promptText string,
@@ -327,7 +339,7 @@ func (s *Service) startTurnProcessWithMode(
 								}
 							}
 						}
-						if evt.Type == "session.error" || evt.Type == "session.idle" || (evt.Type == "session.status" && isOpenCodeIdleStatus(evt.Properties["status"])) {
+						if shouldDeferCLIEvent(rec.ID, evt) {
 							terminalEvts = append(terminalEvts, evt)
 						} else {
 							liveEvts = append(liveEvts, evt)
@@ -520,7 +532,7 @@ func (s *Service) startTurnProcessWithMode(
 			s.noteToolEvents(rec.ID, evts)
 			var liveEvts []SSEEvent
 			for _, evt := range evts {
-				if evt.Type == "session.error" || evt.Type == "session.idle" || (evt.Type == "session.status" && isOpenCodeIdleStatus(evt.Properties["status"])) {
+				if shouldDeferCLIEvent(rec.ID, evt) {
 					terminalEvts = append(terminalEvts, evt)
 				} else {
 					liveEvts = append(liveEvts, evt)
