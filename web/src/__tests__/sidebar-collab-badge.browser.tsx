@@ -7,15 +7,12 @@ import { AttentionNavView } from "../components/layout/CrossProjectNavView";
 import MultiProjectTreeItem from "../components/layout/MultiProjectItem";
 import SingleProjectNavView from "../components/layout/SingleProjectNavView";
 import type { ProjectNavEntry } from "../components/layout/left-nav-helpers";
-import type { IntakeTaskItem } from "../services/intake-api";
 import {
-  loadAllIntakeTasks,
-  pendingIntakeCountForProject,
-  resetIntakeState,
+  countPendingCollabForProject,
+  registerPendingCollabSource,
   setWorkspace,
 } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
-import { installIntakeFixture } from "./intake-fixture";
 
 const nextFrames = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -37,18 +34,18 @@ export async function runBrowserTest(): Promise<string[]> {
   const projB = makeProject("Beta", "/repo-collab-beta");
   const allProjects = [projA, projB];
 
-  let tasksPayload: IntakeTaskItem[] = [];
   const originalFetch = window.fetch;
-  window.fetch = async (input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.includes("/api/hoxi/intake/tasks")) {
-      return Response.json({ tasks: tasksPayload });
-    }
-    return Response.json([]);
-  };
-
-  const restore = installIntakeFixture();
-  resetIntakeState();
+  window.fetch = async () => Response.json([]);
+  const [alpha, setAlpha] = createSignal(0);
+  const [beta, setBeta] = createSignal(0);
+  const restore = registerPendingCollabSource("fixture", {
+    countForProject: (path) => path === projA.path ? alpha() : path === projB.path ? beta() : 0,
+    totalCount: () => alpha() + beta(),
+    projects: () => [
+      { directory: projA.path, projectName: "Alpha", count: alpha(), latestUpdatedAt: 1000 },
+      { directory: projB.path, projectName: "Beta", count: beta(), latestUpdatedAt: 2500 },
+    ],
+  });
   setWorkspace({
     rootDir: projA.path,
     activeSessionID: null,
@@ -73,11 +70,11 @@ export async function runBrowserTest(): Promise<string[]> {
   const dispose = render(
     () => {
       createEffect(() => {
-        void pendingIntakeCountForProject(projA.path);
+        void countPendingCollabForProject(projA.path);
         alphaTrackRuns++;
       });
       createEffect(() => {
-        void pendingIntakeCountForProject(projB.path);
+        void countPendingCollabForProject(projB.path);
         betaTrackRuns++;
       });
       return (
@@ -165,7 +162,6 @@ export async function runBrowserTest(): Promise<string[]> {
   );
 
   try {
-    await loadAllIntakeTasks();
     await nextFrames();
 
     // 1. Zero pending tasks => zero clutter across all views.
@@ -176,57 +172,8 @@ export async function runBrowserTest(): Promise<string[]> {
     assertEqual(host.querySelector("[data-attention-collab-section]"), null, "no attention collab section when empty");
 
     // 2. Tasks arrive in both active Alpha (1 reopened) and collapsed Beta (2 staged).
-    tasksPayload = [
-      {
-        id: "tsk_a_reopen",
-        linkId: "lnk_a",
-        submitterLabel: "QA-A",
-        directory: projA.path,
-        projectName: "Alpha",
-        title: "Alpha bug",
-        description: "desc",
-        status: "reopened",
-        createdAt: 1000,
-        updatedAt: 1000,
-      },
-      {
-        id: "tsk_b_1",
-        linkId: "lnk_b",
-        submitterLabel: "QA-B",
-        directory: projB.path,
-        projectName: "Beta",
-        title: "Beta bug 1",
-        description: "desc",
-        status: "staged",
-        createdAt: 2000,
-        updatedAt: 2000,
-      },
-      {
-        id: "tsk_b_2",
-        linkId: "lnk_b",
-        submitterLabel: "QA-B",
-        directory: projB.path,
-        projectName: "Beta",
-        title: "Beta bug 2",
-        description: "desc",
-        status: "staged",
-        createdAt: 2500,
-        updatedAt: 2500,
-      },
-      {
-        id: "tsk_b_done",
-        linkId: "lnk_b",
-        submitterLabel: "QA-B",
-        directory: projB.path,
-        projectName: "Beta",
-        title: "Already resolved",
-        description: "desc",
-        status: "resolved",
-        createdAt: 2600,
-        updatedAt: 2600,
-      },
-    ];
-    await loadAllIntakeTasks();
+    setAlpha(1);
+    setBeta(2);
     await nextFrames();
 
     const badgeA = host.querySelector<HTMLButtonElement>(`[data-project-collab-badge="${projA.path}"]`);
@@ -262,10 +209,7 @@ export async function runBrowserTest(): Promise<string[]> {
     // and without re-triggering Alpha's per-project reactive subscriber.
     const alphaRunsBefore = alphaTrackRuns;
     const betaRunsBefore = betaTrackRuns;
-    tasksPayload = tasksPayload.map((item) =>
-      item.directory === projB.path ? { ...item, status: "running" } : item,
-    );
-    await loadAllIntakeTasks();
+    setBeta(0);
     await nextFrames();
     assertEqual(host.querySelector(`[data-project-collab-badge="${projB.path}"]`), null);
     assertEqual(host.querySelector(`[data-project-collab-badge="${projA.path}"]`)?.textContent?.trim(), "1");
@@ -279,7 +223,6 @@ export async function runBrowserTest(): Promise<string[]> {
   } finally {
     dispose();
     host.remove();
-    resetIntakeState();
     restore();
     window.fetch = originalFetch;
   }

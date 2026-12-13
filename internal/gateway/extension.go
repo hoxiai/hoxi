@@ -450,13 +450,49 @@ func (g *Gateway) ResolvePublicPortalEndpoints() PublicPortalEndpoints {
 	if g == nil {
 		return PublicPortalEndpoints{}
 	}
-	return g.resolvePublicPortalEndpoints()
+	info := PublicPortalEndpoints{LocalBaseURL: g.LoopbackBaseURL()}
+	if g.pairing != nil {
+		primary, _ := g.pairing.LanEndpoints()
+		info.LANBaseURL = strings.TrimRight(strings.TrimSpace(primary), "/")
+	}
+	if extBase := g.extensionIntakeRelayBaseURL(); extBase != "" {
+		info.RelayBaseURL = extBase
+		return info
+	}
+	if g.cloudflared != nil {
+		host := strings.TrimSpace(g.cloudflared.Hostname())
+		lower := strings.ToLower(host)
+		switch {
+		case strings.HasPrefix(lower, "https://"):
+			host = host[len("https://"):]
+		case strings.HasPrefix(lower, "http://"):
+			host = host[len("http://"):]
+		}
+		if i := strings.IndexByte(host, '/'); i >= 0 {
+			host = host[:i]
+		}
+		host = strings.TrimSpace(strings.TrimRight(host, "/"))
+		if host != "" {
+			info.RelayBaseURL = "https://" + host
+		}
+	}
+	return info
 }
 
 // IsPublicPortalStaticAssetPath reports whether requestPath is a whitelisted
 // frontend bundle asset path safe to serve to isolated public portals.
 func IsPublicPortalStaticAssetPath(requestPath string) bool {
-	return isIntakeStaticAssetPath(requestPath)
+	if requestPath == "" || path.Clean(requestPath) != requestPath {
+		return false
+	}
+	if strings.HasPrefix(requestPath, "/assets/") {
+		return len(requestPath) > len("/assets/")
+	}
+	switch requestPath {
+	case "/favicon.ico", "/favicon.svg", "/logo.svg":
+		return true
+	}
+	return false
 }
 
 // ServePublicPortalShell serves either index.html (when isPagePath is true) or
@@ -481,7 +517,7 @@ func (g *Gateway) ServePublicPortalShell(w http.ResponseWriter, r *http.Request,
 		_, _ = io.Copy(w, data)
 		return
 	}
-	if !isIntakeStaticAssetPath(r.URL.Path) {
+	if !IsPublicPortalStaticAssetPath(r.URL.Path) {
 		http.NotFound(w, r)
 		return
 	}
@@ -637,6 +673,15 @@ func (g *Gateway) VerifyDesktopUIHeaderRequest(r *http.Request, requiredHeader, 
 		return errors.New(surfaceName + " requires a desktop UI context")
 	}
 	return nil
+}
+
+// IsVirtualTaskProvider distinguishes a host model selector from a real provider.
+func IsVirtualTaskProvider(provider string) bool { return isVirtualConvoyProvider(provider) }
+
+// DesktopManagementGuard applies the same local host and per-boot token
+// requirements to extension management routes as to built-in desktop routes.
+func (g *Gateway) DesktopManagementGuard(surfaceName string) func(*http.Request) error {
+	return g.verifyStrictDesktopTokenRequest(surfaceName)
 }
 
 // VerifyDesktopPassiveTokenRequest validates that a passive desktop read (such

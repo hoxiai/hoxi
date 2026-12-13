@@ -10,7 +10,6 @@ import {
   canvasPreview,
   countPendingCollabForProject,
   isSessionBusy,
-  loadIntakeTasks,
   loadSchedules,
   setWorkspace,
   unseenScheduleAlertsForWorkspace,
@@ -70,9 +69,7 @@ export default function InspectorPane() {
     const dir = badgeDirectory();
     if (dir === null || untrack(() => workspace.inspectorTab === "tasks" && !activeCustomTabID())) return;
     void loadSchedules().catch(() => {});
-    if (dir) {
-      void loadIntakeTasks(dir).catch(() => {});
-    }
+    if (dir && surfaceExtension.enabled) surfaceExtension.syncCollabTasks?.(dir);
   });
 
   createEffect(() => {

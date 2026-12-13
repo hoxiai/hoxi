@@ -27,15 +27,6 @@ export interface RemoteAccessTabSpec {
   render: () => JSX.Element;
 }
 
-export interface CollaborationLinkTabSpec {
-  id: string;
-  label: () => string;
-  subtitle: () => string;
-  badgeCount?: () => number;
-  onOpen?: (directory: string) => void;
-  render: (props: { directory: string; onClose: () => void }) => JSX.Element;
-}
-
 export interface CodeSidebarExtraViewSpec {
   id: string;
   label: () => string;
@@ -75,14 +66,13 @@ export interface SurfaceExtension {
   isExternalPortalActive?: () => boolean;
   renderExternalPortal?: () => JSX.Element;
   collaborationLinksButtonLabel?: () => string;
-  collaborationLinkTabs?: () => CollaborationLinkTabSpec[];
   renderCollaborationLinksModal?: (props: { open: () => boolean; directory: () => string; onClose: () => void }) => JSX.Element;
   renderExtraTasksSection?: (props: { directory: () => string; visible: () => boolean }) => JSX.Element;
   hasExtraTasks?: () => boolean;
-  /** Optional bootstrap/reconnect sync hook for extension-owned collaborative tasks. */
-  syncCollabTasks?: () => void;
+  /** Sync all sources on bootstrap/reconnect or refresh one inspector directory. */
+  syncCollabTasks?: (directory?: string) => void;
   /** Optional SSE update handler for extension-owned collaborative tasks. */
-  onCollabUpdatedEvent?: (directory?: string) => void;
+  onCollabUpdatedEvent?: (directory: string | undefined, type: "hoxi.intake.updated" | "hoxi.collab.updated") => void;
   hideGitControls?: boolean;
   hideCodeComposerControls?: boolean;
   preferFilePreview?: boolean;

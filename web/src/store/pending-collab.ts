@@ -1,15 +1,8 @@
 // web/src/store/pending-collab.ts
 // Store-layer aggregation for pending collaborative tasks across projects.
-// Combines core QA intake tasks with optional extension-registered collab
-// sources through a narrow data-only interface so layout and inspector views
-// only subscribe to aggregated store results.
+// Layout and inspector views subscribe only to aggregate results from
+// registered sources. A standalone host has no implicit sources.
 import { createSignal } from "solid-js";
-import {
-  pendingIntakeCountForProject,
-  pendingIntakeProjects,
-  pendingIntakeTotalCount,
-  type PendingIntakeProjectSummary,
-} from "./intake";
 import { stripWorktreePath } from "./workspace-folders";
 
 export interface PendingCollabProjectInput {
@@ -18,6 +11,8 @@ export interface PendingCollabProjectInput {
   count: number;
   latestUpdatedAt?: number;
 }
+
+export type PendingCollabProjectSummary = Required<PendingCollabProjectInput>;
 
 export interface PendingCollabSource {
   countForProject: (
@@ -58,13 +53,13 @@ export function registerPendingCollabSource(
 
 /**
  * Fine-grained pending collaborative task count for one project (or multi-folder
- * workspace), combining core QA intake tasks with registered extension sources.
+ * workspace), combining registered extension sources.
  */
 export function countPendingCollabForProject(
   projectPath?: string | null,
   extraFolders?: ReadonlyArray<{ path: string } | string>,
 ): number {
-  let total = pendingIntakeCountForProject(projectPath, extraFolders);
+  let total = 0;
   const sources = extraCollabSources();
   if (sources.length === 0) return total;
   const pathArg = projectPath || "";
@@ -76,7 +71,7 @@ export function countPendingCollabForProject(
 
 /** Total pending collaborative tasks across all projects. */
 export function countPendingCollabTotal(): number {
-  let total = pendingIntakeTotalCount();
+  let total = 0;
   const sources = extraCollabSources();
   if (sources.length === 0) return total;
   for (const entry of sources) {
@@ -86,25 +81,9 @@ export function countPendingCollabTotal(): number {
 }
 
 /** Cross-project list of directories that currently have pending collaborative tasks. */
-export function collectPendingCollabProjects(): PendingIntakeProjectSummary[] {
-  const base = pendingIntakeProjects();
-  const sources = extraCollabSources();
-  if (sources.length === 0) return base;
-
-  const extras: PendingCollabProjectInput[] = [];
-  for (const entry of sources) {
-    const list = entry.source.projects();
-    if (list && list.length > 0) extras.push(...list);
-  }
-  if (extras.length === 0) return base;
-
-  const merged = new Map<string, PendingIntakeProjectSummary>();
-  for (const item of base) {
-    const dir = stripWorktreePath(item.directory);
-    if (!dir || item.count <= 0) continue;
-    merged.set(dir, { ...item, directory: dir });
-  }
-  for (const item of extras) {
+export function collectPendingCollabProjects(): PendingCollabProjectSummary[] {
+  const merged = new Map<string, PendingCollabProjectSummary>();
+  for (const item of extraCollabSources().flatMap(({ source }) => source.projects())) {
     if (!item || item.count <= 0) continue;
     const dir = stripWorktreePath(item.directory);
     if (!dir) continue;

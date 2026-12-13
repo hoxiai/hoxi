@@ -78,10 +78,8 @@ import {
   upsertMessagePart,
   waitForSurfaceOnboarding,
   workspace,
-  handleIntakeUpdatedEvent,
   handleOrchestrationUpdatedEvent,
   handleScheduleUpdatedEvent,
-  loadAllIntakeTasks,
   loadSchedules,
   accountBenefits,
 } from "./store/workspace";
@@ -101,7 +99,7 @@ export default function App() {
     );
   }
   // An old link or a development SPA fallback must not enter desktop bootstrap.
-  if (isTesterPortalMode() || /^\/qa(?:\/|$)/.test(window.location.pathname)) {
+  if (isTesterPortalMode()) {
     return <main>{t("tasks.portalInvalidTitle")}</main>;
   }
   return (
@@ -239,7 +237,6 @@ function DesktopApp() {
         void loadAgents();
         void loadGitAttribution();
         void loadSchedules().catch(() => {});
-        void loadAllIntakeTasks().catch(() => {});
         if (surfaceExtension.enabled) {
           surfaceExtension.syncCollabTasks?.();
         }
@@ -292,7 +289,6 @@ function DesktopApp() {
               syncSessionStatuses(), syncPendingPermissions(), syncPendingQuestions(), resyncResidentTranscripts(),
               refreshActiveConvoyPlans(),
               loadSchedules(),
-              loadAllIntakeTasks(),
               surfaceExtension.enabled ? Promise.resolve(surfaceExtension.syncCollabTasks?.()) : Promise.resolve(),
               workspace.rootDir
                 ? bootstrapProjectSessions(workspace.rootDir, false, workspace.activeProjectID)
@@ -469,11 +465,9 @@ function DesktopApp() {
               handleScheduleUpdatedEvent(evt.properties.scheduleID);
               break;
             case "hoxi.intake.updated":
-              handleIntakeUpdatedEvent(evt.properties.directory);
-              break;
             case "hoxi.collab.updated":
               if (surfaceExtension.enabled) {
-                surfaceExtension.onCollabUpdatedEvent?.(evt.properties.directory);
+                surfaceExtension.onCollabUpdatedEvent?.(evt.properties.directory, evt.type);
               }
               break;
             case "hoxi.orchestration.updated":

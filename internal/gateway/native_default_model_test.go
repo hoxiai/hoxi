@@ -10,9 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/hoxiai/hoxi/internal/intake"
 	"github.com/hoxiai/hoxi/internal/runner"
 )
 
@@ -75,7 +73,7 @@ func TestGatewayNativeDefaultAutoModelEndToEnd(t *testing.T) {
 	gw := New(0, "test-pass", project, nil, nil)
 	t.Cleanup(gw.CloseBrowser)
 
-	// 1. Direct native session with empty ProviderID/ModelID (same path used by PM collab default host model).
+	// Direct native session with empty ProviderID/ModelID.
 	info, status, err := gw.runner.CreateConversation(context.Background(), runner.CreateSessionRequest{
 		Title:       "PM · 素材预览修复",
 		Directory:   project,
@@ -104,53 +102,10 @@ func TestGatewayNativeDefaultAutoModelEndToEnd(t *testing.T) {
 		t.Fatalf("expected session materialized to mock-gw/gpt-default, got ok=%v %q/%q", ok, rec.ProviderID, rec.ModelID)
 	}
 
-	// 2. Intake ApproveAndRun with empty Provider/Model (and hoxi-auto) succeeds through the real native engine.
-	bridge := &gatewayIntakeSessions{runner: gw.runner}
-	svc := intake.NewService(filepath.Join(t.TempDir(), "intake.json"), nil, bridge, nil)
-	t.Cleanup(svc.Close)
-	pub, err := svc.CreateLink(intake.CreateLinkInput{Directory: project, Label: "QA"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	link, err := svc.AuthorizePortalToken(pub.PortalPath[len("/qa/"):])
-	if err != nil {
-		t.Fatal(err)
-	}
-	portalTask, err := svc.SubmitPortalTask(link, intake.SubmitTaskInput{
-		Title:       "图片预览裂图",
-		Description: "上传后缩略图裂图",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ApproveAndRun(context.Background(), intake.ApproveTaskInput{
-		TaskID:   portalTask.ID,
-		Provider: "hoxi-auto",
-	}); err != nil {
-		t.Fatalf("ApproveAndRun: %v", err)
-	}
-
-	deadline := time.Now().Add(10 * time.Second)
-	var finalTask intake.TaskItem
-	for time.Now().Before(deadline) {
-		for _, item := range svc.ListDesktopTasks(project) {
-			if item.ID == portalTask.ID {
-				finalTask = item
-			}
-		}
-		if finalTask.Status != "" && finalTask.Status != intake.StatusRunning {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if finalTask.Status != intake.StatusSucceeded || finalTask.Error != "" {
-		t.Fatalf("intake task status=%q err=%q, want succeeded with empty error", finalTask.Status, finalTask.Error)
-	}
-
 	reqMu.Lock()
 	defer reqMu.Unlock()
-	if len(gotModels) < 2 {
-		t.Fatalf("expected at least 2 upstream LLM calls, got %d (%v)", len(gotModels), gotModels)
+	if len(gotModels) == 0 {
+		t.Fatal("expected a native model request")
 	}
 	for i, m := range gotModels {
 		if m != "gpt-default" {

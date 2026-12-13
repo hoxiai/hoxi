@@ -1,5 +1,4 @@
 import type { ConvoyPlan } from "../services/orchestration-api";
-import { loadIntakeTasks, resetIntakeState, startIntakeTasksPolling } from "../store/intake";
 import { evictCachedConvoyPlan } from "../store/orchestration";
 import { loadSchedules, startSchedulesPolling } from "../store/schedules";
 import {
@@ -7,7 +6,6 @@ import {
   taskOverviewFailed, taskOverviewLoading, taskOverviewPlans,
 } from "../store/task-overview";
 import { assertEqual, describe, it } from "./test-harness";
-import { installIntakeFixture } from "./intake-fixture";
 
 const active: ConvoyPlan = {
   id: "plan_slow_poll", title: "Convoy", directory: "/repo", concurrency: 2,
@@ -110,40 +108,7 @@ describe("task overview polling", () => {
     }
   });
 
-  it("releases the QA poll on detach and ignores a queued tick after reattachment", () => {
-    const originals = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
-    let tick = () => {};
-    let clears = 0;
-    let calls = 0;
-    Object.assign(globalThis, {
-      setInterval: (callback: () => void) => { tick = callback; return 1; },
-      clearInterval: () => { clears++; },
-    });
-    const restore = installIntakeFixture();
-    const stop = startIntakeTasksPolling("/old");
-    try {
-      restore();
-      assertEqual(clears, 1);
-      const detach = installIntakeFixture({ listTasks: async () => { calls++; return []; } });
-      try {
-        const queued = tick;
-        startIntakeTasksPolling("/new");
-        stop();
-        queued();
-        assertEqual(calls, 0);
-        tick();
-        assertEqual(calls, 1);
-      } finally { detach(); }
-      assertEqual(clears, 2);
-    } finally {
-      stop();
-      restore();
-      Object.assign(globalThis, originals);
-    }
-  });
-
-  it("skips scheduled and intake task polls during their initial reads", async () => {
-    const restore = installIntakeFixture();
+  it("skips scheduled task polls during their initial reads", async () => {
     const originals = { setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval, fetch: globalThis.fetch };
     const ticks: Array<() => void> = [];
     let requests = 0;
@@ -152,26 +117,22 @@ describe("task overview polling", () => {
     Object.assign(globalThis, {
       setInterval: (callback: () => void) => ticks.push(callback),
       clearInterval: () => {},
-      fetch: async (url: string) => {
+      fetch: async () => {
         requests++;
         await pending;
-        return Response.json(url.includes("/intake/tasks") ? { tasks: [] } : []);
+        return Response.json([]);
       },
     });
     const stopSchedules = startSchedulesPolling();
-    const stopIntake = startIntakeTasksPolling("/repo");
-    const initial = Promise.all([loadSchedules(), loadIntakeTasks("/repo")]);
+    const initial = loadSchedules();
     try {
       for (const tick of ticks) tick();
-      assertEqual(requests, 2);
+      assertEqual(requests, 1);
     } finally {
       finish();
       stopSchedules();
-      stopIntake();
       Object.assign(globalThis, originals);
       await initial;
-      resetIntakeState();
-      restore();
     }
   });
 });

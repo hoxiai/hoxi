@@ -117,8 +117,7 @@ export * from "./wallpaper-optics";
 export * from "./wallpaper";
 export * from "./companion";
 export * from "./host-profiles";
-export * from "./intake";
-export * from "./intake-portal";
+export * from "./portal-mode";
 export * from "./pending-collab";
 export * from "./schedules";
 export type {
@@ -135,18 +134,6 @@ export type {
   ScheduleTriggerSpec,
   ScheduleUpsertPayload,
 } from "../services/schedules-api";
-export type {
-  IntakeAttachmentRef,
-  IntakeLinkItem,
-  IntakeTaskComment,
-  IntakeTaskItem,
-  IntakeTaskStatus,
-  SanitizedExecutionStep,
-  SanitizedExecutionTimeline,
-  SanitizedExecutionTurn,
-  SanitizedFileChange,
-  SanitizedTodoItem,
-} from "../services/intake-api";
 export type {
   DataProfileItem,
   DataProfileKind,

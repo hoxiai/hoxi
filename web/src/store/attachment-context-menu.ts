@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import { hoxiAPI } from "../services/api";
 import { writeDesktopClipboard } from "../services/desktop-events";
 import { getGatewayToken, getLoopbackHTTPBase, isWailsDesktopWebView } from "../services/http";
-import { isAnyPortalMode } from "./intake-portal";
+import { isAnyPortalMode } from "./portal-mode";
 import { saveBlobWithFeedback } from "./file-save";
 import {
   openAttachmentInInspector,

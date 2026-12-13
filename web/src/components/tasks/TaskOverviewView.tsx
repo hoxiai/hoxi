@@ -6,6 +6,7 @@ import {
   createSignal,
   For,
   Match,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -37,20 +38,15 @@ import {
   canDismissTaskOverviewNode,
   collectAncestorSessionIDs,
   dismissTaskOverviewNode,
-  intakeLinksModalOpen,
   isTaskNodeExpanded,
-  loadIntakeTasks,
   loadSchedules,
   loadTaskOverviewPlans,
   openScheduleModal,
-  resetScopedIntakeTasks,
   resetTaskOverviewPlans,
   resolveRootSessionID,
   restoreTaskOverviewNode,
   schedulesForWorkspace,
   selectSession,
-  setIntakeLinksModalOpen,
-  startIntakeTasksPolling,
   startSchedulesPolling,
   startTaskOverviewPolling,
   taskOverviewFailed,
@@ -374,6 +370,8 @@ function TaskNodeRow(props: { node: TaskOverviewNode; depth: number; onRemove: (
 
 export default function TaskOverviewView() {
   const directory = createMemo(() => activeDirectory() ?? "");
+  const [linksOpen, setLinksOpen] = createSignal(false);
+  createEffect(on(directory, () => setLinksOpen(false), { defer: true }));
   const rootSessionID = createMemo(() => {
     const id = workspace.activeSessionID;
     return id ? resolveRootSessionID(id) || id : null;
@@ -395,18 +393,11 @@ export default function TaskOverviewView() {
   );
   const visible = () => workspace.inspectorOpen && workspace.inspectorTab === "tasks";
 
-  // Global schedules and directory intake remain valid across sibling switches.
+  // Global schedules remain valid across sibling switches.
   createEffect(() => {
     if (!visible()) return;
     void loadSchedules().catch(() => {});
     onCleanup(startSchedulesPolling());
-  });
-
-  createEffect(() => {
-    if (!visible()) return;
-    const dir = directory();
-    if (dir) void loadIntakeTasks(dir).catch(() => {});
-    else resetScopedIntakeTasks();
   });
 
   createEffect(() => {
@@ -419,15 +410,6 @@ export default function TaskOverviewView() {
     }
     void loadTaskOverviewPlans(dir, sessionIDs);
     onCleanup(startTaskOverviewPolling(dir, sessionIDs));
-  });
-
-  // SSE (`hoxi.intake.updated`) pushes mutations instantaneously; fall back to
-  // interval polling only while the Tasks tab is visible and SSE is disconnected.
-  createEffect(() => {
-    if (!visible() || workspace.connected) return;
-    const dir = directory();
-    if (!dir) return;
-    onCleanup(startIntakeTasksPolling(dir));
   });
 
   // Reconcile groups and nodes by stable ID so plan polling and stream flushes
@@ -475,18 +457,15 @@ export default function TaskOverviewView() {
             <CalendarClock size={11} class="text-[var(--accent-primary)]" />
             <span>{t("schedules.manageBtn")}</span>
           </button>
-          <Show when={directory() && surfaceExtension.enabled && surfaceExtension.renderCollaborationLinksModal}>
+          <Show when={directory() && surfaceExtension.enabled && surfaceExtension.renderCollaborationLinksModal && surfaceExtension.collaborationLinksButtonLabel}>
             <button
               type="button"
-              onClick={() => setIntakeLinksModalOpen(true)}
+              data-collaboration-links
+              onClick={() => setLinksOpen(true)}
               class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               <Link2 size={11} class="text-[var(--accent-primary)]" />
-              <span>
-                {surfaceExtension.enabled && surfaceExtension.collaborationLinksButtonLabel
-                  ? surfaceExtension.collaborationLinksButtonLabel()
-                  : t("tasks.intakeLinksBtn")}
-              </span>
+              <span>{surfaceExtension.collaborationLinksButtonLabel?.()}</span>
             </button>
           </Show>
         </div>
@@ -561,9 +540,9 @@ export default function TaskOverviewView() {
       </div>
 
       {surfaceExtension.enabled && surfaceExtension.renderCollaborationLinksModal?.({
-        open: intakeLinksModalOpen,
+        open: linksOpen,
         directory,
-        onClose: () => setIntakeLinksModalOpen(false),
+        onClose: () => setLinksOpen(false),
       })}
     </div>
   );

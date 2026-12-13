@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import { hoxiAPI } from "../services/api";
 import { errorMessageOf, isWailsDesktopWebView } from "../services/http";
 import { openExternalFile } from "./inspector";
-import { isAnyPortalMode } from "./intake-portal";
+import { isAnyPortalMode } from "./portal-mode";
 
 export type FileSaveResult =
   | { status: "saved"; mode: "native"; path: string; directory: string }

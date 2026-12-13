@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import { errorMessageOf, httpErrorStatus } from "../services/http";
 import type { ConvoyPlan, ConvoyPlanRequest } from "../services/orchestration-api";
 import { extractVisibleAssistantText } from "./assistant-text";
-import { isAnyPortalMode } from "./intake-portal";
+import { isAnyPortalMode } from "./portal-mode";
 import { parseMarkdownBlocks, parseNestedBlockquote } from "./markdown-blocks";
 import type { BlockToken } from "./markdown-types";
 import {

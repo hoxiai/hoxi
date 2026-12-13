@@ -25,10 +25,15 @@ export async function runBrowserTest(): Promise<string[]> {
   const originalStorage = localStorage.getItem(storageKey);
   const requests: string[] = [];
   const listRequests: string[] = [];
+  const linkRequests: string[] = [];
   window.fetch = async (input, init) => {
     requests.push(init?.method ?? "GET");
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const path = url.split("?")[0];
+    if (path === "/api/hoxi/intake/links" || path === "/api/hoxi/collab/links") {
+      linkRequests.push(url);
+      return Response.json({ links: [] });
+    }
     if (path === "/api/hoxi/schedules" || path === "/api/hoxi/intake/tasks" || path === "/api/hoxi/orchestration/plans") {
       listRequests.push(url);
     }
@@ -150,7 +155,7 @@ export async function runBrowserTest(): Promise<string[]> {
     assertEqual(listRequests.length, expectedLists, `unexpected initial requests: ${listRequests.join(", ")}`);
     assertEqual(new Set(listRequests).size, expectedLists);
     assertEqual(listRequests.some((url) => url.includes("/intake/")), surfaceExtension.enabled);
-    assertEqual(Boolean(button(host, surfaceExtension.collaborationLinksButtonLabel?.() ?? t("tasks.intakeLinksBtn"))), surfaceExtension.enabled);
+    assertEqual(Boolean(host.querySelector("[data-collaboration-links]")), surfaceExtension.enabled);
     // Clicking a running subtask row expands its inline execution process instead of switching activeSessionID.
     assertEqual(host.querySelector(`[data-task-execution-panel="${busy}"]`), null, "subtask execution starts collapsed");
     button(host, "Running child")!.click();
@@ -241,6 +246,18 @@ export async function runBrowserTest(): Promise<string[]> {
     assertTrue(host.textContent?.includes("Settled live plan") ?? false, "new plan failed to settle");
     assertEqual(host.querySelectorAll('[data-task-node="convoy:plan_live"]').length, 1);
 
+    assertEqual(linkRequests.length, 0);
+    if (surfaceExtension.enabled) {
+      host.querySelector<HTMLButtonElement>("[data-collaboration-links]")!.click();
+      for (let i = 0; i < 120 && !host.textContent?.includes("(/qa)"); i++) await flushAsync();
+      const qaTab = Array.from(host.querySelectorAll("button")).find((el) => el.textContent?.includes("(/qa)"));
+      assertTrue(Boolean(qaTab), "missing translated QA tab in extension dialog");
+      qaTab!.click();
+      await flushAsync();
+      assertTrue(linkRequests.some((url) => url === "/api/hoxi/intake/links?directory=%2Ftask-overview-test"));
+      assertTrue(!host.textContent?.includes("tasks.intake"), "raw translation key in extension dialog");
+    }
+
     listRequests.length = 0;
     const other = "ses_other_project";
     setWorkspace({
@@ -249,12 +266,14 @@ export async function runBrowserTest(): Promise<string[]> {
     });
     await flushAsync();
     assertEqual(host.querySelector('[data-task-node="convoy:plan_live"]'), null, "previous project's plan leaked");
+    assertEqual(host.textContent?.includes("(/qa)"), false, "previous project's links dialog leaked");
     assertEqual(listRequests.length, expectedLists - 1, "switching directories should reload only directory-scoped lists");
     assertEqual(listRequests.some((url) => url.includes("/intake/tasks?directory=%2Fother")), surfaceExtension.enabled);
     assertTrue(listRequests.some((url) => url.includes("/orchestration/plans?directory=%2Fother")));
     assertTrue(listRequests.some((url) => url.includes(`/orchestration/plans?session=${other}`)));
     return [
       "The inspector loads each task list once and refreshes only the changed scope",
+      surfaceExtension.enabled ? "The QA links dialog loads localized controls and closes across projects" : "No links UI or link request without an extension",
       "Subtask execution, session switching, dismissal, undo and submission times verified",
       "An initially empty plan list picks up new and completed plans without reopening the Tasks tab",
     ];

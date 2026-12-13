@@ -100,7 +100,7 @@ import "../src/__tests__/context-watermark.test";
 import "../src/__tests__/request-ledger.test";
 import "../src/__tests__/request-recovery.test";
 import "../src/__tests__/plan-consent.test";
-import "../src/__tests__/intake.test";
+import "../src/__tests__/portal-mode.test";
 import "../src/__tests__/fast-mode.test";
 import "../src/__tests__/media-loopback.test";
 import "../src/__tests__/desktop-window.test";
@@ -148,9 +148,9 @@ import "../src/__tests__/session-consistency.test";
 }
 
 console.log("[test] Running Hoxi frontend unit tests...");
-runAllTests().then((failed) => {
-  // Exit explicitly: store modules under test leave long timers (debounce/TTL)
-  // armed, which would otherwise keep Node alive for seconds after the last
-  // test. Flush stdout first so piped output is not truncated.
-  process.stdout.write("", () => process.exit(failed > 0 ? 1 : 0));
-});
+// Keep the entry import pending so Node fails on an unsettled test promise
+// rather than exiting successfully when the last active handle disappears.
+const failed = await runAllTests();
+// Store debounce/TTL timers can outlive the suite. Flush before exiting.
+await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+process.exit(failed > 0 ? 1 : 0);

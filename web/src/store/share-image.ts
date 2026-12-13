@@ -6,7 +6,7 @@ import { hoxiAPI } from "../services/api";
 import { errorMessageOf, isWailsDesktopWebView } from "../services/http";
 import type { SessionInfo } from "../services/sse-types";
 import { openExternalFile } from "./inspector";
-import { isAnyPortalMode } from "./intake-portal";
+import { isAnyPortalMode } from "./portal-mode";
 
 export type ShareImageThemeOption = "light" | "dark" | "system";
 export type ShareImageWidthOption = "standard" | "wide";
