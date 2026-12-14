@@ -11,10 +11,13 @@ import {
   isGoPanelDataProfile,
   loadDataProfiles,
   loadSSHConfigHosts,
+  loadSSHForwards,
   parseDatabaseDSN,
   parseDataProfileTargetHint,
   removeDataProfile,
   runDataProfileTest,
+  sshForwards,
+  stopSSHForward,
   upsertDataProfile,
 } from "../store/host-profiles";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
@@ -398,6 +401,57 @@ describe("data profiles wire alignment and form builders", () => {
       hostProfilesAPI.listDataProfiles = async () => [];
       await loadDataProfiles();
       hostProfilesAPI.listDataProfiles = origAPI;
+    }
+  });
+
+  it("wires SSH environment tier and loopback port forwards list/stop", async () => {
+    const prodPayload = buildDataProfilePayload({
+      id: "prod-web",
+      kind: "ssh",
+      host: "deploy@prod.example.com:2222",
+      readOnly: true,
+      tier: "production",
+    });
+    assertEqual(prodPayload.tier, "production");
+    assertEqual(prodPayload.host, "prod.example.com");
+    assertEqual(prodPayload.port, 2222);
+
+    const origFetch = globalThis.fetch;
+    const active = [
+      {
+        id: "fwd_abc1",
+        profileID: "prod-web",
+        remoteHost: "127.0.0.1",
+        remotePort: 3000,
+        localHost: "127.0.0.1",
+        localPort: 41234,
+        previewUrl: "http://127.0.0.1:41234",
+        createdAt: 1000,
+        expiresAt: 2000,
+      },
+    ];
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url === "/api/hoxi/dataprofiles/forwards" && method === "GET") {
+          return makeJSONResponse({ forwards: active });
+        }
+        if (url === "/api/hoxi/dataprofiles/forwards/fwd_abc1" && method === "DELETE") {
+          return makeJSONResponse({ stopped: true, forwards: [] });
+        }
+        return makeJSONResponse({ error: "unexpected" }, 404);
+      }) as typeof fetch;
+
+      const list = await loadSSHForwards();
+      assertEqual(list.length, 1);
+      assertEqual(sshForwards()[0].id, "fwd_abc1");
+
+      const afterStop = await stopSSHForward("fwd_abc1");
+      assertEqual(afterStop.length, 0);
+      assertEqual(sshForwards().length, 0);
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

@@ -9,6 +9,7 @@ import {
   canRevertSession,
   isUserAbortError,
   openShareImageModal,
+  openTurnUndoPreview,
   resumePausedSession,
   retryLastUserPrompt,
   revertToHere,
@@ -341,6 +342,11 @@ export function AssistantTurnFooter(props: {
           <div class="mt-4 space-y-2 select-none">
             <ChangedFilesSummary
               files={summary().changedFiles}
+              onSurgicalUndo={
+                !props.isSessionBusy
+                  ? () => void openTurnUndoPreview(props.info.sessionID, props.info.id)
+                  : undefined
+              }
               onUndo={
                 canRevertSession(props.info.sessionID)
                   ? () => void revertToHere(props.info.sessionID, summary().revertMessageID)

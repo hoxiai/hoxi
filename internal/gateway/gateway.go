@@ -205,6 +205,9 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if mgr := g.getLSPManager(); mgr != nil {
 			mgr.ForgetSessionWorktree(sessionID)
 		}
+		if g.dataProfileMgr != nil {
+			g.dataProfileMgr.StopForwardsBySession(sessionID)
+		}
 	})
 	if g.codeIndex != nil {
 		g.codeIndex.SetEmbedder(providers)
@@ -240,12 +243,14 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	runnerSvc.SetVideoClient(providers)
 	runnerSvc.SetAudioClient(providers)
 	runnerSvc.SetStreamClient(providers)
+	runnerSvc.SetLLM(providers)
 	searchHook, inspectHook, impactHook := buildNativeCodeIndexHooks(g.codeIndex)
 	nativeEngine := newGatewayNativeAgent(providers, searchHook, inspectHook, impactHook, providers.LoadHoxiConfigDoc, g.invokeNativeHostTool, g.buildNativeSkillCatalogPrompt)
 	nativeEngine.cloudTools = g.cloudToolsAvailable
 	nativeEngine.repoMap = buildNativeRepoMapHook(g.codeIndex)
 	nativeEngine.codeIndexDirty = g.codeIndex.MarkDirty
 	nativeEngine.onFilesEdited = g.notifyNativeLSPFilesEdited
+	nativeEngine.onMCPToolsListed = g.observeNativeMCPTools
 	nativeEngine.lspEnabled = func() bool { return g.getLSPManager() != nil }
 	nativeEngine.directoryConfig = providers.LoadNativeConfigDoc
 	nativeEngine.sessionMCP = g.extensionSessionMCPServers

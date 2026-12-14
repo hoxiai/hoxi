@@ -121,7 +121,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		if lowerTool == "hoxi_remote" || lowerTool == "hoxi_data" {
 			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
 			if !req.ForceAsk {
-				if act == "list" || act == "test" {
+				if act == "list" || act == "test" || act == "ssh_list_forwards" {
 					return nil
 				}
 				mode := s.ApprovalPolicy().Mode
@@ -140,10 +140,15 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 						if s.isSafeReadOnlySSHProfileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "command")) {
 							return nil
 						}
+					case "ssh_read_file":
+						if s.isSafeReadOnlySSHFileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "path")) {
+							return nil
+						}
 					}
 				}
 			}
-			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
+			forceAsk := req.ForceAsk || (lowerTool == "hoxi_data" && s.isProductionSSHProfile(foldedStringArg(args, "profile")))
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, forceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
@@ -170,6 +175,11 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			return nil
 		}
 		if lowerTool == "webfetch" || lowerTool == "websearch" || lowerTool == "mcp_call_tool" {
+			if lowerTool == "mcp_call_tool" {
+				if blocked, reason := s.checkMCPGuard(foldedStringArg(args, "server"), foldedStringArg(args, "tool")); blocked {
+					return fmt.Errorf("%s", reason)
+				}
+			}
 			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
@@ -418,7 +428,7 @@ func (s *Service) gateNativeToolCall(
 		s.recordRunnerApprovalAudit(cred, permReq, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		return true, ""
 	}
-	annotateGrantClasses(permReq, baseRoot)
+	s.annotateSessionGrantClasses(permReq, baseRoot)
 	s.annotateWorkspaceWriteGrantClasses(rec, permReq)
 	answer := s.awaitReply(r, cred, id, permReq)
 	switch answer.Reply {

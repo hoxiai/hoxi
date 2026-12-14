@@ -123,7 +123,7 @@ func (g *Gateway) routeConversation(w http.ResponseWriter, r *http.Request) bool
 	}
 	// Runtime switches, tool-stop/recall-steer actions, extension-bound sessions, skill-selected prompts, and image-model prompts always go to the runner.
 	owned := g.runner.OwnsSession(id)
-	if g.openCode.Available() && action != "runtime" && action != "stop-tool" && action != "recall-steer" && !owned {
+	if g.openCode.Available() && action != "runtime" && action != "stop-tool" && action != "recall-steer" && action != "history" && action != "side-chat" && action != "turn-undo-preview" && action != "turn-undo" && !owned {
 		hasExtCtx := g.hasExtensionSessionContext(id)
 		needsRunner := (action == "prompt" || action == "prompt_async") && (hasExtCtx || requestNeedsRunner(r, g.runner.IsDedicatedMediaModel))
 		if !needsRunner {

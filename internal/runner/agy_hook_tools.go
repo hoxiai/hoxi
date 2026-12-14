@@ -506,7 +506,7 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 		s.recordRunnerApprovalAudit(cred, req, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		return true, ""
 	}
-	annotateGrantClasses(req, worktree)
+	s.annotateSessionGrantClasses(req, worktree)
 	answer := s.awaitReply(r, cred, id, req)
 	switch answer.Reply {
 	case "always":

@@ -207,7 +207,7 @@ func hasDestructiveGitCleanOrRestore(blob string) bool {
 }
 
 func matchesDestructive(blob string) bool {
-	return destructiveRe.MatchString(blob) || destructiveGitRe.MatchString(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob) || hasProtectedHoxiShellWrite(blob) || hasUnsafeClaudeSkillShellAccess(blob) || hasMutatingHoxiScheduleCommand(blob)
+	return destructiveRe.MatchString(blob) || destructiveGitRe.MatchString(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob) || hasProtectedHoxiShellWrite(blob) || hasUnsafeClaudeSkillShellAccess(blob) || hasMutatingHoxiScheduleCommand(blob) || hasExecFlagOrEnvRisk(blob)
 }
 
 // decideCommandPermission mirrors decidePermission({permission:"bash", patterns:[command]}).

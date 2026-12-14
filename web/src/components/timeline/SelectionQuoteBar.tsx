@@ -4,9 +4,9 @@
 // selection directly as a hoxi-context v1 quote chip in the Composer.
 import { createEffect, createSignal, onCleanup, Show, type Accessor } from "solid-js";
 import { Portal } from "solid-js/web";
-import { Check, Copy, Quote } from "lucide-solid";
+import { Check, Copy, MessagesSquare, Quote } from "lucide-solid";
 import { t } from "../../i18n";
-import { isTesterPortalMode } from "../../store/workspace";
+import { isTesterPortalMode, openSideChat, workspace } from "../../store/workspace";
 import type { ContextEnvelope } from "../../store/context-protocol";
 
 interface SelectionState {
@@ -167,6 +167,20 @@ export default function SelectionQuoteBar(props: {
     setSelection(null);
   };
 
+  const handleAskSideChat = (ev: MouseEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const cur = selection();
+    if (!cur) return;
+    openSideChat(cur.text);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      /* ignore */
+    }
+    setSelection(null);
+  };
+
   const handleCopy = async (ev: MouseEvent) => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -209,6 +223,18 @@ export default function SelectionQuoteBar(props: {
                 <Quote size={12} />
                 <span>{t("timeline.quoteSelectionBtn")}</span>
               </button>
+              <Show when={Boolean(workspace.activeSessionID)}>
+                <span class="h-3.5 w-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  onMouseDown={(ev) => ev.preventDefault()}
+                  onClick={handleAskSideChat}
+                  class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <MessagesSquare size={12} />
+                  <span>{t("timeline.sideChatAskSelectionBtn")}</span>
+                </button>
+              </Show>
               <span class="h-3.5 w-px bg-[var(--border-subtle)]" />
             </Show>
             <button

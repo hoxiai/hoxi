@@ -181,121 +181,6 @@ const (
 	maxHandoffContextBytes = 16000
 )
 
-func summarizeHandoffToolPart(p MessagePart) string {
-	if p.State == nil {
-		return ""
-	}
-	tool := firstNonEmptyStr(p.Tool, "tool")
-	status := firstNonEmptyStr(p.State.Status, "completed")
-	fileTarget := firstString(
-		p.State.Input["filePath"], p.State.Input["file_path"],
-		p.State.Input["Path"], p.State.Input["path"],
-		p.State.Input["file"], p.State.Input["TargetFile"],
-		p.State.Input["target_file"], p.State.Input["AbsolutePath"],
-	)
-	if isAgyBrainPath(fileTarget) {
-		return ""
-	}
-	target := firstNonEmptyStr(fileTarget, firstString(
-		p.State.Input["symbol"], p.State.Input["Symbol"],
-		p.State.Input["command"], p.State.Input["CommandLine"],
-		p.State.Input["pattern"], p.State.Input["query"],
-		p.State.Title,
-	))
-	summary := fmt.Sprintf("Tool %s [%s]", tool, status)
-	if target != "" {
-		summary += ": " + singleLineExcerpt(target, 160)
-		if qual := extractToolLocationQualifier(p.State.Input); qual != "" && !strings.Contains(target, qual) {
-			summary += " " + qual
-		}
-	}
-	if status == "error" || strings.TrimSpace(p.State.Error) != "" {
-		errTxt := firstNonEmptyStr(p.State.Error, p.State.Output)
-		if strings.TrimSpace(errTxt) != "" {
-			summary += " — error: " + redactMemorySecrets(singleLineExcerpt(errTxt, 240))
-		}
-		return summary
-	}
-	lowerTool := strings.ToLower(strings.TrimSpace(tool))
-	if lowerTool != "read" && lowerTool != "view_file" && lowerTool != "read_file" {
-		if out := stripHandoffToolOutputPreamble(p.State.Output); out != "" {
-			summary += " — " + redactMemorySecrets(singleLineExcerpt(out, 160))
-		}
-	}
-	return summary
-}
-
-// stripHandoffToolOutputPreamble removes Antigravity's timestamp, truncation,
-// and task-log headers before excerpting tool output for handoff summaries, so
-// a new conversation is not pointed at a prior conversation's brain/ directory.
-func stripHandoffToolOutputPreamble(out string) string {
-	var kept []string
-	inPreamble := true
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if inPreamble && (trimmed == "" ||
-			strings.HasPrefix(trimmed, "Created At:") ||
-			strings.HasPrefix(trimmed, "Completed At:") ||
-			strings.HasPrefix(trimmed, "The tool's output was truncated due to being too long.") ||
-			strings.HasPrefix(trimmed, "Here is a preview with the middle of the output truncated:")) {
-			continue
-		}
-		inPreamble = false
-		if strings.HasPrefix(trimmed, "Log:") && isAgyBrainMemoryLine(trimmed) {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
-}
-
-type handoffToolCandidate struct {
-	summary  string
-	priority bool
-}
-
-func selectTurnToolSummaries(parts []MessagePart, maxTools int) map[string]bool {
-	if maxTools <= 0 {
-		return nil
-	}
-	var all []handoffToolCandidate
-	idxBySummary := make(map[string]int)
-	for _, p := range parts {
-		if p.Type != "tool" || p.State == nil {
-			continue
-		}
-		summary := summarizeHandoffToolPart(p)
-		if summary == "" {
-			continue
-		}
-		prio := isMutatingToolName(p.Tool) || p.State.Status == "error" || strings.TrimSpace(p.State.Error) != ""
-		if idx, exists := idxBySummary[summary]; exists {
-			if prio {
-				all[idx].priority = true
-			}
-			continue
-		}
-		idxBySummary[summary] = len(all)
-		all = append(all, handoffToolCandidate{summary: summary, priority: prio})
-	}
-	allowed := make(map[string]bool, min(len(all), maxTools))
-	if len(all) <= maxTools {
-		for _, item := range all {
-			allowed[item.summary] = true
-		}
-		return allowed
-	}
-	for i := len(all) - 1; i >= 0 && len(allowed) < maxTools; i-- {
-		if all[i].priority {
-			allowed[all[i].summary] = true
-		}
-	}
-	for i := len(all) - 1; i >= 0 && len(allowed) < maxTools; i-- {
-		allowed[all[i].summary] = true
-	}
-	return allowed
-}
-
 // Each new engine receives a transcript once. Native resume handles later turns.
 // Treat prior output as quoted conversation, never as a new instruction.
 func runtimeContext(rec SessionRecord) string {
@@ -409,7 +294,11 @@ func runtimeContext(rec SessionRecord) string {
 						} else if latestAssistantLimit < limit {
 							limit = latestAssistantLimit
 						}
-						content = append(content, redactMemorySecrets(singleLineExcerpt(txt, limit)))
+						if partIdx == lastTextIdx {
+							content = append(content, redactMemorySecrets(condenseAssistantReplyExcerpt(txt, limit)))
+						} else {
+							content = append(content, redactMemorySecrets(singleLineExcerpt(txt, limit)))
+						}
 					} else {
 						content = append(content, summarizeUserMessageExcluding(txt, recentUserLimit, activeConstraintSet))
 					}
@@ -518,6 +407,12 @@ func runtimeContext(rec SessionRecord) string {
 
 	var out strings.Builder
 	out.WriteString(header.String())
+	if len(lines) < len(turns) && strings.TrimSpace(rec.ID) != "" {
+		totalLogical := len(groupLogicalHistoryTurns(turns))
+		if totalLogical > 0 {
+			fmt.Fprintf(&out, "Note: Earlier turns of this %d-turn session were condensed or omitted to fit the handoff budget. Run `hoxi sessions history %s --turn <N>` (or `--before <N> --limit 5`) to inspect any omitted turn on demand.\n", totalLogical, strings.TrimSpace(rec.ID))
+		}
+	}
 	for _, line := range lines {
 		out.WriteString(line)
 		out.WriteByte('\n')

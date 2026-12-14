@@ -65,6 +65,8 @@ import { createTailHeightHold } from "./tail-hold";
 import { resolveActiveExecutionCycle } from "./context-activity-turns";
 import { createMessageNavigation } from "./message-navigation";
 import SelectionQuoteBar from "./SelectionQuoteBar";
+import SideChatDrawer from "./SideChatDrawer";
+import { TurnUndoModal } from "./TurnUndoModal";
 
 export default function MessageStream(props: { hidden?: boolean }) {
   let scroller: HTMLDivElement | undefined;
@@ -645,6 +647,8 @@ export default function MessageStream(props: { hidden?: boolean }) {
           </button>
         <Show when={!props.hidden}>
           <SelectionQuoteBar container={() => content} />
+          <SideChatDrawer />
+          <TurnUndoModal />
         </Show>
       </div>
     </div>

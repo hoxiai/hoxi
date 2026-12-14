@@ -5,21 +5,24 @@ import {
   type DataProfileItem,
   type DataProfileKind,
   type DataProfileTestResult,
+  type DataProfileTier,
   type DataProfileUpsertPayload,
   type RemoteHostItem,
   type RemoteHostProbeResponse,
   type RemoteHostUpsertPayload,
   type SSHConfigHostItem,
+  type SSHPortForwardItem,
 } from "../services/host-profiles-api";
 
 const [dataProfiles, setDataProfiles] = createSignal<DataProfileItem[]>([]);
+const [sshForwards, setSSHForwards] = createSignal<SSHPortForwardItem[]>([]);
 const [remoteHosts, setRemoteHosts] = createSignal<RemoteHostItem[]>([]);
 let dataProfilesLoaded = false;
 let inflightDataProfilesLoad: Promise<DataProfileItem[]> | null = null;
 let dataProfilesLastAttemptAt = 0;
 const DATA_PROFILES_RETRY_MS = 15_000;
 
-export { dataProfiles, remoteHosts };
+export { dataProfiles, remoteHosts, sshForwards };
 
 export type DataProfileFormKind = DataProfileKind | "gopanel";
 
@@ -88,6 +91,7 @@ export interface DataProfileFormDraft {
   preset?: "gopanel";
   description?: string;
   readOnly: boolean;
+  tier?: DataProfileTier;
   isEdit?: boolean;
   baseUrl?: string;
   bearerToken?: string;
@@ -490,6 +494,9 @@ export function buildDataProfilePayload(draft: DataProfileFormDraft): DataProfil
   if (username) payload.username = username;
   if (keyPath) payload.keyPath = keyPath;
   if (privateKey) payload.privateKey = privateKey;
+  if (draft.tier === "production" || draft.tier === "standard") {
+    payload.tier = draft.tier;
+  }
   return payload;
 }
 
@@ -522,6 +529,18 @@ export async function ensureDataProfilesLoaded(force = false): Promise<DataProfi
 
 export async function loadSSHConfigHosts(): Promise<SSHConfigHostItem[]> {
   return hostProfilesAPI.listSSHConfigHosts();
+}
+
+export async function loadSSHForwards(): Promise<SSHPortForwardItem[]> {
+  const list = await hostProfilesAPI.listSSHForwards();
+  setSSHForwards(list);
+  return list;
+}
+
+export async function stopSSHForward(id: string): Promise<SSHPortForwardItem[]> {
+  const list = await hostProfilesAPI.stopSSHForward(id);
+  setSSHForwards(list);
+  return list;
 }
 
 export async function upsertDataProfile(payload: DataProfileUpsertPayload): Promise<DataProfileItem> {

@@ -1,6 +1,6 @@
 // web/src/components/settings/DataProfilesSection.tsx
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { CheckCircle2, Database, Download, Globe, KeyRound, Lock, Pencil, Plus, Save, Terminal, Trash2 } from "lucide-solid";
+import { CheckCircle2, Database, Download, Globe, KeyRound, Lock, Pencil, Plus, Save, ShieldAlert, Square, Terminal, Trash2 } from "lucide-solid";
 import { t } from "../../i18n";
 import {
   buildDataProfilePayload,
@@ -8,15 +8,20 @@ import {
   errorMessageOf,
   isGoPanelDataProfile,
   loadDataProfiles,
+  loadSSHForwards,
   parseDataProfileTargetHint,
   removeDataProfile,
   runDataProfileTest,
+  sshForwards,
+  stopSSHForward,
   upsertDataProfile,
   type DataProfileFormKind,
   type DataProfileItem,
+  type DataProfileTier,
 } from "../../store/workspace";
 import { DataProfileGoPanelFields } from "./DataProfileGoPanelFields";
 import { DataProfileSSHImportPanel } from "./DataProfileSSHImportPanel";
+import { MCPGuardAlertPanel } from "./MCPGuardAlertPanel";
 import { SettingGroup } from "./setting-controls";
 
 const fieldClass =
@@ -34,6 +39,7 @@ export function DataProfilesSection() {
   const [formKind, setFormKind] = createSignal<DataProfileFormKind>("postgres");
   const [description, setDescription] = createSignal("");
   const [readOnly, setReadOnly] = createSignal(true);
+  const [sshTier, setSSHTier] = createSignal<DataProfileTier>("standard");
 
   // Kind-specific inputs
   const [baseUrl, setBaseUrl] = createSignal("");
@@ -72,6 +78,7 @@ export function DataProfilesSection() {
 
   onMount(() => {
     void loadDataProfiles().catch(() => {});
+    void loadSSHForwards().catch(() => {});
   });
 
   const clearKindFields = () => {
@@ -100,6 +107,7 @@ export function DataProfilesSection() {
     setFormKind("postgres");
     setDescription("");
     setReadOnly(true);
+    setSSHTier("standard");
     clearKindFields();
     if (close) setShowForm(false);
   };
@@ -134,6 +142,7 @@ export function DataProfilesSection() {
     setFormKind(isGoPanelDataProfile(item) ? "gopanel" : item.kind);
     setDescription(item.description ?? "");
     setReadOnly(item.readOnly);
+    setSSHTier(item.tier === "production" ? "production" : "standard");
 
     const prefill = parseDataProfileTargetHint(item);
     if (prefill.host) setHost(prefill.host);
@@ -168,6 +177,7 @@ export function DataProfilesSection() {
         preset: k === "gopanel" ? "gopanel" : undefined,
         description: description(),
         readOnly: readOnly(),
+        tier: k === "ssh" ? sshTier() : undefined,
         isEdit: editingId() !== null,
         baseUrl: baseUrl(),
         bearerToken: k === "gopanel" ? "" : bearerToken(),
@@ -213,7 +223,18 @@ export function DataProfilesSection() {
     try {
       await removeDataProfile(profileId);
       if (editingId() === profileId) resetForm(true);
+      void loadSSHForwards().catch(() => {});
       setTimedStatus({ ok: true, text: t("settings.dataProfileDeleted", { id: profileId }) });
+    } catch (err: unknown) {
+      setTimedStatus({ ok: false, text: errorMessageOf(err, t("common.error")) });
+    }
+  };
+
+  const onStopForward = async (forwardId: string) => {
+    setStatus(null);
+    try {
+      await stopSSHForward(forwardId);
+      setTimedStatus({ ok: true, text: t("settings.dataProfileForwardStopped", { id: forwardId }) });
     } catch (err: unknown) {
       setTimedStatus({ ok: false, text: errorMessageOf(err, t("common.error")) });
     }
@@ -222,7 +243,9 @@ export function DataProfilesSection() {
   const isEditing = () => editingId() !== null;
 
   return (
-    <SettingGroup
+    <>
+      <MCPGuardAlertPanel />
+      <SettingGroup
       title={t("settings.dataProfilesTitle")}
       tip={t("settings.dataProfilesSubtitle")}
       action={
@@ -476,6 +499,24 @@ export function DataProfilesSection() {
                 onInput={(e) => setPrivateKey(e.currentTarget.value)}
                 class={`w-full resize-y ${fieldClass}`}
               />
+              <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                <label class="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {t("settings.dataProfileSshTierLabel")}
+                </label>
+                <select
+                  value={sshTier()}
+                  onChange={(e) => setSSHTier(e.currentTarget.value === "production" ? "production" : "standard")}
+                  class="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] outline-none"
+                >
+                  <option value="standard">{t("settings.dataProfileSshTierStandard")}</option>
+                  <option value="production">{t("settings.dataProfileSshTierProduction")}</option>
+                </select>
+                <Show when={sshTier() === "production"}>
+                  <span class="text-[11px] text-[var(--danger-text)]">
+                    {t("settings.dataProfileSshTierProductionHint")}
+                  </span>
+                </Show>
+              </div>
             </div>
           </Show>
 
@@ -545,6 +586,12 @@ export function DataProfilesSection() {
                       RO
                     </span>
                   </Show>
+                  <Show when={item.kind === "ssh" && item.tier === "production"}>
+                    <span class="inline-flex items-center gap-0.5 rounded-md bg-[var(--danger-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--danger-text)] shrink-0">
+                      <ShieldAlert size={10} />
+                      <span>{t("settings.dataProfileProdBadge")}</span>
+                    </span>
+                  </Show>
                   <Show when={item.hasAuth}>
                     <span class="inline-flex items-center gap-0.5 rounded-md bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-primary)] shrink-0">
                       <KeyRound size={10} />
@@ -596,6 +643,35 @@ export function DataProfilesSection() {
         </div>
       </Show>
 
+      <Show when={sshForwards().length > 0}>
+        <div class="border-t border-[var(--border-subtle)] px-4 py-3 space-y-1.5">
+          <div class="text-[11.5px] font-medium text-[var(--text-secondary)]">
+            {t("settings.dataProfileForwardsTitle")}
+          </div>
+          <For each={sshForwards()}>
+            {(fwd) => (
+              <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-inset)]/60 px-3 py-1.5 text-[11.5px]">
+                <div class="flex items-center gap-2 min-w-0 font-mono">
+                  <span class="font-semibold text-[var(--text-primary)] shrink-0">{fwd.profileID}</span>
+                  <span class="truncate text-[var(--accent-primary)]">{fwd.previewUrl}</span>
+                  <span class="text-[var(--text-muted)] shrink-0">
+                    → {fwd.remoteHost}:{fwd.remotePort}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onStopForward(fwd.id)}
+                  class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--danger-text)] hover:bg-[var(--danger-surface)] cursor-pointer shrink-0"
+                >
+                  <Square size={10} />
+                  <span>{t("settings.dataProfileForwardsStopBtn")}</span>
+                </button>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
+
       <Show when={status()}>
         <div class="px-4 py-2.5">
           <div
@@ -610,5 +686,6 @@ export function DataProfilesSection() {
         </div>
       </Show>
     </SettingGroup>
+    </>
   );
 }

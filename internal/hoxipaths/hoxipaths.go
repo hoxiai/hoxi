@@ -88,6 +88,7 @@ var protectedStateFiles = []string{
 	"work-apps.json",
 	"dataprofiles.json",
 	"dataprofiles.json.lock",
+	"mcp-tool-baselines.json",
 	"host-daemon.json",
 	"remote-hosts.json",
 	"remote-hosts.json.lock",
@@ -337,6 +338,12 @@ func TaskLedgerPath() string {
 // API endpoint handle profiles invoked via hoxi_data. Written 0600.
 func DataProfilesPath() string {
 	return Join("dataprofiles.json")
+}
+
+// MCPToolBaselinesPath returns ~/.hoxi/mcp-tool-baselines.json, storing pinned
+// SHA-256 fingerprints of observed MCP tool descriptions and input schemas.
+func MCPToolBaselinesPath() string {
+	return Join("mcp-tool-baselines.json")
 }
 
 // HostDaemonPath returns ~/.hoxi/host-daemon.json, storing the persistent

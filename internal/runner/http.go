@@ -82,6 +82,7 @@ type Service struct {
 	sseReplay           sseReplayRing
 	seqSeed             int64
 	nativeEngine        NativeEngine
+	llmClient           llm.Client
 	streamClient        llm.StreamClient
 	imageClient         llm.ImageClient
 	videoClient         llm.VideoClient
@@ -90,7 +91,9 @@ type Service struct {
 	sessionHooks        sessionHooks
 	projectResolver     ProjectResolver
 	permissionRules     func() map[string]interface{}
-	dataProfileChecker  DataProfileSafetyChecker
+	dataProfileChecker     DataProfileSafetyChecker
+	dataProfileTierChecker DataProfileTierChecker
+	mcpGuardChecker        MCPGuardChecker
 	onPolicySaved       func()
 	onSummary           func(sessionID, body string)
 	onDeleted           func(sessionID string)
@@ -562,6 +565,10 @@ func (s *Service) handleSessionSubroutes(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("X-Hoxi-Event-Seq", strconv.FormatUint(seqAtRead, 10))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(SanitizeOpenCodeToolJSON(raw))
+	case "history":
+		s.handleSessionHistory(w, r, sessionID)
+	case "side-chat":
+		s.handleSessionSideChat(w, r, sessionID)
 	case "prompt", "prompt_async":
 		s.handleSessionPrompt(w, r, sessionID)
 	case "runtime":
@@ -578,6 +585,10 @@ func (s *Service) handleSessionSubroutes(w http.ResponseWriter, r *http.Request)
 		s.handleSessionRevert(w, r, sessionID)
 	case "unrevert":
 		s.handleSessionUnrevert(w, r, sessionID)
+	case "turn-undo-preview":
+		s.handleSessionTurnUndoPreview(w, r, sessionID)
+	case "turn-undo":
+		s.handleSessionTurnUndo(w, r, sessionID)
 	case "fork":
 		s.handleSessionFork(w, r, sessionID)
 	case "diff":

@@ -2,6 +2,7 @@
 import { requestJSON } from "./http";
 
 export type DataProfileKind = "http_api" | "sqlite" | "postgres" | "mysql" | "ssh";
+export type DataProfileTier = "standard" | "production";
 
 export interface DataProfileItem {
   id: string;
@@ -9,6 +10,7 @@ export interface DataProfileItem {
   kind: DataProfileKind;
   description?: string;
   readOnly: boolean;
+  tier?: DataProfileTier;
   targetHint?: string;
   hasAuth: boolean;
   headerKeys?: string[];
@@ -21,6 +23,7 @@ export interface DataProfileUpsertPayload {
   kind: DataProfileKind;
   description?: string;
   readOnly: boolean;
+  tier?: DataProfileTier;
   baseUrl?: string;
   bearerToken?: string;
   headers?: Record<string, string>;
@@ -33,6 +36,19 @@ export interface DataProfileUpsertPayload {
   sslMode?: string;
   keyPath?: string;
   privateKey?: string;
+}
+
+export interface SSHPortForwardItem {
+  id: string;
+  profileID: string;
+  sessionID?: string;
+  remoteHost: string;
+  remotePort: number;
+  localHost: string;
+  localPort: number;
+  previewUrl: string;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface DataProfileTestResult {
@@ -125,6 +141,19 @@ export const hostProfilesAPI = {
   async listSSHConfigHosts(): Promise<SSHConfigHostItem[]> {
     const res = await requestJSON<{ hosts?: SSHConfigHostItem[] }>("/api/hoxi/dataprofiles/ssh-hosts");
     return Array.isArray(res?.hosts) ? res.hosts : [];
+  },
+
+  async listSSHForwards(): Promise<SSHPortForwardItem[]> {
+    const res = await requestJSON<{ forwards?: SSHPortForwardItem[] }>("/api/hoxi/dataprofiles/forwards");
+    return Array.isArray(res?.forwards) ? res.forwards : [];
+  },
+
+  async stopSSHForward(id: string): Promise<SSHPortForwardItem[]> {
+    const res = await requestJSON<{ forwards?: SSHPortForwardItem[] }>(
+      `/api/hoxi/dataprofiles/forwards/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+    return Array.isArray(res?.forwards) ? res.forwards : [];
   },
 
   async listRemoteHosts(): Promise<RemoteHostItem[]> {

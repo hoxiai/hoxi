@@ -113,6 +113,19 @@ func annotateGrantClasses(item map[string]interface{}, dir string) {
 	meta[grantClassesMetaKey] = classes
 }
 
+func (s *Service) annotateSessionGrantClasses(item map[string]interface{}, dir string) {
+	classes := grantableRequestClasses(item, dir)
+	if len(classes) == 0 || s.containsProductionSSHClass(classes) {
+		return
+	}
+	meta, _ := item["metadata"].(map[string]interface{})
+	if meta == nil {
+		meta = map[string]interface{}{}
+		item["metadata"] = meta
+	}
+	meta[grantClassesMetaKey] = classes
+}
+
 // classGrantApproves reports whether earlier session grants cover every class
 // this request needs.
 func (s *Service) classGrantApproves(item map[string]interface{}, sessionID, dir string) bool {
@@ -120,19 +133,39 @@ func (s *Service) classGrantApproves(item map[string]interface{}, sessionID, dir
 		return false
 	}
 	classes := grantableRequestClasses(item, dir)
+	if s.containsProductionSSHClass(classes) {
+		return false
+	}
 	return len(classes) > 0 && s.gate.hasClassGrants(sessionID, classes)
 }
 
+func (s *Service) containsProductionSSHClass(classes []string) bool {
+	for _, class := range classes {
+		if kind, target, ok := sshGrantTarget(class); ok && kind == "profile" && s.isProductionSSHProfile(target) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *approvalGate) addClassGrants(sessionID string, classes []string, source string) {
+	g.addClassGrantsWithTTL(sessionID, classes, source, 0)
+}
+
+func (g *approvalGate) addClassGrantsWithTTL(sessionID string, classes []string, source string, ttlMinutes int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.addClassGrantsLocked(sessionID, classes, source)
+	g.addClassGrantsLockedWithTTL(sessionID, classes, source, ttlMinutes)
 }
 
 // deliverReplyWithClassGrants atomically delivers reply to pa and persists any
 // granted session classes under g.mu so the woken tool goroutine immediately
 // observes the new grants on its very next call.
 func (g *approvalGate) deliverReplyWithClassGrants(id string, pa *pendingApproval, reply approvalReply, granted []string, source string) bool {
+	return g.deliverReplyWithClassGrantsTTL(id, pa, reply, granted, source, 0)
+}
+
+func (g *approvalGate) deliverReplyWithClassGrantsTTL(id string, pa *pendingApproval, reply approvalReply, granted []string, source string, ttlMinutes int) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.pending[id] != pa {
@@ -153,16 +186,27 @@ func (g *approvalGate) deliverReplyWithClassGrants(id string, pa *pendingApprova
 		return false
 	}
 	if len(granted) > 0 {
-		g.addClassGrantsLocked(pa.sid, granted, source)
+		g.addClassGrantsLockedWithTTL(pa.sid, granted, source, ttlMinutes)
 	}
 	return true
 }
 
 func (g *approvalGate) addClassGrantsLocked(sessionID string, classes []string, source string) {
+	g.addClassGrantsLockedWithTTL(sessionID, classes, source, 0)
+}
+
+func (g *approvalGate) addClassGrantsLockedWithTTL(sessionID string, classes []string, source string, ttlMinutes int) {
 	if g.classGrants[sessionID] == nil {
 		g.classGrants[sessionID] = make(map[string]ApprovalGrant)
 	}
 	now := time.Now().UnixMilli()
+	var expiresAt int64
+	if ttlMinutes > 0 {
+		if ttlMinutes > 480 {
+			ttlMinutes = 480
+		}
+		expiresAt = now + int64(ttlMinutes)*int64(time.Minute/time.Millisecond)
+	}
 	for _, class := range classes {
 		kind, tool, pattern := grantKindClass, "bash", class
 		if isFileGrantClass(class) {
@@ -187,6 +231,7 @@ func (g *approvalGate) addClassGrantsLocked(sessionID string, classes []string, 
 			Scope:     "session_memory",
 			Source:    firstNonEmptyStr(source, "desktop"),
 			CreatedAt: now,
+			ExpiresAt: expiresAt,
 		}
 	}
 }
@@ -195,8 +240,14 @@ func (g *approvalGate) hasClassGrants(sessionID string, classes []string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	granted := g.classGrants[sessionID]
+	now := time.Now().UnixMilli()
 	for _, class := range classes {
-		if _, ok := granted[class]; !ok {
+		gr, ok := granted[class]
+		if !ok {
+			return false
+		}
+		if gr.ExpiresAt > 0 && now >= gr.ExpiresAt {
+			delete(granted, class)
 			return false
 		}
 	}
@@ -292,6 +343,9 @@ func (s *Service) grantClassesForSessionReply(source, reply string, item map[str
 	}
 	if len(classes) == 0 {
 		return nil, "this request cannot be allowed for the whole session"
+	}
+	if s.containsProductionSSHClass(classes) {
+		return nil, "production SSH profiles require explicit per-action confirmation and cannot use a session grant"
 	}
 	meta := itemMetadata(item)
 	if firstString(meta["nativePatchReason"]) != "" && !slices.Equal(classes, stringList(meta[grantClassesMetaKey])) {

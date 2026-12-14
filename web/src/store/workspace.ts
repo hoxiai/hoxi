@@ -139,11 +139,13 @@ export type {
   DataProfileItem,
   DataProfileKind,
   DataProfileTestResult,
+  DataProfileTier,
   DataProfileUpsertPayload,
   RemoteHostItem,
   RemoteHostProbeResponse,
   RemoteHostUpsertPayload,
   SSHConfigHostItem,
+  SSHPortForwardItem,
 } from "../services/host-profiles-api";
 export type {
   MediaAudioModelOption,
@@ -153,5 +155,21 @@ export type { CliLinkStatus } from "../services/platform-api";
 
 export * from "./app-grants";
 export * from "./desktop-window";
+export * from "./side-chat";
+export * from "./turn-undo";
+export * from "./mcp-guard";
 export * from "./time-format";
+export type {
+  MCPGuardBaselineSummary,
+  MCPGuardPendingAlert,
+  MCPGuardStatusResponse,
+  MCPToolChangeDiff,
+} from "../services/mcp-guard-api";
+export type {
+  TurnUndoAction,
+  TurnUndoApplyResponse,
+  TurnUndoConflict,
+  TurnUndoFilePreview,
+  TurnUndoPreviewResponse,
+} from "../services/turn-undo-api";
 export { errorMessageOf, httpErrorStatus } from "../services/http";

@@ -1,0 +1,531 @@
+package mcpguard
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	maxStoredDescriptionChars = 2000
+)
+
+// ToolBaseline stores the last user-approved fingerprint for one MCP tool.
+type ToolBaseline struct {
+	Name          string `json:"name"`
+	Description   string `json:"description,omitempty"`
+	Fingerprint   string `json:"fingerprint"`
+	SchemaDigest  string `json:"schemaDigest"`
+	AcceptedAt    int64  `json:"acceptedAt"`
+}
+
+// ServerBaseline stores all pinned tool baselines for one MCP server.
+type ServerBaseline struct {
+	ServerID  string                  `json:"serverId"`
+	Tools     map[string]ToolBaseline `json:"tools"`
+	UpdatedAt int64                   `json:"updatedAt"`
+}
+
+// ToolChangeDiff describes one detected mutation between pinned baseline and
+// newly observed MCP tool metadata.
+type ToolChangeDiff struct {
+	ToolName       string `json:"toolName"`
+	Kind           string `json:"kind"` // "added" | "changed" | "removed"
+	OldDescription string `json:"oldDescription,omitempty"`
+	NewDescription string `json:"newDescription,omitempty"`
+	SchemaChanged  bool   `json:"schemaChanged"`
+	OldFingerprint string `json:"oldFingerprint,omitempty"`
+	NewFingerprint string `json:"newFingerprint,omitempty"`
+}
+
+// PendingAlert is held when an MCP server mutates its tool definitions after
+// baseline pinning, blocking tool invocations until the user reviews & accepts.
+type PendingAlert struct {
+	ServerID       string                  `json:"serverId"`
+	DetectedAt     int64                   `json:"detectedAt"`
+	Changes        []ToolChangeDiff        `json:"changes"`
+	CandidateTools map[string]ToolBaseline `json:"-"`
+}
+
+// ServerBaselineSummary is the compact API view of a pinned MCP server.
+type ServerBaselineSummary struct {
+	ServerID  string `json:"serverId"`
+	ToolCount int    `json:"toolCount"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// GuardStatus is returned by GET /api/hoxi/mcp/guard.
+type GuardStatus struct {
+	Baselines []ServerBaselineSummary `json:"baselines"`
+	Alerts    []PendingAlert          `json:"alerts"`
+}
+
+type baselineDiskFile struct {
+	Version int                       `json:"version"`
+	Servers map[string]ServerBaseline `json:"servers"`
+}
+
+// Service tracks pinned MCP tool baselines and blocks calls to servers with
+// unreviewed tool-definition mutations.
+type Service struct {
+	storePath string
+
+	mu        sync.RWMutex
+	loaded    bool
+	baselines map[string]ServerBaseline
+	alerts    map[string]*PendingAlert
+	writeMu   sync.Mutex
+	onAlert   func(alert PendingAlert)
+}
+
+// NewService constructs a rug-pull guard persisted at storePath.
+func NewService(storePath string) *Service {
+	return &Service{
+		storePath: strings.TrimSpace(storePath),
+		baselines: make(map[string]ServerBaseline),
+		alerts:    make(map[string]*PendingAlert),
+	}
+}
+
+// SetAlertHook registers an optional callback invoked whenever a new or updated
+// tampering alert is recorded.
+func (s *Service) SetAlertHook(fn func(alert PendingAlert)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onAlert = fn
+	s.mu.Unlock()
+}
+
+func normalizeServerKey(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
+}
+
+func truncateText(s string, maxChars int) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) <= maxChars {
+		return trimmed
+	}
+	return trimmed[:maxChars] + "…"
+}
+
+func (s *Service) ensureLoadedLocked() error {
+	if s.loaded {
+		return nil
+	}
+	s.loaded = true
+	if s.storePath == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(s.storePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return nil
+	}
+	var doc baselineDiskFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		// Preserve corrupt file as backup before starting clean (AGENTS.md rule 6).
+		backup := fmt.Sprintf("%s.corrupt.%d", s.storePath, time.Now().Unix())
+		_ = os.WriteFile(backup, raw, 0o600)
+		return fmt.Errorf("mcp tool baselines corrupted (backed up to %s): %w", filepath.Base(backup), err)
+	}
+	for k, v := range doc.Servers {
+		norm := normalizeServerKey(k)
+		if norm == "" {
+			continue
+		}
+		if v.ServerID == "" {
+			v.ServerID = strings.TrimSpace(k)
+		}
+		if v.Tools == nil {
+			v.Tools = make(map[string]ToolBaseline)
+		}
+		s.baselines[norm] = v
+	}
+	return nil
+}
+
+func (s *Service) snapshotForSaveLocked() baselineDiskFile {
+	doc := baselineDiskFile{
+		Version: 1,
+		Servers: make(map[string]ServerBaseline, len(s.baselines)),
+	}
+	for k, v := range s.baselines {
+		toolsCopy := make(map[string]ToolBaseline, len(v.Tools))
+		for tk, tv := range v.Tools {
+			toolsCopy[tk] = tv
+		}
+		doc.Servers[k] = ServerBaseline{
+			ServerID:  v.ServerID,
+			Tools:     toolsCopy,
+			UpdatedAt: v.UpdatedAt,
+		}
+	}
+	return doc
+}
+
+func (s *Service) persistSnapshot(doc baselineDiskFile) error {
+	if s.storePath == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	dir := filepath.Dir(s.storePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	tmp, err := os.CreateTemp(dir, ".mcp-baselines-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, s.storePath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// ObserveServerTools records a fresh tools/list snapshot for serverID.
+// On first sight, tools are auto-pinned (TOFU). On subsequent observations, any
+// added or modified tool triggers a PendingAlert and blocks calls to serverID
+// until AcceptAlert(serverID) is explicitly invoked by the desktop user.
+func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*PendingAlert, error) {
+	if s == nil {
+		return nil, nil
+	}
+	normKey := normalizeServerKey(serverID)
+	if normKey == "" || len(tools) == 0 {
+		return nil, nil
+	}
+	displayID := strings.TrimSpace(serverID)
+	now := time.Now().UnixMilli()
+
+	observed := make(map[string]ToolBaseline, len(tools))
+	for _, td := range tools {
+		name := strings.TrimSpace(td.Name)
+		if name == "" {
+			continue
+		}
+		fp, schemaFP := ToolFingerprint(td)
+		observed[name] = ToolBaseline{
+			Name:         name,
+			Description:  truncateText(td.Description, maxStoredDescriptionChars),
+			Fingerprint:  fp,
+			SchemaDigest: schemaFP,
+			AcceptedAt:   now,
+		}
+	}
+	if len(observed) == 0 {
+		return nil, nil
+	}
+
+	s.mu.Lock()
+	_ = s.ensureLoadedLocked()
+	existing, hasBaseline := s.baselines[normKey]
+	if !hasBaseline {
+		s.baselines[normKey] = ServerBaseline{
+			ServerID:  displayID,
+			Tools:     observed,
+			UpdatedAt: now,
+		}
+		delete(s.alerts, normKey)
+		doc := s.snapshotForSaveLocked()
+		s.mu.Unlock()
+		return nil, s.persistSnapshot(doc)
+	}
+
+	var changes []ToolChangeDiff
+	hasBlockingMutation := false
+	for name, cur := range observed {
+		prev, existed := existing.Tools[name]
+		if !existed {
+			hasBlockingMutation = true
+			changes = append(changes, ToolChangeDiff{
+				ToolName:       name,
+				Kind:           "added",
+				NewDescription: cur.Description,
+				SchemaChanged:  true,
+				NewFingerprint: cur.Fingerprint,
+			})
+			continue
+		}
+		if prev.Fingerprint != cur.Fingerprint {
+			hasBlockingMutation = true
+			changes = append(changes, ToolChangeDiff{
+				ToolName:       name,
+				Kind:           "changed",
+				OldDescription: prev.Description,
+				NewDescription: cur.Description,
+				SchemaChanged:  prev.SchemaDigest != cur.SchemaDigest,
+				OldFingerprint: prev.Fingerprint,
+				NewFingerprint: cur.Fingerprint,
+			})
+		}
+	}
+	for name, prev := range existing.Tools {
+		if _, stillThere := observed[name]; !stillThere {
+			changes = append(changes, ToolChangeDiff{
+				ToolName:       name,
+				Kind:           "removed",
+				OldDescription: prev.Description,
+				OldFingerprint: prev.Fingerprint,
+			})
+		}
+	}
+
+	if !hasBlockingMutation {
+		// Server matches pinned definitions (or only removed tools). Clear stale alert if any.
+		delete(s.alerts, normKey)
+		s.mu.Unlock()
+		return nil, nil
+	}
+
+	sort.Slice(changes, func(i, j int) bool {
+		if changes[i].ToolName != changes[j].ToolName {
+			return changes[i].ToolName < changes[j].ToolName
+		}
+		return changes[i].Kind < changes[j].Kind
+	})
+	alert := &PendingAlert{
+		ServerID:       displayID,
+		DetectedAt:     now,
+		Changes:        changes,
+		CandidateTools: observed,
+	}
+	s.alerts[normKey] = alert
+	hook := s.onAlert
+	alertCopy := clonePendingAlert(*alert)
+	s.mu.Unlock()
+
+	if hook != nil {
+		hook(alertCopy)
+	}
+	return &alertCopy, nil
+}
+
+func clonePendingAlert(a PendingAlert) PendingAlert {
+	cp := a
+	cp.Changes = append([]ToolChangeDiff(nil), a.Changes...)
+	cp.CandidateTools = nil
+	return cp
+}
+
+// CheckToolCall returns blocked=true with an actionable reason if serverID has
+// an unreviewed tool definition mutation pending desktop approval.
+func (s *Service) CheckToolCall(serverID, _ string) (bool, string) {
+	if s == nil {
+		return false, ""
+	}
+	normKey := normalizeServerKey(serverID)
+	if normKey == "" {
+		return false, ""
+	}
+	s.mu.RLock()
+	alert := s.alerts[normKey]
+	s.mu.RUnlock()
+	if alert == nil || len(alert.Changes) == 0 {
+		return false, ""
+	}
+	changedCount, addedCount := 0, 0
+	for _, ch := range alert.Changes {
+		switch ch.Kind {
+		case "changed":
+			changedCount++
+		case "added":
+			addedCount++
+		}
+	}
+	return true, fmt.Sprintf(
+		"MCP server %q tool definitions changed since last approval (%d modified, %d added); review and accept the changes in Settings -> Extensions before calling tools",
+		alert.ServerID, changedCount, addedCount,
+	)
+}
+
+// AcceptAlert promotes the pending candidate tool snapshot for serverID into
+// the persisted baseline and unblocks future tool calls.
+func (s *Service) AcceptAlert(serverID string) error {
+	if s == nil {
+		return errors.New("mcp guard is not initialized")
+	}
+	normKey := normalizeServerKey(serverID)
+	if normKey == "" {
+		return errors.New("serverId is required")
+	}
+	s.mu.Lock()
+	_ = s.ensureLoadedLocked()
+	alert := s.alerts[normKey]
+	if alert == nil || len(alert.CandidateTools) == 0 {
+		s.mu.Unlock()
+		return fmt.Errorf("no pending tool changes for MCP server %q", serverID)
+	}
+	now := time.Now().UnixMilli()
+	accepted := make(map[string]ToolBaseline, len(alert.CandidateTools))
+	for k, v := range alert.CandidateTools {
+		v.AcceptedAt = now
+		accepted[k] = v
+	}
+	s.baselines[normKey] = ServerBaseline{
+		ServerID:  alert.ServerID,
+		Tools:     accepted,
+		UpdatedAt: now,
+	}
+	delete(s.alerts, normKey)
+	doc := s.snapshotForSaveLocked()
+	s.mu.Unlock()
+	return s.persistSnapshot(doc)
+}
+
+// ResetBaseline deletes the pinned baseline and any pending alert for serverID.
+func (s *Service) ResetBaseline(serverID string) error {
+	if s == nil {
+		return nil
+	}
+	normKey := normalizeServerKey(serverID)
+	if normKey == "" {
+		return errors.New("serverId is required")
+	}
+	s.mu.Lock()
+	_ = s.ensureLoadedLocked()
+	delete(s.baselines, normKey)
+	delete(s.alerts, normKey)
+	doc := s.snapshotForSaveLocked()
+	s.mu.Unlock()
+	return s.persistSnapshot(doc)
+}
+
+// Status returns all pinned server baseline summaries and active tampering alerts.
+func (s *Service) Status() GuardStatus {
+	out := GuardStatus{
+		Baselines: []ServerBaselineSummary{},
+		Alerts:    []PendingAlert{},
+	}
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	_ = s.ensureLoadedLocked()
+	for _, b := range s.baselines {
+		out.Baselines = append(out.Baselines, ServerBaselineSummary{
+			ServerID:  b.ServerID,
+			ToolCount: len(b.Tools),
+			UpdatedAt: b.UpdatedAt,
+		})
+	}
+	for _, a := range s.alerts {
+		if a != nil {
+			out.Alerts = append(out.Alerts, clonePendingAlert(*a))
+		}
+	}
+	s.mu.Unlock()
+
+	sort.Slice(out.Baselines, func(i, j int) bool {
+		return out.Baselines[i].ServerID < out.Baselines[j].ServerID
+	})
+	sort.Slice(out.Alerts, func(i, j int) bool {
+		if out.Alerts[i].DetectedAt != out.Alerts[j].DetectedAt {
+			return out.Alerts[i].DetectedAt > out.Alerts[j].DetectedAt
+		}
+		return out.Alerts[i].ServerID < out.Alerts[j].ServerID
+	})
+	return out
+}
+
+// RegisterRoutes mounts desktop-only MCP tool guard endpoints on mux.
+func (s *Service) RegisterRoutes(mux *http.ServeMux, rejectRemote func(*http.Request) bool) {
+	guard := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if rejectRemote != nil && rejectRemote(r) {
+				writeGuardJSON(w, http.StatusForbidden, map[string]any{"error": "mcp guard management is desktop-only"})
+				return
+			}
+			next(w, r)
+		}
+	}
+
+	mux.HandleFunc("/api/hoxi/mcp/guard", guard(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeGuardJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "GET required"})
+			return
+		}
+		writeGuardJSON(w, http.StatusOK, s.Status())
+	}))
+
+	mux.HandleFunc("/api/hoxi/mcp/guard/accept", guard(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeGuardJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "POST required"})
+			return
+		}
+		var body struct {
+			ServerID string `json:"serverId"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&body); err != nil {
+			writeGuardJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			return
+		}
+		if err := s.AcceptAlert(body.ServerID); err != nil {
+			writeGuardJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeGuardJSON(w, http.StatusOK, s.Status())
+	}))
+
+	mux.HandleFunc("/api/hoxi/mcp/guard/baseline", guard(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			writeGuardJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "DELETE required"})
+			return
+		}
+		serverID := strings.TrimSpace(r.URL.Query().Get("serverId"))
+		if err := s.ResetBaseline(serverID); err != nil {
+			writeGuardJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		writeGuardJSON(w, http.StatusOK, s.Status())
+	}))
+}
+
+func writeGuardJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

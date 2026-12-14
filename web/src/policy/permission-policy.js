@@ -9,6 +9,7 @@ import { splitShellCommandWithPipes } from "./trusted-case-split.js";
 import { setLiteralJudge } from "./shell-constants.js";
 import { destructiveScanForms } from "./shell-substitution.js";
 import { hasProtectedGitOutput } from "./git-output.js";
+import { hasExecFlagOrEnvRisk } from "./exec-flag-risk.js";
 import { cleanPolicyPath, isAbsPolicyPath, isWindowsDriveRoot, joinPolicyPath, normalizeWindowsDrivePaths, policyPathWithin } from "./policy-paths.js";
 import { literalCDTarget } from "./shell-paths.js";
 import {
@@ -574,7 +575,7 @@ export function hasMutatingHoxiScheduleCommand(blob) {
 }
 
 function matchesDestructive(blob) {
-  return DESTRUCTIVE_RE.test(blob) || DESTRUCTIVE_GIT_RE.test(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob, splitCommandChain, shellWords) || hasProtectedHoxiShellWrite(blob, splitCommandChain, shellWords) || hasUnsafeClaudeSkillShellAccess(blob, splitCommandChain, shellWords) || hasMutatingHoxiScheduleCommand(blob);
+  return DESTRUCTIVE_RE.test(blob) || DESTRUCTIVE_GIT_RE.test(blob) || hasDestructiveGitCleanOrRestore(blob) || hasProtectedGitOutput(blob, splitCommandChain, shellWords) || hasProtectedHoxiShellWrite(blob, splitCommandChain, shellWords) || hasUnsafeClaudeSkillShellAccess(blob, splitCommandChain, shellWords) || hasMutatingHoxiScheduleCommand(blob) || hasExecFlagOrEnvRisk(blob, splitCommandChain, shellWords);
 }
 
 function foldedArgString(argsObj, key) {

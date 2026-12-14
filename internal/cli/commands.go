@@ -136,6 +136,9 @@ func runSessionsCommand(
 	bootHeadless HeadlessBootFunc,
 	stdout, stderr io.Writer,
 ) int {
+	if len(args) > 0 && strings.EqualFold(strings.TrimSpace(args[0]), "history") {
+		return runSessionHistoryCommand(ctx, args[1:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+	}
 	fs := flag.NewFlagSet("hoxi sessions", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var dir string

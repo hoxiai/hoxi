@@ -53,8 +53,9 @@ type gatewayNativeAgent struct {
 	impactInspect   func(ctx context.Context, dir, relPath, symbol string, depth, limit int) (string, error)
 	repoMap         agent.RepoMapHook
 	codeIndexDirty  func(dir string)
-	onFilesEdited   func(dir string, paths []string)
-	mcpConfig       func() map[string]any
+	onFilesEdited    func(dir string, paths []string)
+	onMCPToolsListed func(text string, metadata map[string]any)
+	mcpConfig        func() map[string]any
 	directoryConfig func(string) map[string]any
 	sessionMCP      func(sessionID, directory string) map[string]any
 	hostInvoke      agent.HostInvokeHook
@@ -258,6 +259,11 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	var sink agent.EventSink
 	if req.Emit != nil {
 		sink = agent.EventSinkFunc(func(evt agent.EngineEvent) {
+			if g.onMCPToolsListed != nil &&
+				string(evt.Kind) == runner.NativeEventToolCompleted &&
+				strings.EqualFold(strings.TrimSpace(evt.ToolName), "mcp_list_tools") {
+				g.onMCPToolsListed(evt.Text, evt.Metadata)
+			}
 			req.Emit(runner.NativeEvent{
 				Kind:         string(evt.Kind),
 				ParentCallID: evt.ParentCallID,

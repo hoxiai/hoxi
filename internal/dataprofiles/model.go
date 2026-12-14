@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,6 +31,9 @@ const (
 	KindMySQL    = "mysql"
 	KindSSH      = "ssh"
 
+	TierStandard   = "standard"
+	TierProduction = "production"
+
 	maxHTTPResponseLen = 64 * 1024
 	defaultHTTPTimeout = 20 * time.Second
 )
@@ -45,6 +47,7 @@ type Profile struct {
 	Kind        string            `json:"kind"` // "http_api" | "sqlite" | "postgres" | "mysql" | "ssh"
 	Description string            `json:"description,omitempty"`
 	ReadOnly    bool              `json:"readOnly,omitempty"`
+	Tier        string            `json:"tier,omitempty"` // "standard" | "production"
 	BaseURL     string            `json:"baseUrl,omitempty"`
 	BearerToken string            `json:"bearerToken,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
@@ -67,6 +70,7 @@ type PublicProfile struct {
 	Kind        string   `json:"kind"`
 	Description string   `json:"description,omitempty"`
 	ReadOnly    bool     `json:"readOnly"`
+	Tier        string   `json:"tier,omitempty"`
 	TargetHint  string   `json:"targetHint,omitempty"`
 	HasAuth     bool     `json:"hasAuth"`
 	HeaderKeys  []string `json:"headerKeys,omitempty"`
@@ -82,20 +86,30 @@ type AgentProfileSummary struct {
 	Kind        string `json:"kind"`
 	Description string `json:"description,omitempty"`
 	ReadOnly    bool   `json:"readOnly"`
+	Tier        string `json:"tier,omitempty"`
 	TargetHint  string `json:"targetHint,omitempty"`
 	HasAuth     bool   `json:"hasAuth"`
 }
 
 // InvokeRequest describes an agent or host call against a named profile handle.
 type InvokeRequest struct {
-	Action   string         `json:"action"` // "list" | "http_request" | "sql_query" | "ssh_exec" | "test"
-	Profile  string         `json:"profile,omitempty"`
-	Method   string         `json:"method,omitempty"`
-	Endpoint string         `json:"endpoint,omitempty"`
-	Body     map[string]any `json:"body,omitempty"`
-	Query    string         `json:"query,omitempty"`
-	MaxRows  int            `json:"maxRows,omitempty"`
-	Command  string         `json:"command,omitempty"`
+	Action     string         `json:"action"` // "list" | "http_request" | "sql_query" | "ssh_exec" | "ssh_read_file" | "ssh_forward_port" | "ssh_stop_forward" | "ssh_list_forwards" | "test"
+	Profile    string         `json:"profile,omitempty"`
+	Method     string         `json:"method,omitempty"`
+	Endpoint   string         `json:"endpoint,omitempty"`
+	Body       map[string]any `json:"body,omitempty"`
+	Query      string         `json:"query,omitempty"`
+	MaxRows    int            `json:"maxRows,omitempty"`
+	Command    string         `json:"command,omitempty"`
+	Path       string         `json:"path,omitempty"`
+	TailLines  int            `json:"tailLines,omitempty"`
+	MaxBytes   int            `json:"maxBytes,omitempty"`
+	RemoteHost string         `json:"remoteHost,omitempty"`
+	RemotePort int            `json:"remotePort,omitempty"`
+	LocalPort  int            `json:"localPort,omitempty"`
+	ForwardID  string         `json:"id,omitempty"`
+	TTLMinutes int            `json:"ttlMinutes,omitempty"`
+	SessionID  string         `json:"sessionID,omitempty"`
 }
 
 // Service manages credential-isolated profiles and executes bounded calls.
@@ -110,9 +124,12 @@ type Service struct {
 	mu         sync.RWMutex
 	loaded     bool
 	profiles   map[string]Profile
-	writeSeq   uint64
-	writeMu    sync.Mutex
-	writtenSeq uint64
+	writeSeq       uint64
+	writeMu        sync.Mutex
+	writtenSeq     uint64
+	fwdMu          sync.Mutex
+	forwards       map[string]*sshForwardHandle
+	forwardStarter func(ctx context.Context, prof Profile, remoteHost string, remotePort, localPort int) (int, context.CancelFunc, chan struct{}, error)
 }
 
 // NewService constructs a profile handle service backed by storePath.
@@ -258,6 +275,7 @@ func toPublic(p Profile) PublicProfile {
 		Kind:        p.Kind,
 		Description: p.Description,
 		ReadOnly:    p.ReadOnly,
+		Tier:        normalizeTier(p.Tier),
 		TargetHint:  hint,
 		HasAuth:     hasAuth,
 		HeaderKeys:  keys,
@@ -429,6 +447,9 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 		if strings.TrimSpace(in.SSLMode) == "" {
 			in.SSLMode = prev.SSLMode
 		}
+		if strings.TrimSpace(in.Tier) == "" {
+			in.Tier = prev.Tier
+		}
 	}
 
 	if err := validateProfileFields(&in); err != nil {
@@ -481,6 +502,10 @@ func validateProfileFields(in *Profile) error {
 		in.Host = strings.TrimSpace(in.Host)
 		in.Username = strings.TrimSpace(in.Username)
 		in.KeyPath = strings.TrimSpace(in.KeyPath)
+		in.Tier = normalizeTier(in.Tier)
+		if in.Tier != TierStandard && in.Tier != TierProduction {
+			return fmt.Errorf("invalid tier %q (expected standard|production)", in.Tier)
+		}
 		if in.Host == "" || strings.HasPrefix(in.Host, "-") {
 			return errors.New("valid host is required for ssh profile")
 		}
@@ -512,6 +537,7 @@ func (s *Service) Delete(id string) (bool, error) {
 	delete(s.profiles, cleanID)
 	seq, snap := s.snapshotLocked()
 	s.mu.Unlock()
+	s.StopForwardsByProfile(cleanID)
 	if err := s.persistSnapshot(seq, snap); err != nil {
 		return false, err
 	}
@@ -527,7 +553,7 @@ func (s *Service) IsSafeReadCall(raw json.RawMessage) bool {
 		return false
 	}
 	act := strings.ToLower(strings.TrimSpace(req.Action))
-	if act == "list" || act == "test" {
+	if act == "list" || act == "test" || act == "ssh_list_forwards" {
 		return true
 	}
 	pub, ok := s.GetPublic(req.Profile)
@@ -543,7 +569,10 @@ func (s *Service) IsSafeReadCall(raw json.RawMessage) bool {
 		return ro && (pub.Kind == KindSQLite || pub.Kind == KindPostgres || pub.Kind == KindMySQL)
 	case "ssh_exec":
 		ro, _ := IsReadOnlySSHCommand(req.Command)
-		return ro && pub.ReadOnly && pub.Kind == KindSSH
+		return ro && pub.ReadOnly && pub.Tier != TierProduction && pub.Kind == KindSSH
+	case "ssh_read_file":
+		ro, _ := IsSafeSSHReadPath(req.Path)
+		return ro && pub.ReadOnly && pub.Tier != TierProduction && pub.Kind == KindSSH
 	default:
 		return false
 	}
@@ -558,6 +587,12 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) (map[string]any
 			return nil, err
 		}
 		return map[string]any{"profiles": toAgentListProfiles(items), "count": len(items)}, nil
+	}
+	if act == "ssh_list_forwards" {
+		return s.invokeSSHListForwards(req)
+	}
+	if act == "ssh_stop_forward" {
+		return s.invokeSSHStopForward(req)
 	}
 
 	profID := strings.TrimSpace(req.Profile)
@@ -582,10 +617,14 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) (map[string]any
 		return s.invokeSQLQuery(ctx, prof, req)
 	case "ssh_exec":
 		return s.invokeSSHExec(ctx, prof, req)
+	case "ssh_read_file":
+		return s.invokeSSHReadFile(ctx, prof, req)
+	case "ssh_forward_port":
+		return s.invokeSSHForwardPort(ctx, prof, req)
 	case "test":
 		return s.invokeTestConnection(ctx, prof)
 	default:
-		return nil, fmt.Errorf("unsupported action %q (expected list|http_request|sql_query|ssh_exec|test)", req.Action)
+		return nil, fmt.Errorf("unsupported action %q", req.Action)
 	}
 }
 
@@ -664,76 +703,6 @@ func (s *Service) InvokeJSON(ctx context.Context, raw json.RawMessage) (map[stri
 	return s.Invoke(ctx, req)
 }
 
-// RegisterRoutes mounts desktop-only management endpoints on mux.
-func (s *Service) RegisterRoutes(mux *http.ServeMux, rejectRemote func(*http.Request) bool) {
-	handler := func(w http.ResponseWriter, r *http.Request) {
-		if rejectRemote != nil && rejectRemote(r) {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"error":"dataprofiles management is desktop-only"}`)
-			return
-		}
-		if r.URL.Path == "/api/hoxi/dataprofiles/ssh-hosts" {
-			if r.Method != http.MethodGet {
-				writeProfileJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
-				return
-			}
-			s.handleListSSHConfigHosts(w, r)
-			return
-		}
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/test") {
-			var body struct {
-				ID string `json:"id"`
-			}
-			_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
-			id := firstNonEmpty(body.ID, r.URL.Query().Get("id"))
-			res, err := s.Invoke(r.Context(), InvokeRequest{Action: "test", Profile: id})
-			if err != nil {
-				writeProfileJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			writeProfileJSON(w, http.StatusOK, res)
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			items, err := s.List()
-			if err != nil {
-				writeProfileJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-				return
-			}
-			writeProfileJSON(w, http.StatusOK, map[string]any{"profiles": items})
-		case http.MethodPost, http.MethodPut:
-			var in Profile
-			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-				writeProfileJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-				return
-			}
-			pub, err := s.Upsert(in)
-			if err != nil {
-				writeProfileJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-				return
-			}
-			writeProfileJSON(w, http.StatusOK, map[string]any{"profile": pub})
-		case http.MethodDelete:
-			id := strings.TrimSpace(r.URL.Query().Get("id"))
-			if id == "" && strings.HasPrefix(r.URL.Path, "/api/hoxi/dataprofiles/") {
-				id = strings.TrimPrefix(r.URL.Path, "/api/hoxi/dataprofiles/")
-			}
-			removed, err := s.Delete(id)
-			if err != nil {
-				writeProfileJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-				return
-			}
-			writeProfileJSON(w, http.StatusOK, map[string]any{"removed": removed})
-		default:
-			writeProfileJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
-		}
-	}
-	mux.HandleFunc("/api/hoxi/dataprofiles", handler)
-	mux.HandleFunc("/api/hoxi/dataprofiles/", handler)
-}
-
 func toAgentListProfiles(items []PublicProfile) []AgentProfileSummary {
 	out := make([]AgentProfileSummary, 0, len(items))
 	for _, p := range items {
@@ -743,6 +712,7 @@ func toAgentListProfiles(items []PublicProfile) []AgentProfileSummary {
 			Kind:        p.Kind,
 			Description: p.Description,
 			ReadOnly:    p.ReadOnly,
+			Tier:        p.Tier,
 			HasAuth:     p.HasAuth,
 		}
 		if p.Kind != KindSSH && p.Kind != KindHTTPAPI {
@@ -751,10 +721,4 @@ func toAgentListProfiles(items []PublicProfile) []AgentProfileSummary {
 		out = append(out, summary)
 	}
 	return out
-}
-
-func writeProfileJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
 }

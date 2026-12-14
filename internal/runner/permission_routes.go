@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+type permissionReplyBody struct {
+	Reply           string `json:"reply"`
+	Message         string `json:"message"`
+	GrantClass      bool   `json:"grantClass"`
+	TTLMinutes      int    `json:"ttlMinutes"`
+	ClientRequestID string `json:"clientRequestId"`
+}
+
 func (s *Service) lookupPermissionReply(permissionID, clientRequestID, reply string) ([]byte, bool) {
 	clientRequestID = strings.TrimSpace(clientRequestID)
 	if clientRequestID == "" || s.ledger == nil {
@@ -96,12 +104,7 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 		writeJSONError(w, http.StatusBadRequest, "invalid reply")
 		return
 	}
-	var parsedReply struct {
-		Reply           string `json:"reply"`
-		Message         string `json:"message"`
-		GrantClass      bool   `json:"grantClass"`
-		ClientRequestID string `json:"clientRequestId"`
-	}
+	var parsedReply permissionReplyBody
 	if err := json.Unmarshal(raw, &parsedReply); err != nil ||
 		(parsedReply.Reply != "once" && parsedReply.Reply != "always" && parsedReply.Reply != "reject") {
 		writeJSONError(w, http.StatusBadRequest, "reply must be once, always or reject")
@@ -163,6 +166,9 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 			return
 		}
 		classes, problem := grantClassesForReply(source, parsedReply.Reply, ask.item, ask.dir)
+		if problem == "" && s.containsProductionSSHClass(classes) {
+			problem = "production SSH profiles require explicit per-action confirmation and cannot use a session grant"
+		}
 		if problem != "" {
 			release()
 			status := http.StatusBadRequest
@@ -248,7 +254,7 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 			s.status.SetPendingApproval(id, "", false)
 		}
 		if len(granted) > 0 {
-			s.gate.addClassGrants(ask.sessionID, granted, source)
+			s.gate.addClassGrantsWithTTL(ask.sessionID, granted, source, parsedReply.TTLMinutes)
 			go s.reconcilePendingApprovals()
 		}
 		if alwaysPerm != "" {
@@ -271,12 +277,7 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 		writeCodedRunnerError(w, http.StatusServiceUnavailable, ErrCodeRequestStorageUnavailable, "request ledger could not be loaded; restore it and restart before replying", "")
 		return
 	}
-	var body struct {
-		Reply           string `json:"reply"`
-		Message         string `json:"message"`
-		GrantClass      bool   `json:"grantClass"`
-		ClientRequestID string `json:"clientRequestId"`
-	}
+	var body permissionReplyBody
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid reply")
 		return
@@ -387,7 +388,7 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	if s.gate.deliverReplyWithClassGrants(id, pa, reply, granted, source) {
+	if s.gate.deliverReplyWithClassGrantsTTL(id, pa, reply, granted, source, body.TTLMinutes) {
 		if len(granted) > 0 {
 			go s.reconcilePendingApprovals()
 		}

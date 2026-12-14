@@ -11,6 +11,7 @@ import {
 } from "./message-lookup";
 import { clearPendingHistoryPatch, forgetPendingSessionAI, restoreSessionAI } from "./session-ai";
 import { clearSessionGoal } from "./session-goal-state";
+import { clearSessionSideChat } from "./side-chat";
 import { forgetSessionTaskHistory } from "./task-history";
 import {
   forgetSessionHistory,
@@ -740,6 +741,7 @@ export function purgeSessionsFromStoreState(
     clearSessionAutoTarget(id);
     clearSubagentDrawerOverride(id);
     clearSessionGoal(id);
+    clearSessionSideChat(id);
     forgetPendingSessionAI(id);
     forgetSessionIndexState(id);
     forgetRunnerSession(id);

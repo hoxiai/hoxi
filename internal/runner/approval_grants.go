@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ApprovalGrant describes one in-memory session-scoped "always" grant.
@@ -28,6 +29,7 @@ type ApprovalGrant struct {
 	Scope     string `json:"scope"`   // "session_memory"
 	Source    string `json:"source"`  // "desktop"
 	CreatedAt int64  `json:"createdAt"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
 }
 
 // openCodeSessionGrantRefused applies sessionGrantRefusal to an OpenCode shell
@@ -168,9 +170,17 @@ func (g *approvalGate) listGrants() []ApprovalGrant {
 			out = append(out, gr)
 		}
 	}
-	for _, classes := range g.classGrants {
-		for _, gr := range classes {
+	now := time.Now().UnixMilli()
+	for sid, classes := range g.classGrants {
+		for k, gr := range classes {
+			if gr.ExpiresAt > 0 && now >= gr.ExpiresAt {
+				delete(classes, k)
+				continue
+			}
 			out = append(out, gr)
+		}
+		if len(classes) == 0 {
+			delete(g.classGrants, sid)
 		}
 	}
 	return out

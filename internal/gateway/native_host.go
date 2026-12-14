@@ -19,6 +19,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/dataprofiles"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/lsp"
+	"github.com/hoxiai/hoxi/internal/mcpguard"
 	"github.com/hoxiai/hoxi/internal/skills"
 	"github.com/hoxiai/hoxi/internal/termhost"
 )
@@ -33,6 +34,7 @@ type nativeHostState struct {
 	termSvc        TerminalHandler
 	dataProfileSvc DataProfileHandler
 	dataProfileMgr *dataprofiles.Service
+	mcpGuard       *mcpguard.Service
 	lspMgr         *lsp.Manager
 	remoteHostMgr  interface {
 		RegisterRoutes(mux *http.ServeMux, isRemote func(*http.Request) bool)
@@ -56,6 +58,7 @@ func (g *Gateway) initNativeHost() {
 	dp := dataprofiles.NewService(hoxipaths.DataProfilesPath(), nil)
 	g.dataProfileSvc = dp
 	g.dataProfileMgr = dp
+	g.initMCPGuard()
 	g.remoteHostMgr = newDefaultRemoteHostService()
 	// Persistent language servers are not launched until their processes are
 	// session-confined and their IPC writes are cancellable. Keep CLI diagnostics.
@@ -66,6 +69,13 @@ func (g *Gateway) initNativeHost() {
 				return "", false, false
 			}
 			return pub.Kind, pub.ReadOnly, true
+		})
+		g.runner.SetDataProfileTierChecker(func(profileID string) (string, bool) {
+			pub, ok := dp.GetPublic(profileID)
+			if !ok {
+				return "", false
+			}
+			return pub.Tier, true
 		})
 	}
 }
@@ -81,7 +91,11 @@ func (g *Gateway) closeNativeHost() {
 	g.closeNativeLSP()
 	g.originMu.RLock()
 	ts := g.termSvc
+	dpMgr := g.dataProfileMgr
 	g.originMu.RUnlock()
+	if dpMgr != nil {
+		dpMgr.CloseAllForwards()
+	}
 	if ts != nil {
 		ts.CloseAll()
 	}
@@ -316,7 +330,7 @@ func (g *Gateway) invokeNativeHostTool(
 		if dp == nil {
 			return agent.HostToolResult{Title: toolName}, fmt.Errorf("data profile service is not configured")
 		}
-		res, err := dp.InvokeJSON(ctx, input)
+		res, err := dp.InvokeJSON(ctx, bindDataProfileSessionID(input, tc.SessionID))
 		if err != nil {
 			raw, _ := json.Marshal(res)
 			return agent.HostToolResult{Title: toolName, Output: strings.TrimSpace(string(raw)), Metadata: res}, err
@@ -606,6 +620,7 @@ func (g *Gateway) registerNativeHostRoutes() {
 	if g.dataProfileMgr != nil {
 		g.dataProfileMgr.RegisterRoutes(g.mux, isRemoteRequest)
 	}
+	g.registerMCPGuardRoutes()
 	registerRemoteHostRoutes(g)
 }
 
@@ -759,4 +774,25 @@ func (g *Gateway) handleNativePathInfo(w http.ResponseWriter, r *http.Request) {
 		"worktree":  dir,
 		"directory": dir,
 	})
+}
+
+func bindDataProfileSessionID(raw json.RawMessage, sessionID string) json.RawMessage {
+	var obj map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &obj); err != nil || obj == nil {
+		return raw
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		if _, has := obj["sessionID"]; !has {
+			return raw
+		}
+		delete(obj, "sessionID")
+	} else {
+		obj["sessionID"] = sid
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
 }

@@ -60,6 +60,7 @@ export default function ChangedFilesSummary(props: {
   align?: "center" | "start";
   resetKey?: string | null;
   onUndo?: () => void;
+  onSurgicalUndo?: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
   const [expanded, setExpanded] = createSignal(false);
@@ -177,6 +178,17 @@ export default function ChangedFilesSummary(props: {
               </div>
 
               <div class="flex items-center gap-2 shrink-0">
+                <Show when={props.onSurgicalUndo}>
+                  <button
+                    type="button"
+                    onClick={() => props.onSurgicalUndo?.()}
+                    title={t("timeline.turnUndoBtnTooltip")}
+                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  >
+                    <span>{t("timeline.turnUndoBtn")}</span>
+                  </button>
+                </Show>
+
                 <Show when={props.onUndo}>
                   <button
                     type="button"
