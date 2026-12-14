@@ -170,7 +170,7 @@ func (e *interruptedNativeEngine) Summarize(_ context.Context, _, _, _ string) (
 
 func waitForRunnerSessionIdle(t *testing.T, ch <-chan SSEEvent) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(runTestTurnTimeout())
 	for {
 		select {
 		case evt := <-ch:

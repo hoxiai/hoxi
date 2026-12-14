@@ -418,7 +418,9 @@ func TestNativeProtectedFileSessionGrantAndRefusals(t *testing.T) {
 	}
 
 	// Second edit to the SAME file auto-approves via session grant without prompting!
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	// Bound the whole hook, including platform filesystem checks, not just
+	// the grant lookup. No one replies to an unexpected second prompt.
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel2()
 	if err := hook(ctx2, NativePermissionRequest{
 		SessionID: sid, CallID: "call_2", ToolName: "edit", Input: rawSkillArgs,
@@ -426,8 +428,9 @@ func TestNativeProtectedFileSessionGrantAndRefusals(t *testing.T) {
 		t.Fatalf("second edit to granted file should auto-approve, got: %v", err)
 	}
 
-	// Different skill file, .git/config, and hoxi.json MUST still ask; .git/config & hoxi.json must NOT offer file grant!
-	svc.gate.waitLimit = 50 * time.Millisecond
+	// The next approval must still be live when checking the invalid grant:
+	// a timed-out approval returning 404 would not prove that grants are denied.
+	svc.gate.waitLimit = 5 * time.Second
 	for _, ungrantable := range []string{".git/config", "hoxi.json"} {
 		rawBad, _ := json.Marshal(map[string]string{"filePath": ungrantable})
 		done := make(chan error, 1)
@@ -445,8 +448,12 @@ func TestNativeProtectedFileSessionGrantAndRefusals(t *testing.T) {
 		if code := postReply(badID, map[string]interface{}{"reply": "once", "grantClass": true}); code == http.StatusOK {
 			t.Fatalf("grantClass reply for %s must fail!", ungrantable)
 		}
-		_ = postReply(badID, map[string]interface{}{"reply": "reject"})
-		<-done
+		if code := postReply(badID, map[string]interface{}{"reply": "reject"}); code != http.StatusOK {
+			t.Fatalf("explicit rejection of %s failed: %d", ungrantable, code)
+		}
+		if err := <-done; err == nil {
+			t.Fatalf("rejected edit to %s succeeded", ungrantable)
+		}
 	}
 }
 

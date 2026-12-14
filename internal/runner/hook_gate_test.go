@@ -100,7 +100,7 @@ func waitDecision(t *testing.T, ch chan agyhook.Decision, what string) agyhook.D
 
 func waitForEvent(t *testing.T, ch chan SSEEvent, typ string) SSEEvent {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(runTestTurnTimeout())
 	for {
 		select {
 		case evt := <-ch:
