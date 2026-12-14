@@ -1,6 +1,13 @@
 # Changelog
 
-All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/) and consumed directly by `.github/workflows/release.yml` and `scripts/ai-release.sh`.
+All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/).
+
+## [v0.8.0](docs/release-notes/v0.8.0.md) — 2026-12-14
+
+- **Projects and conversations**: Archive and restore projects, ask follow-up questions in side chats, undo individual turns and preview videos at full size. Added the Studio Neutral theme, adjustable thread width and desktop overlays on macOS and Windows.
+- **Remote tools**: Connect to remote MCP servers with OAuth PKCE or bearer tokens, import SSH profiles and review changes to tool definitions. Updated the native engine to `hoxi-agent v0.1.19`.
+- **Reliability and isolation**: Reduced macOS background memory use, improved concurrent streaming and tightened Linux sandbox write scopes. Linux now requests approval instead of relying on automatic containment for opaque commands.
+- **Distribution**: Standalone local coding remains available without sign-in. Hosted services are optional extensions. Desktop releases no longer bundle a Hoxi Remote APK.
 
 ## [v0.7.16](docs/release-notes/v0.7.16.md) — 2026-12-13
 

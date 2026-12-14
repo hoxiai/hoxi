@@ -26,7 +26,7 @@
   │  HTTPS  https://<gopanel>/api/tunnel/hoxi-nodes/<nodeId>/proxy/api/hoxi/...
   │  X-Auth: <GoPanel 登录 JWT>（可带 EntranceCode）
   ▼
-公网 GoPanel 
+公网 GoPanel
   │  JWT 管理员鉴权 → 请求头白名单 → 本机隧道入口 127.0.0.1:<随机端口>
   │  （复用网站隧道的 serveTunnelHTTP，按 serviceId=hoxi-gateway 选路）
   ▼  WSS /api/tunnel/connect（Mac 主动外连，9 字节头二进制多路复用帧）
