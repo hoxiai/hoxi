@@ -69,7 +69,8 @@ func TestFileCoordinatorSerializesConcurrentLocalEditsAndProtectsDifferentFiles(
 
 	step1Done := make(chan struct{})
 	allowStep2 := make(chan struct{})
-	var bWaitedNotice atomic.Bool
+	bWaitedNotice := make(chan struct{})
+	notifyWait := sync.OnceFunc(func() { close(bWaitedNotice) })
 	var bFinishedAfterA atomic.Bool
 	var aFinished atomic.Bool
 
@@ -88,7 +89,11 @@ func TestFileCoordinatorSerializesConcurrentLocalEditsAndProtectsDifferentFiles(
 				coord1.Release()
 				close(step1Done)
 
-				<-allowStep2
+				select {
+				case <-allowStep2:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 				coord2, err := req.CoordinateFileEdit(ctx, []string{sharedFile}, nil)
 				if err != nil {
 					return err
@@ -105,7 +110,7 @@ func TestFileCoordinatorSerializesConcurrentLocalEditsAndProtectsDifferentFiles(
 			infoB.ID: func(ctx context.Context, req NativeTurnRequest) error {
 				coord, err := req.CoordinateFileEdit(ctx, []string{sharedFile}, func(waitedPath string) {
 					if strings.HasSuffix(waitedPath, "shared.go") {
-						bWaitedNotice.Store(true)
+						notifyWait()
 					}
 				})
 				if err != nil {
@@ -152,18 +157,29 @@ func TestFileCoordinatorSerializesConcurrentLocalEditsAndProtectsDifferentFiles(
 
 	var wg sync.WaitGroup
 	errCh := make(chan error, 3)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*runTestTurnTimeout())
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, err := svc.RunPromptAndWait(context.Background(), infoA.ID, PromptRequest{Text: "edit shared in 2 steps"})
+		_, err := svc.RunPromptAndWait(ctx, infoA.ID, PromptRequest{Text: "edit shared in 2 steps"})
 		errCh <- err
 	}()
 
-	<-step1Done
+	select {
+	case <-step1Done:
+	case err := <-errCh:
+		t.Fatalf("session A exited before acquiring shared.go: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 
 	// Unrelated file in session C finishes immediately while session A is still mid-turn!
-	if _, err := svc.RunPromptAndWait(context.Background(), infoC.ID, PromptRequest{Text: "edit other.go"}); err != nil {
+	if _, err := svc.RunPromptAndWait(ctx, infoC.ID, PromptRequest{Text: "edit other.go"}); err != nil {
 		t.Fatalf("session C on unrelated file failed: %v", err)
 	}
 
@@ -171,15 +187,15 @@ func TestFileCoordinatorSerializesConcurrentLocalEditsAndProtectsDifferentFiles(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, err := svc.RunPromptAndWait(context.Background(), infoB.ID, PromptRequest{Text: "edit shared"})
+		_, err := svc.RunPromptAndWait(ctx, infoB.ID, PromptRequest{Text: "edit shared"})
 		errCh <- err
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for !bWaitedNotice.Load() && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !bWaitedNotice.Load() {
+	select {
+	case <-bWaitedNotice:
+	case err := <-errCh:
+		t.Fatalf("turn exited before the shared.go wait notice: %v", err)
+	case <-time.After(runTestTurnTimeout()):
 		t.Fatal("expected session B to emit wait notice while session A owns shared.go lease")
 	}
 
