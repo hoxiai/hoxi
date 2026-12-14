@@ -26,7 +26,7 @@
 
 - **任务总览与定时任务**（`internal/scheduler` + `web/src/store/task-overview.ts` + `web/src/store/schedules.ts`）：已完成、失败或取消的编队子任务和子会话可从桌面任务列表移除（本地显示偏好，不删除会话或代码改动；运行中的行不可移除）。工作区级定时任务存本机 `~/.hoxi/schedules.json`（受 `hoxipaths` 与审批策略保护、不入远程隧道），支持 Cron/固定间隔、绑定固定会话或按次新建会话（默认 `local` 不强制 worktree，可选 `worktree` 与命令沙箱）、可选绑定 Skill 与显式模型配置，并可通过原生 `hoxi_schedule` 工具经桌面一次性审批确认创建（定时会话自身禁止递归修改）及 `hoxi schedule` CLI 管理。
 
-- **可选会话上下文**：扩展按 Runner 实例注册 `SessionContextPolicy`，提供接管判断、上下文分段和运行时隔离条件。宿主在目录校验和模式解析后拼接提示，原生续接复用账本已有分段，外部 CLI 按运行时和分段摘要去重。隔离模式及其委派子会话不挂载会话扩展包和动态 MCP；普通分叉按自身模式判断。未注册时宿主不识别扩展专属模式或标签。原生工作流指引通过可选 SDK 方法 `SetWorkflowGuidance` 传递，不能放宽工具审批。固定依赖 `v0.1.18` 仍内置旧标签判断，升级 SDK 前独立二进制仍含这些历史常量。
+- **可选会话上下文**：扩展按 Runner 实例注册 `SessionContextPolicy`，提供接管判断、上下文分段和运行时隔离条件。宿主在目录校验和模式解析后拼接提示，原生续接复用账本已有分段，外部 CLI 按运行时和分段摘要去重。隔离模式及其委派子会话不挂载会话扩展包和动态 MCP；普通分叉按自身模式判断。未注册时宿主不识别扩展专属模式或标签。原生工作流指引通过可选 SDK 方法 `SetWorkflowGuidance` 传递（`hoxi-agent v0.1.19` 已移除内置旧应用标签判断），不能放宽工具审批。
 - **会话扩展包与命令沙箱**：扩展自行选择安装版本，通过 `SessionBundleResolver` 给出技能目录、追加到 `PATH` 末尾的工具目录、非敏感环境变量和只读执行根。宿主不按应用 ID 查找版本；Runner 复核会话与实际目录、校验路径并过滤环境变量。空会话 ID 仅供草稿发现技能。原生命令和 CLI 每次启动各取一份快照，环境与沙箱共用；解析失败或 CLI 重试时快照改变则不启动。`sandbox.WithReadOnlyExecRoots` 只收紧写权限，不解除已有的拒读、拒执行或路径限制。按需票据不叠加第二层沙箱，只接受其已保护的执行根。未启用命令沙箱时，目录声明本身不提供系统级写隔离。
 - **扩展一次性桌面审批**：进程内扩展调用 `runner.Service.RequestDesktopApproval`，提供动作名、展示范围与 JSON 快照；没有新增 HTTP 发起入口。Runner 分配审批 ID、标记高风险、校验托管会话、实际目录和继承的工具禁令，沿用 SSE、托盘、超时与审计。只接受桌面本机的一次性回答，策略与会话授权均不能代答；无人值守、取消、关停或到期不会放行。审批回执仅确认回答已送达，不代表执行成功。扩展仍须复核资源归属、时效与版本并保证一次性消费。
 
@@ -86,7 +86,7 @@
 - **桌面账号与官方渠道**：独立构建不加载或验签桌面账号，不使用磁盘残留的 `hoxi-official` 凭据。扩展启动时通过 `BindDesktopAccount` 绑定账号和 `RegisterOfficialRoutes`；清理回调就绪后才执行 `VerifyStoredAccount`。注销或 401 清理关联凭据。Web 通过 `registerDesktopAccount` 注入请求，并由扩展提供菜单和设置页。缺扩展时 `/api/hoxi/{auth,provider/official,tools}` 及其子路由在本地返回 404，远程始终拒绝。
 - **账号权益**：扩展通过 `registerAccountBenefits` 接入状态。会员查询与签到校验本机 UI、启动令牌及离线设置；`auth.Service.AccountAction` 只访问注册时指定的 JSON 资源，并在取凭据时校验 `/api/hoxi/auth/status` 返回的 `accountRevision`（请求头 `X-Hoxi-Account-Revision`）。版本冲突时重新读取身份，不重放写操作。
 - **云工具**：`/api/hoxi/tools/{discover,inspect,run}`、工具技能与 `registerMediaFallback` 对应的按钮由扩展启用，离线时禁止调用。旧版已安装的 Hoxi `tools` 技能保留在磁盘上，缺服务时标记为不可用。工具桥要求本机每次启动生成的 Agent 令牌，不接受 UI 令牌或匿名回环请求；`run` 仍须审批。
-- **原生工具目录**：宿主在每轮指定可用的可选工具。支持 `TurnRequest.SetAllowedHostTools` 的 SDK 同时限制提示、按需加载、直接调用及子任务；独立构建固定的 `v0.1.18` 由网关在协议序列化前过滤工具定义和旧加载结果，并在审批前拒绝未启用的云工具。实际执行仍需通过网关实时检查。OpenCode 插件只在扩展启用且联网时注册云工具。
+- **原生工具目录**：宿主在每轮指定可用的可选工具。固定依赖 `hoxi-agent v0.1.19` 原生支持 `TurnRequest.SetAllowedHostTools`，可同时限制提示、按需加载、直接调用及子任务；网关同时在协议序列化前与审批前保留兜底过滤。实际执行仍需通过网关实时检查。OpenCode 插件只在扩展启用且联网时注册云工具。
 
 ## 二、规划（未实现）
 
