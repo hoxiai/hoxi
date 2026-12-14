@@ -96,6 +96,17 @@ describe("Session reading restoration", () => {
       flush();
       assertEqual(el.scrollTop, 550);
 
+      controller.prepareForSuspension();
+      el.scrollTop = 0;
+      controller.ready(["old-turn"], true);
+      controller.resized();
+      flush();
+      assertEqual(el.scrollTop, 0);
+      anchorTop += 70;
+      controller.ready(["old-turn"], false);
+      flush();
+      assertEqual(el.scrollTop, 620, "restore the reading anchor across a hidden layout change");
+
       controller.switchSession("B");
       controller.ready([], false);
       el.scrollHeight = 2000;

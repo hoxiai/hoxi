@@ -28,6 +28,13 @@ export function createSessionScrollController(options: {
     }
   };
 
+  const cancelFrames = () => {
+    cancelScheduledCapture();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (settling !== undefined) cancelAnimationFrame(settling);
+    frame = settling = undefined;
+  };
+
   const rememberPosition = (id: string, pos: Position) => {
     if (positions.has(id)) positions.delete(id);
     positions.set(id, pos);
@@ -132,12 +139,19 @@ export function createSessionScrollController(options: {
     isRestoring() {
       return Boolean(pending);
     },
+    prepareForSuspension() {
+      cancelFrames();
+      capture();
+      // Keep an in-flight session switch, or restore the current reading
+      // anchor once the timeline has mounted again.
+      if (sessionID && !pending) {
+        pending = positions.get(sessionID) ?? { bottom: true, top: 0, offset: 0 };
+      }
+    },
     switchSession(id: string | null) {
       if (id === sessionID) return;
       flushScheduledCapture();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      if (settling !== undefined) cancelAnimationFrame(settling);
-      frame = settling = undefined;
+      cancelFrames();
       sessionID = id;
       ready = false;
       hasTurns = false;
@@ -156,10 +170,7 @@ export function createSessionScrollController(options: {
       else options.scroll.pause();
     },
     followToBottom() {
-      cancelScheduledCapture();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      if (settling !== undefined) cancelAnimationFrame(settling);
-      frame = settling = undefined;
+      cancelFrames();
       pending = { bottom: true, top: 0, offset: 0 };
       if (sessionID) rememberPosition(sessionID, pending);
       options.scroll.resume();
@@ -213,21 +224,14 @@ export function createSessionScrollController(options: {
       } else scheduleCapture();
     },
     interrupt() {
-      cancelScheduledCapture();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      if (settling !== undefined) cancelAnimationFrame(settling);
-      frame = settling = undefined;
+      cancelFrames();
       if (pending) {
         if (pending.bottom) options.scroll.resume();
         else options.scroll.pause();
       }
       pending = undefined;
     },
-    dispose() {
-      cancelScheduledCapture();
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      if (settling !== undefined) cancelAnimationFrame(settling);
-    },
+    dispose: cancelFrames,
   };
 }
 

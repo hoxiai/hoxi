@@ -20,6 +20,7 @@ import {
   findLatestUserTurnID,
   hasOlderSessionHistory,
   imageViewerOpen,
+  isBackgroundRenderingSuspended,
   isReducedRendering,
   isSessionTaskActive,
   loadOlderSessionHistory,
@@ -72,7 +73,9 @@ import { TurnUndoModal } from "./TurnUndoModal";
 export default function MessageStream(props: { hidden?: boolean }) {
   let scroller: HTMLDivElement | undefined;
   let content: HTMLDivElement | undefined;
-  const scroll = createTimelineScroll(() => scroller, () => appSettings.autoScrollStream);
+  const [rowsSuspended, setRowsSuspended] = createSignal(false);
+  const visibleScroller = () => rowsSuspended() ? undefined : scroller;
+  const scroll = createTimelineScroll(visibleScroller, () => appSettings.autoScrollStream);
   const transcriptControls = createTranscriptControls(() => workspace.activeSessionID);
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [activeMatchTurnID, setActiveMatchTurnID] = createSignal<string | null>(null);
@@ -131,7 +134,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     },
   });
   const readingPosition = createReadingPositionTracker({
-    scroller: () => scroller,
+    scroller: visibleScroller,
     content: () => content,
     sessionID: renderedSessionID,
     assistantTurnIDs,
@@ -257,9 +260,9 @@ export default function MessageStream(props: { hidden?: boolean }) {
     turnIDs,
     loading: () => {
       const id = renderedSessionID();
-      return isLoadingSession() || Boolean(id && workspace.loadingMessagesBySession[id]);
+      return rowsSuspended() || isLoadingSession() || Boolean(id && workspace.loadingMessagesBySession[id]);
     },
-    scroller: () => scroller,
+    scroller: visibleScroller,
     content: () => content,
     scroll,
     ensureTurnVisible: turnWindow.ensureTurnVisible,
@@ -267,8 +270,20 @@ export default function MessageStream(props: { hidden?: boolean }) {
   });
   let promptFollowFrame: number | undefined;
 
+  createEffect(on(isBackgroundRenderingSuspended, (suspend) => {
+    if (suspend) {
+      // Keep in-progress edits and media playback alive. Only remove rebuildable
+      // rows, leaving the composer, execution controls and stream connected.
+      if (scroller?.querySelector('[data-turn-id] :is(textarea, input:not([type="checkbox"]), [contenteditable="true"])')) return;
+      const media = scroller?.querySelectorAll<HTMLMediaElement>("[data-turn-id] :is(audio, video)");
+      if (media && Array.from(media).some((player) => !player.paused)) return;
+      sessionScroll.prepareForSuspension();
+    }
+    setRowsSuspended(suspend);
+  }));
+
   createEffect(on(isReducedRendering, (reduced) => {
-    if (reduced && scroller && !props.hidden && scroll.isFollowing() &&
+    if (reduced && !rowsSuspended() && scroller && !props.hidden && scroll.isFollowing() &&
         !sessionScroll.isRestoring() && turnWindow.recycleTail(scroller)) scroll.jumpToBottom();
   }));
 
@@ -303,6 +318,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
   }, { defer: true }));
 
   createEffect(() => {
+    if (rowsSuspended()) return;
     void isSessionBusy();
     void showThinkingPlaceholder();
     void turns().length;
@@ -316,6 +332,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     if (runwayFrame !== undefined) cancelAnimationFrame(runwayFrame);
   });
   createEffect(() => {
+    if (rowsSuspended()) return;
     void renderedSessionID();
     void isLoadingSession();
     const count = turnWindow.visibleTurns().length;
@@ -323,7 +340,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     if (runwayFrame !== undefined) cancelAnimationFrame(runwayFrame);
     runwayFrame = requestAnimationFrame(() => {
       runwayFrame = undefined;
-      if (!scroller || props.hidden || isLoadingSession() || sessionScroll.isRestoring()) return;
+      if (!scroller || rowsSuspended() || props.hidden || isLoadingSession() || sessionScroll.isRestoring()) return;
       turnWindow.ensureTopRunway(scroller, scroll.isFollowing());
       if (appSettings.autoScrollStream && scroll.isFollowing()) {
         scroll.jumpToBottom();
@@ -332,7 +349,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
   });
 
   const onScroll = () => {
-    if (!scroller) return;
+    if (!scroller || rowsSuspended()) return;
     readingPosition.schedule();
     transcriptControls.onScroll(scroller.scrollTop);
     if (sessionScroll.isRestoring()) return;
@@ -347,7 +364,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
   const { scrollToTurn } = createMessageNavigation({
     sessionID: () => workspace.activeSessionID,
     directory: () => sessionDirectory(workspace.activeSessionID),
-    hidden: () => props.hidden,
+    hidden: () => props.hidden || rowsSuspended(),
     turns,
     scroller: () => scroller,
     interrupt: sessionScroll.interrupt,
@@ -553,7 +570,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
               onLoadAll={() => turnWindow.loadAllEarlier(scroller)}
             />
 
-            <For each={turnWindow.visibleTurns()}>
+            <For each={rowsSuspended() ? [] : turnWindow.visibleTurns()}>
               {(turn, idx) => {
                 const globalIndex = createMemo(() => turnWindow.globalIndex(idx()));
                 const enterClass = idx() > 0 && turn.info.id.startsWith("optimistic_") &&

@@ -6,7 +6,7 @@
 
 ### 1.1 桌面端
 
-- **macOS 渲染内存保护**（`internal/app/webview_memory_darwin.*`、`web/src/store/renderer-memory.ts`）每 15 秒尝试读取主窗口 WebContent 的物理内存占用（`ri_phys_footprint`）。进程标识依赖 WebKit 可选的非公开接口 `_webProcessIdentifier`，不可用时仅依靠 macOS 内存压力通知。达到 3 GiB 或收到系统内存警告时，释放空闲会话与可重建缓存，暂停会话代码块和文件预览的语法高亮，卸载屏幕外的本地图片。持续高占用时每分钟再次回收，达到 6 GiB 提醒保存草稿，回落到 2 GiB 及以下且系统压力解除后恢复正常渲染。这些阈值用于提前减负，不保证内存硬上限。保护逻辑不会终止任务或主动重载窗口。WebContent 被系统终止后的恢复仍由 `webview_recovery.go` 处理。
+- **macOS 渲染内存保护**（`internal/app/webview_memory_darwin.*`、`web/src/store/renderer-memory.ts`）每 5 秒及应用即将失去焦点时尝试读取主窗口 WebContent 的物理内存占用（`ri_phys_footprint`）。进程标识依赖 WebKit 可选的非公开接口 `_webProcessIdentifier`，不可用时仅依靠 macOS 内存压力通知。考虑到后台内存限制可能更低，达到 1.5 GiB 或收到系统内存警告时即释放空闲会话与可重建缓存，暂停会话代码块和文件预览的语法高亮，卸载屏幕外的本地图片，每分钟重试回收。达到 3 GiB 提醒保存草稿并每 15 秒重试回收，回落到 2 GiB 及以下解除提醒，回落到 1 GiB 及以下且系统压力解除后退出减负模式。减负期间页面不可见时，暂停渲染可重建的消息行，保留有行内输入或媒体正在播放的时间线。页面重新可见后按最新会话内容恢复消息和阅读位置。保护逻辑不会终止任务或主动重载窗口，也不能保证内存硬上限。WebContent 被系统终止后的恢复仍由 `webview_recovery.go` 处理。
 
 - **项目原生配置**（底座 `internal/hoxiconfig`）：执行目录的 `hoxi.json` 只读加载 Skills 路径、MCP 与权限约束，JSONC/类型/路径校验失败明确报错；本机 Provider/Model 仍走 `.hoxi/models.json`。项目 allow 不绕过统一审批，本地 MCP 启动额外询问；有效配置不回写全局，详见 [`hoxi-config.md`](hoxi-config.md)
 

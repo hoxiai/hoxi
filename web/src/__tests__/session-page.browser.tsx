@@ -11,6 +11,7 @@ import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
 import { clearPendingDeepLink, openSessionDeepLink, pendingDeepLink, startDeepLinkNavigation } from "../store/deep-link";
 import { setSurfaceMode, surfaceMode } from "../store/layout";
+import { watchRendererMemory } from "../store/renderer-memory";
 import { noteSessionHistoryTail } from "../store/session-history";
 import { indexSessionFromEvent } from "../store/workspace-sessions";
 import { hydratedSessionIDs } from "../store/session-transcripts";
@@ -331,6 +332,67 @@ async function testStreamedTableRowsAppearWhole() {
   } finally { checking = false; dispose(); element.remove(); }
 }
 
+async function testBackgroundMemory() {
+  const { sid } = fixture();
+  setWorkspace("statusBySession", sid, { type: "busy" });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const stop = watchRendererMemory(window, page);
+  const hide = (hidden: boolean) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+  const notify = (detail: number) => window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail }));
+  const root = host();
+  const dispose = render(() => <MessageStream />, root);
+  const row = () => root.querySelector<HTMLElement>("[data-turn-id]");
+  try {
+    await wait(240);
+    const scroller = root.querySelector<HTMLElement>(".timeline-result-scroll")!;
+    hide(true);
+    assertTrue(Boolean(row()), "normal background work keeps its rows");
+    notify(1);
+    assertEqual(row(), null, "hidden timeline releases message DOM");
+    setWorkspace(produce((state) => {
+      const part = state.messagesBySession[sid][0].parts[0];
+      if (part.type === "text") part.text = "New live output\n\n".repeat(80);
+    }));
+    notify(0);
+    await frame();
+    assertEqual(row(), null, "pressure recovery cannot rebuild a hidden page");
+    hide(false);
+    await frame();
+    assertTrue(!!row()?.textContent?.includes("New live output"), "shows output received while hidden");
+    assertEqual(workspace.statusBySession[sid].type, "busy");
+    assertTrue(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2, "continues following live work");
+
+    notify(2);
+    assertTrue(Boolean(row()), "visible timeline stays mounted");
+    const input = document.createElement("input");
+    input.value = "unfinished edit";
+    row()!.append(input);
+    hide(true);
+    assertTrue(input.isConnected && input.value === "unfinished edit", "keep inline edits");
+    hide(false);
+    input.remove();
+    scroller.scrollTop = 350;
+    scroller.dispatchEvent(new Event("scroll"));
+    await frame();
+    const reading = scroller.scrollTop;
+    assertTrue(reading > 0 && reading < scroller.scrollHeight - scroller.clientHeight - 64, "reading history");
+    hide(true);
+    await frame();
+    assertEqual(row(), null, "visibility changes also release rows under pressure");
+    hide(false);
+    await frame();
+    await frame();
+    assertTrue(Math.abs(scroller.scrollTop - reading) < 2, "restore the historical reading position");
+  } finally {
+    dispose();
+    stop();
+    root.remove();
+  }
+}
+
 async function testScrollUpRevealsEarlierTurnsWithoutBlankTop() {
   const { sid } = fixture();
   const turns: MessageTurn[] = [];
@@ -388,6 +450,7 @@ export async function runBrowserTest(): Promise<string[]> {
     ["enhancement stays bound to the session and unchanged draft", testEnhancement],
     ["export errors never save partial files; retry saves full JSON and Markdown", testExport],
     ["message focus cancels stale work and preserves valid navigation", testNavigation],
+    ["background memory relief preserves streamed updates, edits and reading position", testBackgroundMemory],
     ["cross-surface deep link resolves after the target is indexed", testDeepLinkWithLateSessionIndex],
     ["a streamed table shows only whole rows", testStreamedTableRowsAppearWhole],
     ["scrolling up reveals earlier turns across folded tool runs and compensates scrollTop", testScrollUpRevealsEarlierTurnsWithoutBlankTop],

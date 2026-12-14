@@ -28,6 +28,7 @@ static uint64_t hoxi_webview_footprint(WKWebView *view) {
 
 static dispatch_source_t memoryTimer;
 static dispatch_source_t pressureSource;
+static id willResignObserver;
 static BOOL systemPressure;
 
 static void hoxi_sample_webview_memory(void) {
@@ -47,10 +48,19 @@ void hoxi_webview_memory_start(void) {
     if (memoryTimer != NULL) return;
     dispatch_queue_t main = dispatch_get_main_queue();
     memoryTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, main);
-    dispatch_source_set_timer(memoryTimer, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC),
-                              15 * NSEC_PER_SEC, NSEC_PER_SEC);
+    dispatch_source_set_timer(memoryTimer, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                              5 * NSEC_PER_SEC, NSEC_PER_SEC);
     dispatch_source_set_event_handler(memoryTimer, ^{ hoxi_sample_webview_memory(); });
     dispatch_resume(memoryTimer);
+
+    // Sample before losing focus as the background page may soon be throttled.
+    // Focus alone doesn't mean the page is invisible. The page decides whether
+    // to unmount rows using document.hidden.
+    willResignObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:NSApplicationWillResignActiveNotification object:NSApp
+        queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            hoxi_sample_webview_memory();
+        }];
 
     pressureSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
         DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, main);
@@ -77,6 +87,10 @@ void hoxi_webview_memory_start(void) {
 }
 
 void hoxi_webview_memory_stop(void) {
+    if (willResignObserver != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:willResignObserver];
+        willResignObserver = nil;
+    }
     if (memoryTimer != NULL) {
         dispatch_source_cancel(memoryTimer);
         dispatch_release(memoryTimer);
