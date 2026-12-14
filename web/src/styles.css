@@ -1,5 +1,31 @@
 @import "tailwindcss";
 
+/* Pin CJK weight bands so macOS WebKit dark mode never degrades body text to thin Light faces. */
+@font-face {
+  font-family: "Hoxi CJK";
+  font-weight: 300 449;
+  src:
+    local("PingFang SC Regular"), local("PingFangSC-Regular"),
+    local("Microsoft YaHei"), local("MicrosoftYaHei"),
+    local("Noto Sans CJK SC Regular"), local("NotoSansCJKsc-Regular");
+}
+@font-face {
+  font-family: "Hoxi CJK";
+  font-weight: 450 549;
+  src:
+    local("PingFang SC Medium"), local("PingFangSC-Medium"),
+    local("Microsoft YaHei"), local("MicrosoftYaHei"),
+    local("Noto Sans CJK SC Medium"), local("NotoSansCJKsc-Medium");
+}
+@font-face {
+  font-family: "Hoxi CJK";
+  font-weight: 550 700;
+  src:
+    local("PingFang SC Semibold"), local("PingFangSC-Semibold"),
+    local("Microsoft YaHei Bold"), local("MicrosoftYaHei-Bold"),
+    local("Noto Sans CJK SC Bold"), local("NotoSansCJKsc-Bold");
+}
+
 /*
  * Hoxi Semantic Design Tokens — Kilo-inspired spacious & breathable aesthetic.
  * Light is the default theme; `.dark` on <html> switches every surface to dark.
@@ -54,10 +80,10 @@
   --border-glass-pill: rgba(255, 255, 255, 0.84);
   --shadow-glass-pill: 0 6px 18px -6px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(30, 41, 59, 0.06);
 
-  /* Text (Tailwind Slate hierarchy aligned with Client) */
+  /* Text (Tailwind Slate hierarchy aligned with Client, WCAG AA >= 4.5:1) */
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #5c6b80;
   --text-faint: #94a3b8;
 
   /* Primary Brand Accent (Hoxi Blue — #2563EB / #EFF6FF / #DBEAFE) */
@@ -81,12 +107,12 @@
 
   --status-warning: #f59e0b;
   --warn: #f59e0b;
-  --warn-text: #b45309;
+  --warn-text: #a14607;
   --warn-surface: rgba(245, 158, 11, 0.11);
   --warn-border: rgba(245, 158, 11, 0.34);
 
   --status-danger: #f43f5e;
-  --danger-text: #e11d48;
+  --danger-text: #be123c;
   --danger-surface: rgba(244, 63, 94, 0.08);
   --danger-border: rgba(244, 63, 94, 0.25);
 
@@ -94,7 +120,7 @@
   --violet-surface: rgba(139, 92, 246, 0.1);
   --violet-border: rgba(139, 92, 246, 0.3);
 
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-sans: "Inter", "Hoxi CJK", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", monospace;
 }
 
@@ -130,14 +156,14 @@
   --border-glass-pill: rgba(148, 163, 184, 0.14);
   --shadow-glass-pill: 0 8px 22px -6px rgba(2, 6, 23, 0.6), 0 0 0 1px rgba(148, 163, 184, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
-  /* Text (Tailwind Slate dark hierarchy aligned with Client) */
+  /* Text (Tailwind Slate dark hierarchy aligned with Client, WCAG AA >= 4.5:1) */
   --text-primary: #e2e8f0;
   --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-muted: #7d8fa8;
   --text-faint: #475569;
 
-  /* Primary Brand Accent (Hoxi Blue Dark — #3B82F6 / #17233A / #1E3A5F) */
-  --accent-primary: #3b82f6;
+  /* Primary Brand Accent (Hoxi Blue Dark — WCAG AA contrast on white label) */
+  --accent-primary: #2563eb;
   --accent-text: #93c5fd;
   --accent-surface: rgba(59, 130, 246, 0.14);
   --accent-border: rgba(59, 130, 246, 0.32);
@@ -258,7 +284,7 @@
   --shadow-glass-pill: 0 4px 14px -4px rgba(90, 65, 35, 0.12);
   --text-primary: #2b241c;
   --text-secondary: #5c5143;
-  --text-muted: #7d7160;
+  --text-muted: #6e6353;
   --text-faint: #a0937f;
   --accent-primary: #b45309;
   --accent-foreground: #ffffff;
@@ -314,7 +340,7 @@
   --border-focus: rgba(79, 70, 229, 0.45);
   --text-primary: #0b1020;
   --text-secondary: #414a5e;
-  --text-muted: #697386;
+  --text-muted: #626c7f;
   --text-faint: #9aa3b5;
   --accent-primary: #4f46e5;
   --accent-foreground: #ffffff;
@@ -349,7 +375,7 @@
   --text-secondary: #a9afbd;
   --text-muted: #7c8494;
   --text-faint: #5a6270;
-  --accent-primary: #6366f1;
+  --accent-primary: #585be8;
   --accent-foreground: #ffffff;
   --accent-text: #a5b4fc;
   --accent-surface: rgba(99, 102, 241, 0.16);
@@ -377,6 +403,108 @@ body {
 .selectable-text {
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* Keep source operators (!=, ->, ===) verbatim across code, diffs, and terminals. */
+code,
+pre,
+kbd,
+samp,
+.font-mono,
+.xterm {
+  font-variant-ligatures: none;
+}
+
+/* Theme-aware textarea corner resizer (replaces WebKit's stark light square in dark mode). */
+textarea {
+  --hoxi-resizer-ink: color-mix(in srgb, var(--text-muted) 48%, transparent);
+}
+textarea:not(:disabled):hover,
+textarea:not(:disabled):focus {
+  --hoxi-resizer-ink: color-mix(in srgb, var(--text-muted) 78%, transparent);
+}
+textarea::-webkit-scrollbar-corner {
+  border: 0;
+  background: transparent;
+}
+textarea::-webkit-resizer {
+  border: 0;
+  outline: 0;
+  background-color: transparent;
+  background-image: linear-gradient(
+    135deg,
+    transparent 0 calc(50% - 0.65px),
+    var(--hoxi-resizer-ink) calc(50% - 0.4px) calc(50% + 0.4px),
+    transparent calc(50% + 0.65px) calc(50% + 2.35px),
+    var(--hoxi-resizer-ink) calc(50% + 2.6px) calc(50% + 3.4px),
+    transparent calc(50% + 3.65px)
+  );
+  background-repeat: no-repeat;
+  background-position: right 3px bottom 3px;
+  background-size: 7px 7px;
+}
+
+/* Compact keyboard shortcut cap inside approval and question actions. */
+.hoxi-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.15rem;
+  height: 1.1rem;
+  padding: 0 0.28rem;
+  border-radius: 0.28rem;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+/* Subtle edge drag handle for adjusting conversation reading width without visual clutter. */
+.hoxi-thread-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.hoxi-thread-grip::before {
+  content: "";
+  width: 3px;
+  height: 44px;
+  border-radius: 9999px;
+  background: var(--text-faint);
+  opacity: 0;
+  transform: scaleY(0.65);
+  transition:
+    opacity 180ms var(--ease-enter),
+    transform 180ms var(--ease-enter),
+    background-color 140ms var(--ease-enter);
+}
+.hoxi-thread-grip:hover::before,
+.hoxi-thread-grip:focus-visible::before {
+  opacity: 0.55;
+  transform: scaleY(1);
+  transition-delay: 90ms;
+}
+.hoxi-thread-grip[data-dragging="true"]::before {
+  background: var(--accent-primary);
+  opacity: 0.9;
+  transform: scale(1.25, 1.08);
+  transition-delay: 0ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hoxi-thread-grip::before {
+    transition: none;
+  }
 }
 
 /* Kilo-style Floating Island Pane */

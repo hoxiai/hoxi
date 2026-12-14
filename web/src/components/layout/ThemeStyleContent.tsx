@@ -32,6 +32,12 @@ export const STYLE_SWATCH_OPTIONS: Array<{
     swatch: { canvas: "#f4f7fb", surface: "#ffffff", accent: "#2563eb" },
   },
   {
+    id: "studio",
+    labelKey: "header.styleStudio",
+    descKey: "header.styleStudioDesc",
+    swatch: { canvas: "#f5f5f7", surface: "#ffffff", accent: "#2563eb" },
+  },
+  {
     id: "classic",
     labelKey: "header.styleClassic",
     descKey: "header.styleClassicDesc",

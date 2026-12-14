@@ -122,6 +122,7 @@ export default function SettingsModal() {
             t("companion.sectionTitle"),
             t("companion.nameHoxiChan"),
             t("companion.nameNekoBot"),
+            t("settings.colorSchemeStudio"),
             t("settings.colorSchemeSakura"),
             t("settings.colorSchemeCyber"),
             t("settings.colorSchemeObsidian"),

@@ -43,6 +43,15 @@ import {
 } from "../store/wallpaper";
 import { applyDesktopIntent, setWorkspace, workspace } from "../store/workspace";
 import { computeHelpTipCoords } from "../components/settings/setting-controls";
+import {
+  clampThreadWidthPx,
+  MAX_THREAD_WIDTH_PX,
+  MIN_THREAD_WIDTH_PX,
+  resetThreadMaxWidth,
+  setThreadMaxWidthPx,
+  THREAD_WIDTH_STORAGE_KEY,
+  threadMaxWidthPx,
+} from "../store/thread-width";
 import { assertEqual, describe, it } from "./test-harness";
 
 function withAppearanceFixture(run: (root: HTMLElement, saved: Map<string, string>) => void) {
@@ -53,10 +62,22 @@ function withAppearanceFixture(run: (root: HTMLElement, saved: Map<string, strin
   const descriptors = ["document", "localStorage"].map((key) =>
     Object.getOwnPropertyDescriptor(globalThis, key));
   const saved = new Map<string, string>();
+  const styleProps = new Map<string, string>();
   const classes = new Set<string>();
   const root = {
     dataset: {},
-    style: { setProperty() {} },
+    style: {
+      setProperty(k: string, v: string) {
+        styleProps.set(k, v);
+      },
+      removeProperty(k: string) {
+        styleProps.delete(k);
+        return "";
+      },
+      getPropertyValue(k: string) {
+        return styleProps.get(k) ?? "";
+      },
+    },
     classList: {
       toggle(name: string, enabled: boolean) {
         if (enabled) classes.add(name);
@@ -72,6 +93,7 @@ function withAppearanceFixture(run: (root: HTMLElement, saved: Map<string, strin
     configurable: true, value: {
       getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
     },
   });
   try {
@@ -93,6 +115,8 @@ describe("appearance preferences", () => {
   it("persists the palette independently of light and dark modes, including sakura, cyber, and obsidian", () => {
     withAppearanceFixture((root, saved) => {
       updateAppSetting("themeMode", "light");
+      updateAppSetting("colorScheme", "studio");
+      assertEqual(root.dataset.colorScheme, "studio");
       updateAppSetting("colorScheme", "classic");
       assertEqual(root.dataset.colorScheme, "classic");
       assertEqual(root.classList.contains("dark"), false);
@@ -108,6 +132,21 @@ describe("appearance preferences", () => {
       updateAppSetting("colorScheme", "blue");
       assertEqual(root.classList.contains("dark"), true);
       assertEqual(root.dataset.colorScheme, "blue");
+    });
+  });
+
+  it("clamps, persists, and resets draggable thread reading width cleanly", () => {
+    withAppearanceFixture((root, saved) => {
+      assertEqual(clampThreadWidthPx(200), MIN_THREAD_WIDTH_PX);
+      assertEqual(clampThreadWidthPx(9999), MAX_THREAD_WIDTH_PX);
+      setThreadMaxWidthPx(1120);
+      assertEqual(threadMaxWidthPx(), 1120);
+      assertEqual(saved.get(THREAD_WIDTH_STORAGE_KEY), "1120");
+      assertEqual(root.style.getPropertyValue("--thread-max-width"), "1120px");
+      resetThreadMaxWidth();
+      assertEqual(threadMaxWidthPx(), null);
+      assertEqual(saved.has(THREAD_WIDTH_STORAGE_KEY), false);
+      assertEqual(root.style.getPropertyValue("--thread-max-width"), "");
     });
   });
 

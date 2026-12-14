@@ -115,6 +115,7 @@ export function GeneralAppearanceTab() {
             <For
               each={[
                 { id: "blue" as ColorScheme, label: () => t("settings.colorSchemeBlue"), dot: "#2563eb" },
+                { id: "studio" as ColorScheme, label: () => t("settings.colorSchemeStudio"), dot: "#3f3f46" },
                 { id: "classic" as ColorScheme, label: () => t("settings.colorSchemeClassic"), dot: "#52525b" },
                 { id: "warm" as ColorScheme, label: () => t("settings.colorSchemeWarm"), dot: "#b45309" },
                 { id: "midnight" as ColorScheme, label: () => t("settings.colorSchemeMidnight"), dot: "#6366f1" },

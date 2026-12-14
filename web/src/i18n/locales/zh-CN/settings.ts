@@ -92,6 +92,7 @@ export const settings: SettingsI18n = {
   sectionColorSchemeTitle: "风格",
   sectionColorSchemeDesc: "涵盖极简研发色板、樱粉与赛博二次元皮肤，以及耀石黑金配色",
   colorSchemeBlue: "默认蓝",
+  colorSchemeStudio: "静纸炭墨",
   colorSchemeClassic: "经典色",
   colorSchemeWarm: "暖砂",
   colorSchemeMidnight: "极夜",

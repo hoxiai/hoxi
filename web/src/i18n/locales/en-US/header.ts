@@ -14,6 +14,8 @@ export const header = {
   appearanceStyleLabel: "Style",
   styleBlue: "Default Blue",
   styleBlueDesc: "Hoxi accent with cool mist surfaces",
+  styleStudio: "Studio Neutral",
+  styleStudioDesc: "Matte paper & graphite with hairline borders",
   styleClassic: "Classic Gray",
   styleClassicDesc: "Neutral graphite, easy on the eyes",
   styleWarm: "Warm Sand",

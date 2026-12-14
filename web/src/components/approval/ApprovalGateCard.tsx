@@ -764,17 +764,17 @@ export default function ApprovalGateCard(props: {
             <Show when={busy() !== "reject"} fallback={<LoaderCircle size={12} class="animate-spin" />}>
               <X size={12} />
             </Show>
-            {feedback().trim()
-              ? t("approval.rejectWithFeedback")
-              : t("approval.reject")}
+            <span>{feedback().trim() ? t("approval.rejectWithFeedback") : t("approval.reject")}</span>
+            <kbd class="hoxi-kbd">↵</kbd>
           </button>
           <button
             type="button"
-            class="inline-flex items-center rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             disabled={!!busy()}
             onClick={() => setRejecting(false)}
           >
-            {t("common.cancel")}
+            <span>{t("common.cancel")}</span>
+            <kbd class="hoxi-kbd">Esc</kbd>
           </button>
         </Show>
       </div>

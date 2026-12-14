@@ -66,6 +66,7 @@ import { resolveActiveExecutionCycle } from "./context-activity-turns";
 import { createMessageNavigation } from "./message-navigation";
 import SelectionQuoteBar from "./SelectionQuoteBar";
 import SideChatDrawer from "./SideChatDrawer";
+import ThreadWidthGrips from "./ThreadWidthGrips";
 import { TurnUndoModal } from "./TurnUndoModal";
 
 export default function MessageStream(props: { hidden?: boolean }) {
@@ -530,8 +531,9 @@ export default function MessageStream(props: { hidden?: boolean }) {
 
       <div
         ref={content}
-        class="mx-auto flex w-full max-w-[calc(var(--thread-max-width)+3rem)] min-h-full flex-col px-6 pt-8 pb-12"
+        class="relative mx-auto flex w-full max-w-[calc(var(--thread-max-width)+3rem)] min-h-full flex-col px-6 pt-8 pb-12"
       >
+        <ThreadWidthGrips columnEl={() => content} />
         <Show
           when={!isEmpty()}
           fallback={

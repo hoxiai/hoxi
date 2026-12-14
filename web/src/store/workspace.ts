@@ -166,6 +166,7 @@ export * from "./desktop-window";
 export * from "./side-chat";
 export * from "./turn-undo";
 export * from "./mcp-guard";
+export * from "./thread-width";
 export * from "./time-format";
 export type {
   MCPGuardBaselineSummary,

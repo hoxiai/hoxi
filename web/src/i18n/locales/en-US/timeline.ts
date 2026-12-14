@@ -701,4 +701,5 @@ export const timeline = {
   turnUndoConfirmBtn: "Undo These Files",
   turnUndoApplyingBtn: "Undoing...",
   turnUndoApplied: "Surgically reversed edits in {count} file(s)",
+  threadWidthGripTooltip: "Drag to adjust reading width (double-click to reset)",
 };

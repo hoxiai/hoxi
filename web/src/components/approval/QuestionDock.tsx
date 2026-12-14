@@ -1,8 +1,14 @@
 // web/src/components/approval/QuestionDock.tsx
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Check, HelpCircle, LoaderCircle, MessageSquarePlus } from "lucide-solid";
 import type { QuestionInfo, QuestionRequest } from "../../services/sse-types";
-import { errorMessageOf, rejectQuestionRequest, replyQuestionRequest } from "../../store/workspace";
+import {
+  appSettings,
+  errorMessageOf,
+  rejectQuestionRequest,
+  replyQuestionRequest,
+  workspace,
+} from "../../store/workspace";
 import { extractPlanPreview, PlanConsentPreviewCard } from "./plan-consent-preview";
 import { t } from "../../i18n";
 
@@ -93,6 +99,46 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
     }
   };
 
+  // Safe keyboard ergonomics when focus is not inside a text input or modal:
+  // 1-9 picks option, Enter submits when complete, Esc skips.
+  onMount(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (appSettings.modalOpen || workspace.arenaModalOpen || sending() || rejecting()) return;
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (ev.key >= "1" && ev.key <= "9") {
+        const q = currentQuestion();
+        const optIdx = Number(ev.key) - 1;
+        const opt = q?.options?.[optIdx];
+        if (q && opt) {
+          ev.preventDefault();
+          onOptionClick(activeTab(), opt.label, q);
+        }
+        return;
+      }
+      if (ev.key === "Enter" && canSubmit()) {
+        ev.preventDefault();
+        void onSubmit();
+        return;
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        void onDismiss();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => window.removeEventListener("keydown", onKeyDown));
+  });
+
   return (
     <div class="rounded-xl border border-[var(--accent-border)] bg-[var(--bg-elevated)] overflow-hidden shadow-md">
       {/* Header */}
@@ -106,7 +152,7 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
 
         {/* Multi-question step tabs */}
         <Show when={questions().length > 1}>
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
             <For each={questions()}>
               {(q, idx) => {
                 const answered = () =>
@@ -115,12 +161,12 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
                   <button
                     type="button"
                     onClick={() => setActiveTab(idx())}
-                    class={`px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors cursor-pointer ${
+                    class={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                       activeTab() === idx()
-                        ? "bg-[var(--accent-primary)] text-[var(--accent-foreground)] font-semibold"
+                        ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs font-semibold"
                         : answered()
-                          ? "bg-[var(--ok-surface)] text-[var(--ok-text)]"
-                          : "bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          ? "text-[var(--ok-text)] hover:bg-[var(--bg-hover)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {idx() + 1}. {q.header || `Q${idx() + 1}`}
@@ -162,7 +208,7 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
               {/* Options list */}
               <div class="grid grid-cols-1 gap-1.5 max-h-[210px] overflow-y-auto">
                 <For each={q().options}>
-                  {(opt) => {
+                  {(opt, optIdx) => {
                     const isPicked = () => picks().includes(opt.label);
                     return (
                       <button
@@ -175,16 +221,16 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
                         }`}
                       >
                         <span
-                          class={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded ${
-                            q().multiple ? "rounded-sm" : "rounded-full"
-                          } border ${
+                          class={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center font-mono text-[10.5px] font-semibold tabular-nums ${
+                            q().multiple ? "rounded-md" : "rounded-full"
+                          } border transition-colors ${
                             isPicked()
                               ? "border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--accent-foreground)]"
-                              : "border-[var(--border-strong)] bg-transparent"
+                              : "border-[var(--border-strong)] bg-[var(--bg-inset)] text-[var(--text-muted)]"
                           }`}
                         >
-                          <Show when={isPicked()}>
-                            <Check size={10} strokeWidth={3} />
+                          <Show when={isPicked()} fallback={<span>{optIdx() + 1}</span>}>
+                            <Check size={11} strokeWidth={3} />
                           </Show>
                         </span>
                         <div class="min-w-0 flex-1">
@@ -264,9 +310,10 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
             type="button"
             onClick={() => void onDismiss()}
             disabled={sending() || rejecting()}
-            class="rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+            class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
           >
-            {t("approval.skipQuestion")}
+            <span>{t("approval.skipQuestion")}</span>
+            <kbd class="hoxi-kbd">Esc</kbd>
           </button>
           <button
             type="button"
@@ -278,6 +325,7 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
               <Check size={12} />
             </Show>
             <span>{t("approval.submitAnswer")}</span>
+            <kbd class="hoxi-kbd">↵</kbd>
           </button>
         </div>
       </div>

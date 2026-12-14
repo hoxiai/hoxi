@@ -695,4 +695,5 @@ export const timeline: TimelineI18n = {
   turnUndoConfirmBtn: "确认撤销本轮文件",
   turnUndoApplyingBtn: "正在撤销...",
   turnUndoApplied: "已精准撤销 {count} 个文件的本轮修改",
+  threadWidthGripTooltip: "拖拽调节阅读列宽（双击恢复默认）",
 };

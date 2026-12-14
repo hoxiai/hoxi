@@ -15,6 +15,8 @@ export const header: HeaderI18n = {
   appearanceStyleLabel: "风格",
   styleBlue: "默认蓝",
   styleBlueDesc: "Hoxi 主色与清透冷雾界面",
+  styleStudio: "静纸炭墨",
+  styleStudioDesc: "哑光纯中性纸白与炭灰，发丝级边线更耐看",
   styleClassic: "经典灰",
   styleClassicDesc: "中性石墨配色，长时间使用更耐看",
   styleWarm: "暖砂护眼",

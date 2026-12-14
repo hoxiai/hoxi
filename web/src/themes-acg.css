@@ -142,7 +142,7 @@
   --text-secondary: #bfd0ef;
   --text-muted: #93a4c8;
   --text-faint: #6f80a6;
-  --accent-primary: #a855f7;
+  --accent-primary: #9333ea;
   --accent-foreground: #ffffff;
   --accent-text: #e9d5ff;
   --accent-surface: rgba(168, 85, 247, 0.18);
@@ -179,13 +179,13 @@
   --text-secondary: #43413c;
   --text-muted: #636058;
   --text-faint: #827e75;
-  --accent-primary: #d97706;
+  --accent-primary: #b45309;
   --accent-foreground: #ffffff;
-  --accent-text: #b45309;
+  --accent-text: #92400e;
   --accent-surface: rgba(217, 119, 6, 0.12);
   --accent-border: rgba(217, 119, 6, 0.32);
   --status-running: #d97706;
-  --info-text: #b45309;
+  --info-text: #92400e;
   --info-surface: rgba(217, 119, 6, 0.11);
   --info-border: rgba(217, 119, 6, 0.28);
 }
@@ -225,6 +225,81 @@
   --info-text: #fde68a;
   --info-surface: rgba(245, 158, 11, 0.14);
   --info-border: rgba(245, 158, 11, 0.32);
+}
+
+/* Studio Paper & Charcoal — matte neutral desk + crisp sheet elevation + restrained Hoxi Blue */
+:root[data-color-scheme="studio"] {
+  --bg-canvas: #f5f5f7;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f2f2f4;
+  --bg-composer: rgba(255, 255, 255, 0.96);
+  --bg-inset: rgba(0, 0, 0, 0.038);
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-selected: rgba(37, 99, 235, 0.09);
+  --bg-code: #f5f5f7;
+  --border-subtle: rgba(0, 0, 0, 0.075);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --border-focus: rgba(37, 99, 235, 0.45);
+  --elevation-1: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --elevation-2: 0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.05), 0 10px 26px -18px rgba(0, 0, 0, 0.14);
+  --elevation-3: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 4px 12px -4px rgba(0, 0, 0, 0.08), 0 20px 44px -20px rgba(0, 0, 0, 0.2);
+  --elevation-4: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 8px 20px -6px rgba(0, 0, 0, 0.12), 0 32px 68px -24px rgba(0, 0, 0, 0.28);
+  --overlay-backdrop: rgba(18, 18, 22, 0.42);
+  --island-shadow: var(--elevation-1);
+  --composer-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 10px 28px -16px rgba(0, 0, 0, 0.14);
+  --bg-glass-pill: rgba(255, 255, 255, 0.86);
+  --border-glass-pill: rgba(0, 0, 0, 0.08);
+  --shadow-glass-pill: 0 6px 18px -6px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.07);
+  --text-primary: #1c1c1f;
+  --text-secondary: #4e4e56;
+  --text-muted: #62626c;
+  --text-faint: #84848f;
+  --accent-primary: #2563eb;
+  --accent-foreground: #ffffff;
+  --accent-text: #1d4ed8;
+  --accent-surface: rgba(37, 99, 235, 0.08);
+  --accent-border: rgba(37, 99, 235, 0.24);
+  --status-running: #2563eb;
+  --info-text: #1d4ed8;
+  --info-surface: rgba(37, 99, 235, 0.08);
+  --info-border: rgba(37, 99, 235, 0.22);
+}
+
+:root.dark[data-color-scheme="studio"] {
+  --bg-canvas: #141416;
+  --bg-panel: #1b1b1e;
+  --bg-elevated: #232327;
+  --bg-composer: rgba(29, 29, 33, 0.95);
+  --bg-inset: rgba(255, 255, 255, 0.045);
+  --bg-hover: rgba(255, 255, 255, 0.065);
+  --bg-selected: rgba(59, 130, 246, 0.16);
+  --bg-code: #161619;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-focus: rgba(59, 130, 246, 0.52);
+  --elevation-1: 0 0 0 0.5px rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --elevation-2: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 14px 32px -18px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --elevation-3: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 22px 48px -20px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --elevation-4: 0 0 0 0.5px rgba(255, 255, 255, 0.09), 0 36px 74px -24px rgba(0, 0, 0, 0.92), inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --overlay-backdrop: rgba(8, 8, 10, 0.66);
+  --island-shadow: var(--elevation-1);
+  --composer-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 18px 40px -18px rgba(0, 0, 0, 0.74), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --bg-glass-pill: rgba(35, 35, 39, 0.82);
+  --border-glass-pill: rgba(255, 255, 255, 0.1);
+  --shadow-glass-pill: 0 8px 22px -6px rgba(0, 0, 0, 0.64), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --text-primary: #ededf0;
+  --text-secondary: #b0b0ba;
+  --text-muted: #8b8b96;
+  --text-faint: #676771;
+  --accent-primary: #2563eb;
+  --accent-foreground: #ffffff;
+  --accent-text: #93c5fd;
+  --accent-surface: rgba(59, 130, 246, 0.14);
+  --accent-border: rgba(59, 130, 246, 0.34);
+  --status-running: #3b82f6;
+  --info-text: #93c5fd;
+  --info-surface: rgba(59, 130, 246, 0.12);
+  --info-border: rgba(59, 130, 246, 0.3);
 }
 
 /*

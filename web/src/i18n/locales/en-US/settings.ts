@@ -91,6 +91,7 @@ export const settings = {
   sectionColorSchemeTitle: "Style",
   sectionColorSchemeDesc: "Choose from minimal palettes, Sakura & Cyber ACG skins, or Obsidian Gold",
   colorSchemeBlue: "Default Blue",
+  colorSchemeStudio: "Studio Neutral",
   colorSchemeClassic: "Classic",
   colorSchemeWarm: "Warm Sand",
   colorSchemeMidnight: "Midnight",

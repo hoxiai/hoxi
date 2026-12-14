@@ -47,6 +47,7 @@ export type SettingsTab =
 export type ThemeMode = "light" | "dark" | "system";
 export type ColorScheme =
   | "blue"
+  | "studio"
   | "classic"
   | "warm"
   | "midnight"
@@ -56,6 +57,7 @@ export type ColorScheme =
 
 export const COLOR_SCHEMES: ColorScheme[] = [
   "blue",
+  "studio",
   "classic",
   "warm",
   "midnight",
