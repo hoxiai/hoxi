@@ -45,6 +45,14 @@ func OnDemandProfile(workspace string, denyPorts []int) (Profile, error) {
 		return Profile{}, err
 	}
 	roots := []string{workspace, os.TempDir(), "/private/tmp", "/private/var/folders"}
+	if runtime.GOOS == "linux" {
+		// A shared writable /tmp also exposes other programs' Unix sockets.
+		// bwrap provides private scratch and rebinds only explicit grants.
+		if workspace == "/tmp" || workspace == defaultTempDir() {
+			return Profile{}, errors.New("on-demand sandbox refuses a shared temporary directory")
+		}
+		roots = []string{workspace}
+	}
 	roots = append(roots, ensureBuildCacheDirs()...)
 	allow := canonicalSubtrees(roots)
 	allow = append(allow, PathRule{Path: "/dev", Kind: PathSubtree})

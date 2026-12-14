@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -103,7 +102,11 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 	)
 	discoveredDenyRead = resolveDiscoveredRules(discoveredDenyRead, allowWrite)
 	discoveredDenyWrite = resolveDiscoveredRules(discoveredDenyWrite, allowWrite)
-	allDenyRead := mergeConcreteRules(denyReadConcrete, discoveredDenyRead)
+	execMasks, err := bwrapExecutableMasks(profile)
+	if err != nil {
+		return nil, err
+	}
+	allDenyRead := mergeConcreteRules(denyReadConcrete, append(discoveredDenyRead, execMasks...))
 	allDenyWrite := mergeConcreteRules(denyWriteConcrete, discoveredDenyWrite)
 	maskedParents := planMaskedParents(allDenyRead, allowWrite, writeRestrictions)
 
@@ -118,14 +121,23 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		args = append(args, "--unshare-net")
 	}
 	args = append(args, "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev")
+	if mode == NetworkLocal && profile.partition == nil {
+		args = append(args, "--tmpfs", "/tmp", "--setenv", "TMPDIR", "/tmp")
+	}
 
+	// A bind replaces all mounts below it. Emit every tree in ancestor order,
+	// including masked views beneath read-only checkout and state roots.
+	mounts := make(map[string][]string)
 	omittedSubtrees := make(map[string]bool)
 	for _, mp := range maskedParents {
-		mpArgs, omitted, err := renderMaskedParentArgs(mp, allDenyRead)
-		if err != nil {
+		if isUnderAnyPath(mp.parent, omittedSubtrees) {
 			continue
 		}
-		args = append(args, mpArgs...)
+		mpArgs, omitted, err := renderMaskedParentArgs(mp, allDenyRead)
+		if err != nil {
+			return nil, fmt.Errorf("mask protected directory: %w", err)
+		}
+		mounts[mp.parent] = mpArgs
 		for _, p := range omitted {
 			omittedSubtrees[p] = true
 		}
@@ -134,27 +146,22 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 	// Hide even future siblings. The ordinary AllowWrite bind below exposes
 	// only the selected leaf, before applying nested credential masks.
 	if view := profile.partition; view != nil {
-		args = append(args, "--tmpfs", view.root, "--dir", view.leaf, "--remount-ro", view.root)
+		mounts[view.root] = []string{"--tmpfs", view.root, "--dir", view.leaf, "--remount-ro", view.root}
 	}
-	// Mount AllowWrite shallowest-first; paths strictly inside a WriteRestriction
-	// root are mounted in the restriction step below so they are not bound twice.
+	// Collect grants before emitting mounts. An ancestor pin mounted after a
+	// read-only checkout would replace the entire subtree with a writable view.
 	boundRW := make(map[string]bool)
-	for _, p := range sortPathsByDepth(allowWrite) {
-		if isDeniedByConcreteRules(p, allDenyRead) || isUnderAnyPath(p, omittedSubtrees) {
+	for _, p := range allowWrite {
+		if isDeniedByConcreteRules(p, allDenyRead) || isDeniedByConcreteRules(p, allDenyWrite) || isUnderAnyPath(p, omittedSubtrees) {
 			continue
 		}
 		if isCoveredByWriteRestriction(p, writeRestrictions) {
 			continue
 		}
-		args = append(args, "--bind", p, p)
+		mounts[p] = []string{"--bind", p, p}
 		boundRW[p] = true
 	}
 
-	// Apply WriteRestrictions (e.g. PathScope.WritablePaths): pin root RO then
-	// bind only the explicitly allowed subtrees RW.
-	sort.Slice(writeRestrictions, func(i, j int) bool {
-		return comparePathDepth(writeRestrictions[i].root, writeRestrictions[j].root) < 0
-	})
 	for _, wr := range writeRestrictions {
 		if isUnderAnyPath(wr.root, omittedSubtrees) {
 			continue
@@ -162,15 +169,18 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 		if _, err := os.Stat(wr.root); err != nil {
 			continue
 		}
-		args = append(args, "--ro-bind", wr.root, wr.root)
+		if mounts[wr.root] == nil {
+			mounts[wr.root] = []string{"--ro-bind", wr.root, wr.root}
+		}
 		for _, allowed := range sortPathsByDepth(wr.allowWrite) {
-			if isDeniedByConcreteRules(allowed, allDenyRead) || isUnderAnyPath(allowed, omittedSubtrees) {
+			if !isPathWithinDir(wr.root, allowed) || !isEffectiveWritable(allowed, allowWrite, writeRestrictions) ||
+				isDeniedByConcreteRules(allowed, allDenyRead) || isDeniedByConcreteRules(allowed, allDenyWrite) || isUnderAnyPath(allowed, omittedSubtrees) {
 				continue
 			}
 			if _, err := os.Stat(allowed); err != nil {
 				continue
 			}
-			args = append(args, "--bind", allowed, allowed)
+			mounts[allowed] = []string{"--bind", allowed, allowed}
 			boundRW[allowed] = true
 		}
 	}
@@ -212,13 +222,22 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 	// command cannot rename an intermediate parent directory (e.g. `mv sub old`)
 	// to move the protected mount aside and recreate the path writable.
 	pinnedAncestors := collectPinnedAncestors(roPins, denyReadPaths, boundRW, roPinSeen, denyReadSeen, allowWrite, writeRestrictions)
-	for _, dir := range sortPathsByDepth(pinnedAncestors) {
-		args = append(args, "--bind", dir, dir)
+	for _, dir := range pinnedAncestors {
+		if mounts[dir] == nil && !isDeniedByConcreteRules(dir, allDenyWrite) && !isUnderAnyPath(dir, omittedSubtrees) {
+			mounts[dir] = []string{"--bind", dir, dir}
+		}
 	}
-
-	// Re-pin existing DenyWrite paths read-only inside writable trees.
-	for _, p := range sortPathsByDepth(roPins) {
-		args = append(args, "--ro-bind", p, p)
+	for _, p := range roPins {
+		if mounts[p] == nil || mounts[p][0] == "--bind" {
+			mounts[p] = []string{"--ro-bind", p, p}
+		}
+	}
+	paths := make([]string, 0, len(mounts))
+	for path := range mounts {
+		paths = append(paths, path)
+	}
+	for _, path := range sortPathsByDepth(paths) {
+		args = append(args, mounts[path]...)
 	}
 
 	// Mask existing DenyRead / DenySockets paths.

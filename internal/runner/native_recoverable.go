@@ -45,7 +45,9 @@ var (
 
 func (s *Service) nativeOnDemandSandboxProfile(sessionID, rootDir, command string) string {
 	mode := s.ApprovalPolicy().Mode
-	if mode != ApprovalModeAuto || !sandbox.Available() ||
+	// bwrap isolates TCP/IP, but cannot enforce the workspace-only pathname
+	// socket guarantee. Do not substitute it for a user's approval.
+	if mode != ApprovalModeAuto || sandbox.BackendName() != "seatbelt" || !sandbox.Available() ||
 		strings.TrimSpace(command) == "" || strings.TrimSpace(rootDir) == "" ||
 		optsOutOfOnDemandSandbox(command) {
 		return ""

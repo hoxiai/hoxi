@@ -65,6 +65,46 @@ func TestVerifyTrustedSystemBinaryRejectsUntrustedFiles(t *testing.T) {
 	}
 }
 
+func TestBwrapMissingReadOnlyPathsAndGitLocks(t *testing.T) {
+	if !CanApply() {
+		t.Skip(UnavailableReason())
+	}
+	ws := t.TempDir()
+	git := filepath.Join(ws, ".git")
+	for _, dir := range []string{filepath.Join(git, "objects"), filepath.Join(ws, "policy"), filepath.Join(ws, "src")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(git, "config"), []byte("[core]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := DefaultProfile(ws, NetworkDeny, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = ApplyPathScope(p, ws, PathScope{ReadOnlyPaths: []string{"policy/future"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, allowed := range map[string]bool{
+		"src/file": true, ".git/objects/data": true, ".git/config.lock": false,
+		".git/hooks": false, "policy/future": false,
+	} {
+		file := filepath.Join(ws, rel)
+		bin, args, err := WrapShell(p, "echo data > "+shellQuote(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runCommand(bin, args...); (err == nil) != allowed {
+			t.Errorf("write %s allowed=%t: %v", rel, allowed, err)
+		}
+		if _, err := os.Stat(file); (err == nil) != allowed {
+			t.Errorf("unexpected on-disk result for %s: %v", rel, err)
+		}
+	}
+}
+
 func TestBwrapLiveConfinementWhenAvailable(t *testing.T) {
 	if !CanApply() {
 		t.Skipf("bwrap live confinement unavailable in this environment: %s", UnavailableReason())

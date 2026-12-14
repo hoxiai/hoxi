@@ -531,8 +531,19 @@ func TestOnDemandSandboxWorksWithSessionPathScope(t *testing.T) {
 		}
 	}
 
-	// 1. Native engine: scoped session receives a scoped on-demand profile and auto-approves.
+	// Only a backend with a workspace-only Unix socket policy can replace
+	// user approval. Still check scope binding on every supported backend.
 	scopedNativeProfile := svc.nativeOnDemandSandboxProfile(nativeRec.ID, workspace, opaqueCmd)
+	if sandbox.BackendName() == "bwrap" {
+		if scopedNativeProfile != "" {
+			t.Fatal("a mount namespace alone must not waive approval")
+		}
+		scopedNativeProfile, err = sandbox.NewManager("").WriteOnDemandWithScope(workspace, nil, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.gate.waitLimit = 100 * time.Millisecond
+	}
 	if scopedNativeProfile == "" {
 		t.Fatal("expected nativeOnDemandSandboxProfile to return a scoped profile for PathScope session")
 	}
@@ -550,14 +561,15 @@ func TestOnDemandSandboxWorksWithSessionPathScope(t *testing.T) {
 	ok, reason := svc.gateCommand(httpReq, cred, nativeRec, approvalAsk{
 		command: opaqueCmd, cwd: workspace, callID: "call_scope1", source: string(RuntimeNative),
 	})
-	if !ok {
-		t.Fatalf("expected scoped native opaque command approved under scoped on-demand sandbox, got deny: %s", reason)
-	}
 	stashed := svc.gate.consumeNativeOnDemand(nativeRec.ID, opaqueCmd)
-	if stashed != scopedNativeProfile {
-		t.Fatalf("expected stashed scoped profile %q, got %q", scopedNativeProfile, stashed)
+	if sandbox.BackendName() == "bwrap" {
+		if ok || stashed != "" {
+			t.Fatal("unanswered Linux request granted an opaque command or left a ticket")
+		}
+	} else if !ok || stashed != scopedNativeProfile {
+		t.Fatalf("expected scoped approval, got ok=%v profile=%q reason=%s", ok, stashed, reason)
 	}
-	if _, _, wrapErr := svc.confineNativeCommandWithOnDemand(nativeRec, stashed, "/bin/sh", []string{"-c", opaqueCmd}); wrapErr != nil {
+	if _, _, wrapErr := svc.confineNativeCommandWithOnDemand(nativeRec, scopedNativeProfile, "/bin/sh", []string{"-c", opaqueCmd}); wrapErr != nil {
 		t.Fatalf("confineNativeCommandWithOnDemand rejected valid scoped profile: %v", wrapErr)
 	}
 

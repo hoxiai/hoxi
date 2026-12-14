@@ -56,6 +56,9 @@ func TestProfileTextConfinesWritesAndNetwork(t *testing.T) {
 func TestProfileTextKeepsExplicitGitDirWritable(t *testing.T) {
 	workspace := t.TempDir()
 	gitDir := filepath.Join(workspace, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "objects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(gitDir, "hooks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +74,7 @@ func TestProfileTextKeepsExplicitGitDirWritable(t *testing.T) {
 		t.Skip("seatbelt sandbox_apply unavailable or blocked by outer sandbox")
 	}
 
-	probe := filepath.Join(gitDir, "probe.txt")
+	probe := filepath.Join(gitDir, "objects", "probe.txt")
 	bin, args, err := WrapShell(profile, "echo ok > "+shellQuote(probe))
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +228,7 @@ func TestEnforcedWriteProtectsHoxiStateAndHooks(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
-	for _, dir := range []string{filepath.Join(home, ".hoxi"), filepath.Join(home, ".gemini", "config")} {
+	for _, dir := range []string{filepath.Join(home, ".hoxi", "attachments"), filepath.Join(home, ".gemini", "config")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +255,7 @@ func TestEnforcedWriteProtectsHoxiStateAndHooks(t *testing.T) {
 			t.Fatalf("protected file was written: %s", target)
 		}
 	}
-	allowed := filepath.Join(home, ".hoxi", "attachments-probe.txt")
+	allowed := filepath.Join(home, ".hoxi", "attachments", "probe.txt")
 	bin, args, err := WrapShell(profile, "echo ok > "+shellQuote(allowed))
 	if err != nil {
 		t.Fatal(err)

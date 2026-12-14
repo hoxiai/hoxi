@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -240,6 +241,15 @@ func ApplyPathScope(profile Profile, workspace string, scope PathScope, extraBas
 				out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: lexical, Kind: PathSubtree})
 				out.Filesystem.DenyExec = appendUniqueRule(out.Filesystem.DenyExec, PathRule{Path: lexical, Kind: PathSubtree})
 				resolved := resolvePathSymlinks(lexical)
+				if BackendName() == "bwrap" && isPathWithinDir(base, resolved) {
+					if parent, _ := nearestExistingAncestorDir(resolved); parent != "" && isPathWithinDir(base, parent) {
+						if _, err := os.Lstat(resolved); os.IsNotExist(err) {
+							out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: parent, Kind: PathSubtree})
+						} else if err != nil {
+							return Profile{}, err
+						}
+					}
+				}
 				if resolved != lexical && isPathWithinDir(base, resolved) {
 					out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: resolved, Kind: PathSubtree})
 					out.Filesystem.DenyExec = appendUniqueRule(out.Filesystem.DenyExec, PathRule{Path: resolved, Kind: PathSubtree})
@@ -248,6 +258,13 @@ func ApplyPathScope(profile Profile, workspace string, scope PathScope, extraBas
 		}
 		for _, rel := range norm.ReadOnlyPaths {
 			if !strings.Contains(rel, "/") && protectedNestedRuleNames[strings.ToLower(rel)] {
+				// Linux bind mounts cannot match future filenames at arbitrary
+				// depths. Leave edits to scoped native file tools in this mode.
+				if BackendName() == "bwrap" {
+					for _, base := range baseRoots {
+						out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: base, Kind: PathSubtree})
+					}
+				}
 				pattern := `(^|/)` + caseInsensitiveLiteralRegex(rel) + `(/|$)`
 				rule := PathRule{Path: pattern, Kind: PathRegex}
 				out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, rule)

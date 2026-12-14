@@ -172,7 +172,7 @@ func matchRulePath(
 	if isDir {
 		kind = PathSubtree
 	}
-	if matchesAnyRegex(p, denyReadRegex) {
+	if matchesReadRegex(p, isDir, denyReadRegex) {
 		*readMatches = append(*readMatches, PathRule{Path: p, Kind: kind})
 		return true
 	}
@@ -284,7 +284,7 @@ func walkSingleRoot(
 		if isDir {
 			kind = PathSubtree
 		}
-		if matchesAnyRegex(p, denyReadRegex) {
+		if matchesReadRegex(p, isDir, denyReadRegex) {
 			*readMatches = append(*readMatches, PathRule{Path: p, Kind: kind})
 			if isDir {
 				return filepath.SkipDir
@@ -313,6 +313,20 @@ func walkSingleRoot(
 		}
 		return nil
 	})
+}
+
+func matchesReadRegex(p string, isDir bool, rules []*regexp.Regexp) bool {
+	// A Python environment directory is not a dotenv file. Continue the
+	// walk so individual secret files inside it are still masked.
+	if isDir && filepath.Base(p) == ".env" {
+		for _, re := range rules {
+			if !strings.HasSuffix(re.String(), `/(.*/)?\.env(\.(local|production|development))?$`) && re.MatchString(p) {
+				return true
+			}
+		}
+		return false
+	}
+	return matchesAnyRegex(p, rules)
 }
 
 func planMaskedParents(denyRead []PathRule, allowWrite []string, restrictions []resolvedWriteRestriction) []maskedParentPlan {

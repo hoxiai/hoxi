@@ -264,12 +264,13 @@ func TestApplyPathScopeBlocksNestedAIRuleFileCreation(t *testing.T) {
 			t.Fatalf("expected Seatbelt to block creating nested rule file %s", target)
 		}
 	}
-	// Ordinary file in the same subdirectory remains writable.
+	// Seatbelt allows other files. bwrap must instead refuse shell writes
+	// throughout the scope, since it cannot intercept creation by basename.
 	bin, args, wErr := WrapShell(prof, "echo ok > "+shellQuote(filepath.Join(subDir, "notes.md")))
 	if wErr != nil {
 		t.Fatal(wErr)
 	}
-	if err := runCommand(bin, args...); err != nil {
-		t.Fatalf("expected ordinary nested file write to succeed: %v", err)
+	if err := runCommand(bin, args...); (err == nil) != (BackendName() == "seatbelt") {
+		t.Fatalf("unexpected nested write result for %s: %v", BackendName(), err)
 	}
 }

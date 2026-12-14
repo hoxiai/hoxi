@@ -147,7 +147,25 @@ func InstallerProfile(network NetworkMode, scratch string, writable ...string) (
 		}
 		allow = appendUniqueRule(allow, PathRule{Path: dir, Kind: PathSubtree})
 	}
-	return buildInstallerProfile(roots, scratch, allow, mode), nil
+	p := buildInstallerProfile(roots, scratch, allow, mode)
+	if runtime.GOOS == "linux" {
+		// Control files and setup receipts live at the installation root.
+		// Only the host creates output directories; scratch remains private.
+		for _, dir := range writable {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return Profile{}, err
+			}
+			var children []string
+			for _, entry := range entries {
+				if entry.IsDir() && (entry.Name() == ".venv" || !strings.HasPrefix(entry.Name(), ".")) && !strings.EqualFold(entry.Name(), "hoxi.json") {
+					children = append(children, entry.Name())
+				}
+			}
+			restrictBwrapRoot(&p, dir, children...)
+		}
+	}
+	return p, nil
 }
 
 type resolvedWorkRoots struct {

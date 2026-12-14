@@ -176,7 +176,7 @@ func TestOnDemandProfileEnforced(t *testing.T) {
 		t.Skip("seatbelt sandbox_apply unavailable or blocked by outer sandbox")
 	}
 	// A short workspace path keeps its Unix socket under the 104-byte limit.
-	workspace, err := os.MkdirTemp("/private/tmp", "hxw")
+	workspace, err := os.MkdirTemp(defaultTempDir(), "hxw")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestOnDemandProfileEnforced(t *testing.T) {
 	defer control.Close()
 	// A Unix socket server outside the workspace (an IDE or agent bridge)
 	// is unreachable; one inside it is not. Socket paths stay under 104 bytes.
-	sockDir, err := os.MkdirTemp("/private/tmp", "hxs")
+	sockDir, err := os.MkdirTemp(defaultTempDir(), "hxs")
 	if err != nil {
 		t.Fatal(err)
 	}

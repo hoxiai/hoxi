@@ -212,8 +212,9 @@ func TestBuildBwrapArgsWriteRestrictionsDenyNamesAndWorkspaceEnv(t *testing.T) {
 	docsDir := filepath.Join(ws, "docs")
 	gitDir := filepath.Join(ws, ".git")
 	gitHooks := filepath.Join(gitDir, "hooks")
+	gitObjects := filepath.Join(gitDir, "objects")
 	nestedGit := filepath.Join(ws, "vendor", "dep", ".git")
-	for _, dir := range []string{srcDir, docsDir, gitHooks, nestedGit} {
+	for _, dir := range []string{srcDir, docsDir, gitHooks, gitObjects, nestedGit} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -235,7 +236,7 @@ func TestBuildBwrapArgsWriteRestrictionsDenyNamesAndWorkspaceEnv(t *testing.T) {
 	}
 	profile, err = ApplyPathScope(profile, ws, PathScope{
 		WritablePaths: []string{"src"},
-		ReadOnlyPaths: []string{"AGENTS.md"},
+		ReadOnlyPaths: []string{"src/AGENTS.md"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -246,19 +247,27 @@ func TestBuildBwrapArgsWriteRestrictionsDenyNamesAndWorkspaceEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// WriteRestriction re-pins ws read-only and re-binds src (and exempted .git) writable.
+	// A native Linux profile narrows the Git grant to data directories.
 	wsROIdx := indexOfArgSequence(args, "--ro-bind", ws, ws)
 	srcRWIdx := indexOfArgSequence(args, "--bind", srcDir, srcDir)
 	gitRWIdx := indexOfArgSequence(args, "--bind", gitDir, gitDir)
-	if wsROIdx < 0 || srcRWIdx < wsROIdx || gitRWIdx < wsROIdx {
-		t.Fatalf("expected WriteRestriction to pin %s RO then re-bind %s and %s RW: %v", ws, srcDir, gitDir, args)
+	if wsROIdx < 0 || srcRWIdx < wsROIdx {
+		t.Fatal("missing read-only workspace or writable source subtree")
+	}
+	if BackendName() == "bwrap" {
+		gitRO := indexOfArgSequence(args, "--ro-bind", gitDir, gitDir)
+		if gitRWIdx >= 0 || gitRO <= wsROIdx || indexOfArgSequence(args, "--bind", gitObjects, gitObjects) <= gitRO {
+			t.Fatal("Git metadata must remain read-only except for authorized data subtrees")
+		}
+	} else if gitRWIdx < wsROIdx {
+		t.Fatal("missing explicit Git grant")
 	}
 
 	// .git/hooks, .git/config, and src/AGENTS.md must be pinned RO AFTER their parent RW bind.
 	hooksROIdx := indexOfArgSequence(args, "--ro-bind", gitHooks, gitHooks)
 	cfgROIdx := indexOfArgSequence(args, "--ro-bind", gitConfig, gitConfig)
 	agentsROIdx := indexOfArgSequence(args, "--ro-bind", agentsMD, agentsMD)
-	if hooksROIdx < gitRWIdx || cfgROIdx < gitRWIdx {
+	if gitRWIdx >= 0 && (hooksROIdx < gitRWIdx || cfgROIdx < gitRWIdx) {
 		t.Fatalf("expected .git/hooks and .git/config pinned RO after .git bind: %v", args)
 	}
 	if agentsROIdx < srcRWIdx {

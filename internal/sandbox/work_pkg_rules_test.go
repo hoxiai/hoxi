@@ -338,7 +338,7 @@ func TestWorkSandboxRulesEnforcedWhenSeatbeltAvailable(t *testing.T) {
 	rtDir := filepath.Join(home, ".hoxi", "work", "runtimes", "demo-app")
 	toolchains := filepath.Join(home, ".hoxi", "work", "toolchains")
 	storesDir := filepath.Join(home, ".hoxi", "work", "stores")
-	for _, d := range []string{pkgCurrent, rtDir, toolchains, storesDir} {
+	for _, d := range []string{pkgCurrent, filepath.Join(rtDir, "venv"), filepath.Join(toolchains, "bin"), storesDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -391,10 +391,10 @@ func TestWorkSandboxRulesEnforcedWhenSeatbeltAvailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := execCheck(instProfile, "echo ok > "+shellQuote(filepath.Join(toolchains, "uv.txt"))); err != nil {
+	if err := execCheck(instProfile, "echo ok > "+shellQuote(filepath.Join(toolchains, "bin", "uv.txt"))); err != nil {
 		t.Fatalf("installer could not write toolchains: %v", err)
 	}
-	if err := execCheck(instProfile, "echo ok > "+shellQuote(filepath.Join(rtDir, "venv.txt"))); err != nil {
+	if err := execCheck(instProfile, "echo ok > "+shellQuote(filepath.Join(rtDir, "venv", "venv.txt"))); err != nil {
 		t.Fatalf("installer could not write app runtime: %v", err)
 	}
 	for _, blocked := range []string{
@@ -466,18 +466,22 @@ func TestCloneProfilePreservesDenyExecAndWriteRestrictions(t *testing.T) {
 	}
 
 	// Direct clone must preserve both fields and deep-copy WriteRestrictions slices.
+	idx := len(base.Filesystem.WriteRestrictions)
+	if len(scoped.Filesystem.WriteRestrictions) <= idx || scoped.Filesystem.WriteRestrictions[idx].Root.Path != workspace {
+		t.Fatal("missing workspace restriction")
+	}
 	cloned := cloneProfile(scoped)
 	if !hasPathRule(cloned.Filesystem.DenyExec, roDir, PathSubtree) {
 		t.Fatalf("cloneProfile dropped DenyExec for %s: %+v", roDir, cloned.Filesystem.DenyExec)
 	}
 	if len(cloned.Filesystem.WriteRestrictions) != len(scoped.Filesystem.WriteRestrictions) ||
-		!hasPathRule(cloned.Filesystem.WriteRestrictions[0].AllowWrite, rwDir, PathSubtree) {
+		!hasPathRule(cloned.Filesystem.WriteRestrictions[idx].AllowWrite, rwDir, PathSubtree) {
 		t.Fatalf("cloneProfile dropped WriteRestrictions: %+v", cloned.Filesystem.WriteRestrictions)
 	}
 	cloned.Filesystem.DenyExec[0].Path = "/mutated/deny-exec"
-	cloned.Filesystem.WriteRestrictions[0].AllowWrite[0].Path = "/mutated/allow-write"
+	cloned.Filesystem.WriteRestrictions[idx].AllowWrite[0].Path = "/mutated/allow-write"
 	if hasPathRule(scoped.Filesystem.DenyExec, "/mutated/deny-exec", PathSubtree) ||
-		hasPathRule(scoped.Filesystem.WriteRestrictions[0].AllowWrite, "/mutated/allow-write", PathSubtree) {
+		hasPathRule(scoped.Filesystem.WriteRestrictions[idx].AllowWrite, "/mutated/allow-write", PathSubtree) {
 		t.Fatal("mutating cloned DenyExec or WriteRestrictions aliased original profile")
 	}
 
@@ -491,7 +495,7 @@ func TestCloneProfilePreservesDenyExecAndWriteRestrictions(t *testing.T) {
 			t.Errorf("%s dropped DenyExec for %s: %+v", name, roDir, p.Filesystem.DenyExec)
 		}
 		if len(p.Filesystem.WriteRestrictions) != len(scoped.Filesystem.WriteRestrictions) ||
-			!hasPathRule(p.Filesystem.WriteRestrictions[0].AllowWrite, rwDir, PathSubtree) {
+			!hasPathRule(p.Filesystem.WriteRestrictions[idx].AllowWrite, rwDir, PathSubtree) {
 			t.Errorf("%s dropped WriteRestrictions: %+v", name, p.Filesystem.WriteRestrictions)
 		}
 		text, err := ProfileText(p)

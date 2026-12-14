@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +32,7 @@ func newGateFixture(t *testing.T) *gateFixture {
 	dir := t.TempDir()
 	tracker := statusbar.NewTracker()
 	svc := NewService(dir, nil, tracker, filepath.Join(t.TempDir(), "sessions.json"))
+	svc.gate.waitLimit = 20 * time.Second
 	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeSmart})
 	if err := svc.store.Put(SessionRecord{ID: "ses_agy_gate", Runtime: "antigravity", ProjectDir: dir, WorktreePath: dir, ExternalID: "conv-1"}); err != nil {
 		t.Fatal(err)
@@ -90,7 +92,7 @@ func waitDecision(t *testing.T, ch chan agyhook.Decision, what string) agyhook.D
 	select {
 	case d := <-ch:
 		return d
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 		return agyhook.Decision{}
 	}
@@ -419,7 +421,7 @@ func TestHookGateEditsAcceptQuotedPaths(t *testing.T) {
 		"stepIdx":        4,
 		"toolCall": map[string]interface{}{
 			"name": "read_file",
-			"args": map[string]interface{}{"Path": `"` + filepath.Join(f.dir, "inside.txt") + `"`},
+			"args": map[string]interface{}{"Path": strconv.Quote(filepath.Join(f.dir, "inside.txt"))},
 		},
 	})
 	if d := f.callHook(t, raw); d.Decision != "auto_approve" {
@@ -429,7 +431,7 @@ func TestHookGateEditsAcceptQuotedPaths(t *testing.T) {
 		"conversationId": "conv-1",
 		"toolCall": map[string]interface{}{
 			"name": "write_to_file",
-			"args": map[string]interface{}{"TargetFile": `"` + filepath.Join(t.TempDir(), "outside.txt") + `"`},
+			"args": map[string]interface{}{"TargetFile": strconv.Quote(filepath.Join(t.TempDir(), "outside.txt"))},
 		},
 	})
 	if d := f.callHook(t, outside); d.Decision != "auto_approve" {

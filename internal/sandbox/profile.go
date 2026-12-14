@@ -187,7 +187,7 @@ func DefaultProfile(workspace string, network NetworkMode, extraWritable ...stri
 	deny = append(deny, containerDaemonSocketRules()...)
 	denyRead := append(secretReadRules(workspace), containerDaemonSocketRules()...)
 	denySockets := append(credentialSocketRules(), containerDaemonSocketRules()...)
-	return Profile{
+	p := Profile{
 		Filesystem: FilesystemProfile{
 			AllowWrite:         allow,
 			DenyWrite:          deny,
@@ -197,7 +197,20 @@ func DefaultProfile(workspace string, network NetworkMode, extraWritable ...stri
 			TemporaryDirectory: defaultTempDir(),
 		},
 		Network: NetworkProfile{Mode: network, DenySockets: denySockets},
-	}, nil
+	}
+	if runtime.GOOS == "linux" {
+		restrictBwrapRoot(&p, hoxipaths.Home(), "attachments", "runtime")
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			restrictBwrapRoot(&p, filepath.Join(home, ".gemini"), "tmp", "history", "antigravity")
+			restrictBwrapRoot(&p, filepath.Join(home, ".claude"), "projects", "todos", "debug", "file-history")
+		}
+		for _, exempt := range nameDenyExemptions {
+			if filepath.Base(exempt.Path) == ".git" {
+				restrictBwrapRoot(&p, exempt.Path, "objects", "refs", "logs")
+			}
+		}
+	}
+	return p, nil
 }
 
 func defaultTempDir() string {
