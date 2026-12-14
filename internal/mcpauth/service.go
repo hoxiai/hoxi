@@ -585,7 +585,11 @@ func (s *Service) DeleteToken(serverID string) error {
 	if err != nil {
 		return err
 	}
-	delete(doc, "mcp:"+id)
+	for k := range doc {
+		if strings.EqualFold(k, "mcp:"+id) {
+			delete(doc, k)
+		}
+	}
 	return s.writeAuthDocLocked(doc)
 }
 
@@ -649,6 +653,11 @@ func (s *Service) persistTokenEntry(serverID, authType, accessToken, scope, serv
 	}
 	if expiresMs > 0 {
 		entry["expires"] = expiresMs
+	}
+	for k := range doc {
+		if strings.EqualFold(k, "mcp:"+serverID) {
+			delete(doc, k)
+		}
 	}
 	doc["mcp:"+serverID] = entry
 	return s.writeAuthDocLocked(doc)

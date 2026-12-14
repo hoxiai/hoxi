@@ -3,6 +3,7 @@ import {
   buildRemoteMcpServerEntry,
   deleteRemoteMcpToken,
   discoverRemoteMcpAuth,
+  findMcpAuthStatus,
   loadMcpAuthStatus,
   mcpAuthStatus,
   parseCustomHeadersInput,
@@ -116,16 +117,16 @@ describe("remote MCP OAuth 2.1 and Scoped Bearer auth store", () => {
       assertEqual(mcpAuthStatus()["gopanel"]?.authType, "oauth");
 
       await saveRemoteMcpToken({
-        serverId: "linear",
-        serverUrl: "https://mcp.linear.app/mcp",
-        accessToken: "lin_secret_token",
-        scope: "read",
+        serverId: "GoPanel-Prod",
+        serverUrl: "https://panel.example.com/mcp",
+        accessToken: "gp_mcp_case_secret",
+        scope: "gopanel:read",
       });
-      assertEqual(mcpAuthStatus()["linear"]?.hasToken, true);
-      assertEqual(mcpAuthStatus()["linear"]?.authType, "bearer");
+      assertEqual(findMcpAuthStatus("gopanel-prod")?.hasToken, true);
+      assertEqual(findMcpAuthStatus("GOPANEL-PROD")?.authType, "bearer");
 
-      await deleteRemoteMcpToken("linear");
-      assertEqual(Boolean(mcpAuthStatus()["linear"]), false);
+      await deleteRemoteMcpToken("gopanel-prod");
+      assertEqual(Boolean(findMcpAuthStatus("GoPanel-Prod")), false);
       assertTrue(calls.some((c) => c.url === "/api/hoxi/mcp-auth/start"));
     } finally {
       globalThis.fetch = origFetch;

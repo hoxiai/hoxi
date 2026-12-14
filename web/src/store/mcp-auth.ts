@@ -13,6 +13,19 @@ const [mcpAuthStatus, setMcpAuthStatus] = createSignal<Record<string, MCPTokenSt
 
 export { mcpAuthStatus };
 
+export function findMcpAuthStatus(
+  id: string,
+  map: Record<string, MCPTokenStatus> = mcpAuthStatus(),
+): MCPTokenStatus | undefined {
+  if (!id) return undefined;
+  if (map[id]) return map[id];
+  const lower = id.toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
+
 export function parseCustomHeadersInput(raw: string): Record<string, string> {
   const trimmed = raw.trim();
   if (!trimmed) return {};
@@ -111,9 +124,14 @@ export async function saveRemoteMcpToken(payload: {
 
 export async function deleteRemoteMcpToken(id: string): Promise<void> {
   await mcpAuthAPI.deleteToken(id);
+  const lower = id.toLowerCase();
   setMcpAuthStatus((prev) => {
     const next = { ...prev };
-    delete next[id];
+    for (const k of Object.keys(next)) {
+      if (k.toLowerCase() === lower) {
+        delete next[k];
+      }
+    }
     return next;
   });
 }

@@ -8,9 +8,9 @@ import {
   deleteRemoteMcpToken,
   errorMessageOf,
   fetchGlobalConfig,
+  findMcpAuthStatus,
   loadMcpAuthStatus,
   loadRemoteTunnelStatus,
-  mcpAuthStatus,
   parseCustomHeadersInput,
   pollRemoteMcpOAuth,
   remoteTunnel,
@@ -38,6 +38,9 @@ export function McpServersSection() {
   const [customHeaders, setCustomHeaders] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [authorizingId, setAuthorizingId] = createSignal<string | null>(null);
+  const [editingTokenId, setEditingTokenId] = createSignal<string | null>(null);
+  const [rowTokenInput, setRowTokenInput] = createSignal("");
+  const [rowScopeInput, setRowScopeInput] = createSignal("");
   const [feedback, setFeedback] = createSignal<{ ok: boolean; text: string } | null>(null);
 
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -200,9 +203,65 @@ export function McpServersSection() {
       const cfg = await deleteMcpServer(id);
       setMcpServers(cfg?.mcp && typeof cfg.mcp === "object" ? cfg.mcp : {});
       await deleteRemoteMcpToken(id).catch(() => {});
+      if (editingTokenId() === id) {
+        setEditingTokenId(null);
+      }
       setTimedFeedback({ ok: true, text: t("models.mcpRemoved", { id }) });
     } catch (err: unknown) {
       setTimedFeedback({ ok: false, text: errorMessageOf(err, t("models.mcpRemoveFailed")) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openRowTokenEditor = (id: string) => {
+    if (editingTokenId() === id) {
+      setEditingTokenId(null);
+      return;
+    }
+    setRowTokenInput("");
+    setRowScopeInput(findMcpAuthStatus(id)?.scope ?? "");
+    setEditingTokenId(id);
+  };
+
+  const onSaveRowToken = async (ev: Event, id: string, serverUrl: string) => {
+    ev.preventDefault();
+    const tok = rowTokenInput().trim();
+    if (!tok || saving()) return;
+    setSaving(true);
+    try {
+      await saveRemoteMcpToken({
+        serverId: id,
+        serverUrl,
+        accessToken: tok,
+        scope: rowScopeInput().trim() || undefined,
+      });
+      setRowTokenInput("");
+      setEditingTokenId(null);
+      setTimedFeedback({ ok: true, text: t("models.mcpTokenUpdated", { id }) });
+    } catch (err: unknown) {
+      setTimedFeedback({
+        ok: false,
+        text: errorMessageOf(err, t("models.mcpTokenSaveFailed", { id })),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const onClearRowToken = async (id: string) => {
+    if (saving()) return;
+    setSaving(true);
+    try {
+      await deleteRemoteMcpToken(id);
+      setRowTokenInput("");
+      setEditingTokenId(null);
+      setTimedFeedback({ ok: true, text: t("models.mcpTokenCleared", { id }) });
+    } catch (err: unknown) {
+      setTimedFeedback({
+        ok: false,
+        text: errorMessageOf(err, t("models.mcpTokenSaveFailed", { id })),
+      });
     } finally {
       setSaving(false);
     }
@@ -336,67 +395,124 @@ export function McpServersSection() {
           <For each={Object.entries(mcpServers())}>
             {([id, srv]) => {
               const isRemote = () => srv?.type === "remote" || Boolean(srv?.url && !Array.isArray(srv?.command));
-              const tokenInfo = () => mcpAuthStatus()[id];
+              const tokenInfo = () => findMcpAuthStatus(id);
+              const remoteUrl = () => (typeof srv?.url === "string" ? srv.url.trim() : "");
               return (
-                <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 px-3.5 py-2">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <Cpu size={14} class="text-[var(--accent-primary)] shrink-0" />
-                    <span class="font-mono text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
-                      {id}
-                    </span>
-                    <Show when={tokenInfo()?.hasToken}>
-                      <span
-                        title={tokenInfo()?.scope || undefined}
-                        class={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
-                          tokenInfo()?.expired || tokenInfo()?.revoked
-                            ? "bg-[var(--danger-surface)] text-[var(--danger-text)]"
-                            : "bg-[var(--ok-surface)] text-[var(--ok-text)]"
-                        }`}
-                      >
-                        <KeyRound size={10} />
-                        <span>
-                          {tokenInfo()?.expired
-                            ? t("models.mcpAuthExpiredBadge")
-                            : tokenInfo()?.authType === "oauth"
-                              ? "OAuth 2.1"
-                              : "Bearer"}
-                        </span>
+                <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]/70">
+                  <div class="flex items-center justify-between gap-2 px-3.5 py-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <Cpu size={14} class="text-[var(--accent-primary)] shrink-0" />
+                      <span class="font-mono text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
+                        {id}
                       </span>
-                    </Show>
-                    <span class="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                      {Array.isArray(srv?.command)
-                        ? srv.command.join(" ")
-                        : srv?.url || srv?.type || "mcp"}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <Show when={isRemote() && typeof srv?.url === "string" && srv.url.trim()}>
+                      <Show when={tokenInfo()?.hasToken}>
+                        <span
+                          title={tokenInfo()?.scope || undefined}
+                          class={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                            tokenInfo()?.expired || tokenInfo()?.revoked
+                              ? "bg-[var(--danger-surface)] text-[var(--danger-text)]"
+                              : "bg-[var(--ok-surface)] text-[var(--ok-text)]"
+                          }`}
+                        >
+                          <KeyRound size={10} />
+                          <span>
+                            {tokenInfo()?.expired
+                              ? t("models.mcpAuthExpiredBadge")
+                              : tokenInfo()?.authType === "oauth"
+                                ? "OAuth 2.1"
+                                : "Bearer"}
+                          </span>
+                        </span>
+                      </Show>
+                      <span class="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                        {Array.isArray(srv?.command)
+                          ? srv.command.join(" ")
+                          : srv?.url || srv?.type || "mcp"}
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <Show when={isRemote() && remoteUrl()}>
+                        <button
+                          type="button"
+                          onClick={() => openRowTokenEditor(id)}
+                          class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <KeyRound size={12} />
+                          <span>{t("models.mcpSetTokenBtn")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={authorizingId() === id}
+                          onClick={() => void beginOAuthFlow(id, remoteUrl())}
+                          class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                        >
+                          <Show when={authorizingId() === id} fallback={<ShieldCheck size={12} />}>
+                            <LoaderCircle size={12} class="animate-spin" />
+                          </Show>
+                          <span>
+                            {authorizingId() === id
+                              ? t("models.mcpAuthorizingBtn")
+                              : t("models.mcpAuthorizeOAuthBtn")}
+                          </span>
+                        </button>
+                      </Show>
                       <button
                         type="button"
-                        disabled={authorizingId() === id}
-                        onClick={() => void beginOAuthFlow(id, String(srv.url))}
-                        class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                        onClick={() => void onRemoveMcpServer(id)}
+                        class="text-[var(--text-muted)] hover:text-[var(--danger-text)] p-1 cursor-pointer"
+                        title={t("models.removeMcpTooltip")}
+                        aria-label={t("models.removeMcpTooltip")}
                       >
-                        <Show when={authorizingId() === id} fallback={<ShieldCheck size={12} />}>
-                          <LoaderCircle size={12} class="animate-spin" />
-                        </Show>
-                        <span>
-                          {authorizingId() === id
-                            ? t("models.mcpAuthorizingBtn")
-                            : t("models.mcpAuthorizeOAuthBtn")}
-                        </span>
+                        <Trash2 size={13} />
                       </button>
-                    </Show>
-                    <button
-                      type="button"
-                      onClick={() => void onRemoveMcpServer(id)}
-                      class="text-[var(--text-muted)] hover:text-[var(--danger-text)] p-1 cursor-pointer"
-                      title={t("models.removeMcpTooltip")}
-                      aria-label={t("models.removeMcpTooltip")}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    </div>
                   </div>
+                  <Show when={editingTokenId() === id}>
+                    <form
+                      onSubmit={(ev) => void onSaveRowToken(ev, id, remoteUrl())}
+                      class="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2.5"
+                    >
+                      <input
+                        type="password"
+                        autocomplete="off"
+                        placeholder={t("models.mcpBearerTokenPlaceholder")}
+                        value={rowTokenInput()}
+                        onInput={(e) => setRowTokenInput(e.currentTarget.value)}
+                        class={`min-w-[200px] flex-1 ${inputClass}`}
+                      />
+                      <input
+                        type="text"
+                        placeholder={t("models.mcpScopePlaceholder")}
+                        value={rowScopeInput()}
+                        onInput={(e) => setRowScopeInput(e.currentTarget.value)}
+                        class={`w-44 ${inputClass}`}
+                      />
+                      <button
+                        type="submit"
+                        disabled={saving() || !rowTokenInput().trim()}
+                        class="rounded-lg bg-[var(--accent-primary)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-foreground)] disabled:opacity-40 cursor-pointer"
+                      >
+                        {t("common.save")}
+                      </button>
+                      <Show when={tokenInfo()?.hasToken}>
+                        <button
+                          type="button"
+                          disabled={saving()}
+                          onClick={() => void onClearRowToken(id)}
+                          class="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--danger-text)] hover:bg-[var(--danger-surface)] disabled:opacity-40 cursor-pointer"
+                        >
+                          {t("models.mcpClearTokenBtn")}
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        onClick={() => setEditingTokenId(null)}
+                        class="rounded-lg px-2 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        {t("common.cancel")}
+                      </button>
+                    </form>
+                  </Show>
                 </div>
               );
             }}

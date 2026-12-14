@@ -194,6 +194,25 @@ func TestMCPAuthRoutesDesktopOnlyAndPATLifecycle(t *testing.T) {
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete PAT failed: %d %s", delRec.Code, delRec.Body.String())
 	}
+
+	// Mixed-case overwrite & case-insensitive delete must never leave duplicate entries.
+	if err := svc.SaveToken("GoPanel-Prod", "https://panel.example.com/mcp", "gp_mcp_v1", "gopanel:read"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SaveToken("gopanel-prod", "https://panel.example.com/mcp", "gp_mcp_v2", "gopanel:read"); err != nil {
+		t.Fatal(err)
+	}
+	statusAfter, err := svc.ListAuthStatus()
+	if err != nil || len(statusAfter) != 1 || !statusAfter["gopanel-prod"].HasToken {
+		t.Fatalf("expected single deduped entry after mixed-case overwrite, got err=%v status=%+v", err, statusAfter)
+	}
+	if err := svc.DeleteToken("GOPANEL-PROD"); err != nil {
+		t.Fatal(err)
+	}
+	statusEmpty, err := svc.ListAuthStatus()
+	if err != nil || len(statusEmpty) != 0 {
+		t.Fatalf("expected case-insensitive delete to remove entry, got err=%v status=%+v", err, statusEmpty)
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
