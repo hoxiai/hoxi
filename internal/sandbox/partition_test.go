@@ -45,6 +45,13 @@ func TestPartitionView(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if BackendName() == "" {
+		bin, args, err := WrapPartitionedExec(NetworkDeny, 0, scratch, root, leaf, "program", nil)
+		if err == nil || bin != "" || len(args) != 0 {
+			t.Fatal("partitioned execution must fail closed without an OS backend")
+		}
+		return
+	}
 	args, err := BuildBwrapArgs(p)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +110,8 @@ func TestPartitionSeatbeltAllowsAncestorMetadataAndRejectsLibrary(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text, "(allow file-read-metadata") || !strings.Contains(text, filepath.Dir(leaf)) {
+	parent, err := quoteProfilePath(filepath.Dir(leaf))
+	if err != nil || !strings.Contains(text, "(allow file-read-metadata") || !strings.Contains(text, parent) {
 		t.Fatalf("expected Seatbelt profile to allow ancestor metadata for realpath, got:\n%s", text)
 	}
 	p.partition.listenPort = 18080

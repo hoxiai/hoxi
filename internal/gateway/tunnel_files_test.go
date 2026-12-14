@@ -99,6 +99,7 @@ func TestTunnelFileReadsStayInsideWorkspace(t *testing.T) {
 func TestSensitiveCredentialPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	stateDir := filepath.Join(t.TempDir(), "custom-state")
 	t.Setenv("HOXI_HOME", stateDir)
 	t.Setenv("OPENCODE_DB", "")

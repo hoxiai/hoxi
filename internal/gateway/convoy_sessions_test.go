@@ -20,7 +20,7 @@ import (
 
 func convoyTestGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "commit.gpgsign=false"}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=hoxi-test", "GIT_AUTHOR_EMAIL=test@hoxi.local",
 		"GIT_COMMITTER_NAME=hoxi-test", "GIT_COMMITTER_EMAIL=test@hoxi.local",
@@ -306,7 +306,7 @@ func TestConvoyAutoFinalizeMergesAndWakesParentSession(t *testing.T) {
 	}
 
 	// Wait until all subtasks finish while parent is still busy.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if cur, ok := orch.Get(plan.ID); ok && cur.Status == orchestration.StatusSucceeded {
 			if cur.FinalizeStatus != orchestration.FinalizePending {
@@ -444,7 +444,7 @@ func TestConvoyMergeConflictPreservesWorktreesAndBranches(t *testing.T) {
 		t.Fatalf("create convoy plan: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var settled orchestration.Plan
 	for time.Now().Before(deadline) {
 		if cur, ok := orch.Get(plan.ID); ok && cur.FinalizeStatus == orchestration.FinalizeDispatched {

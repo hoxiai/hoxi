@@ -153,13 +153,23 @@ func TestWrapExecKeepsArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin, args, err := WrapExec(profile, "/bin/echo", []string{"hello"})
+	if !Available() {
+		if err == nil || bin != "" || len(args) != 0 {
+			t.Fatalf("unavailable sandbox returned an executable: %q %v %v", bin, args, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bin != sandboxExec {
-		t.Fatalf("bin = %q", bin)
+	if BackendName() == "bwrap" {
+		if filepath.Base(bin) != "bwrap" || !containsString(args, "--unshare-net") {
+			t.Fatalf("missing network isolation: %q %v", bin, args)
+		}
+	} else if bin != sandboxExec || len(args) == 0 || args[0] != "-p" {
+		t.Fatalf("unexpected seatbelt wrapper: %q %v", bin, args)
 	}
-	if len(args) < 4 || args[0] != "-p" || args[len(args)-3] != "--" || args[len(args)-2] != "/bin/echo" || args[len(args)-1] != "hello" {
+	if len(args) < 4 || args[len(args)-3] != "--" || args[len(args)-2] != "/bin/echo" || args[len(args)-1] != "hello" {
 		t.Fatalf("unexpected wrapped args: %#v", args)
 	}
 }
@@ -249,6 +259,31 @@ func TestEnforcedWriteProtectsHoxiStateAndHooks(t *testing.T) {
 	}
 	if err := runCommand(bin, args...); err != nil {
 		t.Fatalf("unprotected hoxi state write was blocked: %v", err)
+	}
+}
+
+func TestSecretReadRulesCoverXDGAndOnePasswordCredentials(t *testing.T) {
+	home := resolvePathSymlinks(t.TempDir())
+	xdg := resolvePathSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	rules := secretReadRules(t.TempDir())
+	got := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		got[r.Path] = true
+	}
+	for _, want := range []string{
+		filepath.Join(home, ".config", "git", "credentials"),
+		filepath.Join(home, ".config", "op"),
+		filepath.Join(xdg, "git", "credentials"),
+		filepath.Join(xdg, "op"),
+		filepath.Join(xdg, "gh"),
+		filepath.Join(xdg, "gcloud"),
+	} {
+		if !got[want] {
+			t.Errorf("secretReadRules missing %s", want)
+		}
 	}
 }
 
@@ -524,7 +559,7 @@ func TestSandboxRefusesContainerDaemonSocketUnderFakeHome(t *testing.T) {
 	if _, err := exec.LookPath("nc"); err != nil {
 		t.Skip("nc unavailable")
 	}
-	home, err := os.MkdirTemp("/private/tmp", "hx-home")
+	home, err := os.MkdirTemp(defaultTempDir(), "hx-home")
 	if err != nil {
 		t.Fatal(err)
 	}

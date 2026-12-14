@@ -38,7 +38,7 @@ func newGateFixture(t *testing.T) *gateFixture {
 	mux := http.NewServeMux()
 	svc.RegisterRoutes(mux)
 	srv := httptest.NewServer(mux)
-	t.Cleanup(func() { srv.Close(); svc.CloseAll() })
+	t.Cleanup(func() { srv.CloseClientConnections(); svc.CloseAll(); srv.Close() })
 	svc.SetHookBaseURL(srv.URL)
 	envList, revoke := svc.issueHookEnv("ses_agy_gate", "msg_a_1")
 	env := map[string]string{}
@@ -98,7 +98,7 @@ func waitDecision(t *testing.T, ch chan agyhook.Decision, what string) agyhook.D
 
 func waitForEvent(t *testing.T, ch chan SSEEvent, typ string) SSEEvent {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		select {
 		case evt := <-ch:

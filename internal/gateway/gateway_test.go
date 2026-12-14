@@ -504,7 +504,7 @@ func TestFileContentSupportsExternalAndAbsolutePaths(t *testing.T) {
 	}
 
 	// 6. Batch validation (/api/hoxi/file/validate)
-	valBody := strings.NewReader(`{"paths":["unique_widget.go","` + extFile + `","non_existent_xyz.go"]}`)
+	valBody := strings.NewReader(`{"paths":["unique_widget.go",` + jsonString(extFile) + `,"non_existent_xyz.go"]}`)
 	recVal := httptest.NewRecorder()
 	reqVal := localRequest(http.MethodPost, "/api/hoxi/file/validate?directory="+projectDir, valBody)
 	reqVal.Header.Set("Content-Type", "application/json")

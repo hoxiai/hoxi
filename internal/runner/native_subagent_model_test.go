@@ -264,7 +264,10 @@ func TestNativeSubagentBridgeTracksToolCallAndAttributesApprovalsAndDoomLoop(t *
 
 	// Two parallel subagents running identical reads must not cross-trigger doom_loop.
 	hook := svc.nativePermissionHook(parent, "msg_a_1")
-	readIn := json.RawMessage(`{"filePath":"` + filepath.Join(dir, "a.txt") + `"}`)
+	readIn, err := json.Marshal(map[string]string{"filePath": filepath.Join(dir, "a.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, tc := range []struct{ sub, cid string }{
 		{child1, "r1"}, {child1, "r2"}, {child2, "r3"}, {child2, "r4"},
 	} {

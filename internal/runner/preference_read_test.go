@@ -15,6 +15,7 @@ func setupAttributionPreference(t *testing.T, custom bool) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOXI_HOME", "")
 	if custom {
 		t.Setenv("HOXI_HOME", filepath.Join(home, "custom-state"))

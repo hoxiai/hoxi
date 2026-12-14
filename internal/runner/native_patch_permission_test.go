@@ -180,7 +180,7 @@ func TestNativePatchTrustedTempAndProjectHoxiScratch(t *testing.T) {
 	tmpHoxiCfg := filepath.Join(tmpDir, "hoxi.json")
 	tmpHoxiSkill := filepath.Join(tmpDir, ".hoxi", "skills", "demo", "SKILL.md")
 	tmpEscape := filepath.Join(tmpDir, "etc-link")
-	hasEtcLink := os.Symlink("/etc", tmpEscape) == nil
+	hasEtcLink := os.Symlink(systemConfigFixture(t), tmpEscape) == nil
 	wsLink := filepath.Join(primary, "tmp-link")
 	hasWsLink := os.Symlink(tmpDir, wsLink) == nil
 

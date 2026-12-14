@@ -13,6 +13,20 @@ import (
 	"time"
 )
 
+// Resolve a real directory on both platforms. On Windows a symlink to
+// /etc can be created, but points at a nonexistent drive-relative target.
+func systemConfigFixture(t *testing.T) string {
+	t.Helper()
+	if filepath.Separator == '\\' {
+		dir := filepath.Join(os.Getenv("SystemRoot"), "System32", "drivers", "etc")
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			t.Fatalf("system configuration directory unavailable: %s", dir)
+		}
+		return dir
+	}
+	return "/etc"
+}
+
 func TestNativeTrustedTempEditAndBypassRejection(t *testing.T) {
 	base := t.TempDir()
 	proj := filepath.Join(base, "repo")
@@ -34,7 +48,7 @@ func TestNativeTrustedTempEditAndBypassRejection(t *testing.T) {
 	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("hoxi-trusted-probe-%d.json", time.Now().UnixNano()))
 	tmpSecret := filepath.Join(os.TempDir(), ".env")
 	tmpEscape := filepath.Join(os.TempDir(), fmt.Sprintf("hoxi-trusted-escape-%d", time.Now().UnixNano()))
-	if err := os.Symlink("/etc", tmpEscape); err == nil {
+	if err := os.Symlink(systemConfigFixture(t), tmpEscape); err == nil {
 		t.Cleanup(func() { _ = os.Remove(tmpEscape) })
 	}
 

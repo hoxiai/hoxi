@@ -59,7 +59,7 @@ func bashRequest(command string) map[string]interface{} {
 // mode. The brace list is now judged like the repeated flag it expands to,
 // while brace tricks that hide a command or a secret still ask.
 func TestFilterFlagBraceListRunsInAutoMode(t *testing.T) {
-	worktree := "/work/demoapp"
+	worktree := t.TempDir()
 	for _, cmd := range []string{
 		`grep -rn --exclude-dir={node_modules,dist,.git} "Notification" admin/ scripts/`,
 		`grep -rn --exclude="stats.html" --exclude-dir={node_modules,dist,.git,vendor} "notification/list\|notificationListAPI" admin/ scripts/ go-fast/ go-shop/`,

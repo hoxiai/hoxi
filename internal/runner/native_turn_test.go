@@ -142,13 +142,17 @@ func TestNativeCommandAndDiagnostics(t *testing.T) {
 		CommandSandbox: sandbox.Available(),
 	}
 
-	// Verify Seatbelt wrapping contract for native commands.
+	// Verify the active backend's wrapping contract for native commands.
 	if sandbox.Available() {
 		bin, args, err := svc.confineRuntimeCommand(sandboxedRec, "/bin/sh", []string{"-c", "echo ok"})
 		if err != nil {
 			t.Fatalf("confineRuntimeCommand failed: %v", err)
 		}
-		if bin != "/usr/bin/sandbox-exec" || !strings.Contains(strings.Join(args, " "), "(deny default)") {
+		if sandbox.BackendName() == "bwrap" {
+			if filepath.Base(bin) != "bwrap" || !strings.Contains(strings.Join(args, " "), "--ro-bind / / ") {
+				t.Fatalf("expected bwrap with read-only root, got %q %v", bin, args)
+			}
+		} else if bin != "/usr/bin/sandbox-exec" || !strings.Contains(strings.Join(args, " "), "(deny default)") {
 			t.Fatalf("expected Seatbelt wrapper, got %q %v", bin, args)
 		}
 	}

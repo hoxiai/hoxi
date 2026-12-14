@@ -20,6 +20,7 @@ func sensitiveFixture(t *testing.T) (home, root, secret string) {
 	t.Helper()
 	home = t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
 	root = t.TempDir()
 	secret = writeTestFile(t, filepath.Join(home, ".gemini", "oauth_creds.json"), "SYNTHETIC_CREDENTIAL\n")

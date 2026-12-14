@@ -16,7 +16,7 @@ import (
 
 func gitAt(t *testing.T, dir, date string, args ...string) {
 	t.Helper()
-	full := append([]string{"-C", dir, "-c", "commit.gpgsign=false"}, args...)
+	full := append([]string{"-C", dir, "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"}, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Env = append(os.Environ(),
 		"GIT_AUTHOR_NAME=hoxi-test", "GIT_AUTHOR_EMAIL=test@hoxi.local",
@@ -302,9 +302,7 @@ INSERT INTO session VALUES ('ses_imp', '[Antigravity (Gemini)] Imported Task', %
 INSERT INTO message VALUES ('m_old', 'ses_imp', %d, '{"role":"assistant","providerID":"google","modelID":"gemini-3.8-flash","imported":true,"tokens":{"input":9000,"output":900}}');
 INSERT INTO message VALUES ('m_new', 'ses_imp', %d, '{"role":"assistant","providerID":"google","modelID":"gemini-3.8-flash","tokens":{"input":300,"output":40}}');
 `, sessCreated, importedTurnTs, newTurnTs)
-	if out, err := exec.Command("sqlite3", dbPath, schema).CombinedOutput(); err != nil {
-		t.Fatalf("sqlite3 init: %v %s", err, out)
-	}
+	execFixtureSQL(t, dbPath, schema)
 
 	gw := New(0, "pass", t.TempDir(), nil, nil)
 	rec := httptest.NewRecorder()

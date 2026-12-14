@@ -155,7 +155,9 @@ func isReadToolAllowedInRoots(baseDir string, readRoots []string, tool string, a
 // unquoted before resolving relative paths against the worktree.
 func resolveHookToolPath(base string, args map[string]interface{}) string {
 	raw := rawHookToolPath(args)
-	if raw == "" {
+	// A malformed quoted Windows path must not become a relative workspace
+	// path. Valid JSON string arguments were already decoded by rawHookToolPath.
+	if raw == "" || (filepath.Separator == '\\' && strings.Contains(raw, `"`)) {
 		return ""
 	}
 	if raw == "~" || strings.HasPrefix(raw, "~/") {

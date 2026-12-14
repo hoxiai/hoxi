@@ -2,11 +2,11 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,8 +14,19 @@ import (
 	"github.com/hoxiai/hoxi/internal/codeindex"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/runner"
+	"github.com/hoxiai/hoxi/internal/sqlitecli"
 	"github.com/hoxiai/hoxi/internal/workspace"
 )
+
+func execFixtureSQL(t *testing.T, path, query string) {
+	t.Helper()
+	if err := sqlitecli.WithReadWrite(t.Context(), path, 0, func(ctx context.Context, db *sql.DB) error {
+		_, err := db.ExecContext(ctx, query)
+		return err
+	}); err != nil {
+		t.Fatalf("seed sqlite fixture: %v", err)
+	}
+}
 
 func TestSystemStorageInspectAndClean(t *testing.T) {
 	home := t.TempDir()
@@ -37,9 +48,7 @@ CREATE TABLE event_sequence (seq INTEGER);
 INSERT INTO session (id, title) VALUES ('ses_keep', 'Keep Me');
 INSERT INTO message (id, session_id, data) VALUES ('msg_keep', 'ses_keep', '{"role":"assistant"}');
 `
-	if out, err := exec.Command("sqlite3", dbPath, seedSQL).CombinedOutput(); err != nil {
-		t.Fatalf("seed sqlite: %v: %s", err, out)
-	}
+	execFixtureSQL(t, dbPath, seedSQL)
 	var insertEvents strings.Builder
 	insertEvents.WriteString("BEGIN;")
 	// Seed enough transient event bloat (well past ocstate's 8 MiB VACUUM
@@ -48,9 +57,7 @@ INSERT INTO message (id, session_id, data) VALUES ('msg_keep', 'ses_keep', '{"ro
 		insertEvents.WriteString("INSERT INTO event (type, data) VALUES ('message.updated.1', hex(zeroblob(32768)));")
 	}
 	insertEvents.WriteString("INSERT INTO event_sequence (seq) VALUES (512); COMMIT;")
-	if out, err := exec.Command("sqlite3", dbPath, insertEvents.String()).CombinedOutput(); err != nil {
-		t.Fatalf("insert events: %v: %s", err, out)
-	}
+	execFixtureSQL(t, dbPath, insertEvents.String())
 
 	// 2. Seed runner session store with redundant turns.jsonl upserts + leftover .tmp file.
 	sessionsDir := filepath.Join(home, "sessions")
@@ -183,12 +190,13 @@ INSERT INTO message (id, session_id, data) VALUES ('msg_keep', 'ses_keep', '{"ro
 	}
 
 	// Verify durable session & message rows in hoxi.db are preserved.
-	out, err := exec.Command("sqlite3", dbPath, "SELECT COUNT(*) FROM session; SELECT COUNT(*) FROM message; SELECT COUNT(*) FROM event;").CombinedOutput()
-	if err != nil {
+	var sessions, messages, events int
+	const counts = `SELECT (SELECT COUNT(*) FROM session), (SELECT COUNT(*) FROM message), (SELECT COUNT(*) FROM event)`
+	if err := sqlitecli.QueryRowReadOnly(t.Context(), dbPath, 0, counts, nil, &sessions, &messages, &events); err != nil {
 		t.Fatalf("verify sqlite after clean: %v", err)
 	}
-	if got := strings.TrimSpace(string(out)); got != "1\n1\n0" {
-		t.Fatalf("expected session=1, message=1, event=0 after clean, got %q", got)
+	if sessions != 1 || messages != 1 || events != 0 {
+		t.Fatalf("expected session=1, message=1, event=0 after clean, got %d, %d, %d", sessions, messages, events)
 	}
 
 	// Verify runner session turn content is preserved after compaction.

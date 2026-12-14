@@ -365,14 +365,18 @@ func TestVerifySessionPathScopeAndConfineRuntimeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Confined Seatbelt profile embeds DenyWrite/DenyExec for ReadOnlyPaths and narrowed AllowWrite.
+	// Verify that the native backend narrows the writable workspace.
 	if sandbox.Available() {
 		_, args, err := svc.confineRuntimeCommand(rec, "/bin/echo", []string{"ok"})
 		if err != nil {
 			t.Fatalf("confineRuntimeCommand failed: %v", err)
 		}
 		joined := strings.Join(args, " ")
-		if !strings.Contains(joined, "internal/auth") || !strings.Contains(joined, "(deny process-exec") {
+		if sandbox.BackendName() == "bwrap" {
+			if !strings.Contains(joined, "--ro-bind "+repo+" "+repo+" ") || !strings.Contains(joined, "--bind "+repo+"/web/src ") {
+				t.Fatalf("expected a read-only repo with an explicit write grant, got: %s", joined)
+			}
+		} else if !strings.Contains(joined, "internal/auth") || !strings.Contains(joined, "(deny process-exec") {
 			t.Fatalf("expected Seatbelt profile to include read-only path rules, got:\n%s", joined)
 		}
 	}

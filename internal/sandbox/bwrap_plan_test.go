@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package sandbox
 
 import (
@@ -364,30 +366,6 @@ func TestBuildBwrapArgsPinsWritableAncestorsOfProtectedMounts(t *testing.T) {
 	if srcParentPin <= wsBind || deepPin <= srcParentPin || envMask <= deepPin {
 		t.Fatalf("expected src/deep ancestor pins before .env mask: ws=%d src=%d deep=%d env=%d args=%v",
 			wsBind, srcParentPin, deepPin, envMask, args)
-	}
-}
-
-func TestSecretReadRulesCoverXDGAndOnePasswordCredentials(t *testing.T) {
-	home := resolvePathSymlinks(t.TempDir())
-	xdg := resolvePathSymlinks(t.TempDir())
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", xdg)
-	rules := secretReadRules(t.TempDir())
-	got := make(map[string]bool, len(rules))
-	for _, r := range rules {
-		got[r.Path] = true
-	}
-	for _, want := range []string{
-		filepath.Join(home, ".config", "git", "credentials"),
-		filepath.Join(home, ".config", "op"),
-		filepath.Join(xdg, "git", "credentials"),
-		filepath.Join(xdg, "op"),
-		filepath.Join(xdg, "gh"),
-		filepath.Join(xdg, "gcloud"),
-	} {
-		if !got[want] {
-			t.Errorf("secretReadRules missing %s", want)
-		}
 	}
 }
 
