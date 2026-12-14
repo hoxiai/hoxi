@@ -19,6 +19,10 @@ import (
 var browserPlugin []byte
 
 var cloudToolsRegistered atomic.Bool
+var audioToolsRegistered atomic.Bool
+
+// EnableAudioTools enables session-scoped BYOK tools independently of cloud access.
+func EnableAudioTools() { audioToolsRegistered.Store(true) }
 
 // EnableCloudTools is called at startup by the extension providing the bridge.
 func EnableCloudTools() { cloudToolsRegistered.Store(true) }
@@ -120,6 +124,7 @@ func PrepareBrowserPlugin(baseURL, token string, ledger *reclaim.Ledger) (env []
 		"HOXI_BROWSER_TOKEN=" + token,
 		"HOXI_SANDBOX_ROOT=" + sandbox.DefaultRoot(),
 		"HOXI_CLOUD_TOOLS=" + cloudTools,
+		fmt.Sprintf("HOXI_AUDIO_TOOLS=%t", audioToolsRegistered.Load()),
 	}, cleanup, nil
 }
 

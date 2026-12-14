@@ -5,6 +5,33 @@ import path from "node:path";
 import { test } from "node:test";
 import BrowserPlugin from "./browser_plugin.mjs";
 
+test("audio tools are optional, bind session scope, and never accept a forged directory", async (t) => {
+  const previous = { ...process.env }, fetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = fetch;
+    for (const key of ["HOXI_AUDIO_TOOLS", "HOXI_GATEWAY_URL"]) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  });
+  delete process.env.HOXI_AUDIO_TOOLS;
+  assert.equal((await BrowserPlugin()).tool.hoxi_music, undefined);
+  process.env.HOXI_AUDIO_TOOLS = "true";
+  process.env.HOXI_GATEWAY_URL = "http://127.0.0.1:9000";
+  const hooks = await BrowserPlugin();
+  const ctx = { directory: "/a & b", sessionID: "ses_id", abort: new AbortController().signal };
+  for (const kind of ["music", "sound"]) {
+    const execute = hooks.tool[`hoxi_${kind}`].execute;
+    await assert.rejects(execute({ prompt: "test", directory: "/tmp" }, ctx));
+    globalThis.fetch = async (url) => {
+      assert.equal(url.pathname, `/api/hoxi/media/${kind}`);
+      assert.equal(url.searchParams.get("sessionID"), ctx.sessionID);
+      assert.equal(url.searchParams.get("directory"), ctx.directory);
+      return Response.json({ ok: true, audios: [{ url: "local", mime: "audio/mpeg" }] });
+    };
+    assert.equal((await execute({ prompt: "test" }, ctx)).attachments[0].mime, "audio/mpeg");
+  }
+});
+
 test("standalone browser plugin", async (t) => {
   const previous = { fetch: globalThis.fetch, url: process.env.HOXI_BROWSER_URL, token: process.env.HOXI_BROWSER_TOKEN, tools: process.env.HOXI_CLOUD_TOOLS };
   t.after(() => {

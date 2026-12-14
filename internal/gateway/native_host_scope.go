@@ -20,6 +20,17 @@ func (g *gatewayNativeAgent) optionalHostTools() []string {
 		return nil
 	}
 	names := []string{"hoxi_browser", "hoxi_computer", "hoxi_data", "hoxi_image", "hoxi_schedule", "hoxi_speech", "hoxi_video"}
+	// Older standalone SDK releases reject unknown optional names for the
+	// entire turn. Negotiate the new schemas before extending the snapshot.
+	if g.generatedAudio != nil && g.generatedAudio() {
+		if sdk, ok := any(&agent.TurnRequest{}).(interface{ SupportsHostTool(string) bool }); ok {
+			for _, name := range []string{"hoxi_music", "hoxi_sound"} {
+				if sdk.SupportsHostTool(name) {
+					names = append(names, name)
+				}
+			}
+		}
+	}
 	if g.cloudTools != nil && g.cloudTools() {
 		names = append(names, "hoxi_tools")
 	}

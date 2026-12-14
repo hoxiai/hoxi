@@ -17,12 +17,13 @@ func TestBrowserOverlay(t *testing.T) {
 	raw := `{"model":"test/model","plugin":["existing",["configured",{"enabled":true}]],"permission":{"edit":"ask"}}`
 	t.Setenv("OPENCODE_CONFIG_CONTENT", raw)
 	t.Setenv("HOXI_CLOUD_TOOLS", "1") // An inherited value cannot opt the host in.
+	t.Setenv("HOXI_AUDIO_TOOLS", "true")
 	env, cleanup, err := PrepareBrowserPlugin("http://127.0.0.1:9000", "secret", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	if len(env) != 6 || env[1] != "HOXI_GATEWAY_URL=http://127.0.0.1:9000" || env[2] != "HOXI_BROWSER_URL=http://127.0.0.1:9000" || env[3] != "HOXI_BROWSER_TOKEN=secret" || !strings.HasPrefix(env[4], "HOXI_SANDBOX_ROOT=") || env[5] != "HOXI_CLOUD_TOOLS=0" {
+	if len(env) != 7 || env[1] != "HOXI_GATEWAY_URL=http://127.0.0.1:9000" || env[2] != "HOXI_BROWSER_URL=http://127.0.0.1:9000" || env[3] != "HOXI_BROWSER_TOKEN=secret" || !strings.HasPrefix(env[4], "HOXI_SANDBOX_ROOT=") || env[5] != "HOXI_CLOUD_TOOLS=0" || env[6] != "HOXI_AUDIO_TOOLS=false" {
 		t.Fatalf("unexpected overlay: %v", env)
 	}
 	var config map[string]json.RawMessage
@@ -116,7 +117,7 @@ func TestBrowserOverlayWithoutConfig(t *testing.T) {
 			_ = os.Setenv("OPENCODE_CONFIG_CONTENT", raw)
 		}
 		env, cleanup, err := PrepareBrowserPlugin("http://127.0.0.1:9000", "secret", nil)
-		if err != nil || len(env) != 6 || env[5] != "HOXI_CLOUD_TOOLS=1" {
+		if err != nil || len(env) != 7 || env[5] != "HOXI_CLOUD_TOOLS=1" {
 			t.Fatalf("valid empty config rejected: %v", err)
 		}
 		cleanup()

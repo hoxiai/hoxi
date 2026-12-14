@@ -1,7 +1,7 @@
 // web/src/components/timeline/tool-card-helpers.tsx
 import { createMemo, For, type JSX, Show } from "solid-js";
 import type { MessagePart, SnapshotFileDiff, ToolState } from "../../services/sse-types";
-import { getFullToolOutput, isLoopbackMediaURL, openAttachmentContextMenu, openDiffInInspector, openImagePreview, resolveMediaPlaybackURL, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
+import { getFullToolOutput, openAttachmentContextMenu, openDiffInInspector, openImagePreview, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
 import { MediaAttachmentPlayer } from "./MediaAttachmentPlayer";
 import { findQuestionReply, questionSummaryText } from "../../store/question-answers";
 import { Icon, type IconName } from "../icons";
@@ -17,6 +17,8 @@ import {
   isBrowserTool,
   isComputerTool,
   isEditingTool,
+  isGeneratedAudioTool,
+  isVideoGenTool,
   isImageGenTool,
   isQuestionTool,
   isReadTool,
@@ -361,7 +363,7 @@ export function extractDescription(part: ToolPart): string {
     }
     if (act) return act;
   }
-  if (isImageGenTool(part.tool) || /^(hoxi_video|generate_video|hoxi_speech|generate_speech)$/i.test(part.tool || "")) {
+  if (isImageGenTool(part.tool) || isVideoGenTool(part.tool) || isGeneratedAudioTool(part.tool)) {
     if (typeof input.outputPath === "string" && input.outputPath.trim()) return input.outputPath.trim();
     const rawPrompt = typeof input.prompt === "string" && input.prompt.trim() ? input.prompt : input.text;
     if (typeof rawPrompt === "string" && rawPrompt.trim()) {
@@ -730,15 +732,11 @@ export function ToolCardExpandedBody(props: {
             <div class="flex flex-wrap gap-2">
               <For each={resolveToolMediaAttachments(props.part.state)}>
                 {(att) => {
-                  const mediaSrc = resolveMediaPlaybackURL(att.url);
-                  const cors = isLoopbackMediaURL(mediaSrc) ? "anonymous" : undefined;
-                  return att.mime.startsWith("video/") ? (
+                  return att.mime.startsWith("video/") || att.mime.startsWith("audio/") ? (
                     <MediaAttachmentPlayer
                       part={{ url: att.url, mime: att.mime, filename: att.filename || props.part.tool }}
                       compact
                     />
-                  ) : att.mime.startsWith("audio/") ? (
-                    <audio controls preload="metadata" crossOrigin={cors} src={mediaSrc} onContextMenu={(e) => openAttachmentContextMenu(e, { kind: "audio", src: att.url, filename: att.filename, mime: att.mime })} class="h-8 w-64 max-w-full" />
                   ) : (
                     <button
                       type="button"

@@ -11,13 +11,13 @@ import {
 
 // Registered once before mount. Do not import the surface here: it renders
 // the same timeline in its session dock.
-let renderMediaFallback: ((sessionID: string) => JSX.Element) | undefined;
-export function registerMediaFallback(render: (sessionID: string) => JSX.Element) {
+let renderMediaFallback: ((sessionID: string, cap: MissingMediaCapability) => JSX.Element) | undefined;
+export function registerMediaFallback(render: (sessionID: string, cap: MissingMediaCapability) => JSX.Element) {
   renderMediaFallback = render;
 }
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
-export type MissingMediaCapability = "image" | "video" | "speech";
+export type MissingMediaCapability = "image" | "video" | "speech" | "music" | "sound";
 
 /**
  * Detects whether a failed media generation tool call failed specifically
@@ -30,10 +30,12 @@ export function resolveMissingMediaCapability(
 ): MissingMediaCapability | null {
   if (!part || part.state.status !== "error") return null;
   const metaCap = part.state.metadata?.missingCapability;
-  if (metaCap === "image" || metaCap === "video" || metaCap === "speech") {
+  if (metaCap === "image" || metaCap === "video" || metaCap === "speech" || metaCap === "music" || metaCap === "sound") {
     return metaCap;
   }
   const toolLower = (part.tool || "").toLowerCase();
+  if (part.state.error?.includes("no matching music generation model") && toolLower === "hoxi_music") return "music";
+  if (part.state.error?.includes("no matching sound generation model") && toolLower === "hoxi_sound") return "sound";
   if (
     toolLower !== "hoxi_image" &&
     toolLower !== "hoxi_video" &&
@@ -68,6 +70,8 @@ export default function ToolMissingMediaCard(props: { part: ToolPart }) {
     const cap = missingCap();
     if (cap === "video") return t("toolCard.missingVideoModelHint");
     if (cap === "speech") return t("toolCard.missingSpeechModelHint");
+    if (cap === "music") return t("toolCard.missingMusicModelHint");
+    if (cap === "sound") return t("toolCard.missingSoundModelHint");
     return t("toolCard.missingImageModelHint");
   });
 
@@ -102,7 +106,7 @@ export default function ToolMissingMediaCard(props: { part: ToolPart }) {
               <span>{t("toolCard.configureLocalMediaModel")}</span>
             </button>
 
-            {renderMediaFallback?.(props.part.sessionID)}
+            {renderMediaFallback?.(props.part.sessionID, cap())}
 
             <Show when={cap() === "image"}>
               <button

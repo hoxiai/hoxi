@@ -28,6 +28,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/forge"
 	"github.com/hoxiai/hoxi/internal/handoff"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/mcpauth"
 	"github.com/hoxiai/hoxi/internal/opencode/ocapi"
 	"github.com/hoxiai/hoxi/internal/orchestration"
@@ -86,6 +87,8 @@ type Gateway struct {
 	updateGateState
 	engineGateState
 	nativeHostState
+	audioGenerator llm.AudioGenerator
+	audioWrites    sync.Map // real path -> in-flight output reservation, removed on every exit
 	devPulse       *devpulse.Service
 	devPulseOnce   sync.Once
 	requestLog     requestLogCache
@@ -249,6 +252,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	searchHook, inspectHook, impactHook := buildNativeCodeIndexHooks(g.codeIndex)
 	nativeEngine := newGatewayNativeAgent(providers, searchHook, inspectHook, impactHook, providers.LoadHoxiConfigDoc, g.invokeNativeHostTool, g.buildNativeSkillCatalogPrompt)
 	nativeEngine.cloudTools = g.cloudToolsAvailable
+	nativeEngine.generatedAudio = func() bool { return g.audioGenerator != nil }
 	nativeEngine.repoMap = buildNativeRepoMapHook(g.codeIndex)
 	nativeEngine.codeIndexDirty = g.codeIndex.MarkDirty
 	nativeEngine.onFilesEdited = g.notifyNativeLSPFilesEdited

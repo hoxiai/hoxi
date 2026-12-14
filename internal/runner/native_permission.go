@@ -129,6 +129,12 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			}
 			return nil
 		}
+		if lowerTool == "hoxi_music" || lowerTool == "hoxi_sound" {
+			// As with computer use, execution has its own mandatory desktop
+			// gate, after the host resolves the actual model and price.
+			cloud, _ := foldedArg(args, "cloud")
+			return s.CheckAudioSession(rec.ID, effRec.WorktreePath, lowerTool, foldedStringArg(args, "outputPath"), cloud == true)
+		}
 		if lowerTool == "hoxi_image" || lowerTool == "hoxi_video" || lowerTool == "hoxi_speech" {
 			if !req.ForceAsk && s.nativeImageCallAutoAllowed(effRec, args) {
 				return nil

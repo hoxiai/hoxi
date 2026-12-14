@@ -36,6 +36,8 @@ func TestMediaRoutesRejectRemoteTunnelAndProtectedPaths(t *testing.T) {
 		{http.MethodPost, "/api/hoxi/media/image"},
 		{http.MethodPost, "/api/hoxi/media/video"},
 		{http.MethodPost, "/api/hoxi/media/speech"},
+		{http.MethodPost, "/api/hoxi/media/music"},
+		{http.MethodPost, "/api/hoxi/media/sound"},
 		{http.MethodPost, "/api/hoxi/media/transcribe"},
 	} {
 		// Blocked at tunnel allow-list layer

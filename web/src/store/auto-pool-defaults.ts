@@ -1,7 +1,7 @@
 // web/src/store/auto-pool-defaults.ts
 import { createSignal } from "solid-js";
 import { parseHoxiContextPrompt } from "./context-protocol";
-import { matchesModelSlot, normalizeStoredModelCapabilities } from "./model-capabilities";
+import { generatedAudioKind, matchesModelSlot, normalizeStoredModelCapabilities } from "./model-capabilities";
 import { inferRunnerRuntimeFromSessionID, leaderboardAPI } from "../services/api";
 import { preferredAgentEngine, workspace } from "./workspace-state";
 
@@ -207,11 +207,11 @@ const MULTIMODAL_IMAGE_EDIT_MODEL_RE =
 const MEDIA_VIDEO_GEN_MODEL_RE =
   /seedance|kling|veo-|veo2|veo3|sora|wanx|wan2|cogvideo|hailuo|luma-|runway|vidu/i;
 const MEDIA_AUDIO_GEN_MODEL_RE =
-  /tts|speech|elevenlabs|fishaudio|cosyvoice|suno|udio/i;
+  /tts|speech|elevenlabs|fishaudio|cosyvoice/i;
 const NON_CHAT_UTILITY_MODEL_RE =
   /embedding|embed|rerank|bge-|whisper|tts|speech|moderation|alimt-image-translate|image-translate|mt-image|collector-|codex-auto-review/i;
 
-export type DedicatedMediaModality = "image" | "video" | "audio" | null;
+export type DedicatedMediaModality = "image" | "video" | "audio" | "music" | "sound" | null;
 
 export function inferDedicatedMediaModality(modelID?: string | null): DedicatedMediaModality {
   if (!modelID) return null;
@@ -220,6 +220,8 @@ export function inferDedicatedMediaModality(modelID?: string | null): DedicatedM
     return "image";
   }
   if (MEDIA_VIDEO_GEN_MODEL_RE.test(trimmed)) return "video";
+  const generated = generatedAudioKind(trimmed);
+  if (generated) return generated;
   if (MEDIA_AUDIO_GEN_MODEL_RE.test(trimmed)) return "audio";
   return null;
 }
@@ -332,31 +334,12 @@ export function isSpeechSynthesisModel(
 ): boolean {
   const mid = (modelID || "").trim();
   if (!mid) return false;
-  if (inferDedicatedMediaModality(mid) === "audio") return true;
   const pid = (providerID || "").trim();
-  if (!pid) return false;
   const hoxiModel =
     workspace.hoxiProviders?.[pid]?.models?.[mid] ??
     workspace.hoxiProviders?.[pid]?.mediaModels?.[mid];
-  if (hoxiModel && typeof mCategory(hoxiModel) === "string") {
-    if (mCategory(hoxiModel) === "tts") return true;
-    if (Array.isArray(hoxiModel.modalities?.output) && hoxiModel.modalities.output.includes("audio")) {
-      return true;
-    }
-  }
   const prov = workspace.providers.find((p) => p.id === pid);
-  const mInfo = prov?.models?.[mid] as Record<string, any> | undefined;
-  if (mInfo && typeof mInfo === "object") {
-    if (mInfo.category === "tts") return true;
-    if (Array.isArray(mInfo.modalities?.output) && mInfo.modalities.output.includes("audio")) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function mCategory(m: Record<string, any>): string {
-  return typeof m?.category === "string" ? m.category.trim().toLowerCase() : "";
+  return matchesModelSlot(normalizeStoredModelCapabilities(mid, hoxiModel ?? prov?.models?.[mid]), "tts");
 }
 
 export function hasConfiguredSpeechModel(): boolean {
@@ -448,6 +431,8 @@ export type PromptIntentKind =
   | "video_gen"
   | "visual_review"
   | "audio_tts"
+  | "music_gen"
+  | "sound_gen"
   | "coding_reasoning";
 
 export interface PromptIntentEvaluation {
@@ -506,7 +491,13 @@ const NEGATED_MEDIA_ACTION = /(?:\u4e0d\u8981|\u4e0d\u9700\u8981|\u65e0\u9700|\u
 const MEDIA_DEBUG_ACTION = /(?:\u4fee\u590d|\u6392\u67e5|\u8c03\u8bd5|\u91cd\u6784|\u8bca\u65ad|\u5b9a\u4f4d)|\b(?:fix|debug|troubleshoot|refactor|diagnose)\b/i;
 const MEDIA_CODE_OBJECT = /^\s*(?:\u7684?\s*(?:\u63a5\u53e3|\u6a21\u5757|\u51fd\u6570|\u7ec4\u4ef6|\u6309\u94ae|\u529f\u80fd|\u7ba1\u7ebf)|(?:api|endpoint|function|method|button|cache|pipeline)\b)/i;
 
-function requestsMedia(clauses: string[], action: RegExp, selection: RegExp, explicitMeta: string): boolean {
+type AudioIntentRule = { kind: "music" | "sound"; action: RegExp; selection: RegExp; directive: string };
+let audioIntentRules: readonly AudioIntentRule[] = [];
+export function registerAudioGenerationIntents(rules: readonly AudioIntentRule[]) {
+  audioIntentRules = rules;
+}
+
+function requestsMedia(clauses: string[], action: RegExp, selection: RegExp, explicitMeta: string, generatedAudio = false): boolean {
   let declined = false;
   for (const clause of clauses) {
     const match = action.exec(clause);
@@ -523,7 +514,8 @@ function requestsMedia(clauses: string[], action: RegExp, selection: RegExp, exp
     }
     const debugging = MEDIA_DEBUG_ACTION.exec(clause);
     if (debugging && debugging.index <= actionStart) continue;
-    if (action === VIDEO_INTENT_RE && isVideoDiscussion(clause, match)) continue;
+    if (generatedAudio && /(?:\u80fd|\u53ef\u4ee5|\u4f1a)\s*$/.test(clause.slice(0, match.index))) continue;
+    if ((generatedAudio || action === VIDEO_INTENT_RE || action === AUDIO_INTENT_RE) && isMediaDiscussion(clause, match)) continue;
     if (!MEDIA_CODE_OBJECT.test(clause.slice(match.index + match[0].length))) return true;
   }
   return !declined && (selection.test(explicitMeta) || action.test(explicitMeta));
@@ -531,7 +523,7 @@ function requestsMedia(clauses: string[], action: RegExp, selection: RegExp, exp
 
 // A capability question or analysis of an existing clip isn't a request to render.
 // Keep this local to the clause so a subsequent explicit request still wins.
-function isVideoDiscussion(clause: string, match: RegExpExecArray): boolean {
+function isMediaDiscussion(clause: string, match: RegExpExecArray): boolean {
   const before = clause.slice(0, match.index);
   const after = clause.slice(match.index + match[0].length).trim();
   if (/(?:\u5e2e\u6211|\u7ed9\u6211|\u8bf7\u4f60|\u8bf7\u76f4\u63a5|\bplease)\s*$/i.test(before)) return false;
@@ -550,6 +542,19 @@ function evaluatePromptModalityIntentUntagged(promptText: string, opts?: PromptI
     .split(/[,;.!?\uff0c\u3002\uff1b\uff01\uff1f\n]|\u7136\u540e|\u540e\u518d|\u800c\u662f|\b(?:and then|but)\b/i);
   const explicitMeta = `${opts?.skillName || ""} ${opts?.categoryId || ""} ${opts?.chipId || ""}`.trim();
   const combined = explicitMeta ? `${raw} ${explicitMeta}` : raw;
+
+  for (const rule of audioIntentRules) {
+    if (!requestsMedia(clauses, rule.action, rule.selection, explicitMeta, true)) continue;
+    return {
+      kind: rule.kind === "music" ? "music_gen" : "sound_gen",
+      requiresVisionBrain: Boolean(opts?.hasImageAttachment),
+      recommendedPoolID: "daily",
+      logicalMediaModelID: `hoxi-${rule.kind}`,
+      mediaModality: rule.kind,
+      defaultAspectRatio: "16:9",
+      mediaRoutingDirective: rule.directive,
+    };
+  }
 
   if (requestsMedia(clauses, VIDEO_INTENT_RE, VIDEO_SKILL_OR_CHIP_RE, explicitMeta)) {
     const hasLocalVideo = hasConfiguredVideoGenerationModel();

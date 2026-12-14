@@ -319,6 +319,12 @@ export const models = {
   videoRoleModelDesc:
     "Used by hoxi_video when the active session model has no native video output (requires video)",
   speechRoleModelTitle: "Default Speech Synthesis (TTS) Model",
+  musicRoleModelTitle: "Default music generator",
+  musicRoleModelDesc: "Use Eleven Music for timed scores or MiniMax Music for supplied lyrics. Paid cloud tools are never selected automatically.",
+  soundRoleModelTitle: "Default sound effects generator",
+  soundRoleModelDesc: "For ambience, Foley and loops, not narration or voiceovers.",
+  categoryMusic: "Music generation",
+  categorySound: "Sound effects",
   speechRoleModelDesc:
     "Used by hoxi_speech when generating spoken audio or voiceovers (requires tts)",
   transcribeRoleModelTitle: "Default Voice Transcription (ASR) Model",

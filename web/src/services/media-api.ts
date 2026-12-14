@@ -40,6 +40,8 @@ export interface MediaRolePrefs {
   imageTranslateEditorModel?: string;
   videoModel?: string;
   speechModel?: string;
+  musicModel?: string;
+  soundModel?: string;
   transcribeModel?: string;
   visionModel?: string;
   textTranslateModel?: string;
@@ -55,6 +57,12 @@ export interface MediaCapabilitiesResponse {
   hasImageTranslateEditorModel?: boolean;
   hasVideoModel?: boolean;
   hasSpeechModel?: boolean;
+  audioGeneration?: boolean;
+  hasMusicModel?: boolean;
+  hasSoundModel?: boolean;
+  musicModels?: MediaAudioModelOption[];
+  soundModels?: MediaAudioModelOption[];
+  cloudAudioModels?: Partial<Record<"music" | "sound", MediaAudioModelOption[]>>;
   hasAudioTranscriber: boolean;
   hasEmbeddingModel: boolean;
   imageModels?: MediaImageModelOption[];

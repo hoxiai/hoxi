@@ -59,6 +59,7 @@ func TestNativeHostToolWireScope(t *testing.T) {
 			stream := &captureSchemaStreamClient{}
 			native := newGatewayNativeAgent(stream, nil, nil, nil, nil, g.invokeNativeHostTool)
 			native.cloudTools = g.cloudToolsAvailable
+			native.generatedAudio = func() bool { return g.audioGenerator != nil }
 			turn := runner.NativeTurnRequest{
 				WorktreeDir: ws, SessionID: "ses_tools", Mode: "build", UserPrompt: "Check capabilities",
 				ProviderID: "anthropic", ModelID: "claude-sonnet-4-6",
@@ -67,6 +68,7 @@ func TestNativeHostToolWireScope(t *testing.T) {
 			for _, state := range []string{"standalone", "connected", "offline", "reconnected"} {
 				if state == "connected" {
 					g.BindDesktopAccount(auth.NewService(nil), http.NotFoundHandler())
+					g.BindAudioGenerator(&audioFixture{})
 				}
 				t.Setenv("HOXI_OFFLINE", fmt.Sprint(state == "offline"))
 				if err := native.RunTurn(t.Context(), turn); err != nil {
@@ -88,6 +90,16 @@ func TestNativeHostToolWireScope(t *testing.T) {
 				for _, name := range []string{"hoxi_browser", "hoxi_computer", "hoxi_image", "hoxi_video", "hoxi_speech", "hoxi_data", "hoxi_schedule"} {
 					if got := bytes.Count(payload.Tools, []byte(`"`+name+`"`)); got != count {
 						t.Fatalf("%s: %s occurred %d times, want %d", state, name, got, count)
+					}
+				}
+				for _, name := range []string{"hoxi_music", "hoxi_sound"} {
+					sdk, ok := any(&agent.TurnRequest{}).(interface{ SupportsHostTool(string) bool })
+					expected := 0
+					if ok && sdk.SupportsHostTool(name) && state != "standalone" {
+						expected = count
+					}
+					if got := bytes.Count(payload.Tools, []byte(`"`+name+`"`)); got != expected {
+						t.Fatalf("%s: %s occurred %d times, want %d", state, name, got, expected)
 					}
 				}
 				if !want {

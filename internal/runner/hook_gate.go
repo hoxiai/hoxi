@@ -68,7 +68,8 @@ type approvalGate struct {
 	tokens             map[[32]byte]hookCredential
 	pending            map[string]*pendingApproval
 	desktopClosed      bool
-	deletingSessions   map[string]int // only while removing a session and its execution handles
+	audioJobs          map[*audioJob]struct{} // live requests only, including session-bound CLI calls
+	deletingSessions   map[string]int         // only while removing a session and its execution handles
 	byCallKey          map[string]*pendingApproval
 	dedupWaiters       map[string]int
 	questions          map[string]*pendingQuestion
@@ -200,6 +201,9 @@ func (s *Service) cancelPendingSessionApprovals(sessionID, reason string) {
 
 func (s *Service) cancelApprovals(sessionID, reason string, clearTickets, includeDesktop bool) {
 	s.gate.mu.Lock()
+	if includeDesktop {
+		s.gate.cancelAudioLocked(sessionID)
+	}
 	if clearTickets {
 		delete(s.gate.onDemandTickets, sessionID)
 		delete(s.gate.checkpointPaths, sessionID)

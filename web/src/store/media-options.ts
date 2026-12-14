@@ -48,6 +48,8 @@ export type MediaRoleKind =
   | "image_translate_editor"
   | "video"
   | "speech"
+  | "music"
+  | "sound"
   | "transcribe"
   | "vision"
   | "text_translate"
@@ -84,6 +86,9 @@ function slotForMediaRoleKind(kind: MediaRoleKind): ModelSlot {
       return "video";
     case "speech":
       return "tts";
+    case "music":
+    case "sound":
+      return kind;
     case "transcribe":
       return "asr";
     case "vision":
@@ -144,6 +149,8 @@ export function getSlotModelGroups(slot: ModelSlot): ConnectedProviderGroup[] {
         ? caps.videoModels
         : slot === "tts"
         ? caps.speechModels
+        : slot === "music" || slot === "sound"
+        ? caps[`${slot}Models`]
         : slot === "asr"
         ? caps.transcribeModels
         : undefined;
@@ -153,6 +160,8 @@ export function getSlotModelGroups(slot: ModelSlot): ConnectedProviderGroup[] {
   }
 
   const inspectModel = (pid: string, mid: string, mInfo?: Record<string, any>) => {
+    // Only the installed adapter can say which wire protocols it implements.
+    if (slot === "music" || slot === "sound") return;
     const normalized = normalizeStoredModelCapabilities(mid, mInfo);
     if (matchesModelSlot(normalized, slot)) {
       addEntry(pid, mid, mInfo?.name);

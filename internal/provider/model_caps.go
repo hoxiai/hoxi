@@ -320,10 +320,10 @@ func supportsVideoImageInput(modelID string) bool {
 }
 
 // normalizeModelCategory normalizes an explicit model category from hoxi.ai or gateways.
-// Supported categories: chat | coding | tts | realtime | asr | image | image_translate | video | embedding | rerank | moderation | utility.
+// Dedicated generation models must never enter the chat pool.
 func normalizeModelCategory(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "chat", "coding", "tts", "realtime", "asr", "image", "image_translate", "video", "embedding", "rerank", "moderation", "utility":
+	case "chat", "coding", "tts", "music", "sound", "realtime", "asr", "image", "image_translate", "video", "embedding", "rerank", "moderation", "utility":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return ""
@@ -338,6 +338,11 @@ func isConversationalCategory(category string) bool {
 // inferModelCategory resolves the canonical category for a model using explicit
 // server metadata first, then modality, then model ID heuristics.
 func inferModelCategory(modelID, explicitCategory, modality string) string {
+	if c := normalizeModelCategory(explicitCategory); c == "" || c == "tts" || c == "music" || c == "sound" {
+		if kind := llm.GeneratedAudioKind(modelID, c, modality); kind != "" {
+			return string(kind)
+		}
+	}
 	if c := normalizeModelCategory(explicitCategory); c != "" {
 		return c
 	}
@@ -360,7 +365,7 @@ func inferModelCategory(modelID, explicitCategory, modality string) string {
 			return "realtime"
 		}
 	}
-	for _, tok := range []string{"tts", "cosyvoice", "speech", "elevenlabs", "fishaudio", "suno", "udio"} {
+	for _, tok := range []string{"tts", "cosyvoice", "speech", "elevenlabs", "fishaudio"} {
 		if strings.Contains(id, tok) {
 			return "tts"
 		}

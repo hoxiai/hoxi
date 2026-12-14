@@ -21,7 +21,9 @@ const maxLocalMediaUploadBytes = 25 << 20
 
 func (g *Gateway) writeMissingMediaModel(w http.ResponseWriter, kind, message string) {
 	result := map[string]any{"ok": false, "missingCapability": kind, "error": message}
-	if g.cloudToolsAvailable() {
+	if kind == "music" || kind == "sound" {
+		result["cloudAvailable"] = g.audioGenerator != nil && g.cloudToolsAvailable()
+	} else if g.cloudToolsAvailable() {
 		result["fallbackTool"] = "hoxi_tools"
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -34,6 +36,9 @@ func (g *Gateway) registerMediaRoutes() {
 	g.mux.HandleFunc("/api/hoxi/media/image-translate", g.handleMediaImageTranslate)
 	g.mux.HandleFunc("/api/hoxi/media/video", g.handleMediaVideo)
 	g.mux.HandleFunc("/api/hoxi/media/speech", g.handleMediaSpeech)
+	for _, kind := range []llm.ModelSlot{llm.ModelSlotMusic, llm.ModelSlotSound} {
+		g.mux.HandleFunc("/api/hoxi/media/"+string(kind), g.generatedAudioRoute(kind))
+	}
 	g.mux.HandleFunc("/api/hoxi/media/transcribe", g.handleMediaTranscribe)
 }
 
@@ -72,6 +77,13 @@ func (g *Gateway) handleMediaCapabilities(w http.ResponseWriter, r *http.Request
 		hasEmbedding = g.providers.HasEmbeddingModel()
 	}
 	imageEditModels := slots[llm.ModelSlotImageEdit]
+	for _, kind := range []llm.ModelSlot{llm.ModelSlotMusic, llm.ModelSlotSound} {
+		if g.audioGenerator == nil {
+			delete(slots, kind)
+		} else if slots != nil {
+			slots[kind] = g.supportedAudioModels(kind, slots[kind])
+		}
+	}
 	imageTranslateRasterModels := slots[llm.ModelSlotImageTranslateRaster]
 	imageTranslateEditorModels := slots[llm.ModelSlotImageTranslateEditor]
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -82,6 +94,12 @@ func (g *Gateway) handleMediaCapabilities(w http.ResponseWriter, r *http.Request
 		"hasImageTranslateEditorModel": len(imageTranslateEditorModels) > 0,
 		"hasVideoModel":                len(videoModels) > 0,
 		"hasSpeechModel":               len(speechModels) > 0,
+		"audioGeneration":              g.audioGenerator != nil,
+		"cloudAudioModels":             g.cloudAudioModels(),
+		"hasMusicModel":                len(slots[llm.ModelSlotMusic]) > 0,
+		"hasSoundModel":                len(slots[llm.ModelSlotSound]) > 0,
+		"musicModels":                  slots[llm.ModelSlotMusic],
+		"soundModels":                  slots[llm.ModelSlotSound],
 		"hasAudioTranscriber":          hasASR,
 		"hasEmbeddingModel":            hasEmbedding,
 		"imageModels":                  imageModels,

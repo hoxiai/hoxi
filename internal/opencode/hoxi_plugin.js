@@ -8,6 +8,7 @@ import {
   createFrozenProjectMemoryResolver,
 } from "./context_compaction.js";
 import { createToolsGatewayTool } from "./tools_gateway_tool.js";
+import { createAudioTool } from "./audio_tool.js";
 import { createImageGenerationTool, createSpeechSynthesisTool, createVideoGenerationTool } from "./image_tool.js";
 import { createSkillCatalog } from "./skill_catalog.js";
 
@@ -62,6 +63,7 @@ function createGoalReportTool() {
 
 export default async function HoxiPlugin({ directory: factoryDir } = {}) {
   const cloudTools = process.env.HOXI_CLOUD_TOOLS === "1";
+  const audioTools = process.env.HOXI_AUDIO_TOOLS === "true";
   const resolveFrozenProjectMemory = createFrozenProjectMemoryResolver(factoryDir);
   const skillCatalog = createSkillCatalog(factoryDir);
   return {
@@ -72,6 +74,13 @@ export default async function HoxiPlugin({ directory: factoryDir } = {}) {
       delete cfg.permission.hoxi_browser;
       delete cfg.permission.hoxi_tools;
       delete cfg.permission.hoxi_computer;
+      if (audioTools) {
+        for (const name of ["hoxi_music", "hoxi_sound"]) {
+          if (cfg.permission[name] === "deny" || cfg.permission["*"] === "deny") continue;
+          delete cfg.permission[name];
+          cfg.permission[name] = "ask";
+        }
+      }
       cfg.permission.hoxi_browser = "ask";
       cfg.permission.hoxi_tools = cloudTools ? "ask" : "deny";
       cfg.permission.hoxi_computer = "ask";
@@ -84,6 +93,7 @@ export default async function HoxiPlugin({ directory: factoryDir } = {}) {
       hoxi_image: createImageGenerationTool(),
       hoxi_video: createVideoGenerationTool(),
       hoxi_speech: createSpeechSynthesisTool(),
+      ...(audioTools ? { hoxi_music: createAudioTool("music", cloudTools), hoxi_sound: createAudioTool("sound", cloudTools) } : {}),
       goal_report: createGoalReportTool(),
     },
     "experimental.chat.system.transform": async (input, output) => {

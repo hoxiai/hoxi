@@ -54,6 +54,8 @@ export type CustomModelCategory =
   | "image_translate"
   | "video"
   | "audio"
+  | "music"
+  | "sound"
   | "embedding";
 
 export interface CustomProviderModelDraft {
@@ -212,6 +214,10 @@ export async function saveCustomProvider(input: SaveCustomProviderInput): Promis
         ? "image"
         : normalizedCaps.capabilities.includes("video")
         ? "video"
+        : normalizedCaps.capabilities.includes("music")
+        ? "music"
+        : normalizedCaps.capabilities.includes("sound")
+        ? "sound"
         : normalizedCaps.capabilities.includes("tts") || normalizedCaps.capabilities.includes("asr")
         ? "audio"
         : normalizedCaps.capabilities.includes("embedding") || normalizedCaps.capabilities.includes("rerank")
@@ -229,7 +235,8 @@ export async function saveCustomProvider(input: SaveCustomProviderInput): Promis
     if (allowImg) inputMods.push("image");
     if (allowPdf) inputMods.push("pdf");
     if (allowMedia) inputMods.push("audio", "video");
-    const outputMods = isImgGen ? ["text", "image"] : isVideoGen ? ["video"] : ["text"];
+    const outputMods = isImgGen ? ["text", "image"] : isVideoGen ? ["video"] :
+      inferredCat === "music" || inferredCat === "sound" ? ["audio"] : ["text"];
     const modelEntry = {
       name: (m.name || mid).trim(),
       category: inferredCat,
@@ -262,6 +269,8 @@ export async function saveCustomProvider(input: SaveCustomProviderInput): Promis
       inferredCat === "image_translate" ||
       inferredCat === "embedding" ||
       inferredCat === "audio" ||
+      inferredCat === "music" ||
+      inferredCat === "sound" ||
       normalizedCaps.capabilities.length === 0 ||
       (inferredCat !== "chat" && mid in previousMediaModels);
     if (isPureMediaOrUtility) {

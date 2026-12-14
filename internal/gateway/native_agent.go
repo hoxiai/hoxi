@@ -60,6 +60,7 @@ type gatewayNativeAgent struct {
 	sessionMCP       func(sessionID, directory string) map[string]any
 	hostInvoke       agent.HostInvokeHook
 	cloudTools       func() bool
+	generatedAudio   func() bool
 	lspEnabled       func() bool
 	skillCatalog     func(ctx context.Context, sessionID, worktreeDir string) string
 

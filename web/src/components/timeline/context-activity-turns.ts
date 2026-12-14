@@ -14,7 +14,7 @@ import {
   isWorkPart,
 } from "./context-activity-parts";
 import { resolveToolMediaAttachments } from "./tool-card-helpers";
-import { isImageGenTool, isSpeechGenTool, isVideoGenTool } from "./tool-taxonomy";
+import { isGeneratedAudioTool, isImageGenTool, isVideoGenTool } from "./tool-taxonomy";
 import { resolveToolRichView } from "./rich-view-spec";
 
 export type TurnRenderItem =
@@ -42,7 +42,7 @@ type SyntheticFilePart = Extract<MessagePart, { type: "file" }>;
 const promotedToolMediaCache = new WeakMap<object, SyntheticFilePart[]>();
 
 function isPromotableMediaTool(tool: string): boolean {
-  return isImageGenTool(tool) || isVideoGenTool(tool) || isSpeechGenTool(tool);
+  return isImageGenTool(tool) || isVideoGenTool(tool) || isGeneratedAudioTool(tool);
 }
 
 function collectEmbeddedMediaURLs(parts: MessagePart[]): Set<string> {

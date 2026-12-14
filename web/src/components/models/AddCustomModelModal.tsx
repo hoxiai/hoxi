@@ -573,6 +573,8 @@ export function AddCustomModelModal(props: {
                   <option value="image_translate">{t("models.categoryImageTranslate")}</option>
                   <option value="video">{t("models.categoryVideoGen")}</option>
                   <option value="audio">{t("models.categoryAudioAsr")}</option>
+                  <option value="music">{t("models.categoryMusic")}</option>
+                  <option value="sound">{t("models.categorySound")}</option>
                   <option value="embedding">{t("models.categoryEmbedding")}</option>
                 </select>
 

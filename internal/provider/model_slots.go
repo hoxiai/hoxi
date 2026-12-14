@@ -200,6 +200,10 @@ func rolePrefForSlot(prefs llm.MediaRolePrefs, slot llm.ModelSlot) string {
 		return prefs.VideoModel
 	case llm.ModelSlotTTS:
 		return prefs.SpeechModel
+	case llm.ModelSlotMusic:
+		return prefs.MusicModel
+	case llm.ModelSlotSound:
+		return prefs.SoundModel
 	case llm.ModelSlotASR:
 		return prefs.TranscribeModel
 	case llm.ModelSlotVision:

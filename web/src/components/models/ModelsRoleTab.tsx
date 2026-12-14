@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-j
 import { ArrowRight, Bot, Check, LoaderCircle, Plus, RotateCcw, SlidersHorizontal } from "lucide-solid";
 import {
   getMediaRoleModelGroups,
+  mediaCapabilities,
   mediaRolePrefs,
   openProviderModal,
   refreshMediaCapabilities,
@@ -58,11 +59,13 @@ export default function ModelsRoleTab() {
   );
   const videoRoleGroups = createMemo(() => getMediaRoleModelGroups("video"));
   const speechRoleGroups = createMemo(() => getMediaRoleModelGroups("speech"));
+  const musicRoleGroups = createMemo(() => getMediaRoleModelGroups("music"));
+  const soundRoleGroups = createMemo(() => getMediaRoleModelGroups("sound"));
   const transcribeRoleGroups = createMemo(() => getMediaRoleModelGroups("transcribe"));
   const embeddingRoleGroups = createMemo(() => getMediaRoleModelGroups("embedding"));
   const legacyImageEditFallback = createMemo(() => resolveLegacyImageEditFallbackSpec());
 
-  const capabilitySlotRows = [
+  const capabilitySlotRows = createMemo(() => [
     {
       field: "imageModel" as const,
       title: () => t("models.imageRoleModelTitle"),
@@ -110,6 +113,22 @@ export default function ModelsRoleTab() {
       groups: speechRoleGroups,
       emptyLabel: () => t("models.mediaRoleAutoBestOption"),
     },
+    ...(mediaCapabilities().audioGeneration ? [
+      {
+        field: "musicModel" as const,
+        title: () => t("models.musicRoleModelTitle"),
+        desc: () => t("models.musicRoleModelDesc"),
+        groups: musicRoleGroups,
+        emptyLabel: () => t("models.mediaRoleAutoBestOption"),
+      },
+      {
+        field: "soundModel" as const,
+        title: () => t("models.soundRoleModelTitle"),
+        desc: () => t("models.soundRoleModelDesc"),
+        groups: soundRoleGroups,
+        emptyLabel: () => t("models.mediaRoleAutoBestOption"),
+      },
+    ] : []),
     {
       field: "transcribeModel" as const,
       title: () => t("models.transcribeRoleModelTitle"),
@@ -124,10 +143,10 @@ export default function ModelsRoleTab() {
       groups: embeddingRoleGroups,
       emptyLabel: () => t("models.mediaRoleAutoBestOption"),
     },
-  ] as const;
+  ] as const);
 
   const hasMissingCapabilitySlot = createMemo(() =>
-    capabilitySlotRows.some(
+    capabilitySlotRows().some(
       (row) => row.groups().length === 0 && !mediaRolePrefs()[row.field]
     )
   );
@@ -323,7 +342,7 @@ export default function ModelsRoleTab() {
         </div>
 
         <div class="divide-y divide-[var(--border-subtle)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40">
-          {capabilitySlotRows.map((row) => (
+          {capabilitySlotRows().map((row) => (
             <div class="flex items-center justify-between gap-4 px-4 py-3.5">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="text-[13px] font-semibold text-[var(--text-primary)] truncate">

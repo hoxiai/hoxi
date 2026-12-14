@@ -59,6 +59,8 @@ export function guessFetchedModelDraft(rm: FetchedCustomModelItem): CustomProvid
     category = "image";
   } else if (has("video")) {
     category = "video";
+  } else if (has("music") || has("sound")) {
+    category = has("music") ? "music" : "sound";
   } else if (has("tts") || has("asr")) {
     category = "audio";
   } else if (has("embedding") || has("rerank") || has("moderation")) {

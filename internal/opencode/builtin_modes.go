@@ -41,6 +41,8 @@ var builtinModes = []builtinMode{
 			"hoxi_browser":  "deny",
 			"hoxi_computer": "deny",
 			"hoxi_tools":    "deny",
+			"hoxi_music":    "deny",
+			"hoxi_sound":    "deny",
 		},
 	},
 	{
@@ -78,6 +80,8 @@ func mergeBuiltinModes(config map[string]json.RawMessage) error {
 				"hoxi_browser":  "deny",
 				"hoxi_computer": "deny",
 				"hoxi_tools":    "deny",
+				"hoxi_music":    "deny",
+				"hoxi_sound":    "deny",
 			}
 		}
 		modes = append(modes, builtinMode{

@@ -43,11 +43,16 @@ func hasAudioOutputModality(mObj map[string]interface{}) bool {
 	return hasModalityEntry(mObj, "output", "audio")
 }
 
+func (s *Service) isNonSpeechGenerator(pid, mid string) bool {
+	caps := extractModelCapabilitiesFromConfig(mid, s.lookupConfiguredModelObject(pid, mid))
+	return caps.Has(llm.CapabilityMusic) || caps.Has(llm.CapabilitySound)
+}
+
 // IsSpeechModel reports whether providerID/modelID is a dedicated TTS / speech
 // synthesis model.
 func (s *Service) IsSpeechModel(providerID, modelID string) bool {
 	mid := strings.TrimSpace(modelID)
-	if mid == "" {
+	if mid == "" || s.isNonSpeechGenerator(providerID, mid) {
 		return false
 	}
 	if mObj := s.lookupConfiguredModelObject(providerID, mid); mObj != nil {
@@ -68,7 +73,7 @@ func (s *Service) IsSpeechModel(providerID, modelID string) bool {
 // modality metadata).
 func (s *Service) CanModelSynthesizeSpeech(providerID, modelID string) bool {
 	mid := strings.TrimSpace(modelID)
-	if mid == "" {
+	if mid == "" || s.isNonSpeechGenerator(providerID, mid) {
 		return false
 	}
 	if s.IsSpeechModel(providerID, mid) {
@@ -109,6 +114,9 @@ func (s *Service) ResolveSpeechModel(preferredProviderID, preferredModelID strin
 			pid = strings.TrimSpace(parts[0])
 			mid = strings.TrimSpace(parts[1])
 		}
+	}
+	if mid != "" && s.isNonSpeechGenerator(pid, mid) {
+		return "", "", false
 	}
 	if pid != "" && mid != "" {
 		if conn, err := s.resolveImageConnection(pid, mid); err == nil && isHTTPEndpoint(conn.BaseURL) {

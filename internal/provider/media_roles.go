@@ -97,6 +97,8 @@ func (s *Service) loadMediaRolePrefsLocked() llm.MediaRolePrefs {
 	prefs.ImageTranslateEditorModel = normalizeMediaRoleSpec(prefs.ImageTranslateEditorModel)
 	prefs.VideoModel = normalizeMediaRoleSpec(prefs.VideoModel)
 	prefs.SpeechModel = normalizeMediaRoleSpec(prefs.SpeechModel)
+	prefs.MusicModel = normalizeMediaRoleSpec(prefs.MusicModel)
+	prefs.SoundModel = normalizeMediaRoleSpec(prefs.SoundModel)
 	prefs.TranscribeModel = normalizeMediaRoleSpec(prefs.TranscribeModel)
 	prefs.VisionModel = normalizeMediaRoleSpec(prefs.VisionModel)
 	prefs.TextTranslateModel = normalizeMediaRoleSpec(prefs.TextTranslateModel)
@@ -118,6 +120,7 @@ func (s *Service) UpdateMediaRolePrefs(patch map[string]*string) (llm.MediaRoleP
 			"imageTranslateEditorModel",
 			"videoModel",
 			"speechModel",
+			"musicModel", "soundModel",
 			"transcribeModel",
 			"visionModel",
 			"textTranslateModel",
@@ -157,6 +160,12 @@ func (s *Service) UpdateMediaRolePrefs(patch map[string]*string) (llm.MediaRoleP
 	}
 	if v, ok := normalizedPatch["speechModel"]; ok {
 		cur.SpeechModel = v
+	}
+	if v, ok := normalizedPatch["musicModel"]; ok {
+		cur.MusicModel = v
+	}
+	if v, ok := normalizedPatch["soundModel"]; ok {
+		cur.SoundModel = v
 	}
 	if v, ok := normalizedPatch["transcribeModel"]; ok {
 		cur.TranscribeModel = v

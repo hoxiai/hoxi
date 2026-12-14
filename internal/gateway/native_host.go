@@ -295,7 +295,8 @@ func (g *Gateway) invokeNativeHostTool(
 
 	case "hoxi_speech":
 		return g.invokeNativeSpeechTool(ctx, tc, input)
-
+	case "hoxi_music", "hoxi_sound":
+		return g.invokeGeneratedAudio(ctx, tc, toolName, input)
 	case "hoxi_tools":
 		if !g.cloudToolsAvailable() {
 			return agent.HostToolResult{Title: toolName}, fmt.Errorf("cloud tools unavailable; use configured providers only")

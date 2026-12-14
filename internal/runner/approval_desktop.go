@@ -186,6 +186,7 @@ func (g *approvalGate) beginSessionDeletion(sessionID string) func() {
 
 // Extension requests can outlive a turn or run without a CLI process.
 func (g *approvalGate) cancelDesktopApprovalsLocked(sessionID string) {
+	g.cancelAudioLocked(sessionID)
 	for _, pa := range g.pending {
 		if pa.desktopOnce && (g.desktopClosed || pa.sid == sessionID) {
 			pa.tryReplyLocked(approvalReply{Reply: "reject", Source: "system", Message: "desktop approval canceled"})

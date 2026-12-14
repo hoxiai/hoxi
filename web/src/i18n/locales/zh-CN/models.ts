@@ -315,6 +315,12 @@ export const models: ModelsI18n = {
   videoRoleModelDesc:
     "当前会话模型无原生生视频能力时，hoxi_video 默认使用的视频模型（需 video 能力）",
   speechRoleModelTitle: "默认语音合成（TTS）模型",
+  musicRoleModelTitle: "默认音乐生成模型",
+  musicRoleModelDesc: "按时长生成配乐可用 Eleven Music，指定歌词可用 MiniMax Music，不会自动切换到付费云工具",
+  soundRoleModelTitle: "默认音效生成模型",
+  soundRoleModelDesc: "用于环境声、拟音和循环音效，不用于朗读或配音",
+  categoryMusic: "音乐生成",
+  categorySound: "音效生成",
   speechRoleModelDesc:
     "hoxi_speech 生成配音与口播音频时默认使用的语音模型（需 tts 能力）",
   transcribeRoleModelTitle: "默认语音转写（ASR）模型",

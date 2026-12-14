@@ -165,6 +165,7 @@ func (g *Service) handleTestProviderModel(w http.ResponseWriter, r *http.Request
 		})
 	} else if g.IsVideoModel(pid, modelID) || g.IsSpeechModel(pid, modelID) ||
 		inferredCat == "video" || inferredCat == "tts" || inferredCat == "asr" ||
+		inferredCat == "music" || inferredCat == "sound" ||
 		inferredCat == "image_translate" || inferredCat == "embedding" ||
 		inferredCat == "rerank" || inferredCat == "moderation" {
 		err = g.probeVideoModel(r.Context(), imageGenConn{

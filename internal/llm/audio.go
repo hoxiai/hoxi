@@ -20,6 +20,8 @@ type MediaRolePrefs struct {
 	ImageTranslateEditorModel string `json:"imageTranslateEditorModel,omitempty"`
 	VideoModel                string `json:"videoModel,omitempty"`
 	SpeechModel               string `json:"speechModel,omitempty"`
+	MusicModel                string `json:"musicModel,omitempty"`
+	SoundModel                string `json:"soundModel,omitempty"`
 	TranscribeModel           string `json:"transcribeModel,omitempty"`
 	VisionModel               string `json:"visionModel,omitempty"`
 	TextTranslateModel        string `json:"textTranslateModel,omitempty"`

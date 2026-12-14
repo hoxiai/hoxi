@@ -587,6 +587,15 @@ describe("localized tool labels for CLI runtimes", () => {
     }
 
     // Without Markdown duplication, hoxi_image promotes its image directly after the activity group
+    for (const name of ["hoxi_music", "hoxi_sound"]) {
+      const generated = mkPart(name, { prompt: "intro" }, {
+        mediaAttachments: [{ url: "/api/hoxi/attachments/att_intro/content", mime: "audio/mpeg", filename: "intro.mp3", previewOnly: true }],
+      });
+      assertEqual(extractDescription(generated), "intro");
+      const items = groupAssistantParts([generated]);
+      assertEqual(items.length, 2);
+      assertTrue(items[1].kind === "single" && items[1].part.type === "file" && items[1].part.filename === "intro.mp3");
+    }
     const imgOnlyTool = mkPart("hoxi_image", { prompt: "logo" }, {
       mediaAttachments: [{ url: "/api/hoxi/attachments/att_logo/content", mime: "image/png", filename: "logo.png" }],
     });

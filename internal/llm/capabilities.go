@@ -19,6 +19,8 @@ const (
 	CapabilityImageTranslate ModelCapability = "image_translate"
 	CapabilityVideo          ModelCapability = "video"
 	CapabilityTTS            ModelCapability = "tts"
+	CapabilityMusic          ModelCapability = "music"
+	CapabilitySound          ModelCapability = "sound"
 	CapabilityASR            ModelCapability = "asr"
 	CapabilityEmbedding      ModelCapability = "embedding"
 	CapabilityRerank         ModelCapability = "rerank"
@@ -34,6 +36,8 @@ var canonicalCapabilityOrder = []ModelCapability{
 	CapabilityImageTranslate,
 	CapabilityVideo,
 	CapabilityTTS,
+	CapabilityMusic,
+	CapabilitySound,
 	CapabilityASR,
 	CapabilityEmbedding,
 	CapabilityRerank,
@@ -67,6 +71,8 @@ const (
 	ModelSlotImageTranslateEditor ModelSlot = "image_translate_editor"
 	ModelSlotVideo                ModelSlot = "video"
 	ModelSlotTTS                  ModelSlot = "tts"
+	ModelSlotMusic                ModelSlot = "music"
+	ModelSlotSound                ModelSlot = "sound"
 	ModelSlotASR                  ModelSlot = "asr"
 	ModelSlotEmbedding            ModelSlot = "embedding"
 	ModelSlotRerank               ModelSlot = "rerank"
@@ -82,6 +88,8 @@ var allModelSlots = []ModelSlot{
 	ModelSlotImageTranslateEditor,
 	ModelSlotVideo,
 	ModelSlotTTS,
+	ModelSlotMusic,
+	ModelSlotSound,
 	ModelSlotASR,
 	ModelSlotEmbedding,
 	ModelSlotRerank,
@@ -163,6 +171,10 @@ func ParseModelCapability(raw string) (ModelCapability, bool) {
 		return CapabilityVideo, true
 	case "tts":
 		return CapabilityTTS, true
+	case "music":
+		return CapabilityMusic, true
+	case "sound":
+		return CapabilitySound, true
 	case "asr":
 		return CapabilityASR, true
 	case "embedding":
@@ -286,8 +298,28 @@ func isVideoModelID(lowerID string) bool {
 	return false
 }
 
+// GeneratedAudioKind also repairs legacy "audio"/"tts" categories. Match
+// whole ID segments: a substring match for "udio" also catches "studio".
+func GeneratedAudioKind(id, category, modality string) ModelCapability {
+	for _, kind := range []string{modality, category} {
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "music", "sound":
+			return ModelCapability(strings.ToLower(strings.TrimSpace(kind)))
+		}
+	}
+	for _, part := range strings.FieldsFunc(strings.ToLower(id), func(r rune) bool { return strings.ContainsRune("/-_.:", r) }) {
+		switch part {
+		case "suno", "udio", "music", "lyria":
+			return CapabilityMusic
+		case "sound", "sfx":
+			return CapabilitySound
+		}
+	}
+	return ""
+}
+
 func isTTSModelID(lowerID string) bool {
-	for _, tok := range []string{"tts", "cosyvoice", "speech", "elevenlabs", "fishaudio", "suno", "udio"} {
+	for _, tok := range []string{"tts", "cosyvoice", "speech", "elevenlabs", "fishaudio"} {
 		if strings.Contains(lowerID, tok) {
 			return true
 		}
@@ -431,6 +463,11 @@ func NormalizeModelCapabilities(in ModelCapabilityInput) NormalizedModelCapabili
 	}
 
 	// Explicit legacy modality takes precedence over heuristic ID guessing.
+	if mod == "" || mod == "audio" || mod == "tts" || mod == "music" || mod == "sound" {
+		if kind := GeneratedAudioKind(id, cat, mod); kind != "" {
+			return NormalizedModelCapabilities{Capabilities: []ModelCapability{kind}}
+		}
+	}
 	switch mod {
 	case "translate_image":
 		return NormalizedModelCapabilities{
@@ -564,6 +601,8 @@ func MatchesModelSlot(caps NormalizedModelCapabilities, slot ModelSlot) bool {
 		return caps.Has(CapabilityVideo)
 	case ModelSlotTTS:
 		return caps.Has(CapabilityTTS)
+	case ModelSlotMusic, ModelSlotSound:
+		return caps.Has(ModelCapability(slot))
 	case ModelSlotASR:
 		return caps.Has(CapabilityASR)
 	case ModelSlotEmbedding:

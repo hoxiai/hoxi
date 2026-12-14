@@ -166,6 +166,7 @@ export const approval = {
   reasonPipeToShell: "Downloads content and pipes directly into a shell",
   reasonDestructiveDelete: "Deletes files or discards uncommitted changes",
   reasonExternalTool: "Invokes an external tool or mutating data action",
+  audioGenerationOnce: "Sends the request to the displayed audio model once. Charges may apply. Point estimates vary with generation options.",
   reasonExternalPath: "Accesses a sensitive path outside this session's directory",
   reasonExternalWorkspaceFolderEdit: "Writes to an additional workspace folder outside this branch sandbox worktree (changes apply directly to that checkout)",
   reasonExternalWorktreeEdit: "Writes outside this branch sandbox's isolated worktree",

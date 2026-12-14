@@ -37,7 +37,8 @@ func TestBuiltinModesOverlayEnforcesReadOnlyAsk(t *testing.T) {
 	if ask.Mode != "primary" || ask.Description == "" || !strings.Contains(ask.Prompt, "read-only") {
 		t.Fatalf("ask built-in definition incomplete: %+v", ask)
 	}
-	if len(ask.Permission) != 5 ||
+	if len(ask.Permission) != 7 ||
+		ask.Permission["hoxi_music"] != "deny" || ask.Permission["hoxi_sound"] != "deny" ||
 		ask.Permission["edit"] != "deny" ||
 		ask.Permission["bash"] != "deny" ||
 		ask.Permission["hoxi_browser"] != "deny" ||

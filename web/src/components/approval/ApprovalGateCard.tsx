@@ -145,6 +145,9 @@ export default function ApprovalGateCard(props: {
   const oneTimePathScope = createMemo(() => props.request.metadata?.hoxiApprovalOnceReason === "path_scope");
   const sessionClasses = createMemo(() => grantableClasses(props.request));
   const approvalReasonText = createMemo(() => {
+    if (props.request.permission === "hoxi_music" || props.request.permission === "hoxi_sound") {
+      return t("approval.audioGenerationOnce");
+    }
     if (props.request.permission === "video_read") return t("timeline.videoReadApproval");
     if (oneTimePathScope()) return t("approval.reasonPathScope");
     switch (patchReason()) {
@@ -716,6 +719,7 @@ export default function ApprovalGateCard(props: {
                   props.request.permission !== "hoxi_computer" &&
                   props.request.permission !== "hoxi_schedule" &&
                   props.request.permission !== "video_read" &&
+                  !props.request.metadata?.desktopOnly &&
                   !grantUnavailable() &&
                   !missingPatch() &&
                   (!patchReason() || sessionClasses().length > 0) &&

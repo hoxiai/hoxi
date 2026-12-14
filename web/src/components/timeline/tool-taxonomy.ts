@@ -123,6 +123,10 @@ export function isSpeechGenTool(tool: string): boolean {
   return name === "hoxi_speech" || name === "generate_speech";
 }
 
+export function isGeneratedAudioTool(tool: string): boolean {
+  return isSpeechGenTool(tool) || lower(tool) === "hoxi_music" || lower(tool) === "hoxi_sound";
+}
+
 function isWebSearchTool(tool: string): boolean {
   return WEB_SEARCH_TOOLS.has(lower(tool));
 }
@@ -168,7 +172,7 @@ export function kiloToolIconName(tool: string): IconName {
   if (isQuestionTool(name) || name === "agent_report") return "bubble-5";
   if (isImageGenTool(name)) return "photo";
   if (isVideoGenTool(name) || isVideoReadTool(name)) return "video";
-  if (isSpeechGenTool(name)) return "speech-bubble";
+  if (isGeneratedAudioTool(name)) return "speech-bubble";
   if (name === "hoxi_data" || name === "hoxi_remote") return "server";
   if (name === "agent_wait" || name === "agent_status") return "task";
   return "mcp";
@@ -198,6 +202,8 @@ export function formatToolDisplayName(tool: string, part?: ToolPart): string {
   if (isVideoGenTool(name)) return t("toolCard.actionVideo");
   if (isVideoReadTool(name)) return t("toolCard.actionVideoRead");
   if (isSpeechGenTool(name)) return t("toolCard.actionSpeech");
+  if (name === "hoxi_music") return t("toolCard.actionMusic");
+  if (name === "hoxi_sound") return t("toolCard.actionSound");
   if (name === "call_mcp_tool" || name === "mcp_call_tool" || name === "mcp_list_tools" || name.startsWith("mcp__")) {
     return t("toolCard.actionMcp");
   }

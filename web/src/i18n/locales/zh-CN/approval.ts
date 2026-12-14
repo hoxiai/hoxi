@@ -165,6 +165,7 @@ export const approval: ApprovalI18n = {
   reasonPipeToShell: "下载远端内容并直接管道交给 Shell 执行",
   reasonDestructiveDelete: "删除文件/目录或丢弃未提交改动",
   reasonExternalTool: "调用外部工具或执行写入类数据操作",
+  audioGenerationOnce: "本次将向所示模型发送生成内容，可能产生费用。积分为预估值，实际费用取决于生成选项",
   reasonExternalPath: "访问会话目录外的敏感路径",
   reasonExternalWorkspaceFolderEdit: "写入工作区附加目录（不在当前分支沙盒的隔离工作树内，改动将直接写入该目录）",
   reasonExternalWorktreeEdit: "写入当前分支沙盒的隔离工作树之外",

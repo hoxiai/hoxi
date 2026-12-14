@@ -36,6 +36,16 @@ import {
 } from "../store/auto-pool-defaults";
 
 describe("Unified Model Capabilities & Business Slots", () => {
+  it("keeps music and effects out of voice synthesis and chat", () => {
+    for (const id of ["suno-v4", "udio", "music-3.0", "music_v1", "eleven_text_to_sound_v2"]) {
+      const kind = id.includes("sound") ? "sound" : "music";
+      const caps = normalizeModelCapabilities({ modelID: id, modality: "audio", outputModalities: ["audio"] });
+      assertDeepEqual(getSlotsForCapabilities(caps), [kind]);
+      assertEqual(guessFetchedModelDraft({ id, name: id }).category, kind);
+    }
+    assertTrue(matchesModelSlot(normalizeModelCapabilities({ modelID: "studio-chat" }), "chat"));
+    assertTrue(matchesModelSlot(normalizeModelCapabilities({ modelID: "qwen-audio-3.1-tts-flash" }), "tts"));
+  });
   it("normalizes explicit /v1/models capabilities and image_translate.output_modes", () => {
     const editorTrans = normalizeModelCapabilities({
       modelID: "alimt-image-translate",
@@ -377,6 +387,8 @@ describe("Unified Model Capabilities & Business Slots", () => {
 
       // Put alimt-image-translate FIRST in input.models to prove it won't hijack active chat model
       const orderedDrafts = [
+        guessFetchedModelDraft({ id: "music_v1", name: "Music" }),
+        guessFetchedModelDraft({ id: "eleven_text_to_sound_v2", name: "Sounds" }),
         ...form.models.filter((m) => m.id === "alimt-image-translate"),
         ...form.models.filter((m) => m.id !== "alimt-image-translate"),
       ];
@@ -394,7 +406,9 @@ describe("Unified Model Capabilities & Business Slots", () => {
       assertDeepEqual(Object.keys(capturedSaveCfg?.mediaModels || {}).sort(), [
         "alimt-image-translate",
         "cosyvoice-v3-flash",
+        "eleven_text_to_sound_v2",
         "gpt-image-1",
+        "music_v1",
         "veo-3",
       ]);
       assertDeepEqual(workspace.selectedModel, {

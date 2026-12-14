@@ -11,6 +11,8 @@ export const MODEL_CAPABILITIES = [
   "image_translate",
   "video",
   "tts",
+  "music",
+  "sound",
   "asr",
   "embedding",
   "rerank",
@@ -37,6 +39,8 @@ export const MODEL_SLOTS = [
   "image_translate_editor",
   "video",
   "tts",
+  "music",
+  "sound",
   "asr",
   "embedding",
   "rerank",
@@ -78,7 +82,17 @@ const IMAGE_GEN_MODEL_RE =
   /dall-e|gpt-image|chatgpt-image|gpt-4o-image|imagen|flux-|flux\.|flux\/|midjourney|stable-diffusion|sdxl|ideogram|recraft|cogview|seedream|kolors|hunyuan-image|qwen-image|wanx-v1|grok-imagine/i;
 const VIDEO_MODEL_RE =
   /seedance|kling|veo-|veo2|veo3|sora|wanx|wan2|cogvideo|hailuo|luma-|runway|vidu/i;
-const TTS_MODEL_RE = /tts|cosyvoice|speech|elevenlabs|fishaudio|suno|udio/i;
+const TTS_MODEL_RE = /tts|cosyvoice|speech|elevenlabs|fishaudio/i;
+export function generatedAudioKind(id: string, cat = "", mod = ""): "music" | "sound" | null {
+  for (const value of [mod, cat]) {
+    if (value === "music" || value === "sound") return value;
+  }
+  for (const part of id.toLowerCase().split(/[\/_.:-]/)) {
+    if (["suno", "udio", "music", "lyria"].includes(part)) return "music";
+    if (["sound", "sfx"].includes(part)) return "sound";
+  }
+  return null;
+}
 const ASR_MODEL_RE = /asr|whisper|paraformer|fun-asr|sensevoice|transcribe/i;
 const EMBEDDING_MODEL_RE = /embedding|embed|bge-/i;
 const PURE_TEXT_MODEL_RE =
@@ -200,6 +214,10 @@ export function normalizeModelCapabilities(
   }
 
   // Backward-compatible modality rules
+  if (["", "tts", "audio", "music", "sound"].includes(mod)) {
+    const generated = generatedAudioKind(id, cat, mod);
+    if (generated) return { capabilities: [generated] };
+  }
   switch (mod) {
     case "translate_image":
       return {
@@ -339,6 +357,9 @@ export function matchesModelSlot(
       return has("video");
     case "tts":
       return has("tts");
+    case "music":
+    case "sound":
+      return has(slot);
     case "asr":
       return has("asr");
     case "embedding":

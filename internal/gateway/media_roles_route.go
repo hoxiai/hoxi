@@ -40,6 +40,7 @@ func (g *Gateway) handleMediaRoles(w http.ResponseWriter, r *http.Request) {
 				"imageTranslateEditorModel",
 				"videoModel",
 				"speechModel",
+				"musicModel", "soundModel",
 				"transcribeModel",
 				"visionModel",
 				"textTranslateModel",
