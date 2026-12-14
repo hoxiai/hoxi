@@ -108,14 +108,16 @@ func TestNativeHostOfflineRoutesAndSkillTool(t *testing.T) {
 	if raw := checkGET("/api/hoxi/dataprofiles"); !strings.Contains(string(raw), `"profiles"`) {
 		t.Fatalf("expected default /api/hoxi/dataprofiles route, got: %s", string(raw))
 	}
-	// Remote callers must be rejected on /api/hoxi/dataprofiles (desktop-only).
-	remReq := localRequest(http.MethodGet, "/api/hoxi/dataprofiles", nil)
-	remReq.Host = "wails"
-	remReq = remReq.WithContext(context.WithValue(remReq.Context(), remoteSourceKey{}, remoteSourceTunnel))
-	remRec := httptest.NewRecorder()
-	g.ServeHTTP(remRec, remReq)
-	if remRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for remote /api/hoxi/dataprofiles, got %d: %s", remRec.Code, remRec.Body.String())
+	// Remote callers must be rejected on /api/hoxi/dataprofiles and /ssh-hosts (desktop-only).
+	for _, dpPath := range []string{"/api/hoxi/dataprofiles", "/api/hoxi/dataprofiles/ssh-hosts"} {
+		remReq := localRequest(http.MethodGet, dpPath, nil)
+		remReq.Host = "wails"
+		remReq = remReq.WithContext(context.WithValue(remReq.Context(), remoteSourceKey{}, remoteSourceTunnel))
+		remRec := httptest.NewRecorder()
+		g.ServeHTTP(remRec, remReq)
+		if remRec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for remote %s, got %d: %s", dpPath, remRec.Code, remRec.Body.String())
+		}
 	}
 
 	// Workspace skill catalog without sessionID must default to runtime="native" when OpenCode is absent,

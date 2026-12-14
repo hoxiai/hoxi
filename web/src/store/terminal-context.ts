@@ -3,7 +3,14 @@ import { createSignal } from "solid-js";
 import { hoxiAPI } from "../services/api";
 import { errorMessageOf } from "../services/http";
 import type { MessagePart, SnapshotFileDiff } from "../services/sse-types";
+import type { DataProfileItem } from "../services/host-profiles-api";
 import { t } from "../i18n";
+import {
+  dataProfiles,
+  ensureDataProfilesLoaded,
+  isDataProfilesLoaded,
+  isGoPanelDataProfile,
+} from "./host-profiles";
 import { loadSessionMessages } from "./workspace-sessions";
 import { setWorkspace, workspace } from "./workspace-state";
 import { normalizeFolderPath } from "./workspace-folders";
@@ -56,10 +63,75 @@ function loadMentionData(
 
 export interface ContextMentionChipInfo {
   token: string;
-  kind: "terminal" | "changes" | "session" | "worktree";
+  kind: "terminal" | "changes" | "session" | "worktree" | "profile";
   label: string;
   summary: string;
   status: "ready" | "truncated" | "empty" | "error";
+}
+
+const PROFILE_MENTION_RE =
+  /(?:^|[^a-zA-Z0-9_])@profile:([a-zA-Z0-9][a-zA-Z0-9._-]*[a-zA-Z0-9_-]|[a-zA-Z0-9])/g;
+
+function extractProfileMentionIDs(rawPrompt: string): string[] {
+  if (!rawPrompt || !rawPrompt.includes("@profile:")) return [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const match of rawPrompt.matchAll(PROFILE_MENTION_RE)) {
+    const id = match[1];
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[\r\n]+/g, " ");
+}
+
+function formatProfileMentionChipSummary(prof: DataProfileItem): string {
+  const kindLabel = isGoPanelDataProfile(prof) ? "gopanel" : prof.kind;
+  return prof.readOnly ? `${kindLabel} · RO` : kindLabel;
+}
+
+function formatDataProfileContextBlock(prof: DataProfileItem): string {
+  const lines: string[] = [
+    `Profile handle: ${prof.id} (kind: ${prof.kind}, read_only: ${prof.readOnly ? "true" : "false"})`,
+  ];
+  const cleanDesc = (prof.description ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (cleanDesc) {
+    lines.push(`Description: ${cleanDesc}`);
+  }
+  if (prof.kind === "http_api") {
+    if (isGoPanelDataProfile(prof)) {
+      lines.push(
+        `Invoke this GoPanel HTTP API handle via the hoxi_data tool (action: "http_request", profile: "${prof.id}") and prefer structured GoPanel API endpoints over raw shell commands. Credentials and base URL stay on the local host.`,
+      );
+    } else {
+      lines.push(
+        `Invoke this HTTP API handle via the hoxi_data tool (action: "http_request", profile: "${prof.id}") using relative structured API endpoints (e.g. "/..."). Credentials and base URL stay on the local host.`,
+      );
+    }
+  } else if (prof.kind === "ssh") {
+    lines.push(
+      `Invoke this SSH host handle via the hoxi_data tool (action: "ssh_exec", profile: "${prof.id}") only for necessary host diagnostics or controlled commands; prefer structured GoPanel/HTTP API handles when available. Host address and SSH credentials stay on the local host.`,
+    );
+  } else {
+    lines.push(
+      `Invoke this database handle via the hoxi_data tool (action: "sql_query", profile: "${prof.id}") with a single SQL statement. Connection credentials stay on the local host.`,
+    );
+  }
+  lines.push(
+    prof.readOnly
+      ? "This profile is read-only; only read-only operations are permitted."
+      : "Non-read-only or mutating operations require explicit user approval.",
+  );
+  return `<data_profile_context id="${escapeXmlAttr(prof.id)}" kind="${escapeXmlAttr(prof.kind)}" read_only="${prof.readOnly ? "true" : "false"}">\n${lines.join("\n")}\n</data_profile_context>`;
 }
 
 function normalizeDirKey(directory?: string | null): string {
@@ -460,6 +532,26 @@ export function inspectPromptContextMentions(
     });
   }
 
+  const profileList = dataProfiles();
+  for (const refID of extractProfileMentionIDs(rawPrompt)) {
+    const token = `@profile:${refID}`;
+    if (seen.has(token)) continue;
+    seen.add(token);
+    const prof = profileList.find((item) => item.id === refID);
+    if (!prof && !isDataProfilesLoaded()) {
+      void ensureDataProfilesLoaded().catch(() => {});
+    }
+    chips.push({
+      token,
+      kind: "profile",
+      label: token,
+      summary: !prof
+        ? t("timeline.mentionStatusUnavailable")
+        : formatProfileMentionChipSummary(prof),
+      status: !prof ? "error" : "ready",
+    });
+  }
+
   return chips;
 }
 
@@ -468,7 +560,8 @@ export function hasAsyncContextMentions(rawPrompt: string): boolean {
   return (
     /(?:^|[^a-zA-Z0-9_])@changes\b/.test(rawPrompt) ||
     /@session:([a-zA-Z0-9_-]+)/.test(rawPrompt) ||
-    /@worktree:([a-zA-Z0-9_-]+)/.test(rawPrompt)
+    /@worktree:([a-zA-Z0-9_-]+)/.test(rawPrompt) ||
+    (extractProfileMentionIDs(rawPrompt).length > 0 && !isDataProfilesLoaded() && dataProfiles().length === 0)
   );
 }
 
@@ -493,6 +586,9 @@ export async function resolveContextMentionsForSend(
   }
   for (const match of rawPrompt.matchAll(/@worktree:([a-zA-Z0-9_-]+)/g)) {
     tasks.push(requireMention(match[0], ensureWorktreeDiffsLoaded(match[1], true)));
+  }
+  if (extractProfileMentionIDs(rawPrompt).length > 0 && !isDataProfilesLoaded() && dataProfiles().length === 0) {
+    tasks.push(ensureDataProfilesLoaded(true).then(() => undefined, () => undefined));
   }
   if (tasks.length > 0) {
     await Promise.all(tasks);
@@ -568,6 +664,13 @@ export function expandContextMentions(rawPrompt: string, sessionID: string | nul
         `<worktree_context session="${refID}" branch="${wt.branch || refID}" path="${wt.directory}" truncated="${formatted.truncated}">\n${formatted.summaryLines || "Isolated worktree branch"}${patchSection}\n</worktree_context>`
       );
     }
+  }
+
+  const profileList = dataProfiles();
+  for (const refID of extractProfileMentionIDs(rawPrompt)) {
+    const prof = profileList.find((item) => item.id === refID);
+    if (!prof) continue;
+    blocks.push(formatDataProfileContextBlock(prof));
   }
 
   return blocks.length > 0 ? `${rawPrompt}\n\n${blocks.join("\n\n")}` : rawPrompt;

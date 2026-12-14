@@ -502,3 +502,196 @@ func TestHTTPRoutesSaveListEditPreservingSecretsAndTestAcrossKinds(t *testing.T)
 		t.Fatalf("expected /test without id field to fail, got 200: %s", badTest.Body.String())
 	}
 }
+
+func TestHTTPExecRedactsCustomHeadersAndInvokeListHidesOriginTargetHints(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "dataprofiles.json")
+
+	const xAuthSecret = "gp_live_auth_secret_884422"
+	const entranceSecret = "entry_gate_9911"
+
+	var failNext bool
+	var gotXAuth, gotEntrance string
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotXAuth = r.Header.Get("X-Auth")
+			gotEntrance = r.Header.Get("EntranceCode")
+			if failNext {
+				return nil, io.ErrUnexpectedEOF
+			}
+			body, _ := json.Marshal(map[string]any{
+				"echoAuth":     xAuthSecret,
+				"echoEntrance": entranceSecret,
+				"detail":       "upstream rejected " + xAuthSecret + " / " + entranceSecret,
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	svc := NewService(storePath, mockClient)
+	ctx := context.Background()
+
+	if _, err := svc.Upsert(Profile{
+		ID:          "gp-prod",
+		Name:        "Production GoPanel",
+		Kind:        KindHTTPAPI,
+		Description: "Prod web panel",
+		BaseURL:     "https://198.51.100.88:28443",
+		Headers: map[string]string{
+			"X-Auth":       xAuthSecret,
+			"EntranceCode": entranceSecret,
+		},
+		ReadOnly: true,
+	}); err != nil {
+		t.Fatalf("Upsert gp-prod failed: %v", err)
+	}
+	if _, err := svc.Upsert(Profile{
+		ID:          "origin-ssh",
+		Name:        "Origin Host",
+		Kind:        KindSSH,
+		Description: "Origin server",
+		Host:        "203.0.113.55",
+		Port:        2222,
+		Username:    "ops",
+		ReadOnly:    true,
+	}); err != nil {
+		t.Fatalf("Upsert origin-ssh failed: %v", err)
+	}
+
+	// 1. Desktop GET /api/hoxi/dataprofiles keeps targetHint for local user visibility.
+	desktopList, err := svc.List()
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	desktopJSON, _ := json.Marshal(desktopList)
+	if !strings.Contains(string(desktopJSON), "198.51.100.88:28443") || !strings.Contains(string(desktopJSON), "203.0.113.55:2222") {
+		t.Fatalf("desktop List should retain targetHint for local UI, got: %s", string(desktopJSON))
+	}
+
+	// 2. Model-facing Invoke(action: "list") hides targetHint for ssh and http_api.
+	agentList, err := svc.Invoke(ctx, InvokeRequest{Action: "list"})
+	if err != nil {
+		t.Fatalf("Invoke list failed: %v", err)
+	}
+	agentJSON, _ := json.Marshal(agentList)
+	for _, forbidden := range []string{"198.51.100.88", "28443", "203.0.113.55", "targetHint", "headerKeys", xAuthSecret, entranceSecret} {
+		if strings.Contains(string(agentJSON), forbidden) {
+			t.Fatalf("Invoke(list) leaked %q to model: %s", forbidden, string(agentJSON))
+		}
+	}
+	if !strings.Contains(string(agentJSON), `"id":"gp-prod"`) || !strings.Contains(string(agentJSON), `"id":"origin-ssh"`) {
+		t.Fatalf("Invoke(list) missing expected profile ids: %s", string(agentJSON))
+	}
+
+	// 3. HTTP response echoing X-Auth and EntranceCode must redact both values.
+	httpRes, err := svc.Invoke(ctx, InvokeRequest{
+		Action:   "http_request",
+		Profile:  "gp-prod",
+		Method:   "GET",
+		Endpoint: "/api/v1/pipelines",
+	})
+	if err != nil {
+		t.Fatalf("Invoke http_request failed: %v", err)
+	}
+	if gotXAuth != xAuthSecret || gotEntrance != entranceSecret {
+		t.Fatalf("expected X-Auth & EntranceCode headers injected, got %q / %q", gotXAuth, gotEntrance)
+	}
+	resJSON, _ := json.Marshal(httpRes)
+	if strings.Contains(string(resJSON), xAuthSecret) || strings.Contains(string(resJSON), entranceSecret) {
+		t.Fatalf("custom header secret leaked in HTTP response: %s", string(resJSON))
+	}
+	if !strings.Contains(string(resJSON), "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in HTTP response: %s", string(resJSON))
+	}
+
+	// 4. Transport error echoing custom header secret must also be redacted.
+	errClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, &testSecretEchoError{msg: "dial failed with X-Auth=" + xAuthSecret + " EntranceCode=" + entranceSecret}
+		}),
+	}
+	svcErr := NewService(filepath.Join(dir, "err-profiles.json"), errClient)
+	if _, err := svcErr.Upsert(Profile{
+		ID:       "gp-err",
+		Kind:     KindHTTPAPI,
+		BaseURL:  "https://panel.example.internal",
+		Headers:  map[string]string{"X-Auth": xAuthSecret, "EntranceCode": entranceSecret},
+		ReadOnly: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svcErr.Invoke(ctx, InvokeRequest{Action: "http_request", Profile: "gp-err", Method: "GET", Endpoint: "/health"})
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if strings.Contains(err.Error(), xAuthSecret) || strings.Contains(err.Error(), entranceSecret) {
+		t.Fatalf("custom header secret leaked in HTTP error: %v", err)
+	}
+	if !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in HTTP error: %v", err)
+	}
+
+	// 5. Partial header edit preserves untouched GoPanel header.
+	if _, err := svc.Upsert(Profile{
+		ID:       "gp-prod",
+		Kind:     KindHTTPAPI,
+		Headers:  map[string]string{"EntranceCode": "new_entrance_777"},
+		ReadOnly: true,
+	}); err != nil {
+		t.Fatalf("partial edit gp-prod failed: %v", err)
+	}
+	failNext = false
+	if _, err := svc.Invoke(ctx, InvokeRequest{Action: "http_request", Profile: "gp-prod", Method: "GET", Endpoint: "/api/v1/ping"}); err != nil {
+		t.Fatalf("post-edit invoke failed: %v", err)
+	}
+	if gotXAuth != xAuthSecret || gotEntrance != "new_entrance_777" {
+		t.Fatalf("expected X-Auth preserved and EntranceCode updated, got %q / %q", gotXAuth, gotEntrance)
+	}
+}
+
+type testSecretEchoError struct {
+	msg string
+}
+
+func (e *testSecretEchoError) Error() string { return e.msg }
+
+func TestSSHExecOmitsPortFlagWhenAliasUsesDefaultConfigPort(t *testing.T) {
+	dir := t.TempDir()
+	argsFile := filepath.Join(dir, "ssh-alias.log")
+	sshStub := filepath.Join(dir, "fake-ssh.sh")
+	script := "#!/bin/sh\nprintf 'ARGS=%s\\n' \"$*\" > \"" + argsFile + "\"\nprintf 'Linux\\n'\n"
+	if err := os.WriteFile(sshStub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(filepath.Join(dir, "dataprofiles.json"), nil)
+	svc.SetHelperBinariesForTest(sshStub, "", "")
+	if _, err := svc.Upsert(Profile{
+		ID:       "prod-alias",
+		Kind:     KindSSH,
+		Host:     "prod-alias",
+		ReadOnly: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Invoke(context.Background(), InvokeRequest{
+		Action:  "ssh_exec",
+		Profile: "prod-alias",
+		Command: "uname -s",
+	}); err != nil {
+		t.Fatalf("ssh_exec on alias failed: %v", err)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), " -p ") {
+		t.Fatalf("expected ssh_exec to omit -p when Port is 0 so ~/.ssh/config Port applies, got: %s", string(raw))
+	}
+	if !strings.Contains(string(raw), "-- prod-alias uname -s") {
+		t.Fatalf("unexpected ssh alias args: %s", string(raw))
+	}
+}

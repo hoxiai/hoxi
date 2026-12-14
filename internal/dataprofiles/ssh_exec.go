@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -45,11 +46,6 @@ func (s *Service) invokeSSHExec(ctx context.Context, prof Profile, req InvokeReq
 	if strings.HasPrefix(host, "-") {
 		return nil, fmt.Errorf("invalid ssh host %q", host)
 	}
-	port := prof.Port
-	if port <= 0 {
-		port = 22
-	}
-
 	var tempKeyPath string
 	if strings.TrimSpace(prof.PrivateKey) != "" {
 		f, fErr := os.CreateTemp("", "hoxi-sshkey-*")
@@ -69,7 +65,9 @@ func (s *Service) invokeSSHExec(ctx context.Context, prof Profile, req InvokeReq
 		"-o", "ConnectTimeout=10",
 		"-o", "ServerAliveInterval=15",
 		"-o", "StrictHostKeyChecking=accept-new",
-		"-p", strconv.Itoa(port),
+	}
+	if prof.Port > 0 {
+		args = append(args, "-p", strconv.Itoa(prof.Port))
 	}
 	if tempKeyPath != "" {
 		args = append(args, "-o", "IdentitiesOnly=yes", "-i", tempKeyPath)
@@ -90,6 +88,11 @@ func (s *Service) invokeSSHExec(ctx context.Context, prof Profile, req InvokeReq
 	cmd := subproc.CommandContext(execCtx, sshBin, args...)
 	env := sanitizedDBEnv()
 	env = append(env, "SSH_ASKPASS=", "DISPLAY=")
+	for _, k := range []string{"HOME", "USERPROFILE"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
 	if sock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")); sock != "" && tempKeyPath == "" && strings.TrimSpace(prof.KeyPath) == "" {
 		env = append(env, "SSH_AUTH_SOCK="+sock)
 	}
@@ -176,12 +179,26 @@ func runBoundedCmd(cmd *exec.Cmd, maxBytes int) (stdout, stderr string, err erro
 }
 
 func redactProfileSecrets(text string, prof Profile) string {
-	out := text
+	secrets := make([]string, 0, 3+len(prof.Headers))
 	for _, sec := range []string{prof.BearerToken, prof.Password, prof.PrivateKey} {
-		out = redactSecret(out, sec)
+		if trimmed := strings.TrimSpace(sec); len(trimmed) >= 4 {
+			secrets = append(secrets, trimmed)
+		}
 	}
 	for _, hdrVal := range prof.Headers {
-		out = redactSecret(out, hdrVal)
+		if trimmed := strings.TrimSpace(hdrVal); len(trimmed) >= 4 {
+			secrets = append(secrets, trimmed)
+		}
+	}
+	sort.Slice(secrets, func(i, j int) bool {
+		if len(secrets[i]) != len(secrets[j]) {
+			return len(secrets[i]) > len(secrets[j])
+		}
+		return secrets[i] < secrets[j]
+	})
+	out := text
+	for _, sec := range secrets {
+		out = redactSecret(out, sec)
 	}
 	return out
 }

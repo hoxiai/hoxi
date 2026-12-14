@@ -9,12 +9,75 @@ import {
   type RemoteHostItem,
   type RemoteHostProbeResponse,
   type RemoteHostUpsertPayload,
+  type SSHConfigHostItem,
 } from "../services/host-profiles-api";
 
 const [dataProfiles, setDataProfiles] = createSignal<DataProfileItem[]>([]);
 const [remoteHosts, setRemoteHosts] = createSignal<RemoteHostItem[]>([]);
+let dataProfilesLoaded = false;
+let inflightDataProfilesLoad: Promise<DataProfileItem[]> | null = null;
+let dataProfilesLastAttemptAt = 0;
+const DATA_PROFILES_RETRY_MS = 15_000;
 
 export { dataProfiles, remoteHosts };
+
+export type DataProfileFormKind = DataProfileKind | "gopanel";
+
+export function isDataProfilesLoaded(): boolean {
+  return dataProfilesLoaded;
+}
+
+export function isGoPanelDataProfile(
+  item: Pick<DataProfileItem, "kind" | "headerKeys">,
+): boolean {
+  if (item.kind !== "http_api") return false;
+  return (item.headerKeys ?? []).some((key) => {
+    const lower = key.trim().toLowerCase();
+    return lower === "x-auth" || lower === "entrancecode";
+  });
+}
+
+export function deriveSSHConfigProfileId(
+  alias: string,
+  existingIds?: ReadonlySet<string>,
+): string {
+  const normalized = alias
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^[^a-zA-Z0-9]+/, "");
+  const base = (normalized || "ssh-host").slice(0, 64);
+  if (!existingIds || !existingIds.has(base)) {
+    return base;
+  }
+  const withSuffix = (suffix: string) =>
+    `${base.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`;
+  const sshCandidate = withSuffix("-ssh");
+  if (!existingIds.has(sshCandidate)) {
+    return sshCandidate;
+  }
+  for (let i = 2; i < 1000; i++) {
+    const candidate = withSuffix(`-${i}`);
+    if (!existingIds.has(candidate)) {
+      return candidate;
+    }
+  }
+  return base;
+}
+
+export function buildSSHConfigImportPayload(
+  host: SSHConfigHostItem,
+  existingIds?: ReadonlySet<string>,
+): DataProfileUpsertPayload {
+  const alias = host.alias.trim();
+  const id = deriveSSHConfigProfileId(alias, existingIds);
+  return {
+    id,
+    name: alias,
+    kind: "ssh",
+    host: alias,
+    readOnly: true,
+  };
+}
 
 const VALID_PROFILE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -22,11 +85,15 @@ export interface DataProfileFormDraft {
   id: string;
   name?: string;
   kind: DataProfileKind;
+  preset?: "gopanel";
   description?: string;
   readOnly: boolean;
   isEdit?: boolean;
   baseUrl?: string;
   bearerToken?: string;
+  headers?: Record<string, string>;
+  gopanelAuthToken?: string;
+  gopanelEntranceCode?: string;
   dbPath?: string;
   dsn?: string;
   host?: string;
@@ -340,7 +407,8 @@ export function buildDataProfilePayload(draft: DataProfileFormDraft): DataProfil
 
   const explicitPort = (draft.port ?? "").trim() ? parsePortValue(draft.port ?? "") : undefined;
 
-  if (draft.kind === "http_api") {
+  if (draft.kind === "http_api" || draft.preset === "gopanel") {
+    payload.kind = "http_api";
     const baseUrl = (draft.baseUrl ?? "").trim();
     const bearerToken = (draft.bearerToken ?? "").trim();
     if (!draft.isEdit && !baseUrl) {
@@ -348,6 +416,24 @@ export function buildDataProfilePayload(draft: DataProfileFormDraft): DataProfil
     }
     if (baseUrl) payload.baseUrl = baseUrl;
     if (bearerToken) payload.bearerToken = bearerToken;
+
+    const mergedHeaders: Record<string, string> = {};
+    if (draft.headers) {
+      for (const [k, v] of Object.entries(draft.headers)) {
+        const cleanKey = k.trim();
+        const cleanVal = v.trim();
+        if (cleanKey && cleanVal) {
+          mergedHeaders[cleanKey] = cleanVal;
+        }
+      }
+    }
+    const gpToken = (draft.gopanelAuthToken ?? "").trim();
+    const gpEntrance = (draft.gopanelEntranceCode ?? "").trim();
+    if (gpToken) mergedHeaders["X-Auth"] = gpToken;
+    if (gpEntrance) mergedHeaders["EntranceCode"] = gpEntrance;
+    if (Object.keys(mergedHeaders).length > 0) {
+      payload.headers = mergedHeaders;
+    }
     return payload;
   }
 
@@ -409,8 +495,33 @@ export function buildDataProfilePayload(draft: DataProfileFormDraft): DataProfil
 
 export async function loadDataProfiles(): Promise<DataProfileItem[]> {
   const list = await hostProfilesAPI.listDataProfiles();
+  dataProfilesLoaded = true;
   setDataProfiles(list);
   return list;
+}
+
+export async function ensureDataProfilesLoaded(force = false): Promise<DataProfileItem[]> {
+  if (dataProfilesLoaded || dataProfiles().length > 0) {
+    return dataProfiles();
+  }
+  if (inflightDataProfilesLoad) {
+    return inflightDataProfilesLoad;
+  }
+  if (!force && Date.now() - dataProfilesLastAttemptAt < DATA_PROFILES_RETRY_MS) {
+    return dataProfiles();
+  }
+  dataProfilesLastAttemptAt = Date.now();
+  const req = loadDataProfiles().finally(() => {
+    if (inflightDataProfilesLoad === req) {
+      inflightDataProfilesLoad = null;
+    }
+  });
+  inflightDataProfilesLoad = req;
+  return req;
+}
+
+export async function loadSSHConfigHosts(): Promise<SSHConfigHostItem[]> {
+  return hostProfilesAPI.listSSHConfigHosts();
 }
 
 export async function upsertDataProfile(payload: DataProfileUpsertPayload): Promise<DataProfileItem> {

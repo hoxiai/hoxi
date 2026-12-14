@@ -79,7 +79,7 @@ func (s *Service) invokeHTTPRequest(ctx context.Context, prof Profile, req Invok
 
 	resp, err := s.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("http_request on %s failed: %s", prof.ID, redactSecret(err.Error(), prof.BearerToken))
+		return nil, fmt.Errorf("http_request on %s failed: %s", prof.ID, redactProfileSecrets(err.Error(), prof))
 	}
 	defer resp.Body.Close()
 
@@ -89,7 +89,7 @@ func (s *Service) invokeHTTPRequest(ctx context.Context, prof Profile, req Invok
 		rawBody = rawBody[:maxHTTPResponseLen]
 		truncated = true
 	}
-	bodyStr := redactSecret(string(rawBody), prof.BearerToken)
+	bodyStr := redactProfileSecrets(string(rawBody), prof)
 	out := map[string]any{
 		"profile":    prof.ID,
 		"statusCode": resp.StatusCode,

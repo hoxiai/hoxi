@@ -43,6 +43,12 @@ export interface DataProfileTestResult {
   error?: string;
 }
 
+export interface SSHConfigHostItem {
+  alias: string;
+  port?: number;
+  username?: string;
+}
+
 export interface RemoteHostItem {
   id: string;
   name: string;
@@ -114,6 +120,11 @@ export const hostProfilesAPI = {
       method: "POST",
       body: JSON.stringify({ id }),
     });
+  },
+
+  async listSSHConfigHosts(): Promise<SSHConfigHostItem[]> {
+    const res = await requestJSON<{ hosts?: SSHConfigHostItem[] }>("/api/hoxi/dataprofiles/ssh-hosts");
+    return Array.isArray(res?.hosts) ? res.hosts : [];
   },
 
   async listRemoteHosts(): Promise<RemoteHostItem[]> {

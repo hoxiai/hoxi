@@ -1,10 +1,13 @@
 // web/src/__tests__/context-mentions.test.ts
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
+import { hostProfilesAPI, type DataProfileItem } from "../services/host-profiles-api";
+import { buildMentionSuggestions } from "../components/timeline/composer-autocomplete";
 import {
   appendTerminalOutput,
   clearTerminalOutput,
   expandContextMentions,
   inspectPromptContextMentions,
+  loadDataProfiles,
   setWorkspace,
   stripAnsiEscapeCodes,
   workspace,
@@ -111,6 +114,94 @@ describe("context-mentions", () => {
     } finally {
       setWorkspace("sessions", prevSessions);
       setWorkspace("messagesBySession", refID, undefined as any);
+    }
+  });
+
+  it("inspectPromptContextMentions and expandContextMentions support @profile:<id> with dedup and no targetHint leaks", async () => {
+    const origList = hostProfilesAPI.listDataProfiles;
+    const fixtures: DataProfileItem[] = [
+      {
+        id: "gp-prod",
+        name: "Production GoPanel",
+        kind: "http_api",
+        description: "Primary GoPanel control plane",
+        readOnly: true,
+        targetHint: "https://198.51.100.77:28443",
+        hasAuth: true,
+        headerKeys: ["X-Auth", "EntranceCode"],
+        updatedAt: 1,
+      },
+      {
+        id: "edge.node-1",
+        name: "Edge Node 1",
+        kind: "ssh",
+        description: "Edge host alias",
+        readOnly: true,
+        targetHint: "ssh://root@203.0.113.99:2222",
+        hasAuth: false,
+        updatedAt: 2,
+      },
+    ];
+    hostProfilesAPI.listDataProfiles = async () => fixtures;
+    await loadDataProfiles();
+    try {
+      const prompt = "Check pipelines on @profile:gp-prod, re-verify @profile:gp-prod, inspect @profile:edge.node-1. Also check @profile:missing-box";
+      const chips = inspectPromptContextMentions(prompt, null);
+      assertEqual(chips.length, 3);
+      assertEqual(chips[0].kind, "profile");
+      assertEqual(chips[0].token, "@profile:gp-prod");
+      assertEqual(chips[0].status, "ready");
+      assertTrue(!chips[0].summary.includes("198.51.100.77"), "chip summary must not leak targetHint IP");
+
+      assertEqual(chips[1].kind, "profile");
+      assertEqual(chips[1].token, "@profile:edge.node-1");
+      assertEqual(chips[1].status, "ready");
+
+      assertEqual(chips[2].kind, "profile");
+      assertEqual(chips[2].token, "@profile:missing-box");
+      assertEqual(chips[2].status, "error");
+
+      const expanded = expandContextMentions(prompt, null);
+      const gpMatches = expanded.match(/<data_profile_context id="gp-prod"/g) ?? [];
+      assertEqual(gpMatches.length, 1);
+      assertTrue(
+        expanded.includes('<data_profile_context id="gp-prod" kind="http_api" read_only="true">'),
+        "should include GoPanel data_profile_context opening tag",
+      );
+      assertTrue(expanded.includes("hoxi_data"), "should instruct model to invoke hoxi_data");
+      assertTrue(expanded.includes("GoPanel HTTP API"), "should prefer structured GoPanel API for GoPanel handles");
+      assertTrue(
+        expanded.includes('<data_profile_context id="edge.node-1" kind="ssh" read_only="true">'),
+        "should include SSH data_profile_context opening tag",
+      );
+      assertTrue(expanded.includes("ssh_exec"), "should reference ssh_exec for SSH handles");
+      assertTrue(!expanded.includes("198.51.100.77"), "expanded prompt must not leak origin IP");
+      assertTrue(!expanded.includes("28443"), "expanded prompt must not leak hidden panel port");
+      assertTrue(!expanded.includes("203.0.113.99"), "expanded prompt must not leak SSH targetHint IP");
+      assertTrue(!expanded.includes("EntranceCode"), "expanded prompt must not leak header keys");
+      assertTrue(!expanded.includes('id="missing-box"'), "missing profile should not emit a context block");
+
+      // Autocomplete candidates include profile id, kind, RO flag, and description without targetHint.
+      const suggestions = buildMentionSuggestions({
+        query: "profile:",
+        subagents: [],
+        profiles: fixtures,
+        contextItems: [],
+        files: [],
+      });
+      assertEqual(suggestions.length, 2);
+      const gpSuggestion = suggestions.find((s) => s.label === "@profile:gp-prod");
+      assertTrue(Boolean(gpSuggestion), "expected @profile:gp-prod suggestion");
+      assertEqual(gpSuggestion!.insertText, "@profile:gp-prod ");
+      assertEqual(gpSuggestion!.profile?.kind, "http_api");
+      assertEqual(gpSuggestion!.profile?.readOnly, true);
+      assertEqual(gpSuggestion!.profile?.isGoPanel, true);
+      assertEqual(gpSuggestion!.detail, "Primary GoPanel control plane");
+      assertTrue(!JSON.stringify(gpSuggestion).includes("198.51.100.77"), "suggestion must not leak targetHint");
+    } finally {
+      hostProfilesAPI.listDataProfiles = async () => [];
+      await loadDataProfiles();
+      hostProfilesAPI.listDataProfiles = origList;
     }
   });
 });

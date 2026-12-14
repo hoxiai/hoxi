@@ -1,19 +1,22 @@
 // web/src/components/settings/DataProfilesSection.tsx
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { CheckCircle2, Database, Globe, KeyRound, Lock, Pencil, Plus, Save, Terminal, Trash2 } from "lucide-solid";
+import { CheckCircle2, Database, Download, Globe, KeyRound, Lock, Pencil, Plus, Save, Terminal, Trash2 } from "lucide-solid";
 import { t } from "../../i18n";
 import {
   buildDataProfilePayload,
   dataProfiles,
   errorMessageOf,
+  isGoPanelDataProfile,
   loadDataProfiles,
   parseDataProfileTargetHint,
   removeDataProfile,
   runDataProfileTest,
   upsertDataProfile,
+  type DataProfileFormKind,
   type DataProfileItem,
-  type DataProfileKind,
 } from "../../store/workspace";
+import { DataProfileGoPanelFields } from "./DataProfileGoPanelFields";
+import { DataProfileSSHImportPanel } from "./DataProfileSSHImportPanel";
 import { SettingGroup } from "./setting-controls";
 
 const fieldClass =
@@ -21,18 +24,22 @@ const fieldClass =
 
 export function DataProfilesSection() {
   const [showForm, setShowForm] = createSignal(false);
+  const [showSSHImport, setShowSSHImport] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
   const [editingHint, setEditingHint] = createSignal("");
   const [editingHasAuth, setEditingHasAuth] = createSignal(false);
+  const [editingHeaderKeys, setEditingHeaderKeys] = createSignal<string[]>([]);
 
   const [id, setId] = createSignal("");
-  const [kind, setKind] = createSignal<DataProfileKind>("postgres");
+  const [formKind, setFormKind] = createSignal<DataProfileFormKind>("postgres");
   const [description, setDescription] = createSignal("");
   const [readOnly, setReadOnly] = createSignal(true);
 
   // Kind-specific inputs
   const [baseUrl, setBaseUrl] = createSignal("");
   const [bearerToken, setBearerToken] = createSignal("");
+  const [gopanelAuthToken, setGopanelAuthToken] = createSignal("");
+  const [gopanelEntranceCode, setGopanelEntranceCode] = createSignal("");
   const [dbPath, setDbPath] = createSignal("");
   const [dsn, setDsn] = createSignal("");
   const [host, setHost] = createSignal("");
@@ -70,6 +77,8 @@ export function DataProfilesSection() {
   const clearKindFields = () => {
     setBaseUrl("");
     setBearerToken("");
+    setGopanelAuthToken("");
+    setGopanelEntranceCode("");
     setDbPath("");
     setDsn("");
     setHost("");
@@ -86,8 +95,9 @@ export function DataProfilesSection() {
     setEditingId(null);
     setEditingHint("");
     setEditingHasAuth(false);
+    setEditingHeaderKeys([]);
     setId("");
-    setKind("postgres");
+    setFormKind("postgres");
     setDescription("");
     setReadOnly(true);
     clearKindFields();
@@ -95,6 +105,7 @@ export function DataProfilesSection() {
   };
 
   const toggleAddForm = () => {
+    setShowSSHImport(false);
     if (showForm()) {
       resetForm(true);
     } else {
@@ -103,13 +114,24 @@ export function DataProfilesSection() {
     }
   };
 
+  const toggleSSHImport = () => {
+    if (showSSHImport()) {
+      setShowSSHImport(false);
+    } else {
+      resetForm(true);
+      setShowSSHImport(true);
+    }
+  };
+
   const startEdit = (item: DataProfileItem) => {
+    setShowSSHImport(false);
     clearKindFields();
     setEditingId(item.id);
     setEditingHint(item.targetHint ?? "");
     setEditingHasAuth(Boolean(item.hasAuth));
+    setEditingHeaderKeys(item.headerKeys ?? []);
     setId(item.id);
-    setKind(item.kind);
+    setFormKind(isGoPanelDataProfile(item) ? "gopanel" : item.kind);
     setDescription(item.description ?? "");
     setReadOnly(item.readOnly);
 
@@ -126,8 +148,8 @@ export function DataProfilesSection() {
   const canSubmit = () => {
     if (busy() || !id().trim()) return false;
     if (editingId() !== null) return true;
-    const k = kind();
-    if (k === "http_api") return Boolean(baseUrl().trim());
+    const k = formKind();
+    if (k === "http_api" || k === "gopanel") return Boolean(baseUrl().trim());
     if (k === "sqlite") return Boolean(dbPath().trim());
     if (k === "postgres" || k === "mysql") return Boolean(host().trim() || dsn().trim());
     return Boolean(host().trim());
@@ -139,14 +161,18 @@ export function DataProfilesSection() {
     setBusy(true);
     setStatus(null);
     try {
+      const k = formKind();
       const payload = buildDataProfilePayload({
         id: id(),
-        kind: kind(),
+        kind: k === "gopanel" ? "http_api" : k,
+        preset: k === "gopanel" ? "gopanel" : undefined,
         description: description(),
         readOnly: readOnly(),
         isEdit: editingId() !== null,
         baseUrl: baseUrl(),
-        bearerToken: bearerToken(),
+        bearerToken: k === "gopanel" ? "" : bearerToken(),
+        gopanelAuthToken: k === "gopanel" ? gopanelAuthToken() : "",
+        gopanelEntranceCode: k === "gopanel" ? gopanelEntranceCode() : "",
         dbPath: dbPath(),
         dsn: dsn(),
         host: host(),
@@ -200,18 +226,38 @@ export function DataProfilesSection() {
       title={t("settings.dataProfilesTitle")}
       tip={t("settings.dataProfilesSubtitle")}
       action={
-        <button
-          type="button"
-          onClick={toggleAddForm}
-          class="hoxi-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-        >
-          <Show when={!showForm()}>
-            <Plus size={12} />
-          </Show>
-          <span>{showForm() ? t("common.cancel") : t("models.add")}</span>
-        </button>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleSSHImport}
+            class="hoxi-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            <Download size={12} />
+            <span>{t("settings.dataProfileSshImportBtn")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleAddForm}
+            class="hoxi-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            <Show when={!showForm()}>
+              <Plus size={12} />
+            </Show>
+            <span>{showForm() ? t("common.cancel") : t("models.add")}</span>
+          </button>
+        </div>
       }
     >
+      <Show when={showSSHImport()}>
+        <DataProfileSSHImportPanel
+          onClose={() => setShowSSHImport(false)}
+          onImported={(count) =>
+            setTimedStatus({ ok: true, text: t("settings.dataProfileSshImported", { count }) })
+          }
+          onError={(text) => setTimedStatus({ ok: false, text })}
+        />
+      </Show>
+
       <Show when={showForm()}>
         <form onSubmit={(e) => void onSave(e)} class="p-4 space-y-2.5">
           <Show when={isEditing()}>
@@ -231,9 +277,11 @@ export function DataProfilesSection() {
             />
             <select
               disabled={isEditing()}
-              value={kind()}
+              value={formKind()}
               onChange={(e) => {
-                setKind(e.currentTarget.value as DataProfileKind);
+                const next = e.currentTarget.value as DataProfileFormKind;
+                setFormKind(next);
+                if (next === "gopanel") setReadOnly(true);
                 clearKindFields();
               }}
               class="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none disabled:opacity-60"
@@ -242,6 +290,7 @@ export function DataProfilesSection() {
               <option value="mysql">MySQL</option>
               <option value="sqlite">SQLite</option>
               <option value="ssh">SSH Host</option>
+              <option value="gopanel">{t("settings.dataProfileKindGoPanel")}</option>
               <option value="http_api">HTTP API</option>
             </select>
             <input
@@ -253,7 +302,23 @@ export function DataProfilesSection() {
             />
           </div>
 
-          <Show when={kind() === "http_api"}>
+          <Show when={formKind() === "gopanel"}>
+            <DataProfileGoPanelFields
+              isEditing={isEditing()}
+              editingHint={editingHint()}
+              editingHasAuth={editingHasAuth()}
+              editingHeaderKeys={editingHeaderKeys()}
+              baseUrl={baseUrl()}
+              onBaseUrlInput={setBaseUrl}
+              authToken={gopanelAuthToken()}
+              onAuthTokenInput={setGopanelAuthToken}
+              entranceCode={gopanelEntranceCode()}
+              onEntranceCodeInput={setGopanelEntranceCode}
+              fieldClass={fieldClass}
+            />
+          </Show>
+
+          <Show when={formKind() === "http_api"}>
             <div class="grid gap-2 sm:grid-cols-2">
               <input
                 type="text"
@@ -281,7 +346,7 @@ export function DataProfilesSection() {
             </div>
           </Show>
 
-          <Show when={kind() === "sqlite"}>
+          <Show when={formKind() === "sqlite"}>
             <div>
               <input
                 type="text"
@@ -297,7 +362,7 @@ export function DataProfilesSection() {
             </div>
           </Show>
 
-          <Show when={kind() === "postgres" || kind() === "mysql"}>
+          <Show when={formKind() === "postgres" || formKind() === "mysql"}>
             <div class="space-y-2">
               <input
                 type="password"
@@ -319,7 +384,7 @@ export function DataProfilesSection() {
                   type="text"
                   inputMode="numeric"
                   placeholder={t("settings.dataProfilePortPlaceholder", {
-                    port: kind() === "postgres" ? 5432 : 3306,
+                    port: formKind() === "postgres" ? 5432 : 3306,
                   })}
                   value={port()}
                   onInput={(e) => setPort(e.currentTarget.value)}
@@ -362,7 +427,7 @@ export function DataProfilesSection() {
             </div>
           </Show>
 
-          <Show when={kind() === "ssh"}>
+          <Show when={formKind() === "ssh"}>
             <div class="space-y-2">
               <div class="grid gap-2 sm:grid-cols-3">
                 <input
@@ -444,7 +509,7 @@ export function DataProfilesSection() {
       <Show
         when={dataProfiles().length > 0}
         fallback={
-          <Show when={!showForm()}>
+          <Show when={!showForm() && !showSSHImport()}>
             <p class="px-5 py-3.5 text-[12.5px] text-[var(--text-muted)]">
               {t("settings.dataProfilesEmpty")}
             </p>
@@ -473,7 +538,7 @@ export function DataProfilesSection() {
                     {item.id}
                   </span>
                   <span class="rounded-md bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--text-secondary)] shrink-0">
-                    {item.kind}
+                    {isGoPanelDataProfile(item) ? "gopanel" : item.kind}
                   </span>
                   <Show when={item.readOnly}>
                     <span class="rounded-md bg-[var(--ok-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok-text)] shrink-0">

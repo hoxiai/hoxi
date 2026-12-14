@@ -5,13 +5,14 @@ import {
   skillsAPI,
   type CommandInfo,
   type SkillDescriptor,
-  type SkillSelection,
 } from "../../services/api";
 import {
+  dataProfiles,
   defaultWorkspaceDir,
-  displaySubagentDescription,
+  ensureDataProfilesLoaded,
   expandContextMentions,
   inspectPromptContextMentions,
+  isDataProfilesLoaded,
   isSkillHidden,
   listSessionDelegatableSubagents,
   recordSkillDescriptors,
@@ -26,10 +27,13 @@ import {
   skillsStore,
   workspace,
   type ContextMentionChipInfo,
-  type SubagentEntry,
-  type SubagentSource,
 } from "../../store/workspace";
 import { t } from "../../i18n";
+import {
+  buildDataProfileMentionItems,
+  buildMentionSuggestions,
+  type AutocompleteItem,
+} from "./composer-mention-helpers";
 import {
   applySlashCommandToken,
   countCompletedCommandArgs,
@@ -42,6 +46,8 @@ import {
 
 export {
   applySlashCommandToken,
+  buildDataProfileMentionItems,
+  buildMentionSuggestions,
   countCompletedCommandArgs,
   expandContextMentions,
   inspectActiveSlashCommand,
@@ -50,77 +56,9 @@ export {
   resolveContextMentionsForSend,
   splitCommandHintSlots,
   type ActiveSlashCommandInfo,
+  type AutocompleteItem,
   type ContextMentionChipInfo,
 };
-
-export interface AutocompleteItem {
-  type: "file" | "command" | "context" | "subagent";
-  label: string;
-  detail?: string;
-  insertText: string;
-  source?: "command" | "mcp" | "skill";
-  hints?: string[];
-  skillSelection?: SkillSelection;
-  subagent?: {
-    id: string;
-    readOnly?: boolean;
-    model?: string;
-    source?: SubagentSource;
-  };
-}
-
-export function buildMentionSuggestions(params: {
-  query: string;
-  subagents: readonly SubagentEntry[];
-  contextItems: readonly AutocompleteItem[];
-  files: readonly string[];
-}): AutocompleteItem[] {
-  const qLower = params.query.trim().toLowerCase();
-  const matchedSubagents = params.subagents
-    .filter((entry) => {
-      if (!qLower) return true;
-      const desc = displaySubagentDescription(entry).toLowerCase();
-      return (
-        entry.id.toLowerCase().includes(qLower) ||
-        desc.includes(qLower) ||
-        entry.description.toLowerCase().includes(qLower)
-      );
-    })
-    .sort((a, b) => {
-      if (qLower) {
-        const aExact = a.id.toLowerCase() === qLower ? 2 : a.id.toLowerCase().startsWith(qLower) ? 1 : 0;
-        const bExact = b.id.toLowerCase() === qLower ? 2 : b.id.toLowerCase().startsWith(qLower) ? 1 : 0;
-        if (aExact !== bExact) return bExact - aExact;
-      }
-      return 0;
-    })
-    .slice(0, 6)
-    .map<AutocompleteItem>((entry) => ({
-      type: "subagent",
-      label: `@${entry.id}`,
-      detail: displaySubagentDescription(entry) || t("timeline.mentionSubagentDefaultDetail", { id: entry.id }),
-      insertText: "",
-      subagent: {
-        id: entry.id,
-        readOnly: entry.readOnly,
-        ...(entry.model ? { model: entry.model } : {}),
-        source: entry.source,
-      },
-    }));
-
-  const fileItems: AutocompleteItem[] = (params.files ?? []).slice(0, 6).map((f) => ({
-    type: "file",
-    label: f,
-    detail: t("timeline.mentionWorkspaceFile"),
-    insertText: `@${f} `,
-  }));
-
-  return [
-    ...matchedSubagents,
-    ...params.contextItems.slice(0, 5),
-    ...fileItems,
-  ];
-}
 
 export function buildSlashCommandSuggestions(params: {
   commands: CommandInfo[];
@@ -565,6 +503,10 @@ export function createComposerAutocomplete(
     setTriggerMode("file");
     let cancelled = false;
     const delegatableSubagents = listSessionDelegatableSubagents(sid);
+    const profiles = dataProfiles();
+    if (profiles.length === 0 && !isDataProfilesLoaded()) {
+      void ensureDataProfilesLoaded().catch(() => {});
+    }
 
     const buildContextItems = (): AutocompleteItem[] => {
       const contextItems: AutocompleteItem[] = [];
@@ -631,6 +573,7 @@ export function createComposerAutocomplete(
         buildMentionSuggestions({
           query: trimmedQuery,
           subagents: delegatableSubagents,
+          profiles,
           contextItems,
           files,
         })

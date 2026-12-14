@@ -6,8 +6,11 @@ import {
 } from "../services/host-profiles-api";
 import {
   buildDataProfilePayload,
+  buildSSHConfigImportPayload,
   dataProfiles,
+  isGoPanelDataProfile,
   loadDataProfiles,
+  loadSSHConfigHosts,
   parseDatabaseDSN,
   parseDataProfileTargetHint,
   removeDataProfile,
@@ -130,6 +133,85 @@ describe("data profiles wire alignment and form builders", () => {
       username: "deploy",
       keyPath: "~/.ssh/id_ed25519",
     });
+
+    // GoPanel preset stores as kind="http_api" and maps X-Auth & optional EntranceCode into headers.
+    const gpPayload = buildDataProfilePayload({
+      id: "gp-prod",
+      kind: "http_api",
+      preset: "gopanel",
+      description: "Production GoPanel",
+      baseUrl: "https://panel.example.com",
+      gopanelAuthToken: "gp_tok_secret_123",
+      gopanelEntranceCode: "gate_99",
+      readOnly: true,
+    });
+    assertDeepEqual(gpPayload, {
+      id: "gp-prod",
+      kind: "http_api",
+      readOnly: true,
+      description: "Production GoPanel",
+      baseUrl: "https://panel.example.com",
+      headers: {
+        "X-Auth": "gp_tok_secret_123",
+        EntranceCode: "gate_99",
+      },
+    });
+
+    // GoPanel preset without optional EntranceCode omits EntranceCode cleanly.
+    const gpMinimal = buildDataProfilePayload({
+      id: "gp-stage",
+      kind: "http_api",
+      preset: "gopanel",
+      baseUrl: "https://stage.example.com",
+      gopanelAuthToken: "gp_stage_tok",
+      readOnly: true,
+    });
+    assertDeepEqual(gpMinimal, {
+      id: "gp-stage",
+      kind: "http_api",
+      readOnly: true,
+      baseUrl: "https://stage.example.com",
+      headers: {
+        "X-Auth": "gp_stage_tok",
+      },
+    });
+
+    // Editing a GoPanel preset with blank token/entrance omits headers so backend preserves stored values.
+    const gpEdit = buildDataProfilePayload({
+      id: "gp-prod",
+      kind: "http_api",
+      preset: "gopanel",
+      readOnly: false,
+      isEdit: true,
+    });
+    assertDeepEqual(gpEdit, {
+      id: "gp-prod",
+      kind: "http_api",
+      readOnly: false,
+    });
+
+    assertEqual(isGoPanelDataProfile({ kind: "http_api", headerKeys: ["X-Auth"] }), true);
+    assertEqual(isGoPanelDataProfile({ kind: "http_api", headerKeys: ["Authorization"] }), false);
+    assertEqual(isGoPanelDataProfile({ kind: "ssh", headerKeys: ["X-Auth"] }), false);
+
+    // SSH config alias import preserves alias in host, sets readOnly=true, and disambiguates duplicate IDs.
+    const sshImport = buildSSHConfigImportPayload(
+      { alias: "prod-node", port: 2222, username: "deploy" },
+      new Set(["other-id"]),
+    );
+    assertDeepEqual(sshImport, {
+      id: "prod-node",
+      name: "prod-node",
+      kind: "ssh",
+      host: "prod-node",
+      readOnly: true,
+    });
+    const sshImportDedup = buildSSHConfigImportPayload(
+      { alias: "prod-node" },
+      new Set(["prod-node"]),
+    );
+    assertEqual(sshImportDedup.id, "prod-node-ssh");
+    assertEqual(sshImportDedup.host, "prod-node");
   });
 
   it("extracts edit prefills from PublicProfile.targetHint without truncating paths", () => {
@@ -191,6 +273,11 @@ describe("data profiles wire alignment and form builders", () => {
       const body = typeof init?.body === "string" && init.body ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
       calls.push({ url, method, body });
 
+      if (url === "/api/hoxi/dataprofiles/ssh-hosts" && method === "GET") {
+        return makeJSONResponse({
+          hosts: [{ alias: "prod-alias", port: 2222, username: "root" }],
+        });
+      }
       if (url === "/api/hoxi/dataprofiles" && method === "GET") {
         return makeJSONResponse({ profiles: Array.from(stored.values()).map((entry) => entry.pub) });
       }
@@ -292,6 +379,11 @@ describe("data profiles wire alignment and form builders", () => {
       });
       assertEqual(directSaved.id, "local-sqlite");
       assertEqual(directSaved.targetHint, "sqlite:demo.db");
+
+      const sshAliases = await loadSSHConfigHosts();
+      assertEqual(sshAliases.length, 1);
+      assertEqual(sshAliases[0].alias, "prod-alias");
+      assertEqual(sshAliases[0].port, 2222);
 
       const listed = await loadDataProfiles();
       assertEqual(listed.length, 2);

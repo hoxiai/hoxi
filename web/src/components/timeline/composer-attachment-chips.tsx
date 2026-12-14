@@ -7,6 +7,8 @@ import {
   AlertCircle,
   AtSign,
   Check,
+  Database,
+  Globe,
   LoaderCircle,
   RefreshCw,
   Slash,
@@ -70,6 +72,8 @@ export function ComposerAutocompletePopover(props: {
                 switch (item.type) {
                   case "subagent":
                     return t("timeline.mentionGroupSubagents");
+                  case "profile":
+                    return t("timeline.mentionGroupProfiles");
                   case "context":
                     return t("timeline.mentionGroupContext");
                   case "file":
@@ -109,6 +113,14 @@ export function ComposerAutocompletePopover(props: {
                     <span class="flex w-full items-center gap-2 min-w-0 font-mono">
                       {item.type === "subagent" ? (
                         <SubagentAvatar agent={item.subagent?.id || item.label} size="xs" />
+                      ) : item.type === "profile" ? (
+                        item.profile?.kind === "ssh" ? (
+                          <Terminal size={12} class="text-[var(--accent-primary)] shrink-0" />
+                        ) : item.profile?.kind === "http_api" ? (
+                          <Globe size={12} class="text-[var(--accent-primary)] shrink-0" />
+                        ) : (
+                          <Database size={12} class="text-[var(--accent-primary)] shrink-0" />
+                        )
                       ) : item.source === "skill" ? (
                         <Sparkles size={12} class="text-[var(--accent-primary)] shrink-0" />
                       ) : item.type === "command" ? (
@@ -130,6 +142,18 @@ export function ComposerAutocompletePopover(props: {
                       <Show when={item.hints && item.hints.length > 0}>
                         <span class="shrink-0 font-sans text-[11px] text-[var(--text-faint)]">
                           {item.hints!.join(" ")}
+                        </span>
+                      </Show>
+                      <Show when={item.type === "profile" && item.profile}>
+                        <span class="ml-auto flex shrink-0 items-center gap-1 font-sans">
+                          <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--text-secondary)]">
+                            {item.profile!.isGoPanel ? "gopanel" : item.profile!.kind}
+                          </span>
+                          <Show when={item.profile!.readOnly}>
+                            <span class="rounded bg-[var(--ok-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok-text)]">
+                              RO
+                            </span>
+                          </Show>
                         </span>
                       </Show>
                       <Show when={item.type === "subagent" && item.subagent}>
@@ -330,7 +354,12 @@ export function ComposerAttachmentChips(props: {
                       : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                 }`}
               >
-                <Slash size={11} class="shrink-0 text-[var(--accent-primary)]" />
+                <Show
+                  when={m.kind === "profile"}
+                  fallback={<Slash size={11} class="shrink-0 text-[var(--accent-primary)]" />}
+                >
+                  <Database size={11} class="shrink-0 text-[var(--accent-primary)]" />
+                </Show>
                 <span class="font-mono font-medium text-[var(--text-primary)]">{m.label}</span>
                 <span class="text-[11px] text-[var(--text-muted)]">· {m.summary}</span>
                 <Show when={m.status === "truncated"}>

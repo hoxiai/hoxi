@@ -67,7 +67,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/auth/status"}, {post, "/api/hoxi/auth/exchange"}, {post, "/api/hoxi/auth/mcp-token"},
 		{get, "/api/hoxi/provider/official/models"}, {post, "/api/hoxi/provider/official/connect"},
 		{post, "/api/hoxi/tools/discover"}, {post, "/api/hoxi/tools/inspect"}, {post, "/api/hoxi/tools/run"},
-		{get, "/api/hoxi/dataprofiles"}, {post, "/api/hoxi/dataprofiles"}, {http.MethodDelete, "/api/hoxi/dataprofiles/p1"},
+		{get, "/api/hoxi/dataprofiles"}, {post, "/api/hoxi/dataprofiles"}, {http.MethodDelete, "/api/hoxi/dataprofiles/p1"}, {get, "/api/hoxi/dataprofiles/ssh-hosts"},
 		// Operations collaboration management and portal planes stay off the GoPanel tunnel.
 		{get, "/api/hoxi/ops/links"}, {post, "/api/hoxi/ops/links"}, {get, "/api/hoxi/ops/items"},
 		{post, "/api/hoxi/ops/items/handoff"}, {get, "/api/hoxi/ops/portal/info"}, {post, "/api/hoxi/ops/portal/app-service"},

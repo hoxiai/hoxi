@@ -143,6 +143,7 @@ export type {
   RemoteHostItem,
   RemoteHostProbeResponse,
   RemoteHostUpsertPayload,
+  SSHConfigHostItem,
 } from "../services/host-profiles-api";
 export type {
   MediaAudioModelOption,

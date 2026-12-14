@@ -73,6 +73,19 @@ type PublicProfile struct {
 	UpdatedAt   int64    `json:"updatedAt"`
 }
 
+// AgentProfileSummary is the redacted profile view returned to LLM tool listings.
+// TargetHint is hidden for ssh and http_api profiles so origin IPs and panel
+// ports are never sent to external model providers.
+type AgentProfileSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Description string `json:"description,omitempty"`
+	ReadOnly    bool   `json:"readOnly"`
+	TargetHint  string `json:"targetHint,omitempty"`
+	HasAuth     bool   `json:"hasAuth"`
+}
+
 // InvokeRequest describes an agent or host call against a named profile handle.
 type InvokeRequest struct {
 	Action   string         `json:"action"` // "list" | "http_request" | "sql_query" | "ssh_exec" | "test"
@@ -90,6 +103,7 @@ type Service struct {
 	storePath  string
 	httpClient *http.Client
 	sshBin     string
+	sshDir     string
 	psqlBin    string
 	mysqlBin   string
 
@@ -275,14 +289,16 @@ func buildTargetHint(p Profile) string {
 		return fmt.Sprintf("%s://%s:%d", p.Kind, host, port)
 	case KindSSH:
 		host := strings.TrimSpace(p.Host)
-		port := p.Port
-		if port <= 0 {
-			port = 22
+		if p.Port > 0 {
+			if u := strings.TrimSpace(p.Username); u != "" {
+				return fmt.Sprintf("ssh://%s@%s:%d", u, host, p.Port)
+			}
+			return fmt.Sprintf("ssh://%s:%d", host, p.Port)
 		}
 		if u := strings.TrimSpace(p.Username); u != "" {
-			return fmt.Sprintf("ssh://%s@%s:%d", u, host, port)
+			return fmt.Sprintf("ssh://%s@%s", u, host)
 		}
-		return fmt.Sprintf("ssh://%s:%d", host, port)
+		return fmt.Sprintf("ssh://%s", host)
 	default:
 		if u, err := url.Parse(strings.TrimSpace(p.BaseURL)); err == nil && u.Host != "" {
 			return u.Scheme + "://" + u.Host
@@ -367,8 +383,21 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 		if strings.TrimSpace(in.BearerToken) == "" {
 			in.BearerToken = prev.BearerToken
 		}
-		if len(in.Headers) == 0 && len(prev.Headers) > 0 {
-			in.Headers = prev.Headers
+		if len(prev.Headers) > 0 {
+			if len(in.Headers) == 0 {
+				in.Headers = prev.Headers
+			} else {
+				merged := make(map[string]string, len(prev.Headers)+len(in.Headers))
+				for k, v := range prev.Headers {
+					merged[k] = v
+				}
+				for k, v := range in.Headers {
+					if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+						merged[k] = v
+					}
+				}
+				in.Headers = merged
+			}
 		}
 		if strings.TrimSpace(in.BaseURL) == "" {
 			in.BaseURL = prev.BaseURL
@@ -528,7 +557,7 @@ func (s *Service) Invoke(ctx context.Context, req InvokeRequest) (map[string]any
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"profiles": items, "count": len(items)}, nil
+		return map[string]any{"profiles": toAgentListProfiles(items), "count": len(items)}, nil
 	}
 
 	profID := strings.TrimSpace(req.Profile)
@@ -644,6 +673,14 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, rejectRemote func(*http.Req
 			_, _ = io.WriteString(w, `{"error":"dataprofiles management is desktop-only"}`)
 			return
 		}
+		if r.URL.Path == "/api/hoxi/dataprofiles/ssh-hosts" {
+			if r.Method != http.MethodGet {
+				writeProfileJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+				return
+			}
+			s.handleListSSHConfigHosts(w, r)
+			return
+		}
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/test") {
 			var body struct {
 				ID string `json:"id"`
@@ -695,6 +732,25 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, rejectRemote func(*http.Req
 	}
 	mux.HandleFunc("/api/hoxi/dataprofiles", handler)
 	mux.HandleFunc("/api/hoxi/dataprofiles/", handler)
+}
+
+func toAgentListProfiles(items []PublicProfile) []AgentProfileSummary {
+	out := make([]AgentProfileSummary, 0, len(items))
+	for _, p := range items {
+		summary := AgentProfileSummary{
+			ID:          p.ID,
+			Name:        p.Name,
+			Kind:        p.Kind,
+			Description: p.Description,
+			ReadOnly:    p.ReadOnly,
+			HasAuth:     p.HasAuth,
+		}
+		if p.Kind != KindSSH && p.Kind != KindHTTPAPI {
+			summary.TargetHint = p.TargetHint
+		}
+		out = append(out, summary)
+	}
+	return out
 }
 
 func writeProfileJSON(w http.ResponseWriter, status int, v any) {
