@@ -110,7 +110,7 @@ function formatDataProfileContextBlock(prof: DataProfileItem): string {
   if (prof.kind === "http_api") {
     if (isGoPanelDataProfile(prof)) {
       lines.push(
-        `Invoke this GoPanel HTTP API handle via the hoxi_data tool (action: "http_request", profile: "${prof.id}") and prefer structured GoPanel API endpoints over raw shell commands. Credentials and base URL stay on the local host.`,
+        `If a GoPanel Remote MCP server is configured, prefer invoking its structured MCP tools first (mcp_list_tools / mcp_call_tool). Otherwise invoke this GoPanel HTTP API handle via hoxi_data (action: "http_request", profile: "${prof.id}") using structured GoPanel API endpoints instead of raw shell commands; for async pipelines, trigger and poll status rather than blocking. Credentials and base URL stay on the local host.`,
       );
     } else {
       lines.push(

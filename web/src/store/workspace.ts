@@ -118,6 +118,7 @@ export * from "./wallpaper-optics";
 export * from "./wallpaper";
 export * from "./companion";
 export * from "./host-profiles";
+export * from "./mcp-auth";
 export * from "./portal-mode";
 export * from "./pending-collab";
 export * from "./schedules";
@@ -147,6 +148,13 @@ export type {
   SSHConfigHostItem,
   SSHPortForwardItem,
 } from "../services/host-profiles-api";
+export type {
+  MCPAuthDiscoveryResult,
+  MCPAuthPollResponse,
+  MCPAuthStartRequest,
+  MCPAuthStartResponse,
+  MCPTokenStatus,
+} from "../services/mcp-auth-api";
 export type {
   MediaAudioModelOption,
   MediaRolePrefs,

@@ -50,7 +50,7 @@ func TestSeedDefaultsInstallsBundledSkills(t *testing.T) {
 }
 
 func TestDefaultSkillMatchesRepoCopy(t *testing.T) {
-	for _, slug := range []string{"office-docs", "skill-authoring"} {
+	for _, slug := range []string{"office-docs", "remote-ops", "skill-authoring"} {
 		embedded, err := defaultSkillFiles.ReadFile("defaults/" + slug + "/SKILL.md")
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", slug, err)
@@ -206,7 +206,7 @@ func TestSeedDefaultsInstallsCoreBundledSkills(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(DefaultUserDir(), "tools", "SKILL.md")); !os.IsNotExist(err) {
 		t.Fatalf("standalone build seeded the cloud tools skill: %v", err)
 	}
-	for _, slug := range []string{"office-docs", "skill-authoring"} {
+	for _, slug := range []string{"office-docs", "remote-ops", "skill-authoring"} {
 		target := filepath.Join(home, ".hoxi", "skills", slug, "SKILL.md")
 		data, err := os.ReadFile(target)
 		if err != nil {

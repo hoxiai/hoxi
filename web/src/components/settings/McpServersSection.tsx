@@ -1,0 +1,422 @@
+// web/src/components/settings/McpServersSection.tsx
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { Cpu, KeyRound, Link2, LoaderCircle, Plus, ShieldCheck, Trash2 } from "lucide-solid";
+import { t } from "../../i18n";
+import {
+  buildRemoteMcpServerEntry,
+  deleteMcpServer,
+  deleteRemoteMcpToken,
+  errorMessageOf,
+  fetchGlobalConfig,
+  loadMcpAuthStatus,
+  loadRemoteTunnelStatus,
+  mcpAuthStatus,
+  parseCustomHeadersInput,
+  pollRemoteMcpOAuth,
+  remoteTunnel,
+  resolveOfficialMcpURL,
+  saveMcpServer,
+  saveRemoteMcpToken,
+  startRemoteMcpOAuth,
+} from "../../store/workspace";
+import { SettingGroup } from "./setting-controls";
+
+type RemoteAuthMode = "none" | "oauth" | "bearer";
+
+const inputClass =
+  "rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-1.5 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent-primary)]";
+
+export function McpServersSection() {
+  const [mcpServers, setMcpServers] = createSignal<Record<string, any>>({});
+  const [showAddMcp, setShowAddMcp] = createSignal(false);
+  const [mcpName, setMcpName] = createSignal("");
+  const [mcpType, setMcpType] = createSignal<"local" | "remote">("local");
+  const [mcpTarget, setMcpTarget] = createSignal("");
+  const [authMode, setAuthMode] = createSignal<RemoteAuthMode>("oauth");
+  const [bearerToken, setBearerToken] = createSignal("");
+  const [tokenScope, setTokenScope] = createSignal("");
+  const [customHeaders, setCustomHeaders] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
+  const [authorizingId, setAuthorizingId] = createSignal<string | null>(null);
+  const [feedback, setFeedback] = createSignal<{ ok: boolean; text: string } | null>(null);
+
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+
+  const stopOAuthPoll = () => {
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+    }
+    setAuthorizingId(null);
+  };
+
+  const setTimedFeedback = (next: { ok: boolean; text: string }) => {
+    if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
+    setFeedback(next);
+    if (next.ok) {
+      feedbackTimer = setTimeout(() => {
+        feedbackTimer = undefined;
+        setFeedback(null);
+      }, 4000);
+    }
+  };
+
+  onCleanup(() => {
+    if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
+    stopOAuthPoll();
+  });
+
+  onMount(() => {
+    void (async () => {
+      try {
+        const cfg = await fetchGlobalConfig();
+        if (cfg?.mcp && typeof cfg.mcp === "object") {
+          setMcpServers(cfg.mcp);
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+    void loadMcpAuthStatus().catch(() => {});
+    if (!remoteTunnel.loaded) {
+      void loadRemoteTunnelStatus().catch(() => {});
+    }
+  });
+
+  const pairedGoPanelMcpUrl = createMemo(() => {
+    const base = (remoteTunnel.status.controllerUrl ?? "").trim().replace(/\/+$/, "");
+    return base ? `${base}/mcp` : "";
+  });
+
+  const beginOAuthFlow = async (serverId: string, serverUrl: string) => {
+    stopOAuthPoll();
+    setAuthorizingId(serverId);
+    setFeedback(null);
+    try {
+      const started = await startRemoteMcpOAuth({ serverId, serverUrl });
+      setTimedFeedback({
+        ok: true,
+        text: t("models.mcpOAuthWaiting", { id: serverId }),
+      });
+      pollTimer = setInterval(() => {
+        void (async () => {
+          try {
+            const res = await pollRemoteMcpOAuth(started.state);
+            if (res.status === "authorized") {
+              stopOAuthPoll();
+              setTimedFeedback({
+                ok: true,
+                text: t("models.mcpOAuthAuthorized", { id: serverId }),
+              });
+            } else if (res.status === "error" || res.status === "expired") {
+              stopOAuthPoll();
+              setTimedFeedback({
+                ok: false,
+                text: res.error || t("models.mcpServerOAuthFailed", { id: serverId }),
+              });
+            }
+          } catch (err: unknown) {
+            stopOAuthPoll();
+            setTimedFeedback({ ok: false, text: errorMessageOf(err, t("models.mcpServerOAuthFailed", { id: serverId })) });
+          }
+        })();
+      }, 1500);
+    } catch (err: unknown) {
+      stopOAuthPoll();
+      setTimedFeedback({
+        ok: false,
+        text: errorMessageOf(err, t("models.mcpServerOAuthFailed", { id: serverId })),
+      });
+    }
+  };
+
+  const resetForm = () => {
+    setMcpName("");
+    setMcpTarget("");
+    setBearerToken("");
+    setTokenScope("");
+    setCustomHeaders("");
+    setShowAddMcp(false);
+  };
+
+  const prefillPairedGoPanel = () => {
+    const url = pairedGoPanelMcpUrl();
+    if (!url) return;
+    setMcpName("gopanel");
+    setMcpType("remote");
+    setMcpTarget(url);
+    setAuthMode("oauth");
+    setShowAddMcp(true);
+  };
+
+  const onAddMcpServer = async (ev: Event) => {
+    ev.preventDefault();
+    const id = mcpName().trim().replace(/[^a-zA-Z0-9._-]/g, "-");
+    const target = mcpTarget().trim();
+    if (!id || !target || saving()) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      let entry: Record<string, unknown>;
+      if (mcpType() === "local") {
+        entry = { type: "local", command: target.split(/\s+/), enabled: true };
+      } else {
+        const headers = parseCustomHeadersInput(customHeaders());
+        entry = buildRemoteMcpServerEntry({ url: target, headers });
+      }
+      const cfg = await saveMcpServer(id, entry);
+      setMcpServers(cfg?.mcp && typeof cfg.mcp === "object" ? cfg.mcp : { [id]: entry });
+
+      const mode = mcpType() === "remote" ? authMode() : "none";
+      const tokenVal = bearerToken().trim();
+      const scopeVal = tokenScope().trim();
+      resetForm();
+
+      if (mode === "bearer" && tokenVal) {
+        await saveRemoteMcpToken({
+          serverId: id,
+          serverUrl: target,
+          accessToken: tokenVal,
+          scope: scopeVal || undefined,
+        });
+        setTimedFeedback({ ok: true, text: t("models.mcpAddedWithToken", { id }) });
+      } else if (mode === "oauth") {
+        await beginOAuthFlow(id, target);
+      } else {
+        setTimedFeedback({ ok: true, text: t("models.mcpAdded", { id }) });
+      }
+    } catch (err: unknown) {
+      setTimedFeedback({ ok: false, text: errorMessageOf(err, t("models.mcpAddFailed")) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const onRemoveMcpServer = async (id: string) => {
+    if (saving()) return;
+    setSaving(true);
+    try {
+      const cfg = await deleteMcpServer(id);
+      setMcpServers(cfg?.mcp && typeof cfg.mcp === "object" ? cfg.mcp : {});
+      await deleteRemoteMcpToken(id).catch(() => {});
+      setTimedFeedback({ ok: true, text: t("models.mcpRemoved", { id }) });
+    } catch (err: unknown) {
+      setTimedFeedback({ ok: false, text: errorMessageOf(err, t("models.mcpRemoveFailed")) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SettingGroup
+      title={t("models.mcpTitle")}
+      tip={t("models.mcpSubtitle")}
+      action={
+        <div class="flex items-center gap-1.5">
+          <Show when={pairedGoPanelMcpUrl() && !mcpServers()["gopanel"]}>
+            <button
+              type="button"
+              onClick={prefillPairedGoPanel}
+              class="hoxi-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--accent-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <Link2 size={12} />
+              <span>{t("models.mcpConnectPairedGoPanelBtn")}</span>
+            </button>
+          </Show>
+          <button
+            type="button"
+            onClick={() => setShowAddMcp((v) => !v)}
+            class="hoxi-press inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            <Show when={!showAddMcp()}>
+              <Plus size={12} />
+            </Show>
+            <span>{showAddMcp() ? t("common.cancel") : t("models.add")}</span>
+          </button>
+        </div>
+      }
+    >
+      <Show when={showAddMcp()}>
+        <form onSubmit={(e) => void onAddMcpServer(e)} class="p-4 space-y-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              placeholder={t("models.mcpServerId")}
+              value={mcpName()}
+              onInput={(e) => setMcpName(e.currentTarget.value)}
+              class={`w-40 ${inputClass}`}
+            />
+            <select
+              value={mcpType()}
+              onChange={(e) => setMcpType(e.currentTarget.value as "local" | "remote")}
+              class="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none"
+            >
+              <option value="local">{t("models.localCommand")}</option>
+              <option value="remote">{t("models.remoteUrl")}</option>
+            </select>
+            <input
+              type="text"
+              placeholder={
+                mcpType() === "local"
+                  ? "npx -y @modelcontextprotocol/server-filesystem ."
+                  : resolveOfficialMcpURL()
+              }
+              value={mcpTarget()}
+              onInput={(e) => setMcpTarget(e.currentTarget.value)}
+              class={`min-w-[220px] flex-1 ${inputClass}`}
+            />
+          </div>
+
+          <Show when={mcpType() === "remote"}>
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <select
+                  value={authMode()}
+                  onChange={(e) => setAuthMode(e.currentTarget.value as RemoteAuthMode)}
+                  class="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none"
+                >
+                  <option value="oauth">{t("models.mcpAuthModeOAuth")}</option>
+                  <option value="bearer">{t("models.mcpAuthModeBearer")}</option>
+                  <option value="none">{t("models.mcpAuthModeNone")}</option>
+                </select>
+                <Show when={authMode() === "bearer"}>
+                  <input
+                    type="password"
+                    autocomplete="off"
+                    placeholder={t("models.mcpBearerTokenPlaceholder")}
+                    value={bearerToken()}
+                    onInput={(e) => setBearerToken(e.currentTarget.value)}
+                    class={`min-w-[200px] flex-1 ${inputClass}`}
+                  />
+                  <input
+                    type="text"
+                    placeholder={t("models.mcpScopePlaceholder")}
+                    value={tokenScope()}
+                    onInput={(e) => setTokenScope(e.currentTarget.value)}
+                    class={`w-48 ${inputClass}`}
+                  />
+                </Show>
+              </div>
+              <textarea
+                rows={2}
+                spellcheck={false}
+                placeholder={t("models.mcpCustomHeadersPlaceholder")}
+                value={customHeaders()}
+                onInput={(e) => setCustomHeaders(e.currentTarget.value)}
+                class={`w-full resize-y ${inputClass}`}
+              />
+            </div>
+          </Show>
+
+          <div class="flex items-center justify-end">
+            <button
+              type="submit"
+              disabled={saving() || !mcpName().trim() || !mcpTarget().trim()}
+              class="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--accent-foreground)] disabled:opacity-40 cursor-pointer"
+            >
+              <Plus size={13} />
+              <span>{t("models.add")}</span>
+            </button>
+          </div>
+        </form>
+      </Show>
+
+      <Show
+        when={Object.keys(mcpServers()).length > 0}
+        fallback={
+          <Show when={!showAddMcp()}>
+            <p class="px-5 py-3.5 text-[12.5px] text-[var(--text-muted)]">
+              {t("models.noMcpServers")}
+            </p>
+          </Show>
+        }
+      >
+        <div class="p-4 space-y-1.5">
+          <For each={Object.entries(mcpServers())}>
+            {([id, srv]) => {
+              const isRemote = () => srv?.type === "remote" || Boolean(srv?.url && !Array.isArray(srv?.command));
+              const tokenInfo = () => mcpAuthStatus()[id];
+              return (
+                <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 px-3.5 py-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <Cpu size={14} class="text-[var(--accent-primary)] shrink-0" />
+                    <span class="font-mono text-[12px] font-semibold text-[var(--text-primary)] shrink-0">
+                      {id}
+                    </span>
+                    <Show when={tokenInfo()?.hasToken}>
+                      <span
+                        title={tokenInfo()?.scope || undefined}
+                        class={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium shrink-0 ${
+                          tokenInfo()?.expired || tokenInfo()?.revoked
+                            ? "bg-[var(--danger-surface)] text-[var(--danger-text)]"
+                            : "bg-[var(--ok-surface)] text-[var(--ok-text)]"
+                        }`}
+                      >
+                        <KeyRound size={10} />
+                        <span>
+                          {tokenInfo()?.expired
+                            ? t("models.mcpAuthExpiredBadge")
+                            : tokenInfo()?.authType === "oauth"
+                              ? "OAuth 2.1"
+                              : "Bearer"}
+                        </span>
+                      </span>
+                    </Show>
+                    <span class="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {Array.isArray(srv?.command)
+                        ? srv.command.join(" ")
+                        : srv?.url || srv?.type || "mcp"}
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <Show when={isRemote() && typeof srv?.url === "string" && srv.url.trim()}>
+                      <button
+                        type="button"
+                        disabled={authorizingId() === id}
+                        onClick={() => void beginOAuthFlow(id, String(srv.url))}
+                        class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                      >
+                        <Show when={authorizingId() === id} fallback={<ShieldCheck size={12} />}>
+                          <LoaderCircle size={12} class="animate-spin" />
+                        </Show>
+                        <span>
+                          {authorizingId() === id
+                            ? t("models.mcpAuthorizingBtn")
+                            : t("models.mcpAuthorizeOAuthBtn")}
+                        </span>
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      onClick={() => void onRemoveMcpServer(id)}
+                      class="text-[var(--text-muted)] hover:text-[var(--danger-text)] p-1 cursor-pointer"
+                      title={t("models.removeMcpTooltip")}
+                      aria-label={t("models.removeMcpTooltip")}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+
+      <Show when={feedback()}>
+        <div class="px-4 py-2.5">
+          <div
+            class={`rounded-xl border px-3.5 py-2 text-[12px] ${
+              feedback()!.ok
+                ? "border-[var(--ok-border)] bg-[var(--ok-surface)] text-[var(--ok-text)]"
+                : "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]"
+            }`}
+          >
+            {feedback()!.text}
+          </div>
+        </div>
+      </Show>
+    </SettingGroup>
+  );
+}

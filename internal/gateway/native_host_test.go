@@ -108,8 +108,8 @@ func TestNativeHostOfflineRoutesAndSkillTool(t *testing.T) {
 	if raw := checkGET("/api/hoxi/dataprofiles"); !strings.Contains(string(raw), `"profiles"`) {
 		t.Fatalf("expected default /api/hoxi/dataprofiles route, got: %s", string(raw))
 	}
-	// Remote callers must be rejected on /api/hoxi/dataprofiles and /ssh-hosts (desktop-only).
-	for _, dpPath := range []string{"/api/hoxi/dataprofiles", "/api/hoxi/dataprofiles/ssh-hosts"} {
+	// Remote callers must be rejected on /api/hoxi/dataprofiles, /ssh-hosts, and /mcp-auth/* (desktop-only).
+	for _, dpPath := range []string{"/api/hoxi/dataprofiles", "/api/hoxi/dataprofiles/ssh-hosts", "/api/hoxi/mcp-auth/status"} {
 		remReq := localRequest(http.MethodGet, dpPath, nil)
 		remReq.Host = "wails"
 		remReq = remReq.WithContext(context.WithValue(remReq.Context(), remoteSourceKey{}, remoteSourceTunnel))
