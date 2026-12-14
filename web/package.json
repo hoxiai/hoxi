@@ -12,6 +12,7 @@
     "test:convoy": "node scripts/run-convoy-tests.mjs",
     "test:share-image": "node scripts/run-browser-test.mjs src/__tests__/share-image.browser.tsx --production",
     "test:image-preview-theme": "node scripts/run-browser-test.mjs src/__tests__/image-preview-theme.browser.tsx --production",
+    "test:video-preview": "node scripts/run-browser-test.mjs src/__tests__/video-preview.browser.tsx --production",
     "test:commit-transition": "node scripts/run-browser-test.mjs src/__tests__/commit-transition.browser.tsx",
     "test:session-page": "node scripts/run-browser-test.mjs src/__tests__/session-page.browser.tsx",
     "test:activity-group": "node scripts/run-browser-test.mjs src/__tests__/activity-group.browser.tsx",

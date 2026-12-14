@@ -1,6 +1,6 @@
 // web/src/components/timeline/message-stream-parts.tsx
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import { AlertCircle, ExternalLink, Terminal } from "lucide-solid";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { Terminal } from "lucide-solid";
 import ThoughtBox from "./ThoughtBox";
 import ToolCard from "./ToolCard";
 import MarkdownView from "./MarkdownView";
@@ -26,19 +26,21 @@ import type { MessageInfo, MessagePart } from "../../services/sse-types";
 import {
   defaultWorkspaceDir,
   downloadAttachmentTarget,
-  isLoopbackMediaURL,
   openAttachmentContextMenu,
   openAttachmentInInspector,
   openImagePreview,
-  openStagedMediaExternally,
   parseCollabPrompt,
   parseHoxiContextPrompt,
-  resolveMediaPlaybackURL,
   savedFileToast,
   sessionDirectory,
   showAttachmentActionFeedback,
   workspace,
 } from "../../store/workspace";
+import {
+  isAudioFilePart,
+  isVideoFilePart,
+  MediaAttachmentPlayer,
+} from "./MediaAttachmentPlayer";
 import { CollabPromptCard } from "./CollabPromptCard";
 import { UserContextBlocks } from "./UserContextBlocks";
 import { FileIcon, Icon } from "../icons";
@@ -261,170 +263,7 @@ export function PartView(props: {
   );
 }
 
-export function isAudioFilePart(fp: { mime?: string; url?: string; filename?: string }): boolean {
-  const m = (fp.mime || "").toLowerCase();
-  return (
-    m.startsWith("audio/") ||
-    /^data:audio\//i.test(fp.url || "") ||
-    /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac)$/i.test(fp.filename || "")
-  );
-}
-
-export function isVideoFilePart(fp: { mime?: string; url?: string; filename?: string }): boolean {
-  const m = (fp.mime || "").toLowerCase();
-  return (
-    m.startsWith("video/") ||
-    /^data:video\//i.test(fp.url || "") ||
-    /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(fp.filename || "")
-  );
-}
-
-export function MediaAttachmentPlayer(props: {
-  part: Extract<MessagePart, { type: "file" }>;
-  compact?: boolean;
-}) {
-  const audio = createMemo(() => isAudioFilePart(props.part));
-  const video = createMemo(() => !audio() && isVideoFilePart(props.part));
-  const mediaSrc = createMemo(() => resolveMediaPlaybackURL(props.part.url));
-  const corsMode = createMemo(() => (isLoopbackMediaURL(mediaSrc()) ? "anonymous" : undefined));
-  const [videoError, setVideoError] = createSignal(false);
-
-  createEffect(() => {
-    void mediaSrc();
-    setVideoError(false);
-  });
-
-  return (
-    <Switch>
-      <Match when={audio()}>
-        <div
-          data-part-id={props.part.id}
-          onContextMenu={(e) =>
-            openAttachmentContextMenu(e, {
-              kind: "audio",
-              src: props.part.url,
-              filename: props.part.filename,
-              mime: props.part.mime,
-            })
-          }
-          class={`my-1 flex flex-col gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 ${
-            props.compact ? "w-[260px] max-w-full" : "w-[320px] max-w-full"
-          }`}
-        >
-          <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span class="truncate font-mono text-[var(--text-secondary)]">
-              {props.part.filename || "audio"}
-            </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void downloadAttachmentTarget({
-                  kind: "audio",
-                  src: props.part.url,
-                  downloadUrl: mediaSrc(),
-                  filename: props.part.filename || "audio",
-                  mime: props.part.mime,
-                }).then((ok) => {
-                  if (!ok && savedFileToast()?.result.status !== "error") {
-                    showAttachmentActionFeedback(t("timeline.downloadFailed"), "error");
-                  }
-                });
-              }}
-              class="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              title={t("timeline.downloadAudio")}
-            >
-              <Icon name="download" size="small" />
-            </button>
-          </div>
-          <audio
-            controls
-            preload="metadata"
-            crossOrigin={corsMode()}
-            src={mediaSrc()}
-            class="h-8 w-full"
-          />
-        </div>
-      </Match>
-      <Match when={video()}>
-        <div
-          data-part-id={props.part.id}
-          onContextMenu={(e) =>
-            openAttachmentContextMenu(e, {
-              kind: "video",
-              src: props.part.url,
-              filename: props.part.filename,
-              mime: props.part.mime,
-            })
-          }
-          class={`my-1 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] ${
-            props.compact ? "max-w-[280px]" : "max-w-[460px]"
-          }`}
-        >
-          <Show
-            when={!videoError()}
-            fallback={
-              <div class="flex flex-col items-center justify-center gap-2 bg-[var(--bg-inset)] px-3 py-4 text-center">
-                <AlertCircle size={16} class="text-amber-500" />
-                <span class="text-[11px] leading-snug text-[var(--text-secondary)]">
-                  {t("timeline.videoPlaybackFailed")}
-                </span>
-                <Show when={(props.part.url || "").startsWith("/api/hoxi/file/content?")}>
-                  <button
-                    type="button"
-                    onClick={() => openStagedMediaExternally(props.part.url, "open")}
-                    class="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-primary)] hover:opacity-90 cursor-pointer"
-                  >
-                    <ExternalLink size={11} />
-                    <span>{t("inspector.files.openInDefaultApp")}</span>
-                  </button>
-                </Show>
-              </div>
-            }
-          >
-            <video
-              controls
-              preload="metadata"
-              playsinline
-              crossOrigin={corsMode()}
-              src={mediaSrc()}
-              onError={() => setVideoError(true)}
-              class={`block w-full bg-black/85 object-contain ${
-                props.compact ? "max-h-48" : "max-h-[340px]"
-              }`}
-            />
-          </Show>
-          <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]">
-            <span class="truncate font-mono text-[var(--text-secondary)]">
-              {props.part.filename || "video"}
-            </span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void downloadAttachmentTarget({
-                  kind: "video",
-                  src: props.part.url,
-                  downloadUrl: mediaSrc(),
-                  filename: props.part.filename || "video",
-                  mime: props.part.mime,
-                }).then((ok) => {
-                  if (!ok && savedFileToast()?.result.status !== "error") {
-                    showAttachmentActionFeedback(t("timeline.downloadFailed"), "error");
-                  }
-                });
-              }}
-              class="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              title={t("timeline.downloadVideo")}
-            >
-              <Icon name="download" size="small" />
-            </button>
-          </div>
-        </div>
-      </Match>
-    </Switch>
-  );
-}
+export { isAudioFilePart, isVideoFilePart, MediaAttachmentPlayer };
 
 function AssistantFilePartView(props: { part: Extract<MessagePart, { type: "file" }> }) {
   const isImg = createMemo(() => {

@@ -44,10 +44,15 @@ function downloadLabelForKind(kind: AttachmentContextMenuState["target"]["kind"]
   }
 }
 
-function copyMetaLabel(kind: "link" | "path" | "filename"): string {
+function copyMetaLabel(
+  kind: "link" | "path" | "filename",
+  targetKind: AttachmentContextMenuState["target"]["kind"]
+): string {
   switch (kind) {
     case "link":
-      return t("timeline.copyImageLink");
+      return targetKind === "video"
+        ? t("timeline.copyVideoLink")
+        : t("timeline.copyImageLink");
     case "path":
       return t("timeline.copyFilePath");
     default:
@@ -55,10 +60,15 @@ function copyMetaLabel(kind: "link" | "path" | "filename"): string {
   }
 }
 
-function copiedMetaLabel(kind: "link" | "path" | "filename"): string {
+function copiedMetaLabel(
+  kind: "link" | "path" | "filename",
+  targetKind: AttachmentContextMenuState["target"]["kind"]
+): string {
   switch (kind) {
     case "link":
-      return t("timeline.copiedImageLink");
+      return targetKind === "video"
+        ? t("timeline.copiedVideoLink")
+        : t("timeline.copiedImageLink");
     case "path":
       return t("timeline.copiedFilePath");
     default:
@@ -189,11 +199,12 @@ function AttachmentContextMenuPopup(props: { menu: AttachmentContextMenuState })
   const handleCopyMeta = () => {
     const meta = actions().copyMeta;
     if (!meta) return;
+    const targetKind = props.menu.target.kind;
     const promise = copyAttachmentTextValue(meta.value);
     closeAttachmentContextMenu();
     void promise.then((ok) => {
       showAttachmentActionFeedback(
-        ok ? copiedMetaLabel(meta.kind) : t("timeline.copyTextFailed"),
+        ok ? copiedMetaLabel(meta.kind, targetKind) : t("timeline.copyTextFailed"),
         ok ? "ok" : "error"
       );
     });
@@ -297,7 +308,9 @@ function AttachmentContextMenuPopup(props: { menu: AttachmentContextMenuState })
             >
               <Link2 size={13} class="shrink-0 text-[var(--text-muted)]" />
             </Show>
-            <span class="truncate">{copyMetaLabel(meta().kind)}</span>
+            <span class="truncate">
+              {copyMetaLabel(meta().kind, props.menu.target.kind)}
+            </span>
           </button>
         )}
       </Show>

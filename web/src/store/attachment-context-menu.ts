@@ -291,7 +291,7 @@ export function resolveAttachmentMenuActions(
     downloadHref,
     canCopyImage: target.kind === "image" && Boolean(src),
     canDownload: Boolean(downloadHref),
-    canPreview: target.kind === "image" && Boolean(target.onPreview),
+    canPreview: (target.kind === "image" || target.kind === "video") && Boolean(target.onPreview),
     canOpenInInspector: !portalMode && hasInspectorTarget,
     openInInspectorLabel: target.originalLabel,
     canOpenExternal: !portalMode && Boolean(externalFilePath),
@@ -518,7 +518,15 @@ export function openAttachmentTargetInInspector(target: AttachmentMenuTarget): b
     openFileInInspector(local, null, null);
     return true;
   }
-  return openAttachmentInInspector(target.downloadUrl || target.src, target.filename);
+  const staged = parseStagedFileURL(target.src) || parseStagedFileURL(target.downloadUrl || "");
+  if (staged) {
+    openFileInInspector(staged.path, null, null);
+    return true;
+  }
+  return (
+    openAttachmentInInspector(target.src, target.filename) ||
+    (target.downloadUrl ? openAttachmentInInspector(target.downloadUrl, target.filename) : false)
+  );
 }
 
 export async function openAttachmentTargetExternally(

@@ -7,9 +7,11 @@ import {
   deriveAttachmentFilename,
   downloadAttachmentTarget,
   openAttachmentContextMenu,
+  openAttachmentTargetInInspector,
   resolveAttachmentMenuActions,
   showAttachmentActionFeedback,
 } from "../store/attachment-context-menu";
+import { setWorkspace, workspace } from "../store/workspace-state";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
 
 describe("attachment context menu state and resolution", () => {
@@ -126,16 +128,50 @@ describe("attachment context menu state and resolution", () => {
         kind: "video",
         src: "/api/hoxi/file/content?path=.hoxi%2Fattachments%2Fdemo.mp4&directory=%2Ftmp%2Frepo",
         filename: "demo.mp4",
+        onPreview: () => {},
       },
       { portalMode: false }
     );
     assertEqual(stagedVideo.canCopyImage, false);
     assertEqual(stagedVideo.canDownload, true);
+    assertEqual(stagedVideo.canPreview, true);
     assertEqual(stagedVideo.canOpenExternal, true);
     assertEqual(stagedVideo.externalFilePath, ".hoxi/attachments/demo.mp4");
     assertEqual(stagedVideo.externalFileDir, "/tmp/repo");
     assertEqual(stagedVideo.copyMeta?.kind, "path");
     assertEqual(stagedVideo.copyMeta?.value, ".hoxi/attachments/demo.mp4");
+
+    const previewedVideo = resolveAttachmentMenuActions(
+      {
+        kind: "video",
+        src: "https://example.com/media/demo.mp4",
+        filename: "demo.mp4",
+      },
+      { portalMode: false }
+    );
+    assertEqual(previewedVideo.canPreview, false);
+    assertEqual(previewedVideo.copyMeta?.kind, "link");
+    assertEqual(previewedVideo.copyMeta?.value, "https://example.com/media/demo.mp4");
+
+    const prevPath = workspace.inspectedFilePath;
+    const prevOpen = workspace.inspectorOpen;
+    const prevTab = workspace.inspectorTab;
+    try {
+      const openedStagedLoopback = openAttachmentTargetInInspector({
+        kind: "video",
+        src: "/api/hoxi/file/content?path=inputs%2Fdemo.mp4&directory=%2Ftmp%2Frepo&raw=1",
+        downloadUrl: "http://127.0.0.1:5420/api/hoxi/file/content?path=inputs%2Fdemo.mp4&directory=%2Ftmp%2Frepo&raw=1",
+        filename: "demo.mp4",
+      });
+      assertEqual(openedStagedLoopback, true);
+      assertEqual(workspace.inspectedFilePath, "inputs/demo.mp4");
+    } finally {
+      setWorkspace({
+        inspectedFilePath: prevPath,
+        inspectorOpen: prevOpen,
+        inspectorTab: prevTab,
+      });
+    }
 
     const pdfFile = resolveAttachmentMenuActions(
       {

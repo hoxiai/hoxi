@@ -9,6 +9,7 @@ import {
   openChangedFileInInspector,
   openFileInInspector,
   openImagePreview,
+  openVideoPreview,
   resolveSessionDelegatedAgent,
   resolveSubagentTitle,
   revertToHere,
@@ -541,18 +542,54 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </ActionIconButton>
             </Show>
 
-            <Show when={!expanded() && mediaAttachments().some((a) => a.mime.startsWith("image/"))}>
-              <ActionIconButton
-                variant="accent"
-                label={t("timeline.previewImageTooltip")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const first = mediaAttachments().find((a) => a.mime.startsWith("image/"));
-                  if (first) openImagePreview({ src: first.url, alt: first.filename || props.part.tool });
-                }}
-              >
-                <Icon name="photo" size="small" />
-              </ActionIconButton>
+            <Show
+              when={
+                !expanded() &&
+                mediaAttachments().some(
+                  (a) => a.mime.startsWith("image/") || a.mime.startsWith("video/")
+                )
+              }
+            >
+              {(() => {
+                const firstImage = () =>
+                  mediaAttachments().find((a) => a.mime.startsWith("image/"));
+                const firstVideo = () =>
+                  mediaAttachments().find((a) => a.mime.startsWith("video/"));
+                return (
+                  <ActionIconButton
+                    variant="accent"
+                    label={
+                      firstImage()
+                        ? t("timeline.previewImageTooltip")
+                        : t("timeline.previewVideoTooltip")
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const img = firstImage();
+                      if (img) {
+                        openImagePreview({
+                          src: img.url,
+                          alt: img.filename || props.part.tool,
+                          filename: img.filename,
+                        });
+                        return;
+                      }
+                      const vid = firstVideo();
+                      if (vid) {
+                        openVideoPreview({
+                          src: vid.url,
+                          alt: vid.filename || props.part.tool,
+                          filename: vid.filename,
+                          mime: vid.mime,
+                          autoplay: true,
+                        });
+                      }
+                    }}
+                  >
+                    <Icon name={firstImage() ? "photo" : "video"} size="small" />
+                  </ActionIconButton>
+                );
+              })()}
             </Show>
 
             <Show when={totalDiffStats()}>

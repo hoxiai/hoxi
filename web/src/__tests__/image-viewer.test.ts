@@ -3,6 +3,7 @@ import {
   imageViewer,
   imageViewerOpen,
   openImagePreview,
+  openVideoPreview,
 } from "../store/image-viewer";
 import {
   closeDocumentPreview,
@@ -45,6 +46,41 @@ describe("image preview overlay state", () => {
     assertEqual(opened, 1);
     assertEqual(imageViewer()?.originalLabel, "Open file in Inspector");
     closeImagePreview();
+  });
+
+  it("opens video previews with normalized playback options and closes cleanly", () => {
+    let closedAt = -1;
+    openVideoPreview({
+      src: "/api/hoxi/file/content?path=inputs%2Fdemo.mp4&raw=1",
+      alt: "demo.mp4",
+      filename: "demo.mp4",
+      mime: "video/mp4",
+      initialTime: 12.5,
+      autoplay: true,
+      onVideoClose: (time) => {
+        closedAt = time;
+      },
+    });
+    assertEqual(imageViewerOpen(), true);
+    assertEqual(imageViewer()?.kind, "video");
+    assertEqual(imageViewer()?.mime, "video/mp4");
+    assertEqual(imageViewer()?.initialTime, 12.5);
+    assertEqual(imageViewer()?.autoplay, true);
+    imageViewer()?.onVideoClose?.(18.2);
+    assertEqual(closedAt, 18.2);
+
+    openVideoPreview({
+      src: "/api/hoxi/attachments/att_1/content",
+      alt: "clip",
+      initialTime: -2,
+    });
+    assertEqual(imageViewer()?.kind, "video");
+    assertEqual(imageViewer()?.initialTime, undefined);
+
+    openImagePreview({ src: "data:image/png;base64,CCC", alt: "back-to-image" });
+    assertEqual(imageViewer()?.kind, "image");
+    closeImagePreview();
+    assertEqual(imageViewerOpen(), false);
   });
 });
 
