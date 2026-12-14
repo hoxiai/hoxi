@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,8 +17,10 @@ import (
 
 // fakeTurnEngine is a minimal OpenCode engine: POST /message streams one
 // assistant reply over /event, then returns (or blocks until released).
-func fakeTurnEngine(t *testing.T, reply string, hold <-chan struct{}, aborts *atomic.Int32) *httptest.Server {
+func fakeTurnEngine(t *testing.T, reply string, hold <-chan struct{}, aborts *atomic.Int32) (*httptest.Server, <-chan struct{}) {
 	t.Helper()
+	started := make(chan struct{})
+	ready := sync.OnceFunc(func() { close(started) })
 	events := make(chan SSEEvent, 16)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -40,6 +44,7 @@ func fakeTurnEngine(t *testing.T, reply string, hold <-chan struct{}, aborts *at
 			aborts.Add(1)
 			writeJSON(w, 200, true)
 		case r.URL.Path == "/session/ses_engine/message" && r.Method == http.MethodPost:
+			ready()
 			now := time.Now().UnixMilli()
 			msg := MessageInfo{ID: "msg_reply", SessionID: "ses_engine", Role: "assistant", Time: MessageTime{Created: now, Completed: now}, Finish: "stop"}
 			part := MessagePart{ID: "prt_reply", MessageID: msg.ID, SessionID: "ses_engine", Type: "text", Text: reply}
@@ -61,7 +66,16 @@ func fakeTurnEngine(t *testing.T, reply string, hold <-chan struct{}, aborts *at
 		}
 	}))
 	t.Cleanup(server.Close)
-	return server
+	return server, started
+}
+
+// On Windows the real Git and session-store work around the stub HTTP request
+// can take over ten seconds when native CI runs multiple packages at once.
+func runTestTurnTimeout() time.Duration {
+	if runtime.GOOS == "windows" {
+		return 30 * time.Second
+	}
+	return 10 * time.Second
 }
 
 func newRunTestService(t *testing.T, engineURL string) (*Service, string) {
@@ -118,13 +132,13 @@ func TestCloseAllWaitsForTurnTeardownAfterCancelingAllTurns(t *testing.T) {
 func TestRunPromptAndWaitReturnsAssistantText(t *testing.T) {
 	t.Parallel()
 	var aborts atomic.Int32
-	engine := fakeTurnEngine(t, "convoy task done", nil, &aborts)
+	engine, _ := fakeTurnEngine(t, "convoy task done", nil, &aborts)
 	svc, id := newRunTestService(t, engine.URL)
 	if _, ok := svc.Store().Get(id); !ok {
 		t.Fatal("conversation was not stored on the session plane")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), runTestTurnTimeout())
 	defer cancel()
 	text, err := svc.RunPromptAndWait(ctx, id, PromptRequest{Text: "do the task", Agent: "build"})
 	if err != nil {
@@ -146,24 +160,22 @@ func TestRunPromptAndWaitAbortsOnCancel(t *testing.T) {
 	var aborts atomic.Int32
 	hold := make(chan struct{})
 	defer close(hold)
-	engine := fakeTurnEngine(t, "partial", hold, &aborts)
+	engine, started := fakeTurnEngine(t, "partial", hold, &aborts)
 	svc, id := newRunTestService(t, engine.URL)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		_, err := svc.RunPromptAndWait(ctx, id, PromptRequest{Text: "long task"})
 		done <- err
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		svc.mu.Lock()
-		running := svc.procs[id] != nil
-		svc.mu.Unlock()
-		if running {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("turn ended before cancellation: %v", err)
+	case <-time.After(runTestTurnTimeout()):
+		t.Fatal("turn never reached the engine")
 	}
 	cancel()
 	select {
@@ -186,10 +198,10 @@ func TestStartPromptIfIdleDoesNotSteerBusySession(t *testing.T) {
 	t.Parallel()
 	var aborts atomic.Int32
 	hold := make(chan struct{})
-	engine := fakeTurnEngine(t, "first reply", hold, &aborts)
+	engine, started := fakeTurnEngine(t, "first reply", hold, &aborts)
 	svc, id := newRunTestService(t, engine.URL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), runTestTurnTimeout())
 	defer cancel()
 
 	// Start a blocking turn on the session.
@@ -198,12 +210,14 @@ func TestStartPromptIfIdleDoesNotSteerBusySession(t *testing.T) {
 		_, err := svc.RunPromptAndWait(ctx, id, PromptRequest{Text: "user active turn", Agent: "build"})
 		firstDone <- err
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if svc.IsSessionBusy(id) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-started:
+	case err := <-firstDone:
+		close(hold)
+		t.Fatalf("first turn ended before release: %v", err)
+	case <-ctx.Done():
+		close(hold)
+		t.Fatal("first turn never reached the engine")
 	}
 	if !svc.IsSessionBusy(id) {
 		close(hold)
@@ -245,7 +259,9 @@ func TestStartPromptIfIdleDoesNotSteerBusySession(t *testing.T) {
 		t.Fatalf("WaitSessionIdle after release: %v", err)
 	}
 
-	// Now StartPromptIfIdle must succeed.
+	// Now StartPromptIfIdle must succeed with an independent turn budget.
+	ctx, cancel = context.WithTimeout(t.Context(), runTestTurnTimeout())
+	defer cancel()
 	dispatched, err = svc.StartPromptIfIdle(ctx, id, PromptRequest{Text: "convoy wrap-up", Agent: "build"})
 	if err != nil || !dispatched {
 		t.Fatalf("StartPromptIfIdle after idle: dispatched=%v err=%v", dispatched, err)
