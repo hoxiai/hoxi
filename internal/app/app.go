@@ -27,6 +27,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/notify"
 	"github.com/hoxiai/hoxi/internal/opencode"
 	"github.com/hoxiai/hoxi/internal/osopen"
+	"github.com/hoxiai/hoxi/internal/overlay"
 	"github.com/hoxiai/hoxi/internal/reclaim"
 	"github.com/hoxiai/hoxi/internal/statusbar"
 	"github.com/hoxiai/hoxi/internal/telemetry"
@@ -101,6 +102,7 @@ type DesktopApp struct {
 	browserEnv      []string
 	ledger          *reclaim.Ledger
 	windowTracker   *windowGeometryTracker
+	overlayMgr      *overlay.Manager
 }
 
 func Run(distFS fs.FS) {
@@ -420,6 +422,7 @@ func Run(distFS fs.FS) {
 	app.configureFileAccess(gw)
 	app.configureUnconfinedCommand(gw)
 	app.configureDesktopCompanion(gw)
+	app.configureDesktopOverlay(gw)
 	gw.SetAppConnectRedirect(func(ctx context.Context, target string) error {
 		if err := appbridge.ValidateRedirectURI(target); err != nil {
 			return err
@@ -664,6 +667,7 @@ func (a *DesktopApp) shutdown(_ context.Context) {
 		a.windowTracker.Close()
 	}
 	a.stopDesktopCompanion()
+	a.stopDesktopOverlay()
 	statusbar.SetActionHandler(nil)
 	statusbar.Stop()
 	if a.gateway != nil {

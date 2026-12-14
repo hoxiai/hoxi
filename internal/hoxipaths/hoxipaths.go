@@ -84,6 +84,7 @@ var protectedStateFiles = []string{
 	"browser-settings.json",
 	"computer-background-only",
 	"window-state.json",
+	"overlay-state.json",
 	"work-apps.json",
 	"dataprofiles.json",
 	"dataprofiles.json.lock",
@@ -367,6 +368,12 @@ func BrowserSettingsPath() string {
 // desktop window geometry across launches. Written 0600.
 func WindowStatePath() string {
 	return Join("window-state.json")
+}
+
+// OverlayStatePath returns ~/.hoxi/overlay-state.json, storing user-adjusted
+// desktop floating overlay bounds across launches. Written 0600.
+func OverlayStatePath() string {
+	return Join("overlay-state.json")
 }
 
 // CloudflaredConfigPath returns ~/.hoxi/cloudflared.json, the Cloudflare Tunnel

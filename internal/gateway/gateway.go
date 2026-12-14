@@ -634,6 +634,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	})
 	g.registerDesktopNotifyRoute(g.mux)
 	g.registerDesktopCompanionRoutes(g.mux)
+	g.registerDesktopOverlayRoutes(g.mux)
 	g.registerDesktopWindowRoutes(g.mux)
 
 	g.mux.HandleFunc("/api/hoxi/system-info", g.handleSystemRuntimeInfo)

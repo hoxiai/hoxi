@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/overlay"
 )
 
 // OpenDirectoryOptions carries optional UI hints for the native desktop directory picker.
@@ -57,6 +58,9 @@ type desktopBridgeState struct {
 
 	windowMu             sync.RWMutex
 	onDesktopWindowClose func()
+
+	overlayMu  sync.RWMutex
+	overlayMgr *overlay.Manager
 }
 
 const (
