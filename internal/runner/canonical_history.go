@@ -28,9 +28,6 @@ const (
 // external processes, or remote state so recovery logic never blindly replays
 // an uncertain execution.
 func isMutatingRunnerTool(toolName string, input map[string]interface{}) bool {
-	if strings.EqualFold(strings.TrimSpace(toolName), "hoxi_data") {
-		return isMutatingDataProfileCall(input)
-	}
 	return canonicalIsMutatingTool(toolName, input)
 }
 

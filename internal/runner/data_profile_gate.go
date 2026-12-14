@@ -1,10 +1,9 @@
 package runner
 
 import (
-	"encoding/json"
 	"strings"
 
-	"github.com/hoxiai/hoxi/internal/dataprofiles"
+	datapolicy "github.com/hoxiai/hoxi/internal/dataprofiles/policy"
 )
 
 // DataProfileSafetyChecker optionally verifies whether a named profile is marked
@@ -73,19 +72,11 @@ func (s *Service) isProductionSSHProfile(profileID string) bool {
 		return false
 	}
 	tier, exists := checker(strings.TrimSpace(profileID))
-	return exists && strings.EqualFold(strings.TrimSpace(tier), dataprofiles.TierProduction)
-}
-
-func isReadOnlyDataSQLQuery(query string) (bool, string) {
-	return dataprofiles.IsReadOnlySQL(query)
-}
-
-func isReadOnlyDataSSHCommand(command string) (bool, string) {
-	return dataprofiles.IsReadOnlySSHCommand(command)
+	return exists && strings.EqualFold(strings.TrimSpace(tier), datapolicy.TierProduction)
 }
 
 func (s *Service) isSafeReadOnlySSHProfileCall(profileID, command string) bool {
-	if ok, _ := dataprofiles.IsReadOnlySSHCommand(command); !ok {
+	if ok, _ := datapolicy.IsReadOnlySSHCommand(command); !ok {
 		return false
 	}
 	if s == nil {
@@ -101,11 +92,11 @@ func (s *Service) isSafeReadOnlySSHProfileCall(profileID, command string) bool {
 		return false
 	}
 	kind, ro, exists := checker(strings.TrimSpace(profileID))
-	return exists && ro && kind == dataprofiles.KindSSH
+	return exists && ro && kind == datapolicy.KindSSH
 }
 
 func (s *Service) isSafeReadOnlySSHFileCall(profileID, remotePath string) bool {
-	if ok, _ := dataprofiles.IsSafeSSHReadPath(remotePath); !ok {
+	if ok, _ := datapolicy.IsSafeSSHReadPath(remotePath); !ok {
 		return false
 	}
 	if s == nil {
@@ -118,31 +109,7 @@ func (s *Service) isSafeReadOnlySSHFileCall(profileID, remotePath string) bool {
 		return false
 	}
 	kind, ro, exists := checker(strings.TrimSpace(profileID))
-	return exists && ro && kind == dataprofiles.KindSSH
-}
-
-func isMutatingDataProfileCall(input map[string]interface{}) bool {
-	act := strings.ToLower(strings.TrimSpace(firstString(input["action"])))
-	switch act {
-	case "list", "test", "ssh_list_forwards":
-		return false
-	case "http_request":
-		m := strings.ToUpper(strings.TrimSpace(firstString(input["method"])))
-		return m != "" && m != "GET" && m != "HEAD"
-	case "sql_query":
-		ro, _ := dataprofiles.IsReadOnlySQL(firstString(input["query"]))
-		return !ro
-	case "ssh_exec":
-		ro, _ := dataprofiles.IsReadOnlySSHCommand(firstString(input["command"]))
-		return !ro
-	case "ssh_read_file":
-		ro, _ := dataprofiles.IsSafeSSHReadPath(firstString(input["path"]))
-		return !ro
-	default:
-		b, _ := json.Marshal(input)
-		_ = b
-		return true
-	}
+	return exists && ro && kind == datapolicy.KindSSH
 }
 
 func (s *Service) isProductionSSHDataCall(tool string, args map[string]interface{}) bool {
@@ -162,12 +129,11 @@ func (s *Service) evaluateDataOrRemoteToolCall(lowerTool string, args map[string
 		if lowerTool == "hoxi_data" && (mode == ApprovalModeAuto || mode == ApprovalModeTrusted) {
 			switch act {
 			case "http_request":
-				m := strings.ToUpper(strings.TrimSpace(foldedStringArg(args, "method")))
-				if m == "" || m == "GET" || m == "HEAD" {
+				if datapolicy.IsReadOnlyHTTPMethod(foldedStringArg(args, "method"), false) {
 					return true, false
 				}
 			case "sql_query":
-				if ro, _ := isReadOnlyDataSQLQuery(foldedStringArg(args, "query")); ro {
+				if ro, _ := datapolicy.IsReadOnlySQL(foldedStringArg(args, "query")); ro {
 					return true, false
 				}
 			case "ssh_exec":

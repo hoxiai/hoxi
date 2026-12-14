@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hoxiai/hoxi/internal/dataprofiles"
+	datapolicy "github.com/hoxiai/hoxi/internal/dataprofiles/policy"
 )
 
 func TestProductionSSHProfileRefusesSessionGrantsAndSilentRead(t *testing.T) {
@@ -12,7 +12,7 @@ func TestProductionSSHProfileRefusesSessionGrantsAndSilentRead(t *testing.T) {
 	svc.SetDataProfileSafetyChecker(func(profileID string) (string, bool, bool) {
 		switch profileID {
 		case "std-ssh", "prod-ssh":
-			return dataprofiles.KindSSH, true, true
+			return datapolicy.KindSSH, true, true
 		default:
 			return "", false, false
 		}
@@ -20,9 +20,9 @@ func TestProductionSSHProfileRefusesSessionGrantsAndSilentRead(t *testing.T) {
 	svc.SetDataProfileTierChecker(func(profileID string) (string, bool) {
 		switch profileID {
 		case "std-ssh":
-			return dataprofiles.TierStandard, true
+			return datapolicy.TierStandard, true
 		case "prod-ssh":
-			return dataprofiles.TierProduction, true
+			return datapolicy.TierProduction, true
 		default:
 			return "", false
 		}
@@ -102,9 +102,9 @@ func TestProductionSSHRefusesExactAlwaysAndSilentTest(t *testing.T) {
 	svc := NewService(t.TempDir(), nil, nil, "")
 	svc.SetDataProfileTierChecker(func(profileID string) (string, bool) {
 		if profileID == "prod-ssh" {
-			return dataprofiles.TierProduction, true
+			return datapolicy.TierProduction, true
 		}
-		return dataprofiles.TierStandard, true
+		return datapolicy.TierStandard, true
 	})
 
 	// Production SSH test action must NOT auto-allow silently.

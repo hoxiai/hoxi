@@ -197,7 +197,7 @@ const GO_BASE_PACKAGES = new Set([
   "buildinfo",
   "canonical",
   "claudeconfig",
-  "dataprofiles",
+  "dataprofiles/policy",
   "diagnostics",
   "hoxipaths",
   "hoxiconfig",

@@ -8,19 +8,17 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/llm"
-	"github.com/hoxiai/hoxi/internal/subproc"
+	"github.com/hoxiai/hoxi/internal/osopen"
 )
 
 const (
@@ -186,7 +184,7 @@ func (g *Service) handleProviderMCPOAuthStart(w http.ResponseWriter, r *http.Req
 	browserFn := g.openBrowserFunc
 	g.mcpOAuthMu.Unlock()
 
-	if browserFn == nil && !testing.Testing() {
+	if browserFn == nil && flag.Lookup("test.v") == nil {
 		browserFn = openProviderBrowser
 	}
 	if browserFn != nil {
@@ -548,19 +546,13 @@ func toFloat64(values ...any) float64 {
 }
 
 func openProviderBrowser(targetURL string) {
-	if testing.Testing() {
+	if flag.Lookup("test.v") != nil {
 		return
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = subproc.Command("open", targetURL)
-	case "windows":
-		cmd = subproc.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
-	default:
-		cmd = subproc.Command("xdg-open", targetURL)
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		return
 	}
-	if err := cmd.Start(); err == nil {
-		go func() { _ = cmd.Wait() }()
-	}
+	openCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = osopen.Open(openCtx, targetURL, false)
 }

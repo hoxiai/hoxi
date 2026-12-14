@@ -68,7 +68,7 @@ var goBasePackages = map[string]bool{
 	"buildinfo":           true,
 	"canonical":           true,
 	"claudeconfig":        true,
-	"dataprofiles":        true,
+	"dataprofiles/policy": true,
 	"diagnostics":         true,
 	"hoxiconfig":          true,
 	"hoxipaths":           true,

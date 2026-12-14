@@ -21,18 +21,19 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/hoxiai/hoxi/internal/dataprofiles/policy"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
 const (
-	KindHTTPAPI  = "http_api"
-	KindSQLite   = "sqlite"
-	KindPostgres = "postgres"
-	KindMySQL    = "mysql"
-	KindSSH      = "ssh"
+	KindHTTPAPI  = policy.KindHTTPAPI
+	KindSQLite   = policy.KindSQLite
+	KindPostgres = policy.KindPostgres
+	KindMySQL    = policy.KindMySQL
+	KindSSH      = policy.KindSSH
 
-	TierStandard   = "standard"
-	TierProduction = "production"
+	TierStandard   = policy.TierStandard
+	TierProduction = policy.TierProduction
 
 	maxHTTPResponseLen = 64 * 1024
 	defaultHTTPTimeout = 20 * time.Second
@@ -556,26 +557,32 @@ func (s *Service) IsSafeReadCall(raw json.RawMessage) bool {
 		return false
 	}
 	act := strings.ToLower(strings.TrimSpace(req.Action))
-	if act == "list" || act == "test" || act == "ssh_list_forwards" {
+	if act == "list" || act == "ssh_list_forwards" {
 		return true
 	}
 	pub, ok := s.GetPublic(req.Profile)
 	if !ok {
 		return false
 	}
+	if act == "test" {
+		return !(pub.Kind == KindSSH && pub.Tier == TierProduction)
+	}
+	if policy.IsMutatingAction(policy.ActionInput{
+		Action:  act,
+		Method:  req.Method,
+		Query:   req.Query,
+		Command: req.Command,
+		Path:    req.Path,
+	}) {
+		return false
+	}
 	switch act {
 	case "http_request":
-		m := strings.ToUpper(strings.TrimSpace(req.Method))
-		return (m == "" || m == http.MethodGet || m == http.MethodHead) && pub.Kind == KindHTTPAPI
+		return pub.Kind == KindHTTPAPI
 	case "sql_query":
-		ro, _ := IsReadOnlySQL(req.Query)
-		return ro && (pub.Kind == KindSQLite || pub.Kind == KindPostgres || pub.Kind == KindMySQL)
-	case "ssh_exec":
-		ro, _ := IsReadOnlySSHCommand(req.Command)
-		return ro && pub.ReadOnly && pub.Tier != TierProduction && pub.Kind == KindSSH
-	case "ssh_read_file":
-		ro, _ := IsSafeSSHReadPath(req.Path)
-		return ro && pub.ReadOnly && pub.Tier != TierProduction && pub.Kind == KindSSH
+		return pub.Kind == KindSQLite || pub.Kind == KindPostgres || pub.Kind == KindMySQL
+	case "ssh_exec", "ssh_read_file":
+		return pub.ReadOnly && pub.Tier != TierProduction && pub.Kind == KindSSH
 	default:
 		return false
 	}

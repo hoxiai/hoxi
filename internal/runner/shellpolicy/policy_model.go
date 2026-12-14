@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoxiai/hoxi/internal/dataprofiles"
 	"github.com/hoxiai/hoxi/internal/runner/sessionstore"
 )
 
@@ -265,18 +264,6 @@ func firstString(vals ...interface{}) string {
 		}
 	}
 	return ""
-}
-
-func isReadOnlyDataSQLQuery(query string) (bool, string) {
-	return dataprofiles.IsReadOnlySQL(query)
-}
-
-func isReadOnlyDataSSHCommand(command string) (bool, string) {
-	return dataprofiles.IsReadOnlySSHCommand(command)
-}
-
-func isSafeDataSSHReadPath(path string) (bool, string) {
-	return dataprofiles.IsSafeSSHReadPath(path)
 }
 
 var (

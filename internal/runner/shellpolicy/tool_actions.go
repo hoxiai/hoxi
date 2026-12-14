@@ -1,6 +1,10 @@
 package shellpolicy
 
-import "strings"
+import (
+	"strings"
+
+	datapolicy "github.com/hoxiai/hoxi/internal/dataprofiles/policy"
+)
 
 // foldedArgsString returns the single case-insensitively matched value for key
 // in args, reporting conflict=true whenever multiple keys match case-insensitively
@@ -82,38 +86,35 @@ func isMutatingHoxiData(item map[string]interface{}) bool {
 		return true
 	}
 	act := strings.ToLower(strings.TrimSpace(firstString(meta["action"], argAct)))
+	in := datapolicy.ActionInput{
+		Action:       act,
+		AllowOptions: true,
+	}
 	switch act {
-	case "list", "test", "ssh_list_forwards":
-		return false
 	case "http_request":
 		argMethod, methodConflict := foldedArgsString(args, "method")
 		if methodConflict {
 			return true
 		}
-		method := strings.ToUpper(strings.TrimSpace(firstString(meta["method"], argMethod)))
-		return method != "" && method != "GET" && method != "HEAD" && method != "OPTIONS"
+		in.Method = firstString(meta["method"], argMethod)
 	case "sql_query":
 		argQuery, queryConflict := foldedArgsString(args, "query")
 		if queryConflict {
 			return true
 		}
-		ro, _ := isReadOnlyDataSQLQuery(firstString(meta["query"], argQuery))
-		return !ro
+		in.Query = firstString(meta["query"], argQuery)
 	case "ssh_exec":
 		argCmd, cmdConflict := foldedArgsString(args, "command")
 		if cmdConflict {
 			return true
 		}
-		ro, _ := isReadOnlyDataSSHCommand(firstString(meta["command"], argCmd))
-		return !ro
+		in.Command = firstString(meta["command"], argCmd)
 	case "ssh_read_file":
 		argPath, pathConflict := foldedArgsString(args, "path")
 		if pathConflict {
 			return true
 		}
-		ro, _ := isSafeDataSSHReadPath(firstString(meta["path"], argPath))
-		return !ro
-	default:
-		return true
+		in.Path = firstString(meta["path"], argPath)
 	}
+	return datapolicy.IsMutatingAction(in)
 }

@@ -73,6 +73,12 @@ func TestSSHProfileTierValidationAndSafeReadCall(t *testing.T) {
 	if svc.IsSafeReadCall(mustRaw(InvokeRequest{Action: "ssh_read_file", Profile: "prod-ssh", Path: "/var/log/app.log"})) {
 		t.Fatal("expected production SSH profile to refuse silent read-only ssh_read_file")
 	}
+	if svc.IsSafeReadCall(mustRaw(InvokeRequest{Action: "test", Profile: "prod-ssh"})) {
+		t.Fatal("expected production SSH profile to refuse silent test action")
+	}
+	if !svc.IsSafeReadCall(mustRaw(InvokeRequest{Action: "test", Profile: "std-ssh"})) {
+		t.Fatal("expected standard SSH profile test action to be treated as safe read")
+	}
 	// Port forwarding is never treated as a silent read call.
 	if svc.IsSafeReadCall(mustRaw(InvokeRequest{Action: "ssh_forward_port", Profile: "std-ssh", RemotePort: 3000})) {
 		t.Fatal("expected ssh_forward_port to require explicit approval")

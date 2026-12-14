@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hoxiai/hoxi/internal/dataprofiles"
+	datapolicy "github.com/hoxiai/hoxi/internal/dataprofiles/policy"
 )
 
 const (
@@ -168,22 +168,13 @@ func IsMutatingToolCall(toolName string, input map[string]any) bool {
 			return true
 		}
 	case "hoxi_data":
-		act := strings.ToLower(firstMapString(input["action"]))
-		switch act {
-		case "list", "test":
-			return false
-		case "http_request":
-			m := strings.ToUpper(firstMapString(input["method"]))
-			return m != "" && m != "GET" && m != "HEAD"
-		case "sql_query":
-			ro, _ := dataprofiles.IsReadOnlySQL(firstMapString(input["query"]))
-			return !ro
-		case "ssh_exec":
-			ro, _ := dataprofiles.IsReadOnlySSHCommand(firstMapString(input["command"]))
-			return !ro
-		default:
-			return true
-		}
+		return datapolicy.IsMutatingAction(datapolicy.ActionInput{
+			Action:  firstMapString(input["action"]),
+			Method:  firstMapString(input["method"]),
+			Query:   firstMapString(input["query"]),
+			Command: firstMapString(input["command"]),
+			Path:    firstMapString(input["path"]),
+		})
 	case "write", "edit", "multiedit", "apply_patch", "shell", "create_file",
 		"mcp_call_tool", "hoxi_image", "hoxi_video", "hoxi_speech":
 		return true

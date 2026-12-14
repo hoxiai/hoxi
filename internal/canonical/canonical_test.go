@@ -50,6 +50,18 @@ func TestAppendMessageAndMutatingClassification(t *testing.T) {
 	if !IsMutatingToolCall("hoxi_data", map[string]any{"action": "ssh_exec", "command": "systemctl restart nginx"}) {
 		t.Fatalf("expected service restart via hoxi_data ssh_exec to be mutating")
 	}
+	if IsMutatingToolCall("hoxi_data", map[string]any{"action": "ssh_read_file", "path": "/var/log/nginx/error.log"}) {
+		t.Fatalf("expected safe ssh_read_file via hoxi_data to be non-mutating")
+	}
+	if !IsMutatingToolCall("hoxi_data", map[string]any{"action": "ssh_read_file", "path": "/etc/shadow"}) {
+		t.Fatalf("expected sensitive ssh_read_file via hoxi_data to be mutating")
+	}
+	if IsMutatingToolCall("hoxi_data", map[string]any{"action": "ssh_list_forwards"}) {
+		t.Fatalf("expected ssh_list_forwards via hoxi_data to be non-mutating")
+	}
+	if !IsMutatingToolCall("hoxi_data", map[string]any{"action": "ssh_forward_port", "remotePort": 3000}) {
+		t.Fatalf("expected ssh_forward_port via hoxi_data to be mutating")
+	}
 	if !IsMutatingToolCall("edit", map[string]any{"filePath": "main.go"}) {
 		t.Fatalf("expected edit to be mutating")
 	}

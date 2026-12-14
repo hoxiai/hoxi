@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -428,14 +429,19 @@ func (s *Service) StartOAuth(ctx context.Context, req StartOAuthRequest) (*Start
 	browserFn := s.openBrowser
 	s.mu.Unlock()
 
-	if browserFn == nil {
+	if browserFn == nil && flag.Lookup("test.v") == nil {
 		browserFn = func(target string) {
+			if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+				return
+			}
 			openCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = osopen.Open(openCtx, target, false)
 		}
 	}
-	go browserFn(authURL)
+	if browserFn != nil {
+		go browserFn(authURL)
+	}
 
 	return &StartOAuthResponse{
 		State:      state,

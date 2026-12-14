@@ -17,40 +17,6 @@ const (
 	binaryProbeBytesLen = 8 * 1024
 )
 
-// IsSafeSSHReadPath validates that remotePath is a clean absolute POSIX path
-// without control characters, path traversal segments, or sensitive credential
-// locations.
-func IsSafeSSHReadPath(remotePath string) (bool, string) {
-	p := strings.TrimSpace(remotePath)
-	if p == "" {
-		return false, "remote path is required"
-	}
-	if !strings.HasPrefix(p, "/") {
-		return false, "remote path must be an absolute path starting with '/'"
-	}
-	if len(p) > 512 {
-		return false, "remote path exceeds 512 characters"
-	}
-	for _, r := range p {
-		if r == 0 || r < 0x20 || r == 0x7f {
-			return false, "remote path contains invalid control characters"
-		}
-		switch r {
-		case ';', '`', '$', '|', '&', '<', '>':
-			return false, "remote path contains disallowed shell metacharacters"
-		}
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." {
-			return false, "remote path must not contain '..' traversal segments"
-		}
-	}
-	if isSensitiveSSHPath(p) {
-		return false, fmt.Sprintf("reading sensitive path %q is blocked on SSH profiles", p)
-	}
-	return true, ""
-}
-
 func posixSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
