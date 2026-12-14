@@ -56,6 +56,8 @@ func runnerExactGrantError(item map[string]interface{}) string {
 		return "patch approval is one-time; select a file or workspace folder grant only if offered"
 	case firstString(meta["externalEditScope"]) != "":
 		return "external file edit cannot use an exact-call always grant; allow once or grant the workspace folder if offered"
+	case func() bool { b, _ := meta["productionSSH"].(bool); return b }():
+		return "production SSH calls require one-time approval; session-wide grants are disabled"
 	}
 	return ""
 }

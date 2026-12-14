@@ -8,7 +8,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
@@ -16,14 +18,15 @@ import (
 )
 
 const (
-	winWMDestroy     = 0x0002
-	winWMMove        = 0x0003
-	winWMSize        = 0x0005
-	winWMClose       = 0x0010
-	winWMNCCalcSize  = 0x0083
-	winWMNCHitTest   = 0x0084
-	winWMNCLBtnDown  = 0x00A1
-	winWMAppDispatch = 0x8000 + 41
+	winWMDestroy      = 0x0002
+	winWMMove         = 0x0003
+	winWMSize         = 0x0005
+	winWMClose        = 0x0010
+	winWMNCCalcSize   = 0x0083
+	winWMNCHitTest    = 0x0084
+	winWMNCLBtnDown   = 0x00A1
+	winWMAppDispatch  = 0x8000 + 41
+	winWMAppStartDrag = 0x8000 + 42
 
 	winHTClient      = 1
 	winHTCaption     = 2
@@ -37,6 +40,7 @@ const (
 	winHTBottomRight = 17
 
 	winWSPopup      = 0x80000000
+	winWSVisible    = 0x10000000
 	winWSThickFrame = 0x00040000
 	winWSClipChild  = 0x02000000
 
@@ -59,6 +63,7 @@ const (
 	winSPIWorkArea  = 0x0030
 	winSWPNoSize    = 0x0001
 	winSWPNoMove    = 0x0002
+	winSWPNoZOrder  = 0x0004
 	winSWPNoAct     = 0x0010
 	winSWPFrameChg  = 0x0020
 	winHwndTopmost  = ^uintptr(0)
@@ -130,20 +135,23 @@ type winOverlayInstance struct {
 	maxW, maxH int
 	resizable  bool
 	locked     bool
+	visible    bool
 	applying   bool
 	closing    bool
 }
 
 type windowsDriver struct {
-	mu      sync.RWMutex
-	cb      driverCallbacks
-	startMu sync.Mutex
-	started bool
-	msgHwnd uintptr
-	queueMu sync.Mutex
-	queue   []func()
-	byKey   map[string]*winOverlayInstance
-	byHwnd  map[uintptr]*winOverlayInstance
+	mu       sync.RWMutex
+	cb       driverCallbacks
+	cbCh     chan func()
+	startMu  sync.Mutex
+	started  bool
+	msgHwnd  atomic.Uintptr
+	queueMu  sync.Mutex
+	queue    []func()
+	draining bool
+	byKey    map[string]*winOverlayInstance
+	byHwnd   map[uintptr]*winOverlayInstance
 }
 
 var (
@@ -154,13 +162,30 @@ var (
 
 func newPlatformDriver() platformDriver {
 	d := &windowsDriver{
+		cbCh:   make(chan func(), 256),
 		byKey:  make(map[string]*winOverlayInstance),
 		byHwnd: make(map[uintptr]*winOverlayInstance),
 	}
+	go func(ch <-chan func()) {
+		for fn := range ch {
+			fn()
+		}
+	}(d.cbCh)
 	activeWinDriverMu.Lock()
 	activeWinDriver = d
 	activeWinDriverMu.Unlock()
 	return d
+}
+
+func (d *windowsDriver) enqueueCallback(fn func()) {
+	if d == nil || fn == nil {
+		return
+	}
+	select {
+	case d.cbCh <- fn:
+	default:
+		go fn()
+	}
 }
 
 func (d *windowsDriver) Capabilities() Capabilities {
@@ -194,13 +219,14 @@ func (d *windowsDriver) ensurePump() bool {
 	d.startMu.Lock()
 	defer d.startMu.Unlock()
 	if d.started {
-		return d.msgHwnd != 0
+		return d.msgHwnd.Load() != 0
 	}
 	d.started = true
 	ready := make(chan uintptr, 1)
 	go d.runMessageLoop(ready)
-	d.msgHwnd = <-ready
-	return d.msgHwnd != 0
+	hwnd := <-ready
+	d.msgHwnd.Store(hwnd)
+	return hwnd != 0
 }
 
 func (d *windowsDriver) runMessageLoop(ready chan<- uintptr) {
@@ -227,6 +253,7 @@ func (d *windowsDriver) runMessageLoop(ready chan<- uintptr) {
 		0, 0, 0, 0,
 		0, 0, hInst, 0,
 	)
+	d.msgHwnd.Store(hwnd)
 	ready <- hwnd
 	if hwnd == 0 {
 		return
@@ -250,10 +277,24 @@ func (d *windowsDriver) runOnUI(fn func()) {
 	d.queueMu.Lock()
 	d.queue = append(d.queue, fn)
 	d.queueMu.Unlock()
-	_, _, _ = ovPostMessageW.Call(d.msgHwnd, winWMAppDispatch, 0, 0)
+	_, _, _ = ovPostMessageW.Call(d.msgHwnd.Load(), winWMAppDispatch, 0, 0)
 }
 
 func (d *windowsDriver) drainQueue() {
+	// Prevent re-entrant draining while WebView2's chromium.Embed pumps nested messages.
+	if d.draining {
+		return
+	}
+	d.draining = true
+	defer func() {
+		d.draining = false
+		d.queueMu.Lock()
+		pending := len(d.queue) > 0
+		d.queueMu.Unlock()
+		if pending {
+			_, _, _ = ovPostMessageW.Call(d.msgHwnd.Load(), winWMAppDispatch, 0, 0)
+		}
+	}()
 	for {
 		d.queueMu.Lock()
 		if len(d.queue) == 0 {
@@ -298,13 +339,20 @@ func (d *windowsDriver) Update(params driverOpenParams, reloadHTML bool) error {
 }
 
 func (d *windowsDriver) Close(key string) error {
+	if !d.ensurePump() {
+		return nil
+	}
+	done := make(chan struct{}, 1)
 	d.runOnUI(func() {
-		inst := d.byKey[key]
-		if inst == nil {
-			return
+		if inst := d.byKey[key]; inst != nil {
+			d.teardownOnUI(inst)
 		}
-		d.teardownOnUI(inst)
+		done <- struct{}{}
 	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
 	return nil
 }
 
@@ -379,8 +427,8 @@ func (d *windowsDriver) openOrUpdateOnUI(params driverOpenParams) error {
 			trimmed := strings.TrimSpace(msg)
 			if trimmed == `{"__hoxiNativeDrag":true}` {
 				if cur := d.byKey[keyCopy]; cur != nil && !cur.closing && !cur.locked {
-					ovReleaseCapture.Call()
-					ovSendMessageW.Call(cur.hwnd, winWMNCLBtnDown, winHTCaption, 0)
+					// Defer modal drag loop outside WebView2's COM callback to avoid re-entrancy.
+					_, _, _ = ovPostMessageW.Call(cur.hwnd, winWMAppStartDrag, 0, 0)
 				}
 				return
 			}
@@ -388,7 +436,7 @@ func (d *windowsDriver) openOrUpdateOnUI(params driverOpenParams) error {
 			fn := d.cb.onMessage
 			d.mu.RUnlock()
 			if fn != nil {
-				go fn(keyCopy, trimmed)
+				d.enqueueCallback(func() { fn(keyCopy, trimmed) })
 			}
 		}
 		if !chromium.Embed(hwnd) {
@@ -399,6 +447,10 @@ func (d *windowsDriver) openOrUpdateOnUI(params driverOpenParams) error {
 			return ErrUnsupportedPlatform
 		}
 		chromium.SetBackgroundColour(0, 0, 0, 0)
+		_ = chromium.AllowExternalDrag(false)
+		_ = chromium.PutIsSwipeNavigationEnabled(false)
+		// Block popup windows and external top-level link navigation inside the overlay WebView2.
+		chromium.Init(`(function(){try{window.open=function(){return null};document.addEventListener("click",function(e){var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(a){var h=(a.getAttribute("href")||"").trim();if(h&&!h.startsWith("#")&&!h.startsWith("about:blank")){e.preventDefault();e.stopPropagation();}}},true);}catch(_){}})();`)
 		inst = &winOverlayInstance{
 			key:      params.Key,
 			hwnd:     hwnd,
@@ -424,6 +476,9 @@ func (d *windowsDriver) applyParamsOnUI(inst *winOverlayInstance, params driverO
 	style := uintptr(winWSPopup | winWSClipChild)
 	if params.Resizable {
 		style |= winWSThickFrame
+	}
+	if inst.visible && params.Visible {
+		style |= winWSVisible
 	}
 	ovSetWindowLongPtrW.Call(inst.hwnd, winGWLStyle, style)
 
@@ -474,15 +529,20 @@ func (d *windowsDriver) applyParamsOnUI(inst *winOverlayInstance, params driverO
 		}
 	}
 	if params.Visible {
+		wasVisible := inst.visible
+		inst.visible = true
 		if inst.chromium != nil {
 			_ = inst.chromium.Show()
 		}
-		if params.Focusable {
-			ovShowWindow.Call(inst.hwnd, winSWShow)
-		} else {
-			ovShowWindow.Call(inst.hwnd, winSWShowNoAct)
+		if !wasVisible {
+			if params.Focusable {
+				ovShowWindow.Call(inst.hwnd, winSWShow)
+			} else {
+				ovShowWindow.Call(inst.hwnd, winSWShowNoAct)
+			}
 		}
 	} else {
+		inst.visible = false
 		if inst.chromium != nil {
 			_ = inst.chromium.Hide()
 		}
@@ -517,13 +577,19 @@ func handleOverlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uint
 	d := activeWinDriver
 	activeWinDriverMu.RUnlock()
 
-	if d != nil && hwnd == d.msgHwnd && msg == winWMAppDispatch {
+	if d != nil && hwnd == d.msgHwnd.Load() && msg == winWMAppDispatch {
 		d.drainQueue()
 		return 0
 	}
 	if d != nil {
 		if inst := d.byHwnd[hwnd]; inst != nil {
 			switch msg {
+			case winWMAppStartDrag:
+				if !inst.closing && !inst.locked {
+					ovReleaseCapture.Call()
+					ovSendMessageW.Call(inst.hwnd, winWMNCLBtnDown, winHTCaption, 0)
+				}
+				return 0
 			case winWMNCCalcSize:
 				if wParam != 0 {
 					return 0
@@ -572,7 +638,7 @@ func handleOverlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uint
 						clampedH := clampInt(h, max(MinHeightLimit, inst.minH), max(MinHeightLimit, inst.maxH))
 						if msg == winWMSize && (clampedW != w || clampedH != h) {
 							inst.applying = true
-							ovSetWindowPos.Call(hwnd, 0, uintptr(rc.Left), uintptr(rc.Top), uintptr(clampedW), uintptr(clampedH), winSWPNoAct|winSWPNoMove)
+							ovSetWindowPos.Call(hwnd, 0, uintptr(rc.Left), uintptr(rc.Top), uintptr(clampedW), uintptr(clampedH), winSWPNoAct|winSWPNoMove|winSWPNoZOrder)
 							inst.applying = false
 							w, h = clampedW, clampedH
 						}
@@ -580,12 +646,14 @@ func handleOverlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uint
 						fn := d.cb.onBoundsChanged
 						d.mu.RUnlock()
 						if fn != nil {
-							go fn(inst.key, Rect{
+							rect := Rect{
 								X:      int(rc.Left),
 								Y:      int(rc.Top),
 								Width:  w,
 								Height: h,
-							})
+							}
+							keyCopy := inst.key
+							d.enqueueCallback(func() { fn(keyCopy, rect) })
 						}
 					}
 				}
@@ -596,7 +664,7 @@ func handleOverlayWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uint
 				fn := d.cb.onClosed
 				d.mu.RUnlock()
 				if fn != nil {
-					go fn(keyCopy)
+					d.enqueueCallback(func() { fn(keyCopy) })
 				}
 				return 0
 			case winWMDestroy:

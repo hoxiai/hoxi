@@ -623,6 +623,9 @@ export default function ApprovalGateCard(props: {
         <Show when={rejecting()}>
           <div class="space-y-1">
             <textarea
+              ref={(el) => {
+                queueMicrotask(() => el.focus());
+              }}
               rows={2}
               value={feedback()}
               onInput={(ev) => setFeedback(ev.currentTarget.value)}

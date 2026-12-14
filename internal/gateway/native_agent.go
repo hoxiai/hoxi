@@ -46,22 +46,22 @@ type nativeSearchHit struct {
 }
 
 type gatewayNativeAgent struct {
-	engine          *agent.Engine
-	legacyScopes    sync.Map // active v0.1.18 turns only: session ID -> []string
-	codeSearch      func(ctx context.Context, dir, query, pathPrefix string, limit int) ([]nativeSearchHit, error)
-	symbolInspect   func(ctx context.Context, dir, relPath, symbol string, includeCallers bool) (string, error)
-	impactInspect   func(ctx context.Context, dir, relPath, symbol string, depth, limit int) (string, error)
-	repoMap         agent.RepoMapHook
-	codeIndexDirty  func(dir string)
+	engine           *agent.Engine
+	legacyScopes     sync.Map // active v0.1.18 turns only: session ID -> []string
+	codeSearch       func(ctx context.Context, dir, query, pathPrefix string, limit int) ([]nativeSearchHit, error)
+	symbolInspect    func(ctx context.Context, dir, relPath, symbol string, includeCallers bool) (string, error)
+	impactInspect    func(ctx context.Context, dir, relPath, symbol string, depth, limit int) (string, error)
+	repoMap          agent.RepoMapHook
+	codeIndexDirty   func(dir string)
 	onFilesEdited    func(dir string, paths []string)
 	onMCPToolsListed func(text string, metadata map[string]any)
 	mcpConfig        func() map[string]any
-	directoryConfig func(string) map[string]any
-	sessionMCP      func(sessionID, directory string) map[string]any
-	hostInvoke      agent.HostInvokeHook
-	cloudTools      func() bool
-	lspEnabled      func() bool
-	skillCatalog    func(ctx context.Context, sessionID, worktreeDir string) string
+	directoryConfig  func(string) map[string]any
+	sessionMCP       func(sessionID, directory string) map[string]any
+	hostInvoke       agent.HostInvokeHook
+	cloudTools       func() bool
+	lspEnabled       func() bool
+	skillCatalog     func(ctx context.Context, sessionID, worktreeDir string) string
 
 	revMu     sync.Mutex
 	revBySess map[string]*agent.FileRevisionTracker

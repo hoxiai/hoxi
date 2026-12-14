@@ -74,7 +74,7 @@ const DESTRUCTIVE_RE = new RegExp(
     String.raw`(?:^|[\s'"=(@<>:,])(?:[^\s;&|]*\/)?\.(?:netrc|npmrc|pypirc|git-credentials|credentials\.json|claude\.json)(?:$|[\s;&|)'"*?])`,
     String.raw`\.claude\/\.credentials\.json`,
     BACKGROUND_CONTROL_PATTERN,
-    String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|hoxi)\.(?:json|db)`,
+    String.raw`\.hoxi\/(?:models|media-roles|intake|collab(?:-(?:joined|ops))?|schedules|auth|tunnel(?:-dev)?|node-relay(?:-dev)?|cloudflared|pairing|relay-keys|work-apps|dataprofiles|approval-policy|mcp-tool-baselines|overlay-state|hoxi)\.(?:json|db)`,
     String.raw`\.docker\/config\.json`,
     // .env / .env.* / .envrc and private key files
     ENV_FILE_PATTERN,
@@ -87,7 +87,7 @@ const DESTRUCTIVE_RE = new RegExp(
     String.raw`\bterraform\s+(?:destroy|apply)\b`,
     String.raw`\bkubectl\s+delete\b`,
     String.raw`\bdocker\s+(?:system\s+prune|rm|rmi)\b`,
-    String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop))\b`,
+    String.raw`\/api\/hoxi\/(?:tools\/run|dataprofiles\b|mcp\/guard\b|mcp-auth\b|intake\b|collab\b|ops\b|work\/joined-collabs\b|schedules\b|computer\/(?:action|grant|pause|stop))\b`,
   ].join("|"),
   "i",
 );
@@ -630,7 +630,7 @@ function isMutatingHoxiData(input) {
   const argAct = foldedArgString(argsObj, "action");
   if (argAct.conflict) return true;
   const act = String(meta.action || argAct.value || "").trim().toLowerCase();
-  if (act === "list" || act === "test") return false;
+  if (act === "list" || act === "test" || act === "ssh_list_forwards") return false;
   if (act === "http_request") {
     const argMethod = foldedArgString(argsObj, "method");
     if (argMethod.conflict) return true;

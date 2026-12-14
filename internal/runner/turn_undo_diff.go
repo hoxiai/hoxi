@@ -96,27 +96,34 @@ func computeMyersLineEdits(before, after []string, maxDist int) ([]undoEditOp, e
 			limit = maxDist
 		}
 		offset := limit
-		v := make([]int, 2*limit+1)
-		trace := make([][]int, 0, 64)
+		v := make([]int32, 2*limit+1)
+		// Store only the active frontier [-d+1 .. +d-1] per step (2*d-1 int32s)
+		// instead of cloning the entire 2*limit+1 array every iteration.
+		trace := make([][]int32, 0, 64)
 		foundD := -1
 
 		for d := 0; d <= limit; d++ {
-			snap := make([]int, len(v))
-			copy(snap, v)
-			trace = append(trace, snap)
+			if d == 0 {
+				trace = append(trace, nil)
+			} else {
+				span := 2*d - 1
+				snap := make([]int32, span)
+				copy(snap, v[offset-(d-1):offset+(d-1)+1])
+				trace = append(trace, snap)
+			}
 			for k := -d; k <= d; k += 2 {
 				var x int
 				if k == -d || (k != d && v[offset+k-1] < v[offset+k+1]) {
-					x = v[offset+k+1]
+					x = int(v[offset+k+1])
 				} else {
-					x = v[offset+k-1] + 1
+					x = int(v[offset+k-1]) + 1
 				}
 				y := x - k
 				for x < n && y < m && midA[x] == midB[y] {
 					x++
 					y++
 				}
-				v[offset+k] = x
+				v[offset+k] = int32(x)
 				if x >= n && y >= m {
 					foundD = d
 					break
@@ -130,19 +137,20 @@ func computeMyersLineEdits(before, after []string, maxDist int) ([]undoEditOp, e
 			return nil, errTurnUndoTooLarge
 		}
 
-		// Backtrack through saved Myers frontier snapshots.
+		// Backtrack through saved compact Myers frontier snapshots.
 		rev := make([]undoEditOp, 0, n+m)
 		x, y := n, m
 		for d := foundD; d > 0; d-- {
 			prevV := trace[d]
+			base := d - 1
 			k := x - y
 			var prevK int
-			if k == -d || (k != d && prevV[offset+k-1] < prevV[offset+k+1]) {
+			if k == -d || (k != d && prevV[base+k-1] < prevV[base+k+1]) {
 				prevK = k + 1
 			} else {
 				prevK = k - 1
 			}
-			prevX := prevV[offset+prevK]
+			prevX := int(prevV[base+prevK])
 			prevY := prevX - prevK
 			for x > prevX && y > prevY {
 				rev = append(rev, undoEditOp{kind: undoOpEqual, line: midA[x-1]})

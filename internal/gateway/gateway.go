@@ -28,6 +28,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/forge"
 	"github.com/hoxiai/hoxi/internal/handoff"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/mcpauth"
 	"github.com/hoxiai/hoxi/internal/opencode/ocapi"
 	"github.com/hoxiai/hoxi/internal/orchestration"
 	"github.com/hoxiai/hoxi/internal/pairing"
@@ -77,6 +78,7 @@ type Gateway struct {
 	tunnel        *tunnel.Manager
 	pairing       *pairing.Service
 	cloudflared   *cloudflared.Manager
+	mcpAuth       *mcpauth.Service
 	ledger        *reclaim.Ledger
 
 	desktopBridgeState
@@ -365,6 +367,7 @@ func (g *Gateway) CloseBrowser() {
 	}
 	g.closeExtensions()
 	g.browser.Close()
+	g.closeMCPAuth()
 	g.closeNativeHost()
 	if g.computer != nil {
 		g.computer.Stop()

@@ -617,6 +617,7 @@ func MemoryCandidates(rec SessionRecord, rel string) []string {
 func RuntimeMemoryContext(rec SessionRecord) string         { return runtimeMemoryContext(rec) }
 func BuildEightDimSessionMarkdown(rec SessionRecord) string { return buildEightDimSessionMarkdown(rec) }
 func SingleLineExcerpt(s string, maxRunes int) string       { return singleLineExcerpt(s, maxRunes) }
+func StripANSI(s string) string                             { return ansiEscapeRe.ReplaceAllString(s, "") }
 func ReadFirstNonEmptyFile(paths ...string) string          { return readFirstNonEmptyFile(paths...) }
 func IsAgyBrainMemoryLine(trimmedLine string) bool          { return isAgyBrainMemoryLine(trimmedLine) }
 func SanitizeSessionMemoryMarkdown(md string) string        { return sanitizeSessionMemoryMarkdown(md) }

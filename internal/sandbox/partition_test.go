@@ -77,3 +77,37 @@ func TestPartitionView(t *testing.T) {
 		check("echo no > "+shellQuote(filepath.Join(dir, "no")), false)
 	}
 }
+
+func TestPartitionSeatbeltAllowsAncestorMetadataAndRejectsLibrary(t *testing.T) {
+	home := resolvePathSymlinks(t.TempDir())
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOXI_HOME", "")
+	root := hoxipaths.WorkStoresDir()
+	leaf := filepath.Join(root, "demo", "one")
+	scratch := resolvePathSymlinks(t.TempDir())
+	homeLib := filepath.Join(home, "Library", "LaunchAgents")
+	for _, path := range []string{leaf, homeLib} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := InstallerProfile(NetworkDeny, scratch, homeLib); err == nil {
+		t.Fatal("expected InstallerProfile to reject ~/Library/LaunchAgents")
+	}
+	p, err := partitionProfile(NetworkDeny, scratch, root, leaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := ProfileText(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "(allow file-read-metadata") || !strings.Contains(text, filepath.Dir(leaf)) {
+		t.Fatalf("expected Seatbelt profile to allow ancestor metadata for realpath, got:\n%s", text)
+	}
+	p.partition.listenPort = 18080
+	if _, err := BuildBwrapArgs(p); err == nil {
+		t.Fatal("expected BuildBwrapArgs to reject listenPort under isolated network mode")
+	}
+}

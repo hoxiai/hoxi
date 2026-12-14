@@ -78,4 +78,12 @@ func TestHostNetworkConfirmationIsDistinct(t *testing.T) {
 	if !g.ConfirmHostNetwork(t.Context(), "network", dir, argv) || g.ConfirmUnconfinedCommand(t.Context(), "run", dir, argv) {
 		t.Fatal("incorrect confirmation boundary")
 	}
+	remoteCtx := context.WithValue(t.Context(), remoteSourceKey{}, remoteSourceTunnel)
+	if g.ConfirmHostNetwork(remoteCtx, "network", dir, argv) {
+		t.Fatal("remote context must never trigger native host-network modal")
+	}
+	var nilGW *Gateway
+	if nilGW.ConfirmUnconfinedCommand(t.Context(), "run", dir, argv) {
+		t.Fatal("nil gateway must fail closed")
+	}
 }

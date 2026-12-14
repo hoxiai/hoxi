@@ -151,6 +151,8 @@ export const models = {
   mcpAuthorizeOAuthBtn: "Authorize",
   mcpAuthorizingBtn: "Authorizing…",
   mcpAuthExpiredBadge: "Expired",
+  mcpAuthRevokedBadge: "Revoked",
+  mcpInvalidServerId: "Server ID must start with a letter or number (1-64 chars: letters, digits, ., _, -)",
   mcpAddedWithToken: "Added MCP server \"{id}\" and stored Bearer token securely",
   mcpOAuthWaiting: "Complete OAuth 2.1 authorization for \"{id}\" in your browser…",
   mcpOAuthAuthorized: "Authorized MCP server \"{id}\" via OAuth 2.1",

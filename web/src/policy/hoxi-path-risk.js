@@ -52,6 +52,7 @@ const HOXI_PROTECTED_STATE_FILES = [
   "collab-joined.json.lock", "collab-ops.json", "collab-ops.json.lock", "schedules.json",
   "schedules.json.lock", "media-roles.json", "media-roles.json.lock", "reclaim.json",
   "reclaim.json.lock", "task-ledger.json", "task-ledger.json.lock",
+  "overlay-state.json", "mcp-tool-baselines.json",
 ];
 
 const HOXI_EXTRA_STATE_FILES = [

@@ -3,6 +3,7 @@
 // running or idle main conversation without polluting its context.
 import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
+import { t } from "../i18n";
 import { errorMessageOf } from "../services/http";
 import {
   askSideChat,
@@ -56,16 +57,18 @@ function touchSessionOrder(sessionID: string): void {
   if (idx >= 0) sessionOrder.splice(idx, 1);
   sessionOrder.push(sessionID);
   while (sessionOrder.length > MAX_SIDE_CHAT_SESSIONS) {
-    const oldest = sessionOrder.shift();
-    if (oldest && oldest !== workspace.activeSessionID && !activeControllers.has(oldest)) {
-      setSideChatStore(
-        produce((draft) => {
-          delete draft.entriesBySession[oldest];
-          delete draft.busyBySession[oldest];
-        })
-      );
-      sessionGenerations.delete(oldest);
-    }
+    const evictIdx = sessionOrder.findIndex(
+      (id) => id !== workspace.activeSessionID && !activeControllers.has(id)
+    );
+    if (evictIdx < 0) break;
+    const [oldest] = sessionOrder.splice(evictIdx, 1);
+    setSideChatStore(
+      produce((draft) => {
+        delete draft.entriesBySession[oldest];
+        delete draft.busyBySession[oldest];
+      })
+    );
+    sessionGenerations.delete(oldest);
   }
 }
 
@@ -116,7 +119,7 @@ export function cancelSideChat(sessionID: string | null | undefined): void {
         const pending = list.find((e) => e.status === "pending");
         if (pending) {
           pending.status = "error";
-          pending.error = "Canceled";
+          pending.error = t("timeline.sideChatCanceled");
         }
       }
     })
@@ -130,7 +133,9 @@ export function clearSessionSideChat(sessionID: string | null | undefined): void
     activeControllers.delete(sessionID);
     ctrl.abort();
   }
-  bumpGeneration(sessionID);
+  // Deleting the generation key still invalidates any in-flight gen (> 0)
+  // while guaranteeing bounded map size on session delete (web/src/AGENTS.md §2).
+  sessionGenerations.delete(sessionID);
   const idx = sessionOrder.indexOf(sessionID);
   if (idx >= 0) sessionOrder.splice(idx, 1);
   setSideChatStore(
@@ -229,7 +234,7 @@ export async function submitSideChatQuestion(
         const target = draft.entriesBySession[sid]?.find((item) => item.id === id);
         if (target) {
           target.status = "error";
-          target.error = errorMessageOf(err, "Side chat request failed");
+          target.error = errorMessageOf(err, t("timeline.sideChatRequestFailed"));
         }
       })
     );

@@ -107,6 +107,9 @@ func BuildBwrapArgs(profile Profile) ([]string, error) {
 	allDenyWrite := mergeConcreteRules(denyWriteConcrete, discoveredDenyWrite)
 	maskedParents := planMaskedParents(allDenyRead, allowWrite, writeRestrictions)
 
+	if view := profile.partition; view != nil && view.listenPort != 0 && (mode == NetworkDeny || mode == NetworkLocal) {
+		return nil, errors.New("bubblewrap cannot expose a single host loopback listener port under isolated network mode")
+	}
 	args := []string{"--die-with-parent", "--new-session", "--unshare-pid"}
 	if mode == NetworkDeny || mode == NetworkLocal {
 		// In NetworkLocal, --unshare-net gives the sandbox an isolated netns

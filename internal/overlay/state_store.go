@@ -23,10 +23,13 @@ type persistedOverlayFile struct {
 }
 
 type boundsStore struct {
-	mu      sync.Mutex
-	path    string
-	loaded  bool
-	entries map[string]persistedOverlayEntry
+	mu         sync.Mutex
+	path       string
+	loaded     bool
+	entries    map[string]persistedOverlayEntry
+	writeSeq   uint64
+	writeMu    sync.Mutex
+	writtenSeq uint64
 }
 
 func newBoundsStore(filePath string) *boundsStore {
@@ -90,6 +93,8 @@ func (s *boundsStore) Save(key string, bounds Rect) {
 	if len(s.entries) > maxPersistedOverlayBounds {
 		s.evictOldestLocked()
 	}
+	s.writeSeq++
+	seq := s.writeSeq
 	snapshot := make(map[string]persistedOverlayEntry, len(s.entries))
 	for k, v := range s.entries {
 		snapshot[k] = v
@@ -97,7 +102,7 @@ func (s *boundsStore) Save(key string, bounds Rect) {
 	filePath := s.path
 	s.mu.Unlock()
 
-	writePersistedBoundsAtomic(filePath, persistedOverlayFile{
+	s.persistOrdered(seq, filePath, persistedOverlayFile{
 		Version: 1,
 		Entries: snapshot,
 	})
@@ -114,6 +119,8 @@ func (s *boundsStore) Delete(key string) {
 		return
 	}
 	delete(s.entries, key)
+	s.writeSeq++
+	seq := s.writeSeq
 	snapshot := make(map[string]persistedOverlayEntry, len(s.entries))
 	for k, v := range s.entries {
 		snapshot[k] = v
@@ -121,10 +128,20 @@ func (s *boundsStore) Delete(key string) {
 	filePath := s.path
 	s.mu.Unlock()
 
-	writePersistedBoundsAtomic(filePath, persistedOverlayFile{
+	s.persistOrdered(seq, filePath, persistedOverlayFile{
 		Version: 1,
 		Entries: snapshot,
 	})
+}
+
+func (s *boundsStore) persistOrdered(seq uint64, filePath string, payload persistedOverlayFile) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if seq <= s.writtenSeq {
+		return
+	}
+	writePersistedBoundsAtomic(filePath, payload)
+	s.writtenSeq = seq
 }
 
 func (s *boundsStore) evictOldestLocked() {

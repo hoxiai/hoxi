@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -346,6 +347,20 @@ func ProfileText(profile Profile) (string, error) {
 			return "", err
 		}
 		sections = append(sections, "(deny file-read* (require-all "+root+" (require-not "+leaf+")))")
+		var ancestorFilters []string
+		for cur := filepath.Dir(view.leaf); ; cur = filepath.Dir(cur) {
+			f, err := pathFilter(PathRule{Path: cur, Kind: PathLiteral})
+			if err != nil {
+				return "", err
+			}
+			ancestorFilters = append(ancestorFilters, f)
+			if cur == view.root || cur == filepath.Dir(cur) {
+				break
+			}
+		}
+		if len(ancestorFilters) > 0 {
+			sections = append(sections, "(allow file-read-metadata (require-any "+strings.Join(ancestorFilters, " ")+"))")
+		}
 	}
 	return strings.Join(sections, "\n"), nil
 }

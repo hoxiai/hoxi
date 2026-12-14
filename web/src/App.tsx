@@ -39,6 +39,7 @@ import {
   loadAgents,
   loadApprovalPolicy,
   loadGitAttribution,
+  loadMCPGuardStatus,
   loadProjects,
   isQuestionResolved,
   isRendererMemoryHigh,
@@ -473,6 +474,9 @@ function DesktopApp() {
               break;
             case "hoxi.schedule.updated":
               handleScheduleUpdatedEvent(evt.properties.scheduleID);
+              break;
+            case "hoxi.mcp.guard.updated":
+              void loadMCPGuardStatus().catch(() => {});
               break;
             case "hoxi.intake.updated":
             case "hoxi.collab.updated":

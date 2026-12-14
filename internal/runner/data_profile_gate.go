@@ -144,3 +144,42 @@ func isMutatingDataProfileCall(input map[string]interface{}) bool {
 		return true
 	}
 }
+
+func (s *Service) isProductionSSHDataCall(tool string, args map[string]interface{}) bool {
+	return strings.EqualFold(tool, "hoxi_data") && s.isProductionSSHProfile(foldedStringArg(args, "profile"))
+}
+
+// evaluateDataOrRemoteToolCall determines whether a hoxi_data / hoxi_remote call
+// can be auto-allowed or must prompt explicitly (always forcing ask for production SSH).
+func (s *Service) evaluateDataOrRemoteToolCall(lowerTool string, args map[string]interface{}, reqForceAsk bool) (autoAllowed bool, forceAsk bool) {
+	act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
+	prodSSH := lowerTool == "hoxi_data" && s.isProductionSSHProfile(foldedStringArg(args, "profile"))
+	if !reqForceAsk {
+		mode := s.ApprovalPolicy().Mode
+		if act == "list" || act == "ssh_list_forwards" || (act == "test" && !prodSSH && mode != ApprovalModeManual) {
+			return true, false
+		}
+		if lowerTool == "hoxi_data" && (mode == ApprovalModeAuto || mode == ApprovalModeTrusted) {
+			switch act {
+			case "http_request":
+				m := strings.ToUpper(strings.TrimSpace(foldedStringArg(args, "method")))
+				if m == "" || m == "GET" || m == "HEAD" {
+					return true, false
+				}
+			case "sql_query":
+				if ro, _ := isReadOnlyDataSQLQuery(foldedStringArg(args, "query")); ro {
+					return true, false
+				}
+			case "ssh_exec":
+				if s.isSafeReadOnlySSHProfileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "command")) {
+					return true, false
+				}
+			case "ssh_read_file":
+				if s.isSafeReadOnlySSHFileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "path")) {
+					return true, false
+				}
+			}
+		}
+	}
+	return false, reqForceAsk || prodSSH
+}

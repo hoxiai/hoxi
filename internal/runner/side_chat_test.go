@@ -175,4 +175,35 @@ func TestHandleSessionSideChatGuards(t *testing.T) {
 	if wNoLLM.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when LLM client not set, got %d", wNoLLM.Code)
 	}
+
+	// CLI/non-HTTP session must NOT silently fall back to an unselected default HTTP provider.
+	_, _, _ = svc.store.Update(info.ID, func(r *SessionRecord) {
+		r.ProviderID = "claude-code"
+		r.ModelID = "claude-opus"
+	})
+	svc.SetLLM(&stubSideChatFallbackLLM{
+		defaultTarget: llm.Target{ProviderID: "default-prov", ModelID: "default-model", HasEndpoint: true},
+		answer:        "unexpected fallback",
+	})
+	wNoModel := httptest.NewRecorder()
+	svc.handleSessionSubroutes(wNoModel, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+info.ID+"/side-chat?directory="+root, strings.NewReader(`{"question":"hi"}`)))
+	if wNoModel.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 instead of silent fallback when session model is not HTTP-ready, got %d: %s", wNoModel.Code, wNoModel.Body.String())
+	}
+}
+
+type stubSideChatFallbackLLM struct {
+	defaultTarget llm.Target
+	answer        string
+}
+
+func (f *stubSideChatFallbackLLM) Resolve(providerID, modelID, _, _ string) llm.Target {
+	if providerID == "" && modelID == "" {
+		return f.defaultTarget
+	}
+	return llm.Target{ProviderID: providerID, ModelID: modelID, HasEndpoint: false}
+}
+
+func (f *stubSideChatFallbackLLM) Complete(_ context.Context, _ llm.Target, _ llm.Request) (string, error) {
+	return f.answer, nil
 }

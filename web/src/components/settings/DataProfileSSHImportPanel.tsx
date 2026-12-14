@@ -1,5 +1,5 @@
 // web/src/components/settings/DataProfileSSHImportPanel.tsx
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Download, Lock, RefreshCw, Terminal, X } from "lucide-solid";
 import { t } from "../../i18n";
 import {
@@ -39,17 +39,32 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
     hosts().filter((item) => !importedAliases().has(item.alias)),
   );
 
+  const effectiveSelected = createMemo(() => {
+    const allowed = new Set(selectableHosts().map((h) => h.alias));
+    return selected().filter((alias) => allowed.has(alias));
+  });
+
+  let disposed = false;
+  let refreshSeq = 0;
+
+  onCleanup(() => {
+    disposed = true;
+  });
+
   const refreshHosts = async () => {
+    const seq = ++refreshSeq;
     setLoading(true);
     try {
       const list = await loadSSHConfigHosts();
+      if (disposed || seq !== refreshSeq) return;
       setHosts(list);
       const existing = importedAliases();
       setSelected(list.filter((h) => !existing.has(h.alias)).map((h) => h.alias));
     } catch (err: unknown) {
+      if (disposed || seq !== refreshSeq) return;
       props.onError(errorMessageOf(err, t("common.error")));
     } finally {
-      setLoading(false);
+      if (!disposed && seq === refreshSeq) setLoading(false);
     }
   };
 
@@ -57,7 +72,7 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
     void refreshHosts();
   });
 
-  const isSelected = (alias: string) => selected().includes(alias);
+  const isSelected = (alias: string) => effectiveSelected().includes(alias);
 
   const toggleAlias = (alias: string) => {
     setSelected((prev) =>
@@ -67,7 +82,7 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
 
   const toggleSelectAll = () => {
     const candidates = selectableHosts().map((h) => h.alias);
-    if (selected().length === candidates.length) {
+    if (effectiveSelected().length === candidates.length) {
       setSelected([]);
     } else {
       setSelected(candidates);
@@ -75,25 +90,27 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
   };
 
   const onImport = async () => {
-    const chosen = new Set(selected());
+    const chosen = new Set(effectiveSelected());
     const targets = hosts().filter((h) => chosen.has(h.alias) && !importedAliases().has(h.alias));
     if (targets.length === 0 || importing()) return;
     setImporting(true);
+    let count = 0;
     try {
       const existingIds = new Set(dataProfiles().map((item) => item.id));
-      let count = 0;
       for (const host of targets) {
         const payload = buildSSHConfigImportPayload(host, existingIds);
         existingIds.add(payload.id);
         await upsertDataProfile(payload);
         count++;
+        setSelected((prev) => prev.filter((a) => a !== host.alias));
       }
       props.onImported(count);
       props.onClose();
     } catch (err: unknown) {
+      if (count > 0) props.onImported(count);
       props.onError(errorMessageOf(err, t("common.error")));
     } finally {
-      setImporting(false);
+      if (!disposed) setImporting(false);
     }
   };
 
@@ -209,7 +226,7 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
                 onClick={toggleSelectAll}
                 class="text-[11.5px] font-medium text-[var(--accent-primary)] hover:underline disabled:opacity-50 cursor-pointer"
               >
-                {selected().length === selectableHosts().length
+                {effectiveSelected().length === selectableHosts().length
                   ? t("settings.dataProfileSshImportClearAll")
                   : t("settings.dataProfileSshImportSelectAll")}
               </button>
@@ -217,7 +234,7 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
             <div class="ml-auto flex items-center gap-2">
               <button
                 type="button"
-                disabled={importing() || selected().length === 0}
+                disabled={importing() || effectiveSelected().length === 0}
                 onClick={() => void onImport()}
                 class="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-foreground)] disabled:opacity-40 cursor-pointer"
               >
@@ -225,7 +242,7 @@ export function DataProfileSSHImportPanel(props: DataProfileSSHImportPanelProps)
                 <span>
                   {importing()
                     ? t("settings.dataProfileSshImportingBtn")
-                    : t("settings.dataProfileSshImportSubmitBtn", { count: selected().length })}
+                    : t("settings.dataProfileSshImportSubmitBtn", { count: effectiveSelected().length })}
                 </span>
               </button>
             </div>

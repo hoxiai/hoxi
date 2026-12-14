@@ -148,6 +148,8 @@ export const models: ModelsI18n = {
   mcpAuthorizeOAuthBtn: "OAuth 授权",
   mcpAuthorizingBtn: "授权中…",
   mcpAuthExpiredBadge: "已过期",
+  mcpAuthRevokedBadge: "已吊销",
+  mcpInvalidServerId: "服务器 ID 须以字母或数字开头（1-64 位，支持字母、数字、.、_、-）",
   mcpAddedWithToken: "已添加 MCP 服务「{id}」并安全保存 Bearer 令牌",
   mcpOAuthWaiting: "请在浏览器中完成「{id}」的 OAuth 2.1 授权…",
   mcpOAuthAuthorized: "已通过 OAuth 2.1 完成「{id}」授权",

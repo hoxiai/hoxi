@@ -35,7 +35,13 @@ func (g *Gateway) ConfirmHostNetwork(ctx context.Context, label, dir string, arg
 }
 
 func (g *Gateway) confirmDirectCommand(ctx context.Context, label, dir string, argv []string, networkOnly bool) bool {
-	if ctx.Err() != nil || strings.TrimSpace(label) == "" || !filepath.IsAbs(dir) || len(argv) == 0 || !filepath.IsAbs(argv[0]) {
+	if g == nil || ctx == nil || ctx.Err() != nil {
+		return false
+	}
+	if src, _ := ctx.Value(remoteSourceKey{}).(string); src != "" {
+		return false
+	}
+	if strings.TrimSpace(label) == "" || !filepath.IsAbs(dir) || len(argv) == 0 || !filepath.IsAbs(argv[0]) {
 		return false
 	}
 	// Quote each argument separately, including control and bidi characters.

@@ -53,6 +53,7 @@ type managedOverlay struct {
 // Manager coordinates native OS floating overlay windows, bounds persistence,
 // and bidirectional event/message delivery.
 type Manager struct {
+	opMu           sync.Mutex // serializes Open/Update/Close driver calls so OS windows never race or orphan
 	mu             sync.RWMutex
 	driver         platformDriver
 	store          *boundsStore
@@ -118,6 +119,9 @@ func (m *Manager) Open(spec OpenSpec) (State, error) {
 	}
 	normalizeConstraints(&spec)
 
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	workArea := m.driver.PrimaryWorkArea()
 	var saved *Rect
 	if spec.RememberBounds {
@@ -126,7 +130,7 @@ func (m *Manager) Open(spec OpenSpec) (State, error) {
 	bounds := ResolveInitialBounds(workArea, spec, saved)
 
 	m.mu.Lock()
-	_, exists := m.overlays[spec.Key]
+	prevEntry, exists := m.overlays[spec.Key]
 	if !exists && len(m.overlays) >= MaxActiveOverlays {
 		m.mu.Unlock()
 		return State{}, ErrOverlayLimitReached
@@ -152,7 +156,9 @@ func (m *Manager) Open(spec OpenSpec) (State, error) {
 	params := toDriverOpenParams(spec, st)
 	if err := m.driver.OpenOrUpdate(params); err != nil {
 		m.mu.Lock()
-		if !exists {
+		if exists {
+			m.overlays[spec.Key] = prevEntry
+		} else {
 			delete(m.overlays, spec.Key)
 		}
 		m.mu.Unlock()
@@ -179,12 +185,22 @@ func (m *Manager) Update(key string, patch UpdatePatch) (State, error) {
 		return State{}, err
 	}
 
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	var resetWorkArea Rect
+	if patch.ResetBounds {
+		resetWorkArea = m.driver.PrimaryWorkArea()
+	}
+
 	m.mu.Lock()
 	entry, ok := m.overlays[key]
 	if !ok {
 		m.mu.Unlock()
 		return State{}, ErrOverlayNotFound
 	}
+	prevSpec := entry.spec
+	prevState := entry.state
 	spec := entry.spec
 	st := entry.state
 	reloadHTML := false
@@ -230,12 +246,11 @@ func (m *Manager) Update(key string, patch UpdatePatch) (State, error) {
 		st.Visible = *patch.Visible
 	}
 	if patch.ResetBounds {
-		m.store.Delete(key)
 		resetSpec := spec
 		resetSpec.X = nil
 		resetSpec.Y = nil
 		resetSpec.RememberBounds = false
-		st.Bounds = ResolveInitialBounds(m.driver.PrimaryWorkArea(), resetSpec, nil)
+		st.Bounds = ResolveInitialBounds(resetWorkArea, resetSpec, nil)
 		boundsChanged = true
 	} else {
 		if patch.Width != nil {
@@ -261,7 +276,16 @@ func (m *Manager) Update(key string, patch UpdatePatch) (State, error) {
 	m.mu.Unlock()
 
 	if err := m.driver.Update(toDriverOpenParams(spec, st), reloadHTML); err != nil {
+		m.mu.Lock()
+		if cur, still := m.overlays[key]; still {
+			cur.spec = prevSpec
+			cur.state = prevState
+		}
+		m.mu.Unlock()
 		return State{}, err
+	}
+	if patch.ResetBounds {
+		m.store.Delete(key)
 	}
 	if boundsChanged && spec.RememberBounds {
 		m.store.Save(key, st.Bounds)
@@ -280,6 +304,9 @@ func (m *Manager) Close(key string) error {
 	if m == nil || m.driver == nil {
 		return nil
 	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
 	m.mu.Lock()
 	entry, ok := m.overlays[key]
 	if !ok {

@@ -33,6 +33,21 @@ export default function SideChatDrawer() {
   const entries = createMemo(() => sideChatEntriesFor(sessionID()));
   const busy = createMemo(() => isSideChatBusy(sessionID()));
 
+  const selectedModel = createMemo(() => {
+    const sid = sessionID();
+    const ai = sid ? workspace.aiBySession[sid] : undefined;
+    if (ai?.model?.modelID) {
+      return { providerID: ai.model.providerID, modelID: ai.model.modelID };
+    }
+    if (workspace.defaultAI.model?.modelID) {
+      return {
+        providerID: workspace.defaultAI.model.providerID,
+        modelID: workspace.defaultAI.model.modelID,
+      };
+    }
+    return undefined;
+  });
+
   const lastModelLabel = createMemo(() => {
     const list = entries();
     for (let i = list.length - 1; i >= 0; i--) {
@@ -40,31 +55,44 @@ export default function SideChatDrawer() {
         return list[i].providerID ? `${list[i].providerID}/${list[i].modelID}` : list[i].modelID!;
       }
     }
-    const sid = sessionID();
-    const ai = sid ? workspace.aiBySession[sid] : undefined;
-    if (ai?.model?.modelID) {
-      return ai.model.providerID ? `${ai.model.providerID}/${ai.model.modelID}` : ai.model.modelID;
+    const sel = selectedModel();
+    if (sel?.modelID) {
+      return sel.providerID ? `${sel.providerID}/${sel.modelID}` : sel.modelID;
     }
-    return workspace.defaultAI.model?.modelID || t("timeline.sideChatDefaultModel");
+    return t("timeline.sideChatDefaultModel");
+  });
+
+  createEffect(() => {
+    sessionID();
+    setDraft("");
   });
 
   createEffect(() => {
     if (!sideChatOpen()) return;
     queueMicrotask(() => inputRef?.focus());
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") closeSideChat();
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeSideChat();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     onCleanup(() => window.removeEventListener("keydown", onKeyDown));
   });
 
   createEffect(() => {
-    entries().length;
-    if (scrollRef) {
-      queueMicrotask(() => {
-        if (scrollRef) scrollRef.scrollTop = scrollRef.scrollHeight;
-      });
-    }
+    if (!sideChatOpen()) return;
+    sessionID();
+    const list = entries();
+    const last = list[list.length - 1];
+    // Track list length + last entry status/answer length so arrival of an answer scrolls into view.
+    list.length;
+    last?.status;
+    last?.answer?.length;
+    last?.error?.length;
+    queueMicrotask(() => {
+      if (scrollRef) scrollRef.scrollTop = scrollRef.scrollHeight;
+    });
   });
 
   onCleanup(() => {
@@ -77,8 +105,12 @@ export default function SideChatDrawer() {
     const text = draft().trim();
     const quote = sideChatQuote();
     if (!text && !quote) return;
+    const model = selectedModel();
     setDraft("");
-    await submitSideChatQuestion(sid, text);
+    await submitSideChatQuestion(sid, text, {
+      providerID: model?.providerID,
+      modelID: model?.modelID,
+    });
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -254,7 +286,7 @@ export default function SideChatDrawer() {
                     disabled={!draft().trim() && !sideChatQuote()}
                     onClick={() => void handleSend()}
                     title={t("timeline.sideChatSend")}
-                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-primary)] text-white transition-opacity disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-primary)] text-[var(--accent-foreground)] transition-opacity disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <Send size={14} />
                   </button>
@@ -264,7 +296,7 @@ export default function SideChatDrawer() {
                   type="button"
                   onClick={() => cancelSideChat(sid())}
                   title={t("common.cancel")}
-                  class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--danger-bg)] text-[var(--danger-text)] cursor-pointer"
+                  class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--danger-surface)] text-[var(--danger-text)] cursor-pointer"
                 >
                   <Square size={13} />
                 </button>

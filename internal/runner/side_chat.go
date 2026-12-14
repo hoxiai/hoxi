@@ -355,15 +355,14 @@ func (s *Service) handleSessionSideChat(w http.ResponseWriter, r *http.Request, 
 		provID = strings.TrimSpace(rec.ProviderID)
 		modID = strings.TrimSpace(rec.ModelID)
 	}
-	target := client.Resolve(provID, modID, "", "")
-	if !target.Ready() && !explicitModel {
-		// Sessions running on an external CLI runtime may carry a CLI runtime ID
-		// rather than an HTTP provider; fall back to the default configured model
-		// only when the caller did not explicitly request a specific provider/model.
-		target = client.Resolve("", "", "", "")
+	if provID == "" && modID == "" {
+		writeJSONError(w, http.StatusServiceUnavailable, "select an HTTP-configured model in Hoxi before using side chat")
+		return
 	}
+	target := client.Resolve(provID, modID, "", "")
+	// Never silently fall back to an unselected provider (AGENTS.md §2.2 rule 6).
 	if !target.Ready() {
-		writeJSONError(w, http.StatusServiceUnavailable, "no configured HTTP model available for side chat")
+		writeJSONError(w, http.StatusServiceUnavailable, "selected model is not an HTTP-configured provider for side chat; select an HTTP model first")
 		return
 	}
 

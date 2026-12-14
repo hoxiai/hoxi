@@ -565,6 +565,9 @@ func (s *workspaceStore) SetArchived(idOrPath string, archived bool, surface str
 
 	if idx := s.primaryProfileIndexLocked(target, !archived); idx >= 0 {
 		before := s.workspaces[idx]
+		if !archived && before.Hidden {
+			return workspaceProfile{}, errors.New("workspace not found")
+		}
 		if !archived {
 			for _, f := range before.Folders {
 				if f.IsPrimary && s.folderPrimaryOfOtherVisibleLocked(comparableFolderPath(f.Path), before.ID) {
@@ -584,6 +587,9 @@ func (s *workspaceStore) SetArchived(idOrPath string, archived bool, surface str
 		} else {
 			updated.ArchivedAt = ""
 		}
+		if before.Hidden && len(updated.Folders) > 0 {
+			updated.Name = s.resolveNameLocked(updated.Name, updated.Folders[0].Path, updated.ID)
+		}
 		if updated.Surface == "" {
 			if normSurface != "" {
 				updated.Surface = normSurface
@@ -595,7 +601,40 @@ func (s *workspaceStore) SetArchived(idOrPath string, archived bool, surface str
 			updated.Color = defaultWorkspaceIdentityColor
 		}
 		updated.UpdatedAt = now
-		s.workspaces[idx] = updated
+		// Avoid creating duplicate archived profiles for the same primary folder:
+		// merge any older archived profile's ID/aliases into updated so session attribution stays unified.
+		if archived {
+			var primaryComp string
+			for _, f := range updated.Folders {
+				if f.IsPrimary {
+					primaryComp = comparableFolderPath(f.Path)
+					break
+				}
+			}
+			if primaryComp != "" {
+				var dupIDs []string
+				for _, ws := range s.workspaces {
+					if ws.ID == updated.ID || ws.Hidden || !ws.Archived {
+						continue
+					}
+					for _, f := range ws.Folders {
+						if f.IsPrimary && comparableFolderPath(f.Path) == primaryComp {
+							dupIDs = append(dupIDs, ws.ID)
+							updated.Aliases = mergeIDs(updated.Aliases, append([]string{ws.ID}, ws.Aliases...))
+							break
+						}
+					}
+				}
+				updated.Aliases = withoutID(updated.Aliases, updated.ID)
+				for _, dupID := range dupIDs {
+					s.dropProfileLocked(dupID)
+				}
+				idx = s.indexOfLocked(updated.ID)
+			}
+		}
+		if idx >= 0 {
+			s.workspaces[idx] = updated
+		}
 		s.afterSaveLocked(updated)
 		if err := s.commitLocked(prev); err != nil {
 			return workspaceProfile{}, err

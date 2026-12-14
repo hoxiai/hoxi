@@ -9,23 +9,29 @@ import {
 
 const [mcpGuardBaselines, setMCPGuardBaselines] = createSignal<MCPGuardBaselineSummary[]>([]);
 const [mcpGuardAlerts, setMCPGuardAlerts] = createSignal<MCPGuardPendingAlert[]>([]);
+let guardSeq = 0;
 
 export { mcpGuardAlerts, mcpGuardBaselines };
 
-function applyGuardStatus(res: MCPGuardStatusResponse): MCPGuardStatusResponse {
-  setMCPGuardBaselines(res.baselines);
-  setMCPGuardAlerts(res.alerts);
+function applyGuardStatus(seq: number, res: MCPGuardStatusResponse): MCPGuardStatusResponse {
+  if (seq === guardSeq) {
+    setMCPGuardBaselines(res.baselines);
+    setMCPGuardAlerts(res.alerts);
+  }
   return res;
 }
 
 export async function loadMCPGuardStatus(): Promise<MCPGuardStatusResponse> {
-  return applyGuardStatus(await mcpGuardAPI.getStatus());
+  const seq = ++guardSeq;
+  return applyGuardStatus(seq, await mcpGuardAPI.getStatus());
 }
 
 export async function acceptMCPGuardAlert(serverId: string): Promise<MCPGuardStatusResponse> {
-  return applyGuardStatus(await mcpGuardAPI.acceptAlert(serverId));
+  const seq = ++guardSeq;
+  return applyGuardStatus(seq, await mcpGuardAPI.acceptAlert(serverId));
 }
 
 export async function resetMCPGuardBaseline(serverId: string): Promise<MCPGuardStatusResponse> {
-  return applyGuardStatus(await mcpGuardAPI.resetBaseline(serverId));
+  const seq = ++guardSeq;
+  return applyGuardStatus(seq, await mcpGuardAPI.resetBaseline(serverId));
 }

@@ -74,3 +74,18 @@ func (s *Service) BroadcastCollabUpdated(directory, itemID string) {
 		Properties: props,
 	})
 }
+
+// BroadcastMCPGuardUpdated notifies connected SSE clients that an MCP server
+// triggered or updated a tool-tampering alert.
+func (s *Service) BroadcastMCPGuardUpdated(serverID string, changeCount int) {
+	if s == nil {
+		return
+	}
+	s.broadcast("", SSEEvent{
+		Type: "hoxi.mcp.guard.updated",
+		Properties: map[string]interface{}{
+			"serverID":    strings.TrimSpace(serverID),
+			"changeCount": changeCount,
+		},
+	})
+}

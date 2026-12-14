@@ -69,16 +69,16 @@ type turnUndoRecordedOp struct {
 }
 
 type turnUndoFilePlan struct {
-	relPath    string
-	absPath    string
-	action     string // "modify" | "delete" | "restore"
-	digest     string
-	existed    bool
-	origBytes  []byte
-	origMode   os.FileMode
-	nextBytes  []byte
-	additions  int
-	deletions  int
+	relPath   string
+	absPath   string
+	action    string // "modify" | "delete" | "restore"
+	digest    string
+	existed   bool
+	origBytes []byte
+	origMode  os.FileMode
+	nextBytes []byte
+	additions int
+	deletions int
 }
 
 type turnUndoComputedPlan struct {
@@ -320,7 +320,24 @@ func computeTurnUndoPlan(rec SessionRecord, messageID string) (*turnUndoComputed
 		} else if !existed && curPresent {
 			adds = len(splitLinesExact(curText))
 		} else {
-			_, adds, dels, _ = extractDiffHunks(string(origBytes), curText, 0)
+			if _, a, d, dErr := extractDiffHunks(string(origBytes), curText, 0); dErr == nil {
+				adds, dels = a, d
+			} else {
+				// Fallback line-delta count when edit distance exceeds Myers cap.
+				origLines := splitLinesExact(string(origBytes))
+				nextLines := splitLinesExact(curText)
+				prefix := 0
+				for prefix < len(origLines) && prefix < len(nextLines) && origLines[prefix] == nextLines[prefix] {
+					prefix++
+				}
+				suffix := 0
+				for suffix < len(origLines)-prefix && suffix < len(nextLines)-prefix &&
+					origLines[len(origLines)-1-suffix] == nextLines[len(nextLines)-1-suffix] {
+					suffix++
+				}
+				dels = len(origLines) - prefix - suffix
+				adds = len(nextLines) - prefix - suffix
+			}
 		}
 
 		preview.ExpectedDigests[rel] = digest

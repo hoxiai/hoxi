@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/hoxiai/hoxi/internal/runner/memstore"
 )
 
 const (
@@ -97,7 +99,7 @@ func condenseMiddleUTF8(s string, maxBytes int, headRatio float64) string {
 // valid UTF-8 boundaries while giving 65% of the budget to the tail so final
 // conclusions and exact error messages survive handoff compression.
 func condenseAssistantReplyExcerpt(txt string, maxBytes int) string {
-	cleaned := strings.TrimSpace(txt)
+	cleaned := strings.TrimSpace(memstore.StripANSI(txt))
 	if maxBytes <= 0 || len(cleaned) <= maxBytes {
 		return cleaned
 	}

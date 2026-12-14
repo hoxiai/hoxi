@@ -217,45 +217,95 @@ func (s *Service) invokeSSHForwardPort(ctx context.Context, prof Profile, req In
 		ttlMin = MaxSSHForwardTTLMin
 	}
 
-	// Check idempotent reuse and quotas before spawning an SSH process.
-	s.fwdMu.Lock()
-	if s.forwards == nil {
-		s.forwards = make(map[string]*sshForwardHandle)
-	}
-	sessionCount := 0
-	for _, h := range s.forwards {
-		if h.info.SessionID == sessionID && h.info.ProfileID == prof.ID &&
-			h.info.RemoteHost == remoteHost && h.info.RemotePort == req.RemotePort &&
-			(req.LocalPort == 0 || h.info.LocalPort == req.LocalPort) {
-			info := h.info
+	// Check idempotent reuse, serialize duplicate in-flight spawns, and reserve
+	// quota slots under s.fwdMu before spawning an SSH process so parallel calls
+	// cannot bypass reuse or quota limits.
+	fwdKey := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d", sessionID, prof.ID, remoteHost, req.RemotePort, req.LocalPort)
+	var (
+		starter func(ctx context.Context, prof Profile, remoteHost string, remotePort, localPort int) (int, context.CancelFunc, chan struct{}, error)
+		readyCh chan struct{}
+	)
+	for {
+		s.fwdMu.Lock()
+		if s.forwards == nil {
+			s.forwards = make(map[string]*sshForwardHandle)
+		}
+		if s.pendingFwdBySession == nil {
+			s.pendingFwdBySession = make(map[string]int)
+		}
+		if s.pendingFwdKeys == nil {
+			s.pendingFwdKeys = make(map[string]chan struct{})
+		}
+		sessionCount := 0
+		for _, h := range s.forwards {
+			if h.info.SessionID == sessionID && h.info.ProfileID == prof.ID &&
+				h.info.RemoteHost == remoteHost && h.info.RemotePort == req.RemotePort &&
+				(req.LocalPort == 0 || h.info.LocalPort == req.LocalPort) {
+				info := h.info
+				s.fwdMu.Unlock()
+				return map[string]any{
+					"id":         info.ID,
+					"profile":    info.ProfileID,
+					"sessionID":  info.SessionID,
+					"remoteHost": info.RemoteHost,
+					"remotePort": info.RemotePort,
+					"localHost":  info.LocalHost,
+					"localPort":  info.LocalPort,
+					"previewUrl": info.PreviewURL,
+					"expiresAt":  info.ExpiresAt,
+					"reused":     true,
+				}, nil
+			}
+			if sessionID != "" && h.info.SessionID == sessionID {
+				sessionCount++
+			}
+		}
+		if waitCh, inflight := s.pendingFwdKeys[fwdKey]; inflight {
 			s.fwdMu.Unlock()
-			return map[string]any{
-				"id":         info.ID,
-				"profile":    info.ProfileID,
-				"sessionID":  info.SessionID,
-				"remoteHost": info.RemoteHost,
-				"remotePort": info.RemotePort,
-				"localHost":  info.LocalHost,
-				"localPort":  info.LocalPort,
-				"previewUrl": info.PreviewURL,
-				"expiresAt":  info.ExpiresAt,
-				"reused":     true,
-			}, nil
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
-		if sessionID != "" && h.info.SessionID == sessionID {
-			sessionCount++
+		if len(s.forwards)+s.pendingFwdTotal >= MaxSSHForwardsTotal {
+			s.fwdMu.Unlock()
+			return nil, fmt.Errorf("reached host limit of %d active SSH port forwards; close one with ssh_stop_forward first", MaxSSHForwardsTotal)
 		}
-	}
-	if len(s.forwards) >= MaxSSHForwardsTotal {
+		if sessionID != "" && sessionCount+s.pendingFwdBySession[sessionID] >= MaxSSHForwardsPerSession {
+			s.fwdMu.Unlock()
+			return nil, fmt.Errorf("reached session limit of %d active SSH port forwards; close one with ssh_stop_forward first", MaxSSHForwardsPerSession)
+		}
+		readyCh = make(chan struct{})
+		s.pendingFwdKeys[fwdKey] = readyCh
+		s.pendingFwdTotal++
+		if sessionID != "" {
+			s.pendingFwdBySession[sessionID]++
+		}
+		starter = s.forwardStarter
 		s.fwdMu.Unlock()
-		return nil, fmt.Errorf("reached host limit of %d active SSH port forwards; close one with ssh_stop_forward first", MaxSSHForwardsTotal)
+		break
 	}
-	if sessionID != "" && sessionCount >= MaxSSHForwardsPerSession {
+	releaseReservation := func(inserted bool, id string, handle *sshForwardHandle) {
+		s.fwdMu.Lock()
+		if inserted && handle != nil {
+			if s.forwards == nil {
+				s.forwards = make(map[string]*sshForwardHandle)
+			}
+			s.forwards[id] = handle
+		}
+		s.pendingFwdTotal--
+		if sessionID != "" {
+			s.pendingFwdBySession[sessionID]--
+			if s.pendingFwdBySession[sessionID] <= 0 {
+				delete(s.pendingFwdBySession, sessionID)
+			}
+		}
+		delete(s.pendingFwdKeys, fwdKey)
+		close(readyCh)
 		s.fwdMu.Unlock()
-		return nil, fmt.Errorf("reached session limit of %d active SSH port forwards; close one with ssh_stop_forward first", MaxSSHForwardsPerSession)
 	}
-	starter := s.forwardStarter
-	s.fwdMu.Unlock()
 
 	var (
 		localPort   int
@@ -270,6 +320,7 @@ func (s *Service) invokeSSHForwardPort(ctx context.Context, prof Profile, req In
 		localPort, cancel, done, tempKeyPath, err = s.startDefaultForwardProcess(ctx, prof, remoteHost, req.RemotePort, req.LocalPort)
 	}
 	if err != nil {
+		releaseReservation(false, "", nil)
 		return nil, err
 	}
 
@@ -298,12 +349,7 @@ func (s *Service) invokeSSHForwardPort(ctx context.Context, prof Profile, req In
 		_, _ = s.StopForward(info.ID, "")
 	})
 
-	s.fwdMu.Lock()
-	if s.forwards == nil {
-		s.forwards = make(map[string]*sshForwardHandle)
-	}
-	s.forwards[info.ID] = handle
-	s.fwdMu.Unlock()
+	releaseReservation(true, info.ID, handle)
 
 	if done != nil {
 		go func(id string, ch chan struct{}) {

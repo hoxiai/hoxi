@@ -296,6 +296,65 @@ func TestHandleOAuthCallbackIgnoresReplayAfterCompletion(t *testing.T) {
 	}
 }
 
+func TestHandleOAuthCallbackIgnoresConcurrentInFlightExchange(t *testing.T) {
+	svc := NewService(filepath.Join(t.TempDir(), "auth.json"), nil)
+	sess := &oauthSession{
+		state:      "st_inflight",
+		serverID:   "gopanel",
+		exchanging: true,
+		result:     PollOAuthResponse{Status: "pending", ServerID: "gopanel"},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/callback?code=dup_code&state=st_inflight", nil)
+	rec := httptest.NewRecorder()
+	svc.handleOAuthCallback(rec, req, sess)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "already processed") {
+		t.Fatalf("expected 200 already-processed for concurrent callback, got %d %s", rec.Code, rec.Body.String())
+	}
+	if sess.result.Status != "pending" {
+		t.Fatalf("concurrent callback must not mutate in-flight status: %+v", sess.result)
+	}
+}
+
+func TestSaveAndDeleteTokenPreservesUnrelatedAndNonObjectKeys(t *testing.T) {
+	authPath := filepath.Join(t.TempDir(), "auth.json")
+	initial := `{"version":1,"openai":{"type":"api","key":"sk-keep-me"}}`
+	if err := os.WriteFile(authPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write initial auth.json: %v", err)
+	}
+	svc := NewService(authPath, nil)
+	if err := svc.SaveToken("GoPanel", "https://panel.example.com/mcp", "tok-1", "read"); err != nil {
+		t.Fatalf("SaveToken failed on auth.json with non-object key: %v", err)
+	}
+	st, err := svc.ListAuthStatus()
+	if err != nil || !st["GoPanel"].HasToken || st["GoPanel"].ServerURL != "https://panel.example.com/mcp" {
+		t.Fatalf("unexpected ListAuthStatus: %+v err=%v", st, err)
+	}
+	if err := svc.SaveToken("gopanel", "https://panel.example.com/mcp", "tok-2", "write"); err != nil {
+		t.Fatalf("SaveToken case-insensitive dedup failed: %v", err)
+	}
+	raw, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatalf("read auth.json: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal auth.json: %v", err)
+	}
+	if doc["version"] != float64(1) || doc["openai"] == nil {
+		t.Fatalf("expected non-object and provider keys preserved, got %+v", doc)
+	}
+	if _, hasOldCase := doc["mcp:GoPanel"]; hasOldCase {
+		t.Fatalf("expected old-case mcp:GoPanel removed, got %+v", doc)
+	}
+	if err := svc.DeleteToken("GOPANEL"); err != nil {
+		t.Fatalf("DeleteToken failed: %v", err)
+	}
+	stAfter, err := svc.ListAuthStatus()
+	if err != nil || len(stAfter) != 0 {
+		t.Fatalf("expected empty MCP status after DeleteToken, got %+v err=%v", stAfter, err)
+	}
+}
+
 func newReadCloser(s string) *bytesReadCloser {
 	return &bytesReadCloser{Reader: strings.NewReader(s)}
 }

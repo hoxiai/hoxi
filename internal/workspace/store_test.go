@@ -645,3 +645,56 @@ func TestWorkspaceArchiveRestoreAndPersistence(t *testing.T) {
 		t.Fatalf("POST restore nonexistent = %d, want 400", missingRec.Code)
 	}
 }
+
+func TestWorkspaceArchiveNoDuplicatePreservesSecondaryAndSkipsHiddenRestore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOXI_HOME", filepath.Join(home, ".hoxi"))
+
+	projA := filepath.Join(t.TempDir(), "proj-a")
+	projExtra := filepath.Join(t.TempDir(), "proj-extra")
+	projHidden := filepath.Join(t.TempDir(), "proj-hidden")
+	for _, d := range []string{projA, projExtra, projHidden} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store := NewStore("")
+	archivedTrue := true
+	ws1, err := store.Create(saveWorkspaceRequest{
+		Name: "Multi",
+		Folders: []workspaceFolderInput{
+			{Path: projA, IsPrimary: true},
+			{Path: projExtra, IsPrimary: false},
+		},
+		Archived: &archivedTrue,
+	})
+	if err != nil {
+		t.Fatalf("create archived ws1: %v", err)
+	}
+	// Second archived Create on the same primary folder must reuse ws1, never create a duplicate.
+	ws1Again, err := store.Create(saveWorkspaceRequest{
+		Name:     "Multi",
+		Folders:  []workspaceFolderInput{{Path: projA, IsPrimary: true}},
+		Archived: &archivedTrue,
+	})
+	if err != nil || ws1Again.ID != ws1.ID || len(ws1Again.Folders) != 2 {
+		t.Fatalf("expected archived Create to reuse ws1 with both folders, got id=%q folders=%d err=%v", ws1Again.ID, len(ws1Again.Folders), err)
+	}
+	// Restoring via single-folder Create must preserve secondary folders.
+	restored, err := store.Create(saveWorkspaceRequest{
+		Folders: []workspaceFolderInput{{Path: projA, IsPrimary: true}},
+	})
+	if err != nil || restored.ID != ws1.ID || restored.Archived || len(restored.Folders) != 2 {
+		t.Fatalf("expected single-folder Create restore to preserve secondary folders, got %+v err=%v", restored, err)
+	}
+	// Unarchiving an internal Hidden project must fail instead of promoting it.
+	if _, err := store.EnsureProjectForDirectory(projHidden); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetArchived(projHidden, false, ""); err == nil {
+		t.Fatal("expected SetArchived(hiddenDir, false) to fail instead of promoting hidden project")
+	}
+}

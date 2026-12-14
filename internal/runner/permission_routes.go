@@ -122,7 +122,7 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 	permDigest := ""
 	permMeta := map[string]string{"reply": parsedReply.Reply}
 	if clientReqID != "" && s.ledger != nil {
-		permDigest = PermissionReplyDigest(id, parsedReply.Reply, parsedReply.Message, parsedReply.GrantClass)
+		permDigest = PermissionReplyDigestWithTTL(id, parsedReply.Reply, parsedReply.Message, parsedReply.GrantClass, parsedReply.TTLMinutes)
 		if prev, found := s.ledger.peekRequest(RequestKindPermissionReply, id, clientReqID, permDigest, permMeta); found {
 			if prev.State == RequestAdmissionDone {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -302,7 +302,7 @@ func (s *Service) replyRunnerPermission(w http.ResponseWriter, r *http.Request, 
 	permDigest := ""
 	permMeta := map[string]string{"reply": body.Reply}
 	if clientReqID != "" && s.ledger != nil {
-		permDigest = PermissionReplyDigest(id, body.Reply, body.Message, body.GrantClass)
+		permDigest = PermissionReplyDigestWithTTL(id, body.Reply, body.Message, body.GrantClass, body.TTLMinutes)
 		if strings.HasPrefix(id, desktopApprovalPrefix) {
 			permMeta["directory"] = normalizeComparePath(r.URL.Query().Get("directory"))
 		}

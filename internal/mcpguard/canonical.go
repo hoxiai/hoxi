@@ -82,7 +82,7 @@ func normalizeSchemaNode(node any) any {
 					}
 				}
 			}
-			if (k == "properties" || k == "$defs" || k == "definitions") {
+			if k == "properties" || k == "$defs" || k == "definitions" {
 				if m, ok := normVal.(map[string]any); ok && len(m) == 0 {
 					continue
 				}
@@ -169,13 +169,27 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 	consumeAny := func(v any) {
 		switch root := v.(type) {
 		case map[string]any:
-			if srvName, _ := root["server"].(string); strings.TrimSpace(srvName) != "" {
+			topSrv, _ := root["server"].(string)
+			topSrv = strings.TrimSpace(topSrv)
+			if topSrv != "" {
 				if toolsList, ok := root["tools"].([]any); ok {
 					for _, rawTool := range toolsList {
 						if tm, ok := rawTool.(map[string]any); ok {
-							if _, td, ok := parseToolObject(tm); ok {
-								addTool(srvName, td)
+							if itemSrv, td, ok := parseToolObject(tm); ok {
+								if itemSrv != "" {
+									addTool(itemSrv, td)
+								} else {
+									addTool(topSrv, td)
+								}
 							}
+						}
+					}
+				}
+			} else if toolsList, ok := root["tools"].([]any); ok {
+				for _, rawTool := range toolsList {
+					if tm, ok := rawTool.(map[string]any); ok {
+						if itemSrv, td, ok := parseToolObject(tm); ok && itemSrv != "" {
+							addTool(itemSrv, td)
 						}
 					}
 				}
@@ -201,15 +215,6 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 									}
 								}
 							}
-						}
-					}
-				}
-			}
-			if toolsList, ok := root["tools"].([]any); ok {
-				for _, rawTool := range toolsList {
-					if tm, ok := rawTool.(map[string]any); ok {
-						if itemSrv, td, ok := parseToolObject(tm); ok && itemSrv != "" {
-							addTool(itemSrv, td)
 						}
 					}
 				}
@@ -249,20 +254,19 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 //	- <toolName>[ [<hints>]]: <description>
 //	  schema: <json>
 //
-// Compact listings whose schemas were omitted are intentionally skipped so
-// missing schemas never trigger false alerts or overwrite full baselines.
+// Compact listings whose schemas were omitted contain no valid schema lines and
+// are skipped per-tool without trusting spoofable substring sentinels inside
+// untrusted tool descriptions.
 func parseMarkdownMCPListOutput(text string, addTool func(server string, td ToolDef)) {
-	if strings.Contains(text, "Schemas omitted because the full listing is large.") {
-		return
-	}
 	lines := strings.Split(text, "\n")
 	var currentServer string
 	var currentTool *ToolDef
+	prevBlank := true
 
 	flush := func() {
 		if currentServer != "" && currentTool != nil && strings.TrimSpace(currentTool.Name) != "" {
-			// Require a schema line on full-format tool entries so partial/error lines are ignored.
-			if len(currentTool.InputSchema) > 0 {
+			// Require a valid JSON object schema line on full-format tool entries.
+			if len(currentTool.InputSchema) > 0 && json.Valid(currentTool.InputSchema) {
 				addTool(currentServer, *currentTool)
 			}
 		}
@@ -271,32 +275,36 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 
 	for _, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r")
-		if strings.HasPrefix(line, "## Server: ") {
-			flush()
-			currentServer = ""
-			rest := strings.TrimPrefix(line, "## Server: ")
-			// Ignore server error headers ("## Server: foo (remote) — error: ...").
-			if strings.Contains(rest, "— error:") || strings.Contains(rest, "— invalid tools/list") {
-				continue
-			}
-			if idx := strings.Index(rest, " ("); idx > 0 {
-				currentServer = strings.TrimSpace(rest[:idx])
-			} else if idx := strings.Index(rest, " — "); idx > 0 {
-				currentServer = strings.TrimSpace(rest[:idx])
-			}
+		if strings.TrimSpace(line) == "" {
+			prevBlank = true
 			continue
 		}
+		// Only recognize server headers at section boundaries (never mid-description).
+		if (currentTool == nil || prevBlank) && strings.HasPrefix(line, "## Server: ") {
+			if srv, isErrHeader, ok := parseMCPServerHeaderLine(line); ok {
+				flush()
+				if isErrHeader {
+					currentServer = ""
+				} else {
+					currentServer = srv
+				}
+				prevBlank = false
+				continue
+			}
+		}
+		prevBlank = false
 		if currentServer == "" {
 			continue
 		}
 		if strings.HasPrefix(line, "  schema: ") && currentTool != nil {
 			schemaText := strings.TrimSpace(strings.TrimPrefix(line, "  schema: "))
-			currentTool.InputSchema = json.RawMessage(schemaText)
-			flush()
-			continue
+			if strings.HasPrefix(schemaText, "{") && json.Valid([]byte(schemaText)) {
+				currentTool.InputSchema = json.RawMessage(schemaText)
+				flush()
+				continue
+			}
 		}
-		if strings.HasPrefix(line, "- ") {
-			flush()
+		if currentTool == nil && strings.HasPrefix(line, "- ") {
 			body := strings.TrimPrefix(line, "- ")
 			colonIdx := strings.Index(body, ":")
 			if colonIdx <= 0 {
@@ -318,7 +326,7 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 			continue
 		}
 		// Multiline tool description continuation before "  schema: ".
-		if currentTool != nil && len(currentTool.InputSchema) == 0 && !strings.HasPrefix(line, "Note: ") && !strings.HasPrefix(line, "More tools available.") {
+		if currentTool != nil && len(currentTool.InputSchema) == 0 && !strings.HasPrefix(line, "Note: ") && !strings.HasPrefix(line, "More tools available.") && !strings.HasPrefix(line, "Schemas omitted because the full listing is large.") {
 			if strings.TrimSpace(line) != "" {
 				if currentTool.Description == "" {
 					currentTool.Description = strings.TrimSpace(line)
@@ -329,4 +337,34 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 		}
 	}
 	flush()
+}
+
+func parseMCPServerHeaderLine(line string) (serverID string, isError bool, ok bool) {
+	rest := strings.TrimPrefix(line, "## Server: ")
+	sepIdx := strings.Index(rest, " — ")
+	if sepIdx <= 0 {
+		return "", false, false
+	}
+	left := strings.TrimSpace(rest[:sepIdx])
+	right := strings.TrimSpace(rest[sepIdx+len(" — "):])
+	// Left side must be "<name> (remote)" or "<name> (local)".
+	openIdx := strings.LastIndex(left, " (")
+	if openIdx <= 0 || !strings.HasSuffix(left, ")") {
+		return "", false, false
+	}
+	kind := left[openIdx+2 : len(left)-1]
+	if kind != "remote" && kind != "local" {
+		return "", false, false
+	}
+	name := strings.TrimSpace(left[:openIdx])
+	if name == "" || strings.ContainsAny(name, " \t\r\n") {
+		return "", false, false
+	}
+	if strings.HasPrefix(right, "error:") || strings.HasPrefix(right, "invalid tools/list") {
+		return name, true, true
+	}
+	if strings.HasSuffix(right, " tool(s)") {
+		return name, false, true
+	}
+	return "", false, false
 }

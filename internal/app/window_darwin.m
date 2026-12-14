@@ -34,12 +34,12 @@ WKWebView *hoxi_main_webview(void) {
 }
 
 static BOOL hoxi_is_main_wails_window(NSWindow *window) {
-    if (window == nil) {
+    if (window == nil || [window isKindOfClass:[NSPanel class]]) {
         return NO;
     }
     Class wailsWindowClass = NSClassFromString(@"WailsWindow");
-    if (wailsWindowClass != Nil && [window isKindOfClass:wailsWindowClass]) {
-        return YES;
+    if (wailsWindowClass != Nil) {
+        return [window isKindOfClass:wailsWindowClass];
     }
     if (([window styleMask] & NSWindowStyleMaskResizable) == 0) {
         return NO;

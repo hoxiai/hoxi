@@ -1,9 +1,11 @@
 @import "tailwindcss";
 
-/* Pin CJK weight bands so macOS WebKit dark mode never degrades body text to thin Light faces. */
+/* Pin CJK weight bands so macOS WebKit dark mode never degrades body text to thin Light faces,
+   scoped strictly to CJK codepoints so Latin glyphs keep using -apple-system / Segoe UI. */
 @font-face {
   font-family: "Hoxi CJK";
   font-weight: 300 449;
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+3040-30FF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
   src:
     local("PingFang SC Regular"), local("PingFangSC-Regular"),
     local("Microsoft YaHei"), local("MicrosoftYaHei"),
@@ -12,6 +14,7 @@
 @font-face {
   font-family: "Hoxi CJK";
   font-weight: 450 549;
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+3040-30FF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
   src:
     local("PingFang SC Medium"), local("PingFangSC-Medium"),
     local("Microsoft YaHei"), local("MicrosoftYaHei"),
@@ -20,6 +23,7 @@
 @font-face {
   font-family: "Hoxi CJK";
   font-weight: 550 700;
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+3040-30FF, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
   src:
     local("PingFang SC Semibold"), local("PingFangSC-Semibold"),
     local("Microsoft YaHei Bold"), local("MicrosoftYaHei-Bold"),
@@ -463,43 +467,46 @@ textarea::-webkit-resizer {
 }
 
 /* Subtle edge drag handle for adjusting conversation reading width without visual clutter. */
-.hoxi-thread-grip {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: col-resize;
-  touch-action: none;
-  user-select: none;
-  outline: none;
-}
-.hoxi-thread-grip::before {
-  content: "";
-  width: 3px;
-  height: 44px;
-  border-radius: 9999px;
-  background: var(--text-faint);
-  opacity: 0;
-  transform: scaleY(0.65);
-  transition:
-    opacity 180ms var(--ease-enter),
-    transform 180ms var(--ease-enter),
-    background-color 140ms var(--ease-enter);
-}
-.hoxi-thread-grip:hover::before,
-.hoxi-thread-grip:focus-visible::before {
-  opacity: 0.55;
-  transform: scaleY(1);
-  transition-delay: 90ms;
-}
-.hoxi-thread-grip[data-dragging="true"]::before {
-  background: var(--accent-primary);
-  opacity: 0.9;
-  transform: scale(1.25, 1.08);
-  transition-delay: 0ms;
+@layer components {
+  .hoxi-thread-grip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 14px;
+    align-items: flex-start;
+    justify-content: center;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    outline: none;
+  }
+  .hoxi-thread-grip::before {
+    content: "";
+    position: sticky;
+    top: 45vh;
+    width: 3px;
+    height: 44px;
+    border-radius: 9999px;
+    background: var(--text-faint);
+    opacity: 0;
+    transform: scaleY(0.65);
+    transition:
+      opacity 180ms var(--ease-enter),
+      transform 180ms var(--ease-enter),
+      background-color 140ms var(--ease-enter);
+  }
+  .hoxi-thread-grip:hover::before,
+  .hoxi-thread-grip:focus-visible::before {
+    opacity: 0.55;
+    transform: scaleY(1);
+    transition-delay: 90ms;
+  }
+  .hoxi-thread-grip[data-dragging="true"]::before {
+    background: var(--accent-primary);
+    opacity: 0.9;
+    transform: scale(1.25, 1.08);
+    transition-delay: 0ms;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .hoxi-thread-grip::before {

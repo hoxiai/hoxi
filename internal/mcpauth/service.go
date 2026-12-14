@@ -2,12 +2,12 @@
 // RFC 8252 loopback redirect, RFC 9728 Protected Resource Metadata, RFC 8414
 // Authorization Server Metadata) and Scoped Bearer token storage for Remote MCP
 // servers (such as GoPanel, Linear, or Sentry). Tokens are persisted atomically
-// with mode 0600 in ~/.hoxi/auth.json under "mcp:<serverId>" and never returned
+// with mode 0600 in hoxipaths.EngineAuthPath() (~/.hoxi/engine-data/opencode/auth.json)
+// under "mcp:<serverId>" via ocstate's shared engine auth lock and never returned
 // in plaintext to models or remote callers.
 package mcpauth
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,16 +21,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/opencode/ocstate"
 	"github.com/hoxiai/hoxi/internal/osopen"
 )
 
@@ -99,6 +97,7 @@ type oauthSession struct {
 	redirectURI   string
 	tokenEndpoint string
 	createdAt     time.Time
+	exchanging    bool
 	result        PollOAuthResponse
 	shutdownFn    func()
 }
@@ -109,7 +108,6 @@ type Service struct {
 	httpClient  *http.Client
 	openBrowser func(string)
 
-	fileMu   sync.Mutex
 	mu       sync.Mutex
 	sessions map[string]*oauthSession
 }
@@ -148,6 +146,25 @@ func (s *Service) SetOpenBrowserForTest(fn func(string)) {
 	s.mu.Lock()
 	s.openBrowser = fn
 	s.mu.Unlock()
+}
+
+// Close shuts down all active loopback OAuth callback servers owned by this Service.
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	sessions := make([]*oauthSession, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.sessions = make(map[string]*oauthSession)
+	s.mu.Unlock()
+	for _, sess := range sessions {
+		if sess != nil && sess.shutdownFn != nil {
+			sess.shutdownFn()
+		}
+	}
 }
 
 func (s *Service) resolvedAuthPath() string {
@@ -411,16 +428,14 @@ func (s *Service) StartOAuth(ctx context.Context, req StartOAuthRequest) (*Start
 	browserFn := s.openBrowser
 	s.mu.Unlock()
 
-	if browserFn == nil && !testing.Testing() {
+	if browserFn == nil {
 		browserFn = func(target string) {
 			openCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = osopen.Open(openCtx, target, false)
 		}
 	}
-	if browserFn != nil {
-		go browserFn(authURL)
-	}
+	go browserFn(authURL)
 
 	return &StartOAuthResponse{
 		State:      state,
@@ -438,9 +453,12 @@ func (s *Service) handleOAuthCallback(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	sess.mu.Lock()
-	alreadyFinished := sess.result.Status != "pending"
+	alreadyProcessed := sess.result.Status != "pending" || sess.exchanging
+	if !alreadyProcessed {
+		sess.exchanging = true
+	}
 	sess.mu.Unlock()
-	if alreadyFinished {
+	if alreadyProcessed {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, "<!doctype html><html><body><h3>Authorization already processed</h3><p>You may close this tab.</p></body></html>")
 		return
@@ -452,6 +470,7 @@ func (s *Service) handleOAuthCallback(w http.ResponseWriter, r *http.Request, se
 			msg += ": " + desc
 		}
 		sess.mu.Lock()
+		sess.exchanging = false
 		sess.result = PollOAuthResponse{Status: "error", ServerID: sess.serverID, Error: msg}
 		sess.mu.Unlock()
 		sess.shutdownFn()
@@ -462,6 +481,9 @@ func (s *Service) handleOAuthCallback(w http.ResponseWriter, r *http.Request, se
 
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
+		sess.mu.Lock()
+		sess.exchanging = false
+		sess.mu.Unlock()
 		http.Error(w, "Missing authorization code", http.StatusBadRequest)
 		return
 	}
@@ -470,6 +492,7 @@ func (s *Service) handleOAuthCallback(w http.ResponseWriter, r *http.Request, se
 	tok, scope, expiresAt, err := s.exchangeAuthCode(exCtx, sess, code)
 	if err != nil {
 		sess.mu.Lock()
+		sess.exchanging = false
 		sess.result = PollOAuthResponse{Status: "error", ServerID: sess.serverID, Error: err.Error()}
 		sess.mu.Unlock()
 		sess.shutdownFn()
@@ -480,6 +503,7 @@ func (s *Service) handleOAuthCallback(w http.ResponseWriter, r *http.Request, se
 	}
 	if err := s.persistTokenEntry(sess.serverID, "oauth", tok, scope, sess.serverURL, expiresAt); err != nil {
 		sess.mu.Lock()
+		sess.exchanging = false
 		sess.result = PollOAuthResponse{Status: "error", ServerID: sess.serverID, Error: err.Error()}
 		sess.mu.Unlock()
 		sess.shutdownFn()
@@ -487,6 +511,7 @@ func (s *Service) handleOAuthCallback(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	sess.mu.Lock()
+	sess.exchanging = false
 	sess.result = PollOAuthResponse{Status: "authorized", ServerID: sess.serverID, Scope: scope}
 	sess.mu.Unlock()
 	sess.shutdownFn()
@@ -573,38 +598,38 @@ func (s *Service) SaveToken(serverID, serverURL, accessToken, scope string) erro
 	return s.persistTokenEntry(id, "bearer", tok, strings.TrimSpace(scope), strings.TrimSpace(serverURL), 0)
 }
 
-// DeleteToken deletes a stored MCP credential from auth.json.
+// DeleteToken deletes a stored MCP credential from EngineAuthPath().
 func (s *Service) DeleteToken(serverID string) error {
 	id := strings.TrimSpace(serverID)
 	if id == "" {
 		return errors.New("server id is required")
 	}
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	doc, err := s.readAuthDocLocked()
-	if err != nil {
-		return err
-	}
-	for k := range doc {
-		if strings.EqualFold(k, "mcp:"+id) {
-			delete(doc, k)
+	return ocstate.UpdateEngineAuthMap(s.resolvedAuthPath(), true, func(doc map[string]any) (bool, error) {
+		changed := false
+		for k := range doc {
+			if strings.EqualFold(k, "mcp:"+id) {
+				delete(doc, k)
+				changed = true
+			}
 		}
-	}
-	return s.writeAuthDocLocked(doc)
+		return changed, nil
+	})
 }
 
 // ListAuthStatus returns sanitized status entries for all stored "mcp:*" credentials.
 func (s *Service) ListAuthStatus() (map[string]TokenStatus, error) {
-	s.fileMu.Lock()
-	doc, err := s.readAuthDocLocked()
-	s.fileMu.Unlock()
+	doc, err := ocstate.ReadEngineAuthMap(s.resolvedAuthPath())
 	if err != nil {
 		return nil, err
 	}
 	nowMs := time.Now().UTC().UnixMilli()
 	out := make(map[string]TokenStatus)
-	for k, entry := range doc {
-		if !strings.HasPrefix(k, "mcp:") || entry == nil {
+	for k, rawEntry := range doc {
+		if !strings.HasPrefix(k, "mcp:") {
+			continue
+		}
+		entry, ok := rawEntry.(map[string]any)
+		if !ok || entry == nil {
 			continue
 		}
 		id := strings.TrimPrefix(k, "mcp:")
@@ -634,12 +659,6 @@ func (s *Service) ListAuthStatus() (map[string]TokenStatus, error) {
 }
 
 func (s *Service) persistTokenEntry(serverID, authType, accessToken, scope, serverURL string, expiresMs int64) error {
-	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	doc, err := s.readAuthDocLocked()
-	if err != nil {
-		return err
-	}
 	entry := map[string]any{
 		"type":      authType,
 		"access":    accessToken,
@@ -654,50 +673,15 @@ func (s *Service) persistTokenEntry(serverID, authType, accessToken, scope, serv
 	if expiresMs > 0 {
 		entry["expires"] = expiresMs
 	}
-	for k := range doc {
-		if strings.EqualFold(k, "mcp:"+serverID) {
-			delete(doc, k)
+	return ocstate.UpdateEngineAuthMap(s.resolvedAuthPath(), true, func(doc map[string]any) (bool, error) {
+		for k := range doc {
+			if strings.EqualFold(k, "mcp:"+serverID) {
+				delete(doc, k)
+			}
 		}
-	}
-	doc["mcp:"+serverID] = entry
-	return s.writeAuthDocLocked(doc)
-}
-
-func (s *Service) readAuthDocLocked() (map[string]map[string]any, error) {
-	path := s.resolvedAuthPath()
-	doc := make(map[string]map[string]any)
-	if path == "" {
-		return doc, nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return doc, nil
-		}
-		return nil, err
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return doc, nil
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		backup := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UTC().UnixMilli())
-		_ = os.Rename(path, backup)
-		return nil, fmt.Errorf("corrupt auth store backed up to %s: %w", filepath.Base(backup), err)
-	}
-	return doc, nil
-}
-
-func (s *Service) writeAuthDocLocked(doc map[string]map[string]any) error {
-	path := s.resolvedAuthPath()
-	if path == "" {
-		return nil
-	}
-	if dir := filepath.Dir(path); dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-	}
-	return hoxipaths.WriteJSONAtomic(path, doc, 0o600)
+		doc["mcp:"+serverID] = entry
+		return true, nil
+	})
 }
 
 func generatePKCE() (verifier, challenge, state string, err error) {

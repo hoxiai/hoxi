@@ -275,6 +275,10 @@ func isReadOnlyDataSSHCommand(command string) (bool, string) {
 	return dataprofiles.IsReadOnlySSHCommand(command)
 }
 
+func isSafeDataSSHReadPath(path string) (bool, string) {
+	return dataprofiles.IsSafeSSHReadPath(path)
+}
+
 var (
 	credentialEnvNames = setOf(
 		"SSH_AUTH_SOCK", "SSH_AGENT_PID", "GPG_AGENT_INFO",

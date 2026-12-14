@@ -2,8 +2,10 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -35,7 +37,18 @@ func partitionProfile(mode NetworkMode, scratch, root, leaf string) (Profile, er
 		return Profile{}, err
 	}
 	switch mode {
-	case NetworkLocal, NetworkDeny, NetworkAllow:
+	case NetworkLocal:
+		p.Network.Mode = mode
+		if runtime.GOOS != "linux" {
+			tcpInUse, udpInUse, err := ListeningLocalPorts()
+			if err != nil {
+				return Profile{}, fmt.Errorf("%w: %v", errNoPortSnapshot, err)
+			}
+			p.Network.DenyLoopbackTCP = tcpInUse
+			p.Network.DenyLoopbackUDP = udpInUse
+		}
+		p.Network.DenyLoopbackPorts = uniquePorts(LocalProxyPorts())
+	case NetworkDeny, NetworkAllow:
 		p.Network.Mode = mode
 	default:
 		return Profile{}, errors.New("invalid partition network mode")

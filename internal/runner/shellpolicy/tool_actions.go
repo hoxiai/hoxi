@@ -83,7 +83,7 @@ func isMutatingHoxiData(item map[string]interface{}) bool {
 	}
 	act := strings.ToLower(strings.TrimSpace(firstString(meta["action"], argAct)))
 	switch act {
-	case "list", "test":
+	case "list", "test", "ssh_list_forwards":
 		return false
 	case "http_request":
 		argMethod, methodConflict := foldedArgsString(args, "method")
@@ -105,6 +105,13 @@ func isMutatingHoxiData(item map[string]interface{}) bool {
 			return true
 		}
 		ro, _ := isReadOnlyDataSSHCommand(firstString(meta["command"], argCmd))
+		return !ro
+	case "ssh_read_file":
+		argPath, pathConflict := foldedArgsString(args, "path")
+		if pathConflict {
+			return true
+		}
+		ro, _ := isSafeDataSSHReadPath(firstString(meta["path"], argPath))
 		return !ro
 	default:
 		return true

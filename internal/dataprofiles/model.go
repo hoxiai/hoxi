@@ -121,15 +121,18 @@ type Service struct {
 	psqlBin    string
 	mysqlBin   string
 
-	mu         sync.RWMutex
-	loaded     bool
-	profiles   map[string]Profile
-	writeSeq       uint64
-	writeMu        sync.Mutex
-	writtenSeq     uint64
-	fwdMu          sync.Mutex
-	forwards       map[string]*sshForwardHandle
-	forwardStarter func(ctx context.Context, prof Profile, remoteHost string, remotePort, localPort int) (int, context.CancelFunc, chan struct{}, error)
+	mu                  sync.RWMutex
+	loaded              bool
+	profiles            map[string]Profile
+	writeSeq            uint64
+	writeMu             sync.Mutex
+	writtenSeq          uint64
+	fwdMu               sync.Mutex
+	forwards            map[string]*sshForwardHandle
+	pendingFwdTotal     int
+	pendingFwdBySession map[string]int
+	pendingFwdKeys      map[string]chan struct{}
+	forwardStarter      func(ctx context.Context, prof Profile, remoteHost string, remotePort, localPort int) (int, context.CancelFunc, chan struct{}, error)
 }
 
 // NewService constructs a profile handle service backed by storePath.

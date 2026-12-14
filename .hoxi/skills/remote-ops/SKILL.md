@@ -30,5 +30,5 @@ Use this workflow whenever a user asks to inspect remote servers, read container
 ## 2. Security & Approval Boundaries
 
 - Server-provided MCP `annotations` (`readOnlyHint`, `destructiveHint`) are informational hints only; never attempt to bypass Hoxi's local approval gate.
-- Never print, export, or request raw SSH private keys, Bearer tokens, passwords, or `~/.hoxi/auth.json` contents.
+- Never print, export, or request raw SSH private keys, Bearer tokens, passwords, or `~/.hoxi/engine-data/opencode/auth.json` / `~/.hoxi/auth.json` contents.
 - Before triggering any mutating deployment or container restart, verify local checks/tests are green and state the exact target pipeline or container clearly so the user can review the approval prompt.

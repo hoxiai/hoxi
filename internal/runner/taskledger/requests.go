@@ -136,15 +136,25 @@ type canonicalPermissionDigestPayload struct {
 	Reply        string `json:"reply"`
 	Message      string `json:"message,omitempty"`
 	GrantClass   bool   `json:"grantClass,omitempty"`
+	TTLMinutes   int    `json:"ttlMinutes,omitempty"`
 }
 
 // PermissionReplyDigest computes a deterministic SHA-256 hex digest of a permission reply.
 func PermissionReplyDigest(permissionID, reply, message string, grantClass bool) string {
+	return PermissionReplyDigestWithTTL(permissionID, reply, message, grantClass, 0)
+}
+
+// PermissionReplyDigestWithTTL computes a deterministic SHA-256 hex digest including optional class-grant TTL.
+func PermissionReplyDigestWithTTL(permissionID, reply, message string, grantClass bool, ttlMinutes int) string {
+	if ttlMinutes < 0 {
+		ttlMinutes = 0
+	}
 	raw, _ := json.Marshal(canonicalPermissionDigestPayload{
 		PermissionID: strings.TrimSpace(permissionID),
 		Reply:        strings.TrimSpace(reply),
 		Message:      strings.TrimSpace(message),
 		GrantClass:   grantClass,
+		TTLMinutes:   ttlMinutes,
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

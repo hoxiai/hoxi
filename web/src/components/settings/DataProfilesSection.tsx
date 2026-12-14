@@ -21,7 +21,6 @@ import {
 } from "../../store/workspace";
 import { DataProfileGoPanelFields } from "./DataProfileGoPanelFields";
 import { DataProfileSSHImportPanel } from "./DataProfileSSHImportPanel";
-import { MCPGuardAlertPanel } from "./MCPGuardAlertPanel";
 import { SettingGroup } from "./setting-controls";
 
 const fieldClass =
@@ -158,7 +157,10 @@ export function DataProfilesSection() {
     if (busy() || !id().trim()) return false;
     if (editingId() !== null) return true;
     const k = formKind();
-    if (k === "http_api" || k === "gopanel") return Boolean(baseUrl().trim());
+    if (k === "gopanel") {
+      return Boolean(baseUrl().trim() && (gopanelAuthToken().trim() || gopanelEntranceCode().trim()));
+    }
+    if (k === "http_api") return Boolean(baseUrl().trim());
     if (k === "sqlite") return Boolean(dbPath().trim());
     if (k === "postgres" || k === "mysql") return Boolean(host().trim() || dsn().trim());
     return Boolean(host().trim());
@@ -244,7 +246,6 @@ export function DataProfilesSection() {
 
   return (
     <>
-      <MCPGuardAlertPanel />
       <SettingGroup
       title={t("settings.dataProfilesTitle")}
       tip={t("settings.dataProfilesSubtitle")}

@@ -48,6 +48,10 @@ func PermissionReplyDigest(permissionID, reply, message string, grantClass bool)
 	return taskledger.PermissionReplyDigest(permissionID, reply, message, grantClass)
 }
 
+func PermissionReplyDigestWithTTL(permissionID, reply, message string, grantClass bool, ttlMinutes int) string {
+	return taskledger.PermissionReplyDigestWithTTL(permissionID, reply, message, grantClass, ttlMinutes)
+}
+
 func isValidHexDigest(d string) bool { return taskledger.IsValidHexDigest(d) }
 
 func writeRunnerRequestError(w http.ResponseWriter, status int, err error) {

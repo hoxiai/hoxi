@@ -7,6 +7,8 @@ import {
   errorMessageOf,
   rejectQuestionRequest,
   replyQuestionRequest,
+  sideChatOpen,
+  turnUndoModal,
   workspace,
 } from "../../store/workspace";
 import { extractPlanPreview, PlanConsentPreviewCard } from "./plan-consent-preview";
@@ -17,7 +19,10 @@ import { t } from "../../i18n";
  * Renders interactive single/multi-choice questions (`question.asked`)
  * inline above the Composer with multi-tab navigation and custom write-in support.
  */
-export default function QuestionDock(props: { request: QuestionRequest }) {
+export default function QuestionDock(props: {
+  request: QuestionRequest;
+  enableKeyboardShortcuts?: boolean;
+}) {
   const questions = createMemo<QuestionInfo[]>(() => props.request.questions ?? []);
   const [activeTab, setActiveTab] = createSignal(0);
   const [selectedByIdx, setSelectedByIdx] = createSignal<Record<number, string[]>>({});
@@ -26,6 +31,15 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
   const [sending, setSending] = createSignal(false);
   const [rejecting, setRejecting] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  let advanceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearAdvanceTimer = () => {
+    if (advanceTimer !== undefined) {
+      clearTimeout(advanceTimer);
+      advanceTimer = undefined;
+    }
+  };
+  onCleanup(clearAdvanceTimer);
 
   const currentQuestion = createMemo<QuestionInfo | undefined>(
     () => questions()[activeTab()]
@@ -91,20 +105,36 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
     }
   };
 
-  // Auto-advance to next unanswered tab on single-choice click when multiple questions exist
+  // Auto-advance to next unanswered tab on single-choice selection (never on deselect)
   const onOptionClick = (idx: number, label: string, q: QuestionInfo) => {
+    const wasSelected = selectedFor(idx).includes(label);
     toggleOption(idx, label, q.multiple);
-    if (!q.multiple && questions().length > 1 && idx < questions().length - 1) {
-      setTimeout(() => setActiveTab(idx + 1), 140);
+    clearAdvanceTimer();
+    if (!q.multiple && !wasSelected && questions().length > 1 && idx < questions().length - 1) {
+      advanceTimer = setTimeout(() => {
+        advanceTimer = undefined;
+        setActiveTab(idx + 1);
+      }, 140);
     }
   };
 
-  // Safe keyboard ergonomics when focus is not inside a text input or modal:
-  // 1-9 picks option, Enter submits when complete, Esc skips.
+  // Safe keyboard ergonomics (docked primary instance only) when focus is not inside
+  // an interactive control or modal overlay: 1-9 picks option, Enter submits, Esc skips.
   onMount(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (!props.enableKeyboardShortcuts) return;
       if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-      if (appSettings.modalOpen || workspace.arenaModalOpen || sending() || rejecting()) return;
+      if (
+        appSettings.modalOpen ||
+        workspace.arenaModalOpen ||
+        sideChatOpen() ||
+        turnUndoModal() !== null ||
+        sending() ||
+        rejecting()
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
       const target = ev.target as HTMLElement | null;
       if (
         target &&
@@ -126,6 +156,9 @@ export default function QuestionDock(props: { request: QuestionRequest }) {
         return;
       }
       if (ev.key === "Enter" && canSubmit()) {
+        if (target?.closest("button, a, [role='button'], [role='menuitem'], [role='option'], summary")) {
+          return;
+        }
         ev.preventDefault();
         void onSubmit();
         return;

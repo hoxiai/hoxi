@@ -16,7 +16,6 @@ var (
 		"DYLD_INSERT_LIBRARIES",
 		"DYLD_FORCE_FLAT_NAMESPACE",
 		"BASH_ENV",
-		"ENV",
 		"ZDOTDIR",
 		"FPATH",
 		"PYTHONSTARTUP",
@@ -74,6 +73,12 @@ func isExecHijackAssignment(word string) bool {
 	if upper == "NODE_OPTIONS" {
 		return nodeOptionsExecRe.MatchString(word[eq+1:])
 	}
+	// POSIX sh sources $ENV as a startup script when it points to a file path,
+	// whereas routine build flags like ENV=production or ENV=staging are harmless.
+	if upper == "ENV" {
+		val := strings.TrimSpace(word[eq+1:])
+		return strings.ContainsAny(val, `/\`) || strings.HasPrefix(val, ".") || strings.HasPrefix(val, "~")
+	}
 	return false
 }
 
@@ -126,11 +131,67 @@ func segmentHasExecFlagOrEnvRisk(words []string) bool {
 					k++
 					continue
 				}
-				if w == "-i" || w == "-" || w == "--ignore-environment" || w == "-0" || w == "--null" || strings.HasPrefix(w, "--unset=") {
+				if w == "-i" || w == "-" || w == "--ignore-environment" || w == "-0" || w == "--null" ||
+					strings.HasPrefix(w, "--unset=") || strings.HasPrefix(w, "--chdir=") {
 					k++
 					continue
 				}
-				if (w == "-u" || w == "--unset") && k+1 < len(words) {
+				if (w == "-u" || w == "--unset" || w == "-C" || w == "--chdir") && k+1 < len(words) {
+					k += 2
+					continue
+				}
+				if w == "-S" || w == "--split-string" {
+					if k+1 < len(words) {
+						split := shellWords(words[k+1])
+						words = append(split, words[k+2:]...)
+						k = 0
+						continue
+					}
+					k++
+					break
+				}
+				if strings.HasPrefix(w, "--split-string=") {
+					split := shellWords(strings.TrimPrefix(w, "--split-string="))
+					words = append(split, words[k+1:]...)
+					k = 0
+					continue
+				}
+				if w == "--" {
+					k++
+					break
+				}
+				break
+			}
+			words = words[k:]
+			continue
+		case "command":
+			k := 1
+			for k < len(words) {
+				w := words[k]
+				if w == "-v" || w == "-V" {
+					return false
+				}
+				if w == "-p" {
+					k++
+					continue
+				}
+				if w == "--" {
+					k++
+					break
+				}
+				break
+			}
+			words = words[k:]
+			continue
+		case "exec":
+			k := 1
+			for k < len(words) {
+				w := words[k]
+				if w == "-c" || w == "-l" {
+					k++
+					continue
+				}
+				if w == "-a" && k+1 < len(words) {
 					k += 2
 					continue
 				}
@@ -142,11 +203,36 @@ func segmentHasExecFlagOrEnvRisk(words []string) bool {
 			}
 			words = words[k:]
 			continue
-		case "nohup", "time", "exec", "command":
-			if base == "command" && len(words) >= 2 && (words[1] == "-v" || words[1] == "-V") {
-				return false
+		case "time":
+			k := 1
+			for k < len(words) {
+				w := words[k]
+				if w == "-p" || w == "-l" || w == "-v" || w == "-h" || w == "--portability" || w == "--verbose" {
+					k++
+					continue
+				}
+				if (w == "-f" || w == "-o" || w == "--format" || w == "--output") && k+1 < len(words) {
+					k += 2
+					continue
+				}
+				if strings.HasPrefix(w, "--format=") || strings.HasPrefix(w, "--output=") {
+					k++
+					continue
+				}
+				if w == "--" {
+					k++
+					break
+				}
+				break
 			}
-			words = words[1:]
+			words = words[k:]
+			continue
+		case "nohup":
+			k := 1
+			if k < len(words) && words[k] == "--" {
+				k++
+			}
+			words = words[k:]
 			continue
 		case "timeout", "gtimeout":
 			end, ok := timeoutPrefixLength(words)
@@ -271,7 +357,8 @@ func hasUnsafeGitExecArgs(args []string) bool {
 	}
 	sub := strings.ToLower(args[i])
 	rest := args[i+1:]
-	for _, arg := range rest {
+	for j := 0; j < len(rest); j++ {
+		arg := rest[j]
 		if arg == "--" {
 			break
 		}
@@ -283,6 +370,21 @@ func hasUnsafeGitExecArgs(args []string) bool {
 			}
 			if sub == "ls-remote" && (arg == "-u" || (strings.HasPrefix(arg, "-u") && len(arg) > 2)) {
 				return true
+			}
+			if sub == "clone" {
+				if (arg == "-c" || lower == "--config") && j+1 < len(rest) {
+					if isRiskyGitConfigEntry(rest[j+1]) {
+						return true
+					}
+					j++
+					continue
+				}
+				if strings.HasPrefix(arg, "-c") && len(arg) > 2 && isRiskyGitConfigEntry(arg[2:]) {
+					return true
+				}
+				if strings.HasPrefix(lower, "--config=") && isRiskyGitConfigEntry(arg[len("--config="):]) {
+					return true
+				}
 			}
 		case sub == "push":
 			if lower == "--receive-pack" || strings.HasPrefix(lower, "--receive-pack=") ||

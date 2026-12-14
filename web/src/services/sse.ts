@@ -214,7 +214,8 @@ export function connectEventStream(handlers: SSEHandlers, directory?: string, ws
 
       // These notifications refresh separate lists and never read the transcript.
       if (evt.type === "hoxi.orchestration.updated" || evt.type === "hoxi.schedule.updated" ||
-          evt.type === "hoxi.intake.updated" || evt.type === "hoxi.collab.updated") {
+          evt.type === "hoxi.mcp.guard.updated" || evt.type === "hoxi.intake.updated" ||
+          evt.type === "hoxi.collab.updated") {
         handlers.onEvent(evt, eventDirectory);
         return;
       }

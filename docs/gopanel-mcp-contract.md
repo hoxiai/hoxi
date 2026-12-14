@@ -65,4 +65,4 @@ Every tool returns both human-readable `content` (`type: "text"`) and machine-re
 
 ## 4. Hoxi Desktop Auth Plane (Desktop-Only)
 
-Hoxi mounts `/api/hoxi/mcp-auth/{discover,start,poll,status,token}` strictly for local desktop callers (`isRemoteRequest` returns `403`; never added to `internal/gateway/tunnel.go`). Access tokens are stored atomically with mode `0600` under `"mcp:<serverId>"` in `~/.hoxi/auth.json` (`hoxipaths.EngineAuthPath()`) and are never exposed in plaintext to models or remote clients.
+Hoxi mounts `/api/hoxi/mcp-auth/{discover,start,poll,status,token}` strictly for local desktop callers (`isRemoteRequest` returns `403`; never added to `internal/gateway/tunnel.go`). Access tokens are stored atomically with mode `0600` under `"mcp:<serverId>"` in `~/.hoxi/engine-data/opencode/auth.json` (`hoxipaths.EngineAuthPath()`) via `ocstate`'s shared auth lock and are never exposed in plaintext to models or remote clients.

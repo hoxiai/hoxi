@@ -30,36 +30,59 @@ export default function ThreadWidthGrips(props: {
     ev.preventDefault();
     stopDrag();
 
+    const target = ev.currentTarget as HTMLElement | null;
+    const pointerId = ev.pointerId;
+    try {
+      target?.setPointerCapture(pointerId);
+    } catch {
+      /* ignore if synthetic event */
+    }
     const style = window.getComputedStyle(col);
     const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
     const startWidth = Math.max(320, col.getBoundingClientRect().width - padX);
     const startX = ev.clientX;
     const sign = side === "right" ? 1 : -1;
     let latest = startWidth;
+    let hasMoved = false;
 
     setDraggingSide(side);
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "col-resize";
 
     const onMove = (moveEv: PointerEvent) => {
+      if (Math.abs(moveEv.clientX - startX) < 2 && !hasMoved) return;
+      hasMoved = true;
       const delta = (moveEv.clientX - startX) * sign * 2;
       latest = clampThreadWidthPx(startWidth + delta);
       setThreadMaxWidthPx(latest, false);
     };
 
-    const finish = () => {
-      setThreadMaxWidthPx(latest, true);
+    const finish = (commit: boolean) => {
+      if (commit && hasMoved) {
+        setThreadMaxWidthPx(latest, true);
+      }
       stopDrag();
     };
+    const onPointerUp = () => finish(true);
+    const onAbort = () => finish(false);
 
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onAbort);
+    window.addEventListener("blur", onAbort);
 
     activeCleanup = () => {
+      try {
+        if (target?.hasPointerCapture?.(pointerId)) {
+          target.releasePointerCapture(pointerId);
+        }
+      } catch {
+        /* ignore */
+      }
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onAbort);
+      window.removeEventListener("blur", onAbort);
       document.body.style.cursor = prevCursor;
     };
   };

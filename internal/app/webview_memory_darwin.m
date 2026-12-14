@@ -4,6 +4,7 @@
 #import <WebKit/WebKit.h>
 #include <libproc.h>
 #include <sys/resource.h>
+#include <sys/sysctl.h>
 
 extern WKWebView *hoxi_main_webview(void);
 extern int hoxiGoWebViewMemory(unsigned long long footprint, int pressure);
@@ -55,8 +56,21 @@ void hoxi_webview_memory_start(void) {
         DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, main);
     if (pressureSource == NULL) return;
     dispatch_source_set_event_handler(pressureSource, ^{
-        systemPressure = (dispatch_source_get_data(pressureSource) &
-            (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+        int vmLevel = 0;
+        size_t vmLen = sizeof(vmLevel);
+        if (sysctlbyname("kern.memorystatus_vm_pressure_level", &vmLevel, &vmLen, NULL, 0) == 0) {
+            // 1 = NORMAL, 2 = WARN, 4 = CRITICAL; authoritative even when
+            // DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_NORMAL coalesce.
+            systemPressure = (vmLevel >= 2);
+        } else {
+            unsigned long flags = dispatch_source_get_data(pressureSource);
+            if ((flags & DISPATCH_MEMORYPRESSURE_NORMAL) != 0 &&
+                (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) == 0) {
+                systemPressure = NO;
+            } else {
+                systemPressure = (flags & (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+            }
+        }
         hoxi_sample_webview_memory();
     });
     dispatch_resume(pressureSource);

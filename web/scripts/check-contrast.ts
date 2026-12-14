@@ -172,7 +172,7 @@ function main() {
       const tokens =
         mode === "light"
           ? mergeMaps(rootLight, schemeLight)
-          : mergeMaps(rootLight, rootDark, schemeDark);
+          : mergeMaps(rootLight, rootDark, schemeLight, schemeDark);
 
       const panelRGB = resolveColorToken(tokens, "--bg-panel", null);
       if (!panelRGB) {

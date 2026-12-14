@@ -45,8 +45,9 @@ import (
 )
 
 type darwinDriver struct {
-	mu sync.RWMutex
-	cb driverCallbacks
+	mu   sync.RWMutex
+	cb   driverCallbacks
+	cbCh chan func()
 }
 
 var (
@@ -55,11 +56,31 @@ var (
 )
 
 func newPlatformDriver() platformDriver {
-	d := &darwinDriver{}
+	d := &darwinDriver{cbCh: make(chan func(), 256)}
+	go func(ch <-chan func()) {
+		for fn := range ch {
+			fn()
+		}
+	}(d.cbCh)
 	activeDarwinDriverMu.Lock()
 	activeDarwinDriver = d
 	activeDarwinDriverMu.Unlock()
 	return d
+}
+
+func enqueueDarwinCallback(fn func()) {
+	activeDarwinDriverMu.RLock()
+	d := activeDarwinDriver
+	activeDarwinDriverMu.RUnlock()
+	if d == nil || fn == nil {
+		return
+	}
+	select {
+	case d.cbCh <- fn:
+	default:
+		// Never block the Cocoa main thread if Go subscribers stall; run async fallback.
+		go fn()
+	}
 }
 
 func (d *darwinDriver) Capabilities() Capabilities {
@@ -192,7 +213,8 @@ func hoxiGoOverlayBoundsChanged(cKey *C.char, x, y, w, h C.int) {
 	key := C.GoString(cKey)
 	cb := currentDarwinCallbacks()
 	if cb.onBoundsChanged != nil {
-		go cb.onBoundsChanged(key, Rect{X: int(x), Y: int(y), Width: int(w), Height: int(h)})
+		rect := Rect{X: int(x), Y: int(y), Width: int(w), Height: int(h)}
+		enqueueDarwinCallback(func() { cb.onBoundsChanged(key, rect) })
 	}
 }
 
@@ -204,7 +226,8 @@ func hoxiGoOverlayClickThroughChanged(cKey *C.char, locked C.int) {
 	key := C.GoString(cKey)
 	cb := currentDarwinCallbacks()
 	if cb.onClickThroughChanged != nil {
-		go cb.onClickThroughChanged(key, locked != 0)
+		isLocked := locked != 0
+		enqueueDarwinCallback(func() { cb.onClickThroughChanged(key, isLocked) })
 	}
 }
 
@@ -216,7 +239,7 @@ func hoxiGoOverlayClosed(cKey *C.char) {
 	key := C.GoString(cKey)
 	cb := currentDarwinCallbacks()
 	if cb.onClosed != nil {
-		go cb.onClosed(key)
+		enqueueDarwinCallback(func() { cb.onClosed(key) })
 	}
 }
 
@@ -229,6 +252,6 @@ func hoxiGoOverlayMessage(cKey *C.char, cJSON *C.char) {
 	raw := C.GoString(cJSON)
 	cb := currentDarwinCallbacks()
 	if cb.onMessage != nil {
-		go cb.onMessage(key, raw)
+		enqueueDarwinCallback(func() { cb.onMessage(key, raw) })
 	}
 }

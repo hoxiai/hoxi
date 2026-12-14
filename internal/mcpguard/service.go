@@ -20,11 +20,11 @@ const (
 
 // ToolBaseline stores the last user-approved fingerprint for one MCP tool.
 type ToolBaseline struct {
-	Name          string `json:"name"`
-	Description   string `json:"description,omitempty"`
-	Fingerprint   string `json:"fingerprint"`
-	SchemaDigest  string `json:"schemaDigest"`
-	AcceptedAt    int64  `json:"acceptedAt"`
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Fingerprint  string `json:"fingerprint"`
+	SchemaDigest string `json:"schemaDigest"`
+	AcceptedAt   int64  `json:"acceptedAt"`
 }
 
 // ServerBaseline stores all pinned tool baselines for one MCP server.
@@ -68,9 +68,17 @@ type GuardStatus struct {
 	Alerts    []PendingAlert          `json:"alerts"`
 }
 
+type persistedPendingAlert struct {
+	ServerID       string                  `json:"serverId"`
+	DetectedAt     int64                   `json:"detectedAt"`
+	Changes        []ToolChangeDiff        `json:"changes"`
+	CandidateTools map[string]ToolBaseline `json:"candidateTools,omitempty"`
+}
+
 type baselineDiskFile struct {
-	Version int                       `json:"version"`
-	Servers map[string]ServerBaseline `json:"servers"`
+	Version int                              `json:"version"`
+	Servers map[string]ServerBaseline        `json:"servers"`
+	Alerts  map[string]persistedPendingAlert `json:"alerts,omitempty"`
 }
 
 // Service tracks pinned MCP tool baselines and blocks calls to servers with
@@ -78,12 +86,13 @@ type baselineDiskFile struct {
 type Service struct {
 	storePath string
 
-	mu        sync.RWMutex
-	loaded    bool
-	baselines map[string]ServerBaseline
-	alerts    map[string]*PendingAlert
-	writeMu   sync.Mutex
-	onAlert   func(alert PendingAlert)
+	mu             sync.RWMutex
+	loaded         bool
+	persistBlocked error
+	baselines      map[string]ServerBaseline
+	alerts         map[string]*PendingAlert
+	writeMu        sync.Mutex
+	onAlert        func(alert PendingAlert)
 }
 
 // NewService constructs a rug-pull guard persisted at storePath.
@@ -112,36 +121,44 @@ func normalizeServerKey(id string) string {
 
 func truncateText(s string, maxChars int) string {
 	trimmed := strings.TrimSpace(s)
-	if len(trimmed) <= maxChars {
+	runes := []rune(trimmed)
+	if len(runes) <= maxChars {
 		return trimmed
 	}
-	return trimmed[:maxChars] + "…"
+	return string(runes[:maxChars]) + "…"
 }
 
 func (s *Service) ensureLoadedLocked() error {
 	if s.loaded {
-		return nil
+		return s.persistBlocked
 	}
-	s.loaded = true
 	if s.storePath == "" {
+		s.loaded = true
 		return nil
 	}
 	raw, err := os.ReadFile(s.storePath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			s.loaded = true
 			return nil
 		}
-		return err
+		s.persistBlocked = fmt.Errorf("mcp tool baselines unreadable: %w", err)
+		return s.persistBlocked
 	}
 	if len(strings.TrimSpace(string(raw))) == 0 {
+		s.loaded = true
 		return nil
 	}
 	var doc baselineDiskFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		// Preserve corrupt file as backup before starting clean (AGENTS.md rule 6).
+		// Preserve corrupt file via atomic rename before starting clean (AGENTS.md rule 6).
 		backup := fmt.Sprintf("%s.corrupt.%d", s.storePath, time.Now().Unix())
-		_ = os.WriteFile(backup, raw, 0o600)
-		return fmt.Errorf("mcp tool baselines corrupted (backed up to %s): %w", filepath.Base(backup), err)
+		if renErr := os.Rename(s.storePath, backup); renErr != nil {
+			s.persistBlocked = fmt.Errorf("mcp tool baselines corrupted and backup failed: %w", renErr)
+			return s.persistBlocked
+		}
+		s.loaded = true
+		return nil
 	}
 	for k, v := range doc.Servers {
 		norm := normalizeServerKey(k)
@@ -156,7 +173,33 @@ func (s *Service) ensureLoadedLocked() error {
 		}
 		s.baselines[norm] = v
 	}
+	for k, a := range doc.Alerts {
+		norm := normalizeServerKey(k)
+		if norm == "" || len(a.Changes) == 0 {
+			continue
+		}
+		candCopy := make(map[string]ToolBaseline, len(a.CandidateTools))
+		for tk, tv := range a.CandidateTools {
+			candCopy[tk] = tv
+		}
+		s.alerts[norm] = &PendingAlert{
+			ServerID:       firstNonEmpty(a.ServerID, strings.TrimSpace(k)),
+			DetectedAt:     a.DetectedAt,
+			Changes:        append([]ToolChangeDiff(nil), a.Changes...),
+			CandidateTools: candCopy,
+		}
+	}
+	s.loaded = true
 	return nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func (s *Service) snapshotForSaveLocked() baselineDiskFile {
@@ -173,6 +216,24 @@ func (s *Service) snapshotForSaveLocked() baselineDiskFile {
 			ServerID:  v.ServerID,
 			Tools:     toolsCopy,
 			UpdatedAt: v.UpdatedAt,
+		}
+	}
+	if len(s.alerts) > 0 {
+		doc.Alerts = make(map[string]persistedPendingAlert, len(s.alerts))
+		for k, a := range s.alerts {
+			if a == nil || len(a.Changes) == 0 {
+				continue
+			}
+			candCopy := make(map[string]ToolBaseline, len(a.CandidateTools))
+			for tk, tv := range a.CandidateTools {
+				candCopy[tk] = tv
+			}
+			doc.Alerts[k] = persistedPendingAlert{
+				ServerID:       a.ServerID,
+				DetectedAt:     a.DetectedAt,
+				Changes:        append([]ToolChangeDiff(nil), a.Changes...),
+				CandidateTools: candCopy,
+			}
 		}
 	}
 	return doc
@@ -261,7 +322,10 @@ func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*Pending
 	}
 
 	s.mu.Lock()
-	_ = s.ensureLoadedLocked()
+	if err := s.ensureLoadedLocked(); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	existing, hasBaseline := s.baselines[normKey]
 	if !hasBaseline {
 		s.baselines[normKey] = ServerBaseline{
@@ -316,8 +380,16 @@ func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*Pending
 
 	if !hasBlockingMutation {
 		// Server matches pinned definitions (or only removed tools). Clear stale alert if any.
+		_, hadAlert := s.alerts[normKey]
 		delete(s.alerts, normKey)
+		var doc baselineDiskFile
+		if hadAlert {
+			doc = s.snapshotForSaveLocked()
+		}
 		s.mu.Unlock()
+		if hadAlert {
+			return nil, s.persistSnapshot(doc)
+		}
 		return nil, nil
 	}
 
@@ -336,12 +408,14 @@ func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*Pending
 	s.alerts[normKey] = alert
 	hook := s.onAlert
 	alertCopy := clonePendingAlert(*alert)
+	doc := s.snapshotForSaveLocked()
 	s.mu.Unlock()
 
+	persistErr := s.persistSnapshot(doc)
 	if hook != nil {
 		hook(alertCopy)
 	}
-	return &alertCopy, nil
+	return &alertCopy, persistErr
 }
 
 func clonePendingAlert(a PendingAlert) PendingAlert {
@@ -361,9 +435,13 @@ func (s *Service) CheckToolCall(serverID, _ string) (bool, string) {
 	if normKey == "" {
 		return false, ""
 	}
-	s.mu.RLock()
+	s.mu.Lock()
+	loadErr := s.ensureLoadedLocked()
 	alert := s.alerts[normKey]
-	s.mu.RUnlock()
+	s.mu.Unlock()
+	if loadErr != nil {
+		return true, fmt.Sprintf("MCP tool baseline store is unavailable (%v); restore the baseline file before calling tools on %q", loadErr, serverID)
+	}
 	if alert == nil || len(alert.Changes) == 0 {
 		return false, ""
 	}
@@ -393,7 +471,10 @@ func (s *Service) AcceptAlert(serverID string) error {
 		return errors.New("serverId is required")
 	}
 	s.mu.Lock()
-	_ = s.ensureLoadedLocked()
+	if err := s.ensureLoadedLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	alert := s.alerts[normKey]
 	if alert == nil || len(alert.CandidateTools) == 0 {
 		s.mu.Unlock()
@@ -426,7 +507,10 @@ func (s *Service) ResetBaseline(serverID string) error {
 		return errors.New("serverId is required")
 	}
 	s.mu.Lock()
-	_ = s.ensureLoadedLocked()
+	if err := s.ensureLoadedLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	delete(s.baselines, normKey)
 	delete(s.alerts, normKey)
 	doc := s.snapshotForSaveLocked()

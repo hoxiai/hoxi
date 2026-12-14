@@ -88,13 +88,14 @@ export async function confirmTurnUndo(): Promise<TurnUndoApplyResponse | null> {
       current.preview.expectedDigests,
       sessionDirectory(current.sessionID),
     );
+    // Refresh session diffs even if the user closed the modal while apply was in flight.
+    void refreshSessionDiff(current.sessionID).catch(() => {});
     if (seq !== previewSeq) return null;
     setTurnUndoModal({
       ...current,
       applying: false,
       appliedCount: res.files?.length ?? current.preview.files.length,
     });
-    void refreshSessionDiff(current.sessionID).catch(() => {});
     return res;
   } catch (err: unknown) {
     if (seq !== previewSeq) return null;

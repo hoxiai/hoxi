@@ -484,6 +484,13 @@ export type HoxiEvent =
       };
     }
   | {
+      type: "hoxi.mcp.guard.updated";
+      properties: {
+        serverID?: string;
+        changeCount?: number;
+      };
+    }
+  | {
       type: "hoxi.intake.updated";
       properties: {
         directory?: string;

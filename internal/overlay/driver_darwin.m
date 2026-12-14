@@ -33,6 +33,13 @@ extern void hoxiGoOverlayMessage(const char *key, const char *rawJSON);
 
 static NSString *const kHoxiOverlayBridgeName = @"hoxiOverlay";
 
+static NSString *hoxi_copy_utf8(const char *cstr) {
+    if (cstr == NULL) {
+        return nil;
+    }
+    return [[NSString alloc] initWithUTF8String:cstr];
+}
+
 static void hoxi_overlay_on_main(dispatch_block_t block) {
     if ([NSThread isMainThread]) {
         block();
@@ -83,7 +90,7 @@ static void hoxi_cocoa_to_top_left(NSRect frame, int *outX, int *outY, int *outW
     if (self.isUnlockBadge) {
         return NO;
     }
-    return YES;
+    return self.allowFocus;
 }
 - (BOOL)canBecomeMainWindow {
     return NO;
@@ -474,17 +481,33 @@ void hoxi_overlay_primary_work_area(int *outX, int *outY, int *outW, int *outH) 
     *outY = 0;
     *outW = 1440;
     *outH = 900;
-    @autoreleasepool {
-        if ([NSThread isMainThread]) {
+    __block BOOL gotVisible = NO;
+    __block int vx = 0, vy = 0, vw = 0, vh = 0;
+    dispatch_block_t readVisible = ^{
+        @autoreleasepool {
             NSScreen *screen = [NSScreen mainScreen];
             if (screen == nil && [NSScreen screens].count > 0) {
                 screen = [[NSScreen screens] objectAtIndex:0];
             }
             if (screen != nil) {
-                hoxi_cocoa_to_top_left(screen.visibleFrame, outX, outY, outW, outH);
-                return;
+                hoxi_cocoa_to_top_left(screen.visibleFrame, &vx, &vy, &vw, &vh);
+                gotVisible = (vw > 0 && vh > 0);
             }
         }
+    };
+    if ([NSThread isMainThread]) {
+        readVisible();
+    } else if (NSApp != nil && [NSApp isRunning]) {
+        dispatch_sync(dispatch_get_main_queue(), readVisible);
+    }
+    if (gotVisible) {
+        *outX = vx;
+        *outY = vy;
+        *outW = vw;
+        *outH = vh;
+        return;
+    }
+    @autoreleasepool {
         CGRect bounds = CGDisplayBounds(CGMainDisplayID());
         if (bounds.size.width > 0 && bounds.size.height > 0) {
             *outX = (int)bounds.origin.x;
@@ -499,9 +522,20 @@ int hoxi_overlay_open_or_update(const HoxiOverlayParams *params) {
     if (params == NULL || params->key == NULL) {
         return 0;
     }
-    NSString *key = [[NSString stringWithUTF8String:params->key] copy];
-    NSString *title = params->title != NULL ? [[NSString stringWithUTF8String:params->title] copy] : [@"Hoxi Overlay" copy];
-    NSString *html = params->html != NULL ? [[NSString stringWithUTF8String:params->html] copy] : nil;
+    NSString *key = hoxi_copy_utf8(params->key);
+    if (key == nil) {
+        return 0;
+    }
+    NSString *title = hoxi_copy_utf8(params->title);
+    if (title == nil) {
+        title = [@"Hoxi Overlay" copy];
+    }
+    NSString *html = hoxi_copy_utf8(params->html);
+    if (params->html != NULL && html == nil) {
+        [key release];
+        [title release];
+        return 0;
+    }
     HoxiOverlayParams copyParams = *params;
 
     hoxi_overlay_on_main(^{
@@ -575,9 +609,20 @@ int hoxi_overlay_update(const HoxiOverlayParams *params) {
     if (params == NULL || params->key == NULL) {
         return 0;
     }
-    NSString *key = [[NSString stringWithUTF8String:params->key] copy];
-    NSString *title = params->title != NULL ? [[NSString stringWithUTF8String:params->title] copy] : [@"Hoxi Overlay" copy];
-    NSString *html = (params->reloadHTML != 0 && params->html != NULL) ? [[NSString stringWithUTF8String:params->html] copy] : nil;
+    NSString *key = hoxi_copy_utf8(params->key);
+    if (key == nil) {
+        return 0;
+    }
+    NSString *title = hoxi_copy_utf8(params->title);
+    if (title == nil) {
+        title = [@"Hoxi Overlay" copy];
+    }
+    NSString *html = (params->reloadHTML != 0 && params->html != NULL) ? hoxi_copy_utf8(params->html) : nil;
+    if (params->reloadHTML != 0 && params->html != NULL && html == nil) {
+        [key release];
+        [title release];
+        return 0;
+    }
     HoxiOverlayParams copyParams = *params;
 
     hoxi_overlay_on_main(^{
@@ -602,7 +647,10 @@ void hoxi_overlay_close(const char *cKey) {
     if (cKey == NULL) {
         return;
     }
-    NSString *key = [[NSString stringWithUTF8String:cKey] copy];
+    NSString *key = hoxi_copy_utf8(cKey);
+    if (key == nil) {
+        return;
+    }
     hoxi_overlay_on_main(^{
         @autoreleasepool {
             NSMutableDictionary<NSString *, HoxiOverlayInstance *> *reg = hoxi_overlay_registry();
@@ -621,7 +669,10 @@ void hoxi_overlay_start_drag(const char *cKey) {
     if (cKey == NULL) {
         return;
     }
-    NSString *key = [[NSString stringWithUTF8String:cKey] copy];
+    NSString *key = hoxi_copy_utf8(cKey);
+    if (key == nil) {
+        return;
+    }
     hoxi_overlay_on_main(^{
         @autoreleasepool {
             HoxiOverlayInstance *inst = [hoxi_overlay_registry() objectForKey:key];
@@ -637,8 +688,13 @@ void hoxi_overlay_dispatch_json(const char *cKey, const char *cJSON) {
     if (cKey == NULL || cJSON == NULL) {
         return;
     }
-    NSString *key = [[NSString stringWithUTF8String:cKey] copy];
-    NSString *raw = [[NSString stringWithUTF8String:cJSON] copy];
+    NSString *key = hoxi_copy_utf8(cKey);
+    NSString *raw = hoxi_copy_utf8(cJSON);
+    if (key == nil || raw == nil) {
+        [key release];
+        [raw release];
+        return;
+    }
     hoxi_overlay_on_main(^{
         @autoreleasepool {
             HoxiOverlayInstance *inst = [hoxi_overlay_registry() objectForKey:key];

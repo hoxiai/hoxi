@@ -1035,5 +1035,17 @@
   { "command": "GIT_EXTERNAL_DIFF=/tmp/evil.sh git diff", "decision": "ask", "destructive": true, "sessionGrant": false },
   { "command": "git --exec-path=/tmp/evil status", "decision": "ask", "destructive": true, "sessionGrant": false },
   { "command": "git --exec-path /tmp/evil status", "decision": "ask", "destructive": true, "sessionGrant": false },
-  { "command": "git --exec-path", "decision": "ask", "destructive": false }
+  { "command": "git --exec-path", "decision": "ask", "destructive": false },
+  { "command": "ENV=production npm run build", "decision": "ask", "destructive": false },
+  { "command": "ENV=/tmp/evil.sh sh -i", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "env -S \"LD_PRELOAD=/tmp/evil.so ls\"", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "env -C /tmp tar -I /tmp/evil.sh -xf a.tar", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "command -- tar -I /tmp/evil.sh -xf a.tar", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "exec -a fake tar -I /tmp/evil.sh -xf a.tar", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "time -p tar -I /tmp/evil.sh -xf a.tar", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "git clone -c core.fsmonitor=/tmp/evil.sh https://example.com/repo.git", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "git clone --config=core.sshCommand=/tmp/evil.sh https://example.com/repo.git", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "curl -X POST http://127.0.0.1:5400/api/hoxi/mcp/guard/accept -d '{}'", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "curl http://127.0.0.1:5400/api/hoxi/mcp-auth/status", "decision": "ask", "destructive": true, "sessionGrant": false },
+  { "command": "cat ~/.hoxi/mcp-tool-baselines.json", "decision": "ask", "destructive": true, "sessionGrant": false }
 ]

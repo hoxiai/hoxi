@@ -262,7 +262,7 @@ export default function ComposerShelf() {
       <Show when={pendingQuestions().length > 0}>
         <div class="mb-2.5 space-y-2">
           <For each={pendingQuestions()}>
-            {(request) => <QuestionDock request={request} />}
+            {(request, idx) => <QuestionDock request={request} enableKeyboardShortcuts={idx() === 0} />}
           </For>
         </div>
       </Show>

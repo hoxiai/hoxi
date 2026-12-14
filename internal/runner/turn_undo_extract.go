@@ -115,19 +115,22 @@ func extractTurnUndoOps(worktreePath string, msgs []MessageTurn) []turnUndoRecor
 					}
 					before, hasBefore := stringValueOK(fm, "before")
 					after, hasAfter := stringValueOK(fm, "after")
-					if !hasBefore && !hasAfter {
-						ops = append(ops, turnUndoRecordedOp{
-							relPath:     rel,
-							kind:        turnUndoOpUnsupported,
-							unsupported: "tool did not record before/after file snapshots for surgical undo",
-						})
-						continue
-					}
 					ct := "edit"
 					if itemType == "add" || itemType == "added" {
 						ct = "add"
 					} else if itemType == "delete" || itemType == "deleted" {
 						ct = "delete"
+					}
+					validSnapshot := (ct == "edit" && hasBefore && hasAfter) ||
+						(ct == "add" && hasAfter) ||
+						(ct == "delete" && hasBefore)
+					if !validSnapshot {
+						ops = append(ops, turnUndoRecordedOp{
+							relPath:     rel,
+							kind:        turnUndoOpUnsupported,
+							unsupported: "tool did not record complete before/after file snapshots for surgical undo",
+						})
+						continue
 					}
 					ops = append(ops, turnUndoRecordedOp{
 						relPath:    rel,

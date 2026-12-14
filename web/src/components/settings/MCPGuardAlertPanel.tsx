@@ -65,7 +65,7 @@ export function MCPGuardAlertPanel(props: {
   };
 
   return (
-    <Show when={mcpGuardAlerts().length > 0 || mcpGuardBaselines().length > 0}>
+    <Show when={mcpGuardAlerts().length > 0 || mcpGuardBaselines().length > 0 || Boolean(localMsg())}>
       <div class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 px-4 py-3 space-y-2.5">
         <Show when={mcpGuardAlerts().length > 0}>
           <div class="space-y-2">

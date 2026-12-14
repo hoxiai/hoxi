@@ -53,6 +53,7 @@
 │   ├── codeindex/, lsp/, recall/, forge/ # [业务层] 符号分块、调用链启发式与向量/BM25 索引 / 暂未接入运行时的常驻 LSP 客户端 / 跨会话 BM25 召回 / GitHub (gh CLI)
 │   ├── skills/                       # [业务层] Agent Skills 与技能可用性检查
 │   ├── tunnel/, pairing/, cloudflared/, remotehost/ # [业务层] GoPanel 隧道 / 扫码配对与 E2EE / Cloudflare Tunnel / 跨平台 `hoxi host` 无头宿主与挂载
+│   ├── mcpauth/, mcpguard/               # [业务层] 远端 MCP OAuth 2.1 PKCE 与 Bearer 凭据管理 / MCP 工具定义防篡改（Rug-Pull）基线守卫
 │   ├── auth/, attachment/, devpulse/, promptassist/, sandbox/, updater/, telemetry/ # [业务层]
 │   └── hoxipaths/, hoxiconfig/, canonical/, llm/, agentcli/, agyhook/, claudeconfig/, dataprofiles/, diagnostics/, buildinfo/, notify/, osopen/, reclaim/, sqlitecli/, statusbar/, subproc/, textindex/, testutil/execstub/ # [底座层/测试辅助]
 ├── web/src/{components,store,services,policy,i18n,__tests__}/ # 按域 UI、响应式 Store（workspace.ts 扁平导出）、网络层、审批策略 JS 镜像、双语词条与单测

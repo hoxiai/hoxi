@@ -97,3 +97,51 @@ func TestClassGrantTTLExpiresAutomatically(t *testing.T) {
 		t.Fatalf("expected expired grant to be pruned from listGrants, got %#v", got)
 	}
 }
+
+func TestProductionSSHRefusesExactAlwaysAndSilentTest(t *testing.T) {
+	svc := NewService(t.TempDir(), nil, nil, "")
+	svc.SetDataProfileTierChecker(func(profileID string) (string, bool) {
+		if profileID == "prod-ssh" {
+			return dataprofiles.TierProduction, true
+		}
+		return dataprofiles.TierStandard, true
+	})
+
+	// Production SSH test action must NOT auto-allow silently.
+	allowed, forceAsk := svc.evaluateDataOrRemoteToolCall("hoxi_data", map[string]interface{}{
+		"action":  "test",
+		"profile": "prod-ssh",
+	}, false)
+	if allowed || !forceAsk {
+		t.Fatalf("expected production SSH test action to force ask, got allowed=%v forceAsk=%v", allowed, forceAsk)
+	}
+
+	// Standard SSH test action must NOT auto-allow in manual mode.
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeManual})
+	allowedManual, _ := svc.evaluateDataOrRemoteToolCall("hoxi_data", map[string]interface{}{
+		"action":  "test",
+		"profile": "std-ssh",
+	}, false)
+	if allowedManual {
+		t.Fatal("expected manual mode to require confirmation for hoxi_data test action")
+	}
+
+	// Production SSH permission item must refuse exact "always" grant via runnerExactGrantError.
+	prodPerm := map[string]interface{}{
+		"permission": "tool",
+		"metadata": map[string]interface{}{
+			"tool":          "hoxi_data",
+			"productionSSH": true,
+		},
+	}
+	if problem := runnerExactGrantError(prodPerm); problem == "" {
+		t.Fatal("expected runnerExactGrantError to reject exact always grant for production SSH")
+	}
+
+	// PermissionReplyDigestWithTTL must distinguish TTL values.
+	d1 := PermissionReplyDigestWithTTL("per_1", "once", "", true, 15)
+	d2 := PermissionReplyDigestWithTTL("per_1", "once", "", true, 60)
+	if d1 == d2 {
+		t.Fatal("expected distinct digests for different grant TTL values")
+	}
+}

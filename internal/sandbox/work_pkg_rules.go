@@ -50,6 +50,10 @@ var (
 		"/usr",
 		"/bin",
 		"/sbin",
+		"/lib",
+		"/lib64",
+		"/boot",
+		"/run",
 		"/etc",
 		"/private/etc",
 		"/opt",
@@ -112,6 +116,10 @@ func InstallerProfile(network NetworkMode, scratch string, writable ...string) (
 		return Profile{}, errors.New("installer needs a user home directory")
 	}
 	protected := append(secretReadRules(""), agentCredentialRules()...)
+	protected = append(protected, credentialSocketRules()...)
+	protected = append(protected, containerDaemonSocketRules()...)
+	resolvedHome := resolvePathSymlinks(home)
+	homeLibrary := filepath.Join(resolvedHome, "Library")
 	var allow []PathRule
 	for i, dir := range append([]string{scratch}, writable...) {
 		resolved, err := filepath.EvalSymlinks(dir)
@@ -125,6 +133,9 @@ func InstallerProfile(network NetworkMode, scratch string, writable ...string) (
 			if isSameOrSubpath(dir, resolvePathSymlinks(broad)) {
 				return Profile{}, fmt.Errorf("overly broad installation directory: %q", dir)
 			}
+		}
+		if isSameOrSubpath(homeLibrary, dir) || isSameOrSubpath(dir, homeLibrary) {
+			return Profile{}, fmt.Errorf("installation directory intersects user Library: %q", dir)
 		}
 		if isSameOrSubpath(roots.hoxiHome, dir) && (i == 0 || !(isSameOrSubpath(roots.toolchains, dir) || isStrictSubpath(roots.runtimes, dir))) {
 			return Profile{}, fmt.Errorf("protected installation directory: %q", dir)

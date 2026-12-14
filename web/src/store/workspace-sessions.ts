@@ -11,7 +11,8 @@ import {
 } from "./message-lookup";
 import { clearPendingHistoryPatch, forgetPendingSessionAI, restoreSessionAI } from "./session-ai";
 import { clearSessionGoal } from "./session-goal-state";
-import { clearSessionSideChat } from "./side-chat";
+import { clearSessionSideChat, clearSideChatQuote } from "./side-chat";
+import { closeTurnUndoModal, turnUndoModal } from "./turn-undo";
 import { forgetSessionTaskHistory } from "./task-history";
 import {
   forgetSessionHistory,
@@ -588,6 +589,8 @@ export async function selectSession(sessionID: string): Promise<void> {
     Boolean(workspace.aiBySession[sessionID] || !isSessionBusy(sessionID));
   batch(() => {
     if (workspace.activeSessionID !== sessionID) {
+      clearSideChatQuote();
+      closeTurnUndoModal();
       setWorkspace({
         inspectedFilePath: null,
         inspectedFileLine: null,
@@ -733,6 +736,7 @@ export function purgeSessionsFromStoreState(
   forgetComposerSubagents(allIDs);
   forgetSessionRequests(allIDs);
   forgetSessionTelemetry(allIDs);
+  if (turnUndoModal() && idSet.has(turnUndoModal()!.sessionID)) closeTurnUndoModal();
   let surfaceRemoved = false;
   for (const id of allIDs) {
     settledSessionLoads.delete(id);

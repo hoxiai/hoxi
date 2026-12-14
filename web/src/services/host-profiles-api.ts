@@ -105,6 +105,13 @@ export interface RemoteHostProbeResponse {
   };
 }
 
+function normalizeSSHForward(raw: SSHPortForwardItem & { profile?: string }): SSHPortForwardItem {
+  return {
+    ...raw,
+    profileID: raw.profileID || raw.profile || "",
+  };
+}
+
 export const hostProfilesAPI = {
   async listDataProfiles(): Promise<DataProfileItem[]> {
     const res = await requestJSON<{ profiles?: DataProfileItem[] }>("/api/hoxi/dataprofiles");
@@ -144,16 +151,18 @@ export const hostProfilesAPI = {
   },
 
   async listSSHForwards(): Promise<SSHPortForwardItem[]> {
-    const res = await requestJSON<{ forwards?: SSHPortForwardItem[] }>("/api/hoxi/dataprofiles/forwards");
-    return Array.isArray(res?.forwards) ? res.forwards : [];
+    const res = await requestJSON<{ forwards?: Array<SSHPortForwardItem & { profile?: string }> }>(
+      "/api/hoxi/dataprofiles/forwards",
+    );
+    return Array.isArray(res?.forwards) ? res.forwards.map(normalizeSSHForward) : [];
   },
 
   async stopSSHForward(id: string): Promise<SSHPortForwardItem[]> {
-    const res = await requestJSON<{ forwards?: SSHPortForwardItem[] }>(
+    const res = await requestJSON<{ forwards?: Array<SSHPortForwardItem & { profile?: string }> }>(
       `/api/hoxi/dataprofiles/forwards/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     );
-    return Array.isArray(res?.forwards) ? res.forwards : [];
+    return Array.isArray(res?.forwards) ? res.forwards.map(normalizeSSHForward) : [];
   },
 
   async listRemoteHosts(): Promise<RemoteHostItem[]> {

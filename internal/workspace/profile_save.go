@@ -26,13 +26,13 @@ func (s *workspaceStore) Create(input saveWorkspaceRequest) (workspaceProfile, e
 // are merged into it as aliases. Folders may also belong to other visible
 // workspaces, except that no two visible workspaces share a primary folder.
 func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input saveWorkspaceRequest, replacedPaths ...string) (workspaceProfile, error) {
-	hidden, err := s.hiddenOwnersLocked(folders, "")
+	wantArchived := input.Archived != nil && *input.Archived
+	hidden, err := s.hiddenOwnersLocked(folders, "", !wantArchived)
 	if err != nil {
 		return workspaceProfile{}, err
 	}
 	prev := s.snapshotLocked()
 	now := time.Now().UTC().Format(time.RFC3339)
-	wantArchived := input.Archived != nil && *input.Archived
 	created := workspaceProfile{
 		ID:        generateWorkspaceUUID(),
 		Archived:  wantArchived,
@@ -43,10 +43,11 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 		created.ArchivedAt = now
 	}
 	existingFolderIDs := map[string]string{}
-	// If an archived workspace already owns this primary folder, restore and
-	// update it in place instead of creating a duplicate profile.
+	// If an archived workspace already owns this primary folder, reuse/restore it
+	// in place (preserving secondary folders when only the primary was supplied
+	// and keeping its saved list position) instead of creating a duplicate profile.
 	var restoredArchived *workspaceProfile
-	if !wantArchived && len(folders) > 0 {
+	if len(folders) > 0 {
 		primaryComp := comparableFolderPath(folders[0].Path)
 		for _, ws := range s.workspaces {
 			if ws.Hidden || !ws.Archived {
@@ -65,6 +66,16 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 		}
 	}
 	if restoredArchived != nil {
+		if len(folders) == 1 && len(restoredArchived.Folders) > 1 {
+			seenInput := map[string]bool{comparableFolderPath(folders[0].Path): true}
+			for _, rf := range restoredArchived.Folders {
+				comp := comparableFolderPath(rf.Path)
+				if comp != "" && !seenInput[comp] {
+					seenInput[comp] = true
+					folders = append(folders, workspaceFolderInput{ID: rf.ID, Path: rf.Path, IsPrimary: false})
+				}
+			}
+		}
 		for _, folder := range restoredArchived.Folders {
 			comp := comparableFolderPath(folder.Path)
 			if existingFolderIDs[comp] == "" && folder.ID != "" {
@@ -88,7 +99,9 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 		created.Surface = restoredArchived.Surface
 		created.CreatedAt = restoredArchived.CreatedAt
 		created.Aliases = append(created.Aliases, restoredArchived.Aliases...)
-		s.dropProfileLocked(restoredArchived.ID)
+		if wantArchived && restoredArchived.ArchivedAt != "" {
+			created.ArchivedAt = restoredArchived.ArchivedAt
+		}
 	} else if len(hidden) > 0 {
 		promoted := s.workspaces[s.indexOfLocked(hidden[0])]
 		created.ID, created.Color, created.Surface, created.CreatedAt = promoted.ID, promoted.Color, promoted.Surface, promoted.CreatedAt
@@ -128,7 +141,15 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 		}
 		created.Folders[idx] = workspaceFolder{ID: id, Path: f.Path, IsPrimary: f.IsPrimary, Position: idx}
 	}
-	s.workspaces = append(s.workspaces, created)
+	if restoredArchived != nil {
+		if idx := s.indexOfLocked(restoredArchived.ID); idx >= 0 {
+			s.workspaces[idx] = created
+		} else {
+			s.workspaces = append(s.workspaces, created)
+		}
+	} else {
+		s.workspaces = append(s.workspaces, created)
+	}
 	for _, oldRaw := range replacedPaths {
 		if !strings.ContainsAny(oldRaw, `/\`) && !strings.HasPrefix(strings.TrimSpace(oldRaw), "~") {
 			continue
@@ -231,7 +252,20 @@ func (s *workspaceStore) updateLocked(targetIdx int, input saveWorkspaceRequest)
 	if err != nil {
 		return workspaceProfile{}, nil, err
 	}
-	hidden, err := s.hiddenOwnersLocked(folders, before.ID)
+	now := time.Now().UTC().Format(time.RFC3339)
+	archived := before.Archived
+	archivedAt := before.ArchivedAt
+	if input.Archived != nil {
+		archived = *input.Archived
+		if archived {
+			if !before.Archived || archivedAt == "" {
+				archivedAt = now
+			}
+		} else {
+			archivedAt = ""
+		}
+	}
+	hidden, err := s.hiddenOwnersLocked(folders, before.ID, !archived)
 	if err != nil {
 		return workspaceProfile{}, nil, err
 	}
@@ -277,19 +311,6 @@ func (s *workspaceStore) updateLocked(targetIdx int, input saveWorkspaceRequest)
 	surface := normalizeWorkspaceSurface(input.Surface)
 	if surface == "" {
 		surface = before.Surface
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	archived := before.Archived
-	archivedAt := before.ArchivedAt
-	if input.Archived != nil {
-		archived = *input.Archived
-		if archived {
-			if !before.Archived || archivedAt == "" {
-				archivedAt = now
-			}
-		} else {
-			archivedAt = ""
-		}
 	}
 	updated := workspaceProfile{
 		ID:         before.ID,
@@ -356,8 +377,8 @@ func (s *workspaceStore) folderOwnedByOtherLocked(compPath, selfID string) bool 
 // the directory sessions are attributed by, so it is rejected when it is
 // already the primary folder of another visible workspace. folders[0] is the
 // primary (validateWorkspaceFolders orders it first).
-func (s *workspaceStore) hiddenOwnersLocked(folders []workspaceFolderInput, selfID string) ([]string, error) {
-	if len(folders) > 0 {
+func (s *workspaceStore) hiddenOwnersLocked(folders []workspaceFolderInput, selfID string, checkActivePrimary bool) ([]string, error) {
+	if checkActivePrimary && len(folders) > 0 {
 		primary := comparableFolderPath(folders[0].Path)
 		for _, ws := range s.workspaces {
 			if ws.ID == selfID || ws.Hidden || ws.Archived {

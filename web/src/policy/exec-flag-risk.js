@@ -12,7 +12,6 @@ const EXEC_HIJACK_ENV_NAMES = new Set([
   "DYLD_INSERT_LIBRARIES",
   "DYLD_FORCE_FLAT_NAMESPACE",
   "BASH_ENV",
-  "ENV",
   "ZDOTDIR",
   "FPATH",
   "PYTHONSTARTUP",
@@ -79,6 +78,10 @@ function isExecHijackAssignment(word) {
   const upper = name.toUpperCase();
   if (EXEC_HIJACK_ENV_NAMES.has(upper)) return true;
   if (upper === "NODE_OPTIONS") return NODE_OPTIONS_EXEC_RE.test(word.slice(eq + 1));
+  if (upper === "ENV") {
+    const val = word.slice(eq + 1).trim();
+    return val.includes("/") || val.includes("\\") || val.startsWith(".") || val.startsWith("~");
+  }
   return false;
 }
 
@@ -151,12 +154,22 @@ function hasUnsafeGitExecArgs(args) {
   if (i >= args.length) return false;
   const sub = args[i].toLowerCase();
   const rest = args.slice(i + 1);
-  for (const arg of rest) {
+  for (let j = 0; j < rest.length; j++) {
+    const arg = rest[j];
     if (arg === "--") break;
     const lower = arg.toLowerCase();
     if (GIT_UPLOAD_PACK_SUBS.has(sub)) {
       if (lower === "--upload-pack" || lower.startsWith("--upload-pack=")) return true;
       if (sub === "ls-remote" && (arg === "-u" || (arg.startsWith("-u") && arg.length > 2))) return true;
+      if (sub === "clone") {
+        if ((arg === "-c" || lower === "--config") && j + 1 < rest.length) {
+          if (isRiskyGitConfigEntry(rest[j + 1])) return true;
+          j++;
+          continue;
+        }
+        if (arg.startsWith("-c") && arg.length > 2 && isRiskyGitConfigEntry(arg.slice(2))) return true;
+        if (lower.startsWith("--config=") && isRiskyGitConfigEntry(arg.slice("--config=".length))) return true;
+      }
     } else if (sub === "push") {
       if (lower === "--receive-pack" || lower.startsWith("--receive-pack=") ||
         lower === "--exec" || lower.startsWith("--exec=")) return true;
@@ -168,7 +181,7 @@ function hasUnsafeGitExecArgs(args) {
   return false;
 }
 
-function segmentHasExecFlagOrEnvRisk(words) {
+function segmentHasExecFlagOrEnvRisk(words, shellWords) {
   let i = 0;
   while (i < words.length && ENV_ASSIGN_RE.test(words[i])) {
     if (isExecHijackAssignment(words[i])) return true;
@@ -191,12 +204,29 @@ function segmentHasExecFlagOrEnvRisk(words) {
           k++;
           continue;
         }
-        if (w === "-i" || w === "-" || w === "--ignore-environment" || w === "-0" || w === "--null" || w.startsWith("--unset=")) {
+        if (w === "-i" || w === "-" || w === "--ignore-environment" || w === "-0" || w === "--null" ||
+          w.startsWith("--unset=") || w.startsWith("--chdir=")) {
           k++;
           continue;
         }
-        if ((w === "-u" || w === "--unset") && k + 1 < cur.length) {
+        if ((w === "-u" || w === "--unset" || w === "-C" || w === "--chdir") && k + 1 < cur.length) {
           k += 2;
+          continue;
+        }
+        if (w === "-S" || w === "--split-string") {
+          if (k + 1 < cur.length) {
+            const split = shellWords(cur[k + 1]);
+            cur = [...split, ...cur.slice(k + 2)];
+            k = 0;
+            continue;
+          }
+          k++;
+          break;
+        }
+        if (w.startsWith("--split-string=")) {
+          const split = shellWords(w.slice("--split-string=".length));
+          cur = [...split, ...cur.slice(k + 1)];
+          k = 0;
           continue;
         }
         if (w === "--") {
@@ -208,9 +238,47 @@ function segmentHasExecFlagOrEnvRisk(words) {
       cur = cur.slice(k);
       continue;
     }
-    if (base === "nohup" || base === "time" || base === "exec" || base === "command") {
-      if (base === "command" && cur.length >= 2 && (cur[1] === "-v" || cur[1] === "-V")) return false;
-      cur = cur.slice(1);
+    if (base === "command") {
+      let k = 1;
+      while (k < cur.length) {
+        const w = cur[k];
+        if (w === "-v" || w === "-V") return false;
+        if (w === "-p") { k++; continue; }
+        if (w === "--") { k++; break; }
+        break;
+      }
+      cur = cur.slice(k);
+      continue;
+    }
+    if (base === "exec") {
+      let k = 1;
+      while (k < cur.length) {
+        const w = cur[k];
+        if (w === "-c" || w === "-l") { k++; continue; }
+        if (w === "-a" && k + 1 < cur.length) { k += 2; continue; }
+        if (w === "--") { k++; break; }
+        break;
+      }
+      cur = cur.slice(k);
+      continue;
+    }
+    if (base === "time") {
+      let k = 1;
+      while (k < cur.length) {
+        const w = cur[k];
+        if (w === "-p" || w === "-l" || w === "-v" || w === "-h" || w === "--portability" || w === "--verbose") { k++; continue; }
+        if ((w === "-f" || w === "-o" || w === "--format" || w === "--output") && k + 1 < cur.length) { k += 2; continue; }
+        if (w.startsWith("--format=") || w.startsWith("--output=")) { k++; continue; }
+        if (w === "--") { k++; break; }
+        break;
+      }
+      cur = cur.slice(k);
+      continue;
+    }
+    if (base === "nohup") {
+      let k = 1;
+      if (k < cur.length && cur[k] === "--") k++;
+      cur = cur.slice(k);
       continue;
     }
     if (base === "timeout" || base === "gtimeout") {
@@ -235,7 +303,7 @@ export function hasExecFlagOrEnvRisk(command, splitCommandChain, shellWords) {
     let words = shellWords(segment);
     while (words.length > 0 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
     if (words.length === 0) continue;
-    if (segmentHasExecFlagOrEnvRisk(words)) return true;
+    if (segmentHasExecFlagOrEnvRisk(words, shellWords)) return true;
   }
   return false;
 }

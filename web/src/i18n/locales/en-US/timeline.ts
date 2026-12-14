@@ -686,6 +686,8 @@ export const timeline = {
   sideChatPlaceholder: "Ask beside this session... (Enter to send, Shift+Enter newline)",
   sideChatSend: "Send side question",
   sideChatAskSelectionBtn: "Side Chat",
+  sideChatCanceled: "Canceled",
+  sideChatRequestFailed: "Side chat request failed",
   turnUndoBtn: "Undo Turn Files",
   turnUndoBtnTooltip: "Surgically reverse only this turn's file edits while keeping later turns intact",
   turnUndoTitle: "Surgical Turn File Undo",

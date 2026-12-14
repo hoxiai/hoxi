@@ -104,8 +104,13 @@ function createPierreWorkerPool(lineDiffType: "none" | "word-alt"): WorkerPoolMa
   }
 }
 
-function getPierreWorkerPool(style: "unified" | "split"): WorkerPoolManager | undefined {
+function getPierreWorkerPool(style: "unified" | "split", reduced = false): WorkerPoolManager | undefined {
   if (typeof window === "undefined" || typeof Worker === "undefined") return undefined;
+  // During memory pressure, never spawn a second Web Worker pool when one is already alive.
+  if (reduced) {
+    if (unifiedWorkerPool) return unifiedWorkerPool;
+    if (splitWorkerPool) return splitWorkerPool;
+  }
   if (style === "split") {
     if (!splitWorkerPool) splitWorkerPool = createPierreWorkerPool("word-alt");
     return splitWorkerPool;
@@ -243,7 +248,7 @@ export function FileDiffBlock(props: {
       patch.length > LARGE_DIFF_BYTE_THRESHOLD ||
       (before?.length ?? 0) + (after?.length ?? 0) > LARGE_DIFF_BYTE_THRESHOLD;
 
-    const pool = getPierreWorkerPool(isLarge ? "unified" : diffStyle);
+    const pool = getPierreWorkerPool(isLarge ? "unified" : diffStyle, reduced);
     const lineClickCb = props.onLineNumberClick;
     const opts: FileDiffOptions<undefined, undefined> = {
       theme: { dark: "pierre-dark", light: "pierre-light" },

@@ -26,6 +26,8 @@ type RemoteAuthMode = "none" | "oauth" | "bearer";
 const inputClass =
   "rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] px-3 py-1.5 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent-primary)]";
 
+const VALID_MCP_SERVER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
 export function McpServersSection() {
   const [mcpServers, setMcpServers] = createSignal<Record<string, any>>({});
   const [showAddMcp, setShowAddMcp] = createSignal(false);
@@ -45,27 +47,32 @@ export function McpServersSection() {
 
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let disposed = false;
+  let oauthFlowGen = 0;
 
   const stopOAuthPoll = () => {
+    oauthFlowGen++;
     if (pollTimer !== undefined) {
       clearInterval(pollTimer);
       pollTimer = undefined;
     }
-    setAuthorizingId(null);
+    if (!disposed) setAuthorizingId(null);
   };
 
   const setTimedFeedback = (next: { ok: boolean; text: string }) => {
+    if (disposed) return;
     if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
     setFeedback(next);
     if (next.ok) {
       feedbackTimer = setTimeout(() => {
         feedbackTimer = undefined;
-        setFeedback(null);
+        if (!disposed) setFeedback(null);
       }, 4000);
     }
   };
 
   onCleanup(() => {
+    disposed = true;
     if (feedbackTimer !== undefined) clearTimeout(feedbackTimer);
     stopOAuthPoll();
   });
@@ -94,18 +101,25 @@ export function McpServersSection() {
 
   const beginOAuthFlow = async (serverId: string, serverUrl: string) => {
     stopOAuthPoll();
+    const flowGen = ++oauthFlowGen;
     setAuthorizingId(serverId);
     setFeedback(null);
     try {
       const started = await startRemoteMcpOAuth({ serverId, serverUrl });
+      if (disposed || flowGen !== oauthFlowGen) return;
       setTimedFeedback({
         ok: true,
         text: t("models.mcpOAuthWaiting", { id: serverId }),
       });
       pollTimer = setInterval(() => {
+        if (disposed || flowGen !== oauthFlowGen) {
+          stopOAuthPoll();
+          return;
+        }
         void (async () => {
           try {
             const res = await pollRemoteMcpOAuth(started.state);
+            if (disposed || flowGen !== oauthFlowGen) return;
             if (res.status === "authorized") {
               stopOAuthPoll();
               setTimedFeedback({
@@ -120,12 +134,14 @@ export function McpServersSection() {
               });
             }
           } catch (err: unknown) {
+            if (disposed || flowGen !== oauthFlowGen) return;
             stopOAuthPoll();
             setTimedFeedback({ ok: false, text: errorMessageOf(err, t("models.mcpServerOAuthFailed", { id: serverId })) });
           }
         })();
       }, 1500);
     } catch (err: unknown) {
+      if (disposed || flowGen !== oauthFlowGen) return;
       stopOAuthPoll();
       setTimedFeedback({
         ok: false,
@@ -158,6 +174,10 @@ export function McpServersSection() {
     const id = mcpName().trim().replace(/[^a-zA-Z0-9._-]/g, "-");
     const target = mcpTarget().trim();
     if (!id || !target || saving()) return;
+    if (!VALID_MCP_SERVER_ID_RE.test(id)) {
+      setTimedFeedback({ ok: false, text: t("models.mcpInvalidServerId") });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
@@ -174,7 +194,6 @@ export function McpServersSection() {
       const mode = mcpType() === "remote" ? authMode() : "none";
       const tokenVal = bearerToken().trim();
       const scopeVal = tokenScope().trim();
-      resetForm();
 
       if (mode === "bearer" && tokenVal) {
         await saveRemoteMcpToken({
@@ -183,10 +202,13 @@ export function McpServersSection() {
           accessToken: tokenVal,
           scope: scopeVal || undefined,
         });
+        resetForm();
         setTimedFeedback({ ok: true, text: t("models.mcpAddedWithToken", { id }) });
       } else if (mode === "oauth") {
+        resetForm();
         await beginOAuthFlow(id, target);
       } else {
+        resetForm();
         setTimedFeedback({ ok: true, text: t("models.mcpAdded", { id }) });
       }
     } catch (err: unknown) {
@@ -416,11 +438,13 @@ export function McpServersSection() {
                         >
                           <KeyRound size={10} />
                           <span>
-                            {tokenInfo()?.expired
-                              ? t("models.mcpAuthExpiredBadge")
-                              : tokenInfo()?.authType === "oauth"
-                                ? "OAuth 2.1"
-                                : "Bearer"}
+                            {tokenInfo()?.revoked
+                              ? t("models.mcpAuthRevokedBadge")
+                              : tokenInfo()?.expired
+                                ? t("models.mcpAuthExpiredBadge")
+                                : tokenInfo()?.authType === "oauth"
+                                  ? "OAuth 2.1"
+                                  : "Bearer"}
                           </span>
                         </span>
                       </Show>

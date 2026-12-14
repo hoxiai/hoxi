@@ -90,9 +90,14 @@ export function buildRemoteMcpServerEntry(params: {
   return entry;
 }
 
+let authStatusSeq = 0;
+
 export async function loadMcpAuthStatus(): Promise<Record<string, MCPTokenStatus>> {
+  const seq = ++authStatusSeq;
   const map = await mcpAuthAPI.getStatus();
-  setMcpAuthStatus(map);
+  if (seq === authStatusSeq) {
+    setMcpAuthStatus(map);
+  }
   return map;
 }
 
@@ -118,11 +123,13 @@ export async function saveRemoteMcpToken(payload: {
   accessToken: string;
   scope?: string;
 }): Promise<void> {
+  authStatusSeq++;
   await mcpAuthAPI.saveToken(payload);
   await loadMcpAuthStatus();
 }
 
 export async function deleteRemoteMcpToken(id: string): Promise<void> {
+  authStatusSeq++;
   await mcpAuthAPI.deleteToken(id);
   const lower = id.toLowerCase();
   setMcpAuthStatus((prev) => {

@@ -680,6 +680,8 @@ export const timeline: TimelineI18n = {
   sideChatPlaceholder: "随时旁路提问...（Enter 发送，Shift+Enter 换行）",
   sideChatSend: "发送旁路问题",
   sideChatAskSelectionBtn: "旁路提问",
+  sideChatCanceled: "已取消",
+  sideChatRequestFailed: "旁路问答请求失败",
   turnUndoBtn: "仅撤本轮文件",
   turnUndoBtnTooltip: "仅逆向剥离本轮文件修改，保留后续轮次对其他位置的改动与对话记录",
   turnUndoTitle: "单轮文件外科撤销",

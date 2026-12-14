@@ -324,6 +324,13 @@ export function AssistantTurnFooter(props: {
   const showTruncatedControls = createMemo(
     () => !interruptMode() && isTruncatedTurn()
   );
+  const canSurgicalUndo = createMemo(() => {
+    if (props.isSessionBusy) return false;
+    const sess = workspace.sessions.find((s) => s.id === props.info.sessionID);
+    if (sess?.parentID) return false;
+    if (sess?.runtime === "opencode") return false;
+    return true;
+  });
 
   return (
     <Show when={cycleSummary()}>
@@ -343,7 +350,7 @@ export function AssistantTurnFooter(props: {
             <ChangedFilesSummary
               files={summary().changedFiles}
               onSurgicalUndo={
-                !props.isSessionBusy
+                canSurgicalUndo()
                   ? () => void openTurnUndoPreview(props.info.sessionID, props.info.id)
                   : undefined
               }

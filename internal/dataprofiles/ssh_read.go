@@ -112,7 +112,12 @@ func (s *Service) invokeSSHReadFile(ctx context.Context, prof Profile, req Invok
 	quotedPath := posixSingleQuote(remotePath)
 	var remoteCmd string
 	if tailLines > 0 {
-		remoteCmd = fmt.Sprintf("tail -n %d -- %s | head -c %d", tailLines, quotedPath, maxBytes+1)
+		// Check existence/readability before piping to head so POSIX sh does not
+		// mask tail's non-zero exit code with head's exit 0.
+		remoteCmd = fmt.Sprintf(
+			"if [ ! -e %s ]; then echo 'No such file' >&2; exit 1; elif [ -d %s ]; then echo 'Is a directory' >&2; exit 1; elif [ ! -r %s ]; then echo 'Permission denied' >&2; exit 1; fi; tail -n %d -- %s | head -c %d",
+			quotedPath, quotedPath, quotedPath, tailLines, quotedPath, maxBytes+1,
+		)
 	} else {
 		remoteCmd = fmt.Sprintf("head -c %d -- %s", maxBytes+1, quotedPath)
 	}

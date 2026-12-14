@@ -119,35 +119,10 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			return nil
 		}
 		if lowerTool == "hoxi_remote" || lowerTool == "hoxi_data" {
-			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
-			if !req.ForceAsk {
-				if act == "list" || act == "test" || act == "ssh_list_forwards" {
-					return nil
-				}
-				mode := s.ApprovalPolicy().Mode
-				if lowerTool == "hoxi_data" && (mode == ApprovalModeAuto || mode == ApprovalModeTrusted) {
-					switch act {
-					case "http_request":
-						m := strings.ToUpper(strings.TrimSpace(foldedStringArg(args, "method")))
-						if m == "" || m == http.MethodGet || m == http.MethodHead {
-							return nil
-						}
-					case "sql_query":
-						if ro, _ := isReadOnlyDataSQLQuery(foldedStringArg(args, "query")); ro {
-							return nil
-						}
-					case "ssh_exec":
-						if s.isSafeReadOnlySSHProfileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "command")) {
-							return nil
-						}
-					case "ssh_read_file":
-						if s.isSafeReadOnlySSHFileCall(foldedStringArg(args, "profile"), foldedStringArg(args, "path")) {
-							return nil
-						}
-					}
-				}
+			allowed, forceAsk := s.evaluateDataOrRemoteToolCall(lowerTool, args, req.ForceAsk)
+			if allowed {
+				return nil
 			}
-			forceAsk := req.ForceAsk || (lowerTool == "hoxi_data" && s.isProductionSSHProfile(foldedStringArg(args, "profile")))
 			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, forceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
@@ -512,7 +487,9 @@ func (s *Service) gateScheduleMutation(
 // cannot silently auto-approve it without user confirmation.
 func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, tool string, args map[string]interface{}, callID string) (bool, string) {
 	key := hookToolGrantKey(tool, args)
-	oneShot := strings.EqualFold(tool, "video_read")
+	isVideoRead := strings.EqualFold(tool, "video_read")
+	isProdSSH := s.isProductionSSHDataCall(tool, args)
+	oneShot := isVideoRead || isProdSSH
 	targetPath, worktree, destructive, externalDir := s.inspectHookToolRiskIn(cred.sessionID, tool, "", args)
 	if !oneShot && !destructive && !externalDir && s.gate.hasToolAlways(cred.sessionID, key) {
 		return true, ""
@@ -555,10 +532,13 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 			"callID":    callID,
 		},
 	}
-	if oneShot {
+	if isVideoRead {
 		permReq["permission"] = "video_read"
 		permReq["always"] = []string{}
 		meta["desktopOnly"] = true
+	} else if isProdSSH {
+		permReq["always"] = []string{}
+		meta["productionSSH"] = true
 	}
 	stampSubagentOrigin(permReq, cred.subagentSessionID)
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
@@ -568,15 +548,18 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 	answer := s.awaitReply(r, cred, id, permReq)
 	switch answer.Reply {
 	case "always":
-		if oneShot {
+		if isVideoRead {
 			return false, "video read requires one-time approval"
 		}
-		if !destructive && !externalDir {
+		if isProdSSH {
+			return false, "production SSH calls require one-time approval"
+		}
+		if !destructive && !externalDir && !isDestructivePermissionRequest(permReq) {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)
 		}
 		return true, ""
 	case "once":
-		if oneShot && answer.Source != "desktop" {
+		if isVideoRead && answer.Source != "desktop" {
 			return false, "video read requires desktop confirmation"
 		}
 		return true, ""

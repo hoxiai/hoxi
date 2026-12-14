@@ -4,6 +4,7 @@ import { t } from "../../i18n";
 import { closeSettingsModal, setWorkspace } from "../../store/workspace";
 import SkillsInspectorView from "../skills/SkillsInspectorView";
 import { DataProfilesSection } from "./DataProfilesSection";
+import { MCPGuardAlertPanel } from "./MCPGuardAlertPanel";
 import { McpServersSection } from "./McpServersSection";
 import { SettingGroup } from "./setting-controls";
 
@@ -15,8 +16,9 @@ export function SettingsExtensionsTab() {
 
   return (
     <div class="space-y-6">
-      {/* 1. MCP Servers (Stdio + Streamable HTTP / OAuth 2.1 PKCE) */}
+      {/* 1. MCP Servers (Stdio + Streamable HTTP / OAuth 2.1 PKCE) & Rug-Pull Guard */}
       <McpServersSection />
+      <MCPGuardAlertPanel />
 
       {/* 2. Credential-Isolated Data & SSH Profiles */}
       <DataProfilesSection />

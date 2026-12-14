@@ -73,32 +73,32 @@ type Service struct {
 	subFileCoord *fileEditCoordinator
 	stall        stallPolicy
 
-	mu                  sync.Mutex
-	turnMu              sessionTurnLocks
-	procs               map[string]*activeProcess
-	childBusy           map[string]bool
-	subPeerMods         map[string]map[string]bool
-	subs                map[chan SSEEvent]string
-	sseReplay           sseReplayRing
-	seqSeed             int64
-	nativeEngine        NativeEngine
-	llmClient           llm.Client
-	streamClient        llm.StreamClient
-	imageClient         llm.ImageClient
-	videoClient         llm.VideoClient
-	audioClient         llm.AudioClient
-	skillResolver       func(ctx context.Context, directory, sessionID string, sel SkillSelection) (ResolvedSkill, error)
-	sessionHooks        sessionHooks
-	projectResolver     ProjectResolver
-	permissionRules     func() map[string]interface{}
+	mu                     sync.Mutex
+	turnMu                 sessionTurnLocks
+	procs                  map[string]*activeProcess
+	childBusy              map[string]bool
+	subPeerMods            map[string]map[string]bool
+	subs                   map[chan SSEEvent]string
+	sseReplay              sseReplayRing
+	seqSeed                int64
+	nativeEngine           NativeEngine
+	llmClient              llm.Client
+	streamClient           llm.StreamClient
+	imageClient            llm.ImageClient
+	videoClient            llm.VideoClient
+	audioClient            llm.AudioClient
+	skillResolver          func(ctx context.Context, directory, sessionID string, sel SkillSelection) (ResolvedSkill, error)
+	sessionHooks           sessionHooks
+	projectResolver        ProjectResolver
+	permissionRules        func() map[string]interface{}
 	dataProfileChecker     DataProfileSafetyChecker
 	dataProfileTierChecker DataProfileTierChecker
 	mcpGuardChecker        MCPGuardChecker
-	onPolicySaved       func()
-	onSummary           func(sessionID, body string)
-	onDeleted           func(sessionID string)
-	scheduledTurnActive func(sessionID string) bool
-	lspDiagFn           func(ctx context.Context, dir, filePath string) (string, bool)
+	onPolicySaved          func()
+	onSummary              func(sessionID, body string)
+	onDeleted              func(sessionID string)
+	scheduledTurnActive    func(sessionID string) bool
+	lspDiagFn              func(ctx context.Context, dir, filePath string) (string, bool)
 
 	openCodeBridgeState
 	sessionDiffState
