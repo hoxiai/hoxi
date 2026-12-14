@@ -113,7 +113,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/runner/permission"}, {post, "/api/hoxi/runner/permission/per_1/reply"}, {get, "/api/hoxi/runner/event"},
 		{get, "/api/hoxi/runner/unknown/models"},
 		// Workspaces are read-only remotely.
-		{post, "/api/hoxi/workspaces"}, {http.MethodPut, "/api/hoxi/workspaces/ws_1"},
+		{post, "/api/hoxi/workspaces"}, {post, "/api/hoxi/workspaces/archive"}, {http.MethodPut, "/api/hoxi/workspaces/ws_1"},
 		{http.MethodDelete, "/api/hoxi/workspaces"}, {get, "/api/hoxi/workspaces/ws_1"}, {get, "/api/hoxi/projects/resolve"},
 		// Unknown sub-routes under allowed domains default to deny.
 		{post, "/api/hoxi/sessions/ses_1/summarize"},

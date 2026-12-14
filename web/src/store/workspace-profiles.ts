@@ -1,6 +1,7 @@
 // web/src/store/workspace-profiles.ts
 import { produce } from "solid-js/store";
 import { hoxiAPI, type SaveWorkspaceInput, type WorkspaceProfile } from "../services/api";
+import type { ScheduleItem } from "../services/schedules-api";
 import {
   bumpSessionIndexStructureVersion,
   isValidStoredProjectPath,
@@ -9,12 +10,15 @@ import {
   setWorkspace,
   workspace,
   writeStorageJSON,
+  type WorkspaceManageTab,
 } from "./workspace-state";
 import {
   bumpSessionSurfaceRevision,
+  clearRememberedCodeSurface,
   findWorkspaceProfileByDir,
   findWorkspaceProfileById,
   getRememberedCodeSurface,
+  isArchivedProjectPath,
   isInvalidProjectPath,
   isWorkSurfacePath,
   normalizeFolderPath,
@@ -31,6 +35,7 @@ import {
 } from "./workspace-folders";
 import { defaultWorkspaceDir, surfaceMode } from "./layout";
 import { deleteCachedProjectSessions } from "./session-index";
+import { schedulesForWorkspace, updateSchedule } from "./schedules";
 import {
   bootstrapProjectSessions,
   loadSavedWorkspaces,
@@ -65,8 +70,25 @@ export function openEditWorkspaceModal(dirOrWorkspaceID: string) {
   void loadSavedWorkspaces();
 }
 
+function findWorkspaceProfileForAction(dirOrWorkspaceID: string): WorkspaceProfile | undefined {
+  const byId = findWorkspaceProfileById(dirOrWorkspaceID);
+  if (byId) return byId;
+  const norm = stripWorktreePath(dirOrWorkspaceID);
+  if (!norm) return undefined;
+  let archivedMatch: WorkspaceProfile | undefined;
+  let hiddenMatch: WorkspaceProfile | undefined;
+  for (const w of workspace.savedWorkspaces) {
+    const primary = normalizeFolderPath(workspacePrimaryFolder(w));
+    if (primary !== norm) continue;
+    if (!w.hidden && !w.archived) return w;
+    if (!w.hidden && w.archived && !archivedMatch) archivedMatch = w;
+    if (w.hidden && !hiddenMatch) hiddenMatch = w;
+  }
+  return archivedMatch ?? hiddenMatch;
+}
+
 export function openDeleteWorkspaceModal(dirOrWorkspaceID: string) {
-  const byDir = findWorkspaceProfileById(dirOrWorkspaceID) ?? findWorkspaceProfileByDir(dirOrWorkspaceID);
+  const byDir = findWorkspaceProfileForAction(dirOrWorkspaceID);
   setWorkspace({
     workspaceModalMode: "delete",
     editingWorkspaceID: byDir?.id ?? null,
@@ -74,13 +96,237 @@ export function openDeleteWorkspaceModal(dirOrWorkspaceID: string) {
   });
 }
 
-export function openManageWorkspacesModal() {
-  setWorkspace({ workspaceModalMode: "manage", editingWorkspaceID: null, editingWorkspaceDir: null });
+export function openArchiveWorkspaceModal(dirOrWorkspaceID: string) {
+  const byDir = findWorkspaceProfileForAction(dirOrWorkspaceID);
+  setWorkspace({
+    workspaceModalMode: "archive",
+    editingWorkspaceID: byDir?.id ?? null,
+    editingWorkspaceDir: byDir ? workspacePrimaryFolder(byDir) : normalizeFolderPath(dirOrWorkspaceID),
+  });
+}
+
+export function openManageWorkspacesModal(tab: WorkspaceManageTab = "active") {
+  setWorkspace({
+    workspaceModalMode: "manage",
+    workspaceManageTab: tab,
+    editingWorkspaceID: null,
+    editingWorkspaceDir: null,
+  });
   void loadSavedWorkspaces();
+}
+
+export function setWorkspaceManageTab(tab: WorkspaceManageTab) {
+  setWorkspace("workspaceManageTab", tab);
 }
 
 export function closeWorkspaceModal() {
   setWorkspace({ workspaceModalMode: null, editingWorkspaceID: null, editingWorkspaceDir: null });
+}
+
+function workspaceRootsForTarget(dirOrWorkspaceID: string): { profile?: WorkspaceProfile; roots: string[] } {
+  const profile = findWorkspaceProfileForAction(dirOrWorkspaceID);
+  const roots = new Set<string>();
+  const add = (p?: string | null) => {
+    const clean = normalizeFolderPath(p);
+    if (clean) roots.add(clean);
+  };
+  if (profile) {
+    for (const f of profile.folders || []) add(f.path);
+  }
+  const fallback = stripWorktreePath(dirOrWorkspaceID);
+  if (roots.size === 0 && fallback) add(fallback);
+  return { profile, roots: Array.from(roots) };
+}
+
+export function countRunningWorkspaceSessions(dirOrWorkspaceID: string): number {
+  const { roots } = workspaceRootsForTarget(dirOrWorkspaceID);
+  if (roots.length === 0) return 0;
+  const matchesRoot = (rawDir?: string | null): boolean => {
+    const dir = normalizeFolderPath(rawDir);
+    if (!dir) return false;
+    return roots.some((root) => dir === root || dir.startsWith(`${root}/.hoxi/worktrees/`));
+  };
+  const seen = new Set<string>();
+  for (const [id, status] of Object.entries(workspace.statusBySession)) {
+    if (status?.type !== "busy" && status?.type !== "retry") continue;
+    const entry = workspace.sessionIndex[id];
+    if (entry) {
+      if (!entry.parentID && matchesRoot(entry.directory)) seen.add(id);
+      continue;
+    }
+    const sess = workspace.sessions.find((s) => s.id === id);
+    if (sess && !sess.parentID && matchesRoot(sess.directory || workspace.rootDir)) {
+      seen.add(id);
+    }
+  }
+  return seen.size;
+}
+
+export function enabledSchedulesForWorkspace(dirOrWorkspaceID: string): ScheduleItem[] {
+  const { profile, roots } = workspaceRootsForTarget(dirOrWorkspaceID);
+  const byID = new Map<string, ScheduleItem>();
+  for (const dir of roots) {
+    for (const item of schedulesForWorkspace(dir, profile?.id)) {
+      if (item.enabled && !byID.has(item.id)) byID.set(item.id, item);
+    }
+  }
+  if (roots.length === 0 && profile?.id) {
+    for (const item of schedulesForWorkspace(undefined, profile.id)) {
+      if (item.enabled && !byID.has(item.id)) byID.set(item.id, item);
+    }
+  }
+  return Array.from(byID.values());
+}
+
+export async function requestArchiveWorkspace(dirOrWorkspaceID: string): Promise<void> {
+  if (
+    countRunningWorkspaceSessions(dirOrWorkspaceID) > 0 ||
+    enabledSchedulesForWorkspace(dirOrWorkspaceID).length > 0
+  ) {
+    openArchiveWorkspaceModal(dirOrWorkspaceID);
+    return;
+  }
+  await archiveWorkspaceProfile(dirOrWorkspaceID);
+}
+
+function upsertSavedWorkspaceProfile(saved: WorkspaceProfile): void {
+  const aliasSet = new Set(saved.aliases || []);
+  setWorkspace("savedWorkspaces", (prev) => {
+    const next: WorkspaceProfile[] = [];
+    let replaced = false;
+    for (const w of prev) {
+      if (aliasSet.has(w.id)) continue;
+      if (w.id === saved.id) {
+        if (!replaced) {
+          next.push(saved);
+          replaced = true;
+        }
+        continue;
+      }
+      next.push(w);
+    }
+    return replaced ? next : [saved, ...next];
+  });
+}
+
+export async function archiveWorkspaceProfile(
+  dirOrWorkspaceID: string,
+  opts?: { pauseSchedules?: boolean }
+): Promise<WorkspaceProfile | null> {
+  const normInput = stripWorktreePath(dirOrWorkspaceID);
+  const existing = findWorkspaceProfileForAction(dirOrWorkspaceID);
+  const targetID = existing?.id || normInput || dirOrWorkspaceID.trim();
+  if (!targetID) return null;
+  const targetSurface: "code" | "work" =
+    existing?.surface || (surfaceMode() === "work" ? "work" : "code");
+
+  if (opts?.pauseSchedules) {
+    const enabled = enabledSchedulesForWorkspace(dirOrWorkspaceID);
+    if (enabled.length > 0) {
+      await Promise.allSettled(enabled.map((item) => updateSchedule(item.id, { enabled: false })));
+    }
+  }
+
+  const saved = await hoxiAPI.archiveWorkspace(targetID, true, targetSurface);
+  if (!saved.surface) saved.surface = targetSurface;
+  upsertSavedWorkspaceProfile(saved);
+
+  const archivedPrimary = normalizeFolderPath(workspacePrimaryFolder(saved)) || normInput;
+  const activePrimarySet = new Set<string>();
+  for (const w of workspace.savedWorkspaces) {
+    if (w.hidden || w.archived || w.id === saved.id) continue;
+    const p = normalizeFolderPath(workspacePrimaryFolder(w));
+    if (p) activePrimarySet.add(p);
+  }
+  if (archivedPrimary && !activePrimarySet.has(archivedPrimary)) {
+    deleteCachedProjectSessions(archivedPrimary);
+    setWorkspace("projects", (prev) =>
+      prev.filter((p) => normalizeFolderPath(p.worktree) !== archivedPrimary)
+    );
+    const nextRecents = workspace.recentProjects.filter(
+      (p) => normalizeFolderPath(p) !== archivedPrimary
+    );
+    setWorkspace("recentProjects", nextRecents);
+    writeStorageJSON(RECENT_PROJECTS_KEY, nextRecents);
+  }
+
+  const remCode = getRememberedCodeSurface();
+  if (archivedPrimary && remCode.rootDir === archivedPrimary) {
+    clearRememberedCodeSurface();
+  }
+
+  const activeRoot = normalizeFolderPath(workspace.rootDir);
+  if ((archivedPrimary && activeRoot === archivedPrimary) || workspace.activeProjectID === saved.id) {
+    if (surfaceMode() === "work") {
+      const nextWork =
+        workspacePrimaryFolder(visibleSavedWorkspaces("work")[0]) ||
+        normalizeFolderPath(defaultWorkspaceDir());
+      if (nextWork) await switchWorkspace(nextWork, { selectInitial: false });
+    } else {
+      const remainingSaved = visibleSavedWorkspaces("code");
+      const nextCandidate =
+        workspacePrimaryFolder(remainingSaved[0]) ||
+        workspace.recentProjects.find(
+          (p) =>
+            normalizeFolderPath(p) !== archivedPrimary &&
+            !isArchivedProjectPath(p) &&
+            !isWorkSurfacePath(p)
+        ) ||
+        workspace.projects.find(
+          (p) =>
+            normalizeFolderPath(p.worktree) !== archivedPrimary &&
+            !isArchivedProjectPath(p.worktree) &&
+            !isWorkSurfacePath(p.worktree)
+        )?.worktree;
+      if (nextCandidate) {
+        await switchWorkspace(nextCandidate);
+      } else {
+        clearRememberedCodeSurface();
+        setWorkspace({
+          rootDir: "",
+          sessions: [],
+          activeSessionID: null,
+          activeProjectID: null,
+          activeInspectorFolder: null,
+          bootstrappingSessions: false,
+        });
+      }
+    }
+  }
+  return saved;
+}
+
+export async function restoreWorkspaceProfile(
+  dirOrWorkspaceID: string,
+  opts?: { switchTo?: boolean }
+): Promise<WorkspaceProfile | null> {
+  const normInput = stripWorktreePath(dirOrWorkspaceID);
+  const existing = findWorkspaceProfileForAction(dirOrWorkspaceID);
+  const targetID = existing?.id || normInput || dirOrWorkspaceID.trim();
+  if (!targetID) return null;
+  const targetSurface: "code" | "work" =
+    existing?.surface || (surfaceMode() === "work" ? "work" : "code");
+
+  const saved = await hoxiAPI.archiveWorkspace(targetID, false, targetSurface);
+  if (!saved.surface) saved.surface = targetSurface;
+  upsertSavedWorkspaceProfile(saved);
+  unrecordDismissedProject(saved.id);
+  for (const f of saved.folders || []) unrecordDismissedProject(f.path);
+
+  const savedPrimary = normalizeFolderPath(workspacePrimaryFolder(saved));
+  if (savedPrimary) {
+    const activeRoot = normalizeFolderPath(workspace.rootDir);
+    const shouldSwitch =
+      Boolean(opts?.switchTo) ||
+      !activeRoot ||
+      (targetSurface === "code" && surfaceMode() === "code" && isWorkSurfacePath(activeRoot));
+    if (shouldSwitch) {
+      await switchWorkspace(savedPrimary);
+    } else if (targetSurface !== "work") {
+      recordRecentProject(savedPrimary);
+    }
+  }
+  return saved;
 }
 
 function isPathLikeID(value: string): boolean {
@@ -360,8 +606,7 @@ export async function quickAddFolderToWorkspace(dirOrWorkspaceID: string): Promi
 
 export async function removeWorkspaceProfile(dirOrWorkspaceID: string): Promise<void> {
   const normInput = normalizeFolderPath(dirOrWorkspaceID);
-  const existing =
-    findWorkspaceProfileById(dirOrWorkspaceID) ?? findWorkspaceProfileByDir(dirOrWorkspaceID);
+  const existing = findWorkspaceProfileForAction(dirOrWorkspaceID);
   const sharedFolders = new Set<string>();
   for (const w of workspace.savedWorkspaces) {
     if (w.hidden || (existing && w.id === existing.id)) continue;
@@ -427,10 +672,14 @@ export async function removeWorkspaceProfile(dirOrWorkspaceID: string): Promise<
           (p) =>
             !removedKeys.has(normalizeFolderPath(p)) &&
             normalizeFolderPath(p) !== removedPrimary &&
+            !isArchivedProjectPath(p) &&
             !isWorkSurfacePath(p)
         ) ||
         workspace.projects.find(
-          (p) => !removedKeys.has(normalizeFolderPath(p.worktree)) && !isWorkSurfacePath(p.worktree)
+          (p) =>
+            !removedKeys.has(normalizeFolderPath(p.worktree)) &&
+            !isArchivedProjectPath(p.worktree) &&
+            !isWorkSurfacePath(p.worktree)
         )?.worktree;
       if (nextCandidate) await switchWorkspace(nextCandidate);
     }

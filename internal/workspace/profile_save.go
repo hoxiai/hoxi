@@ -32,12 +32,46 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 	}
 	prev := s.snapshotLocked()
 	now := time.Now().UTC().Format(time.RFC3339)
+	wantArchived := input.Archived != nil && *input.Archived
 	created := workspaceProfile{
 		ID:        generateWorkspaceUUID(),
+		Archived:  wantArchived,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+	if wantArchived {
+		created.ArchivedAt = now
+	}
 	existingFolderIDs := map[string]string{}
+	// If an archived workspace already owns this primary folder, restore and
+	// update it in place instead of creating a duplicate profile.
+	var restoredArchived *workspaceProfile
+	if !wantArchived && len(folders) > 0 {
+		primaryComp := comparableFolderPath(folders[0].Path)
+		for _, ws := range s.workspaces {
+			if ws.Hidden || !ws.Archived {
+				continue
+			}
+			for _, f := range ws.Folders {
+				if f.IsPrimary && comparableFolderPath(f.Path) == primaryComp {
+					copyWS := cloneProfile(ws)
+					restoredArchived = &copyWS
+					break
+				}
+			}
+			if restoredArchived != nil {
+				break
+			}
+		}
+	}
+	if restoredArchived != nil {
+		for _, folder := range restoredArchived.Folders {
+			comp := comparableFolderPath(folder.Path)
+			if existingFolderIDs[comp] == "" && folder.ID != "" {
+				existingFolderIDs[comp] = folder.ID
+			}
+		}
+	}
 	for _, hid := range hidden {
 		if idx := s.indexOfLocked(hid); idx >= 0 {
 			for _, folder := range s.workspaces[idx].Folders {
@@ -48,7 +82,14 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 			}
 		}
 	}
-	if len(hidden) > 0 {
+	if restoredArchived != nil {
+		created.ID = restoredArchived.ID
+		created.Color = restoredArchived.Color
+		created.Surface = restoredArchived.Surface
+		created.CreatedAt = restoredArchived.CreatedAt
+		created.Aliases = append(created.Aliases, restoredArchived.Aliases...)
+		s.dropProfileLocked(restoredArchived.ID)
+	} else if len(hidden) > 0 {
 		promoted := s.workspaces[s.indexOfLocked(hidden[0])]
 		created.ID, created.Color, created.Surface, created.CreatedAt = promoted.ID, promoted.Color, promoted.Surface, promoted.CreatedAt
 		created.Aliases = append(created.Aliases, promoted.Aliases...)
@@ -60,7 +101,11 @@ func (s *workspaceStore) createLocked(folders []workspaceFolderInput, input save
 	}
 	created.Aliases = withoutID(mergeIDs(created.Aliases, s.absorbHiddenLocked(hidden, folders)), created.ID)
 
-	created.Name = s.resolveNameLocked(input.Name, folders[0].Path, created.ID)
+	rawName := input.Name
+	if strings.TrimSpace(rawName) == "" && restoredArchived != nil && strings.TrimSpace(restoredArchived.Name) != "" {
+		rawName = restoredArchived.Name
+	}
+	created.Name = s.resolveNameLocked(rawName, folders[0].Path, created.ID)
 	if surface := normalizeWorkspaceSurface(input.Surface); surface != "" {
 		created.Surface = surface
 	} else if created.Surface == "" && isDefaultWorkSurfaceDir(folders[0].Path) {
@@ -233,15 +278,30 @@ func (s *workspaceStore) updateLocked(targetIdx int, input saveWorkspaceRequest)
 	if surface == "" {
 		surface = before.Surface
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	archived := before.Archived
+	archivedAt := before.ArchivedAt
+	if input.Archived != nil {
+		archived = *input.Archived
+		if archived {
+			if !before.Archived || archivedAt == "" {
+				archivedAt = now
+			}
+		} else {
+			archivedAt = ""
+		}
+	}
 	updated := workspaceProfile{
-		ID:        before.ID,
-		Name:      s.resolveNameLocked(input.Name, folders[0].Path, before.ID),
-		Color:     color,
-		Surface:   surface,
-		Folders:   wsFolders,
-		Aliases:   append([]string(nil), before.Aliases...),
-		CreatedAt: before.CreatedAt,
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		ID:         before.ID,
+		Name:       s.resolveNameLocked(input.Name, folders[0].Path, before.ID),
+		Color:      color,
+		Surface:    surface,
+		Folders:    wsFolders,
+		Aliases:    append([]string(nil), before.Aliases...),
+		Archived:   archived,
+		ArchivedAt: archivedAt,
+		CreatedAt:  before.CreatedAt,
+		UpdatedAt:  now,
 	}
 	updated.Aliases = withoutID(mergeIDs(updated.Aliases, s.absorbHiddenLocked(hidden, folders)), updated.ID)
 	for i, ws := range s.workspaces {
@@ -265,7 +325,7 @@ func (s *workspaceStore) updateLocked(targetIdx int, input saveWorkspaceRequest)
 
 func (s *workspaceStore) folderPrimaryOfOtherVisibleLocked(compPath, selfID string) bool {
 	for _, ws := range s.workspaces {
-		if ws.ID == selfID || ws.Hidden {
+		if ws.ID == selfID || ws.Hidden || ws.Archived {
 			continue
 		}
 		for _, f := range ws.Folders {
@@ -300,7 +360,7 @@ func (s *workspaceStore) hiddenOwnersLocked(folders []workspaceFolderInput, self
 	if len(folders) > 0 {
 		primary := comparableFolderPath(folders[0].Path)
 		for _, ws := range s.workspaces {
-			if ws.ID == selfID || ws.Hidden {
+			if ws.ID == selfID || ws.Hidden || ws.Archived {
 				continue
 			}
 			for _, owned := range ws.Folders {

@@ -18,6 +18,7 @@ import {
 } from "../../store/workspace";
 import { FolderIcon } from "./left-nav-helpers";
 import {
+  ArchiveWorkspaceModalView,
   DeleteWorkspaceModalView,
   folderBaseName,
   ManageWorkspacesModalView,
@@ -25,7 +26,7 @@ import {
 
 export default function WorkspaceModal() {
   const mode = () => workspace.workspaceModalMode;
-  let lastMode: "create" | "edit" | "delete" | "manage" | null = null;
+  let lastMode: "create" | "edit" | "delete" | "manage" | "archive" | null = null;
   createEffect(() => {
     if (mode() !== null) lastMode = mode();
   });
@@ -35,7 +36,16 @@ export default function WorkspaceModal() {
       return findWorkspaceProfileById(workspace.editingWorkspaceID);
     }
     if (workspace.editingWorkspaceDir) {
-      return findWorkspaceProfileByDir(workspace.editingWorkspaceDir);
+      const prof = findWorkspaceProfileByDir(workspace.editingWorkspaceDir);
+      if (
+        prof &&
+        (mode() === "archive" || mode() === "delete") &&
+        normalizeFolderPath(workspacePrimaryFolder(prof)) !==
+          normalizeFolderPath(workspace.editingWorkspaceDir)
+      ) {
+        return undefined;
+      }
+      return prof;
     }
     return undefined;
   });
@@ -638,6 +648,10 @@ export default function WorkspaceModal() {
 
         <Show when={shownMode() === "delete"}>
           <DeleteWorkspaceModalView targetProfile={targetProfile()} />
+        </Show>
+
+        <Show when={shownMode() === "archive"}>
+          <ArchiveWorkspaceModalView targetProfile={targetProfile()} />
         </Show>
 
         <Show when={shownMode() === "manage"}>

@@ -1,35 +1,14 @@
 // web/src/components/layout/LeftNav.tsx
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { ArrowUpRight, Clock, FolderPlus, Plus, RefreshCw, Search } from "lucide-solid";
+import { Archive, ArrowUpRight, Clock, FolderPlus, Plus, RefreshCw, Search } from "lucide-solid";
 import {
-  archiveSession,
-  autoArchiveSweepVersion,
-  createProjectSessionLists,
-  discardSession,
-  focusFirstAttentionSession,
-  getCachedProjectSessions,
-  getInitialCodeProjectDir,
-  healTransientSidebarProjectMode,
-  isDefaultWorkspacePath,
-  isInvalidProjectPath,
-  isSessionArchived,
-  isWorkSurfacePath,
-  startNewThreadDraft,
-  normalizeFolderPath,
-  openCreateWorkspaceModal,
-  openHandoffModal,
-  openSettingsModal,
-  reorderProjects,
-  resolveDefaultProjectDir,
-  resolveRootSessionID,
-  selectSession,
-  setProjectOrder,
-  setWorkspace,
-  switchSidebarNavTab,
-  switchWorkspace,
-  unarchiveSession,
-  workspace,
-  workspaceDisplayName,
+  archivedSavedWorkspaces, archiveSession, autoArchiveSweepVersion, createProjectSessionLists,
+  discardSession, focusFirstAttentionSession, getCachedProjectSessions, getInitialCodeProjectDir,
+  healTransientSidebarProjectMode, isDefaultWorkspacePath, isInvalidProjectPath, isSessionArchived,
+  isWorkSurfacePath, startNewThreadDraft, normalizeFolderPath, openCreateWorkspaceModal,
+  openHandoffModal, openManageWorkspacesModal, openSettingsModal, reorderProjects,
+  resolveDefaultProjectDir, resolveRootSessionID, selectSession, setProjectOrder, setWorkspace,
+  switchSidebarNavTab, switchWorkspace, unarchiveSession, workspace, workspaceDisplayName,
 } from "../../store/workspace";
 import type { SessionInfo } from "../../services/sse-types";
 import { Icon, Spinner } from "../icons";
@@ -448,6 +427,7 @@ export default function LeftNav() {
   };
 
   const currentWorkspaceName = createMemo(() => workspaceDisplayName(workspace.rootDir));
+  const archivedProjectCount = createMemo(() => archivedSavedWorkspaces("code").length);
   const hasAnyActiveSession = createMemo(() => {
     if (workspace.sessions.some((s) => !isSessionArchived(s))) return true;
     const byProject = projectSessions();
@@ -716,6 +696,16 @@ export default function LeftNav() {
                   <FolderPlus size={13.5} class="shrink-0 text-[var(--accent-primary)]" />
                   <span>{t("leftNav.newWorkspace")}</span>
                 </button>
+                <Show when={archivedProjectCount() > 0}>
+                  <button
+                    type="button"
+                    onClick={() => openManageWorkspacesModal("archived")}
+                    class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 transition-colors cursor-pointer"
+                  >
+                    <Archive size={13.5} class="shrink-0 text-[var(--text-muted)]" />
+                    <span>{t("leftNav.viewArchivedWorkspaces", { count: archivedProjectCount() })}</span>
+                  </button>
+                </Show>
               </Show>
               <button
                 type="button"

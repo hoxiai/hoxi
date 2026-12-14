@@ -3,6 +3,7 @@ import { Presence } from "../motion/Presence";
 import { Dynamic } from "solid-js/web";
 import {
   Activity,
+  Archive,
   ArrowRightLeft,
   Bell,
   Bot,
@@ -41,6 +42,7 @@ import {
   isSessionBusy,
   openFileInInspector,
   openHandoffModal,
+  openManageWorkspacesModal,
   openScheduleModal,
   openSettingsModal,
   openShareImageModal,
@@ -272,6 +274,20 @@ export default function CommandPalette(props: CommandPaletteProps) {
           surfaceExtension.codeSidebarExtraView?.exit();
           setSidebarProjectMode("attention");
         },
+      },
+      {
+        id: "manage-workspaces",
+        group: "actions",
+        label: t("leftNav.manageWorkspaces"),
+        icon: Layers,
+        run: () => openManageWorkspacesModal("active"),
+      },
+      {
+        id: "archived-workspaces",
+        group: "actions",
+        label: t("leftNav.archivedWorkspaces"),
+        icon: Archive,
+        run: () => openManageWorkspacesModal("archived"),
       },
       {
         id: "providers",

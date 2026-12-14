@@ -293,7 +293,8 @@ export interface ReviewCommentItem {
 }
 
 export type ProviderModalTab = "providers" | "official" | "custom" | "auto" | "models" | "agents" | "subagents" | "policy";
-export type WorkspaceModalMode = "create" | "edit" | "delete" | "manage" | null;
+export type WorkspaceModalMode = "create" | "edit" | "delete" | "manage" | "archive" | null;
+export type WorkspaceManageTab = "active" | "archived";
 
 // OFFICIAL_PROVIDER_ID is the dedicated provider for the signed-in Hoxi account
 // Hoxi gateway channel. It stays separate from the third-party "hoxi-gateway" gateway
@@ -398,6 +399,7 @@ export interface WorkspaceState {
   activeBrowserScopeID: string | null;
   activeInspectorFolder: string | null;
   workspaceModalMode: WorkspaceModalMode;
+  workspaceManageTab: WorkspaceManageTab;
   editingWorkspaceID: string | null;
   editingWorkspaceDir: string | null;
   editingProviderID: string | null;
@@ -604,6 +606,7 @@ const [workspace, rawSetWorkspace] = createStore<WorkspaceState>({
   activeBrowserScopeID: null,
   activeInspectorFolder: null,
   workspaceModalMode: null,
+  workspaceManageTab: "active",
   editingWorkspaceID: null,
   editingWorkspaceDir: null,
   editingProviderID: null,

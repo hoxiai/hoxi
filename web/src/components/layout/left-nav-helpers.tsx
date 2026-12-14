@@ -4,6 +4,7 @@ import { Folder, FolderOpen } from "lucide-solid";
 import {
   DEFAULT_WORKSPACE_IDENTITY_COLOR,
   isActionableApprovalSession,
+  isArchivedProjectPath,
   isDefaultWorkspacePath,
   isDismissedProjectPath,
   isInvalidProjectPath,
@@ -325,6 +326,7 @@ export function buildAllProjects(surface: "code" | "work" = "code"): ProjectNavE
       !isDefaultWorkspacePath(rootClean) &&
       isWorkSurfacePath(rootClean) &&
       !isDismissedProjectPath(rootClean) &&
+      !isArchivedProjectPath(rootClean) &&
       !map.has(rootClean) &&
       !secondaryPaths.has(rootClean)
     ) {
@@ -350,6 +352,7 @@ export function buildAllProjects(surface: "code" | "work" = "code"): ProjectNavE
       isInvalidProjectPath(wt) ||
       isWorkSurfacePath(wt) ||
       isDismissedProjectPath(wt) ||
+      isArchivedProjectPath(wt) ||
       secondaryPaths.has(wt)
     ) {
       continue;
@@ -361,7 +364,7 @@ export function buildAllProjects(surface: "code" | "work" = "code"): ProjectNavE
     if (!existing) {
       if (
         sandboxPaths.some(
-          (s) => map.has(s) || secondaryPaths.has(s) || isDismissedProjectPath(s)
+          (s) => map.has(s) || secondaryPaths.has(s) || isDismissedProjectPath(s) || isArchivedProjectPath(s)
         )
       ) {
         for (const s of sandboxPaths) {
@@ -394,6 +397,7 @@ export function buildAllProjects(surface: "code" | "work" = "code"): ProjectNavE
       isInvalidProjectPath(clean) ||
       isWorkSurfacePath(clean) ||
       isDismissedProjectPath(clean) ||
+      isArchivedProjectPath(clean) ||
       map.has(clean) ||
       secondaryPaths.has(clean)
     ) {
@@ -417,6 +421,7 @@ export function buildAllProjects(surface: "code" | "work" = "code"): ProjectNavE
     !isInvalidProjectPath(rootClean) &&
     !isWorkSurfacePath(rootClean) &&
     !isDismissedProjectPath(rootClean) &&
+    !isArchivedProjectPath(rootClean) &&
     !map.has(rootClean) &&
     !secondaryPaths.has(rootClean)
   ) {

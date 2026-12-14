@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSelector, createSignal, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
-import { CalendarClock, GripVertical, Inbox, MoreHorizontal, FolderPlus, Pencil, Layers, Trash2, Plus } from "lucide-solid";
+import { Archive, CalendarClock, GripVertical, Inbox, MoreHorizontal, FolderPlus, Pencil, Layers, Trash2, Plus } from "lucide-solid";
 import {
   countPendingCollabForProject,
   isSessionArchived,
@@ -13,6 +13,7 @@ import {
   openScheduleModal,
   partitionCodeSessions,
   quickAddFolderToWorkspace,
+  requestArchiveWorkspace,
   sortSessionsByActivity,
   workspace,
 } from "../../store/workspace";
@@ -154,6 +155,20 @@ export function WorkspaceActionMenu(props: {
             >
               <Layers size={13} />
               <span>{t("leftNav.manageWorkspaces")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                void requestArchiveWorkspace(props.dirOrWorkspaceID).catch((err) =>
+                  console.error("archive workspace error:", err)
+                );
+              }}
+              class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <Archive size={13} />
+              <span>{t("leftNav.archiveWorkspace")}</span>
             </button>
 
             <div class="my-1 border-t border-[var(--border-subtle)]/60" />

@@ -489,3 +489,159 @@ func TestWorkspaceSurfaceIsolationAndPrimaryRootDir(t *testing.T) {
 		t.Fatalf("expected PrimaryRootDir to return codeDir %q, got %q", codeDir, got)
 	}
 }
+
+func TestWorkspaceArchiveRestoreAndPersistence(t *testing.T) {
+	homeDir := setupTestEnv(t)
+	projA := mkdirTempProject(t, homeDir, "proj-archive-a")
+	projExtra := mkdirTempProject(t, homeDir, "proj-archive-extra")
+	projB := mkdirTempProject(t, homeDir, "proj-archive-b")
+	unsavedDir := mkdirTempProject(t, homeDir, "proj-unsaved")
+
+	store := NewStore("")
+	wsA, err := store.Create(saveWorkspaceRequest{
+		Name:  "Alpha",
+		Color: "#34D399",
+		Folders: []workspaceFolderInput{
+			{Path: projA, IsPrimary: true},
+			{Path: projExtra, IsPrimary: false},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create wsA: %v", err)
+	}
+	wsB, err := store.Create(saveWorkspaceRequest{
+		Name: "Beta",
+		Folders: []workspaceFolderInput{
+			{Path: projB, IsPrimary: true},
+			{Path: projA, IsPrimary: false},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create wsB: %v", err)
+	}
+
+	// Archive wsA by primary path: only wsA is archived, wsB (which lists projA as secondary) stays active.
+	archivedA, err := store.SetArchived(projA, true, "code")
+	if err != nil {
+		t.Fatalf("SetArchived(projA, true): %v", err)
+	}
+	if archivedA.ID != wsA.ID || !archivedA.Archived || archivedA.ArchivedAt == "" {
+		t.Fatalf("unexpected archived wsA: %+v", archivedA)
+	}
+	if len(archivedA.Folders) != 2 || archivedA.Name != "Alpha" || archivedA.Color != "#34D399" {
+		t.Fatalf("archive must preserve name/color/folders, got %+v", archivedA)
+	}
+	if !store.IsArchived(wsA.ID) || !store.IsArchived(projA) {
+		t.Fatalf("expected wsA and projA to report IsArchived=true")
+	}
+	if store.IsArchived(wsB.ID) || store.IsArchived(projB) {
+		t.Fatalf("wsB must remain active when wsA is archived")
+	}
+
+	// PrimaryRootDir and AllProjectRoots skip archived wsA, while session attribution keeps wsA's ID.
+	if got := store.PrimaryRootDir(""); got != projB {
+		t.Fatalf("PrimaryRootDir = %q, want %q", got, projB)
+	}
+	for _, root := range store.AllProjectRoots() {
+		if root == projExtra {
+			t.Fatalf("AllProjectRoots must exclude archived workspace folders, got %v", store.AllProjectRoots())
+		}
+	}
+	if resolvedID, ok := store.ProjectIDForDirectory(projA); !ok || resolvedID != wsA.ID {
+		t.Fatalf("ProjectIDForDirectory(projA) = (%q, %v), want (%q, true)", resolvedID, ok, wsA.ID)
+	}
+	if canonID, ok := store.CanonicalProjectID(wsA.ID); !ok || canonID != wsA.ID {
+		t.Fatalf("CanonicalProjectID(wsA) = (%q, %v), want (%q, true)", canonID, ok, wsA.ID)
+	}
+
+	// Editing an archived workspace preserves its archived state.
+	editedArchived, err := store.Update(wsA.ID, saveWorkspaceRequest{
+		Name:  "Alpha Archived",
+		Color: "#34D399",
+		Folders: []workspaceFolderInput{
+			{ID: archivedA.Folders[0].ID, Path: projA, IsPrimary: true},
+			{ID: archivedA.Folders[1].ID, Path: projExtra, IsPrimary: false},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Update archived wsA: %v", err)
+	}
+	if !editedArchived.Archived || editedArchived.ArchivedAt != archivedA.ArchivedAt {
+		t.Fatalf("Update must preserve archived metadata, got %+v", editedArchived)
+	}
+
+	// Persistence across reload.
+	reloaded := NewStore("")
+	if !reloaded.IsArchived(wsA.ID) || reloaded.PrimaryRootDir("") != projB {
+		t.Fatalf("reloaded store lost archived state: archived=%v primary=%q", reloaded.IsArchived(wsA.ID), reloaded.PrimaryRootDir(""))
+	}
+
+	// Archiving an unsaved directory with an existing hidden project promotes its ID cleanly.
+	hiddenID, err := reloaded.EnsureProjectForDirectory(unsavedDir)
+	if err != nil || hiddenID == "" {
+		t.Fatalf("EnsureProjectForDirectory(unsavedDir): %v", err)
+	}
+	archivedUnsaved, err := reloaded.SetArchived(unsavedDir, true, "code")
+	if err != nil {
+		t.Fatalf("SetArchived(unsavedDir, true): %v", err)
+	}
+	if archivedUnsaved.ID != hiddenID || archivedUnsaved.Hidden || !archivedUnsaved.Archived {
+		t.Fatalf("expected archived unsaved dir to promote hidden ID %q, got %+v", hiddenID, archivedUnsaved)
+	}
+
+	// Re-creating a workspace on an archived primary folder restores it in place preserving ID & name.
+	reactivated, err := reloaded.Create(saveWorkspaceRequest{
+		Folders: []workspaceFolderInput{{Path: projA, IsPrimary: true}},
+	})
+	if err != nil {
+		t.Fatalf("Create on archived primary folder: %v", err)
+	}
+	if reactivated.ID != wsA.ID || reactivated.Archived || reactivated.ArchivedAt != "" {
+		t.Fatalf("expected Create on archived primary folder to restore wsA %q, got %+v", wsA.ID, reactivated)
+	}
+	if reactivated.Name != "Alpha Archived" {
+		t.Fatalf("expected restored workspace to preserve custom name when input name is blank, got %q", reactivated.Name)
+	}
+
+	// HTTP /api/hoxi/workspaces/archive endpoint: archive, unarchive, method guard, and invalid input.
+	mux := http.NewServeMux()
+	reloaded.RegisterRoutes(mux)
+
+	badMethod := httptest.NewRecorder()
+	mux.ServeHTTP(badMethod, httptest.NewRequest(http.MethodGet, "/api/hoxi/workspaces/archive", nil))
+	if badMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /api/hoxi/workspaces/archive = %d, want 405", badMethod.Code)
+	}
+
+	archiveReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/workspaces/archive",
+		bytes.NewBufferString(`{"id":"`+wsB.ID+`","archived":true}`))
+	archiveRec := httptest.NewRecorder()
+	mux.ServeHTTP(archiveRec, archiveReq)
+	if archiveRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/hoxi/workspaces/archive (archive) = %d: %s", archiveRec.Code, archiveRec.Body.String())
+	}
+	var gotArchived workspaceProfile
+	if err := json.Unmarshal(archiveRec.Body.Bytes(), &gotArchived); err != nil || !gotArchived.Archived {
+		t.Fatalf("unexpected archive response: %s (err=%v)", archiveRec.Body.String(), err)
+	}
+
+	restoreReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/workspaces/archive",
+		bytes.NewBufferString(`{"id":"`+wsB.ID+`","archived":false}`))
+	restoreRec := httptest.NewRecorder()
+	mux.ServeHTTP(restoreRec, restoreReq)
+	if restoreRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/hoxi/workspaces/archive (restore) = %d: %s", restoreRec.Code, restoreRec.Body.String())
+	}
+	var gotRestored workspaceProfile
+	if err := json.Unmarshal(restoreRec.Body.Bytes(), &gotRestored); err != nil || gotRestored.Archived || gotRestored.ArchivedAt != "" {
+		t.Fatalf("unexpected restore response: %s (err=%v)", restoreRec.Body.String(), err)
+	}
+
+	missingReq := httptest.NewRequest(http.MethodPost, "/api/hoxi/workspaces/archive",
+		bytes.NewBufferString(`{"id":"ws_nonexistent","archived":false}`))
+	missingRec := httptest.NewRecorder()
+	mux.ServeHTTP(missingRec, missingReq)
+	if missingRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST restore nonexistent = %d, want 400", missingRec.Code)
+	}
+}

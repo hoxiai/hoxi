@@ -225,6 +225,8 @@ export interface WorkspaceProfile {
   surface?: "code" | "work";
   folders: WorkspaceFolder[];
   hidden?: boolean;
+  archived?: boolean;
+  archivedAt?: string;
   aliases?: string[];
   createdAt: string;
   updatedAt: string;
@@ -240,6 +242,7 @@ export interface SaveWorkspaceInput {
   name?: string;
   color?: string;
   surface?: "code" | "work";
+  archived?: boolean;
   folders: WorkspaceFolderInput[];
 }
 

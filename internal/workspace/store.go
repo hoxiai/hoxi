@@ -232,7 +232,7 @@ func (s *workspaceStore) PrimaryRootDir(fallback string) string {
 	defer s.mu.RUnlock()
 	savedRoot := func(includeHidden bool) string {
 		for _, ws := range s.workspaces {
-			if ws.Surface == "work" {
+			if ws.Surface == "work" || ws.Archived {
 				continue
 			}
 			if ws.Hidden && !includeHidden {
@@ -423,7 +423,196 @@ func (s *workspaceStore) registerRoutes(mux *http.ServeMux) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 	}
+	mux.HandleFunc("/api/hoxi/workspaces/archive", s.handleArchiveWorkspace)
 	mux.HandleFunc("/api/hoxi/workspaces", handler)
 	mux.HandleFunc("/api/hoxi/workspaces/", handler)
 	mux.HandleFunc("/api/hoxi/projects/resolve", s.handleResolveProject)
+}
+
+func (s *workspaceStore) handleArchiveWorkspace(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req archiveWorkspaceRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	target := strings.TrimSpace(req.ID)
+	if target == "" {
+		target = strings.TrimSpace(req.Path)
+	}
+	ws, err := s.SetArchived(target, req.Archived, req.Surface)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ws)
+}
+
+func (s *workspaceStore) IsArchived(target string) bool {
+	clean := strings.TrimSpace(target)
+	if clean == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, ws := range s.workspaces {
+		if ws.ID == clean {
+			return !ws.Hidden && ws.Archived
+		}
+	}
+	expanded := expandUserPath(clean)
+	compTarget := comparableFolderPath(expanded)
+	resolvedTarget := compTarget
+	if realPath, err := filepath.EvalSymlinks(expanded); err == nil && realPath != "" {
+		resolvedTarget = comparableFolderPath(realPath)
+	}
+	archivedMatch := false
+	for _, ws := range s.workspaces {
+		if ws.Hidden {
+			continue
+		}
+		for _, f := range ws.Folders {
+			if !f.IsPrimary {
+				continue
+			}
+			comp := comparableFolderPath(f.Path)
+			if comp != compTarget && comp != resolvedTarget {
+				continue
+			}
+			if !ws.Archived {
+				return false
+			}
+			archivedMatch = true
+		}
+	}
+	return archivedMatch
+}
+
+func (s *workspaceStore) primaryProfileIndexLocked(idOrPath string, preferArchived bool) int {
+	for i, ws := range s.workspaces {
+		if ws.ID == idOrPath {
+			return i
+		}
+	}
+	expanded := expandUserPath(idOrPath)
+	compTarget := comparableFolderPath(expanded)
+	resolvedTarget := compTarget
+	if realPath, err := filepath.EvalSymlinks(expanded); err == nil && realPath != "" {
+		resolvedTarget = comparableFolderPath(realPath)
+	}
+	activeIdx := -1
+	archivedIdx := -1
+	hiddenIdx := -1
+	for i, ws := range s.workspaces {
+		for _, f := range ws.Folders {
+			if !f.IsPrimary {
+				continue
+			}
+			comp := comparableFolderPath(f.Path)
+			if comp != compTarget && comp != resolvedTarget {
+				continue
+			}
+			switch {
+			case ws.Hidden:
+				if hiddenIdx < 0 {
+					hiddenIdx = i
+				}
+			case ws.Archived:
+				if archivedIdx < 0 {
+					archivedIdx = i
+				}
+			default:
+				if activeIdx < 0 {
+					activeIdx = i
+				}
+			}
+			break
+		}
+	}
+	if preferArchived {
+		if archivedIdx >= 0 {
+			return archivedIdx
+		}
+		if activeIdx >= 0 {
+			return activeIdx
+		}
+		return hiddenIdx
+	}
+	if activeIdx >= 0 {
+		return activeIdx
+	}
+	if archivedIdx >= 0 {
+		return archivedIdx
+	}
+	return hiddenIdx
+}
+
+// SetArchived archives or restores a workspace profile while preserving its
+// ID, folders, name, color, and session attribution. Archiving an unsaved
+// directory promotes or creates a saved archived profile for that folder.
+func (s *workspaceStore) SetArchived(idOrPath string, archived bool, surface string) (workspaceProfile, error) {
+	target := strings.TrimSpace(idOrPath)
+	if target == "" {
+		return workspaceProfile{}, errors.New("workspace ID or path is required")
+	}
+	normSurface := normalizeWorkspaceSurface(surface)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if idx := s.primaryProfileIndexLocked(target, !archived); idx >= 0 {
+		before := s.workspaces[idx]
+		if !archived {
+			for _, f := range before.Folders {
+				if f.IsPrimary && s.folderPrimaryOfOtherVisibleLocked(comparableFolderPath(f.Path), before.ID) {
+					return workspaceProfile{}, fmt.Errorf("Folder %s is already the primary folder of another active workspace.", f.Path)
+				}
+			}
+		}
+		prev := s.snapshotLocked()
+		now := time.Now().UTC().Format(time.RFC3339)
+		updated := cloneProfile(before)
+		updated.Hidden = false
+		updated.Archived = archived
+		if archived {
+			if !before.Archived || updated.ArchivedAt == "" {
+				updated.ArchivedAt = now
+			}
+		} else {
+			updated.ArchivedAt = ""
+		}
+		if updated.Surface == "" {
+			if normSurface != "" {
+				updated.Surface = normSurface
+			} else if len(updated.Folders) > 0 && isDefaultWorkSurfaceDir(updated.Folders[0].Path) {
+				updated.Surface = "work"
+			}
+		}
+		if updated.Color == "" {
+			updated.Color = defaultWorkspaceIdentityColor
+		}
+		updated.UpdatedAt = now
+		s.workspaces[idx] = updated
+		s.afterSaveLocked(updated)
+		if err := s.commitLocked(prev); err != nil {
+			return workspaceProfile{}, err
+		}
+		return cloneProfileWithDiskStatus(updated), nil
+	}
+
+	if !archived {
+		return workspaceProfile{}, errors.New("workspace not found")
+	}
+	folders, err := validateWorkspaceFolders([]workspaceFolderInput{{Path: target, IsPrimary: true}})
+	if err != nil {
+		return workspaceProfile{}, err
+	}
+	archivedFlag := true
+	return s.createLocked(folders, saveWorkspaceRequest{
+		Surface:  normSurface,
+		Archived: &archivedFlag,
+	})
 }

@@ -70,6 +70,7 @@ func (s *workspaceStore) findProjectLocked(directory string) (workspaceProfile, 
 		return workspaceProfile{}, false
 	}
 	find := func(primaryOnly bool) (workspaceProfile, bool) {
+		var archived *workspaceProfile
 		var hidden *workspaceProfile
 		for index := range s.workspaces {
 			ws := &s.workspaces[index]
@@ -88,13 +89,22 @@ func (s *workspaceStore) findProjectLocked(directory string) (workspaceProfile, 
 				if !matches {
 					continue
 				}
-				if !ws.Hidden {
+				if !ws.Hidden && !ws.Archived {
 					return *ws, true
+				}
+				if !ws.Hidden && ws.Archived {
+					if archived == nil {
+						archived = ws
+					}
+					continue
 				}
 				if hidden == nil {
 					hidden = ws
 				}
 			}
+		}
+		if archived != nil {
+			return *archived, true
 		}
 		if hidden != nil {
 			return *hidden, true
@@ -249,16 +259,16 @@ func (s *workspaceStore) isDismissedLocked(target string) bool {
 	return false
 }
 
-// AllProjectRoots returns every live project folder path across all profiles,
-// de-duplicated. Callers use it to warm per-directory engine state ahead of
-// the first interactive request.
+// AllProjectRoots returns every live, non-archived project folder path across
+// all profiles, de-duplicated. Callers use it to warm per-directory engine
+// state ahead of the first interactive request.
 func (s *workspaceStore) AllProjectRoots() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var roots []string
 	seen := make(map[string]bool)
 	for _, ws := range s.workspaces {
-		if s.isDismissedLocked(ws.ID) {
+		if ws.Archived || s.isDismissedLocked(ws.ID) {
 			continue
 		}
 		for _, folder := range ws.Folders {

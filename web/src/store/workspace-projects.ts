@@ -26,7 +26,7 @@ import {
 } from "./session-query";
 import {
   findWorkspaceProfileByDir, findWorkspaceProfileById, getActiveWorkWorkspaceDir,
-  getRememberedCodeSurface, getRememberedWorkSurface, isDismissedProjectPath,
+  getRememberedCodeSurface, getRememberedWorkSurface, isArchivedProjectPath, isDismissedProjectPath,
   isInvalidProjectPath, isWorkSurfacePath, normalizeFolderPath, pruneWorkPathsFromCodeState,
   recordDismissedProject, resolveDefaultProjectDir,
   setRememberedCodeSurface, setRememberedWorkSurface, stripWorktreePath,
@@ -169,7 +169,11 @@ export async function loadProjects(): Promise<void> {
   try {
     const remote = await hoxiAPI.listProjects();
     const list = (Array.isArray(remote) ? remote : []).filter(
-      (p) => !isInvalidProjectPath(p.worktree) && !isDismissedProjectPath(p.worktree) && !isWorkSurfacePath(p.worktree)
+      (p) =>
+        !isInvalidProjectPath(p.worktree) &&
+        !isDismissedProjectPath(p.worktree) &&
+        !isArchivedProjectPath(p.worktree) &&
+        !isWorkSurfacePath(p.worktree)
     );
     setWorkspace("projects", list);
   } catch (err) {
@@ -179,7 +183,15 @@ export async function loadProjects(): Promise<void> {
 
 export function recordRecentProject(directory: string) {
   const cleaned = normalizeFolderPath(directory);
-  if (!cleaned || isInvalidProjectPath(cleaned) || isWorkSurfacePath(cleaned) || surfaceMode() === "work") return;
+  if (
+    !cleaned ||
+    isInvalidProjectPath(cleaned) ||
+    isArchivedProjectPath(cleaned) ||
+    isWorkSurfacePath(cleaned) ||
+    surfaceMode() === "work"
+  ) {
+    return;
+  }
   const recents = workspace.recentProjects.filter(
     (p) => normalizeFolderPath(p) !== cleaned && !isInvalidProjectPath(p) && !isWorkSurfacePath(p)
   );

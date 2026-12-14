@@ -329,6 +329,16 @@ export const worktreeAndWorkspaceAPI = {
       body: JSON.stringify({ ...input, id }),
     });
   },
+  archiveWorkspace(
+    idOrPath: string,
+    archived: boolean,
+    surface?: "code" | "work"
+  ): Promise<WorkspaceProfile> {
+    return requestJSON("/api/hoxi/workspaces/archive", {
+      method: "POST",
+      body: JSON.stringify({ id: idOrPath, archived, ...(surface ? { surface } : {}) }),
+    });
+  },
   deleteWorkspace(id: string): Promise<{ ok: boolean; deleted?: boolean; dismissed?: string[] }> {
     const byQuery = id.includes("/") || id.includes("\\");
     return requestJSON(

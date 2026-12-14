@@ -2,9 +2,10 @@
 import { batch, createEffect, createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
-import { Inbox, Plus, Pencil, Layers } from "lucide-solid";
+import { Archive, Inbox, Plus, Pencil, Layers } from "lucide-solid";
 import {
   activeWorkspaceFolders,
+  archivedSavedWorkspaces,
   countPendingCollabForProject,
   countPendingCollabTotal,
   getCachedProjectSessions,
@@ -75,6 +76,7 @@ export default function SingleProjectNavView(props: {
   const currentProjectName = createMemo(() => workspaceDisplayName(workspace.rootDir));
   const currentProjectColor = createMemo(() => workspaceIdentityColor(workspace.rootDir));
   const currentFolders = createMemo(() => activeWorkspaceFolders());
+  const archivedCount = createMemo(() => archivedSavedWorkspaces("code").length);
   const currentPendingCollab = createMemo(() => {
     if (isWorkSurface()) return 0;
     return countPendingCollabForProject(workspace.rootDir, currentFolders());
@@ -310,17 +312,19 @@ export default function SingleProjectNavView(props: {
             </div>
 
             <div class="mt-1 pt-1 border-t border-[var(--border-subtle)]/60 space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setProjectMenuOpen(false);
-                  openEditWorkspaceModal(workspace.rootDir);
-                }}
-                class="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-              >
-                <Pencil size={12} />
-                <span>{t("leftNav.editWorkspace")}</span>
-              </button>
+              <Show when={workspace.rootDir}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    openEditWorkspaceModal(workspace.rootDir);
+                  }}
+                  class="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <Pencil size={12} />
+                  <span>{t("leftNav.editWorkspace")}</span>
+                </button>
+              </Show>
               <button
                 type="button"
                 onClick={() => {
@@ -336,12 +340,31 @@ export default function SingleProjectNavView(props: {
                 type="button"
                 onClick={() => {
                   setProjectMenuOpen(false);
-                  openManageWorkspacesModal();
+                  openManageWorkspacesModal("active");
                 }}
                 class="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <Layers size={12} />
                 <span>{t("leftNav.manageWorkspaces")}</span>
+              </button>
+              <button
+                type="button"
+                data-single-project-archived-workspaces
+                onClick={() => {
+                  setProjectMenuOpen(false);
+                  openManageWorkspacesModal("archived");
+                }}
+                class="w-full flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <span class="inline-flex items-center gap-2 min-w-0">
+                  <Archive size={12} class="shrink-0" />
+                  <span class="truncate">{t("leftNav.archivedWorkspaces")}</span>
+                </span>
+                <Show when={archivedCount() > 0}>
+                  <span class="shrink-0 rounded-full bg-[var(--bg-inset)] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[var(--text-muted)]">
+                    {archivedCount()}
+                  </span>
+                </Show>
               </button>
             </div>
           </div>

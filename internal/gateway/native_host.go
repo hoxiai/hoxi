@@ -646,6 +646,9 @@ func (g *Gateway) handleNativeProjectRoute(w http.ResponseWriter, r *http.Reques
 	var out []map[string]any
 	if g.workspaces != nil {
 		for _, ws := range g.workspaces.List() {
+			if ws.Hidden || ws.Archived {
+				continue
+			}
 			wt := ""
 			for _, f := range ws.Folders {
 				if f.IsPrimary && f.Path != "" {
@@ -667,7 +670,7 @@ func (g *Gateway) handleNativeProjectRoute(w http.ResponseWriter, r *http.Reques
 			})
 		}
 	}
-	if len(out) == 0 && g.rootDir != "" {
+	if len(out) == 0 && g.rootDir != "" && (g.workspaces == nil || (!g.workspaces.IsDismissed(g.rootDir) && !g.workspaces.IsArchived(g.rootDir))) {
 		out = append(out, map[string]any{
 			"id":       filepath.Base(g.rootDir),
 			"worktree": g.rootDir,

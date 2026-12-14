@@ -39,9 +39,16 @@ export function normalizeWorkspaceIdentityColor(value?: string | null): string {
   return DEFAULT_WORKSPACE_IDENTITY_COLOR;
 }
 
+export function isArchivedProjectPath(pathOrID?: string | null): boolean {
+  const clean = pathOrID?.trim();
+  if (!clean) return false;
+  const norm = normalizeFolderPath(clean);
+  const archivedSet = getFolderLookup().archivedSet;
+  return archivedSet.has(clean) || Boolean(norm && archivedSet.has(norm));
+}
+
 export function isDismissedProjectPath(pathOrID?: string | null): boolean {
-  if (!pathOrID) return false;
-  const clean = pathOrID.trim();
+  const clean = pathOrID?.trim();
   if (!clean) return false;
   const norm = normalizeFolderPath(clean);
   const dismissedSet = getFolderLookup().dismissedSet;
@@ -49,19 +56,19 @@ export function isDismissedProjectPath(pathOrID?: string | null): boolean {
 }
 
 export function recordDismissedProject(pathOrID?: string | null): void {
-  if (!pathOrID) return;
-  const clean = pathOrID.trim();
+  const clean = pathOrID?.trim();
+  if (!clean) return;
   const norm = normalizeFolderPath(clean);
   const next = [...(workspace.dismissedProjects || [])];
-  if (clean && !next.includes(clean)) next.push(clean);
+  if (!next.includes(clean)) next.push(clean);
   if (norm && !next.includes(norm)) next.push(norm);
   setWorkspace("dismissedProjects", next);
   writeStorageJSON(DISMISSED_PROJECTS_KEY, next);
 }
 
 export function unrecordDismissedProject(pathOrID?: string | null): void {
-  if (!pathOrID) return;
-  const clean = pathOrID.trim();
+  const clean = pathOrID?.trim();
+  if (!clean) return;
   const norm = normalizeFolderPath(clean);
   const next = (workspace.dismissedProjects || []).filter(
     (item) => item !== clean && normalizeFolderPath(item) !== norm
@@ -129,13 +136,9 @@ export function stripRootPrefix(rawPath: string, rootDir?: string | null): strin
 export function shortenPath(p: string): string {
   if (!p) return "";
   const winMatch = p.match(/^[A-Za-z]:[\\/]Users[\\/]([^\\/]+)([\\/].*)?$/);
-  if (winMatch) {
-    return "~" + (winMatch[2] || "");
-  }
+  if (winMatch) return "~" + (winMatch[2] || "");
   const unixMatch = p.match(/^\/(?:Users|home)\/([^/]+)(\/.*)?$/);
-  if (unixMatch) {
-    return "~" + (unixMatch[2] || "");
-  }
+  if (unixMatch) return "~" + (unixMatch[2] || "");
   return p;
 }
 
@@ -191,6 +194,7 @@ export function unrecordWorkWorkspaceDir(pathOrDir?: string | null): void {
 
 interface FolderLookup {
   dismissedSet: Set<string>;
+  archivedSet: Set<string>;
   profileById: Map<string, WorkspaceProfile>;
   visibleProfileByDir: Map<string, WorkspaceProfile>;
   nonHiddenProfileByDir: Map<string, WorkspaceProfile>;
@@ -207,6 +211,8 @@ interface SavedProfileSnap {
   color: string | undefined;
   surface: WorkspaceProfile["surface"];
   hidden: boolean | undefined;
+  archived: boolean | undefined;
+  archivedAt: string | undefined;
   foldersRef: WorkspaceFolder[] | undefined;
   folders: Array<{ path: string; isPrimary: boolean | undefined; missing: boolean | undefined }>;
 }
@@ -252,11 +258,7 @@ function foldersMatchSnapshot(
   const list = folders || [];
   if (!snap || list.length !== snap.length) return false;
   for (let i = 0; i < list.length; i++) {
-    if (
-      list[i]?.path !== snap[i].path ||
-      list[i]?.isPrimary !== snap[i].isPrimary ||
-      list[i]?.missing !== snap[i].missing
-    ) {
+    if (list[i]?.path !== snap[i].path || list[i]?.isPrimary !== snap[i].isPrimary || list[i]?.missing !== snap[i].missing) {
       return false;
     }
   }
@@ -265,25 +267,19 @@ function foldersMatchSnapshot(
 
 // The lookup is derived from every field it indexes by. Reading only `.length`
 // would leave a caller that runs on a cache hit unaware of in-place edits that
-// keep the array size (rename, recolor, hide, change folders), so subscribe to
-// each of those fields through the store proxy whenever a computation is listening.
+// keep the array size (rename, recolor, hide, archive, change folders), so
+// subscribe to each of those fields through the store proxy whenever listening.
 function trackFolderLookupSources(): void {
   if (!getListener()) return;
   const saved = workspace.savedWorkspaces;
   for (let i = 0; i < saved.length; i++) {
     const w = saved[i];
     if (!w) continue;
-    void w.id;
-    void w.name;
-    void w.color;
-    void w.surface;
-    void w.hidden;
+    void w.id; void w.name; void w.color; void w.surface; void w.hidden; void w.archived; void w.archivedAt;
     const folders = w.folders;
     if (!folders) continue;
     for (let j = 0; j < folders.length; j++) {
-      void folders[j]?.path;
-      void folders[j]?.isPrimary;
-      void folders[j]?.missing;
+      void folders[j]?.path; void folders[j]?.isPrimary; void folders[j]?.missing;
     }
   }
   const dismissed = workspace.dismissedProjects;
@@ -300,6 +296,8 @@ function savedProfileMatchesSnap(w: WorkspaceProfile | undefined, snap: SavedPro
       foldersMatchSnapshot(w.folders, snap.folders) &&
       w.surface === snap.surface &&
       w.hidden === snap.hidden &&
+      w.archived === snap.archived &&
+      w.archivedAt === snap.archivedAt &&
       w.name === snap.name &&
       w.color === snap.color
   );
@@ -389,6 +387,8 @@ function getFolderLookup(): FolderLookup {
   const allList: WorkspaceProfile[] = [];
   const nonHiddenList: WorkspaceProfile[] = [];
   const visibleList: WorkspaceProfile[] = [];
+  const archivedList: WorkspaceProfile[] = [];
+  const activePrimarySet = new Set<string>();
   const profileById = new Map<string, WorkspaceProfile>();
 
   for (let i = 0; i < rawSaved.length; i++) {
@@ -399,9 +399,21 @@ function getFolderLookup(): FolderLookup {
     if (!w.hidden) {
       nonHiddenList.push(w);
       if (!isDismissedId(w.id)) {
-        visibleList.push(w);
+        if (w.archived) {
+          archivedList.push(w);
+        } else {
+          visibleList.push(w);
+          const primary = normalizeFolderPath(workspacePrimaryFolder(w));
+          if (primary) activePrimarySet.add(primary);
+        }
       }
     }
+  }
+  const archivedSet = new Set<string>();
+  for (const w of archivedList) {
+    if (w.id) archivedSet.add(w.id);
+    const primary = normalizeFolderPath(workspacePrimaryFolder(w));
+    if (primary && !activePrimarySet.has(primary)) archivedSet.add(primary);
   }
 
   cachedDefDir = defDir;
@@ -413,6 +425,8 @@ function getFolderLookup(): FolderLookup {
     color: w?.color,
     surface: w?.surface,
     hidden: w?.hidden,
+    archived: w?.archived,
+    archivedAt: w?.archivedAt,
     foldersRef: w?.folders,
     folders: snapshotFolders(w?.folders),
   }));
@@ -420,6 +434,7 @@ function getFolderLookup(): FolderLookup {
 
   cachedLookup = {
     dismissedSet,
+    archivedSet,
     profileById,
     visibleProfileByDir: buildProfileDirMap(visibleList),
     nonHiddenProfileByDir: buildProfileDirMap(nonHiddenList),
@@ -502,11 +517,19 @@ let rememberedCodeSurface: RememberedSurfaceState = readRememberedSurface(REMEMB
 let rememberedWorkSurface: RememberedSurfaceState = readRememberedSurface(REMEMBERED_WORK_SURFACE_KEY, true);
 
 export function getRememberedCodeSurface(): RememberedSurfaceState {
-  if (rememberedCodeSurface.rootDir && isWorkSurfacePath(rememberedCodeSurface.rootDir)) {
+  if (
+    rememberedCodeSurface.rootDir &&
+    (isWorkSurfacePath(rememberedCodeSurface.rootDir) || isArchivedProjectPath(rememberedCodeSurface.rootDir))
+  ) {
     rememberedCodeSurface = { rootDir: "", sessionID: null };
     writeRememberedSurface(REMEMBERED_CODE_SURFACE_KEY, { rootDir: "", sessionID: null });
   }
   return rememberedCodeSurface;
+}
+
+export function clearRememberedCodeSurface(): void {
+  rememberedCodeSurface = { rootDir: "", sessionID: null };
+  writeRememberedSurface(REMEMBERED_CODE_SURFACE_KEY, { rootDir: "", sessionID: null });
 }
 
 export function setRememberedCodeSurface(
@@ -552,11 +575,10 @@ export function setRememberedWorkSurface(
 
 export function getActiveWorkWorkspaceDir(): string {
   const rem = normalizeFolderPath(rememberedWorkSurface.rootDir);
-  if (rem && !isInvalidProjectPath(rem) && !isDismissedProjectPath(rem) && isWorkSurfacePath(rem)) {
+  if (rem && !isInvalidProjectPath(rem) && !isDismissedProjectPath(rem) && !isArchivedProjectPath(rem) && isWorkSurfacePath(rem)) {
     return rem;
   }
-  const firstSaved = visibleSavedWorkspaces("work")[0];
-  const savedPrimary = normalizeFolderPath(workspacePrimaryFolder(firstSaved));
+  const savedPrimary = normalizeFolderPath(workspacePrimaryFolder(visibleSavedWorkspaces("work")[0]));
   if (savedPrimary && !isInvalidProjectPath(savedPrimary) && !isDismissedProjectPath(savedPrimary)) {
     return savedPrimary;
   }
@@ -589,38 +611,43 @@ export function pruneWorkPathsFromCodeState(): void {
   getRememberedCodeSurface();
 }
 
+function matchesWorkspaceSurface(saved: WorkspaceProfile, surface: "code" | "work"): boolean {
+  const primary = normalizeFolderPath(workspacePrimaryFolder(saved));
+  const isWork = saved.surface === "work" || (saved.surface !== "code" && isWorkSurfacePath(primary));
+  return surface === "work" ? isWork : !isWork;
+}
+
 /** Saved workspaces the user can see, scoped by surface ("code" by default). */
 export function visibleSavedWorkspaces(surface: "code" | "work" = "code"): WorkspaceProfile[] {
-  return workspace.savedWorkspaces.filter((saved) => {
-    if (saved.hidden || isDismissedProjectPath(saved.id)) return false;
-    const primary = normalizeFolderPath(workspacePrimaryFolder(saved));
-    const isWork = saved.surface === "work" || (saved.surface !== "code" && isWorkSurfacePath(primary));
-    return surface === "work" ? isWork : !isWork;
-  });
+  return workspace.savedWorkspaces.filter(
+    (saved) => !saved.hidden && !saved.archived && !isDismissedProjectPath(saved.id) && matchesWorkspaceSurface(saved, surface)
+  );
+}
+
+/** Saved workspaces archived by the user, newest archived first. */
+export function archivedSavedWorkspaces(surface: "code" | "work" = "code"): WorkspaceProfile[] {
+  return workspace.savedWorkspaces
+    .filter((saved) => !saved.hidden && Boolean(saved.archived) && !isDismissedProjectPath(saved.id) && matchesWorkspaceSurface(saved, surface))
+    .sort((a, b) => (b.archivedAt || b.updatedAt || "").localeCompare(a.archivedAt || a.updatedAt || ""));
 }
 
 export function resolveDefaultProjectDir(preferredRoot?: string | null): string {
-  const pref = normalizeFolderPath(preferredRoot);
-  if (pref && !isInvalidProjectPath(pref) && !isDismissedProjectPath(pref) && !isWorkSurfacePath(pref)) {
-    return pref;
-  }
+  const eligible = (raw?: string | null) => {
+    const p = normalizeFolderPath(raw);
+    return p && !isInvalidProjectPath(p) && !isDismissedProjectPath(p) && !isArchivedProjectPath(p) && !isWorkSurfacePath(p) ? p : "";
+  };
+  if (eligible(preferredRoot)) return eligible(preferredRoot);
   for (const saved of visibleSavedWorkspaces("code")) {
-    const primary = normalizeFolderPath(workspacePrimaryFolder(saved));
-    if (primary && !isInvalidProjectPath(primary) && !isDismissedProjectPath(primary) && !isWorkSurfacePath(primary)) {
-      return primary;
-    }
+    const p = eligible(workspacePrimaryFolder(saved));
+    if (p) return p;
   }
   for (const recent of workspace.recentProjects) {
-    const clean = normalizeFolderPath(recent);
-    if (clean && !isInvalidProjectPath(clean) && !isDismissedProjectPath(clean) && !isWorkSurfacePath(clean)) {
-      return clean;
-    }
+    const p = eligible(recent);
+    if (p) return p;
   }
   for (const proj of workspace.projects) {
-    const wt = normalizeFolderPath(proj.worktree);
-    if (wt && !isInvalidProjectPath(wt) && !isDismissedProjectPath(wt) && !isWorkSurfacePath(wt)) {
-      return wt;
-    }
+    const p = eligible(proj.worktree);
+    if (p) return p;
   }
   return "";
 }
@@ -634,7 +661,7 @@ export function findWorkspaceProfileByDir(dir?: string | null): WorkspaceProfile
   const norm = stripWorktreePath(dir);
   if (!norm) return undefined;
   const lookup = getFolderLookup();
-  return lookup.nonHiddenProfileByDir.get(norm) ?? lookup.anyProfileByDir.get(norm);
+  return lookup.visibleProfileByDir.get(norm) ?? lookup.nonHiddenProfileByDir.get(norm) ?? lookup.anyProfileByDir.get(norm);
 }
 
 export function activeWorkspaceProfile(): WorkspaceProfile | undefined {

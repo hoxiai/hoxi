@@ -1,11 +1,13 @@
 // web/src/components/layout/SidebarModeMenu.tsx
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { Activity, ArrowRightLeft, Bell, Check, Folder, Globe, Layers, Plus } from "lucide-solid";
+import { Activity, Archive, ArrowRightLeft, Bell, Check, Folder, Globe, Layers, Plus } from "lucide-solid";
 import { Presence } from "../motion/Presence";
 import { t } from "../../i18n";
 import {
+  archivedSavedWorkspaces,
   countPendingCollabTotal,
   openHandoffModal,
+  openManageWorkspacesModal,
   setSidebarProjectMode,
   workspace,
   type SidebarProjectMode,
@@ -34,6 +36,7 @@ export default function SidebarModeMenu(props: {
   const extraView = () => surfaceExtension.codeSidebarExtraView;
   const extraActive = () => Boolean(extraView()?.active());
   const extraBadge = () => extraView()?.badgeCount?.() ?? 0;
+  const archivedCount = () => archivedSavedWorkspaces("code").length;
   const attentionBadgeCount = () => props.pendingApprovalCount() + countPendingCollabTotal();
   const hasHiddenCollabTasks = () =>
     !extraActive() &&
@@ -135,6 +138,26 @@ export default function SidebarModeMenu(props: {
             </For>
 
             <div class="my-1 border-t border-[var(--border-subtle)]/80" />
+            <button
+              type="button"
+              data-sidebar-mode-archived-workspaces
+              onClick={() => {
+                setOpen(false);
+                openManageWorkspacesModal("archived");
+              }}
+              class="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <span class="inline-flex items-center gap-2 min-w-0">
+                <Archive size={13} class="shrink-0 text-[var(--text-muted)]" />
+                <span class="truncate">{t("leftNav.archivedWorkspaces")}</span>
+              </span>
+              <Show when={archivedCount() > 0}>
+                <span class="shrink-0 rounded-full bg-[var(--bg-inset)] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[var(--text-muted)]">
+                  {archivedCount()}
+                </span>
+              </Show>
+            </button>
+
             <button
               type="button"
               onClick={() => {

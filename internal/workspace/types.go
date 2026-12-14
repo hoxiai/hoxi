@@ -87,17 +87,27 @@ type workspaceProfile struct {
 	Hidden bool `json:"hidden,omitempty"`
 	// Aliases are IDs of hidden projects merged into this profile. Sessions
 	// still carrying an alias ID resolve to this profile.
-	Aliases   []string `json:"aliases,omitempty"`
-	CreatedAt string   `json:"createdAt"`
-	UpdatedAt string   `json:"updatedAt"`
+	Aliases    []string `json:"aliases,omitempty"`
+	Archived   bool     `json:"archived,omitempty"`
+	ArchivedAt string   `json:"archivedAt,omitempty"`
+	CreatedAt  string   `json:"createdAt"`
+	UpdatedAt  string   `json:"updatedAt"`
 }
 
 type saveWorkspaceRequest struct {
-	ID      string                 `json:"id,omitempty"`
-	Name    string                 `json:"name,omitempty"`
-	Color   string                 `json:"color,omitempty"`
-	Surface string                 `json:"surface,omitempty"`
-	Folders []workspaceFolderInput `json:"folders"`
+	ID       string                 `json:"id,omitempty"`
+	Name     string                 `json:"name,omitempty"`
+	Color    string                 `json:"color,omitempty"`
+	Surface  string                 `json:"surface,omitempty"`
+	Archived *bool                  `json:"archived,omitempty"`
+	Folders  []workspaceFolderInput `json:"folders"`
+}
+
+type archiveWorkspaceRequest struct {
+	ID       string `json:"id,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Archived bool   `json:"archived"`
+	Surface  string `json:"surface,omitempty"`
 }
 
 func normalizeWorkspaceSurface(raw string) string {
