@@ -178,6 +178,7 @@ export const timeline = {
   taskStatusPaused: "Paused",
   taskStatusCompleted: "Completed",
   taskStatusCancelled: "Cancelled",
+  taskStatusFailed: "Failed",
   filesChangedCount: "{count} files changed",
   reviewDiffs: "View Changes",
   modeTooltip: "Mode: {mode} (Click to switch)",

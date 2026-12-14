@@ -4,6 +4,7 @@ import {
   extractChildSubagentSessionId,
   isSessionBusy,
   isSubagentToolAlive,
+  isTodoWriteTool,
   type MessageTurn,
   workspace,
 } from "../../store/workspace";
@@ -68,8 +69,7 @@ export function collectCycleStepItems(
   let seenLatestTodo = false;
 
   const pushToolPart = (tp: ToolPart, ownerAlive: boolean) => {
-    const toolName = (tp.tool ?? "").toLowerCase();
-    if (toolName === "todowrite") {
+    if (isTodoWriteTool(tp.tool)) {
       if (tp.id === latestTodoPartID) seenLatestTodo = true;
       return;
     }
@@ -173,7 +173,9 @@ export function isTodoListStale(
   summary: TodoActivitySummary
 ): boolean {
   if (todos.length === 0) return false;
-  const hasOpenItem = todos.some((t) => t.status !== "completed" && t.status !== "cancelled");
+  const hasOpenItem = todos.some(
+    (t) => t.status !== "completed" && t.status !== "cancelled" && t.status !== "failed"
+  );
   return hasOpenItem && summary.stepsSinceTodo >= TODO_STALE_STEP_THRESHOLD;
 }
 

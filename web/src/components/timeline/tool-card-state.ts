@@ -4,8 +4,9 @@ import { unwrap } from "solid-js/store";
 import type { MessagePart, SnapshotFileDiff } from "../../services/sse-types";
 import {
   ensureChildSubagentSessionLoaded,
-  findTaskCycleStart,
   extractChildSubagentSessionId,
+  extractTodoItemsFromPart,
+  findTaskCycleStart,
   type MessageTurn,
   normalizeFolderPath,
   resolveRootSessionID,
@@ -454,11 +455,7 @@ export function resolveToolArgPills(part: ToolPart): string[] {
 }
 
 export function resolveToolTodoItems(part: ToolPart): Array<{ content: string; status: string }> {
-  const state = part.state;
-  const raw =
-    (state.status !== "pending" ? state.metadata?.todos : undefined) ?? state.input?.todos;
-  if (!Array.isArray(raw)) return [];
-  return raw.filter((item) => item && typeof item.content === "string");
+  return extractTodoItemsFromPart(part);
 }
 
 function maybeUntrack<T>(track: boolean, fn: () => T): T {

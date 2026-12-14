@@ -22,7 +22,17 @@ const SEARCH_TOOLS = new Set([
 const LIST_TOOLS = new Set([
   "glob", "find", "find_by_name", "list", "ls", "list_dir", "list_directory", "list_files",
 ]);
-const TODO_TOOLS = new Set(["todowrite", "todoread", "taskcreate", "taskupdate", "tasklist"]);
+const TODO_TOOLS = new Set([
+  "todowrite",
+  "todoread",
+  "todo_write",
+  "write_todos",
+  "update_steps",
+  "update_plan",
+  "taskcreate",
+  "taskupdate",
+  "tasklist",
+]);
 const TASK_TOOLS = new Set([
   "task", "agent", "invoke_subagent", "manage_subagents", "define_subagent",
   "browser_subagent", "spawn_agent",

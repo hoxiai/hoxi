@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
+	"github.com/hoxiai/hoxi/internal/runner/turnstream"
 	"github.com/hoxiai/hoxi/internal/sqlitecli"
 )
 
@@ -285,6 +286,15 @@ func normalizeAntigravityToolInput(rawName string, rawArgs map[string]interface{
 	if cmd := asString(clean["CommandLine"]); cmd != "" {
 		clean["command"] = cmd
 	}
+	if turnstream.IsTodoWriteToolName(rawName) {
+		if todos := turnstream.NormalizeRunnerTodos(clean); len(todos) > 0 {
+			clean["todos"] = todos
+			delete(clean, "steps")
+			delete(clean, "plan")
+			delete(clean, "items")
+		}
+		return firstNonEmpty(asString(clean["toolSummary"]), asString(clean["toolAction"])), clean
+	}
 	title := firstNonEmpty(asString(clean["toolSummary"]), asString(clean["toolAction"]), rawName)
 	return title, clean
 }
@@ -480,10 +490,27 @@ func loadGeminiAntigravitySessionDetail(sessionID, hintCWD, activeRoot string) (
 		matched.Summary = truncateRunes(lastAssistantText, 240)
 	}
 
+	planSteps := parseAntigravityTaskChecklist(brainDir)
+	if len(planSteps) == 0 {
+		for i := len(turns) - 1; i >= 0 && len(planSteps) == 0; i-- {
+			for j := len(turns[i].Tools) - 1; j >= 0 && len(planSteps) == 0; j-- {
+				if turns[i].Tools[j].Tool != "todowrite" {
+					continue
+				}
+				for _, td := range turnstream.NormalizeRunnerTodos(turns[i].Tools[j].Input) {
+					planSteps = append(planSteps, ExternalPlanStep{
+						Title:  asString(td["content"]),
+						Status: asString(td["status"]),
+					})
+				}
+			}
+		}
+	}
+
 	return &ExternalSessionDetail{
 		Summary:         matched,
 		Turns:           turns,
-		PlanSteps:       parseAntigravityTaskChecklist(brainDir),
+		PlanSteps:       planSteps,
 		ChangedFiles:    extractChangedFilesFromTurns(turns),
 		LastTurnSummary: truncateRunes(lastAssistantText, 400),
 	}, nil

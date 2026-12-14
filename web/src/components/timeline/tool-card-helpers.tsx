@@ -643,7 +643,7 @@ export function ToolCardExpandedBody(props: {
         </div>
       </Show>
 
-      {/* Case 2: Todo Checklist Tool (`todowrite` / `todoread`) */}
+      {/* Case 2: Todo Checklist Tool (`todowrite` / `todoread` / `update_steps`) */}
       <Show when={props.isTodo && (props.todoItems.length > 0 || props.part.state.status === "error")}>
         <div class="p-3 space-y-2.5">
           <Show when={props.part.state.status === "error"}>
@@ -652,35 +652,18 @@ export function ToolCardExpandedBody(props: {
           <Show when={props.todoItems.length > 0}>
             <div class="space-y-1.5">
               <For each={props.todoItems}>
-                {(item) => (
-                  <div class="flex items-start gap-2 text-[13px] leading-snug">
-                    <span
-                      class={
-                        item.status === "completed"
-                          ? "mt-0.5 text-[var(--ok-text)] shrink-0"
-                          : item.status === "in_progress"
-                            ? "mt-0.5 text-[var(--accent-primary)] shrink-0"
-                            : "mt-0.5 text-[var(--text-faint)] shrink-0"
-                      }
-                    >
-                      <Icon
-                        name={item.status === "completed" ? "check-small" : "dot-grid"}
-                        size="small"
-                      />
-                    </span>
-                    <span
-                      class={
-                        item.status === "completed"
-                          ? "line-through text-[var(--text-muted)]"
-                          : item.status === "in_progress"
-                            ? "font-medium text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)]"
-                      }
-                    >
-                      {item.content}
-                    </span>
-                  </div>
-                )}
+                {(item) => {
+                  const s = item.status;
+                  const icon = s === "completed" ? "check-small" : s === "failed" || s === "cancelled" ? "close-small" : "dot-grid";
+                  const iconCls = s === "completed" ? "text-[var(--ok-text)]" : s === "failed" ? "text-[var(--danger-text)]" : s === "in_progress" ? "text-[var(--accent-primary)]" : "text-[var(--text-faint)]";
+                  const textCls = s === "completed" ? "line-through text-[var(--text-muted)]" : s === "cancelled" ? "line-through text-[var(--text-faint)]" : s === "failed" ? "text-[var(--danger-text)]" : s === "in_progress" ? "font-medium text-[var(--text-primary)]" : "text-[var(--text-secondary)]";
+                  return (
+                    <div class="flex items-start gap-2 text-[13px] leading-snug">
+                      <span class={`mt-0.5 shrink-0 ${iconCls}`}><Icon name={icon} size="small" /></span>
+                      <span class={textCls}>{item.content}</span>
+                    </div>
+                  );
+                }}
               </For>
             </div>
           </Show>

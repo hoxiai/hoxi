@@ -243,6 +243,8 @@ func normalizeExternalToolName(raw string) string {
 		return "glob"
 	case "question", "ask_question", "askuserquestion", "ask_user_question", "ask_user":
 		return "question"
+	case "todowrite", "todo_write", "write_todos", "update_steps", "update_plan":
+		return "todowrite"
 	default:
 		if lower == "" {
 			return "bash"

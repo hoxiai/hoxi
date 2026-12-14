@@ -22,6 +22,7 @@ import { findMessageIndex, findPartIndex, upsertTurnInfo, upsertTurnPart } from 
 import { touchSessionTranscript } from "./session-transcripts";
 import { notifyComputerActivity } from "./computer";
 import { isSessionDeleted, markLiveStreamedAssistantMessage } from "./session-query";
+import { isTodoReadOrWriteTool } from "./task-progress";
 
 function trackLiveAssistantText(sessionID: string, messageID: string): void {
   if (!sessionID || !messageID || resolveParentSessionID(sessionID)) return;
@@ -30,7 +31,7 @@ function trackLiveAssistantText(sessionID: string, messageID: string): void {
 
 function isMutatingTool(toolName?: string): boolean {
   const t = (toolName || "").toLowerCase();
-  if (!t || t === "todowrite" || t === "todoread" || t === "read" || t.endsWith("_read")) {
+  if (!t || isTodoReadOrWriteTool(t) || t === "read" || t.endsWith("_read")) {
     return false;
   }
   return (

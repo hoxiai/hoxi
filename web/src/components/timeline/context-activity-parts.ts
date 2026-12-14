@@ -4,6 +4,7 @@ import {
   extractVisibleAssistantText,
   isSessionBusy,
   isSubagentToolInterrupted,
+  isTodoReadOrWriteTool,
   splitInlineThinking,
   type InlineThinkingSplit,
 } from "../../store/workspace";
@@ -136,8 +137,7 @@ export function expandInlineThinkingParts(parts: MessagePart[]): MessagePart[] {
 
 export function isTodoToolPart(part: MessagePart): boolean {
   if (part.type !== "tool") return false;
-  const lower = part.tool.toLowerCase();
-  return lower === "todowrite" || lower === "todoread";
+  return isTodoReadOrWriteTool(part.tool);
 }
 
 export function isVisibleTextPart(

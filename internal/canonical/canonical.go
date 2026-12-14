@@ -134,7 +134,8 @@ func IsMutatingToolCall(toolName string, input map[string]any) bool {
 	lower := strings.ToLower(strings.TrimSpace(toolName))
 	switch lower {
 	case "", "read", "glob", "grep", "hoxi_code_index", "code_search", "symbol_inspect", "impact_analysis",
-		"todoread", "todowrite", "question", "plan_consent", "webfetch", "websearch", "mcp_list_tools", "load_host_tool",
+		"todoread", "todowrite", "todo_write", "write_todos", "update_steps", "update_plan",
+		"question", "plan_consent", "webfetch", "websearch", "mcp_list_tools", "load_host_tool",
 		"skill", "goal_report", "task":
 		return false
 	case "bash":

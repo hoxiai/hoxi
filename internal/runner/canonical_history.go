@@ -8,6 +8,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/attachment"
 	"github.com/hoxiai/hoxi/internal/llm"
+	"github.com/hoxiai/hoxi/internal/runner/turnstream"
 )
 
 // Canonical tool recovery outcomes stored in ToolState.Metadata["outcome"]
@@ -743,14 +744,13 @@ func extractLatestSessionTodos(turns []MessageTurn) []NativeTodoItem {
 		parts := turns[i].Parts
 		for j := len(parts) - 1; j >= 0; j-- {
 			p := parts[j]
-			if p.Type != "tool" || !strings.EqualFold(strings.TrimSpace(p.Tool), "todowrite") || p.State == nil {
+			if p.Type != "tool" || !turnstream.IsTodoWriteToolName(p.Tool) || p.State == nil {
 				continue
 			}
-			raw := p.State.Metadata["todos"]
-			if raw == nil && p.State.Input != nil {
-				raw = p.State.Input["todos"]
+			if items := decodePersistedTodoSlice(p.State.Metadata["todos"]); len(items) > 0 {
+				return items
 			}
-			if items := decodePersistedTodoSlice(raw); len(items) > 0 {
+			if items := decodePersistedTodoSlice(turnstream.NormalizeRunnerTodos(p.State.Input)); len(items) > 0 {
 				return items
 			}
 		}
@@ -773,6 +773,7 @@ func decodePersistedTodoSlice(raw interface{}) []NativeTodoItem {
 	out := make([]NativeTodoItem, 0, len(parsed))
 	for _, it := range parsed {
 		if strings.TrimSpace(it.Content) != "" {
+			it.Status = turnstream.NormalizeTodoStatus(it.Status)
 			out = append(out, it)
 		}
 	}

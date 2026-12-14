@@ -55,6 +55,7 @@ var (
 	hookPassthroughTools = map[string]bool{
 		"finish":        true,
 		"task_boundary": true,
+		"update_steps":  true,
 	}
 )
 

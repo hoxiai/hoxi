@@ -7,6 +7,7 @@ import {
   buildTimelineActivity,
   createTimelineActivity,
   extractContextTitleFallback,
+  isTodoReadOrWriteTool,
   openShareImageModal,
   shareImageModal,
   type TimelineActivityKind,
@@ -188,7 +189,7 @@ function classifyPart(
     const tp = part as ToolPart;
     const name = (tp.tool || "").toLowerCase();
     const displayTool = formatToolDisplayName(tp.tool);
-    if (name === "todowrite" || name === "todoread") return null;
+    if (isTodoReadOrWriteTool(name)) return null;
     if (tp.state.status === "error") {
       return {
         kind: "error",

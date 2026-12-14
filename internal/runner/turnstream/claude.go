@@ -610,6 +610,14 @@ func normalizeRunnerTool(rawName string, rawParams map[string]interface{}) (norm
 		normTool = "agent_wait"
 	case "manage_subagents":
 		normTool = "agent_status"
+	case "todowrite", "todo_write", "write_todos", "update_steps", "update_plan":
+		normTool = "todowrite"
+		if todos := normalizeRunnerTodos(clean); len(todos) > 0 {
+			clean["todos"] = todos
+			delete(clean, "steps")
+			delete(clean, "plan")
+			delete(clean, "items")
+		}
 	case "taskcreate", "taskupdate", "tasklist":
 		// Qoder's task board tools are not TodoWrite; keep them distinct so the
 		// timeline still shows them as work steps.

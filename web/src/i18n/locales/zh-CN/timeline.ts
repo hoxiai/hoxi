@@ -176,6 +176,7 @@ export const timeline: TimelineI18n = {
   taskStatusPaused: "已暂停",
   taskStatusCompleted: "已完成",
   taskStatusCancelled: "已取消",
+  taskStatusFailed: "失败",
   filesChangedCount: "{count} 个文件变更",
   reviewDiffs: "查看变更",
   modeTooltip: "当前模式: {mode} (点击切换)",

@@ -11,7 +11,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { Check, Circle, ListTodo, Minus, Pause, X } from "lucide-solid";
+import { Check, Circle, ListTodo, Minus, Pause, X, XCircle } from "lucide-solid";
 import { t } from "../../i18n";
 import { collectCurrentTaskTurns, isSessionBusy, workspace } from "../../store/workspace";
 import {
@@ -119,6 +119,7 @@ export default function TaskProgressCard() {
     switch (todo.status) {
       case "completed": return t("timeline.taskStatusCompleted");
       case "cancelled": return t("timeline.taskStatusCancelled");
+      case "failed": return t("timeline.taskStatusFailed");
       case "interrupted": return t("timeline.taskStatusPaused");
       case "in_progress": return isAlive()
         ? t("timeline.taskStatusRunning") : t("timeline.taskStatusPaused");
@@ -213,6 +214,9 @@ export default function TaskProgressCard() {
                           <Match when={todo.status === "cancelled"}>
                             <Minus size={12} class="text-[var(--text-faint)]" />
                           </Match>
+                          <Match when={todo.status === "failed"}>
+                            <XCircle size={12} class="text-[var(--danger-text)]" />
+                          </Match>
                           <Match when={todo.status === "interrupted" || (todo.status === "in_progress" && !isAlive())}>
                             <Pause size={12} class="text-[var(--text-muted)]" />
                           </Match>
@@ -222,9 +226,10 @@ export default function TaskProgressCard() {
                         </Switch>
                       </span>
                       <span class={`min-w-0 break-words ${
-                        todo.status === "completed" || todo.status === "cancelled" ? "text-[var(--text-muted)]"
-                          : todo.status === "in_progress" && isAlive() ? "font-medium text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)]"
+                        todo.status === "failed" ? "text-[var(--danger-text)]"
+                          : todo.status === "completed" || todo.status === "cancelled" ? "text-[var(--text-muted)]"
+                            : todo.status === "in_progress" && isAlive() ? "font-medium text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)]"
                       }`}>{todo.content}</span>
                     </li>
                   )}

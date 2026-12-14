@@ -118,7 +118,8 @@ func (s *Store) SessionEditsSnapshot(id string) (SessionEditsSnapshot, bool) {
 
 func IsRunnerEditingTool(tool string) bool {
 	t := strings.ToLower(strings.TrimSpace(tool))
-	if t == "" || t == "todowrite" || t == "todoread" || t == "glob" || t == "grep" || t == "read" || strings.HasSuffix(t, "_read") {
+	if t == "" || t == "todowrite" || t == "todoread" || t == "todo_write" || t == "write_todos" || t == "update_steps" || t == "update_plan" ||
+		t == "glob" || t == "grep" || t == "read" || strings.HasSuffix(t, "_read") {
 		return false
 	}
 	return strings.Contains(t, "edit") || strings.Contains(t, "write") || strings.Contains(t, "patch") || strings.Contains(t, "replace")

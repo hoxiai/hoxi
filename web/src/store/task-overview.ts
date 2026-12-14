@@ -256,6 +256,8 @@ function todoStatus(status: NormalizedTodoItem["status"], sessionID: string): Ta
       return "succeeded";
     case "cancelled":
       return "cancelled";
+    case "failed":
+      return "failed";
     case "interrupted":
       return interruptedNodeStatus(sessionID) ?? "blocked";
     default:
@@ -387,7 +389,17 @@ const MAX_TASK_NODE_EXPANSIONS = 512;
 const taskNodeExpansionOrder: string[] = [];
 const [taskNodeExpansion, setTaskNodeExpansion] = createStore<Record<string, boolean | undefined>>({});
 
-const EXEC_TODO_TOOLS = new Set(["todowrite", "todoread", "taskcreate", "taskupdate", "tasklist"]);
+const EXEC_TODO_TOOLS = new Set([
+  "todowrite",
+  "todoread",
+  "todo_write",
+  "write_todos",
+  "update_steps",
+  "update_plan",
+  "taskcreate",
+  "taskupdate",
+  "tasklist",
+]);
 
 export interface TaskSessionExecutionSummary {
   loaded: boolean;

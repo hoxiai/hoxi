@@ -163,7 +163,7 @@ func TestHookGateAutoApprovesSafeCommandsAndPassesControlTools(t *testing.T) {
 	if d := f.callHook(t, f.payload("git status && go test ./...", "", "conv-1")); d.Decision != "auto_approve" {
 		t.Fatalf("safe command: %q", d.Decision)
 	}
-	for _, tool := range []string{"finish", "task_boundary", "ask_question"} {
+	for _, tool := range []string{"finish", "task_boundary", "update_steps", "ask_question"} {
 		other, _ := json.Marshal(map[string]interface{}{"toolCall": map[string]interface{}{"name": tool}})
 		if d := f.callHook(t, other); d.Decision != "allow" {
 			t.Fatalf("control tool %s should pass through, got %q", tool, d.Decision)

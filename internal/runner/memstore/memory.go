@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/runner/turnstream"
 )
 
 const (
@@ -572,14 +573,10 @@ func buildEightDimSessionMarkdown(rec SessionRecord) string {
 					}
 					verifications = append(verifications, entry)
 				}
-				if strings.EqualFold(part.Tool, "todowrite") {
-					if rawTodos, ok := part.State.Input["todos"].([]interface{}); ok {
+				if turnstream.IsTodoWriteToolName(part.Tool) {
+					if rawTodos := turnstream.NormalizeRunnerTodos(part.State.Input); len(rawTodos) > 0 {
 						pendingTodos = pendingTodos[:0]
-						for _, item := range rawTodos {
-							m, _ := item.(map[string]interface{})
-							if m == nil {
-								continue
-							}
+						for _, m := range rawTodos {
 							content, _ := m["content"].(string)
 							status, _ := m["status"].(string)
 							if strings.TrimSpace(content) != "" {

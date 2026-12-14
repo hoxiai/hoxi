@@ -2,6 +2,7 @@ import { createMemo, mapArray, type Accessor } from "solid-js";
 import type { MessagePart } from "../services/sse-types";
 import type { MessageTurn } from "./workspace-state";
 import { extractContextTitleFallback } from "./context-protocol";
+import { isTodoReadOrWriteTool } from "./task-progress";
 
 export type TimelineActivityKind = "reasoning" | "explore" | "edit" | "shell" | "task" | "text" | "error";
 export interface TimelineActivitySegment {
@@ -48,7 +49,7 @@ function classifyKind(part: MessagePart, completed: boolean): TimelineActivityKi
   if (part.type === "text") return !completed || part.text ? "text" : null;
   if (part.type !== "tool") return null;
   const name = (part.tool || "").toLowerCase();
-  if (name === "todowrite" || name === "todoread") return null;
+  if (isTodoReadOrWriteTool(name)) return null;
   if (part.state.status === "error") return "error";
   if (["edit", "write", "patch", "multiedit", "apply_patch"].includes(name)) return "edit";
   if (name === "bash" || name === "shell") return "shell";

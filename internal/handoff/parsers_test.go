@@ -608,6 +608,8 @@ func TestHelperFunctions(t *testing.T) {
 		"run_command":          "bash",
 		"grep_search":          "grep",
 		"find_by_name":         "glob",
+		"update_steps":         "todowrite",
+		"write_todos":          "todowrite",
 		"":                     "bash",
 		"Custom_Tool":          "custom_tool",
 	}
@@ -615,6 +617,20 @@ func TestHelperFunctions(t *testing.T) {
 		if got := normalizeExternalToolName(raw); got != want {
 			t.Errorf("normalizeExternalToolName(%q) = %q, want %q", raw, got, want)
 		}
+	}
+
+	title, cleanSteps := normalizeAntigravityToolInput("update_steps", map[string]interface{}{
+		"steps": `[{"status":"done","title":"Implement backend"},{"status":"failed","title":"Run check"}]`,
+	})
+	if title != "" {
+		t.Fatalf("normalizeAntigravityToolInput(update_steps) title = %q, want empty", title)
+	}
+	wantSteps := []map[string]interface{}{
+		{"content": "Implement backend", "status": "completed"},
+		{"content": "Run check", "status": "failed"},
+	}
+	if !reflect.DeepEqual(cleanSteps["todos"], wantSteps) {
+		t.Fatalf("normalizeAntigravityToolInput(update_steps) todos = %#v, want %#v", cleanSteps["todos"], wantSteps)
 	}
 
 	// 2. extractChangedFilesFromTurns
