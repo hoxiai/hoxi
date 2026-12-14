@@ -5,7 +5,8 @@ All notable releases of **Hoxi Desktop** are documented below. Full per-version 
 ## [v0.8.0](docs/release-notes/v0.8.0.md) — 2026-12-14
 
 - **Projects and conversations**: Archive and restore projects, ask follow-up questions in side chats, undo individual turns and preview videos at full size. Added the Studio Neutral theme, adjustable thread width and desktop overlays on macOS and Windows.
-- **Remote tools**: Connect to remote MCP servers with OAuth PKCE or bearer tokens, import SSH profiles and review changes to tool definitions. Updated the native engine to `hoxi-agent v0.1.19`.
+- **Audio generation**: Added music and sound generation (`hoxi_music` / `hoxi_sound`) with dedicated model roles, BYOK and opt-in cloud adapters in the optional audio extension, per-request desktop approval, validated MP3 delivery and inline timeline playback.
+- **Remote tools**: Connect to remote MCP servers with OAuth PKCE or bearer tokens, import SSH profiles and review changes to tool definitions. Updated the native engine to `hoxi-agent v0.1.20`.
 - **Reliability and isolation**: Reduced macOS background memory use, improved concurrent streaming and tightened Linux sandbox write scopes. Linux now requests approval instead of relying on automatic containment for opaque commands.
 - **Distribution**: Standalone local coding remains available without sign-in. Hosted services are optional extensions. Desktop releases no longer bundle a Hoxi Remote APK.
 
