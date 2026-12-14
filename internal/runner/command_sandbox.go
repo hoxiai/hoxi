@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -41,7 +42,7 @@ func (s *Service) prepareCLICommand(rec SessionRecord, bin string, args, baseEnv
 		env = b.ApplyEnv(env)
 	}
 	bin, args = unwrapTurnCommand(bin, args, env)
-	bin, args, err = s.wrapRuntimeCommand(rec, bin, args, b.ReadOnlyExecRoots)
+	bin, args, err = s.wrapRuntimeCommand(rec, bin, args, b.ReadOnlyExecRoots, env)
 	if err != nil {
 		return nil, SessionBundleSpec{}, err
 	}
@@ -50,7 +51,7 @@ func (s *Service) prepareCLICommand(rec SessionRecord, bin string, args, baseEnv
 	return cmd, b, nil
 }
 
-func (s *Service) wrapRuntimeCommand(rec SessionRecord, bin string, args, roots []string) (string, []string, error) {
+func (s *Service) wrapRuntimeCommand(rec SessionRecord, bin string, args, roots, env []string) (string, []string, error) {
 	if rec.WorktreeWritesOnly && (!rec.CommandSandbox || !sandbox.CanApply()) {
 		return "", nil, errIsolatedTaskNeedsCommandSandbox
 	}
@@ -63,6 +64,11 @@ func (s *Service) wrapRuntimeCommand(rec SessionRecord, bin string, args, roots 
 	profile, err := s.commandProfileWithRoots(rec, roots)
 	if err != nil {
 		return "", nil, err
+	}
+	if runtime.GOOS == "linux" && rec.Runtime == string(RuntimeGeminiCLI) {
+		if err := s.bindGeminiTurnState(&profile, rec.ID, env); err != nil {
+			return "", nil, err
+		}
 	}
 	return sandbox.WrapExec(profile, bin, args)
 }
@@ -181,7 +187,7 @@ func (s *Service) wrapNativeCommand(rec SessionRecord, onDemandProfile, bin stri
 		}
 		return sandbox.WrapProfileFile(onDemandProfile, bin, args)
 	}
-	return s.wrapRuntimeCommand(rec, bin, args, roots)
+	return s.wrapRuntimeCommand(rec, bin, args, roots, nil)
 }
 
 func geminiSandboxWritableDirs() []string {

@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -352,7 +352,7 @@ func TestGeminiStatsDisjointNormalization(t *testing.T) {
 
 func TestGeminiCLISandboxAllowsHookHomeAndProtectsSettings(t *testing.T) {
 	if !sandbox.CanApply() {
-		t.Skip("seatbelt sandbox_apply unavailable or blocked by outer sandbox")
+		t.Skip(sandbox.UnavailableReason())
 	}
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -397,33 +397,78 @@ func TestGeminiCLISandboxAllowsHookHomeAndProtectsSettings(t *testing.T) {
 	stateProbe := filepath.Join(homeDir, ".gemini", "state.json")
 	tmpProbe := filepath.Join(homeDir, ".gemini", "tmp", "session-1.json")
 	histProbe := filepath.Join(homeDir, ".gemini", "history", "hist-1.json")
-	bin, args, err := svc.confineRuntimeCommand(rec, "/bin/sh", []string{
+	env := runtimeProcessEnv(rec, os.Environ(), envList)
+	cmd, _, err := svc.prepareCLICommand(rec, "/bin/sh", []string{
 		"-c",
 		`printf '{"ok":true}' > "$1" && printf '{"chat":1}' > "$2" && printf '{"h":1}' > "$3"`,
 		"sh", stateProbe, tmpProbe, histProbe,
-	})
+	}, env, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("expected confined Gemini CLI writes to succeed, got %v: %s", err, string(out))
+	}
+	if data, err := os.ReadFile(stateProbe); err != nil || string(data) != `{"ok":true}` {
+		t.Fatalf("missing per-turn Gemini state: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".gemini", "tmp", "session-1.json")); err != nil {
 		t.Fatalf("expected write through tmp symlink to persist in ~/.gemini/tmp: %v", err)
 	}
 
 	// 2. Confined process still cannot tamper with GEMINI_CLI_HOME/.gemini/settings.json (BeforeTool hook config).
-	hookSettings := filepath.Join(homeDir, ".gemini", "settings.json")
-	bin, args, err = svc.confineRuntimeCommand(rec, "/bin/sh", []string{
-		"-c",
-		`printf '{}' > "$1"`,
-		"sh", hookSettings,
-	})
-	if err != nil {
+	protected := []string{filepath.Join(homeDir, ".gemini", "settings.json"), filepath.Join(homeDir, "settings.json")}
+	if runtime.GOOS == "linux" {
+		protected = append(protected, filepath.Join(homeDir, ".gemini", "config"), filepath.Join(home, ".hoxi", "sandbox", "new-file"))
+		other := rec
+		other.ID = "ses_foreign"
+		if _, _, err := svc.prepareCLICommand(other, "/bin/true", nil, env, nil); err == nil {
+			t.Fatal("foreign session accepted the hook state grant")
+		}
+	}
+	for _, path := range protected {
+		cmd, _, err := svc.prepareCLICommand(rec, "/bin/sh", []string{"-c", `printf '{}' > "$1"`, "sh", path}, env, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Run(); err == nil {
+			t.Fatalf("expected confined write to %s to be denied", path)
+		}
+	}
+}
+
+func TestGeminiSandboxStateSnapshotIsPrivate(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("bubblewrap turn state")
+	}
+	root := t.TempDir()
+	t.Setenv("GEMINI_HOME", root)
+	original := filepath.Join(root, "state.json")
+	state := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(original, []byte(`{"old":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command(bin, args...).Run(); err == nil {
-		t.Fatalf("expected confined write to %s to be denied by Seatbelt", hookSettings)
+	if err := os.Symlink(original, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshotGeminiState(state); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(state); err != nil || string(data) != `{"old":true}` {
+		t.Fatalf("missing initial state: %v", err)
+	}
+	if err := os.WriteFile(state, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(original); err != nil || string(data) != `{"old":true}` {
+		t.Fatalf("turn modified original state: %v", err)
+	}
+	redirect := filepath.Join(t.TempDir(), "state.json")
+	if err := os.Symlink(state, redirect); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshotGeminiState(redirect); err == nil {
+		t.Fatal("accepted redirected state link")
 	}
 }
 

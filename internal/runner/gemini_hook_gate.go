@@ -12,6 +12,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/agyhook"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
 const (
@@ -96,6 +97,81 @@ func geminiHookSettingsWithMCP(exe string, includeHooks bool, extraMCP map[strin
 	return marshalJSON(doc, true)
 }
 
+func geminiTurnHome(baseDir, sessionID, messageID string) string {
+	return filepath.Join(baseDir, fmt.Sprintf("gemini-home-%s-%s", sessionID, messageID))
+}
+
+// Linux seals the Hoxi state tree. Bind only the current hook's private
+// state.json, never the settings, the user's state symlink or a sibling turn.
+func (s *Service) bindGeminiTurnState(p *sandbox.Profile, sessionID string, env []string) error {
+	var token, dir string
+	for _, kv := range env {
+		key, value, _ := strings.Cut(kv, "=")
+		switch key {
+		case agyhook.EnvHookToken:
+			token = value
+		case geminiCLIHomeEnv:
+			dir = value
+		}
+	}
+	if token == "" || dir == "" {
+		return nil
+	}
+	cred, ok := s.gate.lookup(token)
+	root := resolveExistingAncestors(hoxipaths.Home())
+	if !ok || cred.runtime != string(RuntimeGeminiCLI) || cred.sessionID != sessionID ||
+		!validStoreID(sessionID) || !validStoreID(cred.messageID) || !filepath.IsAbs(root) {
+		return fmt.Errorf("invalid Gemini sandbox turn")
+	}
+	expected := geminiTurnHome(filepath.Join(root, "sandbox"), sessionID, cred.messageID)
+	dot := filepath.Join(expected, ".gemini")
+	if actual, err := filepath.EvalSymlinks(filepath.Join(dir, ".gemini")); err != nil || actual != dot {
+		return fmt.Errorf("invalid Gemini sandbox home")
+	}
+	state := filepath.Join(dot, "state.json")
+	for i := range p.Filesystem.WriteRestrictions {
+		r := &p.Filesystem.WriteRestrictions[i]
+		if r.Root.Path == root {
+			if err := snapshotGeminiState(state); err != nil {
+				return err
+			}
+			r.AllowWrite = append(r.AllowWrite, sandbox.PathRule{Path: state, Kind: sandbox.PathLiteral})
+			return nil
+		}
+	}
+	return fmt.Errorf("missing Gemini sandbox home restriction")
+}
+
+func snapshotGeminiState(state string) error {
+	data := []byte("{}\n")
+	if st, err := os.Lstat(state); err == nil {
+		src := state
+		if st.Mode()&os.ModeSymlink != 0 {
+			src = filepath.Join(geminiHomeDir(), "state.json")
+			if link, err := os.Readlink(state); err != nil || link != src {
+				return fmt.Errorf("invalid Gemini state link")
+			}
+		}
+		const limit = 4 << 20
+		if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+			return fmt.Errorf("invalid Gemini state file")
+		}
+		f, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		data, err = io.ReadAll(io.LimitReader(f, limit+1))
+		_ = f.Close()
+		if err != nil || len(data) > limit {
+			return fmt.Errorf("cannot snapshot Gemini state")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	// Atomic replacement also breaks hard links before granting file access.
+	return writeFileAtomic(state, data)
+}
+
 func writeGeminiHookHome(sessionID, messageID, exe string) (string, string, error) {
 	return writeGeminiHookHomeWithMCP(sessionID, messageID, exe, true, nil)
 }
@@ -105,7 +181,7 @@ func writeGeminiHookHomeWithMCP(sessionID, messageID, exe string, includeHooks b
 	if strings.TrimSpace(hoxipaths.Home()) == "" {
 		baseDir = os.TempDir()
 	}
-	homeDir := filepath.Join(baseDir, fmt.Sprintf("gemini-home-%s-%s", sessionID, messageID))
+	homeDir := geminiTurnHome(baseDir, sessionID, messageID)
 	dotGemini := filepath.Join(homeDir, ".gemini")
 	if err := os.MkdirAll(dotGemini, 0o700); err != nil {
 		return "", "", err
