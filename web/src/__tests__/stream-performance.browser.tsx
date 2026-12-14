@@ -1,4 +1,5 @@
 import { render } from "solid-js/web";
+import { watchRendererMemory } from "../store/renderer-memory";
 import { createRoot, createSignal } from "solid-js";
 import { produce } from "solid-js/store";
 import { getSingletonHighlighter } from "shiki";
@@ -131,7 +132,10 @@ async function realTypeScriptStream(): Promise<string> {
     setContent(`\`\`\`typescript\n${body}\n\`\`\``);
     setStreaming(false);
     for (let i = 0; i < 300; i++) {
-      if (host.querySelector("code")?.textContent === body && host.querySelector("code span[style]")) break;
+      // A highlighted prefix can already show all text while the closing
+      // fence is waiting for its final reveal frame.
+      if (host.querySelector("code")?.textContent === body && host.querySelector("code span[style]") &&
+          host.querySelector('[data-code-expand-btn="true"]')) break;
       await wait(10);
     }
     assertEqual(host.querySelector("code")?.textContent, body, "continuous code stream lost text");
@@ -301,6 +305,7 @@ async function highlightScopeSwitch(): Promise<string> {
   document.body.append(host);
   const [code, setCode] = createSignal("export const old_scope = 1;");
   const [lang, setLang] = createSignal("typescript");
+  const stop = watchRendererMemory();
   const dispose = render(() => <CodeBlockCard code={code()} lang={lang()} />, host);
   try {
     await wait(100);
@@ -318,8 +323,19 @@ async function highlightScopeSwitch(): Promise<string> {
     const actual = Array.from(host.querySelectorAll<HTMLElement>("code span[style]")).find((span) => span.textContent?.trim());
     const normalized = document.createElement("span"); normalized.style.color = expectedColor ?? "";
     assertEqual(actual?.style.color, normalized.style.color, "a stale language/theme reply replaced the current highlight");
-    return "worker highlights survive rapid code/language/theme replacement without stale text or colors";
-  } finally { dispose(); host.remove(); setWorkspace("theme", "dark"); }
+    window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail: 1 }));
+    assertEqual(host.querySelector("code span[style]"), null);
+    assertEqual(host.querySelector("code")?.textContent, final);
+    setCode(final + "\nconst next = 4;");
+    await wait(180);
+    assertEqual(host.querySelector("code span[style]"), null);
+    assertEqual(host.querySelector("code")?.textContent, code());
+    window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail: 0 }));
+    for (let i = 0; i < 300 && !host.querySelector("code span[style]"); i++) await wait(10);
+    assertTrue(!!host.querySelector("code span[style]"), "highlighting must resume after pressure");
+    assertEqual(host.querySelector("code")?.textContent, code());
+    return "worker highlights survive scope switches and release and resume under memory pressure without losing text";
+  } finally { dispose(); stop(); host.remove(); setWorkspace("theme", "dark"); }
 }
 
 async function streamUxPolishRegression(): Promise<string> {

@@ -20,6 +20,7 @@ import { hoxiAPI } from "../services/api";
 import { cancelScheduledWorktreeStatus } from "../store/session-diffs";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
 import { refreshSettledSessionMessages, resyncResidentTranscripts } from "../store/workspace-sessions";
+import { isReducedRendering, isRendererMemoryHigh, watchRendererMemory } from "../store/renderer-memory";
 
 function turn(id: string, chars = 20): MessageTurn {
   return { info: { id: `msg_${id}`, sessionID: id, role: "assistant", time: { created: 1 } },
@@ -37,6 +38,49 @@ function fixture(run: () => void): void {
 }
 
 describe("Resident session transcript budget", () => {
+  it("trims idle data on renderer pressure without interrupting live work or discarding snapshots", () => fixture(() => {
+    const events = new EventTarget();
+    const notify = (detail: unknown) => events.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail }));
+    const stop = watchRendererMemory(events);
+    const endRead = beginSessionTranscriptRead("reading");
+    const protectedIDs = ["active", "child", "busy", "retry", "reading", "approval", "question", "unsent", "steering"];
+    for (const id of [...protectedIDs, "idle"]) setWorkspace("messagesBySession", id, [turn(id)]);
+    setWorkspace("messagesBySession", "unsent", 0, "info", "id", "optimistic_1");
+    setWorkspace("activeSessionID", "active");
+    setWorkspace("pendingSteerBySession", "steering", ["msg_steer"]);
+    setWorkspace("sessions", [{ id: "child", parentID: "active", title: "child", time: { created: 1, updated: 1 } }]);
+    setWorkspace("statusBySession", "busy", { type: "busy" });
+    setWorkspace("statusBySession", "retry", { type: "retry", attempt: 1, message: "", next: 1 });
+    setWorkspace("pendingPermissions", [{ id: "per_1", sessionID: "approval", permission: "edit", patterns: [], metadata: {}, always: [] }]);
+    setWorkspace("pendingQuestions", [{ id: "q1", sessionID: "question", questions: [] }]);
+    setWorkspace("diffsBySession", { orphan: [], busy: [] });
+    setWorkspace("worktreeDiffsBySession", { orphan: [], __root__: [] });
+    persistCachedSessionTurns("idle", [turn("idle")]);
+    try {
+      notify("1");
+      assertTrue(!!workspace.messagesBySession.idle && !isReducedRendering());
+      notify(1);
+      assertTrue(isReducedRendering() && !isRendererMemoryHigh());
+      assertEqual(workspace.messagesBySession.idle, undefined);
+      assertEqual(workspace.diffsBySession.orphan, undefined);
+      assertEqual(workspace.worktreeDiffsBySession.orphan, undefined);
+      assertTrue(!!workspace.diffsBySession.busy && !!workspace.worktreeDiffsBySession.__root__);
+      assertTrue(!!readCachedSessionTurns("idle")?.length);
+      for (const id of protectedIDs) assertTrue(!!workspace.messagesBySession[id], id);
+      notify(2);
+      assertTrue(isRendererMemoryHigh());
+      notify(0);
+      assertTrue(!isReducedRendering());
+      stop();
+      notify(2);
+      assertTrue(!isReducedRendering());
+    } finally {
+      stop();
+      endRead();
+      evictCachedSessionTurns(["idle"]);
+    }
+  }));
+
   it("shares the pending history read for both completion events of the same turn", async () => {
     const saved = structuredClone(unwrap(workspace));
     const originalAPI = { ...hoxiAPI };

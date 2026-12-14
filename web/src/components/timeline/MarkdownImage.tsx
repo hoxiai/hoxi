@@ -1,8 +1,9 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import {
   activeDirectory,
   appSettings,
   isAnyPortalMode,
+  isReducedRendering,
   openAttachmentContextMenu,
   openExternalURL,
   openFileInInspector,
@@ -19,7 +20,12 @@ import { useMarkdownBaseFilePath, useMarkdownPortalMode } from "./stream-reveal"
 
 export default function MarkdownImage(props: { src: string; alt: string; title?: string }) {
   let host!: HTMLSpanElement;
+  let lastHeight = 0;
   const [nearViewport, setNearViewport] = createSignal(false);
+  // In normal mode keep even uncached, oversized images mounted after the
+  // first visit. Scrolling alone should not repeatedly read a local file.
+  const hasApproached = createMemo<boolean>((seen) => seen || nearViewport(), false);
+  const [reservedHeight, setReservedHeight] = createSignal(0);
   const [resolved, setResolved] = createSignal("");
   const [failed, setFailed] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
@@ -33,9 +39,12 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
       return;
     }
     const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      setNearViewport(true);
-      observer.disconnect();
+      const latest = entries[entries.length - 1];
+      if (!latest) return;
+      if (!latest.isIntersecting && host.querySelector("img")) {
+        lastHeight = latest.boundingClientRect.height;
+      }
+      setNearViewport(latest.isIntersecting);
     }, { rootMargin: "600px" });
     observer.observe(host);
     onCleanup(() => observer.disconnect());
@@ -43,6 +52,10 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
 
   const rawSrc = () => (props.src || "").trim();
   const isRemote = () => /^https?:\/\//i.test(rawSrc());
+  // Drop decoded offscreen images under pressure. Keep the measured space
+  // above the reader and avoid repeating external requests when scrolling.
+  const suspended = createMemo<boolean>((wasSuspended) =>
+    !nearViewport() && !isRemote() && (wasSuspended || isReducedRendering()), false);
   const isGatewayAttachment = () =>
     isPortal()
       ? isSafePortalImageSrc(rawSrc()) && !isRemote() && !/^data:image\//i.test(rawSrc())
@@ -63,6 +76,11 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
   const displaySrc = () => (isDirectImage() ? rawSrc() : resolved());
 
   createEffect(() => {
+    if (suspended()) {
+      setReservedHeight(lastHeight);
+      setResolved("");
+      return;
+    }
     if (isDirectImage()) {
       setResolved(rawSrc());
       setFailed(false);
@@ -97,7 +115,7 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
 
     setResolved("");
     setFailed(false);
-    if (!nearViewport()) {
+    if (!hasApproached()) {
       setLoading(true);
       return;
     }
@@ -208,7 +226,9 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
   };
 
   return (
-    <span ref={host} class="block min-h-8">
+    <span ref={host} class="flow-root min-h-8"
+      style={{ "min-height": reservedHeight() && !failed() ? `${reservedHeight()}px` : undefined }}>
+    <Show when={!suspended()}>
     <Show
       when={!failed() && displaySrc()}
       fallback={
@@ -242,9 +262,11 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
           decoding="async"
           referrerpolicy="no-referrer"
           class="block max-h-[420px] max-w-full object-contain"
+          onLoad={() => setReservedHeight(0)}
           onError={() => setFailed(true)}
         />
       </button>
+    </Show>
     </Show>
     </span>
   );

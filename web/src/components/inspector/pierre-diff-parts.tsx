@@ -22,6 +22,7 @@ import { hoxiAPI } from "../../services/api";
 import {
   activeDirectory,
   addReviewComment,
+  isReducedRendering,
   openExternalURL,
   openFileInInspector,
   revertWorktreeFileChanges,
@@ -62,6 +63,18 @@ const fullDiffDetailCache = new Map<string, SnapshotFileDiff>();
 
 let unifiedWorkerPool: WorkerPoolManager | undefined;
 let splitWorkerPool: WorkerPoolManager | undefined;
+let mountedDiffBlocks = 0;
+
+function releaseDiffCaches(): void {
+  fileDiffMetaCache.clear();
+  fullDiffDetailCache.clear();
+  for (const pool of [unifiedWorkerPool, splitWorkerPool]) {
+    if (!pool) continue;
+    if (!mountedDiffBlocks) pool.terminate();
+    else pool.inspectCaches().diffCache.clear();
+  }
+  if (!mountedDiffBlocks) unifiedWorkerPool = splitWorkerPool = undefined;
+}
 
 function createPierreWorkerPool(lineDiffType: "none" | "word-alt"): WorkerPoolManager | undefined {
   if (typeof window === "undefined" || typeof Worker === "undefined") return undefined;
@@ -146,6 +159,8 @@ function resolveCachedFileDiffMeta(
   }
   if (!meta) return undefined;
 
+  // A large patch can pin both its source and a much larger token tree.
+  if (isReducedRendering() || patch.length + (before?.length ?? 0) + (after?.length ?? 0) > LARGE_DIFF_BYTE_THRESHOLD) return meta;
   meta.cacheKey = key;
   fileDiffMetaCache.set(key, meta);
   while (fileDiffMetaCache.size > MAX_META_CACHE_ENTRIES) {
@@ -181,6 +196,7 @@ export function FileDiffBlock(props: {
   let instance: FileDiff<undefined, undefined> | undefined;
   let instancePool: WorkerPoolManager | undefined;
 
+  mountedDiffBlocks++;
   onCleanup(() => {
     try {
       instance?.cleanUp();
@@ -189,9 +205,15 @@ export function FileDiffBlock(props: {
     }
     instance = undefined;
     instancePool = undefined;
+    if (--mountedDiffBlocks === 0) {
+      // A synchronous switch between files reuses the pool.
+      queueMicrotask(() => { if (!mountedDiffBlocks) releaseDiffCaches(); });
+    }
   });
 
   createEffect(() => {
+    const reduced = isReducedRendering();
+    if (reduced) releaseDiffCaches();
     const diffObj = props.diff;
     const patch = props.patch ?? diffObj?.patch ?? "";
     const file = diffObj?.file || "file";
@@ -216,7 +238,7 @@ export function FileDiffBlock(props: {
       return;
     }
 
-    const isLarge =
+    const isLarge = reduced ||
       (meta.unifiedLineCount ?? 0) > LARGE_DIFF_LINE_THRESHOLD ||
       patch.length > LARGE_DIFF_BYTE_THRESHOLD ||
       (before?.length ?? 0) + (after?.length ?? 0) > LARGE_DIFF_BYTE_THRESHOLD;
@@ -360,7 +382,11 @@ export function SelectedDiffDetail(props: {
           repo: props.diff.repo || detail.repo,
           repoDir: repoDir || detail.repoDir,
         };
-        fullDiffDetailCache.set(cacheKey, normalizedDetail);
+        if (!isReducedRendering() && mountedDiffBlocks &&
+            (detail.patch?.length ?? 0) + (detail.before?.length ?? 0) +
+            (detail.after?.length ?? 0) <= LARGE_DIFF_BYTE_THRESHOLD) {
+          fullDiffDetailCache.set(cacheKey, normalizedDetail);
+        }
         while (fullDiffDetailCache.size > MAX_FULL_DIFF_CACHE_ENTRIES) {
           const oldest = fullDiffDetailCache.keys().next().value;
           if (oldest === undefined) break;

@@ -19,6 +19,7 @@ import type { FileContentResponse, SpreadsheetSheetPreview } from "../../service
 import type { SnapshotFileDiff } from "../../services/sse-types";
 import {
   isLoopbackMediaURL,
+  isReducedRendering,
   openDiffInInspector,
   openExternalFile,
   openImagePreview,
@@ -221,7 +222,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
 
   createEffect(() => {
     const code = effectiveSourceText();
-    if (!code || isBinaryPreview()) {
+    if (!code || isBinaryPreview() || isReducedRendering()) {
       setHighlighted(undefined);
       return;
     }

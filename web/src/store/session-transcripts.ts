@@ -84,9 +84,9 @@ export function estimateTranscriptBytes(turns: MessageTurn[], sessionID?: string
   return bytes;
 }
 
-function protectedTranscripts(): Set<string> {
+function protectedTranscripts(ids: Iterable<string> = Object.keys(workspace.messagesBySession)): Set<string> {
   const protectedIDs = new Set(pendingReads.keys());
-  const parents = new Map(workspace.sessions.map((session) => [session.id, session.parentID]));
+  const parents = new Map(unwrap(workspace.sessions).map((session) => [session.id, session.parentID]));
   let root = workspace.activeSessionID;
   const ancestors = new Set<string>();
   while (root && !ancestors.has(root)) {
@@ -95,7 +95,7 @@ function protectedTranscripts(): Set<string> {
     root = parents.get(root) ?? null;
   }
   // Inline subagent views and the active conversation keep their whole family.
-  for (const id of Object.keys(workspace.messagesBySession)) {
+  for (const id of ids) {
     let current: string | undefined = id;
     const visited = new Set<string>();
     while (current && !visited.has(current)) {
@@ -105,8 +105,9 @@ function protectedTranscripts(): Set<string> {
     }
     const status = workspace.statusBySession[id]?.type;
     if (status === "busy" || status === "retry" || workspace.loadingMessagesBySession[id] ||
-        workspace.queuedPromptsBySession[id]?.length ||
-        workspace.messagesBySession[id]?.some((turn) => turn.info.id.startsWith("optimistic_"))) protectedIDs.add(id);
+        workspace.queuedPromptsBySession[id]?.length || workspace.pendingSteerBySession[id]?.length ||
+        workspace.composerDraftEditBySession[id] ||
+        unwrap(workspace.messagesBySession[id])?.some((turn) => turn.info.id.startsWith("optimistic_"))) protectedIDs.add(id);
   }
   for (const request of workspace.pendingPermissions) {
     protectedIDs.add(request.sessionID);
@@ -122,12 +123,26 @@ function protectedTranscripts(): Set<string> {
   return protectedIDs;
 }
 
-function evictResidentTranscriptIDs(evicted: string[]): void {
+// A diff event can arrive without a resident message list. Under pressure drop
+// all reconstructible idle bodies, including those diffs, without walking large
+// tool payloads to size them or deleting persistent snapshots.
+export function releaseIdleSessionMemory(): void {
+  const ids = new Set([
+    ...Object.keys(workspace.messagesBySession),
+    ...Object.keys(workspace.diffsBySession),
+    ...Object.keys(workspace.worktreeDiffsBySession),
+  ]);
+  ids.delete("__root__");
+  const keep = protectedTranscripts(ids);
+  evictResidentTranscriptIDs([...ids].filter((id) => !keep.has(id)), { preserveTaskPreferences: true });
+}
+
+function evictResidentTranscriptIDs(evicted: string[], options?: { preserveTaskPreferences: boolean }): void {
   if (!evicted.length) return;
   forgetSessionMarkdownImages(evicted);
   forgetSessionToolOutputs(evicted);
   forgetSubagentLinks(evicted);
-  forgetSessionTaskOverview(evicted);
+  if (!options?.preserveTaskPreferences) forgetSessionTaskOverview(evicted);
   setWorkspace(produce((state) => {
     for (const id of evicted) {
       invalidateSessionDiffReads(id);

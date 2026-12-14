@@ -1,11 +1,13 @@
 import { createSignal, For } from "solid-js";
+import "../styles.css";
 import { render } from "solid-js/web";
 import { produce } from "solid-js/store";
 import ContextActivityGroupView from "../components/timeline/ContextActivityGroupView";
 import ContextProgressPill from "../components/timeline/ContextProgressPill";
 import MarkdownView from "../components/timeline/MarkdownView";
 import MarkdownImage from "../components/timeline/MarkdownImage";
-import { createTurnWindow, MAX_AUTO_EXPANDED_TURNS } from "../components/timeline/turn-window";
+import { createTurnWindow, INITIAL_VISIBLE_TURNS, MAX_AUTO_EXPANDED_TURNS } from "../components/timeline/turn-window";
+import { watchRendererMemory } from "../store/renderer-memory";
 import type { MessageTurn } from "../store/workspace-state";
 import { forgetSessionMarkdownImages } from "../store/markdown-images";
 import { parseInline } from "../components/timeline/markdown/inline";
@@ -14,6 +16,7 @@ import { hoxiAPI } from "../services/api";
 import type { MessagePart } from "../services/sse-types";
 import { upsertTurnPart } from "../store/message-lookup";
 import { trimSessionTranscripts } from "../store/session-transcripts";
+import { cancelScheduledSessionDiff, cancelScheduledWorktreeStatus } from "../store/session-diffs";
 import { setAppSettings } from "../store/settings";
 import { ensureChildSubagentSessionLoaded } from "../store/workspace-sessions";
 import { setWorkspace, workspace } from "../store/workspace-state";
@@ -238,6 +241,8 @@ async function testChildSessionLookupCoalescing(): Promise<string> {
     return "coalesces 20 concurrent unknown child session lookups into 1 request";
   } finally {
     resolveLookup?.();
+    cancelScheduledSessionDiff("ses_context_perf");
+    cancelScheduledWorktreeStatus("ses_context_perf");
     hoxiAPI.getSession = origGetSession;
     hoxiAPI.getMessages = origGetMessages;
   }
@@ -252,6 +257,7 @@ function testFollowedWindowRecycling(): string {
   }, parts: [] });
   const [turns, setTurns] = createSignal([makeTurn(0)]);
   const [following, setFollowing] = createSignal(true);
+  const stop = watchRendererMemory();
   let window!: ReturnType<typeof createTurnWindow>;
   const dispose = render(() => {
     window = createTurnWindow(() => "window", turns, {
@@ -277,8 +283,16 @@ function testFollowedWindowRecycling(): string {
     setFollowing(true);
     assertEqual(window.recycleTail(host), true);
     assertTrue(host.querySelectorAll("[data-window-turn]").length <= MAX_AUTO_EXPANDED_TURNS + 1);
+    globalThis.window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail: 2 }));
+    host.scrollTop = 0;
+    assertEqual(window.recycleTail(host), false, "memory pressure must preserve the reader's anchor");
+    for (const row of host.querySelectorAll<HTMLElement>("[data-window-turn]")) row.style.height = "48px";
+    host.scrollTop = host.scrollHeight;
+    assertEqual(window.recycleTail(host), true);
+    assertTrue(host.querySelectorAll("[data-window-turn]").length <= INITIAL_VISIBLE_TURNS + 1);
+    assertEqual(turns().length, 1001);
     return `1000 streamed turns retain only ${mounted} mounted rows; reading history stays intact and returning to tail recycles it`;
-  } finally { dispose(); host.remove(); }
+  } finally { stop(); dispose(); host.remove(); }
 }
 
 async function testOffscreenImageLoading(): Promise<string> {
@@ -310,6 +324,34 @@ async function testOffscreenImageLoading(): Promise<string> {
   }
 }
 
+async function testOffscreenImageRelease(): Promise<string> {
+  const host = document.createElement("div");
+  host.style.cssText = "display:block;margin-bottom:4000px";
+  document.body.append(host);
+  window.scrollTo(0, 0);
+  const stop = watchRendererMemory();
+  const svg = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="160"/>');
+  const dispose = render(() => <MarkdownImage src={`data:image/svg+xml,${svg}`} alt="image" />, host);
+  try {
+    for (let i = 0; i < 50 && !host.querySelector("img")?.naturalHeight; i++) await wait(10);
+    const height = host.offsetHeight;
+    assertTrue(height >= 160);
+    window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail: 1 }));
+    await wait(80);
+    assertTrue(!!host.querySelector("img"), "visible image should stay mounted");
+    window.scrollTo(0, 2000);
+    for (let i = 0; i < 50 && host.querySelector("img"); i++) await wait(10);
+    assertTrue(!host.querySelector("img"), "offscreen image should be released");
+    assertEqual(host.offsetHeight, height, "offscreen placeholder must preserve layout");
+    window.scrollTo(0, 0);
+    for (let i = 0; i < 50 && !host.querySelector("img")?.naturalHeight; i++) await wait(10);
+    assertEqual(host.querySelector("img")?.naturalHeight, 160);
+    return "pressure releases offscreen images, preserves height and remounts images on return";
+  } finally {
+    dispose(); stop(); host.remove(); window.scrollTo(0, 0);
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   await testClosedContextStats();
   return [
@@ -321,5 +363,6 @@ export async function runBrowserTest(): Promise<string[]> {
     await testChildSessionLookupCoalescing(),
     testFollowedWindowRecycling(),
     await testOffscreenImageLoading(),
+    await testOffscreenImageRelease(),
   ];
 }

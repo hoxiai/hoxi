@@ -1,5 +1,6 @@
 import { render } from "solid-js/web";
 import { FileDiffBlock } from "../components/inspector/pierre-diff-parts";
+import { watchRendererMemory } from "../store/renderer-memory";
 import "../styles.css";
 
 function check(condition: unknown, message: string): asserts condition {
@@ -43,6 +44,7 @@ export async function runBrowserTest(): Promise<string[]> {
     "+const gamma = 4;",
   ].join("\n");
 
+  const stop = watchRendererMemory();
   const dispose = render(
     () => (
       <FileDiffBlock patch={patch} diffStyle="unified" />
@@ -84,6 +86,13 @@ export async function runBrowserTest(): Promise<string[]> {
 
     results.push("diff shadow root and code lines opt into text selection");
     results.push("selecting a diff line yields copyable text");
+    for (const detail of [1, 0]) {
+      window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail }));
+      const current = await waitForDiff(root);
+      check(current.line.textContent?.trim(), "pressure transition lost diff content");
+      check(getComputedStyle(current.line).userSelect === "text", "pressure transition disabled selection");
+    }
+    results.push("diff stays readable when renderer memory protection enters and exits");
 
     // `.selectable-text` on an ancestor must also reach open shadow content,
     // otherwise the inspector's other tabs would stay non-selectable.
@@ -121,6 +130,7 @@ export async function runBrowserTest(): Promise<string[]> {
     results.push("an unconfigured shadow root inherits the non-selectable body style");
   } finally {
     dispose();
+    stop();
     root.remove();
   }
 

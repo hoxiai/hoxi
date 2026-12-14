@@ -85,6 +85,14 @@ const checkpointCache = new Map<string, HighlightCheckpoint>();
 let checkpointCacheChars = 0;
 const semicolonProtoCache = new Map<string, ThemedToken | null>();
 
+export function releaseHighlightCaches(): void {
+  highlightCache.clear();
+  highlightCacheChars = 0;
+  checkpointCache.clear();
+  checkpointCacheChars = 0;
+  semicolonProtoCache.clear();
+}
+
 let shikiPromise: Promise<ShikiModule> | undefined;
 let shikiModule: ShikiModule | undefined;
 let shikiHighlighter: ShikiHighlighter | undefined;

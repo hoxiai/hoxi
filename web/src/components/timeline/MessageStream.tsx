@@ -20,6 +20,7 @@ import {
   findLatestUserTurnID,
   hasOlderSessionHistory,
   imageViewerOpen,
+  isReducedRendering,
   isSessionTaskActive,
   loadOlderSessionHistory,
   isUserTurnTaskActive as isUserTurnTaskActiveInStore,
@@ -262,6 +263,11 @@ export default function MessageStream(props: { hidden?: boolean }) {
     shouldFollowBottom: isSessionTaskActive,
   });
   let promptFollowFrame: number | undefined;
+
+  createEffect(on(isReducedRendering, (reduced) => {
+    if (reduced && scroller && !props.hidden && scroll.isFollowing() &&
+        !sessionScroll.isRestoring() && turnWindow.recycleTail(scroller)) scroll.jumpToBottom();
+  }));
 
   onCleanup(() => {
     if (promptFollowFrame !== undefined) cancelAnimationFrame(promptFollowFrame);

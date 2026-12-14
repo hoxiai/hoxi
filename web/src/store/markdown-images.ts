@@ -8,6 +8,13 @@ const inflight = new Map<string, { promise: Promise<string | null>; sessionID?: 
 const queue: Array<() => void> = [];
 let cacheBytes = 0;
 let activeLoads = 0;
+let cacheGeneration = 0;
+
+export function releaseMarkdownImageCache(): void {
+  cacheGeneration++;
+  cache.clear();
+  cacheBytes = 0;
+}
 
 function imageKey(path: string, directory: string, sessionID?: string): string {
   return `${directory}\0${sessionID ?? ""}\0${path}`;
@@ -79,6 +86,7 @@ export function loadMarkdownImage(path: string, directory: string, sessionID?: s
   const pending = inflight.get(key);
   if (pending) return pending.promise;
   const entry = { promise: Promise.resolve<string | null>(null), sessionID, valid: true };
+  const generation = cacheGeneration;
   const request = runImageLoad(async () => {
     if (!entry.valid) return null;
     return hoxiAPI.readFileContent(path, directory || undefined, sessionID)
@@ -88,13 +96,13 @@ export function loadMarkdownImage(path: string, directory: string, sessionID?: s
       if (res.type === "binary" && res.encoding === "base64") {
         if (!mime.startsWith("image/")) return null;
         const url = `data:${mime};base64,${res.content}`;
-        if (entry.valid) cacheImage(key, url, sessionID);
+        if (entry.valid && generation === cacheGeneration) cacheImage(key, url, sessionID);
         return url;
       }
       const isSvg = mime.startsWith("image/svg") || /\.svg$/i.test(path);
       if (isSvg && typeof res.content === "string" && res.content.trim()) {
         const url = `data:image/svg+xml;utf8,${encodeURIComponent(res.content)}`;
-        if (entry.valid) cacheImage(key, url, sessionID);
+        if (entry.valid && generation === cacheGeneration) cacheImage(key, url, sessionID);
         return url;
       }
       return null;

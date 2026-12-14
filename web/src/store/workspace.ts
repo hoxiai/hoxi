@@ -70,6 +70,7 @@ export * from "./terminal-context";
 export * from "./telemetry";
 export * from "./session-capabilities";
 export * from "./session-transcripts";
+export * from "./renderer-memory";
 export * from "./context-contributors";
 export * from "./context-protocol";
 export * from "./collab-prompt";

@@ -6,20 +6,31 @@
 
 extern void hoxiGoWindowCalibrateInitialFrame(int width, int height);
 extern void hoxiGoWindowDidResize(int width, int height);
+extern void hoxi_webview_memory_start(void);
+extern void hoxi_webview_memory_stop(void);
 
-static BOOL hoxi_window_contains_webview(NSView *view) {
+static WKWebView *hoxi_find_webview(NSView *view) {
     if (view == nil) {
-        return NO;
+        return nil;
     }
     if ([view isKindOfClass:[WKWebView class]]) {
-        return YES;
+        return (WKWebView *)view;
     }
     for (NSView *subview in [view subviews]) {
-        if (hoxi_window_contains_webview(subview)) {
-            return YES;
+        WKWebView *found = hoxi_find_webview(subview);
+        if (found != nil) return found;
+    }
+    return nil;
+}
+
+WKWebView *hoxi_main_webview(void) {
+    Class windowClass = NSClassFromString(@"WailsWindow");
+    for (NSWindow *window in [NSApp windows]) {
+        if (windowClass != Nil && [window isKindOfClass:windowClass]) {
+            return hoxi_find_webview(window.contentView);
         }
     }
-    return NO;
+    return nil;
 }
 
 static BOOL hoxi_is_main_wails_window(NSWindow *window) {
@@ -33,7 +44,7 @@ static BOOL hoxi_is_main_wails_window(NSWindow *window) {
     if (([window styleMask] & NSWindowStyleMaskResizable) == 0) {
         return NO;
     }
-    return hoxi_window_contains_webview([window contentView]);
+    return hoxi_find_webview([window contentView]) != nil;
 }
 
 @interface HoxiWindowResizeObserver : NSObject
@@ -125,6 +136,7 @@ void hoxi_window_observer_start(void) {
                                                      selector:@selector(windowDidResize:)
                                                          name:NSWindowDidResizeNotification
                                                        object:nil];
+            hoxi_webview_memory_start();
         }
     });
 }
@@ -132,6 +144,7 @@ void hoxi_window_observer_start(void) {
 void hoxi_window_observer_stop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
+            hoxi_webview_memory_stop();
             if (hoxiWindowResizeObserver != nil) {
                 [[NSNotificationCenter defaultCenter] removeObserver:hoxiWindowResizeObserver];
             }

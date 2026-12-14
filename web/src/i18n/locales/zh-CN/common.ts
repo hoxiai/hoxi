@@ -31,6 +31,7 @@ export const common: CommonI18n = {
   new: "新建",
   retry: "重试",
   reloadApp: "重新加载窗口",
+  rendererMemoryHigh: "界面内存占用较高，已暂停代码高亮。请保存未发送的草稿，以防窗口意外重载",
   renderErrorTitle: "当前视图渲染异常",
   renderErrorHint: "其他区域不受影响，可尝试重新渲染当前视图或重新加载窗口",
 };

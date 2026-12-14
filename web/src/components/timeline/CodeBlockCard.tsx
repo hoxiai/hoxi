@@ -12,6 +12,7 @@ import {
   codeWrapEnabled,
   isAnyPortalMode,
   isHtmlPreviewCodeBlockLang,
+  isReducedRendering,
   openCanvasPreview,
   openDocumentPreview,
   toggleCodeWrap,
@@ -146,7 +147,7 @@ export default function CodeBlockCard(props: {
     setManualExpand(nextExpanded);
   };
 
-  const initialCached = getCachedHighlight(displayCode(), props.lang, initialTheme);
+  const initialCached = !isReducedRendering() && getCachedHighlight(displayCode(), props.lang, initialTheme);
   let lastState: (HighlightedCode & { lang: string; theme: string }) | undefined = initialCached
     ? { ...initialCached, lang: props.lang, theme: initialTheme }
     : undefined;
@@ -155,7 +156,7 @@ export default function CodeBlockCard(props: {
   >(lastState);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let highlightTimer: ReturnType<typeof setTimeout> | undefined;
-  const highlightClient = createSyntaxHighlightClient();
+  let highlightClient: ReturnType<typeof createSyntaxHighlightClient> | undefined;
   let inFlight = false;
   let revision = 0;
   let disposed = false;
@@ -210,11 +211,19 @@ export default function CodeBlockCard(props: {
 
   createEffect(
     on(
-      () => [displayCode(), props.lang, workspace.theme] as const,
-      ([targetCode, lang, rawTheme]) => {
+      () => [displayCode(), props.lang, workspace.theme, isReducedRendering()] as const,
+      ([targetCode, lang, rawTheme, reduced]) => {
         const theme = rawTheme === "dark" ? "dark" : "light";
         latest = { code: targetCode, lang, theme };
         revision++;
+        if (reduced) {
+          clearTimeout(highlightTimer);
+          highlightTimer = undefined;
+          highlightClient?.dispose();
+          highlightClient = undefined;
+          applyHighlight(undefined, lang, theme);
+          return;
+        }
         const current = visibleHighlight();
         if (current && current.code === latest.code) {
           if (highlightTimer !== undefined) {
@@ -229,7 +238,7 @@ export default function CodeBlockCard(props: {
   );
 
   function scheduleHighlight() {
-    if (disposed || highlightTimer !== undefined || inFlight) return;
+    if (disposed || isReducedRendering() || highlightTimer !== undefined || inFlight) return;
     highlightTimer = setTimeout(runHighlight, streamingHighlightDelayMs(latest.code.length));
   }
 
@@ -238,9 +247,14 @@ export default function CodeBlockCard(props: {
     const snapshot = latest;
     const request = revision;
     inFlight = true;
-    const result = await highlightClient.highlight(snapshot.code, snapshot.lang, snapshot.theme);
+    const client = highlightClient ??= createSyntaxHighlightClient();
+    const result = await client.highlight(snapshot.code, snapshot.lang, snapshot.theme);
     inFlight = false;
     if (disposed) return;
+    if (client !== highlightClient) {
+      scheduleHighlight();
+      return;
+    }
     if (
       result &&
       snapshot.lang === latest.lang &&
@@ -258,7 +272,7 @@ export default function CodeBlockCard(props: {
     disposed = true;
     clearTimeout(highlightTimer);
     clearTimeout(copyTimer);
-    highlightClient.dispose();
+    highlightClient?.dispose();
   });
 
   const onCopy = async () => {

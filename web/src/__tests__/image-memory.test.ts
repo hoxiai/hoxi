@@ -2,7 +2,7 @@ import { hoxiAPI, type FileContentResponse } from "../services/api";
 import { decodeBrowserFrame } from "../services/browser";
 import {
   forgetSessionMarkdownImages, getCachedMarkdownImage, loadMarkdownImage,
-  markdownImageCacheUsage, MAX_MARKDOWN_IMAGE_CACHE_BYTES,
+  markdownImageCacheUsage, MAX_MARKDOWN_IMAGE_CACHE_BYTES, releaseMarkdownImageCache,
 } from "../store/markdown-images";
 import { assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -11,6 +11,21 @@ const imageResponse = (content: string): FileContentResponse => ({
 });
 
 describe("image memory lifecycle", () => {
+  it("releases cached images without cancelling visible reads or caching a late result", async () => {
+    const original = hoxiAPI.readFileContent;
+    hoxiAPI.readFileContent = async () => imageResponse("AAAA");
+    try {
+      await loadMarkdownImage("ready.png", "/repo");
+      const pending = loadMarkdownImage("pending.png", "/repo");
+      releaseMarkdownImageCache();
+      assertTrue(!!await pending);
+      assertEqual(markdownImageCacheUsage().bytes, 0);
+      assertEqual(markdownImageCacheUsage().entries, 0);
+    } finally {
+      hoxiAPI.readFileContent = original;
+    }
+  });
+
   it("bounds retained image bytes, refreshes LRU and preserves uncached oversized display", async () => {
     const original = hoxiAPI.readFileContent;
     const sid = "ses_image_budget";

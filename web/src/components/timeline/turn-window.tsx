@@ -9,7 +9,7 @@ import {
   Show,
 } from "solid-js";
 import type { MessageInfo } from "../../services/sse-types";
-import { compareMessageIDOrder, type MessageTurn } from "../../store/workspace";
+import { compareMessageIDOrder, isReducedRendering, type MessageTurn } from "../../store/workspace";
 import { isRenderableAssistantPart, isVisibleFilePart, isVisibleTextPart } from "./context-activity-parts";
 import {
   hasSubstantiveTurnText,
@@ -570,10 +570,11 @@ export function createTurnWindow(
   };
 
   const recycleTail = (scroller: HTMLElement): boolean => {
+    const limit = isReducedRendering() ? INITIAL_VISIBLE_TURNS : MAX_AUTO_EXPANDED_TURNS;
     if (prependingLock || fetchingOlder || scroller.clientHeight <= 0 ||
         scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 4 ||
-        visibleLimit() <= MAX_AUTO_EXPANDED_TURNS) return false;
-    const retainedIDs = new Set(computeTurnWindowSlice(turns(), MAX_AUTO_EXPANDED_TURNS)
+        visibleLimit() <= limit) return false;
+    const retainedIDs = new Set(computeTurnWindowSlice(turns(), limit)
       .visibleTurns.map((turn) => turn.info.id));
     let retainedHeight = 0;
     for (const row of scroller.querySelectorAll<HTMLElement>("[data-turn-id]")) {
@@ -582,7 +583,7 @@ export function createTurnWindow(
     // Folded work can occupy almost no height. Keep enough older visual rows
     // to fill the viewport, or ensureTopRunway would immediately mount them again.
     if (retainedHeight < scroller.clientHeight + Math.max(320, scroller.clientHeight * 0.6)) return false;
-    setVisibleLimit(MAX_AUTO_EXPANDED_TURNS);
+    setVisibleLimit(limit);
     return true;
   };
 

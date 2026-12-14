@@ -3,6 +3,7 @@ import { reconcile } from "solid-js/store";
 import PaneErrorBoundary from "./components/layout/PaneErrorBoundary";
 import ThreePaneShell from "./components/layout/ThreePaneShell";
 import WindowControls from "./components/layout/WindowControls";
+import { releaseHighlightCaches } from "./components/timeline/syntax-highlight";
 import { hoxiAPI } from "./services/api";
 import { connectEventStream } from "./services/sse";
 import { watchNetworkStatus } from "./services/network";
@@ -40,6 +41,8 @@ import {
   loadGitAttribution,
   loadProjects,
   isQuestionResolved,
+  isRendererMemoryHigh,
+  isReducedRendering,
   loadProviders,
   loadProviderTelemetry,
   refreshActiveConvoyPlans,
@@ -76,6 +79,7 @@ import {
   trimSessionTranscripts,
   upsertMessageInfo,
   upsertMessagePart,
+  watchRendererMemory,
   waitForSurfaceOnboarding,
   workspace,
   handleOrchestrationUpdatedEvent,
@@ -110,6 +114,11 @@ export default function App() {
 }
 
 function DesktopApp() {
+  const [memoryNoticeDismissed, setMemoryNoticeDismissed] = createSignal(false);
+  createEffect(() => {
+    if (isReducedRendering()) releaseHighlightCaches();
+    if (!isRendererMemoryHigh()) setMemoryNoticeDismissed(false);
+  });
   const [online, setOnline] = createSignal(typeof navigator === "undefined" || navigator.onLine);
   const [eventStreamStarted, setEventStreamStarted] = createSignal(false);
   let retryEventStream: (() => void) | undefined;
@@ -128,6 +137,7 @@ function DesktopApp() {
   });
 
   onMount(() => {
+    onCleanup(watchRendererMemory());
     let disconnectStream: (() => void) | undefined;
     // Track sessions whose most recent turn was dispatched locally right before
     // `session.status: idle` clears `lastPromptDispatchedAt`, so the subsequent
@@ -556,6 +566,15 @@ function DesktopApp() {
           onRetry: () => retryEventStream?.(),
         }}
       />
+      <Show when={isRendererMemoryHigh() && !memoryNoticeDismissed()}>
+        <div role="status" class="pointer-events-none fixed top-12 inset-x-0 z-[150] flex justify-center px-4">
+          <div class="flex max-w-xl items-center gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 text-sm text-[var(--text-primary)] shadow-md">
+            {t("common.rendererMemoryHigh")}
+            <button type="button" class="pointer-events-auto shrink-0 cursor-pointer text-[var(--accent-primary)]"
+              onClick={() => setMemoryNoticeDismissed(true)}>{t("common.close")}</button>
+          </div>
+        </div>
+      </Show>
       <Show when={surfaceOnboardingOpen()}>
         {surfaceExtension.renderOnboarding?.()}
         <Show when={hasWindowsWindowControls()}>

@@ -6,6 +6,8 @@
 
 ### 1.1 桌面端
 
+- **macOS 渲染内存保护**（`internal/app/webview_memory_darwin.*`、`web/src/store/renderer-memory.ts`）每 15 秒尝试读取主窗口 WebContent 的物理内存占用（`ri_phys_footprint`）。进程标识依赖 WebKit 可选的非公开接口 `_webProcessIdentifier`，不可用时仅依靠 macOS 内存压力通知。达到 3 GiB 或收到系统内存警告时，释放空闲会话与可重建缓存，暂停会话代码块和文件预览的语法高亮，卸载屏幕外的本地图片。持续高占用时每分钟再次回收，达到 6 GiB 提醒保存草稿，回落到 2 GiB 及以下且系统压力解除后恢复正常渲染。这些阈值用于提前减负，不保证内存硬上限。保护逻辑不会终止任务或主动重载窗口。WebContent 被系统终止后的恢复仍由 `webview_recovery.go` 处理。
+
 - **项目原生配置**（底座 `internal/hoxiconfig`）：执行目录的 `hoxi.json` 只读加载 Skills 路径、MCP 与权限约束，JSONC/类型/路径校验失败明确报错；本机 Provider/Model 仍走 `.hoxi/models.json`。项目 allow 不绕过统一审批，本地 MCP 启动额外询问；有效配置不回写全局，详见 [`hoxi-config.md`](hoxi-config.md)
 
 - **宿主与状态栏**（`internal/app` + `internal/statusbar`）：Wails v2（`WKWebView` / `WebView2`），按主屏可用工作区自适应初始窗口尺寸并记忆用户手动调整后的尺寸（`~/.hoxi/window-state.json`），单实例锁、关窗隐藏驻留；WebView 经 AssetServer 进程内交网关，回环监听桥接端口（release `127.0.0.1:5410`、dev `127.0.0.1:5420`，占用回落随机端口）供 WS 与 CLI 使用。原生托盘显示 `Running` / `Attention`，待审批新增时回调一次（不含命令文本）

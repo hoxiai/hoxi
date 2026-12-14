@@ -31,6 +31,7 @@ export const common = {
   new: "New",
   retry: "Retry",
   reloadApp: "Reload Window",
+  rendererMemoryHigh: "Window memory usage is high. Code highlighting is paused. Save unsent drafts in case the window reloads.",
   renderErrorTitle: "This view encountered an unexpected error",
   renderErrorHint: "Other panes remain safe. You can retry rendering this view or reload the window.",
 };
