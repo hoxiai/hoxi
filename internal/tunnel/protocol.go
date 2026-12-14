@@ -4,7 +4,7 @@
 // an in-process http.Handler, so remote control never opens a listening port.
 //
 // The wire format must stay byte-compatible with
-// gopanel_v2/app/service/tunnel_protocol.go.
+// gopanel/app/service/tunnel_protocol.go.
 package tunnel
 
 import (

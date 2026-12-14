@@ -1,6 +1,6 @@
 # Hoxi ⇄ GoPanel 远程隧道契约
 
-> 双仓同一份契约：`hoxi/docs/gopanel-hoxi-remote-tunnel.md` 与 `gopanel_v2/docs/hoxi-remote-tunnel.md` 内容保持一致，修改任一侧必须同步另一侧。
+> 双仓同一份契约：`hoxi/docs/gopanel-hoxi-remote-tunnel.md` 与 `gopanel/docs/hoxi-remote-tunnel.md` 内容保持一致，修改任一侧必须同步另一侧。
 > 本文只描述**已实现并有测试覆盖**的行为；规划项单独列在「尚未实现」中，不能当作现有能力引用。
 
 ## 1. 目标与现状
@@ -26,7 +26,7 @@
   │  HTTPS  https://<gopanel>/api/tunnel/hoxi-nodes/<nodeId>/proxy/api/hoxi/...
   │  X-Auth: <GoPanel 登录 JWT>（可带 EntranceCode）
   ▼
-公网 GoPanel（gopanel_v2）
+公网 GoPanel 
   │  JWT 管理员鉴权 → 请求头白名单 → 本机隧道入口 127.0.0.1:<随机端口>
   │  （复用网站隧道的 serveTunnelHTTP，按 serviceId=hoxi-gateway 选路）
   ▼  WSS /api/tunnel/connect（Mac 主动外连，9 字节头二进制多路复用帧）
@@ -48,7 +48,7 @@ Hoxi 桌面（hoxi，internal/tunnel）
 
 解除：Hoxi 设置中点「解除配对」，桌面用隧道凭据调用 GoPanel `POST /api/tunnel/unpair` 删除对应节点，然后删除本机凭据；若面板已删除节点导致凭据被拒（连接返回 401/403），桌面会检测到这是永久失败，自动清除本机凭据并停止重试，不再留下孤儿节点。管理员也可在 GoPanel「主机 → 隧道 → 隧道节点」直接删除节点。
 
-## 4. 线缆协议（与 `gopanel_v2/app/service/tunnel_protocol.go` 逐字节一致）
+## 4. 线缆协议（与 `gopanel/app/service/tunnel_protocol.go` 逐字节一致）
 
 ### 4.1 配对
 
@@ -108,7 +108,7 @@ Type(1B) | StreamID(8B, BigEndian uint64) | Payload(≤ 4MB)
 
 `publicId = "hoxi-gateway"` 是 GoPanel 识别 Hoxi 电脑的唯一依据。`targetPort` 是 Hoxi 本机桥接端口（release 5410、dev 5420），**仅用于展示**：Hoxi 在进程内处理请求，不会回连这个端口。
 
-## 5. GoPanel 侧接口（`gopanel_v2`）
+## 5. GoPanel 侧接口（`gopanel`）
 
 两条路由挂在 `/api/tunnel` 管理组，与其他管理接口一样要求管理员 JWT（`X-Auth`）。
 

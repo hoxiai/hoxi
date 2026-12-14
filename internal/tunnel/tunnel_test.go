@@ -446,7 +446,7 @@ func TestPairWithoutStorePathIsRefused(t *testing.T) {
 }
 
 func TestNotifySendsFrameWhileOnlineOnly(t *testing.T) {
-	// Wire value shared with gopanel_v2 tunnelFrameNotify.
+	// Wire value shared with gopanel tunnelFrameNotify.
 	if frameNotify != 9 {
 		t.Fatalf("frameNotify = %d, must stay 9", frameNotify)
 	}

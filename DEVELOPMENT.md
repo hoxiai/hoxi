@@ -459,7 +459,7 @@ function scheduleFlush(applyDeltaToStore: (key: string, delta: string) => void) 
 
 ## 7. Git Worktree 物理会话隔离与合并生命周期
 
-借鉴 `gopanel_v2/app/api/code_worktree.go` 的成熟工程实践，每个会话默认运行在独立的 Git Worktree 沙箱中，支持多个 Agent 会话同时重构不同模块而互不踩踏。
+借鉴 `gopanel/app/api/code_worktree.go` 的成熟工程实践，每个会话默认运行在独立的 Git Worktree 沙箱中，支持多个 Agent 会话同时重构不同模块而互不踩踏。
 
 ### 7.1 Worktree 沙箱状态机
 
