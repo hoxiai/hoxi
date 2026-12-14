@@ -13,15 +13,17 @@ contribute code you cannot license this way.
 
 ## Prerequisites
 
-- macOS 13 or newer (Apple Silicon is the primary release target) or Windows 10/11 (x64 / ARM64)
+- macOS, Windows or Linux with the [Wails system dependencies](https://wails.io/docs/gettingstarted/installation/)
 - Go 1.25+
-- Node.js 20+
-- Wails CLI v2.13.0
-- Hoxi includes a built-in Go Native Agent Engine (`internal/agent`) out of the
-  box; optionally install `claude`, `codex`, `opencode`, `agy`, `gemini`, `qoder`
+- Node.js 22 with npm and Python 3.10+ for repository checks
+- Wails CLI v2.13.0 for desktop development
+- The [Go Agent SDK](https://github.com/hoxiai/hoxi-agent) is pinned in [go.mod](go.mod).
+  Optionally install `claude`, `codex`, `opencode`, `agy`, `gemini`, `qoder`
   or `codebuddy` on `PATH` when testing external CLI runtime adapters
 
 ```bash
+npm --prefix web ci
+npm --prefix web run build   # the root Go package embeds web/dist
 wails dev                    # desktop app with hot reload
 go run ./cmd/hoxi --no-desktop   # headless gateway
 ./build-desktop.sh           # production .app
@@ -29,30 +31,41 @@ go run ./cmd/hoxi --no-desktop   # headless gateway
 
 ## Required checks
 
-Pull requests target `hoxiai/hoxi` `main` directly. Run these before opening a pull request; CI runs the same gates:
+Pull requests target `hoxiai/hoxi` `main` directly. From a clean checkout with dependencies installed:
 
 ```bash
+python3 scripts/test_oss_hygiene.py
 python3 scripts/check-oss-hygiene.py
-go run ./tools/contractcheck
-go vet ./... && go test ./... && go build ./...
 npm --prefix web run lint
 npm --prefix web test
 npm --prefix web run build
+python3 scripts/check-oss-hygiene.py --standalone
+go run ./tools/contractcheck
+go vet ./... && go test -race ./... && go build ./...
+node --test scripts/release.test.mjs scripts/install.test.mjs
 ```
+
+`--standalone` checks the actual production web bundle, the desktop and CLI dependency
+graphs with `GOWORK=off -tags oss`, and required gateway tests with extensions absent.
+Use a clean checkout: a Go build tag cannot remove extensions from already built web assets.
+Do not add local replacements to `go.mod`, link a sibling into the repository or rely
+on a private registry. Review any new first-party module explicitly before allowing it.
 
 `npm --prefix web run lint` also runs `check:i18n` and `check:lines`. The latter
 enforces the 800-line source limit and the frontend layering boundaries.
 
 ## Scope of new work
 
-Keep local coding, BYOK, manual parallel worktrees and security enforcement independently buildable and auditable. Remote protocol changes need desktop allow/deny tests. The [archived controller](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) is no longer built here.
+**Would a developer using only this repository and their own model still be able to run, review and approve a coding task?** Preserve that workflow and its security guarantees without sign-in or extensions. This is a product boundary, not a restriction on commercial use under [Apache-2.0](LICENSE).
 
-Use optional extensions for new hosted catalogs, membership benefits, team workflows, managed automation and content production. Keep fixes to existing features and shared security contracts upstream. Test with the extension absent: no background probes, broken controls or fallback to the CLI proxy. Do not include maintainer publishing tools or private evaluation suites.
+- **Upstream:** local coding, BYOK, CLI handoff, parallel worktrees, reviews, approvals, sandboxing, protocol security and maintenance of existing functionality. Remote changes need desktop allow/deny tests.
+- **Extensions:** new hosted catalogs, membership benefits, team workflows, managed automation and content production. Only generic hooks and safety enforcement belong upstream. Test with the extension absent: no background probes, business data access, broken controls or fallback to the CLI proxy. An extension must not authorize itself.
+- **Separate distribution:** the current mobile client, publishing orchestration and internal evaluation suites. The desktop pairing protocol remains public; the [archived controller](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) is no longer built here.
 
 ## Engineering rules
 
-- **Native-first & external CLI zero-fork**: Hoxi runs on its built-in Go Native
-  Agent Engine (`internal/agent`, `runtime: "native"`) by default, and drives
+- **Native-first & external CLI zero-fork**: Hoxi embeds `github.com/hoxiai/hoxi-agent/agent`
+  through [the gateway bridge](internal/gateway/native_agent.go) (`runtime: "native"`), and drives
   external CLIs through `internal/runner` without forking upstream tools. Store
   project state and defaults under `.hoxi/` and `~/.hoxi/`; never create
   `.opencode/` in user repositories.

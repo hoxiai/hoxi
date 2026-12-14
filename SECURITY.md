@@ -3,7 +3,7 @@
 ## Supported versions
 
 Security fixes land on the latest release and on `main`. Older releases are not
-maintained; upgrade to the latest DMG before reporting an issue that may already
+maintained; upgrade to the latest build before reporting an issue that may already
 be fixed.
 
 ## Reporting a vulnerability
@@ -13,7 +13,7 @@ a public GitHub issue for an unfixed vulnerability.
 
 Please include:
 
-- Hoxi version and macOS version
+- Hoxi version, operating system, and whether this is a source build or a packaged build with extensions
 - The component involved: desktop host, gateway, web workspace, CLI, approval
   hooks, browser bridge, or mobile client
 - Reproduction steps or a proof of concept
@@ -27,11 +27,12 @@ content. Use a throwaway provider key and a local test workspace.
 
 In scope:
 
-- The Go desktop host, local gateway, built-in Go Native Agent Engine and native
-  terminal host (`internal/app`, `internal/gateway`, `internal/agent`,
-  `internal/termhost`)
+- The Go desktop host, CLI, local gateway, embedded [Agent SDK](https://github.com/hoxiai/hoxi-agent)
+  and native terminal host (`internal/app`, `internal/cli`, `internal/gateway`, `internal/termhost`)
+- The [SDK bridge](internal/gateway/native_agent.go), extension isolation, desktop
+  pairing and [encrypted remote protocol](docs/remote-access-e2e-contract.md)
 - Per-boot gateway token, origin allow-list and directory scoping
-- Unified PreToolUse approval gates, Seatbelt command sandboxing and
+- Unified PreToolUse approval gates, Seatbelt and bubblewrap command sandboxing and
   destructive-command gating (`internal/runner`, `internal/runner/shellpolicy`,
   `internal/sandbox`, `internal/agyhook`, `web/src/policy/`)
 - Headless browser bridge, manual takeover and inspector boundaries

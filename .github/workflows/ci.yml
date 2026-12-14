@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: ["main", "master"]
 
+permissions:
+  contents: read
+
+env:
+  GOWORK: "off"
+
 # Cancel obsolete in-flight runs when new commits are pushed to the same PR/branch
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,7 +26,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Verify tracked OSS repository hygiene
-        run: python3 scripts/check-oss-hygiene.py
+        run: |
+          python3 scripts/test_oss_hygiene.py
+          python3 scripts/check-oss-hygiene.py
 
   frontend-lint:
     name: "Frontend: TypeCheck, i18n & Architecture Lint"
@@ -44,10 +52,18 @@ jobs:
 
   frontend-build:
     name: "Frontend: Unit Tests & Bundle Build"
+    needs: oss-hygiene
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Go for the standalone contract
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -73,6 +89,9 @@ jobs:
 
       - name: Build frontend production bundle
         run: npm --prefix web run build
+
+      - name: Verify standalone assets, desktop and CLI dependencies, and extension isolation
+        run: python3 scripts/check-oss-hygiene.py --standalone
 
       - name: Share production assets with Windows desktop builds
         uses: actions/upload-artifact@v4

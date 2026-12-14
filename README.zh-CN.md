@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <b>原生 macOS、Windows &amp; Linux 多 Agent 并行研发与本地远程协同工作台</b> —— Go + Wails + SolidJS 编写（约 30 MB 内存、0.2 秒冷启动），内置 Go 自研引擎、多 CLI 额度无缝接力、受控远程协同、OS 进程沙箱与手机 E2EE 遥控。
+  <b>本地优先的 AI 编程工作台，支持 macOS、Windows 和 Linux</b><br />
+  让多个 Agent 并行写代码，自己审查差异、决定哪些命令可以执行。
 </p>
 
 <p align="center">
@@ -19,15 +20,19 @@
   <kbd><a href="README.zh-CN.md">中文(简体)</a></kbd>
 </p>
 
+**本仓库提供按 [Apache-2.0](LICENSE) 开源的 Hoxi Code 桌面端和 CLI。** 你可以自带 API Key（BYOK）、使用本地模型或接入已有 CLI。无需 Hoxi 账号或私有仓库，就能自行构建、修改和审计从编写代码到审批执行的全过程。
+
+只需要 Code，请[从源码构建](#从源码构建)。[官方安装包](#快速安装)可额外包含团队 QA 等商业扩展。新版手机应用单独分发。[查看版本边界](#开源核心与协议)。
+
 <p align="center">
-  <img src="docs/assets/screenshot-zh-CN.webp" alt="Hoxi 桌面工作台界面 —— 多项目并行侧栏、待审批任务提醒、QA 远程协同 Worktree 会话、模型与思考强度切换及权限门控。" width="100%" />
+  <img src="docs/assets/screenshot-zh-CN.webp" alt="Hoxi 桌面工作台的项目会话、模型选择和执行审批。图中的 QA 会话需要扩展。" width="100%" />
 </p>
 
 ---
 
 ## 快速安装
 
-> **本地优先 · 零强制登录 · 一键纯离线**：直接填入自有 API Key（Anthropic、OpenAI、Gemini、DeepSeek、本地 Ollama/vLLM 或任意 OpenAI 兼容中转站）或接入本机外部 CLI 即可开工，无需注册 `hoxi.ai` 账号。设置 `HOXI_OFFLINE=1`（或在 **设置 → 网络与隐私** 开启）即可彻底关闭后台同步与更新检查。
+> 设置 `HOXI_OFFLINE=1` 可关闭[发往 hoxi.ai 的后台辅助请求](docs/telemetry.md)，不会阻断你主动选择的模型服务或 CLI 的网络请求。
 
 - **macOS（Apple Silicon `arm64`，`>= 13.0`）**：前往 [GitHub Releases](https://github.com/hoxiai/hoxi/releases) 下载 `Hoxi-<version>-darwin-arm64.dmg`，或命令行一键安装：
   ```bash
@@ -49,24 +54,18 @@
 
 1. **Claude Code / Codex 额度告急无缝顶上：内置 Go 原生引擎 + 跨 CLI 无损接管**
    开箱运行在进程内 **Hoxi Go Native 自研引擎**之上（零 Electron 套娃、无需常驻百兆外部 Sidecar），直接填自有 API Key、OpenAI 兼容中转站或本地 Ollama/vLLM 就能干活；同时把本机 **Claude Code**、**OpenAI Codex CLI**、**OpenCode**、**Antigravity (`agy`)**、**Gemini CLI**、**Qoder**、**CodeBuddy** 收进同一个三栏工作区。主力工具限流或额度用完时，一键导入原会话并热切换引擎继续推进，上下文与 **8 维持久记忆**不丢，`hoxi-auto` 还会自动熔断慢节点与故障中转站。（Qoder 与 CodeBuddy 仅运行只读 Plan 模式）
-2. **单项目 QA 测试协作（可选扩展）**
-   分享 `/qa/<token>` 链接后，测试人员无需配置开发环境，即可提单、查看脱敏进度并复测。你负责指定 Agent 可修改的目录，并在桌面端审批执行。协作链接不授予桌面控制权限。
-3. **Git Worktree 物理隔离 + 多模型同台赛马**
-   每个会话独立运行在 `.hoxi/worktrees/<session-id>` 分支，多开 Agent 并行改代码互不污染；一条指令可同时派发 **2～4 个模型并发解题**，并排审阅 Diff 后一键合并，任意一步支持代码与对话同步回退（`/revert`）或分叉（`/fork`）。
-4. **统一安全门控 + OS 沙箱（macOS Seatbelt / Linux `bwrap`）+ 手机 E2EE 遥控**
-   跨引擎统一拦截破坏性命令与敏感凭据读取，执行中随时 **Steer 中途纠偏**。开启**无人值守模式**后强制运行在「隔离 Worktree + 操作系统级进程沙箱（macOS Seatbelt / Linux `bwrap`；Windows 暂不支持 OS 沙箱）」内，阻断凭据目录与容器套接字逃逸。外出可通过局域网、Cloudflare 中继或 [**GoPanel**](https://github.com/hoxiai/gopanel) 反向隧道，经 **1-RTT X25519 端到端加密**随时审批任务、看 Diff 与巡检服务器。
+2. **在独立的 Git Worktree 中比较方案**
+   为并行会话分别创建工作树，把同一任务交给 **2～4 个模型**，并排审阅差异后合入选中的方案。也可用 `/revert` 回退或用 `/fork` 从某轮对话分叉。
+3. **自己把关本机执行**
+   在桌面审查命令和敏感文件访问请求，执行中可以纠偏或停止。无人值守模式要求隔离工作树和操作系统沙箱（macOS Seatbelt 或 Linux `bwrap`，Windows 暂无系统沙箱）。[审批策略](docs/shellpolicy-spec.md)随源码公开。
 
 <details>
-<summary><b>两个 3 分钟高频上手场景（额度接力 / 远程协同交付）</b></summary>
+<summary><b>用另一个模型继续本机 CLI 会话</b></summary>
 
-- **场景 1：Claude Code / Codex 额度用完，零断档切 Hoxi 继续写**
+- **Claude Code / Codex 额度用完，切换到 Hoxi 继续写**
   1. 打开项目，在设置中填入自有 API Key、中转站或本地 Ollama/vLLM。
   2. 点击左侧「导入会话」，把本机 Claude Code / Codex CLI 的上下文直接拉进来。
   3. 切到内置 **Hoxi Native** 引擎继续对话，原有上下文与 8 维记忆自动承接。
-- **场景 2：邀请协作者提单和复测（需要 QA 扩展）**
-  1. 先把工程结构与核心规范搭好，在项目任务栏打开「测试协作链接」。
-  2. 设好「只读保护目录」（如 `internal/auth, migrations`）或「仅允许修改指定目录」（如 `web/src/pages, docs`），复制局域网或隧道链接发给协作者。
-  3. 对方在页面提交需求/问题并附截图，你在桌面端把关审批并查看 Diff，修完标记「待复测」，对方验收后点击「复测通过」或「打回重修」。
 
 </details>
 
@@ -94,9 +93,14 @@
 
 ## 从源码构建
 
-**环境要求**：Go `>= 1.25`、Node.js `>= 20`（或 Bun `>= 1.2`）、[Wails CLI v2](https://wails.io)（`v2.13.0`）。Linux 如需启用操作系统级命令沙箱与无人值守模式，请安装 `bubblewrap`（`bwrap`）。
+在干净的源码目录中准备 Go 1.25+、Node.js 22、npm 和 [Wails 系统依赖](https://wails.io/docs/gettingstarted/installation/)。运行 `wails dev` 需安装 Wails CLI v2.13.0，Linux 系统沙箱需要 `bubblewrap`。Go 按 [go.mod](go.mod) 锁定的版本获取公开的 [Agent SDK](https://github.com/hoxiai/hoxi-agent)，不需要另行检出相邻仓库。
 
 ```bash
+# 桌面入口会嵌入 Web 资源，先安装依赖并构建前端
+npm --prefix web ci
+npm --prefix web run build
+go build -o hoxi ./cmd/hoxi
+
 # 桌面端开发模式（带热更新）
 wails dev
 
@@ -107,9 +111,10 @@ go run ./cmd/hoxi --no-desktop
 ./build-desktop.sh              # macOS (.app & .dmg)
 .\scripts\build-windows.ps1     # Windows (安装包 & .zip)
 
-# 门禁校验与测试
+# 复核独立构建（需要 Python 3），完整检查见 CONTRIBUTING.md
+python3 scripts/check-oss-hygiene.py --standalone
 go run ./tools/contractcheck && go test -race ./internal/...
-npm --prefix web run lint && npm --prefix web test && npm --prefix web run build
+npm --prefix web run lint && npm --prefix web test
 
 # 在无头 Chrome 中运行任务编排界面回归。自定义安装路径可通过 CHROME_BIN 指定。
 npm --prefix web run test:convoy
@@ -131,12 +136,16 @@ npm --prefix web run test:convoy
 
 ## 开源核心与协议
 
-本仓库是 Hoxi **Code 桌面端与 CLI 的 Apache-2.0 上游研发主仓**，包含原生 Agent 接入、跨 CLI 接管、Git Worktree 隔离、系统沙箱、BYOK 和桌面端安全边界。本地浏览器和电脑控制及其审批、隔离规则仍在开源核心中。
+| 交付方式 | 包含内容 |
+| --- | --- |
+| **Code 开源核心（本仓库）** | 桌面端和 CLI、原生 Agent、BYOK、跨 CLI 接管、并行工作树与差异审查。审批、沙箱、本地浏览器与电脑控制、桌面配对及远程加密协议都留在公开代码中。 |
+| **可选商业扩展** | 官方安装包可额外提供 Work 工作台、桌面登录、会员权益、官方模型渠道与在线目录、云工具、团队 QA、托管自动化和内容生产。源码独立构建不包含这些业务实现。 |
+| **手机应用** | 单独安装和配对。访问范围与最终审批由桌面端控制。 |
 
-独立构建直接使用你配置的模型服务商和本机 CLI，不加载 Hoxi 账号。桌面登录、官方模型通道与在线目录、云工具、签到、积分和 QA 测试协作由可选扩展启用。未启用 QA 扩展时，旧协作链接不可用，Hoxi 不读写本机已有的 QA 账本。启用扩展后可沿用原账本和仍有效的链接。
+没有 QA 扩展时，宿主不提供协作链接服务，也不读写本机 QA 账本。启用扩展后，项目链接允许测试人员提单和复测，不授予桌面控制权限。参见[贡献边界](CONTRIBUTING.md#scope-of-new-work)。
 
 **Hoxi Remote 已停止维护**。[v0.7.16 手机端源码](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile)仍按 Apache-2.0 提供，后续桌面版本不再附带 Remote APK。新版 Hoxi 手机应用需要单独安装并重新配对，请在桌面端撤销旧配对。
 
-源码自编译即可获得零闭源依赖的完整开源构建；发布在 [GitHub Releases](https://github.com/hoxiai/hoxi/releases) 与 [hoxi.ai](https://hoxi.ai) 的官方公证安装包额外联编可选商业扩展（如 `Work` 工作台模式及多角色 PM / QA 远程协同接入视图）。
+遵守 [Apache-2.0](LICENSE) 条款即可商用、修改和再分发本仓库代码。面向个人开发者是产品定位，不是用途限制。本仓库的授权不涵盖单独分发的扩展和服务，另见 [NOTICE](NOTICE)。
 
 Apache-2.0 © [Hoxi (hoxi.ai)](https://hoxi.ai) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

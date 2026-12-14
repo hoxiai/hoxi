@@ -1,6 +1,6 @@
 # hoxi 开发者全景与工程实现手册 (DEVELOPMENT.md)
 
-本文档是 `hoxi` 的**生产级工程实现规范（Implementation-Ready Blueprint）**。文档中的所有接口路径、SSE 事件载荷、审批门控、Git Worktree 状态机及 Wails/CGo 原生宿主架构均对齐 **Hoxi 内置 Go 原生 Agent 引擎（`internal/agent`，零外部 sidecar 依赖）**、**统一 `/api/hoxi/*` 网关平面**、**三栏 SolidJS 工作区架构** 以及 **多运行时适配引擎（`internal/runner`）**，与 [`AGENTS.md`](AGENTS.md) 和 [`docs/architecture-overview.md`](docs/architecture-overview.md) 共同构成开发与验收的事实来源。
+本手册说明 Hoxi Code 桌面端和 CLI 的实现。原生引擎来自独立开源模块 [`github.com/hoxiai/hoxi-agent/agent`](https://github.com/hoxiai/hoxi-agent)，按 [go.mod](go.mod) 锁定的版本编入宿主进程。宿主接入点是 [`internal/gateway/native_agent.go`](internal/gateway/native_agent.go)，无需外部守护进程或相邻源码仓。工程规范见 [AGENTS.md](AGENTS.md) 和[架构总览](docs/architecture-overview.md)。
 
 ---
 
@@ -37,7 +37,7 @@
 9. [macOS & Windows 原生宿主与状态栏托盘 (`internal/app/` & `internal/statusbar/`)](#9-macos--windows-原生宿主与状态栏托盘-internalapp--internalstatusbar)
    - [9.1 Wails 窗口配置与单实例锁](#91-wails-窗口配置与单实例锁)
    - [9.2 原生状态栏 / 系统托盘状态机联动](#92-原生状态栏--系统托盘状态机联动)
-10. [默认原生引擎、多运行时适配与会话接管 (`internal/agent/`, `internal/runner/`, `internal/handoff/`)](#10-默认原生引擎多运行时适配与会话接管-internalagent-internalrunner-internalhandoff)
+10. [默认原生引擎、多运行时适配与会话接管](#10-默认原生引擎多运行时适配与会话接管)
 11. [远程访问与多通道接入架构 (`internal/tunnel/`, `internal/pairing/`, `internal/cloudflared/`)](#11-远程访问与多通道接入架构-internaltunnel-internalpairing-internalcloudflared)
 
 ---
@@ -46,7 +46,11 @@
 
 ## 1. 架构全景与设计哲学
 
-`hoxi` 的核心定位是：**专为全功能 AI Agent 打造的高颜值、轻量化、原生质感桌面工作台**。项目通过四层解耦架构，将核心工程能力融为一体（完整目录树与模块归属决策表以 [`AGENTS.md`](AGENTS.md) 与 [`docs/architecture-overview.md`](docs/architecture-overview.md) 为唯一权威来源）：
+**独立开发者仅凭公开源码就能配置自己的模型、完成本地编码、审查差异和控制执行。** 判断新功能归属时，以不安装扩展的构建为基线：
+
+- 本地编码、BYOK、CLI 接管、隔离执行、审批和桌面端协议安全由宿主负责。既有本地功能继续维护，不把安全能力放到订阅或登录之后。
+- 会员、托管目录、多人协作、托管自动化和内容生产由扩展实现。宿主只接收通用注册接口；未注册时不展示业务入口、不读取业务账本、不发起业务探测、不回退转发。扩展不得自行批准执行或放宽远程白名单。
+- 手机客户端独立交付，桌面配对与加密协议公开。发布凭据、商业发布编排和内部评测不在本仓库。提交与独立构建验收见 [CONTRIBUTING.md](CONTRIBUTING.md#required-checks)。
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────┐
@@ -68,7 +72,7 @@
 │    - Hoxi 会话与记忆存储：~/.hoxi/sessions/<id>/ 与 <repo>/.hoxi/memory│
 │    - Git Worktree 沙箱引擎 (internal/worktree)：`.hoxi/worktrees/<id>`  │
 ├────────────────────────────────────────────────────────────────────────┤
-│ 4. 默认 Go 原生引擎与多运行时内核 (internal/agent & internal/runner)    │
+│ 4. 默认 Go 原生引擎与多运行时内核 (hoxi-agent SDK & internal/runner)    │
 │    - 默认内置引擎：Go Native Agent Engine (`native`, 零外部 sidecar)    │
 │    - 可选外部 CLI 运行时：Claude Code / Codex / OpenCode / Antigravity  │
 │      (`agy`) / Gemini CLI / Qoder / CodeBuddy                          │
@@ -76,7 +80,7 @@
 ```
 
 ### 核心铁律：原生优先与外部 CLI 零侵入（Native-First & Zero-Fork）
-Hoxi 默认开箱即用运行内置 **Go 原生 Agent 引擎**（`internal/agent`），不依赖外部 sidecar 二进制；对用户可选接入的外部 CLI（`claude`、`codex`、`opencode`、`agy`、`gemini`、`qoder`、`codebuddy`）严禁 Fork 或修改上游源码，统一通过 `internal/runner` 进程适配与 PreToolUse 门控协同。项目状态与扩展目录统一写 `<project>/.hoxi/` 与 `~/.hoxi/`，严禁在用户项目创建 `.opencode/`。
+默认运行时 `native` 使用进程内 Agent SDK。对用户可选接入的外部 CLI（`claude`、`codex`、`opencode`、`agy`、`gemini`、`qoder`、`codebuddy`）严禁 Fork 或修改上游源码，统一通过 `internal/runner` 进程适配与 PreToolUse 门控协同。项目状态与扩展目录统一写 `<project>/.hoxi/` 与 `~/.hoxi/`，严禁在用户项目创建 `.opencode/`。
 
 ---
 
@@ -89,7 +93,7 @@ Hoxi 默认开箱即用运行内置 **Go 原生 Agent 引擎**（`internal/agent
 | **样式系统** | Tailwind CSS `^4.0` + CSS Variables | 深邃暗黑极简调性（`#0b0d12` 底色 + `1px` 微光边框 + 等宽数值对齐）。 |
 | **代码 Diff** | `@pierre/diffs` | 渲染 Hoxi Worktree / 会话返回的 `SnapshotFileDiff` / Unified Patch，支持 Inline 与 Side-by-Side 切换。 |
 | **终端组件** | `@xterm/xterm` + `@xterm/addon-webgl` + `@xterm/addon-fit` | 直连 Hoxi 原生终端宿主 `/api/hoxi/pty/{ptyID}/connect` WebSocket 终端流，支持 GPU 加速与窗口自适应。 |
-| **Agent 内核** | `internal/agent` (`native` 默认) + `internal/runner` | 内置 Anthropic / OpenAI / Gemini 协议、文件/Shell/代码索引/宿主工具循环，并统一驱动多外部 CLI 运行时。 |
+| **Agent 内核** | `github.com/hoxiai/hoxi-agent/agent` (`native` 默认) + `internal/runner` | SDK 负责模型协议与工具循环，宿主负责授权、执行环境及外部 CLI 适配。 |
 
 ---
 
@@ -500,7 +504,7 @@ stateDiagram-v2
 ## 8. 统一安全门控与 8 维记忆沉淀体系
 
 ### 8.1 原生门控钩子与可选 OpenCode 插件签名
-Hoxi 默认 Go 原生引擎（`internal/agent`）与外部 CLI 运行时（Claude Code、Codex、Antigravity、Gemini CLI）统一通过进程内 `PermissionHook` 或回环 PreToolUse / BeforeTool Hook 接入 Go 端门控；可选 OpenCode 运行时则通过 `@opencode-ai/plugin` 钩子（`permission.ask`、`experimental.chat.system.transform`、`experimental.session.compacting`、`event`）协同同一套 Go 门控。
+原生 SDK 与外部 CLI 运行时（Claude Code、Codex、Antigravity、Gemini CLI）通过进程内 `PermissionHook` 或回环 PreToolUse / BeforeTool Hook 接入 Go 端门控；可选 OpenCode 运行时通过 `@opencode-ai/plugin` 钩子（`permission.ask`、`experimental.chat.system.transform`、`experimental.session.compacting`、`event`）协同同一套 Go 门控。
 
 ### 8.2 统一审批策略门控 (`shellpolicy/decision.go` & `permission-policy.js`)
 审批决策统一收口在 Go 端 [`internal/runner/shellpolicy/decision.go`](internal/runner/shellpolicy/decision.go)（策略持久化于 `~/.hoxi/approval-policy.json`），与前端 [`web/src/policy/permission-policy.js`](web/src/policy/permission-policy.js) 共享命令级（[`internal/runner/shellpolicy/testdata/permission-policy.cases.json`](internal/runner/shellpolicy/testdata/permission-policy.cases.json)）与请求级（[`internal/runner/shellpolicy/testdata/permission-request.cases.json`](internal/runner/shellpolicy/testdata/permission-request.cases.json)）两套一致性测试集：
@@ -509,9 +513,9 @@ Hoxi 默认 Go 原生引擎（`internal/agent`）与外部 CLI 运行时（Claud
 3. 所有运行时执行命令与敏感读写时，统一由 Go 端 `approvalAutoApproves` 按当前策略决定直接放行或广播 `permission.asked` 给客户端。
 
 ### 8.3 8 维度结构化记忆沉淀 (`internal/runner/memstore/` & `.hoxi/memory/`)
-由 Go 端 [`internal/runner/memstore/memory.go`](internal/runner/memstore/memory.go) 与 [`internal/runner/memstore/memory_bank.go`](internal/runner/memstore/memory_bank.go)（可选 OpenCode 运行时辅以内置覆盖层 [`internal/opencode/hoxi_plugin.js`](internal/opencode/hoxi_plugin.js)）统一实现 **8 维度上下文压缩协议**：
+由 Go 端 [`internal/runner/memstore/memory.go`](internal/runner/memstore/memory.go) 与 [`internal/runner/memstore/bank.go`](internal/runner/memstore/bank.go)（可选 OpenCode 运行时辅以内置覆盖层 [`internal/opencode/hoxi_plugin.js`](internal/opencode/hoxi_plugin.js)）统一实现 **8 维度上下文压缩协议**：
 1. 在每轮对话构造上下文时（`runtimeMemoryContext`），自动将项目根 `<project>/.hoxi/memory/project.md` 与当前会话交接记忆 `<project>/.hoxi/memory/sessions/<sessionID>.md` 注入模型上下文（兼容只读回退旧版 `.opencode/memory/` 数据）。
-2. 在会话触发上下文压缩时（[`internal/agent/summarize.go`](internal/agent/summarize.go) / `session_summarize.go`），按模型预算分段摘要并生成标准 8 维度结构化记忆（`Goals`, `Constraints`, `Key Facts`, `Changed Files`, `Errors & Fixes`, `Todo`, `Progress`, `Next Steps`）。
+2. 在会话触发上下文压缩时（SDK `agent/summarize.go` / 宿主 [`session_summarize.go`](internal/runner/session_summarize.go)），按模型预算分段摘要并生成标准 8 维度结构化记忆（`Goals`, `Constraints`, `Key Facts`, `Changed Files`, `Errors & Fixes`, `Todo`, `Progress`, `Next Steps`）。
 3. 在会话完成轮次或通过 `PUT /api/hoxi/memory`、`POST /api/hoxi/memory/promote` 编辑提炼时，原子写入 `<project>/.hoxi/memory/`。
 
 ---
@@ -541,11 +545,12 @@ Go 网关在转发 `/api/hoxi/event` SSE 流及多运行时事件时，旁路解
 
 ---
 
-## 10. 默认原生引擎、多运行时适配与会话接管 (`internal/agent/`, `internal/runner/`, `internal/handoff/`)
+## 10. 默认原生引擎、多运行时适配与会话接管
 
-1. **默认 Go 原生引擎与多运行时执行引擎（[`internal/agent/`](internal/agent/) + [`internal/runner/`](internal/runner/)）**：
-   - 默认使用进程内 **Go Native Agent Engine (`native`)**（内置 Anthropic、OpenAI Chat/Responses、Gemini 协议，文件读写编辑、后台 Shell、代码索引、子 Agent、Skills、MCP 及 `hoxi_browser`/`hoxi_computer`/`hoxi_image`/`hoxi_tools` 宿主工具），同时按需驱动 **Claude Code (`claude`)**、**OpenAI Codex (`codex`)**、**OpenCode (`opencode`)**、**Google Antigravity (`agy`)**、**Gemini CLI (`gemini`)**、**Qoder (`qoder`)** 与 **CodeBuddy (`codebuddy`)** 子进程，并将全运行时的流式事件统一输出为 Hoxi SSE 事件契约（`message.updated`、`message.part.delta`、`permission.asked`、`session.status`），使前端 Timeline、ToolCard、ThoughtBox、ApprovalGateCard 与状态栏托盘完全透明。其中 Qoder 与 CodeBuddy 因无 PreToolUse 门控能力，强制仅允许在只读模式（Plan）下运行。
-   - 针对网络瞬态故障或空输出中断，内置指数退避自动重试与恢复（[`internal/agent/step_retry.go`](internal/agent/step_retry.go)、[`internal/runner/turn_retry.go`](internal/runner/turn_retry.go)）；自动追踪子 Agent 父子会话映射并将审批与忙闲状态聚合至根托管会话。
+1. **默认 Go 原生引擎与多运行时执行引擎（[Agent SDK](https://github.com/hoxiai/hoxi-agent) + [`internal/runner/`](internal/runner/)）**：
+   - 原生引擎支持 Anthropic、OpenAI Chat/Responses、Gemini 协议、文件编辑、Shell、代码索引、子 Agent、Skills 与 MCP。宿主按实际可用性提供浏览器、电脑控制等工具；`hoxi_tools` 需要相应扩展且处于联网模式，不能仅凭 SDK 的工具定义放行。
+   - 外部运行时包括 Claude Code、Codex、OpenCode、Antigravity、Gemini CLI、Qoder 和 CodeBuddy。Qoder 与 CodeBuddy 只允许运行只读 Plan 模式。不同运行时统一输出 `message.updated`、`message.part.delta`、`permission.asked`、`session.status` 等 SSE 事件。
+   - 网络瞬态故障与空输出的重试见 SDK `agent/step_retry.go` 和宿主 [`turn_retry.go`](internal/runner/turn_retry.go)。在公开检出中运行 `go list -m github.com/hoxiai/hoxi-agent` 可查看实际版本。
    - 详见专项文档：[`docs/architecture-overview.md`](docs/architecture-overview.md)、[`docs/antigravity-approval-hook.md`](docs/antigravity-approval-hook.md)、[`docs/claude-code-approval-hook.md`](docs/claude-code-approval-hook.md)。
 2. **跨软件会话接管与本地 CLI 协议桥接（[`internal/handoff/`](internal/handoff/)）**：
    - 支持一键扫描本机 Grok CLI、Claude Code、OpenAI Codex、Google Antigravity / Gemini CLI、OpenCode CLI、Trae、Qoder、CodeBuddy 的历史会话，归一化为统一 IR 并物化写入会话存储与 `<project>/.hoxi/memory/sessions/<sessionID>.md` 8 维交接记忆。

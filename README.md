@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <b>Native macOS, Windows &amp; Linux workbench for parallel AI software engineering &amp; local-host collaboration</b> — Go + Wails + SolidJS (~30 MB RAM, ~0.2s cold start), built-in Go Agent engine, multi-CLI quota handoff, scoped remote collaboration, OS sandboxing &amp; E2EE mobile control.
+  <b>A local-first AI coding workbench for macOS, Windows and Linux</b><br />
+  Run agents in parallel, review their diffs and decide which commands may run.
 </p>
 
 <p align="center">
@@ -19,15 +20,19 @@
   <kbd><a href="README.zh-CN.md">中文(简体)</a></kbd>
 </p>
 
+**This repository builds Hoxi Code: the desktop app and CLI under [Apache-2.0](LICENSE).** Use your own API keys (BYOK), local models or installed CLIs. You can build, modify and audit the coding and approval workflows without a Hoxi account or a private repository.
+
+[Build from source](#build-from-source) for Code alone. [Official installers](#quick-install) can include commercial extensions such as team QA. The current mobile app is distributed separately. [Compare editions](#open-core--license).
+
 <p align="center">
-  <img src="docs/assets/screenshot-en.webp" alt="Hoxi Desktop Workbench — multi-project sidebar, pending approvals, QA collaboration worktree sessions, model picker, and safety gate controls." width="100%" />
+  <img src="docs/assets/screenshot-en.webp" alt="Hoxi desktop with project sessions, model selection and approvals. QA sessions shown require an extension." width="100%" />
 </p>
 
 ---
 
 ## Quick Install
 
-> **Local-first · Zero mandatory login · Offline-ready**: Bring your own API keys (Anthropic, OpenAI, Gemini, DeepSeek, Ollama/vLLM, or any OpenAI-compatible relay) or local CLIs — no `hoxi.ai` account required. Set `HOXI_OFFLINE=1` (or **Settings → Network & Privacy**) to disable all background sync and update checks.
+> Set `HOXI_OFFLINE=1` to stop [background requests to hoxi.ai](docs/telemetry.md). This does not block requests to the provider or CLI you choose.
 
 - **macOS (Apple Silicon `arm64`, `>= 13.0`)**: Download `Hoxi-<version>-darwin-arm64.dmg` from [GitHub Releases](https://github.com/hoxiai/hoxi/releases), or install via CLI:
   ```bash
@@ -49,24 +54,18 @@
 
 1. **Out of Claude Code / Codex Quota? Seamless Multi-CLI Handoff + Built-In Go Engine**
    Run directly on Hoxi's zero-sidecar **Go Native Agent Engine** with your own API keys, OpenAI-compatible relays, or local Ollama/vLLM — or unify **Claude Code**, **OpenAI Codex CLI**, **OpenCode**, **Antigravity (`agy`)**, **Gemini CLI**, **Qoder**, and **CodeBuddy** in one native 3-pane workspace. Hit a rate limit or quota cap? Import your local CLI session in one click and switch runtimes mid-session without losing context or **8-dimension persistent memory**, with `hoxi-auto` circuit-breaking slow or degraded endpoints automatically. *(Qoder and CodeBuddy run read-only Plan mode only.)*
-2. **Project-scoped QA collaboration (optional extension)**
-   Share a `/qa/<token>` link so testers can report issues, follow sanitized progress and verify fixes without setting up a development environment. You control which directories the agent can modify and approve execution on the desktop. The link does not grant desktop access.
-3. **Git Worktree Isolation & Multi-Model Arena**
-   Give every agent session its own `.hoxi/worktrees/<session-id>` branch so parallel tasks never clobber uncommitted code. Dispatch one prompt to **2–4 models concurrently**, compare diffs side-by-side, merge the winner in one click, or `/revert` and `/fork` any turn (code + conversation together).
-4. **Unified Safety Gate, OS Sandboxing & E2EE Mobile Control**
-   Destructive shell commands and sensitive file reads are intercepted across engines with inline approvals and mid-turn **Steer** corrections. **Unattended Mode** pairs isolated Git worktrees with OS-level confinement (**macOS Seatbelt** & **Linux `bwrap` bubblewrap**; Windows OS sandbox not yet available) to block credential reads, host daemon sockets, and unsafe mutations. Supervise desktop sessions and [**GoPanel**](https://github.com/hoxiai/gopanel) servers from your phone over LAN, Cloudflare Relay, or GoPanel Reverse Tunnel with **1-RTT X25519 E2EE**.
+2. **Compare changes in isolated Git worktrees**
+   Give each parallel session its own worktree. Send one task to **2–4 models**, compare diffs side by side and merge the result you prefer. Use `/revert` or `/fork` to revisit a turn.
+3. **Review what runs on your machine**
+   Inspect commands and sensitive file requests in the desktop approval queue. Steer or stop an active turn. Unattended mode requires an isolated Git worktree and an OS sandbox (macOS Seatbelt or Linux `bwrap`; no Windows OS sandbox yet). The [approval policy](docs/shellpolicy-spec.md) is part of the public code.
 
 <details>
-<summary><b>Two Common 3-Minute Workflows (Quota Relay &amp; Remote Collaboration)</b></summary>
+<summary><b>Continue a local CLI session with another model</b></summary>
 
 - **Keep shipping when Codex / Claude Code runs out of quota**:
   1. Open your repository in Hoxi and configure your own API key, OpenAI-compatible relay, or local Ollama/vLLM.
   2. Click **Import Session** to pull in your existing local Claude Code / Codex CLI thread.
   3. Switch the runtime to **Hoxi Native** (or another CLI) and keep going with full conversation history and 8-dimension memory intact.
-- **Let a collaborator report and retest issues (requires the QA extension)**:
-  1. Scaffold your repo architecture and open **QA Links** in the project's task panel.
-  2. Lock down core directories via **Read-only protected paths** (e.g. `internal/auth, migrations`) or a **Writable allowlist** (e.g. `web/src/pages, docs`), then share the LAN or tunnel link.
-  3. Your collaborator submits issues with screenshots and follows sanitized progress in real time; you approve execution, inspect diffs, mark **Ready for retest**, and they either **Reopen** or click **Retest passed**.
 
 </details>
 
@@ -94,9 +93,14 @@
 
 ## Build from Source
 
-**Prerequisites**: Go `>= 1.25`, Node.js `>= 20` (or Bun `>= 1.2`), [Wails CLI v2](https://wails.io) (`v2.13.0`). On Linux, install `bubblewrap` (`bwrap`) to enable OS command sandboxing and unattended mode.
+From a clean checkout, use Go 1.25+, Node.js 22 with npm and the [Wails platform prerequisites](https://wails.io/docs/gettingstarted/installation/). Install Wails CLI v2.13.0 for `wails dev`. Linux sandboxing requires `bubblewrap`. Go fetches the public [Agent SDK](https://github.com/hoxiai/hoxi-agent) at the version pinned in [go.mod](go.mod); no sibling checkout is needed.
 
 ```bash
+# Build the web assets before compiling the desktop entry point that embeds them.
+npm --prefix web ci
+npm --prefix web run build
+go build -o hoxi ./cmd/hoxi
+
 # Desktop dev mode (hot reload)
 wails dev
 
@@ -107,9 +111,10 @@ go run ./cmd/hoxi --no-desktop
 ./build-desktop.sh              # macOS (.app & .dmg)
 .\scripts\build-windows.ps1     # Windows (NSIS installer & .zip)
 
-# Verification gates
+# Verify the standalone build (Python 3); see CONTRIBUTING.md for the full checks.
+python3 scripts/check-oss-hygiene.py --standalone
 go run ./tools/contractcheck && go test -race ./internal/...
-npm --prefix web run lint && npm --prefix web test && npm --prefix web run build
+npm --prefix web run lint && npm --prefix web test
 
 # Run the orchestration UI regressions in headless Chrome (set CHROME_BIN for a custom installation).
 npm --prefix web run test:convoy
@@ -131,12 +136,16 @@ npm --prefix web run test:convoy
 
 ## Open-Core & License
 
-This repository is the **Apache-2.0 upstream for the Code desktop and CLI workbench**. It includes native agent integration, multi-CLI handoff, Git worktrees, OS sandboxing, BYOK and the desktop security boundary. Local browser and computer control keep their approval and isolation rules in the open core.
+| Distribution | What you get |
+| --- | --- |
+| **Code — this repository** | Desktop and CLI, native agent, BYOK, CLI handoff, parallel worktrees and diff review. Approval enforcement, sandbox rules, local browser and computer control, desktop pairing and the encrypted remote protocol remain public. |
+| **Optional commercial extensions** | Official installers may add the Work surface, desktop sign-in, membership, hosted models and catalogs, cloud tools, team QA, managed automation and content production. These implementations are not part of the source build. |
+| **Mobile client** | Separate installation and pairing. The desktop enforces access restrictions and approvals. |
 
-Standalone builds use your configured providers and local CLIs without loading a Hoxi account. Desktop sign-in, the hosted model channel and directory, cloud tools, check-in, points and QA collaboration require optional extensions. Without the QA extension, Hoxi does not serve existing QA links or read or modify the local QA ledger. Builds with the extension reuse that ledger and honor links that are still valid.
+Without the QA extension, Hoxi does not serve QA links or access the local QA ledger. With it, a project link lets testers report and retest issues, not control the desktop. See [contribution boundaries](CONTRIBUTING.md#scope-of-new-work).
 
 **Hoxi Remote is archived.** The last [public mobile source at v0.7.16](https://github.com/hoxiai/hoxi/tree/v0.7.16/mobile) remains available under Apache-2.0. New desktop tags no longer publish Remote APKs. The current app is a separate installation: pair it again, then revoke the old pairing on the desktop.
 
-Building from source produces the complete, zero-proprietary-dependency open-source build. Official signed installers on [GitHub Releases](https://github.com/hoxiai/hoxi/releases) and [hoxi.ai](https://hoxi.ai) additionally bundle optional commercial extensions (such as the `Work` surface and multi-role PM / QA remote collaboration workspace switcher) with notarization.
+The [Apache-2.0 license](LICENSE) permits commercial use, modification and redistribution of this repository under its terms. It does not license separately distributed extensions or services. See [NOTICE](NOTICE).
 
 Apache-2.0 © [Hoxi (hoxi.ai)](https://hoxi.ai) · [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
