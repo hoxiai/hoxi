@@ -96,13 +96,29 @@ export interface LocalCLIQuotaWindow {
   resetsAt?: number;
 }
 
+export type LocalCLIQuotaTool = "codex-cli" | "gemini-antigravity";
+
+export interface LocalCLIQuotaGroup {
+  family: "gemini" | "3p";
+  primary?: LocalCLIQuotaWindow;
+  secondary?: LocalCLIQuotaWindow;
+}
+
 export interface LocalCLIQuotaSnapshot {
   planType?: string;
   primary?: LocalCLIQuotaWindow;
   secondary?: LocalCLIQuotaWindow;
+  groups?: LocalCLIQuotaGroup[];
+  source?: "cli" | "history";
   weeklyTokens?: number;
   weeklyTurns?: number;
   updatedAt?: number;
+}
+
+export interface LocalCLIQuotaResponse {
+  quota?: LocalCLIQuotaSnapshot;
+  codexDirect?: boolean;
+  geminiUsesAgy?: boolean;
 }
 
 export interface LocalCLIStatusItem {

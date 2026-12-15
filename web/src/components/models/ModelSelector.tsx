@@ -24,6 +24,9 @@ import {
   isNonChatUtilityModelID,
   isOrchestratorConfigured,
   isOrchestratorModel,
+  isSessionBusy,
+  localQuotaTool,
+  localQuotaTools,
   OFFICIAL_PROVIDER_ID,
   ORCHESTRATOR_PROVIDER_ID,
   openProviderModal,
@@ -34,6 +37,7 @@ import {
   resolveFavoriteModelEntries,
   selectModel,
   shouldAutoExpandConnectedModels,
+  watchLocalCLIQuota,
   workspace,
   type ConcreteReasoningEffort,
   type ReasoningEffort,
@@ -55,6 +59,7 @@ import {
   type FlattenedModel,
 } from "./model-selector-utils";
 import { ModelDetailsPopover } from "./ModelDetailsPopover";
+import { LocalQuotaRefresh, LocalQuotaSummary } from "./LocalCliQuotaBadges";
 import { ModelEmptyState } from "./ModelEmptyState";
 import { OrchestratorSelectorRow } from "./OrchestratorSelectorRow";
 import { SelectedModelHoverCard } from "./SelectedModelHoverCard";
@@ -130,6 +135,13 @@ export default function ModelSelector(props: { openRequest?: number }) {
   onCleanup(cancelHoverClose);
 
   const connectedSet = createMemo(() => new Set(workspace.connectedProviders));
+  const quotaTools = createMemo(() => localQuotaTools(workspace.connectedProviders));
+  const selectedQuotaTool = () => localQuotaTool(workspace.selectedModel?.providerID || "");
+  watchLocalCLIQuota(() => {
+    if (open()) return quotaTools();
+    const id = selectedQuotaTool();
+    return id ? [id] : [];
+  }, () => open() || triggerHovered() || isSessionBusy(workspace.activeSessionID));
 
   const autoSystemModels = createMemo<FlattenedModel[]>(() =>
     extractFlattenedModels(
@@ -499,6 +511,9 @@ export default function ModelSelector(props: { openRequest?: number }) {
         <span class="min-w-0 truncate">
           {activeModelInfo()?.modelName || t("models.selectModel")}
         </span>
+        <Show when={activeModelInfo()}>
+          {(m) => <LocalQuotaSummary providerID={m().providerID} modelID={m().modelID} trigger />}
+        </Show>
         <Show when={activeModelInfo()?.free}>
           <span class="shrink-0 rounded bg-[var(--ok-surface)] px-1.5 py-[1px] text-[11px] font-semibold text-[var(--ok-text)]">
             {t("models.freeModel")}
@@ -595,8 +610,9 @@ export default function ModelSelector(props: { openRequest?: number }) {
                     setDetails(null);
                     setActiveIndex(0);
                   }}
-                  class="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none selectable-text"
+                  class="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none selectable-text"
                 />
+                <LocalQuotaRefresh tools={quotaTools()} />
               </div>
 
               <div class="flex-1 overflow-y-auto p-1.5 space-y-0.5">

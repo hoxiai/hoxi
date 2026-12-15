@@ -7,14 +7,16 @@ import {
   disconnectLocalCLIModel,
   ensureLocalCLIStatusLoaded,
   errorMessageOf,
+  isQuotaTool,
   isRunnerAuthMode,
   localCLIStatusItems,
   openHandoffModal,
   syncLocalCLIModel,
+  watchLocalCLIQuota,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
-import { LocalCliQuotaBadges } from "./LocalCliQuotaBadges";
+import { LocalCliQuotaBadges, LocalQuotaRefresh } from "./LocalCliQuotaBadges";
 import ProviderDisconnectButton from "./provider-disconnect-button";
 
 export default function LocalCliBridgeBanner() {
@@ -24,6 +26,8 @@ export default function LocalCliBridgeBanner() {
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
 
   const tools = createMemo(() => localCLIStatusItems().filter((item) => item.installed));
+  const quotaTools = createMemo(() => tools().map((item) => item.id).filter(isQuotaTool));
+  watchLocalCLIQuota(quotaTools, () => true);
 
   onMount(() => {
     void ensureLocalCLIStatusLoaded(true).finally(() => setLoading(false));
@@ -104,6 +108,7 @@ export default function LocalCliBridgeBanner() {
                   {t("leftNav.handoffCliBannerTitle")}
                 </span>
                 <HelpTip text={t("leftNav.handoffCliBannerDesc")} />
+                <LocalQuotaRefresh tools={quotaTools()} />
               </div>
             </div>
 
@@ -120,12 +125,12 @@ export default function LocalCliBridgeBanner() {
             </button>
           </div>
 
-          <div class="grid grid-cols-3 gap-2.5">
+          <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] items-start gap-2.5">
             <For each={tools()}>
               {(tool) => {
                 const isRunner = () => isRunnerAuthMode(tool.authMode);
                 return (
-                  <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2">
                     <div class="min-w-0 space-y-1">
                       <div class="text-[12px] font-semibold text-[var(--text-primary)] truncate">
                         {tool.name}
@@ -133,7 +138,6 @@ export default function LocalCliBridgeBanner() {
                       <div class="text-[11px] font-mono text-[var(--text-muted)]">
                         {t("leftNav.handoffCliSessionsBadge", { count: tool.sessionCount })}
                       </div>
-                      <LocalCliQuotaBadges quota={tool.quota} providerID={tool.providerID} />
                     </div>
 
                     <Show
@@ -211,6 +215,9 @@ export default function LocalCliBridgeBanner() {
                           : t("leftNav.handoffCliImportBtn")}
                       </button>
                     </Show>
+                    <div class="w-full empty:hidden">
+                      <LocalCliQuotaBadges quota={tool.quota} providerID={tool.providerID} toolID={tool.id} />
+                    </div>
                   </div>
                 );
               }}

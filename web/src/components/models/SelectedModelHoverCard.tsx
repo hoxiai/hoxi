@@ -229,7 +229,6 @@ export function SelectedModelHoverCard(props: {
           quota={cliTool()?.quota}
           providerID={props.model.providerID}
           modelID={props.model.modelID}
-          detailed
         />
 
         <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">

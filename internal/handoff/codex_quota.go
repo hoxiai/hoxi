@@ -87,18 +87,15 @@ func parseCodexRateLimitWindow(raw map[string]interface{}, eventTsMs, nowMs int6
 	if !hasUsed {
 		used, hasUsed = parseCodexFloat(raw["usedPercent"])
 	}
-	if !hasUsed {
+	if !hasUsed || used < 0 || used > 100 {
 		return nil
-	}
-	if used < 0 {
-		used = 0
-	}
-	if used > 100 {
-		used = 100
 	}
 	windowMin := int(asInt64(raw["window_minutes"]))
 	if windowMin <= 0 {
 		windowMin = int(asInt64(raw["windowMinutes"]))
+	}
+	if windowMin <= 0 {
+		windowMin = int(asInt64(raw["windowDurationMins"]))
 	}
 	if windowMin <= 0 {
 		windowMin = defaultWindowMin
@@ -117,10 +114,10 @@ func parseCodexRateLimitWindow(raw map[string]interface{}, eventTsMs, nowMs int6
 		}
 	}
 
-	// If the upstream reset timestamp is already in the past, the quota window has rolled over.
-	if resetsAt > 0 && nowMs > 0 && resetsAt <= nowMs {
-		used = 0
-		resetsAt = 0
+	// An expired observation says nothing about use in the new window.
+	if resetsAt < 0 || (resetsAt > 0 && resetsAt <= nowMs) ||
+		(resetsAt == 0 && windowMin > 0 && eventTsMs > 0 && nowMs-eventTsMs >= int64(windowMin)*60_000) {
+		return nil
 	}
 	usedRounded := roundOneDecimal(used)
 	remRounded := roundOneDecimal(math.Max(0, 100-usedRounded))
@@ -334,7 +331,7 @@ func collectCodexQuotaSnapshot(cDir string, now time.Time) *LocalCLIQuotaSnapsho
 		if sMap, ok := bestRL["secondary"].(map[string]interface{}); ok {
 			secondary = parseCodexRateLimitWindow(sMap, bestRLTs, nowMs, codexSecondaryDefaultWindowMin)
 		}
-		if bestRLTs > latestUpdatedMs {
+		if primary != nil || secondary != nil {
 			latestUpdatedMs = bestRLTs
 		}
 	}
@@ -343,6 +340,7 @@ func collectCodexQuotaSnapshot(cDir string, now time.Time) *LocalCLIQuotaSnapsho
 		return nil
 	}
 	return &LocalCLIQuotaSnapshot{
+		Source:       "history",
 		PlanType:     planType,
 		Primary:      primary,
 		Secondary:    secondary,

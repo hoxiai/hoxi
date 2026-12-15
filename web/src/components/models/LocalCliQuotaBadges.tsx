@@ -1,13 +1,23 @@
 // web/src/components/models/LocalCliQuotaBadges.tsx
-import { createMemo, Show } from "solid-js";
-import type { LocalCLIQuotaSnapshot, LocalCLIQuotaWindow } from "../../services/api";
+import { createMemo, For, Show } from "solid-js";
+import { RefreshCw } from "lucide-solid";
+import type { LocalCLIQuotaSnapshot, LocalCLIQuotaTool, LocalCLIQuotaWindow } from "../../services/api";
 import {
   formatCompactTokenCount,
   formatQuotaResetTime,
   getCandidateBreaker,
+  isLocalQuotaLoading,
+  isQuotaTool,
+  loadLocalCLIQuota,
+  localQuotaForProvider,
+  localQuotaTool,
+  localQuotaWindows,
   providerBreakers,
+  quotaGroupsForModel,
+  quotaNow,
 } from "../../store/workspace";
 import { t } from "../../i18n";
+import { formatSimpleDateTime } from "../../i18n/format";
 
 function quotaToneClass(remPercent: number | undefined): string {
   const rem = Number(remPercent ?? 100);
@@ -20,16 +30,80 @@ function quotaToneClass(remPercent: number | undefined): string {
   return "border-[var(--ok-border)] bg-[var(--ok-surface)] text-[var(--ok-text)]";
 }
 
-function windowResetTooltip(w: LocalCLIQuotaWindow | undefined): string | undefined {
-  const label = formatQuotaResetTime(w?.resetsAt);
-  return label ? t("models.cliQuotaWindowResetsAt", { time: label }) : undefined;
+function windowLabel(w: LocalCLIQuotaWindow) {
+  const m = w.windowMinutes || 0;
+  if (!m) return "";
+  if (m === 10080) return t("models.cliQuotaWeek");
+  return m % 60 === 0 ? `${m / 60}h` : `${m}m`;
+}
+
+function windowText(w: LocalCLIQuotaWindow) {
+  if (!w.windowMinutes) return t("models.cliQuotaRemaining", { percent: w.remainingPercent! });
+  return t("models.cliQuotaWindow", { window: windowLabel(w), percent: w.remainingPercent! });
+}
+
+function resetText(w: LocalCLIQuotaWindow) {
+  const time = formatQuotaResetTime(w.resetsAt, quotaNow());
+  return time ? t("models.cliQuotaWindowResetsAt", { time }) : "";
+}
+
+export function LocalQuotaRefresh(props: { tools: LocalCLIQuotaTool[] }) {
+  const loading = () => props.tools.some(isLocalQuotaLoading);
+  return (
+    <Show when={props.tools.length}>
+      <button
+        type="button"
+        title={t("models.cliQuotaRefreshHint")}
+        aria-busy={loading()}
+        disabled={loading()}
+        onClick={() => props.tools.forEach((id) => void loadLocalCLIQuota(id, true))}
+        class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-70 cursor-pointer"
+      >
+        <RefreshCw size={11} class={loading() ? "animate-spin" : ""} />
+        {t("models.cliQuotaRefresh")}
+      </button>
+    </Show>
+  );
+}
+
+// The trigger shows the tightest window, the list shows both. Only live
+// percentages belong here; history and local usage stay in the detail view.
+export function LocalQuotaSummary(props: { providerID: string; modelID: string; trigger?: boolean }) {
+  const tool = () => localQuotaTool(props.providerID);
+  const windows = createMemo(() => {
+    const q = localQuotaForProvider(props.providerID);
+    return quotaGroupsForModel(q, props.modelID).flatMap((g) => localQuotaWindows(g, quotaNow()));
+  });
+  const tightest = () => [...windows()].sort((a, b) => a.remainingPercent! - b.remainingPercent!).slice(0, 1);
+  const tooltip = () => windows().map((w) => [windowText(w), resetText(w)].filter(Boolean).join(" · ")).join("\n");
+  return (
+    <Show when={windows().length} fallback={
+      <Show when={!props.trigger && tool()}>
+        {(id) => (
+          <span class="shrink-0 text-[10px] text-[var(--text-muted)]" title={t("models.cliQuotaRefreshHint")}>
+            {t(isLocalQuotaLoading(id()) ? "models.cliQuotaLoading" : "models.cliQuotaUnknown")}
+          </span>
+        )}
+      </Show>
+    }>
+      <span class="inline-flex max-w-full shrink-0 flex-wrap items-center gap-1 text-[10px] tabular-nums" title={tooltip()} aria-label={tooltip()}>
+        <For each={props.trigger ? tightest() : windows()}>
+          {(w) => (
+            <span class={`whitespace-nowrap rounded border px-1 py-px ${quotaToneClass(w.remainingPercent)}`}>
+              {windowText(w)}
+            </span>
+          )}
+        </For>
+      </span>
+    </Show>
+  );
 }
 
 export function LocalCliQuotaBadges(props: {
   quota?: LocalCLIQuotaSnapshot;
   providerID?: string;
+  toolID?: string;
   modelID?: string;
-  detailed?: boolean;
 }) {
   const activeCooldownReset = createMemo(() => {
     const pid = (props.providerID || "").trim();
@@ -40,7 +114,7 @@ export function LocalCliQuotaBadges(props: {
       if (
         snap?.open &&
         snap.openUntil &&
-        snap.openUntil > Date.now() &&
+        snap.openUntil > quotaNow() &&
         (snap.lastClass === "quota" || snap.lastClass === "rate_limit")
       ) {
         return formatQuotaResetTime(snap.openUntil);
@@ -48,7 +122,7 @@ export function LocalCliQuotaBadges(props: {
       return "";
     }
     const all = providerBreakers();
-    const now = Date.now();
+    const now = quotaNow();
     let earliest = 0;
     for (const snap of Object.values(all)) {
       if (
@@ -66,61 +140,63 @@ export function LocalCliQuotaBadges(props: {
     return earliest > 0 ? formatQuotaResetTime(earliest) : "";
   });
 
-  const hasPrimary = () => typeof props.quota?.primary?.remainingPercent === "number";
-  const hasSecondary = () => typeof props.quota?.secondary?.remainingPercent === "number";
+  const tool = () => props.toolID
+    ? (isQuotaTool(props.toolID) ? props.toolID : undefined)
+    : localQuotaTool(props.providerID || "");
+  const loading = () => !!tool() && isLocalQuotaLoading(tool()!);
+  const live = () => localQuotaForProvider(props.providerID || "", props.toolID);
+  const quota = () => live() ?? (tool() && !loading() && props.quota?.source === "history" ? props.quota : undefined);
+  const groups = createMemo(() => quotaGroupsForModel(quota(), props.modelID)
+    .map((g) => ({ family: "family" in g ? g.family : undefined, windows: localQuotaWindows(g, quotaNow()) }))
+    .filter((g) => g.windows.length));
+  const plan = () => live()?.planType ?? (!live() ? props.quota?.planType : undefined);
   const hasWeeklyUsage = () =>
     (props.quota?.weeklyTokens ?? 0) > 0 || (props.quota?.weeklyTurns ?? 0) > 0;
   const hasAny = () =>
-    Boolean(props.quota?.planType) ||
-    hasPrimary() ||
-    hasSecondary() ||
+    Boolean(plan() || tool()) ||
     hasWeeklyUsage() ||
     Boolean(activeCooldownReset());
 
   return (
     <Show when={hasAny()}>
-      <div class="flex flex-wrap items-center gap-1 text-[11px] leading-tight">
-        <Show when={props.quota?.planType}>
+      <div class="flex flex-wrap items-center gap-1.5 text-[11px] leading-snug">
+        <Show when={plan()}>
           <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-[1px] font-mono text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
-            {props.quota!.planType}
+            {plan()}
           </span>
         </Show>
 
-        <Show when={hasPrimary()}>
-          <span
-            title={windowResetTooltip(props.quota?.primary)}
-            class={`inline-flex items-center gap-1 rounded border px-1.5 py-[1px] font-mono text-[10px] font-medium ${quotaToneClass(
-              props.quota?.primary?.remainingPercent
-            )}`}
-          >
-            {t("models.cliQuotaWindow5h", {
-              percent: Math.round(props.quota!.primary!.remainingPercent!),
-            })}
-            <Show when={props.detailed && formatQuotaResetTime(props.quota?.primary?.resetsAt)}>
-              <span class="opacity-80">
-                · {t("models.cliQuotaWindowResetsAt", { time: formatQuotaResetTime(props.quota?.primary?.resetsAt) })}
-              </span>
-            </Show>
+        <Show when={tool()}>
+          <span class="text-[10px] text-[var(--text-muted)]" aria-live="polite">
+            {groups().length
+              ? t(live() ? "models.cliQuotaUpdated" : "models.cliQuotaHistory", { time: formatSimpleDateTime(quota()?.updatedAt) })
+              : t(loading() ? "models.cliQuotaLoading" : "models.cliQuotaUnavailable")}
           </span>
         </Show>
-
-        <Show when={hasSecondary()}>
-          <span
-            title={windowResetTooltip(props.quota?.secondary)}
-            class={`inline-flex items-center gap-1 rounded border px-1.5 py-[1px] font-mono text-[10px] font-medium ${quotaToneClass(
-              props.quota?.secondary?.remainingPercent
-            )}`}
-          >
-            {t("models.cliQuotaWindowWeekly", {
-              percent: Math.round(props.quota!.secondary!.remainingPercent!),
-            })}
-            <Show when={props.detailed && formatQuotaResetTime(props.quota?.secondary?.resetsAt)}>
-              <span class="opacity-80">
-                · {t("models.cliQuotaWindowResetsAt", { time: formatQuotaResetTime(props.quota?.secondary?.resetsAt) })}
-              </span>
-            </Show>
-          </span>
-        </Show>
+        <For each={groups()}>
+          {(group) => (
+            <div class="w-full space-y-1.5">
+              <Show when={group.family}>
+                <div class="font-semibold text-[var(--text-secondary)]">
+                  {t(group.family === "gemini" ? "models.cliQuotaGemini" : "models.cliQuotaThirdParty")}
+                </div>
+              </Show>
+              <For each={group.windows}>
+                {(w) => (
+                  <div class="space-y-1 tabular-nums">
+                    <div class="flex flex-wrap items-center justify-between gap-x-1">
+                      <span class={`rounded border px-1 ${quotaToneClass(w.remainingPercent)}`}>{windowText(w)}</span>
+                      <span class="text-[10px] text-[var(--text-muted)]">{resetText(w)}</span>
+                    </div>
+                    <div class="h-1 overflow-hidden rounded-full bg-[var(--bg-hover)]" aria-hidden="true">
+                      <div class={`h-full rounded-full ${quotaToneClass(w.remainingPercent)}`} style={{ width: `${w.remainingPercent}%`, "background-color": "currentColor" }} />
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          )}
+        </For>
 
         <Show when={activeCooldownReset()}>
           <span class="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-[1px] font-mono text-[10px] font-medium text-[var(--danger-text)]">
@@ -128,7 +204,7 @@ export function LocalCliQuotaBadges(props: {
           </span>
         </Show>
 
-        <Show when={hasWeeklyUsage() && (props.detailed || (!hasPrimary() && !hasSecondary()))}>
+        <Show when={hasWeeklyUsage()}>
           <span class="font-mono text-[10px] text-[var(--text-muted)]">
             {(props.quota?.weeklyTokens ?? 0) > 0
               ? t("models.cliQuotaWeeklyUsage", {

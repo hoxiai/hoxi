@@ -27,6 +27,7 @@ export function localCLIStatusItems(): LocalCLIStatusItem[] {
 }
 
 export function setLocalCLIStatusItems(items: LocalCLIStatusItem[]): void {
+  inFlightLocalCLIStatus = null;
   setLocalCLIStatusSignal(Array.isArray(items) ? items : []);
   lastLocalCLIStatusAt = Date.now();
 }
@@ -42,6 +43,7 @@ export function ensureLocalCLIStatusLoaded(force = false): Promise<LocalCLIStatu
   const p = hoxiAPI
     .getLocalCLIStatus()
     .then((res) => {
+      if (inFlightLocalCLIStatus !== p) return localCLIStatusSignal();
       const list = Array.isArray(res?.tools) ? res.tools : [];
       setLocalCLIStatusItems(list);
       return list;
@@ -66,13 +68,10 @@ export function getLocalCLIStatusForProvider(providerID: string): LocalCLIStatus
     if (itemPid === pid || item.id === pid) {
       return item;
     }
-    if ((pid === "openai" || pid === "codex") && item.id === "codex-cli") {
+    if (pid === "codex" && item.id === "codex-cli") {
       return item;
     }
-    if (
-      (pid === "antigravity" || pid === "gemini-cli" || pid === "google") &&
-      item.id === "gemini-antigravity"
-    ) {
+    if (pid === "antigravity" && item.id === "gemini-antigravity") {
       return item;
     }
   }

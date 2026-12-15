@@ -190,6 +190,7 @@ func TestUpstreamPassthroughTokenDefenseInDepth(t *testing.T) {
 		"/api/hoxi/collab/links", "/api/hoxi/collab/items/approve-build",
 		"/api/hoxi/work/joined-collabs", "/api/hoxi/work/joined-collabs/jcol_1/proxy/stream",
 		"/session", "/auth/openai", "/api/hoxi/provider/credentials/openai",
+		"/api/hoxi/local-cli/quota?toolID=codex-cli",
 		"/api/session", "/global/config", "/api/hoxi/provider/config", "/api/hoxi/provider/catalog",
 	} {
 		w := httptest.NewRecorder()

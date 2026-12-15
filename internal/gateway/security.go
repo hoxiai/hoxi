@@ -196,6 +196,7 @@ func isTokenProtectedHoxiHostPath(requestPath string) bool {
 		"/api/hoxi/provider/dispose",
 		"/api/hoxi/provider/credentials",
 		"/api/hoxi/provider/disconnect",
+		"/api/hoxi/local-cli/quota",
 		"/api/hoxi/local-cli/disconnect",
 		"/api/hoxi/work/joined-collabs":
 		return true

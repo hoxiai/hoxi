@@ -236,7 +236,6 @@ export function ModelDetailsPopover(props: {
               quota={cliTool()?.quota}
               providerID={props.model.providerID}
               modelID={props.model.modelID}
-              detailed
             />
           </div>
         </section>

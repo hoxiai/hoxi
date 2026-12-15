@@ -83,6 +83,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/api/hoxi/provider/catalog"}, {get, "/api/hoxi/provider/auth-methods"}, {post, "/api/hoxi/provider/oauth/openrouter/authorize"},
 		{http.MethodPut, "/api/hoxi/provider/credentials/openai"}, {http.MethodDelete, "/api/hoxi/provider/credentials/openai"},
 		{post, "/api/hoxi/provider/disconnect"}, {post, "/api/hoxi/local-cli/disconnect"},
+		{get, "/api/hoxi/local-cli/quota"},
 		{get, "/api/hoxi/provider/config"}, {http.MethodPatch, "/api/hoxi/provider/config"}, {post, "/api/hoxi/provider/dispose"},
 		{get, "/api/hoxi/pty"}, {post, "/api/hoxi/pty"}, {get, "/api/hoxi/pty/1/connect"},
 		{get, "/api/hoxi/agents"}, {get, "/api/hoxi/commands"}, {get, "/api/hoxi/lsp"},

@@ -9,6 +9,8 @@ import type {
   HandoffImportResponse,
   HandoffSessionsResponse,
   LocalCLIImportResponse,
+  LocalCLIQuotaResponse,
+  LocalCLIQuotaTool,
   LocalCLIStatusResponse,
   ProjectInfo,
   RequestInspectKind,
@@ -380,6 +382,9 @@ export const worktreeAndWorkspaceAPI = {
   },
   getLocalCLIStatus(): Promise<LocalCLIStatusResponse> {
     return requestJSON("/api/hoxi/local-cli/status");
+  },
+  getLocalCLIQuota(toolID: LocalCLIQuotaTool): Promise<LocalCLIQuotaResponse> {
+    return requestJSON(`/api/hoxi/local-cli/quota?toolID=${encodeURIComponent(toolID)}`);
   },
   importLocalCLI(toolID: string, options?: { overwrite?: boolean }): Promise<LocalCLIImportResponse> {
     return requestJSON("/api/hoxi/local-cli/import", {

@@ -38,6 +38,7 @@ import "../src/__tests__/daily-pulse-cost.test";
 import "../src/__tests__/daily-pulse-rollover.test";
 import "../src/__tests__/usage-history.test";
 import "../src/__tests__/format-units.test";
+import "../src/__tests__/local-cli-quota.test";
 import "../src/__tests__/session-title.test";
 import "../src/__tests__/timeline-scroll.test";
 import "../src/__tests__/session-scroll.test";

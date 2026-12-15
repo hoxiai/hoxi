@@ -37,6 +37,7 @@ import {
 } from "../../store/workspace";
 import { ProviderIcon } from "../icons";
 import { t } from "../../i18n";
+import { LocalQuotaSummary } from "./LocalCliQuotaBadges";
 import { ModelProbeBadge, ModelProbeButton } from "./ModelProbeControl";
 
 export {
@@ -513,11 +514,12 @@ export function ModelSelectorItemRow(props: {
             modelID={props.item.modelID}
           />
         </span>
-        <Show when={subtitleParts().length > 0}>
-          <span class="block truncate text-[11px] text-[var(--text-muted)]">
-            {subtitleParts().join(" · ")}
-          </span>
-        </Show>
+        <span class="flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+          <LocalQuotaSummary providerID={props.item.providerID} modelID={props.item.modelID} />
+          <Show when={subtitleParts().length > 0}>
+            <span class="truncate" title={subtitleParts().join(" · ")}>{subtitleParts().join(" · ")}</span>
+          </Show>
+        </span>
       </button>
 
       <div class="flex items-center gap-1 shrink-0">

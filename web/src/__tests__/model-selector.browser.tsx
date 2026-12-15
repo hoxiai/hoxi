@@ -1,4 +1,5 @@
 import { render } from "solid-js/web";
+import LocalCliBridgeBanner from "../components/models/LocalCliBridgeBanner";
 import ModelSelector from "../components/models/ModelSelector";
 import { t } from "../i18n";
 import { hoxiAPI, runnerAPI } from "../services/api";
@@ -25,14 +26,41 @@ export async function runBrowserTest(): Promise<string[]> {
   });
   hoxiAPI.getGlobalConfig = async () => ({});
   hoxiAPI.getProviderAuthMethods = async () => ({});
+  hoxiAPI.getLocalCLIStatus = async () => ({ tools: [
+    { id: "codex-cli", name: "Codex", installed: true, connected: true, authenticated: true,
+      providerID: "codex", sessionCount: 1, authMode: "codex-runner",
+      quota: { source: "history", updatedAt: Date.now(), primary: { windowMinutes: 300, remainingPercent: 99 } } },
+    { id: "gemini-antigravity", name: "Antigravity", installed: true, connected: true, authenticated: true,
+      providerID: "antigravity", sessionCount: 0, authMode: "antigravity-runner" },
+  ] });
   hoxiAPI.getHoxiModelsConfig = async () => ({
-    hoxiProviders: { openai: { models: {
+    hoxiProviders: { openai: { options: { codexDirect: true }, models: {
       [model.modelID]: { reasoning: true, variants: {
         low: { reasoningEffort: "low" }, medium: { reasoningEffort: "medium" }, high: { reasoningEffort: "high" },
       } },
     } } }, openCodeProviders: [], configPath: "test",
   });
-  runnerAPI.listModels = async () => ({ installed: false, available: false, models: [], default: "" });
+  runnerAPI.listModels = async (runtime) => runtime === "antigravity"
+    ? { installed: true, available: true, models: [
+      { id: "gemini-4-carbon-high", name: "Gemini 4 Carbon" },
+      { id: "claude-opus-5-5-low", name: "Claude Opus" },
+    ] }
+    : { installed: false, available: false, models: [], default: "" };
+  let codexReads = 0;
+  hoxiAPI.getLocalCLIQuota = async (toolID) => {
+    const updatedAt = Date.now();
+    if (toolID === "codex-cli") {
+      codexReads++;
+      return { codexDirect: true, quota: { source: "cli", updatedAt,
+        primary: { windowMinutes: 300, remainingPercent: 78, resetsAt: updatedAt + 3_600_000 },
+        secondary: { windowMinutes: 10080, remainingPercent: codexReads === 1 ? 12 : 0 },
+      } };
+    }
+    return { quota: { source: "cli", updatedAt, groups: [
+      { family: "gemini", primary: { windowMinutes: 300, remainingPercent: 71 } },
+      { family: "3p", primary: { windowMinutes: 300, remainingPercent: 23 } },
+    ] } };
+  };
   setWorkspace({ activeSessionID: null, defaultAI: { model, agent: "build", effort: "high" } });
   await loadProviders(true);
   const host = document.createElement("div");
@@ -44,6 +72,51 @@ export async function runBrowserTest(): Promise<string[]> {
     host.querySelector("button")!.click();
     await frame();
     await frame();
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-model-row="${id}"]`);
+    assertTrue(host.textContent?.includes("12%") === true, "trigger must surface the tightest quota");
+    const codexRow = row("openai/gpt-6.1-sol");
+    assertTrue(!!codexRow?.textContent?.includes("78%") && codexRow.textContent.includes("12%"), "Codex windows missing");
+    assertTrue(!!row("antigravity/gemini-4-carbon-high")?.textContent?.includes("71%"), "Gemini quota missing");
+    assertTrue(!!row("antigravity/claude-opus-5-5-low")?.textContent?.includes("23%"), "third-party quota missing");
+    assertEqual(codexReads, 1, "trigger and rows must share a single reading");
+    const refresh = Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === t("models.cliQuotaRefresh"));
+    refresh!.click();
+    await frame();
+    assertEqual(codexReads, 2, "manual refresh bypasses cache");
+    assertTrue(host.textContent?.includes("0%") === true, "exhausted quota must remain visible");
+    assertEqual(workspace.selectedModel?.modelID, model.modelID, "quota refresh must not change models");
+    results.push("Codex and Antigravity quotas are visible, scoped and refreshable without re-import");
+    const settings = document.createElement("div");
+    document.body.append(settings);
+    const disposeBanner = render(() => <LocalCliBridgeBanner />, settings);
+    try {
+      await frame();
+      const text = settings.textContent || "";
+      assertTrue(text.includes("71%") && text.includes("23%") && text.includes("78%"), "missing CLI groups in settings");
+      assertTrue(text.includes(t("models.cliQuotaWindowResetsAt", { time: "1h" })), "missing quota reset countdown");
+      assertTrue(!text.includes("99%"), "history must not override a fresh quota");
+      assertEqual(codexReads, 2, "settings and selector should share the quota snapshot");
+      results.push("Local CLI settings show both Antigravity groups and actual reset times without a second request");
+    } finally {
+      disposeBanner();
+      settings.remove();
+    }
+    hoxiAPI.getLocalCLIQuota = async (id) => id === "codex-cli" ? {
+      codexDirect: true,
+      quota: { source: "cli", updatedAt: Date.now(), primary: { windowMinutes: 10080, remainingPercent: 9 } },
+    } : {};
+    refresh!.click();
+    await frame();
+    const weekly = t("models.cliQuotaWindow", { window: t("models.cliQuotaWeek"), percent: 9 });
+    assertTrue(!!host.textContent?.includes(weekly) && !!codexRow?.textContent?.includes(weekly), "wrong primary period");
+    assertTrue(!codexRow?.textContent?.includes("5h"), "weekly-only accounts must not have a fabricated five-hour limit");
+    results.push("Weekly-only Codex accounts show the actual primary window on both the trigger and row");
+    hoxiAPI.getLocalCLIQuota = async () => ({});
+    refresh!.click();
+    await frame();
+    assertTrue(!!codexRow?.textContent?.includes(t("models.cliQuotaUnknown")), "unavailable quota missing");
+    assertTrue(!host.textContent?.includes("%"), "failed refresh must not show exhaustion or a stale percentage");
+    results.push("Failed quota reads are clearly distinct from 0% remaining");
     const labels = (["effortAuto", "effortLow", "effortMedium", "effortHigh", "effortXHigh", "effortMax"] as const)
       .map((key) => t(`models.${key}`));
     const buttons = () => Array.from(document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"))

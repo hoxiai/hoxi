@@ -48,6 +48,7 @@ export * from "./request-log";
 export * from "./request-recovery";
 export * from "./auth-state";
 export * from "./handoff";
+export * from "./local-cli-quota";
 export * from "./updater-state";
 export * from "./leaderboard-state";
 export * from "./prompt-history";

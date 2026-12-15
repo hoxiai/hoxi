@@ -173,10 +173,19 @@ type LocalCLIQuotaWindow struct {
 	ResetsAt         int64    `json:"resetsAt,omitempty"`
 }
 
+// Antigravity accounts have independent Gemini and third-party limits.
+type LocalCLIQuotaGroup struct {
+	Family    string               `json:"family"`
+	Primary   *LocalCLIQuotaWindow `json:"primary,omitempty"`
+	Secondary *LocalCLIQuotaWindow `json:"secondary,omitempty"`
+}
+
 type LocalCLIQuotaSnapshot struct {
 	PlanType     string               `json:"planType,omitempty"`
 	Primary      *LocalCLIQuotaWindow `json:"primary,omitempty"`
 	Secondary    *LocalCLIQuotaWindow `json:"secondary,omitempty"`
+	Groups       []LocalCLIQuotaGroup `json:"groups,omitempty"`
+	Source       string               `json:"source,omitempty"`
 	WeeklyTokens int64                `json:"weeklyTokens,omitempty"`
 	WeeklyTurns  int                  `json:"weeklyTurns,omitempty"`
 	UpdatedAt    int64                `json:"updatedAt,omitempty"`

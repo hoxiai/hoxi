@@ -46,6 +46,7 @@ type Service struct {
 	cacheMu           sync.RWMutex
 	inFlightScan      map[string]*handoffScanCall
 	inFlightCLIStatus *cliStatusCall
+	inFlightQuota     map[ExternalToolID]*cliQuotaCall
 	previewCache      map[string]cachedHandoffPreview
 
 	credSyncMu           sync.Mutex
@@ -105,11 +106,12 @@ type ProviderConfig interface {
 
 func NewService(openCodePort int, password, rootDir string, providers ProviderConfig) *Service {
 	return &Service{
-		openCode:     ocapi.NewForPort(openCodePort, password),
-		rootDir:      rootDir,
-		providers:    providers,
-		inFlightScan: make(map[string]*handoffScanCall),
-		previewCache: make(map[string]cachedHandoffPreview),
+		openCode:      ocapi.NewForPort(openCodePort, password),
+		rootDir:       rootDir,
+		providers:     providers,
+		inFlightScan:  make(map[string]*handoffScanCall),
+		inFlightQuota: make(map[ExternalToolID]*cliQuotaCall),
+		previewCache:  make(map[string]cachedHandoffPreview),
 	}
 }
 
@@ -266,6 +268,7 @@ func (g *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/handoff/preview", g.handleHandoffPreview)
 	mux.HandleFunc("/api/hoxi/handoff/import", g.handleHandoffImport)
 	mux.HandleFunc("/api/hoxi/local-cli/status", g.handleLocalCLIStatus)
+	mux.HandleFunc("/api/hoxi/local-cli/quota", g.handleLocalCLIQuota)
 	mux.HandleFunc("/api/hoxi/local-cli/import", g.handleLocalCLIImport)
 	mux.HandleFunc("/api/hoxi/local-cli/disconnect", g.handleLocalCLIDisconnect)
 	mux.HandleFunc("/api/hoxi/bridge/grok-cli/", g.handleGrokCLIBridge)

@@ -77,15 +77,11 @@ func TestCollectCodexQuotaSnapshotAndWindowRollover(t *testing.T) {
 		t.Fatalf("expected weeklyTokens=1400 weeklyTurns=1, got tokens=%d turns=%d", snap.WeeklyTokens, snap.WeeklyTurns)
 	}
 
-	// Verify expired primary window resets to 0% used / 100% remaining while weekly window stays active.
+	// A reset does not prove the new window still has 100% remaining.
 	afterPrimaryReset := now.Add(4 * time.Hour)
 	snapAfter := collectCodexQuotaSnapshot(cDir, afterPrimaryReset)
-	if snapAfter == nil || snapAfter.Primary == nil {
-		t.Fatalf("expected snapshot after primary reset, got %+v", snapAfter)
-	}
-	if *snapAfter.Primary.UsedPercent != 0 || *snapAfter.Primary.RemainingPercent != 100 || snapAfter.Primary.ResetsAt != 0 {
-		t.Fatalf("expected expired primary window to roll over to 100%% remaining, got used=%v rem=%v resetsAt=%d",
-			*snapAfter.Primary.UsedPercent, *snapAfter.Primary.RemainingPercent, snapAfter.Primary.ResetsAt)
+	if snapAfter == nil || snapAfter.Primary != nil || snapAfter.Secondary == nil || snapAfter.Source != "history" || snapAfter.UpdatedAt != now.Add(-15*time.Minute).UnixMilli() {
+		t.Fatalf("expected only the unexpired historical window, got %+v", snapAfter)
 	}
 	if *snapAfter.Secondary.RemainingPercent != 36.0 {
 		t.Fatalf("expected weekly window to remain at 36%% remaining, got %v", *snapAfter.Secondary.RemainingPercent)
