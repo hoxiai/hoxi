@@ -2,6 +2,12 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/).
 
+## [v0.8.1](docs/release-notes/v0.8.1.md) — 2026-12-15
+
+- **SSH & Data settings**: Dedicated **SSH & Data** tab with native key/certificate file picker, PEM paste/upload, `ssh-agent` and OpenSSH `CertificateFile` support, Save & Test verification, and `@profile` composer shortcuts.
+- **Trusted-mode approval accuracy**: Eliminated false-positive prompts across `edit_file`, quoted non-shell heredocs, `.hoxi/skills`/`.agents/skills` boundaries, literal command variables, `git -C` doom-loop tracking, and opt-in exec-flag exemptions.
+- **macOS Seatbelt sandbox & overlays**: Enabled on-device Apple Vision/Metal/ANE read-only compute and scoped local-loopback rendering + Chromium Mach rendezvous for `NetworkLocal` partitioned services, and hardened floating overlay `service.fetch` path/query validation.
+
 ## [v0.8.0](docs/release-notes/v0.8.0.md) — 2026-12-14
 
 - **Projects and conversations**: Archive and restore projects, ask follow-up questions in side chats, undo individual turns and preview videos at full size. Added the Studio Neutral theme, adjustable thread width and desktop overlays on macOS and Windows.
