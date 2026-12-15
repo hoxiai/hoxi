@@ -61,6 +61,7 @@ const seatbeltBase = `(version 1)
   (sysctl-name "machdep.cpu.brand_string")
   (sysctl-name "kern.argmax")
   (sysctl-name "kern.hostname")
+  (sysctl-name "kern.hv_vmm_present")
   (sysctl-name "kern.maxfilesperproc")
   (sysctl-name "kern.maxproc")
   (sysctl-name "kern.osproductversion")
@@ -83,7 +84,11 @@ const seatbeltBase = `(version 1)
   (sysctl-name "kern.grade_cputype"))
 
 (allow iokit-open
-  (iokit-registry-entry-class "RootDomainUserClient"))
+  (iokit-registry-entry-class "RootDomainUserClient")
+  ; on-device macOS Vision/CoreML/Metal compute without network or filesystem elevation
+  (iokit-registry-entry-class "IOSurfaceRootUserClient")
+  (iokit-registry-entry-class "AGXDeviceUserClient")
+  (iokit-registry-entry-class "H11ANEInDirectPathClient"))
 
 (allow mach-lookup
   (global-name "com.apple.system.opendirectoryd.libinfo"))
@@ -123,7 +128,12 @@ const seatbeltBase = `(version 1)
   (global-name "com.apple.ocspd")
   (global-name "com.apple.trustd.agent")
   (global-name "com.apple.SystemConfiguration.DNSConfiguration")
-  (global-name "com.apple.SystemConfiguration.configd"))
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.aneuserd")
+  (global-name "com.apple.appleneuralengine")
+  (global-name "com.apple.cvmsServ")
+  (xpc-service-name "com.apple.MTLCompilerService")
+  (xpc-service-name "com.apple.ANECompilerService"))
 (allow sysctl-read (sysctl-name-regex #"^net.routetable"))
 
 ; block container manager Mach/XPC services and shared memory to prevent sandbox escape
@@ -335,7 +345,20 @@ func ProfileText(profile Profile) (string, error) {
 	}
 	if view := profile.partition; view != nil {
 		sections = append(sections, "(deny network-bind)\n(deny network-inbound)")
-		if view.listenPort != 0 {
+		if mode == NetworkLocal || mode == NetworkAllow {
+			if view.listenPort != 0 {
+				sections = append(sections, `(allow network-bind network-inbound (local tcp "localhost:*"))`)
+			}
+			sections = append(sections,
+				"; scoped Chromium multi-process Mach rendezvous for local headless rendering\n"+
+					"(allow mach-lookup\n"+
+					"  (local-name-prefix \"org.chromium.Chromium.MachPortRendezvousServer.\")\n"+
+					"  (global-name-prefix \"org.chromium.Chromium.MachPortRendezvousServer.\"))\n"+
+					"(allow mach-register\n"+
+					"  (local-name-prefix \"org.chromium.Chromium.MachPortRendezvousServer.\")\n"+
+					"  (global-name-prefix \"org.chromium.Chromium.MachPortRendezvousServer.\"))",
+			)
+		} else if view.listenPort != 0 {
 			sections = append(sections, fmt.Sprintf(`(allow network-bind network-inbound (local tcp "localhost:%d"))`, view.listenPort))
 		}
 		root, err := pathFilter(PathRule{Path: view.root, Kind: PathSubtree})
