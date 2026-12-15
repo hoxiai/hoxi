@@ -173,7 +173,7 @@ func externalDirectoryTargets(item map[string]interface{}) []string {
 		add(f)
 	}
 	if parsed := parseToolArgs(meta["args"]); len(parsed) > 0 {
-		for _, p := range allHookToolPaths(parsed) {
+		for _, p := range allHookToolPathsForTool(permissionToolNameForArgs(item), parsed) {
 			add(p)
 		}
 	}
@@ -225,23 +225,23 @@ var sensitiveExternalPrefixes = []string{
 var sensitiveWindowsSystemPathRe = regexp.MustCompile(`(?i)^[a-z]:/windows/(?:$|system32/|syswow64/|sysnative/)`)
 var sensitiveWindowsStartupFragment = "/appdata/roaming/microsoft/windows/start menu/programs/startup/"
 
+func hasPathSubpath(slash, rel string) bool {
+	return slash == rel ||
+		strings.HasPrefix(slash, rel+"/") ||
+		strings.HasSuffix(slash, "/"+rel) ||
+		strings.Contains(slash, "/"+rel+"/")
+}
+
 func isRoutineSkillSubpath(slash string) bool {
-	return strings.Contains(slash, "/.hoxi/skills/") ||
-		strings.Contains(slash, "/.agents/skills/") ||
-		strings.HasPrefix(slash, ".hoxi/skills/") ||
-		strings.HasPrefix(slash, ".agents/skills/")
+	return hasPathSubpath(slash, ".hoxi/skills") || hasPathSubpath(slash, ".agents/skills")
 }
 
 func isRoutineAttachmentSubpath(slash string) bool {
-	return strings.Contains(slash, "/.hoxi/attachments/") ||
-		strings.HasPrefix(slash, ".hoxi/attachments/")
+	return hasPathSubpath(slash, ".hoxi/attachments")
 }
 
 func isRoutinePackageReadSubpath(slash string) bool {
-	return strings.Contains(slash, "/.hoxi/work/packages/") ||
-		strings.Contains(slash, "/.hoxi/work/runtimes/") ||
-		strings.HasPrefix(slash, ".hoxi/work/packages/") ||
-		strings.HasPrefix(slash, ".hoxi/work/runtimes/")
+	return hasPathSubpath(slash, ".hoxi/work/packages") || hasPathSubpath(slash, ".hoxi/work/runtimes")
 }
 
 func isRoutineHoxiSubpath(slash string) bool {
@@ -255,7 +255,8 @@ func isProtectedShellReadPath(p string) bool {
 	rawSlash := strings.ToLower(filepath.ToSlash(filepath.Clean(p)))
 	slash := stripWorktreePrefix(rawSlash)
 	if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(p) ||
-		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) || isProjectClaudeConfigReadPath(p) {
+		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) ||
+		isProjectHoxiMemorySessionReadPath(p) || isProjectClaudeConfigReadPath(p) {
 		return false
 	}
 	return isProtectedRelPath(p)
@@ -302,7 +303,7 @@ func isSensitiveExternalPathWith(rawPath string, checkProtected bool) bool {
 		if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(cand) {
 			continue
 		}
-		if !checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectClaudeConfigReadPath(cand)) {
+		if !checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectHoxiMemorySessionReadPath(cand) || isProjectClaudeConfigReadPath(cand)) {
 			continue
 		}
 		if checkProtected && isProtectedRelPath(cand) {
@@ -368,7 +369,8 @@ func isSecretFilePathLexical(p string) bool {
 		return true
 	}
 	if isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(p) ||
-		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) || isProjectClaudeConfigReadPath(p) {
+		isProjectHoxiBareDir(p) || isProjectHoxiScratchReadPath(p) ||
+		isProjectHoxiMemorySessionReadPath(p) || isProjectClaudeConfigReadPath(p) {
 		return false
 	}
 	norm := "/" + strings.TrimLeft(slash, "/") + "/"

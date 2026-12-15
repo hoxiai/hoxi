@@ -19,8 +19,8 @@ func hasSessionRoot(roots []string, target string) bool {
 	return ok
 }
 
-func allHookToolPathsInRoots(baseDir string, roots []string, args map[string]interface{}) bool {
-	for _, raw := range allHookToolPaths(args) {
+func allHookToolPathsInRoots(baseDir string, roots []string, tool string, args map[string]interface{}) bool {
+	for _, raw := range allHookToolPathsForTool(tool, args) {
 		resolved := resolveCanonicalReadPath(baseDir, raw)
 		if resolved == "" || !hasSessionRoot(roots, resolved) {
 			return false
@@ -249,7 +249,7 @@ func (s *Service) hookEditAutoApproved(
 	if isProtectedWorktreePath(root, path) || isSecretFilePath(path) || isSecretFilePath(rawTarget) {
 		return false
 	}
-	for _, raw := range allHookToolPaths(args) {
+	for _, raw := range allHookToolPathsForTool(tool, args) {
 		resolved := resolveHookToolPath(baseDir, map[string]interface{}{"path": raw})
 		if resolved == "" {
 			return false

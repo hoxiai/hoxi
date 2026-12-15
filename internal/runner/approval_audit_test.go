@@ -370,3 +370,46 @@ func TestOpenCodeChildPermissionAuditPreservesSubagentSessionID(t *testing.T) {
 		t.Fatalf("expected OpenCode child permission audit entry queryable by child ID, got %+v", entries)
 	}
 }
+
+func TestApprovalAuditTrimPreservesManualEntriesOverRoutinePolicyEntries(t *testing.T) {
+	t.Parallel()
+	entries := make([]ApprovalAuditEntry, 0, maxApprovalAuditEntries+40)
+	// Newest 490 entries are routine policy auto-approvals.
+	for i := 0; i < 490; i++ {
+		entries = append(entries, ApprovalAuditEntry{
+			ID:       "pol",
+			Decision: "once",
+			Source:   "policy",
+		})
+	}
+	// Older 30 entries include manual desktop approvals and rejections.
+	for i := 0; i < 30; i++ {
+		entries = append(entries, ApprovalAuditEntry{
+			ID:       "man",
+			Decision: "once",
+			Source:   "desktop",
+		})
+	}
+	// Even older 20 routine policy entries at the tail.
+	for i := 0; i < 20; i++ {
+		entries = append(entries, ApprovalAuditEntry{
+			ID:       "old_pol",
+			Decision: "once",
+			Source:   "policy",
+		})
+	}
+
+	trimmed := trimApprovalAuditEntries(entries, maxApprovalAuditEntries)
+	if len(trimmed) != maxApprovalAuditEntries {
+		t.Fatalf("expected %d entries, got %d", maxApprovalAuditEntries, len(trimmed))
+	}
+	manualCount := 0
+	for _, e := range trimmed {
+		if e.Source == "desktop" {
+			manualCount++
+		}
+	}
+	if manualCount != 30 {
+		t.Fatalf("expected all 30 manual desktop entries preserved over routine policy entries, got %d", manualCount)
+	}
+}

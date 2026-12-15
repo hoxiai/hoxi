@@ -8,10 +8,11 @@ import {
   externalDirectoryTargets, extractToolArgPaths, hasNonCanonicalClaudeSkillPath, hasProtectedHoxiShellWrite, hasRiskySearchSelector,
   hasUnsafeClaudeSkillShellAccess, isAttributionPreferenceReadRequest, isAttributionPreferenceTarget,
   isClaudeSkillReadPath, isClaudeSkillReadRequest, isOwnSessionRecordRead, isProjectClaudeConfigReadPath,
-  isProjectHoxiBareDir, isProjectHoxiScratchConstPath, isProjectHoxiScratchPath, isProjectHoxiScratchReadPath,
-  isProtectedPath, isReadOnlyTaskStatusRequest, isSecretPath, isSensitiveExternalPath,
-  isSensitiveExternalReadPath, stripWorktreePrefix,
+  isProjectHoxiBareDir, isProjectHoxiMemorySessionReadPath, isProjectHoxiScratchConstPath, isProjectHoxiScratchPath, isProjectHoxiScratchReadPath,
+  isProtectedPath, isReadOnlyTaskStatusRequest, isRoutineHoxiSubpath, isSecretPath, isSensitiveExternalPath,
+  isSensitiveExternalReadPath, permissionToolNameForArgs, stripWorktreePrefix,
 } from "./external-path-risk.js";
+import { classifyExecFlagOrEnvRisk } from "./exec-flag-risk.js";
 import { hasProtectedGitOutput } from "./git-output.js";
 import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
 import {
@@ -28,6 +29,7 @@ import {
   assignsReferencedVar, isGlobCommandWord, isLocalOnlyGitWords,
   isSafeVarDirLiteralBinaryWord, isSubshellBoundary, splitTrustedCommandSegments,
 } from "./trusted-case-split.js";
+import { isSafeLiteralAssignedBinaryWord } from "./trusted-exec-helpers.js";
 import { isCredentialEnvName, unattendedScriptCategoryWith } from "./unattended-policy.js";
 import { INDIRECT_EXPANSION, parseUnattendedScript } from "./unattended-shell.js";
 
@@ -153,21 +155,6 @@ const NON_EXEMPTABLE_HOXI_FRAGMENTS = [
   "/.hoxi/", "/.config/hoxi/", "/.config/claude/",
   "/library/launchagents/", "/library/launchdaemons/", "/library/startupitems/",
 ];
-
-function isRoutineHoxiSubpath(slash) {
-  return (
-    slash.includes("/.hoxi/skills/") ||
-    slash.includes("/.agents/skills/") ||
-    slash.startsWith(".hoxi/skills/") ||
-    slash.startsWith(".agents/skills/") ||
-    slash.includes("/.hoxi/attachments/") ||
-    slash.startsWith(".hoxi/attachments/") ||
-    slash.includes("/.hoxi/work/packages/") ||
-    slash.includes("/.hoxi/work/runtimes/") ||
-    slash.startsWith(".hoxi/work/packages/") ||
-    slash.startsWith(".hoxi/work/runtimes/")
-  );
-}
 
 function optsOutOfSandbox(command) {
   for (const raw of String(command || "").split(/\r?\n/)) {
@@ -329,7 +316,7 @@ function classifySecretReadPath(acc, rawPath) {
     SYSTEM_ROOT_PREFIXES.some((p) => slashDir.startsWith(p)) ||
     WIN_SYSTEM_RE.test(slashDir) ||
     slashDir.includes(WIN_STARTUP_FRAG) ||
-    NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f) && !isRoutineHoxiSubpath(slash) && !(f === "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath)))) ||
+    NON_EXEMPTABLE_HOXI_FRAGMENTS.some((f) => normDir.includes(f) && !isRoutineHoxiSubpath(slash) && !(f === "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath) || isProjectHoxiMemorySessionReadPath(rawPath)))) ||
     (normDir.includes("/.claude/") && base !== ".credentials.json" && !isClaudeSkillReadPath(rawPath, false) && !isProjectClaudeConfigReadPath(rawPath)) ||
     normDir.includes("/.git/") ||
     base === ".git"
@@ -399,7 +386,16 @@ function isNonExemptableDestructiveTarget(tok, cwd, allowScratchConst = false) {
   return false;
 }
 
-function classifyBashFormText(acc, form, isRaw) {
+function classifyBashFormText(acc, form, isRaw, worktree = "") {
+  const ef = classifyExecFlagOrEnvRisk(form, splitCommandChain, shellWords);
+  if (ef.nonExemptable) acc.nonExemptable = true;
+  if (ef.dynamicExec) acc.cats.add("dynamic_exec");
+  if (ef.deleteFlag) {
+    acc.cats.add("destructive_delete");
+    if (ef.deleteTargets.some((tok) => isRootOrHomeDestructiveTarget(tok) || isNonExemptableDestructiveTarget(tok, worktree, false))) {
+      acc.nonExemptable = true;
+    }
+  }
   if (
     hasProtectedGitOutput(form, splitCommandChain, shellWords) ||
     hasProtectedHoxiShellWrite(form, splitCommandChain, shellWords) ||
@@ -456,7 +452,7 @@ function classifyBashSegments(acc, command, worktree, depth, checkSyntax = true)
     const unwrapped = unwrapCommandPrefixes(words, normalizeAbsoluteTool);
     if (!unwrapped || unwrapped.words.length === 0) continue;
     words = unwrapped.words;
-    if (checkSyntax && (isGlobCommandWord(words[0]) || (assignsReferencedVar(joined, words[0]) && !isSafeVarDirLiteralBinaryWord(words[0], joined)))) {
+    if (checkSyntax && (isGlobCommandWord(words[0]) || (assignsReferencedVar(joined, words[0]) && !isSafeVarDirLiteralBinaryWord(words[0], joined) && !isSafeLiteralAssignedBinaryWord(words[0], joined)))) {
       acc.nonExemptable = true;
       continue;
     }
@@ -626,9 +622,9 @@ function classifyBashCommand(acc, cmd, worktree) {
   }
   const forms = destructiveScanForms(cmd);
   for (const form of forms) {
-    classifyBashFormText(acc, form, true);
+    classifyBashFormText(acc, form, true, worktree);
     const deob = form.replace(DEOB_RE, "");
-    if (deob !== form) classifyBashFormText(acc, deob, false);
+    if (deob !== form) classifyBashFormText(acc, deob, false, worktree);
   }
   const stripped = raw.includes("<<") ? stripNonShellQuotedHeredocs(raw, syntaxHelpers) : null;
   const baseShellForms = shellCommandScanForms(cmd);
@@ -729,7 +725,7 @@ export function classifyHighRiskRequest(input, options = {}) {
       meta.path,
       meta.target,
       ...(Array.isArray(meta.files) ? meta.files.flatMap((f) => [f?.filePath || f?.filepath || f?.file || f?.path || "", f?.movePath || ""]) : []),
-      ...extractToolArgPaths(meta.args),
+      ...extractToolArgPaths(meta.args, permissionToolNameForArgs(input)),
     ].filter((p) => typeof p === "string" && p.trim());
     if (paths.some((p) => { const t = p.trim(); return t.startsWith("~") && t !== "~" && !t.startsWith("~/") && !t.startsWith("~\\"); })) {
       acc.nonExemptable = true;

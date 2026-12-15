@@ -114,17 +114,58 @@ func rawHookToolPath(args map[string]interface{}) string {
 	return unquoteHookPathValue(raw)
 }
 
+// isEditSnippetTargetKey reports whether args carries Antigravity edit_file's
+// {Path, Target, Replacement} text-replacement schema, where Target is the old
+// code snippet rather than a file path. Requires tool == "edit_file", a single
+// string Target key, a separate recognized path key, and Replacement (which may
+// be empty when deleting text). All other tools and malformed payloads continue
+// treating target as a path key so secondary path keys cannot smuggle a
+// protected target.
+func isEditSnippetTargetKey(tool string, args map[string]interface{}) bool {
+	if !strings.EqualFold(strings.TrimSpace(tool), "edit_file") || len(args) == 0 {
+		return false
+	}
+	hasPath := false
+	hasReplacement := false
+	targetKeys := 0
+	targetIsString := false
+	for k, v := range args {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch {
+		case lk == "target":
+			targetKeys++
+			_, targetIsString = v.(string)
+		case lk == "replacement":
+			hasReplacement = true
+		case hookToolPathKeyLower[lk]:
+			if len(stringList(v)) > 0 {
+				hasPath = true
+			}
+		}
+	}
+	return hasPath && hasReplacement && targetKeys == 1 && targetIsString
+}
+
 // allHookToolPaths extracts every path value from args across all recognized
 // path keys matched case-insensitively (mirroring Go's encoding/json struct
 // binding), so mixed-case keys (e.g. `pAtH`) or secondary path keys (e.g.
 // `Path` alongside `filePath`) cannot bypass read/write permission gates.
 func allHookToolPaths(args map[string]interface{}) []string {
+	return allHookToolPathsForTool("", args)
+}
+
+func allHookToolPathsForTool(tool string, args map[string]interface{}) []string {
 	if len(args) == 0 {
 		return nil
 	}
+	skipTarget := isEditSnippetTargetKey(tool, args)
 	keys := make([]string, 0, len(args))
 	for k := range args {
-		if hookToolPathKeyLower[strings.ToLower(strings.TrimSpace(k))] {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if skipTarget && lk == "target" {
+			continue
+		}
+		if hookToolPathKeyLower[lk] {
 			keys = append(keys, k)
 		}
 	}

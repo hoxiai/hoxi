@@ -77,7 +77,7 @@ func grantableEditFiles(item map[string]interface{}, dir string) []string {
 			raw = append(raw, stringList(req.meta[key])...)
 		}
 	}
-	raw = append(raw, toolArgPaths(req.meta["args"])...)
+	raw = append(raw, toolArgPathsForTool(permissionToolNameForArgs(item), req.meta["args"])...)
 	if len(raw) == 0 {
 		return nil
 	}

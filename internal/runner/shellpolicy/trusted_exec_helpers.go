@@ -28,6 +28,17 @@ var (
 	heredocSourceBlockedNameRe = regexp.MustCompile(`(?i)(?:secret|token|password|passwd|credential|apikey|api_key|private|auth|_key\b)`)
 	pythonBinaryNameRe         = regexp.MustCompile(`^python\d*(?:\.\d+)*$`)
 
+	safeNonShellFileExts = setOf(
+		".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".py",
+		".json", ".jsonc", ".jsonl", ".html", ".htm", ".css", ".scss", ".svg",
+		".xml", ".yaml", ".yml", ".toml", ".md", ".txt", ".csv", ".sql",
+		".graphql", ".gql", ".prisma", ".vue", ".svelte", ".astro",
+	)
+	safeNodeScriptExts = setOf(".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
+	safePyScriptExts   = setOf(".py")
+	nonShellRedirRe    = regexp.MustCompile(`^(?:1?>>?|>\|)$`)
+	attachedOutRedirRe = regexp.MustCompile(`^(?:1?>>?|>\|)(.+)$`)
+
 	gitLocalOnlySubcommands = setOf(
 		"status", "diff", "log", "show", "add", "commit", "branch", "checkout", "switch", "restore", "reset",
 		"revert", "stash", "tag", "merge", "rebase", "cherry-pick", "rev-parse", "rev-list", "ls-files", "ls-tree",
@@ -54,6 +65,257 @@ func isSafeLocalEsbuildPath(word string) bool {
 		return false
 	}
 	return !isProtectedRelPath(word) && !isSensitiveExternalPath(word)
+}
+
+// isSafeLocalVenvPythonPath reports whether word invokes a literal project or
+// virtualenv Python interpreter (e.g. `/repo/.venv/bin/python`,
+// `/repo/build/tools/bin/python3`, `.venv/Scripts/python.exe`) outside temp,
+// protected, secret, `.hoxi/`, and `Downloads/` directories, with no planting
+// or overwrite targeting a python binary in fullSrc.
+func isSafeLocalVenvPythonPath(word, fullSrc string) bool {
+	if word == "" || strings.HasPrefix(word, "-") || strings.HasPrefix(word, "~") ||
+		strings.ContainsAny(word, "'\"\\<>$`*?[{()|&; \t\r\n") {
+		return false
+	}
+	slash := strings.ReplaceAll(word, "\\", "/")
+	rawParts := strings.Split(slash, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p == ".." {
+			return false
+		}
+		if p == "" || p == "." {
+			continue
+		}
+		parts = append(parts, p)
+	}
+	if len(parts) < 3 {
+		return false
+	}
+	parent := strings.ToLower(parts[len(parts)-2])
+	if parent != "bin" && parent != "scripts" {
+		return false
+	}
+	base := strings.ToLower(parts[len(parts)-1])
+	baseNoExt := strings.TrimSuffix(base, ".exe")
+	if !pythonBinaryNameRe.MatchString(baseNoExt) {
+		return false
+	}
+	lowerSlash := "/" + strings.ToLower(strings.TrimLeft(slash, "/")) + "/"
+	if strings.Contains(lowerSlash, "/.hoxi/") || strings.Contains(lowerSlash, "/downloads/") {
+		return false
+	}
+	if isTempPathArg(word) || isGlobalHoxiHomePath(word) || isProtectedRelPath(word) ||
+		isSecretFilePath(word) || isSensitiveExternalPath(word) {
+		return false
+	}
+	if fullSrc != "" && hasPythonBinaryPlanting(fullSrc, slash) {
+		return false
+	}
+	return true
+}
+
+func hasPythonBinaryPlanting(fullSrc, targetSlash string) bool {
+	targetLower := strings.ToLower(strings.TrimRight(targetSlash, "/"))
+	parentLower := ""
+	if idx := strings.LastIndex(targetLower, "/"); idx > 0 {
+		parentLower = targetLower[:idx]
+	}
+	touchesPython := func(tok string) bool {
+		t := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(tok), "\\", "/"))
+		if t == "" {
+			return false
+		}
+		if t == targetLower || (parentLower != "" && (t == parentLower || strings.HasPrefix(t, parentLower+"/"))) {
+			return true
+		}
+		base := strings.TrimSuffix(t[strings.LastIndex(t, "/")+1:], ".exe")
+		return pythonBinaryNameRe.MatchString(base)
+	}
+	for _, seg := range splitTrustedCommandSegments(joinLineContinuations(fullSrc)) {
+		words := stripShellKeywords(shellWords(seg))
+		for i := 0; i < len(words); i++ {
+			w := words[i]
+			if redirectWordRe.MatchString(w) && i+1 < len(words) {
+				if touchesPython(words[i+1]) {
+					return true
+				}
+				i++
+				continue
+			}
+			if m := attachedOutRedirRe.FindStringSubmatch(w); m != nil && !strings.HasPrefix(m[1], "&") {
+				if touchesPython(m[1]) {
+					return true
+				}
+			}
+		}
+		for len(words) > 0 && envVarAssignmentWordRe.MatchString(words[0]) {
+			words = words[1:]
+		}
+		unwrapped, _, ok := unwrapCommandPrefixes(words)
+		if !ok || len(unwrapped) == 0 {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(normalizeAbsoluteTool(strings.ReplaceAll(unwrapped[0], "\\", ""))))
+		if varDirPlantingTools[base] {
+			for _, arg := range unwrapped[1:] {
+				if touchesPython(arg) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isSafeNonShellFilePath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" || strings.HasPrefix(p, "-") || strings.HasPrefix(p, "~") ||
+		strings.ContainsAny(p, "'\"\\<>$`*?[]{()|&; \t\r\n") {
+		return false
+	}
+	slash := strings.ReplaceAll(p, "\\", "/")
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	base := strings.ToLower(slash[strings.LastIndex(slash, "/")+1:])
+	if base == "" || strings.HasPrefix(base, ".") {
+		return false
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	if !safeNonShellFileExts[ext] {
+		return false
+	}
+	return !isProtectedRelPath(p) && !isSecretFilePath(p) && !isSensitiveExternalPath(p)
+}
+
+// isSafeNonShellFileHeredocSegment reports whether a non-piped `cat` or `tee`
+// quoted-heredoc header writes exclusively to literal non-shell, non-protected,
+// non-secret source/data files (e.g. `.local/probe.mjs`, `/tmp/fixture.html`).
+func isSafeNonShellFileHeredocSegment(base string, words []string) bool {
+	if (base != "cat" && base != "tee") || len(words) < 2 {
+		return false
+	}
+	targets := 0
+	for i := 1; i < len(words); i++ {
+		a := words[i]
+		if devNullWordRe.MatchString(a) || dupStreamWordRe.MatchString(a) {
+			continue
+		}
+		if nonShellRedirRe.MatchString(a) {
+			if i+1 >= len(words) {
+				return false
+			}
+			t := words[i+1]
+			i++
+			if t == "/dev/null" {
+				continue
+			}
+			if !isSafeNonShellFilePath(t) {
+				return false
+			}
+			targets++
+			continue
+		}
+		if m := attachedOutRedirRe.FindStringSubmatch(a); m != nil && !strings.HasPrefix(m[1], "&") {
+			if m[1] == "/dev/null" {
+				continue
+			}
+			if !isSafeNonShellFilePath(m[1]) {
+				return false
+			}
+			targets++
+			continue
+		}
+		if base == "cat" {
+			if a == "-" {
+				continue
+			}
+			return false
+		}
+		// tee
+		if a == "-a" || a == "--append" || a == "--" {
+			continue
+		}
+		if strings.HasPrefix(a, "-") || !isSafeNonShellFilePath(a) {
+			return false
+		}
+		targets++
+	}
+	return targets > 0
+}
+
+// isSafeFileHeredocScriptExec reports whether a `node` or `python` segment
+// paired with a verified non-shell file heredoc executes a literal, safe script
+// file without unsafe preloads or protected/secret redirects.
+func isSafeFileHeredocScriptExec(base string, args []string) bool {
+	family, ok := inlineScriptTool(base)
+	if !ok || (family != "node" && family != "python" && family != "python3") {
+		return false
+	}
+	scriptFound := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if devNullWordRe.MatchString(a) || dupStreamWordRe.MatchString(a) {
+			continue
+		}
+		if redirectWordRe.MatchString(a) {
+			if i+1 >= len(args) {
+				return false
+			}
+			t := args[i+1]
+			i++
+			if t != "/dev/null" && !isSafeNonShellFilePath(t) {
+				return false
+			}
+			continue
+		}
+		if m := attachedOutRedirRe.FindStringSubmatch(a); m != nil && !strings.HasPrefix(m[1], "&") {
+			if m[1] != "/dev/null" && !isSafeNonShellFilePath(m[1]) {
+				return false
+			}
+			continue
+		}
+		if scriptFound {
+			if strings.Contains(a, "$(") || strings.Contains(a, "`") || strings.Contains(a, "<(") {
+				return false
+			}
+			continue
+		}
+		if family == "node" {
+			if inlineSafeNodeFlags[a] || a == "--preserve-symlinks" || a == "--experimental-strip-types" ||
+				a == "--enable-source-maps" || a == "--experimental-vm-modules" || a == "--no-deprecation" ||
+				strings.HasPrefix(a, "--disable-warning=") || strings.HasPrefix(a, "--max-old-space-size=") ||
+				strings.HasPrefix(a, "--conditions=") {
+				continue
+			}
+			if a == "--import" && i+1 < len(args) {
+				mod := args[i+1]
+				if !strings.HasPrefix(mod, ".") && !strings.HasPrefix(mod, "/") && !strings.Contains(mod, "..") && safeNodeBarePkgRe.MatchString(mod) {
+					i++
+					continue
+				}
+				return false
+			}
+		} else if inlineSafePyFlags[a] {
+			continue
+		}
+		if strings.HasPrefix(a, "-") || !isSafeNonShellFilePath(a) {
+			return false
+		}
+		ext := strings.ToLower(filepath.Ext(a))
+		if family == "node" {
+			if !safeNodeScriptExts[ext] {
+				return false
+			}
+		} else if !safePyScriptExts[ext] {
+			return false
+		}
+		scriptFound = true
+	}
+	return scriptFound
 }
 
 // isSafeHeredocSourceArgs reports whether `. <file>` / `source <file>` loads a
@@ -146,11 +408,16 @@ func hasVerifiedVarDirBuildAndNoPlanting(fullSrc string) bool {
 }
 
 // isSafeVarDirLiteralBinaryWord reports whether a dynamic command word executes
-// a literal non-high-risk binary freshly compiled inside a directory variable
-// (e.g. `go build -o "$smoke/gopanel" ... && "$smoke/gopanel" version`), as
+// either a literal non-high-risk binary freshly compiled inside a directory
+// variable (e.g. `go build -o "$smoke/gopanel" ... && "$smoke/gopanel" version`),
+// or a single-assigned literal absolute non-high-risk binary path
+// (e.g. `CHROME="/opt/playwright/chrome-headless-shell"; "$CHROME" ...`), as
 // opposed to obfuscated command assembly (`$x$y`, `"$d/sudo"`, `"$d/$c"`),
 // symlink/copy planting (`ln -s ... "$d/ok"`), or download-and-execute chains.
 func isSafeVarDirLiteralBinaryWord(raw, fullSrc string) bool {
+	if isSafeLiteralAssignedBinaryWord(raw, fullSrc) {
+		return true
+	}
 	if fullSrc == "" || trustedDownloaderRe.MatchString(fullSrc) || !hasVerifiedVarDirBuildAndNoPlanting(fullSrc) {
 		return false
 	}

@@ -33,6 +33,7 @@ import {
   isSecretPath,
   isSensitiveExternalPath,
   isSensitiveExternalReadPath,
+  permissionToolNameForArgs,
   sensitiveOutsideOwnSession,
 } from "./external-path-risk.js";
 import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
@@ -693,7 +694,7 @@ export function isDestructivePermissionRequest(input) {
       meta.filepath, meta.filePath, meta.path, meta.target,
       // apply_patch patterns name only the source of a move; movePath is where it lands.
       ...(Array.isArray(meta.files) ? meta.files.flatMap((f) => [f?.filePath || f?.filepath || f?.file || f?.path || "", f?.movePath || ""]) : []),
-      ...extractToolArgPaths(meta.args),
+      ...extractToolArgPaths(meta.args, permissionToolNameForArgs(input)),
     ];
     if (sensitiveOutsideOwnSession(input, candidates, readOnlyTool)) return true;
     if (EDIT_PERMISSIONS.has(permission)) return false;

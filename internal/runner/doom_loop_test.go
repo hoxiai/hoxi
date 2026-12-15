@@ -467,3 +467,56 @@ func TestNativeLoopGuardedReadThresholdDefersToEngineStepGuard(t *testing.T) {
 		t.Fatal("expected 4th identical native read to still trip doom_loop safety floor")
 	}
 }
+
+func TestDoomLoopGuardRecognizesGitWithGlobalFlagsAndMutatingSubcommands(t *testing.T) {
+	t.Parallel()
+	g := newDoomLoopGuard()
+	statusCmd := json.RawMessage(`{"CommandLine":"\"git -C /repo status -sb\""}`)
+	addCmd := json.RawMessage(`{"CommandLine":"\"git -C /repo add -A\""}`)
+	commitCmd := json.RawMessage(`{"CommandLine":"\"git -C /repo commit -m 'fix'\""}`)
+	pushCmd := json.RawMessage(`{"CommandLine":"\"git -C /repo push origin main\""}`)
+
+	// Mutating git commands with -C global flags reset sinceEdit, so re-checking
+	// status after add/commit/push does not false-positive as a doom_loop.
+	if g.observe("s_git_ok", "turn_1", "run_command", statusCmd) {
+		t.Fatal("1st status should not trip")
+	}
+	if g.observe("s_git_ok", "turn_1", "run_command", addCmd) {
+		t.Fatal("git add should not trip")
+	}
+	if g.observe("s_git_ok", "turn_1", "run_command", statusCmd) {
+		t.Fatal("status after git add should not trip")
+	}
+	if g.observe("s_git_ok", "turn_1", "run_command", commitCmd) {
+		t.Fatal("git commit should not trip")
+	}
+	if g.observe("s_git_ok", "turn_1", "run_command", statusCmd) {
+		t.Fatal("status after git commit should not trip")
+	}
+	if g.observe("s_git_ok", "turn_1", "run_command", pushCmd) {
+		t.Fatal("git push should not trip")
+	}
+	if g.observe("s_git_ok", "turn_1", "run_command", statusCmd) {
+		t.Fatal("status after git push should not trip")
+	}
+
+	// Read-only git commands (status, log, branch --show-current, stash list) must
+	// NOT reset sinceEdit, so 3 repeated status checks still trip doom_loop.
+	logCmd := json.RawMessage(`{"CommandLine":"\"git -C /repo log -1 --oneline\""}`)
+	branchListCmd := json.RawMessage(`{"CommandLine":"\"git -C /repo branch --show-current\""}`)
+	if g.observe("s_git_loop", "turn_1", "run_command", statusCmd) {
+		t.Fatal("1st status should not trip")
+	}
+	if g.observe("s_git_loop", "turn_1", "run_command", logCmd) {
+		t.Fatal("git log should not trip")
+	}
+	if g.observe("s_git_loop", "turn_1", "run_command", statusCmd) {
+		t.Fatal("2nd status should not trip")
+	}
+	if g.observe("s_git_loop", "turn_1", "run_command", branchListCmd) {
+		t.Fatal("git branch --show-current should not trip")
+	}
+	if !g.observe("s_git_loop", "turn_1", "run_command", statusCmd) {
+		t.Fatal("3rd identical git status without intervening mutation must trip doom_loop")
+	}
+}

@@ -404,7 +404,7 @@ func (s *Service) inspectHookToolRiskIn(sessionID, tool, cwd string, args map[st
 			}
 		}
 	}
-	for _, p := range allHookToolPaths(args) {
+	for _, p := range allHookToolPathsForTool(tool, args) {
 		if p == rawPath {
 			continue // already checked as the primary path above
 		}

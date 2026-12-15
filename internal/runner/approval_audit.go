@@ -123,7 +123,7 @@ func (s *approvalAuditStore) loadFromDisk() (uint64, []ApprovalAuditEntry, bool)
 		return 0, nil, false
 	}
 	if len(doc.Entries) > maxApprovalAuditEntries {
-		doc.Entries = doc.Entries[:maxApprovalAuditEntries]
+		doc.Entries = trimApprovalAuditEntries(doc.Entries, maxApprovalAuditEntries)
 	}
 	changed := false
 	deduped := make([]ApprovalAuditEntry, 0, len(doc.Entries))
@@ -200,7 +200,7 @@ func (s *approvalAuditStore) record(e ApprovalAuditEntry) {
 	}
 	s.entries = append([]ApprovalAuditEntry{e}, s.entries...)
 	if len(s.entries) > maxApprovalAuditEntries {
-		s.entries = s.entries[:maxApprovalAuditEntries]
+		s.entries = trimApprovalAuditEntries(s.entries, maxApprovalAuditEntries)
 	}
 	s.seq++
 	seq := s.seq
@@ -217,6 +217,39 @@ func (s *approvalAuditStore) record(e ApprovalAuditEntry) {
 		return
 	}
 	_ = s.persistSnapshotLocked(path, seq, snapshot)
+}
+
+func isRoutinePolicyAuditEntry(e ApprovalAuditEntry) bool {
+	return e.Source == "policy" && e.Decision != "reject" && e.Decision != "timeout" && e.Decision != "interrupted"
+}
+
+func trimApprovalAuditEntries(entries []ApprovalAuditEntry, limit int) []ApprovalAuditEntry {
+	if limit <= 0 || len(entries) <= limit {
+		return entries
+	}
+	excess := len(entries) - limit
+	drop := make([]bool, len(entries))
+	// Evict oldest routine policy auto-approvals first so manual approvals,
+	// rejections, timeouts, and exemptions stay auditable across busy sessions.
+	for i := len(entries) - 1; i >= 0 && excess > 0; i-- {
+		if isRoutinePolicyAuditEntry(entries[i]) {
+			drop[i] = true
+			excess--
+		}
+	}
+	for i := len(entries) - 1; i >= 0 && excess > 0; i-- {
+		if !drop[i] {
+			drop[i] = true
+			excess--
+		}
+	}
+	out := make([]ApprovalAuditEntry, 0, limit)
+	for i, e := range entries {
+		if !drop[i] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (s *approvalAuditStore) tryUnblockPersistenceLocked(path string) error {

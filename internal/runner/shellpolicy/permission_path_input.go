@@ -277,5 +277,16 @@ func hasAmbiguousPermissionPathInput(item map[string]interface{}, invalid func(s
 			args = parsed
 		}
 	}
+	if m, ok := args.(map[string]interface{}); ok && isEditSnippetTargetKey(permissionToolNameForArgs(item), m) {
+		for _, key := range append([]string{"movePath"}, toolArgPathKeys...) {
+			if strings.EqualFold(key, "target") {
+				continue
+			}
+			if check(m[key]) {
+				return true
+			}
+		}
+		return false
+	}
 	return check(args)
 }

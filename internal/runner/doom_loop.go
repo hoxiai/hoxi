@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -82,13 +83,183 @@ var (
 	doomLoopSedInPlaceRe   = regexp.MustCompile(`\bsed\b[^\n;|&]*\s-(?:[a-zA-Z]*i|--in-place)\b`)
 	doomLoopPerlInPlaceRe  = regexp.MustCompile(`\bperl\b[^\n;|&]*\s-[a-zA-Z]*i`)
 	doomLoopMutatingBinRe  = regexp.MustCompile(`\b(?:tee|patch|cp|mv|rm|mkdir|rmdir|touch|truncate|install|dd|chmod|chown|ln)\b`)
-	doomLoopGitMutateRe    = regexp.MustCompile(`\bgit\s+(?:apply|am|checkout|restore|reset|clean|revert|cherry-pick|merge|rebase|stash|mv|rm)\b`)
 	doomLoopInlineEvalRe   = regexp.MustCompile(`\b(?:python3?|node|ruby|perl|php)\b[^\n]*\s-(?:c|e)\b`)
 	doomLoopHeredocEvalRe  = regexp.MustCompile(`\b(?:python3?|node|ruby|perl|php|sh|bash|zsh)\b[^\n]*<<`)
 )
 
+var doomLoopGitMutateSubcommands = map[string]bool{
+	"add":         true,
+	"commit":      true,
+	"apply":       true,
+	"am":          true,
+	"checkout":    true,
+	"switch":      true,
+	"restore":     true,
+	"reset":       true,
+	"clean":       true,
+	"revert":      true,
+	"cherry-pick": true,
+	"merge":       true,
+	"rebase":      true,
+	"mv":          true,
+	"rm":          true,
+	"push":        true,
+	"pull":        true,
+	"fetch":       true,
+}
+
+func tokenizeDoomLoopWords(seg string) []string {
+	var words []string
+	var cur strings.Builder
+	var quote byte
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, cur.String())
+			cur.Reset()
+			inWord = false
+		}
+	}
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+				inWord = true
+			}
+			continue
+		}
+		if c == '\\' && i+1 < len(seg) {
+			i++
+			cur.WriteByte(seg[i])
+			inWord = true
+			continue
+		}
+		if quote == '"' {
+			if c == '"' {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+				inWord = true
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			inWord = true
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			flush()
+			continue
+		}
+		cur.WriteByte(c)
+		inWord = true
+	}
+	flush()
+	return words
+}
+
+func isDoomLoopMutatingGitSegment(words []string) bool {
+	i := 0
+	for i < len(words) {
+		w := words[i]
+		if strings.Contains(w, "=") && !strings.HasPrefix(w, "-") {
+			i++
+			continue
+		}
+		switch w {
+		case "if", "then", "else", "elif", "fi", "do", "done", "!", "time", "nohup", "command", "env":
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(words) {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(words[i], `\`, "/")))
+	if base != "git" && base != "git.exe" {
+		return false
+	}
+	i++
+	for i < len(words) && strings.HasPrefix(words[i], "-") {
+		f := words[i]
+		if f == "--" {
+			return false
+		}
+		switch f {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path":
+			i += 2
+		default:
+			i++
+		}
+	}
+	if i >= len(words) {
+		return false
+	}
+	sub := strings.ToLower(words[i])
+	rest := words[i+1:]
+	if doomLoopGitMutateSubcommands[sub] {
+		return true
+	}
+	switch sub {
+	case "stash":
+		if len(rest) == 0 {
+			return true
+		}
+		action := strings.ToLower(rest[0])
+		return action != "list" && action != "show"
+	case "worktree":
+		return len(rest) > 0 && strings.ToLower(rest[0]) != "list"
+	case "submodule":
+		return len(rest) > 0 && strings.ToLower(rest[0]) != "status"
+	case "tag":
+		if len(rest) == 0 {
+			return false
+		}
+		for _, a := range rest {
+			if a == "-l" || a == "--list" || a == "-v" || a == "--verify" {
+				return false
+			}
+		}
+		return true
+	case "branch":
+		for _, a := range rest {
+			switch a {
+			case "-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy", "--unset-upstream":
+				return true
+			}
+			if strings.HasPrefix(a, "--set-upstream-to") {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func hasDoomLoopMutatingGit(cmd string) bool {
+	if !strings.Contains(strings.ToLower(cmd), "git") {
+		return false
+	}
+	for _, seg := range splitCommandChain(cmd) {
+		if isDoomLoopMutatingGitSegment(tokenizeDoomLoopWords(seg)) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDoomLoopMutatingBash(cmd string) bool {
 	cmd = strings.TrimSpace(cmd)
+	if len(cmd) >= 2 && cmd[0] == '"' && cmd[len(cmd)-1] == '"' {
+		if unquoted, err := strconv.Unquote(cmd); err == nil {
+			cmd = strings.TrimSpace(unquoted)
+		}
+	}
 	if cmd == "" {
 		return false
 	}
@@ -101,7 +272,7 @@ func isDoomLoopMutatingBash(cmd string) bool {
 	return doomLoopSedInPlaceRe.MatchString(cmd) ||
 		doomLoopPerlInPlaceRe.MatchString(cmd) ||
 		doomLoopMutatingBinRe.MatchString(cmd) ||
-		doomLoopGitMutateRe.MatchString(cmd) ||
+		hasDoomLoopMutatingGit(cmd) ||
 		doomLoopInlineEvalRe.MatchString(cmd) ||
 		doomLoopHeredocEvalRe.MatchString(cmd)
 }

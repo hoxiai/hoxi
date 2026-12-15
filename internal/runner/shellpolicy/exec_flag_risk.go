@@ -32,7 +32,11 @@ var (
 
 	nodeOptionsExecRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader|-e|--eval|-p|--print|--inspect(?:-brk|-wait)?)(?:=|\s|$)`)
 
-	tarDangerLongPrefixes = []string{
+	tarDeleteLongPrefixes = []string{
+		"--remove-files",
+	}
+
+	tarExecLongPrefixes = []string{
 		"--to-command",
 		"--use-compress-program",
 		"--checkpoint-action",
@@ -40,22 +44,44 @@ var (
 		"--rmt-command",
 		"--info-script",
 		"--new-volume-script",
-		"--remove-files",
 	}
 
 	tarOldClusterRe = regexp.MustCompile(`^[A-Za-z]+$`)
 
-	rsyncDangerLongPrefixes = []string{
+	rsyncDeleteLongPrefixes = []string{
 		"--delete",
 		"--del",
 		"--remove-source-files",
 		"--remove-sent-files",
+	}
+
+	rsyncExecLongPrefixes = []string{
 		"--rsh",
 		"--rsync-path",
 	}
 
 	gitUploadPackSubs = setOf("fetch", "ls-remote", "clone", "pull")
 )
+
+type execFlagRiskClass struct {
+	deleteFlag    bool
+	dynamicExec   bool
+	nonExemptable bool
+	deleteTargets []string
+}
+
+func (c execFlagRiskClass) any() bool {
+	return c.deleteFlag || c.dynamicExec || c.nonExemptable
+}
+
+func (c *execFlagRiskClass) merge(other execFlagRiskClass) {
+	c.deleteFlag = c.deleteFlag || other.deleteFlag
+	c.dynamicExec = c.dynamicExec || other.dynamicExec
+	c.nonExemptable = c.nonExemptable || other.nonExemptable
+	if len(other.deleteTargets) > 0 {
+		c.deleteTargets = append(c.deleteTargets, other.deleteTargets...)
+	}
+}
 
 func isExecHijackAssignment(word string) bool {
 	eq := strings.IndexByte(word, '=')
@@ -83,28 +109,32 @@ func isExecHijackAssignment(word string) bool {
 }
 
 func hasExecFlagOrEnvRisk(command string) bool {
+	return classifyExecFlagOrEnvRisk(command).any()
+}
+
+func classifyExecFlagOrEnvRisk(command string) execFlagRiskClass {
+	var out execFlagRiskClass
 	for _, segment := range splitCommandChain(command) {
 		words := stripShellKeywords(shellWords(segment))
 		if len(words) == 0 {
 			continue
 		}
-		if segmentHasExecFlagOrEnvRisk(words) {
-			return true
-		}
+		out.merge(classifySegmentExecFlagOrEnvRisk(words))
 	}
-	return false
+	return out
 }
 
-func segmentHasExecFlagOrEnvRisk(words []string) bool {
+func classifySegmentExecFlagOrEnvRisk(words []string) execFlagRiskClass {
+	var out execFlagRiskClass
 	i := 0
 	for i < len(words) && execEnvAssignRe.MatchString(words[i]) {
 		if isExecHijackAssignment(words[i]) {
-			return true
+			out.nonExemptable = true
 		}
 		i++
 	}
 	if i >= len(words) {
-		return false
+		return out
 	}
 	words = words[i:]
 
@@ -116,17 +146,17 @@ func segmentHasExecFlagOrEnvRisk(words []string) bool {
 		case "export", "declare", "typeset":
 			for _, arg := range words[1:] {
 				if isExecHijackAssignment(arg) {
-					return true
+					out.nonExemptable = true
 				}
 			}
-			return false
+			return out
 		case "env":
 			k := 1
 			for k < len(words) {
 				w := words[k]
 				if execEnvAssignRe.MatchString(w) {
 					if isExecHijackAssignment(w) {
-						return true
+						out.nonExemptable = true
 					}
 					k++
 					continue
@@ -169,7 +199,7 @@ func segmentHasExecFlagOrEnvRisk(words []string) bool {
 			for k < len(words) {
 				w := words[k]
 				if w == "-v" || w == "-V" {
-					return false
+					return out
 				}
 				if w == "-p" {
 					k++
@@ -237,7 +267,7 @@ func segmentHasExecFlagOrEnvRisk(words []string) bool {
 		case "timeout", "gtimeout":
 			end, ok := timeoutPrefixLength(words)
 			if !ok {
-				return false
+				return out
 			}
 			words = words[end:]
 			continue
@@ -245,19 +275,19 @@ func segmentHasExecFlagOrEnvRisk(words []string) bool {
 		break
 	}
 	if len(words) == 0 {
-		return false
+		return out
 	}
 	base := normalizedExecBase(words[0])
 	args := words[1:]
 	switch base {
 	case "tar", "gtar", "bsdtar":
-		return hasUnsafeTarArgs(args)
+		out.merge(classifyTarArgs(args))
 	case "rsync":
-		return hasUnsafeRsyncArgs(args)
+		out.merge(classifyRsyncArgs(args))
 	case "git":
-		return hasUnsafeGitExecArgs(args)
+		out.merge(classifyGitExecArgs(args))
 	}
-	return false
+	return out
 }
 
 func normalizedExecBase(word string) string {
@@ -279,55 +309,126 @@ func matchLongFlagPrefix(arg string, prefixes []string) bool {
 	return false
 }
 
-func hasUnsafeTarArgs(args []string) bool {
-	for i, arg := range args {
-		if arg == "--" {
-			break
+func classifyTarArgs(args []string) execFlagRiskClass {
+	var out execFlagRiskClass
+	var positional []string
+	afterSep := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !afterSep && arg == "--" {
+			afterSep = true
+			continue
 		}
-		if matchLongFlagPrefix(arg, tarDangerLongPrefixes) {
-			return true
+		if afterSep {
+			positional = append(positional, arg)
+			continue
+		}
+		if matchLongFlagPrefix(arg, tarDeleteLongPrefixes) {
+			out.deleteFlag = true
+			continue
+		}
+		if matchLongFlagPrefix(arg, tarExecLongPrefixes) {
+			out.dynamicExec = true
+			continue
 		}
 		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
 			if strings.ContainsAny(arg[1:], "IF") {
-				return true
+				out.dynamicExec = true
 			}
-		} else if i == 0 && tarOldClusterRe.MatchString(arg) && strings.ContainsAny(arg, "IF") {
-			return true
+			if arg == "-f" || arg == "-C" || arg == "-T" || arg == "-X" {
+				i++
+			}
+			continue
+		}
+		if i == 0 && tarOldClusterRe.MatchString(arg) {
+			if strings.ContainsAny(arg, "IF") {
+				out.dynamicExec = true
+			}
+			if strings.ContainsRune(arg, 'f') {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") {
+			positional = append(positional, arg)
 		}
 	}
-	return false
+	if out.deleteFlag {
+		out.deleteTargets = positional
+	}
+	return out
 }
 
-func hasUnsafeRsyncArgs(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			break
+func classifyRsyncArgs(args []string) execFlagRiskClass {
+	var out execFlagRiskClass
+	var positional []string
+	afterSep := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !afterSep && arg == "--" {
+			afterSep = true
+			continue
+		}
+		if afterSep {
+			positional = append(positional, arg)
+			continue
 		}
 		lower := strings.ToLower(arg)
-		if matchLongFlagPrefix(lower, rsyncDangerLongPrefixes) || strings.HasPrefix(lower, "--delete-") {
-			return true
+		if matchLongFlagPrefix(lower, rsyncDeleteLongPrefixes) || strings.HasPrefix(lower, "--delete-") {
+			out.deleteFlag = true
+			continue
+		}
+		if matchLongFlagPrefix(lower, rsyncExecLongPrefixes) {
+			out.dynamicExec = true
+			if lower == "--rsh" || lower == "--rsync-path" {
+				i++
+			}
+			continue
 		}
 		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
 			if strings.ContainsRune(arg[1:], 'e') {
-				return true
+				out.dynamicExec = true
+				if strings.HasSuffix(arg, "e") {
+					i++
+				}
 			}
+			continue
 		}
+		if strings.HasPrefix(arg, "-") {
+			switch lower {
+			case "--exclude", "--include", "--exclude-from", "--include-from", "--files-from",
+				"--filter", "--log-file", "--password-file", "--temp-dir", "--compare-dest",
+				"--copy-dest", "--link-dest", "--backup-dir", "--suffix", "--chmod", "--chown",
+				"--usermap", "--groupmap", "--bwlimit", "--port", "--address", "--out-format":
+				i++
+			}
+			continue
+		}
+		positional = append(positional, arg)
 	}
-	return false
+	if out.deleteFlag {
+		out.deleteTargets = positional
+	}
+	return out
 }
 
-func hasUnsafeGitExecArgs(args []string) bool {
+func classifyGitExecArgs(args []string) execFlagRiskClass {
+	var out execFlagRiskClass
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
 		flag := args[i]
 		if flag == "--" {
-			return false
+			return out
 		}
 		if flag == "--exec-path" && i+1 < len(args) {
-			return true
+			out.nonExemptable = true
+			i += 2
+			continue
 		}
 		if strings.HasPrefix(flag, "--exec-path=") {
-			return true
+			out.nonExemptable = true
+			i++
+			continue
 		}
 		if flag == "-C" || flag == "--git-dir" || flag == "--work-tree" || flag == "--namespace" {
 			i += 2
@@ -335,25 +436,25 @@ func hasUnsafeGitExecArgs(args []string) bool {
 		}
 		if flag == "-c" || flag == "--config-env" {
 			if i+1 < len(args) && isRiskyGitConfigEntry(args[i+1]) {
-				return true
+				out.nonExemptable = true
 			}
 			i += 2
 			continue
 		}
 		if strings.HasPrefix(flag, "-c") && len(flag) > 2 {
 			if isRiskyGitConfigEntry(flag[2:]) {
-				return true
+				out.nonExemptable = true
 			}
 		}
 		if strings.HasPrefix(flag, "--config-env=") {
 			if isRiskyGitConfigEntry(strings.TrimPrefix(flag, "--config-env=")) {
-				return true
+				out.nonExemptable = true
 			}
 		}
 		i++
 	}
 	if i >= len(args) {
-		return false
+		return out
 	}
 	sub := strings.ToLower(args[i])
 	rest := args[i+1:]
@@ -366,41 +467,41 @@ func hasUnsafeGitExecArgs(args []string) bool {
 		switch {
 		case gitUploadPackSubs[sub]:
 			if lower == "--upload-pack" || strings.HasPrefix(lower, "--upload-pack=") {
-				return true
+				out.dynamicExec = true
 			}
 			if sub == "ls-remote" && (arg == "-u" || (strings.HasPrefix(arg, "-u") && len(arg) > 2)) {
-				return true
+				out.dynamicExec = true
 			}
 			if sub == "clone" {
 				if (arg == "-c" || lower == "--config") && j+1 < len(rest) {
 					if isRiskyGitConfigEntry(rest[j+1]) {
-						return true
+						out.nonExemptable = true
 					}
 					j++
 					continue
 				}
 				if strings.HasPrefix(arg, "-c") && len(arg) > 2 && isRiskyGitConfigEntry(arg[2:]) {
-					return true
+					out.nonExemptable = true
 				}
 				if strings.HasPrefix(lower, "--config=") && isRiskyGitConfigEntry(arg[len("--config="):]) {
-					return true
+					out.nonExemptable = true
 				}
 			}
 		case sub == "push":
 			if lower == "--receive-pack" || strings.HasPrefix(lower, "--receive-pack=") ||
 				lower == "--exec" || strings.HasPrefix(lower, "--exec=") {
-				return true
+				out.dynamicExec = true
 			}
 		case sub == "grep":
 			if lower == "--open-files-in-pager" || strings.HasPrefix(lower, "--open-files-in-pager=") {
-				return true
+				out.dynamicExec = true
 			}
 			if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'O') {
-				return true
+				out.dynamicExec = true
 			}
 		}
 	}
-	return false
+	return out
 }
 
 func isRiskyGitConfigEntry(entry string) bool {

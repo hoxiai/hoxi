@@ -15,6 +15,7 @@ import {
   isGlobalHoxiHomePath,
   isProjectClaudeConfigReadPath,
   isProjectHoxiBareDir,
+  isProjectHoxiMemorySessionReadPath,
   isProjectHoxiScratchConstPath,
   isProjectHoxiScratchPath,
   isProjectHoxiScratchReadPath,
@@ -25,6 +26,7 @@ export {
   isGlobalHoxiHomePath,
   isProjectClaudeConfigReadPath,
   isProjectHoxiBareDir,
+  isProjectHoxiMemorySessionReadPath,
   isProjectHoxiScratchConstPath,
   isProjectHoxiScratchPath,
   isProjectHoxiScratchReadPath,
@@ -43,12 +45,17 @@ const CLAUDE_SKILL_CREDENTIAL_NAMES = new Set(["auth.json", "credentials.json", 
 const CLAUDE_SKILL_SHELL_READ_TOOLS = new Set(["cat", "head", "tail", "grep", "rg", "sed", "awk", "jq", "diff", "cmp", "stat", "file", "ls", "find", "wc", "nl", "cut"]);
 const CLAUDE_SKILL_READ_TOOL_DIRS = new Set(["/usr/local/go/bin", "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
 
-function isRoutineHoxiSubpath(slash) {
+function hasPathSubpath(slash, rel) {
+  return slash === rel || slash.startsWith(`${rel}/`) || slash.endsWith(`/${rel}`) || slash.includes(`/${rel}/`);
+}
+
+export function isRoutineHoxiSubpath(slash) {
   return (
-    slash.includes("/.hoxi/skills/") || slash.includes("/.hoxi/attachments/") || slash.includes("/.agents/skills/") ||
-    slash.includes("/.hoxi/work/packages/") || slash.includes("/.hoxi/work/runtimes/") ||
-    slash.startsWith(".hoxi/skills/") || slash.startsWith(".hoxi/attachments/") || slash.startsWith(".agents/skills/") ||
-    slash.startsWith(".hoxi/work/packages/") || slash.startsWith(".hoxi/work/runtimes/")
+    hasPathSubpath(slash, ".hoxi/skills") ||
+    hasPathSubpath(slash, ".agents/skills") ||
+    hasPathSubpath(slash, ".hoxi/attachments") ||
+    hasPathSubpath(slash, ".hoxi/work/packages") ||
+    hasPathSubpath(slash, ".hoxi/work/runtimes")
   );
 }
 
@@ -135,6 +142,11 @@ export function hasAmbiguousPermissionPathInput(input, invalidPath) {
   if (["filepath", "filePath", "path", "target", "parentDir", "dir", "directories", "files"].some((key) => check(meta[key]))) return true;
   let args = meta.args;
   if (typeof args === "string") { try { args = JSON.parse(args); } catch {} }
+  if (args && typeof args === "object" && !Array.isArray(args) && isEditSnippetTargetKey(permissionToolNameForArgs(input), args)) {
+    return ["movePath", ...TOOL_ARG_PATH_KEYS]
+      .filter((key) => key.toLowerCase() !== "target")
+      .some((key) => check(args[key]));
+  }
   return check(args);
 }
 
@@ -197,6 +209,7 @@ export function isSecretPath(rawPath) {
     isProjectHoxiScratchPath(rawPath) ||
     isProjectHoxiBareDir(rawPath) ||
     isProjectHoxiScratchReadPath(rawPath) ||
+    isProjectHoxiMemorySessionReadPath(rawPath) ||
     isProjectClaudeConfigReadPath(rawPath)
   ) {
     return false;
@@ -229,7 +242,7 @@ function isSensitiveExternalPathWith(rawPath, checkProtected) {
     const base = slash.slice(slash.lastIndexOf("/") + 1);
     if (SENSITIVE_BASENAMES.has(base) || SENSITIVE_ENV_BASENAME_RE.test(base) || SENSITIVE_KEY_BASENAME_RE.test(base)) return true;
     if (isRoutineHoxiSubpath(slash) || isProjectHoxiScratchPath(cand)) continue;
-    if (!checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectClaudeConfigReadPath(cand))) {
+    if (!checkProtected && (isProjectHoxiBareDir(cand) || isProjectHoxiScratchReadPath(cand) || isProjectHoxiMemorySessionReadPath(cand) || isProjectClaudeConfigReadPath(cand))) {
       continue;
     }
     if (checkProtected && isProtectedPath(cand)) return true;
@@ -249,7 +262,7 @@ export function isProtectedPath(rawPath) {
   const slash = stripWorktreePrefix(cleaned);
   if (!slash) return false;
   const hasSubstTraversal = rawSlash.includes("..") && (rawSlash.includes("$(") || rawSlash.includes("_dirname_") || rawSlash.includes("_hoxi_dirname_"));
-  if (!hasSubstTraversal && (slash.includes("/.hoxi/attachments/") || slash.startsWith(".hoxi/attachments/"))) {
+  if (!hasSubstTraversal && hasPathSubpath(slash, ".hoxi/attachments")) {
     return false;
   }
   if (isProjectHoxiScratchPath(rawPath)) return false;
@@ -278,6 +291,7 @@ export function isProtectedShellReadPath(rawPath) {
     isProjectHoxiScratchPath(rawPath) ||
     isProjectHoxiBareDir(rawPath) ||
     isProjectHoxiScratchReadPath(rawPath) ||
+    isProjectHoxiMemorySessionReadPath(rawPath) ||
     isProjectClaudeConfigReadPath(rawPath)
   ) {
     return false;
@@ -391,12 +405,53 @@ export function hasRiskySearchSelector(tool, rawArgs) {
 
 const TOOL_ARG_PATH_KEYS_LOWER = new Set(TOOL_ARG_PATH_KEYS.map((k) => k.trim().toLowerCase()));
 
-export function extractToolArgPaths(rawArgs) {
+export function permissionToolNameForArgs(input) {
+  const meta = input?.metadata || {};
+  const metaTool = typeof meta.tool === "string" ? meta.tool.trim().toLowerCase() : "";
+  if (metaTool) return metaTool;
+  const objTool = typeof input?.tool?.name === "string" ? input.tool.name.trim().toLowerCase() : "";
+  if (objTool) return objTool;
+  const perm = String(input?.permission || input?.type || "").trim().toLowerCase();
+  if (perm === "tool") {
+    const firstPat = Array.isArray(input?.patterns) && typeof input.patterns[0] === "string" ? input.patterns[0] : input?.pattern;
+    return String(firstPat || "").trim().toLowerCase();
+  }
+  return perm;
+}
+
+function isEditSnippetTargetKey(tool, obj) {
+  if (String(tool || "").trim().toLowerCase() !== "edit_file" || !obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return false;
+  }
+  let hasPath = false;
+  let hasReplacement = false;
+  let targetKeys = 0;
+  let targetIsString = false;
+  for (const [key, val] of Object.entries(obj)) {
+    const lk = String(key || "").trim().toLowerCase();
+    if (lk === "target") {
+      targetKeys++;
+      targetIsString = typeof val === "string";
+    } else if (lk === "replacement") {
+      hasReplacement = true;
+    } else if (TOOL_ARG_PATH_KEYS_LOWER.has(lk)) {
+      if ((typeof val === "string" && val.trim()) || (Array.isArray(val) && val.some((x) => typeof x === "string" && x.trim()))) {
+        hasPath = true;
+      }
+    }
+  }
+  return hasPath && hasReplacement && targetKeys === 1 && targetIsString;
+}
+
+export function extractToolArgPaths(rawArgs, tool = "") {
   const obj = toolArgsObject(rawArgs);
   if (!obj) return [];
+  const skipTarget = isEditSnippetTargetKey(tool, obj);
   const out = [];
   for (const [key, val] of Object.entries(obj)) {
-    if (!TOOL_ARG_PATH_KEYS_LOWER.has(String(key || "").trim().toLowerCase())) continue;
+    const lk = String(key || "").trim().toLowerCase();
+    if (skipTarget && lk === "target") continue;
+    if (!TOOL_ARG_PATH_KEYS_LOWER.has(lk)) continue;
     if (typeof val === "string" && val.trim()) {
       out.push(val.trim());
     } else if (Array.isArray(val)) {
@@ -419,7 +474,7 @@ export function externalDirectoryTargets(input) {
     meta.filepath, meta.filePath, meta.path, meta.target, meta.parentDir, meta.dir,
     ...(Array.isArray(meta.directories) ? meta.directories : []),
     ...(Array.isArray(meta.files) ? meta.files.map((f) => f?.filePath || f?.filepath || f?.file || f?.path || "") : []),
-    ...extractToolArgPaths(meta.args),
+    ...extractToolArgPaths(meta.args, permissionToolNameForArgs(input)),
   ]) {
     if (typeof value === "string" && value.trim()) out.push(value.trim());
   }

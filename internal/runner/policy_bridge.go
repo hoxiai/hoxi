@@ -199,6 +199,9 @@ func rawHookToolPath(args map[string]interface{}) string { return shellpolicy.Ra
 func allHookToolPaths(args map[string]interface{}) []string {
 	return shellpolicy.AllHookToolPaths(args)
 }
+func allHookToolPathsForTool(tool string, args map[string]interface{}) []string {
+	return shellpolicy.AllHookToolPathsForTool(tool, args)
+}
 func recoverableCandidates(item map[string]interface{}, worktree string) ([]string, bool) {
 	return shellpolicy.RecoverableCandidates(item, worktree)
 }

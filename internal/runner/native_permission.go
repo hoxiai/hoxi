@@ -246,7 +246,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 					matchedToolRoot = root
 				}
 				if !req.ForceAsk && s.hookEditAutoApproved(cred, effRec, effRec.WorktreePath, req.ToolName, args, target, string(RuntimeNative)) {
-					leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
+					leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, req.ToolName, args, target)
 					if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
 						return fmt.Errorf("%s", leaseReason)
 					}
@@ -260,7 +260,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		}
 		if !req.IsRead && isNativeEditToolName(lowerTool) {
 			if target := resolveHookToolPath(effRec.WorktreePath, args); target != "" {
-				leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, args, target)
+				leasePaths := resolveAllHookToolPaths(effRec.WorktreePath, req.ToolName, args, target)
 				if ok, leaseReason := s.acquireNativeSubagentFileLeases(ctx, rec.ID, cred.subagentSessionID, leasePaths); !ok {
 					return fmt.Errorf("%s", leaseReason)
 				}
@@ -270,7 +270,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 	}
 }
 
-func resolveAllHookToolPaths(baseDir string, args map[string]interface{}, primary string) []string {
+func resolveAllHookToolPaths(baseDir, tool string, args map[string]interface{}, primary string) []string {
 	seen := make(map[string]struct{}, 4)
 	out := make([]string, 0, 4)
 	add := func(p string) {
@@ -285,7 +285,7 @@ func resolveAllHookToolPaths(baseDir string, args map[string]interface{}, primar
 		out = append(out, p)
 	}
 	add(primary)
-	for _, raw := range allHookToolPaths(args) {
+	for _, raw := range allHookToolPathsForTool(tool, args) {
 		add(resolveHookToolPath(baseDir, map[string]interface{}{"path": raw}))
 	}
 	return out
@@ -323,7 +323,7 @@ func (s *Service) gateNativeToolCall(
 		}
 		if root, ok := matchSessionRoot(roots, targetPath); ok {
 			baseRoot = root
-			if allHookToolPathsInRoots(baseRoot, roots, args) {
+			if allHookToolPathsInRoots(baseRoot, roots, tool, args) {
 				externalDir = false
 			}
 			if editToolNames[lowerTool] && isProtectedWorktreePath(root, targetPath) {

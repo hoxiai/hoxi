@@ -19,6 +19,11 @@ import {
   isSafeQuotedHeredocSSHWords,
   isUnsafeFindHeredocArgs,
 } from "./trusted-case-split.js";
+import {
+  isSafeFileHeredocScriptExec,
+  isSafeLocalVenvPythonPath,
+  isSafeNonShellFileHeredocSegment,
+} from "./trusted-exec-helpers.js";
 
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const HEREDOC_WORD_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -53,6 +58,7 @@ const HEREDOC_OWNER_NONE = 0;
 const HEREDOC_OWNER_DIRECT = 1;
 const HEREDOC_OWNER_SSH = 2;
 const HEREDOC_OWNER_FILE = 3;
+const HEREDOC_OWNER_SAFE_FILE = 4;
 
 const isBoundary = (c) => " \t\r\n;&|()<>".includes(c);
 const baseName = (w) => (w.includes("/") ? w.slice(w.lastIndexOf("/") + 1) : w);
@@ -64,7 +70,9 @@ export function stripNonShellQuotedHeredocs(s, helpers) {
   const chunks = [];
   const state = { quote: "", outer: [] };
   let anyStrip = false;
+  let hasDirectHeredoc = false;
   let hasFileHeredoc = false;
+  let hasUnsafeFileHeredoc = false;
   let hasSSHHeredoc = false;
   let prevLineCont = false;
   let prevDanglingPipe = false;
@@ -103,7 +111,9 @@ export function stripNonShellQuotedHeredocs(s, helpers) {
       chunks.push({ header: "", rawLines, ownerStart: 0, strip: false });
       continue;
     }
-    if (ownerInfo.kind === HEREDOC_OWNER_FILE) hasFileHeredoc = true;
+    if (ownerInfo.kind === HEREDOC_OWNER_DIRECT) hasDirectHeredoc = true;
+    else if (ownerInfo.kind === HEREDOC_OWNER_FILE) { hasFileHeredoc = true; hasUnsafeFileHeredoc = true; }
+    else if (ownerInfo.kind === HEREDOC_OWNER_SAFE_FILE) hasFileHeredoc = true;
     else if (ownerInfo.kind === HEREDOC_OWNER_SSH) hasSSHHeredoc = true;
     chunks.push({ header: taken.line, rawLines, ownerStart: ownerInfo.ownerStart, strip: true });
     anyStrip = true;
@@ -127,14 +137,15 @@ export function stripNonShellQuotedHeredocs(s, helpers) {
   const allowSafeSSH = !hasFileHeredoc && hasSSHHeredoc;
   if (!hasFileHeredoc && firstStripOffset > 0 && !hasShellLoopKeyword(joined, helpers)) {
     if (
-      hasPossibleShellExecutorWith(joined.slice(0, firstStripOffset), 0, helpers, true, false, norm) ||
-      hasPossibleShellExecutorWith(joined.slice(firstStripOffset), 0, helpers, false, allowSafeSSH, norm)
+      hasPossibleShellExecutorWith(joined.slice(0, firstStripOffset), 0, helpers, true, false, false, norm) ||
+      hasPossibleShellExecutorWith(joined.slice(firstStripOffset), 0, helpers, false, allowSafeSSH, false, norm)
     ) {
       return null;
     }
     return joined;
   }
-  if (hasPossibleShellExecutorWith(joined, 0, helpers, false, allowSafeSSH, norm)) return null;
+  const allowFileScriptExec = hasFileHeredoc && !hasUnsafeFileHeredoc && !hasDirectHeredoc && !hasSSHHeredoc && !hasShellLoopKeyword(joined, helpers);
+  if (hasPossibleShellExecutorWith(joined, 0, helpers, false, allowSafeSSH, allowFileScriptExec, norm)) return null;
   return joined;
 }
 
@@ -376,7 +387,7 @@ function classifyNonShellHeredocSegment(rawSeg, pipedIn, pipedOut, helpers, full
   }
   if (idx >= spans.length) return HEREDOC_OWNER_NONE;
   const words = spans.slice(idx).map((sp) => sp.word);
-  const unwrapped = unwrapSafeExecPrefixes(words, normalizeAbsoluteTool);
+  const unwrapped = unwrapSafeExecPrefixes(words, normalizeAbsoluteTool, fullSrc);
   if (!unwrapped || unwrapped.lookupOnly || unwrapped.words.length === 0) return HEREDOC_OWNER_NONE;
   for (let k = idx; k < idx + unwrapped.consumed; k++) {
     const rt = seg.slice(spans[k].start, spans[k].end);
@@ -384,7 +395,11 @@ function classifyNonShellHeredocSegment(rawSeg, pipedIn, pipedOut, helpers, full
   }
   const cmdIdx = idx + unwrapped.consumed;
   const rawCmd = seg.slice(spans[cmdIdx].start, spans[cmdIdx].end);
-  if (!UNSAFE_RAW_CMD_RE.test(rawCmd) && isSafeLocalEsbuildPath(spans[cmdIdx].word) && !pipedOut) {
+  if (
+    !UNSAFE_RAW_CMD_RE.test(rawCmd) &&
+    !pipedOut &&
+    (isSafeLocalEsbuildPath(spans[cmdIdx].word) || isSafeLocalVenvPythonPath(spans[cmdIdx].word, fullSrc))
+  ) {
     return HEREDOC_OWNER_DIRECT;
   }
   if (UNSAFE_RAW_CMD_RE.test(rawCmd) || isNonSystemPathExecutable(spans[cmdIdx].word)) return HEREDOC_OWNER_NONE;
@@ -393,15 +408,17 @@ function classifyNonShellHeredocSegment(rawSeg, pipedIn, pipedOut, helpers, full
   if (base === "ssh" && !pipedOut && isSafeQuotedHeredocSSHWords(unwrapped.words, normalizeAbsoluteTool, fullSrc)) {
     return HEREDOC_OWNER_SSH;
   }
-  if ((base === "cat" || base === "tee") && !pipedIn && !pipedOut) return HEREDOC_OWNER_FILE;
+  if ((base === "cat" || base === "tee") && !pipedIn && !pipedOut) {
+    return isSafeNonShellFileHeredocSegment(base, unwrapped.words) ? HEREDOC_OWNER_SAFE_FILE : HEREDOC_OWNER_FILE;
+  }
   return HEREDOC_OWNER_NONE;
 }
 
-function unwrapSafeExecPrefixes(words, normalizeAbsoluteTool) {
+function unwrapSafeExecPrefixes(words, normalizeAbsoluteTool, fullSrc = "") {
   const origLen = words.length;
   while (words.length > 0) {
     if (isNonSystemPathExecutable(words[0])) {
-      if (isSafeLocalEsbuildPath(words[0])) {
+      if (isSafeLocalEsbuildPath(words[0]) || isSafeLocalVenvPythonPath(words[0], fullSrc)) {
         return { words, consumed: origLen - words.length, lookupOnly: false };
       }
       return null;
@@ -544,10 +561,10 @@ function hasUnquotedCommandOrProcSub(s) {
 }
 
 export function hasPossibleShellExecutor(s, depth, helpers) {
-  return hasPossibleShellExecutorWith(s, depth, helpers, false, false, s);
+  return hasPossibleShellExecutorWith(s, depth, helpers, false, false, false, s);
 }
 
-function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allowSafeSSH, fullSrc) {
+function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allowSafeSSH, allowFileScriptExec, fullSrc) {
   if (depth > 4 || hasUnquotedBacktick(s)) return true;
   let joined = helpers.joinLineContinuations(s);
   const unpacked = helpers.extractProcessSubstitutions(joined);
@@ -563,7 +580,7 @@ function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allo
       ) {
         return true;
       }
-      if (hasPossibleShellExecutorWith(joined.slice(start + 1, end), depth + 1, helpers, allowExternalExec, allowSafeSSH, fullSrc)) return true;
+      if (hasPossibleShellExecutorWith(joined.slice(start + 1, end), depth + 1, helpers, allowExternalExec, allowSafeSSH, allowFileScriptExec, fullSrc)) return true;
     }
     joined = helpers.eraseSubshells(joined);
   }
@@ -582,7 +599,7 @@ function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allo
       words = words.slice(1);
     }
     if (words.length === 0) continue;
-    const unwrapped = unwrapSafeExecPrefixes(words, helpers.normalizeAbsoluteTool);
+    const unwrapped = unwrapSafeExecPrefixes(words, helpers.normalizeAbsoluteTool, fullSrc);
     if (!unwrapped) {
       if (allowExternalExec && isNonSystemPathExecutable(words[0]) && !DYNAMIC_CMD_WORD_RE.test(words[0])) continue;
       return true;
@@ -592,6 +609,14 @@ function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allo
     if (words[0] !== "[" && words[0] !== "[[" && DYNAMIC_CMD_WORD_RE.test(words[0])) return true;
     const base = baseName(helpers.normalizeAbsoluteTool(words[0])).toLowerCase();
     if (base === "esbuild" && isSafeLocalEsbuildPath(words[0]) && !pipedIn[i]) continue;
+    if (
+      isSafeLocalVenvPythonPath(words[0], fullSrc) &&
+      !pipedIn[i] &&
+      !hasUnquotedChar(seg, "<") &&
+      (!isPossibleScriptFileExec(base, words.slice(1)) || (allowFileScriptExec && isSafeFileHeredocScriptExec(base, words.slice(1))))
+    ) {
+      continue;
+    }
     if (base === "find") {
       if (isUnsafeFindHeredocArgs(words.slice(1))) return true;
       continue;
@@ -604,7 +629,7 @@ function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allo
     }
     if (
       base === "trap" &&
-      isSafeHeredocCleanupTrap(words.slice(1), (body) => !hasPossibleShellExecutorWith(body, depth + 1, helpers, false, false, fullSrc))
+      isSafeHeredocCleanupTrap(words.slice(1), (body) => !hasPossibleShellExecutorWith(body, depth + 1, helpers, false, false, false, fullSrc))
     ) {
       continue;
     }
@@ -618,7 +643,7 @@ function hasPossibleShellExecutorWith(s, depth, helpers, allowExternalExec, allo
     const isInline = Boolean(inlineScriptTool(base));
     if (
       (isInline || TRUSTED_SCRIPT_RUNNERS.has(base) || base === "nodejs" || base === "rscript") &&
-      (pipedIn[i] || hasUnquotedChar(seg, "<") || (!allowExternalExec && isPossibleScriptFileExec(base, words.slice(1))))
+      (pipedIn[i] || hasUnquotedChar(seg, "<") || (!allowExternalExec && isPossibleScriptFileExec(base, words.slice(1)) && !(allowFileScriptExec && isSafeFileHeredocScriptExec(base, words.slice(1)))))
     ) {
       return true;
     }

@@ -476,11 +476,39 @@ func parseToolArgs(raw interface{}) map[string]interface{} {
 	return nil
 }
 
-func toolArgPaths(raw interface{}) []string {
+func permissionToolNameForArgs(item map[string]interface{}) string {
+	meta := itemMetadata(item)
+	if t := strings.ToLower(strings.TrimSpace(firstString(meta["tool"]))); t != "" {
+		return t
+	}
+	if toolObj, ok := item["tool"].(map[string]interface{}); ok {
+		if t := strings.ToLower(strings.TrimSpace(firstString(toolObj["name"]))); t != "" {
+			return t
+		}
+	}
+	perm := permissionName(item)
+	if perm == "tool" {
+		if pats := stringList(item["patterns"]); len(pats) > 0 {
+			return strings.ToLower(strings.TrimSpace(pats[0]))
+		}
+		return strings.ToLower(strings.TrimSpace(firstString(item["pattern"])))
+	}
+	return perm
+}
+
+func toolArgPathsForTool(tool string, raw interface{}) []string {
 	args := parseToolArgs(raw)
+	if len(args) == 0 {
+		return nil
+	}
+	skipTarget := isEditSnippetTargetKey(tool, args)
 	var out []string
 	for key, val := range args {
-		if hookToolPathKeyLower[strings.ToLower(strings.TrimSpace(key))] {
+		lk := strings.ToLower(strings.TrimSpace(key))
+		if skipTarget && lk == "target" {
+			continue
+		}
+		if hookToolPathKeyLower[lk] {
 			out = append(out, stringList(val)...)
 		}
 	}
@@ -559,7 +587,7 @@ func isDestructivePermissionRequest(item map[string]interface{}) bool {
 			candidates = append(candidates, stringList(meta[key])...)
 		}
 		candidates = append(candidates, metadataFilePaths(meta)...)
-		candidates = append(candidates, toolArgPaths(meta["args"])...)
+		candidates = append(candidates, toolArgPathsForTool(permissionToolNameForArgs(item), meta["args"])...)
 		readOnlyTool := perm == "tool" && !editToolNames[tool] && (readToolNames[tool] || isReadOnlyTaskStatusItem(item))
 		if readOnlyTool && HasRiskySearchSelector(tool, parseToolArgs(meta["args"])) {
 			return true
@@ -672,8 +700,12 @@ func categoryTargets(item map[string]interface{}, category string) []string {
 		keys = editTargetKeys
 		add(metadataFilePaths(meta)...)
 	}
+	skipArgTarget := isEditSnippetTargetKey(permissionToolNameForArgs(item), args)
 	for _, key := range keys {
 		add(stringList(meta[key])...)
+		if skipArgTarget && strings.EqualFold(key, "target") {
+			continue
+		}
 		add(stringList(args[key])...)
 	}
 	return out

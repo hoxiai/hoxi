@@ -26,7 +26,8 @@ const EXEC_HIJACK_ENV_NAMES = new Set([
 
 const NODE_OPTIONS_EXEC_RE = /(?:^|\s)(?:-r|--require|--import|--loader|--experimental-loader|-e|--eval|-p|--print|--inspect(?:-brk|-wait)?)(?:=|\s|$)/i;
 
-const TAR_DANGER_LONG_PREFIXES = [
+const TAR_DELETE_LONG_PREFIXES = ["--remove-files"];
+const TAR_EXEC_LONG_PREFIXES = [
   "--to-command",
   "--use-compress-program",
   "--checkpoint-action",
@@ -34,19 +35,23 @@ const TAR_DANGER_LONG_PREFIXES = [
   "--rmt-command",
   "--info-script",
   "--new-volume-script",
-  "--remove-files",
 ];
 
 const TAR_OLD_CLUSTER_RE = /^[A-Za-z]+$/;
 
-const RSYNC_DANGER_LONG_PREFIXES = [
+const RSYNC_DELETE_LONG_PREFIXES = [
   "--delete",
   "--del",
   "--remove-source-files",
   "--remove-sent-files",
-  "--rsh",
-  "--rsync-path",
 ];
+const RSYNC_EXEC_LONG_PREFIXES = ["--rsh", "--rsync-path"];
+const RSYNC_VALUE_LONG_FLAGS = new Set([
+  "--exclude", "--include", "--exclude-from", "--include-from", "--files-from",
+  "--filter", "--log-file", "--password-file", "--temp-dir", "--compare-dest",
+  "--copy-dest", "--link-dest", "--backup-dir", "--suffix", "--chmod", "--chown",
+  "--usermap", "--groupmap", "--bwlimit", "--port", "--address", "--out-format",
+]);
 
 const GIT_UPLOAD_PACK_SUBS = new Set(["fetch", "ls-remote", "clone", "pull"]);
 const GIT_EXEC_CONFIG_KEYS = new Set([
@@ -90,28 +95,72 @@ function matchLongFlagPrefix(arg, prefixes) {
   return prefixes.some((p) => lower === p || lower.startsWith(p + "="));
 }
 
-function hasUnsafeTarArgs(args) {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === "--") break;
-    if (matchLongFlagPrefix(arg, TAR_DANGER_LONG_PREFIXES)) return true;
-    if (arg.startsWith("-") && !arg.startsWith("--")) {
-      if (/[IF]/.test(arg.slice(1))) return true;
-    } else if (i === 0 && TAR_OLD_CLUSTER_RE.test(arg) && /[IF]/.test(arg)) {
-      return true;
-    }
-  }
-  return false;
+function mergeRisk(dst, src) {
+  dst.deleteFlag = dst.deleteFlag || src.deleteFlag;
+  dst.dynamicExec = dst.dynamicExec || src.dynamicExec;
+  dst.nonExemptable = dst.nonExemptable || src.nonExemptable;
+  if (src.deleteTargets.length > 0) dst.deleteTargets.push(...src.deleteTargets);
 }
 
-function hasUnsafeRsyncArgs(args) {
-  for (const arg of args) {
-    if (arg === "--") break;
-    const lower = arg.toLowerCase();
-    if (matchLongFlagPrefix(lower, RSYNC_DANGER_LONG_PREFIXES) || lower.startsWith("--delete-")) return true;
-    if (arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("e")) return true;
+function classifyTarArgs(args) {
+  const out = { deleteFlag: false, dynamicExec: false, nonExemptable: false, deleteTargets: [] };
+  const positional = [];
+  let afterSep = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!afterSep && arg === "--") { afterSep = true; continue; }
+    if (afterSep) { positional.push(arg); continue; }
+    if (matchLongFlagPrefix(arg, TAR_DELETE_LONG_PREFIXES)) { out.deleteFlag = true; continue; }
+    if (matchLongFlagPrefix(arg, TAR_EXEC_LONG_PREFIXES)) { out.dynamicExec = true; continue; }
+    if (arg.startsWith("-") && !arg.startsWith("--")) {
+      if (/[IF]/.test(arg.slice(1))) out.dynamicExec = true;
+      if (arg === "-f" || arg === "-C" || arg === "-T" || arg === "-X") i++;
+      continue;
+    }
+    if (i === 0 && TAR_OLD_CLUSTER_RE.test(arg)) {
+      if (/[IF]/.test(arg)) out.dynamicExec = true;
+      if (arg.includes("f")) i++;
+      continue;
+    }
+    if (!arg.startsWith("-")) positional.push(arg);
   }
-  return false;
+  if (out.deleteFlag) out.deleteTargets = positional;
+  return out;
+}
+
+function classifyRsyncArgs(args) {
+  const out = { deleteFlag: false, dynamicExec: false, nonExemptable: false, deleteTargets: [] };
+  const positional = [];
+  let afterSep = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!afterSep && arg === "--") { afterSep = true; continue; }
+    if (afterSep) { positional.push(arg); continue; }
+    const lower = arg.toLowerCase();
+    if (matchLongFlagPrefix(lower, RSYNC_DELETE_LONG_PREFIXES) || lower.startsWith("--delete-")) {
+      out.deleteFlag = true;
+      continue;
+    }
+    if (matchLongFlagPrefix(lower, RSYNC_EXEC_LONG_PREFIXES)) {
+      out.dynamicExec = true;
+      if (lower === "--rsh" || lower === "--rsync-path") i++;
+      continue;
+    }
+    if (arg.startsWith("-") && !arg.startsWith("--")) {
+      if (arg.slice(1).includes("e")) {
+        out.dynamicExec = true;
+        if (arg.endsWith("e")) i++;
+      }
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      if (RSYNC_VALUE_LONG_FLAGS.has(lower)) i++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  if (out.deleteFlag) out.deleteTargets = positional;
+  return out;
 }
 
 function isRiskyGitConfigEntry(entry) {
@@ -127,31 +176,32 @@ function isRiskyGitConfigEntry(entry) {
   return false;
 }
 
-function hasUnsafeGitExecArgs(args) {
+function classifyGitExecArgs(args) {
+  const out = { deleteFlag: false, dynamicExec: false, nonExemptable: false, deleteTargets: [] };
   let i = 0;
   while (i < args.length && args[i].startsWith("-")) {
     const flag = args[i];
-    if (flag === "--") return false;
-    if (flag === "--exec-path" && i + 1 < args.length) return true;
-    if (flag.startsWith("--exec-path=")) return true;
+    if (flag === "--") return out;
+    if (flag === "--exec-path" && i + 1 < args.length) { out.nonExemptable = true; i += 2; continue; }
+    if (flag.startsWith("--exec-path=")) { out.nonExemptable = true; i++; continue; }
     if (flag === "-C" || flag === "--git-dir" || flag === "--work-tree" || flag === "--namespace") {
       i += 2;
       continue;
     }
     if (flag === "-c" || flag === "--config-env") {
-      if (i + 1 < args.length && isRiskyGitConfigEntry(args[i + 1])) return true;
+      if (i + 1 < args.length && isRiskyGitConfigEntry(args[i + 1])) out.nonExemptable = true;
       i += 2;
       continue;
     }
     if (flag.startsWith("-c") && flag.length > 2) {
-      if (isRiskyGitConfigEntry(flag.slice(2))) return true;
+      if (isRiskyGitConfigEntry(flag.slice(2))) out.nonExemptable = true;
     }
     if (flag.startsWith("--config-env=")) {
-      if (isRiskyGitConfigEntry(flag.slice("--config-env=".length))) return true;
+      if (isRiskyGitConfigEntry(flag.slice("--config-env=".length))) out.nonExemptable = true;
     }
     i++;
   }
-  if (i >= args.length) return false;
+  if (i >= args.length) return out;
   const sub = args[i].toLowerCase();
   const rest = args.slice(i + 1);
   for (let j = 0; j < rest.length; j++) {
@@ -159,48 +209,50 @@ function hasUnsafeGitExecArgs(args) {
     if (arg === "--") break;
     const lower = arg.toLowerCase();
     if (GIT_UPLOAD_PACK_SUBS.has(sub)) {
-      if (lower === "--upload-pack" || lower.startsWith("--upload-pack=")) return true;
-      if (sub === "ls-remote" && (arg === "-u" || (arg.startsWith("-u") && arg.length > 2))) return true;
+      if (lower === "--upload-pack" || lower.startsWith("--upload-pack=")) out.dynamicExec = true;
+      if (sub === "ls-remote" && (arg === "-u" || (arg.startsWith("-u") && arg.length > 2))) out.dynamicExec = true;
       if (sub === "clone") {
         if ((arg === "-c" || lower === "--config") && j + 1 < rest.length) {
-          if (isRiskyGitConfigEntry(rest[j + 1])) return true;
+          if (isRiskyGitConfigEntry(rest[j + 1])) out.nonExemptable = true;
           j++;
           continue;
         }
-        if (arg.startsWith("-c") && arg.length > 2 && isRiskyGitConfigEntry(arg.slice(2))) return true;
-        if (lower.startsWith("--config=") && isRiskyGitConfigEntry(arg.slice("--config=".length))) return true;
+        if (arg.startsWith("-c") && arg.length > 2 && isRiskyGitConfigEntry(arg.slice(2))) out.nonExemptable = true;
+        if (lower.startsWith("--config=") && isRiskyGitConfigEntry(arg.slice("--config=".length))) out.nonExemptable = true;
       }
     } else if (sub === "push") {
       if (lower === "--receive-pack" || lower.startsWith("--receive-pack=") ||
-        lower === "--exec" || lower.startsWith("--exec=")) return true;
+        lower === "--exec" || lower.startsWith("--exec=")) out.dynamicExec = true;
     } else if (sub === "grep") {
-      if (lower === "--open-files-in-pager" || lower.startsWith("--open-files-in-pager=")) return true;
-      if (arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("O")) return true;
+      if (lower === "--open-files-in-pager" || lower.startsWith("--open-files-in-pager=")) out.dynamicExec = true;
+      if (arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("O")) out.dynamicExec = true;
     }
   }
-  return false;
+  return out;
 }
 
-function segmentHasExecFlagOrEnvRisk(words, shellWords) {
+function classifySegmentExecFlagOrEnvRisk(words, shellWords) {
+  const out = { deleteFlag: false, dynamicExec: false, nonExemptable: false, deleteTargets: [] };
   let i = 0;
   while (i < words.length && ENV_ASSIGN_RE.test(words[i])) {
-    if (isExecHijackAssignment(words[i])) return true;
+    if (isExecHijackAssignment(words[i])) out.nonExemptable = true;
     i++;
   }
-  if (i >= words.length) return false;
+  if (i >= words.length) return out;
   let cur = words.slice(i);
 
   while (cur.length > 0) {
     const base = normalizedExecBase(cur[0]);
     if (base === "export" || base === "declare" || base === "typeset") {
-      return cur.slice(1).some(isExecHijackAssignment);
+      if (cur.slice(1).some(isExecHijackAssignment)) out.nonExemptable = true;
+      return out;
     }
     if (base === "env") {
       let k = 1;
       while (k < cur.length) {
         const w = cur[k];
         if (ENV_ASSIGN_RE.test(w)) {
-          if (isExecHijackAssignment(w)) return true;
+          if (isExecHijackAssignment(w)) out.nonExemptable = true;
           k++;
           continue;
         }
@@ -242,7 +294,7 @@ function segmentHasExecFlagOrEnvRisk(words, shellWords) {
       let k = 1;
       while (k < cur.length) {
         const w = cur[k];
-        if (w === "-v" || w === "-V") return false;
+        if (w === "-v" || w === "-V") return out;
         if (w === "-p") { k++; continue; }
         if (w === "--") { k++; break; }
         break;
@@ -283,27 +335,33 @@ function segmentHasExecFlagOrEnvRisk(words, shellWords) {
     }
     if (base === "timeout" || base === "gtimeout") {
       const end = timeoutPrefixLength(cur);
-      if (end === null) return false;
+      if (end === null) return out;
       cur = cur.slice(end);
       continue;
     }
     break;
   }
-  if (cur.length === 0) return false;
+  if (cur.length === 0) return out;
   const base = normalizedExecBase(cur[0]);
   const args = cur.slice(1);
-  if (base === "tar" || base === "gtar" || base === "bsdtar") return hasUnsafeTarArgs(args);
-  if (base === "rsync") return hasUnsafeRsyncArgs(args);
-  if (base === "git") return hasUnsafeGitExecArgs(args);
-  return false;
+  if (base === "tar" || base === "gtar" || base === "bsdtar") mergeRisk(out, classifyTarArgs(args));
+  else if (base === "rsync") mergeRisk(out, classifyRsyncArgs(args));
+  else if (base === "git") mergeRisk(out, classifyGitExecArgs(args));
+  return out;
 }
 
-export function hasExecFlagOrEnvRisk(command, splitCommandChain, shellWords) {
+export function classifyExecFlagOrEnvRisk(command, splitCommandChain, shellWords) {
+  const out = { deleteFlag: false, dynamicExec: false, nonExemptable: false, deleteTargets: [] };
   for (const segment of splitCommandChain(command)) {
     let words = shellWords(segment);
     while (words.length > 0 && SHELL_KEYWORDS.has(words[0])) words = words.slice(1);
     if (words.length === 0) continue;
-    if (segmentHasExecFlagOrEnvRisk(words, shellWords)) return true;
+    mergeRisk(out, classifySegmentExecFlagOrEnvRisk(words, shellWords));
   }
-  return false;
+  return out;
+}
+
+export function hasExecFlagOrEnvRisk(command, splitCommandChain, shellWords) {
+  const c = classifyExecFlagOrEnvRisk(command, splitCommandChain, shellWords);
+  return c.deleteFlag || c.dynamicExec || c.nonExemptable;
 }

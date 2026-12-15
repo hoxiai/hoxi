@@ -250,7 +250,7 @@ func classifyHighRiskRequest(item map[string]interface{}, worktree string) HighR
 			paths = append(paths, stringList(meta[key])...)
 		}
 		paths = append(paths, metadataFilePaths(meta)...)
-		paths = append(paths, toolArgPaths(meta["args"])...)
+		paths = append(paths, toolArgPathsForTool(permissionToolNameForArgs(item), meta["args"])...)
 		for _, p := range paths {
 			if t := strings.TrimSpace(p); strings.HasPrefix(t, "~") && t != "~" && !strings.HasPrefix(t, "~/") && !strings.HasPrefix(t, "~\\") {
 				acc.nonExemptable = true
@@ -358,7 +358,7 @@ func classifySecretReadPathLexical(acc *highRiskAccumulator, rawPath string) {
 	}
 	for _, frag := range exNonExemptableHoxiFragments {
 		if strings.Contains(normDir, frag) && !isRoutineHoxiSubpath(slash) &&
-			!(frag == "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath))) {
+			!(frag == "/.hoxi/" && (isProjectHoxiScratchPath(rawPath) || isProjectHoxiBareDir(rawPath) || isProjectHoxiScratchReadPath(rawPath) || isProjectHoxiMemorySessionReadPath(rawPath))) {
 			acc.nonExemptable = true
 			return
 		}
@@ -430,9 +430,9 @@ func classifyBashHighRiskCommand(acc *highRiskAccumulator, cmd, worktree string)
 
 	forms := destructiveScanForms(cmd)
 	for _, form := range forms {
-		classifyBashFormText(acc, form)
+		classifyBashFormText(acc, form, worktree)
 		if deob := deobfuscator.Replace(form); deob != form {
-			classifyBashDeobForm(acc, deob)
+			classifyBashDeobForm(acc, deob, worktree)
 		}
 	}
 	shellForms := shellSyntaxScanForms(cmd)
@@ -452,14 +452,34 @@ func classifyBashHighRiskCommand(acc *highRiskAccumulator, cmd, worktree string)
 }
 
 func classifyBashForm(acc *highRiskAccumulator, form, worktree string) {
-	classifyBashFormText(acc, form)
+	classifyBashFormText(acc, form, worktree)
 	if hasBraceObfuscatedRisk(form) {
 		acc.nonExemptable = true
 	}
 	classifyBashSegments(acc, form, worktree, 0, true)
 }
 
-func classifyBashFormText(acc *highRiskAccumulator, form string) {
+func applyExecFlagRisk(acc *highRiskAccumulator, form, worktree string) {
+	ef := classifyExecFlagOrEnvRisk(form)
+	if ef.nonExemptable {
+		acc.nonExemptable = true
+	}
+	if ef.dynamicExec {
+		acc.add(HighRiskExemptionDynamicExec)
+	}
+	if ef.deleteFlag {
+		acc.add(HighRiskExemptionDestructiveDelete)
+		for _, tok := range ef.deleteTargets {
+			if isRootOrHomeDestructiveTarget(tok) || isNonExemptableDestructiveTarget(tok, worktree, false) {
+				acc.nonExemptable = true
+				break
+			}
+		}
+	}
+}
+
+func classifyBashFormText(acc *highRiskAccumulator, form, worktree string) {
+	applyExecFlagRisk(acc, form, worktree)
 	if hasProtectedGitOutput(form) || hasProtectedHoxiShellWrite(form) || hasUnsafeClaudeSkillShellAccess(form) ||
 		hasMutatingHoxiScheduleCommand(form) || exNonExemptableShellRe.MatchString(form) {
 		acc.nonExemptable = true
@@ -503,7 +523,8 @@ func classifyBashFormText(acc *highRiskAccumulator, form string) {
 	}
 }
 
-func classifyBashDeobForm(acc *highRiskAccumulator, deob string) {
+func classifyBashDeobForm(acc *highRiskAccumulator, deob, worktree string) {
+	applyExecFlagRisk(acc, deob, worktree)
 	if hasProtectedGitOutput(deob) || hasProtectedHoxiShellWrite(deob) || hasUnsafeClaudeSkillShellAccess(deob) ||
 		hasMutatingHoxiScheduleCommand(deob) || exNonExemptableShellRe.MatchString(deob) {
 		acc.nonExemptable = true

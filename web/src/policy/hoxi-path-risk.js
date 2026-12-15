@@ -499,3 +499,16 @@ export function isProjectClaudeConfigReadPath(rawPath) {
   if (split.suffix.length === 1) return PROJECT_CLAUDE_SAFE_READ_FILES.has(split.suffix[0]);
   return PROJECT_CLAUDE_SAFE_DOC_SUBDIRS.has(split.suffix[0]);
 }
+
+export function isProjectHoxiMemorySessionReadPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath || rawPath !== rawPath.trim()) return false;
+  const split = splitProjectDotDirPath(rawPath, ".hoxi", true);
+  if (!split || split.suffix.length < 2 || split.suffix.length > 3) return false;
+  if (split.suffix[0] !== "memory" || split.suffix[1] !== "sessions") return false;
+  if (split.suffix.length === 2) return true;
+  const file = split.suffix[2];
+  if (!file || file === "." || file === ".." || file.startsWith(".") || /[*?[\]{}$`\\]/.test(file) || !file.endsWith(".md")) {
+    return false;
+  }
+  return !isHoxiDisallowedScratchSeg(file, false) && !isHoxiProtectedStateFilename(file);
+}

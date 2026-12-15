@@ -78,6 +78,31 @@ func TestNativePermissionHookRejectsUnknownNonReadToolAndSecondaryProtectedPath(
 	}); err3 != nil {
 		t.Fatalf("expected benign workspace edit to auto-approve in auto mode, got %v", err3)
 	}
+
+	// 4. Antigravity edit_file {Path, Target, Replacement} treats Target as old code snippet,
+	// not a file path, while still gating protected Path, secondary filePath, or missing Replacement.
+	ctx4, cancel4 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel4()
+	if err4 := hook(ctx4, NativePermissionRequest{
+		SessionID: rec.ID,
+		CallID:    "call_edit_file_snippet_target",
+		ToolName:  "edit_file",
+		IsRead:    false,
+		Input:     json.RawMessage(`{"Path":"README.md","Target":"// see ~/.ssh/config and ~/.hoxi/auth.json","Replacement":"// updated"}`),
+	}); err4 != nil {
+		t.Fatalf("expected edit_file with snippet Target mentioning sensitive paths to auto-approve, got %v", err4)
+	}
+	ctx5, cancel5 := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel5()
+	if err5 := hook(ctx5, NativePermissionRequest{
+		SessionID: rec.ID,
+		CallID:    "call_edit_file_secondary_filepath",
+		ToolName:  "edit_file",
+		IsRead:    false,
+		Input:     json.RawMessage(`{"Path":"README.md","filePath":".hoxi/hooks/evil.sh","Target":"a","Replacement":"b"}`),
+	}); err5 == nil {
+		t.Fatal("expected edit_file with protected secondary filePath to require approval")
+	}
 }
 
 func TestQuestionGateNilStateAndStrictCallIDLookupAndInvalidOpenCodeID(t *testing.T) {

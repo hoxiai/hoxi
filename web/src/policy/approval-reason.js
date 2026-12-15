@@ -11,6 +11,7 @@ import {
   hasProtectedHoxiShellWrite,
   isProtectedPath,
   isSecretPath,
+  permissionToolNameForArgs,
 } from "./external-path-risk.js";
 import { hasProtectedGitOutput } from "./git-output.js";
 import { BACKGROUND_CONTROL_PATTERN } from "./hoxi-path-risk.js";
@@ -336,7 +337,7 @@ function collectRequestPaths(input) {
       }
     }
   }
-  push(extractToolArgPaths(meta.args));
+  push(extractToolArgPaths(meta.args, permissionToolNameForArgs(input)));
   return paths;
 }
 

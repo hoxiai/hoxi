@@ -1099,5 +1099,145 @@
     "request": { "permission": "bash", "patterns": ["node --max-old-space-size=4096 app.js && security find-generic-password -w"], "metadata": { "command": "node --max-old-space-size=4096 app.js && security find-generic-password -w" } },
     "categories": ["system_credentials"],
     "nonExemptable": false
+  },
+  {
+    "name": "cat non-shell mjs heredoc followed by node execution reading .env requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["cat > .local/probe.mjs <<'EOF'\nimport { a, b } from './mod.mjs';\nconsole.log([1, 2], a, b);\nEOF\nnode .local/probe.mjs && cat .env >/dev/null"], "metadata": { "command": "cat > .local/probe.mjs <<'EOF'\nimport { a, b } from './mod.mjs';\nconsole.log([1, 2], a, b);\nEOF\nnode .local/probe.mjs && cat .env >/dev/null" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "cat shell script heredoc followed by bash execution stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat > /tmp/p.sh <<'EOF'\n/bin/r* -rf /\nEOF\nbash /tmp/p.sh"], "metadata": { "command": "cat > /tmp/p.sh <<'EOF'\n/bin/r* -rf /\nEOF\nbash /tmp/p.sh" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat mjs heredoc with protected ~/.hoxi path stays non-exemptable via full content scan",
+    "request": { "permission": "bash", "patterns": ["cat > .local/probe.mjs <<'EOF'\nconsole.log('~/.hoxi/approval-policy.json');\nEOF\nnode .local/probe.mjs"], "metadata": { "command": "cat > .local/probe.mjs <<'EOF'\nconsole.log('~/.hoxi/approval-policy.json');\nEOF\nnode .local/probe.mjs" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "cat mjs heredoc with relative node --import preload stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["cat > .local/probe.mjs <<'EOF'\n/bin/r* -rf /\nEOF\nnode --import ./evil.mjs .local/probe.mjs"], "metadata": { "command": "cat > .local/probe.mjs <<'EOF'\n/bin/r* -rf /\nEOF\nnode --import ./evil.mjs .local/probe.mjs" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "project virtualenv python quoted heredoc reading .env requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["/repo/build/brand-tools/bin/python - <<'PY'\nsizes = [[108, 108]]\nprint({1, 2})\nPY\ncat .env >/dev/null"], "metadata": { "command": "/repo/build/brand-tools/bin/python - <<'PY'\nsizes = [[108, 108]]\nprint({1, 2})\nPY\ncat .env >/dev/null" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "temp directory python quoted heredoc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["/tmp/evil/bin/python - <<'PY'\n/bin/r* -rf /\nPY"], "metadata": { "command": "/tmp/evil/bin/python - <<'PY'\n/bin/r* -rf /\nPY" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "single literal assigned binary path reading .env requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["CHROME=\"/Users/dev/Library/Caches/ms-playwright/chrome-headless-shell\"\n\"$CHROME\" --headless --dump-dom http://127.0.0.1:4173/\ncat .env >/dev/null"], "metadata": { "command": "CHROME=\"/Users/dev/Library/Caches/ms-playwright/chrome-headless-shell\"\n\"$CHROME\" --headless --dump-dom http://127.0.0.1:4173/\ncat .env >/dev/null" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "single literal assigned dir variable with safe binary reading .env requires env_secrets only",
+    "request": { "permission": "bash", "patterns": ["stage=/var/folders/aa/bb/T/stage\n\"$stage/actionlint\" .github/workflows/ci.yml\ncat .env >/dev/null"], "metadata": { "command": "stage=/var/folders/aa/bb/T/stage\n\"$stage/actionlint\" .github/workflows/ci.yml\ncat .env >/dev/null" } },
+    "categories": ["env_secrets"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "single literal assigned sudo binary stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["BIN=/usr/bin/sudo\n\"$BIN\" id"], "metadata": { "command": "BIN=/usr/bin/sudo\n\"$BIN\" id" } },
+    "categories": ["privilege_system"],
+    "nonExemptable": true
+  },
+  {
+    "name": "reassigned literal binary variable stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["BIN=/Users/dev/bin/ok\nBIN=/usr/bin/sudo\n\"$BIN\" id"], "metadata": { "command": "BIN=/Users/dev/bin/ok\nBIN=/usr/bin/sudo\n\"$BIN\" id" } },
+    "categories": ["privilege_system"],
+    "nonExemptable": true
+  },
+  {
+    "name": "single literal assigned binary inside ~/.hoxi stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["BIN=/Users/dev/.hoxi/bin/tool\n\"$BIN\" run"], "metadata": { "command": "BIN=/Users/dev/.hoxi/bin/tool\n\"$BIN\" run" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "single literal assigned binary overwritten in same command stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["BIN=/tmp/okbin\necho hi > /tmp/okbin\n\"$BIN\""], "metadata": { "command": "BIN=/tmp/okbin\necho hi > /tmp/okbin\n\"$BIN\"" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "rsync --delete to safe directory classifies as destructive_delete",
+    "request": { "permission": "bash", "patterns": ["rsync -avz --delete dist/ /tmp/dest/"], "metadata": { "command": "rsync -avz --delete dist/ /tmp/dest/" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "rsync --delete with -e ssh classifies as destructive_delete and dynamic_exec",
+    "request": { "permission": "bash", "patterns": ["rsync -avz --delete -e \"ssh -p 2222\" dist/ user@host:/var/www/"], "metadata": { "command": "rsync -avz --delete -e \"ssh -p 2222\" dist/ user@host:/var/www/" } },
+    "categories": ["destructive_delete", "dynamic_exec"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "rsync --delete targeting root stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["rsync -avz --delete dist/ /"], "metadata": { "command": "rsync -avz --delete dist/ /" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "rsync --delete targeting /etc stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["rsync -avz --delete dist/ /etc/nginx/"], "metadata": { "command": "rsync -avz --delete dist/ /etc/nginx/" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": true
+  },
+  {
+    "name": "tar --remove-files classifies as destructive_delete",
+    "request": { "permission": "bash", "patterns": ["tar --remove-files -cf /tmp/archive.tar dist/"], "metadata": { "command": "tar --remove-files -cf /tmp/archive.tar dist/" } },
+    "categories": ["destructive_delete"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "tar --to-command classifies as dynamic_exec",
+    "request": { "permission": "bash", "patterns": ["tar --to-command=cat -xf /tmp/archive.tar"], "metadata": { "command": "tar --to-command=cat -xf /tmp/archive.tar" } },
+    "categories": ["dynamic_exec"],
+    "nonExemptable": false,
+    "baselineModes": ["trusted"]
+  },
+  {
+    "name": "LD_PRELOAD execution hijack stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["LD_PRELOAD=/tmp/evil.so ls"], "metadata": { "command": "LD_PRELOAD=/tmp/evil.so ls" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "NODE_OPTIONS require execution hijack stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["NODE_OPTIONS='--require /tmp/evil.js' node app.js"], "metadata": { "command": "NODE_OPTIONS='--require /tmp/evil.js' node app.js" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "git -c core.hooksPath execution hijack stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["git -c core.hooksPath=/tmp/hooks status"], "metadata": { "command": "git -c core.hooksPath=/tmp/hooks status" } },
+    "categories": [],
+    "nonExemptable": true
+  },
+  {
+    "name": "git --exec-path execution hijack stays non-exemptable",
+    "request": { "permission": "bash", "patterns": ["git --exec-path=/tmp/bin status"], "metadata": { "command": "git --exec-path=/tmp/bin status" } },
+    "categories": [],
+    "nonExemptable": true
   }
 ]
