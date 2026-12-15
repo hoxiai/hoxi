@@ -42,6 +42,7 @@ export type SettingsTab =
   | "relay"
   | "remote"
   | "extensions"
+  | "connections"
   | "app-grants"
   | ProviderModalTab;
 export type ThemeMode = "light" | "dark" | "system";

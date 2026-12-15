@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 )
 
@@ -62,18 +60,11 @@ func (s *Service) invokeSSHReadFile(ctx context.Context, prof Profile, req Invok
 		return nil, fmt.Errorf("invalid ssh host on profile %q", prof.ID)
 	}
 
-	var tempKeyPath string
-	if strings.TrimSpace(prof.PrivateKey) != "" {
-		f, fErr := os.CreateTemp("", "hoxi-sshkey-*")
-		if fErr != nil {
-			return nil, fmt.Errorf("failed to allocate ephemeral SSH key file: %w", fErr)
-		}
-		tempKeyPath = f.Name()
-		_ = f.Chmod(0o600)
-		_, _ = f.WriteString(strings.TrimSpace(prof.PrivateKey) + "\n")
-		_ = f.Close()
-		defer func() { _ = os.Remove(tempKeyPath) }()
+	tempKeyPath, tempCertPath, cleanupAuth, err := prepareSSHAuthFiles(prof)
+	if err != nil {
+		return nil, err
 	}
+	defer cleanupAuth()
 
 	quotedPath := posixSingleQuote(remotePath)
 	var remoteCmd string
@@ -88,7 +79,7 @@ func (s *Service) invokeSSHReadFile(ctx context.Context, prof Profile, req Invok
 		remoteCmd = fmt.Sprintf("head -c %d -- %s", maxBytes+1, quotedPath)
 	}
 
-	args := buildBaseSSHArgs(prof, tempKeyPath)
+	args := buildBaseSSHArgs(prof, tempKeyPath, tempCertPath)
 	args = append(args, "--", host, remoteCmd)
 
 	execCtx, cancel := withDefaultTimeout(ctx, defaultSSHTimeout)
@@ -139,25 +130,4 @@ func (s *Service) invokeSSHReadFile(ctx context.Context, prof Profile, req Invok
 		"truncated":     truncated,
 		"content":       content,
 	}, nil
-}
-
-func buildBaseSSHArgs(prof Profile, tempKeyPath string) []string {
-	args := []string{
-		"-o", "BatchMode=yes",
-		"-o", "ConnectTimeout=10",
-		"-o", "ServerAliveInterval=15",
-		"-o", "StrictHostKeyChecking=accept-new",
-	}
-	if prof.Port > 0 {
-		args = append(args, "-p", strconv.Itoa(prof.Port))
-	}
-	if tempKeyPath != "" {
-		args = append(args, "-o", "IdentitiesOnly=yes", "-i", tempKeyPath)
-	} else if kp := strings.TrimSpace(prof.KeyPath); kp != "" {
-		args = append(args, "-o", "IdentitiesOnly=yes", "-i", kp)
-	}
-	if user := strings.TrimSpace(prof.Username); user != "" && !strings.HasPrefix(user, "-") {
-		args = append(args, "-l", user)
-	}
-	return args
 }

@@ -119,7 +119,7 @@ function formatDataProfileContextBlock(prof: DataProfileItem): string {
     }
   } else if (prof.kind === "ssh") {
     lines.push(
-      `Invoke this SSH host handle via the hoxi_data tool (action: "ssh_exec", profile: "${prof.id}") only for necessary host diagnostics or controlled commands; prefer structured GoPanel/HTTP API handles when available. Host address and SSH credentials stay on the local host.`,
+      `Invoke this SSH host handle via the hoxi_data tool (profile: "${prof.id}") using action "ssh_exec" for controlled commands, "ssh_read_file" for bounded remote log/file reads, or "ssh_forward_port" for loopback port forwarding; prefer structured GoPanel/HTTP API handles when available. Host address and SSH credentials stay on the local host.`,
     );
   } else {
     lines.push(

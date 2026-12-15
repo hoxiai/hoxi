@@ -368,3 +368,135 @@ func TestSSHForwardPortLoopbackLockLifecycleAndRoutes(t *testing.T) {
 		t.Fatalf("expected %d cancel calls, got %d", MaxSSHForwardsPerSession, cancels.Load())
 	}
 }
+
+func TestSSHCertificateAuthModesValidationAndCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake ssh binary")
+	}
+	tmp := t.TempDir()
+	argsFile := filepath.Join(tmp, "ssh-args.txt")
+	fakeSSH := filepath.Join(tmp, "fake-ssh")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argsFile + "\"\nprintf 'Linux\\n'\n"
+	if err := os.WriteFile(fakeSSH, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake ssh: %v", err)
+	}
+
+	svc := NewService(filepath.Join(tmp, "profiles.json"), nil)
+	svc.sshBin = fakeSSH
+
+	// Reject option injection, quotes, and control chars on CertificatePath / KeyPath / PrivateKey.
+	badProfiles := []Profile{
+		{ID: "bad-cert-flag", Kind: KindSSH, Host: "192.168.1.10", CertificatePath: "-oProxyCommand=sh"},
+		{ID: "bad-cert-quote", Kind: KindSSH, Host: "192.168.1.10", CertificatePath: `/tmp/a"b-cert.pub`},
+		{ID: "bad-cert-nl", Kind: KindSSH, Host: "192.168.1.10", CertificatePath: "/tmp/a\nb-cert.pub"},
+		{ID: "bad-key-nul", Kind: KindSSH, Host: "192.168.1.10", PrivateKey: "key\x00bad"},
+		{ID: "bad-cert-nul", Kind: KindSSH, Host: "192.168.1.10", Certificate: "cert\x00bad"},
+	}
+	for _, bp := range badProfiles {
+		if _, err := svc.Upsert(bp); err == nil {
+			t.Fatalf("expected Upsert to reject invalid SSH profile %q", bp.ID)
+		}
+	}
+
+	// 1. Manual IP + key file + certificate file with space in path.
+	pubFile, err := svc.Upsert(Profile{
+		ID:              "ip-key-cert",
+		Kind:            KindSSH,
+		Host:            "192.168.1.10",
+		Port:            2222,
+		Username:        "root",
+		KeyPath:         "/Users/demo/.ssh/prod.pem",
+		CertificatePath: "/Users/demo/my keys/id_ed25519-cert.pub",
+		ReadOnly:        true,
+	})
+	if err != nil {
+		t.Fatalf("upsert ip-key-cert: %v", err)
+	}
+	if pubFile.AuthType != "key_file" || pubFile.KeyHint != "prod.pem" || !pubFile.HasCertificate || pubFile.CertificateHint != "id_ed25519-cert.pub" {
+		t.Fatalf("unexpected public metadata: %+v", pubFile)
+	}
+
+	// Agent-facing list must never leak TargetHint, KeyHint, or CertificateHint.
+	listRes, err := svc.Invoke(context.Background(), InvokeRequest{Action: "list"})
+	if err != nil {
+		t.Fatalf("list failed: %v", err)
+	}
+	listRaw, _ := json.Marshal(listRes)
+	if strings.Contains(string(listRaw), "192.168.1.10") || strings.Contains(string(listRaw), "prod.pem") || strings.Contains(string(listRaw), "id_ed25519-cert.pub") {
+		t.Fatalf("agent list leaked sensitive SSH metadata: %s", string(listRaw))
+	}
+
+	if _, err := svc.Invoke(context.Background(), InvokeRequest{Action: "ssh_exec", Profile: "ip-key-cert", Command: "uname -s"}); err != nil {
+		t.Fatalf("ssh_exec with key/cert path failed: %v", err)
+	}
+	rawArgs, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read args file: %v", err)
+	}
+	argStr := string(rawArgs)
+	if !strings.Contains(argStr, "-i\n/Users/demo/.ssh/prod.pem\n") {
+		t.Fatalf("expected -i keyPath in ssh args, got:\n%s", argStr)
+	}
+	if !strings.Contains(argStr, "CertificateFile=\"/Users/demo/my keys/id_ed25519-cert.pub\"\n") {
+		t.Fatalf("expected quoted CertificateFile in ssh args, got:\n%s", argStr)
+	}
+
+	// 2. Pasted PEM PrivateKey + pasted OpenSSH Certificate: ephemeral files created and cleaned up.
+	pubPem, err := svc.Upsert(Profile{
+		ID:          "ip-pem-cert",
+		Kind:        KindSSH,
+		Host:        "10.0.0.5",
+		Username:    "deploy",
+		PrivateKey:  "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEYDATA\n-----END OPENSSH PRIVATE KEY-----",
+		Certificate: "ssh-ed25519-cert-v01@openssh.com AAAATESTCERT deploy@host",
+		ReadOnly:    true,
+	})
+	if err != nil {
+		t.Fatalf("upsert ip-pem-cert: %v", err)
+	}
+	if pubPem.AuthType != "private_key" || !pubPem.HasCertificate {
+		t.Fatalf("unexpected pasted PEM/cert metadata: %+v", pubPem)
+	}
+	if _, err := svc.Invoke(context.Background(), InvokeRequest{Action: "ssh_exec", Profile: "ip-pem-cert", Command: "uname -s"}); err != nil {
+		t.Fatalf("ssh_exec with pasted PEM/cert failed: %v", err)
+	}
+	rawPemArgs, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read pem args file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawPemArgs)), "\n")
+	var tempKey, tempCert string
+	for i, line := range lines {
+		if line == "-i" && i+1 < len(lines) {
+			tempKey = lines[i+1]
+		}
+		if strings.HasPrefix(line, "CertificateFile=") {
+			tempCert = strings.Trim(strings.TrimPrefix(line, "CertificateFile="), `"`)
+		}
+	}
+	if tempKey == "" || tempCert == "" {
+		t.Fatalf("expected ephemeral temp key & cert paths in args, got:\n%s", string(rawPemArgs))
+	}
+	if _, statErr := os.Stat(tempKey); !os.IsNotExist(statErr) {
+		t.Fatalf("expected ephemeral temp key %s to be deleted after ssh_exec", tempKey)
+	}
+	if _, statErr := os.Stat(tempCert); !os.IsNotExist(statErr) {
+		t.Fatalf("expected ephemeral temp cert %s to be deleted after ssh_exec", tempCert)
+	}
+
+	// 3. Edit with ClearAuth & ClearCertificate switches back to SSH Agent without stored key/cert.
+	pubCleared, err := svc.Upsert(Profile{
+		ID:               "ip-pem-cert",
+		Kind:             KindSSH,
+		Host:             "10.0.0.5",
+		ClearAuth:        true,
+		ClearCertificate: true,
+		ReadOnly:         true,
+	})
+	if err != nil {
+		t.Fatalf("clear auth/cert upsert failed: %v", err)
+	}
+	if pubCleared.HasAuth || pubCleared.AuthType != "agent" || pubCleared.HasCertificate {
+		t.Fatalf("expected cleared SSH auth & certificate, got %+v", pubCleared)
+	}
+}

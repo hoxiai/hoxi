@@ -7,9 +7,11 @@ import {
   type DataProfileTestResult,
   type DataProfileTier,
   type DataProfileUpsertPayload,
+  type OpenFileDialogResult,
   type RemoteHostItem,
   type RemoteHostProbeResponse,
   type RemoteHostUpsertPayload,
+  type SSHAuthType,
   type SSHConfigHostItem,
   type SSHPortForwardItem,
 } from "../services/host-profiles-api";
@@ -108,6 +110,10 @@ export interface DataProfileFormDraft {
   sslMode?: string;
   keyPath?: string;
   privateKey?: string;
+  sshAuthMode?: SSHAuthType;
+  certificatePath?: string;
+  certificate?: string;
+  clearCertificate?: boolean;
 }
 
 export interface ParsedDatabaseDSN {
@@ -485,6 +491,8 @@ export function buildDataProfilePayload(draft: DataProfileFormDraft): DataProfil
   const username = (draft.username ?? "").trim() || parsedSSH.username || "";
   const keyPath = (draft.keyPath ?? "").trim();
   const privateKey = (draft.privateKey ?? "").trim();
+  const certificatePath = (draft.certificatePath ?? "").trim();
+  const certificate = (draft.certificate ?? "").trim();
 
   if (!draft.isEdit && !host) {
     throw new Error("Host is required for SSH profile");
@@ -492,8 +500,26 @@ export function buildDataProfilePayload(draft: DataProfileFormDraft): DataProfil
   if (host) payload.host = host;
   if (port !== undefined) payload.port = port;
   if (username) payload.username = username;
-  if (keyPath) payload.keyPath = keyPath;
-  if (privateKey) payload.privateKey = privateKey;
+
+  if (draft.sshAuthMode === "agent") {
+    if (draft.isEdit) payload.clearAuth = true;
+  } else if (draft.sshAuthMode === "key_file") {
+    if (keyPath) payload.keyPath = keyPath;
+  } else if (draft.sshAuthMode === "private_key") {
+    if (privateKey) payload.privateKey = privateKey;
+  } else {
+    if (keyPath) payload.keyPath = keyPath;
+    if (privateKey) payload.privateKey = privateKey;
+  }
+
+  if (draft.clearCertificate) {
+    payload.clearCertificate = true;
+  } else if (certificate) {
+    payload.certificate = certificate;
+  } else if (certificatePath) {
+    payload.certificatePath = certificatePath;
+  }
+
   if (draft.tier === "production" || draft.tier === "standard") {
     payload.tier = draft.tier;
   }
@@ -529,6 +555,13 @@ export async function ensureDataProfilesLoaded(force = false): Promise<DataProfi
 
 export async function loadSSHConfigHosts(): Promise<SSHConfigHostItem[]> {
   return hostProfilesAPI.listSSHConfigHosts();
+}
+
+export async function pickSSHKeyOrCertFile(
+  preset: "ssh-key" | "ssh-cert",
+  title: string,
+): Promise<OpenFileDialogResult> {
+  return hostProfilesAPI.pickSSHFile(preset, title);
 }
 
 export async function loadSSHForwards(): Promise<SSHPortForwardItem[]> {

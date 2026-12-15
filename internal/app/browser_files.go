@@ -27,6 +27,22 @@ func (a *DesktopApp) configureBrowserFiles(gw *gateway.Gateway) {
 		return osopen.Open(ctx, path, reveal)
 	})
 
+	gw.SetOpenFileDialog(func(opts gateway.OpenFileOptions) (string, error) {
+		ctx := a.desktopContext()
+		if ctx == nil {
+			return "", errors.New("desktop window context not ready")
+		}
+		title := opts.Title
+		if title == "" {
+			title = "Select File"
+		}
+		return wailsruntime.OpenFileDialog(ctx, wailsruntime.OpenDialogOptions{
+			Title:            title,
+			DefaultDirectory: opts.DefaultDirectory,
+			ShowHiddenFiles:  opts.ShowHiddenFiles,
+		})
+	})
+
 	gw.SetSaveFileDialog(func(opts gateway.SaveFileOptions) (string, error) {
 		ctx := a.desktopContext()
 		if ctx == nil {

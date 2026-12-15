@@ -43,39 +43,47 @@ var validProfileIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // Profile defines a host-held connection record persisted in ~/.hoxi.
 type Profile struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Kind        string            `json:"kind"` // "http_api" | "sqlite" | "postgres" | "mysql" | "ssh"
-	Description string            `json:"description,omitempty"`
-	ReadOnly    bool              `json:"readOnly,omitempty"`
-	Tier        string            `json:"tier,omitempty"` // "standard" | "production"
-	BaseURL     string            `json:"baseUrl,omitempty"`
-	BearerToken string            `json:"bearerToken,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Host        string            `json:"host,omitempty"`
-	Port        int               `json:"port,omitempty"`
-	Username    string            `json:"username,omitempty"`
-	Password    string            `json:"password,omitempty"`
-	Database    string            `json:"database,omitempty"`
-	DBPath      string            `json:"dbPath,omitempty"`
-	SSLMode     string            `json:"sslMode,omitempty"`
-	KeyPath     string            `json:"keyPath,omitempty"`
-	PrivateKey  string            `json:"privateKey,omitempty"`
-	UpdatedAt   int64             `json:"updatedAt"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Kind             string            `json:"kind"` // "http_api" | "sqlite" | "postgres" | "mysql" | "ssh"
+	Description      string            `json:"description,omitempty"`
+	ReadOnly         bool              `json:"readOnly,omitempty"`
+	Tier             string            `json:"tier,omitempty"` // "standard" | "production"
+	BaseURL          string            `json:"baseUrl,omitempty"`
+	BearerToken      string            `json:"bearerToken,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	Host             string            `json:"host,omitempty"`
+	Port             int               `json:"port,omitempty"`
+	Username         string            `json:"username,omitempty"`
+	Password         string            `json:"password,omitempty"`
+	Database         string            `json:"database,omitempty"`
+	DBPath           string            `json:"dbPath,omitempty"`
+	SSLMode          string            `json:"sslMode,omitempty"`
+	KeyPath          string            `json:"keyPath,omitempty"`
+	PrivateKey       string            `json:"privateKey,omitempty"`
+	CertificatePath  string            `json:"certificatePath,omitempty"`
+	Certificate      string            `json:"certificate,omitempty"`
+	ClearAuth        bool              `json:"clearAuth,omitempty"`
+	ClearCertificate bool              `json:"clearCertificate,omitempty"`
+	UpdatedAt        int64             `json:"updatedAt"`
 }
 
 // PublicProfile is the sanitized view returned to UIs and agent tool listings.
 type PublicProfile struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Kind        string   `json:"kind"`
-	Description string   `json:"description,omitempty"`
-	ReadOnly    bool     `json:"readOnly"`
-	Tier        string   `json:"tier,omitempty"`
-	TargetHint  string   `json:"targetHint,omitempty"`
-	HasAuth     bool     `json:"hasAuth"`
-	HeaderKeys  []string `json:"headerKeys,omitempty"`
-	UpdatedAt   int64    `json:"updatedAt"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"`
+	Description     string   `json:"description,omitempty"`
+	ReadOnly        bool     `json:"readOnly"`
+	Tier            string   `json:"tier,omitempty"`
+	TargetHint      string   `json:"targetHint,omitempty"`
+	HasAuth         bool     `json:"hasAuth"`
+	AuthType        string   `json:"authType,omitempty"`
+	KeyHint         string   `json:"keyHint,omitempty"`
+	HasCertificate  bool     `json:"hasCertificate,omitempty"`
+	CertificateHint string   `json:"certificateHint,omitempty"`
+	HeaderKeys      []string `json:"headerKeys,omitempty"`
+	UpdatedAt       int64    `json:"updatedAt"`
 }
 
 // AgentProfileSummary is the redacted profile view returned to LLM tool listings.
@@ -273,17 +281,40 @@ func toPublic(p Profile) PublicProfile {
 		strings.TrimSpace(p.Password) != "" ||
 		strings.TrimSpace(p.PrivateKey) != "" ||
 		strings.TrimSpace(p.KeyPath) != ""
+	var authType, keyHint, certHint string
+	var hasCert bool
+	if p.Kind == KindSSH {
+		switch {
+		case strings.TrimSpace(p.PrivateKey) != "":
+			authType = "private_key"
+		case strings.TrimSpace(p.KeyPath) != "":
+			authType = "key_file"
+			keyHint = filepath.Base(strings.TrimSpace(p.KeyPath))
+		default:
+			authType = "agent"
+		}
+		if strings.TrimSpace(p.Certificate) != "" {
+			hasCert = true
+		} else if cp := strings.TrimSpace(p.CertificatePath); cp != "" {
+			hasCert = true
+			certHint = filepath.Base(cp)
+		}
+	}
 	return PublicProfile{
-		ID:          p.ID,
-		Name:        firstNonEmpty(p.Name, p.ID),
-		Kind:        p.Kind,
-		Description: p.Description,
-		ReadOnly:    p.ReadOnly,
-		Tier:        normalizeTier(p.Tier),
-		TargetHint:  hint,
-		HasAuth:     hasAuth,
-		HeaderKeys:  keys,
-		UpdatedAt:   p.UpdatedAt,
+		ID:              p.ID,
+		Name:            firstNonEmpty(p.Name, p.ID),
+		Kind:            p.Kind,
+		Description:     p.Description,
+		ReadOnly:        p.ReadOnly,
+		Tier:            normalizeTier(p.Tier),
+		TargetHint:      hint,
+		HasAuth:         hasAuth,
+		AuthType:        authType,
+		KeyHint:         keyHint,
+		HasCertificate:  hasCert,
+		CertificateHint: certHint,
+		HeaderKeys:      keys,
+		UpdatedAt:       p.UpdatedAt,
 	}
 }
 
@@ -427,11 +458,23 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 		if strings.TrimSpace(in.Password) == "" {
 			in.Password = prev.Password
 		}
-		if strings.TrimSpace(in.PrivateKey) == "" && strings.TrimSpace(in.KeyPath) == "" {
+		if in.ClearAuth {
+			in.PrivateKey = ""
+			in.KeyPath = ""
+		} else if strings.TrimSpace(in.PrivateKey) == "" && strings.TrimSpace(in.KeyPath) == "" {
 			in.PrivateKey = prev.PrivateKey
 			in.KeyPath = prev.KeyPath
 		} else if strings.TrimSpace(in.PrivateKey) == "" && strings.TrimSpace(in.KeyPath) == strings.TrimSpace(prev.KeyPath) {
 			in.PrivateKey = prev.PrivateKey
+		}
+		if in.ClearCertificate {
+			in.Certificate = ""
+			in.CertificatePath = ""
+		} else if strings.TrimSpace(in.Certificate) == "" && strings.TrimSpace(in.CertificatePath) == "" {
+			in.Certificate = prev.Certificate
+			in.CertificatePath = prev.CertificatePath
+		} else if strings.TrimSpace(in.Certificate) == "" && strings.TrimSpace(in.CertificatePath) == strings.TrimSpace(prev.CertificatePath) {
+			in.Certificate = prev.Certificate
 		}
 		if strings.TrimSpace(in.Host) == "" {
 			in.Host = prev.Host
@@ -456,6 +499,8 @@ func (s *Service) Upsert(in Profile) (PublicProfile, error) {
 		}
 	}
 
+	in.ClearAuth = false
+	in.ClearCertificate = false
 	if err := validateProfileFields(&in); err != nil {
 		s.mu.Unlock()
 		return PublicProfile{}, err
@@ -503,21 +548,8 @@ func validateProfileFields(in *Profile) error {
 			return errors.New("port must be 1..65535")
 		}
 	case KindSSH:
-		in.Host = strings.TrimSpace(in.Host)
-		in.Username = strings.TrimSpace(in.Username)
-		in.KeyPath = strings.TrimSpace(in.KeyPath)
-		in.Tier = normalizeTier(in.Tier)
-		if in.Tier != TierStandard && in.Tier != TierProduction {
-			return fmt.Errorf("invalid tier %q (expected standard|production)", in.Tier)
-		}
-		if in.Host == "" || strings.HasPrefix(in.Host, "-") {
-			return errors.New("valid host is required for ssh profile")
-		}
-		if strings.HasPrefix(in.Username, "-") || strings.HasPrefix(in.KeyPath, "-") {
-			return errors.New("invalid ssh username or keyPath")
-		}
-		if in.Port < 0 || in.Port > 65535 {
-			return errors.New("port must be 1..65535")
+		if err := validateSSHProfileFields(in); err != nil {
+			return err
 		}
 	}
 	return nil

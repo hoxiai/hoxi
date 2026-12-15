@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Moon,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,6 +27,7 @@ import {
 import {
   appSettings,
   accountBenefits,
+  dataProfiles,
   formatMemberPoints,
   hasWindowsWindowControls,
   isMacDesktopPlatform,
@@ -46,6 +48,7 @@ import ProviderCatalogTab from "../models/ProviderCatalogTab";
 import { ChatComposerTab, GeneralAppearanceTab } from "./SettingsGeneralChatTabs";
 import { PrivacySettingsTab } from "./PrivacyControls";
 import { AppGrantsTab } from "./AppGrantsTab";
+import { DataProfilesSection } from "./DataProfilesSection";
 import { SettingsExtensionsTab } from "./SettingsExtensionsTab";
 import {
   AgentsSettingsTab,
@@ -151,6 +154,8 @@ export default function SettingsModal() {
           keywords: () => [
             t("settings.sectionSandboxTitle"),
             t("settings.sectionDiffStyleTitle"),
+            t("settings.gitAttributionTitle"),
+            "Git",
             "Worktree",
             "Diff",
           ],
@@ -207,6 +212,28 @@ export default function SettingsModal() {
             t("settings.extensionsTitle"),
           ],
         },
+        {
+          id: "connections",
+          label: () => t("settings.tabConnections"),
+          icon: Server,
+          badge: () => dataProfiles().length,
+          keywords: () => [
+            "SSH",
+            "ssh_config",
+            "PostgreSQL",
+            "Postgres",
+            "MySQL",
+            "SQLite",
+            "GoPanel",
+            "HTTP",
+            "API",
+            "@profile",
+            t("settings.connectionsTabSsh"),
+            t("settings.connectionsTabDatabase"),
+            t("settings.connectionsTabApi"),
+            t("settings.dataProfilesTitle"),
+          ],
+        },
       ],
     },
     {
@@ -233,7 +260,7 @@ export default function SettingsModal() {
           id: "privacy",
           label: () => t("privacy.title"),
           icon: Globe,
-          keywords: () => [t("privacy.telemetryTitle")],
+          keywords: () => [t("privacy.telemetryTitle"), t("privacy.offlineTitle"), "Network"],
         },
       ],
     },
@@ -278,7 +305,9 @@ export default function SettingsModal() {
           label: () => t("settings.tabRemote"),
           icon: Smartphone,
           keywords: () => [
+            t("pairing.title"),
             t("remoteTunnel.title"),
+            "Mobile",
             "GoPanel",
             t("relay.title"),
             "OpenAI",
@@ -590,6 +619,11 @@ export default function SettingsModal() {
                   <Show when={activeTab() === "extensions"}>
                     <div class="hoxi-view-enter">
                       <SettingsExtensionsTab />
+                    </div>
+                  </Show>
+                  <Show when={activeTab() === "connections"}>
+                    <div class="hoxi-view-enter">
+                      <DataProfilesSection />
                     </div>
                   </Show>
                   <Show when={activeTab() === "workspace"}>

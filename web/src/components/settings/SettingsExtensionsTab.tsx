@@ -3,7 +3,6 @@ import { ExternalLink, Sparkles } from "lucide-solid";
 import { t } from "../../i18n";
 import { closeSettingsModal, setWorkspace } from "../../store/workspace";
 import SkillsInspectorView from "../skills/SkillsInspectorView";
-import { DataProfilesSection } from "./DataProfilesSection";
 import { MCPGuardAlertPanel } from "./MCPGuardAlertPanel";
 import { McpServersSection } from "./McpServersSection";
 import { SettingGroup } from "./setting-controls";
@@ -20,10 +19,7 @@ export function SettingsExtensionsTab() {
       <McpServersSection />
       <MCPGuardAlertPanel />
 
-      {/* 2. Credential-Isolated Data & SSH Profiles */}
-      <DataProfilesSection />
-
-      {/* 3. Agent Skills (Local + Marketplace) */}
+      {/* 2. Agent Skills (Local + Marketplace) */}
       <SettingGroup
         title={t("skills.title")}
         tip={t("settings.extensionsSubtitle")}

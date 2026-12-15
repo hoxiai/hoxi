@@ -45,7 +45,7 @@ type sshForwardHandle struct {
 	info        SSHPortForward
 	cancel      context.CancelFunc
 	timer       *time.Timer
-	tempKeyPath string
+	cleanupAuth func()
 	done        chan struct{}
 }
 
@@ -124,34 +124,27 @@ func (s *Service) startDefaultForwardProcess(
 	prof Profile,
 	remoteHost string,
 	remotePort, localPort int,
-) (int, func(), chan struct{}, string, error) {
+) (int, func(), chan struct{}, func(), error) {
 	sshBin, err := s.resolveSSHBinary()
 	if err != nil {
-		return 0, nil, nil, "", err
+		return 0, nil, nil, nil, err
 	}
 	host := strings.TrimSpace(prof.Host)
 	if host == "" || strings.HasPrefix(host, "-") {
-		return 0, nil, nil, "", fmt.Errorf("invalid ssh host on profile %q", prof.ID)
+		return 0, nil, nil, nil, fmt.Errorf("invalid ssh host on profile %q", prof.ID)
 	}
 	boundPort, err := allocateLoopbackPort(localPort)
 	if err != nil {
-		return 0, nil, nil, "", err
+		return 0, nil, nil, nil, err
 	}
 
-	var tempKeyPath string
-	if strings.TrimSpace(prof.PrivateKey) != "" {
-		f, fErr := os.CreateTemp("", "hoxi-sshkey-*")
-		if fErr != nil {
-			return 0, nil, nil, "", fmt.Errorf("failed to allocate ephemeral SSH key file: %w", fErr)
-		}
-		tempKeyPath = f.Name()
-		_ = f.Chmod(0o600)
-		_, _ = f.WriteString(strings.TrimSpace(prof.PrivateKey) + "\n")
-		_ = f.Close()
+	tempKeyPath, tempCertPath, cleanupAuth, err := prepareSSHAuthFiles(prof)
+	if err != nil {
+		return 0, nil, nil, nil, err
 	}
 
 	fwdSpec := fmt.Sprintf("127.0.0.1:%d:%s", boundPort, formatSSHForwardTarget(remoteHost, remotePort))
-	args := buildBaseSSHArgs(prof, tempKeyPath)
+	args := buildBaseSSHArgs(prof, tempKeyPath, tempCertPath)
 	args = append(args,
 		"-N", "-T",
 		"-o", "ExitOnForwardFailure=yes",
@@ -163,19 +156,15 @@ func (s *Service) startDefaultForwardProcess(
 	cmd := buildSanitizedSSHCommand(procCtx, sshBin, args, tempKeyPath, prof.KeyPath)
 	if err := cmd.Start(); err != nil {
 		cancel()
-		if tempKeyPath != "" {
-			_ = os.Remove(tempKeyPath)
-		}
-		return 0, nil, nil, "", fmt.Errorf("failed to start ssh port forward: %s", redactProfileSecrets(err.Error(), prof))
+		cleanupAuth()
+		return 0, nil, nil, nil, fmt.Errorf("failed to start ssh port forward: %s", redactProfileSecrets(err.Error(), prof))
 	}
 
 	done := make(chan struct{})
 	var exitErr error
 	go func() {
 		exitErr = cmd.Wait()
-		if tempKeyPath != "" {
-			_ = os.Remove(tempKeyPath)
-		}
+		cleanupAuth()
 		close(done)
 	}()
 
@@ -186,14 +175,14 @@ func (s *Service) startDefaultForwardProcess(
 		if exitErr != nil {
 			msg = redactProfileSecrets(exitErr.Error(), prof)
 		}
-		return 0, nil, nil, "", fmt.Errorf("ssh_forward_port on %s failed: %s", prof.ID, msg)
+		return 0, nil, nil, nil, fmt.Errorf("ssh_forward_port on %s failed: %s", prof.ID, msg)
 	case <-ctx.Done():
 		cancel()
 		<-done
-		return 0, nil, nil, "", ctx.Err()
+		return 0, nil, nil, nil, ctx.Err()
 	case <-time.After(sshForwardStartupWaitDelay):
 	}
-	return boundPort, cancel, done, tempKeyPath, nil
+	return boundPort, cancel, done, cleanupAuth, nil
 }
 
 func (s *Service) invokeSSHForwardPort(ctx context.Context, prof Profile, req InvokeRequest) (map[string]any, error) {
@@ -311,13 +300,13 @@ func (s *Service) invokeSSHForwardPort(ctx context.Context, prof Profile, req In
 		localPort   int
 		cancel      context.CancelFunc
 		done        chan struct{}
-		tempKeyPath string
+		cleanupAuth func()
 		err         error
 	)
 	if starter != nil {
 		localPort, cancel, done, err = starter(ctx, prof, remoteHost, req.RemotePort, req.LocalPort)
 	} else {
-		localPort, cancel, done, tempKeyPath, err = s.startDefaultForwardProcess(ctx, prof, remoteHost, req.RemotePort, req.LocalPort)
+		localPort, cancel, done, cleanupAuth, err = s.startDefaultForwardProcess(ctx, prof, remoteHost, req.RemotePort, req.LocalPort)
 	}
 	if err != nil {
 		releaseReservation(false, "", nil)
@@ -342,7 +331,7 @@ func (s *Service) invokeSSHForwardPort(ctx context.Context, prof Profile, req In
 	handle := &sshForwardHandle{
 		info:        info,
 		cancel:      cancel,
-		tempKeyPath: tempKeyPath,
+		cleanupAuth: cleanupAuth,
 		done:        done,
 	}
 	handle.timer = time.AfterFunc(ttl, func() {
@@ -497,8 +486,8 @@ func teardownForwardHandle(h *sshForwardHandle) {
 	if h.cancel != nil {
 		h.cancel()
 	}
-	if h.tempKeyPath != "" {
-		_ = os.Remove(h.tempKeyPath)
+	if h.cleanupAuth != nil {
+		h.cleanupAuth()
 	}
 }
 

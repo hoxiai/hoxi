@@ -142,9 +142,11 @@ export type {
   DataProfileTestResult,
   DataProfileTier,
   DataProfileUpsertPayload,
+  OpenFileDialogResult,
   RemoteHostItem,
   RemoteHostProbeResponse,
   RemoteHostUpsertPayload,
+  SSHAuthType,
   SSHConfigHostItem,
   SSHPortForwardItem,
 } from "../services/host-profiles-api";

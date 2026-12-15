@@ -601,6 +601,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	})
 
 	g.mux.HandleFunc("/api/hoxi/dialog/open-directory", g.handleOpenDirectoryDialog)
+	g.mux.HandleFunc("/api/hoxi/dialog/open-file", g.handleOpenFileDialog)
 	g.mux.HandleFunc("/api/hoxi/file/save-images", g.handleSaveImages)
 	g.mux.HandleFunc("/api/hoxi/file/save", g.handleSaveFile)
 

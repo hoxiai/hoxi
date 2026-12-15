@@ -231,6 +231,29 @@ func TestGatewayHealthBootstrapDialogAndSystemInfo(t *testing.T) {
 		t.Fatalf("expected 403 for remote directory dialog, got %d", recRemoteDialog.Code)
 	}
 
+	// 3c. /api/hoxi/dialog/open-file: unavailable when unset, forwards ssh-key preset + ShowHiddenFiles, blocks remote callers
+	recFileUnset := httptest.NewRecorder()
+	gw.ServeHTTP(recFileUnset, localRequest(http.MethodPost, "/api/hoxi/dialog/open-file", strings.NewReader(`{"preset":"ssh-key"}`)))
+	if recFileUnset.Code != http.StatusOK || !strings.Contains(recFileUnset.Body.String(), `"unavailable":true`) {
+		t.Fatalf("expected unavailable open-file response when unset, got %d %s", recFileUnset.Code, recFileUnset.Body.String())
+	}
+	var seenFileOpts OpenFileOptions
+	gw.SetOpenFileDialog(func(opts OpenFileOptions) (string, error) {
+		seenFileOpts = opts
+		return "/tmp/server.pem", nil
+	})
+	recFileOK := httptest.NewRecorder()
+	gw.ServeHTTP(recFileOK, localRequest(http.MethodPost, "/api/hoxi/dialog/open-file",
+		strings.NewReader(`{"title":"Pick SSH Key\n","preset":"ssh-key"}`)))
+	if recFileOK.Code != http.StatusOK || !seenFileOpts.ShowHiddenFiles || seenFileOpts.Title != "Pick SSH Key" || !strings.Contains(recFileOK.Body.String(), `"/tmp/server.pem"`) {
+		t.Fatalf("unexpected open-file result: code=%d opts=%+v body=%s", recFileOK.Code, seenFileOpts, recFileOK.Body.String())
+	}
+	recRemoteFile := httptest.NewRecorder()
+	gw.ServeHTTP(recRemoteFile, WithRemoteSource(localRequest(http.MethodPost, "/api/hoxi/dialog/open-file", strings.NewReader(`{"preset":"ssh-key"}`)), "gopanel"))
+	if recRemoteFile.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote file picker, got %d", recRemoteFile.Code)
+	}
+
 	// 4. GET & POST /api/hoxi/system-info
 	recSysPost := httptest.NewRecorder()
 	gw.ServeHTTP(recSysPost, localRequest(http.MethodPost, "/api/hoxi/system-info", nil))

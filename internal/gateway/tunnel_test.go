@@ -91,6 +91,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{post, "/api/hoxi/desktop/notify"}, {post, "/api/hoxi/desktop/focus"}, {get, "/api/hoxi/dev-pulse"},
 		{post, "/api/hoxi/desktop/window/close"}, {get, "/api/hoxi/desktop/window/close"},
 		{get, "/api/hoxi/dialog/open-directory"}, {post, "/api/hoxi/dialog/open-directory"},
+		{get, "/api/hoxi/dialog/open-file"}, {post, "/api/hoxi/dialog/open-file"},
 		{get, "/api/hoxi/desktop/notify/permission"}, {post, "/api/hoxi/desktop/notify/permission"},
 		{get, "/api/hoxi/dev-pulse/history"}, {get, "/api/hoxi/request-log"}, {get, "/api/hoxi/request-log/content"}, {get, "/api/hoxi/request-log"}, {get, "/api/hoxi/request-log"}, {get, "/api/hoxi/request-log"}, {get, "/api/hoxi/request-log"}, {get, "/api/hoxi/request-log"},
 		// The local OpenAI-compatible relay plane mints and consumes provider

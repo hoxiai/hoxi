@@ -3,6 +3,14 @@ import { requestJSON } from "./http";
 
 export type DataProfileKind = "http_api" | "sqlite" | "postgres" | "mysql" | "ssh";
 export type DataProfileTier = "standard" | "production";
+export type SSHAuthType = "key_file" | "private_key" | "agent";
+
+export interface OpenFileDialogResult {
+  path: string;
+  canceled?: boolean;
+  unavailable?: boolean;
+  error?: string;
+}
 
 export interface DataProfileItem {
   id: string;
@@ -13,6 +21,10 @@ export interface DataProfileItem {
   tier?: DataProfileTier;
   targetHint?: string;
   hasAuth: boolean;
+  authType?: SSHAuthType;
+  keyHint?: string;
+  hasCertificate?: boolean;
+  certificateHint?: string;
   headerKeys?: string[];
   updatedAt: number;
 }
@@ -36,6 +48,10 @@ export interface DataProfileUpsertPayload {
   sslMode?: string;
   keyPath?: string;
   privateKey?: string;
+  certificatePath?: string;
+  certificate?: string;
+  clearAuth?: boolean;
+  clearCertificate?: boolean;
 }
 
 export interface SSHPortForwardItem {
@@ -148,6 +164,13 @@ export const hostProfilesAPI = {
   async listSSHConfigHosts(): Promise<SSHConfigHostItem[]> {
     const res = await requestJSON<{ hosts?: SSHConfigHostItem[] }>("/api/hoxi/dataprofiles/ssh-hosts");
     return Array.isArray(res?.hosts) ? res.hosts : [];
+  },
+
+  pickSSHFile(preset: "ssh-key" | "ssh-cert", title: string): Promise<OpenFileDialogResult> {
+    return requestJSON<OpenFileDialogResult>("/api/hoxi/dialog/open-file", {
+      method: "POST",
+      body: JSON.stringify({ preset, title }),
+    });
   },
 
   async listSSHForwards(): Promise<SSHPortForwardItem[]> {

@@ -424,6 +424,9 @@ describe("appearance preferences", () => {
       openSettingsModal("extensions");
       assertEqual(appSettings.activeTab, "extensions");
 
+      openSettingsModal("connections");
+      assertEqual(appSettings.activeTab, "connections");
+
       openSettingsModal("remote");
       assertEqual(appSettings.activeTab, "remote");
     });

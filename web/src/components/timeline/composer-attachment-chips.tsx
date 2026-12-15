@@ -11,6 +11,7 @@ import {
   Globe,
   LoaderCircle,
   RefreshCw,
+  Server,
   Slash,
   Sparkles,
   Terminal,
@@ -28,7 +29,7 @@ import type {
   ContextMentionChipInfo,
   ImageItem,
 } from "./composer-hooks";
-import type { ComposerContextAttachment } from "../../store/workspace";
+import { openSettingsModal, type ComposerContextAttachment } from "../../store/workspace";
 import { ComposerContextChips } from "./ComposerContextChips";
 import { ComposerPasteChips } from "./ComposerPasteChips";
 
@@ -55,10 +56,23 @@ export function ComposerAutocompletePopover(props: {
   return (
     <Show when={props.triggerMode && props.suggestions.length > 0}>
       <div class="absolute bottom-full left-0 mb-2 w-full max-w-[32rem] rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5 shadow-xl z-40">
-        <div class="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">
-          {props.triggerMode === "command"
-            ? t("timeline.slashCommandsHeader")
-            : t("timeline.mentionFileOrContextHeader")}
+        <div class="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">
+          <span class="truncate">
+            {props.triggerMode === "command"
+              ? t("timeline.slashCommandsHeader")
+              : t("timeline.mentionFileOrContextHeader")}
+          </span>
+          <Show when={props.triggerMode === "file"}>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => openSettingsModal("connections")}
+              class="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-sans text-[10.5px] font-medium normal-case tracking-normal text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent-primary)] transition-colors cursor-pointer"
+            >
+              <Server size={11} />
+              <span>{t("timeline.mentionManageConnectionsBtn")}</span>
+            </button>
+          </Show>
         </div>
         <div ref={listRef} class="max-h-60 overflow-y-auto space-y-0.5">
           <For each={props.suggestions}>

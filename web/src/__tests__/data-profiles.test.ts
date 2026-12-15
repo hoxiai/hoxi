@@ -14,6 +14,7 @@ import {
   loadSSHForwards,
   parseDatabaseDSN,
   parseDataProfileTargetHint,
+  pickSSHKeyOrCertFile,
   removeDataProfile,
   runDataProfileTest,
   sshForwards,
@@ -450,6 +451,76 @@ describe("data profiles wire alignment and form builders", () => {
       const afterStop = await stopSSHForward("fwd_abc1");
       assertEqual(afterStop.length, 0);
       assertEqual(sshForwards().length, 0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("builds manual IP SSH payloads with auth mode, certificate, clear flags, and native file picker API", async () => {
+    const filePayload = buildDataProfilePayload({
+      id: "edge-1",
+      kind: "ssh",
+      host: "192.168.10.22",
+      port: "2222",
+      username: "root",
+      readOnly: true,
+      sshAuthMode: "key_file",
+      keyPath: "/Users/dev/.ssh/edge.pem",
+      privateKey: "should-be-ignored-in-key-file-mode",
+      certificatePath: "/Users/dev/.ssh/edge-cert.pub",
+    });
+    assertEqual(filePayload.host, "192.168.10.22");
+    assertEqual(filePayload.port, 2222);
+    assertEqual(filePayload.username, "root");
+    assertEqual(filePayload.keyPath, "/Users/dev/.ssh/edge.pem");
+    assertEqual(filePayload.privateKey, undefined);
+    assertEqual(filePayload.certificatePath, "/Users/dev/.ssh/edge-cert.pub");
+
+    const pemPayload = buildDataProfilePayload({
+      id: "edge-2",
+      kind: "ssh",
+      host: "10.0.0.8",
+      username: "deploy",
+      readOnly: false,
+      sshAuthMode: "private_key",
+      keyPath: "/ignored/path",
+      privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----",
+      certificate: "ssh-ed25519-cert-v01@openssh.com AAAACERT",
+    });
+    assertEqual(pemPayload.keyPath, undefined);
+    assertTrue(Boolean(pemPayload.privateKey?.includes("BEGIN OPENSSH PRIVATE KEY")));
+    assertEqual(pemPayload.certificate, "ssh-ed25519-cert-v01@openssh.com AAAACERT");
+
+    const agentEditPayload = buildDataProfilePayload({
+      id: "edge-2",
+      kind: "ssh",
+      isEdit: true,
+      host: "10.0.0.8",
+      readOnly: true,
+      sshAuthMode: "agent",
+      clearCertificate: true,
+    });
+    assertEqual(agentEditPayload.clearAuth, true);
+    assertEqual(agentEditPayload.clearCertificate, true);
+    assertEqual(agentEditPayload.keyPath, undefined);
+    assertEqual(agentEditPayload.privateKey, undefined);
+
+    const origFetch = globalThis.fetch;
+    let postedBody = "";
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/hoxi/dialog/open-file" && (init?.method ?? "GET").toUpperCase() === "POST") {
+          postedBody = String(init?.body ?? "");
+          return makeJSONResponse({ path: "/Users/dev/.ssh/prod.pem", canceled: false });
+        }
+        return makeJSONResponse({ error: "unexpected" }, 404);
+      }) as typeof fetch;
+
+      const picked = await pickSSHKeyOrCertFile("ssh-key", "Select Key");
+      assertEqual(picked.path, "/Users/dev/.ssh/prod.pem");
+      assertEqual(picked.canceled, false);
+      assertTrue(postedBody.includes(`"preset":"ssh-key"`));
     } finally {
       globalThis.fetch = origFetch;
     }

@@ -23,6 +23,13 @@ type OpenDirectoryOptions struct {
 	DefaultDirectory string
 }
 
+// OpenFileOptions carries optional UI hints for the native desktop open-file picker.
+type OpenFileOptions struct {
+	Title            string
+	DefaultDirectory string
+	ShowHiddenFiles  bool
+}
+
 // SaveFileOptions carries optional UI hints for the native desktop save file dialog.
 type SaveFileOptions struct {
 	Title            string
@@ -37,6 +44,7 @@ type SaveFileOptions struct {
 type desktopBridgeState struct {
 	dialogMu              sync.RWMutex
 	onOpenDirectoryDialog func(OpenDirectoryOptions) (string, error)
+	onOpenFileDialog      func(OpenFileOptions) (string, error)
 	onSaveFileDialog      func(SaveFileOptions) (string, error)
 	dialogPicking         atomic.Bool
 	onFocusDesktop        func(directory, sessionID string)
@@ -305,6 +313,73 @@ func (g *Gateway) handleOpenDirectoryDialog(w http.ResponseWriter, r *http.Reque
 	}
 	if restrictSensitive && isProtectedPickedDirectory(cleaned) {
 		writeJSONError(w, http.StatusForbidden, "selected directory is protected and cannot be bound by a Work app")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": cleaned, "canceled": false})
+}
+
+// SetOpenFileDialog installs the native desktop open-file picker callback.
+func (g *Gateway) SetOpenFileDialog(fn func(OpenFileOptions) (string, error)) {
+	g.dialogMu.Lock()
+	defer g.dialogMu.Unlock()
+	g.onOpenFileDialog = fn
+}
+
+func (g *Gateway) handleOpenFileDialog(w http.ResponseWriter, r *http.Request) {
+	if isRemoteRequest(r) {
+		writeJSONError(w, http.StatusForbidden, "file picker is desktop-only")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "GET or POST required")
+		return
+	}
+
+	var opts OpenFileOptions
+	if r.Method == http.MethodPost && r.Body != nil {
+		var body struct {
+			Title      string `json:"title"`
+			DefaultDir string `json:"defaultDir"`
+			Preset     string `json:"preset"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "invalid file dialog request")
+			return
+		}
+		opts.Title = sanitizeDialogTitle(body.Title)
+		opts.DefaultDirectory = sanitizeExistingDialogDir(body.DefaultDir)
+		switch strings.ToLower(strings.TrimSpace(body.Preset)) {
+		case "ssh-key", "ssh-cert":
+			opts.ShowHiddenFiles = true
+			if opts.DefaultDirectory == "" {
+				if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+					opts.DefaultDirectory = sanitizeExistingDialogDir(filepath.Join(home, ".ssh"))
+				}
+			}
+		}
+	}
+
+	g.dialogMu.RLock()
+	openDialog := g.onOpenFileDialog
+	g.dialogMu.RUnlock()
+	if openDialog == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"path": "", "canceled": true, "unavailable": true})
+		return
+	}
+	if !g.dialogPicking.CompareAndSwap(false, true) {
+		writeJSONError(w, http.StatusConflict, "file picker is already open")
+		return
+	}
+	defer g.dialogPicking.Store(false)
+
+	filePath, err := openDialog(opts)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"path": "", "error": err.Error()})
+		return
+	}
+	cleaned := strings.TrimSpace(filePath)
+	if cleaned == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"path": "", "canceled": true})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"path": cleaned, "canceled": false})

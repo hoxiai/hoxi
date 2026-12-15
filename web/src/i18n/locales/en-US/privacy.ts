@@ -1,5 +1,5 @@
 export const privacy = {
-  title: "Network & Privacy",
+  title: "Privacy",
   openSource: "Connect your own AI providers or local CLIs without a Hoxi account. Desktop sign-in requires an optional extension.",
   providers: "You connect your own AI providers or external CLI tools. Prompts, code, diffs and attachments go directly from this device to the destinations you configure, under their own policies. Custom endpoints, proxies and CLI configuration decide who receives requests, so review them before use and whenever configuration changes.",
   connections: "Background requests may include anonymous launch statistics, update checks and the skills catalog. Extensions may also verify your account and sync model prices. These requests do not include prompts, code or session content.",
