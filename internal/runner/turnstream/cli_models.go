@@ -137,12 +137,15 @@ func ResolveAgyModelAndEffort(modelID, effort string) (string, string) {
 	m := strings.TrimSpace(modelID)
 	e := agentcli.NormalizeEffortName(effort)
 	if base, suf := splitAgyModelEffortSuffix(m); suf != "" {
-		if e == "" {
+		if e == "" || e == suf {
 			return m, ""
 		}
 		supported := agySupportedEffortsForBase(base)
 		e = agentcli.ClampEffortToSupported(e, supported, suf)
-		return base + "-" + e, e
+		// Antigravity effort-suffixed slugs (e.g. gemini-4-neon-xhigh) already
+		// encode their effort tier; passing a redundant --effort flag causes
+		// agy's local fallback resolver to reject the invocation.
+		return base + "-" + e, ""
 	}
 	if e != "" {
 		supported, def := agentcli.InferVendorEffortSpec(string(RuntimeAntigravity), m, true)

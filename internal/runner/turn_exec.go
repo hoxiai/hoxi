@@ -175,6 +175,11 @@ func (s *Service) startTurnProcessWithMode(
 	go s.watchStall(ap)
 
 	tr := NewTurnTranslator(rec.ID, rec.Runtime, asstMsgID, userInfo.ID, rec.ProviderID, modelID, mode, rec.ExternalID)
+	if rec.Runtime == string(RuntimeAntigravity) || geminiUsesAgy {
+		tr.CheckAgyHookCurrent = func() bool {
+			return AgyApprovalHookStatus().Current
+		}
+	}
 	if rec.Runtime == string(RuntimeCodex) && fastMode && turnstreamSupportsCodexFast(modelID) {
 		tr.MsgInfo.ServiceTier = "fast"
 	}

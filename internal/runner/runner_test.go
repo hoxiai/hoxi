@@ -277,16 +277,16 @@ func TestBuildAgyArgsAndWorktreeValidation(t *testing.T) {
 		t.Fatalf("expected --mode plan for plan agent, got %v", planArgs)
 	}
 
-	// Verify agy effort-suffixed model slugs never conflict with --effort
+	// Verify agy effort-suffixed slugs encode effort in the model name and omit --effort
 	conflictArgs := BuildAgyArgs("build", "gemini-4-argon-low", "high", "")
 	conflictJoined := strings.Join(conflictArgs, " ")
-	if !strings.Contains(conflictJoined, "--model gemini-4-argon-high") || !strings.Contains(conflictJoined, "--effort high") {
-		t.Fatalf("expected gemini-4-argon-low + high effort to resolve to --model gemini-4-argon-high --effort high, got: %v", conflictArgs)
+	if !strings.Contains(conflictJoined, "--model gemini-4-argon-high") || strings.Contains(conflictJoined, "--effort") {
+		t.Fatalf("expected gemini-4-argon-low + high effort to resolve to --model gemini-4-argon-high without --effort, got: %v", conflictArgs)
 	}
 	ossArgs := BuildAgyArgs("build", "gpt-oss-120b-medium", "high", "")
 	ossJoined := strings.Join(ossArgs, " ")
-	if !strings.Contains(ossJoined, "--model gpt-oss-120b-medium") || !strings.Contains(ossJoined, "--effort medium") {
-		t.Fatalf("expected gpt-oss-120b-medium + high effort to clamp to medium, got: %v", ossArgs)
+	if !strings.Contains(ossJoined, "--model gpt-oss-120b-medium") || strings.Contains(ossJoined, "--effort") {
+		t.Fatalf("expected gpt-oss-120b-medium + high effort to clamp without --effort, got: %v", ossArgs)
 	}
 	autoAgyArgs := BuildAgyArgs("build", "gemini-4-argon-low", "", "")
 	if strings.Contains(strings.Join(autoAgyArgs, " "), "--effort") {

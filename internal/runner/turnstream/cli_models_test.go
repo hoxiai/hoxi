@@ -88,3 +88,40 @@ func TestClaudeMajorVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveAgyModelAndEffortOmitsFlagForSuffixedSlugs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		model      string
+		effort     string
+		wantModel  string
+		wantEffort string
+		wantFlag   bool
+	}{
+		{"gemini-4-neon-xhigh", "xhigh", "gemini-4-neon-xhigh", "", false},
+		{"gemini-4-neon-xhigh", "high", "gemini-4-neon-high", "", false},
+		{"gemini-4-argon-low", "high", "gemini-4-argon-high", "", false},
+		{"gemini-4-carbon-low", "high", "gemini-4-carbon-high", "", false},
+		{"claude-opus-5-5-medium", "high", "claude-opus-5-5-high", "", false},
+		{"gpt-oss-120b-medium", "high", "gpt-oss-120b-medium", "", false},
+		{"gemini-4-argon-low", "", "gemini-4-argon-low", "", false},
+		// Unsuffixed slugs keep the explicit --effort flag.
+		{"claude-sonnet-4-6", "high", "claude-sonnet-4-6", "high", true},
+		{"gemini-4-argon", "high", "gemini-4-argon", "high", true},
+	}
+	for _, tc := range cases {
+		gotModel, gotEffort := ResolveAgyModelAndEffort(tc.model, tc.effort)
+		if gotModel != tc.wantModel || gotEffort != tc.wantEffort {
+			t.Errorf("ResolveAgyModelAndEffort(%q, %q) = (%q, %q), want (%q, %q)",
+				tc.model, tc.effort, gotModel, gotEffort, tc.wantModel, tc.wantEffort)
+		}
+		joined := strings.Join(BuildAgyArgs("build", tc.model, tc.effort, ""), " ")
+		if !strings.Contains(joined, "--model "+tc.wantModel) {
+			t.Errorf("BuildAgyArgs(%q, %q) missing --model %s: %s", tc.model, tc.effort, tc.wantModel, joined)
+		}
+		hasEffort := strings.Contains(joined, "--effort")
+		if hasEffort != tc.wantFlag {
+			t.Errorf("BuildAgyArgs(%q, %q) has --effort=%v, want %v: %s", tc.model, tc.effort, hasEffort, tc.wantFlag, joined)
+		}
+	}
+}

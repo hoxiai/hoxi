@@ -32,17 +32,14 @@ type agyStepUpdate struct {
 }
 
 type agyResult struct {
-	ConversationID  string    `json:"conversation_id"`
-	Status          string    `json:"status"`
-	Response        string    `json:"response"`
-	Error           string    `json:"error"`
-	DurationSeconds float64   `json:"duration_seconds"`
-	NumTurns        int       `json:"num_turns"`
-	Usage           *agyUsage `json:"usage"`
-	DeniedActions   []struct {
-		Action      string `json:"action"`
-		DisplayName string `json:"display_name"`
-	} `json:"denied_actions"`
+	ConversationID  string            `json:"conversation_id"`
+	Status          string            `json:"status"`
+	Response        string            `json:"response"`
+	Error           string            `json:"error"`
+	DurationSeconds float64           `json:"duration_seconds"`
+	NumTurns        int               `json:"num_turns"`
+	Usage           *agyUsage         `json:"usage"`
+	DeniedActions   []agyDeniedAction `json:"denied_actions"`
 }
 
 type agyRawEvent struct {
@@ -553,6 +550,12 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 		t.noteAgyStepUsage("result", *res.Usage)
 	}
 
+	var deniedNotice string
+	if len(res.DeniedActions) > 0 {
+		deniedNotice = t.buildAgyDeniedNotice(res.DeniedActions)
+		evts = append(evts, t.settleAgyDeniedBatchTools(now)...)
+	}
+
 	if !t.hasTextPart && strings.TrimSpace(res.Response) != "" {
 		txtID := fmt.Sprintf("prt_%s_text_final", t.messageID)
 		part := MessagePart{
@@ -567,29 +570,14 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 		t.partOrder = append(t.partOrder, txtID)
 		t.hasTextPart = true
 		evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": part}})
-	} else if !t.hasTextPart && len(res.DeniedActions) > 0 {
-		var names []string
-		for _, da := range res.DeniedActions {
-			if da.DisplayName != "" {
-				names = append(names, da.DisplayName)
-			} else if da.Action != "" {
-				names = append(names, da.Action)
-			}
-		}
-		// Hook-gated run_command / view_file calls never reach here unless
-		// Antigravity's own built-in ~/.gemini path sandbox rejected the target
-		// after the hook approved it, or the Hoxi hook was missing.
-		notice := fmt.Sprintf("Action blocked by Antigravity headless permission policy (%s). Hoxi's approval hook did not handle it; check `~/.gemini/config/hooks.json` (entry `%s`).", strings.Join(names, ", "), agyHookName)
-		if geminiErr := t.lastAgyGeminiPathError(); geminiErr != "" {
-			notice = fmt.Sprintf("Action blocked by Antigravity's built-in ~/.gemini path policy (%s): %s", strings.Join(names, ", "), geminiErr)
-		}
+	} else if !t.agyFinalResponseDone && strings.TrimSpace(res.Response) == "" && deniedNotice != "" {
 		txtID := fmt.Sprintf("prt_%s_text_denied", t.messageID)
 		part := MessagePart{
 			ID:        txtID,
 			SessionID: t.sessionID,
 			MessageID: t.messageID,
 			Type:      "text",
-			Text:      notice,
+			Text:      deniedNotice,
 			Time:      &PartTime{Start: t.startedAtMs, End: now},
 		}
 		t.partsByID[txtID] = &part
@@ -670,35 +658,4 @@ func (t *TurnTranslator) markAllAgyTextPartsTransitional() []SSEEvent {
 		}
 	}
 	return evts
-}
-
-func (t *TurnTranslator) lastAgyGeminiPathError() string {
-	for i := len(t.partOrder) - 1; i >= 0; i-- {
-		p := t.partsByID[t.partOrder[i]]
-		if p == nil || p.Type != "tool" || p.State == nil {
-			continue
-		}
-		if p.State.Status == "error" {
-			errTxt := strings.TrimSpace(p.State.Error)
-			slash := strings.ToLower(strings.ReplaceAll(errTxt, "\\", "/"))
-			if strings.Contains(slash, "/.gemini/") {
-				return errTxt
-			}
-		}
-		if strings.TrimSpace(p.State.Output) == "" && strings.TrimSpace(p.State.Error) == "" {
-			target := strings.TrimSpace(firstString(
-				p.State.Input["filePath"],
-				p.State.Input["Path"],
-				p.State.Input["path"],
-				p.State.Input["TargetFile"],
-				p.State.Input["DirectoryPath"],
-				p.State.Input["SearchPath"],
-			))
-			slash := strings.ToLower(strings.ReplaceAll(target, "\\", "/"))
-			if strings.Contains(slash, "/.gemini/") {
-				return target
-			}
-		}
-	}
-	return ""
 }

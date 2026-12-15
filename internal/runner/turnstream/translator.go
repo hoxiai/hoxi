@@ -36,6 +36,7 @@ type TurnTranslator struct {
 	turnFinished         bool
 	LookupThink          func(externalID string, stepIndex int) string
 	LookupStep           func(externalID string, stepIndex int) string
+	CheckAgyHookCurrent  func() bool
 	editPayloads         *agyEditPayloadCursor
 
 	// mu serialises stdout feeding against the subagent activity poller.
