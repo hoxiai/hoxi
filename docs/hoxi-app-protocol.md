@@ -18,6 +18,8 @@
 
 `appId` 以 ASCII 字母或数字开头，其余可用 ASCII 字母、数字、`.`、`_`、`-`，长度 1–64，鉴权时大小写敏感。应用显示名只是申请者自报的文字，不是可信身份凭证。只批准自己发起的请求。深链导航不会调用 Agent、Shell 或原生输入工具。
 
+桌面端另支持启动参数 `--app <appId>` 与可选 `--app-tab <tab>`（环境变量 `HOXI_LAUNCH_APP` / `HOXI_LAUNCH_APP_TAB`），冷启动时通过本机 `/api/hoxi/bootstrap` 的 `launchProfile`（仅本机返回，远程隧道永不透出）直达对应应用，二次启动时经单实例转发生成等价的 `open-app` 导航意图；参数同样校验 `appId` 合法性，不授予任何权限或放宽审批。
+
 ## 2. 本机 HTTP
 
 ### 2.1 发现与信任边界

@@ -136,3 +136,12 @@ the appcast and enclosure remain publicly reachable without authentication.
 Acceptance requires a real staging/deployment test of the feed and an update from
 an earlier signed application. A successful local mock response cannot establish
 this. GitHub's uploaded `sparkle.json` is not itself an appcast.
+
+## Channel Wrapper Installers
+
+Channel or partner installers that wrap the official signed `Hoxi.app` (`ai.hoxi.desktop`)
+or `Hoxi.exe` without changing its bundle identifier, executable signature, or install
+layout share this exact auto-update pipeline (Sparkle on `darwin-arm64`, DMG self-updater
+on `darwin-amd64`, and `.zip` Authenticode self-updater on Windows). Because updates only
+replace the host binary and preserve `~/.hoxi/`, any pre-installed extensions, packages,
+and user state survive host upgrades intact.
