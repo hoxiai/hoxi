@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,11 +16,29 @@ import (
 type partitionView struct {
 	root, leaf string
 	listenPort int
+	brokerPort int
 }
 
 // WrapPartitionedExec exposes a single existing data partition and private
 // scratch for writing. No runtime, shared workspace or installer grants.
 func WrapPartitionedExec(mode NetworkMode, listenPort int, scratch, root, leaf, bin string, args []string) (string, []string, error) {
+	return wrapPartitionedExec(mode, listenPort, 0, scratch, root, leaf, bin, args)
+}
+
+// WrapBrokeredExec adds only the caller's private, authenticated loopback
+// broker. Never fall back to the host network on unsupported backends.
+func WrapBrokeredExec(mode NetworkMode, listenPort int, broker *net.TCPListener, scratch, root, leaf, bin string, args []string) (string, []string, error) {
+	if runtime.GOOS != "darwin" || broker == nil || (mode != NetworkDeny && mode != NetworkLocal) {
+		return "", nil, errors.New("isolated broker unavailable")
+	}
+	addr, ok := broker.Addr().(*net.TCPAddr)
+	if !ok || addr.IP.String() != "127.0.0.1" || addr.Port <= 0 || addr.Port == listenPort {
+		return "", nil, errors.New("invalid partition broker")
+	}
+	return wrapPartitionedExec(mode, listenPort, addr.Port, scratch, root, leaf, bin, args)
+}
+
+func wrapPartitionedExec(mode NetworkMode, listenPort, brokerPort int, scratch, root, leaf, bin string, args []string) (string, []string, error) {
 	if listenPort < 0 || listenPort > 65535 {
 		return "", nil, errors.New("invalid partition listener port")
 	}
@@ -28,6 +47,7 @@ func WrapPartitionedExec(mode NetworkMode, listenPort int, scratch, root, leaf, 
 		return "", nil, err
 	}
 	p.partition.listenPort = listenPort
+	p.partition.brokerPort = brokerPort
 	return WrapExec(p, bin, args)
 }
 

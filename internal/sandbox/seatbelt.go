@@ -345,6 +345,14 @@ func ProfileText(profile Profile) (string, error) {
 	}
 	if view := profile.partition; view != nil {
 		sections = append(sections, "(deny network-bind)\n(deny network-inbound)")
+		if view.brokerPort != 0 {
+			if view.brokerPort < 1 || view.brokerPort > 65535 || view.brokerPort == view.listenPort || mode == NetworkAllow {
+				return "", errors.New("invalid partition broker scope")
+			}
+			// After the snapshot denial: the broker was already listening when
+			// this profile was built. No other host port is exempted.
+			sections = append(sections, fmt.Sprintf(`(allow network-outbound (remote tcp "localhost:%d"))`, view.brokerPort))
+		}
 		if mode == NetworkLocal || mode == NetworkAllow {
 			if view.listenPort != 0 {
 				sections = append(sections, `(allow network-bind network-inbound (local tcp "localhost:*"))`)

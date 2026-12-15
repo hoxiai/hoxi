@@ -437,6 +437,14 @@ if [[ -n "${BUILD_REGION}" ]]; then
   esac
 fi
 
+if [[ -f "${WORK_REPO_DIR}/go/worksvc/service_access.go" && -n "${HOXI_WORK_SERVICE_REVIEW_PUBLIC_KEY:-}" ]]; then
+  if [[ ! "${HOXI_WORK_SERVICE_REVIEW_PUBLIC_KEY}" =~ ^[a-zA-Z0-9+/]{42}[AEIMQUYcgkosw048]=$ ]]; then
+    echo "Invalid Work service review public key (expected Base64 Ed25519)" >&2
+    exit 1
+  fi
+  REGION_LDFLAGS+=" -X github.com/hoxiai/hoxi/internal/worksvc.serviceReviewPublicKey=${HOXI_WORK_SERVICE_REVIEW_PUBLIC_KEY}"
+fi
+
 if [[ "${BUILD_DEV}" -eq 1 ]]; then
   echo "🔨 Building Local Development App (Hoxi Dev.app with DevTools)..."
   go run github.com/wailsapp/wails/v2/cmd/wails@v2.13.0 build \
