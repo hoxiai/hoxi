@@ -154,6 +154,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{http.MethodDelete, "/api/hoxi/sessions/ses_1"},
 		{post, "/api/hoxi/sessions/ses_1/message"}, {get, "/api/hoxi/permission/per_1/reply"},
 		{post, "/api/hoxi/event"}, {post, "/file/content"}, {post, "/api/hoxi/file/list"},
+		{get, "/api/hoxi/file/assets"}, {post, "/api/hoxi/file/assets"}, {post, "/api/hoxi/file/stage"},
 		{http.MethodOptions, "/api/hoxi/sessions"}, {http.MethodHead, "/healthz"}, {get, "/api/hoxi/worktree/commit"},
 		{post, "/api/hoxi/requests/req_1"}, {get, "/api/hoxi/requests/req_1/extra"}, {get, "/api/hoxi/requests/"},
 	}

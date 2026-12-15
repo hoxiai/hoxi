@@ -75,6 +75,7 @@ export * from "./skills-types";
 export { skillsAPI } from "./skills";
 export type { CliLinkStatus };
 export type { OrchestratorConfig, PromptOrchestrator } from "./provider-api";
+export type { WorkspaceAssetFolder, WorkspaceAssetItem, WorkspaceAssetKind, WorkspaceAssetsCounts, WorkspaceAssetsResponse, WorkspaceAssetZone } from "./worktree-api";
 export {
   authAPI,
   cliLinkAPI,

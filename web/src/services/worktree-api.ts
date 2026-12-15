@@ -26,6 +26,51 @@ import type {
 import { requestJSON, resolveDesktopLoopbackURL, withDir } from "./http";
 import { commitWorktreeWithRecovery, inspectHoxiRequest } from "./request-ledger";
 
+export type WorkspaceAssetKind =
+  | "image"
+  | "pdf"
+  | "audio"
+  | "video"
+  | "spreadsheet"
+  | "document"
+  | "text";
+
+export type WorkspaceAssetZone = "inputs" | "outputs" | "workspace";
+
+export interface WorkspaceAssetItem {
+  name: string;
+  path: string;
+  dir: string;
+  zone: WorkspaceAssetZone;
+  kind: WorkspaceAssetKind;
+  mime: string;
+  size: number;
+  modTime: number;
+  url: string;
+}
+
+export interface WorkspaceAssetFolder {
+  name: string;
+  path: string;
+  fileCount: number;
+}
+
+export interface WorkspaceAssetsCounts {
+  all: number;
+  inputs: number;
+  outputs: number;
+  workspace: number;
+}
+
+export interface WorkspaceAssetsResponse {
+  directory: string;
+  subpath: string;
+  truncated: boolean;
+  counts: WorkspaceAssetsCounts;
+  folders: WorkspaceAssetFolder[];
+  assets: WorkspaceAssetItem[];
+}
+
 export const fileAndPtyAPI = {
   searchFiles(
     query: string,
@@ -46,6 +91,25 @@ export const fileAndPtyAPI = {
   ): Promise<Array<{ path: string; name?: string; type?: string }>> {
     const q = `path=${encodeURIComponent(path)}${sessionID ? `&sessionID=${encodeURIComponent(sessionID)}` : ""}`;
     return requestJSON(withDir(`/api/hoxi/file/list?${q}`, directory));
+  },
+  listWorkspaceAssets(options: {
+    directory?: string;
+    sessionID?: string;
+    subpath?: string;
+    recursive?: boolean;
+    kinds?: WorkspaceAssetKind[];
+    query?: string;
+    limit?: number;
+  }): Promise<WorkspaceAssetsResponse> {
+    const params = new URLSearchParams();
+    if (options.directory) params.set("directory", options.directory);
+    if (options.sessionID) params.set("sessionID", options.sessionID);
+    if (options.subpath) params.set("subpath", options.subpath);
+    if (options.recursive === false) params.set("recursive", "0");
+    if (options.kinds && options.kinds.length > 0) params.set("kinds", options.kinds.join(","));
+    if (options.query?.trim()) params.set("q", options.query.trim());
+    if (options.limit && options.limit > 0) params.set("limit", String(options.limit));
+    return requestJSON(`/api/hoxi/file/assets?${params.toString()}`);
   },
   async findFiles(query: string, directory?: string): Promise<string[]> {
     const entries = await fileAndPtyAPI.searchFiles(query, directory, undefined, 15);
