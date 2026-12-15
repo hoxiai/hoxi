@@ -649,3 +649,15 @@ func TestDocCommandNoWritersOrOverrides(t *testing.T) {
 		t.Fatalf("unexpected document output: %v, %v", files, err)
 	}
 }
+
+func TestShouldHandleSkipsDesktopAppLaunchFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"Hoxi.exe", "--app", "cutark"},
+		{"Hoxi.exe", "--app=cutark", "--app-tab=studio"},
+		{"/Applications/Hoxi.app/Contents/MacOS/Hoxi", "-app", "cutark"},
+	} {
+		if ShouldHandle(args, nil) {
+			t.Fatalf("expected ShouldHandle(%v) == false for desktop app launch", args)
+		}
+	}
+}

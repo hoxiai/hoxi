@@ -1,6 +1,6 @@
 // web/src/components/layout/surface-extension.ts
 import type { JSX } from "solid-js";
-import type { AgentInfo, DesktopIntent } from "../../services/api";
+import type { AgentInfo, DesktopIntent, LaunchProfile } from "../../services/api";
 import { surfaceMode, type SurfaceMode } from "../../store/workspace";
 
 export type InspectorSurfaceTabID =
@@ -43,6 +43,7 @@ export interface CodeSidebarExtraViewSpec {
 export interface SurfaceExtension {
   enabled: boolean;
   openAppIntent?: (intent: DesktopIntent) => void;
+  applyBootstrapLaunchProfile?: (profile: LaunchProfile) => void;
   defaultMode?: SurfaceMode;
   renderTheme?: () => JSX.Element;
   renderHeaderSwitch?: () => JSX.Element;

@@ -390,6 +390,9 @@ func (a *DesktopApp) onSecondInstance(data options.SecondInstanceData) {
 	if a.desktopContext() != nil {
 		a.showWindow()
 	}
+	if intent, ok := launchAppIntentFromArgs(data.Args); ok && a.gateway != nil {
+		a.gateway.QueueDesktopIntent(intent)
+	}
 	for _, link := range launchURLs(data.Args) {
 		a.onURLOpen(link)
 	}

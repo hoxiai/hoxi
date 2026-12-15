@@ -94,6 +94,7 @@ type Gateway struct {
 	requestLog     requestLogCache
 	storageCleanMu sync.Mutex
 	autoArchive    sessionArchiveState
+	launchState    launchProfileState
 }
 
 func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statusbar.Tracker) *Gateway {
@@ -585,6 +586,11 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 		}
 		if tok != "" {
 			resp["gatewayToken"] = tok
+		}
+		if !isRemoteRequest(r) {
+			if lp := g.resolveDesktopLaunchProfile(); lp != nil {
+				resp["launchProfile"] = lp
+			}
 		}
 		if g.tunnel != nil {
 			if ts := g.tunnel.Status(); ts.Enabled && ts.ControllerURL != "" && ts.NodeID > 0 {

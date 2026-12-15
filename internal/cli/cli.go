@@ -99,6 +99,11 @@ func ShouldHandle(args []string, getenv func(string) string) bool {
 		if a == "--no-desktop" || a == "-no-desktop" || a == "--version" || a == "-version" {
 			return false
 		}
+		if a == "--app" || a == "-app" || a == "--app-tab" || a == "-app-tab" ||
+			strings.HasPrefix(lower, "--app=") || strings.HasPrefix(lower, "-app=") ||
+			strings.HasPrefix(lower, "--app-tab=") || strings.HasPrefix(lower, "-app-tab=") {
+			return false
+		}
 		// macOS LaunchServices passes -psn_0_...; Windows installers/shells may pass --squirrel-*.
 		if strings.HasPrefix(a, "-psn_") || strings.HasPrefix(lower, "--squirrel-") {
 			return false

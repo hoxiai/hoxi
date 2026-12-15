@@ -290,6 +290,17 @@ export interface BranchListResponse {
   sandboxCount: number;
 }
 
+export interface LaunchProfile {
+  channelId?: string;
+  defaultSurface?: "work" | "code";
+  defaultAppId?: string;
+  defaultTab?: string;
+  skipOnboarding?: boolean;
+  shellMode?: "full" | "app-focused";
+  appName?: string;
+  source?: string;
+}
+
 export interface BootstrapInfo {
   appVersion: string;
   rootDir: string;
@@ -298,6 +309,7 @@ export interface BootstrapInfo {
   browserIdleMinutes?: number;
   autoArchiveDays?: number;
   gatewayToken?: string;
+  launchProfile?: LaunchProfile;
   status: {
     attention: number;
     running: number;

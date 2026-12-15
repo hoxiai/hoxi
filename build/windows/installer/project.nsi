@@ -914,7 +914,15 @@ FunctionEnd
 
 Function HoxiOnClickLaunchNow
     Pop $0
+!ifdef ARG_HOXI_CHANNEL_APP_ID
+  !ifdef ARG_HOXI_CHANNEL_APP_TAB
+    ExecShell "" "$INSTDIR\${PRODUCT_EXECUTABLE}" '--app "${ARG_HOXI_CHANNEL_APP_ID}" --app-tab "${ARG_HOXI_CHANNEL_APP_TAB}"'
+  !else
+    ExecShell "" "$INSTDIR\${PRODUCT_EXECUTABLE}" '--app "${ARG_HOXI_CHANNEL_APP_ID}"'
+  !endif
+!else
     ExecShell "" "$INSTDIR\${PRODUCT_EXECUTABLE}"
+!endif
     SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
 FunctionEnd
 
@@ -1005,6 +1013,39 @@ Section
     ${If} $CreateDesktopShortcut == "${BST_CHECKED}"
         CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     ${EndIf}
+!ifdef ARG_HOXI_CHANNEL_SEED_FILE
+    CreateDirectory "$PROFILE\.hoxi\work"
+    SetOutPath "$PROFILE\.hoxi\work"
+    File "/oname=channel-seed.json" "${ARG_HOXI_CHANNEL_SEED_FILE}"
+  !ifdef ARG_HOXI_CHANNEL_ARCHIVE_FILE
+    CreateDirectory "$PROFILE\.hoxi\work\seed"
+    SetOutPath "$PROFILE\.hoxi\work\seed"
+    File "/oname=${ARG_HOXI_CHANNEL_ARCHIVE_NAME}" "${ARG_HOXI_CHANNEL_ARCHIVE_FILE}"
+  !endif
+    SetOutPath $INSTDIR
+!endif
+!ifdef ARG_HOXI_CHANNEL_APP_ID
+  !ifndef ARG_HOXI_CHANNEL_APP_NAME
+    !define ARG_HOXI_CHANNEL_APP_NAME "${ARG_HOXI_CHANNEL_APP_ID}"
+  !endif
+  !ifdef ARG_HOXI_CHANNEL_ICON_FILE
+    File "/oname=channel-${ARG_HOXI_CHANNEL_APP_ID}.ico" "${ARG_HOXI_CHANNEL_ICON_FILE}"
+    !define HOXI_CHANNEL_SHORTCUT_ICON "$INSTDIR\channel-${ARG_HOXI_CHANNEL_APP_ID}.ico"
+  !else
+    !define HOXI_CHANNEL_SHORTCUT_ICON "$INSTDIR\${PRODUCT_EXECUTABLE}"
+  !endif
+  !ifdef ARG_HOXI_CHANNEL_APP_TAB
+    CreateShortcut "$SMPROGRAMS\${ARG_HOXI_CHANNEL_APP_NAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}" '--app "${ARG_HOXI_CHANNEL_APP_ID}" --app-tab "${ARG_HOXI_CHANNEL_APP_TAB}"' "${HOXI_CHANNEL_SHORTCUT_ICON}" 0
+    ${If} $CreateDesktopShortcut == "${BST_CHECKED}"
+        CreateShortCut "$DESKTOP\${ARG_HOXI_CHANNEL_APP_NAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}" '--app "${ARG_HOXI_CHANNEL_APP_ID}" --app-tab "${ARG_HOXI_CHANNEL_APP_TAB}"' "${HOXI_CHANNEL_SHORTCUT_ICON}" 0
+    ${EndIf}
+  !else
+    CreateShortcut "$SMPROGRAMS\${ARG_HOXI_CHANNEL_APP_NAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}" '--app "${ARG_HOXI_CHANNEL_APP_ID}"' "${HOXI_CHANNEL_SHORTCUT_ICON}" 0
+    ${If} $CreateDesktopShortcut == "${BST_CHECKED}"
+        CreateShortCut "$DESKTOP\${ARG_HOXI_CHANNEL_APP_NAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}" '--app "${ARG_HOXI_CHANNEL_APP_ID}"' "${HOXI_CHANNEL_SHORTCUT_ICON}" 0
+    ${EndIf}
+  !endif
+!endif
     ${If} $AddToUserPath == "${BST_CHECKED}"
         !insertmacro hoxi.addInstallDirToUserPath
     ${EndIf}

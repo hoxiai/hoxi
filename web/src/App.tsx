@@ -122,12 +122,10 @@ function DesktopApp() {
   });
   const [online, setOnline] = createSignal(typeof navigator === "undefined" || navigator.onLine);
   const [eventStreamStarted, setEventStreamStarted] = createSignal(false);
+  const [bootSurfacePending, setBootSurfacePending] = createSignal(
+    surfaceExtension.enabled && !hasStoredSurfaceMode()
+  );
   let retryEventStream: (() => void) | undefined;
-  // Ask before the first render so the shell never flashes the wrong surface.
-  const surfaceOnboarding =
-    surfaceExtension.enabled && surfaceExtension.renderOnboarding && !hasStoredSurfaceMode()
-      ? waitForSurfaceOnboarding()
-      : null;
 
   // Auto-provision the official Hoxi channel once the account is signed in so
   // its models are always selectable in the model picker.
@@ -205,11 +203,22 @@ function DesktopApp() {
         if (typeof boot?.autoArchiveDays === "number") {
           syncAutoArchiveDaysFromBackend(boot.autoArchiveDays);
         }
-        if (surfaceOnboarding) {
-          await surfaceOnboarding;
+        const launchProfile = boot?.launchProfile;
+        if (surfaceExtension.enabled && launchProfile) {
+          surfaceExtension.applyBootstrapLaunchProfile?.(launchProfile);
+        }
+        const skipOnboarding = Boolean(launchProfile?.skipOnboarding || launchProfile?.defaultAppId);
+        if (launchProfile?.defaultSurface === "work" || launchProfile?.defaultSurface === "code") {
+          setSurfaceMode(launchProfile.defaultSurface);
+        } else if (skipOnboarding && surfaceExtension.enabled) {
+          setSurfaceMode("work");
+        } else if (surfaceExtension.enabled && surfaceExtension.renderOnboarding && !hasStoredSurfaceMode()) {
+          setBootSurfacePending(false);
+          await waitForSurfaceOnboarding();
         } else if (surfaceExtension.enabled && !hasStoredSurfaceMode() && surfaceExtension.defaultMode) {
           setSurfaceMode(surfaceExtension.defaultMode);
         }
+        setBootSurfacePending(false);
         const fallbackWorkDir = boot.defaultWorkspaceDir
           ? normalizeFolderPath(boot.defaultWorkspaceDir)
           : "";
@@ -282,6 +291,7 @@ function DesktopApp() {
           setWorkspace("bootstrappingSessions", false);
         }
       } catch (err) {
+        setBootSurfacePending(false);
         setWorkspace("bootstrappingSessions", false);
         console.error("Bootstrap error:", err);
       }
@@ -562,14 +572,16 @@ function DesktopApp() {
 
   return (
     <>
-      <ThreePaneShell
-        network={{
-          online,
-          connected: () => workspace.connected,
-          streamStarted: eventStreamStarted,
-          onRetry: () => retryEventStream?.(),
-        }}
-      />
+      <Show when={!bootSurfacePending()}>
+        <ThreePaneShell
+          network={{
+            online,
+            connected: () => workspace.connected,
+            streamStarted: eventStreamStarted,
+            onRetry: () => retryEventStream?.(),
+          }}
+        />
+      </Show>
       <Show when={isRendererMemoryHigh() && !memoryNoticeDismissed()}>
         <div role="status" class="pointer-events-none fixed top-12 inset-x-0 z-[150] flex justify-center px-4">
           <div class="flex max-w-xl items-center gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 py-2 text-sm text-[var(--text-primary)] shadow-md">

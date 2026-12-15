@@ -70,6 +70,8 @@ type Config struct {
 	Address   string
 	OpenCode  string
 	RootDir   string
+	AppID     string
+	AppTab    string
 	NoDesktop bool
 }
 
@@ -150,6 +152,7 @@ func Run(distFS fs.FS) {
 	flag.StringVar(&cfg.RootDir, "dir", envOr("HOXI_ROOT_DIR", ""), "workspace root directory")
 	flag.BoolVar(&cfg.NoDesktop, "no-desktop", os.Getenv("HOXI_NO_DESKTOP") == "1", "run in headless HTTP mode without Wails desktop window")
 	flag.BoolVar(&showVersion, "version", false, "print the embedded Hoxi version and exit")
+	registerLaunchAppFlags(&cfg)
 	flag.Parse()
 	if showVersion {
 		fmt.Println(buildinfo.Version)
@@ -188,6 +191,7 @@ func Run(distFS fs.FS) {
 	statusTracker := statusbar.NewTracker()
 	statusTracker.SetAvailable(true)
 	gw := gateway.New(port, password, cfg.RootDir, distFS, statusTracker)
+	gw.SetLaunchApp(cfg.AppID, cfg.AppTab)
 	gw.EnableAgyApprovalHook()
 	gw.StartEnginePrewarm(ctx)
 	gw.StartStorageMaintenance(ctx)
