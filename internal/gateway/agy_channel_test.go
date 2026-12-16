@@ -2,12 +2,33 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 )
+
+func TestAgyChannelGeminiRoute(t *testing.T) {
+	for _, name := range []string{"gemini.exe", "agy.exe"} {
+		bin := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(bin, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GEMINI_BIN", bin)
+		w := httptest.NewRecorder()
+		(&Gateway{}).handleAgyChannel(w, httptest.NewRequest("GET", "/api/hoxi/runner/agy-channel?geminiModel=auto", nil))
+		var status struct {
+			UsesAgy *bool `json:"usesAgy"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || status.UsesAgy == nil || *status.UsesAgy != (name == "agy.exe") {
+			t.Fatalf("%s: %s", name, w.Body.String())
+		}
+	}
+}
 
 func TestAgyChannelDesktopOnly(t *testing.T) {
 	t.Setenv("HOXI_HOME", t.TempDir())

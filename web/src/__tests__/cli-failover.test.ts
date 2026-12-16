@@ -54,6 +54,9 @@ describe("CLI channel fallback", () => {
         hasSelectedModel: true, hasFallbackModel: true, rawErrorMessage: "LOCATION_NOT_ELIGIBLE" });
       assertEqual(view.actions[0]?.id, "fallback");
       assertEqual(view.rawDetails, "LOCATION_NOT_ELIGIBLE");
+      const selected = resolveErrorCardViewState({ kind: "api", faultKind, superseded: false,
+        hasSelectedModel: true, hasFallbackModel: true, selectedIsFallback: true });
+      assertDeepEqual(selected.actions, [{ id: "retryModel", primary: true }, { id: "diagnostics", primary: false }]);
     }
   });
 

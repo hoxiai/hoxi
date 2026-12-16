@@ -33,6 +33,7 @@ export interface ErrorCardViewInput {
   superseded: boolean;
   hasSelectedModel: boolean;
   hasFallbackModel: boolean;
+  selectedIsFallback?: boolean;
   isAuthError?: boolean;
   isNetworkError?: boolean;
   isUpstreamCanceled?: boolean;
@@ -112,9 +113,10 @@ export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardV
     const region = fault === "regionUnavailable" || fault === "regionCooldown";
     const actions: ErrorCardActionItem[] = [];
     if (!input.superseded) {
-      if (region) actions.push({ id: input.hasFallbackModel ? "fallback" : "configure", primary: true });
+      const useSelectedFallback = region && input.hasSelectedModel && input.selectedIsFallback;
+      if (region && !useSelectedFallback) actions.push({ id: input.hasFallbackModel ? "fallback" : "configure", primary: true });
       if (fault === "unsupportedEffort") actions.push({ id: "reloadCatalog", primary: true });
-      if (input.hasSelectedModel) actions.push({ id: "retryModel", primary: fault === "proxyUnavailable" });
+      if (input.hasSelectedModel) actions.push({ id: "retryModel", primary: fault === "proxyUnavailable" || !!useSelectedFallback });
     }
     actions.push({ id: "diagnostics", primary: false });
     const [title, message] = fault === "regionCooldown" ? [t("timeline.agyPausedTitle"), t("timeline.agyPausedDetail")]

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
+	"github.com/hoxiai/hoxi/internal/runner"
 )
 
 // Desktop-only. Neither the endpoint nor the status exposes proxy addresses.
@@ -42,5 +43,11 @@ func (g *Gateway) handleAgyChannel(w http.ResponseWriter, r *http.Request) {
 	if g.runner != nil {
 		until, probing = g.runner.AgyChannelStatus(input.Reset)
 	}
-	writeJSON(w, 200, map[string]any{"strictProxy": agentcli.AgyStrictProxy(), "cooldownUntil": until, "probing": probing})
+	status := map[string]any{"strictProxy": agentcli.AgyStrictProxy(), "cooldownUntil": until, "probing": probing}
+	if model := r.URL.Query().Get("geminiModel"); r.Method == http.MethodGet && model != "" {
+		// Gemini CLI may be standalone or an agy alias. Use the same resolver
+		// as a real turn, but never launch a probe or expose the binary path.
+		_, status["usesAgy"] = runner.ResolveGeminiTurnBinary(model)
+	}
+	writeJSON(w, 200, status)
 }

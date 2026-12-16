@@ -26,6 +26,7 @@ import {
   openProviderModal,
   refreshProviders,
   resolveAutoModelTarget,
+  resolveSessionTargetRuntime,
   retryLastUserPrompt,
   selectModel,
   sharesCLIChannel,
@@ -33,6 +34,7 @@ import {
   type AutoFailoverReason,
 } from "../../store/workspace";
 import { ProviderHealthBadge } from "../models/ProviderHealthBadge";
+import { AgyRetryButton } from "./AgyRetryButton";
 import { Icon } from "../icons";
 import { ActionIconButton } from "./tool-card-helpers";
 import { locale, t } from "../../i18n";
@@ -224,6 +226,14 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
   const isNetworkError = createMemo(() => failoverDecision()?.reason === "network");
   const isCliRuntimeTurn = createMemo(() => LOCAL_CLI_RUNTIME_PROVIDERS.has(providerID()));
   const sameBlockedChannel = (id: string) => failoverDecision()?.reason === "region" && sharesCLIChannel(id, providerID());
+  const retryChannel = createMemo(() => {
+    const selected = workspace.selectedModel;
+    if (!selected || failoverDecision()?.reason !== "region") return;
+    const model = isAutoModel(selected) ? resolveAutoModelTarget(selected, { sessionID: props.info.sessionID, advance: false }) : selected;
+    if (!model) return;
+    const runtime = resolveSessionTargetRuntime(props.info.sessionID, model.providerID);
+    if (runtime === "antigravity" || runtime === "gemini-cli") return { runtime, modelID: model.modelID };
+  });
 
   const recommendedFallback = createMemo(() =>
     providerID() && !isStall()
@@ -309,6 +319,8 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
       superseded: superseded(),
       hasSelectedModel: Boolean(workspace.selectedModel),
       hasFallbackModel: Boolean(fallbackTarget()),
+      selectedIsFallback: !!fallbackTarget() && fallbackTarget()?.providerID === workspace.selectedModel?.providerID &&
+        fallbackTarget()?.modelID === workspace.selectedModel?.modelID,
       isAuthError: isAuthError(),
       isNetworkError: isNetworkError(),
       isUpstreamCanceled: isUpstreamRequestCanceled(props.info.error),
@@ -485,14 +497,19 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
         return (
           <Show when={workspace.selectedModel}>
             {(sel) => (
-              <button
+              <Show keyed when={retryChannel()} fallback={<button
                 type="button"
                 onClick={() => void retryLastUserPrompt(props.info.sessionID)}
                 class={cls()}
               >
                 <Icon name="arrow-up" size="small" />
                 <span>{t("timeline.retryWithModel", { model: sel().modelID })}</span>
-              </button>
+              </button>}>
+                {(target) => <AgyRetryButton messageID={props.info.id} sessionID={props.info.sessionID} modelID={sel().modelID}
+                  geminiModel={target.runtime === "gemini-cli" ? target.modelID : undefined}
+                  busy={isSessionBusy(props.info.sessionID)} class={cls()}
+                  onRetry={() => retryLastUserPrompt(props.info.sessionID)} />}
+              </Show>
             )}
           </Show>
         );
@@ -659,7 +676,7 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
                 {(detail) => (
                   <details class="text-[11px] opacity-80">
                     <summary class="cursor-pointer select-none">
-                      {t("timeline.autoFailoverShowError")}
+                      {t(props.info.error?.data?.kind === "regionCooldown" ? "timeline.agyLocalDetails" : "timeline.autoFailoverShowError")}
                     </summary>
                     <div class="mt-1 font-mono break-words">{detail()}</div>
                   </details>

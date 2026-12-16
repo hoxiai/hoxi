@@ -24,6 +24,7 @@
     "test:transcript-search": "node scripts/run-browser-test.mjs src/__tests__/transcript-search.browser.tsx",
     "test:motion-layers": "node scripts/run-browser-test.mjs src/__tests__/motion-layers.browser.tsx",
     "test:approval-card": "node scripts/run-browser-test.mjs src/__tests__/approval-card.browser.tsx",
+    "test:agy-retry": "node scripts/run-browser-test.mjs src/__tests__/agy-retry.browser.tsx",
     "check:i18n": "node scripts/run-script.js scripts/check-i18n.ts",
     "check:lines": "node scripts/run-script.js scripts/check-lines.ts",
     "check:cycles": "node scripts/run-script.js scripts/check-cycles.ts",
