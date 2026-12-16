@@ -11,10 +11,10 @@ type stubLaunchProfileExt struct {
 	profile *LaunchProfile
 }
 
-func (s *stubLaunchProfileExt) HasSessionContext(string) bool     { return false }
-func (s *stubLaunchProfileExt) ForgetSession(string)              {}
-func (s *stubLaunchProfileExt) RegisterRoutes(*http.ServeMux)     {}
-func (s *stubLaunchProfileExt) Close()                            {}
+func (s *stubLaunchProfileExt) HasSessionContext(string) bool        { return false }
+func (s *stubLaunchProfileExt) ForgetSession(string)                 {}
+func (s *stubLaunchProfileExt) RegisterRoutes(*http.ServeMux)        {}
+func (s *stubLaunchProfileExt) Close()                               {}
 func (s *stubLaunchProfileExt) DesktopLaunchProfile() *LaunchProfile { return s.profile }
 
 func TestBootstrapLaunchProfileLocalVsRemote(t *testing.T) {
