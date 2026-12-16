@@ -2,6 +2,22 @@
 import type { SettingsI18n } from "../../types";
 
 export const settings: SettingsI18n = {
+  cliRecovery: "CLI 故障恢复",
+  agyStrict: "Antigravity 严格代理模式",
+  agyStrictHint: "对话、模型列表和额度查询启动 agy 前，检查 HTTPS 代理配置和本地代理端口。仅回环地址不走代理。此功能检查启动条件，不是网络沙箱",
+  cliChannelFailed: "无法读取或更新 Antigravity 设置，请在桌面端刷新",
+  cliProbing: "Antigravity：正在用当前请求检查恢复情况",
+  cliProbeReady: "Antigravity：将用下一条请求检查恢复情况",
+  cliNotPaused: "Antigravity：未暂停",
+  cliPausedUntil: "Antigravity：暂停至 {time}",
+  cliResetPause: "解除暂停",
+  cliSource: "主用 CLI",
+  cliBackupSlot: "备用模型 {n}",
+  cliNoBackup: "不使用",
+  cliBackupUnavailable: "{model}（不可用）",
+  cliAuto: "为 {cli} 启用自动接管",
+  cliConsent: "开启后，本机新发起的对话请求在尚未输出内容或调用工具、且已确认失败时，可按顺序将提示词、上下文和附件发送给所选服务商，可能产生费用。修改备用列表后需重新开启",
+  cliSaveError: "未能保存接管设置，请检查本地存储",
   tabAppGrants: "应用授权",
   appGrantDescription: "名称和 ID 由请求进程自报，不代表已经验证的安装包身份。仅批准你主动发起的请求。模型和媒体调用可能将输入发往已配置的服务商，并消耗其额度",
   appGrantRefresh: "刷新",

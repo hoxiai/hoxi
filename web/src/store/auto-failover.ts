@@ -7,6 +7,7 @@
 import { createSignal } from "solid-js";
 import type { SkillSelection } from "../services/api";
 import { reportAutoCandidateOutcome } from "./auto-breaker";
+import { isExternalCLITarget, nextCLIBackup, sharesCLIChannel, type CLIBackupPlan } from "./cli-failover";
 import {
   detectRequiredAttachmentModalities,
   getEffectivePoolCandidates,
@@ -36,6 +37,10 @@ export type AutoFailoverFaultKind =
   | "auth"
   | "server"
   | "network"
+  | "regionUnavailable"
+  | "regionCooldown"
+  | "proxyUnavailable"
+  | "unsupportedEffort"
   | "badRequest";
 
 export interface AutoFailoverError {
@@ -46,6 +51,8 @@ export interface AutoFailoverError {
     isRetryable?: boolean;
     kind?: AutoFailoverFaultKind | string;
     retryAfterMs?: number;
+    cliRequestId?: string;
+    cliCanFallback?: boolean;
   };
 }
 
@@ -55,6 +62,7 @@ export function isUpstreamRequestCanceled(error?: AutoFailoverError): boolean {
 }
 
 export type AutoFailoverReason =
+  | "region"
   | "rateLimit"
   | "quota"
   | "auth"
@@ -129,6 +137,11 @@ export function decideAutoFailover(
   }
 
   switch (kind) {
+    case "regionUnavailable":
+    case "regionCooldown":
+      return { failover: true, penalize: false, reason: "region" };
+    case "unsupportedEffort":
+    case "proxyUnavailable":
     case "aborted":
     case "stalled":
     case "no_turn_replay":
@@ -323,6 +336,8 @@ export function findAutoFailoverNotice(info: {
 export const MAX_SAME_MODEL_RETRIES = 2;
 
 export interface TurnDispatchState {
+  requestID?: string;
+  cliPlan?: CLIBackupPlan;
   poolID: string;
   target: { providerID: string; modelID: string };
   promptText: string;
@@ -493,9 +508,13 @@ export function selectNextDispatchTarget(
   reason: AutoFailoverReason;
   cooldownUntil?: number;
   errText: string;
+  cliBackup?: boolean;
 } | null {
   // Surface the failure and let the user decide whether to resend.
   if (isUpstreamRequestCanceled(currentError) || currentError.data?.kind === "no_turn_replay") return null;
+  if (currentError.data?.cliRequestId || isExternalCLITarget(sessionID, autoState.target.providerID)) {
+    if (!autoState.requestID || currentError.data?.cliRequestId !== autoState.requestID || currentError.data.cliCanFallback !== true) return null;
+  }
   const errText = currentError.data?.message || currentError.name || "error";
   const status = currentError.data?.statusCode;
   const failed = autoState.target;
@@ -505,6 +524,7 @@ export function selectNextDispatchTarget(
       ? Math.min(rawRetryAfterMs, MAX_RESET_WAIT_MS)
       : parseQuotaResetMs(errText);
   const decision = decideAutoFailover(currentError, Date.now() - autoState.dispatchedAt);
+  if (decision.reason === "region" && (!currentError.data?.cliRequestId || !currentError.data.cliCanFallback)) return null;
   const lowerErrName = (currentError.name || "").toLowerCase();
   const isAbortedOrStalled =
     NEVER_SWITCH_NAMES.has(lowerErrName) ||
@@ -547,6 +567,7 @@ export function selectNextDispatchTarget(
         `${resolvedManual.providerID}/${resolvedManual.modelID}` !==
         `${failed.providerID}/${failed.modelID}`;
       autoState.poolID = nextPoolID;
+      autoState.cliPlan = undefined;
       autoState.target = { ...resolvedManual };
       autoState.triedKeys.add(`${resolvedManual.providerID}/${resolvedManual.modelID}`);
       autoState.sameModelRetries = 0;
@@ -563,6 +584,19 @@ export function selectNextDispatchTarget(
     }
   }
   const hasWarmPrefixOnFailed = hasWarmPrefixForCandidate(sessionID, failed);
+  if (decision.failover && !autoState.poolID && autoState.cliPlan) {
+    const target = nextCLIBackup(sessionID, autoState, currentError);
+    if (!target) return null;
+    autoState.triedKeys.add(`${target.providerID}/${target.modelID}`);
+    autoState.target = target;
+    autoState.effort = undefined;
+    autoState.fastMode = undefined;
+    autoState.sameModelRetries = 0;
+    autoState.backendRetried = false;
+    autoState.retrying = true;
+    autoState.dispatchedAt = Date.now();
+    return { target, switchedPoolCandidate: true, reason: decision.reason, errText, cliBackup: true };
+  }
   // Preserve multi-turn KV cache on transient network/5xx blips by retrying the
   // warm sticky candidate once before cooling it down and switching providers.
   const preferSameModelForCache =
@@ -590,9 +624,15 @@ export function selectNextDispatchTarget(
     autoState.triedKeys.size < maxAutoFailoverAttempts(autoState.poolID)
   ) {
     const requiredModalities = detectRequiredAttachmentModalities(autoState.attachments);
+    const excludeKeys = new Set(autoState.triedKeys);
+    if (decision.reason === "region") {
+      for (const c of getEffectivePoolCandidates(autoState.poolID)) {
+        if (sharesCLIChannel(c.providerID, failed.providerID)) excludeKeys.add(`${c.providerID}/${c.modelID}`);
+      }
+    }
     const resolved = resolveAutoModelTarget(autoState.poolID, {
       advance: true,
-      excludeKeys: autoState.triedKeys,
+      excludeKeys,
       requireImage: requiredModalities.includes("image"),
       requiredModalities,
       sessionID,

@@ -134,6 +134,9 @@ func (s *Service) RunPromptAndWait(ctx context.Context, sessionID string, req Pr
 
 // AbortSession stops a conversation's running turn, if any.
 func (s *Service) AbortSession(sessionID string) {
+	s.mu.Lock()
+	ap := s.procs[sessionID]
+	s.mu.Unlock()
 	s.clearInflightTurn(sessionID)
 	s.abortActiveProcess(sessionID)
 	rootID := s.rootLeaseOwner(sessionID)
@@ -141,10 +144,11 @@ func (s *Service) AbortSession(sessionID string) {
 		s.fileCoord.ReleaseTurn(rootID)
 	}
 	s.releaseSubagentLeasesForRoot(rootID)
-	s.broadcast(sessionID, SSEEvent{
-		Type:       "session.status",
-		Properties: map[string]interface{}{"sessionID": sessionID, "status": SessionStatus{Type: "idle"}},
-	})
+	props := map[string]any{"sessionID": sessionID, "status": SessionStatus{Type: "idle"}}
+	if ap != nil && ap.cliRequestID != "" {
+		props["cliRequestId"] = ap.cliRequestID
+	}
+	s.broadcast(sessionID, SSEEvent{Type: "session.status", Properties: props})
 }
 
 // lastTurnOutcome reads the latest assistant message of a finished turn.

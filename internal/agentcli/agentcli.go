@@ -334,7 +334,11 @@ func DiscoverAgyCLIModels(forceRefresh bool) (slugs []string, displayBySlug map[
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	cmd := subproc.CommandContext(ctx, agyBin, "models")
-	cmd.Env = WithSystemProxy(WithUserBinPath(StripInheritedAgySessionEnv(os.Environ())))
+	env, err := WithAgyProxy(WithUserBinPath(StripInheritedAgySessionEnv(os.Environ())))
+	if err != nil {
+		return agyCachedSlugs, agyCachedDisplayMap, agyCachedReverseSlug
+	}
+	cmd.Env = env
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil && len(bytes.TrimSpace(out)) == 0 {

@@ -6,12 +6,16 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
 type activeProcess struct {
+	cliMessageID  string
+	cliRequestID  string
+	hookObserved  atomic.Bool
 	sessionID     string
 	runtime       string
 	cmd           *exec.Cmd

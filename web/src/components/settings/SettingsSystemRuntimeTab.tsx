@@ -36,6 +36,7 @@ import { t } from "../../i18n";
 import { SettingGroup, SettingRow, ToggleSwitch } from "./setting-controls";
 import { confirmAction } from "./confirm-dialog";
 import { CliCommandSection } from "./CliCommandSection";
+import { CliRecoverySection } from "./CliRecoverySection";
 import { StorageCleanupSection } from "./StorageCleanupSection";
 
 export function SystemRuntimeSettingsTab() {
@@ -452,6 +453,7 @@ export function SystemRuntimeSettingsTab() {
 
       {/* 1b. Terminal Command-Line Tool (hoxi) */}
       <CliCommandSection onToast={showToast} />
+      <CliRecoverySection />
 
       {/* 2. Hoxi Native Engine & Gateway Diagnostics */}
       <SettingGroup

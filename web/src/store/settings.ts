@@ -21,6 +21,7 @@ import {
   type ProviderModalTab,
 } from "./workspace-state";
 import { resetAllCompanionSettings } from "./companion";
+import { resetCLIBackupRules } from "./cli-failover";
 import { hasDesktopAccount } from "../services/platform-api";
 import { evictSessionTranscriptsNow } from "./session-transcripts";
 import { resetAllWallpaperSettings, syncWallpaperDOM } from "./wallpaper";
@@ -562,6 +563,7 @@ export function cleanSystemStorage() {
 }
 
 export function resetAllAppSettings() {
+  resetCLIBackupRules();
   setAppSettings({
     ...DEFAULT_SETTINGS,
   });

@@ -232,6 +232,13 @@ func (s *Service) authorizeHook(w http.ResponseWriter, r *http.Request, runtime 
 		writeJSONError(w, http.StatusUnauthorized, "invalid hook credential")
 		return hookCredential{}, false
 	}
+	// Hooks can precede (or outlive a missing) stdout tool event. Once
+	// observed, this turn can only resume, never replay the original prompt.
+	s.mu.Lock()
+	if ap := s.procs[cred.sessionID]; ap != nil && ap.cliMessageID != "" && ap.cliMessageID == cred.messageID {
+		ap.hookObserved.Store(true)
+	}
+	s.mu.Unlock()
 	return cred, true
 }
 

@@ -274,6 +274,8 @@ export default function SettingsModal() {
           keywords: () => [
             t("settings.sectionUpdaterTitle"),
             t("settings.sectionCliTitle"),
+            t("settings.cliRecovery"),
+            t("settings.agyStrict"),
             t("settings.sectionRuntimeTitle"),
             t("settings.sectionMaintenanceTitle"),
             t("settings.browserIdleTimeoutLabel"),

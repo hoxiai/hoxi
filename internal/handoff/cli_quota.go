@@ -81,7 +81,7 @@ func quotaCommandEnv() []string {
 		}
 	}
 	env = append(env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
-	return agentcli.WithSystemProxy(agentcli.WithUserBinPath(env))
+	return agentcli.WithUserBinPath(env)
 }
 
 const maxQuotaOutput = 512 << 10
@@ -91,6 +91,15 @@ func runQuotaCommand(ctx context.Context, bin string, args []string, exchange fu
 		return nil
 	}
 	env := quotaCommandEnv()
+	if len(args) > 0 && args[0] == "usage" {
+		var err error
+		env, err = agentcli.WithAgyProxy(env)
+		if err != nil {
+			return nil
+		}
+	} else {
+		env = agentcli.WithSystemProxy(env)
+	}
 	if runtime.GOOS == "windows" {
 		if node, prefix, ok := agentcli.ResolveWindowsNodeShim(bin, env); ok {
 			bin, args = node, append(prefix, args...)

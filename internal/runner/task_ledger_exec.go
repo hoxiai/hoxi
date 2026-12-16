@@ -344,7 +344,7 @@ func (s *Service) resumeCLITurnFromLedger(rec SessionRecord, entry InflightTurnE
 
 	if extID != "" {
 		s.recordCLISystemDelivered(rec.ID, rec.Runtime, entry.CallerSystem)
-		if startErr := s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, restartContinuationPrompt, userInfo, nil, nil, asstMsgID, false); startErr != nil {
+		if startErr := s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, restartContinuationPrompt, userInfo, nil, nil, asstMsgID, false, ""); startErr != nil {
 			s.clearInflightTurn(rec.ID)
 			return startErr
 		}
@@ -372,7 +372,7 @@ func (s *Service) resumeCLITurnFromLedger(rec SessionRecord, entry InflightTurnE
 			Text:      entry.PromptText,
 		}}
 	}
-	if startErr := s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, input+promptBody, userInfo, storedParts, storedParts, asstMsgID, len(storedParts) > 0); startErr != nil {
+	if startErr := s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, input+promptBody, userInfo, storedParts, storedParts, asstMsgID, len(storedParts) > 0, ""); startErr != nil {
 		s.clearInflightTurn(rec.ID)
 		return startErr
 	}

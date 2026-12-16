@@ -33,6 +33,7 @@ import {
   isManagedSession,
   isScheduledTurnSession,
   isSessionBusy,
+  isStaleCLIEvent,
   isStaleSessionTurnEvent,
   isTesterPortalMode,
   lastPromptDispatchedAt,
@@ -380,6 +381,7 @@ function DesktopApp() {
             case "session.status": {
               const sid = evt.properties.sessionID;
               if (
+                isStaleCLIEvent(sid, evt.properties.cliRequestId) ||
                 isStaleSessionTurnEvent(sid, evt.properties.turnStartedAt) ||
                 (evt.properties.status.type === "idle" && isAutoFailoverPending(sid)) ||
                 (evt.properties.status.type === "retry" && isRerouteAbortInFlight(sid))
@@ -432,7 +434,7 @@ function DesktopApp() {
             }
             case "session.idle": {
               const sid = evt.properties.sessionID;
-              if (isAutoFailoverPending(sid) || isRerouteAbortInFlight(sid)) {
+              if (isStaleCLIEvent(sid, evt.properties.cliRequestId) || isAutoFailoverPending(sid) || isRerouteAbortInFlight(sid)) {
                 break;
               }
               // Native runtimes send `session.status` idle right before this

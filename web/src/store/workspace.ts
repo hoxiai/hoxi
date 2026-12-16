@@ -61,6 +61,7 @@ export * from "./auto-pool-defaults";
 export * from "./auto-breaker";
 export * from "./auto-candidate-status";
 export * from "./auto-failover";
+export * from "./cli-failover";
 export * from "./orchestrator-mode";
 export type {
   OrchestratorConfig,

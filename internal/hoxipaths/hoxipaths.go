@@ -82,6 +82,7 @@ var protectedStateFiles = []string{
 	"runtime-endpoint.json.lock",
 	"git-attribution.json",
 	"browser-settings.json",
+	"agy-strict-proxy",
 	"computer-background-only",
 	"window-state.json",
 	"overlay-state.json",

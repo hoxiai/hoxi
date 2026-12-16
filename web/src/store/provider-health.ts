@@ -178,13 +178,14 @@ export function computeProviderHealth(
 
 export function findBestFallbackModel(
   excludeProviderID?: string,
-  options?: { httpOnly?: boolean }
+  options?: { httpOnly?: boolean; exclude?: (providerID: string) => boolean }
 ): SelectedModel | null {
   const connected = new Set(workspace.connectedProviders);
   const candidates: Array<{ model: SelectedModel; score: number }> = [];
 
   for (const prov of workspace.providers) {
     if (excludeProviderID && prov.id === excludeProviderID) continue;
+    if (options?.exclude?.(prov.id)) continue;
     if (options?.httpOnly && (prov.source === "runner" || LOCAL_CLI_RUNTIME_PROVIDERS.has(prov.id))) continue;
     // Only providers the user connected are eligible; never fall back to an
     // unconnected hosted pool (e.g. `opencode`) the user did not choose.

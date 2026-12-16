@@ -247,12 +247,15 @@ type MessageTokens struct {
 }
 
 type MessageErrorData struct {
-	Message      string                       `json:"message,omitempty"`
-	StatusCode   int                          `json:"statusCode,omitempty"`
-	IsRetryable  bool                         `json:"isRetryable,omitempty"`
-	Kind         string                       `json:"kind,omitempty"`
-	RetryAfterMs int64                        `json:"retryAfterMs,omitempty"`
-	Upstream     *llm.UpstreamResponseDetails `json:"upstream,omitempty"`
+	Message      string `json:"message,omitempty"`
+	StatusCode   int    `json:"statusCode,omitempty"`
+	IsRetryable  bool   `json:"isRetryable,omitempty"`
+	Kind         string `json:"kind,omitempty"`
+	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
+	// Set only on the live CLI session.error event, never on stored turns.
+	CLIRequestID   string                       `json:"cliRequestId,omitempty"`
+	CLICanFallback bool                         `json:"cliCanFallback,omitempty"`
+	Upstream       *llm.UpstreamResponseDetails `json:"upstream,omitempty"`
 }
 
 type MessageError struct {

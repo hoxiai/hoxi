@@ -417,6 +417,7 @@ export type HoxiEvent =
       type: "session.status";
       properties: {
         sessionID: string;
+        cliRequestId?: string;
         status: SessionStatus;
         turnStartedAt?: number;
       };
@@ -425,6 +426,7 @@ export type HoxiEvent =
       type: "session.idle";
       properties: {
         sessionID: string;
+        cliRequestId?: string;
       };
     }
   | {

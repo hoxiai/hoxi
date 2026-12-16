@@ -602,7 +602,7 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 		if errMsg == "" {
 			errMsg = "Antigravity CLI execution error"
 		}
-		msgErr := newClassifiedMessageError("RunnerError", errMsg, 0)
+		msgErr := NewAgyMessageError("RunnerError", errMsg)
 		t.MsgInfo.Error = msgErr
 		t.MsgInfo.Finish = "error"
 		evts = append(evts,

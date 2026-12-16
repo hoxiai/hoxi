@@ -1,7 +1,9 @@
 import { batch } from "solid-js";
 import { produce } from "solid-js/store";
 import { t } from "../i18n";
-import { hoxiAPI, resolveRunnerRuntimeForProvider, type SkillSelection } from "../services/api";
+import { hoxiAPI, type SkillSelection } from "../services/api";
+import { createClientRequestID } from "../services/request-ledger";
+import { captureCLIBackupPlan } from "./cli-failover";
 import type { MessagePart } from "../services/sse-types";
 import { extractUserTurnSkillSelection, revalidateSkillForTargetDirectory, setComposerSkillNotice, transferDraftComposerSkill } from "./skills";
 import {
@@ -35,10 +37,7 @@ import { abortChildSubagentSessions, applyOptimisticFailedTailRetry, canResumeRe
 
 export { abortChildSubagentSessions, clearSessionInterrupted, handleSessionErrorEvent, isRerouteAbortInFlight, markSessionInterrupted, rerouteRetryingTurnToModel, stopSessionTask, stopSessionToolCommand };
 
-export async function resumePausedSession(
-  sessionID?: string | null,
-  extraInstruction?: string
-): Promise<void> {
+export async function resumePausedSession(sessionID?: string | null, extraInstruction?: string): Promise<void> {
   const id = sessionID ?? workspace.activeSessionID;
   if (!id) return;
   const note = (extraInstruction || "").trim();
@@ -207,7 +206,6 @@ export async function dispatchSessionPrompt(
     editingQueued && editingQueued.index > 0 && (workspace.queuedPromptsBySession[id!]?.length ?? 0) > 0
   );
 
-  // If the session is currently busy and not forced immediate, enqueue the message!
   if (id && !options?.forceImmediate && (wasBusyBeforeSubmit || deferEditedBehindQueue)) {
     if (options?.clientRequestId) throw new Error(t("timeline.requestAwaitingConfirmation"));
     const queueOpts = {
@@ -405,8 +403,12 @@ export async function dispatchSessionPrompt(
       if (isSessionDeleted(id)) throw new Error(t("timeline.sessionUnavailable"));
     }
     const usedAutoPool = Boolean(isAuto && chosenModel && effectiveModel);
+    const requestID = options?.clientRequestId?.trim() || createClientRequestID("prompt");
     if (effectiveModel) {
       rememberTurnDispatch(id, {
+        requestID,
+        cliPlan: !usedAutoPool && !resolvedOrch && !wasBusyBeforeSubmit && !options?.clientRequestId && !explicitlySelectedImageModel
+          ? captureCLIBackupPlan(id, effectiveModel.providerID, targetDir) : undefined,
         poolID: usedAutoPool && chosenModel ? chosenModel.modelID : "",
         target: effectiveModel,
         promptText,
@@ -432,7 +434,7 @@ export async function dispatchSessionPrompt(
         options?.imageOptions ??
         (explicitlySelectedImageModel ? currentPromptImageOptions() : undefined);
       const delivery = await sendRecoverablePrompt(id, promptText, {
-        clientRequestId: options?.clientRequestId,
+        clientRequestId: requestID,
         agent: effectiveAgent,
         ...(effectiveSubagent ? { subagent: effectiveSubagent } : {}),
         model: effectiveModel,
@@ -540,7 +542,6 @@ export async function dispatchSessionPrompt(
 
   return id;
 }
-
 
 export function applyManualModelSwitchToSession(
   sessionID: string,

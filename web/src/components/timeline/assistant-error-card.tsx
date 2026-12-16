@@ -28,6 +28,7 @@ import {
   resolveAutoModelTarget,
   retryLastUserPrompt,
   selectModel,
+  sharesCLIChannel,
   workspace,
   type AutoFailoverReason,
 } from "../../store/workspace";
@@ -55,6 +56,7 @@ export {
 } from "./assistant-error-card-state";
 
 const FAILOVER_REASON_KEYS = {
+  region: "timeline.autoFailoverReasonRegion",
   rateLimit: "timeline.autoFailoverReasonRateLimit",
   quota: "timeline.autoFailoverReasonQuota",
   auth: "timeline.autoFailoverReasonAuth",
@@ -221,10 +223,11 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
   const isAuthError = createMemo(() => failoverDecision()?.reason === "auth");
   const isNetworkError = createMemo(() => failoverDecision()?.reason === "network");
   const isCliRuntimeTurn = createMemo(() => LOCAL_CLI_RUNTIME_PROVIDERS.has(providerID()));
+  const sameBlockedChannel = (id: string) => failoverDecision()?.reason === "region" && sharesCLIChannel(id, providerID());
 
   const recommendedFallback = createMemo(() =>
     providerID() && !isStall()
-      ? findBestFallbackModel(providerID(), { httpOnly: !isCliRuntimeTurn() })
+      ? findBestFallbackModel(providerID(), { httpOnly: !isCliRuntimeTurn(), exclude: sameBlockedChannel })
       : null
   );
 
@@ -235,7 +238,7 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
     const errMID = props.info.modelID;
     const httpOnly = !isCliRuntimeTurn();
     const isSameAsActiveOrFailed = (pid: string, mid: string) =>
-      (curPID === pid && curMID === mid) || (errPID === pid && errMID === mid);
+      sameBlockedChannel(pid) || (curPID === pid && curMID === mid) || (errPID === pid && errMID === mid);
 
     for (const c of getEffectivePoolCandidates("free")) {
       if (!c?.providerID || !c?.modelID || isSameAsActiveOrFailed(c.providerID, c.modelID)) {
@@ -312,6 +315,7 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
       isProviderDegraded: isProviderDegraded(),
       configOpened: configOpened(),
       rawErrorName: props.info.error?.name,
+      faultKind: props.info.error?.data?.kind,
       rawErrorMessage: props.info.error?.data?.message,
       points: accountBenefits?.balance ?? undefined,
       pointsIncreased: pointsIncreased(),

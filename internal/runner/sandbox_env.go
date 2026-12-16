@@ -143,6 +143,20 @@ func runtimeProcessEnv(rec SessionRecord, base, hookEnv []string) []string {
 	if rec.Runtime != "" && rec.Runtime != "native" && applyRuntimeSystemProxy != nil {
 		base = applyRuntimeSystemProxy(base)
 	}
+	return finishRuntimeProcessEnv(rec, base, hookEnv)
+}
+
+func cliTurnEnv(rec SessionRecord, usesAgy bool, base, hookEnv []string) ([]string, error) {
+	if !usesAgy {
+		return runtimeProcessEnv(rec, base, hookEnv), nil
+	}
+	// Hook and MCP overlays can carry inherited NO_PROXY entries. Enforce
+	// strict loopback-only exclusions after merging those entries.
+	env := finishRuntimeProcessEnv(rec, agentcli.StripInheritedAgySessionEnv(base), hookEnv)
+	return agentcli.WithAgyProxy(env)
+}
+
+func finishRuntimeProcessEnv(rec SessionRecord, base, hookEnv []string) []string {
 	if rec.CommandSandbox {
 		base = sandboxedRuntimeEnv(rec.Runtime, base)
 	}

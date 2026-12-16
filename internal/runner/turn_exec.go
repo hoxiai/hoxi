@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
+	"github.com/hoxiai/hoxi/internal/runner/turnstream"
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
@@ -38,18 +39,6 @@ const subagentPollInterval = 3 * time.Second
 // orphanDrainGrace is how long stdout/stderr may stay open after the CLI
 // exits before leftover holders are treated as orphans.
 var orphanDrainGrace = 2 * time.Second
-
-// Only the process owner's terminal events must wait for CLI teardown. Child
-// idle events release file leases that the still-running parent may need.
-func shouldDeferCLIEvent(parentID string, evt SSEEvent) bool {
-	terminal := evt.Type == "session.error" || evt.Type == "session.idle" ||
-		(evt.Type == "session.status" && isOpenCodeIdleStatus(evt.Properties["status"]))
-	if !terminal {
-		return false
-	}
-	sid := eventSessionID(evt)
-	return sid == "" || sid == parentID
-}
 
 // Allocate the caller-owned output pipe before StdinPipe so every failure
 // before Start has a matching close, both at first launch and on retries.
@@ -84,7 +73,7 @@ func (s *Service) startTurnProcess(
 	deliveryParts []MessagePart,
 	asstMsgID string,
 ) error {
-	return s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, promptText, userInfo, storedParts, deliveryParts, asstMsgID, true)
+	return s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, promptText, userInfo, storedParts, deliveryParts, asstMsgID, true, "")
 }
 
 func (s *Service) startTurnProcessWithMode(
@@ -95,9 +84,20 @@ func (s *Service) startTurnProcessWithMode(
 	deliveryParts []MessagePart,
 	asstMsgID string,
 	emitUserTurn bool,
+	requestID string,
 ) error {
 	geminiUsesAgy := rec.Runtime == string(RuntimeGeminiCLI) &&
 		(ShouldGeminiCLIUseAgy(modelID) || isAgyBinary(binPath))
+	usesAgy := rec.Runtime == string(RuntimeAntigravity) || geminiUsesAgy
+	var finishChannel func(time.Time, string)
+	if usesAgy {
+		var err error
+		finishChannel, err = s.agyChannel.begin(time.Now())
+		if err != nil {
+			return err
+		}
+	}
+	ap := s.reserveCLIProcess(rec, asstMsgID, requestID)
 	rawBinPath := binPath
 	priorTurns := append([]MessageTurn(nil), rec.Turns...)
 	initialExternalID := strings.TrimSpace(rec.ExternalID)
@@ -140,33 +140,35 @@ func (s *Service) startTurnProcessWithMode(
 	if base := strings.TrimSpace(s.hookBaseURL()); base != "" {
 		hookEnv = append(hookEnv, "HOXI_GATEWAY_URL="+base, "HOXI_BRIDGE_URL="+base)
 	}
-	baseEnv := runtimeProcessEnv(rec, os.Environ(), hookEnv)
+	launchFailed := func() {
+		revokeHook()
+		if finishChannel != nil {
+			finishChannel(time.Now(), "")
+		}
+		s.releaseActiveProcess(rec.ID, ap)
+		close(ap.done)
+	}
+	parentEnv := os.Environ()
+	baseEnv, err := cliTurnEnv(rec, usesAgy, parentEnv, hookEnv)
+	if err != nil {
+		launchFailed()
+		return err
+	}
 	cmd, bundle, err := s.prepareCLICommand(rec, rawBinPath, args, baseEnv, nil)
 	if err != nil {
-		revokeHook()
+		launchFailed()
 		return err
 	}
 
 	var stderrBuf bytes.Buffer
-	stdinPipe, stdoutR, err := startCLIProcess(cmd, &stderrBuf)
+	stdinPipe, stdoutR, err := ap.startCLI(cmd, &stderrBuf)
 	if err != nil {
-		revokeHook()
+		launchFailed()
 		return err
 	}
 	s.markContextDelivered(rec.ID)
 
-	ap := &activeProcess{
-		sessionID: rec.ID,
-		runtime:   rec.Runtime,
-		cmd:       cmd,
-		stdin:     stdinPipe,
-		done:      make(chan struct{}),
-		abortCh:   make(chan struct{}),
-	}
 	ap.stall.touch(time.Now())
-	s.mu.Lock()
-	s.procs[rec.ID] = ap
-	s.mu.Unlock()
 	s.beginSessionFileTurn(rec.ID)
 
 	if s.status != nil {
@@ -228,11 +230,15 @@ func (s *Service) startTurnProcessWithMode(
 		inputRuntime = string(RuntimeAntigravity)
 	}
 	inputBytes, _ := EncodeStreamInputTurnWithParts(inputRuntime, promptText, deliveryParts)
-	_, _ = stdinPipe.Write(inputBytes)
+	if !ap.wasAborted() {
+		_, _ = stdinPipe.Write(inputBytes)
+	}
 	_ = stdinPipe.Close()
 
 	go func() {
 		var terminalEvts []SSEEvent
+		replaySafe := emitUserTurn && !rec.Subagent
+		hasToolActivity := func() bool { return ap.hookObserved.Load() || tr.HasToolParts() }
 		defer func() {
 			for _, id := range tr.ChildSessionIDs() {
 				s.setChildBusy(id, false)
@@ -246,6 +252,10 @@ func (s *Service) startTurnProcessWithMode(
 			}
 			s.syncSessionMemoryFile(rec.ID)
 			s.store.FlushSession(rec.ID)
+			if finishChannel != nil {
+				finishChannel(time.Now(), agyOutcome(tr.MsgInfo, ap.wasAborted()))
+			}
+			annotateCLIError(terminalEvts, requestID, replaySafe && !ap.wasAborted() && tr.IsTurnFinished() && tr.MsgInfo.Finish == "error" && !tr.HasParts() && !hasToolActivity())
 			s.releaseActiveProcess(rec.ID, ap)
 			if len(terminalEvts) > 0 && !ap.wasSteered() && !ap.wasRestarting() {
 				s.broadcastRouted(rec.ID, terminalEvts)
@@ -278,25 +288,41 @@ func (s *Service) startTurnProcessWithMode(
 			}
 		}()
 
-		usesAgy := rec.Runtime == string(RuntimeAntigravity) || geminiUsesAgy
+		retryProcess := func(args []string, input []byte, busy bool, feed func(*os.File) <-chan struct{}) (bool, error) {
+			if usesAgy {
+				fresh, proxyErr := cliTurnEnv(rec, true, parentEnv, hookEnv)
+				if proxyErr != nil {
+					stderrBuf.Reset()
+					return false, proxyErr
+				}
+				baseEnv = fresh
+			}
+			return s.runRetrySubprocess(rec, rawBinPath, args, baseEnv, bundle, input, ap, &stderrBuf, busy, feed)
+		}
 		retryDelays := s.cliTurnRetryDelays()
 		retryAttempt := 0
 		freshFallbackDone := false
 		var heldFailedResultLine string
-		canRetryGeminiWithoutResume := rec.Runtime == string(RuntimeGeminiCLI) && strings.TrimSpace(rec.ExternalID) != ""
-		canRetryAgyWithoutResume := rec.Runtime == string(RuntimeAntigravity) && strings.TrimSpace(rec.ExternalID) != ""
+		canRetryGeminiWithoutResume := rec.Runtime == string(RuntimeGeminiCLI) && !usesAgy && initialExternalID != ""
+		canRetryAgyWithoutResume := usesAgy && initialExternalID != ""
+		permanentAgy := func(msg string) bool {
+			return usesAgy && (turnstream.IsAgyRegionError(msg) || turnstream.IsAgyEffortError(msg))
+		}
 		isStartupRetryable := func(errText string) bool {
-			return usesAgy && !freshFallbackDone && !tr.HasParts() && isAgyConversationStartError(errText)
+			return usesAgy && !freshFallbackDone && !tr.HasParts() && !permanentAgy(errText) && isAgyConversationStartError(errText)
 		}
 		maxAttemptsFor := func(errText string) int {
 			limit := len(retryDelays)
-			if (canRetryAgyWithoutResume || (canRetryGeminiWithoutResume && geminiUsesAgy)) && isStartupRetryable(errText) && limit > maxAgyResumeStartupRetries {
+			if permanentAgy(errText) {
+				return 0
+			}
+			if canRetryAgyWithoutResume && isStartupRetryable(errText) && limit > maxAgyResumeStartupRetries {
 				limit = maxAgyResumeStartupRetries
 			}
 			return limit
 		}
 		canFreshRetryFor := func(errText string) bool {
-			if tr.HasParts() {
+			if tr.HasParts() || hasToolActivity() {
 				return false
 			}
 			return canRetryGeminiWithoutResume || (canRetryAgyWithoutResume && isStartupRetryable(errText))
@@ -315,7 +341,7 @@ func (s *Service) startTurnProcessWithMode(
 					}
 					if isFailedStreamResultLine(line) && !tr.IsStaleAgyResultError(line) && !ap.wasAborted() && ap.stall.abortError() == nil {
 						resErr := extractFailedStreamResultError(line, tr.LastErrorText())
-						canResume := !tr.HasToolParts() || strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID)) != ""
+						canResume := !hasToolActivity() || strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID)) != ""
 						isTransient := isRetryableTurnError(resErr) || isStartupRetryable(resErr)
 						if (retryAttempt < maxAttemptsFor(resErr) && isTransient && canResume) ||
 							canFreshRetryFor(resErr) {
@@ -375,7 +401,7 @@ func (s *Service) startTurnProcessWithMode(
 					transientErrText = waitErr.Error()
 				}
 			}
-			hasTools := tr.HasToolParts()
+			hasTools := hasToolActivity()
 			resumeExtID := strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID))
 			startupRetry := isStartupRetryable(transientErrText)
 
@@ -403,7 +429,8 @@ func (s *Service) startTurnProcessWithMode(
 				s.broadcast(rec.ID, SSEEvent{
 					Type: "session.status",
 					Properties: map[string]interface{}{
-						"sessionID": rec.ID,
+						"sessionID":    rec.ID,
+						"cliRequestId": requestID,
 						"status": SessionStatus{
 							Type:    "retry",
 							Attempt: retryAttempt,
@@ -420,6 +447,9 @@ func (s *Service) startTurnProcessWithMode(
 				var retryArgs []string
 				var retryInput []byte
 				emitMu.Lock()
+				if tr.HasParts() || hasTools {
+					replaySafe = false
+				}
 				if !hasTools {
 					resetEvts := tr.ResetUncommittedTurnForRetry(initialExternalID)
 					rec.ExternalID = initialExternalID
@@ -455,7 +485,7 @@ func (s *Service) startTurnProcessWithMode(
 				}
 				emitMu.Unlock()
 
-				started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, baseEnv, bundle, retryInput, ap, &stderrBuf, true, feedStdout)
+				started, retryWaitErr := retryProcess(retryArgs, retryInput, true, feedStdout)
 				waitErr = retryWaitErr
 				if !started {
 					break
@@ -519,7 +549,7 @@ func (s *Service) startTurnProcessWithMode(
 					buildTurnCLIArgsWithFast(rec.Runtime, mode, rec.ProviderID, modelID, effort, "", geminiUsesAgy, fastMode, claudeHookArgs),
 					mcpArgs,
 				)
-				started, retryWaitErr := s.runRetrySubprocess(rec, rawBinPath, retryArgs, baseEnv, bundle, retryInput, ap, &stderrBuf, false, feedStdout)
+				started, retryWaitErr := retryProcess(retryArgs, retryInput, false, feedStdout)
 				waitErr = retryWaitErr
 				if started {
 					if caller, ok := s.cliSystemDelivered.Load(rec.ID + "\x00" + rec.Runtime); ok {
@@ -572,6 +602,12 @@ func (s *Service) startTurnProcessWithMode(
 				errText = "CLI process exited unexpectedly without a result event"
 			}
 			msgErr := newClassifiedMessageError("RunnerProcessError", errText, 0)
+			if usesAgy {
+				msgErr = turnstream.NewAgyMessageError("RunnerProcessError", errText)
+				if blocked := agyLaunchError(waitErr); blocked != nil {
+					msgErr = blocked
+				}
+			}
 			if stallErr != nil {
 				msgErr = stallErr
 			}
@@ -714,20 +750,10 @@ func (s *Service) runRetrySubprocess(
 		return false, wrapErr
 	}
 	var retryStderr bytes.Buffer
-	// Abort must either prevent launch or see the new child, never the old one.
-	ap.mu.Lock()
-	if ap.aborted {
-		ap.mu.Unlock()
-		return false, nil
-	}
-	retryStdin, retryOutR, err := startCLIProcess(retryCmd, &retryStderr)
+	retryStdin, retryOutR, err := ap.startCLI(retryCmd, &retryStderr)
 	if err != nil {
-		ap.mu.Unlock()
 		return false, err
 	}
-	ap.cmd = retryCmd
-	ap.stdin = retryStdin
-	ap.mu.Unlock()
 	s.noteActivity(ap)
 	if emitBusy {
 		s.broadcast(rec.ID, SSEEvent{

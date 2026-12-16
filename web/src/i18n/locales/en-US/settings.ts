@@ -1,6 +1,22 @@
 // web/src/i18n/locales/en-US/settings.ts
 
 export const settings = {
+  cliRecovery: "CLI recovery",
+  agyStrict: "Require a proxy for Antigravity",
+  agyStrictHint: "Require a valid HTTPS proxy configuration and a listening local proxy before launching agy for prompts, models or usage. Only loopback bypasses the proxy. This is a launch check, not a network sandbox.",
+  cliChannelFailed: "Could not read or update Antigravity settings. Refresh in the desktop app.",
+  cliProbing: "Antigravity: checking recovery with the current request",
+  cliProbeReady: "Antigravity: the next request will check recovery",
+  cliNotPaused: "Antigravity: not paused",
+  cliPausedUntil: "Antigravity: paused until {time}",
+  cliResetPause: "Clear pause",
+  cliSource: "Primary CLI",
+  cliBackupSlot: "Backup {n}",
+  cliNoBackup: "None",
+  cliBackupUnavailable: "{model} (unavailable)",
+  cliAuto: "Automatic fallback for {cli}",
+  cliConsent: "For new chat requests on this desktop, allow sending the prompt, context and attachments to the selected providers in order. Charges may apply. Only confirmed failures before output or tool use qualify. Changing the list turns this off.",
+  cliSaveError: "Could not save the fallback rule. Check local storage.",
   tabAppGrants: "App Grants",
   appGrantDescription: "Names and IDs are supplied by the requesting process, not verified package identities. Approve only requests you initiated. Model and media calls may send input to your providers and use their credits",
   appGrantRefresh: "Refresh",

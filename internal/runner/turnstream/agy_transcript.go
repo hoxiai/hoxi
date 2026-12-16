@@ -367,7 +367,7 @@ func (t *TurnTranslator) isStaleAgyResultErrorLocked(res *agyResult) bool {
 		return false
 	}
 	errMsg := strings.TrimSpace(res.Error)
-	if strings.EqualFold(errMsg, "interrupted") || !isRetryableTurnError(errMsg) {
+	if strings.EqualFold(errMsg, "interrupted") || IsAgyRegionError(errMsg) || IsAgyEffortError(errMsg) || !isRetryableTurnError(errMsg) {
 		return false
 	}
 	for _, p := range t.partsByID {
@@ -495,7 +495,7 @@ func turnCandidateStaleAgyErrorStep(turn MessageTurn) (int, bool) {
 		return 0, false
 	}
 	errMsg := strings.TrimSpace(turn.Info.Error.Data.Message)
-	if strings.EqualFold(errMsg, "interrupted") || !isRetryableTurnError(errMsg) {
+	if strings.EqualFold(errMsg, "interrupted") || IsAgyRegionError(errMsg) || IsAgyEffortError(errMsg) || !isRetryableTurnError(errMsg) {
 		return 0, false
 	}
 	maxStep := 0

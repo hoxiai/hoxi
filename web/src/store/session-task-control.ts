@@ -3,7 +3,8 @@ import { batch } from "solid-js";
 import { produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import { hasPendingPrompt, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
-import { RequestOutcomeUnknownError } from "../services/request-ledger";
+import { createClientRequestID, RequestOutcomeUnknownError } from "../services/request-ledger";
+import { isCLIBackupAuthorized, isExternalCLITarget } from "./cli-failover";
 import type { MessagePart } from "../services/sse-types";
 import { isAutoModel, resolveAutoModelTarget } from "./auto-models";
 import { isOrchestratorModel, resolveOrchestratorDispatchTarget } from "./orchestrator-mode";
@@ -59,6 +60,11 @@ const lastRerouteAbortAtBySession = new Map<string, number>();
 
 export function isRerouteAbortInFlight(sessionID: string): boolean {
   return Boolean(sessionID && rerouteAbortInFlightBySession.has(sessionID));
+}
+
+export function isStaleCLIEvent(sessionID: string, requestID?: string): boolean {
+  const active = getTurnDispatchState(sessionID)?.requestID;
+  return Boolean(active && requestID && active !== requestID);
 }
 
 export function isStaleSessionTurnEvent(sessionID: string, turnStartedAt?: number): boolean {
@@ -161,6 +167,7 @@ export async function rerouteRetryingTurnToModel(
   rerouteGenBySession.set(sessionID, gen);
 
   const nextState: TurnDispatchState = {
+    requestID: createClientRequestID("prompt"),
     poolID: usedAutoPool ? chosen.modelID : "",
     target: effectiveModel,
     promptText: prev.promptText,
@@ -215,6 +222,7 @@ export async function rerouteRetryingTurnToModel(
     : resolveSessionTargetRuntime(sessionID, effectiveModel.providerID);
   try {
     await sendRecoverablePrompt(sessionID, nextState.promptText, {
+      clientRequestId: nextState.requestID,
       continueTask: true,
       agent: nextState.agent,
       ...(nextState.subagent && supportsSubagentDelegationRuntime(nextRuntime)
@@ -301,6 +309,10 @@ export function handleSessionRetryStatus(
   if (!sessionID) return false;
   markSessionBackendRetried(sessionID);
   const autoState = getTurnDispatchState(sessionID);
+  // An in-progress CLI retry may be resuming a turn after tool execution.
+  // Only its terminal event can authorize a fresh dispatch to another engine.
+  const provider = autoState?.target.providerID;
+  if (provider && isExternalCLITarget(sessionID, provider)) return false;
   if (autoState?.manualModel) {
     void rerouteRetryingTurnToModel(sessionID);
     return true;
@@ -376,6 +388,7 @@ export async function handleSessionErrorEvent(
     return;
   }
   const autoState = getTurnDispatchState(sessionID);
+  if (isStaleCLIEvent(sessionID, error?.data?.cliRequestId)) return;
   let currentError = error;
   const initialFailed = autoState ? { ...autoState.target } : undefined;
   let initialReason: AutoFailoverReason | undefined;
@@ -410,8 +423,14 @@ export async function handleSessionErrorEvent(
     recordPromptDispatched(sessionID, nextStep.target.providerID, nextStep.target.modelID);
     setWorkspace("statusBySession", sessionID, { type: "busy" });
     const failoverRuntime = resolveSessionTargetRuntime(sessionID, nextStep.target.providerID);
+    const requestID = createClientRequestID("prompt");
+    autoState.requestID = requestID;
+    const current = () => getTurnDispatchState(sessionID) === autoState && autoState.requestID === requestID &&
+      !isStoppedOrSuperseded() && (!nextStep.cliBackup || Boolean(autoState.cliPlan &&
+        isCLIBackupAuthorized(sessionID, autoState.cliPlan, nextStep.target)));
     try {
-      await sendRecoverablePrompt(sessionID, autoState.promptText, {
+      const delivery = await sendRecoverablePrompt(sessionID, autoState.promptText, {
+        clientRequestId: requestID,
         continueTask: true,
         agent: autoState.agent,
         ...(autoState.subagent && supportsSubagentDelegationRuntime(failoverRuntime)
@@ -425,7 +444,12 @@ export async function handleSessionErrorEvent(
         skillSelection: autoState.skillSelection,
         system: autoState.system,
         runtime: failoverRuntime,
-      }, () => !isStoppedOrSuperseded());
+      }, current);
+      if (autoState.requestID !== requestID) return;
+      if (delivery === "recovered") {
+        if (!isSuperseded()) clearAutoFailoverPending(sessionID);
+        return;
+      }
       if (isStoppedOrSuperseded()) {
         if (!isSuperseded()) {
           clearAutoFailoverPending(sessionID);
@@ -449,6 +473,7 @@ export async function handleSessionErrorEvent(
       markSessionPromptDispatched(sessionID);
       return;
     } catch (sendErr) {
+      if (autoState.requestID !== requestID) return;
       if (isStoppedOrSuperseded()) break;
       const errMsg = sendErr instanceof Error ? sendErr.message : String(sendErr || "error");
       const statusMatch = errMsg.match(/\bHTTP (\d{3})\b/);

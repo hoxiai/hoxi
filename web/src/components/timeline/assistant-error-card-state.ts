@@ -38,6 +38,7 @@ export interface ErrorCardViewInput {
   isUpstreamCanceled?: boolean;
   isProviderDegraded?: boolean;
   configOpened?: boolean;
+  faultKind?: string;
   rawErrorName?: string;
   rawErrorMessage?: string;
   points?: number;
@@ -106,6 +107,22 @@ export function formatErrorCardCopyText(input: ErrorCardCopyInput): string {
  *   while keeping primary recovery leftmost and diagnostics last.
  */
 export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardViewState {
+  const fault = input.faultKind;
+  if (fault === "regionUnavailable" || fault === "regionCooldown" || fault === "proxyUnavailable" || fault === "unsupportedEffort") {
+    const region = fault === "regionUnavailable" || fault === "regionCooldown";
+    const actions: ErrorCardActionItem[] = [];
+    if (!input.superseded) {
+      if (region) actions.push({ id: input.hasFallbackModel ? "fallback" : "configure", primary: true });
+      if (fault === "unsupportedEffort") actions.push({ id: "reloadCatalog", primary: true });
+      if (input.hasSelectedModel) actions.push({ id: "retryModel", primary: fault === "proxyUnavailable" });
+    }
+    actions.push({ id: "diagnostics", primary: false });
+    const [title, message] = fault === "regionCooldown" ? [t("timeline.agyPausedTitle"), t("timeline.agyPausedDetail")]
+      : fault === "proxyUnavailable" ? [t("timeline.agyProxyTitle"), t("timeline.agyProxyDetail")]
+      : fault === "unsupportedEffort" ? [t("timeline.agyEffortTitle"), t("timeline.agyEffortDetail")]
+      : [t("timeline.agyRegionTitle"), t("timeline.agyRegionDetail")];
+    return { tone: "notice", title, message, rawDetails: input.rawErrorMessage, monoMessage: false, showStatusCode: true, showHealthBadge: false, actions };
+  }
   switch (input.kind) {
     case "overflow":
       return {

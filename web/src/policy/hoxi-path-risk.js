@@ -45,7 +45,7 @@ const HOXI_PROTECTED_STATE_FILES = [
   "telemetry.json", "tunnel.json", "tunnel-dev.json", "node-relay.json", "node-relay-dev.json",
   "pairing.json", "cloudflared.json", "approval-audit.json", "approval-policy.json",
   "relay-keys.json", "app-grants.json", "app-grants.json.lock", "runtime-endpoint.json",
-  "runtime-endpoint.json.lock", "git-attribution.json", "browser-settings.json", "computer-background-only",
+  "runtime-endpoint.json.lock", "git-attribution.json", "browser-settings.json", "agy-strict-proxy", "computer-background-only",
   "window-state.json", "work-apps.json", "dataprofiles.json", "dataprofiles.json.lock",
   "host-daemon.json", "remote-hosts.json", "remote-hosts.json.lock", "intake.json",
   "intake.json.lock", "collab.json", "collab.json.lock", "collab-joined.json",

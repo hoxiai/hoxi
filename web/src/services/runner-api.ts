@@ -124,7 +124,17 @@ export interface RunnerModelsResponse {
   models: RunnerModelItem[];
 }
 
+export interface AgyChannelStatus {
+  strictProxy: boolean;
+  cooldownUntil: number;
+  probing: boolean;
+}
+
 export const runnerAPI = {
+  agyChannel(change?: { strictProxy: boolean } | { reset: true }): Promise<AgyChannelStatus> {
+    return requestJSON("/api/hoxi/runner/agy-channel", change ? { method: "PUT", body: JSON.stringify(change) } : undefined);
+  },
+
   listModels(
     runtime: "antigravity" | "gemini-cli" | "claude-code" | "codebuddy" | "qoder" | "codex" | "opencode",
     forceRefresh = false

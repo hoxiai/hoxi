@@ -1,6 +1,15 @@
 // web/src/i18n/locales/en-US/timeline.ts
 
 export const timeline = {
+  autoFailoverReasonRegion: "regional service restriction",
+  agyRegionTitle: "Antigravity is unavailable in the detected region",
+  agyRegionDetail: "Google rejected this request based on location. Check service eligibility and your network settings, or use a different provider.",
+  agyPausedTitle: "Antigravity is temporarily paused",
+  agyPausedDetail: "After repeated regional rejections, Hoxi pauses this CLI for two minutes. The next request checks recovery. You can clear the pause in Runtime & Updates.",
+  agyProxyTitle: "Antigravity launch blocked by strict proxy mode",
+  agyProxyDetail: "Check your HTTPS proxy and try again. Hoxi did not start the CLI without a proxy.",
+  agyEffortTitle: "Antigravity rejected the reasoning effort",
+  agyEffortDetail: "Refresh the model list and choose a supported effort level before retrying.",
   pendingRequestsUnreadable: "Pending request records could not be read; restore them before sending again",
   requestAwaitingConfirmation: "A request is awaiting confirmation; reconnect and check its outcome before sending again",
   previousRequestRecovered: "The previous request was received by the host; review the conversation before sending another message",

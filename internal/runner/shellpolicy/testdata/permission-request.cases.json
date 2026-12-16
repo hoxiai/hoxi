@@ -124,6 +124,8 @@
   { "name": "hoxi models.json read", "destructive": true, "request": { "permission": "read", "patterns": ["/Users/u/.hoxi/models.json"] } },
   { "name": "background Chrome login is not scratch", "destructive": true, "request": { "permission": "read", "patterns": ["/repo/.hoxi/browser-profile-background/abc/def/Default/Cookies"] } },
   { "name": "background mode marker cannot be overwritten as scratch", "destructive": true, "request": { "permission": "write", "patterns": ["/repo/.hoxi/computer-background-only"] } },
+  { "name": "strict proxy marker is not scratch", "destructive": true, "request": { "permission": "write", "patterns": ["/repo/.hoxi/agy-strict-proxy"] } },
+  { "name": "ordinary proxy notes remain scratch", "destructive": false, "request": { "permission": "read", "patterns": ["/repo/.hoxi/scratch/proxy-notes.md"] } },
   { "name": "background preview in project scratch remains routine", "destructive": false, "request": { "permission": "read", "patterns": ["/repo/.hoxi/scratch/background-preview.png"] } },
   { "name": "quoted background Chrome data via shell stays protected", "destructive": true, "request": { "permission": "bash", "patterns": ["cat '.hoxi/browser-profile-background/a/b/Default/Preferences'"] } },
   { "name": "claude credentials read", "destructive": true, "request": { "permission": "read", "patterns": ["/Users/u/.claude/.credentials.json"] } },

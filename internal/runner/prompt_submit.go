@@ -719,9 +719,12 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		if cliSys := s.nativeCLISystemForTurn(rec, callerSystem, body.System); cliSys != "" {
 			input += cliSys + "\n\n"
 		}
-		err = s.startTurnProcess(rec, binPath, mode, modelID, effort, input+withTurnDirective(turnDirective, cliPrompt), userInfo, storedParts, deliveryParts, asstMsgID)
+		err = s.startTurnProcessWithMode(rec, binPath, mode, modelID, effort, input+withTurnDirective(turnDirective, cliPrompt), userInfo, storedParts, deliveryParts, asstMsgID, true, clientReqID)
 		if err == nil {
 			s.recordCLISystemDeliveredForTurn(rec, callerSystem)
+		} else if failure := agyLaunchError(err); failure != nil {
+			s.publishBlockedAgyTurn(rec, mode, modelID, asstMsgID, clientReqID, userInfo, storedParts, failure)
+			err = nil
 		}
 	}
 	if err != nil {

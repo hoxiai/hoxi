@@ -2,6 +2,15 @@
 import type { TimelineI18n } from "../../types";
 
 export const timeline: TimelineI18n = {
+  autoFailoverReasonRegion: "服务地区限制",
+  agyRegionTitle: "Antigravity 在当前识别的地区不可用",
+  agyRegionDetail: "Google 因地区限制拒绝了请求，请确认服务适用地区和网络设置，或改用其他服务商",
+  agyPausedTitle: "Antigravity 已暂时停用",
+  agyPausedDetail: "连续收到地区拒绝后，Hoxi 暂停此 CLI 两分钟，随后用下一条请求检查恢复情况。可在设置的「环境与更新」中解除暂停",
+  agyProxyTitle: "严格代理模式已阻止 Antigravity 启动",
+  agyProxyDetail: "请检查 HTTPS 代理后再试，Hoxi 未在缺少可用代理时启动 CLI",
+  agyEffortTitle: "Antigravity 不支持当前推理强度参数",
+  agyEffortDetail: "请刷新模型列表并选择支持的推理强度后重试",
   pendingRequestsUnreadable: "无法读取待核对请求记录，请先恢复记录再发送",
   requestAwaitingConfirmation: "有请求尚待确认，请恢复连接并核对结果后再发送",
   previousRequestRecovered: "已确认主机收到上一条请求，请先查看会话再发送新消息",
