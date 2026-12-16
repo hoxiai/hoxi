@@ -30,7 +30,7 @@ const SAFE_VAR_DIR_SEG_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const TRUSTED_VAR_REF_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)/g;
 const DOWNLOADER_RE = /(?:^|[\s;&|(])(?:\S*\/)?(?:curl|wget)\b/i;
 const MACOS_TEMP_RE = /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/t\//i;
-const VAR_DIR_BLOCKED_BINARIES = new Set([
+export const VAR_DIR_BLOCKED_BINARIES = new Set([
   "sh", "bash", "zsh", "dash", "ksh", "mksh", "yash", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd",
   "sudo", "su", "doas", "pkexec", "busybox", "chroot", "nsenter", "unshare", "rm", "rmdir", "unlink", "shred", "truncate", "srm", "chmod", "chown", "chflags", "xattr",
   "dd", "diskutil", "hdiutil", "mount", "umount", "kill", "killall", "pkill", "reboot", "shutdown",

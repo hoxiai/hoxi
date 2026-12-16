@@ -61,5 +61,14 @@
 
 `hoxi.json` 同属受保护执行配置：项目 `allow` 不能覆盖本机审批；本地 MCP 的工具列举也可能启动程序，须显式授权（用户选择「本会话始终允许」后，对具名 MCP 服务按 `(tool, server)` 维度记忆，`mcp_list_tools` 与 `mcp_call_tool` 分开授权且仅覆盖同一服务）；项目替换 MCP URL 时不得继承发往旧端点的凭据，配置只读加载，不回写到全局本机设置。
 
+### 1.1 开发豁免与本机项目授权
+
+开发授权独立于九项全局高危豁免，默认没有任何授权。仅在 macOS/Linux 的本地项目根目录、`auto` / `trusted` 且 Shell 常规放行时，Runner `gateCommand`（原生引擎、Antigravity、Claude Code、Gemini CLI）才会对原本需要确认的操作提供选择。不会放宽 OpenCode 的上游权限。点击「本会话允许此操作」只存内存；「本项目记住此操作」需二次确认，保存至本机 `~/.hoxi/approval-project-grants.json`，不写入项目配置。可分别在「权限与审批」的临时授权列表和「开发豁免 · 项目授权」撤销。
+
+- 仅匹配单变量赋值后的一次双引号调用，可前置 `set -e`/`set -eu`。例如 `sdk=tools/sdk; "$sdk/bin/flutter" test --no-pub test/example.dart`。支持受限的 Flutter/Dart/Go 测试、分析、格式化、构建和版本查询，以及 `scripts/` 或 `tool/` 中指定名称的无参数检查脚本、`build/` 下的帮助/版本查询。以 `shellpolicy/development.go` 和 `testdata/development-command.cases.json` 为准。其余链式命令、替换、重定向、动态选项、隐藏路径、软链和无法核验的目标继续走普通门控。
+- 授权绑定真实项目根、工具相对路径、工具内容 SHA-256、类别和操作，每次均重新校验参数和文件；允许在受限集合内更换文件或包。更换程序需重新授权。工具依赖和项目代码不锁定，运行测试、脚本和版本查询都可能执行代码，格式化会改文件。门控是执行前检查，不等同于运行时沙箱，只适用于可信项目。
+- 隔离工作树、路径受限、子任务、计划任务、显式询问、拒绝规则及 `manual`/`smart`/`unattended` 不继承。只有明确来自桌面网关的请求可通过 `/api/hoxi/permission/project-grants` 列出（GET）、撤销（DELETE，按 ID）或批准（POST，需 `directory`、待审批 ID、服务端给出的授权 ID 和 `session`/`project` 作用域）；不开放给隧道，不接受客户端指定命令和路径作为授权依据。过期、取消、写盘失败和工具变化不能新建授权，普通审批回复不会创建项目授权。
+- 审计 `category` 保存风险代码，不依赖截断的命令摘要。授权创建记为 `desktop` 的 `always` 或 `project`，复用为 `grant` 或 `project_grant`。界面汇总仅统计当前加载的审计样本，不代表所有工具调用或固定时间段的弹窗率。
+
 自检：对你新增的每条"allow"路径，尝试用引号、反斜杠、`;`/`&&`/`|` 链接、`$()` 构造绕过，并写成用例。
 

@@ -24,6 +24,14 @@ type HighRiskClassification struct {
 type highRiskAccumulator struct {
 	cats          map[string]bool
 	nonExemptable bool
+	floorReason   string
+}
+
+func (a *highRiskAccumulator) floor(reason string) {
+	a.nonExemptable = true
+	if a.floorReason == "" {
+		a.floorReason = reason
+	}
 }
 
 func (a *highRiskAccumulator) add(cat string) {
@@ -482,7 +490,7 @@ func classifyBashFormText(acc *highRiskAccumulator, form, worktree string) {
 	applyExecFlagRisk(acc, form, worktree)
 	if hasProtectedGitOutput(form) || hasProtectedHoxiShellWrite(form) || hasUnsafeClaudeSkillShellAccess(form) ||
 		hasMutatingHoxiScheduleCommand(form) || exNonExemptableShellRe.MatchString(form) {
-		acc.nonExemptable = true
+		acc.floor("protected_control")
 	}
 	if exDestructiveDeleteCmdRe.MatchString(form) || exFindDeleteRe.MatchString(form) ||
 		exGitDiscardRe.MatchString(form) || hasDestructiveGitCleanOrRestore(form) {

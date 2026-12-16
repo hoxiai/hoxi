@@ -565,7 +565,7 @@ func (s *Service) recordRunnerApprovalAudit(cred hookCredential, req map[string]
 		Decision:          decision,
 		Source:            source,
 		Message:           answer.Message,
-		Category:          firstNonEmptyStr(firstString(req["hoxiCategory"]), firstString(meta[approvalOnceReasonKey])),
+		Category:          firstNonEmptyStr(answer.Category, firstString(req["hoxiCategory"]), firstString(meta[approvalOnceReasonKey]), firstString(meta["hoxiApprovalReason"]), firstString(meta["nativePatchReason"]), fallbackApprovalReason(req, source)),
 	})
 }
 
@@ -618,8 +618,9 @@ func (s *Service) recordOpenCodeAudit(id, fallbackSessionID, directory, reply, m
 	}
 	dir := firstNonEmptyStr(sessionDir, snap.Directory, directory)
 	var category string
-	if ask, ok := s.gate.openCodeAskFor(id); ok && firstString(itemMetadata(ask.item)[approvalOnceReasonKey]) == approvalSourcePathScope {
-		category = approvalSourcePathScope
+	if ask, ok := s.gate.openCodeAskFor(id); ok {
+		meta := itemMetadata(ask.item)
+		category = firstNonEmptyStr(firstString(meta[approvalOnceReasonKey]), ask.reason, fallbackApprovalReason(ask.item, source))
 	}
 	s.audit.record(ApprovalAuditEntry{
 		Timestamp:         time.Now().UnixMilli(),

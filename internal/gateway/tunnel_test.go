@@ -127,6 +127,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{post, "/api/hoxi/skills/marketplace/install"}, {post, "/api/hoxi/skills/marketplace"},
 		{get, "/api/hoxi/permission/per_1"}, {get, "/api/hoxi/permission/audit"}, {http.MethodDelete, "/api/hoxi/permission/audit"},
 		{get, "/api/hoxi/permission/grants"}, {http.MethodDelete, "/api/hoxi/permission/grants"},
+		{get, "/api/hoxi/permission/project-grants"}, {post, "/api/hoxi/permission/project-grants"}, {http.MethodDelete, "/api/hoxi/permission/project-grants"},
 		{get, "/api/hoxi/permission/policy"}, {http.MethodPut, "/api/hoxi/permission/policy"},
 		{get, "/api/hoxi/permission/deferred"}, {post, "/api/hoxi/permission/deferred"},
 		{get, "/question"}, {post, "/question/que_1/reply"}, {post, "/question/que_1/reject"},

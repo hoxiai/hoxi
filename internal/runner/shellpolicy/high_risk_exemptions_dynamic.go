@@ -27,7 +27,7 @@ func classifyTrustedDynamicRisk(acc *highRiskAccumulator, command string, depth 
 	}
 	sc, ok := parseUnattendedScript(text)
 	if !ok {
-		acc.nonExemptable = true
+		acc.floor("shell_parse_failed")
 		return
 	}
 	j := trustedJudge{ctx: ctx, depth: depth, fullSrc: text}
@@ -106,8 +106,8 @@ func classifyDynamicSegment(acc *highRiskAccumulator, j trustedJudge, seg, prev 
 			if len(words) > 0 && words[0].dynamic && src != "" && words[0].start >= 0 && words[0].end <= len(src) && words[0].start < words[0].end {
 				raw := src[words[0].start:words[0].end]
 				if (assignsReferencedVar(src, raw) || (j.fullSrc != "" && j.fullSrc != src && assignsReferencedVar(j.fullSrc, raw))) && !isSafeVarDirLiteralBinaryWord(raw, j.fullSrc) {
-					// Variable-assembled command name (`x=su; y=do; $x$y`) is deliberate evasion.
-					acc.nonExemptable = true
+					// Includes both obfuscated names and unresolved local SDK paths.
+					acc.floor("dynamic_executable_path")
 					return
 				}
 			}

@@ -32,6 +32,7 @@ const (
 // is judged against the exact request instead of anything the client sends.
 type openCodeAsk struct {
 	item      map[string]interface{}
+	reason    string
 	sessionID string
 	dir       string
 	at        time.Time

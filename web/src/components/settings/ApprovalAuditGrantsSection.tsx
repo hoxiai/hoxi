@@ -1,10 +1,12 @@
 // web/src/components/settings/ApprovalAuditGrantsSection.tsx
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { RefreshCw, ShieldAlert, Trash2, X } from "lucide-solid";
 import {
   approvalAuditEntries,
   approvalGrants,
   approvalRecordsLoading,
+  approvalReasonLabel,
+  approvalStats,
   clearApprovalAudit,
   grantClassLabel,
   loadApprovalAudit,
@@ -38,6 +40,8 @@ function decisionLabel(decision: string): string {
       return t("approval.decisionOnce");
     case "always":
       return t("approval.decisionAlways");
+    case "project":
+      return t("approval.decisionProject");
     case "reject":
       return t("approval.decisionReject");
     case "timeout":
@@ -85,6 +89,8 @@ function sourceLabel(source: string): string {
       return t("approval.sourceCheckpoint");
     case "grant":
       return t("approval.sourceGrant");
+    case "project_grant":
+      return t("approval.sourceProject");
     default:
       return t("approval.sourceDesktop");
   }
@@ -102,6 +108,7 @@ function sourceBadgeClass(source: string): string {
 
 export function ApprovalAuditGrantsSection() {
   const [busyID, setBusyID] = createSignal<string | null>(null);
+  const stats = createMemo(() => approvalStats(approvalAuditEntries()));
 
   const refreshAll = async () => {
     await Promise.all([loadApprovalGrants(), loadApprovalAudit()]);
@@ -239,6 +246,17 @@ export function ApprovalAuditGrantsSection() {
             </div>
           }
         >
+          <div class="space-y-1.5 px-4 py-3 text-xs text-[var(--text-secondary)]">
+            <p>{t("approval.auditStats", { count: approvalAuditEntries().length, manual: stats().manual, reused: stats().reused, exempt: stats().exempt })}</p>
+            <Show when={stats().top.length}>
+              <div class="flex flex-wrap gap-1.5 items-center">
+                <span>{t("approval.auditFrequent")}</span>
+                <For each={stats().top}>{([reason, count]) => (
+                  <span class="rounded bg-[var(--bg-inset)] px-2 py-1">{approvalReasonLabel(reason)} · {count}</span>
+                )}</For>
+              </div>
+            </Show>
+          </div>
           <div class="divide-y divide-[var(--border-subtle)] max-h-[300px] overflow-y-auto">
             <For each={approvalAuditEntries()}>
               {(entry: ApprovalAuditEntry) => (
@@ -272,6 +290,9 @@ export function ApprovalAuditGrantsSection() {
                       {formatTime(entry.timestamp)}
                     </span>
                   </div>
+                  <Show when={approvalReasonLabel(entry.category)}>{(reason) => (
+                    <p class="text-[11.5px] text-[var(--text-secondary)]">{t("approval.reasonPrefix")}{reason()}</p>
+                  )}</Show>
                   <Show when={entry.summary}>
                     <pre class="overflow-x-auto rounded bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap break-all">
                       {entry.summary}

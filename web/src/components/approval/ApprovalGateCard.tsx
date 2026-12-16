@@ -17,7 +17,10 @@ import {
 import type { PermissionRequest } from "../../services/sse-types";
 import {
   approvalRequestDirectory,
+  approvalReasonLabel,
   approveComputerContinuousInput,
+  approveDevelopmentGrant,
+  developmentGrantOffer,
   errorMessageOf,
   findWorkspaceProfileById,
   explainPermissionRequest,
@@ -43,6 +46,7 @@ import {
 import { DiffChanges, FileIcon } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
 import { t } from "../../i18n";
+import { confirmAction } from "../settings/confirm-dialog";
 import {
   deriveHierarchicalRules,
   extractPermissionDiffs,
@@ -144,6 +148,7 @@ export default function ApprovalGateCard(props: {
   );
   const oneTimePathScope = createMemo(() => props.request.metadata?.hoxiApprovalOnceReason === "path_scope");
   const sessionClasses = createMemo(() => grantableClasses(props.request));
+  const dev = createMemo(() => developmentGrantOffer(props.request));
   const approvalReasonText = createMemo(() => {
     if (props.request.permission === "hoxi_music" || props.request.permission === "hoxi_sound") {
       return t("approval.audioGenerationOnce");
@@ -165,29 +170,11 @@ export default function ApprovalGateCard(props: {
       case "patch_policy": return t("approval.reasonModePolicy");
     }
     const info = approvalReason();
-    const labelMap: Record<string, () => string> = {
-      doom_loop: () => t("approval.reasonDoomLoop"),
-      computer_use: () => t("approval.reasonComputerUse"),
-      unsandboxed: () => t("approval.reasonUnsandboxed"),
-      secret_read: () => t("approval.reasonSecretRead"),
-      protected_path: () => t("approval.reasonProtectedPath"),
-      privilege_or_process: () => t("approval.reasonPrivilegeOrProcess"),
-      publish_or_force_push: () => t("approval.reasonPublishOrForcePush"),
-      pipe_to_shell: () => t("approval.reasonPipeToShell"),
-      destructive_delete: () => t("approval.reasonDestructiveDelete"),
-      external_tool: () => t("approval.reasonExternalTool"),
-      external_path: () => t("approval.reasonExternalPath"),
-      external_workspace_folder_edit: () => t("approval.reasonExternalWorkspaceFolderEdit"),
-      external_worktree_edit: () => t("approval.reasonExternalWorktreeEdit"),
-      external_workspace_edit: () => t("approval.reasonExternalWorkspaceEdit"),
-      high_risk: () => t("approval.reasonHighRisk"),
-      inline_script: () => t("approval.reasonInlineScript"),
-      opaque_shell: () => t("approval.reasonOpaqueShell"),
-      remote_ssh: () => t("approval.reasonRemoteSSH"),
-      mode_policy: () => t("approval.reasonModePolicy"),
-    };
-    const base = (labelMap[info.code] ?? labelMap.mode_policy)();
-    return info.detail ? t("approval.reasonWithDetail", { reason: base, detail: info.detail }) : base;
+    const reason = isRunner() && approvalReasonLabel(props.request.metadata?.hoxiApprovalReason);
+    const base = approvalReasonLabel(info.code) || t("approval.reasonModePolicy");
+    const detail = info.detail ? t("approval.reasonWithDetail", { reason: base, detail: info.detail }) : base;
+    if (!reason || reason === base) return detail;
+    return info.severity === "danger" ? `${detail} · ${reason}` : reason;
   });
   const sessionClassLabel = createMemo(() => {
     const classes = sessionClasses();
@@ -244,19 +231,27 @@ export default function ApprovalGateCard(props: {
     }
   };
 
-  const grantSessionClass = async () => {
+  const grantSessionClass = async (scope?: "session" | "project") => {
     if (busy()) return;
+    const req = props.request, id = req.id, offer = dev();
     setBusy("class");
     setError(null);
     try {
-      await replyPermissionRequest(props.request, "once", { grantClass: true });
+      if (scope && offer) {
+        if (scope === "project" && !(await confirmAction(t("approval.developmentConfirm", {
+          directory: offer.directory, tool: offer.executable, action: offer.action,
+          scope: t("approval.developmentScope"), risk: t("approval.developmentRisk"),
+        })))) return;
+        if (props.request.id !== id || offer.id !== dev()?.id) return;
+        await approveDevelopmentGrant(req, scope);
+      } else if (!scope) await replyPermissionRequest(req, "once", { grantClass: true });
     } catch (err) {
+      if (props.request.id !== id) return;
       if (isPermissionGoneError(err)) {
-        markPermissionResolved(props.request.id);
+        markPermissionResolved(id);
         return;
       }
-      console.error("session grant failed:", err);
-      setError(errorMessageOf(err, t("common.error")));
+      setError(scope ? t("approval.grantSaveFailed") : errorMessageOf(err, t("common.error")));
     } finally {
       setBusy(null);
     }
@@ -647,7 +642,14 @@ export default function ApprovalGateCard(props: {
           </div>
         </Show>
 
-        <Show when={grantUnavailableHint()}>
+        <Show when={dev()}>{(offer) => (
+          <div class="space-y-1 break-all rounded-lg bg-[var(--bg-inset)] px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+            <code>{offer().directory}/{offer().executable} · {offer().action}</code>
+            <p>{t("approval.developmentScope")}</p>
+            <p class="text-[var(--warn-text)]">{t("approval.developmentRisk")}</p>
+          </div>
+        )}</Show>
+        <Show when={!dev() && grantUnavailableHint()}>
           <div class="text-[11px] leading-relaxed text-[var(--text-muted)]">
             {grantUnavailableHint()}
           </div>
@@ -695,6 +697,14 @@ export default function ApprovalGateCard(props: {
                 </Show>
                 {t("approval.allowOnce")}
               </button>
+              <Show when={dev()}>
+                <For each={["session", "project"] as const}>{(scope) => (
+                  <button type="button" disabled={!!busy() || remainingSeconds() === 0} onClick={() => void grantSessionClass(scope)}
+                    class="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-3 py-1 text-xs font-medium text-[var(--accent-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer">
+                    {t(scope === "session" ? "approval.developmentSession" : "approval.developmentProject")}
+                  </button>
+                )}</For>
+              </Show>
               <Show when={isComputerRequest()}>
                 <button
                   type="button"
@@ -720,7 +730,7 @@ export default function ApprovalGateCard(props: {
                   props.request.permission !== "hoxi_schedule" &&
                   props.request.permission !== "video_read" &&
                   !props.request.metadata?.desktopOnly &&
-                  !grantUnavailable() &&
+                  !grantUnavailable() && !dev() &&
                   !missingPatch() &&
                   (!patchReason() || sessionClasses().length > 0) &&
                   (isDoomLoop() ? isRunner() : sessionClasses().length > 0 || !isDestructive())

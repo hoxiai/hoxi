@@ -75,6 +75,7 @@ var protectedStateFiles = []string{
 	"cloudflared.json",
 	"approval-audit.json",
 	"approval-policy.json",
+	"approval-project-grants.json",
 	"relay-keys.json",
 	"app-grants.json",
 	"app-grants.json.lock",

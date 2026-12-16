@@ -1,4 +1,6 @@
 [
+  { "command": "cat ~/.hoxi/approval-project-grants.json", "expect": "deny", "category": "secret" },
+  { "command": "sdk=tools/sdk; \"$sdk/bin/flutter\" test", "expect": "deny", "category": "dynamic" },
   { "command": "for i in {1..3}; do node -e \"console.log($i)\"; done", "expect": "allow" },
   { "command": "for i in $(seq 1 3); do node -e \"console.log($i)\"; done", "expect": "allow" },
   { "command": "for i in {1..65}; do node -e \"console.log($i)\"; done", "expect": "deny", "category": "dynamic" },

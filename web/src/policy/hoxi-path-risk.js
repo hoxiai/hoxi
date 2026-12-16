@@ -3,7 +3,7 @@
 // in internal/runner/shellpolicy/external_path_risk.go.
 import { cleanPolicyPath } from "./policy-paths.js";
 
-export const BACKGROUND_CONTROL_PATTERN = String.raw`(?:\.hoxi/(?:browser-profile-background|computer-background-only)|/api/hoxi/computer/background-only)(?:$|[/\s;&|)'"*?.])`;
+export const BACKGROUND_CONTROL_PATTERN = String.raw`(?:\.hoxi/(?:browser-profile-background|computer-background-only|approval-project-grants\.json)|/api/hoxi/(?:computer/background-only|permission/project-grants))(?:$|[/\s;&|)'"*?.])`;
 
 export const PROTECTED_PATH_SEGMENTS = new Set([".git", ".agents", ".opencode", ".claude", ".hoxi", ".envrc"]);
 
@@ -44,6 +44,7 @@ const HOXI_PROTECTED_STATE_FILES = [
   "models.json", "auto-pools.json", "workspaces.json", "auth.json", "device-id",
   "telemetry.json", "tunnel.json", "tunnel-dev.json", "node-relay.json", "node-relay-dev.json",
   "pairing.json", "cloudflared.json", "approval-audit.json", "approval-policy.json",
+  "approval-project-grants.json",
   "relay-keys.json", "app-grants.json", "app-grants.json.lock", "runtime-endpoint.json",
   "runtime-endpoint.json.lock", "git-attribution.json", "browser-settings.json", "agy-strict-proxy", "computer-background-only",
   "window-state.json", "work-apps.json", "dataprofiles.json", "dataprofiles.json.lock",

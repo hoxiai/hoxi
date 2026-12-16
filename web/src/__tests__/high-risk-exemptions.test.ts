@@ -1,4 +1,8 @@
 import exemptionCases from "../../../internal/runner/shellpolicy/testdata/high-risk-exemptions.cases.json";
+import developmentCases from "../../../internal/runner/shellpolicy/testdata/development-command.cases.json";
+import { parseDevelopmentCommand } from "../policy/development-command.js";
+import { approvalStats } from "../store/approval-records";
+import { developmentGrantOffer } from "../store/development-grants";
 import {
   HIGH_RISK_EXEMPTIONS,
   classifyHighRiskRequest,
@@ -17,6 +21,28 @@ import { appSettings, setAppSettings } from "../store/settings";
 import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
 
 describe("high-risk command exemptions policy mirror", () => {
+  it("only renders a matching runner offer, never locally authorizes a lexical match", () => {
+    for (const c of developmentCases) {
+      const parsed = parseDevelopmentCommand(c.command);
+      assertDeepEqual(parsed, c.kind ? { kind: c.kind, executable: c.exe, action: c.action } : null, c.command);
+      const offer = { ...parsed, id: "a".repeat(64), directory: "/repo" };
+      const req = { id: "per_rnr_test", sessionID: "ses_1", directory: "/repo", permission: "bash", patterns: [c.command], always: [], metadata: { command: c.command, hoxiDevelopmentGrant: offer } };
+      assertEqual(Boolean(developmentGrantOffer(req)), Boolean(c.kind));
+      assertEqual(developmentGrantOffer({ ...req, directory: "/other" }), undefined);
+      assertEqual(developmentGrantOffer({ ...req, id: "per_other" }), undefined);
+      assertEqual(developmentGrantOffer({ ...req, metadata: { command: c.command } }), undefined);
+      assertEqual(developmentGrantOffer({ ...req, metadata: { ...req.metadata, explicitAsk: true } }), undefined);
+      assertEqual(developmentGrantOffer({ ...req, metadata: { ...req.metadata, hoxiApprovalOnceReason: "path_scope" } }), undefined);
+    }
+  });
+
+  it("counts actual user decisions separately from grant reuse, timeouts and ordinary policy", () => {
+    const rows = ["desktop", "lan", "timeout", "policy", "grant", "project_grant", "exemption"].map((source) => ({
+      source, category: "project_sdk", decision: "once", requestID: "r", id: "a", timestamp: 1, sessionID: "s", permission: "bash", summary: "",
+    }));
+    assertDeepEqual(approvalStats(rows), { manual: 2, reused: 2, exempt: 1, top: [["project_sdk", 2]] });
+  });
+
   it("matches shared high-risk-exemptions.cases.json fixture identically to Go", () => {
     const cases = exemptionCases as Array<{
       name: string;

@@ -1,4 +1,6 @@
 [
+  { "name": "SDK grant requires separate desktop consent", "request": {"permission":"bash", "metadata":{"command":"sdk=tools/sdk; \"$sdk/bin/flutter\" test"}}, "categories":[], "nonExemptable":true },
+  { "name": "project grants route is not exemptable", "request": {"permission":"bash", "metadata":{"command":"curl http://127.0.0.1/api/hoxi/permission/project-grants"}}, "categories":[], "nonExemptable":true },
   {
     "name": "bash cat .env requires env_secrets",
     "request": { "permission": "bash", "patterns": ["cat .env"], "metadata": { "command": "cat .env" } },

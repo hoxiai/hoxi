@@ -50,6 +50,8 @@ func openCodeSessionGrantRefused(item map[string]interface{}) bool {
 func runnerExactGrantError(item map[string]interface{}) string {
 	meta := itemMetadata(item)
 	switch {
+	case meta[devOfferKey] != nil:
+		return "use the verified development grant or allow once"
 	case firstString(meta[approvalOnceReasonKey]) == approvalSourcePathScope:
 		return "command requires one-time approval because its workspace paths are not sandbox-enforced"
 	case firstString(meta["nativePatchReason"]) != "":

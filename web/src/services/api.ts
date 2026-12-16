@@ -1,5 +1,6 @@
 // web/src/services/api.ts
 import type {
+  DevelopmentGrant,
   ApprovalAuditEntry,
   ApprovalGrant,
   ApprovalPolicy,
@@ -704,6 +705,17 @@ export const hoxiAPI = {
       grantClass,
       clientRequestId
     );
+  },
+  listProjectGrants(): Promise<DevelopmentGrant[]> {
+    return requestJSON("/api/hoxi/permission/project-grants");
+  },
+  approveDevelopment(requestID: string, id: string, directory: string, scope: "project" | "session"): Promise<boolean> {
+    return requestJSON(withDir("/api/hoxi/permission/project-grants", directory), {
+      method: "POST", body: JSON.stringify({ requestID, id, scope }),
+    });
+  },
+  revokeProjectGrant(id: string): Promise<DevelopmentGrant[]> {
+    return requestJSON(`/api/hoxi/permission/project-grants?id=${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   async listApprovalGrants(params?: { sessionID?: string; directory?: string }): Promise<ApprovalGrant[]> {
     const q = new URLSearchParams();

@@ -57,22 +57,23 @@ type turnLedgerState struct {
 }
 
 type Service struct {
-	rootDir      string
-	store        *Store
-	attachments  *attachment.Store
-	worktrees    *worktree.Manager
-	status       *statusbar.Tracker
-	gate         *approvalGate
-	audit        *approvalAuditStore
-	deferred     *deferredStore
-	policy       *approvalPolicyStore
-	ownedProcs   *ownedProcessLedger
-	bgProcs      *nativeBgRegistry
-	doomLoop     *doomLoopGuard
-	fileCoord    *fileEditCoordinator
-	subFileCoord *fileEditCoordinator
-	stall        stallPolicy
-	agyChannel   agyCircuit
+	rootDir       string
+	store         *Store
+	attachments   *attachment.Store
+	worktrees     *worktree.Manager
+	status        *statusbar.Tracker
+	gate          *approvalGate
+	audit         *approvalAuditStore
+	deferred      *deferredStore
+	policy        *approvalPolicyStore
+	projectGrants *projectGrantStore
+	ownedProcs    *ownedProcessLedger
+	bgProcs       *nativeBgRegistry
+	doomLoop      *doomLoopGuard
+	fileCoord     *fileEditCoordinator
+	subFileCoord  *fileEditCoordinator
+	stall         stallPolicy
+	agyChannel    agyCircuit
 
 	mu                     sync.Mutex
 	turnMu                 sessionTurnLocks
@@ -185,22 +186,23 @@ func NewService(rootDir string, worktrees *worktree.Manager, status *statusbar.T
 		attDir = filepath.Join(filepath.Dir(customStorePath), "attachments")
 	}
 	svc := &Service{
-		rootDir:     rootDir,
-		store:       NewStore(customStorePath),
-		attachments: attachment.NewStore(attDir),
-		worktrees:   worktrees,
-		status:      status,
-		gate:        newApprovalGate(),
-		audit:       newApprovalAuditStore(customStorePath),
-		deferred:    newDeferredStore(customStorePath),
-		policy:      newApprovalPolicyStore(customStorePath),
-		ownedProcs:  newOwnedProcessLedger(),
-		bgProcs:     newNativeBgRegistry(),
-		doomLoop:    newDoomLoopGuard(),
-		stall:       stallPolicyFromEnv(),
-		procs:       make(map[string]*activeProcess),
-		childBusy:   make(map[string]bool),
-		subs:        make(map[chan SSEEvent]string),
+		rootDir:       rootDir,
+		store:         NewStore(customStorePath),
+		attachments:   attachment.NewStore(attDir),
+		worktrees:     worktrees,
+		status:        status,
+		gate:          newApprovalGate(),
+		audit:         newApprovalAuditStore(customStorePath),
+		deferred:      newDeferredStore(customStorePath),
+		policy:        newApprovalPolicyStore(customStorePath),
+		projectGrants: newProjectGrantStore(customStorePath),
+		ownedProcs:    newOwnedProcessLedger(),
+		bgProcs:       newNativeBgRegistry(),
+		doomLoop:      newDoomLoopGuard(),
+		stall:         stallPolicyFromEnv(),
+		procs:         make(map[string]*activeProcess),
+		childBusy:     make(map[string]bool),
+		subs:          make(map[chan SSEEvent]string),
 	}
 	svc.fileCoord = newFileEditCoordinator(svc.isLeaseOwnerActive)
 	svc.subFileCoord = newFileEditCoordinator(svc.isSubagentLeaseActive)

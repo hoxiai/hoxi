@@ -1,5 +1,6 @@
 import { render } from "solid-js/web";
 import ApprovalGateCard from "../components/approval/ApprovalGateCard";
+import { ProjectGrantsSection } from "../components/settings/ProjectGrantsSection";
 import QuickApprovalPopover, {
   closeQuickApprovalPopover,
   isQuickApprovalPopoverOpen,
@@ -190,6 +191,59 @@ export async function runBrowserTest(): Promise<string[]> {
       check(exact.includes(t("approval.ruleAlwaysAllow")) === s.ruleAllow, `${s.name}: allow rule shown=${!s.ruleAllow}`);
     }
     results.push(s.always ? `${s.name} offers "${s.always}"` : `${s.name} offers no session grant${s.hint ? " and says why" : ""}`);
+  }
+  const tool = { id: "b".repeat(64), directory: "/repo", executable: "tools/sdk/bin/flutter", kind: "project_sdk" as const, action: "test" };
+  const dev = request("per_rnr_dev", 'sdk=tools/sdk; "$sdk/bin/flutter" test --no-pub');
+  dev.directory = tool.directory;
+  dev.metadata.hoxiDevelopmentGrant = tool;
+  dev.metadata.hoxiApprovalReason = tool.kind;
+  const elDev = document.createElement("div");
+  document.body.appendChild(elDev);
+  const originalFetch = window.fetch;
+  const calls: string[] = [];
+  let saved = false;
+  window.fetch = async (input, init) => {
+    const path = String(input);
+    if (!path.includes("/permission/project-grants")) return new Response("{}");
+    if (init?.method === "POST") {
+      calls.push(`${path} ${init.body}`);
+      saved = true;
+      return new Response("true");
+    }
+    if (init?.method === "DELETE") {
+      calls.push(path);
+      saved = false;
+    }
+    return new Response(JSON.stringify(saved ? [tool] : []));
+  };
+  const disposeDev = render(() => <><ApprovalGateCard request={dev} /><ProjectGrantsSection /></>, elDev);
+  try {
+    await frame();
+    const click = (label: string) => {
+      const button = Array.from(elDev.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
+      check(button, `missing ${label}`);
+      button.click();
+    };
+    check(buttonLabels(elDev).includes(t("approval.developmentSession")) && !elDev.textContent?.includes(hint), "wrong development grant options");
+    check(elDev.textContent?.includes(t("approval.reasonProjectSDK")) && elDev.textContent.includes(tool.executable), "missing SDK scope");
+    click(t("approval.developmentProject"));
+    const dialog = document.querySelector('[role="dialog"]');
+    check(dialog?.textContent?.includes(t("approval.developmentRisk")), "missing persistence warning");
+    dialog?.querySelector("button")?.click();
+    await frame();
+    check(!calls.length, "cancel wrote a grant");
+    click(t("approval.developmentProject"));
+    document.querySelector<HTMLButtonElement>('[role="dialog"] button:last-child')?.click();
+    await frame();
+    check(calls[0]?.includes("directory=%2Frepo") && calls[0]?.includes('"scope":"project"') && !calls[0]?.includes(tool.executable), "wrong project grant payload");
+    click(t("approval.revokeGrant"));
+    await frame();
+    check(calls[1]?.includes(tool.id) && elDev.textContent?.includes(t("approval.developmentEmpty")), "project grant not removed");
+    results.push("Development grants show scope, require project consent, and support revocation");
+  } finally {
+    disposeDev();
+    elDev.remove();
+    window.fetch = originalFetch;
   }
   const cursor = "opaque-cursor-value";
   const credential = "fixture-secret-value";

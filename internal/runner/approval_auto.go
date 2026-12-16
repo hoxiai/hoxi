@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hoxiai/hoxi/internal/runner/shellpolicy"
 	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
@@ -358,7 +359,11 @@ func (s *Service) claimOpenCodePermission(item map[string]interface{}, sessionID
 // judged against it, and arms its timeout the first time it is shown.
 func (s *Service) askOpenCodeUser(item map[string]interface{}, sessionID, directory string) {
 	id, _ := item["id"].(string)
-	added, evictedID := s.gate.rememberOpenCodeAsk(id, openCodeAsk{item: item, sessionID: sessionID, dir: directory})
+	var reason string
+	if command := firstString(itemMetadata(item)["command"]); command != "" && permissionName(item) == "bash" {
+		reason, _ = shellpolicy.CommandPromptReason(command, directory, s.ApprovalPolicy(), s.currentPermissionRules())
+	}
+	added, evictedID := s.gate.rememberOpenCodeAsk(id, openCodeAsk{item: item, sessionID: sessionID, dir: directory, reason: reason})
 	if evictedID != "" {
 		s.openCodeAutoReplies.Delete(evictedID)
 	}
@@ -587,10 +592,8 @@ func (s *Service) reconcilePendingApprovals() {
 		// The generic per-tool policy cannot re-evaluate that scope.
 		if firstString(itemMetadata(pa.req)["nativePatchReason"]) != "" {
 			if unattended {
-				select {
-				case pa.reply <- approvalReply{Reply: "reject", Message: unattendedDenyReason(unattendedCategoryTool), Source: approvalSourceUnattended}:
+				if s.gate.resolvePending(pa, approvalReply{Reply: "reject", Message: unattendedDenyReason(unattendedCategoryTool), Source: approvalSourceUnattended}) {
 					s.rememberDeferred(pa.sid, firstString(pa.req["id"]), unattendedCategoryTool, permissionSummaryText(pa.req))
-				default:
 				}
 			}
 			continue
@@ -599,18 +602,12 @@ func (s *Service) reconcilePendingApprovals() {
 		effRec, hasEffRec := s.effectiveSessionRecord(pa.sid)
 		if hasEffRec {
 			if reason, denied := sessionOpenCodeDeniedToolReason(effRec, pa.req); denied {
-				select {
-				case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
-				default:
-				}
+				s.gate.resolvePending(pa, approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope})
 				continue
 			}
 			if effRec.HasPathScope() {
 				if reason, denied := sessionOpenCodeItemViolation(effRec, dir, pa.req); denied {
-					select {
-					case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
-					default:
-					}
+					s.gate.resolvePending(pa, approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope})
 					continue
 				}
 				if permissionName(pa.req) == "bash" || permissionCategory(pa.req) == permissionCategoryBash {
@@ -618,21 +615,15 @@ func (s *Service) reconcilePendingApprovals() {
 					for _, cmd := range commandCandidates(pa.req) {
 						action, reason := sessionShellPolicyCheck(effRec, dir, cmd)
 						if action == "deny" {
-							select {
-							case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope}:
-							default:
-							}
+							s.gate.resolvePending(pa, approvalReply{Reply: "reject", Message: reason, Source: approvalSourcePathScope})
 							blockedByScope = true
 							break
 						}
 						if action == "require_approval" {
 							if unattended && !isQuestionRequest(pa.req) {
-								pa.req["hoxiCategory"] = unattendedCategoryTool
-								select {
-								case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourceUnattended}:
+								if s.gate.resolvePending(pa, approvalReply{Reply: "reject", Message: reason, Source: approvalSourceUnattended, Category: unattendedCategoryTool}) {
 									s.rememberDeferred(pa.sid, firstString(pa.req["id"]), unattendedCategoryTool, permissionSummaryText(pa.req))
 									s.noteTurn(pa.sid, "deny")
-								default:
 								}
 							}
 							blockedByScope = true
@@ -647,18 +638,18 @@ func (s *Service) reconcilePendingApprovals() {
 		}
 		if unattended && !isQuestionRequest(pa.req) {
 			if allow, category := unattendedDecision(pa.req, dir); !allow && category != "" {
-				pa.req["hoxiCategory"] = category
 				reason := unattendedDenyReason(category)
-				select {
-				case pa.reply <- approvalReply{Reply: "reject", Message: reason, Source: approvalSourceUnattended}:
+				if s.gate.resolvePending(pa, approvalReply{Reply: "reject", Message: reason, Source: approvalSourceUnattended, Category: category}) {
 					s.rememberDeferred(pa.sid, firstString(pa.req["id"]), category, permissionSummaryText(pa.req))
 					s.noteTurn(pa.sid, "deny")
-				default:
 				}
 				continue
 			}
 		}
-		source := ""
+		if itemMetadata(pa.req)["explicitAsk"] == true || s.reconcileDevelopmentGrant(pa) {
+			continue
+		}
+		source, category := "", ""
 		extEdit := isExternalEditPermissionItem(pa.req)
 		if !extEdit {
 			if approved, viaExemption, cats := s.policyApprovesIsolatedDetail(pa.req, dir, isolated); approved {
@@ -666,7 +657,7 @@ func (s *Service) reconcilePendingApprovals() {
 				if viaExemption {
 					source = approvalSourceExemption
 					if len(cats) > 0 {
-						pa.req["hoxiCategory"] = strings.Join(cats, ",")
+						category = strings.Join(cats, ",")
 					}
 				}
 			}
@@ -681,12 +672,10 @@ func (s *Service) reconcilePendingApprovals() {
 				continue
 			}
 		}
-		select {
-		case pa.reply <- approvalReply{Reply: "once", Source: source}:
+		if s.gate.resolvePending(pa, approvalReply{Reply: "once", Source: source, Category: category}) {
 			if unattended && isolated && source == approvalSourcePolicy {
 				s.noteTurn(pa.sid, "allow")
 			}
-		default:
 		}
 	}
 	now := time.Now()

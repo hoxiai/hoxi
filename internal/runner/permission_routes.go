@@ -82,6 +82,9 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 	case "policy":
 		s.handleApprovalPolicy(w, r)
 		return
+	case "project-grants":
+		s.handleProjectGrants(w, r)
+		return
 	case "deferred":
 		s.handleDeferred(w, r)
 		return
@@ -195,10 +198,7 @@ func (s *Service) handleUnifiedPermissionRoutes(w http.ResponseWriter, r *http.R
 	var alwaysSession, alwaysPerm string
 	var alwaysPatterns []string
 	if parsedReply.Reply == "always" && !parsedReply.GrantClass {
-		// OpenCode would keep the `always` patterns for its whole instance,
-		// ahead of its config (approval_opencode_always.go). It runs this
-		// request once; Hoxi keeps the patterns for this session, unless the
-		// request is one no session grant may cover.
+		// Only Hoxi may remember OpenCode approvals, scoped to this session.
 		raw = []byte(`{"reply":"once"}`)
 		auditReply = "once"
 		if shown, known := s.gate.openCodeAskFor(id); known && strings.TrimSpace(shown.sessionID) != "" {

@@ -249,6 +249,15 @@ export interface ApprovalGrant {
   createdAt: number;
 }
 
+export interface DevelopmentGrant {
+  id: string;
+  directory: string;
+  kind: "project_sdk" | "project_script" | "build_probe";
+  executable: string;
+  action: string;
+  createdAt?: number;
+}
+
 export interface ApprovalAuditEntry {
   id: string;
   timestamp: number;
@@ -262,6 +271,7 @@ export interface ApprovalAuditEntry {
   summary: string;
   directory?: string;
   destructive?: boolean;
+  category?: string;
   decision: "once" | "always" | "reject" | "timeout" | "interrupted" | string;
   source: "desktop" | "tunnel" | "system" | "policy" | "exemption" | "own_process" | "sandbox" | string;
   message?: string;

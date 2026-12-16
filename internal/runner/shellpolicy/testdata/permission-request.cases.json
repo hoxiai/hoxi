@@ -1,4 +1,7 @@
 [
+  { "name": "project grants cannot edit their own state", "destructive": true, "trusted": false, "request": { "permission": "edit", "patterns": [".hoxi/approval-project-grants.json"] } },
+  { "name": "development tools do not exempt a second command", "destructive": true, "trusted": false, "request": { "permission": "bash", "metadata": { "command": "sdk=tools/sdk; \"$sdk/bin/flutter\" test && cat .env" } } },
+  { "name": "ordinary literal tool is not a project grant", "destructive": false, "trusted": true, "request": { "permission": "bash", "metadata": { "command": "tools/sdk/bin/flutter test --no-pub" } } },
   { "name": "literal Python reads a SQLite database in read-only mode", "destructive": false, "trusted": true, "reason": "mode_policy", "request": { "permission": "bash", "metadata": { "command": "python3 - <<'PY'\nimport sqlite3\ndb = sqlite3.connect('file:data/app.db?mode=ro', uri=True)\nfor row in db.execute('SELECT id FROM logs'):\n    print(row[:2])\nPY" } } },
   { "name": "a shell credential read after a literal script still asks", "destructive": true, "trusted": false, "reason": "secret_read", "request": { "permission": "bash", "metadata": { "command": "python3 - <<'PY'\nprint('done')\nPY\nsource .env" } } },
   { "name": "a Keychain lookup in a pipeline asks for credential access", "destructive": false, "trusted": false, "reason": "secret_read", "request": { "permission": "bash", "metadata": { "command": "security dump-keychain | grep -i signing" } } },

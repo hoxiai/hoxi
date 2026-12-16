@@ -38,6 +38,7 @@ export * from "./git-commit";
 export * from "./git-attribution";
 export * from "./approval-mode";
 export * from "./approval-records";
+export * from "./development-grants";
 export * from "./provider-telemetry";
 export * from "./provider-health";
 export * from "./settings";

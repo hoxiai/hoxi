@@ -8,7 +8,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
-const backgroundControlPattern = `(?:\.hoxi/(?:browser-profile-background|computer-background-only)|/api/hoxi/computer/background-only)(?:$|[/\s;&|)'"*?.])`
+const backgroundControlPattern = `(?:\.hoxi/(?:browser-profile-background|computer-background-only|approval-project-grants\.json)|/api/hoxi/(?:computer/background-only|permission/project-grants))(?:$|[/\s;&|)'"*?.])`
 
 var (
 	// hoxiReservedSubdirs are subdirectories under .hoxi/ that either control

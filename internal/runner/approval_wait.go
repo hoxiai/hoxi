@@ -2,6 +2,8 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -55,6 +57,14 @@ func pendingCallKey(sessionID string, req map[string]any) string {
 		return ""
 	}
 	perm, _ := req["permission"].(string)
+	if perm == "bash" {
+		// Retransmissions may share an answer, but not a different operation
+		// that happens to have the same runtime call ID or step index.
+		meta := itemMetadata(req)
+		grant, _ := meta[devOfferKey].(developmentGrant)
+		cmd, _ := meta["command"].(string)
+		callID += fmt.Sprintf("\x00%x:%q:%q:%t:%s:%s", sha256.Sum256([]byte(cmd)), firstString(meta["cwd"]), firstString(req["subagentSessionID"]), meta["explicitAsk"] == true, grant.ID, firstString(meta[approvalOnceReasonKey]))
+	}
 	return sessionID + "\x00" + perm + "\x00" + callID
 }
 
@@ -147,7 +157,7 @@ func (s *Service) awaitPermissionReply(ctx context.Context, cred hookCredential,
 	// An accepted desktop reply has already won the race under this lock.
 	// Its receipt and audit must agree even when the caller subsequently
 	// cancels. Execution is still subject to the caller's final scope check.
-	if desktop && pa.answered {
+	if pa.answered && (desktop || pa.result.GrantScope != "") {
 		answer = pa.result
 	}
 	pa.answered = true
@@ -168,6 +178,9 @@ func (s *Service) awaitPermissionReply(ctx context.Context, cred hookCredential,
 	}
 	if s.status != nil {
 		s.status.SetPendingApproval(id, cred.sessionID, false)
+	}
+	if answer.GrantScope != "" {
+		decision = answer.GrantScope
 	}
 	s.recordRunnerApprovalAudit(cred, req, decision, answer)
 	s.broadcast(cred.sessionID, SSEEvent{Type: "permission.replied", Properties: map[string]any{

@@ -27,6 +27,7 @@ import DeferredList from "../approval/DeferredList";
 import { AgyApprovalHookControls } from "../settings/AgyApprovalHookControls";
 import { ApprovalAuditGrantsSection } from "../settings/ApprovalAuditGrantsSection";
 import { HighRiskExemptionsSection } from "../settings/HighRiskExemptionsSection";
+import { ProjectGrantsSection } from "../settings/ProjectGrantsSection";
 import {
   HelpTip,
   SegmentedPills,
@@ -302,6 +303,7 @@ export default function AgentPolicyMcpTab() {
         </SettingGroup>
 
         {/* 3. High-Risk Command Exemptions */}
+        <ProjectGrantsSection />
         <HighRiskExemptionsSection onFeedback={showSavedFeedback} />
 
         <DeferredList />

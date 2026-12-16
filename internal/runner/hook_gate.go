@@ -33,6 +33,7 @@ type hookCredential struct {
 	runtime           string
 	sessionID         string
 	subagentSessionID string
+	syntheticChild    bool // subagent origin known before its session exists
 	messageID         string
 	// Shared by hook calls using this turn's token. Protected by approvalGate.mu.
 	discoveryReadHints map[[sha256.Size]byte]string
@@ -48,12 +49,16 @@ type approvalAsk struct {
 	source      string
 	onceReason  string
 	forceAsk    bool
+	category    string
+	devGrant    developmentGrant
 }
 
 type approvalReply struct {
-	Reply   string
-	Message string
-	Source  string
+	Reply      string
+	Message    string
+	Source     string
+	Category   string
+	GrantScope string
 }
 
 type nativeOnDemandTicket struct {
@@ -274,6 +279,7 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 		return hookDecisionDeny, "Antigravity conversation does not belong to this Hoxi session"
 	}
 	cred.subagentSessionID = origin.subagentSessionID()
+	cred.syntheticChild = origin.synthetic
 	args, _ := json.Marshal(p.ToolCall.Args)
 	var callID string
 	if p.StepIdx >= 0 {
@@ -472,6 +478,15 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 			return true, ""
 		}
 	}
+	ask.category, ask.devGrant = s.developmentOffer(cred.sessionID, ask.cwd, ask.command)
+	if cred.syntheticChild || cred.subagentSessionID != "" || rec.HasPathScope() || rec.WorktreeWritesOnly || rec.WorktreePath != ask.cwd {
+		ask.devGrant = developmentGrant{}
+	}
+	if source := s.developmentGrantSource(cred.sessionID, ask.devGrant); source != "" && r.Context().Err() == nil {
+		item["id"] = runnerPermissionID + randomHex(12)
+		s.recordRunnerApprovalAudit(cred, item, "once", approvalReply{Reply: "once", Source: source, Category: ask.category})
+		return s.verifyApprovedDevelopment(r, cred.sessionID, ask)
+	}
 	return s.awaitApproval(r, cred, ask)
 }
 
@@ -488,6 +503,13 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	}
 	if ask.forceAsk {
 		meta["explicitAsk"] = true
+		ask.category = "explicit_project_rule"
+	}
+	if ask.devGrant.ID != "" {
+		meta[devOfferKey] = ask.devGrant
+	}
+	if ask.category != "" {
+		meta["hoxiApprovalReason"] = ask.category
 	}
 	if desc := strings.TrimSpace(ask.description); desc != "" {
 		meta["description"] = desc
@@ -513,6 +535,9 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 		}
 		return true, ""
 	case "once":
+		if ask.devGrant.ID != "" && (answer.GrantScope != "" || answer.Source == projectGrantSource || answer.Source == grantSourceSession) {
+			return s.verifyApprovedDevelopment(r, cred.sessionID, ask)
+		}
 		return true, ""
 	}
 	reason := "The user rejected this command in Hoxi"

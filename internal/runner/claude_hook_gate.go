@@ -185,6 +185,7 @@ func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p c
 	cred.subagentSessionID = s.resolveClaudeHookSubagentID(cred.sessionID, p.AgentID, p.ToolUseID)
 	earlySubKey := ""
 	if cred.subagentSessionID == "" && strings.TrimSpace(p.AgentID) != "" {
+		cred.syntheticChild = true
 		earlySubKey = subagentSyntheticLeaseKey(cred.sessionID, "claude", p.AgentID)
 	}
 	doomKey := doomLoopScopedKey(cred.sessionID, firstNonEmptyStr(cred.subagentSessionID, earlySubKey))
