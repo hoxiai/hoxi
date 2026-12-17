@@ -26,15 +26,14 @@ import {
   openProviderModal,
   refreshProviders,
   resolveAutoModelTarget,
-  resolveSessionTargetRuntime,
   retryLastUserPrompt,
   selectModel,
   sharesCLIChannel,
   workspace,
   type AutoFailoverReason,
+  type SelectedModel,
 } from "../../store/workspace";
 import { ProviderHealthBadge } from "../models/ProviderHealthBadge";
-import { AgyRetryButton } from "./AgyRetryButton";
 import { Icon } from "../icons";
 import { ActionIconButton } from "./tool-card-helpers";
 import { locale, t } from "../../i18n";
@@ -225,19 +224,11 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
   const isAuthError = createMemo(() => failoverDecision()?.reason === "auth");
   const isNetworkError = createMemo(() => failoverDecision()?.reason === "network");
   const isCliRuntimeTurn = createMemo(() => LOCAL_CLI_RUNTIME_PROVIDERS.has(providerID()));
-  const sameBlockedChannel = (id: string) => failoverDecision()?.reason === "region" && sharesCLIChannel(id, providerID());
-  const retryChannel = createMemo(() => {
-    const selected = workspace.selectedModel;
-    if (!selected || failoverDecision()?.reason !== "region") return;
-    const model = isAutoModel(selected) ? resolveAutoModelTarget(selected, { sessionID: props.info.sessionID, advance: false }) : selected;
-    if (!model) return;
-    const runtime = resolveSessionTargetRuntime(props.info.sessionID, model.providerID);
-    if (runtime === "antigravity" || runtime === "gemini-cli") return { runtime, modelID: model.modelID };
-  });
+  const sameFailedChannel = (id: string) => failoverDecision()?.reason === "region" && sharesCLIChannel(id, providerID());
 
   const recommendedFallback = createMemo(() =>
     providerID() && !isStall()
-      ? findBestFallbackModel(providerID(), { httpOnly: !isCliRuntimeTurn(), exclude: sameBlockedChannel })
+      ? findBestFallbackModel(providerID(), { httpOnly: !isCliRuntimeTurn(), exclude: sameFailedChannel })
       : null
   );
 
@@ -248,7 +239,7 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
     const errMID = props.info.modelID;
     const httpOnly = !isCliRuntimeTurn();
     const isSameAsActiveOrFailed = (pid: string, mid: string) =>
-      sameBlockedChannel(pid) || (curPID === pid && curMID === mid) || (errPID === pid && errMID === mid);
+      sameFailedChannel(pid) || (curPID === pid && curMID === mid) || (errPID === pid && errMID === mid);
 
     for (const c of getEffectivePoolCandidates("free")) {
       if (!c?.providerID || !c?.modelID || isSameAsActiveOrFailed(c.providerID, c.modelID)) {
@@ -414,6 +405,20 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
     openProviderModal("providers");
   };
 
+  const [retryingModel, setRetryingModel] = createSignal(false);
+  const retryDisabled = () => retryingModel() || (failoverDecision()?.reason === "region" && isSessionBusy(props.info.sessionID));
+  const onModelRetry = async (fallback?: SelectedModel) => {
+    if (retryDisabled() || superseded()) return;
+    const sessionID = props.info.sessionID;
+    setRetryingModel(true);
+    try {
+      if (fallback) selectModel(fallback, false);
+      await retryLastUserPrompt(sessionID);
+    } finally {
+      setRetryingModel(false);
+    }
+  };
+
   const btnClass = (primary: boolean) =>
     primary
       ? PRIMARY_BTN_CLASS
@@ -497,19 +502,15 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
         return (
           <Show when={workspace.selectedModel}>
             {(sel) => (
-              <Show keyed when={retryChannel()} fallback={<button
+              <button
                 type="button"
-                onClick={() => void retryLastUserPrompt(props.info.sessionID)}
+                disabled={retryDisabled()}
+                onClick={() => void onModelRetry()}
                 class={cls()}
               >
                 <Icon name="arrow-up" size="small" />
                 <span>{t("timeline.retryWithModel", { model: sel().modelID })}</span>
-              </button>}>
-                {(target) => <AgyRetryButton messageID={props.info.id} sessionID={props.info.sessionID} modelID={sel().modelID}
-                  geminiModel={target.runtime === "gemini-cli" ? target.modelID : undefined}
-                  busy={isSessionBusy(props.info.sessionID)} class={cls()}
-                  onRetry={() => retryLastUserPrompt(props.info.sessionID)} />}
-              </Show>
+              </button>
             )}
           </Show>
         );
@@ -519,10 +520,8 @@ export function AssistantErrorCard(props: { info: MessageInfo }) {
             {(fb) => (
               <button
                 type="button"
-                onClick={() => {
-                  selectModel(fb(), false);
-                  void retryLastUserPrompt(props.info.sessionID);
-                }}
+                disabled={retryDisabled()}
+                onClick={() => void onModelRetry(fb())}
                 class={cls()}
               >
                 <span>{fallbackLabel()}</span>

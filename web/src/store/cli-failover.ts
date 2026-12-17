@@ -9,12 +9,8 @@ import { ORCHESTRATOR_PROVIDER_ID, readStorageJSON, workspace, writeStorageJSON,
 
 const KEY = "hoxi.cli-failover:v1";
 export type { AgyChannelStatus };
-const [agyChannelResetRevision, notifyReset] = createSignal(0);
-export { agyChannelResetRevision };
-export async function fetchAgyChannel(change?: { strictProxy: boolean } | { reset: true }, geminiModel?: string) {
-  const status = await runnerAPI.agyChannel(change, geminiModel);
-  if (change && "reset" in change) notifyReset((revision) => revision + 1);
-  return status;
+export function fetchAgyChannel(change?: AgyChannelStatus) {
+  return runnerAPI.agyChannel(change);
 }
 const [revision, setRevision] = createSignal(0);
 export const CLI_BACKUP_COUNT = 3;

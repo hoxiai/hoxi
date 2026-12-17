@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
-	"github.com/hoxiai/hoxi/internal/runner"
 )
 
 // Desktop-only. Neither the endpoint nor the status exposes proxy addresses.
@@ -16,20 +15,19 @@ func (g *Gateway) handleAgyChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "desktop only")
 		return
 	}
-	var input struct {
-		StrictProxy *bool `json:"strictProxy"`
-		Reset       bool  `json:"reset"`
-	}
 	switch r.Method {
 	case http.MethodGet:
 	case http.MethodPut:
+		var input struct {
+			StrictProxy *bool `json:"strictProxy"`
+		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || (input.StrictProxy != nil) == input.Reset {
-			writeJSONError(w, http.StatusBadRequest, "specify strictProxy or reset")
+		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF || input.StrictProxy == nil {
+			writeJSONError(w, http.StatusBadRequest, "specify strictProxy")
 			return
 		}
-		if input.StrictProxy != nil && agentcli.SetAgyStrictProxy(*input.StrictProxy) != nil {
+		if agentcli.SetAgyStrictProxy(*input.StrictProxy) != nil {
 			writeJSONError(w, http.StatusInternalServerError, "could not update proxy setting")
 			return
 		}
@@ -38,16 +36,5 @@ func (g *Gateway) handleAgyChannel(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var until int64
-	var probing bool
-	if g.runner != nil {
-		until, probing = g.runner.AgyChannelStatus(input.Reset)
-	}
-	status := map[string]any{"strictProxy": agentcli.AgyStrictProxy(), "cooldownUntil": until, "probing": probing}
-	if model := r.URL.Query().Get("geminiModel"); r.Method == http.MethodGet && model != "" {
-		// Gemini CLI may be standalone or an agy alias. Use the same resolver
-		// as a real turn, but never launch a probe or expose the binary path.
-		_, status["usesAgy"] = runner.ResolveGeminiTurnBinary(model)
-	}
-	writeJSON(w, 200, status)
+	writeJSON(w, http.StatusOK, map[string]bool{"strictProxy": agentcli.AgyStrictProxy()})
 }

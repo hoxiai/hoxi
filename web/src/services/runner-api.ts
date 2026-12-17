@@ -126,15 +126,11 @@ export interface RunnerModelsResponse {
 
 export interface AgyChannelStatus {
   strictProxy: boolean;
-  cooldownUntil: number;
-  probing: boolean;
-  usesAgy?: boolean;
 }
 
 export const runnerAPI = {
-  agyChannel(change?: { strictProxy: boolean } | { reset: true }, geminiModel?: string): Promise<AgyChannelStatus> {
-    const query = geminiModel ? `?geminiModel=${encodeURIComponent(geminiModel)}` : "";
-    return requestJSON(`/api/hoxi/runner/agy-channel${query}`, change ? { method: "PUT", body: JSON.stringify(change) } : undefined);
+  agyChannel(change?: AgyChannelStatus): Promise<AgyChannelStatus> {
+    return requestJSON("/api/hoxi/runner/agy-channel", change ? { method: "PUT", body: JSON.stringify(change) } : undefined);
   },
 
   listModels(

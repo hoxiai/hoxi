@@ -119,7 +119,8 @@ export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardV
       if (input.hasSelectedModel) actions.push({ id: "retryModel", primary: fault === "proxyUnavailable" || !!useSelectedFallback });
     }
     actions.push({ id: "diagnostics", primary: false });
-    const [title, message] = fault === "regionCooldown" ? [t("timeline.agyPausedTitle"), t("timeline.agyPausedDetail")]
+    // Older transcripts include locally blocked turns that never reached Google.
+    const [title, message] = fault === "regionCooldown" ? [t("timeline.agyNotSentTitle"), t("timeline.agyNotSentDetail")]
       : fault === "proxyUnavailable" ? [t("timeline.agyProxyTitle"), t("timeline.agyProxyDetail")]
       : fault === "unsupportedEffort" ? [t("timeline.agyEffortTitle"), t("timeline.agyEffortDetail")]
       : [t("timeline.agyRegionTitle"), t("timeline.agyRegionDetail")];

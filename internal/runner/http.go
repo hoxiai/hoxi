@@ -73,7 +73,6 @@ type Service struct {
 	fileCoord     *fileEditCoordinator
 	subFileCoord  *fileEditCoordinator
 	stall         stallPolicy
-	agyChannel    agyCircuit
 
 	mu                     sync.Mutex
 	turnMu                 sessionTurnLocks

@@ -89,14 +89,6 @@ func (s *Service) startTurnProcessWithMode(
 	geminiUsesAgy := rec.Runtime == string(RuntimeGeminiCLI) &&
 		(ShouldGeminiCLIUseAgy(modelID) || isAgyBinary(binPath))
 	usesAgy := rec.Runtime == string(RuntimeAntigravity) || geminiUsesAgy
-	var finishChannel func(time.Time, string)
-	if usesAgy {
-		var err error
-		finishChannel, err = s.agyChannel.begin(time.Now())
-		if err != nil {
-			return err
-		}
-	}
 	ap := s.reserveCLIProcess(rec, asstMsgID, requestID)
 	rawBinPath := binPath
 	priorTurns := append([]MessageTurn(nil), rec.Turns...)
@@ -142,9 +134,6 @@ func (s *Service) startTurnProcessWithMode(
 	}
 	launchFailed := func() {
 		revokeHook()
-		if finishChannel != nil {
-			finishChannel(time.Now(), "")
-		}
 		s.releaseActiveProcess(rec.ID, ap)
 		close(ap.done)
 	}
@@ -252,9 +241,6 @@ func (s *Service) startTurnProcessWithMode(
 			}
 			s.syncSessionMemoryFile(rec.ID)
 			s.store.FlushSession(rec.ID)
-			if finishChannel != nil {
-				finishChannel(time.Now(), agyOutcome(tr.MsgInfo, ap.wasAborted()))
-			}
 			annotateCLIError(terminalEvts, requestID, replaySafe && !ap.wasAborted() && tr.IsTurnFinished() && tr.MsgInfo.Finish == "error" && !tr.HasParts() && !hasToolActivity())
 			s.releaseActiveProcess(rec.ID, ap)
 			if len(terminalEvts) > 0 && !ap.wasSteered() && !ap.wasRestarting() {

@@ -38,7 +38,7 @@ export type AutoFailoverFaultKind =
   | "server"
   | "network"
   | "regionUnavailable"
-  | "regionCooldown"
+  | "regionCooldown" // Legacy local rejection, not a cooldown to apply.
   | "proxyUnavailable"
   | "unsupportedEffort"
   | "badRequest";

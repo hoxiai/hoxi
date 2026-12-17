@@ -49,7 +49,9 @@ describe("CLI channel fallback", () => {
       assertEqual(decideAutoFailover(failed("a", kind), 1).failover, false);
     }
     for (const faultKind of ["regionUnavailable", "regionCooldown"]) {
-      assertEqual(decideAutoFailover(failed("a", faultKind), 1).reason, "region");
+      assertDeepEqual(decideAutoFailover(failed("a", faultKind), 1), {
+        failover: true, penalize: false, reason: "region",
+      });
       const view = resolveErrorCardViewState({ kind: "api", faultKind, superseded: false,
         hasSelectedModel: true, hasFallbackModel: true, rawErrorMessage: "LOCATION_NOT_ELIGIBLE" });
       assertEqual(view.actions[0]?.id, "fallback");
@@ -71,7 +73,7 @@ describe("CLI channel fallback", () => {
         cliPlan: captureCLIBackupPlan(sid, source, dir), triedKeys: new Set([`${source}/${first.modelID}`]),
         backendRetried: false, dispatchedAt: Date.now(),
       };
-      for (const err of [failed("old"), failed("current", "regionCooldown", false), failed("current", "aborted"),
+      for (const err of [failed("old"), failed("current", "regionUnavailable", false), failed("current", "aborted"),
         failed("current", "outcome_unknown"), failed("current", "policy"), failed("current", "context"),
         { name: "RunnerError", data: { kind: "server" } }]) {
         assertEqual(selectNextDispatchTarget(sid, err, state), null);

@@ -21,7 +21,7 @@ export function CliRecoverySection() {
   const name = (id: string) => workspace.providers.find((p) => p.id === id)?.name || id;
   const save = (enabled: boolean, targets: string[]) => setSaveError(!updateCLIBackupRule(source(), { enabled, targets }));
   let disposed = false;
-  const load = async (change?: { strictProxy: boolean } | { reset: true }) => {
+  const load = async (change?: AgyChannelStatus) => {
     if (pending()) return;
     setPending(true);
     try {
@@ -37,15 +37,6 @@ export function CliRecoverySection() {
   };
   onMount(() => void load());
   onCleanup(() => { disposed = true; });
-  const statusText = () => {
-    const st = channel();
-    if (failed()) return t("settings.cliChannelFailed");
-    if (!st) return t("common.loading");
-    if (st.probing) return t("settings.cliProbing");
-    if (!st.cooldownUntil) return t("settings.cliNotPaused");
-    if (st.cooldownUntil <= Date.now()) return t("settings.cliProbeReady");
-    return t("settings.cliPausedUntil", { time: new Date(st.cooldownUntil).toLocaleTimeString() });
-  };
 
   return (
     <SettingGroup title={t("settings.cliRecovery")}>
@@ -53,15 +44,12 @@ export function CliRecoverySection() {
         <ToggleSwitch checked={Boolean(channel()?.strictProxy)} disabled={!channel() || pending() || failed()}
           onChange={(strictProxy) => void load({ strictProxy })} />
       </SettingRow>
-      <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-[var(--text-secondary)]">
-        <span role="status">{statusText()}</span>
-        <div class="flex gap-3">
+      <Show when={failed()}>
+        <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-[var(--text-secondary)]">
+          <span role="alert">{t("settings.cliChannelFailed")}</span>
           <button type="button" class={actionClass} disabled={pending()} onClick={() => void load()}>{t("settings.appGrantRefresh")}</button>
-          <Show when={channel()?.cooldownUntil}>
-            <button type="button" class={actionClass} disabled={pending()} onClick={() => void load({ reset: true })}>{t("settings.cliResetPause")}</button>
-          </Show>
         </div>
-      </div>
+      </Show>
       <SettingRow label={t("settings.cliSource")}>
         <select class={selectClass} aria-label={t("settings.cliSource")} value={source()} onChange={(e) => setSource(e.currentTarget.value)}>
           <For each={[...LOCAL_CLI_RUNTIME_PROVIDERS]}>{(id) => <option value={id}>{name(id)}</option>}</For>

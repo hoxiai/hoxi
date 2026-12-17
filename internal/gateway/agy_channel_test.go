@@ -4,31 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 )
-
-func TestAgyChannelGeminiRoute(t *testing.T) {
-	for _, name := range []string{"gemini.exe", "agy.exe"} {
-		bin := filepath.Join(t.TempDir(), name)
-		if err := os.WriteFile(bin, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("GEMINI_BIN", bin)
-		w := httptest.NewRecorder()
-		(&Gateway{}).handleAgyChannel(w, httptest.NewRequest("GET", "/api/hoxi/runner/agy-channel?geminiModel=auto", nil))
-		var status struct {
-			UsesAgy *bool `json:"usesAgy"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || status.UsesAgy == nil || *status.UsesAgy != (name == "agy.exe") {
-			t.Fatalf("%s: %s", name, w.Body.String())
-		}
-	}
-}
 
 func TestAgyChannelDesktopOnly(t *testing.T) {
 	t.Setenv("HOXI_HOME", t.TempDir())
@@ -44,18 +24,24 @@ func TestAgyChannelDesktopOnly(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
 		}
+		if want == 200 {
+			var status map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || len(status) != 1 || status["strictProxy"] != agentcli.AgyStrictProxy() {
+				t.Fatalf("expected only the proxy setting: %s", w.Body)
+			}
+		}
 	}
 	request("GET", "", true, 403)
 	request("PUT", `{"strictProxy":true}`, true, 403)
 	request("PATCH", "", false, 405)
-	for _, bad := range []string{`{}`, `{"reset":false}`, `{"strictProxy":true,"reset":true}`, `{"strictProxy":true} {}`, `{"proxy":"local"}`} {
+	for _, bad := range []string{`{}`, `{"reset":true}`, `{"reset":false}`, `{"strictProxy":true,"reset":true}`, `{"strictProxy":true} {}`, `{"proxy":"local"}`} {
 		request("PUT", bad, false, 400)
 	}
 	if agentcli.AgyStrictProxy() {
 		t.Fatal("unexpected enable")
 	}
 	request("PUT", `{"strictProxy":true}`, false, 200)
-	request("PUT", `{"reset":true}`, false, 200)
+	request("GET", "", false, 200)
 	if !agentcli.AgyStrictProxy() {
 		t.Fatal("expected marker")
 	}
