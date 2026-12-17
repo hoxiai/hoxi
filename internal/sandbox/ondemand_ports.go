@@ -43,6 +43,17 @@ func ListeningLocalPorts() (tcp, udp []int, err error) {
 	if !listeningPortsCache.at.IsZero() && time.Since(listeningPortsCache.at) < listeningPortsTTL {
 		return append([]int(nil), listeningPortsCache.tcp...), append([]int(nil), listeningPortsCache.udp...), nil
 	}
+	tcp, udp, err = snapshotLocalPorts()
+	if err != nil {
+		return nil, nil, err
+	}
+	listeningPortsCache.at, listeningPortsCache.tcp, listeningPortsCache.udp = time.Now(), tcp, udp
+	return append([]int(nil), tcp...), append([]int(nil), udp...), nil
+}
+
+// Long-lived, independently launched partitions must not reuse a snapshot
+// taken before another service started listening, even within the cache TTL.
+func snapshotLocalPorts() (tcp, udp []int, err error) {
 	found := make(map[string][]int)
 	for _, proto := range []string{"tcp", "udp"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -53,8 +64,7 @@ func ListeningLocalPorts() (tcp, udp []int, err error) {
 		}
 		found[proto] = uniquePorts(parseLocalPorts(string(out), proto))
 	}
-	listeningPortsCache.at, listeningPortsCache.tcp, listeningPortsCache.udp = time.Now(), found["tcp"], found["udp"]
-	return append([]int(nil), found["tcp"]...), append([]int(nil), found["udp"]...), nil
+	return found["tcp"], found["udp"], nil
 }
 
 // parseLocalPorts reads `netstat -an -p <proto>` output from macOS, where an

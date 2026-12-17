@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
@@ -206,16 +205,17 @@ func TestPartitionSeatbeltNetworkLocalRenderAndRejection(t *testing.T) {
 		t.Skip("python3 unavailable for live Seatbelt socket probes")
 	}
 
-	// Start a pre-existing host loopback listener and expire the port snapshot cache so DenyLoopbackTCP captures it.
+	// Warm the on-demand cache first. A partition must use a fresh snapshot,
+	// including services that have only just opened a listener.
+	if _, _, err := ListeningLocalPorts(); err != nil {
+		t.Fatal(err)
+	}
 	preLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer preLn.Close()
 	prePort := preLn.Addr().(*net.TCPAddr).Port
-	listeningPortsMu.Lock()
-	listeningPortsCache.at = time.Time{}
-	listeningPortsMu.Unlock()
 
 	runPy := func(mode NetworkMode, listenPort int, code string) error {
 		bin, args, err := WrapPartitionedExec(mode, listenPort, scratch, root, leaf, py, []string{"-c", code})
@@ -270,5 +270,11 @@ s.bind(('127.0.0.1', 0))
 s.close()`
 	if err := runPy(NetworkDeny, 18080, bindOther); err == nil {
 		t.Fatal("expected NetworkDeny partition to deny arbitrary loopback port bind")
+	}
+	saved := netstatPath
+	defer func() { netstatPath = saved }()
+	netstatPath = filepath.Join(t.TempDir(), "missing-netstat")
+	if _, err := partitionProfile(NetworkLocal, scratch, root, leaf); err == nil {
+		t.Fatal("partition allowed local networking without a fresh port snapshot")
 	}
 }

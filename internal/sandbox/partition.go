@@ -60,7 +60,7 @@ func partitionProfile(mode NetworkMode, scratch, root, leaf string) (Profile, er
 	case NetworkLocal:
 		p.Network.Mode = mode
 		if runtime.GOOS != "linux" {
-			tcpInUse, udpInUse, err := ListeningLocalPorts()
+			tcpInUse, udpInUse, err := snapshotLocalPorts()
 			if err != nil {
 				return Profile{}, fmt.Errorf("%w: %v", errNoPortSnapshot, err)
 			}
