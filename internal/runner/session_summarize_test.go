@@ -347,3 +347,71 @@ func TestFreshRetryFallbackSkipsAlreadyDeliveredCallerBlocks(t *testing.T) {
 		t.Fatalf("must not duplicate callerSystem block already in retryPrompt:\n%s", got)
 	}
 }
+
+func TestNativeSummaryPrecompactsMultieditEditAndApplyPatchDiffMoveTo(t *testing.T) {
+	t.Parallel()
+	oldReadMulti := strings.Repeat("old multi line\n", 100)
+	oldReadDest := strings.Repeat("old move destination line\n", 100)
+	bigOld := "EDIT_OLD_HEAD\n" + strings.Repeat("old body line\n", 220) + "EDIT_OLD_TAIL"
+	bigNew := "EDIT_NEW_HEAD\n" + strings.Repeat("new body line\n", 220) + "EDIT_NEW_TAIL"
+	bigFailed := "FAILED_EDIT_FULL_MARKER\n" + strings.Repeat("failed body line\n", 220)
+	bigDiff := "*** Begin Patch\n*** Update File: src.go\n*** Move to: dest.go\n@@\n" + strings.Repeat("+added diff line\n", 280) + "+DIFF_TAIL_MARKER\n*** End Patch"
+
+	turns := []MessageTurn{
+		{Info: MessageInfo{Role: "assistant"}, Parts: []MessagePart{
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "m.go"}, Output: oldReadMulti}},
+			{Type: "tool", Tool: "multiedit", State: &ToolState{
+				Status: "completed",
+				Input: map[string]interface{}{
+					"filePath": "m.go",
+					"edits": []interface{}{
+						map[string]interface{}{"oldString": bigOld, "newString": bigNew},
+					},
+				},
+				Output: "applied 1 edits",
+			}},
+			{Type: "tool", Tool: "edit", State: &ToolState{
+				Status: "completed",
+				Input:  map[string]interface{}{"filePath": "e.go", "oldString": bigOld, "newString": bigNew},
+				Output: "edited",
+			}},
+			{Type: "tool", Tool: "edit", State: &ToolState{
+				Status: "error",
+				Input:  map[string]interface{}{"filePath": "fail.go", "oldString": bigFailed, "newString": bigFailed},
+				Error:  "oldString not found",
+			}},
+			{Type: "tool", Tool: "read", State: &ToolState{Status: "completed", Input: map[string]interface{}{"filePath": "dest.go"}, Output: oldReadDest}},
+			{Type: "tool", Tool: "apply_patch", State: &ToolState{
+				Status: "completed",
+				Input:  map[string]interface{}{"diff": bigDiff},
+				Output: "patched",
+			}},
+		}},
+	}
+
+	got := formatTurnsForNativeSummary(turns)
+	for _, want := range []string{
+		"[superseded read of m.go,",
+		"[superseded read of dest.go,",
+		"EDIT_OLD_HEAD",
+		"EDIT_OLD_TAIL",
+		"EDIT_NEW_HEAD",
+		"EDIT_NEW_TAIL",
+		"DIFF_TAIL_MARKER",
+		"FAILED_EDIT_FULL_MARKER",
+		"bytes condensed; head and tail preserved",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in pre-compacted summary transcript", want)
+		}
+	}
+	for _, unwanted := range []string{"old multi line", "old move destination line"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("superseded read body %q should have been folded", unwanted)
+		}
+	}
+	// Failed edit input must stay verbatim (not condensed).
+	if strings.Count(got, "failed body line") < 440 {
+		t.Fatalf("failed edit input must remain verbatim without condensation")
+	}
+}

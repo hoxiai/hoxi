@@ -386,7 +386,7 @@ func indexSummaryPrecompactParts(turns []MessageTurn) (map[summaryPartPos]string
 					}
 				}
 				reads = append(reads, readRec{pos: pos, path: path, offset: off, limit: lim})
-			case "write", "edit", "apply_patch":
+			case "write", "edit", "multiedit", "apply_patch":
 				for _, path := range summaryMutatedPaths(name, p.State.Input) {
 					for _, prev := range reads {
 						if prev.path == path {
@@ -420,9 +420,12 @@ func summaryMutatedPaths(tool string, input map[string]interface{}) []string {
 		if raw == "" {
 			raw, _ = input["patch"].(string)
 		}
+		if raw == "" {
+			raw, _ = input["diff"].(string)
+		}
 		var out []string
 		for _, line := range strings.Split(raw, "\n") {
-			for _, prefix := range []string{"*** Update File: ", "*** Add File: ", "*** Delete File: "} {
+			for _, prefix := range []string{"*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: "} {
 				if strings.HasPrefix(line, prefix) {
 					if cleaned := strings.TrimSpace(strings.TrimPrefix(line, prefix)); cleaned != "" {
 						out = append(out, filepath.ToSlash(filepath.Clean(cleaned)))
@@ -441,16 +444,33 @@ func formatSummaryToolInput(tool string, input map[string]interface{}, completed
 		return raw
 	}
 	name := strings.ToLower(strings.TrimSpace(tool))
-	if name != "write" && name != "apply_patch" {
+	if name != "write" && name != "apply_patch" && name != "edit" && name != "multiedit" {
 		return raw
 	}
 	cloned := make(map[string]interface{}, len(input))
 	changed := false
 	for k, v := range input {
-		if s, ok := v.(string); ok && len(s) > 2048 && (k == "content" || k == "patch" || k == "patchText") {
-			cloned[k] = condenseSummaryHeadTail(s, 768, 768)
-			changed = true
-			continue
+		switch name {
+		case "write", "apply_patch":
+			if s, ok := v.(string); ok && len(s) > 2048 && (k == "content" || k == "patch" || k == "patchText" || k == "diff") {
+				cloned[k] = condenseSummaryHeadTail(s, 768, 768)
+				changed = true
+				continue
+			}
+		case "edit":
+			if s, ok := v.(string); ok && len(s) > 2048 && isSummaryEditTextKey(k) {
+				cloned[k] = condenseSummaryHeadTail(s, 768, 768)
+				changed = true
+				continue
+			}
+		case "multiedit":
+			if k == "edits" {
+				if nextEdits, ok := condenseSummaryEditList(v); ok {
+					cloned[k] = nextEdits
+					changed = true
+					continue
+				}
+			}
 		}
 		cloned[k] = v
 	}
@@ -462,6 +482,47 @@ func formatSummaryToolInput(tool string, input map[string]interface{}, completed
 		return raw
 	}
 	return condensed
+}
+
+func isSummaryEditTextKey(k string) bool {
+	return k == "oldString" || k == "newString" || k == "old_string" || k == "new_string"
+}
+
+func condenseSummaryEditList(v interface{}) ([]interface{}, bool) {
+	var items []map[string]interface{}
+	switch typed := v.(type) {
+	case []interface{}:
+		items = make([]map[string]interface{}, len(typed))
+		for i, raw := range typed {
+			m, ok := raw.(map[string]interface{})
+			if !ok {
+				return nil, false
+			}
+			items[i] = m
+		}
+	case []map[string]interface{}:
+		items = typed
+	default:
+		return nil, false
+	}
+	out := make([]interface{}, len(items))
+	changed := false
+	for i, item := range items {
+		clonedItem := make(map[string]interface{}, len(item))
+		for k, val := range item {
+			if s, ok := val.(string); ok && len(s) > 2048 && isSummaryEditTextKey(k) {
+				clonedItem[k] = condenseSummaryHeadTail(s, 768, 768)
+				changed = true
+				continue
+			}
+			clonedItem[k] = val
+		}
+		out[i] = clonedItem
+	}
+	if !changed {
+		return nil, false
+	}
+	return out, true
 }
 
 func formatSummaryToolOutput(

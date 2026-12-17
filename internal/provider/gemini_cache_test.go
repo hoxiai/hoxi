@@ -221,3 +221,42 @@ func TestGeminiCacheRebuildsAfterPruneOrCompaction(t *testing.T) {
 		t.Fatalf("post-rebuild hit = %q, creates=%d", name, creates)
 	}
 }
+
+func TestGeminiCacheClearsPendingDivergenceAfterLiveMatch(t *testing.T) {
+	var cache geminiContextCache
+	req := geminiCacheTestRequest()
+	now := time.Now()
+	creates := 0
+	send := func(_ context.Context, method, path string, _ []byte) (*http.Response, error) {
+		if method != http.MethodPost || path != "cachedContents" {
+			t.Fatalf("unexpected cache call: %s %s", method, path)
+		}
+		creates++
+		body := fmt.Sprintf(`{"name":"cachedContents/ref_%d","expireTime":%q}`, creates, now.Add(12*time.Minute).Format(time.RFC3339Nano))
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	key := geminiCacheIdentity(req, req.Target.BaseURL, "key", nil)
+	if _, name := cache.prepare(context.Background(), key, req, now, send); name != "cachedContents/ref_1" {
+		t.Fatalf("initial cache = %q, want cachedContents/ref_1", name)
+	}
+
+	diverged := req
+	diverged.Body = []byte(strings.Replace(string(req.Body), `"old"`, `"one-off"`, 1))
+
+	// First one-off divergence records pendingDigest without evicting ref_1.
+	if _, name := cache.prepare(context.Background(), key, diverged, now.Add(time.Minute), send); name != "" || creates != 1 {
+		t.Fatalf("first one-off divergence should not rebuild: name=%q creates=%d", name, creates)
+	}
+	// Matching the live cache again breaks the consecutive divergence streak and must clear pendingDigest.
+	if _, name := cache.prepare(context.Background(), key, req, now.Add(2*time.Minute), send); name != "cachedContents/ref_1" || creates != 1 {
+		t.Fatalf("expected live cache hit ref_1, got name=%q creates=%d", name, creates)
+	}
+	// A later non-consecutive occurrence of diverged must NOT evict ref_1.
+	if _, name := cache.prepare(context.Background(), key, diverged, now.Add(3*time.Minute), send); name != "" || creates != 1 {
+		t.Fatalf("non-consecutive divergence must not rebuild live cache: name=%q creates=%d", name, creates)
+	}
+	// Two consecutive diverged requests DO confirm stability and rebuild.
+	if _, name := cache.prepare(context.Background(), key, diverged, now.Add(4*time.Minute), send); name != "cachedContents/ref_2" || creates != 2 {
+		t.Fatalf("consecutive divergence should rebuild ref_2: name=%q creates=%d", name, creates)
+	}
+}

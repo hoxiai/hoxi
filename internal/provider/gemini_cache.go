@@ -194,6 +194,11 @@ func (c *geminiContextCache) prepare(ctx context.Context, key string, req llm.St
 			entry = geminiCacheEntry{expires: now.Add(2 * time.Minute)}
 		}
 		c.entries[key] = entry
+	} else if entry.pendingDigest != ([32]byte{}) || entry.pendingCount != 0 {
+		// Resuming matches on the live cache breaks any consecutive divergence streak.
+		entry.pendingCount = 0
+		entry.pendingDigest = [32]byte{}
+		c.entries[key] = entry
 	}
 	c.mu.Unlock()
 	if entry.name == "" {
