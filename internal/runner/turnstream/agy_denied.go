@@ -110,12 +110,38 @@ func classifyAgyDeniedDetail(errTxt, target string) agyDeniedActionDetail {
 	return agyDeniedActionDetail{kind: agyDenyOther, detail: detail}
 }
 
+// agyTrailingToolBatchStart returns the starting index in t.partOrder of the
+// trailing tool batch (after the latest agent_response text/reasoning part).
+func (t *TurnTranslator) agyTrailingToolBatchStart() int {
+	for i := len(t.partOrder) - 1; i >= 0; i-- {
+		p := t.partsByID[t.partOrder[i]]
+		if p == nil {
+			continue
+		}
+		if p.Type == "text" || p.Type == "reasoning" {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 // inspectAgyDeniedAction classifies the tool step that triggered Antigravity's
 // headless soft-denial. Must run before settleAgyDeniedBatchTools mutates
 // cancelled sibling steps.
 func (t *TurnTranslator) inspectAgyDeniedAction() agyDeniedActionDetail {
+	batchStart := t.agyTrailingToolBatchStart()
+	if info := t.inspectAgyDeniedActionRange(batchStart); info.detail != "" || info.kind != agyDenyOther {
+		return info
+	}
+	if batchStart > 0 {
+		return t.inspectAgyDeniedActionRange(0)
+	}
+	return agyDeniedActionDetail{}
+}
+
+func (t *TurnTranslator) inspectAgyDeniedActionRange(start int) agyDeniedActionDetail {
 	// Pass 1: explicit permission-denied error on a tool step.
-	for i := len(t.partOrder) - 1; i >= 0; i-- {
+	for i := len(t.partOrder) - 1; i >= start; i-- {
 		p := t.partsByID[t.partOrder[i]]
 		if p == nil || p.Type != "tool" || p.State == nil || p.State.Status != "error" {
 			continue
@@ -130,7 +156,7 @@ func (t *TurnTranslator) inspectAgyDeniedAction() agyDeniedActionDetail {
 	// Pass 2: agy aborted before emitting ERROR (tool stayed ACTIVE/PENDING or
 	// closed DONE with empty output). Prefer known built-in path policies first.
 	var fallback agyDeniedActionDetail
-	for i := len(t.partOrder) - 1; i >= 0; i-- {
+	for i := len(t.partOrder) - 1; i >= start; i-- {
 		p := t.partsByID[t.partOrder[i]]
 		if p == nil || p.Type != "tool" || p.State == nil {
 			continue
@@ -155,7 +181,7 @@ func (t *TurnTranslator) inspectAgyDeniedAction() agyDeniedActionDetail {
 	}
 
 	// Pass 3: any remaining tool error as a last-resort detail string.
-	for i := len(t.partOrder) - 1; i >= 0; i-- {
+	for i := len(t.partOrder) - 1; i >= start; i-- {
 		p := t.partsByID[t.partOrder[i]]
 		if p == nil || p.Type != "tool" || p.State == nil || p.State.Status != "error" {
 			continue
@@ -210,22 +236,43 @@ func (t *TurnTranslator) buildAgyDeniedNotice(actions []agyDeniedAction) string 
 // queued sibling steps with state=DONE and empty output, which would otherwise
 // render as successfully completed reads/tools.
 func (t *TurnTranslator) settleAgyDeniedBatchTools(now int64) []SSEEvent {
+	batchStart := t.agyTrailingToolBatchStart()
 	deniedStepIdx := 0
-	for _, id := range t.partOrder {
-		p := t.partsByID[id]
+	lastDeniedPos := -1
+	for i := len(t.partOrder) - 1; i >= batchStart; i-- {
+		p := t.partsByID[t.partOrder[i]]
 		if p == nil || p.Type != "tool" || p.State == nil || p.State.Status != "error" {
 			continue
 		}
 		if !isAgyPermissionDeniedError(p.State.Error) {
 			continue
 		}
-		if step, ok := parseAgyPartStepIndex(p.ID); ok && (deniedStepIdx == 0 || step < deniedStepIdx) {
+		if step, ok := parseAgyPartStepIndex(p.ID); ok {
 			deniedStepIdx = step
+			lastDeniedPos = i
+			break
+		}
+	}
+	// Walk backwards only across contiguous error / in-flight / empty-output
+	// tools within the trailing batch so earlier recovered permission errors do
+	// not contaminate intermediate completed tools.
+	for i := lastDeniedPos - 1; i >= batchStart; i-- {
+		p := t.partsByID[t.partOrder[i]]
+		if p == nil || p.Type != "tool" || p.State == nil {
+			break
+		}
+		if p.State.Status == "completed" && strings.TrimSpace(p.State.Output) != "" {
+			break
+		}
+		if p.State.Status == "error" && isAgyPermissionDeniedError(p.State.Error) {
+			if step, ok := parseAgyPartStepIndex(p.ID); ok && step < deniedStepIdx {
+				deniedStepIdx = step
+			}
 		}
 	}
 
 	var evts []SSEEvent
-	for _, id := range t.partOrder {
+	for i, id := range t.partOrder {
 		p := t.partsByID[id]
 		if p == nil || p.Type != "tool" || p.Tool == "task" || p.State == nil {
 			continue
@@ -238,7 +285,7 @@ func (t *TurnTranslator) settleAgyDeniedBatchTools(now int64) []SSEEvent {
 			}
 			p.State.Status = "error"
 			if strings.TrimSpace(p.State.Error) == "" {
-				if deniedStepIdx > 0 && hasStep && step > deniedStepIdx {
+				if i >= batchStart && deniedStepIdx > 0 && hasStep && step > deniedStepIdx {
 					p.State.Error = agyCancelledAfterDenialError
 				} else {
 					p.State.Error = agyBlockedByPolicyToolError
@@ -248,7 +295,7 @@ func (t *TurnTranslator) settleAgyDeniedBatchTools(now int64) []SSEEvent {
 			evts = append(evts, partUpdated(*p))
 			continue
 		}
-		if deniedStepIdx > 0 && hasStep && step > deniedStepIdx &&
+		if i >= batchStart && deniedStepIdx > 0 && hasStep && step > deniedStepIdx &&
 			p.State.Status == "completed" &&
 			strings.TrimSpace(p.State.Output) == "" &&
 			strings.TrimSpace(p.State.Error) == "" {

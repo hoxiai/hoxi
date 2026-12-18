@@ -8,6 +8,7 @@ import { hoxiAPI } from "./services/api";
 import { connectEventStream } from "./services/sse";
 import { watchNetworkStatus } from "./services/network";
 import {
+  applyBootstrapLaunchSurface,
   applySessionDiffEvent,
   applyPartDeltaBatch,
   applyManagedStatusSnapshot,
@@ -66,7 +67,6 @@ import {
   setDefaultWorkspaceDir,
   setRememberedCodeSurface,
   setSessionPendingSteer,
-  setSurfaceMode,
   settleIdleSessionTurn,
   setWorkspace,
   surfaceOnboardingOpen,
@@ -208,16 +208,14 @@ function DesktopApp() {
         if (surfaceExtension.enabled && launchProfile) {
           surfaceExtension.applyBootstrapLaunchProfile?.(launchProfile);
         }
-        const skipOnboarding = Boolean(launchProfile?.skipOnboarding || launchProfile?.defaultAppId);
-        if (launchProfile?.defaultSurface === "work" || launchProfile?.defaultSurface === "code") {
-          setSurfaceMode(launchProfile.defaultSurface);
-        } else if (skipOnboarding && surfaceExtension.enabled) {
-          setSurfaceMode("work");
-        } else if (surfaceExtension.enabled && surfaceExtension.renderOnboarding && !hasStoredSurfaceMode()) {
+        const bootSurfaceOutcome = applyBootstrapLaunchSurface(launchProfile, {
+          extensionEnabled: surfaceExtension.enabled,
+          hasOnboarding: Boolean(surfaceExtension.renderOnboarding),
+          defaultMode: surfaceExtension.defaultMode,
+        });
+        if (bootSurfaceOutcome === "needs-onboarding") {
           setBootSurfacePending(false);
           await waitForSurfaceOnboarding();
-        } else if (surfaceExtension.enabled && !hasStoredSurfaceMode() && surfaceExtension.defaultMode) {
-          setSurfaceMode(surfaceExtension.defaultMode);
         }
         setBootSurfacePending(false);
         const fallbackWorkDir = boot.defaultWorkspaceDir

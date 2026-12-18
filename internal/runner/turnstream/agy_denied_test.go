@@ -149,3 +149,72 @@ func TestAgyDeniedNoticeClassifiesGitPolicyAndMissingHookAndTransitionalText(t *
 		t.Fatalf("expected in-flight denied tool to settle to error (%q), got %+v", agyBlockedByPolicyToolError, toolPart)
 	}
 }
+
+func TestAgyDeniedBatchIgnoresEarlierPermissionDeniedError(t *testing.T) {
+	t.Parallel()
+
+	// Case 1: Earlier OS permission denied error before a recovered turn step
+	// and an intermediate empty-output tool (mkdir) must NOT corrupt mkdir when
+	// a later batch hits denied_actions.
+	tr := NewTurnTranslator("ses_agy_scope", string(RuntimeAntigravity), "msg_a_scope", "msg_u_scope", "antigravity", "gemini-4-neon-xhigh", "build", "conv-scope")
+	tr.CheckAgyHookCurrent = func() bool { return true }
+	lines := []string{
+		`{"conversation_id":"conv-scope","event":"step_update","step_update":{"conversation_id":"conv-scope","state":"ERROR","step_index":1,"step_type":"tool","tool_info":{"error":{"message":"open /root/secret: permission denied"},"name":"read_file","output":"","parameters":{"Path":"/root/secret"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-scope","event":"step_update","step_update":{"conversation_id":"conv-scope","state":"DONE","step_index":2,"step_type":"agent_response","text_delta":"Skipping unreadable file and preparing workspace."}}`,
+		`{"conversation_id":"conv-scope","event":"step_update","step_update":{"conversation_id":"conv-scope","state":"DONE","step_index":3,"step_type":"tool","tool_info":{"name":"run_command","output":"","parameters":{"CommandLine":"mkdir -p tmp"}},"tool_name":"run_command"}}`,
+		`{"conversation_id":"conv-scope","event":"step_update","step_update":{"conversation_id":"conv-scope","state":"DONE","step_index":4,"step_type":"tool","tool_info":{"name":"read_file","output":"ok","parameters":{"Path":"/repo/ok.go"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-scope","event":"step_update","step_update":{"conversation_id":"conv-scope","state":"ERROR","step_index":5,"step_type":"tool","tool_info":{"error":{"message":"permission check failed for /Users/dev/.hq/ship.sh"},"name":"read_file","output":"","parameters":{"Path":"/Users/dev/.hq/ship.sh"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-scope","event":"step_update","step_update":{"conversation_id":"conv-scope","state":"DONE","step_index":6,"step_type":"tool","tool_info":{"name":"read_file","output":"","parameters":{"Path":"/repo/sibling.go"}},"tool_name":"read_file"}}`,
+	}
+	for _, line := range lines {
+		_ = tr.FeedLine(line)
+	}
+	_ = tr.FeedLine(`{"conversation_id":"conv-scope","event":"result","result":{"conversation_id":"conv-scope","denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"response":"","status":"DONE"}}`)
+
+	mkdirPart, _ := tr.Part("prt_msg_a_scope_tool_3")
+	if mkdirPart == nil || mkdirPart.State == nil || mkdirPart.State.Status != "completed" {
+		t.Fatalf("expected earlier successful empty-output mkdir to remain completed, got %+v", mkdirPart)
+	}
+	cancelledPart, _ := tr.Part("prt_msg_a_scope_tool_6")
+	if cancelledPart == nil || cancelledPart.State == nil || cancelledPart.State.Status != "error" || cancelledPart.State.Error != agyCancelledAfterDenialError {
+		t.Fatalf("expected trailing cancelled sibling step 6 to be marked error, got %+v", cancelledPart)
+	}
+
+	// Case 2: Even without an intermediate agent_response, a completed non-empty tool
+	// separates an earlier OS permission denied error from the trailing denied batch.
+	trNoText := NewTurnTranslator("ses_agy_notext", string(RuntimeAntigravity), "msg_a_nt", "msg_u_nt", "antigravity", "gemini-4-neon-xhigh", "build", "conv-nt")
+	for _, line := range []string{
+		`{"conversation_id":"conv-nt","event":"step_update","step_update":{"conversation_id":"conv-nt","state":"ERROR","step_index":1,"step_type":"tool","tool_info":{"error":{"message":"open /root/secret: permission denied"},"name":"read_file","output":"","parameters":{"Path":"/root/secret"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-nt","event":"step_update","step_update":{"conversation_id":"conv-nt","state":"DONE","step_index":2,"step_type":"tool","tool_info":{"name":"run_command","output":"","parameters":{"CommandLine":"mkdir -p tmp"}},"tool_name":"run_command"}}`,
+		`{"conversation_id":"conv-nt","event":"step_update","step_update":{"conversation_id":"conv-nt","state":"DONE","step_index":3,"step_type":"tool","tool_info":{"name":"read_file","output":"ok","parameters":{"Path":"/repo/ok.go"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-nt","event":"step_update","step_update":{"conversation_id":"conv-nt","state":"ERROR","step_index":4,"step_type":"tool","tool_info":{"error":{"message":"permission check failed for /Users/dev/.hq/ship.sh"},"name":"read_file","output":"","parameters":{"Path":"/Users/dev/.hq/ship.sh"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-nt","event":"step_update","step_update":{"conversation_id":"conv-nt","state":"DONE","step_index":5,"step_type":"tool","tool_info":{"name":"read_file","output":"","parameters":{"Path":"/repo/sibling.go"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-nt","event":"result","result":{"conversation_id":"conv-nt","denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"response":"","status":"DONE"}}`,
+	} {
+		_ = trNoText.FeedLine(line)
+	}
+	mkdirNT, _ := trNoText.Part("prt_msg_a_nt_tool_2")
+	if mkdirNT == nil || mkdirNT.State == nil || mkdirNT.State.Status != "completed" {
+		t.Fatalf("expected earlier empty-output mkdir before non-empty tool to stay completed, got %+v", mkdirNT)
+	}
+	cancelNT, _ := trNoText.Part("prt_msg_a_nt_tool_5")
+	if cancelNT == nil || cancelNT.State == nil || cancelNT.State.Status != "error" || cancelNT.State.Error != agyCancelledAfterDenialError {
+		t.Fatalf("expected trailing cancelled sibling step 5 to be marked error, got %+v", cancelNT)
+	}
+
+	// Case 3: Earlier OS permission denied + later agent_response + ACTIVE .git read
+	// must classify the .git policy rather than misreporting the earlier OS error.
+	trGit := NewTurnTranslator("ses_agy_git2", string(RuntimeAntigravity), "msg_a_git2", "msg_u_git2", "antigravity", "gemini-4-neon-xhigh", "build", "conv-git2")
+	for _, line := range []string{
+		`{"conversation_id":"conv-git2","event":"step_update","step_update":{"conversation_id":"conv-git2","state":"ERROR","step_index":1,"step_type":"tool","tool_info":{"error":{"message":"open /root/secret: permission denied"},"name":"read_file","output":"","parameters":{"Path":"/root/secret"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-git2","event":"step_update","step_update":{"conversation_id":"conv-git2","state":"DONE","step_index":2,"step_type":"agent_response","text_delta":"Checking git config instead."}}`,
+		`{"conversation_id":"conv-git2","event":"step_update","step_update":{"conversation_id":"conv-git2","state":"ACTIVE","step_index":3,"step_type":"tool","tool_info":{"name":"read_file","parameters":{"Path":"/repo/.git/config"}},"tool_name":"read_file"}}`,
+		`{"conversation_id":"conv-git2","event":"result","result":{"conversation_id":"conv-git2","denied_actions":[{"action":"read_file","display_name":"ReadFile"}],"response":"","status":"DONE"}}`,
+	} {
+		_ = trGit.FeedLine(line)
+	}
+	gitNotice, _ := trGit.Part("prt_msg_a_git2_text_denied")
+	if gitNotice == nil || !strings.Contains(gitNotice.Text, "built-in .git path policy") {
+		t.Fatalf("expected notice to classify trailing .git denial instead of earlier OS error, got %+v", gitNotice)
+	}
+}

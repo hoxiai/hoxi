@@ -260,10 +260,13 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	var sink agent.EventSink
 	if req.Emit != nil {
 		sink = agent.EventSinkFunc(func(evt agent.EngineEvent) {
-			if g.onMCPToolsListed != nil &&
-				string(evt.Kind) == runner.NativeEventToolCompleted &&
+			meta := evt.Metadata
+			if string(evt.Kind) == runner.NativeEventToolCompleted &&
 				strings.EqualFold(strings.TrimSpace(evt.ToolName), "mcp_list_tools") {
-				g.onMCPToolsListed(evt.Text, evt.Metadata)
+				if g.onMCPToolsListed != nil {
+					g.onMCPToolsListed(evt.Text, meta)
+				}
+				meta = stripInternalMCPGuardMetadata(meta)
 			}
 			req.Emit(runner.NativeEvent{
 				Kind:         string(evt.Kind),
@@ -277,7 +280,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 				Title:        evt.Title,
 				Finish:       evt.Finish,
 				Input:        evt.Input,
-				Metadata:     evt.Metadata,
+				Metadata:     meta,
 				Media:        mapAgentBlocksToNative(evt.Media),
 				ErrorText:    evt.ErrorText,
 				Usage:        evt.Usage,

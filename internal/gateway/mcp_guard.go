@@ -37,8 +37,28 @@ func (g *Gateway) observeNativeMCPTools(text string, metadata map[string]any) {
 	if g == nil || g.mcpGuard == nil {
 		return
 	}
-	snapshots := mcpguard.ExtractToolSnapshotsFromListOutput(text, metadata)
-	for serverID, tools := range snapshots {
-		_, _ = g.mcpGuard.ObserveServerTools(serverID, tools)
+	snapshots := mcpguard.ExtractServerSnapshotsFromListOutput(text, metadata)
+	for _, snap := range snapshots {
+		_, _ = g.mcpGuard.ObserveServerSnapshot(snap)
 	}
+}
+
+func stripInternalMCPGuardMetadata(metadata map[string]any) map[string]any {
+	if len(metadata) == 0 {
+		return metadata
+	}
+	if _, exists := metadata["mcpGuard"]; !exists {
+		return metadata
+	}
+	if len(metadata) == 1 {
+		return nil
+	}
+	out := make(map[string]any, len(metadata)-1)
+	for k, v := range metadata {
+		if k == "mcpGuard" {
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }

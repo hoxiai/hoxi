@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import type { LaunchProfile } from "../services/api";
 import { readStorageItem, readStorageJSON, writeStorageItem, writeStorageJSON } from "./workspace-state";
 
 export const LAYOUT_PREFS_KEY = "hoxi.layout:v1";
@@ -101,9 +102,45 @@ export function setDefaultWorkspaceDir(dir: string): void {
   if (dir) writeStorageItem(DEFAULT_WORKSPACE_DIR_KEY, dir);
 }
 
-export function setSurfaceMode(mode: SurfaceMode): void {
+export function setSurfaceMode(mode: SurfaceMode, options?: { persist?: boolean }): void {
   setSurfaceModeSignal(mode);
-  writeStorageItem(SURFACE_MODE_KEY, mode);
+  if (options?.persist !== false) {
+    writeStorageItem(SURFACE_MODE_KEY, mode);
+  }
+}
+
+export function applyBootstrapLaunchSurface(
+  launchProfile: LaunchProfile | null | undefined,
+  options: { extensionEnabled: boolean; hasOnboarding?: boolean; defaultMode?: SurfaceMode }
+): "applied" | "needs-onboarding" | "unchanged" {
+  const skipOnboarding = Boolean(launchProfile?.skipOnboarding || launchProfile?.defaultAppId);
+  const launchSurface: SurfaceMode | null =
+    launchProfile?.defaultSurface === "work" || launchProfile?.defaultSurface === "code"
+      ? launchProfile.defaultSurface
+      : skipOnboarding && options.extensionEnabled
+        ? "work"
+        : null;
+  if (launchSurface) {
+    if (launchProfile?.source === "launch-arg") {
+      // Explicit --app launch targets this session without overwriting
+      // an existing saved default surface preference for future launches.
+      setSurfaceMode(launchSurface, { persist: !hasStoredSurfaceMode() });
+      return "applied";
+    }
+    if (launchProfile?.source === "channel-seed" || !hasStoredSurfaceMode()) {
+      setSurfaceMode(launchSurface);
+      return "applied";
+    }
+    return "unchanged";
+  }
+  if (options.extensionEnabled && options.hasOnboarding && !hasStoredSurfaceMode()) {
+    return "needs-onboarding";
+  }
+  if (options.extensionEnabled && !hasStoredSurfaceMode() && options.defaultMode) {
+    setSurfaceMode(options.defaultMode);
+    return "applied";
+  }
+  return "unchanged";
 }
 
 // First-launch surface chooser. Startup holds its mode-dependent steps until

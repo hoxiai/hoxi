@@ -193,6 +193,7 @@ func validateAssetSubpath(cDir, rawSubpath string) (cleanRel string, scanRoot st
 		return "", "", false, errors.New("subpath exceeds maximum depth")
 	}
 	cur := cDir
+	missing := false
 	for _, seg := range parts {
 		if seg == "" || seg == "." || seg == ".." || skipWorkspaceAssetDir(seg) {
 			return "", "", false, errors.New("invalid subpath segment")
@@ -201,10 +202,14 @@ func validateAssetSubpath(cDir, rawSubpath string) (cleanRel string, scanRoot st
 		if !isPathWithinDir(cDir, cur) || isSensitiveCredentialPath(cur) {
 			return "", "", false, errors.New("subpath escapes workspace")
 		}
+		if missing {
+			continue
+		}
 		info, lstatErr := os.Lstat(cur)
 		if lstatErr != nil {
 			if os.IsNotExist(lstatErr) {
-				return strings.Join(parts, "/"), cur, false, nil
+				missing = true
+				continue
 			}
 			return "", "", false, lstatErr
 		}
@@ -215,7 +220,7 @@ func validateAssetSubpath(cDir, rawSubpath string) (cleanRel string, scanRoot st
 			return "", "", false, errors.New("subpath is not a directory")
 		}
 	}
-	return strings.Join(parts, "/"), cur, true, nil
+	return strings.Join(parts, "/"), cur, !missing, nil
 }
 
 // handleFileAssets lists reusable non-sensitive files inside a registered

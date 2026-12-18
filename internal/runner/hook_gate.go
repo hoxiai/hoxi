@@ -484,8 +484,16 @@ func (s *Service) gateCommand(r *http.Request, cred hookCredential, rec SessionR
 	}
 	if source := s.developmentGrantSource(cred.sessionID, ask.devGrant); source != "" && r.Context().Err() == nil {
 		item["id"] = runnerPermissionID + randomHex(12)
+		if ok, reason := s.verifyApprovedDevelopment(r, cred.sessionID, ask); !ok {
+			s.recordRunnerApprovalAudit(cred, item, "reject", approvalReply{Reply: "reject", Source: "system", Category: ask.category, Message: reason})
+			return false, reason
+		}
 		s.recordRunnerApprovalAudit(cred, item, "once", approvalReply{Reply: "once", Source: source, Category: ask.category})
-		return s.verifyApprovedDevelopment(r, cred.sessionID, ask)
+		if ok, reason := s.verifyApprovedDevelopment(r, cred.sessionID, ask); !ok {
+			s.recordRunnerApprovalAudit(cred, item, "reject", approvalReply{Reply: "reject", Source: "system", Category: ask.category, Message: reason})
+			return false, reason
+		}
+		return true, ""
 	}
 	return s.awaitApproval(r, cred, ask)
 }
@@ -536,7 +544,10 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 		return true, ""
 	case "once":
 		if ask.devGrant.ID != "" && (answer.GrantScope != "" || answer.Source == projectGrantSource || answer.Source == grantSourceSession) {
-			return s.verifyApprovedDevelopment(r, cred.sessionID, ask)
+			if ok, reason := s.verifyApprovedDevelopment(r, cred.sessionID, ask); !ok {
+				s.recordRunnerApprovalAudit(cred, req, "reject", approvalReply{Reply: "reject", Source: "system", Category: ask.category, Message: reason})
+				return false, reason
+			}
 		}
 		return true, ""
 	}

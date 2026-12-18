@@ -189,10 +189,13 @@ func TestFileAssetsSecurityRejections(t *testing.T) {
 		t.Fatalf("expected 403 for unregistered directory, got %d: %s", unregRec.Code, unregRec.Body.String())
 	}
 
-	// 4. Invalid kinds, traversal subpath, hidden subpath, symlink subpath, invalid limit are 400.
+	// 4. Invalid kinds, traversal subpath (including after missing prefix), hidden subpath, symlink subpath, invalid limit are 400.
 	badQueries := []string{
 		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&kinds=exe",
 		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&subpath=../outside",
+		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&subpath=missing/../../etc/passwd",
+		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&subpath=missing/.git",
+		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&subpath=missing//nested",
 		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&subpath=.hoxi",
 		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&subpath=sym_out",
 		"/api/hoxi/file/assets?directory=" + url.QueryEscape(root) + "&limit=9999",

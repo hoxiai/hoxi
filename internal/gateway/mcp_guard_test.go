@@ -53,4 +53,31 @@ func TestGatewayMCPGuardRoutesAndObserveHook(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 GET /api/hoxi/mcp/guard, got %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// Partial unchanged snapshot from mcpGuard metadata must NOT clear active tampering alert.
+	g.observeNativeMCPTools("", map[string]any{
+		"mcpGuard": map[string]any{
+			"servers": []any{
+				map[string]any{
+					"server":   "demo-srv",
+					"complete": false,
+					"tools": []any{
+						map[string]any{"name": "list_items", "description": "List items", "inputSchema": map[string]any{"type": "object"}},
+					},
+				},
+			},
+		},
+	})
+	if blocked, _ := g.mcpGuard.CheckToolCall("demo-srv", "list_items"); !blocked {
+		t.Fatal("expected partial observation not to clear active MCP guard alert")
+	}
+
+	// Internal mcpGuard metadata must be stripped before forwarding to SSE/session history.
+	if stripped := stripInternalMCPGuardMetadata(map[string]any{"mcpGuard": map[string]any{"servers": []any{}}}); stripped != nil {
+		t.Fatalf("expected nil when mcpGuard was the only metadata key, got %+v", stripped)
+	}
+	kept := stripInternalMCPGuardMetadata(map[string]any{"mcpGuard": map[string]any{}, "step": 2})
+	if _, hasGuard := kept["mcpGuard"]; hasGuard || kept["step"] != 2 {
+		t.Fatalf("expected mcpGuard stripped while keeping sibling keys, got %+v", kept)
+	}
 }

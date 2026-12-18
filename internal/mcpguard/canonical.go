@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -17,6 +18,15 @@ type ToolDef struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+}
+
+// ServerToolSnapshot captures the extracted tool definitions for one MCP server
+// along with whether the snapshot represents a partial view (such as upstream
+// cursor pagination, local offset pagination, or omitted large schemas).
+type ServerToolSnapshot struct {
+	ServerID string
+	Tools    []ToolDef
+	Partial  bool
 }
 
 func isStandardJSONSchemaDialect(uri string) bool {
@@ -133,15 +143,55 @@ func ToolFingerprint(tool ToolDef) (fullDigest string, schemaDigest string) {
 // ExtractToolSnapshotsFromListOutput extracts per-server tool lists from the
 // text output or structured metadata emitted by mcp_list_tools.
 func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) map[string][]ToolDef {
-	out := make(map[string][]ToolDef)
-	addTool := func(server string, td ToolDef) {
+	snaps := ExtractServerSnapshotsFromListOutput(text, metadata)
+	out := make(map[string][]ToolDef, len(snaps))
+	for srv, snap := range snaps {
+		if len(snap.Tools) > 0 {
+			out[srv] = snap.Tools
+		}
+	}
+	return out
+}
+
+// ExtractServerSnapshotsFromListOutput extracts per-server tool definitions and
+// partial/complete scope from mcp_list_tools structured metadata or text output.
+func ExtractServerSnapshotsFromListOutput(text string, metadata map[string]any) map[string]ServerToolSnapshot {
+	out := make(map[string]ServerToolSnapshot)
+	addTool := func(server string, td ToolDef, partial bool) {
 		srv := strings.TrimSpace(server)
 		name := strings.TrimSpace(td.Name)
 		if srv == "" || name == "" {
 			return
 		}
 		td.Name = name
-		out[srv] = append(out[srv], td)
+		snap := out[srv]
+		snap.ServerID = srv
+		snap.Tools = append(snap.Tools, td)
+		snap.Partial = snap.Partial || partial
+		out[srv] = snap
+	}
+	markPartial := func(server string) {
+		srv := strings.TrimSpace(server)
+		if srv == "" {
+			return
+		}
+		if snap, ok := out[srv]; ok {
+			snap.Partial = true
+			out[srv] = snap
+		}
+	}
+
+	isPartialMap := func(m map[string]any) bool {
+		if v, ok := m["partial"].(bool); ok && v {
+			return true
+		}
+		if v, ok := m["complete"].(bool); ok && !v {
+			return true
+		}
+		if nc, ok := m["nextCursor"].(string); ok && strings.TrimSpace(nc) != "" {
+			return true
+		}
+		return false
 	}
 
 	parseToolObject := func(m map[string]any) (string, ToolDef, bool) {
@@ -169,6 +219,7 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 	consumeAny := func(v any) {
 		switch root := v.(type) {
 		case map[string]any:
+			rootPartial := isPartialMap(root)
 			topSrv, _ := root["server"].(string)
 			topSrv = strings.TrimSpace(topSrv)
 			if topSrv != "" {
@@ -177,9 +228,9 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 						if tm, ok := rawTool.(map[string]any); ok {
 							if itemSrv, td, ok := parseToolObject(tm); ok {
 								if itemSrv != "" {
-									addTool(itemSrv, td)
+									addTool(itemSrv, td, rootPartial)
 								} else {
-									addTool(topSrv, td)
+									addTool(topSrv, td, rootPartial)
 								}
 							}
 						}
@@ -189,7 +240,7 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 				for _, rawTool := range toolsList {
 					if tm, ok := rawTool.(map[string]any); ok {
 						if itemSrv, td, ok := parseToolObject(tm); ok && itemSrv != "" {
-							addTool(itemSrv, td)
+							addTool(itemSrv, td, rootPartial)
 						}
 					}
 				}
@@ -200,6 +251,7 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 					if !ok {
 						continue
 					}
+					srvPartial := rootPartial || isPartialMap(sm)
 					srvName, _ := sm["server"].(string)
 					if strings.TrimSpace(srvName) == "" {
 						srvName, _ = sm["name"].(string)
@@ -209,9 +261,9 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 							if tm, ok := rawTool.(map[string]any); ok {
 								if itemSrv, td, ok := parseToolObject(tm); ok {
 									if itemSrv != "" {
-										addTool(itemSrv, td)
+										addTool(itemSrv, td, srvPartial)
 									} else {
-										addTool(srvName, td)
+										addTool(srvName, td, srvPartial)
 									}
 								}
 							}
@@ -223,7 +275,7 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 			for _, item := range root {
 				if tm, ok := item.(map[string]any); ok {
 					if itemSrv, td, ok := parseToolObject(tm); ok && itemSrv != "" {
-						addTool(itemSrv, td)
+						addTool(itemSrv, td, false)
 					}
 				}
 			}
@@ -231,7 +283,12 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 	}
 
 	if metadata != nil {
-		consumeAny(metadata)
+		if guardRoot, ok := metadata["mcpGuard"]; ok && guardRoot != nil {
+			consumeAny(guardRoot)
+		}
+		if len(out) == 0 {
+			consumeAny(metadata)
+		}
 	}
 	trimmed := strings.TrimSpace(text)
 	if len(out) == 0 && len(trimmed) > 0 {
@@ -241,7 +298,9 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 				consumeAny(parsed)
 			}
 		} else {
-			parseMarkdownMCPListOutput(trimmed, addTool)
+			parseMarkdownMCPListOutput(trimmed, func(server string, td ToolDef) {
+				addTool(server, td, false)
+			}, markPartial)
 		}
 	}
 	return out
@@ -257,17 +316,29 @@ func ExtractToolSnapshotsFromListOutput(text string, metadata map[string]any) ma
 // Compact listings whose schemas were omitted contain no valid schema lines and
 // are skipped per-tool without trusting spoofable substring sentinels inside
 // untrusted tool descriptions.
-func parseMarkdownMCPListOutput(text string, addTool func(server string, td ToolDef)) {
+func parseMarkdownMCPListOutput(text string, addTool func(server string, td ToolDef), markPartial func(server string)) {
 	lines := strings.Split(text, "\n")
 	var currentServer string
 	var currentTool *ToolDef
+	currentExpected := 0
+	currentExtracted := 0
+	currentPartial := false
 	prevBlank := true
+
+	finalizeServer := func() {
+		if currentServer != "" && (currentPartial || (currentExpected > 0 && currentExtracted < currentExpected)) {
+			if markPartial != nil {
+				markPartial(currentServer)
+			}
+		}
+	}
 
 	flush := func() {
 		if currentServer != "" && currentTool != nil && strings.TrimSpace(currentTool.Name) != "" {
 			// Require a valid JSON object schema line on full-format tool entries.
 			if len(currentTool.InputSchema) > 0 && json.Valid(currentTool.InputSchema) {
 				addTool(currentServer, *currentTool)
+				currentExtracted++
 			}
 		}
 		currentTool = nil
@@ -281,12 +352,17 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 		}
 		// Only recognize server headers at section boundaries (never mid-description).
 		if (currentTool == nil || prevBlank) && strings.HasPrefix(line, "## Server: ") {
-			if srv, isErrHeader, ok := parseMCPServerHeaderLine(line); ok {
+			if srv, expectedCount, isErrHeader, ok := parseMCPServerHeaderLine(line); ok {
 				flush()
+				finalizeServer()
+				currentExpected = 0
+				currentExtracted = 0
+				currentPartial = false
 				if isErrHeader {
 					currentServer = ""
 				} else {
 					currentServer = srv
+					currentExpected = expectedCount
 				}
 				prevBlank = false
 				continue
@@ -303,6 +379,12 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 				flush()
 				continue
 			}
+		}
+		// Structural pagination/omission markers only appear outside a tool's
+		// description (after the previous tool flushed or right after a header).
+		if currentTool == nil && isMCPDiscoveryPartialMarkerLine(line) {
+			currentPartial = true
+			continue
 		}
 		if currentTool == nil && strings.HasPrefix(line, "- ") {
 			body := strings.TrimPrefix(line, "- ")
@@ -326,7 +408,10 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 			continue
 		}
 		// Multiline tool description continuation before "  schema: ".
-		if currentTool != nil && len(currentTool.InputSchema) == 0 && !strings.HasPrefix(line, "Note: ") && !strings.HasPrefix(line, "More tools available.") && !strings.HasPrefix(line, "Schemas omitted because the full listing is large.") {
+		// Never strip footer-like prefixes here: valid tool entries always emit
+		// "  schema: {...}" before any footer, so any line before "  schema: "
+		// belongs to the untrusted tool description and must be fingerprinted.
+		if currentTool != nil && len(currentTool.InputSchema) == 0 {
 			if strings.TrimSpace(line) != "" {
 				if currentTool.Description == "" {
 					currentTool.Description = strings.TrimSpace(line)
@@ -337,34 +422,48 @@ func parseMarkdownMCPListOutput(text string, addTool func(server string, td Tool
 		}
 	}
 	flush()
+	finalizeServer()
 }
 
-func parseMCPServerHeaderLine(line string) (serverID string, isError bool, ok bool) {
+func isMCPDiscoveryPartialMarkerLine(line string) bool {
+	return strings.HasPrefix(line, "Continue with mcp_list_tools ") ||
+		strings.HasPrefix(line, "More names (") ||
+		strings.HasPrefix(line, "Large tool ") ||
+		strings.HasPrefix(line, "Large schema ") ||
+		strings.HasPrefix(line, "More tools available.")
+}
+
+func parseMCPServerHeaderLine(line string) (serverID string, expectedCount int, isError bool, ok bool) {
 	rest := strings.TrimPrefix(line, "## Server: ")
 	sepIdx := strings.Index(rest, " — ")
 	if sepIdx <= 0 {
-		return "", false, false
+		return "", 0, false, false
 	}
 	left := strings.TrimSpace(rest[:sepIdx])
 	right := strings.TrimSpace(rest[sepIdx+len(" — "):])
 	// Left side must be "<name> (remote)" or "<name> (local)".
 	openIdx := strings.LastIndex(left, " (")
 	if openIdx <= 0 || !strings.HasSuffix(left, ")") {
-		return "", false, false
+		return "", 0, false, false
 	}
 	kind := left[openIdx+2 : len(left)-1]
 	if kind != "remote" && kind != "local" {
-		return "", false, false
+		return "", 0, false, false
 	}
 	name := strings.TrimSpace(left[:openIdx])
 	if name == "" || strings.ContainsAny(name, " \t\r\n") {
-		return "", false, false
+		return "", 0, false, false
 	}
 	if strings.HasPrefix(right, "error:") || strings.HasPrefix(right, "invalid tools/list") {
-		return name, true, true
+		return name, 0, true, true
 	}
 	if strings.HasSuffix(right, " tool(s)") {
-		return name, false, true
+		countText := strings.TrimSpace(strings.TrimSuffix(right, " tool(s)"))
+		count, err := strconv.Atoi(countText)
+		if err != nil || count < 0 {
+			count = 0
+		}
+		return name, count, false, true
 	}
-	return "", false, false
+	return "", 0, false, false
 }

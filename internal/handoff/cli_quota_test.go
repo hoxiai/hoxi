@@ -140,3 +140,92 @@ func TestCodexSingleWeeklyWindow(t *testing.T) {
 		t.Fatalf("expected only a weekly window: %+v", q)
 	}
 }
+
+func TestCLIQuotaSingleFlightSurvivesFirstCallerCancel(t *testing.T) {
+	root := t.TempDir()
+	syncDir := t.TempDir()
+	startedFile := filepath.Join(syncDir, "started")
+	releaseFile := filepath.Join(syncDir, "release")
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("HOXI_ENGINE_DATA_DIR", t.TempDir())
+	t.Setenv("AGY_BIN", execstub.Write(t, t.TempDir(), "agy", `
+touch "`+startedFile+`"
+i=0
+while [ ! -f "`+releaseFile+`" ] && [ "$i" -lt 250 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+echo '`+agySample+`'
+`))
+
+	svc := NewService(0, "", root, provider.NewService(0, "", root, nil))
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		req := httptest.NewRequest(http.MethodGet, "/api/hoxi/local-cli/quota?toolID=gemini-antigravity", nil).WithContext(ctx1)
+		mux.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(startedFile); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(startedFile); err != nil {
+		t.Fatal("timed out waiting for first caller subprocess to start")
+	}
+
+	// Second caller joins the same in-flight single-flight call.
+	rec2 := httptest.NewRecorder()
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		req := httptest.NewRequest(http.MethodGet, "/api/hoxi/local-cli/quota?toolID=gemini-antigravity", nil)
+		mux.ServeHTTP(rec2, req)
+	}()
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		svc.cacheMu.Lock()
+		call := svc.inFlightQuota[ExternalToolGemini]
+		joined := call != nil && call.waiters == 2
+		svc.cacheMu.Unlock()
+		if joined {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Cancel caller 1 mid-flight; caller 2 must still receive the full quota.
+	cancel1()
+	select {
+	case <-done1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("caller 1 did not exit after cancel")
+	}
+
+	if err := os.WriteFile(releaseFile, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("caller 2 did not finish")
+	}
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("caller 2 status = %d, want 200", rec2.Code)
+	}
+	var res cliQuotaResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode caller 2 body: %v", err)
+	}
+	if res.Quota == nil || len(res.Quota.Groups) != 2 {
+		t.Fatalf("expected caller 2 to receive valid quota after caller 1 cancel, got %+v", res)
+	}
+}

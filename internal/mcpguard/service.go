@@ -51,6 +51,7 @@ type ToolChangeDiff struct {
 type PendingAlert struct {
 	ServerID       string                  `json:"serverId"`
 	DetectedAt     int64                   `json:"detectedAt"`
+	Partial        bool                    `json:"partial,omitempty"`
 	Changes        []ToolChangeDiff        `json:"changes"`
 	CandidateTools map[string]ToolBaseline `json:"-"`
 }
@@ -71,6 +72,7 @@ type GuardStatus struct {
 type persistedPendingAlert struct {
 	ServerID       string                  `json:"serverId"`
 	DetectedAt     int64                   `json:"detectedAt"`
+	Partial        bool                    `json:"partial,omitempty"`
 	Changes        []ToolChangeDiff        `json:"changes"`
 	CandidateTools map[string]ToolBaseline `json:"candidateTools,omitempty"`
 }
@@ -185,6 +187,7 @@ func (s *Service) ensureLoadedLocked() error {
 		s.alerts[norm] = &PendingAlert{
 			ServerID:       firstNonEmpty(a.ServerID, strings.TrimSpace(k)),
 			DetectedAt:     a.DetectedAt,
+			Partial:        a.Partial,
 			Changes:        append([]ToolChangeDiff(nil), a.Changes...),
 			CandidateTools: candCopy,
 		}
@@ -231,6 +234,7 @@ func (s *Service) snapshotForSaveLocked() baselineDiskFile {
 			doc.Alerts[k] = persistedPendingAlert{
 				ServerID:       a.ServerID,
 				DetectedAt:     a.DetectedAt,
+				Partial:        a.Partial,
 				Changes:        append([]ToolChangeDiff(nil), a.Changes...),
 				CandidateTools: candCopy,
 			}
@@ -287,11 +291,79 @@ func (s *Service) persistSnapshot(doc baselineDiskFile) error {
 	return nil
 }
 
-// ObserveServerTools records a fresh tools/list snapshot for serverID.
+// ObserveServerTools records a fresh complete tools/list snapshot for serverID.
 // On first sight, tools are auto-pinned (TOFU). On subsequent observations, any
 // added or modified tool triggers a PendingAlert and blocks calls to serverID
 // until AcceptAlert(serverID) is explicitly invoked by the desktop user.
 func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*PendingAlert, error) {
+	return s.observeServerTools(serverID, tools, false)
+}
+
+// ObserveServerToolsPartial records a partial tools/list snapshot (such as one
+// upstream page or a single-tool lookup). Partial observations detect added or
+// modified tools, never infer removals from omission, never clear an existing
+// PendingAlert, and merge into the baseline on AcceptAlert rather than dropping
+// sibling tools from other pages.
+func (s *Service) ObserveServerToolsPartial(serverID string, tools []ToolDef) (*PendingAlert, error) {
+	return s.observeServerTools(serverID, tools, true)
+}
+
+// ObserveServerSnapshot records a snapshot using its reported partial/complete scope.
+func (s *Service) ObserveServerSnapshot(snap ServerToolSnapshot) (*PendingAlert, error) {
+	return s.observeServerTools(snap.ServerID, snap.Tools, snap.Partial)
+}
+
+func diffObservedTools(existing map[string]ToolBaseline, candidate map[string]ToolBaseline, partial bool) ([]ToolChangeDiff, bool) {
+	var changes []ToolChangeDiff
+	hasBlockingMutation := false
+	for name, cur := range candidate {
+		prev, existed := existing[name]
+		if !existed {
+			hasBlockingMutation = true
+			changes = append(changes, ToolChangeDiff{
+				ToolName:       name,
+				Kind:           "added",
+				NewDescription: cur.Description,
+				SchemaChanged:  true,
+				NewFingerprint: cur.Fingerprint,
+			})
+			continue
+		}
+		if prev.Fingerprint != cur.Fingerprint {
+			hasBlockingMutation = true
+			changes = append(changes, ToolChangeDiff{
+				ToolName:       name,
+				Kind:           "changed",
+				OldDescription: prev.Description,
+				NewDescription: cur.Description,
+				SchemaChanged:  prev.SchemaDigest != cur.SchemaDigest,
+				OldFingerprint: prev.Fingerprint,
+				NewFingerprint: cur.Fingerprint,
+			})
+		}
+	}
+	if !partial {
+		for name, prev := range existing {
+			if _, stillThere := candidate[name]; !stillThere {
+				changes = append(changes, ToolChangeDiff{
+					ToolName:       name,
+					Kind:           "removed",
+					OldDescription: prev.Description,
+					OldFingerprint: prev.Fingerprint,
+				})
+			}
+		}
+	}
+	sort.Slice(changes, func(i, j int) bool {
+		if changes[i].ToolName != changes[j].ToolName {
+			return changes[i].ToolName < changes[j].ToolName
+		}
+		return changes[i].Kind < changes[j].Kind
+	})
+	return changes, hasBlockingMutation
+}
+
+func (s *Service) observeServerTools(serverID string, tools []ToolDef, partial bool) (*PendingAlert, error) {
 	if s == nil {
 		return nil, nil
 	}
@@ -339,47 +411,15 @@ func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*Pending
 		return nil, s.persistSnapshot(doc)
 	}
 
-	var changes []ToolChangeDiff
-	hasBlockingMutation := false
-	for name, cur := range observed {
-		prev, existed := existing.Tools[name]
-		if !existed {
-			hasBlockingMutation = true
-			changes = append(changes, ToolChangeDiff{
-				ToolName:       name,
-				Kind:           "added",
-				NewDescription: cur.Description,
-				SchemaChanged:  true,
-				NewFingerprint: cur.Fingerprint,
-			})
-			continue
-		}
-		if prev.Fingerprint != cur.Fingerprint {
-			hasBlockingMutation = true
-			changes = append(changes, ToolChangeDiff{
-				ToolName:       name,
-				Kind:           "changed",
-				OldDescription: prev.Description,
-				NewDescription: cur.Description,
-				SchemaChanged:  prev.SchemaDigest != cur.SchemaDigest,
-				OldFingerprint: prev.Fingerprint,
-				NewFingerprint: cur.Fingerprint,
-			})
-		}
-	}
-	for name, prev := range existing.Tools {
-		if _, stillThere := observed[name]; !stillThere {
-			changes = append(changes, ToolChangeDiff{
-				ToolName:       name,
-				Kind:           "removed",
-				OldDescription: prev.Description,
-				OldFingerprint: prev.Fingerprint,
-			})
-		}
-	}
-
+	changes, hasBlockingMutation := diffObservedTools(existing.Tools, observed, partial)
 	if !hasBlockingMutation {
-		// Server matches pinned definitions (or only removed tools). Clear stale alert if any.
+		// Partial views must never clear an existing tampering alert because
+		// mutated sibling tools on other pages are absent from this subset.
+		if partial {
+			s.mu.Unlock()
+			return nil, nil
+		}
+		// Full snapshot matches pinned definitions (or only removed tools). Clear stale alert if any.
 		_, hadAlert := s.alerts[normKey]
 		delete(s.alerts, normKey)
 		var doc baselineDiskFile
@@ -393,17 +433,27 @@ func (s *Service) ObserveServerTools(serverID string, tools []ToolDef) (*Pending
 		return nil, nil
 	}
 
-	sort.Slice(changes, func(i, j int) bool {
-		if changes[i].ToolName != changes[j].ToolName {
-			return changes[i].ToolName < changes[j].ToolName
+	candidateTools := observed
+	alertPartial := partial
+	if prevAlert := s.alerts[normKey]; prevAlert != nil && partial {
+		merged := make(map[string]ToolBaseline, len(prevAlert.CandidateTools)+len(observed))
+		for k, v := range prevAlert.CandidateTools {
+			merged[k] = v
 		}
-		return changes[i].Kind < changes[j].Kind
-	})
+		for k, v := range observed {
+			merged[k] = v
+		}
+		candidateTools = merged
+		alertPartial = prevAlert.Partial || partial
+		changes, _ = diffObservedTools(existing.Tools, candidateTools, alertPartial)
+	}
+
 	alert := &PendingAlert{
 		ServerID:       displayID,
 		DetectedAt:     now,
+		Partial:        alertPartial,
 		Changes:        changes,
-		CandidateTools: observed,
+		CandidateTools: candidateTools,
 	}
 	s.alerts[normKey] = alert
 	hook := s.onAlert
@@ -481,7 +531,16 @@ func (s *Service) AcceptAlert(serverID string) error {
 		return fmt.Errorf("no pending tool changes for MCP server %q", serverID)
 	}
 	now := time.Now().UnixMilli()
-	accepted := make(map[string]ToolBaseline, len(alert.CandidateTools))
+	var accepted map[string]ToolBaseline
+	if alert.Partial {
+		existing := s.baselines[normKey]
+		accepted = make(map[string]ToolBaseline, len(existing.Tools)+len(alert.CandidateTools))
+		for k, v := range existing.Tools {
+			accepted[k] = v
+		}
+	} else {
+		accepted = make(map[string]ToolBaseline, len(alert.CandidateTools))
+	}
 	for k, v := range alert.CandidateTools {
 		v.AcceptedAt = now
 		accepted[k] = v

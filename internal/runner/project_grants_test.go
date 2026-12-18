@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -304,5 +305,63 @@ func TestProjectGrantCorruptStore(t *testing.T) {
 	backups, _ := filepath.Glob(file + ".corrupt-*")
 	if len(s.list()) != 0 || len(backups) != 1 {
 		t.Fatal("corrupt project grants must fail closed and be backed up")
+	}
+}
+
+func TestDevelopmentGrantReuseRecheckFailureAuditsRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failOnCall   int
+		wantRowCount int
+	}{
+		{name: "pre_audit_recheck", failOnCall: 1, wantRowCount: 1},
+		{name: "post_audit_recheck", failOnCall: 2, wantRowCount: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDevelopmentFixture(t)
+			s := f.svc
+			_, grant := s.developmentOffer(devTestSID, f.dir, devTestCommand)
+			if grant.ID == "" {
+				t.Fatal("expected initial development offer")
+			}
+			grant.CreatedAt = time.Now().UnixMilli()
+			staged, err := s.projectGrants.stage([]developmentGrant{grant})
+			if err != nil {
+				t.Fatalf("stage project grant: %v", err)
+			}
+			if err := s.projectGrants.commit(staged, []developmentGrant{grant}); err != nil {
+				t.Fatalf("commit project grant: %v", err)
+			}
+
+			rec, _ := s.store.Meta(devTestSID)
+			cred := hookCredential{runtime: string(RuntimeNative), sessionID: devTestSID}
+			recheckCalls := 0
+			s.SetPermissionRulesSource(func() map[string]any {
+				if strings.Contains(string(debug.Stack()), "verifyApprovedDevelopment") {
+					recheckCalls++
+					// Each verifyApprovedDevelopment invokes developmentOffer (2 rule checks).
+					if (recheckCalls+1)/2 >= tc.failOnCall {
+						return map[string]any{"bash": "deny"}
+					}
+				}
+				return nil
+			})
+			ok, reason := s.gateCommand(httptest.NewRequest(http.MethodPost, "/", nil), cred, rec, approvalAsk{
+				command: devTestCommand,
+				cwd:     f.dir,
+				source:  cred.runtime,
+				callID:  "call-recheck-fail",
+			})
+			if ok || !strings.Contains(reason, "changed before execution") {
+				t.Fatalf("expected recheck denial, got ok=%v reason=%q", ok, reason)
+			}
+			rows := s.audit.list(devTestSID, 10)
+			if len(rows) != tc.wantRowCount {
+				t.Fatalf("expected %d audit row(s), got %+v", tc.wantRowCount, rows)
+			}
+			if rows[0].Decision != "reject" || rows[0].Source != "system" || !strings.Contains(rows[0].Message, "changed before execution") {
+				t.Fatalf("expected latest audit entry to be system reject, got %+v", rows[0])
+			}
+		})
 	}
 }

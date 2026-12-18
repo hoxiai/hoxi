@@ -5,6 +5,8 @@ import {
   sessionDrafts,
 } from "../components/timeline/composer-drafts";
 import {
+  SURFACE_MODE_KEY,
+  applyBootstrapLaunchSurface,
   completeSurfaceOnboarding,
   dismissSurfaceOnboarding,
   setSurfaceMode,
@@ -151,6 +153,57 @@ describe("first-launch surface onboarding", () => {
       disposeRoot?.();
       sessionDrafts.clear();
       setSurfaceMode(previous);
+    }
+  });
+
+  it("preserves persisted surface preference on --app launch-arg and non-seed launch profiles", () => {
+    const previous = surfaceMode();
+    const prevStorage = typeof localStorage !== "undefined" ? localStorage.getItem(SURFACE_MODE_KEY) : null;
+    try {
+      setSurfaceMode("code");
+      if (typeof localStorage !== "undefined") {
+        assertEqual(localStorage.getItem(SURFACE_MODE_KEY), "code");
+      }
+
+      // One-shot --app launch enters work for the current session without overwriting localStorage.
+      const argOutcome = applyBootstrapLaunchSurface(
+        { defaultSurface: "work", defaultAppId: "cutark", skipOnboarding: true, source: "launch-arg" },
+        { extensionEnabled: true, hasOnboarding: true, defaultMode: "work" }
+      );
+      assertEqual(argOutcome, "applied");
+      assertEqual(surfaceMode(), "work");
+      if (typeof localStorage !== "undefined") {
+        assertEqual(localStorage.getItem(SURFACE_MODE_KEY), "code", "launch-arg must not overwrite stored surface mode");
+      }
+
+      // Generic extension launch profile must not override an existing persisted surface preference.
+      setSurfaceMode("code");
+      const extOutcome = applyBootstrapLaunchSurface(
+        { defaultSurface: "work", skipOnboarding: true, source: "extension" },
+        { extensionEnabled: true, hasOnboarding: true, defaultMode: "work" }
+      );
+      assertEqual(extOutcome, "unchanged");
+      assertEqual(surfaceMode(), "code");
+
+      // One-time channel-seed still lands directly on work and persists it.
+      const seedOutcome = applyBootstrapLaunchSurface(
+        { defaultSurface: "work", defaultAppId: "cutark", skipOnboarding: true, source: "channel-seed" },
+        { extensionEnabled: true, hasOnboarding: true, defaultMode: "work" }
+      );
+      assertEqual(seedOutcome, "applied");
+      assertEqual(surfaceMode(), "work");
+      if (typeof localStorage !== "undefined") {
+        assertEqual(localStorage.getItem(SURFACE_MODE_KEY), "work");
+      }
+    } finally {
+      if (typeof localStorage !== "undefined") {
+        if (prevStorage === null) {
+          localStorage.removeItem(SURFACE_MODE_KEY);
+        } else {
+          localStorage.setItem(SURFACE_MODE_KEY, prevStorage);
+        }
+      }
+      setSurfaceMode(previous, { persist: prevStorage !== null });
     }
   });
 });

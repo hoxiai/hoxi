@@ -21,8 +21,10 @@ type cliQuotaResponse struct {
 }
 
 type cliQuotaCall struct {
-	done chan struct{}
-	res  cliQuotaResponse
+	done    chan struct{}
+	res     cliQuotaResponse
+	waiters int
+	cancel  context.CancelFunc
 }
 
 // Keep network-backed CLI queries out of discovery, imports and handoff scans.
@@ -38,32 +40,56 @@ func (g *Service) handleLocalCLIQuota(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "unsupported quota source")
 		return
 	}
+	if r.Context().Err() != nil {
+		return
+	}
 	g.cacheMu.Lock()
 	call := g.inFlightQuota[id]
 	if call == nil {
-		call = &cliQuotaCall{done: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		call = &cliQuotaCall{
+			done:    make(chan struct{}),
+			waiters: 1,
+			cancel:  cancel,
+		}
 		g.inFlightQuota[id] = call
 		g.cacheMu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		if id == ExternalToolCodex {
-			call.res = g.readCodexQuota(ctx)
-		} else {
-			call.res = readAgyQuota(ctx)
-		}
-		cancel()
-		g.cacheMu.Lock()
-		delete(g.inFlightQuota, id)
-		close(call.done)
-		g.cacheMu.Unlock()
+		go func(call *cliQuotaCall, id ExternalToolID, ctx context.Context, cancel context.CancelFunc) {
+			defer cancel()
+			var res cliQuotaResponse
+			if id == ExternalToolCodex {
+				res = g.readCodexQuota(ctx)
+			} else {
+				res = readAgyQuota(ctx)
+			}
+			g.cacheMu.Lock()
+			call.res = res
+			if g.inFlightQuota[id] == call {
+				delete(g.inFlightQuota, id)
+			}
+			close(call.done)
+			g.cacheMu.Unlock()
+		}(call, id, ctx, cancel)
 	} else {
+		call.waiters++
 		g.cacheMu.Unlock()
-		select {
-		case <-call.done:
-		case <-r.Context().Done():
-			return
-		}
 	}
-	writeJSON(w, http.StatusOK, call.res)
+	select {
+	case <-call.done:
+		writeJSON(w, http.StatusOK, call.res)
+	case <-r.Context().Done():
+		g.cacheMu.Lock()
+		call.waiters--
+		shouldCancel := call.waiters == 0
+		if shouldCancel && g.inFlightQuota[id] == call {
+			delete(g.inFlightQuota, id)
+		}
+		g.cacheMu.Unlock()
+		if shouldCancel {
+			call.cancel()
+		}
+		return
+	}
 }
 
 // The official CLI owns login and transport. Do not inherit agent session
