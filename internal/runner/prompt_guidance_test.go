@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,5 +81,39 @@ func TestBuildTurnSystemPromptUsesLeanGuidanceForNativeRuntime(t *testing.T) {
 		if len(subtaskLines) != 1 || !strings.Contains(subtaskLines[0], `"targetPaths":[]`) || !strings.Contains(subtaskLines[0], "nested Git repository") {
 			t.Fatalf("%s guidance must keep hoxi-subtasks schema and scope rule on a single strippable line, got %q", name, subtaskLines)
 		}
+	}
+}
+
+func TestBuildTurnSystemPromptAddsAgyGitGuidanceOnlyForAgyRuntimes(t *testing.T) {
+	agyPrompt := buildTurnSystemPrompt(SessionRecord{Runtime: string(RuntimeAntigravity)}, "Caller instruction")
+	if !strings.HasPrefix(agyPrompt, commandExecutionGuidance) {
+		t.Fatalf("antigravity prompt must keep commandExecutionGuidance prefix:\n%s", agyPrompt)
+	}
+	if !strings.Contains(agyPrompt, agyGitPathGuidance) {
+		t.Fatalf("antigravity prompt missing agyGitPathGuidance:\n%s", agyPrompt)
+	}
+
+	t.Setenv("GEMINI_BIN", "/nonexistent/gemini")
+	for _, rt := range []RuntimeType{
+		RuntimeNative,
+		RuntimeClaudeCode,
+		RuntimeCodex,
+		RuntimeOpenCode,
+		RuntimeGeminiCLI,
+		RuntimeQoder,
+		RuntimeCodeBuddy,
+	} {
+		got := buildTurnSystemPrompt(SessionRecord{Runtime: string(rt), ModelID: "gemini-2.5-pro"}, "Caller instruction")
+		if strings.Contains(got, agyGitPathGuidance) {
+			t.Fatalf("runtime %s unexpectedly received agyGitPathGuidance:\n%s", rt, got)
+		}
+	}
+
+	svc := NewService(t.TempDir(), nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	if retryAgy := svc.fallbackCLISystemForFreshRetryWithModel("ses_agy", string(RuntimeAntigravity), "gemini-4-neon-high", "prompt"); !strings.Contains(retryAgy, agyGitPathGuidance) {
+		t.Fatalf("antigravity fresh retry fallback missing agyGitPathGuidance:\n%s", retryAgy)
+	}
+	if retryClaude := svc.fallbackCLISystemForFreshRetryWithModel("ses_cc", string(RuntimeClaudeCode), "claude-sonnet-4-6", "prompt"); strings.Contains(retryClaude, agyGitPathGuidance) {
+		t.Fatalf("claude fresh retry fallback unexpectedly included agyGitPathGuidance:\n%s", retryClaude)
 	}
 }

@@ -49,6 +49,10 @@ When creating visual assets via scripts or file writes rather than hoxi_image, e
 Reviews, audits and questions are read-only unless a fix is requested. Within the requested work, keep going without asking whether to continue; stop only for a real blocker, user choice, or approval gate.
 ONLY when the user explicitly asks to spawn an asynchronous background subtask and keep chatting in the main thread (or split into isolated background coding subtasks), do NOT call the synchronous task tool—output a fenced hoxi-subtasks JSON block and end your turn immediately: ` + subtaskPlanSchemaExample + ` (set "autoStart":true ONLY when asked to start immediately). ` + subtaskPlanScopeGuidance
 
+// Antigravity CLI enforces a built-in .git path policy in headless mode that
+// aborts the turn when file tools target .git/ internals.
+const agyGitPathGuidance = "Antigravity file tools (`read_file`, `view_file`, `list_dir`, `find_by_name`, `grep_search`, `edit_file`, `write_file`) cannot access `.git/` paths in headless mode; use read-only `git` commands (`git check-ignore -v`, `git status`, `git rev-parse`, `git remote -v`) via `run_command` instead."
+
 var (
 	promptGuidanceMu    sync.RWMutex
 	extraPromptGuidance []string
@@ -89,6 +93,17 @@ func effectiveNativeCommandExecutionGuidance() string {
 		return nativeCommandExecutionGuidance
 	}
 	return nativeCommandExecutionGuidance + "\n" + strings.Join(extra, "\n")
+}
+
+func effectiveRuntimeCommandExecutionGuidance(runtime, modelID string) string {
+	if runtime == string(RuntimeNative) {
+		return effectiveNativeCommandExecutionGuidance()
+	}
+	base := effectiveCommandExecutionGuidance()
+	if runtime == string(RuntimeAntigravity) || (runtime == string(RuntimeGeminiCLI) && ShouldGeminiCLIUseAgy(modelID)) {
+		return base + "\n" + agyGitPathGuidance
+	}
+	return base
 }
 
 const (
@@ -211,7 +226,11 @@ func (s *Service) fallbackCLISystemForFreshRetry(sessionID, runtime string) stri
 }
 
 func (s *Service) fallbackCLISystemForFreshRetryMissing(sessionID, runtime, existingPrompt string) string {
-	sys := effectiveCommandExecutionGuidance()
+	return s.fallbackCLISystemForFreshRetryWithModel(sessionID, runtime, "", existingPrompt)
+}
+
+func (s *Service) fallbackCLISystemForFreshRetryWithModel(sessionID, runtime, modelID, existingPrompt string) string {
+	sys := effectiveRuntimeCommandExecutionGuidance(runtime, modelID)
 	if caller, ok := s.cliSystemDelivered.Load(sessionID + "\x00" + runtime); ok {
 		if strings.TrimSpace(caller) != "" {
 			if strings.TrimSpace(existingPrompt) == "" {

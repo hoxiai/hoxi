@@ -133,10 +133,7 @@ func (s *Service) SetSessionPathScope(sessionID string, readOnlyPaths, writableP
 }
 
 func buildTurnSystemPrompt(rec SessionRecord, callerSystem string) string {
-	base := effectiveCommandExecutionGuidance()
-	if rec.Runtime == string(RuntimeNative) {
-		base = effectiveNativeCommandExecutionGuidance()
-	}
+	base := effectiveRuntimeCommandExecutionGuidance(rec.Runtime, rec.ModelID)
 	if scopeRule := formatSessionPathScopeRule(rec); scopeRule != "" && !strings.Contains(callerSystem, "<hoxi_path_scope>") {
 		if strings.TrimSpace(callerSystem) == "" {
 			callerSystem = scopeRule

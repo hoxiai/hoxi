@@ -378,3 +378,114 @@ func TestAgyTranslatorDistinguishesGeminiPathDenialFromMissingHook(t *testing.T)
 		t.Fatalf("unexpected denied notice: %q", deniedText)
 	}
 }
+
+func TestAgyHookDeniesGitReadPathsAndAllowsNonGitLookalikes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	outsideRepo := t.TempDir()
+	for _, p := range []string{
+		filepath.Join(dir, ".git", "info", "exclude"),
+		filepath.Join(dir, ".git", "config"),
+		filepath.Join(dir, ".git", "HEAD"),
+		filepath.Join(dir, ".gitignore"),
+		filepath.Join(dir, ".github", "workflows", "ci.yml"),
+		filepath.Join(dir, ".gitattributes"),
+		filepath.Join(dir, "my.git", "config"),
+		filepath.Join(dir, "src", "main.go"),
+		filepath.Join(outsideRepo, ".git", "info", "exclude"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("ok\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkExclude := filepath.Join(dir, "git_exclude_link")
+	if err := os.Symlink(filepath.Join(dir, ".git", "info", "exclude"), linkExclude); err != nil {
+		t.Fatal(err)
+	}
+	linkGitDir := filepath.Join(dir, "git_dir_link")
+	if err := os.Symlink(filepath.Join(dir, ".git"), linkGitDir); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewService(dir, nil, statusbar.NewTracker(), filepath.Join(t.TempDir(), "sessions.json"))
+	if err := svc.store.Put(SessionRecord{
+		ID:             "ses_agy_git",
+		Runtime:        string(RuntimeAntigravity),
+		ProjectDir:     dir,
+		WorktreePath:   dir,
+		ExternalID:     "conv-git-1",
+		CommandSandbox: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(tool string, args map[string]interface{}) (string, string) {
+		var p hookPayload
+		p.ConversationID = "conv-git-1"
+		p.StepIdx = 4
+		p.WorkspacePaths = []string{dir}
+		p.ToolCall.Name = tool
+		p.ToolCall.Args = args
+		return svc.decideHookCall(
+			httptest.NewRequest(http.MethodPost, "/", nil),
+			hookCredential{runtime: string(RuntimeAntigravity), sessionID: "ses_agy_git", messageID: "msg_a_1"},
+			p,
+		)
+	}
+
+	denyCases := []struct {
+		name string
+		tool string
+		args map[string]interface{}
+	}{
+		{"abs exclude", "read_file", map[string]interface{}{"Path": filepath.Join(dir, ".git", "info", "exclude")}},
+		{"relative exclude", "read_file", map[string]interface{}{"Path": ".git/info/exclude"}},
+		{"bare git dir", "list_dir", map[string]interface{}{"DirectoryPath": filepath.Join(dir, ".git")}},
+		{"view_file config", "view_file", map[string]interface{}{"AbsolutePath": filepath.Join(dir, ".git", "config")}},
+		{"traversal to git", "read_file", map[string]interface{}{"Path": filepath.Join(dir, "src", "..", ".git", "HEAD")}},
+		{"uppercase .GIT", "read_file", map[string]interface{}{"Path": filepath.Join(dir, ".GIT", "config")}},
+		{"file url", "read_file", map[string]interface{}{"Path": "file://" + filepath.ToSlash(filepath.Join(dir, ".git", "info", "exclude"))}},
+		{"windows path", "read_file", map[string]interface{}{"Path": `C:\repo\.git\info\exclude`}},
+		{"grep inside .git", "grep_search", map[string]interface{}{"SearchPath": filepath.Join(dir, ".git"), "Query": "exclude"}},
+		{"find inside .git", "find_by_name", map[string]interface{}{"SearchDirectory": filepath.Join(dir, ".git")}},
+		{"read_many_files", "read_many_files", map[string]interface{}{"paths": []interface{}{filepath.Join(dir, "src", "main.go"), filepath.Join(dir, ".git", "info", "exclude")}}},
+		{"secondary path key", "read_file", map[string]interface{}{"Path": filepath.Join(dir, "src", "main.go"), "filePath": filepath.Join(dir, ".git", "config")}},
+		{"outside repo .git", "read_file", map[string]interface{}{"Path": filepath.Join(outsideRepo, ".git", "info", "exclude")}},
+		{"symlink to .git file", "read_file", map[string]interface{}{"Path": linkExclude}},
+		{"symlink to .git dir", "read_file", map[string]interface{}{"Path": filepath.Join(linkGitDir, "HEAD")}},
+	}
+
+	for _, mode := range []string{ApprovalModeAuto, ApprovalModeTrusted, ApprovalModeSmart, ApprovalModeManual, ApprovalModeUnattended} {
+		setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: mode})
+		for _, tc := range denyCases {
+			d, reason := call(tc.tool, tc.args)
+			if d != hookDecisionDeny || !strings.Contains(reason, ".git") || !strings.Contains(reason, "run_command") {
+				t.Fatalf("%s / %s: got (%q, %q), want deny mentioning .git and run_command", mode, tc.name, d, reason)
+			}
+		}
+	}
+
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeSmart})
+	allowCases := []struct {
+		name string
+		tool string
+		args map[string]interface{}
+	}{
+		{"gitignore", "read_file", map[string]interface{}{"Path": filepath.Join(dir, ".gitignore")}},
+		{"github workflow", "read_file", map[string]interface{}{"Path": filepath.Join(dir, ".github", "workflows", "ci.yml")}},
+		{"gitattributes", "read_file", map[string]interface{}{"Path": filepath.Join(dir, ".gitattributes")}},
+		{"my.git suffix", "read_file", map[string]interface{}{"Path": filepath.Join(dir, "my.git", "config")}},
+		{"grep query mentions .git", "grep_search", map[string]interface{}{"SearchPath": dir, "Query": ".git/info/exclude"}},
+	}
+	for _, tc := range allowCases {
+		if d, reason := call(tc.tool, tc.args); d != hookDecisionApprove {
+			t.Fatalf("%s: expected auto_approve, got (%q, %q)", tc.name, d, reason)
+		}
+	}
+	if reason := agyHookGitReadReason(dir, "write_to_file", map[string]interface{}{"TargetFile": filepath.Join(dir, ".git", "config")}); reason != "" {
+		t.Fatalf("agyHookGitReadReason should not pre-deny edit tools (protected edit gate handles them), got %q", reason)
+	}
+}

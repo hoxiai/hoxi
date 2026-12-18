@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -291,6 +292,60 @@ func agyHookForeignBrainReason(worktree, activeConvID string, args map[string]in
 	for _, cand := range candidates {
 		if otherID := agyForeignBrainDir(worktree, activeConvID, cand); otherID != "" {
 			return "Antigravity only allows file tools to access the current conversation's own brain directory; " + otherID + " belongs to an earlier or different conversation"
+		}
+	}
+	return ""
+}
+
+func stripAgyFileURLPrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "file://") {
+		trimmed = trimmed[7:]
+		if len(trimmed) >= 9 && strings.EqualFold(trimmed[:9], "localhost") &&
+			(len(trimmed) == 9 || trimmed[9] == '/' || trimmed[9] == '\\') {
+			trimmed = trimmed[9:]
+		}
+	}
+	return trimmed
+}
+
+func hasAgyGitPathSegment(raw string) bool {
+	trimmed := stripAgyFileURLPrefix(raw)
+	if trimmed == "" {
+		return false
+	}
+	slash := strings.ReplaceAll(trimmed, "\\", "/")
+	for _, candidate := range []string{slash, path.Clean(slash)} {
+		for _, seg := range strings.Split(candidate, "/") {
+			if strings.EqualFold(seg, ".git") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func agyGitReadDenyReason(target string) string {
+	return "Antigravity's built-in file tools cannot access .git paths in headless mode (" + target + "); retrying file tools on .git/ aborts the turn. Use read-only git commands via run_command (such as git check-ignore -v, git status, git rev-parse, git branch, or git remote -v) or skip inspecting .git internals."
+}
+
+// agyHookGitReadReason returns a recoverable PreToolUse denial reason when an
+// Antigravity filesystem read/search tool targets a .git path. Antigravity's
+// built-in .git path policy hard-denies these calls in headless mode even when
+// PreToolUse returns auto_approve, aborting the turn and cancelling queued
+// sibling tools. Returning deny from PreToolUse turns it into a normal tool
+// error so the model can continue with read-only git commands instead.
+func agyHookGitReadReason(worktree, tool string, args map[string]interface{}) string {
+	if !hookPathScopedReadTools[strings.ToLower(strings.TrimSpace(tool))] {
+		return ""
+	}
+	for _, cand := range allHookToolPathsForTool(tool, args) {
+		normalized := stripAgyFileURLPrefix(cand)
+		if hasAgyGitPathSegment(normalized) {
+			return agyGitReadDenyReason(normalized)
+		}
+		if resolved := resolveCanonicalReadPath(worktree, normalized); resolved != "" && hasAgyGitPathSegment(resolved) {
+			return agyGitReadDenyReason(normalized)
 		}
 	}
 	return ""

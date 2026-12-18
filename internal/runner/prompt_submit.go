@@ -454,7 +454,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 	// Only the final runtime knows whether its engine owns the agent prompt.
 	resolvedPrompt := s.turnCallerSystem(rec, mode, spec, callerSystem, openCodeDaemonUp)
 	callerSystem = resolvedPrompt.text
-	body.System = buildTurnSystemPrompt(rec, callerSystem)
+	promptRec := rec
+	promptRec.ModelID = modelID
+	body.System = buildTurnSystemPrompt(promptRec, callerSystem)
 	turnProviderID, turnModelID, persistProviderID, persistModelID := rec.ProviderID, modelID, rec.ProviderID, modelID
 	nativeModelMaterialized := false
 	if rec.Runtime == string(RuntimeNative) {

@@ -293,6 +293,11 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 			return hookDecisionDeny, reason
 		}
 	}
+	if action == hookActionRead {
+		if reason := agyHookGitReadReason(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args); reason != "" {
+			return hookDecisionDeny, reason
+		}
+	}
 	if reason, denied := sessionToolWriteViolation(rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args); denied {
 		return hookDecisionDeny, reason
 	}

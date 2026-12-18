@@ -122,7 +122,7 @@ agy 发起 run_command
   - 工具报错 `tool call denied by pre-tool hook: …` → ToolCard 显示 `error`，标注"已被拒绝"。
   - `… timed out and was killed` → `error`，标注"审批超时"。
   - 工具分类（`hookToolAction`，仅使用精确名称白名单，禁止按 `read_*` / `list_*` 等前缀自动放行）：
-    - 只读类（`read_file` / `view_file` / `list_dir` / `find_by_name` / `grep_search` / `list_resources` / 浏览器读取等）→ 携带路径参数的读/列/搜工具当路径落在会话 worktree 内（含符号链接与悬空符号链接校验）且非 `.env` 等敏感凭据文件时直接 `auto_approve`；`.env` 等敏感文件在所有模式下推送 `permission:"tool"` 审批卡片；路径在 worktree 外或缺失时进入门控并按 `~/.hoxi/approval-policy.json` 策略决定。
+    - 只读类（`read_file` / `view_file` / `list_dir` / `find_by_name` / `grep_search` / `list_resources` / 浏览器读取等）→ 携带路径参数的读/列/搜工具当路径落在会话 worktree 内（含符号链接与悬空符号链接校验）且非 `.env` 等敏感凭据文件时直接 `auto_approve`；跨会话 `~/.gemini/.../brain/<other>` 与 `.git` 路径会在 `PreToolUse` 前置返回 `deny` 并引导改用只读 `git` 命令，避免落入 `agy` 无头内置软拒导致整轮中止；`.env` 等敏感文件在所有模式下推送 `permission:"tool"` 审批卡片；路径在 worktree 外或缺失时进入门控并按 `~/.hoxi/approval-policy.json` 策略决定。
     - 写/改类（`write_to_file` / `write_file` / `replace_file_content` / `multi_replace_file_content` / `sed_file` / `notebook_edit`）→ 相对路径按 worktree 解析；落在 worktree 内外的常规路径按 `~/.hoxi/approval-policy.json` 策略决定（`auto` / `smart` 放行，`manual` 询问）；命中控制执行的敏感路径（`.git/**`、`.agents/**`、`.opencode/**`、`.claude/**`、`.hoxi/**`、`.vscode/settings.json`、`.envrc`、`.ssh/**` 等）或未携带可识别路径参数时在所有模式下推送 `permission:"tool"` 审批卡片。
     - 网络外发与高风险工具（`read_url_content` / `search_web` / `call_mcp_tool` / `mcp` / `execute_browser_javascript` / `execute_url` / `unsandboxed` / `run_workflow`）→ 推送 `permission:"tool"` 审批卡片；`always` 只记住完全相同的工具 + 参数，不写 agy 全局配置。
     - 交互式提问工具（`ask_question`）→ 进入 `gateQuestion`（`internal/runner/question_gate.go`），推送 `question.asked` 并挂起等待用户在桌面或移动端选择/回答，回答后以 `deny` + 格式化答案回传给模型继续执行。

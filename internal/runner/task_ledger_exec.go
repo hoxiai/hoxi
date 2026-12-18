@@ -357,7 +357,7 @@ func (s *Service) resumeCLITurnFromLedger(rec SessionRecord, entry InflightTurnE
 	if promptBody == "" {
 		promptBody = restartContinuationPrompt
 	}
-	fullSystem := strings.TrimSpace(commandExecutionGuidance + "\n\n" + strings.TrimSpace(entry.CallerSystem))
+	fullSystem := strings.TrimSpace(effectiveRuntimeCommandExecutionGuidance(rec.Runtime, modelID) + "\n\n" + strings.TrimSpace(entry.CallerSystem))
 	input := runtimeMemoryContext(rec) + runtimeContext(rec)
 	if cliSys := s.nativeCLISystemForTurn(rec, entry.CallerSystem, fullSystem); cliSys != "" {
 		input += cliSys + "\n\n"
