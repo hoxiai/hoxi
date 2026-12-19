@@ -115,7 +115,7 @@ export const fileAndPtyAPI = {
     path = "",
     directory?: string,
     sessionID?: string
-  ): Promise<Array<{ path: string; name?: string; type?: string }>> {
+  ): Promise<Array<{ path: string; name?: string; absolute?: string; type?: string }>> {
     const q = `path=${encodeURIComponent(path)}${sessionID ? `&sessionID=${encodeURIComponent(sessionID)}` : ""}`;
     return requestJSON(withDir(`/api/hoxi/file/list?${q}`, directory));
   },

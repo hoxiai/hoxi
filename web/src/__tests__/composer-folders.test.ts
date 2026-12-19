@@ -5,8 +5,11 @@ import {
   createImageAttachments,
   createPasteCollapse,
   createSessionDraftSync,
+  HOXI_FOLDER_DRAG_MIME,
+  isAcceptedComposerDrag,
   MAX_ATTACHMENTS,
   MAX_DROPPED_FOLDERS,
+  parseFolderReferencesFromPrompt,
   readDroppedWebDirectory,
   resolveEffectiveFolderScope,
   serializeFolderReferences,
@@ -14,13 +17,20 @@ import {
 import type {
   WebkitFileSystemDirectoryEntry,
   WebkitFileSystemEntry,
-} from "../components/timeline/composer-folders";
+} from "../components/timeline/composer-drop";
 import { hoxiAPI } from "../services/api";
 import {
   isDesktopFileDropAvailable,
   onDesktopFileDrop,
 } from "../services/desktop-events";
-import { setWorkspace, workspace } from "../store/workspace";
+import {
+  bindComposerQueuedEditBridge,
+  editQueuedPrompt,
+  enqueueSessionPrompt,
+  forgetPromptQueueState,
+  setWorkspace,
+  workspace,
+} from "../store/workspace";
 import { assertEqual, describe, it } from "./test-harness";
 
 function makeFakeDirEntry(
@@ -475,5 +485,150 @@ describe("composer folder references and drop coordination", () => {
         dispose();
       }
     });
+  });
+
+  it("round-trips Referenced folders blocks and ignores ordinary user Markdown", () => {
+    const serialized = serializeFolderReferences(
+      [
+        {
+          id: "f1",
+          path: "/repo/primary/web/src",
+          displayPath: "web/src/",
+          name: "src",
+          scope: "inside",
+          relativePath: "web/src",
+        },
+        {
+          id: "f2",
+          path: "/repo/primary",
+          displayPath: ".",
+          name: "primary",
+          scope: "inside",
+          relativePath: ".",
+        },
+        {
+          id: "f3",
+          path: "/Users/alice/Desktop/design specs",
+          displayPath: "design specs",
+          name: "design specs",
+          scope: "outside",
+        },
+      ],
+      "Please inspect these folders",
+      "/repo/primary"
+    );
+
+    const parsed = parseFolderReferencesFromPrompt(serialized, "/repo/primary");
+    assertEqual(parsed.hasFolders, true);
+    assertEqual(parsed.folders.length, 3);
+    assertEqual(parsed.folders[0].displayPath, "web/src/");
+    assertEqual(parsed.folders[0].scope, "inside");
+    assertEqual(parsed.folders[1].relativePath, ".");
+    assertEqual(parsed.folders[1].path, "/repo/primary");
+    assertEqual(parsed.folders[2].path, "/Users/alice/Desktop/design specs");
+    assertEqual(parsed.folders[2].scope, "outside");
+    assertEqual(parsed.bodyText, "Please inspect these folders");
+
+    // Non-matching user prose starting with the same header must not be stripped.
+    const ordinary = "Referenced folders:\n- not a hoxi folder line\n\nkeep all text";
+    const untouched = parseFolderReferencesFromPrompt(ordinary, "/repo/primary");
+    assertEqual(untouched.hasFolders, false);
+    assertEqual(untouched.bodyText, ordinary);
+  });
+
+  it("restores folder chips when editing a queued prompt via bindComposerQueuedEditBridge", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const sid = "ses_qedit_folders";
+    try {
+      setWorkspace({
+        rootDir: "/repo/primary",
+        activeSessionID: sid,
+      });
+      const [text, setText] = createSignal("");
+      const [, setCursor] = createSignal(0);
+      const folderRefs = createFolderReferences(() => sid, () => workspace.rootDir);
+      const imgAttach = createImageAttachments(() => sid, () => workspace.rootDir, { folderRefs });
+      const pasteCollapse = createPasteCollapse();
+      const bridge = bindComposerQueuedEditBridge({
+        sessionID: () => sid,
+        getText: text,
+        setText,
+        setCursorOffset: setCursor,
+        getExpandedText: () => folderRefs.serializeIntoPrompt(text()),
+        getPromptAttachments: () => imgAttach.toPromptAttachments(),
+        getImages: () => imgAttach.images(),
+        replaceImages: (items) => imgAttach.replaceImages(items),
+        restoreFromAttachments: (atts) => imgAttach.restoreFromAttachments(atts),
+        getPastes: () => pasteCollapse.pastes(),
+        replacePastes: (items) => pasteCollapse.replacePastes(items),
+        getFolders: () => folderRefs.folders(),
+        replaceFolders: (items) => folderRefs.replaceFolders(items),
+        extractFoldersFromText: (raw, append) => folderRefs.extractFromPromptText(raw, append),
+        getSelectedSkill: () => null,
+        selectSkill: () => {},
+        resetHistoryCursor: () => {},
+        focusEnd: () => {},
+        onDrain: () => {},
+      });
+
+      const queuedText = serializeFolderReferences(
+        [
+          {
+            id: "f_q",
+            path: "/repo/primary/packages/api",
+            displayPath: "packages/api/",
+            name: "api",
+            scope: "inside",
+            relativePath: "packages/api",
+          },
+        ],
+        "Refactor handlers",
+        "/repo/primary"
+      );
+      const q = enqueueSessionPrompt(sid, queuedText);
+      editQueuedPrompt(sid, q.id);
+      bridge.syncDraftEdit();
+
+      assertEqual(text(), "Refactor handlers");
+      assertEqual(folderRefs.folders().length, 1);
+      assertEqual(folderRefs.folders()[0].displayPath, "packages/api/");
+      bridge.dispose();
+    } finally {
+      forgetPromptQueueState([sid]);
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("accepts internal Inspector file-tree folder drags cleanly in browser and desktop modes", () => {
+    const folderRefs = createFolderReferences(() => "ses_tree", () => "/repo/primary");
+    const attach = createImageAttachments(() => "ses_tree", () => "/repo/primary", { folderRefs });
+
+    const dt = {
+      types: [HOXI_FOLDER_DRAG_MIME, "text/plain"],
+      getData(mime: string) {
+        if (mime === HOXI_FOLDER_DRAG_MIME) {
+          return JSON.stringify({
+            path: "/repo/primary/internal/gateway",
+            relativePath: "internal/gateway",
+            name: "gateway",
+            baseDir: "/repo/primary",
+          });
+        }
+        return "internal/gateway";
+      },
+      items: [],
+      files: [],
+    } as unknown as DataTransfer;
+
+    assertEqual(isAcceptedComposerDrag(dt), true);
+    attach.handleDrop({
+      preventDefault() {},
+      dataTransfer: dt,
+    } as unknown as DragEvent);
+
+    assertEqual(folderRefs.folders().length, 1);
+    assertEqual(folderRefs.folders()[0].displayPath, "internal/gateway/");
+    assertEqual(folderRefs.folders()[0].path, "/repo/primary/internal/gateway");
+    assertEqual(attach.images().length, 0);
   });
 });

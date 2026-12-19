@@ -15,6 +15,8 @@ import {
   workspace,
 } from "../../store/workspace";
 import { UserContextBlocks } from "./UserContextBlocks";
+import { UserFolderReferenceChips } from "./ComposerFolderChips";
+import { parseFolderReferencesFromPrompt } from "./composer-folders";
 import { FileIcon } from "../icons";
 import { t } from "../../i18n";
 import {
@@ -176,9 +178,16 @@ export default function QueuedPromptsList(props: {
 
                   <Show when={item.text}>
                     {(() => {
-                      const parsed = parseHoxiContextPrompt(item.text);
+                      const folderParsed = parseFolderReferencesFromPrompt(item.text, workspace.rootDir);
+                      const parsed = parseHoxiContextPrompt(folderParsed.bodyText);
                       return (
                         <>
+                          <Show when={folderParsed.hasFolders}>
+                            <UserFolderReferenceChips
+                              folders={folderParsed.folders}
+                              activeDirectory={workspace.rootDir}
+                            />
+                          </Show>
                           <Show when={parsed.hasContext}>
                             <UserContextBlocks
                               envelopes={parsed.envelopes}

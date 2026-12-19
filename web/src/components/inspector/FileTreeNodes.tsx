@@ -1,8 +1,9 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { hoxiAPI } from "../../services/api";
 import { FileIcon, Icon, Spinner } from "../icons";
+import { HOXI_FOLDER_DRAG_MIME } from "../timeline/composer-folders";
 
-export type FileTreeNode = { path: string; name?: string; type?: string };
+export type FileTreeNode = { path: string; name?: string; absolute?: string; type?: string };
 
 export default function FileTreeNodes(props: {
   nodes: FileTreeNode[];
@@ -18,6 +19,21 @@ export default function FileTreeNodes(props: {
     let disposed = false;
     onCleanup(() => { disposed = true; });
     const isDirectory = () => node.type === "directory" || node.path.endsWith("/");
+    const handleDragStart = (ev: DragEvent) => {
+      if (!isDirectory() || !ev.dataTransfer) return;
+      const folderName = node.name || node.path.replace(/\/$/, "").split("/").pop() || node.path;
+      ev.dataTransfer.effectAllowed = "copy";
+      ev.dataTransfer.setData(
+        HOXI_FOLDER_DRAG_MIME,
+        JSON.stringify({
+          path: node.absolute || node.path,
+          relativePath: node.path,
+          name: folderName,
+          baseDir: props.directory || "",
+        })
+      );
+      ev.dataTransfer.setData("text/plain", node.path);
+    };
     const toggle = async () => {
       if (!isDirectory()) { props.onOpen(node.path); return; }
       setExpanded((value) => !value);
@@ -35,6 +51,8 @@ export default function FileTreeNodes(props: {
     return <>
       <button
         type="button"
+        draggable={isDirectory()}
+        onDragStart={handleDragStart}
         aria-expanded={isDirectory() ? expanded() : undefined}
         aria-current={!isDirectory() && props.selected === node.path ? "true" : undefined}
         onClick={() => void toggle()}

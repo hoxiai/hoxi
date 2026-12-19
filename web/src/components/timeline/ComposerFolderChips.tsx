@@ -102,3 +102,55 @@ export function ComposerFolderChips(props: {
     </For>
   );
 }
+
+/**
+ * Compact read-only folder chips rendered inside sent user timeline bubbles and
+ * queued prompt cards so serialized `Referenced folders:` headers stay visually
+ * clean and localized without leaking raw English boilerplate into chat turns.
+ */
+export function UserFolderReferenceChips(props: {
+  folders: DroppedFolderItem[];
+  activeDirectory?: string;
+}) {
+  return (
+    <Show when={props.folders.length > 0}>
+      <div class="mb-1.5 flex flex-wrap items-center gap-1.5" data-user-folder-chips="">
+        <For each={props.folders}>
+          {(folder) => {
+            const scope = createMemo(() =>
+              resolveEffectiveFolderScope(folder, props.activeDirectory)
+            );
+            const isOutside = () => scope() === "outside";
+            return (
+              <span
+                data-user-folder-chip={folder.displayPath}
+                data-folder-scope={scope()}
+                title={folder.path}
+                class={`inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] ${
+                  isOutside()
+                    ? "border-amber-500/35 bg-amber-500/8 text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)]/85 text-[var(--text-primary)]"
+                }`}
+              >
+                <Folder
+                  size={11}
+                  class={`shrink-0 ${
+                    isOutside() ? "text-amber-500" : "text-[var(--accent-primary)]"
+                  }`}
+                />
+                <span class="max-w-[240px] truncate font-mono font-medium selectable-text">
+                  {folder.displayPath}
+                </span>
+                <Show when={isOutside()}>
+                  <span class="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                    {t("timeline.folderChipExternal")}
+                  </span>
+                </Show>
+              </span>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
+  );
+}

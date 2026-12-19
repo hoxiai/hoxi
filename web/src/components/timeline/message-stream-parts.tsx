@@ -6,7 +6,11 @@ import ToolCard from "./ToolCard";
 import MarkdownView from "./MarkdownView";
 import MediaGalleryView from "./MediaGalleryView";
 import StructuredRichView from "./StructuredRichView";
-import { resolveSentSlashCommand } from "./composer-hooks";
+import {
+  parseFolderReferencesFromPrompt,
+  resolveSentSlashCommand,
+} from "./composer-hooks";
+import { UserFolderReferenceChips } from "./ComposerFolderChips";
 import {
   expandInlineThinkingParts,
   extractVisibleAssistantText,
@@ -403,8 +407,22 @@ export function UserTextPartView(props: {
   let containerRef: HTMLDivElement | undefined;
 
   const collab = createMemo(() => parseCollabPrompt(props.part.text || ""));
+  const activeDir = createMemo(
+    () =>
+      sessionDirectory(props.part.sessionID) ||
+      workspace.rootDir ||
+      defaultWorkspaceDir() ||
+      ""
+  );
+  const parsedFolders = createMemo(() =>
+    collab()
+      ? { hasFolders: false, folders: [], bodyText: "" }
+      : parseFolderReferencesFromPrompt(props.part.text || "", activeDir())
+  );
   const parsed = createMemo(() =>
-    collab() ? { envelopes: [], bodyText: "", hasContext: false } : parseHoxiContextPrompt(props.part.text || "")
+    collab()
+      ? { envelopes: [], bodyText: "", hasContext: false }
+      : parseHoxiContextPrompt(parsedFolders().bodyText)
   );
   const bodyText = () => parsed().bodyText;
 
@@ -460,6 +478,12 @@ export function UserTextPartView(props: {
           when={collab()}
           fallback={
             <>
+              <Show when={parsedFolders().hasFolders}>
+                <UserFolderReferenceChips
+                  folders={parsedFolders().folders}
+                  activeDirectory={activeDir()}
+                />
+              </Show>
               <Show when={parsed().hasContext}>
                 <UserContextBlocks
                   envelopes={parsed().envelopes}

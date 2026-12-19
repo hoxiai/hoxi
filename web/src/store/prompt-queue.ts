@@ -388,6 +388,7 @@ export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TCon
   replaceContexts?: (items: TContext[]) => void;
   getFolders?: () => TFolder[];
   replaceFolders?: (items: TFolder[]) => void;
+  extractFoldersFromText?: (raw: string, append?: boolean) => string;
   extractContextsFromText?: (raw: string, append?: boolean) => string;
   getSelectedSkill: () => SkillSelection | null;
   selectSkill: (
@@ -492,9 +493,12 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         if (draft.skillSelection) params.selectSkill(id, draft.skillSelection);
         if (draft.subagent) params.selectSubagent?.(id, draft.subagent);
       }
-      const cleanDraftText = params.extractContextsFromText
-        ? params.extractContextsFromText(draft.text || "", !replaceComposer)
+      const withoutFolders = params.extractFoldersFromText
+        ? params.extractFoldersFromText(draft.text || "", !replaceComposer)
         : (draft.text || "");
+      const cleanDraftText = params.extractContextsFromText
+        ? params.extractContextsFromText(withoutFolders, !replaceComposer)
+        : withoutFolders;
       const nextText =
         priorDraftText.trim() && cleanDraftText
           ? `${priorDraftText}\n${cleanDraftText}`

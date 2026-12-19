@@ -41,14 +41,21 @@ import {
   type SessionComposerDraft,
 } from "./composer-drafts";
 import {
-  createComposerDropCoordinator,
   createFolderReferences,
-  extractWebDroppedEntries,
+  HOXI_FOLDER_DRAG_MIME,
   MAX_DROPPED_FOLDERS,
-  readDroppedWebDirectory,
+  parseFolderReferencesFromPrompt,
   resolveEffectiveFolderScope,
   serializeFolderReferences,
+  type ParsedFolderPrompt,
 } from "./composer-folders";
+import {
+  createComposerDropCoordinator,
+  extractInternalFolderDrop,
+  extractWebDroppedEntries,
+  isAcceptedComposerDrag,
+  readDroppedWebDirectory,
+} from "./composer-drop";
 
 export {
   applyAutocompleteToken,
@@ -63,12 +70,16 @@ export {
   createPromptHistory,
   createSessionDraftSync,
   expandContextMentions,
+  extractInternalFolderDrop,
   extractWebDroppedEntries,
   findAutocompleteToken,
   getDraftEpoch,
+  HOXI_FOLDER_DRAG_MIME,
   inspectActiveSlashCommand,
   inspectPromptContextMentions,
+  isAcceptedComposerDrag,
   MAX_DROPPED_FOLDERS,
+  parseFolderReferencesFromPrompt,
   readDroppedWebDirectory,
   removeLeadingSlashCommand,
   resolveContextMentionsForSend,
@@ -83,6 +94,7 @@ export {
   type ContextMentionChipInfo,
   type DroppedFolderItem,
   type ImageItem,
+  type ParsedFolderPrompt,
   type SessionComposerDraft,
 };
 
@@ -695,7 +707,7 @@ export function createImageAttachments(
   });
 
   const handleDragOver = (ev: DragEvent) => {
-    if (!ev.dataTransfer?.types.includes("Files")) return;
+    if (!isAcceptedComposerDrag(ev.dataTransfer)) return;
     ev.preventDefault();
     setDragging(true);
   };

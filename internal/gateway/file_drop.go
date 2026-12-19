@@ -254,6 +254,9 @@ func droppedPathBlockReason(rawPath, resolvedPath, primaryDir string, isDir bool
 	}
 	if !isDir {
 		for _, cand := range candidates {
+			if isProtectedEnvFilename(filepath.Base(cand)) {
+				return "sensitive"
+			}
 			if isProtectedDroppedFile(cand, primaryDir) {
 				return "protected"
 			}
@@ -311,6 +314,27 @@ func hasProtectedInternalDirSegment(targetPath, primaryDir string) bool {
 		}
 	}
 	return false
+}
+
+func isProtectedEnvFilename(base string) bool {
+	lower := strings.ToLower(strings.TrimSpace(base))
+	if lower == ".env" {
+		return true
+	}
+	if !strings.HasPrefix(lower, ".env.") {
+		return false
+	}
+	suffix := strings.TrimPrefix(lower, ".env.")
+	switch suffix {
+	case "example", "sample", "template", "dist", "defaults", "schema":
+		return false
+	}
+	for _, safeEnd := range []string{".example", ".sample", ".template"} {
+		if strings.HasSuffix(suffix, safeEnd) {
+			return false
+		}
+	}
+	return true
 }
 
 func isProtectedDroppedFile(targetPath, primaryDir string) bool {

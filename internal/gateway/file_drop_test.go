@@ -44,6 +44,9 @@ func TestFileInspectDroppedSecurityAndClassification(t *testing.T) {
 
 	mustWrite(filepath.Join(primary, "src", "app.ts"), "export const x = 1;")
 	mustWrite(filepath.Join(primary, "src", "util.ts"), "export const y = 2;")
+	mustWrite(filepath.Join(primary, ".env"), "API_KEY=secret\n")
+	mustWrite(filepath.Join(primary, ".env.production"), "API_KEY=prod-secret\n")
+	mustWrite(filepath.Join(primary, ".env.example"), "API_KEY=\n")
 	mustWrite(filepath.Join(primary, "src", "node_modules", "pkg", "index.js"), "ignored")
 	mustWrite(filepath.Join(primary, "src", ".hidden", "secret.txt"), "ignored")
 	mustWrite(filepath.Join(primary, ".git", "HEAD"), "ref: refs/heads/main\n")
@@ -112,6 +115,9 @@ func TestFileInspectDroppedSecurityAndClassification(t *testing.T) {
 		filepath.Join(secondary, "pkg"),
 		outsideFileURL,
 		filepath.Join(primary, "src", "app.ts"),
+		filepath.Join(primary, ".env"),
+		filepath.Join(primary, ".env.production"),
+		filepath.Join(primary, ".env.example"),
 		filepath.Join(primary, ".git"),
 		filepath.Join(primary, ".git", "hooks"),
 		filepath.Join(primary, ".hoxi"),
@@ -162,10 +168,22 @@ func TestFileInspectDroppedSecurityAndClassification(t *testing.T) {
 		t.Fatalf("unexpected outside inspection: %+v", outItem)
 	}
 
-	// Regular file inside workspace.
+	// Regular file inside workspace and safe .env.example template are allowed.
 	fileItem := byName[filepath.Join(primary, "src", "app.ts")]
 	if fileItem.Blocked || fileItem.Kind != "file" || fileItem.Scope != "inside" || fileItem.RelativePath != "src/app.ts" {
 		t.Fatalf("unexpected file inspection: %+v", fileItem)
+	}
+	envExampleItem := byName[filepath.Join(primary, ".env.example")]
+	if envExampleItem.Blocked || envExampleItem.Kind != "file" || envExampleItem.Scope != "inside" {
+		t.Fatalf("expected .env.example to be allowed, got %+v", envExampleItem)
+	}
+
+	// Secret .env files are blocked as sensitive.
+	for _, secretEnv := range []string{filepath.Join(primary, ".env"), filepath.Join(primary, ".env.production")} {
+		it, ok := byName[secretEnv]
+		if !ok || !it.Blocked || it.BlockReason != "sensitive" {
+			t.Fatalf("expected %s to be blocked as sensitive, got found=%v item=%+v", secretEnv, ok, it)
+		}
 	}
 
 	// Blocked paths.

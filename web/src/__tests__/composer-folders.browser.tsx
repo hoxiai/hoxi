@@ -2,9 +2,12 @@ import { render } from "solid-js/web";
 import { reconcile, unwrap } from "solid-js/store";
 import "../styles.css";
 import { ComposerAttachmentChips } from "../components/timeline/composer-attachment-chips";
+import { UserFolderReferenceChips } from "../components/timeline/ComposerFolderChips";
 import {
   createFolderReferences,
   createImageAttachments,
+  HOXI_FOLDER_DRAG_MIME,
+  parseFolderReferencesFromPrompt,
 } from "../components/timeline/composer-hooks";
 import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
@@ -147,6 +150,8 @@ export async function runBrowserTest(): Promise<string[]> {
           boxEl = el;
         }}
         class="chat-composer-glass p-3"
+        onDragOver={imgAttach.handleDragOver}
+        onDrop={imgAttach.handleDrop}
       >
         <ComposerAttachmentChips
           images={imgAttach.images()}
@@ -161,6 +166,18 @@ export async function runBrowserTest(): Promise<string[]> {
           onRemoveImage={imgAttach.removeImage}
           onRemovePaste={() => {}}
         />
+        <div data-timeline-preview="">
+          {(() => {
+            const serialized = folderRefs.serializeIntoPrompt("Summarize this folder");
+            const parsed = parseFolderReferencesFromPrompt(serialized, workspace.rootDir);
+            return (
+              <>
+                <UserFolderReferenceChips folders={parsed.folders} activeDirectory={workspace.rootDir} />
+                <span data-timeline-body="">{parsed.bodyText}</span>
+              </>
+            );
+          })()}
+        </div>
       </div>
     ),
     host
@@ -210,21 +227,50 @@ export async function runBrowserTest(): Promise<string[]> {
       "updateWorkspace should receive the added external folder path"
     );
 
-    // 4. Remove the first folder chip via its close button.
+    // 4. Verify timeline user bubble renders clean folder chips without raw English header.
+    const timelineChips = host.querySelectorAll("[data-user-folder-chip]");
+    assertEqual(timelineChips.length, 2, "Timeline preview should render two folder chips");
+    const timelineText = host.querySelector("[data-timeline-body]")?.textContent || "";
+    assertEqual(timelineText, "Summarize this folder");
+    assertEqual(
+      host.querySelector("[data-timeline-preview]")?.textContent?.includes("Referenced folders:"),
+      false,
+      "Timeline bubble must hide raw Referenced folders header"
+    );
+
+    // 5. Simulate internal Inspector file-tree folder drag into the composer.
+    const treeDT = new DataTransfer();
+    treeDT.setData(
+      HOXI_FOLDER_DRAG_MIME,
+      JSON.stringify({
+        path: "docs/specs",
+        relativePath: "docs/specs",
+        name: "specs",
+        baseDir: "/repo/primary",
+      })
+    );
+    boxEl!.dispatchEvent(new DragEvent("drop", { dataTransfer: treeDT, bubbles: true, cancelable: true }));
+    await until(
+      () => host.querySelectorAll("[data-composer-folder-chip]").length === 3,
+      "Internal Inspector file-tree drag should add a third folder chip"
+    );
+
+    // 6. Remove the first folder chip via its close button.
     const removeBtn = chips[0].querySelector<HTMLButtonElement>(
       `button[aria-label="${CSS.escape(t("timeline.folderChipRemove", { name: "src" }))}"]`
     );
     assertTrue(Boolean(removeBtn), "Folder chip must have remove button");
     removeBtn!.click();
     await until(
-      () => host.querySelectorAll("[data-composer-folder-chip]").length === 1,
+      () => host.querySelectorAll("[data-composer-folder-chip]").length === 2,
       "Removing folder chip should drop it from the shelf"
     );
 
     return [
       "Composer glass exposes --wails-drop-target: drop and renders inside/outside folder chips while blocking .ssh",
       "One-click Add to workspace updates saved workspace folders and flips the chip scope live",
-      "Folder chip removal updates the composer shelf cleanly",
+      "Sent timeline bubbles render folder chips cleanly without raw Referenced folders text",
+      "Inspector file-tree drags add zero-copy workspace folder chips and removal updates the shelf cleanly",
     ];
   } finally {
     unbind();

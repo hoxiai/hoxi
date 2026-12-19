@@ -232,6 +232,7 @@ export default function Composer() {
     getPastes: () => pasteCollapse.pastes(), replacePastes: (items) => pasteCollapse.replacePastes(items),
     getContexts: () => contextAttach.contexts(), replaceContexts: (items) => contextAttach.replaceContexts(items),
     getFolders: () => folderRefs.folders(), replaceFolders: (items) => folderRefs.replaceFolders(items),
+    extractFoldersFromText: (raw, append) => folderRefs.extractFromPromptText(raw, append),
     extractContextsFromText: (raw, append) => contextAttach.extractFromPromptText(raw, append),
     getSelectedSkill: () => selectedSkill() ?? null, selectSkill: (id, skill, dir) => selectComposerSkill(id, skill, undefined, dir),
     getSelectedSubagent: () => selectedSubagent() ?? null, selectSubagent: (id, sub, dir) => selectComposerSubagent(id, sub, dir),
@@ -263,7 +264,8 @@ export default function Composer() {
       if (hasExplicitContexts && detail.contexts) contextAttach.addContexts(detail.contexts, detail.appendContexts !== false);
       const keepExistingDraft = hasExplicitContexts && detail.appendContexts !== false && text().trim().length > 0;
       if (typeof detail.text === "string" && !keepExistingDraft && (detail.text.length > 0 || !hasExplicitContexts)) {
-        const nextText = hasExplicitContexts ? detail.text : contextAttach.extractFromPromptText(detail.text, detail.appendContexts === true);
+        const strippedFolders = hasExplicitContexts ? detail.text : folderRefs.extractFromPromptText(detail.text, detail.appendContexts === true);
+        const nextText = hasExplicitContexts ? detail.text : contextAttach.extractFromPromptText(strippedFolders, detail.appendContexts === true);
         setText(nextText);
         setCursorOffset(nextText.length);
         requestAnimationFrame(() => { adjustHeight(); textareaRef?.focus(); });
@@ -335,6 +337,9 @@ export default function Composer() {
     if (!sessionID() && !workspace.rootDir) {
       if (isWorkSurface() && defaultWorkspaceDir()) {
         await switchWorkspace(defaultWorkspaceDir(), false);
+      } else if (folderRefs.folders().length > 0) {
+        await switchWorkspace(folderRefs.folders()[0].path, false);
+        if (!workspace.rootDir) return;
       } else {
         await chooseFolder();
         return;
@@ -357,13 +362,9 @@ export default function Composer() {
     const draftDirectory = workspace.rootDir;
     let targetSessionID = draftSessionID;
     const draft = {
-      text: text(),
-      images: imgAttach.images(),
-      pastes: pasteCollapse.pastes(),
-      contexts: contextAttach.contexts(),
-      folders: folderRefs.folders(),
-      skill: currentSkill,
-      subagent: currentSubagent,
+      text: text(), images: imgAttach.images(), pastes: pasteCollapse.pastes(),
+      contexts: contextAttach.contexts(), folders: folderRefs.folders(),
+      skill: currentSkill, subagent: currentSubagent,
     };
 
     if (text().trim()) {
