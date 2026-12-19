@@ -168,6 +168,7 @@ export type { CliLinkStatus } from "../services/platform-api";
 
 export * from "./app-grants";
 export * from "./desktop-window";
+export * from "./folder-prompt";
 export * from "./side-chat";
 export * from "./turn-undo";
 export * from "./mcp-guard";

@@ -6,6 +6,7 @@ import type { MessageInfo, MessagePart, SessionInfo, ToolPart } from "../../serv
 import {
   getContextItemBodyText,
   parseCollabPrompt,
+  parseFolderReferencesFromPrompt,
   parseHoxiContextPrompt,
   prettyFormatContextBody,
   type CollabPromptRole,
@@ -568,7 +569,21 @@ export function groupTurnsIntoExchanges(
             continue;
           }
 
-          const parsed = parseHoxiContextPrompt(rawText);
+          const folderParsed = parseFolderReferencesFromPrompt(rawText);
+          const effectiveRaw = folderParsed.hasFolders ? folderParsed.bodyText : rawText;
+          if (folderParsed.hasFolders) {
+            userContexts.push({
+              isSingleQuote: false,
+              items: folderParsed.folders.map((folder) => ({
+                kind: "record",
+                title: cleanText(folder.displayPath),
+                ...(folder.scope === "outside" ? { badge: "External" } : {}),
+                preview: cleanText(folder.path),
+              })),
+            });
+          }
+
+          const parsed = parseHoxiContextPrompt(effectiveRaw);
           if (parsed.hasContext) {
             for (const env of parsed.envelopes) {
               const block = buildShareContextBlock(env, cleanText);
@@ -584,7 +599,7 @@ export function groupTurnsIntoExchanges(
             continue;
           }
 
-          const plain = rawText.trim();
+          const plain = effectiveRaw.trim();
           if (plain) {
             userChunks.push(cleanText(plain));
             for (const img of extractMarkdownImages(plain)) {

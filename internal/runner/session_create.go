@@ -231,3 +231,50 @@ func isPlaceholderSessionTitle(title string) bool {
 	}
 	return strings.HasPrefix(lower, "new session -") || strings.HasPrefix(lower, "child session -")
 }
+
+// stripLeadingReferencedFoldersHeader strips Hoxi's leading `Referenced folders:`
+// prompt header so derived session titles use the user's actual request text
+// (or fall back to the first folder label when no prose follows).
+func stripLeadingReferencedFoldersHeader(text string) (body string, firstFolder string) {
+	trimmed := strings.TrimLeft(text, "\r\n")
+	if !strings.HasPrefix(trimmed, "Referenced folders:\n") && !strings.HasPrefix(trimmed, "Referenced folders:\r\n") {
+		return text, ""
+	}
+	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+	cursor := 1
+	count := 0
+	for cursor < len(lines) {
+		line := lines[cursor]
+		if line == "" {
+			break
+		}
+		var label string
+		switch {
+		case strings.HasPrefix(line, "- `.` (workspace root: `") && strings.HasSuffix(line, "`)"):
+			raw := strings.TrimSuffix(strings.TrimPrefix(line, "- `.` (workspace root: `"), "`)")
+			label = filepath.Base(raw)
+		case strings.HasPrefix(line, "- `") && strings.HasSuffix(line, "` (workspace folder)"):
+			label = strings.TrimSuffix(strings.TrimPrefix(line, "- `"), "` (workspace folder)")
+		case strings.HasPrefix(line, "- `") && strings.HasSuffix(line, "` (external folder outside workspace)"):
+			raw := strings.TrimSuffix(strings.TrimPrefix(line, "- `"), "` (external folder outside workspace)")
+			label = filepath.Base(raw)
+		default:
+			return text, ""
+		}
+		if label == "" || strings.Contains(label, "`") {
+			return text, ""
+		}
+		if firstFolder == "" {
+			firstFolder = label
+		}
+		count++
+		cursor++
+	}
+	if count == 0 {
+		return text, ""
+	}
+	for cursor < len(lines) && lines[cursor] == "" {
+		cursor++
+	}
+	return strings.Join(lines[cursor:], "\n"), firstFolder
+}

@@ -17,19 +17,10 @@ import {
   workspace,
   type ComposerContextAttachment,
   type ContextEnvelope,
-  type DroppedPathScope,
+  type DroppedFolderItem,
 } from "../../store/workspace";
 
-export interface DroppedFolderItem {
-  id: string;
-  path: string;
-  displayPath: string;
-  name: string;
-  scope: DroppedPathScope;
-  relativePath?: string;
-  fileCount?: number;
-  truncated?: boolean;
-}
+export type { DroppedFolderItem };
 
 export type AttachmentKind =
   | "image"

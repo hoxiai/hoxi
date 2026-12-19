@@ -6,37 +6,33 @@ import { t } from "../../i18n";
 import {
   addFolderPathToWorkspace,
   errorMessageOf,
+  FOLDER_BLOCK_HEADER,
   normalizeFolderPath,
+  parseFolderReferencesFromPrompt,
   sessionDirectory,
   workspace,
   workspaceFoldersForDir,
+  type DroppedFolderItem,
   type DroppedPathBlockReason,
   type DroppedPathInspection,
   type DroppedPathScope,
+  type ParsedFolderPrompt,
 } from "../../store/workspace";
 import {
   composerDraftKey,
   getDraftEpoch,
   sessionDrafts,
   setSessionDraft,
-  type DroppedFolderItem,
 } from "./composer-drafts";
 
-export { type DroppedFolderItem };
+export {
+  parseFolderReferencesFromPrompt,
+  type DroppedFolderItem,
+  type ParsedFolderPrompt,
+};
 
 export const MAX_DROPPED_FOLDERS = 8;
 export const HOXI_FOLDER_DRAG_MIME = "application/x-hoxi-folder";
-
-export interface ParsedFolderPrompt {
-  hasFolders: boolean;
-  folders: DroppedFolderItem[];
-  bodyText: string;
-}
-
-const FOLDER_BLOCK_HEADER = "Referenced folders:";
-const FOLDER_ROOT_LINE_RE = /^- `\.` \(workspace root: `([^`\r\n]+)`\)$/;
-const FOLDER_WORKSPACE_LINE_RE = /^- `([^`\r\n]+)` \(workspace folder\)$/;
-const FOLDER_EXTERNAL_LINE_RE = /^- `([^`\r\n]+)` \(external folder outside workspace\)$/;
 
 function normalizedSlashPath(raw?: string | null): string {
   const norm = normalizeFolderPath(raw);
@@ -47,14 +43,6 @@ function basenameOfPath(raw: string): string {
   const cleaned = raw.replace(/\\/g, "/").replace(/\/+$/, "");
   const parts = cleaned.split("/").filter(Boolean);
   return parts[parts.length - 1] || cleaned || ".";
-}
-
-function joinBaseAndRel(base: string, rel: string): string {
-  const b = normalizedSlashPath(base);
-  const r = rel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-  if (!b) return r;
-  if (!r || r === ".") return b;
-  return `${b}/${r}`;
 }
 
 function isPathInsideBase(base: string, target: string): boolean {
@@ -174,100 +162,6 @@ export function serializeFolderReferences(
   const header = `${FOLDER_BLOCK_HEADER}\n${lines.join("\n")}`;
   const body = typedText.trim();
   return body ? `${header}\n\n${body}` : header;
-}
-
-/**
- * Strictly parses a leading Hoxi `Referenced folders:` block emitted by
- * `serializeFolderReferences`, leaving arbitrary user Markdown untouched.
- * Used both for timeline folder chip rendering and round-trip restore when
- * editing queued prompts or reverting user turns.
- */
-export function parseFolderReferencesFromPrompt(
-  rawText: string,
-  activeDir?: string
-): ParsedFolderPrompt {
-  if (!rawText) return { hasFolders: false, folders: [], bodyText: "" };
-  const trimmedLeading = rawText.replace(/^(?:\r?\n)+/, "");
-  if (!trimmedLeading.startsWith(`${FOLDER_BLOCK_HEADER}\n`) && !trimmedLeading.startsWith(`${FOLDER_BLOCK_HEADER}\r\n`)) {
-    return { hasFolders: false, folders: [], bodyText: rawText };
-  }
-
-  const lines = trimmedLeading.split(/\r?\n/);
-  const folders: DroppedFolderItem[] = [];
-  let cursor = 1;
-  let seq = 0;
-
-  while (cursor < lines.length) {
-    const line = lines[cursor];
-    if (line === "") break;
-    const rootMatch = line.match(FOLDER_ROOT_LINE_RE);
-    if (rootMatch) {
-      const absPath = normalizeFolderPath(rootMatch[1]) || rootMatch[1];
-      folders.push({
-        id: `fld_parsed_${++seq}`,
-        path: absPath,
-        displayPath: ".",
-        name: basenameOfPath(absPath),
-        scope: "inside",
-        relativePath: ".",
-      });
-      cursor++;
-      continue;
-    }
-    const wsMatch = line.match(FOLDER_WORKSPACE_LINE_RE);
-    if (wsMatch) {
-      const rawVal = wsMatch[1];
-      const looksAbs = /^(?:\/|[A-Za-z]:[\\/])/.test(rawVal);
-      if (!looksAbs) {
-        const cleanRel = rawVal.replace(/^\/+|\/+$/g, "");
-        const resolvedPath = activeDir ? joinBaseAndRel(activeDir, cleanRel) : cleanRel;
-        folders.push({
-          id: `fld_parsed_${++seq}`,
-          path: resolvedPath,
-          displayPath: `${cleanRel}/`,
-          name: basenameOfPath(cleanRel),
-          scope: "inside",
-          relativePath: cleanRel,
-        });
-      } else {
-        const cleanAbs = normalizeFolderPath(rawVal) || rawVal;
-        folders.push({
-          id: `fld_parsed_${++seq}`,
-          path: cleanAbs,
-          displayPath: basenameOfPath(cleanAbs),
-          name: basenameOfPath(cleanAbs),
-          scope: "workspace",
-        });
-      }
-      cursor++;
-      continue;
-    }
-    const extMatch = line.match(FOLDER_EXTERNAL_LINE_RE);
-    if (extMatch) {
-      const cleanAbs = normalizeFolderPath(extMatch[1]) || extMatch[1];
-      folders.push({
-        id: `fld_parsed_${++seq}`,
-        path: cleanAbs,
-        displayPath: basenameOfPath(cleanAbs),
-        name: basenameOfPath(cleanAbs),
-        scope: "outside",
-      });
-      cursor++;
-      continue;
-    }
-    // Non-matching line before blank separator means this isn't our serialized header.
-    return { hasFolders: false, folders: [], bodyText: rawText };
-  }
-
-  if (folders.length === 0) {
-    return { hasFolders: false, folders: [], bodyText: rawText };
-  }
-
-  while (cursor < lines.length && lines[cursor] === "") {
-    cursor++;
-  }
-  const bodyText = lines.slice(cursor).join("\n");
-  return { hasFolders: true, folders, bodyText };
 }
 
 export function createFolderReferences(

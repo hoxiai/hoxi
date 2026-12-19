@@ -338,7 +338,9 @@ export default function Composer() {
       if (isWorkSurface() && defaultWorkspaceDir()) {
         await switchWorkspace(defaultWorkspaceDir(), false);
       } else if (folderRefs.folders().length > 0) {
-        await switchWorkspace(folderRefs.folders()[0].path, false);
+        const droppedRoot = folderRefs.folders()[0].path;
+        draftSync.clearCurrentDraft(null, droppedRoot);
+        await switchWorkspace(droppedRoot, false);
         if (!workspace.rootDir) return;
       } else {
         await chooseFolder();

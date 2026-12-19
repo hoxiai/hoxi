@@ -511,8 +511,9 @@ func (s *Service) PendingAttentionCountsBySession() map[string]int {
 }
 
 func sessionTitleFromUserText(text string) string {
+	body, firstFolder := stripLeadingReferencedFoldersHeader(text)
 	inCode := false
-	for line := range strings.SplitSeq(text, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "```") {
 			inCode = !inCode
@@ -529,6 +530,12 @@ func sessionTitleFromUserText(text string) string {
 			line = strings.TrimSpace(string([]rune(line)[:36])) + "…"
 		}
 		return line
+	}
+	if firstFolder != "" && !isPlaceholderSessionTitle(firstFolder) {
+		if utf8.RuneCountInString(firstFolder) > 36 {
+			return strings.TrimSpace(string([]rune(firstFolder)[:36])) + "…"
+		}
+		return firstFolder
 	}
 	return ""
 }

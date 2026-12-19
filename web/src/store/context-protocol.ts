@@ -6,6 +6,7 @@ import {
   formatCollabPromptForClipboard,
   formatCollabPromptForExport,
 } from "./collab-prompt";
+import { parseFolderReferencesFromPrompt } from "./folder-prompt";
 
 export type ContextItemKind = "quote" | "entity" | "record" | "snapshot";
 
@@ -656,12 +657,24 @@ export function parseHoxiContextPrompt(raw: string): ParsedContextPrompt {
 export function extractContextTitleFallback(rawPrompt: string): string {
   const collabTitle = extractCollabPromptTitleFallback(rawPrompt);
   if (collabTitle) return collabTitle;
-  const parsed = parseHoxiContextPrompt(rawPrompt);
-  if (!parsed.hasContext) return rawPrompt;
-  if (parsed.bodyText.trim()) return parsed.bodyText;
-  const first = parsed.envelopes[0]?.items[0];
-  if (!first) return rawPrompt;
-  return first.title || first.subtitle || getContextItemBodyText(first) || rawPrompt;
+  const folderParsed = parseFolderReferencesFromPrompt(rawPrompt);
+  const effectiveRaw = folderParsed.hasFolders ? folderParsed.bodyText : rawPrompt;
+  const parsed = parseHoxiContextPrompt(effectiveRaw);
+  if (parsed.hasContext) {
+    if (parsed.bodyText.trim()) return parsed.bodyText;
+    const first = parsed.envelopes[0]?.items[0];
+    if (first) {
+      return first.title || first.subtitle || getContextItemBodyText(first) || effectiveRaw;
+    }
+  }
+  if (folderParsed.hasFolders) {
+    if (folderParsed.bodyText.trim()) return folderParsed.bodyText;
+    const firstFolder = folderParsed.folders[0];
+    if (firstFolder) {
+      return firstFolder.displayPath === "." ? firstFolder.name : firstFolder.displayPath;
+    }
+  }
+  return rawPrompt;
 }
 
 export function estimateContextEnvelopeChars(envelope: Pick<ContextEnvelope, "items">): number {

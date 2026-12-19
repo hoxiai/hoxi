@@ -27,6 +27,7 @@ import {
   bindComposerQueuedEditBridge,
   editQueuedPrompt,
   enqueueSessionPrompt,
+  extractLocalFallbackTitle,
   forgetPromptQueueState,
   setWorkspace,
   workspace,
@@ -630,5 +631,82 @@ describe("composer folder references and drop coordination", () => {
     assertEqual(folderRefs.folders()[0].displayPath, "internal/gateway/");
     assertEqual(folderRefs.folders()[0].path, "/repo/primary/internal/gateway");
     assertEqual(attach.images().length, 0);
+
+    // Secondary workspace folder where /api/hoxi/file/list returns an absolute path
+    // must keep its leading slash intact and classify as workspace scope.
+    const saved = structuredClone(unwrap(workspace));
+    try {
+      setWorkspace({
+        rootDir: "/repo/primary",
+        savedWorkspaces: [
+          {
+            id: "ws_tree",
+            name: "primary",
+            color: "#3b82f6",
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            folders: [
+              { id: "f1", path: "/repo/primary", isPrimary: true, position: 0 },
+              { id: "f2", path: "/repo/secondary", isPrimary: false, position: 1 },
+            ],
+          },
+        ],
+      });
+      const secDT = {
+        types: [HOXI_FOLDER_DRAG_MIME],
+        getData(mime: string) {
+          if (mime === HOXI_FOLDER_DRAG_MIME) {
+            return JSON.stringify({
+              path: "/repo/secondary/pkg",
+              relativePath: "/repo/secondary/pkg",
+              name: "pkg",
+              baseDir: "/repo/primary",
+            });
+          }
+          return "";
+        },
+        items: [],
+        files: [],
+      } as unknown as DataTransfer;
+      attach.handleDrop({ preventDefault() {}, dataTransfer: secDT } as unknown as DragEvent);
+      assertEqual(folderRefs.folders().length, 2);
+      assertEqual(folderRefs.folders()[1].path, "/repo/secondary/pkg");
+      assertEqual(folderRefs.folders()[1].displayPath, "pkg");
+      assertEqual(folderRefs.folders()[1].scope, "workspace");
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("derives clean session fallback titles instead of 'Referenced folders:'", () => {
+    const withBody = serializeFolderReferences(
+      [
+        {
+          id: "f1",
+          path: "/repo/primary/web/src",
+          displayPath: "web/src/",
+          name: "src",
+          scope: "inside",
+          relativePath: "web/src",
+        },
+      ],
+      "Refactor drop coordinator"
+    );
+    assertEqual(extractLocalFallbackTitle(withBody, "en-US"), "Refactor drop coordinator");
+    assertEqual(extractLocalFallbackTitle(withBody, "zh-CN").startsWith("Refactor drop"), true);
+
+    const folderOnly = serializeFolderReferences(
+      [
+        {
+          id: "f2",
+          path: "/Users/alice/Desktop/design specs",
+          displayPath: "design specs",
+          name: "design specs",
+          scope: "outside",
+        },
+      ],
+      ""
+    );
+    assertEqual(extractLocalFallbackTitle(folderOnly), "design specs");
   });
 });

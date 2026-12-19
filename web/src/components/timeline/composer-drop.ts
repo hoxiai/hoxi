@@ -17,6 +17,7 @@ import { getDraftEpoch, type DroppedFolderItem } from "./composer-drafts";
 import {
   formatBlockedDropNotice,
   HOXI_FOLDER_DRAG_MIME,
+  resolveEffectiveFolderScope,
   type createFolderReferences,
 } from "./composer-folders";
 
@@ -438,28 +439,42 @@ export function createComposerDropCoordinator(params: {
     originEpoch: number
   ) => {
     if (!params.folderRefs) return;
-    const isAbs = /^(?:\/|[A-Za-z]:[\\/])/.test(payload.path);
+    const absRe = /^(?:\/|[A-Za-z]:[\\/])/;
+    const isAbs = absRe.test(payload.path);
     if (isAbs && desktopDropBound && isDesktopFileDropAvailable()) {
       void handleNativePathsDrop([payload.path], originKey, originEpoch);
       return;
     }
-    const cleanRel = (payload.relativePath || payload.path)
-      .replace(/\\/g, "/")
-      .replace(/^\/+|\/+$/g, "");
-    const cleanBase = normalizeFolderPath(payload.baseDir || params.directory?.() || workspace.rootDir || "");
+    const activeDir =
+      (params.sessionID?.() ? sessionDirectory(params.sessionID?.()) : "") ||
+      params.directory?.() ||
+      workspace.rootDir ||
+      "";
+    const rawRel = (payload.relativePath || "").trim();
+    const hasTrueRelative = Boolean(rawRel) && !absRe.test(rawRel);
+    const cleanRel = hasTrueRelative
+      ? rawRel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+      : !isAbs
+        ? payload.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "")
+        : "";
+    const cleanBase = normalizeFolderPath(payload.baseDir || activeDir);
     const fullPath = isAbs
       ? normalizeFolderPath(payload.path) || payload.path
       : cleanBase && cleanRel && cleanRel !== "."
         ? `${cleanBase.replace(/\/+$/, "")}/${cleanRel}`
         : cleanBase || cleanRel;
-    const name = payload.name || cleanRel.split("/").filter(Boolean).pop() || fullPath;
+    const name =
+      payload.name ||
+      fullPath.replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean).pop() ||
+      fullPath;
+    const scope = resolveEffectiveFolderScope({ path: fullPath, scope: hasTrueRelative ? "inside" : "workspace" }, activeDir);
     const item: DroppedFolderItem = {
       id: `fld_tree_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       path: fullPath,
-      displayPath: cleanRel && cleanRel !== "." ? `${cleanRel}/` : name,
+      displayPath: scope === "inside" && cleanRel && cleanRel !== "." ? `${cleanRel}/` : name,
       name,
-      scope: "inside",
-      ...(cleanRel ? { relativePath: cleanRel } : {}),
+      scope,
+      ...(scope === "inside" && cleanRel ? { relativePath: cleanRel } : {}),
     };
     params.folderRefs.addFolderDirect(item, originKey, originEpoch);
   };

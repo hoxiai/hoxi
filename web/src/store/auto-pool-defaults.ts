@@ -1,6 +1,7 @@
 // web/src/store/auto-pool-defaults.ts
 import { createSignal } from "solid-js";
 import { parseHoxiContextPrompt } from "./context-protocol";
+import { stripLeadingFolderReferences } from "./folder-prompt";
 import { generatedAudioKind, matchesModelSlot, normalizeStoredModelCapabilities } from "./model-capabilities";
 import { inferRunnerRuntimeFromSessionID, leaderboardAPI } from "../services/api";
 import { preferredAgentEngine, workspace } from "./workspace-state";
@@ -534,7 +535,7 @@ function isMediaDiscussion(clause: string, match: RegExpExecArray): boolean {
 }
 
 function evaluatePromptModalityIntentUntagged(promptText: string, opts?: PromptIntentOptions): PromptIntentEvaluation {
-  const raw = parseHoxiContextPrompt(promptText || "").bodyText.trim();
+  const raw = parseHoxiContextPrompt(stripLeadingFolderReferences(promptText || "")).bodyText.trim();
   const clauses = raw
     .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, " ")
     .replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d|\u2018[^\u2019\n]*\u2019|\u300c[^\u300d\n]*\u300d/g, " ")
