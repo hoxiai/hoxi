@@ -6,7 +6,7 @@ import {
   forkFromMessage, getComposerSkill, getComposerSkillNotice, getComposerSubagent,
   hasAsyncContextMentions, hasEditingQueuedPrompt, isPureLocalSlashCommand, isSessionBusy,
   isSessionDeleted, listSessionDelegatableSubagents, loadSkillDetail, loadSkillsCatalog,
-  openSettingsModal, removeReviewComment, resolveEffectiveSandboxMode, selectComposerSkill,
+  openSettingsModal, removeReviewComment, resolveEffectiveSandboxMode, REVIEW_BLOCK_HEADER, selectComposerSkill,
   selectComposerSubagent, sessionAIConfig, sessionDirectory, sessionNeedsModelSelection,
   sessionRuntimeForID, setComposerSkillNotice, setWorkspace, spawnBackgroundSubtask,
   stopSessionTask, submitSessionPrompt,
@@ -213,8 +213,6 @@ export default function Composer() {
     const dismissed = dismissedGhost();
     return promptHistory.suggestCompletion(val, dismissed ? new Set([dismissed]) : null);
   });
-  const expandComposerInput = () =>
-    folderRefs.serializeIntoPrompt(contextAttach.serializeIntoPrompt(pasteCollapse.expandIntoPrompt(text())));
   const draftSync = createSessionDraftSync({
     sessionID, directory: () => workspace.rootDir, enabled: () => !isWorkSurface(), resetRequest: () => workspace.newThreadRequest,
     text, setText, imgAttach, pasteCollapse, contextAttach, folderRefs,
@@ -226,7 +224,7 @@ export default function Composer() {
   });
 
   const queuedEditBridge = bindComposerQueuedEditBridge({
-    sessionID, getText: text, setText, setCursorOffset, getExpandedText: expandComposerInput,
+    sessionID, getText: text, setText, setCursorOffset, getExpandedText: draftSync.prepareSubmission,
     getPromptAttachments: () => imgAttach.toPromptAttachments(), getImages: () => imgAttach.images(),
     replaceImages: (items) => imgAttach.replaceImages(items), restoreFromAttachments: (atts) => imgAttach.restoreFromAttachments(atts),
     getPastes: () => pasteCollapse.pastes(), replacePastes: (items) => pasteCollapse.replacePastes(items),
@@ -309,20 +307,15 @@ export default function Composer() {
     const reviewIDs = comments.map((comment) => comment.id);
     if (comments.length === 0) return { prompt: raw, reviewIDs };
     const reviewLines = comments.map((c) => `- \`${c.line ? `${c.file}:${c.line}` : c.file}\`: ${c.body}`);
-    const header = `Please address the following inline code review comments:\n${reviewLines.join("\n")}`;
+    const header = `${REVIEW_BLOCK_HEADER}\n${reviewLines.join("\n")}`;
     return { prompt: raw ? `${header}\n\n${raw}` : header, reviewIDs };
-  };
-
-  const buildPayloadWithReviews = async (rawInput: string, sid: string | null): Promise<{ prompt: string; reviewIDs: string[] }> => {
-    const comments = (sid ? workspace.reviewCommentsBySession[sid] ?? [] : []).map((comment) => ({ ...comment }));
-    const raw = await resolveContextMentionsForSend(rawInput, sid);
-    return formatPayloadWithReviews(raw, comments);
   };
 
   const onSend = async (sendMode?: "steer" | "queue") => {
     if (choosingFolder()) return;
-    const initialWithPastes = expandComposerInput();
-    if (!sending() && contextAttach.contexts().length === 0 && isPureLocalSlashCommand(initialWithPastes, workspace.rootDir)) {
+    const hasPromptBlocks = () => folderRefs.folders().length || contextAttach.contexts().length || pasteCollapse.pastes().length;
+    const typed = text();
+    if (!sending() && !hasPromptBlocks() && isPureLocalSlashCommand(typed, workspace.rootDir)) {
       if (text().trim()) promptHistory.recordPrompt(text().trim(), { directory: workspace.rootDir });
       setEnhanceState(null);
       setEnhanceError(null);
@@ -331,7 +324,7 @@ export default function Composer() {
       setCursorOffset(0);
       pasteCollapse.clearPastes();
       if (textareaRef) textareaRef.style.height = "48px";
-      await submitSessionPrompt(initialWithPastes, sessionID(), { directory: workspace.rootDir });
+      await submitSessionPrompt(typed, sessionID(), { directory: workspace.rootDir });
       return;
     }
     if (!sessionID() && !workspace.rootDir) {
@@ -352,8 +345,9 @@ export default function Composer() {
       setModelPickerRequest((n) => n + 1);
       return;
     }
-    const withPastes = expandComposerInput();
     const hasReviews = reviewComments().length > 0;
+    const submission = hasPromptBlocks() || hasReviews ? draftSync.prepareSubmission() : undefined;
+    const withPastes = submission?.prompt ?? draftSync.expandInput();
     const attachments = imgAttach.toPromptAttachments();
     const currentSkill = selectedSkill() ? { ...selectedSkill()! } : undefined;
     const currentSubagent = selectedSubagent() || undefined;
@@ -410,9 +404,9 @@ export default function Composer() {
         });
       }
       const comments = (draftSessionID ? workspace.reviewCommentsBySession[draftSessionID] ?? [] : []).map((c) => ({ ...c }));
-      const payload = needsAsync
-        ? await buildPayloadWithReviews(withPastes, draftSessionID)
-        : formatPayloadWithReviews(expandContextMentions(withPastes, draftSessionID), comments);
+      const raw = needsAsync ? await resolveContextMentionsForSend(withPastes, draftSessionID)
+        : expandContextMentions(withPastes, draftSessionID);
+      const payload = formatPayloadWithReviews(raw, comments);
       const shouldSteerNow = sendMode === "steer" && canSteer();
       const sendOpts = {
         directory: draftDirectory,
@@ -422,13 +416,15 @@ export default function Composer() {
         onTurnStaged: clearComposerInput,
         ...(shouldSteerNow ? { forceImmediate: true } : {}),
       };
+      const input = submission ? { ...submission, prompt: payload.prompt } : payload.prompt;
+      const submit = () => submitSessionPrompt(input, draftSessionID, sendOpts);
       const id = await (needsAsync
-        ? submitSessionPrompt(payload.prompt, draftSessionID, sendOpts)
+        ? submit()
         : batch(() => {
             setSending(true);
             ac.reset();
             if (draftSessionID) clearComposerInput();
-            return submitSessionPrompt(payload.prompt, draftSessionID, sendOpts);
+            return submit();
           }));
       clearComposerInput(id);
       for (const commentID of payload.reviewIDs) removeReviewComment(id, commentID);
@@ -527,7 +523,7 @@ export default function Composer() {
   };
 
   const onSpawnSubtask = async () => {
-    const raw = expandComposerInput().trim();
+    const raw = draftSync.expandInput().trim();
     if (!raw || spawningSubtask() || sending()) return;
     const draftSessionID = sessionID();
     const draftDirectory = (draftSessionID ? sessionDirectory(draftSessionID) : "") || workspace.rootDir;

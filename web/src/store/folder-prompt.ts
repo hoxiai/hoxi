@@ -23,6 +23,20 @@ export interface ParsedFolderPrompt {
 }
 
 export const FOLDER_BLOCK_HEADER = "Referenced folders:";
+export const REVIEW_BLOCK_HEADER = "Please address the following inline code review comments:";
+
+// The composer prepends inline reviews *after* serializing folder references.
+// Only look for the folder block at a generated header boundary, not in prose.
+export function splitInlineReviews(text: string): { reviews: string; rest: string } {
+  if (!text.startsWith(REVIEW_BLOCK_HEADER)) return { reviews: "", rest: text };
+  const normalized = text.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith(`${REVIEW_BLOCK_HEADER}\n- \``)) return { reviews: "", rest: text };
+  const folders = normalized.indexOf(`\n\n${FOLDER_BLOCK_HEADER}\n`);
+  const boundary = folders >= 0 ? folders : normalized.indexOf("\n\n/");
+  return boundary < 0
+    ? { reviews: normalized, rest: "" }
+    : { reviews: normalized.slice(0, boundary), rest: normalized.slice(boundary + 2) };
+}
 
 const FOLDER_ROOT_LINE_RE = /^- `\.` \(workspace root: `([^`\r\n]+)`\)$/;
 const FOLDER_WORKSPACE_LINE_RE = /^- `([^`\r\n]+)` \(workspace folder\)$/;
@@ -56,7 +70,7 @@ export function parseFolderReferencesFromPrompt(
   activeDir?: string
 ): ParsedFolderPrompt {
   if (!rawText) return { hasFolders: false, folders: [], bodyText: "" };
-  const trimmedLeading = rawText.replace(/^(?:\r?\n)+/, "");
+  const { reviews, rest: trimmedLeading } = splitInlineReviews(rawText.replace(/^(?:\r?\n)+/, ""));
   if (
     !trimmedLeading.startsWith(`${FOLDER_BLOCK_HEADER}\n`) &&
     !trimmedLeading.startsWith(`${FOLDER_BLOCK_HEADER}\r\n`)
@@ -137,7 +151,7 @@ export function parseFolderReferencesFromPrompt(
   while (cursor < lines.length && lines[cursor] === "") {
     cursor++;
   }
-  const bodyText = lines.slice(cursor).join("\n");
+  const bodyText = [reviews, lines.slice(cursor).join("\n")].filter(Boolean).join("\n\n");
   return { hasFolders: true, folders, bodyText };
 }
 

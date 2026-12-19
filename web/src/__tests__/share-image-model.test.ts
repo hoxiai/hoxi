@@ -92,6 +92,38 @@ describe("share image model & privacy", () => {
     assertTrue(!shortened.includes("alice") && !shortened.includes("bob") && !shortened.includes("carol"), "usernames leaked");
   });
 
+  it("removes the folder block after inline reviews without dropping comments or instructions", () => {
+    const review = "Please address the following inline code review comments:\n- `api.go:12`: check nil";
+    const path = "C:/Users/Sample User/Documents/demo";
+    const folders = `Referenced folders:\n- \`${path}\` (external folder outside workspace)\n- \`C:/Users/Sample User\` (external folder outside workspace)`;
+    const text = `${review}\n\n${folders}\n\nReview this`;
+    const turns: ShareTurnInput[] = [{
+      info: { id: "m", sessionID: "s", role: "user", time: { created: 1 } },
+      parts: [{ id: "p", sessionID: "s", messageID: "m", type: "text", text }],
+    }];
+    const session = { id: "s", title: `Review ${path}`, time: { created: 1, updated: 2 }, directory: "/home/alice" };
+    const doc = buildShareDocument(session, "s", turns, {
+      includeTools: false, includeThinking: false, includeImages: false,
+      hideLocalPaths: true, redactSecrets: true,
+    });
+    assertEqual(doc.title, "Review ~/Documents/demo");
+    assertEqual(doc.projectLabel, "~");
+    assertEqual(doc.exchanges[0].userText, `${review}\n\nReview this`);
+    assertEqual(doc.exchanges[0].userContexts[0].items[0].title, "demo");
+    assertEqual(doc.exchanges[0].userContexts[0].items[1].title, "~");
+    assertTrue(!JSON.stringify(doc).includes("Sample User"));
+  });
+
+  it("shortens spaced home directories in both Windows separator styles and POSIX paths", () => {
+    const text = "`C:/Users/Sample User/demo` and D:\\Users\\Test User\\src\n/Users/Other User/example";
+    assertEqual(shortenLocalPaths(text), "`~/demo` and ~\\src\n~/example");
+    assertEqual(shortenLocalPaths("Home: /Users/alice\nNext"), "Home: ~\nNext");
+    assertEqual(shortenLocalPaths("(/home/bob), \uff08C:/Users/Sample User\uff09"), "(~), \uff08~\uff09");
+    assertEqual(shortenLocalPaths("Open /Users/alice and try again."), "Open ~ and try again.");
+    assertEqual(shortenLocalPaths("Compare /home/bob and /home/carol."), "Compare ~ and ~.");
+    assertEqual(shortenLocalPaths("Home: /home/bob is available"), "Home: ~ is available");
+  });
+
   it("groups multi-step assistant turns, filters todo tools, and collects images", () => {
     const turns: ShareTurnInput[] = [
       {

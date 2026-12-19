@@ -76,6 +76,25 @@ describe("session goal command parsing", () => {
     assertDeepEqual(parseGoalCommand("/goal --max"), { kind: "invalid", error: "invalid-max" });
   });
 
+  it("keeps folder references when switching mode and ignores commands in prose", () => {
+    const folders = "Referenced folders:\n- `src/` (workspace folder)\n- `/other` (external folder outside workspace)";
+    const reviews = "Please address the following inline code review comments:\n- `api.go:12`: check nil";
+    for (const prefix of [folders, `${reviews}\n\n${folders}`]) {
+      assertDeepEqual(parseComposerControlCommand(`${prefix}\n\n/plan inspect directory`), {
+        kind: "mode", mode: "plan", prompt: `${prefix}\n\ninspect directory`,
+      });
+    }
+    assertDeepEqual(parseComposerControlCommand(`${folders}\n\n/build`), {
+      kind: "mode", mode: "build", prompt: folders,
+    });
+    assertEqual(parseComposerControlCommand(`${folders}\n\nregular text\n\n/build do not run`), null);
+    assertEqual(parseComposerControlCommand("Referenced folders:\n- ordinary text\n\n/build ignore"), null);
+    assertEqual(parseComposerControlCommand(`${folders}\n\n/undo`), null);
+    recordWorkspaceCommandNames("/folder-custom", ["plan"]);
+    assertEqual(parseComposerControlCommand(`${folders}\n\n/plan inspect`, "/folder-custom"), null);
+    recordWorkspaceCommandNames("/folder-custom", []);
+  });
+
   it("parses local composer control commands without capturing custom command prefixes", () => {
     assertDeepEqual(parseComposerControlCommand("/new"), { kind: "new" });
     assertDeepEqual(parseComposerControlCommand("  /clear  "), { kind: "new" });

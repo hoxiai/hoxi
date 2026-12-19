@@ -165,6 +165,47 @@ func TestGracefulRestartResumesConvoyDAGWithoutRerunningOrDoubleMerging(t *testi
 	}
 }
 
+func TestCancelledPlanRestoresStoppingTasksAndAllowsRetry(t *testing.T) {
+	dir := t.TempDir()
+	// Cancel persisted the plan before the running task's abort settled.
+	plan := Plan{
+		ID: "plan_cancelled", Directory: t.TempDir(), Status: StatusCancelled, Isolated: true, Concurrency: 1,
+		Tasks: []TaskState{
+			{ID: "a", Prompt: "done", Status: StatusSucceeded, SessionID: "ses_done"},
+			{ID: "b", Prompt: "interrupted", Status: StatusRunning, SessionID: "ses_stopping", DependsOn: []string{"a"}},
+			{ID: "c", Prompt: "queued", Status: StatusCancelled, DependsOn: []string{"b"}},
+		},
+	}
+	if err := NewStore(dir).Save(plan); err != nil {
+		t.Fatal(err)
+	}
+	sessions := newFakeSessions(true)
+	svc := NewService(sessions, WithStore(NewStore(dir)))
+	defer svc.Close(0)
+	svc.ResumeAfterRestart(context.Background())
+	svc.WaitIdle()
+	got, ok := svc.Get(plan.ID)
+	if !ok || got.Status != StatusCancelled || len(sessions.created) != 0 {
+		t.Fatalf("cancelled plan must not restart automatically: %+v", got)
+	}
+	stopped := taskByID(got, "b")
+	if stopped.Status != StatusCancelled || stopped.EndedAt == 0 || stopped.SessionID != "ses_stopping" {
+		t.Fatalf("stopping task was not settled on restore: %+v", stopped)
+	}
+	saved, err := NewStore(dir).Load()
+	if err != nil || len(saved) != 1 || taskByID(saved[0], "b").Status != StatusCancelled {
+		t.Fatalf("repaired snapshot not persisted: %+v, %v", saved, err)
+	}
+	if _, err := svc.Retry(plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := waitTerminal(t, svc, plan.ID)
+	svc.WaitIdle()
+	if done.Status != StatusSucceeded || len(sessions.created) != 2 || taskByID(done, "a").SessionID != "ses_done" {
+		t.Fatalf("retry should only run unfinished tasks: %+v", done)
+	}
+}
+
 func TestConvoyRestartRecoveryBudgetAndExpiryFailClosed(t *testing.T) {
 	store := NewStore(filepath.Join(t.TempDir(), "plans"))
 	now := time.Now().UnixMilli()

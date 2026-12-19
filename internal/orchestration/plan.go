@@ -399,7 +399,7 @@ func sortedReady(plan *Plan) (ready []int, blockedAny bool) {
 // sinks within each workspace root), preserving plan task order. Each sink
 // already includes merged changes from its transitive same-root prerequisites.
 func leafSessionIDs(plan Plan) []string {
-	return leafSessionIDsPerRoot(plan)
+	return leafSessionIDsPerRoot(plan, nil)
 }
 
 func convoyPrompt(spec TaskSpec, isolated bool) string {

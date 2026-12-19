@@ -11,6 +11,7 @@ import {
   normalizeFolderPath,
   parseHoxiContextPrompt,
   popStashedComposerDraft,
+  prepareComposerSubmission,
   selectComposerSkill,
   selectComposerSubagent,
   serializeContextEnvelopes,
@@ -291,13 +292,18 @@ export function createSessionDraftSync(params: {
   let wasEnabled = params.enabled ? params.enabled() : true;
   let resetRequest = params.resetRequest?.();
   let disposed = false;
+  const expandInput = (body = params.text()) => {
+    const expanded = params.pasteCollapse.expandIntoPrompt(body);
+    const withContexts = params.contextAttach ? params.contextAttach.serializeIntoPrompt(expanded) : expanded;
+    return params.folderRefs ? params.folderRefs.serializeIntoPrompt(withContexts) : withContexts;
+  };
+  const prepareSubmission = () => prepareComposerSubmission(params.text(), activeDir, expandInput);
   const saveOutgoingDraft = () => {
     if (activeSessionID && hasEditingQueuedPrompt(activeSessionID)) {
-      const expanded = params.pasteCollapse.expandIntoPrompt(params.text());
-      const withContexts = params.contextAttach ? params.contextAttach.serializeIntoPrompt(expanded) : expanded;
-      const serialized = params.folderRefs ? params.folderRefs.serializeIntoPrompt(withContexts) : withContexts;
+      const submission = prepareSubmission();
       flushEditingQueuedPromptToQueue(activeSessionID, {
-        text: serialized,
+        text: submission.prompt,
+        mode: submission.mode,
         attachments: params.imgAttach.toPromptAttachments(),
         skillSelection: getComposerSkill(activeSessionID, activeDir) ?? undefined,
         subagent: getComposerSubagent(activeSessionID, activeDir) ?? undefined,
@@ -466,5 +472,5 @@ export function createSessionDraftSync(params: {
     params.onAfterRestore();
   };
 
-  return { clearCurrentDraft, restoreFailedDraft, isCurrentTarget, sync };
+  return { clearCurrentDraft, restoreFailedDraft, isCurrentTarget, sync, expandInput, prepareSubmission };
 }

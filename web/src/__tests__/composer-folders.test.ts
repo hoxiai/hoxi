@@ -24,6 +24,7 @@ import {
   onDesktopFileDrop,
 } from "../services/desktop-events";
 import {
+  beginComposerDraftEdit,
   bindComposerQueuedEditBridge,
   editQueuedPrompt,
   enqueueSessionPrompt,
@@ -535,6 +536,42 @@ describe("composer folder references and drop coordination", () => {
     const untouched = parseFolderReferencesFromPrompt(ordinary, "/repo/primary");
     assertEqual(untouched.hasFolders, false);
     assertEqual(untouched.bodyText, ordinary);
+  });
+
+  it("keeps the typed mode when switching sessions flushes a queued folder edit", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const id = "ses_switch_folder_edit";
+    createRoot((dispose) => {
+      try {
+        const [sid, setSid] = createSignal<string | null>(id);
+        const [text, setText] = createSignal("");
+        setWorkspace({ activeSessionID: id, rootDir: "/repo" });
+        setWorkspace("statusBySession", id, { type: "busy" });
+        const folderRefs = createFolderReferences(sid, () => "/repo");
+        const draft = createSessionDraftSync({
+          sessionID: sid, directory: () => "/repo", text, setText, folderRefs,
+          imgAttach: createImageAttachments(sid, () => "/repo", { folderRefs }),
+          pasteCollapse: createPasteCollapse(), onAfterRestore: () => {},
+        });
+        const queued = enqueueSessionPrompt(id, "before", { agent: "build" });
+        editQueuedPrompt(id, queued.id);
+        beginComposerDraftEdit(id, workspace.composerDraftEditBySession[id]!, { text: "", images: [], pastes: [] });
+        folderRefs.addInspectionItems([{
+          path: "/repo/src", name: "src", kind: "directory", scope: "inside", relativePath: "src",
+        }]);
+        setText("/plan inspect");
+        setSid("ses_other");
+        draft.sync();
+        const restored = workspace.queuedPromptsBySession[id][0];
+        assertEqual(restored.id, queued.id);
+        assertEqual(restored.agent, "plan");
+        assertEqual(restored.text, "Referenced folders:\n- `src/` (workspace folder)\n\ninspect");
+      } finally {
+        dispose();
+        forgetPromptQueueState([id]);
+        setWorkspace(reconcile(saved));
+      }
+    });
   });
 
   it("restores folder chips when editing a queued prompt via bindComposerQueuedEditBridge", () => {

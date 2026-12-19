@@ -292,6 +292,54 @@ func TestMultiRootPlanExecutionCrossRepoDependenciesAndLeafMerge(t *testing.T) {
 	}
 }
 
+func TestDependentMergesOnlyLatestVersionOfInheritedFile(t *testing.T) {
+	sessions := newFakeSessions(true)
+	svc := NewService(sessions)
+	defer svc.Close(0)
+	plan, err := svc.Create(PlanRequest{
+		Directory: t.TempDir(),
+		Tasks: []TaskSpec{
+			{ID: "a", Prompt: "Create api.txt at v1"},
+			{ID: "b", Prompt: "Update api.txt to v2", DependsOn: []string{"a"}},
+			{ID: "c", Prompt: "Read api.txt", DependsOn: []string{"a", "b"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := waitTerminal(t, svc, plan.ID)
+	svc.WaitIdle()
+	a, b, c := taskByID(done, "a"), taskByID(done, "b"), taskByID(done, "c")
+	if done.Status != StatusSucceeded || !reflect.DeepEqual(sessions.merges[b.SessionID], []string{a.SessionID}) {
+		t.Fatalf("expected b to inherit a: %+v, merges=%v", done, sessions.merges)
+	}
+	if got := sessions.merges[c.SessionID]; !reflect.DeepEqual(got, []string{b.SessionID}) {
+		t.Fatalf("c merged %v, want only %s; reapplying a would conflict with b's edit", got, b.SessionID)
+	}
+	if !strings.Contains(sessions.prompts[c.SessionID], "Completed prerequisites: a, b") {
+		t.Fatalf("lost direct dependency in prompt: %q", sessions.prompts[c.SessionID])
+	}
+}
+
+func TestPartitionPrerequisitesPrunesAncestorsAcrossRootsOnlyWithinDependencyGraph(t *testing.T) {
+	plan := Plan{Directory: "/main", Tasks: []TaskState{
+		{ID: "c", DependsOn: []string{"a", "via", "independent"}},
+		{ID: "independent", SessionID: "ses_independent"},
+		{ID: "via", WorkspaceDir: "/extra", DependsOn: []string{"b"}, SessionID: "ses_via"},
+		{ID: "b", DependsOn: []string{"bridge"}, SessionID: "ses_b"},
+		{ID: "bridge", WorkspaceDir: "/extra", DependsOn: []string{"a"}, SessionID: "ses_bridge"},
+		{ID: "a", SessionID: "ses_a"},
+		{ID: "unrelated", DependsOn: []string{"b"}, SessionID: "ses_unrelated"},
+	}}
+	same, cross, merge := partitionTaskPrerequisites(plan, 0)
+	if !reflect.DeepEqual(same, []string{"a", "independent"}) || !reflect.DeepEqual(cross, []string{"via"}) {
+		t.Fatalf("wrong direct dependencies: same=%v cross=%v", same, cross)
+	}
+	if !reflect.DeepEqual(merge, []string{"ses_independent", "ses_b"}) {
+		t.Fatalf("wrong same-root leaves in plan order: %v", merge)
+	}
+}
+
 func TestLeafSessionIDsPerRootPreservesCrossRepoParentLeaf(t *testing.T) {
 	plan := Plan{
 		Directory: "/ws/primary",

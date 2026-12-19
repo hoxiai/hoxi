@@ -17,9 +17,9 @@ import {
 } from "../store/workspace";
 import { forkFromMessage, removeSessionFromStore, selectSession } from "../store/workspace";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
-import { submitSessionPrompt } from "../store/session-goal";
+import { prepareComposerSubmission, submitSessionPrompt } from "../store/session-goal";
 import { drainNextQueuedPrompt, sendQueuedPromptNow } from "../store/workspace-session-messages";
-import { enqueueSessionPrompt } from "../store/prompt-queue";
+import { editQueuedPrompt, enqueueSessionPrompt } from "../store/prompt-queue";
 
 const defaults: SessionAIConfig = {
   model: { providerID: "default-provider", modelID: "default-model" }, agent: "build", effort: "medium",
@@ -482,6 +482,83 @@ describe("session AI configuration", () => {
       assertEqual(options?.variant, configB.effort);
       assertEqual(options?.directory, `/ai-test/${b}`);
       assertDisplayed(configA);
+    });
+  });
+
+  it("queues a folder-prefixed /plan as plan even when the current mode is build", async () => {
+    await withAIFixture(async (id) => {
+      initializeSessionAI(id, defaults);
+      setWorkspace("statusBySession", id, { type: "busy" });
+      const folders = "Referenced folders:\n- `src/` (workspace folder)";
+      await submitSessionPrompt(`${folders}\n\n/plan inspect`, id);
+      const queued = workspace.queuedPromptsBySession[id][0];
+      assertEqual(queued.agent, "plan");
+      assertEqual(queued.text, `${folders}\n\ninspect`);
+      const calls: Parameters<typeof hoxiAPI.sendPromptAsync>[] = [];
+      hoxiAPI.sendPromptAsync = async (...args) => { calls.push(args); };
+      setWorkspace("statusBySession", id, { type: "idle" });
+      await drainNextQueuedPrompt(id);
+      assertEqual(calls.length, 1);
+      assertEqual(calls[0][2]?.agent, "plan");
+      assertEqual(calls[0][1], `${folders}\n\ninspect`);
+    });
+  });
+
+  it("uses only the typed mode when folder references and collapsed pastes are combined", async () => {
+    await withAIFixture(async (id) => {
+      initializeSessionAI(id, defaults);
+      setWorkspace("statusBySession", id, { type: "busy" });
+      const expand = (body: string) => `Referenced folders:\n- \`src/\` (workspace folder)\n\n/build pasted\n\n${body}`;
+      for (const typed of ["/plan inspect", "follow up"]) {
+        const submission = prepareComposerSubmission(typed, "/ai-test", expand);
+        await submitSessionPrompt(submission, id);
+      }
+      const queued = workspace.queuedPromptsBySession[id];
+      assertDeepEqual(queued.map((q) => [q.agent, q.text]), [
+        ["plan", expand("inspect")], ["plan", expand("follow up")],
+      ]);
+    });
+  });
+
+  it("queues pasted command examples as data without executing local actions", async () => {
+    await withAIFixture(async (id) => {
+      initializeSessionAI(id, configA);
+      setWorkspace("statusBySession", id, { type: "busy" });
+      const examples = ["/build demo", "/goal clear", "/subtasks sample"];
+      for (const example of examples) {
+        const submission = prepareComposerSubmission("", "/ai-test", () => example);
+        await submitSessionPrompt(submission, id);
+      }
+      assertDeepEqual(workspace.queuedPromptsBySession[id].map((q) => [q.agent, q.text]),
+        examples.map((example) => ["plan", example]));
+    });
+  });
+
+  it("does not switch to build for a slash example in inline review comments", async () => {
+    await withAIFixture(async (id) => {
+      initializeSessionAI(id, configA);
+      setWorkspace("statusBySession", id, { type: "busy" });
+      const review = "Please address the following inline code review comments:\n- `api.go`: example\n\n/build demo";
+      const prepared = prepareComposerSubmission("inspect only", "/ai-test", (body) => body);
+      const prompt = `${review}\n\n${prepared.prompt}`;
+      await submitSessionPrompt({ ...prepared, prompt }, id);
+      assertEqual(workspace.queuedPromptsBySession[id][0].agent, "plan");
+      assertEqual(workspace.queuedPromptsBySession[id][0].text, prompt);
+    });
+  });
+
+  it("honors an explicit folder mode when editing an existing build queue item", async () => {
+    await withAIFixture(async (id) => {
+      initializeSessionAI(id, defaults);
+      setWorkspace("statusBySession", id, { type: "busy" });
+      const original = enqueueSessionPrompt(id, "before", { agent: "build" });
+      editQueuedPrompt(id, original.id);
+      const folders = "Referenced folders:\n- `src/` (workspace folder)";
+      await submitSessionPrompt(`${folders}\n\n/plan updated`, id);
+      const edited = workspace.queuedPromptsBySession[id][0];
+      assertEqual(edited.id, original.id);
+      assertEqual(edited.agent, "plan");
+      assertEqual(edited.text, `${folders}\n\nupdated`);
     });
   });
 

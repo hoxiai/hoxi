@@ -358,25 +358,15 @@ func partitionTaskPrerequisites(plan Plan, taskIndex int) (sameRootIDs []string,
 	if len(mergeIndices) == 0 {
 		return sameRootIDs, crossRootIDs, nil
 	}
-	ordered := make([]int, 0, len(mergeIndices))
-	for idx := range mergeIndices {
-		ordered = append(ordered, idx)
-	}
-	sort.Ints(ordered)
-	mergeSessionIDs = make([]string, 0, len(ordered))
-	for _, idx := range ordered {
-		if sid := strings.TrimSpace(plan.Tasks[idx].SessionID); sid != "" {
-			mergeSessionIDs = append(mergeSessionIDs, sid)
-		}
-	}
-	return sameRootIDs, crossRootIDs, mergeSessionIDs
+	// A dependency can also be an ancestor of another dependency. Merging
+	// both would replay an older version of an already inherited change.
+	return sameRootIDs, crossRootIDs, leafSessionIDsPerRoot(plan, mergeIndices)
 }
 
-// leafSessionIDsPerRoot returns the leaf task session IDs for every workspace
-// root touched by plan, preserving plan task order. A task is superseded only
-// when another task in the SAME workspace root transitively depends on it, so
-// cross-repository dependencies never drop a repository's leaf changes.
-func leafSessionIDsPerRoot(plan Plan) []string {
+// leafSessionIDsPerRoot returns same-root leaves in plan order. Only selected
+// tasks can supersede each other (nil selects the whole plan), but paths between
+// them may pass through any task, including tasks in other repositories.
+func leafSessionIDsPerRoot(plan Plan, selected map[int]bool) []string {
 	n := len(plan.Tasks)
 	if n == 0 {
 		return nil
@@ -392,6 +382,9 @@ func leafSessionIDsPerRoot(plan Plan) []string {
 	// transitively depends on u.
 	superseded := make([]bool, n)
 	for v := 0; v < n; v++ {
+		if selected != nil && !selected[v] {
+			continue
+		}
 		vRoot := roots[v]
 		visited := make([]bool, n)
 		stack := append([]string(nil), plan.Tasks[v].DependsOn...)
@@ -412,7 +405,7 @@ func leafSessionIDsPerRoot(plan Plan) []string {
 
 	out := make([]string, 0, n)
 	for i, task := range plan.Tasks {
-		if !superseded[i] && strings.TrimSpace(task.SessionID) != "" {
+		if (selected == nil || selected[i]) && !superseded[i] && strings.TrimSpace(task.SessionID) != "" {
 			out = append(out, strings.TrimSpace(task.SessionID))
 		}
 	}

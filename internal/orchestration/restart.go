@@ -32,6 +32,30 @@ func (s *Service) restorePlan(plan Plan, now int64) *planRun {
 		epoch = 1
 		plan.Epoch = epoch
 	}
+	if plan.Status == StatusCancelled {
+		// Cancel snapshots the plan before aborting its workers. After a
+		// process restart no worker remains to settle that snapshot for Retry.
+		changed := plan.RestartPending
+		plan.RestartPending = false
+		if plan.FinalizeStatus == FinalizePending {
+			plan.FinalizeStatus = FinalizeSkipped
+			changed = true
+		}
+		for i := range plan.Tasks {
+			task := &plan.Tasks[i]
+			if task.Status == StatusRunning || task.Status == StatusQueued {
+				task.Status = StatusCancelled
+				task.Error = "cancelled"
+				task.EndedAt = now
+				changed = true
+			}
+		}
+		if changed {
+			plan.UpdatedAt = now
+			_ = s.store.SaveSeq(plan, 1)
+		}
+		return &planRun{plan: plan, epoch: epoch, seq: 1}
+	}
 	maxAgeMs := convoyRestartMaxAge.Milliseconds()
 	fresh := maxAgeMs <= 0 || (plan.UpdatedAt > 0 && now-plan.UpdatedAt <= maxAgeMs)
 	if terminal(plan.Status) {

@@ -209,6 +209,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// A space in prose ends a bare home path. Allow it inside a username only
+// when a separator or closing delimiter marks the end of the segment.
+const homePrefix = /(?:[a-z]:[\\/]Users[\\/]|\/(?:Users|home)\/)/.source;
+const homeWord = /[^\\/\s"'`<>|:,;()\[\]\uff08\uff09\u3002\uff0c]+/.source;
+const homeEnd = /[\\/"'`)\]\uff09]/.source;
+const homeInText = new RegExp(`${homePrefix}${homeWord}(?:(?: +${homeWord})+(?=${homeEnd}))?`, "gi");
+const homeDirectory = new RegExp(`^${homePrefix}[^\\\\/]+[\\\\/]*$`, "i");
+
 export function shortenLocalPaths(input: string, workspaceDir?: string): string {
   if (!input) return "";
   let out = input;
@@ -236,10 +244,7 @@ export function shortenLocalPaths(input: string, workspaceDir?: string): string 
     }
   }
 
-  out = out.replace(/\/Users\/[^/\s"'`<>|:,;)\]]+(?=\/|$)/g, "~");
-  out = out.replace(/\/home\/[^/\s"'`<>|:,;)\]]+(?=\/|$)/g, "~");
-  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"'`<>|:,;)\]]+(?=\\|$)/g, "~");
-  return out;
+  return out.replace(homeInText, (path) => path.endsWith(".") ? "~." : "~");
 }
 
 // ---------------------------------------------------------------------------
@@ -576,9 +581,9 @@ export function groupTurnsIntoExchanges(
               isSingleQuote: false,
               items: folderParsed.folders.map((folder) => ({
                 kind: "record",
-                title: cleanText(folder.displayPath),
+                title: options.hideLocalPaths && homeDirectory.test(folder.path) ? "~" : cleanText(folder.displayPath),
                 ...(folder.scope === "outside" ? { badge: "External" } : {}),
-                preview: cleanText(folder.path),
+                ...(!options.hideLocalPaths ? { preview: cleanText(folder.path) } : {}),
               })),
             });
           }
@@ -727,7 +732,8 @@ export function buildShareDocument(
         : [],
     }));
 
-  const rawTitle = (session?.title || "").trim() || sessionID;
+  const title = (session?.title || "").trim() || sessionID;
+  const rawTitle = options.hideLocalPaths ? shortenLocalPaths(title, workDir) : title;
   const titleRedaction = options.redactSecrets
     ? redactShareSecrets(rawTitle)
     : { text: rawTitle, count: 0 };
@@ -740,7 +746,8 @@ export function buildShareDocument(
     session?.modelID ||
     "";
 
-  const projectLabel = workDir ? basenameOf(workDir.replace(/\/\.hoxi\/worktrees\/.*$/, "")) : "";
+  const projectDir = workDir.replace(/\/\.hoxi\/worktrees\/.*$/, "");
+  const projectLabel = options.hideLocalPaths && homeDirectory.test(projectDir) ? "~" : basenameOf(projectDir);
 
   return {
     sessionID,

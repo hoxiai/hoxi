@@ -21,8 +21,14 @@ export interface EditingQueuedPromptState {
   switchedFromAnotherQueuedItem?: boolean;
 }
 
+export interface PreparedComposerSubmission {
+  prompt: string;
+  mode: "plan" | "build" | null;
+}
+
 export interface LiveQueuedEditDraft {
   text: string;
+  mode?: PreparedComposerSubmission["mode"];
   attachments: QueuedPromptAttachment[];
   skillSelection?: SkillSelection;
   subagent?: string;
@@ -208,6 +214,7 @@ export function flushEditingQueuedPromptToQueue(
     ? {
         ...base,
         text: live!.text,
+        agent: live!.mode ?? base.agent,
         attachments: nextAttachments.map((a) => ({ ...a })),
         ...(nextSkill ? { skillSelection: { ...nextSkill } } : {}),
         ...(nextSubagent ? { subagent: nextSubagent } : {}),
@@ -377,7 +384,7 @@ export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TCon
   getText: () => string;
   setText: (text: string) => void;
   setCursorOffset: (offset: number) => void;
-  getExpandedText: () => string;
+  getExpandedText: () => string | PreparedComposerSubmission;
   getPromptAttachments: () => QueuedPromptAttachment[];
   getImages: () => TImage[];
   replaceImages: (items: TImage[]) => void;
@@ -410,15 +417,16 @@ export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TCon
 export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContext = any, TFolder = any>(
   params: ComposerQueuedEditBridgeParams<TImage, TPaste, TContext, TFolder>
 ) {
-  const getter = (sid: string): LiveQueuedEditDraft | null =>
-    sid === params.sessionID()
-      ? {
-          text: params.getExpandedText(),
-          attachments: params.getPromptAttachments(),
-          skillSelection: params.getSelectedSkill() ?? undefined,
-          subagent: params.getSelectedSubagent?.() ?? undefined,
-        }
-      : null;
+  const getter = (sid: string): LiveQueuedEditDraft | null => {
+    if (sid !== params.sessionID()) return null;
+    const expanded = params.getExpandedText();
+    return {
+      ...(typeof expanded === "string" ? { text: expanded } : { text: expanded.prompt, mode: expanded.mode }),
+      attachments: params.getPromptAttachments(),
+      skillSelection: params.getSelectedSkill() ?? undefined,
+      subagent: params.getSelectedSubagent?.() ?? undefined,
+    };
+  };
   const applyInputs = (
     id: string | null,
     nextText: string,

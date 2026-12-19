@@ -4,10 +4,11 @@
 // dispatchSessionPrompt. Goal state itself lives in session-goal-state.
 import { t } from "../i18n";
 import { hoxiAPI } from "../services/api";
+import { parseFolderReferencesFromPrompt, splitInlineReviews } from "./folder-prompt";
 import { spawnBackgroundSubtask } from "./orchestration";
 import { buildProposeSubtasksPrompt, parseSubtasksCommand } from "./orchestration-parser";
 import { isSessionBusy, sessionDirectory } from "./session-query";
-import { hasEditingQueuedPrompt } from "./prompt-queue";
+import { hasEditingQueuedPrompt, type PreparedComposerSubmission } from "./prompt-queue";
 import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";
 import { canRevertSession } from "./session-capabilities";
 import { revertToHere } from "./session-revert";
@@ -177,36 +178,26 @@ function hasCustomWorkspaceCommand(dir: string | undefined, name: string): boole
   return Boolean(set?.has(name.toLowerCase()));
 }
 
-const REVIEW_HEADER_PREFIX = "Please address the following inline code review comments:\n";
-
 export function parseComposerControlCommand(
   text: string,
   directory?: string
 ): ComposerControlCommand | null {
   const trimmed = text.trim();
-  if (trimmed.startsWith(REVIEW_HEADER_PREFIX)) {
-    const splitIdx = trimmed.indexOf("\n\n/");
-    if (splitIdx > 0) {
-      const prefix = trimmed.slice(0, splitIdx);
-      const tail = trimmed.slice(splitIdx + 2).trim();
-      const modeMatch = tail.match(/^\/(plan|build)(?:\s+([\s\S]*))?$/i);
-      if (modeMatch) {
-        const mode = modeMatch[1].toLowerCase() as "plan" | "build";
-        if (!hasCustomWorkspaceCommand(directory, mode)) {
-          const rest = (modeMatch[2] ?? "").trim();
-          return {
-            kind: "mode",
-            mode,
-            prompt: rest ? `${prefix}\n\n${rest}` : prefix,
-          };
-        }
-      }
-    }
-    return null;
-  }
-  if (!trimmed.startsWith("/")) return null;
-  const cmdName = trimmed.slice(1).split(/\s+/)[0]?.toLowerCase() || "";
+  const { reviews, rest } = splitInlineReviews(trimmed);
+  const parsed = parseFolderReferencesFromPrompt(rest);
+  const instruction = parsed.bodyText.trim();
+  if (!instruction.startsWith("/")) return null;
+  const cmdName = instruction.slice(1).split(/\s+/)[0]?.toLowerCase() || "";
   if (hasCustomWorkspaceCommand(directory, cmdName)) return null;
+
+  // Only mode switches can carry these headers. Never treat e.g. /undo inside
+  // an attachment-bearing prompt as a standalone local action.
+  if (cmdName === "plan" || cmdName === "build") {
+    const folders = parsed.hasFolders ? rest.split(/\r?\n\r?\n/, 1)[0] : "";
+    const body = instruction.slice(cmdName.length + 1).trim();
+    return { kind: "mode", mode: cmdName, prompt: [reviews, folders, body].filter(Boolean).join("\n\n") };
+  }
+  if (reviews || parsed.hasFolders) return null;
 
   if (/^\/(?:new|clear)$/i.test(trimmed)) return { kind: "new" };
   if (/^\/diff$/i.test(trimmed)) return { kind: "diff" };
@@ -219,14 +210,6 @@ export function parseComposerControlCommand(
     if (/^off$/i.test(rest)) return { kind: "fast", action: "off", prompt: "" };
     return { kind: "fast", action: "on", prompt: rest };
   }
-  const modeMatch = trimmed.match(/^\/(plan|build)(?:\s+([\s\S]*))?$/i);
-  if (modeMatch) {
-    return {
-      kind: "mode",
-      mode: modeMatch[1].toLowerCase() as "plan" | "build",
-      prompt: (modeMatch[2] ?? "").trim(),
-    };
-  }
   return null;
 }
 
@@ -237,18 +220,29 @@ export function isPureLocalSlashCommand(text: string, directory?: string): boole
   return true;
 }
 
+// Resolve the user's mode before prepending reviews, pastes or references.
+// A slash in any of those blocks is data, not a command.
+export function prepareComposerSubmission(typed: string, directory: string, expand: (body: string) => string): PreparedComposerSubmission {
+  const command = typed.trimStart().startsWith("/") ? parseComposerControlCommand(typed, directory) : null;
+  return command?.kind === "mode"
+    ? { prompt: expand(command.prompt), mode: command.mode }
+    : { prompt: expand(typed), mode: null };
+}
+
 /**
  * Sends a prompt from the composer or any other caller: goal and local control
  * commands are handled locally, everything else is dispatched (or queued while busy).
  */
 export async function submitSessionPrompt(
-  promptText: string,
+  input: string | PreparedComposerSubmission,
   targetSessionID?: string | null,
   options?: Parameters<typeof dispatchSessionPrompt>[2]
 ): Promise<string> {
   const sid = targetSessionID ?? workspace.activeSessionID;
   const effectiveDir = options?.directory || sessionDirectory(sid) || workspace.rootDir || undefined;
-  const controlCommand = parseComposerControlCommand(promptText, effectiveDir);
+  const controlCommand: ComposerControlCommand | null = typeof input === "string"
+    ? parseComposerControlCommand(input, effectiveDir)
+    : input.mode ? { kind: "mode", mode: input.mode, prompt: input.prompt } : null;
   if (controlCommand) {
     switch (controlCommand.kind) {
       case "new":
@@ -272,7 +266,7 @@ export async function submitSessionPrompt(
       case "mode":
         setActiveAgent(controlCommand.mode, sid);
         if (!controlCommand.prompt) return "";
-        return dispatchSessionPrompt(controlCommand.prompt, targetSessionID, options);
+        return dispatchSessionPrompt(controlCommand.prompt, targetSessionID, { ...options, agent: controlCommand.mode });
       case "fast":
         if (controlCommand.action === "toggle") toggleFastMode(sid);
         else setFastMode(controlCommand.action === "on", sid);
@@ -280,6 +274,10 @@ export async function submitSessionPrompt(
         return dispatchSessionPrompt(controlCommand.prompt, targetSessionID, options);
     }
   }
+  // Prepared content can begin with an example such as /goal or /subtask
+  // from a collapsed paste. Never parse expanded data as another command.
+  if (typeof input !== "string") return dispatchSessionPrompt(input.prompt, targetSessionID, options);
+  const promptText = input;
   if (promptText.trim().toLowerCase() === "/compact") {
     const sid = targetSessionID ?? workspace.activeSessionID;
     const sel = workspace.selectedModel;
