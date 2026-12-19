@@ -747,6 +747,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	g.mux.HandleFunc("/api/hoxi/file/search", g.handleFileSearch)
 	g.mux.HandleFunc("/api/hoxi/file/open", g.handleFileOpen)
 	g.mux.HandleFunc("/api/hoxi/file/stage", g.handleFileStage)
+	g.mux.HandleFunc("/api/hoxi/file/inspect-dropped", g.handleFileInspectDropped)
 	g.mux.HandleFunc("/api/hoxi/file/assets", g.handleFileAssets)
 	g.mux.HandleFunc("/api/hoxi/file/spreadsheet-edit", g.handleFileSpreadsheetEdit)
 	g.mux.Handle("/api/", http.StripPrefix("/api", g.proxy))

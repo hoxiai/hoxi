@@ -190,6 +190,7 @@ func isTokenProtectedHoxiHostPath(requestPath string) bool {
 		"/api/hoxi/file/open",
 		"/api/hoxi/file/save",
 		"/api/hoxi/file/save-images",
+		"/api/hoxi/file/inspect-dropped",
 		"/api/hoxi/provider/catalog",
 		"/api/hoxi/provider/auth-methods",
 		"/api/hoxi/provider/config",

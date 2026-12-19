@@ -574,31 +574,52 @@ export async function saveWorkspaceProfile(
   return saved;
 }
 
+export async function addFolderPathToWorkspace(
+  dirOrWorkspaceID: string,
+  folderPath: string
+): Promise<boolean> {
+  const newPath = normalizeFolderPath(folderPath);
+  if (!newPath || isInvalidProjectPath(newPath)) return false;
+  const existing =
+    findWorkspaceProfileById(dirOrWorkspaceID) ?? findWorkspaceProfileByDir(dirOrWorkspaceID);
+  if (existing) {
+    if (existing.folders.some((f) => normalizeFolderPath(f.path) === newPath)) return true;
+    const folders = [
+      ...existing.folders.map((f) => ({ path: f.path, isPrimary: f.isPrimary })),
+      { path: newPath, isPrimary: false },
+    ];
+    await saveWorkspaceProfile({ name: existing.name, color: existing.color, folders }, existing.id);
+    return true;
+  }
+  const primaryDir = normalizeFolderPath(dirOrWorkspaceID) || normalizeFolderPath(workspace.rootDir);
+  const folders =
+    primaryDir && !isInvalidProjectPath(primaryDir) && primaryDir !== newPath
+      ? [
+          { path: primaryDir, isPrimary: true },
+          { path: newPath, isPrimary: false },
+        ]
+      : [{ path: newPath, isPrimary: true }];
+  await saveWorkspaceProfile({ folders });
+  if (!normalizeFolderPath(workspace.rootDir)) {
+    await switchWorkspace(newPath);
+  }
+  return true;
+}
+
+export function inspectDroppedLocalPaths(input: {
+  directory?: string;
+  sessionID?: string;
+  workspaceFolders?: string[];
+  paths: string[];
+}) {
+  return hoxiAPI.inspectDroppedPaths(input);
+}
+
 export async function quickAddFolderToWorkspace(dirOrWorkspaceID: string): Promise<void> {
   try {
     const picked = await hoxiAPI.openDirectoryDialog();
-    const newPath = normalizeFolderPath(picked?.path);
-    if (!newPath || isInvalidProjectPath(newPath)) return;
-    const existing =
-      findWorkspaceProfileById(dirOrWorkspaceID) ?? findWorkspaceProfileByDir(dirOrWorkspaceID);
-    if (existing) {
-      if (existing.folders.some((f) => normalizeFolderPath(f.path) === newPath)) return;
-      const folders = [
-        ...existing.folders.map((f) => ({ path: f.path, isPrimary: f.isPrimary })),
-        { path: newPath, isPrimary: false },
-      ];
-      await saveWorkspaceProfile({ name: existing.name, color: existing.color, folders }, existing.id);
-    } else {
-      const primaryDir = normalizeFolderPath(dirOrWorkspaceID) || workspace.rootDir;
-      const folders =
-        primaryDir && !isInvalidProjectPath(primaryDir) && primaryDir !== newPath
-          ? [
-              { path: primaryDir, isPrimary: true },
-              { path: newPath, isPrimary: false },
-            ]
-          : [{ path: newPath, isPrimary: true }];
-      await saveWorkspaceProfile({ folders });
-    }
+    if (!picked?.path) return;
+    await addFolderPathToWorkspace(dirOrWorkspaceID, picked.path);
   } catch (err) {
     console.error("quickAddFolderToWorkspace error:", err);
   }

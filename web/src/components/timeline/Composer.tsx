@@ -26,14 +26,9 @@ const CodeSearchModal = lazy(() => import("../codeindex/CodeSearchModal"));
 const ConvoyModal = lazy(() => import("../orchestration/ConvoyModal"));
 import { isWorkSurface } from "../layout/surface-extension";
 import {
-  createComposerAutocomplete,
-  createContextAttachments,
-  createImageAttachments,
-  createPasteCollapse,
-  createPromptHistory,
-  createSessionDraftSync,
-  inspectPromptContextMentions,
-  resolveContextMentionsForSend,
+  createComposerAutocomplete, createContextAttachments, createFolderReferences,
+  createImageAttachments, createPasteCollapse, createPromptHistory, createSessionDraftSync,
+  inspectPromptContextMentions, resolveContextMentionsForSend,
 } from "./composer-hooks";
 import type { ContextEnvelope } from "../../store/workspace";
 import { locale, t } from "../../i18n";
@@ -81,6 +76,7 @@ export default function Composer() {
 
   let textareaRef: HTMLTextAreaElement | undefined;
   let fileInputRef: HTMLInputElement | undefined;
+  let composerBoxRef: HTMLDivElement | undefined;
   let composing = false;
   const [focused, setFocused] = createSignal(false);
   const [imeComposing, setImeComposing] = createSignal(false);
@@ -199,7 +195,11 @@ export default function Composer() {
     },
     cursorOffset
   );
-  const imgAttach = createImageAttachments(sessionID, () => workspace.rootDir);
+  const folderRefs = createFolderReferences(sessionID, () => workspace.rootDir, {
+    onNotice: (msg) => imgAttach.setNotice(msg),
+  });
+  const imgAttach = createImageAttachments(sessionID, () => workspace.rootDir, { folderRefs });
+  onCleanup(imgAttach.bindDesktopFileDrop(() => composerBoxRef ?? null, () => !isWorkSurface()));
   createEffect(() => {
     if (workspace.selectedModel && imgAttach.notice() === t("timeline.selectModelToSend")) imgAttach.clearNotice();
   });
@@ -213,10 +213,11 @@ export default function Composer() {
     const dismissed = dismissedGhost();
     return promptHistory.suggestCompletion(val, dismissed ? new Set([dismissed]) : null);
   });
-  const expandComposerInput = () => contextAttach.serializeIntoPrompt(pasteCollapse.expandIntoPrompt(text()));
+  const expandComposerInput = () =>
+    folderRefs.serializeIntoPrompt(contextAttach.serializeIntoPrompt(pasteCollapse.expandIntoPrompt(text())));
   const draftSync = createSessionDraftSync({
     sessionID, directory: () => workspace.rootDir, enabled: () => !isWorkSurface(), resetRequest: () => workspace.newThreadRequest,
-    text, setText, imgAttach, pasteCollapse, contextAttach,
+    text, setText, imgAttach, pasteCollapse, contextAttach, folderRefs,
     onAfterRestore: () => {
       ac.reset();
       if (isWorkSurface()) return;
@@ -230,6 +231,7 @@ export default function Composer() {
     replaceImages: (items) => imgAttach.replaceImages(items), restoreFromAttachments: (atts) => imgAttach.restoreFromAttachments(atts),
     getPastes: () => pasteCollapse.pastes(), replacePastes: (items) => pasteCollapse.replacePastes(items),
     getContexts: () => contextAttach.contexts(), replaceContexts: (items) => contextAttach.replaceContexts(items),
+    getFolders: () => folderRefs.folders(), replaceFolders: (items) => folderRefs.replaceFolders(items),
     extractContextsFromText: (raw, append) => contextAttach.extractFromPromptText(raw, append),
     getSelectedSkill: () => selectedSkill() ?? null, selectSkill: (id, skill, dir) => selectComposerSkill(id, skill, undefined, dir),
     getSelectedSubagent: () => selectedSubagent() ?? null, selectSubagent: (id, sub, dir) => selectComposerSubagent(id, sub, dir),
@@ -296,16 +298,10 @@ export default function Composer() {
   });
 
   const canSend = () =>
-    (text().trim().length > 0 ||
-      Boolean(selectedSkill()) ||
-      reviewComments().length > 0 ||
-      imgAttach.images().length > 0 ||
-      pasteCollapse.pastes().length > 0 ||
-      contextAttach.contexts().length > 0) &&
-    imgAttach.pendingCount() === 0 &&
-    !sending() &&
-    !switchingSandbox() &&
-    !choosingFolder();
+    (text().trim().length > 0 || Boolean(selectedSkill()) || reviewComments().length > 0 ||
+      imgAttach.images().length > 0 || folderRefs.folders().length > 0 ||
+      pasteCollapse.pastes().length > 0 || contextAttach.contexts().length > 0) &&
+    imgAttach.pendingCount() === 0 && !sending() && !switchingSandbox() && !choosingFolder();
 
   const formatPayloadWithReviews = (raw: string, comments: Array<{ id: string; file: string; line?: number; body: string }>): { prompt: string; reviewIDs: string[] } => {
     const reviewIDs = comments.map((comment) => comment.id);
@@ -365,6 +361,7 @@ export default function Composer() {
       images: imgAttach.images(),
       pastes: pasteCollapse.pastes(),
       contexts: contextAttach.contexts(),
+      folders: folderRefs.folders(),
       skill: currentSkill,
       subagent: currentSubagent,
     };
@@ -534,11 +531,13 @@ export default function Composer() {
     const prevText = text();
     const prevPastes = pasteCollapse.pastes();
     const prevContexts = contextAttach.contexts();
+    const prevFolders = folderRefs.folders();
     const prevSubagent = selectedSubagent();
     setSpawningSubtask(true);
     setText("");
     pasteCollapse.clearPastes();
     contextAttach.clearContexts();
+    folderRefs.clearFolders();
     selectComposerSubagent(draftSessionID, null, draftDirectory);
     draftSync.clearCurrentDraft(draftSessionID, draftDirectory);
     ac.reset();
@@ -549,10 +548,8 @@ export default function Composer() {
     } catch (err) {
       if (prevSubagent) selectComposerSubagent(draftSessionID, prevSubagent, draftDirectory);
       draftSync.restoreFailedDraft(
-        { text: prevText, images: [], pastes: prevPastes, contexts: prevContexts },
-        draftSessionID,
-        draftDirectory,
-        errorMessageOf(err, t("common.error"))
+        { text: prevText, images: [], pastes: prevPastes, contexts: prevContexts, folders: prevFolders },
+        draftSessionID, draftDirectory, errorMessageOf(err, t("common.error"))
       );
     } finally {
       setSpawningSubtask(false);
@@ -628,6 +625,7 @@ export default function Composer() {
 
         {/* Main Glass Composer Box */}
         <div
+          ref={(el) => { composerBoxRef = el; }}
           class={`chat-composer-glass flex w-full flex-col rounded-2xl px-4 pt-3.5 pb-3 transition-colors ${
             imgAttach.dragging() ? "ring-2 ring-[var(--accent-primary)]" : ""
           }`}
@@ -638,6 +636,11 @@ export default function Composer() {
           {/* Kilo Attachment & Collapsed Paste Chips Shelf */}
           <ComposerAttachmentChips
             images={imgAttach.images()}
+            folders={folderRefs.folders()}
+            activeDirectory={sessionDirectory(sessionID()) || workspace.rootDir}
+            onRemoveFolder={folderRefs.removeFolder}
+            onAddFolderToWorkspace={(f) => void folderRefs.addFolderToActiveWorkspace(f)}
+            isAddingFolder={folderRefs.isAddingFolder}
             pastes={pasteCollapse.pastes()}
             contexts={contextAttach.contexts()}
             onRemoveContext={contextAttach.removeContext}
@@ -743,7 +746,7 @@ export default function Composer() {
             modelPickerRequest={modelPickerRequest()}
             canSend={canSend()}
             canSteer={canSteer()}
-            canSpawnSubtask={Boolean(text().trim() || pasteCollapse.pastes().length > 0 || contextAttach.contexts().length > 0)}
+            canSpawnSubtask={Boolean(text().trim() || pasteCollapse.pastes().length > 0 || contextAttach.contexts().length > 0 || folderRefs.folders().length > 0)}
             sending={sending()}
             spawningSubtask={spawningSubtask()}
             stopping={stopping()}

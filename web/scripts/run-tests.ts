@@ -61,6 +61,7 @@ import "../src/__tests__/image-viewer.test";
 import "../src/__tests__/attachment-context-menu.test";
 import "../src/__tests__/image-memory.test";
 import "../src/__tests__/composer-keyboard.test";
+import "../src/__tests__/composer-folders.test";
 import "../src/__tests__/notification-sound.test";
 import { runAllTests } from "../src/__tests__/test-harness";
 import "../src/__tests__/browser.test";

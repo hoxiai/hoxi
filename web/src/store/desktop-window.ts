@@ -15,6 +15,13 @@ import {
   setWailsFramelessResizeEnabled,
   toggleDesktopWindowMaximise,
 } from "../services/desktop-window";
+import {
+  isDesktopFileDropAvailable,
+  onDesktopFileDrop,
+  type DesktopFileDropPayload,
+} from "../services/desktop-events";
+
+export { isDesktopFileDropAvailable, onDesktopFileDrop, type DesktopFileDropPayload };
 
 export interface DesktopWindowThemeState {
   effective: "light" | "dark";

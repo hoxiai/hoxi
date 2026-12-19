@@ -21,12 +21,14 @@ import { FileIcon } from "../icons";
 import { t } from "../../i18n";
 import type { SkillSelection } from "../../services/api";
 import { ComposerFileChips } from "./ComposerFileChips";
+import { ComposerFolderChips } from "./ComposerFolderChips";
 import { resolveSubagentVisual, SubagentAvatar } from "./SubagentAvatar";
 import type {
   ActiveSlashCommandInfo,
   AutocompleteItem,
   CollapsedPasteItem,
   ContextMentionChipInfo,
+  DroppedFolderItem,
   ImageItem,
 } from "./composer-hooks";
 import { openSettingsModal, type ComposerContextAttachment } from "../../store/workspace";
@@ -212,6 +214,11 @@ export function ComposerAutocompletePopover(props: {
 
 export function ComposerAttachmentChips(props: {
   images: ImageItem[];
+  folders?: DroppedFolderItem[];
+  activeDirectory?: string;
+  onRemoveFolder?: (id: string) => void;
+  onAddFolderToWorkspace?: (folder: DroppedFolderItem) => void;
+  isAddingFolder?: (folderPath: string) => boolean;
   pastes: CollapsedPasteItem[];
   contexts?: ComposerContextAttachment[];
   onRemoveContext?: (id: string) => void;
@@ -281,6 +288,7 @@ export function ComposerAttachmentChips(props: {
           Boolean(props.selectedSkill) ||
           (props.contextMentions?.length ?? 0) > 0 ||
           props.images.length > 0 ||
+          (props.folders?.length ?? 0) > 0 ||
           props.pastes.length > 0 ||
           (props.contexts?.length ?? 0) > 0 ||
           (props.pendingCount ?? 0) > 0
@@ -447,6 +455,15 @@ export function ComposerAttachmentChips(props: {
             )}
           </Show>
           <ComposerFileChips items={props.images} onRemove={props.onRemoveImage} />
+          <Show when={(props.folders?.length ?? 0) > 0 && props.onRemoveFolder}>
+            <ComposerFolderChips
+              folders={props.folders ?? []}
+              activeDirectory={props.activeDirectory}
+              onRemove={(id) => props.onRemoveFolder?.(id)}
+              onAddToWorkspace={props.onAddFolderToWorkspace}
+              isAdding={props.isAddingFolder}
+            />
+          </Show>
 
           <Show when={(props.pendingCount ?? 0) > 0}>
             <div class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] text-[var(--text-muted)]">

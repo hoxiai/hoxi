@@ -79,3 +79,87 @@ export function fillDesktopComposer(text: string): void {
     window.dispatchEvent(new CustomEvent("hoxi:composer-fill", { detail: { text } }));
   }
 }
+
+export interface DesktopFileDropPayload {
+  x: number;
+  y: number;
+  paths: string[];
+}
+
+type DesktopFileDropListener = (payload: DesktopFileDropPayload) => void;
+type WailsOnFileDrop = (
+  callback: (x: number, y: number, paths: string[]) => void,
+  useDropTarget?: boolean
+) => void;
+type WailsOnFileDropOff = () => void;
+
+interface WailsFileDropHost {
+  runtime?: {
+    OnFileDrop?: WailsOnFileDrop;
+    OnFileDropOff?: WailsOnFileDropOff;
+  };
+  wails?: {
+    flags?: {
+      enableWailsDragAndDrop?: boolean;
+    };
+  };
+}
+
+const desktopFileDropListeners = new Set<DesktopFileDropListener>();
+let desktopFileDropRegistered = false;
+
+function wailsFileDropHost(): WailsFileDropHost | null {
+  if (typeof window === "undefined") return null;
+  return window as unknown as WailsFileDropHost;
+}
+
+function dispatchDesktopFileDrop(x: number, y: number, rawPaths: string[]): void {
+  if (!Array.isArray(rawPaths) || rawPaths.length === 0) return;
+  const paths = rawPaths
+    .map((p) => (typeof p === "string" ? p.trim() : ""))
+    .filter(Boolean);
+  if (paths.length === 0) return;
+  const payload: DesktopFileDropPayload = { x, y, paths };
+  for (const listener of Array.from(desktopFileDropListeners)) {
+    listener(payload);
+  }
+}
+
+/**
+ * Reports whether the Wails native file/folder drop bridge is active in the
+ * current host window (provides real OS paths for dropped folders & files).
+ */
+export function isDesktopFileDropAvailable(): boolean {
+  const host = wailsFileDropHost();
+  return Boolean(
+    host?.wails?.flags?.enableWailsDragAndDrop &&
+      typeof host.runtime?.OnFileDrop === "function"
+  );
+}
+
+/**
+ * Subscribes to Wails native OS file/folder drops over elements marked with
+ * `--wails-drop-target: drop`. Coordinates a shared listener set so multiple
+ * subscribers never clash with Wails' single-callback `OnFileDrop` guard.
+ */
+export function onDesktopFileDrop(callback: DesktopFileDropListener): () => void {
+  const host = wailsFileDropHost();
+  if (!host || typeof host.runtime?.OnFileDrop !== "function") {
+    return () => {};
+  }
+  desktopFileDropListeners.add(callback);
+  if (!desktopFileDropRegistered) {
+    desktopFileDropRegistered = true;
+    host.runtime.OnFileDrop(dispatchDesktopFileDrop, true);
+  }
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    desktopFileDropListeners.delete(callback);
+    if (desktopFileDropListeners.size === 0 && desktopFileDropRegistered) {
+      desktopFileDropRegistered = false;
+      host.runtime?.OnFileDropOff?.();
+    }
+  };
+}

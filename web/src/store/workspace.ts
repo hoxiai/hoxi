@@ -186,4 +186,11 @@ export type {
   TurnUndoFilePreview,
   TurnUndoPreviewResponse,
 } from "../services/turn-undo-api";
+export type {
+  DroppedPathBlockReason,
+  DroppedPathInspection,
+  DroppedPathKind,
+  DroppedPathScope,
+  InspectDroppedPathsResponse,
+} from "../services/worktree-api";
 export { errorMessageOf, httpErrorStatus } from "../services/http";

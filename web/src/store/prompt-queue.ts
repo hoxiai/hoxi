@@ -28,11 +28,12 @@ export interface LiveQueuedEditDraft {
   subagent?: string;
 }
 
-export interface StashedComposerDraft<TImage = any, TPaste = any, TContext = any> {
+export interface StashedComposerDraft<TImage = any, TPaste = any, TContext = any, TFolder = any> {
   text: string;
   images: TImage[];
   pastes: TPaste[];
   contexts?: TContext[];
+  folders?: TFolder[];
   skillSelection?: SkillSelection | null;
   subagent?: string | null;
 }
@@ -301,10 +302,10 @@ export function editQueuedPrompt(sessionID: string, itemID: string) {
   });
 }
 
-export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = any>(
+export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = any, TFolder = any>(
   sessionID: string,
   draft: ComposerDraftEdit,
-  currentComposer: StashedComposerDraft<TImage, TPaste, TContext>
+  currentComposer: StashedComposerDraft<TImage, TPaste, TContext, TFolder>
 ): { replaceComposer: boolean; priorDraftText: string } {
   consumeComposerDraftEdit(sessionID);
   if (draft.queuedEdit) {
@@ -314,6 +315,7 @@ export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = an
       currentComposer.images.length > 0 ||
       currentComposer.pastes.length > 0 ||
       (currentComposer.contexts?.length ?? 0) > 0 ||
+      (currentComposer.folders?.length ?? 0) > 0 ||
       Boolean(currentComposer.skillSelection) ||
       Boolean(currentComposer.subagent);
     if (
@@ -326,6 +328,7 @@ export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = an
         images: [...currentComposer.images],
         pastes: [...currentComposer.pastes],
         ...(currentComposer.contexts?.length ? { contexts: [...currentComposer.contexts] } : {}),
+        ...(currentComposer.folders?.length ? { folders: [...currentComposer.folders] } : {}),
         skillSelection: currentComposer.skillSelection
           ? { ...currentComposer.skillSelection }
           : null,
@@ -340,24 +343,24 @@ export function beginComposerDraftEdit<TImage = any, TPaste = any, TContext = an
   }
   if (editingBySession.has(sessionID)) {
     flushEditingQueuedPromptToQueue(sessionID);
-    const stashed = popStashedComposerDraft<TImage, TPaste, TContext>(sessionID);
+    const stashed = popStashedComposerDraft<TImage, TPaste, TContext, TFolder>(sessionID);
     return { replaceComposer: true, priorDraftText: stashed?.text ?? "" };
   }
   return { replaceComposer: false, priorDraftText: currentComposer.text };
 }
 
-export function popStashedComposerDraft<TImage = any, TPaste = any, TContext = any>(
+export function popStashedComposerDraft<TImage = any, TPaste = any, TContext = any, TFolder = any>(
   sessionID?: string | null
-): StashedComposerDraft<TImage, TPaste, TContext> | undefined {
+): StashedComposerDraft<TImage, TPaste, TContext, TFolder> | undefined {
   if (!sessionID) return undefined;
   const stashed = stashedDraftBySession.get(sessionID);
   if (stashed) stashedDraftBySession.delete(sessionID);
-  return stashed as StashedComposerDraft<TImage, TPaste, TContext> | undefined;
+  return stashed as StashedComposerDraft<TImage, TPaste, TContext, TFolder> | undefined;
 }
 
-export function pushStashedComposerDraft<TImage = any, TPaste = any, TContext = any>(
+export function pushStashedComposerDraft<TImage = any, TPaste = any, TContext = any, TFolder = any>(
   sessionID: string,
-  draft: StashedComposerDraft<TImage, TPaste, TContext>
+  draft: StashedComposerDraft<TImage, TPaste, TContext, TFolder>
 ) {
   stashedDraftBySession.set(sessionID, draft);
 }
@@ -369,7 +372,7 @@ export function cancelQueuedEditInComposer(sessionID?: string | null): boolean {
   return true;
 }
 
-export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TContext = any> {
+export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TContext = any, TFolder = any> {
   sessionID: () => string | null;
   getText: () => string;
   setText: (text: string) => void;
@@ -383,6 +386,8 @@ export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TCon
   replacePastes: (items: TPaste[]) => void;
   getContexts?: () => TContext[];
   replaceContexts?: (items: TContext[]) => void;
+  getFolders?: () => TFolder[];
+  replaceFolders?: (items: TFolder[]) => void;
   extractContextsFromText?: (raw: string, append?: boolean) => string;
   getSelectedSkill: () => SkillSelection | null;
   selectSkill: (
@@ -401,8 +406,8 @@ export interface ComposerQueuedEditBridgeParams<TImage = any, TPaste = any, TCon
   onDrain: (sessionID: string) => void;
 }
 
-export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContext = any>(
-  params: ComposerQueuedEditBridgeParams<TImage, TPaste, TContext>
+export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContext = any, TFolder = any>(
+  params: ComposerQueuedEditBridgeParams<TImage, TPaste, TContext, TFolder>
 ) {
   const getter = (sid: string): LiveQueuedEditDraft | null =>
     sid === params.sessionID()
@@ -419,6 +424,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
     images: TImage[],
     pastes: TPaste[],
     contexts: TContext[],
+    folders: TFolder[],
     skill: SkillSelection | null,
     subagent: string | null,
     directory?: string,
@@ -430,6 +436,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
     params.replacePastes(pastes);
     params.replaceImages(images);
     params.replaceContexts?.(contexts);
+    params.replaceFolders?.(folders);
     params.selectSkill(id, skill, directory);
     params.selectSubagent?.(id, subagent, directory);
     if (focus) params.focusEnd(nextText.length);
@@ -437,7 +444,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
   const cancelHandler = (sid: string): boolean => {
     if (!editingBySession.has(sid)) return false;
     cancelEditingQueuedPrompt(sid);
-    const stashed = popStashedComposerDraft<TImage, TPaste, TContext>(sid);
+    const stashed = popStashedComposerDraft<TImage, TPaste, TContext, TFolder>(sid);
     if (sid === params.sessionID()) {
       applyInputs(
         sid,
@@ -445,6 +452,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         stashed?.images ?? [],
         stashed?.pastes ?? [],
         stashed?.contexts ?? [],
+        stashed?.folders ?? [],
         stashed?.skillSelection ?? null,
         stashed?.subagent ?? null,
         undefined,
@@ -468,6 +476,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         images: params.getImages(),
         pastes: params.getPastes(),
         contexts: params.getContexts?.() ?? [],
+        folders: params.getFolders?.() ?? [],
         skillSelection: params.getSelectedSkill(),
         subagent: params.getSelectedSubagent?.() ?? null,
       });
@@ -476,6 +485,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         params.replacePastes([]);
         params.replaceImages([]);
         params.replaceContexts?.([]);
+        params.replaceFolders?.([]);
         params.selectSkill(id, draft.skillSelection ?? null);
         params.selectSubagent?.(id, draft.subagent ?? null);
       } else {
@@ -498,13 +508,13 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
     },
     popStashedBeforeSend: (draftSessionID: string | null) =>
       draftSessionID && hasEditingQueuedPrompt(draftSessionID)
-        ? popStashedComposerDraft<TImage, TPaste, TContext>(draftSessionID)
+        ? popStashedComposerDraft<TImage, TPaste, TContext, TFolder>(draftSessionID)
         : undefined,
     applyAfterClear: (
       draftSessionID: string | null,
       directory: string,
       isCurrent: boolean,
-      stashed?: StashedComposerDraft<TImage, TPaste, TContext>
+      stashed?: StashedComposerDraft<TImage, TPaste, TContext, TFolder>
     ) => {
       if (isCurrent) {
         applyInputs(
@@ -513,6 +523,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
           stashed?.images ?? [],
           stashed?.pastes ?? [],
           stashed?.contexts ?? [],
+          stashed?.folders ?? [],
           stashed?.skillSelection ?? null,
           stashed?.subagent ?? null,
           directory,
@@ -526,7 +537,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
     rollbackStashedOnError: (
       restoreID: string | null,
       isCurrent: boolean,
-      stashed?: StashedComposerDraft<TImage, TPaste, TContext>
+      stashed?: StashedComposerDraft<TImage, TPaste, TContext, TFolder>
     ) => {
       if (!stashed || !restoreID) return false;
       pushStashedComposerDraft(restoreID, stashed);
@@ -535,6 +546,7 @@ export function bindComposerQueuedEditBridge<TImage = any, TPaste = any, TContex
         params.replacePastes([]);
         params.replaceImages([]);
         params.replaceContexts?.([]);
+        params.replaceFolders?.([]);
       }
       params.selectSkill(restoreID, null);
       params.selectSubagent?.(restoreID, null);

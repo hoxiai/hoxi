@@ -446,6 +446,23 @@ export const timeline: TimelineI18n = {
   attachmentTooLarge: "文件「{name}」超过 {maxMB} MB 大小限制",
   attachmentLimitReached: "单条消息最多支持添加 {max} 个附件",
   attachmentReadFailed: "读取附件「{name}」失败",
+  folderChipExternal: "外部目录",
+  folderChipFileCount: "{count} 个文件",
+  folderChipFileCountMore: "{count}+ 个文件",
+  folderChipAddToWorkspace: "加入工作区",
+  folderChipAddingToWorkspace: "加入中…",
+  folderChipAddedToWorkspace: "工作区目录",
+  folderChipRemove: "移除文件夹 {name}",
+  folderLimitReached: "单条消息最多支持引用 {max} 个文件夹",
+  folderDropBlockedSensitive: "已阻止拖入敏感凭据路径：{name}",
+  folderDropBlockedProtected: "已阻止拖入受保护的内部目录：{name}",
+  folderDropBlockedRoot: "不能直接拖入系统根目录",
+  folderDropNotFound: "无法读取拖入的路径：{name}",
+  folderDropInspectFailed: "无法检查拖入的文件夹：{error}",
+  folderWebDropEmpty:
+    "文件夹「{name}」中未找到可附加的支持文件；使用桌面端可直接按路径引用整个文件夹",
+  folderWebDropTruncated:
+    "已从「{name}」导入 {added} 个文件（其余 {skipped} 个已跳过）；使用桌面端可直接按路径引用整个文件夹",
   modelDoesNotSupportImages:
     "模型 {model} 未启用图片输入，请在模型设置中开启 Vision 或切换模型",
   mentionTerminalDetail: "附带近期终端与命令执行输出",

@@ -3,6 +3,7 @@ package app
 import (
 	"runtime"
 
+	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -26,6 +27,17 @@ func buildWindowsAppOptions() *windows.Options {
 		WindowIsTranslucent:               false,
 		DisableFramelessWindowDecorations: false,
 		Theme:                             windows.SystemDefault,
+	}
+}
+
+// buildDragAndDropOptions enables Wails native OS file/folder drop path delivery
+// (OnFileDrop) across macOS, Windows, and Linux. DisableWebViewDrop MUST remain
+// false because WebView2 on Windows resolves native paths through the WebView
+// drop event bridge; disabling WebView drops breaks OnFileDrop on Windows.
+func buildDragAndDropOptions() *options.DragAndDrop {
+	return &options.DragAndDrop{
+		EnableFileDrop:     true,
+		DisableWebViewDrop: false,
 	}
 }
 

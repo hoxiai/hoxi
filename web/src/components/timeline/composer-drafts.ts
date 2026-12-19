@@ -17,7 +17,19 @@ import {
   workspace,
   type ComposerContextAttachment,
   type ContextEnvelope,
+  type DroppedPathScope,
 } from "../../store/workspace";
+
+export interface DroppedFolderItem {
+  id: string;
+  path: string;
+  displayPath: string;
+  name: string;
+  scope: DroppedPathScope;
+  relativePath?: string;
+  fileCount?: number;
+  truncated?: boolean;
+}
 
 export type AttachmentKind =
   | "image"
@@ -51,6 +63,7 @@ export interface SessionComposerDraft {
   images: ImageItem[];
   pastes: CollapsedPasteItem[];
   contexts?: ComposerContextAttachment[];
+  folders?: DroppedFolderItem[];
   notice?: string | null;
 }
 
@@ -262,6 +275,12 @@ export interface DraftImageAttachmentsBridge {
   toPromptAttachments: () => PromptAttachment[];
 }
 
+export interface DraftFolderRefsBridge {
+  folders: Accessor<DroppedFolderItem[]>;
+  replaceFolders: (items: DroppedFolderItem[]) => void;
+  serializeIntoPrompt: (typedText: string) => string;
+}
+
 export function createSessionDraftSync(params: {
   sessionID: Accessor<string | null>;
   directory?: Accessor<string>;
@@ -272,6 +291,7 @@ export function createSessionDraftSync(params: {
   imgAttach: DraftImageAttachmentsBridge;
   pasteCollapse: ReturnType<typeof createPasteCollapse>;
   contextAttach?: ReturnType<typeof createContextAttachments>;
+  folderRefs?: DraftFolderRefsBridge;
   onAfterRestore: () => void;
 }) {
   let activeSessionID = params.sessionID();
@@ -283,17 +303,26 @@ export function createSessionDraftSync(params: {
   const saveOutgoingDraft = () => {
     if (activeSessionID && hasEditingQueuedPrompt(activeSessionID)) {
       const expanded = params.pasteCollapse.expandIntoPrompt(params.text());
+      const withContexts = params.contextAttach ? params.contextAttach.serializeIntoPrompt(expanded) : expanded;
+      const serialized = params.folderRefs ? params.folderRefs.serializeIntoPrompt(withContexts) : withContexts;
       flushEditingQueuedPromptToQueue(activeSessionID, {
-        text: params.contextAttach ? params.contextAttach.serializeIntoPrompt(expanded) : expanded,
+        text: serialized,
         attachments: params.imgAttach.toPromptAttachments(),
         skillSelection: getComposerSkill(activeSessionID, activeDir) ?? undefined,
         subagent: getComposerSubagent(activeSessionID, activeDir) ?? undefined,
       });
-      const stashed = popStashedComposerDraft<ImageItem, CollapsedPasteItem>(activeSessionID);
+      const stashed = popStashedComposerDraft<ImageItem, CollapsedPasteItem, ComposerContextAttachment, DroppedFolderItem>(activeSessionID);
       selectComposerSkill(activeSessionID, stashed?.skillSelection ?? null, undefined, activeDir);
       selectComposerSubagent(activeSessionID, stashed?.subagent ?? null, activeDir);
-      if (stashed && (stashed.text.trim() || stashed.images.length || stashed.pastes.length)) {
-        setSessionDraft(activeKey, { text: stashed.text, images: stashed.images, pastes: stashed.pastes, notice: null });
+      if (stashed && (stashed.text.trim() || stashed.images.length || stashed.pastes.length || stashed.contexts?.length || stashed.folders?.length)) {
+        setSessionDraft(activeKey, {
+          text: stashed.text,
+          images: stashed.images,
+          pastes: stashed.pastes,
+          ...(stashed.contexts?.length ? { contexts: stashed.contexts } : {}),
+          ...(stashed.folders?.length ? { folders: stashed.folders } : {}),
+          notice: null,
+        });
       } else {
         sessionDrafts.delete(activeKey);
       }
@@ -301,14 +330,16 @@ export function createSessionDraftSync(params: {
       return;
     }
     const contexts = params.contextAttach?.contexts() ?? [];
+    const folders = params.folderRefs?.folders() ?? [];
     const draft: SessionComposerDraft = {
       text: params.text(),
       images: params.imgAttach.images(),
       pastes: params.pasteCollapse.pastes(),
       ...(contexts.length > 0 ? { contexts } : {}),
+      ...(folders.length > 0 ? { folders } : {}),
       notice: params.imgAttach.notice(),
     };
-    if (draft.text.trim() || draft.images.length || draft.pastes.length || contexts.length || draft.notice) {
+    if (draft.text.trim() || draft.images.length || draft.pastes.length || contexts.length || folders.length || draft.notice) {
       setSessionDraft(activeKey, draft);
     } else {
       sessionDrafts.delete(activeKey);
@@ -374,6 +405,7 @@ export function createSessionDraftSync(params: {
       params.imgAttach.replaceImages(saved?.images ?? []);
       params.pasteCollapse.replacePastes(saved?.pastes ?? []);
       params.contextAttach?.replaceContexts(saved?.contexts ?? []);
+      params.folderRefs?.replaceFolders(saved?.folders ?? []);
       params.imgAttach.setNotice(saved?.notice ?? null);
       params.onAfterRestore();
     });
@@ -385,6 +417,7 @@ export function createSessionDraftSync(params: {
     params.imgAttach.replaceImages(initial.images);
     params.pasteCollapse.replacePastes(initial.pastes);
     params.contextAttach?.replaceContexts(initial.contexts ?? []);
+    params.folderRefs?.replaceFolders(initial.folders ?? []);
     params.imgAttach.setNotice(initial.notice ?? null);
     params.onAfterRestore();
   }
@@ -413,11 +446,13 @@ export function createSessionDraftSync(params: {
           images: params.imgAttach.images(),
           pastes: params.pasteCollapse.pastes(),
           contexts: params.contextAttach?.contexts() ?? [],
+          folders: params.folderRefs?.folders() ?? [],
         }
       : sessionDrafts.get(key);
     const mergeItems = <T extends { id: string }>(failed: T[], current: T[] = []) =>
       Array.from(new Map([...failed, ...current].map((item) => [item.id, item])).values());
     const mergedContexts = mergeItems(draft.contexts ?? [], existing?.contexts ?? []);
+    const mergedFolders = mergeItems(draft.folders ?? [], existing?.folders ?? []);
     const restored: SessionComposerDraft = {
       text:
         existing?.text && existing.text !== draft.text
@@ -426,6 +461,7 @@ export function createSessionDraftSync(params: {
       images: mergeItems(draft.images, existing?.images),
       pastes: mergeItems(draft.pastes, existing?.pastes),
       ...(mergedContexts.length > 0 ? { contexts: mergedContexts } : {}),
+      ...(mergedFolders.length > 0 ? { folders: mergedFolders } : {}),
       notice,
     };
     setSessionDraft(key, restored);
@@ -434,6 +470,7 @@ export function createSessionDraftSync(params: {
     params.imgAttach.replaceImages(restored.images);
     params.pasteCollapse.replacePastes(restored.pastes);
     params.contextAttach?.replaceContexts(mergedContexts);
+    params.folderRefs?.replaceFolders(mergedFolders);
     params.imgAttach.setNotice(notice);
     params.onAfterRestore();
   };

@@ -36,9 +36,19 @@ import {
   setSessionDraft,
   type AttachmentKind,
   type CollapsedPasteItem,
+  type DroppedFolderItem,
   type ImageItem,
   type SessionComposerDraft,
 } from "./composer-drafts";
+import {
+  createComposerDropCoordinator,
+  createFolderReferences,
+  extractWebDroppedEntries,
+  MAX_DROPPED_FOLDERS,
+  readDroppedWebDirectory,
+  resolveEffectiveFolderScope,
+  serializeFolderReferences,
+} from "./composer-folders";
 
 export {
   applyAutocompleteToken,
@@ -48,23 +58,30 @@ export {
   createComposerAutocomplete,
   createContextAttachment,
   createContextAttachments,
+  createFolderReferences,
   createPasteCollapse,
   createPromptHistory,
   createSessionDraftSync,
   expandContextMentions,
+  extractWebDroppedEntries,
   findAutocompleteToken,
   getDraftEpoch,
   inspectActiveSlashCommand,
   inspectPromptContextMentions,
+  MAX_DROPPED_FOLDERS,
+  readDroppedWebDirectory,
   removeLeadingSlashCommand,
   resolveContextMentionsForSend,
+  resolveEffectiveFolderScope,
   resolveSentSlashCommand,
+  serializeFolderReferences,
   type ActiveSlashCommandInfo,
   type AttachmentKind,
   type AutocompleteItem,
   type AutocompleteToken,
   type CollapsedPasteItem,
   type ContextMentionChipInfo,
+  type DroppedFolderItem,
   type ImageItem,
   type SessionComposerDraft,
 };
@@ -300,6 +317,7 @@ export function createImageAttachments(
   directory?: Accessor<string>,
   options?: {
     resolveStageDirectory?: () => Promise<string | null> | string | null;
+    folderRefs?: ReturnType<typeof createFolderReferences>;
   }
 ) {
   const [images, setImages] = createSignal<ImageItem[]>([]);
@@ -661,6 +679,21 @@ export function createImageAttachments(
     return false;
   };
 
+  const dropCoordinator = createComposerDropCoordinator({
+    sessionID,
+    directory,
+    currentKey,
+    remainingAttachmentSlots: () => Math.max(0, MAX_ATTACHMENTS - (images().length + pendingCount())),
+    addFile,
+    canAcceptFile: (file) =>
+      classifyAttachmentKind(file.name || "", file.type || "") !== null ||
+      shouldStageFileToWorkspace(file),
+    setDragging,
+    setNotice,
+    adjustPendingCount: (delta) => setPendingCount((n) => Math.max(0, n + delta)),
+    folderRefs: options?.folderRefs,
+  });
+
   const handleDragOver = (ev: DragEvent) => {
     if (!ev.dataTransfer?.types.includes("Files")) return;
     ev.preventDefault();
@@ -672,12 +705,7 @@ export function createImageAttachments(
   };
 
   const handleDrop = (ev: DragEvent) => {
-    setDragging(false);
-    if (!ev.dataTransfer?.files?.length) return;
-    ev.preventDefault();
-    for (const file of Array.from(ev.dataTransfer.files)) {
-      addFile(file);
-    }
+    dropCoordinator.handleDrop(ev);
   };
 
   const toPromptAttachments = (): PromptAttachment[] =>
@@ -722,6 +750,8 @@ export function createImageAttachments(
     handleDragOver,
     handleDragLeave,
     handleDrop,
+    bindDesktopFileDrop: dropCoordinator.bindDesktopFileDrop,
+    handleNativePathsDrop: dropCoordinator.handleNativePathsDrop,
     toPromptAttachments,
     restoreFromAttachments,
   };

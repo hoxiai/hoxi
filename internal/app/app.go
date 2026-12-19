@@ -465,6 +465,7 @@ func Run(distFS fs.FS) {
 		Frameless:                usesFramelessWindow(runtime.GOOS),
 		HideWindowOnClose:        hideWindowOnClose(runtime.GOOS),
 		EnableDefaultContextMenu: true,
+		DragAndDrop:              buildDragAndDropOptions(),
 		BackgroundColour:         options.NewRGBA(244, 247, 251, 255),
 		AssetServer: &assetserver.Options{
 			Assets:     distFS,

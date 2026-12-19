@@ -29,6 +29,19 @@ func TestChooseFreePort(t *testing.T) {
 	}
 }
 
+func TestBuildDragAndDropOptions(t *testing.T) {
+	dnd := buildDragAndDropOptions()
+	if dnd == nil {
+		t.Fatal("expected non-nil DragAndDrop options")
+	}
+	if !dnd.EnableFileDrop {
+		t.Fatal("expected EnableFileDrop=true so desktop Composer receives native folder paths")
+	}
+	if dnd.DisableWebViewDrop {
+		t.Fatal("expected DisableWebViewDrop=false so WebView2 file path resolution works on Windows")
+	}
+}
+
 func TestGenerateRandomHex(t *testing.T) {
 	h1, err := generateRandomHex(16)
 	if err != nil {

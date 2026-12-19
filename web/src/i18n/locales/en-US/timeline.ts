@@ -449,6 +449,23 @@ export const timeline = {
   attachmentTooLarge: "File \"{name}\" exceeds the {maxMB} MB limit.",
   attachmentLimitReached: "Up to {max} attachments allowed per message.",
   attachmentReadFailed: "Failed to read attachment \"{name}\".",
+  folderChipExternal: "External",
+  folderChipFileCount: "{count} files",
+  folderChipFileCountMore: "{count}+ files",
+  folderChipAddToWorkspace: "Add to workspace",
+  folderChipAddingToWorkspace: "Adding…",
+  folderChipAddedToWorkspace: "In workspace",
+  folderChipRemove: "Remove folder {name}",
+  folderLimitReached: "Up to {max} folders allowed per message.",
+  folderDropBlockedSensitive: "Blocked sensitive credential path: {name}",
+  folderDropBlockedProtected: "Blocked protected internal directory: {name}",
+  folderDropBlockedRoot: "Cannot drop a filesystem root directory.",
+  folderDropNotFound: "Could not read dropped path: {name}",
+  folderDropInspectFailed: "Failed to inspect dropped folder: {error}",
+  folderWebDropEmpty:
+    "No supported files found in folder \"{name}\". Use the desktop app to reference entire folders by path.",
+  folderWebDropTruncated:
+    "Added {added} files from \"{name}\" ({skipped} skipped). Use the desktop app to drop entire folders by path.",
   modelDoesNotSupportImages:
     "Model {model} has image input disabled. Enable Vision in model settings or switch models.",
   mentionTerminalDetail: "Recent terminal & shell command output",

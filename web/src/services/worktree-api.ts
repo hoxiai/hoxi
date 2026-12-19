@@ -62,6 +62,33 @@ export interface WorkspaceAssetsCounts {
   workspace: number;
 }
 
+export type DroppedPathKind = "directory" | "file" | "missing";
+export type DroppedPathScope = "inside" | "workspace" | "outside";
+export type DroppedPathBlockReason =
+  | "sensitive"
+  | "protected"
+  | "root"
+  | "symlink"
+  | "not_found"
+  | "invalid";
+
+export interface DroppedPathInspection {
+  path: string;
+  name: string;
+  inputName?: string;
+  kind: DroppedPathKind;
+  scope?: DroppedPathScope;
+  relativePath?: string;
+  fileCount?: number;
+  truncated?: boolean;
+  blocked?: boolean;
+  blockReason?: DroppedPathBlockReason;
+}
+
+export interface InspectDroppedPathsResponse {
+  items: DroppedPathInspection[];
+}
+
 export interface WorkspaceAssetsResponse {
   directory: string;
   subpath: string;
@@ -144,6 +171,22 @@ export const fileAndPtyAPI = {
         paths,
         ...(directory ? { directory } : {}),
         ...(sessionID ? { sessionID } : {}),
+      }),
+    });
+  },
+  inspectDroppedPaths(input: {
+    directory?: string;
+    sessionID?: string;
+    workspaceFolders?: string[];
+    paths: string[];
+  }): Promise<InspectDroppedPathsResponse> {
+    return requestJSON(withDir("/api/hoxi/file/inspect-dropped", input.directory), {
+      method: "POST",
+      body: JSON.stringify({
+        paths: input.paths,
+        ...(input.directory ? { directory: input.directory } : {}),
+        ...(input.sessionID ? { sessionID: input.sessionID } : {}),
+        ...(input.workspaceFolders?.length ? { workspaceFolders: input.workspaceFolders } : {}),
       }),
     });
   },

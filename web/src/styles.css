@@ -539,6 +539,7 @@ textarea::-webkit-resizer {
 /* Kilo-style Translucent Glass Composer */
 .chat-composer-glass {
   container-type: inline-size;
+  --wails-drop-target: drop;
   background-color: var(--bg-composer);
   -webkit-backdrop-filter: blur(16px) saturate(1.14);
   backdrop-filter: blur(16px) saturate(1.14);
@@ -547,6 +548,11 @@ textarea::-webkit-resizer {
   transition:
     border-color 180ms var(--ease-enter),
     box-shadow 240ms var(--ease-enter);
+}
+
+.chat-composer-glass.wails-drop-target-active {
+  border-color: var(--accent-primary);
+  box-shadow: var(--composer-shadow), 0 0 0 2px var(--accent-primary);
 }
 
 .chat-composer-glass:focus-within {
