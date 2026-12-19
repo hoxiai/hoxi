@@ -250,6 +250,7 @@ export default function ConvoyModal(props: {
       const selected = resolveConvoyModelForSession(workspace.activeSessionID);
       const draft = await draftConvoyPlan({
         directory: dir,
+        ...(workspace.activeSessionID ? { parentSessionID: workspace.activeSessionID } : {}),
         goal: text,
         locale: locale(),
         ...(selected.providerID && selected.model

@@ -17,7 +17,9 @@ export interface ConvoyTaskSpec {
   prompt: string;
   /** Optional delegated subagent/agent ID (e.g. `review`, `explore`, `general`, or custom). */
   agent?: string;
-  /** Optional target directory (relative to plan directory or inside it). */
+  /** Optional resolved additional workspace folder root assigned by the backend. */
+  workspaceDir?: string;
+  /** Optional target directory (relative to plan directory or an additional workspace folder). */
   directory?: string;
   /** Optional target file/directory paths this task modifies. */
   targetPaths?: string[];
@@ -76,6 +78,7 @@ export interface ConvoyPlanRequest {
 
 export interface ConvoyDraftRequest {
   directory: string;
+  parentSessionID?: string;
   goal: string;
   locale?: string;
   providerID?: string;
@@ -143,10 +146,12 @@ export interface ConvoyScopeNormalizeTaskInput {
 
 export interface ConvoyScopeNormalizeRequest {
   directory: string;
+  parentSessionID?: string;
   tasks: ConvoyScopeNormalizeTaskInput[];
 }
 
 export interface ConvoyScopeNormalizeTaskOutput {
+  workspaceDir?: string;
   directory?: string;
   targetPaths?: string[];
   valid: boolean;

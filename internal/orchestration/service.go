@@ -46,6 +46,7 @@ type Sessions interface {
 // SessionRequest describes the conversation that hosts one convoy task.
 type SessionRequest struct {
 	Directory       string
+	PlanDirectory   string
 	ParentSessionID string
 	Title           string
 	PlanMode        string
@@ -162,7 +163,8 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 		return Plan{}, err
 	}
 	request.Directory = directory
-	request, err = normalizePlan(request)
+	additionalRoots := s.allowedWorkspaceRoots(directory, request.ParentSessionID)
+	request, err = normalizePlanWithRoots(request, additionalRoots)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -192,7 +194,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	}
 	for i, task := range request.Tasks {
 		plan.Tasks[i] = TaskState{
-			ID: task.ID, Title: task.Title, Agent: task.Agent, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
+			ID: task.ID, Title: task.Title, Agent: task.Agent, WorkspaceDir: task.WorkspaceDir, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: task.DependsOn, Status: StatusQueued,
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -423,7 +425,7 @@ func (s *Service) Retry(id string) (Plan, error) {
 	for i := range run.plan.Tasks {
 		task := &run.plan.Tasks[i]
 		request.Tasks = append(request.Tasks, TaskSpec{
-			ID: task.ID, Title: task.Title, Agent: task.Agent, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: append([]string(nil), task.DependsOn...),
+			ID: task.ID, Title: task.Title, Agent: task.Agent, WorkspaceDir: task.WorkspaceDir, Directory: task.Directory, TargetPaths: append([]string(nil), task.TargetPaths...), Prompt: task.Prompt, DependsOn: append([]string(nil), task.DependsOn...),
 		})
 		if task.Status == StatusSucceeded {
 			continue
@@ -579,21 +581,15 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 	isolated := run.plan.Isolated
 	existingSessionID := strings.TrimSpace(run.plan.Tasks[index].SessionID)
 	alreadyMerged := run.plan.Tasks[index].PrerequisitesMerged
-	var prerequisites []string
-	for _, dep := range spec.DependsOn {
-		for _, task := range run.plan.Tasks {
-			if task.ID == dep && task.SessionID != "" {
-				prerequisites = append(prerequisites, task.SessionID)
-			}
-		}
-	}
+	sameRootDeps, crossRootDeps, prerequisites := partitionTaskPrerequisites(run.plan, index)
 	s.mu.Unlock()
 
+	taskRoot := spec.EffectiveWorkspaceDir(request.Directory)
 	if !isolated {
 		// Shared-directory plans run one task per directory, not just one per
 		// plan: a second convoy on the same folder must not edit files
 		// concurrently with this one.
-		release, ok := s.sharedLocks.acquire(ctx, request.Directory)
+		release, ok := s.sharedLocks.acquire(ctx, taskRoot)
 		if !ok {
 			s.completeTask(planID, epoch, taskID, existingSessionID, "", ctx.Err())
 			return
@@ -602,6 +598,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 	}
 
 	taskReq := request
+	taskReq.Directory = taskRoot
 	taskAgent := strings.TrimSpace(spec.Agent)
 	if taskAgent != "" {
 		taskReq.Mode = taskAgent
@@ -614,7 +611,8 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			sessionLabel = clip(cleanTitle, 64)
 		}
 		createdID, err := s.sessions.Create(ctx, SessionRequest{
-			Directory:       taskReq.Directory,
+			Directory:       taskRoot,
+			PlanDirectory:   request.Directory,
 			ParentSessionID: taskReq.ParentSessionID,
 			Title:           fmt.Sprintf("Convoy · %s · %s", planID, sessionLabel),
 			PlanMode:        request.Mode,
@@ -665,7 +663,7 @@ func (s *Service) executeTask(ctx context.Context, planID string, index int, spe
 			_ = s.persistAndNotify(mergedSnap)
 		}
 	}
-	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPrompt(spec, isolated), taskReq, isResume)
+	summary, err := s.resumeOrRunSession(ctx, sessionID, convoyPromptForTask(request.Directory, spec, sameRootDeps, crossRootDeps, isolated), taskReq, isResume)
 	s.completeTask(planID, epoch, taskID, sessionID, clip(summary, 2000), err)
 }
 

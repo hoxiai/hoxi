@@ -3,6 +3,8 @@ import {
   applyStreamFrameBatch,
   autoStartLiveTurnConvoyPlans,
   bindInlineConvoyPlan,
+  buildConvoyCompletionSummaryPrompt,
+  buildConvoyConflictResolutionPrompt,
   buildConvoyTaskSpecs,
   clearBoundInlineConvoyPlan,
   clearSessionInterrupted,
@@ -665,6 +667,129 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       clearBoundInlineConvoyPlan(key404);
       clearBoundInlineConvoyPlan(keyRace);
       clearBoundInlineConvoyPlan(key503);
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("matches additional workspace folder scopes and emits multi-root worktree paths", async () => {
+    const serverPlan = {
+      id: "plan_multi",
+      title: "CutArk Refactor",
+      directory: "/Users/hugh/code/hoxi/cutark",
+      parentSessionID: "ses_cutark",
+      concurrency: 3,
+      status: "succeeded" as const,
+      createdAt: 1,
+      updatedAt: 2,
+      mergedAt: 3,
+      tasks: [
+        {
+          id: "web",
+          prompt: "Update web",
+          targetPaths: ["web/video-editor"],
+          status: "succeeded" as const,
+          sessionID: "ses_web",
+        },
+        {
+          id: "local",
+          workspaceDir: "/Users/hugh/code/hoxi/apps/cutark",
+          directory: "/Users/hugh/code/hoxi/apps/cutark",
+          targetPaths: ["src/hoxi/media-stream.ts", "tests"],
+          prompt: "Update local app",
+          status: "succeeded" as const,
+          sessionID: "ses_local",
+        },
+      ],
+    };
+    const cardWithAbsTargets = {
+      title: "CutArk Refactor",
+      tasks: [
+        { id: "web", prompt: "Update web", targetPaths: ["/Users/hugh/code/hoxi/cutark/web/video-editor"] },
+        {
+          id: "local",
+          directory: "/Users/hugh/code/hoxi/apps/cutark/",
+          targetPaths: ["/Users/hugh/code/hoxi/apps/cutark/src/hoxi/media-stream.ts", "tests"],
+          prompt: "Update local app",
+        },
+      ],
+    };
+    assertTrue(
+      doesConvoyPlanMatchSubtaskPlan(serverPlan, cardWithAbsTargets, "ses_cutark", "/Users/hugh/code/hoxi/cutark"),
+      "additional workspace folder task matches both relative and absolute targetPaths"
+    );
+    assertTrue(
+      !hasContradictingExplicitSubtaskScope(serverPlan, cardWithAbsTargets, "/Users/hugh/code/hoxi/cutark"),
+      "matching additional workspace folder scope is not contradicting"
+    );
+
+    const serverSubdirPlan = {
+      ...serverPlan,
+      tasks: [
+        {
+          id: "sub",
+          workspaceDir: "/Users/hugh/code/hoxi/apps/cutark",
+          directory: "/Users/hugh/code/hoxi/apps/cutark/src/hoxi",
+          targetPaths: ["src/hoxi/media-stream.ts"],
+          prompt: "Edit subdir",
+          status: "succeeded" as const,
+          sessionID: "ses_sub",
+        },
+      ],
+    };
+    const cardSubdirPlan = {
+      title: "CutArk Refactor",
+      tasks: [
+        {
+          id: "sub",
+          directory: "/Users/hugh/code/hoxi/apps/cutark/src/hoxi",
+          targetPaths: ["/Users/hugh/code/hoxi/apps/cutark/src/hoxi/media-stream.ts"],
+          prompt: "Edit subdir",
+        },
+      ],
+    };
+    assertTrue(
+      doesConvoyPlanMatchSubtaskPlan(serverSubdirPlan, cardSubdirPlan, "ses_cutark", "/Users/hugh/code/hoxi/cutark"),
+      "subdirectory of additional workspace folder matches absolute targetPaths against workspaceDir"
+    );
+
+    const summaryPrompt = buildConvoyCompletionSummaryPrompt(serverPlan);
+    assertTrue(
+      summaryPrompt.includes("additional workspace folder"),
+      "multi-root completion prompt notes additional workspace folder merge"
+    );
+    const conflictPrompt = buildConvoyConflictResolutionPrompt(serverPlan, "conflict");
+    assertTrue(
+      conflictPrompt.includes("`.hoxi/worktrees/ses_web`"),
+      "primary root task uses relative worktree path"
+    );
+    assertTrue(
+      conflictPrompt.includes("`/Users/hugh/code/hoxi/apps/cutark/.hoxi/worktrees/ses_local`"),
+      "additional root task uses its own repository worktree path"
+    );
+
+    const origFetch = globalThis.fetch;
+    let capturedBody = "";
+    globalThis.fetch = (async (_input, init) => {
+      capturedBody = typeof init?.body === "string" ? init.body : "";
+      return new Response(
+        JSON.stringify({
+          directory: "/Users/hugh/code/hoxi/cutark",
+          tasks: [
+            { directory: "/Users/hugh/code/hoxi/apps/cutark", targetPaths: ["src/hoxi/media-stream.ts"], valid: true },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      await normalizeComparablePlansForRecovery(
+        "/Users/hugh/code/hoxi/cutark",
+        [{ title: "CutArk Refactor", tasks: [cardWithAbsTargets.tasks[1]] }],
+        "ses_cutark"
+      );
+      const parsedBody = JSON.parse(capturedBody) as { parentSessionID?: string };
+      assertEqual(parsedBody.parentSessionID, "ses_cutark", "normalize-scope forwards parentSessionID");
+    } finally {
       globalThis.fetch = origFetch;
     }
   });

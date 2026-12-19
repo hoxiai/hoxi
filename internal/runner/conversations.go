@@ -684,7 +684,8 @@ func (s *Service) CreateConversation(ctx context.Context, body CreateSessionRequ
 	if (len(readOnlyPaths) > 0 || len(writablePaths) > 0) && !commandSandbox && sandbox.CanApply() {
 		commandSandbox = true
 	}
-	projectID, err := s.ensureProjectID(projDir)
+	surface := NormalizeSessionSurface(body.Surface, projDir)
+	projectID, err := s.resolveSessionProjectID(projDir, surface, body.ParentID)
 	if err != nil {
 		return SessionInfo{}, http.StatusBadRequest, err
 	}
@@ -696,7 +697,7 @@ func (s *Service) CreateConversation(ctx context.Context, body CreateSessionRequ
 		ProjectID:      projectID,
 		ParentID:       strings.TrimSpace(body.ParentID),
 		ScheduleID:     strings.TrimSpace(body.ScheduleID),
-		Surface:        NormalizeSessionSurface(body.Surface, projDir),
+		Surface:        surface,
 		Runtime:        "opencode",
 		ProjectDir:     projDir,
 		SandboxMode:    sandboxMode,

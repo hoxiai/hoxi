@@ -587,7 +587,7 @@ export async function restoreInlineConvoyPlan(
     ...mountedLegacyMatches,
   ];
   const { directory: effectiveDir, plans: normalized } =
-    await normalizeComparablePlansForRecovery(planDir, allComparable);
+    await normalizeComparablePlansForRecovery(planDir, allComparable, sid);
   if (sid && (hasOlderSessionHistory(sid) || workspace.loadingMessagesBySession[sid])) {
     return null;
   }

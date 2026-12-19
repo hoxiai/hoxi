@@ -118,14 +118,16 @@ type scopeNormalizeTaskInput struct {
 }
 
 type scopeNormalizeRequest struct {
-	Directory string                    `json:"directory"`
-	Tasks     []scopeNormalizeTaskInput `json:"tasks"`
+	Directory       string                    `json:"directory"`
+	ParentSessionID string                    `json:"parentSessionID,omitempty"`
+	Tasks           []scopeNormalizeTaskInput `json:"tasks"`
 }
 
 type scopeNormalizeTaskOutput struct {
-	Directory   string   `json:"directory,omitempty"`
-	TargetPaths []string `json:"targetPaths,omitempty"`
-	Valid       bool     `json:"valid"`
+	WorkspaceDir string   `json:"workspaceDir,omitempty"`
+	Directory    string   `json:"directory,omitempty"`
+	TargetPaths  []string `json:"targetPaths,omitempty"`
+	Valid        bool     `json:"valid"`
 }
 
 type scopeNormalizeResponse struct {
@@ -157,12 +159,18 @@ func (s *Service) handleNormalizeScope(w http.ResponseWriter, r *http.Request) {
 		writeOrchestrationError(w, http.StatusBadRequest, "too many tasks to normalize")
 		return
 	}
+	additionalRoots := s.allowedWorkspaceRoots(planDir, req.ParentSessionID)
 	out := make([]scopeNormalizeTaskOutput, len(req.Tasks))
 	for i, task := range req.Tasks {
 		entry := scopeNormalizeTaskOutput{Valid: true}
+		taskRoot := planDir
 		if dir := strings.TrimSpace(task.Directory); dir != "" {
 			if normDir, err := normalizeTaskScopePath(planDir, dir); err == nil {
 				entry.Directory = normDir
+			} else if root, rel, ok := matchAdditionalRoot(additionalRoots, dir); ok {
+				taskRoot = root
+				entry.WorkspaceDir = root
+				entry.Directory = joinAdditionalRootPath(root, rel)
 			} else {
 				entry.Directory = dir
 				entry.Valid = false
@@ -172,6 +180,13 @@ func (s *Service) handleNormalizeScope(w http.ResponseWriter, r *http.Request) {
 			entry.TargetPaths = append([]string(nil), task.TargetPaths...)
 			entry.Valid = false
 		} else if len(task.TargetPaths) > 0 {
+			if strings.TrimSpace(task.Directory) == "" {
+				if inferred := inferAdditionalRootForTargets(planDir, additionalRoots, task.TargetPaths); inferred != "" {
+					taskRoot = inferred
+					entry.WorkspaceDir = inferred
+					entry.Directory = inferred
+				}
+			}
 			normTargets := make([]string, 0, len(task.TargetPaths))
 			seen := make(map[string]bool, len(task.TargetPaths))
 			for _, rawTarget := range task.TargetPaths {
@@ -180,7 +195,7 @@ func (s *Service) handleNormalizeScope(w http.ResponseWriter, r *http.Request) {
 					entry.Valid = false
 					continue
 				}
-				normTarget, err := normalizeTaskScopePath(planDir, trimmed)
+				normTarget, err := normalizeTaskScopePath(taskRoot, trimmed)
 				if err != nil {
 					entry.Valid = false
 					normTarget = trimmed

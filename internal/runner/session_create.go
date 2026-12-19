@@ -85,7 +85,7 @@ func (s *Service) CreateSession(body CreateSessionRequest, directory string) (Se
 		commandSandbox = true
 	}
 	surface := NormalizeSessionSurface(body.Surface, projDir)
-	projectID, err := s.ensureProjectIDWithSurface(projDir, surface)
+	projectID, err := s.resolveSessionProjectID(projDir, surface, body.ParentID)
 	if err != nil {
 		return SessionInfo{}, http.StatusBadRequest, err
 	}
@@ -190,6 +190,48 @@ func (s *Service) CreateSession(body CreateSessionRequest, directory string) (Se
 		Properties: map[string]interface{}{"info": info},
 	})
 	return info, http.StatusOK, nil
+}
+
+func (s *Service) resolveSessionProjectID(projDir, surface, parentID string) (string, error) {
+	if pid := strings.TrimSpace(parentID); pid != "" && s.store != nil && s.projectResolver != nil {
+		if parent, ok := s.store.Meta(pid); ok {
+			parentProjID := strings.TrimSpace(parent.ProjectID)
+			if canon, ok := s.canonicalProjectID(parentProjID); ok && canon != "" {
+				parentProjID = canon
+			}
+			if parentProjID != "" && s.dirInProjectRoots(parentProjID, projDir) {
+				return parentProjID, nil
+			}
+		}
+	}
+	return s.ensureProjectIDWithSurface(projDir, surface)
+}
+
+func (s *Service) dirInProjectRoots(projectID, dir string) bool {
+	if s == nil || s.projectResolver == nil || strings.TrimSpace(projectID) == "" || strings.TrimSpace(dir) == "" {
+		return false
+	}
+	target := normalizeComparePath(dir)
+	if resolved, ok := resolvePathWithSymlinks(dir, 0); ok {
+		target = normalizeComparePath(resolved)
+	}
+	if target == "" {
+		return false
+	}
+	for _, rawRoot := range s.projectResolver.ProjectRoots(projectID) {
+		root := strings.TrimSpace(rawRoot)
+		if root == "" {
+			continue
+		}
+		comp := normalizeComparePath(root)
+		if resolved, ok := resolvePathWithSymlinks(root, 0); ok {
+			comp = normalizeComparePath(resolved)
+		}
+		if comp != "" && comp == target {
+			return true
+		}
+	}
+	return false
 }
 
 // isPlaceholderSessionTitle reports whether title is an auto-generated default

@@ -177,13 +177,14 @@ func (s *Service) ResumeAfterRestart(ctx context.Context) {
 		}
 		for _, task := range run.plan.Tasks {
 			req.Tasks = append(req.Tasks, TaskSpec{
-				ID:          strings.TrimSpace(task.ID),
-				Title:       task.Title,
-				Agent:       task.Agent,
-				Directory:   task.Directory,
-				TargetPaths: append([]string(nil), task.TargetPaths...),
-				Prompt:      task.Prompt,
-				DependsOn:   append([]string(nil), task.DependsOn...),
+				ID:           strings.TrimSpace(task.ID),
+				Title:        task.Title,
+				Agent:        task.Agent,
+				WorkspaceDir: task.WorkspaceDir,
+				Directory:    task.Directory,
+				TargetPaths:  append([]string(nil), task.TargetPaths...),
+				Prompt:       task.Prompt,
+				DependsOn:    append([]string(nil), task.DependsOn...),
 			})
 		}
 		candidates = append(candidates, pendingCandidate{

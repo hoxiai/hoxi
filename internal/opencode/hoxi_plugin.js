@@ -40,7 +40,7 @@ export const HOXI_FALLBACK_GUIDANCE =
   "do NOT call the synchronous task tool (which blocks the turn); instead output a fenced hoxi-subtasks JSON block " +
   '(`{"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","title":"short scannable label","prompt":"self-contained instructions and verification","directory":"","targetPaths":[],"dependsOn":[]}]}`) ' +
   'and end your turn immediately so Hoxi launches the subtask(s) asynchronously in the background (set "autoStart":true only when the user explicitly asks to start immediately). ' +
-  'When a task modifies a nested Git repository or specific files/directories, set optional "directory" and/or "targetPaths" (relative to the workspace root) to the paths it edits; omit paths only read or mentioned in documentation.';
+  'When a task modifies a nested Git repository or specific files/directories, set optional "directory" and/or "targetPaths" (relative to the workspace root) to the paths it edits; when a task modifies an additional workspace folder, set "directory" to that folder\'s path and keep "targetPaths" relative to it; omit paths only read or mentioned in documentation.';
 
 function createGoalReportTool() {
   return tool({

@@ -16,13 +16,14 @@ import (
 )
 
 type TaskSpec struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title,omitempty"`
-	Agent       string   `json:"agent,omitempty"`
-	Directory   string   `json:"directory,omitempty"`
-	TargetPaths []string `json:"targetPaths,omitempty"`
-	Prompt      string   `json:"prompt"`
-	DependsOn   []string `json:"dependsOn,omitempty"`
+	ID           string   `json:"id"`
+	Title        string   `json:"title,omitempty"`
+	Agent        string   `json:"agent,omitempty"`
+	WorkspaceDir string   `json:"workspaceDir,omitempty"`
+	Directory    string   `json:"directory,omitempty"`
+	TargetPaths  []string `json:"targetPaths,omitempty"`
+	Prompt       string   `json:"prompt"`
+	DependsOn    []string `json:"dependsOn,omitempty"`
 }
 
 type PlanRequest struct {
@@ -43,6 +44,7 @@ type TaskState struct {
 	ID                  string   `json:"id"`
 	Title               string   `json:"title,omitempty"`
 	Agent               string   `json:"agent,omitempty"`
+	WorkspaceDir        string   `json:"workspaceDir,omitempty"`
 	Directory           string   `json:"directory,omitempty"`
 	TargetPaths         []string `json:"targetPaths,omitempty"`
 	Prompt              string   `json:"prompt"`
@@ -130,7 +132,12 @@ func (s *Service) canIsolatePlan(req PlanRequest) bool {
 	if isolator, ok := s.sessions.(PlanIsolator); ok {
 		return isolator.CanIsolatePlan(req)
 	}
-	return s.sessions.CanIsolate(req.Directory)
+	for _, root := range req.TargetWorkspaceDirs() {
+		if !s.sessions.CanIsolate(root) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsSubscriptionCLIRuntime reports whether runtimeOrProvider identifies a local
@@ -190,6 +197,10 @@ func resolveAutoFinalize(req PlanRequest, isolated bool) (autoFinalize, autoMerg
 }
 
 func normalizePlan(req PlanRequest) (PlanRequest, error) {
+	return normalizePlanWithRoots(req, nil)
+}
+
+func normalizePlanWithRoots(req PlanRequest, additionalRoots []string) (PlanRequest, error) {
 	req.ParentSessionID = strings.TrimSpace(req.ParentSessionID)
 	req.Title = strings.TrimSpace(req.Title)
 	req.Provider = strings.TrimSpace(req.Provider)
@@ -224,32 +235,22 @@ func normalizePlan(req PlanRequest) (PlanRequest, error) {
 		task.Title = normalizeTaskTitle(task.Title)
 		task.Agent = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(task.Agent), "@"))
 		task.Prompt = strings.TrimSpace(task.Prompt)
-		if dir, err := normalizeTaskScopePath(req.Directory, task.Directory); err != nil {
-			return req, fmt.Errorf("task %q has invalid directory: %w", task.ID, err)
-		} else {
-			task.Directory = dir
+		// Never trust caller-supplied WorkspaceDir; always derive it from validated
+		// planDir + server-authorized additional workspace roots.
+		task.WorkspaceDir = ""
+		wsDir, normDir, normTargets, err := resolveTaskScopeWithRoots(
+			req.Directory,
+			additionalRoots,
+			task.ID,
+			task.Directory,
+			task.TargetPaths,
+		)
+		if err != nil {
+			return req, err
 		}
-		if len(task.TargetPaths) > 64 {
-			return req, fmt.Errorf("task %q specifies too many target paths", task.ID)
-		}
-		if len(task.TargetPaths) > 0 {
-			normTargets := make([]string, 0, len(task.TargetPaths))
-			seenTarget := make(map[string]bool, len(task.TargetPaths))
-			for _, rawTarget := range task.TargetPaths {
-				normTarget, err := normalizeTaskScopePath(req.Directory, rawTarget)
-				if err != nil {
-					return req, fmt.Errorf("task %q has invalid target path: %w", task.ID, err)
-				}
-				if normTarget == "" {
-					return req, fmt.Errorf("task %q has empty target path", task.ID)
-				}
-				if !seenTarget[normTarget] {
-					seenTarget[normTarget] = true
-					normTargets = append(normTargets, normTarget)
-				}
-			}
-			task.TargetPaths = normTargets
-		}
+		task.WorkspaceDir = wsDir
+		task.Directory = normDir
+		task.TargetPaths = normTargets
 		if task.ID == "" {
 			return req, fmt.Errorf("task %d requires an id", i+1)
 		}
@@ -394,26 +395,18 @@ func sortedReady(plan *Plan) (ready []int, blockedAny bool) {
 	return ready, blockedAny
 }
 
-// leafSessionIDs returns the session IDs of tasks that no other task in the
-// plan depends on (the DAG sinks), preserving plan task order. Each sink
-// already includes merged changes from its transitive prerequisites.
+// leafSessionIDs returns the session IDs of per-repository leaf tasks (DAG
+// sinks within each workspace root), preserving plan task order. Each sink
+// already includes merged changes from its transitive same-root prerequisites.
 func leafSessionIDs(plan Plan) []string {
-	depended := make(map[string]bool, len(plan.Tasks))
-	for _, task := range plan.Tasks {
-		for _, dep := range task.DependsOn {
-			depended[dep] = true
-		}
-	}
-	out := make([]string, 0, len(plan.Tasks))
-	for _, task := range plan.Tasks {
-		if !depended[task.ID] && strings.TrimSpace(task.SessionID) != "" {
-			out = append(out, strings.TrimSpace(task.SessionID))
-		}
-	}
-	return out
+	return leafSessionIDsPerRoot(plan)
 }
 
 func convoyPrompt(spec TaskSpec, isolated bool) string {
+	return convoyPromptForTask("", spec, spec.DependsOn, nil, isolated)
+}
+
+func convoyPromptForTask(planDir string, spec TaskSpec, sameRootDeps, crossRootDeps []string, isolated bool) string {
 	var b strings.Builder
 	b.WriteString("Hoxi convoy task `")
 	b.WriteString(spec.ID)
@@ -423,14 +416,30 @@ func convoyPrompt(spec TaskSpec, isolated bool) string {
 		b.WriteString(strings.TrimSpace(spec.Agent))
 		b.WriteString(". Do not invoke `plan_consent`; complete the delegated task directly and end with a concise hand-off report.\n")
 	}
-	if len(spec.DependsOn) > 0 {
+	if len(sameRootDeps) > 0 {
 		b.WriteString("Completed prerequisites: ")
-		b.WriteString(strings.Join(spec.DependsOn, ", "))
+		b.WriteString(strings.Join(sameRootDeps, ", "))
 		b.WriteString(". Their changes are already in this workspace.\n")
 	}
-	if dir := strings.TrimSpace(spec.Directory); dir != "" {
+	if len(crossRootDeps) > 0 {
+		b.WriteString("Completed cross-repository prerequisites: ")
+		b.WriteString(strings.Join(crossRootDeps, ", "))
+		b.WriteString(". Their changes live in their respective workspace repositories.\n")
+	}
+	if wsDir := strings.TrimSpace(spec.WorkspaceDir); wsDir != "" {
+		if isolated {
+			b.WriteString("Target repository: `")
+			b.WriteString(wsDir)
+			b.WriteString("` (running in an isolated Git worktree; apply all edits relative to your current working directory, not the base checkout path).\n")
+		} else {
+			b.WriteString("Target repository: `")
+			b.WriteString(wsDir)
+			b.WriteString("`.\n")
+		}
+	}
+	if relDir := strings.TrimSpace(spec.RelativeDirectory(planDir)); relDir != "" {
 		b.WriteString("Target directory: `")
-		b.WriteString(dir)
+		b.WriteString(relDir)
 		b.WriteString("`.\n")
 	}
 	if len(spec.TargetPaths) > 0 {

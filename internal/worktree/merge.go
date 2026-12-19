@@ -98,6 +98,13 @@ func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMer
 	return sources, paths, nil
 }
 
+// WorkingStateMerge pairs one target working tree with the source worktrees
+// from the same repository whose changes should be folded into it.
+type WorkingStateMerge struct {
+	DstDir  string
+	SrcDirs []string
+}
+
 // MergeWorkingState folds the uncommitted changes of each source worktree into
 // dstDir, in order. Sources and target must share history (sibling worktrees of
 // one repository). Changes already present in the target, such as those a
@@ -106,37 +113,93 @@ func prepareMergeWorkingSources(dstDir string, srcDirs ...string) ([]preparedMer
 // never polluted. On any conflict the target is restored and ErrMergeConflict
 // returned, unlike TransferWorkingState, which skips hunks that do not apply.
 func MergeWorkingState(dstDir string, srcDirs ...string) error {
-	dstDir = strings.TrimSpace(dstDir)
-	if dstDir == "" {
-		return errors.New("target directory is required")
-	}
-	sources, touchedPaths, err := prepareMergeWorkingSources(dstDir, srcDirs...)
-	if err != nil {
-		return err
-	}
-	if len(sources) == 0 {
+	return MergeWorkingStates([]WorkingStateMerge{{DstDir: dstDir, SrcDirs: srcDirs}})
+}
+
+// MergeWorkingStates applies one or more repository merges atomically: every
+// target's sources are prepared before any working tree is modified, and if any
+// target encounters a conflict or error every modified target is rolled back.
+func MergeWorkingStates(merges []WorkingStateMerge) error {
+	if len(merges) == 0 {
 		return nil
 	}
-	tx, err := beginWorkingTreeTransaction(dstDir, touchedPaths)
-	if err != nil {
-		return err
+	type preparedTarget struct {
+		dstDir       string
+		sources      []preparedMergeSource
+		touchedPaths []string
 	}
-	defer tx.Close()
-	scratchIndex := filepath.Join(tx.tmpDir, "merge.index")
-	if tx.indexExisted {
-		if err := copyFileExact(tx.indexBackupPath, scratchIndex, 0o600); err != nil {
-			return fmt.Errorf("prepare scratch merge index: %w", err)
+	prepared := make([]preparedTarget, 0, len(merges))
+	seenTargets := make(map[string]bool, len(merges))
+	for _, entry := range merges {
+		dstDir := strings.TrimSpace(entry.DstDir)
+		if dstDir == "" {
+			return errors.New("target directory is required")
 		}
-	}
-	for _, src := range sources {
-		if err := applyPreparedMergeSource(src, dstDir, tx.repoRoot, scratchIndex); err != nil {
-			if restoreErr := tx.Rollback(); restoreErr != nil {
-				return fmt.Errorf("%w (restore failed: %v)", err, restoreErr)
-			}
+		key := filepath.Clean(dstDir)
+		if resolved, err := filepath.EvalSymlinks(key); err == nil && resolved != "" {
+			key = filepath.Clean(resolved)
+		}
+		if seenTargets[key] {
+			return fmt.Errorf("duplicate merge target directory: %s", dstDir)
+		}
+		seenTargets[key] = true
+		sources, touchedPaths, err := prepareMergeWorkingSources(dstDir, entry.SrcDirs...)
+		if err != nil {
 			return err
 		}
+		if len(sources) == 0 {
+			continue
+		}
+		prepared = append(prepared, preparedTarget{
+			dstDir:       dstDir,
+			sources:      sources,
+			touchedPaths: touchedPaths,
+		})
 	}
-	globalRepoDiffCache.invalidate(dstDir)
+	if len(prepared) == 0 {
+		return nil
+	}
+
+	txs := make([]*workingTreeTransaction, 0, len(prepared))
+	defer func() {
+		for _, tx := range txs {
+			tx.Close()
+		}
+	}()
+	rollbackAll := func(cause error) error {
+		var restoreErrs []string
+		for i := len(txs) - 1; i >= 0; i-- {
+			if restoreErr := txs[i].Rollback(); restoreErr != nil {
+				restoreErrs = append(restoreErrs, restoreErr.Error())
+			}
+		}
+		if len(restoreErrs) > 0 {
+			return fmt.Errorf("%w (restore failed: %s)", cause, strings.Join(restoreErrs, "; "))
+		}
+		return cause
+	}
+
+	for _, item := range prepared {
+		tx, err := beginWorkingTreeTransaction(item.dstDir, item.touchedPaths)
+		if err != nil {
+			return rollbackAll(err)
+		}
+		txs = append(txs, tx)
+		scratchIndex := filepath.Join(tx.tmpDir, "merge.index")
+		if tx.indexExisted {
+			if err := copyFileExact(tx.indexBackupPath, scratchIndex, 0o600); err != nil {
+				return rollbackAll(fmt.Errorf("prepare scratch merge index: %w", err))
+			}
+		}
+		for _, src := range item.sources {
+			if err := applyPreparedMergeSource(src, item.dstDir, tx.repoRoot, scratchIndex); err != nil {
+				return rollbackAll(err)
+			}
+		}
+	}
+	for _, item := range prepared {
+		globalRepoDiffCache.invalidate(item.dstDir)
+	}
 	return nil
 }
 

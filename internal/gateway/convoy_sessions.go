@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/hoxiconfig"
@@ -18,37 +19,143 @@ import (
 	"github.com/hoxiai/hoxi/internal/worktree"
 )
 
+type convoyWorkspaceResolver interface {
+	ProjectIDForDirectory(directory string) (string, bool)
+	CanonicalProjectID(projectID string) (string, bool)
+	ProjectRoots(projectID string) []string
+}
+
 // convoySessions backs orchestration with the runner, so convoy tasks are
 // ordinary Hoxi conversations on the unified session plane.
 type convoySessions struct {
-	runner    *runner.Service
-	providers *provider.Service
+	runner     *runner.Service
+	providers  *provider.Service
+	workspaces convoyWorkspaceResolver
+}
+
+func canonPathKey(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func sameCanonPath(a, b string) bool {
+	ka, kb := canonPathKey(a), canonPathKey(b)
+	return ka != "" && ka == kb
+}
+
+// WorkspaceFolders returns the canonicalized folders configured on the
+// workspace profile that owns planDir (verifying planDir itself belongs to that
+// profile so a stale parentSessionID can never borrow another workspace).
+func (c convoySessions) WorkspaceFolders(planDir, parentSessionID string) []string {
+	if c.workspaces == nil {
+		return nil
+	}
+	canonPlan, err := hoxipaths.CanonicalProjectDir(planDir)
+	if err != nil {
+		return nil
+	}
+	cleanHome := ""
+	if homeDir, hErr := os.UserHomeDir(); hErr == nil && strings.TrimSpace(homeDir) != "" {
+		if ch, cErr := hoxipaths.CanonicalProjectDir(homeDir); cErr == nil {
+			cleanHome = ch
+		}
+	}
+	rootsForProject := func(projectID string) []string {
+		projID := strings.TrimSpace(projectID)
+		if projID == "" {
+			return nil
+		}
+		if live, ok := c.workspaces.CanonicalProjectID(projID); ok && live != "" {
+			projID = live
+		}
+		rawRoots := c.workspaces.ProjectRoots(projID)
+		if len(rawRoots) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(rawRoots))
+		seen := make(map[string]bool, len(rawRoots))
+		baseIncluded := false
+		for _, raw := range rawRoots {
+			canon, cErr := hoxipaths.CanonicalProjectDir(raw)
+			if cErr != nil || canon == "" {
+				continue
+			}
+			if filepath.Dir(canon) == canon {
+				continue
+			}
+			if cleanHome != "" && sameCanonPath(canon, cleanHome) {
+				continue
+			}
+			if sameCanonPath(canon, canonPlan) {
+				baseIncluded = true
+			}
+			key := canonPathKey(canon)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, canon)
+		}
+		if !baseIncluded {
+			return nil
+		}
+		return out
+	}
+
+	if sid := strings.TrimSpace(parentSessionID); sid != "" && c.runner != nil {
+		if parent, ok := c.runner.Store().Get(sid); ok {
+			if roots := rootsForProject(parent.ProjectID); len(roots) > 0 {
+				return roots
+			}
+		}
+	}
+	if projID, ok := c.workspaces.ProjectIDForDirectory(canonPlan); ok {
+		return rootsForProject(projID)
+	}
+	return nil
 }
 
 func (c convoySessions) CanIsolate(directory string) bool {
 	return worktree.HasCommittedHead(directory)
 }
 
-// CanIsolatePlan disables parent-repo worktree isolation when any convoy task
-// explicitly targets a nested Git repository inside req.Directory, because
-// parent `git worktree add` does not clone or merge nested repositories.
+// CanIsolatePlan verifies that every targeted workspace folder can host
+// isolated git worktrees and disables isolation when any convoy task explicitly
+// targets a nested Git repository inside its workspace folder, because parent
+// `git worktree add` does not clone or merge nested repositories.
 // Isolation is driven strictly by structured task target fields (Directory and
 // TargetPaths) rather than prompt prose, so documentation or read-only
 // references to nested paths do not disable isolation.
 func (c convoySessions) CanIsolatePlan(req orchestration.PlanRequest) bool {
-	if !c.CanIsolate(req.Directory) {
-		return false
+	roots := req.TargetWorkspaceDirs()
+	if len(roots) == 0 {
+		return c.CanIsolate(req.Directory)
+	}
+	for _, root := range roots {
+		if !c.CanIsolate(root) {
+			return false
+		}
 	}
 	return !convoyPlanTargetsNestedRepo(req)
 }
 
 func convoyPlanTargetsNestedRepo(req orchestration.PlanRequest) bool {
-	rootDir := strings.TrimSpace(req.Directory)
-	if rootDir == "" {
+	planDir := strings.TrimSpace(req.Directory)
+	if planDir == "" {
 		return false
 	}
 	for _, task := range req.Tasks {
-		taskDir := strings.TrimSpace(task.Directory)
+		rootDir := task.EffectiveWorkspaceDir(planDir)
+		if rootDir == "" {
+			continue
+		}
+		taskDir := task.RelativeDirectory(planDir)
 		if taskDir != "" && worktree.PathBelongsToNestedGitRepo(rootDir, taskDir) {
 			return true
 		}
@@ -285,6 +392,13 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 			return "", cfgErr
 		}
 		spec, ok := byKey[strings.ToLower(taskAgent)]
+		if !ok && strings.TrimSpace(req.PlanDirectory) != "" && !sameCanonPath(req.Directory, req.PlanDirectory) {
+			if planDoc, planByKey, planErr := c.loadConvoyAgentConfig(req.PlanDirectory); planErr == nil {
+				if planSpec, found := planByKey[strings.ToLower(taskAgent)]; found {
+					cfgDoc, byKey, spec, ok = planDoc, planByKey, planSpec, true
+				}
+			}
+		}
 		if !ok || spec.Disable {
 			return "", fmt.Errorf("subagent %q is not available or disabled", taskAgent)
 		}
@@ -494,18 +608,67 @@ func (c convoySessions) Merge(targetSessionID string, sourceSessionIDs []string)
 		return errors.New("convoy session not found: " + targetSessionID)
 	}
 	targetRoot := sessionProjectRoot(target)
-	sources := make([]string, 0, len(sourceSessionIDs))
+	targetRootKey := canonPathKey(targetRoot)
+	var authorizedExtraRoots map[string]string
+	allowCrossRoot := strings.TrimSpace(target.ParentID) == "" && !target.WorktreeWritesOnly && !target.HasPathScope()
+	if allowCrossRoot {
+		for _, root := range c.WorkspaceFolders(targetRoot, targetSessionID) {
+			key := canonPathKey(root)
+			if key == "" || key == targetRootKey {
+				continue
+			}
+			if authorizedExtraRoots == nil {
+				authorizedExtraRoots = make(map[string]string)
+			}
+			authorizedExtraRoots[key] = root
+		}
+	}
+
+	type mergeGroup struct {
+		dstDir  string
+		sources []string
+	}
+	var groupOrder []string
+	groupsByKey := make(map[string]*mergeGroup)
+	addSource := func(key, dstDir, srcWorktree string) {
+		g := groupsByKey[key]
+		if g == nil {
+			g = &mergeGroup{dstDir: dstDir}
+			groupsByKey[key] = g
+			groupOrder = append(groupOrder, key)
+		}
+		g.sources = append(g.sources, srcWorktree)
+	}
+
 	for _, id := range sourceSessionIDs {
 		rec, ok := c.runner.Store().Get(id)
 		if !ok {
 			return errors.New("convoy session not found: " + id)
 		}
-		if sessionProjectRoot(rec) != targetRoot {
+		srcRoot := sessionProjectRoot(rec)
+		srcKey := canonPathKey(srcRoot)
+		if srcKey == targetRootKey {
+			addSource(srcKey, target.WorktreePath, rec.WorktreePath)
+			continue
+		}
+		extraDst, authorized := authorizedExtraRoots[srcKey]
+		if !authorized {
 			return errors.New("convoy session belongs to a different project: " + id)
 		}
-		sources = append(sources, rec.WorktreePath)
+		addSource(srcKey, extraDst, rec.WorktreePath)
 	}
-	return worktree.MergeWorkingState(target.WorktreePath, sources...)
+	if len(groupOrder) == 0 {
+		return nil
+	}
+	merges := make([]worktree.WorkingStateMerge, 0, len(groupOrder))
+	for _, key := range groupOrder {
+		g := groupsByKey[key]
+		merges = append(merges, worktree.WorkingStateMerge{
+			DstDir:  g.dstDir,
+			SrcDirs: g.sources,
+		})
+	}
+	return worktree.MergeWorkingStates(merges)
 }
 
 func (c convoySessions) CleanupWorktrees(sessionIDs []string) error {

@@ -468,7 +468,11 @@ func buildCompletionWrapUpPrompt(plan Plan) string {
 	fmt.Fprintf(&b, "The parallel subtask convoy %q (%s) has finished with status: %s.\n", title, plan.ID, plan.Status)
 	switch {
 	case plan.Status == StatusSucceeded && plan.MergedAt > 0:
-		b.WriteString("Leaf subtask changes were merged into this session's workspace. Subtask transcripts are retained, and worktrees with uncommitted changes are kept.\n")
+		if planHasMultipleWorkspaceRoots(plan) {
+			b.WriteString("Leaf subtask changes were merged into this session's workspace and each corresponding additional workspace folder. Subtask transcripts are retained, and worktrees with uncommitted changes are kept.\n")
+		} else {
+			b.WriteString("Leaf subtask changes were merged into this session's workspace. Subtask transcripts are retained, and worktrees with uncommitted changes are kept.\n")
+		}
 	case plan.Status == StatusSucceeded && !plan.Isolated:
 		b.WriteString("All subtasks ran sequentially in this shared workspace, so their changes are already present here.\n")
 	case plan.Status == StatusSucceeded && plan.Isolated:
@@ -490,7 +494,7 @@ func buildCompletionWrapUpPrompt(plan Plan) string {
 		}
 		if sid := strings.TrimSpace(task.SessionID); sid != "" {
 			if plan.Isolated && plan.MergedAt == 0 && task.Status == StatusSucceeded {
-				fmt.Fprintf(&b, " (session `%s`, branch `hoxi/%s`, worktree `.hoxi/worktrees/%s`)", sid, sid, sid)
+				fmt.Fprintf(&b, " (session `%s`, branch `hoxi/%s`, worktree `%s`)", sid, sid, taskWorktreeDisplayPath(plan.Directory, task))
 			} else {
 				fmt.Fprintf(&b, " (session `%s`)", sid)
 			}
@@ -532,7 +536,7 @@ func buildConflictResolutionPrompt(plan Plan) string {
 		if detail == "" {
 			detail = clip(strings.TrimSpace(task.Prompt), 180)
 		}
-		fmt.Fprintf(&b, "- **%s** (session `%s`, branch `hoxi/%s`, worktree `.hoxi/worktrees/%s`): %s\n", task.ID, sid, sid, sid, detail)
+		fmt.Fprintf(&b, "- **%s** (session `%s`, branch `hoxi/%s`, worktree `%s`): %s\n", task.ID, sid, sid, taskWorktreeDisplayPath(plan.Directory, task), detail)
 	}
 	b.WriteString("\nPlease inspect the diffs across those subtask worktrees/branches, semantically integrate all of their changes into the current workspace without losing any subtask's work, run the relevant tests to verify, and summarize the final result to the user in the same language as this conversation.")
 	return b.String()

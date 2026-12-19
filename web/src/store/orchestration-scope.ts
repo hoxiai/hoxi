@@ -303,6 +303,7 @@ export interface SubtaskPlanComparableTask {
   id: string;
   title?: string;
   agent?: string;
+  workspaceDir?: string;
   directory?: string;
   targetPaths?: readonly string[];
   dependsOn?: readonly string[];
@@ -601,6 +602,27 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, idx) => item === b[idx]);
 }
 
+function taskCompareRoot(
+  task: Pick<ConvoyTaskSpec, "directory" | "workspaceDir">,
+  planDirectory?: string,
+  sharedWorkspaceDir?: string
+): string | undefined {
+  const wsDir = (task.workspaceDir || "").trim();
+  if (wsDir) return wsDir;
+  const shared = (sharedWorkspaceDir || "").trim();
+  const normDir = normalizeScopePathForCompare(task.directory, planDirectory);
+  if (shared && normDir && parseAbsoluteScopePath(normDir)) {
+    const relToShared = normalizeScopePathForCompare(normDir, shared);
+    if (relToShared && !parseAbsoluteScopePath(relToShared)) {
+      return shared;
+    }
+  }
+  if (normDir && parseAbsoluteScopePath(normDir)) {
+    return normDir;
+  }
+  return planDirectory;
+}
+
 export function doesConvoyPlanMatchSubtaskPlan(
   plan: SubtaskPlanComparable,
   parsed: SubtaskPlanComparable,
@@ -624,10 +646,13 @@ export function doesConvoyPlanMatchSubtaskPlan(
     ) {
       return false;
     }
+    const sharedWs = (a.workspaceDir || b.workspaceDir || "").trim();
+    const targetRootA = taskCompareRoot(a, rootDir, sharedWs);
+    const targetRootB = taskCompareRoot(b, rootDir, sharedWs);
     if (
       !sameStringArray(
-        normalizeScopeListForCompare(a.targetPaths, rootDir),
-        normalizeScopeListForCompare(b.targetPaths, rootDir)
+        normalizeScopeListForCompare(a.targetPaths, targetRootA),
+        normalizeScopeListForCompare(b.targetPaths, targetRootB)
       )
     ) {
       return false;
@@ -651,8 +676,9 @@ export function hasContradictingExplicitSubtaskScope(
     const dirA = normalizeScopePathForCompare(a.directory, rootDir);
     const dirB = normalizeScopePathForCompare(b.directory, rootDir);
     if (dirA && dirB && dirA !== dirB) return true;
-    const targetsA = normalizeScopeListForCompare(a.targetPaths, rootDir);
-    const targetsB = normalizeScopeListForCompare(b.targetPaths, rootDir);
+    const sharedWs = (a.workspaceDir || b.workspaceDir || "").trim();
+    const targetsA = normalizeScopeListForCompare(a.targetPaths, taskCompareRoot(a, rootDir, sharedWs));
+    const targetsB = normalizeScopeListForCompare(b.targetPaths, taskCompareRoot(b, rootDir, sharedWs));
     if (targetsA.length > 0 && targetsB.length > 0 && !sameStringArray(targetsA, targetsB)) {
       return true;
     }
@@ -662,9 +688,11 @@ export function hasContradictingExplicitSubtaskScope(
 
 export async function normalizeComparablePlansForRecovery<T extends SubtaskPlanComparable>(
   planDirectory: string,
-  plans: readonly T[]
+  plans: readonly T[],
+  parentSessionID?: string | null
 ): Promise<{ directory: string; plans: T[] }> {
   const dir = (planDirectory || "").trim();
+  const parentSid = (parentSessionID || "").trim();
   if (!dir || plans.length === 0) return { directory: dir, plans: [...plans] };
   const flattened: Array<{ directory?: string; targetPaths?: string[] }> = [];
   let hasExplicitScope = false;
@@ -682,11 +710,20 @@ export async function normalizeComparablePlansForRecovery<T extends SubtaskPlanC
   if (!hasExplicitScope || flattened.length === 0) {
     return { directory: dir, plans: [...plans] };
   }
-  const normalizedTasks: Array<{ directory?: string; targetPaths?: string[]; valid: boolean }> = [];
+  const normalizedTasks: Array<{
+    workspaceDir?: string;
+    directory?: string;
+    targetPaths?: string[];
+    valid: boolean;
+  }> = [];
   let effectiveDir = dir;
   for (let offset = 0; offset < flattened.length; offset += 200) {
     const batch = flattened.slice(offset, offset + 200);
-    const res = await normalizeConvoyScope({ directory: dir, tasks: batch });
+    const res = await normalizeConvoyScope({
+      directory: dir,
+      ...(parentSid ? { parentSessionID: parentSid } : {}),
+      tasks: batch,
+    });
     if (!res || !Array.isArray(res.tasks) || res.tasks.length !== batch.length) {
       throw new Error("Invalid scope normalization response");
     }
@@ -700,6 +737,7 @@ export async function normalizeComparablePlansForRecovery<T extends SubtaskPlanC
       if (!norm || !norm.valid) return task;
       return {
         ...task,
+        ...(norm.workspaceDir ? { workspaceDir: norm.workspaceDir } : {}),
         directory: norm.directory || undefined,
         targetPaths: norm.targetPaths?.length ? norm.targetPaths : undefined,
       };

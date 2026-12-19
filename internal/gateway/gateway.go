@@ -241,7 +241,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 		if dir := hoxipaths.Join("orchestration"); dir != "" {
 			options = append(options, orchestration.WithStore(orchestration.NewStore(dir)))
 		}
-		g.orchestration = orchestration.NewService(convoySessions{runner: g.runner, providers: g.providers}, options...)
+		g.orchestration = orchestration.NewService(convoySessions{runner: g.runner, providers: g.providers, workspaces: g.workspaces}, options...)
 	}
 	g.skills = skills.NewService(openCode.BaseURL(), password, g.resolveSkillContext)
 	g.skills.SetMarketplace(skills.NewMarketplaceService("", nil))

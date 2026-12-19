@@ -296,15 +296,20 @@ export function buildProposeSubtasksPrompt(goal?: string, planContext?: string):
     "Rules:",
     "1. Use the fewest cohesive, self-contained subtasks needed (at most 6; keep it as 1 subtask if the work is small or tightly coupled rather than artificially splitting it). Each subtask runs in its own isolated Git worktree and cannot see the other subtasks' prompts.",
     "2. Put independent tasks in parallel (`dependsOn: []`); only add `dependsOn` when a task genuinely requires an earlier task's merged changes.",
-    "3. When a task modifies a nested Git repository or specific files/directories, set optional `directory` and/or `targetPaths` (relative to the workspace root) to the paths it edits; omit paths only read or mentioned in documentation.",
+    "3. When a task modifies a nested Git repository or specific files/directories, set optional `directory` and/or `targetPaths` (relative to the workspace root) to the paths it edits; if a task modifies an additional workspace folder, set `directory` to that folder's absolute path and keep `targetPaths` relative to that folder. Omit paths only read or mentioned in documentation.",
   ].join("\n");
 }
 
 export function buildConvoyCompletionSummaryPrompt(plan: ConvoyPlan): string {
+  const hasMultiRoot = plan.tasks.some(
+    (task) => task.workspaceDir && task.workspaceDir.trim() !== plan.directory.trim()
+  );
   const lines: string[] = [
     `The parallel subtask convoy "${plan.title}" (${plan.id}) has finished with status: ${plan.status}.`,
     plan.mergedAt
-      ? "All leaf subtask changes have been merged into this session's workspace."
+      ? hasMultiRoot
+        ? "All leaf subtask changes have been merged into this session's workspace and each corresponding additional workspace folder."
+        : "All leaf subtask changes have been merged into this session's workspace."
       : "Here are the results from each subtask:",
     "",
   ];
@@ -335,8 +340,13 @@ export function buildConvoyConflictResolutionPrompt(
   for (const task of plan.tasks) {
     if (task.status !== "succeeded" || !task.sessionID) continue;
     const summary = task.summary?.trim() || task.prompt.trim().slice(0, 180);
+    const taskWs = (task.workspaceDir || "").trim();
+    const worktreePath =
+      taskWs && taskWs !== (plan.directory || "").trim()
+        ? `${taskWs.replace(/[\\/]+$/, "")}/.hoxi/worktrees/${task.sessionID}`
+        : `.hoxi/worktrees/${task.sessionID}`;
     lines.push(
-      `- **${task.id}** (session \`${task.sessionID}\`, branch \`hoxi/${task.sessionID}\`, worktree \`.hoxi/worktrees/${task.sessionID}\`): ${summary}`
+      `- **${task.id}** (session \`${task.sessionID}\`, branch \`hoxi/${task.sessionID}\`, worktree \`${worktreePath}\`): ${summary}`
     );
   }
   lines.push(
