@@ -259,3 +259,177 @@ func TestConvoyMultiFolderWorkspaceAttributionIsolationAndAtomicMerge(t *testing
 		t.Fatalf("repoA must roll back when repoB conflicts, got %q", string(gotAAfterRollback))
 	}
 }
+
+func TestConvoyMultiFolderRestrictedAndIsolatedParentBoundaries(t *testing.T) {
+	base := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	repoA := initCommittedGitRepo(t, filepath.Join(base, "primary"), "web.txt", "line1\nline2\n")
+	repoB := initCommittedGitRepo(t, filepath.Join(base, "companion"), "app.txt", "alpha\nbeta\n")
+	repoC := initCommittedGitRepo(t, filepath.Join(base, "addon"), "addon.txt", "one\ntwo\n")
+
+	resolver := stubConvoyWorkspaceResolver{
+		byDir: map[string]string{
+			canonPathKey(repoA): "ws_multi",
+			canonPathKey(repoB): "ws_multi",
+			canonPathKey(repoC): "ws_multi",
+		},
+		rootsBy: map[string][]string{
+			"ws_multi": {repoA, repoB, repoC},
+		},
+	}
+
+	svc := runner.NewService(repoA, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	svc.SetProjectResolver(resolver)
+	backend := convoySessions{runner: svc, workspaces: resolver}
+	ctx := context.Background()
+
+	// 1. Isolated worktree parent session WITHOUT sibling write grant:
+	//    - WorkspaceFolders still lists workspace folders so isolated subtasks can run.
+	//    - Non-isolated subtask targeting repoB MUST be rejected (cannot mutate live repoB).
+	//    - Isolated subtasks run safely in their own worktrees, but Merge into parent MUST
+	//      fail closed before touching EITHER parent worktree OR live repoB.
+	isoParent, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
+		Title:       "Isolated Main",
+		Directory:   repoA,
+		Runtime:     string(runner.RuntimeNative),
+		SandboxMode: "worktree",
+	}, repoA)
+	if err != nil {
+		t.Fatalf("create isolated parent: %v", err)
+	}
+	isoRec, _ := svc.Store().Get(isoParent.ID)
+	if folders := backend.WorkspaceFolders(repoA, isoParent.ID); len(folders) != 3 {
+		t.Fatalf("isolated parent WorkspaceFolders = %v, want 3 folders", folders)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repoB, PlanDirectory: repoA, ParentSessionID: isoParent.ID,
+		Title: "Convoy · local-b", Isolated: false,
+	}); err == nil || !strings.Contains(err.Error(), "write access") {
+		t.Fatalf("expected non-isolated cross-root task under isolated parent to be rejected, got %v", err)
+	}
+
+	sesA, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repoA, PlanDirectory: repoA, ParentSessionID: isoParent.ID,
+		Title: "Convoy · iso-a", Isolated: true,
+	})
+	if err != nil {
+		t.Fatalf("create sesA: %v", err)
+	}
+	sesB, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repoB, PlanDirectory: repoA, ParentSessionID: isoParent.ID,
+		Title: "Convoy · iso-b", Isolated: true,
+	})
+	if err != nil {
+		t.Fatalf("create sesB: %v", err)
+	}
+	sesC, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repoC, PlanDirectory: repoA, ParentSessionID: isoParent.ID,
+		Title: "Convoy · iso-c", Isolated: true,
+	})
+	if err != nil {
+		t.Fatalf("create sesC: %v", err)
+	}
+	recA, _ := svc.Store().Get(sesA)
+	recB, _ := svc.Store().Get(sesB)
+	recC, _ := svc.Store().Get(sesC)
+	if err := os.WriteFile(filepath.Join(recA.WorktreePath, "web.txt"), []byte("UPDATED\nline2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recB.WorktreePath, "app.txt"), []byte("UPDATED\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recC.WorktreePath, "addon.txt"), []byte("UPDATED\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := backend.Merge(isoParent.ID, []string{sesA, sesB}); err == nil || !strings.Contains(err.Error(), "without write access") {
+		t.Fatalf("isolated parent without sibling grant must reject cross-root Merge, got %v", err)
+	}
+	if gotParentA, _ := os.ReadFile(filepath.Join(isoRec.WorktreePath, "web.txt")); string(gotParentA) != "line1\nline2\n" {
+		t.Fatalf("parent worktree must stay untouched when cross-root Merge is refused, got %q", string(gotParentA))
+	}
+	if gotLiveB, _ := os.ReadFile(filepath.Join(repoB, "app.txt")); string(gotLiveB) != "alpha\nbeta\n" {
+		t.Fatalf("live repoB must stay untouched when cross-root Merge is refused, got %q", string(gotLiveB))
+	}
+
+	// 2. When the isolated parent has an explicit sibling write grant for repoB ONLY:
+	//    - Merging [sesA, sesB] succeeds atomically (sesA -> parent worktree, sesB -> repoB).
+	//    - Ungranted repoC is STILL rejected.
+	grantedBackend := convoySessions{
+		runner:     svc,
+		workspaces: resolver,
+		grantedSiblings: func(sessionID string) []string {
+			if sessionID == isoParent.ID {
+				return []string{repoB}
+			}
+			return nil
+		},
+	}
+	if err := grantedBackend.Merge(isoParent.ID, []string{sesA, sesC}); err == nil || !strings.Contains(err.Error(), "without write access") {
+		t.Fatalf("ungranted repoC must still be rejected, got %v", err)
+	}
+	if err := grantedBackend.Merge(isoParent.ID, []string{sesA, sesB}); err != nil {
+		t.Fatalf("granted repoB Merge failed: %v", err)
+	}
+	if gotParentA, _ := os.ReadFile(filepath.Join(isoRec.WorktreePath, "web.txt")); string(gotParentA) != "UPDATED\nline2\n" {
+		t.Fatalf("parent worktree web.txt = %q, want UPDATED", string(gotParentA))
+	}
+	if gotLiveA, _ := os.ReadFile(filepath.Join(repoA, "web.txt")); string(gotLiveA) != "line1\nline2\n" {
+		t.Fatalf("live repoA must stay untouched for isolated parent, got %q", string(gotLiveA))
+	}
+	if gotLiveB, _ := os.ReadFile(filepath.Join(repoB, "app.txt")); string(gotLiveB) != "UPDATED\nbeta\n" {
+		t.Fatalf("granted repoB app.txt = %q, want UPDATED", string(gotLiveB))
+	}
+
+	// 3. Restricted sessions (CommandSandbox, WorktreeWritesOnly, PathScope) and
+	//    unattended mode MUST be blocked from cross-root WorkspaceFolders, Create, and Merge.
+	cmdSandboxed, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
+		Title:          "Cmd Sandboxed",
+		Directory:      repoA,
+		Runtime:        string(runner.RuntimeNative),
+		SandboxMode:    "local",
+		CommandSandbox: true,
+	}, repoA)
+	if err != nil {
+		t.Fatalf("create command-sandboxed parent: %v", err)
+	}
+	if folders := backend.WorkspaceFolders(repoA, cmdSandboxed.ID); len(folders) != 0 {
+		t.Fatalf("CommandSandbox parent must get no cross-root WorkspaceFolders, got %v", folders)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repoB, PlanDirectory: repoA, ParentSessionID: cmdSandboxed.ID,
+		Title: "Convoy · blocked-cmd", Isolated: true,
+	}); err == nil || !strings.Contains(err.Error(), "restricted session") {
+		t.Fatalf("CommandSandbox parent must reject cross-root Create, got %v", err)
+	}
+	if err := backend.Merge(cmdSandboxed.ID, []string{sesB}); err == nil || !strings.Contains(err.Error(), "different project") {
+		t.Fatalf("CommandSandbox parent must reject cross-root Merge, got %v", err)
+	}
+
+	localParent, _, err := svc.CreateConversation(ctx, runner.CreateSessionRequest{
+		Title:       "Local Main",
+		Directory:   repoA,
+		Runtime:     string(runner.RuntimeNative),
+		SandboxMode: "local",
+	}, repoA)
+	if err != nil {
+		t.Fatalf("create local parent: %v", err)
+	}
+	if _, err := svc.UpdateApprovalPolicy(runner.ApprovalPolicy{Mode: runner.ApprovalModeUnattended}); err != nil {
+		t.Fatalf("enable unattended mode: %v", err)
+	}
+	if folders := backend.WorkspaceFolders(repoA, localParent.ID); len(folders) != 0 {
+		t.Fatalf("unattended mode must return no cross-root WorkspaceFolders, got %v", folders)
+	}
+	if _, err := backend.Create(ctx, orchestration.SessionRequest{
+		Directory: repoB, PlanDirectory: repoA, ParentSessionID: localParent.ID,
+		Title: "Convoy · blocked-unattended", Isolated: true,
+	}); err == nil || !strings.Contains(err.Error(), "unattended") {
+		t.Fatalf("unattended mode must reject cross-root Create, got %v", err)
+	}
+	if err := backend.Merge(localParent.ID, []string{sesB}); err == nil || !strings.Contains(err.Error(), "different project") {
+		t.Fatalf("unattended mode must reject cross-root Merge, got %v", err)
+	}
+}

@@ -198,6 +198,12 @@ func TestIsolatedSiblingWorkspaceFolderWriteGrantLifecycle(t *testing.T) {
 	if len(grants) != 1 || grants[0].Kind != grantKindWorkspaceDir || grants[0].Pattern != siblingA {
 		t.Fatalf("unexpected grants: %+v", grants)
 	}
+	if got := svc.GrantedSiblingWorkspaceRoots(rec.ID); !reflect.DeepEqual(got, []string{siblingA}) {
+		t.Fatalf("GrantedSiblingWorkspaceRoots(rec) = %v, want [%s]", got, siblingA)
+	}
+	if got := svc.GrantedSiblingWorkspaceRoots(otherRec.ID); len(got) != 0 {
+		t.Fatalf("GrantedSiblingWorkspaceRoots(otherRec) = %v, want empty", got)
+	}
 
 	// 3. Subsequent edits, writes, and apply_patch in siblingA run unprompted and audit as "grant".
 	svc.gate.waitLimit = 40 * time.Millisecond
@@ -283,9 +289,15 @@ func TestIsolatedSiblingWorkspaceFolderWriteGrantLifecycle(t *testing.T) {
 	// 5. Mode & configuration revocation checks.
 	svc.gate.waitLimit = 40 * time.Millisecond
 	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeManual})
+	if got := svc.GrantedSiblingWorkspaceRoots(rec.ID); len(got) != 0 {
+		t.Fatalf("manual mode must suppress GrantedSiblingWorkspaceRoots, got %v", got)
+	}
 	mustAsk("manual mode overrides workspace-dir grant", hook, rec.ID, "bad_manual", filepath.Join(siblingA, "admin", "src", "hooks", "useCart.ts"))
 
 	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeUnattended})
+	if got := svc.GrantedSiblingWorkspaceRoots(rec.ID); len(got) != 0 {
+		t.Fatalf("unattended mode must suppress GrantedSiblingWorkspaceRoots, got %v", got)
+	}
 	if err := hook(context.Background(), NativePermissionRequest{
 		SessionID: rec.ID, CallID: "bad_unattended", ToolName: "edit",
 		Input: editArgs(filepath.Join(siblingA, "admin", "src", "hooks", "useCart.ts")),
@@ -296,10 +308,16 @@ func TestIsolatedSiblingWorkspaceFolderWriteGrantLifecycle(t *testing.T) {
 	// Removing siblingA from ProjectRoots invalidates the grant immediately.
 	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeAuto})
 	resolver.roots = []string{primary, siblingB}
+	if got := svc.GrantedSiblingWorkspaceRoots(rec.ID); len(got) != 0 {
+		t.Fatalf("removed root must disappear from GrantedSiblingWorkspaceRoots, got %v", got)
+	}
 	mustAsk("removed workspace folder invalidates grant", hook, rec.ID, "bad_removed", filepath.Join(siblingA, "admin", "src", "hooks", "useCart.ts"))
 
 	// Restoring siblingA works until revoked, and after revoking asks again.
 	resolver.roots = []string{primary, siblingA, siblingB}
+	if got := svc.GrantedSiblingWorkspaceRoots(rec.ID); !reflect.DeepEqual(got, []string{siblingA}) {
+		t.Fatalf("restored GrantedSiblingWorkspaceRoots = %v, want [%s]", got, siblingA)
+	}
 	if err := hook(context.Background(), NativePermissionRequest{
 		SessionID: rec.ID, CallID: "ok_restored", ToolName: "edit",
 		Input: editArgs(filepath.Join(siblingA, "admin", "src", "hooks", "useCart.ts")),
@@ -308,6 +326,9 @@ func TestIsolatedSiblingWorkspaceFolderWriteGrantLifecycle(t *testing.T) {
 	}
 	if n := svc.revokeApprovalGrants(grants[0].ID, "", false); n != 1 {
 		t.Fatalf("revoked = %d, want 1", n)
+	}
+	if got := svc.GrantedSiblingWorkspaceRoots(rec.ID); len(got) != 0 {
+		t.Fatalf("revoked grant must disappear from GrantedSiblingWorkspaceRoots, got %v", got)
 	}
 	mustAsk("revoked grant asks again", hook, rec.ID, "bad_revoked", filepath.Join(siblingA, "admin", "src", "hooks", "useCart.ts"))
 }

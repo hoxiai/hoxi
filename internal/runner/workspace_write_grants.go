@@ -165,6 +165,21 @@ func (s *Service) sessionGrantedSiblingRoots(rec SessionRecord) []string {
 	return granted
 }
 
+// GrantedSiblingWorkspaceRoots returns the configured sibling workspace roots
+// that currently have an active session-scoped write grant for sessionID.
+// Returns nil for non-isolated, manual, unattended, path-scoped, or
+// command-sandboxed sessions.
+func (s *Service) GrantedSiblingWorkspaceRoots(sessionID string) []string {
+	if s == nil || s.store == nil || s.ApprovalPolicy().Mode == ApprovalModeManual {
+		return nil
+	}
+	rec, ok := s.effectiveSessionRecord(strings.TrimSpace(sessionID))
+	if !ok {
+		return nil
+	}
+	return s.sessionGrantedSiblingRoots(rec)
+}
+
 // externalEditScopeMetadata classifies an external edit target for approval card
 // explanations ("isolated_workspace_folder", "isolated", or "local") and returns
 // the matched configured sibling workspace root when applicable.

@@ -674,9 +674,9 @@ describe("convoy scope normalization, dependency validation, and live assistant 
   it("matches additional workspace folder scopes and emits multi-root worktree paths", async () => {
     const serverPlan = {
       id: "plan_multi",
-      title: "CutArk Refactor",
-      directory: "/Users/hugh/code/hoxi/cutark",
-      parentSessionID: "ses_cutark",
+      title: "Multi-Root Refactor",
+      directory: "/workspace/primary",
+      parentSessionID: "ses_primary",
       concurrency: 3,
       status: "succeeded" as const,
       createdAt: 1,
@@ -692,8 +692,8 @@ describe("convoy scope normalization, dependency validation, and live assistant 
         },
         {
           id: "local",
-          workspaceDir: "/Users/hugh/code/hoxi/apps/cutark",
-          directory: "/Users/hugh/code/hoxi/apps/cutark",
+          workspaceDir: "/workspace/apps/companion",
+          directory: "/workspace/apps/companion",
           targetPaths: ["src/hoxi/media-stream.ts", "tests"],
           prompt: "Update local app",
           status: "succeeded" as const,
@@ -702,23 +702,23 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       ],
     };
     const cardWithAbsTargets = {
-      title: "CutArk Refactor",
+      title: "Multi-Root Refactor",
       tasks: [
-        { id: "web", prompt: "Update web", targetPaths: ["/Users/hugh/code/hoxi/cutark/web/video-editor"] },
+        { id: "web", prompt: "Update web", targetPaths: ["/workspace/primary/web/video-editor"] },
         {
           id: "local",
-          directory: "/Users/hugh/code/hoxi/apps/cutark/",
-          targetPaths: ["/Users/hugh/code/hoxi/apps/cutark/src/hoxi/media-stream.ts", "tests"],
+          directory: "/workspace/apps/companion/",
+          targetPaths: ["/workspace/apps/companion/src/hoxi/media-stream.ts", "tests"],
           prompt: "Update local app",
         },
       ],
     };
     assertTrue(
-      doesConvoyPlanMatchSubtaskPlan(serverPlan, cardWithAbsTargets, "ses_cutark", "/Users/hugh/code/hoxi/cutark"),
+      doesConvoyPlanMatchSubtaskPlan(serverPlan, cardWithAbsTargets, "ses_primary", "/workspace/primary"),
       "additional workspace folder task matches both relative and absolute targetPaths"
     );
     assertTrue(
-      !hasContradictingExplicitSubtaskScope(serverPlan, cardWithAbsTargets, "/Users/hugh/code/hoxi/cutark"),
+      !hasContradictingExplicitSubtaskScope(serverPlan, cardWithAbsTargets, "/workspace/primary"),
       "matching additional workspace folder scope is not contradicting"
     );
 
@@ -727,8 +727,8 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       tasks: [
         {
           id: "sub",
-          workspaceDir: "/Users/hugh/code/hoxi/apps/cutark",
-          directory: "/Users/hugh/code/hoxi/apps/cutark/src/hoxi",
+          workspaceDir: "/workspace/apps/companion",
+          directory: "/workspace/apps/companion/src/hoxi",
           targetPaths: ["src/hoxi/media-stream.ts"],
           prompt: "Edit subdir",
           status: "succeeded" as const,
@@ -737,18 +737,18 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       ],
     };
     const cardSubdirPlan = {
-      title: "CutArk Refactor",
+      title: "Multi-Root Refactor",
       tasks: [
         {
           id: "sub",
-          directory: "/Users/hugh/code/hoxi/apps/cutark/src/hoxi",
-          targetPaths: ["/Users/hugh/code/hoxi/apps/cutark/src/hoxi/media-stream.ts"],
+          directory: "/workspace/apps/companion/src/hoxi",
+          targetPaths: ["/workspace/apps/companion/src/hoxi/media-stream.ts"],
           prompt: "Edit subdir",
         },
       ],
     };
     assertTrue(
-      doesConvoyPlanMatchSubtaskPlan(serverSubdirPlan, cardSubdirPlan, "ses_cutark", "/Users/hugh/code/hoxi/cutark"),
+      doesConvoyPlanMatchSubtaskPlan(serverSubdirPlan, cardSubdirPlan, "ses_primary", "/workspace/primary"),
       "subdirectory of additional workspace folder matches absolute targetPaths against workspaceDir"
     );
 
@@ -763,7 +763,7 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       "primary root task uses relative worktree path"
     );
     assertTrue(
-      conflictPrompt.includes("`/Users/hugh/code/hoxi/apps/cutark/.hoxi/worktrees/ses_local`"),
+      conflictPrompt.includes("`/workspace/apps/companion/.hoxi/worktrees/ses_local`"),
       "additional root task uses its own repository worktree path"
     );
 
@@ -773,9 +773,9 @@ describe("convoy scope normalization, dependency validation, and live assistant 
       capturedBody = typeof init?.body === "string" ? init.body : "";
       return new Response(
         JSON.stringify({
-          directory: "/Users/hugh/code/hoxi/cutark",
+          directory: "/workspace/primary",
           tasks: [
-            { directory: "/Users/hugh/code/hoxi/apps/cutark", targetPaths: ["src/hoxi/media-stream.ts"], valid: true },
+            { directory: "/workspace/apps/companion", targetPaths: ["src/hoxi/media-stream.ts"], valid: true },
           ],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
@@ -783,12 +783,12 @@ describe("convoy scope normalization, dependency validation, and live assistant 
     }) as typeof fetch;
     try {
       await normalizeComparablePlansForRecovery(
-        "/Users/hugh/code/hoxi/cutark",
-        [{ title: "CutArk Refactor", tasks: [cardWithAbsTargets.tasks[1]] }],
-        "ses_cutark"
+        "/workspace/primary",
+        [{ title: "Multi-Root Refactor", tasks: [cardWithAbsTargets.tasks[1]] }],
+        "ses_primary"
       );
       const parsedBody = JSON.parse(capturedBody) as { parentSessionID?: string };
-      assertEqual(parsedBody.parentSessionID, "ses_cutark", "normalize-scope forwards parentSessionID");
+      assertEqual(parsedBody.parentSessionID, "ses_primary", "normalize-scope forwards parentSessionID");
     } finally {
       globalThis.fetch = origFetch;
     }

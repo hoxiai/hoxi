@@ -28,9 +28,10 @@ type convoyWorkspaceResolver interface {
 // convoySessions backs orchestration with the runner, so convoy tasks are
 // ordinary Hoxi conversations on the unified session plane.
 type convoySessions struct {
-	runner     *runner.Service
-	providers  *provider.Service
-	workspaces convoyWorkspaceResolver
+	runner          *runner.Service
+	providers       *provider.Service
+	workspaces      convoyWorkspaceResolver
+	grantedSiblings func(sessionID string) []string
 }
 
 func canonPathKey(dir string) string {
@@ -49,11 +50,48 @@ func sameCanonPath(a, b string) bool {
 	return ka != "" && ka == kb
 }
 
+func isIsolatedConvoySession(rec runner.SessionRecord) bool {
+	return rec.SandboxModeValue() == "worktree" || hoxipaths.ProjectRootForWorktree(rec.WorktreePath) != ""
+}
+
+func (c convoySessions) isRestrictedCrossRootSession(rec runner.SessionRecord) bool {
+	if strings.TrimSpace(rec.ParentID) != "" || rec.WorktreeWritesOnly || rec.HasPathScope() || rec.CommandSandbox {
+		return true
+	}
+	return c.runner != nil && c.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended
+}
+
+func (c convoySessions) grantedSiblingRoots(sessionID string) []string {
+	if c.grantedSiblings != nil {
+		return c.grantedSiblings(sessionID)
+	}
+	if c.runner == nil {
+		return nil
+	}
+	return c.runner.GrantedSiblingWorkspaceRoots(sessionID)
+}
+
+func (c convoySessions) hasGrantedSiblingRoot(sessionID, targetDir string) bool {
+	wantKey := canonPathKey(targetDir)
+	if wantKey == "" {
+		return false
+	}
+	for _, granted := range c.grantedSiblingRoots(sessionID) {
+		if canonPathKey(granted) == wantKey {
+			return true
+		}
+	}
+	return false
+}
+
 // WorkspaceFolders returns the canonicalized folders configured on the
 // workspace profile that owns planDir (verifying planDir itself belongs to that
 // profile so a stale parentSessionID can never borrow another workspace).
 func (c convoySessions) WorkspaceFolders(planDir, parentSessionID string) []string {
 	if c.workspaces == nil {
+		return nil
+	}
+	if c.runner != nil && c.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
 		return nil
 	}
 	canonPlan, err := hoxipaths.CanonicalProjectDir(planDir)
@@ -110,6 +148,9 @@ func (c convoySessions) WorkspaceFolders(planDir, parentSessionID string) []stri
 
 	if sid := strings.TrimSpace(parentSessionID); sid != "" && c.runner != nil {
 		if parent, ok := c.runner.Store().Get(sid); ok {
+			if c.isRestrictedCrossRootSession(parent) {
+				return nil
+			}
 			if roots := rootsForProject(parent.ProjectID); len(roots) > 0 {
 				return roots
 			}
@@ -430,6 +471,33 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 	if runner.IsValidRuntime(strings.ToLower(provider)) {
 		effectiveRuntime = strings.ToLower(provider)
 	}
+	reqRoot := req.Directory
+	if canon, cErr := hoxipaths.CanonicalProjectDir(reqRoot); cErr == nil && canon != "" {
+		reqRoot = canon
+	}
+	planRoot := strings.TrimSpace(req.PlanDirectory)
+	if planRoot != "" {
+		if canon, cErr := hoxipaths.CanonicalProjectDir(planRoot); cErr == nil && canon != "" {
+			planRoot = canon
+		}
+	}
+	if planRoot != "" && !sameCanonPath(reqRoot, planRoot) &&
+		c.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
+		return "", fmt.Errorf("unattended mode cannot run convoy tasks in additional workspace folder %s", reqRoot)
+	}
+	if parentID := strings.TrimSpace(req.ParentSessionID); parentID != "" {
+		if parent, ok := c.runner.Store().Get(parentID); ok {
+			parentRoot := sessionProjectRoot(parent)
+			if !sameCanonPath(reqRoot, parentRoot) {
+				if c.isRestrictedCrossRootSession(parent) {
+					return "", fmt.Errorf("restricted session cannot run convoy tasks in additional workspace folder %s", reqRoot)
+				}
+				if !req.Isolated && isIsolatedConvoySession(parent) && !c.hasGrantedSiblingRoot(parentID, reqRoot) {
+					return "", fmt.Errorf("isolated worktree session requires workspace write access to run non-isolated tasks in %s", reqRoot)
+				}
+			}
+		}
+	}
 	body := runner.CreateSessionRequest{
 		Title:       req.Title,
 		Directory:   req.Directory,
@@ -610,11 +678,31 @@ func (c convoySessions) Merge(targetSessionID string, sourceSessionIDs []string)
 	targetRoot := sessionProjectRoot(target)
 	targetRootKey := canonPathKey(targetRoot)
 	var authorizedExtraRoots map[string]string
-	allowCrossRoot := strings.TrimSpace(target.ParentID) == "" && !target.WorktreeWritesOnly && !target.HasPathScope()
-	if allowCrossRoot {
+	var ungrantedIsolatedExtraRoots map[string]bool
+	restrictedTarget := c.isRestrictedCrossRootSession(target)
+	isolatedTarget := isIsolatedConvoySession(target)
+	if !restrictedTarget {
+		var grantedKeys map[string]bool
+		if isolatedTarget {
+			for _, granted := range c.grantedSiblingRoots(targetSessionID) {
+				if key := canonPathKey(granted); key != "" {
+					if grantedKeys == nil {
+						grantedKeys = make(map[string]bool)
+					}
+					grantedKeys[key] = true
+				}
+			}
+		}
 		for _, root := range c.WorkspaceFolders(targetRoot, targetSessionID) {
 			key := canonPathKey(root)
 			if key == "" || key == targetRootKey {
+				continue
+			}
+			if isolatedTarget && !grantedKeys[key] {
+				if ungrantedIsolatedExtraRoots == nil {
+					ungrantedIsolatedExtraRoots = make(map[string]bool)
+				}
+				ungrantedIsolatedExtraRoots[key] = true
 				continue
 			}
 			if authorizedExtraRoots == nil {
@@ -653,6 +741,9 @@ func (c convoySessions) Merge(targetSessionID string, sourceSessionIDs []string)
 		}
 		extraDst, authorized := authorizedExtraRoots[srcKey]
 		if !authorized {
+			if ungrantedIsolatedExtraRoots[srcKey] {
+				return errors.New("cannot merge additional workspace folder into isolated worktree session without write access: " + id)
+			}
 			return errors.New("convoy session belongs to a different project: " + id)
 		}
 		addSource(srcKey, extraDst, rec.WorktreePath)

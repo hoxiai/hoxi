@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/subproc"
@@ -138,6 +139,9 @@ func MergeWorkingStates(merges []WorkingStateMerge) error {
 		key := filepath.Clean(dstDir)
 		if resolved, err := filepath.EvalSymlinks(key); err == nil && resolved != "" {
 			key = filepath.Clean(resolved)
+		}
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
 		}
 		if seenTargets[key] {
 			return fmt.Errorf("duplicate merge target directory: %s", dstDir)
