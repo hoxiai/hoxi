@@ -2,6 +2,13 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/).
 
+## [v0.8.2](docs/release-notes/v0.8.2.md) — 2026-12-19
+
+- **Multi-folder workspace subtasks & atomic cross-repo merge**: Convoy subtasks can target configured additional workspace folders with server-side scope validation, per-repo worktree isolation, cross-repo dependency propagation, isolated-session sibling write-grant guards, and atomic multi-repo merge with full rollback on conflict.
+- **Composer folder drag-and-drop**: Drag folders from OS or the file tree into the chat composer with timeline chips, draft restore, `.env` protection, and clean stripping from titles, routing, and share exports.
+- **Native engine `hoxi-agent v0.1.21`, model compatibility & CLI failover**: Upgraded `hoxi-agent` to `v0.1.21` (400 param compat fallback, Gemini schema sanitization, open-ended model version matching, paged MCP discovery), added live Codex/Antigravity quota indicators, Antigravity circuit breaker & CLI auto-failover, immediate retry after region errors, and PreToolUse `.git` read pre-denial.
+- **Scoped development grants & sandbox hardening**: Added scoped dev approval grants and reason analytics, private loopback Seatbelt broker scoping with per-partition port snapshots, hardened MCP guard snapshots/audits/asset guards, and generic launch profiles with `--app` startup hooks.
+
 ## [v0.8.1](docs/release-notes/v0.8.1.md) — 2026-12-15
 
 - **SSH & Data settings**: Dedicated **SSH & Data** tab with native key/certificate file picker, PEM paste/upload, `ssh-agent` and OpenSSH `CertificateFile` support, Save & Test verification, and `@profile` composer shortcuts.
