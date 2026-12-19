@@ -613,8 +613,8 @@ func (s *Service) shouldPromoteClaudeToAnthropicMessages(providerID, modelID, ba
 }
 
 var (
-	openAIResponsesPromotableModelRe = regexp.MustCompile(`(?i)(?:^|[/:_-])(?:codex|gpt-(?:5|6|7)(?:$|[._:-])|o[34](?:$|[._:-]))`)
-	openAINonReasoningChatModelRe    = regexp.MustCompile(`(?i)(?:^|[/:_-])gpt-[567](?:\.\d+)?-chat(?:$|[._:-])`)
+	openAIResponsesPromotableModelRe = regexp.MustCompile(`(?i)(?:^|[/:_-])(?:codex|gpt-(?:[5-9]|[1-9]\d+)(?:$|[._:-])|o(?:[3-9]|[1-9]\d+)(?:$|[._:-]))`)
+	openAINonReasoningChatModelRe    = regexp.MustCompile(`(?i)(?:^|[/:_-])gpt-(?:[5-9]|[1-9]\d+)(?:\.\d+)?-chat(?:$|[._:-])`)
 )
 
 func isOpenAIResponsesPromotableModel(modelID string) bool {

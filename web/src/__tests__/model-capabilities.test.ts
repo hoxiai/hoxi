@@ -429,4 +429,20 @@ describe("Unified Model Capabilities & Business Slots", () => {
       setWorkspace("defaultAI", prevDefaultAI);
     }
   });
+
+  it("classifies new vision, image, and video models consistently without substring collisions", () => {
+    for (const visID of ["claude-fable", "claude-mythos", "gpt-8", "o5-mini", "llama-4-maverick", "kimi-k3", "glm-5v"]) {
+      const norm = normalizeModelCapabilities({ modelID: visID });
+      assertTrue(matchesModelSlot(norm, "vision"), `${visID} should match vision`);
+    }
+    const grokImg = normalizeModelCapabilities({ modelID: "grok-imagine" });
+    assertTrue(matchesModelSlot(grokImg, "image_generate"), "grok-imagine should match image_generate");
+    assertTrue(!matchesModelSlot(grokImg, "video"), "grok-imagine must not match video");
+
+    for (const vidID of ["grok-imagine-video", "veo4-generate", "wan3-t2v"]) {
+      const norm = normalizeModelCapabilities({ modelID: vidID });
+      assertTrue(matchesModelSlot(norm, "video"), `${vidID} should match video`);
+      assertTrue(!matchesModelSlot(norm, "image_generate"), `${vidID} must not match image_generate`);
+    }
+  });
 });

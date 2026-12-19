@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -273,6 +274,9 @@ func isImageGenModelID(lowerID string) bool {
 	if isGeminiImageModelToken(lowerID) {
 		return true
 	}
+	if strings.Contains(lowerID, "grok-imagine-video") {
+		return false
+	}
 	for _, tok := range []string{
 		"dall-e", "gpt-image", "chatgpt-image", "gpt-4o-image", "imagen",
 		"flux-", "flux.", "flux/", "midjourney", "stable-diffusion", "sdxl",
@@ -288,8 +292,8 @@ func isImageGenModelID(lowerID string) bool {
 
 func isVideoModelID(lowerID string) bool {
 	for _, tok := range []string{
-		"seedance", "kling", "veo-", "veo2", "veo3", "sora",
-		"wanx", "wan2", "cogvideo", "hailuo", "luma-", "runway", "vidu",
+		"seedance", "kling", "veo-", "veo2", "veo3", "veo4", "sora",
+		"wanx", "wan2", "wan3", "cogvideo", "hailuo", "luma-", "runway", "vidu", "grok-imagine-video",
 	} {
 		if strings.Contains(lowerID, tok) {
 			return true
@@ -366,26 +370,23 @@ func isKnownPureTextModelID(lowerID string) bool {
 	return false
 }
 
+var knownVisionFamilyRe = regexp.MustCompile(`(?i)(?:^|[/:_-])(?:gpt-(?:[5-9]|[1-9]\d+)|claude-(?:[3-9]|[1-9]\d+|fable|mythos)|grok-(?:[3-9]|[1-9]\d+)|qwen(?:3[.-][5-9]|[4-9]|[1-9]\d+)|glm-(?:4(?:\.[5-9])?|[5-9])v|kimi-k(?:2\.[5-9]|[3-9])|llama-?[4-9]|o(?:[3-9]|[1-9]\d+))(?:$|[._:-])`)
+
 func isKnownVisionChatModelID(lowerID string) bool {
 	if isKnownPureTextModelID(lowerID) {
 		return false
 	}
 	for _, tok := range []string{
 		"vision", "-vl", "_vl", "/vl", "vl-", "omni",
-		"gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-5", "gpt-6",
-		"claude-3", "claude-4", "claude-sonnet", "claude-opus", "claude-haiku",
-		"gemini", "qwen3.5", "qwen3-5", "qwen3.6", "qwen3-6", "qwen3.8", "qwen3-8", "qwen4",
-		"pixtral", "llava", "internvl", "glm-4v", "glm-4.5v", "glm-4.6v", "grok-3", "grok-4",
+		"gpt-4o", "chatgpt-4o", "gpt-4.1", "gpt-4-turbo",
+		"claude-sonnet", "claude-opus", "claude-haiku", "claude-fable", "claude-mythos",
+		"gemini", "pixtral", "llava", "internvl",
 	} {
 		if strings.Contains(lowerID, tok) {
 			return true
 		}
 	}
-	if strings.HasPrefix(lowerID, "o3") || strings.HasPrefix(lowerID, "o4") ||
-		strings.Contains(lowerID, "/o3") || strings.Contains(lowerID, "/o4") {
-		return true
-	}
-	return false
+	return knownVisionFamilyRe.MatchString(lowerID)
 }
 
 func sliceContainsFold(list []string, target string) bool {

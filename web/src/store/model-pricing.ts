@@ -114,6 +114,7 @@ const FRONTIER_TOKENS = [
   "max",
   "opus",
   "fable",
+  "mythos",
   "astra",
   "ultra",
   "reasoner",
@@ -121,6 +122,8 @@ const FRONTIER_TOKENS = [
   "terra",
   "argon",
   "carbon",
+  "neon",
+  "diamond",
 ];
 
 /** Vendor/family tokens that justify estimating an otherwise unknown id. */

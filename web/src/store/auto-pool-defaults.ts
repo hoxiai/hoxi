@@ -165,13 +165,13 @@ export function computeSmartDefaultCandidates(poolID: string): AutoPoolCandidate
       }
 
       if (
-        /opus|fable|sonnet|gpt-(?!.*(mini|nano|luna))|\/o\d+(-|\b)|gemini.*(pro|ultra|argon|carbon)|deepseek-(r\d+|reasoner|.*pro)|qwen.*max|qwq/i.test(
+        /opus|fable|mythos|sonnet|gpt-(?:[5-9]|[1-9]\d+|4o|4\.1)(?!.*(mini|nano|luna|oss))|\/o(?:[3-9]|[1-9]\d+)(?:-|\b)|gemini.*(pro|ultra|argon|carbon|neon|diamond)|deepseek-(?:r\d+|reasoner|v[4-9](?!.*(flash|lite))|.*pro)|glm-[5-9](?!.*(flash|air))|kimi-k(?:2\.[5-9]|[3-9])|grok-(?:[4-9]|[1-9]\d+)(?!.*(fast|mini))|qwen.*max|qwq/i.test(
           lowerKey
         )
       ) {
         let s = 70;
         if (
-          /opus|fable|gpt-(?!.*(mini|nano|luna))|gemini.*(pro|ultra|argon|carbon)|sonnet/i.test(
+          /opus|fable|mythos|gpt-(?:[5-9]|[1-9]\d+)(?!.*(mini|nano|luna|oss))|gemini.*(pro|ultra|argon|carbon|neon|diamond)|sonnet/i.test(
             lowerKey
           )
         )
@@ -202,11 +202,11 @@ export function computeSmartDefaultCandidates(poolID: string): AutoPoolCandidate
 const GEMINI_IMAGE_GEN_MODEL_RE =
   /nano-banana|gemini[\w./-]*(?:-image|_image|\/image|image-generation|image-preview)/i;
 const MEDIA_IMAGE_GEN_MODEL_RE =
-  /dall-e|gpt-image|chatgpt-image|gpt-4o-image|imagen|flux-|flux\.|flux\/|midjourney|stable-diffusion|sdxl|ideogram|recraft|cogview|seedream|kolors|hunyuan-image|qwen-image|wanx-v1/i;
+  /dall-e|gpt-image|chatgpt-image|gpt-4o-image|imagen|flux-|flux\.|flux\/|midjourney|stable-diffusion|sdxl|ideogram|recraft|cogview|seedream|kolors|hunyuan-image|qwen-image|wanx-v1|grok-imagine(?!-video)/i;
 const MULTIMODAL_IMAGE_EDIT_MODEL_RE =
   /nano-banana|gemini[\w./-]*(?:-image|_image|\/image|image-generation|image-preview)|gpt-image|dall-e-2|imagen|qwen-image|kontext|inpaint|flux-fill|seedream|-edit|chatgpt-image|gpt-4o-image/i;
 const MEDIA_VIDEO_GEN_MODEL_RE =
-  /seedance|kling|veo-|veo2|veo3|sora|wanx|wan2|cogvideo|hailuo|luma-|runway|vidu/i;
+  /seedance|kling|veo-|veo2|veo3|veo4|sora|wanx|wan2|wan3|cogvideo|hailuo|luma-|runway|vidu|grok-imagine-video/i;
 const MEDIA_AUDIO_GEN_MODEL_RE =
   /tts|speech|elevenlabs|fishaudio|cosyvoice/i;
 const NON_CHAT_UTILITY_MODEL_RE =

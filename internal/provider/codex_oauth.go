@@ -533,3 +533,38 @@ func extractSSETextContent(raw []byte) (string, bool) {
 	}
 	return strings.TrimSpace(completedText), true
 }
+
+func extractSSEUsage(raw []byte) (int, int) {
+	if !bytes.Contains(raw, []byte("usage")) {
+		return 0, 0
+	}
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var inTok, outTok int
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var evt struct {
+			Type     string `json:"type"`
+			Response struct {
+				Usage struct {
+					InputTokens  int `json:"input_tokens"`
+					OutputTokens int `json:"output_tokens"`
+				} `json:"usage"`
+			} `json:"response"`
+		}
+		if json.Unmarshal([]byte(data), &evt) == nil && evt.Type == "response.completed" {
+			if evt.Response.Usage.InputTokens > 0 || evt.Response.Usage.OutputTokens > 0 {
+				inTok = evt.Response.Usage.InputTokens
+				outTok = evt.Response.Usage.OutputTokens
+			}
+		}
+	}
+	return inTok, outTok
+}

@@ -8,7 +8,7 @@ import (
 
 var (
 	nonToolLegacyReasoningRe = regexp.MustCompile(`(?i)(?:^|[-_/.])o1(?:$|[-_/.])`)
-	economyTier1TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:haiku|flash|mini)(?:$|[-_/.0-9])`)
+	economyTier1TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:haiku|flash|mini|luna|air)(?:$|[-_/.0-9])`)
 	economyTier2TokenRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:nano|lite|light|8b)(?:$|[-_/.0-9])`)
 )
 
@@ -161,7 +161,7 @@ func economyFamilyRank(id string) int {
 	switch {
 	case strings.Contains(lower, "haiku"),
 		(strings.Contains(lower, "gemini") && strings.Contains(lower, "flash")),
-		(strings.Contains(lower, "gpt") && strings.Contains(lower, "mini")):
+		(strings.Contains(lower, "gpt") && (strings.Contains(lower, "mini") || strings.Contains(lower, "luna"))):
 		return 0
 	case strings.Contains(lower, "deepseek"):
 		return 1

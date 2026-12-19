@@ -79,9 +79,9 @@ const IMAGEN_GEN_ONLY_RE = /imagen[\w./-]*-generate/i;
 const IMAGE_EDIT_MODEL_RE =
   /nano-banana|gemini[\w./-]*(?:-image|_image|\/image|image-generation|image-preview)|gpt-image|dall-e-2|imagen|qwen-image|kontext|inpaint|flux-fill|seedream|-edit|_edit|gpt-4o-image|chatgpt-image/i;
 const IMAGE_GEN_MODEL_RE =
-  /dall-e|gpt-image|chatgpt-image|gpt-4o-image|imagen|flux-|flux\.|flux\/|midjourney|stable-diffusion|sdxl|ideogram|recraft|cogview|seedream|kolors|hunyuan-image|qwen-image|wanx-v1|grok-imagine/i;
+  /dall-e|gpt-image|chatgpt-image|gpt-4o-image|imagen|flux-|flux\.|flux\/|midjourney|stable-diffusion|sdxl|ideogram|recraft|cogview|seedream|kolors|hunyuan-image|qwen-image|wanx-v1|grok-imagine(?!-video)/i;
 const VIDEO_MODEL_RE =
-  /seedance|kling|veo-|veo2|veo3|sora|wanx|wan2|cogvideo|hailuo|luma-|runway|vidu/i;
+  /seedance|kling|veo-|veo2|veo3|veo4|sora|wanx|wan2|wan3|cogvideo|hailuo|luma-|runway|vidu|grok-imagine-video/i;
 const TTS_MODEL_RE = /tts|cosyvoice|speech|elevenlabs|fishaudio/i;
 export function generatedAudioKind(id: string, cat = "", mod = ""): "music" | "sound" | null {
   for (const value of [mod, cat]) {
@@ -98,7 +98,7 @@ const EMBEDDING_MODEL_RE = /embedding|embed|bge-/i;
 const PURE_TEXT_MODEL_RE =
   /deepseek-chat|deepseek-reasoner|deepseek-r1|deepseek-v2|deepseek-v3|qwen-mt-|qwen-coder|qwen2\.5-coder|qwen3-coder|deepseek-coder|codestral|o1-mini|gpt-3\.5|text-davinci/i;
 const VISION_CHAT_MODEL_RE =
-  /vision|-vl|_vl|\/vl|vl-|omni|gpt-4o|chatgpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|gpt-6|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|gemini|qwen3[.-][568]|qwen4|pixtral|llava|internvl|glm-4(?:\.[56])?v|grok-[34]|(?:^|\/)o[34](?:\b|[-_])/i;
+  /vision|-vl|_vl|\/vl|vl-|omni|gpt-4o|chatgpt-4o|gpt-4\.1|gpt-4-turbo|gpt-(?:[5-9]|[1-9]\d+)|claude-(?:[3-9]|[1-9]\d+|sonnet|opus|haiku|fable|mythos)|gemini|qwen3[.-][5-9]|qwen(?:[4-9]|[1-9]\d+)|pixtral|llava|internvl|glm-(?:4(?:\.[5-9])?|[5-9])v|kimi-k(?:2\.[5-9]|[3-9])|llama-?[4-9]|grok-(?:[3-9]|[1-9]\d+)|(?:^|\/)o(?:[3-9]|[1-9]\d+)(?:\b|[-_])/i;
 
 export function isKnownPureTextModelID(modelID?: string | null): boolean {
   return PURE_TEXT_MODEL_RE.test((modelID || "").trim());

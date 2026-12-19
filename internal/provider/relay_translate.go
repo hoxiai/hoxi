@@ -32,11 +32,16 @@ func (s *Service) serveTranslatedRelayChat(
 	var rawErr []byte
 	var err error
 
-	if proto == "google" {
+	switch proto {
+	case "google":
 		replyText, promptToks, completionToks, status, rawErr, err = s.callRelayGoogleChat(
 			r.Context(), baseURL, authSecret, headers, modelID, payload,
 		)
-	} else {
+	case "codex":
+		replyText, promptToks, completionToks, status, rawErr, err = s.callRelayCodexChat(
+			r.Context(), baseURL, authSecret, headers, modelID, payload,
+		)
+	default:
 		replyText, promptToks, completionToks, status, rawErr, err = s.callRelayAnthropicChat(
 			r.Context(), baseURL, authSecret, headers, modelID, payload,
 		)

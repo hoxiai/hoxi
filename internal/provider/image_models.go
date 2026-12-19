@@ -34,6 +34,8 @@ func (s *Service) localMediaProviderURL(providerID string) string {
 func scoreImageModelPreference(modelID string) int {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
 	switch {
+	case isGeminiImageModelID(lower) && versionAfter(canonicalModelID(lower), "gemini") >= 4:
+		return 102
 	case strings.Contains(lower, "gemini-3") && strings.Contains(lower, "image"):
 		return 100
 	case strings.Contains(lower, "gemini-2.5") && isGeminiImageModelID(lower):

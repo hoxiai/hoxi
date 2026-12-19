@@ -37,7 +37,7 @@ func IsOpenAIOSeriesModel(lowerMID string) bool {
 
 func majorAfterFamily(slug, family string) int {
 	tokens := strings.FieldsFunc(slug, func(r rune) bool {
-		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' '
+		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' ' || r == '[' || r == ']'
 	})
 	for i, tok := range tokens {
 		target := tok
@@ -84,6 +84,9 @@ func InferVendorEffortSpec(runtimeOrVendor, modelID string, reasoning bool) (eff
 				return []string{"low", "medium", "high", "max"}, "medium"
 			}
 			return nil, ""
+		}
+		if maj, min, ok := claudeVersionPair(m); ok && (maj < 4 || (maj == 4 && min <= 6)) {
+			return []string{"low", "medium", "high", "max"}, "high"
 		}
 		return []string{"low", "medium", "high", "xhigh", "max"}, "high"
 
@@ -144,13 +147,44 @@ func trimISODateSuffix(s string) string {
 	return strings.Join(parts[:len(parts)-3], "-")
 }
 
+func claudeVersionPair(lowerMID string) (major, minor int, ok bool) {
+	if idx := strings.Index(lowerMID, "claude"); idx >= 0 {
+		lowerMID = lowerMID[idx:]
+	}
+	parts := strings.FieldsFunc(lowerMID, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' ' || r == '[' || r == ']'
+	})
+	parseSmall := func(s string) (int, bool) {
+		if len(s) == 0 || len(s) > 2 {
+			return 0, false
+		}
+		n, err := strconv.Atoi(s)
+		return n, err == nil && n >= 0
+	}
+	for i, tok := range parts {
+		maj, valid := parseSmall(tok)
+		if !valid || maj <= 0 {
+			continue
+		}
+		if i+1 < len(parts) {
+			if min, validMin := parseSmall(parts[i+1]); validMin {
+				return maj, min, true
+			}
+		}
+		return maj, 0, true
+	}
+	return 0, 0, false
+}
+
 func hasGPT5MinorAtLeast2(lowerMID string) bool {
 	parts := strings.FieldsFunc(lowerMID, func(r rune) bool {
-		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' '
+		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' ' || r == '[' || r == ']'
 	})
 	for i := 0; i+2 < len(parts); i++ {
-		if parts[i] == "gpt" && parts[i+1] == "5" && len(parts[i+2]) == 1 && parts[i+2][0] >= '2' && parts[i+2][0] <= '9' {
-			return true
+		if parts[i] == "gpt" && parts[i+1] == "5" && len(parts[i+2]) <= 2 {
+			if n, err := strconv.Atoi(parts[i+2]); err == nil && n >= 2 {
+				return true
+			}
 		}
 	}
 	return false

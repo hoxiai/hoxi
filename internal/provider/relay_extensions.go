@@ -340,7 +340,7 @@ func (s *Service) callRelayAnthropicChat(
 	}
 	maxTok := extractRelayMaxTokens(payload)
 	if maxTok <= 0 {
-		maxTok = 4096
+		maxTok = 8192
 	}
 	aBody := map[string]any{
 		"model":      modelID,
@@ -400,6 +400,100 @@ func (s *Service) callRelayAnthropicChat(
 		cTok = parsed.Usage.OutputTokens
 	}
 	return extractLLMTextContent(respBytes), pTok, cTok, resp.StatusCode, nil, nil
+}
+
+func (s *Service) callRelayCodexChat(
+	ctx context.Context,
+	baseURL, authSecret string,
+	headers map[string]string,
+	modelID string,
+	payload map[string]any,
+) (string, int, int, int, []byte, error) {
+	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	targetURL := trimmedBase + "/responses"
+	if strings.HasSuffix(strings.ToLower(trimmedBase), "/responses") {
+		targetURL = trimmedBase
+	}
+	var sysTexts []string
+	var inputItems []map[string]any
+	if msgs, ok := payload["messages"].([]any); ok {
+		for _, item := range msgs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := m["role"].(string)
+			txt := extractRelayMessageText(m["content"])
+			if role == "system" || role == "developer" {
+				if strings.TrimSpace(txt) != "" {
+					sysTexts = append(sysTexts, txt)
+				}
+				continue
+			}
+			rRole := "user"
+			cType := "input_text"
+			if role == "assistant" {
+				rRole = "assistant"
+				cType = "output_text"
+			}
+			inputItems = append(inputItems, map[string]any{
+				"role":    rRole,
+				"content": []map[string]any{{"type": cType, "text": txt}},
+			})
+		}
+	}
+	if len(inputItems) == 0 {
+		inputItems = []map[string]any{{"role": "user", "content": []map[string]any{{"type": "input_text", "text": "Hello"}}}}
+	}
+	cBody := map[string]any{
+		"model":  modelID,
+		"input":  inputItems,
+		"store":  false,
+		"stream": true,
+	}
+	if len(sysTexts) > 0 {
+		cBody["instructions"] = strings.Join(sysTexts, "\n\n")
+	}
+	if eff, _ := payload["reasoning_effort"].(string); strings.TrimSpace(eff) != "" {
+		cBody["reasoning"] = map[string]string{"effort": strings.TrimSpace(eff)}
+	}
+	normalizeCodexBackendResponsesMap(cBody)
+
+	rawReq, _ := json.Marshal(cBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(rawReq))
+	if err != nil {
+		return "", 0, 0, 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Accept-Encoding", "identity")
+	for k, v := range headers {
+		if k != "" && v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	if authSecret != "" && req.Header.Get("Authorization") == "" {
+		req.Header.Set("Authorization", "Bearer "+authSecret)
+	}
+	transport := providerTransport
+	if isLoopbackURL(baseURL) {
+		transport = localTransport
+	}
+	resp, err := (&http.Client{Timeout: 120 * time.Second, Transport: transport}).Do(req)
+	if err != nil {
+		return "", 0, 0, 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxRelayBody))
+	if err != nil {
+		return "", 0, 0, resp.StatusCode, nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", 0, 0, resp.StatusCode, respBytes, nil
+	}
+	reply := extractLLMTextContent(respBytes)
+	pTok, cTok := extractSSEUsage(respBytes)
+	return reply, pTok, cTok, resp.StatusCode, nil, nil
 }
 
 func (s *Service) serveRelayEmbeddings(w http.ResponseWriter, r *http.Request) {

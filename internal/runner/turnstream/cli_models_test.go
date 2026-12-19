@@ -125,3 +125,23 @@ func TestResolveAgyModelAndEffortOmitsFlagForSuffixedSlugs(t *testing.T) {
 		}
 	}
 }
+
+func TestInferClaudeModelEffortsHaiku5And46Bounds(t *testing.T) {
+	t.Parallel()
+	if effs, def, ok := InferClaudeModelEfforts("claude-haiku-5-5"); !ok || def != "medium" || len(effs) != 4 || effs[3] != "max" {
+		t.Fatalf("claude-haiku-5-5 efforts = (%v, %q, %v), want ([low medium high max], medium, true)", effs, def, ok)
+	}
+	if effs, _, ok := InferClaudeModelEfforts("claude-haiku-4-5"); ok || len(effs) != 0 {
+		t.Fatalf("claude-haiku-4-5 efforts = (%v, %v), want empty/false", effs, ok)
+	}
+	if effs, _, ok := InferClaudeModelEfforts("claude-opus-4-6[1m]"); !ok || len(effs) != 4 || effs[3] != "max" {
+		t.Fatalf("claude-opus-4-6[1m] must omit xhigh, got (%v, %v)", effs, ok)
+	}
+	if effs, _, ok := InferClaudeModelEfforts("claude-opus-4-7[1m]"); !ok || len(effs) != 5 || effs[3] != "xhigh" {
+		t.Fatalf("claude-opus-4-7[1m] must include xhigh, got (%v, %v)", effs, ok)
+	}
+	ctx, out, _, _, _, reasoning := inferOfficialRunnerModelSpec("claude-haiku-5-5")
+	if ctx != 1000000 || out != 128000 || !reasoning {
+		t.Fatalf("claude-haiku-5-5 spec = ctx:%d out:%d reasoning:%v, want 1M/128K/true", ctx, out, reasoning)
+	}
+}

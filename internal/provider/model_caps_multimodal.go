@@ -59,13 +59,12 @@ func inferRichChatInputModalities(proto, modelID string, allowImage bool) []stri
 		return out
 	}
 
-	// OpenAI GPT-4o / GPT-4.1 / GPT-5+ / GPT-6+ / o3 / o4 models natively accept PDF files.
+	// OpenAI GPT-4o / GPT-4.1 / GPT-5+ / GPT-6+ / o3+ models natively accept PDF files.
 	if strings.Contains(lower, "gpt-4o") ||
 		strings.Contains(lower, "gpt-4.1") ||
 		strings.Contains(lower, "gpt-4-1") ||
-		(hasToken(canon, "gpt") && versionAfter(canon, "gpt") >= 5) ||
-		strings.HasPrefix(canon, "o3") ||
-		strings.HasPrefix(canon, "o4") {
+		(hasToken(canon, "gpt") && versionAfter(canon, "gpt") >= 5 && !hasToken(canon, "oss")) ||
+		(isOSeriesModel(canon) && !hasToken(canon, "o1")) {
 		add("image", "pdf")
 		return out
 	}

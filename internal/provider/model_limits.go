@@ -50,11 +50,11 @@ func canonicalModelID(raw string) string {
 	}
 	s = stripParenthesized(s)
 	s = strings.TrimSpace(s)
-	s = strings.NewReplacer(".", "-", "_", "-", " ", "-", "\t", "-").Replace(s)
+	s = strings.NewReplacer(".", "-", "_", "-", " ", "-", "\t", "-", "[", "-", "]", "-").Replace(s)
 	for strings.Contains(s, "--") {
 		s = strings.ReplaceAll(s, "--", "-")
 	}
-	s = strings.TrimPrefix(s, "~")
+	s = strings.Trim(strings.TrimPrefix(s, "~"), "-")
 	for {
 		prev := s
 		s = trimDateSuffix(s)
@@ -229,8 +229,11 @@ func knownModelTokenLimit(key string) (modelTokenLimit, bool) {
 
 	switch {
 	case hasToken(key, "claude"):
-		if versionAfter(key, "claude") >= 5 || versionAfter(key, "haiku") >= 5 || versionAfter(key, "sonnet") >= 5 || versionAfter(key, "opus") >= 5 {
+		if versionAfter(key, "claude") >= 5 || versionAfter(key, "haiku") >= 5 || versionAfter(key, "sonnet") >= 5 || versionAfter(key, "opus") >= 5 || hasAnyToken(key, "fable", "mythos") {
 			return modelTokenLimit{Context: 1_000_000, Output: 128_000}, true
+		}
+		if hasToken(key, "1m") {
+			return modelTokenLimit{Context: 1_000_000, Output: 64_000}, true
 		}
 		return modelTokenLimit{Context: 200_000, Output: 64_000}, true
 

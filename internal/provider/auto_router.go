@@ -257,8 +257,8 @@ func (g *Service) resolveBackendAutoCandidate(providerID, modelID string) (strin
 }
 
 var (
-	fastReviewModelKeywords = []string{"flash", "mini", "haiku", "lite", "nano", "small", "fast"}
-	reasoningModelIDRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:r1|qwq|reasoner|thinking|o1|o3|o4)(?:$|[-_/.])`)
+	fastReviewModelKeywords = []string{"flash", "mini", "luna", "air", "haiku", "lite", "nano", "small", "fast"}
+	reasoningModelIDRe      = regexp.MustCompile(`(?i)(?:^|[-_/.])(?:r1|qwq|reasoner|thinking|o(?:[13-9]|[1-9]\d+))(?:$|[-_/.])`)
 )
 
 func isLikelyReasoningCandidate(modelID string, mObj map[string]interface{}) bool {

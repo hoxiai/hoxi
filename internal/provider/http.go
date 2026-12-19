@@ -369,11 +369,13 @@ func isOpenAITemperatureForbidden(modelID, effort string) bool {
 	return eff != "" && eff != "none"
 }
 
-// isClaudeSamplingForbiddenModel reports whether modelID is a Claude 5+ model
+// isClaudeSamplingForbiddenModel reports whether modelID is a Claude 5+ / Fable / Mythos model
 // where Anthropic rejects temperature, top_p, and top_k with HTTP 400.
 func isClaudeSamplingForbiddenModel(modelID string) bool {
 	canon := canonicalModelID(modelID)
-	return hasToken(canon, "claude") && versionAfter(canon, "claude") >= 5
+	return hasToken(canon, "claude") && (versionAfter(canon, "claude") >= 5 ||
+		versionAfter(canon, "opus") >= 5 || versionAfter(canon, "sonnet") >= 5 || versionAfter(canon, "haiku") >= 5 ||
+		hasAnyToken(canon, "fable", "mythos"))
 }
 
 func isOfficialOpenAIHost(rawURL string) bool {

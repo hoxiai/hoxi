@@ -357,8 +357,12 @@ func (s *Service) serveRelayChat(w http.ResponseWriter, r *http.Request, appGran
 		return
 	}
 	resolvedProto := effectiveProviderProtocol(providerID, npm, baseURL)
-	if resolvedProto == "anthropic" || resolvedProto == "google" {
-		s.serveTranslatedRelayChat(w, r, providerID, modelID, baseURL, apiKey, headers, resolvedProto, payload, appGrantID != "")
+	if resolvedProto == "anthropic" || resolvedProto == "google" || isCodexChatGPTBackendURL(baseURL) {
+		targetProto := resolvedProto
+		if isCodexChatGPTBackendURL(baseURL) {
+			targetProto = "codex"
+		}
+		s.serveTranslatedRelayChat(w, r, providerID, modelID, baseURL, apiKey, headers, targetProto, payload, appGrantID != "")
 		return
 	}
 

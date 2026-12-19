@@ -122,4 +122,30 @@ describe("Model catalog reasoning and pricing", () => {
       setWorkspace(reconcile(saved));
     }
   });
+
+  it("aligns effort tiers for Claude Haiku 5+, Claude 4.6 vs 4.7+, and Antigravity xhigh slugs", () => {
+    assertDeepEqual(
+      inferModelEffortCapabilities("anthropic", "claude-haiku-5-5", true).efforts,
+      ["low", "medium", "high", "max"]
+    );
+    assertEqual(
+      resolveEffectiveModelEffort({ providerID: "anthropic", modelID: "claude-haiku-5-5" }, "high"),
+      "high"
+    );
+    assertEqual(
+      resolveEffectiveModelEffort({ providerID: "anthropic", modelID: "claude-haiku-4-5" }, "high"),
+      ""
+    );
+    assertDeepEqual(
+      inferModelEffortCapabilities("anthropic", "claude-opus-4-6[1m]", true).efforts,
+      ["low", "medium", "high", "max"]
+    );
+    assertDeepEqual(
+      inferModelEffortCapabilities("anthropic", "claude-opus-4-7[1m]", true).efforts,
+      ["low", "medium", "high", "xhigh", "max"]
+    );
+    const agyXHigh = inferModelEffortCapabilities("antigravity", "gemini-4-neon-xhigh", true);
+    assertTrue(agyXHigh.efforts.includes("xhigh"));
+    assertEqual(agyXHigh.defaultEffort, "xhigh");
+  });
 });

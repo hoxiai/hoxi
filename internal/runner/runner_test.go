@@ -294,17 +294,18 @@ func TestBuildAgyArgsAndWorktreeValidation(t *testing.T) {
 	}
 
 	// Verify Claude vendor-level effort capability filtering
-	haikuArgs := BuildClaudeArgs("build", "claude-haiku-4-5-20251001", "high", "")
-	if strings.Contains(strings.Join(haikuArgs, " "), "--effort") {
-		t.Fatalf("expected claude-haiku-4-5 to omit unsupported --effort, got: %v", haikuArgs)
+	if strings.Contains(strings.Join(BuildClaudeArgs("build", "claude-haiku-4-5-20251001", "high", ""), " "), "--effort") {
+		t.Fatal("expected claude-haiku-4-5 to omit unsupported --effort")
 	}
-	sonnetArgs := BuildClaudeArgs("build", "claude-sonnet-4-6", "xhigh", "")
-	if !strings.Contains(strings.Join(sonnetArgs, " "), "--effort xhigh") {
-		t.Fatalf("expected claude-sonnet-4-6 to pass vendor-supported --effort xhigh, got: %v", sonnetArgs)
-	}
-	opus55Args := BuildClaudeArgs("build", "claude-opus-5-5", "max", "")
-	if !strings.Contains(strings.Join(opus55Args, " "), "--effort max") {
-		t.Fatalf("expected claude-opus-5-5 to pass vendor-supported --effort max, got: %v", opus55Args)
+	for _, tc := range [][3]string{
+		{"claude-haiku-5-5", "high", "--effort high"},
+		{"claude-sonnet-4-6", "xhigh", "--effort max"},
+		{"claude-opus-4-7", "xhigh", "--effort xhigh"},
+		{"claude-opus-5-5", "max", "--effort max"},
+	} {
+		if args := BuildClaudeArgs("build", tc[0], tc[1], ""); !strings.Contains(strings.Join(args, " "), tc[2]) {
+			t.Fatalf("expected %s (%s) to pass %s, got: %v", tc[0], tc[1], tc[2], args)
+		}
 	}
 	if got := clampOpenCodeEffortFallback("openai", "gpt-5.3-codex", "max"); got != "xhigh" {
 		t.Fatalf("expected openai gpt-5.3-codex max effort to clamp to xhigh, got %q", got)

@@ -48,9 +48,9 @@ export function canonicalModelKey(raw?: string): string {
   return normalizeModelLookupKey(raw)
     .replace(/（.*?）|\(.*?\)/g, "")
     .trim()
-    .replace(/[._\s]+/g, "-")
+    .replace(/[._\s[\]]+/g, "-")
     .replace(/--+/g, "-")
-    .replace(/^~/, "")
+    .replace(/^~|-+$/g, "")
     .replace(/-\d{8}$/, "")
     .replace(/-thinking$/, "");
 }
@@ -93,13 +93,30 @@ function hasVersionRun(key: string, run: string): boolean {
   return new RegExp(`(^|-)${run}(-|$)`).test(key);
 }
 
-/** OpenAI o-series ids (`o3`, `o4-mini`) are dash-token versions. */
+/** OpenAI o-series ids (`o3`, `o4-mini`, `o5`) are dash-token versions. */
 function isOSeriesKey(key: string): boolean {
-  for (const part of keyTokens(key)) {
-    for (const prefix of ["o1", "o3", "o4"]) {
-      if (part === prefix) return true;
-      if (part.startsWith(prefix) && /^\d+$/.test(part.slice(prefix.length))) return true;
-    }
+  return keyTokens(key).some((part) => /^o[1-9]\d*$/.test(part));
+}
+
+/** True for Claude Haiku 5+ models (which support reasoning effort). */
+export function isClaudeHaiku5Plus(modelID: string): boolean {
+  const key = modelFamilyKey(modelID);
+  if (!hasToken(key, "haiku")) return false;
+  return familyVersion(key, "claude") >= 5 || familyVersion(key, "haiku") >= 5;
+}
+
+/** True for versioned Claude <= 4.6 models (which do not support `xhigh`). */
+export function isClaudePre47Model(modelID: string): boolean {
+  const s = normalizeModelLookupKey(modelID);
+  const idx = s.indexOf("claude");
+  const tail = idx >= 0 ? s.slice(idx) : s;
+  const parts = tail.split(/[-_./: [\]]+/).filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    if (!/^\d{1,2}$/.test(parts[i])) continue;
+    const maj = Number(parts[i]);
+    if (maj <= 0) continue;
+    const min = i + 1 < parts.length && /^\d{1,2}$/.test(parts[i + 1]) ? Number(parts[i + 1]) : 0;
+    return maj < 4 || (maj === 4 && min <= 6);
   }
   return false;
 }
@@ -123,10 +140,15 @@ export function inferOfficialModelPricingAndLimits(
   const s = `${modelFamilyKey(modelID)}-${modelFamilyKey(modelName)}`;
 
   if (hasToken(s, "claude")) {
-    const major = familyVersion(s, "claude");
-    const ctx = major >= 5 ? 1_000_000 : 200_000;
-    const out = major >= 5 ? 128_000 : 64_000;
-    if (hasAnyToken(s, "opus", "fable")) {
+    const isModern5 =
+      familyVersion(s, "claude") >= 5 ||
+      familyVersion(s, "haiku") >= 5 ||
+      familyVersion(s, "sonnet") >= 5 ||
+      familyVersion(s, "opus") >= 5 ||
+      hasAnyToken(s, "fable", "mythos");
+    const ctx = isModern5 || hasToken(s, "1m") ? 1_000_000 : 200_000;
+    const out = isModern5 ? 128_000 : 64_000;
+    if (hasAnyToken(s, "opus", "fable", "mythos")) {
       return { inputCost: 5.0, outputCost: 25.0, contextLimit: ctx, outputLimit: out };
     }
     if (hasToken(s, "haiku")) {
@@ -137,7 +159,9 @@ export function inferOfficialModelPricingAndLimits(
 
   if (hasToken(s, "gemini")) {
     const gemOut =
-      familyVersion(s, "gemini") >= 4 || hasAnyToken(s, "argon", "carbon") ? 131_072 : 65_536;
+      familyVersion(s, "gemini") >= 4 || hasAnyToken(s, "argon", "carbon", "neon", "diamond")
+        ? 131_072
+        : 65_536;
     if (hasToken(s, "lite")) {
       return { inputCost: 0.1, outputCost: 0.4, contextLimit: 1_000_000, outputLimit: gemOut };
     }
@@ -148,6 +172,9 @@ export function inferOfficialModelPricingAndLimits(
   }
 
   if (hasToken(s, "gpt") || hasToken(s, "codex") || isOSeriesKey(s)) {
+    if (hasToken(s, "oss")) {
+      return { contextLimit: 131_072, outputLimit: 32_768 };
+    }
     if (hasToken(s, "nano")) {
       return { inputCost: 0.1, outputCost: 0.4, contextLimit: 400_000, outputLimit: 128_000 };
     }
@@ -157,11 +184,22 @@ export function inferOfficialModelPricingAndLimits(
     if (hasAnyToken(s, "mini", "luna")) {
       return { inputCost: 0.25, outputCost: 1.0, contextLimit: 400_000, outputLimit: 128_000 };
     }
-    if (hasToken(s, "astra") || familyVersion(s, "gpt") >= 6 || hasVersionRun(s, "5-6")) {
+    if (
+      hasToken(s, "astra") ||
+      familyVersion(s, "gpt") >= 6 ||
+      hasVersionRun(s, "5-6") ||
+      (hasVersionRun(s, "5-4") && !hasToken(s, "codex"))
+    ) {
       return { inputCost: 6.0, outputCost: 24.0, contextLimit: 1_050_000, outputLimit: 128_000 };
     }
     if (hasToken(s, "sol") || hasVersionRun(s, "5-5")) {
       return { inputCost: 3.0, outputCost: 12.0, contextLimit: 1_000_000, outputLimit: 128_000 };
+    }
+    if (hasVersionRun(s, "4-1")) {
+      return { inputCost: 2.0, outputCost: 8.0, contextLimit: 1_047_576, outputLimit: 32_768 };
+    }
+    if (hasToken(s, "4o")) {
+      return { inputCost: 2.5, outputCost: 10.0, contextLimit: 128_000, outputLimit: 16_384 };
     }
     return { inputCost: 2.0, outputCost: 8.0, contextLimit: 400_000, outputLimit: 128_000 };
   }

@@ -355,7 +355,7 @@ export function forgetPendingSessionAI(sessionID: string): void {
   sessionModelOrigins.delete(sessionID);
 }
 
-const OPENAI_FAST_MODEL_RE = /(?:^|[/-])(?:gpt-(?:4o|5|6|7)|o[34](?:$|[.-])|codex)/i;
+const OPENAI_FAST_MODEL_RE = /(?:^|[/-])(?:gpt-(?:4o|[5-9]|[1-9]\d+)|o(?:[3-9]|[1-9]\d+)(?:$|[.-])|codex)/i;
 
 function isOfficialFastHost(rawURL?: string | null): boolean {
   const trimmed = (rawURL || "").trim();

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -72,6 +73,11 @@ func (s *Service) runtimeSupportsNativeAttachment(rec SessionRecord, providerID,
 	}
 }
 
+var (
+	nativePDFOpenAIModelRe = regexp.MustCompile(`(?i)(?:^|[/:_-])(?:gpt-4o|chatgpt-4o|gpt-4[.-]1|gpt-(?:[5-9]|[1-9]\d+)(?:$|[._:-])|o(?:[3-9]|[1-9]\d+)(?:$|[._:-])|codex(?:$|[._:-]))`)
+	nativeVideoQwenModelRe = regexp.MustCompile(`(?i)qwen(?:2\.5-vl|3-vl|3[.-][5-9]|(?:[4-9]|[1-9]\d+))`)
+)
+
 func inferNativeModalityByModelID(providerID, modelID, modality string) bool {
 	lowerMod := strings.ToLower(strings.TrimSpace(modelID))
 	lowerProv := strings.ToLower(strings.TrimSpace(providerID))
@@ -89,20 +95,15 @@ func inferNativeModalityByModelID(providerID, modelID, modality string) bool {
 		if isGemini {
 			return true
 		}
-		if strings.Contains(lowerMod, "claude-3-5") ||
-			strings.Contains(lowerMod, "claude-3-7") ||
-			strings.Contains(lowerMod, "claude-sonnet-4") ||
-			strings.Contains(lowerMod, "claude-opus-4") ||
-			strings.Contains(lowerMod, "claude-haiku-4") ||
-			strings.Contains(lowerMod, "claude-4") {
+		if strings.Contains(lowerMod, "claude") {
+			for _, legacy := range []string{"claude-2", "claude-instant", "claude-3-0", "claude-3.0", "claude-3-opus", "claude-3-sonnet", "claude-3-haiku"} {
+				if strings.Contains(lowerMod, legacy) {
+					return false
+				}
+			}
 			return true
 		}
-		if strings.HasPrefix(lowerMod, "gpt-4o") ||
-			strings.HasPrefix(lowerMod, "chatgpt-4o") ||
-			strings.HasPrefix(lowerMod, "gpt-4.1") ||
-			strings.HasPrefix(lowerMod, "gpt-5") ||
-			strings.HasPrefix(lowerMod, "o3") ||
-			strings.HasPrefix(lowerMod, "o4") {
+		if !strings.Contains(lowerMod, "gpt-oss") && !strings.Contains(lowerMod, "oss-") && nativePDFOpenAIModelRe.MatchString(lowerMod) {
 			return true
 		}
 		return false
@@ -112,7 +113,8 @@ func inferNativeModalityByModelID(providerID, modelID, modality string) bool {
 		}
 		return false
 	case "video":
-		if isGemini || strings.Contains(lowerMod, "omni") || strings.Contains(lowerMod, "qwen2.5-vl") || strings.Contains(lowerMod, "qwen3-vl") {
+		if isGemini || strings.Contains(lowerMod, "omni") ||
+			(!strings.Contains(lowerMod, "coder") && !strings.Contains(lowerMod, "qwen-mt-") && nativeVideoQwenModelRe.MatchString(lowerMod)) {
 			return true
 		}
 		return false

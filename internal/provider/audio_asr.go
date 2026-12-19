@@ -373,6 +373,16 @@ func (s *Service) transcribeViaGoogleGemini(
 	if strings.TrimSpace(req.Language) != "" {
 		instruction += " Preferred language hint: " + strings.TrimSpace(req.Language) + "."
 	}
+	genCfg := map[string]any{
+		"maxOutputTokens": 2048,
+	}
+	lowerClean := strings.ToLower(cleanModel)
+	if !isLegacyGeminiBudgetModel(lowerClean) && !isNonThinkingGeminiChatModel(lowerClean) {
+		genCfg["maxOutputTokens"] = 4096
+		applyGoogleReasoningConfig(genCfg, cleanModel, "none")
+	} else {
+		genCfg["temperature"] = 0
+	}
 	payload := map[string]any{
 		"contents": []map[string]any{{
 			"role": "user",
@@ -386,10 +396,7 @@ func (s *Service) transcribeViaGoogleGemini(
 				{"text": instruction},
 			},
 		}},
-		"generationConfig": map[string]any{
-			"temperature":     0,
-			"maxOutputTokens": 2048,
-		},
+		"generationConfig": genCfg,
 	}
 	conn := imageGenConn{
 		ProviderID: target.ProviderID,

@@ -97,7 +97,8 @@ describe("orchestrator dual-model store & dispatch resolution", () => {
     const resolved = resolveOrchestratorDispatchTarget(sid);
     assertEqual(resolved.model.providerID, "anthropic");
     assertEqual(resolved.model.modelID, "claude-opus-4-6");
-    assertEqual(resolved.effort, "xhigh");
+    // Claude 4.6 does not support xhigh and clamps to max (matching backend stream_model_test.go).
+    assertEqual(resolved.effort, "max");
     assertEqual(resolved.orchestrator.executorProviderID, "google");
     assertEqual(resolved.orchestrator.executorModelID, "gemini-2.5-flash");
     assertEqual(resolved.orchestrator.executorEffort, "medium");

@@ -188,7 +188,7 @@ func InferClaudeModelEfforts(slug string) ([]string, string, bool) {
 
 func inferClaudeModelEfforts(slug string) (efforts []string, defaultEffort string, supportsEffort bool) {
 	lower := strings.ToLower(strings.TrimSpace(slug))
-	efforts, defaultEffort = agentcli.InferVendorEffortSpec(string(RuntimeClaudeCode), lower, !strings.Contains(lower, "haiku"))
+	efforts, defaultEffort = agentcli.InferVendorEffortSpec(string(RuntimeClaudeCode), lower, true)
 	return efforts, defaultEffort, len(efforts) > 0
 }
 
@@ -206,14 +206,14 @@ func inferOfficialRunnerModelSpec(slug string) (ctxLimit, outLimit int, inCost, 
 	}
 
 	switch {
-	case strings.HasPrefix(lower, "claude") || lower == "opus" || lower == "sonnet" || lower == "haiku" || lower == "fable":
+	case strings.HasPrefix(lower, "claude") || lower == "opus" || lower == "sonnet" || lower == "haiku" || lower == "fable" || lower == "mythos":
 		_, _, supportsEffort := inferClaudeModelEfforts(lower)
 		if effSuffix != "" {
 			supportsEffort = true
 		}
 		ctxLimit, outLimit = claudeModelLimits(lower)
 		switch {
-		case strings.Contains(lower, "opus") || strings.Contains(lower, "fable"):
+		case strings.Contains(lower, "opus") || strings.Contains(lower, "fable") || strings.Contains(lower, "mythos"):
 			return ctxLimit, outLimit, 5.00, 25.00, true, true
 		case strings.Contains(lower, "haiku"):
 			return ctxLimit, outLimit, 0.80, 4.00, true, supportsEffort
@@ -257,7 +257,7 @@ func claudeModelLimits(lower string) (ctxLimit, outLimit int) {
 	if strings.Contains(lower, "[1m]") {
 		ctxLimit = 1000000
 	}
-	if claudeMajorVersion(lower) >= 5 {
+	if claudeMajorVersion(lower) >= 5 || strings.Contains(lower, "fable") || strings.Contains(lower, "mythos") {
 		ctxLimit, outLimit = 1000000, 128000
 	}
 	return ctxLimit, outLimit
@@ -269,7 +269,7 @@ func claudeMajorVersion(lower string) int {
 
 func modelKeyTokens(lower string) []string {
 	return strings.FieldsFunc(lower, func(r rune) bool {
-		return r == '-' || r == '_' || r == '.' || r == ' ' || r == '/'
+		return r == '-' || r == '_' || r == '.' || r == ' ' || r == '/' || r == '[' || r == ']'
 	})
 }
 

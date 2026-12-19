@@ -14,6 +14,8 @@ import {
   buildModelLimitIndex,
   canonicalModelKey,
   inferOfficialModelPricingAndLimits,
+  isClaudeHaiku5Plus,
+  isClaudePre47Model,
   normalizeModelLookupKey,
   resolveModelContextLimit,
   type InferredModelSpec,
@@ -141,11 +143,8 @@ export function inferModelEffortCapabilities(
 
   const agySplit = providerID === "antigravity" ? splitAgyModelEffortSuffix(modelID) : null;
   if (agySplit) {
-    const lowerBase = agySplit.base.toLowerCase();
-    if (lowerBase.includes("oss-")) {
-      return { efforts: ["medium"], defaultEffort: "medium" };
-    }
-    return { efforts: ["low", "medium", "high"], defaultEffort: agySplit.effort };
+    if (agySplit.base.toLowerCase().includes("oss-")) return { efforts: ["medium"], defaultEffort: "medium" };
+    return { efforts: normalizeEffortList(["low", "medium", "high", agySplit.effort]), defaultEffort: agySplit.effort };
   }
 
   const variants = { ...(mInfo?.variants || {}), ...(cfgModel?.variants || {}) };
@@ -170,42 +169,28 @@ export function inferModelEffortCapabilities(
   const s = normalizeModelLookupKey(modelID);
 
   if (s.includes("claude") || p === "claude-code" || p.includes("anthropic")) {
-    if (s.includes("haiku")) return { efforts: [] };
-    return { efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" };
+    if (s.includes("haiku")) {
+      return isClaudeHaiku5Plus(modelID) ? { efforts: ["low", "medium", "high", "max"], defaultEffort: "medium" } : { efforts: [] };
+    }
+    return isClaudePre47Model(modelID)
+      ? { efforts: ["low", "medium", "high", "max"], defaultEffort: "high" }
+      : { efforts: [...CANONICAL_EFFORTS], defaultEffort: "high" };
   }
-
   if (p === "antigravity") {
-    if (s.includes("oss-")) {
-      return { efforts: ["medium"], defaultEffort: "medium" };
-    }
-    return { efforts: ["low", "medium", "high"], defaultEffort: "high" };
+    return s.includes("oss-") ? { efforts: ["medium"], defaultEffort: "medium" } : { efforts: ["low", "medium", "high"], defaultEffort: "high" };
   }
-
-  if (
-    s.includes("gpt") ||
-    /^o\d+(-|\b)/.test(s) ||
-    s.includes("codex") ||
-    p.includes("openai") ||
-    p.includes("codex")
-  ) {
-    if (s.includes("oss-")) {
-      return { efforts: ["medium"], defaultEffort: "medium" };
-    }
+  if (s.includes("gpt") || /^o\d+(-|\b)/.test(s) || s.includes("codex") || p.includes("openai") || p.includes("codex")) {
+    if (s.includes("oss-")) return { efforts: ["medium"], defaultEffort: "medium" };
     const gptVersion = s.match(/(?:^|[/-])gpt-(\d+)(?:[.\-/]|$)/);
-    if (gptVersion && Number(gptVersion[1]) >= 6) {
-      return { efforts: [...CANONICAL_EFFORTS], defaultEffort: "high" };
-    }
+    if (gptVersion && Number(gptVersion[1]) >= 6) return { efforts: [...CANONICAL_EFFORTS], defaultEffort: "high" };
     return { efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" };
   }
-
   if (p === "gemini-cli" && mInfo && (!Array.isArray(mInfo.efforts) || mInfo.efforts.length === 0)) {
     return { efforts: [] };
   }
-
   if (s.includes("gemini") || p.includes("google")) {
     return { efforts: ["low", "medium", "high", "max"], defaultEffort: "high" };
   }
-
   return { efforts: ["low", "medium", "high"], defaultEffort: "medium" };
 }
 
@@ -218,23 +203,14 @@ export function resolveEffectiveModelEffort(
   const prov = workspace.providers.find((p) => p.id === model.providerID);
   const mInfo = prov?.models?.[model.modelID];
   const cfgModel = workspace.globalConfig?.provider?.[model.providerID]?.models?.[model.modelID];
-  const explicitReasoning =
-    mInfo?.capabilities?.reasoning ?? mInfo?.reasoning ?? cfgModel?.reasoning;
+  const explicitReasoning = mInfo?.capabilities?.reasoning ?? mInfo?.reasoning ?? cfgModel?.reasoning;
   const rawReasoning =
     explicitReasoning !== undefined
       ? Boolean(explicitReasoning)
       : !isNonChatUtilityModelID(model.modelID) &&
-        !/haiku|deepseek-flash|glm-.*flash|flash-lite/i.test(model.modelID);
-  const effortCaps = inferModelEffortCapabilities(
-    model.providerID,
-    model.modelID,
-    rawReasoning,
-    mInfo,
-    cfgModel
-  );
-  if (!rawReasoning && effortCaps.efforts.length === 0) {
-    return "";
-  }
+        !(/deepseek-flash|glm-.*flash|flash-lite/i.test(model.modelID) || (/haiku/i.test(model.modelID) && !isClaudeHaiku5Plus(model.modelID)));
+  const effortCaps = inferModelEffortCapabilities(model.providerID, model.modelID, rawReasoning, mInfo, cfgModel);
+  if (!rawReasoning && effortCaps.efforts.length === 0) return "";
   return clampReasoningEffort(requested, effortCaps.efforts, effortCaps.defaultEffort);
 }
 

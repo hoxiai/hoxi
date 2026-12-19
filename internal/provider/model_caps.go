@@ -12,7 +12,7 @@ import (
 // and unit/revision tags (e.g. v1, 1m, 100k).
 func parseModelVersion(lowerMID string) (major, minor int, ok bool) {
 	tokens := strings.FieldsFunc(lowerMID, func(r rune) bool {
-		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' '
+		return r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == ' ' || r == '[' || r == ']'
 	})
 	parseSmallInt := func(s string) (int, bool) {
 		if len(s) == 0 || len(s) > 2 {
@@ -133,7 +133,7 @@ func defaultModelVariants(providerID, npm, modelID string) map[string]interface{
 				"max":    map[string]interface{}{"thinking": map[string]interface{}{"type": "enabled", "budgetTokens": 31999}},
 			}
 		}
-		if isClaude46Model(lowerMID) {
+		if isClaude46Model(lowerMID) || strings.Contains(lowerMID, "haiku") {
 			return map[string]interface{}{
 				"low":    map[string]interface{}{"thinking": map[string]interface{}{"type": "adaptive"}, "effort": "low"},
 				"medium": map[string]interface{}{"thinking": map[string]interface{}{"type": "adaptive"}, "effort": "medium"},
@@ -178,7 +178,7 @@ func defaultModelVariants(providerID, npm, modelID string) map[string]interface{
 	}
 
 	if hasToken(canonKey, "claude") || strings.Contains(lowerMID, "claude") {
-		if isLegacyClaudeBudgetModel(lowerMID) || isClaude46Model(lowerMID) {
+		if isLegacyClaudeBudgetModel(lowerMID) || isClaude46Model(lowerMID) || strings.Contains(lowerMID, "haiku") {
 			return map[string]interface{}{
 				"low":    map[string]interface{}{"reasoningEffort": "low"},
 				"medium": map[string]interface{}{"reasoningEffort": "medium"},
@@ -381,7 +381,7 @@ func inferModelCategory(modelID, explicitCategory, modality string) string {
 	if mod == "asr" {
 		return "asr"
 	}
-	if mod == "video" {
+	if mod == "video" || strings.Contains(id, "grok-imagine-video") {
 		return "video"
 	}
 	if mod == "image" || isGeminiImageModelID(id) {
@@ -400,13 +400,13 @@ func inferModelCategory(modelID, explicitCategory, modality string) string {
 		"dall-e", "gpt-image", "chatgpt-image", "gpt-4o-image", "imagen",
 		"flux-", "flux.", "flux/", "midjourney", "stable-diffusion", "sdxl",
 		"ideogram", "recraft", "cogview", "seedream", "kolors",
-		"hunyuan-image", "qwen-image", "wanx-v1",
+		"hunyuan-image", "qwen-image", "wanx-v1", "grok-imagine",
 	} {
 		if strings.Contains(id, tok) {
 			return "image"
 		}
 	}
-	for _, tok := range []string{"seedance", "kling", "veo-", "veo2", "veo3", "sora", "wanx", "wan2", "cogvideo", "hailuo", "luma-", "runway", "vidu"} {
+	for _, tok := range []string{"seedance", "kling", "veo-", "veo2", "veo3", "veo4", "sora", "wanx", "wan2", "wan3", "cogvideo", "hailuo", "luma-", "runway", "vidu", "grok-imagine-video"} {
 		if strings.Contains(id, tok) {
 			return "video"
 		}
@@ -613,13 +613,14 @@ func hasProxyBakedEffortSuffixForEndpoint(providerID, baseURL, modelID string) b
 
 func hasProxyBakedEffortSuffix(modelID string) bool {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
-	if strings.HasSuffix(lower, "-codex-max") || (strings.Contains(lower, "qwen") && strings.HasSuffix(lower, "-max")) {
-		return false
-	}
-	for _, suf := range []string{"-low", "-medium", "-high", "-xhigh", "-max", ":thinking"} {
+	for _, suf := range []string{"-low", "-medium", "-high", "-xhigh", ":thinking"} {
 		if strings.HasSuffix(lower, suf) {
 			return true
 		}
+	}
+	if strings.HasSuffix(lower, "-max") && !strings.HasSuffix(lower, "-codex-max") {
+		canon := canonicalModelID(lower)
+		return hasAnyToken(canon, "claude", "gpt", "gemini", "codex") || isOSeriesModel(canon)
 	}
 	return false
 }

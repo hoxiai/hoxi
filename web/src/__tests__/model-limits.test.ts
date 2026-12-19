@@ -196,6 +196,13 @@ describe("Vendor-prefixed and channel model ids", () => {
       assertEqual(contextLimitForSelection("openai", "gpt-6.1-sol"), 1_050_000);
       assertEqual(contextLimitForSelection("openai", "gpt-6-luna"), 1_050_000);
       assertEqual(contextLimitForSelection("anthropic", "claude-haiku-5-5"), 1_000_000);
+      assertEqual(contextLimitForSelection("anthropic", "claude-opus-4-6[1m]"), 1_000_000);
+      assertEqual(contextLimitForSelection("anthropic", "claude-fable"), 1_000_000);
+      assertEqual(contextLimitForSelection("anthropic", "claude-mythos"), 1_000_000);
+      assertEqual(contextLimitForSelection("openai", "gpt-5.4"), 1_050_000);
+      assertEqual(contextLimitForSelection("openai", "gpt-4.1"), 1_047_576);
+      assertEqual(contextLimitForSelection("openai", "gpt-4o"), 128_000);
+      assertEqual(contextLimitForSelection("openai", "o5"), 400_000);
       assertEqual(contextLimitForSelection("moonshot", "kimi-k2.5"), 262_144);
       assertEqual(contextLimitForSelection("moonshot", "kimi-k2"), 131_072);
     });
