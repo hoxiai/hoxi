@@ -1,6 +1,6 @@
 // web/src/components/models/LocalCliQuotaBadges.tsx
-import { createMemo, For, Show } from "solid-js";
-import { RefreshCw } from "lucide-solid";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { ChevronDown, RefreshCw } from "lucide-solid";
 import type { LocalCLIQuotaSnapshot, LocalCLIQuotaTool, LocalCLIQuotaWindow } from "../../services/api";
 import {
   formatCompactTokenCount,
@@ -99,11 +99,46 @@ export function LocalQuotaSummary(props: { providerID: string; modelID: string; 
   );
 }
 
+const MAX_EXPANDED_QUOTA_CARDS = 64;
+const expandedQuotaCards = new Set<string>();
+
+function rememberQuotaCardExpanded(key: string, next: boolean) {
+  if (!key) return;
+  if (next) {
+    expandedQuotaCards.delete(key);
+    if (expandedQuotaCards.size >= MAX_EXPANDED_QUOTA_CARDS) {
+      const oldest = expandedQuotaCards.values().next().value;
+      if (oldest !== undefined) expandedQuotaCards.delete(oldest);
+    }
+    expandedQuotaCards.add(key);
+  } else {
+    expandedQuotaCards.delete(key);
+  }
+}
+
+function tightestWindow(windows: LocalCLIQuotaWindow[]): LocalCLIQuotaWindow | undefined {
+  return [...windows].sort((a, b) => a.remainingPercent! - b.remainingPercent!)[0];
+}
+
+function familyLabel(family: string): string {
+  return t(family === "gemini" ? "models.cliQuotaGemini" : "models.cliQuotaThirdParty");
+}
+
+function groupSummaryTooltip(group: { family?: string; windows: LocalCLIQuotaWindow[] }): string {
+  const lines = group.windows.map((w) => [windowText(w), resetText(w)].filter(Boolean).join(" · "));
+  return group.family ? `${familyLabel(group.family)}\n${lines.join("\n")}` : lines.join("\n");
+}
+
+function groupSummaryLabel(group: { family?: string; windows: LocalCLIQuotaWindow[] }, w: LocalCLIQuotaWindow): string {
+  return group.family ? `${familyLabel(group.family)} ${w.remainingPercent}%` : windowText(w);
+}
+
 export function LocalCliQuotaBadges(props: {
   quota?: LocalCLIQuotaSnapshot;
   providerID?: string;
   toolID?: string;
   modelID?: string;
+  collapsible?: boolean;
 }) {
   const activeCooldownReset = createMemo(() => {
     const pid = (props.providerID || "").trim();
@@ -156,65 +191,140 @@ export function LocalCliQuotaBadges(props: {
     Boolean(plan() || tool()) ||
     hasWeeklyUsage() ||
     Boolean(activeCooldownReset());
+  const expandKey = () => (props.toolID || props.providerID || "").trim();
+  const [expanded, setExpandedSignal] = createSignal(
+    Boolean(props.collapsible && expandedQuotaCards.has(expandKey()))
+  );
+  const canCollapse = () => Boolean(props.collapsible) && groups().length > 0;
+  const isCollapsed = () => canCollapse() && !expanded();
+  const toggleExpanded = () => {
+    const next = !expanded();
+    setExpandedSignal(next);
+    rememberQuotaCardExpanded(expandKey(), next);
+  };
 
   return (
     <Show when={hasAny()}>
-      <div class="flex flex-wrap items-center gap-1.5 text-[11px] leading-snug">
-        <Show when={plan()}>
-          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-[1px] font-mono text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
-            {plan()}
-          </span>
-        </Show>
-
-        <Show when={tool()}>
-          <span class="text-[10px] text-[var(--text-muted)]" aria-live="polite">
-            {groups().length
-              ? t(live() ? "models.cliQuotaUpdated" : "models.cliQuotaHistory", { time: formatSimpleDateTime(quota()?.updatedAt) })
-              : t(loading() ? "models.cliQuotaLoading" : "models.cliQuotaUnavailable")}
-          </span>
-        </Show>
-        <For each={groups()}>
-          {(group) => (
-            <div class="w-full space-y-1.5">
-              <Show when={group.family}>
-                <div class="font-semibold text-[var(--text-secondary)]">
-                  {t(group.family === "gemini" ? "models.cliQuotaGemini" : "models.cliQuotaThirdParty")}
-                </div>
+      <div
+        class={`flex flex-wrap items-center gap-1.5 text-[11px] leading-snug ${
+          canCollapse() ? "mt-0.5 border-t border-[var(--border-subtle)]/60 pt-1.5" : ""
+        }`}
+      >
+        <Show
+          when={!isCollapsed()}
+          fallback={
+            <>
+              <Show when={plan()}>
+                <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-[1px] font-mono text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
+                  {plan()}
+                </span>
               </Show>
-              <For each={group.windows}>
-                {(w) => (
-                  <div class="space-y-1 tabular-nums">
-                    <div class="flex flex-wrap items-center justify-between gap-x-1">
-                      <span class={`rounded border px-1 ${quotaToneClass(w.remainingPercent)}`}>{windowText(w)}</span>
-                      <span class="text-[10px] text-[var(--text-muted)]">{resetText(w)}</span>
-                    </div>
-                    <div class="h-1 overflow-hidden rounded-full bg-[var(--bg-hover)]" aria-hidden="true">
-                      <div class={`h-full rounded-full ${quotaToneClass(w.remainingPercent)}`} style={{ width: `${w.remainingPercent}%`, "background-color": "currentColor" }} />
-                    </div>
-                  </div>
-                )}
+
+              <For each={groups()}>
+                {(group) => {
+                  const tightest = tightestWindow(group.windows);
+                  return (
+                    <Show when={tightest}>
+                      {(w) => (
+                        <span
+                          class={`whitespace-nowrap rounded border px-1.5 py-[1px] text-[10px] tabular-nums ${quotaToneClass(w().remainingPercent)}`}
+                          title={groupSummaryTooltip(group)}
+                        >
+                          {groupSummaryLabel(group, w())}
+                        </span>
+                      )}
+                    </Show>
+                  );
+                }}
               </For>
-            </div>
-          )}
-        </For>
 
-        <Show when={activeCooldownReset()}>
-          <span class="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-[1px] font-mono text-[10px] font-medium text-[var(--danger-text)]">
-            {t("models.cliQuotaCooldownActive", { time: activeCooldownReset() })}
-          </span>
-        </Show>
+              <Show when={activeCooldownReset()}>
+                <span class="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-[1px] font-mono text-[10px] font-medium text-[var(--danger-text)]">
+                  {t("models.cliQuotaCooldownActive", { time: activeCooldownReset() })}
+                </span>
+              </Show>
 
-        <Show when={hasWeeklyUsage()}>
-          <span class="font-mono text-[10px] text-[var(--text-muted)]">
-            {(props.quota?.weeklyTokens ?? 0) > 0
-              ? t("models.cliQuotaWeeklyUsage", {
-                  tokens: formatCompactTokenCount(props.quota?.weeklyTokens),
-                  turns: props.quota?.weeklyTurns ?? 0,
-                })
-              : t("models.cliQuotaWeeklyTurnsOnly", {
-                  turns: props.quota?.weeklyTurns ?? 0,
-                })}
-          </span>
+              <button
+                type="button"
+                aria-expanded="false"
+                onClick={toggleExpanded}
+                class="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                {t("models.cliQuotaDetails")}
+                <ChevronDown size={11} />
+              </button>
+            </>
+          }
+        >
+          <Show when={plan()}>
+            <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-[1px] font-mono text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
+              {plan()}
+            </span>
+          </Show>
+
+          <Show when={tool()}>
+            <span class="text-[10px] text-[var(--text-muted)]" aria-live="polite">
+              {groups().length
+                ? t(live() ? "models.cliQuotaUpdated" : "models.cliQuotaHistory", { time: formatSimpleDateTime(quota()?.updatedAt) })
+                : t(loading() ? "models.cliQuotaLoading" : "models.cliQuotaUnavailable")}
+            </span>
+          </Show>
+
+          <Show when={canCollapse()}>
+            <button
+              type="button"
+              aria-expanded="true"
+              onClick={toggleExpanded}
+              class="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              {t("models.cliQuotaCollapse")}
+              <ChevronDown size={11} class="rotate-180" />
+            </button>
+          </Show>
+
+          <For each={groups()}>
+            {(group) => (
+              <div class="w-full space-y-1.5">
+                <Show when={group.family}>
+                  <div class="font-semibold text-[var(--text-secondary)]">
+                    {familyLabel(group.family!)}
+                  </div>
+                </Show>
+                <For each={group.windows}>
+                  {(w) => (
+                    <div class="space-y-1 tabular-nums">
+                      <div class="flex flex-wrap items-center justify-between gap-x-1">
+                        <span class={`rounded border px-1 ${quotaToneClass(w.remainingPercent)}`}>{windowText(w)}</span>
+                        <span class="text-[10px] text-[var(--text-muted)]">{resetText(w)}</span>
+                      </div>
+                      <div class="h-1 overflow-hidden rounded-full bg-[var(--bg-hover)]" aria-hidden="true">
+                        <div class={`h-full rounded-full ${quotaToneClass(w.remainingPercent)}`} style={{ width: `${w.remainingPercent}%`, "background-color": "currentColor" }} />
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            )}
+          </For>
+
+          <Show when={activeCooldownReset()}>
+            <span class="inline-flex items-center gap-1 rounded border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-[1px] font-mono text-[10px] font-medium text-[var(--danger-text)]">
+              {t("models.cliQuotaCooldownActive", { time: activeCooldownReset() })}
+            </span>
+          </Show>
+
+          <Show when={hasWeeklyUsage()}>
+            <span class="font-mono text-[10px] text-[var(--text-muted)]">
+              {(props.quota?.weeklyTokens ?? 0) > 0
+                ? t("models.cliQuotaWeeklyUsage", {
+                    tokens: formatCompactTokenCount(props.quota?.weeklyTokens),
+                    turns: props.quota?.weeklyTurns ?? 0,
+                  })
+                : t("models.cliQuotaWeeklyTurnsOnly", {
+                    turns: props.quota?.weeklyTurns ?? 0,
+                  })}
+            </span>
+          </Show>
         </Show>
       </div>
     </Show>

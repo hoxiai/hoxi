@@ -91,12 +91,33 @@ export async function runBrowserTest(): Promise<string[]> {
     const disposeBanner = render(() => <LocalCliBridgeBanner />, settings);
     try {
       await frame();
-      const text = settings.textContent || "";
-      assertTrue(text.includes("71%") && text.includes("23%") && text.includes("78%"), "missing CLI groups in settings");
-      assertTrue(text.includes(t("models.cliQuotaWindowResetsAt", { time: "1h" })), "missing quota reset countdown");
-      assertTrue(!text.includes("99%"), "history must not override a fresh quota");
+      const collapsedText = settings.textContent || "";
+      assertTrue(collapsedText.includes("71%") && collapsedText.includes("23%"), "missing Antigravity group summaries in collapsed settings");
+      assertTrue(collapsedText.includes("0%"), "missing Codex tightest quota in collapsed settings");
+      assertTrue(!collapsedText.includes(t("models.cliQuotaWindowResetsAt", { time: "1h" })), "detailed reset countdown should be collapsed by default");
+      assertTrue(!collapsedText.includes("99%"), "history must not override a fresh quota");
+      const expandButtons = Array.from(settings.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]'));
+      assertTrue(expandButtons.length >= 2, "expected collapsible quota details buttons for Codex and Antigravity");
+      expandButtons.forEach((btn) => btn.click());
+      await frame();
+      const expandedText = settings.textContent || "";
+      assertTrue(expandedText.includes("71%") && expandedText.includes("23%") && expandedText.includes("78%"), "missing expanded CLI groups in settings");
+      assertTrue(expandedText.includes(t("models.cliQuotaWindowResetsAt", { time: "1h" })), "missing quota reset countdown after expanding");
       assertEqual(codexReads, 2, "settings and selector should share the quota snapshot");
-      results.push("Local CLI settings show both Antigravity groups and actual reset times without a second request");
+      Array.from(settings.querySelectorAll<HTMLButtonElement>('button[aria-expanded="true"]'))
+        .filter((btn) => btn.textContent?.trim() === t("models.cliQuotaCollapse"))
+        .forEach((btn) => btn.click());
+      await frame();
+      assertTrue(!(settings.textContent || "").includes(t("models.cliQuotaWindowResetsAt", { time: "1h" })), "quota details should collapse again");
+      const bannerToggle = settings.querySelector<HTMLButtonElement>('button[aria-expanded="true"]');
+      assertTrue(Boolean(bannerToggle), "missing banner collapse toggle");
+      bannerToggle!.click();
+      await frame();
+      assertTrue(!(settings.textContent || "").includes("71%"), "collapsing banner should hide tool cards");
+      bannerToggle!.click();
+      await frame();
+      assertTrue((settings.textContent || "").includes("71%"), "expanding banner should restore tool cards");
+      results.push("Local CLI settings default to compact quota summaries and expand/collapse cleanly without a second request");
     } finally {
       disposeBanner();
       settings.remove();
