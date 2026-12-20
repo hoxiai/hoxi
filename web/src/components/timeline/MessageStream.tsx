@@ -16,6 +16,7 @@ import type { MessageTurn } from "../../store/workspace";
 import {
   appSettings,
   cancelQueuedEditInComposer,
+  documentViewerOpen,
   ensureFullSessionHistory,
   findLatestUserTurnID,
   hasOlderSessionHistory,
@@ -23,11 +24,16 @@ import {
   isBackgroundRenderingSuspended,
   isReducedRendering,
   isSessionTaskActive,
+  isUpdateModalOpen,
   loadOlderSessionHistory,
   isUserTurnTaskActive as isUserTurnTaskActiveInStore,
+  scheduleModalOpen,
   sessionDirectory,
+  shareImageModalOpen,
+  sideChatOpen,
   stopSessionTask,
   timelineFollowRequest,
+  turnUndoModal,
   wasQueuedTurnShown,
   workspace,
 } from "../../store/workspace";
@@ -58,6 +64,7 @@ import {
   createTimelineScroll,
   isNestedScrollableWheelTarget,
   isScrollbarGutterPointerDown,
+  resolveTimelineKeyboardScroll,
 } from "./timeline-scroll";
 import { createTranscriptControls } from "./transcript-controls";
 import { createReadingPositionTracker } from "./reading-position";
@@ -373,6 +380,47 @@ export default function MessageStream(props: { hidden?: boolean }) {
     onNavigate: () => setNavigationRevision((value) => value + 1),
   });
 
+  const handleTimelineKeyboardScroll = (ev: KeyboardEvent): boolean => {
+    if (
+      props.hidden ||
+      rowsSuspended() ||
+      searchOpen() ||
+      imageViewerOpen() ||
+      documentViewerOpen() ||
+      appSettings.modalOpen ||
+      workspace.arenaModalOpen ||
+      workspace.handoffModalOpen ||
+      workspace.workspaceModalMode !== null ||
+      scheduleModalOpen() ||
+      shareImageModalOpen() ||
+      isUpdateModalOpen() ||
+      sideChatOpen() ||
+      turnUndoModal() !== null ||
+      !scroller
+    ) {
+      return false;
+    }
+    const action = resolveTimelineKeyboardScroll(ev, scroller, {
+      hasOlderTurns:
+        turnWindow.hiddenCount() > 0 || hasOlderSessionHistory(renderedSessionID()),
+    });
+    if (!action) return false;
+    ev.preventDefault();
+    transcriptControls.markIntent();
+    sessionScroll.interrupt();
+    scroll.markUserScrollInput();
+    if (action.upward) {
+      scroll.pause();
+    }
+    if (action.nextTop !== scroller.scrollTop) {
+      scroller.scrollTop = action.nextTop;
+    }
+    if (action.upward) {
+      turnWindow.handleTopScroll(scroller);
+    }
+    return true;
+  };
+
   onMount(() => {
     if (content) onCleanup(scroll.observe(content));
     onCleanup(readingPosition.observe());
@@ -382,6 +430,9 @@ export default function MessageStream(props: { hidden?: boolean }) {
           ev.preventDefault();
           setSearchOpen(true);
         }
+        return;
+      }
+      if (handleTimelineKeyboardScroll(ev)) {
         return;
       }
       if (
@@ -474,6 +525,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
         />
     <div
       ref={scroller}
+      tabIndex={-1}
       onScroll={onScroll}
       onWheel={(event) => {
         transcriptControls.markIntent();
@@ -526,18 +578,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
         }
       }}
       onPointerCancel={() => transcriptControls.endPointer()}
-      onKeyDown={(event) => {
-        if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-          transcriptControls.markIntent();
-          if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) {
-            sessionScroll.interrupt();
-            scroll.markUserScrollInput();
-            scroll.pause();
-            if (scroller) turnWindow.handleTopScroll(scroller);
-          }
-        }
-      }}
-      class="timeline-result-scroll relative h-full min-h-0 overflow-y-auto overflow-x-hidden"
+      class="timeline-result-scroll relative h-full min-h-0 overflow-y-auto overflow-x-hidden outline-none"
     >
 
       {/* Top Soft Scroll Fade (Kilo style) */}

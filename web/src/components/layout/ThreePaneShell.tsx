@@ -487,6 +487,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
 
         {/* Right Inspector Island (smooth width + opacity transition, inner fixed width prevents child layout thrash) */}
         <div
+          id="workspace-inspector-pane"
           aria-hidden={!workspace.inspectorOpen}
           class={`pane-island h-full overflow-hidden ${
             resizingSide() === "right"

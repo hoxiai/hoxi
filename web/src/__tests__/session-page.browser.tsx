@@ -440,6 +440,149 @@ async function testScrollUpRevealsEarlierTurnsWithoutBlankTop() {
   }
 }
 
+async function testKeyboardScrollWithoutMouse() {
+  const { sid } = fixture();
+  const root = host();
+  const dispose = render(() => (
+    <div class="flex h-full min-h-0 flex-col">
+      <MessageStream />
+      <Composer />
+    </div>
+  ), root);
+  const leftNav = document.createElement("div");
+  leftNav.id = "workspace-left-nav";
+  const leftBtn = document.createElement("button");
+  leftNav.append(leftBtn);
+  const inspector = document.createElement("div");
+  inspector.id = "workspace-inspector-pane";
+  const inspectorBtn = document.createElement("button");
+  inspector.append(inspectorBtn);
+  document.body.append(leftNav, inspector);
+
+  const press = (target: EventTarget, key: string, init: KeyboardEventInit = {}) => {
+    const ev = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+
+  try {
+    await wait(240);
+    await frame();
+    const scroller = root.querySelector<HTMLElement>(".timeline-result-scroll")!;
+    const textarea = root.querySelector<HTMLTextAreaElement>("textarea")!;
+    assertTrue(scroller.scrollHeight > scroller.clientHeight + 200, "transcript must be scrollable");
+    assertEqual(scroller.tabIndex, -1, "scroller must be programmatically and click focusable");
+
+    // 1. Focus on document.body (typical state without mouse): ArrowUp scrolls up and pauses follow.
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const bottomTop = scroller.scrollTop;
+    const upFromBody = press(document.body, "ArrowUp");
+    await frame();
+    assertEqual(upFromBody.defaultPrevented, true, "ArrowUp on body must be handled by MessageStream");
+    assertEqual(scroller.scrollTop, Math.max(0, bottomTop - 40), "ArrowUp scrolls up by one step without mouse");
+
+    // Live streaming growth after ArrowUp must NOT yank reader back to bottom.
+    setWorkspace(produce((state) => {
+      const part = state.messagesBySession[sid][0].parts[0];
+      if (part.type === "text") part.text += "\n\nAppended streamed line\n".repeat(12);
+    }));
+    await frame();
+    assertEqual(scroller.scrollTop, Math.max(0, bottomTop - 40), "keyboard scroll-up keeps auto-follow paused");
+
+    // 2. Focusing scroller itself scrolls once per ArrowUp (no double scroll).
+    scroller.focus();
+    const beforeFocusedUp = scroller.scrollTop;
+    press(scroller, "ArrowUp");
+    await frame();
+    assertEqual(scroller.scrollTop, Math.max(0, beforeFocusedUp - 40), "focused scroller moves by one step only");
+
+    // 3. PageUp / Home / End / ArrowDown / Space work reliably.
+    const beforePageUp = scroller.scrollTop;
+    press(document.body, "PageUp");
+    await frame();
+    assertTrue(scroller.scrollTop < beforePageUp - 100, "PageUp scrolls upward by a page");
+    press(document.body, "Home");
+    await frame();
+    assertEqual(scroller.scrollTop, 0, "Home jumps to top");
+    press(document.body, "ArrowDown");
+    await frame();
+    assertEqual(scroller.scrollTop, 40, "ArrowDown scrolls down by one step");
+    press(document.body, "End");
+    await frame();
+    assertTrue(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 2, "End jumps to bottom");
+
+    // 4. Focus in Composer textarea: ArrowUp must NOT scroll transcript; idle Escape blurs so ArrowUp works.
+    textarea.focus();
+    const lockedTop = scroller.scrollTop;
+    press(textarea, "ArrowUp");
+    await frame();
+    assertEqual(scroller.scrollTop, lockedTop, "ArrowUp inside Composer textarea must not hijack scroll");
+    press(textarea, "Escape");
+    await frame();
+    assertTrue(document.activeElement !== textarea, "idle Escape blurs Composer textarea");
+    press(document.body, "ArrowUp");
+    await frame();
+    assertEqual(scroller.scrollTop, Math.max(0, lockedTop - 40), "ArrowUp scrolls transcript right after Escape");
+
+    // 5. Space on a button must NOT be hijacked to scroll; external panes and visible dialogs must block scroll.
+    const btnInStream = root.querySelector<HTMLButtonElement>(".timeline-result-scroll button");
+    if (btnInStream) {
+      btnInStream.focus();
+      const topBeforeSpace = scroller.scrollTop;
+      const spaceOnBtn = press(btnInStream, " ");
+      assertEqual(spaceOnBtn.defaultPrevented, false, "Space on button must remain activatable");
+      assertEqual(scroller.scrollTop, topBeforeSpace, "Space on button must not scroll transcript");
+    }
+
+    leftBtn.focus();
+    const topBeforeLeft = scroller.scrollTop;
+    assertEqual(press(leftBtn, "ArrowUp").defaultPrevented, false, "Left sidebar owns its arrow keys");
+    assertEqual(scroller.scrollTop, topBeforeLeft);
+
+    inspectorBtn.focus();
+    assertEqual(press(inspectorBtn, "ArrowUp").defaultPrevented, false, "Inspector pane owns its arrow keys");
+    assertEqual(scroller.scrollTop, topBeforeLeft);
+
+    // Nested scrollable element inside scroller that can scroll up must not be hijacked.
+    const nested = document.createElement("div");
+    nested.style.cssText = "height:80px;overflow-y:auto";
+    nested.innerHTML = `<div style="height:120px"></div><button type="button">inner</button><div style="height:280px"></div>`;
+    scroller.lastElementChild?.append(nested);
+    nested.scrollTop = 100;
+    const nestedBtn = nested.querySelector("button")!;
+    nestedBtn.focus({ preventScroll: true });
+    assertTrue(nested.scrollTop > 0, "nested scrollable child starts scrolled down");
+    assertEqual(press(nestedBtn, "ArrowUp").defaultPrevented, false, "nested scrollable child owns ArrowUp while scrollable");
+    assertEqual(scroller.scrollTop, topBeforeLeft);
+    nested.remove();
+
+    // Visible dialog blocks scroll; aria-hidden dialog does not.
+    const hiddenDialogWrap = document.createElement("div");
+    hiddenDialogWrap.setAttribute("aria-hidden", "true");
+    hiddenDialogWrap.innerHTML = `<div role="dialog" style="width:100px;height:100px">hidden</div>`;
+    document.body.append(hiddenDialogWrap);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const topBeforeHidden = scroller.scrollTop;
+    assertEqual(press(document.body, "ArrowUp").defaultPrevented, true, "aria-hidden dialog must not block scroll");
+    assertEqual(scroller.scrollTop, Math.max(0, topBeforeHidden - 40));
+    hiddenDialogWrap.remove();
+
+    const visibleDialog = document.createElement("div");
+    visibleDialog.setAttribute("role", "dialog");
+    visibleDialog.style.cssText = "position:fixed;inset:0;width:200px;height:200px";
+    document.body.append(visibleDialog);
+    const topBeforeVisible = scroller.scrollTop;
+    assertEqual(press(document.body, "ArrowUp").defaultPrevented, false, "visible dialog must block transcript scroll");
+    assertEqual(scroller.scrollTop, topBeforeVisible);
+    visibleDialog.remove();
+  } finally {
+    leftNav.remove();
+    inspector.remove();
+    dispose();
+    root.remove();
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   window.fetch = async () => new Response("{}", { headers: { "Content-Type": "application/json" } });
   hoxiAPI.commitWorktree = async () => { throw new Error("Unexpected real commit"); };
@@ -454,6 +597,7 @@ export async function runBrowserTest(): Promise<string[]> {
     ["cross-surface deep link resolves after the target is indexed", testDeepLinkWithLateSessionIndex],
     ["a streamed table shows only whole rows", testStreamedTableRowsAppearWhole],
     ["scrolling up reveals earlier turns across folded tool runs and compensates scrollTop", testScrollUpRevealsEarlierTurnsWithoutBlankTop],
+    ["keyboard arrow and page keys scroll the transcript without mouse while preserving inputs and panes", testKeyboardScrollWithoutMouse],
   ] as const) { await run(); results.push(name); }
   return results;
 }

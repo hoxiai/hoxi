@@ -1,4 +1,5 @@
 import type { PromptGhostSuggestion } from "../../store/workspace";
+import { hasVisibleBlockingOverlay } from "./timeline-scroll";
 
 export function isComposerIMEEvent(
   event: Pick<KeyboardEvent, "isComposing" | "key" | "keyCode">,
@@ -90,6 +91,19 @@ export function createComposerKeyDownHandler<TSuggestion>(
     if (ev.key === "Escape" && ghost) {
       ev.preventDefault();
       deps.dismissGhostSuggestion(ghost.normalized);
+      return;
+    }
+
+    if (
+      ev.key === "Escape" &&
+      !ev.defaultPrevented &&
+      !ev.metaKey &&
+      !ev.ctrlKey &&
+      !ev.altKey &&
+      !ev.shiftKey &&
+      !hasVisibleBlockingOverlay(undefined, { includeSearch: true })
+    ) {
+      (ev.currentTarget as HTMLElement | null)?.blur?.();
       return;
     }
 

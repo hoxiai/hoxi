@@ -1,5 +1,10 @@
-import { createTimelineScroll, isInternalStreamMutationOnly, isStreamChunkMutationOnly } from "../components/timeline/timeline-scroll";
-import { assertEqual, describe, it } from "./test-harness";
+import {
+  createTimelineScroll,
+  isInternalStreamMutationOnly,
+  isStreamChunkMutationOnly,
+  resolveTimelineKeyboardScroll,
+} from "../components/timeline/timeline-scroll";
+import { assertDeepEqual, assertEqual, describe, it } from "./test-harness";
 
 describe("Timeline layout following", () => {
   it("follows resize and visibility changes, respects readers, and cancels pending work", () => {
@@ -306,5 +311,72 @@ describe("Timeline layout following", () => {
     } finally {
       g.Element = originalElement;
     }
+  });
+
+  it("resolves keyboard scroll actions and guards modifiers, overlays, and boundaries", () => {
+    const scroller = { scrollTop: 600, scrollHeight: 1600, clientHeight: 500 };
+
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp" }, scroller), {
+      nextTop: 560,
+      upward: true,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: "ArrowDown" }, scroller), {
+      nextTop: 640,
+      upward: false,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: "PageUp" }, scroller), {
+      nextTop: 175,
+      upward: true,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: "PageDown" }, scroller), {
+      nextTop: 1025,
+      upward: false,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: "Home" }, scroller), {
+      nextTop: 0,
+      upward: true,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: "End" }, scroller), {
+      nextTop: 1100,
+      upward: false,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: " " }, scroller), {
+      nextTop: 1025,
+      upward: false,
+      loadOlder: false,
+    });
+    assertDeepEqual(resolveTimelineKeyboardScroll({ key: " ", shiftKey: true }, scroller), {
+      nextTop: 175,
+      upward: true,
+      loadOlder: false,
+    });
+
+    // Modifiers, IME, prevented events, hidden scrollers, and active overlays must not scroll.
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", shiftKey: true }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", metaKey: true }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", ctrlKey: true }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", altKey: true }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", defaultPrevented: true }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", isComposing: true }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp", keyCode: 229 }, scroller), null);
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp" }, { ...scroller, clientHeight: 0 }), null);
+    assertEqual(
+      resolveTimelineKeyboardScroll({ key: "ArrowUp" }, scroller, { hasBlockingOverlay: () => true }),
+      null,
+    );
+
+    // At top edge: no-op without older turns, triggers loadOlder when earlier turns exist.
+    const atTop = { ...scroller, scrollTop: 0 };
+    assertEqual(resolveTimelineKeyboardScroll({ key: "ArrowUp" }, atTop), null);
+    assertDeepEqual(
+      resolveTimelineKeyboardScroll({ key: "ArrowUp" }, atTop, { hasOlderTurns: true }),
+      { nextTop: 0, upward: true, loadOlder: true },
+    );
   });
 });

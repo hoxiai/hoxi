@@ -72,6 +72,244 @@ export function isNestedScrollableWheelTarget(
   return false;
 }
 
+const KEYBOARD_LINE_STEP_PX = 40;
+const KEYBOARD_PAGE_RATIO = 0.85;
+
+const BLOCKING_OVERLAY_SELECTOR = [
+  '[role="dialog"]:not([data-state="closed"])',
+  '[role="alertdialog"]:not([data-state="closed"])',
+  '[role="menu"]:not([data-state="closed"])',
+  '[role="listbox"]:not([data-state="closed"])',
+  '[aria-modal="true"]:not([data-state="closed"])',
+  '.hoxi-modal-panel:not([data-state="closed"])',
+  '.hoxi-popover:not([data-state="closed"])',
+  '[data-hoxi-side-chat-drawer="true"]',
+].join(", ");
+
+const EDITABLE_TARGET_SELECTOR = [
+  "input",
+  "textarea",
+  "select",
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[contenteditable="plaintext-only"]',
+  '[role="textbox"]',
+  '[role="combobox"]',
+  '[role="searchbox"]',
+  ".xterm",
+].join(", ");
+
+const ARROW_WIDGET_SELECTOR = [
+  '[role="menu"]',
+  '[role="menubar"]',
+  '[role="menuitem"]',
+  '[role="listbox"]',
+  '[role="option"]',
+  '[role="tree"]',
+  '[role="treeitem"]',
+  '[role="grid"]',
+  '[role="tablist"]',
+  '[role="tab"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
+  '[role="radiogroup"]',
+  '[role="radio"]',
+  "audio",
+  "video",
+  "iframe",
+  "webview",
+].join(", ");
+
+const SPACE_ACTIVATABLE_SELECTOR = [
+  "button",
+  "a[href]",
+  "summary",
+  '[role="button"]',
+  '[role="link"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+].join(", ");
+
+const EXTERNAL_PANE_SELECTOR =
+  '#workspace-left-nav, #workspace-inspector-pane, [data-hoxi-side-chat-drawer="true"]';
+
+function isVerticallyScrollableElement(node: HTMLElement): boolean {
+  if (node.scrollHeight <= node.clientHeight + 1) return false;
+  if (node.hasAttribute("data-scrollable")) return true;
+  const style = typeof window !== "undefined" ? window.getComputedStyle?.(node) : undefined;
+  const overflowY = style?.overflowY;
+  return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+}
+
+function hasOtherScrollableAncestor(
+  target: Element,
+  scroller: TimelineKeyboardScrollerLike,
+  doc: Document | null,
+): boolean {
+  let node: Element | null = target;
+  while (node && node !== doc?.body && node !== doc?.documentElement) {
+    if (node === (scroller as unknown)) return false;
+    if (typeof HTMLElement !== "undefined" && node instanceof HTMLElement) {
+      if (isVerticallyScrollableElement(node)) return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
+export function hasVisibleBlockingOverlay(
+  doc: Document | null | undefined = typeof document !== "undefined" ? document : null,
+  options?: { includeSearch?: boolean },
+): boolean {
+  if (!doc || typeof doc.querySelectorAll !== "function") return false;
+  const selector = options?.includeSearch
+    ? `${BLOCKING_OVERLAY_SELECTOR}, [role="search"]`
+    : BLOCKING_OVERLAY_SELECTOR;
+  const nodes = doc.querySelectorAll(selector);
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (el.closest('[aria-hidden="true"]')) continue;
+    if (typeof el.getBoundingClientRect === "function") {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+export interface TimelineKeyboardScrollAction {
+  nextTop: number;
+  upward: boolean;
+  loadOlder: boolean;
+}
+
+export interface TimelineKeyboardScrollEventLike {
+  key: string;
+  keyCode?: number;
+  defaultPrevented?: boolean;
+  isComposing?: boolean;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  target?: EventTarget | null;
+}
+
+export interface TimelineKeyboardScrollerLike {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  contains?: (node: Node | null) => boolean;
+}
+
+export function resolveTimelineKeyboardScroll(
+  event: TimelineKeyboardScrollEventLike,
+  scroller: TimelineKeyboardScrollerLike | null | undefined,
+  options?: {
+    hasOlderTurns?: boolean;
+    hasBlockingOverlay?: () => boolean;
+    document?: Document | null;
+  },
+): TimelineKeyboardScrollAction | null {
+  if (!scroller || scroller.clientHeight <= 0) return null;
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.key === "Process"
+  ) {
+    return null;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (event.shiftKey && event.key !== " ") return null;
+
+  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const pageStep = Math.max(
+    KEYBOARD_LINE_STEP_PX,
+    Math.round(scroller.clientHeight * KEYBOARD_PAGE_RATIO),
+  );
+  let upward = false;
+  let rawTop = scroller.scrollTop;
+  switch (event.key) {
+    case "ArrowUp":
+      upward = true;
+      rawTop = scroller.scrollTop - KEYBOARD_LINE_STEP_PX;
+      break;
+    case "ArrowDown":
+      upward = false;
+      rawTop = scroller.scrollTop + KEYBOARD_LINE_STEP_PX;
+      break;
+    case "PageUp":
+      upward = true;
+      rawTop = scroller.scrollTop - pageStep;
+      break;
+    case "PageDown":
+      upward = false;
+      rawTop = scroller.scrollTop + pageStep;
+      break;
+    case "Home":
+      upward = true;
+      rawTop = 0;
+      break;
+    case "End":
+      upward = false;
+      rawTop = maxTop;
+      break;
+    case " ":
+      upward = Boolean(event.shiftKey);
+      rawTop = scroller.scrollTop + (upward ? -pageStep : pageStep);
+      break;
+    default:
+      return null;
+  }
+
+  const doc = options?.document ?? (typeof document !== "undefined" ? document : null);
+  const blocked = options?.hasBlockingOverlay
+    ? options.hasBlockingOverlay()
+    : hasVisibleBlockingOverlay(doc);
+  if (blocked) return null;
+
+  const targetEl =
+    typeof Element !== "undefined" && event.target instanceof Element ? event.target : null;
+  const activeEl =
+    targetEl && targetEl !== doc?.body && targetEl !== doc?.documentElement
+      ? targetEl
+      : (doc?.activeElement ?? targetEl);
+
+  if (activeEl && activeEl !== doc?.body && activeEl !== doc?.documentElement) {
+    if (
+      (activeEl as HTMLElement).isContentEditable ||
+      activeEl.closest(EDITABLE_TARGET_SELECTOR)
+    ) {
+      return null;
+    }
+    if (activeEl.closest(ARROW_WIDGET_SELECTOR)) return null;
+    if (event.key === " " && activeEl.closest(SPACE_ACTIVATABLE_SELECTOR)) return null;
+
+    const insideScroller =
+      typeof scroller.contains === "function" && scroller.contains(activeEl);
+    if (insideScroller) {
+      if (
+        activeEl !== (scroller as unknown) &&
+        isNestedScrollableWheelTarget(scroller as HTMLElement, activeEl, 0, upward ? -1 : 1)
+      ) {
+        return null;
+      }
+    } else {
+      if (activeEl.closest(EXTERNAL_PANE_SELECTOR)) return null;
+      if (hasOtherScrollableAncestor(activeEl, scroller, doc)) return null;
+    }
+  }
+
+  const nextTop = Math.max(0, Math.min(maxTop, rawTop));
+  const moved = Math.abs(nextTop - scroller.scrollTop) >= 0.5;
+  const loadOlder = upward && Boolean(options?.hasOlderTurns);
+  if (!moved && !loadOlder) return null;
+
+  return { nextTop, upward, loadOlder };
+}
+
 /** True while the transcript scroller is pinned to the live tail. */
 export function isFollowingLiveTail(scroller: HTMLElement): boolean {
   return scroller.dataset?.followTail === "true";
