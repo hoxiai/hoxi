@@ -24,7 +24,6 @@ import {
   isNonChatUtilityModelID,
   isOrchestratorConfigured,
   isOrchestratorModel,
-  isSessionBusy,
   localQuotaTool,
   localQuotaTools,
   OFFICIAL_PROVIDER_ID,
@@ -59,7 +58,7 @@ import {
   type FlattenedModel,
 } from "./model-selector-utils";
 import { ModelDetailsPopover } from "./ModelDetailsPopover";
-import { LocalQuotaRefresh, LocalQuotaSummary } from "./LocalCliQuotaBadges";
+import { LocalQuotaRefresh } from "./LocalCliQuotaBadges";
 import { ModelEmptyState } from "./ModelEmptyState";
 import { OrchestratorSelectorRow } from "./OrchestratorSelectorRow";
 import { SelectedModelHoverCard } from "./SelectedModelHoverCard";
@@ -139,9 +138,10 @@ export default function ModelSelector(props: { openRequest?: number }) {
   const selectedQuotaTool = () => localQuotaTool(workspace.selectedModel?.providerID || "");
   watchLocalCLIQuota(() => {
     if (open()) return quotaTools();
+    if (!triggerHovered()) return [];
     const id = selectedQuotaTool();
     return id ? [id] : [];
-  }, () => open() || triggerHovered() || isSessionBusy(workspace.activeSessionID));
+  }, () => open() || triggerHovered());
 
   const autoSystemModels = createMemo<FlattenedModel[]>(() =>
     extractFlattenedModels(
@@ -511,9 +511,6 @@ export default function ModelSelector(props: { openRequest?: number }) {
         <span class="min-w-0 truncate">
           {activeModelInfo()?.modelName || t("models.selectModel")}
         </span>
-        <Show when={activeModelInfo()}>
-          {(m) => <LocalQuotaSummary providerID={m().providerID} modelID={m().modelID} trigger />}
-        </Show>
         <Show when={activeModelInfo()?.free}>
           <span class="shrink-0 rounded bg-[var(--ok-surface)] px-1.5 py-[1px] text-[11px] font-semibold text-[var(--ok-text)]">
             {t("models.freeModel")}

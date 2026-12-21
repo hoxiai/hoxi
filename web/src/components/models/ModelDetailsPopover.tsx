@@ -127,23 +127,27 @@ export function ModelDetailsPopover(props: {
             <dt class="text-[var(--text-muted)]">{t("models.hoverModelIdLabel")}</dt>
             <dd class="mt-0.5 font-mono">{props.model.modelID}</dd>
           </div>
-          <div>
-            <dt class="text-[var(--text-muted)]">{t("models.hoverSourceLabel")}</dt>
-            <dd class="mt-1 space-y-1">
-              <span class={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                source().isImported
-                  ? "bg-[var(--warn-surface)] text-[var(--warn-text)]"
-                  : "bg-[var(--ok-surface)] text-[var(--ok-text)]"
-              }`}>
-                {source().label}
-              </span>
-              <Show when={source().configHint}>
-                <div class="font-mono text-[11px] text-[var(--text-muted)]">
-                  {source().configHint}
-                </div>
-              </Show>
-            </dd>
-          </div>
+          <Show when={source().label !== props.model.providerName || source().configHint}>
+            <div>
+              <dt class="text-[var(--text-muted)]">{t("models.hoverSourceLabel")}</dt>
+              <dd class="mt-1 space-y-1">
+                <Show when={source().label !== props.model.providerName}>
+                  <span class={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    source().isImported
+                      ? "bg-[var(--warn-surface)] text-[var(--warn-text)]"
+                      : "bg-[var(--ok-surface)] text-[var(--ok-text)]"
+                  }`}>
+                    {source().label}
+                  </span>
+                </Show>
+                <Show when={source().configHint}>
+                  <div class="font-mono text-[11px] text-[var(--text-muted)]">
+                    {source().configHint}
+                  </div>
+                </Show>
+              </dd>
+            </div>
+          </Show>
           <Show when={props.model.baseURL}>
             <div>
               <dt class="text-[var(--text-muted)]">{t("models.hoverEndpointLabel")}</dt>
