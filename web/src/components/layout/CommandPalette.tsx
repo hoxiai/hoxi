@@ -22,6 +22,7 @@ import {
   Layers,
   Monitor,
   ListChecks,
+  MessageCircle,
   MessageSquare,
   Moon,
   Plus,
@@ -53,6 +54,7 @@ import {
   startNewThreadDraft,
   stopSessionTask,
   switchSidebarNavTab,
+  toggleSideChat,
   toggleTheme,
   workspace,
 } from "../../store/workspace";
@@ -329,6 +331,14 @@ export default function CommandPalette(props: CommandPaletteProps) {
     const sessionID = activeSessionID();
     if (sessionID) {
       items.push(
+        {
+          id: "toggle-side-chat",
+          group: "actions",
+          label: t("commandPalette.actionSideChat"),
+          shortcut: isMac ? "⌘/" : "Ctrl+/",
+          icon: MessageCircle,
+          run: () => toggleSideChat(),
+        },
         {
           id: "export-session",
           group: "actions",

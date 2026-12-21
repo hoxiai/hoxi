@@ -4,7 +4,7 @@
 // selection directly as a hoxi-context v1 quote chip in the Composer.
 import { createEffect, createSignal, onCleanup, Show, type Accessor } from "solid-js";
 import { Portal } from "solid-js/web";
-import { Check, Copy, MessagesSquare, Quote } from "lucide-solid";
+import { Check, Copy, MessageCircle, Quote } from "lucide-solid";
 import { t } from "../../i18n";
 import { isTesterPortalMode, openSideChat, workspace } from "../../store/workspace";
 import type { ContextEnvelope } from "../../store/context-protocol";
@@ -231,7 +231,7 @@ export default function SelectionQuoteBar(props: {
                   onClick={handleAskSideChat}
                   class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                 >
-                  <MessagesSquare size={12} />
+                  <MessageCircle size={12} />
                   <span>{t("timeline.sideChatAskSelectionBtn")}</span>
                 </button>
               </Show>

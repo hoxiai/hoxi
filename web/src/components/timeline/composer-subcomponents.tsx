@@ -9,6 +9,7 @@ import {
   Workflow,
 } from "lucide-solid";
 import { t } from "../../i18n";
+import { sideChatOpen, toggleSideChat } from "../../store/workspace";
 import ModelSelector from "../models/ModelSelector";
 import { ComposerSandboxPill } from "./ComposerSandboxPill";
 import ContextProgressPill from "./ContextProgressPill";
@@ -236,6 +237,8 @@ export function ComposerBottomToolbar(props: {
           <ComposerToolsPopover
             workspaceReady={props.workspaceReady}
             skillActive={props.skillActive}
+            canSideChat={Boolean(props.sessionID)}
+            sideChatActive={sideChatOpen()}
             runtime={props.runtime}
             busy={props.busy}
             canEnhance={props.canEnhance}
@@ -244,6 +247,7 @@ export function ComposerBottomToolbar(props: {
             onOpenSkills={props.onOpenSkills}
             onOpenCodeSearch={props.onOpenCodeSearch}
             onOpenConvoy={props.onOpenConvoy}
+            onOpenSideChat={toggleSideChat}
             onToggleEngine={props.onToggleEngine}
             onEnhance={props.onEnhance}
           />

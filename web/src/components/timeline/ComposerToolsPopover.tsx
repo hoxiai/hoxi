@@ -4,6 +4,7 @@ import { Presence } from "../motion/Presence";
 import {
   Cpu,
   LoaderCircle,
+  MessageCircle,
   Paperclip,
   Plus,
   Search,
@@ -11,11 +12,14 @@ import {
   Workflow,
 } from "lucide-solid";
 import { t } from "../../i18n";
+import { isMacDesktopPlatform } from "../../store/workspace";
 import { isWorkSurface, surfaceExtension } from "../layout/surface-extension";
 
 export default function ComposerToolsPopover(props: {
   workspaceReady: boolean;
   skillActive?: boolean;
+  canSideChat?: boolean;
+  sideChatActive?: boolean;
   runtime: string;
   busy?: boolean;
   canEnhance: boolean;
@@ -24,10 +28,12 @@ export default function ComposerToolsPopover(props: {
   onOpenSkills: () => void;
   onOpenCodeSearch: () => void;
   onOpenConvoy: () => void;
+  onOpenSideChat?: () => void;
   onToggleEngine?: () => void;
   onEnhance: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  const isMac = isMacDesktopPlatform();
   let buttonRef: HTMLButtonElement | undefined;
   let menuRef: HTMLDivElement | undefined;
 
@@ -132,6 +138,24 @@ export default function ComposerToolsPopover(props: {
               <Workflow size={14} class="shrink-0" />
               <span class="flex-1 min-w-0 truncate">{t("timeline.multiAgentConvoy")}</span>
             </button>
+
+            <Show when={props.canSideChat && props.onOpenSideChat}>
+              <button
+                type="button"
+                onClick={() => run(() => props.onOpenSideChat?.())}
+                title={t("timeline.sideChatToggleTitle")}
+                class="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <MessageCircle
+                  size={14}
+                  class={`shrink-0 ${props.sideChatActive ? "text-[var(--accent-primary)]" : ""}`}
+                />
+                <span class="flex-1 min-w-0 truncate">{t("timeline.sideChatTitle")}</span>
+                <kbd class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-faint)]">
+                  {isMac ? "⌘/" : "Ctrl+/"}
+                </kbd>
+              </button>
+            </Show>
 
             <div class="my-1 border-t border-[var(--border-subtle)]" />
 

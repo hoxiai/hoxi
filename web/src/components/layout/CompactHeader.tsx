@@ -1,7 +1,6 @@
 import { createMemo, Show, type Accessor } from "solid-js";
 import {
   Command,
-  MessagesSquare,
   PanelLeft,
   PanelRight,
 } from "lucide-solid";
@@ -16,9 +15,7 @@ import {
   normalizeFolderPath,
   openEditWorkspaceModal,
   resolveRootSessionID,
-  sideChatOpen,
   stripWorktreePath,
-  toggleSideChat,
   unseenScheduleAlertsForWorkspace,
   workspace,
   workspaceDisplayName,
@@ -190,23 +187,6 @@ export default function CompactHeader(props: CompactHeaderProps) {
         </button>
 
         <HeaderOverflowMenu />
-
-        <Show when={Boolean(workspace.activeSessionID)}>
-          <button
-            data-header-side-chat-toggle
-            class={`hoxi-press inline-flex items-center justify-center w-7 h-7 rounded-lg cursor-pointer ${
-              sideChatOpen()
-                ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-            }`}
-            style={{ "--wails-draggable": "no-drag" } as any}
-            onClick={toggleSideChat}
-            title={t("timeline.sideChatToggleTitle")}
-            aria-label={t("timeline.sideChatTitle")}
-          >
-            <MessagesSquare size={15} />
-          </button>
-        </Show>
 
         <button
           data-header-inspector-toggle

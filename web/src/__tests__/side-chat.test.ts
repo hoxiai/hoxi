@@ -1,15 +1,17 @@
-import { describe, it, assertEqual, assertTrue } from "./test-harness";
+import { describe, it, assertDeepEqual, assertEqual, assertTrue } from "./test-harness";
 import {
   cancelSideChat,
   clearSessionSideChat,
   closeSideChat,
   isSideChatBusy,
   openSideChat,
+  resolveSideChatModel,
   sideChatEntriesFor,
   sideChatOpen,
   sideChatQuote,
   submitSideChatQuestion,
 } from "../store/side-chat";
+import { setWorkspace, workspace } from "../store/workspace-state";
 
 describe("side-chat store", () => {
   it("submits read-only questions, carries prior Q&A history, and clears cleanly", async () => {
@@ -88,5 +90,31 @@ describe("side-chat store", () => {
     assertTrue(!ok, "canceled request must ignore late resolution");
     assertEqual(sideChatEntriesFor(sid)[0].status, "error");
     clearSessionSideChat(sid);
+  });
+
+  it("resolves session model first and falls back to workspace default model", () => {
+    const sid = "ses_side_model_1";
+    const prevDefault = workspace.defaultAI.model;
+    const prevSessionAI = workspace.aiBySession[sid];
+    try {
+      setWorkspace("defaultAI", "model", { providerID: "openai", modelID: "gpt-4.1" });
+      setWorkspace("aiBySession", sid, undefined as any);
+      assertDeepEqual(resolveSideChatModel(sid), { providerID: "openai", modelID: "gpt-4.1" });
+
+      setWorkspace("aiBySession", sid, {
+        model: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+      });
+      assertDeepEqual(resolveSideChatModel(sid), {
+        providerID: "anthropic",
+        modelID: "claude-sonnet-4",
+      });
+
+      setWorkspace("aiBySession", sid, undefined as any);
+      setWorkspace("defaultAI", "model", null as any);
+      assertEqual(resolveSideChatModel(sid), undefined);
+    } finally {
+      setWorkspace("defaultAI", "model", prevDefault);
+      setWorkspace("aiBySession", sid, prevSessionAI as any);
+    }
   });
 });

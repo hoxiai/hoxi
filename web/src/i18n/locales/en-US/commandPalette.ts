@@ -27,6 +27,7 @@ export const commandPalette = {
   actionSidebarAttention: "Sidebar: Needs attention",
   actionExportSession: "Export session",
   actionShareSessionImage: "Share session as image",
+  actionSideChat: "Toggle side chat",
   actionStop: "Stop current task",
   actionProviders: "Manage models & providers",
   actionAgents: "Agent roles",
@@ -40,5 +41,6 @@ export const commandPalette = {
   slashBuildDesc: "Switch to Build mode (or execute a prompt)",
   slashDiffDesc: "Open the session changes inspector",
   slashUndoDesc: "Revert the last turn in this session",
+  slashBtwDesc: "Ask a read-only side question without interrupting the main session",
   slashFastDesc: "Toggle Fast mode (priority speed, ~2x cost/quota)",
 };

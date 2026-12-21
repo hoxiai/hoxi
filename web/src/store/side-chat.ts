@@ -89,6 +89,22 @@ export function toggleSideChat(): void {
   setSideChatOpen((v) => !v);
 }
 
+export function resolveSideChatModel(
+  sessionID: string | null | undefined
+): { providerID: string; modelID: string } | undefined {
+  const ai = sessionID ? workspace.aiBySession[sessionID] : undefined;
+  if (ai?.model?.modelID) {
+    return { providerID: ai.model.providerID, modelID: ai.model.modelID };
+  }
+  if (workspace.defaultAI.model?.modelID) {
+    return {
+      providerID: workspace.defaultAI.model.providerID,
+      modelID: workspace.defaultAI.model.modelID,
+    };
+  }
+  return undefined;
+}
+
 export function clearSideChatQuote(): void {
   setSideChatQuote(null);
 }

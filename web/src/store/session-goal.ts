@@ -13,6 +13,7 @@ import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";
 import { canRevertSession } from "./session-capabilities";
 import { revertToHere } from "./session-revert";
 import { startNewThreadDraft } from "./session-sandbox";
+import { openSideChat, resolveSideChatModel, submitSideChatQuestion } from "./side-chat";
 import { dispatchSessionPrompt } from "./workspace-session-messages";
 import { loadSessionMessagesOnly } from "./workspace-sessions";
 import { setWorkspace, workspace } from "./workspace-state";
@@ -156,6 +157,7 @@ export type ComposerControlCommand =
   | { kind: "new" }
   | { kind: "diff" }
   | { kind: "undo" }
+  | { kind: "btw"; question: string }
   | { kind: "mode"; mode: "plan" | "build"; prompt: string }
   | { kind: "fast"; action: "toggle" | "on" | "off"; prompt: string };
 
@@ -202,6 +204,10 @@ export function parseComposerControlCommand(
   if (/^\/(?:new|clear)$/i.test(trimmed)) return { kind: "new" };
   if (/^\/diff$/i.test(trimmed)) return { kind: "diff" };
   if (/^\/undo$/i.test(trimmed)) return { kind: "undo" };
+  const btwMatch = trimmed.match(/^\/btw(?:\s+([\s\S]*))?$/i);
+  if (btwMatch) {
+    return { kind: "btw", question: (btwMatch[1] ?? "").trim() };
+  }
   const fastMatch = trimmed.match(/^\/fast(?:\s+([\s\S]*))?$/i);
   if (fastMatch) {
     const rest = (fastMatch[1] ?? "").trim();
@@ -259,6 +265,20 @@ export async function submitSessionPrompt(
               await revertToHere(sid, turns[i].info.id);
               break;
             }
+          }
+        }
+        return "";
+      }
+      case "btw": {
+        if (sid) {
+          openSideChat();
+          if (controlCommand.question) {
+            const model = resolveSideChatModel(sid);
+            void submitSideChatQuestion(sid, controlCommand.question, {
+              quote: "",
+              providerID: model?.providerID,
+              modelID: model?.modelID,
+            });
           }
         }
         return "";

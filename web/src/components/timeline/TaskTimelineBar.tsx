@@ -1,15 +1,20 @@
 // web/src/components/timeline/TaskTimelineBar.tsx
 import { createEffect, createMemo, createSignal, For, Index, mapArray, on, onCleanup, onMount, Show } from "solid-js";
-import { ImageDown, ListTree, Search } from "lucide-solid";
+import { ImageDown, ListTree, MessageCircle, Search } from "lucide-solid";
 import type { MessagePart, ToolPart } from "../../services/sse-types";
 import type { MessageTurn } from "../../store/workspace";
 import {
   buildTimelineActivity,
   createTimelineActivity,
   extractContextTitleFallback,
+  isMacDesktopPlatform,
+  isSideChatBusy,
   isTodoReadOrWriteTool,
   openShareImageModal,
   shareImageModal,
+  sideChatEntriesFor,
+  sideChatOpen,
+  toggleSideChat,
   type TimelineActivityKind,
   type TimelineActivitySegment,
 } from "../../store/workspace";
@@ -250,6 +255,11 @@ export default function TaskTimelineBar(props: {
 }) {
   const [activeSegment, setActiveSegment] = createSignal<string | null>(null);
   const [interacting, setInteracting] = createSignal(false);
+  const isMac = isMacDesktopPlatform();
+  const sideChatBusy = createMemo(() => isSideChatBusy(props.sessionID));
+  const hasSideChatEntries = createMemo(() => sideChatEntriesFor(props.sessionID).length > 0);
+  const sideChatTooltip = () =>
+    `${t("timeline.sideChatToggleTitle")} (${isMac ? "⌘/" : "Ctrl+/"})`;
   let rail: HTMLDivElement | undefined;
   let resumeTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(resumeTimer));
@@ -445,9 +455,39 @@ export default function TaskTimelineBar(props: {
     <Show when={props.turns.length > 0}>
       <nav onKeyDown={onRailKeyDown} class="task-transcript-navigation" aria-label={t("timeline.timelineLabel")}>
         <div ref={actions} class="task-activity-actions"
-          classList={{ "is-visible": props.controlsVisible || navOpen() || props.searchOpen || Boolean(props.sessionID && shareImageModal()?.sessionID === props.sessionID) }}>
+          aria-hidden={sideChatOpen()}
+          classList={{
+            "is-suppressed": sideChatOpen(),
+            "is-visible": !sideChatOpen() && (props.controlsVisible || navOpen() || props.searchOpen || Boolean(props.sessionID && shareImageModal()?.sessionID === props.sessionID) || sideChatBusy()),
+          }}>
           <TranscriptSearchBar open={props.searchOpen} turns={props.turns} sessionID={props.sessionID}
             onClose={props.onCloseSearch} onActiveTurnChange={props.onSearchMatch} />
+          <Show when={props.sessionID}>
+            <button
+              type="button"
+              data-timeline-side-chat-toggle
+              onClick={() => {
+                props.onCloseSearch();
+                setNavOpen(false);
+                toggleSideChat();
+              }}
+              class="task-activity-icon relative"
+              classList={{ "is-active": sideChatOpen() }}
+              aria-label={t("timeline.sideChatTitle")}
+              aria-expanded={sideChatOpen()}
+              title={sideChatTooltip()}
+            >
+              <MessageCircle size={13} />
+              <Show when={sideChatBusy() || hasSideChatEntries()}>
+                <span
+                  aria-hidden="true"
+                  class={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)] ${
+                    sideChatBusy() ? "animate-pulse" : "opacity-75"
+                  }`}
+                />
+              </Show>
+            </button>
+          </Show>
           <button type="button" onClick={() => { setNavOpen(false); props.onToggleSearch(); }}
             class="task-activity-icon" classList={{ "is-active": props.searchOpen }}
             aria-label={t("timeline.searchTooltip")} aria-expanded={props.searchOpen}

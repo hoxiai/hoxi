@@ -100,6 +100,11 @@ describe("session goal command parsing", () => {
     assertDeepEqual(parseComposerControlCommand("  /clear  "), { kind: "new" });
     assertDeepEqual(parseComposerControlCommand("/diff"), { kind: "diff" });
     assertDeepEqual(parseComposerControlCommand("/undo"), { kind: "undo" });
+    assertDeepEqual(parseComposerControlCommand("/btw"), { kind: "btw", question: "" });
+    assertDeepEqual(parseComposerControlCommand("  /BTW  why no cache?  "), {
+      kind: "btw",
+      question: "why no cache?",
+    });
     assertDeepEqual(parseComposerControlCommand("/plan"), { kind: "mode", mode: "plan", prompt: "" });
     assertDeepEqual(parseComposerControlCommand("/PLAN  Design auth boundary "), {
       kind: "mode",
@@ -113,6 +118,7 @@ describe("session goal command parsing", () => {
     });
     assertEqual(parseComposerControlCommand("/new-feature x"), null);
     assertEqual(parseComposerControlCommand("/diff-audit x"), null);
+    assertEqual(parseComposerControlCommand("/btw-extra x"), null);
     assertEqual(parseComposerControlCommand("/planner x"), null);
     assertEqual(parseComposerControlCommand("please /new"), null);
 
@@ -125,14 +131,18 @@ describe("session goal command parsing", () => {
       prompt: "Please address the following inline code review comments:\n- `api.go:12`: check nil\n\npropose fix",
     });
 
-    // Workspace custom command named `plan.md` takes precedence over local /plan shortcut
-    recordWorkspaceCommandNames("/tmp/custom-ws", ["plan"]);
+    // Workspace custom command named `plan.md` or `btw.md` takes precedence over local shortcuts
+    recordWorkspaceCommandNames("/tmp/custom-ws", ["plan", "btw"]);
     assertEqual(parseComposerControlCommand("/plan sprint", "/tmp/custom-ws"), null);
     assertEqual(isPureLocalSlashCommand("/plan", "/tmp/custom-ws"), false);
+    assertEqual(parseComposerControlCommand("/btw check", "/tmp/custom-ws"), null);
+    assertEqual(isPureLocalSlashCommand("/btw check", "/tmp/custom-ws"), false);
     recordWorkspaceCommandNames("/tmp/custom-ws", []);
 
     assertEqual(isPureLocalSlashCommand("/new"), true);
     assertEqual(isPureLocalSlashCommand("/diff"), true);
+    assertEqual(isPureLocalSlashCommand("/btw"), true);
+    assertEqual(isPureLocalSlashCommand("/btw why no cache?"), true);
     assertEqual(isPureLocalSlashCommand("/plan"), true);
     assertEqual(isPureLocalSlashCommand("/plan Design API"), false);
   });

@@ -27,6 +27,7 @@ export const commandPalette = {
   actionSidebarAttention: "侧边栏：待处理任务",
   actionExportSession: "导出当前会话",
   actionShareSessionImage: "生成分享图片",
+  actionSideChat: "打开或关闭旁路问答",
   actionStop: "停止当前任务",
   actionProviders: "管理模型与提供商",
   actionAgents: "Agent 角色",
@@ -40,5 +41,6 @@ export const commandPalette = {
   slashBuildDesc: "切换为构建模式（可直接附带指令）",
   slashDiffDesc: "打开当前会话变更面板",
   slashUndoDesc: "撤回当前会话的上一轮消息与改动",
+  slashBtwDesc: "发起只读旁路提问，不打断也不污染主会话",
   slashFastDesc: "切换高速推理通道（不降智，约 2 倍费用或配额消耗）",
 };

@@ -163,6 +163,7 @@ export function getBuiltinFrontendCommands(): CommandInfo[] {
     { name: "fast", description: t("commandPalette.slashFastDesc"), source: "command", hints: ["[on|off]"] },
     { name: "diff", description: t("commandPalette.slashDiffDesc"), source: "command" },
     { name: "undo", description: t("commandPalette.slashUndoDesc"), source: "command" },
+    { name: "btw", description: t("commandPalette.slashBtwDesc"), source: "command", hints: ["[question]"] },
     { name: "goal", description: t("timeline.goalSlashDescription"), source: "command", hints: ["<objective>"] },
     { name: "subtasks", description: t("timeline.subtasksSlashDescription"), source: "command", hints: ["[goal]"] },
     { name: "subtask", description: t("timeline.subtaskSpawnSlashDescription"), source: "command", hints: ["[--dir <path>]", "[--target <paths>]", "<prompt>"] },

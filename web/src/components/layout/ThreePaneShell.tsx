@@ -44,6 +44,7 @@ import {
   startDeepLinkNavigation,
   startDesktopWindowSync,
   syncDesktopWindowThemeFromDOM,
+  toggleSideChat,
   workspace,
 } from "../../store/workspace";
 import { isWorkSurface, surfaceExtension } from "./surface-extension";
@@ -145,6 +146,28 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
         ev.preventDefault();
         setPaletteMode((current) => (current === "files" ? null : "files"));
         return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && ev.key === "/" && !ev.shiftKey && !ev.altKey) {
+        const mainViewCoveringChat =
+          (isWorkSurface() && surfaceExtension.isMainViewActive?.()) ||
+          (!isWorkSurface() && surfaceExtension.codeSidebarExtraView?.active());
+        if (
+          workspace.activeSessionID &&
+          !mainViewCoveringChat &&
+          !appSettings.modalOpen &&
+          !paletteMode() &&
+          !imageViewerOpen() &&
+          !documentViewerOpen() &&
+          !isUpdateModalOpen() &&
+          !workspace.handoffModalOpen &&
+          !scheduleModalOpen() &&
+          !shareImageModalOpen() &&
+          workspace.workspaceModalMode === null
+        ) {
+          ev.preventDefault();
+          toggleSideChat();
+          return;
+        }
       }
       if (surfaceExtension.enabled && (ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey) {
         if (ev.key === "1") {

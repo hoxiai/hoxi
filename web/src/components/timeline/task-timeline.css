@@ -28,6 +28,13 @@
 .task-activity-actions:focus-within,
 .task-activity-actions.is-visible { opacity: 1; }
 
+.task-activity-actions.is-suppressed,
+.task-activity-actions.is-suppressed:hover,
+.task-activity-actions.is-suppressed:focus-within {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .task-activity-icon {
   display: flex;
   align-items: center;

@@ -1,7 +1,7 @@
 // web/src/components/timeline/SideChatDrawer.tsx
 // Non-intrusive read-only side-chat drawer beside the active session timeline.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { Check, Copy, MessagesSquare, Quote, Send, Square, Trash2, X } from "lucide-solid";
+import { Check, Copy, MessageCircle, Quote, Send, Square, Trash2, X } from "lucide-solid";
 import { t } from "../../i18n";
 import {
   cancelSideChat,
@@ -9,6 +9,7 @@ import {
   clearSideChatQuote,
   closeSideChat,
   isSideChatBusy,
+  resolveSideChatModel,
   sideChatEntriesFor,
   sideChatOpen,
   sideChatQuote,
@@ -33,20 +34,7 @@ export default function SideChatDrawer() {
   const entries = createMemo(() => sideChatEntriesFor(sessionID()));
   const busy = createMemo(() => isSideChatBusy(sessionID()));
 
-  const selectedModel = createMemo(() => {
-    const sid = sessionID();
-    const ai = sid ? workspace.aiBySession[sid] : undefined;
-    if (ai?.model?.modelID) {
-      return { providerID: ai.model.providerID, modelID: ai.model.modelID };
-    }
-    if (workspace.defaultAI.model?.modelID) {
-      return {
-        providerID: workspace.defaultAI.model.providerID,
-        modelID: workspace.defaultAI.model.modelID,
-      };
-    }
-    return undefined;
-  });
+  const selectedModel = createMemo(() => resolveSideChatModel(sessionID()));
 
   const lastModelLabel = createMemo(() => {
     const list = entries();
@@ -130,11 +118,11 @@ export default function SideChatDrawer() {
         <aside
           data-hoxi-side-chat-drawer="true"
           aria-label={t("timeline.sideChatTitle")}
-          class="absolute top-2 right-2 bottom-2 z-30 flex w-[min(420px,calc(100%-16px))] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/98 shadow-2xl backdrop-blur-md"
+          class="absolute top-2 right-2 bottom-2 z-40 flex w-[min(420px,calc(100%-16px))] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]/98 shadow-2xl backdrop-blur-md"
         >
           <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
             <div class="flex min-w-0 items-center gap-2">
-              <MessagesSquare size={15} class="shrink-0 text-[var(--accent-primary)]" />
+              <MessageCircle size={15} class="shrink-0 text-[var(--accent-primary)]" />
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
                   <span class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
