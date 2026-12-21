@@ -57,6 +57,8 @@ export const computer = {
   statusRunningAction: "Running {action}",
   activityPillInspect: "Panel",
   activityPillCount: "+{count} more",
+  killSwitchBadge: "Esc×2",
+  killSwitchHint: "Double-tap Esc anywhere to stop all computer control immediately",
   inspect: "Capture",
   inspectElements: "Elements",
   capturing: "Capturing…",

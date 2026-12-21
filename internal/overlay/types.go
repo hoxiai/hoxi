@@ -86,11 +86,13 @@ type OpenSpec struct {
 	Placement          string  `json:"placement,omitempty"`
 	AlwaysOnTop        bool    `json:"alwaysOnTop"`
 	ClickThrough       bool    `json:"clickThrough"`
+	HideUnlockBadge    bool    `json:"hideUnlockBadge,omitempty"`
 	ExcludeFromCapture bool    `json:"excludeFromCapture"`
 	Focusable          bool    `json:"focusable"`
 	Resizable          bool    `json:"resizable"`
 	Opacity            float64 `json:"opacity"`
 	RememberBounds     bool    `json:"rememberBounds"`
+	AllowOffPrimary    bool    `json:"allowOffPrimary,omitempty"`
 }
 
 // UpdatePatch updates live properties on an open overlay without recreating it.
@@ -299,7 +301,7 @@ func ResolveInitialBounds(workArea Rect, spec OpenSpec, saved *Rect) Rect {
 	}
 
 	candidate := Rect{X: x, Y: y, Width: w, Height: h}
-	if !rectsIntersectEnough(candidate, workArea) {
+	if !(spec.AllowOffPrimary && spec.X != nil && spec.Y != nil) && !rectsIntersectEnough(candidate, workArea) {
 		ax, ay := anchorOrigin(workArea, w, h, spec.Placement, margin)
 		candidate.X = ax
 		candidate.Y = ay

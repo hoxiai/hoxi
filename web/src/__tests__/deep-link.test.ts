@@ -329,4 +329,17 @@ describe("session deep links", () => {
       setWorkspace(reconcile(saved));
     }
   });
+
+  it("opens the computer inspector tab on open-computer desktop intents", () => {
+    const saved = structuredClone(unwrap(workspace));
+    try {
+      setWorkspace({ inspectorOpen: false, inspectorTab: "files" });
+      applyDesktopIntent({ action: "open-computer" });
+      assertEqual(workspace.inspectorOpen, true);
+      assertEqual(workspace.inspectorTab, "computer");
+    } finally {
+      clearPendingDeepLink();
+      setWorkspace(reconcile(saved));
+    }
+  });
 });

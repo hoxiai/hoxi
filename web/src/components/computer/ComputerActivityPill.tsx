@@ -81,6 +81,14 @@ export default function ComputerActivityPill() {
               {t("computer.activityPillCount", { count: grants().length - 1 })}
             </span>
           </Show>
+          <Show when={!grant().paused && grant().killSwitchArmed}>
+            <span
+              class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+              title={t("computer.killSwitchHint")}
+            >
+              {t("computer.killSwitchBadge")}
+            </span>
+          </Show>
 
           <div class="ml-1 flex items-center gap-1 border-l border-[var(--border-subtle)] pl-2">
             <button

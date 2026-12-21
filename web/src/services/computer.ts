@@ -13,6 +13,7 @@ export interface ComputerPermissions {
   semanticSupported?: boolean;
   backgroundInput?: boolean;
   backgroundOnly?: boolean;
+  killSwitchArmed?: boolean;
   appName?: string;
   bundleID?: string;
   appPath?: string;
@@ -33,6 +34,7 @@ export interface ComputerGrant {
   inFlight?: boolean;
   inFlightAction?: string;
   yieldingToUser?: boolean;
+  killSwitchArmed?: boolean;
 }
 export interface ComputerRect { x: number; y: number; width: number; height: number }
 export interface ComputerWindow { id: string; title: string; bounds: ComputerRect }

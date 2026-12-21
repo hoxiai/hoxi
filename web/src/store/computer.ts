@@ -48,6 +48,7 @@ function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean
       x.inFlight !== y.inFlight ||
       x.inFlightAction !== y.inFlightAction ||
       x.yieldingToUser !== y.yieldingToUser ||
+      x.killSwitchArmed !== y.killSwitchArmed ||
       x.blockedAction !== y.blockedAction ||
       x.lastAction !== y.lastAction ||
       x.lastActionAt !== y.lastActionAt ||

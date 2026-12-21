@@ -14,6 +14,7 @@ export type DesktopIntentAction =
   | "open-app"
   | "run-draft"
   | "open-browser"
+  | "open-computer"
   | "preview-doc";
 
 export interface DesktopIntent {

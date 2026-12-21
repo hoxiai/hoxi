@@ -530,6 +530,9 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		if err := check(); err != nil {
 			return err
 		}
+		if code == winVKEscape {
+			markWindowsSyntheticEscape()
+		}
 		if err := sendWindowsKey(code, 0); err != nil {
 			return err
 		}
@@ -614,4 +617,15 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		time.Sleep(20 * time.Millisecond)
 	}
 	return nil
+}
+
+func (nativeBackend) CursorPosition(_ context.Context) (float64, float64, bool) {
+	done := desktopDPI()
+	defer done()
+	var pt struct{ X, Y int32 }
+	ok, _, _ := getDesktopCursor.Call(uintptr(unsafe.Pointer(&pt)))
+	if ok == 0 {
+		return 0, 0, false
+	}
+	return float64(pt.X), float64(pt.Y), true
 }

@@ -7,7 +7,18 @@ import (
 	"time"
 )
 
-const conditionPollInterval = 500 * time.Millisecond
+const (
+	conditionFastPollInterval = 150 * time.Millisecond
+	conditionSlowPollInterval = 350 * time.Millisecond
+	conditionFastPollWindow   = 2 * time.Second
+)
+
+func conditionPollStep(elapsed time.Duration) time.Duration {
+	if elapsed < conditionFastPollWindow {
+		return conditionFastPollInterval
+	}
+	return conditionSlowPollInterval
+}
 
 // WaitCondition describes a visible UI postcondition, not a business receipt.
 type WaitCondition struct {
@@ -126,7 +137,7 @@ func (s *Service) Wait(ctx context.Context, scope Scope, window string, duration
 		} else if snap.ObservationID != "" {
 			return result(&snap, "matched"), nil
 		}
-		if sleepContext(poll, conditionPollInterval) != nil {
+		if sleepContext(poll, conditionPollStep(time.Since(started))) != nil {
 			break
 		}
 	}

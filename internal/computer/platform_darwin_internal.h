@@ -4,6 +4,8 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 
+#define HOXI_COMPUTER_SYNTHETIC_EVENT_TAG 0x484F5849LL
+
 NSDictionary *hoxiFailure(NSString *message);
 NSString *hoxiSafeSubstrPrefix(NSString *s, NSUInteger limit);
 NSString *hoxiShortText(id value, NSUInteger limit);
@@ -24,5 +26,8 @@ void hoxiPostKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags);
 NSDictionary *hoxiSemanticInput(NSDictionary *payload);
 NSDictionary *hoxiBackgroundInput(NSDictionary *payload);
 NSDictionary *hoxiUserIdle(void);
+NSDictionary *hoxiCursorPosition(void);
+NSDictionary *hoxiCaptureWindow(CGWindowID windowID, double minCaptureEpochSec);
+void hoxiReleaseCaptureCache(CGWindowID windowID);
 
 #endif

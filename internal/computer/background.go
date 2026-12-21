@@ -64,6 +64,7 @@ func (s *Service) SetBackgroundOnly(enabled bool) error {
 		}
 		s.mu.Unlock()
 		s.drainForeground()
+		s.notifyStateChanged()
 	}
 	home := hoxipaths.Home()
 	if !enabled {

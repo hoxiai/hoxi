@@ -57,6 +57,8 @@ export const computer = {
   statusRunningAction: "正在执行 {action}",
   activityPillInspect: "面板",
   activityPillCount: "+{count} 个应用",
+  killSwitchBadge: "Esc×2",
+  killSwitchHint: "随时双击 Esc 立即停止所有电脑控制",
   inspect: "截图",
   inspectElements: "元素",
   capturing: "读取中…",

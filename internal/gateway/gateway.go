@@ -192,6 +192,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	}
 	g.browser.SetSessionResolver(runnerSvc.ResolveBrowserSession)
 	g.browser.SetSessionBusyChecker(runnerSvc.IsSessionBusy)
+	g.initComputerHUD()
 	// A deleted conversation's own Chrome profile (often 100-200 MB), computer grant, and sandbox state go too.
 	runnerSvc.SetSessionDeletedHook(func(sessionID string) {
 		g.browser.ForgetSession(sessionID)
@@ -377,6 +378,7 @@ func (g *Gateway) CloseBrowser() {
 	if g.computer != nil {
 		g.computer.Stop()
 	}
+	g.closeComputerHUD()
 	agent.CloseStdioMCPPool()
 	if g.runner != nil {
 		g.runner.CloseAll()

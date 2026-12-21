@@ -275,3 +275,57 @@ func TestManagerValidationLimitAndCorruptStateRecovery(t *testing.T) {
 		t.Fatalf("expected 0 overlays after CloseAll")
 	}
 }
+
+func TestRegisterMessageHandlerCoexistsWithFallbackAndSpecFlags(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "overlay-state.json")
+	drv := newFakeDriver()
+	mgr := newManagerWithDriver(drv, stateFile)
+
+	var fallbackMsgs []string
+	var hudMsgs []string
+	mgr.SetMessageHandler(func(key, raw string) {
+		fallbackMsgs = append(fallbackMsgs, key+":"+raw)
+	})
+	unreg := mgr.RegisterMessageHandler("computer.hud", func(key, raw string) {
+		hudMsgs = append(hudMsgs, key+":"+raw)
+	})
+
+	drv.cb.onMessage("computer.hud", `{"action":"stop"}`)
+	drv.cb.onMessage("ext.panel", `{"action":"ping"}`)
+	if len(hudMsgs) != 1 || hudMsgs[0] != `computer.hud:{"action":"stop"}` {
+		t.Fatalf("unexpected keyed handler messages: %v", hudMsgs)
+	}
+	if len(fallbackMsgs) != 1 || fallbackMsgs[0] != `ext.panel:{"action":"ping"}` {
+		t.Fatalf("expected keyed message not to leak to fallback; fallback=%v", fallbackMsgs)
+	}
+
+	unreg()
+	drv.cb.onMessage("computer.hud", `{"action":"after-unreg"}`)
+	if len(fallbackMsgs) != 2 {
+		t.Fatalf("expected message to reach fallback after unregister, got %v", fallbackMsgs)
+	}
+
+	offX, offY := 2400, 300
+	st, err := mgr.Open(OpenSpec{
+		Key:                "computer.beacon",
+		HTML:               "<html></html>",
+		X:                  &offX,
+		Y:                  &offY,
+		Width:              120,
+		Height:             48,
+		ClickThrough:       true,
+		HideUnlockBadge:    true,
+		ExcludeFromCapture: true,
+		AllowOffPrimary:    true,
+	})
+	if err != nil {
+		t.Fatalf("Open beacon failed: %v", err)
+	}
+	if st.Bounds.X != offX || st.Bounds.Y != offY {
+		t.Fatalf("expected AllowOffPrimary to preserve explicit multi-monitor coords, got %+v", st.Bounds)
+	}
+	if !drv.opened["computer.beacon"].HideUnlockBadge {
+		t.Fatalf("expected HideUnlockBadge to propagate to driver params")
+	}
+}

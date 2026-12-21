@@ -76,9 +76,19 @@ func (nativeBackend) Apps(ctx context.Context) ([]App, error) {
 	return result.Apps, err
 }
 func (nativeBackend) Inspect(ctx context.Context, app App, window string, image bool) (Snapshot, error) {
+	return nativeBackend{}.InspectFresh(ctx, app, window, image, time.Time{})
+}
+func (nativeBackend) InspectFresh(ctx context.Context, app App, window string, image bool, freshAfter time.Time) (Snapshot, error) {
 	var snapshot Snapshot
-	err := nativeCall(ctx, "inspect", map[string]any{"pid": app.PID, "windowID": window, "image": image}, &snapshot)
+	req := map[string]any{"pid": app.PID, "windowID": window, "image": image}
+	if !freshAfter.IsZero() {
+		req["minCaptureMs"] = freshAfter.UnixMilli()
+	}
+	err := nativeCall(ctx, "inspect", req, &snapshot)
 	return snapshot, err
+}
+func (nativeBackend) ReleaseCaptureCache(windowID string) {
+	_ = nativeCall(context.Background(), "release_capture_cache", map[string]any{"windowID": windowID}, nil)
 }
 func (nativeBackend) Input(ctx context.Context, app App, window Window, action Action) error {
 	key, _ := ParseKey(action.Key)
@@ -102,4 +112,15 @@ func (nativeBackend) UserIdleDuration(ctx context.Context) (time.Duration, error
 		res.IdleMs = 0
 	}
 	return time.Duration(res.IdleMs) * time.Millisecond, nil
+}
+func (nativeBackend) CursorPosition(ctx context.Context) (float64, float64, bool) {
+	var res struct {
+		OK bool    `json:"ok"`
+		X  float64 `json:"x"`
+		Y  float64 `json:"y"`
+	}
+	if err := nativeCall(ctx, "cursor_pos", nil, &res); err != nil || !res.OK {
+		return 0, 0, false
+	}
+	return res.X, res.Y, true
 }

@@ -20,7 +20,7 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 - **仅后台不抢焦点（`background`）**：严格禁止激活目标应用与移动物理鼠标光标；优先走无障碍语义通道，macOS 上不支持语义动作的点击/滚动/输入改用按 PID 定向投递（`CGEventPostToPid` + 目标窗口号），`focus`/`drag`/`move` 及 Windows 非语义输入直接拒绝而不抢前台。
 - **始终前台（`foreground`）**：始终激活目标应用到前台并使用系统键鼠，点击与拖动前检查坐标是否被其他窗口遮挡。
 
-**用户活跃避让（`yieldToUser`，默认开启）**：凡是需要降级到前台执行的动作，在激活窗口前会检测本机键鼠空闲时长（排除 Hoxi 自身上一次前台输入）；若你正在打字或移动鼠标，AI 会自动等待停手间隙（最多 8 秒，悬浮条会提示“等待你停手”），持续忙碌则返回 `user_active_foreground_deferred` 而不强行抢走焦点。面板截图是手动刷新的静态预览；后台或切走面板后，窗口底部会显示紧凑的电脑控制悬浮状态条，随时可一键「暂停」「撤销」或「全部停止」。停止会清除全部应用授权（含连续输入免确认状态）并拒绝待处理的电脑输入审批。已发给系统的一次鼠标/键盘事件无法撤回，原生拖动约 200ms，前台后续事件会检查目标是否仍在前台。
+**用户活跃避让（`yieldToUser`，默认开启）与物理急停**：凡是需要降级到前台执行的动作，在激活窗口前会检测本机键鼠空闲时长（排除 Hoxi 自身上一次前台输入，并在连续前台输入与多步 `type` 过程中检测鼠标是否被人工大幅移离上一次合成坐标）；若你正在打字或接管鼠标，AI 会自动等待停手间隙（最多 8 秒，悬浮条会提示“等待你停手”）或直接中止剩余步骤返回 `user_active_foreground_deferred` 而不强行抢走焦点。只要本机存在活跃且未暂停的应用授权，桌面宿主会自动挂载**跨应用置顶防录屏悬浮控制条（`computer.hud`）**与**物理双击 `Esc` 全局急停**（600ms 内连续轻按两次物理 `Esc`，不记录任何其他按键、并忽略 Hoxi 自身发出的合成按键），随时可一键「暂停」「面板」或「急停」清除全部应用授权与待处理电脑审批；无活跃授权时立即卸载急停监听与悬浮条。前台执行成功后，还会通过点击穿透防录屏的局部脉冲环（`computer.beacon`，下次前台输入前自动隐藏，不干扰遮挡校验也不入截图）短暂标示本次操作落点。面板截图是手动刷新的静态预览；已发给系统的一次鼠标/键盘事件无法撤回，原生拖动约 200ms，前台后续事件会检查目标是否仍在前台。
 
 ## 已实现的接口
 
@@ -36,9 +36,9 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 
 `observationID` 只绑定该次读取所选的 `windowID`。同一应用的其他窗口虽出现在 `windows` 列表里，也须单独读取后才能输入。用 `elementID` 操作时，输入前会重新核对该窗口里的控件，包括可取得的原生标识、角色、文本和相对位置；控件改变、消失、禁用或无法唯一对应时拒绝输入。按 `elementID` 输入文字时，还会在清空、输入和随后的按键前核对该控件仍获得焦点；无法确认就中止剩余动作。手动坐标须按**原始窗口**尺寸换算（截图长边最多 1600 像素）；没有辅助功能信息时不能确认坐标下的控件。读取结果最多保留 5 分钟；一次输入会清除该授权下的旧观测。历史截图只保留最近几帧供模型参考。
 
-**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出，`dispatchTier` 标明实际投递通道（`"semantic"` / `"background"` / `"foreground"`，降级时附带 `fallbackReason`）。`observationStatus: "observed"` 带新观测与可选截图；`"unavailable"` 表示读回失败，返回原因，不返回新观测。输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
+**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出，`dispatchTier` 标明实际投递通道（`"semantic"` / `"background"` / `"foreground"`，降级时附带 `fallbackReason`），`changed`（可选布尔值）对比输入前后可读界面/截图摘要以提示界面是否发生可见变化。`observationStatus: "observed"` 带新观测与可选截图；`"unavailable"` 表示读回失败，返回原因，不返回新观测。输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
 
-**需要验证结果时用条件等待。** `wait` 传 `windowID` 与 `condition: { kind: "element_present", name: "导出完成" }`，也可用 `element_absent` 或 `window_changed`（此时传旧窗口 ID，不传 `name`，检测同一应用顶层可见窗口切换）。元素按精确名称匹配，可选传精确 `role`。`conditionStatus: "matched"` 返回匹配时的观测；`"timed_out"` 不返回可用于输入的新观测，也不代表应用操作失败。元素采样不完整时不确认消失。这些条件只证明可观测的界面状态。
+**需要验证结果时用条件等待。** `wait` 传 `windowID` 与 `condition: { kind: "element_present", name: "导出完成" }`，也可用 `element_absent` 或 `window_changed`（此时传旧窗口 ID，不传 `name`，检测同一应用顶层可见窗口切换）；条件轮询前 2 秒采用 150ms 快轮询、之后回落至 350ms。元素按精确名称匹配，可选传精确 `role`。`conditionStatus: "matched"` 返回匹配时的观测；`"timed_out"` 不返回可用于输入的新观测，也不代表应用操作失败。元素采样不完整时不确认消失。这些条件只证明可观测的界面状态。
 
 支持 DOM 风格键名 `Enter`、`Tab`、`Escape`、`Backspace`、`Delete`、方向键、`Home`、`End`、`PageUp`、`PageDown`、`Space`、`F1`–`F12` 与单字符键；修饰键为 `Control`、`Alt`、`Shift`、`Meta`。macOS `Meta` 表示 Command，Windows 不开放 Windows 系统键。应用切换、关闭窗口（`Alt+F4`）、Mission Control（`Meta+F3` / `Meta+F11`）、锁屏、安全桌面等全局快捷键不开放。输入正文使用 `type`，避免依赖键盘布局。
 
@@ -54,7 +54,7 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 
 ## 平台实现与验证
 
-macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm` 语义动作）/ ScreenCaptureKit / CGEvent（含 `CGEventPostToPid` 进程定向后台事件与 `CGEventSourceSecondsSinceLastEventType` 空闲检测）；Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、UI Automation（含 `Invoke`/`Toggle`/`SelectionItem`/`ValuePattern` 语义动作）、PrintWindow 和 SendInput。Windows 的 UIA/单窗口截图运行在固定脚本的受限时长子进程中，目标窗口不响应时终止该子进程，不截整个桌面。
+macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm` 语义动作）/ ScreenCaptureKit（单窗口按需热缓存流 `stream_cache_darwin.m`：4 FPS 脏区驱动、12 秒空闲自动释放、暂停/撤销/停止即时释放、输入后等待新帧避免返回旧图）/ CGEvent（含 `CGEventPostToPid` 进程定向后台事件、`CGEventSourceSecondsSinceLastEventType` 空闲检测、光标接管检测与仅监听物理双击 `Esc` 的按需急停）; Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、`GetCursorPos` 光标接管检测、轻量 `GetAsyncKeyState(VK_ESCAPE)` 按需双击急停、UI Automation（含 `Invoke`/`Toggle`/`SelectionItem`/`ValuePattern` 语义动作）、PrintWindow 和 SendInput。Windows 的 UIA/单窗口截图运行在固定脚本的受限时长子进程中，目标窗口不响应时终止该子进程，不截整个桌面。
 
 Windows 11 ARM64 虚拟机已运行 x64 兼容层下的窗口枚举、辅助功能树读取和单窗口截图测试，以及 ARM64 的授权/审批回归测试。该验证使用临时测试窗口；Windows 的不同 DPI、多显示器、更多应用与管理员窗口输入仍需进一步验收。Mac 上真实截图与输入也取决于用户在系统设置中授予当前 Hoxi 构建权限。
 

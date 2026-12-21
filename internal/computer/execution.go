@@ -115,15 +115,17 @@ func (s *Service) SetExecutionModeForApp(scope Scope, appID string, mode Executi
 	if drain {
 		s.drainForeground()
 	}
+	s.notifyStateChanged()
 	return nil
 }
 
 func (s *Service) SetYieldToUser(scope Scope, enabled bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if grant := s.grants[scope]; grant != nil {
 		grant.YieldToUser = enabled
 	}
+	s.mu.Unlock()
+	s.notifyStateChanged()
 }
 
 // ActiveGrants returns a deterministically ordered snapshot of all currently
@@ -134,7 +136,9 @@ func (s *Service) ActiveGrants() []Grant {
 	out := make([]Grant, 0, len(s.grants))
 	for _, grant := range s.grants {
 		if grant != nil {
-			out = append(out, grant.Grant)
+			g := grant.Grant
+			g.KillSwitchArmed = s.killSwitchArmed
+			out = append(out, g)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -144,6 +148,156 @@ func (s *Service) ActiveGrants() []Grant {
 		return out[i].App.ID < out[j].App.ID
 	})
 	return out
+}
+
+func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
+	return s.execute(ctx, scope, a, false, false, nil)
+}
+
+// InputReceipt separates OS dispatch from the next read. Neither proves that
+// the application accepted the input or achieved the user's goal.
+type InputReceipt struct {
+	InputStatus       string    `json:"inputStatus"`
+	DispatchTier      string    `json:"dispatchTier,omitempty"`
+	FallbackReason    string    `json:"fallbackReason,omitempty"`
+	Changed           *bool     `json:"changed,omitempty"`
+	ObservationStatus string    `json:"observationStatus"`
+	ObservationError  string    `json:"observationError,omitempty"`
+	Snapshot          *Snapshot `json:"-"`
+}
+
+func (s *Service) ExecuteAndObserve(ctx context.Context, scope Scope, a Action, image, requiresAutoApprove bool) (InputReceipt, error) {
+	var receipt InputReceipt
+	err := s.execute(ctx, scope, a, image, requiresAutoApprove, &receipt)
+	return receipt, err
+}
+
+func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, requiresAutoApprove bool, receipt *InputReceipt) error {
+	if err := ValidateAction(a); err != nil {
+		return err
+	}
+	select {
+	case s.operation <- struct{}{}:
+		defer func() { <-s.operation }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	s.mu.Lock()
+	grant := s.grants[scope]
+	if grant == nil || grant.Paused {
+		s.mu.Unlock()
+		return errors.New("observation_expired_or_permission_changed")
+	}
+	if requiresAutoApprove && !grant.AutoApprove {
+		s.mu.Unlock()
+		return errors.New("continuous_input_disabled")
+	}
+	observation, ok := grant.observations[a.ObservationID]
+	if !ok || s.now().Sub(observation.at) > 5*time.Minute {
+		s.mu.Unlock()
+		return errors.New("observation_expired_or_permission_changed")
+	}
+	window := observation.window
+	if window.ID != a.WindowID {
+		s.mu.Unlock()
+		return errors.New("window_not_in_observation")
+	}
+	beforeImgDigest := observation.imageDigest
+	op, cancel := context.WithCancel(ctx)
+	grant.cancel = cancel
+	grant.autoInput = requiresAutoApprove
+	grant.InFlight = true
+	grant.InFlightAction = a.Action
+	grant.YieldingToUser = false
+	clear(grant.observations)
+	target := grant.App
+	mode := grant.ExecutionMode
+	yieldToUser := grant.YieldToUser
+	epoch := grantEpoch{grant, grant.generation}
+	s.mu.Unlock()
+	s.notifyStateChanged()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		grant.cancel = nil
+		grant.autoInput = false
+		grant.InFlight = false
+		grant.InFlightAction = ""
+		grant.YieldingToUser = false
+		s.mu.Unlock()
+		s.notifyStateChanged()
+	}()
+	if err := s.alive(op, target); err != nil {
+		return err
+	}
+	latest, err := s.backend.Inspect(op, target, a.WindowID, false)
+	if err != nil {
+		return err
+	}
+	actual, ok := snapshotWindow(latest, a.WindowID)
+	if !ok || actual.Bounds.Width != window.Bounds.Width || actual.Bounds.Height != window.Bounds.Height {
+		return errors.New("window_resized_or_closed")
+	}
+	var element Element
+	if a.ElementID > 0 {
+		element, err = revalidateElement(&a, observation, actual, latest.Elements)
+		if err != nil {
+			return err
+		}
+	}
+	window = actual
+	if !pointIn(a.X, a.Y, window.Bounds) || (a.Action == "drag" && !pointIn(a.EndX, a.EndY, window.Bounds)) {
+		return errors.New("input_outside_window")
+	}
+	if err := op.Err(); err != nil {
+		return err
+	}
+	markUncertain := func() {
+		if receipt != nil {
+			receipt.InputStatus = "uncertain"
+			receipt.ObservationStatus = "not_attempted"
+		}
+	}
+	tier, fallbackReason, err := s.dispatchAction(op, scope, epoch, target, window, a, element, mode, yieldToUser, markUncertain)
+	if err != nil {
+		if errors.Is(err, errBackgroundRequiresForeground) || errors.Is(err, errBackgroundActionUnsupported) {
+			s.mu.Lock()
+			if epoch.matches(s.grants[scope]) && grant.ExecutionMode == ExecutionModeBackground {
+				grant.BlockedAction = a.Action
+			}
+			s.mu.Unlock()
+			s.notifyStateChanged()
+		}
+		return err
+	}
+	dispatchDoneAt := s.now()
+	s.mu.Lock()
+	if epoch.matches(s.grants[scope]) {
+		grant.BlockedAction = ""
+		grant.LastAction = a.Action
+		grant.LastActionAt = dispatchDoneAt.UnixMilli()
+		grant.LastDispatchTier = tier
+	}
+	s.mu.Unlock()
+	if tier == DispatchTierForeground {
+		s.emitActionFeedback(buildActionFeedback(ActionFeedbackDispatched, tier, scope, target, window, a, element))
+	}
+	if receipt != nil {
+		receipt.InputStatus = "dispatched"
+		receipt.DispatchTier = tier
+		receipt.FallbackReason = fallbackReason
+		receipt.ObservationStatus = "unavailable"
+		if err := sleepContext(op, s.postInputDelay); err != nil {
+			receipt.ObservationError = err.Error()
+		} else if snapshot, err := s.observeLocked(op, scope, a.WindowID, image, &epoch, nil, dispatchDoneAt); err != nil {
+			receipt.ObservationError = err.Error()
+		} else {
+			receipt.ObservationStatus = "observed"
+			receipt.Snapshot = &snapshot
+			receipt.Changed = computeActionChanged(latest, beforeImgDigest, snapshot)
+		}
+	}
+	return nil
 }
 
 func isPreDispatchRefusal(err error) bool {
@@ -324,8 +478,9 @@ func (s *Service) dispatchForeground(
 	if !allowed || op.Err() != nil {
 		return "", fallbackReason, context.Canceled
 	}
+	s.emitActionFeedback(buildActionFeedback(ActionFeedbackBeforeForeground, DispatchTierForeground, scope, target, window, a, element))
 	markUncertain()
-	err := s.sendInput(op, target, window, a, element)
+	err := s.sendInput(op, target, window, a, element, yieldToUser)
 	s.recordSyntheticForeground()
 	if err != nil {
 		return "", fallbackReason, err
@@ -341,10 +496,15 @@ func (s *Service) recordSyntheticForeground() {
 
 func (s *Service) setGrantYielding(scope Scope, epoch grantEpoch, yielding bool) {
 	s.mu.Lock()
-	if grant := s.grants[scope]; epoch.matches(grant) {
+	changed := false
+	if grant := s.grants[scope]; epoch.matches(grant) && grant.YieldingToUser != yielding {
 		grant.YieldingToUser = yielding
+		changed = true
 	}
 	s.mu.Unlock()
+	if changed {
+		s.notifyStateChanged()
+	}
 }
 
 // waitForUserIdle politely pauses foreground input while the user is actively
@@ -389,7 +549,7 @@ func (s *Service) waitForUserIdle(op context.Context, scope Scope, epoch grantEp
 		s.mu.Unlock()
 		if !lastSynthetic.IsZero() {
 			lastInputAt := now.Add(-idle)
-			if !lastInputAt.After(lastSynthetic.Add(syntheticInputSlack)) {
+			if !lastInputAt.After(lastSynthetic.Add(syntheticInputSlack)) && !s.cursorMovedAwayFromSynthetic(op) {
 				// The most recent OS input event is at or before Hoxi's own
 				// foreground dispatch, not a fresh human interruption.
 				return nil
@@ -412,8 +572,12 @@ func (s *Service) waitForUserIdle(op context.Context, scope Scope, epoch grantEp
 	}
 }
 
-func (s *Service) sendInput(op context.Context, target App, window Window, a Action, element Element) error {
+func (s *Service) sendInput(op context.Context, target App, window Window, a Action, element Element, yieldToUser bool) error {
+	cursorAnchored := false
 	verifyFocus := func(valueMayChange bool) error {
+		if yieldToUser && cursorAnchored && s.cursorMovedAwayFromSynthetic(op) {
+			return ErrUserActiveDeferred
+		}
 		if a.Action != "type" || a.ElementID == 0 {
 			return op.Err()
 		}
@@ -439,6 +603,9 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 		if err := s.backend.Input(op, target, window, clickAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
+		s.recordSyntheticForeground()
+		s.recordSyntheticCursor(window.Bounds.X+a.X, window.Bounds.Y+a.Y, true)
+		cursorAnchored = true
 		if err := sleepContext(op, s.stepDelay); err != nil {
 			return err
 		}
@@ -457,6 +624,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 			if err := s.backend.Input(op, target, window, clearAction); err != nil {
 				return fmt.Errorf("computer_input: %w", err)
 			}
+			s.recordSyntheticForeground()
 			if err := sleepContext(op, s.stepDelay); err != nil {
 				return err
 			}
@@ -472,6 +640,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 		if err := s.backend.Input(op, target, window, typeAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
+		s.recordSyntheticForeground()
 		if err := sleepContext(op, s.stepDelay); err != nil {
 			return err
 		}
@@ -493,6 +662,16 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 		}
 		if err := s.backend.Input(op, target, window, a); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
+		}
+		switch a.Action {
+		case "click", "move", "scroll":
+			s.recordSyntheticCursor(window.Bounds.X+a.X, window.Bounds.Y+a.Y, true)
+		case "drag":
+			s.recordSyntheticCursor(window.Bounds.X+a.EndX, window.Bounds.Y+a.EndY, true)
+		default:
+			if !cursorAnchored {
+				s.recordSyntheticCursor(0, 0, false)
+			}
 		}
 	}
 	return nil

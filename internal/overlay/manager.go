@@ -27,6 +27,7 @@ type driverOpenParams struct {
 	MaxHeight          int
 	AlwaysOnTop        bool
 	ClickThrough       bool
+	HideUnlockBadge    bool
 	ExcludeFromCapture bool
 	Focusable          bool
 	Resizable          bool
@@ -53,13 +54,14 @@ type managedOverlay struct {
 // Manager coordinates native OS floating overlay windows, bounds persistence,
 // and bidirectional event/message delivery.
 type Manager struct {
-	opMu           sync.Mutex // serializes Open/Update/Close driver calls so OS windows never race or orphan
-	mu             sync.RWMutex
-	driver         platformDriver
-	store          *boundsStore
-	overlays       map[string]*managedOverlay
-	subs           map[chan Event]struct{}
-	messageHandler MessageHandler
+	opMu                 sync.Mutex // serializes Open/Update/Close driver calls so OS windows never race or orphan
+	mu                   sync.RWMutex
+	driver               platformDriver
+	store                *boundsStore
+	overlays             map[string]*managedOverlay
+	subs                 map[chan Event]struct{}
+	messageHandler       MessageHandler
+	keyedMessageHandlers map[string]MessageHandler
 }
 
 // NewManager creates a Manager backed by the active OS native floating overlay driver.
@@ -69,10 +71,11 @@ func NewManager(stateFilePath string) *Manager {
 
 func newManagerWithDriver(driver platformDriver, stateFilePath string) *Manager {
 	m := &Manager{
-		driver:   driver,
-		store:    newBoundsStore(stateFilePath),
-		overlays: make(map[string]*managedOverlay),
-		subs:     make(map[chan Event]struct{}),
+		driver:               driver,
+		store:                newBoundsStore(stateFilePath),
+		overlays:             make(map[string]*managedOverlay),
+		subs:                 make(map[chan Event]struct{}),
+		keyedMessageHandlers: make(map[string]MessageHandler),
 	}
 	if driver != nil {
 		driver.SetCallbacks(driverCallbacks{
@@ -93,7 +96,8 @@ func (m *Manager) Capabilities() Capabilities {
 	return m.driver.Capabilities()
 }
 
-// SetMessageHandler registers the callback invoked when an overlay WebView sends a message.
+// SetMessageHandler registers the fallback callback invoked when an overlay
+// WebView sends a message that does not have a dedicated keyed handler.
 func (m *Manager) SetMessageHandler(fn MessageHandler) {
 	if m == nil {
 		return
@@ -101,6 +105,29 @@ func (m *Manager) SetMessageHandler(fn MessageHandler) {
 	m.mu.Lock()
 	m.messageHandler = fn
 	m.mu.Unlock()
+}
+
+// RegisterMessageHandler attaches a dedicated message handler for a single
+// overlay key without disturbing the fallback MessageHandler or other keys.
+// The returned function unregisters the handler.
+func (m *Manager) RegisterMessageHandler(key string, fn MessageHandler) func() {
+	if m == nil || key == "" || fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.keyedMessageHandlers == nil {
+		m.keyedMessageHandlers = make(map[string]MessageHandler)
+	}
+	m.keyedMessageHandlers[key] = fn
+	m.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			delete(m.keyedMessageHandlers, key)
+			m.mu.Unlock()
+		})
+	}
 }
 
 // Open creates or updates a floating overlay window with the supplied specification.
@@ -585,10 +612,15 @@ func (m *Manager) handleDriverMessage(key string, rawJSON string) {
 		return
 	}
 	m.mu.RLock()
-	fn := m.messageHandler
+	keyed := m.keyedMessageHandlers[key]
+	fallback := m.messageHandler
 	m.mu.RUnlock()
-	if fn != nil {
-		fn(key, rawJSON)
+	if keyed != nil {
+		keyed(key, rawJSON)
+		return
+	}
+	if fallback != nil {
+		fallback(key, rawJSON)
 	}
 }
 
@@ -604,6 +636,7 @@ func toDriverOpenParams(spec OpenSpec, st State) driverOpenParams {
 		MaxHeight:          spec.MaxHeight,
 		AlwaysOnTop:        st.AlwaysOnTop,
 		ClickThrough:       st.ClickThrough,
+		HideUnlockBadge:    spec.HideUnlockBadge,
 		ExcludeFromCapture: st.ExcludeFromCapture,
 		Focusable:          st.Focusable,
 		Resizable:          st.Resizable,

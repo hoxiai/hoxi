@@ -28,7 +28,9 @@
 | 原生丝滑拖动（`nativeDrag`） | JS 发送 `{"__hoxiNativeDrag":true}` 同步触发 `performWindowDragWithEvent:` | `ReleaseCapture()` + `WM_NCLBUTTONDOWN(HTCAPTION)` 交由系统窗口管理器拖动 | 不支持 |
 | 不抢前台焦点（`focusable: false`） | `NSWindowStyleMaskNonactivatingPanel` + `orderFrontRegardless` | `WS_EX_NOACTIVATE` + `SW_SHOWNOACTIVATE` | 不支持 |
 | 防录屏/防共享（`excludeFromCapture`） | `panel.sharingType = NSWindowSharingNone` | `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`，旧系统自动回退 `WDA_MONITOR` | 不支持 |
-| 点击穿透锁定（`clickThrough`） | `panel.ignoresMouseEvents = YES`，自动配对 28×28 右上角原生解锁徽章（`HoxiOverlayUnlockPanel`），点击即刻恢复交互并推送状态事件 | `WS_EX_TRANSPARENT` 穿透下层窗口，由宿主界面提供一键解锁入口 | 不支持 |
+| 点击穿透锁定（`clickThrough`） | `panel.ignoresMouseEvents = YES`，默认自动配对 28×28 右上角原生解锁徽章（`HoxiOverlayUnlockPanel`），点击即刻恢复交互并推送状态事件；瞬态指示浮窗可设 `hideUnlockBadge: true` 隐藏解锁徽章 | `WS_EX_TRANSPARENT` 穿透下层窗口，由宿主界面提供一键解锁入口 | 不支持 |
+
+内置电脑控制（`internal/gateway/computer_hud.go`）直接复用本引擎挂载 `computer.hud`（跨应用防录屏状态/急停悬浮条，经 `Manager.RegisterMessageHandler` 独立路由按钮动作，不覆盖扩展的 `SetMessageHandler`）与 `computer.beacon`（`clickThrough` + `hideUnlockBadge` + `allowOffPrimary` 前台操作落点脉冲环，仅桌面本机可用）。
 
 ---
 

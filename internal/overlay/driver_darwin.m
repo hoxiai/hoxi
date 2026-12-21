@@ -18,6 +18,7 @@ typedef struct {
     int maxHeight;
     int alwaysOnTop;
     int clickThrough;
+    int hideUnlockBadge;
     int excludeFromCapture;
     int focusable;
     int resizable;
@@ -197,6 +198,7 @@ static void hoxi_cocoa_to_top_left(NSRect frame, int *outX, int *outY, int *outW
 @property(nonatomic, assign) BOOL closing;
 @property(nonatomic, assign) BOOL applyingBounds;
 @property(nonatomic, assign) BOOL clickThrough;
+@property(nonatomic, assign) BOOL hideUnlockBadge;
 - (void)syncUnlockBadgeFrame;
 - (void)applyClickThrough:(BOOL)locked notifyGo:(BOOL)notify;
 - (void)teardown;
@@ -308,7 +310,7 @@ static NSMutableDictionary<NSString *, HoxiOverlayInstance *> *hoxi_overlay_regi
     if (self.panel != nil) {
         self.panel.ignoresMouseEvents = locked;
     }
-    if (locked && self.panel != nil && self.panel.isVisible) {
+    if (locked && !self.hideUnlockBadge && self.panel != nil && self.panel.isVisible) {
         [self ensureUnlockBadge];
         [self syncUnlockBadgeFrame];
         if (self.unlockPanel.parentWindow == nil) {
@@ -469,6 +471,7 @@ static void hoxi_apply_params(HoxiOverlayInstance *inst, const HoxiOverlayParams
         [panel orderOut:nil];
     }
 
+    inst.hideUnlockBadge = (p->hideUnlockBadge != 0);
     [inst applyClickThrough:(p->clickThrough != 0) notifyGo:NO];
     [inst syncUnlockBadgeFrame];
 }

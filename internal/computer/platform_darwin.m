@@ -1,10 +1,6 @@
 //go:build darwin && cgo
 
 #import "platform_darwin_internal.h"
-#import <ScreenCaptureKit/ScreenCaptureKit.h>
-#import <CoreMedia/CoreMedia.h>
-#import <CoreImage/CoreImage.h>
-#import <ImageIO/ImageIO.h>
 #import <unistd.h>
 
 NSDictionary *hoxiFailure(NSString *message) { return @{ @"error":message }; }
@@ -362,77 +358,6 @@ id hoxiSelectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *sel
  return result;
 }
 static id selectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected) { return hoxiSelectedAXWindow(root, windows, selected); }
-@interface HoxiComputerFrame : NSObject<SCStreamOutput>
-@property(nonatomic,strong)NSData *data;
-@property(nonatomic,strong)dispatch_semaphore_t done;
-@end
-@implementation HoxiComputerFrame
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
- if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(buffer)) return;
- CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(buffer);
- if (!pixel) return;
- @synchronized(self) {
-  if (self.data) return;
-  CIImage *image = [CIImage imageWithCVPixelBuffer:pixel];
-  static CIContext *sharedCtx = nil;
-  static dispatch_once_t ctxOnce;
-  dispatch_once(&ctxOnce, ^{ sharedCtx = [CIContext contextWithOptions:nil]; });
-  CGImageRef cg = [sharedCtx createCGImage:image fromRect:image.extent];
-  if (!cg) return;
-  NSMutableData *data = [NSMutableData data];
-  CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.jpeg"), 1, NULL);
-  if (dest) {
-   CGImageDestinationAddImage(dest, cg, (__bridge CFDictionaryRef)@{ (id)kCGImageDestinationLossyCompressionQuality:@0.82 });
-   if (CGImageDestinationFinalize(dest)) self.data = data;
-   CFRelease(dest);
-  }
-  CGImageRelease(cg);
-  dispatch_semaphore_signal(self.done);
- }
-}
-@end
-static NSDictionary *capture(CGWindowID windowID) {
- dispatch_semaphore_t contentReady = dispatch_semaphore_create(0);
- __block SCShareableContent *content = nil;
- [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *value, NSError *error) {
-  content = value;
-  dispatch_semaphore_signal(contentReady);
- }];
- if (dispatch_semaphore_wait(contentReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC))) return failure(@"screen_capture_timeout");
- SCWindow *window = nil;
- for (SCWindow *candidate in content.windows) {
-  if (candidate.windowID == windowID) { window = candidate; break; }
- }
- if (!window) return failure(@"window_not_capturable");
- double scale = fmin(1.0, 1600.0 / fmax(window.frame.size.width, window.frame.size.height));
- NSUInteger width = MAX(1, (NSUInteger)(window.frame.size.width * scale));
- NSUInteger height = MAX(1, (NSUInteger)(window.frame.size.height * scale));
- SCStreamConfiguration *config = [SCStreamConfiguration new];
- config.width = width;
- config.height = height;
- config.queueDepth = 1;
- config.showsCursor = NO;
- config.capturesAudio = NO;
- config.minimumFrameInterval = CMTimeMake(1, 5);
- config.pixelFormat = kCVPixelFormatType_32BGRA;
- SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
- SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
- HoxiComputerFrame *frame = [HoxiComputerFrame new];
- frame.done = dispatch_semaphore_create(0);
- NSError *error = nil;
- if (![stream addStreamOutput:frame type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0) error:&error]) {
-  return failure(@"screen_capture_unavailable");
- }
- [stream startCaptureWithCompletionHandler:^(NSError *err) {
-  if (err) dispatch_semaphore_signal(frame.done);
- }];
- dispatch_semaphore_wait(frame.done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
- [stream stopCaptureWithCompletionHandler:nil];
- NSData *data;
- @synchronized(frame) { data = frame.data; }
- if (!data) return failure(@"screen_capture_unavailable");
- return @{ @"image":[data base64EncodedStringWithOptions:0], @"width":@(width), @"height":@(height) };
-}
 static BOOL frontIs(pid_t pid) {
  return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid;
 }
@@ -504,6 +429,7 @@ static CGKeyCode keyCode(NSString *key) { return hoxiKeyCode(key); }
 static void postMouse(CGEventType type, CGPoint p, CGMouseButton button, int count) {
  CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, button);
  if (e) {
+  CGEventSetIntegerValueField(e, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
   CGEventSetIntegerValueField(e, kCGMouseEventClickState, count);
   CGEventPost(kCGHIDEventTap, e);
   CFRelease(e);
@@ -512,6 +438,8 @@ static void postMouse(CGEventType type, CGPoint p, CGMouseButton button, int cou
 void hoxiPostKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags) {
  CGEventRef down = CGEventCreateKeyboardEvent(NULL, code, true);
  CGEventRef up = CGEventCreateKeyboardEvent(NULL, code, false);
+ CGEventSetIntegerValueField(down, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
+ CGEventSetIntegerValueField(up, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
  CGEventSetFlags(down, eventFlags);
  CGEventSetFlags(up, 0);
  CGEventPostToPid(pid, down);
@@ -541,6 +469,8 @@ static BOOL postUnicodeText(pid_t pid, NSString *raw) {
    }
    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+   CGEventSetIntegerValueField(down, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
+   CGEventSetIntegerValueField(up, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
    CGEventSetFlags(down, 0);
    CGEventSetFlags(up, 0);
    CGEventKeyboardSetUnicodeString(down, length, chars);
@@ -751,7 +681,8 @@ static NSDictionary *inspect(NSDictionary *request) {
    CGRequestScreenCaptureAccess();
    return failure(@"screen_recording_permission_required");
   }
-  NSDictionary *cap = capture((CGWindowID)[selected[@"id"] longLongValue]);
+  double minCaptureEpochSec = [request[@"minCaptureMs"] doubleValue] / 1000.0;
+  NSDictionary *cap = hoxiCaptureWindow((CGWindowID)[selected[@"id"] longLongValue], minCaptureEpochSec);
   if (cap[@"error"]) return cap;
   [value addEntriesFromDictionary:cap];
  }
@@ -764,6 +695,12 @@ char *hoxi_computer_call(const char *operation, const char *payload) { @autorele
  NSDictionary *result = nil;
  if ([op isEqualToString:@"permissions"]) result = permissions(request);
  else if ([op isEqualToString:@"user_idle"]) result = hoxiUserIdle();
+ else if ([op isEqualToString:@"cursor_pos"]) result = hoxiCursorPosition();
+ else if ([op isEqualToString:@"release_capture_cache"]) {
+  NSString *wid = [request[@"windowID"] isKindOfClass:NSString.class] ? request[@"windowID"] : @"";
+  hoxiReleaseCaptureCache((CGWindowID)[wid longLongValue]);
+  result = @{};
+ }
  else if ([op isEqualToString:@"apps"]) {
   NSMutableArray *apps = [NSMutableArray array];
   for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {

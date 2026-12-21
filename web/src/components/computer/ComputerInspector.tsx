@@ -438,6 +438,14 @@ export default function ComputerInspector() {
                     </p>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
+                    <Show when={!grant().paused && grant().killSwitchArmed}>
+                      <span
+                        class="rounded bg-[var(--bg-panel)]/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)]"
+                        title={t("computer.killSwitchHint")}
+                      >
+                        {t("computer.killSwitchBadge")}
+                      </span>
+                    </Show>
                     <Show when={grant().lastDispatchTier}>
                       <span class="rounded bg-[var(--bg-panel)]/80 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                         {dispatchTierLabel(grant().lastDispatchTier)}

@@ -338,6 +338,8 @@ static BOOL hoxiPostUnicodeTextBackground(pid_t pid, NSString *wanted, NSString 
    }
    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+   CGEventSetIntegerValueField(down, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
+   CGEventSetIntegerValueField(up, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
    CGEventSetFlags(down, 0);
    CGEventSetFlags(up, 0);
    CGEventKeyboardSetUnicodeString(down, length, chars);
@@ -561,4 +563,13 @@ NSDictionary *hoxiUserIdle(void) {
  CFTimeInterval secs = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
  if (!isfinite(secs) || secs < 0) secs = 0;
  return @{ @"idleMs": @((long long)(secs * 1000.0)) };
+}
+
+NSDictionary *hoxiCursorPosition(void) {
+ CGEventRef ev = CGEventCreate(NULL);
+ if (!ev) return @{ @"ok": @NO };
+ CGPoint p = CGEventGetLocation(ev);
+ CFRelease(ev);
+ if (!isfinite(p.x) || !isfinite(p.y)) return @{ @"ok": @NO };
+ return @{ @"ok": @YES, @"x": @(p.x), @"y": @(p.y) };
 }

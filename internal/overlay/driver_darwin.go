@@ -22,6 +22,7 @@ typedef struct {
 	int maxHeight;
 	int alwaysOnTop;
 	int clickThrough;
+	int hideUnlockBadge;
 	int excludeFromCapture;
 	int focusable;
 	int resizable;
@@ -143,6 +144,7 @@ func callDarwinOverlayParams(params driverOpenParams, reloadHTML bool, openMode 
 		maxHeight:          C.int(params.MaxHeight),
 		alwaysOnTop:        boolToCInt(params.AlwaysOnTop),
 		clickThrough:       boolToCInt(params.ClickThrough),
+		hideUnlockBadge:    boolToCInt(params.HideUnlockBadge),
 		excludeFromCapture: boolToCInt(params.ExcludeFromCapture),
 		focusable:          boolToCInt(params.Focusable),
 		resizable:          boolToCInt(params.Resizable),

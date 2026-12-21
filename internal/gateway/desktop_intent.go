@@ -67,8 +67,9 @@ type desktopBridgeState struct {
 	windowMu             sync.RWMutex
 	onDesktopWindowClose func()
 
-	overlayMu  sync.RWMutex
-	overlayMgr *overlay.Manager
+	overlayMu   sync.RWMutex
+	overlayMgr  *overlay.Manager
+	computerHUD *computerHUDController
 }
 
 const (
@@ -90,6 +91,7 @@ const (
 	DesktopIntentActionOpenApp            = "open-app"
 	DesktopIntentActionRunDraft           = "run-draft"
 	DesktopIntentActionOpenBrowser        = "open-browser"
+	DesktopIntentActionOpenComputer       = "open-computer"
 	DesktopIntentActionPreviewDoc         = "preview-doc"
 )
 
@@ -177,6 +179,7 @@ func validDesktopIntentAction(action string) bool {
 		DesktopIntentActionOpenApp,
 		DesktopIntentActionRunDraft,
 		DesktopIntentActionOpenBrowser,
+		DesktopIntentActionOpenComputer,
 		DesktopIntentActionPreviewDoc:
 		return true
 	default:
@@ -249,7 +252,7 @@ func (g *Gateway) consumeDesktopIntentForRequest(r *http.Request) (DesktopIntent
 	}
 	private := false
 	switch g.pendingIntent.Action {
-	case DesktopIntentActionConnectApp, DesktopIntentActionOpenApp, DesktopIntentActionRunDraft, DesktopIntentActionOpenBrowser, DesktopIntentActionPreviewDoc:
+	case DesktopIntentActionConnectApp, DesktopIntentActionOpenApp, DesktopIntentActionRunDraft, DesktopIntentActionOpenBrowser, DesktopIntentActionOpenComputer, DesktopIntentActionPreviewDoc:
 		private = true
 	case DesktopIntentActionSettings:
 		private = g.pendingIntent.Params["section"] != ""

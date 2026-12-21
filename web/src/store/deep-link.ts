@@ -522,6 +522,19 @@ export function applyDesktopIntent(intent: DesktopIntent | null | undefined, ope
       if (url) confirmAppLink(t("settings.appLinkBrowserConfirm", { url }), () => openURLInInspector(url));
       return;
     }
+    case "open-computer": {
+      closeSettingsModal();
+      closeHandoffModal();
+      closeWorkspaceModal();
+      if (intent.sessionID) {
+        openSessionDeepLink({
+          sessionID: intent.sessionID,
+          directory: intent.directory,
+        });
+      }
+      setWorkspace({ inspectorOpen: true, inspectorTab: "computer" });
+      return;
+    }
     case "preview-doc": {
       const path = intent.params?.path;
       if (path && workspace.rootDir && normalizeFolderPath(path).startsWith(normalizeFolderPath(workspace.rootDir) + "/")) {
