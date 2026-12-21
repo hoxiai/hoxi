@@ -2,6 +2,7 @@
 import type { IconName } from "../icons";
 import { t } from "../../i18n";
 import type { MessagePart } from "../../services/sse-types";
+import { resolveAgentReportView } from "./agent-report-display";
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 
@@ -90,6 +91,10 @@ export function isQuestionTool(tool: string): boolean {
   return QUESTION_TOOLS.has(lower(tool));
 }
 
+export function isAgentReportTool(tool: string): boolean {
+  return lower(tool) === "agent_report";
+}
+
 export function isSkillTool(tool: string): boolean {
   return lower(tool) === "skill";
 }
@@ -156,7 +161,7 @@ export function isEditingTool(tool: string): boolean {
   return isWriteTool(name) || isPatchTool(name) || isEditTool(name);
 }
 
-export function kiloToolIconName(tool: string): IconName {
+export function kiloToolIconName(tool: string, part?: ToolPart): IconName {
   const name = lower(tool);
   if (isShellTool(name)) return "console";
   if (isEditingTool(name)) return "code-lines";
@@ -169,7 +174,8 @@ export function kiloToolIconName(tool: string): IconName {
   if (isTaskTool(name)) return "task";
   if (isSkillTool(name)) return "brain";
   if (name === "plan_consent") return "checklist";
-  if (isQuestionTool(name) || name === "agent_report") return "bubble-5";
+  if (name === "agent_report") return part ? resolveAgentReportView(part).icon : "comment";
+  if (isQuestionTool(name)) return "bubble-5";
   if (isImageGenTool(name)) return "photo";
   if (isVideoGenTool(name) || isVideoReadTool(name)) return "video";
   if (isGeneratedAudioTool(name)) return "speech-bubble";
@@ -181,7 +187,9 @@ export function kiloToolIconName(tool: string): IconName {
 export function formatToolDisplayName(tool: string, part?: ToolPart): string {
   if (!tool) return "";
   const name = lower(tool);
-  if (name === "agent_report") return t("toolCard.actionSystemMessage");
+  if (name === "agent_report") {
+    return part ? resolveAgentReportView(part).action : t("toolCard.actionSystemMessage");
+  }
   if (name === "agent_wait" || WAIT_TOOLS.has(name)) {
     return part?.state.metadata?.waitingFor === "subagents"
       ? t("toolCard.actionWaitSubagents")

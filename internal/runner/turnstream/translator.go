@@ -46,6 +46,8 @@ type TurnTranslator struct {
 	subagentOrder     []string
 	subagentByPart    map[string]*agySubagentTrack
 	subagentByConv    map[string]*agySubagentTrack
+	agyBgTaskOrder    []string
+	agyBgTasks        map[string]*agyBackgroundTaskTrack
 	claudeTasks       map[string]*claudeSubagentTask
 	claudeTaskByAgent map[string]string
 	claudeTaskAlias   map[string]string
@@ -106,6 +108,7 @@ func NewTurnTranslator(sessionID, runtime, messageID, parentUserMsgID, providerI
 		LookupStep:        lookupAgyTranscriptContent,
 		subagentByPart:    make(map[string]*agySubagentTrack),
 		subagentByConv:    make(map[string]*agySubagentTrack),
+		agyBgTasks:        make(map[string]*agyBackgroundTaskTrack),
 		claudeTasks:       make(map[string]*claudeSubagentTask),
 		claudeTaskByAgent: make(map[string]string),
 		claudeTaskAlias:   make(map[string]string),
@@ -285,6 +288,8 @@ func (t *TurnTranslator) ResetUncommittedTurnForRetry(initialExternalID string) 
 	t.partsByID = make(map[string]*MessagePart)
 	t.partBuilders = make(map[string]*strings.Builder)
 	t.partOrder = nil
+	t.agyBgTasks = make(map[string]*agyBackgroundTaskTrack)
+	t.agyBgTaskOrder = nil
 	t.stepStartMs = make(map[int]int64)
 	t.agyStepUsage = make(map[string]agyUsage)
 	t.claudeMsgUsage = make(map[string]claudeUsage)
@@ -312,6 +317,7 @@ func (t *TurnTranslator) PrepareForResumeRetry(nowMs int64) []SSEEvent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	evts := t.finishAgySubagents(true, nowMs)
+	evts = append(evts, t.finishAgyBackgroundTasks(true, nowMs)...)
 	evts = append(evts, t.finishClaudeSubagents(true, nowMs)...)
 	evts = append(evts, t.closeAllChildren(true, nowMs)...)
 	evts = append(evts, t.closeActiveGeminiPart(t.geminiReasonPartID, nowMs)...)

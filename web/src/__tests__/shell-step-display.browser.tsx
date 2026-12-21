@@ -151,6 +151,71 @@ export async function runBrowserTest(): Promise<string[]> {
     assertEqual(pre.scrollTop, 40, "streaming output must not yank a reader who scrolled up");
     observer.disconnect();
     results.push("Expanded running terminal preserves DOM nodes, pins scrollTop in the same frame, avoids size containers, and respects scroll-up");
+
+    // Categorized agent_report rows rendered in a fresh collapsed ToolCard.
+    setLocaleState("zh-CN");
+    const reportHost = document.createElement("div");
+    reportHost.style.cssText = "width: 720px; padding: 12px";
+    document.body.append(reportHost);
+    const [reportPart, setReportPart] = createSignal<ToolPart>({
+      ...base,
+      id: "prt_agent_report_bg",
+      tool: "agent_report",
+      state: {
+        status: "completed",
+        input: { sender: "conv-1/task-38" },
+        output:
+          'Task id "conv-1/task-38" finished with result:\nDuration: 4.5s\nCommand exited with code 1.\n\nCommand output:\nFAIL src/models.test.ts\n\nLog: file:///Users/test/.gemini/antigravity-cli/brain/conv-1/.system_generated/tasks/task-38.log',
+        title: "",
+        metadata: {},
+        time: { start, end: start + 4500 },
+      },
+    });
+    const disposeReport = render(() => <ToolCard part={reportPart()} />, reportHost);
+    try {
+      await wait(60);
+      assertTrue(reportHost.textContent!.includes(t("toolCard.actionBackgroundTaskFailed")));
+      assertTrue(reportHost.textContent!.includes("FAIL src/models.test.ts"));
+      assertEqual(reportHost.querySelector("[data-tool-error-badge]")?.textContent, "exit 1");
+      assertTrue(!reportHost.querySelector("[data-agent-report-body]"), "agent_report starts collapsed");
+
+      const trigger = reportHost.querySelector<HTMLElement>(".group\\/tool > div")!;
+      trigger.click();
+      await wait(240);
+      const reportBody = reportHost.querySelector<HTMLElement>('[data-agent-report-body="background_task"]')!;
+      assertTrue(Boolean(reportBody), "agent_report must render dedicated AgentReportBody");
+      assertTrue(reportBody.textContent!.includes("task-38"));
+      assertTrue(!reportBody.textContent!.includes(t("toolCard.arguments")), "agent_report body must not dump raw sender JSON arguments");
+      assertTrue(!reportBody.textContent!.includes(".system_generated/tasks"), "agent_report body must strip internal brain log URI");
+
+      // Cross-turn subagent reply surfaces subagent title, preview, and clickable Open Subagent action.
+      setReportPart({
+        ...base,
+        id: "prt_agent_report_sub",
+        tool: "agent_report",
+        state: {
+          status: "completed",
+          input: { sender: "77777777-7777-7777-7777-777777777777" },
+          output: "Audit finished with 0 regressions.",
+          title: "Billing Auditor",
+          metadata: {
+            eventKind: "subagent_report",
+            sessionId: "ses_child_billing",
+            subagentTitle: "Billing Auditor",
+          },
+          time: { start, end: start + 1 },
+        },
+      });
+      await wait(60);
+      assertTrue(reportHost.textContent!.includes(t("toolCard.actionSubagentReport")));
+      assertTrue(reportHost.textContent!.includes("Billing Auditor"));
+      const jumpBtn = reportHost.querySelector<HTMLButtonElement>(`button[aria-label="${t("timeline.openSubagent")}"]`);
+      assertTrue(Boolean(jumpBtn), "linked subagent agent_report must show Open Subagent button");
+    } finally {
+      disposeReport();
+      reportHost.remove();
+    }
+    results.push("Agent report rows classify legacy background failures and cross-turn subagent replies without raw protocol dumps");
     return results;
   } finally {
     dispose();

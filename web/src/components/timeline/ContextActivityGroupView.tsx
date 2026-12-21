@@ -426,7 +426,9 @@ export default function ContextActivityGroupView(props: {
                     ? tI18n("timeline.executedStepsSummary", {
                         count: stats().toolCount,
                       })
-                    : tI18n("timeline.thought")}
+                    : stats().thoughts === 0 && stats().systemEvents > 0
+                      ? tI18n("toolCard.actionSystemMessage")
+                      : tI18n("timeline.thought")}
                 </span>
 
                 <Show when={attentionTools().length > 0}>

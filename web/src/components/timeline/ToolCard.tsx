@@ -31,10 +31,11 @@ import {
   ActionIconButton,
   extractCommand, extractDescription, extractExitCode,
   extractShellOutput, extractTargetFile, formatToolDisplayName,
-  InlineDiagnosticsDisplay, isBrowserTool, isComputerTool, isEditingTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
+  InlineDiagnosticsDisplay, isAgentReportTool, isBrowserTool, isComputerTool, isEditingTool, isQuestionTool, isReadTool, isShellTool, isShellAwaitingFirstOutput,
   isTaskTool, isTodoTool, kiloToolIconName, processCarriageReturns, resolveToolMediaAttachments,
   ToolCardExpandedBody, type ToolPart,
 } from "./tool-card-helpers";
+import { resolveAgentReportView } from "./agent-report-display";
 import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
 import { isSkillTool } from "./tool-taxonomy";
 import { extractToolErrorText, firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
@@ -104,6 +105,8 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const isTodo = () => isTodoTool(props.part.tool);
   const isTask = () => isTaskTool(props.part.tool);
   const isQuestion = () => isQuestionTool(props.part.tool);
+  const isAgentReport = () => isAgentReportTool(props.part.tool);
+  const agentReport = createMemo(() => (isAgentReport() ? resolveAgentReportView(props.part) : undefined));
 
   const isRunning = createMemo(() => {
     const s = status();
@@ -143,7 +146,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
       if (intent.kind === "search" && intent.searchPattern) return "magnifying-glass-menu";
       if (intent.kind === "list" && !shellStep()?.specific) return "bullet-list";
     }
-    return kiloToolIconName(props.part.tool);
+    return kiloToolIconName(props.part.tool, props.part);
   });
   const shellOut = createMemo(() =>
     isShell() && bodyPresence.mounted() ? extractShellOutput(props.part.state, props.part.id) : ""
@@ -162,6 +165,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const todoItems = createMemo(() => (isTodo() ? resolveToolTodoItems(props.part) : []));
   const childSessionID = createMemo<string | undefined>(() =>
     isTask() ? extractChildSubagentSessionId(props.part) : undefined
+  );
+  const linkedSubagentID = createMemo<string | undefined>(
+    () => childSessionID() ?? agentReport()?.childSessionID
   );
   const taskAgentID = createMemo(() =>
     isTask()
@@ -261,9 +267,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   const shellExitCode = createMemo(() => (isShell() ? extractExitCode(props.part.state) : undefined));
   const hasNonZeroShellExit = () =>
     isShell() && status() === "completed" && !isStoppedByUser() && shellExitCode() !== undefined && shellExitCode() !== 0;
-  const isWarningTool = () => status() === "error" || isInterruptedTool() || hasNonZeroShellExit();
+  const isWarningTool = () => status() === "error" || isInterruptedTool() || hasNonZeroShellExit() || Boolean(agentReport()?.isFailure);
   const collapsedErrorBadge = createMemo(() =>
-    resolveCollapsedToolErrorBadge(props.part, shellExitCode(), isStoppedByUser())
+    resolveCollapsedToolErrorBadge(props.part, shellExitCode() ?? agentReport()?.exitCode, isStoppedByUser())
   );
   const diagnostic = createMemo(() => collapsedErrorBadge() && !expanded() ? firstShellDiagnostic(props.part) : "");
 
@@ -501,7 +507,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </span>
             </Show>
 
-            <Show when={childSessionID()}>
+            <Show when={linkedSubagentID()}>
               {(subId) => (
                 <ActionIconButton
                   variant="accent"

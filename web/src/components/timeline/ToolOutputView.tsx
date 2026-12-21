@@ -15,7 +15,7 @@ import { parseShellOutputRuns } from "./ansi-output";
 import JsonTreeView, { tryParseStructuredJson } from "./JsonTreeView";
 import StructuredRichView from "./StructuredRichView";
 import { processCarriageReturns } from "./terminal-output-text";
-import { isShellTool } from "./tool-taxonomy";
+import { isAgentReportTool, isShellTool } from "./tool-taxonomy";
 
 type ToolPart = Extract<MessagePart, { type: "tool" }>;
 
@@ -85,7 +85,7 @@ export function resolveCollapsedToolErrorBadge(
   }
   if (
     part.state.status === "completed" &&
-    isShellTool(part.tool) &&
+    (isShellTool(part.tool) || isAgentReportTool(part.tool)) &&
     typeof exitCode === "number" &&
     exitCode !== 0
   ) {

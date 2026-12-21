@@ -16,6 +16,7 @@ import {
   extractTargetFile,
   formatToolDisplayName,
   getFilename,
+  isAgentReportTool,
   isEditingTool,
   isReadTool,
   isSearchOrListTool,
@@ -196,6 +197,7 @@ export interface ActivityPrefixCache {
   commands: number;
   subagents: number;
   otherTools: number;
+  systemEvents: number;
   thoughts: number;
   readBucket: TargetBucket;
   editBucket: TargetBucket;
@@ -220,6 +222,7 @@ export function createPrefixCache(): ActivityPrefixCache {
     commands: 0,
     subagents: 0,
     otherTools: 0,
+    systemEvents: 0,
     thoughts: 0,
     readBucket: makeBucket(),
     editBucket: makeBucket(),
@@ -283,6 +286,8 @@ function accumulatePrefixStep(prefixCache: ActivityPrefixCache, p: MessagePart, 
   } else if (isTaskTool(p.tool)) {
     prefixCache.subagents++;
     addBucketTarget(prefixCache.subagentBucket, target);
+  } else if (isAgentReportTool(p.tool)) {
+    prefixCache.systemEvents++;
   } else {
     prefixCache.otherTools++;
   }
@@ -302,6 +307,7 @@ function accumulatePrefixStep(prefixCache: ActivityPrefixCache, p: MessagePart, 
 export interface ActivityStepSummary {
   stats: {
     toolCount: number;
+    systemEvents: number;
     thoughts: number;
     badges: Array<{ icon: IconName; count: number; tooltip: string }>;
   };
@@ -354,6 +360,7 @@ export function computeActivityStepSummary(
   let commands = prefixCache.commands;
   let subagents = prefixCache.subagents;
   let otherTools = prefixCache.otherTools;
+  let systemEvents = prefixCache.systemEvents;
   let thoughts = prefixCache.thoughts;
   const tailReads: string[] = [];
   const tailEdits: string[] = [];
@@ -436,6 +443,8 @@ export function computeActivityStepSummary(
       } else if (isTaskTool(p.tool)) {
         subagents++;
         if (target) tailSubagents.push(target);
+      } else if (isAgentReportTool(p.tool)) {
+        systemEvents++;
       } else {
         otherTools++;
       }
@@ -488,7 +497,7 @@ export function computeActivityStepSummary(
   const attentionTools = tailAttention ?? prefixCache.attentionTools;
 
   return {
-    stats: { toolCount, thoughts, badges },
+    stats: { toolCount, systemEvents, thoughts, badges },
     runningTools,
     activeReasoning,
     lastTool,

@@ -11,10 +11,12 @@ import {
 import {
   extractExitCode,
   extractTargetFile,
+  isAgentReportTool,
   isEditingTool,
   isShellTool,
   isTaskTool,
 } from "./tool-card-helpers";
+import { resolveAgentReportView } from "./agent-report-display";
 import { resolveToolFileDiagnostics } from "./tool-card-state";
 
 export { extractVisibleAssistantText, splitInlineThinking, type InlineThinkingSplit };
@@ -209,6 +211,9 @@ export function isAttentionToolPart(part: MessagePart): part is ToolPart {
     if (diags.some((d) => !d.severity || d.severity === 1)) return true;
   }
   if (isTaskTool(part.tool) && isSubagentToolInterrupted(part, part.sessionID)) {
+    return true;
+  }
+  if (isAgentReportTool(part.tool) && resolveAgentReportView(part).isFailure) {
     return true;
   }
   return false;

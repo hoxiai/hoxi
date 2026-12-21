@@ -6,14 +6,17 @@ import { MediaAttachmentPlayer } from "./MediaAttachmentPlayer";
 import { findQuestionReply, questionSummaryText } from "../../store/question-answers";
 import { Icon, type IconName } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
+import AgentReportBody from "./AgentReportBody";
 import QuestionToolBody from "./question-card";
 import ShellOutputView from "./ShellOutputView";
 import ToolOutputView, { ToolErrorBlock } from "./ToolOutputView";
+import { resolveAgentReportView } from "./agent-report-display";
 import { resolveToolRichView } from "./rich-view-spec";
 import { t } from "../../i18n";
 import { processCarriageReturns, repairWindowsMojibake } from "./terminal-output-text";
 import {
   formatToolDisplayName,
+  isAgentReportTool,
   isBrowserTool,
   isComputerTool,
   isEditingTool,
@@ -95,6 +98,7 @@ export { processCarriageReturns, repairWindowsMojibake };
 // grouping and subagent summaries share one mapping table.
 export {
   formatToolDisplayName,
+  isAgentReportTool,
   isBrowserTool,
   isComputerTool,
   isEditingTool,
@@ -284,6 +288,7 @@ export function extractDescription(part: ToolPart): string {
     return cmd.split(/\r?\n/, 1)[0].trim();
   }
   if (isQuestionTool(part.tool)) return questionSummaryText(part, findQuestionReply(part.callID));
+  if (isAgentReportTool(part.tool)) return resolveAgentReportView(part).summary;
   if (isComputerTool(part.tool)) {
     const action = typeof input.action === "string" ? input.action.trim() : "";
     const target =
@@ -716,8 +721,13 @@ export function ToolCardExpandedBody(props: {
         <QuestionToolBody part={props.part} />
       </Show>
 
+      {/* Case 3.6: Agent Report / System Event -> Clean categorized event body */}
+      <Show when={isAgentReportTool(props.part.tool)}>
+        <AgentReportBody part={props.part} />
+      </Show>
+
       {/* Case 4: Generic / Read / Search Tool */}
-      <Show when={!props.isShell && !props.isEdit && !props.isTodo && !props.isQuestion}>
+      <Show when={!props.isShell && !props.isEdit && !props.isTodo && !props.isQuestion && !isAgentReportTool(props.part.tool)}>
         <div class="p-3 space-y-2.5 text-[12px]">
           <Show when={Object.keys(props.part.state.input || {}).length > 0}>
             <div>

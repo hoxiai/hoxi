@@ -22,7 +22,8 @@ import "./task-timeline.css";
 import TranscriptSearchBar from "./TranscriptSearchBar";
 import { expandInlineThinkingParts, extractVisibleAssistantText } from "./context-activity-parts";
 import { extractMarkdownHeadings } from "./markdown-parser";
-import { formatToolDisplayName } from "./tool-card-helpers";
+import { formatToolDisplayName, isAgentReportTool } from "./tool-card-helpers";
+import { resolveAgentReportView } from "./agent-report-display";
 import { t } from "../../i18n";
 import { formatElapsedSeconds } from "./duration-label";
 
@@ -193,8 +194,22 @@ function classifyPart(
   if (part.type === "tool") {
     const tp = part as ToolPart;
     const name = (tp.tool || "").toLowerCase();
-    const displayTool = formatToolDisplayName(tp.tool);
+    const displayTool = formatToolDisplayName(tp.tool, tp);
     if (isTodoReadOrWriteTool(name)) return null;
+    if (isAgentReportTool(name)) {
+      const view = resolveAgentReportView(tp);
+      const label = view.summary ? `${view.action}: ${view.summary}` : view.action;
+      if (view.isFailure) {
+        return { kind: "error", color: "var(--status-danger)", label, weight: 95 };
+      }
+      if (view.kind === "background_task") {
+        return { kind: "shell", color: "#fbbf24", label, weight: 70 };
+      }
+      if (view.kind === "subagent_report") {
+        return { kind: "task", color: "#38bdf8", label, weight: 80 };
+      }
+      return { kind: "explore", color: "var(--text-muted)", label, weight: 40 };
+    }
     if (tp.state.status === "error") {
       return {
         kind: "error",

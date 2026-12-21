@@ -461,6 +461,11 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 		if planned := t.editPayloads.lookupPlannedToolArgs(su.StepIndex, "manage_subagents"); planned != nil {
 			rawParams = mergeAgyEditParams(rawParams, planned)
 		}
+	} else if t.editPayloads != nil && strings.EqualFold(strings.TrimSpace(rawName), "manage_task") &&
+		firstString(rawParams["Action"], rawParams["action"]) == "" {
+		if planned := t.editPayloads.lookupPlannedToolArgs(su.StepIndex, "manage_task"); planned != nil {
+			rawParams = mergeAgyEditParams(rawParams, planned)
+		}
 	}
 	normTool, title, cleanInput := normalizeRunnerTool(rawName, rawParams)
 	endMs := now
@@ -526,9 +531,13 @@ func (t *TurnTranslator) handleAgyToolStep(su *agyStepUpdate, now int64) []SSEEv
 	if normTool == "agent_wait" && t.hasWaitingSubagents() {
 		part.State.Metadata = map[string]interface{}{"waitingFor": "subagents"}
 	}
+	if status == "completed" && errMsg == "" {
+		t.applyAgyToolDoneLifecycle(part, normTool, rawParams, output, su.StepIndex, startMs)
+	}
 	evts = append(evts, SSEEvent{Type: "message.part.updated", Properties: map[string]interface{}{"part": clonePart(*part)}})
 	if status == "completed" && errMsg == "" {
 		evts = append(evts, t.handleAgySubagentControlTool(rawName, rawParams, now)...)
+		evts = append(evts, t.handleAgyBackgroundTaskControlTool(rawName, rawParams, now)...)
 	}
 	return evts
 }
@@ -541,6 +550,7 @@ func (t *TurnTranslator) handleAgyResult(res *agyResult) []SSEEvent {
 	isErr := res.Status == "ERROR" && !t.isStaleAgyResultErrorLocked(res)
 	t.MsgInfo.Time.Completed = now
 	evts = append(evts, t.finishAgySubagents(isErr, now)...)
+	evts = append(evts, t.finishAgyBackgroundTasks(isErr, now)...)
 	evts = append(evts, t.closeAllChildren(isErr, now)...)
 	// On resumed conversations (`--conversation <id>`), `result.usage` reports the
 	// cumulative total across the entire conversation since step 0, and on errors

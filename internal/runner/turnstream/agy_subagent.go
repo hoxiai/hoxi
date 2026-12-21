@@ -236,6 +236,9 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 	}
 	t.agyFinalResponseDone = false
 	t.agyFinalResponseStep = 0
+	if notice, ok := parseAgyBackgroundTaskNotification(sender, body); ok {
+		return t.handleAgyBackgroundTaskNotice(su, sender, notice, now)
+	}
 
 	var tr *agySubagentTrack
 	if sender != "" {
@@ -279,6 +282,17 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 			return evts
 		}
 		reportID := fmt.Sprintf("prt_%s_report_%d", t.messageID, su.StepIndex)
+		meta := map[string]interface{}{
+			"runner":    string(RuntimeAntigravity),
+			"eventKind": "subagent_report",
+			"sender":    sender,
+		}
+		if tr.role != "" {
+			meta["subagentTitle"] = tr.role
+		}
+		if childID := t.childSessionID(tr.partID); childID != "" {
+			meta["sessionId"] = childID
+		}
 		report := &MessagePart{
 			ID:        reportID,
 			SessionID: t.sessionID,
@@ -287,17 +301,13 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 			Tool:      "agent_report",
 			CallID:    fmt.Sprintf("call_%s_%d", t.messageID, su.StepIndex),
 			State: &ToolState{
-				Status: "completed",
-				Input:  map[string]interface{}{"sender": sender},
-				Output: body,
-				Time:   &PartTime{Start: now, End: now + 1},
+				Status:   "completed",
+				Title:    firstNonEmptyStr(tr.role, summarizeAgySystemMessageTitle(body)),
+				Input:    map[string]interface{}{"sender": sender},
+				Output:   body,
+				Metadata: meta,
+				Time:     &PartTime{Start: now, End: now + 1},
 			},
-		}
-		if childID := t.childSessionID(tr.partID); childID != "" {
-			report.State.Metadata = map[string]interface{}{
-				"runner":    string(RuntimeAntigravity),
-				"sessionId": childID,
-			}
 		}
 		if _, exists := t.partsByID[reportID]; !exists {
 			t.partOrder = append(t.partOrder, reportID)
@@ -308,8 +318,28 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 	if strings.TrimSpace(body) == "" {
 		return nil
 	}
-	// Not a subagent report (or one we cannot attribute): keep it visible.
+	// Not a subagent report (or one we cannot attribute): keep it visible with
+	// explicit event classification and summary instead of an opaque card.
 	reportID := fmt.Sprintf("prt_%s_report_%d", t.messageID, su.StepIndex)
+	eventKind := classifyAgySystemMessageEvent(sender, body, isIdleNotice)
+	title := summarizeAgySystemMessageTitle(body)
+	meta := map[string]interface{}{
+		"runner":    string(RuntimeAntigravity),
+		"eventKind": eventKind,
+		"sender":    sender,
+	}
+	if sender != "" && canFallbackSubagentSender(sender) && t.LookupPriorSubagent != nil {
+		if prior, ok := t.LookupPriorSubagent(sender); ok {
+			meta["eventKind"] = "subagent_report"
+			if prior.Info.ID != "" {
+				meta["sessionId"] = prior.Info.ID
+			}
+			if strings.TrimSpace(prior.Info.Title) != "" {
+				meta["subagentTitle"] = strings.TrimSpace(prior.Info.Title)
+				title = strings.TrimSpace(prior.Info.Title)
+			}
+		}
+	}
 	report := &MessagePart{
 		ID:        reportID,
 		SessionID: t.sessionID,
@@ -318,10 +348,12 @@ func (t *TurnTranslator) handleAgySystemMessage(su *agyStepUpdate, now int64) []
 		Tool:      "agent_report",
 		CallID:    fmt.Sprintf("call_%s_%d", t.messageID, su.StepIndex),
 		State: &ToolState{
-			Status: "completed",
-			Input:  map[string]interface{}{"sender": sender},
-			Output: body,
-			Time:   &PartTime{Start: now, End: now + 1},
+			Status:   "completed",
+			Title:    title,
+			Input:    map[string]interface{}{"sender": sender},
+			Output:   body,
+			Metadata: meta,
+			Time:     &PartTime{Start: now, End: now + 1},
 		},
 	}
 	if _, exists := t.partsByID[reportID]; !exists {
