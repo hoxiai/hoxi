@@ -198,6 +198,7 @@ func Run(distFS fs.FS) {
 	gw.StartLegacySessionImport()
 	gw.StartIdleMemoryRelease(ctx)
 	gw.StartScheduler(ctx)
+	gw.StartAccountVerification(ctx)
 	defer gw.CloseBrowser()
 	ledger := openReclaimLedger(logger)
 	gw.SetBrowserLedger(ledger)
@@ -363,8 +364,8 @@ func Run(distFS fs.FS) {
 	})
 	defer updater.SetBeforeRestart(nil)
 	gw.ResumeAfterRestart(ctx)
-
 	if cfg.NoDesktop {
+		telemetry.Start(ctx, logger)
 		logger.Info("hoxi headless server is ready", "url", "http://"+loopbackAddr, "opencodePort", port)
 		<-ctx.Done()
 		prepCtx, prepCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -625,7 +626,7 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	for _, link := range launchURLs(os.Args[1:]) {
 		a.onURLOpen(link) // Windows: Hoxi was started by opening a hoxi:// link
 	}
-	telemetry.ReportLaunch(a.logger)
+	telemetry.Start(ctx, a.logger)
 	if BuildVariant == "release" && !hoxipaths.AuxiliaryNetworkDisabled() {
 		// Wails startup can precede the Cocoa run loop; never wait for it here.
 		go func() {

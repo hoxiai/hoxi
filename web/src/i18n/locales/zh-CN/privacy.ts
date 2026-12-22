@@ -8,7 +8,7 @@ export const privacy = {
   offlineEnvLocked: "已由 HOXI_OFFLINE 环境变量强制开启纯离线静默模式",
   offlineSaveError: "无法保存离线静默模式偏好",
   telemetryTitle: "匿名使用统计",
-  telemetryDesc: "向 hoxi.ai 发送匿名安装或启动事件及应用版本（源码自编译与开发模式默认关闭）。不包含账号凭据、提示词、代码、文件路径或会话内容",
+  telemetryDesc: "向 hoxi.ai 发送匿名安装、启动与运行期在线心跳事件及应用版本（源码自编译与开发模式默认关闭）。不包含账号凭据、提示词、代码、文件路径或会话内容",
   telemetrySuppressedByOffline: "当前已开启纯离线静默模式，匿名启动上报已暂停",
   telemetryEnvLocked: "已由 HOXI_DISABLE_TELEMETRY 或 DO_NOT_TRACK 环境变量禁用",
   telemetryLoadError: "无法加载遥测偏好",

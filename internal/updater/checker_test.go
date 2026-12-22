@@ -5,17 +5,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hoxiai/hoxi/internal/buildinfo"
 )
 
 func TestUpdaterCheckerWithMockServer(t *testing.T) {
+	var capturedUA string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/hoxi/upgrade" {
 			http.NotFound(w, r)
 			return
 		}
+		capturedUA = r.Header.Get("User-Agent")
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -54,6 +57,9 @@ func TestUpdaterCheckerWithMockServer(t *testing.T) {
 	}
 	if res.SHA256 != "abcdef1234567890" {
 		t.Errorf("expected sha256 abcdef1234567890, got %s", res.SHA256)
+	}
+	if !strings.HasPrefix(capturedUA, "HoxiDesktop/0.1.0 (") || !strings.HasSuffix(capturedUA, ")") {
+		t.Errorf("User-Agent = %q, want HoxiDesktop/0.1.0 (<os>-<arch>)", capturedUA)
 	}
 }
 

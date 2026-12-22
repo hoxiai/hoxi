@@ -33,25 +33,27 @@ bridge are disabled while offline.
 
 ## What is sent (when telemetry is enabled)
 
-At application startup the desktop host may POST to
+At application startup (and via an anonymous keepalive heartbeat every 10
+minutes while running) the desktop host may POST to
 `https://hoxi.ai/api/hoxi/client-events`:
 
 | Field | Value |
 | --- | --- |
-| `event` | `install` on the first run, otherwise `launch` |
+| `event` | `install` on the first run, `launch` on startup, and `heartbeat` while running |
 | `installId` | Random local identifier, not derived from hardware or account |
 | `package` | `desktop` |
 | `os` | `mac`, `linux` or `windows` |
 | `arch` | `arm64`, `x64` or the Go architecture name |
 | `version` | Hoxi version |
 
-The request includes `User-Agent: HoxiDesktop/<version>`. Launch telemetry
-does not read account storage or send an authorization header, even with a
-signed-in account extension.
+The request includes `User-Agent: HoxiDesktop/<version>`. Launch and heartbeat
+telemetry does not read account storage or send an authorization header, even
+with a signed-in account extension.
 
-The request is fire-and-forget with a 3 second timeout. Failures are logged
-locally and never block startup. `HOXI_SERVER_URL` can point at a self-hosted
-server; otherwise `https://hoxi.ai` is used.
+Each request is fire-and-forget with an 8 second timeout (with a single startup
+retry on transient failure). Failures are logged locally and never block
+startup. `HOXI_SERVER_URL` can point at a self-hosted server; otherwise
+`https://hoxi.ai` is used.
 
 ## What telemetry never sends
 

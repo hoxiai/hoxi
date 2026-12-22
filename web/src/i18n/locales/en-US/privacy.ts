@@ -8,7 +8,7 @@ export const privacy = {
   offlineEnvLocked: "Locked on by the HOXI_OFFLINE environment variable",
   offlineSaveError: "Could not save the silent offline mode preference",
   telemetryTitle: "Anonymous usage stats",
-  telemetryDesc: "Send an anonymous install or launch event and the app version to hoxi.ai (off by default in source and development builds). No account credentials, prompts, code, file paths or session content.",
+  telemetryDesc: "Send anonymous install, launch and periodic online heartbeat events with the app version to hoxi.ai (off by default in source and development builds). No account credentials, prompts, code, file paths or session content.",
   telemetrySuppressedByOffline: "Paused while silent offline mode is active",
   telemetryEnvLocked: "Disabled by the HOXI_DISABLE_TELEMETRY or DO_NOT_TRACK environment variable",
   telemetryLoadError: "Could not load the telemetry preference",

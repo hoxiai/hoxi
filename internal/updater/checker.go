@@ -77,6 +77,7 @@ func (c *Checker) Check(ctx context.Context) (*UpdateCheckResult, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", fmt.Sprintf("HoxiDesktop/%s (%s-%s)", currVer, osName, archName))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

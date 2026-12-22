@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/buildinfo"
@@ -21,8 +22,19 @@ import (
 )
 
 const (
-	installIDFile  = "device-id"
-	requestTimeout = 3 * time.Second
+	installIDFile            = "device-id"
+	requestTimeout           = 8 * time.Second
+	defaultLaunchRetryDelay  = 15 * time.Second
+	defaultHeartbeatInterval = 10 * time.Minute
+	defaultHeartbeatTick     = 1 * time.Minute
+)
+
+var (
+	// Overridable in tests so retry and heartbeat tests run deterministically without sleeping.
+	launchRetryDelay  = defaultLaunchRetryDelay
+	heartbeatInterval = defaultHeartbeatInterval
+	heartbeatTick     = defaultHeartbeatTick
+	nowFunc           = time.Now
 )
 
 // Event 与服务端 /api/hoxi/client-events 的请求体一一对应。
@@ -74,21 +86,128 @@ func ReportLaunch(logger *slog.Logger) {
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-		defer cancel()
-		sendLaunchBeacon(ctx, nil, hoxipaths.ServerBaseURL(), logger)
+		sendLaunchWithRetry(context.Background(), nil, hoxipaths.ServerBaseURL(), logger)
 	}()
 }
 
+// Start 上报启动事件并启动与 ctx 绑定的匿名在线心跳循环。
+// 心跳按墙钟时间判断间隔，确保笔记本休眠唤醒或跨零点后能在 1 分钟内及时补报；
+// 每次上报前都会检查 Enabled()，用户关闭遥测或开启离线模式后立即静默。
+func Start(ctx context.Context, logger *slog.Logger) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go runLifecycleLoop(ctx, nil, "", logger)
+}
+
+func runLifecycleLoop(ctx context.Context, client *http.Client, serverURL string, logger *slog.Logger) {
+	var (
+		launchSent   atomic.Bool
+		lastSentUnix atomic.Int64
+	)
+
+	trySend := func(eventOverride string) bool {
+		if !Enabled() || ctx.Err() != nil {
+			return false
+		}
+		target := serverURL
+		if target == "" {
+			target = hoxipaths.ServerBaseURL()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+		ok := sendEventBeacon(reqCtx, client, target, eventOverride, logger)
+		cancel()
+		if ok {
+			launchSent.Store(true)
+			lastSentUnix.Store(nowFunc().Unix())
+		}
+		return ok
+	}
+
+	if Enabled() {
+		if !trySend("") && launchRetryDelay > 0 {
+			timer := time.NewTimer(launchRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+				trySend("")
+			}
+		}
+	}
+
+	tickInterval := heartbeatTick
+	if tickInterval <= 0 {
+		tickInterval = defaultHeartbeatTick
+	}
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !Enabled() {
+				continue
+			}
+			intervalSec := int64(heartbeatInterval.Seconds())
+			if intervalSec <= 0 {
+				intervalSec = int64(defaultHeartbeatInterval.Seconds())
+			}
+			last := lastSentUnix.Load()
+			if last > 0 && nowFunc().Unix()-last < intervalSec {
+				continue
+			}
+			// If startup launch never succeeded (e.g. booted offline or user opted in later),
+			// emit the initial install/launch event first; subsequent ticks emit heartbeat.
+			if launchSent.Load() {
+				trySend("heartbeat")
+			} else {
+				trySend("")
+			}
+		}
+	}
+}
+
+func sendLaunchWithRetry(ctx context.Context, client *http.Client, serverURL string, logger *slog.Logger) bool {
+	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	ok := sendEventBeacon(reqCtx, client, serverURL, "", logger)
+	cancel()
+	if ok || launchRetryDelay <= 0 {
+		return ok
+	}
+	timer := time.NewTimer(launchRetryDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		if !Enabled() {
+			return false
+		}
+		retryCtx, retryCancel := context.WithTimeout(ctx, requestTimeout)
+		defer retryCancel()
+		return sendEventBeacon(retryCtx, client, serverURL, "", logger)
+	}
+}
+
 func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string, logger *slog.Logger) {
+	sendEventBeacon(ctx, client, serverURL, "", logger)
+}
+
+func sendEventBeacon(ctx context.Context, client *http.Client, serverURL, eventOverride string, logger *slog.Logger) bool {
 	id, created, err := LoadOrCreateInstallID()
 	if err != nil && logger != nil {
 		logger.Warn("telemetry install id persistence failed", "error", err)
 	}
 
-	eventName := "launch"
+	eventName := eventOverride
 	if created {
 		eventName = "install"
+	} else if eventName == "" {
+		eventName = "launch"
 	}
 
 	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
@@ -109,7 +228,7 @@ func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL+"/api/hoxi/client-events", bytes.NewReader(payload))
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", buildinfo.UserAgent())
@@ -124,7 +243,8 @@ func sendLaunchBeacon(ctx context.Context, client *http.Client, serverURL string
 		if logger != nil {
 			logger.Warn("telemetry report failed", "error", err)
 		}
-		return
+		return false
 	}
 	_ = resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 	"github.com/hoxiai/hoxi/internal/remotehost"
 	"github.com/hoxiai/hoxi/internal/statusbar"
+	"github.com/hoxiai/hoxi/internal/telemetry"
 	"github.com/hoxiai/hoxi/internal/workspace"
 )
 
@@ -52,6 +53,7 @@ func RunHostDaemon(ctx context.Context, opts cli.HostStartOptions, stdout, stder
 	gw.StartLegacySessionImport()
 	gw.StartIdleMemoryRelease(ctx)
 	gw.StartScheduler(ctx)
+	gw.StartAccountVerification(ctx)
 	ledger := openReclaimLedger(logger)
 	gw.SetBrowserLedger(ledger)
 	defer gw.CloseBrowser()
@@ -71,6 +73,7 @@ func RunHostDaemon(ctx context.Context, opts cli.HostStartOptions, stdout, stder
 	gw.SetBrowserAgentToken(browserToken)
 	gw.SetComputerAgentToken(browserToken)
 	gw.ResumeAfterRestart(ctx)
+	telemetry.Start(ctx, logger)
 
 	hostInfo := remotehost.BuildHostInfo(cfg.HostID, cfg.Name, cfg.RootDir)
 	handler := remotehost.WrapBearerGuardWithGatewayToken(cfg.Token, gatewayToken, hostInfo, gw)

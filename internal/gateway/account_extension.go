@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
 	"strings"
@@ -8,6 +9,15 @@ import (
 	"github.com/hoxiai/hoxi/internal/auth"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
+
+// StartAccountVerification starts periodic background verification for a bound
+// desktop account so long-lived desktop processes keep device token activity fresh.
+func (g *Gateway) StartAccountVerification(ctx context.Context) {
+	if g == nil || g.auth == nil {
+		return
+	}
+	g.auth.StartPeriodicVerify(ctx)
+}
 
 // BindDesktopAccount is called only by an extension factory during startup.
 // Without a factory no account store is loaded or verified, and the provider's
