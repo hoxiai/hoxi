@@ -29,11 +29,23 @@ func TestVirtualDesktopRunArgsSecurityHardening(t *testing.T) {
 		"--pids-limit=256",
 		"--memory=2g",
 		"--network=none",
-		"/tmp/worktree:/workspace:ro",
+		"--mount",
+		"type=bind,source=/tmp/worktree,target=/workspace,readonly=true",
 	} {
 		if !slices.Contains(args, must) {
 			t.Fatalf("missing hardened container flag %q in %v", must, args)
 		}
+	}
+	// Windows drive-letter paths remain unambiguous with --mount.
+	winArgs := buildVirtualDesktopRunArgs("hoxi-vd-win", Scope{SessionID: "ses_vd", Directory: `C:\Users\dev\repo`}, opts)
+	if !slices.Contains(winArgs, `type=bind,source=C:\Users\dev\repo,target=/workspace,readonly=true`) {
+		t.Fatalf("unexpected Windows mount args: %v", winArgs)
+	}
+	// Bounded driver buffer caps output and flags overflow without exhausting memory.
+	lb := &limitedBuffer{max: 8}
+	_, _ = lb.Write([]byte("1234567890"))
+	if !lb.overflow || lb.buf.String() != "12345678" {
+		t.Fatalf("expected limitedBuffer overflow cap at 8 bytes, got overflow=%v data=%q", lb.overflow, lb.buf.String())
 	}
 	for _, forbidden := range []string{"-p", "--publish", "--privileged", "--net=host", "--network=host"} {
 		if slices.Contains(args, forbidden) {
@@ -101,6 +113,9 @@ func TestVirtualDesktopGrantIsolationAndCleanupLifecycle(t *testing.T) {
 	}
 	if len(vdDesktop.bgOps) != 1 {
 		t.Fatalf("expected 1 background input on virtual desktop backend, got %d", len(vdDesktop.bgOps))
+	}
+	if err := s.SetExecutionMode(scope, ExecutionModeForeground); err == nil {
+		t.Fatal("expected switching isolated virtual desktop to foreground to be rejected")
 	}
 
 	s.Revoke(scope)

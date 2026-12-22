@@ -103,6 +103,7 @@ export const computer = {
   errorGroundingNotConfigured: "请先在电脑控制面板启用并选择视觉定位副模型",
   errorGroundingUnavailable: "已选视觉定位副模型当前不可用，请检查对应提供商配置",
   virtualDesktopTitle: "独立隔离虚拟桌面",
+  virtualDesktopBadge: "隔离沙箱",
   virtualDesktopHint: "通过本机 Podman/Docker 启动一次性隔离 Linux X11 虚拟桌面容器（零侵入宿主机鼠标与焦点、剥离特权、默认断网），适合重度或无人值守 GUI 自动化",
   virtualDesktopActive: "运行中",
   virtualDesktopUnavailableShort: "未检测到容器",

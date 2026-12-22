@@ -603,7 +603,13 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 			if grant.AutoApprove {
-				if err := g.runner.ValidateComputerActionScope(scope.SessionID, scope.Directory); err != nil {
+				var err error
+				if grant.VirtualDesktop {
+					_, err = g.runner.ResolveComputerSession(scope.SessionID, scope.Directory)
+				} else {
+					err = g.runner.ValidateComputerActionScope(scope.SessionID, scope.Directory)
+				}
+				if err != nil {
 					writeJSONError(w, 403, "computer_action_not_approved")
 					return false
 				}

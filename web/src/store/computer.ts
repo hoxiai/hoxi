@@ -29,6 +29,10 @@ export function notifyComputerActivity(): void {
   for (const fn of computerActivityListeners) fn();
 }
 
+export function getComputerGrantRevision(): number {
+  return computerGrantRevision();
+}
+
 export function bumpComputerGrantRevision(): void {
   setComputerGrantRevision((v) => v + 1);
   notifyComputerActivity();

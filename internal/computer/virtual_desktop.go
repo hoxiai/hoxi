@@ -99,18 +99,29 @@ type VirtualDesktopInfo struct {
 
 var validContainerImageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,190}$`)
 
-func detectContainerRuntime() (string, string) {
+func detectContainerRuntime(ctx context.Context) (string, string) {
 	if override := strings.TrimSpace(os.Getenv("HOXI_CONTAINER_RUNTIME")); override != "" {
 		if path, err := exec.LookPath(override); err == nil {
 			return filepath.Base(path), path
 		}
 	}
+	var foundName, foundPath string
 	for _, candidate := range []string{"podman", "docker"} {
-		if path, err := exec.LookPath(candidate); err == nil {
+		path, err := exec.LookPath(candidate)
+		if err != nil {
+			continue
+		}
+		if foundPath == "" {
+			foundName, foundPath = candidate, path
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ok := subproc.CommandContext(probeCtx, path, "info").Run() == nil
+		cancel()
+		if ok {
 			return candidate, path
 		}
 	}
-	return "", ""
+	return foundName, foundPath
 }
 
 func containerImageExists(ctx context.Context, runtimePath, image string) bool {
@@ -160,11 +171,11 @@ func buildVirtualDesktopRunArgs(containerName string, scope Scope, opts VirtualD
 		args = append(args, "--network=none")
 	}
 	if opts.MountWorkspace && scope.Directory != "" {
-		mode := "rw"
+		mountSpec := "type=bind,source=" + scope.Directory + ",target=/workspace"
 		if opts.WorkspaceReadOnly {
-			mode = "ro"
+			mountSpec += ",readonly=true"
 		}
-		args = append(args, "-v", scope.Directory+":/workspace:"+mode)
+		args = append(args, "--mount", mountSpec)
 	}
 	args = append(args, opts.Image)
 	return args
@@ -177,7 +188,7 @@ func (s *Service) VirtualDesktopStatus(ctx context.Context, scope Scope, image s
 	if img == "" {
 		img = DefaultVirtualDesktopImage
 	}
-	name, path := detectContainerRuntime()
+	name, path := detectContainerRuntime(ctx)
 	info := VirtualDesktopInfo{
 		Available: path != "",
 		Runtime:   name,
@@ -208,7 +219,7 @@ func (s *Service) VirtualDesktopStatus(ctx context.Context, scope Scope, image s
 // BuildVirtualDesktopImage builds the local Debian-based isolated virtual
 // desktop OCI image (Xvfb + Openbox + AT-SPI2 + xdotool + ImageMagick + Tesseract).
 func (s *Service) BuildVirtualDesktopImage(ctx context.Context, image, baseImage string) (string, error) {
-	_, runtimePath := detectContainerRuntime()
+	_, runtimePath := detectContainerRuntime(ctx)
 	if runtimePath == "" {
 		return "", errors.New("container_runtime_not_found")
 	}
@@ -259,7 +270,10 @@ func (s *Service) StartVirtualDesktop(ctx context.Context, scope Scope, rawOpts 
 	if err != nil {
 		return nil, VirtualDesktopInfo{}, err
 	}
-	runtimeName, runtimePath := detectContainerRuntime()
+	if opts.MountWorkspace && strings.Contains(scope.Directory, ",") {
+		return nil, VirtualDesktopInfo{}, errors.New("invalid_workspace_mount_path")
+	}
+	runtimeName, runtimePath := detectContainerRuntime(ctx)
 	if runtimePath == "" {
 		return nil, VirtualDesktopInfo{}, errors.New("container_runtime_not_found")
 	}
@@ -326,6 +340,11 @@ func (s *Service) StartVirtualDesktop(ctx context.Context, scope Scope, rawOpts 
 	}
 
 	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		destroyContainer()
+		return nil, VirtualDesktopInfo{}, err
+	}
 	if s.grants[scope] == nil && len(s.grants) >= 32 {
 		s.mu.Unlock()
 		destroyContainer()

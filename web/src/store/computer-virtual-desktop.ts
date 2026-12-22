@@ -6,7 +6,7 @@ import {
   type ComputerVirtualDesktopInfo,
 } from "../services/computer";
 import { errorMessageOf } from "../services/http";
-import { bumpComputerGrantRevision } from "./computer";
+import { bumpComputerGrantRevision, getComputerGrantRevision } from "./computer";
 
 export function createComputerVirtualDesktopController(getScope: () => ComputerScope | null) {
   const [status, setStatus] = createSignal<ComputerVirtualDesktopInfo | null>(null);
@@ -34,6 +34,7 @@ export function createComputerVirtualDesktopController(getScope: () => ComputerS
 
   createEffect(() => {
     getScope();
+    getComputerGrantRevision();
     const abort = new AbortController();
     onCleanup(() => abort.abort());
     void refresh(abort.signal);

@@ -109,6 +109,13 @@ func (s *Service) SetExecutionModeForApp(scope Scope, appID string, mode Executi
 		s.mu.Unlock()
 		return errors.New("app_grant_changed_or_paused")
 	}
+	if grant.VirtualDesktop {
+		s.mu.Unlock()
+		if normalized == ExecutionModeBackground {
+			return nil
+		}
+		return errors.New("virtual_desktop_always_isolated")
+	}
 	setModeLocked(grant, normalized)
 	drain := normalized == ExecutionModeBackground && grant.InFlight
 	s.mu.Unlock()

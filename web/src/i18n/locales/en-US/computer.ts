@@ -103,6 +103,7 @@ export const computer = {
   errorGroundingNotConfigured: "Enable and choose a visual grounding model in the Computer panel first",
   errorGroundingUnavailable: "The selected visual grounding model is unavailable; check provider settings",
   virtualDesktopTitle: "Isolated virtual desktop",
+  virtualDesktopBadge: "Sandbox",
   virtualDesktopHint: "Runs a disposable local Linux X11 desktop container (Podman/Docker, zero host cursor or focus interference, dropped capabilities, offline by default) for heavy or unattended GUI automation",
   virtualDesktopActive: "Running",
   virtualDesktopUnavailableShort: "No runtime",

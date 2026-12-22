@@ -446,6 +446,11 @@ export default function ComputerInspector() {
                     </p>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
+                    <Show when={grant().virtualDesktop}>
+                      <span class="rounded bg-[var(--ok-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ok-text)]">
+                        {t("computer.virtualDesktopBadge")}
+                      </span>
+                    </Show>
                     <Show when={!grant().paused && grant().killSwitchArmed}>
                       <span
                         class="rounded bg-[var(--bg-panel)]/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)]"
@@ -544,48 +549,50 @@ export default function ComputerInspector() {
 
                 {/* Execution Mode & User-Idle Yield */}
                 <div class="border-t border-[var(--border-subtle)]/50 pt-2 space-y-2">
-                  <div class="space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[11px] font-medium text-[var(--text-secondary)]">
-                        {t("computer.executionMode")}
-                      </span>
+                  <Show when={!grant().virtualDesktop}>
+                    <div class="space-y-1">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-medium text-[var(--text-secondary)]">
+                          {t("computer.executionMode")}
+                        </span>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label={t("computer.executionMode")}
+                        class="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-inset)]/70 p-0.5"
+                      >
+                        <For each={EXECUTION_MODES}>
+                          {(item) => {
+                            const active = () => (grant().executionMode ?? "auto") === item.id;
+                            return (
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={active()}
+                                title={t(item.hintKey)}
+                                disabled={control.busy() || (control.permissions()?.backgroundOnly && item.id !== "background")}
+                                onClick={() => void control.setExecutionMode(item.id)}
+                                class={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  active()
+                                    ? "bg-[var(--bg-panel)] text-[var(--accent-primary)] shadow-sm"
+                                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {t(item.labelKey)}
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                      <p class="text-[10.5px] leading-snug text-[var(--text-muted)]">
+                        {t(
+                          EXECUTION_MODES.find(
+                            (item) => item.id === (grant().executionMode ?? "auto")
+                          )?.hintKey ?? "computer.modeAutoHint"
+                        )}
+                      </p>
                     </div>
-                    <div
-                      role="radiogroup"
-                      aria-label={t("computer.executionMode")}
-                      class="grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-inset)]/70 p-0.5"
-                    >
-                      <For each={EXECUTION_MODES}>
-                        {(item) => {
-                          const active = () => (grant().executionMode ?? "auto") === item.id;
-                          return (
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={active()}
-                              title={t(item.hintKey)}
-                              disabled={control.busy() || (control.permissions()?.backgroundOnly && item.id !== "background")}
-                              onClick={() => void control.setExecutionMode(item.id)}
-                              class={`rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                active()
-                                  ? "bg-[var(--bg-panel)] text-[var(--accent-primary)] shadow-sm"
-                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {t(item.labelKey)}
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                    <p class="text-[10.5px] leading-snug text-[var(--text-muted)]">
-                      {t(
-                        EXECUTION_MODES.find(
-                          (item) => item.id === (grant().executionMode ?? "auto")
-                        )?.hintKey ?? "computer.modeAutoHint"
-                      )}
-                    </p>
-                  </div>
+                  </Show>
 
                   {/* Single-Row Continuous Input Toggle */}
                   <Show when={grant().blockedAction}>

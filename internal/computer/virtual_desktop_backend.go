@@ -28,6 +28,31 @@ type virtualDesktopBackend struct {
 	networkDisabled   bool
 }
 
+const (
+	vdMaxDriverStdout = 24 << 20
+	vdMaxDriverStderr = 64 << 10
+)
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	max      int
+	overflow bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	remain := l.max - l.buf.Len()
+	if remain <= 0 {
+		l.overflow = true
+		return len(p), nil
+	}
+	if len(p) > remain {
+		l.overflow = true
+		_, _ = l.buf.Write(p[:remain])
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
 func (v *virtualDesktopBackend) callDriver(ctx context.Context, req map[string]any, out any) error {
 	payload, err := json.Marshal(req)
 	if err != nil {
@@ -35,16 +60,20 @@ func (v *virtualDesktopBackend) callDriver(ctx context.Context, req map[string]a
 	}
 	cmd := subproc.CommandContext(ctx, v.runtimePath, "exec", "-i", v.containerID, "python3", "/opt/hoxi/vdesktop_driver.py")
 	cmd.Stdin = bytes.NewReader(payload)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{max: vdMaxDriverStdout}
+	stderr := &limitedBuffer{max: vdMaxDriverStderr}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return errors.New("virtual_desktop_driver_unavailable")
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), out); err != nil {
+	if stdout.overflow {
+		return errors.New("capture_exceeds_budget")
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.buf.Bytes()), out); err != nil {
 		return errors.New("virtual_desktop_driver_invalid_response")
 	}
 	return nil
