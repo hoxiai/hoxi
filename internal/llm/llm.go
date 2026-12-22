@@ -52,9 +52,17 @@ const (
 	PurposeInteractive Purpose = iota
 )
 
+// PromptImage carries a base64-encoded image attached to a single-shot
+// multimodal completion (for example, BYOK visual GUI grounding).
+type PromptImage struct {
+	MimeType string
+	Base64   string
+}
+
 // Request is one completion prompt with its sampling budget.
 type Request struct {
 	Prompt      string
+	Images      []PromptImage
 	MaxTokens   int
 	Temperature float64
 	Timeout     time.Duration

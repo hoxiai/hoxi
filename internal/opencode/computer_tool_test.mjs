@@ -51,8 +51,10 @@ test("computer tool keeps authority in Go and sends only scoped actions", async 
   assert.equal(calls.length, 6);
   await execute({ action: "menu", menuPath: ["File", "Save"] }, context);
   assert.equal(calls.length, 7);
-  await execute({ action: "batch", windowID: "one", observationID: "fresh", steps: [{ action: "click", elementID: 2, modifiers: ["Meta"] }, { action: "type", text: "ok", key: "Enter" }], screenshot: true }, context);
+  await execute({ action: "locate", windowID: "one", target: "settings gear icon", refine: true }, context);
   assert.equal(calls.length, 8);
+  await execute({ action: "batch", windowID: "one", observationID: "fresh", steps: [{ action: "click", elementID: 2, modifiers: ["Meta"] }, { action: "click", target: "export icon" }, { action: "type", text: "ok", key: "Enter" }], screenshot: true }, context);
+  assert.equal(calls.length, 9);
   await assert.rejects(execute({ action: "wait", seconds: 0 }, context));
   await assert.rejects(execute({ action: "wait", seconds: 61 }, context));
   await assert.rejects(execute({ action: "wait", condition: { kind: "execute_script" } }, context));
@@ -62,11 +64,11 @@ test("computer tool keeps authority in Go and sends only scoped actions", async 
   for (const action of ["grant", "evaluate", "permissions", "resume"]) {
     await assert.rejects(execute({ action }, context));
   }
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
   await assert.rejects(execute({ action: "status" }, { ...context, sessionID: "" }), /scope/);
   abort.abort();
   await assert.rejects(execute({ action: "click" }, context), { name: "AbortError" });
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
 });
 
 test("computer tool propagates denied and paused control", async t => {

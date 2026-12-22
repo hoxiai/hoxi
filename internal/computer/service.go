@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hoxiai/hoxi/internal/llm"
 )
 
 const (
@@ -33,9 +35,12 @@ type Permissions struct {
 	ForegroundOnly    bool   `json:"foregroundOnly"`
 	SemanticSupported bool   `json:"semanticSupported,omitempty"`
 	BackgroundInput   bool   `json:"backgroundInput,omitempty"`
-	BackgroundOnly    bool   `json:"backgroundOnly"`
-	KillSwitchArmed   bool   `json:"killSwitchArmed,omitempty"`
-	AppName           string `json:"appName,omitempty"`
+	BackgroundOnly      bool   `json:"backgroundOnly"`
+	KillSwitchArmed     bool   `json:"killSwitchArmed,omitempty"`
+	GroundingEnabled    bool   `json:"groundingEnabled,omitempty"`
+	GroundingProviderID string `json:"groundingProviderID,omitempty"`
+	GroundingModelID    string `json:"groundingModelID,omitempty"`
+	AppName             string `json:"appName,omitempty"`
 	BundleID          string `json:"bundleID,omitempty"`
 	AppPath           string `json:"appPath,omitempty"`
 }
@@ -107,6 +112,8 @@ type Action struct {
 	Button          string   `json:"button,omitempty"`
 	ClickCount      int      `json:"clickCount,omitempty"`
 	Modifiers       []string `json:"modifiers,omitempty"`
+	Target          string   `json:"target,omitempty"`
+	Refine          *bool    `json:"refine,omitempty"`
 	Text            string   `json:"text,omitempty"`
 	Key             string   `json:"key,omitempty"`
 	Clear           bool     `json:"clear,omitempty"`
@@ -186,11 +193,14 @@ type Service struct {
 	stateObserver             func([]Grant)
 	actionFeedbackObserver    func(ActionFeedback)
 	emergencyStopObserver     func()
+	llmClient                 llm.Client
+	grounding                 GroundingConfig
 }
 
 func New() *Service {
 	s := newService(nativeBackend{})
 	s.backgroundOnly = loadBackgroundOnly()
+	s.grounding = loadGroundingConfig()
 	s.postInputDelay = 120 * time.Millisecond
 	s.stepDelay = 60 * time.Millisecond
 	return s
@@ -227,6 +237,11 @@ func (s *Service) Permissions(ctx context.Context, prompt string) (Permissions, 
 	s.mu.Lock()
 	permissions.BackgroundOnly = s.backgroundOnly
 	permissions.KillSwitchArmed = s.killSwitchArmed
+	if s.grounding.Enabled && s.grounding.ProviderID != "" && s.grounding.ModelID != "" {
+		permissions.GroundingEnabled = true
+		permissions.GroundingProviderID = s.grounding.ProviderID
+		permissions.GroundingModelID = s.grounding.ModelID
+	}
 	s.mu.Unlock()
 	return permissions, err
 }
@@ -576,7 +591,7 @@ func ValidateAction(a Action) error {
 			return errors.New("invalid_coordinates")
 		}
 	}
-	if len(a.Text) > 8192 || len(a.Key) > 128 || a.ClickCount < 0 || a.ClickCount > 3 || a.ElementID < 0 || a.ElementID > 300 {
+	if len(a.Text) > 8192 || len(a.Key) > 128 || len(a.Target) > 256 || a.ClickCount < 0 || a.ClickCount > 3 || a.ElementID < 0 || a.ElementID > 300 {
 		return errors.New("input_exceeds_budget")
 	}
 	if a.Clear && a.Action != "type" {
@@ -584,6 +599,14 @@ func ValidateAction(a Action) error {
 	}
 	if a.ElementID > 0 && a.Action != "move" && a.Action != "click" && a.Action != "scroll" && a.Action != "type" {
 		return errors.New("element_target_not_supported_for_action")
+	}
+	if strings.TrimSpace(a.Target) != "" {
+		if a.Action != "move" && a.Action != "click" && a.Action != "scroll" && a.Action != "type" {
+			return errors.New("target_not_supported_for_action")
+		}
+		if a.ElementID > 0 {
+			return errors.New("target_cannot_combine_with_element_id")
+		}
 	}
 	if _, err := NormalizeCoordinateSpace(a.CoordinateSpace); err != nil {
 		return err

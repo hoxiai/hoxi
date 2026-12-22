@@ -233,6 +233,30 @@ func (nativeBackend) RecognizeWindowText(ctx context.Context, _ App, window Wind
 	return res.Boxes, nil
 }
 
+func (nativeBackend) CaptureRegion(ctx context.Context, app App, window Window, region Rect, _ time.Time) (string, int, int, error) {
+	var res struct {
+		Image  string `json:"image"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+		Error  string `json:"error"`
+	}
+	if err := windowsAXPayload(ctx, map[string]any{
+		"window":    window.ID,
+		"process":   app.PID,
+		"operation": "capture_region",
+		"region":    region,
+	}, &res); err != nil {
+		return "", 0, 0, err
+	}
+	if res.Error != "" {
+		return "", 0, 0, errors.New(res.Error)
+	}
+	if res.Width < 1 || res.Height < 1 || res.Width > 1600 || res.Height > 1600 || len(res.Image) > 20<<20 {
+		return "", 0, 0, errors.New("capture_exceeds_budget")
+	}
+	return res.Image, res.Width, res.Height, nil
+}
+
 func (nativeBackend) SemanticInput(ctx context.Context, app App, window Window, element Element, action Action) error {
 	done := desktopDPI()
 	defer done()

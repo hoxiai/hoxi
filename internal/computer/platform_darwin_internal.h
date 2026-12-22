@@ -34,6 +34,10 @@ NSDictionary *hoxiCaptureWindowRegion(NSDictionary *payload);
 NSDictionary *hoxiOCRRecognize(NSDictionary *payload);
 NSDictionary *hoxiListMenus(NSDictionary *payload);
 NSDictionary *hoxiTriggerMenu(NSDictionary *payload);
+BOOL hoxiIsAllowedPanelBundleID(NSString *bundleID);
+BOOL hoxiIsAllowedPanelPID(pid_t candidatePID, pid_t ownerPID);
+NSArray *hoxiAttachedSheetsForWindow(AXUIElementRef axWindow, pid_t ownerPID);
+BOOL hoxiPointInAttachedPanel(CGPoint point, pid_t candidatePID, pid_t ownerPID, NSString *windowID);
 void hoxiReleaseCaptureCache(CGWindowID windowID);
 
 #endif

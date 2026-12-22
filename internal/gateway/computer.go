@@ -232,6 +232,10 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, permission)
 		return
 	}
+	if operation == "grounding" {
+		g.handleComputerGrounding(w, r)
+		return
+	}
 	if operation == "background-only" {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, 405, "POST_required")
@@ -398,6 +402,8 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			Button          string   `json:"button,omitempty"`
 			ClickCount      int      `json:"clickCount,omitempty"`
 			Modifiers       []string `json:"modifiers,omitempty"`
+			Target          string   `json:"target,omitempty"`
+			Refine          *bool    `json:"refine,omitempty"`
 			Text            string   `json:"text,omitempty"`
 			Key             string   `json:"key,omitempty"`
 			Clear           bool     `json:"clear,omitempty"`
@@ -418,6 +424,8 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			Button          string                  `json:"button,omitempty"`
 			ClickCount      int                     `json:"clickCount,omitempty"`
 			Modifiers       []string                `json:"modifiers,omitempty"`
+			Target          string                  `json:"target,omitempty"`
+			Refine          *bool                   `json:"refine,omitempty"`
 			Text            string                  `json:"text,omitempty"`
 			Key             string                  `json:"key,omitempty"`
 			Clear           bool                    `json:"clear,omitempty"`
@@ -466,6 +474,14 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(req.Modifiers) > 0 && req.Action != "click" {
 			writeJSONError(w, 400, "modifiers_only_supported_on_click")
+			return
+		}
+		if strings.TrimSpace(req.Target) != "" && req.Action != "locate" && req.Action != "click" && req.Action != "move" && req.Action != "scroll" && req.Action != "type" {
+			writeJSONError(w, 400, "target_not_supported_for_action")
+			return
+		}
+		if req.Refine != nil && req.Action != "locate" && req.Action != "click" && req.Action != "move" && req.Action != "scroll" && req.Action != "type" && req.Action != "batch" {
+			writeJSONError(w, 400, "refine_not_supported_for_action")
 			return
 		}
 		if _, err := computer.NormalizeCoordinateSpace(req.CoordinateSpace); err != nil {
@@ -534,6 +550,19 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeJSON(w, 200, map[string]any{"items": items})
+			return
+		}
+		if req.Action == "locate" {
+			res, err := g.computer.Locate(ctx, scope, req.WindowID, req.Target, req.Refine)
+			if err != nil {
+				status := 409
+				if err.Error() == "invalid_grounding_target" {
+					status = 400
+				}
+				writeJSONError(w, status, err.Error())
+				return
+			}
+			writeJSON(w, 200, res)
 			return
 		}
 		if req.Action == "wait" {
@@ -626,6 +655,8 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 					Button:          st.Button,
 					ClickCount:      st.ClickCount,
 					Modifiers:       st.Modifiers,
+					Target:          st.Target,
+					Refine:          st.Refine,
 					Text:            st.Text,
 					Key:             st.Key,
 					Clear:           st.Clear,
@@ -675,6 +706,8 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			Button:          req.Button,
 			ClickCount:      req.ClickCount,
 			Modifiers:       req.Modifiers,
+			Target:          req.Target,
+			Refine:          req.Refine,
 			Text:            req.Text,
 			Key:             req.Key,
 			Clear:           req.Clear,

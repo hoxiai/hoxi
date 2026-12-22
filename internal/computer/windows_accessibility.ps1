@@ -62,6 +62,10 @@ public static class HoxiDesktopWorker {
   }
 
   public static Dictionary<string, object> CaptureWindow(long hwndVal) {
+    return CaptureWindowRegion(hwndVal, false, 0, 0, 0, 0);
+  }
+
+  public static Dictionary<string, object> CaptureWindowRegion(long hwndVal, bool hasRegion, double rx, double ry, double rw, double rh) {
     IntPtr prevDpi = SetThreadDpiAwarenessContext((IntPtr)(-4));
     try {
       IntPtr hwnd = (IntPtr)hwndVal;
@@ -85,24 +89,38 @@ public static class HoxiDesktopWorker {
           }
         }
         if (!ok) throw new Exception("window_capture_unavailable");
-        double scale = Math.Min(1.0, 1600.0 / Math.Max(width, height));
-        int outW = Math.Max(1, (int)(width * scale));
-        int outH = Math.Max(1, (int)(height * scale));
-        using (var small = (outW == width && outH == height) ? (Bitmap)bitmap.Clone() : new Bitmap(bitmap, outW, outH))
-        using (var stream = new MemoryStream()) {
-          var codec = GetJpegEncoder();
-          if (codec != null) {
-            var ep = new EncoderParameters(1);
-            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 86L);
-            small.Save(stream, codec, ep);
-          } else {
-            small.Save(stream, ImageFormat.Jpeg);
+        Bitmap src = bitmap;
+        Bitmap cropped = null;
+        try {
+          if (hasRegion && rw >= 4 && rh >= 4) {
+            int cx0 = Math.Max(0, Math.Min(width - 1, (int)Math.Floor(rx)));
+            int cy0 = Math.Max(0, Math.Min(height - 1, (int)Math.Floor(ry)));
+            int cx1 = Math.Max(cx0 + 1, Math.Min(width, (int)Math.Ceil(rx + rw)));
+            int cy1 = Math.Max(cy0 + 1, Math.Min(height, (int)Math.Ceil(ry + rh)));
+            cropped = bitmap.Clone(new Rectangle(cx0, cy0, cx1 - cx0, cy1 - cy0), bitmap.PixelFormat);
+            src = cropped;
           }
-          return new Dictionary<string, object> {
-            { "image", Convert.ToBase64String(stream.ToArray()) },
-            { "width", small.Width },
-            { "height", small.Height }
-          };
+          double scale = Math.Min(1.0, 1600.0 / Math.Max(src.Width, src.Height));
+          int outW = Math.Max(1, (int)(src.Width * scale));
+          int outH = Math.Max(1, (int)(src.Height * scale));
+          using (var small = (outW == src.Width && outH == src.Height) ? (Bitmap)src.Clone() : new Bitmap(src, outW, outH))
+          using (var stream = new MemoryStream()) {
+            var codec = GetJpegEncoder();
+            if (codec != null) {
+              var ep = new EncoderParameters(1);
+              ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 86L);
+              small.Save(stream, codec, ep);
+            } else {
+              small.Save(stream, ImageFormat.Jpeg);
+            }
+            return new Dictionary<string, object> {
+              { "image", Convert.ToBase64String(stream.ToArray()) },
+              { "width", small.Width },
+              { "height", small.Height }
+            };
+          }
+        } finally {
+          if (cropped != null) cropped.Dispose();
         }
       }
     } finally {
@@ -488,6 +506,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $resp = [HoxiDesktopWorker]::InspectWindow([long]$req.window, [int]$req.process, [bool]$req.capture)
     } elseif ($op -eq 'capture') {
       $resp = [HoxiDesktopWorker]::CaptureWindow([long]$req.window)
+    } elseif ($op -eq 'capture_region') {
+      $r = $req.region
+      $resp = [HoxiDesktopWorker]::CaptureWindowRegion([long]$req.window, $true, [double]$r.x, [double]$r.y, [double]$r.width, [double]$r.height)
     } elseif ($op -eq 'focused') {
       $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
       if ($null -eq $focused -or $focused.Current.ProcessId -ne [int]$req.process) {

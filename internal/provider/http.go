@@ -15,6 +15,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
 	"github.com/hoxiai/hoxi/internal/diagnostics"
+	"github.com/hoxiai/hoxi/internal/llm"
 )
 
 var (
@@ -117,6 +118,7 @@ type llmCompletionRequest struct {
 	NPM                   string
 	Headers               map[string]string
 	Prompt                string
+	Images                []llm.PromptImage
 	MaxTokens             int
 	Temperature           float64
 	ReasoningEffort       string
@@ -394,10 +396,8 @@ func buildOpenAIChatCompletionBody(req llmCompletionRequest, maxTokens int) map[
 		tokLimit = 64
 	}
 	bodyMap := map[string]any{
-		"model": req.ModelID,
-		"messages": []map[string]string{
-			{"role": "user", "content": req.Prompt},
-		},
+		"model":    req.ModelID,
+		"messages": buildOpenAIChatMessages(req.Prompt, req.Images),
 	}
 	if modernReasoning {
 		bodyMap["max_completion_tokens"] = tokLimit
@@ -457,7 +457,7 @@ func buildOpenAIResponsesBody(req llmCompletionRequest, maxTokens int) map[strin
 	}
 	bodyMap := map[string]any{
 		"model":             req.ModelID,
-		"input":             req.Prompt,
+		"input":             buildOpenAIResponsesInput(req.Prompt, req.Images),
 		"max_output_tokens": respMax,
 		"store":             false,
 	}
@@ -497,9 +497,7 @@ func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, windo
 		bodyMap = map[string]any{
 			"model":      req.ModelID,
 			"max_tokens": maxTokens,
-			"messages": []map[string]string{
-				{"role": "user", "content": req.Prompt},
-			},
+			"messages":   buildAnthropicMessages(req.Prompt, req.Images),
 		}
 		if strings.EqualFold(strings.TrimSpace(req.ReasoningEffort), "none") {
 			bodyMap["thinking"] = map[string]any{"type": "disabled"}
@@ -523,10 +521,8 @@ func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, windo
 		bodyMap = map[string]any{
 			"contents": []map[string]any{
 				{
-					"role": "user",
-					"parts": []map[string]string{
-						{"text": req.Prompt},
-					},
+					"role":  "user",
+					"parts": buildGoogleParts(req.Prompt, req.Images),
 				},
 			},
 			"generationConfig": genCfg,

@@ -47,6 +47,7 @@ func (s *Service) Complete(ctx context.Context, target llm.Target, req llm.Reque
 		NPM:         npm,
 		Headers:     headers,
 		Prompt:      req.Prompt,
+		Images:      req.Images,
 		MaxTokens:   req.MaxTokens,
 		Temperature: req.Temperature,
 		Timeout:     req.Timeout,

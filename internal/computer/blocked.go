@@ -42,10 +42,18 @@ var blockedExecutables = map[string]bool{
 	"wsl.exe": true, "wslhost.exe": true, "bash.exe": true, "mintty.exe": true,
 	"alacritty.exe": true, "wezterm-gui.exe": true, "tabby.exe": true, "hyper.exe": true, "warp.exe": true,
 	"regedit.exe": true, "taskmgr.exe": true, "mmc.exe": true,
+	// Linux terminals, shells, privilege agents, and password managers.
+	"gnome-terminal": true, "gnome-terminal-server": true, "konsole": true, "xfce4-terminal": true,
+	"lxterminal": true, "mate-terminal": true, "foot": true, "tilix": true, "terminator": true,
+	"xterm": true, "urxvt": true, "rxvt": true, "kitty": true, "alacritty": true, "ghostty": true,
+	"wezterm": true, "wezterm-gui": true, "warp-terminal": true, "tabby": true, "hyper": true,
+	"bash": true, "zsh": true, "fish": true, "sh": true, "dash": true,
+	"polkit-gnome-authentication-agent-1": true, "polkit-kde-authentication-agent-1": true,
+	"gnome-control-center": true, "systemsettings": true, "keepassxc": true,
 }
 
 // blockedNameParts match password managers whatever their bundle ID.
-var blockedNameParts = []string{"1password", "bitwarden"}
+var blockedNameParts = []string{"1password", "bitwarden", "keepass"}
 
 func BlockedApp(app App) bool {
 	if app.PID == os.Getpid() {

@@ -1,6 +1,6 @@
 # 原生电脑控制
 
-Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单窗口读取与**三档分层执行引擎（后台无障碍语义优先 → 进程定向后台事件 → 礼让式前台兜底）**。**默认原生 Go Agent 会话与 OpenCode 会话均内置 `hoxi_computer` 工具**，右侧检视器的「电脑控制」面板与全局悬浮状态条负责授权、模式切换与一键急停。
+Hoxi 的电脑控制在 macOS、Windows 和 Linux 上提供同一套会话授权、单窗口读取与**三档分层执行引擎（后台无障碍语义优先 → 进程定向后台事件 → 礼让式前台兜底）**。**默认原生 Go Agent 会话与 OpenCode 会话均内置 `hoxi_computer` 工具**，右侧检视器的「电脑控制」面板与全局悬浮状态条负责授权、模式切换、可选 BYOK 视觉定位副模型配置与一键急停。
 
 ## 使用
 
@@ -31,9 +31,10 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 | `status`、`apps` | 当前会话授权状态、运行中应用的名称与可执行文件身份 |
 | `state`、`screenshot` | 授权应用的窗口列表及**选定窗口**的界面元素（优先保留可见交互控件，含 `windowBounds`、`depth` 及可选 `focused`/`disabled`/`checked`/`selected`/`expanded`/`source` 标记）；`screenshot` 附带单窗口 JPEG，Agent 调用默认叠加 Set-of-Mark `elementID` 编号徽章（`annotate: false` 关闭）、AX 稀疏时自动融合系统本地 OCR 文本框（`role: "OCRText"`，`ocr: true/false` 可显式开关），并支持 `region` 局部高清裁切放大 |
 | `wait` | 固定等待或按条件等待（`seconds: 1..60`，默认 5 秒），支持 `element_present`/`element_absent`（`match: "exact"\|"contains"`）、`text_present`/`text_absent`、`window_changed` 与 `ui_stable`，不发送输入、不需要输入审批；可用 `screenshot: true` 获取最终截图 |
+| `locate` | 只读 BYOK 视觉定位：使用用户在「电脑控制」面板显式配置的视觉定位副模型（如 `UI-TARS`/`Qwen-VL`/`Gemini`/`Claude`/`GPT`，支持两阶段 2x 高清裁切精定位），根据自然语言 `target` 描述定位无 AX/OCR 的图标或画布目标并返回窗口坐标与 `observationID`；发送前自动涂黑密码区，绝不静默回退其他提供商 |
 | `menu` | 不传 `menuPath` 时只读枚举应用顶栏菜单树（macOS `AXMenuBar`）；传 `menuPath`（如 `["File", "Save"]`）时走语义后台触发菜单项（受常规输入审批约束） |
 | `batch` | 推测式多步动作批执行（`steps`: 1..8 步共享同一 `observationID`/`windowID` 与单次审批），每步前实时重验控件并支持 UI 偏移即时熔断，结束后统一返回现场观测与增量 Diff |
-| `focus`、`move`、`click`、`drag` | 聚焦窗口、移动光标、单/双/三击（`click` 支持 `modifiers`: `Control`/`Alt`/`Shift`/`Meta`）、拖动；`move`/`click` 支持 `elementID`（含 OCR 文本目标）；手动坐标支持 `coordinateSpace`: `"window"`（默认）/ `"image"`（含裁切图坐标自动映射）/ `"normalized"`（0..1000） |
+| `focus`、`move`、`click`、`drag` | 聚焦窗口、移动光标、单/双/三击（`click` 支持 `modifiers`: `Control`/`Alt`/`Shift`/`Meta`）、拖动；`move`/`click`/`scroll`/`type` 支持 `elementID`（含 OCR 文本目标）或直接传 `target` 触发 BYOK 视觉定位；手动坐标支持 `coordinateSpace`: `"window"`（默认）/ `"image"`（含裁切图坐标自动映射）/ `"normalized"`（0..1000） |
 | `scroll`、`type`、`key` | 横纵滚动、Unicode 文本和组合键。`scroll`/`type` 支持 `elementID`；`type` 可先点击聚焦、用 `clear: true` 清空，再输入并按可选的 `key`（例如 `"Enter"`）；多行文本在 `AXTextArea`/`ControlType.Document` 上优先走语义写入，前台换行以 `Shift+Enter` 发送 |
 
 `observationID` 只绑定该次读取所选的 `windowID`。同一应用的其他窗口（含浮层/弹窗）虽出现在 `windows` 列表里，也须单独读取后才能输入。用 `elementID` 操作时，输入前会重新核对该窗口里的控件，包括可取得的原生标识、角色、文本和相对位置（允许 3px 级微抖动，超过则拒绝）；OCR 文本目标点击前同样校验不与任何密码框重叠。按 `elementID` 输入文字时，还会在清空、输入和随后的按键前核对该控件仍获得焦点；无法确认就中止剩余动作。手动坐标支持显式指定 `coordinateSpace: "image"`（按回传截图含局部裁切图的像素自动换算）或 `"normalized"`（0..1000 归一化空间），默认 `"window"`（原始窗口逻辑尺寸）。读取结果最多保留 5 分钟；一次输入会清除该授权下的旧观测。历史截图只保留最近几帧供模型参考，且传给模型的元素视图会自动省略冗余每项 `windowID` 与屏幕绝对坐标。
@@ -52,11 +53,11 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 - 截图只截授权应用选定的窗口，不回落到整个桌面。可读元素最多 300 个，系统标记的密码字段不返回名称/值，也拒绝文本与键盘输入。自绘应用可能没有可读元素，截图中的可见内容仍会发送给模型。
 - 授权应用的可读界面、窗口标题及截图会进入当前会话选择的模型上下文。它们可能含私人内容或恶意指令，工具系统提示将其视为不可信数据。该操作发生在工作树沙箱之外，不能把应用授权当作文件隔离。
 - Hoxi 自身、系统授权界面、已识别的密码管理器，以及终端与脚本工具（Terminal、iTerm2、Warp、Ghostty、kitty、Alacritty、WezTerm、脚本编辑器、自动操作、快捷指令；Windows Terminal、PowerShell、cmd、WSL、注册表编辑器、任务管理器等）不允许授权：在终端里打字等于绕过 Shell 审批与命令沙箱。规则见 `internal/computer/blocked.go`。输入前检查前台应用与目标坐标是否被其他应用遮挡；目标关闭、变化或拒绝系统输入时返回失败，不扩大控制范围。
-- `/api/hoxi/computer/*` 不经 GoPanel 隧道、局域网配对或公开代理开放。模型调用使用每次启动的本机工具令牌，浏览器 UI 不持有该令牌。全局限制由桌面 UI 通过 `POST /api/hoxi/computer/background-only` 设置，`GET /api/hoxi/computer/permissions` 返回 `backgroundOnly`。本机仅以 `~/.hoxi/computer-background-only` 标记文件记住限制。
+- `/api/hoxi/computer/*`（含 `background-only` 与 `grounding` 配置端点）不经 GoPanel 隧道、局域网配对或公开代理开放。模型调用使用每次启动的本机工具令牌，浏览器 UI 不持有该令牌。全局限制由桌面 UI 通过 `POST /api/hoxi/computer/background-only` 设置，`GET /api/hoxi/computer/permissions` 返回 `backgroundOnly` 与 `groundingEnabled`/`groundingProviderID`/`groundingModelID`。本机仅以 `~/.hoxi/computer-background-only` 与 `~/.hoxi/computer-grounding.json` 记住限制与视觉定位配置，不持久化应用授权。
 
 ## 平台实现与验证
 
-macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm`/`AXPick` 语义动作、`AXMenuBar` 菜单栏枚举与触发、以及含 `AXPress` 自定义可点击容器探测）/ Vision.framework（本地 `VNRecognizeTextRequest` 文本识别融合）/ ScreenCaptureKit（单窗口按需热缓存流 `stream_cache_darwin.m`：4 FPS 脏区驱动、12 秒空闲自动释放、暂停/撤销/停止即时释放、输入后等待新帧避免返回旧图，以及 `SCScreenshotManager` 高清区域裁切）/ CGEvent（含 `CGEventPostToPid` 进程定向后台事件、修饰键点击、`CGEventSourceSecondsSinceLastEventType` 空闲检测、光标接管检测与仅监听物理双击 `Esc` 的按需急停）; Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、`GetCursorPos` 光标接管检测、轻量 `GetAsyncKeyState(VK_ESCAPE)` 按需双击急停、常驻热编译 UIA/截图/OCR 隔离工作进程（`platform_windows_worker.go`，基于 `CacheRequest` 批量遍历，支持 `Invoke`/`Toggle`/`SelectionItem`/`ExpandCollapse`/`ScrollItem`/`ValuePattern`、`PrintWindow` 黑帧自动回落、内置 `Windows.Media.Ocr` 融合，单次超时即强杀重建、空闲 60 秒或暂停/撤销自动释放）和 SendInput（含前台锁回落与修饰键点击）。
+macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm`/`AXPick` 语义动作、`AXMenuBar` 菜单栏枚举与触发、挂载于授权窗口的 `AXSheet` / `openAndSavePanelService` / 打印面板白名单支持、以及含 `AXPress` 自定义可点击容器探测）/ Vision.framework（本地 `VNRecognizeTextRequest` 文本识别融合）/ ScreenCaptureKit（单窗口无阴影按需热缓存流 `stream_cache_darwin.m`：4 FPS 脏区驱动、12 秒空闲自动释放、暂停/撤销/停止即时释放、输入后等待新帧避免返回旧图，以及 `SCScreenshotManager` 原生 2x Retina 区域裁切）/ CGEvent（含 `CGEventPostToPid` 进程定向后台事件、修饰键点击、`CGEventSourceSecondsSinceLastEventType` 空闲检测、光标接管检测与仅监听物理双击 `Esc` 的按需急停）; Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、`GetCursorPos` 光标接管检测、轻量 `GetAsyncKeyState(VK_ESCAPE)` 按需双击急停、常驻热编译 UIA/截图/OCR 隔离工作进程（`platform_windows_worker.go`，基于 `CacheRequest` 批量遍历，支持 `Invoke`/`Toggle`/`SelectionItem`/`ExpandCollapse`/`ScrollItem`/`ValuePattern`、`PrintWindow` 黑帧自动回落、原生高 DPI 区域直采、内置 `Windows.Media.Ocr` 融合，单次超时即强杀重建、空闲 60 秒或暂停/撤销自动释放）和 SendInput（含前台锁回落与修饰键点击）; Linux 使用纯 Go D-Bus AT-SPI2（`platform_linux_atspi.go`，支持跨 X11/Wayland 后台语义 `Action.DoAction` 与 `EditableText.SetTextContents`、`/proc/<pid>` 进程复用防护与 `password text` 隔离）、单窗口截图（X11 `import` / Wayland `grim` 窗口裁切）、X11 `xdotool` 前台兜底与可选 `tesseract` 本地 OCR 融合。
 
 Windows 11 ARM64 虚拟机已运行 x64 兼容层下的窗口枚举、辅助功能树读取和单窗口截图测试，以及 ARM64 的授权/审批回归测试。该验证使用临时测试窗口；Windows 的不同 DPI、多显示器、更多应用与管理员窗口输入仍需进一步验收。Mac 上真实截图与输入也取决于用户在系统设置中授予当前 Hoxi 构建权限。
 

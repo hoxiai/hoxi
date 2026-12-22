@@ -19,11 +19,13 @@ export function createComputerTool() {
     button: tool.schema.enum(["left", "right", "middle"]).optional(),
     clickCount: tool.schema.number().int().min(1).max(3).optional(),
     modifiers: modifiersSchema,
+    target: tool.schema.string().min(1).max(256).optional(),
+    refine: tool.schema.boolean().optional(),
     text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
     clear: tool.schema.boolean().optional(),
   }).strict();
   const args = {
-    action: tool.schema.enum(["status", "apps", "state", "screenshot", "wait", "menu", "batch", "focus", "move", "click", "drag", "scroll", "type", "key"]),
+    action: tool.schema.enum(["status", "apps", "state", "screenshot", "wait", "locate", "menu", "batch", "focus", "move", "click", "drag", "scroll", "type", "key"]),
     app: tool.schema.string().max(256).optional(),
     windowID: tool.schema.string().max(64).optional(),
     observationID: tool.schema.string().max(64).optional(),
@@ -35,6 +37,8 @@ export function createComputerTool() {
     button: tool.schema.enum(["left", "right", "middle"]).optional(),
     clickCount: tool.schema.number().int().min(1).max(3).optional(),
     modifiers: modifiersSchema,
+    target: tool.schema.string().min(1).max(256).optional(),
+    refine: tool.schema.boolean().optional(),
     text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
     clear: tool.schema.boolean().optional(),
     seconds: tool.schema.number().finite().min(1).max(60).optional(),
@@ -55,7 +59,7 @@ export function createComputerTool() {
   return tool({
     description: "Inspect and control an authorized macOS or Windows desktop app. Pass 'app' only on state/screenshot to request a native confirmation for another running app. " +
       "Read the specific window first. Screenshots overlay numbered Set-of-Mark elementID badges by default (pass annotate=false for raw pixels) and automatically fuse local OS OCR text boxes (role='OCRText') when accessibility controls are sparse (pass ocr=true to force). Pass region={x,y,width,height} on screenshot to zoom into a high-resolution crop. " +
-      "Prefer targeting visible controls via elementID on click, move, scroll, or type — elementID enables non-intrusive background semantic execution and revalidates changed controls. When using manual coordinates on a screenshot, pass coordinateSpace='image' (pixel coords on the returned screenshot, including zoomed crops) or coordinateSpace='normalized' (0..1000) so Hoxi scales accurately; default is 'window' (original window bounds). " +
+      "Prefer targeting visible controls via elementID on click, move, scroll, or type — elementID enables non-intrusive background semantic execution and revalidates changed controls. For unlabeled icons or canvas targets without AX/OCR nodes when a BYOK grounding model is configured, use action='locate' with target='<visual description>' (or pass target directly on click/move/scroll/type; optional refine=true for 2x zoom refinement). When using manual coordinates on a screenshot, pass coordinateSpace='image' (pixel coords on the returned screenshot, including zoomed crops) or coordinateSpace='normalized' (0..1000) so Hoxi scales accurately; default is 'window' (original window bounds). " +
       "Use action='menu' (macOS native AXMenuBar; Windows menus appear directly in window elements) without menuPath to list native app menu bar items, or with menuPath=['File','Save'] to trigger a menu item semantically in the background. Use action='batch' with steps (up to 8 sequential actions sharing one observationID/windowID) for deterministic multi-step forms/workflows; batch stops immediately on UI divergence and returns a fresh observation. Use modifiers=['Meta'|'Control'|'Alt'|'Shift'] on click for modified clicks. " +
       "Input requires desktop approval unless continuous input is enabled. Receipts include dispatchTier, changed, and structured diff (added/removed/valueChanged/focusChanged). Use wait (1..60s, default 5) with condition kinds element_present/element_absent (match='exact'|'contains'), text_present/text_absent, window_changed, or ui_stable. " +
       "For type, clear=true replaces existing text; key (e.g. Enter or Tab) follows the text as part of the same action. Protected apps and password fields are blocked.",

@@ -14,9 +14,20 @@ export interface ComputerPermissions {
   backgroundInput?: boolean;
   backgroundOnly?: boolean;
   killSwitchArmed?: boolean;
+  groundingEnabled?: boolean;
+  groundingProviderID?: string;
+  groundingModelID?: string;
   appName?: string;
   bundleID?: string;
   appPath?: string;
+}
+export interface ComputerGroundingConfig {
+  enabled: boolean;
+  providerID?: string;
+  modelID?: string;
+  baseURL?: string;
+  npm?: string;
+  refine: boolean;
 }
 export interface ComputerApp { id: string; pid: number; name: string; bundleID: string; path: string; started: string; blocked: boolean }
 export interface ComputerGrant {
@@ -45,13 +56,26 @@ export function computerURL(endpoint: string, scope?: ComputerScope): string {
   const query = scope ? `?${new URLSearchParams({ sessionID: scope.sessionID, directory: scope.directory })}` : "";
   return `/api/hoxi/computer/${endpoint}${query}`;
 }
-async function request<T>(endpoint: string, signal: AbortSignal, scope?: ComputerScope, body?: object): Promise<T> {
-  return requestJSON<T>(computerURL(endpoint, scope), { method: body ? "POST" : "GET", cache: "no-store", signal,
-    headers: { "X-Hoxi-Computer": "true" }, body: body ? JSON.stringify(body) : undefined });
+async function request<T>(
+  endpoint: string,
+  signal: AbortSignal,
+  scope?: ComputerScope,
+  body?: object,
+  methodOverride?: "GET" | "POST" | "PUT"
+): Promise<T> {
+  return requestJSON<T>(computerURL(endpoint, scope), {
+    method: methodOverride ?? (body ? "POST" : "GET"),
+    cache: "no-store",
+    signal,
+    headers: { "X-Hoxi-Computer": "true" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
 }
 export const computerAPI = {
   permissions: (signal: AbortSignal) => request<ComputerPermissions>("permissions", signal),
   requestPermission: (permission: ComputerPermissionAction, signal: AbortSignal) => request<ComputerPermissions>("permissions", signal, undefined, { permission }),
+  grounding: (signal: AbortSignal) => request<{ grounding: ComputerGroundingConfig }>("grounding", signal),
+  setGrounding: (config: ComputerGroundingConfig, signal: AbortSignal) => request<{ grounding: ComputerGroundingConfig }>("grounding", signal, undefined, config, "PUT"),
   apps: (signal: AbortSignal) => request<{ apps: ComputerApp[] }>("apps", signal),
   active: (signal: AbortSignal) => request<{ grants: ComputerGrant[] }>("active", signal),
   state: (scope: ComputerScope, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("state", signal, scope),

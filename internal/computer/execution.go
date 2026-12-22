@@ -252,6 +252,17 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		if err != nil {
 			return err
 		}
+	} else if !a.PointProvided && strings.TrimSpace(a.Target) != "" {
+		loc, gErr := s.groundTargetLive(op, target, actual, latest.Elements, a.Target, a.Refine)
+		if gErr != nil {
+			return gErr
+		}
+		if !loc.Found {
+			return errors.New("grounding_target_not_found")
+		}
+		a.X = loc.X
+		a.Y = loc.Y
+		a.PointProvided = true
 	}
 	window = actual
 	if !pointIn(a.X, a.Y, window.Bounds) || (a.Action == "drag" && !pointIn(a.EndX, a.EndY, window.Bounds)) {

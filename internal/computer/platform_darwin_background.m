@@ -236,6 +236,12 @@ NSDictionary *hoxiSemanticInput(NSDictionary *payload) {
   .sawDisabled = NO,
  };
  hoxiFindAXElement((__bridge AXUIElementRef)axWindow, &finder, 0);
+ if (!finder.sawSecure && finder.matches == 0) {
+  for (id sheet in hoxiAttachedSheetsForWindow((__bridge AXUIElementRef)axWindow, pid)) {
+   if (finder.sawSecure || finder.matches > 1 || finder.visited >= finder.maxVisited || CFAbsoluteTimeGetCurrent() >= finder.deadline) break;
+   hoxiFindAXElement((__bridge AXUIElementRef)sheet, &finder, 1);
+  }
+ }
  CFRelease(root);
 
  if (finder.sawSecure) {
@@ -485,6 +491,12 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
     .sawDisabled = NO,
    };
    hoxiFindAXElement((__bridge AXUIElementRef)axWindow, &finder, 0);
+   if (!finder.sawSecure && finder.matches == 0) {
+    for (id sheet in hoxiAttachedSheetsForWindow((__bridge AXUIElementRef)axWindow, pid)) {
+     if (finder.sawSecure || finder.matches > 1 || finder.visited >= finder.maxVisited || CFAbsoluteTimeGetCurrent() >= finder.deadline) break;
+     hoxiFindAXElement((__bridge AXUIElementRef)sheet, &finder, 1);
+    }
+   }
    if (finder.sawSecure) {
     if (finder.matched) CFRelease(finder.matched);
     CFRelease(root);

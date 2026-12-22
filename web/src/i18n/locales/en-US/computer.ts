@@ -93,4 +93,13 @@ export const computer = {
   errorBackgroundUnsupported: "This action cannot run in Background-only mode; switch to Smart background to allow fallback",
   errorWindowOccluded: "Target window is covered by another window; uncover it or use Smart background mode",
   errorSecureField: "Password fields are protected from automated input; please type manually",
+  groundingTitle: "Visual grounding model",
+  groundingHint: "Optional BYOK vision model (e.g. UI-TARS, Qwen-VL, Gemini, Claude, GPT) used only when locate/target runs for unlabeled icons or canvas targets. Password fields are masked before sending, and Hoxi never falls back to another provider",
+  groundingDestination: "Sends window crops to {target}",
+  groundingModelLabel: "Visual grounding model",
+  groundingSelectPlaceholder: "Choose an HTTP vision model",
+  groundingNoModels: "Configure an HTTP model provider first to enable visual grounding",
+  groundingRefine: "2-stage zoomed Retina/DPI refinement",
+  errorGroundingNotConfigured: "Enable and choose a visual grounding model in the Computer panel first",
+  errorGroundingUnavailable: "The selected visual grounding model is unavailable; check provider settings",
 };

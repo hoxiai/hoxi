@@ -464,8 +464,11 @@ static BOOL pointOwned(CGPoint point, pid_t pid, NSString *windowID) {
   if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &bounds)) continue;
   if (!CGRectContainsPoint(bounds, point)) continue;
   if (isClickThroughDockCanvas(row, point)) continue;
-  return [row[(id)kCGWindowOwnerPID] intValue] == pid &&
-         [[row[(id)kCGWindowNumber] stringValue] isEqualToString:windowID];
+  pid_t rowPID = [row[(id)kCGWindowOwnerPID] intValue];
+  if (rowPID == pid && [[row[(id)kCGWindowNumber] stringValue] isEqualToString:windowID]) {
+   return YES;
+  }
+  return hoxiPointInAttachedPanel(point, rowPID, pid, windowID);
  }
  return NO;
 }
@@ -691,8 +694,13 @@ static NSDictionary *inspect(NSDictionary *request) {
  };
  id axWindow = selectedAXWindow(root, windows, selected);
  if (axWindow) {
-  collector.windowRect = axRect((__bridge AXUIElementRef)axWindow);
-  collectAX((__bridge AXUIElementRef)axWindow, &collector, 0);
+  AXUIElementRef winRef = (__bridge AXUIElementRef)axWindow;
+  collector.windowRect = axRect(winRef);
+  collectAX(winRef, &collector, 0);
+  for (id sheet in hoxiAttachedSheetsForWindow(winRef, pid)) {
+   if (collector.visited >= collector.maxVisited || CFAbsoluteTimeGetCurrent() >= collector.deadline) break;
+   collectAX((__bridge AXUIElementRef)sheet, &collector, 1);
+  }
  }
  CFRelease(root);
  NSMutableArray *elements = mergeAXBuckets(visibleInteractive, visibleContent);

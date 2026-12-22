@@ -641,6 +641,8 @@ export function createComputerController() {
       computer_settings_unavailable: "computer.settingsUnavailable",
       target_window_occluded: "computer.errorWindowOccluded",
       secure_field_requires_manual_input: "computer.errorSecureField",
+      grounding_model_not_configured: "computer.errorGroundingNotConfigured",
+      grounding_model_unavailable: "computer.errorGroundingUnavailable",
     } as const;
     const code = (Object.keys(known) as Array<keyof typeof known>).find((value) => raw.includes(value));
     return code ? t(known[code]) : raw;

@@ -194,6 +194,9 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	}
 	g.browser.SetSessionResolver(runnerSvc.ResolveBrowserSession)
 	g.browser.SetSessionBusyChecker(runnerSvc.IsSessionBusy)
+	if g.computer != nil && g.providers != nil {
+		g.computer.SetLLMClient(g.providers)
+	}
 	g.initComputerHUD()
 	// A deleted conversation's own Chrome profile (often 100-200 MB), computer grant, and sandbox state go too.
 	runnerSvc.SetSessionDeletedHook(func(sessionID string) {
@@ -689,7 +692,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	g.cloudflared.RegisterRoutes(g.mux)
 	g.workspaces.RegisterRoutes(g.mux)
 	g.browser.RegisterRoutes(g.mux)
-	for _, route := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action"} {
+	for _, route := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only", "grounding"} {
 		g.mux.HandleFunc("/api/hoxi/computer/"+route, g.handleComputer)
 	}
 	if g.runner != nil {

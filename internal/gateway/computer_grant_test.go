@@ -535,12 +535,36 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 		{"menuPath on click", `{"action":"click","menuPath":["File","Save"]}`, http.StatusBadRequest},
 		{"steps on click", `{"action":"click","steps":[{"action":"key","key":"Tab"}]}`, http.StatusBadRequest},
 		{"modifiers on type", `{"action":"type","text":"hi","modifiers":["Meta"]}`, http.StatusBadRequest},
+		{"target on wait", `{"action":"wait","target":"gear icon"}`, http.StatusBadRequest},
+		{"refine on status", `{"action":"status","refine":true}`, http.StatusBadRequest},
 		{"invalid coordinateSpace", `{"action":"click","coordinateSpace":"screen"}`, http.StatusBadRequest},
 		{"empty batch steps", `{"action":"batch","windowID":"w1","observationID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, http.StatusBadRequest},
 	} {
 		if res := agentAction(tc.body); res.Code != tc.want {
 			t.Fatalf("%s: got %d (%s), want %d", tc.name, res.Code, res.Body.String(), tc.want)
 		}
+	}
+	// BYOK grounding config endpoint: desktop UI only, rejects agent token and empty enabled model.
+	if res := uiReq(http.MethodGet, "grounding", ""); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"grounding"`) {
+		t.Fatalf("GET /grounding failed: %d %s", res.Code, res.Body.String())
+	}
+	if res := uiReq(http.MethodPut, "grounding", `{"enabled":true,"providerID":"auto","modelID":"qwen"}`); res.Code != http.StatusBadRequest {
+		t.Fatalf("auto grounding provider must be rejected 400, got %d %s", res.Code, res.Body.String())
+	}
+	if res := uiReq(http.MethodPut, "grounding", `{"enabled":true,"providerID":"dashscope","modelID":"qwen2.5-vl-72b","refine":true}`); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"qwen2.5-vl-72b"`) {
+		t.Fatalf("PUT /grounding failed: %d %s", res.Code, res.Body.String())
+	}
+	if res := uiReq(http.MethodGet, "permissions", ""); !strings.Contains(res.Body.String(), `"groundingEnabled":true`) || !strings.Contains(res.Body.String(), `"groundingModelID":"qwen2.5-vl-72b"`) {
+		t.Fatalf("permissions missing grounding disclosure: %s", res.Body.String())
+	}
+	agentGround := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:5420/api/hoxi/computer/grounding", strings.NewReader(`{"enabled":false}`))
+	agentGround.Host = "127.0.0.1:5420"
+	agentGround.Header.Set("X-Hoxi-Agent", "true")
+	agentGround.Header.Set("Authorization", "Bearer agent-token")
+	agentGroundRec := httptest.NewRecorder()
+	gw.handleComputer(agentGroundRec, agentGround)
+	if agentGroundRec.Code != http.StatusForbidden {
+		t.Fatalf("agent must not modify /grounding, got %d", agentGroundRec.Code)
 	}
 	// Non-agent UI caller must never execute mutating menu or batch actions.
 	if res := uiReq(http.MethodPost, "action", `{"action":"menu","menuPath":["File","Save"]}`); res.Code != http.StatusForbidden {

@@ -62,6 +62,13 @@ describe("desktop computer transport", () => {
       assertDeepEqual(JSON.parse(calls[13].init.body as string), { enabled: true });
       await computerAPI.setExecutionMode(scope, "background", signal, "app-one");
       assertDeepEqual(JSON.parse(calls[14].init.body as string), { executionMode: "background", appID: "app-one" });
+      await computerAPI.grounding(signal);
+      assertEqual(calls[15].url.pathname, "/api/hoxi/computer/grounding");
+      assertEqual(calls[15].init.method, "GET");
+      await computerAPI.setGrounding({ enabled: true, providerID: "dashscope", modelID: "qwen2.5-vl-72b", refine: true }, signal);
+      assertEqual(calls[16].url.pathname, "/api/hoxi/computer/grounding");
+      assertEqual(calls[16].init.method, "PUT");
+      assertDeepEqual(JSON.parse(calls[16].init.body as string), { enabled: true, providerID: "dashscope", modelID: "qwen2.5-vl-72b", refine: true });
       assertTrue(!("input" in computerAPI), "UI must not expose an input bypass");
     } finally { globalThis.fetch = previous.fetch; setGatewayToken(previous.token); }
   });

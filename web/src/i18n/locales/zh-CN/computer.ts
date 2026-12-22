@@ -93,4 +93,13 @@ export const computer = {
   errorBackgroundUnsupported: "当前动作不支持在「仅后台」模式下执行，可切换为「智能后台」",
   errorWindowOccluded: "目标窗口被其他窗口遮挡，请取消遮挡或切换为「智能后台」模式",
   errorSecureField: "检测到密码输入框，已拒绝 AI 自动输入，请手动填写",
+  groundingTitle: "视觉定位副模型",
+  groundingHint: "可选 BYOK 视觉模型（如 UI-TARS、Qwen-VL、Gemini、Claude、GPT），仅在 locate/target 定位无标签图标或画布目标时调用；发送前自动涂黑密码区，绝不静默回退其他提供商",
+  groundingDestination: "截图局部将发送至 {target}",
+  groundingModelLabel: "选择视觉定位模型",
+  groundingSelectPlaceholder: "选择一个 HTTP 视觉模型",
+  groundingNoModels: "请先在模型配置中添加可用的 HTTP 视觉模型提供商",
+  groundingRefine: "两阶段高清裁切精定位",
+  errorGroundingNotConfigured: "请先在电脑控制面板启用并选择视觉定位副模型",
+  errorGroundingUnavailable: "已选视觉定位副模型当前不可用，请检查对应提供商配置",
 };

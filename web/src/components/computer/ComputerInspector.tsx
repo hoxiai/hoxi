@@ -23,6 +23,7 @@ import {
   type ComputerExecutionMode,
 } from "../../store/workspace";
 import { t } from "../../i18n";
+import ComputerGroundingCard from "./ComputerGroundingCard";
 import ComputerSnapshotView from "./ComputerSnapshotView";
 
 const EXECUTION_MODES: ReadonlyArray<{
@@ -381,6 +382,7 @@ export default function ComputerInspector() {
             </label>
             <p class="text-[11px] leading-snug text-[var(--text-muted)]">{t("computer.backgroundOnlyHint")}</p>
           </div>
+          <ComputerGroundingCard />
         </Show>
 
         {/* Primary Area: Active Grant OR App Picker */}

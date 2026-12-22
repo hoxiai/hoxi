@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -184,6 +185,23 @@ func (s *Service) ExecuteBatch(
 				receipt.FailedError = err.Error()
 				break
 			}
+		} else if !step.PointProvided && strings.TrimSpace(step.Target) != "" {
+			loc, gErr := s.groundTargetLive(op, target, actual, latest.Elements, step.Target, step.Refine)
+			if gErr != nil {
+				stepErr = gErr
+				receipt.FailedStep = idx + 1
+				receipt.FailedError = gErr.Error()
+				break
+			}
+			if !loc.Found {
+				stepErr = errors.New("grounding_target_not_found")
+				receipt.FailedStep = idx + 1
+				receipt.FailedError = stepErr.Error()
+				break
+			}
+			step.X = loc.X
+			step.Y = loc.Y
+			step.PointProvided = true
 		}
 		if !pointIn(step.X, step.Y, actual.Bounds) || (step.Action == "drag" && !pointIn(step.EndX, step.EndY, actual.Bounds)) {
 			stepErr = errors.New("input_outside_window")
