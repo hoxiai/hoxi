@@ -25,6 +25,7 @@ import {
 import { t } from "../../i18n";
 import ComputerGroundingCard from "./ComputerGroundingCard";
 import ComputerSnapshotView from "./ComputerSnapshotView";
+import ComputerVirtualDesktopCard from "./ComputerVirtualDesktopCard";
 
 const EXECUTION_MODES: ReadonlyArray<{
   id: ComputerExecutionMode;
@@ -384,6 +385,11 @@ export default function ComputerInspector() {
           </div>
           <ComputerGroundingCard />
         </Show>
+
+        <ComputerVirtualDesktopCard
+          scope={control.scope()}
+          onChanged={() => void control.refreshApps()}
+        />
 
         {/* Primary Area: Active Grant OR App Picker */}
         <Show

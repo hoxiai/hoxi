@@ -174,8 +174,11 @@ func (s *Service) Locate(ctx context.Context, scope Scope, windowID, description
 	if !ok {
 		return LocateResult{}, errNoVisibleTargetWindow
 	}
+	s.mu.Lock()
+	be := s.backendForGrant(s.grants[scope])
+	s.mu.Unlock()
 	stillActive := func() bool { return s.grantMatchesApp(scope, snap.App.ID) }
-	res, err := s.groundInCapturedWindow(ctx, snap.App, win, snap.Elements, snap.Image, desc, refine, stillActive)
+	res, err := s.groundInCapturedWindow(ctx, be, snap.App, win, snap.Elements, snap.Image, desc, refine, stillActive)
 	if err != nil {
 		return LocateResult{}, err
 	}
@@ -187,7 +190,7 @@ func (s *Service) Locate(ctx context.Context, scope Scope, windowID, description
 	return res, nil
 }
 
-func (s *Service) groundTargetLive(ctx context.Context, app App, win Window, liveElements []Element, description string, refine *bool) (LocateResult, error) {
+func (s *Service) groundTargetLive(ctx context.Context, be Backend, app App, win Window, liveElements []Element, description string, refine *bool) (LocateResult, error) {
 	desc := strings.TrimSpace(description)
 	if desc == "" || len(desc) > 256 {
 		return LocateResult{}, errors.New("invalid_grounding_target")
@@ -195,18 +198,19 @@ func (s *Service) groundTargetLive(ctx context.Context, app App, win Window, liv
 	if _, _, _, err := s.resolveGroundingTarget(); err != nil {
 		return LocateResult{}, err
 	}
-	shot, err := s.inspectBackend(ctx, app, win.ID, true, time.Time{})
+	shot, err := s.inspectWithBackend(ctx, be, app, win.ID, true, time.Time{})
 	if err != nil {
 		return LocateResult{}, err
 	}
 	if shot.Image == "" {
 		return LocateResult{}, errors.New("screen_capture_unavailable")
 	}
-	return s.groundInCapturedWindow(ctx, app, win, liveElements, shot.Image, desc, refine, nil)
+	return s.groundInCapturedWindow(ctx, be, app, win, liveElements, shot.Image, desc, refine, nil)
 }
 
 func (s *Service) groundInCapturedWindow(
 	ctx context.Context,
+	be Backend,
 	app App,
 	win Window,
 	elements []Element,
@@ -261,7 +265,7 @@ func (s *Service) groundInCapturedWindow(
 	if wantRefine && (win.Bounds.Width >= 600 || win.Bounds.Height >= 450) {
 		crop := buildRefinementCrop(win.Bounds, wx, wy)
 		cropImg := ""
-		if rb, ok := s.backend.(RegionCaptureBackend); ok {
+		if rb, ok := be.(RegionCaptureBackend); ok {
 			if nativeCrop, _, _, cErr := rb.CaptureRegion(ctx, app, win, crop, time.Time{}); cErr == nil && nativeCrop != "" {
 				cropImg = nativeCrop
 			}

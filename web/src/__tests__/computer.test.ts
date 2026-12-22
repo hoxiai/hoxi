@@ -69,6 +69,15 @@ describe("desktop computer transport", () => {
       assertEqual(calls[16].url.pathname, "/api/hoxi/computer/grounding");
       assertEqual(calls[16].init.method, "PUT");
       assertDeepEqual(JSON.parse(calls[16].init.body as string), { enabled: true, providerID: "dashscope", modelID: "qwen2.5-vl-72b", refine: true });
+      await computerAPI.virtualDesktopStatus(signal, scope);
+      assertEqual(calls[17].url.pathname, "/api/hoxi/computer/virtual-desktop");
+      assertEqual(calls[17].init.method, "GET");
+      await computerAPI.startVirtualDesktop(scope, { mountWorkspace: true, workspaceReadOnly: true, autoApprove: true }, signal);
+      assertEqual(calls[18].url.pathname, "/api/hoxi/computer/virtual-desktop");
+      assertEqual(calls[18].init.method, "POST");
+      assertDeepEqual(JSON.parse(calls[18].init.body as string), { action: "start", mountWorkspace: true, workspaceReadOnly: true, autoApprove: true });
+      await computerAPI.stopVirtualDesktop(scope, signal);
+      assertDeepEqual(JSON.parse(calls[19].init.body as string), { action: "stop" });
       assertTrue(!("input" in computerAPI), "UI must not expose an input bypass");
     } finally { globalThis.fetch = previous.fetch; setGatewayToken(previous.token); }
   });

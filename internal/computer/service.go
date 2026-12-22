@@ -28,21 +28,21 @@ type Scope struct {
 	Directory string `json:"directory"`
 }
 type Permissions struct {
-	Supported         bool   `json:"supported"`
-	Platform          string `json:"platform"`
-	Accessibility     bool   `json:"accessibility"`
-	ScreenRecording   bool   `json:"screenRecording"`
-	ForegroundOnly    bool   `json:"foregroundOnly"`
-	SemanticSupported bool   `json:"semanticSupported,omitempty"`
-	BackgroundInput   bool   `json:"backgroundInput,omitempty"`
+	Supported           bool   `json:"supported"`
+	Platform            string `json:"platform"`
+	Accessibility       bool   `json:"accessibility"`
+	ScreenRecording     bool   `json:"screenRecording"`
+	ForegroundOnly      bool   `json:"foregroundOnly"`
+	SemanticSupported   bool   `json:"semanticSupported,omitempty"`
+	BackgroundInput     bool   `json:"backgroundInput,omitempty"`
 	BackgroundOnly      bool   `json:"backgroundOnly"`
 	KillSwitchArmed     bool   `json:"killSwitchArmed,omitempty"`
 	GroundingEnabled    bool   `json:"groundingEnabled,omitempty"`
 	GroundingProviderID string `json:"groundingProviderID,omitempty"`
 	GroundingModelID    string `json:"groundingModelID,omitempty"`
 	AppName             string `json:"appName,omitempty"`
-	BundleID          string `json:"bundleID,omitempty"`
-	AppPath           string `json:"appPath,omitempty"`
+	BundleID            string `json:"bundleID,omitempty"`
+	AppPath             string `json:"appPath,omitempty"`
 }
 type App struct {
 	ID       string `json:"id"`
@@ -123,6 +123,7 @@ type Grant struct {
 	Scope            Scope         `json:"scope"`
 	Paused           bool          `json:"paused"`
 	Active           bool          `json:"active"`
+	VirtualDesktop   bool          `json:"virtualDesktop,omitempty"`
 	AutoApprove      bool          `json:"autoApprove,omitempty"`
 	ExecutionMode    ExecutionMode `json:"executionMode,omitempty"`
 	YieldToUser      bool          `json:"yieldToUser"`
@@ -166,7 +167,17 @@ type sessionGrant struct {
 	cancel       context.CancelFunc
 	autoInput    bool
 	stateCh      chan struct{}
+	backend      Backend
+	cleanup      func()
 }
+
+func (s *Service) backendForGrant(grant *sessionGrant) Backend {
+	if grant != nil && grant.backend != nil {
+		return grant.backend
+	}
+	return s.backend
+}
+
 type Service struct {
 	mu                        sync.Mutex
 	settingsMu                sync.Mutex
@@ -373,8 +384,11 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 		return nil, err
 	}
 	replaced := false
+	var prevCleanup func()
 	if previous := s.grants[scope]; previous != nil {
 		replaced = previous.App.ID != target.ID
+		prevCleanup = previous.cleanup
+		previous.cleanup = nil
 		signalGrantStateLocked(previous, false)
 		if previous.cancel != nil {
 			previous.cancel()
@@ -398,6 +412,9 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 	copy := grant.Grant
 	s.mu.Unlock()
 
+	if prevCleanup != nil {
+		prevCleanup()
+	}
 	if replaced {
 		s.releaseCaptureCache("")
 	}
@@ -449,7 +466,10 @@ func (s *Service) SetAutoApproveForApp(scope Scope, appID string, enabled bool) 
 func (s *Service) Revoke(scope Scope) {
 	s.mu.Lock()
 	s.generation++
+	var cleanup func()
 	if grant := s.grants[scope]; grant != nil {
+		cleanup = grant.cleanup
+		grant.cleanup = nil
 		signalGrantStateLocked(grant, false)
 		if grant.cancel != nil {
 			grant.cancel()
@@ -457,6 +477,9 @@ func (s *Service) Revoke(scope Scope) {
 	}
 	delete(s.grants, scope)
 	s.mu.Unlock()
+	if cleanup != nil {
+		cleanup()
+	}
 	s.releaseCaptureCache("")
 	s.syncKillSwitch()
 	s.notifyStateChanged()
@@ -469,12 +492,17 @@ func (s *Service) ForgetSession(sessionID string) {
 	s.mu.Lock()
 	s.generation++
 	removed := false
+	var cleanups []func()
 	for scope, grant := range s.grants {
 		if scope.SessionID != sessionID {
 			continue
 		}
 		removed = true
 		if grant != nil {
+			if grant.cleanup != nil {
+				cleanups = append(cleanups, grant.cleanup)
+				grant.cleanup = nil
+			}
 			signalGrantStateLocked(grant, false)
 			if grant.cancel != nil {
 				grant.cancel()
@@ -483,6 +511,9 @@ func (s *Service) ForgetSession(sessionID string) {
 		delete(s.grants, scope)
 	}
 	s.mu.Unlock()
+	for _, fn := range cleanups {
+		fn()
+	}
 	if removed {
 		s.releaseCaptureCache("")
 		s.syncKillSwitch()
@@ -492,7 +523,12 @@ func (s *Service) ForgetSession(sessionID string) {
 func (s *Service) Stop() {
 	s.mu.Lock()
 	s.generation++
+	var cleanups []func()
 	for scope, grant := range s.grants {
+		if grant != nil && grant.cleanup != nil {
+			cleanups = append(cleanups, grant.cleanup)
+			grant.cleanup = nil
+		}
 		signalGrantStateLocked(grant, false)
 		if grant.cancel != nil {
 			grant.cancel()
@@ -500,14 +536,29 @@ func (s *Service) Stop() {
 		delete(s.grants, scope)
 	}
 	s.mu.Unlock()
+	for _, fn := range cleanups {
+		fn()
+	}
 	s.releaseCaptureCache("")
 	s.syncKillSwitch()
 	s.notifyStateChanged()
 }
 func (s *Service) alive(ctx context.Context, app App) error {
+	return s.aliveWithBackend(ctx, s.backend, app)
+}
+
+func (s *Service) aliveWithBackend(ctx context.Context, be Backend, app App) error {
+	if be == nil {
+		be = s.backend
+	}
+	if checker, ok := be.(interface {
+		Alive(context.Context, App) error
+	}); ok {
+		return checker.Alive(ctx, app)
+	}
 	// The Windows app picker lists visible windows only. Check the process
 	// directly so a gap between windows does not look like a process restart.
-	if backend, ok := s.backend.(interface {
+	if backend, ok := be.(interface {
 		appForPID(context.Context, int) (App, error)
 	}); ok {
 		current, err := backend.appForPID(ctx, app.PID)
@@ -516,7 +567,7 @@ func (s *Service) alive(ctx context.Context, app App) error {
 		}
 		return errors.New("target_app_changed")
 	}
-	apps, err := s.backend.Apps(ctx)
+	apps, err := be.Apps(ctx)
 	if err != nil {
 		return err
 	}

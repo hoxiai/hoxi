@@ -216,6 +216,8 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 	grant.YieldingToUser = false
 	clear(grant.observations)
 	target := grant.App
+	be := s.backendForGrant(grant)
+	isolated := grant.VirtualDesktop
 	mode := grant.ExecutionMode
 	yieldToUser := grant.YieldToUser
 	epoch := grantEpoch{grant, grant.generation}
@@ -232,10 +234,10 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		s.mu.Unlock()
 		s.notifyStateChanged()
 	}()
-	if err := s.alive(op, target); err != nil {
+	if err := s.aliveWithBackend(op, be, target); err != nil {
 		return err
 	}
-	latest, err := s.backend.Inspect(op, target, a.WindowID, false)
+	latest, err := be.Inspect(op, target, a.WindowID, false)
 	if err != nil {
 		return err
 	}
@@ -253,7 +255,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 			return err
 		}
 	} else if !a.PointProvided && strings.TrimSpace(a.Target) != "" {
-		loc, gErr := s.groundTargetLive(op, target, actual, latest.Elements, a.Target, a.Refine)
+		loc, gErr := s.groundTargetLive(op, be, target, actual, latest.Elements, a.Target, a.Refine)
 		if gErr != nil {
 			return gErr
 		}
@@ -277,7 +279,7 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 			receipt.ObservationStatus = "not_attempted"
 		}
 	}
-	tier, fallbackReason, err := s.dispatchAction(op, scope, epoch, target, window, a, element, mode, yieldToUser, markUncertain)
+	tier, fallbackReason, err := s.dispatchAction(op, scope, epoch, be, isolated, target, window, a, element, mode, yieldToUser, markUncertain)
 	if err != nil {
 		if errors.Is(err, errBackgroundRequiresForeground) || errors.Is(err, errBackgroundActionUnsupported) {
 			s.mu.Lock()
@@ -361,6 +363,8 @@ func (s *Service) dispatchAction(
 	op context.Context,
 	scope Scope,
 	epoch grantEpoch,
+	be Backend,
+	isolated bool,
 	target App,
 	window Window,
 	a Action,
@@ -369,32 +373,38 @@ func (s *Service) dispatchAction(
 	yieldToUser bool,
 	markUncertain func(),
 ) (string, string, error) {
+	if isolated {
+		// Isolated virtual desktops never touch the host pointer, focus, or windows.
+		return s.dispatchBackgroundOnly(op, be, true, target, window, a, element, markUncertain)
+	}
 	if mode == "" {
 		mode = ExecutionModeAuto
 	}
 	switch mode {
 	case ExecutionModeBackground:
-		return s.dispatchBackgroundOnly(op, target, window, a, element, markUncertain)
+		return s.dispatchBackgroundOnly(op, be, false, target, window, a, element, markUncertain)
 	case ExecutionModeForeground:
-		return s.dispatchForeground(op, scope, epoch, target, window, a, element, yieldToUser, "", markUncertain)
+		return s.dispatchForeground(op, scope, epoch, be, target, window, a, element, yieldToUser, "", markUncertain)
 	default:
-		return s.dispatchAuto(op, scope, epoch, target, window, a, element, yieldToUser, markUncertain)
+		return s.dispatchAuto(op, scope, epoch, be, target, window, a, element, yieldToUser, markUncertain)
 	}
 }
 
 func (s *Service) dispatchBackgroundOnly(
 	op context.Context,
+	be Backend,
+	isolated bool,
 	target App,
 	window Window,
 	a Action,
 	element Element,
 	markUncertain func(),
 ) (string, string, error) {
-	if a.Action == "focus" || a.Action == "drag" || a.Action == "move" {
+	if !isolated && (a.Action == "focus" || a.Action == "drag" || a.Action == "move") {
 		return "", "", errBackgroundActionUnsupported
 	}
 	if isSemanticCandidate(a, element) {
-		if sem, ok := s.backend.(SemanticBackend); ok {
+		if sem, ok := be.(SemanticBackend); ok {
 			err := sem.SemanticInput(op, target, window, element, a)
 			if err == nil {
 				return DispatchTierSemantic, "", nil
@@ -407,7 +417,7 @@ func (s *Service) dispatchBackgroundOnly(
 			}
 		}
 	}
-	bg, ok := s.backend.(BackgroundBackend)
+	bg, ok := be.(BackgroundBackend)
 	if !ok {
 		return "", "", errBackgroundRequiresForeground
 	}
@@ -428,6 +438,7 @@ func (s *Service) dispatchAuto(
 	op context.Context,
 	scope Scope,
 	epoch grantEpoch,
+	be Backend,
 	target App,
 	window Window,
 	a Action,
@@ -437,7 +448,7 @@ func (s *Service) dispatchAuto(
 ) (string, string, error) {
 	var fallbackReason string
 	if isSemanticCandidate(a, element) {
-		if sem, ok := s.backend.(SemanticBackend); ok {
+		if sem, ok := be.(SemanticBackend); ok {
 			err := sem.SemanticInput(op, target, window, element, a)
 			if err == nil {
 				return DispatchTierSemantic, "", nil
@@ -453,7 +464,7 @@ func (s *Service) dispatchAuto(
 		}
 	}
 	if a.Action == "scroll" {
-		if bg, ok := s.backend.(BackgroundBackend); ok {
+		if bg, ok := be.(BackgroundBackend); ok {
 			err := bg.BackgroundInput(op, target, window, element, a)
 			if err == nil {
 				return DispatchTierBackground, fallbackReason, nil
@@ -468,13 +479,14 @@ func (s *Service) dispatchAuto(
 			}
 		}
 	}
-	return s.dispatchForeground(op, scope, epoch, target, window, a, element, yieldToUser, fallbackReason, markUncertain)
+	return s.dispatchForeground(op, scope, epoch, be, target, window, a, element, yieldToUser, fallbackReason, markUncertain)
 }
 
 func (s *Service) dispatchForeground(
 	op context.Context,
 	scope Scope,
 	epoch grantEpoch,
+	be Backend,
 	target App,
 	window Window,
 	a Action,
@@ -484,7 +496,7 @@ func (s *Service) dispatchForeground(
 	markUncertain func(),
 ) (string, string, error) {
 	if yieldToUser {
-		if err := s.waitForUserIdle(op, scope, epoch); err != nil {
+		if err := s.waitForUserIdle(op, scope, epoch, be); err != nil {
 			return "", fallbackReason, err
 		}
 	}
@@ -500,7 +512,7 @@ func (s *Service) dispatchForeground(
 	}
 	s.emitActionFeedback(buildActionFeedback(ActionFeedbackBeforeForeground, DispatchTierForeground, scope, target, window, a, element))
 	markUncertain()
-	err := s.sendInput(op, target, window, a, element, yieldToUser)
+	err := s.sendInput(op, be, target, window, a, element, yieldToUser)
 	s.recordSyntheticForeground()
 	if err != nil {
 		return "", fallbackReason, err
@@ -531,8 +543,8 @@ func (s *Service) setGrantYielding(scope Scope, epoch grantEpoch, yielding bool)
 // typing or moving the mouse. Events generated by Hoxi's own previous synthetic
 // foreground action are excluded so consecutive AI actions do not stall on
 // themselves.
-func (s *Service) waitForUserIdle(op context.Context, scope Scope, epoch grantEpoch) error {
-	idleBackend, ok := s.backend.(UserIdleBackend)
+func (s *Service) waitForUserIdle(op context.Context, scope Scope, epoch grantEpoch, be Backend) error {
+	idleBackend, ok := be.(UserIdleBackend)
 	if !ok {
 		return nil
 	}
@@ -592,7 +604,7 @@ func (s *Service) waitForUserIdle(op context.Context, scope Scope, epoch grantEp
 	}
 }
 
-func (s *Service) sendInput(op context.Context, target App, window Window, a Action, element Element, yieldToUser bool) error {
+func (s *Service) sendInput(op context.Context, be Backend, target App, window Window, a Action, element Element, yieldToUser bool) error {
 	cursorAnchored := false
 	verifyFocus := func(valueMayChange bool) error {
 		if yieldToUser && cursorAnchored && s.cursorMovedAwayFromSynthetic(op) {
@@ -601,7 +613,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 		if a.Action != "type" || a.ElementID == 0 || element.Source == "ocr" {
 			return op.Err()
 		}
-		snapshot, err := s.backend.Inspect(op, target, window.ID, false)
+		snapshot, err := be.Inspect(op, target, window.ID, false)
 		if err != nil {
 			return err
 		}
@@ -620,7 +632,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 			Button:        "left",
 			ClickCount:    1,
 		}
-		if err := s.backend.Input(op, target, window, clickAction); err != nil {
+		if err := be.Input(op, target, window, clickAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 		s.recordSyntheticForeground()
@@ -641,7 +653,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 				WindowID:      a.WindowID,
 				Key:           chord,
 			}
-			if err := s.backend.Input(op, target, window, clearAction); err != nil {
+			if err := be.Input(op, target, window, clearAction); err != nil {
 				return fmt.Errorf("computer_input: %w", err)
 			}
 			s.recordSyntheticForeground()
@@ -657,7 +669,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 		typeAction := a
 		typeAction.Key = ""
 		typeAction.Clear = false
-		if err := s.backend.Input(op, target, window, typeAction); err != nil {
+		if err := be.Input(op, target, window, typeAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 		s.recordSyntheticForeground()
@@ -673,14 +685,14 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 			WindowID:      a.WindowID,
 			Key:           a.Key,
 		}
-		if err := s.backend.Input(op, target, window, keyAction); err != nil {
+		if err := be.Input(op, target, window, keyAction); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 	} else {
 		if a.Action == "type" {
 			a.Clear = false
 		}
-		if err := s.backend.Input(op, target, window, a); err != nil {
+		if err := be.Input(op, target, window, a); err != nil {
 			return fmt.Errorf("computer_input: %w", err)
 		}
 		switch a.Action {

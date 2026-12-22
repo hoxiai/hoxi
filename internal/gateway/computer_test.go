@@ -11,7 +11,7 @@ import (
 func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 	g := &Gateway{computer: computer.New()}
 	g.SetComputerAgentToken("secret")
-	for _, path := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only", "grounding"} {
+	for _, path := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only", "grounding", "virtual-desktop"} {
 		request := httptest.NewRequest("POST", "http://127.0.0.1/api/hoxi/computer/"+path, strings.NewReader(`{}`))
 		request.Header.Set("Origin", "https://evil.example")
 		w := httptest.NewRecorder()
@@ -20,7 +20,7 @@ func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 			t.Fatal(path, "accepted hostile origin", w.Code)
 		}
 	}
-	for _, path := range []string{"permissions", "apps", "active", "grant", "pause", "stop", "background-only", "grounding"} {
+	for _, path := range []string{"permissions", "apps", "active", "grant", "pause", "stop", "background-only", "grounding", "virtual-desktop"} {
 		request := httptest.NewRequest("POST", "http://127.0.0.1/api/hoxi/computer/"+path, strings.NewReader(`{}`))
 		request.Header.Set("X-Hoxi-Agent", "true")
 		request.Header.Set("Authorization", "Bearer secret")
@@ -106,5 +106,23 @@ func TestComputerGroundingRouteValidationAndPersistence(t *testing.T) {
 	g.handleComputer(wGet, reqGet)
 	if wGet.Code != http.StatusOK || !strings.Contains(wGet.Body.String(), `"dashscope"`) {
 		t.Fatalf("expected 200 reading grounding config, got %d: %s", wGet.Code, wGet.Body.String())
+	}
+
+	// Virtual desktop GET status returns JSON and POST rejects unknown actions.
+	reqVD := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5420/api/hoxi/computer/virtual-desktop", nil)
+	reqVD.Header.Set("Origin", "http://127.0.0.1:5420")
+	wVD := httptest.NewRecorder()
+	g.handleComputer(wVD, reqVD)
+	if wVD.Code != http.StatusOK || !strings.Contains(wVD.Body.String(), `"virtualDesktop"`) {
+		t.Fatalf("expected 200 reading virtual desktop status, got %d: %s", wVD.Code, wVD.Body.String())
+	}
+
+	reqVDBad := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5420/api/hoxi/computer/virtual-desktop",
+		strings.NewReader(`{"action":"invalid-op"}`))
+	reqVDBad.Header.Set("Origin", "http://127.0.0.1:5420")
+	wVDBad := httptest.NewRecorder()
+	g.handleComputer(wVDBad, reqVDBad)
+	if wVDBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid virtual desktop action, got %d: %s", wVDBad.Code, wVDBad.Body.String())
 	}
 }

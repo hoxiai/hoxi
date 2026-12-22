@@ -54,13 +54,14 @@ func (s *Service) ListMenus(ctx context.Context, scope Scope) ([]MenuItem, error
 		return nil, errors.New("app_permission_required_or_paused")
 	}
 	target := grant.App
+	be := s.backendForGrant(grant)
 	epoch := grantEpoch{grant, grant.generation}
 	s.mu.Unlock()
 
-	if err := s.alive(ctx, target); err != nil {
+	if err := s.aliveWithBackend(ctx, be, target); err != nil {
 		return nil, err
 	}
-	mb, ok := s.backend.(MenuBackend)
+	mb, ok := be.(MenuBackend)
 	if !ok {
 		return nil, errors.New("menu_bar_unsupported")
 	}
@@ -107,6 +108,7 @@ func (s *Service) ExecuteMenu(ctx context.Context, scope Scope, path []string, w
 	grant.YieldingToUser = false
 	clear(grant.observations)
 	target := grant.App
+	be := s.backendForGrant(grant)
 	epoch := grantEpoch{grant, grant.generation}
 	s.mu.Unlock()
 	s.notifyStateChanged()
@@ -122,14 +124,14 @@ func (s *Service) ExecuteMenu(ctx context.Context, scope Scope, path []string, w
 		s.notifyStateChanged()
 	}()
 
-	if err := s.alive(op, target); err != nil {
+	if err := s.aliveWithBackend(op, be, target); err != nil {
 		return InputReceipt{}, err
 	}
-	mb, ok := s.backend.(MenuBackend)
+	mb, ok := be.(MenuBackend)
 	if !ok {
 		return InputReceipt{}, errors.New("menu_bar_unsupported")
 	}
-	beforeSnap, _ := s.backend.Inspect(op, target, windowID, false)
+	beforeSnap, _ := be.Inspect(op, target, windowID, false)
 	if err := mb.TriggerMenu(op, target, cleanPath); err != nil {
 		return InputReceipt{}, err
 	}

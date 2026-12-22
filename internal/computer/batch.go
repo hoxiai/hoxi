@@ -102,6 +102,8 @@ func (s *Service) ExecuteBatch(
 	grant.YieldingToUser = false
 	clear(grant.observations)
 	target := grant.App
+	be := s.backendForGrant(grant)
+	isolated := grant.VirtualDesktop
 	mode := grant.ExecutionMode
 	yieldToUser := grant.YieldToUser
 	epoch := grantEpoch{grant, grant.generation}
@@ -126,10 +128,10 @@ func (s *Service) ExecuteBatch(
 		ObservationStatus: "unavailable",
 	}
 
-	if err := s.alive(op, target); err != nil {
+	if err := s.aliveWithBackend(op, be, target); err != nil {
 		return receipt, err
 	}
-	initialLive, err := s.backend.Inspect(op, target, windowID, false)
+	initialLive, err := be.Inspect(op, target, windowID, false)
 	if err != nil {
 		return receipt, err
 	}
@@ -155,13 +157,13 @@ func (s *Service) ExecuteBatch(
 
 		latest := initialLive
 		if idx > 0 {
-			if err := s.alive(op, target); err != nil {
+			if err := s.aliveWithBackend(op, be, target); err != nil {
 				stepErr = err
 				receipt.FailedStep = idx + 1
 				receipt.FailedError = err.Error()
 				break
 			}
-			latest, err = s.backend.Inspect(op, target, windowID, false)
+			latest, err = be.Inspect(op, target, windowID, false)
 			if err != nil {
 				stepErr = err
 				receipt.FailedStep = idx + 1
@@ -186,7 +188,7 @@ func (s *Service) ExecuteBatch(
 				break
 			}
 		} else if !step.PointProvided && strings.TrimSpace(step.Target) != "" {
-			loc, gErr := s.groundTargetLive(op, target, actual, latest.Elements, step.Target, step.Refine)
+			loc, gErr := s.groundTargetLive(op, be, target, actual, latest.Elements, step.Target, step.Refine)
 			if gErr != nil {
 				stepErr = gErr
 				receipt.FailedStep = idx + 1
@@ -212,7 +214,7 @@ func (s *Service) ExecuteBatch(
 
 		uncertain := false
 		markUncertain := func() { uncertain = true }
-		tier, _, dErr := s.dispatchAction(op, scope, epoch, target, actual, step, element, mode, yieldToUser, markUncertain)
+		tier, _, dErr := s.dispatchAction(op, scope, epoch, be, isolated, target, actual, step, element, mode, yieldToUser, markUncertain)
 		if dErr != nil {
 			if errors.Is(dErr, errBackgroundRequiresForeground) || errors.Is(dErr, errBackgroundActionUnsupported) {
 				s.mu.Lock()

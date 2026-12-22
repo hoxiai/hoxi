@@ -13,7 +13,7 @@ import {
   type ComputerSnapshot,
   type ComputerWindow,
 } from "../services/computer";
-export type { ComputerDispatchTier, ComputerExecutionMode };
+export type { ComputerDispatchTier, ComputerExecutionMode, ComputerScope };
 import { errorMessageOf } from "../services/http";
 import type { PermissionRequest } from "../services/sse-types";
 import { replyPermissionRequest, resolvePermissionDirectory } from "./approval-mode";
@@ -29,6 +29,11 @@ export function notifyComputerActivity(): void {
   for (const fn of computerActivityListeners) fn();
 }
 
+export function bumpComputerGrantRevision(): void {
+  setComputerGrantRevision((v) => v + 1);
+  notifyComputerActivity();
+}
+
 function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -42,6 +47,7 @@ function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean
       x.app.name !== y.app.name ||
       x.paused !== y.paused ||
       x.active !== y.active ||
+      x.virtualDesktop !== y.virtualDesktop ||
       x.autoApprove !== y.autoApprove ||
       x.executionMode !== y.executionMode ||
       x.yieldToUser !== y.yieldToUser ||

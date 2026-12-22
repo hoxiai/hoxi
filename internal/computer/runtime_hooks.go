@@ -217,12 +217,19 @@ func (s *Service) releaseCaptureCache(windowID string) {
 }
 
 func (s *Service) inspectBackend(ctx context.Context, app App, window string, image bool, freshAfter time.Time) (Snapshot, error) {
+	return s.inspectWithBackend(ctx, s.backend, app, window, image, freshAfter)
+}
+
+func (s *Service) inspectWithBackend(ctx context.Context, be Backend, app App, window string, image bool, freshAfter time.Time) (Snapshot, error) {
+	if be == nil {
+		be = s.backend
+	}
 	if image && !freshAfter.IsZero() {
-		if cache, ok := s.backend.(CaptureCacheBackend); ok {
+		if cache, ok := be.(CaptureCacheBackend); ok {
 			return cache.InspectFresh(ctx, app, window, image, freshAfter)
 		}
 	}
-	return s.backend.Inspect(ctx, app, window, image)
+	return be.Inspect(ctx, app, window, image)
 }
 
 func (s *Service) recordSyntheticCursor(x, y float64, valid bool) {

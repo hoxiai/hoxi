@@ -30,16 +30,16 @@ const (
 	atspiCoordScreen   = uint32(0)
 )
 
-// AT-SPI2 state bit indices.
+// AT-SPI2 state bit indices (AtspiStateType from at-spi2-core).
 const (
 	atspiStateChecked   = 4
-	atspiStateEnabled   = 7
-	atspiStateExpanded  = 9
-	atspiStateFocused   = 11
-	atspiStateSelected  = 24
-	atspiStateSensitive = 25
-	atspiStateShowing   = 26
-	atspiStateVisible   = 29
+	atspiStateEnabled   = 8
+	atspiStateExpanded  = 10
+	atspiStateFocused   = 12
+	atspiStateSelected  = 23
+	atspiStateSensitive = 24
+	atspiStateShowing   = 25
+	atspiStateVisible   = 30
 )
 
 type atspiRef struct {
@@ -195,6 +195,7 @@ func atspiInterfaces(ctx context.Context, conn *dbus.Conn, ref atspiRef) map[str
 	set := make(map[string]bool, len(ifaces))
 	for _, s := range ifaces {
 		set[s] = true
+		set[strings.TrimPrefix(s, "org.a11y.atspi.")] = true
 	}
 	return set
 }

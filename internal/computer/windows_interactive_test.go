@@ -20,16 +20,22 @@ func TestWindowsInteractiveWindowInspection(t *testing.T) {
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Hoxi Windows inspection test'
 $form.StartPosition = 'CenterScreen'
-$form.Width = 500; $form.Height = 300
+$form.Width = 520; $form.Height = 320
 $button = New-Object System.Windows.Forms.Button
 $button.Text = 'Hoxi test button'; $button.Width = 180; $button.Height = 40
 $button.Left = 24; $button.Top = 24
 $edit = New-Object System.Windows.Forms.TextBox
-$edit.AccessibleName = 'Hoxi test text'; $edit.Width = 240
-$edit.Left = 24; $edit.Top = 90
+$edit.AccessibleName = 'Hoxi test text'; $edit.Width = 260
+$edit.Left = 24; $edit.Top = 84
+$pwd = New-Object System.Windows.Forms.TextBox
+$pwd.AccessibleName = 'Hoxi secret password'; $pwd.Width = 260
+$pwd.Left = 24; $pwd.Top = 132
+$pwd.UseSystemPasswordChar = $true
+$pwd.Text = 'secret-pass'
 $button.Add_Click({ $edit.Text = 'clicked' })
 $form.Controls.Add($button)
 $form.Controls.Add($edit)
+$form.Controls.Add($pwd)
 $form.Add_Shown({ $form.Activate() })
 [void]$form.ShowDialog()`
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -65,61 +71,116 @@ $form.Add_Shown({ $form.Activate() })
 	if target.PID == 0 {
 		t.Fatal("test window did not appear on the interactive desktop")
 	}
-	snapshot, err := backend.Inspect(ctx, target, "", true)
+
+	service := newService(backend)
+	defer service.Stop()
+	scope := Scope{SessionID: "ses_windows_fixture", Directory: t.TempDir()}
+	if _, err := service.Authorize(ctx, scope, target.ID); err != nil {
+		t.Fatalf("authorize Windows fixture: %v", err)
+	}
+
+	ocrTrue := true
+	snapshot, err := service.ObserveWithOptions(ctx, scope, "", ObserveOptions{
+		Image: true, Annotate: true, OCR: &ocrTrue,
+	})
 	if err != nil {
 		t.Fatalf("inspect and capture test window: %v", err)
 	}
-	if len(snapshot.Windows) == 0 || len(snapshot.Elements) == 0 || snapshot.Image == "" || snapshot.Width < 1 || snapshot.Height < 1 {
-		t.Fatalf("incomplete interactive snapshot: windows=%d elements=%d image=%t size=%dx%d", len(snapshot.Windows), len(snapshot.Elements), snapshot.Image != "", snapshot.Width, snapshot.Height)
+	if len(snapshot.Windows) == 0 || len(snapshot.Elements) == 0 || snapshot.Image == "" || snapshot.Width < 1 || snapshot.Height < 1 || !snapshot.Annotated {
+		t.Fatalf("incomplete interactive snapshot: windows=%d elements=%d image=%t size=%dx%d annotated=%v",
+			len(snapshot.Windows), len(snapshot.Elements), snapshot.Image != "", snapshot.Width, snapshot.Height, snapshot.Annotated)
 	}
 	window, ok := snapshotWindow(snapshot, "")
 	if !ok || window.Title != "Hoxi Windows inspection test" {
 		t.Fatalf("refusing input: selected window is not the owned fixture: %+v", window)
 	}
-	read := func() Snapshot {
-		t.Helper()
-		state, err := backend.Inspect(ctx, target, window.ID, false)
-		if err != nil {
-			t.Fatal(err)
+
+	var btnID, editID int
+	var secureEl *Element
+	for i := range snapshot.Elements {
+		row := snapshot.Elements[i]
+		if row.Secure {
+			if row.Name != "" || row.Value != "" {
+				t.Fatalf("Windows password field leaked text/value: %+v", row)
+			}
+			cp := row
+			secureEl = &cp
 		}
-		return state
+		if row.Name == "Hoxi test button" {
+			btnID = row.ID
+		}
+		if row.Name == "Hoxi test text" {
+			editID = row.ID
+		}
 	}
-	element := func(state Snapshot, name string) Element {
-		t.Helper()
-		for _, row := range state.Elements {
-			if row.Name == name {
-				return row
+	if btnID == 0 || editID == 0 || secureEl == nil {
+		t.Fatalf("expected button(%d), edit(%d), and redacted password(%v): %+v", btnID, editID, secureEl != nil, snapshot.Elements)
+	}
+
+	// Native pre-downscale region capture
+	zoomSnap, err := service.ObserveWithOptions(ctx, scope, window.ID, ObserveOptions{
+		Image:  true,
+		Region: &Rect{X: 0, Y: 0, Width: 260, Height: 160},
+	})
+	if err != nil || zoomSnap.Region == nil || zoomSnap.Width < 1 || zoomSnap.Height < 1 {
+		t.Fatalf("Windows region capture failed: region=%+v w=%d h=%d err=%v", zoomSnap.Region, zoomSnap.Width, zoomSnap.Height, err)
+	}
+
+	// Background UIA semantic click, then semantic Unicode text replacement
+	fresh, err := service.Observe(ctx, scope, window.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findIDs := func(elements []Element) (int, int) {
+		var b, e int
+		for _, row := range elements {
+			if row.Name == "Hoxi test button" {
+				b = row.ID
+			}
+			if row.Name == "Hoxi test text" {
+				e = row.ID
 			}
 		}
-		t.Fatalf("fixture element not found: %s", name)
-		return Element{}
+		return b, e
 	}
-	send := func(a Action) {
-		t.Helper()
-		if err := backend.Input(ctx, target, window, a); err != nil {
-			t.Fatalf("fixture %s: %v", a.Action, err)
-		}
+	btnID, editID = findIDs(fresh.Elements)
+	clickReceipt, err := service.ExecuteAndObserve(ctx, scope, Action{
+		Action: "click", ObservationID: fresh.ObservationID, WindowID: window.ID, ElementID: btnID,
+	}, false, false)
+	if err != nil || clickReceipt.Snapshot == nil {
+		t.Fatalf("Windows semantic click failed: %v (receipt=%+v)", err, clickReceipt)
 	}
-	click := func(row Element) {
-		t.Helper()
-		bounds := relativeBounds(row.Bounds, window.Bounds)
-		x, y := bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
-		if bounds.Width <= 0 || bounds.Height <= 0 || !pointIn(x, y, window.Bounds) {
-			t.Fatalf("fixture has invalid target bounds: %+v", row.Bounds)
-		}
-		send(Action{Action: "click", X: x, Y: y})
-	}
-	click(element(snapshot, "Hoxi test button"))
-	edit := element(read(), "Hoxi test text")
-	if edit.Value != "clicked" {
-		t.Fatalf("button click was not applied: got %q", edit.Value)
-	}
-	click(edit)
-	send(Action{Action: "key", Key: "Control+a"})
 	const text = "Hoxi fixture 中文"
-	send(Action{Action: "type", Text: text})
-	if value := element(read(), "Hoxi test text").Value; value != text {
-		t.Fatalf("key and Unicode input did not replace the text: got %q", value)
+	btnID, editID = findIDs(clickReceipt.Snapshot.Elements)
+	batchReceipt, err := service.ExecuteBatch(ctx, scope, clickReceipt.Snapshot.ObservationID, window.ID, []Action{
+		{Action: "type", ElementID: editID, Text: text, Clear: true},
+	}, ObserveOptions{}, false)
+	if err != nil {
+		t.Fatalf("Windows semantic batch failed: %v (receipt=%+v)", err, batchReceipt)
 	}
-	t.Logf("owned fixture: screenshot, button click, Ctrl+A and Unicode input verified at %gx%g", window.Bounds.Width, window.Bounds.Height)
+	if batchReceipt.CompletedSteps != 1 || batchReceipt.Snapshot == nil {
+		t.Fatalf("unexpected Windows batch receipt: %+v", batchReceipt)
+	}
+	var gotVal string
+	for _, row := range batchReceipt.Snapshot.Elements {
+		if row.Name == "Hoxi test text" {
+			gotVal = row.Value
+		}
+	}
+	if gotVal != text {
+		t.Fatalf("semantic batch did not set Unicode text: got %q, want %q", gotVal, text)
+	}
+
+	// Focusing the password box must refuse foreground typing
+	pb := relativeBounds(secureEl.Bounds, window.Bounds)
+	if err := backend.Input(ctx, target, window, Action{Action: "click", X: pb.X + pb.Width/2, Y: pb.Y + pb.Height/2}); err != nil {
+		t.Fatalf("click password field: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := backend.Input(ctx, target, window, Action{Action: "type", Text: "should-be-blocked"}); err == nil || err.Error() != "secure_field_requires_manual_input" {
+		t.Fatalf("expected focused Windows password field to reject type, got %v", err)
+	}
+
+	t.Logf("Windows live fixture verified: SoM(%v), OCR(%v), region(%dx%d), semantic batch(%v), and password-field refusal",
+		snapshot.Annotated, snapshot.OCRApplied, zoomSnap.Width, zoomSnap.Height, batchReceipt.StepTiers)
 }

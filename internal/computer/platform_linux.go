@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/subproc"
 )
@@ -215,10 +216,25 @@ func scaleAndEncodeLinuxImage(raw []byte) (string, int, int, error) {
 }
 
 func captureLinuxWindow(ctx context.Context, pid int, win Window) (string, int, int, error) {
+	return captureLinuxWindowRegion(ctx, pid, win, nil)
+}
+
+func captureLinuxWindowRegion(ctx context.Context, pid int, win Window, region *Rect) (string, int, int, error) {
 	if strings.TrimSpace(os.Getenv("DISPLAY")) != "" {
 		if imp, err := exec.LookPath("import"); err == nil {
 			if xid, xErr := findX11WindowID(ctx, pid, win); xErr == nil && xid != "" {
-				raw, cErr := subproc.CommandContext(ctx, imp, "-window", xid, "jpeg:-").Output()
+				args := []string{"-window", xid}
+				if region != nil && region.Width >= 4 && region.Height >= 4 {
+					crop := fmt.Sprintf("%dx%d+%d+%d",
+						max(1, int(math.Round(region.Width))),
+						max(1, int(math.Round(region.Height))),
+						max(0, int(math.Round(region.X))),
+						max(0, int(math.Round(region.Y))),
+					)
+					args = append(args, "-crop", crop, "+repage")
+				}
+				args = append(args, "jpeg:-")
+				raw, cErr := subproc.CommandContext(ctx, imp, args...).Output()
 				if cErr == nil && len(raw) > 0 {
 					return scaleAndEncodeLinuxImage(raw)
 				}
@@ -227,9 +243,16 @@ func captureLinuxWindow(ctx context.Context, pid int, win Window) (string, int, 
 	}
 	if strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != "" {
 		if grim, err := exec.LookPath("grim"); err == nil && win.Bounds.Width >= 1 && win.Bounds.Height >= 1 {
+			x, y, w, h := win.Bounds.X, win.Bounds.Y, win.Bounds.Width, win.Bounds.Height
+			if region != nil && region.Width >= 4 && region.Height >= 4 {
+				x += region.X
+				y += region.Y
+				w = region.Width
+				h = region.Height
+			}
 			geom := fmt.Sprintf("%d,%d %dx%d",
-				int(math.Round(win.Bounds.X)), int(math.Round(win.Bounds.Y)),
-				int(math.Round(win.Bounds.Width)), int(math.Round(win.Bounds.Height)))
+				int(math.Round(x)), int(math.Round(y)),
+				max(1, int(math.Round(w))), max(1, int(math.Round(h))))
 			raw, cErr := subproc.CommandContext(ctx, grim, "-g", geom, "-t", "jpeg", "-").Output()
 			if cErr == nil && len(raw) > 0 {
 				return scaleAndEncodeLinuxImage(raw)
@@ -237,6 +260,63 @@ func captureLinuxWindow(ctx context.Context, pid int, win Window) (string, int, 
 		}
 	}
 	return "", 0, 0, errors.New("screen_capture_unavailable")
+}
+
+func (nativeBackend) CaptureRegion(ctx context.Context, app App, window Window, region Rect, _ time.Time) (string, int, int, error) {
+	return captureLinuxWindowRegion(ctx, app.PID, window, &region)
+}
+
+func (nativeBackend) UserIdleDuration(ctx context.Context) (time.Duration, error) {
+	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+		return 0, errors.New("idle_probe_unavailable")
+	}
+	xprintidle, err := exec.LookPath("xprintidle")
+	if err != nil {
+		return 0, errors.New("idle_probe_unavailable")
+	}
+	out, err := subproc.CommandContext(ctx, xprintidle).Output()
+	if err != nil {
+		return 0, err
+	}
+	ms, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil || ms < 0 {
+		return 0, errors.New("idle_probe_unavailable")
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+func (nativeBackend) CursorPosition(ctx context.Context) (float64, float64, bool) {
+	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+		return 0, 0, false
+	}
+	xdotool, err := exec.LookPath("xdotool")
+	if err != nil {
+		return 0, 0, false
+	}
+	out, err := subproc.CommandContext(ctx, xdotool, "getmouselocation", "--shell").Output()
+	if err != nil {
+		return 0, 0, false
+	}
+	var x, y float64
+	var gotX, gotY bool
+	for _, line := range strings.Split(string(out), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			switch k {
+			case "X":
+				if n, pErr := strconv.ParseFloat(v, 64); pErr == nil {
+					x, gotX = n, true
+				}
+			case "Y":
+				if n, pErr := strconv.ParseFloat(v, 64); pErr == nil {
+					y, gotY = n, true
+				}
+			}
+		}
+	}
+	if !gotX || !gotY {
+		return 0, 0, false
+	}
+	return x, y, true
 }
 
 func (nativeBackend) Input(ctx context.Context, app App, window Window, action Action) error {

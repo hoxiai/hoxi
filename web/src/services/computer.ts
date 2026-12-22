@@ -29,12 +29,35 @@ export interface ComputerGroundingConfig {
   npm?: string;
   refine: boolean;
 }
+export interface ComputerVirtualDesktopInfo {
+  available: boolean;
+  runtime?: string;
+  image: string;
+  imageReady: boolean;
+  active: boolean;
+  containerID?: string;
+  width?: number;
+  height?: number;
+  workspaceMounted?: boolean;
+  workspaceReadOnly?: boolean;
+  networkDisabled?: boolean;
+}
+export interface ComputerVirtualDesktopStartOptions {
+  image?: string;
+  width?: number;
+  height?: number;
+  mountWorkspace?: boolean;
+  workspaceReadOnly?: boolean;
+  allowNetwork?: boolean;
+  autoApprove?: boolean;
+}
 export interface ComputerApp { id: string; pid: number; name: string; bundleID: string; path: string; started: string; blocked: boolean }
 export interface ComputerGrant {
   app: ComputerApp;
   scope: ComputerScope;
   paused: boolean;
   active: boolean;
+  virtualDesktop?: boolean;
   autoApprove?: boolean;
   executionMode?: ComputerExecutionMode;
   yieldToUser?: boolean;
@@ -76,6 +99,11 @@ export const computerAPI = {
   requestPermission: (permission: ComputerPermissionAction, signal: AbortSignal) => request<ComputerPermissions>("permissions", signal, undefined, { permission }),
   grounding: (signal: AbortSignal) => request<{ grounding: ComputerGroundingConfig }>("grounding", signal),
   setGrounding: (config: ComputerGroundingConfig, signal: AbortSignal) => request<{ grounding: ComputerGroundingConfig }>("grounding", signal, undefined, config, "PUT"),
+  virtualDesktopStatus: (signal: AbortSignal, scope?: ComputerScope) => request<{ virtualDesktop: ComputerVirtualDesktopInfo }>("virtual-desktop", signal, scope),
+  buildVirtualDesktopImage: (signal: AbortSignal, image?: string, baseImage?: string) => request<{ image: string; virtualDesktop: ComputerVirtualDesktopInfo }>("virtual-desktop", signal, undefined, { action: "build-image", ...(image ? { image } : {}), ...(baseImage ? { baseImage } : {}) }),
+  startVirtualDesktop: (scope: ComputerScope, opts: ComputerVirtualDesktopStartOptions, signal: AbortSignal) => request<{ grant: ComputerGrant | null; virtualDesktop: ComputerVirtualDesktopInfo }>("virtual-desktop", signal, scope, { action: "start", ...opts }),
+  stopVirtualDesktop: (scope: ComputerScope, signal: AbortSignal) => request<{ grant: ComputerGrant | null; virtualDesktop: ComputerVirtualDesktopInfo }>("virtual-desktop", signal, scope, { action: "stop" }),
+  launchVirtualDesktopApp: (scope: ComputerScope, argv: string[], signal: AbortSignal) => request<{ pid: number }>("virtual-desktop", signal, scope, { action: "launch-app", argv }),
   apps: (signal: AbortSignal) => request<{ apps: ComputerApp[] }>("apps", signal),
   active: (signal: AbortSignal) => request<{ grants: ComputerGrant[] }>("active", signal),
   state: (scope: ComputerScope, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("state", signal, scope),

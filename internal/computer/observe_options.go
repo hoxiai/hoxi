@@ -57,6 +57,7 @@ func (s *Service) observeLockedWithOptions(
 		return Snapshot{}, errors.New("app_permission_required_or_paused")
 	}
 	target, epoch := grant.App, grantEpoch{grant, grant.generation}
+	be := s.backendForGrant(grant)
 	var refObs *observation
 	if opts.RefObservation != "" {
 		if existing, ok := grant.observations[opts.RefObservation]; ok && s.now().Sub(existing.at) <= 5*time.Minute {
@@ -76,15 +77,15 @@ func (s *Service) observeLockedWithOptions(
 			}
 		}()
 	}
-	if err := s.alive(ctx, target); err != nil {
+	if err := s.aliveWithBackend(ctx, be, target); err != nil {
 		return Snapshot{}, err
 	}
 
 	// If region capture is requested and backend supports native region capture,
 	// inspect AX first without capturing the full window, then capture the crop.
-	_, hasNativeRegion := s.backend.(RegionCaptureBackend)
+	_, hasNativeRegion := be.(RegionCaptureBackend)
 	captureFull := opts.Image && !(opts.Region != nil && hasNativeRegion)
-	snapshot, err := s.inspectBackend(ctx, target, window, captureFull, freshAfter)
+	snapshot, err := s.inspectWithBackend(ctx, be, target, window, captureFull, freshAfter)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -120,7 +121,7 @@ func (s *Service) observeLockedWithOptions(
 		}
 		resolvedRegion = &reg
 		if opts.Image {
-			if rb, ok := s.backend.(RegionCaptureBackend); ok {
+			if rb, ok := be.(RegionCaptureBackend); ok {
 				imgB64, rw, rh, cErr := rb.CaptureRegion(ctx, target, selectedWindow, reg, freshAfter)
 				if cErr == nil && imgB64 != "" {
 					snapshot.Image = imgB64
@@ -128,7 +129,7 @@ func (s *Service) observeLockedWithOptions(
 					snapshot.Height = rh
 				} else {
 					// Fall back to full capture + Go crop if native region capture fails.
-					fullSnap, fErr := s.inspectBackend(ctx, target, selectedWindow.ID, true, freshAfter)
+					fullSnap, fErr := s.inspectWithBackend(ctx, be, target, selectedWindow.ID, true, freshAfter)
 					if fErr != nil {
 						return Snapshot{}, fErr
 					}
@@ -168,7 +169,7 @@ func (s *Service) observeLockedWithOptions(
 			wantOCR = shouldAutoRunOCR(snapshot.Elements)
 		}
 		if wantOCR {
-			if ocrBackend, ok := s.backend.(OCRBackend); ok {
+			if ocrBackend, ok := be.(OCRBackend); ok {
 				ocrWindow := selectedWindow
 				if resolvedRegion != nil {
 					ocrWindow.Bounds = Rect{

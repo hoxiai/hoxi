@@ -236,6 +236,10 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		g.handleComputerGrounding(w, r)
 		return
 	}
+	if operation == "virtual-desktop" {
+		g.handleComputerVirtualDesktop(w, r)
+		return
+	}
 	if operation == "background-only" {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, 405, "POST_required")
@@ -359,8 +363,11 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			parsedMode = mode
 		}
 		if req.AutoApprove != nil && *req.AutoApprove && g.runner != nil && g.runner.ApprovalPolicy().Mode == runner.ApprovalModeUnattended {
-			writeJSONError(w, 403, "desktop_input_unavailable_in_unattended_mode")
-			return
+			cur := g.computer.Current(scope)
+			if cur == nil || !cur.VirtualDesktop {
+				writeJSONError(w, 403, "desktop_input_unavailable_in_unattended_mode")
+				return
+			}
 		}
 		if parsedMode != "" {
 			if err := g.computer.SetExecutionModeForApp(scope, strings.TrimSpace(req.AppID), parsedMode); err != nil {

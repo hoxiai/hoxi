@@ -181,6 +181,10 @@ func isInteractiveElementRole(role string) bool {
 		"ControlType.CheckBox", "ControlType.RadioButton", "ControlType.MenuItem",
 		"ControlType.TabItem", "ControlType.Hyperlink", "ControlType.ListItem",
 		"ControlType.Slider", "ControlType.SplitButton", "ControlType.TreeItem",
+		"push button", "toggle button", "check box", "radio button", "text",
+		"entry", "combo box", "menu item", "check menu item", "radio menu item",
+		"page tab", "link", "slider", "spin button", "list item", "tree item",
+		"switch", "menu", "tool bar button",
 		"OCRText":
 		return true
 	default:
