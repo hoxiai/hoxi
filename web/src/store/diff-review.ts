@@ -57,9 +57,11 @@ export interface DiffReviewOpenRequest {
 const [reviewStore, setReviewStore] = createStore<{
   bySession: Record<string, DiffReviewSessionState | undefined>;
   selectedModelBySession: Record<string, string | undefined>;
+  excludedFilesBySession: Record<string, Record<string, true> | undefined>;
 }>({
   bySession: {},
   selectedModelBySession: {},
+  excludedFilesBySession: {},
 });
 
 const [verifyStore, setVerifyStore] = createStore<{
@@ -73,6 +75,7 @@ const [diffReviewOpenRequest, setDiffReviewOpenRequest] =
 
 const reviewOrder: string[] = [];
 const verifyOrder: string[] = [];
+const fileSelectionOrder: string[] = [];
 const reviewGenerationBySession = new Map<string, number>();
 const verifyGenerationBySession = new Map<string, number>();
 let openRequestNonce = 0;
@@ -134,6 +137,85 @@ export function forgetWorktreeVerifyState(sessionID?: string | null): void {
 
 export function isWorktreeTestFreshPass(state?: WorktreeVerifyState | null): boolean {
   return Boolean(state && state.lastTestStatus === "succeeded" && !state.testStale);
+}
+
+export function isDiffFileSelected(sessionKey: string | null | undefined, file: string): boolean {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  const excluded = reviewStore.excludedFilesBySession[key];
+  return !excluded?.[file];
+}
+
+export function toggleDiffFileSelected(sessionKey: string | null | undefined, file: string): void {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  if (!file) return;
+  const cur = reviewStore.excludedFilesBySession[key] ?? {};
+  const next: Record<string, true> = { ...cur };
+  if (next[file]) {
+    delete next[file];
+  } else {
+    next[file] = true;
+  }
+  if (Object.keys(next).length === 0) {
+    removeKeyFromOrder(fileSelectionOrder, key);
+    setReviewStore("excludedFilesBySession", key, undefined);
+    return;
+  }
+  setReviewStore("excludedFilesBySession", key, next);
+  touchBoundedKey(fileSelectionOrder, key, MAX_REVIEW_SESSIONS, (oldKey) => {
+    setReviewStore("excludedFilesBySession", oldKey, undefined);
+  });
+}
+
+export function toggleDiffFilesBatch(
+  sessionKey: string | null | undefined,
+  files: readonly string[],
+  selected: boolean
+): void {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  if (files.length === 0) return;
+  const cur = reviewStore.excludedFilesBySession[key] ?? {};
+  const next: Record<string, true> = { ...cur };
+  for (const file of files) {
+    if (!file) continue;
+    if (selected) delete next[file];
+    else next[file] = true;
+  }
+  if (Object.keys(next).length === 0) {
+    removeKeyFromOrder(fileSelectionOrder, key);
+    setReviewStore("excludedFilesBySession", key, undefined);
+    return;
+  }
+  setReviewStore("excludedFilesBySession", key, next);
+  touchBoundedKey(fileSelectionOrder, key, MAX_REVIEW_SESSIONS, (oldKey) => {
+    setReviewStore("excludedFilesBySession", oldKey, undefined);
+  });
+}
+
+export function clearDiffFileSelection(sessionKey?: string | null): void {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  removeKeyFromOrder(fileSelectionOrder, key);
+  setReviewStore("excludedFilesBySession", key, undefined);
+}
+
+export function filterSelectedDiffs(
+  sessionKey: string | null | undefined,
+  diffs: readonly SnapshotFileDiff[]
+): SnapshotFileDiff[] {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  const excluded = reviewStore.excludedFilesBySession[key];
+  if (!excluded) return [...diffs];
+  return diffs.filter((d) => !excluded[d.file]);
+}
+
+export function hasPartialDiffSelection(
+  sessionKey: string | null | undefined,
+  diffs: readonly SnapshotFileDiff[]
+): boolean {
+  if (diffs.length === 0) return false;
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  const excluded = reviewStore.excludedFilesBySession[key];
+  if (!excluded) return false;
+  return diffs.some((d) => Boolean(excluded[d.file]));
 }
 
 export function diffReviewState(sessionKey?: string | null): DiffReviewSessionState | undefined {
@@ -322,6 +404,7 @@ export async function runIndependentDiffReview(options: {
   sessionID?: string | null;
   scope: "worktree" | "session";
   diffs: readonly SnapshotFileDiff[];
+  selectedFiles?: readonly string[];
   model?: SelectedModel | null;
 }): Promise<WorktreeDiffReviewResponse | null> {
   const sessionID = options.sessionID || null;
@@ -389,9 +472,11 @@ export async function runIndependentDiffReview(options: {
     ? workspace.sessions.find((s) => s.id === sessionID)?.title || undefined
     : undefined;
   const files =
-    options.scope === "session"
-      ? Array.from(new Set(options.diffs.map((d) => d.file).filter(Boolean)))
-      : undefined;
+    options.selectedFiles && options.selectedFiles.length > 0
+      ? Array.from(new Set(options.selectedFiles.filter(Boolean)))
+      : options.scope === "session"
+        ? Array.from(new Set(options.diffs.map((d) => d.file).filter(Boolean)))
+        : undefined;
 
   try {
     const res = await hoxiAPI.reviewWorktreeDiff({
@@ -576,8 +661,10 @@ export function forgetSessionDiffReview(sessionID?: string | null): void {
   if (!key) return;
   reviewGenerationBySession.delete(key);
   removeKeyFromOrder(reviewOrder, key);
+  removeKeyFromOrder(fileSelectionOrder, key);
   setReviewStore("bySession", key, undefined);
   setReviewStore("selectedModelBySession", key, undefined);
+  setReviewStore("excludedFilesBySession", key, undefined);
   const req = diffReviewOpenRequest();
   if (req && req.sessionKey === key) {
     setDiffReviewOpenRequest(null);

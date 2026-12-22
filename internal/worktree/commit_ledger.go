@@ -115,10 +115,17 @@ type canonicalCommitDigestInput struct {
 	Push         bool          `json:"push"`
 	HasDiffs     bool          `json:"hasDiffs,omitempty"`
 	SessionDiffs []SessionDiff `json:"sessionDiffs,omitempty"`
+	HasFiles     bool          `json:"hasFiles,omitempty"`
+	Files        []string      `json:"files,omitempty"`
 }
 
 // CommitRequestDigest computes the deterministic SHA-256 hex digest of a commit request's semantic payload.
-func CommitRequestDigest(scope, message string, push bool, sessionDiffs *[]SessionDiff) string {
+func CommitRequestDigest(scope, message string, push bool, sessionDiffs *[]SessionDiff, files ...string) string {
+	return CommitRequestDigestWithFiles(scope, message, push, sessionDiffs, files, len(files) > 0)
+}
+
+// CommitRequestDigestWithFiles distinguishes an explicit empty files slice from omitted files.
+func CommitRequestDigestWithFiles(scope, message string, push bool, sessionDiffs *[]SessionDiff, files []string, hasFiles bool) string {
 	payload := canonicalCommitDigestInput{
 		Scope:   strings.TrimSpace(scope),
 		Message: strings.TrimSpace(message),
@@ -127,6 +134,10 @@ func CommitRequestDigest(scope, message string, push bool, sessionDiffs *[]Sessi
 	if sessionDiffs != nil {
 		payload.HasDiffs = true
 		payload.SessionDiffs = *sessionDiffs
+	}
+	if hasFiles {
+		payload.HasFiles = true
+		payload.Files = files
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

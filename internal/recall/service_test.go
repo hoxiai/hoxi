@@ -2,18 +2,25 @@ package recall
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
 type fakeSource struct {
 	sessions []Session
+	byDir    map[string][]Session
 	calls    int
 	err      error
 }
 
-func (f *fakeSource) Sessions(context.Context, string) ([]Session, error) {
+func (f *fakeSource) Sessions(_ context.Context, directory string) ([]Session, error) {
 	f.calls++
+	if f.byDir != nil {
+		return f.byDir[directory], f.err
+	}
 	return f.sessions, f.err
 }
 
@@ -88,5 +95,48 @@ func TestEmptyQueryReturnsNoResults(t *testing.T) {
 	}
 	if len(response.Results) != 0 {
 		t.Fatalf("expected no results, got %#v", response.Results)
+	}
+}
+
+func TestSearchDirectoriesMergesMultipleWorkspacesOverHTTP(t *testing.T) {
+	source := &fakeSource{
+		byDir: map[string][]Session{
+			"/repo-a": {
+				{
+					ID: "ses_a1", Title: "Seatbelt port snapshot", Directory: "/repo-a", UpdatedAt: 200,
+					Turns: []Turn{{Role: "assistant", Text: "Refreshed loopback port snapshot for Seatbelt partitions", Created: 190}},
+				},
+			},
+			"/repo-b": {
+				{
+					ID: "ses_b1", Title: "Unrelated UI", Directory: "/repo-b", UpdatedAt: 150,
+					Turns: []Turn{{Role: "user", Text: "Why did Seatbelt block the port snapshot?", Created: 140}},
+				},
+			},
+		},
+	}
+	svc := NewService(source)
+	mux := http.NewServeMux()
+	svc.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/hoxi/recall/search?directory=/repo-a&directory=/repo-b&q=Seatbelt+snapshot&limit=10", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode recall response: %v", err)
+	}
+	if len(resp.Results) != 2 {
+		t.Fatalf("expected 2 merged cross-workspace matches, got %#v", resp.Results)
+	}
+	dirs := map[string]bool{}
+	for _, r := range resp.Results {
+		dirs[r.Directory] = true
+	}
+	if !dirs["/repo-a"] || !dirs["/repo-b"] {
+		t.Fatalf("expected results to retain originating directories, got %#v", resp.Results)
 	}
 }

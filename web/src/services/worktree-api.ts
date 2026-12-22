@@ -402,6 +402,7 @@ export const worktreeAndWorkspaceAPI = {
       push?: boolean;
       directory?: string;
       sessionDiffs?: SnapshotFileDiff[];
+      files?: string[];
       clientRequestId?: string;
     }
   ): Promise<CommitAndPushResponse> {

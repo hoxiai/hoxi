@@ -202,6 +202,7 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 			Push            bool           `json:"push"`
 			Directory       string         `json:"directory"`
 			SessionDiffs    *[]SessionDiff `json:"sessionDiffs"`
+			Files           *[]string      `json:"files"`
 			ClientRequestID string         `json:"clientRequestId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -262,7 +263,11 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 			unlockScope := targetMgr.lockCommitScope(scope)
 			defer unlockScope()
 
-			digest := CommitRequestDigest(scope, body.Message, body.Push, body.SessionDiffs)
+			var digestFiles []string
+			if body.Files != nil {
+				digestFiles = *body.Files
+			}
+			digest := CommitRequestDigestWithFiles(scope, body.Message, body.Push, body.SessionDiffs, digestFiles, body.Files != nil)
 			preHead = ObserveGitHead(workDir)
 			dec := ledger.AdmitCommit(scope, strings.TrimSpace(body.SessionID), clientReqID, digest, map[string]string{
 				"workDir": workDir,
@@ -292,6 +297,8 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		}
 		if body.SessionDiffs != nil {
 			res, err = targetMgr.CommitSessionChanges(body.SessionID, body.Message, body.Push, *body.SessionDiffs)
+		} else if body.Files != nil {
+			res, err = targetMgr.CommitAndPushWorktreeFiles(body.SessionID, body.Message, body.Push, *body.Files)
 		} else {
 			res, err = targetMgr.CommitAndPushWorktree(body.SessionID, body.Message, body.Push)
 		}

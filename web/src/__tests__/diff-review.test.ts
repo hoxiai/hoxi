@@ -4,11 +4,17 @@ import type { SnapshotFileDiff } from "../services/sse-types";
 import {
   applySelectedReviewFindingsAsComments,
   buildDiffReviewFixPrompt,
+  clearDiffFileSelection,
+  collectRecallSearchDirectories,
+  commitWorktreeChanges,
   diffReviewCriticalCount,
   diffReviewState,
   fetchWorktreeVerifyState,
+  filterSelectedDiffs,
   forgetSessionDiffReview,
   forgetWorktreeVerifyState,
+  hasPartialDiffSelection,
+  isDiffFileSelected,
   isDiffReviewStale,
   isWorktreeTestFreshPass,
   removeSessionsFromStore,
@@ -18,6 +24,8 @@ import {
   setWorktreeVerifyState,
   setWorkspace,
   stopWorktreeVerifyRun,
+  toggleDiffFileSelected,
+  toggleDiffFilesBatch,
   toggleDiffReviewFinding,
   worktreeVerifyState,
   workspace,
@@ -278,6 +286,106 @@ describe("independent diff review and verify gate state", () => {
       Object.assign(hoxiAPI, originalAPI);
       forgetSessionDiffReview(sid);
       forgetWorktreeVerifyState(sid);
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("tracks selective file staging, forwards selected files to commit/review, and collects recall dirs", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const originalAPI = { ...hoxiAPI };
+    const sid = `ses_selective_${++nextID}`;
+    const diffs: SnapshotFileDiff[] = [
+      { file: "a.go", status: "modified", additions: 4, deletions: 1 },
+      { file: "b.go", status: "modified", additions: 2, deletions: 0 },
+      { file: "sub/c.go", status: "added", additions: 10, deletions: 0 },
+    ];
+    const commitCalls: Array<{ files?: string[] }> = [];
+    const reviewCalls: WorktreeDiffReviewRequest[] = [];
+    try {
+      seedProviders(sid);
+      setWorkspace({
+        rootDir: "/ws-main",
+        savedWorkspaces: [
+          {
+            id: "ws_main",
+            name: "Main",
+            color: "#3b82f6",
+            folders: [{ id: "f1", path: "/ws-main", isPrimary: true, position: 0 }],
+            createdAt: "2026-12-01T00:00:00Z",
+            updatedAt: "2026-12-01T00:00:00Z",
+          },
+          {
+            id: "ws_other",
+            name: "Agent",
+            color: "#10b981",
+            folders: [{ id: "f2", path: "/ws-agent", isPrimary: true, position: 0 }],
+            createdAt: "2026-12-01T00:00:00Z",
+            updatedAt: "2026-12-01T00:00:00Z",
+          },
+          {
+            id: "ws_archived",
+            name: "Old",
+            color: "#6b7280",
+            archived: true,
+            folders: [{ id: "f3", path: "/ws-old", isPrimary: true, position: 0 }],
+            createdAt: "2026-12-01T00:00:00Z",
+            updatedAt: "2026-12-01T00:00:00Z",
+          },
+        ],
+      });
+
+      assertEqual(hasPartialDiffSelection(sid, diffs), false);
+      toggleDiffFileSelected(sid, "b.go");
+      assertEqual(isDiffFileSelected(sid, "b.go"), false);
+      assertEqual(hasPartialDiffSelection(sid, diffs), true);
+      assertDeepEqual(
+        filterSelectedDiffs(sid, diffs).map((d) => d.file),
+        ["a.go", "sub/c.go"]
+      );
+
+      hoxiAPI.reviewWorktreeDiff = async (req) => {
+        reviewCalls.push(req);
+        return { ok: true, verdict: "approve", summary: "Clean", findings: [] };
+      };
+      await runIndependentDiffReview({
+        sessionID: sid,
+        scope: "worktree",
+        diffs: filterSelectedDiffs(sid, diffs),
+        selectedFiles: ["a.go", "sub/c.go"],
+      });
+      assertDeepEqual(reviewCalls[0]?.files, ["a.go", "sub/c.go"]);
+
+      hoxiAPI.commitWorktree = async (_s, _m, opts) => {
+        commitCalls.push({ files: opts?.files });
+        return { ok: true, commit: "abc1234", pushed: false };
+      };
+      hoxiAPI.getWorktreeStatus = async () => ({
+        sessionID: sid,
+        isolated: false,
+        directory: "/ws-main",
+        dirty: true,
+        changedFiles: 1,
+        uncommittedLines: 2,
+        additions: 2,
+        deletions: 0,
+      });
+      hoxiAPI.getWorktreeDiff = async () => [diffs[1]];
+      hoxiAPI.getMessages = async () => [];
+
+      await commitWorktreeChanges("feat: partial commit", { files: ["a.go", "sub/c.go"] });
+      assertDeepEqual(commitCalls[0]?.files, ["a.go", "sub/c.go"]);
+
+      toggleDiffFilesBatch(sid, ["a.go", "b.go", "sub/c.go"], true);
+      assertEqual(hasPartialDiffSelection(sid, diffs), false);
+      clearDiffFileSelection(sid);
+
+      const recallDirs = collectRecallSearchDirectories();
+      assertEqual(recallDirs.includes("/ws-main"), true);
+      assertEqual(recallDirs.includes("/ws-agent"), true);
+      assertEqual(recallDirs.includes("/ws-old"), false);
+    } finally {
+      Object.assign(hoxiAPI, originalAPI);
+      forgetSessionDiffReview(sid);
       setWorkspace(reconcile(saved));
     }
   });

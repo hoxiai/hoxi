@@ -1,0 +1,133 @@
+package worktree
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCommitAndPushWorktreeFilesPreservesUnselectedAndPreStagedFiles(t *testing.T) {
+	t.Parallel()
+	repoDir := initTempGitRepo(t)
+
+	// Seed baseline tracked files so we can test modified, deleted, untracked,
+	// and pre-staged unselected files in one realistic scenario.
+	if err := os.WriteFile(filepath.Join(repoDir, "keep_staged.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "keep_unstaged.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "remove_me.txt"), []byte("bye\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(repoDir, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(repoDir, "commit", "-m", "seed files"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-stage an unrelated file that must stay staged after selective commit.
+	if err := os.WriteFile(filepath.Join(repoDir, "keep_staged.txt"), []byte("v2 staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(repoDir, "add", "keep_staged.txt"); err != nil {
+		t.Fatal(err)
+	}
+	// Modify an unrelated unstaged file that must stay unstaged.
+	if err := os.WriteFile(filepath.Join(repoDir, "keep_unstaged.txt"), []byte("v2 unstaged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Prepare the selected batch: modified README.md, untracked added.txt, deleted remove_me.txt.
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("updated readme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "added.txt"), []byte("brand new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repoDir, "remove_me.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(repoDir)
+	mux := http.NewServeMux()
+	mgr.RegisterRoutes(mux)
+
+	payload, _ := json.Marshal(map[string]any{
+		"sessionID": "__root__",
+		"directory": repoDir,
+		"message":   "feat(selective): commit only selected files",
+		"files":     []string{"README.md", "added.txt", "remove_me.txt"},
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/hoxi/worktree/commit", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("selective commit returned %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify HEAD commit contains ONLY the three selected paths.
+	committedFiles, err := runGit(repoDir, "show", "--name-status", "--pretty=format:", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(committedFiles, "README.md") ||
+		!strings.Contains(committedFiles, "added.txt") ||
+		!strings.Contains(committedFiles, "remove_me.txt") {
+		t.Fatalf("expected all selected files in HEAD commit, got:\n%s", committedFiles)
+	}
+	if strings.Contains(committedFiles, "keep_staged.txt") || strings.Contains(committedFiles, "keep_unstaged.txt") {
+		t.Fatalf("unselected files leaked into selective commit:\n%s", committedFiles)
+	}
+
+	// Verify real index & working tree still preserve unselected staged & unstaged files,
+	// while committed paths are clean.
+	statusOut, err := runGitRaw(repoDir, "status", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(statusOut, "M  keep_staged.txt") {
+		t.Fatalf("expected keep_staged.txt to remain staged in real index, got:\n%s", statusOut)
+	}
+	if !strings.Contains(statusOut, " M keep_unstaged.txt") {
+		t.Fatalf("expected keep_unstaged.txt to remain unstaged, got:\n%s", statusOut)
+	}
+	if strings.Contains(statusOut, "README.md") || strings.Contains(statusOut, "added.txt") || strings.Contains(statusOut, "remove_me.txt") {
+		t.Fatalf("expected committed selected paths to be clean in git status, got:\n%s", statusOut)
+	}
+}
+
+func TestSelectiveCommitRejectsInvalidEmptyOrUnchangedPaths(t *testing.T) {
+	t.Parallel()
+	repoDir := initTempGitRepo(t)
+	mgr := NewManager(repoDir)
+
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "empty", false, nil); err == nil {
+		t.Fatal("expected empty file list to fail")
+	}
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "traversal", false, []string{"../outside.txt"}); err == nil {
+		t.Fatal("expected path traversal to be rejected")
+	}
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "git-meta", false, []string{".git/config"}); err == nil {
+		t.Fatal("expected .git path to be rejected")
+	}
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "unchanged", false, []string{"README.md"}); err == nil {
+		t.Fatal("expected unchanged selected file to fail instead of creating an empty commit")
+	}
+
+	d1 := CommitRequestDigest("ses_1", "msg", false, nil, "a.go")
+	d2 := CommitRequestDigest("ses_1", "msg", false, nil, "b.go")
+	if d1 == d2 {
+		t.Fatal("expected CommitRequestDigest to differentiate selected file lists")
+	}
+	dOmitted := CommitRequestDigestWithFiles("ses_1", "msg", false, nil, nil, false)
+	dEmpty := CommitRequestDigestWithFiles("ses_1", "msg", false, nil, []string{}, true)
+	if dOmitted == dEmpty {
+		t.Fatal("expected CommitRequestDigestWithFiles to distinguish omitted vs explicit empty files")
+	}
+}

@@ -249,6 +249,13 @@ export const inspector: InspectorI18n = {
     verifyGateFailed: "测试失败 (退出码 {code})",
     verifyGateNotRun: "尚未运行测试",
     verifyGateFixBtn: "让 AI 修复",
+    selectedFilesSummary: "已选 {selected} / {total} 个文件",
+    selectAllFiles: "全选",
+    clearFileSelection: "全不选",
+    toggleFileSelection: "将 {file} 纳入提交与复审",
+    toggleFolderSelection: "将目录 {folder} 纳入提交与复审",
+    commitSelectedBtn: "提交所选 ({count})",
+    reviewSelectedCount: "仅复审已选中的 {count} 个文件",
   },
   memory: {
     empty: "暂无结构化记忆",

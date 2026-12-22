@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	cacheTTL            = 30 * 1000
-	maxCachedRecallDirs = 16
+	cacheTTL             = 30 * 1000
+	maxCachedRecallDirs  = 16
+	maxSearchDirectories = 16
 )
 
 type Turn struct {
@@ -52,6 +53,7 @@ type Source interface {
 type Result struct {
 	SessionID string  `json:"sessionID"`
 	Title     string  `json:"title"`
+	Directory string  `json:"directory,omitempty"`
 	Runtime   string  `json:"runtime,omitempty"`
 	Role      string  `json:"role,omitempty"`
 	Snippet   string  `json:"snippet"`
@@ -155,9 +157,14 @@ func (s *Service) Search(ctx context.Context, directory, query string, limit int
 		if exists && current.Score >= score {
 			continue
 		}
+		resultDir := strings.TrimSpace(doc.session.Directory)
+		if resultDir == "" {
+			resultDir = directory
+		}
 		best[doc.session.ID] = Result{
 			SessionID: doc.session.ID,
 			Title:     doc.session.Title,
+			Directory: resultDir,
 			Runtime:   doc.session.Runtime,
 			Role:      role,
 			Snippet:   textindex.Snippet(turnText, 5, 360),
@@ -175,6 +182,94 @@ func (s *Service) Search(ctx context.Context, directory, query string, limit int
 		results = results[:limit]
 	}
 	return Response{Directory: directory, Query: query, Results: results, Sessions: c.sessions, IndexedAt: c.indexedAt}, nil
+}
+
+// SearchDirectories merges BM25 recall matches across multiple registered workspace directories.
+func (s *Service) SearchDirectories(ctx context.Context, directories []string, query string, limit int) (Response, error) {
+	if s.source == nil {
+		return Response{}, errors.New("session recall is unavailable")
+	}
+	seenDirs := make(map[string]struct{}, len(directories))
+	dirs := make([]string, 0, len(directories))
+	for _, raw := range directories {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		if _, dup := seenDirs[d]; dup {
+			continue
+		}
+		seenDirs[d] = struct{}{}
+		dirs = append(dirs, d)
+		if len(dirs) >= maxSearchDirectories {
+			break
+		}
+	}
+	if len(dirs) == 0 {
+		return Response{}, errors.New("directory is required")
+	}
+	if len(dirs) == 1 {
+		return s.Search(ctx, dirs[0], query, limit)
+	}
+	if limit <= 0 || limit > 30 {
+		limit = 8
+	}
+
+	best := make(map[string]Result)
+	totalSessions := 0
+	var latestIndexed int64
+	var firstErr error
+	succeeded := 0
+
+	for _, dir := range dirs {
+		resp, err := s.Search(ctx, dir, query, limit)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		succeeded++
+		totalSessions += resp.Sessions
+		if resp.IndexedAt > latestIndexed {
+			latestIndexed = resp.IndexedAt
+		}
+		for _, item := range resp.Results {
+			if strings.TrimSpace(item.Directory) == "" {
+				item.Directory = dir
+			}
+			if existing, ok := best[item.SessionID]; ok {
+				if existing.Score > item.Score || (existing.Score == item.Score && existing.UpdatedAt >= item.UpdatedAt) {
+					continue
+				}
+			}
+			best[item.SessionID] = item
+		}
+	}
+	if succeeded == 0 && firstErr != nil {
+		return Response{}, firstErr
+	}
+
+	results := make([]Result, 0, len(best))
+	for _, item := range best {
+		results = append(results, item)
+	}
+	sort.SliceStable(results, func(i, j int) bool {
+		if results[i].Score != results[j].Score {
+			return results[i].Score > results[j].Score
+		}
+		return results[i].UpdatedAt > results[j].UpdatedAt
+	})
+	if len(results) > limit {
+		results = results[:limit]
+	}
+	return Response{
+		Directory: dirs[0],
+		Query:     query,
+		Results:   results,
+		Sessions:  totalSessions,
+		IndexedAt: latestIndexed,
+	}, nil
 }
 
 func (s *Service) index(ctx context.Context, directory string) (*cached, error) {
@@ -308,7 +403,16 @@ func (s *Service) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	response, err := s.Search(r.Context(), r.URL.Query().Get("directory"), r.URL.Query().Get("q"), limit)
+	dirs := r.URL.Query()["directory"]
+	var (
+		response Response
+		err      error
+	)
+	if len(dirs) > 1 {
+		response, err = s.SearchDirectories(r.Context(), dirs, r.URL.Query().Get("q"), limit)
+	} else {
+		response, err = s.Search(r.Context(), r.URL.Query().Get("directory"), r.URL.Query().Get("q"), limit)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

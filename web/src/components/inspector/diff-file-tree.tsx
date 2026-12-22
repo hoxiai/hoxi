@@ -1,5 +1,5 @@
 // web/src/components/inspector/diff-file-tree.tsx
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   ChevronRight,
   ChevronsDownUp,
@@ -222,10 +222,29 @@ export function GeneratedFileBadge(props: { generated?: boolean }) {
   );
 }
 
+function collectFilesByFolder(
+  node: RawFolderNode,
+  out: Map<string, string[]>
+): string[] {
+  const files = node.files.map((f) => f.file);
+  for (const child of node.folders.values()) {
+    const childFiles = collectFilesByFolder(child, out);
+    files.push(...childFiles);
+  }
+  if (node.path) {
+    out.set(node.path, files);
+  }
+  return files;
+}
+
 export default function DiffFileTree(props: {
   diffs: SnapshotFileDiff[];
   stripRepoPrefix?: string;
   hideHeader?: boolean;
+  selectable?: boolean;
+  isFileSelected?: (file: string) => boolean;
+  onToggleFile?: (file: string) => void;
+  onToggleFiles?: (files: string[], selected: boolean) => void;
   onSelectFile: (file: string) => void;
 }) {
   const [collapsed, setCollapsed] = createSignal<Record<string, boolean>>({});
@@ -233,6 +252,23 @@ export default function DiffFileTree(props: {
 
   const treeRoot = createMemo(() => buildDiffTreeRoot(props.diffs, props.stripRepoPrefix));
   const allFolderIds = createMemo(() => collectAllFolderIds(treeRoot()));
+  const filesByFolder = createMemo(() => {
+    const map = new Map<string, string[]>();
+    collectFilesByFolder(treeRoot(), map);
+    return map;
+  });
+  const allFilePaths = createMemo(() => props.diffs.map((d) => d.file));
+  const selectedFileCount = createMemo(() => {
+    if (!props.selectable || !props.isFileSelected) return props.diffs.length;
+    let count = 0;
+    for (const d of props.diffs) {
+      if (props.isFileSelected(d.file)) count++;
+    }
+    return count;
+  });
+  const hasPartialSelection = createMemo(
+    () => Boolean(props.selectable && props.diffs.length > 0 && selectedFileCount() < props.diffs.length)
+  );
 
   const rows = createMemo(() => {
     const list: FlatDiffTreeRow[] = [];
@@ -314,31 +350,59 @@ export default function DiffFileTree(props: {
 
   return (
     <div class="space-y-0.5">
-      {/* Quiet Collapse/Expand Control when multiple folders exist */}
-      <Show when={!props.hideHeader && allFolderIds().length > 1}>
-        <div class="flex items-center justify-end px-1 pb-0.5">
-          <button
-            type="button"
-            onClick={toggleAllFolders}
-            class="shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-            title={
-              anyCollapsed()
-                ? t("inspector.diffs.expandAll")
-                : t("inspector.diffs.collapseAll")
-            }
-          >
-            <Show
-              when={anyCollapsed()}
-              fallback={<ChevronsDownUp size={11} />}
+      {/* Selection Summary & Collapse/Expand Control */}
+      <Show when={(!props.hideHeader && allFolderIds().length > 1) || hasPartialSelection()}>
+        <div class="flex items-center justify-between gap-2 px-1 pb-0.5">
+          <Show when={hasPartialSelection()} fallback={<span />}>
+            <div class="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+              <span class="font-medium tabular-nums text-[var(--accent-primary)]">
+                {t("inspector.diffs.selectedFilesSummary", {
+                  selected: selectedFileCount(),
+                  total: props.diffs.length,
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => props.onToggleFiles?.(allFilePaths(), true)}
+                class="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {t("inspector.diffs.selectAllFiles")}
+              </button>
+              <Show when={selectedFileCount() > 0}>
+                <button
+                  type="button"
+                  onClick={() => props.onToggleFiles?.(allFilePaths(), false)}
+                  class="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {t("inspector.diffs.clearFileSelection")}
+                </button>
+              </Show>
+            </div>
+          </Show>
+          <Show when={!props.hideHeader && allFolderIds().length > 1}>
+            <button
+              type="button"
+              onClick={toggleAllFolders}
+              class="shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-faint)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              title={
+                anyCollapsed()
+                  ? t("inspector.diffs.expandAll")
+                  : t("inspector.diffs.collapseAll")
+              }
             >
-              <ChevronsUpDown size={11} />
-            </Show>
-            <span>
-              {anyCollapsed()
-                ? t("inspector.diffs.expandAll")
-                : t("inspector.diffs.collapseAll")}
-            </span>
-          </button>
+              <Show
+                when={anyCollapsed()}
+                fallback={<ChevronsDownUp size={11} />}
+              >
+                <ChevronsUpDown size={11} />
+              </Show>
+              <span>
+                {anyCollapsed()
+                  ? t("inspector.diffs.expandAll")
+                  : t("inspector.diffs.collapseAll")}
+              </span>
+            </button>
+          </Show>
         </div>
       </Show>
 
@@ -351,14 +415,53 @@ export default function DiffFileTree(props: {
               fallback={(() => {
                 const folderRow = row as FlatFolderRow;
                 const repoBranch = () => folderRepoBranch(folderRow);
+                const folderFiles = () => filesByFolder().get(folderRow.id) ?? [];
+                const folderCheckedCount = () => {
+                  if (!props.selectable || !props.isFileSelected) return folderFiles().length;
+                  let n = 0;
+                  for (const f of folderFiles()) {
+                    if (props.isFileSelected(f)) n++;
+                  }
+                  return n;
+                };
+                const folderAllChecked = () =>
+                  folderFiles().length > 0 && folderCheckedCount() === folderFiles().length;
+                const folderIndeterminate = () =>
+                  folderCheckedCount() > 0 && folderCheckedCount() < folderFiles().length;
                 return (
-                  <button
-                    type="button"
+                  <div
+                    role="button"
+                    tabIndex={0}
                     onClick={() => toggleFolder(folderRow.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleFolder(folderRow.id);
+                      }
+                    }}
                     class="w-full flex items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                     style={{ "padding-left": `${folderRow.depth * 14 + 10}px` }}
                   >
                     <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                      <Show when={props.selectable && props.onToggleFiles}>
+                        <input
+                          type="checkbox"
+                          checked={folderAllChecked()}
+                          ref={(el) => {
+                            createEffect(() => {
+                              el.indeterminate = folderIndeterminate();
+                            });
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() =>
+                            props.onToggleFiles?.(folderFiles(), !folderAllChecked())
+                          }
+                          aria-label={t("inspector.diffs.toggleFolderSelection", {
+                            folder: folderRow.label,
+                          })}
+                          class="h-3.5 w-3.5 shrink-0 accent-[var(--accent-primary)] cursor-pointer"
+                        />
+                      </Show>
                       <span
                         class="hoxi-chevron text-[var(--text-muted)] shrink-0"
                         data-open={!collapsed()[folderRow.id] ? "true" : "false"}
@@ -400,7 +503,7 @@ export default function DiffFileTree(props: {
                         }}
                       />
                     </div>
-                  </button>
+                  </div>
                 );
               })()}
             >
@@ -408,6 +511,8 @@ export default function DiffFileTree(props: {
                 const fileRow = row as FlatFileRow;
                 const diff = fileRow.diff;
                 const noteCount = () => commentCountsByFile()[diff.file] || 0;
+                const selected = () =>
+                  !props.selectable || !props.isFileSelected || props.isFileSelected(diff.file);
                 return (
                   <div
                     role="button"
@@ -419,11 +524,25 @@ export default function DiffFileTree(props: {
                         props.onSelectFile(diff.file);
                       }
                     }}
-                    class="group w-full flex items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                    class={`group w-full flex items-center justify-between gap-2 rounded-lg py-1.5 pr-2.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                      selected() ? "" : "opacity-55"
+                    }`}
                     style={{ "padding-left": `${fileRow.depth * 14 + 12}px` }}
                     title={diff.file}
                   >
                     <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                      <Show when={props.selectable && props.onToggleFile}>
+                        <input
+                          type="checkbox"
+                          checked={selected()}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => props.onToggleFile?.(diff.file)}
+                          aria-label={t("inspector.diffs.toggleFileSelection", {
+                            file: fileRow.name,
+                          })}
+                          class="h-3.5 w-3.5 shrink-0 accent-[var(--accent-primary)] cursor-pointer"
+                        />
+                      </Show>
                       <FileIcon
                         node={{ path: diff.file, type: "file" }}
                         class="w-4 h-4 shrink-0"

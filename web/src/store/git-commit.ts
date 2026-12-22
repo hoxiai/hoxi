@@ -308,10 +308,14 @@ let pendingCommitAttempt: { signature: string; clientRequestId: string } | null 
  */
 export async function commitWorktreeChanges(
   message: string,
-  options: { push?: boolean; directory?: string; clientRequestId?: string } = {}
+  options: { push?: boolean; directory?: string; files?: string[]; clientRequestId?: string } = {}
 ): Promise<CommitAndPushResponse> {
   const target = worktreeTarget(options.directory);
-  const signature = `${target.key}\0${message.trim()}\0${Boolean(options.push)}\0${target.directory || ""}`;
+  const filesPart =
+    options.files !== undefined
+      ? `\0files:${[...options.files].sort().join(",")}`
+      : "";
+  const signature = `${target.key}\0${message.trim()}\0${Boolean(options.push)}\0${target.directory || ""}${filesPart}`;
   const clientRequestId =
     options.clientRequestId?.trim() ||
     (pendingCommitAttempt?.signature === signature
@@ -323,6 +327,7 @@ export async function commitWorktreeChanges(
     const res = await hoxiAPI.commitWorktree(target.key, message, {
       push: options.push,
       directory: target.directory,
+      ...(options.files !== undefined ? { files: options.files } : {}),
       clientRequestId,
     });
     pendingCommitAttempt = null;

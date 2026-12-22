@@ -71,6 +71,7 @@ export default function DiffReviewPanel(props: {
   sessionID?: string | null;
   scope: "worktree" | "session";
   diffs: SnapshotFileDiff[];
+  selectedFiles?: string[];
   hasReviewableChanges?: boolean;
   onSelectFile: (file: string) => void;
   onClose: () => void;
@@ -114,6 +115,7 @@ export default function DiffReviewPanel(props: {
       sessionID: props.sessionID,
       scope: props.scope,
       diffs: props.diffs,
+      selectedFiles: props.selectedFiles,
       model: chosen,
     });
   };
@@ -230,6 +232,13 @@ export default function DiffReviewPanel(props: {
           <span class="text-[12px] font-semibold text-[var(--text-primary)] truncate">
             {t("inspector.diffs.reviewPanelTitle")}
           </span>
+          <Show when={props.selectedFiles && props.selectedFiles.length > 0}>
+            <span class="shrink-0 rounded-md bg-[var(--bg-panel)] px-1.5 py-0.2 text-[10px] font-mono text-[var(--text-secondary)]">
+              {t("inspector.diffs.reviewSelectedCount", {
+                count: props.selectedFiles?.length ?? 0,
+              })}
+            </span>
+          </Show>
           <Show when={modelResolution().isCrossModel}>
             <span
               title={t("inspector.diffs.reviewCrossModelHint")}

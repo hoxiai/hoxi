@@ -12,6 +12,13 @@ import {
   type RecallResult,
   type RecallSearchResponse,
 } from "../services/recall-api";
+import { sessionDirectory } from "./session-query";
+import {
+  isWorkSurfacePath,
+  normalizeFolderPath,
+  workspacePrimaryFolder,
+} from "./workspace-folders";
+import { workspace } from "./workspace-state";
 
 export type {
   CodeIndexResult,
@@ -38,9 +45,45 @@ export function searchCodeIndex(
 }
 
 export function searchSessionRecall(
-  directory: string,
+  directories: string | string[],
   query: string,
   limit = 8
 ): Promise<RecallSearchResponse> {
-  return apiSearchSessionRecall(directory, query, limit);
+  return apiSearchSessionRecall(directories, query, limit);
+}
+
+/**
+ * Collects unique visible code-workspace root directories for cross-workspace
+ * full-text conversation recall (active workspace first, capped at 16).
+ */
+export function collectRecallSearchDirectories(): string[] {
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+  const push = (raw?: string | null) => {
+    const clean = (raw || "").trim();
+    if (!clean) return;
+    const norm = normalizeFolderPath(clean);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    dirs.push(clean);
+  };
+
+  const activeDir =
+    (workspace.activeSessionID ? sessionDirectory(workspace.activeSessionID) : undefined) ||
+    workspace.rootDir;
+  if (activeDir && !isWorkSurfacePath(activeDir)) {
+    push(activeDir);
+  }
+  if (workspace.rootDir && !isWorkSurfacePath(workspace.rootDir)) {
+    push(workspace.rootDir);
+  }
+  for (const profile of workspace.savedWorkspaces) {
+    if (profile.hidden || profile.archived || profile.surface === "work") continue;
+    const primary = workspacePrimaryFolder(profile);
+    if (primary && !isWorkSurfacePath(primary)) {
+      push(primary);
+    }
+    if (dirs.length >= 16) break;
+  }
+  return dirs;
 }

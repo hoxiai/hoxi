@@ -249,6 +249,13 @@ export const inspector = {
     verifyGateFailed: "Tests failed (exit {code})",
     verifyGateNotRun: "Tests not run",
     verifyGateFixBtn: "Fix with AI",
+    selectedFilesSummary: "Selected {selected} / {total} files",
+    selectAllFiles: "Select all",
+    clearFileSelection: "Clear",
+    toggleFileSelection: "Include {file} in commit & review",
+    toggleFolderSelection: "Include folder {folder} in commit & review",
+    commitSelectedBtn: "Commit selected ({count})",
+    reviewSelectedCount: "Reviewing {count} selected file(s)",
   },
   memory: {
     empty: "No structured memory yet.",

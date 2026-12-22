@@ -151,6 +151,7 @@ export async function commitWorktreeWithRecovery(
     push?: boolean;
     directory?: string;
     sessionDiffs?: SnapshotFileDiff[];
+    files?: string[];
     clientRequestId?: string;
   }
 ): Promise<CommitAndPushResponse> {
@@ -174,6 +175,7 @@ export async function commitWorktreeWithRecovery(
         ...(opts?.push ? { push: true } : {}),
         ...(opts?.directory ? { directory: opts.directory } : {}),
         ...(opts?.sessionDiffs !== undefined ? { sessionDiffs: opts.sessionDiffs } : {}),
+        ...(opts?.files !== undefined ? { files: opts.files } : {}),
       }),
     });
   } catch (err) {

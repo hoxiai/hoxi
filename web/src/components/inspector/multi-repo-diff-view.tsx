@@ -14,13 +14,18 @@ import type { SnapshotFileDiff } from "../../services/sse-types";
 import {
   activeDirectory,
   commitWorktreeChanges,
+  filterSelectedDiffs,
   generateSmartCommitMessage,
+  hasPartialDiffSelection,
+  isDiffFileSelected,
   pushWorktreeChanges,
+  toggleDiffFileSelected,
+  toggleDiffFilesBatch,
   workspace,
 } from "../../store/workspace";
 import { DiffChanges } from "../icons";
 import { t } from "../../i18n";
-import DiffFileTree from "./diff-file-tree";
+import DiffFileTree, { stripRepoPrefixFromFile } from "./diff-file-tree";
 import PullRequestBadge from "./PullRequestBadge";
 import { openRemoteCompareURL, synthesizeAICommitMessage } from "./pierre-diff-parts";
 import AICommitFallbackToast from "./ai-commit-fallback-toast";
@@ -56,12 +61,19 @@ function RepoDiffCard(props: {
   const [committedHash, setCommittedHash] = createSignal<string | null>(null);
   const [lastCompareURL, setLastCompareURL] = createSignal<string | null>(null);
 
+  const sessionKey = () => workspace.activeSessionID || "__root__";
   const repoDir = () =>
     props.bucket.directory || activeDirectory() || workspace.rootDir || undefined;
   const compareURL = () => lastCompareURL() || props.bucket.compareURL || "";
+  const selectedRepoDiffs = createMemo(() =>
+    filterSelectedDiffs(sessionKey(), props.bucket.diffs)
+  );
+  const partialRepoSelection = createMemo(() =>
+    hasPartialDiffSelection(sessionKey(), props.bucket.diffs)
+  );
 
   const onGenerateAICommit = async () => {
-    const repoDiffs = props.bucket.diffs;
+    const repoDiffs = selectedRepoDiffs().length > 0 ? selectedRepoDiffs() : props.bucket.diffs;
     setCommitMsg(synthesizeAICommitMessage(workspace.activeSessionID, repoDiffs));
     const smart = await generateSmartCommitMessage(workspace.activeSessionID, repoDiffs);
     if (smart) setCommitMsg(smart);
@@ -69,13 +81,24 @@ function RepoDiffCard(props: {
 
   const onCommitRepo = async (push = false) => {
     const msg = commitMsg().trim();
-    if (!msg || committing() || pushing()) return;
+    const chosenDiffs = selectedRepoDiffs();
+    if (!msg || committing() || pushing() || (partialRepoSelection() && chosenDiffs.length === 0)) return;
     setCommitting(true);
     if (push) setPushing(true);
     try {
-      const res = await commitWorktreeChanges(msg, { push, directory: repoDir() });
+      const files = partialRepoSelection()
+        ? chosenDiffs.map((d) => stripRepoPrefixFromFile(d.file, d.repo || props.bucket.repo))
+        : undefined;
+      const res = await commitWorktreeChanges(msg, { push, directory: repoDir(), files });
       setCommitMsg("");
       setCommitOpen(false);
+      if (partialRepoSelection()) {
+        toggleDiffFilesBatch(
+          sessionKey(),
+          chosenDiffs.map((d) => d.file),
+          true
+        );
+      }
       if (res.compareURL) setLastCompareURL(res.compareURL);
       setCommittedHash(res.commit || "HEAD");
       setTimeout(() => setCommittedHash(null), 5000);
@@ -263,7 +286,12 @@ function RepoDiffCard(props: {
             <div class="col-span-2 flex items-center justify-end gap-1.5">
               <button
                 type="button"
-                disabled={!commitMsg().trim() || committing() || pushing()}
+                disabled={
+                  !commitMsg().trim() ||
+                  committing() ||
+                  pushing() ||
+                  (partialRepoSelection() && selectedRepoDiffs().length === 0)
+                }
                 onClick={() => void onCommitRepo(false)}
                 class="hoxi-press inline-flex items-center gap-1 rounded-md bg-[var(--bg-inset)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
               >
@@ -271,14 +299,23 @@ function RepoDiffCard(props: {
                 <span>
                   {committing() && !pushing()
                     ? t("inspector.diffs.committing")
-                    : t("inspector.diffs.commitBtn", {
-                        count: props.bucket.diffs.length,
-                      })}
+                    : partialRepoSelection()
+                      ? t("inspector.diffs.commitSelectedBtn", {
+                          count: selectedRepoDiffs().length,
+                        })
+                      : t("inspector.diffs.commitBtn", {
+                          count: props.bucket.diffs.length,
+                        })}
                 </span>
               </button>
               <button
                 type="button"
-                disabled={!commitMsg().trim() || committing() || pushing()}
+                disabled={
+                  !commitMsg().trim() ||
+                  committing() ||
+                  pushing() ||
+                  (partialRepoSelection() && selectedRepoDiffs().length === 0)
+                }
                 onClick={() => void onCommitRepo(true)}
                 class="hoxi-press inline-flex items-center gap-1 rounded-md bg-[var(--accent-primary)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
@@ -342,6 +379,12 @@ function RepoDiffCard(props: {
             <div class="p-1.5">
               <DiffFileTree
                 diffs={props.bucket.diffs}
+                selectable={props.bucket.diffs.length > 1}
+                isFileSelected={(file) => isDiffFileSelected(sessionKey(), file)}
+                onToggleFile={(file) => toggleDiffFileSelected(sessionKey(), file)}
+                onToggleFiles={(files, selected) =>
+                  toggleDiffFilesBatch(sessionKey(), files, selected)
+                }
                 onSelectFile={props.onSelectFile}
                 stripRepoPrefix={props.bucket.repo}
                 hideHeader={true}

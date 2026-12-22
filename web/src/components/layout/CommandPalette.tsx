@@ -38,17 +38,24 @@ import {
 import { hoxiAPI } from "../../services/api";
 import {
   canDelegateFromSession,
+  collectRecallSearchDirectories,
   defaultWorkspaceDir,
+  findWorkspaceProfileByDir,
   isMacDesktopPlatform,
   isSessionArchived,
   isSessionBusy,
+  normalizeFolderPath,
   openDelegationModal,
   openFileInInspector,
   openHandoffModal,
   openManageWorkspacesModal,
   openScheduleModal,
+  openSessionDeepLink,
   openSettingsModal,
   openShareImageModal,
+  requestOpenDiffReview,
+  resolveProjectMemoryDirectory,
+  searchSessionRecall,
   selectSession,
   sessionDirectory,
   setSidebarProjectMode,
@@ -59,6 +66,7 @@ import {
   toggleSideChat,
   toggleTheme,
   workspace,
+  type RecallResult,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { readDirectorySlashCommands } from "../timeline/composer-autocomplete";
@@ -68,7 +76,7 @@ import { isWorkSurface, surfaceExtension } from "./surface-extension";
 export type CommandPaletteMode = "actions" | "files";
 
 type PaletteIcon = Component<{ size?: number; class?: string }>;
-type PaletteGroup = "actions" | "commands" | "sessions" | "files";
+type PaletteGroup = "actions" | "commands" | "sessions" | "messages" | "files";
 
 interface PaletteItem {
   id: string;
@@ -115,9 +123,11 @@ export default function CommandPalette(props: CommandPaletteProps) {
   const [query, setQuery] = createSignal("");
   const [selectedIndex, setSelectedIndex] = createSignal(0);
   const [fileResults, setFileResults] = createSignal<Array<{ path: string; name: string }>>([]);
+  const [recallResults, setRecallResults] = createSignal<RecallResult[]>([]);
   const [searching, setSearching] = createSignal(false);
   let inputRef: HTMLInputElement | undefined;
   let requestGeneration = 0;
+  let recallGeneration = 0;
 
   const activeSessionID = () => workspace.activeSessionID;
   const isMac = isMacDesktopPlatform();
@@ -160,6 +170,17 @@ export default function CommandPalette(props: CommandPaletteProps) {
         label: t("commandPalette.actionOpenDiffs"),
         icon: GitCompare,
         run: () => setWorkspace({ inspectorOpen: true, inspectorTab: "diffs" }),
+      },
+      {
+        id: "review-diff",
+        group: "actions",
+        label: t("commandPalette.actionReviewDiff"),
+        icon: ShieldCheck,
+        run: () => {
+          const key = activeSessionID() || "__root__";
+          setWorkspace({ inspectorOpen: true, inspectorTab: "diffs", inspectedDiffFile: null });
+          requestOpenDiffReview(key, true);
+        },
       },
       {
         id: "open-memory",
@@ -448,25 +469,100 @@ export default function CommandPalette(props: CommandPaletteProps) {
       .filter((entry) => entry.score >= 0)
       .slice(0, q ? 12 : 6)
       .map((entry) => entry.item);
-    return q.startsWith("/") ? [...commands, ...actions, ...sessions] : [...actions, ...commands, ...sessions];
+    const activeRootNorm = normalizeFolderPath(workspace.rootDir || "");
+    const titleMatchedIDs = new Set(sessions.map((s) => s.id.replace(/^session:/, "")));
+    const messages: PaletteItem[] = q.length >= 2 && !q.startsWith("/")
+      ? recallResults()
+          .filter((hit) => {
+            const snippet = hit.snippet.replace(/\s+/g, " ").trim();
+            const title = (hit.title || "").replace(/\s+/g, " ").trim();
+            return !(titleMatchedIDs.has(hit.sessionID) && snippet === title);
+          })
+          .map((hit) => {
+          const hitDir = (hit.directory || "").trim();
+          const hitRootDir = hitDir ? (resolveProjectMemoryDirectory(hitDir) || hitDir) : "";
+          const profile = hitRootDir ? findWorkspaceProfileByDir(hitRootDir) : undefined;
+          const isOtherWorkspace =
+            Boolean(hitRootDir) &&
+            Boolean(activeRootNorm) &&
+            normalizeFolderPath(hitRootDir) !== activeRootNorm;
+          return {
+            id: `recall:${hit.sessionID}`,
+            group: "messages" as const,
+            label: hit.title || hit.sessionID,
+            detail: hit.snippet.replace(/\s+/g, " ").trim(),
+            shortcut: isOtherWorkspace
+              ? profile?.name || pathBaseName(hitRootDir)
+              : undefined,
+            icon: MessageCircle,
+            run: () => {
+              if (hitRootDir && isOtherWorkspace) {
+                openSessionDeepLink({ sessionID: hit.sessionID, directory: hitRootDir });
+              } else {
+                void selectSession(hit.sessionID);
+              }
+            },
+          };
+        })
+      : [];
+    return q.startsWith("/")
+      ? [...commands, ...actions, ...sessions]
+      : [...actions, ...commands, ...sessions, ...messages];
   });
 
   createEffect(() => {
     const mode = props.mode;
     if (!mode) {
       requestGeneration++;
+      recallGeneration++;
       setQuery("");
       setSelectedIndex(0);
       setFileResults([]);
+      setRecallResults([]);
       setSearching(false);
       return;
     }
     requestGeneration++;
+    recallGeneration++;
     setQuery("");
     setSelectedIndex(0);
     setFileResults([]);
+    setRecallResults([]);
     setSearching(false);
     queueMicrotask(() => inputRef?.focus());
+  });
+
+  createEffect(() => {
+    if (props.mode !== "actions") return;
+    const q = query().trim();
+    const generation = ++recallGeneration;
+    if (q.length < 2 || q.startsWith("/")) {
+      setRecallResults([]);
+      setSearching(false);
+      return;
+    }
+    const dirs = collectRecallSearchDirectories();
+    if (dirs.length === 0) {
+      setRecallResults([]);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    const timer = setTimeout(() => {
+      void searchSessionRecall(dirs, q, 8)
+        .then((resp) => {
+          if (generation === recallGeneration) {
+            setRecallResults(resp.results ?? []);
+          }
+        })
+        .catch(() => {
+          if (generation === recallGeneration) setRecallResults([]);
+        })
+        .finally(() => {
+          if (generation === recallGeneration) setSearching(false);
+        });
+    }, 200);
+    onCleanup(() => clearTimeout(timer));
   });
 
   createEffect(() => {
@@ -539,7 +635,9 @@ export default function CommandPalette(props: CommandPaletteProps) {
         ? t("commandPalette.commands")
         : group === "sessions"
           ? t("commandPalette.sessions")
-          : t("commandPalette.files");
+          : group === "messages"
+            ? t("commandPalette.messages")
+            : t("commandPalette.files");
 
   return (
     <Presence when={Boolean(props.mode)}>

@@ -4,6 +4,7 @@ import { requestJSON } from "./http";
 export interface RecallResult {
   sessionID: string;
   title: string;
+  directory?: string;
   runtime?: string;
   role?: string;
   snippet: string;
@@ -21,11 +22,18 @@ export interface RecallSearchResponse {
 }
 
 export async function searchSessionRecall(
-  directory: string,
+  directories: string | string[],
   query: string,
   limit = 8
 ): Promise<RecallSearchResponse> {
-  return requestJSON<RecallSearchResponse>(
-    `/api/hoxi/recall/search?directory=${encodeURIComponent(directory)}&q=${encodeURIComponent(query)}&limit=${limit}`
-  );
+  const list = (Array.isArray(directories) ? directories : [directories])
+    .map((d) => d.trim())
+    .filter(Boolean);
+  const params = new URLSearchParams();
+  for (const dir of list) {
+    params.append("directory", dir);
+  }
+  params.set("q", query);
+  params.set("limit", String(limit));
+  return requestJSON<RecallSearchResponse>(`/api/hoxi/recall/search?${params.toString()}`);
 }

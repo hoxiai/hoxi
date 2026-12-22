@@ -149,7 +149,7 @@ func (m *worktreeManager) handleReviewDiff(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if strings.EqualFold(strings.TrimSpace(req.Scope), "session") && len(req.Files) > 0 {
+	if len(req.Files) > 0 {
 		diffs = filterDiffsByRequestedFiles(diffs, req.Files)
 	}
 
