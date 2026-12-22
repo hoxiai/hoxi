@@ -67,12 +67,16 @@ async function checkCrowdedBusyComposer(opts: {
   dirty?: boolean;
   exemptCount?: number;
   agentMode?: string;
+  runtime?: "native" | "opencode";
+  commandSandboxOn?: boolean;
 }) {
   const exemptCount = opts.exemptCount ?? 0;
   const compactControls = opts.approvalMode === "auto";
   const agentMode = opts.agentMode ?? "build";
   const dirty = opts.dirty ?? Boolean(opts.isolated);
-  const sid = `ses_crowded_${opts.language}_${opts.approvalMode}_${opts.fontScale}_${opts.width}_${Boolean(opts.isolated)}_${dirty}_${exemptCount}_${agentMode}`;
+  const runtime = opts.runtime ?? "native";
+  const commandSandboxOn = Boolean(opts.commandSandboxOn);
+  const sid = `ses_crowded_${opts.language}_${opts.approvalMode}_${opts.fontScale}_${opts.width}_${Boolean(opts.isolated)}_${dirty}_${exemptCount}_${agentMode}_${runtime}_${commandSandboxOn}`;
   const model = { providerID: "google", modelID: "gemini-4-neon" };
   const variants = { xhigh: { reasoningEffort: "xhigh" } };
   const turns: MessageTurn[] = [{
@@ -89,10 +93,21 @@ async function checkCrowdedBusyComposer(opts: {
   const isolated = Boolean(opts.isolated);
   const meta = {
     sessionID: sid, directory: "/probe", isolated, dirty,
-    changedFiles: dirty ? 12 : 0, uncommittedLines: dirty ? 24 : 0,
+    changedFiles: dirty ? 14 : 0, uncommittedLines: dirty ? 24 : 0,
     additions: dirty ? 18 : 0, deletions: dirty ? 6 : 0,
   };
   hoxiAPI.getWorktreeStatus = async () => meta;
+  const prevFetch = window.fetch;
+  window.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("/api/hoxi/sandbox/session")) {
+      return new Response(
+        JSON.stringify({ sessionID: sid, enabled: commandSandboxOn, available: true }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return prevFetch(input, init);
+  };
   setLocale(opts.language);
   applyFontScaleToDOM(opts.fontScale);
   const highRiskExemptions = (HIGH_RISK_EXEMPTIONS as HighRiskExemption[]).slice(0, exemptCount);
@@ -109,7 +124,7 @@ async function checkCrowdedBusyComposer(opts: {
     setWorkspace({
       rootDir: "/probe", activeSessionID: sid, connected: true, bootstrappingSessions: false,
       inspectorOpen: false,
-      sessions: [{ id: sid, title: "Crowded toolbar", directory: "/probe", time: { created: 1, updated: 3 } }],
+      sessions: [{ id: sid, title: "Crowded toolbar", directory: "/probe", runtime, time: { created: 1, updated: 3 } }],
       providers: [{
         id: "google", name: "Google",
         models: {
@@ -138,23 +153,24 @@ async function checkCrowdedBusyComposer(opts: {
     await wait(200);
     const composer = root.querySelector<HTMLElement>(".chat-composer-glass")!;
     const toolbar = composer.querySelector<HTMLElement>(".composer-toolbar")!;
-    const label = `${opts.language}/${opts.approvalMode}/${opts.fontScale}/${opts.width}px/${isolated ? "worktree" : dirty ? "local-dirty" : "local"}/exempt=${exemptCount}/${agentMode}`;
+    const label = `${opts.language}/${opts.approvalMode}/${opts.fontScale}/${opts.width}px/${isolated ? "worktree" : dirty ? "local-dirty" : "local"}/exempt=${exemptCount}/${agentMode}/${runtime}${commandSandboxOn ? "/sandbox" : ""}`;
     if (compactControls) {
       // Content width of the composer with both side panes open.
       composer.style.boxSizing = "content-box";
       composer.style.width = "505px";
       assertEqual(getComputedStyle(toolbar).flexDirection, "row", `compact controls fit alongside Stop (${label})`);
     }
-    const expectSplitAtMidWide =
-      opts.width === 1100 &&
-      isolated &&
-      exemptCount > 0 &&
-      (opts.fontScale === "compact" || opts.fontScale === "default");
-    if (opts.width === 1100) {
+    if (opts.width >= 800) {
       assertEqual(
         getComputedStyle(toolbar).flexDirection,
-        expectSplitAtMidWide ? "column" : "row",
-        `${expectSplitAtMidWide ? "dual-wide-pill composer should split to two rows" : "wide composer should stay single-row"} (${label})`
+        "row",
+        `wide composer should stay single-row (${label})`
+      );
+    }
+    if (commandSandboxOn) {
+      assertTrue(
+        Boolean(toolbar.querySelector(`[title="${t("timeline.commandSandboxOn")}"]`)),
+        `command sandbox shield badge should render (${label})`
       );
     }
     assertToolbarGeometry(toolbar, `${label}/empty`);
@@ -180,6 +196,7 @@ async function checkCrowdedBusyComposer(opts: {
     dispose();
     root.remove();
     applyFontScaleToDOM("default");
+    window.fetch = prevFetch;
     hoxiAPI.fetchApprovalPolicy = async () => ({ exists: true, policy: { mode: "trusted" } });
     await loadApprovalPolicy();
   }
@@ -334,11 +351,19 @@ export async function runBrowserTest(): Promise<string[]> {
     await checkCrowdedBusyComposer({ language, approvalMode: "unattended", fontScale: "compact", width: 1100, isolated: true, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "compact", width: 1100, isolated: true, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "default", width: 1100, isolated: true, exemptCount: 9 });
+    await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "default", width: 1100, isolated: true, exemptCount: 9, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "compact", width: 1100, isolated: true, exemptCount: 9 });
+    await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "compact", width: 1100, isolated: true, exemptCount: 9, agentMode: "plan" });
+    await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "compact", width: 1100, isolated: true, exemptCount: 9, agentMode: "debug", commandSandboxOn: true });
+    await checkCrowdedBusyComposer({ language, approvalMode: "unattended", fontScale: "default", width: 1100, isolated: true, runtime: "opencode", agentMode: "plan" });
+    await checkCrowdedBusyComposer({ language, approvalMode: "unattended", fontScale: "compact", width: 1100, isolated: true, runtime: "opencode", agentMode: "debug" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "comfortable", width: 1100, isolated: true, exemptCount: 9, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "large", width: 1100, isolated: true, exemptCount: 9, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "large", width: 856, isolated: true, exemptCount: 9, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "large", width: 880, isolated: true, exemptCount: 9, agentMode: "plan" });
+    await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "default", width: 800, isolated: true, exemptCount: 9, agentMode: "debug", commandSandboxOn: true });
+    await checkCrowdedBusyComposer({ language, approvalMode: "unattended", fontScale: "default", width: 800, isolated: true, runtime: "opencode", agentMode: "debug" });
+    await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "default", width: 800, isolated: true, exemptCount: 9, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "trusted", fontScale: "default", width: 800, exemptCount: 9, agentMode: "plan" });
     await checkCrowdedBusyComposer({ language, approvalMode: "unattended", fontScale: "default", width: 816, dirty: true, agentMode: "debug" });
     results.push(`${language}: crowded busy composer toolbar stays aligned and single-line across widths and modes`);

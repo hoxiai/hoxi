@@ -626,22 +626,30 @@ textarea::-webkit-resizer {
   }
 }
 
-/* Only split back to two rows at compact/default widths when both sides carry wide pills. */
-@container (min-width: 716px) and (max-width: 771.98px) {
+/* Keep dual-wide-pill toolbars (e.g. worktree subtasks + exemption/warning badges)
+   on one aligned row at compact/default widths by compacting busy-draft actions
+   instead of dropping the right group onto a second row. */
+@container (min-width: 716px) and (max-width: 799.98px) {
   .composer-toolbar:has([data-composer-wide-left]):has([data-composer-wide-pill]) {
-    flex-direction: column;
-    align-items: stretch;
-  }
+    gap: 4px;
 
-  .composer-toolbar:has([data-composer-wide-left]):has([data-composer-wide-pill]) > .composer-toolbar-left {
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-  }
+    .composer-toolbar-right {
+      gap: 4px;
+    }
 
-  .composer-toolbar:has([data-composer-wide-left]):has([data-composer-wide-pill]) > .composer-toolbar-right {
-    flex-shrink: 1;
-    flex-wrap: wrap;
-    align-self: flex-end;
+    [data-spawn-subtask] {
+      width: 1.75rem;
+      padding-inline: 0;
+    }
+
+    [data-spawn-subtask] > span {
+      display: none;
+    }
+
+    [data-queue-send] {
+      width: 36px;
+      padding-inline: 0;
+    }
   }
 }
 
