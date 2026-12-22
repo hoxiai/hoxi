@@ -490,6 +490,17 @@ export type HoxiEvent =
         // sessionID -> ordered pending steer user message IDs waiting to be consumed.
         pendingSteer?: Record<string, string[]>;
         compacting?: Record<string, number>;
+        // Path-free attribution for busy sessions so collapsed workspaces can
+        // show accurate running badges before loading their session lists.
+        meta?: Record<
+          string,
+          {
+            projectID?: string;
+            parentID?: string;
+            surface?: "code" | "work";
+            archived?: boolean;
+          }
+        >;
       };
     }
   | {

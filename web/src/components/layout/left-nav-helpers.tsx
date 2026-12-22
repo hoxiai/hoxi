@@ -2,6 +2,7 @@
 import { Show } from "solid-js";
 import { Folder, FolderOpen } from "lucide-solid";
 import {
+  countRunningProjectSessions,
   DEFAULT_WORKSPACE_IDENTITY_COLOR,
   isActionableApprovalSession,
   isArchivedProjectPath,
@@ -204,57 +205,23 @@ export function badgeFor(
 }
 
 /**
- * Counts executing sessions that belong to one project, even when the user is
- * viewing a different project. Status is global, so the sidebar can show that
- * work is still running elsewhere without loading those projects' transcripts.
+ * Counts executing root tasks that belong to one code project, even when the
+ * user is viewing a different project or the project drawer is collapsed.
  */
 export function countRunningSessionsForProject(
   projectPath: string,
   sessions: SessionInfo[],
-  extraFolders?: Array<{ path: string } | string>
+  extraFolders?: Array<{ path: string } | string>,
+  projectID?: string | null
 ): number {
-  const roots = new Set<string>();
-  const addRoot = (p?: string | null) => {
-    const clean = normalizeFolderPath(p);
-    if (clean) roots.add(clean);
-  };
-  addRoot(projectPath);
-  if (extraFolders) {
-    for (const f of extraFolders) {
-      addRoot(typeof f === "string" ? f : f?.path);
-    }
-  }
-  if (roots.size === 0) return 0;
-  const seen = new Set<string>();
-  let count = 0;
-  const isRunning = (id: string) => {
-    const status = workspace.statusBySession[id]?.type;
-    return status === "busy" || status === "retry";
-  };
-  for (const session of sessions) {
-    if (session.parentID || !isRunning(session.id) || seen.has(session.id)) continue;
-    seen.add(session.id);
-    count++;
-  }
-  for (const [id, statusEntry] of Object.entries(workspace.statusBySession)) {
-    if (statusEntry?.type !== "busy" && statusEntry?.type !== "retry") continue;
-    if (seen.has(id)) continue;
-    const entry = workspace.sessionIndex[id];
-    if (!entry || entry.parentID) continue;
-    const dir = normalizeFolderPath(entry.directory);
-    if (!dir) continue;
-    let matches = false;
-    for (const root of roots) {
-      if (dir === root || dir.startsWith(`${root}/.hoxi/worktrees/`)) {
-        matches = true;
-        break;
-      }
-    }
-    if (!matches) continue;
-    seen.add(id);
-    count++;
-  }
-  return count;
+  return countRunningProjectSessions({
+    projectPath,
+    projectID,
+    sessions,
+    extraFolders,
+    surface: "code",
+    excludeArchived: true,
+  });
 }
 
 export function basename(p: string): string {

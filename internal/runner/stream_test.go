@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -183,5 +184,62 @@ func TestUnifiedSSEStartsWithStatusSnapshot(t *testing.T) {
 	body := w.Body.String()
 	if !strings.Contains(body, statusSnapshotEventType) || !strings.Contains(body, "ses_qdr_running") {
 		t.Fatalf("unified stream did not start with the busy snapshot: %s", body)
+	}
+}
+
+func TestStatusSnapshotIncludesPathFreeSessionMeta(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	other := t.TempDir()
+	workDir := t.TempDir()
+	svc := NewService(root, nil, statusbar.NewTracker(), filepath.Join(t.TempDir(), "store.json"))
+
+	now := time.Now().UnixMilli()
+	for _, rec := range []SessionRecord{
+		{ID: "ses_root", ProjectID: "ws_shopark", ProjectDir: root, Surface: "code", Runtime: "native", CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_child", ParentID: "ses_root", Subagent: true, ProjectDir: other, Runtime: "native", CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_work", ProjectID: "ws_work", ProjectDir: workDir, Surface: "work", Runtime: "native", CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_arch", ProjectID: "ws_shopark", ProjectDir: root, Surface: "code", ArchivedAt: now, Runtime: "native", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := svc.store.Put(rec); err != nil {
+			t.Fatalf("put %s: %v", rec.ID, err)
+		}
+	}
+
+	svc.mu.Lock()
+	svc.procs["ses_root"] = &activeProcess{sessionID: "ses_root", done: make(chan struct{})}
+	svc.childBusy["ses_child"] = true
+	svc.procs["ses_work"] = &activeProcess{sessionID: "ses_work", done: make(chan struct{})}
+	svc.procs["ses_arch"] = &activeProcess{sessionID: "ses_arch", done: make(chan struct{})}
+	svc.mu.Unlock()
+
+	frame := svc.statusSnapshotFrame()
+	for _, leaked := range []string{root, other, workDir} {
+		if strings.Contains(frame, leaked) {
+			t.Fatalf("snapshot frame leaked directory path %q: %s", leaked, frame)
+		}
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(frame), "data:"))
+	var evt struct {
+		Type       string `json:"type"`
+		Properties struct {
+			Busy []string                             `json:"busy"`
+			Meta map[string]statusSnapshotSessionMeta `json:"meta"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(payload), &evt); err != nil {
+		t.Fatalf("decode snapshot frame: %v\n%s", err, frame)
+	}
+	if got := evt.Properties.Meta["ses_root"]; got.ProjectID != "ws_shopark" || got.Surface != "code" || got.ParentID != "" || got.Archived {
+		t.Fatalf("unexpected ses_root meta: %+v", got)
+	}
+	if got := evt.Properties.Meta["ses_child"]; got.ProjectID != "ws_shopark" || got.ParentID != "ses_root" || got.Surface != "code" || got.Archived {
+		t.Fatalf("expected ses_child to inherit ancestor projectID/surface: %+v", got)
+	}
+	if got := evt.Properties.Meta["ses_work"]; got.ProjectID != "ws_work" || got.Surface != "work" || got.Archived {
+		t.Fatalf("unexpected ses_work meta: %+v", got)
+	}
+	if got := evt.Properties.Meta["ses_arch"]; got.ProjectID != "ws_shopark" || !got.Archived {
+		t.Fatalf("expected ses_arch to report archived=true: %+v", got)
 	}
 }

@@ -143,6 +143,79 @@ func (s *Service) setCompactionProgress(sessionID string, ap *activeProcess, tur
 	}
 }
 
+type statusSnapshotSessionMeta struct {
+	ProjectID string `json:"projectID,omitempty"`
+	ParentID  string `json:"parentID,omitempty"`
+	Surface   string `json:"surface,omitempty"`
+	Archived  bool   `json:"archived,omitempty"`
+}
+
+func (s *Service) busySessionMeta(busy []string) map[string]statusSnapshotSessionMeta {
+	out := make(map[string]statusSnapshotSessionMeta, len(busy))
+	if s.store == nil || len(busy) == 0 {
+		return out
+	}
+	for _, id := range busy {
+		rec, ok := s.store.Meta(id)
+		if !ok {
+			continue
+		}
+		projectID := strings.TrimSpace(rec.ProjectID)
+		parentID := strings.TrimSpace(rec.ParentID)
+		rawSurface := strings.TrimSpace(rec.Surface)
+		surfaceDir := firstNonEmptyStr(rec.ProjectDir, rec.WorktreePath)
+		archived := rec.ArchivedAt > 0
+
+		// Walk ancestor metadata in memory so running subagents inherit missing
+		// attribution, surface, or archived root state without touching disk.
+		if parentID != "" {
+			seen := map[string]bool{id: true}
+			curr := parentID
+			for depth := 0; depth < 8 && curr != "" && !seen[curr]; depth++ {
+				seen[curr] = true
+				parentRec, parentOK := s.store.Meta(curr)
+				if !parentOK {
+					break
+				}
+				if projectID == "" {
+					projectID = strings.TrimSpace(parentRec.ProjectID)
+				}
+				if rawSurface == "" {
+					rawSurface = strings.TrimSpace(parentRec.Surface)
+				}
+				if surfaceDir == "" {
+					surfaceDir = firstNonEmptyStr(parentRec.ProjectDir, parentRec.WorktreePath)
+				}
+				if parentRec.ArchivedAt > 0 {
+					archived = true
+				}
+				curr = strings.TrimSpace(parentRec.ParentID)
+			}
+		}
+
+		if projectID != "" {
+			if canonical, ok := s.canonicalProjectID(projectID); ok && canonical != "" {
+				projectID = canonical
+			}
+		}
+		surface := ""
+		if rawSurface != "" || surfaceDir != "" {
+			surface = NormalizeSessionSurface(rawSurface, surfaceDir)
+		}
+		meta := statusSnapshotSessionMeta{
+			ProjectID: projectID,
+			ParentID:  parentID,
+			Surface:   surface,
+			Archived:  archived,
+		}
+		if meta.ProjectID == "" && meta.ParentID == "" && meta.Surface == "" && !meta.Archived {
+			continue
+		}
+		out[id] = meta
+	}
+	return out
+}
+
 func (s *Service) statusSnapshotFrameAt(seq uint64) string {
 	busy := s.busySessionIDs()
 	sort.Strings(busy)
@@ -162,8 +235,12 @@ func (s *Service) statusSnapshotFrameAt(seq uint64) string {
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("data: {\"type\":%q,\"properties\":{\"scope\":%q,\"seq\":%d,\"busy\":%s,\"stalled\":%s,\"pendingSteer\":%s,\"compacting\":%s}}\n\n",
-		statusSnapshotEventType, statusSnapshotScope, seq, busyRaw, stalledRaw, pendingSteerRaw, compactingRaw)
+	metaRaw, err := json.Marshal(s.busySessionMeta(busy))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("data: {\"type\":%q,\"properties\":{\"scope\":%q,\"seq\":%d,\"busy\":%s,\"stalled\":%s,\"pendingSteer\":%s,\"compacting\":%s,\"meta\":%s}}\n\n",
+		statusSnapshotEventType, statusSnapshotScope, seq, busyRaw, stalledRaw, pendingSteerRaw, compactingRaw, metaRaw)
 }
 
 func (s *Service) serveSSE(w http.ResponseWriter, r *http.Request, sessionID string) {

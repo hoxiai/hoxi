@@ -1,5 +1,7 @@
 import { reconcile, unwrap } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
+import type { WorkspaceProfile } from "../services/api-types";
+import { countRunningSessionsForProject } from "../components/layout/left-nav-helpers";
 import { indexSession } from "../store/session-index";
 import {
   applyManagedStatusSnapshot,
@@ -8,7 +10,7 @@ import {
 import { isManagedSession, sessionDirectory } from "../store/session-query";
 import { clearSessionPendingApprovals, syncPendingPermissions } from "../store/approval-mode";
 import { findQuestionReply, syncPendingQuestions } from "../store/question-answers";
-import { setWorkspace, workspace } from "../store/workspace";
+import { countRunningWorkspaceSessions, setWorkspace, workspace } from "../store/workspace";
 import { assertEqual, describe, it } from "./test-harness";
 
 describe("cross-project execution status", () => {
@@ -365,6 +367,230 @@ describe("cross-project execution status", () => {
       assertEqual(workspace.pendingPermissions.length, 0);
     } finally {
       Object.assign(hoxiAPI, originalAPI);
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("attributes running workspace counts by projectID without double-counting shared folders", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const wsApay: WorkspaceProfile = {
+      id: "ws_apay",
+      name: "APay",
+      color: "#5EA0F7",
+      surface: "code",
+      folders: [{ id: "f_apay", path: "/code/apay", isPrimary: true, position: 0 }],
+      createdAt: "",
+      updatedAt: "",
+    };
+    const wsShopark: WorkspaceProfile = {
+      id: "ws_shopark",
+      name: "ShopArk",
+      color: "#5EA0F7",
+      surface: "code",
+      folders: [
+        { id: "f_shopark", path: "/code/shopark", isPrimary: true, position: 0 },
+        { id: "f_shopark_apay", path: "/code/apay", isPrimary: false, position: 1 },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+    try {
+      setWorkspace({
+        rootDir: "/code/shopark",
+        activeProjectID: "ws_shopark",
+        savedWorkspaces: [wsApay, wsShopark],
+        sessions: [],
+        sessionIndex: {},
+        statusBySession: { ses_apay_1: { type: "busy" } },
+        worktreeBySession: {},
+      });
+      indexSession({
+        id: "ses_apay_1",
+        title: "APay task",
+        directory: "/code/apay",
+        projectID: "ws_apay",
+        surface: "code",
+        managed: true,
+        time: { created: 1, updated: 1 },
+      });
+
+      assertEqual(countRunningSessionsForProject("/code/apay", [], wsApay.folders, "ws_apay"), 1);
+      assertEqual(countRunningSessionsForProject("/code/shopark", [], wsShopark.folders, "ws_shopark"), 0);
+      assertEqual(countRunningWorkspaceSessions("ws_apay"), 1);
+      assertEqual(countRunningWorkspaceSessions("ws_shopark"), 0);
+
+      // Even a legacy session without projectID in /code/apay belongs to APay (its primary owner),
+      // not to ShopArk which only attaches /code/apay as a secondary folder.
+      setWorkspace({
+        sessionIndex: { ses_legacy_apay: { directory: "/code/apay", updated: 2 } },
+        statusBySession: { ses_legacy_apay: { type: "busy" } },
+      });
+      assertEqual(countRunningSessionsForProject("/code/apay", [], wsApay.folders, "ws_apay"), 1);
+      assertEqual(countRunningSessionsForProject("/code/shopark", [], wsShopark.folders, "ws_shopark"), 0);
+
+      // Conversely, a session explicitly owned by ShopArk counts only under ShopArk,
+      // even when its execution directory is the shared folder.
+      setWorkspace({
+        sessionIndex: {},
+        statusBySession: { ses_shopark_1: { type: "busy" } },
+      });
+      indexSession({
+        id: "ses_shopark_1",
+        title: "ShopArk task",
+        directory: "/code/apay",
+        projectID: "ws_shopark",
+        surface: "code",
+        managed: true,
+        time: { created: 3, updated: 3 },
+      });
+      assertEqual(countRunningSessionsForProject("/code/shopark", [], wsShopark.folders, "ws_shopark"), 1);
+      assertEqual(countRunningSessionsForProject("/code/apay", [], wsApay.folders, "ws_apay"), 0);
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("filters surface/archived sessions and rolls running subagents up to their root task", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const wsShopark: WorkspaceProfile = {
+      id: "ws_shopark",
+      name: "ShopArk",
+      color: "#5EA0F7",
+      surface: "code",
+      folders: [{ id: "f_shopark", path: "/code/shopark", isPrimary: true, position: 0 }],
+      createdAt: "",
+      updatedAt: "",
+    };
+    try {
+      const rootSession = {
+        id: "ses_root",
+        title: "Root",
+        directory: "/code/shopark",
+        projectID: "ws_shopark",
+        surface: "code" as const,
+        time: { created: 1, updated: 1 },
+      };
+      const sub1 = {
+        id: "ses_sub_1",
+        parentID: "ses_root",
+        title: "Sub 1",
+        directory: "/code/shopark",
+        projectID: "ws_shopark",
+        surface: "code" as const,
+        time: { created: 2, updated: 2 },
+      };
+      const sub2 = {
+        id: "ses_sub_2",
+        parentID: "ses_root",
+        title: "Sub 2",
+        directory: "/code/shopark",
+        projectID: "ws_shopark",
+        surface: "code" as const,
+        time: { created: 3, updated: 3 },
+      };
+      const workSession = {
+        id: "ses_work",
+        title: "Work task",
+        directory: "/code/shopark",
+        projectID: "ws_shopark",
+        surface: "work" as const,
+        time: { created: 4, updated: 4 },
+      };
+      const archivedSession = {
+        id: "ses_archived",
+        title: "Archived task",
+        directory: "/code/shopark",
+        projectID: "ws_shopark",
+        surface: "code" as const,
+        time: { created: 5, updated: 5, archived: 6 },
+      };
+      const all = [rootSession, sub1, sub2, workSession, archivedSession];
+
+      setWorkspace({
+        rootDir: "/code/shopark",
+        activeProjectID: "ws_shopark",
+        savedWorkspaces: [wsShopark],
+        sessions: all,
+        sessionIndex: {},
+        statusBySession: {
+          ses_root: { type: "busy" },
+          ses_sub_1: { type: "busy" },
+          ses_sub_2: { type: "busy" },
+          ses_work: { type: "busy" },
+          ses_archived: { type: "busy" },
+        },
+        worktreeBySession: {},
+      });
+
+      // Sidebar badge counts only non-archived code root tasks (root + 2 subagents = 1).
+      assertEqual(countRunningSessionsForProject("/code/shopark", all, wsShopark.folders, "ws_shopark"), 1);
+      // Archive guard still counts running archived code tasks (root + archived = 2), excluding work surface.
+      assertEqual(countRunningWorkspaceSessions("ws_shopark"), 2);
+
+      // When root is idle while two subagents are still busy, it still counts as 1 running root task.
+      setWorkspace("statusBySession", {
+        ses_root: { type: "idle" },
+        ses_sub_1: { type: "busy" },
+        ses_sub_2: { type: "retry", attempt: 1, message: "retry", next: 0 },
+      });
+      assertEqual(countRunningSessionsForProject("/code/shopark", all, wsShopark.folders, "ws_shopark"), 1);
+    } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("counts running sessions in collapsed workspaces from status snapshot metadata", () => {
+    const saved = structuredClone(unwrap(workspace));
+    const wsApay: WorkspaceProfile = {
+      id: "ws_apay",
+      name: "APay",
+      color: "#5EA0F7",
+      surface: "code",
+      folders: [{ id: "f_apay", path: "/code/apay", isPrimary: true, position: 0 }],
+      createdAt: "",
+      updatedAt: "",
+    };
+    const wsShopark: WorkspaceProfile = {
+      id: "ws_shopark",
+      name: "ShopArk",
+      color: "#5EA0F7",
+      surface: "code",
+      folders: [
+        { id: "f_shopark", path: "/code/shopark", isPrimary: true, position: 0 },
+        { id: "f_shopark_apay", path: "/code/apay", isPrimary: false, position: 1 },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+    try {
+      setWorkspace({
+        rootDir: "/code/apay",
+        activeProjectID: "ws_apay",
+        savedWorkspaces: [wsApay, wsShopark],
+        sessions: [],
+        sessionIndex: {},
+        statusBySession: {},
+        worktreeBySession: {},
+      });
+
+      applyManagedStatusSnapshot(
+        ["ses_bg_root", "ses_bg_sub", "ses_bg_work", "ses_bg_arch"],
+        {},
+        {},
+        {},
+        {
+          ses_bg_root: { projectID: "ws_shopark", surface: "code" },
+          ses_bg_sub: { projectID: "ws_shopark", parentID: "ses_bg_root", surface: "code" },
+          ses_bg_work: { projectID: "ws_shopark", surface: "work" },
+          ses_bg_arch: { projectID: "ws_shopark", surface: "code", archived: true },
+        }
+      );
+
+      // Collapsed ShopArk (empty cachedSessions and no directories in sessionIndex) shows 1.
+      assertEqual(countRunningSessionsForProject("/code/shopark", [], wsShopark.folders, "ws_shopark"), 1);
+      // APay is unaffected even though ShopArk shares /code/apay.
+      assertEqual(countRunningSessionsForProject("/code/apay", [], wsApay.folders, "ws_apay"), 0);
+    } finally {
       setWorkspace(reconcile(saved));
     }
   });

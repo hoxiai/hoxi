@@ -35,6 +35,7 @@ import {
 } from "./workspace-folders";
 import { defaultWorkspaceDir, surfaceMode } from "./layout";
 import { deleteCachedProjectSessions } from "./session-index";
+import { countRunningProjectSessions } from "./session-status-sync";
 import { schedulesForWorkspace, updateSchedule } from "./schedules";
 import {
   bootstrapProjectSessions,
@@ -139,27 +140,27 @@ function workspaceRootsForTarget(dirOrWorkspaceID: string): { profile?: Workspac
 }
 
 export function countRunningWorkspaceSessions(dirOrWorkspaceID: string): number {
-  const { roots } = workspaceRootsForTarget(dirOrWorkspaceID);
-  if (roots.length === 0) return 0;
-  const matchesRoot = (rawDir?: string | null): boolean => {
-    const dir = normalizeFolderPath(rawDir);
-    if (!dir) return false;
-    return roots.some((root) => dir === root || dir.startsWith(`${root}/.hoxi/worktrees/`));
-  };
-  const seen = new Set<string>();
-  for (const [id, status] of Object.entries(workspace.statusBySession)) {
-    if (status?.type !== "busy" && status?.type !== "retry") continue;
-    const entry = workspace.sessionIndex[id];
-    if (entry) {
-      if (!entry.parentID && matchesRoot(entry.directory)) seen.add(id);
-      continue;
-    }
-    const sess = workspace.sessions.find((s) => s.id === id);
-    if (sess && !sess.parentID && matchesRoot(sess.directory || workspace.rootDir)) {
-      seen.add(id);
-    }
-  }
-  return seen.size;
+  const { profile, roots } = workspaceRootsForTarget(dirOrWorkspaceID);
+  const primaryPath = profile
+    ? workspacePrimaryFolder(profile)
+    : roots[0] || stripWorktreePath(dirOrWorkspaceID);
+  if (!primaryPath && !profile?.id) return 0;
+  return countRunningProjectSessions({
+    projectPath: primaryPath,
+    projectID: profile?.id,
+    sessions:
+      primaryPath && normalizeFolderPath(primaryPath) === normalizeFolderPath(workspace.rootDir)
+        ? workspace.sessions
+        : undefined,
+    extraFolders: profile?.folders ?? roots,
+    surface:
+      profile?.surface === "work" || profile?.surface === "code"
+        ? profile.surface
+        : isWorkSurfacePath(primaryPath)
+          ? "work"
+          : "code",
+    excludeArchived: false,
+  });
 }
 
 export function enabledSchedulesForWorkspace(dirOrWorkspaceID: string): ScheduleItem[] {

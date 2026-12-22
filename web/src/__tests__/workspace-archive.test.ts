@@ -189,6 +189,25 @@ describe("workspace archiving and restoration", () => {
       assertEqual(archiveCalls, 1);
       assertEqual(workspace.workspaceModalMode, null);
 
+      // A running session belonging to ws_a (even in a folder ws_b attaches as secondary)
+      // must not block archiving ws_b.
+      setWorkspace({
+        sessionIndex: {
+          ses_alpha_busy: {
+            directory: "/code/alpha",
+            projectID: "ws_a",
+            surface: "code",
+            updated: Date.now(),
+          },
+        },
+        statusBySession: { ses_alpha_busy: { type: "busy" } },
+      });
+      await requestArchiveWorkspace("ws_b");
+      assertEqual(archiveCalls, 2);
+      assertEqual(workspace.workspaceModalMode, null);
+      await restoreWorkspaceProfile("ws_b", { switchTo: false });
+      assertEqual(archiveCalls, 3);
+
       // Project with a running session opens the archive confirmation modal instead.
       setWorkspace({
         sessionIndex: {
@@ -197,7 +216,7 @@ describe("workspace archiving and restoration", () => {
         statusBySession: { ses_busy: { type: "busy" } },
       });
       await requestArchiveWorkspace("ws_b");
-      assertEqual(archiveCalls, 1);
+      assertEqual(archiveCalls, 3);
       assertEqual(workspace.workspaceModalMode, "archive");
       assertEqual(workspace.editingWorkspaceID, "ws_b");
     }));

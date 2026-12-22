@@ -1,6 +1,6 @@
 import { produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
-import type { SessionStatus } from "../services/sse-types";
+import type { SessionInfo, SessionStatus } from "../services/sse-types";
 import { setWorkspace, workspace } from "./workspace-state";
 import { clearTurnDispatchState } from "./auto-failover";
 import { clearActiveTurnTelemetry } from "./provider-telemetry";
@@ -13,15 +13,25 @@ import {
   activeDirectory,
   clearSessionLiveStreamedMessages,
   isManagedSession,
+  isSessionArchived,
   isSessionDeleted,
+  isSessionIDArchived,
   sessionDirectory,
 } from "./session-query";
+import { indexedSession, resolveSessionSurface } from "./session-index";
 import { clearSessionPendingSteer, normalizePendingSteerIDs } from "./session-steer";
 import { forgetSessionTaskHistory } from "./task-history";
 import { resolveParentSessionID } from "./subagent-sessions";
 import { drainNextQueuedPrompt } from "./workspace-session-messages";
 import { lastPromptDispatchedAt } from "./prompt-queue";
-import { normalizeFolderPath } from "./workspace-folders";
+import {
+  findWorkspaceProfileByDir,
+  findWorkspaceProfileById,
+  isWorkSurfacePath,
+  normalizeFolderPath,
+  stripWorktreePath,
+  workspacePrimaryFolder,
+} from "./workspace-folders";
 import { handleSessionRetryStatus } from "./session-task-control";
 
 // Hoxi-managed conversations report busy status globally from the runner process
@@ -124,6 +134,211 @@ function finishIdleSessions(sessionIDs: string[]): void {
   }
 }
 
+export interface ManagedStatusSessionMeta {
+  projectID?: string;
+  parentID?: string;
+  surface?: "code" | "work";
+  archived?: boolean;
+}
+
+export interface CountRunningProjectSessionsOptions {
+  projectPath: string;
+  projectID?: string | null;
+  sessions?: readonly SessionInfo[];
+  extraFolders?: ReadonlyArray<{ path: string } | string>;
+  surface?: "code" | "work";
+  excludeArchived?: boolean;
+}
+
+function comparableDirKey(raw?: string | null): string {
+  const norm = stripWorktreePath(raw);
+  if (!norm) return "";
+  return /^[A-Za-z]:(?:\/|$)/.test(norm) || norm.startsWith("//")
+    ? norm.toLowerCase()
+    : norm;
+}
+
+function isRunningStatus(status: SessionStatus | undefined): boolean {
+  return status?.type === "busy" || status?.type === "retry";
+}
+
+/**
+ * Counts distinct executing root tasks owned by one workspace/project.
+ * Uses stable `projectID` attribution first (preventing shared-folder double
+ * counting across multi-folder workspaces), filters by surface and optional
+ * archived state, and rolls running subagents up to their root task.
+ */
+export function countRunningProjectSessions(
+  options: CountRunningProjectSessionsOptions
+): number {
+  const primaryRoot = normalizeFolderPath(options.projectPath);
+  const primaryRootKey = comparableDirKey(primaryRoot);
+  const explicitID = (options.projectID || "").trim();
+  let profile = explicitID ? findWorkspaceProfileById(explicitID) : undefined;
+  if (!profile && primaryRoot) {
+    const byDir = findWorkspaceProfileByDir(primaryRoot);
+    if (byDir && comparableDirKey(workspacePrimaryFolder(byDir)) === primaryRootKey) {
+      profile = byDir;
+    }
+  }
+
+  const expectedIDs = new Set<string>();
+  const primaryExpectedID =
+    explicitID ||
+    profile?.id ||
+    (primaryRootKey &&
+    primaryRootKey === comparableDirKey(workspace.rootDir) &&
+    workspace.activeProjectID
+      ? workspace.activeProjectID.trim()
+      : "");
+  if (primaryExpectedID) expectedIDs.add(primaryExpectedID);
+  if (profile?.aliases) {
+    for (const alias of profile.aliases) {
+      const clean = (alias || "").trim();
+      if (clean) expectedIDs.add(clean);
+    }
+  }
+
+  const rootKeys = new Set<string>();
+  const addRoot = (p?: string | null) => {
+    const key = comparableDirKey(p);
+    if (key) rootKeys.add(key);
+  };
+  addRoot(primaryRoot);
+  if (profile?.folders) {
+    for (const f of profile.folders) addRoot(f?.path);
+  }
+  if (options.extraFolders) {
+    for (const f of options.extraFolders) {
+      addRoot(typeof f === "string" ? f : f?.path);
+    }
+  }
+  if (rootKeys.size === 0 && expectedIDs.size === 0) return 0;
+
+  const runningIDs: string[] = [];
+  for (const [id, statusEntry] of Object.entries(workspace.statusBySession)) {
+    if (!id || !isRunningStatus(statusEntry) || isSessionDeleted(id)) continue;
+    runningIDs.push(id);
+  }
+  if (runningIDs.length === 0) return 0;
+
+  const expectedSurface: "code" | "work" =
+    options.surface ??
+    (profile?.surface === "work" || profile?.surface === "code"
+      ? profile.surface
+      : isWorkSurfacePath(primaryRoot)
+        ? "work"
+        : "code");
+
+  const scopedByID = new Map<string, SessionInfo>();
+  if (options.sessions) {
+    for (const s of options.sessions) {
+      if (s?.id && !scopedByID.has(s.id)) scopedByID.set(s.id, s);
+    }
+  }
+
+  const resolveEffectiveRootID = (id: string): string => {
+    let curr = id;
+    const visited = new Set<string>([curr]);
+    for (let depth = 0; depth < 8; depth++) {
+      const parent =
+        resolveParentSessionID(curr, scopedByID) ||
+        resolveParentSessionID(curr) ||
+        (scopedByID.get(curr)?.parentID || indexedSession(curr)?.parentID || "").trim() ||
+        null;
+      if (!parent || visited.has(parent) || isSessionDeleted(parent)) break;
+      visited.add(parent);
+      curr = parent;
+    }
+    return curr;
+  };
+
+  const isArchivedID = (id: string, item?: SessionInfo) =>
+    item ? isSessionArchived(item) : isSessionIDArchived(id);
+
+  const belongsToTarget = (sid: string, rootID: string): boolean => {
+    const info = scopedByID.get(sid);
+    const indexed = indexedSession(sid);
+    const rootInfo = rootID !== sid ? scopedByID.get(rootID) : undefined;
+    const rootIndexed = rootID !== sid ? indexedSession(rootID) : undefined;
+
+    const explicitSurface =
+      info?.surface ?? indexed?.surface ?? rootInfo?.surface ?? rootIndexed?.surface;
+    const rawDir =
+      info?.directory ||
+      indexed?.directory ||
+      workspace.worktreeBySession[sid]?.directory ||
+      rootInfo?.directory ||
+      rootIndexed?.directory ||
+      workspace.worktreeBySession[rootID]?.directory ||
+      "";
+    const sessionSurface: "code" | "work" =
+      explicitSurface === "work" || explicitSurface === "code"
+        ? explicitSurface
+        : rawDir
+          ? isWorkSurfacePath(rawDir)
+            ? "work"
+            : "code"
+          : resolveSessionSurface(rootInfo || info || { id: sid });
+    if (sessionSurface !== expectedSurface) return false;
+
+    if (options.excludeArchived) {
+      if (isArchivedID(rootID, rootInfo ?? (rootID === sid ? info : undefined))) return false;
+      if (rootID !== sid && isArchivedID(sid, info)) return false;
+    }
+
+    const ownerID = (
+      rootInfo?.projectID ||
+      rootIndexed?.projectID ||
+      info?.projectID ||
+      indexed?.projectID ||
+      ""
+    ).trim();
+    if (ownerID) {
+      if (expectedIDs.size > 0) {
+        if (expectedIDs.has(ownerID)) return true;
+        if (findWorkspaceProfileById(ownerID)) return false;
+        if (!scopedByID.has(sid) && !scopedByID.has(rootID)) return false;
+      } else {
+        const ownerProfile = findWorkspaceProfileById(ownerID);
+        if (ownerProfile && !ownerProfile.hidden) {
+          const ownerPrimaryKey = comparableDirKey(workspacePrimaryFolder(ownerProfile));
+          if (!primaryRootKey || ownerPrimaryKey !== primaryRootKey) return false;
+        }
+      }
+    }
+
+    const strippedKey = comparableDirKey(rawDir);
+    if (strippedKey) {
+      if (!rootKeys.has(strippedKey)) return false;
+      const dirOwner = findWorkspaceProfileByDir(rawDir);
+      if (dirOwner) {
+        if (expectedIDs.size > 0) {
+          if (!expectedIDs.has(dirOwner.id)) return false;
+        } else if (
+          !dirOwner.hidden &&
+          primaryRootKey &&
+          comparableDirKey(workspacePrimaryFolder(dirOwner)) !== primaryRootKey
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    return !ownerID && (scopedByID.has(sid) || scopedByID.has(rootID));
+  };
+
+  const seenRoots = new Set<string>();
+  for (const sid of runningIDs) {
+    const rootID = resolveEffectiveRootID(sid);
+    if (seenRoots.has(rootID)) continue;
+    if (!belongsToTarget(sid, rootID)) continue;
+    seenRoots.add(rootID);
+  }
+  return seenRoots.size;
+}
+
 /**
  * Applies the authoritative busy set from the unified stream. Sessions the
  * snapshot omits are idle; this is safe across projects because the runner
@@ -133,7 +348,8 @@ export function applyManagedStatusSnapshot(
   busySessionIDs: string[],
   stalledBySession: Record<string, number> = {},
   pendingSteerBySession?: Record<string, string[]>,
-  compacting?: Record<string, number>
+  compacting?: Record<string, number>,
+  busyMeta?: Record<string, ManagedStatusSessionMeta>
 ): void {
   managedSnapshotSeen = true;
   const busy = new Set(busySessionIDs.filter((id) => typeof id === "string" && id));
@@ -144,11 +360,29 @@ export function applyManagedStatusSnapshot(
     produce((state) => {
       for (const sid of busy) {
         if (isSessionDeleted(sid)) continue;
+        const meta = busyMeta?.[sid];
+        const metaProjectID = meta?.projectID?.trim() || "";
+        const metaParentID = meta?.parentID?.trim() || "";
+        const metaSurface =
+          meta?.surface === "code" || meta?.surface === "work" ? meta.surface : undefined;
         const prevIdx = state.sessionIndex[sid];
         if (!prevIdx) {
-          state.sessionIndex[sid] = { managed: true, updated: 0 };
-        } else if (!prevIdx.managed) {
-          prevIdx.managed = true;
+          state.sessionIndex[sid] = {
+            managed: true,
+            updated: 0,
+            ...(metaProjectID ? { projectID: metaProjectID } : {}),
+            ...(metaParentID ? { parentID: metaParentID } : {}),
+            ...(metaSurface ? { surface: metaSurface } : {}),
+            ...(meta?.archived !== undefined ? { archived: meta.archived } : {}),
+          };
+        } else {
+          if (!prevIdx.managed) prevIdx.managed = true;
+          if (!prevIdx.projectID && metaProjectID) prevIdx.projectID = metaProjectID;
+          if (!prevIdx.parentID && metaParentID) prevIdx.parentID = metaParentID;
+          if (!prevIdx.surface && metaSurface) prevIdx.surface = metaSurface;
+          if (prevIdx.archived === undefined && meta?.archived !== undefined) {
+            prevIdx.archived = meta.archived;
+          }
         }
         if (state.statusBySession[sid]?.type === "busy" || state.statusBySession[sid]?.type === "retry") {
           continue;

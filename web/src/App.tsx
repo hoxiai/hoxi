@@ -554,7 +554,8 @@ function DesktopApp() {
                   evt.properties.busy,
                   evt.properties.stalled ?? {},
                   evt.properties.pendingSteer,
-                  evt.properties.compacting
+                  evt.properties.compacting,
+                  evt.properties.meta
                 );
               }
               break;

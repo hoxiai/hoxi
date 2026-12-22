@@ -226,10 +226,15 @@ export default function MultiProjectTreeItem(props: {
   // sessions of this project that are still executing.
   const runningCount = createMemo(() => {
     if (isWorkSurface()) return 0;
+    const rawList =
+      isActive() && !workspace.bootstrappingSessions && workspace.sessions.length > 0
+        ? workspace.sessions
+        : props.cachedSessions;
     return countRunningSessionsForProject(
       props.proj.path,
-      isActive() ? workspace.sessions : props.cachedSessions,
-      props.proj.folders
+      rawList,
+      props.proj.folders,
+      props.proj.workspaceId
     );
   });
   const pendingCollabCount = createMemo(() => {
