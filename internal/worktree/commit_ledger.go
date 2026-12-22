@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -137,7 +138,21 @@ func CommitRequestDigestWithFiles(scope, message string, push bool, sessionDiffs
 	}
 	if hasFiles {
 		payload.HasFiles = true
-		payload.Files = files
+		seen := make(map[string]struct{}, len(files))
+		canon := make([]string, 0, len(files))
+		for _, f := range files {
+			t := strings.TrimSpace(f)
+			if t == "" {
+				continue
+			}
+			if _, dup := seen[t]; dup {
+				continue
+			}
+			seen[t] = struct{}{}
+			canon = append(canon, t)
+		}
+		sort.Strings(canon)
+		payload.Files = canon
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

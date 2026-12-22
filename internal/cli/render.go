@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ type TurnRenderer struct {
 	out          io.Writer
 	errOut       io.Writer
 	in           io.Reader
+	inFile       *os.File
 	inReader     *bufio.Reader
 	client       *Client
 	directory    string
@@ -49,10 +51,18 @@ func NewTurnRenderer(in io.Reader, out, errOut io.Writer, client *Client, direct
 	if errOut == nil {
 		errOut = out
 	}
+	var inFile *os.File
 	var inReader *bufio.Reader
 	if in != nil {
+		if f, ok := in.(*os.File); ok {
+			inFile = f
+		} else if uf, ok := in.(interface{ underlyingFile() *os.File }); ok {
+			inFile = uf.underlyingFile()
+		}
 		if br, ok := in.(*bufio.Reader); ok {
 			inReader = br
+		} else if fbr, ok := in.(*fileBufReader); ok {
+			inReader = fbr.Reader
 		} else {
 			inReader = bufio.NewReader(in)
 		}
@@ -61,6 +71,7 @@ func NewTurnRenderer(in io.Reader, out, errOut io.Writer, client *Client, direct
 		out:          out,
 		errOut:       errOut,
 		in:           in,
+		inFile:       inFile,
 		inReader:     inReader,
 		client:       client,
 		directory:    directory,
@@ -68,6 +79,51 @@ func NewTurnRenderer(in io.Reader, out, errOut io.Writer, client *Client, direct
 		partTypes:    make(map[string]string),
 		printedBytes: make(map[string]int),
 		toolStates:   make(map[string]string),
+	}
+}
+
+// readLineContext reads one line from inReader while honoring ctx cancellation
+// without blocking indefinitely when the user presses Ctrl+C during a prompt.
+func (r *TurnRenderer) readLineContext(ctx context.Context) (string, error) {
+	if r.inReader == nil {
+		return "", io.EOF
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if r.inReader.Buffered() > 0 {
+		return r.inReader.ReadString('\n')
+	}
+	if r.inFile != nil {
+		ok, err := waitFileReadable(ctx, r.inFile, 0)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			if ctx != nil && ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", io.EOF
+		}
+		return r.inReader.ReadString('\n')
+	}
+	if ctx == nil || ctx.Done() == nil {
+		return r.inReader.ReadString('\n')
+	}
+	type readResult struct {
+		line string
+		err  error
+	}
+	ch := make(chan readResult, 1)
+	go func() {
+		line, err := r.inReader.ReadString('\n')
+		ch <- readResult{line: line, err: err}
+	}()
+	select {
+	case res := <-ch:
+		return res.line, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
 }
 
@@ -240,7 +296,7 @@ func (r *TurnRenderer) promptPermission(ctx context.Context, props map[string]in
 	if r.inReader == nil {
 		return
 	}
-	line, err := r.inReader.ReadString('\n')
+	line, err := r.readLineContext(ctx)
 	if ctx.Err() != nil {
 		rejCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -328,7 +384,7 @@ func (r *TurnRenderer) promptQuestion(ctx context.Context, props map[string]inte
 		var picked []string
 		for {
 			writeCLIQuestionPrompt(r.out, q, isPlanConsent)
-			line, readErr := r.inReader.ReadString('\n')
+			line, readErr := r.readLineContext(ctx)
 			if ctx.Err() != nil {
 				rejCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()

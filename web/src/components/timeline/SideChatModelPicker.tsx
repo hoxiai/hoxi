@@ -153,12 +153,15 @@ export default function SideChatModelPicker(props: {
     }
     const fmt = formatSideChatModelDisplay(sm.providerID, sm.modelID);
     if (!state.sessionModelSupported) {
-      return {
-        text: t("timeline.sideChatModelFollowUnavailable", {
-          model: `${fmt.providerName} · ${fmt.modelName}`,
-        }),
-        warn: true,
-      };
+      const text =
+        state.sessionModelIssue === "cli-runtime"
+          ? t("timeline.sideChatModelFollowUnavailable", {
+              model: `${fmt.providerName} · ${fmt.modelName}`,
+            })
+          : state.sessionModelIssue === "no-http-providers"
+            ? t("timeline.sideChatModelNoProvidersNotice")
+            : t("timeline.sideChatModelDisconnectedNotice");
+      return { text, warn: true };
     }
     return {
       text: t("timeline.sideChatModelFollowHint", {
@@ -340,6 +343,8 @@ export default function SideChatModelPicker(props: {
       e.preventDefault();
       moveActive(-1);
     } else if (e.key === "Enter") {
+      const target = e.target instanceof Element ? e.target : null;
+      if (target !== searchRef && !target?.closest('[role="option"]')) return;
       const row = optionRows()[activeIndex()];
       if (row) {
         e.preventDefault();
@@ -368,7 +373,7 @@ export default function SideChatModelPicker(props: {
     updatePopoverPosition();
     const raf = requestAnimationFrame(updatePopoverPosition);
     const onWinKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
+      if (ev.key === "Escape" && !ev.isComposing) {
         ev.preventDefault();
         ev.stopPropagation();
         close();

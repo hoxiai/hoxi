@@ -69,6 +69,7 @@ type scope struct {
 	profileRootUsed        string
 	persistentProfile      bool
 	background             bool // dedicated persistent headless profile
+	backgroundAccount      string
 	releaseProfile         func()
 	window                 bool
 	ledger                 *reclaim.Ledger
@@ -183,17 +184,17 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		panic(err)
 	}
 	s := &Service{
-		ctx:         ctx,
-		cancel:      cancel,
-		scopes:      make(map[scopeKey]*scope),
-		forgetting:  make(map[string]bool),
-		token:       hex.EncodeToString(secret),
-		linkToken:   hex.EncodeToString(linkSecret),
-		uiOrigins:   make(map[string]bool),
-		closeDone:   make(chan struct{}),
-		now:         now,
-		idleTimeout: defaultIdleTimeoutFromEnv(),
-		idleClosed:  make(map[scopeKey]idleNotice),
+		ctx:          ctx,
+		cancel:       cancel,
+		scopes:       make(map[scopeKey]*scope),
+		forgetting:   make(map[string]bool),
+		token:        hex.EncodeToString(secret),
+		linkToken:    hex.EncodeToString(linkSecret),
+		uiOrigins:    make(map[string]bool),
+		closeDone:    make(chan struct{}),
+		now:          now,
+		idleTimeout:  defaultIdleTimeoutFromEnv(),
+		idleClosed:   make(map[scopeKey]idleNotice),
 		reaperDone:   make(chan struct{}),
 		headlessPool: newHeadlessPool(),
 		pointerHold:  defaultPointerHold,
@@ -519,9 +520,10 @@ func (sc *scope) start(ctx context.Context) error {
 	}
 	fp := desiredEnv.fingerprint()
 	var backgroundDir string
+	var backgroundAccount string
 	if sc.background {
 		var err error
-		backgroundDir, err = sc.service.backgroundProfile(sc, desiredEnv)
+		backgroundDir, backgroundAccount, err = sc.service.backgroundProfileWithAccount(sc, desiredEnv)
 		if err != nil {
 			return err
 		}
@@ -573,6 +575,7 @@ func (sc *scope) start(ctx context.Context) error {
 			return err
 		}
 		profile, sc.persistentProfile = backgroundDir, true
+		sc.backgroundAccount = backgroundAccount
 	} else if sc.window && sc.service != nil {
 		profile, err = sc.service.acquirePersistentProfile(sc)
 		if err != nil {

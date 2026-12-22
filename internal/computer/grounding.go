@@ -175,7 +175,12 @@ func (s *Service) Locate(ctx context.Context, scope Scope, windowID, description
 		return LocateResult{}, errNoVisibleTargetWindow
 	}
 	s.mu.Lock()
-	be := s.backendForGrant(s.grants[scope])
+	g := s.grants[scope]
+	if g == nil || g.Paused || g.App.ID != snap.App.ID {
+		s.mu.Unlock()
+		return LocateResult{}, errors.New("observation_expired_or_permission_changed")
+	}
+	be := s.backendForGrant(g)
 	s.mu.Unlock()
 	stillActive := func() bool { return s.grantMatchesApp(scope, snap.App.ID) }
 	res, err := s.groundInCapturedWindow(ctx, be, snap.App, win, snap.Elements, snap.Image, desc, refine, stillActive)
@@ -228,6 +233,9 @@ func (s *Service) groundInCapturedWindow(
 	if err != nil {
 		return LocateResult{}, err
 	}
+	if stillActive != nil && !stillActive() {
+		return LocateResult{}, errors.New("observation_expired_or_permission_changed")
+	}
 
 	coarse, err := queryGrounder(ctx, client, target, maskedFull, desc, false)
 	if err != nil {
@@ -265,9 +273,15 @@ func (s *Service) groundInCapturedWindow(
 	if wantRefine && (win.Bounds.Width >= 600 || win.Bounds.Height >= 450) {
 		crop := buildRefinementCrop(win.Bounds, wx, wy)
 		cropImg := ""
+		maskElements := elements
 		if rb, ok := be.(RegionCaptureBackend); ok {
-			if nativeCrop, _, _, cErr := rb.CaptureRegion(ctx, app, win, crop, time.Time{}); cErr == nil && nativeCrop != "" {
-				cropImg = nativeCrop
+			// Re-inspect live AX elements so a live Stage-2 capture never exposes a
+			// password field that scrolled or appeared after Stage 1.
+			if freshSnap, iErr := be.Inspect(ctx, app, win.ID, false); iErr == nil {
+				if nativeCrop, _, _, cErr := rb.CaptureRegion(ctx, app, win, crop, time.Time{}); cErr == nil && nativeCrop != "" {
+					cropImg = nativeCrop
+					maskElements = freshSnap.Elements
+				}
 			}
 		}
 		if cropImg == "" {
@@ -276,10 +290,14 @@ func (s *Service) groundInCapturedWindow(
 			}
 		}
 		if cropImg != "" {
-			if maskedCrop, mErr := maskSecureRegionsInJPEG(cropImg, win, crop, elements); mErr == nil {
+			if maskedCrop, mErr := maskSecureRegionsInJPEG(cropImg, win, crop, maskElements); mErr == nil {
+				if stillActive != nil && !stillActive() {
+					return LocateResult{}, errors.New("observation_expired_or_permission_changed")
+				}
 				if fine, fErr := queryGrounder(ctx, client, target, maskedCrop, desc, true); fErr == nil && fine.found {
 					wx = clampCoord(crop.X+(fine.x/1000.0)*crop.Width, crop.X, crop.X+crop.Width)
 					wy = clampCoord(crop.Y+(fine.y/1000.0)*crop.Height, crop.Y, crop.Y+crop.Height)
+					elements = maskElements
 					out.Refined = true
 					if fine.confidence > 0 {
 						out.Confidence = fine.confidence
@@ -299,8 +317,22 @@ func (s *Service) groundInCapturedWindow(
 	if overlapsSecureElement(win, wx, wy, box, elements) {
 		return LocateResult{}, errors.New("secure_field_requires_manual_input")
 	}
-	out.X = math.Round(wx*10) / 10
-	out.Y = math.Round(wy*10) / 10
+	rx := math.Round(wx*10) / 10
+	ry := math.Round(wy*10) / 10
+	if rx >= win.Bounds.Width {
+		rx = math.Max(0, math.Floor((win.Bounds.Width-0.1)*10)/10)
+		if rx >= win.Bounds.Width {
+			rx = clampCoord(rx, 0, win.Bounds.Width)
+		}
+	}
+	if ry >= win.Bounds.Height {
+		ry = math.Max(0, math.Floor((win.Bounds.Height-0.1)*10)/10)
+		if ry >= win.Bounds.Height {
+			ry = clampCoord(ry, 0, win.Bounds.Height)
+		}
+	}
+	out.X = rx
+	out.Y = ry
 	out.Box = box
 	return out, nil
 }

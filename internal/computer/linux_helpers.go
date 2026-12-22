@@ -94,8 +94,8 @@ func parseTesseractTSV(tsv string, imgW, imgH int, winW, winH float64) []OCRText
 		if joined == "" || acc.maxX <= acc.minX || acc.maxY <= acc.minY {
 			continue
 		}
-		if len(joined) > 256 {
-			joined = joined[:256]
+		if runes := []rune(joined); len(runes) > 256 {
+			joined = string(runes[:256])
 		}
 		out = append(out, OCRTextBox{
 			Text:       joined,

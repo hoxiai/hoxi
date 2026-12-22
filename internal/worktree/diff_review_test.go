@@ -204,3 +204,43 @@ func TestHandleReviewDiffEndToEnd(t *testing.T) {
 		t.Fatalf("expected 403 for mismatched session directory, got %d: %s", mismatchRec.Code, mismatchRec.Body.String())
 	}
 }
+
+func TestDiffReviewRequestedFilesAndExtendedSensitiveRules(t *testing.T) {
+	t.Parallel()
+	diffs := []worktreeFileDiff{
+		{File: "a.go"},
+		{File: "nested/a.go"},
+		{File: "a/foo.go"},
+		{File: "b/bar.go"},
+	}
+	// Exact match must not pull in nested/a.go when requesting a.go.
+	got := filterDiffsByRequestedFiles(diffs, []string{"a.go"})
+	if len(got) != 1 || got[0].File != "a.go" {
+		t.Fatalf("expected exact match [a.go], got %+v", got)
+	}
+	// Real directories named a/ or b/ must not be stripped.
+	gotA := filterDiffsByRequestedFiles(diffs, []string{"a/foo.go"})
+	if len(gotA) != 1 || gotA[0].File != "a/foo.go" {
+		t.Fatalf("expected a/foo.go preserved, got %+v", gotA)
+	}
+	// Non-empty requested slice normalizing to empty must return nil, not all diffs.
+	if gotEmpty := filterDiffsByRequestedFiles(diffs, []string{"  ", "."}); len(gotEmpty) != 0 {
+		t.Fatalf("expected empty result for invalid requested list, got %+v", gotEmpty)
+	}
+
+	for _, sensitive := range []string{
+		".envrc", "prod.env", "infra/prod.tfvars", "infra/terraform.tfstate",
+		".hoxi/tunnel.json", ".credentials.json", "oauth_creds.json",
+		".docker/config.json", ".cargo/credentials.toml", ".azure/accessTokens.json",
+		".config/gh/hosts.yml", "keys/id_dsa_prod",
+	} {
+		if !isSensitiveReviewFile(sensitive) {
+			t.Errorf("expected %q to be classified sensitive", sensitive)
+		}
+	}
+	for _, safe := range []string{"prod.example.env", "sample.template.env", "a/foo.go"} {
+		if isSensitiveReviewFile(safe) {
+			t.Errorf("expected %q not to be classified sensitive", safe)
+		}
+	}
+}

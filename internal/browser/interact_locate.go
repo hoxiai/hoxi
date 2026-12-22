@@ -409,11 +409,21 @@ func (sc *scope) resolveActionable(ctx context.Context, rawSel string, opts acti
 }
 
 func (sc *scope) handleBrowserTargetEvent(raw any) {
+	sc.handleBrowserTargetEventFor("", raw)
+}
+
+func (sc *scope) handleBrowserTargetEventFor(expectedBCID cdp.BrowserContextID, raw any) {
 	ev, ok := raw.(*target.EventTargetCreated)
-	if !ok || ev == nil || ev.TargetInfo == nil || ev.TargetInfo.Type != "page" || ev.TargetInfo.OpenerID == "" {
+	if !ok || ev == nil || ev.TargetInfo == nil {
 		return
 	}
-	if sc.browserContextID != "" && ev.TargetInfo.BrowserContextID != sc.browserContextID {
+	if expectedBCID != "" && ev.TargetInfo.BrowserContextID != expectedBCID {
+		return
+	}
+	if sc.workflows != nil && ev.TargetInfo.TargetID != "" {
+		sc.workflows.recordTarget(string(ev.TargetInfo.TargetID))
+	}
+	if ev.TargetInfo.Type != "page" || ev.TargetInfo.OpenerID == "" {
 		return
 	}
 	sc.tabMu.Lock()

@@ -167,7 +167,7 @@ func approvalAutoApprovesIsolatedWithScope(item map[string]interface{}, pol Appr
 
 func approvalAutoApprovesBaseline(item map[string]interface{}, pol ApprovalPolicy, rules map[string]interface{}, worktree string, isolated bool, scope sandbox.PathScope) bool {
 	req := parsePermissionRequest(item)
-	if req.isComputerUse() || isMutatingHoxiSchedule(item) {
+	if req.isComputerUse() || isMutatingHoxiSchedule(item) || isHoxiBrowserUpload(item) {
 		return false
 	}
 	if pol.Mode == ApprovalModeUnattended && isolated {
@@ -546,7 +546,7 @@ func isDestructivePermissionRequest(item map[string]interface{}) bool {
 	if isHoxiTools, action := hoxiToolsAction(item); isHoxiTools {
 		return action != "discover" && action != "inspect"
 	}
-	if isMutatingHoxiData(item) || isMutatingHoxiSchedule(item) {
+	if isMutatingHoxiData(item) || isMutatingHoxiSchedule(item) || isHoxiBrowserUpload(item) {
 		return true
 	}
 	if hasNonCanonicalClaudeSkillPath(item) {

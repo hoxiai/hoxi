@@ -25,14 +25,22 @@ func (s *Service) StartPeriodicVerify(ctx context.Context) {
 	if s == nil || ctx == nil {
 		return
 	}
-	go s.runPeriodicVerifyLoop(ctx)
-}
-
-func (s *Service) runPeriodicVerifyLoop(ctx context.Context) {
 	tick := periodicVerifyTick
 	if tick <= 0 {
 		tick = defaultPeriodicVerifyTick
 	}
+	interval := periodicVerifyInterval
+	if interval <= 0 {
+		interval = defaultPeriodicVerifyInterval
+	}
+	nowFn := verifyNowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	go s.runPeriodicVerifyLoop(ctx, tick, interval, nowFn)
+}
+
+func (s *Service) runPeriodicVerifyLoop(ctx context.Context, tick, interval time.Duration, nowFn func() time.Time) {
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 
@@ -41,18 +49,26 @@ func (s *Service) runPeriodicVerifyLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.verifyIfDue()
+			s.verifyIfDueWith(interval, nowFn)
 		}
 	}
 }
 
 func (s *Service) verifyIfDue() {
-	if hoxipaths.AuxiliaryNetworkDisabled() {
-		return
-	}
 	interval := periodicVerifyInterval
 	if interval <= 0 {
 		interval = defaultPeriodicVerifyInterval
+	}
+	nowFn := verifyNowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	s.verifyIfDueWith(interval, nowFn)
+}
+
+func (s *Service) verifyIfDueWith(interval time.Duration, nowFn func() time.Time) {
+	if hoxipaths.AuxiliaryNetworkDisabled() {
+		return
 	}
 
 	s.mu.RLock()
@@ -64,7 +80,7 @@ func (s *Service) verifyIfDue() {
 	if current == nil || current.DeviceToken == "" {
 		return
 	}
-	if !current.LastVerifiedAt.IsZero() && verifyNowFunc().Sub(current.LastVerifiedAt) < interval {
+	if !current.LastVerifiedAt.IsZero() && nowFn().Sub(current.LastVerifiedAt) < interval {
 		return
 	}
 	s.verifyBackground(current, baseURL, generation)

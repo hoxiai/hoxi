@@ -434,14 +434,31 @@ describe("appearance preferences", () => {
 
   it("defaults Chrome idle timeout to 30 minutes and auto-archive to 7 days, syncing valid overrides and reset with backend", () => {
     const origSetIdle = hoxiAPI.setBrowserIdleMinutes;
+    const origSetBrowser = hoxiAPI.setBrowserSettings;
     const origSetKeepAwake = hoxiAPI.setKeepAwake;
     const origSetArchive = hoxiAPI.setSessionArchiveSettings;
     const sentMinutes: number[] = [];
+    const sentBrowserPatches: Array<{
+      idleMinutes?: number;
+      defaultMode?: string;
+      backgroundProfileScope?: string;
+    }> = [];
     const sentKeepAwake: boolean[] = [];
     const sentArchiveDays: number[] = [];
     hoxiAPI.setBrowserIdleMinutes = async (mins: number) => {
       sentMinutes.push(mins);
       return { idleMinutes: mins };
+    };
+    hoxiAPI.setBrowserSettings = async (patch) => {
+      sentBrowserPatches.push(patch);
+      if (typeof patch.idleMinutes === "number") {
+        sentMinutes.push(patch.idleMinutes);
+      }
+      return {
+        idleMinutes: patch.idleMinutes ?? 30,
+        defaultMode: patch.defaultMode ?? "window",
+        backgroundProfileScope: patch.backgroundProfileScope ?? "session",
+      };
     };
     hoxiAPI.setKeepAwake = async (enabled: boolean) => {
       sentKeepAwake.push(enabled);
@@ -493,6 +510,10 @@ describe("appearance preferences", () => {
         resetAllAppSettings();
         assertEqual(appSettings.browserIdleMinutes, 30);
         assertEqual(sentMinutes[sentMinutes.length - 1], 30);
+        assertEqual(sentBrowserPatches.length, 1);
+        assertEqual(sentBrowserPatches[0].idleMinutes, 30);
+        assertEqual(sentBrowserPatches[0].defaultMode, "window");
+        assertEqual(sentBrowserPatches[0].backgroundProfileScope, "session");
         assertEqual(appSettings.sidebarAutoArchiveDays, 7);
         assertEqual(sentArchiveDays[sentArchiveDays.length - 1], 7);
         assertEqual(appSettings.keepAwakeWhileRunning, true);
@@ -500,6 +521,7 @@ describe("appearance preferences", () => {
       });
     } finally {
       hoxiAPI.setBrowserIdleMinutes = origSetIdle;
+      hoxiAPI.setBrowserSettings = origSetBrowser;
       hoxiAPI.setKeepAwake = origSetKeepAwake;
       hoxiAPI.setSessionArchiveSettings = origSetArchive;
     }

@@ -95,8 +95,8 @@ public static class HoxiDesktopWorker {
           if (hasRegion && rw >= 4 && rh >= 4) {
             int cx0 = Math.Max(0, Math.Min(width - 1, (int)Math.Floor(rx)));
             int cy0 = Math.Max(0, Math.Min(height - 1, (int)Math.Floor(ry)));
-            int cx1 = Math.Max(cx0 + 1, Math.Min(width, (int)Math.Ceil(rx + rw)));
-            int cy1 = Math.Max(cy0 + 1, Math.Min(height, (int)Math.Ceil(ry + rh)));
+            int cx1 = Math.Max(cx0 + 1, Math.Min(width, (int)Math.Ceiling(rx + rw)));
+            int cy1 = Math.Max(cy0 + 1, Math.Min(height, (int)Math.Ceiling(ry + rh)));
             cropped = bitmap.Clone(new Rectangle(cx0, cy0, cx1 - cx0, cy1 - cy0), bitmap.PixelFormat);
             src = cropped;
           }
@@ -378,29 +378,34 @@ public static class HoxiDesktopWorker {
         if ((!string.IsNullOrEmpty(button) && button != "left") || clickCount > 1) {
           return new Dictionary<string, object> { { "error", "semantic_action_unsupported" } };
         }
-        object pat;
-        if (matched.TryGetCurrentPattern(ScrollItemPattern.Pattern, out pat) && pat != null) {
-          try { ((ScrollItemPattern)pat).ScrollIntoView(); } catch { }
+        object invokePat = null, togglePat = null, selectPat = null, expandPat = null;
+        bool hasInvoke = matched.TryGetCurrentPattern(InvokePattern.Pattern, out invokePat) && invokePat != null;
+        bool hasToggle = !hasInvoke && matched.TryGetCurrentPattern(TogglePattern.Pattern, out togglePat) && togglePat != null;
+        bool hasSelect = !hasInvoke && !hasToggle && matched.TryGetCurrentPattern(SelectionItemPattern.Pattern, out selectPat) && selectPat != null;
+        bool hasExpand = !hasInvoke && !hasToggle && !hasSelect && matched.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out expandPat) && expandPat != null;
+        if (!hasInvoke && !hasToggle && !hasSelect && !hasExpand) {
+          return new Dictionary<string, object> { { "error", "semantic_action_unsupported" } };
         }
-        if (matched.TryGetCurrentPattern(InvokePattern.Pattern, out pat) && pat != null) {
-          ((InvokePattern)pat).Invoke();
+        object scrollPat;
+        if (matched.TryGetCurrentPattern(ScrollItemPattern.Pattern, out scrollPat) && scrollPat != null) {
+          try { ((ScrollItemPattern)scrollPat).ScrollIntoView(); } catch { }
+        }
+        if (hasInvoke) {
+          ((InvokePattern)invokePat).Invoke();
           return new Dictionary<string, object> { { "ok", true } };
         }
-        if (matched.TryGetCurrentPattern(TogglePattern.Pattern, out pat) && pat != null) {
-          ((TogglePattern)pat).Toggle();
+        if (hasToggle) {
+          ((TogglePattern)togglePat).Toggle();
           return new Dictionary<string, object> { { "ok", true } };
         }
-        if (matched.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat) && pat != null) {
-          ((SelectionItemPattern)pat).Select();
+        if (hasSelect) {
+          ((SelectionItemPattern)selectPat).Select();
           return new Dictionary<string, object> { { "ok", true } };
         }
-        if (matched.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat) && pat != null) {
-          var ecp = (ExpandCollapsePattern)pat;
-          if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ecp.Expand();
-          else ecp.Collapse();
-          return new Dictionary<string, object> { { "ok", true } };
-        }
-        return new Dictionary<string, object> { { "error", "semantic_action_unsupported" } };
+        var ecp = (ExpandCollapsePattern)expandPat;
+        if (ecp.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ecp.Expand();
+        else ecp.Collapse();
+        return new Dictionary<string, object> { { "ok", true } };
       }
 
       if (op == "type") {

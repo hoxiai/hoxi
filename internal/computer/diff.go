@@ -82,7 +82,7 @@ func resolveActionCoordinates(a *Action, obs observation) error {
 	if err != nil {
 		return err
 	}
-	if a.ElementID > 0 || space == CoordSpaceWindow {
+	if a.ElementID > 0 || strings.TrimSpace(a.Target) != "" || space == CoordSpaceWindow {
 		return nil
 	}
 	view := obs.viewRect()
@@ -203,8 +203,8 @@ func formatElementBrief(el Element) string {
 	if label == "" && !el.Secure {
 		label = el.Value
 	}
-	if len(label) > 60 {
-		label = label[:60] + "..."
+	if runes := []rune(label); len(runes) > 60 {
+		label = string(runes[:60]) + "..."
 	}
 	if el.ID > 0 {
 		if label != "" {
@@ -258,9 +258,18 @@ func computeObservationDiff(before, after Snapshot) *ObservationDiff {
 			beforeMap[k] = el
 		}
 	}
+	beforeHasOCR := before.OCRApplied
+	if !beforeHasOCR {
+		for _, el := range before.Elements {
+			if el.Source == "ocr" {
+				beforeHasOCR = true
+				break
+			}
+		}
+	}
 	afterSeen := make(map[string]bool, len(after.Elements))
 	for _, el := range after.Elements {
-		if el.Secure {
+		if el.Secure || (!beforeHasOCR && el.Source == "ocr") {
 			continue
 		}
 		if el.Focused && afterFocus == "" {
@@ -304,8 +313,9 @@ func computeObservationDiff(before, after Snapshot) *ObservationDiff {
 }
 
 func truncateDiffValue(s string) string {
-	if len(s) <= 80 {
+	runes := []rune(s)
+	if len(runes) <= 80 {
 		return s
 	}
-	return s[:77] + "..."
+	return string(runes[:77]) + "..."
 }

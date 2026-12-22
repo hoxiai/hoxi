@@ -107,6 +107,7 @@ func (s *Service) startIsolatedTask(ctx context.Context, sessionID string, task 
 		} else if !ok {
 			return nil, "", ErrSessionNotFound
 		}
+		s.notifySessionScopeChanged(sessionID)
 	}
 	task.Prompt.System = strings.TrimSpace(task.Prompt.System + "\n\n" + isolatedTaskWorkspaceContext(rec.WorktreePath, refs))
 	_, receipt, err := s.startPromptLocked(ctx, sessionID, rec.WorktreePath, task.Prompt)

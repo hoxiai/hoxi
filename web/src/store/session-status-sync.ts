@@ -377,10 +377,12 @@ export function applyManagedStatusSnapshot(
           };
         } else {
           if (!prevIdx.managed) prevIdx.managed = true;
-          if (!prevIdx.projectID && metaProjectID) prevIdx.projectID = metaProjectID;
+          if (metaProjectID && prevIdx.projectID !== metaProjectID) {
+            prevIdx.projectID = metaProjectID;
+          }
           if (!prevIdx.parentID && metaParentID) prevIdx.parentID = metaParentID;
           if (!prevIdx.surface && metaSurface) prevIdx.surface = metaSurface;
-          if (prevIdx.archived === undefined && meta?.archived !== undefined) {
+          if (meta?.archived !== undefined && (prevIdx.archived === undefined || meta.archived)) {
             prevIdx.archived = meta.archived;
           }
         }

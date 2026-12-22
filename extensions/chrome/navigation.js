@@ -19,6 +19,8 @@ function getTabNav(link, tabID = link.tabID) {
       navigation: { status: "ready" },
       documentRequest: null,
       documentFinished: false,
+      inFlight: new Map(),
+      lastActivity: Date.now(),
       mainFrame: link.tabs?.get(id)?.mainFrame ?? (id === link.tabID ? link.mainFrame : undefined),
     };
     store.set(id, entry);
@@ -51,6 +53,8 @@ export function beginNavigation(link, url, tabID = link.tabID) {
   entry.navigation = { status: "loading", url, startedAt: Date.now() };
   entry.documentRequest = null;
   entry.documentFinished = false;
+  entry.inFlight?.clear();
+  entry.lastActivity = Date.now();
   return entry.generation;
 }
 
@@ -85,20 +89,51 @@ export function observeNavigation(link, method, params, tabID = link.tabID) {
   } else if (method === "Page.frameStartedNavigating" && params.frameId === mainFrame) {
     if (nav.status !== "loading") beginNavigation(link, params.url, id);
     else entry.navigation = { ...nav, url: params.url };
-  } else if (method === "Network.requestWillBeSent" && params.frameId === mainFrame && params.type === "Document") {
-    entry.documentRequest = params.requestId;
-    entry.navigation = { ...nav, url: params.request.url };
+  } else if (method === "Network.requestWillBeSent") {
+    const now = Date.now();
+    entry.lastActivity = now;
+    if (params.type !== "WebSocket" && params.type !== "EventSource" && params.requestId) {
+      entry.inFlight.set(params.requestId, now);
+    }
+    if (params.frameId === mainFrame && params.type === "Document") {
+      entry.documentRequest = params.requestId;
+      entry.navigation = { ...nav, url: params.request.url };
+    }
   } else if (method === "Network.responseReceived" && params.requestId === entry.documentRequest) {
     entry.navigation = { ...nav, httpStatus: params.response.status };
-  } else if (method === "Network.loadingFailed" && params.requestId === entry.documentRequest && nav.status !== "stopped") {
-    entry.navigation = { ...nav, status: "failed", error: code(params.errorText) };
-  } else if (method === "Network.loadingFinished" && params.requestId === entry.documentRequest) {
-    entry.documentFinished = true;
-  } else if (method === "Page.loadEventFired" && entry.documentFinished && nav.status === "loading") {
-    entry.navigation = { ...nav, status: nav.httpStatus >= 400 ? "failed" : "ready" };
+  } else if (method === "Network.loadingFailed") {
+    entry.inFlight.delete(params.requestId);
+    entry.lastActivity = Date.now();
+    if (params.requestId === entry.documentRequest && nav.status !== "stopped") {
+      entry.navigation = { ...nav, status: "failed", error: code(params.errorText) };
+    }
+  } else if (method === "Network.loadingFinished") {
+    entry.inFlight.delete(params.requestId);
+    entry.lastActivity = Date.now();
+    if (params.requestId === entry.documentRequest) {
+      entry.documentFinished = true;
+    }
+  } else if (method === "Page.loadEventFired") {
+    entry.lastActivity = Date.now();
+    if (entry.documentFinished && nav.status === "loading") {
+      entry.navigation = { ...nav, status: nav.httpStatus >= 400 ? "failed" : "ready" };
+    }
   } else if (method === "Page.navigatedWithinDocument" && params.frameId === mainFrame) {
     entry.navigation = { ...nav, status: "ready", url: params.url };
   }
+}
+
+export function isNetworkIdle(link, quietMs = 500, tabID = link.tabID) {
+  const id = tabKey(link, tabID);
+  const entry = link.navigations instanceof Map ? link.navigations.get(id) : null;
+  if (!entry) return true;
+  const now = Date.now();
+  let active = 0;
+  for (const [reqID, started] of entry.inFlight.entries()) {
+    if (now - started > 15000) entry.inFlight.delete(reqID);
+    else active++;
+  }
+  return active === 0 && (now - (entry.lastActivity || 0)) >= quietMs;
 }
 
 export function cachedNavigationState(link, tabID = link.tabID) {

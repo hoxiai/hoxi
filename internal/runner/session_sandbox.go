@@ -187,6 +187,7 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 				return SessionInfo{}, errors.Join(err, rollbackErr)
 			}
 			_ = manager.UseLocalDirectory(sessionID)
+			s.notifySessionScopeChanged(sessionID)
 			info := s.sessionInfo(updated)
 			s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 			return SessionInfo{}, err
@@ -198,6 +199,7 @@ func (s *Service) changeSessionSandboxWithOptions(sessionID, mode string, force,
 			s.forgetWarmedDirectory(original.WorktreePath)
 		}
 	}
+	s.notifySessionScopeChanged(sessionID)
 	if updated.Runtime == "opencode" {
 		_ = syncOpenCodeCommandSandbox(updated)
 	}
@@ -244,6 +246,7 @@ func (s *Service) setCommandSandbox(sessionID string, enabled bool) (SessionInfo
 	if updated.Runtime == "opencode" {
 		_ = syncOpenCodeCommandSandbox(updated)
 	}
+	s.notifySessionScopeChanged(sessionID)
 	info := s.sessionInfo(updated)
 	s.broadcast(sessionID, SSEEvent{Type: "session.updated", Properties: map[string]interface{}{"info": info}})
 	return info, nil
@@ -351,6 +354,7 @@ func (s *Service) reconcileRemovedWorktree(sessionID string) bool {
 	if filepath.Clean(rec.WorktreePath) != filepath.Clean(rec.ProjectDir) {
 		s.forgetWarmedDirectory(rec.WorktreePath)
 	}
+	s.notifySessionScopeChanged(sessionID)
 	if updated.Runtime == "opencode" {
 		_ = syncOpenCodeCommandSandbox(updated)
 	}

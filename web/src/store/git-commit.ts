@@ -313,7 +313,9 @@ export async function commitWorktreeChanges(
   const target = worktreeTarget(options.directory);
   const filesPart =
     options.files !== undefined
-      ? `\0files:${[...options.files].sort().join(",")}`
+      ? `\0files:${JSON.stringify(
+          Array.from(new Set(options.files.map((f) => f.trim()).filter(Boolean))).sort()
+        )}`
       : "";
   const signature = `${target.key}\0${message.trim()}\0${Boolean(options.push)}\0${target.directory || ""}${filesPart}`;
   const clientRequestId =

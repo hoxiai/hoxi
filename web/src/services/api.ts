@@ -185,15 +185,16 @@ export const hoxiAPI = {
     return requestJSON("/api/hoxi/browser/settings");
   },
 
-  setBrowserIdleMinutes(idleMinutes: number): Promise<import("./api-types").BrowserSettingsResponse> {
-    return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify({ idleMinutes }) });
+  setBrowserSettings(patch: {
+    idleMinutes?: number;
+    defaultMode?: import("./api-types").BrowserDefaultMode;
+    backgroundProfileScope?: import("./api-types").BrowserBackgroundScope;
+  }): Promise<import("./api-types").BrowserSettingsResponse> {
+    return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify(patch) });
   },
-  setBrowserDefaultMode(defaultMode: import("./api-types").BrowserDefaultMode): Promise<import("./api-types").BrowserSettingsResponse> {
-    return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify({ defaultMode }) });
-  },
-  setBrowserBackgroundScope(backgroundProfileScope: import("./api-types").BrowserBackgroundScope): Promise<import("./api-types").BrowserSettingsResponse> {
-    return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify({ backgroundProfileScope }) });
-  },
+  setBrowserIdleMinutes(idleMinutes: number) { return this.setBrowserSettings({ idleMinutes }); },
+  setBrowserDefaultMode(defaultMode: import("./api-types").BrowserDefaultMode) { return this.setBrowserSettings({ defaultMode }); },
+  setBrowserBackgroundScope(backgroundProfileScope: import("./api-types").BrowserBackgroundScope) { return this.setBrowserSettings({ backgroundProfileScope }); },
 
   getSessionArchiveSettings(): Promise<import("./api-types").SessionArchiveSettingsResponse> {
     return requestJSON("/api/hoxi/system/session-archive");

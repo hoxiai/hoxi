@@ -627,7 +627,7 @@ func runNativeOpenCodeTUI(
 		env = append(env, "OPENCODE_CONFIG="+cfgPath)
 	}
 	cmd.Env = env
-	if err := cmd.Run(); err != nil {
+	if err := runTUIWithInterruptDrain(cmd); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			return exitErr.ExitCode()
 		}

@@ -3,8 +3,11 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"os"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -54,4 +57,49 @@ func ttyColumns(f *os.File) int {
 		return int(ws.Col)
 	}
 	return 80
+}
+
+// waitFileReadable waits until f has data or EOF ready to read, timeout elapses
+// (when timeout > 0), or ctx is canceled — without consuming any bytes from f.
+func waitFileReadable(ctx context.Context, f *os.File, timeout time.Duration) (bool, error) {
+	if f == nil {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return true, nil
+	}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	fd := int32(f.Fd())
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		waitMs := 50
+		if timeout > 0 {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				return false, nil
+			}
+			if remMs := int((rem + time.Millisecond - 1) / time.Millisecond); remMs < waitMs {
+				waitMs = remMs
+			}
+		}
+		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, waitMs)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return true, nil
+		}
+		if n > 0 {
+			return true, nil
+		}
+		if timeout > 0 && !time.Now().Before(deadline) {
+			return false, nil
+		}
+	}
 }

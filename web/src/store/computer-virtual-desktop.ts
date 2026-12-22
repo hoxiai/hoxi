@@ -19,6 +19,9 @@ export function createComputerVirtualDesktopController(getScope: () => ComputerS
 
   let statusGeneration = 0;
 
+  const sameScope = (a: ComputerScope | null, b: ComputerScope | null) =>
+    Boolean(a && b && a.sessionID === b.sessionID && a.directory === b.directory);
+
   async function refresh(signal?: AbortSignal) {
     const scope = getScope() ?? undefined;
     const gen = ++statusGeneration;
@@ -35,6 +38,7 @@ export function createComputerVirtualDesktopController(getScope: () => ComputerS
   createEffect(() => {
     getScope();
     getComputerGrantRevision();
+    setError("");
     const abort = new AbortController();
     onCleanup(() => abort.abort());
     void refresh(abort.signal);
@@ -70,10 +74,12 @@ export function createComputerVirtualDesktopController(getScope: () => ComputerS
         },
         AbortSignal.timeout(60000)
       );
-      if (res?.virtualDesktop) setStatus(res.virtualDesktop);
+      if (sameScope(getScope(), scope) && res?.virtualDesktop) setStatus(res.virtualDesktop);
       bumpComputerGrantRevision();
     } catch (err) {
-      setError(errorMessageOf(err, t("computer.virtualDesktopStartFailed")));
+      if (sameScope(getScope(), scope)) {
+        setError(errorMessageOf(err, t("computer.virtualDesktopStartFailed")));
+      }
     } finally {
       setBusy(false);
     }
@@ -86,10 +92,12 @@ export function createComputerVirtualDesktopController(getScope: () => ComputerS
     setError("");
     try {
       const res = await computerAPI.stopVirtualDesktop(scope, AbortSignal.timeout(15000));
-      if (res?.virtualDesktop) setStatus(res.virtualDesktop);
+      if (sameScope(getScope(), scope) && res?.virtualDesktop) setStatus(res.virtualDesktop);
       bumpComputerGrantRevision();
     } catch (err) {
-      setError(errorMessageOf(err, t("computer.virtualDesktopStopFailed")));
+      if (sameScope(getScope(), scope)) {
+        setError(errorMessageOf(err, t("computer.virtualDesktopStopFailed")));
+      }
     } finally {
       setBusy(false);
     }

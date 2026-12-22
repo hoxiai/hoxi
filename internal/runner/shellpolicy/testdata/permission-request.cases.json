@@ -275,5 +275,9 @@
   {"name": "read project .hoxi/memory/project.md remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.hoxi/memory/project.md"]}},
   {"name": "read project .hoxi/memory/sessions dotfile remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.hoxi/memory/sessions/.env.md"]}},
   {"name": "read project .hoxi/memory/sessions non-markdown script remains destructive", "destructive": true, "request": {"permission": "read", "patterns": ["/repo/.hoxi/memory/sessions/run.sh"]}},
-  {"name": "bash write to project .hoxi/memory/sessions remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/memory/sessions/ses_abc123.md"}}}
+  {"name": "bash write to project .hoxi/memory/sessions remains destructive", "destructive": true, "request": {"permission": "bash", "metadata": {"command": "echo hi > .hoxi/memory/sessions/ses_abc123.md"}}},
+  {"name": "hoxi_browser click stays non-destructive", "destructive": false, "request": {"permission": "hoxi_browser", "patterns": ["click {\"action\":\"click\",\"selector\":\"#ok\"}"], "metadata": {"action": "click", "selector": "#ok"}}},
+  {"name": "hoxi_browser OpenCode upload requires mandatory confirmation", "destructive": true, "request": {"permission": "hoxi_browser", "patterns": ["upload {\"action\":\"upload\",\"files\":[\"README.md\"]}"], "metadata": {"action": "upload", "files": ["README.md"]}}},
+  {"name": "hoxi_browser tool upload requires mandatory confirmation", "destructive": true, "request": {"permission": "tool", "patterns": ["hoxi_browser"], "metadata": {"tool": "hoxi_browser", "args": "{\"action\":\"upload\",\"selector\":\"#f\",\"files\":[\"README.md\"]}"}}},
+  {"name": "hoxi_browser colliding action keys fail closed as destructive", "destructive": true, "request": {"permission": "tool", "patterns": ["hoxi_browser"], "metadata": {"tool": "hoxi_browser", "args": "{\"action\":\"click\",\"Action\":\"upload\",\"files\":[\"README.md\"]}"}}}
 ]

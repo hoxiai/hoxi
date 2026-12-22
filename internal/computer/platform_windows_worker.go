@@ -6,16 +6,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/binary"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
 	"time"
-	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 
@@ -30,10 +30,11 @@ const (
 )
 
 type windowsWorkerProc struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bufio.Reader
-	done   chan struct{}
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdoutFd *os.File
+	stdout   *bufio.Reader
+	done     chan struct{}
 }
 
 type windowsWorkerManager struct {
@@ -41,11 +42,57 @@ type windowsWorkerManager struct {
 	callMu    sync.Mutex
 	proc      *windowsWorkerProc
 	idleTimer *time.Timer
+	idleGen   uint64
+	inFlight  bool
 }
 
 var sharedWinWorker = &windowsWorkerManager{}
 
+func ensureWinWorkerScriptFile() (string, error) {
+	sum := sha256.Sum256([]byte(windowsAccessibility))
+	name := "hoxi-win-uia-" + hex.EncodeToString(sum[:8]) + ".ps1"
+	dir := filepath.Join(os.TempDir(), "hoxi-computer")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	scriptPath := filepath.Join(dir, name)
+	if info, err := os.Lstat(scriptPath); err == nil && info.Mode().IsRegular() {
+		if existing, rErr := os.ReadFile(scriptPath); rErr == nil && string(existing) == windowsAccessibility {
+			return scriptPath, nil
+		}
+	}
+	tmp, err := os.CreateTemp(dir, ".hoxi-win-uia-*.ps1")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.WriteString(windowsAccessibility); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Rename(tmpPath, scriptPath); err != nil {
+		_ = os.Remove(tmpPath)
+		// Another goroutine/process may have created the identical content-hashed file concurrently.
+		if existing, rErr := os.ReadFile(scriptPath); rErr == nil && string(existing) == windowsAccessibility {
+			return scriptPath, nil
+		}
+		return "", err
+	}
+	return scriptPath, nil
+}
+
 func (m *windowsWorkerManager) closeLocked() {
+	m.idleGen++
 	if m.idleTimer != nil {
 		m.idleTimer.Stop()
 		m.idleTimer = nil
@@ -57,6 +104,9 @@ func (m *windowsWorkerManager) closeLocked() {
 		if p.cmd.Process != nil {
 			_ = p.cmd.Process.Kill()
 		}
+		if p.stdoutFd != nil {
+			_ = p.stdoutFd.Close()
+		}
 	}
 }
 
@@ -67,46 +117,54 @@ func (m *windowsWorkerManager) Close() {
 }
 
 func (m *windowsWorkerManager) resetIdleLocked() {
+	m.idleGen++
+	gen := m.idleGen
 	if m.idleTimer != nil {
 		m.idleTimer.Stop()
 	}
 	m.idleTimer = time.AfterFunc(winWorkerIdleTTL, func() {
 		m.mu.Lock()
-		m.closeLocked()
+		if !m.inFlight && m.idleGen == gen {
+			m.closeLocked()
+		}
 		m.mu.Unlock()
 	})
 }
 
 func (m *windowsWorkerManager) startLocked() (*windowsWorkerProc, error) {
-	script := utf16.Encode([]rune(windowsAccessibility))
-	encoded := make([]byte, len(script)*2)
-	for i, v := range script {
-		binary.LittleEndian.PutUint16(encoded[2*i:], v)
+	scriptPath, err := ensureWinWorkerScriptFile()
+	if err != nil {
+		return nil, err
 	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return nil, err
 	}
 	executable := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
-	cmd := subproc.Command(executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
+	cmd := subproc.Command(executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
-	stdoutPipe, err := cmd.StdoutPipe()
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		return nil, err
 	}
+	cmd.Stdout = pw
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = pr.Close()
+		_ = pw.Close()
 		return nil, err
 	}
+	_ = pw.Close()
 	p := &windowsWorkerProc{
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: bufio.NewReaderSize(stdoutPipe, 64*1024),
-		done:   make(chan struct{}),
+		cmd:      cmd,
+		stdin:    stdin,
+		stdoutFd: pr,
+		stdout:   bufio.NewReaderSize(pr, 64*1024),
+		done:     make(chan struct{}),
 	}
 	go func() {
 		_ = cmd.Wait()
@@ -165,6 +223,12 @@ func (m *windowsWorkerManager) Call(ctx context.Context, req map[string]any, out
 	payload = append(payload, '\n')
 
 	m.mu.Lock()
+	m.inFlight = true
+	m.idleGen++
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
 	proc := m.proc
 	cold := false
 	if proc != nil {
@@ -179,11 +243,20 @@ func (m *windowsWorkerManager) Call(ctx context.Context, req map[string]any, out
 		cold = true
 		proc, err = m.startLocked()
 		if err != nil {
+			m.inFlight = false
 			m.mu.Unlock()
 			return errors.New("accessibility_inspection_unavailable")
 		}
 	}
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.inFlight = false
+		if m.proc == proc {
+			m.resetIdleLocked()
+		}
+		m.mu.Unlock()
+	}()
 
 	killWorker := func() {
 		m.mu.Lock()
@@ -229,12 +302,6 @@ func (m *windowsWorkerManager) Call(ctx context.Context, req map[string]any, out
 		}
 		return errors.New("accessibility_inspection_unavailable")
 	}
-
-	m.mu.Lock()
-	if m.proc == proc {
-		m.resetIdleLocked()
-	}
-	m.mu.Unlock()
 
 	return json.Unmarshal(bytes.TrimPrefix(line, []byte{0xef, 0xbb, 0xbf}), out)
 }

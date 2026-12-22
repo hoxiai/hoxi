@@ -104,8 +104,21 @@ func (s *Service) serveTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/download-cancel") {
+		if sc.browser == nil {
+			fail(w, 409, errors.New("browser is not running"))
+			return
+		}
+		bcID := sc.browserContextID
 		err = chromedp.Run(sc.browser, chromedp.ActionFunc(func(ctx context.Context) error {
-			return cdpbrowser.CancelDownload(req.ID).Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
+			c := chromedp.FromContext(sc.browser)
+			if c == nil || c.Browser == nil {
+				return errors.New("browser is not running")
+			}
+			cancelReq := cdpbrowser.CancelDownload(req.ID)
+			if bcID != "" {
+				cancelReq = cancelReq.WithBrowserContextID(bcID)
+			}
+			return cancelReq.Do(cdp.WithExecutor(ctx, c.Browser))
 		}))
 	} else if download.Status != "completed" {
 		err = errors.New("download is not complete")

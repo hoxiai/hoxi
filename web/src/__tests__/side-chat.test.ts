@@ -232,6 +232,15 @@ describe("side-chat store", () => {
       // Resetting back to follow-session restores empty key.
       setSideChatModel("");
       assertEqual(sideChatModelChoiceKey(), "");
+
+      // Explicit session model: null must not silently inherit workspace.defaultAI.model.
+      setWorkspace("connectedProviders", ["deepseek", "openai"]);
+      setWorkspace("defaultAI", "model", { providerID: "openai", modelID: "gpt-4.1" });
+      setWorkspace("aiBySession", sid, { model: null });
+      const explicitNullState = resolveSideChatModelState(sid);
+      assertEqual(explicitNullState.sessionModel, undefined);
+      assertEqual(explicitNullState.supported, false);
+      assertEqual(explicitNullState.issue, "no-model");
     } finally {
       setSideChatModel(null);
       setWorkspace("providers", prevProviders);

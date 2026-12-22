@@ -455,10 +455,27 @@ func measureWrappedLine(prefixW int, rs []rune, cursorRuneIdx, cols int) (totalR
 		recordCursor(len(rs) == 0)
 	}
 	for i, r := range rs {
-		rw := runeDisplayWidth(r)
 		if r == '\t' {
-			rw = 4
+			// Match expandTabsForDisplay (4 individual spaces) so a tab near
+			// the right margin wraps cell-by-cell rather than jumping to the next row.
+			for k := 0; k < 4; k++ {
+				if pendingWrap {
+					row++
+					col = 0
+					pendingWrap = false
+				}
+				col++
+				if col >= cols {
+					col = cols
+					pendingWrap = true
+				}
+			}
+			if i+1 == cursorRuneIdx {
+				recordCursor(i+1 == len(rs))
+			}
+			continue
 		}
+		rw := runeDisplayWidth(r)
 		if rw > 0 {
 			if pendingWrap {
 				row++

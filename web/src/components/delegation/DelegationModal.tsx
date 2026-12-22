@@ -113,7 +113,7 @@ export default function DelegationModal() {
   createEffect(() => {
     if (!isOpen()) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !submitting()) {
+      if (ev.key === "Escape" && !ev.isComposing && !submitting()) {
         ev.preventDefault();
         ev.stopPropagation();
         closeDelegationModal();

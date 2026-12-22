@@ -130,20 +130,37 @@ NSDictionary *hoxiCaptureWindowRegion(NSDictionary *payload) {
   config.pixelFormat = kCVPixelFormatType_32BGRA;
 
   dispatch_semaphore_t shotReady = dispatch_semaphore_create(0);
+  NSLock *shotLock = [NSLock new];
+  __block BOOL timedOut = NO;
   __block CGImageRef captured = NULL;
   __block NSString *shotErr = nil;
   [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef image, NSError *error) {
-   if (!error && image) {
-    captured = CGImageRetain(image);
-   } else if (error) {
-    shotErr = error.localizedDescription;
+   [shotLock lock];
+   if (!timedOut) {
+    if (!error && image) {
+     captured = CGImageRetain(image);
+    } else if (error) {
+     shotErr = error.localizedDescription;
+    }
    }
+   [shotLock unlock];
    dispatch_semaphore_signal(shotReady);
   }];
-  if (dispatch_semaphore_wait(shotReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) || !captured) {
-   if (captured) CGImageRelease(captured);
-   return hoxiFailure(shotErr.length ? [NSString stringWithFormat:@"region_capture_unavailable: %@", shotErr] : @"region_capture_unavailable");
+  BOOL waitedTimeout = dispatch_semaphore_wait(shotReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0;
+  [shotLock lock];
+  if (waitedTimeout) {
+   timedOut = YES;
   }
+  CGImageRef localCaptured = captured;
+  captured = NULL;
+  NSString *localErr = shotErr;
+  shotErr = nil;
+  [shotLock unlock];
+  if (waitedTimeout || !localCaptured) {
+   if (localCaptured) CGImageRelease(localCaptured);
+   return hoxiFailure(localErr.length ? [NSString stringWithFormat:@"region_capture_unavailable: %@", localErr] : @"region_capture_unavailable");
+  }
+  captured = localCaptured;
   size_t imgW = CGImageGetWidth(captured);
   size_t imgH = CGImageGetHeight(captured);
   double sx = (double)imgW / winFrame.size.width;

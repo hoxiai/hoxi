@@ -40,6 +40,7 @@ func revalidateElement(a *Action, observed observation, window Window, live []El
 		}
 		a.X = cx
 		a.Y = cy
+		a.PointProvided = true
 		target := *original
 		target.Bounds = Rect{
 			X:      window.Bounds.X + oldBounds.X,

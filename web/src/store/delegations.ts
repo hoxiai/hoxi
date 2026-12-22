@@ -205,6 +205,7 @@ export function delegationBlockReason(
     resolveParentSessionID(sid) ||
     sess?.parentID ||
     sess?.commandSandbox ||
+    Boolean(sess?.deniedTools && sess.deniedTools.length > 0) ||
     (sess?.readOnlyPaths && sess.readOnlyPaths.length > 0) ||
     (sess?.writablePaths && sess.writablePaths.length > 0)
   ) {
@@ -428,6 +429,19 @@ export function schedulePendingDelegationComposerFill(
     }, PENDING_FILL_TTL_MS);
     setPendingReturnFill(entry);
   });
+}
+
+/**
+ * Cancels a queued cross-workspace result fill when navigation is aborted or
+ * redirected to a different session (pass `keepSessionID` to keep a fill
+ * targeting that session).
+ */
+export function cancelPendingDelegationComposerFill(keepSessionID?: string | null): void {
+  const entry = untrack(pendingReturnFill);
+  if (!entry) return;
+  const keep = keepSessionID?.trim();
+  if (keep && entry.sessionID === keep) return;
+  clearPendingReturnFill(false);
 }
 
 /**

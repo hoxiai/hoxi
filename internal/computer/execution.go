@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -274,7 +275,11 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts Obser
 		a.PointProvided = true
 	}
 	window = actual
-	if !pointIn(a.X, a.Y, window.Bounds) || (a.Action == "drag" && !pointIn(a.EndX, a.EndY, window.Bounds)) {
+	// On macOS, attached Open/Save AXSheets can overhang the host window bounds
+	// and platform_darwin.m independently validates point ownership against them.
+	// Linux/Windows backends must keep strict window.Bounds confinement.
+	allowAttachedElement := runtime.GOOS == "darwin" && a.ElementID > 0 && element.Source != "ocr"
+	if (!allowAttachedElement && !pointIn(a.X, a.Y, window.Bounds)) || (a.Action == "drag" && !pointIn(a.EndX, a.EndY, window.Bounds)) {
 		return errors.New("input_outside_window")
 	}
 	if err := op.Err(); err != nil {

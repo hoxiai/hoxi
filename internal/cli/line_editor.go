@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
@@ -21,18 +24,27 @@ const (
 	continuationGutter   = "  · "
 )
 
+type fileBufReader struct {
+	*bufio.Reader
+	file *os.File
+}
+
+func (r *fileBufReader) underlyingFile() *os.File { return r.file }
+
 // lineEditor provides an interactive terminal prompt with bracketed paste,
 // multi-line editing, arrow/readline shortcuts, in-session history, and
 // slash-command Tab completion, falling back cleanly to bufio.Reader when
 // stdin is not a TTY.
 type lineEditor struct {
-	in        io.Reader
-	out       io.Writer
-	ttyFile   *os.File
-	outFile   *os.File
-	rawTest   bool // enables the raw VT100 engine directly on in during unit tests
-	cookedBR  *bufio.Reader
-	completer func(prefix string) []string
+	in          io.Reader
+	inFile      *os.File
+	out         io.Writer
+	ttyFile     *os.File
+	outFile     *os.File
+	rawTest     bool // enables the raw VT100 engine directly on in during unit tests
+	rawDisabled atomic.Bool
+	cookedBR    *bufio.Reader
+	completer   func(prefix string) []string
 
 	history        []string
 	lastEmptyCtrlC bool
@@ -50,8 +62,11 @@ func newLineEditor(in io.Reader, out io.Writer, completer func(prefix string) []
 		out:       out,
 		completer: completer,
 	}
-	if f, ok := in.(*os.File); ok && isTTYFile(f) {
-		ed.ttyFile = f
+	if f, ok := in.(*os.File); ok {
+		ed.inFile = f
+		if isTTYFile(f) {
+			ed.ttyFile = f
+		}
 	}
 	if f, ok := out.(*os.File); ok && isTTYFile(f) {
 		ed.outFile = f
@@ -71,6 +86,9 @@ func newLineEditor(in io.Reader, out io.Writer, completer func(prefix string) []
 // tests/scripts never lose buffered lines between prompts and approvals.
 func (e *lineEditor) TurnInputReader() io.Reader {
 	if e.cookedBR != nil {
+		if e.inFile != nil {
+			return &fileBufReader{Reader: e.cookedBR, file: e.inFile}
+		}
 		return e.cookedBR
 	}
 	return e.in
@@ -78,7 +96,7 @@ func (e *lineEditor) TurnInputReader() io.Reader {
 
 // IsInteractiveTTY reports whether the editor uses raw TTY mode.
 func (e *lineEditor) IsInteractiveTTY() bool {
-	return e.ttyFile != nil || e.rawTest
+	return (e.ttyFile != nil && !e.rawDisabled.Load()) || e.rawTest
 }
 
 // RestoreTerminal safely restores terminal raw/paste state if active (for
@@ -126,10 +144,19 @@ func (e *lineEditor) AddHistory(entry string) {
 // multiple lines via bracketed paste, Shift/Alt+Enter, trailing '\', or """).
 // Returns io.EOF when the user exits cleanly (Ctrl+D, double Ctrl+C, or EOF).
 func (e *lineEditor) ReadPrompt(promptPrefix string) (string, error) {
-	if e.rawTest {
-		return e.readRawPrompt(e.in, promptPrefix, false)
+	return e.ReadPromptContext(context.Background(), promptPrefix)
+}
+
+// ReadPromptContext is like ReadPrompt but cancels cleanly when ctx is done
+// (for example on SIGTERM while idle at the prompt).
+func (e *lineEditor) ReadPromptContext(ctx context.Context, promptPrefix string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if e.ttyFile != nil {
+	if e.rawTest {
+		return e.readRawPrompt(ctx, e.in, nil, promptPrefix, false)
+	}
+	if e.ttyFile != nil && !e.rawDisabled.Load() {
 		restoreRaw, err := enterRawTTY(e.ttyFile)
 		if err == nil {
 			var once sync.Once
@@ -139,23 +166,27 @@ func (e *lineEditor) ReadPrompt(promptPrefix string) (string, error) {
 					restoreRaw()
 				})
 			}
-			e.setActiveRestore(cleanup)
 			_, _ = io.WriteString(e.out, bracketedPasteEnable)
+			e.setActiveRestore(cleanup)
 			defer func() {
 				e.setActiveRestore(nil)
 				cleanup()
 			}()
-			return e.readRawPrompt(e.ttyFile, promptPrefix, true)
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return e.readRawPrompt(ctx, e.ttyFile, e.ttyFile, promptPrefix, true)
 		}
 		// Fallback to cooked mode if raw mode failed on this console.
+		e.rawDisabled.Store(true)
 		if e.cookedBR == nil {
 			e.cookedBR = bufio.NewReaderSize(e.in, 64*1024)
 		}
 	}
-	return e.readCookedPrompt(promptPrefix)
+	return e.readCookedPrompt(ctx, promptPrefix)
 }
 
-func (e *lineEditor) readCookedPrompt(promptPrefix string) (string, error) {
+func (e *lineEditor) readCookedPrompt(ctx context.Context, promptPrefix string) (string, error) {
 	if e.cookedBR == nil {
 		return "", io.EOF
 	}
@@ -164,6 +195,13 @@ func (e *lineEditor) readCookedPrompt(promptPrefix string) (string, error) {
 	var lines []string
 	inFence := false
 	for {
+		if e.cookedBR.Buffered() == 0 && e.inFile != nil {
+			if _, err := waitFileReadable(ctx, e.inFile, 0); err != nil {
+				return "", err
+			}
+		} else if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		rawLine, readErr := e.cookedBR.ReadString('\n')
 		if readErr != nil && len(rawLine) == 0 {
 			if len(lines) > 0 {
@@ -224,7 +262,9 @@ func (e *lineEditor) readCookedPrompt(promptPrefix string) (string, error) {
 }
 
 type byteScanner struct {
+	ctx    context.Context
 	r      io.Reader
+	file   *os.File
 	hasBuf bool
 	buf    byte
 }
@@ -236,6 +276,17 @@ func (s *byteScanner) readByte() (byte, error) {
 	}
 	var b [1]byte
 	for {
+		if s.file != nil {
+			ok, err := waitFileReadable(s.ctx, s.file, 0)
+			if err != nil {
+				return 0, err
+			}
+			if !ok {
+				continue
+			}
+		} else if s.ctx != nil && s.ctx.Err() != nil {
+			return 0, s.ctx.Err()
+		}
 		n, err := s.r.Read(b[:])
 		if n == 1 {
 			return b[0], nil
@@ -244,6 +295,24 @@ func (s *byteScanner) readByte() (byte, error) {
 			return 0, err
 		}
 	}
+}
+
+func (s *byteScanner) readByteTimeout(timeout time.Duration) (byte, bool, error) {
+	if s.hasBuf {
+		s.hasBuf = false
+		return s.buf, true, nil
+	}
+	if s.file != nil {
+		ok, err := waitFileReadable(s.ctx, s.file, timeout)
+		if err != nil || !ok {
+			return 0, false, err
+		}
+	}
+	b, err := s.readByte()
+	if err != nil {
+		return 0, false, err
+	}
+	return b, true, nil
 }
 
 func (s *byteScanner) unreadByte(b byte) {
@@ -300,8 +369,8 @@ func (e *lineEditor) columns() int {
 	return 80
 }
 
-func (e *lineEditor) readRawPrompt(r io.Reader, promptPrefix string, isRealTTY bool) (string, error) {
-	sc := &byteScanner{r: r}
+func (e *lineEditor) readRawPrompt(ctx context.Context, r io.Reader, file *os.File, promptPrefix string, isRealTTY bool) (string, error) {
+	sc := &byteScanner{ctx: ctx, r: r, file: file}
 	st := &editState{histIdx: -1}
 	e.render(promptPrefix, st)
 
@@ -451,8 +520,8 @@ func (e *lineEditor) readRawPrompt(r io.Reader, promptPrefix string, isRealTTY b
 }
 
 func (e *lineEditor) handleEscape(sc *byteScanner, promptPrefix string, st *editState) {
-	b1, err := sc.readByte()
-	if err != nil {
+	b1, ok, err := sc.readByteTimeout(35 * time.Millisecond)
+	if err != nil || !ok {
 		return
 	}
 	switch b1 {
@@ -469,8 +538,8 @@ func (e *lineEditor) handleEscape(sc *byteScanner, promptPrefix string, st *edit
 		st.deleteWordLeft()
 		e.render(promptPrefix, st)
 	case 'O': // SS3 (xterm application cursor keys)
-		b2, err := sc.readByte()
-		if err != nil {
+		b2, ok2, err := sc.readByteTimeout(50 * time.Millisecond)
+		if err != nil || !ok2 {
 			return
 		}
 		e.handleNavKey(b2, "", promptPrefix, st)
@@ -478,8 +547,8 @@ func (e *lineEditor) handleEscape(sc *byteScanner, promptPrefix string, st *edit
 		var params strings.Builder
 		var final byte
 		for i := 0; i < 32; i++ {
-			c, err := sc.readByte()
-			if err != nil {
+			c, okC, err := sc.readByteTimeout(50 * time.Millisecond)
+			if err != nil || !okC {
 				return
 			}
 			if c >= 0x40 && c <= 0x7e {
@@ -528,6 +597,9 @@ func (e *lineEditor) handleEscape(sc *byteScanner, promptPrefix string, st *edit
 			return
 		}
 		e.handleNavKey(final, p, promptPrefix, st)
+	default:
+		// Bare Esc followed by ordinary typing: push the non-escape byte back.
+		sc.unreadByte(b1)
 	}
 }
 

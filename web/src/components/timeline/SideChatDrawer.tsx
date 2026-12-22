@@ -99,7 +99,7 @@ export default function SideChatDrawer() {
       inputRef?.focus();
     });
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !ev.defaultPrevented && !appSettings.modalOpen) {
+      if (ev.key === "Escape" && !ev.isComposing && !ev.defaultPrevented && !appSettings.modalOpen) {
         ev.preventDefault();
         closeSideChat();
       }

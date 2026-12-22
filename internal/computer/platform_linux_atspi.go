@@ -200,12 +200,24 @@ func atspiInterfaces(ctx context.Context, conn *dbus.Conn, ref atspiRef) map[str
 	return set
 }
 
+func atspiRawText(ctx context.Context, conn *dbus.Conn, ref atspiRef, ifaces map[string]bool) string {
+	if !ifaces["Text"] {
+		return ""
+	}
+	var txt string
+	if err := conn.Object(ref.Bus, ref.Path).CallWithContext(ctx, atspiIfaceText+".GetText", 0, int32(0), int32(-1)).Store(&txt); err == nil {
+		return txt
+	}
+	return ""
+}
+
 func atspiTextValue(ctx context.Context, conn *dbus.Conn, ref atspiRef, ifaces map[string]bool) string {
 	if ifaces["Text"] {
 		var txt string
 		if err := conn.Object(ref.Bus, ref.Path).CallWithContext(ctx, atspiIfaceText+".GetText", 0, int32(0), int32(-1)).Store(&txt); err == nil {
-			if len(txt) > 1000 {
-				return txt[:496] + " [...] " + txt[len(txt)-497:]
+			runes := []rune(txt)
+			if len(runes) > 1000 {
+				return string(runes[:496]) + " [...] " + string(runes[len(runes)-497:])
 			}
 			return txt
 		}
@@ -337,8 +349,8 @@ func atspiWalkWindow(ctx context.Context, conn *dbus.Conn, win atspiWindowEntry)
 		var name, val string
 		if !secure {
 			name = strings.TrimSpace(atspiPropString(ctx, conn, ref, "Name"))
-			if len(name) > 256 {
-				name = name[:256]
+			if runes := []rune(name); len(runes) > 256 {
+				name = string(runes[:256])
 			}
 			val = atspiTextValue(ctx, conn, ref, ifaces)
 			if name != "" && name == val {
@@ -469,7 +481,10 @@ func atspiSemanticAction(ctx context.Context, conn *dbus.Conn, app App, element 
 			return ErrSemanticUnsupported
 		}
 		var done bool
-		if err := obj.CallWithContext(ctx, atspiIfaceAction+".DoAction", 0, int32(0)).Store(&done); err != nil || !done {
+		if err := obj.CallWithContext(ctx, atspiIfaceAction+".DoAction", 0, int32(0)).Store(&done); err != nil {
+			return err
+		}
+		if !done {
 			return ErrSemanticUnsupported
 		}
 		return nil
@@ -477,15 +492,18 @@ func atspiSemanticAction(ctx context.Context, conn *dbus.Conn, app App, element 
 		if action.Key != "" || !ifaces["EditableText"] {
 			return ErrSemanticUnsupported
 		}
-		orig := atspiTextValue(ctx, conn, ref, ifaces)
+		orig := atspiRawText(ctx, conn, ref, ifaces)
 		if !action.Clear && orig != "" {
 			return ErrSemanticUnsupported
 		}
 		var okSet bool
-		if err := obj.CallWithContext(ctx, atspiIfaceEditText+".SetTextContents", 0, action.Text).Store(&okSet); err != nil || !okSet {
+		if err := obj.CallWithContext(ctx, atspiIfaceEditText+".SetTextContents", 0, action.Text).Store(&okSet); err != nil {
+			return err
+		}
+		if !okSet {
 			return ErrSemanticUnsupported
 		}
-		after := atspiTextValue(ctx, conn, ref, ifaces)
+		after := atspiRawText(ctx, conn, ref, ifaces)
 		if after == action.Text {
 			return nil
 		}

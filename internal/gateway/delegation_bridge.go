@@ -54,6 +54,8 @@ func (b delegationBackend) InspectSession(sessionID string) delegation.SessionSn
 	}
 	busy := b.runner.IsSessionBusy(sid)
 	restricted := strings.TrimSpace(rec.ParentID) != "" ||
+		rec.Subagent ||
+		len(rec.DeniedTools) > 0 ||
 		rec.WorktreeWritesOnly ||
 		rec.HasPathScope() ||
 		rec.CommandSandbox

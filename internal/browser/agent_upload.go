@@ -25,9 +25,12 @@ var blockedUploadDirNames = map[string]bool{
 	".claude":   true,
 	".agents":   true,
 	".opencode": true,
+	".gemini":   true,
+	".codex":    true,
 	".ssh":      true,
 	".gnupg":    true,
 	".aws":      true,
+	".azure":    true,
 	".kube":     true,
 	".docker":   true,
 	".vscode":   true,
@@ -36,10 +39,15 @@ var blockedUploadDirNames = map[string]bool{
 var blockedUploadSecretExts = map[string]bool{
 	".pem":      true,
 	".key":      true,
+	".p8":       true,
 	".p12":      true,
 	".pfx":      true,
 	".jks":      true,
 	".keystore": true,
+	".kdbx":     true,
+	".ppk":      true,
+	".gpg":      true,
+	".asc":      true,
 }
 
 func isBlockedUploadRelativePath(rel string) bool {
@@ -59,7 +67,13 @@ func isBlockedUploadRelativePath(rel string) bool {
 		if i == len(parts)-1 {
 			if lower == ".env" || strings.HasPrefix(lower, ".env.") || lower == ".envrc" ||
 				lower == "hoxi.json" || lower == ".npmrc" || lower == ".netrc" || lower == ".pypirc" ||
-				strings.HasPrefix(lower, "id_rsa") || strings.HasPrefix(lower, "id_ed25519") || strings.HasPrefix(lower, "id_ecdsa") ||
+				lower == ".git-credentials" || lower == ".htpasswd" || lower == ".claude.json" ||
+				lower == "oauth_creds.json" || lower == "authorized_keys" ||
+				lower == "models.json" || lower == "pairing.json" || lower == "cloudflared.json" ||
+				lower == "relay-keys.json" || lower == "tunnel.json" || lower == "tunnel-dev.json" ||
+				lower == "node-relay.json" || lower == "node-relay-dev.json" ||
+				strings.HasPrefix(lower, "id_rsa") || strings.HasPrefix(lower, "id_dsa") ||
+				strings.HasPrefix(lower, "id_ed25519") || strings.HasPrefix(lower, "id_ecdsa") ||
 				strings.Contains(lower, "credentials") || strings.Contains(lower, "secret") {
 				return true
 			}
@@ -223,7 +237,34 @@ func (sc *scope) performUpload(ctx context.Context, worktreeDir string, a Action
 		return nil, err
 	}
 	if target.BackendNodeID != 0 {
-		if err := sc.withTab(ctx, dom.SetFileInputFiles(absPaths).WithBackendNodeID(target.BackendNodeID)); err != nil {
+		err = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+			obj, rErr := dom.ResolveNode().WithBackendNodeID(target.BackendNodeID).Do(tctx)
+			if rErr != nil || obj == nil || obj.ObjectID == "" {
+				return actionConflictError{msg: fmt.Sprintf("file input %s not found or stale; call snapshot again", sel)}
+			}
+			defer func() { _ = cdpruntime.ReleaseObject(obj.ObjectID).Do(tctx) }()
+			const validateFileInputFn = `function(fileCount){
+				if (!(this instanceof HTMLInputElement) || (this.type || "").toLowerCase() !== "file") {
+					throw new Error("target element is not an <input type=\"file\">");
+				}
+				if (this.disabled) throw new Error("target file input is disabled");
+				if (fileCount > 1 && !this.multiple) throw new Error("target file input does not accept multiple files");
+				return true;
+			}`
+			_, exp, cErr := cdpruntime.CallFunctionOn(validateFileInputFn).
+				WithObjectID(obj.ObjectID).
+				WithArguments([]*cdpruntime.CallArgument{{Value: mustMarshalJSON(len(absPaths))}}).
+				WithReturnByValue(true).
+				Do(tctx)
+			if cErr != nil {
+				return cErr
+			}
+			if exp != nil {
+				return actionConflictError{msg: jsExceptionMessage(exp)}
+			}
+			return dom.SetFileInputFiles(absPaths).WithBackendNodeID(target.BackendNodeID).Do(tctx)
+		}))
+		if err != nil {
 			return nil, err
 		}
 		if sc.workflows != nil {
@@ -266,14 +307,8 @@ func (sc *scope) performUpload(ctx context.Context, worktreeDir string, a Action
 			return actionConflictError{msg: fmt.Sprintf("file input %s not found", sel)}
 		}
 		defer func() { _ = cdpruntime.ReleaseObject(rem.ObjectID).Do(tctx) }()
-		if err := dom.SetFileInputFiles(absPaths).WithObjectID(rem.ObjectID).Do(tctx); err != nil {
-			return err
-		}
-		// Ensure frameworks listening on input/change observe the update.
-		_, _, _ = cdpruntime.CallFunctionOn(`function(){this.dispatchEvent(new Event("input",{bubbles:true}));this.dispatchEvent(new Event("change",{bubbles:true}));}`).
-			WithObjectID(rem.ObjectID).
-			Do(tctx)
-		return nil
+		// Chrome's DOM.setFileInputFiles natively dispatches input and change events.
+		return dom.SetFileInputFiles(absPaths).WithObjectID(rem.ObjectID).Do(tctx)
 	}))
 	if err != nil {
 		return nil, err

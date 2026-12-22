@@ -277,7 +277,10 @@ export default function DiffReviewPanel(props: {
                 <optgroup label={group.providerName || group.providerID}>
                   <For each={group.models}>
                     {(model) => (
-                      <option value={`${group.providerID}/${model.id}`}>
+                      <option
+                        value={`${group.providerID}/${model.id}`}
+                        selected={`${group.providerID}/${model.id}` === selectedModelKey()}
+                      >
                         {`${group.providerID} / ${model.name || model.id}`}
                       </option>
                     )}

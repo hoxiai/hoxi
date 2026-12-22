@@ -98,6 +98,7 @@ type Service struct {
 	onPolicySaved          func()
 	onSummary              func(sessionID, body string)
 	onDeleted              func(sessionID string)
+	onScopeChanged         func(sessionID string)
 	onSessionLifecycle     func(sessionID, eventType string)
 	scheduledTurnActive    func(sessionID string) bool
 	lspDiagFn              func(ctx context.Context, dir, filePath string) (string, bool)
@@ -147,6 +148,31 @@ func (s *Service) SetSummaryNotifier(fn func(sessionID, body string)) {
 func (s *Service) SetSessionDeletedHook(fn func(sessionID string)) {
 	if s != nil {
 		s.onDeleted = fn
+	}
+}
+
+// SetSessionScopeChangedHook is called when a session's path scope, sandbox
+// mode, or worktree root changes so long-lived scoped processes (such as
+// confined LSP servers) are shut down and restarted under the new boundaries.
+func (s *Service) SetSessionScopeChangedHook(fn func(sessionID string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onScopeChanged = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) notifySessionScopeChanged(id string) {
+	trimmed := strings.TrimSpace(id)
+	if s == nil || trimmed == "" {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onScopeChanged
+	s.mu.Unlock()
+	if fn != nil {
+		fn(trimmed)
 	}
 }
 

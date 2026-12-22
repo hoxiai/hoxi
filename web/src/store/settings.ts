@@ -624,9 +624,11 @@ export function resetAllAppSettings() {
   void resetAllWallpaperSettings();
   void resetAllCompanionSettings();
   void hoxiAPI.setKeepAwake(DEFAULT_SETTINGS.keepAwakeWhileRunning).catch(() => {});
-  void hoxiAPI.setBrowserIdleMinutes(DEFAULT_SETTINGS.browserIdleMinutes).catch(() => {});
-  void hoxiAPI.setBrowserDefaultMode(DEFAULT_SETTINGS.browserDefaultMode).catch(() => {});
-  void hoxiAPI.setBrowserBackgroundScope(DEFAULT_SETTINGS.browserBackgroundScope).catch(() => {});
+  void hoxiAPI.setBrowserSettings({
+    idleMinutes: DEFAULT_SETTINGS.browserIdleMinutes,
+    defaultMode: DEFAULT_SETTINGS.browserDefaultMode,
+    backgroundProfileScope: DEFAULT_SETTINGS.browserBackgroundScope,
+  }).catch(() => {});
   void hoxiAPI
     .setSessionArchiveSettings(DEFAULT_SETTINGS.sidebarAutoArchiveDays, workspace.activeSessionID)
     .then((res) => {

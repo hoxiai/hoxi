@@ -55,15 +55,28 @@ type WorkflowState struct {
 }
 
 type workflowTracker struct {
-	mu        sync.Mutex
-	uploads   map[string]UploadRequest
-	dialogs   map[string]PageDialog
-	downloads []Download
-	root      string
-	tabs      map[string]context.Context
-	frames    map[string]string
-	error     string
-	uploaded  int64
+	mu           sync.Mutex
+	uploads      map[string]UploadRequest
+	dialogs      map[string]PageDialog
+	downloads    []Download
+	root         string
+	tabs         map[string]context.Context
+	frames       map[string]string
+	knownTargets map[string]struct{}
+	error        string
+	uploaded     int64
+}
+
+func (p *workflowTracker) recordTarget(targetID string) {
+	if p == nil || targetID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.knownTargets == nil {
+		p.knownTargets = make(map[string]struct{})
+	}
+	p.knownTargets[targetID] = struct{}{}
+	p.mu.Unlock()
 }
 
 func requestID() string {
@@ -184,40 +197,55 @@ func (sc *scope) setupWorkflows(ctx context.Context) error {
 	sc.workflows.mu.Lock()
 	sc.workflows.root = root
 	sc.workflows.mu.Unlock()
+	pooled := sc.pooled
+	browserCtx := sc.browser
+	bcID := sc.browserContextID
 	onDownload := func(event any) {
-		if sc.pooled {
+		if pooled {
 			if ev, ok := event.(*cdpbrowser.EventDownloadWillBegin); ok {
 				sc.workflows.mu.Lock()
 				_, ownsTab := sc.workflows.tabs[string(ev.FrameID)]
 				_, ownsFrame := sc.workflows.frames[string(ev.FrameID)]
+				_, ownsTarget := sc.workflows.knownTargets[string(ev.FrameID)]
 				sc.workflows.mu.Unlock()
-				if !ownsTab && !ownsFrame {
+				if !ownsTab && !ownsFrame && !ownsTarget {
 					return
 				}
 			}
 		}
 		if guid := sc.workflows.receiveDownload(event); guid != "" {
+			if browserCtx == nil || browserCtx.Err() != nil {
+				return
+			}
 			go func() {
-				cancelCtx, cancel := context.WithTimeout(sc.browser, 5*time.Second)
+				cancelCtx, cancel := context.WithTimeout(browserCtx, 5*time.Second)
 				defer cancel()
 				_ = chromedp.Run(cancelCtx, chromedp.ActionFunc(func(ctx context.Context) error {
-					return cdpbrowser.CancelDownload(guid).Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser))
+					c := chromedp.FromContext(ctx)
+					if c == nil || c.Browser == nil {
+						return nil
+					}
+					req := cdpbrowser.CancelDownload(guid)
+					if bcID != "" {
+						req = req.WithBrowserContextID(bcID)
+					}
+					return req.Do(cdp.WithExecutor(ctx, c.Browser))
 				}))
 			}()
 		}
 	}
-	if sc.pooled && sc.service != nil && sc.service.headlessPool != nil {
-		sc.service.headlessPool.registerDownloadListener(sc.browserContextID, onDownload)
+	if pooled && sc.service != nil && sc.service.headlessPool != nil {
+		sc.service.headlessPool.registerDownloadListener(bcID, onDownload)
 	} else {
-		chromedp.ListenBrowser(sc.browser, onDownload)
+		chromedp.ListenBrowser(browserCtx, onDownload)
 	}
 	return chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 		req := cdpbrowser.SetDownloadBehavior(cdpbrowser.SetDownloadBehaviorBehaviorAllowAndName).
 			WithDownloadPath(root).WithEventsEnabled(true)
-		if sc.browserContextID != "" {
-			req = req.WithBrowserContextID(sc.browserContextID)
+		if bcID != "" {
+			req = req.WithBrowserContextID(bcID)
 		}
-		return req.Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
+		return req.Do(cdp.WithExecutor(ctx, chromedp.FromContext(browserCtx).Browser))
 	}))
 }
 

@@ -52,6 +52,7 @@ export interface DiffReviewOpenRequest {
   sessionKey: string;
   autoRun: boolean;
   nonce: number;
+  createdAt: number;
 }
 
 const [reviewStore, setReviewStore] = createStore<{
@@ -78,6 +79,9 @@ const verifyOrder: string[] = [];
 const fileSelectionOrder: string[] = [];
 const reviewGenerationBySession = new Map<string, number>();
 const verifyGenerationBySession = new Map<string, number>();
+const verifyMutationGenBySession = new Map<string, number>();
+const verifyMutationAtReadStart = new Map<string, number>();
+const verifyActiveMutationsBySession = new Map<string, number>();
 let openRequestNonce = 0;
 
 function touchBoundedKey(order: string[], key: string, max: number, evict: (staleKey: string) => void) {
@@ -102,9 +106,36 @@ export function worktreeVerifyState(sessionKey?: string | null): WorktreeVerifyS
 
 export function beginWorktreeVerifyRequest(sessionKey: string): number {
   const key = (sessionKey || "__root__").trim() || "__root__";
+  // A passive poll started while a mutation is already in flight can only carry
+  // pre-mutation or raced state; return 0 so it can never overwrite the result.
+  if ((verifyActiveMutationsBySession.get(key) ?? 0) > 0) {
+    return 0;
+  }
   const next = (verifyGenerationBySession.get(key) ?? 0) + 1;
   verifyGenerationBySession.set(key, next);
+  verifyMutationAtReadStart.set(key, verifyMutationGenBySession.get(key) ?? 0);
   return next;
+}
+
+export function beginWorktreeVerifyMutation(sessionKey: string): number {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  const nextMut = (verifyMutationGenBySession.get(key) ?? 0) + 1;
+  verifyMutationGenBySession.set(key, nextMut);
+  verifyGenerationBySession.set(key, (verifyGenerationBySession.get(key) ?? 0) + 1);
+  verifyActiveMutationsBySession.set(key, (verifyActiveMutationsBySession.get(key) ?? 0) + 1);
+  return nextMut;
+}
+
+export function endWorktreeVerifyMutation(sessionKey: string): void {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  const cur = verifyActiveMutationsBySession.get(key) ?? 0;
+  if (cur <= 1) {
+    verifyActiveMutationsBySession.delete(key);
+  } else {
+    verifyActiveMutationsBySession.set(key, cur - 1);
+  }
+  // Invalidate any passive read that was still in flight when this mutation ended.
+  verifyGenerationBySession.set(key, (verifyGenerationBySession.get(key) ?? 0) + 1);
 }
 
 export function setWorktreeVerifyState(sessionKey: string, state: WorktreeVerifyState): void {
@@ -113,6 +144,9 @@ export function setWorktreeVerifyState(sessionKey: string, state: WorktreeVerify
   touchBoundedKey(verifyOrder, key, MAX_VERIFY_SESSIONS, (oldKey) => {
     setVerifyStore("bySession", oldKey, undefined);
     verifyGenerationBySession.delete(oldKey);
+    verifyMutationGenBySession.delete(oldKey);
+    verifyMutationAtReadStart.delete(oldKey);
+    verifyActiveMutationsBySession.delete(oldKey);
   });
 }
 
@@ -121,8 +155,24 @@ export function setWorktreeVerifyStateIfCurrent(
   gen: number,
   state: WorktreeVerifyState
 ): boolean {
+  if (gen <= 0) return false;
   const key = (sessionKey || "__root__").trim() || "__root__";
+  if ((verifyActiveMutationsBySession.get(key) ?? 0) > 0) return false;
   if (verifyGenerationBySession.get(key) !== gen) return false;
+  const startedMut = verifyMutationAtReadStart.get(key) ?? 0;
+  if ((verifyMutationGenBySession.get(key) ?? 0) !== startedMut) return false;
+  setWorktreeVerifyState(key, state);
+  return true;
+}
+
+export function applyWorktreeVerifyMutation(
+  sessionKey: string,
+  mutGen: number,
+  state: WorktreeVerifyState
+): boolean {
+  const key = (sessionKey || "__root__").trim() || "__root__";
+  if (verifyMutationGenBySession.get(key) !== mutGen) return false;
+  verifyGenerationBySession.set(key, (verifyGenerationBySession.get(key) ?? 0) + 1);
   setWorktreeVerifyState(key, state);
   return true;
 }
@@ -131,6 +181,9 @@ export function forgetWorktreeVerifyState(sessionID?: string | null): void {
   const key = (sessionID || "").trim();
   if (!key) return;
   verifyGenerationBySession.delete(key);
+  verifyMutationGenBySession.delete(key);
+  verifyMutationAtReadStart.delete(key);
+  verifyActiveMutationsBySession.delete(key);
   removeKeyFromOrder(verifyOrder, key);
   setVerifyStore("bySession", key, undefined);
 }
@@ -229,7 +282,12 @@ export function latestDiffReviewOpenRequest(): DiffReviewOpenRequest | null {
 
 export function requestOpenDiffReview(sessionKey: string, autoRun = false): void {
   const key = (sessionKey || "__root__").trim() || "__root__";
-  setDiffReviewOpenRequest({ sessionKey: key, autoRun, nonce: ++openRequestNonce });
+  setDiffReviewOpenRequest({
+    sessionKey: key,
+    autoRun,
+    nonce: ++openRequestNonce,
+    createdAt: Date.now(),
+  });
 }
 
 export function clearDiffReviewOpenRequest(): void {

@@ -1,6 +1,7 @@
 package computer
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
@@ -281,23 +282,39 @@ func (s *Service) StartVirtualDesktop(ctx context.Context, scope Scope, rawOpts 
 		return nil, VirtualDesktopInfo{}, errors.New("virtual_desktop_image_not_built")
 	}
 
+	s.mu.Lock()
+	startGen := s.generation
+	s.mu.Unlock()
+
 	containerName := "hoxi-vd-" + opaqueID()[:12]
 	runArgs := buildVirtualDesktopRunArgs(containerName, scope, opts)
-	out, err := subproc.CommandContext(ctx, runtimePath, runArgs...).CombinedOutput()
-	if err != nil {
-		return nil, VirtualDesktopInfo{}, fmt.Errorf("virtual_desktop_start_failed: %w: %s", err, strings.TrimSpace(string(out)))
+	runCmd := subproc.CommandContext(ctx, runtimePath, runArgs...)
+	var runStdout, runStderr bytes.Buffer
+	runCmd.Stdout = &runStdout
+	runCmd.Stderr = &runStderr
+	if err := runCmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = subproc.CommandContext(rmCtx, runtimePath, "rm", "-f", containerName).Run()
+			cancel()
+		}
+		errMsg := strings.TrimSpace(runStderr.String())
+		if errMsg == "" {
+			errMsg = strings.TrimSpace(runStdout.String())
+		}
+		return nil, VirtualDesktopInfo{}, fmt.Errorf("virtual_desktop_start_failed: %w: %s", err, errMsg)
 	}
-	cid := strings.TrimSpace(string(out))
+	cid := strings.TrimSpace(runStdout.String())
 	if nl := strings.LastIndexByte(cid, '\n'); nl >= 0 {
 		cid = strings.TrimSpace(cid[nl+1:])
 	}
-	if cid == "" {
+	if cid == "" || strings.ContainsAny(cid, " \t\r") {
 		cid = containerName
 	}
 	destroyContainer := func() {
 		rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = subproc.CommandContext(rmCtx, runtimePath, "rm", "-f", cid).Run()
+		_ = subproc.CommandContext(rmCtx, runtimePath, "rm", "-f", containerName).Run()
 	}
 
 	// Wait for Xvfb + D-Bus + AT-SPI2 readiness inside the container.
@@ -344,6 +361,11 @@ func (s *Service) StartVirtualDesktop(ctx context.Context, scope Scope, rawOpts 
 		s.mu.Unlock()
 		destroyContainer()
 		return nil, VirtualDesktopInfo{}, err
+	}
+	if s.generation != startGen {
+		s.mu.Unlock()
+		destroyContainer()
+		return nil, VirtualDesktopInfo{}, errors.New("computer_grant_superseded")
 	}
 	if s.grants[scope] == nil && len(s.grants) >= 32 {
 		s.mu.Unlock()

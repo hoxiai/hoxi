@@ -44,6 +44,32 @@ func isMutatingHoxiSchedule(item map[string]interface{}) bool {
 	return act != "list" && act != "get"
 }
 
+func isHoxiBrowserUpload(item map[string]interface{}) bool {
+	perm := permissionName(item)
+	meta := itemMetadata(item)
+	toolObj, _ := item["tool"].(map[string]interface{})
+	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
+	if perm != "hoxi_browser" && toolName != "hoxi_browser" {
+		return false
+	}
+	args := parseToolArgs(meta["args"])
+	argAct, actConflict := foldedArgsString(args, "action")
+	if actConflict {
+		return true
+	}
+	act := strings.ToLower(strings.TrimSpace(firstString(meta["action"], argAct)))
+	if act == "upload" {
+		return true
+	}
+	for _, pat := range append(stringList(item["patterns"]), stringList(item["pattern"])...) {
+		fields := strings.Fields(strings.ToLower(strings.TrimSpace(pat)))
+		if len(fields) > 0 && fields[0] == "upload" {
+			return true
+		}
+	}
+	return false
+}
+
 func hoxiToolsAction(item map[string]interface{}) (bool, string) {
 	perm := permissionName(item)
 	meta := itemMetadata(item)

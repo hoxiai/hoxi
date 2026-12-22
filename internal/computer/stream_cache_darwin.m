@@ -182,8 +182,20 @@ static NSDictionary *hoxiEncodeCapture(CGImageRef cg CF_CONSUMED, NSUInteger wid
     if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(buffer)) {
         return;
     }
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(buffer, false);
+    NSDictionary *info = attachments.firstObject;
+    double frameSec = hoxiFrameEpochSec(info);
     CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(buffer);
     if (!pixel) {
+        NSNumber *statusNum = info[SCStreamFrameInfoStatus];
+        if (statusNum && [statusNum integerValue] == SCFrameStatusIdle && frameSec > 0) {
+            [self.cond lock];
+            if (self.stream == stream && !self.stopped && self.latestImage && frameSec > self.latestFrameEpochSec) {
+                self.latestFrameEpochSec = frameSec;
+                [self.cond broadcast];
+            }
+            [self.cond unlock];
+        }
         return;
     }
     static CIContext *sharedCtx = nil;
@@ -196,8 +208,6 @@ static NSDictionary *hoxiEncodeCapture(CGImageRef cg CF_CONSUMED, NSUInteger wid
     if (!cg) {
         return;
     }
-    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(buffer, false);
-    double frameSec = hoxiFrameEpochSec(attachments.firstObject);
     [self.cond lock];
     if (self.stream == stream && !self.stopped) {
         if (self.latestImage) {

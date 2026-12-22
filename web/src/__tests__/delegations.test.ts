@@ -3,6 +3,7 @@ import {
   availableDelegationTargets,
   bringDelegationResultBack,
   canDelegateFromSession,
+  clearPendingDeepLink,
   delegationBlockReason,
   effectiveDelegationStatus,
   flushPendingDelegationComposerFill,
@@ -11,6 +12,7 @@ import {
   getSessionDelegations,
   handleDelegationUpdatedEvent,
   loadSessionDelegations,
+  openSessionDeepLink,
   resetDelegationStoreForTests,
   setWorkspace,
   submitCrossWorkspaceDelegation,
@@ -255,6 +257,41 @@ describe("cross-workspace delegations store", () => {
       assertEqual(getSessionDelegations("ses_a1"), undefined);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("blocks sessions with deniedTools and cancels pending return fill on redirect", async () => {
+    setupBaseState();
+    setWorkspace("sessions", [
+      {
+        id: "ses_denied",
+        title: "Restricted tools",
+        directory: "/ws/hoxi",
+        projectID: "ws_a",
+        deniedTools: ["bash"],
+        time: { created: 1, updated: 1 },
+      },
+    ]);
+    assertEqual(delegationBlockReason("ses_denied"), "restricted");
+
+    setupBaseState();
+    setWorkspace("bootstrappingSessions", false);
+    const item = makeDelegation({ status: "completed", resultSummary: "done" });
+    let markSentBackRequests = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("mark-sent-back")) markSentBackRequests++;
+      return Response.json(item);
+    }) as typeof fetch;
+    try {
+      const pending = bringDelegationResultBack(item);
+      openSessionDeepLink({ sessionID: "ses_other_target", directory: "/ws/hoxi" });
+      await pending;
+      assertEqual(markSentBackRequests, 0);
+    } finally {
+      clearPendingDeepLink();
+      globalThis.fetch = originalFetch;
+      resetDelegationStoreForTests();
     }
   });
 });

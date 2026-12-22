@@ -57,7 +57,7 @@ type ServerStatus struct {
 
 // PathToURI converts a clean local filesystem path into an RFC 8089 file:// URI.
 func PathToURI(absPath string) string {
-	clean := filepath.Clean(strings.TrimSpace(absPath))
+	clean := normalizeDriveCase(filepath.Clean(strings.TrimSpace(absPath)))
 	slash := filepath.ToSlash(clean)
 	if runtime.GOOS == "windows" {
 		if len(slash) >= 2 && slash[1] == ':' {
@@ -80,7 +80,43 @@ func URIToPath(rawURI string) string {
 	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 		p = p[1:]
 	}
-	return filepath.Clean(filepath.FromSlash(p))
+	return normalizeDriveCase(filepath.Clean(filepath.FromSlash(p)))
+}
+
+func normalizeDriveCase(p string) string {
+	if runtime.GOOS == "windows" && len(p) >= 2 && p[1] == ':' && p[0] >= 'a' && p[0] <= 'z' {
+		return strings.ToUpper(p[:1]) + p[1:]
+	}
+	return p
+}
+
+// canonicalizeLSPPath normalizes symlinks (falling back to the parent directory
+// when the target file was just deleted) and Windows drive letter casing so
+// initialize rootUri, didOpen/didClose, and publishDiagnostics URIs always match.
+func canonicalizeLSPPath(p string) string {
+	clean := normalizeDriveCase(filepath.Clean(strings.TrimSpace(p)))
+	if clean == "" {
+		return ""
+	}
+	if realPath, err := filepath.EvalSymlinks(clean); err == nil && realPath != "" {
+		return normalizeDriveCase(filepath.Clean(realPath))
+	}
+	dir := filepath.Dir(clean)
+	if dir != "" && dir != clean {
+		if realDir, err := filepath.EvalSymlinks(dir); err == nil && realDir != "" {
+			return normalizeDriveCase(filepath.Join(filepath.Clean(realDir), filepath.Base(clean)))
+		}
+	}
+	return clean
+}
+
+func sameDiagPath(a, b string) bool {
+	ca := canonicalizeLSPPath(a)
+	cb := canonicalizeLSPPath(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }
 
 // utf16Offset converts a UTF-8 byte offset within line into an LSP UTF-16 code unit offset.
@@ -259,7 +295,7 @@ func FormatDiagnostics(serverID, worktreeRoot, primaryPath string, byPath map[st
 
 	for _, p := range paths {
 		cleanP := filepath.Clean(p)
-		isTarget := cleanP == cleanPrimary
+		isTarget := sameDiagPath(cleanP, cleanPrimary)
 		rel := cleanP
 		if r, ok := relWithin(worktreeRoot, cleanP); ok {
 			rel = r
@@ -357,7 +393,7 @@ func parseLocations(raw json.RawMessage, worktreeRoot, serverID string) []Locati
 			}
 		}
 		p := URIToPath(uri)
-		if p == "" || isSensitivePath(p) {
+		if p == "" || isSensitivePathInRoot(worktreeRoot, p) {
 			continue
 		}
 		key := fmt.Sprintf("%s:%d:%d", p, rng.Start.Line, rng.Start.Character)

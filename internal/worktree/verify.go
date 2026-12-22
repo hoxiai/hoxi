@@ -62,6 +62,7 @@ type WorktreeVerifyState struct {
 }
 
 type verifySessionEntry struct {
+	startMu             sync.Mutex
 	mu                  sync.Mutex
 	sessionID           string
 	directory           string
@@ -99,39 +100,52 @@ func newVerifyTracker() *verifyTracker {
 	}
 }
 
-func (vt *verifyTracker) entryFor(sessionID, directory string) *verifySessionEntry {
-	key := strings.TrimSpace(directory)
-	if key == "" {
-		key = strings.TrimSpace(sessionID)
+func normalizeVerifyKey(sessionID, directory string) string {
+	dir := strings.TrimSpace(directory)
+	if dir != "" {
+		return filepath.Clean(dir)
 	}
+	return strings.TrimSpace(sessionID)
+}
+
+func (vt *verifyTracker) entryFor(sessionID, directory string) *verifySessionEntry {
+	key := normalizeVerifyKey(sessionID, directory)
 	vt.mu.Lock()
-	defer vt.mu.Unlock()
 	ent, ok := vt.entries[key]
 	if !ok {
+		cleanDir := strings.TrimSpace(directory)
+		if cleanDir != "" {
+			cleanDir = filepath.Clean(cleanDir)
+		}
 		ent = &verifySessionEntry{
 			sessionID:     sessionID,
-			directory:     directory,
+			directory:     cleanDir,
 			setupStatus:   "none",
 			runStatus:     "idle",
 			allocatedPort: allocateWorktreePort(sessionID),
 		}
 		vt.entries[key] = ent
-	} else {
-		if sessionID != "" {
-			ent.sessionID = sessionID
-		}
-		if directory != "" {
-			ent.directory = directory
-		}
-		if ent.allocatedPort == 0 {
-			ent.allocatedPort = allocateWorktreePort(sessionID)
-		}
+		vt.mu.Unlock()
+		return ent
 	}
+	vt.mu.Unlock()
+
+	ent.mu.Lock()
+	if sessionID != "" {
+		ent.sessionID = sessionID
+	}
+	if dir := strings.TrimSpace(directory); dir != "" {
+		ent.directory = filepath.Clean(dir)
+	}
+	if ent.allocatedPort == 0 {
+		ent.allocatedPort = allocateWorktreePort(sessionID)
+	}
+	ent.mu.Unlock()
 	return ent
 }
 
 func (vt *verifyTracker) StopDirectory(directory string) {
-	key := strings.TrimSpace(directory)
+	key := normalizeVerifyKey("", directory)
 	if key == "" {
 		return
 	}
@@ -141,6 +155,8 @@ func (vt *verifyTracker) StopDirectory(directory string) {
 	if ent == nil {
 		return
 	}
+	ent.startMu.Lock()
+	defer ent.startMu.Unlock()
 	ent.stopActive()
 }
 
@@ -259,6 +275,10 @@ func computeWorktreeFingerprint(dir string) string {
 	if headErr != nil && statusErr != nil {
 		return ""
 	}
+	baseRoot := dir
+	if top, topErr := runGit(dir, "rev-parse", "--show-toplevel"); topErr == nil && strings.TrimSpace(top) != "" {
+		baseRoot = filepath.Clean(strings.TrimSpace(top))
+	}
 	h := sha256.New()
 	_, _ = h.Write([]byte("head:"))
 	_, _ = h.Write([]byte(strings.TrimSpace(head)))
@@ -289,7 +309,7 @@ func computeWorktreeFingerprint(dir string) string {
 				_, _ = h.Write([]byte("\x00overflow"))
 				break
 			}
-			full := filepath.Join(dir, filepath.FromSlash(rel))
+			full := filepath.Join(baseRoot, filepath.FromSlash(rel))
 			info, err := os.Lstat(full)
 			if err != nil {
 				_, _ = h.Write([]byte("\x00missing:" + rel))
@@ -311,11 +331,14 @@ func computeWorktreeFingerprint(dir string) string {
 
 type entryOutputWriter struct {
 	ent *verifySessionEntry
+	cmd *exec.Cmd
 }
 
 func (w entryOutputWriter) Write(p []byte) (int, error) {
 	w.ent.mu.Lock()
-	w.ent.appendOutputLocked(p)
+	if w.cmd == nil || w.ent.cmd == w.cmd {
+		w.ent.appendOutputLocked(p)
+	}
 	w.ent.mu.Unlock()
 	return len(p), nil
 }
@@ -565,6 +588,7 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 	}
 
 	ent := m.roots.verify.entryFor(sessionID, dir)
+	ent.startMu.Lock()
 	ent.stopActive()
 
 	var startFingerprint string
@@ -614,12 +638,13 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 		extraEnv = append(extraEnv, "CI=1")
 	}
 	cmd.Env = nonInteractiveGitEnv(extraEnv...)
-	writer := entryOutputWriter{ent: ent}
+	writer := entryOutputWriter{ent: ent, cmd: cmd}
 	cmd.Stdout = writer
 	cmd.Stderr = writer
 
 	if err := cmd.Start(); err != nil {
 		cancel()
+		ent.appendOutputLocked([]byte(err.Error() + "\n"))
 		ent.runStatus = "failed"
 		ent.exitCode = 1
 		if kind == "test" {
@@ -628,8 +653,8 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 			ent.lastTestOutput = subproc.DecodeOutputBytes(ent.outputBuf.Bytes())
 			ent.lastTestUpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		}
-		ent.appendOutputLocked([]byte(err.Error() + "\n"))
 		ent.mu.Unlock()
+		ent.startMu.Unlock()
 		return ent.snapshot(cfg, resolveWorktreeSetupScript(m.rootDir)), err
 	}
 
@@ -638,10 +663,11 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 	ent.cancel = cancel
 	ent.done = done
 	ent.mu.Unlock()
+	ent.startMu.Unlock()
 
 	go func(c *exec.Cmd, d chan struct{}, runKind string) {
 		waitErr := c.Wait()
-		close(d)
+		defer close(d)
 		ent.mu.Lock()
 		defer ent.mu.Unlock()
 		if ent.cmd != c {
@@ -693,7 +719,9 @@ func (m *worktreeManager) StopVerify(sessionID string) (WorktreeVerifyState, err
 	}
 	if m.roots != nil && m.roots.verify != nil {
 		ent := m.roots.verify.entryFor(sessionID, dir)
+		ent.startMu.Lock()
 		ent.stopActive()
+		ent.startMu.Unlock()
 	}
 	return m.VerifyStatus(sessionID)
 }

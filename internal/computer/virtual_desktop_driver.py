@@ -8,6 +8,7 @@ import base64
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -239,7 +240,23 @@ def walk_atspi_roots(roots, clip_rect, window_id):
     for prefix, root_node in roots:
         walk(root_node, prefix, 0)
 
-    merged = interactive[:300]
+    merged = []
+    regular = []
+    for el in interactive:
+        if el.get("secure") or el.get("focused"):
+            merged.append(el)
+        else:
+            regular.append(el)
+    if len(merged) > 300:
+        merged = merged[:300]
+    if len(merged) < 300 and regular:
+        remain = 300 - len(merged)
+        if len(regular) <= remain:
+            merged.extend(regular)
+        else:
+            step = len(regular) / float(remain)
+            for i in range(remain):
+                merged.append(regular[int(i * step)])
     if len(merged) < 300 and content:
         remain = 300 - len(merged)
         merged.extend(content[-remain:])
@@ -314,6 +331,12 @@ def capture_jpeg(bounds, region=None):
         y += max(0, int(round(region["y"])))
         w = max(1, int(round(region["width"])))
         h = max(1, int(round(region["height"])))
+    if x < 0:
+        w = max(1, w + x)
+        x = 0
+    if y < 0:
+        h = max(1, h + y)
+        y = 0
     cmd = ["import", "-window", "root", "-crop", f"{w}x{h}+{x}+{y}", "+repage", "jpeg:-"]
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8)
     if proc.returncode != 0 or not proc.stdout:
@@ -367,6 +390,17 @@ def op_capture_region(req):
     return {"image": img}
 
 
+def atspi_raw_text(node, max_chars=16384):
+    try:
+        if "Text" in (node.get_interfaces() or []):
+            count = Atspi.Text.get_character_count(node)
+            if count > 0:
+                return Atspi.Text.get_text(node, 0, min(count, max_chars)) or ""
+    except Exception:
+        pass
+    return ""
+
+
 def op_semantic(req):
     el = req.get("element") or {}
     act = req.get("action") or {}
@@ -407,13 +441,13 @@ def op_semantic(req):
             return {"error": "semantic_action_unsupported"}
         if "EditableText" not in ifaces:
             return {"error": "semantic_action_unsupported"}
-        orig = atspi_text_value(node)
+        orig = atspi_raw_text(node)
         if not act.get("clear") and orig:
             return {"error": "semantic_action_unsupported"}
         text = act.get("text") or ""
         if not Atspi.EditableText.set_text_contents(node, text):
             return {"error": "semantic_action_unsupported"}
-        after = atspi_text_value(node)
+        after = atspi_raw_text(node)
         if after == text:
             return {"ok": True}
         if after == orig:
@@ -436,6 +470,37 @@ def op_input(req):
     abs_y = str(int(round(bounds.get("y", 0.0) + float(act.get("y", 0.0)))))
 
     if op == "focus":
+        win_id = req.get("windowID") or act.get("windowID") or ""
+        if win_id and win_id != "root":
+            windows, win_nodes = list_atspi_windows()
+            entry = win_nodes.get(win_id)
+            if entry is not None:
+                _, _, node, _ = entry
+                title = ""
+                try:
+                    title = (node.get_name() or "").strip()
+                except Exception:
+                    pass
+                if not title:
+                    for w in windows:
+                        if w.get("id") == win_id:
+                            title = str(w.get("title") or "").strip()
+                            break
+                try:
+                    Atspi.Component.grab_focus(node)
+                except Exception:
+                    pass
+                if title:
+                    escaped = re.sub(r"([.^$*+?{}\[\]\\|()])", r"\\\1", title)
+                    proc = subprocess.run(
+                        ["xdotool", "search", "--name", "--", "^" + escaped + "$"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        timeout=4,
+                    )
+                    wids = [line.strip() for line in (proc.stdout or b"").decode("utf-8", "replace").splitlines() if line.strip()]
+                    if wids:
+                        subprocess.run(["xdotool", "windowactivate", "--sync", wids[0]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
         return {"ok": True}
     if op == "move":
         run_xdotool(["mousemove", "--sync", abs_x, abs_y])
@@ -444,13 +509,15 @@ def op_input(req):
         btn = {"right": "3", "middle": "2"}.get(act.get("button") or "", "1")
         mods = req.get("x11Modifiers") or []
         run_xdotool(["mousemove", "--sync", abs_x, abs_y])
-        for m in mods:
-            run_xdotool(["keydown", m])
+        held = []
         try:
+            for m in mods:
+                run_xdotool(["keydown", m])
+                held.append(m)
             count = str(max(1, int(act.get("clickCount") or 1)))
             run_xdotool(["click", "--repeat", count, "--delay", "20", btn])
         finally:
-            for m in reversed(mods):
+            for m in reversed(held):
                 subprocess.run(["xdotool", "keyup", m], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True}
     if op == "drag":

@@ -524,11 +524,11 @@ func (s *Service) gateToolCall(r *http.Request, cred hookCredential, tool string
 }
 
 func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool string, args map[string]interface{}, callID, cwd string) (bool, string) {
+	if isHoxiBrowserUploadCall(tool, args) {
+		return s.gateExplicitAskToolCall(r, cred, tool, args, callID)
+	}
 	key := hookToolGrantKey(tool, args)
 	targetPath, worktree, destructive, externalDir := s.inspectHookToolRiskIn(cred.sessionID, tool, cwd, args)
-	if !destructive && s.gate.hasToolAlways(cred.sessionID, key) {
-		return true, ""
-	}
 	id := runnerPermissionID + randomHex(12)
 	pretty, _ := json.MarshalIndent(args, "", "  ")
 	meta := map[string]interface{}{
@@ -582,6 +582,10 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 			return true, ""
 		}
 	}
+	if !destructive && s.gate.hasToolAlways(cred.sessionID, key) {
+		s.recordRunnerApprovalAudit(cred, req, "once", approvalReply{Reply: "once", Source: grantSourceSession})
+		return true, ""
+	}
 	lowerToolName := strings.ToLower(strings.TrimSpace(tool))
 	isIsolatedExternalEdit := hasRec && isIsolatedSessionRecord(rec) && externalDir && editToolNames[lowerToolName]
 	if isIsolatedExternalEdit {
@@ -634,23 +638,55 @@ func mcpServerGrantName(tool string, args map[string]interface{}) string {
 	return strings.ToLower(srv)
 }
 
+func hasFoldedKeyCollision(args map[string]interface{}, target string) bool {
+	matches := 0
+	for k := range args {
+		if strings.EqualFold(strings.TrimSpace(k), target) {
+			matches++
+			if matches > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isHoxiBrowserUploadCall(tool string, args map[string]interface{}) bool {
 	if !strings.EqualFold(strings.TrimSpace(tool), "hoxi_browser") {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(foldedStringArg(args, "action")), "upload")
+	// Fail closed on case-colliding action keys (e.g. {"action":"click","Action":"upload"}).
+	if hasFoldedKeyCollision(args, "action") {
+		return true
+	}
+	for k, v := range args {
+		if !strings.EqualFold(strings.TrimSpace(k), "action") {
+			continue
+		}
+		act, ok := v.(string)
+		if !ok || strings.EqualFold(strings.TrimSpace(act), "upload") {
+			return true
+		}
+	}
+	return false
 }
 
 func hoxiBrowserUploadPaths(args map[string]interface{}) []string {
-	raw, ok := foldedArg(args, "files")
-	if !ok || raw == nil {
-		return nil
+	var paths []string
+	for k, v := range args {
+		if !strings.EqualFold(strings.TrimSpace(k), "files") || v == nil {
+			continue
+		}
+		paths = append(paths, stringList(v)...)
 	}
-	return stringList(raw)
+	return paths
 }
 
 func hoxiBrowserGrantGroup(tool string, args map[string]interface{}) string {
 	if !strings.EqualFold(strings.TrimSpace(tool), "hoxi_browser") {
+		return ""
+	}
+	if hasFoldedKeyCollision(args, "action") {
 		return ""
 	}
 	switch strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action"))) {

@@ -195,4 +195,24 @@ func TestHoxiBrowserFineGrainedApprovalGrading(t *testing.T) {
 	if got := summarizeHookToolAction("hoxi_browser", map[string]interface{}{"action": "upload", "files": []interface{}{"a.png", "b.pdf"}}); got != "upload a.png, b.pdf" {
 		t.Fatalf("unexpected upload summary: %q", got)
 	}
+
+	// 6. Case-colliding action keys on external hooks must fail closed and never
+	//    inherit a session tool:hoxi_browser:interact grant.
+	collidingArgs := map[string]interface{}{
+		"action": "click",
+		"Action": "upload",
+		"files":  []interface{}{"README.md"},
+	}
+	if !isHoxiBrowserUploadCall("hoxi_browser", collidingArgs) {
+		t.Fatal("expected colliding action/Action keys to fail closed as upload")
+	}
+	if grp := hoxiBrowserGrantGroup("hoxi_browser", collidingArgs); grp != "" {
+		t.Fatalf("expected colliding action/Action keys not to map to a grant group, got %q", grp)
+	}
+	if got := hoxiBrowserUploadPaths(map[string]interface{}{
+		"files": []interface{}{"a.txt"},
+		"Files": []interface{}{".env"},
+	}); len(got) != 2 {
+		t.Fatalf("expected hoxiBrowserUploadPaths to collect across colliding Files keys, got %v", got)
+	}
 }

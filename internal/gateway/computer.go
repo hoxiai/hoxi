@@ -654,6 +654,10 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 				if cs == "" {
 					cs = req.CoordinateSpace
 				}
+				ref := st.Refine
+				if ref == nil {
+					ref = req.Refine
+				}
 				act := computer.Action{
 					Action:          st.Action,
 					WindowID:        req.WindowID,
@@ -669,7 +673,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 					ClickCount:      st.ClickCount,
 					Modifiers:       st.Modifiers,
 					Target:          st.Target,
-					Refine:          st.Refine,
+					Refine:          ref,
 					Text:            st.Text,
 					Key:             st.Key,
 					Clear:           st.Clear,

@@ -207,6 +207,16 @@ func (m *worktreeManager) handleReviewDiff(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func normalizeRepoFilePath(raw string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	clean = strings.TrimPrefix(clean, "./")
+	clean = path.Clean(clean)
+	if clean == "." {
+		return ""
+	}
+	return clean
+}
+
 func normalizeReviewFilePath(raw string) string {
 	clean := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	clean = strings.TrimPrefix(clean, "./")
@@ -220,39 +230,35 @@ func normalizeReviewFilePath(raw string) string {
 }
 
 func filterDiffsByRequestedFiles(diffs []worktreeFileDiff, requested []string) []worktreeFileDiff {
+	if len(requested) == 0 {
+		return diffs
+	}
 	allowed := make(map[string]struct{}, len(requested))
 	for _, f := range requested {
-		if norm := normalizeReviewFilePath(f); norm != "" {
+		if norm := normalizeRepoFilePath(f); norm != "" {
 			allowed[norm] = struct{}{}
 		}
 	}
 	if len(allowed) == 0 {
-		return diffs
+		return nil
 	}
 	out := make([]worktreeFileDiff, 0, len(diffs))
 	for _, d := range diffs {
-		norm := normalizeReviewFilePath(d.File)
+		norm := normalizeRepoFilePath(d.File)
 		if _, ok := allowed[norm]; ok {
 			out = append(out, d)
-			continue
-		}
-		for want := range allowed {
-			if strings.HasSuffix(norm, "/"+want) || strings.HasSuffix(want, "/"+norm) {
-				out = append(out, d)
-				break
-			}
 		}
 	}
 	return out
 }
 
 func isSensitiveReviewFile(relPath string) bool {
-	norm := strings.ToLower(normalizeReviewFilePath(relPath))
+	norm := strings.ToLower(normalizeRepoFilePath(relPath))
 	if norm == "" {
 		return false
 	}
 	base := path.Base(norm)
-	if base == ".env" {
+	if base == ".env" || base == ".envrc" {
 		return true
 	}
 	if strings.HasPrefix(base, ".env.") {
@@ -263,27 +269,51 @@ func isSensitiveReviewFile(relPath string) bool {
 			return true
 		}
 	}
+	if strings.HasSuffix(base, ".env") {
+		switch {
+		case strings.HasSuffix(base, ".example.env"),
+			strings.HasSuffix(base, ".sample.env"),
+			strings.HasSuffix(base, ".template.env"),
+			strings.HasSuffix(base, ".dist.env"):
+			return false
+		default:
+			return true
+		}
+	}
 	switch base {
 	case ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".htpasswd",
 		"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-		"credentials.json", "service-account.json", "auth.json",
+		"credentials.json", ".credentials.json", "oauth_creds.json",
+		"service-account.json", "auth.json",
 		"models.json", "pairing.json", "cloudflared.json", "relay-keys.json",
+		"tunnel.json", "tunnel-dev.json", "node-relay.json", "node-relay-dev.json",
 		"secrets.json", "secrets.yaml", "secrets.yml", "secrets.toml",
-		"secret.json", "secret.yaml", "secret.yml":
+		"secret.json", "secret.yaml", "secret.yml", "secret.toml":
 		return true
 	}
 	if strings.HasPrefix(base, "id_rsa.") || strings.HasPrefix(base, "id_rsa_") ||
+		strings.HasPrefix(base, "id_dsa.") || strings.HasPrefix(base, "id_dsa_") ||
 		strings.HasPrefix(base, "id_ed25519.") || strings.HasPrefix(base, "id_ed25519_") ||
 		strings.HasPrefix(base, "id_ecdsa.") || strings.HasPrefix(base, "id_ecdsa_") {
 		return !strings.HasSuffix(base, ".pub")
 	}
+	if strings.HasSuffix(base, ".tfvars") || strings.HasSuffix(base, ".tfvars.json") ||
+		strings.HasSuffix(base, ".tfstate") || strings.Contains(base, ".tfstate.") {
+		return true
+	}
 	switch strings.ToLower(filepath.Ext(base)) {
-	case ".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".pkcs8", ".pkcs12":
+	case ".pem", ".key", ".p8", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".pkcs8", ".pkcs12", ".ppk":
+		return true
+	}
+	if norm == ".docker/config.json" || strings.HasSuffix(norm, "/.docker/config.json") ||
+		strings.HasPrefix(norm, ".cargo/credentials") || strings.Contains(norm, "/.cargo/credentials") ||
+		strings.HasPrefix(norm, ".config/gh/") || strings.Contains(norm, "/.config/gh/") ||
+		strings.HasPrefix(norm, ".config/gcloud/") || strings.Contains(norm, "/.config/gcloud/") {
 		return true
 	}
 	for _, seg := range strings.Split(norm, "/") {
 		switch seg {
-		case ".ssh", ".aws", ".gnupg", ".kube":
+		case ".ssh", ".aws", ".gnupg", ".kube", ".azure":
 			return true
 		}
 	}
@@ -306,7 +336,7 @@ func assembleReviewDiff(scoped *worktreeManager, sessionKey string, diffs []work
 
 	candidates := make([]worktreeFileDiff, 0, len(diffs))
 	for _, d := range diffs {
-		file := normalizeReviewFilePath(d.File)
+		file := normalizeRepoFilePath(d.File)
 		if file == "" {
 			continue
 		}
@@ -489,6 +519,7 @@ func extractJSONObject(raw string) string {
 		depth := 0
 		inStr := false
 		escaped := false
+	inner:
 		for i := start; i < len(cleaned); i++ {
 			ch := cleaned[i]
 			if inStr {
@@ -513,7 +544,7 @@ func extractJSONObject(raw string) string {
 					if looksLikeReviewPayloadJSON(cand) {
 						return cand
 					}
-					break
+					break inner
 				}
 			}
 		}

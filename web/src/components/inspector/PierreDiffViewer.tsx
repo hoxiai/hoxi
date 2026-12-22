@@ -1,5 +1,5 @@
 // web/src/components/inspector/PierreDiffViewer.tsx
-import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from "solid-js";
 import { ArrowUpFromLine, Check, Columns2, FolderSync, GitCommitHorizontal, GitPullRequestArrow, LoaderCircle, RefreshCw, Rows2, ShieldCheck, Sparkles } from "lucide-solid";
 import {
   activeDirectory,
@@ -11,6 +11,7 @@ import {
   createBranchPullRequest,
   diffReviewCriticalCount,
   diffReviewState,
+  fetchWorktreeVerifyState,
   filterSelectedDiffs,
   generateSmartCommitMessage,
   hasPartialDiffSelection,
@@ -230,26 +231,53 @@ export default function PierreDiffViewer() {
     });
   }));
 
+  let expandedOpenNonce = 0;
+  let refreshingOpenNonce = 0;
   createEffect(() => {
     const req = latestDiffReviewOpenRequest();
     if (!req) return;
-    if (req.sessionKey !== sessionKey()) return;
-    setReviewExpanded(true);
-    clearDiffReviewOpenRequest();
-    if (req.autoRun && !reviewEntry()?.loading && hasReviewableChanges()) {
-      const resolved = resolveDiffReviewModel(workspace.activeSessionID);
-      if (resolved.model) {
-        void runIndependentDiffReview({
-          sessionID: workspace.activeSessionID,
-          scope: diffs().length > 0 ? workspace.diffScope : "worktree",
-          diffs: reviewTargetDiffs(),
-          selectedFiles:
-            partialSelection() && selectedDiffs().length > 0
-              ? selectedDiffs().map((d) => d.file)
-              : undefined,
-          model: resolved.model,
+    const key = sessionKey();
+    if (Date.now() - req.createdAt > 10_000) {
+      clearDiffReviewOpenRequest();
+      return;
+    }
+    if (req.sessionKey !== key) return;
+    if (expandedOpenNonce !== req.nonce) {
+      expandedOpenNonce = req.nonce;
+      setReviewExpanded(true);
+    }
+    const wtLoaded = workspace.worktreeBySession[key] !== undefined;
+    const reviewable = hasReviewableChanges();
+    if (req.autoRun && !reviewable && !wtLoaded) {
+      if (refreshingOpenNonce !== req.nonce) {
+        refreshingOpenNonce = req.nonce;
+        const targetID = untrack(() => workspace.activeSessionID);
+        void refreshWorktreeStatus(targetID).catch(() => {
+          if (latestDiffReviewOpenRequest()?.nonce === req.nonce) {
+            clearDiffReviewOpenRequest();
+          }
         });
       }
+      return;
+    }
+    clearDiffReviewOpenRequest();
+    if (req.autoRun && reviewable) {
+      untrack(() => {
+        if (reviewEntry()?.loading) return;
+        const resolved = resolveDiffReviewModel(workspace.activeSessionID);
+        if (resolved.model) {
+          void runIndependentDiffReview({
+            sessionID: workspace.activeSessionID,
+            scope: diffs().length > 0 ? workspace.diffScope : "worktree",
+            diffs: reviewTargetDiffs(),
+            selectedFiles:
+              partialSelection() && selectedDiffs().length > 0
+                ? selectedDiffs().map((d) => d.file)
+                : undefined,
+            model: resolved.model,
+          });
+        }
+      });
     }
   });
 
@@ -258,9 +286,12 @@ export default function PierreDiffViewer() {
     setRefreshing(true);
     try {
       const id = workspace.activeSessionID;
+      const key = sessionKey();
+      const dir = activeWt()?.directory || activeDirectory();
       await Promise.all([
         id ? loadSessionMessagesOnly(id) : Promise.resolve(),
         refreshWorktreeStatus(id),
+        dir ? fetchWorktreeVerifyState(key, dir).catch(() => {}) : Promise.resolve(),
       ]);
     } catch (err) {
       console.error(err);
@@ -278,15 +309,17 @@ export default function PierreDiffViewer() {
 
   const onCommitWorktree = async (push = false) => {
     const msg = commitMsg().trim();
+    const targetSessionKey = sessionKey();
+    const wasPartial = partialSelection();
     const chosen = selectedDiffs();
-    if (!msg || committing() || pushing() || (partialSelection() && chosen.length === 0)) return;
+    if (!msg || committing() || pushing() || (wasPartial && chosen.length === 0)) return;
     setCommitting(true);
     if (push) setPushing(true);
     try {
-      const files = partialSelection() ? chosen.map((d) => d.file) : undefined;
+      const files = wasPartial ? chosen.map((d) => d.file) : undefined;
       const res = await commitWorktreeChanges(msg, { push, files });
       setCommitMsg("");
-      if (partialSelection()) clearDiffFileSelection(sessionKey());
+      if (wasPartial) clearDiffFileSelection(targetSessionKey);
       if (res.compareURL) setLastCompareURL(res.compareURL);
       setCommittedHash(res.commit || "HEAD");
       setWorkspace("inspectedDiffFile", null);
@@ -426,7 +459,10 @@ export default function PierreDiffViewer() {
           <Show when={hasReviewableChanges()}>
             <button
               type="button"
-              onClick={() => setReviewExpanded(!reviewExpanded())}
+              onClick={() => {
+                if (reviewExpanded()) clearDiffReviewOpenRequest();
+                setReviewExpanded(!reviewExpanded());
+              }}
               aria-expanded={reviewExpanded()}
               title={t("inspector.diffs.reviewBtnTooltip")}
               class={`hoxi-press shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
@@ -466,7 +502,7 @@ export default function PierreDiffViewer() {
               </Show>
             </button>
           </Show>
-          <Show when={diffs().length > 0}>
+          <Show when={diffs().length > 0 && !hasMultipleRepos()}>
             <button type="button" onClick={() => setCommitExpanded(!commitExpanded())}
               aria-expanded={commitExpanded()} aria-controls="diff-commit-editor"
               title={t("inspector.diffs.commitBtn", { count: diffs().length })}
@@ -557,21 +593,24 @@ export default function PierreDiffViewer() {
             }
             setWorkspace("inspectedDiffFile", file);
           }}
-          onClose={() => setReviewExpanded(false)}
+          onClose={() => {
+            clearDiffReviewOpenRequest();
+            setReviewExpanded(false);
+          }}
         />
       </Show>
 
       <div
         class="hoxi-drawer-grid shrink-0"
-        data-open={diffs().length > 0 && commitExpanded() ? "true" : "false"}
-        aria-hidden={!(diffs().length > 0 && commitExpanded())}
+        data-open={diffs().length > 0 && !hasMultipleRepos() && commitExpanded() ? "true" : "false"}
+        aria-hidden={!(diffs().length > 0 && !hasMultipleRepos() && commitExpanded())}
       >
         <div class="min-h-0 overflow-hidden">
           <div id="diff-commit-editor" class="mx-2.5 my-1 rounded-xl bg-[var(--bg-inset)] p-2 grid grid-cols-[1fr_auto] items-center gap-2">
             <input
               type="text"
               value={commitMsg()}
-              tabIndex={diffs().length > 0 && commitExpanded() ? 0 : -1}
+              tabIndex={diffs().length > 0 && !hasMultipleRepos() && commitExpanded() ? 0 : -1}
               onInput={(ev) => setCommitMsg(ev.currentTarget.value)}
               onKeyDown={(ev) => {
                 if (ev.key === "Enter" && !ev.isComposing) {
@@ -685,7 +724,7 @@ export default function PierreDiffViewer() {
                   fallback={
                     <DiffFileTree
                       diffs={previewDiffs()}
-                      selectable={!hasMultipleRepos() && previewDiffs().length > 1}
+                      selectable={!hasMultipleRepos() && (previewDiffs().length > 1 || partialSelection())}
                       isFileSelected={(file) => isDiffFileSelected(sessionKey(), file)}
                       onToggleFile={(file) => toggleDiffFileSelected(sessionKey(), file)}
                       onToggleFiles={(files, selected) =>

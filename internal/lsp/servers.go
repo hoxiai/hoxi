@@ -338,6 +338,85 @@ func pathWithin(root, target string) bool {
 	return ok
 }
 
+func isSensitiveDirSegment(seg string) bool {
+	switch seg {
+	case ".git", ".opencode", ".claude", ".hoxi", ".agents", ".gemini", ".ssh", ".aws", ".gnupg":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSensitiveRelSlash(checkSlash string) bool {
+	if checkSlash == "" {
+		return false
+	}
+	for _, seg := range strings.Split(checkSlash, "/") {
+		if isSensitiveDirSegment(seg) {
+			return true
+		}
+	}
+	if strings.HasSuffix(checkSlash, "/.vscode/settings.json") || checkSlash == ".vscode/settings.json" {
+		return true
+	}
+	base := checkSlash
+	if idx := strings.LastIndexByte(base, '/'); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".envrc" ||
+		base == ".npmrc" || base == ".netrc" || base == ".git-credentials" ||
+		base == "credentials.json" || strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") {
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
+		if strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSensitivePathInRoot inspects the worktree-relative path when filePath is
+// inside worktreeRoot (and falls back to full-path inspection if a symlink
+// resolves outside worktreeRoot or if worktreeRoot is empty).
+func isSensitivePathInRoot(worktreeRoot, filePath string) bool {
+	trimmed := strings.TrimSpace(filePath)
+	if trimmed == "" {
+		return false
+	}
+	if strings.TrimSpace(worktreeRoot) != "" {
+		cleanRoot := filepath.Clean(worktreeRoot)
+		cleanTarget := filepath.Clean(trimmed)
+		if rel, ok := relWithinRaw(cleanRoot, cleanTarget); ok {
+			if isSensitiveRelSlash(strings.ToLower(rel)) {
+				return true
+			}
+			if real, err := filepath.EvalSymlinks(cleanTarget); err == nil && real != "" {
+				if realRel, ok2 := relWithin(cleanRoot, real); ok2 {
+					return isSensitiveRelSlash(strings.ToLower(realRel))
+				}
+				return isSensitivePath(real)
+			}
+			return false
+		}
+		if rel, ok := relWithin(cleanRoot, cleanTarget); ok {
+			return isSensitiveRelSlash(strings.ToLower(rel))
+		}
+	}
+	return isSensitivePath(trimmed)
+}
+
+func relWithinRaw(root, target string) (string, bool) {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return "", false
+	}
+	if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		return filepath.ToSlash(rel), true
+	}
+	return "", false
+}
+
 func isSensitivePath(filePath string) bool {
 	trimmed := strings.TrimSpace(filePath)
 	if trimmed == "" {
@@ -353,31 +432,24 @@ func isSensitivePath(filePath string) bool {
 	for _, cand := range candidates {
 		slash := strings.ToLower(filepath.ToSlash(cand))
 		checkSlash := slash
-		if idx := strings.LastIndex(slash, "/.hoxi/worktrees/"); idx != -1 {
-			rest := slash[idx+len("/.hoxi/worktrees/"):]
-			if next := strings.IndexByte(rest, '/'); next != -1 {
-				checkSlash = rest[next+1:]
+		if idx := strings.Index(slash, "/.hoxi/worktrees/"); idx != -1 {
+			prefix := slash[:idx]
+			prefixSensitive := false
+			for _, seg := range strings.Split(prefix, "/") {
+				if isSensitiveDirSegment(seg) {
+					prefixSensitive = true
+					break
+				}
+			}
+			if !prefixSensitive {
+				rest := slash[idx+len("/.hoxi/worktrees/"):]
+				if next := strings.IndexByte(rest, '/'); next != -1 {
+					checkSlash = rest[next+1:]
+				}
 			}
 		}
-		for _, seg := range strings.Split(checkSlash, "/") {
-			switch seg {
-			case ".git", ".opencode", ".claude", ".hoxi", ".agents", ".gemini", ".ssh", ".aws", ".gnupg":
-				return true
-			}
-		}
-		if strings.HasSuffix(checkSlash, "/.vscode/settings.json") || checkSlash == ".vscode/settings.json" {
+		if isSensitiveRelSlash(checkSlash) {
 			return true
-		}
-		base := strings.ToLower(filepath.Base(cand))
-		if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".envrc" ||
-			base == ".npmrc" || base == ".netrc" || base == ".git-credentials" ||
-			base == "credentials.json" || strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") {
-			return true
-		}
-		for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
-			if strings.HasSuffix(base, ext) {
-				return true
-			}
 		}
 	}
 	return false

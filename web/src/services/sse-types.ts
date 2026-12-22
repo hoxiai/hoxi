@@ -37,6 +37,7 @@ export interface SessionInfo {
   commandSandbox?: boolean;
   readOnlyPaths?: string[];
   writablePaths?: string[];
+  deniedTools?: string[];
   branch?: string;
   modelID?: string;
   providerID?: string;

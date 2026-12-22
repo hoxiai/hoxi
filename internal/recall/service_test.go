@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/hoxiai/hoxi/internal/runner/sessionstore"
 )
 
 type fakeSource struct {
@@ -138,5 +140,18 @@ func TestSearchDirectoriesMergesMultipleWorkspacesOverHTTP(t *testing.T) {
 	}
 	if !dirs["/repo-a"] || !dirs["/repo-b"] {
 		t.Fatalf("expected results to retain originating directories, got %#v", resp.Results)
+	}
+}
+
+func TestSearchRejectsFilesystemRootAndPreservesRootNormalize(t *testing.T) {
+	svc := NewService(fixtureSource())
+	if _, err := svc.Search(context.Background(), "/", "token", 5); err == nil {
+		t.Fatal("expected filesystem root '/' to be rejected")
+	}
+	if _, err := svc.SearchDirectories(context.Background(), []string{"/"}, "token", 5); err == nil {
+		t.Fatal("expected SearchDirectories with only '/' to be rejected")
+	}
+	if got := sessionstore.NormalizeComparePath("/"); got != "/" {
+		t.Fatalf("NormalizeComparePath(\"/\") = %q, want \"/\"", got)
 	}
 }

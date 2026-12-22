@@ -5,10 +5,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/hoxiai/hoxi/internal/browser"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
+
+var browserSettingsMu sync.Mutex
 
 func (g *Gateway) loadBrowserSettings() {
 	if g == nil || g.browser == nil {
@@ -87,6 +90,8 @@ func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) 
 			writeJSONError(w, http.StatusBadRequest, "expected exactly one JSON object")
 			return
 		}
+		browserSettingsMu.Lock()
+		defer browserSettingsMu.Unlock()
 		next := browser.LoadSettings(browser.SettingsPath())
 		if input.IdleMinutes != nil {
 			if err := browser.ValidateIdleMinutes(*input.IdleMinutes); err != nil {

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,21 +114,60 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/hoxi/recall/search", s.handleSearch)
 }
 
+func canonicalRecallDir(raw string) (string, error) {
+	dir := strings.TrimSpace(raw)
+	if dir == "" {
+		return "", errors.New("directory is required")
+	}
+	clean := filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		clean = filepath.Clean(resolved)
+	}
+	slash := filepath.ToSlash(clean)
+	if slash == "/" || slash == "." {
+		return "", errors.New("directory must be a workspace folder, not a filesystem root")
+	}
+	if len(slash) >= 2 && slash[1] == ':' {
+		rest := strings.Trim(slash[2:], "/")
+		if rest == "" {
+			return "", errors.New("directory must be a workspace folder, not a filesystem root")
+		}
+	}
+	if strings.HasPrefix(slash, "//") {
+		parts := strings.Split(strings.Trim(slash, "/"), "/")
+		if len(parts) <= 1 {
+			return "", errors.New("directory must be a workspace folder, not a filesystem root")
+		}
+	}
+	return clean, nil
+}
+
+func recallDirKey(clean string) string {
+	slash := filepath.ToSlash(clean)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(slash)
+	}
+	return slash
+}
+
 func (s *Service) Search(ctx context.Context, directory, query string, limit int) (Response, error) {
 	if s.source == nil {
 		return Response{}, errors.New("session recall is unavailable")
 	}
-	directory = strings.TrimSpace(directory)
-	if directory == "" {
-		return Response{}, errors.New("directory is required")
+	canonDir, err := canonicalRecallDir(directory)
+	if err != nil {
+		return Response{}, err
 	}
-	c, err := s.index(ctx, directory)
+	if strings.TrimSpace(query) == "" {
+		return Response{Directory: canonDir, Query: query, Results: []Result{}}, nil
+	}
+	c, err := s.index(ctx, canonDir)
 	if err != nil {
 		return Response{}, err
 	}
 	queryTokens := textindex.Tokenize(query)
 	if len(queryTokens) == 0 {
-		return Response{Directory: directory, Query: query, Results: []Result{}, Sessions: c.sessions, IndexedAt: c.indexedAt}, nil
+		return Response{Directory: canonDir, Query: query, Results: []Result{}, Sessions: c.sessions, IndexedAt: c.indexedAt}, nil
 	}
 	if limit <= 0 || limit > 30 {
 		limit = 8
@@ -159,7 +200,7 @@ func (s *Service) Search(ctx context.Context, directory, query string, limit int
 		}
 		resultDir := strings.TrimSpace(doc.session.Directory)
 		if resultDir == "" {
-			resultDir = directory
+			resultDir = canonDir
 		}
 		best[doc.session.ID] = Result{
 			SessionID: doc.session.ID,
@@ -181,7 +222,7 @@ func (s *Service) Search(ctx context.Context, directory, query string, limit int
 	if len(results) > limit {
 		results = results[:limit]
 	}
-	return Response{Directory: directory, Query: query, Results: results, Sessions: c.sessions, IndexedAt: c.indexedAt}, nil
+	return Response{Directory: canonDir, Query: query, Results: results, Sessions: c.sessions, IndexedAt: c.indexedAt}, nil
 }
 
 // SearchDirectories merges BM25 recall matches across multiple registered workspace directories.
@@ -191,25 +232,36 @@ func (s *Service) SearchDirectories(ctx context.Context, directories []string, q
 	}
 	seenDirs := make(map[string]struct{}, len(directories))
 	dirs := make([]string, 0, len(directories))
+	var firstDirErr error
 	for _, raw := range directories {
-		d := strings.TrimSpace(raw)
-		if d == "" {
+		d, err := canonicalRecallDir(raw)
+		if err != nil {
+			if firstDirErr == nil {
+				firstDirErr = err
+			}
 			continue
 		}
-		if _, dup := seenDirs[d]; dup {
+		k := recallDirKey(d)
+		if _, dup := seenDirs[k]; dup {
 			continue
 		}
-		seenDirs[d] = struct{}{}
+		seenDirs[k] = struct{}{}
 		dirs = append(dirs, d)
 		if len(dirs) >= maxSearchDirectories {
 			break
 		}
 	}
 	if len(dirs) == 0 {
+		if firstDirErr != nil {
+			return Response{}, firstDirErr
+		}
 		return Response{}, errors.New("directory is required")
 	}
 	if len(dirs) == 1 {
 		return s.Search(ctx, dirs[0], query, limit)
+	}
+	if len(textindex.Tokenize(query)) == 0 {
+		return Response{Directory: dirs[0], Query: query, Results: []Result{}}, nil
 	}
 	if limit <= 0 || limit > 30 {
 		limit = 8
@@ -320,7 +372,12 @@ func (s *Service) index(ctx context.Context, directory string) (*cached, error) 
 			if len(session.Turns) == 0 {
 				tokens := textindex.Counts(session.Title)
 				if len(tokens) > 0 {
-					result.docs = append(result.docs, document{session: meta, tokens: tokens, length: tokenLength(tokens)})
+					length := tokenLength(tokens)
+					for token := range tokens {
+						result.df[token]++
+					}
+					result.docs = append(result.docs, document{session: meta, tokens: tokens, length: length})
+					total += length
 				}
 			}
 			for i := range session.Turns {

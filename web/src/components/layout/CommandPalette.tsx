@@ -496,7 +496,10 @@ export default function CommandPalette(props: CommandPaletteProps) {
               : undefined,
             icon: MessageCircle,
             run: () => {
-              if (hitRootDir && isOtherWorkspace) {
+              if (
+                hitRootDir &&
+                (isOtherWorkspace || !activeRootNorm || workspace.bootstrappingSessions)
+              ) {
                 openSessionDeepLink({ sessionID: hit.sessionID, directory: hitRootDir });
               } else {
                 void selectSession(hit.sessionID);

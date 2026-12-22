@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -82,5 +83,48 @@ func TestResolveServerInitOptionsMatchesWindowsTSLSWrapper(t *testing.T) {
 	tsMap, _ := opts["tsserver"].(map[string]any)
 	if tsMap == nil || tsMap["path"] != tsServer {
 		t.Fatalf("expected tsserver.path=%q for .cmd wrapper, got %+v", tsServer, opts)
+	}
+}
+
+func TestIsSensitivePathInRootBlocksNestedWorktreeSpoofAndClosedCallErrors(t *testing.T) {
+	proj := t.TempDir()
+	wt := filepath.Join(proj, ".hoxi", "worktrees", "ses_real")
+	spoofedUnderSSH := filepath.Join(proj, ".ssh", "keys", ".hoxi", "worktrees", "fake", "id.go")
+	spoofedNestedWT := filepath.Join(wt, ".hoxi", "worktrees", "nested", "secret.go")
+	normalFile := filepath.Join(wt, "pkg", "ok.go")
+	if isSensitivePathInRoot(wt, normalFile) {
+		t.Fatalf("normal file inside worktree should be allowed: %s", normalFile)
+	}
+	if !isSensitivePath(spoofedUnderSSH) {
+		t.Fatalf("expected path under .ssh with spoofed /.hoxi/worktrees/ segment to be blocked: %s", spoofedUnderSSH)
+	}
+	if !isSensitivePathInRoot(wt, spoofedNestedWT) {
+		t.Fatalf("expected nested /.hoxi/worktrees/ inside worktree to be blocked: %s", spoofedNestedWT)
+	}
+	if !isSensitivePath(spoofedNestedWT) {
+		t.Fatalf("expected global isSensitivePath to block nested /.hoxi/worktrees/: %s", spoofedNestedWT)
+	}
+
+	// Verify call() returns an error instead of (nil, nil) when a pending
+	// response channel is closed on server exit.
+	c := &lspClient{
+		writeCh:    make(chan writeReq, 4),
+		writerDone: make(chan struct{}),
+		closed:     make(chan struct{}),
+		pending:    make(map[int64]chan rpcEnvelope),
+	}
+	go func() {
+		req := <-c.writeCh
+		req.done <- nil
+		c.pendingMu.Lock()
+		for id, ch := range c.pending {
+			delete(c.pending, id)
+			close(ch)
+		}
+		c.pendingMu.Unlock()
+	}()
+	raw, err := c.call(context.Background(), "textDocument/hover", map[string]any{})
+	if err == nil {
+		t.Fatalf("expected error on closed response channel, got raw=%s err=nil", string(raw))
 	}
 }

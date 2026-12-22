@@ -81,23 +81,22 @@ function RepoDiffCard(props: {
 
   const onCommitRepo = async (push = false) => {
     const msg = commitMsg().trim();
+    const targetSessionKey = sessionKey();
+    const allRepoFiles = props.bucket.diffs.map((d) => d.file);
+    const wasPartial = partialRepoSelection();
     const chosenDiffs = selectedRepoDiffs();
-    if (!msg || committing() || pushing() || (partialRepoSelection() && chosenDiffs.length === 0)) return;
+    if (!msg || committing() || pushing() || (wasPartial && chosenDiffs.length === 0)) return;
     setCommitting(true);
     if (push) setPushing(true);
     try {
-      const files = partialRepoSelection()
+      const files = wasPartial
         ? chosenDiffs.map((d) => stripRepoPrefixFromFile(d.file, d.repo || props.bucket.repo))
         : undefined;
       const res = await commitWorktreeChanges(msg, { push, directory: repoDir(), files });
       setCommitMsg("");
       setCommitOpen(false);
-      if (partialRepoSelection()) {
-        toggleDiffFilesBatch(
-          sessionKey(),
-          chosenDiffs.map((d) => d.file),
-          true
-        );
+      if (wasPartial) {
+        toggleDiffFilesBatch(targetSessionKey, allRepoFiles, true);
       }
       if (res.compareURL) setLastCompareURL(res.compareURL);
       setCommittedHash(res.commit || "HEAD");
@@ -379,7 +378,7 @@ function RepoDiffCard(props: {
             <div class="p-1.5">
               <DiffFileTree
                 diffs={props.bucket.diffs}
-                selectable={props.bucket.diffs.length > 1}
+                selectable={props.bucket.diffs.length > 1 || partialRepoSelection()}
                 isFileSelected={(file) => isDiffFileSelected(sessionKey(), file)}
                 onToggleFile={(file) => toggleDiffFileSelected(sessionKey(), file)}
                 onToggleFiles={(files, selected) =>

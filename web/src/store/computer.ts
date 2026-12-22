@@ -308,9 +308,17 @@ export function createComputerController() {
           active ? computerAPI.state(active, connection.abort.signal) : Promise.resolve({ grant: null }),
         ]);
         if (valid(connection) && connection.revision === revision) {
+          const prev = grant();
+          const next = state.grant;
           setPermissions(permission);
-          setGrant(state.grant);
-          if (!state.grant || state.grant.paused) setSnapshot(null);
+          setGrant(next);
+          if (!next || next.paused) setSnapshot(null);
+          if (
+            Boolean(prev?.virtualDesktop) !== Boolean(next?.virtualDesktop) ||
+            (prev?.app?.id ?? "") !== (next?.app?.id ?? "")
+          ) {
+            bumpComputerGrantRevision();
+          }
         }
       } catch (err) {
         if (valid(connection)) report(err);

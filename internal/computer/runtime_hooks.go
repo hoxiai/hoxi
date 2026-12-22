@@ -104,12 +104,17 @@ func (s *Service) TriggerEmergencyStop() {
 	s.mu.Lock()
 	hadGrants := len(s.grants) > 0
 	onStop := s.emergencyStopObserver
+	var cleanups []func()
 	if hadGrants {
 		s.generation++
 		for scope, grant := range s.grants {
 			signalGrantStateLocked(grant, false)
 			if grant.cancel != nil {
 				grant.cancel()
+			}
+			if grant.cleanup != nil {
+				cleanups = append(cleanups, grant.cleanup)
+				grant.cleanup = nil
 			}
 			delete(s.grants, scope)
 		}
@@ -118,6 +123,9 @@ func (s *Service) TriggerEmergencyStop() {
 	if !hadGrants {
 		s.syncKillSwitch()
 		return
+	}
+	for _, fn := range cleanups {
+		go fn()
 	}
 	s.releaseCaptureCache("")
 	s.syncKillSwitch()

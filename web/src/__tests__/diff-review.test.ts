@@ -23,6 +23,7 @@ import {
   setSelectedDiffReviewModel,
   setWorktreeVerifyState,
   setWorkspace,
+  startWorktreeVerify,
   stopWorktreeVerifyRun,
   toggleDiffFileSelected,
   toggleDiffFilesBatch,
@@ -282,6 +283,45 @@ describe("independent diff review and verify gate state", () => {
       });
       await slowPoll;
       assertEqual(worktreeVerifyState(sid)?.runStatus, "stopped");
+
+      // A passive poll started during an in-flight start mutation must neither
+      // overwrite during the mutation nor clobber the mutation result after it finishes.
+      let resolveStart!: (value: any) => void;
+      let resolveOverlappingPoll!: (value: any) => void;
+      hoxiAPI.runWorktreeVerify = () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        });
+      hoxiAPI.getWorktreeVerifyStatus = () =>
+        new Promise((resolve) => {
+          resolveOverlappingPoll = resolve;
+        });
+      const startPromise = startWorktreeVerify({
+        sessionID: sid,
+        directory: "/review-test",
+        kind: "test",
+      });
+      const overlappingPoll = fetchWorktreeVerifyState(sid, "/review-test");
+      resolveStart({
+        sessionID: sid,
+        directory: "/review-test",
+        setupStatus: "none",
+        activeKind: "test",
+        runStatus: "running",
+        lastTestStatus: "running",
+      });
+      await startPromise;
+      assertEqual(worktreeVerifyState(sid)?.runStatus, "running");
+
+      resolveOverlappingPoll({
+        sessionID: sid,
+        directory: "/review-test",
+        setupStatus: "none",
+        runStatus: "idle",
+        lastTestStatus: "stopped",
+      });
+      await overlappingPoll;
+      assertEqual(worktreeVerifyState(sid)?.runStatus, "running");
     } finally {
       Object.assign(hoxiAPI, originalAPI);
       forgetSessionDiffReview(sid);

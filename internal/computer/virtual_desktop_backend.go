@@ -210,7 +210,7 @@ func (v *virtualDesktopBackend) SemanticInput(ctx context.Context, _ App, _ Wind
 		"element":   element,
 		"action":    action,
 	}, &resp); err != nil {
-		return ErrSemanticUnsupported
+		return err
 	}
 	if resp.Error != "" {
 		if resp.Error == "semantic_action_unsupported" {
@@ -228,6 +228,7 @@ func (v *virtualDesktopBackend) BackgroundInput(ctx context.Context, app App, wi
 func (v *virtualDesktopBackend) Input(ctx context.Context, _ App, window Window, action Action) error {
 	payload := map[string]any{
 		"operation":    "input",
+		"windowID":     window.ID,
 		"windowBounds": window.Bounds,
 		"action":       action,
 	}

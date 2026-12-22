@@ -39,7 +39,10 @@ import {
 } from "./session-query";
 import { refreshWorktreeStatus } from "./session-diffs";
 import {
+  applyWorktreeVerifyMutation,
+  beginWorktreeVerifyMutation,
   beginWorktreeVerifyRequest,
+  endWorktreeVerifyMutation,
   setWorktreeVerifyStateIfCurrent,
 } from "./diff-review";
 import { indexSession, notifySessionDirectoryConfirmed } from "./session-index";
@@ -385,13 +388,17 @@ export async function retryWorktreeSetupScript(
   directory?: string,
   ownerSessionID?: string | null
 ): Promise<WorktreeVerifyState> {
-  const gen = beginWorktreeVerifyRequest(sessionKey);
-  const res = await hoxiAPI.retryWorktreeSetup(sessionKey, directory);
-  if (sessionKey === "__root__" || !isSessionDeleted(sessionKey)) {
-    setWorktreeVerifyStateIfCurrent(sessionKey, gen, res);
+  const mutGen = beginWorktreeVerifyMutation(sessionKey);
+  try {
+    const res = await hoxiAPI.retryWorktreeSetup(sessionKey, directory);
+    if (sessionKey === "__root__" || !isSessionDeleted(sessionKey)) {
+      applyWorktreeVerifyMutation(sessionKey, mutGen, res);
+    }
+    void refreshWorktreeStatus(ownerSessionID);
+    return res;
+  } finally {
+    endWorktreeVerifyMutation(sessionKey);
   }
-  void refreshWorktreeStatus(ownerSessionID);
-  return res;
 }
 
 export function saveWorktreeVerifyCommands(input: {
@@ -408,24 +415,32 @@ export async function startWorktreeVerify(input: {
   kind: "run" | "test";
   command?: string;
 }): Promise<WorktreeVerifyState> {
-  const gen = beginWorktreeVerifyRequest(input.sessionID);
-  const res = await hoxiAPI.runWorktreeVerify(input);
-  if (input.sessionID === "__root__" || !isSessionDeleted(input.sessionID)) {
-    setWorktreeVerifyStateIfCurrent(input.sessionID, gen, res);
+  const mutGen = beginWorktreeVerifyMutation(input.sessionID);
+  try {
+    const res = await hoxiAPI.runWorktreeVerify(input);
+    if (input.sessionID === "__root__" || !isSessionDeleted(input.sessionID)) {
+      applyWorktreeVerifyMutation(input.sessionID, mutGen, res);
+    }
+    return res;
+  } finally {
+    endWorktreeVerifyMutation(input.sessionID);
   }
-  return res;
 }
 
 export async function stopWorktreeVerifyRun(
   sessionKey: string,
   directory?: string
 ): Promise<WorktreeVerifyState> {
-  const gen = beginWorktreeVerifyRequest(sessionKey);
-  const res = await hoxiAPI.stopWorktreeVerify(sessionKey, directory);
-  if (sessionKey === "__root__" || !isSessionDeleted(sessionKey)) {
-    setWorktreeVerifyStateIfCurrent(sessionKey, gen, res);
+  const mutGen = beginWorktreeVerifyMutation(sessionKey);
+  try {
+    const res = await hoxiAPI.stopWorktreeVerify(sessionKey, directory);
+    if (sessionKey === "__root__" || !isSessionDeleted(sessionKey)) {
+      applyWorktreeVerifyMutation(sessionKey, mutGen, res);
+    }
+    return res;
+  } finally {
+    endWorktreeVerifyMutation(sessionKey);
   }
-  return res;
 }
 
 export function isSandboxMergeConflictError(errorMsg?: string | null): boolean {

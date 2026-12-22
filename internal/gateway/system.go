@@ -25,30 +25,30 @@ import (
 )
 
 type systemRuntimeInfoResponse struct {
-	AppVersion          string            `json:"appVersion"`
-	NativeEngineReady   bool              `json:"nativeEngineReady"`
-	ExecutablePath      string            `json:"executablePath"`
-	OpenCodeBinPath     string            `json:"openCodeBinPath"`
-	OpenCodeVersion     string            `json:"openCodeVersion"`
-	OpenCodePort        int               `json:"openCodePort"`
-	OpenCodeReady       bool              `json:"openCodeReady"`
-	OpenCodeSource      string            `json:"openCodeSource"`
-	WSBaseURL           string            `json:"wsBaseURL"`
-	RootDir             string            `json:"rootDir"`
-	UserConfigPath      string            `json:"userConfigPath"`
-	WorkspaceConfigPath string            `json:"workspaceConfigPath"`
-	OS                  string            `json:"os"`
-	Arch                string            `json:"arch"`
-	GoVersion           string            `json:"goVersion"`
-	SystemUsername      string            `json:"systemUsername"`
-	GitUserName         string            `json:"gitUserName"`
-	GitUserEmail        string            `json:"gitUserEmail"`
+	AppVersion             string            `json:"appVersion"`
+	NativeEngineReady      bool              `json:"nativeEngineReady"`
+	ExecutablePath         string            `json:"executablePath"`
+	OpenCodeBinPath        string            `json:"openCodeBinPath"`
+	OpenCodeVersion        string            `json:"openCodeVersion"`
+	OpenCodePort           int               `json:"openCodePort"`
+	OpenCodeReady          bool              `json:"openCodeReady"`
+	OpenCodeSource         string            `json:"openCodeSource"`
+	WSBaseURL              string            `json:"wsBaseURL"`
+	RootDir                string            `json:"rootDir"`
+	UserConfigPath         string            `json:"userConfigPath"`
+	WorkspaceConfigPath    string            `json:"workspaceConfigPath"`
+	OS                     string            `json:"os"`
+	Arch                   string            `json:"arch"`
+	GoVersion              string            `json:"goVersion"`
+	SystemUsername         string            `json:"systemUsername"`
+	GitUserName            string            `json:"gitUserName"`
+	GitUserEmail           string            `json:"gitUserEmail"`
 	BrowserIdleMinutes     int               `json:"browserIdleMinutes"`
 	BrowserDefaultMode     string            `json:"browserDefaultMode"`
 	BrowserBackgroundScope string            `json:"browserBackgroundScope"`
-	AutoArchiveDays     int               `json:"autoArchiveDays"`
-	Status              statusbar.Summary `json:"status"`
-	GoMemory            goMemoryStats     `json:"goMemory"`
+	AutoArchiveDays        int               `json:"autoArchiveDays"`
+	Status                 statusbar.Summary `json:"status"`
+	GoMemory               goMemoryStats     `json:"goMemory"`
 }
 
 var (
@@ -112,30 +112,30 @@ func (g *Gateway) handleSystemRuntimeInfo(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusOK, systemRuntimeInfoResponse{
-		AppVersion:          buildinfo.Version,
-		NativeEngineReady:   g.runner != nil,
-		ExecutablePath:      exePath,
-		OpenCodeBinPath:     binPath,
-		OpenCodeVersion:     ver,
-		OpenCodePort:        g.openCodePort,
-		OpenCodeReady:       g.engineReady(),
-		OpenCodeSource:      openCodeBinarySource(binPath),
-		WSBaseURL:           g.wsBaseURL,
-		RootDir:             g.rootDir,
-		UserConfigPath:      provider.UserHoxiModelsPath(),
-		WorkspaceConfigPath: wsConfigPath,
-		OS:                  runtime.GOOS,
-		Arch:                runtime.GOARCH,
-		GoVersion:           runtime.Version(),
-		SystemUsername:      sysUser,
-		GitUserName:         gitName,
-		GitUserEmail:        gitEmail,
+		AppVersion:             buildinfo.Version,
+		NativeEngineReady:      g.runner != nil,
+		ExecutablePath:         exePath,
+		OpenCodeBinPath:        binPath,
+		OpenCodeVersion:        ver,
+		OpenCodePort:           g.openCodePort,
+		OpenCodeReady:          g.engineReady(),
+		OpenCodeSource:         openCodeBinarySource(binPath),
+		WSBaseURL:              g.wsBaseURL,
+		RootDir:                g.rootDir,
+		UserConfigPath:         provider.UserHoxiModelsPath(),
+		WorkspaceConfigPath:    wsConfigPath,
+		OS:                     runtime.GOOS,
+		Arch:                   runtime.GOARCH,
+		GoVersion:              runtime.Version(),
+		SystemUsername:         sysUser,
+		GitUserName:            gitName,
+		GitUserEmail:           gitEmail,
 		BrowserIdleMinutes:     g.browserIdleMinutes(),
 		BrowserDefaultMode:     g.browserDefaultMode(),
 		BrowserBackgroundScope: g.browserBackgroundScope(),
-		AutoArchiveDays:     g.autoArchiveDays(),
-		Status:              st,
-		GoMemory:            readGoMemoryStats(),
+		AutoArchiveDays:        g.autoArchiveDays(),
+		Status:                 st,
+		GoMemory:               readGoMemoryStats(),
 	})
 }
 

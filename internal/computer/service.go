@@ -95,6 +95,7 @@ type Snapshot struct {
 	Region           *Rect     `json:"region,omitempty"`
 	Annotated        bool      `json:"annotated,omitempty"`
 	OCRApplied       bool      `json:"ocrApplied,omitempty"`
+	rawImageDigest   string
 }
 type Action struct {
 	Action          string   `json:"action"`

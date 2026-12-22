@@ -59,12 +59,18 @@ func (g *Gateway) initNativeLSP() {
 	}
 	if g.runner != nil {
 		g.runner.SetSessionLSPDiagnosticsFunc(g.diagnoseNativeLSPFile)
+		g.runner.SetSessionScopeChangedHook(func(sessionID string) {
+			if active := g.getLSPManager(); active != nil {
+				active.ForgetSession(sessionID)
+			}
+		})
 	}
 }
 
 func (g *Gateway) closeNativeLSP() {
 	if g != nil && g.runner != nil {
 		g.runner.SetSessionLSPDiagnosticsFunc(nil)
+		g.runner.SetSessionScopeChangedHook(nil)
 	}
 	g.originMu.Lock()
 	mgr := g.lspMgr
@@ -114,7 +120,12 @@ func (g *Gateway) notifyNativeLSPFilesEdited(sessionID, dir string, paths []stri
 	}
 }
 
-func (g *Gateway) confineLSPProcess(_ context.Context, spec lsp.LaunchSpec) (lsp.ConfinedLaunch, error) {
+func (g *Gateway) confineLSPProcess(ctx context.Context, spec lsp.LaunchSpec) (lsp.ConfinedLaunch, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return lsp.ConfinedLaunch{}, err
+		}
+	}
 	if g == nil || g.runner == nil {
 		return lsp.ConfinedLaunch{}, errors.New("runner unavailable for LSP confinement")
 	}
@@ -528,18 +539,26 @@ func (g *Gateway) enrichCodeIndexWithLSP(
 		if symLimit <= 0 || symLimit > 8 {
 			symLimit = 8
 		}
+		scopePrefix := normalizeCodeIndexScopePrefix(worktreeDir, relPath)
+		queryLimit := symLimit
+		if scopePrefix != "" {
+			queryLimit = 50
+		}
 		wCtx, cancel := context.WithTimeout(scopedCtx, lspEnrichHoverTimeout)
-		matches, err := mgr.WorkspaceSymbols(wCtx, worktreeDir, symbol, symLimit)
+		matches, err := mgr.WorkspaceSymbols(wCtx, worktreeDir, symbol, queryLimit)
 		cancel()
 		if err != nil || len(matches) == 0 {
 			return baseOutput
 		}
-		if scopePrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(relPath)), "/"); scopePrefix != "" {
+		if scopePrefix != "" {
 			filtered := make([]lsp.SymbolMatch, 0, len(matches))
 			for _, m := range matches {
 				rel := strings.TrimPrefix(filepath.ToSlash(m.Location.RelPath), "./")
 				if rel == scopePrefix || strings.HasPrefix(rel, scopePrefix+"/") {
 					filtered = append(filtered, m)
+					if len(filtered) >= symLimit {
+						break
+					}
 				}
 			}
 			matches = filtered
@@ -656,4 +675,30 @@ func extractCodeIndexTarget(relPath, symbol string, startLine int, parsed map[st
 		readObj(def)
 	}
 	return outPath, outSym, outLine
+}
+
+func normalizeCodeIndexScopePrefix(worktreeDir, relPath string) string {
+	trimmed := strings.TrimSpace(relPath)
+	if trimmed == "" || trimmed == "." {
+		return ""
+	}
+	if filepath.IsAbs(trimmed) && strings.TrimSpace(worktreeDir) != "" {
+		canonRoot := canonicalLSPCheckPath(worktreeDir)
+		canonTarget := canonicalLSPCheckPath(trimmed)
+		if rel, err := filepath.Rel(canonRoot, canonTarget); err == nil {
+			if rel == "." {
+				return ""
+			}
+			if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				trimmed = rel
+			}
+		}
+	}
+	slash := filepath.ToSlash(filepath.Clean(trimmed))
+	slash = strings.TrimPrefix(slash, "./")
+	slash = strings.Trim(slash, "/")
+	if slash == "." {
+		return ""
+	}
+	return slash
 }

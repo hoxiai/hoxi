@@ -124,6 +124,37 @@ func TestVirtualDesktopGrantIsolationAndCleanupLifecycle(t *testing.T) {
 	}
 }
 
+func TestEmergencyStopCleansUpVirtualDesktopGrants(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	s := newService(&fakeDesktop{app: App{ID: "host", PID: 1, Name: "Host", BundleID: "test.host", Started: "1"}})
+	scope := Scope{SessionID: "ses_vd_estop", Directory: t.TempDir()}
+	done := make(chan struct{}, 1)
+	s.mu.Lock()
+	s.generation++
+	s.grants[scope] = &sessionGrant{
+		Grant: Grant{
+			App:            App{ID: "vdesktop:estop", PID: 1, Name: "VD"},
+			Scope:          scope,
+			Active:         true,
+			VirtualDesktop: true,
+		},
+		generation:   s.generation,
+		observations: make(map[string]observation),
+		stateCh:      make(chan struct{}),
+		cleanup: func() {
+			done <- struct{}{}
+		},
+	}
+	s.mu.Unlock()
+
+	s.TriggerEmergencyStop()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected TriggerEmergencyStop to invoke virtual desktop cleanup callback")
+	}
+}
+
 const vdLiveGTKFixture = `import json, os, sys
 import gi
 gi.require_version("Gtk", "3.0")

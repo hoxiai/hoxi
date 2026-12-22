@@ -27,10 +27,12 @@ type Service struct {
 	backend Backend
 	store   *Store
 
-	mu       sync.RWMutex
-	byID     map[string]Delegation
-	byTarget map[string]string   // targetSessionID -> delegation ID
-	bySource map[string][]string // sourceSessionID -> delegation IDs
+	persistMu sync.Mutex
+	mu        sync.RWMutex
+	byID      map[string]Delegation
+	byTarget  map[string]string   // targetSessionID -> delegation ID
+	bySource  map[string][]string // sourceSessionID -> delegation IDs
+	starting  map[string]bool     // delegation IDs whose initial prompt is still dispatching
 }
 
 func NewService(backend Backend, opts ...Option) *Service {
@@ -39,6 +41,7 @@ func NewService(backend Backend, opts ...Option) *Service {
 		byID:     make(map[string]Delegation),
 		byTarget: make(map[string]string),
 		bySource: make(map[string][]string),
+		starting: make(map[string]bool),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -199,7 +202,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Delegation, er
 	if !src.Exists || src.Archived {
 		return Delegation{}, ErrSourceSessionNotFound
 	}
-	if src.Restricted || strings.TrimSpace(src.ParentID) != "" {
+	if src.Restricted || strings.TrimSpace(src.ParentID) != "" || strings.EqualFold(strings.TrimSpace(src.Surface), "work") {
 		return Delegation{}, ErrRestrictedSession
 	}
 
@@ -213,6 +216,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Delegation, er
 	}
 
 	srcWS, _ := s.backend.ResolveWorkspace(src.ProjectID, src.Directory)
+	if strings.EqualFold(strings.TrimSpace(srcWS.Surface), "work") {
+		return Delegation{}, ErrRestrictedSession
+	}
 	targetID := strings.TrimSpace(req.TargetProjectID)
 	targetDir := strings.TrimSpace(req.TargetDirectory)
 	if targetID != "" {
@@ -304,35 +310,50 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (Delegation, er
 		UpdatedAt:            now,
 	}
 
+	s.persistMu.Lock()
 	s.mu.Lock()
 	s.indexLocked(d)
+	s.starting[d.ID] = true
 	s.mu.Unlock()
 	if s.store != nil {
 		if saveErr := s.store.Save(d); saveErr != nil {
 			s.mu.Lock()
+			delete(s.starting, d.ID)
 			s.unindexLocked(d)
 			s.mu.Unlock()
+			s.persistMu.Unlock()
 			return Delegation{}, saveErr
 		}
+	}
+	s.persistMu.Unlock()
+
+	clearStarting := func() {
+		s.mu.Lock()
+		delete(s.starting, d.ID)
+		s.mu.Unlock()
 	}
 
 	initialPrompt := buildTargetInitialPrompt(d)
 	if startErr := s.backend.StartTargetPrompt(ctx, d.TargetSessionID, initialPrompt, "build", d.ProviderID, d.ModelID); startErr != nil {
+		clearStarting()
 		d.Status = StatusError
 		d.Error = startErr.Error()
 		d.UpdatedAt = time.Now().UnixMilli()
 		s.saveAndNotify(d)
 		return d, nil
 	}
+	clearStarting()
 
 	s.backend.NotifyDelegationUpdated(d)
 	return d, nil
 }
 
 func (s *Service) saveAndNotify(d Delegation) {
+	s.persistMu.Lock()
 	s.mu.Lock()
 	if _, exists := s.byID[d.ID]; !exists {
 		s.mu.Unlock()
+		s.persistMu.Unlock()
 		return
 	}
 	s.byID[d.ID] = d
@@ -340,9 +361,17 @@ func (s *Service) saveAndNotify(d Delegation) {
 	if s.store != nil {
 		_ = s.store.Save(d)
 	}
+	s.persistMu.Unlock()
 	if s.backend != nil {
 		s.backend.NotifyDelegationUpdated(d)
 	}
+}
+
+func (s *Service) isStarting(id string) bool {
+	s.mu.RLock()
+	v := s.starting[id]
+	s.mu.RUnlock()
+	return v
 }
 
 func (s *Service) hydrate(d Delegation) (Delegation, bool) {
@@ -435,6 +464,10 @@ func (s *Service) hydrate(d Delegation) (Delegation, bool) {
 				next.Status = StatusRunning
 				changed = true
 			}
+			if next.CompletedAt != 0 {
+				next.CompletedAt = 0
+				changed = true
+			}
 			if next.Error != "" {
 				next.Error = ""
 				changed = true
@@ -468,7 +501,7 @@ func (s *Service) hydrate(d Delegation) (Delegation, bool) {
 				next.CompletedAt = time.Now().UnixMilli()
 				changed = true
 			}
-		case next.Status == StatusRunning:
+		case next.Status == StatusRunning && !s.isStarting(next.ID):
 			// Target session went idle with no error and no text output yet.
 			next.Status = StatusCompleted
 			if next.CompletedAt == 0 {
@@ -484,25 +517,49 @@ func (s *Service) hydrate(d Delegation) (Delegation, bool) {
 	return next, changed
 }
 
+func mergeHydratedDelegation(cur, hydrated Delegation) Delegation {
+	merged := hydrated
+	// Preserve a concurrent MarkSentBack timestamp unless a genuinely new
+	// result summary superseded cur.ResultSummary.
+	summaryChanged := hydrated.ResultSummary != "" &&
+		cur.ResultSummary != "" &&
+		hydrated.ResultSummary != cur.ResultSummary
+	if cur.SentBackAt > merged.SentBackAt && !summaryChanged {
+		merged.SentBackAt = cur.SentBackAt
+	}
+	return merged
+}
+
 func (s *Service) hydrateAndPersist(d Delegation, notify bool) Delegation {
 	next, changed := s.hydrate(d)
 	if !changed {
+		s.mu.RLock()
+		cur, exists := s.byID[d.ID]
+		s.mu.RUnlock()
+		if exists {
+			return cur
+		}
 		return d
 	}
+	s.persistMu.Lock()
 	s.mu.Lock()
-	if _, exists := s.byID[next.ID]; !exists {
+	cur, exists := s.byID[next.ID]
+	if !exists {
 		s.mu.Unlock()
+		s.persistMu.Unlock()
 		return d
 	}
-	s.byID[next.ID] = next
+	merged := mergeHydratedDelegation(cur, next)
+	s.byID[next.ID] = merged
 	s.mu.Unlock()
 	if s.store != nil {
-		_ = s.store.Save(next)
+		_ = s.store.Save(merged)
 	}
+	s.persistMu.Unlock()
 	if notify && s.backend != nil {
-		s.backend.NotifyDelegationUpdated(next)
+		s.backend.NotifyDelegationUpdated(merged)
 	}
-	return next
+	return merged
 }
 
 // Get returns a single hydrated delegation by ID.
@@ -595,18 +652,36 @@ func (s *Service) MarkSentBack(id string) (Delegation, error) {
 	if s == nil {
 		return Delegation{}, ErrBackendUnavailable
 	}
+	cleanID := strings.TrimSpace(id)
 	s.mu.RLock()
-	d, ok := s.byID[strings.TrimSpace(id)]
+	d, ok := s.byID[cleanID]
 	s.mu.RUnlock()
 	if !ok {
 		return Delegation{}, ErrNotFound
 	}
 	hydrated, _ := s.hydrate(d)
 	now := time.Now().UnixMilli()
-	hydrated.SentBackAt = now
-	hydrated.UpdatedAt = now
-	s.saveAndNotify(hydrated)
-	return hydrated, nil
+	s.persistMu.Lock()
+	s.mu.Lock()
+	cur, exists := s.byID[cleanID]
+	if !exists {
+		s.mu.Unlock()
+		s.persistMu.Unlock()
+		return Delegation{}, ErrNotFound
+	}
+	merged := mergeHydratedDelegation(cur, hydrated)
+	merged.SentBackAt = now
+	merged.UpdatedAt = now
+	s.byID[cleanID] = merged
+	s.mu.Unlock()
+	if s.store != nil {
+		_ = s.store.Save(merged)
+	}
+	s.persistMu.Unlock()
+	if s.backend != nil {
+		s.backend.NotifyDelegationUpdated(merged)
+	}
+	return merged, nil
 }
 
 // Delete removes a delegation link without deleting either underlying session.
@@ -615,18 +690,22 @@ func (s *Service) Delete(id string) error {
 		return ErrBackendUnavailable
 	}
 	cleanID := strings.TrimSpace(id)
+	s.persistMu.Lock()
 	s.mu.Lock()
 	d, ok := s.byID[cleanID]
 	if ok {
+		delete(s.starting, cleanID)
 		s.unindexLocked(d)
 	}
 	s.mu.Unlock()
 	if !ok {
+		s.persistMu.Unlock()
 		return ErrNotFound
 	}
 	if s.store != nil {
 		_ = s.store.Delete(cleanID)
 	}
+	s.persistMu.Unlock()
 	if s.backend != nil {
 		s.backend.NotifyDelegationDeleted(d.ID, d.SourceSessionID, d.TargetSessionID)
 	}

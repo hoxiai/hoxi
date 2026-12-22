@@ -351,3 +351,67 @@ func TestDelegationHTTPRoutesAndCorruptBackup(t *testing.T) {
 		t.Fatalf("DELETE delegation = %d", rec.Code)
 	}
 }
+
+func TestDelegationRejectsWorkSourceAndAvoidsPersistenceRaces(t *testing.T) {
+	ctx := context.Background()
+	storeDir := filepath.Join(t.TempDir(), "delegations")
+	b := newStubBackend()
+	b.sessions["ses_work"] = SessionSnapshot{
+		Exists:    true,
+		ID:        "ses_work",
+		ProjectID: "ws_w",
+		Directory: "/ws/work",
+		Surface:   "work",
+	}
+	svc := NewService(b, WithStore(NewStore(storeDir)))
+	if _, err := svc.Create(ctx, CreateRequest{
+		SourceSessionID: "ses_work",
+		TargetProjectID: "ws_b",
+		Prompt:          "escape work surface",
+	}); !errors.Is(err, ErrRestrictedSession) {
+		t.Fatalf("expected work surface source to fail with ErrRestrictedSession, got %v", err)
+	}
+
+	d, err := svc.Create(ctx, CreateRequest{
+		SourceSessionID: "ses_a1",
+		TargetProjectID: "ws_b",
+		Prompt:          "check persistence",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	// Transition to completed with summary, mark sent back, then verify a
+	// re-hydration with the same summary preserves SentBackAt.
+	b.mu.Lock()
+	snap := b.sessions[d.TargetSessionID]
+	snap.Busy = false
+	snap.LastReply = "Final summary"
+	b.sessions[d.TargetSessionID] = snap
+	b.mu.Unlock()
+
+	marked, err := svc.MarkSentBack(d.ID)
+	if err != nil || marked.SentBackAt == 0 {
+		t.Fatalf("MarkSentBack failed: d=%+v err=%v", marked, err)
+	}
+	// Simulate concurrent hydration based on an older copy without SentBackAt.
+	stale := marked
+	stale.SentBackAt = 0
+	b.mu.Lock()
+	snap = b.sessions[d.TargetSessionID]
+	snap.Title = "Renamed title"
+	b.sessions[d.TargetSessionID] = snap
+	b.mu.Unlock()
+	got := svc.hydrateAndPersist(stale, false)
+	if got.SentBackAt != marked.SentBackAt || got.TargetSessionTitle != "Renamed title" {
+		t.Fatalf("expected hydrateAndPersist to preserve SentBackAt=%d and update title, got %+v", marked.SentBackAt, got)
+	}
+
+	// Delete must remove disk file and not be resurrected by stale saveAndNotify.
+	if err := svc.Delete(d.ID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	svc.saveAndNotify(marked)
+	if _, err := os.Stat(filepath.Join(storeDir, d.ID+".json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected deleted delegation file to stay absent, stat err=%v", err)
+	}
+}

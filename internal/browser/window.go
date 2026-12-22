@@ -446,6 +446,9 @@ func (sc *scope) resetBrowser() {
 	clear(sc.snapshotRefs)
 	if sc.pooled {
 		bcID := sc.browserContextID
+		if sc.service != nil && sc.service.headlessPool != nil {
+			sc.service.headlessPool.release(bcID)
+		}
 		sc.pooled = false
 		sc.browserContextID = ""
 		sc.browser = nil
@@ -453,9 +456,6 @@ func (sc *scope) resetBrowser() {
 		sc.profile = ""
 		sc.profileRootUsed = ""
 		sc.persistentProfile = false
-		if sc.service != nil && sc.service.headlessPool != nil {
-			sc.service.headlessPool.release(bcID)
-		}
 	}
 	if sc.allocatorCancel != nil {
 		sc.allocatorCancel()
@@ -493,17 +493,23 @@ func (sc *scope) resetBrowser() {
 		}
 		sc.profile = ""
 	}
-	if sc.workflows != nil && sc.workflows.root != "" {
-		if os.RemoveAll(sc.workflows.root) == nil {
-			sc.ledger.Forget(sc.transferLedgerID)
-			sc.transferLedgerID = ""
-		}
+	if sc.workflows != nil {
 		sc.workflows.mu.Lock()
+		root := sc.workflows.root
 		sc.workflows.root = ""
 		clear(sc.workflows.uploads)
 		clear(sc.workflows.dialogs)
 		clear(sc.workflows.tabs)
+		clear(sc.workflows.frames)
+		clear(sc.workflows.knownTargets)
+		sc.workflows.downloads = nil
+		sc.workflows.error = ""
+		sc.workflows.uploaded = 0
 		sc.workflows.mu.Unlock()
+		if root != "" && os.RemoveAll(root) == nil {
+			sc.ledger.Forget(sc.transferLedgerID)
+			sc.transferLedgerID = ""
+		}
 	}
 }
 

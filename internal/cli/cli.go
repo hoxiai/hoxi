@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path"
 	"path/filepath"
@@ -238,6 +239,20 @@ func Run(
 			printHelp(stdout)
 			return 0
 		}
+		switch first {
+		case "code-index", "codeindex":
+			return runCodeIndexCommand(args[2:], cwd, stdout, stderr)
+		case "doc":
+			return runDocCommand(args[2:], cwd, stdin, stdout, stderr)
+		case "install-cli":
+			return runInstallCLICommand(args[2:], stdout, stderr)
+		case "uninstall-cli":
+			return runInstallCLICommand(append([]string{"--uninstall"}, args[2:]...), stdout, stderr)
+		case "tui":
+			// TUI manages SIGINT internally inside the interactive terminal child;
+			// do not cancel its lifecycle context on the first Ctrl+C.
+			return runNativeOpenCodeTUI(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdin, stdout, stderr)
+		}
 		sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt)
 		switch first {
 		case "open":
@@ -255,12 +270,6 @@ func Run(
 		case "worktree":
 			defer stopSig()
 			return runWorktreeCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
-		case "code-index", "codeindex":
-			defer stopSig()
-			return runCodeIndexCommand(args[2:], cwd, stdout, stderr)
-		case "doc":
-			defer stopSig()
-			return runDocCommand(args[2:], cwd, stdin, stdout, stderr)
 		case "image":
 			defer stopSig()
 			return runImageCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
@@ -279,15 +288,6 @@ func Run(
 		case "status":
 			defer stopSig()
 			return runStatusCommand(sigCtx, cwd, defaultBridgeAddr, stdout, stderr)
-		case "install-cli":
-			defer stopSig()
-			return runInstallCLICommand(args[2:], stdout, stderr)
-		case "uninstall-cli":
-			defer stopSig()
-			return runInstallCLICommand(append([]string{"--uninstall"}, args[2:]...), stdout, stderr)
-		case "tui":
-			defer stopSig()
-			return runNativeOpenCodeTUI(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdin, stdout, stderr)
 		default:
 			stopSig()
 		}
@@ -353,9 +353,7 @@ func Run(
 	}
 
 	if opts.TUI {
-		sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt)
-		defer stopSig()
-		return runNativeOpenCodeTUI(sigCtx, posArgs, opts.Directory, opts.BridgeAddr, bootHeadless, stdin, stdout, stderr)
+		return runNativeOpenCodeTUI(ctx, posArgs, opts.Directory, opts.BridgeAddr, bootHeadless, stdin, stdout, stderr)
 	}
 
 	prompt := strings.TrimSpace(promptFlag)
@@ -483,4 +481,14 @@ Interactive Slash Commands:
 			fmt.Fprintln(w, line)
 		}
 	}
+}
+
+// runTUIWithInterruptDrain ignores SIGINT/CTRL_C_EVENT in the parent hoxi
+// process while an attached interactive TUI child runs, so Ctrl+C is handled
+// solely by the child without terminating the parent wrapper.
+func runTUIWithInterruptDrain(cmd *exec.Cmd) error {
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt)
+	defer signal.Stop(sigCh)
+	return cmd.Run()
 }

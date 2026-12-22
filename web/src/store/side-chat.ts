@@ -10,7 +10,7 @@ import {
   type SideChatHistoryItem,
   type SideChatSnapshotMeta,
 } from "../services/side-chat-api";
-import { AUTO_PROVIDER_ID } from "./auto-pool-defaults";
+import { AUTO_PROVIDER_ID, getEffectivePoolCandidates } from "./auto-models";
 import { peekOrchestratorConcreteModel } from "./orchestrator-mode";
 import {
   getInternalLLMProviderModelGroups,
@@ -176,15 +176,10 @@ function isRunnerProvider(providerID: string): boolean {
 function rawSessionOrDefaultModel(
   sessionID: string | null | undefined
 ): SelectedModel | undefined {
-  const ai = sessionID ? workspace.aiBySession[sessionID] : undefined;
-  const raw = ai?.model?.modelID
-    ? { providerID: ai.model.providerID, modelID: ai.model.modelID }
-    : workspace.defaultAI.model?.modelID
-      ? {
-          providerID: workspace.defaultAI.model.providerID,
-          modelID: workspace.defaultAI.model.modelID,
-        }
-      : undefined;
+  const cfg = (sessionID ? workspace.aiBySession[sessionID] : undefined) ?? workspace.defaultAI;
+  const raw = cfg?.model?.modelID
+    ? { providerID: cfg.model.providerID, modelID: cfg.model.modelID }
+    : undefined;
   if (!raw) return undefined;
   if (raw.providerID === ORCHESTRATOR_PROVIDER_ID) {
     const concrete = peekOrchestratorConcreteModel(sessionID, "orchestrator");
@@ -213,9 +208,16 @@ function evaluateCandidateSupport(
     return { supported: true };
   }
   if (allowAutoProvider && candidate.providerID === AUTO_PROVIDER_ID) {
-    return groups.length > 0
+    if (groups.length === 0) {
+      return { supported: false, issue: "no-http-providers" };
+    }
+    const poolCandidates = getEffectivePoolCandidates(candidate.modelID);
+    const hasReachablePoolMember = poolCandidates.some((c) =>
+      isModelInGroups(groups, { providerID: c.providerID, modelID: c.modelID })
+    );
+    return hasReachablePoolMember
       ? { supported: true }
-      : { supported: false, issue: "no-http-providers" };
+      : { supported: false, issue: "disconnected" };
   }
   if (isModelInGroups(groups, candidate)) {
     return { supported: true };

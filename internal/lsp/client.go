@@ -142,8 +142,15 @@ func startLSPClient(ctx context.Context, spec serverSpec, launch LaunchSpec, con
 		runCleanup()
 		return nil, fmt.Errorf("lsp stdout pipe: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		runCleanup()
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		runCleanup()
 		return nil, fmt.Errorf("start %s: %w", spec.ID, err)
 	}
@@ -204,7 +211,7 @@ func (c *lspClient) openDocCount() int {
 }
 
 func (c *lspClient) initialize(ctx context.Context, initOpts map[string]any) error {
-	rootURI := PathToURI(c.projectRoot)
+	rootURI := PathToURI(canonicalizeLSPPath(c.projectRoot))
 	params := map[string]any{
 		"processId": os.Getpid(),
 		"clientInfo": map[string]any{
@@ -299,7 +306,10 @@ func (c *lspClient) call(ctx context.Context, method string, params any) (json.R
 	}
 
 	select {
-	case resp := <-ch:
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, errors.New("lsp server exited")
+		}
 		if resp.Error != nil {
 			return nil, resp.Error
 		}
@@ -477,7 +487,7 @@ func (c *lspClient) recordDiagnostics(uri string, diags []Diagnostic, version *i
 
 func normalizeDiagURI(rawURI string) string {
 	if p := URIToPath(rawURI); p != "" {
-		return PathToURI(p)
+		return PathToURI(canonicalizeLSPPath(p))
 	}
 	return rawURI
 }
@@ -506,7 +516,7 @@ func (c *lspClient) syncFile(ctx context.Context, filePath, languageID string) (
 	}
 	sum := sha256.Sum256(raw)
 	hash := hex.EncodeToString(sum[:])
-	uri := PathToURI(filePath)
+	uri := PathToURI(canonicalizeLSPPath(filePath))
 	text := string(raw)
 
 	c.diagMu.Lock()
@@ -573,7 +583,7 @@ func (c *lspClient) closeFile(ctx context.Context, filePath string) {
 	}
 	c.syncMu.Lock()
 	defer c.syncMu.Unlock()
-	uri := PathToURI(filePath)
+	uri := PathToURI(canonicalizeLSPPath(filePath))
 	c.diagMu.Lock()
 	_, exists := c.openDocs[uri]
 	delete(c.openDocs, uri)

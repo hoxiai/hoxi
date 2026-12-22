@@ -38,21 +38,32 @@ func (m *worktreeManager) CommitAndPushWorktreeFiles(
 	defer m.ops.Unlock()
 
 	workDir := m.resolveWorkDir(sessionID)
-	repoRoot, err := resolveCanonicalGitRoot(workDir)
+	repoRoot, effectiveFiles, err := resolveSelectiveCommitTarget(workDir, files)
 	if err != nil {
 		return CommitAndPushResult{}, err
 	}
 
-	normalized, err := normalizeSelectiveCommitPaths(repoRoot, files)
+	normalized, err := normalizeSelectiveCommitPaths(repoRoot, effectiveFiles)
 	if err != nil {
 		return CommitAndPushResult{}, err
 	}
 
 	commitHash, branch, err := commitSelectedFilesIsolatedIndex(repoRoot, msg, normalized)
+	if commitHash != "" {
+		globalRepoDiffCache.invalidate(repoRoot)
+	}
 	if err != nil {
+		if commitHash != "" {
+			return CommitAndPushResult{
+				OK:      false,
+				Commit:  commitHash,
+				Branch:  branch,
+				Pushed:  false,
+				Message: msg,
+			}, err
+		}
 		return CommitAndPushResult{}, err
 	}
-	globalRepoDiffCache.invalidate(repoRoot)
 
 	var remote string
 	if push {
@@ -78,6 +89,38 @@ func (m *worktreeManager) CommitAndPushWorktreeFiles(
 		Message:    msg,
 		CompareURL: buildRemoteCompareURL(resolveGitRemoteURLFast(repoRoot, remote), "", branch),
 	}, nil
+}
+
+func resolveSelectiveCommitTarget(workDir string, files []string) (string, []string, error) {
+	if repoRoot, err := resolveCanonicalGitRoot(workDir); err == nil {
+		return repoRoot, files, nil
+	}
+	repos := discoverGitRepos(workDir)
+	for _, repo := range repos {
+		prefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(repo.RelPrefix)), "/")
+		if prefix == "" {
+			continue
+		}
+		wantPrefix := prefix + "/"
+		stripped := make([]string, 0, len(files))
+		allMatch := true
+		for _, raw := range files {
+			norm := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "./")
+			if !strings.HasPrefix(norm, wantPrefix) || len(norm) == len(wantPrefix) {
+				allMatch = false
+				break
+			}
+			stripped = append(stripped, strings.TrimPrefix(norm, wantPrefix))
+		}
+		if allMatch && len(stripped) > 0 {
+			repoRoot, err := resolveCanonicalGitRoot(repo.Dir)
+			if err != nil {
+				return "", nil, err
+			}
+			return repoRoot, stripped, nil
+		}
+	}
+	return "", nil, fmt.Errorf("not a git repository: %s", workDir)
 }
 
 func resolveCanonicalGitRoot(workDir string) (string, error) {
@@ -156,6 +199,15 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 		gitDir = filepath.Join(repoRoot, gitDir)
 	}
 
+	for _, state := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
+		if _, err := os.Lstat(filepath.Join(gitDir, state)); !os.IsNotExist(err) {
+			return "", "", errors.New("selective commit refused during an in-progress git operation")
+		}
+	}
+	if unmerged, err := runGit(repoRoot, "ls-files", "--unmerged"); err != nil || strings.TrimSpace(unmerged) != "" {
+		return "", "", errors.New("selective commit requires a resolved index")
+	}
+
 	tmpFile, err := os.CreateTemp(gitDir, "hoxi-selective-index-*")
 	if err != nil {
 		return "", "", fmt.Errorf("create scratch index: %w", err)
@@ -198,12 +250,15 @@ func commitSelectedFilesIsolatedIndex(repoRoot, message string, relPaths []strin
 		return "", "", err
 	}
 
+	hash, _ := runGit(repoRoot, "rev-parse", "--short", "HEAD")
+	branch, _ := runGit(repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
+
 	// Sync only the committed paths in the real index to the new HEAD so
 	// unrelated pre-staged changes on other files stay intact.
 	syncArgs := append([]string{"reset", "-q", "HEAD", "--"}, relPaths...)
-	_, _ = runGitWithScratchIndex(repoRoot, "", syncArgs...)
+	if _, syncErr := runGitWithScratchIndex(repoRoot, "", syncArgs...); syncErr != nil {
+		return hash, branch, fmt.Errorf("committed %s, but failed to sync real git index: %w", hash, syncErr)
+	}
 
-	hash, _ := runGit(repoRoot, "rev-parse", "--short", "HEAD")
-	branch, _ := runGit(repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
 	return hash, branch, nil
 }

@@ -73,6 +73,19 @@ static void hoxiFindAXElement(AXUIElementRef node, HoxiAXFinder *ctx, int depth)
  BOOL visible = hasSize && (CGRectIsEmpty(ctx->windowRect) || CGRectIntersectsRect(r, ctx->windowRect));
  id children = hoxiIsAXErrorValue(vals[11]) ? nil : vals[11];
 
+ if (!interactive && !secure && visible &&
+     r.size.width > 12.0 && r.size.height > 12.0 &&
+     [role isEqualToString:ctx->role] &&
+     (CGRectIsEmpty(ctx->windowRect) || r.size.width < ctx->windowRect.size.width * 0.85 || r.size.height < ctx->windowRect.size.height * 0.45) &&
+     ([role isEqualToString:@"AXGroup"] || [role isEqualToString:@"AXCell"] || [role isEqualToString:@"AXRow"] ||
+      [role isEqualToString:@"AXImage"] || [role isEqualToString:@"AXStaticText"] || [role isEqualToString:@"AXGenericElement"])) {
+  if (name.length > 0 || (r.size.width <= 96.0 && r.size.height <= 96.0)) {
+   if (hoxiNodeSupportsPress(node)) {
+    interactive = YES;
+   }
+  }
+ }
+
  if (interactive && !secure && visible && !name.length && !value.length &&
      r.size.width > 12.0 && r.size.height > 12.0 &&
      [children isKindOfClass:NSArray.class] && [(NSArray *)children count] > 0) {
@@ -133,10 +146,15 @@ static void hoxiFindAXElement(AXUIElementRef node, HoxiAXFinder *ctx, int depth)
   }
  }
  if ([walkChildren isKindOfClass:NSArray.class]) {
+  CGRect savedRect = ctx->windowRect;
+  if ([role isEqualToString:@"AXSheet"] && !CGRectIsEmpty(r)) {
+   ctx->windowRect = CGRectIsEmpty(savedRect) ? r : CGRectUnion(savedRect, r);
+  }
   for (id child in walkChildren) {
    if (ctx->sawSecure || ctx->matches > 1 || ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) break;
    hoxiFindAXElement((__bridge AXUIElementRef)child, ctx, depth + 1);
   }
+  ctx->windowRect = savedRect;
  }
 }
 
@@ -473,7 +491,10 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
    }
   }
   NSDictionary *element = payload[@"element"];
-  BOOL hasElementTarget = [op isEqualToString:@"type"] && [element isKindOfClass:NSDictionary.class] &&
+  BOOL isOCRElement = [element isKindOfClass:NSDictionary.class] &&
+                      [element[@"source"] isKindOfClass:NSString.class] &&
+                      [(NSString *)element[@"source"] isEqualToString:@"ocr"];
+  BOOL hasElementTarget = !isOCRElement && [op isEqualToString:@"type"] && [element isKindOfClass:NSDictionary.class] &&
                           [element[@"role"] isKindOfClass:NSString.class] && [(NSString *)element[@"role"] length] > 0;
   BOOL targetIsTextInput = NO;
   BOOL confirmedFocused = NO;
@@ -499,10 +520,14 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
    };
    hoxiFindAXElement((__bridge AXUIElementRef)axWindow, &finder, 0);
    if (!finder.sawSecure && finder.matches == 0) {
+    CGRect baseWinRect = finder.windowRect;
     for (id sheet in hoxiAttachedSheetsForWindow((__bridge AXUIElementRef)axWindow, pid)) {
      if (finder.sawSecure || finder.matches > 1 || finder.visited >= finder.maxVisited || CFAbsoluteTimeGetCurrent() >= finder.deadline) break;
+     CGRect sr = hoxiAXRect((__bridge AXUIElementRef)sheet);
+     finder.windowRect = CGRectIsEmpty(sr) ? baseWinRect : (CGRectIsEmpty(baseWinRect) ? sr : CGRectUnion(baseWinRect, sr));
      hoxiFindAXElement((__bridge AXUIElementRef)sheet, &finder, 1);
     }
+    finder.windowRect = baseWinRect;
    }
    if (finder.sawSecure) {
     if (finder.matched) CFRelease(finder.matched);

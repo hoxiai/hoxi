@@ -130,4 +130,61 @@ func TestSelectiveCommitRejectsInvalidEmptyOrUnchangedPaths(t *testing.T) {
 	if dOmitted == dEmpty {
 		t.Fatal("expected CommitRequestDigestWithFiles to distinguish omitted vs explicit empty files")
 	}
+	dOrder1 := CommitRequestDigestWithFiles("ses_1", "msg", false, nil, []string{"b.go", "a.go", "a.go"}, true)
+	dOrder2 := CommitRequestDigestWithFiles("ses_1", "msg", false, nil, []string{"a.go", " b.go "}, true)
+	if dOrder1 != dOrder2 {
+		t.Fatal("expected CommitRequestDigestWithFiles to canonicalize order, duplicates, and whitespace")
+	}
+
+	// Refuse selective commit while a Git merge is in progress.
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("during merge\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDir, err := runGit(repoDir, "rev-parse", "--git-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(repoDir, gitDir)
+	}
+	mergeHead := filepath.Join(gitDir, "MERGE_HEAD")
+	if err := os.WriteFile(mergeHead, []byte("deadbeef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(mergeHead)
+	if _, err := mgr.CommitAndPushWorktreeFiles("__root__", "mid-merge", false, []string{"README.md"}); err == nil || !strings.Contains(err.Error(), "in-progress git operation") {
+		t.Fatalf("expected selective commit during MERGE_HEAD to be refused, got %v", err)
+	}
+}
+
+func TestSelectiveCommitSupportsUmbrellaNestedRepo(t *testing.T) {
+	t.Parallel()
+	umbrella := t.TempDir()
+	nested := filepath.Join(umbrella, "sub-a")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(nested, "init"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = runGit(nested, "config", "user.email", "test@hoxi.ai")
+	_, _ = runGit(nested, "config", "user.name", "Hoxi Test")
+	if err := os.WriteFile(filepath.Join(nested, "README.md"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(nested, "add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(nested, "commit", "-m", "init"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "README.md"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(umbrella)
+	res, err := mgr.CommitAndPushWorktreeFiles("__root__", "update nested repo", false, []string{"sub-a/README.md"})
+	if err != nil || !res.OK || res.Commit == "" {
+		t.Fatalf("expected umbrella selective commit to succeed, res=%+v err=%v", res, err)
+	}
 }

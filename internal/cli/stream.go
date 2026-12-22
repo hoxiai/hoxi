@@ -165,7 +165,13 @@ func (c *Client) StreamTurn(
 			return fmt.Errorf("session encountered an error")
 		}
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return nil
 }
 
 func decodeSSEEvent(rawJSON string) (runner.SSEEvent, bool) {

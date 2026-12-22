@@ -181,12 +181,13 @@ typedef struct {
  CFAbsoluteTime deadline;
  BOOL complete;
 } HoxiAXCollector;
-static BOOL nodeSupportsPress(AXUIElementRef node) {
+BOOL hoxiNodeSupportsPress(AXUIElementRef node) {
  CFArrayRef raw = NULL;
  if (AXUIElementCopyActionNames(node, &raw) != kAXErrorSuccess || !raw) return NO;
  NSArray *actions = CFBridgingRelease(raw);
  return [actions containsObject:(__bridge NSString *)kAXPressAction];
 }
+static BOOL nodeSupportsPress(AXUIElementRef node) { return hoxiNodeSupportsPress(node); }
 static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
  if (depth > 32 || ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) {
   ctx->complete = NO;
@@ -329,10 +330,15 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
   }
  }
  if ([walkChildren isKindOfClass:NSArray.class]) {
+  CGRect savedRect = ctx->windowRect;
+  if ([role isEqualToString:@"AXSheet"] && !CGRectIsEmpty(r)) {
+   ctx->windowRect = CGRectIsEmpty(savedRect) ? r : CGRectUnion(savedRect, r);
+  }
   for (id child in walkChildren) {
    if (ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) { ctx->complete = NO; break; }
    collectAX((__bridge AXUIElementRef)child, ctx, depth + 1);
   }
+  ctx->windowRect = savedRect;
  }
 }
 static NSMutableArray *mergeAXBuckets(NSMutableArray *visibleInteractive, NSMutableArray *visibleContent) {

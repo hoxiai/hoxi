@@ -19,19 +19,26 @@ func imageDigest(b64 string) string {
 // snapshotAXFingerprint builds a deterministic digest of the observable window
 // geometry and non-secure accessibility elements so post-input receipts can
 // report whether an action visibly changed the UI.
-func snapshotAXFingerprint(snap Snapshot) string {
+func triStateTag(v *bool) string {
+	if v == nil {
+		return "-"
+	}
+	if *v {
+		return "1"
+	}
+	return "0"
+}
+
+func snapshotAXFingerprintFiltered(snap Snapshot, includeOCR bool) string {
 	h := sha256.New()
 	writePart := func(s string) {
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
 	writePart(snap.WindowID)
-	for _, w := range snap.Windows {
-		if w.ID == snap.WindowID {
-			writePart(w.Title)
-			writePart(formatRectFingerprint(w.Bounds))
-			break
-		}
+	if win, ok := snapshotWindow(snap, snap.WindowID); ok {
+		writePart(win.Title)
+		writePart(formatRectFingerprint(win.Bounds))
 	}
 	writePart(strconv.Itoa(len(snap.Windows)))
 	writePart(strconv.FormatBool(snap.ElementsComplete))
@@ -40,10 +47,16 @@ func snapshotAXFingerprint(snap Snapshot) string {
 		elems = elems[:300]
 	}
 	for _, el := range elems {
+		if !includeOCR && el.Source == "ocr" {
+			continue
+		}
 		writePart(el.Role)
 		if !el.Secure {
 			writePart(el.Name)
 			writePart(el.Value)
+			writePart(triStateTag(el.Checked))
+			writePart(triStateTag(el.Selected))
+			writePart(triStateTag(el.Expanded))
 		} else {
 			writePart("<secure>")
 		}
@@ -52,6 +65,10 @@ func snapshotAXFingerprint(snap Snapshot) string {
 		writePart(formatRectFingerprint(el.Bounds))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func snapshotAXFingerprint(snap Snapshot) string {
+	return snapshotAXFingerprintFiltered(snap, true)
 }
 
 func formatRectFingerprint(r Rect) string {
@@ -64,13 +81,25 @@ func formatRectFingerprint(r Rect) string {
 func computeActionChanged(beforeSnap Snapshot, beforeImgDigest string, afterSnap Snapshot) *bool {
 	hasAX := len(beforeSnap.Elements) > 0 || len(afterSnap.Elements) > 0 ||
 		strings.TrimSpace(beforeSnap.WindowID) != strings.TrimSpace(afterSnap.WindowID)
-	afterImgDigest := imageDigest(afterSnap.Image)
+	afterImgDigest := afterSnap.rawImageDigest
+	if afterImgDigest == "" {
+		afterImgDigest = imageDigest(afterSnap.Image)
+	}
 	hasComparableImages := beforeImgDigest != "" && afterImgDigest != ""
 	if !hasAX && !hasComparableImages {
 		return nil
 	}
+	includeOCR := beforeSnap.OCRApplied
+	if !includeOCR {
+		for _, el := range beforeSnap.Elements {
+			if el.Source == "ocr" {
+				includeOCR = true
+				break
+			}
+		}
+	}
 	changed := false
-	if hasAX && snapshotAXFingerprint(beforeSnap) != snapshotAXFingerprint(afterSnap) {
+	if hasAX && snapshotAXFingerprintFiltered(beforeSnap, includeOCR) != snapshotAXFingerprintFiltered(afterSnap, includeOCR) {
 		changed = true
 	}
 	if hasComparableImages && beforeImgDigest != afterImgDigest {

@@ -193,7 +193,9 @@ func NormalizeComparePath(p string) string {
 		resolvedOK = true
 	}
 	cleaned := filepath.ToSlash(filepath.Clean(p))
-	cleaned = strings.TrimRight(cleaned, "/")
+	if cleaned != "/" {
+		cleaned = strings.TrimRight(cleaned, "/")
+	}
 	if runtime.GOOS == "windows" {
 		cleaned = strings.ToLower(cleaned)
 	}

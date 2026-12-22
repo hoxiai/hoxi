@@ -287,9 +287,9 @@ func runREPL(
 			ansiReset,
 		)
 
-		line, readErr := editor.ReadPrompt(promptPrefix)
+		line, readErr := editor.ReadPromptContext(replCtx, promptPrefix)
 		if readErr != nil && line == "" {
-			if !editor.IsInteractiveTTY() {
+			if !editor.IsInteractiveTTY() && replCtx.Err() == nil {
 				fmt.Fprintln(stdout)
 			}
 			return 0

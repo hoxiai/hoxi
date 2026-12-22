@@ -107,11 +107,16 @@ func (sc *scope) setMode(window, background bool) {
 }
 
 func (s *Service) backgroundProfile(sc *scope, env StoreEnvConfig) (string, error) {
+	dir, _, err := s.backgroundProfileWithAccount(sc, env)
+	return dir, err
+}
+
+func (s *Service) backgroundProfileWithAccount(sc *scope, env StoreEnvConfig) (string, string, error) {
 	key := scopeKey{directory: sc.directory, session: sc.sessionID}
 	root := s.currentProfileRoot()
 	marker, err := backgroundMarker(root, key)
 	if err != nil || marker == "" {
-		return "", errBackgroundProfile
+		return "", "", errBackgroundProfile
 	}
 	s.mu.Lock()
 	resolve := s.resolveProfile
@@ -123,9 +128,9 @@ func (s *Service) backgroundProfile(sc *scope, env StoreEnvConfig) (string, erro
 	}
 	name := profileHash(key.directory + "\x00" + account + "\x00" + env.StoreID)
 	if bgScope == BackgroundScopeProject {
-		return filepath.Join(root+"-background", "projects", name), nil
+		return filepath.Join(root+"-background", "projects", name), account, nil
 	}
-	return filepath.Join(filepath.Dir(marker), name), nil
+	return filepath.Join(filepath.Dir(marker), name), account, nil
 }
 
 // Called under the scope gate, including for read-only probes, streams, live
@@ -137,8 +142,16 @@ func (sc *scope) checkBackgroundBinding() error {
 	}
 	env, err := sc.service.resolveScopeEnv(sc)
 	if err == nil && env.fingerprint() == sc.envFingerprint {
-		if profile, err := sc.service.backgroundProfile(sc, env); err == nil && profile == sc.profile {
-			return nil
+		if profile, account, pErr := sc.service.backgroundProfileWithAccount(sc, env); pErr == nil {
+			if profile == sc.profile {
+				return nil
+			}
+			// Only backgroundProfileScope (session <-> project) changed while account and
+			// store isolation stayed identical; close cleanly so start() reopens on the new scope.
+			if account == sc.backgroundAccount && !sc.manual {
+				sc.resetBrowser()
+				return nil
+			}
 		}
 	}
 	sc.resetBrowser()
@@ -180,6 +193,32 @@ func ensureBackgroundSessionDir(dir string) error {
 	return nil
 }
 
+func (sc *scope) releaseIdlePeerBackgroundProfile(profile string) {
+	if sc == nil || sc.service == nil || profile == "" {
+		return
+	}
+	sc.service.mu.Lock()
+	isBusy := sc.service.isSessionBusy
+	var others []*scope
+	for _, other := range sc.service.scopes {
+		if other != sc && other.background {
+			others = append(others, other)
+		}
+	}
+	sc.service.mu.Unlock()
+	for _, other := range others {
+		select {
+		case other.gate <- struct{}{}:
+			if !other.closed && other.browser != nil && other.profile == profile &&
+				!other.manual && !other.hasBusySession(other.sessionID, isBusy) {
+				other.resetBrowser()
+			}
+			<-other.gate
+		default:
+		}
+	}
+}
+
 func (sc *scope) reserveBackgroundProfile(profile string) error {
 	dir := filepath.Dir(profile)
 	if err := ensureBackgroundSessionDir(dir); err != nil {
@@ -188,6 +227,7 @@ func (sc *scope) reserveBackgroundProfile(profile string) error {
 	if pendingBackgroundDeletion(dir) {
 		return errSessionDeleting
 	}
+	sc.releaseIdlePeerBackgroundProfile(profile)
 	lock, err := lockBackgroundProfile(profile)
 	if err != nil {
 		return err

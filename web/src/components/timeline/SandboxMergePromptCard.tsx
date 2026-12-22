@@ -18,6 +18,7 @@ import {
   applyAndExitSessionWorktree,
   buildSandboxConflictResolutionPrompt,
   buildWorktreeVerifyFailurePrompt,
+  computeDiffReviewFingerprint,
   diffReviewCriticalCount,
   diffReviewState,
   dismissSandboxMergePrompt,
@@ -132,8 +133,15 @@ export default function SandboxMergePromptCard(props: {
   const isTesting = createMemo(
     () => verifyState()?.activeKind === "test" && verifyState()?.runStatus === "running"
   );
+  const worktreeDiffs = createMemo(() => workspace.worktreeDiffsBySession[props.sessionID] ?? []);
+  const worktreeDiffSignature = createMemo(() => computeDiffReviewFingerprint(worktreeDiffs()));
   const reviewEntry = createMemo(() => diffReviewState(props.sessionID));
-  const reviewStale = createMemo(() => isDiffReviewStale(props.sessionID, effectiveDiffs()));
+  const reviewTargetDiffs = createMemo(() => {
+    const scope = reviewEntry()?.scope;
+    if (scope === "session") return effectiveDiffs();
+    return worktreeDiffs().length > 0 ? worktreeDiffs() : effectiveDiffs();
+  });
+  const reviewStale = createMemo(() => isDiffReviewStale(props.sessionID, reviewTargetDiffs()));
   const criticalReviewCount = createMemo(() =>
     reviewStale() ? 0 : diffReviewCriticalCount(props.sessionID)
   );
@@ -148,6 +156,23 @@ export default function SandboxMergePromptCard(props: {
     }
     return null;
   });
+
+  createEffect(
+    on(
+      () => [props.sessionID, worktreeDiffSignature(), visible()] as const,
+      ([sid, _sig, isVisible], prev) => {
+        if (!isVisible || !prev || prev[0] !== sid || prev[1] === _sig) return;
+        const st = verifyState();
+        if (
+          st &&
+          (st.lastTestStatus === "succeeded" || st.lastTestStatus === "failed") &&
+          !st.testStale
+        ) {
+          void fetchWorktreeVerifyState(sid, sessionDirectory(sid)).catch(() => {});
+        }
+      }
+    )
+  );
 
   createEffect(() => {
     if (!visible() || !isTesting()) return;

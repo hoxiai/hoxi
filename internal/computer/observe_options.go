@@ -121,12 +121,14 @@ func (s *Service) observeLockedWithOptions(
 		}
 		resolvedRegion = &reg
 		if opts.Image {
+			regionCaptured := false
 			if rb, ok := be.(RegionCaptureBackend); ok {
 				imgB64, rw, rh, cErr := rb.CaptureRegion(ctx, target, selectedWindow, reg, freshAfter)
 				if cErr == nil && imgB64 != "" {
 					snapshot.Image = imgB64
 					snapshot.Width = rw
 					snapshot.Height = rh
+					regionCaptured = true
 				} else {
 					// Fall back to full capture + Go crop if native region capture fails.
 					fullSnap, fErr := s.inspectWithBackend(ctx, be, target, selectedWindow.ID, true, freshAfter)
@@ -140,12 +142,17 @@ func (s *Service) observeLockedWithOptions(
 						snapshot.Image = cropped
 						snapshot.Width = cw
 						snapshot.Height = ch
+						regionCaptured = true
 					}
 				}
 			} else if cropped, cw, ch, cok := cropSnapshotImage(snapshot.Image, selectedWindow.Bounds, reg); cok {
 				snapshot.Image = cropped
 				snapshot.Width = cw
 				snapshot.Height = ch
+				regionCaptured = true
+			}
+			if !regionCaptured {
+				return Snapshot{}, errors.New("region_capture_unavailable")
 			}
 		}
 		snapshot.Region = resolvedRegion
@@ -157,14 +164,21 @@ func (s *Service) observeLockedWithOptions(
 
 	// Capture digest of the raw unannotated image before OCR/SoM overlays.
 	rawImgDigest := imageDigest(snapshot.Image)
+	snapshot.rawImageDigest = rawImgDigest
+
+	if resolvedRegion != nil {
+		filtered := filterElementsToRegion(snapshot.Elements, *resolvedRegion)
+		for i := range filtered {
+			filtered[i].ID = i + 1
+		}
+		snapshot.Elements = filtered
+	}
 
 	// Optional local OS OCR fusion when AX elements are sparse or explicitly requested.
 	if opts.Image && snapshot.Image != "" {
 		wantOCR := false
 		if opts.OCR != nil {
 			wantOCR = *opts.OCR
-		} else if resolvedRegion != nil {
-			wantOCR = shouldAutoRunOCR(filterElementsToRegion(snapshot.Elements, *resolvedRegion))
 		} else {
 			wantOCR = shouldAutoRunOCR(snapshot.Elements)
 		}
@@ -197,11 +211,9 @@ func (s *Service) observeLockedWithOptions(
 	}
 
 	if resolvedRegion != nil {
-		filtered := filterElementsToRegion(snapshot.Elements, *resolvedRegion)
-		for i := range filtered {
-			filtered[i].ID = i + 1
+		for i := range snapshot.Elements {
+			snapshot.Elements[i].ID = i + 1
 		}
-		snapshot.Elements = filtered
 	}
 
 	if opts.Image && opts.Annotate && snapshot.Image != "" && len(snapshot.Elements) > 0 {

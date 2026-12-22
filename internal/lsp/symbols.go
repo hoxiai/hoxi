@@ -103,7 +103,7 @@ func parseWorkspaceSymbols(raw json.RawMessage, worktreeRoot, serverID string) [
 			continue
 		}
 		p := URIToPath(it.Location.URI)
-		if p == "" || isSensitivePath(p) {
+		if p == "" || isSensitivePathInRoot(worktreeRoot, p) {
 			continue
 		}
 		rel := p
@@ -248,27 +248,29 @@ func (m *Manager) clientsForWorkspace(ctx context.Context, cleanDir, sessionID s
 		return nil, errors.New("lsp manager closed")
 	}
 	var active []*lspClient
+	activeIDs := make(map[string]bool)
 	for k, c := range m.clients {
-		if k.sessionScope == sessionID && pathWithin(cleanDir, k.projectRoot) && c.isAlive() {
+		if k.sessionScope == sessionID && pathWithin(cleanDir, k.projectRoot) && !isSubWorktreeOutsideRoot(cleanDir, k.projectRoot) && c.isAlive() {
 			c.touch()
 			active = append(active, c)
+			activeIDs[k.serverID] = true
 		}
 	}
 	specs := append([]serverSpec(nil), m.specs...)
 	m.mu.Unlock()
 
-	if len(active) > 0 {
-		return active, nil
-	}
-
-	// Lazily warm up to 2 detected language servers for this workspace when no
-	// server is active yet for this session (e.g. Go + TypeScript monorepo).
+	// Lazily warm up to 2 detected language servers for this workspace (e.g.
+	// Go + TypeScript monorepo), including missing languages even if one server
+	// is already active.
 	const maxColdWorkspaceServers = 2
-	var started []*lspClient
+	result := active
 	var firstErr error
 	for _, spec := range specs {
-		if len(started) >= maxColdWorkspaceServers {
+		if len(result) >= maxColdWorkspaceServers {
 			break
+		}
+		if activeIDs[spec.ID] {
+			continue
 		}
 		projRoot, ok := detectProjectMarkerForWorkspace(cleanDir, spec.Markers)
 		if !ok {
@@ -282,13 +284,14 @@ func (m *Manager) clientsForWorkspace(ctx context.Context, cleanDir, sessionID s
 			continue
 		}
 		if client != nil {
-			started = append(started, client)
+			result = append(result, client)
+			activeIDs[spec.ID] = true
 		}
 	}
-	if len(started) == 0 && firstErr != nil {
+	if len(result) == 0 && firstErr != nil {
 		return nil, firstErr
 	}
-	return started, nil
+	return result, nil
 }
 
 func symbolMatchRank(m SymbolMatch, query, lowerQuery string) int {

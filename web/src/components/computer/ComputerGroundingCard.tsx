@@ -41,8 +41,15 @@ export default function ComputerGroundingCard() {
           aria-label={t("computer.groundingTitle")}
           class="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-40"
           checked={Boolean(grounding.config().enabled)}
-          disabled={grounding.saving() || (!grounding.config().enabled && grounding.modelChoices().length === 0 && !grounding.selectedKey())}
-          onChange={(e) => grounding.setEnabled(e.currentTarget.checked)}
+          disabled={!grounding.loaded() || grounding.saving() || (!grounding.config().enabled && grounding.modelChoices().length === 0 && !grounding.selectedKey())}
+          onChange={(e) => {
+            const el = e.currentTarget;
+            const want = el.checked;
+            el.checked = Boolean(grounding.config().enabled);
+            void grounding.setEnabled(want).then((ok) => {
+              if (!ok) el.checked = Boolean(grounding.config().enabled);
+            });
+          }}
         />
       </div>
 
@@ -76,8 +83,14 @@ export default function ComputerGroundingCard() {
               class="w-full h-7 rounded-md border border-transparent bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-border)]"
               aria-label={t("computer.groundingModelLabel")}
               value={grounding.selectedKey()}
-              disabled={grounding.saving()}
-              onChange={(e) => grounding.selectModel(e.currentTarget.value)}
+              disabled={!grounding.loaded() || grounding.saving()}
+              onChange={(e) => {
+                const el = e.currentTarget;
+                const want = el.value;
+                void grounding.selectModel(want).then((ok) => {
+                  if (!ok) el.value = grounding.selectedKey();
+                });
+              }}
             >
               <option value="" selected={grounding.selectedKey() === ""}>
                 {t("computer.groundingSelectPlaceholder")}
@@ -104,8 +117,15 @@ export default function ComputerGroundingCard() {
               role="switch"
               class="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer"
               checked={Boolean(grounding.config().refine)}
-              disabled={grounding.saving()}
-              onChange={(e) => grounding.setRefine(e.currentTarget.checked)}
+              disabled={!grounding.loaded() || grounding.saving()}
+              onChange={(e) => {
+                const el = e.currentTarget;
+                const want = el.checked;
+                el.checked = Boolean(grounding.config().refine);
+                void grounding.setRefine(want).then((ok) => {
+                  if (!ok) el.checked = Boolean(grounding.config().refine);
+                });
+              }}
             />
           </label>
         </div>

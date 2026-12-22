@@ -12,6 +12,7 @@ import {
   isActionableApprovalSession,
   resolveApprovalRequestSurface,
 } from "./approval-mode";
+import { cancelPendingDelegationComposerFill } from "./delegations";
 import { indexedSession } from "./session-index";
 import { isSessionArchived, isSessionBusy, sessionDirectory } from "./session-query";
 import { startNewThreadDraft } from "./session-sandbox";
@@ -32,6 +33,7 @@ import {
 import { setWorkspace, workspace } from "./workspace-state";
 import {
   findWorkspaceProfileByDir,
+  findWorkspaceProfileById,
   getActiveWorkWorkspaceDir,
   getRememberedCodeSurface,
   isWorkSurfacePath,
@@ -81,6 +83,10 @@ export const DEEP_LINK_TTL_MS = 15_000;
 const FOCUS_MESSAGE_DELAY_MS = 350;
 
 const [pending, setPending] = createSignal<PendingDeepLink | null>(null);
+const [pendingFocusDirectory, setPendingFocusDirectory] = createSignal<{
+  directory: string;
+  expiresAt: number;
+} | null>(null);
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let focusTimer: ReturnType<typeof setTimeout> | undefined;
 let focusGeneration = 0;
@@ -107,6 +113,7 @@ export function clearPendingDeepLink(): void {
   clearExpiryTimer();
   clearFocusTimer();
   setPending(null);
+  setPendingFocusDirectory(null);
 }
 
 // Worktree sessions and secondary folders resolve to their owning project root.
@@ -153,10 +160,18 @@ function resolveDeepLinkScope(link: SessionDeepLink): { targetRoot: string; targ
   const liveSession = workspace.sessions.find((s) => s.id === sid || s.id === rootID);
   const indexed = indexedSession(sid) || indexedSession(rootID);
 
+  const projectDir = (() => {
+    const pid = (liveSession?.projectID || indexed?.projectID || "").trim();
+    if (!pid) return undefined;
+    const profile = findWorkspaceProfileById(pid);
+    return normalizeFolderPath(profile ? workspacePrimaryFolder(profile) : "") || undefined;
+  })();
+
   const explicitDir =
     normalizeFolderPath(link.directory) ||
     explicitDirForSession(sid) ||
     explicitDirForSession(rootID) ||
+    projectDir ||
     approvalRequestDirectory(pendingReq) ||
     undefined;
 
@@ -237,6 +252,7 @@ export function openSessionDeepLink(
 ): void {
   const sessionID = link?.sessionID?.trim();
   if (!link || !sessionID) return;
+  cancelPendingDelegationComposerFill(sessionID);
   clearPendingDeepLink();
   const ttlMs = options.ttlMs ?? DEEP_LINK_TTL_MS;
   const entry: PendingDeepLink = {
@@ -247,7 +263,10 @@ export function openSessionDeepLink(
   setPending(entry);
   expiryTimer = setTimeout(() => {
     expiryTimer = undefined;
-    if (pending() === entry) setPending(null);
+    if (pending() === entry) {
+      setPending(null);
+      cancelPendingDelegationComposerFill();
+    }
   }, Math.max(0, ttlMs));
   resolvePendingDeepLink();
 }
@@ -265,6 +284,7 @@ function resolvePendingDeepLinkWithScope(
 ): void {
   if (Date.now() > entry.expiresAt) {
     clearPendingDeepLink();
+    cancelPendingDelegationComposerFill();
     return;
   }
   const bootstrapping = workspace.bootstrappingSessions;
@@ -282,6 +302,7 @@ function resolvePendingDeepLinkWithScope(
   if (root !== entry.rootDir) {
     if (entry.switchingTo === undefined || (entry.switchingTo && root !== entry.switchingTo)) {
       clearPendingDeepLink();
+      cancelPendingDelegationComposerFill();
       return;
     }
     entry.rootDir = root;
@@ -308,6 +329,7 @@ function resolvePendingDeepLinkWithScope(
     // The target project does not know this session: drop the link and fall
     // back to the normal initial selection instead of a dangling active ID.
     clearPendingDeepLink();
+    cancelPendingDelegationComposerFill();
     if (
       (!targetRoot || landedRoot === targetRoot) &&
       workspace.activeSessionID === entry.link.sessionID
@@ -523,18 +545,18 @@ export function applyDesktopIntent(intent: DesktopIntent | null | undefined, ope
       return;
     }
     case "focus-directory": {
-      const targetDir = projectRootForDirectory(intent.directory);
-      if (!targetDir) return;
+      const rawDir = normalizeFolderPath(intent.directory);
+      if (!rawDir) return;
       clearPendingDeepLink();
+      cancelPendingDelegationComposerFill();
       closeSettingsModal();
       closeHandoffModal();
       closeWorkspaceModal();
-      const surface = isWorkSurfacePath(targetDir) ? "work" : "code";
-      if (surface !== surfaceMode()) {
-        void activateSurfaceMode(surface, { targetDir });
-      } else if (targetDir !== normalizeFolderPath(workspace.rootDir)) {
-        void switchWorkspace(targetDir);
+      if (workspace.bootstrappingSessions) {
+        setPendingFocusDirectory({ directory: rawDir, expiresAt: Date.now() + DEEP_LINK_TTL_MS });
+        return;
       }
+      applyFocusDirectory(rawDir);
       return;
     }
     case "open-computer": {
@@ -569,6 +591,8 @@ export function applyDesktopIntent(intent: DesktopIntent | null | undefined, ope
       openHandoffModal();
       return;
     case "new-thread":
+      clearPendingDeepLink();
+      cancelPendingDelegationComposerFill();
       closeSettingsModal();
       closeHandoffModal();
       closeWorkspaceModal();
@@ -597,6 +621,17 @@ export function applyDesktopIntent(intent: DesktopIntent | null | undefined, ope
   }
 }
 
+function applyFocusDirectory(rawDir: string): void {
+  const targetDir = projectRootForDirectory(rawDir);
+  if (!targetDir) return;
+  const surface = isWorkSurfacePath(targetDir) ? "work" : "code";
+  if (surface !== surfaceMode()) {
+    void activateSurfaceMode(surface, { targetDir });
+  } else if (targetDir !== normalizeFolderPath(workspace.rootDir)) {
+    void switchWorkspace(targetDir);
+  }
+}
+
 async function consumeAndOpenDesktopIntent(openApp?: OpenAppIntent): Promise<void> {
   const intent = await consumeDesktopIntent();
   if (intent) applyDesktopIntent(intent, openApp);
@@ -609,6 +644,17 @@ async function consumeAndOpenDesktopIntent(openApp?: OpenAppIntent): Promise<voi
  */
 export function startDeepLinkNavigation(openApp?: OpenAppIntent): () => void {
   const disposeRoot = createRoot((dispose) => {
+    createEffect(() => {
+      const queuedDir = pendingFocusDirectory();
+      if (!queuedDir) return;
+      if (Date.now() > queuedDir.expiresAt) {
+        setPendingFocusDirectory(null);
+        return;
+      }
+      if (workspace.bootstrappingSessions) return;
+      setPendingFocusDirectory(null);
+      untrack(() => applyFocusDirectory(queuedDir.directory));
+    });
     createEffect(() => {
       const confirmation = appLinkConfirmation();
       if (!confirmation) return;

@@ -8,6 +8,7 @@ import {
   cachedNavigationState,
   deleteTabNavigation,
   finishNavigationCommand,
+  isNetworkIdle,
   observeNavigation,
   setNavigationReady,
   setTabMainFrame,
@@ -293,6 +294,12 @@ async function navigate(link, a) {
       await new Promise(r => setTimeout(r, 80));
     }
   }
+  if (a.waitUntil === "networkidle") {
+    const idleDeadline = Date.now() + 8000;
+    while (Date.now() < idleDeadline && !isNetworkIdle(link, 500, tabID)) {
+      await new Promise(r => setTimeout(r, 100));
+    }
+  }
   return state(link);
 }
 
@@ -444,17 +451,13 @@ async function execute(link, a) {
     case "upload": {
       if (!a.selector || !Array.isArray(a.files) || !a.files.length) throw new Error("Upload requires selector and files");
       const target = resolveRefTarget(link, a.selector);
-      const expr = `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;for(const h of opts.shadowPath||[]){const host=root.querySelector(h);if(!host||!host.shadowRoot)return null;root=host.shadowRoot}el=root.querySelector(opts.selector)}if(!el)return null;if(!(el instanceof HTMLInputElement)||(el.type||'').toLowerCase()!=='file')throw new Error('Target element is not an <input type="file">');if(el.disabled)throw new Error('Target file input is disabled');if(opts.fileCount>1&&!el.multiple)throw new Error('Target file input does not accept multiple files');return el})(${JSON.stringify({ ...target, fileCount: a.files.length })})`;
+      const expr = `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;const sp=Array.isArray(opts.shadowPath)?opts.shadowPath:[];if(sp.length){for(const h of sp){const host=root.querySelector(h);if(!host||!host.shadowRoot)return null;root=host.shadowRoot}el=root.querySelector(opts.selector)}else if(typeof opts.selector==='string'&&opts.selector.includes('>>>')){const parts=opts.selector.split('>>>').map(s=>s.trim()).filter(Boolean);for(let i=0;i<parts.length-1;i++){const host=root.querySelector(parts[i]);if(!host||!host.shadowRoot)return null;root=host.shadowRoot}el=root.querySelector(parts[parts.length-1])}else{const dq=(r,s)=>{try{const hit=r.querySelector(s);if(hit)return hit}catch{return null}const all=r.querySelectorAll?r.querySelectorAll('*'):[];for(let i=0;i<all.length;i++){if(all[i].shadowRoot){const hit=dq(all[i].shadowRoot,s);if(hit)return hit}}return null};el=dq(document,opts.selector)}}if(!el)return null;if(!(el instanceof HTMLInputElement)||(el.type||'').toLowerCase()!=='file')throw new Error('Target element is not an <input type="file">');if(el.disabled)throw new Error('Target file input is disabled');if(opts.fileCount>1&&!el.multiple)throw new Error('Target file input does not accept multiple files');return el})(${JSON.stringify({ ...target, fileCount: a.files.length })})`;
       const evalRes = await send(link, "Runtime.evaluate", { expression: expr, returnByValue: false });
       if (evalRes.exceptionDetails) throw new Error(evalRes.exceptionDetails.text || "Upload target lookup failed");
       const objId = evalRes?.result?.objectId;
       if (!objId) throw new Error(`File input not found: ${a.selector}`);
       try {
         await send(link, "DOM.setFileInputFiles", { objectId: objId, files: a.files });
-        await send(link, "Runtime.callFunctionOn", {
-          objectId: objId,
-          functionDeclaration: "function(){this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));}",
-        }).catch(() => {});
       } finally {
         await send(link, "Runtime.releaseObject", { objectId: objId }).catch(() => {});
       }
@@ -492,23 +495,37 @@ async function execute(link, a) {
     }
     case "select": {
       const target = resolveRefTarget(link, a.selector);
-      const selected = await evaluate(link, `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;for(const h of opts.shadowPath||[]){const host=root.querySelector(h);if(!host||!host.shadowRoot)throw new Error('Element not found');root=host.shadowRoot}el=root.querySelector(opts.selector)}if(!el)throw new Error('Element not found');if(!(el instanceof HTMLSelectElement))throw new Error('Target element is not a native <select>');const want=String(opts.want||'');const wl=want.trim().toLowerCase();const optsList=Array.from(el.options);const hit=optsList.find(o=>o.value===want)||optsList.find(o=>(o.label||'').trim()===want.trim()||(o.text||'').trim()===want.trim())||optsList.find(o=>o.value.toLowerCase()===wl||(o.label||'').trim().toLowerCase()===wl||(o.text||'').trim().toLowerCase()===wl);if(!hit)throw new Error('Option not found: '+want);el.value=hit.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return {selectedValue:hit.value,selectedText:(hit.label||hit.text||'').trim()}})(${JSON.stringify({ ...target, want: a.text || "" })})`);
+      const selected = await evaluate(link, `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;const sp=Array.isArray(opts.shadowPath)?opts.shadowPath:[];if(sp.length){for(const h of sp){const host=root.querySelector(h);if(!host||!host.shadowRoot)throw new Error('Element not found');root=host.shadowRoot}el=root.querySelector(opts.selector)}else if(typeof opts.selector==='string'&&opts.selector.includes('>>>')){const parts=opts.selector.split('>>>').map(s=>s.trim()).filter(Boolean);for(let i=0;i<parts.length-1;i++){const host=root.querySelector(parts[i]);if(!host||!host.shadowRoot)throw new Error('Element not found');root=host.shadowRoot}el=root.querySelector(parts[parts.length-1])}else{const dq=(r,s)=>{try{const hit=r.querySelector(s);if(hit)return hit}catch{return null}const all=r.querySelectorAll?r.querySelectorAll('*'):[];for(let i=0;i<all.length;i++){if(all[i].shadowRoot){const hit=dq(all[i].shadowRoot,s);if(hit)return hit}}return null};el=dq(document,opts.selector)}}if(!el)throw new Error('Element not found');if(!(el instanceof HTMLSelectElement))throw new Error('Target element is not a native <select>');const want=String(opts.want||'');const wl=want.trim().toLowerCase();const optsList=Array.from(el.options);const hit=optsList.find(o=>o.value===want)||optsList.find(o=>(o.label||'').trim()===want.trim()||(o.text||'').trim()===want.trim())||optsList.find(o=>o.value.toLowerCase()===wl||(o.label||'').trim().toLowerCase()===wl||(o.text||'').trim().toLowerCase()===wl);if(!hit)throw new Error('Option not found: '+want);el.value=hit.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return {selectedValue:hit.value,selectedText:(hit.label||hit.text||'').trim()}})(${JSON.stringify({ ...target, want: a.text || "" })})`);
       return { ...await state(link), ...selected };
     }
     case "wait": {
       const started = Date.now();
       const wantHidden = a.state === "hidden";
-      const hasCond = Boolean(a.selector || a.text || a.url);
+      const wantIdle = a.state === "networkidle";
+      const hasCond = Boolean(a.selector || a.text || a.url || wantIdle);
       if (!hasCond) {
         const ms = Math.min(10000, Math.max(100, Number(a.timeoutMs) || 1000));
         await new Promise(r => setTimeout(r, ms));
         return { ...await state(link), waitedMs: Date.now() - started };
       }
-      const target = a.selector ? resolveRefTarget(link, a.selector) : null;
+      let target = null;
+      if (a.selector) {
+        try {
+          target = resolveRefTarget(link, a.selector);
+        } catch (err) {
+          if (wantHidden && !a.text && !a.url && !wantIdle) {
+            return { ...await state(link), matched: true, waitedMs: 0 };
+          }
+          if (!wantHidden) throw err;
+        }
+      }
       const ms = Math.min(30000, Math.max(100, Number(a.timeoutMs) || 5000));
       let matched = false;
       while (true) {
         let ok = true;
+        if (ok && wantIdle) {
+          ok = isNetworkIdle(link, 500, link.tabID);
+        }
         if (ok && a.url) {
           const href = await evaluate(link, "location.href");
           ok = typeof href === "string" && href.includes(a.url);
@@ -519,7 +536,7 @@ async function execute(link, a) {
           ok = wantHidden ? !vis : vis;
         }
         if (ok && a.text) {
-          const hasText = Boolean(await evaluate(link, `((document.body?.innerText||"").includes(${JSON.stringify(a.text)}))`));
+          const hasText = Boolean(await evaluate(link, `((want)=>{const check=(root)=>{if(!root)return false;const txt=root===document?(document.body?.innerText||''):(root.textContent||'');if(txt.includes(want))return true;const all=root.querySelectorAll?root.querySelectorAll('*'):[];for(let i=0;i<all.length;i++){if(all[i].shadowRoot&&check(all[i].shadowRoot))return true}return false};return check(document)})(${JSON.stringify(a.text)})`));
           ok = wantHidden ? !hasText : hasText;
         }
         matched = ok;

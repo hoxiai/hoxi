@@ -10,12 +10,34 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
+
+func mustMarshalJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("null")
+	}
+	return b
+}
+
+func jsExceptionMessage(exp *cdpruntime.ExceptionDetails) string {
+	if exp == nil {
+		return "javascript exception"
+	}
+	if exp.Exception != nil && strings.TrimSpace(exp.Exception.Description) != "" {
+		return strings.TrimSpace(exp.Exception.Description)
+	}
+	if strings.TrimSpace(exp.Text) != "" {
+		return strings.TrimSpace(exp.Text)
+	}
+	return "javascript exception"
+}
 
 func (sc *scope) performClick(ctx context.Context, a Action) (map[string]any, error) {
 	x, y := a.X, a.Y
@@ -209,6 +231,49 @@ func (sc *scope) performSelect(ctx context.Context, a Action) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
+	const applySelectOptionFn = `function(want){
+		if (!(this instanceof HTMLSelectElement)) throw new Error("target element is not a native <select> (for custom dropdowns, click to open and click the option)");
+		const w = String(want ?? "");
+		const wl = w.trim().toLowerCase();
+		const optsList = Array.from(this.options);
+		const hit = optsList.find(o => o.value === w)
+			|| optsList.find(o => (o.label || "").trim() === w.trim() || (o.text || "").trim() === w.trim())
+			|| optsList.find(o => o.value.toLowerCase() === wl || (o.label || "").trim().toLowerCase() === wl || (o.text || "").trim().toLowerCase() === wl);
+		if (!hit) throw new Error("option not found in <select>: " + w);
+		this.value = hit.value;
+		this.dispatchEvent(new Event("input", { bubbles: true }));
+		this.dispatchEvent(new Event("change", { bubbles: true }));
+		return { selectedValue: hit.value, selectedText: (hit.label || hit.text || "").trim() };
+	}`
+	if target.BackendNodeID != 0 {
+		var out map[string]any
+		err = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+			obj, rErr := dom.ResolveNode().WithBackendNodeID(target.BackendNodeID).Do(tctx)
+			if rErr != nil || obj == nil || obj.ObjectID == "" {
+				return actionConflictError{msg: fmt.Sprintf("snapshot ref %s is stale; call snapshot again", a.Selector)}
+			}
+			defer func() { _ = cdpruntime.ReleaseObject(obj.ObjectID).Do(tctx) }()
+			res, exp, cErr := cdpruntime.CallFunctionOn(applySelectOptionFn).
+				WithObjectID(obj.ObjectID).
+				WithArguments([]*cdpruntime.CallArgument{{Value: mustMarshalJSON(a.Text)}}).
+				WithReturnByValue(true).
+				Do(tctx)
+			if cErr != nil {
+				return cErr
+			}
+			if exp != nil {
+				return actionConflictError{msg: jsExceptionMessage(exp)}
+			}
+			if res == nil || len(res.Value) == 0 {
+				return actionConflictError{msg: "select failed"}
+			}
+			return json.Unmarshal(res.Value, &out)
+		}))
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
 	optsJSON, _ := json.Marshal(map[string]any{
 		"refKey":     target.RefKey,
 		"selector":   target.Selector,
@@ -227,12 +292,36 @@ func (sc *scope) performSelect(ctx context.Context, a Action) (map[string]any, e
 		}
 		if (!el) {
 			let root = document;
-			for (const h of (opts.shadowPath || [])) {
-				const host = root.querySelector(h);
-				if (!host || !host.shadowRoot) throw new Error("element not found");
-				root = host.shadowRoot;
+			const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
+			if (path.length) {
+				for (const h of path) {
+					const host = root.querySelector(h);
+					if (!host || !host.shadowRoot) throw new Error("element not found");
+					root = host.shadowRoot;
+				}
+				el = root.querySelector(opts.selector);
+			} else if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
+				const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
+				for (let i = 0; i < parts.length - 1; i++) {
+					const host = root.querySelector(parts[i]);
+					if (!host || !host.shadowRoot) throw new Error("element not found");
+					root = host.shadowRoot;
+				}
+				el = root.querySelector(parts[parts.length - 1]);
+			} else {
+				const deepQuery = (r, sel) => {
+					try { const hit = r.querySelector(sel); if (hit) return hit; } catch { return null; }
+					const all = r.querySelectorAll ? r.querySelectorAll("*") : [];
+					for (let i = 0; i < all.length; i++) {
+						if (all[i].shadowRoot) {
+							const hit = deepQuery(all[i].shadowRoot, sel);
+							if (hit) return hit;
+						}
+					}
+					return null;
+				};
+				el = deepQuery(document, opts.selector);
 			}
-			el = root.querySelector(opts.selector);
 		}
 		if (!el) throw new Error("element not found");
 		if (!(el instanceof HTMLSelectElement)) throw new Error("target element is not a native <select> (for custom dropdowns, click to open and click the option)");
@@ -253,6 +342,9 @@ func (sc *scope) performSelect(ctx context.Context, a Action) (map[string]any, e
 		return sc.evalInFrameJSON(tctx, target.FrameID, selectJS+"("+string(optsJSON)+")", &out)
 	}))
 	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			return nil, actionConflictError{msg: err.Error()}
+		}
 		return nil, err
 	}
 	return out, nil
@@ -321,12 +413,20 @@ func (sc *scope) performDrag(ctx context.Context, a Action) error {
 	); err != nil {
 		return err
 	}
+	releaseDrag := func(rx, ry float64) {
+		if sc.browser == nil || sc.browser.Err() != nil {
+			return
+		}
+		relCtx, relCancel := context.WithTimeout(sc.browser, 2*time.Second)
+		defer relCancel()
+		_ = sc.withTab(relCtx, input.DispatchMouseEvent(input.MouseReleased, rx, ry).WithButton(input.Left).WithButtons(0).WithClickCount(1))
+	}
 	for i := 1; i <= steps; i++ {
 		frac := float64(i) / float64(steps)
 		ix := sx + (ex-sx)*frac
 		iy := sy + (ey-sy)*frac
 		if err := sc.withTab(ctx, input.DispatchMouseEvent(input.MouseMoved, ix, iy).WithButton(input.Left).WithButtons(1)); err != nil {
-			_ = sc.withTab(ctx, input.DispatchMouseEvent(input.MouseReleased, ix, iy).WithButton(input.Left).WithButtons(0).WithClickCount(1))
+			releaseDrag(ix, iy)
 			return err
 		}
 		timer := time.NewTimer(20 * time.Millisecond)
@@ -334,7 +434,7 @@ func (sc *scope) performDrag(ctx context.Context, a Action) error {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			_ = sc.withTab(ctx, input.DispatchMouseEvent(input.MouseReleased, ix, iy).WithButton(input.Left).WithButtons(0).WithClickCount(1))
+			releaseDrag(ix, iy)
 			return ctx.Err()
 		}
 	}
@@ -381,10 +481,13 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 			n.domLoaded = false
 			n.mu.Unlock()
 		}
+		var loaderID cdp.LoaderID
 		if err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
-			_, _, errText, _, err := page.Navigate(a.URL).Do(tctx)
-			if err != nil {
-				return err
+			var errText string
+			var navErr error
+			_, loaderID, errText, _, navErr = page.Navigate(a.URL).Do(tctx)
+			if navErr != nil {
+				return navErr
 			}
 			if errText != "" && !strings.Contains(strings.ToLower(errText), "err_aborted") {
 				return errors.New(errText)
@@ -393,9 +496,18 @@ func (sc *scope) performNavigate(ctx context.Context, a Action) error {
 		})); err != nil {
 			return err
 		}
+		if loaderID == "" {
+			return nil
+		}
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			if n != nil && n.domReadySince(prevGen) {
+				if st := n.snapshot(); st.Status == "failed" {
+					if st.Error != "" {
+						return errors.New(st.Error)
+					}
+					return errors.New("navigation failed")
+				}
 				return nil
 			}
 			if n == nil {

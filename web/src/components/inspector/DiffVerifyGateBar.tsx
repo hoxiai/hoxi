@@ -3,11 +3,13 @@ import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "sol
 import { FlaskConical, LoaderCircle, Square } from "lucide-solid";
 import {
   buildWorktreeVerifyFailurePrompt,
+  computeDiffReviewFingerprint,
   fetchWorktreeVerifyState,
   isSessionBusy,
   startWorktreeVerify,
   stopWorktreeVerifyRun,
   submitSessionPrompt,
+  workspace,
   worktreeVerifyState,
 } from "../../store/workspace";
 import { t } from "../../i18n";
@@ -20,6 +22,9 @@ export default function DiffVerifyGateBar(props: {
 }) {
   const [verifyBusy, setVerifyBusy] = createSignal(false);
   const verifyState = createMemo(() => worktreeVerifyState(props.sessionKey));
+  const diffSignature = createMemo(() =>
+    computeDiffReviewFingerprint(workspace.worktreeDiffsBySession[props.sessionKey] ?? [])
+  );
 
   createEffect(
     on(
@@ -27,6 +32,23 @@ export default function DiffVerifyGateBar(props: {
       ([key, dir, visible]) => {
         if (!visible || !dir) return;
         void fetchWorktreeVerifyState(key, dir).catch(() => {});
+      }
+    )
+  );
+
+  createEffect(
+    on(
+      () => [props.sessionKey, props.directory, props.visible, diffSignature()] as const,
+      ([key, dir, visible, sig], prev) => {
+        if (!visible || !dir || !prev || prev[0] !== key || prev[3] === sig) return;
+        const st = verifyState();
+        if (
+          st &&
+          (st.lastTestStatus === "succeeded" || st.lastTestStatus === "failed") &&
+          !st.testStale
+        ) {
+          void fetchWorktreeVerifyState(key, dir).catch(() => {});
+        }
       }
     )
   );

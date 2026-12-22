@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -205,7 +206,8 @@ func (s *Service) ExecuteBatch(
 			step.Y = loc.Y
 			step.PointProvided = true
 		}
-		if !pointIn(step.X, step.Y, actual.Bounds) || (step.Action == "drag" && !pointIn(step.EndX, step.EndY, actual.Bounds)) {
+		allowAttachedElement := runtime.GOOS == "darwin" && step.ElementID > 0 && element.Source != "ocr"
+		if (!allowAttachedElement && !pointIn(step.X, step.Y, actual.Bounds)) || (step.Action == "drag" && !pointIn(step.EndX, step.EndY, actual.Bounds)) {
 			stepErr = errors.New("input_outside_window")
 			receipt.FailedStep = idx + 1
 			receipt.FailedError = stepErr.Error()
@@ -259,6 +261,12 @@ func (s *Service) ExecuteBatch(
 
 	if stepErr == nil {
 		receipt.InputStatus = "dispatched"
+	} else if receipt.CompletedSteps > 0 {
+		receipt.InputStatus = "uncertain"
+	}
+
+	if stepErr != nil && receipt.CompletedSteps == 0 && receipt.InputStatus != "uncertain" {
+		return receipt, stepErr
 	}
 
 	if err := sleepContext(op, s.postInputDelay); err != nil {
@@ -272,11 +280,5 @@ func (s *Service) ExecuteBatch(
 		receipt.Diff = computeObservationDiff(initialLive, snapshot)
 	}
 
-	if stepErr != nil {
-		if receipt.CompletedSteps == 0 && receipt.InputStatus != "uncertain" {
-			return receipt, stepErr
-		}
-		return receipt, nil
-	}
 	return receipt, nil
 }

@@ -103,6 +103,38 @@ func (m *Manager) reapIdle() {
 	}
 }
 
+func waitAbortedFlights(flights []*startFlight) {
+	for _, f := range flights {
+		if f != nil && f.cancel != nil {
+			f.cancel()
+		}
+	}
+	if len(flights) == 0 {
+		return
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for _, f := range flights {
+		if f == nil || f.done == nil {
+			continue
+		}
+		select {
+		case <-f.done:
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func isSubWorktreeOutsideRoot(cleanDir, projectRoot string) bool {
+	rel, ok := relWithin(cleanDir, projectRoot)
+	if !ok {
+		return false
+	}
+	lower := strings.ToLower(rel)
+	return lower == ".hoxi/worktrees" || strings.HasPrefix(lower, ".hoxi/worktrees/")
+}
+
 // Close shuts down all running LSP servers and stops the idle reaper.
 func (m *Manager) Close() {
 	if m == nil {
@@ -123,7 +155,14 @@ func (m *Manager) Close() {
 		delete(m.clients, k)
 		toClose = append(toClose, c)
 	}
+	flights := make([]*startFlight, 0, len(m.inflight))
+	for k, f := range m.inflight {
+		f.aborted = true
+		flights = append(flights, f)
+		delete(m.inflight, k)
+	}
 	m.mu.Unlock()
+	waitAbortedFlights(flights)
 	for _, c := range toClose {
 		c.Close()
 	}
@@ -135,7 +174,7 @@ func (m *Manager) ForgetWorkspace(worktreeDir string) {
 		return
 	}
 	var toClose []*lspClient
-	var cancels []context.CancelFunc
+	var flights []*startFlight
 	m.mu.Lock()
 	for k, c := range m.clients {
 		if pathWithin(worktreeDir, k.projectRoot) {
@@ -146,9 +185,7 @@ func (m *Manager) ForgetWorkspace(worktreeDir string) {
 	for k, f := range m.inflight {
 		if pathWithin(worktreeDir, k.projectRoot) {
 			f.aborted = true
-			if f.cancel != nil {
-				cancels = append(cancels, f.cancel)
-			}
+			flights = append(flights, f)
 			delete(m.inflight, k)
 		}
 	}
@@ -158,9 +195,7 @@ func (m *Manager) ForgetWorkspace(worktreeDir string) {
 		}
 	}
 	m.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
+	waitAbortedFlights(flights)
 	for _, c := range toClose {
 		c.Close()
 	}
@@ -182,7 +217,7 @@ func (m *Manager) ForgetSession(sessionID string) {
 		return strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/")
 	}
 	var toClose []*lspClient
-	var cancels []context.CancelFunc
+	var flights []*startFlight
 	m.mu.Lock()
 	for k, c := range m.clients {
 		if matches(k) {
@@ -193,9 +228,7 @@ func (m *Manager) ForgetSession(sessionID string) {
 	for k, f := range m.inflight {
 		if matches(k) {
 			f.aborted = true
-			if f.cancel != nil {
-				cancels = append(cancels, f.cancel)
-			}
+			flights = append(flights, f)
 			delete(m.inflight, k)
 		}
 	}
@@ -205,9 +238,7 @@ func (m *Manager) ForgetSession(sessionID string) {
 		}
 	}
 	m.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
+	waitAbortedFlights(flights)
 	for _, c := range toClose {
 		c.Close()
 	}
@@ -252,7 +283,7 @@ func (m *Manager) Status(worktreeDir string) []ServerStatus {
 		}
 		var activeClient *lspClient
 		for k, c := range activeByKey {
-			if k.serverID == spec.ID && pathWithin(cleanDir, k.projectRoot) {
+			if k.serverID == spec.ID && pathWithin(cleanDir, k.projectRoot) && !isSubWorktreeOutsideRoot(cleanDir, k.projectRoot) {
 				activeClient = c
 				projRoot = k.projectRoot
 				break
@@ -315,7 +346,7 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 	if m == nil {
 		return nil, "", fmt.Errorf("lsp manager unavailable")
 	}
-	if !pathWithin(worktreeDir, filePath) || isSensitivePath(filePath) {
+	if !pathWithin(worktreeDir, filePath) || isSensitivePathInRoot(worktreeDir, filePath) {
 		return nil, "", fmt.Errorf("file outside allowed workspace boundary")
 	}
 	sessionID := SessionScopeFromContext(ctx)

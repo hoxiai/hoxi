@@ -379,8 +379,10 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 			_ = subproc.CommandContext(ctx, xdotool, "keydown", m).Run()
 		}
 		defer func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cleanCancel()
 			for i := len(mods) - 1; i >= 0; i-- {
-				_ = subproc.CommandContext(ctx, xdotool, "keyup", mods[i]).Run()
+				_ = subproc.CommandContext(cleanCtx, xdotool, "keyup", mods[i]).Run()
 			}
 		}()
 		count := strconv.Itoa(max(1, action.ClickCount))

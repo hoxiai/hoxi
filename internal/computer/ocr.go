@@ -108,8 +108,8 @@ func mergeOCRElements(axElements []Element, window Window, boxes []OCRTextBox, m
 		if text == "" || (box.Confidence > 0 && box.Confidence < ocrMinConfidence) {
 			continue
 		}
-		if len(text) > 256 {
-			text = text[:256]
+		if runes := []rune(text); len(runes) > 256 {
+			text = string(runes[:256])
 		}
 		if box.Bounds.Width < 3 || box.Bounds.Height < 3 {
 			continue

@@ -156,7 +156,7 @@ static AXUIElementRef hoxiMatchMenuChild(AXUIElementRef container, NSString *seg
    if (fuzzy) CFRelease(fuzzy);
    return (AXUIElementRef)CFRetain(ref);
   }
-  if (!fuzzy && ([norm hasPrefix:want] || [[norm stringByReplacingOccurrencesOfString:@"..." withString:@""] isEqualToString:want])) {
+  if (!fuzzy && [[norm stringByReplacingOccurrencesOfString:@"..." withString:@""] isEqualToString:want]) {
    fuzzy = (AXUIElementRef)CFRetain(ref);
   }
  }

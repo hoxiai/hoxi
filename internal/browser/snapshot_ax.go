@@ -120,7 +120,9 @@ const probeBackendNodeFn = `function(){
  const inVP = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
  const tp = typeof this.type === "string" ? this.type.trim().toLowerCase() : "";
  const ac = (this.getAttribute?.("autocomplete") || "").toLowerCase();
- const sensitive = tp === "password" || ac.includes("password") || ac.includes("one-time-code") || ac.includes("cc-");
+ const attrHint = (this.name || "") + " " + (this.id || "") + " " + (this.getAttribute?.("aria-label") || "") + " " + (this.getAttribute?.("placeholder") || "");
+ const sensitive = tp === "password" || ac.includes("password") || ac.includes("one-time-code") || ac.includes("cc-") ||
+  /passw|pwd|secret|token|api[_-]?key|otp|pin|cvv|cvc|ssn|card.?num/i.test(attrHint);
  return {
   visible: true,
   inViewport: inVP,

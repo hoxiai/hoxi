@@ -653,13 +653,30 @@ function isMutatingHoxiSchedule(input) {
   return act !== "list" && act !== "get";
 }
 
+function isHoxiBrowserUpload(input) {
+  const permission = String(input?.permission || input?.type || "").trim().toLowerCase();
+  const meta = input?.metadata || {};
+  const toolName = String(meta.tool || input?.tool?.name || (Array.isArray(input?.patterns) ? input.patterns[0] : "") || "").trim().toLowerCase();
+  if (permission !== "hoxi_browser" && toolName !== "hoxi_browser") return false;
+  const argsObj = parseMetaArgsObj(meta.args);
+  const argAct = foldedArgString(argsObj, "action");
+  if (argAct.conflict) return true;
+  const act = String(meta.action || argAct.value || "").trim().toLowerCase();
+  if (act === "upload") return true;
+  for (const pat of [...(Array.isArray(input?.patterns) ? input.patterns : []), input?.pattern]) {
+    if (typeof pat !== "string" || !pat.trim()) continue;
+    if (pat.trim().toLowerCase().split(/\s+/)[0] === "upload") return true;
+  }
+  return false;
+}
+
 export function isDestructivePermissionRequest(input) {
   const permission = String(input?.permission || input?.type || "").toLowerCase();
   if (permission === "hoxi_computer" || String(input?.metadata?.tool || "").toLowerCase() === "hoxi_computer") return true;
   if (permission === "doom_loop") return true;
   const hoxiTools = hoxiToolsAction(input);
   if (hoxiTools.isHoxiTools) return hoxiTools.action !== "discover" && hoxiTools.action !== "inspect";
-  if (isMutatingHoxiData(input) || isMutatingHoxiSchedule(input)) return true;
+  if (isMutatingHoxiData(input) || isMutatingHoxiSchedule(input) || isHoxiBrowserUpload(input)) return true;
   if (hasNonCanonicalClaudeSkillPath(input)) return true;
   if (permission === "external_directory") {
     // OpenCode raises this for every read/write outside the session directory,

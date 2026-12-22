@@ -116,7 +116,13 @@ export function estimateTranscriptBytes(turns: MessageTurn[], sessionID?: string
 
 function protectedTranscripts(ids: Iterable<string> = Object.keys(workspace.messagesBySession)): Set<string> {
   const protectedIDs = new Set(pendingReads.keys());
-  const parents = new Map(unwrap(workspace.sessions).map((session) => [session.id, session.parentID]));
+  const parents = new Map<string, string | undefined>();
+  for (const [id, entry] of Object.entries(unwrap(workspace.sessionIndex))) {
+    if (entry?.parentID) parents.set(id, entry.parentID);
+  }
+  for (const session of unwrap(workspace.sessions)) {
+    if (session.parentID) parents.set(session.id, session.parentID);
+  }
   const ancestors = new Set<string>();
   const seedAncestors = (start: string | null | undefined) => {
     let cur = start;

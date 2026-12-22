@@ -303,6 +303,8 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	}
 	_, _, destructive, _ := s.inspectHookToolRisk(cred.sessionID, p.ToolCall.Name, p.ToolCall.Args)
 	if !destructive &&
+		s.ApprovalPolicy().Mode != ApprovalModeUnattended &&
+		!isHoxiBrowserUploadCall(p.ToolCall.Name, p.ToolCall.Args) &&
 		action != hookActionCommand &&
 		action != hookActionQuestion &&
 		s.gate.hasToolAlways(cred.sessionID, hookToolGrantKey(p.ToolCall.Name, p.ToolCall.Args)) {

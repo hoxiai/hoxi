@@ -364,10 +364,12 @@ export function sessionDirectory(sessionID: string | null): string | undefined {
   // project (unadopted OpenCode sessions often omit it). A session attributed
   // to a different project, or seen only in the global busy snapshot while not
   // present in the active project's session list, must never inherit the active root.
-  const projectID = session?.projectID || indexed?.projectID;
+  const projectID = (session?.projectID || indexed?.projectID || "").trim();
   const activeProjectID = (workspace.activeProjectID || "").trim();
   if (projectID && activeProjectID && projectID !== activeProjectID) return undefined;
-  if (!session && indexed && !indexed.directory && !indexed.projectID) return undefined;
+  if (!session && indexed && !indexed.directory) {
+    if (!projectID || !activeProjectID || projectID !== activeProjectID) return undefined;
+  }
   return workspace.rootDir || undefined;
 }
 

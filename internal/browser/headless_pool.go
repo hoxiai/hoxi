@@ -307,7 +307,9 @@ func (sc *scope) startPooled(ctx context.Context) error {
 		sc.resetBrowser()
 		return err
 	}
-	pool.registerTargetListener(bcID, sc.handleBrowserTargetEvent)
+	pool.registerTargetListener(bcID, func(raw any) {
+		sc.handleBrowserTargetEventFor(bcID, raw)
+	})
 	sc.setTabID(string(tabID))
 	sc.tabs[sc.tabID] = tabCtx
 	sc.tabCancels[sc.tabID] = tabCancel
@@ -317,5 +319,6 @@ func (sc *scope) startPooled(ctx context.Context) error {
 		sc.resetBrowser()
 		return err
 	}
+	sc.workflows.recordTarget(string(tabID))
 	return nil
 }
