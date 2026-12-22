@@ -35,6 +35,7 @@ export * from "./session-title";
 export * from "./session-goal-state";
 export * from "./session-goal";
 export * from "./git-commit";
+export * from "./diff-review";
 export * from "./git-attribution";
 export * from "./approval-mode";
 export * from "./approval-sync";
@@ -191,10 +192,17 @@ export type {
   TurnUndoPreviewResponse,
 } from "../services/turn-undo-api";
 export type {
+  DiffReviewSeverity,
+  DiffReviewVerdict,
   DroppedPathBlockReason,
   DroppedPathInspection,
   DroppedPathKind,
   DroppedPathScope,
   InspectDroppedPathsResponse,
+  WorktreeDiffReviewFinding,
+  WorktreeDiffReviewRequest,
+  WorktreeDiffReviewResponse,
+  WorktreeVerifyConfig,
+  WorktreeVerifyState,
 } from "../services/worktree-api";
 export { errorMessageOf, httpErrorStatus } from "../services/http";

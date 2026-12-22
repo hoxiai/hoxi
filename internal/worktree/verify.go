@@ -3,6 +3,8 @@ package worktree
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,41 +38,53 @@ type WorktreeVerifyConfig struct {
 }
 
 type WorktreeVerifyState struct {
-	SessionID     string `json:"sessionID"`
-	Directory     string `json:"directory"`
-	SetupScript   string `json:"setupScript,omitempty"`
-	SetupStatus   string `json:"setupStatus"` // "none" | "running" | "succeeded" | "failed"
-	SetupOutput   string `json:"setupOutput,omitempty"`
-	SetupError    string `json:"setupError,omitempty"`
-	RunCommand    string `json:"runCommand,omitempty"`
-	TestCommand   string `json:"testCommand,omitempty"`
-	ActiveKind    string `json:"activeKind,omitempty"` // "" | "setup" | "run" | "test"
-	RunStatus     string `json:"runStatus"`            // "idle" | "running" | "succeeded" | "failed" | "stopped"
-	AllocatedPort int    `json:"allocatedPort,omitempty"`
-	PreviewURL    string `json:"previewURL,omitempty"`
-	Output        string `json:"output,omitempty"`
-	ExitCode      int    `json:"exitCode,omitempty"`
-	UpdatedAt     string `json:"updatedAt,omitempty"`
+	SessionID         string `json:"sessionID"`
+	Directory         string `json:"directory"`
+	SetupScript       string `json:"setupScript,omitempty"`
+	SetupStatus       string `json:"setupStatus"` // "none" | "running" | "succeeded" | "failed"
+	SetupOutput       string `json:"setupOutput,omitempty"`
+	SetupError        string `json:"setupError,omitempty"`
+	RunCommand        string `json:"runCommand,omitempty"`
+	TestCommand       string `json:"testCommand,omitempty"`
+	ActiveKind        string `json:"activeKind,omitempty"` // "" | "setup" | "run" | "test"
+	RunStatus         string `json:"runStatus"`            // "idle" | "running" | "succeeded" | "failed" | "stopped"
+	AllocatedPort     int    `json:"allocatedPort,omitempty"`
+	PreviewURL        string `json:"previewURL,omitempty"`
+	Output            string `json:"output,omitempty"`
+	ExitCode          int    `json:"exitCode,omitempty"`
+	UpdatedAt         string `json:"updatedAt,omitempty"`
+	LastTestStatus    string `json:"lastTestStatus,omitempty"` // "" | "running" | "succeeded" | "failed" | "stopped"
+	LastTestExitCode  int    `json:"lastTestExitCode,omitempty"`
+	LastTestCommand   string `json:"lastTestCommand,omitempty"`
+	LastTestOutput    string `json:"lastTestOutput,omitempty"`
+	LastTestUpdatedAt string `json:"lastTestUpdatedAt,omitempty"`
+	TestStale         bool   `json:"testStale,omitempty"`
 }
 
 type verifySessionEntry struct {
-	mu            sync.Mutex
-	sessionID     string
-	directory     string
-	setupScript   string
-	setupStatus   string
-	setupOutput   string
-	setupError    string
-	activeKind    string
-	runStatus     string
-	allocatedPort int
-	previewURL    string
-	outputBuf     bytes.Buffer
-	exitCode      int
-	updatedAt     string
-	cmd           *exec.Cmd
-	cancel        context.CancelFunc
-	done          chan struct{}
+	mu                  sync.Mutex
+	sessionID           string
+	directory           string
+	setupScript         string
+	setupStatus         string
+	setupOutput         string
+	setupError          string
+	activeKind          string
+	runStatus           string
+	allocatedPort       int
+	previewURL          string
+	outputBuf           bytes.Buffer
+	exitCode            int
+	updatedAt           string
+	lastTestStatus      string
+	lastTestExitCode    int
+	lastTestCommand     string
+	lastTestOutput      string
+	lastTestUpdatedAt   string
+	lastTestFingerprint string
+	cmd                 *exec.Cmd
+	cancel              context.CancelFunc
+	done                chan struct{}
 }
 
 type verifyTracker struct {
@@ -153,6 +168,11 @@ func (ent *verifySessionEntry) stopActive() {
 	if cmd != nil {
 		ent.runStatus = "stopped"
 		ent.updatedAt = time.Now().UTC().Format(time.RFC3339)
+		if ent.activeKind == "test" {
+			ent.lastTestStatus = "stopped"
+			ent.lastTestOutput = subproc.DecodeOutputBytes(ent.outputBuf.Bytes())
+			ent.lastTestUpdatedAt = ent.updatedAt
+		}
 	}
 	ent.mu.Unlock()
 
@@ -172,7 +192,6 @@ func (ent *verifySessionEntry) stopActive() {
 
 func (ent *verifySessionEntry) snapshot(cfg WorktreeVerifyConfig, defaultSetupScript string) WorktreeVerifyState {
 	ent.mu.Lock()
-	defer ent.mu.Unlock()
 	setupScript := ent.setupScript
 	if setupScript == "" && defaultSetupScript != "" {
 		setupScript = filepath.Base(defaultSetupScript)
@@ -185,23 +204,109 @@ func (ent *verifySessionEntry) snapshot(cfg WorktreeVerifyConfig, defaultSetupSc
 	if runStatus == "" {
 		runStatus = "idle"
 	}
-	return WorktreeVerifyState{
-		SessionID:     ent.sessionID,
-		Directory:     ent.directory,
-		SetupScript:   setupScript,
-		SetupStatus:   setupStatus,
-		SetupOutput:   ent.setupOutput,
-		SetupError:    ent.setupError,
-		RunCommand:    cfg.RunCommand,
-		TestCommand:   cfg.TestCommand,
-		ActiveKind:    ent.activeKind,
-		RunStatus:     runStatus,
-		AllocatedPort: ent.allocatedPort,
-		PreviewURL:    ent.previewURL,
-		Output:        subproc.DecodeOutputBytes(ent.outputBuf.Bytes()),
-		ExitCode:      ent.exitCode,
-		UpdatedAt:     ent.updatedAt,
+	dir := ent.directory
+	lastTestFP := ent.lastTestFingerprint
+	lastTestStatus := ent.lastTestStatus
+	st := WorktreeVerifyState{
+		SessionID:         ent.sessionID,
+		Directory:         dir,
+		SetupScript:       setupScript,
+		SetupStatus:       setupStatus,
+		SetupOutput:       ent.setupOutput,
+		SetupError:        ent.setupError,
+		RunCommand:        cfg.RunCommand,
+		TestCommand:       cfg.TestCommand,
+		ActiveKind:        ent.activeKind,
+		RunStatus:         runStatus,
+		AllocatedPort:     ent.allocatedPort,
+		PreviewURL:        ent.previewURL,
+		Output:            subproc.DecodeOutputBytes(ent.outputBuf.Bytes()),
+		ExitCode:          ent.exitCode,
+		UpdatedAt:         ent.updatedAt,
+		LastTestStatus:    lastTestStatus,
+		LastTestExitCode:  ent.lastTestExitCode,
+		LastTestCommand:   ent.lastTestCommand,
+		LastTestOutput:    ent.lastTestOutput,
+		LastTestUpdatedAt: ent.lastTestUpdatedAt,
 	}
+	ent.mu.Unlock()
+
+	if lastTestFP != "" && (lastTestStatus == "succeeded" || lastTestStatus == "failed") {
+		curFP := computeWorktreeFingerprint(dir)
+		if curFP != "" && curFP != lastTestFP {
+			st.TestStale = true
+		}
+	}
+	return st
+}
+
+const (
+	maxVerifyFingerprintFiles      = 128
+	maxVerifyFingerprintFileBytes  = 256 * 1024
+	maxVerifyFingerprintTotalBytes = 4 * 1024 * 1024
+)
+
+// computeWorktreeFingerprint produces a fast, deterministic digest of HEAD plus
+// dirty/untracked file metadata and bounded content so pre-merge verification
+// can detect edits made after the last test run.
+func computeWorktreeFingerprint(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	head, headErr := runGit(dir, "rev-parse", "--verify", "HEAD")
+	porcelain, statusErr := runGitRaw(dir, "status", "--porcelain=v1", "-z", "-uall")
+	if headErr != nil && statusErr != nil {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("head:"))
+	_, _ = h.Write([]byte(strings.TrimSpace(head)))
+	_, _ = h.Write([]byte("\x00status:"))
+	_, _ = h.Write([]byte(porcelain))
+
+	if porcelain != "" {
+		records := strings.Split(porcelain, "\x00")
+		paths := make([]string, 0, len(records))
+		for i := 0; i < len(records); i++ {
+			rec := records[i]
+			if len(rec) < 4 {
+				continue
+			}
+			xy := rec[:2]
+			rel := rec[3:]
+			if strings.ContainsAny(xy, "RC") && i+1 < len(records) {
+				i++
+			}
+			if rel != "" {
+				paths = append(paths, rel)
+			}
+		}
+		sort.Strings(paths)
+		totalBytes := 0
+		for i, rel := range paths {
+			if i >= maxVerifyFingerprintFiles {
+				_, _ = h.Write([]byte("\x00overflow"))
+				break
+			}
+			full := filepath.Join(dir, filepath.FromSlash(rel))
+			info, err := os.Lstat(full)
+			if err != nil {
+				_, _ = h.Write([]byte("\x00missing:" + rel))
+				continue
+			}
+			_, _ = h.Write([]byte(fmt.Sprintf("\x00f:%s:%d:%d:%d", rel, info.Mode(), info.Size(), info.ModTime().UnixNano())))
+			if info.Mode().IsRegular() && info.Size() <= maxVerifyFingerprintFileBytes && totalBytes+int(info.Size()) <= maxVerifyFingerprintTotalBytes {
+				if data, readErr := os.ReadFile(full); readErr == nil {
+					totalBytes += len(data)
+					sum := sha256.Sum256(data)
+					_, _ = h.Write([]byte(":"))
+					_, _ = h.Write(sum[:])
+				}
+			}
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 type entryOutputWriter struct {
@@ -462,6 +567,11 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 	ent := m.roots.verify.entryFor(sessionID, dir)
 	ent.stopActive()
 
+	var startFingerprint string
+	if kind == "test" {
+		startFingerprint = computeWorktreeFingerprint(dir)
+	}
+
 	ent.mu.Lock()
 	port := ent.allocatedPort
 	if port == 0 {
@@ -474,6 +584,14 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 	ent.previewURL = ""
 	ent.exitCode = 0
 	ent.updatedAt = time.Now().UTC().Format(time.RFC3339)
+	if kind == "test" {
+		ent.lastTestStatus = "running"
+		ent.lastTestExitCode = 0
+		ent.lastTestCommand = cmdStr
+		ent.lastTestOutput = ""
+		ent.lastTestUpdatedAt = ent.updatedAt
+		ent.lastTestFingerprint = startFingerprint
+	}
 	ent.appendOutputLocked([]byte(fmt.Sprintf("$ %s (PORT=%d)\n", cmdStr, port)))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -504,6 +622,12 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 		cancel()
 		ent.runStatus = "failed"
 		ent.exitCode = 1
+		if kind == "test" {
+			ent.lastTestStatus = "failed"
+			ent.lastTestExitCode = 1
+			ent.lastTestOutput = subproc.DecodeOutputBytes(ent.outputBuf.Bytes())
+			ent.lastTestUpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		}
 		ent.appendOutputLocked([]byte(err.Error() + "\n"))
 		ent.mu.Unlock()
 		return ent.snapshot(cfg, resolveWorktreeSetupScript(m.rootDir)), err
@@ -515,7 +639,7 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 	ent.done = done
 	ent.mu.Unlock()
 
-	go func(c *exec.Cmd, d chan struct{}) {
+	go func(c *exec.Cmd, d chan struct{}, runKind string) {
 		waitErr := c.Wait()
 		close(d)
 		ent.mu.Lock()
@@ -541,7 +665,13 @@ func (m *worktreeManager) StartVerify(sessionID, kind, customCommand string) (Wo
 			ent.exitCode = 0
 		}
 		ent.updatedAt = time.Now().UTC().Format(time.RFC3339)
-	}(cmd, done)
+		if runKind == "test" {
+			ent.lastTestStatus = ent.runStatus
+			ent.lastTestExitCode = ent.exitCode
+			ent.lastTestOutput = subproc.DecodeOutputBytes(ent.outputBuf.Bytes())
+			ent.lastTestUpdatedAt = ent.updatedAt
+		}
+	}(cmd, done, kind)
 
 	// Wait briefly so fast commands (or immediate startup errors / fast unit tests) settle right away
 	waitDuration := 350 * time.Millisecond

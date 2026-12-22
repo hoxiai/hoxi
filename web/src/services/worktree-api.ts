@@ -20,8 +20,6 @@ import type {
   WorkspaceProfile,
   WorktreeMeta,
   WorktreeStatus,
-  WorktreeVerifyConfig,
-  WorktreeVerifyState,
 } from "./api-types";
 import { requestJSON, resolveDesktopLoopbackURL, withDir } from "./http";
 import { commitWorktreeWithRecovery, inspectHoxiRequest } from "./request-ledger";
@@ -87,6 +85,77 @@ export interface DroppedPathInspection {
 
 export interface InspectDroppedPathsResponse {
   items: DroppedPathInspection[];
+}
+
+export interface WorktreeVerifyConfig {
+  runCommand: string;
+  testCommand: string;
+}
+
+export interface WorktreeVerifyState {
+  sessionID: string;
+  directory: string;
+  setupScript?: string;
+  setupStatus: "none" | "running" | "succeeded" | "failed" | string;
+  setupOutput?: string;
+  setupError?: string;
+  runCommand?: string;
+  testCommand?: string;
+  activeKind?: "" | "setup" | "run" | "test" | string;
+  runStatus: "idle" | "running" | "succeeded" | "failed" | "stopped" | string;
+  allocatedPort?: number;
+  previewURL?: string;
+  output?: string;
+  exitCode?: number;
+  updatedAt?: string;
+  lastTestStatus?: "" | "running" | "succeeded" | "failed" | "stopped" | string;
+  lastTestExitCode?: number;
+  lastTestCommand?: string;
+  lastTestOutput?: string;
+  lastTestUpdatedAt?: string;
+  testStale?: boolean;
+}
+
+export type DiffReviewSeverity = "critical" | "warning" | "suggestion";
+export type DiffReviewVerdict = "approve" | "comment" | "request_changes";
+
+export interface WorktreeDiffReviewFinding {
+  id: string;
+  severity: DiffReviewSeverity;
+  file: string;
+  line?: number;
+  title: string;
+  detail: string;
+  suggestion?: string;
+}
+
+export interface WorktreeDiffReviewRequest {
+  sessionID?: string;
+  directory?: string;
+  extraDirs?: string[];
+  scope?: "worktree" | "session";
+  files?: string[];
+  providerID: string;
+  modelID: string;
+  baseURL?: string;
+  npm?: string;
+  locale?: string;
+  sessionTitle?: string;
+}
+
+export interface WorktreeDiffReviewResponse {
+  ok: boolean;
+  verdict?: DiffReviewVerdict;
+  summary?: string;
+  findings?: WorktreeDiffReviewFinding[];
+  reviewedFiles?: string[];
+  skippedFiles?: string[];
+  skippedSensitiveFiles?: string[];
+  truncatedFiles?: string[];
+  providerID?: string;
+  modelID?: string;
+  durationMs?: number;
+  error?: string;
 }
 
 export interface WorkspaceAssetsResponse {
@@ -418,6 +487,12 @@ export const worktreeAndWorkspaceAPI = {
     return requestJSON("/api/hoxi/worktree/verify-stop", {
       method: "POST",
       body: JSON.stringify({ sessionID, ...(directory ? { directory } : {}) }),
+    });
+  },
+  reviewWorktreeDiff(input: WorktreeDiffReviewRequest): Promise<WorktreeDiffReviewResponse> {
+    return requestJSON(withDir("/api/hoxi/worktree/review", input.directory), {
+      method: "POST",
+      body: JSON.stringify(input),
     });
   },
 

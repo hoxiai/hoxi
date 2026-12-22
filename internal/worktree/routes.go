@@ -535,6 +535,8 @@ func (m *worktreeManager) registerRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, st)
 	})
 
+	mux.HandleFunc("/api/hoxi/worktree/review", m.handleReviewDiff)
+
 	mux.HandleFunc("/api/hoxi/worktree/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

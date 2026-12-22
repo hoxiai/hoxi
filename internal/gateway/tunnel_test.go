@@ -107,6 +107,7 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{get, "/file"}, {post, "/file"}, {get, "/api/file"}, {post, "/api/hoxi/file/open"}, {post, "/api/hoxi/file/validate"},
 		// Worktree routes that execute commands, write config, push, check out or delete.
 		{post, "/api/hoxi/worktree/verify-run"}, {post, "/api/hoxi/worktree/verify-config"}, {post, "/api/hoxi/worktree/verify-stop"},
+		{post, "/api/hoxi/worktree/review"}, {get, "/api/hoxi/worktree/review"},
 		{post, "/api/hoxi/worktree/push"}, {post, "/api/hoxi/worktree/checkout"}, {post, "/api/hoxi/worktree/prune-sandboxes"},
 		{post, "/api/hoxi/worktree/setup-retry"}, {post, "/api/hoxi/worktree/create"}, {post, "/api/hoxi/worktree/sync"},
 		{post, "/api/hoxi/worktree/revert-file"}, {post, "/api/hoxi/worktree/rename-branch"},

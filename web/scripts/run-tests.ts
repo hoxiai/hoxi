@@ -132,6 +132,7 @@ import "../src/__tests__/orchestration-scope.test";
 import "../src/__tests__/orchestration-inline-guards.test";
 import "../src/__tests__/orchestration-sync-guards.test";
 import "../src/__tests__/delegations.test";
+import "../src/__tests__/diff-review.test";
 import "../src/__tests__/session-consistency.test";
 
 // Guard against orphaned unit tests: every src/__tests__/*.test.{ts,tsx} file

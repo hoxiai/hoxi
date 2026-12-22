@@ -1,29 +1,43 @@
 // web/src/components/timeline/SandboxMergePromptCard.tsx
 import { createComputed, createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
 import {
+  AlertTriangle,
   Check,
+  FlaskConical,
   GitBranch,
   GitMerge,
   GitPullRequestArrow,
   LoaderCircle,
+  ShieldCheck,
   Sparkles,
+  Square,
   X,
 } from "lucide-solid";
 import type { SnapshotFileDiff } from "../../services/sse-types";
 import {
   applyAndExitSessionWorktree,
   buildSandboxConflictResolutionPrompt,
+  buildWorktreeVerifyFailurePrompt,
+  diffReviewCriticalCount,
+  diffReviewState,
   dismissSandboxMergePrompt,
+  fetchWorktreeVerifyState,
   generateSmartCommitMessage,
+  isDiffReviewStale,
   isSandboxMergeConflictError,
   isSessionBusy,
   refreshWorktreeStatus,
+  requestOpenDiffReview,
   sessionGoal,
   sessionDirectory,
+  setWorkspace,
+  startWorktreeVerify,
+  stopWorktreeVerifyRun,
   submitSessionPrompt,
   syncSessionWorktree,
   synthesizeLocalCommitMessage,
   uncommittedSessionFiles,
+  worktreeVerifyState,
   workspace,
 } from "../../store/workspace";
 import { t } from "../../i18n";
@@ -41,6 +55,7 @@ export default function SandboxMergePromptCard(props: {
   const [busyAction, setBusyAction] = createSignal<
     "merge-exit" | "sync-base" | null
   >(null);
+  const [verifyActionBusy, setVerifyActionBusy] = createSignal(false);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   let commitMessageRevision = 0;
@@ -102,15 +117,86 @@ export default function SandboxMergePromptCard(props: {
     return true;
   });
 
-  // Ensure worktree status is fresh when the turn finishes
+  // Ensure worktree status and verification state are fresh when the turn finishes
   let refreshedForTurn = "";
   createEffect(() => {
     const key = dismissKey();
     if (isIdleAndSettled() && isolated() && refreshedForTurn !== key) {
       refreshedForTurn = key;
       void refreshWorktreeStatus(props.sessionID);
+      void fetchWorktreeVerifyState(props.sessionID, sessionDirectory(props.sessionID)).catch(() => {});
     }
   });
+
+  const verifyState = createMemo(() => worktreeVerifyState(props.sessionID));
+  const isTesting = createMemo(
+    () => verifyState()?.activeKind === "test" && verifyState()?.runStatus === "running"
+  );
+  const reviewEntry = createMemo(() => diffReviewState(props.sessionID));
+  const reviewStale = createMemo(() => isDiffReviewStale(props.sessionID, effectiveDiffs()));
+  const criticalReviewCount = createMemo(() =>
+    reviewStale() ? 0 : diffReviewCriticalCount(props.sessionID)
+  );
+  const mergeCautionMessage = createMemo(() => {
+    const v = verifyState();
+    if (v?.lastTestStatus === "failed" && !v.testStale) {
+      return t("timeline.sandboxGateMergeCautionTestsFailed");
+    }
+    const criticals = criticalReviewCount();
+    if (criticals > 0) {
+      return t("timeline.sandboxGateMergeCautionCritical", { count: criticals });
+    }
+    return null;
+  });
+
+  createEffect(() => {
+    if (!visible() || !isTesting()) return;
+    const sid = props.sessionID;
+    const dir = sessionDirectory(sid);
+    const timer = setInterval(() => {
+      void fetchWorktreeVerifyState(sid, dir).catch(() => {});
+    }, 1500);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  const onRunGateTests = async () => {
+    if (verifyActionBusy()) return;
+    setVerifyActionBusy(true);
+    setErrorMsg(null);
+    try {
+      await startWorktreeVerify({
+        sessionID: props.sessionID,
+        directory: sessionDirectory(props.sessionID),
+        kind: "test",
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || t("timeline.sandboxApplyFailed"));
+    } finally {
+      setVerifyActionBusy(false);
+    }
+  };
+
+  const onStopGateTests = async () => {
+    if (verifyActionBusy()) return;
+    setVerifyActionBusy(true);
+    try {
+      await stopWorktreeVerifyRun(props.sessionID, sessionDirectory(props.sessionID));
+    } catch {
+      /* ignore */
+    } finally {
+      setVerifyActionBusy(false);
+    }
+  };
+
+  const onOpenIndependentReview = () => {
+    const hasFreshResult = Boolean(reviewEntry()?.result?.ok && !reviewStale());
+    setWorkspace({
+      inspectorOpen: true,
+      inspectorTab: "diffs",
+      inspectedDiffFile: null,
+    });
+    requestOpenDiffReview(props.sessionID, !hasFreshResult);
+  };
 
   const visible = createMemo(() => {
     if (props.active === false) return false;
@@ -313,8 +399,141 @@ export default function SandboxMergePromptCard(props: {
                 </div>
               </div>
 
+              <Show when={isolated() && !notice()}>
+                <div class="mt-2.5 pt-2 border-t border-[var(--border-subtle)]/80 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                  <div class="flex items-center gap-2 flex-wrap min-w-0">
+                    <Show when={verifyState()?.testCommand}>
+                      <div class="inline-flex items-center gap-1.5">
+                        <Show
+                          when={!isTesting()}
+                          fallback={
+                            <>
+                              <span class="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)]">
+                                <LoaderCircle size={11} class="animate-spin" />
+                                <span>{t("timeline.sandboxGateRunningTests")}</span>
+                              </span>
+                              <button
+                                type="button"
+                                disabled={verifyActionBusy()}
+                                onClick={() => void onStopGateTests()}
+                                class="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10.5px] text-[var(--danger-text)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+                              >
+                                <Square size={9} />
+                                <span>{t("timeline.sandboxGateStopTestsBtn")}</span>
+                              </button>
+                            </>
+                          }
+                        >
+                          <button
+                            type="button"
+                            disabled={verifyActionBusy() || !!busyAction()}
+                            onClick={() => void onRunGateTests()}
+                            title={verifyState()?.testCommand}
+                            class={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
+                              verifyState()?.lastTestStatus === "succeeded" && !verifyState()?.testStale
+                                ? "border-[var(--ok-border)] bg-[var(--ok-surface)] text-[var(--ok-text)]"
+                                : verifyState()?.lastTestStatus === "failed"
+                                  ? "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]"
+                                  : verifyState()?.testStale
+                                    ? "border-[var(--warn-border)] bg-[var(--warn-surface)] text-[var(--warn-text)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <FlaskConical size={11} />
+                            <span>
+                              {verifyState()?.lastTestStatus === "succeeded" && !verifyState()?.testStale
+                                ? t("timeline.sandboxGateTestsPassed")
+                                : verifyState()?.lastTestStatus === "succeeded" && verifyState()?.testStale
+                                  ? t("timeline.sandboxGateTestsStale")
+                                  : verifyState()?.lastTestStatus === "failed"
+                                    ? t("timeline.sandboxGateTestsFailed", {
+                                        code: verifyState()?.lastTestExitCode || verifyState()?.exitCode || 1,
+                                      })
+                                    : t("timeline.sandboxGateRunTestsBtn")}
+                            </span>
+                          </button>
+                          <Show when={verifyState()?.lastTestStatus === "failed"}>
+                            <button
+                              type="button"
+                              disabled={!!busyAction()}
+                              onClick={() => {
+                                const st = verifyState();
+                                if (!st) return;
+                                void submitSessionPrompt(
+                                  buildWorktreeVerifyFailurePrompt({
+                                    kind: "test",
+                                    command: st.lastTestCommand || st.testCommand,
+                                    output: st.lastTestOutput || st.output || "",
+                                    exitCode: st.lastTestExitCode || st.exitCode,
+                                  }),
+                                  props.sessionID
+                                );
+                              }}
+                              class="inline-flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--danger-text)] hover:bg-[var(--danger-surface)] cursor-pointer"
+                            >
+                              <Sparkles size={10} />
+                              <span>{t("timeline.verifyFixWithAI")}</span>
+                            </button>
+                          </Show>
+                        </Show>
+                      </div>
+                    </Show>
+
+                    <button
+                      type="button"
+                      disabled={!!busyAction()}
+                      onClick={onOpenIndependentReview}
+                      class={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
+                        reviewEntry()?.loading
+                          ? "border-[var(--accent-border)] bg-[var(--accent-surface)] text-[var(--accent-primary)]"
+                          : reviewEntry()?.result?.ok && !reviewStale()
+                            ? criticalReviewCount() > 0
+                              ? "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]"
+                              : (reviewEntry()?.result?.findings?.length ?? 0) > 0
+                                ? "border-[var(--warn-border)] bg-[var(--warn-surface)] text-[var(--warn-text)]"
+                                : "border-[var(--ok-border)] bg-[var(--ok-surface)] text-[var(--ok-text)]"
+                            : reviewStale()
+                              ? "border-[var(--warn-border)] bg-[var(--warn-surface)] text-[var(--warn-text)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <Show
+                        when={!reviewEntry()?.loading}
+                        fallback={<LoaderCircle size={11} class="animate-spin" />}
+                      >
+                        <ShieldCheck size={11} />
+                      </Show>
+                      <span>
+                        {reviewEntry()?.loading
+                          ? t("timeline.sandboxGateReviewing")
+                          : reviewStale()
+                            ? t("timeline.sandboxGateReviewStale")
+                            : reviewEntry()?.result?.ok
+                              ? criticalReviewCount() > 0
+                                ? t("timeline.sandboxGateReviewCritical", { count: criticalReviewCount() })
+                                : (reviewEntry()?.result?.findings?.length ?? 0) > 0
+                                  ? t("timeline.sandboxGateReviewIssues", {
+                                      count: reviewEntry()?.result?.findings?.length ?? 0,
+                                    })
+                                  : t("timeline.sandboxGateReviewPass")
+                              : t("timeline.sandboxGateReviewBtn")}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </Show>
+
               <Show when={commitOpen() && isolated()}>
-                <div class="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-2 flex-wrap">
+                <div class="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] space-y-2">
+                  <Show when={mergeCautionMessage()}>
+                    {(caution) => (
+                      <div class="flex items-center gap-1.5 rounded-xl border border-[var(--warn-border)] bg-[var(--warn-surface)] px-2.5 py-1.5 text-[11px] text-[var(--warn-text)]">
+                        <AlertTriangle size={12} class="shrink-0" />
+                        <span>{caution()}</span>
+                      </div>
+                    )}
+                  </Show>
+                  <div class="flex items-center gap-2 flex-wrap">
                   <div class="relative flex-1 min-w-[220px] flex items-center">
                     <input
                       ref={inputRef}
@@ -367,6 +586,7 @@ export default function SandboxMergePromptCard(props: {
                     </Show>
                     <span>{t("timeline.sandboxMergeConfirmBtn")}</span>
                   </button>
+                  </div>
                 </div>
               </Show>
 

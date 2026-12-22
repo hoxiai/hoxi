@@ -9,6 +9,7 @@ import {
   revokePausedInlineConvoyAutoStart,
 } from "./orchestration-inline";
 import { forgetSessionDelegations } from "./delegations";
+import { forgetSessionDiffReview, forgetWorktreeVerifyState } from "./diff-review";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import {
   beginLocalArchive,
@@ -303,6 +304,8 @@ export function removeSessionsFromStore(sessionIDs: string[]): SessionInfo | und
     forgetSessionHistory(id);
     forgetSessionInlineConvoyState(id);
     forgetSessionDelegations(id);
+    forgetSessionDiffReview(id);
+    forgetWorktreeVerifyState(id);
     forgetSessionTaskControl(id);
     markSessionDeleted(id);
   }

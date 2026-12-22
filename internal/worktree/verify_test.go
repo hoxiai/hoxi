@@ -90,4 +90,36 @@ func TestWorktreeVerifyRunTestAndPreviewURLDetection(t *testing.T) {
 	if !strings.HasPrefix(runState.PreviewURL, "http://127.0.0.1:") || !strings.HasSuffix(runState.PreviewURL, "/app") {
 		t.Fatalf("expected detected PreviewURL with port and path, got %+v (dir=%s)", runState, meta.Directory)
 	}
+	if runState.LastTestStatus != "succeeded" || runState.TestStale {
+		t.Fatalf("expected LastTestStatus=succeeded and TestStale=false to survive run start, got %+v", runState)
+	}
+
+	// Editing a file inside the worktree after tests passed must mark the test state stale.
+	if err := os.WriteFile(filepath.Join(meta.Directory, "README.md"), []byte("modified after test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staleState, err := mgr.VerifyStatus("ses_verify_run")
+	if err != nil {
+		t.Fatalf("VerifyStatus failed: %v", err)
+	}
+	if staleState.LastTestStatus != "succeeded" || !staleState.TestStale {
+		t.Fatalf("expected TestStale=true after editing file post-test, got %+v", staleState)
+	}
+
+	// Re-running a failing test refreshes freshness, captures exit code and preserves test output across later run calls.
+	failState, err := mgr.StartVerify("ses_verify_run", "test", "echo 'assertion failed'; exit 2")
+	if err != nil {
+		t.Fatalf("StartVerify(failing test) failed: %v", err)
+	}
+	if failState.LastTestStatus != "failed" || failState.LastTestExitCode != 2 || failState.TestStale || !strings.Contains(failState.LastTestOutput, "assertion failed") {
+		t.Fatalf("expected fresh failed test state with exit code 2 and preserved output, got %+v", failState)
+	}
+
+	afterRunState, err := mgr.StartVerify("ses_verify_run", "run", "")
+	if err != nil {
+		t.Fatalf("StartVerify(run after failed test) failed: %v", err)
+	}
+	if !strings.Contains(afterRunState.LastTestOutput, "assertion failed") {
+		t.Fatalf("expected LastTestOutput to survive subsequent run start, got %+v", afterRunState)
+	}
 }

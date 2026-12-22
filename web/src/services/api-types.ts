@@ -15,6 +15,7 @@ export type DesktopIntentAction =
   | "run-draft"
   | "open-browser"
   | "open-computer"
+  | "focus-directory"
   | "preview-doc";
 
 export interface DesktopIntent {
@@ -120,29 +121,6 @@ export interface WorktreeMeta {
   runStatus?: "idle" | "running" | "succeeded" | "failed" | "stopped" | string;
   previewURL?: string;
   repos?: WorktreeRepoStatus[];
-}
-
-export interface WorktreeVerifyConfig {
-  runCommand: string;
-  testCommand: string;
-}
-
-export interface WorktreeVerifyState {
-  sessionID: string;
-  directory: string;
-  setupScript?: string;
-  setupStatus: "none" | "running" | "succeeded" | "failed" | string;
-  setupOutput?: string;
-  setupError?: string;
-  runCommand?: string;
-  testCommand?: string;
-  activeKind?: "" | "setup" | "run" | "test" | string;
-  runStatus: "idle" | "running" | "succeeded" | "failed" | "stopped" | string;
-  allocatedPort?: number;
-  previewURL?: string;
-  output?: string;
-  exitCode?: number;
-  updatedAt?: string;
 }
 
 export interface KeepAwakeStatusResponse {

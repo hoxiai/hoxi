@@ -1,18 +1,25 @@
 // web/src/components/inspector/PierreDiffViewer.tsx
 import { createEffect, createMemo, createSignal, on, onCleanup, Show } from "solid-js";
-import { ArrowUpFromLine, Check, Columns2, FolderSync, GitCommitHorizontal, GitPullRequestArrow, RefreshCw, Rows2, Sparkles } from "lucide-solid";
+import { ArrowUpFromLine, Check, Columns2, FolderSync, GitCommitHorizontal, GitPullRequestArrow, LoaderCircle, RefreshCw, Rows2, ShieldCheck, Sparkles } from "lucide-solid";
 import {
   activeDirectory,
   activeWorkspaceFolders,
   appSettings,
+  clearDiffReviewOpenRequest,
   commitWorktreeChanges,
   createBranchPullRequest,
+  diffReviewCriticalCount,
+  diffReviewState,
   generateSmartCommitMessage,
+  isDiffReviewStale,
   isSessionBusy,
+  latestDiffReviewOpenRequest,
   loadSessionMessagesOnly,
   pushWorktreeChanges,
   refreshWorktreeStatus,
+  resolveDiffReviewModel,
   restoreSessionWorktree,
+  runIndependentDiffReview,
   scheduleRefreshWorktreeStatus,
   setWorkspace,
   syncSessionWorktree,
@@ -25,6 +32,8 @@ import {
 } from "../timeline/tool-card-state";
 import { t } from "../../i18n";
 import AICommitFallbackToast from "./ai-commit-fallback-toast";
+import DiffReviewPanel from "./DiffReviewPanel";
+import DiffVerifyGateBar from "./DiffVerifyGateBar";
 import PullRequestBadge from "./PullRequestBadge";
 import PullRequestIssuesButton from "./PullRequestIssuesButton";
 import DiffEmptyState from "./pierre-diff-empty";
@@ -52,11 +61,17 @@ export default function PierreDiffViewer() {
   const [lastCompareURL, setLastCompareURL] = createSignal<string | null>(null);
   const [restoring, setRestoring] = createSignal(false);
   const [syncingBase, setSyncingBase] = createSignal(false);
+  const [reviewExpanded, setReviewExpanded] = createSignal(false);
 
   const sessionKey = () => workspace.activeSessionID || "__root__";
   const activeWt = createMemo(() => workspace.worktreeBySession[sessionKey()]);
   const repos = createMemo(() => activeWt()?.repos ?? []);
   const compareURL = () => lastCompareURL() || activeWt()?.compareURL || "";
+  const reviewEntry = createMemo(() => diffReviewState(sessionKey()));
+  const reviewStale = createMemo(() => isDiffReviewStale(sessionKey(), diffs()));
+  const hasReviewableChanges = createMemo(
+    () => diffs().length > 0 || Boolean(activeWt()?.dirty) || Boolean(activeWt()?.isolated && (activeWt()?.aheadCount ?? 0) > 0)
+  );
 
   const onRestoreWorktree = async () => {
     const id = workspace.activeSessionID;
@@ -204,6 +219,25 @@ export default function PierreDiffViewer() {
       clearInterval(timer);
     });
   }));
+
+  createEffect(() => {
+    const req = latestDiffReviewOpenRequest();
+    if (!req) return;
+    if (req.sessionKey !== sessionKey()) return;
+    setReviewExpanded(true);
+    clearDiffReviewOpenRequest();
+    if (req.autoRun && !reviewEntry()?.loading && hasReviewableChanges()) {
+      const resolved = resolveDiffReviewModel(workspace.activeSessionID);
+      if (resolved.model) {
+        void runIndependentDiffReview({
+          sessionID: workspace.activeSessionID,
+          scope: diffs().length > 0 ? workspace.diffScope : "worktree",
+          diffs: diffs(),
+          model: resolved.model,
+        });
+      }
+    }
+  });
 
   const onRefresh = async () => {
     if (refreshing()) return;
@@ -371,6 +405,49 @@ export default function PierreDiffViewer() {
             active={workspace.inspectorOpen && workspace.inspectorTab === "diffs"}
             disabled={pushing() || committing()}
           />
+          <Show when={hasReviewableChanges()}>
+            <button
+              type="button"
+              onClick={() => setReviewExpanded(!reviewExpanded())}
+              aria-expanded={reviewExpanded()}
+              title={t("inspector.diffs.reviewBtnTooltip")}
+              class={`hoxi-press shrink-0 inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                reviewExpanded()
+                  ? "bg-[var(--accent-surface)] text-[var(--accent-primary)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Show
+                when={!reviewEntry()?.loading}
+                fallback={<LoaderCircle size={12} class="animate-spin text-[var(--accent-primary)]" />}
+              >
+                <ShieldCheck
+                  size={12.5}
+                  class={
+                    reviewEntry()?.result?.ok && !reviewStale()
+                      ? diffReviewCriticalCount(sessionKey()) > 0
+                        ? "text-[var(--danger-text)]"
+                        : (reviewEntry()?.result?.findings?.length ?? 0) > 0
+                          ? "text-[var(--warn-text)]"
+                          : "text-[var(--ok-text)]"
+                      : ""
+                  }
+                />
+              </Show>
+              <span>{t("inspector.diffs.reviewBtn")}</span>
+              <Show when={reviewEntry()?.result?.ok && (reviewEntry()?.result?.findings?.length ?? 0) > 0}>
+                <span
+                  class={`rounded px-1 text-[10px] font-mono tabular-nums ${
+                    diffReviewCriticalCount(sessionKey()) > 0
+                      ? "bg-[var(--danger-surface)] text-[var(--danger-text)]"
+                      : "bg-[var(--warn-surface)] text-[var(--warn-text)]"
+                  }`}
+                >
+                  {reviewEntry()?.result?.findings?.length ?? 0}
+                </span>
+              </Show>
+            </button>
+          </Show>
           <Show when={diffs().length > 0}>
             <button type="button" onClick={() => setCommitExpanded(!commitExpanded())}
               aria-expanded={commitExpanded()} aria-controls="diff-commit-editor"
@@ -434,6 +511,33 @@ export default function PierreDiffViewer() {
           </button>
         </div>
       </Show>
+      <DiffVerifyGateBar
+        sessionKey={sessionKey()}
+        sessionID={workspace.activeSessionID}
+        directory={activeWt()?.directory || activeDirectory()}
+        visible={workspace.inspectorOpen && workspace.inspectorTab === "diffs" && hasReviewableChanges()}
+      />
+
+      <Show when={hasReviewableChanges() && reviewExpanded()}>
+        <DiffReviewPanel
+          sessionKey={sessionKey()}
+          sessionID={workspace.activeSessionID}
+          scope={diffs().length > 0 ? workspace.diffScope : "worktree"}
+          diffs={diffs()}
+          hasReviewableChanges={hasReviewableChanges()}
+          onSelectFile={(file) => {
+            if (
+              workspace.diffScope === "session" &&
+              !previewDiffs().some((d) => d.file === file || d.file.endsWith(`/${file}`))
+            ) {
+              setWorkspace("diffScope", "worktree");
+            }
+            setWorkspace("inspectedDiffFile", file);
+          }}
+          onClose={() => setReviewExpanded(false)}
+        />
+      </Show>
+
       <div
         class="hoxi-drawer-grid shrink-0"
         data-open={diffs().length > 0 && commitExpanded() ? "true" : "false"}
