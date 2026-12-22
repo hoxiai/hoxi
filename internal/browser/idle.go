@@ -15,10 +15,13 @@ import (
 // browser explicitly, so one that nobody has used for the configured idle
 // timeout (30 minutes by default) is stopped automatically.
 const (
-	DefaultIdleMinutes = 30
-	MaxIdleMinutes     = 1440
-	DefaultIdleTimeout = DefaultIdleMinutes * time.Minute
-	idleCheckInterval  = time.Minute
+	DefaultIdleMinutes    = 30
+	MaxIdleMinutes        = 1440
+	DefaultIdleTimeout    = DefaultIdleMinutes * time.Minute
+	DefaultModeWindow     = "window"
+	DefaultModeBackground = "background"
+	DefaultModeHeadless   = "headless"
+	idleCheckInterval     = time.Minute
 	// Only the inspector's explanation is lost when a notice is dropped.
 	maxIdleNotices = 64
 )
@@ -30,7 +33,19 @@ type idleNotice struct {
 
 // Settings holds persisted lifecycle preferences for the built-in browser.
 type Settings struct {
-	IdleMinutes int `json:"idleMinutes"`
+	IdleMinutes int    `json:"idleMinutes"`
+	DefaultMode string `json:"defaultMode,omitempty"`
+}
+
+// ValidateDefaultMode validates the default browser launch mode.
+// Empty string keeps the host default ("window" on desktop).
+func ValidateDefaultMode(mode string) error {
+	switch strings.TrimSpace(mode) {
+	case "", DefaultModeWindow, DefaultModeBackground, DefaultModeHeadless:
+		return nil
+	default:
+		return fmt.Errorf("defaultMode must be window, background, or headless")
+	}
 }
 
 // SettingsPath returns ~/.hoxi/browser-settings.json.
@@ -72,18 +87,40 @@ func LoadSettings(path string) Settings {
 		return fallback
 	}
 	var parsed struct {
-		IdleMinutes *int `json:"idleMinutes"`
+		IdleMinutes *int   `json:"idleMinutes"`
+		DefaultMode string `json:"defaultMode"`
 	}
-	if json.Unmarshal(raw, &parsed) != nil || parsed.IdleMinutes == nil {
+	if json.Unmarshal(raw, &parsed) != nil {
 		return fallback
 	}
-	if ValidateIdleMinutes(*parsed.IdleMinutes) != nil {
-		return fallback
+	out := fallback
+	if parsed.IdleMinutes != nil && ValidateIdleMinutes(*parsed.IdleMinutes) == nil {
+		out.IdleMinutes = *parsed.IdleMinutes
 	}
-	return Settings{IdleMinutes: *parsed.IdleMinutes}
+	mode := strings.TrimSpace(parsed.DefaultMode)
+	if mode != "" && ValidateDefaultMode(mode) == nil {
+		out.DefaultMode = mode
+	}
+	return out
 }
 
-// SaveSettings atomically persists browser settings to path.
+// SaveFullSettings atomically persists all browser settings to path.
+func SaveFullSettings(path string, cfg Settings) error {
+	if err := ValidateIdleMinutes(cfg.IdleMinutes); err != nil {
+		return err
+	}
+	cfg.DefaultMode = strings.TrimSpace(cfg.DefaultMode)
+	if err := ValidateDefaultMode(cfg.DefaultMode); err != nil {
+		return err
+	}
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	return hoxipaths.WriteJSONAtomic(path, cfg, 0o600)
+}
+
+// SaveSettings atomically persists browser idle timeout to path while
+// preserving any saved defaultMode.
 func SaveSettings(path string, minutes int) error {
 	if err := ValidateIdleMinutes(minutes); err != nil {
 		return err
@@ -91,7 +128,9 @@ func SaveSettings(path string, minutes int) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	return hoxipaths.WriteJSONAtomic(path, Settings{IdleMinutes: minutes}, 0o600)
+	existing := LoadSettings(path)
+	existing.IdleMinutes = minutes
+	return SaveFullSettings(path, existing)
 }
 
 // IdleTimeout returns the active Chrome inactivity timeout (0 when disabled).
@@ -205,11 +244,12 @@ func (s *Service) idleState(key scopeKey) State {
 	state := emptyState()
 	s.mu.Lock()
 	notice, closed := s.idleClosed[key]
-	window := s.defaultWindow
+	effMode := s.effectiveDefaultModeLocked()
+	defaultBg := s.defaultBackgroundForKeyLocked(key)
 	s.mu.Unlock()
-	if background, err := s.savedBackground(key); background || err != nil {
+	if background, err := s.savedBackground(key); background || err != nil || defaultBg {
 		state.Mode = backgroundMode
-	} else if window {
+	} else if effMode == DefaultModeWindow {
 		state.Mode = "window"
 	}
 	if closed {

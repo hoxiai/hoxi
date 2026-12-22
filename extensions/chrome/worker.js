@@ -1,6 +1,8 @@
 import { browserClipboard } from "./clipboard.js";
 import { clearDiagnostics, deleteTabDiagnostics, getDiagnostics, observeDiagnostics } from "./diagnostics.js";
-import { allowedURL, decodeConnectionCode, snapshot } from "./protocol.js";
+import { resolveKeyChord } from "./keys.js";
+import { allowedURL, decodeConnectionCode, locatePageElement, removePageAnnotations, renderPageAnnotations, snapshot } from "./protocol.js";
+export { resolveKeyChord };
 import {
   beginNavigation,
   cachedNavigationState,
@@ -19,120 +21,6 @@ const send = (link, method, params = {}) => chrome.debugger.sendCommand({ tabId:
 const MAX_VIEWPORT_DIM = 4096;
 const MAX_VIEWPORT_PIXELS = 8388608;
 export const FULL_PAGE_HEIGHT_EXPR = "(()=>{const d=document.documentElement,b=document.body;return Math.max(d?d.scrollHeight:0,b?b.scrollHeight:0,d?d.offsetHeight:0)||0})()";
-
-const MODIFIER_FLAGS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
-
-const NAMED_KEYS = {
-  Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
-  Tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
-  Backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
-  Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
-  Delete: { key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 },
-  Insert: { key: "Insert", code: "Insert", windowsVirtualKeyCode: 45 },
-  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
-  ArrowUp: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
-  ArrowRight: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
-  ArrowDown: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
-  Home: { key: "Home", code: "Home", windowsVirtualKeyCode: 36 },
-  End: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
-  PageUp: { key: "PageUp", code: "PageUp", windowsVirtualKeyCode: 33 },
-  PageDown: { key: "PageDown", code: "PageDown", windowsVirtualKeyCode: 34 },
-  Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32 },
-  " ": { key: " ", code: "Space", windowsVirtualKeyCode: 32 },
-  F1: { key: "F1", code: "F1", windowsVirtualKeyCode: 112 },
-  F2: { key: "F2", code: "F2", windowsVirtualKeyCode: 113 },
-  F3: { key: "F3", code: "F3", windowsVirtualKeyCode: 114 },
-  F4: { key: "F4", code: "F4", windowsVirtualKeyCode: 115 },
-  F5: { key: "F5", code: "F5", windowsVirtualKeyCode: 116 },
-  F6: { key: "F6", code: "F6", windowsVirtualKeyCode: 117 },
-  F7: { key: "F7", code: "F7", windowsVirtualKeyCode: 118 },
-  F8: { key: "F8", code: "F8", windowsVirtualKeyCode: 119 },
-  F9: { key: "F9", code: "F9", windowsVirtualKeyCode: 120 },
-  F10: { key: "F10", code: "F10", windowsVirtualKeyCode: 121 },
-  F11: { key: "F11", code: "F11", windowsVirtualKeyCode: 122 },
-  F12: { key: "F12", code: "F12", windowsVirtualKeyCode: 123 },
-};
-
-const PUNCTUATION_KEYS = {
-  ")": { code: "Digit0", windowsVirtualKeyCode: 48 },
-  "!": { code: "Digit1", windowsVirtualKeyCode: 49 },
-  "@": { code: "Digit2", windowsVirtualKeyCode: 50 },
-  "#": { code: "Digit3", windowsVirtualKeyCode: 51 },
-  "$": { code: "Digit4", windowsVirtualKeyCode: 52 },
-  "%": { code: "Digit5", windowsVirtualKeyCode: 53 },
-  "^": { code: "Digit6", windowsVirtualKeyCode: 54 },
-  "&": { code: "Digit7", windowsVirtualKeyCode: 55 },
-  "*": { code: "Digit8", windowsVirtualKeyCode: 56 },
-  "(": { code: "Digit9", windowsVirtualKeyCode: 57 },
-  ";": { code: "Semicolon", windowsVirtualKeyCode: 186 },
-  ":": { code: "Semicolon", windowsVirtualKeyCode: 186 },
-  "=": { code: "Equal", windowsVirtualKeyCode: 187 },
-  "+": { code: "Equal", windowsVirtualKeyCode: 187 },
-  ",": { code: "Comma", windowsVirtualKeyCode: 188 },
-  "<": { code: "Comma", windowsVirtualKeyCode: 188 },
-  "-": { code: "Minus", windowsVirtualKeyCode: 189 },
-  "_": { code: "Minus", windowsVirtualKeyCode: 189 },
-  ".": { code: "Period", windowsVirtualKeyCode: 190 },
-  ">": { code: "Period", windowsVirtualKeyCode: 190 },
-  "/": { code: "Slash", windowsVirtualKeyCode: 191 },
-  "?": { code: "Slash", windowsVirtualKeyCode: 191 },
-  "`": { code: "Backquote", windowsVirtualKeyCode: 192 },
-  "~": { code: "Backquote", windowsVirtualKeyCode: 192 },
-  "[": { code: "BracketLeft", windowsVirtualKeyCode: 219 },
-  "{": { code: "BracketLeft", windowsVirtualKeyCode: 219 },
-  "\\": { code: "Backslash", windowsVirtualKeyCode: 220 },
-  "|": { code: "Backslash", windowsVirtualKeyCode: 220 },
-  "]": { code: "BracketRight", windowsVirtualKeyCode: 221 },
-  "}": { code: "BracketRight", windowsVirtualKeyCode: 221 },
-  "'": { code: "Quote", windowsVirtualKeyCode: 222 },
-  '"': { code: "Quote", windowsVirtualKeyCode: 222 },
-};
-
-export function resolveKeyChord(chord) {
-  if (typeof chord !== "string" || !chord) throw new Error("Unsupported key");
-  const parts = chord === "+" ? ["+"] : chord.endsWith("++") ? [...chord.slice(0, -2).split("+"), "+"] : chord.split("+");
-  const name = parts.pop();
-  if (!name) throw new Error("Unsupported key");
-  let modifiers = 0;
-  for (const part of parts) {
-    const flag = Object.hasOwn(MODIFIER_FLAGS, part) ? MODIFIER_FLAGS[part] : 0;
-    if (!flag || (modifiers & flag)) throw new Error("Invalid key modifier");
-    modifiers |= flag;
-  }
-  let mapped = Object.hasOwn(NAMED_KEYS, name) ? NAMED_KEYS[name] : null;
-  if (!mapped) {
-    if (/^[a-zA-Z]$/.test(name)) {
-      const upper = name.toUpperCase();
-      mapped = { key: name, code: `Key${upper}`, windowsVirtualKeyCode: upper.charCodeAt(0) };
-    } else if (/^[0-9]$/.test(name)) {
-      mapped = { key: name, code: `Digit${name}`, windowsVirtualKeyCode: name.charCodeAt(0) };
-    } else if (Object.hasOwn(PUNCTUATION_KEYS, name)) {
-      mapped = { key: name, ...PUNCTUATION_KEYS[name] };
-    }
-  }
-  if (!mapped) throw new Error("Unsupported key");
-  const lower = mapped.key.toLowerCase();
-  let commands;
-  if ((modifiers === 2 || modifiers === 4) && lower === "a") {
-    commands = ["selectAll"];
-  } else if ((modifiers === 2 || modifiers === 4) && lower === "z") {
-    commands = ["undo"];
-  } else if ((modifiers === (2 | 8) || modifiers === (4 | 8)) && lower === "z") {
-    commands = ["redo"];
-  }
-  const hasNonShiftModifier = (modifiers & (1 | 2 | 4)) !== 0;
-  const text = !hasNonShiftModifier && (mapped.key.length === 1 || mapped.key === "Enter")
-    ? (mapped.key === "Enter" ? "\r" : mapped.key)
-    : undefined;
-  return {
-    key: mapped.key,
-    code: mapped.code,
-    modifiers,
-    windowsVirtualKeyCode: mapped.windowsVirtualKeyCode,
-    ...(text !== undefined ? { text } : {}),
-    ...(commands ? { commands } : {}),
-  };
-}
 
 export function parseViewport(a) {
   if (!a || typeof a !== "object") return null;
@@ -180,6 +68,7 @@ async function persistEndpoint(url, token) {
 function cleanupTabState(link, tabID) {
   link.tabs.delete(tabID);
   link.snapshotRefs?.delete(tabID);
+  link.dialogs?.delete(tabID);
   deleteTabDiagnostics(link, tabID);
   deleteTabNavigation(link, tabID);
 }
@@ -313,31 +202,57 @@ async function handleDebuggerDetach(link, tabID) {
   }
 }
 
-async function evaluate(link, expression) {
-  const result = await send(link, "Runtime.evaluate", { expression, returnByValue: true });
+async function evaluate(link, expression, awaitPromise = false) {
+  const result = await send(link, "Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    ...(awaitPromise ? { awaitPromise: true } : {}),
+  });
   if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || "Page JavaScript failed");
   return result.result.value;
 }
 
 async function state(link) {
   const tab = await chrome.tabs.get(link.tabID);
-  // activeTab metadata access can expire after a cross-origin navigation;
-  // the explicitly attached debugger remains bound to the selected tab.
-  const metadata = await evaluate(link, "({url:location.href,title:document.title})");
+  const activeDialog = link.dialogs?.get(link.tabID);
   const existing = link.tabs.get(link.tabID) || {};
+  // When a modal JS dialog is open, Runtime.evaluate blocks; return cached metadata + activeDialog immediately.
+  const metadata = activeDialog
+    ? { url: existing.url || tab.url || "", title: existing.title || tab.title || "" }
+    : await evaluate(link, "({url:location.href,title:document.title})");
   link.tabs.set(link.tabID, { ...existing, id: String(tab.id), title: metadata.title || "", url: metadata.url || "" });
   const tabs = [...link.tabs.values()].map(({ id, title, url }) => ({ id, title, url }));
   link.lastState = { url: metadata.url || "", title: metadata.title || "", tabID: String(tab.id), tabs };
-  return cachedNavigationState(link, link.tabID);
+  const navState = cachedNavigationState(link, link.tabID);
+  return activeDialog ? { ...navState, activeDialog } : navState;
 }
 
-function resolveRefSelector(link, raw) {
+function resolveRefTarget(link, raw) {
   const s = typeof raw === "string" ? raw.trim() : "";
-  if (!s || !s.startsWith("@")) return s;
+  if (!s || !s.startsWith("@")) return { selector: s, shadowPath: [], refKey: "" };
   if (!/^@e([1-9][0-9]{0,2})$/.test(s)) throw new Error(`Invalid snapshot ref ${s}`);
   const hit = link.snapshotRefs?.get(link.tabID)?.get(s);
   if (!hit) throw new Error(`Snapshot ref ${s} not found or expired; call snapshot first`);
-  return hit;
+  return typeof hit === "string" ? { selector: hit, shadowPath: [], refKey: s } : { ...hit, refKey: s };
+}
+
+async function resolveActionableTarget(link, raw, opts = {}) {
+  const target = resolveRefTarget(link, raw);
+  const deadline = Date.now() + 3500;
+  let last = { status: "not_found" };
+  while (true) {
+    const res = await evaluate(link, `(${locatePageElement.toString()})(${JSON.stringify({ ...target, ...opts })})`);
+    last = res || { status: "not_found" };
+    if (last.status === "ok") return { ...last, target };
+    if (last.status === "stale") throw new Error(`Snapshot ref ${raw} is stale (element was removed); call snapshot again`);
+    if (last.status === "disabled") throw new Error(`Target ${raw} is disabled`);
+    if (Date.now() >= deadline) {
+      if (last.status === "obscured") throw new Error(`Target ${raw} is obscured by ${last.blocker || "overlay"}; dismiss or scroll past it first`);
+      if (last.status === "not_visible") throw new Error(`Target ${raw} is not visible`);
+      throw new Error(`Element not found: ${raw}`);
+    }
+    await new Promise(r => setTimeout(r, 80));
+  }
 }
 
 async function navigate(link, a) {
@@ -362,8 +277,22 @@ async function navigate(link, a) {
     );
     return cachedNavigationState(link, tabID);
   }
-  try { const result = await command(); finishNavigationCommand(link, generation, result, null, tabID); }
+  let navResult;
+  try { navResult = await command(); finishNavigationCommand(link, generation, navResult, null, tabID); }
   catch (error) { finishNavigationCommand(link, generation, null, error, tabID); throw error; }
+  // Wait briefly for real Chrome navigation to commit/finish rather than returning stale page state.
+  if (navResult?.frameId || navResult?.loaderId) {
+    const deadline = Date.now() + (a.waitUntil === "domcontentloaded" ? 6000 : 10000);
+    while (Date.now() < deadline && cachedNavigationState(link, tabID)?.navigation?.status === "loading") {
+      if (a.waitUntil === "domcontentloaded") {
+        try {
+          const rs = await evaluate(link, "document.readyState");
+          if (rs === "interactive" || rs === "complete") break;
+        } catch { /* navigating */ }
+      }
+      await new Promise(r => setTimeout(r, 80));
+    }
+  }
   return state(link);
 }
 
@@ -465,21 +394,52 @@ async function execute(link, a) {
     case "click": {
       let point = { x: a.x || 0, y: a.y || 0 };
       if (a.selector) {
-        const sel = resolveRefSelector(link, a.selector);
-        point = await evaluate(link, `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)throw new Error('Element not found');e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+        const res = await resolveActionableTarget(link, a.selector, { requireEnabled: true, checkOcclusion: true, scroll: true });
+        point = { x: res.x, y: res.y };
       }
-      await send(link, "Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
-      await send(link, "Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+      const button = MOUSE_BUTTONS.has(a.button) && a.button !== "none" ? a.button : "left";
+      const clicks = a.clickCount >= 1 && a.clickCount <= 3 ? a.clickCount : 1;
+      await send(link, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+      for (let i = 1; i <= clicks; i++) {
+        await send(link, "Input.dispatchMouseEvent", { type: "mousePressed", ...point, button, clickCount: i });
+        await send(link, "Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button, clickCount: i });
+      }
       break;
     }
     case "hover": {
       let point = { x: a.x || 0, y: a.y || 0 };
       if (a.selector) {
-        const sel = resolveRefSelector(link, a.selector);
-        point = await evaluate(link, `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)throw new Error('Element not found');e.scrollIntoView({block:'center',inline:'center'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+        const res = await resolveActionableTarget(link, a.selector, { scroll: true });
+        point = { x: res.x, y: res.y };
       }
       await send(link, "Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
       break;
+    }
+    case "drag": {
+      let start = { x: a.x || 0, y: a.y || 0 };
+      let end = { x: a.endX || 0, y: a.endY || 0 };
+      if (a.selector) {
+        const r = await resolveActionableTarget(link, a.selector, { requireEnabled: true, checkOcclusion: true, scroll: true });
+        start = { x: r.x, y: r.y };
+      }
+      if (a.targetSelector) {
+        const r = await resolveActionableTarget(link, a.targetSelector, { scroll: true });
+        end = { x: r.x, y: r.y };
+      }
+      await send(link, "Input.dispatchMouseEvent", { type: "mouseMoved", ...start });
+      await send(link, "Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 6; i++) {
+        const frac = i / 6;
+        await send(link, "Input.dispatchMouseEvent", { type: "mouseMoved", x: start.x + (end.x - start.x) * frac, y: start.y + (end.y - start.y) * frac, button: "left", buttons: 1 });
+        await new Promise(r => setTimeout(r, 20));
+      }
+      await send(link, "Input.dispatchMouseEvent", { type: "mouseReleased", ...end, button: "left", buttons: 0, clickCount: 1 });
+      break;
+    }
+    case "dialog": {
+      await send(link, "Page.handleJavaScriptDialog", { accept: Boolean(a.accept), ...(a.text ? { promptText: a.text } : {}) });
+      link.dialogs?.delete(link.tabID);
+      return { ...await state(link), handledDialog: { accepted: Boolean(a.accept) } };
     }
     case "context": case "copy": case "paste": {
       if (![a.x ?? 0, a.y ?? 0].every(value => Number.isFinite(value) && value >= 0 && value <= 16384) ||
@@ -489,34 +449,61 @@ async function execute(link, a) {
       return { ...await state(link), ...result };
     }
     case "type": {
+      let isCE = false;
       if (a.selector) {
-        const sel = resolveRefSelector(link, a.selector);
-        await evaluate(link, `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)throw new Error('Element not found');e.focus()})()`);
+        const res = await resolveActionableTarget(link, a.selector, { requireEnabled: true, scroll: true, focus: true });
+        isCE = Boolean(res.isContentEditable);
+        if (!res.focused || isCE) {
+          await send(link, "Input.dispatchMouseEvent", { type: "mouseMoved", x: res.x, y: res.y });
+          await send(link, "Input.dispatchMouseEvent", { type: "mousePressed", x: res.x, y: res.y, button: "left", clickCount: 1 });
+          await send(link, "Input.dispatchMouseEvent", { type: "mouseReleased", x: res.x, y: res.y, button: "left", clickCount: 1 });
+        }
       }
       if (a.clear) {
-        await evaluate(link, `(()=>{const el=document.activeElement;if(!el)return;if(el instanceof HTMLInputElement){const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}))}else if(el instanceof HTMLTextAreaElement){const d=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}))}else if(el.isContentEditable){el.textContent='';el.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+        if (isCE) {
+          await key(link, "Control+a");
+          await key(link, "Backspace");
+        } else {
+          await evaluate(link, `(()=>{let el=document.activeElement;while(el&&el.shadowRoot&&el.shadowRoot.activeElement)el=el.shadowRoot.activeElement;if(!el)return;if(el instanceof HTMLInputElement){const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el instanceof HTMLTextAreaElement){const d=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');if(d&&d.set)d.set.call(el,'');else el.value='';el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}else if(el.isContentEditable){el.textContent='';el.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+        }
       }
       if (a.text) await send(link, "Input.insertText", { text: a.text });
       if (a.key) await key(link, a.key);
       break;
     }
     case "select": {
-      const sel = resolveRefSelector(link, a.selector);
-      const selected = await evaluate(link, `(()=>{const el=document.querySelector(${JSON.stringify(sel)});if(!el)throw new Error('Element not found');if(!(el instanceof HTMLSelectElement))throw new Error('Target element is not a <select>');const want=String(${JSON.stringify(a.text || "")});const wl=want.trim().toLowerCase();const opts=Array.from(el.options);const hit=opts.find(o=>o.value===want)||opts.find(o=>(o.label||'').trim()===want.trim()||(o.text||'').trim()===want.trim())||opts.find(o=>o.value.toLowerCase()===wl||(o.label||'').trim().toLowerCase()===wl||(o.text||'').trim().toLowerCase()===wl);if(!hit)throw new Error('Option not found: '+want);el.value=hit.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return {selectedValue:hit.value,selectedText:(hit.label||hit.text||'').trim()}})()`);
+      const target = resolveRefTarget(link, a.selector);
+      const selected = await evaluate(link, `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;for(const h of opts.shadowPath||[]){const host=root.querySelector(h);if(!host||!host.shadowRoot)throw new Error('Element not found');root=host.shadowRoot}el=root.querySelector(opts.selector)}if(!el)throw new Error('Element not found');if(!(el instanceof HTMLSelectElement))throw new Error('Target element is not a native <select>');const want=String(opts.want||'');const wl=want.trim().toLowerCase();const optsList=Array.from(el.options);const hit=optsList.find(o=>o.value===want)||optsList.find(o=>(o.label||'').trim()===want.trim()||(o.text||'').trim()===want.trim())||optsList.find(o=>o.value.toLowerCase()===wl||(o.label||'').trim().toLowerCase()===wl||(o.text||'').trim().toLowerCase()===wl);if(!hit)throw new Error('Option not found: '+want);el.value=hit.value;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return {selectedValue:hit.value,selectedText:(hit.label||hit.text||'').trim()}})(${JSON.stringify({ ...target, want: a.text || "" })})`);
       return { ...await state(link), ...selected };
     }
     case "wait": {
       const started = Date.now();
-      if (!a.selector) {
-        const ms = Math.min(5000, Math.max(100, Number(a.timeoutMs) || 1000));
+      const wantHidden = a.state === "hidden";
+      const hasCond = Boolean(a.selector || a.text || a.url);
+      if (!hasCond) {
+        const ms = Math.min(10000, Math.max(100, Number(a.timeoutMs) || 1000));
         await new Promise(r => setTimeout(r, ms));
         return { ...await state(link), waitedMs: Date.now() - started };
       }
-      const sel = resolveRefSelector(link, a.selector);
-      const ms = Math.min(10000, Math.max(100, Number(a.timeoutMs) || 2000));
+      const target = a.selector ? resolveRefTarget(link, a.selector) : null;
+      const ms = Math.min(30000, Math.max(100, Number(a.timeoutMs) || 5000));
       let matched = false;
       while (true) {
-        matched = Boolean(await evaluate(link, `(()=>{const e=document.querySelector(${JSON.stringify(sel)});return !!(e&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')})()`));
+        let ok = true;
+        if (ok && a.url) {
+          const href = await evaluate(link, "location.href");
+          ok = typeof href === "string" && href.includes(a.url);
+        }
+        if (ok && target) {
+          const res = await evaluate(link, `(${locatePageElement.toString()})(${JSON.stringify({ ...target, scroll: false })})`);
+          const vis = res?.status === "ok";
+          ok = wantHidden ? !vis : vis;
+        }
+        if (ok && a.text) {
+          const hasText = Boolean(await evaluate(link, `((document.body?.innerText||"").includes(${JSON.stringify(a.text)}))`));
+          ok = wantHidden ? !hasText : hasText;
+        }
+        matched = ok;
         if (matched || Date.now() - started >= ms) break;
         await new Promise(r => setTimeout(r, 100));
       }
@@ -529,25 +516,59 @@ async function execute(link, a) {
       await send(link, "Input.synthesizePinchGesture", { x: a.x, y: a.y, scaleFactor: a.scaleFactor, gestureSourceType: "mouse" });
       break;
     }
-    case "scroll": await send(link, "Input.dispatchMouseEvent", { type: "mouseWheel", x: a.x || 0, y: a.y || 0, deltaX: a.deltaX || 0, deltaY: a.deltaY || 0 }); break;
+    case "scroll": {
+      let x = a.x || 0, y = a.y || 0;
+      if (a.selector) {
+        const res = await resolveActionableTarget(link, a.selector, { scroll: true });
+        x = res.x; y = res.y;
+      } else if (x === 0 && y === 0) {
+        const dims = await evaluate(link, "({w:innerWidth||1280,h:innerHeight||800})");
+        x = (dims?.w || 1280) / 2; y = (dims?.h || 800) / 2;
+      }
+      await send(link, "Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: a.deltaX || 0, deltaY: a.deltaY || 0 });
+      break;
+    }
     case "snapshot": {
-      const snap = await evaluate(link, `(${snapshot.toString()})()`);
+      const snap = await evaluate(link, `(${snapshot.toString()})(${JSON.stringify({ viewportOnly: Boolean(a.viewportOnly) })})`);
       if (!link.snapshotRefs) link.snapshotRefs = new Map();
       const map = new Map();
-      for (const c of snap?.controls || []) { if (c?.ref && c?.selector) map.set(c.ref, c.selector); }
+      for (const c of snap?.controls || []) {
+        if (c?.ref && c?.selector) map.set(c.ref, { selector: c.selector, shadowPath: c.shadowPath || [] });
+      }
       link.snapshotRefs.set(link.tabID, map);
       return { ...await state(link), snapshot: snap };
     }
     case "evaluate": {
-      const result = await evaluate(link, `(()=>{const v=(0,eval)(${JSON.stringify(a.text)});const s=JSON.stringify(v);return (s===undefined?'undefined':s).slice(0,65536)})()`);
+      const result = await evaluate(link, `(async()=>{const v=await (0,eval)(${JSON.stringify(a.text)});const s=JSON.stringify(v);return (s===undefined?'undefined':s).slice(0,65536)})()`, true);
       return { ...await state(link), result };
     }
     case "screenshot": {
-      const { width, height, scale, x, y } = await evaluate(link, "({width:innerWidth,height:innerHeight,scale:devicePixelRatio,x:scrollX,y:scrollY})");
-      if (width < 1 || height < 1 || width * height > 8388608) throw new Error("Chrome viewport exceeds capture budget");
-      const shot = await send(link, "Page.captureScreenshot", { format: "jpeg", quality: 80, captureBeyondViewport: false,
-        clip: { x, y, width, height, scale: 1 / Math.max(1, scale) } });
-      return { ...await state(link), image: shot.data, width, height };
+      let annotatedControls;
+      if (a.annotate) {
+        const snap = await evaluate(link, `(${snapshot.toString()})({viewportOnly:true})`);
+        if (!link.snapshotRefs) link.snapshotRefs = new Map();
+        const map = new Map();
+        const boxes = [];
+        annotatedControls = [];
+        for (const c of snap?.controls || []) {
+          if (c?.ref && c?.selector) map.set(c.ref, { selector: c.selector, shadowPath: c.shadowPath || [] });
+          if (c?.ref && Array.isArray(c.box) && c.box.length === 4) {
+            boxes.push({ ref: c.ref, x: c.box[0], y: c.box[1], w: c.box[2], h: c.box[3] });
+            annotatedControls.push({ ref: c.ref, tag: c.tag, ...(c.role ? { role: c.role } : {}), text: c.text });
+          }
+        }
+        link.snapshotRefs.set(link.tabID, map);
+        if (boxes.length) await evaluate(link, `(${renderPageAnnotations.toString()})(${JSON.stringify(boxes)})`);
+      }
+      try {
+        const { width, height, scale, x, y } = await evaluate(link, "({width:innerWidth,height:innerHeight,scale:devicePixelRatio,x:scrollX,y:scrollY})");
+        if (width < 1 || height < 1 || width * height > 8388608) throw new Error("Chrome viewport exceeds capture budget");
+        const shot = await send(link, "Page.captureScreenshot", { format: "jpeg", quality: 80, captureBeyondViewport: false,
+          clip: { x, y, width, height, scale: 1 / Math.max(1, scale) } });
+        return { ...await state(link), image: shot.data, width, height, ...(annotatedControls ? { annotatedControls } : {}) };
+      } finally {
+        if (a.annotate) await evaluate(link, `(${removePageAnnotations.toString()})()`).catch(() => {});
+      }
     }
     default: throw new Error("Unsupported Chrome action");
   }
@@ -659,6 +680,16 @@ if (typeof chrome !== "undefined") {
   });
   chrome.debugger?.onEvent?.addListener((source, method, params) => {
     if (current && !current.closed && current.tabs?.has(source.tabId)) {
+      if (method === "Page.javascriptDialogOpening") {
+        if (!current.dialogs) current.dialogs = new Map();
+        current.dialogs.set(source.tabId, {
+          type: params?.type || "",
+          message: String(params?.message || "").slice(0, 4096),
+          default: String(params?.defaultPrompt || "").slice(0, 4096),
+        });
+      } else if (method === "Page.javascriptDialogClosed") {
+        current.dialogs?.delete(source.tabId);
+      }
       observeNavigation(current, method, params, source.tabId);
       observeDiagnostics(current, method, params, source.tabId);
     }

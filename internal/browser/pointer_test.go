@@ -53,8 +53,10 @@ func TestPointerValidation(t *testing.T) {
 		{Action: "pointer", Phase: "move", X: 1, Y: 1, Selector: "#a"},
 		{Action: "pointer", Phase: "move", X: 1, Y: 1, DeltaY: 3},
 		{Action: "pointer", Phase: "move", X: 1, Y: 1, Text: "x"},
-		{Action: "click", X: 1, Y: 1, Button: "right"},
-		{Action: "click", X: 1, Y: 1, ClickCount: 2},
+		{Action: "click", X: 1, Y: 1, Button: "back"},
+		{Action: "click", X: 1, Y: 1, ClickCount: 4},
+		{Action: "click", X: 1, Y: 1, Phase: "down"},
+		{Action: "click", X: 1, Y: 1, Modifiers: 2},
 		{Action: "scroll", X: 1, Y: 1, Phase: "move"},
 		{Action: "key", Key: "a", Modifiers: 2},
 	}

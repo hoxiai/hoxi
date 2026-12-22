@@ -42,12 +42,15 @@ func TestBrowserSettingsRoutePersistsAndSyncsSystemInfo(t *testing.T) {
 		t.Fatalf("default browser settings = %+v, want 30", cfg)
 	}
 
-	// Update to 15 minutes and verify system-info & bootstrap reflect it.
-	if rec := putSettings(g, `{"idleMinutes":15}`); rec.Code != http.StatusOK {
-		t.Fatalf("PUT 15 = %d: %s", rec.Code, rec.Body.String())
+	// Update to 15 minutes + background defaultMode and verify system-info reflects both.
+	if rec := putSettings(g, `{"idleMinutes":15,"defaultMode":"background"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT 15/background = %d: %s", rec.Code, rec.Body.String())
 	}
 	if got := g.browser.IdleMinutes(); got != 15 {
 		t.Fatalf("g.browser.IdleMinutes() = %d, want 15", got)
+	}
+	if got := g.browser.DefaultMode(); got != browser.DefaultModeBackground {
+		t.Fatalf("g.browser.DefaultMode() = %q, want background", got)
 	}
 
 	sysRec := httptest.NewRecorder()
@@ -62,24 +65,27 @@ func TestBrowserSettingsRoutePersistsAndSyncsSystemInfo(t *testing.T) {
 	if sysPayload["browserIdleMinutes"] != float64(15) {
 		t.Fatalf("system-info browserIdleMinutes = %v, want 15", sysPayload["browserIdleMinutes"])
 	}
+	if sysPayload["browserDefaultMode"] != browser.DefaultModeBackground {
+		t.Fatalf("system-info browserDefaultMode = %v, want background", sysPayload["browserDefaultMode"])
+	}
 
 	// Restart a fresh Gateway over the same HOXI_HOME and confirm persistence.
 	g2 := New(0, "test", t.TempDir(), nil, nil)
 	defer g2.CloseBrowser()
-	if cfg := getSettings(g2); cfg.IdleMinutes != 15 {
-		t.Fatalf("reloaded browser settings = %+v, want 15", cfg)
+	if cfg := getSettings(g2); cfg.IdleMinutes != 15 || cfg.DefaultMode != browser.DefaultModeBackground {
+		t.Fatalf("reloaded browser settings = %+v, want 15/background", cfg)
 	}
 
-	// Support 0 (never auto-close).
+	// Support 0 (never auto-close) without erasing defaultMode.
 	if rec := putSettings(g2, `{"idleMinutes":0}`); rec.Code != http.StatusOK {
 		t.Fatalf("PUT 0 = %d: %s", rec.Code, rec.Body.String())
 	}
-	if cfg := getSettings(g2); cfg.IdleMinutes != 0 {
-		t.Fatalf("expected 0, got %+v", cfg)
+	if cfg := getSettings(g2); cfg.IdleMinutes != 0 || cfg.DefaultMode != browser.DefaultModeBackground {
+		t.Fatalf("expected 0/background, got %+v", cfg)
 	}
 
 	// Reject malformed / out-of-range payloads.
-	for _, bad := range []string{`{}`, `{"idleMinutes":-5}`, `{"idleMinutes":1441}`, `{"idleMinutes":"30"}`, `{"idleMinutes":30,"extra":1}`} {
+	for _, bad := range []string{`{}`, `{"idleMinutes":-5}`, `{"idleMinutes":1441}`, `{"idleMinutes":"30"}`, `{"defaultMode":"invalid"}`, `{"idleMinutes":30,"extra":1}`} {
 		if rec := putSettings(g2, bad); rec.Code != http.StatusBadRequest {
 			t.Fatalf("PUT %s = %d, want 400: %s", bad, rec.Code, rec.Body.String())
 		}

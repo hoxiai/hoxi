@@ -56,9 +56,17 @@ func TestValidation(t *testing.T) {
 		{Action: "evaluate", Text: "1"},
 		{Action: "key", Key: "Control+"},
 		{Action: "navigate", URL: "file:///tmp"},
+		{Action: "navigate", URL: "https://example.com", WaitUntil: "invalid"},
 		{Action: "click", Clear: true},
+		{Action: "click", Selector: "#a", Button: "side"},
+		{Action: "click", Selector: "#a", ClickCount: 4},
 		{Action: "navigate", URL: "https://example.com", TimeoutMs: 500},
-		{Action: "wait", TimeoutMs: 20000},
+		{Action: "wait", TimeoutMs: 30001},
+		{Action: "wait", State: "broken"},
+		{Action: "drag", Selector: "#a", EndX: -1, EndY: 5},
+		{Action: "dialog"},
+		{Action: "click", Selector: "#a", Annotate: true},
+		{Action: "click", Selector: "#a", ViewportOnly: true},
 		{Action: "select", Selector: "#country"},
 		{Action: "hover", X: -5, Y: 10},
 		{Action: "type", Text: "hi", Key: "Control+"},
@@ -67,11 +75,19 @@ func TestValidation(t *testing.T) {
 			t.Errorf("accepted %+v", a)
 		}
 	}
+	acceptTrue := true
 	for _, valid := range []Action{
 		{Action: "type", Selector: "@e2", Text: "hello", Clear: true, Key: "Enter"},
 		{Action: "select", Selector: "@e3", Text: "US"},
 		{Action: "hover", Selector: "@e1"},
-		{Action: "wait", Selector: "#ready", TimeoutMs: 1500},
+		{Action: "click", Selector: "@e1", Button: "right", ClickCount: 2},
+		{Action: "drag", Selector: "@e1", TargetSelector: "@e2"},
+		{Action: "dialog", Accept: &acceptTrue, Text: "ok"},
+		{Action: "navigate", URL: "https://example.com", WaitUntil: "domcontentloaded"},
+		{Action: "wait", Selector: "#ready", State: "hidden", TimeoutMs: 15000},
+		{Action: "wait", State: "networkidle", TimeoutMs: 5000},
+		{Action: "screenshot", Annotate: true},
+		{Action: "snapshot", ViewportOnly: true},
 		{Action: "diagnostics"},
 	} {
 		if err := validateAction(valid, true); err != nil {

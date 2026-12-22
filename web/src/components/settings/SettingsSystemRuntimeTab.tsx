@@ -513,6 +513,27 @@ export function SystemRuntimeSettingsTab() {
         </SettingRow>
 
         <SettingRow
+          label={t("settings.browserDefaultModeLabel")}
+          tip={t("settings.browserDefaultModeDesc")}
+        >
+          <select
+            aria-label={t("settings.browserDefaultModeLabel")}
+            value={appSettings.browserDefaultMode}
+            onChange={(e) => {
+              const next = e.currentTarget.value;
+              if (next === "window" || next === "background" || next === "headless") {
+                updateAppSetting("browserDefaultMode", next);
+              }
+            }}
+            class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] cursor-pointer"
+          >
+            <option value="window">{t("settings.browserDefaultModeWindow")}</option>
+            <option value="background">{t("settings.browserDefaultModeBackground")}</option>
+            <option value="headless">{t("settings.browserDefaultModeHeadless")}</option>
+          </select>
+        </SettingRow>
+
+        <SettingRow
           label={t("settings.browserIdleTimeoutLabel")}
           tip={t("settings.browserIdleTimeoutDesc")}
         >

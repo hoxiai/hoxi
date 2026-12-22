@@ -22,12 +22,19 @@ type Action struct {
 	Async             bool     `json:"async,omitempty"`
 	URL               string   `json:"url,omitempty"`
 	Selector          string   `json:"selector,omitempty"`
+	TargetSelector    string   `json:"targetSelector,omitempty"`
 	Text              string   `json:"text,omitempty"`
 	Key               string   `json:"key,omitempty"`
 	Clear             bool     `json:"clear,omitempty"`
 	TimeoutMs         int      `json:"timeoutMs,omitempty"`
+	State             string   `json:"state,omitempty"`
+	WaitUntil         string   `json:"waitUntil,omitempty"`
+	Annotate          bool     `json:"annotate,omitempty"`
+	ViewportOnly      bool     `json:"viewportOnly,omitempty"`
 	X                 float64  `json:"x,omitempty"`
 	Y                 float64  `json:"y,omitempty"`
+	EndX              float64  `json:"endX,omitempty"`
+	EndY              float64  `json:"endY,omitempty"`
 	DeltaX            float64  `json:"deltaX,omitempty"`
 	DeltaY            float64  `json:"deltaY,omitempty"`
 	TabID             string   `json:"tabID,omitempty"`
@@ -227,7 +234,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	reqTimeout := 30 * time.Second
+	if action.Action == "wait" && action.TimeoutMs > 25000 {
+		reqTimeout = time.Duration(action.TimeoutMs)*time.Millisecond + 5*time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reqTimeout)
 	stopSvc := context.AfterFunc(s.ctx, cancel)
 	defer stopSvc()
 	defer cancel()
@@ -459,7 +470,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, err)
 			return
 		}
-		if callerSession != "" && sc.tabID != "" && (action.Action == "navigate" || action.Action == "tab_new" || action.Action == "tab_select") {
+		if callerSession != "" && sc.tabID != "" && (action.Action == "navigate" || action.Action == "tab_new" || action.Action == "tab_select" || (action.Action == "click" && sc.tabID != prevTab)) {
 			sc.bindCallerTab(callerSession, sc.tabID)
 		}
 	}
@@ -478,6 +489,21 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := map[string]any{"url": state.URL, "title": state.Title, "tabs": state.Tabs, "tabID": state.TabID, "manual": state.Manual}
+	if sc.workflows != nil && state.TabID != "" {
+		wf := sc.workflows.snapshot(state.TabID)
+		if wf.Dialog != nil {
+			result["activeDialog"] = map[string]any{
+				"type":    wf.Dialog.Type,
+				"message": wf.Dialog.Message,
+				"default": wf.Dialog.Default,
+			}
+		}
+		if wf.Upload != nil {
+			result["fileChooser"] = map[string]any{
+				"multiple": wf.Upload.Multiple,
+			}
+		}
+	}
 	if !agent && sc.window {
 		result["canFitPanel"] = sc.canFitPanel(state.TabID, callerSession)
 	}

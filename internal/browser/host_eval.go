@@ -100,7 +100,7 @@ func (s *Service) resolveHostScope(sessionID, directory, storeID string) *scope 
 	profKey := ""
 	if s.resolveProfile != nil && resolvedSession != "" {
 		if profKey = strings.TrimSpace(s.resolveProfile(resolvedSession, directory)); profKey != "" {
-			if !(profKey == "default" && !s.defaultWindow) && sessionPattern.MatchString("workstore_"+profKey) {
+			if !(profKey == "default" && s.effectiveDefaultModeLocked() != DefaultModeWindow) && sessionPattern.MatchString("workstore_"+profKey) {
 				unified = "workstore_" + profKey
 			}
 		}

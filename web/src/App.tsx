@@ -74,6 +74,7 @@ import {
   surfaceOnboardingOpen,
   syncActiveProjectID,
   syncAutoArchiveDaysFromBackend,
+  syncBrowserDefaultModeFromBackend,
   syncBrowserIdleMinutesFromBackend,
   syncKeepAwakeFromBackend,
   syncPendingPermissions,
@@ -203,6 +204,9 @@ function DesktopApp() {
         }
         if (typeof boot?.browserIdleMinutes === "number") {
           syncBrowserIdleMinutesFromBackend(boot.browserIdleMinutes);
+        }
+        if (typeof boot?.browserDefaultMode === "string") {
+          syncBrowserDefaultModeFromBackend(boot.browserDefaultMode);
         }
         if (typeof boot?.autoArchiveDays === "number") {
           syncAutoArchiveDaysFromBackend(boot.autoArchiveDays);

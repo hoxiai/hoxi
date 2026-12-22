@@ -159,12 +159,35 @@ func lockBackgroundProfile(profile string) (*flock.Flock, error) {
 	return lock, nil
 }
 
+func ensureBackgroundSessionDir(dir string) error {
+	parent := filepath.Dir(dir)
+	for _, p := range []string{parent, dir} {
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			if mkErr := os.Mkdir(p, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+				return errBackgroundProfile
+			}
+			info, err = os.Lstat(p)
+		}
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errBackgroundProfile
+		}
+	}
+	return nil
+}
+
 func (sc *scope) reserveBackgroundProfile(profile string) error {
+	dir := filepath.Dir(profile)
+	if err := ensureBackgroundSessionDir(dir); err != nil {
+		return err
+	}
+	if pendingBackgroundDeletion(dir) {
+		return errSessionDeleting
+	}
 	lock, err := lockBackgroundProfile(profile)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(profile)
 	if pendingBackgroundDeletion(dir) {
 		_ = lock.Close()
 		return errSessionDeleting

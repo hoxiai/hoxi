@@ -1,0 +1,228 @@
+package browser
+
+import (
+	"errors"
+	"math"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+func navigationURL(raw string) bool {
+	if raw == "about:blank" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+}
+
+func validCoord(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 16384
+}
+
+func validateAction(a Action, agent bool) error {
+	if a.RequestID != "" && a.Action != "upload_cancel" {
+		return errors.New("requestID is only valid for a file request")
+	}
+	if a.Accept != nil && a.Action != "dialog" {
+		return errors.New("accept is only valid for a page dialog")
+	}
+	if a.Async && (agent || !navigationAction(a.Action)) {
+		return errors.New("async navigation is UI only")
+	}
+	if a.ScaleFactor != nil && a.Action != "zoom" {
+		return errors.New("scaleFactor is only valid for zoom")
+	}
+	if a.Action != "resize" && (a.Width != nil || a.Height != nil || a.DeviceScaleFactor != nil) {
+		return errors.New("width and height are only valid for resize")
+	}
+	if a.FullPage != nil && a.Action != "resize" {
+		return errors.New("fullPage is only valid for resize")
+	}
+	if a.Manual != nil && a.Action != "control" {
+		return errors.New("manual is only valid for control")
+	}
+	if a.Window != nil && (agent || (a.Action != "mode" && a.Action != "navigate" && a.Action != "tab_new")) {
+		return errors.New("window is only valid for UI mode, navigate or tab_new")
+	}
+	if a.Background != nil && (agent || a.Action != "mode" || a.Window == nil || *a.Window) {
+		return errors.New("background is only valid for UI headless mode")
+	}
+	if a.Action != "pointer" && (a.Phase != "" || a.Modifiers != 0) {
+		return errors.New("phase and modifiers are only valid for pointer")
+	}
+	if a.Action != "pointer" && a.Action != "click" && (a.Button != "" || a.ClickCount != 0) {
+		return errors.New("button and clickCount are only valid for pointer or click")
+	}
+	if a.Clear && a.Action != "type" {
+		return errors.New("clear is only valid for type")
+	}
+	if a.TimeoutMs != 0 && a.Action != "wait" {
+		return errors.New("timeoutMs is only valid for wait")
+	}
+	if a.TimeoutMs < 0 || a.TimeoutMs > 30000 {
+		return errors.New("timeoutMs must be between 0 and 30000")
+	}
+	if a.State != "" && a.Action != "wait" {
+		return errors.New("state is only valid for wait")
+	}
+	if a.WaitUntil != "" && a.Action != "navigate" && a.Action != "tab_new" {
+		return errors.New("waitUntil is only valid for navigate or tab_new")
+	}
+	if a.Annotate && a.Action != "screenshot" {
+		return errors.New("annotate is only valid for screenshot")
+	}
+	if a.ViewportOnly && a.Action != "snapshot" {
+		return errors.New("viewportOnly is only valid for snapshot")
+	}
+	if a.Action != "drag" && (a.TargetSelector != "" || a.EndX != 0 || a.EndY != 0) {
+		return errors.New("targetSelector, endX and endY are only valid for drag")
+	}
+	switch a.Action {
+	case "mode":
+		if agent || a.Window == nil {
+			return errors.New("only UI may set browser mode")
+		}
+	case "focus":
+		if agent {
+			return errors.New("only UI may focus the browser window")
+		}
+	case "zoom_reset":
+		if agent {
+			return errors.New("only UI may reset page zoom")
+		}
+	case "viewport_reset":
+		if agent {
+			return errors.New("only UI may restore the Chrome Link viewport")
+		}
+	case "upload_cancel":
+		if agent || !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(a.RequestID) {
+			return errors.New("only UI may cancel an identified file request")
+		}
+	case "pair":
+		if agent {
+			return errors.New("only UI may pair Chrome")
+		}
+	case "resize":
+		if agent || a.Width == nil || a.Height == nil {
+			return errors.New("only UI may resize; integer width and height are required")
+		}
+		width, height := *a.Width, *a.Height
+		scale := 1.0
+		if a.DeviceScaleFactor != nil {
+			scale = *a.DeviceScaleFactor
+		}
+		if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 1 || scale > 2 || width < 1 || width > 4096 || height < 1 || height > 4096 || math.Ceil(float64(width)*scale)*math.Ceil(float64(height)*scale) > 8388608 {
+			return errors.New("viewport dimensions must be 1..4096 with at most 8388608 pixels")
+		}
+	case "navigate":
+		if !navigationURL(a.URL) {
+			return errors.New("only http, https and about:blank navigation is allowed")
+		}
+		if err := validateWaitUntil(a.WaitUntil); err != nil {
+			return err
+		}
+	case "tab_new":
+		if a.URL != "" && !navigationURL(a.URL) {
+			return errors.New("invalid tab URL")
+		}
+		if err := validateWaitUntil(a.WaitUntil); err != nil {
+			return err
+		}
+	case "control":
+		if agent || a.Manual == nil {
+			return errors.New("only UI may set manual control")
+		}
+	case "stop_loading":
+		if agent {
+			return errors.New("only UI may stop loading")
+		}
+	case "context", "copy", "paste":
+		if agent {
+			return errors.New("only UI may use clipboard actions")
+		}
+		if !validCoord(a.X) || !validCoord(a.Y) || a.Selector != "" || a.URL != "" || a.Key != "" ||
+			a.DeltaX != 0 || a.DeltaY != 0 || a.TabID != "" || (a.Action != "paste" && a.Text != "") ||
+			(a.Action == "copy" && (a.X != 0 || a.Y != 0)) || len(a.Text) > 262144 {
+			return errors.New("invalid clipboard action")
+		}
+		units := 0
+		for _, r := range a.Text {
+			units++
+			if r > 0xffff {
+				units++
+			}
+		}
+		if units > 65536 {
+			return errors.New("clipboard text exceeds 65536 characters")
+		}
+	case "evaluate":
+		if !agent || a.Text == "" {
+			return errors.New("evaluate requires an agent and text expression")
+		}
+	case "tab_select", "tab_close":
+		if a.TabID == "" {
+			return errors.New("tabID required")
+		}
+	case "pointer":
+		return validatePointer(a, agent)
+	case "wheel", "zoom":
+		return validateGesture(a, agent)
+	case "click":
+		if strings.TrimSpace(a.Selector) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
+			return errors.New("click requires selector or valid coordinates")
+		}
+		if a.Button != "" && a.Button != "left" && a.Button != "right" && a.Button != "middle" {
+			return errors.New("click button must be left, right, or middle")
+		}
+		if a.ClickCount < 0 || a.ClickCount > 3 {
+			return errors.New("clickCount must be between 1 and 3")
+		}
+	case "drag":
+		if strings.TrimSpace(a.Selector) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
+			return errors.New("drag requires start selector or valid coordinates")
+		}
+		if strings.TrimSpace(a.TargetSelector) == "" && (!validCoord(a.EndX) || !validCoord(a.EndY)) {
+			return errors.New("drag requires targetSelector or valid end coordinates")
+		}
+	case "dialog":
+		if a.Accept == nil {
+			return errors.New("dialog requires accept boolean")
+		}
+	case "type":
+		if a.Key != "" {
+			_, err := keyAction(a.Key)
+			return err
+		}
+	case "select":
+		if strings.TrimSpace(a.Selector) == "" || a.Text == "" {
+			return errors.New("select requires selector and text")
+		}
+	case "hover":
+		if strings.TrimSpace(a.Selector) == "" && (!validCoord(a.X) || !validCoord(a.Y)) {
+			return errors.New("hover requires selector or valid coordinates")
+		}
+	case "wait":
+		switch strings.ToLower(strings.TrimSpace(a.State)) {
+		case "", "visible", "hidden", "networkidle":
+		default:
+			return errors.New("wait state must be visible, hidden, or networkidle")
+		}
+	case "key":
+		_, err := keyAction(a.Key)
+		return err
+	case "back", "forward", "reload", "scroll", "snapshot", "screenshot", "diagnostics", "close":
+	default:
+		return errors.New("unknown browser action")
+	}
+	return nil
+}
+
+func validateWaitUntil(raw string) error {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "domcontentloaded", "load", "networkidle":
+		return nil
+	default:
+		return errors.New("waitUntil must be domcontentloaded, load, or networkidle")
+	}
+}

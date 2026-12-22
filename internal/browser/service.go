@@ -47,7 +47,7 @@ type scope struct {
 	sessionID              string
 	directory              string
 	diagnostics            map[string]*diagnosticTracker
-	snapshotRefs           map[string]map[string]string
+	snapshotRefs           map[string]map[string]snapshotTarget
 	wheelGesture           wheelGesture
 	gate                   chan struct{}
 	ctx                    context.Context
@@ -58,6 +58,7 @@ type scope struct {
 	tabMu                  sync.Mutex
 	sessionTabs            map[string]string
 	tabOwners              map[string]string
+	recentPopups           map[string]string
 	workflowTabID          string
 	navigations            map[string]*navigationTracker
 	tabCancels             map[string]context.CancelFunc
@@ -108,6 +109,7 @@ type Service struct {
 	linkToken                 string
 	profileRoot               string
 	defaultWindow             bool
+	defaultMode               string
 	uiOrigins                 map[string]bool
 	closed                    bool
 	closeDone                 chan struct{}
@@ -276,19 +278,61 @@ func requestScope(r *http.Request) (scopeKey, error) {
 	return scopeKey{dir, q.Get("sessionID")}, nil
 }
 
+func (s *Service) effectiveDefaultModeLocked() string {
+	if os.Getenv("HOXI_BROWSER_HEADLESS") == "1" {
+		return DefaultModeHeadless
+	}
+	if s.defaultMode != "" {
+		return s.defaultMode
+	}
+	if s.defaultWindow {
+		return DefaultModeWindow
+	}
+	return DefaultModeHeadless
+}
+
+// DefaultMode returns the effective default launch mode for new sessions
+// ("window", "background", or "headless").
+func (s *Service) DefaultMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.effectiveDefaultModeLocked()
+}
+
+// SetDefaultMode updates the global default browser mode ("window",
+// "background", "headless", or "" to follow SetDefaultWindowMode).
+func (s *Service) SetDefaultMode(mode string) error {
+	mode = strings.TrimSpace(mode)
+	if err := ValidateDefaultMode(mode); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.defaultMode = mode
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Service) defaultBackgroundForKeyLocked(key scopeKey) bool {
+	return s.effectiveDefaultModeLocked() == DefaultModeBackground &&
+		s.profileRoot != "" &&
+		key.session != "default" &&
+		!strings.HasPrefix(key.session, previewScopePrefix) &&
+		!strings.HasPrefix(key.session, "workstore_")
+}
+
 func (s *Service) hasUnifiedWindowScope(sessionID, directory string) bool {
 	if strings.HasPrefix(strings.TrimSpace(sessionID), "workstore_") {
 		return false
 	}
 	s.mu.Lock()
 	resolveProfile := s.resolveProfile
-	defaultWindow := s.defaultWindow
+	effMode := s.effectiveDefaultModeLocked()
 	s.mu.Unlock()
-	if resolveProfile == nil {
+	if resolveProfile == nil || effMode != DefaultModeWindow {
 		return false
 	}
 	storeKey := strings.TrimSpace(resolveProfile(sessionID, directory))
-	if storeKey == "" || (storeKey == "default" && !defaultWindow) {
+	if storeKey == "" {
 		return false
 	}
 	return sessionPattern.MatchString("workstore_" + storeKey)
@@ -302,7 +346,8 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 	s.mu.Lock()
 	resolve := s.resolveSession
 	resolveProfile := s.resolveProfile
-	defaultWindow := s.defaultWindow
+	effMode := s.effectiveDefaultModeLocked()
+	defaultBg := s.defaultBackgroundForKeyLocked(key)
 	s.mu.Unlock()
 	if resolve != nil {
 		key.session, err = resolve(key.session, key.directory)
@@ -312,6 +357,9 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 		if !sessionPattern.MatchString(key.session) {
 			return scopeKey{}, "", errors.New("invalid resolved browser session")
 		}
+		s.mu.Lock()
+		defaultBg = s.defaultBackgroundForKeyLocked(key)
+		s.mu.Unlock()
 	}
 	callerSession := key.session
 	s.mu.Lock()
@@ -319,17 +367,17 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 		s.mu.Unlock()
 		return scopeKey{}, "", errSessionDeleting
 	}
-	if isolated := s.scopes[key]; isolated != nil && !isolated.window {
+	if existing := s.scopes[key]; existing != nil && (!existing.window || effMode != DefaultModeWindow) {
 		s.mu.Unlock()
 		return key, callerSession, nil
 	}
 	s.mu.Unlock()
 	if resolveProfile != nil {
-		if saved, err := s.savedBackground(key); err != nil || saved {
+		if saved, err := s.savedBackground(key); err != nil || saved || defaultBg {
 			return key, callerSession, err
 		}
 		if storeKey := strings.TrimSpace(resolveProfile(key.session, key.directory)); storeKey != "" {
-			if storeKey == "default" && !defaultWindow && !strings.HasPrefix(key.session, "workstore_") {
+			if storeKey == "default" && effMode != DefaultModeWindow && !strings.HasPrefix(key.session, "workstore_") {
 				return key, callerSession, nil
 			}
 			unified := "workstore_" + storeKey
@@ -350,10 +398,10 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 }
 
 func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scope, error) {
-	var background bool
+	var savedBg bool
 	if create {
 		var err error
-		background, err = s.savedBackground(key)
+		savedBg, err = s.savedBackground(key)
 		if err != nil {
 			return nil, err
 		}
@@ -373,9 +421,11 @@ func (s *Service) acquire(ctx context.Context, key scopeKey, create bool) (*scop
 			s.mu.Unlock()
 			return nil, errors.New("browser scope limit reached")
 		}
+		background := savedBg || s.defaultBackgroundForKeyLocked(key)
+		window := !background && s.effectiveDefaultModeLocked() == DefaultModeWindow
 		life, cancel := context.WithCancel(s.ctx)
 		sc = &scope{service: s, sessionID: key.session, directory: key.directory,
-			window: s.defaultWindow && !background, background: background,
+			window: window, background: background,
 			gate: make(chan struct{}, 1), ctx: life, cancel: cancel, tabs: make(map[string]context.Context), sessionTabs: make(map[string]string), tabOwners: make(map[string]string), tabCancels: make(map[string]context.CancelFunc), width: 1280, height: 800, scale: 1, viewports: make(map[string]viewport), ledger: s.ledger, lastUsed: s.now(), pointerHold: s.pointerHold}
 		sc.workflows = &workflowTracker{uploads: make(map[string]UploadRequest), dialogs: make(map[string]PageDialog), tabs: make(map[string]context.Context)}
 		s.scopes[key] = sc
@@ -589,6 +639,7 @@ func (sc *scope) start(ctx context.Context) error {
 		}
 	}
 	sc.browser = browser
+	chromedp.ListenBrowser(browser, sc.handleBrowserTargetEvent)
 	if !sc.window {
 		if err := sc.setupWorkflows(browser); err != nil {
 			sc.resetBrowser()

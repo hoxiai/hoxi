@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/hoxiai/hoxi/internal/browser"
 )
@@ -14,6 +15,7 @@ func (g *Gateway) loadBrowserSettings() {
 	}
 	cfg := browser.LoadSettings(browser.SettingsPath())
 	_ = g.browser.SetIdleMinutes(cfg.IdleMinutes)
+	_ = g.browser.SetDefaultMode(cfg.DefaultMode)
 }
 
 func (g *Gateway) browserIdleMinutes() int {
@@ -23,9 +25,23 @@ func (g *Gateway) browserIdleMinutes() int {
 	return g.browser.IdleMinutes()
 }
 
+func (g *Gateway) browserDefaultMode() string {
+	if g == nil || g.browser == nil {
+		return browser.DefaultModeWindow
+	}
+	return g.browser.DefaultMode()
+}
+
+func (g *Gateway) currentBrowserSettings() browser.Settings {
+	return browser.Settings{
+		IdleMinutes: g.browserIdleMinutes(),
+		DefaultMode: g.browserDefaultMode(),
+	}
+}
+
 // handleBrowserSettings reads or updates the built-in Chrome lifecycle settings
-// (such as idle auto-close minutes). Desktop-only: remote controllers cannot
-// mutate host Chrome process policies.
+// (idle auto-close minutes and default launch mode). Desktop-only: remote
+// controllers cannot mutate host Chrome process policies.
 func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if isRemoteRequest(r) {
@@ -34,33 +50,47 @@ func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) 
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, browser.Settings{IdleMinutes: g.browserIdleMinutes()})
+		writeJSON(w, http.StatusOK, g.currentBrowserSettings())
 	case http.MethodPut, http.MethodPost:
 		var input struct {
-			IdleMinutes *int `json:"idleMinutes"`
+			IdleMinutes *int    `json:"idleMinutes"`
+			DefaultMode *string `json:"defaultMode"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&input); err != nil || input.IdleMinutes == nil {
-			writeJSONError(w, http.StatusBadRequest, "idleMinutes integer is required")
+		if err := dec.Decode(&input); err != nil || (input.IdleMinutes == nil && input.DefaultMode == nil) {
+			writeJSONError(w, http.StatusBadRequest, "idleMinutes or defaultMode is required")
 			return
 		}
 		if err := dec.Decode(new(any)); err != io.EOF {
 			writeJSONError(w, http.StatusBadRequest, "expected exactly one JSON object")
 			return
 		}
-		if err := browser.ValidateIdleMinutes(*input.IdleMinutes); err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
+		next := browser.LoadSettings(browser.SettingsPath())
+		if input.IdleMinutes != nil {
+			if err := browser.ValidateIdleMinutes(*input.IdleMinutes); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			next.IdleMinutes = *input.IdleMinutes
 		}
-		if err := browser.SaveSettings(browser.SettingsPath(), *input.IdleMinutes); err != nil {
+		if input.DefaultMode != nil {
+			mode := strings.TrimSpace(*input.DefaultMode)
+			if err := browser.ValidateDefaultMode(mode); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			next.DefaultMode = mode
+		}
+		if err := browser.SaveFullSettings(browser.SettingsPath(), next); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "could not persist browser settings")
 			return
 		}
 		if g.browser != nil {
-			_ = g.browser.SetIdleMinutes(*input.IdleMinutes)
+			_ = g.browser.SetIdleMinutes(next.IdleMinutes)
+			_ = g.browser.SetDefaultMode(next.DefaultMode)
 		}
-		writeJSON(w, http.StatusOK, browser.Settings{IdleMinutes: g.browserIdleMinutes()})
+		writeJSON(w, http.StatusOK, g.currentBrowserSettings())
 	default:
 		w.Header().Set("Allow", "GET, PUT, POST")
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

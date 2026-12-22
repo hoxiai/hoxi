@@ -130,8 +130,11 @@ export interface KeepAwakeStatusResponse {
   supported: boolean;
 }
 
+export type BrowserDefaultMode = "window" | "background" | "headless";
+
 export interface BrowserSettingsResponse {
   idleMinutes: number;
+  defaultMode?: BrowserDefaultMode;
 }
 
 export interface SessionArchiveSettingsResponse {
@@ -286,6 +289,7 @@ export interface BootstrapInfo {
   defaultWorkspaceDir?: string;
   wsBaseURL: string;
   browserIdleMinutes?: number;
+  browserDefaultMode?: BrowserDefaultMode;
   autoArchiveDays?: number;
   gatewayToken?: string;
   launchProfile?: LaunchProfile;
@@ -319,6 +323,7 @@ export interface SystemRuntimeInfo {
   gitUserName?: string;
   gitUserEmail?: string;
   browserIdleMinutes?: number;
+  browserDefaultMode?: BrowserDefaultMode;
   autoArchiveDays?: number;
   status: {
     attention: number;

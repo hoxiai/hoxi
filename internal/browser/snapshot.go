@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/cdproto/cdp"
+	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -20,35 +21,6 @@ type actionConflictError struct {
 
 func (e actionConflictError) Error() string { return e.msg }
 
-// Light-DOM snapshot: at most 200 visible controls (each assigned a stable @eN
-// ref for the current snapshot plus its CSS selector) and 32 KiB of rendered text.
-// CSS.escape and structural paths avoid assuming IDs are unique or CSS-safe.
-// Input values are intentionally omitted so password/secret fields never leak.
-const snapshotJS = `(()=>{
- const controls=[];
- const selector=(el)=>{
-  const parts=[];
-  while(el&&el.nodeType===1){
-   let part=el.localName;
-   if(el.id){const id='#'+CSS.escape(el.id);if(document.querySelectorAll(id).length===1){parts.unshift(id);break}}
-   const parent=el.parentElement;
-   if(parent){const siblings=Array.from(parent.children).filter(x=>x.localName===el.localName);if(siblings.length>1)part+=':nth-of-type('+(siblings.indexOf(el)+1)+')'}
-   parts.unshift(part);el=parent;
-  }
-  return parts.join(' > ');
- };
- for(const el of document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"],[tabindex]')){
-  if(controls.length>=200)break;
-  if(!el.getClientRects().length||getComputedStyle(el).visibility==='hidden')continue;
-  const ref='@e'+(controls.length+1);
-  const entry={ref,selector:selector(el).slice(0,2048),tag:el.localName,text:(el.getAttribute('aria-label')||el.innerText||el.getAttribute('placeholder')||'').slice(0,256)};
-  const tp=typeof el.type==='string'?el.type.trim().toLowerCase():'';
-  if(tp&&(el.localName==='input'||el.localName==='button'))entry.type=tp.slice(0,32);
-  controls.push(entry);
- }
- return {text:(document.body?.innerText||'').slice(0,32768),controls};
-})()`
-
 func (sc *scope) clearSnapshotRefs(tabID string) {
 	if sc == nil || tabID == "" || sc.snapshotRefs == nil {
 		return
@@ -56,14 +28,21 @@ func (sc *scope) clearSnapshotRefs(tabID string) {
 	delete(sc.snapshotRefs, tabID)
 }
 
-func (sc *scope) recordSnapshotRefs(tabID string, raw any) {
+func (sc *scope) setSnapshotTargets(tabID string, refs map[string]snapshotTarget) {
 	if sc == nil || tabID == "" {
 		return
 	}
 	if sc.snapshotRefs == nil {
-		sc.snapshotRefs = make(map[string]map[string]string)
+		sc.snapshotRefs = make(map[string]map[string]snapshotTarget)
 	}
-	refs := make(map[string]string)
+	sc.snapshotRefs[tabID] = refs
+}
+
+func (sc *scope) recordSnapshotRefs(tabID string, raw any) {
+	if sc == nil || tabID == "" {
+		return
+	}
+	refs := make(map[string]snapshotTarget)
 	if m, ok := raw.(map[string]any); ok {
 		if ctrls, ok := m["controls"].([]any); ok {
 			for _, item := range ctrls {
@@ -71,42 +50,41 @@ func (sc *scope) recordSnapshotRefs(tabID string, raw any) {
 				if !ok {
 					continue
 				}
-				r, _ := cm["ref"].(string)
-				s, _ := cm["selector"].(string)
-				if r != "" && s != "" {
-					refs[r] = s
-				}
+				addSnapshotTarget(refs, cm, "", 0, 0)
 			}
 		}
 	}
-	sc.snapshotRefs[tabID] = refs
+	sc.setSnapshotTargets(tabID, refs)
 }
 
-func (sc *scope) resolveSelector(tabID, raw string) (string, error) {
+func (sc *scope) resolveTarget(tabID, raw string) (snapshotTarget, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || !strings.HasPrefix(trimmed, "@") {
-		return trimmed, nil
+		return snapshotTarget{Selector: trimmed}, nil
 	}
 	if !snapshotRefPattern.MatchString(trimmed) {
-		return "", actionConflictError{msg: fmt.Sprintf("invalid snapshot ref %q (expected @e1..@e200 or a CSS selector)", trimmed)}
+		return snapshotTarget{}, actionConflictError{msg: fmt.Sprintf("invalid snapshot ref %q (expected @e1..@e200 or a CSS selector)", trimmed)}
 	}
 	if sc != nil && sc.snapshotRefs != nil {
 		if tabMap := sc.snapshotRefs[tabID]; tabMap != nil {
-			if sel := tabMap[trimmed]; sel != "" {
-				return sel, nil
+			if target, ok := tabMap[trimmed]; ok && target.Selector != "" {
+				return target, nil
 			}
 		}
 	}
-	return "", actionConflictError{msg: fmt.Sprintf("snapshot ref %s not found or expired; call snapshot first", trimmed)}
+	return snapshotTarget{}, actionConflictError{msg: fmt.Sprintf("snapshot ref %s not found or expired; call snapshot first", trimmed)}
 }
 
-func (sc *scope) performSnapshot(ctx context.Context) (map[string]any, error) {
-	var snap any
-	if err := sc.withTab(ctx, chromedp.Evaluate(snapshotJS, &snap)); err != nil {
-		return nil, err
+func (sc *scope) resolveSelector(tabID, raw string) (string, error) {
+	target, err := sc.resolveTarget(tabID, raw)
+	if err != nil {
+		return "", err
 	}
-	sc.recordSnapshotRefs(sc.tabID, snap)
-	return map[string]any{"snapshot": snap}, nil
+	return target.Selector, nil
+}
+
+func (sc *scope) performSnapshot(ctx context.Context, viewportOnly bool) (map[string]any, error) {
+	return sc.performSnapshotWithOpts(ctx, viewportOnly)
 }
 
 func (sc *scope) performDiagnostics() map[string]any {
@@ -119,108 +97,92 @@ func (sc *scope) performDiagnostics() map[string]any {
 	return map[string]any{"diagnostics": items}
 }
 
-func (sc *scope) performHover(ctx context.Context, a Action) error {
-	if strings.TrimSpace(a.Selector) != "" {
-		sel, err := sc.resolveSelector(sc.tabID, a.Selector)
-		if err != nil {
-			return err
-		}
-		var pt struct {
-			X float64 `json:"x"`
-			Y float64 `json:"y"`
-		}
-		expr := fmt.Sprintf(`(()=>{const e=document.querySelector(%q);if(!e)throw new Error("element not found");e.scrollIntoView({block:"center",inline:"center"});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`, sel)
-		return sc.withTab(ctx,
-			chromedp.Evaluate(expr, &pt),
-			chromedp.ActionFunc(func(tctx context.Context) error {
-				return input.DispatchMouseEvent(input.MouseMoved, pt.X, pt.Y).Do(tctx)
-			}),
-		)
-	}
-	return sc.withTab(ctx, input.DispatchMouseEvent(input.MouseMoved, a.X, a.Y))
-}
+// checkSelectorPresenceJS checks whether a target (ref, shadowPath, >>> selector,
+// or CSS selector) is currently present and visible in the frame.
+const checkSelectorPresenceJS = `((opts)=>{
+ const find = () => {
+  if (opts.refKey) {
+   const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
+   if (reg && reg.has(opts.refKey)) {
+    const el = reg.get(opts.refKey).deref();
+    return (el && el.isConnected) ? el : null;
+   }
+  }
+  const deepQuery = (root, sel) => {
+   try { const direct = root.querySelector(sel); if (direct) return direct; } catch { return null; }
+   const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+   for (let i = 0; i < all.length; i++) {
+    if (all[i].shadowRoot) {
+     const hit = deepQuery(all[i].shadowRoot, sel);
+     if (hit) return hit;
+    }
+   }
+   return null;
+  };
+  let root = document;
+  const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
+  if (path.length) {
+   for (const hostSel of path) {
+    const h = root.querySelector(hostSel);
+    if (!h || !h.shadowRoot) return null;
+    root = h.shadowRoot;
+   }
+   try { return root.querySelector(opts.selector); } catch { return null; }
+  }
+  if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
+   const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
+   for (let i = 0; i < parts.length - 1; i++) {
+    const h = root.querySelector(parts[i]);
+    if (!h || !h.shadowRoot) return null;
+    root = h.shadowRoot;
+   }
+   try { return root.querySelector(parts[parts.length - 1]); } catch { return null; }
+  }
+  return deepQuery(document, opts.selector);
+ };
+ const e = find();
+ if (!e || !e.getClientRects || !e.getClientRects().length) return false;
+ const r = e.getBoundingClientRect();
+ if (r.width < 1 || r.height < 1) return false;
+ const cs = getComputedStyle(e);
+ return cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && parseFloat(cs.opacity) > 0.01;
+})`
 
-func (sc *scope) performType(ctx context.Context, a Action) error {
-	tasks := chromedp.Tasks{}
-	if strings.TrimSpace(a.Selector) != "" {
-		sel, err := sc.resolveSelector(sc.tabID, a.Selector)
-		if err != nil {
-			return err
-		}
-		tasks = append(tasks, chromedp.Focus(sel, chromedp.ByQuery))
-	}
-	if a.Clear {
-		const clearFocusedJS = `(()=>{
-			const el=document.activeElement;
-			if(!el)return;
-			if(el instanceof HTMLInputElement){
-				const d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
-				if(d&&d.set)d.set.call(el,'');else el.value='';
-				el.dispatchEvent(new Event('input',{bubbles:true}));
-			}else if(el instanceof HTMLTextAreaElement){
-				const d=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');
-				if(d&&d.set)d.set.call(el,'');else el.value='';
-				el.dispatchEvent(new Event('input',{bubbles:true}));
-			}else if(el.isContentEditable){
-				el.textContent='';
-				el.dispatchEvent(new Event('input',{bubbles:true}));
-			}
-		})()`
-		tasks = append(tasks, chromedp.Evaluate(clearFocusedJS, nil))
-	}
-	if a.Text != "" {
-		tasks = append(tasks, input.InsertText(a.Text))
-	}
-	if strings.TrimSpace(a.Key) != "" {
-		ka, err := keyAction(a.Key)
-		if err != nil {
-			return err
-		}
-		tasks = append(tasks, ka)
-	}
-	if len(tasks) == 0 {
-		return sc.withTab(ctx)
-	}
-	return sc.withTab(ctx, tasks)
-}
-
-func (sc *scope) performSelect(ctx context.Context, a Action) (map[string]any, error) {
-	sel, err := sc.resolveSelector(sc.tabID, a.Selector)
-	if err != nil {
-		return nil, err
-	}
-	selJSON, _ := json.Marshal(sel)
-	wantJSON, _ := json.Marshal(a.Text)
-	expr := fmt.Sprintf(`(()=>{
-		const el=document.querySelector(%s);
-		if(!el)throw new Error("element not found");
-		if(!(el instanceof HTMLSelectElement))throw new Error("target element is not a <select>");
-		const want=String(%s);
-		const wantLower=want.trim().toLowerCase();
-		const opts=Array.from(el.options);
-		let hit=opts.find(o=>o.value===want)||opts.find(o=>(o.label||'').trim()===want.trim()||(o.text||'').trim()===want.trim())||opts.find(o=>o.value.toLowerCase()===wantLower||(o.label||'').trim().toLowerCase()===wantLower||(o.text||'').trim().toLowerCase()===wantLower);
-		if(!hit)throw new Error("option not found in <select>: "+want);
-		el.value=hit.value;
-		el.dispatchEvent(new Event('input',{bubbles:true}));
-		el.dispatchEvent(new Event('change',{bubbles:true}));
-		return {selectedValue:hit.value,selectedText:(hit.label||hit.text||'').trim()};
-	})()`, string(selJSON), string(wantJSON))
-	var out map[string]any
-	if err := sc.withTab(ctx, chromedp.Evaluate(expr, &out)); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
+// checkTextPresenceJS checks whether visible text in the frame (including open
+// Shadow DOM) contains the requested substring.
+const checkTextPresenceJS = `((needle)=>{
+ const target = String(needle || "");
+ if (!target) return true;
+ if ((document.body?.innerText || "").includes(target)) return true;
+ const walk = (root, depth) => {
+  if (!root || depth > 5) return false;
+  const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+  for (let i = 0; i < all.length; i++) {
+   if (all[i].shadowRoot) {
+    if ((all[i].shadowRoot.textContent || "").includes(target)) return true;
+    if (walk(all[i].shadowRoot, depth + 1)) return true;
+   }
+  }
+  return false;
+ };
+ return walk(document, 0);
+})`
 
 func (sc *scope) performWait(ctx context.Context, a Action) (map[string]any, error) {
 	start := time.Now()
-	if strings.TrimSpace(a.Selector) == "" {
+	selRaw := strings.TrimSpace(a.Selector)
+	textRaw := a.Text
+	urlSub := strings.TrimSpace(a.URL)
+	waitState := strings.ToLower(strings.TrimSpace(a.State))
+
+	hasCondition := selRaw != "" || textRaw != "" || urlSub != "" || waitState == "networkidle"
+	if !hasCondition {
 		durMs := a.TimeoutMs
 		if durMs <= 0 {
 			durMs = 1000
 		}
-		if durMs > 5000 {
-			durMs = 5000
+		if durMs > 10000 {
+			durMs = 10000
 		}
 		timer := time.NewTimer(time.Duration(durMs) * time.Millisecond)
 		defer timer.Stop()
@@ -231,23 +193,88 @@ func (sc *scope) performWait(ctx context.Context, a Action) (map[string]any, err
 			return nil, ctx.Err()
 		}
 	}
-	sel, err := sc.resolveSelector(sc.tabID, a.Selector)
-	if err != nil {
-		return nil, err
+
+	var target snapshotTarget
+	if selRaw != "" {
+		var err error
+		target, err = sc.resolveTarget(sc.tabID, selRaw)
+		if err != nil {
+			// When waiting for a previously snapped @eN to disappear ("hidden"),
+			// an already-expired ref means the element is gone.
+			if waitState == "hidden" && strings.HasPrefix(selRaw, "@") {
+				return map[string]any{"matched": true, "waitedMs": 0}, nil
+			}
+			return nil, err
+		}
 	}
+
 	durMs := a.TimeoutMs
 	if durMs <= 0 {
-		durMs = 2000
+		durMs = 5000
 	}
-	if durMs > 10000 {
-		durMs = 10000
+	if durMs > 30000 {
+		durMs = 30000
 	}
-	selJSON, _ := json.Marshal(sel)
-	checkExpr := fmt.Sprintf(`(()=>{const e=document.querySelector(%s);return !!(e&&e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')})()`, string(selJSON))
 	deadline := start.Add(time.Duration(durMs) * time.Millisecond)
+	wantHidden := waitState == "hidden"
+
+	checkOnce := func() (bool, error) {
+		if waitState == "networkidle" {
+			if n := sc.navigations[sc.tabID]; n != nil && !n.isNetworkIdle(400*time.Millisecond) {
+				return false, nil
+			}
+		}
+		if urlSub != "" {
+			var href string
+			if err := sc.withTab(ctx, chromedp.Evaluate(`location.href`, &href)); err != nil {
+				return false, err
+			}
+			if !strings.Contains(href, urlSub) {
+				return false, nil
+			}
+		}
+		if selRaw != "" {
+			optsJSON, _ := json.Marshal(map[string]any{
+				"refKey":     target.RefKey,
+				"selector":   target.Selector,
+				"shadowPath": target.ShadowPath,
+			})
+			expr := checkSelectorPresenceJS + "(" + string(optsJSON) + ")"
+			visible, err := sc.evalBoolInFrame(ctx, target.FrameID, expr)
+			if err != nil {
+				if wantHidden {
+					visible = false
+				} else {
+					return false, err
+				}
+			}
+			if wantHidden && visible {
+				return false, nil
+			}
+			if !wantHidden && !visible {
+				return false, nil
+			}
+		}
+		if textRaw != "" {
+			needleJSON, _ := json.Marshal(textRaw)
+			expr := checkTextPresenceJS + "(" + string(needleJSON) + ")"
+			found, err := sc.evalBoolAnyFrame(ctx, expr)
+			if err != nil {
+				return false, err
+			}
+			if wantHidden && found {
+				return false, nil
+			}
+			if !wantHidden && !found {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+
 	for {
-		var matched bool
-		if err := sc.withTab(ctx, chromedp.Evaluate(checkExpr, &matched)); err != nil {
+		matched, err := checkOnce()
+		if err != nil {
 			return nil, err
 		}
 		if matched {
@@ -264,4 +291,48 @@ func (sc *scope) performWait(ctx context.Context, a Action) (map[string]any, err
 			return nil, ctx.Err()
 		}
 	}
+}
+
+func (sc *scope) evalBoolInFrame(ctx context.Context, frameID cdp.FrameID, expr string) (bool, error) {
+	var ok bool
+	err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+		if frameID == "" {
+			return chromedp.Evaluate(expr, &ok).Do(tctx)
+		}
+		worldID, err := sc.ensureFrameWorld(tctx, frameID)
+		if err != nil {
+			return err
+		}
+		rem, exp, err := cdpruntime.Evaluate(expr).WithContextID(worldID).WithReturnByValue(true).Do(tctx)
+		if err != nil || exp != nil || rem == nil || len(rem.Value) == 0 {
+			return err
+		}
+		return json.Unmarshal(rem.Value, &ok)
+	}))
+	return ok, err
+}
+
+func (sc *scope) evalBoolAnyFrame(ctx context.Context, expr string) (bool, error) {
+	var found bool
+	err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+		if err := chromedp.Evaluate(expr, &found).Do(tctx); err != nil {
+			return err
+		}
+		if found {
+			return nil
+		}
+		for _, fr := range collectChildFrames(tctx) {
+			rem, exp, err := cdpruntime.Evaluate(expr).WithContextID(fr.world).WithReturnByValue(true).Do(tctx)
+			if err != nil || exp != nil || rem == nil || len(rem.Value) == 0 {
+				continue
+			}
+			var hit bool
+			if json.Unmarshal(rem.Value, &hit) == nil && hit {
+				found = true
+				return nil
+			}
+		}
+		return nil
+	}))
+	return found, err
 }

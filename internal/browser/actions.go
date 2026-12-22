@@ -3,177 +3,17 @@ package browser
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
-	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
-	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
-
-func navigationURL(raw string) bool {
-	if raw == "about:blank" {
-		return true
-	}
-	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
-}
-
-func validateAction(a Action, agent bool) error {
-	if a.RequestID != "" && a.Action != "upload_cancel" {
-		return errors.New("requestID is only valid for a file request")
-	}
-	if a.Accept != nil {
-		return errors.New("accept is only valid for a page dialog")
-	}
-	if a.Async && (agent || !navigationAction(a.Action)) {
-		return errors.New("async navigation is UI only")
-	}
-	if a.ScaleFactor != nil && a.Action != "zoom" {
-		return errors.New("scaleFactor is only valid for zoom")
-	}
-	if a.Action != "resize" && (a.Width != nil || a.Height != nil || a.DeviceScaleFactor != nil) {
-		return errors.New("width and height are only valid for resize")
-	}
-	if a.FullPage != nil && a.Action != "resize" {
-		return errors.New("fullPage is only valid for resize")
-	}
-	if a.Manual != nil && a.Action != "control" {
-		return errors.New("manual is only valid for control")
-	}
-	if a.Window != nil && (agent || (a.Action != "mode" && a.Action != "navigate" && a.Action != "tab_new")) {
-		return errors.New("window is only valid for UI mode, navigate or tab_new")
-	}
-	if a.Background != nil && (agent || a.Action != "mode" || a.Window == nil || *a.Window) {
-		return errors.New("background is only valid for UI headless mode")
-	}
-	if a.Action != "pointer" && (a.Phase != "" || a.Button != "" || a.ClickCount != 0 || a.Modifiers != 0) {
-		return errors.New("phase, button, clickCount and modifiers are only valid for pointer")
-	}
-	if a.Clear && a.Action != "type" {
-		return errors.New("clear is only valid for type")
-	}
-	if a.TimeoutMs != 0 && a.Action != "wait" {
-		return errors.New("timeoutMs is only valid for wait")
-	}
-	if a.TimeoutMs < 0 || a.TimeoutMs > 10000 {
-		return errors.New("timeoutMs must be between 0 and 10000")
-	}
-	switch a.Action {
-	case "mode":
-		if agent || a.Window == nil {
-			return errors.New("only UI may set browser mode")
-		}
-	case "focus":
-		if agent {
-			return errors.New("only UI may focus the browser window")
-		}
-	case "zoom_reset":
-		if agent {
-			return errors.New("only UI may reset page zoom")
-		}
-	case "viewport_reset":
-		if agent {
-			return errors.New("only UI may restore the Chrome Link viewport")
-		}
-	case "upload_cancel":
-		if agent || !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(a.RequestID) {
-			return errors.New("only UI may cancel an identified file request")
-		}
-	case "pair":
-		if agent {
-			return errors.New("only UI may pair Chrome")
-		}
-	case "resize":
-		if agent || a.Width == nil || a.Height == nil {
-			return errors.New("only UI may resize; integer width and height are required")
-		}
-		width, height := *a.Width, *a.Height
-		scale := 1.0
-		if a.DeviceScaleFactor != nil {
-			scale = *a.DeviceScaleFactor
-		}
-		if math.IsNaN(scale) || math.IsInf(scale, 0) || scale < 1 || scale > 2 || width < 1 || width > 4096 || height < 1 || height > 4096 || math.Ceil(float64(width)*scale)*math.Ceil(float64(height)*scale) > 8388608 {
-			return errors.New("viewport dimensions must be 1..4096 with at most 8388608 pixels")
-		}
-	case "navigate":
-		if !navigationURL(a.URL) {
-			return errors.New("only http, https and about:blank navigation is allowed")
-		}
-	case "tab_new":
-		if a.URL != "" && !navigationURL(a.URL) {
-			return errors.New("invalid tab URL")
-		}
-	case "control":
-		if agent || a.Manual == nil {
-			return errors.New("only UI may set manual control")
-		}
-	case "stop_loading":
-		if agent {
-			return errors.New("only UI may stop loading")
-		}
-	case "context", "copy", "paste":
-		if agent {
-			return errors.New("only UI may use clipboard actions")
-		}
-		if math.IsNaN(a.X) || math.IsInf(a.X, 0) || math.IsNaN(a.Y) || math.IsInf(a.Y, 0) ||
-			a.X < 0 || a.X > 16384 || a.Y < 0 || a.Y > 16384 || a.Selector != "" || a.URL != "" || a.Key != "" ||
-			a.DeltaX != 0 || a.DeltaY != 0 || a.TabID != "" || (a.Action != "paste" && a.Text != "") ||
-			(a.Action == "copy" && (a.X != 0 || a.Y != 0)) || len(a.Text) > 262144 {
-			return errors.New("invalid clipboard action")
-		}
-		units := 0
-		for _, r := range a.Text {
-			units++
-			if r > 0xffff {
-				units++
-			}
-		}
-		if units > 65536 {
-			return errors.New("clipboard text exceeds 65536 characters")
-		}
-	case "evaluate":
-		if !agent || a.Text == "" {
-			return errors.New("evaluate requires an agent and text expression")
-		}
-	case "tab_select", "tab_close":
-		if a.TabID == "" {
-			return errors.New("tabID required")
-		}
-	case "pointer":
-		return validatePointer(a, agent)
-	case "wheel", "zoom":
-		return validateGesture(a, agent)
-	case "type":
-		if a.Key != "" {
-			_, err := keyAction(a.Key)
-			return err
-		}
-	case "select":
-		if strings.TrimSpace(a.Selector) == "" || a.Text == "" {
-			return errors.New("select requires selector and text")
-		}
-	case "hover":
-		if strings.TrimSpace(a.Selector) == "" && (math.IsNaN(a.X) || math.IsInf(a.X, 0) || math.IsNaN(a.Y) || math.IsInf(a.Y, 0) || a.X < 0 || a.X > 16384 || a.Y < 0 || a.Y > 16384) {
-			return errors.New("hover requires selector or valid coordinates")
-		}
-	case "key":
-		_, err := keyAction(a.Key)
-		return err
-	case "back", "forward", "reload", "click", "scroll", "snapshot", "screenshot", "wait", "diagnostics", "close":
-	default:
-		return errors.New("unknown browser action")
-	}
-	return nil
-}
 
 func (sc *scope) state(ctx context.Context) (State, error) {
 	infos, err := chromedp.Targets(ctx)
@@ -584,8 +424,7 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 	case "zoom_reset":
 		return nil, sc.withTab(ctx, emulation.SetPageScaleFactor(1))
 	case "navigate":
-		sc.clearSnapshotRefs(sc.tabID)
-		task = chromedp.Navigate(a.URL)
+		return nil, sc.performNavigate(ctx, a)
 	case "back":
 		sc.clearSnapshotRefs(sc.tabID)
 		task = chromedp.NavigateBack()
@@ -596,17 +435,13 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 		sc.clearSnapshotRefs(sc.tabID)
 		task = chromedp.Reload()
 	case "click":
-		if a.Selector != "" {
-			sel, err := sc.resolveSelector(sc.tabID, a.Selector)
-			if err != nil {
-				return nil, err
-			}
-			task = chromedp.Click(sel, chromedp.ByQuery)
-		} else {
-			task = chromedp.MouseClickXY(a.X, a.Y)
-		}
+		return sc.performClick(ctx, a)
 	case "hover":
 		return nil, sc.performHover(ctx, a)
+	case "drag":
+		return nil, sc.performDrag(ctx, a)
+	case "dialog":
+		return sc.performDialog(ctx, a)
 	case "type":
 		return nil, sc.performType(ctx, a)
 	case "select":
@@ -622,18 +457,13 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 			return nil, err
 		}
 	case "scroll":
-		task = input.DispatchMouseEvent(input.MouseWheel, a.X, a.Y).WithDeltaX(a.DeltaX).WithDeltaY(a.DeltaY)
+		return nil, sc.performScroll(ctx, a)
 	case "screenshot":
-		image, err := sc.capture(ctx)
-		return map[string]any{"image": image}, err
+		return sc.performScreenshot(ctx, a.Annotate)
 	case "snapshot":
-		return sc.performSnapshot(ctx)
+		return sc.performSnapshot(ctx, a.ViewportOnly)
 	case "evaluate":
-		// Bound serialization in the page before CDP transports the result.
-		var result string
-		expression := fmt.Sprintf(`(()=>{const v=(0,eval)(%q);const s=JSON.stringify(v);return (s===undefined?"undefined":s).slice(0,65536)})()`, a.Text)
-		err := sc.withTab(ctx, chromedp.Evaluate(expression, &result))
-		return map[string]any{"result": result}, err
+		return sc.performEvaluate(ctx, a.Text)
 	case "tab_new":
 		u := strings.TrimSpace(a.URL)
 		prevTab := sc.tabID
@@ -651,7 +481,10 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 						err = sc.startNavigation(ctx, Action{Action: "navigate", URL: u})
 					}
 				} else {
-					err = sc.withTab(ctx, activate, chromedp.Navigate(u))
+					err = sc.withTab(ctx, activate)
+					if err == nil {
+						err = sc.performNavigate(ctx, Action{Action: "navigate", URL: u, WaitUntil: a.WaitUntil})
+					}
 				}
 			} else {
 				err = sc.withTab(ctx, activate)
@@ -776,6 +609,12 @@ func (sc *scope) releaseTab(id string) {
 	delete(sc.tabs, id)
 	sc.tabMu.Lock()
 	delete(sc.tabOwners, id)
+	delete(sc.recentPopups, id)
+	for opener, child := range sc.recentPopups {
+		if child == id {
+			delete(sc.recentPopups, opener)
+		}
+	}
 	for k, tabID := range sc.sessionTabs {
 		if tabID == id {
 			delete(sc.sessionTabs, k)

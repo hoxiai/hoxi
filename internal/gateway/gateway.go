@@ -582,6 +582,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 			"defaultWorkspaceDir": hoxipaths.EnsureDefaultWorkspaceDir(),
 			"wsBaseURL":           g.wsBaseURL,
 			"browserIdleMinutes":  g.browserIdleMinutes(),
+			"browserDefaultMode":  g.browserDefaultMode(),
 			"autoArchiveDays":     g.autoArchiveDays(),
 			"status":              st,
 		}

@@ -143,7 +143,7 @@ func allocateLoopbackDebugPort() int {
 // like a normal desktop Chrome window without showing unsupported-flag banners.
 func (sc *scope) allocatorOptions(profile string) []chromedp.ExecAllocatorOption {
 	debugPort := 0
-	if sc.window {
+	if sc.window || sc.background {
 		debugPort = allocateLoopbackDebugPort()
 	}
 	return sc.allocatorOptionsWithDebugPort(profile, debugPort)
@@ -155,13 +155,16 @@ func (sc *scope) allocatorOptionsWithDebugPort(profile string, debugPort int) []
 		opts = []chromedp.ExecAllocatorOption{
 			chromedp.NoFirstRun,
 			chromedp.NoDefaultBrowserCheck,
+			// Keep timers and rendering responsive when the window is occluded
+			// or Chrome runs headless in the background.
+			chromedp.Flag("disable-background-timer-throttling", true),
+			chromedp.Flag("disable-backgrounding-occluded-windows", true),
+			chromedp.Flag("disable-renderer-backgrounding", true),
 		}
 		if sc.background {
 			// Never use the test allocator's mock keychain, plaintext password
 			// store or reduced site isolation for real saved logins.
-			opts = append(opts, chromedp.Headless, chromedp.Flag("disable-extensions", true),
-				chromedp.Flag("disable-background-timer-throttling", true),
-				chromedp.Flag("disable-renderer-backgrounding", true))
+			opts = append(opts, chromedp.Headless, chromedp.Flag("disable-extensions", true))
 		}
 		if debugPort > 0 && debugPort <= 65535 {
 			opts = append(opts, chromedp.Flag("remote-debugging-port", strconv.Itoa(debugPort)))
@@ -430,6 +433,7 @@ func (sc *scope) resetBrowser() {
 	sc.tabMu.Lock()
 	clear(sc.sessionTabs)
 	clear(sc.tabOwners)
+	clear(sc.recentPopups)
 	sc.workflowTabID = ""
 	sc.tabMu.Unlock()
 	clear(sc.tabCancels)

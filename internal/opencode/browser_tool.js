@@ -1,8 +1,8 @@
 import { tool } from "./plugin_tool.js";
 
 const actions = [
-  "navigate", "back", "forward", "reload", "click", "hover", "type", "select", "key",
-  "scroll", "wait", "snapshot", "screenshot", "diagnostics", "evaluate",
+  "navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key",
+  "scroll", "wait", "dialog", "snapshot", "screenshot", "diagnostics", "evaluate",
   "tab_new", "tab_select", "tab_close", "close",
 ];
 
@@ -13,11 +13,11 @@ function compactBrowserSnapshotForModel(state) {
   if (!Array.isArray(controls) || controls.length === 0) return state;
   let stripped = false;
   const slim = controls.map((ctrl) => {
-    if (!ctrl || typeof ctrl !== "object" || !ctrl.ref || !("selector" in ctrl)) {
+    if (!ctrl || typeof ctrl !== "object" || !ctrl.ref || (!("selector" in ctrl) && !("shadowPath" in ctrl))) {
       return ctrl;
     }
     stripped = true;
-    const { selector: _omitted, ...rest } = ctrl;
+    const { selector: _omitted, shadowPath: _omittedShadow, ...rest } = ctrl;
     return rest;
   });
   if (!stripped) return state;
@@ -27,14 +27,24 @@ function compactBrowserSnapshotForModel(state) {
 export function createBrowserTool() {
   const args = {
     action: tool.schema.enum(actions),
-    url: tool.schema.string().optional().describe("HTTP(S) URL for navigate or tab_new"),
-    selector: tool.schema.string().optional().describe("CSS selector or @eN snapshot ref (e.g. @e3) for click, hover, type, select, or wait"),
-    text: tool.schema.string().optional().describe("Text to type, option value/label for select, or JavaScript expression for evaluate"),
+    url: tool.schema.string().optional().describe("HTTP(S) URL for navigate/tab_new, or URL substring for wait"),
+    selector: tool.schema.string().optional().describe("CSS selector, shadow '>>>' selector, or @eN snapshot ref (e.g. @e3) for click, hover, drag start, type, select, scroll container, or wait"),
+    targetSelector: tool.schema.string().optional().describe("Destination CSS selector or @eN ref for action='drag'"),
+    text: tool.schema.string().optional().describe("Text to type, option value/label for select, visible text for wait, prompt reply for dialog, or sync/async JS expression for evaluate"),
     key: tool.schema.string().optional().describe("DOM key name (e.g. Enter, Tab), or trailing key after type"),
-    clear: tool.schema.boolean().optional().describe("Clear existing input/textarea value before typing (action='type')"),
-    timeoutMs: tool.schema.number().int().min(100).max(10000).optional().describe("Bounded wait timeout in ms (100..10000, action='wait')"),
+    clear: tool.schema.boolean().optional().describe("Clear existing input/textarea/contenteditable value before typing (action='type')"),
+    timeoutMs: tool.schema.number().int().min(100).max(30000).optional().describe("Bounded wait timeout in ms (100..30000, action='wait')"),
+    state: tool.schema.enum(["visible", "hidden", "networkidle"]).optional().describe("Wait condition state for action='wait' (default: visible)"),
+    waitUntil: tool.schema.enum(["domcontentloaded", "load", "networkidle"]).optional().describe("Navigation readiness target for navigate or tab_new"),
+    button: tool.schema.enum(["left", "right", "middle"]).optional().describe("Mouse button for action='click' (default: left)"),
+    clickCount: tool.schema.number().int().min(1).max(3).optional().describe("Click count for action='click' (1..3)"),
+    accept: tool.schema.boolean().optional().describe("Accept (true) or dismiss (false) an active alert/confirm/prompt dialog (action='dialog')"),
+    annotate: tool.schema.boolean().optional().describe("Overlay @eN visual markers on viewport controls during action='screenshot'"),
+    viewportOnly: tool.schema.boolean().optional().describe("Return only viewport controls for action='snapshot'"),
     x: tool.schema.number().finite().optional(),
     y: tool.schema.number().finite().optional(),
+    endX: tool.schema.number().finite().optional(),
+    endY: tool.schema.number().finite().optional(),
     deltaX: tool.schema.number().finite().optional(),
     deltaY: tool.schema.number().finite().optional(),
     tabID: tool.schema.string().optional(),
@@ -43,7 +53,7 @@ export function createBrowserTool() {
 
   return tool({
     description:
-      "Control the active session browser (Desktop Window, isolated headless Chrome, or an attached Chrome Link tab). Call navigate with an HTTP(S) URL to open a page; snapshot, screenshot, and diagnostics only inspect an already-open browser and return empty tabs when idle. snapshot returns visible text plus interactive controls with @e1..@e200 refs and CSS selectors; pass @eN or a CSS selector to click, hover, type, select, or wait. For type, pass clear=true to replace existing text and/or key (e.g. Enter) to submit atomically. Read-only actions (snapshot, screenshot, diagnostics, wait) skip approval; mutations (including evaluate) require approval; manual mode blocks agent control.",
+      "Control the active session browser (Desktop Window, Background persistent headless Chrome, Temporary headless Chrome, or an attached Chrome Link tab). Call navigate with an HTTP(S) URL (optional waitUntil: domcontentloaded|load|networkidle) to open a page; snapshot, screenshot, and diagnostics only inspect an already-open browser and return empty tabs when idle. snapshot traverses Shadow DOM and visible iframes, prioritizes on-screen controls, and returns visible text, viewport bounds, and controls with live @e1..@e200 refs; pass @eN or a CSS/'>>>' shadow selector to click, hover, drag, type, select, scroll, or wait. click checks actionability/occlusion, supports button/clickCount, and auto-follows target='_blank' popups. screenshot supports annotate=true for @eN visual markers. wait supports selector, text, url, state (visible|hidden|networkidle), and timeoutMs (100..30000). Use dialog with accept=true/false when activeDialog appears. evaluate supports sync and async/Promise JS. Read-only actions (snapshot, screenshot, diagnostics, wait) skip approval; mutations (including drag, dialog, evaluate) require approval; manual mode blocks agent control.",
     args,
     async execute(input, context) {
       // Strip unknown fields, including any model-supplied scope or manual override.

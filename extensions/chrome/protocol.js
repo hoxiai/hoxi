@@ -17,34 +17,391 @@ export function allowedURL(raw) {
 }
 
 // Executed in the selected page, with no extension or Hoxi credentials in scope.
-export function snapshot() {
-  const controls = [];
-  function selector(el) {
+// Traverses open Shadow DOM, ranks viewport controls first, binds WeakRef handles
+// without mutating the DOM, and omits password/sensitive input values.
+export function snapshot(opts) {
+  const maxCount = Math.max(0, Math.min(200, (opts && opts.maxCount) || 200));
+  const viewportOnly = Boolean(opts && opts.viewportOnly);
+  const REG_KEY = Symbol.for("hoxi.browser.refs.v1");
+  const refMap = new Map();
+  globalThis[REG_KEY] = refMap;
+
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+  const docEl = document.documentElement;
+  const body = document.body;
+  const viewport = {
+    width: Math.round(vw),
+    height: Math.round(vh),
+    scrollX: Math.round(window.scrollX || 0),
+    scrollY: Math.round(window.scrollY || 0),
+    scrollWidth: Math.round(Math.max(docEl?.scrollWidth || 0, body?.scrollWidth || 0)),
+    scrollHeight: Math.round(Math.max(docEl?.scrollHeight || 0, body?.scrollHeight || 0)),
+  };
+
+  const INTERACTIVE_SEL = 'a[href],button,input:not([type="hidden"]),textarea,select,summary,label[for],[contenteditable="true"],[contenteditable=""],[role="button"],[role="link"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="option"],[role="tab"],[role="checkbox"],[role="radio"],[role="switch"],[role="combobox"],[role="listbox"],[role="textbox"],[role="searchbox"],[role="slider"],[role="spinbutton"],[role="treeitem"],[tabindex]:not([tabindex="-1"])';
+  const CURSOR_TAGS = new Set(["div", "span", "li", "p", "td", "article", "section", "img", "svg"]);
+  const CONTEXT_SEL = 'tr,[role="row"],li,[role="listitem"],dialog,[role="dialog"],[role="alertdialog"],form,nav,header,footer,aside,section[aria-label],section[aria-labelledby]';
+  const SENSITIVE_RE = /(passw|pwd|secret|token|apikey|api_key|private.?key|access.?key|auth.?token|bearer|cookie|session.?id|otp|totp|cvv|cvc|ssn|\bpin\b|credit.?card|card.?number)/i;
+  const SECRET_VALUE_RE = /^(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[0-9A-Za-z-]{16,}|-----BEGIN [A-Z ]+PRIVATE KEY-----)/;
+
+  const clean = (s, max) => (typeof s === "string" ? s.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+  function selectorInRoot(el, root) {
     const parts = [];
-    while (el && el.nodeType === 1) {
-      let part = el.localName;
-      if (el.id) {
-        const id = "#" + CSS.escape(el.id);
-        if (document.querySelectorAll(id).length === 1) { parts.unshift(id); break; }
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      let part = cur.localName;
+      if (cur.id) {
+        const id = "#" + CSS.escape(cur.id);
+        try {
+          if (root.querySelectorAll(id).length === 1) { parts.unshift(id); break; }
+        } catch { /* ignore */ }
       }
-      const parent = el.parentElement;
+      const parent = cur.parentElement;
       if (parent) {
-        const peers = [...parent.children].filter(x => x.localName === el.localName);
-        if (peers.length > 1) part += `:nth-of-type(${peers.indexOf(el) + 1})`;
+        const peers = [...parent.children].filter(x => x.localName === cur.localName);
+        if (peers.length > 1) part += `:nth-of-type(${peers.indexOf(cur) + 1})`;
       }
-      parts.unshift(part); el = parent;
+      parts.unshift(part);
+      cur = parent;
     }
-    return parts.join(" > ");
+    return parts.join(" > ").slice(0, 2048);
   }
-  for (const el of document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"],[tabindex]')) {
-    if (controls.length >= 200) break;
-    if (!el.getClientRects().length || getComputedStyle(el).visibility === "hidden") continue;
-    const ref = "@e" + (controls.length + 1);
-    const entry = { ref, selector: selector(el).slice(0, 2048), tag: el.localName,
-      text: (el.getAttribute("aria-label") || el.innerText || el.getAttribute("placeholder") || "").slice(0, 256) };
+
+  function isSensitive(el) {
+    const tp = typeof el.type === "string" ? el.type.trim().toLowerCase() : "";
+    if (tp === "password") return true;
+    const ac = (el.getAttribute?.("autocomplete") || "").toLowerCase();
+    if (ac.includes("password") || ac.includes("one-time-code") || ac.includes("cc-")) return true;
+    const hint = [el.name, el.id, el.getAttribute?.("aria-label"), el.getAttribute?.("placeholder")].filter(Boolean).join(" ");
+    return SENSITIVE_RE.test(hint);
+  }
+
+  function labelText(el, root) {
+    const aria = clean(el.getAttribute?.("aria-label"), 200);
+    if (aria) return aria;
+    const labelledBy = (el.getAttribute?.("aria-labelledby") || "").trim();
+    if (labelledBy) {
+      const bits = [];
+      for (const id of labelledBy.split(/\s+/)) {
+        const refEl = root.getElementById ? root.getElementById(id) : root.querySelector("#" + CSS.escape(id));
+        if (refEl) {
+          const t = clean(refEl.innerText || refEl.textContent, 120);
+          if (t) bits.push(t);
+        }
+      }
+      if (bits.length) return clean(bits.join(" "), 200);
+    }
+    if ((el.localName === "input" || el.localName === "textarea" || el.localName === "select") && el.labels && el.labels.length) {
+      const lt = clean(Array.from(el.labels).map(l => l.innerText || l.textContent || "").join(" "), 200);
+      if (lt) return lt;
+    }
+    const inner = clean(el.innerText, 200);
+    if (inner) return inner;
+    const ph = clean(el.getAttribute?.("placeholder"), 200);
+    if (ph) return ph;
+    const title = clean(el.getAttribute?.("title"), 200);
+    if (title) return title;
+    const alt = clean(el.getAttribute?.("alt"), 200);
+    if (alt) return alt;
+    if (el.localName === "input" && (el.type === "submit" || el.type === "button" || el.type === "reset")) {
+      return clean(el.value, 200);
+    }
+    return "";
+  }
+
+  function ancestorContext(el, ownText) {
+    try {
+      const host = el.parentElement?.closest?.(CONTEXT_SEL);
+      if (!host) return "";
+      let raw = clean(host.getAttribute("aria-label"), 80);
+      if (!raw) {
+        const heading = host.querySelector?.("h1,h2,h3,h4,legend,[role='heading']");
+        if (heading && !heading.contains(el)) raw = clean(heading.innerText || heading.textContent, 72);
+      }
+      if (!raw && (host.localName === "tr" || host.getAttribute("role") === "row" || host.localName === "li" || host.getAttribute("role") === "listitem")) {
+        raw = clean(host.innerText || host.textContent, 72);
+      }
+      if (!raw || raw === ownText) return "";
+      return raw;
+    } catch { return ""; }
+  }
+
+  function isVisible(el) {
+    const rects = el.getClientRects();
+    if (!rects || !rects.length) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return null;
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return null;
+    if (parseFloat(cs.opacity) <= 0.01) return null;
+    try { if (el.closest && el.closest("[inert]")) return null; } catch { /* ignore */ }
+    return { r, cs };
+  }
+
+  const candidates = [];
+  const seen = new Set();
+  const shadowTexts = [];
+
+  function collectRoot(root, shadowPath, depth) {
+    if (!root || depth > 5) return;
+    const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      if (el.shadowRoot) {
+        const hostSel = selectorInRoot(el, root);
+        const st = clean(el.shadowRoot.textContent, 4096);
+        if (st) shadowTexts.push(st);
+        collectRoot(el.shadowRoot, shadowPath.concat(hostSel), depth + 1);
+      }
+      if (seen.has(el)) continue;
+      let matched = false;
+      try { matched = el.matches(INTERACTIVE_SEL); } catch { /* ignore */ }
+      let vis = null;
+      if (!matched) {
+        if (!CURSOR_TAGS.has(el.localName)) continue;
+        if (el.childElementCount > 4) continue;
+        const rawHint = el.getAttribute?.("aria-label") || el.getAttribute?.("title") || el.getAttribute?.("alt") || "";
+        if (!rawHint) {
+          const tc = el.textContent;
+          if (!tc || tc.length > 240 || !tc.trim()) continue;
+        }
+        if (!el.getClientRects || !el.getClientRects().length) continue;
+        vis = isVisible(el);
+        if (!vis || vis.cs.cursor !== "pointer") continue;
+        if (vis.r.width < 8 || vis.r.height < 8 || vis.r.width > 640 || vis.r.height > 320) continue;
+        if (el.querySelector && el.querySelector(INTERACTIVE_SEL)) continue;
+        let p = el.parentElement;
+        let insideInteractive = false;
+        while (p && p !== root) {
+          if (seen.has(p)) { insideInteractive = true; break; }
+          p = p.parentElement;
+        }
+        if (insideInteractive) continue;
+        if (!labelText(el, root)) continue;
+        matched = true;
+      }
+      if (!matched) continue;
+      if (!vis) vis = isVisible(el);
+      if (!vis) continue;
+      seen.add(el);
+      const r = vis.r;
+      const inVP = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+      if (viewportOnly && !inVP) continue;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      candidates.push({ el, root, shadowPath, r, inVP, dist: Math.hypot(cx - vw / 2, cy - vh / 2), order: candidates.length });
+    }
+  }
+
+  collectRoot(document, [], 0);
+  const totalControls = candidates.length;
+  let picked = candidates;
+  if (picked.length > maxCount) {
+    const inView = picked.filter(c => c.inVP);
+    const outView = picked.filter(c => !c.inVP);
+    if (inView.length >= maxCount) {
+      picked = inView.slice(0, maxCount);
+    } else {
+      outView.sort((a, b) => a.dist - b.dist);
+      picked = inView.concat(outView.slice(0, maxCount - inView.length));
+      picked.sort((a, b) => a.order - b.order);
+    }
+  }
+
+  let activeEl = document.activeElement;
+  while (activeEl && activeEl.shadowRoot && activeEl.shadowRoot.activeElement) activeEl = activeEl.shadowRoot.activeElement;
+
+  const controls = [];
+  for (let i = 0; i < picked.length; i++) {
+    const c = picked[i];
+    const el = c.el;
+    const ref = "@e" + (i + 1);
+    refMap.set(ref, new WeakRef(el));
+    const txt = labelText(el, c.root);
+    const entry = {
+      ref,
+      selector: selectorInRoot(el, c.root),
+      tag: el.localName,
+      text: txt,
+      box: [Math.round(c.r.left), Math.round(c.r.top), Math.round(c.r.width), Math.round(c.r.height)],
+    };
+    if (c.shadowPath.length) entry.shadowPath = c.shadowPath;
+    if (c.inVP) entry.inViewport = true;
+    const role = clean(el.getAttribute?.("role"), 40);
+    if (role) entry.role = role;
     const tp = typeof el.type === "string" ? el.type.trim().toLowerCase() : "";
     if (tp && (el.localName === "input" || el.localName === "button")) entry.type = tp.slice(0, 32);
+    if (el.disabled || el.getAttribute?.("aria-disabled") === "true") entry.disabled = true;
+    if (el.readOnly || el.getAttribute?.("aria-readonly") === "true") entry.readonly = true;
+    if (el.required || el.getAttribute?.("aria-required") === "true") entry.required = true;
+    if (el.checked || el.getAttribute?.("aria-checked") === "true") entry.checked = true;
+    if (el.getAttribute?.("aria-expanded") === "true") entry.expanded = true;
+    if (el.getAttribute?.("aria-selected") === "true") entry.selected = true;
+    if (el === activeEl) entry.focused = true;
+    if ((el.localName === "input" || el.localName === "textarea") && tp !== "checkbox" && tp !== "radio" && tp !== "button" && tp !== "submit" && tp !== "reset" && tp !== "file" && !isSensitive(el)) {
+      const v = clean(el.value, 120);
+      if (v && !SECRET_VALUE_RE.test(v)) entry.value = v;
+    } else if (el.localName === "select") {
+      const selectOpts = Array.from(el.options || []).slice(0, 30).map(o => {
+        const item = { value: clean(o.value, 80), text: clean(o.label || o.text, 80) };
+        if (o.selected) item.selected = true;
+        return item;
+      });
+      if (selectOpts.length) entry.options = selectOpts;
+      const selOpt = el.selectedOptions && el.selectedOptions[0];
+      if (selOpt) entry.value = clean(selOpt.value || selOpt.text, 120);
+    }
+    const ctx = ancestorContext(el, txt);
+    if (ctx) entry.context = ctx;
     controls.push(entry);
   }
-  return { text: (document.body?.innerText || "").slice(0, 32768), controls };
+  const baseText = document.body?.innerText || "";
+  const extra = shadowTexts.length ? ("\n" + shadowTexts.join("\n")) : "";
+  return { text: (baseText + extra).slice(0, 32768), controls, totalControls, viewport };
 }
+
+export function locatePageElement(opts) {
+  function findEl() {
+    if (opts.refKey) {
+      const reg = globalThis[Symbol.for("hoxi.browser.refs.v1")];
+      if (reg && reg.has(opts.refKey)) {
+        const el = reg.get(opts.refKey).deref();
+        if (!el || !el.isConnected) return { stale: true };
+        return { el };
+      }
+    }
+    function deepQuery(root, sel) {
+      try { const direct = root.querySelector(sel); if (direct) return direct; } catch { return null; }
+      const all = root.querySelectorAll ? root.querySelectorAll("*") : [];
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) {
+          const hit = deepQuery(all[i].shadowRoot, sel);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+    let root = document;
+    const path = Array.isArray(opts.shadowPath) ? opts.shadowPath : [];
+    if (path.length) {
+      for (const hostSel of path) {
+        const h = root.querySelector(hostSel);
+        if (!h || !h.shadowRoot) return { el: null };
+        root = h.shadowRoot;
+      }
+      try { return { el: root.querySelector(opts.selector) }; } catch { return { el: null }; }
+    }
+    if (typeof opts.selector === "string" && opts.selector.includes(">>>")) {
+      const parts = opts.selector.split(">>>").map(s => s.trim()).filter(Boolean);
+      for (let i = 0; i < parts.length - 1; i++) {
+        const h = root.querySelector(parts[i]);
+        if (!h || !h.shadowRoot) return { el: null };
+        root = h.shadowRoot;
+      }
+      try { return { el: root.querySelector(parts[parts.length - 1]) }; } catch { return { el: null }; }
+    }
+    return { el: deepQuery(document, opts.selector) };
+  }
+  const found = findEl();
+  if (found.stale) return { status: "stale" };
+  const el = found.el;
+  if (!el) return { status: "not_found" };
+  if (opts.scroll) {
+    try { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); }
+    catch { try { el.scrollIntoView({ block: "center", inline: "center" }); } catch { /* ignore */ } }
+  }
+  if (!el.getClientRects || !el.getClientRects().length) return { status: "not_visible" };
+  const r = el.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return { status: "not_visible" };
+  const cs = getComputedStyle(el);
+  if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || parseFloat(cs.opacity) <= 0.01) {
+    return { status: "not_visible" };
+  }
+  if (opts.requireEnabled && (el.disabled || el.getAttribute?.("aria-disabled") === "true")) {
+    return { status: "disabled", tag: el.localName };
+  }
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+  const clampX = x => Math.max(0.5, Math.min(Math.max(1, vw - 0.5), x));
+  const clampY = y => Math.max(0.5, Math.min(Math.max(1, vh - 0.5), y));
+  const cx = clampX(r.left + r.width / 2);
+  const cy = clampY(r.top + r.height / 2);
+  let focused = false;
+  if (opts.focus) {
+    try { el.focus({ preventScroll: true }); } catch { try { el.focus(); } catch { /* ignore */ } }
+    let active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    focused = active === el || (el.contains && el.contains(active));
+  }
+  let chosenX = cx, chosenY = cy;
+  if (opts.checkOcclusion) {
+    const deepHit = (x, y) => {
+      let hit = document.elementFromPoint(x, y);
+      let d = 0;
+      while (hit && hit.shadowRoot && d < 6) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === hit) break;
+        hit = inner; d++;
+      }
+      return hit;
+    };
+    const belongsTo = hit => {
+      if (!hit) return false;
+      if (hit === el || el.contains?.(hit)) return true;
+      if (el.labels && Array.from(el.labels).some(l => l === hit || l.contains?.(hit))) return true;
+      if (el.id) { const lbl = hit.closest?.("label"); if (lbl && lbl.htmlFor === el.id) return true; }
+      const rn = el.getRootNode?.();
+      return Boolean(rn && rn.host && (hit === rn.host || (rn.host.contains?.(hit) && hit.shadowRoot)));
+    };
+    const dx = Math.min(r.width * 0.22, 24), dy = Math.min(r.height * 0.22, 16);
+    const pts = [[cx, cy]];
+    if (r.width >= 12 && r.height >= 12) {
+      pts.push([clampX(cx - dx), clampY(cy - dy)], [clampX(cx + dx), clampY(cy - dy)], [clampX(cx - dx), clampY(cy + dy)], [clampX(cx + dx), clampY(cy + dy)]);
+    }
+    let okPt = null, blocker = null;
+    for (const [px, py] of pts) {
+      const hit = deepHit(px, py);
+      if (belongsTo(hit)) { okPt = [px, py]; break; }
+      if (!blocker && hit) blocker = hit;
+    }
+    if (!okPt) {
+      const desc = blocker ? `<${blocker.localName || "element"}${blocker.id ? "#" + blocker.id : ""}>` : "overlay";
+      return { status: "obscured", x: cx, y: cy, blocker: desc };
+    }
+    chosenX = okPt[0]; chosenY = okPt[1];
+  }
+  return { status: "ok", x: chosenX, y: chosenY, focused, isContentEditable: Boolean(el.isContentEditable) };
+}
+
+export function renderPageAnnotations(boxes) {
+  const ID = "__hoxi_som_overlay";
+  const old = document.getElementById(ID);
+  if (old) old.remove();
+  const host = document.createElement("div");
+  host.id = ID;
+  host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;";
+  const shadow = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+  const palette = ["#e11d48", "#2563eb", "#059669", "#d97706", "#7c3aed", "#0891b2"];
+  for (let i = 0; i < boxes.length; i++) {
+    const item = boxes[i];
+    const color = palette[i % palette.length];
+    const rect = document.createElement("div");
+    rect.style.cssText = `position:fixed;box-sizing:border-box;pointer-events:none;border:2px solid ${color};border-radius:3px;left:${item.x}px;top:${item.y}px;width:${Math.max(4, item.w)}px;height:${Math.max(4, item.h)}px;`;
+    const tag = document.createElement("span");
+    tag.textContent = item.ref;
+    tag.style.cssText = `position:absolute;left:-2px;top:${item.y >= 18 ? "-18px" : "0px"};background:${color};color:#fff;font:700 11px/15px ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 4px;border-radius:2px;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.35);`;
+    rect.appendChild(tag);
+    shadow.appendChild(rect);
+  }
+  (document.documentElement || document.body).appendChild(host);
+  return boxes.length;
+}
+
+export function removePageAnnotations() {
+  const el = document.getElementById("__hoxi_som_overlay");
+  if (el) el.remove();
+  return true;
+}
+

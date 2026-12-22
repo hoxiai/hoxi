@@ -91,7 +91,7 @@ test("standalone browser plugin", async (t) => {
   };
 
   await t.test("all mutations ask before scoped authenticated fetch", async () => {
-    for (const action of ["navigate", "back", "forward", "reload", "click", "hover", "type", "select", "key", "scroll", "evaluate", "tab_new", "tab_select", "tab_close", "close"]) {
+    for (const action of ["navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key", "scroll", "dialog", "evaluate", "tab_new", "tab_select", "tab_close", "close"]) {
       requests = []; asks = [];
       const result = await execute({ action, text: "document.title", sessionID: "spoof", directory: "/spoof", manual: false }, context);
       assert.equal(asks.length, 1);
@@ -659,7 +659,7 @@ test("standalone browser plugin", async (t) => {
         snapshot: {
           text: "Hello",
           controls: [
-            { ref: "@e1", role: "button", text: "Buy", selector: "div > main > section > button:nth-of-type(1)" },
+            { ref: "@e1", role: "button", text: "Buy", selector: "div > main > section > button:nth-of-type(1)", shadowPath: ["x-card"] },
             { role: "link", text: "Legacy", selector: "a.legacy" },
           ],
         },
@@ -668,6 +668,7 @@ test("standalone browser plugin", async (t) => {
     const parsedSnap = JSON.parse(snapRes.output);
     assert.equal(parsedSnap.snapshot.controls[0].ref, "@e1");
     assert.equal("selector" in parsedSnap.snapshot.controls[0], false);
+    assert.equal("shadowPath" in parsedSnap.snapshot.controls[0], false);
     assert.equal(parsedSnap.snapshot.controls[1].selector, "a.legacy");
 
     // 2. Oversized hoxi_tools output is truncated with head/tail preservation.

@@ -30,8 +30,11 @@ type navigationTracker struct {
 	frame            cdp.FrameID
 	request          network.RequestID
 	documentFinished bool
+	domLoaded        bool
 	generation       uint64
 	cancel           context.CancelFunc
+	inFlight         map[network.RequestID]time.Time
+	lastActivity     time.Time
 }
 
 func navigationAction(action string) bool {
@@ -105,6 +108,7 @@ func (n *navigationTracker) stop() {
 func (n *navigationTracker) receive(raw any) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	now := time.Now()
 	switch event := raw.(type) {
 	case *page.EventFrameStartedNavigating:
 		if event.FrameID != n.frame {
@@ -112,18 +116,31 @@ func (n *navigationTracker) receive(raw any) {
 		}
 		if n.state.Status != "loading" {
 			n.generation++
-			n.state = Navigation{Status: "loading", StartedAt: time.Now().UnixMilli()}
+			n.state = Navigation{Status: "loading", StartedAt: now.UnixMilli()}
 		}
 		n.state.URL = event.URL
-		n.request, n.documentFinished = "", false
+		n.request, n.documentFinished, n.domLoaded = "", false, false
+		clear(n.inFlight)
+		n.lastActivity = now
 	case *page.EventFrameNavigated:
 		if event.Frame.ParentID == "" {
 			n.frame = event.Frame.ID
 			if !strings.HasPrefix(event.Frame.URL, "chrome-error:") {
 				n.state.URL = event.Frame.URL
 			}
+			n.lastActivity = now
 		}
 	case *network.EventRequestWillBeSent:
+		if event.Type != network.ResourceTypeWebSocket && event.Type != network.ResourceTypeEventSource {
+			if n.inFlight == nil {
+				n.inFlight = make(map[network.RequestID]time.Time)
+			}
+			if len(n.inFlight) >= 256 {
+				clear(n.inFlight)
+			}
+			n.inFlight[event.RequestID] = now
+			n.lastActivity = now
+		}
 		if event.FrameID == n.frame && event.Type == network.ResourceTypeDocument {
 			n.request = event.RequestID
 			n.state.URL = event.Request.URL
@@ -132,17 +149,27 @@ func (n *navigationTracker) receive(raw any) {
 		if event.RequestID == n.request && event.Type == network.ResourceTypeDocument {
 			n.state.HTTPStatus = int(event.Response.Status)
 		}
+		n.lastActivity = now
 	case *network.EventLoadingFailed:
+		delete(n.inFlight, event.RequestID)
+		n.lastActivity = now
 		if event.RequestID != n.request || n.state.Status == "stopped" {
 			return
 		}
 		n.state.Status = "failed"
 		n.state.Error = navigationError(errors.New(event.ErrorText))
 	case *network.EventLoadingFinished:
+		delete(n.inFlight, event.RequestID)
+		n.lastActivity = now
 		if event.RequestID == n.request {
 			n.documentFinished = true
 		}
+	case *page.EventDomContentEventFired:
+		n.domLoaded = true
+		n.lastActivity = now
 	case *page.EventLoadEventFired:
+		n.domLoaded = true
+		n.lastActivity = now
 		if n.documentFinished && n.state.Status == "loading" {
 			n.state.Status = "ready"
 			if n.state.HTTPStatus >= 400 {
@@ -150,6 +177,40 @@ func (n *navigationTracker) receive(raw any) {
 			}
 		}
 	}
+}
+
+func (n *navigationTracker) domReadySince(gen uint64) bool {
+	if n == nil {
+		return true
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.generation != gen {
+		return n.domLoaded || n.state.Status == "ready" || n.state.Status == "failed"
+	}
+	return n.domLoaded
+}
+
+func (n *navigationTracker) isNetworkIdle(quiet time.Duration) bool {
+	if n == nil {
+		return true
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now()
+	active := 0
+	for id, started := range n.inFlight {
+		// Stale or streaming HTTP requests older than 15s should not block networkidle forever.
+		if now.Sub(started) > 15*time.Second {
+			delete(n.inFlight, id)
+			continue
+		}
+		active++
+	}
+	if active > 0 {
+		return false
+	}
+	return n.lastActivity.IsZero() || now.Sub(n.lastActivity) >= quiet
 }
 
 // Called only under the scope gate; callbacks touch their own tracker mutex.
@@ -160,7 +221,11 @@ func (sc *scope) trackNavigation(tab context.Context, id string) {
 	if sc.navigations[id] != nil {
 		return
 	}
-	n := &navigationTracker{frame: cdp.FrameID(id), state: Navigation{Status: "ready"}}
+	n := &navigationTracker{
+		frame:    cdp.FrameID(id),
+		state:    Navigation{Status: "ready"},
+		inFlight: make(map[network.RequestID]time.Time),
+	}
 	sc.navigations[id] = n
 	chromedp.ListenTarget(tab, n.receive)
 	sc.trackWorkflows(tab, id)
