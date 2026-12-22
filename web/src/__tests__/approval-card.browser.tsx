@@ -1,5 +1,7 @@
 import { render } from "solid-js/web";
+import ApprovalDockStack from "../components/approval/ApprovalDockStack";
 import ApprovalGateCard from "../components/approval/ApprovalGateCard";
+import { formatApprovalCountdown } from "../components/approval/ApprovalCardPreviews";
 import { ProjectGrantsSection } from "../components/settings/ProjectGrantsSection";
 import QuickApprovalPopover, {
   closeQuickApprovalPopover,
@@ -155,6 +157,44 @@ export async function runBrowserTest(): Promise<string[]> {
       always: t("approval.allowComputerContinuousApp", { app: "Fixture" }),
       hint: false,
     },
+    {
+      name: "production SSH test stays once-only and never offers session grant",
+      req: {
+        id: "per_rnr_prod_ssh_test",
+        sessionID: "ses_approval_card",
+        permission: "tool",
+        patterns: ["hoxi_data"],
+        always: [],
+        metadata: {
+          tool: "hoxi_data",
+          productionSSH: true,
+          explicitAsk: true,
+          args: JSON.stringify({ action: "test", profile: "prod-edge" }),
+        },
+      },
+      always: null,
+      hint: false,
+      text: t("approval.sessionGrantUnavailableProductionSSH"),
+    },
+    {
+      name: "explicit once-only bash rule hides session grant button",
+      req: {
+        id: "per_rnr_explicit_bash",
+        sessionID: "ses_approval_card",
+        permission: "bash",
+        patterns: ["git status"],
+        always: [],
+        metadata: {
+          command: "git status",
+          explicitAsk: true,
+          explicitAskOnceOnly: true,
+          hoxiApprovalReason: "explicit_project_rule",
+        },
+      },
+      always: null,
+      hint: false,
+      text: t("approval.sessionGrantUnavailableExplicitRule"),
+    },
   ];
   for (const s of scenarios) {
     const el = document.createElement("div");
@@ -273,8 +313,9 @@ export async function runBrowserTest(): Promise<string[]> {
       check(text.includes(t("approval.doomLoopMcpHasCursor")) === paginated, "repeat preview misreported pagination");
       check([allServers, specificServer].every((label) => text.includes(label) === (label === scope)), "wrong MCP repeat scope");
       const countdown = el.querySelector(".tabular-nums")?.textContent ?? "";
-      const seconds = Number(countdown.match(/\d+/)?.[0]);
-      check(seconds > 0 && countdown === t("approval.expiresIn", { seconds }), "expiry countdown is missing");
+      const expectedNear = formatApprovalCountdown(600);
+      const expectedPrev = formatApprovalCountdown(599);
+      check(countdown === expectedNear || countdown === expectedPrev, `expiry countdown mismatch: ${countdown}`);
       const labels = buttonLabels(el);
       check(labels.includes(t("approval.allowOnce")) && labels.includes(`${t("approval.reject")}…`), "repeat guard lost a reply option");
       check(labels.includes(t("approval.doomLoopSkipSession")) === !openCode && !labels.includes(t("approval.allowAlways")), "repeat grant scope is misleading");
@@ -572,5 +613,28 @@ export async function runBrowserTest(): Promise<string[]> {
     setWorkspace("pendingPermissions", []);
     setWorkspace("pendingQuestions", []);
   }
+  // ApprovalDockStack paginates multiple concurrent approvals without vertical stacking
+  const stackHost = document.createElement("div");
+  document.body.appendChild(stackHost);
+  const stackReqs: PermissionRequest[] = [
+    request("per_rnr_stack_1", "echo first"),
+    request("per_rnr_stack_2", "echo second"),
+  ];
+  const disposeStack = render(() => <ApprovalDockStack requests={stackReqs} />, stackHost);
+  try {
+    await frame();
+    check(stackHost.textContent?.includes("1 / 2"), "dock stack missing 1 / 2 pager");
+    check(stackHost.textContent?.includes("echo first") && !stackHost.textContent?.includes("echo second"), "dock stack should only render active card");
+    const nextBtn = stackHost.querySelector<HTMLButtonElement>(`button[aria-label="${t("approval.quickReviewNext")}"]`);
+    check(nextBtn, "dock stack next button missing");
+    nextBtn!.click();
+    await frame();
+    check(stackHost.textContent?.includes("2 / 2") && stackHost.textContent?.includes("echo second"), "dock stack did not paginate to second card");
+    results.push("ApprovalDockStack paginates concurrent pending approvals");
+  } finally {
+    disposeStack();
+    stackHost.remove();
+  }
+
   return results;
 }

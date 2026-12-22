@@ -26,6 +26,7 @@ const reasonLabels: Record<string, TxKey> = {
   external_workspace_folder_edit: "approval.reasonExternalWorkspaceFolderEdit", external_worktree_edit: "approval.reasonExternalWorktreeEdit",
   external_workspace_edit: "approval.reasonExternalWorkspaceEdit", high_risk: "approval.reasonHighRisk",
   inline_script: "approval.reasonInlineScript", opaque_shell: "approval.reasonOpaqueShell", remote_ssh: "approval.reasonRemoteSSH",
+  production_ssh: "approval.reasonProductionSSH",
   mode_policy: "approval.reasonModePolicy", command_rule: "approval.reasonCommandRule", path_scope: "approval.reasonPathScope",
   project_sdk: "approval.reasonProjectSDK", project_script: "approval.reasonProjectScript", build_probe: "approval.reasonBuildProbe",
   dynamic_executable_path: "approval.reasonDynamicExecutable", unverified_target: "approval.reasonUnverifiedTarget",

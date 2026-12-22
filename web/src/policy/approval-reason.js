@@ -341,6 +341,41 @@ function collectRequestPaths(input) {
   return paths;
 }
 
+const SAFE_PROFILE_NAME_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
+
+function productionSSHProfile(meta) {
+  let profile = typeof meta?.profile === "string" ? meta.profile.trim() : "";
+  if (!profile && meta?.args) {
+    let parsed = meta.args;
+    if (typeof parsed === "string" && parsed.trim().startsWith("{")) {
+      try {
+        parsed = JSON.parse(parsed);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed && typeof parsed === "object" && typeof parsed.profile === "string") {
+      profile = parsed.profile.trim();
+    }
+  }
+  return SAFE_PROFILE_NAME_RE.test(profile) ? profile : "";
+}
+
+function requestGrantClasses(meta) {
+  if (Array.isArray(meta?.hoxiGrantClasses)) return meta.hoxiGrantClasses;
+  if (Array.isArray(meta?.grantClasses)) return meta.grantClasses;
+  return [];
+}
+
+function sshGrantDetail(meta) {
+  for (const cls of requestGrantClasses(meta)) {
+    if (typeof cls !== "string") continue;
+    if (cls.startsWith("ssh:") && cls.length > 4) return cls.slice(4);
+    if (cls.startsWith("ssh-profile:") && cls.length > 12) return cls.slice(12);
+  }
+  return "";
+}
+
 /**
  * Classifies why `input` requires user confirmation.
  * @returns {{ code: string, severity: "danger" | "warn" | "info", detail?: string }}
@@ -353,6 +388,10 @@ export function explainPermissionRequest(input, options = {}) {
   if (perm === "doom_loop") return { code: "doom_loop", severity: "danger" };
   if (perm === "hoxi_computer" || tool === "hoxi_computer") return { code: "computer_use", severity: "danger" };
   if (tool === "unsandboxed") return { code: "unsandboxed", severity: "danger", detail: "unsandboxed" };
+  if (meta.productionSSH === true) {
+    const profile = productionSSHProfile(meta);
+    return profile ? { code: "production_ssh", severity: "danger", detail: profile } : { code: "production_ssh", severity: "danger" };
+  }
 
   const isBash =
     perm === "bash" ||
@@ -369,6 +408,8 @@ export function explainPermissionRequest(input, options = {}) {
       return { code: "external_tool", severity: "danger", detail: "hoxi_tools" };
     }
     if (perm === "hoxi_data" || tool === "hoxi_data") {
+      const sshDetail = sshGrantDetail(meta);
+      if (sshDetail) return { code: "remote_ssh", severity: "danger", detail: sshDetail };
       return { code: "external_tool", severity: "danger", detail: "hoxi_data" };
     }
     if (perm === "hoxi_schedule" || tool === "hoxi_schedule") {
@@ -414,15 +455,9 @@ export function explainPermissionRequest(input, options = {}) {
     return { code: "opaque_shell", severity: "warn" };
   }
 
-  const grantClasses = Array.isArray(meta.grantClasses) ? meta.grantClasses : [];
-  for (const cls of grantClasses) {
-    if (typeof cls !== "string") continue;
-    if (cls.startsWith("ssh:") && cls.length > 4) {
-      return { code: "remote_ssh", severity: "warn", detail: cls.slice(4) };
-    }
-    if (cls.startsWith("ssh-profile:") && cls.length > 12) {
-      return { code: "remote_ssh", severity: "warn", detail: cls.slice(12) };
-    }
+  const sshDetail = sshGrantDetail(meta);
+  if (sshDetail) {
+    return { code: "remote_ssh", severity: "warn", detail: sshDetail };
   }
 
   const extEditScope = typeof meta.externalEditScope === "string" ? meta.externalEditScope.trim() : "";
@@ -437,6 +472,9 @@ export function explainPermissionRequest(input, options = {}) {
   }
   if (meta.externalDirectory === true && (EDIT_PERMISSIONS.has(perm) || (perm === "tool" && EDIT_PERMISSIONS.has(tool)))) {
     return { code: "external_worktree_edit", severity: "warn" };
+  }
+  if (meta.explicitAsk === true) {
+    return { code: "explicit_project_rule", severity: "warn" };
   }
 
   return { code: "mode_policy", severity: "info" };

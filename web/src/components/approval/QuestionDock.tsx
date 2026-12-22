@@ -1,6 +1,6 @@
 // web/src/components/approval/QuestionDock.tsx
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { Check, HelpCircle, LoaderCircle, MessageSquarePlus } from "lucide-solid";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { Check, Clock, HelpCircle, LoaderCircle, MessageSquarePlus } from "lucide-solid";
 import type { QuestionInfo, QuestionRequest } from "../../services/sse-types";
 import {
   appSettings,
@@ -11,6 +11,7 @@ import {
   turnUndoModal,
   workspace,
 } from "../../store/workspace";
+import { formatApprovalCountdown } from "./ApprovalCardPreviews";
 import { extractPlanPreview, PlanConsentPreviewCard } from "./plan-consent-preview";
 import { t } from "../../i18n";
 
@@ -31,7 +32,22 @@ export default function QuestionDock(props: {
   const [sending, setSending] = createSignal(false);
   const [rejecting, setRejecting] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [nowMs, setNowMs] = createSignal(Date.now());
   let advanceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  createEffect(() => {
+    const exp = Number(props.request.expiresAt ?? 0);
+    if (!exp) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  const remainingSeconds = createMemo(() => {
+    const exp = Number(props.request.expiresAt ?? 0);
+    if (!exp) return null;
+    return Math.max(0, Math.ceil((exp - nowMs()) / 1000));
+  });
 
   const clearAdvanceTimer = () => {
     if (advanceTimer !== undefined) {
@@ -183,32 +199,48 @@ export default function QuestionDock(props: {
           </span>
         </div>
 
-        {/* Multi-question step tabs */}
-        <Show when={questions().length > 1}>
-          <div class="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
-            <For each={questions()}>
-              {(q, idx) => {
-                const answered = () =>
-                  selectedFor(idx()).length > 0 || customFor(idx()).trim().length > 0;
-                return (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab(idx())}
-                    class={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                      activeTab() === idx()
-                        ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs font-semibold"
-                        : answered()
-                          ? "text-[var(--ok-text)] hover:bg-[var(--bg-hover)]"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {idx() + 1}. {q.header || `Q${idx() + 1}`}
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
+        <div class="flex items-center gap-2 shrink-0">
+          <Show when={remainingSeconds() !== null}>
+            <span
+              class={
+                (remainingSeconds() ?? 0) <= 60
+                  ? "inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[var(--danger-border)] bg-[var(--danger-surface)]/80 px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--danger-text)]"
+                  : "inline-flex items-center gap-1 whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]"
+              }
+              title={t("approval.timeoutHint")}
+            >
+              <Clock size={10} class="shrink-0" />
+              {formatApprovalCountdown(remainingSeconds() ?? 0)}
+            </span>
+          </Show>
+
+          {/* Multi-question step tabs */}
+          <Show when={questions().length > 1}>
+            <div class="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] p-0.5">
+              <For each={questions()}>
+                {(q, idx) => {
+                  const answered = () =>
+                    selectedFor(idx()).length > 0 || customFor(idx()).trim().length > 0;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab(idx())}
+                      class={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                        activeTab() === idx()
+                          ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xs font-semibold"
+                          : answered()
+                            ? "text-[var(--ok-text)] hover:bg-[var(--bg-hover)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {idx() + 1}. {q.header || `Q${idx() + 1}`}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </div>
       </div>
 
       {/* Optional Structured Plan Consent Preview */}

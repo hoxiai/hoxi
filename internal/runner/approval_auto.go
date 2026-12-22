@@ -363,12 +363,18 @@ func (s *Service) askOpenCodeUser(item map[string]interface{}, sessionID, direct
 	if command := firstString(itemMetadata(item)["command"]); command != "" && permissionName(item) == "bash" {
 		reason, _ = shellpolicy.CommandPromptReason(command, directory, s.ApprovalPolicy(), s.currentPermissionRules())
 	}
-	added, evictedID := s.gate.rememberOpenCodeAsk(id, openCodeAsk{item: item, sessionID: sessionID, dir: directory, reason: reason})
+	deadline := openCodePermissionCreatedAt(item).Add(s.ApprovalPolicy().ApprovalWaitLimit())
+	added, evictedID, expiresAt := s.gate.rememberOpenCodeAsk(id, openCodeAsk{
+		item: item, sessionID: sessionID, dir: directory, reason: reason, expiresAt: deadline,
+	})
+	if item != nil && !expiresAt.IsZero() {
+		item["expiresAt"] = expiresAt.UnixMilli()
+	}
 	if evictedID != "" {
 		s.openCodeAutoReplies.Delete(evictedID)
 	}
 	if added {
-		s.armOpenCodeTimeout(id, sessionID, directory, item)
+		s.armOpenCodeTimeout(id, sessionID, directory, item, expiresAt)
 	}
 }
 
@@ -412,10 +418,10 @@ func openCodePermissionCreatedAt(item map[string]interface{}) time.Time {
 // the policy timeout. The timer and a user reply share one claim, so only one
 // of them answers the request. A reject OpenCode refuses is sent again after
 // each of openCodeTimeoutRetryDelays until the request is settled.
-func (s *Service) armOpenCodeTimeout(id, sessionID, directory string, item map[string]interface{}) {
-	created := openCodePermissionCreatedAt(item)
-	wait := s.ApprovalPolicy().ApprovalWaitLimit()
-	deadline := created.Add(wait)
+func (s *Service) armOpenCodeTimeout(id, sessionID, directory string, item map[string]interface{}, deadline time.Time) {
+	if deadline.IsZero() {
+		deadline = openCodePermissionCreatedAt(item).Add(s.ApprovalPolicy().ApprovalWaitLimit())
+	}
 	delay := time.Until(deadline)
 	if delay < 0 {
 		delay = 0

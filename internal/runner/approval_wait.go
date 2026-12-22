@@ -83,7 +83,7 @@ func (s *Service) awaitPermissionReply(ctx context.Context, cred hookCredential,
 		callKey = pendingCallKey(cred.sessionID, req)
 	}
 	interrupted := approvalReply{Reply: "reject", Message: "approval hook was interrupted", Source: "system"}
-	limit := s.approvalWaitLimit()
+	limit := s.approvalWaitLimitForRuntime(cred.runtime)
 	s.gate.mu.Lock()
 	if desktop && (s.gate.desktopClosed || s.gate.deletingSessions[cred.sessionID] > 0 || ctx.Err() != nil || s.ApprovalPolicy().Mode == ApprovalModeUnattended) {
 		s.gate.mu.Unlock()

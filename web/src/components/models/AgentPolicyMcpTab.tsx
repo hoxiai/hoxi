@@ -1,5 +1,5 @@
 // web/src/components/models/AgentPolicyMcpTab.tsx
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js";
 import {
   Check,
   ChevronRight,
@@ -14,8 +14,10 @@ import {
   appSettings,
   approvalGrants,
   approvalPolicy,
+  configuredHighRiskExemptions,
   errorMessageOf,
   fetchGlobalConfig,
+  projectGrants,
   resolveEffectivePermissionSummary,
   setApprovalMode,
   setApprovalTimeout,
@@ -26,6 +28,7 @@ import {
 import DeferredList from "../approval/DeferredList";
 import { AgyApprovalHookControls } from "../settings/AgyApprovalHookControls";
 import { ApprovalAuditGrantsSection } from "../settings/ApprovalAuditGrantsSection";
+import { GlobalPermissionRulesSection } from "../settings/GlobalPermissionRulesSection";
 import { HighRiskExemptionsSection } from "../settings/HighRiskExemptionsSection";
 import { ProjectGrantsSection } from "../settings/ProjectGrantsSection";
 import {
@@ -43,6 +46,12 @@ interface PresetCardOption {
     | "approval.modeManualLabel"
     | "approval.modeTrustedLabel"
     | "approval.modeUnattendedLabel";
+  briefKey:
+    | "approval.modeAutoBrief"
+    | "approval.modeSmartBrief"
+    | "approval.modeManualBrief"
+    | "approval.modeTrustedBrief"
+    | "approval.modeUnattendedBrief";
   descKey:
     | "approval.modeAutoDesc"
     | "approval.modeSmartDesc"
@@ -56,23 +65,27 @@ const PRESET_OPTIONS: PresetCardOption[] = [
   {
     id: "auto",
     labelKey: "approval.modeAutoLabel",
+    briefKey: "approval.modeAutoBrief",
     descKey: "approval.modeAutoDesc",
     badgeKey: "approval.modeAutoBadge",
   },
   {
     id: "trusted",
     labelKey: "approval.modeTrustedLabel",
+    briefKey: "approval.modeTrustedBrief",
     descKey: "approval.modeTrustedDesc",
     badgeKey: "approval.modeTrustedBadge",
   },
   {
     id: "manual",
     labelKey: "approval.modeManualLabel",
+    briefKey: "approval.modeManualBrief",
     descKey: "approval.modeManualDesc",
   },
   {
     id: "unattended",
     labelKey: "approval.modeUnattendedLabel",
+    briefKey: "approval.modeUnattendedBrief",
     descKey: "approval.modeUnattendedDesc",
     badgeKey: "approval.modeUnattendedBadge",
   },
@@ -92,6 +105,25 @@ function renderPresetIcon(mode: ApprovalMode, size = 15) {
 
 export default function AgentPolicyMcpTab() {
   const [feedback, setFeedback] = createSignal<{ ok: boolean; text: string } | null>(null);
+  const [timeoutInput, setTimeoutInput] = createSignal(
+    String(approvalPolicy().approvalTimeoutSeconds || 600)
+  );
+  const [timeoutError, setTimeoutError] = createSignal("");
+  const [exemptionsOpen, setExemptionsOpen] = createSignal(
+    configuredHighRiskExemptions(approvalPolicy()).length > 0
+  );
+  const [devGrantsOpen, setDevGrantsOpen] = createSignal(projectGrants().length > 0);
+
+  createEffect(() => {
+    setTimeoutInput(String(approvalPolicy().approvalTimeoutSeconds || 600));
+    setTimeoutError("");
+  });
+  createEffect(() => {
+    if (configuredHighRiskExemptions(approvalPolicy()).length > 0) setExemptionsOpen(true);
+  });
+  createEffect(() => {
+    if (projectGrants().length > 0) setDevGrantsOpen(true);
+  });
 
   onMount(async () => {
     try {
@@ -102,6 +134,22 @@ export default function AgentPolicyMcpTab() {
   });
 
   const currentMode = (): ApprovalMode => appSettings.approvalMode || "auto";
+  const configuredExemptCount = () => configuredHighRiskExemptions(approvalPolicy()).length;
+  const effectiveTimeoutSeconds = () => approvalPolicy().approvalTimeoutSeconds || 600;
+
+  const commitTimeoutInput = () => {
+    const n = Number(timeoutInput().trim());
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 60 || n > 3600) {
+      setTimeoutError(t("approval.timeoutRangeError"));
+      setTimeoutInput(String(effectiveTimeoutSeconds()));
+      return;
+    }
+    setTimeoutError("");
+    if (n === effectiveTimeoutSeconds()) return;
+    void setApprovalTimeout(n)
+      .then(() => showSavedFeedback(true, t("models.policyUpdated")))
+      .catch((err) => showSavedFeedback(false, errorMessageOf(err, t("common.error"))));
+  };
 
   const effective = createMemo(() =>
     resolveEffectivePermissionSummary(
@@ -188,15 +236,15 @@ export default function AgentPolicyMcpTab() {
                   <button
                     type="button"
                     onClick={() => void onSelectPreset(opt.id)}
-                    class={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3.5 text-left transition-colors cursor-pointer ${
+                    class={`flex items-start justify-between gap-2 rounded-2xl border px-4 py-3 text-left transition-colors cursor-pointer ${
                       isSelected()
                         ? "border-[var(--accent-border)] bg-[var(--accent-surface)]/45"
                         : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    <div class="flex items-center gap-2 min-w-0">
+                    <div class="flex items-start gap-2.5 min-w-0 flex-1">
                       <span
-                        class={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                        class={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
                           isSelected()
                             ? opt.id === "trusted" || opt.id === "unattended"
                               ? "bg-[var(--danger-text)] text-white"
@@ -210,13 +258,20 @@ export default function AgentPolicyMcpTab() {
                       >
                         {renderPresetIcon(opt.id, 14)}
                       </span>
-                      <span class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                        {t(opt.labelKey)}
-                      </span>
-                      <HelpTip text={t(opt.descKey)} />
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                          <span class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                            {t(opt.labelKey)}
+                          </span>
+                          <HelpTip text={t(opt.descKey)} />
+                        </div>
+                        <p class="mt-0.5 text-[11.5px] leading-snug text-[var(--text-muted)]">
+                          {t(opt.briefKey)}
+                        </p>
+                      </div>
                     </div>
 
-                    <div class="flex items-center gap-1.5 shrink-0">
+                    <div class="flex items-center gap-1.5 shrink-0 pt-0.5">
                       <Show when={opt.badgeKey}>
                         <span
                           class={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
@@ -237,6 +292,11 @@ export default function AgentPolicyMcpTab() {
               }}
             </For>
           </div>
+          <Show when={currentMode() === "smart"}>
+            <p class="rounded-xl border border-[var(--warn-border)] bg-[var(--warn-surface)]/70 px-3.5 py-2 text-[11.5px] text-[var(--warn-text)]">
+              {t("approval.smartModeLegacyNotice")}
+            </p>
+          </Show>
         </div>
 
         {/* 2. Per-Tool Fine-Grained Rules */}
@@ -288,23 +348,90 @@ export default function AgentPolicyMcpTab() {
           </SettingRow>
 
           <SettingRow label={t("approval.timeoutLabel")} tip={t("approval.timeoutHint")}>
-            <input
-              type="number"
-              min="60"
-              max="3600"
-              value={approvalPolicy().approvalTimeoutSeconds || 600}
-              onChange={(e) => {
-                const n = Number(e.currentTarget.value);
-                if (n >= 60 && n <= 3600) void setApprovalTimeout(n).catch((err) => showSavedFeedback(false, errorMessageOf(err, t("common.error"))));
-              }}
-              class="w-24 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[12px]"
-            />
+            <div class="flex items-center gap-2">
+              <input
+                type="number"
+                min="60"
+                max="3600"
+                value={timeoutInput()}
+                onInput={(e) => {
+                  setTimeoutInput(e.currentTarget.value);
+                  setTimeoutError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitTimeoutInput();
+                  }
+                }}
+                onBlur={() => commitTimeoutInput()}
+                class="w-24 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[12px]"
+              />
+              <span class="text-[11.5px] text-[var(--text-muted)]">s</span>
+            </div>
           </SettingRow>
+          <Show when={timeoutError()}>
+            <div class="px-5 pb-2 text-[11.5px] text-[var(--danger-text)]">{timeoutError()}</div>
+          </Show>
+          <Show when={effectiveTimeoutSeconds() > 580}>
+            <div class="px-5 pb-3 text-[11px] leading-snug text-[var(--text-muted)]">
+              {t("approval.timeoutCliCapHint")}
+            </div>
+          </Show>
         </SettingGroup>
 
-        {/* 3. High-Risk Command Exemptions */}
-        <ProjectGrantsSection />
-        <HighRiskExemptionsSection onFeedback={showSavedFeedback} />
+        <GlobalPermissionRulesSection onFeedback={showSavedFeedback} />
+
+        {/* 3. High-Risk Command Exemptions (collapsed when none configured) */}
+        <details
+          class="group/exempt rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 p-4"
+          open={exemptionsOpen()}
+          onToggle={(e) => setExemptionsOpen(e.currentTarget.open)}
+        >
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-[13px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
+            <span class="flex items-center gap-2">
+              <ChevronRight size={15} class="transition-transform group-open/exempt:rotate-90" />
+              <span>{t("approval.highRiskExemptionsTitle")}</span>
+            </span>
+            <Show
+              when={configuredExemptCount() > 0}
+              fallback={
+                <span class="text-[11.5px] font-normal text-[var(--text-muted)]">
+                  {t("approval.highRiskExemptionsCollapsedHint")}
+                </span>
+              }
+            >
+              <span class="rounded-md border border-[var(--danger-border)] bg-[var(--danger-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger-text)]">
+                {t("approval.highRiskExemptionsActiveBadge", { count: configuredExemptCount() })}
+              </span>
+            </Show>
+          </summary>
+          <div class="mt-4">
+            <HighRiskExemptionsSection onFeedback={showSavedFeedback} />
+          </div>
+        </details>
+
+        {/* 4. Scoped Development Project Grants (collapsed when empty) */}
+        <details
+          class="group/dev rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 p-4"
+          open={devGrantsOpen()}
+          onToggle={(e) => setDevGrantsOpen(e.currentTarget.open)}
+        >
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-[13px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden">
+            <span class="flex items-center gap-2">
+              <ChevronRight size={15} class="transition-transform group-open/dev:rotate-90" />
+              <span>{t("approval.developmentTitle")}</span>
+            </span>
+            <Show when={projectGrants().length > 0}>
+              <span class="rounded-md bg-[var(--accent-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-primary)]">
+                {projectGrants().length}
+              </span>
+            </Show>
+          </summary>
+          <div class="mt-4">
+            <ProjectGrantsSection />
+          </div>
+        </details>
 
         <DeferredList />
 

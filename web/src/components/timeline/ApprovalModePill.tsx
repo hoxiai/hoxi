@@ -262,6 +262,11 @@ export default function ApprovalModePill(props: {
               {unattendedGapText()}
             </p>
           </Show>
+          <Show when={currentMode() === "smart"}>
+            <p class="mx-1 mb-1 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-surface)] px-2 py-1.5 text-[11px] leading-snug text-[var(--warn-text)]">
+              {t("approval.smartModeLegacyNotice")}
+            </p>
+          </Show>
 
           <div class="space-y-1">
             <For each={MODE_OPTIONS}>

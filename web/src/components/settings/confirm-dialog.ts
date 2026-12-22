@@ -10,7 +10,10 @@ export function showMessage(message: string): Promise<void> {
   return confirmAction(message, { dismissOnly: true }).then(() => {});
 }
 
-export function confirmAction(message: string, options: { dismissOnly?: boolean } = {}): Promise<boolean> {
+export function confirmAction(
+  message: string,
+  options: { dismissOnly?: boolean; danger?: boolean } = {}
+): Promise<boolean> {
   return new Promise((resolve) => {
     closeActive?.(false);
 
@@ -38,15 +41,23 @@ export function confirmAction(message: string, options: { dismissOnly?: boolean 
 
     const confirm = document.createElement("button");
     confirm.type = "button";
-    confirm.className =
-      "hoxi-press rounded-xl bg-[var(--accent-primary)] px-4 py-2 text-[13px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 cursor-pointer";
+    confirm.className = options.danger
+      ? "hoxi-press rounded-xl bg-[var(--status-danger)] px-4 py-2 text-[13px] font-semibold text-white hover:opacity-90 cursor-pointer"
+      : "hoxi-press rounded-xl bg-[var(--accent-primary)] px-4 py-2 text-[13px] font-semibold text-[var(--accent-foreground)] hover:opacity-90 cursor-pointer";
     confirm.textContent = t(options.dismissOnly ? "common.close" : "common.confirm");
 
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" && event.key !== "Enter") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close(event.key === "Enter");
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(false);
+        return;
+      }
+      if (event.key === "Enter" && !options.danger) {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      }
     };
 
     function close(value: boolean) {
@@ -69,6 +80,10 @@ export function confirmAction(message: string, options: { dismissOnly?: boolean 
     document.body.append(overlay);
     closeActive = close;
     document.addEventListener("keydown", onKey, true);
-    confirm.focus();
+    if (options.danger && !options.dismissOnly) {
+      cancel.focus();
+    } else {
+      confirm.focus();
+    }
   });
 }

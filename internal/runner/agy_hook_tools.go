@@ -528,7 +528,11 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 	if desc := firstNonEmptyStr(firstString(args["toolSummary"], args["description"], args["Action"]), summarizeHookToolAction(tool, args)); desc != "" {
 		meta["description"] = desc
 	}
-	if rec, ok := s.store.Meta(cred.sessionID); ok && strings.TrimSpace(rec.ExternalID) != "" {
+	rec, hasRec := s.effectiveSessionRecord(cred.sessionID)
+	if !hasRec {
+		rec, hasRec = s.store.Meta(cred.sessionID)
+	}
+	if hasRec && strings.TrimSpace(rec.ExternalID) != "" {
 		meta["externalID"] = rec.ExternalID
 	}
 	req := map[string]interface{}{
@@ -549,25 +553,39 @@ func (s *Service) gateToolCallIn(r *http.Request, cred hookCredential, tool stri
 			s.recordUnattendedDeny(cred, req, category)
 			return false, unattendedDenyReason(category)
 		}
-		if rec, ok := s.store.Meta(cred.sessionID); ok && unattendedIsolated(rec) && s.policyApprovesIsolated(req, worktree, true) {
+		if hasRec && unattendedIsolated(rec) && s.policyApprovesIsolated(req, worktree, true) {
 			s.recordPolicyApproval(cred, req)
 			s.noteTurn(cred.sessionID, "allow")
 			return true, ""
 		}
 	}
-	if approved, viaExemption, cats := s.policyApprovesDetail(req, worktree); approved {
-		s.recordPolicyDecisionApproval(cred, req, viaExemption, cats)
-		return true, ""
+	lowerToolName := strings.ToLower(strings.TrimSpace(tool))
+	isIsolatedExternalEdit := hasRec && isIsolatedSessionRecord(rec) && externalDir && editToolNames[lowerToolName]
+	if isIsolatedExternalEdit {
+		extScope, sibRoot := s.externalEditScopeMetadata(rec, targetPath, stringList(args["paths"]))
+		meta["externalEditScope"] = extScope
+		if sibRoot != "" {
+			meta["workspaceFolderRoot"] = sibRoot
+		}
 	}
-	if s.classGrantApproves(req, cred.sessionID, worktree) {
+	if !isIsolatedExternalEdit {
+		if approved, viaExemption, cats := s.policyApprovesDetail(req, worktree); approved {
+			s.recordPolicyDecisionApproval(cred, req, viaExemption, cats)
+			return true, ""
+		}
+	}
+	if s.classGrantApproves(req, cred.sessionID, worktree) || (hasRec && s.workspaceDirGrantApproves(rec, req)) {
 		s.recordRunnerApprovalAudit(cred, req, "once", approvalReply{Reply: "once", Source: grantSourceSession})
 		return true, ""
 	}
 	s.annotateSessionGrantClasses(req, worktree)
+	if hasRec {
+		s.annotateWorkspaceWriteGrantClasses(rec, req)
+	}
 	answer := s.awaitReply(r, cred, id, req)
 	switch answer.Reply {
 	case "always":
-		if !destructive && !isDestructivePermissionRequest(req) {
+		if !destructive && !isDestructivePermissionRequest(req) && firstString(meta["externalEditScope"]) == "" {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)
 		}
 		return true, ""

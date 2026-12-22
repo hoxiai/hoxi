@@ -247,6 +247,7 @@ export interface ApprovalGrant {
   scope: "session_memory" | string;
   source: "desktop" | string;
   createdAt: number;
+  expiresAt?: number;
 }
 
 export interface DevelopmentGrant {
@@ -335,6 +336,8 @@ export interface QuestionRequest {
   kind?: string;
   plan?: PlanConsentPreview;
   questions: QuestionInfo[];
+  createdAt?: number;
+  expiresAt?: number;
   tool?: {
     messageID: string;
     callID: string;

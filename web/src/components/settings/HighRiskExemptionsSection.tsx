@@ -132,6 +132,12 @@ export function HighRiskExemptionsSection(props: {
   const currentMode = (): ApprovalMode => approvalPolicy().mode || "auto";
   const isModeInactive = () =>
     configured().length > 0 && currentMode() !== "auto" && currentMode() !== "trusted";
+  const bashOverrideRule = () => {
+    const bash = approvalPolicy().bash;
+    return bash === "ask" || bash === "smart" ? bash : "";
+  };
+  const isBashOverridden = () =>
+    !isModeInactive() && configured().length > 0 && Boolean(bashOverrideRule());
 
   const handleToggle = async (item: HighRiskExemptionItemMeta, next: boolean) => {
     if (busyID()) return;
@@ -141,7 +147,8 @@ export function HighRiskExemptionsSection(props: {
           label: t(item.labelKey),
           scope: t(item.scopeKey),
           risk: t(item.riskKey),
-        })
+        }),
+        { danger: true }
       );
       if (!ok) return;
     }
@@ -199,6 +206,19 @@ export function HighRiskExemptionsSection(props: {
         <div class="flex items-start gap-2.5 bg-[var(--warn-surface)]/70 px-4 py-3 text-[12px] leading-relaxed text-[var(--warn-text)]">
           <AlertTriangle size={14} class="mt-0.5 shrink-0" />
           <span>{t("approval.highRiskExemptionsModeInactive", { mode: modeLabel(currentMode()) })}</span>
+        </div>
+      </Show>
+      <Show when={isBashOverridden()}>
+        <div class="flex items-start gap-2.5 bg-[var(--warn-surface)]/70 px-4 py-3 text-[12px] leading-relaxed text-[var(--warn-text)]">
+          <AlertTriangle size={14} class="mt-0.5 shrink-0" />
+          <span>
+            {t("approval.highRiskExemptionsBashOverridden", {
+              rule:
+                bashOverrideRule() === "smart"
+                  ? t("approval.shellAllowSafeOnly")
+                  : t("models.ask"),
+            })}
+          </span>
         </div>
       </Show>
 

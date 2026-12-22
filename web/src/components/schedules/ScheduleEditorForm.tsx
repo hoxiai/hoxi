@@ -2,6 +2,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { Sparkles, Trash2 } from "lucide-solid";
 import { t } from "../../i18n";
+import { confirmAction } from "../settings/confirm-dialog";
 import {
   createSchedule,
   deleteSchedule,
@@ -381,7 +382,7 @@ export default function ScheduleEditorForm(props: {
 
   const onDelete = async () => {
     if (!props.schedule || saving()) return;
-    if (typeof window !== "undefined" && !window.confirm(t("schedules.deleteConfirm"))) return;
+    if (!(await confirmAction(t("schedules.deleteConfirm"), { danger: true }))) return;
     setSaving(true);
     setError(null);
     try {

@@ -1,14 +1,57 @@
+// web/src/components/approval/DeferredList.tsx
 import { createSignal, For, onMount, Show } from "solid-js";
-import { deferredEntries, loadDeferred, resolveDeferred, workspace } from "../../store/workspace";
+import {
+  deferredEntries,
+  findCachedSessionByID,
+  loadDeferred,
+  resolveDeferred,
+  workspace,
+} from "../../store/workspace";
 import { t } from "../../i18n";
+import type { TxKey } from "../../i18n/types";
 import { SettingGroup } from "../settings/setting-controls";
+
+const DEFERRED_CATEGORY_LABELS: Record<string, TxKey> = {
+  secret: "approval.deferredCategorySecret",
+  push: "approval.deferredCategoryPush",
+  publish: "approval.deferredCategoryPublish",
+  privilege: "approval.deferredCategoryPrivilege",
+  egress: "approval.deferredCategoryEgress",
+  dynamic: "approval.deferredCategoryDynamic",
+  tool: "approval.deferredCategoryTool",
+  timeout: "approval.deferredCategoryTimeout",
+};
+
+function deferredCategoryLabel(category?: string): string {
+  const key = (category || "").trim().toLowerCase();
+  if (key && Object.hasOwn(DEFERRED_CATEGORY_LABELS, key)) {
+    return t(DEFERRED_CATEGORY_LABELS[key]);
+  }
+  return category || "";
+}
+
+function formatDeferredTime(ms?: number): string {
+  if (!ms) return "";
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
 
 export default function DeferredList() {
   const [copied, setCopied] = createSignal("");
   onMount(() => void loadDeferred());
 
   const sessionTitle = (sessionID: string) =>
-    workspace.sessions.find((s) => s.id === sessionID)?.title || sessionID;
+    workspace.sessions.find((s) => s.id === sessionID)?.title ||
+    findCachedSessionByID(sessionID)?.title ||
+    sessionID;
 
   const groups = () => {
     const map = new Map<string, ReturnType<typeof deferredEntries>>();
@@ -33,20 +76,32 @@ export default function DeferredList() {
                 <For each={list}>
                   {(row) => (
                     <div class="flex items-start justify-between gap-2 text-[12px]">
-                      <div class="min-w-0 flex-1 space-y-0.5">
-                        <div class="flex items-center gap-1.5">
-                          <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                            {row.category}
-                          </span>
+                      <div class="min-w-0 flex-1 space-y-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <Show when={row.category}>
+                            <span class="rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                              {deferredCategoryLabel(row.category)}
+                            </span>
+                          </Show>
                           <Show when={row.resolved}>
                             <span class="rounded bg-[var(--ok-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ok-text)]">
                               {t("approval.deferredResolved")}
                             </span>
                           </Show>
+                          <Show when={row.createdAt}>
+                            <span class="text-[10.5px] text-[var(--text-muted)]">
+                              {formatDeferredTime(row.createdAt)}
+                            </span>
+                          </Show>
                         </div>
-                        <code class="block truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
+                        <code class="block truncate font-mono text-[11.5px] text-[var(--text-secondary)]" title={row.command}>
                           {row.command}
                         </code>
+                        <Show when={row.reason}>
+                          <p class="text-[11px] leading-snug text-[var(--text-muted)]">
+                            {row.reason}
+                          </p>
+                        </Show>
                       </div>
                       <div class="flex shrink-0 gap-1.5">
                         <button

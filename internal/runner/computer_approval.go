@@ -36,7 +36,6 @@ func (s *Service) RequestComputerApproval(ctx context.Context, sessionID, direct
 		"app":         app,
 		"args":        string(encoded),
 		"destructive": true,
-		"description": "Desktop input outside the session worktree",
 		"desktopOnly": true,
 	}
 	if appID != "" {

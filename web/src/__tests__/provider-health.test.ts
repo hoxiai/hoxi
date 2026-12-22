@@ -1,7 +1,10 @@
 // web/src/__tests__/provider-health.test.ts
 import {
+  approvalToolBadgeLabel,
   deriveHierarchicalRules,
   exactAllowRules,
+  extraBackendApprovalCategories,
+  extractGlobalPermissionRules,
   extractPermissionDiffs,
   isExactRule,
   isPersistableRule,
@@ -110,7 +113,7 @@ describe("approval & toolcard pure helpers", () => {
     assertEqual(isPersistableRule("git *", "allow"), false);
   });
 
-  it("persists exact rules on always, deny-only rules on reject, and nothing for destructive requests", () => {
+  it("only persists explicitly selected rules, keeping session always strictly session-scoped", () => {
     const req: PermissionRequest = {
       id: "perm_reply",
       sessionID: "ses_1",
@@ -120,13 +123,20 @@ describe("approval & toolcard pure helpers", () => {
       metadata: {},
     };
     assertDeepEqual(rulesForReply(req, "once", false, {}), {});
-    assertDeepEqual(rulesForReply(req, "always", false, {}), {
-      "npm install lodash": "allow",
-    });
+    assertDeepEqual(
+      rulesForReply(req, "always", false, {}),
+      {},
+      "session-always button must not silently persist global rules"
+    );
+    assertDeepEqual(
+      rulesForReply(req, "always", false, { "npm install lodash": "allow" }),
+      { "npm install lodash": "allow" },
+      "explicit exact allow rule still persists"
+    );
     assertDeepEqual(
       rulesForReply(req, "always", false, { "npm install lodash": "deny" }),
       {},
-      "an explicit deny must win over the implicit allow"
+      "an explicit deny must win over allow"
     );
     assertDeepEqual(
       rulesForReply(req, "reject", false, { "npm install lodash": "allow", "npm *": "deny" }),
@@ -138,6 +148,33 @@ describe("approval & toolcard pure helpers", () => {
     assertDeepEqual(rulesForReply(req, "always", false, {}, { "npm *": "allow" }), {
       "npm *": "allow",
     });
+
+    assertEqual(extraBackendApprovalCategories("secret_read", "env_secrets"), "");
+    assertEqual(
+      extraBackendApprovalCategories("secret_read", "env_secrets,publish_deploy"),
+      "publish_deploy"
+    );
+    assertEqual(
+      approvalToolBadgeLabel({
+        id: "per_rnr_1",
+        sessionID: "ses_1",
+        permission: "tool",
+        patterns: ["mcp_call_tool"],
+        always: [],
+        metadata: { tool: "mcp_call_tool" },
+      }),
+      "mcp_call_tool"
+    );
+    assertDeepEqual(
+      extractGlobalPermissionRules({
+        bash: { "*": "ask", "git status": "allow", "git push *": "deny" },
+        edit: "ask",
+      }),
+      [
+        { tool: "bash", pattern: "git push *", decision: "deny" },
+        { tool: "bash", pattern: "git status", decision: "allow" },
+      ]
+    );
   });
 
   it("processes terminal carriage returns and counts diff lines accurately", () => {

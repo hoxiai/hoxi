@@ -58,6 +58,7 @@ function decisionBadgeClass(decision: string): string {
     case "once":
       return "border-[var(--ok-border)] bg-[var(--ok-surface)] text-[var(--ok-text)]";
     case "always":
+    case "project":
       return "border-[var(--accent-border)] bg-[var(--accent-surface)] text-[var(--accent-primary)]";
     case "reject":
     case "timeout":
@@ -76,6 +77,12 @@ function sourceLabel(source: string): string {
       return t("approval.sourceTunnel");
     case "system":
       return t("approval.sourceSystem");
+    case "unattended":
+      return t("approval.sourceUnattended");
+    case "timeout":
+      return t("approval.sourceTimeout");
+    case "path_scope":
+      return t("approval.sourcePathScope");
     case "policy":
     case "ai_review":
       return t("approval.sourcePolicy");
@@ -97,13 +104,48 @@ function sourceLabel(source: string): string {
 }
 
 function sourceBadgeClass(source: string): string {
-  if (source === "exemption") {
+  if (source === "exemption" || source === "unattended") {
     return "border-[var(--danger-border)] bg-[var(--danger-surface)] text-[var(--danger-text)]";
   }
-  if (source === "tunnel" || source === "lan" || source === "relay") {
+  if (
+    source === "tunnel" ||
+    source === "lan" ||
+    source === "relay" ||
+    source === "timeout" ||
+    source === "path_scope"
+  ) {
     return "border-[var(--warn-border)] bg-[var(--warn-surface)] text-[var(--warn-text)]";
   }
   return "border-[var(--border-subtle)] bg-[var(--bg-inset)] text-[var(--text-muted)]";
+}
+
+function grantKindLabel(grant: ApprovalGrant): string {
+  switch (grant.kind) {
+    case "class":
+      return t("approval.grantKindClass");
+    case "workspace_dir":
+      return t("approval.grantKindWorkspaceDir");
+    case "file":
+      return t("approval.grantKindFile");
+    case "ssh":
+      return t("approval.grantKindSSH");
+    case "development":
+      return t("approval.grantKindDevelopment");
+    case "opencode":
+      return t("approval.grantKindOpenCode");
+    case "doom_loop":
+      return t("approval.grantKindDoomLoop");
+    default:
+      return grant.tool || grant.kind;
+  }
+}
+
+function formatGrantExpiry(expiresAt?: number): string {
+  if (!expiresAt) return "";
+  const secs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+  if (secs <= 0) return "";
+  const time = secs < 60 ? `${secs}s` : `${Math.ceil(secs / 60)}m`;
+  return t("approval.grantExpiresIn", { time });
 }
 
 export function ApprovalAuditGrantsSection() {
@@ -173,11 +215,7 @@ export function ApprovalAuditGrantsSection() {
                   <div class="min-w-0 flex-1 space-y-1">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent-primary)]">
-                        {grant.kind === "class"
-                          ? t("approval.grantKindClass")
-                          : grant.kind === "workspace_dir"
-                            ? t("approval.grantKindWorkspaceDir")
-                            : grant.tool || grant.kind}
+                        {grantKindLabel(grant)}
                       </span>
                       <span class="truncate font-medium text-[var(--text-primary)]">
                         {grant.sessionTitle || grant.sessionID}
@@ -185,6 +223,13 @@ export function ApprovalAuditGrantsSection() {
                       <span class="text-[11px] text-[var(--text-muted)]">
                         {formatTime(grant.createdAt)}
                       </span>
+                      <Show when={formatGrantExpiry(grant.expiresAt)}>
+                        {(expText) => (
+                          <span class="rounded border border-[var(--warn-border)] bg-[var(--warn-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--warn-text)]">
+                            {expText()}
+                          </span>
+                        )}
+                      </Show>
                     </div>
                     <pre class="overflow-x-auto rounded bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap break-all">
                       {grant.kind === "class"

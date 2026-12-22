@@ -50,7 +50,7 @@ import {
   type ConvoyTaskState,
 } from "../../store/workspace";
 import { isWorkSurface } from "../layout/surface-extension";
-import ApprovalGateCard from "../approval/ApprovalGateCard";
+import ApprovalDockStack from "../approval/ApprovalDockStack";
 import QuestionDock from "../approval/QuestionDock";
 import { FileIcon } from "../icons";
 import ChangedFilesSummary from "./ChangedFilesSummary";
@@ -268,13 +268,7 @@ export default function ComposerShelf() {
       </Show>
 
       {/* Kilo SessionDock: Docked Permission Approvals (Never scrolls out of view) */}
-      <Show when={pendingPermissions().length > 0}>
-        <div class="mb-2.5 space-y-2">
-          <For each={pendingPermissions()}>
-            {(request) => <ApprovalGateCard request={request} />}
-          </For>
-        </div>
-      </Show>
+      <ApprovalDockStack requests={pendingPermissions()} />
 
       {/* Context chips share one shelf with the compact task entry on the right. */}
       <div class="flex items-center gap-2">

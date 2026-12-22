@@ -1,18 +1,12 @@
 // web/src/components/approval/ApprovalGateCard.tsx
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
-  Check,
-  ChevronDown,
-  ChevronUp,
+  Bot,
   Clock,
-  ExternalLink,
+  Folder,
   Info,
-  LoaderCircle,
   ShieldAlert,
-  SlidersHorizontal,
   Terminal,
-  X,
-  Zap,
 } from "lucide-solid";
 import type { PermissionRequest } from "../../services/sse-types";
 import {
@@ -22,6 +16,7 @@ import {
   approveDevelopmentGrant,
   developmentGrantOffer,
   errorMessageOf,
+  findCachedSessionByID,
   findWorkspaceProfileById,
   explainPermissionRequest,
   indexedSession,
@@ -34,21 +29,27 @@ import {
   isPermissionGoneError,
   isRunnerPermissionID,
   markPermissionResolved,
-  openChangedFileInInspector,
   openEditWorkspaceModal,
   replyPermissionRequest,
+  resolveRootSessionID,
+  resolveSubagentTitle,
   sessionGrantRefusal,
   workspace,
   workspaceDirGrantName,
-  workspaceDirGrantPath,
   type PermissionReplyMode,
 } from "../../store/workspace";
-import { DiffChanges, FileIcon } from "../icons";
-import FileDiffBlock from "../inspector/LazyFileDiffBlock";
 import { t } from "../../i18n";
 import { confirmAction } from "../settings/confirm-dialog";
+import { ApprovalCardActions, type ApprovalBusyState } from "./ApprovalCardActions";
 import {
+  ApprovalDiffList,
+  ApprovalRuleAccordion,
+  formatApprovalCountdown,
+} from "./ApprovalCardPreviews";
+import {
+  approvalToolBadgeLabel,
   deriveHierarchicalRules,
+  extraBackendApprovalCategories,
   extractPermissionDiffs,
   isPersistableRule,
   mcpDoomLoopPreview,
@@ -56,15 +57,14 @@ import {
 } from "./approval-helpers";
 
 /**
- * Ported from kilocode PermissionDock.tsx & PermissionDiff.tsx:
- * Supports command preview, multi-file PermissionDiff cards, hierarchical rule toggles,
- * and Reject-with-Feedback steering.
+ * Supports command preview, multi-file PermissionDiff cards, hierarchical rule
+ * toggles, contextual cwd/subagent display, and Reject-with-Feedback steering.
  */
 export default function ApprovalGateCard(props: {
   request: PermissionRequest;
   embedded?: boolean;
 }) {
-  const [busy, setBusy] = createSignal<null | "once" | "always" | "reject" | "class" | "computer_auto">(null);
+  const [busy, setBusy] = createSignal<ApprovalBusyState>(null);
   const [rejecting, setRejecting] = createSignal(false);
   const [feedback, setFeedback] = createSignal("");
   const [rulesExpanded, setRulesExpanded] = createSignal(false);
@@ -107,8 +107,10 @@ export default function ApprovalGateCard(props: {
   });
 
   const diffs = createMemo(() => extractPermissionDiffs(props.request));
-  const patchReason = () => isRunnerPermissionID(props.request.id) && props.request.metadata?.tool === "apply_patch"
-    ? props.request.metadata.nativePatchReason : undefined;
+  const patchReason = () =>
+    isRunnerPermissionID(props.request.id) && props.request.metadata?.tool === "apply_patch"
+      ? props.request.metadata.nativePatchReason
+      : undefined;
   const patchBody = (): string => {
     const text = props.request.metadata?.args?.patch;
     return typeof text === "string" && text.trim() ? text : "";
@@ -128,12 +130,17 @@ export default function ApprovalGateCard(props: {
     const dir = session?.directory || approvalRequestDirectory(props.request);
     return (session?.projectID && findWorkspaceProfileById(session.projectID)?.id) || dir || undefined;
   });
-  const rules = createMemo(() => patchReason() ? [] : deriveHierarchicalRules(props.request, command()));
+  const rules = createMemo(() => (patchReason() ? [] : deriveHierarchicalRules(props.request, command())));
   const isDestructive = createMemo(() => isDestructivePermissionRequest(props.request));
   const isRunner = createMemo(() => isRunnerPermissionID(props.request.id));
   const isDoomLoop = () => props.request.permission === "doom_loop";
+  const isProductionSSH = () => props.request.metadata?.productionSSH === true;
+  const isExplicitAskOnceOnly = () =>
+    props.request.metadata?.explicitAskOnceOnly === true ||
+    (props.request.metadata?.explicitAsk === true && props.request.permission === "bash");
+  const isDesktopOnly = () => props.request.metadata?.desktopOnly === true;
   // Presentation only: this request is still high-risk for approval policy.
-  const showHighRisk = () => isDestructive() && !isDoomLoop();
+  const showHighRisk = () => (isDestructive() || isProductionSSH()) && !isDoomLoop();
   const mcpLoop = createMemo(() => mcpDoomLoopPreview(props.request));
   const sessionWorktree = createMemo(() => {
     const metaWt =
@@ -142,6 +149,23 @@ export default function ApprovalGateCard(props: {
         : "";
     if (metaWt) return metaWt;
     return approvalRequestDirectory(props.request) || workspace.rootDir || "";
+  });
+  const contextCwd = createMemo(() => {
+    const rawCwd =
+      typeof props.request.metadata?.cwd === "string" ? props.request.metadata.cwd.trim() : "";
+    return rawCwd || approvalRequestDirectory(props.request) || "";
+  });
+  const subagentLabel = createMemo(() => {
+    const subID =
+      (typeof props.request.subagentSessionID === "string" && props.request.subagentSessionID.trim()) ||
+      (typeof props.request.metadata?.subagentSessionID === "string" &&
+        props.request.metadata.subagentSessionID.trim()) ||
+      "";
+    if (!subID) return "";
+    const rootID = resolveRootSessionID(props.request.sessionID) || props.request.sessionID;
+    const rootSession = findCachedSessionByID(rootID);
+    const subSession = findCachedSessionByID(subID);
+    return resolveSubagentTitle(rootID, subID, subSession?.title, rootSession?.title).label || "";
   });
   const approvalReason = createMemo(() =>
     explainPermissionRequest(props.request, { worktree: sessionWorktree() })
@@ -163,48 +187,72 @@ export default function ApprovalGateCard(props: {
             : t("approval.reasonExternalWorkspaceFolderEdit");
         }
         return props.request.metadata.patchWorkspace === "isolated"
-          ? t("approval.patchOutsideWorktree") : t("approval.patchOutsideWorkspace");
-      case "patch_secret": return t("approval.reasonSecretRead");
-      case "patch_protected": return t("approval.reasonProtectedPath");
-      case "patch_remove": return t("approval.patchRemovesFile");
-      case "patch_policy": return t("approval.reasonModePolicy");
+          ? t("approval.patchOutsideWorktree")
+          : t("approval.patchOutsideWorkspace");
+      case "patch_secret":
+        return t("approval.reasonSecretRead");
+      case "patch_protected":
+        return t("approval.reasonProtectedPath");
+      case "patch_remove":
+        return t("approval.patchRemovesFile");
+      case "patch_policy":
+        return t("approval.reasonModePolicy");
     }
     const info = approvalReason();
-    const reason = isRunner() && approvalReasonLabel(props.request.metadata?.hoxiApprovalReason);
+    const extraBackend = isRunner()
+      ? approvalReasonLabel(
+          extraBackendApprovalCategories(info.code, props.request.metadata?.hoxiApprovalReason)
+        )
+      : "";
     const base = approvalReasonLabel(info.code) || t("approval.reasonModePolicy");
-    const detail = info.detail ? t("approval.reasonWithDetail", { reason: base, detail: info.detail }) : base;
-    if (!reason || reason === base) return detail;
-    return info.severity === "danger" ? `${detail} · ${reason}` : reason;
+    const detail = info.detail
+      ? t("approval.reasonWithDetail", { reason: base, detail: info.detail })
+      : base;
+    if (!extraBackend || extraBackend === base) return detail;
+    return info.severity === "danger" ? `${detail} · ${extraBackend}` : extraBackend;
   });
   const sessionClassLabel = createMemo(() => {
     const classes = sessionClasses();
     if (classes.length === 0) return t("approval.allowSessionClass");
-    if (classes.every(isFileGrantClass)) return classes.length > 1
-      ? t("approval.allowSessionFiles", { count: classes.length }) : t("approval.allowSessionFile");
-    if (classes.every(isWorkspaceDirGrantClass)) return classes.length > 1
-      ? t("approval.allowSessionWorkspaceDirs", { count: classes.length })
-      : t("approval.allowSessionWorkspaceDir", { name: workspaceDirGrantName(classes[0]) });
+    if (classes.every(isFileGrantClass)) {
+      return classes.length > 1
+        ? t("approval.allowSessionFiles", { count: classes.length })
+        : t("approval.allowSessionFile");
+    }
+    if (classes.every(isWorkspaceDirGrantClass)) {
+      return classes.length > 1
+        ? t("approval.allowSessionWorkspaceDirs", { count: classes.length })
+        : t("approval.allowSessionWorkspaceDir", { name: workspaceDirGrantName(classes[0]) });
+    }
     if (classes.every(isSSHGrantClass)) return t("approval.allowSessionSSH");
-    if (classes.length === 1 && classes[0] === "inline-script") return t("approval.allowSessionInlineScript");
+    if (classes.length === 1 && classes[0] === "inline-script") {
+      return t("approval.allowSessionInlineScript");
+    }
     return t("approval.allowSessionClass");
   });
-  // The gate keeps no session grant for an opaque command or an ungrantable
-  // external edit, so the card does not offer one.
+  // The gate keeps no session grant for an opaque command, production SSH,
+  // explicit once-only ask rules, or an ungrantable external edit.
   const externalEditOnceOnly = createMemo(
     () => !patchReason() && Boolean(externalEditScope()) && sessionClasses().length === 0
   );
   const grantUnavailable = createMemo(
     () =>
       oneTimePathScope() ||
+      isProductionSSH() ||
+      isExplicitAskOnceOnly() ||
       externalEditOnceOnly() ||
       (sessionClasses().length === 0 && sessionGrantRefusal(props.request) === "opaque")
   );
   const grantUnavailableHint = createMemo(() => {
     if (oneTimePathScope()) return t("approval.sessionGrantUnavailablePathScope");
+    if (isProductionSSH()) return t("approval.sessionGrantUnavailableProductionSSH");
+    if (isExplicitAskOnceOnly()) return t("approval.sessionGrantUnavailableExplicitRule");
     const perm = props.request.permission;
     if (sessionClasses().length > 0 || perm === "doom_loop" || perm === "hoxi_computer") return "";
     if (externalEditOnceOnly()) return t("approval.sessionGrantUnavailableExternalEdit");
-    if (isDestructive() || patchReason() || perm === "hoxi_schedule") return t("approval.sessionGrantUnavailableRisk");
+    if (isDestructive() || patchReason() || perm === "hoxi_schedule") {
+      return t("approval.sessionGrantUnavailableRisk");
+    }
     return grantUnavailable() ? t("approval.sessionGrantUnavailableOpaque") : "";
   });
 
@@ -233,18 +281,33 @@ export default function ApprovalGateCard(props: {
 
   const grantSessionClass = async (scope?: "session" | "project") => {
     if (busy()) return;
-    const req = props.request, id = req.id, offer = dev();
+    const req = props.request;
+    const id = req.id;
+    const offer = dev();
     setBusy("class");
     setError(null);
     try {
       if (scope && offer) {
-        if (scope === "project" && !(await confirmAction(t("approval.developmentConfirm", {
-          directory: offer.directory, tool: offer.executable, action: offer.action,
-          scope: t("approval.developmentScope"), risk: t("approval.developmentRisk"),
-        })))) return;
+        if (
+          scope === "project" &&
+          !(await confirmAction(
+            t("approval.developmentConfirm", {
+              directory: offer.directory,
+              tool: offer.executable,
+              action: offer.action,
+              scope: t("approval.developmentScope"),
+              risk: t("approval.developmentRisk"),
+            }),
+            { danger: true }
+          ))
+        ) {
+          return;
+        }
         if (props.request.id !== id || offer.id !== dev()?.id) return;
         await approveDevelopmentGrant(req, scope);
-      } else if (!scope) await replyPermissionRequest(req, "once", { grantClass: true });
+      } else if (!scope) {
+        await replyPermissionRequest(req, "once", { grantClass: true });
+      }
     } catch (err) {
       if (props.request.id !== id) return;
       if (isPermissionGoneError(err)) {
@@ -288,14 +351,9 @@ export default function ApprovalGateCard(props: {
   };
 
   /**
-   * The rule list is the write path: picking a rule settles the pending request
-   * in one go, so a selection never dead-ends when the outer Always button is
-   * hidden. Deny rules are persisted as picked (fail closed, except the bare
-   * `*` catch-all). Allow rules are only persisted when exact: a saved glob
-   * like `git *` would let a destructive variant (`git push --force`) skip the
-   * gate, so a wildcard prefix only settles this request through the
-   * session-scoped "always" reply. Destructive requests can only pick a deny
-   * rule (AGENTS 2.2.6).
+   * Picking a rule settles the pending request immediately. Deny rules persist
+   * globally (except bare `*`); allow rules only persist when exact, while
+   * wildcard allow rules stay session-scoped through `reply: "always"`.
    */
   const applyRuleDecision = (rule: string, decision: "allow" | "deny") => {
     if (busy()) return;
@@ -343,6 +401,8 @@ export default function ApprovalGateCard(props: {
     return secs !== null && secs <= 60;
   });
 
+  const toolBadge = createMemo(() => approvalToolBadgeLabel(props.request));
+
   return (
     <div
       class={
@@ -356,7 +416,7 @@ export default function ApprovalGateCard(props: {
       }
     >
       <div
-        class={`flex items-center gap-2 px-3.5 py-2 border-b shrink-0 ${
+        class={`flex items-center gap-1.5 px-3.5 py-2 border-b shrink-0 ${
           props.embedded
             ? "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
             : showHighRisk()
@@ -375,7 +435,11 @@ export default function ApprovalGateCard(props: {
             showHighRisk() ? "text-[var(--danger-text)]" : "text-[var(--warn-text)]"
           }`}
         >
-          {isDoomLoop() ? t("approval.doomLoopBadge") : showHighRisk() ? t("approval.highRiskBadge") : t("approval.title")}
+          {isDoomLoop()
+            ? t("approval.doomLoopBadge")
+            : showHighRisk()
+              ? t("approval.highRiskBadge")
+              : t("approval.title")}
         </span>
         <span
           class={`whitespace-nowrap shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] ${
@@ -384,8 +448,18 @@ export default function ApprovalGateCard(props: {
               : "bg-[var(--bg-panel)]/75 text-[var(--text-secondary)]"
           }`}
         >
-          {props.request.permission || "tool"}
+          {toolBadge()}
         </span>
+        <Show when={isProductionSSH()}>
+          <span class="whitespace-nowrap shrink-0 rounded-md border border-[var(--danger-border)] bg-[var(--danger-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--danger-text)]">
+            {t("approval.productionSSHBadge")}
+          </span>
+        </Show>
+        <Show when={isDesktopOnly() && !isComputerRequest()}>
+          <span class="whitespace-nowrap shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
+            {t("approval.desktopOnlyBadge")}
+          </span>
+        </Show>
         <div class="ml-auto flex items-center gap-1.5 shrink-0">
           <Show when={remainingSeconds() !== null}>
             <span
@@ -397,7 +471,7 @@ export default function ApprovalGateCard(props: {
               title={t("approval.timeoutHint")}
             >
               <Clock size={10} class="shrink-0" />
-              {t("approval.expiresIn", { seconds: remainingSeconds() ?? 0 })}
+              {formatApprovalCountdown(remainingSeconds() ?? 0)}
             </span>
           </Show>
         </div>
@@ -408,6 +482,29 @@ export default function ApprovalGateCard(props: {
           props.embedded ? "flex-1 min-h-0 overflow-y-auto" : "max-h-[300px] overflow-y-auto"
         }`}
       >
+        <Show when={!props.embedded && (contextCwd() || subagentLabel())}>
+          <div class="flex items-center gap-2 text-[11px] text-[var(--text-muted)] min-w-0">
+            <Show when={contextCwd()}>
+              <span
+                class="inline-flex items-center gap-1 min-w-0 truncate font-mono"
+                title={`${t("approval.cwdLabel")}: ${contextCwd()}`}
+              >
+                <Folder size={11} class="shrink-0 opacity-75" />
+                <span class="truncate">{contextCwd()}</span>
+              </span>
+            </Show>
+            <Show when={subagentLabel()}>
+              <span
+                class="inline-flex items-center gap-1 rounded-md bg-[var(--accent-surface)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-primary)] shrink-0 max-w-[140px]"
+                title={subagentLabel()}
+              >
+                <Bot size={10.5} class="shrink-0" />
+                <span class="truncate">{subagentLabel()}</span>
+              </span>
+            </Show>
+          </div>
+        </Show>
+
         <Show when={!isDoomLoop()}>
           <div
             class={`flex items-start gap-1.5 rounded-md px-2.5 py-1.5 text-[11.5px] leading-snug ${
@@ -422,18 +519,32 @@ export default function ApprovalGateCard(props: {
             <span class="min-w-0">
               <span class="font-medium">{t("approval.reasonPrefix")}</span>
               {approvalReasonText()}
-              <Show when={patchReason() && patchReason() !== "patch_remove" && props.request.metadata.patchRemoves === true}>
-                {" · "}{t("approval.patchRemovesFile")}
+              <Show
+                when={
+                  patchReason() &&
+                  patchReason() !== "patch_remove" &&
+                  props.request.metadata.patchRemoves === true
+                }
+              >
+                {" · "}
+                {t("approval.patchRemovesFile")}
               </Show>
               <Show when={patchReason() && props.request.metadata.filepath}>
                 <code class="ml-1 break-all">{String(props.request.metadata.filepath)}</code>
               </Show>
             </span>
           </div>
-          <Show when={patchWorkspace()}>{(project) => (
-            <button type="button" class="text-xs underline text-[var(--accent-primary)] cursor-pointer"
-              onClick={() => openEditWorkspaceModal(project())}>{t("approval.managePatchFolders")}</button>
-          )}</Show>
+          <Show when={patchWorkspace()}>
+            {(project) => (
+              <button
+                type="button"
+                class="text-xs underline text-[var(--accent-primary)] cursor-pointer"
+                onClick={() => openEditWorkspaceModal(project())}
+              >
+                {t("approval.managePatchFolders")}
+              </button>
+            )}
+          </Show>
         </Show>
         <Show when={description()}>
           <p
@@ -463,7 +574,10 @@ export default function ApprovalGateCard(props: {
               <div class="space-y-1">
                 <For each={props.request.patterns}>
                   {(pattern) => (
-                    <pre class="overflow-auto rounded-lg bg-[var(--bg-code)] px-2.5 py-1.5 font-mono leading-relaxed text-[var(--text-primary)] selectable-text whitespace-pre-wrap break-all" style={{ "font-size": "var(--app-code-text-size)" }}>
+                    <pre
+                      class="overflow-auto rounded-lg bg-[var(--bg-code)] px-2.5 py-1.5 font-mono leading-relaxed text-[var(--text-primary)] selectable-text whitespace-pre-wrap break-all"
+                      style={{ "font-size": "var(--app-code-text-size)" }}
+                    >
                       {pattern}
                     </pre>
                   )}
@@ -472,16 +586,27 @@ export default function ApprovalGateCard(props: {
             </Show>
           }
         >
-          <div class="flex items-start gap-2 rounded-lg bg-[var(--bg-code)] px-3 py-2 font-mono text-[var(--text-primary)]" style={{ "font-size": "var(--app-code-text-size)" }}>
+          <div
+            class="flex items-start gap-2 rounded-lg bg-[var(--bg-code)] px-3 py-2 font-mono text-[var(--text-primary)]"
+            style={{ "font-size": "var(--app-code-text-size)" }}
+          >
             <Terminal size={13} class="mt-0.5 text-[var(--accent-primary)] shrink-0" />
-            <pre class="max-h-[240px] flex-1 min-w-0 overflow-auto whitespace-pre-wrap break-all selectable-text">{command()}</pre>
+            <pre class="max-h-[240px] flex-1 min-w-0 overflow-auto whitespace-pre-wrap break-all selectable-text">
+              {command()}
+            </pre>
           </div>
         </Show>
 
         <Show when={patchReason()}>
-          <Show when={!missingPatch()} fallback={<p role="alert">{t("approval.patchPreviewUnavailable")}</p>}>
-            <details><summary class="cursor-pointer text-xs">{t("approval.patchPreview")}</summary>
-              <pre class="overflow-auto whitespace-pre-wrap break-all selectable-text">{patchBody()}</pre>
+          <Show
+            when={!missingPatch()}
+            fallback={<p role="alert">{t("approval.patchPreviewUnavailable")}</p>}
+          >
+            <details>
+              <summary class="cursor-pointer text-xs">{t("approval.patchPreview")}</summary>
+              <pre class="overflow-auto whitespace-pre-wrap break-all selectable-text">
+                {patchBody()}
+              </pre>
             </details>
           </Show>
         </Show>
@@ -489,7 +614,9 @@ export default function ApprovalGateCard(props: {
           {({ targeted, hasCursor }) => (
             <div class="text-[11.5px] text-[var(--text-secondary)] break-words">
               {targeted ? t("approval.doomLoopMcpTargeted") : t("approval.doomLoopMcpAllServers")}
-              <Show when={hasCursor}><div>{t("approval.doomLoopMcpHasCursor")}</div></Show>
+              <Show when={hasCursor}>
+                <div>{t("approval.doomLoopMcpHasCursor")}</div>
+              </Show>
             </div>
           )}
         </Show>
@@ -507,115 +634,18 @@ export default function ApprovalGateCard(props: {
           </div>
         </Show>
 
-        {/* Kilo PermissionDiff: Structured File Diff Preview Cards */}
-        <Show when={diffs().length > 0}>
-          <div class="space-y-2">
-            <For each={diffs()}>
-              {(item) => (
-                <div class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
-                  <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-inset)] px-2.5 py-1.5 text-[11px]">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <FileIcon
-                        node={{ path: item.file, type: "file" }}
-                        class="w-3.5 h-3.5 shrink-0"
-                      />
-                      <span class="truncate font-mono text-[var(--text-primary)]">
-                        {item.file}
-                      </span>
-                    </div>
-                    <div class="flex items-center gap-2 shrink-0">
-                      <Show when={item.additions > 0 || item.deletions > 0}>
-                        <DiffChanges
-                          changes={{ additions: item.additions, deletions: item.deletions }}
-                        />
-                      </Show>
-                      <button
-                        type="button"
-                         onClick={() => openChangedFileInInspector(item)}
-                        class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                        title={t("approval.openDiffInInspector")}
-                      >
-                        <ExternalLink size={11} />
-                      </button>
-                    </div>
-                  </div>
-                  <FileDiffBlock
-                    patch={item.patch}
-                    diff={item.diff}
-                    diffStyle="unified"
-                    maxHeight={160}
-                  />
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+        <ApprovalDiffList diffs={diffs()} />
 
-        {/* Kilo Hierarchical Rule Toggles (OpenCode config only; agy uses session "always") */}
         <Show when={rules().length > 0 && !isRunnerPermissionID(props.request.id)}>
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 px-2.5 py-1.5">
-            <button
-              type="button"
-              onClick={() => setRulesExpanded((v) => !v)}
-              class="flex w-full items-center justify-between text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              <span class="inline-flex items-center gap-1.5 font-medium">
-                <SlidersHorizontal size={11} class="text-[var(--accent-primary)]" />
-                <span>
-                  {t("approval.autoApproveRules", { count: rules().length })}
-                </span>
-              </span>
-              {rulesExpanded() ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-            </button>
-
-            <Show when={rulesExpanded()}>
-              <div class="mt-1.5 space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-                <p class="pb-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  {t("approval.ruleScopeHint")}
-                </p>
-                <For each={rules()}>
-                  {(rule) => {
-                    const dec = () => selectedRules()[rule];
-                    return (
-                      <div class="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                        <code class="truncate font-mono text-[var(--text-primary)] bg-[var(--bg-inset)] px-1.5 py-0.5 rounded">
-                          {rule}
-                        </code>
-                        <div class="flex items-center gap-1 shrink-0">
-                          <Show when={!isDestructive() && !grantUnavailable()}>
-                            <button
-                              type="button"
-                              disabled={!!busy()}
-                              onClick={() => applyRuleDecision(rule, "allow")}
-                              class={`rounded px-2 py-0.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                                dec() === "allow"
-                                  ? "bg-[var(--ok-surface)] text-[var(--ok-text)] border border-[var(--ok-border)]"
-                                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                              }`}
-                            >
-                              {t("approval.ruleAlwaysAllow")}
-                            </button>
-                          </Show>
-                          <button
-                            type="button"
-                            disabled={!!busy()}
-                            onClick={() => applyRuleDecision(rule, "deny")}
-                            class={`rounded px-2 py-0.5 text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                              dec() === "deny"
-                                ? "bg-[var(--danger-surface)] text-[var(--danger-text)] border border-[var(--danger-border)]"
-                                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
-                            }`}
-                          >
-                            {t("approval.ruleAlwaysDeny")}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-          </div>
+          <ApprovalRuleAccordion
+            rules={rules()}
+            expanded={rulesExpanded()}
+            onToggleExpand={() => setRulesExpanded((v) => !v)}
+            selectedRules={selectedRules()}
+            allowRuleEnabled={!isDestructive() && !grantUnavailable()}
+            disabled={!!busy()}
+            onPickRule={applyRuleDecision}
+          />
         </Show>
 
         <Show when={rejecting()}>
@@ -642,13 +672,17 @@ export default function ApprovalGateCard(props: {
           </div>
         </Show>
 
-        <Show when={dev()}>{(offer) => (
-          <div class="space-y-1 break-all rounded-lg bg-[var(--bg-inset)] px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
-            <code>{offer().directory}/{offer().executable} · {offer().action}</code>
-            <p>{t("approval.developmentScope")}</p>
-            <p class="text-[var(--warn-text)]">{t("approval.developmentRisk")}</p>
-          </div>
-        )}</Show>
+        <Show when={dev()}>
+          {(offer) => (
+            <div class="space-y-1 break-all rounded-lg bg-[var(--bg-inset)] px-3 py-2 text-[11.5px] text-[var(--text-secondary)]">
+              <code>
+                {offer().directory}/{offer().executable} · {offer().action}
+              </code>
+              <p>{t("approval.developmentScope")}</p>
+              <p class="text-[var(--warn-text)]">{t("approval.developmentRisk")}</p>
+            </div>
+          )}
+        </Show>
         <Show when={!dev() && grantUnavailableHint()}>
           <div class="text-[11px] leading-relaxed text-[var(--text-muted)]">
             {grantUnavailableHint()}
@@ -660,141 +694,46 @@ export default function ApprovalGateCard(props: {
         </Show>
       </div>
 
-      <div
-        class={`flex flex-wrap items-center gap-2 px-3.5 py-2 border-t shrink-0 ${
-          props.embedded
-            ? "border-[var(--border-subtle)] bg-[var(--bg-inset)]/40"
-            : showHighRisk()
-              ? "border-[var(--danger-border)]/45 bg-[var(--bg-panel)]/50"
-              : "border-[var(--warn-border)] bg-[var(--bg-panel)]/40"
-        }`}
-      >
-        <Show when={sessionClasses().length > 1 && sessionClasses().every(isFileGrantClass)}>
-          <div class="w-full break-all text-xs text-[var(--text-secondary)]">
-            {t("approval.sessionFileScope")}<ul><For each={sessionClasses()}>{(cls) => <li>{grantClassLabel(cls)}</li>}</For></ul>
-          </div>
-        </Show>
-        <Show when={sessionClasses().length > 0 && sessionClasses().every(isWorkspaceDirGrantClass)}>
-          <div class="w-full break-all text-xs text-[var(--text-secondary)]">
-            {t("approval.sessionWorkspaceDirScope")}
-            <ul class="mt-0.5 font-mono text-[11px] text-[var(--text-primary)]">
-              <For each={sessionClasses()}>{(cls) => <li>{workspaceDirGrantPath(cls)}</li>}</For>
-            </ul>
-          </div>
-        </Show>
-        <Show
-          when={rejecting()}
-          fallback={
-            <>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-surface)] hover:opacity-90 px-3 py-1 text-[12px] font-medium text-[var(--ok-text)] disabled:opacity-50 transition-opacity cursor-pointer"
-                disabled={!!busy() || missingPatch()}
-                onClick={() => void reply("once")}
-              >
-                <Show when={busy() !== "once"} fallback={<LoaderCircle size={12} class="animate-spin" />}>
-                  <Check size={12} />
-                </Show>
-                {t("approval.allowOnce")}
-              </button>
-              <Show when={dev()}>
-                <For each={["session", "project"] as const}>{(scope) => (
-                  <button type="button" disabled={!!busy() || remainingSeconds() === 0} onClick={() => void grantSessionClass(scope)}
-                    class="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] px-3 py-1 text-xs font-medium text-[var(--accent-primary)] hover:opacity-90 disabled:opacity-50 cursor-pointer">
-                    {t(scope === "session" ? "approval.developmentSession" : "approval.developmentProject")}
-                  </button>
-                )}</For>
-              </Show>
-              <Show when={isComputerRequest()}>
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] hover:opacity-90 px-3 py-1 text-[12px] font-medium text-[var(--accent-primary)] disabled:opacity-50 transition-opacity cursor-pointer"
-                  disabled={!!busy()}
-                  title={t("approval.allowComputerContinuousScope")}
-                  onClick={() => void enableComputerContinuous()}
-                >
-                  <Show
-                    when={busy() !== "computer_auto"}
-                    fallback={<LoaderCircle size={12} class="animate-spin" />}
-                  >
-                    <Zap size={12} />
-                  </Show>
-                  {computerAppName()
-                    ? t("approval.allowComputerContinuousApp", { app: computerAppName() })
-                    : t("approval.allowComputerContinuous")}
-                </button>
-              </Show>
-              <Show
-                when={
-                  props.request.permission !== "hoxi_computer" &&
-                  props.request.permission !== "hoxi_schedule" &&
-                  props.request.permission !== "video_read" &&
-                  !props.request.metadata?.desktopOnly &&
-                  !grantUnavailable() && !dev() &&
-                  !missingPatch() &&
-                  (!patchReason() || sessionClasses().length > 0) &&
-                  (isDoomLoop() ? isRunner() : sessionClasses().length > 0 || !isDestructive())
-                }
-              >
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)] hover:opacity-90 px-3 py-1 text-[12px] font-medium text-[var(--accent-primary)] disabled:opacity-50 transition-opacity cursor-pointer"
-                  disabled={!!busy()}
-                  title={
-                    sessionClasses().length > 0
-                      ? t("approval.sessionClassScope", {
-                          classes: sessionClasses().map(grantClassLabel).join(t("approval.grantClassSeparator")),
-                        })
-                      : runnerScopeHint() || undefined
-                  }
-                  onClick={() =>
-                    sessionClasses().length > 0 ? void grantSessionClass() : void reply("always")
-                  }
-                >
-                  <Show
-                    when={busy() !== "class" && busy() !== "always"}
-                    fallback={<LoaderCircle size={12} class="animate-spin" />}
-                  >
-                    <Zap size={12} />
-                  </Show>
-                  {sessionClasses().length > 0 ? sessionClassLabel() : alwaysButtonLabel()}
-                </button>
-              </Show>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-surface)] hover:opacity-90 px-3 py-1 text-[12px] font-medium text-[var(--danger-text)] disabled:opacity-50 transition-opacity cursor-pointer"
-                disabled={!!busy()}
-                onClick={() => setRejecting(true)}
-              >
-                <X size={12} />
-                {t("approval.reject")}…
-              </button>
-            </>
-          }
-        >
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg bg-[var(--status-danger)] text-white hover:opacity-90 px-3 py-1 text-[12px] font-medium disabled:opacity-50 transition-opacity cursor-pointer"
-            disabled={!!busy()}
-            onClick={() => void reply("reject")}
-          >
-            <Show when={busy() !== "reject"} fallback={<LoaderCircle size={12} class="animate-spin" />}>
-              <X size={12} />
-            </Show>
-            <span>{feedback().trim() ? t("approval.rejectWithFeedback") : t("approval.reject")}</span>
-            <kbd class="hoxi-kbd">↵</kbd>
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            disabled={!!busy()}
-            onClick={() => setRejecting(false)}
-          >
-            <span>{t("common.cancel")}</span>
-            <kbd class="hoxi-kbd">Esc</kbd>
-          </button>
-        </Show>
-      </div>
+      <ApprovalCardActions
+        embedded={props.embedded}
+        showHighRisk={showHighRisk()}
+        busy={busy()}
+        rejecting={rejecting()}
+        feedback={feedback()}
+        missingPatch={missingPatch()}
+        remainingSeconds={remainingSeconds()}
+        devOffer={dev()}
+        isComputerRequest={isComputerRequest()}
+        computerAppName={computerAppName()}
+        showSessionGrantButton={
+          props.request.permission !== "hoxi_computer" &&
+          props.request.permission !== "hoxi_schedule" &&
+          props.request.permission !== "video_read" &&
+          !isDesktopOnly() &&
+          !grantUnavailable() &&
+          !dev() &&
+          !missingPatch() &&
+          (!patchReason() || sessionClasses().length > 0) &&
+          (isDoomLoop() ? isRunner() : sessionClasses().length > 0 || !isDestructive())
+        }
+        sessionClasses={sessionClasses()}
+        sessionClassLabel={sessionClassLabel()}
+        alwaysButtonLabel={alwaysButtonLabel()}
+        alwaysTitle={
+          sessionClasses().length > 0
+            ? t("approval.sessionClassScope", {
+                classes: sessionClasses()
+                  .map(grantClassLabel)
+                  .join(t("approval.grantClassSeparator")),
+              })
+            : runnerScopeHint() || undefined
+        }
+        onReply={(mode) => void reply(mode)}
+        onGrantClass={(scope) => void grantSessionClass(scope)}
+        onEnableComputerContinuous={() => void enableComputerContinuous()}
+        onStartReject={() => setRejecting(true)}
+        onCancelReject={() => setRejecting(false)}
+      />
     </div>
   );
 }

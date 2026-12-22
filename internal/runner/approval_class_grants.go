@@ -36,6 +36,7 @@ type openCodeAsk struct {
 	sessionID string
 	dir       string
 	at        time.Time
+	expiresAt time.Time
 }
 
 func isShellPermissionItem(item map[string]interface{}) bool {
@@ -50,7 +51,11 @@ func isShellPermissionItem(item map[string]interface{}) bool {
 // request needs within dir, or nil when any part of it falls outside the
 // grantable classes.
 func grantableRequestClasses(item map[string]interface{}, dir string) []string {
-	if firstString(itemMetadata(item)[approvalOnceReasonKey]) == approvalSourcePathScope {
+	meta := itemMetadata(item)
+	if explicit, _ := meta["explicitAsk"].(bool); explicit {
+		return nil
+	}
+	if firstString(meta[approvalOnceReasonKey]) == approvalSourcePathScope {
 		return nil
 	}
 	if editPermissions[permissionName(item)] {
@@ -65,7 +70,6 @@ func grantableRequestClasses(item map[string]interface{}, dir string) []string {
 	if strings.TrimSpace(dir) == "" || !isShellPermissionItem(item) {
 		return nil
 	}
-	meta := itemMetadata(item)
 	if destructive, _ := meta["destructive"].(bool); destructive {
 		return nil
 	}
@@ -255,13 +259,13 @@ func (g *approvalGate) hasClassGrants(sessionID string, classes []string) bool {
 	return len(classes) > 0
 }
 
-func (g *approvalGate) rememberOpenCodeAsk(id string, ask openCodeAsk) (added bool, evictedID string) {
+func (g *approvalGate) rememberOpenCodeAsk(id string, ask openCodeAsk) (added bool, evictedID string, expiresAt time.Time) {
 	if id == "" {
-		return false, ""
+		return false, "", time.Time{}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	_, exists := g.openCodeAsks[id]
+	existing, exists := g.openCodeAsks[id]
 	if !exists && len(g.openCodeAsks) >= maxOpenCodeAsks {
 		oldestID, oldest := "", time.Time{}
 		for k, v := range g.openCodeAsks {
@@ -272,9 +276,12 @@ func (g *approvalGate) rememberOpenCodeAsk(id string, ask openCodeAsk) (added bo
 		delete(g.openCodeAsks, oldestID)
 		evictedID = oldestID
 	}
+	if exists && !existing.expiresAt.IsZero() {
+		ask.expiresAt = existing.expiresAt
+	}
 	ask.at = time.Now()
 	g.openCodeAsks[id] = ask
-	return !exists, evictedID
+	return !exists, evictedID, ask.expiresAt
 }
 
 func (g *approvalGate) openCodeAskFor(id string) (openCodeAsk, bool) {

@@ -179,12 +179,14 @@ export function exactAllowRules(
 }
 
 /**
- * Rules persisted alongside a reply. `always` saves the exact allow rules so
- * the decision survives a restart instead of only this session; `reject` only
- * keeps explicitly picked deny rules. Destructive requests persist nothing.
+ * Rules persisted alongside a reply. Only rules explicitly selected in the
+ * rule accordion persist to the global permission config: clicking the main
+ * "Always Allow (Session)" button stays strictly session-scoped in Go memory
+ * (approval_opencode_always.go) instead of silently writing global rules.
+ * Destructive requests persist nothing.
  */
 export function rulesForReply(
-  request: PermissionRequest,
+  _request: PermissionRequest,
   mode: "once" | "always" | "reject",
   destructive: boolean,
   selected: Record<string, "allow" | "deny">,
@@ -195,7 +197,7 @@ export function rulesForReply(
   const denied = persistable(selected, "deny");
   if (mode === "reject") return denied;
   if (mode === "always") {
-    const allowed = { ...exactAllowRules(request), ...persistable(selected, "allow") };
+    const allowed = persistable(selected, "allow");
     for (const rule of Object.keys(denied)) delete allowed[rule];
     return allowed;
   }
@@ -232,4 +234,71 @@ export function deriveHierarchicalRules(request: PermissionRequest, commandStr: 
     return derived;
   }
   return [];
+}
+
+const REDUNDANT_BACKEND_REASON: Record<string, Set<string>> = {
+  secret_read: new Set(["secret_read", "env_secrets", "system_credentials", "credential_egress"]),
+  protected_path: new Set(["protected_path", "protected_control", "structural_floor"]),
+  publish_or_force_push: new Set(["publish_or_force_push", "publish_deploy", "git_force_push"]),
+  privilege_or_process: new Set(["privilege_or_process", "privilege_system", "process_control"]),
+  destructive_delete: new Set(["destructive_delete"]),
+  pipe_to_shell: new Set(["pipe_to_shell", "dynamic_exec"]),
+  explicit_project_rule: new Set(["explicit_project_rule"]),
+  opaque_shell: new Set(["opaque_shell"]),
+  path_scope: new Set(["path_scope"]),
+  mode_policy: new Set(["mode_policy"]),
+};
+
+/**
+ * Strips backend category codes already conveyed by the primary frontend
+ * explanation so danger banners do not repeat near-identical sentences.
+ */
+export function extraBackendApprovalCategories(
+  frontendCode: string,
+  backendCategory: unknown
+): string {
+  if (typeof backendCategory !== "string" || !backendCategory.trim()) return "";
+  const covered = REDUNDANT_BACKEND_REASON[frontendCode];
+  const kept = backendCategory
+    .split(",")
+    .map((s) => s.trim())
+    .filter((code) => code && (!covered || !covered.has(code)));
+  return kept.join(",");
+}
+
+/**
+ * Returns the most informative tool badge label for an approval card header.
+ * Runner tool calls set `permission: "tool"` and put the real name in `metadata.tool`.
+ */
+export function approvalToolBadgeLabel(request: PermissionRequest): string {
+  const perm = String(request.permission || "").trim();
+  const metaTool = typeof request.metadata?.tool === "string" ? request.metadata.tool.trim() : "";
+  if ((!perm || perm === "tool") && metaTool) return metaTool;
+  return perm || metaTool || "tool";
+}
+
+export interface PersistedGlobalPermissionRule {
+  tool: string;
+  pattern: string;
+  decision: "allow" | "deny";
+}
+
+/**
+ * Lists user-saved global allow/deny pattern rules from `~/.hoxi/models.json`,
+ * excluding Hoxi's internal `"*": "ask"` enforcement sentinel.
+ */
+export function extractGlobalPermissionRules(
+  permissionConfig: Record<string, any> | undefined
+): PersistedGlobalPermissionRule[] {
+  if (!permissionConfig || typeof permissionConfig !== "object") return [];
+  const rules: PersistedGlobalPermissionRule[] = [];
+  for (const [tool, entry] of Object.entries(permissionConfig)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    for (const [pattern, rawDecision] of Object.entries(entry as Record<string, unknown>)) {
+      if (rawDecision !== "allow" && rawDecision !== "deny") continue;
+      if (pattern === "*" && rawDecision === "allow") continue;
+      rules.push({ tool, pattern, decision: rawDecision });
+    }
+  }
+  return rules.sort((a, b) => a.tool.localeCompare(b.tool) || a.pattern.localeCompare(b.pattern));
 }

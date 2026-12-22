@@ -343,6 +343,7 @@ func (s *Service) gateNativeToolCall(
 	}
 	if forceAsk {
 		meta["explicitAsk"] = true
+		meta["explicitAskOnceOnly"] = true
 	}
 	if baseRoot != "" {
 		meta["cwd"] = baseRoot
@@ -359,13 +360,17 @@ func (s *Service) gateNativeToolCall(
 	if desc := firstNonEmptyStr(firstString(args["toolSummary"], args["description"], args["Action"]), summarizeHookToolAction(tool, args)); desc != "" {
 		meta["description"] = desc
 	}
+	alwaysPatterns := []string{tool}
+	if forceAsk {
+		alwaysPatterns = []string{}
+	}
 	permReq := map[string]interface{}{
 		"id":         id,
 		"sessionID":  cred.sessionID,
 		"permission": "tool",
 		"patterns":   []string{tool},
 		"metadata":   meta,
-		"always":     []string{tool},
+		"always":     alwaysPatterns,
 		"tool": map[string]interface{}{
 			"messageID": cred.messageID,
 			"callID":    callID,

@@ -19,14 +19,27 @@ import (
 
 const approvalPolicyFile = "approval-policy.json"
 
-// approvalWaitLimit is the wait for a hook request: the configured timeout,
-// but never longer than the CLI's own kill minus a few seconds.
+// approvalWaitLimit is the wait for an external CLI hook request: the
+// configured timeout, capped below the CLI's own kill timeout so Hoxi can
+// return a clean deny before the CLI terminates the hook process.
 func (s *Service) approvalWaitLimit() time.Duration {
+	return s.approvalWaitLimitForRuntime("")
+}
+
+// approvalWaitLimitForRuntime returns the wait limit for runtime. In-process
+// runtimes (native, computer, extension) honor the full configured timeout up
+// to MaxApprovalTimeoutSeconds, while external CLI hooks remain capped below
+// agyhook.ClientTimeout.
+func (s *Service) approvalWaitLimitForRuntime(runtime string) time.Duration {
 	if s.gate != nil && s.gate.waitLimit > 0 && s.gate.waitLimit < time.Minute {
 		// Tests inject a short limit directly; a saved policy never does.
 		return s.gate.waitLimit
 	}
 	limit := s.ApprovalPolicy().ApprovalWaitLimit()
+	switch strings.ToLower(strings.TrimSpace(runtime)) {
+	case string(RuntimeNative), "computer", "extension":
+		return limit
+	}
 	if cap := agyhook.ClientTimeout - 5*time.Second; limit > cap {
 		return cap
 	}

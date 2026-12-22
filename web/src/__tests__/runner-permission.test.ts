@@ -5,6 +5,7 @@ import {
   isDestructivePermissionRequest,
 } from "../policy/permission-policy.js";
 import { sessionGrantRefusal } from "../policy/opaque-command.js";
+import { explainPermissionRequest } from "../policy/approval-reason.js";
 import policyCases from "../../../internal/runner/shellpolicy/testdata/permission-policy.cases.json";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
@@ -176,5 +177,53 @@ describe("permission policy shared fixture", () => {
       assertEqual(decidePermission(input, { worktree: c.worktree }), c.decision, `sandboxed ${c.command}`);
       assertEqual(isDestructivePermissionRequest(input), c.destructive, `sandboxed ${c.command}`);
     }
+  });
+
+  it("explains SSH hoxiGrantClasses, productionSSH, and explicitAsk reasons accurately", () => {
+    const sshHostRealKey = explainPermissionRequest({
+      permission: "bash",
+      patterns: ["ssh root@203.0.113.57 'uptime'"],
+      metadata: {
+        command: "ssh root@203.0.113.57 'uptime'",
+        hoxiGrantClasses: ["ssh:203.0.113.57"],
+      },
+    });
+    assertEqual(sshHostRealKey.code, "remote_ssh");
+    assertEqual(sshHostRealKey.detail, "203.0.113.57");
+
+    const sshDataProfile = explainPermissionRequest({
+      permission: "tool",
+      patterns: ["hoxi_data"],
+      metadata: {
+        tool: "hoxi_data",
+        args: JSON.stringify({ action: "ssh_exec", profile: "staging-1", command: "uptime" }),
+        hoxiGrantClasses: ["ssh-profile:staging-1"],
+      },
+    });
+    assertEqual(sshDataProfile.code, "remote_ssh");
+    assertEqual(sshDataProfile.severity, "danger");
+    assertEqual(sshDataProfile.detail, "staging-1");
+
+    const prodSSH = explainPermissionRequest({
+      permission: "tool",
+      patterns: ["hoxi_data"],
+      metadata: {
+        tool: "hoxi_data",
+        productionSSH: true,
+        explicitAsk: true,
+        args: JSON.stringify({ action: "test", profile: "prod-edge" }),
+      },
+    });
+    assertEqual(prodSSH.code, "production_ssh");
+    assertEqual(prodSSH.severity, "danger");
+    assertEqual(prodSSH.detail, "prod-edge");
+
+    const explicitAskCmd = explainPermissionRequest({
+      permission: "bash",
+      patterns: ["git status"],
+      metadata: { command: "git status", explicitAsk: true },
+    });
+    assertEqual(explicitAskCmd.code, "explicit_project_rule");
+    assertEqual(explicitAskCmd.severity, "warn");
   });
 });

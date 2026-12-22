@@ -516,6 +516,7 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	}
 	if ask.forceAsk {
 		meta["explicitAsk"] = true
+		meta["explicitAskOnceOnly"] = true
 		ask.category = "explicit_project_rule"
 	}
 	if ask.devGrant.ID != "" {
@@ -527,19 +528,25 @@ func (s *Service) awaitApproval(r *http.Request, cred hookCredential, ask approv
 	if desc := strings.TrimSpace(ask.description); desc != "" {
 		meta["description"] = desc
 	}
+	alwaysPatterns := []string{command}
+	if ask.forceAsk {
+		alwaysPatterns = []string{}
+	}
 	req := map[string]interface{}{
 		"id":         id,
 		"sessionID":  cred.sessionID,
 		"permission": "bash",
 		"patterns":   []string{command},
 		"metadata":   meta,
-		"always":     []string{command},
+		"always":     alwaysPatterns,
 		"tool": map[string]interface{}{
 			"messageID": cred.messageID,
 			"callID":    ask.callID,
 		},
 	}
-	annotateGrantClasses(req, s.sessionWorktree(cred.sessionID))
+	if !ask.forceAsk {
+		annotateGrantClasses(req, s.sessionWorktree(cred.sessionID))
+	}
 	answer := s.awaitReply(r, cred, id, req)
 	switch answer.Reply {
 	case "always":
