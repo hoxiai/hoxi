@@ -26,6 +26,41 @@ func consumeIntentInTest(t *testing.T, gw *Gateway) (DesktopIntent, bool) {
 	return *body.Intent, true
 }
 
+func TestFocusDesktopDirectoryOnly(t *testing.T) {
+	dir := t.TempDir()
+	gw := New(0, "test", dir, nil, nil)
+	if gw.FocusDesktopWindow(dir, "") {
+		t.Fatal("detached desktop reported success")
+	}
+	var focused, notified int
+	gw.SetDesktopFocusHandler(func(_, _ string) { focused++ })
+	gw.SetDesktopIntentNotifier(func() { notified++ })
+	if !gw.FocusDesktopWindow("  "+dir+"  ", "") || focused != 1 || notified != 1 {
+		t.Fatalf("focus calls=%d notifications=%d", focused, notified)
+	}
+	if _, ok := consumeIntentInTest(t, gw); ok {
+		t.Fatal("ordinary HTTP client consumed private directory intent")
+	}
+	intent, ok := gw.ConsumeDesktopIntent()
+	if !ok || intent.Action != "focus-directory" || intent.Directory != dir || intent.SessionID != "" {
+		t.Fatalf("unexpected directory intent: %+v", intent)
+	}
+	if !gw.FocusDesktopWindow("", "") || focused != 2 || notified != 1 {
+		t.Fatal("window-only focus must not queue another navigation")
+	}
+	if gw.FocusDesktopWindow("relative/path", "") || gw.FocusDesktopWindow(dir, "bad") {
+		t.Fatal("invalid focus target accepted")
+	}
+	if _, ok := gw.ConsumeDesktopIntent(); ok {
+		t.Fatal("directory intent replayed")
+	}
+	res := serve(gw, http.MethodPost, "/api/hoxi/desktop/focus", `{"directory":`+jsonString(dir)+`}`)
+	intent, ok = gw.ConsumeDesktopIntent()
+	if res.Code != http.StatusOK || !ok || intent.Action != "focus-directory" || intent.Directory != dir {
+		t.Fatalf("HTTP focus status=%d intent=%+v", res.Code, intent)
+	}
+}
+
 func TestDesktopIntentRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	gw := New(0, "test", dir, nil, nil)
@@ -61,6 +96,8 @@ func TestDesktopIntentIgnoresEmptyOrInvalidInputs(t *testing.T) {
 	gw.SetDesktopIntentNotifier(func() { notified++ })
 
 	invalidCases := []DesktopIntent{
+		{Action: "focus-directory"},
+		{Action: "focus-directory", Directory: dir, SessionID: "ses_other"},
 		{SessionID: "   "},
 		{SessionID: "ses_"},
 		{SessionID: "abc_123"},

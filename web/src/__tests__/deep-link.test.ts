@@ -321,6 +321,17 @@ describe("session deep links", () => {
       assertEqual(surfaceMode(), "code");
       assertEqual(workspace.rootDir, "/repo-code");
       assertEqual(workspace.activeSessionID, "ses_code_q");
+
+      // Directory-only focus keeps the current session for the same project,
+      // clears stale session links, and selects the owning workspace for a worktree.
+      openSessionDeepLink({ sessionID: "ses_stale" });
+      applyDesktopIntent({ action: "focus-directory", directory: "/repo-code/.hoxi/worktrees/ses_other" });
+      assertEqual(pendingDeepLink(), null);
+      assertEqual(workspace.activeSessionID, "ses_code_q");
+      applyDesktopIntent({ action: "focus-directory", directory: "/repo-next/.hoxi/worktrees/ses_next" });
+      assertEqual(workspace.rootDir, "/repo-next");
+      await new Promise((r) => setTimeout(r, 30));
+      assertEqual(workspace.activeSessionID, null);
     } finally {
       clearPendingDeepLink();
       Object.assign(hoxiAPI, origAPI);

@@ -63,26 +63,47 @@ PKG_FILE="${1:-}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STAGE_DIR="/Library/Application Support/Hoxi/installer-staging"
 TARGET_APP="/Applications/Hoxi.app"
+SWAP_DIR=""
+INSTALLED=0
 
 cleanup() {
+  if [[ -n "${SWAP_DIR}" ]]; then
+    if [[ "${INSTALLED}" == 0 && -d "${SWAP_DIR}/previous.app" ]]; then
+      if [[ -e "${TARGET_APP}" ]] || ! mv "${SWAP_DIR}/previous.app" "${TARGET_APP}"; then
+        echo "Could not restore Hoxi. Previous app preserved at ${SWAP_DIR}/previous.app" >&2
+        SWAP_DIR=""
+      fi
+    fi
+    if [[ -n "${SWAP_DIR}" ]]; then rm -rf "${SWAP_DIR}"; fi
+  fi
   rm -rf "${STAGE_DIR}"
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 read_bundle_ver() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist" 2>/dev/null || echo "0"
 }
 
-if [[ -d "${STAGE_DIR}/Hoxi.app" ]]; then
-  NEW_VER="$(read_bundle_ver "${STAGE_DIR}/Hoxi.app")"
-  CUR_VER="0"
+if [[ ! -f "${STAGE_DIR}/Hoxi.app/Contents/Info.plist" ]]; then
+  echo "Missing staged Hoxi.app" >&2
+  exit 1
+fi
+NEW_VER="$(read_bundle_ver "${STAGE_DIR}/Hoxi.app")"
+CUR_VER="0"
+if [[ -d "${TARGET_APP}" ]]; then
+  CUR_VER="$(read_bundle_ver "${TARGET_APP}")"
+fi
+if [[ ! -d "${TARGET_APP}" ]] || [[ "${NEW_VER}" =~ ^[0-9]+$ && "${CUR_VER}" =~ ^[0-9]+$ && "${NEW_VER}" -ge "${CUR_VER}" ]]; then
+  # Complete the copy on the target volume before moving the installed app.
+  SWAP_DIR="$(mktemp -d "$(dirname "${TARGET_APP}")/.hoxi-install.XXXXXX")"
+  ditto "${STAGE_DIR}/Hoxi.app" "${SWAP_DIR}/Hoxi.app"
+  [[ -f "${SWAP_DIR}/Hoxi.app/Contents/Info.plist" ]]
   if [[ -d "${TARGET_APP}" ]]; then
-    CUR_VER="$(read_bundle_ver "${TARGET_APP}")"
+    mv "${TARGET_APP}" "${SWAP_DIR}/previous.app"
   fi
-  if [[ ! -d "${TARGET_APP}" ]] || [[ "${NEW_VER}" =~ ^[0-9]+$ && "${CUR_VER}" =~ ^[0-9]+$ && "${NEW_VER}" -ge "${CUR_VER}" ]]; then
-    rm -rf "${TARGET_APP}"
-    ditto "${STAGE_DIR}/Hoxi.app" "${TARGET_APP}"
-  fi
+  mv "${SWAP_DIR}/Hoxi.app" "${TARGET_APP}"
+  INSTALLED=1
 fi
 
 CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || echo "${USER:-}")"

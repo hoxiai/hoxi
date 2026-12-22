@@ -624,18 +624,14 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 			writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 			return
 		}
-		g.dialogMu.RLock()
-		focusFn := g.onFocusDesktop
-		g.dialogMu.RUnlock()
-		if focusFn == nil {
+		switch g.focusDesktopWindow(body.Directory, body.SessionID) {
+		case http.StatusBadRequest:
+			writeJSONError(w, http.StatusBadRequest, "invalid desktop focus target")
+			return
+		case http.StatusServiceUnavailable:
 			writeJSONError(w, http.StatusServiceUnavailable, "desktop window not attached")
 			return
 		}
-		focusFn(strings.TrimSpace(body.Directory), strings.TrimSpace(body.SessionID))
-		g.QueueDesktopIntent(DesktopIntent{
-			SessionID: body.SessionID,
-			Directory: body.Directory,
-		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 

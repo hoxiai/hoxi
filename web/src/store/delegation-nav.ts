@@ -6,7 +6,6 @@ import {
   markDelegationSentBack,
   type DelegationItem,
 } from "../services/delegations-api";
-import { fillDesktopComposer } from "../services/desktop-events";
 import { openSessionDeepLink } from "./deep-link";
 import {
   applyUpdatedDelegationInCache,
@@ -47,25 +46,20 @@ export async function bringDelegationResultBack(
   fallbackSummary?: string
 ): Promise<void> {
   const text = formatDelegationResultForComposer(item, fallbackSummary);
+  const delivered = schedulePendingDelegationComposerFill(item.sourceSessionID, text);
+  if (workspace.activeSessionID !== item.sourceSessionID || workspace.bootstrappingSessions) {
+    jumpToDelegationSession(
+      item.sourceSessionID,
+      item.sourceDirectory,
+      undefined,
+      item.sourceProjectID
+    );
+  }
+  if (!(await delivered)) return;
   try {
     const updated = await markDelegationSentBack(item.id);
     applyUpdatedDelegationInCache(updated);
   } catch (err) {
     console.error("Failed to mark delegation sent back:", err);
   }
-
-  if (
-    workspace.activeSessionID === item.sourceSessionID &&
-    !workspace.bootstrappingSessions
-  ) {
-    fillDesktopComposer(text);
-    return;
-  }
-  schedulePendingDelegationComposerFill(item.sourceSessionID, text);
-  jumpToDelegationSession(
-    item.sourceSessionID,
-    item.sourceDirectory,
-    undefined,
-    item.sourceProjectID
-  );
 }

@@ -26,7 +26,7 @@ const CodeSearchModal = lazy(() => import("../codeindex/CodeSearchModal"));
 const ConvoyModal = lazy(() => import("../orchestration/ConvoyModal"));
 import { isWorkSurface } from "../layout/surface-extension";
 import {
-  createComposerAutocomplete, createContextAttachments, createFolderReferences,
+  bindDelegationResult, createComposerAutocomplete, createContextAttachments, createFolderReferences,
   createImageAttachments, createPasteCollapse, createPromptHistory, createSessionDraftSync,
   inspectPromptContextMentions, resolveContextMentionsForSend,
 } from "./composer-hooks";
@@ -223,6 +223,8 @@ export default function Composer() {
     },
   });
 
+  const focusEnd = (len: number) => requestAnimationFrame(() => { adjustHeight(); textareaRef?.focus(); textareaRef?.setSelectionRange(len, len); });
+  bindDelegationResult(() => !isWorkSurface() && !sending(), setText, setCursorOffset, focusEnd);
   const queuedEditBridge = bindComposerQueuedEditBridge({
     sessionID, getText: text, setText, setCursorOffset, getExpandedText: draftSync.prepareSubmission,
     getPromptAttachments: () => imgAttach.toPromptAttachments(), getImages: () => imgAttach.images(),
@@ -235,7 +237,7 @@ export default function Composer() {
     getSelectedSkill: () => selectedSkill() ?? null, selectSkill: (id, skill, dir) => selectComposerSkill(id, skill, undefined, dir),
     getSelectedSubagent: () => selectedSubagent() ?? null, selectSubagent: (id, sub, dir) => selectComposerSubagent(id, sub, dir),
     resetHistoryCursor: () => promptHistory.resetHistoryCursor(),
-    focusEnd: (len) => requestAnimationFrame(() => { adjustHeight(); textareaRef?.focus(); textareaRef?.setSelectionRange(len, len); }),
+    focusEnd,
     onDrain: (sid) => void drainNextQueuedPrompt(sid),
   });
   onCleanup(() => queuedEditBridge.dispose());

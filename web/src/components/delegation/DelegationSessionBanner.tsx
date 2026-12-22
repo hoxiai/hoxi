@@ -2,7 +2,7 @@
 // Sticky bidirectional cross-workspace link strip shown at the top of a session
 // timeline when the conversation was delegated from another workspace (incoming)
 // or has delegated tasks out to other workspaces (outgoing).
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import {
   AlertCircle,
   ArrowLeft,
@@ -23,7 +23,6 @@ import {
   bringDelegationResultBack,
   canDelegateFromSession,
   effectiveDelegationStatus,
-  flushPendingDelegationComposerFill,
   getSessionDelegations,
   isSessionBusy,
   jumpToDelegationSession,
@@ -119,14 +118,8 @@ export function DelegationSessionBanner() {
   createEffect(() => {
     const sid = activeID();
     if (!sid || isWorkSurface() || isChildSubagent()) return;
-    void loadSessionDelegations(sid);
-  });
-
-  // Deliver any queued cross-workspace result into the composer once navigation lands.
-  createEffect(() => {
-    void workspace.activeSessionID;
-    void workspace.bootstrappingSessions;
-    flushPendingDelegationComposerFill();
+    // The request itself reads and updates the cache and its loading flags.
+    untrack(() => void loadSessionDelegations(sid));
   });
 
   const data = createMemo(() => {

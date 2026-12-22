@@ -1,8 +1,9 @@
 // web/src/components/timeline/composer-drafts.ts
-import { type Accessor, createComputed, createSignal, onCleanup, type Setter, untrack } from "solid-js";
+import { type Accessor, createComputed, createEffect, createSignal, onCleanup, type Setter, untrack } from "solid-js";
 import type { PromptAttachment } from "../../services/api";
 import {
   drainNextQueuedPrompt,
+  flushPendingDelegationComposerFill,
   flushEditingQueuedPromptToQueue,
   getComposerSkill,
   getComposerSubagent,
@@ -22,6 +23,24 @@ import {
 } from "../../store/workspace";
 
 export type { DroppedFolderItem };
+
+// Run after the session's saved draft has been restored. Returned text is plain
+// text, so it must not replace the draft's folders, pastes or context chips.
+export function bindDelegationResult(
+  enabled: Accessor<boolean>,
+  setText: Setter<string>,
+  setCursorOffset: Setter<number>,
+  focusEnd: (length: number) => void
+) {
+  createEffect(() => {
+    if (!enabled() || hasEditingQueuedPrompt(workspace.activeSessionID)) return;
+    flushPendingDelegationComposerFill((result) => {
+      const next = setText((draft) => draft ? `${draft}\n\n${result}` : result);
+      setCursorOffset(next.length);
+      focusEnd(next.length);
+    });
+  });
+}
 
 export type AttachmentKind =
   | "image"

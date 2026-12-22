@@ -1,9 +1,11 @@
 // web/src/__tests__/delegations.test.ts
 import {
   availableDelegationTargets,
+  bringDelegationResultBack,
   canDelegateFromSession,
   delegationBlockReason,
   effectiveDelegationStatus,
+  flushPendingDelegationComposerFill,
   forgetSessionDelegations,
   formatDelegationResultForComposer,
   getSessionDelegations,
@@ -142,6 +144,30 @@ describe("cross-workspace delegations store", () => {
       assertEqual(canDelegateFromSession("ses_b1"), false);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("never marks a result sent when its source disappears before delivery", async () => {
+    setupBaseState();
+    setWorkspace("bootstrappingSessions", false);
+    const item = makeDelegation({ status: "completed", resultSummary: "done" });
+    let requests = 0;
+    globalThis.fetch = async () => {
+      requests++;
+      return Response.json(item);
+    };
+    try {
+      const pending = bringDelegationResultBack(item);
+      setWorkspace("sessions", []);
+      let appended = false;
+      flushPendingDelegationComposerFill(() => { appended = true; });
+      forgetSessionDelegations(item.sourceSessionID);
+      await pending;
+      assertEqual(appended, false);
+      assertEqual(requests, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetDelegationStoreForTests();
     }
   });
 

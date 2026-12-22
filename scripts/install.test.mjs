@@ -46,6 +46,62 @@ test("install.sh passes POSIX sh syntax validation and install.ps1 isolates -Por
   assert.equal(pkgSyntax.status, 0, pkgSyntax.stderr);
 });
 
+test("macOS postinstall keeps the previous app if copying or activating an upgrade fails", { skip: process.platform === "win32" }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-pkg-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // Run the bundled postinstall logic with temporary paths and fake macOS tools.
+  const src = fs.readFileSync(packagePkgSh, "utf8");
+  const body = src.match(/TARGET_APP="\/Applications\/Hoxi\.app"\n([\s\S]*?)\nCONSOLE_USER=/)?.[1];
+  assert.ok(body);
+  assert.doesNotMatch(body, /\/Applications\/|\/Library\//);
+  const script = `set -euo pipefail
+STAGE_DIR="$PWD/installer staging"
+TARGET_APP="$PWD/apps/Hoxi.app"
+read_version() { cat "$3"; }
+ditto() {
+  cp -R "$1" "$2"
+  if [[ "$FAIL_AT" == copy ]]; then return 17; fi
+}
+mv() {
+  if [[ "$2" == "$TARGET_APP" ]]; then
+    if [[ "$FAIL_AT" == rollback ]]; then return 19; fi
+    if [[ "$FAIL_AT" == activate && "$1" != */previous.app ]]; then return 18; fi
+  fi
+  command mv "$@"
+}
+${body.replaceAll("/usr/libexec/PlistBuddy", "read_version")}`;
+  const run = (name, installed, failAt, expected) => {
+    const cwd = path.join(root, name);
+    const apps = path.join(cwd, "apps");
+    const stage = path.join(cwd, "installer staging");
+    const installFixture = (dir, version) => {
+      const contents = path.join(dir, "Hoxi.app/Contents");
+      fs.mkdirSync(contents, { recursive: true });
+      fs.writeFileSync(path.join(contents, "Info.plist"), version);
+    };
+    fs.mkdirSync(apps, { recursive: true });
+    installFixture(stage, "2");
+    if (installed) installFixture(apps, installed);
+    const res = spawnSync("bash", ["-c", script], { cwd, encoding: "utf8", env: { ...process.env, FAIL_AT: failAt } });
+    assert.equal(res.status === 0, !failAt, name + " " + res.stderr);
+    assert.ok(!fs.existsSync(stage));
+    if (failAt === "rollback") {
+      const backup = path.join(apps, fs.readdirSync(apps)[0], "previous.app");
+      assert.equal(fs.readFileSync(path.join(backup, "Contents/Info.plist"), "utf8"), installed);
+      assert.match(res.stderr, /previous\.app/);
+      return;
+    }
+    assert.deepEqual(fs.readdirSync(apps), ["Hoxi.app"], name);
+    assert.equal(fs.readFileSync(path.join(apps, "Hoxi.app/Contents/Info.plist"), "utf8"), expected);
+  };
+  run("clean install", "", "", "2");
+  run("upgrade", "1", "", "2");
+  run("no downgrade", "3", "", "3");
+  run("copy failure", "1", "copy", "1");
+  run("rename failure", "1", "activate", "1");
+  run("rollback failure", "1", "rollback");
+});
+
 test("install.sh installs Linux bundle, enforces official SHA-256 over tampered mirrors, and uninstalls cleanly", { skip: process.platform === "win32" }, (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-install-sh-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

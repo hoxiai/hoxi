@@ -1,5 +1,5 @@
 // web/src/components/delegation/DelegationModal.tsx
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -76,10 +76,9 @@ export default function DelegationModal() {
     }
   });
 
-  createEffect(() => {
-    const current = draft();
+  // Refreshing the workspace list must not reinitialize an open form.
+  createEffect(on(draft, (current) => {
     if (!current) return;
-    openGeneration++;
     setError(null);
     setSubmitting(false);
     setTitle(current.initialTitle ?? "");
@@ -90,21 +89,16 @@ export default function DelegationModal() {
     setSandboxMode("worktree");
     void loadSavedWorkspaces();
 
-    const list = availableDelegationTargets(current.sourceSessionID);
-    if (
-      current.targetProjectID &&
-      list.some((w) => w.id === current.targetProjectID)
-    ) {
-      setTargetProjectID(current.targetProjectID);
-    } else {
-      setTargetProjectID(list[0]?.id ?? "");
-    }
+    setTargetProjectID(current.targetProjectID ?? "");
 
     const focusTimer = setTimeout(() => {
       promptRef?.focus();
     }, 30);
-    onCleanup(() => clearTimeout(focusTimer));
-  });
+    onCleanup(() => {
+      clearTimeout(focusTimer);
+      openGeneration++;
+    });
+  }));
 
   // Auto-pick first target if savedWorkspaces finishes loading while modal is open.
   createEffect(() => {

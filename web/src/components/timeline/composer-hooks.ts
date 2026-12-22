@@ -25,6 +25,7 @@ import {
   type ContextMentionChipInfo,
 } from "./composer-autocomplete";
 import {
+  bindDelegationResult,
   bumpDraftEpoch,
   composerDraftKey,
   createContextAttachment,
@@ -60,6 +61,7 @@ import {
 export {
   applyAutocompleteToken,
   applySlashCommandToken,
+  bindDelegationResult,
   bumpDraftEpoch,
   composerDraftKey,
   createComposerAutocomplete,

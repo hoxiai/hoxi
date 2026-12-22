@@ -2,7 +2,7 @@
 // Store module for cross-workspace task delegation: manages per-session
 // incoming/outgoing links, live SSE updates, modal state, target workspace
 // filtering, and one-click result return across workspaces.
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import type { WorkspaceProfile } from "../services/api";
 import {
   createDelegation,
@@ -13,7 +13,6 @@ import {
   type DelegationStatus,
   type SessionDelegationsResponse,
 } from "../services/delegations-api";
-import { fillDesktopComposer } from "../services/desktop-events";
 import { t } from "../i18n";
 import { appSettings } from "./settings";
 import { isSessionArchived, isSessionBusy } from "./session-query";
@@ -56,6 +55,7 @@ interface PendingComposerFill {
   sessionID: string;
   text: string;
   expiresAt: number;
+  finish: (delivered: boolean) => void;
 }
 
 const MAX_CACHED_SESSIONS = 64;
@@ -97,12 +97,14 @@ function writeSessionDelegations(sessionID: string, payload: SessionDelegationsR
   });
 }
 
-function clearPendingReturnFill(): void {
+function clearPendingReturnFill(delivered = false): void {
+  const entry = untrack(pendingReturnFill);
   if (pendingFillTimer !== undefined) {
     clearTimeout(pendingFillTimer);
     pendingFillTimer = undefined;
   }
   setPendingReturnFill(null);
+  entry?.finish(delivered);
 }
 
 export function delegationModalOpen(): boolean {
@@ -417,45 +419,34 @@ export function formatDelegationResultForComposer(
 export function schedulePendingDelegationComposerFill(
   sessionID: string,
   text: string
-): void {
+): Promise<boolean> {
   clearPendingReturnFill();
-  const entry: PendingComposerFill = {
-    sessionID,
-    text,
-    expiresAt: Date.now() + PENDING_FILL_TTL_MS,
-  };
-  setPendingReturnFill(entry);
-  pendingFillTimer = setTimeout(() => {
-    pendingFillTimer = undefined;
-    if (pendingReturnFill() === entry) setPendingReturnFill(null);
-  }, PENDING_FILL_TTL_MS);
+  return new Promise((finish) => {
+    const entry = { sessionID, text, expiresAt: Date.now() + PENDING_FILL_TTL_MS, finish };
+    pendingFillTimer = setTimeout(() => {
+      if (pendingReturnFill() === entry) clearPendingReturnFill();
+    }, PENDING_FILL_TTL_MS);
+    setPendingReturnFill(entry);
+  });
 }
 
 /**
  * Delivers any queued cross-workspace result text into the composer once the
  * source session becomes active. Safe to call from a reactive effect.
  */
-export function flushPendingDelegationComposerFill(): void {
+export function flushPendingDelegationComposerFill(append: (text: string) => void): void {
   const entry = pendingReturnFill();
   if (!entry) return;
   if (Date.now() > entry.expiresAt) {
     clearPendingReturnFill();
     return;
   }
-  if (workspace.bootstrappingSessions || workspace.activeSessionID !== entry.sessionID) {
+  if (workspace.bootstrappingSessions || workspace.activeSessionID !== entry.sessionID ||
+      !workspace.sessions.some((session) => session.id === entry.sessionID)) {
     return;
   }
-  clearPendingReturnFill();
-  const deliver = () => {
-    if (workspace.activeSessionID === entry.sessionID) {
-      fillDesktopComposer(entry.text);
-    }
-  };
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(deliver);
-  } else {
-    queueMicrotask(deliver);
-  }
+  untrack(() => append(entry.text));
+  clearPendingReturnFill(true);
 }
 
 /** Test-only reset helper. */

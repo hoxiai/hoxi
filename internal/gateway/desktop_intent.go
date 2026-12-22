@@ -92,6 +92,7 @@ const (
 	DesktopIntentActionRunDraft           = "run-draft"
 	DesktopIntentActionOpenBrowser        = "open-browser"
 	DesktopIntentActionOpenComputer       = "open-computer"
+	DesktopIntentActionFocusDirectory     = "focus-directory"
 	DesktopIntentActionPreviewDoc         = "preview-doc"
 )
 
@@ -121,25 +122,31 @@ func (g *Gateway) SetDesktopIntentNotifier(fn func()) {
 // FocusDesktopWindow brings the attached desktop window to the foreground and
 // optionally queues a one-shot intent to focus a specific session/directory.
 func (g *Gateway) FocusDesktopWindow(directory, sessionID string) bool {
+	return g.focusDesktopWindow(directory, sessionID) == http.StatusOK
+}
+
+func (g *Gateway) focusDesktopWindow(directory, sessionID string) int {
 	if g == nil {
-		return false
+		return http.StatusServiceUnavailable
 	}
 	g.dialogMu.RLock()
 	focusFn := g.onFocusDesktop
 	g.dialogMu.RUnlock()
 	if focusFn == nil {
-		return false
+		return http.StatusServiceUnavailable
 	}
-	dir := strings.TrimSpace(directory)
+	dir, ok := sanitizeDesktopDirectory(directory)
 	sid := strings.TrimSpace(sessionID)
-	focusFn(dir, sid)
-	if dir != "" || sid != "" {
-		g.QueueDesktopIntent(DesktopIntent{
-			SessionID: sid,
-			Directory: dir,
-		})
+	if !ok || (sid != "" && !validDesktopEntityID(sid, desktopSessionIDPrefix)) {
+		return http.StatusBadRequest
 	}
-	return true
+	focusFn(dir, sid)
+	if sid != "" {
+		g.QueueDesktopIntent(DesktopIntent{SessionID: sid, Directory: dir})
+	} else if dir != "" {
+		g.QueueDesktopIntent(DesktopIntent{Action: DesktopIntentActionFocusDirectory, Directory: dir})
+	}
+	return http.StatusOK
 }
 
 // QueueDesktopIntent replaces any pending intent and notifies the desktop UI.
@@ -160,7 +167,7 @@ func (g *Gateway) QueueDesktopIntent(intent DesktopIntent) {
 		return
 	}
 	dir, ok := sanitizeDesktopDirectory(intent.Directory)
-	if !ok {
+	if !ok || (intent.Action == DesktopIntentActionFocusDirectory && (dir == "" || intent.SessionID != "")) {
 		return
 	}
 	intent.Directory = dir
@@ -204,6 +211,7 @@ func validDesktopIntentAction(action string) bool {
 		DesktopIntentActionRunDraft,
 		DesktopIntentActionOpenBrowser,
 		DesktopIntentActionOpenComputer,
+		DesktopIntentActionFocusDirectory,
 		DesktopIntentActionPreviewDoc:
 		return true
 	default:
@@ -276,7 +284,7 @@ func (g *Gateway) consumeDesktopIntentForRequest(r *http.Request) (DesktopIntent
 	}
 	private := false
 	switch g.pendingIntent.Action {
-	case DesktopIntentActionConnectApp, DesktopIntentActionOpenApp, DesktopIntentActionRunDraft, DesktopIntentActionOpenBrowser, DesktopIntentActionOpenComputer, DesktopIntentActionPreviewDoc:
+	case DesktopIntentActionConnectApp, DesktopIntentActionOpenApp, DesktopIntentActionRunDraft, DesktopIntentActionOpenBrowser, DesktopIntentActionOpenComputer, DesktopIntentActionPreviewDoc, DesktopIntentActionFocusDirectory:
 		private = true
 	case DesktopIntentActionSettings:
 		private = g.pendingIntent.Params["section"] != ""

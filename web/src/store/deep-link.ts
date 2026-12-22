@@ -522,6 +522,21 @@ export function applyDesktopIntent(intent: DesktopIntent | null | undefined, ope
       if (url) confirmAppLink(t("settings.appLinkBrowserConfirm", { url }), () => openURLInInspector(url));
       return;
     }
+    case "focus-directory": {
+      const targetDir = projectRootForDirectory(intent.directory);
+      if (!targetDir) return;
+      clearPendingDeepLink();
+      closeSettingsModal();
+      closeHandoffModal();
+      closeWorkspaceModal();
+      const surface = isWorkSurfacePath(targetDir) ? "work" : "code";
+      if (surface !== surfaceMode()) {
+        void activateSurfaceMode(surface, { targetDir });
+      } else if (targetDir !== normalizeFolderPath(workspace.rootDir)) {
+        void switchWorkspace(targetDir);
+      }
+      return;
+    }
     case "open-computer": {
       closeSettingsModal();
       closeHandoffModal();
