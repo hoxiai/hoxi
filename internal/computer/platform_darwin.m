@@ -695,11 +695,18 @@ static NSDictionary *inspect(NSDictionary *request) {
  id axWindow = selectedAXWindow(root, windows, selected);
  if (axWindow) {
   AXUIElementRef winRef = (__bridge AXUIElementRef)axWindow;
-  collector.windowRect = axRect(winRef);
+  CGRect winRect = axRect(winRef);
+  collector.windowRect = winRect;
   collectAX(winRef, &collector, 0);
   for (id sheet in hoxiAttachedSheetsForWindow(winRef, pid)) {
    if (collector.visited >= collector.maxVisited || CFAbsoluteTimeGetCurrent() >= collector.deadline) break;
-   collectAX((__bridge AXUIElementRef)sheet, &collector, 1);
+   AXUIElementRef sheetRef = (__bridge AXUIElementRef)sheet;
+   CGRect sheetRect = axRect(sheetRef);
+   if (!CGRectIsEmpty(sheetRect)) {
+    collector.windowRect = CGRectIsEmpty(winRect) ? sheetRect : CGRectUnion(winRect, sheetRect);
+   }
+   collectAX(sheetRef, &collector, 1);
+   collector.windowRect = winRect;
   }
  }
  CFRelease(root);

@@ -333,6 +333,9 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		}
 		return nil
 	case "type":
+		if atspiFocusedIsSecure(ctx, app.PID, window.ID) {
+			return errors.New("secure_field_requires_manual_input")
+		}
 		lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(action.Text, "\r\n", "\n"), "\r", "\n"), "\n")
 		for idx, line := range lines {
 			if idx > 0 {
@@ -348,6 +351,9 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		}
 		return nil
 	case "key":
+		if atspiFocusedIsSecure(ctx, app.PID, window.ID) {
+			return errors.New("secure_field_requires_manual_input")
+		}
 		chord, err := ParseKey(action.Key)
 		if err != nil {
 			return err

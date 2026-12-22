@@ -137,33 +137,22 @@ func linuxProcessApp(pid int) (App, error) {
 
 func atspiChildren(ctx context.Context, conn *dbus.Conn, ref atspiRef) []atspiRef {
 	obj := conn.Object(ref.Bus, ref.Path)
-	var raw [][]any
+	var raw []atspiRef
 	if err := obj.CallWithContext(ctx, atspiIfaceAccess+".GetChildren", 0).Store(&raw); err != nil {
 		return nil
 	}
 	out := make([]atspiRef, 0, len(raw))
-	for _, pair := range raw {
-		if len(pair) < 2 {
-			continue
-		}
-		bus, _ := pair[0].(string)
-		p, ok := pair[1].(dbus.ObjectPath)
-		if !ok {
-			if ps, isStr := pair[1].(string); isStr {
-				p = dbus.ObjectPath(ps)
-				ok = true
-			}
-		}
-		if bus != "" && ok && p != "" && p != "/org/a11y/atspi/null" {
-			out = append(out, atspiRef{Bus: bus, Path: p})
+	for _, child := range raw {
+		if child.Bus != "" && child.Path != "" && child.Path != "/org/a11y/atspi/null" {
+			out = append(out, child)
 		}
 	}
 	return out
 }
 
 func atspiPropString(ctx context.Context, conn *dbus.Conn, ref atspiRef, prop string) string {
-	v, err := conn.Object(ref.Bus, ref.Path).GetProperty(atspiIfaceAccess + "." + prop)
-	if err != nil {
+	var v dbus.Variant
+	if err := conn.Object(ref.Bus, ref.Path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, atspiIfaceAccess, prop).Store(&v); err != nil {
 		return ""
 	}
 	s, _ := v.Value().(string)
@@ -179,36 +168,19 @@ func atspiRoleName(ctx context.Context, conn *dbus.Conn, ref atspiRef) string {
 }
 
 func atspiExtents(ctx context.Context, conn *dbus.Conn, ref atspiRef) (Rect, bool) {
-	var vals []any
-	if err := conn.Object(ref.Bus, ref.Path).CallWithContext(ctx, atspiIfaceComp+".GetExtents", 0, atspiCoordScreen).Store(&vals); err != nil {
+	var box struct {
+		X int32
+		Y int32
+		W int32
+		H int32
+	}
+	if err := conn.Object(ref.Bus, ref.Path).CallWithContext(ctx, atspiIfaceComp+".GetExtents", 0, atspiCoordScreen).Store(&box); err != nil {
 		return Rect{}, false
 	}
-	if len(vals) < 4 {
+	if box.W <= 0 || box.H <= 0 {
 		return Rect{}, false
 	}
-	x, ok1 := asInt32(vals[0])
-	y, ok2 := asInt32(vals[1])
-	w, ok3 := asInt32(vals[2])
-	h, ok4 := asInt32(vals[3])
-	if !ok1 || !ok2 || !ok3 || !ok4 || w <= 0 || h <= 0 {
-		return Rect{}, false
-	}
-	return Rect{X: float64(x), Y: float64(y), Width: float64(w), Height: float64(h)}, true
-}
-
-func asInt32(v any) (int32, bool) {
-	switch n := v.(type) {
-	case int32:
-		return n, true
-	case int64:
-		return int32(n), true
-	case uint32:
-		return int32(n), true
-	case int:
-		return int32(n), true
-	default:
-		return 0, false
-	}
+	return Rect{X: float64(box.X), Y: float64(box.Y), Width: float64(box.W), Height: float64(box.H)}, true
 }
 
 func atspiStates(ctx context.Context, conn *dbus.Conn, ref atspiRef) []uint32 {
@@ -238,7 +210,8 @@ func atspiTextValue(ctx context.Context, conn *dbus.Conn, ref atspiRef, ifaces m
 		}
 	}
 	if ifaces["Value"] {
-		if v, err := conn.Object(ref.Bus, ref.Path).GetProperty(atspiIfaceValue + ".CurrentValue"); err == nil {
+		var v dbus.Variant
+		if err := conn.Object(ref.Bus, ref.Path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, atspiIfaceValue, "CurrentValue").Store(&v); err == nil {
 			return fmt.Sprint(v.Value())
 		}
 	}
@@ -491,7 +464,7 @@ func atspiSemanticAction(ctx context.Context, conn *dbus.Conn, app App, element 
 	obj := conn.Object(ref.Bus, ref.Path)
 	switch action.Action {
 	case "click":
-		if !ifaces["Action"] {
+		if (action.Button != "" && action.Button != "left") || action.ClickCount > 1 || len(action.Modifiers) > 0 || !ifaces["Action"] {
 			return ErrSemanticUnsupported
 		}
 		var done bool
@@ -522,4 +495,52 @@ func atspiSemanticAction(ctx context.Context, conn *dbus.Conn, app App, element 
 	default:
 		return ErrSemanticUnsupported
 	}
+}
+
+// atspiFocusedIsSecure inspects the target app's AT-SPI2 tree to verify the
+// currently focused element is not a password field before keyboard dispatch.
+func atspiFocusedIsSecure(ctx context.Context, pid int, windowID string) bool {
+	conn, err := dialATSPI(ctx)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	entries := atspiFindAppWindows(ctx, conn, pid)
+	deadline := time.Now().Add(400 * time.Millisecond)
+	visited := 0
+	const maxVisited = 1500
+	foundSecure := false
+	foundFocused := false
+
+	var walk func(ref atspiRef, depth int)
+	walk = func(ref atspiRef, depth int) {
+		if foundFocused || depth > 24 || visited >= maxVisited || time.Now().After(deadline) || ctx.Err() != nil {
+			return
+		}
+		visited++
+		states := atspiStates(ctx, conn, ref)
+		if atspiHasState(states, atspiStateFocused) {
+			foundFocused = true
+			if strings.EqualFold(atspiRoleName(ctx, conn, ref), "password text") {
+				foundSecure = true
+			}
+			return
+		}
+		for _, child := range atspiChildren(ctx, conn, ref) {
+			if foundFocused || visited >= maxVisited || time.Now().After(deadline) || ctx.Err() != nil {
+				break
+			}
+			walk(child, depth+1)
+		}
+	}
+
+	for _, entry := range entries {
+		if windowID == "" || entry.Window.ID == windowID {
+			walk(entry.Ref, 0)
+			if foundFocused {
+				return foundSecure
+			}
+		}
+	}
+	return foundSecure
 }

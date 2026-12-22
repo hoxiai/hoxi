@@ -15,6 +15,7 @@ import (
 type fakeGroundLLM struct {
 	mu           sync.Mutex
 	resolveFn    func(providerID, modelID, baseURL, npm string) llm.Target
+	onCall       func(callIndex int)
 	responses    []string
 	calls        []llm.Request
 	calledTarget []llm.Target
@@ -29,14 +30,21 @@ func (f *fakeGroundLLM) Resolve(providerID, modelID, baseURL, npm string) llm.Ta
 
 func (f *fakeGroundLLM) Complete(_ context.Context, target llm.Target, req llm.Request) (string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	idx := len(f.calls)
 	f.calledTarget = append(f.calledTarget, target)
 	f.calls = append(f.calls, req)
+	cb := f.onCall
+	var resp string
 	if len(f.responses) == 0 {
-		return `{"found":false}`, nil
+		resp = `{"found":false}`
+	} else {
+		resp = f.responses[0]
+		f.responses = f.responses[1:]
 	}
-	resp := f.responses[0]
-	f.responses = f.responses[1:]
+	f.mu.Unlock()
+	if cb != nil {
+		cb(idx)
+	}
 	return resp, nil
 }
 
@@ -61,6 +69,8 @@ func TestParseGroundingResponseFormats(t *testing.T) {
 	}{
 		{"json normalized", `{"found":true,"x":450,"y":220,"box":[430,200,470,240],"confidence":0.95}`, true, true, 450, 220},
 		{"json fenced", "```json\n{\"found\":true,\"x\":0.5,\"y\":0.25}\n```", true, true, 500, 250},
+		{"zero-edge 0..1 point", `{"found":true,"x":0.0,"y":0.5}`, true, true, 0, 500},
+		{"zero-edge 0..1 box", `{"found":true,"box":[0.0,0.2,0.5,0.8],"confidence":95}`, true, true, 250, 500},
 		{"json not found", `{"found":false}`, true, false, 0, 0},
 		{"ui-tars point tag", `Thought: click gear <point>820 140</point>`, true, true, 820, 140},
 		{"qwen box", `icon at [100, 200, 300, 400]`, true, true, 200, 300},
@@ -76,7 +86,15 @@ func TestParseGroundingResponseFormats(t *testing.T) {
 			if tc.wantFound && (math.Abs(got.x-tc.wantX) > 0.1 || math.Abs(got.y-tc.wantY) > 0.1) {
 				t.Fatalf("got (%v,%v), want (%v,%v)", got.x, got.y, tc.wantX, tc.wantY)
 			}
+			if got.confidence < 0 || got.confidence > 1 {
+				t.Fatalf("confidence out of [0,1]: %v", got.confidence)
+			}
 		})
+	}
+	// Verify zero-edge [0.0, 0.2, 0.5, 0.8] scaled all four coordinates consistently and normalized confidence 95 -> 0.95.
+	gotBox, ok := parseGroundingResponse(`{"found":true,"box":[0.0,0.2,0.5,0.8],"confidence":95}`)
+	if !ok || gotBox.box == nil || math.Abs(gotBox.box[1]-200) > 0.1 || math.Abs(gotBox.confidence-0.95) > 0.001 {
+		t.Fatalf("expected scaled box [0,200,500,800] and confidence 0.95, got %+v", gotBox)
 	}
 }
 
@@ -171,6 +189,24 @@ func TestBYOKTwoStageGroundingPrivacyAndZeroSilentFallback(t *testing.T) {
 	if rich.inputs != 1 || math.Abs(rich.lastActions[0].X-600) > 1.0 || math.Abs(rich.lastActions[0].Y-300) > 1.0 {
 		t.Fatalf("expected click at grounded (600,300), got %+v", rich.lastActions)
 	}
+
+	// 6. ValidateAction refuses combining target with manual coordinates (no silent drop).
+	if err := ValidateAction(Action{
+		Action: "click", ObservationID: snap.ObservationID, WindowID: "one",
+		Target: "play icon", X: 100, Y: 100, PointProvided: true,
+	}); err == nil || err.Error() != "target_cannot_combine_with_coordinates" {
+		t.Fatalf("expected target_cannot_combine_with_coordinates, got %v", err)
+	}
+
+	// 7. Pausing the grant while Locate's LLM call is in flight aborts cleanly without returning stale coordinates.
+	goodLLM.responses = []string{`{"found":true,"x":600,"y":500,"confidence":0.9}`}
+	goodLLM.onCall = func(_ int) {
+		s.Pause(scope, true)
+	}
+	if _, err := s.Locate(context.Background(), scope, "one", "gear icon", nil); err == nil || err.Error() != "observation_expired_or_permission_changed" {
+		t.Fatalf("expected paused mid-flight Locate to fail closed, got %v", err)
+	}
+	goodLLM.onCall = nil
 }
 
 func TestLinuxHelpersAndBlockedLinuxTerminals(t *testing.T) {

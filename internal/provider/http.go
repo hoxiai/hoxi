@@ -638,7 +638,7 @@ func attemptSimpleLLM(parentCtx context.Context, req llmCompletionRequest, windo
 			compatBody := map[string]any{
 				"model":      req.ModelID,
 				"max_tokens": maxTokens,
-				"messages":   []map[string]string{{"role": "user", "content": req.Prompt}},
+				"messages":   buildOpenAIChatMessages(req.Prompt, req.Images),
 			}
 			if strings.Contains(lowerBody, "max_tokens") {
 				delete(compatBody, "max_tokens")

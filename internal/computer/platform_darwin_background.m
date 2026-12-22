@@ -221,12 +221,13 @@ NSDictionary *hoxiSemanticInput(NSDictionary *payload) {
   CFRelease(root);
   return hoxiFailure(@"semantic_action_unsupported");
  }
+ CGRect winRect = hoxiAXRect((__bridge AXUIElementRef)axWindow);
  HoxiAXFinder finder = {
   .role = [element[@"role"] isKindOfClass:NSString.class] ? element[@"role"] : @"",
   .name = [element[@"name"] isKindOfClass:NSString.class] ? element[@"name"] : @"",
   .nativeID = [element[@"nativeID"] isKindOfClass:NSString.class] ? element[@"nativeID"] : @"",
   .bounds = element[@"bounds"],
-  .windowRect = hoxiAXRect((__bridge AXUIElementRef)axWindow),
+  .windowRect = winRect,
   .matched = NULL,
   .matches = 0,
   .visited = 0,
@@ -239,7 +240,13 @@ NSDictionary *hoxiSemanticInput(NSDictionary *payload) {
  if (!finder.sawSecure && finder.matches == 0) {
   for (id sheet in hoxiAttachedSheetsForWindow((__bridge AXUIElementRef)axWindow, pid)) {
    if (finder.sawSecure || finder.matches > 1 || finder.visited >= finder.maxVisited || CFAbsoluteTimeGetCurrent() >= finder.deadline) break;
-   hoxiFindAXElement((__bridge AXUIElementRef)sheet, &finder, 1);
+   AXUIElementRef sheetRef = (__bridge AXUIElementRef)sheet;
+   CGRect sheetRect = hoxiAXRect(sheetRef);
+   if (!CGRectIsEmpty(sheetRect)) {
+    finder.windowRect = CGRectIsEmpty(winRect) ? sheetRect : CGRectUnion(winRect, sheetRect);
+   }
+   hoxiFindAXElement(sheetRef, &finder, 1);
+   finder.windowRect = winRect;
   }
  }
  CFRelease(root);

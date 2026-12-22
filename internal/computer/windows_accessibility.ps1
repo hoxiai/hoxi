@@ -447,6 +447,9 @@ function Invoke-WindowsOCR([string]$b64, [double]$winW, [double]$winH) {
   if ([string]::IsNullOrWhiteSpace($b64) -or $winW -le 0 -or $winH -le 0) {
     return @{ boxes = @() }
   }
+  $memStream = $null
+  $writer = $null
+  $softBmp = $null
   try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
     $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
@@ -489,7 +492,11 @@ function Invoke-WindowsOCR([string]$b64, [double]$winW, [double]$winH) {
         })
       }
     }
-  } catch { }
+  } catch { } finally {
+    if ($null -ne $softBmp) { try { $softBmp.Dispose() } catch { } }
+    if ($null -ne $writer) { try { $writer.Dispose() } catch { } }
+    if ($null -ne $memStream) { try { $memStream.Dispose() } catch { } }
+  }
   return @{ boxes = @($boxes.ToArray()) }
 }
 

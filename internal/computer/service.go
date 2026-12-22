@@ -607,6 +607,9 @@ func ValidateAction(a Action) error {
 		if a.ElementID > 0 {
 			return errors.New("target_cannot_combine_with_element_id")
 		}
+		if a.PointProvided {
+			return errors.New("target_cannot_combine_with_coordinates")
+		}
 	}
 	if _, err := NormalizeCoordinateSpace(a.CoordinateSpace); err != nil {
 		return err

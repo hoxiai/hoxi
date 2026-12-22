@@ -143,6 +143,13 @@ func (s *Service) resolveGroundingTarget() (llm.Client, llm.Target, GroundingCon
 	return client, target, cfg, nil
 }
 
+func (s *Service) grantMatchesApp(scope Scope, appID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.grants[scope]
+	return g != nil && !g.Paused && g.App.ID == appID
+}
+
 // Locate visually grounds a natural-language UI target description in the
 // authorized window using the user-configured BYOK grounding model, with
 // optional 2-stage coarse-to-fine Retina/high-DPI zoom refinement.
@@ -167,9 +174,13 @@ func (s *Service) Locate(ctx context.Context, scope Scope, windowID, description
 	if !ok {
 		return LocateResult{}, errNoVisibleTargetWindow
 	}
-	res, err := s.groundInCapturedWindow(ctx, snap.App, win, snap.Elements, snap.Image, desc, refine)
+	stillActive := func() bool { return s.grantMatchesApp(scope, snap.App.ID) }
+	res, err := s.groundInCapturedWindow(ctx, snap.App, win, snap.Elements, snap.Image, desc, refine, stillActive)
 	if err != nil {
 		return LocateResult{}, err
+	}
+	if !stillActive() {
+		return LocateResult{}, errors.New("observation_expired_or_permission_changed")
 	}
 	res.WindowID = win.ID
 	res.ObservationID = snap.ObservationID
@@ -191,7 +202,7 @@ func (s *Service) groundTargetLive(ctx context.Context, app App, win Window, liv
 	if shot.Image == "" {
 		return LocateResult{}, errors.New("screen_capture_unavailable")
 	}
-	return s.groundInCapturedWindow(ctx, app, win, liveElements, shot.Image, desc, refine)
+	return s.groundInCapturedWindow(ctx, app, win, liveElements, shot.Image, desc, refine, nil)
 }
 
 func (s *Service) groundInCapturedWindow(
@@ -202,6 +213,7 @@ func (s *Service) groundInCapturedWindow(
 	rawImageB64 string,
 	desc string,
 	refineOverride *bool,
+	stillActive func() bool,
 ) (LocateResult, error) {
 	client, target, cfg, err := s.resolveGroundingTarget()
 	if err != nil {
@@ -216,6 +228,9 @@ func (s *Service) groundInCapturedWindow(
 	coarse, err := queryGrounder(ctx, client, target, maskedFull, desc, false)
 	if err != nil {
 		return LocateResult{}, err
+	}
+	if stillActive != nil && !stillActive() {
+		return LocateResult{}, errors.New("observation_expired_or_permission_changed")
 	}
 	out := LocateResult{
 		Found:      coarse.found,
@@ -403,11 +418,24 @@ var (
 	groundPairRe     = regexp.MustCompile(`\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)`)
 )
 
+func normalizeConfidence(c float64) float64 {
+	if math.IsNaN(c) || math.IsInf(c, 0) || c <= 0 {
+		return 0
+	}
+	if c > 1 && c <= 100 {
+		c /= 100
+	}
+	if c > 1 {
+		return 1
+	}
+	return c
+}
+
 func normalizeGroundPair(x, y float64) (float64, float64, bool) {
 	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || x < 0 || y < 0 {
 		return 0, 0, false
 	}
-	if x > 0 && y > 0 && x <= 1.0 && y <= 1.0 {
+	if x <= 1.0 && y <= 1.0 && (x > 0 || y > 0) {
 		x *= 1000
 		y *= 1000
 	}
@@ -415,6 +443,25 @@ func normalizeGroundPair(x, y float64) (float64, float64, bool) {
 		return 0, 0, false
 	}
 	return x, y, true
+}
+
+func normalizeGroundBox(v0, v1, v2, v3 float64) (*[4]float64, bool) {
+	for _, v := range []float64{v0, v1, v2, v3} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return nil, false
+		}
+	}
+	if v0 <= 1.0 && v1 <= 1.0 && v2 <= 1.0 && v3 <= 1.0 && (v2 > 0 || v3 > 0) {
+		v0 *= 1000
+		v1 *= 1000
+		v2 *= 1000
+		v3 *= 1000
+	}
+	if v0 > 1000 || v1 > 1000 || v2 > 1000 || v3 > 1000 || v2 <= v0 || v3 <= v1 {
+		return nil, false
+	}
+	b := [4]float64{v0, v1, v2, v3}
+	return &b, true
 }
 
 // parseGroundingResponse parses JSON grounding responses as well as common
@@ -446,31 +493,29 @@ func parseGroundingResponse(raw string) (parsedGrounding, bool) {
 				if obj.Found != nil && !*obj.Found {
 					return parsedGrounding{found: false}, true
 				}
+				conf := normalizeConfidence(obj.Confidence)
 				var box *[4]float64
 				rawBox := obj.Box
 				if len(rawBox) != 4 {
 					rawBox = obj.BBox
 				}
 				if len(rawBox) == 4 {
-					x1, y1, ok1 := normalizeGroundPair(rawBox[0], rawBox[1])
-					x2, y2, ok2 := normalizeGroundPair(rawBox[2], rawBox[3])
-					if ok1 && ok2 && x2 > x1 && y2 > y1 {
-						b := [4]float64{x1, y1, x2, y2}
-						box = &b
+					if b, ok := normalizeGroundBox(rawBox[0], rawBox[1], rawBox[2], rawBox[3]); ok {
+						box = b
 					}
 				}
 				if obj.X != nil && obj.Y != nil {
 					if x, y, ok := normalizeGroundPair(*obj.X, *obj.Y); ok {
-						return parsedGrounding{found: true, x: x, y: y, box: box, confidence: obj.Confidence}, true
+						return parsedGrounding{found: true, x: x, y: y, box: box, confidence: conf}, true
 					}
 				}
 				if len(obj.Point) == 2 {
 					if x, y, ok := normalizeGroundPair(obj.Point[0], obj.Point[1]); ok {
-						return parsedGrounding{found: true, x: x, y: y, box: box, confidence: obj.Confidence}, true
+						return parsedGrounding{found: true, x: x, y: y, box: box, confidence: conf}, true
 					}
 				}
 				if box != nil {
-					return parsedGrounding{found: true, x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2, box: box, confidence: obj.Confidence}, true
+					return parsedGrounding{found: true, x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2, box: box, confidence: conf}, true
 				}
 			}
 		}
@@ -491,11 +536,8 @@ func parseGroundingResponse(raw string) (parsedGrounding, bool) {
 		v2, e2 := strconv.ParseFloat(m[3], 64)
 		v3, e3 := strconv.ParseFloat(m[4], 64)
 		if e0 == nil && e1 == nil && e2 == nil && e3 == nil {
-			x1, y1, ok1 := normalizeGroundPair(v0, v1)
-			x2, y2, ok2 := normalizeGroundPair(v2, v3)
-			if ok1 && ok2 && x2 > x1 && y2 > y1 {
-				b := [4]float64{x1, y1, x2, y2}
-				return parsedGrounding{found: true, x: (x1 + x2) / 2, y: (y1 + y2) / 2, box: &b}, true
+			if b, ok := normalizeGroundBox(v0, v1, v2, v3); ok {
+				return parsedGrounding{found: true, x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, box: b}, true
 			}
 		}
 	}

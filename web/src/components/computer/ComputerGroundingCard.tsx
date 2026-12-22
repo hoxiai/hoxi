@@ -13,6 +13,12 @@ export default function ComputerGroundingCard() {
     return `${c.providerID}/${c.modelID}`;
   };
 
+  const savedModelMissing = () => {
+    const key = grounding.selectedKey();
+    if (!key) return false;
+    return !grounding.modelChoices().some((item) => item.key === key);
+  };
+
   return (
     <div class="rounded-xl bg-[var(--bg-inset)]/60 px-2.5 py-2 space-y-1.5">
       <div class="flex items-center justify-between gap-2">
@@ -35,7 +41,7 @@ export default function ComputerGroundingCard() {
           aria-label={t("computer.groundingTitle")}
           class="h-3.5 w-3.5 accent-[var(--accent-primary)] cursor-pointer disabled:opacity-40"
           checked={Boolean(grounding.config().enabled)}
-          disabled={grounding.saving() || (!grounding.config().enabled && grounding.modelChoices().length === 0)}
+          disabled={grounding.saving() || (!grounding.config().enabled && grounding.modelChoices().length === 0 && !grounding.selectedKey())}
           onChange={(e) => grounding.setEnabled(e.currentTarget.checked)}
         />
       </div>
@@ -46,6 +52,12 @@ export default function ComputerGroundingCard() {
         </p>
       </Show>
 
+      <Show when={grounding.error()}>
+        <p role="alert" class="text-[10.5px] text-[var(--danger-text)] break-words">
+          {grounding.error()}
+        </p>
+      </Show>
+
       <Show when={expanded()}>
         <div class="space-y-2 pt-1 border-t border-[var(--border-subtle)]/50">
           <p class="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
@@ -53,7 +65,7 @@ export default function ComputerGroundingCard() {
           </p>
 
           <Show
-            when={grounding.modelChoices().length > 0}
+            when={grounding.modelChoices().length > 0 || Boolean(grounding.selectedKey())}
             fallback={
               <p class="text-[10.5px] text-[var(--warn-text)]">
                 {t("computer.groundingNoModels")}
@@ -67,10 +79,17 @@ export default function ComputerGroundingCard() {
               disabled={grounding.saving()}
               onChange={(e) => grounding.selectModel(e.currentTarget.value)}
             >
-              <option value="">{t("computer.groundingSelectPlaceholder")}</option>
+              <option value="" selected={grounding.selectedKey() === ""}>
+                {t("computer.groundingSelectPlaceholder")}
+              </option>
+              <Show when={savedModelMissing()}>
+                <option value={grounding.selectedKey()} selected>
+                  {grounding.config().providerID} · {grounding.config().modelID}
+                </option>
+              </Show>
               <For each={grounding.modelChoices()}>
                 {(item) => (
-                  <option value={item.key}>
+                  <option value={item.key} selected={item.key === grounding.selectedKey()}>
                     {item.providerName} · {item.modelName}
                   </option>
                 )}
@@ -89,12 +108,6 @@ export default function ComputerGroundingCard() {
               onChange={(e) => grounding.setRefine(e.currentTarget.checked)}
             />
           </label>
-
-          <Show when={grounding.error()}>
-            <p role="alert" class="text-[10.5px] text-[var(--danger-text)] break-words">
-              {grounding.error()}
-            </p>
-          </Show>
         </div>
       </Show>
     </div>

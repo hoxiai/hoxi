@@ -11,7 +11,7 @@ import (
 func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 	g := &Gateway{computer: computer.New()}
 	g.SetComputerAgentToken("secret")
-	for _, path := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only"} {
+	for _, path := range []string{"permissions", "apps", "active", "state", "grant", "revoke", "pause", "stop", "action", "background-only", "grounding"} {
 		request := httptest.NewRequest("POST", "http://127.0.0.1/api/hoxi/computer/"+path, strings.NewReader(`{}`))
 		request.Header.Set("Origin", "https://evil.example")
 		w := httptest.NewRecorder()
@@ -20,7 +20,7 @@ func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 			t.Fatal(path, "accepted hostile origin", w.Code)
 		}
 	}
-	for _, path := range []string{"permissions", "apps", "active", "grant", "pause", "stop", "background-only"} {
+	for _, path := range []string{"permissions", "apps", "active", "grant", "pause", "stop", "background-only", "grounding"} {
 		request := httptest.NewRequest("POST", "http://127.0.0.1/api/hoxi/computer/"+path, strings.NewReader(`{}`))
 		request.Header.Set("X-Hoxi-Agent", "true")
 		request.Header.Set("Authorization", "Bearer secret")
@@ -71,4 +71,40 @@ func TestComputerGatewayRejectsUntrustedOriginsAndAgentGrants(t *testing.T) {
 	checkCaller("127.0.0.1:5420", "http://localhost:5421", "", true)
 	checkCaller("127.0.0.1:5420", "", "", false)
 	checkCaller("127.0.0.1:9999", "", "same-origin", false)
+}
+
+func TestComputerGroundingRouteValidationAndPersistence(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	g := &Gateway{computer: computer.New()}
+	g.uiOrigins = map[string]bool{
+		"http://127.0.0.1:5420": true,
+	}
+
+	// Reject "auto" provider on PUT.
+	reqBad := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:5420/api/hoxi/computer/grounding",
+		strings.NewReader(`{"enabled":true,"providerID":"auto","modelID":"qwen-vl","refine":true}`))
+	reqBad.Header.Set("Origin", "http://127.0.0.1:5420")
+	wBad := httptest.NewRecorder()
+	g.handleComputer(wBad, reqBad)
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for auto grounding provider, got %d: %s", wBad.Code, wBad.Body.String())
+	}
+
+	// Persist explicit provider/model on PUT and read back via GET.
+	reqOK := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:5420/api/hoxi/computer/grounding",
+		strings.NewReader(`{"enabled":true,"providerID":"dashscope","modelID":"qwen2.5-vl-72b","refine":true}`))
+	reqOK.Header.Set("Origin", "http://127.0.0.1:5420")
+	wOK := httptest.NewRecorder()
+	g.handleComputer(wOK, reqOK)
+	if wOK.Code != http.StatusOK || !strings.Contains(wOK.Body.String(), `"qwen2.5-vl-72b"`) {
+		t.Fatalf("expected 200 saving grounding config, got %d: %s", wOK.Code, wOK.Body.String())
+	}
+
+	reqGet := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5420/api/hoxi/computer/grounding", nil)
+	reqGet.Header.Set("Origin", "http://127.0.0.1:5420")
+	wGet := httptest.NewRecorder()
+	g.handleComputer(wGet, reqGet)
+	if wGet.Code != http.StatusOK || !strings.Contains(wGet.Body.String(), `"dashscope"`) {
+		t.Fatalf("expected 200 reading grounding config, got %d: %s", wGet.Code, wGet.Body.String())
+	}
 }

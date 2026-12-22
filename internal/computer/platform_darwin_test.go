@@ -28,6 +28,21 @@ func TestWindowStreamCacheLifecycle(t *testing.T) {
 	}
 }
 
+func TestSheetsPanelAllowlist(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bin := filepath.Join(t.TempDir(), "sheets-allowlist-test")
+	build := subproc.CommandContext(ctx, "clang", "-fobjc-arc", "-I.",
+		"-framework", "Cocoa", "-framework", "ApplicationServices",
+		"testdata/sheets_allowlist_darwin_test.m", "-o", bin)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("compile sheets allowlist fixture: %v: %s", err, out)
+	}
+	if out, err := subproc.CommandContext(ctx, bin).CombinedOutput(); err != nil {
+		t.Fatalf("sheets allowlist regression: %v: %s", err, out)
+	}
+}
+
 // Probe the actual native bridge without requesting system permissions or
 // reading any window contents. GUI input tests need an explicitly granted app.
 func TestNativeComputerBridgeProbe(t *testing.T) {
