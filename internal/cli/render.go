@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/runner"
 )
@@ -240,6 +241,12 @@ func (r *TurnRenderer) promptPermission(ctx context.Context, props map[string]in
 		return
 	}
 	line, err := r.inReader.ReadString('\n')
+	if ctx.Err() != nil {
+		rejCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = r.client.ReplyPermission(rejCtx, reqID, r.directory, "reject")
+		return
+	}
 	choice := strings.ToLower(strings.TrimSpace(line))
 	if err != nil && choice == "" {
 		_ = r.client.ReplyPermission(ctx, reqID, r.directory, "reject")
@@ -322,6 +329,12 @@ func (r *TurnRenderer) promptQuestion(ctx context.Context, props map[string]inte
 		for {
 			writeCLIQuestionPrompt(r.out, q, isPlanConsent)
 			line, readErr := r.inReader.ReadString('\n')
+			if ctx.Err() != nil {
+				rejCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_ = r.client.RejectQuestion(rejCtx, reqID, dir)
+				return
+			}
 			trimmed := strings.TrimSpace(line)
 			if readErr != nil && trimmed == "" {
 				fmt.Fprintf(r.out, "\n")

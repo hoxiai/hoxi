@@ -140,7 +140,7 @@ func Run(distFS fs.FS) {
 	}
 	if cli.ShouldHandle(os.Args, os.Getenv) {
 		cli.SetHostDaemonRunner(RunHostDaemon)
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer stop()
 		os.Exit(cli.Run(ctx, os.Args, os.Stdin, os.Stdout, os.Stderr, envOr("HOXI_BRIDGE_ADDR", identity.DefaultBridgeAddr), StartEphemeralHeadless))
 	}

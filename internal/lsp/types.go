@@ -261,8 +261,8 @@ func FormatDiagnostics(serverID, worktreeRoot, primaryPath string, byPath map[st
 		cleanP := filepath.Clean(p)
 		isTarget := cleanP == cleanPrimary
 		rel := cleanP
-		if r, err := filepath.Rel(worktreeRoot, cleanP); err == nil && !strings.HasPrefix(r, "..") {
-			rel = filepath.ToSlash(r)
+		if r, ok := relWithin(worktreeRoot, cleanP); ok {
+			rel = r
 		}
 		for _, d := range byPath[p] {
 			sev := d.Severity
@@ -366,10 +366,11 @@ func parseLocations(raw json.RawMessage, worktreeRoot, serverID string) []Locati
 		}
 		seen[key] = true
 		rel := p
-		inWorktree := worktreeRoot == "" || pathWithin(worktreeRoot, p)
-		if worktreeRoot != "" && inWorktree {
-			if r, err := filepath.Rel(worktreeRoot, p); err == nil && !strings.HasPrefix(r, "..") {
-				rel = filepath.ToSlash(r)
+		inWorktree := worktreeRoot == ""
+		if worktreeRoot != "" {
+			if r, ok := relWithin(worktreeRoot, p); ok {
+				inWorktree = true
+				rel = r
 			}
 		}
 		preview := ""

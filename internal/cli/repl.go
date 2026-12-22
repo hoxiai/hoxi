@@ -1,18 +1,47 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/hoxiai/hoxi/internal/buildinfo"
 	"github.com/hoxiai/hoxi/internal/handoff"
 	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/runner"
 )
+
+var builtinREPLSlashCommands = []string{
+	"/build",
+	"/diff",
+	"/exit",
+	"/handoff",
+	"/help",
+	"/lsp",
+	"/mode",
+	"/model",
+	"/new",
+	"/open",
+	"/plan",
+	"/runtime",
+	"/session",
+	"/sessions",
+	"/tui",
+	"/worktree",
+}
+
+type interruptSubscriber func(ch chan<- os.Signal) (stop func())
+
+func subscribeOSInterrupt(ch chan<- os.Signal) func() {
+	signal.Notify(ch, os.Interrupt)
+	return func() { signal.Stop(ch) }
+}
 
 func executeSingleTurn(
 	ctx context.Context,
@@ -24,6 +53,10 @@ func executeSingleTurn(
 ) int {
 	session, err := resolveOrCreateSession(ctx, client, opts, prompt)
 	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintln(stderr, "\nInterrupted.")
+			return 130
+		}
 		fmt.Fprintf(stderr, "Error creating session: %v\n", err)
 		return 1
 	}
@@ -34,6 +67,10 @@ func executeSingleTurn(
 	})
 	renderer.Finish()
 	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintf(stderr, "\n%sInterrupted.%s\n", ansiYellow, ansiReset)
+			return 130
+		}
 		fmt.Fprintf(stderr, "%sError: %v%s\n", ansiRed, err, ansiReset)
 		return 1
 	}
@@ -49,10 +86,110 @@ func RunREPL(
 	stdin io.Reader,
 	stdout, stderr io.Writer,
 ) int {
+	return runREPL(ctx, client, opts, initialPrompt, stdin, stdout, stderr, subscribeOSInterrupt)
+}
+
+func runREPL(
+	ctx context.Context,
+	client *Client,
+	opts Options,
+	initialPrompt string,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	subscribeInterrupt interruptSubscriber,
+) int {
+	replCtx, cancelREPL := context.WithCancel(ctx)
+	defer cancelREPL()
+
 	var session *runner.SessionInfo
+
+	completer := func(prefix string) []string {
+		lower := strings.ToLower(prefix)
+		seen := make(map[string]bool)
+		var out []string
+		for _, c := range builtinREPLSlashCommands {
+			if strings.HasPrefix(c, lower) {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+		targetDir := opts.Directory
+		if session != nil && session.Directory != "" {
+			targetDir = session.Directory
+		}
+		for _, spec := range llm.LoadCommands(targetDir, nil) {
+			if strings.EqualFold(spec.Name, "compact") || strings.TrimSpace(spec.Template) == "" {
+				continue
+			}
+			c := "/" + strings.ToLower(spec.Name)
+			if !seen[c] && strings.HasPrefix(c, lower) {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+
+	editor := newLineEditor(stdin, stdout, completer)
+	defer editor.RestoreTerminal()
+
+	// Ensure terminal state is restored cleanly if SIGTERM cancels ctx mid-prompt.
+	watchDone := make(chan struct{})
+	defer close(watchDone)
+	go func() {
+		select {
+		case <-replCtx.Done():
+			editor.RestoreTerminal()
+		case <-watchDone:
+		}
+	}()
+
+	var (
+		activeMu        sync.Mutex
+		activeCancel    context.CancelFunc
+		turnInterrupted atomic.Bool
+	)
+	setActiveCancel := func(fn context.CancelFunc) {
+		activeMu.Lock()
+		activeCancel = fn
+		activeMu.Unlock()
+	}
+
+	if subscribeInterrupt != nil {
+		intCh := make(chan os.Signal, 2)
+		stopInt := subscribeInterrupt(intCh)
+		defer stopInt()
+		go func() {
+			for {
+				select {
+				case <-intCh:
+					activeMu.Lock()
+					fn := activeCancel
+					activeMu.Unlock()
+					if fn != nil {
+						turnInterrupted.Store(true)
+						fn()
+					} else if !editor.IsInteractiveTTY() {
+						cancelREPL()
+					}
+				case <-watchDone:
+					return
+				}
+			}
+		}()
+	}
+
+	startupCtx, startupCancel := context.WithCancel(replCtx)
+	setActiveCancel(startupCancel)
 	if strings.TrimSpace(opts.SessionID) != "" {
-		s, err := client.GetSession(ctx, opts.SessionID, opts.Directory)
+		s, err := client.GetSession(startupCtx, opts.SessionID, opts.Directory)
 		if err != nil {
+			setActiveCancel(nil)
+			startupCancel()
+			if turnInterrupted.Load() && replCtx.Err() == nil {
+				fmt.Fprintf(stderr, "\n%sInterrupted.%s\n", ansiYellow, ansiReset)
+				return 130
+			}
 			fmt.Fprintf(stderr, "Error loading session %s: %v\n", opts.SessionID, err)
 			return 1
 		}
@@ -70,15 +207,21 @@ func RunREPL(
 			opts.ProviderID = s.ProviderID
 		}
 	}
-	opts.ProviderID, opts.ModelID = client.ResolveModel(ctx, opts.Directory, opts.Runtime, opts.ProviderID, opts.ModelID)
+	opts.ProviderID, opts.ModelID = client.ResolveModel(startupCtx, opts.Directory, opts.Runtime, opts.ProviderID, opts.ModelID)
+	setActiveCancel(nil)
+	startupCancel()
+	if turnInterrupted.Load() && replCtx.Err() == nil {
+		fmt.Fprintf(stderr, "\n%sInterrupted.%s\n", ansiYellow, ansiReset)
+		return 130
+	}
 
 	printREPLBanner(stdout, client, opts, session)
 
-	ensureSession := func(promptText string) (*runner.SessionInfo, error) {
+	ensureSession := func(callCtx context.Context, promptText string) (*runner.SessionInfo, error) {
 		if session != nil {
 			return session, nil
 		}
-		s, err := client.CreateSession(ctx, opts, cliSessionTitleFromPrompt(promptText))
+		s, err := client.CreateSession(callCtx, opts, cliSessionTitleFromPrompt(promptText))
 		if err != nil {
 			return nil, err
 		}
@@ -86,35 +229,55 @@ func RunREPL(
 		return session, nil
 	}
 
-	reader := bufio.NewReaderSize(stdin, 64*1024)
-
 	runPrompt := func(promptText string) {
-		s, err := ensureSession(promptText)
+		turnCtx, turnCancel := context.WithCancel(replCtx)
+		turnInterrupted.Store(false)
+		setActiveCancel(turnCancel)
+		defer func() {
+			setActiveCancel(nil)
+			turnCancel()
+		}()
+
+		s, err := ensureSession(turnCtx, promptText)
 		if err != nil {
+			if turnInterrupted.Load() && replCtx.Err() == nil {
+				fmt.Fprintf(stderr, "\n%sInterrupted.%s\n", ansiYellow, ansiReset)
+				editor.ResetInterruptHint()
+				return
+			}
 			fmt.Fprintf(stderr, "%sError creating session: %v%s\n", ansiRed, err, ansiReset)
 			return
 		}
-		renderer := NewTurnRenderer(reader, stdout, stderr, client, s.Directory)
-		err = client.StreamTurn(ctx, s, promptText, opts.Mode, opts.ModelID, opts.ProviderID, func(evt runner.SSEEvent) {
-			renderer.HandleEvent(ctx, evt)
+		renderer := NewTurnRenderer(editor.TurnInputReader(), stdout, stderr, client, s.Directory)
+		err = client.StreamTurn(turnCtx, s, promptText, opts.Mode, opts.ModelID, opts.ProviderID, func(evt runner.SSEEvent) {
+			renderer.HandleEvent(turnCtx, evt)
 		})
 		renderer.Finish()
 		if err != nil {
+			if turnInterrupted.Load() && replCtx.Err() == nil {
+				fmt.Fprintf(stderr, "\n%sInterrupted.%s\n", ansiYellow, ansiReset)
+				editor.ResetInterruptHint()
+				return
+			}
 			fmt.Fprintf(stderr, "%sError: %v%s\n", ansiRed, err, ansiReset)
 		}
 		fmt.Fprintln(stdout)
 	}
 
 	if strings.TrimSpace(initialPrompt) != "" {
+		editor.AddHistory(strings.TrimSpace(initialPrompt))
 		runPrompt(strings.TrimSpace(initialPrompt))
 	}
 
 	for {
+		if replCtx.Err() != nil {
+			return 0
+		}
 		sandboxBadge := opts.SandboxMode
 		if session != nil && session.Branch != "" && opts.SandboxMode == "worktree" {
 			sandboxBadge = "wt:" + session.Branch
 		}
-		fmt.Fprintf(stdout, "%s%s[%s|%s]%s %s❯%s ",
+		promptPrefix := fmt.Sprintf("%s%s[%s|%s]%s %s❯%s ",
 			ansiDim,
 			opts.Runtime,
 			opts.Mode,
@@ -124,24 +287,35 @@ func RunREPL(
 			ansiReset,
 		)
 
-		rawLine, readErr := reader.ReadString('\n')
-		if readErr != nil && len(rawLine) == 0 {
-			fmt.Fprintln(stdout)
+		line, readErr := editor.ReadPrompt(promptPrefix)
+		if readErr != nil && line == "" {
+			if !editor.IsInteractiveTTY() {
+				fmt.Fprintln(stdout)
+			}
 			return 0
 		}
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
+		if strings.TrimSpace(line) == "" {
 			if readErr != nil {
-				fmt.Fprintln(stdout)
+				if !editor.IsInteractiveTTY() {
+					fmt.Fprintln(stdout)
+				}
 				return 0
 			}
 			continue
 		}
 
-		if strings.HasPrefix(line, "/") {
-			done := handleSlashCommand(ctx, line, client, &opts, &session, func() (*runner.SessionInfo, error) {
-				return ensureSession("")
+		if strings.HasPrefix(line, "/") && !strings.Contains(line, "\n") {
+			cmdCtx, cmdCancel := context.WithCancel(replCtx)
+			turnInterrupted.Store(false)
+			setActiveCancel(cmdCancel)
+			done := handleSlashCommand(cmdCtx, line, client, &opts, &session, func() (*runner.SessionInfo, error) {
+				return ensureSession(cmdCtx, "")
 			}, runPrompt, stdout, stderr)
+			setActiveCancel(nil)
+			cmdCancel()
+			if turnInterrupted.Load() && replCtx.Err() == nil {
+				editor.ResetInterruptHint()
+			}
 			if done {
 				return 0
 			}
@@ -182,7 +356,7 @@ func printREPLBanner(w io.Writer, client *Client, opts Options, session *runner.
 	if session != nil {
 		fmt.Fprintf(w, "  Session   : %s (%s)\n", session.ID, firstNonEmpty(session.Title, "Untitled"))
 	}
-	fmt.Fprintf(w, "  %sTip: Type /runtime, /model, /worktree, /diff, /handoff, /open (Desktop GUI), or /help%s\n\n", ansiDim, ansiReset)
+	fmt.Fprintf(w, "  %sTip: /help for commands, Tab completes /, Shift/Alt+Enter or Ctrl+J for newline, Ctrl+C aborts active turn%s\n\n", ansiDim, ansiReset)
 }
 
 func handleSlashCommand(

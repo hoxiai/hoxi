@@ -243,3 +243,46 @@ func TestSanitizeLSPEnvStripsSecretsAndExecHijackVars(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceSymbolsRanksExactMatchesAndFiltersSecretsAndOutsidePaths(t *testing.T) {
+	mgr, ws := mockManagerWithConfiner(t, func(_ context.Context, spec LaunchSpec) (ConfinedLaunch, error) {
+		return ConfinedLaunch{
+			BinaryPath: spec.BinaryPath,
+			Args:       spec.Args,
+			Env:        spec.BaseEnv,
+		}, nil
+	})
+	srcPath := filepath.Join(ws, "app.mock")
+	if err := os.WriteFile(srcPath, []byte("func Compute(x int) int { return x }\nfunc ComputeHelper() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing session scope fails closed.
+	if _, err := mgr.WorkspaceSymbols(context.Background(), ws, "Compute", 10); err == nil {
+		t.Fatal("expected unscoped WorkspaceSymbols to fail closed")
+	}
+
+	// Cold workspace/symbol lazily starts the detected language server,
+	// filters .env and out-of-worktree matches, and ranks exact "Compute" first.
+	ctx := WithSessionScope(context.Background(), "ses_ws_sym")
+	matches, err := mgr.WorkspaceSymbols(ctx, ws, "Compute", 10)
+	if err != nil {
+		t.Fatalf("WorkspaceSymbols failed: %v", err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 filtered in-workspace matches (excluding .env and outside), got %d: %+v", len(matches), matches)
+	}
+	if matches[0].Name != "Compute" || matches[0].Kind != "function" || matches[0].Location.RelPath != "app.mock" {
+		t.Fatalf("expected exact match Compute ranked first, got %+v", matches[0])
+	}
+	if matches[1].Name != "ComputeHelper" {
+		t.Fatalf("expected ComputeHelper second, got %+v", matches[1])
+	}
+
+	// LSP 3.17 WorkspaceSymbol without location.range resolves the real declaration line and preview.
+	raw317 := []byte(`[{"name":"ComputeHelper","kind":12,"location":{"uri":"` + PathToURI(srcPath) + `"}}]`)
+	parsed317 := parseWorkspaceSymbols(raw317, ws, "mock")
+	if len(parsed317) != 1 || parsed317[0].Location.Range.Start.Line != 1 || !strings.Contains(parsed317[0].Location.Preview, "ComputeHelper") {
+		t.Fatalf("expected rangeless LSP 3.17 WorkspaceSymbol to resolve line 1 and preview, got %+v", parsed317)
+	}
+}

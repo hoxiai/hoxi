@@ -237,6 +237,7 @@ func (c *lspClient) initialize(ctx context.Context, initOpts map[string]any) err
 			"workspace": map[string]any{
 				"workspaceFolders": true,
 				"configuration":    true,
+				"symbol":           map[string]any{},
 			},
 		},
 	}

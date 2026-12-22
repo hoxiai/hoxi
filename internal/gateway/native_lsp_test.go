@@ -392,6 +392,45 @@ func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 		t.Fatalf("expected LSP-enriched callers output, got: out=%q err=%v", callersRes.Output, err)
 	}
 
+	// 4b. Workspace symbol search, path-less definition/hover, and search enrichment.
+	symbolsRaw, _ := json.Marshal(map[string]any{
+		"action": "symbols",
+		"query":  "Multiply",
+	})
+	symbolsRes, err := g.invokeNativeCodeIndexTool(context.Background(), tc, symbolsRaw)
+	if err != nil || !strings.Contains(symbolsRes.Output, `[LSP] symbols for "Multiply"`) || !strings.Contains(symbolsRes.Output, "pkg/calc/calc.go:4:") {
+		t.Fatalf("expected workspace symbols output, got: out=%q err=%v", symbolsRes.Output, err)
+	}
+
+	pathlessHoverRaw, _ := json.Marshal(map[string]any{
+		"action": "hover",
+		"symbol": "Multiply",
+	})
+	pathlessHoverRes, err := g.invokeNativeCodeIndexTool(context.Background(), tc, pathlessHoverRaw)
+	if err != nil || !strings.Contains(pathlessHoverRes.Output, "[gopls LSP]") || !strings.Contains(pathlessHoverRes.Output, "Multiply") {
+		t.Fatalf("expected path-less hover output, got: out=%q err=%v", pathlessHoverRes.Output, err)
+	}
+
+	searchRaw, _ := json.Marshal(map[string]any{
+		"action": "search",
+		"query":  "Multiply",
+	})
+	searchRes, err := g.invokeNativeCodeIndexTool(context.Background(), tc, searchRaw)
+	if err != nil || !strings.Contains(searchRes.Output, "LSP workspace symbols (") || !strings.Contains(searchRes.Output, "pkg/calc/calc.go:4:") {
+		t.Fatalf("expected LSP-enriched search output, got: out=%q err=%v", searchRes.Output, err)
+	}
+
+	// Scoped search under pkg/use must not attach out-of-scope pkg/calc LSP symbols.
+	scopedSearchRaw, _ := json.Marshal(map[string]any{
+		"action": "search",
+		"query":  "Multiply",
+		"path":   "pkg/use",
+	})
+	scopedSearchRes, err := g.invokeNativeCodeIndexTool(context.Background(), tc, scopedSearchRaw)
+	if err != nil || strings.Contains(scopedSearchRes.Output, "LSP workspace symbols (") {
+		t.Fatalf("expected scoped search under pkg/use to exclude pkg/calc LSP symbols, got: out=%q err=%v", scopedSearchRes.Output, err)
+	}
+
 	// 5. Runner diagnostics prefers gopls when a test wires in the hook.
 	g.runner.SetLSPDiagnosticsFunc(g.getLSPManager().DiagnoseFile)
 	t.Cleanup(func() { g.runner.SetLSPDiagnosticsFunc(nil) })
@@ -461,5 +500,35 @@ func TestNativeHostLiveOSConfinedGopls(t *testing.T) {
 	badDiag := g.runner.RunNativeDiagnostics(context.Background(), sess.ID, ws, src)
 	if !strings.Contains(badDiag, "[gopls LSP]") || !strings.Contains(badDiag, "undefined") {
 		t.Fatalf("expected live OS-confined gopls diagnostics to report undefined symbol, got %q", badDiag)
+	}
+
+	// Restore valid source and verify path-less workspace/symbol definition & hover.
+	if err := os.WriteFile(src, []byte("package mathx\n\n// Double returns x * 2.\nfunc Double(x int) int {\n\treturn x * 2\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.notifyNativeLSPFilesEdited(sess.ID, ws, []string{src})
+
+	symDefRaw, _ := json.Marshal(map[string]any{
+		"action": "definition",
+		"symbol": "Double",
+	})
+	symDefRes, err := g.invokeNativeCodeIndexTool(context.Background(), agent.ToolContext{
+		SessionID:   sess.ID,
+		WorktreeDir: ws,
+	}, symDefRaw)
+	if err != nil || !strings.Contains(symDefRes.Output, "pkg/mathx/mathx.go:4:") || !strings.Contains(symDefRes.Output, "Double") {
+		t.Fatalf("expected path-less LSP definition via workspace/symbol to resolve Double, out=%q err=%v", symDefRes.Output, err)
+	}
+
+	symHoverRaw, _ := json.Marshal(map[string]any{
+		"action": "hover",
+		"symbol": "Double",
+	})
+	symHoverRes, err := g.invokeNativeCodeIndexTool(context.Background(), agent.ToolContext{
+		SessionID:   sess.ID,
+		WorktreeDir: ws,
+	}, symHoverRaw)
+	if err != nil || !strings.Contains(symHoverRes.Output, "[gopls LSP]") || !strings.Contains(symHoverRes.Output, "Double") {
+		t.Fatalf("expected path-less LSP hover via workspace/symbol to succeed, out=%q err=%v", symHoverRes.Output, err)
 	}
 }

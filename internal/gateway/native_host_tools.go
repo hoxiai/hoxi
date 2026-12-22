@@ -107,15 +107,19 @@ func (g *Gateway) invokeNativeCodeIndexTool(ctx context.Context, tc agent.ToolCo
 	}
 	act := strings.ToLower(strings.TrimSpace(req.Action))
 	switch act {
-	case "definition", "hover", "implementations", "diagnostics":
+	case "definition", "hover", "implementations", "diagnostics", "symbols":
 		relPath := strings.TrimSpace(req.Path)
 		if relPath == "" {
 			relPath = strings.TrimSpace(req.FilePath)
 		}
-		return g.invokeNativeLSPToolAction(ctx, tc, act, relPath, req.Symbol, req.StartLine, req.Column, req.Limit)
+		sym := strings.TrimSpace(req.Symbol)
+		if sym == "" {
+			sym = strings.TrimSpace(req.Query)
+		}
+		return g.invokeNativeLSPToolAction(ctx, tc, act, relPath, sym, req.StartLine, req.Column, req.Limit)
 	case "map", "context", "search", "inspect", "callers", "callees", "impact", "refresh":
 	default:
-		return agent.HostToolResult{Title: "hoxi_code_index"}, fmt.Errorf("invalid hoxi_code_index action %q (expected map|context|search|inspect|callers|callees|impact|definition|hover|implementations|diagnostics|refresh)", req.Action)
+		return agent.HostToolResult{Title: "hoxi_code_index"}, fmt.Errorf("invalid hoxi_code_index action %q (expected map|context|search|inspect|callers|callees|impact|definition|hover|implementations|diagnostics|symbols|refresh)", req.Action)
 	}
 
 	relPath := strings.TrimSpace(req.Path)
@@ -245,8 +249,12 @@ func (g *Gateway) invokeNativeCodeIndexTool(ctx context.Context, tc agent.ToolCo
 		return agent.HostToolResult{Title: "CodeIndex: " + act, Output: errMsg, Metadata: parsed}, fmt.Errorf("hoxi_code_index: %s", errMsg)
 	}
 	formatted := formatCodeIndexHostOutput(act, parsed)
-	if act == "callers" || act == "inspect" || act == "context" {
-		formatted = g.enrichCodeIndexWithLSP(ctx, tc.SessionID, tc.WorktreeDir, act, relPath, req.Symbol, req.StartLine, req.Limit, parsed, formatted)
+	if act == "callers" || act == "inspect" || act == "context" || act == "search" {
+		sym := strings.TrimSpace(req.Symbol)
+		if sym == "" && act == "search" {
+			sym = strings.TrimSpace(req.Query)
+		}
+		formatted = g.enrichCodeIndexWithLSP(ctx, tc.SessionID, tc.WorktreeDir, act, relPath, sym, req.StartLine, req.Limit, parsed, formatted)
 	}
 	return agent.HostToolResult{
 		Title:    "CodeIndex: " + act,

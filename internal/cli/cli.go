@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
@@ -221,7 +222,9 @@ func Run(
 	if len(args) > 1 {
 		first := strings.TrimSpace(args[1])
 		if handler, ok := lookupRegisteredSubcommand(first); ok {
-			return handler(ctx, SubcommandContext{
+			sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt)
+			defer stopSig()
+			return handler(sigCtx, SubcommandContext{
 				Args:              args[2:],
 				Cwd:               cwd,
 				DefaultBridgeAddr: defaultBridgeAddr,
@@ -231,42 +234,62 @@ func Run(
 				Stderr:            stderr,
 			})
 		}
-		switch first {
-		case "help", "-h", "--help":
+		if first == "help" || first == "-h" || first == "--help" {
 			printHelp(stdout)
 			return 0
+		}
+		sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt)
+		switch first {
 		case "open":
-			return runOpenCommand(ctx, args[2:], cwd, defaultBridgeAddr, stdout, stderr)
+			defer stopSig()
+			return runOpenCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, stdout, stderr)
 		case "models":
-			return runModelsCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runModelsCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "sessions":
-			return runSessionsCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runSessionsCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "schedule":
-			return runScheduleCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runScheduleCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "worktree":
-			return runWorktreeCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runWorktreeCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "code-index", "codeindex":
+			defer stopSig()
 			return runCodeIndexCommand(args[2:], cwd, stdout, stderr)
 		case "doc":
+			defer stopSig()
 			return runDocCommand(args[2:], cwd, stdin, stdout, stderr)
 		case "image":
-			return runImageCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runImageCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "video":
-			return runVideoCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runVideoCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "speech":
-			return runSpeechCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runSpeechCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "host":
-			return runHostCommand(ctx, args[2:], cwd, stdout, stderr)
+			defer stopSig()
+			return runHostCommand(sigCtx, args[2:], cwd, stdout, stderr)
 		case "handoff":
-			return runHandoffCommand(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
+			defer stopSig()
+			return runHandoffCommand(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdout, stderr)
 		case "status":
-			return runStatusCommand(ctx, cwd, defaultBridgeAddr, stdout, stderr)
+			defer stopSig()
+			return runStatusCommand(sigCtx, cwd, defaultBridgeAddr, stdout, stderr)
 		case "install-cli":
+			defer stopSig()
 			return runInstallCLICommand(args[2:], stdout, stderr)
 		case "uninstall-cli":
+			defer stopSig()
 			return runInstallCLICommand(append([]string{"--uninstall"}, args[2:]...), stdout, stderr)
 		case "tui":
-			return runNativeOpenCodeTUI(ctx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdin, stdout, stderr)
+			defer stopSig()
+			return runNativeOpenCodeTUI(sigCtx, args[2:], cwd, defaultBridgeAddr, bootHeadless, stdin, stdout, stderr)
+		default:
+			stopSig()
 		}
 	}
 
@@ -330,12 +353,35 @@ func Run(
 	}
 
 	if opts.TUI {
-		return runNativeOpenCodeTUI(ctx, posArgs, opts.Directory, opts.BridgeAddr, bootHeadless, stdin, stdout, stderr)
+		sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt)
+		defer stopSig()
+		return runNativeOpenCodeTUI(sigCtx, posArgs, opts.Directory, opts.BridgeAddr, bootHeadless, stdin, stdout, stderr)
 	}
 
 	prompt := strings.TrimSpace(promptFlag)
 	if prompt == "" && len(posArgs) > 0 {
 		prompt = strings.TrimSpace(strings.Join(posArgs, " "))
+	}
+
+	isSingleTurn := subcmd == "run" || (prompt != "" && subcmd == "chat" && !isInteractiveFlagSet(args))
+	if isSingleTurn {
+		if prompt == "" {
+			fmt.Fprintln(stderr, "Error: prompt text is required for `hoxi run`")
+			return 2
+		}
+		sigCtx, stopSig := signal.NotifyContext(ctx, os.Interrupt)
+		defer stopSig()
+		client, cleanup, err := ConnectOrSpawn(sigCtx, opts.BridgeAddr, opts.Directory, bootHeadless)
+		if err != nil {
+			if sigCtx.Err() != nil && ctx.Err() == nil {
+				fmt.Fprintln(stderr, "\nInterrupted.")
+				return 130
+			}
+			fmt.Fprintf(stderr, "Error starting Hoxi engine: %v\n", err)
+			return 1
+		}
+		defer cleanup()
+		return executeSingleTurn(sigCtx, client, opts, prompt, stdin, stdout, stderr)
 	}
 
 	client, cleanup, err := ConnectOrSpawn(ctx, opts.BridgeAddr, opts.Directory, bootHeadless)
@@ -344,14 +390,6 @@ func Run(
 		return 1
 	}
 	defer cleanup()
-
-	if subcmd == "run" || (prompt != "" && subcmd == "chat" && !isInteractiveFlagSet(args)) {
-		if prompt == "" {
-			fmt.Fprintln(stderr, "Error: prompt text is required for `hoxi run`")
-			return 2
-		}
-		return executeSingleTurn(ctx, client, opts, prompt, stdin, stdout, stderr)
-	}
 
 	return RunREPL(ctx, client, opts, prompt, stdin, stdout, stderr)
 }
@@ -432,6 +470,7 @@ Interactive Slash Commands:
   /model [id]            List available models or switch active model
   /worktree [on|off]     Toggle Git worktree sandbox isolation
   /diff                  Show current session's Git diff summary
+  /lsp                   Show language server status for this workspace
   /open                  Wake up Hoxi Desktop App focused on the current session
   /handoff               Import an external CLI session into the current conversation
   /sessions              List recent sessions in this workspace

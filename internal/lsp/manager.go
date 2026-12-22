@@ -327,42 +327,47 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 		return nil, "", nil
 	}
 	projRoot := findProjectRoot(filePath, worktreeDir, spec.Markers)
+	client, err := m.getOrStartClientForSpec(ctx, worktreeDir, projRoot, sessionID, spec)
+	return client, langID, err
+}
+
+func (m *Manager) getOrStartClientForSpec(ctx context.Context, worktreeDir, projRoot, sessionID string, spec serverSpec) (*lspClient, error) {
 	key := serverKey{sessionScope: sessionID, serverID: spec.ID, projectRoot: projRoot}
 
 	for {
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
-			return nil, "", fmt.Errorf("lsp manager closed")
+			return nil, fmt.Errorf("lsp manager closed")
 		}
 		if existing, ok := m.clients[key]; ok {
 			if existing.isAlive() {
 				existing.touch()
 				m.mu.Unlock()
-				return existing, langID, nil
+				return existing, nil
 			}
 			delete(m.clients, key)
 		}
 		if until, cooled := m.failedUntil[key]; cooled && time.Now().Before(until) {
 			m.mu.Unlock()
-			return nil, "", nil
+			return nil, nil
 		}
 		if flight, running := m.inflight[key]; running {
 			m.mu.Unlock()
 			select {
 			case <-flight.done:
 				if flight.err != nil {
-					return nil, "", flight.err
+					return nil, flight.err
 				}
-				return flight.client, langID, nil
+				return flight.client, nil
 			case <-ctx.Done():
-				return nil, "", ctx.Err()
+				return nil, ctx.Err()
 			}
 		}
 		binPath, args, found := resolveServerCommand(spec, projRoot, worktreeDir)
 		if !found {
 			m.mu.Unlock()
-			return nil, "", nil
+			return nil, nil
 		}
 		confiner := m.confiner
 		startCtx, startCancel := context.WithCancel(m.rootCtx)
@@ -428,11 +433,11 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 		select {
 		case <-flight.done:
 			if flight.err != nil {
-				return nil, "", flight.err
+				return nil, flight.err
 			}
-			return flight.client, langID, nil
+			return flight.client, nil
 		case <-ctx.Done():
-			return nil, "", ctx.Err()
+			return nil, ctx.Err()
 		}
 	}
 }

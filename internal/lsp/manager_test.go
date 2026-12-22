@@ -163,6 +163,41 @@ func runMockLSPServer() {
 					"contents": map[string]any{"kind": "markdown", "value": "```mock\nfunc Compute(x int) int\n```"},
 				},
 			})
+		case "workspace/symbol":
+			var p struct {
+				Query string `json:"query"`
+			}
+			_ = json.Unmarshal(env.Params, &p)
+			wd, _ := os.Getwd()
+			appPath := filepath.Join(wd, "app.mock")
+			envPath := filepath.Join(wd, ".env")
+			outsidePath := filepath.Join(filepath.Dir(wd), "outside.mock")
+			writeMsg(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      env.ID,
+				"result": []map[string]any{
+					{
+						"name":     "ComputeHelper",
+						"kind":     12,
+						"location": map[string]any{"uri": PathToURI(appPath), "range": Range{Start: Position{Line: 1, Character: 0}, End: Position{Line: 1, Character: 13}}},
+					},
+					{
+						"name":     "Compute",
+						"kind":     12,
+						"location": map[string]any{"uri": PathToURI(appPath), "range": Range{Start: Position{Line: 0, Character: 5}, End: Position{Line: 0, Character: 12}}},
+					},
+					{
+						"name":     "ComputeSecret",
+						"kind":     13,
+						"location": map[string]any{"uri": PathToURI(envPath), "range": Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 6}}},
+					},
+					{
+						"name":     "ComputeOutside",
+						"kind":     12,
+						"location": map[string]any{"uri": PathToURI(outsidePath), "range": Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 6}}},
+					},
+				},
+			})
 		case "shutdown":
 			writeMsg(map[string]any{"jsonrpc": "2.0", "id": env.ID, "result": nil})
 		case "exit":

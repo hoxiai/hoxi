@@ -296,20 +296,53 @@ func (g *Gateway) invokeNativeLSPToolAction(
 	if mgr == nil {
 		return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("persistent language servers are disabled")
 	}
+
+	qCtx, cancel := context.WithTimeout(lsp.WithSessionScope(ctx, tc.SessionID), lspDirectQueryTimeout)
+	defer cancel()
+
+	symQuery := strings.TrimSpace(symbol)
+	if act == "symbols" || (strings.TrimSpace(relPath) == "" && (act == "definition" || act == "hover" || act == "implementations")) {
+		if symQuery == "" {
+			return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("path or symbol is required for hoxi_code_index action=%q", act)
+		}
+		if limit <= 0 || limit > 50 {
+			limit = 20
+		}
+		matches, err := mgr.WorkspaceSymbols(qCtx, tc.WorktreeDir, symQuery, limit)
+		if err != nil {
+			return agent.HostToolResult{Title: "LSP: " + act}, err
+		}
+		if act == "symbols" || act == "definition" {
+			return formatLSPWorkspaceSymbolsResult(act, symQuery, matches), nil
+		}
+		if len(matches) == 0 {
+			return agent.HostToolResult{
+				Title:  "LSP: " + act,
+				Output: fmt.Sprintf("[LSP] No workspace symbol found matching %q.", symQuery),
+				Metadata: map[string]any{
+					"source": "lsp",
+					"count":  0,
+				},
+			}, nil
+		}
+		top := matches[0]
+		relPath = top.Location.RelPath
+		line1 = top.Location.Range.Start.Line + 1
+		col1 = top.Location.Range.Start.Character + 1
+		symbol = top.Name
+	}
+
 	if strings.TrimSpace(relPath) == "" {
 		return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("path is required for hoxi_code_index action=%q", act)
 	}
 	if isDisallowedCodeIndexPath(tc.WorktreeDir, relPath) {
 		return agent.HostToolResult{Title: "LSP: " + act}, fmt.Errorf("refusing to inspect protected or secret path: %s", relPath)
 	}
-	absPath := relPath
+	absPath := filepath.FromSlash(relPath)
 	if !filepath.IsAbs(absPath) {
-		absPath = filepath.Join(tc.WorktreeDir, relPath)
+		absPath = filepath.Join(tc.WorktreeDir, absPath)
 	}
 	absPath = filepath.Clean(absPath)
-
-	qCtx, cancel := context.WithTimeout(lsp.WithSessionScope(ctx, tc.SessionID), lspDirectQueryTimeout)
-	defer cancel()
 
 	switch act {
 	case "diagnostics":
@@ -417,9 +450,60 @@ func formatLSPLocationsResult(act, relPath, serverID string, locs []lsp.Location
 	}
 }
 
-// enrichCodeIndexWithLSP augments code-index inspect/callers/context responses
-// with exact type-resolved LSP hover and cross-package references when a
-// language server is available for the resolved target symbol.
+func formatLSPWorkspaceSymbolsResult(act, query string, matches []lsp.SymbolMatch) agent.HostToolResult {
+	if len(matches) == 0 {
+		return agent.HostToolResult{
+			Title:  "LSP: " + act,
+			Output: fmt.Sprintf("[LSP] No workspace symbols found matching %q.", query),
+			Metadata: map[string]any{
+				"source": "lsp",
+				"count":  0,
+			},
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[LSP] %s for %q (%d):", act, query, len(matches))
+	for _, m := range matches {
+		fmt.Fprintf(&b, "\n- %s:%d:%d", m.Location.RelPath, m.Location.Range.Start.Line+1, m.Location.Range.Start.Character+1)
+		if m.Kind != "" {
+			fmt.Fprintf(&b, " [%s]", m.Kind)
+		}
+		b.WriteString(" " + m.Name)
+		if m.Container != "" {
+			fmt.Fprintf(&b, " (%s)", m.Container)
+		}
+		if m.Location.Preview != "" {
+			b.WriteString(" — " + m.Location.Preview)
+		}
+	}
+	return agent.HostToolResult{
+		Title:  "LSP: " + act,
+		Output: b.String(),
+		Metadata: map[string]any{
+			"source":  "lsp",
+			"count":   len(matches),
+			"symbols": matches,
+		},
+	}
+}
+
+func looksLikeCodeSymbolQuery(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) < 3 || len(s) > 120 || strings.ContainsAny(s, " \t\r\n/\\") {
+		return false
+	}
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == ':' || r == '$' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// enrichCodeIndexWithLSP augments code-index search/inspect/callers/context
+// responses with exact type-resolved LSP workspace symbols, hover signatures,
+// and cross-package references when a language server is available.
 func (g *Gateway) enrichCodeIndexWithLSP(
 	ctx context.Context,
 	sessionID, worktreeDir, act, relPath, symbol string,
@@ -431,21 +515,63 @@ func (g *Gateway) enrichCodeIndexWithLSP(
 	if mgr == nil || strings.TrimSpace(worktreeDir) == "" {
 		return baseOutput
 	}
-	if act != "callers" && act != "inspect" && act != "context" {
+	if act != "callers" && act != "inspect" && act != "context" && act != "search" {
 		return baseOutput
+	}
+
+	scopedCtx := lsp.WithSessionScope(ctx, sessionID)
+	if act == "search" {
+		if !looksLikeCodeSymbolQuery(symbol) {
+			return baseOutput
+		}
+		symLimit := limit
+		if symLimit <= 0 || symLimit > 8 {
+			symLimit = 8
+		}
+		wCtx, cancel := context.WithTimeout(scopedCtx, lspEnrichHoverTimeout)
+		matches, err := mgr.WorkspaceSymbols(wCtx, worktreeDir, symbol, symLimit)
+		cancel()
+		if err != nil || len(matches) == 0 {
+			return baseOutput
+		}
+		if scopePrefix := strings.Trim(filepath.ToSlash(strings.TrimSpace(relPath)), "/"); scopePrefix != "" {
+			filtered := make([]lsp.SymbolMatch, 0, len(matches))
+			for _, m := range matches {
+				rel := strings.TrimPrefix(filepath.ToSlash(m.Location.RelPath), "./")
+				if rel == scopePrefix || strings.HasPrefix(rel, scopePrefix+"/") {
+					filtered = append(filtered, m)
+				}
+			}
+			matches = filtered
+			if len(matches) == 0 {
+				return baseOutput
+			}
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "LSP workspace symbols (%d):", len(matches))
+		for _, m := range matches {
+			fmt.Fprintf(&b, "\n- %s:%d:%d", m.Location.RelPath, m.Location.Range.Start.Line+1, m.Location.Range.Start.Character+1)
+			if m.Kind != "" {
+				fmt.Fprintf(&b, " [%s]", m.Kind)
+			}
+			b.WriteString(" " + m.Name)
+			if m.Location.Preview != "" {
+				b.WriteString(" — " + m.Location.Preview)
+			}
+		}
+		return strings.TrimSpace(baseOutput) + "\n\n" + b.String()
 	}
 
 	targetRel, targetSym, targetLine := extractCodeIndexTarget(relPath, symbol, startLine, parsed)
 	if targetRel == "" || targetSym == "" || isDisallowedCodeIndexPath(worktreeDir, targetRel) {
 		return baseOutput
 	}
-	absTarget := targetRel
+	absTarget := filepath.FromSlash(targetRel)
 	if !filepath.IsAbs(absTarget) {
-		absTarget = filepath.Join(worktreeDir, targetRel)
+		absTarget = filepath.Join(worktreeDir, absTarget)
 	}
 	absTarget = filepath.Clean(absTarget)
 
-	scopedCtx := lsp.WithSessionScope(ctx, sessionID)
 	var additions []string
 	if act == "inspect" || act == "context" {
 		hCtx, cancel := context.WithTimeout(scopedCtx, lspEnrichHoverTimeout)

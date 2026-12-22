@@ -311,11 +311,11 @@ func detectProjectMarkerForWorkspace(worktreeDir string, markers []string) (stri
 	return "", false
 }
 
-func pathWithin(root, target string) bool {
+func relWithin(root, target string) (string, bool) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(root))
 	cleanTarget := filepath.Clean(strings.TrimSpace(target))
 	if cleanRoot == "" || cleanTarget == "" {
-		return false
+		return "", false
 	}
 	if realRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
 		cleanRoot = filepath.Clean(realRoot)
@@ -325,9 +325,17 @@ func pathWithin(root, target string) bool {
 	}
 	rel, err := filepath.Rel(cleanRoot, cleanTarget)
 	if err != nil {
-		return false
+		return "", false
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+		return filepath.ToSlash(rel), true
+	}
+	return "", false
+}
+
+func pathWithin(root, target string) bool {
+	_, ok := relWithin(root, target)
+	return ok
 }
 
 func isSensitivePath(filePath string) bool {
