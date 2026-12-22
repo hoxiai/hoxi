@@ -74,6 +74,7 @@ import {
   surfaceOnboardingOpen,
   syncActiveProjectID,
   syncAutoArchiveDaysFromBackend,
+  syncBrowserBackgroundScopeFromBackend,
   syncBrowserDefaultModeFromBackend,
   syncBrowserIdleMinutesFromBackend,
   syncKeepAwakeFromBackend,
@@ -207,6 +208,9 @@ function DesktopApp() {
         }
         if (typeof boot?.browserDefaultMode === "string") {
           syncBrowserDefaultModeFromBackend(boot.browserDefaultMode);
+        }
+        if (typeof boot?.browserBackgroundScope === "string") {
+          syncBrowserBackgroundScopeFromBackend(boot.browserBackgroundScope);
         }
         if (typeof boot?.autoArchiveDays === "number") {
           syncAutoArchiveDaysFromBackend(boot.autoArchiveDays);

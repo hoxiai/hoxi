@@ -23,6 +23,7 @@ type Action struct {
 	URL               string   `json:"url,omitempty"`
 	Selector          string   `json:"selector,omitempty"`
 	TargetSelector    string   `json:"targetSelector,omitempty"`
+	Files             []string `json:"files,omitempty"`
 	Text              string   `json:"text,omitempty"`
 	Key               string   `json:"key,omitempty"`
 	Clear             bool     `json:"clear,omitempty"`
@@ -202,10 +203,17 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, errors.New("method not allowed"))
 		return
 	}
+	callerDir := ""
+	if rawKey, rawErr := requestScope(r); rawErr == nil {
+		callerDir = rawKey.directory
+	}
 	key, callerSession, err := s.requestScopeWithCaller(r)
 	if err != nil {
 		fail(w, 400, err)
 		return
+	}
+	if callerDir == "" {
+		callerDir = key.directory
 	}
 	var action Action
 	if path == "action" {
@@ -293,7 +301,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if path == "action" && action.Action == "control" {
 			sc.manual = *action.Manual
 		}
-		s.serveExtensionAction(w, ctx, sc, path, action)
+		s.serveExtensionAction(w, ctx, sc, callerDir, path, action)
 		return
 	}
 	if sc.browser != nil && sc.browser.Err() != nil {
@@ -455,10 +463,10 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		prevTab := sc.tabID
-		extra, err = sc.perform(opctx, action)
+		extra, err = sc.performInDir(opctx, callerDir, action)
 		if err != nil && !liveInput && action.Action != "tab_new" && action.Action != "tab_select" && action.Action != "tab_close" {
 			if _, stateErr := sc.state(opctx); stateErr == nil && sc.tabID != "" && sc.tabID != prevTab {
-				extra, err = sc.perform(opctx, action)
+				extra, err = sc.performInDir(opctx, callerDir, action)
 			}
 		}
 		if err != nil {

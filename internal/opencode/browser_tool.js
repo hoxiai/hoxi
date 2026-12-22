@@ -2,7 +2,7 @@ import { tool } from "./plugin_tool.js";
 
 const actions = [
   "navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key",
-  "scroll", "wait", "dialog", "snapshot", "screenshot", "diagnostics", "evaluate",
+  "scroll", "wait", "dialog", "upload", "snapshot", "screenshot", "diagnostics", "evaluate",
   "tab_new", "tab_select", "tab_close", "close",
 ];
 
@@ -28,8 +28,9 @@ export function createBrowserTool() {
   const args = {
     action: tool.schema.enum(actions),
     url: tool.schema.string().optional().describe("HTTP(S) URL for navigate/tab_new, or URL substring for wait"),
-    selector: tool.schema.string().optional().describe("CSS selector, shadow '>>>' selector, or @eN snapshot ref (e.g. @e3) for click, hover, drag start, type, select, scroll container, or wait"),
+    selector: tool.schema.string().optional().describe("CSS selector, shadow '>>>' selector, or @eN snapshot ref (e.g. @e3) for click, hover, drag start, type, select, scroll container, upload input, or wait"),
     targetSelector: tool.schema.string().optional().describe("Destination CSS selector or @eN ref for action='drag'"),
+    files: tool.schema.array(tool.schema.string()).min(1).max(10).optional().describe("1..10 workspace-relative non-secret file paths for action='upload'"),
     text: tool.schema.string().optional().describe("Text to type, option value/label for select, visible text for wait, prompt reply for dialog, or sync/async JS expression for evaluate"),
     key: tool.schema.string().optional().describe("DOM key name (e.g. Enter, Tab), or trailing key after type"),
     clear: tool.schema.boolean().optional().describe("Clear existing input/textarea/contenteditable value before typing (action='type')"),
@@ -53,7 +54,7 @@ export function createBrowserTool() {
 
   return tool({
     description:
-      "Control the active session browser (Desktop Window, Background persistent headless Chrome, Temporary headless Chrome, or an attached Chrome Link tab). Call navigate with an HTTP(S) URL (optional waitUntil: domcontentloaded|load|networkidle) to open a page; snapshot, screenshot, and diagnostics only inspect an already-open browser and return empty tabs when idle. snapshot traverses Shadow DOM and visible iframes, prioritizes on-screen controls, and returns visible text, viewport bounds, and controls with live @e1..@e200 refs; pass @eN or a CSS/'>>>' shadow selector to click, hover, drag, type, select, scroll, or wait. click checks actionability/occlusion, supports button/clickCount, and auto-follows target='_blank' popups. screenshot supports annotate=true for @eN visual markers. wait supports selector, text, url, state (visible|hidden|networkidle), and timeoutMs (100..30000). Use dialog with accept=true/false when activeDialog appears. evaluate supports sync and async/Promise JS. Read-only actions (snapshot, screenshot, diagnostics, wait) skip approval; mutations (including drag, dialog, evaluate) require approval; manual mode blocks agent control.",
+      "Control the active session browser (Desktop Window, Background persistent headless Chrome, pooled Temporary headless Chrome, or an attached Chrome Link tab). Call navigate with an HTTP(S) URL (optional waitUntil: domcontentloaded|load|networkidle) to open a page; snapshot, screenshot, and diagnostics only inspect an already-open browser and return empty tabs when idle. snapshot traverses Open & Closed Shadow DOM (via CDP AXTree) and visible iframes, prioritizes on-screen controls, and returns visible text, viewport bounds, and controls with live @e1..@e200 refs; pass @eN or a CSS/'>>>' shadow selector to click, hover, drag, type, select, scroll, upload, or wait. click checks actionability/occlusion, supports button/clickCount, and auto-follows target='_blank' popups. upload attaches 1..10 non-secret workspace-relative files to a file input or active file chooser. screenshot supports annotate=true for @eN visual markers. wait supports selector, text, url, state (visible|hidden|networkidle), and timeoutMs (100..30000). Use dialog with accept=true/false when activeDialog appears. evaluate supports sync and async/Promise JS. Read-only actions (snapshot, screenshot, diagnostics, wait) skip approval; mutations (including drag, dialog, upload, evaluate) require approval; manual mode blocks agent control.",
     args,
     async execute(input, context) {
       // Strip unknown fields, including any model-supplied scope or manual override.

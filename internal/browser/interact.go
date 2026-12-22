@@ -110,6 +110,7 @@ func (sc *scope) performHover(ctx context.Context, a Action) error {
 func (sc *scope) performType(ctx context.Context, a Action) error {
 	var targetFrame cdp.FrameID
 	var isContentEditable bool
+	var useKeyClear bool
 	if strings.TrimSpace(a.Selector) != "" {
 		res, target, err := sc.resolveActionable(ctx, a.Selector, actionableOpts{
 			requireEnabled: true,
@@ -122,9 +123,10 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 		}
 		targetFrame = target.FrameID
 		isContentEditable = res.IsContentEditable
+		useKeyClear = isContentEditable || target.BackendNodeID != 0
 		// Click the element center if programmatic focus did not stick (common in
-		// custom editors, Shadow DOM wrappers, or cross-origin iframes).
-		if !res.Focused || targetFrame != "" || isContentEditable {
+		// custom editors, closed/open Shadow DOM wrappers, or cross-origin iframes).
+		if !res.Focused || targetFrame != "" || isContentEditable || target.BackendNodeID != 0 {
 			if err := sc.withTab(ctx,
 				input.DispatchMouseEvent(input.MouseMoved, res.X, res.Y),
 				input.DispatchMouseEvent(input.MousePressed, res.X, res.Y).WithButton(input.Left).WithButtons(1).WithClickCount(1),
@@ -136,15 +138,16 @@ func (sc *scope) performType(ctx context.Context, a Action) error {
 	}
 
 	if a.Clear {
-		if !isContentEditable {
+		if !useKeyClear {
 			var ce bool
 			_ = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
 				return sc.evalInFrameJSON(tctx, targetFrame, `(()=>{let a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;return Boolean(a&&a.isContentEditable)})()`, &ce)
 			}))
-			isContentEditable = ce
+			useKeyClear = ce
 		}
-		if isContentEditable {
-			// Use CDP selectAll + Backspace so ProseMirror/Slate/Quill/Monaco keep internal state intact.
+		if useKeyClear {
+			// Use CDP selectAll + Backspace so ProseMirror/Slate/Quill/Monaco and
+			// closed Shadow DOM inputs clear reliably without DOM activeElement access.
 			selAll, err := keyAction("Control+a")
 			if err != nil {
 				return err

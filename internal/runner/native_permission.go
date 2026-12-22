@@ -74,10 +74,11 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 		}
 		if lowerTool == "hoxi_browser" {
 			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
-			if !req.ForceAsk && (act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait") {
+			if !req.ForceAsk && (act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait" ||
+				((act == "scroll" || act == "hover" || act == "tab_select") && s.ApprovalPolicy().Mode != ApprovalModeManual)) {
 				return nil
 			}
-			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk)
+			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk || act == "upload")
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}
@@ -500,7 +501,8 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 	key := hookToolGrantKey(tool, args)
 	isVideoRead := strings.EqualFold(tool, "video_read")
 	isProdSSH := s.isProductionSSHDataCall(tool, args)
-	oneShot := isVideoRead || isProdSSH
+	isBrowserUpload := isHoxiBrowserUploadCall(tool, args)
+	oneShot := isVideoRead || isProdSSH || isBrowserUpload
 	targetPath, worktree, destructive, externalDir := s.inspectHookToolRiskIn(cred.sessionID, tool, "", args)
 	if !oneShot && !destructive && !externalDir && s.gate.hasToolAlways(cred.sessionID, key) {
 		return true, ""
@@ -525,7 +527,7 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 	if externalDir {
 		meta["externalDirectory"] = true
 	}
-	if desc := firstString(args["toolSummary"], args["description"], args["Action"]); desc != "" {
+	if desc := firstNonEmptyStr(firstString(args["toolSummary"], args["description"], args["Action"]), summarizeHookToolAction(tool, args)); desc != "" {
 		meta["description"] = desc
 	}
 	if rec, ok := s.store.Meta(cred.sessionID); ok && strings.TrimSpace(rec.ExternalID) != "" {
@@ -550,6 +552,8 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 	} else if isProdSSH {
 		permReq["always"] = []string{}
 		meta["productionSSH"] = true
+	} else if isBrowserUpload {
+		permReq["always"] = []string{}
 	}
 	stampSubagentOrigin(permReq, cred.subagentSessionID)
 	if s.ApprovalPolicy().Mode == ApprovalModeUnattended {
@@ -564,6 +568,9 @@ func (s *Service) gateExplicitAskToolCall(r *http.Request, cred hookCredential, 
 		}
 		if isProdSSH {
 			return false, "production SSH calls require one-time approval"
+		}
+		if isBrowserUpload {
+			return false, "browser file upload requires one-time approval"
 		}
 		if !destructive && !externalDir && !isDestructivePermissionRequest(permReq) {
 			s.gate.addToolAlways(cred.sessionID, key, tool, summarizeToolGrantPattern(tool, args), answer.Source)

@@ -61,6 +61,7 @@ type workflowTracker struct {
 	downloads []Download
 	root      string
 	tabs      map[string]context.Context
+	frames    map[string]string
 	error     string
 	uploaded  int64
 }
@@ -99,6 +100,12 @@ func (p *workflowTracker) receivePage(tab string, raw any) {
 	case *page.EventJavascriptDialogClosed:
 		delete(p.dialogs, tab)
 	case *page.EventFrameNavigated:
+		if p.frames == nil {
+			p.frames = make(map[string]string)
+		}
+		if event.Frame != nil && event.Frame.ID != "" {
+			p.frames[string(event.Frame.ID)] = tab
+		}
 		if event.Frame.ParentID == "" || p.uploads[tab].frame == event.Frame.ID {
 			delete(p.uploads, tab)
 		}
@@ -177,7 +184,18 @@ func (sc *scope) setupWorkflows(ctx context.Context) error {
 	sc.workflows.mu.Lock()
 	sc.workflows.root = root
 	sc.workflows.mu.Unlock()
-	chromedp.ListenBrowser(sc.browser, func(event any) {
+	onDownload := func(event any) {
+		if sc.pooled {
+			if ev, ok := event.(*cdpbrowser.EventDownloadWillBegin); ok {
+				sc.workflows.mu.Lock()
+				_, ownsTab := sc.workflows.tabs[string(ev.FrameID)]
+				_, ownsFrame := sc.workflows.frames[string(ev.FrameID)]
+				sc.workflows.mu.Unlock()
+				if !ownsTab && !ownsFrame {
+					return
+				}
+			}
+		}
 		if guid := sc.workflows.receiveDownload(event); guid != "" {
 			go func() {
 				cancelCtx, cancel := context.WithTimeout(sc.browser, 5*time.Second)
@@ -187,10 +205,19 @@ func (sc *scope) setupWorkflows(ctx context.Context) error {
 				}))
 			}()
 		}
-	})
+	}
+	if sc.pooled && sc.service != nil && sc.service.headlessPool != nil {
+		sc.service.headlessPool.registerDownloadListener(sc.browserContextID, onDownload)
+	} else {
+		chromedp.ListenBrowser(sc.browser, onDownload)
+	}
 	return chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		return cdpbrowser.SetDownloadBehavior(cdpbrowser.SetDownloadBehaviorBehaviorAllowAndName).
-			WithDownloadPath(root).WithEventsEnabled(true).Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
+		req := cdpbrowser.SetDownloadBehavior(cdpbrowser.SetDownloadBehaviorBehaviorAllowAndName).
+			WithDownloadPath(root).WithEventsEnabled(true)
+		if sc.browserContextID != "" {
+			req = req.WithBrowserContextID(sc.browserContextID)
+		}
+		return req.Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
 	}))
 }
 

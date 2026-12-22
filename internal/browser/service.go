@@ -9,15 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -54,6 +53,8 @@ type scope struct {
 	cancel                 context.CancelFunc
 	allocatorCancel        context.CancelFunc
 	browser                context.Context
+	pooled                 bool
+	browserContextID       cdp.BrowserContextID
 	tabs                   map[string]context.Context
 	tabMu                  sync.Mutex
 	sessionTabs            map[string]string
@@ -110,6 +111,7 @@ type Service struct {
 	profileRoot               string
 	defaultWindow             bool
 	defaultMode               string
+	backgroundScope           string
 	uiOrigins                 map[string]bool
 	closed                    bool
 	closeDone                 chan struct{}
@@ -124,6 +126,7 @@ type Service struct {
 	idleTimeout               time.Duration
 	idleClosed                map[scopeKey]idleNotice
 	reaperDone                chan struct{}
+	headlessPool              *headlessPool
 	// How long a held UI mouse button survives without pointer input.
 	pointerHold    time.Duration
 	saveFileDialog func(name, title string) (string, error)
@@ -191,8 +194,9 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		now:         now,
 		idleTimeout: defaultIdleTimeoutFromEnv(),
 		idleClosed:  make(map[scopeKey]idleNotice),
-		reaperDone:  make(chan struct{}),
-		pointerHold: defaultPointerHold,
+		reaperDone:   make(chan struct{}),
+		headlessPool: newHeadlessPool(),
+		pointerHold:  defaultPointerHold,
 	}
 	go s.reapIdle(interval)
 	return s
@@ -244,6 +248,9 @@ func (s *Service) Close() {
 		sc.dispose()
 		<-sc.gate
 	}
+	if s.headlessPool != nil {
+		s.headlessPool.close()
+	}
 	close(s.closeDone)
 }
 
@@ -289,27 +296,6 @@ func (s *Service) effectiveDefaultModeLocked() string {
 		return DefaultModeWindow
 	}
 	return DefaultModeHeadless
-}
-
-// DefaultMode returns the effective default launch mode for new sessions
-// ("window", "background", or "headless").
-func (s *Service) DefaultMode() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.effectiveDefaultModeLocked()
-}
-
-// SetDefaultMode updates the global default browser mode ("window",
-// "background", "headless", or "" to follow SetDefaultWindowMode).
-func (s *Service) SetDefaultMode(mode string) error {
-	mode = strings.TrimSpace(mode)
-	if err := ValidateDefaultMode(mode); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.defaultMode = mode
-	s.mu.Unlock()
-	return nil
 }
 
 func (s *Service) defaultBackgroundForKeyLocked(key scopeKey) bool {
@@ -573,6 +559,9 @@ func (sc *scope) start(ctx context.Context) error {
 	}
 	sc.env = desiredEnv
 	sc.envFingerprint = fp
+	if sc.canUseHeadlessPool() {
+		return sc.startPooled(ctx)
+	}
 	var (
 		profile  string
 		ledgerID string
@@ -735,40 +724,4 @@ func (sc *scope) hasBusySession(keySession string, isBusy func(string) bool) boo
 		}
 	}
 	return false
-}
-
-func resolveBrowserExecPath() string {
-	switch runtime.GOOS {
-	case "darwin":
-		const macChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-		if st, err := os.Stat(macChrome); err == nil && !st.IsDir() {
-			return macChrome
-		}
-	case "windows":
-		var roots []string
-		for _, k := range []string{"ProgramFiles", "ProgramFiles(x86)", "LocalAppData"} {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-				roots = append(roots, v)
-			}
-		}
-		for _, r := range roots {
-			p := filepath.Join(r, "Google", "Chrome", "Application", "chrome.exe")
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
-		}
-		if p, err := exec.LookPath("chrome"); err == nil {
-			return p
-		}
-		for _, r := range roots {
-			p := filepath.Join(r, "Microsoft", "Edge", "Application", "msedge.exe")
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
-		}
-		if p, err := exec.LookPath("msedge"); err == nil {
-			return p
-		}
-	}
-	return ""
 }

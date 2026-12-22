@@ -115,12 +115,16 @@ func (s *Service) backgroundProfile(sc *scope, env StoreEnvConfig) (string, erro
 	}
 	s.mu.Lock()
 	resolve := s.resolveProfile
+	bgScope := s.backgroundScope
 	s.mu.Unlock()
 	var account string
 	if resolve != nil {
 		account = resolve(key.session, key.directory)
 	}
 	name := profileHash(key.directory + "\x00" + account + "\x00" + env.StoreID)
+	if bgScope == BackgroundScopeProject {
+		return filepath.Join(root+"-background", "projects", name), nil
+	}
 	return filepath.Join(filepath.Dir(marker), name), nil
 }
 

@@ -109,6 +109,7 @@ export interface AppSettingsState {
   keepAwakeWhileRunning: boolean;
   browserIdleMinutes: number;
   browserDefaultMode: "window" | "background" | "headless";
+  browserBackgroundScope: "session" | "project";
   linkOpenTarget: LinkOpenTarget;
 }
 
@@ -144,6 +145,7 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   keepAwakeWhileRunning: true,
   browserIdleMinutes: 30,
   browserDefaultMode: "window",
+  browserBackgroundScope: "session",
   linkOpenTarget: "external",
 };
 
@@ -294,6 +296,11 @@ export function loadInitialSettings(): PersistedSettings {
         parsed.browserDefaultMode === "headless"
           ? parsed.browserDefaultMode
           : DEFAULT_SETTINGS.browserDefaultMode,
+      browserBackgroundScope:
+        parsed.browserBackgroundScope === "session" ||
+        parsed.browserBackgroundScope === "project"
+          ? parsed.browserBackgroundScope
+          : DEFAULT_SETTINGS.browserBackgroundScope,
       linkOpenTarget:
         parsed.linkOpenTarget === "external" || parsed.linkOpenTarget === "inspector"
           ? parsed.linkOpenTarget
@@ -342,6 +349,7 @@ function persistAppSettings() {
     keepAwakeWhileRunning: appSettings.keepAwakeWhileRunning,
     browserIdleMinutes: appSettings.browserIdleMinutes,
     browserDefaultMode: appSettings.browserDefaultMode,
+    browserBackgroundScope: appSettings.browserBackgroundScope,
     linkOpenTarget: appSettings.linkOpenTarget,
   };
   writeStorageJSON(APP_SETTINGS_KEY, payload);
@@ -496,6 +504,9 @@ export function updateAppSetting<K extends keyof PersistedSettings>(
   ) {
     void hoxiAPI.setBrowserDefaultMode(value).catch(() => {});
   }
+  if (key === "browserBackgroundScope" && (value === "session" || value === "project")) {
+    void hoxiAPI.setBrowserBackgroundScope(value).catch(() => {});
+  }
   if (key === "sidebarAutoArchiveDays" && typeof value === "number") {
     void hoxiAPI
       .setSessionArchiveSettings(value, workspace.activeSessionID)
@@ -552,6 +563,16 @@ export function syncBrowserDefaultModeFromBackend(mode: string) {
   }
 }
 
+export function syncBrowserBackgroundScopeFromBackend(scope: string) {
+  if (
+    (scope === "session" || scope === "project") &&
+    appSettings.browserBackgroundScope !== scope
+  ) {
+    setAppSettings("browserBackgroundScope", scope);
+    persistAppSettings();
+  }
+}
+
 export function syncAutoArchiveDaysFromBackend(days: number) {
   if (
     Number.isInteger(days) &&
@@ -575,6 +596,9 @@ export async function fetchSystemRuntimeInfo(): Promise<SystemRuntimeInfo> {
   }
   if (typeof info?.browserDefaultMode === "string") {
     syncBrowserDefaultModeFromBackend(info.browserDefaultMode);
+  }
+  if (typeof info?.browserBackgroundScope === "string") {
+    syncBrowserBackgroundScopeFromBackend(info.browserBackgroundScope);
   }
   if (typeof info?.autoArchiveDays === "number") {
     syncAutoArchiveDaysFromBackend(info.autoArchiveDays);
@@ -602,6 +626,7 @@ export function resetAllAppSettings() {
   void hoxiAPI.setKeepAwake(DEFAULT_SETTINGS.keepAwakeWhileRunning).catch(() => {});
   void hoxiAPI.setBrowserIdleMinutes(DEFAULT_SETTINGS.browserIdleMinutes).catch(() => {});
   void hoxiAPI.setBrowserDefaultMode(DEFAULT_SETTINGS.browserDefaultMode).catch(() => {});
+  void hoxiAPI.setBrowserBackgroundScope(DEFAULT_SETTINGS.browserBackgroundScope).catch(() => {});
   void hoxiAPI
     .setSessionArchiveSettings(DEFAULT_SETTINGS.sidebarAutoArchiveDays, workspace.activeSessionID)
     .then((res) => {

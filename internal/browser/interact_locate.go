@@ -311,6 +311,17 @@ func (sc *scope) resolveActionable(ctx context.Context, rawSel string, opts acti
 	var last locateElementResult
 
 	probe := func(scroll bool) (locateElementResult, error) {
+		if target.BackendNodeID != 0 {
+			var res locateElementResult
+			err := sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+				pOpts := opts
+				pOpts.scroll = scroll
+				var lErr error
+				res, lErr = locateBackendNodeActionable(tctx, target.BackendNodeID, pOpts)
+				return lErr
+			}))
+			return res, err
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"refKey":         target.RefKey,
 			"selector":       target.Selector,
@@ -400,6 +411,9 @@ func (sc *scope) resolveActionable(ctx context.Context, rawSel string, opts acti
 func (sc *scope) handleBrowserTargetEvent(raw any) {
 	ev, ok := raw.(*target.EventTargetCreated)
 	if !ok || ev == nil || ev.TargetInfo == nil || ev.TargetInfo.Type != "page" || ev.TargetInfo.OpenerID == "" {
+		return
+	}
+	if sc.browserContextID != "" && ev.TargetInfo.BrowserContextID != sc.browserContextID {
 		return
 	}
 	sc.tabMu.Lock()

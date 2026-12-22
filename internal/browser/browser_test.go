@@ -70,6 +70,9 @@ func TestValidation(t *testing.T) {
 		{Action: "select", Selector: "#country"},
 		{Action: "hover", X: -5, Y: 10},
 		{Action: "type", Text: "hi", Key: "Control+"},
+		{Action: "upload"},
+		{Action: "upload", Files: []string{""}},
+		{Action: "click", Selector: "#a", Files: []string{"a.txt"}},
 	} {
 		if validateAction(a, false) == nil {
 			t.Errorf("accepted %+v", a)
@@ -88,6 +91,8 @@ func TestValidation(t *testing.T) {
 		{Action: "wait", State: "networkidle", TimeoutMs: 5000},
 		{Action: "screenshot", Annotate: true},
 		{Action: "snapshot", ViewportOnly: true},
+		{Action: "upload", Selector: "@e4", Files: []string{"docs/spec.pdf"}},
+		{Action: "upload", Files: []string{"image.png"}},
 		{Action: "diagnostics"},
 	} {
 		if err := validateAction(valid, true); err != nil {

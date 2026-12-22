@@ -534,6 +534,26 @@ export function SystemRuntimeSettingsTab() {
         </SettingRow>
 
         <SettingRow
+          label={t("settings.browserBackgroundScopeLabel")}
+          tip={t("settings.browserBackgroundScopeDesc")}
+        >
+          <select
+            aria-label={t("settings.browserBackgroundScopeLabel")}
+            value={appSettings.browserBackgroundScope}
+            onChange={(e) => {
+              const next = e.currentTarget.value;
+              if (next === "session" || next === "project") {
+                updateAppSetting("browserBackgroundScope", next);
+              }
+            }}
+            class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] cursor-pointer"
+          >
+            <option value="session">{t("settings.browserBackgroundScopeSession")}</option>
+            <option value="project">{t("settings.browserBackgroundScopeProject")}</option>
+          </select>
+        </SettingRow>
+
+        <SettingRow
           label={t("settings.browserIdleTimeoutLabel")}
           tip={t("settings.browserIdleTimeoutDesc")}
         >

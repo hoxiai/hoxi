@@ -23,14 +23,15 @@ const (
 // Refs resolve primarily against the in-page WeakRef map (immune to DOM
 // re-ordering and nth-of-type drift) and fall back to ShadowPath + Selector.
 type snapshotTarget struct {
-	Selector   string
-	ShadowPath []string
-	FrameID    cdp.FrameID
-	FrameOffX  float64
-	FrameOffY  float64
-	RefKey     string
-	Tag        string
-	Role       string
+	Selector      string
+	ShadowPath    []string
+	FrameID       cdp.FrameID
+	FrameOffX     float64
+	FrameOffY     float64
+	BackendNodeID cdp.BackendNodeID
+	RefKey        string
+	Tag           string
+	Role          string
 }
 
 type frameEvalEntry struct {
@@ -593,6 +594,19 @@ func (sc *scope) performSnapshotWithOpts(ctx context.Context, viewportOnly bool)
 					if cm, ok := item.(map[string]any); ok {
 						addSnapshotTarget(targets, cm, fr.id, fr.offX, fr.offY)
 					}
+				}
+			}
+		}
+
+		// Supplement with Chrome's native Accessibility Tree so closed Shadow DOM
+		// (`attachShadow({mode:"closed"})`) and pure-ARIA widgets also receive live @eN refs.
+		if rem := maxSnapshotControls - len(allControls); rem > 0 {
+			axAdded, axTargets := collectClosedAXControls(tctx, allControls, len(allControls)+1, rem, viewportOnly)
+			if len(axAdded) > 0 {
+				allControls = append(allControls, axAdded...)
+				totalControls += len(axAdded)
+				for k, v := range axTargets {
+					targets[k] = v
 				}
 			}
 		}

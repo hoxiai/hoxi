@@ -489,6 +489,29 @@ func (s *Service) inspectHookToolRiskIn(sessionID, tool, cwd string, args map[st
 			}
 		}
 	}
+	if isHoxiBrowserUploadCall(lowerTool, args) {
+		for _, p := range hoxiBrowserUploadPaths(args) {
+			subResolved := resolveHookToolPath(baseDir, map[string]interface{}{"path": p})
+			subOut := subResolved
+			if subOut == "" {
+				subOut = p
+			}
+			if isProtectedRelPath(subOut) || isProtectedRelPath(p) || isSensitiveExternalPath(subOut) || isSensitiveExternalReadPath(subOut) || isSecretFilePath(subOut) || isSecretFilePath(p) {
+				destructive = true
+				filepathOut = subOut
+			}
+			if worktree != "" {
+				if subResolved == "" || !pathWithin(worktree, subResolved) {
+					externalDir = true
+					destructive = true
+					filepathOut = subOut
+				} else if isProtectedWorktreePath(worktree, subResolved) {
+					destructive = true
+					filepathOut = subOut
+				}
+			}
+		}
+	}
 	return filepathOut, worktree, destructive, externalDir
 }
 
@@ -611,9 +634,42 @@ func mcpServerGrantName(tool string, args map[string]interface{}) string {
 	return strings.ToLower(srv)
 }
 
+func isHoxiBrowserUploadCall(tool string, args map[string]interface{}) bool {
+	if !strings.EqualFold(strings.TrimSpace(tool), "hoxi_browser") {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(foldedStringArg(args, "action")), "upload")
+}
+
+func hoxiBrowserUploadPaths(args map[string]interface{}) []string {
+	raw, ok := foldedArg(args, "files")
+	if !ok || raw == nil {
+		return nil
+	}
+	return stringList(raw)
+}
+
+func hoxiBrowserGrantGroup(tool string, args map[string]interface{}) string {
+	if !strings.EqualFold(strings.TrimSpace(tool), "hoxi_browser") {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action"))) {
+	case "navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key",
+		"scroll", "dialog", "tab_new", "tab_select", "tab_close", "close":
+		return "interact"
+	case "evaluate":
+		return "evaluate"
+	default:
+		return ""
+	}
+}
+
 func hookToolGrantKey(tool string, args map[string]interface{}) string {
 	if srv := mcpServerGrantName(tool, args); srv != "" {
 		return "tool:" + strings.ToLower(strings.TrimSpace(tool)) + ":server:" + srv
+	}
+	if grp := hoxiBrowserGrantGroup(tool, args); grp != "" {
+		return "tool:hoxi_browser:" + grp
 	}
 	raw, _ := json.Marshal(args)
 	sum := sha256.Sum256(raw)
@@ -623,6 +679,12 @@ func hookToolGrantKey(tool string, args map[string]interface{}) string {
 func summarizeToolGrantPattern(tool string, args map[string]interface{}) string {
 	if srv := mcpServerGrantName(tool, args); srv != "" {
 		return redactApprovalText(strings.ToLower(strings.TrimSpace(tool))+" ("+srv+")", 200)
+	}
+	switch hoxiBrowserGrantGroup(tool, args) {
+	case "interact":
+		return "hoxi_browser (page interaction)"
+	case "evaluate":
+		return "hoxi_browser (evaluate JS)"
 	}
 	if len(args) == 0 {
 		return tool
@@ -637,7 +699,28 @@ func summarizeToolGrantPattern(tool string, args map[string]interface{}) string 
 func summarizeHookToolAction(tool string, args map[string]interface{}) string {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
 	case "hoxi_browser":
-		act := strings.TrimSpace(firstString(args["action"]))
+		act := strings.TrimSpace(foldedStringArg(args, "action"))
+		lowerAct := strings.ToLower(act)
+		switch lowerAct {
+		case "upload":
+			if files := hoxiBrowserUploadPaths(args); len(files) > 0 {
+				return redactApprovalText("upload "+strings.Join(files, ", "), 120)
+			}
+			return act
+		case "drag":
+			src := strings.TrimSpace(foldedStringArg(args, "selector"))
+			dst := strings.TrimSpace(foldedStringArg(args, "targetSelector"))
+			if src != "" && dst != "" {
+				return redactApprovalText("drag "+src+" -> "+dst, 120)
+			}
+		case "dialog":
+			if v, ok := foldedArg(args, "accept"); ok {
+				if b, ok := v.(bool); ok && b {
+					return "dialog accept"
+				}
+				return "dialog dismiss"
+			}
+		}
 		target := firstNonEmptyStr(firstString(args["url"], args["selector"], args["key"], args["tabID"]))
 		if act != "" && target != "" {
 			return redactApprovalText(act+" "+target, 120)

@@ -37,20 +37,23 @@ func TestBrowserSettingsRoutePersistsAndSyncsSystemInfo(t *testing.T) {
 		return rec
 	}
 
-	// Default must be 30 minutes.
-	if cfg := getSettings(g); cfg.IdleMinutes != 30 {
-		t.Fatalf("default browser settings = %+v, want 30", cfg)
+	// Default must be 30 minutes, window mode, session background scope.
+	if cfg := getSettings(g); cfg.IdleMinutes != 30 || cfg.BackgroundProfileScope != browser.BackgroundScopeSession {
+		t.Fatalf("default browser settings = %+v, want 30/session", cfg)
 	}
 
-	// Update to 15 minutes + background defaultMode and verify system-info reflects both.
-	if rec := putSettings(g, `{"idleMinutes":15,"defaultMode":"background"}`); rec.Code != http.StatusOK {
-		t.Fatalf("PUT 15/background = %d: %s", rec.Code, rec.Body.String())
+	// Update to 15 minutes + background defaultMode + project scope and verify system-info reflects all.
+	if rec := putSettings(g, `{"idleMinutes":15,"defaultMode":"background","backgroundProfileScope":"project"}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT 15/background/project = %d: %s", rec.Code, rec.Body.String())
 	}
 	if got := g.browser.IdleMinutes(); got != 15 {
 		t.Fatalf("g.browser.IdleMinutes() = %d, want 15", got)
 	}
 	if got := g.browser.DefaultMode(); got != browser.DefaultModeBackground {
 		t.Fatalf("g.browser.DefaultMode() = %q, want background", got)
+	}
+	if got := g.browser.BackgroundProfileScope(); got != browser.BackgroundScopeProject {
+		t.Fatalf("g.browser.BackgroundProfileScope() = %q, want project", got)
 	}
 
 	sysRec := httptest.NewRecorder()
@@ -68,24 +71,27 @@ func TestBrowserSettingsRoutePersistsAndSyncsSystemInfo(t *testing.T) {
 	if sysPayload["browserDefaultMode"] != browser.DefaultModeBackground {
 		t.Fatalf("system-info browserDefaultMode = %v, want background", sysPayload["browserDefaultMode"])
 	}
+	if sysPayload["browserBackgroundScope"] != browser.BackgroundScopeProject {
+		t.Fatalf("system-info browserBackgroundScope = %v, want project", sysPayload["browserBackgroundScope"])
+	}
 
 	// Restart a fresh Gateway over the same HOXI_HOME and confirm persistence.
 	g2 := New(0, "test", t.TempDir(), nil, nil)
 	defer g2.CloseBrowser()
-	if cfg := getSettings(g2); cfg.IdleMinutes != 15 || cfg.DefaultMode != browser.DefaultModeBackground {
-		t.Fatalf("reloaded browser settings = %+v, want 15/background", cfg)
+	if cfg := getSettings(g2); cfg.IdleMinutes != 15 || cfg.DefaultMode != browser.DefaultModeBackground || cfg.BackgroundProfileScope != browser.BackgroundScopeProject {
+		t.Fatalf("reloaded browser settings = %+v, want 15/background/project", cfg)
 	}
 
-	// Support 0 (never auto-close) without erasing defaultMode.
+	// Support 0 (never auto-close) without erasing defaultMode or backgroundProfileScope.
 	if rec := putSettings(g2, `{"idleMinutes":0}`); rec.Code != http.StatusOK {
 		t.Fatalf("PUT 0 = %d: %s", rec.Code, rec.Body.String())
 	}
-	if cfg := getSettings(g2); cfg.IdleMinutes != 0 || cfg.DefaultMode != browser.DefaultModeBackground {
-		t.Fatalf("expected 0/background, got %+v", cfg)
+	if cfg := getSettings(g2); cfg.IdleMinutes != 0 || cfg.DefaultMode != browser.DefaultModeBackground || cfg.BackgroundProfileScope != browser.BackgroundScopeProject {
+		t.Fatalf("expected 0/background/project, got %+v", cfg)
 	}
 
 	// Reject malformed / out-of-range payloads.
-	for _, bad := range []string{`{}`, `{"idleMinutes":-5}`, `{"idleMinutes":1441}`, `{"idleMinutes":"30"}`, `{"defaultMode":"invalid"}`, `{"idleMinutes":30,"extra":1}`} {
+	for _, bad := range []string{`{}`, `{"idleMinutes":-5}`, `{"idleMinutes":1441}`, `{"idleMinutes":"30"}`, `{"defaultMode":"invalid"}`, `{"backgroundProfileScope":"global"}`, `{"idleMinutes":30,"extra":1}`} {
 		if rec := putSettings(g2, bad); rec.Code != http.StatusBadRequest {
 			t.Fatalf("PUT %s = %d, want 400: %s", bad, rec.Code, rec.Body.String())
 		}

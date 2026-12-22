@@ -441,6 +441,25 @@ async function execute(link, a) {
       link.dialogs?.delete(link.tabID);
       return { ...await state(link), handledDialog: { accepted: Boolean(a.accept) } };
     }
+    case "upload": {
+      if (!a.selector || !Array.isArray(a.files) || !a.files.length) throw new Error("Upload requires selector and files");
+      const target = resolveRefTarget(link, a.selector);
+      const expr = `((opts)=>{let el=null;if(opts.refKey){const reg=globalThis[Symbol.for('hoxi.browser.refs.v1')];if(reg&&reg.has(opts.refKey)){const d=reg.get(opts.refKey).deref();if(!d||!d.isConnected)throw new Error('Snapshot ref '+opts.refKey+' is stale');el=d}}if(!el){let root=document;for(const h of opts.shadowPath||[]){const host=root.querySelector(h);if(!host||!host.shadowRoot)return null;root=host.shadowRoot}el=root.querySelector(opts.selector)}if(!el)return null;if(!(el instanceof HTMLInputElement)||(el.type||'').toLowerCase()!=='file')throw new Error('Target element is not an <input type="file">');if(el.disabled)throw new Error('Target file input is disabled');if(opts.fileCount>1&&!el.multiple)throw new Error('Target file input does not accept multiple files');return el})(${JSON.stringify({ ...target, fileCount: a.files.length })})`;
+      const evalRes = await send(link, "Runtime.evaluate", { expression: expr, returnByValue: false });
+      if (evalRes.exceptionDetails) throw new Error(evalRes.exceptionDetails.text || "Upload target lookup failed");
+      const objId = evalRes?.result?.objectId;
+      if (!objId) throw new Error(`File input not found: ${a.selector}`);
+      try {
+        await send(link, "DOM.setFileInputFiles", { objectId: objId, files: a.files });
+        await send(link, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));}",
+        }).catch(() => {});
+      } finally {
+        await send(link, "Runtime.releaseObject", { objectId: objId }).catch(() => {});
+      }
+      return { ...await state(link) };
+    }
     case "context": case "copy": case "paste": {
       if (![a.x ?? 0, a.y ?? 0].every(value => Number.isFinite(value) && value >= 0 && value <= 16384) ||
         (a.action === "paste" && (typeof a.text !== "string" || a.text.length > 65536))) throw new Error("Invalid clipboard input");

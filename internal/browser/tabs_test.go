@@ -45,6 +45,10 @@ func TestChromeTabContextCleanup(t *testing.T) {
 	}
 	<-sc.gate
 	root := sc.browser
+	initialCancels := 0
+	if sc.pooled {
+		initialCancels = 1
+	}
 	assertCounts := func(tabs, cancels int) {
 		t.Helper()
 		locked, err := s.acquire(context.Background(), key, false)
@@ -62,9 +66,9 @@ func TestChromeTabContextCleanup(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		id := call(Action{Action: "tab_new"})["tabID"].(string)
 		call(Action{Action: "snapshot"})
-		assertCounts(2, 1)
+		assertCounts(2, initialCancels+1)
 		call(Action{Action: "tab_close", TabID: id})
-		assertCounts(1, 0)
+		assertCounts(1, initialCancels)
 	}
 	// Closing the initial page must not call the root browser cancel function.
 	call(Action{Action: "tab_close", TabID: initial})

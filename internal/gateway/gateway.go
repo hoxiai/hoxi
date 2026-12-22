@@ -237,10 +237,6 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	g.initNativeHost()
 	g.loadBrowserSettings()
 	g.loadSessionArchiveSettings()
-	if profileDir := hoxipaths.BrowserProfileDir(); profileDir != "" {
-		g.browser.SetProfileRoot(profileDir)
-		g.browser.SetDefaultWindowMode(true)
-	}
 	g.recallSvc = recall.NewService(&gatewayRecallSource{g: g})
 	if g.runner != nil {
 		g.initOrchestration()
@@ -584,11 +580,10 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 			"rootDir":             g.rootDir,
 			"defaultWorkspaceDir": hoxipaths.EnsureDefaultWorkspaceDir(),
 			"wsBaseURL":           g.wsBaseURL,
-			"browserIdleMinutes":  g.browserIdleMinutes(),
-			"browserDefaultMode":  g.browserDefaultMode(),
 			"autoArchiveDays":     g.autoArchiveDays(),
 			"status":              st,
 		}
+		g.attachBrowserBootstrap(resp)
 		if tok != "" {
 			resp["gatewayToken"] = tok
 		}

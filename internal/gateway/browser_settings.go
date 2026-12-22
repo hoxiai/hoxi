@@ -7,15 +7,27 @@ import (
 	"strings"
 
 	"github.com/hoxiai/hoxi/internal/browser"
+	"github.com/hoxiai/hoxi/internal/hoxipaths"
 )
 
 func (g *Gateway) loadBrowserSettings() {
 	if g == nil || g.browser == nil {
 		return
 	}
+	if profileDir := hoxipaths.BrowserProfileDir(); profileDir != "" {
+		g.browser.SetProfileRoot(profileDir)
+		g.browser.SetDefaultWindowMode(true)
+	}
 	cfg := browser.LoadSettings(browser.SettingsPath())
 	_ = g.browser.SetIdleMinutes(cfg.IdleMinutes)
 	_ = g.browser.SetDefaultMode(cfg.DefaultMode)
+	_ = g.browser.SetBackgroundProfileScope(cfg.BackgroundProfileScope)
+}
+
+func (g *Gateway) attachBrowserBootstrap(resp map[string]any) {
+	resp["browserIdleMinutes"] = g.browserIdleMinutes()
+	resp["browserDefaultMode"] = g.browserDefaultMode()
+	resp["browserBackgroundScope"] = g.browserBackgroundScope()
 }
 
 func (g *Gateway) browserIdleMinutes() int {
@@ -32,16 +44,24 @@ func (g *Gateway) browserDefaultMode() string {
 	return g.browser.DefaultMode()
 }
 
+func (g *Gateway) browserBackgroundScope() string {
+	if g == nil || g.browser == nil {
+		return browser.BackgroundScopeSession
+	}
+	return g.browser.BackgroundProfileScope()
+}
+
 func (g *Gateway) currentBrowserSettings() browser.Settings {
 	return browser.Settings{
-		IdleMinutes: g.browserIdleMinutes(),
-		DefaultMode: g.browserDefaultMode(),
+		IdleMinutes:            g.browserIdleMinutes(),
+		DefaultMode:            g.browserDefaultMode(),
+		BackgroundProfileScope: g.browserBackgroundScope(),
 	}
 }
 
 // handleBrowserSettings reads or updates the built-in Chrome lifecycle settings
-// (idle auto-close minutes and default launch mode). Desktop-only: remote
-// controllers cannot mutate host Chrome process policies.
+// (idle auto-close minutes, default launch mode, and background profile scope).
+// Desktop-only: remote controllers cannot mutate host Chrome process policies.
 func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if isRemoteRequest(r) {
@@ -53,13 +73,14 @@ func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, g.currentBrowserSettings())
 	case http.MethodPut, http.MethodPost:
 		var input struct {
-			IdleMinutes *int    `json:"idleMinutes"`
-			DefaultMode *string `json:"defaultMode"`
+			IdleMinutes            *int    `json:"idleMinutes"`
+			DefaultMode            *string `json:"defaultMode"`
+			BackgroundProfileScope *string `json:"backgroundProfileScope"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&input); err != nil || (input.IdleMinutes == nil && input.DefaultMode == nil) {
-			writeJSONError(w, http.StatusBadRequest, "idleMinutes or defaultMode is required")
+		if err := dec.Decode(&input); err != nil || (input.IdleMinutes == nil && input.DefaultMode == nil && input.BackgroundProfileScope == nil) {
+			writeJSONError(w, http.StatusBadRequest, "idleMinutes, defaultMode, or backgroundProfileScope is required")
 			return
 		}
 		if err := dec.Decode(new(any)); err != io.EOF {
@@ -82,6 +103,14 @@ func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) 
 			}
 			next.DefaultMode = mode
 		}
+		if input.BackgroundProfileScope != nil {
+			bgScope := strings.TrimSpace(*input.BackgroundProfileScope)
+			if err := browser.ValidateBackgroundScope(bgScope); err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			next.BackgroundProfileScope = bgScope
+		}
 		if err := browser.SaveFullSettings(browser.SettingsPath(), next); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "could not persist browser settings")
 			return
@@ -89,6 +118,7 @@ func (g *Gateway) handleBrowserSettings(w http.ResponseWriter, r *http.Request) 
 		if g.browser != nil {
 			_ = g.browser.SetIdleMinutes(next.IdleMinutes)
 			_ = g.browser.SetDefaultMode(next.DefaultMode)
+			_ = g.browser.SetBackgroundProfileScope(next.BackgroundProfileScope)
 		}
 		writeJSON(w, http.StatusOK, g.currentBrowserSettings())
 	default:

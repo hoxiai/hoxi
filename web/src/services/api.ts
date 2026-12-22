@@ -188,9 +188,11 @@ export const hoxiAPI = {
   setBrowserIdleMinutes(idleMinutes: number): Promise<import("./api-types").BrowserSettingsResponse> {
     return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify({ idleMinutes }) });
   },
-
   setBrowserDefaultMode(defaultMode: import("./api-types").BrowserDefaultMode): Promise<import("./api-types").BrowserSettingsResponse> {
     return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify({ defaultMode }) });
+  },
+  setBrowserBackgroundScope(backgroundProfileScope: import("./api-types").BrowserBackgroundScope): Promise<import("./api-types").BrowserSettingsResponse> {
+    return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify({ backgroundProfileScope }) });
   },
 
   getSessionArchiveSettings(): Promise<import("./api-types").SessionArchiveSettingsResponse> {

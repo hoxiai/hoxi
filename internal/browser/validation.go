@@ -78,6 +78,9 @@ func validateAction(a Action, agent bool) error {
 	if a.Action != "drag" && (a.TargetSelector != "" || a.EndX != 0 || a.EndY != 0) {
 		return errors.New("targetSelector, endX and endY are only valid for drag")
 	}
+	if len(a.Files) > 0 && a.Action != "upload" {
+		return errors.New("files is only valid for upload")
+	}
 	switch a.Action {
 	case "mode":
 		if agent || a.Window == nil {
@@ -188,6 +191,15 @@ func validateAction(a Action, agent bool) error {
 	case "dialog":
 		if a.Accept == nil {
 			return errors.New("dialog requires accept boolean")
+		}
+	case "upload":
+		if len(a.Files) == 0 || len(a.Files) > maxAgentUploadFiles {
+			return errors.New("upload requires 1..10 workspace-relative file paths")
+		}
+		for _, f := range a.Files {
+			if strings.TrimSpace(f) == "" {
+				return errors.New("upload file path must not be empty")
+			}
 		}
 	case "type":
 		if a.Key != "" {

@@ -67,7 +67,7 @@ func (sc *scope) resolveTarget(tabID, raw string) (snapshotTarget, error) {
 	}
 	if sc != nil && sc.snapshotRefs != nil {
 		if tabMap := sc.snapshotRefs[tabID]; tabMap != nil {
-			if target, ok := tabMap[trimmed]; ok && target.Selector != "" {
+			if target, ok := tabMap[trimmed]; ok && (target.Selector != "" || target.BackendNodeID != 0) {
 				return target, nil
 			}
 		}
@@ -234,13 +234,22 @@ func (sc *scope) performWait(ctx context.Context, a Action) (map[string]any, err
 			}
 		}
 		if selRaw != "" {
-			optsJSON, _ := json.Marshal(map[string]any{
-				"refKey":     target.RefKey,
-				"selector":   target.Selector,
-				"shadowPath": target.ShadowPath,
-			})
-			expr := checkSelectorPresenceJS + "(" + string(optsJSON) + ")"
-			visible, err := sc.evalBoolInFrame(ctx, target.FrameID, expr)
+			var visible bool
+			var err error
+			if target.BackendNodeID != 0 {
+				err = sc.withTab(ctx, chromedp.ActionFunc(func(tctx context.Context) error {
+					_, visible = probeBackendDOMNode(tctx, target.BackendNodeID)
+					return nil
+				}))
+			} else {
+				optsJSON, _ := json.Marshal(map[string]any{
+					"refKey":     target.RefKey,
+					"selector":   target.Selector,
+					"shadowPath": target.ShadowPath,
+				})
+				expr := checkSelectorPresenceJS + "(" + string(optsJSON) + ")"
+				visible, err = sc.evalBoolInFrame(ctx, target.FrameID, expr)
+			}
 			if err != nil {
 				if wantHidden {
 					visible = false

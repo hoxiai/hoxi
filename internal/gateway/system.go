@@ -43,8 +43,9 @@ type systemRuntimeInfoResponse struct {
 	SystemUsername      string            `json:"systemUsername"`
 	GitUserName         string            `json:"gitUserName"`
 	GitUserEmail        string            `json:"gitUserEmail"`
-	BrowserIdleMinutes  int               `json:"browserIdleMinutes"`
-	BrowserDefaultMode  string            `json:"browserDefaultMode"`
+	BrowserIdleMinutes     int               `json:"browserIdleMinutes"`
+	BrowserDefaultMode     string            `json:"browserDefaultMode"`
+	BrowserBackgroundScope string            `json:"browserBackgroundScope"`
 	AutoArchiveDays     int               `json:"autoArchiveDays"`
 	Status              statusbar.Summary `json:"status"`
 	GoMemory            goMemoryStats     `json:"goMemory"`
@@ -129,8 +130,9 @@ func (g *Gateway) handleSystemRuntimeInfo(w http.ResponseWriter, r *http.Request
 		SystemUsername:      sysUser,
 		GitUserName:         gitName,
 		GitUserEmail:        gitEmail,
-		BrowserIdleMinutes:  g.browserIdleMinutes(),
-		BrowserDefaultMode:  g.browserDefaultMode(),
+		BrowserIdleMinutes:     g.browserIdleMinutes(),
+		BrowserDefaultMode:     g.browserDefaultMode(),
+		BrowserBackgroundScope: g.browserBackgroundScope(),
 		AutoArchiveDays:     g.autoArchiveDays(),
 		Status:              st,
 		GoMemory:            readGoMemoryStats(),

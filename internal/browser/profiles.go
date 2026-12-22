@@ -200,6 +200,7 @@ func allProfiles(root string) []string {
 	for _, session := range hashedDirectories(root + "-background") {
 		out = append(out, hashedDirectories(session)...)
 	}
+	out = append(out, hashedDirectories(filepath.Join(root+"-background", "projects"))...)
 	for _, parent := range profileParents(root) {
 		if isRealDir(parent) {
 			out = append(out, parent)

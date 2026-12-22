@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -421,7 +422,9 @@ func (sc *scope) resetBrowser() {
 		n.stop()
 	}
 	clear(sc.navigations)
-	sc.closeBrowserGracefully()
+	if !sc.pooled {
+		sc.closeBrowserGracefully()
+	}
 	for _, cancel := range sc.tabCancels {
 		cancel()
 	}
@@ -441,6 +444,19 @@ func (sc *scope) resetBrowser() {
 	clear(sc.pendingViewportReset)
 	clear(sc.diagnostics)
 	clear(sc.snapshotRefs)
+	if sc.pooled {
+		bcID := sc.browserContextID
+		sc.pooled = false
+		sc.browserContextID = ""
+		sc.browser = nil
+		sc.tabID = ""
+		sc.profile = ""
+		sc.profileRootUsed = ""
+		sc.persistentProfile = false
+		if sc.service != nil && sc.service.headlessPool != nil {
+			sc.service.headlessPool.release(bcID)
+		}
+	}
 	if sc.allocatorCancel != nil {
 		sc.allocatorCancel()
 		sc.allocatorCancel = nil
@@ -526,4 +542,40 @@ func focusOSProcess(pid int) {
 		script := fmt.Sprintf(`(New-Object -ComObject WScript.Shell).AppActivate(%d) | Out-Null`, pid)
 		_ = subproc.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script).Run()
 	}
+}
+
+func resolveBrowserExecPath() string {
+	switch runtime.GOOS {
+	case "darwin":
+		const macChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+		if st, err := os.Stat(macChrome); err == nil && !st.IsDir() {
+			return macChrome
+		}
+	case "windows":
+		var roots []string
+		for _, k := range []string{"ProgramFiles", "ProgramFiles(x86)", "LocalAppData"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				roots = append(roots, v)
+			}
+		}
+		for _, r := range roots {
+			p := filepath.Join(r, "Google", "Chrome", "Application", "chrome.exe")
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+		if p, err := exec.LookPath("chrome"); err == nil {
+			return p
+		}
+		for _, r := range roots {
+			p := filepath.Join(r, "Microsoft", "Edge", "Application", "msedge.exe")
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p
+			}
+		}
+		if p, err := exec.LookPath("msedge"); err == nil {
+			return p
+		}
+	}
+	return ""
 }

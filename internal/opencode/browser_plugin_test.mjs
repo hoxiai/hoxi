@@ -91,7 +91,7 @@ test("standalone browser plugin", async (t) => {
   };
 
   await t.test("all mutations ask before scoped authenticated fetch", async () => {
-    for (const action of ["navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key", "scroll", "dialog", "evaluate", "tab_new", "tab_select", "tab_close", "close"]) {
+    for (const action of ["navigate", "back", "forward", "reload", "click", "hover", "drag", "type", "select", "key", "scroll", "dialog", "upload", "evaluate", "tab_new", "tab_select", "tab_close", "close"]) {
       requests = []; asks = [];
       const result = await execute({ action, text: "document.title", sessionID: "spoof", directory: "/spoof", manual: false }, context);
       assert.equal(asks.length, 1);

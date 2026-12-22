@@ -36,6 +36,9 @@ func (sc *scope) state(ctx context.Context) (State, error) {
 	live := make(map[string]bool)
 	for _, info := range infos {
 		if info.Type == "page" {
+			if sc.browserContextID != "" && info.BrowserContextID != sc.browserContextID {
+				continue
+			}
 			live[string(info.TargetID)] = true
 			state.Tabs = append(state.Tabs, Tab{string(info.TargetID), info.Title, info.URL})
 		}
@@ -376,6 +379,10 @@ func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, 
 }
 
 func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) {
+	return sc.performInDir(ctx, sc.directory, a)
+}
+
+func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (map[string]any, error) {
 	if a.Async && a.Action != "tab_new" {
 		return nil, sc.startNavigation(ctx, a)
 	}
@@ -442,6 +449,8 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 		return nil, sc.performDrag(ctx, a)
 	case "dialog":
 		return sc.performDialog(ctx, a)
+	case "upload":
+		return sc.performUpload(ctx, callerDir, a)
 	case "type":
 		return nil, sc.performType(ctx, a)
 	case "select":
@@ -467,7 +476,11 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 	case "tab_new":
 		u := strings.TrimSpace(a.URL)
 		prevTab := sc.tabID
-		id, err := target.CreateTarget("about:blank").Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
+		createReq := target.CreateTarget("about:blank")
+		if sc.browserContextID != "" {
+			createReq = createReq.WithBrowserContextID(sc.browserContextID)
+		}
+		id, err := createReq.Do(cdp.WithExecutor(ctx, chromedp.FromContext(sc.browser).Browser))
 		if err == nil {
 			sc.stopStream()
 			sc.setTabID(string(id))
@@ -519,7 +532,11 @@ func (sc *scope) perform(ctx context.Context, a Action) (map[string]any, error) 
 		if len(state.Tabs) == 1 {
 			sc.stopStream()
 			// Keep Chrome and the scope usable when its last page is closed.
-			id, err := target.CreateTarget("about:blank").Do(executor)
+			createReq := target.CreateTarget("about:blank")
+			if sc.browserContextID != "" {
+				createReq = createReq.WithBrowserContextID(sc.browserContextID)
+			}
+			id, err := createReq.Do(executor)
 			if err != nil {
 				return nil, err
 			}
@@ -630,6 +647,11 @@ func (sc *scope) releaseTab(id string) {
 		delete(sc.workflows.uploads, id)
 		delete(sc.workflows.dialogs, id)
 		delete(sc.workflows.tabs, id)
+		for frameID, ownerTab := range sc.workflows.frames {
+			if ownerTab == id {
+				delete(sc.workflows.frames, frameID)
+			}
+		}
 		sc.workflows.mu.Unlock()
 	}
 }

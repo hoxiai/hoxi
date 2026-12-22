@@ -236,10 +236,24 @@ func (b *extensionBridge) call(ctx context.Context, action any) (map[string]any,
 	}
 }
 
-func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Context, sc *scope, path string, a Action) {
+func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Context, sc *scope, callerDir, path string, a Action) {
 	if a.Action == "upload_cancel" {
 		fail(w, 409, errors.New("use the native Chrome file dialog"))
 		return
+	}
+	var uploadedRelNames []string
+	if path == "action" && a.Action == "upload" {
+		if strings.TrimSpace(a.Selector) == "" {
+			fail(w, 409, errors.New("Chrome Link upload requires selector targeting <input type=\"file\">"))
+			return
+		}
+		absPaths, relNames, err := resolveSafeUploadFiles(callerDir, a.Files)
+		if err != nil {
+			fail(w, 409, err)
+			return
+		}
+		a.Files = absPaths
+		uploadedRelNames = relNames
 	}
 	if a.Action == "zoom_reset" && !sc.extension.developer {
 		fail(w, 409, errors.New("reload Hoxi Browser Link to reset page zoom"))
@@ -289,6 +303,9 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 	if err != nil {
 		fail(w, 502, err)
 		return
+	}
+	if len(uploadedRelNames) > 0 {
+		result["uploadedFiles"] = uploadedRelNames
 	}
 	result["manual"], result["mode"], result["connected"] = sc.manual, "chrome", true
 	result["navigationControls"] = sc.extension.navigation
