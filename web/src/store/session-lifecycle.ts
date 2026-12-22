@@ -8,6 +8,7 @@ import {
   forgetSessionInlineConvoyState,
   revokePausedInlineConvoyAutoStart,
 } from "./orchestration-inline";
+import { forgetSessionDelegations } from "./delegations";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import {
   beginLocalArchive,
@@ -301,6 +302,7 @@ export function removeSessionsFromStore(sessionIDs: string[]): SessionInfo | und
     hydratedSessionIDs.delete(id);
     forgetSessionHistory(id);
     forgetSessionInlineConvoyState(id);
+    forgetSessionDelegations(id);
     forgetSessionTaskControl(id);
     markSessionDeleted(id);
   }

@@ -90,6 +90,8 @@ export * from "./orchestration-display";
 export * from "./orchestration-inline";
 export * from "./orchestration-inline-draft";
 export * from "./orchestration-scope";
+export * from "./delegations";
+export * from "./delegation-nav";
 export * from "./task-progress";
 export * from "./task-overview";
 export * from "./task-history";

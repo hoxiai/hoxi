@@ -37,10 +37,12 @@ import {
 } from "lucide-solid";
 import { hoxiAPI } from "../../services/api";
 import {
+  canDelegateFromSession,
   defaultWorkspaceDir,
   isMacDesktopPlatform,
   isSessionArchived,
   isSessionBusy,
+  openDelegationModal,
   openFileInInspector,
   openHandoffModal,
   openManageWorkspacesModal,
@@ -61,7 +63,7 @@ import {
 import { t } from "../../i18n";
 import { readDirectorySlashCommands } from "../timeline/composer-autocomplete";
 import { downloadSessionExport } from "../timeline/session-export";
-import { surfaceExtension } from "./surface-extension";
+import { isWorkSurface, surfaceExtension } from "./surface-extension";
 
 export type CommandPaletteMode = "actions" | "files";
 
@@ -173,6 +175,19 @@ export default function CommandPalette(props: CommandPaletteProps) {
         icon: ListChecks,
         run: () => setWorkspace({ inspectorOpen: true, inspectorTab: "tasks" }),
       },
+      ...(!isWorkSurface() && canDelegateFromSession(activeSessionID())
+        ? [
+            {
+              id: "delegate-workspace",
+              group: "actions" as const,
+              label: t("delegation.actionDelegateToWorkspace"),
+              icon: ArrowRightLeft,
+              run: () => {
+                openDelegationModal();
+              },
+            },
+          ]
+        : []),
       {
         id: "manage-schedules",
         group: "actions",

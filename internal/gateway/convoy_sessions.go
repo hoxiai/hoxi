@@ -652,6 +652,17 @@ func (c convoySessions) NotifyPlanUpdated(plan orchestration.Plan) {
 	c.runner.BroadcastOrchestrationUpdated(plan.ID, plan.ParentSessionID, plan.Status, plan.FinalizeStatus, plan.MergedAt)
 }
 
+func (g *Gateway) initOrchestration() {
+	if g == nil || g.runner == nil {
+		return
+	}
+	options := []orchestration.Option{orchestration.WithLLM(g.providers)}
+	if dir := hoxipaths.Join("orchestration"); dir != "" {
+		options = append(options, orchestration.WithStore(orchestration.NewStore(dir)))
+	}
+	g.orchestration = orchestration.NewService(convoySessions{runner: g.runner, providers: g.providers, workspaces: g.workspaces}, options...)
+}
+
 func sessionProjectRoot(rec runner.SessionRecord) string {
 	var raw string
 	if root := hoxipaths.ProjectRootForWorktree(rec.WorktreePath); root != "" {

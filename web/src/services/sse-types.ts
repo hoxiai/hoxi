@@ -528,6 +528,16 @@ export type HoxiEvent =
         finalizeStatus?: string;
         mergedAt?: number;
       };
+    }
+  | {
+      type: "hoxi.delegation.updated";
+      properties: {
+        delegationID?: string;
+        sourceSessionID?: string;
+        targetSessionID?: string;
+        status?: string;
+        deleted?: boolean;
+      };
     };
 
 /** Legacy type alias retained for compatibility with existing imports and tests. */

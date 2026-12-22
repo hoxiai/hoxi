@@ -49,7 +49,7 @@
 │   ├── provider/                     # [业务层] 提供商配置、llm.Client 实现、本机中转、官方直连、自动池与熔断
 │   ├── worktree/, workspace/         # [业务层] Git worktree 沙箱、Diff、快照 / 多工作区配置
 │   ├── browser/, computer/, overlay/, termhost/# [业务层] Chrome 检视器、Chrome Link / 原生窗口读取与前台输入 / 原生桌面透明置顶悬浮窗 / 宿主 PTY
-│   ├── handoff/, orchestration/, scheduler/ # [业务层] 跨 CLI 会话接管与桥接 / 多 Agent DAG Convoy 编排 / 本机工作区级定时任务调度
+│   ├── handoff/, orchestration/, delegation/, scheduler/ # [业务层] 跨 CLI 会话接管与桥接 / 多 Agent DAG Convoy 编排 / 跨工作区任务委托与双向关联 / 本机工作区级定时任务调度
 │   ├── codeindex/, lsp/, recall/, forge/ # [业务层] 符号分块、调用链启发式与向量/BM25 索引 / 暂未接入运行时的常驻 LSP 客户端 / 跨会话 BM25 召回 / GitHub (gh CLI)
 │   ├── skills/                       # [业务层] Agent Skills 与技能可用性检查
 │   ├── tunnel/, pairing/, cloudflared/, remotehost/ # [业务层] GoPanel 隧道 / 扫码配对与 E2EE / Cloudflare Tunnel / 跨平台 `hoxi host` 无头宿主与挂载

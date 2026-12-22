@@ -23,6 +23,7 @@ import (
 	"github.com/hoxiai/hoxi/internal/cloudflared"
 	"github.com/hoxiai/hoxi/internal/codeindex"
 	"github.com/hoxiai/hoxi/internal/computer"
+	"github.com/hoxiai/hoxi/internal/delegation"
 	"github.com/hoxiai/hoxi/internal/devpulse"
 	"github.com/hoxiai/hoxi/internal/diagnostics"
 	"github.com/hoxiai/hoxi/internal/forge"
@@ -74,6 +75,7 @@ type Gateway struct {
 	codeIndex     *codeindex.Service
 	recallSvc     *recall.Service
 	orchestration *orchestration.Service
+	delegation    *delegation.Service
 	scheduler     *scheduler.Service
 	forge         *forge.Service
 	tunnel        *tunnel.Manager
@@ -238,11 +240,8 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	}
 	g.recallSvc = recall.NewService(&gatewayRecallSource{g: g})
 	if g.runner != nil {
-		options := []orchestration.Option{orchestration.WithLLM(providers)}
-		if dir := hoxipaths.Join("orchestration"); dir != "" {
-			options = append(options, orchestration.WithStore(orchestration.NewStore(dir)))
-		}
-		g.orchestration = orchestration.NewService(convoySessions{runner: g.runner, providers: g.providers, workspaces: g.workspaces}, options...)
+		g.initOrchestration()
+		g.initDelegation()
 	}
 	g.skills = skills.NewService(openCode.BaseURL(), password, g.resolveSkillContext)
 	g.skills.SetMarketplace(skills.NewMarketplaceService("", nil))
@@ -707,6 +706,7 @@ func (g *Gateway) registerRoutes(distFS fs.FS) {
 	if g.orchestration != nil {
 		g.orchestration.RegisterRoutes(g.mux)
 	}
+	g.registerDelegationRoutes()
 	if g.scheduler != nil {
 		g.scheduler.RegisterRoutes(g.mux, isRemoteRequest, g.verifyStrictDesktopTokenRequest("Scheduled tasks"))
 	}

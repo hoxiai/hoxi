@@ -74,6 +74,9 @@ func TestTunnelRouteAllowlist(t *testing.T) {
 		{post, "/api/hoxi/ops/items/handoff"}, {get, "/api/hoxi/ops/portal/info"}, {post, "/api/hoxi/ops/portal/app-service"},
 		// Scheduled tasks control plane stays desktop/local-host only.
 		{get, "/api/hoxi/schedules"}, {post, "/api/hoxi/schedules"}, {get, "/api/hoxi/schedules/sch_1"},
+		// Cross-workspace delegations stay desktop-only (never cross workspaces remotely).
+		{get, "/api/hoxi/delegations"}, {post, "/api/hoxi/delegations"}, {get, "/api/hoxi/delegations/del_1"},
+		{http.MethodDelete, "/api/hoxi/delegations/del_1"}, {post, "/api/hoxi/delegations/del_1/mark-sent-back"},
 		{http.MethodPatch, "/api/hoxi/schedules/sch_1"}, {http.MethodDelete, "/api/hoxi/schedules/sch_1"},
 		{post, "/api/hoxi/schedules/sch_1/run"}, {post, "/api/hoxi/schedules/sch_1/stop"},
 		{post, "/api/hoxi/schedules/sch_1/ack"}, {get, "/api/hoxi/schedules/sch_1/runs"},

@@ -1,19 +1,22 @@
 // web/src/components/timeline/AssistantTurnFooter.tsx
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { ImageDown } from "lucide-solid";
+import { ArrowRightLeft, ImageDown } from "lucide-solid";
 import { hasLeakedReasoningToolMarkup, normalizeReasoningText } from "./ThoughtBox";
 import { extractVisibleAssistantText } from "./context-activity-parts";
 import { isTodoToolPart as isTodoTool } from "./ContextActivityGroupView";
 import type { MessageInfo, MessagePart } from "../../services/sse-types";
 import {
+  canDelegateFromSession,
   canRevertSession,
   isUserAbortError,
+  openDelegationModal,
   openShareImageModal,
   openTurnUndoPreview,
   resumePausedSession,
   retryLastUserPrompt,
   revertToHere,
   saveBlobWithFeedback,
+  surfaceMode,
   workspace,
 } from "../../store/workspace";
 import { Icon } from "../icons";
@@ -414,6 +417,20 @@ export function AssistantTurnFooter(props: {
                       <ActionIconButton label={t("share.shareTurnTooltip")} onClick={openShareImage}>
                         <ImageDown size={13} />
                       </ActionIconButton>
+                      <Show when={surfaceMode() !== "work" && canDelegateFromSession(props.info.sessionID)}>
+                        <ActionIconButton
+                          label={t("delegation.actionDelegateFromTurn")}
+                          onClick={() =>
+                            openDelegationModal({
+                              sourceSessionID: props.info.sessionID,
+                              sourceMessageID: props.info.id,
+                              initialContextNote: summary().finalText.slice(0, 2000),
+                            })
+                          }
+                        >
+                          <ArrowRightLeft size={13} />
+                        </ActionIconButton>
+                      </Show>
                     </Show>
 
                     <Show when={hasTelemetry()}>

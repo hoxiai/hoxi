@@ -2,6 +2,7 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Presence } from "../motion/Presence";
 import {
+  ArrowRightLeft,
   Cpu,
   LoaderCircle,
   MessageCircle,
@@ -12,7 +13,12 @@ import {
   Workflow,
 } from "lucide-solid";
 import { t } from "../../i18n";
-import { isMacDesktopPlatform } from "../../store/workspace";
+import {
+  canDelegateFromSession,
+  isMacDesktopPlatform,
+  openDelegationModal,
+  workspace,
+} from "../../store/workspace";
 import { isWorkSurface, surfaceExtension } from "../layout/surface-extension";
 
 export default function ComposerToolsPopover(props: {
@@ -138,6 +144,20 @@ export default function ComposerToolsPopover(props: {
               <Workflow size={14} class="shrink-0" />
               <span class="flex-1 min-w-0 truncate">{t("timeline.multiAgentConvoy")}</span>
             </button>
+
+            <Show when={!isWorkSurface() && canDelegateFromSession(workspace.activeSessionID)}>
+              <button
+                type="button"
+                data-composer-delegate-workspace
+                onClick={() => run(() => openDelegationModal())}
+                class="w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <ArrowRightLeft size={14} class="shrink-0" />
+                <span class="flex-1 min-w-0 truncate">
+                  {t("delegation.actionDelegateToWorkspace")}
+                </span>
+              </button>
+            </Show>
 
             <Show when={props.canSideChat && props.onOpenSideChat}>
               <button

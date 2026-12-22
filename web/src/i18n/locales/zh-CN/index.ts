@@ -23,6 +23,7 @@ import { relay } from "./relay";
 import { tasks } from "./tasks";
 import { schedules } from "./schedules";
 import { companion } from "./companion";
+import { delegation } from "./delegation";
 import { share } from "./share";
 
 export const zhCN: I18nDictionary = {
@@ -49,6 +50,7 @@ export const zhCN: I18nDictionary = {
   tasks,
   schedules,
   companion,
+  delegation,
   share,
 };
 

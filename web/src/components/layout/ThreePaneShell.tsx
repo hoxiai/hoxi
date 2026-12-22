@@ -20,6 +20,7 @@ import {
   companionState,
   DEFAULT_LEFT_WIDTH,
   DEFAULT_RIGHT_WIDTH,
+  delegationModalOpen,
   documentViewerOpen,
   imageViewerOpen,
   isWorkSurfacePath,
@@ -60,6 +61,7 @@ import SavedFileToast from "./SavedFileToast";
 const WorkspaceModal = lazy(() => import("./WorkspaceModal"));
 const ExternalHandoffModal = lazy(() => import("../handoff/ExternalHandoffModal"));
 const ScheduleManagerModal = lazy(() => import("../schedules/ScheduleManagerModal"));
+const DelegationModal = lazy(() => import("../delegation/DelegationModal"));
 const ShareImageModal = lazy(() => import("../share/ShareImageModal"));
 const SettingsModal = lazy(() => import("../settings/SettingsModal"));
 
@@ -88,6 +90,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
   const workspaceModalEverOpened = useEverOpened(() => workspace.workspaceModalMode !== null);
   const handoffModalEverOpened = useEverOpened(() => workspace.handoffModalOpen);
   const scheduleModalEverOpened = useEverOpened(scheduleModalOpen);
+  const delegationModalEverOpened = useEverOpened(delegationModalOpen);
   const shareImageModalEverOpened = useEverOpened(shareImageModalOpen);
   const settingsEverOpened = useEverOpened(() => appSettings.modalOpen);
 
@@ -161,6 +164,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
           !isUpdateModalOpen() &&
           !workspace.handoffModalOpen &&
           !scheduleModalOpen() &&
+          !delegationModalOpen() &&
           !shareImageModalOpen() &&
           workspace.workspaceModalMode === null
         ) {
@@ -202,6 +206,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
         !isUpdateModalOpen() &&
         !workspace.handoffModalOpen &&
         !scheduleModalOpen() &&
+        !delegationModalOpen() &&
         !shareImageModalOpen() &&
         workspace.workspaceModalMode === null
       ) {
@@ -579,6 +584,9 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
         </Show>
         <Show when={scheduleModalEverOpened()}>
           <ScheduleManagerModal />
+        </Show>
+        <Show when={delegationModalEverOpened()}>
+          <DelegationModal />
         </Show>
         <Show when={shareImageModalEverOpened()}>
           <ShareImageModal />

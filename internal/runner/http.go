@@ -98,6 +98,7 @@ type Service struct {
 	onPolicySaved          func()
 	onSummary              func(sessionID, body string)
 	onDeleted              func(sessionID string)
+	onSessionLifecycle     func(sessionID, eventType string)
 	scheduledTurnActive    func(sessionID string) bool
 	lspDiagFn              func(ctx context.Context, dir, filePath string) (string, bool)
 
@@ -385,6 +386,7 @@ func (s *Service) broadcast(sessionID string, evts ...SSEEvent) {
 				Properties: map[string]interface{}{"info": *updatedInfo},
 			})
 		}
+		s.notifySessionLifecycle(sessionID, evt.Type)
 	}
 }
 

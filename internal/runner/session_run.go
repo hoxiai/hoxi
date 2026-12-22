@@ -151,6 +151,15 @@ func (s *Service) AbortSession(sessionID string) {
 	s.broadcast(sessionID, SSEEvent{Type: "session.status", Properties: props})
 }
 
+// LastTurnOutcome returns the latest assistant reply text and any turn error
+// recorded for sessionID.
+func (s *Service) LastTurnOutcome(sessionID string) (string, error) {
+	if s == nil || s.store == nil {
+		return "", ErrSessionNotFound
+	}
+	return s.lastTurnOutcome(strings.TrimSpace(sessionID))
+}
+
 // lastTurnOutcome reads the latest assistant message of a finished turn.
 func (s *Service) lastTurnOutcome(sessionID string) (string, error) {
 	return s.turnOutcome(sessionID, "")
@@ -206,7 +215,7 @@ func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 		}
 	})
 	if !found {
-		return "", errors.New("runner session not found")
+		return "", ErrSessionNotFound
 	}
 	if !matched {
 		return "", errors.New("runner task turn not found")

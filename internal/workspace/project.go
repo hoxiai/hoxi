@@ -192,6 +192,87 @@ func (s *workspaceStore) EnsureProjectForDirectoryWithSurface(directory, surface
 	return created.ID, nil
 }
 
+// ProjectSummary carries lightweight workspace metadata for cross-workspace
+// coordination without exposing internal store types.
+type ProjectSummary struct {
+	ID         string
+	Name       string
+	Color      string
+	PrimaryDir string
+	Surface    string
+	Hidden     bool
+	Archived   bool
+}
+
+func primaryFolderPath(folders []workspaceFolder) string {
+	for _, f := range folders {
+		if f.IsPrimary && strings.TrimSpace(f.Path) != "" {
+			return filepath.Clean(strings.TrimSpace(f.Path))
+		}
+	}
+	for _, f := range folders {
+		if strings.TrimSpace(f.Path) != "" {
+			return filepath.Clean(strings.TrimSpace(f.Path))
+		}
+	}
+	return ""
+}
+
+func toProjectSummary(ws workspaceProfile) ProjectSummary {
+	return ProjectSummary{
+		ID:         ws.ID,
+		Name:       ws.Name,
+		Color:      ws.Color,
+		PrimaryDir: primaryFolderPath(ws.Folders),
+		Surface:    ws.Surface,
+		Hidden:     ws.Hidden,
+		Archived:   ws.Archived,
+	}
+}
+
+// LookupProject resolves a workspace profile by stable projectID (including
+// merged hidden aliases) or by canonical directory.
+func (s *workspaceStore) LookupProject(projectID, directory string) (ProjectSummary, bool) {
+	if s == nil {
+		return ProjectSummary{}, false
+	}
+	pid := strings.TrimSpace(projectID)
+	if pid != "" {
+		s.mu.RLock()
+		for _, ws := range s.workspaces {
+			if ws.ID == pid {
+				res := toProjectSummary(ws)
+				s.mu.RUnlock()
+				return res, true
+			}
+		}
+		for _, ws := range s.workspaces {
+			for _, alias := range ws.Aliases {
+				if alias == pid {
+					res := toProjectSummary(ws)
+					s.mu.RUnlock()
+					return res, true
+				}
+			}
+		}
+		s.mu.RUnlock()
+	}
+	if dir := strings.TrimSpace(directory); dir != "" {
+		canonical, err := canonicalProjectDirectory(dir)
+		if err != nil {
+			return ProjectSummary{}, false
+		}
+		canonical = hoxiWorktreeRoot(canonical)
+		s.mu.RLock()
+		ws, ok := s.findProjectLocked(canonical)
+		s.mu.RUnlock()
+		if ok {
+			return toProjectSummary(ws), true
+		}
+	}
+	return ProjectSummary{}, false
+}
+
 // CanonicalProjectID maps a live project ID, or the ID of a hidden project
 // merged into a live one, to the live profile ID. It reports false for IDs
 // that no longer belong to any project.

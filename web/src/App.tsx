@@ -49,6 +49,7 @@ import {
   loadProviders,
   loadProviderTelemetry,
   refreshActiveConvoyPlans,
+  refreshActiveSessionDelegations,
   refreshAuthStatus,
   syncProviderBreakers,
   loadSavedWorkspaces,
@@ -85,6 +86,7 @@ import {
   waitForSurfaceOnboarding,
   workspace,
   handleOrchestrationUpdatedEvent,
+  handleDelegationUpdatedEvent,
   handleScheduleUpdatedEvent,
   loadSchedules,
   accountBenefits,
@@ -308,6 +310,7 @@ function DesktopApp() {
             await Promise.allSettled([
               syncSessionStatuses(), syncPendingPermissions(), syncPendingQuestions(), resyncResidentTranscripts(),
               refreshActiveConvoyPlans(),
+              refreshActiveSessionDelegations(),
               loadSchedules(),
               surfaceExtension.enabled ? Promise.resolve(surfaceExtension.syncCollabTasks?.()) : Promise.resolve(),
               workspace.rootDir
@@ -503,6 +506,9 @@ function DesktopApp() {
               ) {
                 scheduleRefreshWorktreeStatus(evt.properties.parentSessionID, 200);
               }
+              break;
+            case "hoxi.delegation.updated":
+              handleDelegationUpdatedEvent(evt.properties);
               break;
             case "permission.asked":
               handleIncomingPermissionRequest(evt.properties);

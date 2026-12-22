@@ -89,3 +89,75 @@ func (s *Service) BroadcastMCPGuardUpdated(serverID string, changeCount int) {
 		},
 	})
 }
+
+// BroadcastDelegationUpdated notifies connected SSE clients that a
+// cross-workspace delegation link was created or changed state.
+func (s *Service) BroadcastDelegationUpdated(delegationID, sourceSessionID, targetSessionID, status string) {
+	if s == nil {
+		return
+	}
+	props := map[string]interface{}{
+		"delegationID": strings.TrimSpace(delegationID),
+		"status":       strings.TrimSpace(status),
+	}
+	if src := strings.TrimSpace(sourceSessionID); src != "" {
+		props["sourceSessionID"] = src
+	}
+	if tgt := strings.TrimSpace(targetSessionID); tgt != "" {
+		props["targetSessionID"] = tgt
+	}
+	s.broadcast("", SSEEvent{
+		Type:       "hoxi.delegation.updated",
+		Properties: props,
+	})
+}
+
+// BroadcastDelegationDeleted notifies connected SSE clients that a
+// cross-workspace delegation link was removed.
+func (s *Service) BroadcastDelegationDeleted(delegationID, sourceSessionID, targetSessionID string) {
+	if s == nil {
+		return
+	}
+	props := map[string]interface{}{
+		"delegationID": strings.TrimSpace(delegationID),
+		"deleted":      true,
+	}
+	if src := strings.TrimSpace(sourceSessionID); src != "" {
+		props["sourceSessionID"] = src
+	}
+	if tgt := strings.TrimSpace(targetSessionID); tgt != "" {
+		props["targetSessionID"] = tgt
+	}
+	s.broadcast("", SSEEvent{
+		Type:       "hoxi.delegation.updated",
+		Properties: props,
+	})
+}
+
+// SetSessionLifecycleObserver registers a callback invoked after session
+// lifecycle transitions (status, idle, error, updated, deleted).
+func (s *Service) SetSessionLifecycleObserver(fn func(sessionID, eventType string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onSessionLifecycle = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) notifySessionLifecycle(sessionID, eventType string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	switch eventType {
+	case "session.status", "session.idle", "session.error", "session.updated", "session.deleted":
+	default:
+		return
+	}
+	s.mu.Lock()
+	fn := s.onSessionLifecycle
+	s.mu.Unlock()
+	if fn != nil {
+		fn(sessionID, eventType)
+	}
+}

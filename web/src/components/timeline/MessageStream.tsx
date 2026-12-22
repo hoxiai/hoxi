@@ -16,6 +16,7 @@ import type { MessageTurn } from "../../store/workspace";
 import {
   appSettings,
   cancelQueuedEditInComposer,
+  delegationModalOpen,
   documentViewerOpen,
   ensureFullSessionHistory,
   findLatestUserTurnID,
@@ -56,6 +57,7 @@ import { EarlierTurnsBanner } from "./EarlierTurnsBanner";
 import { UserTurnItem } from "./UserTurnItem";
 import TaskTimelineBar from "./TaskTimelineBar";
 import { CollabSessionBanner } from "./CollabSessionBanner";
+import { DelegationSessionBanner } from "../delegation/DelegationSessionBanner";
 import { SubagentSessionBanner } from "./SubagentSessionBanner";
 import QueuedPromptsList from "./QueuedPromptsList";
 import { SessionSkeleton } from "./SessionSkeleton";
@@ -393,6 +395,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
       workspace.workspaceModalMode !== null ||
       scheduleModalOpen() ||
       shareImageModalOpen() ||
+      delegationModalOpen() ||
       isUpdateModalOpen() ||
       sideChatOpen() ||
       turnUndoModal() !== null ||
@@ -480,6 +483,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
     <div class="relative flex flex-1 min-h-0 flex-col" style={{ display: props.hidden ? "none" : undefined }}>
       <SubagentSessionBanner />
       <CollabSessionBanner />
+      <DelegationSessionBanner />
       {/* No container-type here: in WebKit a size container above the scroller lays out
           its subtree before new nodes get styles, clamping the bottom-pinned scrollTop. */}
       <div class="relative flex-1 min-h-0">
