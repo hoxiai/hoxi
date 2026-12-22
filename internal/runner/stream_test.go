@@ -196,10 +196,10 @@ func TestStatusSnapshotIncludesPathFreeSessionMeta(t *testing.T) {
 
 	now := time.Now().UnixMilli()
 	for _, rec := range []SessionRecord{
-		{ID: "ses_root", ProjectID: "ws_shopark", ProjectDir: root, Surface: "code", Runtime: "native", CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_root", ProjectID: "ws_alpha", ProjectDir: root, Surface: "code", Runtime: "native", CreatedAt: now, UpdatedAt: now},
 		{ID: "ses_child", ParentID: "ses_root", Subagent: true, ProjectDir: other, Runtime: "native", CreatedAt: now, UpdatedAt: now},
 		{ID: "ses_work", ProjectID: "ws_work", ProjectDir: workDir, Surface: "work", Runtime: "native", CreatedAt: now, UpdatedAt: now},
-		{ID: "ses_arch", ProjectID: "ws_shopark", ProjectDir: root, Surface: "code", ArchivedAt: now, Runtime: "native", CreatedAt: now, UpdatedAt: now},
+		{ID: "ses_arch", ProjectID: "ws_alpha", ProjectDir: root, Surface: "code", ArchivedAt: now, Runtime: "native", CreatedAt: now, UpdatedAt: now},
 	} {
 		if err := svc.store.Put(rec); err != nil {
 			t.Fatalf("put %s: %v", rec.ID, err)
@@ -230,16 +230,16 @@ func TestStatusSnapshotIncludesPathFreeSessionMeta(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &evt); err != nil {
 		t.Fatalf("decode snapshot frame: %v\n%s", err, frame)
 	}
-	if got := evt.Properties.Meta["ses_root"]; got.ProjectID != "ws_shopark" || got.Surface != "code" || got.ParentID != "" || got.Archived {
+	if got := evt.Properties.Meta["ses_root"]; got.ProjectID != "ws_alpha" || got.Surface != "code" || got.ParentID != "" || got.Archived {
 		t.Fatalf("unexpected ses_root meta: %+v", got)
 	}
-	if got := evt.Properties.Meta["ses_child"]; got.ProjectID != "ws_shopark" || got.ParentID != "ses_root" || got.Surface != "code" || got.Archived {
+	if got := evt.Properties.Meta["ses_child"]; got.ProjectID != "ws_alpha" || got.ParentID != "ses_root" || got.Surface != "code" || got.Archived {
 		t.Fatalf("expected ses_child to inherit ancestor projectID/surface: %+v", got)
 	}
 	if got := evt.Properties.Meta["ses_work"]; got.ProjectID != "ws_work" || got.Surface != "work" || got.Archived {
 		t.Fatalf("unexpected ses_work meta: %+v", got)
 	}
-	if got := evt.Properties.Meta["ses_arch"]; got.ProjectID != "ws_shopark" || !got.Archived {
+	if got := evt.Properties.Meta["ses_arch"]; got.ProjectID != "ws_alpha" || !got.Archived {
 		t.Fatalf("expected ses_arch to report archived=true: %+v", got)
 	}
 }

@@ -62,12 +62,12 @@ func TestGatewayDelegationEndToEndAndIsolation(t *testing.T) {
 	}
 	repoA := initCommittedGitRepo(t, filepath.Join(base, "hoxi"), "main.go", "package main\n")
 	repoB := initCommittedGitRepo(t, filepath.Join(base, "gopanel"), "panel.go", "package panel\n")
-	repoC := initCommittedGitRepo(t, filepath.Join(base, "apay"), "apay.go", "package apay\n")
+	repoC := initCommittedGitRepo(t, filepath.Join(base, "billing"), "billing.go", "package billing\n")
 
 	wsStore := workspace.NewStore("")
 	wsAID := saveTestWorkspaceProfile(t, wsStore, "Hoxi", "#5EA0F7", repoA)
 	wsBID := saveTestWorkspaceProfile(t, wsStore, "GoPanel", "#34D399", repoB)
-	wsCID := saveTestWorkspaceProfile(t, wsStore, "APay", "#F59E0B", repoC)
+	wsCID := saveTestWorkspaceProfile(t, wsStore, "Billing", "#F59E0B", repoC)
 
 	runnerSvc := runner.NewService(repoA, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
 	runnerSvc.SetProjectResolver(wsStore)
@@ -128,11 +128,11 @@ func TestGatewayDelegationEndToEndAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected started prompt: %+v", backend.startedPrompts)
 	}
 
-	// 2. Depth-1 guard: target session in GoPanel cannot chain-delegate to APay.
+	// 2. Depth-1 guard: target session in GoPanel cannot chain-delegate to Billing.
 	if _, err := delSvc.Create(ctx, delegation.CreateRequest{
 		SourceSessionID: created.TargetSessionID,
 		TargetProjectID: wsCID,
-		Prompt:          "Chain delegate to APay",
+		Prompt:          "Chain delegate to Billing",
 	}); !errors.Is(err, delegation.ErrNestedDelegation) {
 		t.Fatalf("nested delegation err = %v, want ErrNestedDelegation", err)
 	}

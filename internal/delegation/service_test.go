@@ -34,7 +34,7 @@ func newStubBackend() *stubBackend {
 		workspaces: map[string]WorkspaceInfo{
 			"ws_a": {ID: "ws_a", Name: "Hoxi", Color: "#5EA0F7", PrimaryDir: "/ws/a", Surface: "code"},
 			"ws_b": {ID: "ws_b", Name: "GoPanel", Color: "#34D399", PrimaryDir: "/ws/b", Surface: "code"},
-			"ws_c": {ID: "ws_c", Name: "APay", Color: "#F59E0B", PrimaryDir: "/ws/c", Surface: "code"},
+			"ws_c": {ID: "ws_c", Name: "Billing", Color: "#F59E0B", PrimaryDir: "/ws/c", Surface: "code"},
 			"ws_h": {ID: "ws_h", Name: "Hidden", PrimaryDir: "/ws/hidden", Hidden: true},
 			"ws_z": {ID: "ws_z", Name: "Archived", PrimaryDir: "/ws/archived", Archived: true},
 			"ws_w": {ID: "ws_w", Name: "Work", PrimaryDir: "/ws/work", Surface: "work"},

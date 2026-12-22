@@ -47,7 +47,7 @@ func TestPeriodicVerifyRefreshesWhenIntervalElapsed(t *testing.T) {
 	svc.SetServerBaseURL(ts.URL)
 	svc.mu.Lock()
 	svc.current = &StoredAuth{
-		DeviceToken:    "apay_dt_test_periodic",
+		DeviceToken:    "hoxi_dt_test_periodic",
 		User:           UserProfile{ID: 7, Email: "alice@hoxi.ai"},
 		LastVerifiedAt: now,
 		ServerBaseURL:  ts.URL,
@@ -90,7 +90,7 @@ func TestPeriodicVerifyRespectsOfflineMode(t *testing.T) {
 	svc.SetServerBaseURL(ts.URL)
 	svc.mu.Lock()
 	svc.current = &StoredAuth{
-		DeviceToken:   "apay_dt_offline",
+		DeviceToken:   "hoxi_dt_offline",
 		ServerBaseURL: ts.URL,
 	}
 	svc.mu.Unlock()
