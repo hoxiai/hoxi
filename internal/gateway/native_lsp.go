@@ -2,13 +2,18 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/lsp"
+	"github.com/hoxiai/hoxi/internal/runner"
+	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
 const (
@@ -17,7 +22,50 @@ const (
 	lspDirectQueryTimeout = 8 * time.Second
 )
 
+var (
+	lspSandboxMu       sync.RWMutex
+	lspSandboxCanApply = sandbox.CanApply
+	lspSandboxWrapExec = sandbox.WrapExec
+)
+
+func canApplyLSPSandbox() bool {
+	lspSandboxMu.RLock()
+	fn := lspSandboxCanApply
+	lspSandboxMu.RUnlock()
+	return fn != nil && fn()
+}
+
+func wrapLSPSandboxExec(profile sandbox.Profile, bin string, args []string) (string, []string, error) {
+	lspSandboxMu.RLock()
+	fn := lspSandboxWrapExec
+	lspSandboxMu.RUnlock()
+	if fn == nil {
+		return "", nil, errors.New(sandbox.UnavailableReason())
+	}
+	return fn(profile, bin, args)
+}
+
+func (g *Gateway) initNativeLSP() {
+	if g == nil || !canApplyLSPSandbox() {
+		return
+	}
+	mgr := lsp.NewManager(lsp.WithConfiner(g.confineLSPProcess))
+	g.originMu.Lock()
+	prev := g.lspMgr
+	g.lspMgr = mgr
+	g.originMu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+	if g.runner != nil {
+		g.runner.SetSessionLSPDiagnosticsFunc(g.diagnoseNativeLSPFile)
+	}
+}
+
 func (g *Gateway) closeNativeLSP() {
+	if g != nil && g.runner != nil {
+		g.runner.SetSessionLSPDiagnosticsFunc(nil)
+	}
 	g.originMu.Lock()
 	mgr := g.lspMgr
 	g.lspMgr = nil
@@ -45,16 +93,197 @@ func (g *Gateway) lspStatusForDir(dir string) []lsp.ServerStatus {
 	return mgr.Status(dir)
 }
 
-func (g *Gateway) notifyNativeLSPFilesEdited(dir string, paths []string) {
+func (g *Gateway) diagnoseNativeLSPFile(ctx context.Context, sessionID, dir, filePath string) (string, bool) {
+	mgr := g.getLSPManager()
+	if mgr == nil || strings.TrimSpace(dir) == "" || strings.TrimSpace(filePath) == "" {
+		return "", false
+	}
+	return mgr.DiagnoseFile(lsp.WithSessionScope(ctx, sessionID), dir, filePath)
+}
+
+func (g *Gateway) notifyNativeLSPFilesEdited(sessionID, dir string, paths []string) {
 	mgr := g.getLSPManager()
 	if mgr == nil || strings.TrimSpace(dir) == "" {
 		return
 	}
+	ctx := lsp.WithSessionScope(context.Background(), sessionID)
 	for _, p := range paths {
 		if strings.TrimSpace(p) != "" {
-			mgr.NotifyFileChanged(dir, p)
+			mgr.NotifyFileChangedContext(ctx, dir, p)
 		}
 	}
+}
+
+func (g *Gateway) confineLSPProcess(_ context.Context, spec lsp.LaunchSpec) (lsp.ConfinedLaunch, error) {
+	if g == nil || g.runner == nil {
+		return lsp.ConfinedLaunch{}, errors.New("runner unavailable for LSP confinement")
+	}
+	if !canApplyLSPSandbox() {
+		return lsp.ConfinedLaunch{}, errors.New(sandbox.UnavailableReason())
+	}
+	sid := strings.TrimSpace(spec.SessionID)
+	if sid == "" {
+		return lsp.ConfinedLaunch{}, errors.New("session ID is required for confined LSP")
+	}
+	sessSpec, ok := g.runner.SessionLSPSpec(sid)
+	if !ok {
+		return lsp.ConfinedLaunch{}, fmt.Errorf("session %q is unavailable for LSP confinement", sid)
+	}
+	worktreeDir := strings.TrimSpace(spec.WorktreeDir)
+	projectRoot := strings.TrimSpace(spec.ProjectRoot)
+	if worktreeDir == "" || projectRoot == "" {
+		return lsp.ConfinedLaunch{}, errors.New("LSP workspace and project root are required")
+	}
+	if !isCanonicalPathWithinAny(sessSpec.AllowedRoots, worktreeDir) {
+		return lsp.ConfinedLaunch{}, fmt.Errorf("LSP workspace %q is outside session %q boundaries", worktreeDir, sid)
+	}
+	if !isCanonicalPathWithinAny([]string{worktreeDir}, projectRoot) {
+		return lsp.ConfinedLaunch{}, fmt.Errorf("LSP project root %q escapes workspace %q", projectRoot, worktreeDir)
+	}
+
+	rawScratchDir, err := os.MkdirTemp("", "hoxi-lsp-*")
+	if err != nil {
+		return lsp.ConfinedLaunch{}, fmt.Errorf("create LSP scratch dir: %w", err)
+	}
+	scratchDir := canonicalLSPCheckPath(rawScratchDir)
+	var cleanOnce sync.Once
+	cleanup := func() {
+		cleanOnce.Do(func() { _ = os.RemoveAll(scratchDir) })
+	}
+	_ = os.Chmod(scratchDir, 0o700)
+	tmpSub := filepath.Join(scratchDir, "tmp")
+	cacheSub := filepath.Join(scratchDir, "cache")
+	goCacheSub := filepath.Join(scratchDir, "gocache")
+	cargoSub := filepath.Join(scratchDir, "cargo-target")
+	for _, sub := range []string{tmpSub, cacheSub, goCacheSub, cargoSub} {
+		if err := os.MkdirAll(sub, 0o700); err != nil {
+			cleanup()
+			return lsp.ConfinedLaunch{}, fmt.Errorf("prepare LSP scratch subdir: %w", err)
+		}
+	}
+
+	profile, err := sandbox.LSPProfile(worktreeDir, scratchDir, sandbox.LSPOptions{
+		ExtraReadOnlyRoots: sessSpec.ExtraReadOnlyRoots,
+		DenyExecRoots:      sessSpec.DenyExecRoots,
+	})
+	if err != nil {
+		cleanup()
+		return lsp.ConfinedLaunch{}, err
+	}
+	wrappedBin, wrappedArgs, err := wrapLSPSandboxExec(profile, spec.BinaryPath, spec.Args)
+	if err != nil {
+		cleanup()
+		return lsp.ConfinedLaunch{}, err
+	}
+
+	env := runner.SanitizeSubprocessEnv(spec.BaseEnv)
+	env = appendEnvPathDirs(env, sessSpec.ExtraPathDirs)
+	env = upsertEnvVars(env, map[string]string{
+		"TMPDIR":                  tmpSub,
+		"TEMP":                    tmpSub,
+		"TMP":                     tmpSub,
+		"XDG_CACHE_HOME":          cacheSub,
+		"GOCACHE":                 goCacheSub,
+		"NPM_CONFIG_CACHE":        cacheSub,
+		"CARGO_TARGET_DIR":        cargoSub,
+		"GOPROXY":                 "off",
+		"GOTELEMETRY":             "off",
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"GIT_TERMINAL_PROMPT":     "0",
+		"GCM_INTERACTIVE":         "never",
+	})
+	return lsp.ConfinedLaunch{
+		BinaryPath: wrappedBin,
+		Args:       wrappedArgs,
+		Env:        env,
+		Cleanup:    cleanup,
+	}, nil
+}
+
+func canonicalLSPCheckPath(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if clean == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	if real, err := filepath.EvalSymlinks(clean); err == nil && real != "" {
+		return filepath.Clean(real)
+	}
+	return clean
+}
+
+func isCanonicalPathWithinAny(roots []string, target string) bool {
+	canonTarget := canonicalLSPCheckPath(target)
+	if canonTarget == "" {
+		return false
+	}
+	for _, root := range roots {
+		canonRoot := canonicalLSPCheckPath(root)
+		if canonRoot == "" {
+			continue
+		}
+		rel, err := filepath.Rel(canonRoot, canonTarget)
+		if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendEnvPathDirs(env, extraDirs []string) []string {
+	if len(extraDirs) == 0 {
+		return env
+	}
+	out := append([]string(nil), env...)
+	for i, kv := range out {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || !strings.EqualFold(k, "PATH") {
+			continue
+		}
+		joined := v
+		for _, dir := range extraDirs {
+			trimmed := strings.TrimSpace(dir)
+			if trimmed == "" {
+				continue
+			}
+			if joined == "" {
+				joined = trimmed
+			} else {
+				joined += string(os.PathListSeparator) + trimmed
+			}
+		}
+		out[i] = k + "=" + joined
+		return out
+	}
+	return append(out, "PATH="+strings.Join(extraDirs, string(os.PathListSeparator)))
+}
+
+func upsertEnvVars(env []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(env)+len(overrides))
+	seen := make(map[string]bool, len(overrides))
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(k)
+		if val, replace := overrides[upper]; replace {
+			if !seen[upper] {
+				out = append(out, upper+"="+val)
+				seen[upper] = true
+			}
+			continue
+		}
+		out = append(out, kv)
+	}
+	for k, v := range overrides {
+		if !seen[k] {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
 }
 
 func (g *Gateway) invokeNativeLSPToolAction(
@@ -79,7 +308,7 @@ func (g *Gateway) invokeNativeLSPToolAction(
 	}
 	absPath = filepath.Clean(absPath)
 
-	qCtx, cancel := context.WithTimeout(ctx, lspDirectQueryTimeout)
+	qCtx, cancel := context.WithTimeout(lsp.WithSessionScope(ctx, tc.SessionID), lspDirectQueryTimeout)
 	defer cancel()
 
 	switch act {
@@ -193,7 +422,7 @@ func formatLSPLocationsResult(act, relPath, serverID string, locs []lsp.Location
 // language server is available for the resolved target symbol.
 func (g *Gateway) enrichCodeIndexWithLSP(
 	ctx context.Context,
-	worktreeDir, act, relPath, symbol string,
+	sessionID, worktreeDir, act, relPath, symbol string,
 	startLine, limit int,
 	parsed map[string]any,
 	baseOutput string,
@@ -216,9 +445,10 @@ func (g *Gateway) enrichCodeIndexWithLSP(
 	}
 	absTarget = filepath.Clean(absTarget)
 
+	scopedCtx := lsp.WithSessionScope(ctx, sessionID)
 	var additions []string
 	if act == "inspect" || act == "context" {
-		hCtx, cancel := context.WithTimeout(ctx, lspEnrichHoverTimeout)
+		hCtx, cancel := context.WithTimeout(scopedCtx, lspEnrichHoverTimeout)
 		hoverText, serverID, err := mgr.Hover(hCtx, worktreeDir, absTarget, targetLine, 0, targetSym)
 		cancel()
 		if err == nil && serverID != "" && strings.TrimSpace(hoverText) != "" {
@@ -238,7 +468,7 @@ func (g *Gateway) enrichCodeIndexWithLSP(
 		if refLimit <= 0 || refLimit > 20 {
 			refLimit = 15
 		}
-		rCtx, cancel := context.WithTimeout(ctx, lspEnrichRefsTimeout)
+		rCtx, cancel := context.WithTimeout(scopedCtx, lspEnrichRefsTimeout)
 		refs, serverID, err := mgr.References(rCtx, worktreeDir, absTarget, targetLine, 0, targetSym, refLimit)
 		cancel()
 		if err == nil && serverID != "" && len(refs) > 0 {

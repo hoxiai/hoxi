@@ -526,4 +526,73 @@ exit 0`)
 	if got := diagFn(context.Background(), root, goodMJS); got != "Passed: node --check." {
 		t.Fatalf("expected seamless CLI fallback when LSP returns unhandled, got: %q", got)
 	}
+
+	// 5. Session-scoped LSP diagnostics hook receives sessionID and takes precedence.
+	var capturedSessionID string
+	svc.SetSessionLSPDiagnosticsFunc(func(_ context.Context, sessionID, _, _ string) (string, bool) {
+		capturedSessionID = sessionID
+		return "Passed: gopls LSP (0 errors).", true
+	})
+	if got := diagFn(context.Background(), root, goodMJS); got != "Passed: gopls LSP (0 errors)." {
+		t.Fatalf("expected session-scoped LSP hook output, got: %q", got)
+	}
+	if capturedSessionID != rec.ID {
+		t.Fatalf("expected sessionID %q passed to session LSP hook, got %q", rec.ID, capturedSessionID)
+	}
+	svc.SetSessionLSPDiagnosticsFunc(func(_ context.Context, _, _, _ string) (string, bool) {
+		return "", false
+	})
+	if got := diagFn(context.Background(), root, goodMJS); got != "Passed: node --check." {
+		t.Fatalf("expected CLI fallback when session LSP hook returns unhandled, got: %q", got)
+	}
+}
+
+func TestSessionLSPSpecAndSanitizeSubprocessEnv(t *testing.T) {
+	ws := t.TempDir()
+	svc := NewService(ws, nil, nil, "")
+	if _, ok := svc.SessionLSPSpec(""); ok {
+		t.Fatal("expected empty sessionID to return false")
+	}
+	if _, ok := svc.SessionLSPSpec("ses_missing"); ok {
+		t.Fatal("expected unknown sessionID to return false")
+	}
+	info, _, err := svc.CreateConversation(context.Background(), CreateSessionRequest{
+		Directory:     ws,
+		Runtime:       string(RuntimeNative),
+		SandboxMode:   "local",
+		ReadOnlyPaths: []string{"scripts"},
+	}, ws)
+	if err != nil {
+		t.Fatalf("CreateConversation failed: %v", err)
+	}
+	spec, ok := svc.SessionLSPSpec(info.ID)
+	if !ok {
+		t.Fatal("expected live session to resolve SessionLSPSpec")
+	}
+	if spec.SessionID != info.ID || len(spec.AllowedRoots) == 0 || len(spec.DenyExecRoots) == 0 {
+		t.Fatalf("unexpected SessionLSPSpec: %+v", spec)
+	}
+
+	clean := SanitizeSubprocessEnv([]string{
+		"PATH=/usr/local/bin:/usr/bin",
+		"OPENAI_API_KEY=sk-proj-1234567890123456789012345",
+		"ANTHROPIC_API_KEY=sk-ant-1234567890123456789012345",
+		"GITHUB_TOKEN=ghp_123456789012345678901234567890",
+		"SSH_AUTH_SOCK=/tmp/ssh.sock",
+		"LD_PRELOAD=/tmp/evil.so",
+	})
+	envMap := make(map[string]string, len(clean))
+	for _, kv := range clean {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["PATH"] == "" {
+		t.Fatal("expected PATH to be preserved")
+	}
+	for _, secret := range []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "LD_PRELOAD"} {
+		if _, exists := envMap[secret]; exists {
+			t.Fatalf("expected %q to be stripped by SanitizeSubprocessEnv", secret)
+		}
+	}
 }

@@ -214,6 +214,7 @@ func handleSlashCommand(
   /plan [prompt] / /build [prompt]                Switch mode (and optionally send prompt)
   /worktree [on|off|status|diff|apply]            Manage Git worktree isolation
   /diff                                           Show modified files in current session
+  /lsp                                            Show language server status for this workspace
   /sessions                                       List recent sessions in this workspace
   /session <session-id>                           Switch to an existing session
   /handoff [source]                               List or import external CLI sessions
@@ -368,6 +369,28 @@ func handleSlashCommand(
 
 	case "/diff":
 		printSessionDiff(ctx, client, *session, opts.Directory, stdout, stderr)
+
+	case "/lsp":
+		targetDir := opts.Directory
+		if *session != nil && (*session).Directory != "" {
+			targetDir = (*session).Directory
+		}
+		servers, err := client.ListLSPServers(ctx, targetDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error querying LSP status: %v\n", err)
+			return false
+		}
+		if len(servers) == 0 {
+			fmt.Fprintln(stdout, "No persistent language servers active or available for this workspace (CLI diagnostics fallback active).")
+			return false
+		}
+		for _, srv := range servers {
+			state := srv.Status
+			if srv.Active {
+				state = fmt.Sprintf("active (%d open)", srv.OpenDoc)
+			}
+			fmt.Fprintf(stdout, "  %-28s  %-18s  %s\n", srv.Name, state, srv.Root)
+		}
 
 	case "/sessions":
 		list, err := client.ListSessions(ctx, opts.Directory)

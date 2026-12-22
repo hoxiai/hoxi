@@ -246,7 +246,7 @@ func (g *Gateway) invokeNativeCodeIndexTool(ctx context.Context, tc agent.ToolCo
 	}
 	formatted := formatCodeIndexHostOutput(act, parsed)
 	if act == "callers" || act == "inspect" || act == "context" {
-		formatted = g.enrichCodeIndexWithLSP(ctx, tc.WorktreeDir, act, relPath, req.Symbol, req.StartLine, req.Limit, parsed, formatted)
+		formatted = g.enrichCodeIndexWithLSP(ctx, tc.SessionID, tc.WorktreeDir, act, relPath, req.Symbol, req.StartLine, req.Limit, parsed, formatted)
 	}
 	return agent.HostToolResult{
 		Title:    "CodeIndex: " + act,

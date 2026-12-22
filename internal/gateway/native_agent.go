@@ -53,7 +53,7 @@ type gatewayNativeAgent struct {
 	impactInspect    func(ctx context.Context, dir, relPath, symbol string, depth, limit int) (string, error)
 	repoMap          agent.RepoMapHook
 	codeIndexDirty   func(dir string)
-	onFilesEdited    func(dir string, paths []string)
+	onFilesEdited    func(sessionID, dir string, paths []string)
 	onMCPToolsListed func(text string, metadata map[string]any)
 	mcpConfig        func() map[string]any
 	directoryConfig  func(string) map[string]any
@@ -407,6 +407,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 	}
 	recordEdit := req.RecordFileEdit
 	if (g.codeIndexDirty != nil || g.onFilesEdited != nil) && strings.TrimSpace(req.WorktreeDir) != "" {
+		sessionID := req.SessionID
 		dir := req.WorktreeDir
 		dirtyFn := g.codeIndexDirty
 		editedFn := g.onFilesEdited
@@ -416,7 +417,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 				dirtyFn(dir)
 			}
 			if editedFn != nil && len(paths) > 0 {
-				editedFn(dir, paths)
+				editedFn(sessionID, dir, paths)
 			}
 			if prev != nil {
 				prev(paths)

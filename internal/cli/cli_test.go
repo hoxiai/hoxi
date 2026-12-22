@@ -661,3 +661,67 @@ func TestShouldHandleSkipsDesktopAppLaunchFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamTurnAbortsSessionOnContextCancelAndSlashLSP(t *testing.T) {
+	var abortCalls atomic.Int32
+	promptSent := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/hoxi/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"server.heartbeat\"}\n\n")
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/hoxi/sessions/ses_cancel_1/prompt":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			select {
+			case <-promptSent:
+			default:
+				close(promptSent)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/hoxi/sessions/ses_cancel_1/abort":
+			abortCalls.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/hoxi/lsp":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[{"id":"gopls","name":"Go (gopls LSP)","root":"/tmp/repo","status":"connected","active":true,"openDocuments":2}]`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, true)
+	sess := &runner.SessionInfo{
+		ID:        "ses_cancel_1",
+		Directory: "/tmp/repo",
+		Runtime:   string(runner.RuntimeNative),
+		ModelID:   "claude-sonnet-4-6",
+	}
+
+	turnCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-promptSent
+		cancel()
+	}()
+	_ = client.StreamTurn(turnCtx, sess, "long task", "build", "claude-sonnet-4-6", "anthropic", nil)
+	if abortCalls.Load() != 1 {
+		t.Fatalf("expected cancelled StreamTurn to call /abort once, got %d", abortCalls.Load())
+	}
+
+	// Verify /lsp slash command renders active LSP status cleanly.
+	var out, errOut bytes.Buffer
+	opts := Options{Directory: "/tmp/repo", Runtime: string(runner.RuntimeNative)}
+	done := handleSlashCommand(context.Background(), "/lsp", client, &opts, &sess, func() (*runner.SessionInfo, error) {
+		return sess, nil
+	}, func(string) {}, &out, &errOut)
+	if done || errOut.Len() > 0 || !strings.Contains(out.String(), "Go (gopls LSP)") || !strings.Contains(out.String(), "active (2 open)") {
+		t.Fatalf("unexpected /lsp output: done=%v out=%q err=%q", done, out.String(), errOut.String())
+	}
+}

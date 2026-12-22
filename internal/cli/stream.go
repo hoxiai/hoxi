@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/hoxiai/hoxi/internal/runner"
 )
@@ -67,6 +68,17 @@ func (c *Client) StreamTurn(
 	if session.Directory != "" {
 		promptPath += "?directory=" + url.QueryEscape(session.Directory)
 	}
+	// If the caller cancels once prompt submission begins (e.g. Ctrl+C in CLI),
+	// notify the gateway to abort the session instead of leaving an orphaned turn
+	// running in the background.
+	defer func() {
+		if ctx.Err() == nil {
+			return
+		}
+		abortCtx, abortCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer abortCancel()
+		_ = c.AbortSession(abortCtx, session.ID, session.Directory)
+	}()
 	if err := c.doJSON(ctx, http.MethodPost, promptPath, promptPayload, nil); err != nil {
 		return err
 	}

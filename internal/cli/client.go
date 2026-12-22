@@ -14,6 +14,7 @@ import (
 
 	"github.com/hoxiai/hoxi/internal/handoff"
 	"github.com/hoxiai/hoxi/internal/hoxipaths"
+	"github.com/hoxiai/hoxi/internal/lsp"
 	"github.com/hoxiai/hoxi/internal/runner"
 )
 
@@ -481,6 +482,19 @@ func (c *Client) FocusDesktop(ctx context.Context, directory, sessionID string) 
 		"directory": directory,
 		"sessionID": sessionID,
 	}, nil)
+}
+
+// ListLSPServers queries language server readiness and active status for directory.
+func (c *Client) ListLSPServers(ctx context.Context, directory string) ([]lsp.ServerStatus, error) {
+	path := "/api/hoxi/lsp"
+	if strings.TrimSpace(directory) != "" {
+		path += "?directory=" + url.QueryEscape(directory)
+	}
+	var out []lsp.ServerStatus
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body interface{}, out interface{}) error {

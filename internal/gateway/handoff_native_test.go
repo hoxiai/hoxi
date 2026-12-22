@@ -236,8 +236,15 @@ CREATE TABLE threads (
 		t.Fatal(err)
 	}
 	lspRec := doJSON(http.MethodGet, "/lsp?directory="+projDir, nil)
-	if lspRec.Code != http.StatusOK || strings.TrimSpace(lspRec.Body.String()) != "[]" {
-		t.Fatalf("expected native /lsp to return an empty list while persistent servers are disabled, got %d %s", lspRec.Code, lspRec.Body.String())
+	if lspRec.Code != http.StatusOK {
+		t.Fatalf("expected native /lsp 200 without OpenCode, got %d %s", lspRec.Code, lspRec.Body.String())
+	}
+	if canApplyLSPSandbox() {
+		if !strings.Contains(lspRec.Body.String(), `"id":"typescript"`) {
+			t.Fatalf("expected native /lsp to detect TypeScript project when OS sandbox is available, got %s", lspRec.Body.String())
+		}
+	} else if strings.TrimSpace(lspRec.Body.String()) != "[]" {
+		t.Fatalf("expected native /lsp to stay empty when OS sandbox is unavailable, got %s", lspRec.Body.String())
 	}
 	pAuthRec := doJSON(http.MethodGet, "/provider/auth", nil)
 	if pAuthRec.Code != http.StatusOK || !strings.Contains(pAuthRec.Body.String(), "openrouter") {

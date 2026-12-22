@@ -20,8 +20,9 @@ const (
 )
 
 type serverKey struct {
-	serverID    string
-	projectRoot string
+	sessionScope string
+	serverID     string
+	projectRoot  string
 }
 
 type startFlight struct {
@@ -33,7 +34,7 @@ type startFlight struct {
 }
 
 // Manager coordinates bounded, lazy-started persistent LSP servers across
-// workspaces with idle reaping, crash backoff, and strict worktree confinement.
+// workspaces with idle reaping, crash backoff, and strict session/worktree confinement.
 type Manager struct {
 	mu           sync.Mutex
 	clients      map[serverKey]*lspClient
@@ -42,6 +43,7 @@ type Manager struct {
 	maxServers   int
 	idleTTL      time.Duration
 	specs        []serverSpec
+	confiner     ProcessConfiner
 	rootCtx      context.Context
 	rootCancel   context.CancelFunc
 	stopReaperCh chan struct{}
@@ -50,7 +52,7 @@ type Manager struct {
 
 // NewManager creates a Manager with default built-in language server specs and
 // starts the periodic idle server reaper.
-func NewManager() *Manager {
+func NewManager(opts ...ManagerOption) *Manager {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	m := &Manager{
 		clients:      make(map[serverKey]*lspClient),
@@ -62,6 +64,11 @@ func NewManager() *Manager {
 		rootCtx:      rootCtx,
 		rootCancel:   rootCancel,
 		stopReaperCh: make(chan struct{}),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
 	}
 	go m.reapLoop()
 	return m
@@ -159,27 +166,32 @@ func (m *Manager) ForgetWorkspace(worktreeDir string) {
 	}
 }
 
-// ForgetSessionWorktree shuts down any LSP server running inside an isolated
-// per-session worktree (<project>/.hoxi/worktrees/<sessionID>).
-func (m *Manager) ForgetSessionWorktree(sessionID string) {
+// ForgetSession shuts down every LSP server scoped to sessionID (whether in
+// local mode or inside an isolated worktree <project>/.hoxi/worktrees/<sessionID>).
+func (m *Manager) ForgetSession(sessionID string) {
 	sid := strings.TrimSpace(sessionID)
 	if m == nil || sid == "" {
 		return
 	}
 	marker := "/.hoxi/worktrees/" + sid
+	matches := func(k serverKey) bool {
+		if k.sessionScope == sid {
+			return true
+		}
+		slash := filepath.ToSlash(k.projectRoot)
+		return strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/")
+	}
 	var toClose []*lspClient
 	var cancels []context.CancelFunc
 	m.mu.Lock()
 	for k, c := range m.clients {
-		slash := filepath.ToSlash(k.projectRoot)
-		if strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/") {
+		if matches(k) {
 			delete(m.clients, k)
 			toClose = append(toClose, c)
 		}
 	}
 	for k, f := range m.inflight {
-		slash := filepath.ToSlash(k.projectRoot)
-		if strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/") {
+		if matches(k) {
 			f.aborted = true
 			if f.cancel != nil {
 				cancels = append(cancels, f.cancel)
@@ -188,8 +200,7 @@ func (m *Manager) ForgetSessionWorktree(sessionID string) {
 		}
 	}
 	for k := range m.failedUntil {
-		slash := filepath.ToSlash(k.projectRoot)
-		if strings.HasSuffix(slash, marker) || strings.Contains(slash, marker+"/") {
+		if matches(k) {
 			delete(m.failedUntil, k)
 		}
 	}
@@ -200,6 +211,11 @@ func (m *Manager) ForgetSessionWorktree(sessionID string) {
 	for _, c := range toClose {
 		c.Close()
 	}
+}
+
+// ForgetSessionWorktree shuts down any LSP server owned by sessionID.
+func (m *Manager) ForgetSessionWorktree(sessionID string) {
+	m.ForgetSession(sessionID)
 }
 
 // Status reports language server readiness and active process status for worktreeDir.
@@ -302,12 +318,16 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 	if !pathWithin(worktreeDir, filePath) || isSensitivePath(filePath) {
 		return nil, "", fmt.Errorf("file outside allowed workspace boundary")
 	}
+	sessionID := SessionScopeFromContext(ctx)
+	if m.confiner != nil && sessionID == "" {
+		return nil, "", errors.New("lsp session scope is required")
+	}
 	spec, langID, ok := m.specForFile(filePath)
 	if !ok {
 		return nil, "", nil
 	}
 	projRoot := findProjectRoot(filePath, worktreeDir, spec.Markers)
-	key := serverKey{serverID: spec.ID, projectRoot: projRoot}
+	key := serverKey{sessionScope: sessionID, serverID: spec.ID, projectRoot: projRoot}
 
 	for {
 		m.mu.Lock()
@@ -344,17 +364,28 @@ func (m *Manager) getOrStartClient(ctx context.Context, worktreeDir, filePath st
 			m.mu.Unlock()
 			return nil, "", nil
 		}
+		confiner := m.confiner
 		startCtx, startCancel := context.WithCancel(m.rootCtx)
 		flight := &startFlight{done: make(chan struct{}), cancel: startCancel}
 		m.inflight[key] = flight
 		m.mu.Unlock()
+
+		launch := LaunchSpec{
+			SessionID:   sessionID,
+			ServerID:    spec.ID,
+			WorktreeDir: worktreeDir,
+			ProjectRoot: projRoot,
+			BinaryPath:  binPath,
+			Args:        args,
+			BaseEnv:     sanitizedLSPEnv(),
+		}
 
 		// Run startup in a manager-scoped goroutine so a short caller deadline
 		// falls back to CLI diagnostics immediately while the LSP finishes
 		// warming up for subsequent edits (and Close() still cancels cleanly).
 		go func() {
 			defer startCancel()
-			client, err := startLSPClient(startCtx, spec, binPath, args, projRoot, worktreeDir)
+			client, err := startLSPClient(startCtx, spec, launch, confiner)
 
 			var evicted *lspClient
 			m.mu.Lock()
@@ -455,6 +486,13 @@ func (m *Manager) DiagnoseFile(ctx context.Context, worktreeDir, filePath string
 // NotifyFileChanged syncs an edited or removed file into any already-active
 // LSP server without cold-starting a new server.
 func (m *Manager) NotifyFileChanged(worktreeDir, filePath string) {
+	m.NotifyFileChangedContext(context.Background(), worktreeDir, filePath)
+}
+
+// NotifyFileChangedContext syncs an edited or removed file into matching active
+// LSP server(s) under ctx (scoped to SessionScopeFromContext(ctx) when present)
+// with a bounded write timeout so a stalled server cannot hang edit callbacks.
+func (m *Manager) NotifyFileChangedContext(ctx context.Context, worktreeDir, filePath string) {
 	if m == nil || isSensitivePath(filePath) {
 		return
 	}
@@ -472,17 +510,26 @@ func (m *Manager) NotifyFileChanged(worktreeDir, filePath string) {
 	} else if !pathWithin(worktreeDir, filePath) {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	sessionScope := SessionScopeFromContext(ctx)
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+	}
 	projRoot := findProjectRoot(filePath, worktreeDir, spec.Markers)
-	key := serverKey{serverID: spec.ID, projectRoot: projRoot}
+	key := serverKey{sessionScope: sessionScope, serverID: spec.ID, projectRoot: projRoot}
 	m.mu.Lock()
 	client := m.clients[key]
 	m.mu.Unlock()
 	if client != nil && client.isAlive() {
 		if removed {
-			client.closeFile(filePath)
+			client.closeFile(ctx, filePath)
 			return
 		}
-		_, _, _, _ = client.syncFile(filePath, langID)
+		_, _, _, _ = client.syncFile(ctx, filePath, langID)
 	}
 }
 

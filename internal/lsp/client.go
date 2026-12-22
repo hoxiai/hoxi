@@ -60,7 +60,13 @@ type lspClient struct {
 	projectRoot string
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
-	writeMu     sync.Mutex
+	stdinOnce   sync.Once
+	writeCh     chan writeReq
+	writerDone  chan struct{}
+
+	transportAborted atomic.Bool
+	cleanupOnce      sync.Once
+	cleanupFn        func()
 
 	nextID    atomic.Int64
 	pendingMu sync.Mutex
@@ -75,75 +81,103 @@ type lspClient struct {
 	diagChanged      chan struct{}
 	supportsPullDiag bool
 
-	closed   chan struct{}
-	closeErr error
-	closeMu  sync.Mutex
-	closing  bool
+	closed    chan struct{}
+	closeErr  error
+	closeMu   sync.Mutex
+	closing   bool
+	closeDone chan struct{}
 
 	lastUsed atomic.Int64
 	started  time.Time
 }
 
-func startLSPClient(ctx context.Context, spec serverSpec, binPath string, args []string, projectRoot, worktreeRoot string) (*lspClient, error) {
-	cmd := subproc.Command(binPath, args...)
+func startLSPClient(ctx context.Context, spec serverSpec, launch LaunchSpec, confiner ProcessConfiner) (*lspClient, error) {
+	execBin := launch.BinaryPath
+	execArgs := launch.Args
+	execEnv := launch.BaseEnv
+	if len(execEnv) == 0 {
+		execEnv = sanitizedLSPEnv()
+	}
+	var cleanupFn func()
+	if confiner != nil {
+		confined, err := confiner(ctx, launch)
+		if err != nil {
+			return nil, fmt.Errorf("confine %s: %w", spec.ID, err)
+		}
+		if strings.TrimSpace(confined.BinaryPath) == "" {
+			if confined.Cleanup != nil {
+				confined.Cleanup()
+			}
+			return nil, fmt.Errorf("confine %s: empty wrapped binary", spec.ID)
+		}
+		execBin = confined.BinaryPath
+		execArgs = confined.Args
+		if len(confined.Env) > 0 {
+			execEnv = confined.Env
+		}
+		cleanupFn = confined.Cleanup
+	}
+	runCleanup := func() {
+		if cleanupFn != nil {
+			fn := cleanupFn
+			cleanupFn = nil
+			fn()
+		}
+	}
+
+	cmd := subproc.Command(execBin, execArgs...)
 	subproc.SetProcessGroup(cmd)
-	cmd.Dir = projectRoot
-	cmd.Env = sanitizedLSPEnv()
+	cmd.Dir = launch.ProjectRoot
+	cmd.Env = execEnv
 	cmd.Stderr = io.Discard
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		runCleanup()
 		return nil, fmt.Errorf("lsp stdin pipe: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		runCleanup()
 		return nil, fmt.Errorf("lsp stdout pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		runCleanup()
 		return nil, fmt.Errorf("start %s: %w", spec.ID, err)
 	}
 
 	c := &lspClient{
 		serverID:    spec.ID,
-		binaryPath:  binPath,
-		projectRoot: projectRoot,
+		binaryPath:  launch.BinaryPath,
+		projectRoot: launch.ProjectRoot,
 		cmd:         cmd,
 		stdin:       stdin,
+		writeCh:     make(chan writeReq, lspWriteQueueSize),
+		writerDone:  make(chan struct{}),
+		cleanupFn:   cleanupFn,
 		pending:     make(map[int64]chan rpcEnvelope),
 		openDocs:    make(map[string]openDocState),
 		diagsByURI:  make(map[string][]Diagnostic),
 		diagChanged: make(chan struct{}),
 		closed:      make(chan struct{}),
+		closeDone:   make(chan struct{}),
 		started:     time.Now(),
 	}
 	c.touch()
 
+	go c.writeLoop()
 	go c.readLoop(stdout)
 
 	initCtx, cancel := context.WithTimeout(ctx, lspInitTimeout)
 	defer cancel()
-	initOpts := resolveServerInitOptions(spec, binPath, projectRoot, worktreeRoot)
+	initOpts := resolveServerInitOptions(spec, launch.BinaryPath, launch.ProjectRoot, launch.WorktreeDir)
 	if err := c.initialize(initCtx, initOpts); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("initialize %s: %w", spec.ID, err)
 	}
 	return c, nil
-}
-
-func sanitizedLSPEnv() []string {
-	env := os.Environ()
-	out := make([]string, 0, len(env)+2)
-	for _, kv := range env {
-		upper := strings.ToUpper(kv)
-		if strings.HasPrefix(upper, "GIT_ASKPASS=") || strings.HasPrefix(upper, "SSH_ASKPASS=") {
-			continue
-		}
-		out = append(out, kv)
-	}
-	out = append(out, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
-	return out
 }
 
 func (c *lspClient) touch() {
@@ -224,27 +258,12 @@ func (c *lspClient) initialize(ctx context.Context, initOpts map[string]any) err
 			c.supportsPullDiag = true
 		}
 	}
-	return c.notify("initialized", map[string]any{})
+	return c.notify(ctx, "initialized", map[string]any{})
 }
 
-func (c *lspClient) writeMessage(payload any) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(body))
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if _, err := io.WriteString(c.stdin, header); err != nil {
-		return err
-	}
-	_, err = c.stdin.Write(body)
-	return err
-}
-
-func (c *lspClient) notify(method string, params any) error {
+func (c *lspClient) notify(ctx context.Context, method string, params any) error {
 	c.touch()
-	return c.writeMessage(map[string]any{
+	return c.writeMessage(ctx, map[string]any{
 		"jsonrpc": "2.0",
 		"method":  method,
 		"params":  params,
@@ -268,7 +287,7 @@ func (c *lspClient) call(ctx context.Context, method string, params any) (json.R
 		c.pendingMu.Unlock()
 	}
 
-	if err := c.writeMessage(map[string]any{
+	if err := c.writeMessage(ctx, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  method,
@@ -296,14 +315,10 @@ func (c *lspClient) call(ctx context.Context, method string, params any) (json.R
 func (c *lspClient) readLoop(stdout io.ReadCloser) {
 	defer func() {
 		_ = stdout.Close()
-		// Close stdin (without taking writeMu, so a blocked writeMessage on a
-		// full pipe is unblocked rather than deadlocking cleanup) and terminate
-		// the server process group if readLoop exits (e.g. framing error or
-		// oversized payload) before calling cmd.Wait, otherwise Wait() can hang
-		// forever on a still-running language server.
-		if c.stdin != nil {
-			_ = c.stdin.Close()
-		}
+		// Close stdin (without blocking on any writer lock) and terminate the
+		// server process group if readLoop exits before cmd.Wait so Wait()
+		// cannot hang on a still-running language server.
+		c.closeStdin()
 		if c.cmd != nil {
 			waitDone := make(chan struct{})
 			go func() {
@@ -327,6 +342,7 @@ func (c *lspClient) readLoop(stdout io.ReadCloser) {
 		}
 		c.pendingMu.Unlock()
 		close(c.closed)
+		c.runCleanup()
 	}()
 
 	r := bufio.NewReaderSize(stdout, 64*1024)
@@ -387,15 +403,18 @@ func (c *lspClient) handleIncoming(env rpcEnvelope) {
 			}
 			result = arr
 		}
-		// Reply asynchronously so readLoop never blocks on writeMu while a
-		// concurrent caller is writing a large didOpen/didChange to stdin
-		// (breaking the bidirectional stdio pipe deadlock).
+		// Reply asynchronously with a bounded write timeout so readLoop never
+		// blocks on stdin while a concurrent caller writes a large document.
 		reply := map[string]any{
 			"jsonrpc": "2.0",
 			"id":      env.ID,
 			"result":  result,
 		}
-		go func() { _ = c.writeMessage(reply) }()
+		go func() {
+			replyCtx, cancel := context.WithTimeout(context.Background(), lspReplyWriteTimeout)
+			defer cancel()
+			_ = c.writeMessage(replyCtx, reply)
+		}()
 		return
 	}
 
@@ -463,9 +482,20 @@ func normalizeDiagURI(rawURI string) string {
 }
 
 // syncFile returns the exact revision sent to the server.
-func (c *lspClient) syncFile(filePath, languageID string) (string, int, bool, error) {
+func (c *lspClient) syncFile(ctx context.Context, filePath, languageID string) (string, int, bool, error) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), lspDefaultWriteLimit)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", 0, false, err
+	}
 	c.syncMu.Lock()
 	defer c.syncMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", 0, false, err
+	}
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		return "", 0, false, err
@@ -497,7 +527,7 @@ func (c *lspClient) syncFile(filePath, languageID string) (string, int, bool, er
 	c.diagMu.Unlock()
 
 	if !exists {
-		if err := c.notify("textDocument/didOpen", map[string]any{
+		if err := c.notify(ctx, "textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{
 				"uri":        uri,
 				"languageId": languageID,
@@ -513,7 +543,7 @@ func (c *lspClient) syncFile(filePath, languageID string) (string, int, bool, er
 		return uri, nextVer, true, nil
 	}
 
-	if err := c.notify("textDocument/didChange", map[string]any{
+	if err := c.notify(ctx, "textDocument/didChange", map[string]any{
 		"textDocument": map[string]any{
 			"uri":     uri,
 			"version": nextVer,
@@ -527,14 +557,19 @@ func (c *lspClient) syncFile(filePath, languageID string) (string, int, bool, er
 		c.diagMu.Unlock()
 		return uri, nextVer, false, err
 	}
-	_ = c.notify("textDocument/didSave", map[string]any{
+	_ = c.notify(ctx, "textDocument/didSave", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"text":         text,
 	})
 	return uri, nextVer, false, nil
 }
 
-func (c *lspClient) closeFile(filePath string) {
+func (c *lspClient) closeFile(ctx context.Context, filePath string) {
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), lspDefaultWriteLimit)
+		defer cancel()
+	}
 	c.syncMu.Lock()
 	defer c.syncMu.Unlock()
 	uri := PathToURI(filePath)
@@ -545,14 +580,14 @@ func (c *lspClient) closeFile(filePath string) {
 	c.signalDiagnosticsLocked()
 	c.diagMu.Unlock()
 	if exists && c.isAlive() {
-		_ = c.notify("textDocument/didClose", map[string]any{
+		_ = c.notify(ctx, "textDocument/didClose", map[string]any{
 			"textDocument": map[string]any{"uri": uri},
 		})
 	}
 }
 
 func (c *lspClient) diagnoseFile(ctx context.Context, worktreeRoot, filePath, languageID string) (map[string][]Diagnostic, error) {
-	uri, version, firstOpen, err := c.syncFile(filePath, languageID)
+	uri, version, firstOpen, err := c.syncFile(ctx, filePath, languageID)
 	if err != nil {
 		return nil, err
 	}
@@ -654,7 +689,9 @@ func (c *lspClient) pullDocumentDiagnostics(ctx context.Context, uri string, ver
 }
 
 func (c *lspClient) queryLocations(ctx context.Context, method, worktreeRoot, filePath, languageID string, pos Position, includeDecl bool) ([]Location, error) {
-	uri, _, _, err := c.syncFile(filePath, languageID)
+	qCtx, cancel := context.WithTimeout(ctx, lspQueryTimeout)
+	defer cancel()
+	uri, _, _, err := c.syncFile(qCtx, filePath, languageID)
 	if err != nil {
 		return nil, err
 	}
@@ -665,8 +702,6 @@ func (c *lspClient) queryLocations(ctx context.Context, method, worktreeRoot, fi
 	if method == "textDocument/references" {
 		params["context"] = map[string]any{"includeDeclaration": includeDecl}
 	}
-	qCtx, cancel := context.WithTimeout(ctx, lspQueryTimeout)
-	defer cancel()
 	raw, err := c.call(qCtx, method, params)
 	if err != nil {
 		return nil, err
@@ -675,12 +710,12 @@ func (c *lspClient) queryLocations(ctx context.Context, method, worktreeRoot, fi
 }
 
 func (c *lspClient) queryHover(ctx context.Context, filePath, languageID string, pos Position) (string, error) {
-	uri, _, _, err := c.syncFile(filePath, languageID)
+	qCtx, cancel := context.WithTimeout(ctx, lspQueryTimeout)
+	defer cancel()
+	uri, _, _, err := c.syncFile(qCtx, filePath, languageID)
 	if err != nil {
 		return "", err
 	}
-	qCtx, cancel := context.WithTimeout(ctx, lspQueryTimeout)
-	defer cancel()
 	raw, err := c.call(qCtx, "textDocument/hover", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"position":     pos,
@@ -697,39 +732,45 @@ func (c *lspClient) Close() {
 	}
 	c.closeMu.Lock()
 	if c.closing {
+		done := c.closeDone
 		c.closeMu.Unlock()
+		if done != nil {
+			<-done
+		}
 		return
 	}
 	c.closing = true
+	done := c.closeDone
 	c.closeMu.Unlock()
-
-	if c.isAlive() {
-		sdCtx, cancel := context.WithTimeout(context.Background(), lspShutdownTimeout)
-		sdDone := make(chan struct{})
-		go func() {
-			defer close(sdDone)
-			_, _ = c.call(sdCtx, "shutdown", nil)
-			_ = c.notify("exit", nil)
-		}()
-		select {
-		case <-sdDone:
-		case <-sdCtx.Done():
+	defer func() {
+		if done != nil {
+			close(done)
 		}
+	}()
+
+	if c.isAlive() && !c.transportAborted.Load() {
+		sdCtx, cancel := context.WithTimeout(context.Background(), lspShutdownTimeout)
+		_, _ = c.call(sdCtx, "shutdown", nil)
+		_ = c.notify(sdCtx, "exit", nil)
 		cancel()
 	}
-	if c.stdin != nil {
-		_ = c.stdin.Close()
-	}
-	select {
-	case <-c.closed:
-		return
-	case <-time.After(500 * time.Millisecond):
-	}
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = subproc.KillProcessGroup(c.cmd)
-	}
+	c.closeStdin()
 	select {
 	case <-c.closed:
 	case <-time.After(500 * time.Millisecond):
+		if c.cmd != nil && c.cmd.Process != nil {
+			_ = subproc.KillProcessGroup(c.cmd)
+		}
+		select {
+		case <-c.closed:
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
+	if c.writerDone != nil {
+		select {
+		case <-c.writerDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	c.runCleanup()
 }

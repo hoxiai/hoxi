@@ -29,12 +29,33 @@ func (s *Service) SetLSPDiagnosticsFunc(fn func(ctx context.Context, dir, filePa
 	s.mu.Unlock()
 }
 
+// SetSessionLSPDiagnosticsFunc injects a session-scoped persistent LSP
+// diagnostics hook tried before cold CLI checkers and legacy unscoped hooks.
+func (s *Service) SetSessionLSPDiagnosticsFunc(fn func(ctx context.Context, sessionID, dir, filePath string) (string, bool)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.sessionLSPDiagFn = fn
+	s.mu.Unlock()
+}
+
 func (s *Service) getLSPDiagnosticsFunc() func(ctx context.Context, dir, filePath string) (string, bool) {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	fn := s.lspDiagFn
+	s.mu.Unlock()
+	return fn
+}
+
+func (s *Service) getSessionLSPDiagnosticsFunc() func(ctx context.Context, sessionID, dir, filePath string) (string, bool) {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	fn := s.sessionLSPDiagFn
 	s.mu.Unlock()
 	return fn
 }
@@ -95,7 +116,17 @@ func (s *Service) nativeDiagnostics(rec SessionRecord) func(ctx context.Context,
 		// Prefer persistent LSP diagnostics with an isolated sub-timeout so a slow
 		// cold-starting LSP server never consumes the CLI fallback's budget or
 		// falsely triggers CLI checker cooldown.
-		if lspFn := s.getLSPDiagnosticsFunc(); lspFn != nil {
+		if sessionLSPFn := s.getSessionLSPDiagnosticsFunc(); sessionLSPFn != nil {
+			lspCtx, lspCancel := context.WithTimeout(ctx, 6*time.Second)
+			lspRes, handled := sessionLSPFn(lspCtx, rec.ID, worktreeRoot, filePath)
+			lspCancel()
+			if handled && strings.TrimSpace(lspRes) != "" {
+				return lspRes
+			}
+			if ctx.Err() != nil {
+				return "Not completed: static check cancelled."
+			}
+		} else if lspFn := s.getLSPDiagnosticsFunc(); lspFn != nil {
 			lspCtx, lspCancel := context.WithTimeout(ctx, 6*time.Second)
 			lspRes, handled := lspFn(lspCtx, worktreeRoot, filePath)
 			lspCancel()

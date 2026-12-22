@@ -212,7 +212,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 			g.orchestration.ForgetParentSession(sessionID)
 		}
 		if mgr := g.getLSPManager(); mgr != nil {
-			mgr.ForgetSessionWorktree(sessionID)
+			mgr.ForgetSession(sessionID)
 		}
 		if g.dataProfileMgr != nil {
 			g.dataProfileMgr.StopForwardsBySession(sessionID)

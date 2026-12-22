@@ -9,12 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hoxiai/hoxi-agent/agent"
 	"github.com/hoxiai/hoxi/internal/llm"
 	"github.com/hoxiai/hoxi/internal/lsp"
 	"github.com/hoxiai/hoxi/internal/runner"
+	"github.com/hoxiai/hoxi/internal/sandbox"
 )
 
 type captureSchemaStreamClient struct {
@@ -98,16 +100,216 @@ func TestNativeGatewayCodeIndexSchemaReflectsLSPAvailability(t *testing.T) {
 	}
 }
 
-func TestNativeHostDoesNotEnablePersistentLSP(t *testing.T) {
+func withTestLSPSandboxHooks(
+	t *testing.T,
+	canApply func() bool,
+	wrapExec func(sandbox.Profile, string, []string) (string, []string, error),
+) {
+	t.Helper()
+	lspSandboxMu.Lock()
+	prevCan := lspSandboxCanApply
+	prevWrap := lspSandboxWrapExec
+	lspSandboxCanApply = canApply
+	if wrapExec != nil {
+		lspSandboxWrapExec = wrapExec
+	}
+	lspSandboxMu.Unlock()
+	t.Cleanup(func() {
+		lspSandboxMu.Lock()
+		lspSandboxCanApply = prevCan
+		lspSandboxWrapExec = prevWrap
+		lspSandboxMu.Unlock()
+	})
+}
+
+func TestNativeHostFailsClosedWhenLSPSandboxUnavailable(t *testing.T) {
+	withTestLSPSandboxHooks(t, func() bool { return false }, nil)
 	ws := t.TempDir()
 	g := New(0, "pw", ws, nil, nil)
 	t.Cleanup(g.CloseBrowser)
 	if g.getLSPManager() != nil {
-		t.Fatal("native host must not launch persistent language servers")
+		t.Fatal("native host must not launch persistent language servers when OS sandbox is unavailable")
 	}
-	_, err := g.invokeNativeLSPToolAction(context.Background(), agent.ToolContext{WorktreeDir: ws}, "hover", "main.go", "", 1, 1, 0)
+	_, err := g.invokeNativeLSPToolAction(context.Background(), agent.ToolContext{SessionID: "ses_1", WorktreeDir: ws}, "hover", "main.go", "", 1, 1, 0)
 	if err == nil || !strings.Contains(err.Error(), "disabled") {
 		t.Fatalf("expected persistent LSP to be disabled, got %v", err)
+	}
+}
+
+func TestNativeHostEnablesSessionConfinedLSPWhenSandboxAvailable(t *testing.T) {
+	ws := t.TempDir()
+	otherDir := t.TempDir()
+	lockedDir := filepath.Join(ws, "locked")
+	if err := os.MkdirAll(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "pkg", "calc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/confinedlsp\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "pkg", "calc", "calc.go"), []byte("package calc\n\nfunc Add(a, b int) int { return a + b }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		wrapMu           sync.Mutex
+		capturedProfiles []sandbox.Profile
+	)
+	withTestLSPSandboxHooks(
+		t,
+		func() bool { return true },
+		func(profile sandbox.Profile, bin string, args []string) (string, []string, error) {
+			wrapMu.Lock()
+			capturedProfiles = append(capturedProfiles, profile)
+			wrapMu.Unlock()
+			return bin, args, nil
+		},
+	)
+
+	g := New(0, "pw", ws, nil, nil)
+	t.Cleanup(g.CloseBrowser)
+	if g.getLSPManager() == nil {
+		t.Fatal("expected native host to initialize persistent LSP manager when OS sandbox is available")
+	}
+
+	sess, _, err := g.runner.CreateConversation(context.Background(), runner.CreateSessionRequest{
+		Directory:     ws,
+		Runtime:       string(runner.RuntimeNative),
+		SandboxMode:   "local",
+		ReadOnlyPaths: []string{"locked"},
+	}, ws)
+	if err != nil {
+		t.Fatalf("CreateConversation failed: %v", err)
+	}
+
+	// 1. Fail closed when sessionID is missing, unknown, or workspace/projectRoot escapes session scope.
+	for _, tc := range []struct {
+		name string
+		spec lsp.LaunchSpec
+	}{
+		{"missing session", lsp.LaunchSpec{WorktreeDir: ws, ProjectRoot: ws, BinaryPath: "/bin/true"}},
+		{"unknown session", lsp.LaunchSpec{SessionID: "ses_nonexistent", WorktreeDir: ws, ProjectRoot: ws, BinaryPath: "/bin/true"}},
+		{"outside workspace", lsp.LaunchSpec{SessionID: sess.ID, WorktreeDir: otherDir, ProjectRoot: otherDir, BinaryPath: "/bin/true"}},
+		{"escaping project root", lsp.LaunchSpec{SessionID: sess.ID, WorktreeDir: ws, ProjectRoot: otherDir, BinaryPath: "/bin/true"}},
+	} {
+		if _, err := g.confineLSPProcess(context.Background(), tc.spec); err == nil {
+			t.Fatalf("expected confineLSPProcess(%s) to fail closed", tc.name)
+		}
+	}
+
+	// 2. Valid session produces a NetworkDeny, read-only workspace, scratch-only writable profile with scrubbed env.
+	confined, err := g.confineLSPProcess(context.Background(), lsp.LaunchSpec{
+		SessionID:   sess.ID,
+		ServerID:    "gopls",
+		WorktreeDir: ws,
+		ProjectRoot: ws,
+		BinaryPath:  "/usr/bin/gopls",
+		Args:        []string{"serve"},
+		BaseEnv: []string{
+			"PATH=/usr/local/bin:/usr/bin",
+			"OPENAI_API_KEY=sk-proj-1234567890123456789012345",
+			"GITHUB_TOKEN=ghp_123456789012345678901234567890",
+			"SSH_AUTH_SOCK=/tmp/ssh.sock",
+		},
+	})
+	if err != nil {
+		t.Fatalf("confineLSPProcess failed: %v", err)
+	}
+
+	wrapMu.Lock()
+	if len(capturedProfiles) != 1 {
+		wrapMu.Unlock()
+		t.Fatalf("expected 1 wrapped sandbox profile, got %d", len(capturedProfiles))
+	}
+	prof := capturedProfiles[0]
+	wrapMu.Unlock()
+
+	if prof.Network.Mode != sandbox.NetworkDeny {
+		t.Fatalf("expected NetworkDeny for LSP sandbox profile, got %q", prof.Network.Mode)
+	}
+	scratchDir := prof.Filesystem.TemporaryDirectory
+	if scratchDir == "" {
+		t.Fatal("expected dedicated scratch directory in LSP sandbox profile")
+	}
+	if _, err := os.Stat(scratchDir); err != nil {
+		t.Fatalf("expected scratch directory %q to exist before cleanup: %v", scratchDir, err)
+	}
+	if len(prof.Filesystem.AllowWrite) != 2 || prof.Filesystem.AllowWrite[0].Path != scratchDir {
+		t.Fatalf("expected scratchDir-only AllowWrite (+ /dev), got %+v", prof.Filesystem.AllowWrite)
+	}
+	foundLockedDenyExec := false
+	canonLocked := canonicalLSPCheckPath(lockedDir)
+	for _, r := range prof.Filesystem.DenyExec {
+		if r.Path == canonLocked {
+			foundLockedDenyExec = true
+			break
+		}
+	}
+	if !foundLockedDenyExec {
+		t.Fatalf("expected session ReadOnlyPath %q in LSP DenyExec, got %+v", canonLocked, prof.Filesystem.DenyExec)
+	}
+
+	envMap := make(map[string]string, len(confined.Env))
+	for _, kv := range confined.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	for _, secret := range []string{"OPENAI_API_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK"} {
+		if _, leaked := envMap[secret]; leaked {
+			t.Fatalf("expected secret env %q to be scrubbed from LSP process env", secret)
+		}
+	}
+	if envMap["GOPROXY"] != "off" || envMap["GOTELEMETRY"] != "off" || envMap["PYTHONDONTWRITEBYTECODE"] != "1" {
+		t.Fatalf("expected offline/cache-safe LSP env overrides, got %+v", envMap)
+	}
+	if !strings.HasPrefix(envMap["TMPDIR"], scratchDir) || !strings.HasPrefix(envMap["GOCACHE"], scratchDir) {
+		t.Fatalf("expected TMPDIR/GOCACHE inside scratchDir %q, got TMPDIR=%q GOCACHE=%q", scratchDir, envMap["TMPDIR"], envMap["GOCACHE"])
+	}
+
+	confined.Cleanup()
+	if _, err := os.Stat(scratchDir); !os.IsNotExist(err) {
+		t.Fatalf("expected Cleanup() to remove scratch directory %q, stat err=%v", scratchDir, err)
+	}
+
+	// 3. Live gopls session-scoped hover + diagnostics through Gateway -> Runner when gopls is installed.
+	if _, err := exec.LookPath("gopls"); err != nil {
+		return
+	}
+	hoverRaw, _ := json.Marshal(map[string]any{
+		"action":    "hover",
+		"path":      "pkg/calc/calc.go",
+		"startLine": 3,
+		"symbol":    "Add",
+	})
+	hoverRes, err := g.invokeNativeCodeIndexTool(context.Background(), agent.ToolContext{
+		SessionID:   sess.ID,
+		WorktreeDir: ws,
+	}, hoverRaw)
+	if err != nil || !strings.Contains(hoverRes.Output, "[gopls LSP]") || !strings.Contains(hoverRes.Output, "Add") {
+		t.Fatalf("expected session-scoped gopls hover to succeed, out=%q err=%v", hoverRes.Output, err)
+	}
+
+	// Unscoped tool invocation MUST fail closed when confined manager is active.
+	if _, err := g.invokeNativeCodeIndexTool(context.Background(), agent.ToolContext{WorktreeDir: ws}, hoverRaw); err == nil {
+		t.Fatal("expected unscoped hoxi_code_index hover to fail closed under confined LSP")
+	}
+
+	// Session diagnostics runs through session-scoped LSP hook automatically.
+	diag := g.runner.RunNativeDiagnostics(context.Background(), sess.ID, ws, filepath.Join(ws, "pkg", "calc", "calc.go"))
+	if !strings.Contains(diag, "Passed: gopls LSP") {
+		t.Fatalf("expected session diagnostics to use confined gopls LSP, got %q", diag)
+	}
+
+	// Deleting/forgetting the session cleans up its LSP scratch directory.
+	wrapMu.Lock()
+	liveScratch := capturedProfiles[len(capturedProfiles)-1].Filesystem.TemporaryDirectory
+	wrapMu.Unlock()
+	g.getLSPManager().ForgetSession(sess.ID)
+	if _, err := os.Stat(liveScratch); !os.IsNotExist(err) {
+		t.Fatalf("expected ForgetSession to remove LSP scratch dir %q, stat err=%v", liveScratch, err)
 	}
 }
 
@@ -196,5 +398,68 @@ func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 	diag := g.runner.RunNativeDiagnostics(context.Background(), "ses_lsp_diag", ws, filepath.Join(ws, "pkg", "calc", "calc.go"))
 	if !strings.Contains(diag, "Passed: gopls LSP") {
 		t.Fatalf("expected runner diagnostics to use gopls LSP, got: %q", diag)
+	}
+}
+
+func TestNativeHostLiveOSConfinedGopls(t *testing.T) {
+	if !sandbox.CanApply() {
+		t.Skip("OS sandbox backend unavailable or blocked by outer sandbox")
+	}
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skip("gopls not installed; skipping live OS-confined gopls test")
+	}
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "pkg", "mathx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/liveseatbeltlsp\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(ws, "pkg", "mathx", "mathx.go")
+	if err := os.WriteFile(src, []byte("package mathx\n\n// Double returns x * 2.\nfunc Double(x int) int {\n\treturn x * 2\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g := New(0, "pw", ws, nil, nil)
+	t.Cleanup(g.CloseBrowser)
+	if g.getLSPManager() == nil {
+		t.Fatal("expected Gateway.New to enable confined LSP automatically when OS sandbox is available")
+	}
+	sess, _, err := g.runner.CreateConversation(context.Background(), runner.CreateSessionRequest{
+		Directory:   ws,
+		Runtime:     string(runner.RuntimeNative),
+		SandboxMode: "local",
+	}, ws)
+	if err != nil {
+		t.Fatalf("CreateConversation failed: %v", err)
+	}
+
+	// Real gopls running inside real macOS Seatbelt / Linux bwrap LSPProfile.
+	hoverRaw, _ := json.Marshal(map[string]any{
+		"action":    "hover",
+		"path":      "pkg/mathx/mathx.go",
+		"startLine": 4,
+		"symbol":    "Double",
+	})
+	hoverRes, err := g.invokeNativeCodeIndexTool(context.Background(), agent.ToolContext{
+		SessionID:   sess.ID,
+		WorktreeDir: ws,
+	}, hoverRaw)
+	if err != nil || !strings.Contains(hoverRes.Output, "[gopls LSP]") || !strings.Contains(hoverRes.Output, "Double") {
+		t.Fatalf("expected live OS-confined gopls hover to succeed, out=%q err=%v", hoverRes.Output, err)
+	}
+
+	diag := g.runner.RunNativeDiagnostics(context.Background(), sess.ID, ws, src)
+	if !strings.Contains(diag, "Passed: gopls LSP") {
+		t.Fatalf("expected live OS-confined gopls diagnostics to pass, got %q", diag)
+	}
+
+	// Introduce a real compile error and confirm live OS-confined gopls catches it.
+	if err := os.WriteFile(src, []byte("package mathx\n\nfunc Double(x int) int {\n\treturn undefinedSymbol\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badDiag := g.runner.RunNativeDiagnostics(context.Background(), sess.ID, ws, src)
+	if !strings.Contains(badDiag, "[gopls LSP]") || !strings.Contains(badDiag, "undefined") {
+		t.Fatalf("expected live OS-confined gopls diagnostics to report undefined symbol, got %q", badDiag)
 	}
 }

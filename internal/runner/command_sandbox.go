@@ -17,6 +17,117 @@ import (
 
 var errIsolatedTaskNeedsCommandSandbox = errors.New("subprocesses in this intake task require a supported command sandbox; use Hoxi Native file tools if one is unavailable")
 
+// SessionLSPSpec describes a live session's validated workspace roots and
+// confinement boundaries for launching a session-confined language server.
+type SessionLSPSpec struct {
+	SessionID          string
+	WorktreePath       string
+	ProjectDir         string
+	AllowedRoots       []string
+	ExtraReadOnlyRoots []string
+	DenyExecRoots      []string
+	ExtraPathDirs      []string
+	WorktreeWritesOnly bool
+}
+
+// SessionLSPSpec resolves the effective confinement scope for sessionID.
+// Returns false when the session does not exist or its bundle fails validation.
+func (s *Service) SessionLSPSpec(sessionID string) (SessionLSPSpec, bool) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" {
+		return SessionLSPSpec{}, false
+	}
+	rec, ok := s.effectiveSessionRecord(sid)
+	if !ok || strings.TrimSpace(rec.WorktreePath) == "" {
+		return SessionLSPSpec{}, false
+	}
+	bundle, err := s.commandBundle(rec)
+	if err != nil {
+		return SessionLSPSpec{}, false
+	}
+	readRoots, _, _ := s.sessionWorkspaceRootsWithGrants(rec)
+	allowedRoots := make([]string, 0, len(readRoots)+1)
+	seenAllowed := make(map[string]bool, len(readRoots)+1)
+	addAllowed := func(dir string) {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if !seenAllowed[clean] {
+			seenAllowed[clean] = true
+			allowedRoots = append(allowedRoots, clean)
+		}
+	}
+	addAllowed(rec.WorktreePath)
+	for _, r := range readRoots {
+		addAllowed(r)
+	}
+
+	var extraRO []string
+	seenRO := make(map[string]bool)
+	addRO := func(dir string) {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if !seenRO[clean] {
+			seenRO[clean] = true
+			extraRO = append(extraRO, clean)
+		}
+	}
+	if strings.TrimSpace(rec.ProjectDir) != "" {
+		addRO(rec.ProjectDir)
+	}
+	for _, r := range allowedRoots {
+		addRO(r)
+	}
+	for _, r := range bundle.ReadOnlyExecRoots {
+		addRO(r)
+	}
+
+	var denyExec []string
+	seenExec := make(map[string]bool)
+	addDenyExec := func(dir string) {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if !seenExec[clean] {
+			seenExec[clean] = true
+			denyExec = append(denyExec, clean)
+		}
+	}
+	if scope := sessionPathScope(rec); len(scope.ReadOnlyPaths) > 0 {
+		for _, base := range []string{rec.WorktreePath, rec.ProjectDir} {
+			if strings.TrimSpace(base) == "" {
+				continue
+			}
+			for _, rel := range scope.ReadOnlyPaths {
+				addDenyExec(filepath.Join(base, filepath.FromSlash(rel)))
+			}
+		}
+	}
+	if rec.WorktreeWritesOnly {
+		for _, root := range s.configuredIsolatedSiblingRoots(rec) {
+			addDenyExec(root)
+		}
+	}
+
+	return SessionLSPSpec{
+		SessionID:          rec.ID,
+		WorktreePath:       filepath.Clean(rec.WorktreePath),
+		ProjectDir:         strings.TrimSpace(rec.ProjectDir),
+		AllowedRoots:       allowedRoots,
+		ExtraReadOnlyRoots: extraRO,
+		DenyExecRoots:      denyExec,
+		ExtraPathDirs:      append([]string(nil), bundle.ExtraPathDirs...),
+		WorktreeWritesOnly: rec.WorktreeWritesOnly,
+	}, true
+}
+
 // confineRuntimeCommand wraps a runtime subprocess in the OS sandbox.
 // The runtime itself still needs outbound network access for model calls, so
 // only the filesystem boundary is enforced here.

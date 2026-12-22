@@ -96,6 +96,14 @@ func envTruthy(v string) bool {
 	return true
 }
 
+// SanitizeSubprocessEnv strips host credentials, agent sockets, and exec-hijack
+// startup variables from env (keeping zero model API keys) while ensuring user
+// toolchain PATH entries and UTF-8 locale variables are present.
+func SanitizeSubprocessEnv(env []string) []string {
+	scrubbed := sandboxedRuntimeEnv("", env)
+	return subproc.WithUTF8Env(agentcli.WithUserBinPath(scrubbed))
+}
+
 // sandboxedRuntimeEnv returns env without credentials, keeping only the
 // runtime's own model keys. env is a list of NAME=value entries.
 func sandboxedRuntimeEnv(runtimeName string, env []string) []string {

@@ -91,6 +91,17 @@ func runMockLSPServer() {
 			if len(p.ContentChanges) > 0 {
 				text = p.ContentChanges[0].Text
 			}
+			if strings.Contains(text, "STALL_STDIN") {
+				writeMsg(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "textDocument/publishDiagnostics",
+					"params":  map[string]any{"uri": lastURI, "version": p.TextDocument.Version, "diagnostics": []Diagnostic{}},
+				})
+				// Deliberately stop reading os.Stdin while staying alive so the
+				// kernel pipe buffer fills and exercises cancellable IPC writes.
+				time.Sleep(30 * time.Second)
+				return
+			}
 			if strings.Contains(text, "NO_CURRENT_REPORT") {
 				writeMsg(map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
 					"params": map[string]any{"uri": lastURI, "diagnostics": []Diagnostic{}}})

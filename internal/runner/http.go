@@ -101,6 +101,7 @@ type Service struct {
 	onSessionLifecycle     func(sessionID, eventType string)
 	scheduledTurnActive    func(sessionID string) bool
 	lspDiagFn              func(ctx context.Context, dir, filePath string) (string, bool)
+	sessionLSPDiagFn       func(ctx context.Context, sessionID, dir, filePath string) (string, bool)
 
 	openCodeBridgeState
 	sessionDiffState
