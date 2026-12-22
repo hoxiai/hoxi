@@ -5,11 +5,22 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreImage/CoreImage.h>
 #import <ImageIO/ImageIO.h>
+#import <mach/mach_time.h>
 #import <math.h>
 
 static const uint64_t kHoxiStreamIdleTTLSec = 12;
 static const double kHoxiWarmFreshWaitSec = 0.35;
 static const double kHoxiColdStartWaitSec = 3.0;
+
+// A queued frame may be decoded after a click even though the window server
+// displayed it before that click. An undated frame cannot prove freshness.
+static double hoxiFrameEpochSec(NSDictionary *info) {
+    uint64_t displayed = [info[SCStreamFrameInfoDisplayTime] unsignedLongLongValue];
+    double epoch = NSDate.date.timeIntervalSince1970;
+    uint64_t now = mach_absolute_time();
+    if (!displayed || displayed > now) return 0;
+    return epoch - CMTimeGetSeconds(CMClockMakeHostTimeFromSystemUnits(now - displayed));
+}
 
 static BOOL hoxiWindowCurrentFrame(CGWindowID windowID, CGRect *outFrame) {
     NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, windowID));
@@ -51,6 +62,17 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
     BOOL ok = CGImageDestinationFinalize(dest);
     CFRelease(dest);
     return ok ? data : nil;
+}
+
+static NSDictionary *hoxiEncodeCapture(CGImageRef cg CF_CONSUMED, NSUInteger width, NSUInteger height) {
+    NSData *jpeg = hoxiEncodeJPEG(cg);
+    CGImageRelease(cg);
+    if (!jpeg) return hoxiFailure(@"screen_capture_unavailable");
+    return @{
+        @"image": [jpeg base64EncodedStringWithOptions:0],
+        @"width": @(width),
+        @"height": @(height),
+    };
 }
 
 @interface HoxiWindowStreamCache : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -174,14 +196,15 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
     if (!cg) {
         return;
     }
-    double nowSec = [[NSDate date] timeIntervalSince1970];
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(buffer, false);
+    double frameSec = hoxiFrameEpochSec(attachments.firstObject);
     [self.cond lock];
     if (self.stream == stream && !self.stopped) {
         if (self.latestImage) {
             CGImageRelease(self.latestImage);
         }
         self.latestImage = cg;
-        self.latestFrameEpochSec = nowSec;
+        self.latestFrameEpochSec = frameSec;
         [self.cond broadcast];
     } else {
         CGImageRelease(cg);
@@ -201,7 +224,21 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
     [self.cond unlock];
 }
 
+- (CGImageRef)copyFrameLocked:(uint64_t)gen minEpochSec:(double)cutoff timeout:(double)timeout {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    while (self.generation == gen && !self.stopped) {
+        if (self.latestImage && self.latestFrameEpochSec >= cutoff) {
+            return CGImageRetain(self.latestImage);
+        }
+        if (![self.cond waitUntilDate:deadline]) break;
+    }
+    return NULL;
+}
+
 - (NSDictionary *)captureWindow:(CGWindowID)windowID minEpochSec:(double)minEpochSec {
+    [self.cond lock];
+    uint64_t gen = self.generation;
+    [self.cond unlock];
     CGRect currentFrame = CGRectZero;
     BOOL hasCurrentFrame = hoxiWindowCurrentFrame(windowID, &currentFrame);
     NSUInteger wantW = 0, wantH = 0;
@@ -211,43 +248,23 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
 
     // Fast path: reuse warm single-window stream when dimensions still match.
     [self.cond lock];
+    if (self.generation != gen) {
+        [self.cond unlock];
+        return hoxiFailure(@"screen_capture_unavailable");
+    }
     if (hasCurrentFrame && self.stream != nil && !self.stopped &&
         self.windowID == windowID && self.width == wantW && self.height == wantH) {
-        uint64_t gen = self.generation;
         [self armIdleTimerLocked:gen];
-        if (minEpochSec > 0 && self.latestFrameEpochSec < minEpochSec) {
-            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kHoxiWarmFreshWaitSec];
-            while (self.generation == gen && !self.stopped && self.latestFrameEpochSec < minEpochSec) {
-                if (![self.cond waitUntilDate:deadline]) {
-                    break;
-                }
-            }
-        } else if (self.latestImage == NULL) {
-            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kHoxiColdStartWaitSec];
-            while (self.generation == gen && !self.stopped && self.latestImage == NULL) {
-                if (![self.cond waitUntilDate:deadline]) {
-                    break;
-                }
-            }
-        }
-        if (self.generation == gen && !self.stopped && self.latestImage != NULL) {
-            CGImageRef cg = CGImageRetain(self.latestImage);
-            NSUInteger w = self.width;
-            NSUInteger h = self.height;
-            [self.cond unlock];
-            NSData *jpeg = hoxiEncodeJPEG(cg);
-            CGImageRelease(cg);
-            if (jpeg) {
-                return @{
-                    @"image": [jpeg base64EncodedStringWithOptions:0],
-                    @"width": @(w),
-                    @"height": @(h),
-                };
-            }
-            return hoxiFailure(@"screen_capture_unavailable");
-        }
+        double wait = minEpochSec > 0 ? kHoxiWarmFreshWaitSec : kHoxiColdStartWaitSec;
+        CGImageRef cg = [self copyFrameLocked:gen minEpochSec:minEpochSec timeout:wait];
+        [self.cond unlock];
+        // A release or timeout must never fall through to a new capture.
+        if (!cg) return hoxiFailure(@"screen_capture_timeout");
+        return hoxiEncodeCapture(cg, wantW, wantH);
     }
     SCStream *old = [self detachLocked];
+    gen = self.generation;
+    self.windowID = windowID;
     [self.cond unlock];
     if (old) {
         [old stopCaptureWithCompletionHandler:nil];
@@ -285,6 +302,9 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
     config.queueDepth = 3;
     config.showsCursor = NO;
     config.capturesAudio = NO;
+    if (@available(macOS 14.0, *)) {
+        config.ignoreShadowsSingleWindow = YES;
+    }
     config.minimumFrameInterval = CMTimeMake(1, 4);
     config.pixelFormat = kCVPixelFormatType_32BGRA;
 
@@ -296,43 +316,30 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
     }
 
     [self.cond lock];
-    SCStream *superseded = [self detachLocked];
+    // Release invalidates the reservation even during window enumeration.
+    // Publish and submit start under the same lock, so stop cannot run first.
+    if (self.generation != gen) {
+        [self.cond unlock];
+        return hoxiFailure(@"screen_capture_unavailable");
+    }
     self.stream = stream;
-    self.windowID = windowID;
     self.width = width;
     self.height = height;
     self.stopped = NO;
-    uint64_t gen = ++self.generation;
     [self armIdleTimerLocked:gen];
-    [self.cond unlock];
-    if (superseded) {
-        [superseded stopCaptureWithCompletionHandler:nil];
-    }
 
     [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-        if (startErr) {
+        // The completion can race a stop while the system is still starting.
+        dispatch_async(self.sampleQueue, ^{
             [self.cond lock];
-            if (self.generation == gen && self.stream == stream) {
-                [self cancelIdleTimerLocked];
-                self.stream = nil;
-                self.stopped = YES;
-                [self.cond broadcast];
-            }
+            BOOL current = self.generation == gen && self.stream == stream;
+            if (current && startErr) [self detachLocked];
             [self.cond unlock];
-        }
+            if (!current && !startErr) [stream stopCaptureWithCompletionHandler:nil];
+        });
     }];
 
-    [self.cond lock];
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kHoxiColdStartWaitSec];
-    while (self.generation == gen && !self.stopped && self.latestImage == NULL) {
-        if (![self.cond waitUntilDate:deadline]) {
-            break;
-        }
-    }
-    CGImageRef cg = NULL;
-    if (self.generation == gen && !self.stopped && self.latestImage != NULL) {
-        cg = CGImageRetain(self.latestImage);
-    }
+    CGImageRef cg = [self copyFrameLocked:gen minEpochSec:minEpochSec timeout:kHoxiColdStartWaitSec];
     BOOL shouldDrop = (cg == NULL && self.generation == gen);
     SCStream *dropStream = nil;
     if (shouldDrop) {
@@ -345,16 +352,7 @@ static NSData *hoxiEncodeJPEG(CGImageRef cg) {
     if (!cg) {
         return hoxiFailure(@"screen_capture_unavailable");
     }
-    NSData *jpeg = hoxiEncodeJPEG(cg);
-    CGImageRelease(cg);
-    if (!jpeg) {
-        return hoxiFailure(@"screen_capture_unavailable");
-    }
-    return @{
-        @"image": [jpeg base64EncodedStringWithOptions:0],
-        @"width": @(width),
-        @"height": @(height),
-    };
+    return hoxiEncodeCapture(cg, width, height);
 }
 
 @end

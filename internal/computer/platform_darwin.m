@@ -84,7 +84,9 @@ NSArray *hoxiAXBatchAttributes(void) {
    (__bridge NSString *)kAXFocusedAttribute,
    (__bridge NSString *)kAXEnabledAttribute,
    (__bridge NSString *)kAXChildrenAttribute,
-   @"AXIdentifier"
+   @"AXIdentifier",
+   (__bridge NSString *)kAXSelectedAttribute,
+   (__bridge NSString *)kAXExpandedAttribute
   ];
  });
  return attrs;
@@ -98,7 +100,7 @@ BOOL hoxiIsInteractiveRole(NSString *role, NSString *subrole) {
   roles = [NSSet setWithArray:@[
    @"AXButton", @"AXTextField", @"AXTextArea", @"AXComboBox", @"AXSearchField",
    @"AXSecureTextField", @"AXCheckBox", @"AXRadioButton", @"AXPopUpButton",
-   @"AXMenuButton", @"AXMenuItem", @"AXLink", @"AXTab", @"AXSwitch",
+   @"AXMenuButton", @"AXMenuItem", @"AXMenuBarItem", @"AXLink", @"AXTab", @"AXSwitch",
    @"AXSlider", @"AXIncrementor", @"AXDisclosureTriangle", @"AXSegmentedControl",
    @"AXColorWell", @"AXDateField", @"AXTimeField"
   ]];
@@ -175,9 +177,16 @@ typedef struct {
  CGRect windowRect;
  int visited;
  int maxVisited;
+ int actionChecks;
  CFAbsoluteTime deadline;
  BOOL complete;
 } HoxiAXCollector;
+static BOOL nodeSupportsPress(AXUIElementRef node) {
+ CFArrayRef raw = NULL;
+ if (AXUIElementCopyActionNames(node, &raw) != kAXErrorSuccess || !raw) return NO;
+ NSArray *actions = CFBridgingRelease(raw);
+ return [actions containsObject:(__bridge NSString *)kAXPressAction];
+}
 static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
  if (depth > 32 || ctx->visited >= ctx->maxVisited || CFAbsoluteTimeGetCurrent() >= ctx->deadline) {
   ctx->complete = NO;
@@ -190,7 +199,7 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
   return;
  }
  NSArray *vals = CFBridgingRelease(rawVals);
- if (vals.count < 13 || isAXErrorValue(vals[0])) { ctx->complete = NO; return; }
+ if (vals.count < 15 || isAXErrorValue(vals[0])) { ctx->complete = NO; return; }
 
  NSString *role = isAXErrorValue(vals[0]) ? @"" : shortText(vals[0], 80);
  if ([role isEqualToString:@"AXScrollBar"]) return;
@@ -199,12 +208,21 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
  BOOL interactive = secure || isInteractiveRole(role, subrole);
  NSString *name = @"";
  NSString *value = @"";
+ NSNumber *checkedNum = nil;
  if (!secure) {
   if (!isAXErrorValue(vals[2])) name = shortText(vals[2], 256);
   if (!name.length && !isAXErrorValue(vals[3])) name = shortText(vals[3], 256);
   if (!name.length && !isAXErrorValue(vals[4])) name = shortText(vals[4], 256);
   if (!name.length && !isAXErrorValue(vals[5])) name = shortText(vals[5], 256);
-  if (!isAXErrorValue(vals[6])) value = shortValueText(vals[6], 1000);
+  if (!isAXErrorValue(vals[6])) {
+   value = shortValueText(vals[6], 1000);
+   if ([vals[6] isKindOfClass:NSNumber.class] &&
+       ([role isEqualToString:@"AXCheckBox"] || [role isEqualToString:@"AXSwitch"] ||
+        [role isEqualToString:@"AXRadioButton"] || [subrole isEqualToString:@"AXSwitch"] ||
+        [subrole isEqualToString:@"AXToggle"])) {
+    checkedNum = @([(NSNumber *)vals[6] intValue] != 0);
+   }
+  }
  }
  CGRect r = axRectFromValues(vals[7], vals[8]);
  BOOL hasSize = (r.size.width > 0.5 && r.size.height > 0.5);
@@ -214,6 +232,21 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
   AXError childError = kAXErrorSuccess;
   AXValueGetValue((__bridge AXValueRef)vals[11], kAXValueAXErrorType, &childError);
   if (childError != kAXErrorAttributeUnsupported && childError != kAXErrorNoValue) ctx->complete = NO;
+ }
+
+ // Promote custom clickable containers (Electron/SwiftUI AXGroup/AXCell/AXImage/AXRow)
+ // that expose AXPress even when they do not use a standard button role.
+ if (!interactive && !secure && visible && ctx->actionChecks < 80 &&
+     r.size.width > 12.0 && r.size.height > 12.0 &&
+     (CGRectIsEmpty(ctx->windowRect) || r.size.width < ctx->windowRect.size.width * 0.85 || r.size.height < ctx->windowRect.size.height * 0.45) &&
+     ([role isEqualToString:@"AXGroup"] || [role isEqualToString:@"AXCell"] || [role isEqualToString:@"AXRow"] ||
+      [role isEqualToString:@"AXImage"] || [role isEqualToString:@"AXStaticText"] || [role isEqualToString:@"AXGenericElement"])) {
+  if (name.length > 0 || (r.size.width <= 96.0 && r.size.height <= 96.0)) {
+   ctx->actionChecks++;
+   if (nodeSupportsPress(node)) {
+    interactive = YES;
+   }
+  }
  }
 
  if (interactive && !secure && visible && !name.length && !value.length &&
@@ -242,7 +275,8 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
    @"name": name,
    @"value": value,
    @"secure": (secure ? @YES : @NO),
-   @"bounds": rectJSON(r)
+   @"bounds": rectJSON(r),
+   @"depth": @(depth)
   } mutableCopy];
   if (!secure && !isAXErrorValue(vals[12])) {
    NSString *nativeID = shortText(vals[12], 256);
@@ -253,6 +287,13 @@ static void collectAX(AXUIElementRef node, HoxiAXCollector *ctx, int depth) {
   }
   if (interactive && !isAXErrorValue(vals[10]) && [vals[10] isKindOfClass:NSNumber.class] && ![vals[10] boolValue]) {
    entry[@"disabled"] = @YES;
+  }
+  if (!secure && checkedNum != nil) entry[@"checked"] = checkedNum;
+  if (!secure && !isAXErrorValue(vals[13]) && [vals[13] isKindOfClass:NSNumber.class]) {
+   entry[@"selected"] = @([(NSNumber *)vals[13] boolValue]);
+  }
+  if (!secure && !isAXErrorValue(vals[14]) && [vals[14] isKindOfClass:NSNumber.class]) {
+   entry[@"expanded"] = @([(NSNumber *)vals[14] boolValue]);
   }
   if (interactive) {
    [ctx->visibleInteractive addObject:entry];
@@ -300,8 +341,25 @@ static NSMutableArray *mergeAXBuckets(NSMutableArray *visibleInteractive, NSMuta
  if (visibleInteractive.count <= maxElements) {
   [merged addObjectsFromArray:visibleInteractive];
  } else {
-  [merged addObjectsFromArray:[visibleInteractive subarrayWithRange:NSMakeRange(0, 150)]];
-  [merged addObjectsFromArray:[visibleInteractive subarrayWithRange:NSMakeRange(visibleInteractive.count - 150, 150)]];
+  // Preserve focused controls plus evenly distributed samples across the whole tree
+  // rather than dropping the entire middle band of the window.
+  NSMutableIndexSet *picked = [NSMutableIndexSet indexSet];
+  for (NSUInteger i = 0; i < visibleInteractive.count && picked.count < 32; i++) {
+   if ([visibleInteractive[i][@"focused"] boolValue] || [visibleInteractive[i][@"secure"] boolValue]) {
+    [picked addIndex:i];
+   }
+  }
+  NSUInteger slots = maxElements - picked.count;
+  double step = (double)visibleInteractive.count / (double)MAX((NSUInteger)1, slots);
+  for (NSUInteger k = 0; k < slots; k++) {
+   NSUInteger idx = MIN(visibleInteractive.count - 1, (NSUInteger)(k * step));
+   while ([picked containsIndex:idx] && idx + 1 < visibleInteractive.count) idx++;
+   [picked addIndex:idx];
+  }
+  [picked enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
+   (void)stop;
+   [merged addObject:visibleInteractive[idx]];
+  }];
  }
  if (merged.count < maxElements && visibleContent.count > 0) {
   NSUInteger remain = maxElements - merged.count;
@@ -318,15 +376,27 @@ static NSMutableArray *mergeAXBuckets(NSMutableArray *visibleInteractive, NSMuta
 }
 NSArray *hoxiAppWindows(pid_t pid) {
  NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
- NSMutableArray *result = [NSMutableArray array];
+ NSMutableArray *normal = [NSMutableArray array];
+ NSMutableArray *overlays = [NSMutableArray array];
  for (NSDictionary *row in all) {
-  if ([row[(id)kCGWindowOwnerPID] intValue] != pid || [row[(id)kCGWindowLayer] intValue] != 0) continue;
+  if ([row[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+  int layer = [row[(id)kCGWindowLayer] intValue];
+  if (layer < 0 || layer > kCGPopUpMenuWindowLevel) continue;
+  NSNumber *alphaNum = row[(id)kCGWindowAlpha];
+  if (alphaNum != nil && alphaNum.doubleValue <= 0.01) continue;
   CGRect r;
-  if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &r) || r.size.width < 1 || r.size.height < 1) continue;
-  [result addObject:@{ @"id":[row[(id)kCGWindowNumber] stringValue], @"title":shortText(row[(id)kCGWindowName], 256), @"bounds":rectJSON(r) }];
-  if (result.count >= 64) break;
+  if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &r)) continue;
+  if (layer == 0) {
+   if (r.size.width < 1 || r.size.height < 1) continue;
+   [normal addObject:@{ @"id":[row[(id)kCGWindowNumber] stringValue], @"title":shortText(row[(id)kCGWindowName], 256), @"bounds":rectJSON(r) }];
+  } else {
+   if (r.size.width < 16 || r.size.height < 16) continue;
+   [overlays addObject:@{ @"id":[row[(id)kCGWindowNumber] stringValue], @"title":shortText(row[(id)kCGWindowName], 256), @"bounds":rectJSON(r) }];
+  }
+  if (normal.count + overlays.count >= 64) break;
  }
- return result;
+ [normal addObjectsFromArray:overlays];
+ return normal;
 }
 static NSArray *appWindows(pid_t pid) { return hoxiAppWindows(pid); }
 static BOOL sameWindowRect(CGRect r, NSDictionary *bounds) {
@@ -426,11 +496,12 @@ CGKeyCode hoxiKeyCode(NSString *key) {
  return code ? (CGKeyCode)code.intValue : UINT16_MAX;
 }
 static CGKeyCode keyCode(NSString *key) { return hoxiKeyCode(key); }
-static void postMouse(CGEventType type, CGPoint p, CGMouseButton button, int count) {
+static void postMouse(CGEventType type, CGPoint p, CGMouseButton button, int count, CGEventFlags modFlags) {
  CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, button);
  if (e) {
   CGEventSetIntegerValueField(e, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
   CGEventSetIntegerValueField(e, kCGMouseEventClickState, count);
+  if (modFlags != 0) CGEventSetFlags(e, modFlags);
   CGEventPost(kCGHIDEventTap, e);
   CFRelease(e);
  }
@@ -554,9 +625,10 @@ static NSDictionary *input(NSDictionary *payload) {
  CFRelease(root);
  CGPoint start = CGPointMake([bounds[@"x"] doubleValue] + [action[@"x"] doubleValue], [bounds[@"y"] doubleValue] + [action[@"y"] doubleValue]);
  if (!pointOwned(start, pid, wanted)) return failure(@"target_window_occluded");
- if ([op isEqualToString:@"move"]) { postMouse(kCGEventMouseMoved, start, kCGMouseButtonLeft, 0); return @{}; }
+ if ([op isEqualToString:@"move"]) { postMouse(kCGEventMouseMoved, start, kCGMouseButtonLeft, 0, 0); return @{}; }
  if ([op isEqualToString:@"scroll"]) {
   CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -[action[@"deltaY"] intValue], -[action[@"deltaX"] intValue]);
+  CGEventSetIntegerValueField(event, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
   CGEventSetLocation(event, start);
   CGEventPost(kCGHIDEventTap, event);
   CFRelease(event);
@@ -566,78 +638,29 @@ static NSDictionary *input(NSDictionary *payload) {
  CGMouseButton b = [button isEqualToString:@"right"] ? kCGMouseButtonRight : [button isEqualToString:@"middle"] ? kCGMouseButtonCenter : kCGMouseButtonLeft;
  CGEventType down = b == kCGMouseButtonRight ? kCGEventRightMouseDown : b == kCGMouseButtonCenter ? kCGEventOtherMouseDown : kCGEventLeftMouseDown;
  CGEventType up = b == kCGMouseButtonRight ? kCGEventRightMouseUp : b == kCGMouseButtonCenter ? kCGEventOtherMouseUp : kCGEventLeftMouseUp;
+ CGEventFlags modFlags = hoxiModifiersFlags(action[@"modifiers"]);
  if ([op isEqualToString:@"drag"]) {
   CGPoint end = CGPointMake([bounds[@"x"] doubleValue] + [action[@"endX"] doubleValue], [bounds[@"y"] doubleValue] + [action[@"endY"] doubleValue]);
   CGPoint current = start;
-  postMouse(down, start, b, 1);
+  postMouse(down, start, b, 1, 0);
   for (int i = 1; i <= 20; i++) {
    CGPoint next = CGPointMake(start.x + (end.x - start.x) * i / 20, start.y + (end.y - start.y) * i / 20);
-   if (!frontIs(pid) || !pointOwned(next, pid, wanted)) { postMouse(up, current, b, 1); return failure(@"target_app_changed"); }
+   if (!frontIs(pid) || !pointOwned(next, pid, wanted)) { postMouse(up, current, b, 1, 0); return failure(@"target_app_changed"); }
    current = next;
-   postMouse(kCGEventLeftMouseDragged, current, b, 1);
+   postMouse(kCGEventLeftMouseDragged, current, b, 1, 0);
    usleep(10000);
   }
-  postMouse(up, current, b, 1);
+  postMouse(up, current, b, 1, 0);
  } else {
   int count = MAX(1, [action[@"clickCount"] intValue]);
   for (int i = 1; i <= count; i++) {
    if (!frontIs(pid) || !pointOwned(start, pid, wanted)) return failure(@"target_app_changed");
-   postMouse(down, start, b, i);
-   postMouse(up, start, b, i);
+   postMouse(down, start, b, i, modFlags);
+   postMouse(up, start, b, i, modFlags);
    usleep(20000);
   }
  }
  return @{};
-}
-static void openPrivacyPane(NSString *anchor) {
- NSString *url = [NSString stringWithFormat:@"x-apple.systempreferences:com.apple.preference.security?%@", anchor];
- [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
-}
-static void resetTCC(NSString *service, NSString *bundleID) {
- if (!bundleID.length) return;
- NSTask *task = [NSTask new];
- task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tccutil"];
- task.arguments = @[@"reset", service, bundleID];
- task.standardOutput = [NSPipe pipe];
- task.standardError = [NSPipe pipe];
- NSError *err = nil;
- if ([task launchAndReturnError:&err]) [task waitUntilExit];
-}
-static NSDictionary *permissions(NSDictionary *request) {
- NSBundle *bundle = NSBundle.mainBundle;
- NSString *bundleID = bundle.bundleIdentifier ?: @"";
- NSString *appPath = bundle.bundlePath ?: @"";
- NSString *appName = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: [bundle objectForInfoDictionaryKey:@"CFBundleName"] ?: [NSProcessInfo.processInfo processName] ?: @"Hoxi";
- NSString *prompt = [request[@"prompt"] isKindOfClass:NSString.class] ? request[@"prompt"] : @"";
- if ([prompt isEqualToString:@"screen"]) {
-  CGRequestScreenCaptureAccess();
-  if (!CGPreflightScreenCaptureAccess()) openPrivacyPane(@"Privacy_ScreenCapture");
- } else if ([prompt isEqualToString:@"accessibility"]) {
-  AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES });
-  if (!AXIsProcessTrusted()) openPrivacyPane(@"Privacy_Accessibility");
- } else if ([prompt isEqualToString:@"reset"]) {
-  BOOL needAX = !AXIsProcessTrusted(), needScreen = !CGPreflightScreenCaptureAccess(), bothReady = !needAX && !needScreen;
-  if (needAX || bothReady) {
-   resetTCC(@"Accessibility", bundleID);
-   AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES });
-  }
-  if (needScreen || bothReady) {
-   resetTCC(@"ScreenCapture", bundleID);
-   CGRequestScreenCaptureAccess();
-  }
-  if (!AXIsProcessTrusted()) openPrivacyPane(@"Privacy_Accessibility");
-  else if (!CGPreflightScreenCaptureAccess()) openPrivacyPane(@"Privacy_ScreenCapture");
- } else if ([prompt isEqualToString:@"reveal"]) {
-  NSURL *targetURL = bundle.bundleURL ?: bundle.executableURL;
-  if (targetURL) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[targetURL]];
- }
- return @{
-  @"supported":@YES, @"platform":@"darwin",
-  @"accessibility":(AXIsProcessTrusted() ? @YES : @NO),
-  @"screenRecording":(CGPreflightScreenCaptureAccess() ? @YES : @NO),
-  @"foregroundOnly":@NO, @"semanticSupported":@YES, @"backgroundInput":@YES,
-  @"appName":appName, @"bundleID":bundleID, @"appPath":appPath
- };
 }
 static NSDictionary *inspect(NSDictionary *request) {
  pid_t pid = [request[@"pid"] intValue];
@@ -693,7 +716,7 @@ char *hoxi_computer_call(const char *operation, const char *payload) { @autorele
  NSData *data = [[NSString stringWithUTF8String:payload] dataUsingEncoding:NSUTF8StringEncoding];
  NSDictionary *request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
  NSDictionary *result = nil;
- if ([op isEqualToString:@"permissions"]) result = permissions(request);
+ if ([op isEqualToString:@"permissions"]) result = hoxiPermissions(request);
  else if ([op isEqualToString:@"user_idle"]) result = hoxiUserIdle();
  else if ([op isEqualToString:@"cursor_pos"]) result = hoxiCursorPosition();
  else if ([op isEqualToString:@"release_capture_cache"]) {
@@ -718,6 +741,10 @@ char *hoxi_computer_call(const char *operation, const char *payload) { @autorele
  else if ([op isEqualToString:@"input"]) result = input(request);
  else if ([op isEqualToString:@"semantic_input"]) result = hoxiSemanticInput(request);
  else if ([op isEqualToString:@"background_input"]) result = hoxiBackgroundInput(request);
+ else if ([op isEqualToString:@"ocr"]) result = hoxiOCRRecognize(request);
+ else if ([op isEqualToString:@"capture_region"]) result = hoxiCaptureWindowRegion(request);
+ else if ([op isEqualToString:@"menu_list"]) result = hoxiListMenus(request);
+ else if ([op isEqualToString:@"menu_trigger"]) result = hoxiTriggerMenu(request);
  else result = failure(@"unsupported_computer_operation");
  NSData *json = [NSJSONSerialization dataWithJSONObject:result ?: failure(@"native_computer_failure") options:0 error:nil];
  return strdup([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding].UTF8String);

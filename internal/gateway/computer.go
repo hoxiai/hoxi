@@ -385,26 +385,50 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
 	case "action":
+		type computerBatchStep struct {
+			Action          string   `json:"action"`
+			ElementID       int      `json:"elementID,omitempty"`
+			X               *float64 `json:"x,omitempty"`
+			Y               *float64 `json:"y,omitempty"`
+			EndX            float64  `json:"endX,omitempty"`
+			EndY            float64  `json:"endY,omitempty"`
+			CoordinateSpace string   `json:"coordinateSpace,omitempty"`
+			DeltaX          int      `json:"deltaX,omitempty"`
+			DeltaY          int      `json:"deltaY,omitempty"`
+			Button          string   `json:"button,omitempty"`
+			ClickCount      int      `json:"clickCount,omitempty"`
+			Modifiers       []string `json:"modifiers,omitempty"`
+			Text            string   `json:"text,omitempty"`
+			Key             string   `json:"key,omitempty"`
+			Clear           bool     `json:"clear,omitempty"`
+		}
 		var req struct {
-			Action        string                  `json:"action"`
-			App           string                  `json:"app,omitempty"`
-			WindowID      string                  `json:"windowID,omitempty"`
-			ObservationID string                  `json:"observationID,omitempty"`
-			ElementID     int                     `json:"elementID,omitempty"`
-			X             *float64                `json:"x,omitempty"`
-			Y             *float64                `json:"y,omitempty"`
-			EndX          float64                 `json:"endX,omitempty"`
-			EndY          float64                 `json:"endY,omitempty"`
-			DeltaX        int                     `json:"deltaX,omitempty"`
-			DeltaY        int                     `json:"deltaY,omitempty"`
-			Button        string                  `json:"button,omitempty"`
-			ClickCount    int                     `json:"clickCount,omitempty"`
-			Text          string                  `json:"text,omitempty"`
-			Key           string                  `json:"key,omitempty"`
-			Clear         bool                    `json:"clear,omitempty"`
-			Seconds       *float64                `json:"seconds,omitempty"`
-			Condition     *computer.WaitCondition `json:"condition,omitempty"`
-			Screenshot    bool                    `json:"screenshot,omitempty"`
+			Action          string                  `json:"action"`
+			App             string                  `json:"app,omitempty"`
+			WindowID        string                  `json:"windowID,omitempty"`
+			ObservationID   string                  `json:"observationID,omitempty"`
+			ElementID       int                     `json:"elementID,omitempty"`
+			X               *float64                `json:"x,omitempty"`
+			Y               *float64                `json:"y,omitempty"`
+			EndX            float64                 `json:"endX,omitempty"`
+			EndY            float64                 `json:"endY,omitempty"`
+			CoordinateSpace string                  `json:"coordinateSpace,omitempty"`
+			DeltaX          int                     `json:"deltaX,omitempty"`
+			DeltaY          int                     `json:"deltaY,omitempty"`
+			Button          string                  `json:"button,omitempty"`
+			ClickCount      int                     `json:"clickCount,omitempty"`
+			Modifiers       []string                `json:"modifiers,omitempty"`
+			Text            string                  `json:"text,omitempty"`
+			Key             string                  `json:"key,omitempty"`
+			Clear           bool                    `json:"clear,omitempty"`
+			Seconds         *float64                `json:"seconds,omitempty"`
+			Condition       *computer.WaitCondition `json:"condition,omitempty"`
+			Screenshot      bool                    `json:"screenshot,omitempty"`
+			Annotate        *bool                   `json:"annotate,omitempty"`
+			OCR             *bool                   `json:"ocr,omitempty"`
+			Region          *computer.Rect          `json:"region,omitempty"`
+			MenuPath        []string                `json:"menuPath,omitempty"`
+			Steps           []computerBatchStep     `json:"steps,omitempty"`
 		}
 		if decodeComputerJSON(w, r, &req) != nil {
 			writeJSONError(w, 400, "invalid_computer_action")
@@ -427,6 +451,40 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 		if req.Clear && req.Action != "type" {
 			writeJSONError(w, 400, "clear_only_supported_on_type")
 			return
+		}
+		if req.Region != nil && req.Action != "screenshot" && req.Action != "state" {
+			writeJSONError(w, 400, "region_only_supported_on_screenshot_or_state")
+			return
+		}
+		if len(req.MenuPath) > 0 && req.Action != "menu" {
+			writeJSONError(w, 400, "menu_path_only_supported_on_menu")
+			return
+		}
+		if len(req.Steps) > 0 && req.Action != "batch" {
+			writeJSONError(w, 400, "steps_only_supported_on_batch")
+			return
+		}
+		if len(req.Modifiers) > 0 && req.Action != "click" {
+			writeJSONError(w, 400, "modifiers_only_supported_on_click")
+			return
+		}
+		if _, err := computer.NormalizeCoordinateSpace(req.CoordinateSpace); err != nil {
+			writeJSONError(w, 400, err.Error())
+			return
+		}
+		annotate := agent
+		if req.Annotate != nil {
+			annotate = *req.Annotate
+		}
+		makeObserveOpts := func(withImage bool) computer.ObserveOptions {
+			return computer.ObserveOptions{
+				Image:           withImage,
+				Annotate:        annotate,
+				OCR:             req.OCR,
+				Region:          req.Region,
+				CoordinateSpace: req.CoordinateSpace,
+				RefObservation:  req.ObservationID,
+			}
 		}
 		if req.Action == "status" {
 			writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
@@ -461,12 +519,21 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.Action == "state" || req.Action == "screenshot" {
-			snapshot, err := g.computer.Observe(ctx, scope, req.WindowID, req.Action == "screenshot")
+			snapshot, err := g.computer.ObserveWithOptions(ctx, scope, req.WindowID, makeObserveOpts(req.Action == "screenshot"))
 			if err != nil {
 				writeJSONError(w, 409, err.Error())
 				return
 			}
 			writeJSON(w, 200, snapshot)
+			return
+		}
+		if req.Action == "menu" && len(req.MenuPath) == 0 {
+			items, err := g.computer.ListMenus(ctx, scope)
+			if err != nil {
+				writeJSONError(w, 409, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"items": items})
 			return
 		}
 		if req.Action == "wait" {
@@ -482,7 +549,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 					dur = time.Millisecond
 				}
 			}
-			snapshot, err := g.computer.Wait(ctx, scope, req.WindowID, dur, req.Screenshot, req.Condition)
+			snapshot, err := g.computer.WaitWithOptions(ctx, scope, req.WindowID, dur, makeObserveOpts(req.Screenshot), req.Condition)
 			if err != nil {
 				writeJSONError(w, 409, err.Error())
 				return
@@ -490,16 +557,133 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, snapshot)
 			return
 		}
-		action := computer.Action{Action: req.Action, WindowID: req.WindowID, ObservationID: req.ObservationID, ElementID: req.ElementID, PointProvided: req.X != nil || req.Y != nil, EndX: req.EndX, EndY: req.EndY, DeltaX: req.DeltaX, DeltaY: req.DeltaY, Button: req.Button, ClickCount: req.ClickCount, Text: req.Text, Key: req.Key, Clear: req.Clear}
+		if !agent {
+			writeJSONError(w, 403, "native_input_requires_agent_approval")
+			return
+		}
+		approveInput := func(grant *computer.Grant, payload any) bool {
+			if g.runner == nil {
+				writeJSONError(w, 403, "computer_action_not_approved")
+				return false
+			}
+			if grant.AutoApprove {
+				if err := g.runner.ValidateComputerActionScope(scope.SessionID, scope.Directory); err != nil {
+					writeJSONError(w, 403, "computer_action_not_approved")
+					return false
+				}
+				return true
+			}
+			approved, err := g.runner.RequestComputerApproval(ctx, scope.SessionID, scope.Directory, grant.App.Name, grant.App.ID, payload)
+			if err != nil || !approved {
+				writeJSONError(w, 403, "computer_action_not_approved")
+				return false
+			}
+			return true
+		}
+		if req.Action == "menu" {
+			cleanPath, err := computer.ValidateMenuPath(req.MenuPath)
+			if err != nil {
+				writeJSONError(w, 400, err.Error())
+				return
+			}
+			grant := g.computer.Current(scope)
+			if grant == nil || grant.Paused {
+				writeJSONError(w, 403, "app_permission_required_or_paused")
+				return
+			}
+			if !approveInput(grant, map[string]any{"action": "menu", "menuPath": cleanPath}) {
+				return
+			}
+			receipt, err := g.computer.ExecuteMenu(ctx, scope, cleanPath, req.WindowID, makeObserveOpts(req.Screenshot), grant.AutoApprove)
+			if err != nil {
+				writeJSONError(w, 409, err.Error())
+				return
+			}
+			writeJSON(w, 200, struct {
+				computer.InputReceipt
+				*computer.Snapshot
+			}{receipt, receipt.Snapshot})
+			return
+		}
+		if req.Action == "batch" {
+			steps := make([]computer.Action, 0, len(req.Steps))
+			for _, st := range req.Steps {
+				cs := st.CoordinateSpace
+				if cs == "" {
+					cs = req.CoordinateSpace
+				}
+				act := computer.Action{
+					Action:          st.Action,
+					WindowID:        req.WindowID,
+					ObservationID:   req.ObservationID,
+					ElementID:       st.ElementID,
+					PointProvided:   st.X != nil || st.Y != nil,
+					EndX:            st.EndX,
+					EndY:            st.EndY,
+					CoordinateSpace: cs,
+					DeltaX:          st.DeltaX,
+					DeltaY:          st.DeltaY,
+					Button:          st.Button,
+					ClickCount:      st.ClickCount,
+					Modifiers:       st.Modifiers,
+					Text:            st.Text,
+					Key:             st.Key,
+					Clear:           st.Clear,
+				}
+				if st.X != nil {
+					act.X = *st.X
+				}
+				if st.Y != nil {
+					act.Y = *st.Y
+				}
+				steps = append(steps, act)
+			}
+			if err := computer.ValidateBatch(req.ObservationID, req.WindowID, steps); err != nil {
+				writeJSONError(w, 400, err.Error())
+				return
+			}
+			grant := g.computer.Current(scope)
+			if grant == nil || grant.Paused {
+				writeJSONError(w, 403, "app_permission_required_or_paused")
+				return
+			}
+			if !approveInput(grant, map[string]any{"action": "batch", "windowID": req.WindowID, "steps": steps}) {
+				return
+			}
+			receipt, err := g.computer.ExecuteBatch(ctx, scope, req.ObservationID, req.WindowID, steps, makeObserveOpts(req.Screenshot), grant.AutoApprove)
+			if err != nil {
+				writeJSONError(w, 409, err.Error())
+				return
+			}
+			writeJSON(w, 200, struct {
+				computer.BatchReceipt
+				*computer.Snapshot
+			}{receipt, receipt.Snapshot})
+			return
+		}
+		action := computer.Action{
+			Action:          req.Action,
+			WindowID:        req.WindowID,
+			ObservationID:   req.ObservationID,
+			ElementID:       req.ElementID,
+			PointProvided:   req.X != nil || req.Y != nil,
+			EndX:            req.EndX,
+			EndY:            req.EndY,
+			CoordinateSpace: req.CoordinateSpace,
+			DeltaX:          req.DeltaX,
+			DeltaY:          req.DeltaY,
+			Button:          req.Button,
+			ClickCount:      req.ClickCount,
+			Modifiers:       req.Modifiers,
+			Text:            req.Text,
+			Key:             req.Key,
+			Clear:           req.Clear,
+		}
 		if req.X != nil {
 			action.X = *req.X
 		}
 		if req.Y != nil {
 			action.Y = *req.Y
-		}
-		if !agent {
-			writeJSONError(w, 403, "native_input_requires_agent_approval")
-			return
 		}
 		if err := computer.ValidateAction(action); err != nil {
 			writeJSONError(w, 400, err.Error())
@@ -510,27 +694,10 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 403, "app_permission_required_or_paused")
 			return
 		}
-		if grant.AutoApprove {
-			if g.runner == nil {
-				writeJSONError(w, 403, "computer_action_not_approved")
-				return
-			}
-			if err := g.runner.ValidateComputerActionScope(scope.SessionID, scope.Directory); err != nil {
-				writeJSONError(w, 403, "computer_action_not_approved")
-				return
-			}
-		} else {
-			if g.runner == nil {
-				writeJSONError(w, 403, "computer_action_not_approved")
-				return
-			}
-			approved, err := g.runner.RequestComputerApproval(ctx, scope.SessionID, scope.Directory, grant.App.Name, grant.App.ID, action)
-			if err != nil || !approved {
-				writeJSONError(w, 403, "computer_action_not_approved")
-				return
-			}
+		if !approveInput(grant, action) {
+			return
 		}
-		receipt, err := g.computer.ExecuteAndObserve(ctx, scope, action, req.Screenshot, grant.AutoApprove)
+		receipt, err := g.computer.ExecuteAndObserveWithOptions(ctx, scope, action, makeObserveOpts(req.Screenshot), grant.AutoApprove)
 		if err != nil {
 			if receipt.InputStatus == "uncertain" {
 				writeJSON(w, 409, struct {

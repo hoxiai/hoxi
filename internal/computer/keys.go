@@ -72,3 +72,39 @@ func ParseKey(raw string) (KeyChord, error) {
 	}
 	return chord, nil
 }
+
+// ParseModifiers validates modifier names for modified mouse clicks
+// (e.g. ["Meta"], ["Control", "Shift"]).
+func ParseModifiers(mods []string) (KeyChord, error) {
+	var chord KeyChord
+	if len(mods) > 4 {
+		return chord, errors.New("invalid_modifier")
+	}
+	for _, raw := range mods {
+		switch raw {
+		case "Control":
+			if chord.Control {
+				return chord, errors.New("duplicate_modifier")
+			}
+			chord.Control = true
+		case "Alt":
+			if chord.Alt {
+				return chord, errors.New("duplicate_modifier")
+			}
+			chord.Alt = true
+		case "Shift":
+			if chord.Shift {
+				return chord, errors.New("duplicate_modifier")
+			}
+			chord.Shift = true
+		case "Meta":
+			if chord.Meta {
+				return chord, errors.New("duplicate_modifier")
+			}
+			chord.Meta = true
+		default:
+			return chord, errors.New("invalid_modifier")
+		}
+	}
+	return chord, nil
+}

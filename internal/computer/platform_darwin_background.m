@@ -4,12 +4,26 @@
 #import <math.h>
 #import <unistd.h>
 
+CGEventFlags hoxiModifiersFlags(id modifiers) {
+ if (![modifiers isKindOfClass:NSArray.class]) return 0;
+ CGEventFlags f = 0;
+ for (id raw in (NSArray *)modifiers) {
+  if (![raw isKindOfClass:NSString.class]) continue;
+  NSString *m = (NSString *)raw;
+  if ([m isEqualToString:@"Control"]) f |= kCGEventFlagMaskControl;
+  else if ([m isEqualToString:@"Alt"]) f |= kCGEventFlagMaskAlternate;
+  else if ([m isEqualToString:@"Shift"]) f |= kCGEventFlagMaskShift;
+  else if ([m isEqualToString:@"Meta"]) f |= kCGEventFlagMaskCommand;
+ }
+ return f;
+}
+
 static BOOL hoxiSameElementRect(CGRect a, NSDictionary *b) {
  if (![b isKindOfClass:NSDictionary.class]) return NO;
- return fabs(a.origin.x - [b[@"x"] doubleValue]) <= 2.0 &&
-        fabs(a.origin.y - [b[@"y"] doubleValue]) <= 2.0 &&
-        fabs(a.size.width - [b[@"width"] doubleValue]) <= 2.0 &&
-        fabs(a.size.height - [b[@"height"] doubleValue]) <= 2.0;
+ return fabs(a.origin.x - [b[@"x"] doubleValue]) <= 3.0 &&
+        fabs(a.origin.y - [b[@"y"] doubleValue]) <= 3.0 &&
+        fabs(a.size.width - [b[@"width"] doubleValue]) <= 3.0 &&
+        fabs(a.size.height - [b[@"height"] doubleValue]) <= 3.0;
 }
 
 typedef struct {
@@ -245,6 +259,8 @@ NSDictionary *hoxiSemanticInput(NSDictionary *payload) {
   } else if (([finder.role isEqualToString:@"AXPopUpButton"] || [finder.role isEqualToString:@"AXMenuButton"]) &&
              hoxiElementHasAction(targetEl, kAXShowMenuAction)) {
    chosen = kAXShowMenuAction;
+  } else if (hoxiElementHasAction(targetEl, kAXPickAction)) {
+   chosen = kAXPickAction;
   }
   if (chosen && AXUIElementPerformAction(targetEl, chosen) == kAXErrorSuccess) {
    result = @{};
@@ -355,7 +371,7 @@ static BOOL hoxiPostUnicodeTextBackground(pid_t pid, NSString *wanted, NSString 
  return YES;
 }
 
-static BOOL hoxiPostBackgroundClick(pid_t pid, int64_t wid, NSString *wanted, CGPoint pt, CGMouseButton b, int count) {
+static BOOL hoxiPostBackgroundClick(pid_t pid, int64_t wid, NSString *wanted, CGPoint pt, CGMouseButton b, int count, CGEventFlags modFlags) {
  CGEventType downType = b == kCGMouseButtonRight ? kCGEventRightMouseDown : b == kCGMouseButtonCenter ? kCGEventOtherMouseDown : kCGEventLeftMouseDown;
  CGEventType upType = b == kCGMouseButtonRight ? kCGEventRightMouseUp : b == kCGMouseButtonCenter ? kCGEventOtherMouseUp : kCGEventLeftMouseUp;
  for (int i = 1; i <= count; i++) {
@@ -363,13 +379,17 @@ static BOOL hoxiPostBackgroundClick(pid_t pid, int64_t wid, NSString *wanted, CG
   CGEventRef down = CGEventCreateMouseEvent(NULL, downType, pt, b);
   CGEventRef up = CGEventCreateMouseEvent(NULL, upType, pt, b);
   if (down) {
+   CGEventSetIntegerValueField(down, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
    CGEventSetIntegerValueField(down, kCGMouseEventClickState, i);
+   if (modFlags != 0) CGEventSetFlags(down, modFlags);
    hoxiTagBackgroundWindow(down, wid);
    CGEventPostToPid(pid, down);
    CFRelease(down);
   }
   if (up) {
+   CGEventSetIntegerValueField(up, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
    CGEventSetIntegerValueField(up, kCGMouseEventClickState, i);
+   if (modFlags != 0) CGEventSetFlags(up, modFlags);
    hoxiTagBackgroundWindow(up, wid);
    CGEventPostToPid(pid, up);
    CFRelease(up);
@@ -399,6 +419,7 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
   CGPoint pt = CGPointMake([bounds[@"x"] doubleValue] + [action[@"x"] doubleValue], [bounds[@"y"] doubleValue] + [action[@"y"] doubleValue]);
   CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -[action[@"deltaY"] intValue], -[action[@"deltaX"] intValue]);
   if (!event) return hoxiFailure(@"background_input_unsupported");
+  CGEventSetIntegerValueField(event, kCGEventSourceUserData, HOXI_COMPUTER_SYNTHETIC_EVENT_TAG);
   CGEventSetLocation(event, pt);
   hoxiTagBackgroundWindow(event, wid);
   CGEventPostToPid(pid, event);
@@ -411,7 +432,8 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
   NSString *button = action[@"button"];
   CGMouseButton b = [button isEqualToString:@"right"] ? kCGMouseButtonRight : [button isEqualToString:@"middle"] ? kCGMouseButtonCenter : kCGMouseButtonLeft;
   int count = MAX(1, [action[@"clickCount"] intValue]);
-  if (!hoxiPostBackgroundClick(pid, wid, wanted, pt, b, count)) {
+  CGEventFlags modFlags = hoxiModifiersFlags(action[@"modifiers"]);
+  if (!hoxiPostBackgroundClick(pid, wid, wanted, pt, b, count, modFlags)) {
    return hoxiFailure(@"window_resized_or_closed");
   }
   return @{};
@@ -503,7 +525,7 @@ NSDictionary *hoxiBackgroundInput(NSDictionary *payload) {
       return hoxiFailure(@"secure_field_requires_manual_input");
      }
     }
-    if (!hoxiPostBackgroundClick(pid, wid, wanted, pt, kCGMouseButtonLeft, 1)) {
+    if (!hoxiPostBackgroundClick(pid, wid, wanted, pt, kCGMouseButtonLeft, 1, 0)) {
      CFRelease(root);
      return hoxiFailure(@"window_resized_or_closed");
     }

@@ -29,16 +29,18 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 | 动作 | 行为 |
 | --- | --- |
 | `status`、`apps` | 当前会话授权状态、运行中应用的名称与可执行文件身份 |
-| `state`、`screenshot` | 授权应用的窗口列表及**选定窗口**的界面元素（优先保留可见交互控件，含元素所属 `windowID`、相对窗口的 `windowBounds` 和可选的 `focused`/`disabled` 标记）；后者附带单窗口 JPEG |
-| `wait` | 固定等待或按条件等待（`seconds: 1..60`，默认 5 秒），不发送输入、不需要输入审批，取消/暂停/撤销/停止会取消等待；可用 `screenshot: true` 获取最终截图 |
-| `focus`、`move`、`click`、`drag` | 聚焦窗口、移动光标、单/双/三击、拖动；`move` 和 `click` 支持 `elementID`，`drag` 使用窗口相对的起点和终点 |
-| `scroll`、`type`、`key` | 横纵滚动、Unicode 文本和组合键。`scroll`/`type` 支持 `elementID`；`type` 可先点击聚焦、用 `clear: true` 清空，再输入并按可选的 `key`（例如 `"Enter"`）；换行以 `Shift+Enter` 发送 |
+| `state`、`screenshot` | 授权应用的窗口列表及**选定窗口**的界面元素（优先保留可见交互控件，含 `windowBounds`、`depth` 及可选 `focused`/`disabled`/`checked`/`selected`/`expanded`/`source` 标记）；`screenshot` 附带单窗口 JPEG，Agent 调用默认叠加 Set-of-Mark `elementID` 编号徽章（`annotate: false` 关闭）、AX 稀疏时自动融合系统本地 OCR 文本框（`role: "OCRText"`，`ocr: true/false` 可显式开关），并支持 `region` 局部高清裁切放大 |
+| `wait` | 固定等待或按条件等待（`seconds: 1..60`，默认 5 秒），支持 `element_present`/`element_absent`（`match: "exact"\|"contains"`）、`text_present`/`text_absent`、`window_changed` 与 `ui_stable`，不发送输入、不需要输入审批；可用 `screenshot: true` 获取最终截图 |
+| `menu` | 不传 `menuPath` 时只读枚举应用顶栏菜单树（macOS `AXMenuBar`）；传 `menuPath`（如 `["File", "Save"]`）时走语义后台触发菜单项（受常规输入审批约束） |
+| `batch` | 推测式多步动作批执行（`steps`: 1..8 步共享同一 `observationID`/`windowID` 与单次审批），每步前实时重验控件并支持 UI 偏移即时熔断，结束后统一返回现场观测与增量 Diff |
+| `focus`、`move`、`click`、`drag` | 聚焦窗口、移动光标、单/双/三击（`click` 支持 `modifiers`: `Control`/`Alt`/`Shift`/`Meta`）、拖动；`move`/`click` 支持 `elementID`（含 OCR 文本目标）；手动坐标支持 `coordinateSpace`: `"window"`（默认）/ `"image"`（含裁切图坐标自动映射）/ `"normalized"`（0..1000） |
+| `scroll`、`type`、`key` | 横纵滚动、Unicode 文本和组合键。`scroll`/`type` 支持 `elementID`；`type` 可先点击聚焦、用 `clear: true` 清空，再输入并按可选的 `key`（例如 `"Enter"`）；多行文本在 `AXTextArea`/`ControlType.Document` 上优先走语义写入，前台换行以 `Shift+Enter` 发送 |
 
-`observationID` 只绑定该次读取所选的 `windowID`。同一应用的其他窗口虽出现在 `windows` 列表里，也须单独读取后才能输入。用 `elementID` 操作时，输入前会重新核对该窗口里的控件，包括可取得的原生标识、角色、文本和相对位置；控件改变、消失、禁用或无法唯一对应时拒绝输入。按 `elementID` 输入文字时，还会在清空、输入和随后的按键前核对该控件仍获得焦点；无法确认就中止剩余动作。手动坐标须按**原始窗口**尺寸换算（截图长边最多 1600 像素）；没有辅助功能信息时不能确认坐标下的控件。读取结果最多保留 5 分钟；一次输入会清除该授权下的旧观测。历史截图只保留最近几帧供模型参考。
+`observationID` 只绑定该次读取所选的 `windowID`。同一应用的其他窗口（含浮层/弹窗）虽出现在 `windows` 列表里，也须单独读取后才能输入。用 `elementID` 操作时，输入前会重新核对该窗口里的控件，包括可取得的原生标识、角色、文本和相对位置（允许 3px 级微抖动，超过则拒绝）；OCR 文本目标点击前同样校验不与任何密码框重叠。按 `elementID` 输入文字时，还会在清空、输入和随后的按键前核对该控件仍获得焦点；无法确认就中止剩余动作。手动坐标支持显式指定 `coordinateSpace: "image"`（按回传截图含局部裁切图的像素自动换算）或 `"normalized"`（0..1000 归一化空间），默认 `"window"`（原始窗口逻辑尺寸）。读取结果最多保留 5 分钟；一次输入会清除该授权下的旧观测。历史截图只保留最近几帧供模型参考，且传给模型的元素视图会自动省略冗余每项 `windowID` 与屏幕绝对坐标。
 
-**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出，`dispatchTier` 标明实际投递通道（`"semantic"` / `"background"` / `"foreground"`，降级时附带 `fallbackReason`），`changed`（可选布尔值）对比输入前后可读界面/截图摘要以提示界面是否发生可见变化。`observationStatus: "observed"` 带新观测与可选截图；`"unavailable"` 表示读回失败，返回原因，不返回新观测。输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
+**输入回执不代表业务完成。** `inputStatus: "dispatched"` 表示输入已发出，`dispatchTier` 标明实际投递通道（`"semantic"` / `"background"` / `"foreground"`，降级时附带 `fallbackReason`），`changed`（可选布尔值）对比输入前后可读界面/原图摘要，`diff` 提供结构化界面变化摘要（`windowChanged` / `focusChanged` / `added` / `removed` / `valueChanged` / `stateChanged`）。`observationStatus: "observed"` 带新观测与可选截图；`"unavailable"` 表示读回失败，返回原因，不返回新观测。输入过程中出错时可能已发出部分事件（`inputStatus: "uncertain"`）；应先检查界面，不要盲目重试。
 
-**需要验证结果时用条件等待。** `wait` 传 `windowID` 与 `condition: { kind: "element_present", name: "导出完成" }`，也可用 `element_absent` 或 `window_changed`（此时传旧窗口 ID，不传 `name`，检测同一应用顶层可见窗口切换）；条件轮询前 2 秒采用 150ms 快轮询、之后回落至 350ms。元素按精确名称匹配，可选传精确 `role`。`conditionStatus: "matched"` 返回匹配时的观测；`"timed_out"` 不返回可用于输入的新观测，也不代表应用操作失败。元素采样不完整时不确认消失。这些条件只证明可观测的界面状态。
+**需要验证结果时用条件等待。** `wait` 传 `windowID` 与 `condition: { kind: "element_present" | "element_absent" | "text_present" | "text_absent" | "window_changed" | "ui_stable", name?, role?, match?: "exact" | "contains" }`；条件轮询前 2 秒采用 150ms 快轮询、之后回落至 350ms。`conditionStatus: "matched"` 返回匹配时的观测；`"timed_out"` 不返回可用于输入的新观测，也不代表应用操作失败。元素采样不完整时不确认消失。这些条件只证明可观测的界面状态。
 
 支持 DOM 风格键名 `Enter`、`Tab`、`Escape`、`Backspace`、`Delete`、方向键、`Home`、`End`、`PageUp`、`PageDown`、`Space`、`F1`–`F12` 与单字符键；修饰键为 `Control`、`Alt`、`Shift`、`Meta`。macOS `Meta` 表示 Command，Windows 不开放 Windows 系统键。应用切换、关闭窗口（`Alt+F4`）、Mission Control（`Meta+F3` / `Meta+F11`）、锁屏、安全桌面等全局快捷键不开放。输入正文使用 `type`，避免依赖键盘布局。
 
@@ -54,7 +56,7 @@ Hoxi 的电脑控制在 macOS 和 Windows 上提供同一套会话授权、单�
 
 ## 平台实现与验证
 
-macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm` 语义动作）/ ScreenCaptureKit（单窗口按需热缓存流 `stream_cache_darwin.m`：4 FPS 脏区驱动、12 秒空闲自动释放、暂停/撤销/停止即时释放、输入后等待新帧避免返回旧图）/ CGEvent（含 `CGEventPostToPid` 进程定向后台事件、`CGEventSourceSecondsSinceLastEventType` 空闲检测、光标接管检测与仅监听物理双击 `Esc` 的按需急停）; Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、`GetCursorPos` 光标接管检测、轻量 `GetAsyncKeyState(VK_ESCAPE)` 按需双击急停、UI Automation（含 `Invoke`/`Toggle`/`SelectionItem`/`ValuePattern` 语义动作）、PrintWindow 和 SendInput。Windows 的 UIA/单窗口截图运行在固定脚本的受限时长子进程中，目标窗口不响应时终止该子进程，不截整个桌面。
+macOS 使用 NSWorkspace / Accessibility（含 `AXPress`/`AXValue`/`AXConfirm`/`AXPick` 语义动作、`AXMenuBar` 菜单栏枚举与触发、以及含 `AXPress` 自定义可点击容器探测）/ Vision.framework（本地 `VNRecognizeTextRequest` 文本识别融合）/ ScreenCaptureKit（单窗口按需热缓存流 `stream_cache_darwin.m`：4 FPS 脏区驱动、12 秒空闲自动释放、暂停/撤销/停止即时释放、输入后等待新帧避免返回旧图，以及 `SCScreenshotManager` 高清区域裁切）/ CGEvent（含 `CGEventPostToPid` 进程定向后台事件、修饰键点击、`CGEventSourceSecondsSinceLastEventType` 空闲检测、光标接管检测与仅监听物理双击 `Esc` 的按需急停）; Windows 使用 Win32 窗口与进程身份、`GetLastInputInfo` 空闲检测、`GetCursorPos` 光标接管检测、轻量 `GetAsyncKeyState(VK_ESCAPE)` 按需双击急停、常驻热编译 UIA/截图/OCR 隔离工作进程（`platform_windows_worker.go`，基于 `CacheRequest` 批量遍历，支持 `Invoke`/`Toggle`/`SelectionItem`/`ExpandCollapse`/`ScrollItem`/`ValuePattern`、`PrintWindow` 黑帧自动回落、内置 `Windows.Media.Ocr` 融合，单次超时即强杀重建、空闲 60 秒或暂停/撤销自动释放）和 SendInput（含前台锁回落与修饰键点击）。
 
 Windows 11 ARM64 虚拟机已运行 x64 兼容层下的窗口枚举、辅助功能树读取和单窗口截图测试，以及 ARM64 的授权/审批回归测试。该验证使用临时测试窗口；Windows 的不同 DPI、多显示器、更多应用与管理员窗口输入仍需进一步验收。Mac 上真实截图与输入也取决于用户在系统设置中授予当前 Hoxi 构建权限。
 

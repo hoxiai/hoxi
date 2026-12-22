@@ -58,6 +58,9 @@ func isDoomLoopPollingCall(tool string, input json.RawMessage) bool {
 		if act == "state" || act == "screenshot" {
 			return !hasDoomLoopNonEmptyField(input, "app", "App")
 		}
+		if act == "menu" {
+			return !hasDoomLoopNonEmptyField(input, "menuPath")
+		}
 		return false
 	case "hoxi_browser":
 		act := extractDoomLoopToolAction(input)

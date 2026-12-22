@@ -215,7 +215,31 @@ func TestNativeComputerFixture(t *testing.T) {
 		if state.Activated {
 			t.Fatal("fixture activated during background input")
 		}
-		t.Log("owned fixture: AXValue Unicode input and AXPress verified without activating the app")
+		// Exercise SoM annotation, Vision OCR, native Retina region zoom, and menu bar inspection in background.
+		ocrTrue := true
+		richSnap, err := service.ObserveWithOptions(ctx, scope, previous.ID, ObserveOptions{
+			Image: true, Annotate: true, OCR: &ocrTrue,
+		})
+		if err != nil || !richSnap.Annotated || len(richSnap.Elements) == 0 {
+			t.Fatalf("background annotated+OCR observe failed: annotated=%v elems=%d err=%v", richSnap.Annotated, len(richSnap.Elements), err)
+		}
+		zoomSnap, err := service.ObserveWithOptions(ctx, scope, previous.ID, ObserveOptions{
+			Image: true, Annotate: true, Region: &Rect{X: 0, Y: 0, Width: min(240, previous.Bounds.Width), Height: min(160, previous.Bounds.Height)},
+		})
+		if err != nil || zoomSnap.Region == nil || zoomSnap.Width < 1 || zoomSnap.Height < 1 {
+			t.Fatalf("background native region capture failed: region=%+v w=%d h=%d err=%v", zoomSnap.Region, zoomSnap.Width, zoomSnap.Height, err)
+		}
+		if _, rw, rh, rErr := backend.CaptureRegion(ctx, target, previous, *zoomSnap.Region, time.Time{}); rErr != nil {
+			t.Logf("direct CaptureRegion error (fell back to Go crop): %v", rErr)
+		} else {
+			t.Logf("direct CaptureRegion succeeded: %dx%d", rw, rh)
+		}
+		menus, err := service.ListMenus(ctx, scope)
+		if err != nil || len(menus) == 0 {
+			t.Fatalf("background menu list failed: menus=%+v err=%v", menus, err)
+		}
+		t.Logf("owned fixture: AXValue Unicode, AXPress, SoM(%v), OCR(%v), zoom(%dx%d), and MenuBar(%d top menus) verified without activating the app",
+			richSnap.Annotated, richSnap.OCRApplied, zoomSnap.Width, zoomSnap.Height, len(menus))
 	} else {
 		t.Log("owned fixture: single-window JPEG, accessibility tree, click and targeted clear+Unicode+Tab verified")
 	}

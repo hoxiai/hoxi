@@ -68,9 +68,14 @@ type Element struct {
 	Value        string `json:"value,omitempty"`
 	Bounds       Rect   `json:"bounds"`
 	WindowBounds *Rect  `json:"windowBounds,omitempty"`
+	Depth        int    `json:"depth,omitempty"`
 	Secure       bool   `json:"secure,omitempty"`
 	Focused      bool   `json:"focused,omitempty"`
 	Disabled     bool   `json:"disabled,omitempty"`
+	Checked      *bool  `json:"checked,omitempty"`
+	Selected     *bool  `json:"selected,omitempty"`
+	Expanded     *bool  `json:"expanded,omitempty"`
+	Source       string `json:"source,omitempty"`
 }
 type Snapshot struct {
 	App              App       `json:"app"`
@@ -82,24 +87,29 @@ type Snapshot struct {
 	Image            string    `json:"image,omitempty"`
 	Width            int       `json:"width"`
 	Height           int       `json:"height"`
+	Region           *Rect     `json:"region,omitempty"`
+	Annotated        bool      `json:"annotated,omitempty"`
+	OCRApplied       bool      `json:"ocrApplied,omitempty"`
 }
 type Action struct {
-	Action        string  `json:"action"`
-	ObservationID string  `json:"observationID"`
-	WindowID      string  `json:"windowID"`
-	ElementID     int     `json:"elementID,omitempty"`
-	X             float64 `json:"x,omitempty"`
-	Y             float64 `json:"y,omitempty"`
-	PointProvided bool    `json:"pointProvided,omitempty"`
-	EndX          float64 `json:"endX,omitempty"`
-	EndY          float64 `json:"endY,omitempty"`
-	DeltaX        int     `json:"deltaX,omitempty"`
-	DeltaY        int     `json:"deltaY,omitempty"`
-	Button        string  `json:"button,omitempty"`
-	ClickCount    int     `json:"clickCount,omitempty"`
-	Text          string  `json:"text,omitempty"`
-	Key           string  `json:"key,omitempty"`
-	Clear         bool    `json:"clear,omitempty"`
+	Action          string   `json:"action"`
+	ObservationID   string   `json:"observationID"`
+	WindowID        string   `json:"windowID"`
+	ElementID       int      `json:"elementID,omitempty"`
+	X               float64  `json:"x,omitempty"`
+	Y               float64  `json:"y,omitempty"`
+	PointProvided   bool     `json:"pointProvided,omitempty"`
+	EndX            float64  `json:"endX,omitempty"`
+	EndY            float64  `json:"endY,omitempty"`
+	CoordinateSpace string   `json:"coordinateSpace,omitempty"`
+	DeltaX          int      `json:"deltaX,omitempty"`
+	DeltaY          int      `json:"deltaY,omitempty"`
+	Button          string   `json:"button,omitempty"`
+	ClickCount      int      `json:"clickCount,omitempty"`
+	Modifiers       []string `json:"modifiers,omitempty"`
+	Text            string   `json:"text,omitempty"`
+	Key             string   `json:"key,omitempty"`
+	Clear           bool     `json:"clear,omitempty"`
 }
 type Grant struct {
 	App              App           `json:"app"`
@@ -129,6 +139,9 @@ type observation struct {
 	window      Window
 	elements    []Element
 	imageDigest string
+	imageWidth  int
+	imageHeight int
+	cropRegion  *Rect
 }
 type grantEpoch struct {
 	grant      *sessionGrant
@@ -504,106 +517,16 @@ func sameApplication(current, granted App) bool {
 	return current.ID == granted.ID && current.PID == granted.PID && current.Started == granted.Started && current.Path == granted.Path && !BlockedApp(current)
 }
 func (s *Service) Observe(ctx context.Context, scope Scope, window string, image bool) (Snapshot, error) {
-	return s.observe(ctx, scope, window, image, nil, nil)
+	return s.observeWithOptions(ctx, scope, window, ObserveOptions{Image: image}, nil, nil)
 }
 
 func (s *Service) observe(ctx context.Context, scope Scope, window string, image bool, expected *grantEpoch, record func(Snapshot) bool) (Snapshot, error) {
-	select {
-	case s.operation <- struct{}{}:
-		defer func() { <-s.operation }()
-	case <-ctx.Done():
-		return Snapshot{}, ctx.Err()
-	}
-	return s.observeLocked(ctx, scope, window, image, expected, record, time.Time{})
+	return s.observeWithOptions(ctx, scope, window, ObserveOptions{Image: image}, expected, record)
 }
 
 // observeLocked holds the desktop operation slot, not the grant mutex.
 func (s *Service) observeLocked(ctx context.Context, scope Scope, window string, image bool, expected *grantEpoch, record func(Snapshot) bool, freshAfter time.Time) (Snapshot, error) {
-	s.mu.Lock()
-	grant := s.grants[scope]
-	if expected != nil && !expected.matches(grant) {
-		s.mu.Unlock()
-		return Snapshot{}, errors.New("app_permission_changed")
-	}
-	if grant == nil || grant.Paused {
-		s.mu.Unlock()
-		return Snapshot{}, errors.New("app_permission_required_or_paused")
-	}
-	target, epoch := grant.App, grantEpoch{grant, grant.generation}
-	s.mu.Unlock()
-	if err := s.alive(ctx, target); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot, err := s.inspectBackend(ctx, target, window, image, freshAfter)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if len(snapshot.Windows) > 64 {
-		snapshot.Windows = snapshot.Windows[:64]
-	}
-	if len(snapshot.Elements) > 300 {
-		snapshot.Elements = snapshot.Elements[:300]
-		snapshot.ElementsComplete = false
-	}
-	selectedWindow, ok := snapshotWindow(snapshot, window)
-	if !ok {
-		return Snapshot{}, errNoVisibleTargetWindow
-	}
-	for i := range snapshot.Elements {
-		elem := &snapshot.Elements[i]
-		elem.WindowID = selectedWindow.ID
-		if elem.Secure {
-			elem.Value = ""
-			elem.Name = ""
-		}
-		if elem.Bounds.Width > 0 && elem.Bounds.Height > 0 {
-			bounds := relativeBounds(elem.Bounds, selectedWindow.Bounds)
-			elem.WindowBounds = &bounds
-		}
-	}
-	if len(snapshot.Image) > 20<<20 {
-		return Snapshot{}, errors.New("capture_exceeds_budget")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !epoch.matches(s.grants[scope]) {
-		return Snapshot{}, errors.New("app_permission_changed")
-	}
-	if err := ctx.Err(); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot.App = target
-	if record != nil && !record(snapshot) {
-		return snapshot, nil
-	}
-	token := opaqueID()
-	for id, old := range grant.observations {
-		if s.now().Sub(old.at) > 5*time.Minute {
-			delete(grant.observations, id)
-		}
-	}
-	if len(grant.observations) >= 32 {
-		var oldest string
-		var stamp time.Time
-		for id, old := range grant.observations {
-			if oldest == "" || old.at.Before(stamp) {
-				oldest = id
-				stamp = old.at
-			}
-		}
-		delete(grant.observations, oldest)
-	}
-	grant.observations[token] = observation{
-		at:          s.now(),
-		window:      selectedWindow,
-		elements:    append([]Element(nil), snapshot.Elements...),
-		imageDigest: imageDigest(snapshot.Image),
-	}
-	for i := range snapshot.Elements {
-		snapshot.Elements[i].NativeID = ""
-	}
-	snapshot.ObservationID = token
-	return snapshot, nil
+	return s.observeLockedWithOptions(ctx, scope, window, ObserveOptions{Image: image}, expected, record, freshAfter)
 }
 
 func snapshotWindow(snapshot Snapshot, wanted string) (Window, bool) {
@@ -661,6 +584,17 @@ func ValidateAction(a Action) error {
 	}
 	if a.ElementID > 0 && a.Action != "move" && a.Action != "click" && a.Action != "scroll" && a.Action != "type" {
 		return errors.New("element_target_not_supported_for_action")
+	}
+	if _, err := NormalizeCoordinateSpace(a.CoordinateSpace); err != nil {
+		return err
+	}
+	if len(a.Modifiers) > 0 {
+		if a.Action != "click" {
+			return errors.New("modifiers_only_supported_on_click")
+		}
+		if _, err := ParseModifiers(a.Modifiers); err != nil {
+			return err
+		}
 	}
 	switch a.Action {
 	case "click":

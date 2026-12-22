@@ -515,6 +515,40 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 	if res := uiReq(http.MethodGet, "active", ""); !strings.Contains(res.Body.String(), `"executionMode":"background"`) {
 		t.Fatal("existing grant not restricted", res.Body.String())
 	}
+
+	// Gateway validation & security rejection paths for new action parameters.
+	agentAction := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:5420/api/hoxi/computer/action"+query, strings.NewReader(body))
+		r.Host = "127.0.0.1:5420"
+		r.Header.Set("X-Hoxi-Agent", "true")
+		r.Header.Set("Authorization", "Bearer agent-token")
+		rec := httptest.NewRecorder()
+		gw.handleComputer(rec, r)
+		return rec
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"region on click", `{"action":"click","region":{"x":0,"y":0,"width":50,"height":50}}`, http.StatusBadRequest},
+		{"menuPath on click", `{"action":"click","menuPath":["File","Save"]}`, http.StatusBadRequest},
+		{"steps on click", `{"action":"click","steps":[{"action":"key","key":"Tab"}]}`, http.StatusBadRequest},
+		{"modifiers on type", `{"action":"type","text":"hi","modifiers":["Meta"]}`, http.StatusBadRequest},
+		{"invalid coordinateSpace", `{"action":"click","coordinateSpace":"screen"}`, http.StatusBadRequest},
+		{"empty batch steps", `{"action":"batch","windowID":"w1","observationID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, http.StatusBadRequest},
+	} {
+		if res := agentAction(tc.body); res.Code != tc.want {
+			t.Fatalf("%s: got %d (%s), want %d", tc.name, res.Code, res.Body.String(), tc.want)
+		}
+	}
+	// Non-agent UI caller must never execute mutating menu or batch actions.
+	if res := uiReq(http.MethodPost, "action", `{"action":"menu","menuPath":["File","Save"]}`); res.Code != http.StatusForbidden {
+		t.Fatalf("UI caller allowed mutating menu action: %d %s", res.Code, res.Body.String())
+	}
+	if res := uiReq(http.MethodPost, "action", `{"action":"batch","windowID":"w1","observationID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","steps":[{"action":"key","key":"Tab"}]}`); res.Code != http.StatusForbidden {
+		t.Fatalf("UI caller allowed batch action: %d %s", res.Code, res.Body.String())
+	}
 }
 
 func mustJSON(t *testing.T, v any) []byte {

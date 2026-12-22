@@ -4,7 +4,7 @@ package computer
 
 /*
 #cgo CFLAGS: -fblocks -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework CoreImage -framework CoreMedia -framework CoreVideo -framework ImageIO
+#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework ScreenCaptureKit -framework CoreImage -framework CoreMedia -framework CoreVideo -framework ImageIO -framework Vision
 #include <stdlib.h>
 char* hoxi_computer_call(const char* operation, const char* payload);
 */
@@ -82,7 +82,7 @@ func (nativeBackend) InspectFresh(ctx context.Context, app App, window string, i
 	var snapshot Snapshot
 	req := map[string]any{"pid": app.PID, "windowID": window, "image": image}
 	if !freshAfter.IsZero() {
-		req["minCaptureMs"] = freshAfter.UnixMilli()
+		req["minCaptureMs"] = float64(freshAfter.UnixMicro()) / 1000
 	}
 	err := nativeCall(ctx, "inspect", req, &snapshot)
 	return snapshot, err
@@ -123,4 +123,41 @@ func (nativeBackend) CursorPosition(ctx context.Context) (float64, float64, bool
 		return 0, 0, false
 	}
 	return res.X, res.Y, true
+}
+
+func (nativeBackend) RecognizeWindowText(ctx context.Context, _ App, window Window, imageB64 string) ([]OCRTextBox, error) {
+	var res struct {
+		Boxes []OCRTextBox `json:"boxes"`
+	}
+	err := nativeCall(ctx, "ocr", map[string]any{
+		"image":        imageB64,
+		"windowWidth":  window.Bounds.Width,
+		"windowHeight": window.Bounds.Height,
+	}, &res)
+	return res.Boxes, err
+}
+
+func (nativeBackend) CaptureRegion(ctx context.Context, _ App, window Window, region Rect, _ time.Time) (string, int, int, error) {
+	var res struct {
+		Image  string `json:"image"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	}
+	err := nativeCall(ctx, "capture_region", map[string]any{
+		"windowID": window.ID,
+		"region":   region,
+	}, &res)
+	return res.Image, res.Width, res.Height, err
+}
+
+func (nativeBackend) ListMenus(ctx context.Context, app App) ([]MenuItem, error) {
+	var res struct {
+		Items []MenuItem `json:"items"`
+	}
+	err := nativeCall(ctx, "menu_list", map[string]any{"pid": app.PID}, &res)
+	return res.Items, err
+}
+
+func (nativeBackend) TriggerMenu(ctx context.Context, app App, path []string) error {
+	return nativeCall(ctx, "menu_trigger", map[string]any{"pid": app.PID, "path": path}, nil)
 }

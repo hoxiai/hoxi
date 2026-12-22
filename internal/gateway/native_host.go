@@ -5,14 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/hoxiai/hoxi-agent/agent"
@@ -163,6 +161,8 @@ func extractHostActionResult(toolName string, status int, raw []byte) (agent.Hos
 	modelView := parsed
 	if toolName == "hoxi_browser" {
 		modelView = compactBrowserSnapshotForModel(parsed)
+	} else if toolName == "hoxi_computer" {
+		modelView = compactComputerSnapshotForModel(parsed)
 	}
 	cleanRaw, _ := json.Marshal(modelView)
 	return agent.HostToolResult{
@@ -184,68 +184,6 @@ func detectBase64ImageMime(b64 string) (string, string) {
 	default:
 		return "image/jpeg", ".jpg"
 	}
-}
-
-// normalizeComputerAgentInput losslessly coerces common model JSON type slips
-// (e.g. integer windowID -> string, digit-string elementID -> integer, whole-number
-// float deltaX/deltaY/clickCount -> integer) while preserving any genuinely
-// invalid or unknown fields so decodeComputerJSON still rejects them.
-func normalizeComputerAgentInput(raw json.RawMessage) json.RawMessage {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return raw
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return raw
-	}
-	changed := false
-	if v, ok := obj["windowID"]; ok {
-		if num, isNum := v.(json.Number); isNum {
-			if _, err := num.Int64(); err == nil {
-				obj["windowID"] = num.String()
-				changed = true
-			}
-		}
-	}
-	for _, intField := range []string{"elementID", "deltaX", "deltaY", "clickCount"} {
-		v, ok := obj[intField]
-		if !ok {
-			continue
-		}
-		switch val := v.(type) {
-		case string:
-			if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
-				obj[intField] = n
-				changed = true
-			}
-		case json.Number:
-			if _, err := val.Int64(); err != nil {
-				if f, fErr := val.Float64(); fErr == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) {
-					obj[intField] = int64(f)
-					changed = true
-				}
-			}
-		}
-	}
-	if v, ok := obj["seconds"]; ok {
-		if s, isStr := v.(string); isStr {
-			if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				obj["seconds"] = f
-				changed = true
-			}
-		}
-	}
-	if !changed {
-		return raw
-	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return raw
-	}
-	return out
 }
 
 func (g *Gateway) invokeNativeHostTool(

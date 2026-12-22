@@ -127,6 +127,34 @@ func newHookTestFixture(t *testing.T) (*Service, *hookTestDesktop, Scope) {
 	return s, d, Scope{SessionID: "ses_hook", Directory: "/repo"}
 }
 
+type revokedDuringInspect struct {
+	*hookTestDesktop
+	revoke func()
+	active bool
+}
+
+func (d *revokedDuringInspect) Inspect(ctx context.Context, app App, window string, image bool) (Snapshot, error) {
+	d.revoke()
+	d.active = true
+	return d.hookTestDesktop.Inspect(ctx, app, window, image)
+}
+
+func (d *revokedDuringInspect) ReleaseCaptureCache(string) { d.active = false }
+
+func TestRevokeDuringInspectDiscardsLateCapture(t *testing.T) {
+	_, desktop, scope := newHookTestFixture(t)
+	d := &revokedDuringInspect{hookTestDesktop: desktop}
+	s := newService(d)
+	d.revoke = func() { s.Revoke(scope) }
+	if _, err := s.Authorize(context.Background(), scope, d.app.ID); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Observe(context.Background(), scope, "", true)
+	if err == nil || snap.Image != "" || d.active {
+		t.Fatalf("late image after revoke: active=%v image=%q err=%v", d.active, snap.Image, err)
+	}
+}
+
 func TestKillSwitchLifecycleAndEmergencyStopOrder(t *testing.T) {
 	s, d, scope := newHookTestFixture(t)
 	var events []string

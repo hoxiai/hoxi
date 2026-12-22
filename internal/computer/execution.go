@@ -151,28 +151,33 @@ func (s *Service) ActiveGrants() []Grant {
 }
 
 func (s *Service) Execute(ctx context.Context, scope Scope, a Action) error {
-	return s.execute(ctx, scope, a, false, false, nil)
+	return s.execute(ctx, scope, a, ObserveOptions{}, false, nil)
 }
 
 // InputReceipt separates OS dispatch from the next read. Neither proves that
 // the application accepted the input or achieved the user's goal.
 type InputReceipt struct {
-	InputStatus       string    `json:"inputStatus"`
-	DispatchTier      string    `json:"dispatchTier,omitempty"`
-	FallbackReason    string    `json:"fallbackReason,omitempty"`
-	Changed           *bool     `json:"changed,omitempty"`
-	ObservationStatus string    `json:"observationStatus"`
-	ObservationError  string    `json:"observationError,omitempty"`
-	Snapshot          *Snapshot `json:"-"`
+	InputStatus       string           `json:"inputStatus"`
+	DispatchTier      string           `json:"dispatchTier,omitempty"`
+	FallbackReason    string           `json:"fallbackReason,omitempty"`
+	Changed           *bool            `json:"changed,omitempty"`
+	Diff              *ObservationDiff `json:"diff,omitempty"`
+	ObservationStatus string           `json:"observationStatus"`
+	ObservationError  string           `json:"observationError,omitempty"`
+	Snapshot          *Snapshot        `json:"-"`
 }
 
 func (s *Service) ExecuteAndObserve(ctx context.Context, scope Scope, a Action, image, requiresAutoApprove bool) (InputReceipt, error) {
+	return s.ExecuteAndObserveWithOptions(ctx, scope, a, ObserveOptions{Image: image}, requiresAutoApprove)
+}
+
+func (s *Service) ExecuteAndObserveWithOptions(ctx context.Context, scope Scope, a Action, opts ObserveOptions, requiresAutoApprove bool) (InputReceipt, error) {
 	var receipt InputReceipt
-	err := s.execute(ctx, scope, a, image, requiresAutoApprove, &receipt)
+	err := s.execute(ctx, scope, a, opts, requiresAutoApprove, &receipt)
 	return receipt, err
 }
 
-func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, requiresAutoApprove bool, receipt *InputReceipt) error {
+func (s *Service) execute(ctx context.Context, scope Scope, a Action, opts ObserveOptions, requiresAutoApprove bool, receipt *InputReceipt) error {
 	if err := ValidateAction(a); err != nil {
 		return err
 	}
@@ -239,6 +244,9 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 		return errors.New("window_resized_or_closed")
 	}
 	var element Element
+	if err := resolveActionCoordinates(&a, observation); err != nil {
+		return err
+	}
 	if a.ElementID > 0 {
 		element, err = revalidateElement(&a, observation, actual, latest.Elements)
 		if err != nil {
@@ -289,12 +297,13 @@ func (s *Service) execute(ctx context.Context, scope Scope, a Action, image, req
 		receipt.ObservationStatus = "unavailable"
 		if err := sleepContext(op, s.postInputDelay); err != nil {
 			receipt.ObservationError = err.Error()
-		} else if snapshot, err := s.observeLocked(op, scope, a.WindowID, image, &epoch, nil, dispatchDoneAt); err != nil {
+		} else if snapshot, err := s.observeLockedWithOptions(op, scope, a.WindowID, opts, &epoch, nil, dispatchDoneAt); err != nil {
 			receipt.ObservationError = err.Error()
 		} else {
 			receipt.ObservationStatus = "observed"
 			receipt.Snapshot = &snapshot
 			receipt.Changed = computeActionChanged(latest, beforeImgDigest, snapshot)
+			receipt.Diff = computeObservationDiff(latest, snapshot)
 		}
 	}
 	return nil
@@ -318,14 +327,14 @@ func isPreDispatchRefusal(err error) bool {
 }
 
 func isSemanticCandidate(a Action, element Element) bool {
-	if a.ElementID <= 0 || element.Secure || element.Disabled {
+	if a.ElementID <= 0 || element.Secure || element.Disabled || element.Source == "ocr" {
 		return false
 	}
 	switch a.Action {
 	case "click":
-		return (a.Button == "" || a.Button == "left") && a.ClickCount <= 1
+		return len(a.Modifiers) == 0 && (a.Button == "" || a.Button == "left") && a.ClickCount <= 1
 	case "type":
-		if strings.ContainsAny(a.Text, "\r\n") {
+		if strings.ContainsAny(a.Text, "\r\n") && element.Role != "AXTextArea" && element.Role != "ControlType.Document" {
 			return false
 		}
 		if a.Key != "" && a.Key != "Enter" {
@@ -578,7 +587,7 @@ func (s *Service) sendInput(op context.Context, target App, window Window, a Act
 		if yieldToUser && cursorAnchored && s.cursorMovedAwayFromSynthetic(op) {
 			return ErrUserActiveDeferred
 		}
-		if a.Action != "type" || a.ElementID == 0 {
+		if a.Action != "type" || a.ElementID == 0 || element.Source == "ocr" {
 			return op.Err()
 		}
 		snapshot, err := s.backend.Inspect(op, target, window.ID, false)

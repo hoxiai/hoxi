@@ -1,6 +1,11 @@
 package computer
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
+
+const elementBoundsJitterTolerancePx = 3.0
 
 func pointIn(x, y float64, window Rect) bool {
 	return x >= 0 && x < window.Width && y >= 0 && y < window.Height
@@ -27,6 +32,23 @@ func revalidateElement(a *Action, observed observation, window Window, live []El
 		return Element{}, errors.New("element_has_no_bounds")
 	}
 	oldBounds := relativeBounds(original.Bounds, observed.window.Bounds)
+	if original.Source == "ocr" {
+		cx := oldBounds.X + oldBounds.Width/2
+		cy := oldBounds.Y + oldBounds.Height/2
+		if overlapsSecureElement(window, cx, cy, &oldBounds, live) {
+			return Element{}, errors.New("secure_field_requires_manual_input")
+		}
+		a.X = cx
+		a.Y = cy
+		target := *original
+		target.Bounds = Rect{
+			X:      window.Bounds.X + oldBounds.X,
+			Y:      window.Bounds.Y + oldBounds.Y,
+			Width:  oldBounds.Width,
+			Height: oldBounds.Height,
+		}
+		return target, nil
+	}
 	var matches int
 	var target Element
 	for _, candidate := range live {
@@ -43,14 +65,22 @@ func revalidateElement(a *Action, observed observation, window Window, live []El
 	if matches != 1 {
 		return Element{}, errors.New("element_changed_requires_observation")
 	}
-	a.X = oldBounds.X + oldBounds.Width/2
-	a.Y = oldBounds.Y + oldBounds.Height/2
+	liveRel := relativeBounds(target.Bounds, window.Bounds)
+	a.X = liveRel.X + liveRel.Width/2
+	a.Y = liveRel.Y + liveRel.Height/2
 	return target, nil
+}
+
+func sameRectWithin(a, b Rect, tol float64) bool {
+	return math.Abs(a.X-b.X) <= tol &&
+		math.Abs(a.Y-b.Y) <= tol &&
+		math.Abs(a.Width-b.Width) <= tol &&
+		math.Abs(a.Height-b.Height) <= tol
 }
 
 func sameElement(expected Element, expectedBounds Rect, candidate Element, window Window) bool {
 	return candidate.Role == expected.Role && candidate.Name == expected.Name && candidate.NativeID == expected.NativeID &&
-		relativeBounds(candidate.Bounds, window.Bounds) == expectedBounds
+		sameRectWithin(relativeBounds(candidate.Bounds, window.Bounds), expectedBounds, elementBoundsJitterTolerancePx)
 }
 
 // Keyboard substeps of a targeted type must still operate on the field the

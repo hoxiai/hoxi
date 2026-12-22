@@ -1,34 +1,64 @@
 import { tool } from "./plugin_tool.js";
 
 export function createComputerTool() {
+  const coordSpaceSchema = tool.schema.enum(["window", "image", "normalized"]).optional();
+  const modifiersSchema = tool.schema.array(tool.schema.enum(["Control", "Alt", "Shift", "Meta"])).max(4).optional();
+  const regionSchema = tool.schema.object({
+    x: tool.schema.number().finite().min(0).max(16384),
+    y: tool.schema.number().finite().min(0).max(16384),
+    width: tool.schema.number().finite().min(1).max(16384),
+    height: tool.schema.number().finite().min(1).max(16384),
+  }).strict().optional();
+  const stepSchema = tool.schema.object({
+    action: tool.schema.enum(["focus", "move", "click", "drag", "scroll", "type", "key"]),
+    elementID: tool.schema.number().int().min(1).max(300).optional(),
+    x: tool.schema.number().finite().optional(), y: tool.schema.number().finite().optional(),
+    endX: tool.schema.number().finite().optional(), endY: tool.schema.number().finite().optional(),
+    coordinateSpace: coordSpaceSchema,
+    deltaX: tool.schema.number().int().optional(), deltaY: tool.schema.number().int().optional(),
+    button: tool.schema.enum(["left", "right", "middle"]).optional(),
+    clickCount: tool.schema.number().int().min(1).max(3).optional(),
+    modifiers: modifiersSchema,
+    text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
+    clear: tool.schema.boolean().optional(),
+  }).strict();
   const args = {
-    action: tool.schema.enum(["status", "apps", "state", "screenshot", "wait", "focus", "move", "click", "drag", "scroll", "type", "key"]),
+    action: tool.schema.enum(["status", "apps", "state", "screenshot", "wait", "menu", "batch", "focus", "move", "click", "drag", "scroll", "type", "key"]),
     app: tool.schema.string().max(256).optional(),
     windowID: tool.schema.string().max(64).optional(),
     observationID: tool.schema.string().max(64).optional(),
     elementID: tool.schema.number().int().min(1).max(300).optional(),
     x: tool.schema.number().finite().optional(), y: tool.schema.number().finite().optional(),
     endX: tool.schema.number().finite().optional(), endY: tool.schema.number().finite().optional(),
+    coordinateSpace: coordSpaceSchema,
     deltaX: tool.schema.number().int().optional(), deltaY: tool.schema.number().int().optional(),
     button: tool.schema.enum(["left", "right", "middle"]).optional(),
     clickCount: tool.schema.number().int().min(1).max(3).optional(),
+    modifiers: modifiersSchema,
     text: tool.schema.string().max(8192).optional(), key: tool.schema.string().max(128).optional(),
     clear: tool.schema.boolean().optional(),
     seconds: tool.schema.number().finite().min(1).max(60).optional(),
     condition: tool.schema.object({
-      kind: tool.schema.enum(["element_present", "element_absent", "window_changed"]),
+      kind: tool.schema.enum(["element_present", "element_absent", "text_present", "text_absent", "window_changed", "ui_stable"]),
       name: tool.schema.string().max(256).optional(),
       role: tool.schema.string().max(80).optional(),
+      match: tool.schema.enum(["exact", "contains"]).optional(),
     }).strict().optional(),
     screenshot: tool.schema.boolean().optional(),
+    annotate: tool.schema.boolean().optional(),
+    ocr: tool.schema.boolean().optional(),
+    region: regionSchema,
+    menuPath: tool.schema.array(tool.schema.string().min(1).max(128)).min(1).max(6).optional(),
+    steps: tool.schema.array(stepSchema).min(1).max(8).optional(),
   };
   const schema = tool.schema.object(args);
   return tool({
     description: "Inspect and control an authorized macOS or Windows desktop app. Pass 'app' only on state/screenshot to request a native confirmation for another running app. " +
-      "Read the specific window first. Each observationID and its elementIDs apply only to the returned windowID. Prefer targeting visible controls via elementID on click, move, scroll, or type — elementID enables non-intrusive background semantic execution (without stealing focus or moving the user's cursor, even when occluded) and revalidates changed controls. Manual coordinates are relative to the original window bounds, not screenshot pixels. " +
-      "Input requires desktop approval unless continuous input is enabled. inputStatus='dispatched' only means input was sent; dispatchTier reports 'semantic', 'background', or 'foreground' (with optional fallbackReason). observationStatus='observed' includes a fresh observationID; 'unavailable' requires a new read, not a repeat of the action. For partial/uncertain input, inspect before trying again. If an action returns user_active_foreground_deferred, wait briefly instead of interrupting the user; if background_mode_requires_foreground or action_not_supported_in_background_mode is returned, the user pinned background-only mode so prefer elementID or inform the user. Use screenshot=true for a post-input JPEG. " +
-      "Use wait (1..60s, default 5) to wait without input. Pass windowID and condition={kind:'element_present' or 'element_absent', name:<exact visible name>, role:<optional exact role>} or condition={kind:'window_changed'} with the previous windowID to detect a different top visible window of the same app. Check conditionStatus for matched or timed_out. " +
-      "For type, clear=true replaces existing text; key (e.g. Enter or Tab) follows the text as part of the same action. Newlines are sent as Shift+Enter. Protected apps and password fields are blocked.",
+      "Read the specific window first. Screenshots overlay numbered Set-of-Mark elementID badges by default (pass annotate=false for raw pixels) and automatically fuse local OS OCR text boxes (role='OCRText') when accessibility controls are sparse (pass ocr=true to force). Pass region={x,y,width,height} on screenshot to zoom into a high-resolution crop. " +
+      "Prefer targeting visible controls via elementID on click, move, scroll, or type — elementID enables non-intrusive background semantic execution and revalidates changed controls. When using manual coordinates on a screenshot, pass coordinateSpace='image' (pixel coords on the returned screenshot, including zoomed crops) or coordinateSpace='normalized' (0..1000) so Hoxi scales accurately; default is 'window' (original window bounds). " +
+      "Use action='menu' (macOS native AXMenuBar; Windows menus appear directly in window elements) without menuPath to list native app menu bar items, or with menuPath=['File','Save'] to trigger a menu item semantically in the background. Use action='batch' with steps (up to 8 sequential actions sharing one observationID/windowID) for deterministic multi-step forms/workflows; batch stops immediately on UI divergence and returns a fresh observation. Use modifiers=['Meta'|'Control'|'Alt'|'Shift'] on click for modified clicks. " +
+      "Input requires desktop approval unless continuous input is enabled. Receipts include dispatchTier, changed, and structured diff (added/removed/valueChanged/focusChanged). Use wait (1..60s, default 5) with condition kinds element_present/element_absent (match='exact'|'contains'), text_present/text_absent, window_changed, or ui_stable. " +
+      "For type, clear=true replaces existing text; key (e.g. Enter or Tab) follows the text as part of the same action. Protected apps and password fields are blocked.",
     args,
     async execute(input, context) {
       if (!context.sessionID || !context.directory) throw new Error("Computer use requires a Hoxi session scope");

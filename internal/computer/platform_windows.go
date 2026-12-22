@@ -3,12 +3,10 @@
 package computer
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,14 +20,13 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
-
-	"github.com/hoxiai/hoxi/internal/subproc"
 )
 
 type nativeBackend struct{}
 
 var desktopUser = windows.NewLazySystemDLL("user32.dll")
 var desktopKernel = windows.NewLazySystemDLL("kernel32.dll")
+var desktopDwm = windows.NewLazySystemDLL("dwmapi.dll")
 var enumDesktopWindows = desktopUser.NewProc("EnumWindows")
 var getWindowPID = desktopUser.NewProc("GetWindowThreadProcessId")
 var getWindowText = desktopUser.NewProc("GetWindowTextW")
@@ -37,6 +34,10 @@ var visibleWindow = desktopUser.NewProc("IsWindowVisible")
 var getWindowRect = desktopUser.NewProc("GetWindowRect")
 var foregroundWindow = desktopUser.NewProc("GetForegroundWindow")
 var setForegroundWindow = desktopUser.NewProc("SetForegroundWindow")
+var bringWindowToTop = desktopUser.NewProc("BringWindowToTop")
+var attachThreadInput = desktopUser.NewProc("AttachThreadInput")
+var getCurrentThreadID = desktopKernel.NewProc("GetCurrentThreadId")
+var dwmGetWindowAttr = desktopDwm.NewProc("DwmGetWindowAttribute")
 var sendDesktopInput = desktopUser.NewProc("SendInput")
 var setDesktopCursor = desktopUser.NewProc("SetCursorPos")
 var getDesktopCursor = desktopUser.NewProc("GetCursorPos")
@@ -96,13 +97,19 @@ func collectDesktopWindow(hwnd, unused uintptr) uintptr {
 	if ok == 0 || r.Right <= r.Left || r.Bottom <= r.Top {
 		return 1
 	}
+	var cloaked uint32
+	if hr, _, _ := dwmGetWindowAttr.Call(hwnd, 14, uintptr(unsafe.Pointer(&cloaked)), unsafe.Sizeof(cloaked)); hr == 0 && cloaked != 0 {
+		return 1
+	}
 	var name [257]uint16
 	getWindowText.Call(hwnd, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)))
 	title := windows.UTF16ToString(name[:])
-	if title == "" {
+	w, h := r.Right-r.Left, r.Bottom-r.Top
+	// Include visible untitled popup/dialog windows when large enough to be interactive.
+	if title == "" && (w < 24 || h < 24) {
 		return 1
 	}
-	windowEnumeration.rows = append(windowEnumeration.rows, desktopWindow{hwnd, pid, title, Rect{float64(r.Left), float64(r.Top), float64(r.Right - r.Left), float64(r.Bottom - r.Top)}})
+	windowEnumeration.rows = append(windowEnumeration.rows, desktopWindow{hwnd, pid, title, Rect{float64(r.Left), float64(r.Top), float64(w), float64(h)}})
 	return 1
 }
 func desktopWindows() []desktopWindow {
@@ -112,9 +119,17 @@ func desktopWindows() []desktopWindow {
 	defer done()
 	windowEnumeration.rows = []desktopWindow{}
 	enumDesktopWindows.Call(windowEnumerationCallback, 0)
-	rows := windowEnumeration.rows
+	titled := make([]desktopWindow, 0, len(windowEnumeration.rows))
+	untitled := make([]desktopWindow, 0)
+	for _, w := range windowEnumeration.rows {
+		if w.Title != "" {
+			titled = append(titled, w)
+		} else {
+			untitled = append(untitled, w)
+		}
+	}
 	windowEnumeration.rows = nil
-	return rows
+	return append(titled, untitled...)
 }
 func processApp(pid uint32) (App, error) {
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
@@ -191,35 +206,31 @@ func windowsAX(ctx context.Context, pid int, hwnd uintptr, operation string, out
 }
 
 func windowsAXPayload(ctx context.Context, req map[string]any, out any) error {
-	// PowerShell must initialize UI Automation and compile the PrintWindow
-	// helper on every invocation. This can exceed four seconds on Windows ARM
-	// running the x64 build even when the target window is responsive.
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	script := utf16.Encode([]rune(windowsAccessibility))
-	encoded := make([]byte, len(script)*2)
-	for i, v := range script {
-		binary.LittleEndian.PutUint16(encoded[2*i:], v)
+	return sharedWinWorker.Call(ctx, req, out)
+}
+
+func (nativeBackend) ReleaseCaptureCache(_ string) {
+	sharedWinWorker.Close()
+}
+
+func (nativeBackend) InspectFresh(ctx context.Context, app App, wanted string, capture bool, _ time.Time) (Snapshot, error) {
+	return nativeBackend{}.Inspect(ctx, app, wanted, capture)
+}
+
+func (nativeBackend) RecognizeWindowText(ctx context.Context, _ App, window Window, imageB64 string) ([]OCRTextBox, error) {
+	var res struct {
+		Boxes []OCRTextBox `json:"boxes"`
+		Error string       `json:"error"`
 	}
-	system, err := windows.GetSystemDirectory()
-	if err != nil {
-		return err
+	if err := windowsAXPayload(ctx, map[string]any{
+		"operation":    "ocr",
+		"image":        imageB64,
+		"windowWidth":  window.Bounds.Width,
+		"windowHeight": window.Bounds.Height,
+	}, &res); err != nil {
+		return nil, err
 	}
-	executable := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
-	command := subproc.CommandContext(ctx, executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
-	payload, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	command.Stdin = bytes.NewReader(payload)
-	result, err := command.Output()
-	if err != nil {
-		return errors.New("accessibility_inspection_unavailable")
-	}
-	if len(result) > 2<<20 {
-		return errors.New("accessibility_budget_exceeded")
-	}
-	return json.Unmarshal(bytes.TrimPrefix(result, []byte{0xef, 0xbb, 0xbf}), out)
+	return res.Boxes, nil
 }
 
 func (nativeBackend) SemanticInput(ctx context.Context, app App, window Window, element Element, action Action) error {
@@ -298,15 +309,31 @@ func (nativeBackend) Inspect(ctx context.Context, app App, wanted string, captur
 	var ax struct {
 		Elements         []Element `json:"elements"`
 		ElementsComplete bool      `json:"elementsComplete"`
+		Image            string    `json:"image"`
+		Width            int       `json:"width"`
+		Height           int       `json:"height"`
+		Error            string    `json:"error"`
 	}
-	if windowsAX(ctx, app.PID, target.Handle, "inspect", &ax) == nil {
+	if err := windowsAXPayload(ctx, map[string]any{
+		"window":    strconv.FormatUint(uint64(target.Handle), 10),
+		"process":   app.PID,
+		"operation": "inspect",
+		"capture":   capture,
+	}, &ax); err == nil && ax.Error == "" {
 		snapshot.Elements = ax.Elements
 		snapshot.ElementsComplete = ax.ElementsComplete
-	}
-	if capture {
-		data, width, height, err := captureDesktopWindow(ctx, *target)
-		if err != nil {
-			return Snapshot{}, err
+		if capture {
+			if ax.Width < 1 || ax.Height < 1 || ax.Width > 1600 || ax.Height > 1600 || len(ax.Image) > 20<<20 {
+				return Snapshot{}, errors.New("capture_exceeds_budget")
+			}
+			snapshot.Image = ax.Image
+			snapshot.Width = ax.Width
+			snapshot.Height = ax.Height
+		}
+	} else if capture {
+		data, width, height, cErr := captureDesktopWindow(ctx, *target)
+		if cErr != nil {
+			return Snapshot{}, cErr
 		}
 		snapshot.Image = base64.StdEncoding.EncodeToString(data)
 		snapshot.Width = width
@@ -414,6 +441,20 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 		return errors.New("target_app_changed")
 	}
 	setForegroundWindow.Call(hwnd)
+	if !windowForeground(hwnd, app.PID) {
+		front, _, _ := foregroundWindow.Call()
+		if front != 0 {
+			var frontPID uint32
+			frontTID, _, _ := getWindowPID.Call(front, uintptr(unsafe.Pointer(&frontPID)))
+			curTID, _, _ := getCurrentThreadID.Call()
+			if frontTID != 0 && curTID != 0 && frontTID != curTID {
+				attachThreadInput.Call(curTID, frontTID, 1)
+				bringWindowToTop.Call(hwnd)
+				setForegroundWindow.Call(hwnd)
+				attachThreadInput.Call(curTID, frontTID, 0)
+			}
+		}
+	}
 	for i := 0; i < 50 && !windowForeground(hwnd, app.PID); i++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -443,10 +484,14 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 	}
 	if action.Action == "type" || action.Action == "key" {
 		var focus struct {
-			Secure bool `json:"secure"`
+			Secure bool   `json:"secure"`
+			Error  string `json:"error"`
 		}
 		if err := windowsAX(ctx, app.PID, hwnd, "focused", &focus); err != nil {
 			return err
+		}
+		if focus.Error != "" {
+			return errors.New(focus.Error)
 		}
 		if focus.Secure {
 			return errors.New("secure_field_requires_manual_input")
@@ -599,6 +644,37 @@ func (nativeBackend) Input(ctx context.Context, app App, window Window, action A
 			time.Sleep(10 * time.Millisecond)
 		}
 		return nil
+	}
+	var clickModHeld []uint16
+	if len(action.Modifiers) > 0 {
+		chord, mErr := ParseModifiers(action.Modifiers)
+		if mErr != nil {
+			return mErr
+		}
+		if chord.Meta {
+			return errors.New("system_shortcut_not_allowed")
+		}
+		var mods []uint16
+		if chord.Control {
+			mods = append(mods, 17)
+		}
+		if chord.Alt {
+			mods = append(mods, 18)
+		}
+		if chord.Shift {
+			mods = append(mods, 16)
+		}
+		defer func() {
+			for i := len(clickModHeld) - 1; i >= 0; i-- {
+				_ = sendWindowsKey(clickModHeld[i], 2)
+			}
+		}()
+		for _, mod := range mods {
+			if err := sendWindowsKey(mod, 0); err != nil {
+				return err
+			}
+			clickModHeld = append(clickModHeld, mod)
+		}
 	}
 	for i := 0; i < max(1, action.ClickCount); i++ {
 		if err := check(); err != nil {

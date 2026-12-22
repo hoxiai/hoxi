@@ -20,14 +20,20 @@ NSString *hoxiExtractChildLabel(NSArray *children, int depth, int *budget);
 NSArray *hoxiAppWindows(pid_t pid);
 id hoxiSelectedAXWindow(AXUIElementRef root, NSArray *windows, NSDictionary *selected);
 CGEventFlags hoxiKeyFlags(NSDictionary *key);
+CGEventFlags hoxiModifiersFlags(id modifiers);
 CGKeyCode hoxiKeyCode(NSString *key);
 void hoxiPostKeyToPid(pid_t pid, CGKeyCode code, CGEventFlags eventFlags);
 
+NSDictionary *hoxiPermissions(NSDictionary *request);
 NSDictionary *hoxiSemanticInput(NSDictionary *payload);
 NSDictionary *hoxiBackgroundInput(NSDictionary *payload);
 NSDictionary *hoxiUserIdle(void);
 NSDictionary *hoxiCursorPosition(void);
 NSDictionary *hoxiCaptureWindow(CGWindowID windowID, double minCaptureEpochSec);
+NSDictionary *hoxiCaptureWindowRegion(NSDictionary *payload);
+NSDictionary *hoxiOCRRecognize(NSDictionary *payload);
+NSDictionary *hoxiListMenus(NSDictionary *payload);
+NSDictionary *hoxiTriggerMenu(NSDictionary *payload);
 void hoxiReleaseCaptureCache(CGWindowID windowID);
 
 #endif

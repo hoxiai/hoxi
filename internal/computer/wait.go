@@ -22,9 +22,10 @@ func conditionPollStep(elapsed time.Duration) time.Duration {
 
 // WaitCondition describes a visible UI postcondition, not a business receipt.
 type WaitCondition struct {
-	Kind string `json:"kind"`
-	Name string `json:"name,omitempty"`
-	Role string `json:"role,omitempty"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name,omitempty"`
+	Role  string `json:"role,omitempty"`
+	Match string `json:"match,omitempty"` // "exact" (default) or "contains"
 }
 
 type WaitResult struct {
@@ -37,17 +38,46 @@ func (c WaitCondition) Validate(window string) error {
 	if window == "" || len(window) > 64 {
 		return errors.New("condition_requires_window_id")
 	}
+	match := strings.ToLower(strings.TrimSpace(c.Match))
+	if match != "" && match != "exact" && match != "contains" {
+		return errors.New("invalid_wait_condition")
+	}
 	switch c.Kind {
-	case "element_present", "element_absent":
+	case "element_present", "element_absent", "text_present", "text_absent":
 		if strings.TrimSpace(c.Name) != "" && len(c.Name) <= 256 && len(c.Role) <= 80 {
 			return nil
 		}
-	case "window_changed":
-		if c.Name == "" && c.Role == "" {
+	case "window_changed", "ui_stable":
+		if c.Name == "" && c.Role == "" && match == "" {
 			return nil
 		}
 	}
 	return errors.New("invalid_wait_condition")
+}
+
+func (c WaitCondition) matchesElement(elem Element) bool {
+	if elem.Secure || elem.WindowBounds == nil {
+		return false
+	}
+	if c.Role != "" && elem.Role != c.Role {
+		return false
+	}
+	contains := strings.EqualFold(strings.TrimSpace(c.Match), "contains") ||
+		c.Kind == "text_present" || c.Kind == "text_absent"
+	if !contains {
+		return elem.Name == c.Name
+	}
+	needle := strings.ToLower(strings.TrimSpace(c.Name))
+	if needle == "" {
+		return false
+	}
+	if strings.Contains(strings.ToLower(elem.Name), needle) {
+		return true
+	}
+	if (c.Kind == "text_present" || c.Kind == "text_absent") && strings.Contains(strings.ToLower(elem.Value), needle) {
+		return true
+	}
+	return false
 }
 
 func (c WaitCondition) matches(window string, snap Snapshot) bool {
@@ -55,16 +85,20 @@ func (c WaitCondition) matches(window string, snap Snapshot) bool {
 		return snap.WindowID != window
 	}
 	for _, elem := range snap.Elements {
-		if !elem.Secure && elem.WindowBounds != nil && elem.Name == c.Name && (c.Role == "" || elem.Role == c.Role) {
-			return c.Kind == "element_present"
+		if c.matchesElement(elem) {
+			return c.Kind == "element_present" || c.Kind == "text_present"
 		}
 	}
-	return c.Kind == "element_absent" && snap.ElementsComplete
+	return (c.Kind == "element_absent" || c.Kind == "text_absent") && snap.ElementsComplete
 }
 
 // Wait performs no input and does not hold the desktop operation slot between
 // samples. It is pinned to the grant that was active when the request started.
 func (s *Service) Wait(ctx context.Context, scope Scope, window string, duration time.Duration, image bool, condition *WaitCondition) (WaitResult, error) {
+	return s.WaitWithOptions(ctx, scope, window, duration, ObserveOptions{Image: image}, condition)
+}
+
+func (s *Service) WaitWithOptions(ctx context.Context, scope Scope, window string, duration time.Duration, opts ObserveOptions, condition *WaitCondition) (WaitResult, error) {
 	if duration <= 0 || duration > MaxWaitDuration {
 		return WaitResult{}, errors.New("invalid_wait_seconds")
 	}
@@ -100,7 +134,7 @@ func (s *Service) Wait(ctx context.Context, scope Scope, window string, duration
 		if err := sleepContext(op, duration); err != nil {
 			return WaitResult{}, context.Cause(op)
 		}
-		snap, err := s.observe(op, scope, window, image, &epoch, nil)
+		snap, err := s.observeWithOptions(op, scope, window, opts, &epoch, nil)
 		if err != nil {
 			if cause := context.Cause(op); cause != nil {
 				err = cause
@@ -112,19 +146,40 @@ func (s *Service) Wait(ctx context.Context, scope Scope, window string, duration
 
 	poll, done := context.WithTimeout(op, duration)
 	defer done()
-	match := func(snap Snapshot) bool { return condition.matches(window, snap) }
+	var prevFP string
+	stableHits := 0
+	match := func(snap Snapshot) bool {
+		if condition.Kind == "ui_stable" {
+			fp := snapshotAXFingerprint(snap)
+			if fp != "" && fp == prevFP {
+				stableHits++
+				return stableHits >= 1
+			}
+			prevFP = fp
+			stableHits = 0
+			return false
+		}
+		return condition.matches(window, snap)
+	}
 	inspectWindow := window
 	if condition.Kind == "window_changed" {
 		inspectWindow = ""
 	}
+	pollOpts := ObserveOptions{Image: false}
 	for poll.Err() == nil {
 		record := match
-		if image {
+		if opts.Image {
 			record = func(Snapshot) bool { return false }
 		}
-		snap, err := s.observe(poll, scope, inspectWindow, false, &epoch, record)
-		if err == nil && image && match(snap) {
-			snap, err = s.observe(poll, scope, inspectWindow, true, &epoch, match)
+		snap, err := s.observeWithOptions(poll, scope, inspectWindow, pollOpts, &epoch, record)
+		if err == nil && opts.Image && match(snap) {
+			// For ui_stable, accept the final screenshot snapshot unconditionally
+			// after stability was reached.
+			finalRecord := match
+			if condition.Kind == "ui_stable" {
+				finalRecord = func(Snapshot) bool { return true }
+			}
+			snap, err = s.observeWithOptions(poll, scope, inspectWindow, opts, &epoch, finalRecord)
 		}
 		if err != nil {
 			if poll.Err() != nil {
