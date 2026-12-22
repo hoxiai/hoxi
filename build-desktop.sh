@@ -8,9 +8,11 @@ BUILD_RELEASE=1
 BUILD_DEV=1
 INSTALL_RELEASE=1
 BUILD_DMG=0
+BUILD_PKG=0
 NOTARIZE=0
 NOTARY_PROFILE="${NOTARY_PROFILE:-hoxi-notary}"
 SIGN_IDENTITY=""
+INSTALLER_IDENTITY=""
 BUILD_VERSION="${HOXI_BUILD_VERSION:-}"
 TARGET_ARCH="${HOXI_TARGET_ARCH:-}"
 BUILD_REGION="${HOXI_BUILD_REGION:-}"
@@ -59,6 +61,10 @@ while [[ $# -gt 0 ]]; do
       BUILD_DMG=1
       shift
       ;;
+    --pkg)
+      BUILD_PKG=1
+      shift
+      ;;
     --notarize)
       BUILD_DMG=1
       NOTARIZE=1
@@ -70,6 +76,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --identity)
       SIGN_IDENTITY="$2"
+      shift 2
+      ;;
+    --installer-identity)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "--installer-identity requires a value" >&2; exit 1; }
+      INSTALLER_IDENTITY="$2"
       shift 2
       ;;
     *)
@@ -295,6 +306,33 @@ if [[ "${NOTARIZE}" -eq 1 && "${CURRENT_IDENTITY}" == "-" ]]; then
   exit 1
 fi
 
+resolve_installer_identity() {
+  if [[ -n "${INSTALLER_IDENTITY}" ]]; then
+    echo "${INSTALLER_IDENTITY}"
+    return 0
+  fi
+  if [[ -n "${HOXI_INSTALLER_IDENTITY:-}" ]]; then
+    echo "${HOXI_INSTALLER_IDENTITY}"
+    return 0
+  fi
+  local id
+  id="$(security find-identity -p basic -v 2>/dev/null | grep 'Developer ID Installer:' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  if [[ -n "${id}" ]]; then
+    echo "${id}"
+    return 0
+  fi
+  echo "-"
+}
+
+CURRENT_INSTALLER_IDENTITY="-"
+if [[ "${BUILD_PKG}" -eq 1 ]]; then
+  CURRENT_INSTALLER_IDENTITY="$(resolve_installer_identity)"
+  if [[ "${NOTARIZE}" -eq 1 && "${CURRENT_INSTALLER_IDENTITY}" == "-" ]]; then
+    echo "Notarizing a .pkg requires a Developer ID Installer signing identity (--installer-identity or HOXI_INSTALLER_IDENTITY)." >&2
+    exit 1
+  fi
+fi
+
 bundle_and_sign_macos_app() {
   local app_path="$1"
   local bundle_id="$2"
@@ -494,6 +532,20 @@ if [[ "${BUILD_RELEASE}" -eq 1 ]]; then
         xcrun stapler staple "${APP_PATH}"
         xcrun stapler validate "${APP_PATH}"
         echo "🎉 Notarization and Stapling complete! Distribution DMG is ready."
+      fi
+    fi
+
+    if [[ "${BUILD_PKG}" -eq 1 ]]; then
+      PKG_PATH="build/bin/Hoxi.pkg"
+      ./scripts/package-pkg.sh "${APP_PATH}" "${PKG_PATH}" "${BUILD_VERSION}" "${CURRENT_INSTALLER_IDENTITY}"
+
+      if [[ "${NOTARIZE}" -eq 1 ]]; then
+        echo "☁️  Submitting ${PKG_PATH} to Apple Notary Service (profile: ${NOTARY_PROFILE})..."
+        xcrun notarytool submit "${PKG_PATH}" --keychain-profile "${NOTARY_PROFILE}" --wait
+        echo "📎 Stapling notarization ticket to ${PKG_PATH}..."
+        xcrun stapler staple "${PKG_PATH}"
+        xcrun stapler validate "${PKG_PATH}"
+        echo "🎉 Notarization and Stapling complete! Universal PKG is ready."
       fi
     fi
 

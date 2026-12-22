@@ -981,6 +981,19 @@ FunctionEnd
     Pop $0
 !macroend
 
+!macro hoxi.applyRuntimePresetApp
+    Push $0
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\hoxi-preset.ps1" "hoxi-preset.ps1"
+    FileOpen $0 "$PLUGINSDIR\hoxi-cmdline.txt" w
+    FileWrite $0 "$CMDLINE"
+    FileClose $0
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\hoxi-preset.ps1" -ExePath "$EXEPATH" -WorkDir "$PROFILE\.hoxi\work" -CmdLineFile "$PLUGINSDIR\hoxi-cmdline.txt"'
+    Delete "$PLUGINSDIR\hoxi-cmdline.txt"
+    Pop $0
+    Pop $0
+!macroend
+
 Section
     SetAutoClose true
     !insertmacro wails.setShellContext
@@ -1023,6 +1036,8 @@ Section
     File "/oname=${ARG_HOXI_CHANNEL_ARCHIVE_NAME}" "${ARG_HOXI_CHANNEL_ARCHIVE_FILE}"
   !endif
     SetOutPath $INSTDIR
+!else
+    !insertmacro hoxi.applyRuntimePresetApp
 !endif
 !ifdef ARG_HOXI_CHANNEL_APP_ID
   !ifndef ARG_HOXI_CHANNEL_APP_NAME

@@ -14,7 +14,11 @@ candidate without editing the project configuration.
 builds the matching `darwin/<arch>` slice with the built-in Go Native Agent Engine
 and embedded pure-Go SQLite (`internal/sqlitecli`)—omitting external `opencode`
 sidecar bundling by default (`HOXI_BUNDLE_OPENCODE=0`, optional opt-in via
-`HOXI_BUNDLE_OPENCODE=1`). Release verification is arch-aware: it asserts the
+`HOXI_BUNDLE_OPENCODE=1`). Passing `--pkg` (with `--installer-identity` /
+`HOXI_INSTALLER_IDENTITY` when notarizing) additionally builds a single universal
+macOS `.pkg` (`scripts/package-pkg.sh`) that reads optional preset app tags
+(`__app-<id>[__tab-<tab>]__`) from the installer filename at install time without
+re-signing per app. Release verification is arch-aware: it asserts the
 requested Mach-O slice (arm64 or x86_64) on the app, any optional sidecar, and any
 Sparkle framework.
 

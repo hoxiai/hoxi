@@ -7,6 +7,8 @@ INSTALL_DIR=""
 BIN_DIR=""
 PROXY_URL="${HOXI_INSTALL_PROXY:-}"
 MIRROR_PREFIX="${HOXI_INSTALL_MIRROR:-}"
+PRESET_APP="${HOXI_INSTALL_APP:-}"
+PRESET_APP_TAB="${HOXI_INSTALL_APP_TAB:-}"
 INSTALL_CLI=1
 UNINSTALL=0
 PURGE=0
@@ -23,6 +25,8 @@ Options:
   --proxy <url>          HTTP/HTTPS/SOCKS5 proxy URL for downloads
   --mirror <prefix>      Download mirror prefix for GitHub release archives
                          (SHA-256 checksums are always verified from official origin)
+  --app <app-id>         Preset target Work App to open on first launch
+  --app-tab <tab-id>     Optional main tab within the preset Work App
   --no-cli               Skip creating the 'hoxi' command symlink
   --uninstall            Remove Hoxi application and CLI symlink (keeps ~/.hoxi)
   --purge                With --uninstall, also remove ~/.hoxi user data
@@ -55,6 +59,16 @@ while [ $# -gt 0 ]; do
     --mirror)
       [ $# -ge 2 ] || { echo "Error: --mirror requires a value" >&2; exit 1; }
       MIRROR_PREFIX="$2"
+      shift 2
+      ;;
+    --app)
+      [ $# -ge 2 ] || { echo "Error: --app requires a value" >&2; exit 1; }
+      PRESET_APP="$2"
+      shift 2
+      ;;
+    --app-tab)
+      [ $# -ge 2 ] || { echo "Error: --app-tab requires a value" >&2; exit 1; }
+      PRESET_APP_TAB="$2"
       shift 2
       ;;
     --no-cli)
@@ -115,6 +129,34 @@ HOME_DIR="${HOME:-}"
 if [ -z "$HOME_DIR" ]; then
   echo "Error: HOME environment variable is not set" >&2
   exit 1
+fi
+
+is_single_line_match() {
+  val="$1"
+  pattern="$2"
+  case "$val" in
+    *"
+"*) return 1 ;;
+  esac
+  printf '%s\n' "$val" | grep -Eq "$pattern"
+}
+
+if [ -n "$PRESET_APP" ]; then
+  PRESET_APP="$(printf '%s' "$PRESET_APP" | tr '[:upper:]' '[:lower:]')"
+  if [ "${#PRESET_APP}" -gt 64 ] || [ "$PRESET_APP" = "general" ] || ! is_single_line_match "$PRESET_APP" '^[a-z0-9]+([._-][a-z0-9]+)*$'; then
+    echo "Error: invalid --app value '$PRESET_APP'" >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$PRESET_APP_TAB" ]; then
+  if [ "${#PRESET_APP_TAB}" -gt 64 ] || ! is_single_line_match "$PRESET_APP_TAB" '^[A-Za-z0-9]+([._-][A-Za-z0-9]+)*$'; then
+    echo "Error: invalid --app-tab value '$PRESET_APP_TAB'" >&2
+    exit 1
+  fi
+  if [ -z "$PRESET_APP" ]; then
+    PRESET_APP_TAB=""
+  fi
 fi
 
 XDG_DATA="${XDG_DATA_HOME:-$HOME_DIR/.local/share}"
@@ -456,6 +498,45 @@ if [ "$INSTALL_CLI" -eq 1 ]; then
         ;;
     esac
   fi
+fi
+
+if [ -n "$PRESET_APP" ]; then
+  HOXI_STATE_DIR="${HOXI_HOME:-$HOME_DIR/.hoxi}"
+  WORK_SEED_DIR="$HOXI_STATE_DIR/work"
+  if [ -L "$HOXI_STATE_DIR" ] || [ -L "$WORK_SEED_DIR" ]; then
+    echo "Error: refusing to write preset seed into symlinked directory $WORK_SEED_DIR" >&2
+    exit 1
+  fi
+  mkdir -p "$WORK_SEED_DIR"
+  SEED_TMP="$WORK_SEED_DIR/.channel-seed.$$.tmp"
+  SEED_DST="$WORK_SEED_DIR/channel-seed.json"
+  if [ -n "$PRESET_APP_TAB" ]; then
+    cat > "$SEED_TMP" <<EOF
+{
+  "schemaVersion": "hoxi.channel-seed/v1",
+  "channelId": "$PRESET_APP",
+  "defaultSurface": "work",
+  "defaultAppId": "$PRESET_APP",
+  "defaultTab": "$PRESET_APP_TAB",
+  "skipOnboarding": true,
+  "shellMode": "app-focused"
+}
+EOF
+  else
+    cat > "$SEED_TMP" <<EOF
+{
+  "schemaVersion": "hoxi.channel-seed/v1",
+  "channelId": "$PRESET_APP",
+  "defaultSurface": "work",
+  "defaultAppId": "$PRESET_APP",
+  "skipOnboarding": true,
+  "shellMode": "app-focused"
+}
+EOF
+  fi
+  chmod 0600 "$SEED_TMP"
+  mv -f "$SEED_TMP" "$SEED_DST"
+  echo "==> Configured preset launch app: $PRESET_APP${PRESET_APP_TAB:+ (tab: $PRESET_APP_TAB)}"
 fi
 
 if [ "$NO_LAUNCH_HINT" -eq 0 ] && [ "$PLATFORM" = "linux" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then

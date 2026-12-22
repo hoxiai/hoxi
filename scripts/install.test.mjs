@@ -8,8 +8,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.dirname(scriptsDir);
 const installSh = path.join(scriptsDir, "install.sh");
 const installPs1 = path.join(scriptsDir, "install.ps1");
+const macosPresetSeedSh = path.join(scriptsDir, "macos-preset-seed.sh");
+const packagePkgSh = path.join(scriptsDir, "package-pkg.sh");
+const winPresetPs1 = path.join(repoRoot, "build/windows/installer/hoxi-preset.ps1");
+const winNsi = path.join(repoRoot, "build/windows/installer/project.nsi");
 
 test("install.sh passes POSIX sh syntax validation and install.ps1 isolates -Portable mode", () => {
   const syntax = spawnSync("sh", ["-n", installSh], { encoding: "utf8" });
@@ -20,8 +25,25 @@ test("install.sh passes POSIX sh syntax validation and install.ps1 isolates -Por
   assert.match(psContent, /if \(-not \$Portable\) \{\s*Add-UserPathEntry/m);
   assert.match(psContent, /\[string\]\$Mirror = \$env:HOXI_INSTALL_MIRROR/);
   assert.match(psContent, /\[string\]\$Proxy = \$env:HOXI_INSTALL_PROXY/);
+  assert.match(psContent, /\[string\]\$App = \$env:HOXI_INSTALL_APP/);
+  assert.match(psContent, /\[string\]\$AppTab = \$env:HOXI_INSTALL_APP_TAB/);
   assert.match(psContent, /Build-MirrorUrl/);
   assert.match(psContent, /Mirror URL must use HTTPS/);
+
+  const nsiContent = fs.readFileSync(winNsi, "utf8");
+  assert.match(nsiContent, /hoxi\.applyRuntimePresetApp/);
+  assert.match(nsiContent, /hoxi-preset\.ps1/);
+
+  const winPresetContent = fs.readFileSync(winPresetPs1, "utf8");
+  assert.match(winPresetContent, /hoxi\.channel-seed\/v1/);
+  assert.match(winPresetContent, /__app-/);
+  assert.match(winPresetContent, /Zone\.Identifier/);
+  assert.match(winPresetContent, /Test-AllowedPresetHost/);
+
+  const macPresetSyntax = spawnSync("bash", ["-n", macosPresetSeedSh], { encoding: "utf8" });
+  assert.equal(macPresetSyntax.status, 0, macPresetSyntax.stderr);
+  const pkgSyntax = spawnSync("bash", ["-n", packagePkgSh], { encoding: "utf8" });
+  assert.equal(pkgSyntax.status, 0, pkgSyntax.stderr);
 });
 
 test("install.sh installs Linux bundle, enforces official SHA-256 over tampered mirrors, and uninstalls cleanly", { skip: process.platform === "win32" }, (t) => {
@@ -143,6 +165,42 @@ test("install.sh installs Linux bundle, enforces official SHA-256 over tampered 
   assert.equal(fs.existsSync(desktopEntryPath), true);
   assert.match(fs.readFileSync(desktopEntryPath, "utf8"), /Exec=".*\/Hoxi" %U/);
 
+  // 4b. --app / --app-tab reject invalid values and write strict hoxi.channel-seed/v1 when valid.
+  for (const badArgs of [
+    ["--app", "general"],
+    ["--app", "../evil"],
+    ["--app", "bad__id"],
+    ["--app", "cutark", "--app-tab", "a/b"],
+  ]) {
+    const badRes = runInstaller(["--install-dir", installDir, "--bin-dir", binDir, ...badArgs]);
+    assert.notEqual(badRes.status, 0, `expected invalid args ${badArgs.join(" ")} to fail`);
+  }
+
+  const presetOk = runInstaller([
+    "--install-dir",
+    installDir,
+    "--bin-dir",
+    binDir,
+    "--mirror",
+    pathToFileURL(path.join(root, "mirror-valid")).href,
+    "--app",
+    "CutArk",
+    "--app-tab",
+    "studio",
+  ]);
+  assert.equal(presetOk.status, 0, presetOk.stderr);
+  const seedFile = path.join(hoxiState, "work/channel-seed.json");
+  assert.equal(fs.existsSync(seedFile), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(seedFile, "utf8")), {
+    schemaVersion: "hoxi.channel-seed/v1",
+    channelId: "cutark",
+    defaultSurface: "work",
+    defaultAppId: "cutark",
+    defaultTab: "studio",
+    skipOnboarding: true,
+    shellMode: "app-focused",
+  });
+
   // 5. --uninstall removes bundle, desktop entry, and CLI symlink while preserving ~/.hoxi.
   const uninst = runInstaller(["--uninstall", "--install-dir", installDir, "--bin-dir", binDir]);
   assert.equal(uninst.status, 0, uninst.stderr);
@@ -155,4 +213,127 @@ test("install.sh installs Linux bundle, enforces official SHA-256 over tampered 
   const purge = runInstaller(["--uninstall", "--purge", "--install-dir", installDir, "--bin-dir", binDir]);
   assert.equal(purge.status, 0, purge.stderr);
   assert.equal(fs.existsSync(hoxiState), false);
+});
+
+test("macos-preset-seed.sh extracts preset app safely from filenames and kMDItemWhereFroms", { skip: process.platform !== "darwin" }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hoxi-macos-preset-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const runSeed = (pkgPath) => {
+    const workDir = fs.mkdtempSync(path.join(root, "work-"));
+    const res = spawnSync("bash", [macosPresetSeedSh, pkgPath, workDir], { encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    const seedPath = path.join(workDir, "channel-seed.json");
+    return fs.existsSync(seedPath) ? JSON.parse(fs.readFileSync(seedPath, "utf8")) : null;
+  };
+
+  // Plain installer filename writes no channel seed.
+  assert.equal(runSeed(path.join(root, "Hoxi-0.8.2-darwin-arm64.pkg")), null);
+
+  // Directory name carrying a fake tag is ignored (basename only).
+  const fakeDir = path.join(root, "__app-evil__");
+  fs.mkdirSync(fakeDir, { recursive: true });
+  assert.equal(runSeed(path.join(fakeDir, "Hoxi-0.8.2-darwin-arm64.pkg")), null);
+
+  // Standard app-only tag + Safari/Chrome duplicate suffixes.
+  for (const name of [
+    "Hoxi-0.8.2-darwin-arm64__app-cutark__.pkg",
+    "Hoxi-0.8.2-darwin-arm64__app-cutark__-1.pkg",
+    "Hoxi-0.8.2-darwin-arm64__app-cutark__ 2.pkg",
+    "Hoxi-0.8.2-darwin-arm64__app-cutark__ (1).pkg",
+    "Hoxi-0.8.2-darwin-arm64__app-cutark__ (1)__tab-evil__.pkg",
+  ]) {
+    assert.deepEqual(runSeed(path.join(root, name)), {
+      schemaVersion: "hoxi.channel-seed/v1",
+      channelId: "cutark",
+      defaultSurface: "work",
+      defaultAppId: "cutark",
+      skipOnboarding: true,
+      shellMode: "app-focused",
+    }, `failed on ${name}`);
+  }
+
+  // App + tab (preserves tab case, normalizes app lowercase, survives duplicate suffix).
+  assert.deepEqual(
+    runSeed(path.join(root, "Hoxi-0.8.2-darwin-arm64__APP-CutArk__tab-MyStudio__-1.pkg")),
+    {
+      schemaVersion: "hoxi.channel-seed/v1",
+      channelId: "cutark",
+      defaultSurface: "work",
+      defaultAppId: "cutark",
+      defaultTab: "MyStudio",
+      skipOnboarding: true,
+      shellMode: "app-focused",
+    }
+  );
+
+  // Invalid or reserved app IDs fail closed.
+  for (const badName of [
+    "Hoxi-0.8.2__app-general__.pkg",
+    "Hoxi-0.8.2__app-bad..id__.pkg",
+    "Hoxi-0.8.2__app--leading__.pkg",
+    "Hoxi-0.8.2__app-unclosed.pkg",
+  ]) {
+    assert.equal(runSeed(path.join(root, badName)), null, `expected reject on ${badName}`);
+  }
+
+  // Invalid tab is dropped while keeping a valid app ID.
+  assert.deepEqual(
+    runSeed(path.join(root, "Hoxi-0.8.2__app-cutark__tab-bad..tab__.pkg")),
+    {
+      schemaVersion: "hoxi.channel-seed/v1",
+      channelId: "cutark",
+      defaultSurface: "work",
+      defaultAppId: "cutark",
+      skipOnboarding: true,
+      shellMode: "app-focused",
+    }
+  );
+
+  // Fallback: kMDItemWhereFroms xattr with official HTTPS URL.
+  const attachWhereFroms = (filePath, urls) => {
+    fs.writeFileSync(filePath, "fake-pkg");
+    const binPlist = spawnSync("plutil", ["-convert", "binary1", "-o", "-", "-"], {
+      input: JSON.stringify(urls),
+      encoding: null,
+    });
+    assert.equal(binPlist.status, 0);
+    const hex = binPlist.stdout.toString("hex");
+    const setAttr = spawnSync("xattr", ["-wx", "com.apple.metadata:kMDItemWhereFroms", hex, filePath], { encoding: "utf8" });
+    assert.equal(setAttr.status, 0, setAttr.stderr);
+  };
+
+  const wfOfficial = path.join(root, "Hoxi-0.8.2-wherefroms-ok.pkg");
+  attachWhereFroms(wfOfficial, ["https://hoxi.ai/api/hoxi/download?platform=mac-arm64&app=cutark&tab=studio"]);
+  assert.deepEqual(runSeed(wfOfficial), {
+    schemaVersion: "hoxi.channel-seed/v1",
+    channelId: "cutark",
+    defaultSurface: "work",
+    defaultAppId: "cutark",
+    defaultTab: "studio",
+    skipOnboarding: true,
+    shellMode: "app-focused",
+  });
+
+  // Untrusted host, HTTP, credentials, and non-default port in kMDItemWhereFroms are rejected.
+  for (const [idx, badUrl] of [
+    "http://hoxi.ai/api/hoxi/download?app=cutark",
+    "https://evil.example/api/hoxi/download?app=cutark",
+    "https://hoxi.ai.evil.example/download?app=cutark",
+    "https://user@hoxi.ai/api/hoxi/download?app=cutark",
+    "https://hoxi.ai:8443/api/hoxi/download?app=cutark",
+    "https://hoxi.ai/api/hoxi/download?app=general",
+  ].entries()) {
+    const p = path.join(root, `Hoxi-0.8.2-wherefroms-bad-${idx}.pkg`);
+    attachWhereFroms(p, [badUrl]);
+    assert.equal(runSeed(p), null, `expected reject on ${badUrl}`);
+  }
+
+  // Refuses to write into a symlinked work directory.
+  const realTarget = fs.mkdtempSync(path.join(root, "real-target-"));
+  const symlinkWorkDir = path.join(root, "symlink-work");
+  fs.symlinkSync(realTarget, symlinkWorkDir);
+  const symRes = spawnSync("bash", [macosPresetSeedSh, path.join(root, "Hoxi-0.8.2__app-cutark__.pkg"), symlinkWorkDir], { encoding: "utf8" });
+  assert.equal(symRes.status, 0);
+  assert.equal(fs.existsSync(path.join(realTarget, "channel-seed.json")), false);
 });

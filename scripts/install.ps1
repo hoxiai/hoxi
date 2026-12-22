@@ -16,12 +16,32 @@ param(
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\Hoxi"),
   [string]$Mirror = $env:HOXI_INSTALL_MIRROR,
   [string]$Proxy = $env:HOXI_INSTALL_PROXY,
+  [string]$App = $env:HOXI_INSTALL_APP,
+  [string]$AppTab = $env:HOXI_INSTALL_APP_TAB,
   [switch]$Portable,
   [switch]$NoLaunch
 )
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$PresetApp = ""
+if (-not [string]::IsNullOrWhiteSpace($App)) {
+  $PresetApp = $App.Trim().ToLowerInvariant()
+  if ($PresetApp.Length -gt 64 -or $PresetApp -eq "general" -or $PresetApp -cnotmatch '^[a-z0-9]+(?:[._-][a-z0-9]+)*$') {
+    throw "Invalid -App value: $App"
+  }
+}
+$PresetAppTab = ""
+if (-not [string]::IsNullOrWhiteSpace($AppTab)) {
+  $PresetAppTab = $AppTab.Trim()
+  if ($PresetAppTab.Length -gt 64 -or $PresetAppTab -cnotmatch '^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$') {
+    throw "Invalid -AppTab value: $AppTab"
+  }
+  if ([string]::IsNullOrEmpty($PresetApp)) {
+    $PresetAppTab = ""
+  }
+}
 
 # Pick the release asset architecture for this machine: native ARM64 Windows uses
 # the arm64 build, everything else (x64 or x64-emulated) uses amd64.
@@ -156,7 +176,15 @@ if ($SetupAsset -and -not $Portable) {
   $Downloaded = Get-VerifiedDownload -AssetUrl $SetupAsset.browser_download_url -FileName $SetupName
   try {
     Write-Host "==> Running Hoxi Setup Installer ($Ver)..." -ForegroundColor Cyan
-    $Proc = Start-Process -FilePath $Downloaded.FilePath -ArgumentList @("/S", "/D=$InstallDir") -Wait -PassThru
+    $SetupArgs = @("/S")
+    if (-not [string]::IsNullOrEmpty($PresetApp)) {
+      $SetupArgs += "/APP=$PresetApp"
+      if (-not [string]::IsNullOrEmpty($PresetAppTab)) {
+        $SetupArgs += "/APPTAB=$PresetAppTab"
+      }
+    }
+    $SetupArgs += "/D=$InstallDir"
+    $Proc = Start-Process -FilePath $Downloaded.FilePath -ArgumentList $SetupArgs -Wait -PassThru
     if ($Proc.ExitCode -ne 0) {
       throw "Hoxi Setup exited with code $($Proc.ExitCode)"
     }
@@ -226,6 +254,37 @@ if ($SetupAsset -and -not $Portable) {
 
 if (-not $Portable) {
   Add-UserPathEntry -Dir $InstallDir
+}
+
+if (-not [string]::IsNullOrEmpty($PresetApp)) {
+  $HoxiHome = if (-not [string]::IsNullOrWhiteSpace($env:HOXI_HOME)) { $env:HOXI_HOME } else { Join-Path $env:USERPROFILE ".hoxi" }
+  $WorkSeedDir = Join-Path $HoxiHome "work"
+  foreach ($d in @($HoxiHome, $WorkSeedDir)) {
+    if (Test-Path -LiteralPath $d) {
+      $attr = (Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue).Attributes
+      if ($attr -and (($attr -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Refusing to write preset seed into reparse point directory: $d"
+      }
+    }
+  }
+  New-Item -ItemType Directory -Path $WorkSeedDir -Force | Out-Null
+  $SeedObj = [ordered]@{
+    schemaVersion  = "hoxi.channel-seed/v1"
+    channelId      = $PresetApp
+    defaultSurface = "work"
+    defaultAppId   = $PresetApp
+    skipOnboarding = $true
+    shellMode      = "app-focused"
+  }
+  if (-not [string]::IsNullOrEmpty($PresetAppTab)) {
+    $SeedObj["defaultTab"] = $PresetAppTab
+  }
+  $SeedJson = ($SeedObj | ConvertTo-Json -Depth 4) + "`n"
+  $SeedDst = Join-Path $WorkSeedDir "channel-seed.json"
+  $SeedTmp = Join-Path $WorkSeedDir (".channel-seed." + [System.Guid]::NewGuid().ToString("N") + ".tmp")
+  [System.IO.File]::WriteAllText($SeedTmp, $SeedJson, (New-Object System.Text.UTF8Encoding($false)))
+  Move-Item -LiteralPath $SeedTmp -Destination $SeedDst -Force
+  Write-Host "==> Configured preset launch app: $PresetApp$(if ($PresetAppTab) { " (tab: $PresetAppTab)" })" -ForegroundColor Green
 }
 
 $InstalledExe = Join-Path $InstallDir "Hoxi.exe"

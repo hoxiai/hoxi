@@ -626,7 +626,7 @@ test("Windows NSIS installer uses valid ASCII ${U+XXXX} escapes and compiles wit
     fs.mkdirSync(tmpInst, { recursive: true });
     fs.mkdirSync(path.join(dir, "build", "bin"), { recursive: true });
     fs.copyFileSync(path.join(scripts, "../build/windows/icon.ico"), path.join(dir, "build/windows/icon.ico"));
-    for (const file of ["banner.bmp", "btn_primary.bmp", "btn_secondary.bmp", "input_box.bmp", "divider.bmp", "chk_on.bmp", "chk_off.bmp", "header.bmp", "wizard.bmp", "project.nsi"]) {
+    for (const file of ["banner.bmp", "btn_primary.bmp", "btn_secondary.bmp", "input_box.bmp", "divider.bmp", "chk_on.bmp", "chk_off.bmp", "header.bmp", "wizard.bmp", "hoxi-preset.ps1", "project.nsi"]) {
       fs.copyFileSync(path.join(installerDir, file), path.join(tmpInst, file));
     }
     for (const notice of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
