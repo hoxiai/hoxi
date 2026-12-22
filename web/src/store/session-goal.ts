@@ -13,7 +13,7 @@ import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";
 import { canRevertSession } from "./session-capabilities";
 import { revertToHere } from "./session-revert";
 import { startNewThreadDraft } from "./session-sandbox";
-import { openSideChat, resolveSideChatModel, submitSideChatQuestion } from "./side-chat";
+import { isSideChatBusy, openSideChat, resolveSideChatModel, submitSideChatQuestion } from "./side-chat";
 import { dispatchSessionPrompt } from "./workspace-session-messages";
 import { loadSessionMessagesOnly } from "./workspace-sessions";
 import { setWorkspace, workspace } from "./workspace-state";
@@ -242,7 +242,7 @@ export function prepareComposerSubmission(typed: string, directory: string, expa
 export async function submitSessionPrompt(
   input: string | PreparedComposerSubmission,
   targetSessionID?: string | null,
-  options?: Parameters<typeof dispatchSessionPrompt>[2]
+  options?: Parameters<typeof dispatchSessionPrompt>[2] & { onLocalCommandAccepted?: () => void }
 ): Promise<string> {
   const sid = targetSessionID ?? workspace.activeSessionID;
   const effectiveDir = options?.directory || sessionDirectory(sid) || workspace.rootDir || undefined;
@@ -250,6 +250,13 @@ export async function submitSessionPrompt(
     ? parseComposerControlCommand(input, effectiveDir)
     : input.mode ? { kind: "mode", mode: input.mode, prompt: input.prompt } : null;
   if (controlCommand) {
+    // Clear a local draft only after admission, but before /new or /undo
+    // can switch the active draft. A bare /btw can always reopen a busy chat.
+    if (controlCommand.kind === "btw") {
+      if (!sid) throw new Error(t("timeline.sideChatNeedsSession"));
+      if (controlCommand.question && isSideChatBusy(sid)) throw new Error(t("timeline.sideChatBusy"));
+    }
+    options?.onLocalCommandAccepted?.();
     switch (controlCommand.kind) {
       case "new":
         startNewThreadDraft();

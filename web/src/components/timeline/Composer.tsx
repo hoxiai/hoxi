@@ -316,15 +316,17 @@ export default function Composer() {
     const hasPromptBlocks = () => folderRefs.folders().length || contextAttach.contexts().length || pasteCollapse.pastes().length;
     const typed = text();
     if (!sending() && !hasPromptBlocks() && isPureLocalSlashCommand(typed, workspace.rootDir)) {
-      if (text().trim()) promptHistory.recordPrompt(text().trim(), { directory: workspace.rootDir });
-      setEnhanceState(null);
-      setEnhanceError(null);
-      ac.reset();
-      setText("");
-      setCursorOffset(0);
-      pasteCollapse.clearPastes();
-      if (textareaRef) textareaRef.style.height = "48px";
-      await submitSessionPrompt(typed, sessionID(), { directory: workspace.rootDir });
+      const sid = sessionID(), directory = workspace.rootDir;
+      try {
+        await submitSessionPrompt(typed, sid, { directory, onLocalCommandAccepted: () => {
+          promptHistory.recordPrompt(typed.trim(), { directory });
+          setEnhanceState(null); setEnhanceError(null); ac.reset();
+          setText(""); setCursorOffset(0); pasteCollapse.clearPastes(); imgAttach.clearNotice();
+          if (textareaRef) textareaRef.style.height = "48px";
+        } });
+      } catch (err) {
+        if (draftSync.isCurrentTarget(sid, directory)) imgAttach.setNotice(errorMessageOf(err, t("common.error")));
+      }
       return;
     }
     if (!sessionID() && !workspace.rootDir) {

@@ -279,6 +279,10 @@ func (g *approvalGate) rememberOpenCodeAsk(id string, ask openCodeAsk) (added bo
 	if exists && !existing.expiresAt.IsZero() {
 		ask.expiresAt = existing.expiresAt
 	}
+	// Stamp the shared item before publishing it to concurrent reply readers.
+	if ask.item != nil && !ask.expiresAt.IsZero() {
+		ask.item["expiresAt"] = ask.expiresAt.UnixMilli()
+	}
 	ask.at = time.Now()
 	g.openCodeAsks[id] = ask
 	return !exists, evictedID, ask.expiresAt

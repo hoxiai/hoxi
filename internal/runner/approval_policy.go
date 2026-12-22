@@ -19,13 +19,6 @@ import (
 
 const approvalPolicyFile = "approval-policy.json"
 
-// approvalWaitLimit is the wait for an external CLI hook request: the
-// configured timeout, capped below the CLI's own kill timeout so Hoxi can
-// return a clean deny before the CLI terminates the hook process.
-func (s *Service) approvalWaitLimit() time.Duration {
-	return s.approvalWaitLimitForRuntime("")
-}
-
 // approvalWaitLimitForRuntime returns the wait limit for runtime. In-process
 // runtimes (native, computer, extension) honor the full configured timeout up
 // to MaxApprovalTimeoutSeconds, while external CLI hooks remain capped below

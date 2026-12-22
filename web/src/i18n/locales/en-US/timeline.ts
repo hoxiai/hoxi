@@ -710,6 +710,8 @@ export const timeline = {
   sideChatEmptyHint: "Ask a quick question beside the active session without interrupting or polluting the main thread. Answers are read-only and never run tools.",
   sideChatExplainQuote: "Explain the quoted excerpt",
   sideChatThinking: "Answering from session snapshot...",
+  sideChatBusy: "Side Chat is still answering. Send your question again when it finishes.",
+  sideChatNeedsSession: "Open a session before using /btw.",
   sideChatSnapshotMeta: "Saw {included}/{total} turns · {size}",
   sideChatPlaceholder: "Ask beside this session... (Enter to send, Shift+Enter newline)",
   sideChatSend: "Send side question",

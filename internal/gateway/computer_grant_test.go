@@ -453,7 +453,7 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 
 	// Grant with explicit background mode and yieldToUser=false.
 	okGrant := uiReq(http.MethodPost, "grant", `{"appID":"1:1","locale":"zh-CN","executionMode":"background","yieldToUser":false}`)
-	if okGrant.Code != http.StatusOK || !strings.Contains(okGrant.Body.String(), `"executionMode":"background"`) || strings.Contains(okGrant.Body.String(), `"yieldToUser":true`) {
+	if okGrant.Code != http.StatusOK || !strings.Contains(okGrant.Body.String(), `"executionMode":"background"`) || !strings.Contains(okGrant.Body.String(), `"yieldToUser":false`) {
 		t.Fatalf("grant with executionMode failed: %d %s", okGrant.Code, okGrant.Body.String())
 	}
 
@@ -482,6 +482,18 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 	updated := uiReq(http.MethodPost, "pause", `{"executionMode":"auto","yieldToUser":true}`)
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"executionMode":"auto"`) || !strings.Contains(updated.Body.String(), `"yieldToUser":true`) {
 		t.Fatalf("updating executionMode/yieldToUser failed: %d %s", updated.Code, updated.Body.String())
+	}
+	// The inspector defaults a missing field to true, including after a reload.
+	for _, value := range []string{"false", "true"} {
+		field := `"yieldToUser":` + value
+		for _, res := range []*httptest.ResponseRecorder{
+			uiReq(http.MethodPost, "pause", "{"+field+"}"),
+			uiReq(http.MethodGet, "state", ""),
+		} {
+			if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), field) {
+				t.Fatalf("expected explicit %s, got %d %s", field, res.Code, res.Body.String())
+			}
+		}
 	}
 	for _, body := range []string{`{}`, `{"enabled":false,"extra":1}`, `{"enabled":true}{}`} {
 		if res := uiReq(http.MethodPost, "background-only", body); res.Code != 400 {

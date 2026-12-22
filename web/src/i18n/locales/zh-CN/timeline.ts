@@ -704,6 +704,8 @@ export const timeline: TimelineI18n = {
   sideChatEmptyHint: "主会话正在执行或等待审批时，可在此随时追问报错、设计原因或代码细节，回答仅基于会话只读快照且绝不执行任何工具",
   sideChatExplainQuote: "结合当前会话解释引用内容",
   sideChatThinking: "正在基于会话只读快照回答...",
+  sideChatBusy: "旁路问答正在回答上一个问题，请等回答结束后再发送",
+  sideChatNeedsSession: "请先打开一个会话，再使用 /btw 提问",
   sideChatSnapshotMeta: "已读取 {included}/{total} 轮快照 · {size}",
   sideChatPlaceholder: "随时旁路提问...（Enter 发送，Shift+Enter 换行）",
   sideChatSend: "发送旁路问题",

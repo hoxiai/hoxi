@@ -108,7 +108,7 @@ type Grant struct {
 	Active           bool          `json:"active"`
 	AutoApprove      bool          `json:"autoApprove,omitempty"`
 	ExecutionMode    ExecutionMode `json:"executionMode,omitempty"`
-	YieldToUser      bool          `json:"yieldToUser,omitempty"`
+	YieldToUser      bool          `json:"yieldToUser"`
 	LastAction       string        `json:"lastAction,omitempty"`
 	LastActionAt     int64         `json:"lastActionAt,omitempty"`
 	LastDispatchTier string        `json:"lastDispatchTier,omitempty"`

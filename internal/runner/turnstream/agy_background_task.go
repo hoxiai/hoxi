@@ -393,7 +393,6 @@ func (t *TurnTranslator) applyAgyToolDoneLifecycle(part *MessagePart, normTool s
 				tool:      normTool,
 				startMs:   startMs,
 				daemon:    daemon,
-				settled:   daemon,
 			}
 			meta := cloneMetadata(part.State.Metadata)
 			meta["background"] = true
@@ -483,6 +482,11 @@ func (t *TurnTranslator) lookupAgyBackgroundTask(taskID string) *agyBackgroundTa
 
 func (t *TurnTranslator) handleAgyBackgroundTaskNotice(su *agyStepUpdate, sender string, notice agyBgTaskNotice, now int64) []SSEEvent {
 	if bg := t.lookupAgyBackgroundTask(notice.TaskID); bg != nil {
+		// Replayed progress cannot reopen a finished task. A daemon's
+		// launch completes its card, but the task can still report an exit.
+		if notice.StillRunning && bg.settled {
+			return nil
+		}
 		if part := t.partsByID[bg.partID]; part != nil && part.State != nil {
 			meta := cloneMetadata(part.State.Metadata)
 			meta["background"] = true
@@ -630,7 +634,7 @@ func (t *TurnTranslator) handleAgyBackgroundTaskControlTool(rawName string, para
 		}
 		bg = match
 	}
-	if bg == nil || bg.settled {
+	if bg == nil || bg.daemon || bg.settled {
 		return nil
 	}
 	bg.settled = true
@@ -663,7 +667,7 @@ func (t *TurnTranslator) finishAgyBackgroundTasks(failed bool, now int64) []SSEE
 	var evts []SSEEvent
 	for _, taskID := range t.agyBgTaskOrder {
 		bg := t.agyBgTasks[taskID]
-		if bg == nil || bg.settled {
+		if bg == nil || bg.daemon || bg.settled {
 			continue
 		}
 		bg.settled = true

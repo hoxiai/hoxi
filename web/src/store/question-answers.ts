@@ -2,11 +2,11 @@
 import { createSignal } from "solid-js";
 import type { QuestionInfo, QuestionRequest, ToolPart } from "../services/sse-types";
 import { hoxiAPI } from "../services/api";
+import { createApprovalPoll } from "./approval-sync";
 import { t } from "../i18n";
 import {
   explicitSessionDirectory,
   isActionableApprovalSession,
-  isDirectoryInScopes,
   permissionSyncScopes,
 } from "./approval-mode";
 import { sessionDirectory } from "./session-query";
@@ -235,63 +235,29 @@ function resolveQuestionDirectory(req: QuestionRequest): string | undefined {
   return normalizeFolderPath(workspace.rootDir) || undefined;
 }
 
-const inFlightQuestionsByScope = new Map<string, Promise<QuestionRequest[]>>();
-
-function fetchQuestionsSingleflight(scope: string): Promise<QuestionRequest[]> {
-  const existing = inFlightQuestionsByScope.get(scope);
-  if (existing) return existing;
-  const req = hoxiAPI.listQuestions(scope).finally(() => {
-    if (inFlightQuestionsByScope.get(scope) === req) {
-      inFlightQuestionsByScope.delete(scope);
-    }
-  });
-  inFlightQuestionsByScope.set(scope, req);
-  return req;
-}
+const pollQuestions = createApprovalPoll(
+  () => workspace.pendingQuestions, resolveQuestionDirectory, (scope) => hoxiAPI.listQuestions(scope)
+);
 
 export async function syncPendingQuestions(directory?: string): Promise<void> {
-  const scopes = permissionSyncScopes(directory);
-  try {
-    const results = await Promise.allSettled(
-      scopes.map((scope) => fetchQuestionsSingleflight(scope))
-    );
-    const merged = new Map<string, QuestionRequest>();
-    const answeredScopes = new Set<string>();
-    results.forEach((res, index) => {
-      if (res.status !== "fulfilled" || !Array.isArray(res.value)) return;
-      answeredScopes.add(scopes[index]);
-      for (const req of res.value) {
-        if (req?.id && !isQuestionResolved(req.id) && isActionableApprovalSession(req.sessionID)) {
-          merged.set(req.id, req);
-        }
-      }
-    });
-    if (answeredScopes.size === 0) return;
-    const remoteIDs = new Set(merged.keys());
-    for (const req of merged.values()) {
+  const snapshot = await pollQuestions(permissionSyncScopes(directory));
+  if (!snapshot) return;
+  const { checked, items } = snapshot;
+  for (const [id, req] of items) {
+    if (isQuestionResolved(id) || !isActionableApprovalSession(req.sessionID)) {
+      items.delete(id);
+    } else {
       rememberQuestionRequest(req);
     }
-    setWorkspace("pendingQuestions", (prev) => {
-      const kept = prev.filter(
-        (q) =>
-          !isQuestionResolved(q?.id) &&
-          isActionableApprovalSession(q?.sessionID) &&
-          (remoteIDs.has(q.id) ||
-            !isDirectoryInScopes(resolveQuestionDirectory(q), answeredScopes))
-      );
-      const existingIDs = new Set(kept.map((q) => q.id));
-      const added: QuestionRequest[] = [];
-      for (const req of merged.values()) {
-        if (!existingIDs.has(req.id)) {
-          added.push(req);
-        }
-      }
-      if (added.length === 0 && kept.length === prev.length) return prev;
-      return [...kept, ...added];
-    });
-  } catch {
-    /* ignore if endpoint not ready */
   }
+  setWorkspace("pendingQuestions", (prev) => {
+    const kept = prev.filter((q) => !isQuestionResolved(q.id) && isActionableApprovalSession(q.sessionID) &&
+      (!checked.has(q.id) || items.has(q.id)));
+    const existingIDs = new Set(kept.map((q) => q.id));
+    const added = [...items.values()].filter((req) => !existingIDs.has(req.id));
+    if (added.length === 0 && kept.length === prev.length) return prev;
+    return [...kept, ...added];
+  });
 }
 
 export function findQuestionReply(callID?: string): QuestionReplyRecord | undefined {

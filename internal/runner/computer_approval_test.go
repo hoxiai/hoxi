@@ -51,6 +51,9 @@ func TestComputerApprovalOnlyAcceptsDesktopOnceAndIsCancelable(t *testing.T) {
 	if id == "" {
 		t.Fatal("computer action did not enter shared permission plane")
 	}
+	if deadline, _ := ctx.Deadline(); pendingReq["expiresAt"] != deadline.UnixMilli() {
+		t.Errorf("computer approval expiresAt = %v, want caller deadline %d", pendingReq["expiresAt"], deadline.UnixMilli())
+	}
 	if firstString(pendingReq["directory"]) != f.dir || firstString(itemMetadata(pendingReq)["appID"]) != "1:1" {
 		t.Fatalf("expected computer approval to carry directory and appID, got %+v", pendingReq)
 	}

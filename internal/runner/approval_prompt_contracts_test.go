@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,98 @@ func TestApprovalWaitLimitForRuntimeDistinguishesNativeFromCLIHooks(t *testing.T
 	for _, rt := range []string{string(RuntimeAntigravity), string(RuntimeClaudeCode), string(RuntimeGeminiCLI), ""} {
 		if got := svc.approvalWaitLimitForRuntime(rt); got != wantCap {
 			t.Fatalf("runtime %q wait limit = %v, want CLI hook cap %v", rt, got, wantCap)
+		}
+	}
+}
+
+func TestQuestionDeadlineUsesRuntimeLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	svc := NewService(dir, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeManual, ApprovalTimeoutSeconds: 1800})
+	for _, tc := range []struct {
+		runtime string
+		want    time.Duration
+	}{
+		{string(RuntimeNative), 30 * time.Minute},
+		{string(RuntimeAntigravity), agyhook.ClientTimeout - 5*time.Second},
+	} {
+		t.Run(tc.runtime, func(t *testing.T) {
+			rec := SessionRecord{ID: "ses_" + tc.runtime, Runtime: tc.runtime, ProjectDir: dir, WorktreePath: dir}
+			if err := svc.store.Put(rec); err != nil {
+				t.Fatal(err)
+			}
+			events, unsub := svc.Subscribe(rec.ID)
+			defer unsub()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				const input = `{"questions":[{"header":"Format","question":"Choose","options":[{"label":"CSV"}]}]}`
+				if tc.runtime == string(RuntimeNative) {
+					_, _, _ = svc.nativeQuestionAsker(rec, "msg_q", nil)(ctx, "call_q", input)
+					return
+				}
+				var args map[string]any
+				_ = json.Unmarshal([]byte(input), &args)
+				cred := hookCredential{runtime: tc.runtime, sessionID: rec.ID, messageID: "msg_q"}
+				svc.gateQuestion(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), cred, rec, "ask_question", args, "call_q")
+			}()
+			asked := waitForEvent(t, events, "question.asked").Properties
+			cancel()
+			<-done
+			if got := time.Duration(asked["expiresAt"].(int64)-asked["createdAt"].(int64)) * time.Millisecond; got != tc.want {
+				t.Fatalf("question lifetime = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenCodePermissionRelayIncludesStableDeadline(t *testing.T) {
+	t.Parallel()
+	svc := NewService(t.TempDir(), nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	svc.ConfigureOpenCode("http://127.0.0.1:1", "fixture")
+	setTestApprovalPolicy(t, svc, ApprovalPolicy{Mode: ApprovalModeManual, ApprovalTimeoutSeconds: 300})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const event = `{"type":"permission.asked","properties":{"id":"per_oc_relay","sessionID":"ses_external","permission":"bash","patterns":["git status"]},"seq":9007199254740993}`
+	frames := "data: " + event + "\n\n" + `data: {"directory":"/repo","payload":` + event + "}\r\n\r\n"
+	out := make(chan string, 2)
+	svc.relayOpenCodeFrames(ctx, cancel, strings.NewReader(frames), out, svc.rootDir)
+	ask, ok := svc.gate.openCodeAskFor("per_oc_relay")
+	defer svc.gate.forgetOpenCodeAsk("per_oc_relay")
+	if !ok || ask.expiresAt.IsZero() || len(out) != 2 {
+		t.Fatalf("missing pending request or frames: pending=%v, frames=%d", ok, len(out))
+	}
+	type permissionEvent struct {
+		Seq        int64
+		Properties struct {
+			ID        string
+			ExpiresAt int64
+		}
+	}
+	for i := range 2 {
+		var frame struct {
+			permissionEvent
+			Directory string
+			Payload   *permissionEvent
+		}
+		line := <-out
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame); err != nil {
+			t.Fatal(err)
+		}
+		got := frame.permissionEvent
+		if i == 1 {
+			if frame.Payload == nil || frame.Directory != "/repo" {
+				t.Fatalf("lost global event envelope: %s", line)
+			}
+			got = *frame.Payload
+		}
+		if got.Seq != 9007199254740993 || got.Properties.ID != "per_oc_relay" || got.Properties.ExpiresAt != ask.expiresAt.UnixMilli() {
+			t.Errorf("expected original event with deadline %d, got %s", ask.expiresAt.UnixMilli(), line)
 		}
 	}
 }

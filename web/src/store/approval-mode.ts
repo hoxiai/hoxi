@@ -1,5 +1,6 @@
 // web/src/store/approval-mode.ts
 import { createSignal } from "solid-js";
+import { createApprovalPoll } from "./approval-sync";
 import { t } from "../i18n";
 import {
   hoxiAPI,
@@ -374,19 +375,20 @@ export function isPermissionGoneError(err: unknown): boolean {
 }
 
 function addPendingPermissionToStore(req: PermissionRequest) {
-  if (resolvedPermissionIDs.has(req.id)) return;
-  let added = false;
-  setWorkspace("pendingPermissions", (prev) => {
-    if (prev.some((p) => p.id === req.id)) return prev;
-    added = true;
-    return [...prev, req];
-  });
-  if (added) {
-    triggerDesktopNotification("Hoxi", t("approval.title"), {
-      sessionID: req.sessionID,
-      kind: "attention",
-    });
+  const index = workspace.pendingPermissions.findIndex((p) => p.id === req.id);
+  if (index >= 0) {
+    // REST may fill a missing SSE deadline. Preserve the card and its local feedback.
+    const current = workspace.pendingPermissions[index];
+    if (current.sessionID === req.sessionID && current.expiresAt == null && req.expiresAt != null) {
+      setWorkspace("pendingPermissions", index, "expiresAt", req.expiresAt);
+    }
+    return;
   }
+  setWorkspace("pendingPermissions", (prev) => [...prev, req]);
+  triggerDesktopNotification("Hoxi", t("approval.title"), {
+    sessionID: req.sessionID,
+    kind: "attention",
+  });
 }
 
 export function clearSessionPendingApprovals(sessionID: string): void {
@@ -669,65 +671,20 @@ export function resolvePermissionDirectory(req: PermissionRequest): string | und
   return normalizeFolderPath(workspace.rootDir) || undefined;
 }
 
-export function isDirectoryInScopes(dir: string | undefined, scopes: Set<string>): boolean {
-  if (!dir) return false;
-  if (scopes.has(dir)) return true;
-  const wtIdx = dir.indexOf("/.hoxi/worktrees/");
-  if (wtIdx > 0 && scopes.has(dir.slice(0, wtIdx))) return true;
-  for (const scope of scopes) {
-    if (scope && dir.startsWith(scope + "/")) return true;
-  }
-  return false;
-}
-
-const inFlightPermissionsByScope = new Map<string, Promise<PermissionRequest[]>>();
-
-function fetchPermissionsSingleflight(scope: string): Promise<PermissionRequest[]> {
-  const existing = inFlightPermissionsByScope.get(scope);
-  if (existing) return existing;
-  const req = hoxiAPI.listPermissions(scope).finally(() => {
-    if (inFlightPermissionsByScope.get(scope) === req) {
-      inFlightPermissionsByScope.delete(scope);
-    }
-  });
-  inFlightPermissionsByScope.set(scope, req);
-  return req;
-}
+const pollPermissions = createApprovalPoll(
+  () => workspace.pendingPermissions, resolvePermissionDirectory, (scope) => hoxiAPI.listPermissions(scope)
+);
 
 export async function syncPendingPermissions(directory?: string): Promise<void> {
-  const scopes = permissionSyncScopes(directory);
-  try {
-    const results = await Promise.allSettled(
-      scopes.map((scope) => fetchPermissionsSingleflight(scope))
-    );
-    const merged = new Map<string, PermissionRequest>();
-    const answeredScopes = new Set<string>();
-    results.forEach((res, index) => {
-      if (res.status !== "fulfilled" || !Array.isArray(res.value)) return;
-      answeredScopes.add(scopes[index]);
-      for (const req of res.value) if (req?.id) merged.set(req.id, req);
-    });
-    if (answeredScopes.size === 0) return;
-    const remoteIDs = new Set(merged.keys());
-    if (workspace.pendingPermissions.length > 0) {
-      // A snapshot only speaks for the directories it was taken in. Requests
-      // from projects we did not query must survive; otherwise switching
-      // projects would drop approvals that are still waiting on the user.
-      setWorkspace("pendingPermissions", (prev) =>
-        prev.filter(
-          (p) =>
-            isActionableApprovalSession(p?.sessionID) &&
-            (remoteIDs.has(p.id) ||
-              !isDirectoryInScopes(resolvePermissionDirectory(p), answeredScopes))
-        )
-      );
-    }
-    for (const req of merged.values()) {
-      handleIncomingPermissionRequest(req);
-    }
-  } catch {
-    /* ignore if endpoint not ready */
-  }
+  const snapshot = await pollPermissions(permissionSyncScopes(directory));
+  if (!snapshot) return;
+  const { checked, items } = snapshot;
+  setWorkspace("pendingPermissions", (prev) => {
+    const kept = prev.filter((p) => isActionableApprovalSession(p.sessionID) &&
+      (!checked.has(p.id) || items.has(p.id)));
+    return kept.length === prev.length ? prev : kept;
+  });
+  for (const req of items.values()) handleIncomingPermissionRequest(req);
 }
 
 export type PermissionReplyMode = "once" | "always" | "reject";

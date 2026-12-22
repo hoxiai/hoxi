@@ -37,6 +37,7 @@ export * from "./session-goal";
 export * from "./git-commit";
 export * from "./git-attribution";
 export * from "./approval-mode";
+export * from "./approval-sync";
 export * from "./approval-records";
 export * from "./development-grants";
 export * from "./provider-telemetry";

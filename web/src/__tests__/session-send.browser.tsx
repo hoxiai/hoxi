@@ -5,15 +5,22 @@ import Composer from "../components/timeline/Composer";
 import MessageStream from "../components/timeline/MessageStream";
 import { createImageAttachments, createPasteCollapse, createSessionDraftSync } from "../components/timeline/composer-hooks";
 import { hoxiAPI } from "../services/api";
+import type { SideChatResponse } from "../services/side-chat-api";
 import { t } from "../i18n";
 import { setWorkspace, workspace, type MessageTurn } from "../store/workspace-state";
 import {
   clearLocalPromptHistory,
+  clearSessionSideChat,
+  closeSideChat,
   dispatchSessionPrompt,
   drainNextQueuedPrompt,
   enqueueSessionPrompt,
   setActiveAgent,
   setSessionPendingSteer,
+  sideChatEntriesFor,
+  sideChatOpen,
+  submitSideChatQuestion,
+  syncPendingQuestions,
 } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 import "../styles.css";
@@ -60,6 +67,73 @@ function composer() {
       assertTrue(Boolean(button && !button.disabled), "fixture should allow sending"); button!.click();
     }, cleanup: () => { dispose(); host.remove(); },
   };
+}
+
+async function testSideChatDraft() {
+  const { sid } = fixture();
+  const listCommands = hoxiAPI.listCommands;
+  hoxiAPI.listCommands = async () => [];
+  const pending = deferred<SideChatResponse>();
+  const first = submitSideChatQuestion(sid, "first", { askFn: () => pending.promise });
+  closeSideChat();
+  const c = composer();
+  try {
+    c.type("/btw second"); c.send(); await frame();
+    assertEqual(c.field().value, "/btw second", "a busy side chat must keep the unsent question");
+    assertTrue(c.host.textContent?.includes(t("timeline.sideChatBusy")));
+    assertEqual(sideChatEntriesFor(sid).length, 1);
+    c.type("/btw"); c.send(); await frame();
+    assertTrue(sideChatOpen(), "opening the drawer without submitting is still allowed");
+    assertEqual(c.field().value, "");
+    closeSideChat();
+    pending.resolve({ answer: "Done", providerID: "probe", modelID: "mini", durationMs: 1,
+      snapshot: { tier: 1, turnsIncluded: 1, totalTurns: 1, bytes: 1 } });
+    assertTrue(await first, "the original answer should finish before retry");
+    c.type("/btw second"); await frame(); c.send(); await frame();
+    assertEqual(sideChatEntriesFor(sid)[1]?.question, "second");
+    assertEqual(c.field().value, "", "accepted side chat should clear its draft");
+    assertTrue(!c.host.textContent?.includes(t("timeline.sideChatBusy")));
+    closeSideChat();
+    setWorkspace("activeSessionID", null); await frame();
+    c.type("/btw before session"); c.send(); await frame();
+    assertEqual(c.field().value, "/btw before session");
+    assertTrue(c.host.textContent?.includes(t("timeline.sideChatNeedsSession")));
+  } finally {
+    hoxiAPI.listCommands = listCommands;
+    closeSideChat();
+    clearSessionSideChat(sid);
+    c.cleanup();
+  }
+}
+
+async function testQuestionDraftDuringPoll() {
+  const { sid } = fixture();
+  const original = hoxiAPI.listQuestions;
+  const c = composer();
+  try {
+    const gate = deferred<void>();
+    hoxiAPI.listQuestions = async () => { await gate.promise; return []; };
+    const poll = syncPendingQuestions();
+    const question = { id: "que_draft", sessionID: sid, directory: "/probe",
+      questions: [{ header: "Test", question: "Choose", options: [{ label: "A", description: "" }] }] };
+    setWorkspace("pendingQuestions", [question]); await frame();
+    const custom = Array.from(c.host.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes(t("approval.customAnswerLabel")));
+    assertTrue(Boolean(custom));
+    custom!.click();
+    const input = c.host.querySelector<HTMLInputElement>(`input[placeholder="${t("approval.customAnswerPlaceholder")}"]`)!;
+    input.value = "unfinished answer";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    gate.resolve(); await poll;
+    hoxiAPI.listQuestions = async () => [question];
+    await syncPendingQuestions(); await frame();
+    assertTrue(input.isConnected, "the original answer field should stay mounted");
+    assertEqual(input.value, "unfinished answer");
+  } finally {
+    hoxiAPI.listQuestions = original;
+    setWorkspace("pendingQuestions", []);
+    c.cleanup();
+  }
 }
 
 async function testInactiveFailure() {
@@ -503,7 +577,8 @@ async function testPendingSteerBadgeRecallToComposerAndAlreadyRunningRace() {
 
     assertEqual(host.querySelector(`[data-turn-id="${msg1}"]`), null, "recalled steer bubble must be removed from DOM");
     assertEqual(field().value, "Keep my draft\nRecalled steer text", "recall must preserve unsent draft and restore steer text");
-    assertTrue(Boolean(host.querySelector('img[alt="recalled.png"]')), "recalled attachment must be restored in composer");
+    const previewLabel = t("timeline.previewAttachment", { name: "recalled.png" });
+    assertTrue(Boolean(host.querySelector(`button[aria-label="${CSS.escape(previewLabel)}"] img`)), "recalled attachment must be restored in composer");
 
     // Click Recall on turn 2 -> 409 alreadyConsumed clears badge, keeps bubble, shows feedback, does not alter composer.
     const turn2 = host.querySelector<HTMLElement>(`[data-turn-id="${msg2}"]`);
@@ -543,6 +618,8 @@ export async function runBrowserTest(): Promise<string[]> {
     ["pending steer shows badge, recalls back to composer preserving draft, and handles 409 race", testPendingSteerBadgeRecallToComposerAndAlreadyRunningRace],
     ["pasted line chip opens an anchored edit popover and dispatches updated text", testPastedChipEditPopover],
     ["default toolbar controls are icon-only and Tab accepts frecency ghost completions", testCompactDefaultsAndGhostCompletion],
+    ["a stale poll leaves the new question's answer field and draft intact", testQuestionDraftDuringPoll],
+    ["/btw keeps rejected drafts and clears only accepted questions", testSideChatDraft],
   ] as const) { await run(); results.push(name); }
   return results;
 }

@@ -85,7 +85,8 @@ func TestAgyBackgroundTaskLazyTranscriptVerificationAndStillRunningUpdate(t *tes
 	// Stdout omitted tool_info.output on DONE; lookupAgyBackgroundTask must verify via LookupStep.
 	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"go test ./..."}}}}`)
 
-	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":3,"state":"DONE","step_type":"system_message"}}`)
+	const progress = `{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":3,"state":"DONE","step_type":"system_message"}}`
+	tr.FeedLine(progress)
 	part := tr.partsByID["prt_msg_turn_tool_2"]
 	if part == nil || part.State.Metadata["output"] != "Command output:\n50% complete" {
 		t.Fatalf("expected still-running notification to update original part metadata, got %+v", part)
@@ -100,6 +101,13 @@ func TestAgyBackgroundTaskLazyTranscriptVerificationAndStillRunningUpdate(t *tes
 	}
 	if tr.partsByID["prt_msg_turn_report_4"] != nil {
 		t.Fatal("completion must not emit orphan agent_report")
+	}
+	end := part.State.Time.End
+	tr.FeedLine(progress)
+	tr.FeedLine(`{"event":"result","result":{"conversation_id":"` + agyParentConv + `","status":"SUCCESS","response":"Done"}}`)
+	if !tr.IsTurnFinished() || part.State.Status != "completed" || end == 0 || part.State.Time.End != end ||
+		part.State.Output != "100% done" || part.State.Metadata["output"] != nil || part.State.Metadata["exitCode"] != 0 {
+		t.Fatalf("replayed progress overwrote completed task: %+v", part.State)
 	}
 }
 

@@ -1,4 +1,6 @@
 import { describe, it, assertDeepEqual, assertEqual, assertTrue } from "./test-harness";
+import { t } from "../i18n";
+import { submitSessionPrompt } from "../store/session-goal";
 import {
   cancelSideChat,
   clearSessionSideChat,
@@ -14,6 +16,42 @@ import {
 import { setWorkspace, workspace } from "../store/workspace-state";
 
 describe("side-chat store", () => {
+  it("accepts a bare /btw while busy but never consumes an undeliverable question", async () => {
+    const sid = "ses_side_busy";
+    const previous = workspace.activeSessionID;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let accepted = 0;
+    const submit = (text: string) => submitSessionPrompt(text, null, {
+      directory: "/side-chat", onLocalCommandAccepted: () => { accepted++; },
+    });
+    try {
+      setWorkspace("activeSessionID", null);
+      assertEqual(await submit("/btw hello").catch((e: Error) => e.message), t("timeline.sideChatNeedsSession"));
+      setWorkspace("activeSessionID", sid);
+      const first = submitSideChatQuestion(sid, "first", {
+        askFn: async () => {
+          await gate;
+          return { answer: "Done", providerID: "probe", modelID: "mini", durationMs: 1,
+            snapshot: { tier: 1, turnsIncluded: 1, totalTurns: 1, bytes: 1 } };
+        },
+      });
+      assertEqual(await submit("/btw second").catch((e: Error) => e.message), t("timeline.sideChatBusy"));
+      assertEqual(accepted, 0);
+      await submit("/btw");
+      release();
+      assertTrue(await first);
+      assertEqual(accepted, 1);
+      assertTrue(sideChatOpen());
+      assertDeepEqual(sideChatEntriesFor(sid).map((entry) => entry.question), ["first"]);
+    } finally {
+      release();
+      closeSideChat();
+      clearSessionSideChat(sid);
+      setWorkspace("activeSessionID", previous);
+    }
+  });
+
   it("submits read-only questions, carries prior Q&A history, and clears cleanly", async () => {
     const sid = "ses_side_unit_1";
     clearSessionSideChat(sid);

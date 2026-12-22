@@ -5,14 +5,14 @@ import {
   applyManagedStatusSnapshot, applyStreamFrameBatch, archiveSession,
   cancelPendingSessionMessageLoads, captureSessionIndexSnapshotSeq,
   clearQuestionRecords, fetchConvoyPlan, fetchConvoyPlans,
-  forgetPendingSessionAI, getCachedConvoyPlan, handleSessionUpsertedEvent,
+  forgetPendingSessionAI, getCachedConvoyPlan, handleIncomingPermissionRequest, handleSessionUpsertedEvent,
   indexSessionFromEvent, indexedSession, indexSessions, isActionableApprovalSession,
   isLiveStreamedAssistantMessage, isLocalArchivePending, isSessionArchived,
   isSessionIDArchived, markSessionDeleted, parseSubtaskPlanBlock,
   prepareInlineConvoyPlanRequest, recordSessionConvoyPlan, registerSessionIndexListener,
   reconcileSessionsInPlace, replyQuestionRequest, resolveConvoyModelForSession,
   resolveInlineConvoyDirectory, restoreSessionAI, retryConvoyPlan,
-  setWorkspace, settleIdleSessionTurn, syncPendingQuestions,
+  setWorkspace, settleIdleSessionTurn, syncPendingPermissions, syncPendingQuestions,
   toggleHighRiskExemption, unarchiveSession, updateSessionAI, workspace,
 } from "../store/workspace";
 import { approvalPolicy } from "../store/approval-mode";
@@ -387,6 +387,63 @@ describe("Session consistency across asynchronous writers", () => {
         "child subagent text must not pollute liveStreamedAssistantMessages"
       );
     } finally {
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("shares the original poll snapshot and preserves later SSE approvals and questions", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const original = { ...hoxiAPI };
+    const scope = { sessionID: "ses_poll_race", directory: "/poll-race" };
+    const permission = { ...scope, id: "per_later", permission: "bash", patterns: ["ls"], always: [], metadata: {} };
+    const question = { ...scope, id: "que_later", questions: [] };
+    const gate = deferred<void>();
+    let permissionCalls = 0, questionCalls = 0;
+    try {
+      setWorkspace({
+        rootDir: scope.directory, sessions: [info(scope.sessionID, scope.directory, "B", 1)],
+        pendingPermissions: [{ ...permission, id: "per_before" }],
+        pendingQuestions: [{ ...question, id: "que_before" }],
+      });
+      setWorkspace("statusBySession", reconcile({}));
+      hoxiAPI.listPermissions = async () => { permissionCalls++; await gate.promise; return []; };
+      hoxiAPI.listQuestions = async () => { questionCalls++; await gate.promise; return []; };
+      const poll = () => Promise.all([syncPendingPermissions(), syncPendingQuestions()]);
+      const first = poll();
+      handleIncomingPermissionRequest(permission);
+      setWorkspace("pendingQuestions", (prev) => [...prev, question]);
+      const joined = poll();
+      gate.resolve();
+      await Promise.all([first, joined]);
+      assertDeepEqual([permissionCalls, questionCalls], [1, 1]);
+      assertDeepEqual(workspace.pendingPermissions.map((p) => p.id), [permission.id]);
+      assertDeepEqual(workspace.pendingQuestions.map((q) => q.id), [question.id]);
+      await poll();
+      assertDeepEqual([workspace.pendingPermissions.length, workspace.pendingQuestions.length], [0, 0]);
+    } finally {
+      Object.assign(hoxiAPI, original);
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("fills a missing approval deadline in place without replacing the card or extending it on replay", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const original = hoxiAPI.listPermissions;
+    const req = { id: "per_missing_expiry", sessionID: "ses_expiry", directory: "/expiry",
+      permission: "bash", patterns: ["ls"], always: [], metadata: {} };
+    try {
+      setWorkspace({ rootDir: req.directory, pendingPermissions: [] });
+      handleIncomingPermissionRequest(req);
+      const card = workspace.pendingPermissions[0];
+      const expiresAt = Date.now() + 300_000;
+      hoxiAPI.listPermissions = async () => [{ ...req, expiresAt }];
+      await syncPendingPermissions();
+      handleIncomingPermissionRequest({ ...req, expiresAt: expiresAt + 60_000 });
+      assertEqual(workspace.pendingPermissions.length, 1);
+      assertEqual(workspace.pendingPermissions[0] === card, true);
+      assertEqual(card.expiresAt, expiresAt);
+    } finally {
+      hoxiAPI.listPermissions = original;
       setWorkspace(reconcile(saved));
     }
   });

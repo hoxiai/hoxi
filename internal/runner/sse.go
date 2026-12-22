@@ -303,8 +303,9 @@ func (s *Service) relayOpenCodeFrames(ctx context.Context, cancel context.Cancel
 		if strings.HasPrefix(line, "data:") && keep {
 			line = SanitizeOpenCodeDisplaySSELine(line)
 			// The unified stream sends its own heartbeat.
-			if strings.Contains(line, `"`+heartbeatEventType+`"`) || !s.AllowOpenCodeSSELine(line) ||
-				s.claimOpenCodeSSELine(line, directory) {
+			if strings.Contains(line, `"`+heartbeatEventType+`"`) || !s.AllowOpenCodeSSELine(line) {
+				keep = false
+			} else if line = s.prepareOpenCodeSSELine(line, directory); line == "" {
 				keep = false
 			} else {
 				line = trimSummaryDiffPatches(line)

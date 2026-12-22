@@ -112,7 +112,9 @@ func (s *Service) awaitPermissionReply(ctx context.Context, cred hookCredential,
 	}
 	now := time.Now()
 	expires := now.Add(limit)
-	if deadline, ok := ctx.Deadline(); desktop && ok && deadline.Before(expires) {
+	// A caller (including the computer gateway) can stop waiting before
+	// the configured approval timeout. Advertise the same cutoff we enforce.
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(expires) {
 		expires = deadline
 	}
 	req["createdAt"] = now.UnixMilli()

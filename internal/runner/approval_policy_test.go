@@ -374,11 +374,11 @@ func TestOpenCodeRequestsAreAnsweredByThePolicy(t *testing.T) {
 
 	// Raw stream frames for sessions the runner does not drive are claimed too.
 	line := `data: {"directory":"` + strings.ReplaceAll(dir, `\`, `\\`) + `","payload":{"type":"permission.asked","properties":{"id":"per_oc_raw","sessionID":"oc-unmanaged","permission":"edit","patterns":["src/b.ts"]}}}`
-	if !svc.claimOpenCodeSSELine(line, "") {
+	if svc.prepareOpenCodeSSELine(line, "") != "" {
 		t.Fatal("raw permission frame allowed by the policy must be dropped")
 	}
 	waitFor(t, "raw policy reply", func() bool { return fake.reply("per_oc_raw") == "once" })
-	if svc.claimOpenCodeSSELine(`data: {"type":"permission.asked","properties":{"id":"per_oc_raw_rm","permission":"bash","patterns":["rm -rf x"]}}`, dir) {
+	if svc.prepareOpenCodeSSELine(`data: {"type":"permission.asked","properties":{"id":"per_oc_raw_rm","permission":"bash","patterns":["rm -rf x"]}}`, dir) == "" {
 		t.Fatal("destructive raw frame must reach the user")
 	}
 

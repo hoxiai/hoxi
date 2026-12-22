@@ -367,9 +367,6 @@ func (s *Service) askOpenCodeUser(item map[string]interface{}, sessionID, direct
 	added, evictedID, expiresAt := s.gate.rememberOpenCodeAsk(id, openCodeAsk{
 		item: item, sessionID: sessionID, dir: directory, reason: reason, expiresAt: deadline,
 	})
-	if item != nil && !expiresAt.IsZero() {
-		item["expiresAt"] = expiresAt.UnixMilli()
-	}
 	if evictedID != "" {
 		s.openCodeAutoReplies.Delete(evictedID)
 	}
@@ -481,39 +478,43 @@ func (s *Service) timeoutRejectOpenCode(id, sessionID, directory, summary string
 	return true
 }
 
-// claimOpenCodeSSELine handles permission.asked frames on the raw OpenCode
-// stream (sessions the runner does not drive). It reports whether the frame
-// was answered by the policy and must be dropped.
-func (s *Service) claimOpenCodeSSELine(line, directory string) bool {
+// prepareOpenCodeSSELine returns an empty line for policy-claimed requests.
+// For user approvals, relay the same enriched item as the pending list while
+// preserving both direct and global event envelopes.
+func (s *Service) prepareOpenCodeSSELine(line, directory string) string {
 	if !strings.Contains(line, `"permission.asked"`) {
-		return false
+		return line
 	}
-	var envelope struct {
-		Type       string                 `json:"type"`
-		Properties map[string]interface{} `json:"properties"`
-		Directory  string                 `json:"directory"`
-		Payload    *struct {
-			Type       string                 `json:"type"`
-			Properties map[string]interface{} `json:"properties"`
-		} `json:"payload"`
+	data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	dec := json.NewDecoder(strings.NewReader(data))
+	dec.UseNumber()
+	var root map[string]any
+	if dec.Decode(&root) != nil || dec.InputOffset() != int64(len(data)) {
+		return line
 	}
-	if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &envelope) != nil {
-		return false
+	event := root
+	if payload, ok := root["payload"].(map[string]any); ok {
+		event = payload
 	}
-	if envelope.Payload != nil {
-		envelope.Type, envelope.Properties = envelope.Payload.Type, envelope.Payload.Properties
+	item, _ := event["properties"].(map[string]any)
+	if event["type"] != "permission.asked" || item == nil {
+		return line
 	}
-	if envelope.Type != "permission.asked" || envelope.Properties == nil {
-		return false
-	}
-	sanitizeOpenCodePermissionItem(envelope.Properties)
-	dir := firstNonEmptyStr(envelope.Directory, directory)
-	rawSid, _ := envelope.Properties["sessionID"].(string)
-	sessionID, dir := s.resolveOpenCodePermissionTarget(rawSid, dir, envelope.Properties)
+	sanitizeOpenCodePermissionItem(item)
+	dir, _ := root["directory"].(string)
+	rawSid, _ := item["sessionID"].(string)
+	sessionID, dir := s.resolveOpenCodePermissionTarget(rawSid, firstNonEmptyStr(dir, directory), item)
 	if s.audit != nil {
-		s.audit.rememberOpenCodePerm(envelope.Properties, dir)
+		s.audit.rememberOpenCodePerm(item, dir)
 	}
-	return s.claimOpenCodePermission(envelope.Properties, sessionID, dir, nil)
+	if s.claimOpenCodePermission(item, sessionID, dir, nil) {
+		return ""
+	}
+	raw, err := json.Marshal(root)
+	if err != nil {
+		return line
+	}
+	return "data: " + string(raw) + line[len(strings.TrimRight(line, "\r\n")):]
 }
 
 func (s *Service) resolveOpenCodePermissionTarget(rawSessionID, fallbackDir string, item map[string]interface{}) (string, string) {

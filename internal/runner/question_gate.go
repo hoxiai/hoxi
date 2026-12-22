@@ -238,7 +238,7 @@ func (s *Service) gateQuestion(r *http.Request, cred hookCredential, rec Session
 	}
 
 	id := runnerQuestionID + randomHex(12)
-	limit := s.approvalWaitLimit()
+	limit := s.approvalWaitLimitForRuntime(cred.runtime)
 	nowMs := time.Now().UnixMilli()
 	req := map[string]interface{}{
 		"id":        id,
