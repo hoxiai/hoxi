@@ -73,6 +73,33 @@ export default function PierreDiffViewer() {
   const activeWt = createMemo(() => workspace.worktreeBySession[sessionKey()]);
   const repos = createMemo(() => activeWt()?.repos ?? []);
   const compareURL = () => lastCompareURL() || activeWt()?.compareURL || "";
+
+  const diffs = createMemo(() => {
+    if (!workspace.inspectorOpen || workspace.inspectorTab !== "diffs") {
+      return [];
+    }
+    const id = workspace.activeSessionID;
+    const key = sessionKey();
+    const wtDiffs = workspace.worktreeDiffsBySession[key] ?? [];
+    if (workspace.diffScope === "worktree") {
+      return wtDiffs;
+    }
+    const isolated = activeWt()?.isolated;
+    const sessionDiffs = id
+      ? workspace.diffsBySession[id] ?? []
+      : workspace.diffsBySession[key] ?? [];
+    if (sessionDiffs.length > 0 || !id) {
+      return wtDiffs.length > 0
+        ? sessionDiffs.map((d) => enrichDiffWithWorktree(d, wtDiffs, isolated))
+        : sessionDiffs;
+    }
+    if (activeWt()?.dirty === false && !isSessionBusy(id)) {
+      return sessionDiffs;
+    }
+    const turns = workspace.messagesBySession[id] ?? [];
+    return turns.length > 0 ? collectCycleChangedFiles(turns, id) : sessionDiffs;
+  });
+
   const reviewEntry = createMemo(() => diffReviewState(sessionKey()));
   const selectedDiffs = createMemo(() => filterSelectedDiffs(sessionKey(), diffs()));
   const partialSelection = createMemo(() => hasPartialDiffSelection(sessionKey(), diffs()));
@@ -107,32 +134,6 @@ export default function PierreDiffViewer() {
       setSyncingBase(false);
     }
   };
-
-  const diffs = createMemo(() => {
-    if (!workspace.inspectorOpen || workspace.inspectorTab !== "diffs") {
-      return [];
-    }
-    const id = workspace.activeSessionID;
-    const key = sessionKey();
-    const wtDiffs = workspace.worktreeDiffsBySession[key] ?? [];
-    if (workspace.diffScope === "worktree") {
-      return wtDiffs;
-    }
-    const isolated = activeWt()?.isolated;
-    const sessionDiffs = id
-      ? workspace.diffsBySession[id] ?? []
-      : workspace.diffsBySession[key] ?? [];
-    if (sessionDiffs.length > 0 || !id) {
-      return wtDiffs.length > 0
-        ? sessionDiffs.map((d) => enrichDiffWithWorktree(d, wtDiffs, isolated))
-        : sessionDiffs;
-    }
-    if (activeWt()?.dirty === false && !isSessionBusy(id)) {
-      return sessionDiffs;
-    }
-    const turns = workspace.messagesBySession[id] ?? [];
-    return turns.length > 0 ? collectCycleChangedFiles(turns, id) : sessionDiffs;
-  });
 
   // The clicked turn may describe a historical edit absent from the current Git diff.
   // Keep that preview separate from the live diff list used for totals and commits.

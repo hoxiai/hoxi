@@ -1,6 +1,9 @@
 import { render } from "solid-js/web";
 import { FileDiffBlock } from "../components/inspector/pierre-diff-parts";
+import PierreDiffViewer from "../components/inspector/PierreDiffViewer";
+import PaneErrorBoundary from "../components/layout/PaneErrorBoundary";
 import { watchRendererMemory } from "../store/renderer-memory";
+import { setWorkspace } from "../store/workspace";
 import "../styles.css";
 
 function check(condition: unknown, message: string): asserts condition {
@@ -128,6 +131,67 @@ export async function runBrowserTest(): Promise<string[]> {
     );
     controlHost.remove();
     results.push("an unconfigured shadow root inherits the non-selectable body style");
+
+    // Mount the full PierreDiffViewer inside PaneErrorBoundary to guard against
+    // reactive initialization-order (TDZ) regressions in the diffs inspector tab.
+    const viewerHost = document.createElement("div");
+    viewerHost.style.width = "480px";
+    viewerHost.style.height = "600px";
+    document.body.append(viewerHost);
+    const sid = "ses_diff_viewer_smoke";
+    setWorkspace({
+      rootDir: "/tmp/hoxi-diff-smoke",
+      activeSessionID: sid,
+      inspectorOpen: true,
+      inspectorTab: "diffs",
+      diffScope: "worktree",
+      inspectedDiffFile: null,
+      worktreeBySession: {
+        [sid]: {
+          sessionID: sid,
+          directory: "/tmp/hoxi-diff-smoke",
+          branch: "main",
+          baseBranch: "main",
+          isolated: false,
+          dirty: true,
+          createdAt: "2026-12-22T00:00:00Z",
+        },
+      },
+      worktreeDiffsBySession: {
+        [sid]: [
+          {
+            file: "src/task.ts",
+            additions: 2,
+            deletions: 1,
+            patch,
+          },
+        ],
+      },
+    });
+    const disposeViewer = render(
+      () => (
+        <PaneErrorBoundary compact>
+          <PierreDiffViewer />
+        </PaneErrorBoundary>
+      ),
+      viewerHost,
+    );
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      const boundaryAlert = viewerHost.querySelector('[role="alert"]');
+      check(
+        !boundaryAlert,
+        `PierreDiffViewer triggered PaneErrorBoundary: ${boundaryAlert?.textContent ?? ""}`,
+      );
+      check(
+        (viewerHost.textContent ?? "").includes("task.ts"),
+        `PierreDiffViewer should list modified file task.ts, got ${JSON.stringify(viewerHost.textContent)}`,
+      );
+      results.push("PierreDiffViewer mounts cleanly inside PaneErrorBoundary without TDZ errors");
+    } finally {
+      disposeViewer();
+      viewerHost.remove();
+    }
   } finally {
     dispose();
     stop();
