@@ -2,6 +2,13 @@
 
 All notable releases of **Hoxi Desktop** are documented below. Full per-version release notes are archived under [`docs/release-notes/`](docs/release-notes/).
 
+## [v0.8.3](docs/release-notes/v0.8.3.md) — 2026-12-22
+
+- **Computer Control — Isolated Virtual Desktop, BYOK Visual Grounding & Cross-Platform Parity**: Added an isolated network-disabled Virtual Desktop sandbox alongside Linux AT-SPI2/X11 and warm Windows UIA worker parity, cross-app HUD with `Esc×2` kill switch, two-stage BYOK visual grounding with password masking, Set-of-Mark annotations, native OCR, macOS Retina zoom, attached sheets, native menus, and fail-fast action batching.
+- **Browser Precision Engine — Controlled Uploads, Closed Shadow DOM & Headless Pool**: Upgraded `hoxi_browser` with actionability checks, drag/dialog/select/wait workflows, controlled file uploads (strict sensitive-path blocks and mandatory one-time approvals across Native, OpenCode, and CLI hooks), closed Shadow DOM AXTree probing, project-scoped background profiles, and pooled headless contexts.
+- **Session-Confined Persistent LSP, Interactive CLI & `hoxi-agent v0.1.22`**: Enabled OS-sandboxed persistent language servers (`workspace/symbol`, hover, definition, implementations, diagnostics) with code-index enrichment and session-scope invalidation, added an interactive raw-TTY CLI line editor with turn-only `Ctrl+C`, and upgraded the native engine to `hoxi-agent v0.1.22`.
+- **Cross-Workspace Delegation, Independent Diff Review, Selective Commit & Recall**: Added user-approved cross-workspace task delegation with composer result return, independent cross-model diff review, pre-merge verification gate, isolated-index selective file commits, cross-workspace `Cmd+K` recall, redesigned Side Chat with HTTP model picker, multi-session focus retention, and single-package preset app launch parameters.
+
 ## [v0.8.2](docs/release-notes/v0.8.2.md) — 2026-12-19
 
 - **Multi-folder workspace subtasks & atomic cross-repo merge**: Convoy subtasks can target configured additional workspace folders with server-side scope validation, per-repo worktree isolation, cross-repo dependency propagation, isolated-session sibling write-grant guards, and atomic multi-repo merge with full rollback on conflict.
