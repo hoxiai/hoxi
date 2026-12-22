@@ -8,7 +8,11 @@ import {
   isSideChatBusy,
   openSideChat,
   resolveSideChatModel,
+  resolveSideChatModelState,
+  retrySideChatEntry,
+  setSideChatModel,
   sideChatEntriesFor,
+  sideChatModelChoiceKey,
   sideChatOpen,
   sideChatQuote,
   submitSideChatQuestion,
@@ -151,8 +155,135 @@ describe("side-chat store", () => {
       setWorkspace("defaultAI", "model", null as any);
       assertEqual(resolveSideChatModel(sid), undefined);
     } finally {
+      setSideChatModel(null);
       setWorkspace("defaultAI", "model", prevDefault);
       setWorkspace("aiBySession", sid, prevSessionAI as any);
+    }
+  });
+
+  it("supports pinning an HTTP model, flags CLI sessions, and refuses silent fallback when disconnected", () => {
+    const sid = "ses_side_model_picker";
+    const prevProviders = workspace.providers;
+    const prevConnected = workspace.connectedProviders;
+    const prevSessionAI = workspace.aiBySession[sid];
+    const prevDefault = workspace.defaultAI.model;
+    try {
+      setSideChatModel(null);
+      setWorkspace("providers", [
+        {
+          id: "antigravity",
+          name: "Antigravity",
+          source: "runner",
+          models: { "gemini-4-neon-xhigh": { id: "gemini-4-neon-xhigh", name: "Gemini Neon" } },
+        },
+        {
+          id: "deepseek",
+          name: "DeepSeek",
+          models: { "deepseek-chat": { id: "deepseek-chat", name: "DeepSeek Chat" } },
+        },
+        {
+          id: "openai",
+          name: "OpenAI",
+          models: { "gpt-4.1": { id: "gpt-4.1", name: "GPT-4.1" } },
+        },
+      ] as any);
+      setWorkspace("connectedProviders", ["antigravity", "deepseek", "openai"]);
+      setWorkspace("aiBySession", sid, {
+        model: { providerID: "antigravity", modelID: "gemini-4-neon-xhigh" },
+      });
+
+      const cliState = resolveSideChatModelState(sid);
+      assertEqual(cliState.mode, "follow-session");
+      assertEqual(cliState.supported, false);
+      assertEqual(cliState.issue, "cli-runtime");
+      assertEqual(cliState.sessionModelSupported, false);
+
+      setSideChatModel("deepseek/deepseek-chat");
+      assertEqual(sideChatModelChoiceKey(), "deepseek/deepseek-chat");
+      const pinnedState = resolveSideChatModelState(sid);
+      assertEqual(pinnedState.mode, "pinned");
+      assertEqual(pinnedState.supported, true);
+      assertEqual(pinnedState.sessionModelSupported, false);
+      assertDeepEqual(resolveSideChatModel(sid), {
+        providerID: "deepseek",
+        modelID: "deepseek-chat",
+      });
+
+      // Disconnecting the pinned provider while another HTTP provider remains connected
+      // must surface "disconnected" and keep returning the explicit pinned target so
+      // backend /side-chat rejects it rather than falling back to the session model.
+      setWorkspace("connectedProviders", ["antigravity", "openai"]);
+      const disconnectedState = resolveSideChatModelState(sid);
+      assertEqual(disconnectedState.mode, "pinned");
+      assertEqual(disconnectedState.supported, false);
+      assertEqual(disconnectedState.issue, "disconnected");
+      assertDeepEqual(resolveSideChatModel(sid), {
+        providerID: "deepseek",
+        modelID: "deepseek-chat",
+      });
+
+      // Disconnecting every HTTP provider reports "no-http-providers".
+      setWorkspace("connectedProviders", ["antigravity"]);
+      const noHTTPState = resolveSideChatModelState(sid);
+      assertEqual(noHTTPState.mode, "pinned");
+      assertEqual(noHTTPState.supported, false);
+      assertEqual(noHTTPState.issue, "no-http-providers");
+
+      // Resetting back to follow-session restores empty key.
+      setSideChatModel("");
+      assertEqual(sideChatModelChoiceKey(), "");
+    } finally {
+      setSideChatModel(null);
+      setWorkspace("providers", prevProviders);
+      setWorkspace("connectedProviders", prevConnected);
+      setWorkspace("aiBySession", sid, prevSessionAI as any);
+      setWorkspace("defaultAI", "model", prevDefault);
+    }
+  });
+
+  it("retries a failed entry with the newly chosen model without clearing an unrelated composer quote", async () => {
+    const sid = "ses_side_retry_1";
+    clearSessionSideChat(sid);
+    try {
+      const ok1 = await submitSideChatQuestion(sid, "Explain auth check", {
+        quote: "if (!token) return 401;",
+        providerID: "antigravity",
+        modelID: "gemini-4-neon-xhigh",
+        askFn: async () => {
+          throw new Error("selected model is not an HTTP-configured provider");
+        },
+      });
+      assertEqual(ok1, false);
+      const failed = sideChatEntriesFor(sid)[0];
+      assertEqual(failed.status, "error");
+
+      openSideChat("new unrelated quote");
+      let retriedPayload: any;
+      const ok2 = await retrySideChatEntry(sid, failed.id, {
+        providerID: "deepseek",
+        modelID: "deepseek-chat",
+        askFn: async (_id, _dir, payload) => {
+          retriedPayload = payload;
+          return {
+            answer: "Returns 401 when auth header is missing.",
+            providerID: "deepseek",
+            modelID: "deepseek-chat",
+            durationMs: 85,
+            snapshot: { tier: 1, turnsIncluded: 1, totalTurns: 1, bytes: 512 },
+          };
+        },
+      });
+      assertTrue(ok2, "retry should succeed");
+      assertEqual(retriedPayload?.providerID, "deepseek");
+      assertEqual(retriedPayload?.modelID, "deepseek-chat");
+      assertEqual(retriedPayload?.quote, "if (!token) return 401;");
+      assertEqual(sideChatQuote(), "new unrelated quote");
+      assertEqual(sideChatEntriesFor(sid).length, 1);
+      assertEqual(sideChatEntriesFor(sid)[0].status, "answered");
+      assertEqual(sideChatEntriesFor(sid)[0].modelID, "deepseek-chat");
+    } finally {
+      closeSideChat();
+      clearSessionSideChat(sid);
     }
   });
 });

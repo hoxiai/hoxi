@@ -10,8 +10,40 @@ import {
   type SideChatHistoryItem,
   type SideChatSnapshotMeta,
 } from "../services/side-chat-api";
+import { AUTO_PROVIDER_ID } from "./auto-pool-defaults";
+import { peekOrchestratorConcreteModel } from "./orchestrator-mode";
+import {
+  getInternalLLMProviderModelGroups,
+  LOCAL_CLI_RUNTIME_PROVIDERS,
+  type ConnectedProviderGroup,
+} from "./provider-catalog";
 import { sessionDirectory } from "./session-query";
-import { workspace } from "./workspace-state";
+import {
+  ORCHESTRATOR_PROVIDER_ID,
+  readStorageJSON,
+  removeStorageItem,
+  workspace,
+  writeStorageJSON,
+  type SelectedModel,
+} from "./workspace-state";
+
+export const SIDE_CHAT_MODEL_KEY = "hoxi:side-chat-model:v1";
+
+export type SideChatModelIssue =
+  | "cli-runtime"
+  | "disconnected"
+  | "no-model"
+  | "no-http-providers";
+
+export interface SideChatModelState {
+  mode: "pinned" | "follow-session";
+  model?: SelectedModel;
+  sessionModel?: SelectedModel;
+  sessionModelSupported: boolean;
+  sessionModelIssue?: SideChatModelIssue;
+  supported: boolean;
+  issue?: SideChatModelIssue;
+}
 
 export interface SideChatEntry {
   id: string;
@@ -31,8 +63,33 @@ const MAX_SIDE_CHAT_SESSIONS = 32;
 const MAX_ENTRIES_PER_SESSION = 30;
 const MAX_HISTORY_CARRIED = 12;
 
+function parseSideChatModelInput(
+  value: SelectedModel | string | null | undefined
+): SelectedModel | null {
+  if (!value) return null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    const slash = trimmed.indexOf("/");
+    if (slash <= 0 || slash >= trimmed.length - 1) return null;
+    const providerID = trimmed.slice(0, slash).trim();
+    const modelID = trimmed.slice(slash + 1).trim();
+    return providerID && modelID ? { providerID, modelID } : null;
+  }
+  const providerID = value.providerID?.trim();
+  const modelID = value.modelID?.trim();
+  return providerID && modelID ? { providerID, modelID } : null;
+}
+
+function readInitialSideChatModel(): SelectedModel | null {
+  const raw = readStorageJSON<SelectedModel | string>(SIDE_CHAT_MODEL_KEY);
+  return parseSideChatModelInput(raw);
+}
+
 const [sideChatOpen, setSideChatOpen] = createSignal(false);
 const [sideChatQuote, setSideChatQuote] = createSignal<string | null>(null);
+const [sideChatPreferredModel, setSideChatPreferredModel] = createSignal<SelectedModel | null>(
+  readInitialSideChatModel()
+);
 const [sideChatStore, setSideChatStore] = createStore<{
   entriesBySession: Record<string, SideChatEntry[]>;
   busyBySession: Record<string, boolean>;
@@ -72,7 +129,7 @@ function touchSessionOrder(sessionID: string): void {
   }
 }
 
-export { sideChatOpen, sideChatQuote, sideChatStore };
+export { sideChatOpen, sideChatPreferredModel, sideChatQuote, sideChatStore };
 
 export function openSideChat(quote?: string): void {
   if (typeof quote === "string" && quote.trim() !== "") {
@@ -89,20 +146,139 @@ export function toggleSideChat(): void {
   setSideChatOpen((v) => !v);
 }
 
-export function resolveSideChatModel(
-  sessionID: string | null | undefined
-): { providerID: string; modelID: string } | undefined {
-  const ai = sessionID ? workspace.aiBySession[sessionID] : undefined;
-  if (ai?.model?.modelID) {
-    return { providerID: ai.model.providerID, modelID: ai.model.modelID };
+export function setSideChatModel(value: SelectedModel | string | null | undefined): void {
+  const parsed = parseSideChatModelInput(value);
+  setSideChatPreferredModel(parsed);
+  if (parsed) {
+    writeStorageJSON(SIDE_CHAT_MODEL_KEY, parsed);
+  } else {
+    removeStorageItem(SIDE_CHAT_MODEL_KEY);
   }
-  if (workspace.defaultAI.model?.modelID) {
+}
+
+export function sideChatModelChoiceKey(): string {
+  const pinned = sideChatPreferredModel();
+  return pinned ? `${pinned.providerID}/${pinned.modelID}` : "";
+}
+
+function isModelInGroups(groups: ConnectedProviderGroup[], cand: SelectedModel): boolean {
+  return groups.some(
+    (g) => g.providerID === cand.providerID && g.models.some((m) => m.id === cand.modelID)
+  );
+}
+
+function isRunnerProvider(providerID: string): boolean {
+  if (LOCAL_CLI_RUNTIME_PROVIDERS.has(providerID)) return true;
+  const prov = workspace.providers.find((p) => p.id === providerID);
+  return prov?.source === "runner";
+}
+
+function rawSessionOrDefaultModel(
+  sessionID: string | null | undefined
+): SelectedModel | undefined {
+  const ai = sessionID ? workspace.aiBySession[sessionID] : undefined;
+  const raw = ai?.model?.modelID
+    ? { providerID: ai.model.providerID, modelID: ai.model.modelID }
+    : workspace.defaultAI.model?.modelID
+      ? {
+          providerID: workspace.defaultAI.model.providerID,
+          modelID: workspace.defaultAI.model.modelID,
+        }
+      : undefined;
+  if (!raw) return undefined;
+  if (raw.providerID === ORCHESTRATOR_PROVIDER_ID) {
+    const concrete = peekOrchestratorConcreteModel(sessionID, "orchestrator");
+    if (concrete?.providerID && concrete?.modelID) {
+      return { providerID: concrete.providerID, modelID: concrete.modelID };
+    }
+    return undefined;
+  }
+  return raw;
+}
+
+function evaluateCandidateSupport(
+  candidate: SelectedModel | undefined,
+  catalogLoaded: boolean,
+  groups: ConnectedProviderGroup[],
+  allowAutoProvider: boolean
+): { supported: boolean; issue?: SideChatModelIssue } {
+  const hasHTTPProviders = !catalogLoaded || groups.length > 0;
+  if (!candidate) {
+    return { supported: false, issue: hasHTTPProviders ? "no-model" : "no-http-providers" };
+  }
+  if (isRunnerProvider(candidate.providerID)) {
+    return { supported: false, issue: hasHTTPProviders ? "cli-runtime" : "no-http-providers" };
+  }
+  if (!catalogLoaded) {
+    return { supported: true };
+  }
+  if (allowAutoProvider && candidate.providerID === AUTO_PROVIDER_ID) {
+    return groups.length > 0
+      ? { supported: true }
+      : { supported: false, issue: "no-http-providers" };
+  }
+  if (isModelInGroups(groups, candidate)) {
+    return { supported: true };
+  }
+  return { supported: false, issue: hasHTTPProviders ? "disconnected" : "no-http-providers" };
+}
+
+export function resolveSideChatModelState(
+  sessionID: string | null | undefined
+): SideChatModelState {
+  const sessionModel = rawSessionOrDefaultModel(sessionID);
+  const pinned = sideChatPreferredModel();
+  const catalogLoaded = workspace.providers.length > 0;
+  const groups = catalogLoaded ? getInternalLLMProviderModelGroups() : [];
+  const sessionCheck = evaluateCandidateSupport(sessionModel, catalogLoaded, groups, true);
+
+  if (pinned) {
+    const pinnedCheck = evaluateCandidateSupport(pinned, catalogLoaded, groups, false);
     return {
-      providerID: workspace.defaultAI.model.providerID,
-      modelID: workspace.defaultAI.model.modelID,
+      mode: "pinned",
+      model: pinned,
+      sessionModel,
+      sessionModelSupported: sessionCheck.supported,
+      sessionModelIssue: sessionCheck.issue,
+      supported: pinnedCheck.supported,
+      issue: pinnedCheck.issue,
     };
   }
-  return undefined;
+
+  return {
+    mode: "follow-session",
+    model: sessionModel,
+    sessionModel,
+    sessionModelSupported: sessionCheck.supported,
+    sessionModelIssue: sessionCheck.issue,
+    supported: sessionCheck.supported,
+    issue: sessionCheck.issue,
+  };
+}
+
+export function resolveSideChatModel(
+  sessionID: string | null | undefined
+): SelectedModel | undefined {
+  return resolveSideChatModelState(sessionID).model;
+}
+
+export function formatSideChatModelDisplay(
+  providerID?: string,
+  modelID?: string
+): { providerName: string; modelName: string; fullKey: string } {
+  const pid = (providerID || "").trim();
+  const mid = (modelID || "").trim();
+  const prov = pid ? workspace.providers.find((p) => p.id === pid) : undefined;
+  const hoxiProv = pid ? workspace.hoxiProviders?.[pid] : undefined;
+  const cfgProv = pid ? workspace.globalConfig?.provider?.[pid] : undefined;
+  const providerName = hoxiProv?.name || cfgProv?.name || prov?.name || pid;
+  const modelMeta = mid
+    ? (prov?.models?.[mid] ?? hoxiProv?.models?.[mid] ?? cfgProv?.models?.[mid])
+    : undefined;
+  const modelName =
+    (typeof modelMeta?.name === "string" && modelMeta.name.trim()) || mid || providerName;
+  const fullKey = pid && mid ? `${pid}/${mid}` : mid || pid;
+  return { providerName, modelName, fullKey };
 }
 
 export function clearSideChatQuote(): void {
@@ -192,7 +368,7 @@ export async function submitSideChatQuestion(
   const gen = bumpGeneration(sid);
   const ctrl = new AbortController();
   activeControllers.set(sid, ctrl);
-  setSideChatQuote(null);
+  if (options?.quote === undefined) setSideChatQuote(null);
 
   setSideChatStore(
     produce((draft) => {
@@ -203,6 +379,8 @@ export async function submitSideChatQuestion(
         question,
         quote: quote || undefined,
         status: "pending",
+        providerID: options?.providerID,
+        modelID: options?.modelID,
         createdAt: Date.now(),
       });
       if (list.length > MAX_ENTRIES_PER_SESSION) {
@@ -260,4 +438,39 @@ export async function submitSideChatQuestion(
       activeControllers.delete(sid);
     }
   }
+}
+
+export async function retrySideChatEntry(
+  sessionID: string,
+  entryID: string,
+  options?: {
+    providerID?: string;
+    modelID?: string;
+    askFn?: typeof askSideChat;
+  }
+): Promise<boolean> {
+  const sid = sessionID.trim();
+  if (!sid || sideChatStore.busyBySession[sid]) return false;
+  const list = sideChatStore.entriesBySession[sid] ?? [];
+  const target = list.find((item) => item.id === entryID);
+  if (!target || target.status !== "error") return false;
+  const question = target.question;
+  const quote = target.quote ?? "";
+  setSideChatStore(
+    produce((draft) => {
+      const items = draft.entriesBySession[sid];
+      if (!items) return;
+      const idx = items.findIndex((item) => item.id === entryID);
+      if (idx >= 0) items.splice(idx, 1);
+    })
+  );
+  const resolved = options?.modelID
+    ? { providerID: options.providerID, modelID: options.modelID }
+    : resolveSideChatModel(sid);
+  return submitSideChatQuestion(sid, question, {
+    quote,
+    providerID: resolved?.providerID,
+    modelID: resolved?.modelID,
+    askFn: options?.askFn,
+  });
 }

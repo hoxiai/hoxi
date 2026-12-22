@@ -163,6 +163,32 @@ dialog[open]::backdrop {
     transform var(--motion-exit) var(--ease-exit);
 }
 
+/* Floating side sheet (e.g. Side Chat drawer) */
+.hoxi-side-drawer {
+  box-shadow: var(--elevation-4);
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--ease-enter),
+    transform var(--motion-enter) var(--ease-spring);
+}
+
+.hoxi-side-drawer[data-state="enter"] {
+  opacity: 0;
+  transform: translate3d(18px, 0, 0) scale(0.988);
+  will-change: opacity, transform;
+}
+
+.hoxi-side-drawer[data-state="exit"] {
+  opacity: 0;
+  transform: translate3d(12px, 0, 0) scale(0.992);
+  pointer-events: none;
+  will-change: opacity, transform;
+  transition:
+    opacity var(--motion-exit) var(--ease-exit),
+    transform var(--motion-exit) var(--ease-exit);
+}
+
 /* Full-screen surfaces (settings, handoff drill-in) */
 .hoxi-screen {
   opacity: 1;
