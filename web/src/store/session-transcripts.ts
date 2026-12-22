@@ -22,7 +22,37 @@ export const hydratedSessionIDs = new Set<string>();
 const lastUsed = new Map<string, number>();
 const lastUsedAt = new Map<string, number>();
 const pendingReads = new Map<string, number>();
+const retainedFocusedSessions = new Map<string, number>();
 let accessSequence = 0;
+
+/**
+ * Retains an extra session ID (e.g. a pinned in-window multi-session viewer or
+ * a single-instance desktop floating hub) so SSE streams stay at foreground
+ * cadence and transcript LRU trimming does not evict it while visible.
+ */
+export function retainFocusedSession(id: string | null | undefined): () => void {
+  const clean = (id || "").trim();
+  if (!clean) return () => {};
+  retainedFocusedSessions.set(clean, (retainedFocusedSessions.get(clean) ?? 0) + 1);
+  touchSessionTranscript(clean);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (retainedFocusedSessions.get(clean) ?? 1) - 1;
+    if (remaining > 0) retainedFocusedSessions.set(clean, remaining);
+    else retainedFocusedSessions.delete(clean);
+  };
+}
+
+export function isFocusedSessionRetained(id: string | null | undefined): boolean {
+  if (!id) return false;
+  return retainedFocusedSessions.has(id);
+}
+
+export function getRetainedFocusedSessionIDs(): string[] {
+  return Array.from(retainedFocusedSessions.keys());
+}
 
 export function touchSessionTranscript(id: string, now = Date.now()): void {
   lastUsed.set(id, ++accessSequence);
@@ -87,14 +117,20 @@ export function estimateTranscriptBytes(turns: MessageTurn[], sessionID?: string
 function protectedTranscripts(ids: Iterable<string> = Object.keys(workspace.messagesBySession)): Set<string> {
   const protectedIDs = new Set(pendingReads.keys());
   const parents = new Map(unwrap(workspace.sessions).map((session) => [session.id, session.parentID]));
-  let root = workspace.activeSessionID;
   const ancestors = new Set<string>();
-  while (root && !ancestors.has(root)) {
-    ancestors.add(root);
-    protectedIDs.add(root);
-    root = parents.get(root) ?? null;
+  const seedAncestors = (start: string | null | undefined) => {
+    let cur = start;
+    while (cur && !ancestors.has(cur)) {
+      ancestors.add(cur);
+      protectedIDs.add(cur);
+      cur = parents.get(cur) ?? null;
+    }
+  };
+  seedAncestors(workspace.activeSessionID);
+  for (const focusedID of retainedFocusedSessions.keys()) {
+    seedAncestors(focusedID);
   }
-  // Inline subagent views and the active conversation keep their whole family.
+  // Inline subagent views and the active/retained conversations keep their whole family.
   for (const id of ids) {
     let current: string | undefined = id;
     const visited = new Set<string>();

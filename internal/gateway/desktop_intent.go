@@ -118,6 +118,30 @@ func (g *Gateway) SetDesktopIntentNotifier(fn func()) {
 	g.intentMu.Unlock()
 }
 
+// FocusDesktopWindow brings the attached desktop window to the foreground and
+// optionally queues a one-shot intent to focus a specific session/directory.
+func (g *Gateway) FocusDesktopWindow(directory, sessionID string) bool {
+	if g == nil {
+		return false
+	}
+	g.dialogMu.RLock()
+	focusFn := g.onFocusDesktop
+	g.dialogMu.RUnlock()
+	if focusFn == nil {
+		return false
+	}
+	dir := strings.TrimSpace(directory)
+	sid := strings.TrimSpace(sessionID)
+	focusFn(dir, sid)
+	if dir != "" || sid != "" {
+		g.QueueDesktopIntent(DesktopIntent{
+			SessionID: sid,
+			Directory: dir,
+		})
+	}
+	return true
+}
+
 // QueueDesktopIntent replaces any pending intent and notifies the desktop UI.
 func (g *Gateway) QueueDesktopIntent(intent DesktopIntent) {
 	intent.Action = strings.TrimSpace(intent.Action)

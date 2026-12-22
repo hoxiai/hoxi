@@ -30,6 +30,7 @@ import {
   isAutoFailoverPending,
   isRerouteAbortInFlight,
   isDismissedProjectPath,
+  isFocusedSessionRetained,
   isInvalidProjectPath,
   isManagedSession,
   isScheduledTurnSession,
@@ -341,10 +342,12 @@ function DesktopApp() {
         onResync: resyncFromServer,
         onDeltaBatch: applyPartDeltaBatch,
         onFrameBatch: applyStreamFrameBatch,
-        isFocusedSession: (sid) =>
-          !workspace.activeSessionID ||
-          sid === workspace.activeSessionID ||
-          resolveParentSessionID(sid) === workspace.activeSessionID,
+        isFocusedSession: (sid) => {
+          if (!workspace.activeSessionID || sid === workspace.activeSessionID) return true;
+          const parentID = resolveParentSessionID(sid);
+          if (parentID && parentID === workspace.activeSessionID) return true;
+          return isFocusedSessionRetained(sid) || (Boolean(parentID) && isFocusedSessionRetained(parentID));
+        },
         onEvent: (evt, directory) => {
           switch (evt.type) {
             case "message.updated":
