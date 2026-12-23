@@ -333,6 +333,7 @@ func (s *Service) startOpenCodeTurn(rec SessionRecord, mode, modelID, effort, sy
 		})
 	}()
 	go func() {
+		var completedNormally bool
 		defer func() {
 			cancel()
 			_ = stream.Body.Close()
@@ -343,12 +344,14 @@ func (s *Service) startOpenCodeTurn(rec SessionRecord, mode, modelID, effort, sy
 			if !ap.wasRestarting() {
 				s.clearInflightTurn(rec.ID)
 			}
-			s.abandonOpenCodeInFlightParts(rec.ID, time.Now().UnixMilli())
+			s.settleSessionInFlightParts(rec.ID, time.Now().UnixMilli(), ap.wasAborted() && ap.stall.abortError() == nil)
 			s.store.FlushSession(rec.ID)
 			s.releaseActiveProcess(rec.ID, ap)
 			if !ap.wasRestarting() {
 				if errEvt, ok := ap.takePendingError(); ok {
 					s.publishOpenCodeEvent(rec.ID, errEvt)
+				} else if completedNormally {
+					s.broadcast(rec.ID, SSEEvent{Type: "session.idle", Properties: map[string]interface{}{"sessionID": rec.ID}})
 				}
 				s.broadcast(rec.ID, SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}}})
 			}
@@ -425,11 +428,14 @@ func (s *Service) startOpenCodeTurn(rec SessionRecord, mode, modelID, effort, sy
 			s.syncSessionMemoryFile(rec.ID)
 			if err == nil && !ap.wasAborted() && !ap.hasPendingError() && !ap.wasRestarting() {
 				s.syncAwaitingReplyAndBroadcast(rec.ID)
+				completedNormally = true
 			}
 		}
 		if stallErr := ap.stall.abortError(); stallErr != nil {
 			s.stampAbortedTurnErrorOnStore(rec.ID, stallErr)
 			ap.setPendingError(SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": stallErr}})
+		} else if ap.wasAborted() && !ap.wasRestarting() {
+			s.markAbortedTurnOnStore(rec.ID, user.ID, time.Now().UnixMilli(), err != nil)
 		} else if err != nil && !ap.wasAborted() && !ap.hasPendingError() {
 			msgErr := openCodeEngineError(err)
 			s.persistFailedOpenCodeTurn(rec.ID, user, storedParts, modelID, rec.ProviderID, mode, msgErr)

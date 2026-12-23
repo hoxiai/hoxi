@@ -35,8 +35,10 @@ const (
 	RuntimeQoder       = sessionstore.RuntimeQoder
 	RuntimeNative      = sessionstore.RuntimeNative
 
-	AgyHookName          = "hoxi-approval-gate"
-	InterruptedToolError = "Interrupted before completion"
+	AgyHookName               = "hoxi-approval-gate"
+	InterruptedToolError      = "Interrupted before completion"
+	KilledBackgroundTaskError = "Task killed before completion"
+	StoppedSubagentError      = "Subagent stopped before completion"
 
 	agyHookName          = AgyHookName
 	interruptedToolError = InterruptedToolError

@@ -156,7 +156,13 @@ export function collectTurnEvidence(turns: readonly MessageTurn[], interrupted: 
     }
   }
   report ??= verdictFromText(finalText);
-  return { interrupted, errored: Boolean(last.info.error), completedTools, report };
+  const finish = (last.info.finish || "").trim().toLowerCase();
+  const turnAborted = interrupted || finish === "aborted";
+  const turnErrored =
+    steps.some((step) => Boolean(step.info.error)) ||
+    finish === "interrupted" ||
+    finish === "error";
+  return { interrupted: turnAborted, errored: turnErrored, completedTools, report };
 }
 
 /** Restores persisted goals. An active goal cannot survive a restart, so it comes back paused. */

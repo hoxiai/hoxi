@@ -694,3 +694,87 @@ Review security diffs only.
 		t.Fatalf("MaxConcurrency(explicit native override) = %d, want 0 (uncapped)", got)
 	}
 }
+
+type blockingConvoyNativeEngine struct {
+	started chan string
+	release chan struct{}
+}
+
+func (e *blockingConvoyNativeEngine) RunTurn(ctx context.Context, req runner.NativeTurnRequest) error {
+	select {
+	case e.started <- req.SessionID:
+	default:
+	}
+	req.Emit(runner.NativeEvent{Kind: runner.NativeEventTextEnd, PartID: "text_1", Text: "working..."})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.release:
+		req.Emit(runner.NativeEvent{Kind: runner.NativeEventTurnFinish, Finish: "stop"})
+		return nil
+	}
+}
+
+func (e *blockingConvoyNativeEngine) Summarize(context.Context, string, string, string) (string, error) {
+	return "summary", nil
+}
+
+func TestAbortingConvoyTaskSessionCancelsTaskInsteadOfSucceeding(t *testing.T) {
+	repo := t.TempDir()
+	convoyTestGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	convoyTestGit(t, repo, "add", ".")
+	convoyTestGit(t, repo, "commit", "-q", "-m", "base")
+
+	svc := runner.NewService(repo, nil, nil, filepath.Join(t.TempDir(), "sessions.json"))
+	t.Cleanup(svc.CloseAll)
+	eng := &blockingConvoyNativeEngine{started: make(chan string, 2), release: make(chan struct{})}
+	defer close(eng.release)
+	svc.SetNativeEngine(eng)
+
+	parentInfo, _, err := svc.CreateConversation(context.Background(), runner.CreateSessionRequest{
+		Title: "Main", Directory: repo, Runtime: string(runner.RuntimeNative),
+		Mode: "build", ProviderID: "anthropic", ModelID: "claude-sonnet-4-5", SandboxMode: "local",
+	}, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := orchestration.NewService(convoySessions{runner: svc})
+	plan, err := orch.Create(orchestration.PlanRequest{
+		Directory:       repo,
+		ParentSessionID: parentInfo.ID,
+		Title:           "Stuck subtask",
+		Concurrency:     1,
+		Tasks:           []orchestration.TaskSpec{{ID: "t1", Prompt: "stuck step"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taskSessionID string
+	select {
+	case taskSessionID = <-eng.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("convoy task session never started")
+	}
+
+	// Stopping the stuck task session directly must cancel the task, never mark it succeeded.
+	svc.AbortSession(taskSessionID)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur, ok := orch.Get(plan.ID); ok && (cur.Status == orchestration.StatusCancelled || cur.Status == orchestration.StatusFailed || cur.Status == orchestration.StatusSucceeded) {
+			if cur.Status != orchestration.StatusCancelled || cur.Tasks[0].Status != orchestration.StatusCancelled {
+				t.Fatalf("aborted convoy task must settle as cancelled, got plan=%s task=%+v", cur.Status, cur.Tasks[0])
+			}
+			if cur.MergedAt != 0 {
+				t.Fatalf("aborted convoy task must never auto-merge, mergedAt=%d", cur.MergedAt)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cur, _ := orch.Get(plan.ID)
+	t.Fatalf("timed out waiting for aborted convoy plan to settle: %+v", cur)
+}

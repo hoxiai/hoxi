@@ -1,19 +1,21 @@
 import { produce } from "solid-js/store";
 import { hoxiAPI } from "../services/api";
 import type { SessionInfo, SessionStatus } from "../services/sse-types";
-import { setWorkspace, workspace } from "./workspace-state";
+import { setWorkspace, workspace, type MessageTurn } from "./workspace-state";
 import { clearTurnDispatchState } from "./auto-failover";
 import { clearActiveTurnTelemetry } from "./provider-telemetry";
 import { clearSessionPendingApprovals } from "./approval-mode";
 import { scheduleRefreshWorktreeStatus } from "./session-diffs";
 import { loadSessionMessagesOnly, refreshSettledSessionMessages } from "./workspace-sessions";
 import { advanceSessionGoal } from "./session-goal";
+import { pauseSessionGoal } from "./session-goal-state";
 import { autoStartLiveTurnConvoyPlans } from "./orchestration-inline";
 import {
   activeDirectory,
   clearSessionLiveStreamedMessages,
   isManagedSession,
   isSessionArchived,
+  isSessionBusy,
   isSessionDeleted,
   isSessionIDArchived,
   sessionDirectory,
@@ -60,9 +62,76 @@ export function collectStatusDirectories(extra?: string): Array<string | undefin
   return dirs.size > 0 ? Array.from(dirs) : [undefined];
 }
 
+export type LatestTurnOutcome = "completed" | "aborted" | "error" | "unknown";
+
+/**
+ * Classifies the latest user→assistant cycle in a transcript so idle
+ * reconciliation never promotes an aborted, killed, or failed turn into a
+ * completed badge or auto-continued goal.
+ */
+export function classifyLatestTurnOutcome(
+  turns: readonly MessageTurn[] | undefined
+): LatestTurnOutcome {
+  if (!turns || turns.length === 0) return "unknown";
+  let lastUserIdx = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].info.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  let lastAssistant: MessageTurn | undefined;
+  let sawError = false;
+  for (let i = turns.length - 1; i > lastUserIdx; i--) {
+    const turn = turns[i];
+    if (turn.info.role !== "assistant") continue;
+    if (!lastAssistant) lastAssistant = turn;
+    if (turn.info.error) sawError = true;
+  }
+  if (!lastAssistant) {
+    return lastUserIdx >= 0 ? "aborted" : "unknown";
+  }
+  const finish = (lastAssistant.info.finish || "").trim().toLowerCase();
+  if (sawError || finish === "error" || finish === "interrupted") return "error";
+  if (
+    finish === "aborted" ||
+    finish === "tool-calls" ||
+    finish === "tool_calls" ||
+    finish === "tool_use" ||
+    (finish === "" && !lastAssistant.info.time?.completed)
+  ) {
+    return "aborted";
+  }
+  return "completed";
+}
+
+function hasExplicitAbnormalLatestTurn(
+  turns: readonly MessageTurn[] | undefined
+): boolean {
+  if (!turns || turns.length === 0) return false;
+  let lastUserIdx = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].info.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  let lastAssistant: MessageTurn | undefined;
+  for (let i = turns.length - 1; i > lastUserIdx; i--) {
+    const turn = turns[i];
+    if (turn.info.role !== "assistant") continue;
+    if (!lastAssistant) lastAssistant = turn;
+    if (turn.info.error) return true;
+  }
+  if (!lastAssistant) return false;
+  const finish = (lastAssistant.info.finish || "").trim().toLowerCase();
+  return finish === "aborted" || finish === "error" || finish === "interrupted";
+}
+
 export interface SettleIdleSessionOptions {
   wasBusy: boolean;
   skipStateCleanup?: boolean;
+  confirmedCompleted?: boolean;
   notifyCompletion?: boolean;
   isScheduled?: boolean;
   onSettled?: () => void;
@@ -96,21 +165,54 @@ export function settleIdleSessionTurn(sid: string, options: SettleIdleSessionOpt
     return;
   }
   const interrupted = Boolean(workspace.interruptedBySession[sid]);
-  if (options.wasBusy && sid !== workspace.activeSessionID && !interrupted) {
+  const explicitAbnormalBeforeRefresh = hasExplicitAbnormalLatestTurn(
+    workspace.messagesBySession[sid]
+  );
+  const confirmed = Boolean(options.confirmedCompleted || options.notifyCompletion);
+  if (explicitAbnormalBeforeRefresh) {
+    setWorkspace("unreadCompletedBySession", sid, false);
+  } else if (options.wasBusy && sid !== workspace.activeSessionID && !interrupted && confirmed) {
     setWorkspace("unreadCompletedBySession", sid, true);
   }
-  if (options.notifyCompletion && !interrupted && !options.isScheduled) {
+  if (
+    options.notifyCompletion &&
+    !interrupted &&
+    !explicitAbnormalBeforeRefresh &&
+    !options.isScheduled
+  ) {
     options.onCompleteNotify?.();
   }
   if (options.wasBusy) {
     autoStartLiveTurnConvoyPlans(sid);
+    const needsBackgroundVerification =
+      !confirmed &&
+      !interrupted &&
+      !explicitAbnormalBeforeRefresh &&
+      sid !== workspace.activeSessionID;
     const shouldRefresh =
       sid === workspace.activeSessionID ||
       workspace.messagesBySession[sid] !== undefined ||
-      options.notifyCompletion;
+      options.notifyCompletion ||
+      needsBackgroundVerification;
     const settled = shouldRefresh
       ? refreshSettledSessionMessages(sid)
           .then(() => {
+            if (isSessionDeleted(sid)) return;
+            const postOutcome = classifyLatestTurnOutcome(workspace.messagesBySession[sid]);
+            if (postOutcome === "aborted" || postOutcome === "error") {
+              setWorkspace("unreadCompletedBySession", sid, false);
+              if (!workspace.interruptedBySession[sid] && !isSessionBusy(sid)) {
+                pauseSessionGoal(sid, postOutcome === "aborted" ? "stopped" : "error");
+              }
+            } else if (
+              needsBackgroundVerification &&
+              postOutcome === "completed" &&
+              sid !== workspace.activeSessionID &&
+              !workspace.interruptedBySession[sid] &&
+              !isSessionBusy(sid)
+            ) {
+              setWorkspace("unreadCompletedBySession", sid, true);
+            }
             autoStartLiveTurnConvoyPlans(sid);
             options.onSettled?.();
           })

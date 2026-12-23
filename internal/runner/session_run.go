@@ -14,6 +14,10 @@ const abortSettleTimeout = 10 * time.Second
 // ErrSessionNotFound reports that a target Hoxi session does not exist.
 var ErrSessionNotFound = errors.New("runner session not found")
 
+// ErrTurnAborted reports that a conversation turn was aborted or stopped
+// before completing normally.
+var ErrTurnAborted = errors.New("runner turn aborted")
+
 // startPrompt starts (or, for a busy OpenCode session, steers) one turn and
 // returns the HTTP status that describes the outcome. directory is the
 // caller's optional directory selector, checked against the session sandbox.
@@ -120,6 +124,13 @@ func (s *Service) RunPromptAndWait(ctx context.Context, sessionID string, req Pr
 	if ap != nil {
 		select {
 		case <-ap.done:
+			if ap.wasAborted() && !ap.wasRestarting() && ap.stall.abortError() == nil {
+				out, err := s.lastTurnOutcome(sessionID)
+				if err != nil {
+					return out, err
+				}
+				return out, ErrTurnAborted
+			}
 		case <-ctx.Done():
 			s.AbortSession(sessionID)
 			select {
@@ -169,9 +180,13 @@ func (s *Service) lastTurnOutcome(sessionID string) (string, error) {
 // user message. An empty userMsgID selects the latest turn.
 func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 	var (
-		text    string
-		turnErr error
-		matched = userMsgID == ""
+		text            string
+		turnErr         error
+		sawUser         bool
+		sawAssistant    bool
+		latestFinish    string
+		latestCompleted int64
+		matched         = userMsgID == ""
 	)
 	found := s.store.VisitTurns(sessionID, func(rec SessionRecord) {
 		end := len(rec.Turns)
@@ -180,6 +195,7 @@ func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 				if info := rec.Turns[i].Info; info.Role == "user" {
 					if info.ID == userMsgID {
 						matched = true
+						sawUser = true
 						break
 					}
 					end = i
@@ -192,10 +208,16 @@ func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 		for i := end - 1; i >= 0; i-- {
 			turn := rec.Turns[i]
 			if turn.Info.Role == "user" {
+				sawUser = true
 				return
 			}
 			if turn.Info.Role != "assistant" {
 				continue
+			}
+			if !sawAssistant {
+				sawAssistant = true
+				latestFinish = strings.ToLower(strings.TrimSpace(turn.Info.Finish))
+				latestCompleted = turn.Info.Time.Completed
 			}
 			if turn.Info.Error != nil && turnErr == nil {
 				turnErr = messageErrorValue(turn.Info.Error)
@@ -209,9 +231,6 @@ func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 			if len(texts) > 0 && text == "" {
 				text = strings.Join(texts, "\n")
 			}
-			if text != "" {
-				return
-			}
 		}
 	})
 	if !found {
@@ -223,7 +242,70 @@ func (s *Service) turnOutcome(sessionID, userMsgID string) (string, error) {
 	if turnErr != nil {
 		return text, turnErr
 	}
+	if sawAssistant {
+		switch latestFinish {
+		case "aborted":
+			return text, ErrTurnAborted
+		case TurnFinishInterrupted:
+			return text, errors.New("runner turn interrupted")
+		case "error":
+			return text, errors.New("runner turn failed")
+		case "tool-calls", "tool_calls", "tool_use":
+			return text, ErrTurnAborted
+		case "":
+			if latestCompleted == 0 {
+				return text, ErrTurnAborted
+			}
+		}
+	} else if sawUser {
+		return "", ErrTurnAborted
+	}
 	return text, nil
+}
+
+func (s *Service) markAbortedTurnOnStore(sessionID, userMsgID string, nowMs int64, postFailed bool) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	rec, ok := s.store.Get(sessionID)
+	if !ok || len(rec.Turns) == 0 {
+		return
+	}
+	last := rec.Turns[len(rec.Turns)-1].Info
+	if last.Role != "assistant" || last.Error != nil {
+		return
+	}
+	if userMsgID != "" {
+		if last.ParentID != "" {
+			if last.ParentID != userMsgID {
+				return
+			}
+		} else {
+			for i := len(rec.Turns) - 2; i >= 0; i-- {
+				if rec.Turns[i].Info.Role == "user" {
+					if rec.Turns[i].Info.ID != userMsgID {
+						return
+					}
+					break
+				}
+			}
+		}
+	}
+	finish := strings.ToLower(strings.TrimSpace(last.Finish))
+	if finish == "aborted" || finish == "error" || finish == TurnFinishInterrupted {
+		return
+	}
+	if !postFailed && (finish == "stop" || finish == "end_turn") {
+		return
+	}
+	last.Finish = "aborted"
+	if last.Time.Completed == 0 {
+		last.Time.Completed = nowMs
+	}
+	s.broadcast(sessionID, SSEEvent{
+		Type:       "message.updated",
+		Properties: map[string]interface{}{"info": last},
+	})
 }
 
 func messageErrorValue(e *MessageError) error {

@@ -571,10 +571,13 @@ func (s *Service) startTurnProcessWithMode(
 		close(stopPoll)
 		<-pollDone
 		if !tr.IsTurnFinished() {
-			s.broadcastRouted(rec.ID, tr.AbandonTurn(time.Now().UnixMilli()))
+			nowMs := time.Now().UnixMilli()
 			stallErr := ap.stall.abortError()
-			if ap.wasAborted() && stallErr == nil {
-				tr.MsgInfo.Time.Completed = time.Now().UnixMilli()
+			userCancelled := ap.wasAborted() && stallErr == nil
+			s.broadcastRouted(rec.ID, tr.AbandonTurn(nowMs))
+			s.settleSessionInFlightParts(rec.ID, nowMs, userCancelled)
+			if userCancelled {
+				tr.MsgInfo.Time.Completed = nowMs
 				tr.MsgInfo.Finish = "aborted"
 				s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": tr.MsgInfo}})
 				terminalEvts = append(terminalEvts, SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}}})
@@ -597,7 +600,7 @@ func (s *Service) startTurnProcessWithMode(
 			if stallErr != nil {
 				msgErr = stallErr
 			}
-			tr.MsgInfo.Time.Completed = time.Now().UnixMilli()
+			tr.MsgInfo.Time.Completed = nowMs
 			tr.MsgInfo.Error = msgErr
 			tr.MsgInfo.Finish = "error"
 			s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": tr.MsgInfo}})
@@ -605,6 +608,35 @@ func (s *Service) startTurnProcessWithMode(
 				SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": msgErr}},
 				SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}}},
 			)
+		} else if tr.MsgInfo.Finish == "aborted" && tr.MsgInfo.Error == nil {
+			nowMs := time.Now().UnixMilli()
+			stallErr := ap.stall.abortError()
+			s.settleSessionInFlightParts(rec.ID, nowMs, ap.wasAborted() && stallErr == nil)
+			if !ap.wasAborted() || stallErr != nil {
+				msgErr := stallErr
+				if msgErr == nil {
+					errText := strings.TrimSpace(subproc.DecodeOutputBytes(stderrBuf.Bytes()))
+					if errText == "" && waitErr != nil {
+						errText = waitErr.Error()
+					}
+					if errText == "" {
+						errText = "CLI process was interrupted unexpectedly"
+					}
+					if usesAgy {
+						msgErr = turnstream.NewAgyMessageError("RunnerProcessError", errText)
+					} else {
+						msgErr = newClassifiedMessageError("RunnerProcessError", errText, 0)
+					}
+				}
+				tr.MsgInfo.Time.Completed = nowMs
+				tr.MsgInfo.Error = msgErr
+				tr.MsgInfo.Finish = "error"
+				s.broadcast(rec.ID, SSEEvent{Type: "message.updated", Properties: map[string]interface{}{"info": tr.MsgInfo}})
+				terminalEvts = []SSEEvent{
+					{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": msgErr}},
+					{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}}},
+				}
+			}
 		}
 	}()
 

@@ -496,7 +496,7 @@ export function resolveSubagentSessionStatus(
   if (turns && turns.length > 0) {
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].info.role !== "assistant") continue;
-      if (turns[i].info.error || turns[i].info.finish === "interrupted") return "error";
+      if (turns[i].info.error || turns[i].info.finish === "interrupted" || turns[i].info.finish === "error") return "error";
       if (turns[i].info.finish === "aborted") return "interrupted";
       break;
     }

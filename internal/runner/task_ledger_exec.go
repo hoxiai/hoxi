@@ -158,6 +158,7 @@ func (s *Service) resumeOpenCodeTurnFromLedger(ctx context.Context, rec SessionR
 	}()
 
 	go func() {
+		var completedNormally bool
 		defer func() {
 			cancelTurn()
 			_ = stream.Body.Close()
@@ -168,12 +169,14 @@ func (s *Service) resumeOpenCodeTurnFromLedger(ctx context.Context, rec SessionR
 			if !ap.wasRestarting() {
 				s.clearInflightTurn(rec.ID)
 			}
-			s.abandonOpenCodeInFlightParts(rec.ID, time.Now().UnixMilli())
+			s.settleSessionInFlightParts(rec.ID, time.Now().UnixMilli(), ap.wasAborted() && ap.stall.abortError() == nil)
 			s.store.FlushSession(rec.ID)
 			s.releaseActiveProcess(rec.ID, ap)
 			if !ap.wasRestarting() {
 				if errEvt, ok := ap.takePendingError(); ok {
 					s.publishOpenCodeEvent(rec.ID, errEvt)
+				} else if completedNormally {
+					s.broadcast(rec.ID, SSEEvent{Type: "session.idle", Properties: map[string]interface{}{"sessionID": rec.ID}})
 				}
 				s.broadcast(rec.ID, SSEEvent{Type: "session.status", Properties: map[string]interface{}{"sessionID": rec.ID, "status": SessionStatus{Type: "idle"}}})
 			}
@@ -221,10 +224,15 @@ func (s *Service) resumeOpenCodeTurnFromLedger(ctx context.Context, rec SessionR
 			s.markContextDelivered(rec.ID)
 			s.reconcileOpenCodePostTurnMessages(rec, ap, entry.UserMsgID, nil)
 			s.syncSessionMemoryFile(rec.ID)
+			if postErr == nil && !ap.wasAborted() && !ap.hasPendingError() && !ap.wasRestarting() {
+				completedNormally = true
+			}
 		}
 		if stallErr := ap.stall.abortError(); stallErr != nil {
 			s.stampAbortedTurnErrorOnStore(rec.ID, stallErr)
 			ap.setPendingError(SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": stallErr}})
+		} else if ap.wasAborted() && !ap.wasRestarting() {
+			s.markAbortedTurnOnStore(rec.ID, entry.UserMsgID, time.Now().UnixMilli(), postErr != nil)
 		} else if postErr != nil && !ap.wasAborted() && !ap.hasPendingError() {
 			ap.setPendingError(SSEEvent{Type: "session.error", Properties: map[string]interface{}{"sessionID": rec.ID, "error": openCodeEngineError(postErr)}})
 		}

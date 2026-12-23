@@ -197,7 +197,23 @@ func TestClaudeSubagentTaskStopAndEmptyNotificationBackfill(t *testing.T) {
 
 	tr.FeedLine(`{"type":"assistant","message":{"id":"m4","content":[{"type":"tool_use","id":"tu_stop_ok","name":"TaskStop","input":{"task_id":"agent_bg"}}]}}`)
 	tr.FeedLine(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_stop_ok","content":"stopped"}]}}`)
-	if st := tr.partsByID["prt_tool_tu_bg"].State.Status; st != "completed" || !tr.children["tu_bg"].closed {
-		t.Fatalf("successful TaskStop must settle running background task, got status=%q closed=%v", st, tr.children["tu_bg"].closed)
+	bgPart := tr.partsByID["prt_tool_tu_bg"]
+	if bgPart.State.Status != "error" || bgPart.State.Error != StoppedSubagentError ||
+		bgPart.State.Metadata["killed"] != true || bgPart.State.Metadata["outcome"] != "cancelled" ||
+		!tr.children["tu_bg"].closed || tr.children["tu_bg"].asst.Finish != "aborted" {
+		t.Fatalf("successful TaskStop must settle running background task as cancelled/aborted, got part=%+v childFinish=%q closed=%v",
+			bgPart.State, tr.children["tu_bg"].asst.Finish, tr.children["tu_bg"].closed)
+	}
+
+	// Stopped task_notification must also mark the subagent stopped/aborted rather than completed.
+	tr.FeedLine(`{"type":"assistant","message":{"id":"m5","content":[{"type":"tool_use","id":"tu_bg2","name":"Agent","input":{"description":"bg2","prompt":"p","run_in_background":true}}]}}`)
+	tr.FeedLine(`{"type":"system","subtype":"task_started","task_id":"agent_bg2","tool_use_id":"tu_bg2","is_backgrounded":true}`)
+	tr.FeedLine(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_bg2","content":"Async agent launched"}]}}`)
+	tr.FeedLine(`{"type":"system","subtype":"task_notification","task_id":"agent_bg2","tool_use_id":"tu_bg2","status":"stopped","summary":"killed by user"}`)
+	bg2 := tr.partsByID["prt_tool_tu_bg2"]
+	if bg2.State.Status != "error" || bg2.State.Error != "killed by user" ||
+		bg2.State.Metadata["killed"] != true || tr.children["tu_bg2"].asst.Finish != "aborted" {
+		t.Fatalf("stopped task_notification must not mark subagent completed, got part=%+v childFinish=%q",
+			bg2.State, tr.children["tu_bg2"].asst.Finish)
 	}
 }

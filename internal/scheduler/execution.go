@@ -236,7 +236,7 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 			s.finishRun(sch.ID, run, StatusError, "", "scheduled run timed out", false)
 			return
 		}
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, ErrRunInterrupted) {
 			s.host.AbortSession(sessionID)
 			s.finishRun(sch.ID, run, StatusInterrupted, "", "scheduled run cancelled", false)
 			return

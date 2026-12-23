@@ -78,6 +78,9 @@ func (b delegationBackend) InspectSession(sessionID string) delegation.SessionSn
 	if !busy {
 		if reply, err := b.runner.LastTurnOutcome(sid); err == nil {
 			snap.LastReply = reply
+		} else if errors.Is(err, runner.ErrTurnAborted) {
+			snap.LastReply = reply
+			snap.LastError = "target session was stopped before completion"
 		} else if !errors.Is(err, runner.ErrSessionNotFound) {
 			snap.LastReply = reply
 			snap.LastError = err.Error()

@@ -511,7 +511,7 @@ func (t *TurnTranslator) handleAgySubagentControlTool(rawName string, params map
 					continue
 				}
 				if !tr.reported {
-					evts = append(evts, t.settleAgySubagent(tr, "", false, now)...)
+					evts = append(evts, t.settleAgySubagentKilled(tr, now)...)
 				} else if drained := t.drainAgySubagent(tr); len(drained) > 0 {
 					evts = append(evts, drained...)
 					evts = append(evts, t.settleClosedChild(tr.partID, false, now)...)
@@ -526,7 +526,7 @@ func (t *TurnTranslator) handleAgySubagentControlTool(rawName string, params map
 					continue
 				}
 				if !tr.reported {
-					evts = append(evts, t.settleAgySubagent(tr, "", false, now)...)
+					evts = append(evts, t.settleAgySubagentKilled(tr, now)...)
 				} else if drained := t.drainAgySubagent(tr); len(drained) > 0 {
 					evts = append(evts, drained...)
 					evts = append(evts, t.settleClosedChild(tr.partID, false, now)...)
@@ -536,6 +536,32 @@ func (t *TurnTranslator) handleAgySubagentControlTool(rawName string, params map
 		}
 	}
 	return nil
+}
+
+// settleAgySubagentKilled settles a still-running subagent terminated via
+// manage_subagents(kill/kill_all) as aborted/cancelled rather than completed.
+func (t *TurnTranslator) settleAgySubagentKilled(tr *agySubagentTrack, now int64) []SSEEvent {
+	evts := t.drainAgySubagent(tr)
+	tr.reported = true
+	tr.lastActivityMs = now
+	if part := t.partsByID[tr.partID]; part != nil && part.State != nil {
+		part.State.Status = "error"
+		part.State.Error = StoppedSubagentError
+		part.State.Output = ""
+		start := now
+		if part.State.Time != nil && part.State.Time.Start > 0 {
+			start = part.State.Time.Start
+		}
+		part.State.Time = &PartTime{Start: start, End: now}
+		t.refreshSubagentMeta(tr)
+		if part.State.Metadata == nil {
+			part.State.Metadata = map[string]interface{}{}
+		}
+		part.State.Metadata["killed"] = true
+		part.State.Metadata["outcome"] = "cancelled"
+		evts = append(evts, partUpdated(*part))
+	}
+	return append(evts, t.closeChild(tr.partID, true, now)...)
 }
 
 // settleAgySubagent drains the subagent's transcript one last time, completes

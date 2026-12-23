@@ -643,11 +643,14 @@ func (t *TurnTranslator) handleAgyBackgroundTaskControlTool(rawName string, para
 		return nil
 	}
 	meta := cloneMetadata(part.State.Metadata)
-	if partial, ok := meta["output"].(string); ok && strings.TrimSpace(partial) != "" && strings.TrimSpace(part.State.Output) == "" {
-		part.State.Output = partial
+	if partial, ok := meta["output"].(string); !ok || strings.TrimSpace(partial) == "" {
+		if strings.TrimSpace(part.State.Output) != "" {
+			meta["output"] = part.State.Output
+		}
 	}
-	delete(meta, "output")
+	part.State.Output = ""
 	meta["killed"] = true
+	meta["outcome"] = "cancelled"
 	start := bg.startMs
 	if start <= 0 && part.State.Time != nil && part.State.Time.Start > 0 {
 		start = part.State.Time.Start
@@ -655,7 +658,8 @@ func (t *TurnTranslator) handleAgyBackgroundTaskControlTool(rawName string, para
 	if start <= 0 {
 		start = now
 	}
-	part.State.Status = "completed"
+	part.State.Status = "error"
+	part.State.Error = KilledBackgroundTaskError
 	part.State.Time = &PartTime{Start: start, End: max(now, start+1)}
 	part.State.Metadata = meta
 	return []SSEEvent{partUpdated(*part)}

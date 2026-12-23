@@ -30,6 +30,13 @@ func (s *Service) RunIsolatedTaskAndWait(ctx context.Context, sessionID string, 
 	if ap != nil {
 		select {
 		case <-ap.done:
+			if ap.wasAborted() && !ap.wasRestarting() && ap.stall.abortError() == nil {
+				out, err := s.turnOutcome(sessionID, userMsgID)
+				if err != nil {
+					return out, err
+				}
+				return out, ErrTurnAborted
+			}
 		case <-ctx.Done():
 			s.abortIsolatedTaskTurn(sessionID, ap)
 			select {

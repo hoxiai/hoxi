@@ -457,3 +457,31 @@ func TestDeleteRunningScheduleDoesNotRecreateRunsFile(t *testing.T) {
 		t.Fatalf("expected ErrScheduleNotFound and empty history for deleted schedule, got err=%v len=%d", err, len(hist))
 	}
 }
+
+func TestRunInterruptedMarksInterruptedInsteadOfOK(t *testing.T) {
+	tmp := t.TempDir()
+	host := newFakeHost()
+	host.turnReply = func(_ context.Context, _ string, _ RunTurnInput) (string, error) {
+		return "partial output", ErrRunInterrupted
+	}
+	svc := NewService(filepath.Join(tmp, "schedules.json"), filepath.Join(tmp, "runs"), host)
+	defer svc.Stop()
+
+	sch, err := svc.Create(UpsertInput{
+		Name:      "Abortable Check",
+		Directory: tmp,
+		Trigger:   TriggerSpec{Kind: TriggerKindInterval, IntervalMinutes: 15},
+		Execution: ExecutionSpec{ProviderID: "anthropic", ModelID: "claude"},
+		Prompt:    "Check status",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunNow(sch.ID); err != nil {
+		t.Fatalf("RunNow failed: %v", err)
+	}
+	done := waitForRunDone(t, svc, sch.ID)
+	if done.LastOutcome != StatusInterrupted || done.ConsecutiveFails != 0 {
+		t.Fatalf("aborted schedule run must settle as interrupted with 0 consecutive fails, got %+v", done)
+	}
+}

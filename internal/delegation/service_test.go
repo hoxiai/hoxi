@@ -415,3 +415,29 @@ func TestDelegationRejectsWorkSourceAndAvoidsPersistenceRaces(t *testing.T) {
 		t.Fatalf("expected deleted delegation file to stay absent, stat err=%v", err)
 	}
 }
+
+func TestDelegationAbortedTargetMarksErrorInsteadOfCompleted(t *testing.T) {
+	b := newStubBackend()
+	svc := NewService(b)
+	d, err := svc.Create(context.Background(), CreateRequest{
+		SourceSessionID: "ses_a1",
+		TargetProjectID: "ws_b",
+		Prompt:          "run verification",
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	b.mu.Lock()
+	snap := b.sessions[d.TargetSessionID]
+	snap.Busy = false
+	snap.LastReply = "partial progress before stop"
+	snap.LastError = "target session was stopped before completion"
+	b.sessions[d.TargetSessionID] = snap
+	b.mu.Unlock()
+
+	svc.OnSessionEvent(d.TargetSessionID)
+	got, ok := svc.Get(d.ID)
+	if !ok || got.Status != StatusError || got.CompletedAt != 0 || !strings.Contains(got.Error, "stopped") {
+		t.Fatalf("aborted target session must mark delegation error with CompletedAt=0, got %+v", got)
+	}
+}

@@ -135,12 +135,14 @@ func TestAgyBackgroundDaemonAndTurnEndSettlementAndKill(t *testing.T) {
 		t.Fatalf("daemon command must complete immediately with daemon metadata, got %+v", daemonPart.State)
 	}
 
-	// Non-daemon task killed via manage_task settles immediately.
-	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 60"},"output":"Tool is running as a background task with task id: ` + killTask + `"}}}`)
+	// Non-daemon task killed via manage_task settles immediately as cancelled error (not completed).
+	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 60"},"output":"Tool is running as a background task with task id: ` + killTask + `\nLog output:\npartial stdout"}}}`)
 	tr.FeedLine(`{"event":"step_update","step_update":{"conversation_id":"` + agyParentConv + `","step_index":5,"state":"DONE","step_type":"tool","tool_name":"manage_task","tool_info":{"name":"manage_task","parameters":{"Action":"kill","TaskId":"task-3"},"output":"killed"}}}`)
 	killPart := tr.partsByID["prt_msg_turn_tool_3"]
-	if killPart.State.Status != "completed" || killPart.State.Metadata["killed"] != true {
-		t.Fatalf("manage_task kill must settle tracked task cleanly, got %+v", killPart.State)
+	if killPart.State.Status != "error" || killPart.State.Error != KilledBackgroundTaskError ||
+		killPart.State.Metadata["killed"] != true || killPart.State.Metadata["outcome"] != "cancelled" ||
+		killPart.State.Metadata["output"] != "partial stdout" {
+		t.Fatalf("manage_task kill must settle tracked task as cancelled error with preserved partial output, got %+v", killPart.State)
 	}
 
 	// Another non-daemon task stays running until turn ends cleanly.

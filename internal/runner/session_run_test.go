@@ -273,3 +273,99 @@ func TestStartPromptIfIdleDoesNotSteerBusySession(t *testing.T) {
 		t.Fatalf("WaitSessionIdle missing session = %v, want ErrSessionNotFound", err)
 	}
 }
+
+func TestRunPromptAndWaitReturnsErrTurnAbortedWhenSessionAbortedExternally(t *testing.T) {
+	t.Parallel()
+	var aborts atomic.Int32
+	hold := make(chan struct{})
+	defer close(hold)
+	engine, started := fakeTurnEngine(t, "partial output before stop", hold, &aborts)
+	svc, id := newRunTestService(t, engine.URL)
+
+	ctx, cancel := context.WithTimeout(t.Context(), runTestTurnTimeout())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.RunPromptAndWait(ctx, id, PromptRequest{Text: "stuck task", Agent: "build"})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("turn ended before external abort: %v", err)
+	case <-ctx.Done():
+		t.Fatal("turn never reached engine")
+	}
+
+	// Abort the session directly without cancelling RunPromptAndWait's ctx
+	// (simulating user stopping a stuck convoy/scheduled task session).
+	svc.AbortSession(id)
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrTurnAborted) {
+			t.Fatalf("RunPromptAndWait err = %v, want ErrTurnAborted", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunPromptAndWait did not return after AbortSession")
+	}
+	if _, err := svc.LastTurnOutcome(id); !errors.Is(err, ErrTurnAborted) {
+		t.Fatalf("LastTurnOutcome after abort = %v, want ErrTurnAborted", err)
+	}
+}
+
+func TestLastTurnOutcomeDetectsAbortedInterruptedAndPrunedTurns(t *testing.T) {
+	t.Parallel()
+	svc := NewService(t.TempDir(), nil, nil, filepath.Join(t.TempDir(), "sessions"))
+	put := func(id string, turns []MessageTurn) {
+		t.Helper()
+		if err := svc.store.Put(SessionRecord{ID: id, Runtime: string(RuntimeNative), Turns: turns}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uTurn := func(sid string) MessageTurn {
+		return MessageTurn{Info: MessageInfo{ID: "msg_u_1", SessionID: sid, Role: "user"}}
+	}
+	aTurn := func(sid, finish, text string, completed int64) MessageTurn {
+		return MessageTurn{
+			Info:  MessageInfo{ID: "msg_a_1", SessionID: sid, Role: "assistant", Finish: finish, Time: MessageTime{Created: 1, Completed: completed}},
+			Parts: []MessagePart{{ID: "prt_1", SessionID: sid, MessageID: "msg_a_1", Type: "text", Text: text}},
+		}
+	}
+
+	put("ses_empty", nil)
+	if txt, err := svc.LastTurnOutcome("ses_empty"); err != nil || txt != "" {
+		t.Fatalf("empty session = (%q, %v), want (\"\", nil)", txt, err)
+	}
+
+	put("ses_ok", []MessageTurn{uTurn("ses_ok"), aTurn("ses_ok", "stop", "all good", 10)})
+	if txt, err := svc.LastTurnOutcome("ses_ok"); err != nil || txt != "all good" {
+		t.Fatalf("completed session = (%q, %v), want (\"all good\", nil)", txt, err)
+	}
+
+	put("ses_aborted", []MessageTurn{uTurn("ses_aborted"), aTurn("ses_aborted", "aborted", "halfway", 10)})
+	if txt, err := svc.LastTurnOutcome("ses_aborted"); !errors.Is(err, ErrTurnAborted) || txt != "halfway" {
+		t.Fatalf("aborted session = (%q, %v), want (\"halfway\", ErrTurnAborted)", txt, err)
+	}
+
+	put("ses_interrupted", []MessageTurn{uTurn("ses_interrupted"), aTurn("ses_interrupted", TurnFinishInterrupted, "partial", 10)})
+	if _, err := svc.LastTurnOutcome("ses_interrupted"); err == nil {
+		t.Fatal("interrupted session must return non-nil error")
+	}
+
+	put("ses_tool_calls", []MessageTurn{uTurn("ses_tool_calls"), aTurn("ses_tool_calls", "tool-calls", "running step", 10)})
+	if _, err := svc.LastTurnOutcome("ses_tool_calls"); !errors.Is(err, ErrTurnAborted) {
+		t.Fatalf("mid-tool-calls session err = %v, want ErrTurnAborted", err)
+	}
+
+	put("ses_pruned", []MessageTurn{uTurn("ses_pruned")})
+	if _, err := svc.LastTurnOutcome("ses_pruned"); !errors.Is(err, ErrTurnAborted) {
+		t.Fatalf("pruned empty assistant session err = %v, want ErrTurnAborted", err)
+	}
+
+	// markAbortedTurnOnStore must not corrupt an earlier completed turn when a
+	// newer aborted turn never persisted its own user/assistant messages.
+	svc.markAbortedTurnOnStore("ses_ok", "msg_u_2", 20, true)
+	if txt, err := svc.LastTurnOutcome("ses_ok"); err != nil || txt != "all good" {
+		t.Fatalf("earlier completed turn after mismatched userMsgID abort = (%q, %v), want (\"all good\", nil)", txt, err)
+	}
+}

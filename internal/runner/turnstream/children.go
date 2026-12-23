@@ -528,11 +528,12 @@ func (t *TurnTranslator) LookupSubagentSessionID(runtimeAgentID, toolCallID stri
 	return ""
 }
 
-// AbandonTurn settles subagents when the CLI exits without a result event.
+// AbandonTurn settles subagents and background tasks when the CLI exits without a result event.
 func (t *TurnTranslator) AbandonTurn(now int64) []SSEEvent {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	evts := t.finishAgySubagents(true, now)
+	evts = append(evts, t.finishAgyBackgroundTasks(true, now)...)
 	evts = append(evts, t.finishClaudeSubagents(true, now)...)
 	return append(evts, t.closeAllChildren(true, now)...)
 }

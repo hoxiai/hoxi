@@ -53,6 +53,7 @@ var (
 	ErrScheduleBusy        = errors.New("schedule is already running")
 	ErrStorageUnavailable  = errors.New("schedule storage is unavailable due to a previous load error")
 	ErrTooManySchedules    = errors.New("maximum number of schedules reached")
+	ErrRunInterrupted      = errors.New("scheduled run interrupted")
 	ErrInvalidSchedule     = errors.New("invalid schedule configuration")
 	ErrBoundSessionMissing = errors.New("bound session was not found")
 	ErrModelRequired       = errors.New("explicit providerID and modelID are required for scheduled tasks")

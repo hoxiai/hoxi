@@ -202,8 +202,13 @@ func TestAgyManageSubagentsKillSettlesRunningAndPreservesCompleted(t *testing.T)
 	if bug.State.Status != "completed" || bug.State.Output != "Bug audit complete." {
 		t.Fatalf("killing already-completed subagent must preserve its report, got %+v", bug.State)
 	}
-	if docs.State.Status != "completed" || !hasStatus(evts, "ses_agy_child_2", "idle") {
-		t.Fatalf("killing running subagent must settle it and idle its child session, got %+v", docs.State)
+	if docs.State.Status != "error" || docs.State.Error != StoppedSubagentError ||
+		docs.State.Metadata["killed"] != true || docs.State.Metadata["outcome"] != "cancelled" ||
+		!hasStatus(evts, "ses_agy_child_2", "idle") {
+		t.Fatalf("killing running subagent must settle it as stopped error and idle its child session, got %+v", docs.State)
+	}
+	if child := tr.children[agyDocsTaskID]; child == nil || child.asst.Finish != "aborted" {
+		t.Fatalf("killed subagent child session must finish as aborted, got %+v", child)
 	}
 }
 

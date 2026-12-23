@@ -519,12 +519,19 @@ func (c convoySessions) Create(ctx context.Context, req orchestration.SessionReq
 	return info.ID, nil
 }
 
+func mapConvoyTurnErr(out string, err error) (string, error) {
+	if errors.Is(err, runner.ErrTurnAborted) {
+		return out, fmt.Errorf("%w: %v", orchestration.ErrTaskCancelled, err)
+	}
+	return out, err
+}
+
 func (c convoySessions) Run(ctx context.Context, sessionID, prompt string, req orchestration.PlanRequest) (string, error) {
-	return c.runner.RunPromptAndWait(ctx, sessionID, c.buildPromptRequest(sessionID, prompt, req))
+	return mapConvoyTurnErr(c.runner.RunPromptAndWait(ctx, sessionID, c.buildPromptRequest(sessionID, prompt, req)))
 }
 
 func (c convoySessions) Resume(ctx context.Context, sessionID, prompt string, req orchestration.PlanRequest) (string, error) {
-	return c.runner.ResumeOrRunPromptAndWait(ctx, sessionID, c.buildPromptRequest(sessionID, prompt, req))
+	return mapConvoyTurnErr(c.runner.ResumeOrRunPromptAndWait(ctx, sessionID, c.buildPromptRequest(sessionID, prompt, req)))
 }
 
 func (c convoySessions) buildPromptRequest(sessionID, prompt string, req orchestration.PlanRequest) runner.PromptRequest {

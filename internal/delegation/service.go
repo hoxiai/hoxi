@@ -483,9 +483,10 @@ func (s *Service) hydrate(d Delegation) (Delegation, bool) {
 			}
 		case strings.TrimSpace(target.LastError) != "":
 			errMsg := trimRunes(target.LastError, 400)
-			if next.Status != StatusError || next.Error != errMsg {
+			if next.Status != StatusError || next.Error != errMsg || next.CompletedAt != 0 {
 				next.Status = StatusError
 				next.Error = errMsg
+				next.CompletedAt = 0
 				changed = true
 			}
 		case summary != "":

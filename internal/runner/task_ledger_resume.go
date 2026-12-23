@@ -336,6 +336,9 @@ func (s *Service) waitActiveProcess(ctx context.Context, sessionID string) error
 	}
 	select {
 	case <-ap.done:
+		if ap.wasAborted() && !ap.wasRestarting() && ap.stall.abortError() == nil {
+			return ErrTurnAborted
+		}
 		return nil
 	case <-ctx.Done():
 		s.AbortSession(sessionID)

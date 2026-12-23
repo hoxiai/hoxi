@@ -130,23 +130,39 @@ func (t *TurnTranslator) handleClaudeTaskNotification(env *claudeRawEvent, now i
 		return nil
 	}
 	t.bindClaudeSubagentID(task, env.TaskID)
-	failed := env.Status == "failed" || env.Status == "error"
+	statusLower := strings.ToLower(strings.TrimSpace(env.Status))
+	failed := statusLower == "failed" || statusLower == "error"
+	stopped := statusLower == "stopped" || statusLower == "killed" || statusLower == "cancelled" || statusLower == "canceled"
 	summary := strings.TrimSpace(env.Summary)
 	if !task.done {
+		if stopped {
+			return t.finishClaudeSubagentStopped(task.callID, summary, now)
+		}
 		return t.finishClaudeSubagent(task.callID, summary, failed, now)
 	}
-	evts := t.settleClosedChild(task.callID, failed, now)
+	evts := t.settleClosedChild(task.callID, failed || stopped, now)
 	if part := t.partsByID[task.partID]; part != nil && part.State != nil {
 		updated := false
 		start := now
 		if part.State.Time != nil && part.State.Time.Start > 0 {
 			start = part.State.Time.Start
 		}
-		if failed {
+		if failed || stopped {
 			part.State.Status = "error"
-			part.State.Error = firstNonEmptyStr(summary, "subagent failed")
+			if stopped {
+				part.State.Error = firstNonEmptyStr(summary, StoppedSubagentError)
+			} else {
+				part.State.Error = firstNonEmptyStr(summary, "subagent failed")
+			}
 			part.State.Output = ""
 			part.State.Time = &PartTime{Start: start, End: now}
+			if stopped {
+				if part.State.Metadata == nil {
+					part.State.Metadata = map[string]interface{}{}
+				}
+				part.State.Metadata["killed"] = true
+				part.State.Metadata["outcome"] = "cancelled"
+			}
 			updated = true
 		} else if summary != "" {
 			part.State.Status = "completed"
@@ -197,7 +213,7 @@ func (t *TurnTranslator) handleClaudeSubagentControlToolResult(callID string, is
 	if task == nil || task.done {
 		return nil
 	}
-	return t.finishClaudeSubagent(task.callID, "", false, now)
+	return t.finishClaudeSubagentStopped(task.callID, "", now)
 }
 
 func (t *TurnTranslator) handleClaudeSubagentToolResult(task *claudeSubagentTask, rawText string, rawToolUseResult json.RawMessage, isError bool, now int64) []SSEEvent {
@@ -251,6 +267,36 @@ func extractClaudeAgentID(rawToolUseResult json.RawMessage, text string) string 
 		}
 	}
 	return ""
+}
+
+// finishClaudeSubagentStopped marks a background subagent terminated via
+// TaskStop or a stopped/killed notification as cancelled/aborted instead of
+// completed.
+func (t *TurnTranslator) finishClaudeSubagentStopped(callID, reason string, now int64) []SSEEvent {
+	task := t.claudeTasks[callID]
+	if task == nil || task.done {
+		return nil
+	}
+	task.done = true
+	var evts []SSEEvent
+	if part := t.partsByID[task.partID]; part != nil && part.State != nil {
+		start := now
+		if part.State.Time != nil && part.State.Time.Start > 0 {
+			start = part.State.Time.Start
+		}
+		part.State.Status = "error"
+		part.State.Error = firstNonEmptyStr(reason, StoppedSubagentError)
+		part.State.Output = ""
+		part.State.Time = &PartTime{Start: start, End: now}
+		if part.State.Metadata == nil {
+			part.State.Metadata = map[string]interface{}{}
+		}
+		part.State.Metadata["lastActivityAt"] = now
+		part.State.Metadata["killed"] = true
+		part.State.Metadata["outcome"] = "cancelled"
+		evts = append(evts, partUpdated(*part))
+	}
+	return append(evts, t.closeChild(callID, true, now)...)
 }
 
 // finishClaudeSubagent completes the task part with the subagent's report.

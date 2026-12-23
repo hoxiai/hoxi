@@ -639,3 +639,117 @@ func TestStopToolCommandClearsMarksWhenTurnEnds(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Externally killing a stuck CLI process with SIGKILL must settle any
+// in-flight tool part to error, mark the turn failed, and never emit session.idle.
+func TestExternalSigkillSettlesInFlightToolPart(t *testing.T) {
+	svc := newStallTestService(t)
+	sessionID := "ses_ext_sigkill"
+	events, unsub := svc.Subscribe(sessionID)
+	defer unsub()
+
+	pidFile := filepath.Join(t.TempDir(), "cli_pid")
+	t.Setenv("HOXI_TEST_PIDFILE", pidFile)
+	ap := startFakeCLITurn(t, svc, sessionID, `cat >/dev/null
+echo $$ > "$HOXI_TEST_PIDFILE"
+echo '{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_hung","name":"Bash","input":{"command":"sleep 300"}}]}}'
+sleep 300
+`)
+	cliPID := readPID(t, pidFile)
+	// Wait until the running tool part is stored before killing externally.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if rec, ok := svc.store.Get(sessionID); ok && findTargetRunningToolPart(rec.Turns, "", "toolu_hung") != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("running tool part was never recorded")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if err := syscall.Kill(cliPID, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL fake cli: %v", err)
+	}
+	waitTurnDone(t, ap, 4*orphanDrainGrace+2*time.Second)
+
+	var sawErr, sawIdle bool
+	for len(events) > 0 {
+		evt := <-events
+		if evt.Type == "session.error" {
+			sawErr = true
+		}
+		if evt.Type == "session.idle" {
+			sawIdle = true
+		}
+	}
+	if !sawErr || sawIdle {
+		t.Fatalf("external SIGKILL must emit session.error and never session.idle (sawErr=%v sawIdle=%v)", sawErr, sawIdle)
+	}
+	rec, ok := svc.store.Get(sessionID)
+	if !ok {
+		t.Fatal("session missing from store")
+	}
+	part := findTargetRunningToolPart(rec.Turns, "", "toolu_hung")
+	if part == nil || part.State == nil || part.State.Status != "error" {
+		t.Fatalf("in-flight tool part must settle to error after external SIGKILL, got %+v", part)
+	}
+	if _, err := svc.LastTurnOutcome(sessionID); err == nil {
+		t.Fatal("LastTurnOutcome after external SIGKILL must return error")
+	}
+}
+
+// Externally terminating an Antigravity CLI process with SIGTERM (without Hoxi's
+// AbortSession) can make agy emit result.error="interrupted". Hoxi must still
+// surface a process error and settle in-flight tools instead of ending quietly.
+func TestExternalTermAgyInterruptedResultEmitsError(t *testing.T) {
+	svc := newStallTestService(t)
+	ws := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "agy_pid")
+	t.Setenv("HOXI_TEST_PIDFILE", pidFile)
+	bin := execstub.Write(t, t.TempDir(), "fake-agy", `cat >/dev/null
+trap 'echo "{\"event\":\"result\",\"result\":{\"conversation_id\":\"conv_ext\",\"status\":\"ERROR\",\"error\":\"interrupted\"}}"; exit 143' TERM
+echo '{"event":"init","conversation_id":"conv_ext","init":{"model":"gemini"}}'
+echo '{"event":"step_update","step_update":{"conversation_id":"conv_ext","step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 300"}}}}'
+echo $$ > "$HOXI_TEST_PIDFILE"
+sleep 300 &
+wait
+`)
+	sessionID := "ses_ext_agy_term"
+	rec := SessionRecord{ID: sessionID, Runtime: string(RuntimeAntigravity), ProjectDir: ws, WorktreePath: ws}
+	if err := svc.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	events, unsub := svc.Subscribe(sessionID)
+	defer unsub()
+	user := MessageInfo{ID: "msg_u_" + sessionID, SessionID: sessionID, Role: "user"}
+	if err := svc.startTurnProcess(rec, bin, "plan", "gemini", "", "hi", user, nil, nil, "msg_a_"+sessionID); err != nil {
+		t.Fatalf("startTurnProcess: %v", err)
+	}
+	svc.mu.Lock()
+	ap := svc.procs[sessionID]
+	svc.mu.Unlock()
+	cliPID := readPID(t, pidFile)
+
+	if err := syscall.Kill(cliPID, syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM fake agy: %v", err)
+	}
+	waitTurnDone(t, ap, 4*orphanDrainGrace+2*time.Second)
+
+	var sawErr, sawIdle bool
+	for len(events) > 0 {
+		evt := <-events
+		if evt.Type == "session.error" {
+			sawErr = true
+		}
+		if evt.Type == "session.idle" {
+			sawIdle = true
+		}
+	}
+	if !sawErr || sawIdle {
+		t.Fatalf("external SIGTERM on agy must emit session.error and never session.idle (sawErr=%v sawIdle=%v)", sawErr, sawIdle)
+	}
+	if _, err := svc.LastTurnOutcome(sessionID); err == nil {
+		t.Fatal("LastTurnOutcome after external SIGTERM on agy must return error")
+	}
+}

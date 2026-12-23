@@ -16,9 +16,9 @@ import {
   recordWorkspaceCommandNames,
 } from "../store/session-goal";
 
-function assistantTurn(parts: MessageTurn["parts"], error?: unknown): MessageTurn {
+function assistantTurn(parts: MessageTurn["parts"], error?: unknown, finish?: string): MessageTurn {
   return {
-    info: { id: "msg", sessionID: "ses", role: "assistant", time: { created: 0, completed: 1 }, error } as never,
+    info: { id: "msg", sessionID: "ses", role: "assistant", time: { created: 0, completed: 1 }, error, ...(finish ? { finish } : {}) } as never,
     parts,
   };
 }
@@ -209,6 +209,22 @@ describe("session goal turn evidence", () => {
 
   it("returns an empty turn when there is no assistant message yet", () => {
     assertDeepEqual(collectTurnEvidence([userTurn()], false), { interrupted: false, errored: false, completedTools: 0 });
+  });
+
+  it("treats persisted aborted and interrupted finishes as stopped/errored even without local interrupt state", () => {
+    const aborted = collectTurnEvidence([
+      userTurn(),
+      assistantTurn([toolPart("bash", "completed", {}), textPart("[[goal:complete]] premature")], undefined, "aborted"),
+    ], false);
+    assertTrue(aborted.interrupted, "finish=aborted must flag interrupted");
+    assertDeepEqual(decideGoalTurn(aborted, 0), { kind: "pause", reason: "stopped" });
+
+    const crashed = collectTurnEvidence([
+      userTurn(),
+      assistantTurn([toolPart("bash", "completed", {})], undefined, "interrupted"),
+    ], false);
+    assertTrue(crashed.errored, "finish=interrupted must flag errored");
+    assertDeepEqual(decideGoalTurn(crashed, 0), { kind: "pause", reason: "error" });
   });
 
   it("aggregates every OpenCode step of the latest turn instead of only the final message", () => {

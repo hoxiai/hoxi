@@ -4,16 +4,16 @@ import type { SessionInfo } from "../services/sse-types";
 import {
   applyManagedStatusSnapshot, applyStreamFrameBatch, archiveSession,
   cancelPendingSessionMessageLoads, captureSessionIndexSnapshotSeq,
-  clearQuestionRecords, fetchConvoyPlan, fetchConvoyPlans,
+  classifyLatestTurnOutcome, clearQuestionRecords, clearSessionGoal, fetchConvoyPlan, fetchConvoyPlans,
   forgetPendingSessionAI, getCachedConvoyPlan, handleIncomingPermissionRequest, handleSessionUpsertedEvent,
   indexSessionFromEvent, indexedSession, indexSessions, isActionableApprovalSession,
   isLiveStreamedAssistantMessage, isLocalArchivePending, isSessionArchived,
   isSessionIDArchived, markSessionDeleted, parseSubtaskPlanBlock,
   prepareInlineConvoyPlanRequest, recordSessionConvoyPlan, registerSessionIndexListener,
   reconcileSessionsInPlace, replyQuestionRequest, resolveConvoyModelForSession,
-  resolveInlineConvoyDirectory, restoreSessionAI, retryConvoyPlan,
+  resolveInlineConvoyDirectory, restoreSessionAI, retryConvoyPlan, sessionGoal,
   setWorkspace, settleIdleSessionTurn, syncPendingPermissions, syncPendingQuestions,
-  toggleHighRiskExemption, unarchiveSession, updateSessionAI, workspace,
+  toggleHighRiskExemption, unarchiveSession, updateSessionAI, workspace, writeSessionGoal,
 } from "../store/workspace";
 import { approvalPolicy } from "../store/approval-mode";
 import type { ApprovalPolicy, ApprovalPolicyState } from "../services/api";
@@ -510,6 +510,129 @@ describe("Session consistency across asynchronous writers", () => {
       hoxiAPI.listQuestions = origListQ;
       hoxiAPI.replyQuestion = origReplyQ;
       hoxiAPI.updateApprovalPolicy = origUpdatePolicy;
+      setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("classifyLatestTurnOutcome distinguishes completed turns from aborted, errored, and pruned turns", () => {
+    const u = { info: { id: "u1", sessionID: "s", role: "user" as const, time: { created: 1 } }, parts: [] };
+    const a = (finish?: string, completed?: number, error?: unknown) => ({
+      info: {
+        id: "a1",
+        sessionID: "s",
+        role: "assistant" as const,
+        finish,
+        error,
+        time: { created: 2, ...(completed ? { completed } : {}) },
+      } as never,
+      parts: [],
+    });
+    assertEqual(classifyLatestTurnOutcome([]), "unknown");
+    assertEqual(classifyLatestTurnOutcome([u, a("stop", 10)]), "completed");
+    assertEqual(classifyLatestTurnOutcome([u, a("aborted", 10)]), "aborted");
+    assertEqual(classifyLatestTurnOutcome([u, a("tool-calls", 10)]), "aborted");
+    assertEqual(classifyLatestTurnOutcome([u, a("", 0)]), "aborted");
+    assertEqual(classifyLatestTurnOutcome([u]), "aborted");
+    assertEqual(classifyLatestTurnOutcome([u, a("interrupted", 10)]), "error");
+    assertEqual(classifyLatestTurnOutcome([u, a("error", 10)]), "error");
+    assertEqual(classifyLatestTurnOutcome([u, a("stop", 10, { name: "RunnerProcessError" })]), "error");
+  });
+
+  it("settleIdleSessionTurn does not mark aborted background turns completed and pauses active goals", async () => {
+    const saved = structuredClone(unwrap(workspace));
+    const origGetMessages = hoxiAPI.getMessages;
+    const origGetDiff = hoxiAPI.getSessionDiff;
+    const origGetStatus = hoxiAPI.getWorktreeStatus;
+    const bgAborted = "ses_bg_aborted_turn";
+    const bgCompleted = "ses_bg_completed_turn";
+    try {
+      setWorkspace({
+        rootDir: "/p",
+        activeProjectID: "p",
+        activeSessionID: "ses_other_active",
+        sessions: [info(bgAborted, "/p", "B", 10), info(bgCompleted, "/p", "B", 10)],
+        statusBySession: { [bgAborted]: { type: "idle" }, [bgCompleted]: { type: "idle" } },
+        unreadCompletedBySession: {},
+      });
+      writeSessionGoal(bgAborted, {
+        objective: "Finish background work",
+        status: "active",
+        continuations: 0,
+        updatedAt: Date.now(),
+      });
+      hoxiAPI.getSessionDiff = async () => [];
+      hoxiAPI.getWorktreeStatus = async () => ({
+        sessionID: bgAborted,
+        isolated: false,
+        directory: "/p",
+        dirty: false,
+        changedFiles: 0,
+        uncommittedLines: 0,
+        additions: 0,
+        deletions: 0,
+      });
+      hoxiAPI.getMessages = async (sid) => {
+        if (sid === bgAborted) {
+          return [
+            { info: { id: "u1", sessionID: sid, role: "user", time: { created: 1 } }, parts: [] },
+            { info: { id: "a1", sessionID: sid, role: "assistant", finish: "aborted", time: { created: 2, completed: 3 } }, parts: [] },
+          ] as never;
+        }
+        return [
+          { info: { id: "u2", sessionID: sid, role: "user", time: { created: 1 } }, parts: [] },
+          { info: { id: "a2", sessionID: sid, role: "assistant", finish: "stop", time: { created: 2, completed: 3 } }, parts: [] },
+        ] as never;
+      };
+
+      // Status-only idle transition (e.g. external abort or status snapshot): must not flash completed before verification.
+      settleIdleSessionTurn(bgAborted, { wasBusy: true });
+      assertEqual(Boolean(workspace.unreadCompletedBySession[bgAborted]), false);
+      settleIdleSessionTurn(bgCompleted, { wasBusy: true });
+      assertEqual(Boolean(workspace.unreadCompletedBySession[bgCompleted]), false);
+
+      await new Promise((r) => setTimeout(r, 30));
+
+      assertEqual(Boolean(workspace.unreadCompletedBySession[bgAborted]), false, "aborted background turn must never be marked completed");
+      assertEqual(sessionGoal(bgAborted)?.status, "paused", "aborted turn must pause active session goal");
+      assertEqual(sessionGoal(bgAborted)?.reason, "stopped");
+      assertEqual(workspace.unreadCompletedBySession[bgCompleted], true, "verified completed background turn sets unreadCompleted");
+
+      // A stale in-flight cached transcript (finish="", completed=0) on a background
+      // session that actually completed normally must NOT prematurely pause its goal
+      // or suppress completion notification before refreshSettledSessionMessages lands.
+      const bgStaleOk = "ses_bg_stale_completed";
+      let notified = false;
+      setWorkspace("sessions", [...workspace.sessions, info(bgStaleOk, "/p", "B", 10)]);
+      setWorkspace("statusBySession", bgStaleOk, { type: "idle" });
+      setWorkspace("messagesBySession", bgStaleOk, [
+        { info: { id: "u3", sessionID: bgStaleOk, role: "user", time: { created: 1 } }, parts: [] },
+        { info: { id: "a3", sessionID: bgStaleOk, role: "assistant", finish: "", time: { created: 2 } }, parts: [] },
+      ] as never);
+      writeSessionGoal(bgStaleOk, {
+        objective: "Continue after normal turn",
+        status: "active",
+        continuations: 0,
+        updatedAt: Date.now(),
+      });
+      hoxiAPI.getMessages = async () => [
+        { info: { id: "u3", sessionID: bgStaleOk, role: "user", time: { created: 1 } }, parts: [] },
+        { info: { id: "a3", sessionID: bgStaleOk, role: "assistant", finish: "stop", time: { created: 2, completed: 5 } }, parts: [{ id: "p3", sessionID: bgStaleOk, messageID: "a3", type: "text", text: "[[goal:complete]] done" }] },
+      ] as never;
+      settleIdleSessionTurn(bgStaleOk, {
+        wasBusy: true,
+        notifyCompletion: true,
+        onCompleteNotify: () => { notified = true; },
+      });
+      assertEqual(notified, true, "confirmed session.idle must still notify despite stale in-flight cache");
+      assertEqual(workspace.unreadCompletedBySession[bgStaleOk], true);
+      await new Promise((r) => setTimeout(r, 30));
+      assertEqual(sessionGoal(bgStaleOk)?.status, "complete", "normal completion with goal verdict must complete rather than pause as stopped");
+      clearSessionGoal(bgStaleOk);
+    } finally {
+      clearSessionGoal(bgAborted);
+      hoxiAPI.getMessages = origGetMessages;
+      hoxiAPI.getSessionDiff = origGetDiff;
+      hoxiAPI.getWorktreeStatus = origGetStatus;
       setWorkspace(reconcile(saved));
     }
   });

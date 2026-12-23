@@ -221,7 +221,11 @@ func (h *gatewaySchedulerHost) RunTurn(ctx context.Context, sessionID string, re
 			Runtime: strings.TrimSpace(resolved.Runtime),
 		}
 	}
-	return h.g.runner.RunPromptAndWait(ctx, sessionID, turn)
+	out, err := h.g.runner.RunPromptAndWait(ctx, sessionID, turn)
+	if errors.Is(err, runner.ErrTurnAborted) {
+		return out, fmt.Errorf("%w: %v", scheduler.ErrRunInterrupted, err)
+	}
+	return out, err
 }
 
 func (h *gatewaySchedulerHost) AbortSession(sessionID string) {

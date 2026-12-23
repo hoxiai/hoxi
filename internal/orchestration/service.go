@@ -22,6 +22,7 @@ var (
 	ErrPlanNotIsolated       = errors.New("orchestration plan is not isolated")
 	ErrTargetSessionRequired = errors.New("target session is required")
 	ErrTargetSessionMismatch = errors.New("target session does not match plan parent session")
+	ErrTaskCancelled         = errors.New("orchestration task cancelled")
 )
 
 const interruptedError = "interrupted by a Hoxi restart"
@@ -685,7 +686,7 @@ func (s *Service) completeTask(planID string, epoch int64, taskID, sessionID, su
 		task.EndedAt = time.Now().UnixMilli()
 		task.Summary = summary
 		switch {
-		case run.plan.Status == StatusCancelled || errors.Is(err, context.Canceled):
+		case run.plan.Status == StatusCancelled || errors.Is(err, context.Canceled) || errors.Is(err, ErrTaskCancelled):
 			task.Status = StatusCancelled
 			task.Error = "cancelled"
 		case err != nil:
@@ -708,22 +709,30 @@ func (s *Service) finishLocked(planID string, epoch int64) (planSnapshot, bool) 
 		return planSnapshot{}, false
 	}
 	status := StatusSucceeded
+	var hasFailed, hasCancelled, hasSucceeded bool
 	for _, task := range run.plan.Tasks {
 		switch task.Status {
-		case StatusFailed:
-			status = StatusFailed
-		case StatusBlocked:
-			if status == StatusSucceeded {
-				status = StatusFailed
-			}
+		case StatusSucceeded:
+			hasSucceeded = true
+		case StatusFailed, StatusBlocked:
+			hasFailed = true
+		case StatusCancelled:
+			hasCancelled = true
 		case StatusRunning, StatusQueued:
 			if run.plan.Status == StatusCancelled {
-				status = StatusCancelled
+				hasCancelled = true
 			}
 		}
 	}
-	if run.plan.Status == StatusCancelled {
+	switch {
+	case run.plan.Status == StatusCancelled:
 		status = StatusCancelled
+	case hasFailed:
+		status = StatusFailed
+	case hasCancelled && !hasSucceeded:
+		status = StatusCancelled
+	case hasCancelled:
+		status = StatusFailed
 	}
 	run.plan.Status = status
 	shouldFinalize := false

@@ -21,6 +21,7 @@ import {
   resolveParentSessionID,
   resolveRootSessionID,
   resolveSessionDelegatedAgent,
+  resolveSubagentSessionStatus,
   resolveSubagentTitle,
   resumeSubagentTask,
   selectSession,
@@ -140,9 +141,10 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
       const alive = isSubagentToolAlive(tp, parentID);
       const interrupted = isSubagentToolInterrupted(tp, parentID);
       const rawStatus = tp.state.status;
+      const killed = Boolean(tp.state.metadata?.killed);
       const status: SubagentStackItem["status"] = alive
         ? "running"
-        : interrupted
+        : interrupted || killed
           ? "interrupted"
           : rawStatus === "error"
             ? "error"
@@ -178,13 +180,22 @@ export function collectSubagentsForSession(parentID: string | null): SubagentSta
     ensureChildSubagentSessionLoaded(s.id, parentID);
     const telemetry = summarizeSubagentTelemetry(s.id);
     const title = resolveSubagentTitle(parentID, s.id, s.title || s.id.slice(0, 10));
+    const resolvedStatus = resolveSubagentSessionStatus(s.id, pendingAttention);
+    const mappedStatus: SubagentStackItem["status"] =
+      childBusy
+        ? "running"
+        : childInterrupted || resolvedStatus === "interrupted"
+          ? "interrupted"
+          : resolvedStatus === "error"
+            ? "error"
+            : "completed";
     map.set(s.id, {
       sessionID: s.id,
       description: title.full,
       title: title.label,
       titleTooltip: title.full,
       agentType: resolveSessionDelegatedAgent(s.id) || "subagent",
-      status: childBusy ? "running" : childInterrupted ? "interrupted" : "completed",
+      status: mappedStatus,
       needsAttention,
       ...telemetry,
     });
