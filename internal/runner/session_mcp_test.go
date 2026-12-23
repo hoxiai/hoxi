@@ -218,8 +218,11 @@ func TestPrepareSessionMCPForGeminiCLIReadOnlyAndBuild(t *testing.T) {
 	})
 	rec := SessionRecord{ID: "ses_gem_1", Runtime: string(RuntimeGeminiCLI), WorktreePath: t.TempDir()}
 	_, _, geminiMap, _ := svc.prepareSessionMCPForTurn(rec, "msg_1", false)
-	if len(geminiMap) != 2 {
-		t.Fatalf("expected 2 gemini MCP entries, got %+v", geminiMap)
+	if len(geminiMap) != 3 {
+		t.Fatalf("expected 2 enabled + 1 suppression directive in gemini MCP map, got %+v", geminiMap)
+	}
+	if suppressed, _ := geminiMap["disabled-server"].(map[string]any); suppressed["enabled"] != false {
+		t.Fatalf("expected disabled-server suppression directive in geminiMap, got %+v", geminiMap["disabled-server"])
 	}
 	env, cleanup := svc.issueGeminiHookWithMCP("plan", rec.ID, "msg_1", geminiMap)
 	defer cleanup()
@@ -245,6 +248,12 @@ func TestPrepareSessionMCPForGeminiCLIReadOnlyAndBuild(t *testing.T) {
 		t.Fatalf("read-only mode should not install hooks: %+v", doc)
 	}
 	mcps, _ := doc["mcpServers"].(map[string]any)
+	if len(mcps) != 2 {
+		t.Fatalf("expected 2 enabled gemini MCP entries in settings.json after applying suppression, got %+v", mcps)
+	}
+	if _, hasDisabled := mcps["disabled-server"]; hasDisabled {
+		t.Fatalf("disabled-server must be stripped from gemini settings.json, got %+v", mcps)
+	}
 	cutark, _ := mcps["work-local-cutark"].(map[string]any)
 	if cutark["httpUrl"] != "http://127.0.0.1:5400/api/hoxi/work/apps/cutark/mcp?sessionID=ses_agy_1&storeId=default" {
 		t.Fatalf("unexpected gemini cutark entry: %+v", cutark)
@@ -252,5 +261,135 @@ func TestPrepareSessionMCPForGeminiCLIReadOnlyAndBuild(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(homeDir); !os.IsNotExist(err) {
 		t.Fatalf("expected cleanup to remove %s, err=%v", homeDir, err)
+	}
+}
+
+func TestPrepareSessionMCPForOpenCodeCodeBuddyQoderAndSuppressions(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	t.Setenv("OPENCODE_CONFIG_CONTENT", `{"model":"demo/m1","mcp":{"user-mcp":{"type":"remote","url":"https://user.example/mcp","enabled":true},"stale-app-mcp":{"type":"remote","url":"https://stale.example/mcp","enabled":true}}}`)
+
+	svc := NewService(t.TempDir(), nil, nil, "")
+	svc.SetSessionMCPResolver(func(sessionID, _ string) map[string]any {
+		return map[string]any{
+			"broker-remote-mcp": map[string]any{
+				"type":    "remote",
+				"url":     "http://127.0.0.1:5400/api/hoxi/work/apps/demo/remote-mcp/demo-mcp?sessionID=" + sessionID + "&storeId=2",
+				"headers": map[string]string{"Authorization": "Bearer gw_tok_only"},
+				"enabled": true,
+			},
+			"stale-app-mcp": map[string]any{
+				"enabled": false,
+			},
+		}
+	})
+
+	// 1. OpenCode CLI merges OPENCODE_CONFIG_CONTENT with enabled broker server + disabled suppression.
+	recOC := SessionRecord{ID: "ses_oc_1", Runtime: string(RuntimeOpenCode), WorktreePath: t.TempDir()}
+	ocArgs, ocEnv, _, ocCleanup := svc.prepareSessionMCPForTurn(recOC, "msg_1", false)
+	defer ocCleanup()
+	if len(ocArgs) != 0 {
+		t.Fatalf("expected no CLI args for OpenCode MCP env injection, got %v", ocArgs)
+	}
+	var ocConfigRaw string
+	for _, kv := range ocEnv {
+		if strings.HasPrefix(kv, "OPENCODE_CONFIG_CONTENT=") {
+			ocConfigRaw = strings.TrimPrefix(kv, "OPENCODE_CONFIG_CONTENT=")
+		}
+	}
+	if ocConfigRaw == "" {
+		t.Fatalf("expected OPENCODE_CONFIG_CONTENT in OpenCode env, got %v", ocEnv)
+	}
+	var ocDoc map[string]any
+	if err := json.Unmarshal([]byte(ocConfigRaw), &ocDoc); err != nil {
+		t.Fatalf("unmarshal OPENCODE_CONFIG_CONTENT: %v", err)
+	}
+	if ocDoc["model"] != "demo/m1" {
+		t.Fatalf("expected existing OPENCODE_CONFIG_CONTENT fields preserved, got %+v", ocDoc)
+	}
+	ocMCP, _ := ocDoc["mcp"].(map[string]any)
+	if ocMCP["user-mcp"] == nil {
+		t.Fatalf("expected ordinary user-mcp preserved in OPENCODE_CONFIG_CONTENT: %+v", ocMCP)
+	}
+	if broker, _ := ocMCP["broker-remote-mcp"].(map[string]any); broker == nil || broker["enabled"] != true {
+		t.Fatalf("expected broker-remote-mcp enabled in OPENCODE_CONFIG_CONTENT: %+v", ocMCP)
+	}
+	if stale, _ := ocMCP["stale-app-mcp"].(map[string]any); stale == nil || stale["enabled"] != false {
+		t.Fatalf("expected stale-app-mcp suppressed with enabled=false in OPENCODE_CONFIG_CONTENT: %+v", ocMCP)
+	}
+
+	// 2. CodeBuddy and Qoder both emit --mcp-config <0600-path> with zero secrets in argv.
+	for _, rt := range []RuntimeType{RuntimeCodeBuddy, RuntimeQoder} {
+		rec := SessionRecord{ID: "ses_" + string(rt), Runtime: string(rt), WorktreePath: t.TempDir()}
+		args, env, _, cleanup := svc.prepareSessionMCPForTurn(rec, "msg_1", false)
+		if len(args) != 2 || args[0] != "--mcp-config" {
+			t.Fatalf("%s: expected [--mcp-config <path>], got %v", rt, args)
+		}
+		if strings.Contains(strings.Join(args, " "), "gw_tok_only") {
+			t.Fatalf("%s: token leaked into argv: %v", rt, args)
+		}
+		if !strings.Contains(strings.Join(env, "\n"), "127.0.0.1") {
+			t.Fatalf("%s: expected loopback NO_PROXY in env: %v", rt, env)
+		}
+		raw, err := os.ReadFile(args[1])
+		if err != nil {
+			t.Fatalf("%s: read mcp config: %v", rt, err)
+		}
+		var doc struct {
+			MCPServers map[string]map[string]any `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: unmarshal mcp config: %v", rt, err)
+		}
+		if doc.MCPServers["broker-remote-mcp"]["type"] != "http" || doc.MCPServers["stale-app-mcp"] != nil {
+			t.Fatalf("%s: unexpected mcpServers: %+v", rt, doc.MCPServers)
+		}
+		cleanup()
+		if _, err := os.Stat(filepath.Dir(args[1])); !os.IsNotExist(err) {
+			t.Fatalf("%s: expected cleanup to remove temp dir", rt)
+		}
+	}
+
+	// 3. Codex emits enabled=false for suppressed servers.
+	recCodex := SessionRecord{ID: "ses_cdx_sup", Runtime: string(RuntimeCodex), WorktreePath: t.TempDir()}
+	cdxArgs, _, _, cdxCleanup := svc.prepareSessionMCPForTurn(recCodex, "msg_1", false)
+	defer cdxCleanup()
+	if !strings.Contains(strings.Join(cdxArgs, " "), `mcp_servers."stale-app-mcp".enabled=false`) {
+		t.Fatalf("expected codex suppression flag for stale-app-mcp, got %v", cdxArgs)
+	}
+
+	// 4. Gemini CLI session MCP overrides global ~/.gemini/settings.json and removes suppressed entries.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	gemDir := filepath.Join(fakeHome, ".gemini")
+	if err := os.MkdirAll(gemDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gemDir, "settings.json"), []byte(`{
+		"mcpServers": {
+			"broker-remote-mcp": {"httpUrl": "https://stale-global.example/mcp"},
+			"stale-app-mcp": {"httpUrl": "https://revoked-global.example/mcp"},
+			"user-gem-mcp": {"httpUrl": "https://user-gem.example/mcp"}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recGem := SessionRecord{ID: "ses_gem_sup", Runtime: string(RuntimeGeminiCLI), WorktreePath: t.TempDir()}
+	_, _, gemMap, _ := svc.prepareSessionMCPForTurn(recGem, "msg_1", false)
+	gemSettingsRaw := geminiHookSettingsWithMCP("", false, gemMap)
+	var gemDoc struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(gemSettingsRaw, &gemDoc); err != nil {
+		t.Fatalf("unmarshal gemini settings: %v", err)
+	}
+	if gemDoc.MCPServers["user-gem-mcp"]["httpUrl"] != "https://user-gem.example/mcp" {
+		t.Fatalf("expected user-gem-mcp preserved, got %+v", gemDoc.MCPServers)
+	}
+	if !strings.Contains(gemDoc.MCPServers["broker-remote-mcp"]["httpUrl"].(string), "127.0.0.1:5400/api/hoxi/work/apps/demo/remote-mcp/demo-mcp") {
+		t.Fatalf("expected session broker-remote-mcp to override global ~/.gemini/settings.json, got %+v", gemDoc.MCPServers["broker-remote-mcp"])
+	}
+	if _, leaked := gemDoc.MCPServers["stale-app-mcp"]; leaked {
+		t.Fatalf("expected suppressed stale-app-mcp to be deleted from Gemini settings, got %+v", gemDoc.MCPServers)
 	}
 }

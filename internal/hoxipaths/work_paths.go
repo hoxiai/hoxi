@@ -24,6 +24,10 @@ const (
 	WorkStoresDirName = "stores"
 	// WorkEnvProfileFileName is the managed work environment profile under ~/.hoxi/work.
 	WorkEnvProfileFileName = "env-profile.json"
+	// WorkCredentialsFileName is the single-source-of-truth encrypted credential vault under ~/.hoxi/work.
+	WorkCredentialsFileName = "credentials.json"
+	// WorkCredentialsKeyFileName is the 0600 fallback vault key under ~/.hoxi/work when OS keychain is unavailable.
+	WorkCredentialsKeyFileName = "credentials.key"
 	// WorkAppRegistryFileName is the installed work app registry under ~/.hoxi.
 	WorkAppRegistryFileName = "work-apps.json"
 )
@@ -38,6 +42,14 @@ var (
 		"env-profile.json.lock",
 		"work/env-profile.json",
 		"work/env-profile.json.lock",
+		"credentials.json",
+		"credentials.json.lock",
+		"credentials.key",
+		"credentials.key.lock",
+		"work/credentials.json",
+		"work/credentials.json.lock",
+		"work/credentials.key",
+		"work/credentials.key.lock",
 		"work-stores.json",
 		"work-stores.json.lock",
 		"work/stores.json",
@@ -96,6 +108,16 @@ func WorkEnvProfilePath() string {
 	return Join(WorkDirName, WorkEnvProfileFileName)
 }
 
+// WorkCredentialsPath returns ~/.hoxi/work/credentials.json, or "" when Home() is unknown.
+func WorkCredentialsPath() string {
+	return Join(WorkDirName, WorkCredentialsFileName)
+}
+
+// WorkCredentialsKeyPath returns ~/.hoxi/work/credentials.key, or "" when Home() is unknown.
+func WorkCredentialsKeyPath() string {
+	return Join(WorkDirName, WorkCredentialsKeyFileName)
+}
+
 // WorkAppRegistryPath returns ~/.hoxi/work-apps.json, or "" when Home() is unknown.
 func WorkAppRegistryPath() string {
 	return Join(WorkAppRegistryFileName)
@@ -148,6 +170,10 @@ func ProtectedWorkStatePaths() []string {
 		WorkAppRegistryPath() + ".lock",
 		WorkEnvProfilePath(),
 		WorkEnvProfilePath() + ".lock",
+		WorkCredentialsPath(),
+		WorkCredentialsPath() + ".lock",
+		WorkCredentialsKeyPath(),
+		WorkCredentialsKeyPath() + ".lock",
 		WorkStoresDir(),
 		Join(WorkDirName, "stores.json"),
 		Join(WorkDirName, "stores.json.lock"),
@@ -183,6 +209,10 @@ func IsProtectedWorkStatePath(p string) bool {
 		"/.hoxi/work-stores.json.lock",
 		"/.hoxi/work/env-profile.json",
 		"/.hoxi/work/env-profile.json.lock",
+		"/.hoxi/work/credentials.json",
+		"/.hoxi/work/credentials.json.lock",
+		"/.hoxi/work/credentials.key",
+		"/.hoxi/work/credentials.key.lock",
 		"/.hoxi/work/stores.json",
 		"/.hoxi/work/stores.json.lock",
 		"/.hoxi/work/packages.json",

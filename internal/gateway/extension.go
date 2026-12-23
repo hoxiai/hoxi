@@ -32,9 +32,18 @@ type Extension interface {
 }
 
 // SessionMCPExtension may be implemented by an Extension to contribute
-// session-scoped MCP server definitions (keyed by server name) to native turns.
+// session-scoped MCP server definitions (keyed by server name) to native and
+// external CLI turns. Entries with enabled:false, disabled:true, or nil
+// explicitly suppress any global models.json entry with the same server name.
 type SessionMCPExtension interface {
 	SessionMCPServers(sessionID, directory string) map[string]any
+}
+
+// DerivedSessionExtension may be implemented by an Extension to propagate
+// session-scoped bindings when a derived conversation (such as a scheduled
+// background task session) is created from a source session or workspace dir.
+type DerivedSessionExtension interface {
+	OnDerivedSessionCreated(sourceSessionID, childSessionID, directory string)
 }
 
 // DesktopIframeRoutesExtension may be implemented by an Extension to declare

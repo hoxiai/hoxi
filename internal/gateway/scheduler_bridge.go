@@ -137,6 +137,7 @@ func (h *gatewaySchedulerHost) CreateSession(ctx context.Context, req scheduler.
 	if err != nil {
 		return "", err
 	}
+	h.g.notifyDerivedSessionCreated(req.SourceSessionID, info.ID, req.Directory)
 	return info.ID, nil
 }
 
@@ -387,11 +388,12 @@ func (g *Gateway) invokeNativeScheduleTool(
 			trig.Kind = scheduler.TriggerKindInterval
 		}
 		created, err := g.scheduler.Create(scheduler.UpsertInput{
-			Name:      strings.TrimSpace(req.Name),
-			ProjectID: projectID,
-			Directory: workspaceDir,
-			SessionID: targetSessionID,
-			Trigger:   trig,
+			Name:            strings.TrimSpace(req.Name),
+			ProjectID:       projectID,
+			Directory:       workspaceDir,
+			SessionID:       targetSessionID,
+			SourceSessionID: strings.TrimSpace(tc.SessionID),
+			Trigger:         trig,
 			Execution: scheduler.ExecutionSpec{
 				Mode:           strings.TrimSpace(req.Mode),
 				SandboxMode:    strings.TrimSpace(req.SandboxMode),

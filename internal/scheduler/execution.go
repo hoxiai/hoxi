@@ -184,15 +184,16 @@ func (s *Service) executeAsync(ctx context.Context, cancel context.CancelFunc, s
 		}
 	} else {
 		createdID, err := s.host.CreateSession(ctx, CreateSessionInput{
-			ScheduleID:     sch.ID,
-			Title:          "[Schedule] " + sch.Name,
-			Directory:      sch.Directory,
-			Runtime:        sch.Execution.Runtime,
-			Mode:           sch.Execution.Mode,
-			ProviderID:     sch.Execution.ProviderID,
-			ModelID:        sch.Execution.ModelID,
-			SandboxMode:    sch.Execution.SandboxMode,
-			CommandSandbox: sch.Execution.CommandSandbox,
+			ScheduleID:      sch.ID,
+			SourceSessionID: sch.SourceSessionID,
+			Title:           "[Schedule] " + sch.Name,
+			Directory:       sch.Directory,
+			Runtime:         sch.Execution.Runtime,
+			Mode:            sch.Execution.Mode,
+			ProviderID:      sch.Execution.ProviderID,
+			ModelID:         sch.Execution.ModelID,
+			SandboxMode:     sch.Execution.SandboxMode,
+			CommandSandbox:  sch.Execution.CommandSandbox,
 		})
 		if err != nil {
 			s.finishRun(sch.ID, run, StatusError, "", diagnostics.RedactSecrets(err.Error()), false)

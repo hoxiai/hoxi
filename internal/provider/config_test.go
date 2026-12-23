@@ -145,6 +145,68 @@ func TestConfigSamePathAndNoHomeFallback(t *testing.T) {
 	}
 }
 
+func TestPersistHoxiModelsStripsWorkspaceMCPHeadersAndRemoveMCPServersPreservesUserEntries(t *testing.T) {
+	_, workspace := setupIsolatedEnv(t)
+	userPath := userHoxiModelsPath()
+	workspacePath := filepath.Join(workspace, ".hoxi", "models.json")
+
+	svc := NewService(0, "", workspace, nil)
+	doc := map[string]interface{}{
+		"provider": map[string]interface{}{},
+		"mcp": map[string]interface{}{
+			"user-ordinary-mcp": map[string]interface{}{
+				"type":    "remote",
+				"url":     "https://user-mcp.example.com/mcp",
+				"enabled": true,
+				"headers": map[string]interface{}{"Authorization": "Bearer user_secret_tok"},
+			},
+			"legacy-work-mcp": map[string]interface{}{
+				"type":    "remote",
+				"url":     "https://work-app.example.com/api/mcp",
+				"enabled": true,
+				"headers": map[string]interface{}{"Authorization": "Bearer legacy_work_tok"},
+			},
+		},
+	}
+	if err := svc.PersistHoxiConfigDoc(doc); err != nil {
+		t.Fatalf("PersistHoxiConfigDoc: %v", err)
+	}
+
+	// Workspace mirror must strip mcp.*.headers so secrets never leak into project directories.
+	mirror := readJSONMapFile(workspacePath)
+	mirrorMCP := mirror["mcp"].(map[string]interface{})
+	mirrorUser := mirrorMCP["user-ordinary-mcp"].(map[string]interface{})
+	if _, hasHeaders := mirrorUser["headers"]; hasHeaders {
+		t.Fatalf("workspace mirror leaked mcp headers: %+v", mirrorUser)
+	}
+	if mirrorUser["url"] != "https://user-mcp.example.com/mcp" {
+		t.Fatalf("workspace mirror lost non-secret mcp url: %+v", mirrorUser)
+	}
+
+	// User ~/.hoxi/models.json preserves headers for ordinary user MCPs.
+	userDoc := readJSONMapFile(userPath)
+	userMCP := userDoc["mcp"].(map[string]interface{})
+	if hdrs, _ := userMCP["user-ordinary-mcp"].(map[string]interface{})["headers"].(map[string]interface{}); hdrs["Authorization"] != "Bearer user_secret_tok" {
+		t.Fatalf("user models.json lost ordinary user MCP headers: %+v", userMCP)
+	}
+
+	// RemoveMCPServers removes ONLY named legacy Work servers while leaving ordinary user MCPs intact.
+	removed, err := svc.RemoveMCPServers([]string{"legacy-work-mcp", "nonexistent-mcp"})
+	if err != nil {
+		t.Fatalf("RemoveMCPServers: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	after := readJSONMapFile(userPath)["mcp"].(map[string]interface{})
+	if _, exists := after["legacy-work-mcp"]; exists {
+		t.Fatalf("expected legacy-work-mcp to be removed: %+v", after)
+	}
+	if after["user-ordinary-mcp"] == nil {
+		t.Fatalf("ordinary user MCP was unexpectedly removed: %+v", after)
+	}
+}
+
 func TestDeferredReloadWhileBusyDoesNotDisposeUntilIdle(t *testing.T) {
 	_, workspace := setupIsolatedEnv(t)
 	var disposeCalls atomic.Int32

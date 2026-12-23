@@ -390,18 +390,8 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 			for k, v := range doc {
 				cloned[k] = v
 			}
-			mcpMap := make(map[string]any, len(extra))
-			if existing, ok := doc["mcp"].(map[string]any); ok {
-				for k, v := range existing {
-					mcpMap[k] = v
-				}
-			}
-			for k, v := range extra {
-				if _, exists := mcpMap[k]; !exists || mcpEntryHasHeaders(v) {
-					mcpMap[k] = v
-				}
-			}
-			cloned["mcp"] = mcpMap
+			existing, _ := doc["mcp"].(map[string]any)
+			cloned["mcp"] = mergeSessionMCPServers(existing, extra)
 			return cloned
 		}
 	}

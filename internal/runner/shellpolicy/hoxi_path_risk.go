@@ -54,6 +54,8 @@ var (
 		"hoxi.db",
 		"runner.db",
 		"opencode.db",
+		"credentials.json",
+		"credentials.key",
 	}
 
 	hoxiExtraKeyExts = []string{".p8", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg"}

@@ -35,6 +35,23 @@ func geminiHookSettings(exe string) []byte {
 	return geminiHookSettingsWithMCP(exe, true, nil)
 }
 
+func isGeminiMCPSuppressed(raw any) bool {
+	if raw == nil {
+		return true
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	if enabled, ok := m["enabled"].(bool); ok && !enabled {
+		return true
+	}
+	if disabled, ok := m["disabled"].(bool); ok && disabled {
+		return true
+	}
+	return false
+}
+
 func geminiHookSettingsWithMCP(exe string, includeHooks bool, extraMCP map[string]any) []byte {
 	doc := map[string]interface{}{}
 	if gRoot := agentcli.GeminiHomeDir(); gRoot != "" {
@@ -57,9 +74,11 @@ func geminiHookSettingsWithMCP(exe string, includeHooks bool, extraMCP map[strin
 			}
 		}
 		for k, v := range extraMCP {
-			if _, exists := merged[k]; !exists {
-				merged[k] = v
+			if isGeminiMCPSuppressed(v) {
+				delete(merged, k)
+				continue
 			}
+			merged[k] = v
 		}
 		doc["mcpServers"] = merged
 	}

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/url"
@@ -57,8 +58,13 @@ func (s *Service) resolveSessionMCPServers(sessionID, directory string) map[stri
 }
 
 func parseSessionMCPServers(raw map[string]any) []sessionMCPServer {
+	servers, _ := parseSessionMCPDirectives(raw)
+	return servers
+}
+
+func parseSessionMCPDirectives(raw map[string]any) ([]sessionMCPServer, []string) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	names := make([]string, 0, len(raw))
 	for name := range raw {
@@ -67,9 +73,14 @@ func parseSessionMCPServers(raw map[string]any) []sessionMCPServer {
 	sort.Strings(names)
 
 	out := make([]sessionMCPServer, 0, len(names))
+	var suppressed []string
 	for _, rawName := range names {
 		name := strings.TrimSpace(rawName)
 		if name == "" || !sessionMCPServerNameRe.MatchString(name) {
+			continue
+		}
+		if raw[rawName] == nil {
+			suppressed = append(suppressed, name)
 			continue
 		}
 		cfg, ok := raw[rawName].(map[string]any)
@@ -77,9 +88,11 @@ func parseSessionMCPServers(raw map[string]any) []sessionMCPServer {
 			continue
 		}
 		if enabled, ok := cfg["enabled"].(bool); ok && !enabled {
+			suppressed = append(suppressed, name)
 			continue
 		}
 		if disabled, ok := cfg["disabled"].(bool); ok && disabled {
+			suppressed = append(suppressed, name)
 			continue
 		}
 
@@ -117,7 +130,7 @@ func parseSessionMCPServers(raw map[string]any) []sessionMCPServer {
 			out = append(out, srv)
 		}
 	}
-	return out
+	return out, suppressed
 }
 
 func extractStringMap(raw any) map[string]string {
@@ -259,9 +272,8 @@ func createSessionMCPDir(sessionID, messageID string) (string, error) {
 }
 
 // prepareSessionMCPForTurn materializes dynamic per-session MCP server configs
-// (for example Work package work-local-<appId> services) in the format each
-// external CLI runtime understands, returning extra CLI flags, environment
-// variables, optional Gemini settings.json entries, and a cleanup callback.
+// in the format each external CLI runtime understands, returning extra CLI flags,
+// environment variables, optional Gemini settings.json entries, and a cleanup callback.
 func (s *Service) prepareSessionMCPForTurn(
 	rec SessionRecord,
 	asstMsgID string,
@@ -269,8 +281,8 @@ func (s *Service) prepareSessionMCPForTurn(
 ) ([]string, []string, map[string]any, func()) {
 	noop := func() {}
 	raw := s.resolveSessionMCPServers(rec.ID, rec.WorktreePath)
-	servers := parseSessionMCPServers(raw)
-	if len(servers) == 0 {
+	servers, suppressed := parseSessionMCPDirectives(raw)
+	if len(servers) == 0 && len(suppressed) == 0 {
 		return nil, nil, nil, noop
 	}
 
@@ -281,13 +293,21 @@ func (s *Service) prepareSessionMCPForTurn(
 
 	switch {
 	case rec.Runtime == string(RuntimeAntigravity) || (rec.Runtime == string(RuntimeGeminiCLI) && geminiUsesAgy):
+		if len(servers) == 0 {
+			return nil, nil, nil, noop
+		}
 		args, cleanup, err := writeAgySessionMCPConfig(rec.ID, asstMsgID, servers)
 		if err != nil {
 			return nil, nil, nil, noop
 		}
 		return args, extraEnv, nil, cleanup
 
-	case rec.Runtime == string(RuntimeClaudeCode):
+	case rec.Runtime == string(RuntimeClaudeCode),
+		rec.Runtime == string(RuntimeCodeBuddy),
+		rec.Runtime == string(RuntimeQoder):
+		if len(servers) == 0 {
+			return nil, nil, nil, noop
+		}
 		args, cleanup, err := writeClaudeSessionMCPConfig(rec.ID, asstMsgID, servers)
 		if err != nil {
 			return nil, nil, nil, noop
@@ -295,12 +315,20 @@ func (s *Service) prepareSessionMCPForTurn(
 		return args, extraEnv, nil, cleanup
 
 	case rec.Runtime == string(RuntimeGeminiCLI):
-		return nil, extraEnv, buildGeminiSessionMCPMap(servers), noop
+		return nil, extraEnv, buildGeminiSessionMCPMapWithSuppressions(servers, suppressed), noop
 
 	case rec.Runtime == string(RuntimeCodex):
-		args, env := buildCodexSessionMCPArgsAndEnv(servers)
+		args, env := buildCodexSessionMCPArgsAndEnvWithSuppressions(servers, suppressed)
 		extraEnv = append(extraEnv, env...)
 		return args, extraEnv, nil, noop
+
+	case rec.Runtime == string(RuntimeOpenCode):
+		ocEnv, err := buildOpenCodeSessionMCPEnv(os.Getenv("OPENCODE_CONFIG_CONTENT"), servers, suppressed)
+		if err != nil || len(ocEnv) == 0 {
+			return nil, nil, nil, noop
+		}
+		extraEnv = append(extraEnv, ocEnv...)
+		return nil, extraEnv, nil, noop
 
 	default:
 		return nil, nil, nil, noop
@@ -394,7 +422,11 @@ func writeClaudeSessionMCPConfig(sessionID, messageID string, servers []sessionM
 }
 
 func buildGeminiSessionMCPMap(servers []sessionMCPServer) map[string]any {
-	mcpMap := make(map[string]any, len(servers))
+	return buildGeminiSessionMCPMapWithSuppressions(servers, nil)
+}
+
+func buildGeminiSessionMCPMapWithSuppressions(servers []sessionMCPServer, suppressed []string) map[string]any {
+	mcpMap := make(map[string]any, len(servers)+len(suppressed))
 	for _, srv := range servers {
 		entry := map[string]any{}
 		if srv.StartupTimeoutMs > 0 {
@@ -416,13 +448,24 @@ func buildGeminiSessionMCPMap(servers []sessionMCPServer) map[string]any {
 		}
 		mcpMap[srv.Name] = entry
 	}
+	for _, name := range suppressed {
+		if _, exists := mcpMap[name]; !exists {
+			mcpMap[name] = map[string]any{"enabled": false}
+		}
+	}
 	return mcpMap
 }
 
 func buildCodexSessionMCPArgsAndEnv(servers []sessionMCPServer) ([]string, []string) {
+	return buildCodexSessionMCPArgsAndEnvWithSuppressions(servers, nil)
+}
+
+func buildCodexSessionMCPArgsAndEnvWithSuppressions(servers []sessionMCPServer, suppressed []string) ([]string, []string) {
 	var args []string
 	var env []string
+	enabledNames := make(map[string]bool, len(servers))
 	for idx, srv := range servers {
+		enabledNames[srv.Name] = true
 		prefix := "mcp_servers." + strconv.Quote(srv.Name)
 		if srv.Type == "remote" {
 			args = append(args, "-c", prefix+".url="+strconv.Quote(srv.URL))
@@ -482,7 +525,73 @@ func buildCodexSessionMCPArgsAndEnv(servers []sessionMCPServer) ([]string, []str
 			}
 		}
 	}
+	for _, name := range suppressed {
+		if enabledNames[name] {
+			continue
+		}
+		prefix := "mcp_servers." + strconv.Quote(name)
+		args = append(args, "-c", prefix+".enabled=false")
+	}
 	return args, env
+}
+
+func buildOpenCodeSessionMCPEnv(existingRaw string, servers []sessionMCPServer, suppressed []string) ([]string, error) {
+	if len(servers) == 0 && len(suppressed) == 0 {
+		return nil, nil
+	}
+	doc := map[string]any{}
+	if trimmed := strings.TrimSpace(existingRaw); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &doc); err != nil || doc == nil {
+			doc = map[string]any{}
+		}
+	}
+	mcpMap, _ := doc["mcp"].(map[string]any)
+	if mcpMap == nil {
+		mcpMap = map[string]any{}
+	}
+	enabledNames := make(map[string]bool, len(servers))
+	for _, srv := range servers {
+		enabledNames[srv.Name] = true
+		if srv.Type == "remote" {
+			entry := map[string]any{
+				"type":    "remote",
+				"url":     srv.URL,
+				"enabled": true,
+			}
+			if len(srv.Headers) > 0 {
+				entry["headers"] = srv.Headers
+			}
+			if srv.StartupTimeoutMs > 0 {
+				entry["timeout"] = srv.StartupTimeoutMs
+			}
+			mcpMap[srv.Name] = entry
+		} else {
+			entry := map[string]any{
+				"type":    "local",
+				"command": srv.Command,
+				"enabled": true,
+			}
+			if len(srv.Env) > 0 {
+				entry["environment"] = srv.Env
+			}
+			if srv.StartupTimeoutMs > 0 {
+				entry["timeout"] = srv.StartupTimeoutMs
+			}
+			mcpMap[srv.Name] = entry
+		}
+	}
+	for _, name := range suppressed {
+		if enabledNames[name] {
+			continue
+		}
+		mcpMap[name] = map[string]any{"enabled": false}
+	}
+	doc["mcp"] = mcpMap
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"OPENCODE_CONFIG_CONTENT=" + string(encoded)}, nil
 }
 
 // mergeRuntimeMCPArgs places runtime-specific MCP flags where each CLI expects

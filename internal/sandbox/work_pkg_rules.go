@@ -84,17 +84,20 @@ func WithReadOnlyExecRoots(profile Profile, execRoots ...string) (Profile, error
 
 	out := cloneProfile(profile)
 	strippedSubtrees = append(strippedSubtrees, roots.packages, roots.runtimes, roots.toolchains, roots.stores)
-	out.Filesystem.AllowWrite = filterRulesOutsideSubtrees(out.Filesystem.AllowWrite, strippedSubtrees, roots.envProfile)
-	out.Filesystem.NameDenyExemptions = filterRulesOutsideSubtrees(out.Filesystem.NameDenyExemptions, strippedSubtrees, roots.envProfile)
+	out.Filesystem.AllowWrite = filterRulesOutsideSubtrees(out.Filesystem.AllowWrite, strippedSubtrees, roots.envProfile, roots.credentials, roots.credentialsKey)
+	out.Filesystem.NameDenyExemptions = filterRulesOutsideSubtrees(out.Filesystem.NameDenyExemptions, strippedSubtrees, roots.envProfile, roots.credentials, roots.credentialsKey)
 	for _, dir := range strippedSubtrees {
 		out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: dir, Kind: PathSubtree})
 	}
-	for _, file := range []string{roots.envProfile, roots.envProfile + ".lock"} {
+	for _, file := range []string{
+		roots.envProfile, roots.envProfile + ".lock",
+		roots.credentials, roots.credentials + ".lock",
+		roots.credentialsKey, roots.credentialsKey + ".lock",
+	} {
 		out.Filesystem.DenyWrite = appendUniqueRule(out.Filesystem.DenyWrite, PathRule{Path: file, Kind: PathLiteral})
+		out.Filesystem.DenyRead = appendUniqueRule(out.Filesystem.DenyRead, PathRule{Path: file, Kind: PathLiteral})
 	}
 	out.Filesystem.DenyRead = appendUniqueRule(out.Filesystem.DenyRead, PathRule{Path: roots.stores, Kind: PathSubtree})
-	out.Filesystem.DenyRead = appendUniqueRule(out.Filesystem.DenyRead, PathRule{Path: roots.envProfile, Kind: PathLiteral})
-	out.Filesystem.DenyRead = appendUniqueRule(out.Filesystem.DenyRead, PathRule{Path: roots.envProfile + ".lock", Kind: PathLiteral})
 	out.Filesystem.DenyNames = ensureDenyNames(out.Filesystem.DenyNames, ".git", "hoxi.json")
 	return out, nil
 }
@@ -169,14 +172,16 @@ func InstallerProfile(network NetworkMode, scratch string, writable ...string) (
 }
 
 type resolvedWorkRoots struct {
-	hoxiHome   string
-	work       string
-	packages   string
-	toolchains string
-	runtimes   string
-	workspace  string
-	stores     string
-	envProfile string
+	hoxiHome       string
+	work           string
+	packages       string
+	toolchains     string
+	runtimes       string
+	workspace      string
+	stores         string
+	envProfile     string
+	credentials    string
+	credentialsKey string
 }
 
 // Installers may create missing directories. A link (including a dangling
@@ -234,15 +239,25 @@ func validatedWorkRoots() (resolvedWorkRoots, error) {
 	if !isSamePath(envProfile, filepath.Join(work, hoxipaths.WorkEnvProfileFileName)) || !isSamePath(resolvePathSymlinks(envProfile+".lock"), envProfile+".lock") {
 		return resolvedWorkRoots{}, errors.New("hoxi work environment profile was redirected")
 	}
+	credentials := resolvePathSymlinks(hoxipaths.WorkCredentialsPath())
+	if !isSamePath(credentials, filepath.Join(work, hoxipaths.WorkCredentialsFileName)) || !isSamePath(resolvePathSymlinks(credentials+".lock"), credentials+".lock") {
+		return resolvedWorkRoots{}, errors.New("hoxi work credentials vault was redirected")
+	}
+	credentialsKey := resolvePathSymlinks(hoxipaths.WorkCredentialsKeyPath())
+	if !isSamePath(credentialsKey, filepath.Join(work, hoxipaths.WorkCredentialsKeyFileName)) || !isSamePath(resolvePathSymlinks(credentialsKey+".lock"), credentialsKey+".lock") {
+		return resolvedWorkRoots{}, errors.New("hoxi work credentials key was redirected")
+	}
 	return resolvedWorkRoots{
-		hoxiHome:   hoxiHome,
-		work:       work,
-		packages:   packages,
-		toolchains: toolchains,
-		runtimes:   runtimes,
-		workspace:  workspace,
-		stores:     stores,
-		envProfile: envProfile,
+		hoxiHome:       hoxiHome,
+		work:           work,
+		packages:       packages,
+		toolchains:     toolchains,
+		runtimes:       runtimes,
+		workspace:      workspace,
+		stores:         stores,
+		envProfile:     envProfile,
+		credentials:    credentials,
+		credentialsKey: credentialsKey,
 	}, nil
 }
 
@@ -269,7 +284,11 @@ func buildInstallerProfile(roots resolvedWorkRoots, scratch string, allow []Path
 			denyWrite = appendUniqueRule(denyWrite, PathRule{Path: resolved, Kind: PathSubtree})
 		}
 	}
-	for _, file := range []string{roots.envProfile, roots.envProfile + ".lock"} {
+	for _, file := range []string{
+		roots.envProfile, roots.envProfile + ".lock",
+		roots.credentials, roots.credentials + ".lock",
+		roots.credentialsKey, roots.credentialsKey + ".lock",
+	} {
 		denyWrite = appendUniqueRule(denyWrite, PathRule{Path: file, Kind: PathLiteral})
 	}
 	for _, rule := range protectedStateRules() {
@@ -296,8 +315,13 @@ func buildInstallerProfile(roots resolvedWorkRoots, scratch string, allow []Path
 		denyRead = appendUniqueRule(denyRead, rule)
 	}
 	denyRead = appendUniqueRule(denyRead, PathRule{Path: roots.stores, Kind: PathSubtree})
-	denyRead = appendUniqueRule(denyRead, PathRule{Path: roots.envProfile, Kind: PathLiteral})
-	denyRead = appendUniqueRule(denyRead, PathRule{Path: roots.envProfile + ".lock", Kind: PathLiteral})
+	for _, file := range []string{
+		roots.envProfile, roots.envProfile + ".lock",
+		roots.credentials, roots.credentials + ".lock",
+		roots.credentialsKey, roots.credentialsKey + ".lock",
+	} {
+		denyRead = appendUniqueRule(denyRead, PathRule{Path: file, Kind: PathLiteral})
+	}
 
 	sockets := append(credentialSocketRules(), containerDaemonSocketRules()...)
 	denyRead = append(denyRead, containerDaemonSocketRules()...)

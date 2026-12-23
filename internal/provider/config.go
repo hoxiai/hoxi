@@ -144,6 +144,13 @@ func persistHoxiModelsFiles(userPath, workspacePath string, doc map[string]inter
 			}
 		}
 	}
+	if mcpServers, ok := workspaceDoc["mcp"].(map[string]interface{}); ok {
+		for _, value := range mcpServers {
+			if server, ok := value.(map[string]interface{}); ok {
+				delete(server, "headers")
+			}
+		}
+	}
 	return writeJSONMapFile(workspacePath, workspaceDoc)
 }
 
@@ -428,6 +435,49 @@ func (g *Service) isBusy() bool {
 	fn := g.isBusyFn
 	g.reloadMu.Unlock()
 	return fn != nil && fn()
+}
+
+// RemoveMCPServers deletes the specified MCP server IDs from ~/.hoxi/models.json
+// (and its sanitized workspace mirror) without disturbing any other configured
+// MCP servers. Returns the number of entries removed.
+func (g *Service) RemoveMCPServers(serverIDs []string) (int, error) {
+	if g == nil || len(serverIDs) == 0 {
+		return 0, nil
+	}
+	want := make(map[string]bool, len(serverIDs))
+	for _, raw := range serverIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return 0, nil
+	}
+	g.configPersistMu.Lock()
+	doc := g.loadHoxiConfigDoc()
+	mcpMap, _ := doc["mcp"].(map[string]interface{})
+	removed := 0
+	if len(mcpMap) > 0 {
+		for id := range want {
+			if _, exists := mcpMap[id]; exists {
+				delete(mcpMap, id)
+				removed++
+			}
+		}
+	}
+	var err error
+	if removed > 0 {
+		doc["mcp"] = mcpMap
+		err = g.persistHoxiConfigFiles(doc)
+	}
+	g.configPersistMu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	if removed > 0 {
+		g.reloadOpenCodeGlobalConfig()
+	}
+	return removed, nil
 }
 
 func (g *Service) reloadOpenCodeGlobalConfig() {

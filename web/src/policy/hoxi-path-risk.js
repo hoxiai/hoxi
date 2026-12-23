@@ -60,6 +60,7 @@ const HOXI_EXTRA_STATE_FILES = [
   "approval-deferred.json", "privacy.json", "config.json", "settings.json", "hooks.json",
   "hoxi.json", "opencode.json", "model-pricing-cache.json", "provider-breakers.json",
   "provider-telemetry.json", "hoxi.db", "runner.db", "opencode.db",
+  "credentials.json", "credentials.key",
 ];
 
 const HOXI_EXTRA_KEY_EXTS = [".p8", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg"];

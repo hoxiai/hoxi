@@ -257,6 +257,7 @@ func (s *Service) Create(in UpsertInput) (Schedule, error) {
 		ProjectID:           in.ProjectID,
 		Directory:           in.Directory,
 		SessionID:           in.SessionID,
+		SourceSessionID:     in.SourceSessionID,
 		Trigger:             in.Trigger,
 		Execution:           in.Execution,
 		SkillSelection:      cloneSkillRef(in.SkillSelection),

@@ -93,7 +93,8 @@ type Schedule struct {
 	Enabled             bool          `json:"enabled"`
 	ProjectID           string        `json:"projectID,omitempty"`
 	Directory           string        `json:"directory"`
-	SessionID           string        `json:"sessionID,omitempty"` // bound session; empty creates fresh session per run
+	SessionID           string        `json:"sessionID,omitempty"`       // bound session; empty creates fresh session per run
+	SourceSessionID     string        `json:"sourceSessionID,omitempty"` // creating session whose host bindings may propagate to fresh runs
 	Trigger             TriggerSpec   `json:"trigger"`
 	Execution           ExecutionSpec `json:"execution"`
 	SkillSelection      *SkillRef     `json:"skillSelection,omitempty"`
@@ -136,6 +137,7 @@ type UpsertInput struct {
 	ProjectID           string        `json:"projectID,omitempty"`
 	Directory           string        `json:"directory"`
 	SessionID           string        `json:"sessionID,omitempty"`
+	SourceSessionID     string        `json:"sourceSessionID,omitempty"`
 	Trigger             TriggerSpec   `json:"trigger"`
 	Execution           ExecutionSpec `json:"execution"`
 	SkillSelection      *SkillRef     `json:"skillSelection,omitempty"`
@@ -172,15 +174,16 @@ type PreviewResponse struct {
 
 // CreateSessionInput is passed to Host.CreateSession when a schedule creates a fresh conversation.
 type CreateSessionInput struct {
-	ScheduleID     string
-	Title          string
-	Directory      string
-	Runtime        string
-	Mode           string
-	ProviderID     string
-	ModelID        string
-	SandboxMode    string
-	CommandSandbox bool
+	ScheduleID      string
+	SourceSessionID string
+	Title           string
+	Directory       string
+	Runtime         string
+	Mode            string
+	ProviderID      string
+	ModelID         string
+	SandboxMode     string
+	CommandSandbox  bool
 }
 
 // RunTurnInput is passed to Host.RunTurn for one scheduled conversation turn.
@@ -246,6 +249,7 @@ func normalizeScheduleFields(s *Schedule) error {
 	s.ProjectID = strings.TrimSpace(s.ProjectID)
 	s.Directory = strings.TrimSpace(s.Directory)
 	s.SessionID = strings.TrimSpace(s.SessionID)
+	s.SourceSessionID = strings.TrimSpace(s.SourceSessionID)
 	s.Prompt = strings.TrimSpace(s.Prompt)
 	if len(s.Prompt) > MaxPromptBytes {
 		return fmt.Errorf("%w: prompt exceeds %d bytes", ErrInvalidSchedule, MaxPromptBytes)
