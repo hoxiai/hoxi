@@ -397,7 +397,7 @@ func (g *gatewayNativeAgent) RunTurn(ctx context.Context, req runner.NativeTurnR
 				}
 			}
 			for k, v := range extra {
-				if _, exists := mcpMap[k]; !exists {
+				if _, exists := mcpMap[k]; !exists || mcpEntryHasHeaders(v) {
 					mcpMap[k] = v
 				}
 			}

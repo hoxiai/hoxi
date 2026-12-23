@@ -89,9 +89,10 @@ type Gateway struct {
 	updateGateState
 	engineGateState
 	nativeHostState
-	audioGenerator llm.AudioGenerator
-	audioWrites    sync.Map // real path -> in-flight output reservation, removed on every exit
-	devPulse       *devpulse.Service
+	audioGenerator    llm.AudioGenerator
+	audioWrites       sync.Map // real path -> in-flight output reservation, removed on every exit
+	mcpConfigOverride func(directory string) map[string]any
+	devPulse          *devpulse.Service
 	devPulseOnce   sync.Once
 	requestLog     requestLogCache
 	storageCleanMu sync.Mutex

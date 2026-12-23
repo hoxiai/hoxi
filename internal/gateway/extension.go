@@ -568,6 +568,48 @@ func (g *Gateway) SkillsService() *skills.Service     { return g.skills }
 func (g *Gateway) WorktreeManager() *worktree.Manager { return g.worktrees }
 func (g *Gateway) Mux() *http.ServeMux                { return g.mux }
 func (g *Gateway) RootDir() string                    { return g.rootDir }
+
+// ConfiguredMCPServers returns a shallow copy of the user/project-configured
+// MCP server definitions (from ~/.hoxi/models.json and directory-scoped
+// .hoxi/models.json) for directory, or nil when unavailable.
+func (g *Gateway) ConfiguredMCPServers(directory string) map[string]any {
+	if g == nil {
+		return nil
+	}
+	if g.mcpConfigOverride != nil {
+		raw := g.mcpConfigOverride(directory)
+		if len(raw) == 0 {
+			return nil
+		}
+		out := make(map[string]any, len(raw))
+		for k, v := range raw {
+			out[k] = v
+		}
+		return out
+	}
+	if g.providers == nil {
+		return nil
+	}
+	doc := g.providers.LoadNativeConfigDoc(directory)
+	raw, ok := doc["mcp"].(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	return out
+}
+
+// SetConfiguredMCPResolver registers a custom MCP server config lookup function
+// (primarily for tests or gateways wired without a provider.Service).
+func (g *Gateway) SetConfiguredMCPResolver(fn func(directory string) map[string]any) {
+	if g == nil {
+		return
+	}
+	g.mcpConfigOverride = fn
+}
 func (g *Gateway) LLMClient() llm.Client {
 	if g == nil || g.providers == nil {
 		return nil
