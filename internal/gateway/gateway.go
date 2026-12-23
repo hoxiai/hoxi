@@ -93,11 +93,11 @@ type Gateway struct {
 	audioWrites       sync.Map // real path -> in-flight output reservation, removed on every exit
 	mcpConfigOverride func(directory string) map[string]any
 	devPulse          *devpulse.Service
-	devPulseOnce   sync.Once
-	requestLog     requestLogCache
-	storageCleanMu sync.Mutex
-	autoArchive    sessionArchiveState
-	launchState    launchProfileState
+	devPulseOnce      sync.Once
+	requestLog        requestLogCache
+	storageCleanMu    sync.Mutex
+	autoArchive       sessionArchiveState
+	launchState       launchProfileState
 }
 
 func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statusbar.Tracker) *Gateway {
@@ -520,16 +520,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !g.guardSessionScope(w, r) {
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range, X-Hoxi-Browser, X-Hoxi-Computer, X-Hoxi-Directory, X-Hoxi-Token, X-Hoxi-Account-Revision, X-Hoxi-Work-UI, X-Hoxi-Work-App, X-Hoxi-Store-Id, MCP-Protocol-Version")
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, X-Preview-Path, X-Preview-Title, X-Preview-Width, X-Preview-Height, X-Preview-Blocked-Nav")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
+	if g.writeDesktopOriginCORS(w, r) {
+		return
 	}
 	if rawOpenCodePermissionReply(r) {
 		writeJSONError(w, http.StatusForbidden, "answer permissions through /api/hoxi/permission/{id}/reply")

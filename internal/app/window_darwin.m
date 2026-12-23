@@ -8,6 +8,8 @@ extern void hoxiGoWindowCalibrateInitialFrame(int width, int height);
 extern void hoxiGoWindowDidResize(int width, int height);
 extern void hoxi_webview_memory_start(void);
 extern void hoxi_webview_memory_stop(void);
+extern void hoxi_webview_watchdog_start(void);
+extern void hoxi_webview_watchdog_stop(void);
 
 static WKWebView *hoxi_find_webview(NSView *view) {
     if (view == nil) {
@@ -137,6 +139,7 @@ void hoxi_window_observer_start(void) {
                                                          name:NSWindowDidResizeNotification
                                                        object:nil];
             hoxi_webview_memory_start();
+            hoxi_webview_watchdog_start();
         }
     });
 }
@@ -144,6 +147,7 @@ void hoxi_window_observer_start(void) {
 void hoxi_window_observer_stop(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
+            hoxi_webview_watchdog_stop();
             hoxi_webview_memory_stop();
             if (hoxiWindowResizeObserver != nil) {
                 [[NSNotificationCenter defaultCenter] removeObserver:hoxiWindowResizeObserver];

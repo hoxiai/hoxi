@@ -12,7 +12,8 @@ extern int hoxiGoWebViewMemory(unsigned long long footprint, int pressure);
 // The renderer is an XPC service. Never guess its PID from a process name,
 // or use the host's RSS as a substitute. WebKit's optional, non-public getter
 // is read-only. If unavailable, use the public system pressure source alone.
-static uint64_t hoxi_webview_footprint(WKWebView *view) {
+pid_t hoxi_webview_webcontent_pid(WKWebView *view) {
+    if (view == nil) return 0;
     SEL getter = NSSelectorFromString(@"_webProcessIdentifier");
     if (![view respondsToSelector:getter]) return 0;
     NSMethodSignature *signature = [view methodSignatureForSelector:getter];
@@ -21,6 +22,12 @@ static uint64_t hoxi_webview_footprint(WKWebView *view) {
     pid_t (*readPID)(id, SEL) = (pid_t (*)(id, SEL))[view methodForSelector:getter];
     pid_t pid = readPID(view, getter);
     if (pid <= 1 || pid == getpid()) return 0;
+    return pid;
+}
+
+static uint64_t hoxi_webview_footprint(WKWebView *view) {
+    pid_t pid = hoxi_webview_webcontent_pid(view);
+    if (pid <= 1) return 0;
     struct rusage_info_v2 info = {0};
     if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&info) != 0) return 0;
     return info.ri_phys_footprint;

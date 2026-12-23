@@ -402,20 +402,132 @@ func (g *Gateway) allowsCrossSiteDesktopIframe(r *http.Request) bool {
 	return true
 }
 
+func (g *Gateway) isTrustedOriginString(origin string) bool {
+	g.originMu.RLock()
+	allowed := g.uiOrigins[origin]
+	g.originMu.RUnlock()
+	// Exact strings also exclude null, malformed origins, and origin lists.
+	return allowed || origin == "wails://wails" || origin == "wails://wails.localhost" || origin == "wails://app.wails.localhost"
+}
+
+// allowsDesktopMediaCapability permits desktop-only, read-only media streaming
+// (GET/HEAD <video>/<audio>/<img>, forced-attachment downloads, and read-only
+// Range CORS preflight) authorized by an installed DesktopMediaCapabilityExtension
+// via an unguessable capability token in the request path. Never admits remote
+// requests, untrusted third-party web origins, or arbitrary fetch() calls.
+func (g *Gateway) allowsDesktopMediaCapability(r *http.Request) bool {
+	if isRemoteRequest(r) || r == nil || r.URL == nil || r.URL.RawPath != "" {
+		return false
+	}
+	if r.URL.Path == "" || path.Clean(r.URL.Path) != r.URL.Path {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) > 1 {
+		return false
+	}
+	if len(origins) == 1 {
+		origin := origins[0]
+		if origin != "null" && !g.isTrustedOriginString(origin) {
+			return false
+		}
+	}
+	for _, site := range r.Header.Values("Sec-Fetch-Site") {
+		if site != "" && site != "same-origin" && site != "same-site" && site != "cross-site" && site != "none" {
+			return false
+		}
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		dests := r.Header.Values("Sec-Fetch-Dest")
+		if len(dests) > 1 {
+			return false
+		}
+		dest := ""
+		if len(dests) == 0 {
+			// Native media stacks (e.g. macOS CoreMedia/AVFoundation) omit Origin
+			// and Fetch Metadata headers when issuing direct loopback Range requests.
+			if len(origins) != 0 || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
+				return false
+			}
+		} else {
+			dest = strings.ToLower(strings.TrimSpace(dests[0]))
+			switch dest {
+			case "video", "audio", "image", "document":
+			default:
+				return false
+			}
+		}
+		modes := r.Header.Values("Sec-Fetch-Mode")
+		if len(modes) > 1 {
+			return false
+		}
+		if len(modes) == 1 {
+			mode := strings.ToLower(strings.TrimSpace(modes[0]))
+			if dest == "document" {
+				if mode != "" && mode != "navigate" {
+					return false
+				}
+			} else if mode != "" && mode != "no-cors" && mode != "cors" {
+				return false
+			}
+		}
+	case http.MethodOptions:
+		if len(origins) != 1 {
+			return false
+		}
+		reqMethod := strings.ToUpper(strings.TrimSpace(r.Header.Get("Access-Control-Request-Method")))
+		if reqMethod != http.MethodGet && reqMethod != http.MethodHead {
+			return false
+		}
+	default:
+		return false
+	}
+	return g.isDesktopMediaCapabilityRequest(r)
+}
+
+func (g *Gateway) writeDesktopOriginCORS(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	if origin == "null" {
+		// Only validated desktop media capability requests may reach here with Origin: null.
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Add("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Range, If-Range")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, Content-Disposition")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
+		return false
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Add("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range, X-Hoxi-Browser, X-Hoxi-Computer, X-Hoxi-Directory, X-Hoxi-Token, X-Hoxi-Account-Revision, X-Hoxi-Work-UI, X-Hoxi-Work-App, X-Hoxi-Store-Id, MCP-Protocol-Version")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges, X-Preview-Path, X-Preview-Title, X-Preview-Width, X-Preview-Height, X-Preview-Blocked-Nav")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	return false
+}
+
 func (g *Gateway) allowRequest(w http.ResponseWriter, r *http.Request) bool {
 	if !trustedHost(r.Host) {
 		http.Error(w, "untrusted Host", http.StatusForbidden)
 		return false
 	}
+	if g.allowsDesktopMediaCapability(r) {
+		return true
+	}
 	origins := r.Header.Values("Origin")
 	if len(origins) != 0 {
 		origin := r.Header.Get("Origin")
-		g.originMu.RLock()
-		allowed := g.uiOrigins[origin]
-		g.originMu.RUnlock()
-		// Exact strings also exclude null, malformed origins, and origin lists.
-		allowed = allowed || origin == "wails://wails" || origin == "wails://wails.localhost" || origin == "wails://app.wails.localhost"
-		if len(origins) != 1 || !allowed {
+		if len(origins) != 1 || !g.isTrustedOriginString(origin) {
 			http.Error(w, "untrusted Origin", http.StatusForbidden)
 			return false
 		}

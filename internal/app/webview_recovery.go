@@ -62,6 +62,7 @@ var defaultWebContentRecovery = newWebContentRecovery()
 // and returns the reload delay in milliseconds, or -1 if automatic reloads
 // have reached the burst cap.
 func handleWebContentProcessTerminated() int {
+	notifyWebViewWatchdogTerminated()
 	attempt, shouldReload, delay := defaultWebContentRecovery.recordTermination()
 	if !shouldReload {
 		diagnostics.Record(diagnostics.Entry{

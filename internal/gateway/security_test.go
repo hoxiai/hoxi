@@ -438,3 +438,108 @@ func TestDesktopCrossSiteMediaRequiresGatewayTokenAndReadOnlyDest(t *testing.T) 
 		})
 	}
 }
+
+type desktopMediaCapTestExtension struct {
+	validPath    string
+	downloadPath string
+}
+
+func (e *desktopMediaCapTestExtension) HasSessionContext(string) bool { return false }
+func (e *desktopMediaCapTestExtension) ForgetSession(string)          {}
+func (e *desktopMediaCapTestExtension) Close()                        {}
+func (e *desktopMediaCapTestExtension) AllowsDesktopMediaCapabilityRequest(r *http.Request) bool {
+	if r.URL.Path == e.validPath {
+		return !strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")), "document")
+	}
+	return r.URL.Path == e.downloadPath
+}
+func (e *desktopMediaCapTestExtension) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/hoxi/test/media/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != e.validPath && r.URL.Path != e.downloadPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+}
+
+func TestDesktopMediaCapabilityPolicy(t *testing.T) {
+	g := New(0, "desktop-media-cap", t.TempDir(), nil, nil)
+	ext := &desktopMediaCapTestExtension{
+		validPath:    "/api/hoxi/test/media/valid-grant",
+		downloadPath: "/api/hoxi/test/media/download-grant",
+	}
+	g.AttachExtension(ext)
+
+	cases := []struct {
+		name      string
+		method    string
+		path      string
+		host      string
+		origin    string
+		site      string
+		dest      string
+		mode      string
+		reqMethod string
+		remote    bool
+		want      int
+	}{
+		{"opaque iframe video no-cors", http.MethodGet, ext.validPath, "127.0.0.1:5400", "", "cross-site", "video", "no-cors", "", false, http.StatusOK},
+		{"opaque iframe video cors null origin", http.MethodGet, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "video", "cors", "", false, http.StatusOK},
+		{"opaque iframe audio HEAD cors null origin", http.MethodHead, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "audio", "cors", "", false, http.StatusOK},
+		{"opaque iframe image cors null origin", http.MethodGet, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "image", "cors", "", false, http.StatusOK},
+		{"native coremedia direct range without fetch metadata", http.MethodGet, ext.validPath, "127.0.0.1:5400", "", "", "", "", "", false, http.StatusOK},
+		{"opaque iframe cors preflight GET", http.MethodOptions, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "empty", "cors", "GET", false, http.StatusNoContent},
+		{"download grant document navigate", http.MethodGet, ext.downloadPath, "127.0.0.1:5400", "", "cross-site", "document", "navigate", "", false, http.StatusOK},
+		{"reject non-download document navigate", http.MethodGet, ext.validPath, "127.0.0.1:5400", "", "cross-site", "document", "navigate", "", false, http.StatusForbidden},
+		{"reject fetch empty dest with null origin", http.MethodGet, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "empty", "cors", "", false, http.StatusForbidden},
+		{"reject script dest", http.MethodGet, ext.validPath, "127.0.0.1:5400", "", "cross-site", "script", "no-cors", "", false, http.StatusForbidden},
+		{"reject POST on media grant", http.MethodPost, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "video", "cors", "", false, http.StatusForbidden},
+		{"reject OPTIONS preflight for POST", http.MethodOptions, ext.validPath, "127.0.0.1:5400", "null", "cross-site", "empty", "cors", "POST", false, http.StatusForbidden},
+		{"reject evil web origin", http.MethodGet, ext.validPath, "127.0.0.1:5400", "https://evil.example", "cross-site", "video", "cors", "", false, http.StatusForbidden},
+		{"reject unknown grant path with null origin", http.MethodGet, "/api/hoxi/test/media/unknown", "127.0.0.1:5400", "null", "cross-site", "video", "cors", "", false, http.StatusForbidden},
+		{"reject untrusted host", http.MethodGet, ext.validPath, "evil.example:5400", "null", "cross-site", "video", "cors", "", false, http.StatusForbidden},
+		{"reject remote request", http.MethodGet, ext.validPath, "127.0.0.1:5400", "", "cross-site", "video", "no-cors", "", true, http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := localRequest(tc.method, tc.path, nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.site != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			if tc.dest != "" {
+				req.Header.Set("Sec-Fetch-Dest", tc.dest)
+			}
+			if tc.mode != "" {
+				req.Header.Set("Sec-Fetch-Mode", tc.mode)
+			}
+			if tc.reqMethod != "" {
+				req.Header.Set("Access-Control-Request-Method", tc.reqMethod)
+			}
+			if tc.remote {
+				req = WithRemoteSource(req, "gopanel")
+			}
+			rec := httptest.NewRecorder()
+			g.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusNoContent && tc.origin == "null" {
+				if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+					t.Fatalf("ACAO = %q, want *", got)
+				}
+				if got := rec.Header().Get("Access-Control-Allow-Methods"); got != "GET, HEAD, OPTIONS" {
+					t.Fatalf("ACAM = %q, want read-only methods", got)
+				}
+				if strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
+					t.Fatalf("null origin preflight must not allow Authorization header: %q", rec.Header().Get("Access-Control-Allow-Headers"))
+				}
+			}
+		})
+	}
+}

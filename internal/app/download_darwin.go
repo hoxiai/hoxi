@@ -8,16 +8,20 @@ package app
 #include <stdlib.h>
 
 typedef int (*hoxi_webcontent_terminated_cb)(void);
+typedef void (*hoxi_webcontent_responsiveness_cb)(int responsive);
 
 void hoxi_webview_set_terminated_callback(hoxi_webcontent_terminated_cb cb);
+void hoxi_webview_set_responsiveness_callback(hoxi_webcontent_responsiveness_cb cb);
 void hoxi_webview_downloads_install(void);
 char* hoxi_test_sanitize_download_filename(const char* suggested, const char* respSuggested, const char* mimeType);
 int hoxi_test_is_attachment_disposition(const char* headerValue);
 int hoxi_test_download_delegate_handles_termination(void);
 
 extern int hoxiGoWebContentProcessDidTerminate(void);
+extern void hoxiGoWebViewResponsivenessChanged(int responsive);
 static void hoxi_register_default_terminated_callback(void) {
 	hoxi_webview_set_terminated_callback(hoxiGoWebContentProcessDidTerminate);
+	hoxi_webview_set_responsiveness_callback(hoxiGoWebViewResponsivenessChanged);
 }
 */
 import "C"

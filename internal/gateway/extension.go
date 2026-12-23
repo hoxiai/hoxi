@@ -54,6 +54,15 @@ type DesktopIframeRoutesExtension interface {
 	DesktopIframeRoutes() []string
 }
 
+// DesktopMediaCapabilityExtension may be implemented by an Extension to
+// authorize desktop-only, capability-authenticated loopback media streams
+// (GET/HEAD <video>/<audio>/<img> or forced-attachment downloads, plus read-only
+// CORS preflight) requested from sandboxed opaque-origin iframes without
+// exposing gatewayToken.
+type DesktopMediaCapabilityExtension interface {
+	AllowsDesktopMediaCapabilityRequest(r *http.Request) bool
+}
+
 // RelayEndpointExtension may be implemented by an Extension to supply public
 // relay base URLs for isolated tester intake portals and/or paired remote
 // controllers.
@@ -207,6 +216,19 @@ func (g *Gateway) isDesktopIframeRoute(requestPath string) bool {
 			if route != "" && route == requestPath {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+func (g *Gateway) isDesktopMediaCapabilityRequest(r *http.Request) bool {
+	if g == nil || r == nil {
+		return false
+	}
+	for _, ext := range g.extensions {
+		provider, ok := ext.(DesktopMediaCapabilityExtension)
+		if ok && provider.AllowsDesktopMediaCapabilityRequest(r) {
+			return true
 		}
 	}
 	return false

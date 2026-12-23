@@ -8,10 +8,16 @@
 #include <sys/stat.h>
 
 typedef int (*hoxi_webcontent_terminated_cb)(void);
+typedef void (*hoxi_webcontent_responsiveness_cb)(int responsive);
 static _Atomic(hoxi_webcontent_terminated_cb) hoxiWebContentTerminatedCallback = NULL;
+static _Atomic(hoxi_webcontent_responsiveness_cb) hoxiWebContentResponsivenessCallback = NULL;
 
 void hoxi_webview_set_terminated_callback(hoxi_webcontent_terminated_cb cb) {
     atomic_store_explicit(&hoxiWebContentTerminatedCallback, cb, memory_order_release);
+}
+
+void hoxi_webview_set_responsiveness_callback(hoxi_webcontent_responsiveness_cb cb) {
+    atomic_store_explicit(&hoxiWebContentResponsivenessCallback, cb, memory_order_release);
 }
 
 static NSString *hoxi_mime_extension(NSString *mimeType) {
@@ -257,6 +263,28 @@ static NSURL *hoxi_default_downloads_directory(void) {
     [self hoxiRememberMainFrameURL:webView.URL];
     if (_originalDelegate != nil && [_originalDelegate respondsToSelector:@selector(webView:didFinishNavigation:)]) {
         [_originalDelegate webView:webView didFinishNavigation:navigation];
+    }
+}
+
+- (void)_webViewWebContentProcessDidBecomeUnresponsive:(WKWebView *)webView {
+    SEL sel = @selector(_webViewWebContentProcessDidBecomeUnresponsive:);
+    if (_originalDelegate != nil && [_originalDelegate respondsToSelector:sel]) {
+        ((void (*)(id, SEL, WKWebView *))[(NSObject *)_originalDelegate methodForSelector:sel])(_originalDelegate, sel, webView);
+    }
+    hoxi_webcontent_responsiveness_cb cb = atomic_load_explicit(&hoxiWebContentResponsivenessCallback, memory_order_acquire);
+    if (cb != NULL) {
+        cb(0);
+    }
+}
+
+- (void)_webViewWebContentProcessDidBecomeResponsive:(WKWebView *)webView {
+    SEL sel = @selector(_webViewWebContentProcessDidBecomeResponsive:);
+    if (_originalDelegate != nil && [_originalDelegate respondsToSelector:sel]) {
+        ((void (*)(id, SEL, WKWebView *))[(NSObject *)_originalDelegate methodForSelector:sel])(_originalDelegate, sel, webView);
+    }
+    hoxi_webcontent_responsiveness_cb cb = atomic_load_explicit(&hoxiWebContentResponsivenessCallback, memory_order_acquire);
+    if (cb != NULL) {
+        cb(1);
     }
 }
 
