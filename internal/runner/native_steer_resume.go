@@ -394,8 +394,13 @@ func (s *Service) resumeNativeTurnFromLedger(_ context.Context, rec SessionRecor
 			Type:      "text",
 			Text:      promptBody,
 		}
-		return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, promptBody, userInfo, []MessagePart{part}, asstMsgID, false, fromLedgerOrchestrator(entry.Orchestrator), part)
+		return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, promptBody, userInfo, []MessagePart{part}, asstMsgID, nativeLaunchNew, fromLedgerOrchestrator(entry.Orchestrator), part)
 	}
 
-	return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, restartContinuationPrompt, userInfo, nil, asstMsgID, true, fromLedgerOrchestrator(entry.Orchestrator))
+	if checkpointIndex >= 0 && !hasAssistantTurnAfter(rec.Turns, checkpointIndex) &&
+		strings.EqualFold(strings.TrimSpace(rec.Turns[checkpointIndex].Info.Role), "user") {
+		return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, strings.TrimSpace(entry.PromptText), userInfo, nil, asstMsgID, nativeLaunchReplayPendingUser, fromLedgerOrchestrator(entry.Orchestrator))
+	}
+
+	return s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, restartContinuationPrompt, userInfo, nil, asstMsgID, nativeLaunchResumePartial, fromLedgerOrchestrator(entry.Orchestrator))
 }

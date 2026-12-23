@@ -49,6 +49,7 @@ type Service struct {
 	authSource           AuthSource
 	officialMu           sync.Mutex
 	officialBlocked      atomic.Bool
+	streamHeaderTimeout  time.Duration
 	streamStallTimeout   time.Duration
 	// reasoningEffortCache remembers the downgraded reasoning attempt for
 	// provider/model pairs whose endpoint rejected a stricter disable/effort mode.

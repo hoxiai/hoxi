@@ -152,7 +152,8 @@ function isAssistantOutputPart(
   batchInfos?: readonly MessageInfo[]
 ): boolean {
   if (part.type === "reasoning" && part.metadata?.discarded === true) return false;
-  if ((part as { type: string }).type === "compaction") return false;
+  const partType = (part as { type: string }).type;
+  if (partType === "compaction" || partType === "resume_context") return false;
   return !isUserTurnMessage(part.sessionID, part.messageID, batchInfos);
 }
 

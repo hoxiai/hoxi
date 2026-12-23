@@ -428,10 +428,19 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 			var asstBlocks, resultBlocks, mediaBlocks []NativeContentBlock
 			curStep := 0
 			sameModel := sameProducerModel(t.Info, targetProviderID, targetModelID)
+			var resumeBlocks []NativeContentBlock
+			if minStep <= 1 {
+				resumeBlocks = extractResumeContextBlocks(t.Parts)
+			}
+			emittedResumeContext := false
 
 			flushStep := func() {
 				if !hasReplayableAssistantStep(asstBlocks) {
 					asstBlocks = nil
+				}
+				if !emittedResumeContext && len(resumeBlocks) > 0 && len(asstBlocks) > 0 {
+					msgs = appendCanonicalMessage(msgs, "user", resumeBlocks)
+					emittedResumeContext = true
 				}
 				msgs = appendCanonicalMessage(msgs, "assistant", asstBlocks)
 				if len(mediaBlocks) > 0 {
@@ -445,7 +454,7 @@ func (s *Service) projectCanonicalNativeHistory(directory string, turns []Messag
 
 			for _, entry := range orderAssistantTurnStepParts(t.Parts) {
 				pIdx, p := entry.origIdx, entry.part
-				if p.Type == "compaction" {
+				if p.Type == "compaction" || p.Type == nativeResumeContextPartType {
 					continue
 				}
 				ps := partStep(p)

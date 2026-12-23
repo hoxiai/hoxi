@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/llm"
-	"github.com/hoxiai/hoxi/internal/runner/memstore"
 )
 
 // NativeEngine is the narrow contract injected by internal/gateway so runner
@@ -133,7 +132,7 @@ func (s *Service) startNativeTurn(
 	asstMsgID string,
 	deliveryParts ...MessagePart,
 ) error {
-	return s.launchNativeTurn(rec, mode, modelID, effort, sessionPrompt{text: systemPrompt}, promptText, userInfo, storedParts, asstMsgID, false, nil, deliveryParts...)
+	return s.launchNativeTurn(rec, mode, modelID, effort, sessionPrompt{text: systemPrompt}, promptText, userInfo, storedParts, asstMsgID, nativeLaunchNew, nil, deliveryParts...)
 }
 
 func (s *Service) launchNativeTurn(
@@ -142,7 +141,7 @@ func (s *Service) launchNativeTurn(
 	userInfo MessageInfo,
 	storedParts []MessagePart,
 	asstMsgID string,
-	resumeFromHistory bool,
+	launchMode nativeLaunchMode,
 	orchestrator *NativeOrchestratorConfig,
 	deliveryParts ...MessagePart,
 ) error {
@@ -174,26 +173,11 @@ func (s *Service) launchNativeTurn(
 	}
 	go s.watchStall(ap)
 
-	history := s.projectCanonicalNativeHistory(rec.WorktreePath, rec.Turns, rec.ProviderID, modelID)
-	userBlocks := s.prependConcurrentLocalSessionNotice(rec, buildNativeUserBlocks(promptText, deliveryParts), storedParts)
-	projectMemory, handoffMemory := memstore.NativeMemoryBlocks(rec, resumeFromHistory)
-	systemPrompt := system.text
-	if projectMemory != "" && !strings.Contains(systemPrompt, "<project_memory>") {
-		systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + projectMemory)
-	}
-	if handoffMemory != "" && !strings.Contains(systemPrompt, "<session_handoff_memory>") {
-		block := NativeContentBlock{Type: "text", Text: strings.TrimSpace(handoffMemory)}
-		if rec.ContextPending || resumeFromHistory || len(history) == 0 {
-			userBlocks = append([]NativeContentBlock{block}, userBlocks...)
-		} else if history[0].Role == "user" {
-			history[0].Content = append([]NativeContentBlock{block}, history[0].Content...)
-		} else {
-			history = append([]NativeMessage{{Role: "user", Content: []NativeContentBlock{block}}}, history...)
-		}
-	}
-	if !resumeFromHistory {
-		history, userBlocks = mergeTrailingUserHistory(history, userBlocks)
-	}
+	prepared := s.prepareNativeLaunchInput(rec, launchMode, modelID, system.text, promptText, storedParts, deliveryParts)
+	history := prepared.history
+	userBlocks := prepared.userBlocks
+	systemPrompt := prepared.systemPrompt
+	promptText = prepared.promptText
 
 	var activeMu sync.Mutex
 	curUserMsgID := userInfo.ID
@@ -222,7 +206,7 @@ func (s *Service) launchNativeTurn(
 	}
 	subBridge := newNativeSubagentBridge(s, rec.ID, modelID, tr)
 	subBridge.modelLookup = currentModel
-	if resumeFromHistory {
+	if launchMode != nativeLaunchNew {
 		s.broadcast(rec.ID, tr.ResumeEvents()...)
 	} else {
 		s.broadcast(rec.ID, tr.InitialEvents(userInfo, storedParts)...)
@@ -234,6 +218,20 @@ func (s *Service) launchNativeTurn(
 	go func() {
 		var terminalEvts []SSEEvent
 		emittedAnyPart := false
+		pendingResumeTexts := prepared.resumeContextTexts
+		claimResumePartLocked := func(asstID string) *MessagePart {
+			if len(pendingResumeTexts) == 0 || asstID != asstMsgID {
+				return nil
+			}
+			part := buildNativeResumeContextPart(rec.ID, asstID, pendingResumeTexts)
+			pendingResumeTexts = nil
+			return &part
+		}
+		persistResumePart := func(part *MessagePart) {
+			if part != nil && s.store != nil {
+				s.store.UpsertTurnPart(rec.ID, *part)
+			}
+		}
 
 		defer func() {
 			for _, id := range tr.ChildSessionIDs() {
@@ -322,6 +320,7 @@ func (s *Service) launchNativeTurn(
 			curUserMsgID = userIDs[len(userIDs)-1]
 			curAsstMsgID = nextAsstID
 			emittedAnyPart = false
+			pendingResumeTexts = nil
 			newInfo := MessageInfo{
 				ID:         nextAsstID,
 				SessionID:  rec.ID,
@@ -385,9 +384,11 @@ func (s *Service) launchNativeTurn(
 			case NativeEventThinkingStart:
 				activeMu.Lock()
 				emittedAnyPart = true
+				resumePart := claimResumePartLocked(asstID)
 				partStartTimes[partID] = nowMs
 				rProv, rModel := curProviderID, curModelID
 				activeMu.Unlock()
+				persistResumePart(resumePart)
 				meta := buildNativeReasoningMeta(rProv, rModel, evt)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
@@ -409,9 +410,11 @@ func (s *Service) launchNativeTurn(
 			case NativeEventThinkingEnd:
 				activeMu.Lock()
 				emittedAnyPart = true
+				resumePart := claimResumePartLocked(asstID)
 				startMs := partStartTimes[partID]
 				rProv, rModel := curProviderID, curModelID
 				activeMu.Unlock()
+				persistResumePart(resumePart)
 				if startMs == 0 {
 					startMs = nowMs
 				}
@@ -429,8 +432,10 @@ func (s *Service) launchNativeTurn(
 			case NativeEventTextStart:
 				activeMu.Lock()
 				emittedAnyPart = true
+				resumePart := claimResumePartLocked(asstID)
 				partStartTimes[partID] = nowMs
 				activeMu.Unlock()
+				persistResumePart(resumePart)
 				s.broadcastRouted(rec.ID, []SSEEvent{{
 					Type: "message.part.updated",
 					Properties: map[string]interface{}{
@@ -451,8 +456,10 @@ func (s *Service) launchNativeTurn(
 			case NativeEventTextEnd:
 				activeMu.Lock()
 				emittedAnyPart = true
+				resumePart := claimResumePartLocked(asstID)
 				startMs := partStartTimes[partID]
 				activeMu.Unlock()
+				persistResumePart(resumePart)
 				if startMs == 0 {
 					startMs = nowMs
 				}
@@ -471,12 +478,14 @@ func (s *Service) launchNativeTurn(
 				var pt *PartTime
 				activeMu.Lock()
 				emittedAnyPart = true
+				resumePart := claimResumePartLocked(asstID)
 				startMs := partStartTimes[partID]
 				if evt.Kind == NativeEventToolPending || startMs == 0 {
 					startMs = nowMs
 					partStartTimes[partID] = startMs
 				}
 				activeMu.Unlock()
+				persistResumePart(resumePart)
 				meta := cloneGenericMap(evt.Metadata)
 				if evt.Step > 0 {
 					if meta == nil {
@@ -533,7 +542,9 @@ func (s *Service) launchNativeTurn(
 				if strings.TrimSpace(evt.Text) != "" {
 					activeMu.Lock()
 					emittedAnyPart = true
+					resumePart := claimResumePartLocked(asstID)
 					activeMu.Unlock()
+					persistResumePart(resumePart)
 					cmpMeta := cloneGenericMap(evt.Metadata)
 					if cmpMeta == nil {
 						cmpMeta = map[string]interface{}{}

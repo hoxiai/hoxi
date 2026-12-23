@@ -25,10 +25,6 @@ var (
 	_ llm.SubagentEconomyResolver = (*Service)(nil)
 )
 
-// DefaultStreamStallTimeout bounds how long an open model SSE body may remain
-// completely silent between reads before the request is cancelled as stalled.
-const DefaultStreamStallTimeout = 180 * time.Second
-
 var (
 	streamTransportMu   sync.Mutex
 	streamHTTPTransport http.RoundTripper
@@ -39,58 +35,6 @@ func SetStreamTransportForTest(rt http.RoundTripper) {
 	streamTransportMu.Lock()
 	streamHTTPTransport = rt
 	streamTransportMu.Unlock()
-}
-
-type stallReadCloser struct {
-	body    io.ReadCloser
-	limit   time.Duration
-	timer   *time.Timer
-	cancel  context.CancelFunc
-	stalled *atomic.Bool
-	onClose func()
-	once    sync.Once
-}
-
-func newStallReadCloser(body io.ReadCloser, limit time.Duration, cancel context.CancelFunc, stalled *atomic.Bool, timer *time.Timer, onClose func()) io.ReadCloser {
-	if limit <= 0 && onClose == nil {
-		return body
-	}
-	return &stallReadCloser{
-		body:    body,
-		limit:   limit,
-		timer:   timer,
-		cancel:  cancel,
-		stalled: stalled,
-		onClose: onClose,
-	}
-}
-
-func (r *stallReadCloser) Read(p []byte) (int, error) {
-	n, err := r.body.Read(p)
-	if r.stalled != nil && r.stalled.Load() {
-		return n, fmt.Errorf("model stream stalled after %s without data: %w", r.limit, context.DeadlineExceeded)
-	}
-	if n > 0 && r.timer != nil && r.limit > 0 {
-		r.timer.Reset(r.limit)
-	}
-	return n, err
-}
-
-func (r *stallReadCloser) Close() error {
-	var closeErr error
-	r.once.Do(func() {
-		if r.timer != nil {
-			r.timer.Stop()
-		}
-		if r.cancel != nil {
-			r.cancel()
-		}
-		closeErr = r.body.Close()
-		if r.onClose != nil {
-			r.onClose()
-		}
-	})
-	return closeErr
 }
 
 // ResolveStreamTarget resolves provider connection metadata and token limits
@@ -267,25 +211,19 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 		proto = "openai"
 	}
 
-	stallLimit := DefaultStreamStallTimeout
-	if s.streamStallTimeout > 0 {
-		stallLimit = s.streamStallTimeout
-	} else if (req.Target.Protocol == llm.ProtocolOpenAIResponses || req.Target.Protocol == llm.ProtocolOpenAI) &&
-		isOpenAIResponsesPromotableModel(req.Target.ModelID) {
-		stallLimit = 360 * time.Second
-	}
+	headerLimit, stallLimit := s.resolveStreamTimeouts(req.Target)
 
 	send := func(parent context.Context, method, reqURL string, body []byte, management, includeBearerWithQueryKey, forceHTTP1 bool) (*http.Response, error) {
 		reqCtx, cancelReq := context.WithCancel(parent)
-		stalled := &atomic.Bool{}
-		timer := time.AfterFunc(stallLimit, func() {
-			stalled.Store(true)
+		headerStalled := &atomic.Bool{}
+		headerTimer := time.AfterFunc(headerLimit, func() {
+			headerStalled.Store(true)
 			cancelReq()
 		})
 
 		outReq, err := http.NewRequestWithContext(reqCtx, method, reqURL, bytes.NewReader(body))
 		if err != nil {
-			timer.Stop()
+			headerTimer.Stop()
 			cancelReq()
 			return nil, err
 		}
@@ -376,18 +314,31 @@ func (s *Service) OpenStream(ctx context.Context, req llm.StreamHTTPRequest) (*h
 			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		}
 		resp, doErr := client.Do(outReq)
+		headerTimer.Stop()
 		if doErr != nil {
-			timer.Stop()
 			cancelReq()
 			if onClose != nil {
 				onClose()
 			}
-			if stalled.Load() {
-				return nil, fmt.Errorf("model stream stalled after %s without response headers: %w", stallLimit, context.DeadlineExceeded)
+			if headerStalled.Load() {
+				return nil, fmt.Errorf("model stream stalled after %s without response headers: %w", headerLimit, context.DeadlineExceeded)
 			}
 			return nil, doErr
 		}
-		resp.Body = newStallReadCloser(resp.Body, stallLimit, cancelReq, stalled, timer, onClose)
+		if headerStalled.Load() {
+			_ = resp.Body.Close()
+			cancelReq()
+			if onClose != nil {
+				onClose()
+			}
+			return nil, fmt.Errorf("model stream stalled after %s without response headers: %w", headerLimit, context.DeadlineExceeded)
+		}
+		bodyStalled := &atomic.Bool{}
+		bodyTimer := time.AfterFunc(stallLimit, func() {
+			bodyStalled.Store(true)
+			cancelReq()
+		})
+		resp.Body = newStallReadCloser(resp.Body, stallLimit, cancelReq, bodyStalled, bodyTimer, onClose)
 		return resp, nil
 	}
 

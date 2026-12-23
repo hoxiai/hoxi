@@ -698,7 +698,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 			resumed := *resumedUserInfo
 			resumed.ServiceTier = userInfo.ServiceTier
 			resumed.GoalActive = userInfo.GoalActive
-			err = s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, restartContinuationPrompt, resumed, nil, asstMsgID, true, toNativeOrchestrator(orchSpec))
+			err = s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, restartContinuationPrompt, resumed, nil, asstMsgID, nativeLaunchResumePartial, toNativeOrchestrator(orchSpec))
 		} else {
 			promptInput := withTurnDirective(turnDirective, cliPrompt)
 			if body.SkillSelection != nil {
@@ -708,7 +708,7 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 				promptInput = formatDelegatedSubagentDirective(*delegatedSubagent) + "\n\n" + promptInput
 			}
 			attachNativeModelText(storedParts, promptInput)
-			err = s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, promptInput, userInfo, storedParts, asstMsgID, false, toNativeOrchestrator(orchSpec), deliveryParts...)
+			err = s.launchNativeTurn(rec, mode, modelID, effort, nativeSystem, promptInput, userInfo, storedParts, asstMsgID, nativeLaunchNew, toNativeOrchestrator(orchSpec), deliveryParts...)
 		}
 	} else {
 		input := runtimeMemoryContext(rec) + runtimeContext(rec)
