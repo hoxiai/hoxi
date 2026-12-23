@@ -10,10 +10,11 @@ import {
   type SideChatHistoryItem,
   type SideChatSnapshotMeta,
 } from "../services/side-chat-api";
-import { AUTO_PROVIDER_ID, getEffectivePoolCandidates } from "./auto-models";
+import { AUTO_PROVIDER_ID, getEffectivePoolCandidates, peekAutoModelTarget } from "./auto-models";
 import { peekOrchestratorConcreteModel } from "./orchestrator-mode";
 import {
   getInternalLLMProviderModelGroups,
+  getSideChatProviderModelGroups,
   LOCAL_CLI_RUNTIME_PROVIDERS,
   type ConnectedProviderGroup,
 } from "./provider-catalog";
@@ -29,15 +30,13 @@ import {
 
 export const SIDE_CHAT_MODEL_KEY = "hoxi:side-chat-model:v1";
 
-export type SideChatModelIssue =
-  | "cli-runtime"
-  | "disconnected"
-  | "no-model"
-  | "no-http-providers";
+export type SideChatModelIssue = "disconnected" | "no-model" | "no-providers";
 
 export interface SideChatModelState {
   mode: "pinned" | "follow-session";
   model?: SelectedModel;
+  runtime?: string;
+  isLocalCLI?: boolean;
   sessionModel?: SelectedModel;
   sessionModelSupported: boolean;
   sessionModelIssue?: SideChatModelIssue;
@@ -167,10 +166,18 @@ function isModelInGroups(groups: ConnectedProviderGroup[], cand: SelectedModel):
   );
 }
 
-function isRunnerProvider(providerID: string): boolean {
-  if (LOCAL_CLI_RUNTIME_PROVIDERS.has(providerID)) return true;
-  const prov = workspace.providers.find((p) => p.id === providerID);
-  return prov?.source === "runner";
+function resolveSideChatCandidateRuntime(candidate: SelectedModel | undefined): string | undefined {
+  if (!candidate?.providerID) return undefined;
+  const prov = workspace.providers.find((p) => p.id === candidate.providerID);
+  if (prov?.source === "runner") return prov.id;
+  if (
+    !prov &&
+    !workspace.hoxiProviders?.[candidate.providerID] &&
+    LOCAL_CLI_RUNTIME_PROVIDERS.has(candidate.providerID)
+  ) {
+    return candidate.providerID;
+  }
+  return undefined;
 }
 
 function rawSessionOrDefaultModel(
@@ -195,34 +202,63 @@ function evaluateCandidateSupport(
   candidate: SelectedModel | undefined,
   catalogLoaded: boolean,
   groups: ConnectedProviderGroup[],
+  httpGroups: ConnectedProviderGroup[],
   allowAutoProvider: boolean
-): { supported: boolean; issue?: SideChatModelIssue } {
-  const hasHTTPProviders = !catalogLoaded || groups.length > 0;
+): {
+  supported: boolean;
+  issue?: SideChatModelIssue;
+  resolvedModel?: SelectedModel;
+  runtime?: string;
+} {
+  const hasProviders = !catalogLoaded || groups.length > 0;
   if (!candidate) {
-    return { supported: false, issue: hasHTTPProviders ? "no-model" : "no-http-providers" };
-  }
-  if (isRunnerProvider(candidate.providerID)) {
-    return { supported: false, issue: hasHTTPProviders ? "cli-runtime" : "no-http-providers" };
+    return { supported: false, issue: hasProviders ? "no-model" : "no-providers" };
   }
   if (!catalogLoaded) {
-    return { supported: true };
+    const runtime = resolveSideChatCandidateRuntime(candidate);
+    return { supported: true, resolvedModel: candidate, runtime };
   }
   if (allowAutoProvider && candidate.providerID === AUTO_PROVIDER_ID) {
     if (groups.length === 0) {
-      return { supported: false, issue: "no-http-providers" };
+      return { supported: false, issue: "no-providers" };
     }
     const poolCandidates = getEffectivePoolCandidates(candidate.modelID);
-    const hasReachablePoolMember = poolCandidates.some((c) =>
-      isModelInGroups(groups, { providerID: c.providerID, modelID: c.modelID })
+    const hasHTTPMember = poolCandidates.some((c) =>
+      isModelInGroups(httpGroups, { providerID: c.providerID, modelID: c.modelID })
     );
-    return hasReachablePoolMember
-      ? { supported: true }
-      : { supported: false, issue: "disconnected" };
+    if (hasHTTPMember) {
+      return { supported: true, resolvedModel: candidate };
+    }
+    const peeked = peekAutoModelTarget(candidate.modelID);
+    const concrete =
+      peeked && isModelInGroups(groups, peeked)
+        ? peeked
+        : poolCandidates.find((c) =>
+            isModelInGroups(groups, { providerID: c.providerID, modelID: c.modelID })
+          );
+    if (concrete) {
+      const target = { providerID: concrete.providerID, modelID: concrete.modelID };
+      return {
+        supported: true,
+        resolvedModel: target,
+        runtime: resolveSideChatCandidateRuntime(target),
+      };
+    }
+    return { supported: false, issue: "disconnected" };
   }
   if (isModelInGroups(groups, candidate)) {
-    return { supported: true };
+    return {
+      supported: true,
+      resolvedModel: candidate,
+      runtime: resolveSideChatCandidateRuntime(candidate),
+    };
   }
-  return { supported: false, issue: hasHTTPProviders ? "disconnected" : "no-http-providers" };
+  return {
+    supported: false,
+    issue: hasProviders ? "disconnected" : "no-providers",
+    resolvedModel: candidate,
+    runtime: resolveSideChatCandidateRuntime(candidate),
+  };
 }
 
 export function resolveSideChatModelState(
@@ -231,14 +267,29 @@ export function resolveSideChatModelState(
   const sessionModel = rawSessionOrDefaultModel(sessionID);
   const pinned = sideChatPreferredModel();
   const catalogLoaded = workspace.providers.length > 0;
-  const groups = catalogLoaded ? getInternalLLMProviderModelGroups() : [];
-  const sessionCheck = evaluateCandidateSupport(sessionModel, catalogLoaded, groups, true);
+  const groups = catalogLoaded ? getSideChatProviderModelGroups() : [];
+  const httpGroups = catalogLoaded ? getInternalLLMProviderModelGroups() : [];
+  const sessionCheck = evaluateCandidateSupport(
+    sessionModel,
+    catalogLoaded,
+    groups,
+    httpGroups,
+    true
+  );
 
   if (pinned) {
-    const pinnedCheck = evaluateCandidateSupport(pinned, catalogLoaded, groups, false);
+    const pinnedCheck = evaluateCandidateSupport(
+      pinned,
+      catalogLoaded,
+      groups,
+      httpGroups,
+      false
+    );
     return {
       mode: "pinned",
-      model: pinned,
+      model: pinnedCheck.resolvedModel ?? pinned,
+      runtime: pinnedCheck.runtime,
+      isLocalCLI: Boolean(pinnedCheck.runtime),
       sessionModel,
       sessionModelSupported: sessionCheck.supported,
       sessionModelIssue: sessionCheck.issue,
@@ -249,7 +300,9 @@ export function resolveSideChatModelState(
 
   return {
     mode: "follow-session",
-    model: sessionModel,
+    model: sessionCheck.resolvedModel ?? sessionModel,
+    runtime: sessionCheck.runtime,
+    isLocalCLI: Boolean(sessionCheck.runtime),
     sessionModel,
     sessionModelSupported: sessionCheck.supported,
     sessionModelIssue: sessionCheck.issue,
@@ -347,6 +400,7 @@ export async function submitSideChatQuestion(
     quote?: string | null;
     providerID?: string;
     modelID?: string;
+    runtime?: string;
     askFn?: typeof askSideChat;
   }
 ): Promise<boolean> {
@@ -403,6 +457,7 @@ export async function submitSideChatQuestion(
         history: history.length > 0 ? history : undefined,
         providerID: options?.providerID,
         modelID: options?.modelID,
+        runtime: options?.runtime,
       },
       ctrl.signal
     );
@@ -448,6 +503,7 @@ export async function retrySideChatEntry(
   options?: {
     providerID?: string;
     modelID?: string;
+    runtime?: string;
     askFn?: typeof askSideChat;
   }
 ): Promise<boolean> {
@@ -466,13 +522,15 @@ export async function retrySideChatEntry(
       if (idx >= 0) items.splice(idx, 1);
     })
   );
+  const state = resolveSideChatModelState(sid);
   const resolved = options?.modelID
-    ? { providerID: options.providerID, modelID: options.modelID }
-    : resolveSideChatModel(sid);
+    ? { providerID: options.providerID, modelID: options.modelID, runtime: options.runtime }
+    : { providerID: state.model?.providerID, modelID: state.model?.modelID, runtime: state.runtime };
   return submitSideChatQuestion(sid, question, {
     quote,
-    providerID: resolved?.providerID,
-    modelID: resolved?.modelID,
+    providerID: resolved.providerID,
+    modelID: resolved.modelID,
+    runtime: resolved.runtime,
     askFn: options?.askFn,
   });
 }

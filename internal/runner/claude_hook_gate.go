@@ -127,6 +127,19 @@ func (s *Service) issueClaudeTurnSettings(mode, modelID, sessionID, messageID st
 	return args, env, revoke
 }
 
+func (s *Service) issueSideChatClaudeHook(sessionID, messageID string) ([]string, []string, func()) {
+	base, token, revoke := s.issueSideChatHookCredential(string(RuntimeClaudeCode), sessionID, messageID)
+	if base == "" {
+		return nil, nil, revoke
+	}
+	args := []string{"--settings", claudeHookSettings(base + claudeHookPreToolPath)}
+	env := withLoopbackNoProxy([]string{
+		claudeHookTokenEnv + "=" + token,
+		claudeHookSessionEnv + "=" + sessionID,
+	})
+	return args, env, revoke
+}
+
 // withLoopbackNoProxy keeps a user's HTTP(S)_PROXY from routing the hook
 // callback away from 127.0.0.1, which would deny every gated command.
 func withLoopbackNoProxy(env []string) []string {
@@ -165,6 +178,9 @@ func (s *Service) handleClaudeHookPreTool(w http.ResponseWriter, r *http.Request
 // decideClaudeHookCall returns "allow", "deny", or "" to leave the call to
 // Claude Code's own permission mode.
 func (s *Service) decideClaudeHookCall(r *http.Request, cred hookCredential, p claudeHookPayload) (string, string) {
+	if cred.sideChatDenyAll {
+		return "deny", sideChatToolDeniedReason
+	}
 	rec, ok := s.store.Meta(cred.sessionID)
 	if !ok {
 		return "deny", "Hoxi session no longer exists"

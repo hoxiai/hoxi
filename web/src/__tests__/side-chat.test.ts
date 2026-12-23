@@ -1,5 +1,13 @@
 import { describe, it, assertDeepEqual, assertEqual, assertTrue } from "./test-harness";
+import {
+  createIMECompositionGuard,
+  IME_POST_COMPOSITION_GUARD_MS,
+} from "../components/timeline/composer-keyboard";
 import { t } from "../i18n";
+import {
+  getInternalLLMProviderModelGroups,
+  getSideChatProviderModelGroups,
+} from "../store/provider-catalog";
 import { submitSessionPrompt } from "../store/session-goal";
 import {
   cancelSideChat,
@@ -161,7 +169,7 @@ describe("side-chat store", () => {
     }
   });
 
-  it("supports pinning an HTTP model, flags CLI sessions, and refuses silent fallback when disconnected", () => {
+  it("supports both local CLI and HTTP models, includes CLI in picker groups, and refuses silent fallback when disconnected", () => {
     const sid = "ses_side_model_picker";
     const prevProviders = workspace.providers;
     const prevConnected = workspace.connectedProviders;
@@ -177,6 +185,12 @@ describe("side-chat store", () => {
           models: { "gemini-4-neon-xhigh": { id: "gemini-4-neon-xhigh", name: "Gemini Neon" } },
         },
         {
+          id: "codex",
+          name: "Codex",
+          source: "runner",
+          models: { "gpt-5.4": { id: "gpt-5.4", name: "GPT-5.4" } },
+        },
+        {
           id: "deepseek",
           name: "DeepSeek",
           models: { "deepseek-chat": { id: "deepseek-chat", name: "DeepSeek Chat" } },
@@ -184,32 +198,66 @@ describe("side-chat store", () => {
         {
           id: "openai",
           name: "OpenAI",
-          models: { "gpt-4.1": { id: "gpt-4.1", name: "GPT-4.1" } },
+          models: {
+            "gpt-4.1": { id: "gpt-4.1", name: "GPT-4.1" },
+            "gpt-image-1": { id: "gpt-image-1", name: "GPT Image 1" },
+          },
         },
       ] as any);
-      setWorkspace("connectedProviders", ["antigravity", "deepseek", "openai"]);
+      setWorkspace("connectedProviders", ["antigravity", "codex", "deepseek", "openai"]);
       setWorkspace("aiBySession", sid, {
         model: { providerID: "antigravity", modelID: "gemini-4-neon-xhigh" },
       });
 
+      // Side Chat picker groups include both local CLI and HTTP chat models (excluding utility models),
+      // while internal background LLM groups remain strictly HTTP-only.
+      const sideGroupIDs = getSideChatProviderModelGroups().map((g) => g.providerID);
+      assertTrue(sideGroupIDs.includes("antigravity"), "side chat groups should include antigravity CLI");
+      assertTrue(sideGroupIDs.includes("codex"), "side chat groups should include codex CLI");
+      assertTrue(sideGroupIDs.includes("deepseek"), "side chat groups should include deepseek HTTP");
+      const openAISideModels = getSideChatProviderModelGroups()
+        .find((g) => g.providerID === "openai")
+        ?.models.map((m) => m.id);
+      assertDeepEqual(openAISideModels, ["gpt-4.1"]);
+      const internalGroupIDs = getInternalLLMProviderModelGroups().map((g) => g.providerID);
+      assertTrue(!internalGroupIDs.includes("antigravity"), "internal LLM groups must exclude CLI runtimes");
+
+      // Local CLI main session is directly supported when following the session.
       const cliState = resolveSideChatModelState(sid);
       assertEqual(cliState.mode, "follow-session");
-      assertEqual(cliState.supported, false);
-      assertEqual(cliState.issue, "cli-runtime");
-      assertEqual(cliState.sessionModelSupported, false);
+      assertEqual(cliState.supported, true);
+      assertEqual(cliState.isLocalCLI, true);
+      assertEqual(cliState.runtime, "antigravity");
+      assertEqual(cliState.sessionModelSupported, true);
+      assertDeepEqual(resolveSideChatModel(sid), {
+        providerID: "antigravity",
+        modelID: "gemini-4-neon-xhigh",
+      });
 
+      // Pinning a different local CLI model carries its runner runtime.
+      setSideChatModel("codex/gpt-5.4");
+      assertEqual(sideChatModelChoiceKey(), "codex/gpt-5.4");
+      const pinnedCLIState = resolveSideChatModelState(sid);
+      assertEqual(pinnedCLIState.mode, "pinned");
+      assertEqual(pinnedCLIState.supported, true);
+      assertEqual(pinnedCLIState.isLocalCLI, true);
+      assertEqual(pinnedCLIState.runtime, "codex");
+
+      // Pinning an HTTP model clears the CLI runtime override.
       setSideChatModel("deepseek/deepseek-chat");
       assertEqual(sideChatModelChoiceKey(), "deepseek/deepseek-chat");
       const pinnedState = resolveSideChatModelState(sid);
       assertEqual(pinnedState.mode, "pinned");
       assertEqual(pinnedState.supported, true);
-      assertEqual(pinnedState.sessionModelSupported, false);
+      assertEqual(pinnedState.isLocalCLI, false);
+      assertEqual(pinnedState.runtime, undefined);
+      assertEqual(pinnedState.sessionModelSupported, true);
       assertDeepEqual(resolveSideChatModel(sid), {
         providerID: "deepseek",
         modelID: "deepseek-chat",
       });
 
-      // Disconnecting the pinned provider while another HTTP provider remains connected
+      // Disconnecting the pinned provider while other providers remain connected
       // must surface "disconnected" and keep returning the explicit pinned target so
       // backend /side-chat rejects it rather than falling back to the session model.
       setWorkspace("connectedProviders", ["antigravity", "openai"]);
@@ -222,12 +270,12 @@ describe("side-chat store", () => {
         modelID: "deepseek-chat",
       });
 
-      // Disconnecting every HTTP provider reports "no-http-providers".
-      setWorkspace("connectedProviders", ["antigravity"]);
-      const noHTTPState = resolveSideChatModelState(sid);
-      assertEqual(noHTTPState.mode, "pinned");
-      assertEqual(noHTTPState.supported, false);
-      assertEqual(noHTTPState.issue, "no-http-providers");
+      // Disconnecting every provider (both HTTP and local CLI) reports "no-providers".
+      setWorkspace("connectedProviders", []);
+      const noProvidersState = resolveSideChatModelState(sid);
+      assertEqual(noProvidersState.mode, "pinned");
+      assertEqual(noProvidersState.supported, false);
+      assertEqual(noProvidersState.issue, "no-providers");
 
       // Resetting back to follow-session restores empty key.
       setSideChatModel("");
@@ -250,7 +298,7 @@ describe("side-chat store", () => {
     }
   });
 
-  it("retries a failed entry with the newly chosen model without clearing an unrelated composer quote", async () => {
+  it("retries a failed entry with the newly chosen model and runtime without clearing an unrelated composer quote", async () => {
     const sid = "ses_side_retry_1";
     clearSessionSideChat(sid);
     try {
@@ -258,8 +306,9 @@ describe("side-chat store", () => {
         quote: "if (!token) return 401;",
         providerID: "antigravity",
         modelID: "gemini-4-neon-xhigh",
+        runtime: "antigravity",
         askFn: async () => {
-          throw new Error("selected model is not an HTTP-configured provider");
+          throw new Error("temporary failure");
         },
       });
       assertEqual(ok1, false);
@@ -269,30 +318,70 @@ describe("side-chat store", () => {
       openSideChat("new unrelated quote");
       let retriedPayload: any;
       const ok2 = await retrySideChatEntry(sid, failed.id, {
-        providerID: "deepseek",
-        modelID: "deepseek-chat",
+        providerID: "codex",
+        modelID: "gpt-5.4",
+        runtime: "codex",
         askFn: async (_id, _dir, payload) => {
           retriedPayload = payload;
           return {
             answer: "Returns 401 when auth header is missing.",
-            providerID: "deepseek",
-            modelID: "deepseek-chat",
+            providerID: "codex",
+            modelID: "gpt-5.4",
             durationMs: 85,
             snapshot: { tier: 1, turnsIncluded: 1, totalTurns: 1, bytes: 512 },
           };
         },
       });
       assertTrue(ok2, "retry should succeed");
-      assertEqual(retriedPayload?.providerID, "deepseek");
-      assertEqual(retriedPayload?.modelID, "deepseek-chat");
+      assertEqual(retriedPayload?.providerID, "codex");
+      assertEqual(retriedPayload?.modelID, "gpt-5.4");
+      assertEqual(retriedPayload?.runtime, "codex");
       assertEqual(retriedPayload?.quote, "if (!token) return 401;");
       assertEqual(sideChatQuote(), "new unrelated quote");
       assertEqual(sideChatEntriesFor(sid).length, 1);
       assertEqual(sideChatEntriesFor(sid)[0].status, "answered");
-      assertEqual(sideChatEntriesFor(sid)[0].modelID, "deepseek-chat");
+      assertEqual(sideChatEntriesFor(sid)[0].modelID, "gpt-5.4");
     } finally {
       closeSideChat();
       clearSessionSideChat(sid);
     }
+  });
+
+  it("guards IME pinyin candidate selection Enter/Escape against accidental Side Chat send or close", () => {
+    let clock = 1000;
+    const guard = createIMECompositionGuard(() => clock);
+    const enter = { key: "Enter", keyCode: 13, isComposing: false };
+    const esc = { key: "Escape", keyCode: 27, isComposing: false };
+
+    assertEqual(guard.isIMEKeyEvent(enter), false);
+
+    // Active IME composition blocks Enter and Escape
+    guard.onCompositionStart();
+    assertEqual(guard.isComposing(), true);
+    assertEqual(guard.isIMEKeyEvent(enter), true);
+    assertEqual(guard.isIMEKeyEvent(esc), true);
+
+    // WebKit commit Enter with keyCode=229 or Process key is blocked even after compositionend
+    guard.onCompositionEnd();
+    assertEqual(guard.isComposing(), false);
+    assertEqual(guard.isIMEKeyEvent({ key: "Enter", keyCode: 229, isComposing: false }), true);
+    assertEqual(guard.isIMEKeyEvent({ key: "Process", keyCode: 229, isComposing: false }), true);
+
+    // Immediate trailing Enter/Escape fired right after compositionend on macOS WKWebView is blocked
+    clock += 10;
+    assertEqual(guard.isIMEKeyEvent(enter), true);
+    assertEqual(guard.isIMEKeyEvent(esc), true);
+    assertEqual(guard.isIMEKeyEvent({ key: "a", keyCode: 65, isComposing: false }), false);
+
+    // Ordinary Enter/Escape works once the brief post-composition window passes
+    clock += IME_POST_COMPOSITION_GUARD_MS;
+    assertEqual(guard.isIMEKeyEvent(enter), false);
+    assertEqual(guard.isIMEKeyEvent(esc), false);
+
+    // Reset clears both active composition and trailing window immediately
+    guard.onCompositionStart();
+    guard.onCompositionEnd();
+    guard.reset();
+    assertEqual(guard.isIMEKeyEvent(enter), false);
   });
 });

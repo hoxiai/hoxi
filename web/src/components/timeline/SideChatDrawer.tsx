@@ -39,6 +39,7 @@ import {
 } from "../../store/workspace";
 import { ProviderIcon } from "../icons";
 import { Presence } from "../motion/Presence";
+import { createIMECompositionGuard } from "./composer-keyboard";
 import MarkdownView from "./MarkdownView";
 import SideChatModelPicker from "./SideChatModelPicker";
 
@@ -66,6 +67,7 @@ export default function SideChatDrawer() {
   let inputRef: HTMLTextAreaElement | undefined;
   let scrollRef: HTMLDivElement | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  const imeGuard = createIMECompositionGuard();
 
   createEffect(() => {
     if (workspace.activeSessionID) {
@@ -88,18 +90,22 @@ export default function SideChatDrawer() {
 
   createEffect(() => {
     sessionID();
+    imeGuard.reset();
     setDraft("");
     queueMicrotask(adjustHeight);
   });
 
   createEffect(() => {
-    if (!isVisible()) return;
+    if (!isVisible()) {
+      imeGuard.reset();
+      return;
+    }
     const raf = requestAnimationFrame(() => {
       adjustHeight();
       inputRef?.focus();
     });
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !ev.isComposing && !ev.defaultPrevented && !appSettings.modalOpen) {
+      if (ev.key === "Escape" && !imeGuard.isIMEKeyEvent(ev) && !ev.defaultPrevented && !appSettings.modalOpen) {
         ev.preventDefault();
         closeSideChat();
       }
@@ -163,6 +169,7 @@ export default function SideChatDrawer() {
     await submitSideChatQuestion(sid, text, {
       providerID: state.model?.providerID,
       modelID: state.model?.modelID,
+      runtime: state.runtime,
     });
   };
 
@@ -177,6 +184,7 @@ export default function SideChatDrawer() {
     await retrySideChatEntry(sid, entryID, {
       providerID: state.model?.providerID,
       modelID: state.model?.modelID,
+      runtime: state.runtime,
     });
   };
 
@@ -195,14 +203,7 @@ export default function SideChatDrawer() {
     const state = modelState();
     if (state.supported) return null;
     switch (state.issue) {
-      case "cli-runtime": {
-        const providerName =
-          formatSideChatModelDisplay(state.model?.providerID).providerName ||
-          state.model?.providerID ||
-          "CLI";
-        return t("timeline.sideChatModelCliNotice", { provider: providerName });
-      }
-      case "no-http-providers":
+      case "no-providers":
         return t("timeline.sideChatModelNoProvidersNotice");
       case "disconnected":
         return t("timeline.sideChatModelDisconnectedNotice");
@@ -487,7 +488,7 @@ export default function SideChatDrawer() {
                         <AlertTriangle size={13} class="mt-0.5 shrink-0" />
                         <span class="min-w-0 break-words">{notice()}</span>
                       </span>
-                      <Show when={modelState().issue === "no-http-providers"}>
+                      <Show when={modelState().issue === "no-providers"}>
                         <button
                           type="button"
                           onClick={() => openProviderModal()}
@@ -526,8 +527,16 @@ export default function SideChatDrawer() {
                       setDraft(ev.currentTarget.value);
                       adjustHeight();
                     }}
+                    onCompositionStart={() => imeGuard.onCompositionStart()}
+                    onCompositionEnd={(ev) => {
+                      imeGuard.onCompositionEnd();
+                      setDraft(ev.currentTarget.value);
+                      adjustHeight();
+                    }}
+                    onBlur={() => imeGuard.reset()}
                     onKeyDown={(ev) => {
-                      if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+                      if (imeGuard.isIMEKeyEvent(ev)) return;
+                      if (ev.key === "Enter" && !ev.shiftKey) {
                         ev.preventDefault();
                         void handleSend();
                       }

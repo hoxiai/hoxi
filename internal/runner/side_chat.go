@@ -39,6 +39,7 @@ type SideChatRequest struct {
 	History    []SideChatHistoryItem `json:"history,omitempty"`
 	ProviderID string                `json:"providerID,omitempty"`
 	ModelID    string                `json:"modelID,omitempty"`
+	Runtime    string                `json:"runtime,omitempty"`
 	MaxBytes   int                   `json:"maxBytes,omitempty"`
 }
 
@@ -257,7 +258,7 @@ func buildSideChatPrompt(snapshot string, busy bool, req SideChatRequest) string
 	if busy {
 		b.WriteString("- The main session is currently running in parallel. Any in-progress or interrupted step shown in the latest turn is still being handled by the main agent; do not advise re-running it here.\n")
 	}
-	b.WriteString("- You have NO tools and cannot modify files, git state, or run commands. Answer directly, concisely, and accurately from the transcript and your technical knowledge. If answering requires editing code or running a command, say so briefly and suggest asking in the main thread.\n")
+	b.WriteString("- Do NOT call any tools, read files, inspect the workspace, modify files or git state, or run commands. Answer directly, concisely, and accurately in plain text from the transcript below and your technical knowledge. If answering requires inspecting files, editing code, or running a command, say so briefly and suggest asking in the main thread.\n")
 	b.WriteString("- Reply in the same language as the user's side question.\n\n")
 	b.WriteString("<main_session_snapshot>\n")
 	b.WriteString(snapshot)
@@ -342,28 +343,53 @@ func (s *Service) handleSessionSideChat(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	client := s.getLLMClient()
-	if client == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "no LLM client configured for side chat")
-		return
-	}
-
 	explicitModel := strings.TrimSpace(req.ProviderID) != "" || strings.TrimSpace(req.ModelID) != ""
+	explicitRuntime := strings.TrimSpace(req.Runtime) != ""
 	provID := strings.TrimSpace(req.ProviderID)
 	modID := strings.TrimSpace(req.ModelID)
+	reqRuntime := strings.TrimSpace(req.Runtime)
 	if !explicitModel {
 		provID = strings.TrimSpace(rec.ProviderID)
 		modID = strings.TrimSpace(rec.ModelID)
+		if reqRuntime == "" {
+			reqRuntime = strings.TrimSpace(rec.Runtime)
+		}
+		if provID == "" && isDedicatedLocalCLIRuntime(reqRuntime) {
+			provID = reqRuntime
+		}
 	}
-	if provID == "" && modID == "" {
-		writeJSONError(w, http.StatusServiceUnavailable, "select an HTTP-configured model in Hoxi before using side chat")
+	if provID == "" && modID == "" && !isDedicatedLocalCLIRuntime(reqRuntime) {
+		writeJSONError(w, http.StatusServiceUnavailable, "select a model in Hoxi before using side chat")
 		return
 	}
-	target := client.Resolve(provID, modID, "", "")
-	// Never silently fall back to an unselected provider (AGENTS.md §2.2 rule 6).
-	if !target.Ready() {
-		writeJSONError(w, http.StatusServiceUnavailable, "selected model is not an HTTP-configured provider for side chat; select an HTTP model first")
-		return
+
+	cliRuntime := ""
+	if isDedicatedLocalCLIRuntime(reqRuntime) {
+		cliRuntime = reqRuntime
+	} else if reqRuntime == string(RuntimeOpenCode) && (provID == "" || provID == string(RuntimeOpenCode)) {
+		if explicitRuntime || ((s.openCode == nil || !s.openCode.Available()) && strings.Contains(modID, "/")) {
+			cliRuntime = string(RuntimeOpenCode)
+		}
+	}
+
+	client := s.getLLMClient()
+	var target llm.Target
+	if cliRuntime == "" {
+		if client != nil {
+			target = client.Resolve(provID, modID, "", "")
+		}
+		// Never silently fall back to an unselected provider (AGENTS.md §2.2 rule 6).
+		if !target.Ready() {
+			if isDedicatedLocalCLIRuntime(provID) {
+				cliRuntime = provID
+			} else if client == nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "no LLM client configured for side chat")
+				return
+			} else {
+				writeJSONError(w, http.StatusServiceUnavailable, "selected model is unavailable for side chat; select an available HTTP or local CLI model first")
+				return
+			}
+		}
 	}
 
 	snapshot, meta := BuildSideChatSnapshot(rec, req.MaxBytes)
@@ -373,29 +399,43 @@ func (s *Service) handleSessionSideChat(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(r.Context(), defaultSideChatTimeout)
 	defer cancel()
 	started := time.Now()
-	answer, err := client.Complete(ctx, target, llm.Request{
-		Prompt:          prompt,
-		MaxTokens:       defaultSideChatMaxTokens,
-		Temperature:     0.2,
-		Timeout:         defaultSideChatTimeout,
-		Purpose:         llm.PurposeInteractive,
-		ReasoningEffort: "low",
-	})
-	if err != nil {
+	var (
+		answer        string
+		respProvider  string
+		respModel     string
+		completionErr error
+	)
+	if cliRuntime != "" {
+		answer, respProvider, respModel, completionErr = s.completeSideChatViaCLI(ctx, rec, cliRuntime, provID, modID, prompt)
+	} else {
+		answer, completionErr = client.Complete(ctx, target, llm.Request{
+			Prompt:          prompt,
+			MaxTokens:       defaultSideChatMaxTokens,
+			Temperature:     0.2,
+			Timeout:         defaultSideChatTimeout,
+			Purpose:         llm.PurposeInteractive,
+			ReasoningEffort: "low",
+		})
+		respProvider = target.ProviderID
+		respModel = target.ModelID
+	}
+	if completionErr != nil {
 		status := http.StatusBadGateway
-		if errors.Is(err, llm.ErrUnavailable) {
+		if errors.Is(completionErr, llm.ErrUnavailable) {
 			status = http.StatusServiceUnavailable
-		} else if errors.Is(err, context.Canceled) {
+		} else if errors.Is(completionErr, context.Canceled) {
 			status = 499
+		} else if errors.Is(completionErr, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
 		}
-		writeJSONError(w, status, err.Error())
+		writeJSONError(w, status, completionErr.Error())
 		return
 	}
 
 	writeJSON(w, http.StatusOK, SideChatResponse{
 		Answer:     strings.TrimSpace(answer),
-		ProviderID: target.ProviderID,
-		ModelID:    target.ModelID,
+		ProviderID: respProvider,
+		ModelID:    respModel,
 		DurationMs: time.Since(started).Milliseconds(),
 		Snapshot:   meta,
 	})

@@ -1,5 +1,5 @@
 // web/src/components/timeline/SideChatModelPicker.tsx
-// Compact searchable HTTP-model picker for the Side Chat composer toolbar.
+// Compact searchable model picker (HTTP + local CLI) for the Side Chat composer toolbar.
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import {
@@ -17,7 +17,7 @@ import {
 import { t } from "../../i18n";
 import {
   formatSideChatModelDisplay,
-  getInternalLLMProviderModelGroups,
+  getSideChatProviderModelGroups,
   isCustomOrConfiguredProvider,
   openProviderModal,
   rankModelSearch,
@@ -30,6 +30,7 @@ import {
 import { ProviderIcon } from "../icons";
 import { Presence } from "../motion/Presence";
 import { getMultiplierBadgeClass } from "../models/model-selector-utils";
+import { createIMECompositionGuard } from "./composer-keyboard";
 
 interface PickerModel {
   providerID: string;
@@ -98,8 +99,9 @@ export default function SideChatModelPicker(props: {
   let popoverRef: HTMLDivElement | undefined;
   let searchRef: HTMLInputElement | undefined;
   let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  const imeGuard = createIMECompositionGuard();
 
-  const groups = createMemo(() => getInternalLLMProviderModelGroups());
+  const groups = createMemo(() => getSideChatProviderModelGroups());
   const modelState = createMemo(() => resolveSideChatModelState(props.sessionID));
   const choiceValue = createMemo(() => sideChatModelChoiceKey());
 
@@ -154,13 +156,9 @@ export default function SideChatModelPicker(props: {
     const fmt = formatSideChatModelDisplay(sm.providerID, sm.modelID);
     if (!state.sessionModelSupported) {
       const text =
-        state.sessionModelIssue === "cli-runtime"
-          ? t("timeline.sideChatModelFollowUnavailable", {
-              model: `${fmt.providerName} · ${fmt.modelName}`,
-            })
-          : state.sessionModelIssue === "no-http-providers"
-            ? t("timeline.sideChatModelNoProvidersNotice")
-            : t("timeline.sideChatModelDisconnectedNotice");
+        state.sessionModelIssue === "no-providers"
+          ? t("timeline.sideChatModelNoProvidersNotice")
+          : t("timeline.sideChatModelDisconnectedNotice");
       return { text, warn: true };
     }
     return {
@@ -289,6 +287,7 @@ export default function SideChatModelPicker(props: {
 
   const close = () => {
     clearFocusTimer();
+    imeGuard.reset();
     setOpen(false);
   };
 
@@ -335,7 +334,7 @@ export default function SideChatModelPicker(props: {
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (imeGuard.isIMEKeyEvent(e)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       moveActive(1);
@@ -373,7 +372,7 @@ export default function SideChatModelPicker(props: {
     updatePopoverPosition();
     const raf = requestAnimationFrame(updatePopoverPosition);
     const onWinKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && !ev.isComposing) {
+      if (ev.key === "Escape" && !imeGuard.isIMEKeyEvent(ev)) {
         ev.preventDefault();
         ev.stopPropagation();
         close();
@@ -513,6 +512,13 @@ export default function SideChatModelPicker(props: {
                   type="text"
                   value={query()}
                   placeholder={t("models.searchModels")}
+                  onCompositionStart={() => imeGuard.onCompositionStart()}
+                  onCompositionEnd={(e) => {
+                    imeGuard.onCompositionEnd();
+                    setQuery(e.currentTarget.value);
+                    setActiveIndex(0);
+                  }}
+                  onBlur={() => imeGuard.reset()}
                   onInput={(e) => {
                     setQuery(e.currentTarget.value);
                     setActiveIndex(0);

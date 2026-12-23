@@ -84,6 +84,7 @@ type Service struct {
 	seqSeed                int64
 	nativeEngine           NativeEngine
 	llmClient              llm.Client
+	sideChatBinResolver    sideChatBinaryResolver
 	streamClient           llm.StreamClient
 	imageClient            llm.ImageClient
 	videoClient            llm.VideoClient

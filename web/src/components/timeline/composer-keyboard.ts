@@ -9,6 +9,51 @@ export function isComposerIMEEvent(
   return composing || event.isComposing || event.keyCode === 229 || event.key === "Process";
 }
 
+// macOS WKWebView and some third-party CJK IMEs can emit compositionend
+// slightly before the committing Enter/Escape keydown with keyCode=13/27.
+export const IME_POST_COMPOSITION_GUARD_MS = 50;
+
+export interface IMECompositionGuard {
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
+  reset: () => void;
+  isComposing: () => boolean;
+  isIMEKeyEvent: (event: Pick<KeyboardEvent, "isComposing" | "key" | "keyCode">) => boolean;
+}
+
+export function createIMECompositionGuard(
+  now: () => number = () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
+): IMECompositionGuard {
+  let composing = false;
+  let lastEndedAt = -Infinity;
+  return {
+    onCompositionStart() {
+      composing = true;
+    },
+    onCompositionEnd() {
+      composing = false;
+      lastEndedAt = now();
+    },
+    reset() {
+      composing = false;
+      lastEndedAt = -Infinity;
+    },
+    isComposing() {
+      return composing;
+    },
+    isIMEKeyEvent(event) {
+      if (isComposerIMEEvent(event, composing)) return true;
+      if (
+        (event.key === "Enter" || event.key === "Escape") &&
+        now() - lastEndedAt < IME_POST_COMPOSITION_GUARD_MS
+      ) {
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
 export interface ComposerKeyDownDeps<TSuggestion = unknown> {
   isComposing: () => boolean;
   hasAutocomplete: () => boolean;

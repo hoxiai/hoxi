@@ -34,6 +34,7 @@ type hookCredential struct {
 	sessionID         string
 	subagentSessionID string
 	syntheticChild    bool // subagent origin known before its session exists
+	sideChatDenyAll   bool // strictly read-only side-chat subprocess; deny every non-passthrough tool
 	messageID         string
 	// Shared by hook calls using this turn's token. Protected by approvalGate.mu.
 	discoveryReadHints map[[sha256.Size]byte]string
@@ -138,6 +139,14 @@ func (s *Service) hookBaseURL() string {
 // With no base URL the CLI falls back to its own policy, matching pre-gate
 // behavior.
 func (s *Service) issueHookCredential(runtime, sessionID, messageID string) (string, string, func()) {
+	return s.issueHookCredentialWithOptions(runtime, sessionID, messageID, false)
+}
+
+func (s *Service) issueSideChatHookCredential(runtime, sessionID, messageID string) (string, string, func()) {
+	return s.issueHookCredentialWithOptions(runtime, sessionID, messageID, true)
+}
+
+func (s *Service) issueHookCredentialWithOptions(runtime, sessionID, messageID string, sideChatDenyAll bool) (string, string, func()) {
 	g := s.gate
 	g.mu.Lock()
 	base := g.baseURL
@@ -148,8 +157,13 @@ func (s *Service) issueHookCredential(runtime, sessionID, messageID string) (str
 	}
 	key := sha256.Sum256([]byte(token))
 	g.mu.Lock()
-	cred := hookCredential{runtime: runtime, sessionID: sessionID, messageID: messageID}
-	if runtime == string(RuntimeAntigravity) {
+	cred := hookCredential{
+		runtime:         runtime,
+		sessionID:       sessionID,
+		messageID:       messageID,
+		sideChatDenyAll: sideChatDenyAll,
+	}
+	if runtime == string(RuntimeAntigravity) && !sideChatDenyAll {
 		cred.discoveryReadHints = make(map[[sha256.Size]byte]string)
 	}
 	g.tokens[key] = cred
@@ -163,7 +177,15 @@ func (s *Service) issueHookCredential(runtime, sessionID, messageID string) (str
 
 // issueHookEnv returns the environment `hoxi agy-hook` reads for one agy turn.
 func (s *Service) issueHookEnv(sessionID, messageID string) ([]string, func()) {
-	base, token, revoke := s.issueHookCredential(string(RuntimeAntigravity), sessionID, messageID)
+	return s.issueHookEnvWithOptions(sessionID, messageID, false)
+}
+
+func (s *Service) issueSideChatAgyHookEnv(sessionID, messageID string) ([]string, func()) {
+	return s.issueHookEnvWithOptions(sessionID, messageID, true)
+}
+
+func (s *Service) issueHookEnvWithOptions(sessionID, messageID string, sideChatDenyAll bool) ([]string, func()) {
+	base, token, revoke := s.issueHookCredentialWithOptions(string(RuntimeAntigravity), sessionID, messageID, sideChatDenyAll)
 	if base == "" {
 		return nil, revoke
 	}
@@ -237,6 +259,10 @@ func (s *Service) authorizeHook(w http.ResponseWriter, r *http.Request, runtime 
 		writeJSONError(w, http.StatusUnauthorized, "invalid hook credential")
 		return hookCredential{}, false
 	}
+	if cred.sideChatDenyAll && runtime == string(RuntimeGeminiCLI) {
+		writeHookDecision(w, hookDecisionDeny, sideChatToolDeniedReason)
+		return hookCredential{}, false
+	}
 	// Hooks can precede (or outlive a missing) stdout tool event. Once
 	// observed, this turn can only resume, never replay the original prompt.
 	s.mu.Lock()
@@ -264,6 +290,12 @@ func (s *Service) handleHookPreTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPayload) (string, string) {
+	if cred.sideChatDenyAll {
+		if hookToolAction(p.ToolCall.Name) == hookActionPassthrough {
+			return hookDecisionApprove, ""
+		}
+		return hookDecisionDeny, sideChatToolDeniedReason
+	}
 	rec, ok := s.store.Meta(cred.sessionID)
 	if !ok {
 		return hookDecisionDeny, "Hoxi session no longer exists"

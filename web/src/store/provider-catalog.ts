@@ -756,6 +756,17 @@ export function getInternalLLMProviderModelGroups(): ConnectedProviderGroup[] {
     .filter((group) => group.models.length > 0);
 }
 
+/** Connected chat-capable model groups for Side Chat, including both HTTP providers and local CLI runtimes. */
+export function getSideChatProviderModelGroups(): ConnectedProviderGroup[] {
+  return getConnectedProviderModelGroups()
+    .filter((group) => group.providerID !== AUTO_PROVIDER_ID)
+    .map((group) => ({
+      ...group,
+      models: group.models.filter((m) => isChatCapableProviderModel(group.providerID, m.id)),
+    }))
+    .filter((group) => group.models.length > 0);
+}
+
 export function isHoxiCustomProvider(provider: ProviderInfo | string): boolean {
   const pid = typeof provider === "string" ? provider : provider.id;
   return Boolean(workspace.hoxiProviders?.[pid]);

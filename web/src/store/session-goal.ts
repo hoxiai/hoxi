@@ -13,7 +13,7 @@ import { setActiveAgent, setFastMode, toggleFastMode } from "./session-ai";
 import { canRevertSession } from "./session-capabilities";
 import { revertToHere } from "./session-revert";
 import { startNewThreadDraft } from "./session-sandbox";
-import { isSideChatBusy, openSideChat, resolveSideChatModel, submitSideChatQuestion } from "./side-chat";
+import { isSideChatBusy, openSideChat, resolveSideChatModelState, submitSideChatQuestion } from "./side-chat";
 import { dispatchSessionPrompt } from "./workspace-session-messages";
 import { loadSessionMessagesOnly } from "./workspace-sessions";
 import { setWorkspace, workspace } from "./workspace-state";
@@ -280,11 +280,12 @@ export async function submitSessionPrompt(
         if (sid) {
           openSideChat();
           if (controlCommand.question) {
-            const model = resolveSideChatModel(sid);
+            const state = resolveSideChatModelState(sid);
             void submitSideChatQuestion(sid, controlCommand.question, {
               quote: "",
-              providerID: model?.providerID,
-              modelID: model?.modelID,
+              providerID: state.model?.providerID,
+              modelID: state.model?.modelID,
+              runtime: state.runtime,
             });
           }
         }

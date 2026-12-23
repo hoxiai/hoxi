@@ -13,6 +13,7 @@ export interface SideChatRequestPayload {
   history?: SideChatHistoryItem[];
   providerID?: string;
   modelID?: string;
+  runtime?: string;
   maxBytes?: number;
 }
 
