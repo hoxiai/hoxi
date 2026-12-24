@@ -22,6 +22,7 @@ import {
   DEFAULT_RIGHT_WIDTH,
   delegationModalOpen,
   documentViewerOpen,
+  forwardModalOpen,
   imageViewerOpen,
   isWorkSurfacePath,
   isUpdateModalOpen,
@@ -62,6 +63,7 @@ const WorkspaceModal = lazy(() => import("./WorkspaceModal"));
 const ExternalHandoffModal = lazy(() => import("../handoff/ExternalHandoffModal"));
 const ScheduleManagerModal = lazy(() => import("../schedules/ScheduleManagerModal"));
 const DelegationModal = lazy(() => import("../delegation/DelegationModal"));
+const ForwardModal = lazy(() => import("../timeline/ForwardModal"));
 const ShareImageModal = lazy(() => import("../share/ShareImageModal"));
 const SettingsModal = lazy(() => import("../settings/SettingsModal"));
 
@@ -91,6 +93,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
   const handoffModalEverOpened = useEverOpened(() => workspace.handoffModalOpen);
   const scheduleModalEverOpened = useEverOpened(scheduleModalOpen);
   const delegationModalEverOpened = useEverOpened(delegationModalOpen);
+  const forwardModalEverOpened = useEverOpened(forwardModalOpen);
   const shareImageModalEverOpened = useEverOpened(shareImageModalOpen);
   const settingsEverOpened = useEverOpened(() => appSettings.modalOpen);
 
@@ -140,6 +143,7 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
 
   onMount(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (forwardModalOpen()) return;
       if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k" && !ev.shiftKey && !ev.altKey) {
         ev.preventDefault();
         setPaletteMode((current) => (current === "actions" ? null : "actions"));
@@ -587,6 +591,9 @@ export default function ThreePaneShell(props: ThreePaneShellProps = {}) {
         </Show>
         <Show when={delegationModalEverOpened()}>
           <DelegationModal />
+        </Show>
+        <Show when={forwardModalEverOpened()}>
+          <ForwardModal />
         </Show>
         <Show when={shareImageModalEverOpened()}>
           <ShareImageModal />

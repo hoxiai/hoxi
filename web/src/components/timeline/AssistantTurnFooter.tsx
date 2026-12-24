@@ -1,15 +1,17 @@
 // web/src/components/timeline/AssistantTurnFooter.tsx
 import { createMemo, createSignal, onCleanup, Show } from "solid-js";
-import { ArrowRightLeft, ImageDown } from "lucide-solid";
+import { ArrowRightLeft, Forward, ImageDown } from "lucide-solid";
 import { hasLeakedReasoningToolMarkup, normalizeReasoningText } from "./ThoughtBox";
 import { extractVisibleAssistantText } from "./context-activity-parts";
 import { isTodoToolPart as isTodoTool } from "./ContextActivityGroupView";
 import type { MessageInfo, MessagePart } from "../../services/sse-types";
 import {
   canDelegateFromSession,
+  canForwardReply,
   canRevertSession,
   isUserAbortError,
   openDelegationModal,
+  openForwardModal,
   openShareImageModal,
   openTurnUndoPreview,
   resumePausedSession,
@@ -191,6 +193,7 @@ export function AssistantTurnFooter(props: {
         (startIdx > 0 && list[startIdx - 1]?.info.role === "user"
           ? list[startIdx - 1]?.info.id
           : cycleTurns[0]?.info.id) || props.info.id;
+      const replyText = textChunks.join("\n\n").trim();
 
       return {
         created,
@@ -205,7 +208,8 @@ export function AssistantTurnFooter(props: {
         summaryTokens,
         cost,
         serviceTier,
-        finalText: textChunks.join("\n\n").trim() || fallbackReasoningText(),
+        replyText,
+        finalText: replyText || fallbackReasoningText(),
         changedFiles: collectCycleChangedFiles(cycleTurns, props.info.sessionID, {
           trackSessionDiffs: isLatestExchange(),
         }),
@@ -233,6 +237,7 @@ export function AssistantTurnFooter(props: {
       summaryTokens: summaryTokenCount(props.info),
       cost: props.info.cost ?? 0,
       serviceTier: props.info.serviceTier || "",
+      replyText: texts,
       finalText: texts || fallbackReasoningText(),
       changedFiles: collectCycleChangedFiles(
         [{ info: props.info, parts: props.parts }],
@@ -413,6 +418,14 @@ export function AssistantTurnFooter(props: {
                           <Icon name="check" size="small" class="text-[var(--ok-text)]" />
                         </Show>
                       </ActionIconButton>
+                      <Show when={summary().replyText && canForwardReply(props.info.sessionID)}>
+                        {/* Keep a tab stop in the faded toolbar; :focus-within reveals it. */}
+                        <ActionIconButton class="visible" label={t("forward.title")} onClick={() =>
+                          openForwardModal(props.info.sessionID, props.info.id, summary().replyText, summary().changedFiles)
+                        }>
+                          <Forward size={13} />
+                        </ActionIconButton>
+                      </Show>
                       <ActionIconButton label={downloaded() ? t("timeline.downloadedMarkdown") : t("timeline.downloadMarkdown")} onClick={downloadMarkdown}>
                         <Show when={downloaded()} fallback={<Icon name="download" size="small" />}>
                           <Icon name="check" size="small" class="text-[var(--ok-text)]" />

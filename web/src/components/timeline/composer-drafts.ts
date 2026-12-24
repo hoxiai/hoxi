@@ -24,18 +24,20 @@ import {
 
 export type { DroppedFolderItem };
 
-// Run after the session's saved draft has been restored. Returned text is plain
-// text, so it must not replace the draft's folders, pastes or context chips.
+// Run only after restoring the destination draft. Forwarded quotes are chips,
+// not editable instructions or live @mentions inside the destination text.
 export function bindDelegationResult(
   enabled: Accessor<boolean>,
   setText: Setter<string>,
   setCursorOffset: Setter<number>,
-  focusEnd: (length: number) => void
+  focusEnd: (length: number) => void,
+  addContext: (envelope: ContextEnvelope) => void
 ) {
   createEffect(() => {
     if (!enabled() || hasEditingQueuedPrompt(workspace.activeSessionID)) return;
-    flushPendingDelegationComposerFill((result) => {
-      const next = setText((draft) => draft ? `${draft}\n\n${result}` : result);
+    flushPendingDelegationComposerFill((result, context) => {
+      if (context) addContext(context);
+      const next = setText((draft) => draft && result ? `${draft}\n\n${result}` : draft || result);
       setCursorOffset(next.length);
       focusEnd(next.length);
     });

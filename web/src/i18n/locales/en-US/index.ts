@@ -23,6 +23,7 @@ import { tasks } from "./tasks";
 import { schedules } from "./schedules";
 import { companion } from "./companion";
 import { delegation } from "./delegation";
+import { forward } from "./forward";
 import { share } from "./share";
 
 export const enUS = {
@@ -50,6 +51,7 @@ export const enUS = {
   schedules,
   companion,
   delegation,
+  forward,
   share,
 };
 

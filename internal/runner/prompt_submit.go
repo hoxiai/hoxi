@@ -36,6 +36,7 @@ type PromptRequest struct {
 	Subagent        string              `json:"subagent,omitempty"`
 	ClientRequestID string              `json:"clientRequestId,omitempty"`
 	ContinueTask    bool                `json:"continueTask,omitempty"`
+	Forwarded       bool                `json:"forwarded,omitempty"`
 }
 
 func resolveRequestedPromptRuntime(body PromptRequest, currentRuntime, currentProviderID string) string {
@@ -227,6 +228,19 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 	}
 
+	// Check under turnMu, after receipt replay but before runtime changes or
+	// any native/OpenCode steer path. The sender's busy snapshot can be stale.
+	if body.Forwarded {
+		if unmanagedBusySteer || s.isSessionBusy(sessionID) || s.HasPendingApproval(sessionID) {
+			return http.StatusConflict, PromptReceipt{}, &CodedRequestError{HTTPStatus: http.StatusConflict,
+				Code: "forward_target_busy", Message: "destination is busy", ClientRequestID: clientReqID}
+		}
+		if directory == "" || normalizeComparePath(directory) != normalizeComparePath(firstNonEmptyStr(rec.WorktreePath, rec.ProjectDir)) ||
+			rec.ArchivedAt > 0 || rec.Revert != nil || rec.Subagent || rec.ParentID != "" || rec.CommandSandbox || rec.HasPathScope() ||
+			len(rec.DeniedTools) > 0 || rec.Surface == "work" || body.Model == nil || reqImageTurn {
+			return http.StatusConflict, PromptReceipt{}, errors.New("forward destination changed or is unavailable")
+		}
+	}
 	promptText := strings.TrimSpace(body.Text)
 	var fileParts []MessagePart
 	for _, p := range body.Parts {
@@ -479,6 +493,9 @@ func (s *Service) startPromptLocked(ctx context.Context, sessionID, directory st
 		}
 	}
 
+	if body.Forwarded && (rec.ProviderID != body.Model.ProviderID || modelID != body.Model.ModelID) {
+		return http.StatusConflict, PromptReceipt{}, errors.New("forward destination model changed")
+	}
 	s.mu.Lock()
 	ap := s.procs[sessionID]
 	s.mu.Unlock()

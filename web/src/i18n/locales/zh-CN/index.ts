@@ -24,6 +24,7 @@ import { tasks } from "./tasks";
 import { schedules } from "./schedules";
 import { companion } from "./companion";
 import { delegation } from "./delegation";
+import { forward } from "./forward";
 import { share } from "./share";
 
 export const zhCN: I18nDictionary = {
@@ -51,6 +52,7 @@ export const zhCN: I18nDictionary = {
   schedules,
   companion,
   delegation,
+  forward,
   share,
 };
 

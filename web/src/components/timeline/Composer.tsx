@@ -224,7 +224,7 @@ export default function Composer() {
   });
 
   const focusEnd = (len: number) => requestAnimationFrame(() => { adjustHeight(); textareaRef?.focus(); textareaRef?.setSelectionRange(len, len); });
-  bindDelegationResult(() => !isWorkSurface() && !sending(), setText, setCursorOffset, focusEnd);
+  bindDelegationResult(() => !isWorkSurface() && !sending(), setText, setCursorOffset, focusEnd, contextAttach.addContext);
   const queuedEditBridge = bindComposerQueuedEditBridge({
     sessionID, getText: text, setText, setCursorOffset, getExpandedText: draftSync.prepareSubmission,
     getPromptAttachments: () => imgAttach.toPromptAttachments(), getImages: () => imgAttach.images(),

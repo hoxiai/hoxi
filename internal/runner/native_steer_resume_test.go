@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,6 +118,18 @@ func TestNativeSteerDuringApprovalAndDisconnectIdempotency(t *testing.T) {
 	}
 	if permID == "" {
 		t.Fatal("expected pending approval entry in gate")
+	}
+
+	// A picker in another window can still believe this session is idle.
+	forward := httptest.NewRecorder()
+	path := "/api/hoxi/runner/sessions/" + info.ID + "/prompt_async?directory=" + url.QueryEscape(repoDir)
+	mux.ServeHTTP(forward, httptest.NewRequest(http.MethodPost, path, strings.NewReader(
+		`{"text":"quoted reply","forwarded":true,"clientRequestId":"forward-1","model":{"providerID":"test","modelID":"chat"}}`)))
+	if forward.Code != http.StatusConflict || !strings.Contains(forward.Body.String(), "forward_target_busy") || !svc.HasPendingApproval(info.ID) {
+		t.Fatalf("forward must not supersede an approval: %d %s", forward.Code, forward.Body.String())
+	}
+	if _, found := svc.lookupPromptReceipt(info.ID, "forward-1"); found {
+		t.Fatal("rejected forward was admitted")
 	}
 
 	r1Dup := httptest.NewRecorder()

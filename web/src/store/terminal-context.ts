@@ -12,6 +12,7 @@ import {
   isGoPanelDataProfile,
 } from "./host-profiles";
 import { loadSessionMessages } from "./workspace-sessions";
+import { parseHoxiContextPrompt } from "./context-protocol";
 import { setWorkspace, workspace } from "./workspace-state";
 import { normalizeFolderPath } from "./workspace-folders";
 import { isSessionDeleted, sessionDirectory } from "./session-query";
@@ -443,10 +444,11 @@ function ensureWorktreeDiffsLoaded(refID: string, forSend = false): Promise<void
  * in the prompt so the Composer can display status chips (ready, truncated, empty/error).
  */
 export function inspectPromptContextMentions(
-  rawPrompt: string,
+  prompt: string,
   sessionID: string | null
 ): ContextMentionChipInfo[] {
-  if (!rawPrompt || !rawPrompt.includes("@")) return [];
+  if (!prompt || !prompt.includes("@")) return [];
+  const rawPrompt = parseHoxiContextPrompt(prompt).bodyText;
   const chips: ContextMentionChipInfo[] = [];
   const seen = new Set<string>();
   const dir = sessionDirectory(sessionID) || workspace.rootDir;
@@ -555,8 +557,9 @@ export function inspectPromptContextMentions(
   return chips;
 }
 
-export function hasAsyncContextMentions(rawPrompt: string): boolean {
-  if (!rawPrompt || !rawPrompt.includes("@")) return false;
+export function hasAsyncContextMentions(prompt: string): boolean {
+  if (!prompt || !prompt.includes("@")) return false;
+  const rawPrompt = parseHoxiContextPrompt(prompt).bodyText;
   return (
     /(?:^|[^a-zA-Z0-9_])@changes\b/.test(rawPrompt) ||
     /@session:([a-zA-Z0-9_-]+)/.test(rawPrompt) ||
@@ -570,9 +573,10 @@ export function hasAsyncContextMentions(rawPrompt: string): boolean {
  * before expanding context mentions on send.
  */
 export async function resolveContextMentionsForSend(
-  rawPrompt: string,
+  prompt: string,
   sessionID: string | null
 ): Promise<string> {
+  const rawPrompt = parseHoxiContextPrompt(prompt).bodyText;
   const directory = sessionDirectory(sessionID) || workspace.rootDir;
   const tasks: Promise<void>[] = [];
   const requireMention = (mention: string, read: Promise<void>) => read.catch((error) => {
@@ -596,14 +600,18 @@ export async function resolveContextMentionsForSend(
   if ((sessionDirectory(sessionID) || workspace.rootDir) !== directory || (sessionID && isSessionDeleted(sessionID))) {
     throw new Error(t("timeline.sessionUnavailable"));
   }
-  return expandContextMentions(rawPrompt, sessionID);
+  return expandContextMentions(prompt, sessionID);
 }
 
 /**
  * Expands `@terminal`, `@changes`, `@session:<id>`, and `@worktree:<id>` tokens into
  * bounded, explicit context blocks with unified diffs, terminal logs, and key conclusions.
  */
-export function expandContextMentions(rawPrompt: string, sessionID: string | null): string {
+export function expandContextMentions(prompt: string, sessionID: string | null): string {
+  // A quoted reply can contain examples like @terminal. Only the user's own
+  // text may request additional data; keep the serialized quotes byte-for-byte.
+  if (!prompt.includes("@")) return prompt;
+  const rawPrompt = parseHoxiContextPrompt(prompt).bodyText;
   const blocks: string[] = [];
   const dir = sessionDirectory(sessionID) || workspace.rootDir;
 
@@ -673,5 +681,5 @@ export function expandContextMentions(rawPrompt: string, sessionID: string | nul
     blocks.push(formatDataProfileContextBlock(prof));
   }
 
-  return blocks.length > 0 ? `${rawPrompt}\n\n${blocks.join("\n\n")}` : rawPrompt;
+  return blocks.length > 0 ? `${prompt}\n\n${blocks.join("\n\n")}` : prompt;
 }

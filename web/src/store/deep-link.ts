@@ -14,6 +14,7 @@ import {
 } from "./approval-mode";
 import { cancelPendingDelegationComposerFill } from "./delegations";
 import { indexedSession } from "./session-index";
+import { ensureFullSessionHistory } from "./session-history";
 import { isSessionArchived, isSessionBusy, sessionDirectory } from "./session-query";
 import { startNewThreadDraft } from "./session-sandbox";
 import {
@@ -220,8 +221,13 @@ function focusSessionLink(link: SessionDeepLink) {
   focusTarget = { sessionID: link.sessionID, rootDir };
   const isCurrent = () => generation === focusGeneration && workspace.activeSessionID === link.sessionID &&
     normalizeFolderPath(workspace.rootDir) === rootDir && normalizeFolderPath(sessionDirectory(link.sessionID)) === directory;
-  void selectSession(link.sessionID).then(() => {
+  void selectSession(link.sessionID).then(async () => {
     if (!link.messageID || typeof window === "undefined" || !isCurrent()) return;
+    // A forwarded message can predate the most recent page after a restart.
+    if (!workspace.messagesBySession[link.sessionID]?.some(turn => turn.info.id === link.messageID)) {
+      await ensureFullSessionHistory(link.sessionID).catch(() => {});
+      if (!isCurrent()) return;
+    }
     focusTimer = setTimeout(() => {
       focusTimer = undefined;
       if (!isCurrent()) return;

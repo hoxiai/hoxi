@@ -5,6 +5,7 @@ import {
   canSteerSession,
   editQueuedPrompt,
   isSessionBusy,
+  isSessionTaskActive,
   openAttachmentContextMenu,
   openAttachmentInInspector,
   openImagePreview,
@@ -12,6 +13,7 @@ import {
   type QueuedPromptItem,
   removeQueuedPrompt,
   sendQueuedPromptNow,
+  validForwardScope,
   workspace,
 } from "../../store/workspace";
 import { UserContextBlocks } from "./UserContextBlocks";
@@ -217,8 +219,11 @@ export default function QueuedPromptsList(props: {
                     <Clock size={11} class="shrink-0" />
                   </span>
 
+                  <Show when={item.forward && !validForwardScope(sid(), item.forward)}>
+                    <span class="text-[var(--warn-text)]">{t("forward.unavailable")}</span>
+                  </Show>
                   <ActionIconButton
-                    disabled={isSessionBusy(sid()) && !canSteerSession(sid(), item.model)}
+                    disabled={item.forward ? isSessionTaskActive(sid()) || !validForwardScope(sid(), item.forward) : isSessionBusy(sid()) && !canSteerSession(sid(), item.model)}
                     variant="accent"
                     label={
                       isSessionBusy(sid()) && !canSteerSession(sid(), item.model)

@@ -3,6 +3,7 @@ import { produce } from "solid-js/store";
 import { t } from "../i18n";
 import { hoxiAPI, type SkillSelection } from "../services/api";
 import { createClientRequestID } from "../services/request-ledger";
+import { validForwardScope, type ForwardScope } from "./session-forward-policy";
 import { captureCLIBackupPlan } from "./cli-failover";
 import type { MessagePart } from "../services/sse-types";
 import { extractUserTurnSkillSelection, revalidateSkillForTargetDirectory, setComposerSkillNotice, transferDraftComposerSkill } from "./skills";
@@ -22,7 +23,7 @@ import { reportAutoCandidateOutcome } from "./auto-breaker";
 import { clearAutoFailoverPending, clearTurnDispatchState, isSessionTurnRetrying, noteTurnManualEffortSelection, noteTurnManualModelSelection, rememberTurnDispatch } from "./auto-failover";
 import { cleanupUnusedNewSession, hasPendingSessionSandbox, newIsolatedSession, waitForSessionSandbox } from "./session-sandbox";
 import { appSettings, buildCombinedSystemPrompt } from "./settings";
-import { setWorkspace, workspace, type MessageTurn, type ReasoningEffort, type SelectedModel } from "./workspace-state";
+import { setWorkspace, workspace, type MessageTurn, type QueuedPromptItem, type ReasoningEffort, type SelectedModel } from "./workspace-state";
 import { initializeSessionAI, parseModelString, resolveEffectiveFastMode, sessionAIConfig, setFastMode } from "./session-ai";
 import { sessionGoal } from "./session-goal-state";
 import { compareMessageIDOrder } from "./message-lookup";
@@ -31,7 +32,7 @@ import { renameSessionTitle } from "./session-lifecycle";
 import { currentPromptImageOptions } from "./media-options";
 import { hasPendingPrompt, PreviousPromptRecoveredError, recoverPendingPrompt, sendRecoverablePrompt } from "./request-recovery";
 import { buildWorkspaceFoldersSystemPrompt, normalizeFolderPath, workspaceFoldersForDir } from "./workspace-folders";
-import { clearSessionLiveStreamedMessages, isSessionBusy, isSessionDeleted, requestTimelineFollow, resolveSessionTargetRuntime, sessionDirectory, sessionRuntimeForID, timelineFollowRequest } from "./session-query";
+import { clearSessionLiveStreamedMessages, isSessionBusy, isSessionDeleted, isSessionTaskActive, requestTimelineFollow, resolveSessionTargetRuntime, sessionDirectory, sessionRuntimeForID, timelineFollowRequest } from "./session-query";
 import { beginQueueDrain, commitEditingQueuedPromptToQueue, endQueueDrain, enqueueSessionPrompt, getEditingQueuedPrompt, isQueuedPromptDrainBlocked, markQueuedTurnShown, markSessionPromptDispatched, removeQueuedPrompt, restoreEditingQueuedPrompt, restoreQueuedPromptAt, takeEditingQueuedPrompt } from "./prompt-queue";
 import { abortChildSubagentSessions, applyOptimisticFailedTailRetry, canResumeReadOnlyFailedCycle, clearSessionInterrupted, handleSessionErrorEvent, hasRecentSessionInterrupt, isRerouteAbortInFlight, markSessionInterrupted, rerouteRetryingTurnToModel, stopSessionTask, stopSessionToolCommand } from "./session-task-control";
 
@@ -66,6 +67,7 @@ export async function dispatchSessionPrompt(
   promptText: string,
   targetSessionID?: string | null,
   options?: {
+    forward?: ForwardScope;
     agent?: string;
     subagent?: string;
     model?: { providerID: string; modelID: string };
@@ -75,10 +77,7 @@ export async function dispatchSessionPrompt(
     attachments?: Array<{ type: "file"; mime: string; filename?: string; url: string }>;
     skillSelection?: import("../services/api").SkillSelection;
     imageOptions?: import("../services/api").PromptImageOptions;
-    /**
-     * Extra system instructions for this turn only. They reach the model as a
-     * system prefix and never appear in the timeline as a user message.
-     */
+    /** Turn-only system prefix, not a visible user message. */
     system?: string;
     forceImmediate?: boolean;
     continueTask?: boolean;
@@ -158,6 +157,8 @@ export async function dispatchSessionPrompt(
         !hasImageAttachment &&
         !modelSupportsImageInput(effectiveModel.providerID, effectiveModel.modelID)))
   ) {
+    // Never silently send a forwarded transcript to a different provider.
+    if (options?.forward) throw new Error(t("forward.draftOnly"));
     const fallbackBrain = resolveAutoModelTarget(turnIntent.recommendedPoolID, {
       advance: false,
       requireImage: requireVisionBrain,
@@ -202,6 +203,9 @@ export async function dispatchSessionPrompt(
 
   let effectiveSkill = options?.skillSelection ? { ...options.skillSelection } : undefined;
   const wasBusyBeforeSubmit = Boolean(id && isSessionBusy(id));
+  if (options?.forward && (!id || isSessionTaskActive(id) || !validForwardScope(id, options.forward))) {
+    throw new Error(t("forward.unavailable"));
+  }
   const deferEditedBehindQueue = Boolean(
     editingQueued && editingQueued.index > 0 && (workspace.queuedPromptsBySession[id!]?.length ?? 0) > 0
   );
@@ -407,7 +411,7 @@ export async function dispatchSessionPrompt(
     if (effectiveModel) {
       rememberTurnDispatch(id, {
         requestID,
-        cliPlan: !usedAutoPool && !resolvedOrch && !wasBusyBeforeSubmit && !options?.clientRequestId && !explicitlySelectedImageModel
+        cliPlan: !options?.forward && !usedAutoPool && !resolvedOrch && !wasBusyBeforeSubmit && !options?.clientRequestId && !explicitlySelectedImageModel
           ? captureCLIBackupPlan(id, effectiveModel.providerID, targetDir) : undefined,
         poolID: usedAutoPool && chosenModel ? chosenModel.modelID : "",
         target: effectiveModel,
@@ -435,6 +439,7 @@ export async function dispatchSessionPrompt(
         (explicitlySelectedImageModel ? currentPromptImageOptions() : undefined);
       const delivery = await sendRecoverablePrompt(id, promptText, {
         clientRequestId: requestID,
+        ...(options?.forward ? { forwarded: true } : {}),
         agent: effectiveAgent,
         ...(effectiveSubagent ? { subagent: effectiveSubagent } : {}),
         model: effectiveModel,
@@ -652,27 +657,26 @@ export async function retryLastUserPrompt(sessionID?: string | null): Promise<vo
   }
 }
 
+function dispatchQueued(item: QueuedPromptItem, followTimeline: boolean, skillSelection = item.skillSelection) {
+  const canDelegate = canDelegateSubagentsInSession(item.sessionID, item.model);
+  return dispatchSessionPrompt(item.text, item.sessionID, {
+    agent: item.agent, model: item.model, effort: item.effort, fastMode: item.fastMode,
+    ...(item.subagent && canDelegate ? { subagent: item.subagent } : {}),
+    attachments: item.attachments, skillSelection, system: item.system,
+    forward: item.forward, forceImmediate: true, fromQueue: true, followTimeline,
+  });
+}
+
 export async function sendQueuedPromptNow(sessionID: string, itemID: string): Promise<void> {
   const current = workspace.queuedPromptsBySession[sessionID] ?? [];
   const targetIdx = current.findIndex((item) => item.id === itemID);
   if (targetIdx < 0) return;
   const target = current[targetIdx];
+  if (target.forward && (isSessionTaskActive(sessionID) || !validForwardScope(sessionID, target.forward))) return;
   removeQueuedPrompt(sessionID, itemID);
 
   try {
-    const canDelegate = canDelegateSubagentsInSession(sessionID, target.model ?? undefined);
-    await dispatchSessionPrompt(target.text, sessionID, {
-      agent: target.agent,
-      ...(target.subagent && canDelegate ? { subagent: target.subagent } : {}),
-      model: target.model,
-      effort: target.effort,
-      fastMode: target.fastMode,
-      attachments: target.attachments,
-      skillSelection: target.skillSelection,
-      system: target.system,
-      forceImmediate: true,
-      fromQueue: true,
-    });
+    await dispatchQueued(target, true);
   } catch (err) {
     restoreQueuedPromptAt(sessionID, target, targetIdx);
     console.error("sendQueuedPromptNow failed:", err);
@@ -687,6 +691,7 @@ export async function drainNextQueuedPrompt(sessionID: string): Promise<void> {
   if (queue.length === 0) return;
 
   const next = queue[0];
+  if (next.forward && (isSessionTaskActive(sessionID) || !validForwardScope(sessionID, next.forward))) return;
   const drain = beginQueueDrain(sessionID);
   if (!drain) return;
   let canContinue = false;
@@ -720,20 +725,7 @@ export async function drainNextQueuedPrompt(sessionID: string): Promise<void> {
     }
     removeQueuedPrompt(sessionID, next.id);
     try {
-      const canDelegate = canDelegateSubagentsInSession(sessionID, next.model ?? undefined);
-      await dispatchSessionPrompt(next.text, sessionID, {
-        agent: next.agent,
-        ...(next.subagent && canDelegate ? { subagent: next.subagent } : {}),
-        model: next.model,
-        effort: next.effort,
-        fastMode: next.fastMode,
-        attachments: next.attachments,
-        skillSelection: validatedSkill,
-        system: next.system,
-        forceImmediate: true,
-        followTimeline: false,
-        fromQueue: true,
-      });
+      await dispatchQueued(next, false, validatedSkill);
       canContinue = true;
     } catch (err) {
       restoreQueuedPromptAt(sessionID, next, 0);

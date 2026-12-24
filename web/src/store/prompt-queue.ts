@@ -60,6 +60,7 @@ function cloneQueuedPromptItem(item: QueuedPromptItem): QueuedPromptItem {
     sessionID: item.sessionID,
     text: item.text,
     createdAt: item.createdAt,
+    ...(item.forward ? { forward: { ...item.forward } } : {}),
     agent: item.agent,
     ...(item.subagent ? { subagent: item.subagent } : {}),
     model: item.model ? { ...item.model } : undefined,
@@ -112,6 +113,7 @@ export function enqueueSessionPrompt(
   sessionID: string,
   text: string,
   options?: {
+    forward?: QueuedPromptItem["forward"];
     agent?: string;
     subagent?: string;
     model?: SelectedModel;
@@ -131,6 +133,7 @@ export function enqueueSessionPrompt(
     sessionID,
     text,
     createdAt: Date.now(),
+    ...(options?.forward ? { forward: { ...options.forward } } : {}),
     agent: options?.agent || config.agent,
     ...(subagent ? { subagent } : {}),
     model: model ? { ...model } : undefined,

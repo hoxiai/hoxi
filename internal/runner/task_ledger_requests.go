@@ -104,6 +104,7 @@ type canonicalPromptDigestPayload struct {
 	SkillSelection *SkillSelection     `json:"skillSelection,omitempty"`
 	Subagent       string              `json:"subagent,omitempty"`
 	ContinueTask   bool                `json:"continueTask,omitempty"`
+	Forwarded      bool                `json:"forwarded,omitempty"`
 }
 
 // PromptRequestDigest computes a deterministic SHA-256 hex digest of a prompt's semantic inputs.
@@ -123,6 +124,7 @@ func PromptRequestDigest(sessionID string, body PromptRequest) string {
 		SkillSelection: body.SkillSelection,
 		Subagent:       strings.TrimSpace(body.Subagent),
 		ContinueTask:   body.ContinueTask,
+		Forwarded:      body.Forwarded,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

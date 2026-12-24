@@ -444,7 +444,7 @@ export function resolveSessionTargetRuntime(
     return "native";
   }
   const hasConfigured = hasConfiguredNonRunnerProvider(providerID);
-  const found = sessionID ? workspace.sessions.find((s) => s.id === sessionID) : undefined;
+  const found = sessionID ? workspace.sessions.find((s) => s.id === sessionID) ?? indexedSession(sessionID) : undefined;
   const stickyEngine: AgentEngineMode =
     found?.runtime === "native"
       ? "native"
@@ -472,8 +472,7 @@ export function sessionRuntimeForID(sessionID?: string | null): SessionRuntime {
     );
   }
   const found = workspace.sessions.find((s) => s.id === sessionID);
-  if (found?.runtime) return found.runtime;
-  return inferRunnerRuntimeFromSessionID(sessionID) || preferredAgentEngine();
+  return found?.runtime || indexedSession(sessionID)?.runtime || inferRunnerRuntimeFromSessionID(sessionID) || preferredAgentEngine();
 }
 
 /**

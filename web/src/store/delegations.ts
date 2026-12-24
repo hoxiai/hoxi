@@ -14,6 +14,7 @@ import {
   type SessionDelegationsResponse,
 } from "../services/delegations-api";
 import { t } from "../i18n";
+import type { ContextEnvelope } from "./context-protocol";
 import { appSettings } from "./settings";
 import { isSessionArchived, isSessionBusy } from "./session-query";
 import { resolveParentSessionID } from "./subagent-sessions";
@@ -54,6 +55,7 @@ export interface DelegationModalDraft {
 interface PendingComposerFill {
   sessionID: string;
   text: string;
+  attachment?: { context: ContextEnvelope; canDeliver: () => boolean };
   expiresAt: number;
   finish: (delivered: boolean) => void;
 }
@@ -234,7 +236,7 @@ export async function loadSessionDelegations(
   setLoadingBySession((prev) => ({ ...prev, [sid]: true }));
   try {
     const res = await fetchSessionDelegations(sid);
-    if (fetchGenerationBySession.get(sid) !== gen) return null;
+    if (fetchGenerationBySession.get(sid) !== gen || res?.sessionID !== sid) return null;
     const normalized: SessionDelegationsResponse = {
       sessionID: sid,
       incoming: res?.incoming ?? null,
@@ -419,11 +421,12 @@ export function formatDelegationResultForComposer(
 
 export function schedulePendingDelegationComposerFill(
   sessionID: string,
-  text: string
+  text: string,
+  attachment?: PendingComposerFill["attachment"]
 ): Promise<boolean> {
   clearPendingReturnFill();
   return new Promise((finish) => {
-    const entry = { sessionID, text, expiresAt: Date.now() + PENDING_FILL_TTL_MS, finish };
+    const entry = { sessionID, text, attachment, expiresAt: Date.now() + PENDING_FILL_TTL_MS, finish };
     pendingFillTimer = setTimeout(() => {
       if (pendingReturnFill() === entry) clearPendingReturnFill();
     }, PENDING_FILL_TTL_MS);
@@ -448,7 +451,7 @@ export function cancelPendingDelegationComposerFill(keepSessionID?: string | nul
  * Delivers any queued cross-workspace result text into the composer once the
  * source session becomes active. Safe to call from a reactive effect.
  */
-export function flushPendingDelegationComposerFill(append: (text: string) => void): void {
+export function flushPendingDelegationComposerFill(append: (text: string, context?: ContextEnvelope) => void): void {
   const entry = pendingReturnFill();
   if (!entry) return;
   if (Date.now() > entry.expiresAt) {
@@ -459,7 +462,11 @@ export function flushPendingDelegationComposerFill(append: (text: string) => voi
       !workspace.sessions.some((session) => session.id === entry.sessionID)) {
     return;
   }
-  untrack(() => append(entry.text));
+  if (entry.attachment && !untrack(entry.attachment.canDeliver)) {
+    clearPendingReturnFill();
+    return;
+  }
+  untrack(() => append(entry.text, entry.attachment?.context));
   clearPendingReturnFill(true);
 }
 

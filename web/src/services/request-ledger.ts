@@ -13,7 +13,7 @@ export function createClientRequestID(prefix = "req"): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function parseCodedHTTPError(err: unknown): {
+export function parseCodedHTTPError(err: unknown): {
   httpStatus: number;
   code?: string;
   message?: string;

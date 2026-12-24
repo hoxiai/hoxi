@@ -20,6 +20,7 @@ import {
   documentViewerOpen,
   ensureFullSessionHistory,
   findLatestUserTurnID,
+  forwardModalOpen,
   hasOlderSessionHistory,
   imageViewerOpen,
   isBackgroundRenderingSuspended,
@@ -396,6 +397,7 @@ export default function MessageStream(props: { hidden?: boolean }) {
       scheduleModalOpen() ||
       shareImageModalOpen() ||
       delegationModalOpen() ||
+      forwardModalOpen() ||
       isUpdateModalOpen() ||
       sideChatOpen() ||
       turnUndoModal() !== null ||

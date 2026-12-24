@@ -518,7 +518,6 @@ export const hoxiAPI = {
     return requestJSON(withDir(`${sessionPath(sessionID)}/message${qs ? `?${qs}` : ""}`, directory), { signal });
   },
 
-  // Prompting & Live Mid-Stream Steering
   async sendPromptAsync(
     sessionID: string,
     text: string,
@@ -538,10 +537,11 @@ export const hoxiAPI = {
       imageOptions?: import("./api-types").PromptImageOptions;
       goalActive?: boolean;
       continueTask?: boolean;
+      forwarded?: boolean;
       clientRequestId?: string;
     }
   ): Promise<void> {
-    if (options?.runtime) await prepareRuntime(sessionID, options.runtime, options.model, options.directory);
+    if (options?.runtime && !options.forwarded) await prepareRuntime(sessionID, options.runtime, options.model, options.directory);
     const clientRequestId = options?.clientRequestId?.trim() || createClientRequestID();
     const parts: Array<{ type: "text"; text: string } | PromptAttachment> = [];
     if (options?.attachments && options.attachments.length > 0) {
@@ -567,6 +567,7 @@ export const hoxiAPI = {
           ...(options?.skillSelection ? { skillSelection: options.skillSelection } : {}),
           ...(options?.goalActive ? { goalActive: true } : {}),
           ...(options?.continueTask ? { continueTask: true } : {}),
+          ...(options?.forwarded ? { forwarded: true, runtime: options.runtime } : {}),
           parts,
         }),
       });

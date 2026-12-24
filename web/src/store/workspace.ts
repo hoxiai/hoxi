@@ -94,6 +94,8 @@ export * from "./orchestration-scope";
 export * from "./orchestration-scope-check";
 export * from "./delegations";
 export * from "./delegation-nav";
+export * from "./session-forward";
+export * from "./session-forward-policy";
 export * from "./task-progress";
 export * from "./task-overview";
 export * from "./task-history";

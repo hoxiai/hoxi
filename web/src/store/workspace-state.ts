@@ -253,6 +253,8 @@ export interface QueuedPromptItem {
   sessionID: string;
   text: string;
   createdAt: number;
+  /** Scope confirmed in the forward picker, retained until actual admission. */
+  forward?: { sourceID: string; sourceRoot: string; root: string; projectID?: string; directory: string };
   agent?: string;
   /** Optional single-turn delegated subagent ID (`@review`, `@explore`, etc.). */
   subagent?: string;

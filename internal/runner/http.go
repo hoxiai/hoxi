@@ -766,7 +766,9 @@ func (s *Service) handleSessionPrompt(w http.ResponseWriter, r *http.Request, se
 	if strings.TrimSpace(body.ClientRequestID) == "" {
 		body.ClientRequestID = strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
 	}
-	s.resumeAutoArchivedSession(sessionID)
+	if !body.Forwarded {
+		s.resumeAutoArchivedSession(sessionID)
+	}
 	receiptStatus, receipt, err := s.startPromptWithReceipt(r.Context(), sessionID, r.URL.Query().Get("directory"), body)
 	if err != nil {
 		writeRunnerRequestError(w, receiptStatus, err)

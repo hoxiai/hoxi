@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Copy,
   Database,
+  ExternalLink,
   FileCode2,
   Layers,
   Link2,
@@ -22,6 +23,7 @@ import {
   type ContextEnvelope,
   type ContextItem,
 } from "../../store/context-protocol";
+import { forwardSource, openForwardSource } from "../../store/session-forward";
 import { t } from "../../i18n";
 
 const MAX_EXPANDED_CONTEXT_BLOCKS = 512;
@@ -184,6 +186,8 @@ function SingleQuoteEnvelopeCard(props: {
   const item = () => props.envelope.items[0];
   const body = createMemo(() => getContextItemBodyText(item()));
   const expandable = createMemo(() => isLongQuote(body()));
+  const original = createMemo(() => forwardSource(props.envelope));
+  const [missing, setMissing] = createSignal(false);
   const [open, setOpenSignal] = createSignal(expandedContextBlocks.has(props.stateKey));
   const isOpen = createMemo(() => open() || Boolean(props.forceExpand));
   const sourceLabel = createMemo(
@@ -211,6 +215,16 @@ function SingleQuoteEnvelopeCard(props: {
         <span class="truncate font-medium text-[var(--text-secondary)]">
           {item().title || t("timeline.contextQuotedLabel")}
         </span>
+        <Show when={original()}>
+          {(source) => (
+            <button type="button" disabled={missing()}
+              class="inline-flex items-center gap-1 shrink-0 text-[var(--accent-text)] hover:underline cursor-pointer disabled:text-[var(--text-muted)]"
+              onClick={() => setMissing(!openForwardSource(source()))}>
+              {missing() ? t("forward.missing") : t("forward.original")}
+              <ExternalLink size={11} />
+            </button>
+          )}
+        </Show>
         <Show when={expandable() && !props.forceExpand}>
           <button
             type="button"
