@@ -119,6 +119,7 @@ type Service struct {
 	defaultWindow             bool
 	defaultMode               string
 	engine                    enginePreference
+	keychain                  *browserKeychain
 	backgroundScope           string
 	uiOrigins                 map[string]bool
 	closed                    bool
@@ -205,6 +206,7 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		idleClosed:     make(map[scopeKey]idleNotice),
 		reaperDone:     make(chan struct{}),
 		headlessPool:   newHeadlessPool(),
+		keychain:       newBrowserKeychain(),
 		controlChanged: make(chan struct{}, 1),
 		pointerHold:    defaultPointerHold,
 	}
@@ -566,6 +568,13 @@ func (sc *scope) start(ctx context.Context) error {
 	}
 	if sc.engine.path == "" {
 		return ErrEngineMissing
+	}
+	// Check before reserving profiles, starting proxies or reclaiming an idle
+	// peer. A locked keychain must not disturb an existing browser.
+	if sc.service != nil && (sc.window || sc.background) {
+		if err := sc.service.keychain.check(ctx, sc.ctx); err != nil {
+			return err
+		}
 	}
 	if sc.background {
 		var err error

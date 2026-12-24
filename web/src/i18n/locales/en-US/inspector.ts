@@ -65,6 +65,8 @@ export const inspector = {
     engineAuto: "Auto-detect",
     enginePick: "Choose installed browser…",
     engineMissing: "No usable automation browser found",
+    keychainLocked: "The browser didn't start because the default macOS keychain is locked. Unlock it in Keychain Access and retry, or switch to Temporary mode without saved sign-ins.",
+    keychainUnavailable: "The browser didn't start because the default macOS keychain is unavailable. Check it in Keychain Access and retry, or switch to Temporary mode without saved sign-ins. Don't reset your keychain.",
     engineReconfirm: "The selected browser changed or is unavailable. Choose a trusted application again or switch to auto-detect.",
     errorOtherOwner: "Another conversation has control. Return control from that conversation or the floating bar.",
     engineDetected: "Available: {name}",

@@ -66,6 +66,8 @@ export const inspector: InspectorI18n = {
     engineAuto: "自动检测",
     enginePick: "选择本机浏览器…",
     engineMissing: "找不到可用的自动化浏览器",
+    keychainLocked: "macOS 默认钥匙串已锁定，浏览器未启动。请在「钥匙串访问」中解锁后重试，或切换到「临时无头」模式（不保留登录状态）",
+    keychainUnavailable: "无法使用 macOS 默认钥匙串，浏览器未启动。请在「钥匙串访问」中检查默认钥匙串后重试，或切换到「临时无头」模式（不保留登录状态）。请勿重置钥匙串",
     engineReconfirm: "所选浏览器已更改或不可用，请重新选择可信应用，或切换为自动检测",
     errorOtherOwner: "另一个会话已接管此浏览器，请在原会话或浮动控制条交还 AI",
     engineDetected: "可用：{name}",

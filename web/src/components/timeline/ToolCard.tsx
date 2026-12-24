@@ -2,6 +2,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   extractChildSubagentSessionId,
+  browserKeychainHint,
   canRevertSession,
   isSessionBusy,
   isBrowserEngineMissing,
@@ -706,6 +707,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
         <ToolMissingMediaCard part={props.part} />
         <Show when={isBrowserTool(props.part.tool) && props.part.state.status === "error" && isBrowserEngineMissing(props.part.state.error)}>
           <BrowserEnginePicker recovery />
+        </Show>
+        <Show when={isBrowserTool(props.part.tool) && props.part.state.status === "error" && browserKeychainHint(props.part.state.error)}>
+          {hint => <p role="alert" class="my-1 rounded-lg border border-[var(--border-subtle)] p-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">{hint()}</p>}
         </Show>
 
         {/* Inline nested step list for Subagent `task` tool calls */}

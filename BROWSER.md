@@ -26,6 +26,20 @@ Chrome keeps its original `~/.hoxi/browser-profile` directory. Edge, Chromium
 and manually selected installations use separate profiles, including in
 Background mode. Switching may require signing in again.
 
+### macOS keychain prompts
+
+Before starting a Desktop or Background browser, the macOS desktop app checks
+whether the default keychain is unlocked, readable and writable. If it is
+locked, missing or unavailable, Hoxi reports the problem in the inspector or
+tool card instead of launching the browser. Check the default keychain in
+**Keychain Access**, unlock it there if needed, then retry. Do not reset your
+keychain or enter a password in chat. You can also choose **Temporary** if you
+don't need saved sign-ins. Hoxi never switches modes automatically.
+
+The check does not read passwords, change keychain settings or grant access to
+individual items. macOS can still ask for a specific permission after launch.
+Chrome Link uses your existing browser and is not subject to this startup check.
+
 ### See and take over an active browser
 
 AI browser activity does not open the inspector. Open it from the tool card

@@ -387,6 +387,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		wasStopped := sc.browser == nil
 		if err = sc.start(ctx); err != nil {
+			if errors.Is(err, errKeychainLocked) || errors.Is(err, errKeychainUnavailable) {
+				// No browser was launched. Preserve the selected mode and any
+				// manual lock so an explicit retry cannot change ownership.
+				fail(w, http.StatusConflict, err)
+				return
+			}
 			s.remove(key, sc)
 			fail(w, 502, err)
 			return

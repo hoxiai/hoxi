@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -210,6 +211,26 @@ func TestWindowAllocatorOptionsAvoidAutomationFlags(t *testing.T) {
 	}
 	if !slices.Contains(headlessArgs, "--remote-debugging-port=0") {
 		t.Fatalf("headless mode should keep --remote-debugging-port=0, got: %v", headlessArgs)
+	}
+	if !slices.Contains(headlessArgs, "--use-mock-keychain") {
+		t.Fatal("temporary browsers must not require the login keychain")
+	}
+	s := New()
+	defer s.Close()
+	for _, window := range []bool{false, true} {
+		sc := &scope{service: s, window: window, background: !window, width: 1280, height: 800}
+		args := collectArgsFromOpts(t, sc.allocatorOptions(t.TempDir()))
+		if slices.Contains(args, "--use-mock-keychain") != (runtime.GOOS == "darwin") || slices.Contains(args, "--password-store=basic") {
+			t.Fatalf("unexpected integration test credential flags: %v", args)
+		}
+		// Simulate the production service. An environment switch alone must
+		// never enable mock encryption on a user's persistent profile.
+		t.Setenv("HOXI_BROWSER_TEST", "1")
+		sc.service = &Service{keychain: &browserKeychain{probe: probeDefaultKeychain}}
+		args = collectArgsFromOpts(t, sc.allocatorOptions(t.TempDir()))
+		if slices.Contains(args, "--use-mock-keychain") || slices.Contains(args, "--password-store=basic") {
+			t.Fatalf("real browser lost native credential storage: %v", args)
+		}
 	}
 }
 

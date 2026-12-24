@@ -162,9 +162,13 @@ func (sc *scope) allocatorOptionsWithDebugPort(profile string, debugPort int) []
 			chromedp.Flag("disable-renderer-backgrounding", true),
 		}
 		if sc.background {
-			// Never use the test allocator's mock keychain, plaintext password
-			// store or reduced site isolation for real saved logins.
+			// Keep normal credential storage and site isolation for real logins.
 			opts = append(opts, chromedp.Headless, chromedp.Flag("disable-extensions", true))
+		}
+		if sc.service != nil && sc.service.keychain != nil && sc.service.keychain.testOnly {
+			// Go browser integration tests use disposable profiles, including
+			// those exercising persistence across test browser restarts.
+			opts = append(opts, chromedp.Flag("use-mock-keychain", true))
 		}
 		if debugPort > 0 && debugPort <= 65535 {
 			opts = append(opts, chromedp.Flag("remote-debugging-port", strconv.Itoa(debugPort)))

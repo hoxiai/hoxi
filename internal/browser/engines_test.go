@@ -52,8 +52,8 @@ func TestEngineDiscoveryPreferenceAndMissing(t *testing.T) {
 	}
 }
 
-func TestPickedEnginePinningAndPersistence(t *testing.T) {
-	dir := t.TempDir()
+func pickedEngineFixture(t *testing.T, dir string) (string, string) {
+	t.Helper()
 	pick := filepath.Join(dir, "chrome")
 	header := "\x7fELF"
 	switch runtime.GOOS {
@@ -65,6 +65,12 @@ func TestPickedEnginePinningAndPersistence(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(pick), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	return pick, header
+}
+
+func TestPickedEnginePinningAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	pick, header := pickedEngineFixture(t, dir)
 	if err := os.WriteFile(pick, []byte("#!/bin/sh\nexit 0"), 0o700); err != nil {
 		t.Fatal(err)
 	}

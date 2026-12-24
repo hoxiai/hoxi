@@ -162,8 +162,16 @@ const BROWSER_ERROR_KEYS: Record<string, TxKey> = {
   "native save dialog requires the desktop app": "inspector.browser.errorNativeSaveRequiresDesktop",
 };
 
+// Tool errors may include an HTTP or CLI envelope. Only render fixed local
+// guidance; never ask for a password or offer to reset the user's keychain.
+export function browserKeychainHint(message?: string): string {
+  if (message?.includes("macOS browser keychain locked:")) return t("inspector.browser.keychainLocked");
+  if (message?.includes("macOS browser keychain unavailable:")) return t("inspector.browser.keychainUnavailable");
+  return "";
+}
+
 export function formatBrowserError(err: unknown): string {
   const message = errorMessageOf(err, t("inspector.browser.errorUnknown"));
   const key = BROWSER_ERROR_KEYS[message];
-  return key ? t(key) : message;
+  return key ? t(key) : browserKeychainHint(message) || message;
 }

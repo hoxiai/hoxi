@@ -18,6 +18,7 @@ export async function runBrowserTest(): Promise<string[]> {
   const previous = window.fetch;
   let background = false, manual = false, locked = false;
   let installed = false, selectedEngine = "auto";
+  let keychainLocked = true;
   const actions: string[] = [];
   const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   const wait = async (test: () => boolean, label: string) => {
@@ -50,6 +51,9 @@ export async function runBrowserTest(): Promise<string[]> {
     } });
     if (path.endsWith("/browser/action")) {
       actions.push(body.action);
+      if (body.action === "navigate" && keychainLocked) {
+        return Response.json({ error: "macOS browser keychain locked: ask the user to unlock it in Keychain Access or choose Temporary mode" }, { status: 409 });
+      }
       if (body.action === "mode") background = body.window === false && body.background === true;
       if (body.action === "control") manual = body.manual;
     }
@@ -73,6 +77,12 @@ export async function runBrowserTest(): Promise<string[]> {
     upsertMessagePart(part);
     if (workspace.inspectorOpen || workspace.inspectorTab !== "diffs") throw new Error("Browser activity changed the layout");
     dispose();
+    const unavailable: ToolPart = { ...part, state: { status: "error", input: {}, time: { start: 1, end: 2 },
+      error: "HTTP 409: macOS browser keychain unavailable: ask the user to check it in Keychain Access or choose Temporary mode" } };
+    dispose = render(() => <ToolCard part={unavailable} />, root);
+    await wait(() => root.textContent!.includes(t("inspector.browser.keychainUnavailable")), "keychain recovery in the tool card");
+    if (button(t("inspector.browser.engineInstall")) || workspace.inspectorOpen || actions.length) throw new Error("keychain error started browser setup");
+    dispose();
     const failed: ToolPart = { ...part, state: { status: "error", input: {}, time: { start: 1, end: 2 },
       error: "HTTP 502: automation browser unavailable: install Chrome, Edge or Chromium, or choose a browser in Settings" } };
     dispose = render(() => <ToolCard part={failed} />, root);
@@ -94,6 +104,14 @@ export async function runBrowserTest(): Promise<string[]> {
     dispose = render(() => <BrowserInspector />, root);
     const backgroundLabel = t("inspector.browser.modeBackground");
     await wait(() => !!button(backgroundLabel), "background button");
+    button(t("inspector.browser.startWindow"))!.click();
+    await wait(() => root.textContent!.includes(t("inspector.browser.keychainLocked")), "locked keychain in inspector");
+    if (actions.join(",") !== "navigate") throw new Error("keychain failure replayed navigation or changed mode");
+    keychainLocked = false;
+    button(t("inspector.browser.retry"))!.click();
+    await wait(() => actions.length === 2 && !root.textContent!.includes(t("inspector.browser.keychainLocked")), "explicit retry");
+    if (actions.join(",") !== "navigate,navigate") throw new Error("retry did not preserve desktop mode");
+    actions.length = 0;
     button(backgroundLabel)!.click();
     await wait(() => button(backgroundLabel)?.getAttribute("aria-pressed") === "true", "background mode");
     root.style.width = "430px";
@@ -114,7 +132,7 @@ export async function runBrowserTest(): Promise<string[]> {
     toggle.click();
     await wait(() => locked && toggle.checked && !!foreground()?.disabled &&
       button(t("computer.modeBackground"))?.getAttribute("aria-checked") === "true", "restriction applied to existing grant");
-    return ["Missing browser recovery, local picker and Edge fallback", "Browser preview opens on tool card click only", "Browser mode selection, passive resize, takeover and teardown", "Computer policy restricts the active grant"];
+    return ["macOS keychain recovery and explicit retry", "Missing browser recovery, local picker and Edge fallback", "Browser preview opens on tool card click only", "Browser mode selection, passive resize, takeover and teardown", "Computer policy restricts the active grant"];
   } finally {
     dispose();
     root.remove();
