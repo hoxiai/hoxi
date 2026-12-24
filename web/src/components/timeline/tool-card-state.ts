@@ -10,11 +10,13 @@ import {
   type MessageTurn,
   normalizeFolderPath,
   resolveRootSessionID,
+  resultFilePath,
   sessionDirectory,
   stripRootPrefix,
   workspace,
   workspaceFoldersForDir,
 } from "../../store/workspace";
+import { prefersFilePreview } from "../inspector/file-navigation";
 import {
   countDiffLines,
   extractTargetFile,
@@ -36,9 +38,12 @@ import {
 
 export { isRealFileDiff };
 
-export function normalizeWorkspaceRelPath(raw: string): string {
+export function normalizeWorkspaceRelPath(raw: string, sessionID?: string): string {
   let trimmed = (raw || "").trim();
   if (!trimmed) return "";
+  if (prefersFilePreview() && /^(?:[\\/]|[a-z]:|file:\/\/)/i.test(trimmed)) {
+    return resultFilePath(trimmed, sessionDirectory(sessionID || workspace.activeSessionID) || "");
+  }
   const rel = stripRootPrefix(trimmed, workspace.rootDir);
   if (rel !== null) {
     trimmed = rel === "." ? "" : rel;
@@ -218,8 +223,8 @@ export function parseApplyPatchText(
 
   const flushCurrent = () => {
     if (!currentFile) return;
-    const normFile = normalizeWorkspaceRelPath(currentFile);
-    const normMovedFrom = movedFrom ? normalizeWorkspaceRelPath(movedFrom) : undefined;
+    const normFile = normalizeWorkspaceRelPath(currentFile, sessionID);
+    const normMovedFrom = movedFrom ? normalizeWorkspaceRelPath(movedFrom, sessionID) : undefined;
     movedFrom = "";
     if (!normFile) return;
 
@@ -494,7 +499,7 @@ function resolveToolFileDiffsTracked(
       const rel = typeof item.relativePath === "string" ? item.relativePath : "";
       const abs = typeof item.filePath === "string" ? item.filePath : "";
       const rawPath = (rel && !rel.startsWith("..") ? rel : abs) || rel || item.file || item.path;
-      const file = normalizeWorkspaceRelPath(String(rawPath || ""));
+      const file = normalizeWorkspaceRelPath(String(rawPath || ""), diffSessionID);
       if (!file) continue;
       const patch = typeof item.diff === "string" ? item.diff : undefined;
       const before = typeof item.before === "string" ? item.before : undefined;
@@ -544,7 +549,7 @@ function resolveToolFileDiffsTracked(
   }
 
   // 3. Single file `edit` / `multiedit` / `write` / `patch` / `replace_file_content` / `write_to_file`
-  const file = normalizeWorkspaceRelPath(primaryFile);
+  const file = normalizeWorkspaceRelPath(primaryFile, diffSessionID);
   if (!file) return [];
   const patch = meta?.diff || meta?.patch || input.patch || input.diff;
   let chunksBefore: string | undefined;

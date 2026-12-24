@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, untrack } from "solid-js";
 import { FolderOpen, FolderPlus, LoaderCircle, Search } from "lucide-solid";
 import { hoxiAPI, type FileContentResponse } from "../../services/api";
 import type { SnapshotFileDiff } from "../../services/sse-types";
@@ -6,6 +6,7 @@ import {
   activeDirectory,
   activeWorkspaceFolders,
   errorMessageOf,
+  httpErrorStatus,
   normalizeFolderPath,
   openEditWorkspaceModal,
   setWorkspace,
@@ -16,6 +17,7 @@ import { FolderIcon } from "../layout/left-nav-helpers";
 import { resolveSessionDiffForFile } from "../timeline/file-diff-lines";
 import { t, locale } from "../../i18n";
 import FilePreviewPane from "./FilePreviewPane";
+import { prefersFilePreview } from "./file-navigation";
 import FileTreeNodes, { type FileTreeNode } from "./FileTreeNodes";
 import {
   baseName,
@@ -65,19 +67,27 @@ export default function FileTreeView() {
     Array<{ path: string; diff: SnapshotFileDiff | null; line: number | null }>
   >([]);
   const [historyIndex, setHistoryIndex] = createSignal(-1);
+  // A batch follows the order on the card, independently of browsing history.
+  const [resultPaths, setResultPaths] = createSignal<readonly string[]>([]);
+  const resultIndex = createMemo(() => resultPaths().indexOf(previewPath() || ""));
 
   const resetPreviewHistory = () => {
     setHistoryStack([]);
     setHistoryIndex(-1);
+    setResultPaths([]);
   };
 
   let lastResetDir = "";
+  let lastSessionID: string | null = null;
+  let lastPreviewMode = prefersFilePreview();
   let lastLoadedDir = "";
   let listRequest = 0;
   let previewRequest = 0;
+  let previewController: AbortController | undefined;
   onCleanup(() => {
     listRequest++;
     previewRequest++;
+    previewController?.abort();
   });
 
   const folders = createMemo(() => activeWorkspaceFolders());
@@ -142,12 +152,14 @@ export default function FileTreeView() {
     path: string,
     diffOverride?: SnapshotFileDiff | null,
     requestedLine?: number | null,
-    options?: { fromHistory?: boolean }
+    options?: { fromHistory?: boolean; results?: readonly string[] }
   ) => {
+    previewController?.abort();
     const request = ++previewRequest;
     const lineTarget = requestedLine !== undefined ? requestedLine : workspace.inspectedFileLine;
     const effectiveDiff = diffOverride === undefined ? workspace.inspectedFileDiff : diffOverride;
-    if (!options?.fromHistory) {
+    setResultPaths(options?.results ?? []);
+    if (!options?.fromHistory && !options?.results) {
       const stack = historyStack();
       const idx = historyIndex();
       const current = idx >= 0 ? stack[idx] : undefined;
@@ -160,6 +172,8 @@ export default function FileTreeView() {
       }
     }
     setSelectedPath(path);
+    setLoadingPreview(true);
+    setPreviewError(null);
     setPreviewContent("");
     setPreviewMeta(null);
     setPreviewPath(path);
@@ -177,17 +191,16 @@ export default function FileTreeView() {
         mimeType: detectMediaPreviewMime(path),
       });
       setLoadingPreview(false);
-      setPreviewError(null);
       return;
     }
-    setLoadingPreview(true);
-    setPreviewError(null);
     try {
+      previewController = new AbortController();
       const res = await hoxiAPI.readFileContent(
         path,
         targetDirectory(),
         workspace.activeSessionID || undefined,
-        locale()
+        locale(),
+        { preview: options?.results ? "exact" : undefined, signal: previewController.signal }
       );
       if (request !== previewRequest) return;
       if (res?.isDirectory) {
@@ -207,7 +220,9 @@ export default function FileTreeView() {
       }
     } catch (err) {
       if (request !== previewRequest) return;
-      setPreviewError(errorMessageOf(err, t("common.error")));
+      const status = httpErrorStatus(err);
+      setPreviewError(status === 404 ? t("inspector.files.missing")
+        : status === 403 ? t("inspector.files.unavailable") : errorMessageOf(err, t("common.error")));
       setPreviewContent("");
       setPreviewMeta(null);
     } finally {
@@ -231,9 +246,14 @@ export default function FileTreeView() {
     workspace.inspectorOpen && workspace.inspectorTab === "files";
 
   const activeDiff = createMemo(() => {
-    if (!isFilesInspectorVisible()) return undefined;
+    // A result may require a one-off confirmation. Only an explicit user
+    // gesture should read it, never a background diff update or tab switch.
+    if (!isFilesInspectorVisible() || resultPaths().length) return undefined;
     const p = resolvedPreviewDiffPath();
     if (!p) return undefined;
+    if (prefersFilePreview()) {
+      return workspace.diffsBySession[workspace.activeSessionID || ""]?.find((item) => item.file === p);
+    }
     return resolveSessionDiffForFile(p, workspace.activeSessionID, previewDiff());
   });
 
@@ -250,16 +270,19 @@ export default function FileTreeView() {
         ] as const;
       },
       ([path], prev) => {
-        if (!isFilesInspectorVisible()) return;
-        if (!path || !prev || prev[0] !== path || loadingPreview()) return;
+        if (!isFilesInspectorVisible() || resultPaths().length) return;
+        if (!path || !prev || prev[0] !== path || loadingPreview() || previewError()) return;
         if (isVideoPreviewable(path) || isAudioPreviewable(path)) return;
         const request = ++previewRequest;
+        previewController?.abort();
+        previewController = new AbortController();
         void hoxiAPI
           .readFileContent(
             path,
             targetDirectory(),
             workspace.activeSessionID || undefined,
-            locale()
+            locale(),
+            { signal: previewController.signal }
           )
           .then((res) => {
             if (request === previewRequest && res?.content !== undefined) {
@@ -276,54 +299,60 @@ export default function FileTreeView() {
   );
 
   createEffect(() => {
-    const dir = targetDirectory();
-    if (!dir) return;
+    const dir = targetDirectory() || "";
+    const sessionID = workspace.activeSessionID;
+    const previewMode = prefersFilePreview();
     const visible = isFilesInspectorVisible();
-    if (dir !== lastResetDir) {
-      const hadPrev = Boolean(lastResetDir);
+    const target = workspace.inspectedFilePath;
+    if (dir !== lastResetDir || sessionID !== lastSessionID || previewMode !== lastPreviewMode) {
       lastResetDir = dir;
-      if (!visible) lastLoadedDir = "";
+      lastSessionID = sessionID;
+      lastPreviewMode = previewMode;
+      lastLoadedDir = "";
       listRequest++;
       previewRequest++;
+      previewController?.abort();
       setQuery("");
       setSelectedPath(null);
-      if (hadPrev && !workspace.inspectedFilePath) {
-        setPreviewPath(null);
-        resetPreviewHistory();
-      }
+      setPreviewPath(null);
+      setPreviewContent("");
+      setPreviewMeta(null);
+      setPreviewDiff(null);
+      resetPreviewHistory();
       const cached = readCachedRootNodes(dir, "");
       setResults(cached ?? []);
     }
-    if (visible && dir !== lastLoadedDir) {
+    if (visible && dir && dir !== lastLoadedDir) {
       lastLoadedDir = dir;
       void loadInitialFiles(dir);
     }
+    // Consume the navigation after resetting the old directory, including when
+    // the request simultaneously deselects a secondary workspace folder.
+    if (target) untrack(() => {
+      const batch = workspace.inspectedFileBatch;
+      if (!batch || (batch.sessionID === sessionID && batch.directory === dir && previewMode)) {
+        void openPreview(target, workspace.inspectedFileDiff, workspace.inspectedFileLine, { results: batch?.paths });
+      }
+      setWorkspace({ inspectedFilePath: null, inspectedFileBatch: null });
+    });
   });
 
-  const canGoHistoryBack = createMemo(() => historyIndex() > 0);
-  const canGoHistoryForward = createMemo(
-    () => historyIndex() >= 0 && historyIndex() < historyStack().length - 1
-  );
+  const navigationIndex = () => resultPaths().length ? resultIndex() : historyIndex();
+  const navigationCount = () => resultPaths().length || historyStack().length;
 
-  const navigateHistory = (delta: -1 | 1) => {
-    const nextIdx = historyIndex() + delta;
+  const navigate = (delta: -1 | 1) => {
+    const nextIdx = navigationIndex() + delta;
+    if (resultPaths().length) {
+      const path = resultPaths()[nextIdx];
+      if (path) void openPreview(path, null, null, { results: resultPaths() });
+      return;
+    }
     const stack = historyStack();
     if (nextIdx < 0 || nextIdx >= stack.length) return;
     const entry = stack[nextIdx];
     setHistoryIndex(nextIdx);
     void openPreview(entry.path, entry.diff, entry.line, { fromHistory: true });
   };
-
-  // React to file links clicked in chat, ToolCard, or ReviewComments
-  createEffect(() => {
-    const target = workspace.inspectedFilePath;
-    if (target) {
-      const diff = workspace.inspectedFileDiff;
-      const line = workspace.inspectedFileLine;
-      void openPreview(target, diff, line);
-      setWorkspace("inspectedFilePath", null);
-    }
-  });
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === "Enter") void runSearch();
@@ -439,17 +468,23 @@ export default function FileTreeView() {
             previewContent={previewContent()}
             previewError={previewError()}
             loadingPreview={loadingPreview()}
-            activeDiff={activeDiff()}
+            activeDiff={prefersFilePreview() ? undefined : activeDiff()}
             highlightedLine={highlightedLine()}
             viewMode={viewMode()}
             onChangeViewMode={setViewMode}
             targetDirectory={targetDirectory()}
-            canGoBack={canGoHistoryBack()}
-            canGoForward={canGoHistoryForward()}
-            onNavigateBack={() => navigateHistory(-1)}
-            onNavigateForward={() => navigateHistory(1)}
+            resultFile={resultPaths().length > 0}
+            batchPosition={resultPaths().length > 1 ? `${resultIndex() + 1}/${resultPaths().length}` : undefined}
+            canGoBack={navigationIndex() > 0}
+            canGoForward={navigationIndex() >= 0 && navigationIndex() < navigationCount() - 1}
+            onNavigateBack={() => navigate(-1)}
+            onNavigateForward={() => navigate(1)}
             onBack={() => {
+              previewRequest++;
+              previewController?.abort();
               setPreviewPath(null);
+              setPreviewContent("");
+              setPreviewMeta(null);
               resetPreviewHistory();
             }}
           />

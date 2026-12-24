@@ -392,6 +392,7 @@ export interface WorkspaceState {
   inspectorOpen: boolean;
   inspectorMaximized: boolean;
   inspectedFilePath: string | null;
+  inspectedFileBatch: { paths: string[]; sessionID: string | null; directory: string } | null;
   inspectedFileLine: number | null;
   inspectedFileDiff: SnapshotFileDiff | null;
   inspectedDiffFile: string | null;
@@ -599,6 +600,7 @@ const [workspace, rawSetWorkspace] = createStore<WorkspaceState>({
   inspectorOpen: false,
   inspectorMaximized: false,
   inspectedFilePath: null,
+  inspectedFileBatch: null,
   inspectedFileLine: null,
   inspectedFileDiff: null,
   inspectedDiffFile: null,

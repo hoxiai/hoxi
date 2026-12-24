@@ -21,6 +21,8 @@ export interface AttachmentMenuTarget {
   filename?: string;
   mime?: string;
   localPath?: string;
+  directory?: string;
+  ownerID?: string;
   downloadUrl?: string;
   onPreview?: () => void;
   onOpenOriginal?: () => void;
@@ -263,6 +265,7 @@ export function resolveAttachmentMenuActions(
   let externalFileDir: string | undefined;
   if (localPath) {
     externalFilePath = localPath;
+    externalFileDir = target.directory;
   } else if (staged) {
     externalFilePath = staged.path;
     externalFileDir = staged.directory;

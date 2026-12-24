@@ -3,11 +3,11 @@ import { createEffect, createMemo, For, onCleanup, Show } from "solid-js";
 import {
   isSessionBusy,
   loadSessionMessagesOnly,
-  openChangedFileInInspector,
   openFileInInspector,
   workspace,
 } from "../../store/workspace";
 import { DiffChanges, FileIcon, Icon, Spinner } from "../icons";
+import { openTimelineFile, prefersFilePreview } from "../inspector/file-navigation";
 import { t } from "../../i18n";
 import {
   extractCommand,
@@ -248,7 +248,7 @@ export default function SubagentInlineTimeline(props: {
                         onClick={(e) => {
                           e.stopPropagation();
                           const diff = fileDiff();
-                          diff ? openChangedFileInInspector(diff) : openFileInInspector(f());
+                          diff ? openTimelineFile(diff, [diff], "file") : openFileInInspector(f());
                         }}
                         class="inline-flex items-center gap-1 font-mono text-[12px] text-[var(--text-primary)] hover:text-[var(--accent-primary)] hover:underline truncate cursor-pointer"
                         title={f()}
@@ -257,7 +257,7 @@ export default function SubagentInlineTimeline(props: {
                         <span class="truncate">{getFilename(f())}</span>
                         <Show
                           when={
-                            fileDiff() &&
+                            !prefersFilePreview() && fileDiff() &&
                             ((fileDiff()!.additions ?? 0) > 0 || (fileDiff()!.deletions ?? 0) > 0)
                           }
                         >

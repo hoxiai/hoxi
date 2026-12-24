@@ -95,6 +95,7 @@ import {
   accountBenefits,
 } from "./store/workspace";
 import { isWorkSurface, surfaceExtension } from "./components/layout/surface-extension";
+import { configureFileNavigation } from "./components/inspector/file-navigation";
 import { t } from "./i18n";
 
 export default function App() {
@@ -121,6 +122,7 @@ export default function App() {
 }
 
 function DesktopApp() {
+  configureFileNavigation(surfaceExtension);
   const [memoryNoticeDismissed, setMemoryNoticeDismissed] = createSignal(false);
   createEffect(() => {
     if (isReducedRendering()) releaseHighlightCaches();

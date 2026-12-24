@@ -454,6 +454,7 @@ export async function switchWorkspace(
     sessions: hydratedSessions,
     activeInspectorFolder: null,
     inspectedFilePath: null,
+    inspectedFileBatch: null,
     inspectedFileLine: null,
     inspectedFileDiff: null,
     inspectedDiffFile: null,

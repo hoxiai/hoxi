@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, useContext } from "solid-js";
 import {
   activeDirectory,
   appSettings,
@@ -11,7 +11,8 @@ import {
   openURLInInspector,
   workspace,
 } from "../../store/workspace";
-import { getCachedMarkdownImage, loadMarkdownImage } from "../../store/markdown-images";
+import { getCachedMarkdownImage, loadMarkdownImage, loadResultImage } from "../../store/markdown-images";
+import { ResultFilePreviewContext } from "../inspector/file-navigation";
 import { t } from "../../i18n";
 import { Icon } from "../icons";
 import { resolveMarkdownRelativePath, stripFileLineSuffix } from "./markdown-parser";
@@ -30,6 +31,7 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
   const [failed, setFailed] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const baseFilePath = useMarkdownBaseFilePath();
+  const resultFile = useContext(ResultFilePreviewContext);
   const markdownPortal = useMarkdownPortalMode();
   const isPortal = () => isAnyPortalMode() || markdownPortal();
 
@@ -97,7 +99,8 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
       return;
     }
 
-    const directory = activeDirectory() || workspace.rootDir || "";
+    const exact = resultFile();
+    const directory = activeDirectory() || (exact ? "" : workspace.rootDir) || "";
     const sessionID = workspace.activeSessionID || undefined;
     if (isPortal() || (!workspace.connected && !directory)) {
       setLoading(false);
@@ -105,7 +108,7 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
       return;
     }
 
-    const cached = getCachedMarkdownImage(path, directory, sessionID);
+    const cached = !exact && getCachedMarkdownImage(path, directory, sessionID);
     if (cached) {
       setResolved(cached);
       setLoading(false);
@@ -120,20 +123,20 @@ export default function MarkdownImage(props: { src: string; alt: string; title?:
       return;
     }
 
-    let cancelled = false;
-    onCleanup(() => {
-      cancelled = true;
-    });
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
 
     setLoading(true);
     setFailed(false);
-    void loadMarkdownImage(path, directory, sessionID)
+    const read = exact ? loadResultImage(path, directory, sessionID, controller.signal)
+      : loadMarkdownImage(path, directory, sessionID);
+    void read
       .then((url) => {
-        if (cancelled || url || !fallbackPath || fallbackPath === path) return url;
+        if (exact || controller.signal.aborted || url || !fallbackPath || fallbackPath === path) return url;
         return loadMarkdownImage(fallbackPath, directory, sessionID);
       })
       .then((url) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setLoading(false);
         if (url) {
           setResolved(url);

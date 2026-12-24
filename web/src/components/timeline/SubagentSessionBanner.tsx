@@ -30,6 +30,7 @@ import {
   workspace,
 } from "../../store/workspace";
 import { DiffChanges, Spinner } from "../icons";
+import { prefersFilePreview } from "../inspector/file-navigation";
 import { t } from "../../i18n";
 
 export { resolveParentSessionID, resolveRootSessionID };
@@ -358,7 +359,7 @@ export function SubagentSessionBanner() {
 
               <Show
                 when={
-                  currentSub() &&
+                  !prefersFilePreview() && currentSub() &&
                   (currentSub()!.additions > 0 || currentSub()!.deletions > 0)
                 }
               >

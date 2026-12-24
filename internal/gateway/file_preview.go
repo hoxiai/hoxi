@@ -33,18 +33,36 @@ func (g *Gateway) handleFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 	rawDir := strings.TrimSpace(r.URL.Query().Get("directory"))
 	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionID"))
+	preview := r.URL.Query().Get("preview")
+	summary := preview == "summary"
+	exact := summary || preview == "exact"
 
 	cleanedPreview, _ := cleanRequestedFilePath(rawPath)
+	// Passive result cards must never search for a same-named file, prompt for
+	// credentials, materialize an attachment, or read outside their session.
+	if summary && (remote || rawDir == "" || sessionID == "" || !filepath.IsLocal(cleanedPreview) || r.URL.Query().Get("raw") == "1") {
+		writeJSONError(w, http.StatusForbidden, "file summary unavailable")
+		return
+	}
 	// Remote controllers keep the hard 403 and are never offered a dialog.
 	if remote && cleanedPreview != "" && isSensitiveCredentialPath(cleanedPreview) {
 		writeJSONError(w, http.StatusForbidden, "access to sensitive credential file is forbidden")
 		return
 	}
 
-	targetPath, info, outsideWorkspace, err := g.resolveLocalFileTarget(rawPath, rawDir, sessionID, true)
+	targetPath, info, outsideWorkspace, err := g.resolveLocalFileTarget(rawPath, rawDir, sessionID, !exact)
+	// Absolute links to a retired worktree normally follow its parent repo.
+	// An explicit result belongs to that worktree, not the parent's copy.
+	if exact && filepath.IsAbs(cleanedPreview) && targetPath != filepath.Clean(cleanedPreview) {
+		targetPath, info, outsideWorkspace, err = cleanedPreview, nil, true, os.ErrNotExist
+	}
 	sensitiveTarget := cleanedPreview != "" && isSensitiveCredentialPath(cleanedPreview)
 	if targetPath != "" && isSensitiveCredentialPath(targetPath) {
 		sensitiveTarget = true
+	}
+	if summary && (outsideWorkspace || sensitiveTarget) {
+		writeJSONError(w, http.StatusForbidden, "file summary unavailable")
+		return
 	}
 	if sensitiveTarget {
 		confirmPath := targetPath
@@ -63,7 +81,7 @@ func (g *Gateway) handleFileContent(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "path is outside the workspace")
 		return
 	}
-	if err != nil && os.IsNotExist(err) && !outsideWorkspace {
+	if !exact && err != nil && os.IsNotExist(err) && !outsideWorkspace {
 		if matPath, matInfo, ok := g.tryMaterializePreviewAttachment(targetPath); ok {
 			targetPath = matPath
 			info = matInfo
@@ -88,6 +106,16 @@ func (g *Gateway) handleFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Non-images and oversized images are stat-only, never parse a document
+	// just because its row scrolled into view.
+	const maxSummaryImageBytes = 4 << 20
+	if summary {
+		mime := attachment.DetectFileMimeType(targetPath, nil)
+		if !info.Mode().IsRegular() || info.Size() > maxSummaryImageBytes || !strings.HasPrefix(mime, "image/") {
+			writeJSON(w, http.StatusOK, map[string]any{"size": info.Size(), "content": ""})
+			return
+		}
+	}
 	f, err := os.Open(targetPath)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -101,6 +129,18 @@ func (g *Gateway) handleFileContent(w http.ResponseWriter, r *http.Request) {
 		info = openedInfo
 	}
 
+	if summary {
+		data, err := io.ReadAll(io.LimitReader(f, maxSummaryImageBytes+1))
+		if err != nil || len(data) > maxSummaryImageBytes {
+			writeJSONError(w, http.StatusBadRequest, "image summary unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"size": info.Size(), "type": "binary", "encoding": "base64",
+			"mimeType": attachment.DetectFileMimeType(targetPath, data), "content": data,
+		})
+		return
+	}
 	if r.URL.Query().Get("raw") == "1" {
 		var head [512]byte
 		n, _ := f.Read(head[:])

@@ -592,8 +592,8 @@ export async function selectSession(sessionID: string): Promise<void> {
       clearSideChatQuote();
       closeTurnUndoModal();
       setWorkspace({
-        inspectedFilePath: null,
-        inspectedFileLine: null,
+        inspectedFilePath: null, inspectedFileLine: null,
+        inspectedFileBatch: null,
         inspectedFileDiff: null,
         inspectedDiffFile: null,
         activeInspectorFolder: null,

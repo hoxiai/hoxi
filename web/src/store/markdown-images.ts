@@ -79,6 +79,47 @@ function runImageLoad<T>(task: () => Promise<T>): Promise<T> {
   });
 }
 
+// Result cards share the two-load budget, but not the Markdown URL cache:
+// generated files can be overwritten at the same path between turns.
+async function readResultAsset(path: string, directory: string, sessionID: string, signal: AbortSignal) {
+  if (signal.aborted || !directory || !sessionID) return {};
+  const res = await hoxiAPI.readFileContent(path, directory, sessionID, undefined, { preview: "summary", signal });
+  if (signal.aborted || res.outsideWorkspace) return {};
+  const size = res.size;
+  if (!res.content || res.encoding !== "base64" || !res.mimeType?.startsWith("image/")) return { size };
+  return { size, url: `data:${res.mimeType};base64,${res.content}` };
+}
+
+export function loadResultImage(path: string, directory: string, sessionID: string | undefined, signal: AbortSignal) {
+  return runImageLoad(async () => (await readResultAsset(path, directory, sessionID || "", signal)).url ?? null)
+    .catch(() => null);
+}
+
+export function loadResultFileSummary(path: string, directory: string, sessionID: string, signal: AbortSignal) {
+  return runImageLoad(async (): Promise<{ size?: number; thumbnail?: string }> => {
+    const { size, url } = await readResultAsset(path, directory, sessionID, signal);
+    if (!url || signal.aborted) return { size };
+    // Decode only as an image (never inject SVG markup). Retain just a small
+    // raster, not the original base64 or animated image in every turn.
+    const image = new Image();
+    image.src = url;
+    try {
+      await image.decode();
+      if (signal.aborted || !image.naturalWidth || !image.naturalHeight) return { size };
+      const canvas = document.createElement("canvas");
+      const scale = Math.min(1, 96 / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return { size };
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      return { size, thumbnail: canvas.toDataURL() };
+    } catch {
+      return { size };
+    }
+  });
+}
+
 export function loadMarkdownImage(path: string, directory: string, sessionID?: string): Promise<string | null> {
   const key = imageKey(path, directory, sessionID);
   const hit = getCachedMarkdownImage(path, directory, sessionID);

@@ -6,7 +6,6 @@ import {
   forkFromMessage,
   hasRevertedFiles,
   isSessionBusy,
-  openDiffInInspector,
   pendingRevertConfirm,
   revertToHere,
   setPendingRevertConfirm,
@@ -14,6 +13,7 @@ import {
   workspace,
 } from "../../store/workspace";
 import { FileIcon } from "../icons";
+import { openTimelineFile } from "../inspector/file-navigation";
 import { t } from "../../i18n";
 
 /**
@@ -190,7 +190,7 @@ export default function RevertBanner() {
                   {(file) => (
                     <button
                       type="button"
-                      onClick={() => openDiffInInspector(file)}
+                      onClick={() => openTimelineFile(file, req().affectedFiles, "diff")}
                       class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)]/80 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <FileIcon node={{ path: file, type: "file" }} class="w-3 h-3 shrink-0" />

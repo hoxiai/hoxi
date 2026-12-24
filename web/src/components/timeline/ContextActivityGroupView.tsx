@@ -24,6 +24,7 @@ import {
   TextShimmer,
 } from "../icons";
 import HoxiActivityLogo from "./HoxiActivityLogo";
+import { prefersFilePreview } from "../inspector/file-navigation";
 import { createDeferredOpen, Presence } from "../motion/Presence";
 import {
   formatCompletedDurationSeconds,
@@ -547,7 +548,7 @@ export default function ContextActivityGroupView(props: {
                 </span>
               </Show>
 
-              <Show when={groupDiffStats()}>
+              <Show when={!prefersFilePreview() && groupDiffStats()}>
                 {(diffStats) => (
                   <span>
                     <DiffChanges changes={diffStats()} />

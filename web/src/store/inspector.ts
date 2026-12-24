@@ -10,6 +10,7 @@ import {
 import { locale } from "../i18n";
 import type { SnapshotFileDiff } from "../services/sse-types";
 import { extractFileSuffix, getResolvedFilePath, normalizeCandidatePath } from "./file-links";
+import { activeDirectory } from "./session-query";
 import { stripRootPrefix } from "./workspace-folders";
 import { setWorkspace, workspace, type ReviewCommentItem } from "./workspace-state";
 
@@ -88,10 +89,45 @@ export function openFileInInspector(filePath: string, line?: number | null, diff
   setWorkspace({
     inspectedFileDiff: resolvedDiff ?? null,
     inspectedFilePath: ref.path,
+    inspectedFileBatch: null,
     inspectedFileLine: targetLine && targetLine > 0 ? targetLine : null,
     inspectorTab: "files",
     inspectorOpen: true,
   });
+}
+
+// A tool result is an exact session-relative path, not a fuzzy Markdown link or
+// a path under whichever secondary folder happens to be selected in Files.
+export function resultFilePath(file: string, directory: string): string {
+  const path = normalizeCandidatePath(file);
+  return stripRootPrefix(path, directory) ?? path;
+}
+
+export function resultFileActionPath(path: string, directory?: string): string {
+  if (!directory || /^(?:\/|~\/|[a-z]:)/i.test(path)) return path;
+  return `${directory.replace(/[\\/]+$/, "")}/${path}`;
+}
+
+export function openResultFileInInspector(file: string, files: readonly string[]): boolean {
+  const directory = activeDirectory();
+  if (!directory) return false;
+  const path = resultFilePath(file, directory);
+  if (!path || path === ".") return false;
+  // Hand off only the paths, never retain an entire turn's patches or binary data.
+  const paths = new Set(files.map((item) => resultFilePath(item, directory)));
+  paths.delete("");
+  paths.delete(".");
+  paths.add(path);
+  setWorkspace({
+    activeInspectorFolder: null,
+    inspectedFilePath: path,
+    inspectedFileBatch: { paths: [...paths], sessionID: workspace.activeSessionID, directory },
+    inspectedFileDiff: null,
+    inspectedFileLine: null,
+    inspectorTab: "files",
+    inspectorOpen: true,
+  });
+  return true;
 }
 
 export function openAttachmentInInspector(url: string, filename?: string): boolean {
@@ -189,6 +225,8 @@ export function openDiffInInspector(
   const cleaned = filePath ? parseFileReference(filePath).path : "";
   setWorkspace({
     ...(scope ? { diffScope: scope } : {}),
+    inspectedFileBatch: null,
+    inspectedFilePath: null,
     inspectedFileDiff: typeof file === "object" ? file : null,
     inspectedDiffFile: cleaned || null,
     inspectorTab: "diffs",

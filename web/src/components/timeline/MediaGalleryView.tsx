@@ -1,7 +1,7 @@
 // web/src/components/timeline/MediaGalleryView.tsx
 // Responsive multi-image gallery with zoom preview, download, multi-select
 // handoff to composer (`hoxi-context v1`), and 2-image A/B split comparison.
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, useContext } from "solid-js";
 import { Check, Columns2, Download, Grid2x2, MessageSquarePlus, X } from "lucide-solid";
 import { t } from "../../i18n";
 import {
@@ -18,7 +18,8 @@ import {
   type RichGalleryImage,
   type RichTone,
 } from "../../store/workspace";
-import { getCachedMarkdownImage, loadMarkdownImage } from "../../store/markdown-images";
+import { getCachedMarkdownImage, loadMarkdownImage, loadResultImage } from "../../store/markdown-images";
+import { ResultFilePreviewContext } from "../inspector/file-navigation";
 import { Icon } from "../icons";
 import { resolveMarkdownRelativePath } from "./markdown-parser";
 import { useMarkdownBaseFilePath, useMarkdownPortalMode } from "./stream-reveal";
@@ -53,6 +54,7 @@ function toneBadgeClass(tone?: RichTone): string {
 
 function useResolvedGallerySrc(getRawSrc: () => string, isPortal: () => boolean) {
   const baseFilePath = useMarkdownBaseFilePath();
+  const resultFile = useContext(ResultFilePreviewContext);
   const [resolved, setResolved] = createSignal("");
   const [failed, setFailed] = createSignal(false);
 
@@ -65,7 +67,7 @@ function useResolvedGallerySrc(getRawSrc: () => string, isPortal: () => boolean)
   createEffect(() => {
     const raw = (getRawSrc() || "").trim();
     const portal = isPortal();
-    if (!raw) {
+    if (!raw || (resultFile() && /^\/api\/hoxi\/file\//i.test(raw))) {
       setResolved("");
       setFailed(true);
       return;
@@ -76,26 +78,27 @@ function useResolvedGallerySrc(getRawSrc: () => string, isPortal: () => boolean)
       return;
     }
     const path = localPath();
-    const dir = activeDirectory() || workspace.rootDir || "";
+    const exact = resultFile();
+    const dir = activeDirectory() || (exact ? "" : workspace.rootDir) || "";
     const sid = workspace.activeSessionID || undefined;
     if (!path || portal || (!workspace.connected && !dir)) {
       setResolved("");
       setFailed(true);
       return;
     }
-    const cached = getCachedMarkdownImage(path, dir, sid);
+    const cached = !exact && getCachedMarkdownImage(path, dir, sid);
     if (cached) {
       setResolved(cached);
       setFailed(false);
       return;
     }
-    let cancelled = false;
-    onCleanup(() => {
-      cancelled = true;
-    });
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    setResolved("");
     setFailed(false);
-    void loadMarkdownImage(path, dir, sid).then((url) => {
-      if (cancelled) return;
+    const read = exact ? loadResultImage(path, dir, sid, controller.signal) : loadMarkdownImage(path, dir, sid);
+    void read.then((url) => {
+      if (controller.signal.aborted) return;
       if (url) {
         setResolved(url);
         setFailed(false);

@@ -18,13 +18,16 @@ import {
 import type { FileContentResponse, SpreadsheetSheetPreview } from "../../services/api";
 import type { SnapshotFileDiff } from "../../services/sse-types";
 import {
+  copyAttachmentTextValue,
   isLoopbackMediaURL,
   isReducedRendering,
   openDiffInInspector,
   openExternalFile,
   openImagePreview,
   resolveMediaPlaybackURL,
+  resultFileActionPath,
   setWorkspace,
+  showAttachmentActionFeedback,
   updateInspectedSpreadsheetCells,
   workspace,
 } from "../../store/workspace";
@@ -34,6 +37,7 @@ import { extractMarkdownHeadings } from "../timeline/MarkdownView";
 import { highlightCode, fileLanguage, type HighlightedCode } from "../timeline/syntax-highlight";
 import { t } from "../../i18n";
 import {
+  baseName,
   formatByteSize,
   isAudioPreviewable,
   isHtmlPath,
@@ -47,6 +51,7 @@ import {
   isVideoPreviewable,
 } from "./file-tree-helpers";
 import MarkdownDocumentReader from "./MarkdownDocumentReader";
+import { ResultFilePreviewContext } from "./file-navigation";
 import { PdfPreviewFrame, SpreadsheetPreviewView } from "./SpreadsheetPreviewView";
 import SandboxedHtmlPreview from "../preview/SandboxedHtmlPreview";
 import FileSourceCodeView from "./FileSourceCodeView";
@@ -64,6 +69,8 @@ export interface FilePreviewPaneProps {
   viewMode: "preview" | "source";
   onChangeViewMode: (mode: "preview" | "source") => void;
   targetDirectory: string | undefined;
+  batchPosition?: string;
+  resultFile?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
   onNavigateBack?: () => void;
@@ -73,7 +80,8 @@ export interface FilePreviewPaneProps {
 
 export default function FilePreviewPane(props: FilePreviewPaneProps) {
   const [highlighted, setHighlighted] = createSignal<HighlightedCode>();
-  const [copiedPath, setCopiedPath] = createSignal(false);
+  const actionPath = () => props.previewMeta?.resolvedPath ||
+    (props.resultFile ? resultFileActionPath(props.previewPath, props.targetDirectory) : props.previewPath);
   const [copiedContent, setCopiedContent] = createSignal(false);
   const [outlineOpen, setOutlineOpen] = createSignal(false);
   const [searchOpen, setSearchOpen] = createSignal(false);
@@ -82,6 +90,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
   let rootContainer: HTMLDivElement | undefined;
   let sourceContainer: HTMLDivElement | undefined;
   let drillPhase = false;
+  let previewGeneration = 0;
   const drillEnterClass = createMemo(() => {
     void props.previewPath;
     drillPhase = !drillPhase;
@@ -91,6 +100,9 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
   createEffect(() => {
     void props.previewPath;
     void props.previewMeta;
+    void props.targetDirectory;
+    void workspace.activeSessionID;
+    onCleanup(() => { previewGeneration++; });
     setEditedSheets(null);
     setMediaError(false);
     setSearchOpen(false);
@@ -113,6 +125,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
     const p = props.previewMeta?.resolvedPath || props.previewPath || "";
     if (!p) return "";
     const params = new URLSearchParams({ path: p, raw: "1" });
+    if (props.resultFile) params.set("preview", "exact");
     if (props.targetDirectory) params.set("directory", props.targetDirectory);
     if (workspace.activeSessionID) params.set("sessionID", workspace.activeSessionID);
     return resolveMediaPlaybackURL(`/api/hoxi/file/content?${params.toString()}`);
@@ -258,15 +271,8 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
   });
 
   const handleCopyPath = async () => {
-    const target = props.previewMeta?.resolvedPath || props.previewPath;
-    if (!target) return;
-    try {
-      await navigator.clipboard.writeText(target);
-      setCopiedPath(true);
-      setTimeout(() => setCopiedPath(false), 1500);
-    } catch {
-      /* ignore */
-    }
+    const ok = await copyAttachmentTextValue(actionPath());
+    showAttachmentActionFeedback(ok ? t("inspector.files.copiedPath") : t("timeline.copyTextFailed"), ok ? "ok" : "error");
   };
 
   const handleCopyContent = async () => {
@@ -282,14 +288,14 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
   };
 
   const handleOpenExternal = (action: "open" | "reveal") => {
-    const target = props.previewMeta?.resolvedPath || props.previewPath;
+    const target = actionPath();
     if (!target) return;
     void openExternalFile(target, {
       directory: props.targetDirectory,
       sessionID: workspace.activeSessionID || undefined,
       action,
-    }).catch((err) => {
-      console.error(`Failed to ${action} file:`, err);
+    }).catch(() => {
+      showAttachmentActionFeedback(action === "reveal" ? t("share.revealFailed") : t("timeline.openExternalFailed"), "error");
     });
   };
 
@@ -345,7 +351,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
       class={`flex-1 min-h-0 flex flex-col outline-none ${drillEnterClass()}`}
     >
       {/* Preview Header Toolbar */}
-      <div class="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5">
+      <div class="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5" classList={{ "flex-wrap": props.resultFile }}>
         <button
           type="button"
           class="hoxi-press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
@@ -362,16 +368,19 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
               type="button"
               disabled={!props.canGoBack}
               onClick={() => props.onNavigateBack?.()}
-              title={t("inspector.files.historyBack")}
+              title={props.batchPosition ? t("inspector.diffs.prevFileTooltip") : t("inspector.files.historyBack")}
               class="hoxi-press rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
             >
               <ChevronLeft size={12} />
             </button>
+            <Show when={props.batchPosition}>
+              <span aria-live="polite" class="px-1 text-[11px] tabular-nums text-[var(--text-secondary)]">{props.batchPosition}</span>
+            </Show>
             <button
               type="button"
               disabled={!props.canGoForward}
               onClick={() => props.onNavigateForward?.()}
-              title={t("inspector.files.historyForward")}
+              title={props.batchPosition ? t("inspector.diffs.nextFileTooltip") : t("inspector.files.historyForward")}
               class="hoxi-press rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
             >
               <ChevronRight size={12} />
@@ -385,9 +394,10 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
         />
         <span
           class="flex-1 truncate font-mono text-[11px] font-medium text-[var(--text-primary)]"
+          classList={{ "min-w-24": props.resultFile }}
           title={props.previewMeta?.resolvedPath || props.previewPath}
         >
-          {props.previewPath}
+          {props.resultFile ? baseName(props.previewPath) : props.previewPath}
         </span>
 
         <Show when={props.previewMeta?.outsideWorkspace}>
@@ -468,7 +478,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
         </Show>
 
         {/* Quick Action Icons: Search in File, Copy Path, Copy Content, Reveal in Finder, Open in Default App */}
-        <div class="shrink-0 inline-flex items-center gap-0.5">
+        <div class="ml-auto shrink-0 inline-flex items-center gap-0.5">
           <Show when={showSourceView()}>
             <button
               type="button"
@@ -487,11 +497,9 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
             type="button"
             onClick={handleCopyPath}
             class="inline-flex items-center justify-center rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-            title={copiedPath() ? t("inspector.files.copiedPath") : t("inspector.files.copyPath")}
+            title={t("inspector.files.copyPath")}
           >
-            <Show when={copiedPath()} fallback={<FileCode2 size={12} />}>
-              <Check size={12} class="text-[var(--ok-text)]" />
-            </Show>
+            <FileCode2 size={12} />
           </button>
           <Show when={Boolean(effectiveSourceText())}>
             <button
@@ -557,28 +565,11 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
           </div>
         </Show>
         <Show when={props.previewError}>
-          <div class="px-4 py-5 space-y-3">
+          <div role="alert" class="px-4 py-5 space-y-3">
             <div class="font-mono text-[12px] text-[var(--danger-text)] break-all">
               {props.previewError}
             </div>
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleOpenExternal("reveal")}
-                class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <FolderOpen size={12} />
-                <span>{t("inspector.files.revealInFinder")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenExternal("open")}
-                class="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <ExternalLink size={12} />
-                <span>{t("inspector.files.openInDefaultApp")}</span>
-              </button>
-            </div>
+            {renderExternalOpenButtons()}
           </div>
         </Show>
         <Show when={!props.loadingPreview && !props.previewError}>
@@ -650,14 +641,16 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
                               </Show>
                             }
                           >
-                            <MarkdownDocumentReader
-                              content={effectiveSourceText()}
-                              baseFilePath={props.previewPath}
-                              headings={markdownHeadings()}
-                              outlineOpen={outlineOpen()}
-                              onToggleOutline={setOutlineOpen}
-                              scrollContainer={() => sourceContainer}
-                            />
+                            <ResultFilePreviewContext.Provider value={() => Boolean(props.resultFile)}>
+                              <MarkdownDocumentReader
+                                content={effectiveSourceText()}
+                                baseFilePath={props.previewPath}
+                                headings={markdownHeadings()}
+                                outlineOpen={outlineOpen()}
+                                onToggleOutline={setOutlineOpen}
+                                scrollContainer={() => sourceContainer}
+                              />
+                            </ResultFilePreviewContext.Provider>
                           </Show>
                             }
                           >
@@ -693,7 +686,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
                             when={!mediaError()}
                             fallback={
                               <div class="text-[12px] text-[var(--text-secondary)] text-center max-w-sm">
-                                {t("timeline.videoPlaybackFailed")}
+                                {isAudioFile() ? t("timeline.audioPlaybackFailed") : t("timeline.videoPlaybackFailed")}
                               </div>
                             }
                           >
@@ -743,6 +736,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
                   onSaveCell={async (sheetName, cellRef, value) => {
                     const target = props.previewMeta?.resolvedPath || props.previewPath;
                     if (!target) return;
+                    const generation = previewGeneration;
                     const res = await updateInspectedSpreadsheetCells({
                       path: target,
                       directory: props.targetDirectory,
@@ -750,7 +744,7 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
                       sheet: sheetName,
                       edits: { [cellRef]: value },
                     });
-                    if (res?.sheets?.length) {
+                    if (generation === previewGeneration && res?.sheets?.length) {
                       setEditedSheets(res.sheets);
                     }
                   }}
@@ -759,23 +753,14 @@ export default function FilePreviewPane(props: FilePreviewPaneProps) {
             }
           >
             <div class="flex flex-col items-center justify-center p-6 min-h-full bg-[var(--bg-inset)]">
-              <button
-                type="button"
-                onClick={() =>
-                  openImagePreview({
-                    src: imageDataUrl(),
-                    alt: props.previewPath || "",
-                  })
-                }
-                title={t("timeline.previewImageTooltip")}
-                class="cursor-zoom-in rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 shadow-sm transition-colors hover:border-[var(--accent-border)]"
-              >
-                <img
-                  src={imageDataUrl()}
-                  alt={props.previewPath || ""}
-                  class="max-w-full max-h-[72vh] object-contain"
-                />
-              </button>
+              <Show when={!mediaError()} fallback={<span role="alert">{t("timeline.imageLoadFailed")}</span>}>
+                <button type="button" onClick={() => openImagePreview({ src: imageDataUrl(), alt: props.previewPath })}
+                  title={t("timeline.previewImageTooltip")}
+                  class="max-w-full cursor-zoom-in rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 shadow-sm transition-colors hover:border-[var(--accent-border)]">
+                  <img src={imageDataUrl()} alt={props.previewPath} onError={() => setMediaError(true)}
+                    class="max-w-full max-h-[72vh] object-contain" />
+                </button>
+              </Show>
               <Show when={props.previewMeta?.size}>
                 <div class="mt-2 text-[11px] font-mono text-[var(--text-muted)]">
                   {formatByteSize(props.previewMeta?.size)}

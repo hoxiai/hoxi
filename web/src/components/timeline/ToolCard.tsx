@@ -6,7 +6,6 @@ import {
   isSessionBusy,
   isSubagentToolAlive,
   isSubagentToolInterrupted,
-  openChangedFileInInspector,
   openFileInInspector,
   openImagePreview,
   openVideoPreview,
@@ -20,6 +19,7 @@ import {
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { DiffChanges, Icon, Spinner, TextShimmer, ToolStatusTitle } from "../icons";
+import { openTimelineFile, prefersFilePreview } from "../inspector/file-navigation";
 import { createDeferredOpen, createPresence } from "../motion/Presence";
 import SubagentInlineTimeline, {
   useSubagentTelemetry,
@@ -201,6 +201,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
   );
   const fileDiff = createMemo(() => fileDiffs()[0]);
   const totalDiffStats = createMemo(() => {
+    if (prefersFilePreview()) return undefined;
     if (isTask()) return subagentTelemetry().diffStats;
     const list = fileDiffs();
     if (!list.length) return undefined;
@@ -486,7 +487,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                     argPills={toolArgPills()}
                     onOpenFile={() =>
                       isEdit()
-                        ? openChangedFileInInspector(fileDiff() ?? file())
+                        ? openTimelineFile(fileDiff() ?? file(), fileDiffs(), "file")
                         : openFileInInspector(file())
                     }
                   />

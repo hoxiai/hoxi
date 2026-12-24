@@ -1,7 +1,9 @@
 // web/src/components/timeline/tool-card-helpers.tsx
 import { createMemo, For, type JSX, Show } from "solid-js";
 import type { MessagePart, SnapshotFileDiff, ToolState } from "../../services/sse-types";
-import { getFullToolOutput, openDiffInInspector, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
+import { getFullToolOutput, resultFilePath, sessionDirectory, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
+import { openTimelineFile, prefersFilePreview } from "../inspector/file-navigation";
+import ResultFileRow from "./ResultFileRow";
 import { findQuestionReply, questionSummaryText } from "../../store/question-answers";
 import { Icon, type IconName } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
@@ -210,6 +212,7 @@ export function extractTargetFile(part: ToolPart): string | null {
       : undefined);
   if (typeof raw === "string" && raw.trim()) {
     const trimmed = raw.trim();
+    if (prefersFilePreview()) return resultFilePath(trimmed, sessionDirectory(part.sessionID) || "");
     return stripRootPrefix(trimmed, workspace.rootDir) ?? trimmed;
   }
   return null;
@@ -705,22 +708,26 @@ export function ToolCardExpandedBody(props: {
           >
             <For each={diffs()}>
               {(diff) => (
-                <div>
-                  <div class="flex items-center justify-between mb-1.5">
-                    <span class="text-[11px] font-medium text-[var(--text-muted)] font-mono truncate">
-                      {diffs().length > 1 ? diff.file : t("toolCard.inlineChangePreview")}
-                    </span>
-                    <ActionIconButton
-                      variant="accent"
-                      tooltipSide="left"
-                      label={t("timeline.viewChanges")}
-                      onClick={() => openDiffInInspector(diff, "session")}
-                    >
-                      <Icon name="code-lines" size="small" />
-                    </ActionIconButton>
+                <Show when={!prefersFilePreview()} fallback={
+                  <ResultFileRow diff={diff} compact onSelect={(item) => openTimelineFile(item, diffs())} />
+                }>
+                  <div>
+                    <div class="flex items-center justify-between mb-1.5">
+                      <span class="text-[11px] font-medium text-[var(--text-muted)] font-mono truncate">
+                        {diffs().length > 1 ? diff.file : t("toolCard.inlineChangePreview")}
+                      </span>
+                      <ActionIconButton
+                        variant="accent"
+                        tooltipSide="left"
+                        label={t("timeline.viewChanges")}
+                        onClick={() => openTimelineFile(diff, diffs())}
+                      >
+                        <Icon name="code-lines" size="small" />
+                      </ActionIconButton>
+                    </div>
+                    <FileDiffBlock diff={diff} defaultExpanded={true} compact={true} />
                   </div>
-                  <FileDiffBlock diff={diff} defaultExpanded={true} compact={true} />
-                </div>
+                </Show>
               )}
             </For>
           </Show>

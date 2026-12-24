@@ -215,10 +215,12 @@ export const fileAndPtyAPI = {
     filePath: string,
     directory?: string,
     sessionID?: string,
-    locale?: string
+    locale?: string,
+    options?: { preview?: "summary" | "exact"; signal?: AbortSignal }
   ): Promise<FileContentResponse> {
     const q = `path=${encodeURIComponent(filePath)}${sessionID ? `&sessionID=${encodeURIComponent(sessionID)}` : ""}${locale ? `&locale=${encodeURIComponent(locale)}` : ""}`;
-    return requestJSON(withDir(`/api/hoxi/file/content?${q}`, directory));
+    const preview = options?.preview ? `&preview=${options.preview}` : "";
+    return requestJSON(withDir(`/api/hoxi/file/content?${q}${preview}`, directory), { signal: options?.signal });
   },
   updateSpreadsheetCells(input: {
     path: string;

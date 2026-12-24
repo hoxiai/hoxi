@@ -52,7 +52,7 @@ export default function InspectorPane() {
 
   createEffect(() => {
     const cur = activeCustomTabID();
-    if (cur && !customTabs().some((item) => item.id === cur)) {
+    if (cur && (workspace.inspectedFilePath || !customTabs().some((item) => item.id === cur))) {
       setActiveCustomTabID(null);
     }
   });
