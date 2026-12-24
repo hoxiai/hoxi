@@ -197,10 +197,6 @@ export function upsertMessagePart(part: MessagePart) {
     clearSessionRetrying(part.sessionID);
   }
   recordToolPartUpdate(part);
-  if (part.type === "tool" && part.tool === "hoxi_browser" &&
-      part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
-    setWorkspace({ inspectorOpen: true, inspectorTab: "browser" });
-  }
   if (part.type === "tool" && part.tool === "hoxi_computer") {
     notifyComputerActivity();
     if (part.state.status === "running" && part.sessionID === workspace.activeSessionID) {
@@ -291,14 +287,6 @@ export function applyStreamFrameBatch(batch: StreamFrameBatch) {
       clearSessionRetrying(part.sessionID);
     }
     recordToolPartUpdate(part);
-    if (
-      part.type === "tool" &&
-      part.tool === "hoxi_browser" &&
-      part.state.status === "running" &&
-      part.sessionID === workspace.activeSessionID
-    ) {
-      setWorkspace({ inspectorOpen: true, inspectorTab: "browser" });
-    }
     if (part.type === "tool" && part.tool === "hoxi_computer") {
       notifyComputerActivity();
       if (

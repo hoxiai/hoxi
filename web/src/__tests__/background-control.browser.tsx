@@ -1,8 +1,11 @@
 import { render } from "solid-js/web";
 import BrowserInspector from "../components/inspector/BrowserInspector";
 import ComputerInspector from "../components/computer/ComputerInspector";
+import ToolCard from "../components/timeline/ToolCard";
 import { t } from "../i18n";
-import { setWorkspace } from "../store/workspace-state";
+import type { ToolPart } from "../services/sse-types";
+import { upsertMessagePart } from "../store/session-stream";
+import { setWorkspace, workspace } from "../store/workspace-state";
 import { setSurfaceMode } from "../store/layout";
 import "../styles.css";
 
@@ -53,9 +56,20 @@ export async function runBrowserTest(): Promise<string[]> {
   setSurfaceMode("code");
   setWorkspace({ rootDir: scope.directory, activeSessionID: scope.sessionID,
     sessions: [{ id: scope.sessionID, directory: scope.directory, title: "Test", time: { created: 1, updated: 1 } }],
-    inspectorOpen: true, inspectorTab: "browser" });
-  let dispose = render(() => <BrowserInspector />, root);
+    inspectorOpen: false, inspectorTab: "diffs" });
+  const part: ToolPart = {
+    id: "prt_browser", messageID: "msg_browser", sessionID: scope.sessionID,
+    type: "tool", tool: "hoxi_browser", callID: "call_browser",
+    state: { status: "running", input: { action: "navigate" }, time: { start: Date.now() } },
+  };
+  let dispose = render(() => <ToolCard part={part} />, root);
   try {
+    upsertMessagePart(part);
+    if (workspace.inspectorOpen || workspace.inspectorTab !== "diffs") throw new Error("Browser activity changed the layout");
+    root.querySelector<HTMLButtonElement>(`button[aria-label="${t("toolCard.openBrowser")}"]`)!.click();
+    await wait(() => workspace.inspectorOpen && workspace.inspectorTab === "browser", "preview from tool card");
+    dispose();
+    dispose = render(() => <BrowserInspector />, root);
     const backgroundLabel = t("inspector.browser.modeBackground");
     await wait(() => !!button(backgroundLabel), "background button");
     button(backgroundLabel)!.click();
@@ -78,7 +92,7 @@ export async function runBrowserTest(): Promise<string[]> {
     toggle.click();
     await wait(() => locked && toggle.checked && !!foreground()?.disabled &&
       button(t("computer.modeBackground"))?.getAttribute("aria-checked") === "true", "restriction applied to existing grant");
-    return ["Browser mode selection, passive resize, takeover and teardown", "Computer policy restricts the active grant"];
+    return ["Browser preview opens on tool card click only", "Browser mode selection, passive resize, takeover and teardown", "Computer policy restricts the active grant"];
   } finally {
     dispose();
     root.remove();

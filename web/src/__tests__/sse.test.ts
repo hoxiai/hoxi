@@ -3,11 +3,11 @@ import { connectEventStream, type StreamFrameBatch } from "../services/sse";
 import { findMessageIndex, findPartIndex, mergeServerTurnsInto, upsertTurnPart } from "../store/message-lookup";
 import type { MessageTurn } from "../store/workspace";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
-import type { OpenCodeEvent, SessionInfo } from "../services/sse-types";
+import type { OpenCodeEvent, SessionInfo, ToolPart } from "../services/sse-types";
 import { setWorkspace, workspace } from "../store/workspace";
 import { replaceSessionFromEvent } from "../store/workspace-sessions";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
-import { applyPartDeltaBatch, applyStreamFrameBatch } from "../store/session-stream";
+import { applyPartDeltaBatch, applyStreamFrameBatch, upsertMessagePart } from "../store/session-stream";
 import { collectCycleChangedFiles, resolveToolFileDiff } from "../components/timeline/tool-card-state";
 import { groupAssistantParts } from "../components/timeline/context-activity-turns";
 
@@ -453,37 +453,32 @@ describe("SSE client & 120Hz rAF delta batching", () => {
     }
   });
 
-  it("auto-opens Browser Inspector tab when applyStreamFrameBatch receives a running hoxi_browser tool part for the active session", () => {
-    const saved = structuredClone(unwrap(workspace));
-    try {
-      const sid = "ses_browser_auto_open";
-      setWorkspace({
-        activeSessionID: sid,
-        inspectorOpen: false,
-        inspectorTab: "diffs",
-        messagesBySession: {},
-      });
-      applyStreamFrameBatch({
-        infos: [{ id: "m1", sessionID: sid, role: "assistant", time: { created: 1 } }],
-        parts: [
-          {
-            id: "p1",
-            messageID: "m1",
-            sessionID: sid,
-            type: "tool",
-            tool: "hoxi_browser",
-            callID: "c1",
-            state: { status: "running", input: { action: "navigate" }, time: { start: 1 } },
-          },
-        ],
-        deltas: [],
-      });
-      assertEqual(workspace.inspectorOpen, true);
-      assertEqual(workspace.inspectorTab, "browser");
-    } finally {
-      setWorkspace(reconcile(saved));
-    }
-  });
+  for (const delivery of ["single", "batched"]) {
+    it(`records ${delivery} hoxi_browser updates without opening, closing or switching the inspector`, () => {
+      const saved = structuredClone(unwrap(workspace));
+      const sessionID = `ses_browser_${delivery}`;
+      try {
+        setWorkspace({ activeSessionID: sessionID, messagesBySession: {} });
+        const layouts = [[false, "files"], [true, "diffs"], [true, "browser"], [false, "browser"]] as const;
+        for (const [index, [inspectorOpen, inspectorTab]] of layouts.entries()) {
+          setWorkspace({ inspectorOpen, inspectorTab });
+          const part: ToolPart = {
+            id: `prt_${index}`, messageID: "msg_browser", sessionID,
+            type: "tool", tool: "hoxi_browser", callID: `call_${index}`,
+            state: { status: "running", input: { action: "navigate" }, time: { start: index + 1 } },
+          };
+          if (delivery === "single") upsertMessagePart(part);
+          else applyStreamFrameBatch({ infos: [], parts: [part], deltas: [] });
+
+          assertEqual(workspace.inspectorOpen, inspectorOpen);
+          assertEqual(workspace.inspectorTab, inspectorTab);
+          assertEqual(workspace.messagesBySession[sessionID][0].parts[index].id, part.id);
+        }
+      } finally {
+        setWorkspace(reconcile(saved));
+      }
+    });
+  }
 
   it("auto-opens Computer Inspector tab when applyStreamFrameBatch receives a running hoxi_computer tool part for the active session", () => {
     const saved = structuredClone(unwrap(workspace));
