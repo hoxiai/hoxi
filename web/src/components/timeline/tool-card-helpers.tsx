@@ -1,16 +1,17 @@
 // web/src/components/timeline/tool-card-helpers.tsx
 import { createMemo, For, type JSX, Show } from "solid-js";
 import type { MessagePart, SnapshotFileDiff, ToolState } from "../../services/sse-types";
-import { getFullToolOutput, openAttachmentContextMenu, openDiffInInspector, openImagePreview, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
-import { MediaAttachmentPlayer } from "./MediaAttachmentPlayer";
+import { getFullToolOutput, openDiffInInspector, setWorkspace, stripRootPrefix, workspace } from "../../store/workspace";
 import { findQuestionReply, questionSummaryText } from "../../store/question-answers";
 import { Icon, type IconName } from "../icons";
 import FileDiffBlock from "../inspector/LazyFileDiffBlock";
 import AgentReportBody from "./AgentReportBody";
 import QuestionToolBody from "./question-card";
+import ReadToolBody, { ToolMediaAttachmentsStrip } from "./ReadToolBody";
 import ShellOutputView from "./ShellOutputView";
 import ToolOutputView, { ToolErrorBlock } from "./ToolOutputView";
 import { resolveAgentReportView } from "./agent-report-display";
+import { sanitizeDisplayToolInput } from "./read-tool-display";
 import { resolveToolRichView } from "./rich-view-spec";
 import { t } from "../../i18n";
 import { processCarriageReturns, repairWindowsMojibake } from "./terminal-output-text";
@@ -561,6 +562,9 @@ export function ToolCardExpandedBody(props: {
   stoppingCmd?: boolean;
   onStopCommand?: (e: MouseEvent) => void;
   isEdit: boolean;
+  isRead?: boolean;
+  targetFile?: string | null;
+  readLineRange?: string;
   isTodo: boolean;
   isQuestion: boolean;
   shellCmd: string;
@@ -572,6 +576,13 @@ export function ToolCardExpandedBody(props: {
   fileDiffs?: SnapshotFileDiff[];
 }) {
   const status = () => props.part.state.status;
+  const isFileRead = () => Boolean(props.isRead && props.targetFile);
+  const displayInput = createMemo(() => sanitizeDisplayToolInput(props.part.state.input));
+  const mediaAttachments = createMemo(() =>
+    props.part.state.status === "completed" || props.part.state.status === "error"
+      ? resolveToolMediaAttachments(props.part.state)
+      : []
+  );
   const diffs = createMemo(() => {
     if (props.fileDiffs && props.fileDiffs.length > 0) return props.fileDiffs;
     return props.fileDiff ? [props.fileDiff] : [];
@@ -687,8 +698,8 @@ export function ToolCardExpandedBody(props: {
           <Show
             when={diffs().length > 0}
             fallback={
-              <pre class="text-[12px] font-mono bg-[var(--bg-code)] p-2.5 rounded-lg overflow-x-auto max-h-48 text-[var(--text-secondary)] selectable-text">
-                {JSON.stringify(props.part.state.input, null, 2)}
+              <pre class="text-[12px] font-mono bg-[var(--bg-code)] p-2.5 rounded-lg overflow-auto max-h-48 text-[var(--text-secondary)] whitespace-pre-wrap break-all selectable-text">
+                {JSON.stringify(displayInput(), null, 2)}
               </pre>
             }
           >
@@ -726,51 +737,36 @@ export function ToolCardExpandedBody(props: {
         <AgentReportBody part={props.part} />
       </Show>
 
-      {/* Case 4: Generic / Read / Search Tool */}
-      <Show when={!props.isShell && !props.isEdit && !props.isTodo && !props.isQuestion && !isAgentReportTool(props.part.tool)}>
-        <div class="p-3 space-y-2.5 text-[12px]">
-          <Show when={Object.keys(props.part.state.input || {}).length > 0}>
-            <div>
+      {/* Case 3.7: File / Artifact Read Tool -> Compact metadata + content/media view */}
+      <Show when={isFileRead()}>
+        <ReadToolBody
+          part={props.part}
+          targetFile={props.targetFile!}
+          lineRange={props.readLineRange}
+          attachments={mediaAttachments()}
+          truncateOutput={truncateToolOutput}
+        />
+      </Show>
+
+      {/* Case 4: Generic / Search Tool */}
+      <Show when={!props.isShell && !props.isEdit && !props.isTodo && !props.isQuestion && !isAgentReportTool(props.part.tool) && !isFileRead()}>
+        <div class="p-3 flex flex-col gap-2.5 text-[12px]">
+          <Show when={Object.keys(displayInput()).length > 0}>
+            <div class="min-w-0">
               <div class="text-[11px] font-medium text-[var(--text-muted)] mb-1">{t("toolCard.arguments")}</div>
-              <pre class="text-[12px] font-mono bg-[var(--bg-code)] border border-[var(--border-subtle)] p-2.5 rounded-lg overflow-x-auto max-h-40 text-[var(--text-secondary)] selectable-text">
-                {JSON.stringify(props.part.state.input, null, 2)}
+              <pre class="text-[12px] font-mono bg-[var(--bg-code)] border border-[var(--border-subtle)] p-2.5 rounded-lg overflow-auto max-h-40 text-[var(--text-secondary)] whitespace-pre-wrap break-all selectable-text">
+                {JSON.stringify(displayInput(), null, 2)}
               </pre>
             </div>
           </Show>
 
-          <Show when={(props.part.state.status === "completed" || props.part.state.status === "error") && resolveToolMediaAttachments(props.part.state).length > 0}>
-            <div class="flex flex-wrap gap-2">
-              <For each={resolveToolMediaAttachments(props.part.state)}>
-                {(att) => {
-                  return att.mime.startsWith("video/") || att.mime.startsWith("audio/") ? (
-                    <MediaAttachmentPlayer
-                      part={{ url: att.url, mime: att.mime, filename: att.filename || props.part.tool }}
-                      compact
-                    />
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openImagePreview({ src: att.url, alt: att.filename || props.part.tool, filename: att.filename });
-                      }}
-                      onContextMenu={(e) => openAttachmentContextMenu(e, { kind: "image", src: att.url, filename: att.filename, mime: att.mime, onPreview: () => openImagePreview({ src: att.url, alt: att.filename || props.part.tool, filename: att.filename }) })}
-                      class="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-inset)] hover:border-[var(--accent-border)] transition-colors cursor-zoom-in"
-                    >
-                      <img
-                        src={att.url}
-                        alt={att.filename || props.part.tool}
-                        class="max-h-56 w-auto object-contain block"
-                      />
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
+          <ToolMediaAttachmentsStrip
+            attachments={mediaAttachments()}
+            fallbackAlt={props.part.tool}
+          />
 
           <Show when={props.part.state.status === "completed" && props.part.state.output}>
-            <div>
+            <div class="min-w-0">
               <div class="text-[11px] font-medium text-[var(--text-muted)] mb-1">{t("toolCard.output")}</div>
               <ToolOutputView
                 richView={resolveToolRichView(props.part)}

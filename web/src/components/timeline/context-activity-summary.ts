@@ -33,6 +33,7 @@ import {
 } from "./tool-card-state";
 import { locale, t as tI18n } from "../../i18n";
 import { isAttentionToolPart, isTodoToolPart } from "./context-activity-parts";
+import { classifyInternalArtifactPath } from "./read-tool-display";
 
 export type StepDisplay = { action: string; detail: string };
 
@@ -59,6 +60,13 @@ export function summarizeStepTarget(part: ToolPart): string {
   }
   const file = extractTargetFile(part);
   if (file) {
+    if (isReadTool(part.tool)) {
+      const artifact = classifyInternalArtifactPath(file);
+      if (artifact) {
+        const range = resolveReadLineRange(part);
+        return range ? `${artifact.label}:${range}` : artifact.label;
+      }
+    }
     const name = getFilename(file) || basename(file);
     if (isReadTool(part.tool)) {
       const range = resolveReadLineRange(part);

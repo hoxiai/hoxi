@@ -19,7 +19,7 @@ import {
   stopSessionToolCommand,
 } from "../../store/workspace";
 import { t } from "../../i18n";
-import { DiffChanges, FileIcon, Icon, Spinner, TextShimmer, ToolStatusTitle } from "../icons";
+import { DiffChanges, Icon, Spinner, TextShimmer, ToolStatusTitle } from "../icons";
 import { createDeferredOpen, createPresence } from "../motion/Presence";
 import SubagentInlineTimeline, {
   useSubagentTelemetry,
@@ -36,6 +36,8 @@ import {
   ToolCardExpandedBody, type ToolPart,
 } from "./tool-card-helpers";
 import { resolveAgentReportView } from "./agent-report-display";
+import { parseReadOutputStats } from "./read-tool-display";
+import { LoadedContextFilesDrawer } from "./ReadToolBody";
 import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
 import { isSkillTool } from "./tool-taxonomy";
 import { extractToolErrorText, firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
@@ -161,6 +163,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
     isRead() && bodyPresence.mounted() ? resolveLoadedContextFiles(props.part) : []
   );
   const readLineRange = createMemo(() => (isRead() ? resolveReadLineRange(props.part) : undefined));
+  const readOutputStats = createMemo(() =>
+    isRead() && props.part.state.status === "completed" ? parseReadOutputStats(props.part.state.output) : null
+  );
   const toolArgPills = createMemo(() => resolveToolArgPills(props.part));
   const todoItems = createMemo(() => (isTodo() ? resolveToolTodoItems(props.part) : []));
   const childSessionID = createMemo<string | undefined>(() =>
@@ -394,6 +399,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                       lineRange={shellIntent()?.lineRange}
                       isRunning={isRunning()}
                       warning={isWarningTool()}
+                      allowInternalArtifact={true}
                       onOpenFile={() => openFileInInspector(file())}
                     />
                   )}
@@ -475,6 +481,7 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                     isRunning={isRunning()}
                     emphasize={isEdit()}
                     warning={isWarningTool()}
+                    allowInternalArtifact={isRead()}
                     extraFiles={extraTargetFiles()}
                     argPills={toolArgPills()}
                     onOpenFile={() =>
@@ -666,6 +673,14 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
               </span>
             </Show>
 
+            <Show when={!expanded() && readOutputStats()}>
+              {(stats) => (
+                <span data-read-header-stats="true" class="hidden sm:inline-block shrink-0 font-mono text-[11px] text-[var(--text-faint)] tabular-nums">
+                  {stats().formatted}
+                </span>
+              )}
+            </Show>
+
             <Show when={elapsed() >= 0.05}>
               <span
                 class={`font-mono text-[12px] text-[var(--text-faint)] tabular-nums transition-opacity ${
@@ -733,6 +748,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
                   stoppingCmd={stoppingCmd()}
                   onStopCommand={(e) => void stopCommand(e)}
                   isEdit={isEdit()}
+                  isRead={isRead()}
+                  targetFile={targetFile()}
+                  readLineRange={readLineRange()}
                   isTodo={isTodo()}
                   isQuestion={isQuestion()}
                   shellCmd={shellCmd()}
@@ -751,34 +769,11 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
 
       {/* Kilo `Loaded` context files sub-rows under `read` tool */}
       <Show when={bodyPresence.mounted() && loadedFiles().length > 0}>
-        <div
-          data-tool-card-loaded-body
-          class="hoxi-drawer-grid"
-          data-open={drawerOpen() ? "true" : "false"}
-          aria-hidden={!expanded()}
-          inert={!expanded()}
-        >
-          <div class="min-h-0 overflow-hidden">
-            <div class="mt-1 pl-3 space-y-0.5">
-              <For each={loadedFiles()}>
-                {(filePath) => (
-                  <button
-                    type="button"
-                    onClick={() => openFileInInspector(filePath)}
-                    class="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer py-0.5"
-                  >
-                    <Icon name="enter" size="small" class="text-[var(--text-faint)]" />
-                    <span>{t("toolCard.loaded")}</span>
-                    <FileIcon node={{ path: filePath, type: "file" }} class="w-3.5 h-3.5 shrink-0" />
-                    <span class="font-mono text-[12px] hover:underline truncate max-w-[360px]">
-                      {filePath}
-                    </span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
-        </div>
+        <LoadedContextFilesDrawer
+          files={loadedFiles()}
+          open={drawerOpen()}
+          expanded={expanded()}
+        />
       </Show>
     </div>
   );

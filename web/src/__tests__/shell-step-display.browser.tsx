@@ -216,6 +216,114 @@ export async function runBrowserTest(): Promise<string[]> {
       reportHost.remove();
     }
     results.push("Agent report rows classify legacy background failures and cross-turn subagent replies without raw protocol dumps");
+
+    // Internal Antigravity step-output read card, long-path filename preservation,
+    // and generic tool card pre wrapping (no scrollbar clipping next section label).
+    setLocaleState("zh-CN");
+    const readHost = document.createElement("div");
+    readHost.style.cssText = "width: 680px; padding: 12px";
+    document.body.append(readHost);
+    const brainOutputPath =
+      "/Users/hugh/.gemini/antigravity-cli/brain/d65d5ddd-10ff-4e70-994e-853e49b58d9b/.system_generated/steps/41/output.txt";
+    const [readPart, setReadPart] = createSignal<ToolPart>({
+      ...base,
+      id: "prt_read_internal",
+      tool: "read",
+      state: {
+        status: "completed",
+        input: { Path: brainOutputPath, filePath: brainOutputPath },
+        output: "127 lines, 25721 bytes",
+        title: "",
+        metadata: {},
+        time: { start, end: start + 500 },
+      },
+    });
+    const disposeRead = render(() => <ToolCard part={readPart()} />, readHost);
+    try {
+      await wait(60);
+      const expectedStepLabel = t("toolCard.stepOutputLabel", { step: "41" });
+      const expectedStats = `${t("toolCard.readLinesCount", { count: 127 })} · 25.1 KB`;
+      assertTrue(Boolean(readHost.querySelector('[data-internal-artifact-header="step_output"]')));
+      assertTrue(readHost.textContent!.includes(t("toolCard.actionReadStepOutput")));
+      assertTrue(readHost.textContent!.includes(expectedStepLabel));
+      assertTrue(readHost.textContent!.includes(expectedStats));
+      assertTrue(!readHost.textContent!.includes(".system_generated"), "header must not leak internal brain path");
+
+      const trigger = readHost.querySelector<HTMLElement>(".group\\/tool > div")!;
+      trigger.click();
+      await wait(240);
+      const readBody = readHost.querySelector<HTMLElement>('[data-read-tool-body="step_output"]')!;
+      assertTrue(Boolean(readBody), "internal read must render dedicated ReadToolBody");
+      assertTrue(!readBody.textContent!.includes(t("toolCard.arguments")), "single-path read must not dump raw JSON arguments");
+      assertTrue(!readBody.textContent!.includes(t("toolCard.output")), "stats-only read must not render empty output block");
+      assertTrue(!readBody.textContent!.includes(".system_generated"), "expanded read body must not leak internal brain path");
+      assertTrue(readBody.textContent!.includes(expectedStats));
+      assertTrue(readBody.textContent!.includes(t("toolCard.readSummaryOnlyHint")));
+
+      // Regular file read with a very long directory keeps the short filename intact.
+      const deepFile =
+        "/Users/hugh/code/hoxi/hoxi/packages/very/deeply/nested/workspace/directory/structure/for/testing/output.txt";
+      setReadPart({
+        ...base,
+        id: "prt_read_deep",
+        tool: "read",
+        state: {
+          status: "completed",
+          input: { Path: deepFile, filePath: deepFile, StartLine: 1, EndLine: 20 },
+          output: "const ok = true;\nexport default ok;",
+          title: "",
+          metadata: {},
+          time: { start, end: start + 120 },
+        },
+      });
+      await wait(60);
+      const fileBtn = readHost.querySelector<HTMLButtonElement>(`button[title="${deepFile}"]`)!;
+      assertTrue(Boolean(fileBtn) && fileBtn.textContent === "output.txt");
+      assertTrue(
+        fileBtn.scrollWidth <= fileBtn.clientWidth + 1,
+        `short filename must not be crushed by long dir (${fileBtn.scrollWidth} > ${fileBtn.clientWidth})`
+      );
+      assertTrue(readHost.textContent!.includes("const ok = true;"));
+
+      // Generic tool card deduplicates Path/filePath and wraps long args cleanly above output label.
+      const longTarget =
+        "/Users/hugh/code/hoxi/hoxi/packages/very/deeply/nested/workspace/directory/structure/for/testing/long-arg-file.json";
+      setReadPart({
+        ...base,
+        id: "prt_generic_wrap",
+        tool: "mcp_inspect",
+        state: {
+          status: "completed",
+          input: { Path: longTarget, filePath: longTarget },
+          output: "inspection ok",
+          title: "",
+          metadata: {},
+          time: { start, end: start + 100 },
+        },
+      });
+      await wait(60);
+      const preBlocks = Array.from(readHost.querySelectorAll<HTMLPreElement>("pre"));
+      assertTrue(preBlocks.length >= 2, "generic tool must render arguments and output blocks");
+      const argsPre = preBlocks[0];
+      assertTrue(!argsPre.textContent!.includes('"Path"'), "generic tool args must deduplicate identical Path alias");
+      assertTrue(argsPre.textContent!.includes('"filePath"'));
+      assertTrue(
+        argsPre.scrollWidth <= argsPre.clientWidth + 2,
+        `wrapped args pre must not overflow horizontally (${argsPre.scrollWidth} > ${argsPre.clientWidth})`
+      );
+      const outputLabel = Array.from(readHost.querySelectorAll<HTMLElement>("div")).find(
+        (el) => el.textContent === t("toolCard.output")
+      )!;
+      assertTrue(Boolean(outputLabel), "generic tool must show output section label");
+      assertTrue(
+        argsPre.getBoundingClientRect().bottom <= outputLabel.getBoundingClientRect().top + 0.5,
+        "arguments pre must never overlap or clip the output label below"
+      );
+    } finally {
+      disposeRead();
+      readHost.remove();
+    }
+    results.push("Read cards hide internal brain paths, protect short filenames, deduplicate alias args, and never clip labels");
     return results;
   } finally {
     dispose();
