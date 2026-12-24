@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSelector, createSignal, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
+import ComputerActivityMark from "../computer/ComputerActivityMark";
 import { Archive, CalendarClock, GripVertical, Inbox, MoreHorizontal, FolderPlus, Pencil, Layers, Trash2, Plus } from "lucide-solid";
 import {
   countPendingCollabForProject,
@@ -328,6 +329,7 @@ export default function MultiProjectTreeItem(props: {
           >
             {props.proj.name}
           </span>
+          <ComputerActivityMark projectID={props.proj.workspaceId} directory={props.proj.path} />
 
           <Show when={pendingCollabCount() > 0}>
             <button

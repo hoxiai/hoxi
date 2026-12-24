@@ -81,7 +81,7 @@ func (g *Gateway) handleComputerVirtualDesktop(w http.ResponseWriter, r *http.Re
 			if g.runner != nil {
 				g.runner.CancelComputerApprovals(scope.SessionID)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"grant": grant, "virtualDesktop": info})
+			writeJSON(w, http.StatusOK, map[string]any{"grant": g.computerGrantForUI(grant), "virtualDesktop": info})
 		case "stop":
 			scope, err := g.computerScope(r)
 			if err != nil {
@@ -95,7 +95,7 @@ func (g *Gateway) handleComputerVirtualDesktop(w http.ResponseWriter, r *http.Re
 				}
 			}
 			info := g.computer.VirtualDesktopStatus(r.Context(), scope, req.Image)
-			writeJSON(w, http.StatusOK, map[string]any{"grant": g.computer.Current(scope), "virtualDesktop": info})
+			writeJSON(w, http.StatusOK, map[string]any{"grant": g.computerGrantForUI(g.computer.Current(scope)), "virtualDesktop": info})
 		case "launch-app":
 			scope, err := g.computerScope(r)
 			if err != nil {

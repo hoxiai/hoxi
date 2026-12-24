@@ -13,17 +13,45 @@ import {
   type ComputerSnapshot,
   type ComputerWindow,
 } from "../services/computer";
-export type { ComputerDispatchTier, ComputerExecutionMode, ComputerScope };
+export type { ComputerDispatchTier, ComputerExecutionMode, ComputerGrant, ComputerScope };
 import { errorMessageOf } from "../services/http";
 import type { PermissionRequest } from "../services/sse-types";
 import { replyPermissionRequest, resolvePermissionDirectory } from "./approval-mode";
 import { workspace } from "./workspace-state";
+import { findWorkspaceProfileByDir, normalizeFolderPath, stripWorktreePath, workspaceDisplayName } from "./workspace-folders";
 import { sessionDirectory } from "./session-query";
 import { cleanupUnusedNewSession, newIsolatedSession } from "./session-sandbox";
 import { locale, t } from "../i18n";
 
 const [computerGrantRevision, setComputerGrantRevision] = createSignal(0);
 const computerActivityListeners = new Set<() => void>();
+// The shell owns one monitor. Navigation badges read the same snapshot and
+// never create a timer, subscription or request per project/session row.
+const [activeComputerGrants, setActiveComputerGrants] = createSignal<ComputerGrant[]>([]);
+
+export function computerProjectName(grant: ComputerGrant): string {
+  return grant.projectName || workspaceDisplayName(stripWorktreePath(grant.scope.directory)) || t("computer.unknownProject");
+}
+
+export function computerSessionTitle(grant: ComputerGrant): string {
+  return grant.sessionTitle || grant.scope.sessionID;
+}
+
+export function primaryComputerGrant(grants: ComputerGrant[]) {
+  return grants.find((g) => g.primary) ?? grants.find((g) => !g.paused && (g.inFlight || g.yieldingToUser)) ??
+    grants.find((g) => !g.paused && g.blockedAction) ?? grants.find((g) => !g.paused) ?? grants[0];
+}
+
+export function computerActivityFor(target: { sessionID?: string; directory?: string; projectID?: string }) {
+  return activeComputerGrants().find((g) => {
+    if (g.paused || !(g.inFlight || g.yieldingToUser)) return false;
+    if (target.sessionID) return g.scope.sessionID === target.sessionID;
+    if (!target.directory) return false;
+    const projectID = target.projectID || findWorkspaceProfileByDir(target.directory)?.id;
+    if (projectID && g.projectID) return projectID === g.projectID;
+    return stripWorktreePath(g.scope.directory) === normalizeFolderPath(target.directory);
+  });
+}
 
 export function notifyComputerActivity(): void {
   for (const fn of computerActivityListeners) fn();
@@ -47,6 +75,11 @@ function areComputerGrantsEqual(a: ComputerGrant[], b: ComputerGrant[]): boolean
     if (
       x.scope.sessionID !== y.scope.sessionID ||
       x.scope.directory !== y.scope.directory ||
+      x.controlID !== y.controlID ||
+      x.primary !== y.primary ||
+      x.projectID !== y.projectID ||
+      x.projectName !== y.projectName ||
+      x.sessionTitle !== y.sessionTitle ||
       x.app.id !== y.app.id ||
       x.app.name !== y.app.name ||
       x.paused !== y.paused ||
@@ -75,8 +108,8 @@ export async function stopAllComputerControl(): Promise<void> {
   setComputerGrantRevision((v) => v + 1);
 }
 
-export async function pauseComputerGrant(scope: ComputerScope, paused: boolean): Promise<ComputerGrant | null> {
-  const res = await computerAPI.pause(scope, paused, AbortSignal.timeout(5000));
+export async function pauseComputerGrant(grant: ComputerGrant): Promise<ComputerGrant | null> {
+  const res = await computerAPI.pause(grant.scope, !grant.paused, AbortSignal.timeout(5000), grant.app.id, grant.controlID);
   setComputerGrantRevision((v) => v + 1);
   return res.grant;
 }
@@ -86,7 +119,9 @@ export async function pauseComputerGrant(scope: ComputerScope, paused: boolean):
  * status pill stays visible while background or foreground control is active.
  */
 export function createActiveComputerGrantsMonitor() {
-  const [grants, setGrants] = createSignal<ComputerGrant[]>([]);
+  const grants = activeComputerGrants;
+  const setGrants = setActiveComputerGrants;
+  onCleanup(() => setGrants([]));
   const [disabled, setDisabled] = createSignal(false);
   const hasAnyBusySession = createMemo(() =>
     Object.values(workspace.statusBySession).some(
@@ -254,7 +289,7 @@ export function resolveElementWindowBounds(
 export function createComputerController() {
   const [permissions, setPermissions] = createSignal<ComputerPermissions | null>(null);
   const [apps, setApps] = createSignal<ComputerApp[]>([]);
-  const [grant, setGrant] = createSignal<ComputerGrant | null>(null);
+  const [grant, writeGrant] = createSignal<ComputerGrant | null>(null);
   const [snapshot, setSnapshot] = createSignal<ComputerSnapshot | null>(null);
   const [selected, setSelected] = createSignal("");
   const [windowID, setWindowID] = createSignal("");
@@ -273,6 +308,17 @@ export function createComputerController() {
   const canAuthorize = createMemo(() => Boolean(scope() || workspace.rootDir));
   let current: { abort: AbortController; scope: ComputerScope | null; revision: number } | null = null;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  function setGrant(next: ComputerGrant | null) {
+    const prev = untrack(grant);
+    if (!next || next.paused || prev?.app.id !== next.app.id || prev.controlID !== next.controlID) {
+      setSnapshot(null);
+      setWindowID("");
+      setElementFilter("");
+      setHoveredElementID(null);
+      setCursorPoint(null);
+    }
+    writeGrant(next);
+  }
   const valid = (connection: typeof current) =>
     Boolean(
       connection &&
@@ -289,11 +335,6 @@ export function createComputerController() {
     const active = scope(),
       enabled = workspace.inspectorOpen && workspace.inspectorTab === "computer";
     setGrant(null);
-    setSnapshot(null);
-    setWindowID("");
-    setElementFilter("");
-    setHoveredElementID(null);
-    setCursorPoint(null);
     setBusy(false);
     setError("");
     if (!enabled) return;
@@ -312,7 +353,6 @@ export function createComputerController() {
           const next = state.grant;
           setPermissions(permission);
           setGrant(next);
-          if (!next || next.paused) setSnapshot(null);
           if (
             Boolean(prev?.virtualDesktop) !== Boolean(next?.virtualDesktop) ||
             (prev?.app?.id ?? "") !== (next?.app?.id ?? "")
@@ -349,7 +389,6 @@ export function createComputerController() {
       .then((state) => {
         if (valid(connection) && connection.revision === snapRev) {
           setGrant(state.grant);
-          if (!state.grant || state.grant.paused) setSnapshot(null);
         }
       })
       .catch(() => {});
@@ -436,21 +475,25 @@ export function createComputerController() {
     let connection = current;
     if (!connection || !valid(connection)) return;
     let createdSessionID: string | null = null;
+    const root = workspace.rootDir;
     if (!connection.scope) {
-      if (!workspace.rootDir) return;
+      if (!root) return;
+      const origin = connection;
       setBusy(true);
       setError("");
       try {
-        createdSessionID = await newIsolatedSession();
+        createdSessionID = await newIsolatedSession(undefined, { directory: root, shouldActivate: () => valid(origin) });
       } catch (err) {
-        setBusy(false);
-        report(err);
+        if (valid(origin)) {
+          setBusy(false);
+          report(err);
+        }
         return;
       }
       connection = current;
-      if (!connection?.scope || !valid(connection)) {
-        setBusy(false);
-        void cleanupUnusedNewSession(createdSessionID, workspace.rootDir, null);
+      if (!connection?.scope || !valid(connection) || connection.scope.sessionID !== createdSessionID || workspace.rootDir !== root) {
+        if (valid(origin)) setBusy(false);
+        void cleanupUnusedNewSession(createdSessionID, root, null);
         return;
       }
     }
@@ -465,13 +508,11 @@ export function createComputerController() {
       if (valid(connection) && connection.revision === revision) {
         if (perm) setPermissions(perm);
         setGrant(next.grant);
-        setSnapshot(null);
-        setWindowID("");
         setComputerGrantRevision((v) => v + 1);
       }
     } catch (err) {
       if (createdSessionID) {
-        void cleanupUnusedNewSession(createdSessionID, workspace.rootDir, null);
+        void cleanupUnusedNewSession(createdSessionID, root, null);
       }
       if (valid(connection) && connection.revision === revision) report(err);
     } finally {
@@ -490,10 +531,12 @@ export function createComputerController() {
         await stopAllComputerControl();
         if (valid(connection) && connection.revision === revision) setGrant(null);
       } else if (connection.scope) {
+        const target = grant();
+        if (!target) return;
         const next =
           action === "revoke"
-            ? await computerAPI.revoke(connection.scope, connection.abort.signal)
-            : await computerAPI.pause(connection.scope, !grant()?.paused, connection.abort.signal);
+            ? await computerAPI.revoke(connection.scope, connection.abort.signal, target.app.id, target.controlID)
+            : await computerAPI.pause(connection.scope, !target.paused, connection.abort.signal, target.app.id, target.controlID);
         if (valid(connection) && connection.revision === revision) setGrant(next.grant);
         setComputerGrantRevision((v) => v + 1);
       }
@@ -511,7 +554,9 @@ export function createComputerController() {
       const next = await computerAPI.setAutoApprove(
         connection.scope,
         !activeGrant.autoApprove,
-        connection.abort.signal
+        connection.abort.signal,
+        activeGrant.app.id,
+        activeGrant.controlID
       );
       if (valid(connection) && connection.revision === revision) setGrant(next.grant);
       setComputerGrantRevision((v) => v + 1);
@@ -551,7 +596,8 @@ export function createComputerController() {
         connection.scope,
         mode,
         connection.abort.signal,
-        activeGrant.app.id
+        activeGrant.app.id,
+        activeGrant.controlID
       );
       if (valid(connection) && connection.revision === revision) setGrant(next.grant);
       setComputerGrantRevision((v) => v + 1);
@@ -569,7 +615,9 @@ export function createComputerController() {
       const next = await computerAPI.setYieldToUser(
         connection.scope,
         !(activeGrant.yieldToUser ?? true),
-        connection.abort.signal
+        connection.abort.signal,
+        activeGrant.app.id,
+        activeGrant.controlID
       );
       if (valid(connection) && connection.revision === revision) setGrant(next.grant);
       setComputerGrantRevision((v) => v + 1);
@@ -597,12 +645,14 @@ export function createComputerController() {
         valid(connection) &&
         connection.revision === revision &&
         grant()?.app.id === appID &&
+        grant()?.controlID === target.controlID &&
+        next.app.id === appID &&
         !grant()?.paused &&
         windowID() === requestedWindow
       ) {
         const prev = snapshot();
         const merged: ComputerSnapshot =
-          !withImage && prev && prev.windowID === next.windowID && prev.image
+          !withImage && prev?.app.id === next.app.id && prev.windowID === next.windowID && prev.image
             ? { ...next, image: prev.image, width: prev.width, height: prev.height }
             : next;
         setSnapshot(merged);
@@ -641,6 +691,7 @@ export function createComputerController() {
       system_permissions_required: "computer.errorSystemPermissionsRequired",
       target_app_not_allowed: "computer.errorTargetAppNotAllowed",
       app_owned_by_another_session: "computer.errorAppOwnedByAnotherSession",
+      app_grant_changed_or_paused: "computer.controlFailed",
       app_permission_not_granted: "computer.errorAppPermissionNotGranted",
       native_desktop_appConfirmation_required: "computer.errorNativeDesktopAppConfirmationRequired",
       native_desktop_app_confirmation_required: "computer.errorNativeDesktopAppConfirmationRequired",

@@ -3,7 +3,6 @@ package gateway
 import (
 	"encoding/json"
 	"math"
-	"strings"
 	"sync"
 	"time"
 
@@ -15,8 +14,9 @@ const (
 	computerHUDKey    = "computer.hud"
 	computerBeaconKey = "computer.beacon"
 
-	computerHUDWidth          = 436
+	computerHUDWidth          = 516
 	computerHUDHeight         = 48
+	computerHUDMaxHeight      = 284
 	computerBeaconPadPx       = 14
 	computerBeaconMaxWidth    = 640
 	computerBeaconMaxHeight   = 360
@@ -35,11 +35,17 @@ type computerOverlayHost interface {
 }
 
 type computerHUDPayload struct {
-	Locale          string `json:"locale"`
+	Locale          string             `json:"locale"`
+	Grants          []computerHUDGrant `json:"grants,omitempty"`
+	EmergencyNotice bool               `json:"emergencyNotice,omitempty"`
+}
+
+type computerHUDGrant struct {
+	computerOwner
+	computer.GrantTarget
+	Primary         bool   `json:"primary,omitempty"`
 	AppName         string `json:"appName"`
-	SessionID       string `json:"sessionID,omitempty"`
-	Directory       string `json:"directory,omitempty"`
-	ExtraCount      int    `json:"extraCount"`
+	SessionID       string `json:"sessionID"`
 	Paused          bool   `json:"paused"`
 	InFlight        bool   `json:"inFlight"`
 	InFlightAction  string `json:"inFlightAction,omitempty"`
@@ -47,7 +53,6 @@ type computerHUDPayload struct {
 	BlockedAction   string `json:"blockedAction,omitempty"`
 	ExecutionMode   string `json:"executionMode"`
 	KillSwitchArmed bool   `json:"killSwitchArmed"`
-	EmergencyNotice bool   `json:"emergencyNotice,omitempty"`
 }
 
 type computerBeaconPayload struct {
@@ -62,7 +67,10 @@ type computerBeaconPayload struct {
 type computerHUDController struct {
 	gw *Gateway
 
-	mu                 sync.Mutex
+	// Serialize native window operations through completion, including timer
+	// callbacks and host replacement. Never mutate grants while holding ops:
+	// the service synchronously calls back into onGrantsChanged.
+	ops                sync.Mutex
 	host               computerOverlayHost
 	unsubMsg           func()
 	hudOpen            bool
@@ -71,9 +79,8 @@ type computerHUDController struct {
 	beaconSeq          uint64
 	beaconTimer        *time.Timer
 	emergencyTimer     *time.Timer
+	emergencySeq       uint64
 	emergencyNotice    bool
-	primaryScope       computer.Scope
-	primaryPaused      bool
 	hasPrimary         bool
 	beaconHoldDuration time.Duration
 	emergencyDuration  time.Duration
@@ -147,37 +154,18 @@ func (c *computerHUDController) SetOverlayHost(host computerOverlayHost) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	prevUnsub := c.unsubMsg
-	prevHost := c.host
-	wasHUDOpen := c.hudOpen
-	wasBeaconOpen := c.beaconOpen
-	c.unsubMsg = nil
-	c.host = nil
-	c.hudOpen = false
-	c.beaconOpen = false
-	c.beaconVisible = false
-	c.stopTimersLocked()
-
+	c.ops.Lock()
+	defer c.ops.Unlock()
+	if c.host == host {
+		return
+	}
+	c.detachHost()
 	if host != nil && host.Capabilities().Supported {
 		c.host = host
 		c.unsubMsg = host.RegisterMessageHandler(computerHUDKey, c.handleHUDMessage)
 	}
-	c.mu.Unlock()
-
-	if prevUnsub != nil {
-		prevUnsub()
-	}
-	if prevHost != nil && prevHost != host {
-		if wasHUDOpen {
-			_ = prevHost.Close(computerHUDKey)
-		}
-		if wasBeaconOpen {
-			_ = prevHost.Close(computerBeaconKey)
-		}
-	}
-	if c.gw != nil && c.gw.computer != nil {
-		c.onGrantsChanged(c.gw.computer.ActiveGrants())
+	if c.host != nil && c.gw != nil && c.gw.computer != nil {
+		c.renderGrants(c.gw.computer.ActiveGrants())
 	}
 }
 
@@ -185,11 +173,24 @@ func (c *computerHUDController) Close() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	host := c.host
-	unsub := c.unsubMsg
-	wasHUD := c.hudOpen
-	wasBeacon := c.beaconOpen
+	c.ops.Lock()
+	defer c.ops.Unlock()
+	c.detachHost()
+}
+
+func (c *computerHUDController) detachHost() {
+	c.stopTimersLocked()
+	if c.unsubMsg != nil {
+		c.unsubMsg()
+	}
+	if c.host != nil {
+		if c.beaconOpen {
+			_ = c.host.Close(computerBeaconKey)
+		}
+		if c.hudOpen {
+			_ = c.host.Close(computerHUDKey)
+		}
+	}
 	c.host = nil
 	c.unsubMsg = nil
 	c.hudOpen = false
@@ -197,20 +198,6 @@ func (c *computerHUDController) Close() {
 	c.beaconVisible = false
 	c.emergencyNotice = false
 	c.hasPrimary = false
-	c.stopTimersLocked()
-	c.mu.Unlock()
-
-	if unsub != nil {
-		unsub()
-	}
-	if host != nil {
-		if wasBeacon {
-			_ = host.Close(computerBeaconKey)
-		}
-		if wasHUD {
-			_ = host.Close(computerHUDKey)
-		}
-	}
 }
 
 func (c *computerHUDController) stopTimersLocked() {
@@ -229,12 +216,12 @@ func selectPrimaryComputerGrant(grants []computer.Grant) (computer.Grant, bool) 
 		return computer.Grant{}, false
 	}
 	for _, g := range grants {
-		if g.YieldingToUser {
+		if !g.Paused && g.YieldingToUser {
 			return g, true
 		}
 	}
 	for _, g := range grants {
-		if g.InFlight {
+		if !g.Paused && g.InFlight {
 			return g, true
 		}
 	}
@@ -243,117 +230,68 @@ func selectPrimaryComputerGrant(grants []computer.Grant) (computer.Grant, bool) 
 			return g, true
 		}
 	}
-	for _, g := range grants {
-		if !g.Paused {
-			return g, true
+	// A short input can finish between two UI polls. Keep its owner visible
+	// while idle instead of jumping to the first session in lexical order.
+	last := grants[0]
+	for _, g := range grants[1:] {
+		if !g.Paused && (last.Paused || g.LastActionAt > last.LastActionAt) {
+			last = g
 		}
 	}
-	return grants[0], true
+	return last, true
 }
 
 func (c *computerHUDController) onGrantsChanged(grants []computer.Grant) {
 	if c == nil {
 		return
 	}
-	primary, has := selectPrimaryComputerGrant(grants)
+	c.ops.Lock()
+	defer c.ops.Unlock()
+	c.renderGrants(grants)
+}
 
-	c.mu.Lock()
+func (c *computerHUDController) renderGrants(grants []computer.Grant) {
 	host := c.host
-	if !has {
+	if host == nil {
+		return
+	}
+	if len(grants) == 0 {
 		c.hasPrimary = false
-		c.primaryScope = computer.Scope{}
-		c.primaryPaused = false
-		closeBeacon := c.beaconOpen
-		c.beaconOpen = false
-		c.beaconVisible = false
 		if c.beaconTimer != nil {
 			c.beaconTimer.Stop()
 			c.beaconTimer = nil
 		}
-		keepEmergencyHUD := c.emergencyNotice && c.hudOpen
-		closeHUD := c.hudOpen && !keepEmergencyHUD
-		if closeHUD {
-			c.hudOpen = false
+		if c.beaconOpen {
+			_ = host.Close(computerBeaconKey)
+			c.beaconOpen = false
+			c.beaconVisible = false
 		}
-		c.mu.Unlock()
-		if host != nil {
-			if closeBeacon {
-				_ = host.Close(computerBeaconKey)
-			}
-			if closeHUD {
-				_ = host.Close(computerHUDKey)
-			}
+		if c.hudOpen && !c.emergencyNotice {
+			_ = host.Close(computerHUDKey)
+			c.hudOpen = false
 		}
 		return
 	}
 
 	c.hasPrimary = true
-	c.primaryScope = primary.Scope
-	c.primaryPaused = primary.Paused
 	c.emergencyNotice = false
 	if c.emergencyTimer != nil {
 		c.emergencyTimer.Stop()
 		c.emergencyTimer = nil
 	}
-	if host == nil {
-		c.mu.Unlock()
-		return
-	}
-	mode := string(primary.ExecutionMode)
-	if mode == "" {
-		mode = string(computer.ExecutionModeAuto)
-	}
-	payload := computerHUDPayload{
-		Locale:          c.gw.currentComputerLocale(),
-		AppName:         primary.App.Name,
-		SessionID:       primary.Scope.SessionID,
-		Directory:       primary.Scope.Directory,
-		ExtraCount:      max(0, len(grants)-1),
-		Paused:          primary.Paused,
-		InFlight:        primary.InFlight,
-		InFlightAction:  primary.InFlightAction,
-		YieldingToUser:  primary.YieldingToUser,
-		BlockedAction:   primary.BlockedAction,
-		ExecutionMode:   mode,
-		KillSwitchArmed: primary.KillSwitchArmed,
-	}
-	alreadyOpen := c.hudOpen
-	c.mu.Unlock()
 
-	if !alreadyOpen {
-		_, err := host.Open(overlay.OpenSpec{
-			Key:                computerHUDKey,
-			Title:              "Hoxi Computer Control",
-			HTML:               buildComputerHUDHTML(payload),
-			Width:              computerHUDWidth,
-			Height:             computerHUDHeight,
-			MinWidth:           320,
-			MinHeight:          48,
-			MaxWidth:           540,
-			MaxHeight:          56,
-			Placement:          overlay.PlacementTopCenter,
-			AlwaysOnTop:        true,
-			ClickThrough:       false,
-			ExcludeFromCapture: true,
-			Focusable:          false,
-			Resizable:          false,
-			Opacity:            0.96,
-			RememberBounds:     true,
+	payload := computerHUDPayload{Locale: c.gw.currentComputerLocale()}
+	for _, grant := range c.gw.computerGrantsForUI(grants) {
+		payload.Grants = append(payload.Grants, computerHUDGrant{
+			computerOwner: grant.computerOwner, Primary: grant.Primary,
+			GrantTarget: computer.GrantTarget{AppID: grant.App.ID, ControlID: grant.ControlID},
+			AppName:     computerLabel(grant.App.Name), SessionID: grant.Scope.SessionID,
+			Paused: grant.Paused, InFlight: grant.InFlight, InFlightAction: grant.InFlightAction,
+			YieldingToUser: grant.YieldingToUser, BlockedAction: grant.BlockedAction,
+			ExecutionMode: string(grant.ExecutionMode), KillSwitchArmed: grant.KillSwitchArmed,
 		})
-		if err == nil {
-			c.mu.Lock()
-			if c.host == host && c.hasPrimary {
-				c.hudOpen = true
-			}
-			c.mu.Unlock()
-		}
-		return
 	}
-	if err := host.Dispatch(computerHUDKey, payload); err != nil {
-		c.mu.Lock()
-		c.hudOpen = false
-		c.mu.Unlock()
-	}
+	c.displayHUD(host, payload)
 }
 
 func (c *computerHUDController) onEmergencyStop() {
@@ -363,10 +301,10 @@ func (c *computerHUDController) onEmergencyStop() {
 	if c.gw != nil && c.gw.runner != nil {
 		c.gw.runner.CancelComputerApprovals("")
 	}
-	c.mu.Lock()
+	c.ops.Lock()
+	defer c.ops.Unlock()
 	host := c.host
 	if host == nil {
-		c.mu.Unlock()
 		return
 	}
 	c.emergencyNotice = true
@@ -377,28 +315,34 @@ func (c *computerHUDController) onEmergencyStop() {
 	if hold <= 0 {
 		hold = computerEmergencyToastTTL
 	}
-	wasOpen := c.hudOpen
 	payload := computerHUDPayload{
 		Locale:          c.gw.currentComputerLocale(),
 		EmergencyNotice: true,
 	}
-	c.emergencyTimer = time.AfterFunc(hold, c.clearEmergencyNotice)
-	c.mu.Unlock()
+	c.emergencySeq++
+	seq := c.emergencySeq
+	c.emergencyTimer = time.AfterFunc(hold, func() { c.clearEmergencyNotice(seq) })
+	c.displayHUD(host, payload)
+}
 
-	if wasOpen {
-		_ = host.Dispatch(computerHUDKey, payload)
-		return
+func (c *computerHUDController) displayHUD(host computerOverlayHost, payload computerHUDPayload) {
+	if c.hudOpen {
+		if host.Dispatch(computerHUDKey, payload) == nil {
+			return
+		}
+		_ = host.Close(computerHUDKey)
+		c.hudOpen = false
 	}
-	if _, err := host.Open(overlay.OpenSpec{
+	state, err := host.Open(overlay.OpenSpec{
 		Key:                computerHUDKey,
 		Title:              "Hoxi Computer Control",
 		HTML:               buildComputerHUDHTML(payload),
-		Width:              320,
+		Width:              computerHUDWidth,
 		Height:             computerHUDHeight,
-		MinWidth:           260,
-		MinHeight:          48,
-		MaxWidth:           440,
-		MaxHeight:          56,
+		MinWidth:           480,
+		MinHeight:          computerHUDHeight,
+		MaxWidth:           540,
+		MaxHeight:          computerHUDMaxHeight,
 		Placement:          overlay.PlacementTopCenter,
 		AlwaysOnTop:        true,
 		ClickThrough:       false,
@@ -407,31 +351,29 @@ func (c *computerHUDController) onEmergencyStop() {
 		Resizable:          false,
 		Opacity:            0.96,
 		RememberBounds:     true,
-	}); err == nil {
-		c.mu.Lock()
-		if c.host == host && c.emergencyNotice {
-			c.hudOpen = true
-		}
-		c.mu.Unlock()
+	})
+	if err != nil {
+		return
 	}
+	// Remember the dragged position, not a previously expanded list.
+	if state.Bounds.Height > computerHUDHeight {
+		height := computerHUDHeight
+		_, _ = host.Update(computerHUDKey, overlay.UpdatePatch{Height: &height})
+	}
+	c.hudOpen = true
 }
 
-func (c *computerHUDController) clearEmergencyNotice() {
-	c.mu.Lock()
-	if !c.emergencyNotice {
-		c.mu.Unlock()
+func (c *computerHUDController) clearEmergencyNotice(seq uint64) {
+	c.ops.Lock()
+	defer c.ops.Unlock()
+	if !c.emergencyNotice || seq != c.emergencySeq {
 		return
 	}
 	c.emergencyNotice = false
 	c.emergencyTimer = nil
-	host := c.host
-	closeHUD := !c.hasPrimary && c.hudOpen
-	if closeHUD {
+	if !c.hasPrimary && c.hudOpen && c.host != nil {
 		c.hudOpen = false
-	}
-	c.mu.Unlock()
-	if host != nil && closeHUD {
-		_ = host.Close(computerHUDKey)
+		_ = c.host.Close(computerHUDKey)
 	}
 }
 
@@ -439,6 +381,8 @@ func (c *computerHUDController) onActionFeedback(ev computer.ActionFeedback) {
 	if c == nil {
 		return
 	}
+	c.ops.Lock()
+	defer c.ops.Unlock()
 	switch ev.Phase {
 	case computer.ActionFeedbackBeforeForeground:
 		c.hideBeacon(true)
@@ -450,7 +394,6 @@ func (c *computerHUDController) onActionFeedback(ev computer.ActionFeedback) {
 }
 
 func (c *computerHUDController) hideBeacon(waitSettle bool) {
-	c.mu.Lock()
 	host := c.host
 	if c.beaconTimer != nil {
 		c.beaconTimer.Stop()
@@ -459,7 +402,6 @@ func (c *computerHUDController) hideBeacon(waitSettle bool) {
 	wasVisible := c.beaconOpen && c.beaconVisible
 	c.beaconVisible = false
 	settle := c.beaconHideSettle
-	c.mu.Unlock()
 
 	if host == nil || !wasVisible {
 		return
@@ -498,10 +440,8 @@ func (c *computerHUDController) showBeacon(ev computer.ActionFeedback) {
 	bounds, payload := computeBeaconGeometry(ev.TargetRect)
 	payload.Action = ev.Action
 
-	c.mu.Lock()
 	host := c.host
 	if host == nil || !c.hasPrimary {
-		c.mu.Unlock()
 		return
 	}
 	c.beaconSeq++
@@ -516,7 +456,6 @@ func (c *computerHUDController) showBeacon(ev computer.ActionFeedback) {
 		c.beaconTimer.Stop()
 		c.beaconTimer = nil
 	}
-	c.mu.Unlock()
 
 	if !open {
 		x, y := bounds.X, bounds.Y
@@ -545,13 +484,9 @@ func (c *computerHUDController) showBeacon(ev computer.ActionFeedback) {
 		if err != nil {
 			return
 		}
-		c.mu.Lock()
-		if c.host == host && c.beaconSeq == seq && c.hasPrimary {
-			c.beaconOpen = true
-			c.beaconVisible = true
-			c.beaconTimer = time.AfterFunc(hold, func() { c.hideBeaconIfSeq(seq) })
-		}
-		c.mu.Unlock()
+		c.beaconOpen = true
+		c.beaconVisible = true
+		c.beaconTimer = time.AfterFunc(hold, func() { c.hideBeaconIfSeq(seq) })
 		return
 	}
 
@@ -564,28 +499,22 @@ func (c *computerHUDController) showBeacon(ev computer.ActionFeedback) {
 		Height:  &h,
 		Visible: &visible,
 	}); err != nil {
-		c.mu.Lock()
+		_ = host.Close(computerBeaconKey)
 		c.beaconOpen = false
 		c.beaconVisible = false
-		c.mu.Unlock()
 		return
 	}
 	_ = host.Dispatch(computerBeaconKey, payload)
-	c.mu.Lock()
-	if c.host == host && c.beaconSeq == seq && c.hasPrimary {
-		c.beaconVisible = true
-		c.beaconTimer = time.AfterFunc(hold, func() { c.hideBeaconIfSeq(seq) })
-	}
-	c.mu.Unlock()
+	c.beaconVisible = true
+	c.beaconTimer = time.AfterFunc(hold, func() { c.hideBeaconIfSeq(seq) })
 }
 
 func (c *computerHUDController) hideBeaconIfSeq(seq uint64) {
-	c.mu.Lock()
+	c.ops.Lock()
+	defer c.ops.Unlock()
 	if c.beaconSeq != seq {
-		c.mu.Unlock()
 		return
 	}
-	c.mu.Unlock()
 	c.hideBeacon(false)
 }
 
@@ -594,53 +523,74 @@ func (c *computerHUDController) handleHUDMessage(_ string, rawJSON string) {
 		return
 	}
 	var msg struct {
-		Action string `json:"action"`
+		computer.GrantTarget
+		Action    string `json:"action"`
+		SessionID string `json:"sessionID"`
+		Paused    *bool  `json:"paused"`
+		Expanded  bool   `json:"expanded"`
 	}
 	if err := json.Unmarshal([]byte(rawJSON), &msg); err != nil {
 		return
 	}
-	switch strings.TrimSpace(msg.Action) {
+	switch msg.Action {
 	case "stop":
 		c.gw.computer.Stop()
 		if c.gw.runner != nil {
 			c.gw.runner.CancelComputerApprovals("")
 		}
-	case "pause":
-		c.mu.Lock()
-		has := c.hasPrimary
-		scope := c.primaryScope
-		paused := c.primaryPaused
-		c.mu.Unlock()
-		if !has {
+	case "ready", "expand":
+		c.ops.Lock()
+		defer c.ops.Unlock()
+		host := c.host
+		if host == nil || !c.hudOpen {
 			return
 		}
-		nextPaused := !paused
-		c.gw.computer.Pause(scope, nextPaused)
-		if nextPaused && c.gw.runner != nil {
-			c.gw.runner.CancelComputerApprovals(scope.SessionID)
-		}
-	case "inspect":
-		c.mu.Lock()
-		has := c.hasPrimary
-		scope := c.primaryScope
-		c.mu.Unlock()
-		c.gw.dialogMu.RLock()
-		focusFn := c.gw.onFocusDesktop
-		c.gw.dialogMu.RUnlock()
-		if focusFn != nil {
-			if has {
-				focusFn(scope.Directory, scope.SessionID)
+		// Native WebViews may drop dispatches while the page is loading.
+		if msg.Action == "ready" {
+			if c.emergencyNotice {
+				c.displayHUD(host, computerHUDPayload{Locale: c.gw.currentComputerLocale(), EmergencyNotice: true})
 			} else {
-				focusFn("", "")
+				c.renderGrants(c.gw.computer.ActiveGrants())
 			}
+			return
 		}
-		intent := DesktopIntent{Action: DesktopIntentActionOpenComputer}
-		if has {
+		height := computerHUDHeight
+		if n := len(c.gw.computer.ActiveGrants()); msg.Expanded && n > 1 {
+			height = min(computerHUDMaxHeight, height+6+46*n)
+		}
+		_, _ = host.Update(computerHUDKey, overlay.UpdatePatch{Height: &height})
+	case "inspect", "pause":
+		// Resolve the row the user clicked, never the new primary after an
+		// intervening update. Only the service supplies the directory.
+		if msg.SessionID == "" || msg.AppID == "" || msg.ControlID == "" {
+			return
+		}
+		for _, grant := range c.gw.computer.ActiveGrants() {
+			scope := grant.Scope
+			if scope.SessionID != msg.SessionID || grant.App.ID != msg.AppID || grant.ControlID != msg.ControlID {
+				continue
+			}
+			if msg.Action == "pause" {
+				if msg.Paused == nil || *msg.Paused == grant.Paused || !c.gw.computer.PauseForGrant(scope, msg.GrantTarget, *msg.Paused) {
+					return
+				}
+				if *msg.Paused && c.gw.runner != nil {
+					c.gw.runner.CancelComputerApprovals(scope.SessionID)
+				}
+				return
+			}
+			c.gw.dialogMu.RLock()
+			focusFn := c.gw.onFocusDesktop
+			c.gw.dialogMu.RUnlock()
+			if focusFn != nil {
+				focusFn(scope.Directory, scope.SessionID)
+			}
+			intent := DesktopIntent{Action: DesktopIntentActionOpenComputer, Directory: scope.Directory}
 			if validDesktopEntityID(scope.SessionID, desktopSessionIDPrefix) {
 				intent.SessionID = scope.SessionID
 			}
-			intent.Directory = scope.Directory
+			c.gw.QueueDesktopIntent(intent)
+			return
 		}
-		c.gw.QueueDesktopIntent(intent)
 	}
 }

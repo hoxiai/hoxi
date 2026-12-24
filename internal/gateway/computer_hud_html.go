@@ -27,11 +27,11 @@ func buildComputerHUDHTML(initial computerHUDPayload) string {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
   }
   .wrap {
-    width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
-    padding: 4px 6px;
+    width: 100%; height: 100%; display: flex; flex-direction: column; gap: 4px;
+    padding: 5px 6px;
   }
   .pill {
-    width: 100%; height: 38px;
+    width: 100%; height: 38px; flex: none;
     display: flex; align-items: center; gap: 7px;
     padding: 0 9px 0 11px;
     border-radius: 999px;
@@ -56,13 +56,19 @@ func buildComputerHUDHTML(initial computerHUDPayload) string {
   .dot.yielding { animation: pulse 0.9s ease-in-out infinite; }
   .dot.emergency { background: #f87171; }
   @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
-  .app {
-    font-weight: 600; max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .badge {
-    font-size: 11px; color: rgba(226, 232, 240, 0.78);
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0;
-  }
+  .owner { display: flex; gap: 5px; align-items: center; flex: 1; min-width: 0; }
+  .project, .app, .badge, .session { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .project { font-weight: 650; max-width: 60%; }
+  .arrow, .session, .badge { color: rgba(226, 232, 240, 0.78); font-size: 11px; }
+  .badge { max-width: 100px; flex: 0 0 auto; }
+  .list { background: rgba(17, 20, 27, 0.96); color: #f3f6fb; border-radius: 14px; overflow-y: auto; }
+  .row { display: flex; align-items: center; height: 46px; gap: 8px; padding: 0 10px; font-size: 12px; }
+  .row + .row { border-top: 1px solid rgba(255,255,255,0.1); }
+  .details { flex: 1; min-width: 0; }
+  .session { margin-top: 2px; }
+  #chat { display: none; }
+  .details:hover #chat:not(:empty) { display: block; }
+  .emergency .details { flex: none; }
   .chip {
     font-size: 10px; font-weight: 600; letter-spacing: 0.02em;
     padding: 2px 5px; border-radius: 5px;
@@ -93,9 +99,12 @@ func buildComputerHUDHTML(initial computerHUDPayload) string {
 <div class="wrap">
   <div id="pill" class="pill">
     <span id="dot" class="dot"></span>
-    <span id="app" class="app"></span>
+    <div class="details">
+      <div id="owner" class="owner"></div>
+      <div id="chat" class="session"></div>
+    </div>
     <span id="badge" class="badge"></span>
-    <span id="extra" class="chip hidden"></span>
+    <button id="extra" class="chip hidden" type="button" aria-controls="list"></button>
     <span id="ks" class="chip hidden" title="Double-tap Esc">Esc×2</span>
     <div id="actions" class="actions">
       <button id="btnInspect" type="button"></button>
@@ -103,12 +112,15 @@ func buildComputerHUDHTML(initial computerHUDPayload) string {
       <button id="btnStop" type="button" class="stop"></button>
     </div>
   </div>
+  <div id="list" class="list hidden"></div>
 </div>
 <script>
 (function() {
   var pill = document.getElementById("pill");
   var dot = document.getElementById("dot");
-  var appEl = document.getElementById("app");
+  var ownerEl = document.getElementById("owner");
+  var chatEl = document.getElementById("chat");
+  var listEl = document.getElementById("list");
   var badgeEl = document.getElementById("badge");
   var extraEl = document.getElementById("extra");
   var ksEl = document.getElementById("ks");
@@ -135,61 +147,114 @@ func buildComputerHUDHTML(initial computerHUDPayload) string {
     if (e.target && e.target.closest && e.target.closest("button")) return;
     postHost({ __hoxiNativeDrag: true });
   });
-  btnInspect.addEventListener("click", function() { postHost({ action: "inspect" }); });
-  btnPause.addEventListener("click", function() { postHost({ action: "pause" }); });
   btnStop.addEventListener("click", function() { postHost({ action: "stop" }); });
 
-  function render(st) {
-    if (!st) return;
-    var zh = st.locale === "zh-CN";
-    if (st.emergencyNotice) {
+  var zh, grants = [], expanded = false, rows = 0;
+  extraEl.onclick = function() { expanded = !expanded; renderList(); };
+
+  function mode(g) {
+    if (g.executionMode === "background") return zh ? "仅后台" : "Background";
+    if (g.executionMode === "foreground") return zh ? "前台" : "Foreground";
+    return zh ? "智能后台" : "Smart bg";
+  }
+  function status(g) {
+    if (g.paused) return zh ? "已暂停" : "Paused";
+    if (g.yieldingToUser) return zh ? "等你停手中…" : "Yielding…";
+    if (g.inFlight) {
+      var labels = { click:"点击", type:"输入", key:"按键", move:"移动鼠标", drag:"拖动", scroll:"滚动", focus:"聚焦窗口", menu:"操作菜单", batch:"批量操作" };
+      var action = g.inFlightAction || "";
+      return zh ? "正在" + (labels[action] || "执行 " + action) : "Running " + action;
+    }
+    if (g.blockedAction) return (zh ? "已拦截 " : "Blocked ") + g.blockedAction;
+    return mode(g) + (zh ? " · 待命" : " · Idle");
+  }
+  function add(parent, tag, cls, text) {
+    var el = document.createElement(tag);
+    el.className = cls;
+    if (text) el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  }
+  function bind(g, dot, owner, badge, inspect, pause) {
+    var project = g.projectName || (zh ? "未知项目" : "Unknown project");
+    var app = g.appName || "Hoxi";
+    var chat = g.sessionTitle || g.sessionID;
+    owner.textContent = "";
+    add(owner, "bdi", "project", project);
+    add(owner, "span", "arrow", "→");
+    add(owner, "bdi", "app", app);
+    dot.className = "dot" + (g.paused ? " paused" : g.yieldingToUser ? " yielding" : g.inFlight ? " active" : g.blockedAction ? " paused" : "");
+    badge.textContent = status(g);
+    badge.title = badge.textContent;
+    owner.title = [project + " → " + app, (zh ? "会话：" : "Chat: ") + chat, mode(g), status(g)].join("\n");
+    inspect.textContent = zh ? "面板" : "Panel";
+    inspect.title = (zh ? "定位到会话：" : "Go to chat: ") + chat;
+    pause.textContent = g.paused ? "▶" : "❚❚";
+    pause.title = (g.paused ? (zh ? "恢复" : "Resume") : (zh ? "暂停" : "Pause")) + " · " + project + " → " + app;
+    function onTargetClick(button, fn) {
+      button.onpointerdown = function() { button.pressedID = g.controlID; };
+      button.onclick = function(ev) {
+        if (ev.detail && button.pressedID !== g.controlID) return;
+        fn();
+      };
+    }
+    onTargetClick(inspect, function() {
+      if (expanded) { expanded = false; renderList(); }
+      postHost({action:"inspect", sessionID:g.sessionID, appID:g.appID, controlID:g.controlID});
+    });
+    onTargetClick(pause, function() {
+      postHost({action:"pause", sessionID:g.sessionID, appID:g.appID, controlID:g.controlID, paused:!g.paused});
+    });
+  }
+  function renderList() {
+    if (grants.length < 2) expanded = false;
+    var next = expanded ? grants.length : 0;
+    if (rows !== next) postHost({action:"expand", expanded:expanded});
+    rows = next;
+    extraEl.classList.toggle("hidden", grants.length < 2);
+    extraEl.textContent = expanded ? "−" : "+" + (grants.length - 1);
+    extraEl.title = zh ? "所有已授权应用" : "All authorized apps";
+    extraEl.setAttribute("aria-expanded", String(expanded));
+    listEl.classList.toggle("hidden", !expanded);
+    var scroll = listEl.scrollTop;
+    listEl.textContent = "";
+    if (!expanded) return;
+    grants.forEach(function(g) {
+      var row = add(listEl, "div", "row");
+      var dot = add(row, "span", "dot");
+      var details = add(row, "div", "details");
+      var owner = add(details, "div", "owner");
+      add(details, "div", "session", g.sessionTitle || g.sessionID);
+      bind(g, dot, owner, add(row, "span", "badge"), add(row, "button", ""), add(row, "button", "icon"));
+    });
+    listEl.scrollTop = scroll;
+  }
+
+  function render(payload) {
+    if (!payload) return;
+    zh = payload.locale === "zh-CN";
+    grants = payload.grants || [];
+    renderList();
+    if (payload.emergencyNotice) {
       pill.className = "pill emergency";
       dot.className = "dot emergency";
-      appEl.textContent = zh ? "已通过 Esc×2 急停" : "Stopped via Esc×2";
+      ownerEl.title = "";
+      chatEl.textContent = "";
+      ownerEl.textContent = zh ? "已通过 Esc×2 急停" : "Stopped via Esc×2";
       badgeEl.textContent = "";
       extraEl.classList.add("hidden");
       ksEl.classList.add("hidden");
       actionsEl.classList.add("hidden");
       return;
     }
+    var st = grants.find(function(g) { return g.primary; }) || grants[0];
+    if (!st) return;
     pill.className = "pill";
     actionsEl.classList.remove("hidden");
-    appEl.textContent = st.appName || "Hoxi";
-    btnInspect.textContent = zh ? "面板" : "Panel";
+    bind(st, dot, ownerEl, badgeEl, btnInspect, btnPause);
+    chatEl.textContent = st.sessionTitle || st.sessionID;
     btnStop.textContent = zh ? "急停" : "Stop";
-    btnPause.textContent = st.paused ? "▶" : "❚❚";
-    btnPause.title = st.paused ? (zh ? "恢复" : "Resume") : (zh ? "暂停" : "Pause");
-
-    var dotCls = "dot";
-    var badge = "";
-    if (st.paused) {
-      dotCls += " paused";
-      badge = zh ? "已暂停" : "Paused";
-    } else if (st.yieldingToUser) {
-      dotCls += " yielding";
-      badge = zh ? "等你停手中…" : "Yielding…";
-    } else if (st.inFlight && st.inFlightAction) {
-      dotCls += " active";
-      badge = (zh ? "执行 " : "Running ") + st.inFlightAction;
-    } else if (st.blockedAction) {
-      dotCls += " paused";
-      badge = (zh ? "已拦截 " : "Blocked ") + st.blockedAction;
-    } else if (st.executionMode === "background") {
-      badge = zh ? "仅后台" : "Background";
-    } else if (st.executionMode === "foreground") {
-      badge = zh ? "前台" : "Foreground";
-    } else {
-      badge = zh ? "智能后台" : "Smart bg";
-    }
-    dot.className = dotCls;
-    badgeEl.textContent = badge;
-
-    if (st.extraCount > 0) {
-      extraEl.textContent = "+" + st.extraCount;
-      extraEl.classList.remove("hidden");
-    } else {
-      extraEl.classList.add("hidden");
-    }
+    btnStop.title = zh ? "停止所有会话的电脑控制" : "Stop computer control across all chats";
     if (st.killSwitchArmed && !st.paused) {
       ksEl.classList.remove("hidden");
       ksEl.title = zh ? "双击 Esc 立即全部停止" : "Double-tap Esc to stop all";
@@ -204,6 +269,7 @@ func buildComputerHUDHTML(initial computerHUDPayload) string {
     } catch (_) {}
   };
   render(` + initJSON + `);
+  postHost({action:"ready"});
 })();
 </script>
 </body>

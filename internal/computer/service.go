@@ -120,6 +120,9 @@ type Action struct {
 	Clear           bool     `json:"clear,omitempty"`
 }
 type Grant struct {
+	// ControlID changes on both reauthorization and pause/resume. Only the
+	// desktop DTO exposes it; it is not an agent capability.
+	ControlID        string        `json:"-"`
 	App              App           `json:"app"`
 	Scope            Scope         `json:"scope"`
 	Paused           bool          `json:"paused"`
@@ -398,6 +401,7 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 	s.generation++
 	grant := &sessionGrant{
 		Grant: Grant{
+			ControlID:     opaqueID(),
 			App:           *target,
 			Scope:         scope,
 			Active:        true,
@@ -425,10 +429,31 @@ func (s *Service) authorize(ctx context.Context, scope Scope, appID string, vers
 	return &copy, nil
 }
 func (s *Service) Pause(scope Scope, paused bool) {
+	s.PauseForGrant(scope, GrantTarget{}, paused)
+}
+
+// GrantTarget narrows a scope to the app and revision shown by the desktop.
+// Legacy scope-only callers omit both fields.
+type GrantTarget struct {
+	AppID     string `json:"appID,omitempty"`
+	ControlID string `json:"controlID,omitempty"`
+}
+
+func (t GrantTarget) matches(grant *sessionGrant) bool {
+	return grant != nil && (t.AppID == "" || grant.App.ID == t.AppID) &&
+		(t.ControlID == "" || grant.ControlID == t.ControlID)
+}
+
+func (s *Service) PauseForGrant(scope Scope, target GrantTarget, paused bool) bool {
 	s.mu.Lock()
+	if target != (GrantTarget{}) && !target.matches(s.grants[scope]) {
+		s.mu.Unlock()
+		return false
+	}
 	s.generation++
 	if grant := s.grants[scope]; grant != nil {
 		grant.generation = s.generation
+		grant.ControlID = opaqueID()
 		grant.Paused = paused
 		if paused {
 			grant.AutoApprove = false
@@ -445,14 +470,19 @@ func (s *Service) Pause(scope Scope, paused bool) {
 	}
 	s.syncKillSwitch()
 	s.notifyStateChanged()
+	return true
 }
 func (s *Service) SetAutoApprove(scope Scope, enabled bool) {
 	s.SetAutoApproveForApp(scope, "", enabled)
 }
 func (s *Service) SetAutoApproveForApp(scope Scope, appID string, enabled bool) bool {
+	return s.SetAutoApproveForGrant(scope, GrantTarget{AppID: appID}, enabled)
+}
+
+func (s *Service) SetAutoApproveForGrant(scope Scope, target GrantTarget, enabled bool) bool {
 	s.mu.Lock()
 	grant := s.grants[scope]
-	if grant == nil || grant.Paused || (appID != "" && grant.App.ID != appID) {
+	if !target.matches(grant) || grant.Paused {
 		s.mu.Unlock()
 		return false
 	}
@@ -465,7 +495,15 @@ func (s *Service) SetAutoApproveForApp(scope Scope, appID string, enabled bool) 
 	return true
 }
 func (s *Service) Revoke(scope Scope) {
+	s.RevokeGrant(scope, GrantTarget{})
+}
+
+func (s *Service) RevokeGrant(scope Scope, target GrantTarget) bool {
 	s.mu.Lock()
+	if target != (GrantTarget{}) && !target.matches(s.grants[scope]) {
+		s.mu.Unlock()
+		return false
+	}
 	s.generation++
 	var cleanup func()
 	if grant := s.grants[scope]; grant != nil {
@@ -484,6 +522,7 @@ func (s *Service) Revoke(scope Scope) {
 	s.releaseCaptureCache("")
 	s.syncKillSwitch()
 	s.notifyStateChanged()
+	return true
 }
 func (s *Service) ForgetSession(sessionID string) {
 	sessionID = strings.TrimSpace(sessionID)

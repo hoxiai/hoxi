@@ -109,6 +109,41 @@ func (f *fakeOverlayHost) emitMessage(key, raw string) {
 	}
 }
 
+type slowComputerHost struct {
+	*fakeOverlayHost
+	opening chan struct{}
+	proceed chan struct{}
+}
+
+func (h *slowComputerHost) Open(spec overlay.OpenSpec) (overlay.State, error) {
+	close(h.opening)
+	<-h.proceed
+	return h.fakeOverlayHost.Open(spec)
+}
+
+func TestComputerHUDCloseDuringOpen(t *testing.T) {
+	host := &slowComputerHost{newFakeOverlayHost(true), make(chan struct{}), make(chan struct{})}
+	ctrl := newComputerHUDController(&Gateway{})
+	ctrl.SetOverlayHost(host)
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		ctrl.onGrantsChanged([]computer.Grant{{Scope: computer.Scope{SessionID: "ses_test", Directory: "/demo"}}})
+	}()
+	<-host.opening
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		ctrl.Close()
+	}()
+	close(host.proceed)
+	<-opened
+	<-closed
+	if len(host.opened) != 0 || len(host.handlers) != 0 {
+		t.Fatal("close left an orphaned HUD or message handler")
+	}
+}
+
 func TestComputerHUDLifecycleActionsBeaconAndEmergencyStop(t *testing.T) {
 	desktop := &grantDesktop{
 		app: computer.App{
@@ -157,7 +192,13 @@ func TestComputerHUDLifecycleActionsBeaconAndEmergencyStop(t *testing.T) {
 	}
 
 	// Inspect message focuses desktop window and queues open-computer desktop intent.
-	host.emitMessage(computerHUDKey, `{"action":"inspect"}`)
+	emit := func(action string, paused bool) {
+		host.emitMessage(computerHUDKey, string(mustJSON(t, map[string]any{
+			"action": action, "sessionID": scope.SessionID, "appID": desktop.app.ID,
+			"controlID": svc.Current(scope).ControlID, "paused": paused,
+		})))
+	}
+	emit("inspect", false)
 	if focusedSession != scope.SessionID || focusedDir != scope.Directory {
 		t.Fatalf("expected focus handler called with scope, got dir=%q sid=%q", focusedDir, focusedSession)
 	}
@@ -190,11 +231,11 @@ func TestComputerHUDLifecycleActionsBeaconAndEmergencyStop(t *testing.T) {
 	}
 
 	// Pause button from HUD pauses the active grant and updates the HUD via Dispatch.
-	host.emitMessage(computerHUDKey, `{"action":"pause"}`)
+	emit("pause", true)
 	if cur := svc.Current(scope); cur == nil || !cur.Paused {
 		t.Fatalf("expected grant paused via HUD message, got %+v", cur)
 	}
-	host.emitMessage(computerHUDKey, `{"action":"pause"}`)
+	emit("pause", false)
 	if cur := svc.Current(scope); cur == nil || cur.Paused {
 		t.Fatalf("expected grant resumed via HUD message, got %+v", cur)
 	}

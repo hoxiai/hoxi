@@ -10,6 +10,7 @@ import {
 import { stopSessionTask } from "../../store/workspace-session-messages";
 import type { SessionInfo } from "../../services/sse-types";
 import { ArcSpinner, Spinner } from "../icons";
+import ComputerActivityMark from "../computer/ComputerActivityMark";
 import { resolveSubagentVisual, SubagentGlyph } from "../timeline/SubagentAvatar";
 import { t } from "../../i18n";
 import { badgeFor } from "./left-nav-helpers";
@@ -158,6 +159,7 @@ export function SubagentNavRow(props: SubagentNavRowProps) {
           />
         </Show>
 
+        <ComputerActivityMark sessionID={props.session.id} />
         <span
           class="truncate text-[12px] leading-snug min-w-0 flex-1"
           title={rowTooltip()}

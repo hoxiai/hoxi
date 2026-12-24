@@ -55,6 +55,11 @@ export interface ComputerApp { id: string; pid: number; name: string; bundleID: 
 export interface ComputerGrant {
   app: ComputerApp;
   scope: ComputerScope;
+  controlID?: string;
+  projectID?: string;
+  projectName?: string;
+  sessionTitle?: string;
+  primary?: boolean;
   paused: boolean;
   active: boolean;
   virtualDesktop?: boolean;
@@ -108,12 +113,12 @@ export const computerAPI = {
   active: (signal: AbortSignal) => request<{ grants: ComputerGrant[] }>("active", signal),
   state: (scope: ComputerScope, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("state", signal, scope),
   grant: (scope: ComputerScope, appID: string, locale: string, signal: AbortSignal, autoApprove?: boolean) => request<{ grant: ComputerGrant | null }>("grant", signal, scope, { appID, locale, ...(autoApprove ? { autoApprove: true } : {}) }),
-  revoke: (scope: ComputerScope, signal: AbortSignal) => request<{ grant: null }>("revoke", signal, scope, {}),
-  pause: (scope: ComputerScope, paused: boolean, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { paused }),
-  setAutoApprove: (scope: ComputerScope, autoApprove: boolean, signal: AbortSignal, appID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { autoApprove, ...(appID ? { appID } : {}) }),
-  setExecutionMode: (scope: ComputerScope, executionMode: ComputerExecutionMode, signal: AbortSignal, appID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { executionMode, ...(appID ? { appID } : {}) }),
+  revoke: (scope: ComputerScope, signal: AbortSignal, appID?: string, controlID?: string) => request<{ grant: null }>("revoke", signal, scope, { appID, controlID }),
+  pause: (scope: ComputerScope, paused: boolean, signal: AbortSignal, appID?: string, controlID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { paused, appID, controlID }),
+  setAutoApprove: (scope: ComputerScope, autoApprove: boolean, signal: AbortSignal, appID?: string, controlID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { autoApprove, appID, controlID }),
+  setExecutionMode: (scope: ComputerScope, executionMode: ComputerExecutionMode, signal: AbortSignal, appID?: string, controlID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { executionMode, appID, controlID }),
   setBackgroundOnly: (enabled: boolean, signal: AbortSignal) => request<{ backgroundOnly: boolean }>("background-only", signal, undefined, { enabled }),
-  setYieldToUser: (scope: ComputerScope, yieldToUser: boolean, signal: AbortSignal) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { yieldToUser }),
+  setYieldToUser: (scope: ComputerScope, yieldToUser: boolean, signal: AbortSignal, appID?: string, controlID?: string) => request<{ grant: ComputerGrant | null }>("pause", signal, scope, { yieldToUser, appID, controlID }),
   observe: (scope: ComputerScope, windowID: string, signal: AbortSignal, withImage = true) => request<ComputerSnapshot>("action", signal, scope, { action: withImage ? "screenshot" : "state", ...(windowID ? { windowID } : {}) }),
   stop: (signal: AbortSignal) => request<{ stopped: boolean }>("stop", signal, undefined, {}),
 };

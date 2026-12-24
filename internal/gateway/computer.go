@@ -32,6 +32,8 @@ func (g *Gateway) SetComputerAgentToken(token string) {
 type ComputerAppConfirmation struct {
 	App              computer.App
 	Scope            computer.Scope
+	ProjectName      string
+	SessionTitle     string
 	Locale           string
 	RequestedByAgent bool
 	AutoApprove      bool
@@ -87,7 +89,11 @@ func (g *Gateway) confirmComputerGrant(ctx context.Context, scope computer.Scope
 		return nil, http.StatusServiceUnavailable, errors.New("native_desktop_app_confirmation_required")
 	}
 	version := g.computer.AuthorizationVersion()
-	accepted, err := confirm(ctx, ComputerAppConfirmation{App: app, Scope: scope, Locale: locale, RequestedByAgent: byAgent, AutoApprove: opts.AutoApprove})
+	owner := g.computerOwnerFor(scope)
+	accepted, err := confirm(ctx, ComputerAppConfirmation{
+		App: app, Scope: scope, Locale: locale, RequestedByAgent: byAgent, AutoApprove: opts.AutoApprove,
+		ProjectName: owner.ProjectName, SessionTitle: owner.SessionTitle,
+	})
 	if err != nil || !accepted || ctx.Err() != nil || version != g.computer.AuthorizationVersion() {
 		return nil, http.StatusForbidden, errors.New("app_permission_not_granted")
 	}
@@ -264,7 +270,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 405, "GET_required")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"grants": g.computer.ActiveGrants()})
+		writeJSON(w, 200, map[string]any{"grants": g.computerGrantsForUI(g.computer.ActiveGrants())})
 		return
 	}
 	if operation == "stop" {
@@ -287,7 +293,7 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 405, "GET_required")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
+		writeJSON(w, 200, map[string]any{"grant": g.computerGrantForUI(g.computer.Current(scope))})
 		return
 	}
 	if r.Method != "POST" {
@@ -336,21 +342,35 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, status, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"grant": grant})
+		writeJSON(w, 200, map[string]any{"grant": g.computerGrantForUI(grant)})
 	case "revoke":
-		g.computer.Revoke(scope)
+		var target computer.GrantTarget
+		if r.ContentLength != 0 && decodeComputerJSON(w, r, &target) != nil {
+			writeJSONError(w, 400, "invalid_computer_action")
+			return
+		}
+		if !g.computer.RevokeGrant(scope, target) {
+			writeJSONError(w, 409, "app_grant_changed_or_paused")
+			return
+		}
 		g.runner.CancelComputerApprovals(scope.SessionID)
 		writeJSON(w, 200, map[string]any{"grant": nil})
 	case "pause":
 		var req struct {
+			computer.GrantTarget
 			Paused        *bool   `json:"paused,omitempty"`
 			AutoApprove   *bool   `json:"autoApprove,omitempty"`
 			ExecutionMode *string `json:"executionMode,omitempty"`
 			YieldToUser   *bool   `json:"yieldToUser,omitempty"`
-			AppID         string  `json:"appID,omitempty"`
 		}
 		if decodeComputerJSON(w, r, &req) != nil || (req.Paused == nil && req.AutoApprove == nil && req.ExecutionMode == nil && req.YieldToUser == nil) {
 			writeJSONError(w, 400, "paused_required")
+			return
+		}
+		// Pausing rotates the control ID. Never partly apply a versioned
+		// request that would reuse its old ID for another setting.
+		if req.ControlID != "" && req.Paused != nil && (req.ExecutionMode != nil || req.AutoApprove != nil || req.YieldToUser != nil) {
+			writeJSONError(w, 400, "invalid_computer_action")
 			return
 		}
 		var parsedMode computer.ExecutionMode
@@ -370,31 +390,29 @@ func (g *Gateway) handleComputer(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if parsedMode != "" {
-			if err := g.computer.SetExecutionModeForApp(scope, strings.TrimSpace(req.AppID), parsedMode); err != nil {
+			if err := g.computer.SetExecutionModeForGrant(scope, req.GrantTarget, parsedMode); err != nil {
 				writeJSONError(w, 409, err.Error())
 				return
 			}
 		}
 		if req.Paused != nil {
-			g.computer.Pause(scope, *req.Paused)
+			if !g.computer.PauseForGrant(scope, req.GrantTarget, *req.Paused) {
+				writeJSONError(w, 409, "app_grant_changed_or_paused")
+				return
+			}
 			if *req.Paused {
 				g.runner.CancelComputerApprovals(scope.SessionID)
 			}
 		}
-		if req.AutoApprove != nil {
-			if appID := strings.TrimSpace(req.AppID); appID != "" {
-				if !g.computer.SetAutoApproveForApp(scope, appID, *req.AutoApprove) {
-					writeJSONError(w, 409, "app_grant_changed_or_paused")
-					return
-				}
-			} else {
-				g.computer.SetAutoApprove(scope, *req.AutoApprove)
-			}
+		if req.AutoApprove != nil && !g.computer.SetAutoApproveForGrant(scope, req.GrantTarget, *req.AutoApprove) {
+			writeJSONError(w, 409, "app_grant_changed_or_paused")
+			return
 		}
-		if req.YieldToUser != nil {
-			g.computer.SetYieldToUser(scope, *req.YieldToUser)
+		if req.YieldToUser != nil && !g.computer.SetYieldForGrant(scope, req.GrantTarget, *req.YieldToUser) {
+			writeJSONError(w, 409, "app_grant_changed_or_paused")
+			return
 		}
-		writeJSON(w, 200, map[string]any{"grant": g.computer.Current(scope)})
+		writeJSON(w, 200, map[string]any{"grant": g.computerGrantForUI(g.computer.Current(scope))})
 	case "action":
 		type computerBatchStep struct {
 			Action          string   `json:"action"`

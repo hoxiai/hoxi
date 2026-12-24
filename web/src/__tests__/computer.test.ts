@@ -1,12 +1,32 @@
-import { computerAPI } from "../services/computer";
+import { computerAPI, type ComputerGrant } from "../services/computer";
 import { getGatewayToken, setGatewayToken } from "../services/http";
 import { hoxiAPI } from "../services/api";
 import type { PermissionRequest } from "../services/sse-types";
-import { approveComputerContinuousInput, resolveElementWindowBounds } from "../store/computer";
+import {
+  approveComputerContinuousInput, computerProjectName, computerSessionTitle,
+  primaryComputerGrant, resolveElementWindowBounds,
+} from "../store/computer";
 import { extractDescription, isComputerTool, kiloToolIconName } from "../components/timeline/tool-card-helpers";
 import { assertDeepEqual, assertEqual, assertTrue, describe, it } from "./test-harness";
 
 describe("desktop computer transport", () => {
+  it("uses the actual input owner and strips generated worktree names on both platforms", () => {
+    const grant: ComputerGrant = {
+      scope: { sessionID: "ses_bg", directory: "/projects/shop/.hoxi/worktrees/opaque" },
+      active: true, paused: false,
+      app: { id: "1", pid: 1, name: "Editor", bundleID: "test", path: "/Editor", started: "1", blocked: false },
+    };
+    assertEqual(computerProjectName(grant), "shop");
+    assertEqual(computerSessionTitle(grant), "ses_bg");
+    grant.scope.directory = "C:\\code\\beta\\.hoxi\\worktrees\\opaque";
+    assertEqual(computerProjectName(grant), "beta");
+    const owner = { ...grant, primary: true, projectName: "Catalog", sessionTitle: "Audit" };
+    assertEqual(computerProjectName(owner), "Catalog");
+    assertEqual(computerSessionTitle(owner), "Audit");
+    assertEqual(primaryComputerGrant([grant, owner]), owner);
+    assertEqual(primaryComputerGrant([{ ...grant, paused: true }, grant]), grant);
+  });
+
   it("keeps app grants and observations within the selected chat and worktree", async () => {
     const previous = { fetch: globalThis.fetch, token: getGatewayToken() };
     const calls: Array<{ url: URL; init: RequestInit }> = [];
@@ -78,6 +98,8 @@ describe("desktop computer transport", () => {
       assertDeepEqual(JSON.parse(calls[18].init.body as string), { action: "start", mountWorkspace: true, workspaceReadOnly: true, autoApprove: true });
       await computerAPI.stopVirtualDesktop(scope, signal);
       assertDeepEqual(JSON.parse(calls[19].init.body as string), { action: "stop" });
+      await computerAPI.pause(scope, false, signal, "app-one");
+      assertDeepEqual(JSON.parse(calls[20].init.body as string), { paused: false, appID: "app-one" });
       assertTrue(!("input" in computerAPI), "UI must not expose an input bypass");
     } finally { globalThis.fetch = previous.fetch; setGatewayToken(previous.token); }
   });

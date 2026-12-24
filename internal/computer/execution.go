@@ -96,6 +96,10 @@ func (s *Service) SetExecutionMode(scope Scope, mode ExecutionMode) error {
 }
 
 func (s *Service) SetExecutionModeForApp(scope Scope, appID string, mode ExecutionMode) error {
+	return s.SetExecutionModeForGrant(scope, GrantTarget{AppID: appID}, mode)
+}
+
+func (s *Service) SetExecutionModeForGrant(scope Scope, target GrantTarget, mode ExecutionMode) error {
 	normalized, err := ParseExecutionMode(string(mode))
 	if err != nil {
 		return err
@@ -106,7 +110,7 @@ func (s *Service) SetExecutionModeForApp(scope Scope, appID string, mode Executi
 		return errBackgroundOnly
 	}
 	grant := s.grants[scope]
-	if grant == nil || appID != "" && grant.App.ID != appID {
+	if !target.matches(grant) {
 		s.mu.Unlock()
 		return errors.New("app_grant_changed_or_paused")
 	}
@@ -128,12 +132,20 @@ func (s *Service) SetExecutionModeForApp(scope Scope, appID string, mode Executi
 }
 
 func (s *Service) SetYieldToUser(scope Scope, enabled bool) {
+	s.SetYieldForGrant(scope, GrantTarget{}, enabled)
+}
+
+func (s *Service) SetYieldForGrant(scope Scope, target GrantTarget, enabled bool) bool {
 	s.mu.Lock()
-	if grant := s.grants[scope]; grant != nil {
-		grant.YieldToUser = enabled
+	grant := s.grants[scope]
+	if !target.matches(grant) {
+		s.mu.Unlock()
+		return false
 	}
+	grant.YieldToUser = enabled
 	s.mu.Unlock()
 	s.notifyStateChanged()
+	return true
 }
 
 // ActiveGrants returns a deterministically ordered snapshot of all currently

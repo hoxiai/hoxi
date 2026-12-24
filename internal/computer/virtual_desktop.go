@@ -384,6 +384,7 @@ func (s *Service) StartVirtualDesktop(ctx context.Context, scope Scope, rawOpts 
 	s.generation++
 	grant := &sessionGrant{
 		Grant: Grant{
+			ControlID:      opaqueID(),
 			App:            app,
 			Scope:          scope,
 			Active:         true,

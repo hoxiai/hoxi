@@ -2,6 +2,7 @@
 import { batch, createEffect, createMemo, createSelector, createSignal, For, onCleanup, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import { Presence } from "../motion/Presence";
+import ComputerActivityMark from "../computer/ComputerActivityMark";
 import { Archive, Inbox, Plus, Pencil, Layers } from "lucide-solid";
 import {
   activeWorkspaceFolders,
@@ -169,6 +170,7 @@ export default function SingleProjectNavView(props: {
             <span class="truncate text-[15px] font-semibold text-[var(--text-primary)]">
               {currentProjectName() || t("timeline.selectFolder")}
             </span>
+            <ComputerActivityMark directory={workspace.rootDir} />
             <Show when={currentFolders().length > 1}>
               <span class="shrink-0 rounded px-1.5 py-0.2 text-[11px] font-mono bg-[var(--bg-inset)] text-[var(--text-muted)]">
                 {currentFolders().length}
@@ -286,6 +288,7 @@ export default function SingleProjectNavView(props: {
                           class="w-3.5 h-3.5 shrink-0"
                         />
                         <span class="truncate text-[13px]">{proj.name}</span>
+                        <ComputerActivityMark projectID={proj.workspaceId} directory={proj.path} />
                         <Show when={projPendingCollab() > 0}>
                           <span
                             data-dropdown-project-collab-badge={proj.path}

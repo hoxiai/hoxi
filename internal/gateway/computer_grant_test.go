@@ -462,6 +462,14 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 	if activeRec.Code != http.StatusOK || !strings.Contains(activeRec.Body.String(), `"Fixture"`) || !strings.Contains(activeRec.Body.String(), `"executionMode":"background"`) {
 		t.Fatalf("active endpoint did not return grant: %d %s", activeRec.Code, activeRec.Body.String())
 	}
+	for _, res := range []*httptest.ResponseRecorder{okGrant, activeRec, uiReq(http.MethodGet, "state", "")} {
+		if !strings.Contains(res.Body.String(), `"projectName":"`+filepath.Base(root)+`"`) {
+			t.Fatalf("desktop grant missing the project: %s", res.Body.String())
+		}
+	}
+	if res := uiReq(http.MethodPost, "pause", `{"appID":"stale","paused":true}`); res.Code != http.StatusConflict || !strings.Contains(uiReq(http.MethodGet, "state", "").Body.String(), `"paused":false`) {
+		t.Fatal("stale button changed the replacement grant")
+	}
 	if badMethod := uiReq(http.MethodPost, "active", `{}`); badMethod.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /active must be 405, got %d", badMethod.Code)
 	}
@@ -525,6 +533,9 @@ func TestComputerExecutionModeYieldAndActiveRoute(t *testing.T) {
 		rec := httptest.NewRecorder()
 		gw.handleComputer(rec, r)
 		return rec
+	}
+	if res := agentAction(`{"action":"status"}`); res.Code != 200 || strings.Contains(res.Body.String(), `"projectName"`) || strings.Contains(res.Body.String(), `"sessionTitle"`) {
+		t.Fatalf("agent status must not gain desktop labels: %d %s", res.Code, res.Body.String())
 	}
 	for _, tc := range []struct {
 		name string

@@ -27,6 +27,7 @@ import { downloadSessionExport } from "../timeline/session-export";
 import { t } from "../../i18n";
 import { badgeFor } from "./left-nav-helpers";
 import SessionPullRequestPill from "./SessionPullRequestPill";
+import ComputerActivityMark from "../computer/ComputerActivityMark";
 import { fetchPullRequests, type ForgePullRequest } from "../../services/forge";
 import { useCollapsibleDrawerMount } from "./SessionHistory";
 import { SessionRenamePopover } from "./SessionRenamePopover";
@@ -323,6 +324,7 @@ export function SessionNavItem(props: SessionNavItemProps) {
                 title={t("timeline.turnCompleted")}
               />
             </Show>
+            <ComputerActivityMark sessionID={props.session.id} />
             <Show when={collabBadge()}>
               {(cb) => (
                 <span

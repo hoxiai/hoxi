@@ -18,11 +18,14 @@ import {
   XCircle,
 } from "lucide-solid";
 import {
+  computerProjectName,
+  computerSessionTitle,
   createComputerController,
   type ComputerDispatchTier,
   type ComputerExecutionMode,
 } from "../../store/workspace";
 import { t } from "../../i18n";
+import { computerStatusLabel } from "./computer-activity";
 import ComputerGroundingCard from "./ComputerGroundingCard";
 import ComputerSnapshotView from "./ComputerSnapshotView";
 import ComputerVirtualDesktopCard from "./ComputerVirtualDesktopCard";
@@ -411,6 +414,14 @@ export default function ComputerInspector() {
           >
             {(grant) => (
               <div class="space-y-2 rounded-xl bg-[var(--accent-surface)]/30 p-2.5">
+                <div class="min-w-0 space-y-0.5 text-[11.5px]">
+                  <p class="truncate font-semibold" title={computerProjectName(grant())}>
+                    {t("computer.ownerProject", { name: computerProjectName(grant()) })}
+                  </p>
+                  <p class="truncate text-[var(--text-muted)]" title={computerSessionTitle(grant())}>
+                    {t("computer.ownerSession", { name: computerSessionTitle(grant()) })}
+                  </p>
+                </div>
                 {/* Active App Header */}
                 <div class="flex items-center justify-between gap-2">
                   <div class="flex items-center gap-1.5 min-w-0">
@@ -433,15 +444,8 @@ export default function ComputerInspector() {
                       {grant().app.name}
                       <span class="ml-1 font-normal text-[11px] text-[var(--text-muted)]">
                         ·{" "}
-                        {grant().paused
-                          ? t("computer.paused")
-                          : grant().yieldingToUser
-                            ? t("computer.statusYielding")
-                            : grant().inFlight && grant().inFlightAction
-                              ? t("computer.statusRunningAction", {
-                                  action: grant().inFlightAction ?? "",
-                                })
-                              : t("computer.authorized")}
+                        {grant().paused || grant().yieldingToUser || grant().inFlight || grant().blockedAction
+                          ? computerStatusLabel(grant()) : t("computer.authorized")}
                       </span>
                     </p>
                   </div>
