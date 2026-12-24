@@ -575,36 +575,57 @@ export async function saveWorkspaceProfile(
   return saved;
 }
 
-export async function addFolderPathToWorkspace(
+export async function addFolderPathsToWorkspace(
   dirOrWorkspaceID: string,
-  folderPath: string
+  folderPaths: readonly string[]
 ): Promise<boolean> {
-  const newPath = normalizeFolderPath(folderPath);
-  if (!newPath || isInvalidProjectPath(newPath)) return false;
+  const newPaths: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of folderPaths) {
+    const norm = normalizeFolderPath(raw);
+    if (!norm || isInvalidProjectPath(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    newPaths.push(norm);
+  }
+  if (newPaths.length === 0) return false;
+
   const existing =
     findWorkspaceProfileById(dirOrWorkspaceID) ?? findWorkspaceProfileByDir(dirOrWorkspaceID);
   if (existing) {
-    if (existing.folders.some((f) => normalizeFolderPath(f.path) === newPath)) return true;
+    const existingSet = new Set(existing.folders.map((f) => normalizeFolderPath(f.path)));
+    const toAdd = newPaths.filter((p) => !existingSet.has(p));
+    if (toAdd.length === 0) return true;
     const folders = [
       ...existing.folders.map((f) => ({ path: f.path, isPrimary: f.isPrimary })),
-      { path: newPath, isPrimary: false },
+      ...toAdd.map((p) => ({ path: p, isPrimary: false })),
     ];
     await saveWorkspaceProfile({ name: existing.name, color: existing.color, folders }, existing.id);
     return true;
   }
-  const primaryDir = normalizeFolderPath(dirOrWorkspaceID) || normalizeFolderPath(workspace.rootDir);
-  const folders =
-    primaryDir && !isInvalidProjectPath(primaryDir) && primaryDir !== newPath
-      ? [
-          { path: primaryDir, isPrimary: true },
-          { path: newPath, isPrimary: false },
-        ]
-      : [{ path: newPath, isPrimary: true }];
+
+  const primaryDir =
+    stripWorktreePath(dirOrWorkspaceID) || stripWorktreePath(workspace.rootDir);
+  const folders: Array<{ path: string; isPrimary: boolean }> = [];
+  if (primaryDir && !isInvalidProjectPath(primaryDir)) {
+    folders.push({ path: primaryDir, isPrimary: true });
+    for (const p of newPaths) {
+      if (p !== primaryDir) folders.push({ path: p, isPrimary: false });
+    }
+  } else {
+    newPaths.forEach((p, idx) => folders.push({ path: p, isPrimary: idx === 0 }));
+  }
   await saveWorkspaceProfile({ folders });
-  if (!normalizeFolderPath(workspace.rootDir)) {
-    await switchWorkspace(newPath);
+  if (!normalizeFolderPath(workspace.rootDir) && folders[0]?.path) {
+    await switchWorkspace(folders[0].path);
   }
   return true;
+}
+
+export async function addFolderPathToWorkspace(
+  dirOrWorkspaceID: string,
+  folderPath: string
+): Promise<boolean> {
+  return addFolderPathsToWorkspace(dirOrWorkspaceID, [folderPath]);
 }
 
 export function inspectDroppedLocalPaths(input: {

@@ -2,26 +2,25 @@
 import { createEffect, createMemo, createSignal, For, Index, onCleanup, Show, untrack } from "solid-js";
 import { Presence } from "../motion/Presence";
 import {
-  CheckCircle2, ExternalLink, GitMerge, LoaderCircle, MessageSquareShare, Play, Plus,
-  RotateCcw, Sparkles, Square, Trash2, Workflow, X,
+  LoaderCircle, Play, Plus, Sparkles, Trash2, Workflow, X,
 } from "lucide-solid";
 import { locale, t } from "../../i18n";
 import { HelpTip } from "../settings/setting-controls";
 import {
-  ConvoyFinalizeBadge, ConvoyNoticeBanner, ConvoyStatusIcon, ConvoyTaskScopeInputs,
-  formatConvoyBuildSpecsError, PlanProgressBar, type EditableSubtask,
+  ConvoyNoticeBanner, ConvoyStatusIcon, convoyStatusColor, convoyStatusLabel,
+  ConvoyTaskScopeInputs, formatConvoyBuildSpecsError, type EditableSubtask,
 } from "../timeline/inline-subtask-rows";
-import { DelegatedAgentBadge } from "../timeline/DelegatedAgentBadge";
+import { ConvoyScopeBanner, useConvoyScopeGuard } from "../timeline/ConvoyScopeBanner";
+import { ConvoyModalLiveSection } from "./ConvoyModalLiveSection";
 import {
   buildConvoyCompletionSummaryPrompt, buildConvoyConflictResolutionPrompt, buildConvoyTaskSpecs,
   cancelConvoyPlan, canDelegateSubagentsInSession, createConvoyHistoryLoader, createConvoyPlan,
-  draftConvoyPlan, errorMessageOf, formatConvoyElapsed, formatConvoyScopeSummary,
-  formatConvoyTaskTitle, formatEditableTargetPathsInput, getCachedConvoyPlan, isConvoyPlanEvicted, isConvoyPlanSettled,
-  listSessionDelegatableSubagents, mergeConvoyPlan,
-  recordSessionConvoyPlan, resolveConvoyModelForSession, resolveSessionDelegatedAgent,
-  retryConvoyPlan, selectSession, sortConvoyTasksForMonitor, submitSessionPrompt,
-  subscribeConvoyPlanPolling, summarizeConvoyPlanCounts, workspace,
-  type ConvoyPlan, type ConvoyTaskState, type ConvoyTaskStatus,
+  draftConvoyPlan, errorMessageOf, formatEditableTargetPathsInput, getCachedConvoyPlan,
+  isConvoyPlanEvicted, isConvoyPlanSettled, listSessionDelegatableSubagents, mergeConvoyPlan,
+  parseConvoyScopeError, recordSessionConvoyPlan, resolveConvoyModelForSession, retryConvoyPlan,
+  selectSession, sortConvoyTasksForMonitor, submitSessionPrompt, subscribeConvoyPlanPolling,
+  summarizeConvoyPlanCounts, workspace,
+  type ConvoyPlan, type ConvoyScopeErrorPayload, type ConvoyTaskState, type ConvoyTaskStatus,
 } from "../../store/workspace";
 
 function newTask(index: number): EditableSubtask {
@@ -31,15 +30,6 @@ function newTask(index: number): EditableSubtask {
 function isTerminal(status: ConvoyTaskStatus): boolean {
   return status === "succeeded" || status === "failed" || status === "cancelled";
 }
-
-const statusColor: Record<string, string> = {
-  queued: "text-[var(--text-muted)]",
-  running: "text-[var(--accent-primary)]",
-  succeeded: "text-[var(--ok-text)]",
-  failed: "text-[var(--danger-text)]",
-  blocked: "text-[var(--danger-text)]",
-  cancelled: "text-[var(--text-muted)]",
-};
 
 export default function ConvoyModal(props: {
   open: boolean;
@@ -60,7 +50,9 @@ export default function ConvoyModal(props: {
   const [merging, setMerging] = createSignal(false);
   const [summarizing, setSummarizing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [scopeError, setScopeError] = createSignal<ConvoyScopeErrorPayload | null>(null);
   const [nowMs, setNowMs] = createSignal(Date.now());
+  let modalPanelEl: HTMLDivElement | undefined;
   let lastDirectory = "";
   let draftGeneration = 0;
   let viewGeneration = 0;
@@ -81,30 +73,35 @@ export default function ConvoyModal(props: {
     })
   );
 
+  const scopeGuard = useConvoyScopeGuard({
+    enabled: () => Boolean(props.open && !plan()),
+    editing: () => true,
+    directory: () => props.directory?.trim() ?? "",
+    parentSessionID: () => workspace.activeSessionID,
+    tasks,
+    submitScopeError: scopeError,
+    onWorkspaceResolved: () => {
+      setError(null);
+      setScopeError(null);
+    },
+    onAddError: (msg) => setError(msg),
+  });
+
   const updateTask = (index: number, patch: Partial<EditableSubtask>) => {
+    setError(null);
+    setScopeError(null);
     setTasks((current) => current.map((task, i) => (i === index ? { ...task, ...patch } : task)));
   };
 
-  const addTask = () => setTasks((current) => [...current, newTask(current.length + 1)]);
-  const removeTask = (index: number) => {
-    setTasks((current) => (current.length <= 1 ? current : current.filter((_, i) => i !== index)));
+  const addTask = () => {
+    setError(null);
+    setScopeError(null);
+    setTasks((current) => [...current, newTask(current.length + 1)]);
   };
-
-  const statusLabel = (status: ConvoyTaskStatus) => {
-    switch (status) {
-      case "queued":
-        return t("timeline.convoyQueued");
-      case "running":
-        return t("timeline.convoyRunning");
-      case "succeeded":
-        return t("timeline.convoySucceeded");
-      case "failed":
-        return t("timeline.convoyFailed");
-      case "blocked":
-        return t("timeline.convoyBlocked");
-      default:
-        return t("timeline.convoyCancelled");
-    }
+  const removeTask = (index: number) => {
+    setError(null);
+    setScopeError(null);
+    setTasks((current) => (current.length <= 1 ? current : current.filter((_, i) => i !== index)));
   };
 
   createEffect(() => {
@@ -118,6 +115,7 @@ export default function ConvoyModal(props: {
       invalidateActions();
       setPlan(null);
       setError(null);
+      setScopeError(null);
       setHistory([]);
       setTasks([newTask(1)]);
       setTitle("");
@@ -235,6 +233,7 @@ export default function ConvoyModal(props: {
     if (!props.open) {
       invalidateActions();
       setError(null);
+      setScopeError(null);
       setDrafting(false);
     }
   });
@@ -246,6 +245,7 @@ export default function ConvoyModal(props: {
     const generation = ++draftGeneration;
     setDrafting(true);
     setError(null);
+    setScopeError(null);
     try {
       const selected = resolveConvoyModelForSession(workspace.activeSessionID);
       const draft = await draftConvoyPlan({
@@ -294,6 +294,7 @@ export default function ConvoyModal(props: {
     const generation = viewGeneration;
     setStarting(true);
     setError(null);
+    setScopeError(null);
     const sid = workspace.activeSessionID;
     const selected = resolveConvoyModelForSession(sid);
     try {
@@ -307,10 +308,33 @@ export default function ConvoyModal(props: {
       });
       if (generation === viewGeneration && props.open && sid === workspace.activeSessionID && !plan()) setPlan(created);
     } catch (err) {
-      if (generation === viewGeneration) setError(errorMessageOf(err, t("common.error")));
+      if (generation === viewGeneration) {
+        const parsedScope = parseConvoyScopeError(err);
+        if (parsedScope) {
+          setScopeError(parsedScope);
+        } else {
+          setError(errorMessageOf(err, t("common.error")));
+        }
+      }
     } finally {
       if (generation === viewGeneration) setStarting(false);
     }
+  };
+
+  const focusTaskDirectory = (taskID: string) => {
+    const list = tasks();
+    const targetIdx = Math.max(
+      0,
+      taskID ? list.findIndex((item) => item.id.trim() === taskID.trim()) : 0
+    );
+    queueMicrotask(() => {
+      const input = modalPanelEl?.querySelector<HTMLInputElement>(
+        `input[data-convoy-field="directory"][data-convoy-task-index="${targetIdx}"]`
+      );
+      input?.scrollIntoView({ block: "nearest" });
+      input?.focus();
+      input?.select();
+    });
   };
 
   const targetSessionID = () => plan()?.parentSessionID || workspace.activeSessionID || "";
@@ -367,6 +391,7 @@ export default function ConvoyModal(props: {
     invalidateActions();
     setPlan(null);
     setError(null);
+    setScopeError(null);
     setTitle("");
     setGoal("");
     setDraftedBy("");
@@ -383,7 +408,10 @@ export default function ConvoyModal(props: {
           if (event.target === event.currentTarget) props.onClose();
         }}
       >
-        <div class="hoxi-modal-panel hoxi-elevation-4 w-full max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]">
+        <div
+          ref={modalPanelEl}
+          class="hoxi-modal-panel hoxi-elevation-4 w-full max-w-3xl overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)]"
+        >
           <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
             <Workflow size={15} class="shrink-0 text-[var(--accent-primary)]" />
             <div class="flex items-center gap-2 min-w-0">
@@ -398,6 +426,15 @@ export default function ConvoyModal(props: {
               <X size={14} />
             </button>
           </div>
+
+          <ConvoyScopeBanner
+            summary={scopeGuard.summary()}
+            adding={scopeGuard.adding()}
+            disabled={starting()}
+            onAddAndStart={() => void scopeGuard.addAndRun(() => void start())}
+            onAddOnly={() => void scopeGuard.addAndRun()}
+            onEditDirectory={focusTaskDirectory}
+          />
 
           <ConvoyNoticeBanner
             error={error() ? (plan() ? t("timeline.convoyRunError", { error: error() || "" }) : error()) : null}
@@ -436,7 +473,7 @@ export default function ConvoyModal(props: {
                           >
                             <ConvoyStatusIcon status={item.status} />
                             <span class="min-w-0 flex-1 truncate text-[var(--text-primary)]">{item.title}</span>
-                            <span class={`shrink-0 text-[11px] ${statusColor[item.status]}`}>{statusLabel(item.status)}</span>
+                            <span class={`shrink-0 text-[11px] ${convoyStatusColor[item.status]}`}>{convoyStatusLabel(item.status)}</span>
                           </button>
                         )}
                       </For>
@@ -535,6 +572,8 @@ export default function ConvoyModal(props: {
                       </div>
                       <div class="mt-1.5">
                         <ConvoyTaskScopeInputs
+                          taskIndex={index}
+                          directoryExternal={Boolean(scopeGuard.externalTaskIndices().has(index))}
                           directory={task().directory}
                           targetPaths={formatEditableTargetPathsInput(task())}
                           onDirectoryInput={(directory) => updateTask(index, { directory })}
@@ -586,7 +625,7 @@ export default function ConvoyModal(props: {
                   <button
                     type="button"
                     onClick={() => void start()}
-                    disabled={starting() || !props.directory}
+                    disabled={starting() || scopeGuard.adding() || !props.directory}
                     class="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-primary)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <Show when={!starting()} fallback={<LoaderCircle size={13} class="animate-spin" />}>
@@ -598,183 +637,27 @@ export default function ConvoyModal(props: {
               </div>
             }
           >
-            <PlanProgressBar counts={liveCounts()} />
-            <div class="max-h-[60vh] overflow-y-auto p-3">
-              <div class="mb-2 flex items-center justify-between gap-2 px-0.5 text-[11px] text-[var(--text-muted)]">
-                <p class="min-w-0 flex-1">
-                  {plan()?.isolated ? t("timeline.convoyIsolatedNote") : t("timeline.convoySharedNote")}
-                </p>
-                <span class="shrink-0 font-mono tabular-nums text-[var(--text-secondary)]">
-                  {liveCounts().succeeded}/{liveCounts().total}
-                </span>
-              </div>
-              <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] divide-y divide-[var(--border-subtle)]/65">
-                <For each={sortedLiveTaskIDs()}>
-                  {(taskID) => {
-                    const task = () => liveTaskByID().get(taskID);
-                    const elapsed = () => {
-                      const current = task();
-                      return current ? formatConvoyElapsed(current.startedAt, current.endedAt, nowMs()) : "";
-                    };
-                    return (
-                      <Show when={task()}>
-                        {(current) => (
-                          <div
-                            class={`px-3 py-2 ${
-                              current().status === "running"
-                                ? "bg-[var(--accent-surface)]/20"
-                                : current().status === "failed" || current().status === "blocked"
-                                  ? "bg-[var(--danger-surface)]/20"
-                                  : ""
-                            }`}
-                          >
-                            <div class="flex items-center gap-2 text-[12px]">
-                              <ConvoyStatusIcon status={current().status} />
-                              <Show when={current().agent?.trim() || resolveSessionDelegatedAgent(current().sessionID)}>
-                                {(agentID) => (
-                                  <DelegatedAgentBadge agent={agentID()} size="xs" />
-                                )}
-                              </Show>
-                              <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
-                                {formatConvoyTaskTitle(current(), 92)}
-                              </span>
-                              <Show when={formatConvoyScopeSummary(current().directory, current().targetPaths)}>
-                                {(scope) => (
-                                  <span title={t("timeline.convoyTaskScopeLabel", { scope: scope() })} class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] max-w-[160px] truncate">{scope()}</span>
-                                )}
-                              </Show>
-                              <Show when={current().status === "blocked" || current().status === "cancelled"}>
-                                <span class={`shrink-0 text-[10.5px] font-medium ${statusColor[current().status]}`}>
-                                  {statusLabel(current().status)}
-                                </span>
-                              </Show>
-                              <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-faint)]">
-                                {current().id}
-                              </span>
-                              <Show when={current().dependsOn && current().dependsOn!.length > 0 && (current().status === "queued" || current().status === "blocked")}>
-                                <span class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] max-w-[140px] truncate">
-                                  {t("timeline.inlineSubtasksDependsShort", {
-                                    ids: (current().dependsOn ?? []).join(", "),
-                                  })}
-                                </span>
-                              </Show>
-                              <Show when={elapsed()}>
-                                <span class="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
-                                  {elapsed()}
-                                </span>
-                              </Show>
-                              <Show when={current().sessionID}>
-                                <button
-                                  type="button"
-                                  onClick={() => openSession(current().sessionID)}
-                                  title={t("timeline.convoyOpenSession")}
-                                  aria-label={t("timeline.convoyOpenSession")}
-                                  class="shrink-0 rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent-primary)] cursor-pointer"
-                                >
-                                  <ExternalLink size={12} />
-                                </button>
-                              </Show>
-                            </div>
-                            <Show when={current().summary}>
-                              <p class="mt-1 pl-5 line-clamp-2 whitespace-pre-wrap break-words text-[11.5px] text-[var(--text-secondary)]">
-                                {current().summary}
-                              </p>
-                            </Show>
-                            <Show when={current().error}>
-                              <p class="mt-1 pl-5 break-words text-[11.5px] text-[var(--danger-text)]">{current().error}</p>
-                            </Show>
-                          </div>
-                        )}
-                      </Show>
-                    );
-                  }}
-                </For>
-              </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] px-3 py-2">
-              <span class={`text-[12px] ${statusColor[plan()?.status ?? "queued"]}`}>{statusLabel(plan()?.status ?? "queued")}</span>
-              <ConvoyFinalizeBadge status={plan()?.finalizeStatus} compact />
-              <Show when={!isTerminal(plan()?.status ?? "queued")}>
-                <button
-                  type="button"
-                  onClick={() => void cancel()}
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-2 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  <Square size={11} /> {t("timeline.convoyCancel")}
-                </button>
-              </Show>
-              <Show when={canRetry()}>
-                <button
-                  type="button"
-                  onClick={() => void retry()}
-                  disabled={retrying()}
-                  class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-2 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <Show when={!retrying()} fallback={<LoaderCircle size={11} class="animate-spin" />}>
-                    <RotateCcw size={11} />
-                  </Show>
-                  {t("timeline.convoyRetry")}
-                </button>
-              </Show>
-              <div class="ml-auto flex items-center gap-2">
-                <Show when={plan()?.status === "succeeded" && plan()?.isolated && (plan()?.mergedAt || (plan()?.finalizeStatus !== "pending" && targetSessionID()))}>
-                  <Show
-                    when={!plan()?.mergedAt}
-                    fallback={
-                      <span class="inline-flex items-center gap-1 rounded-lg bg-[var(--ok-surface)]/70 px-2 py-1 text-[11px] font-medium text-[var(--ok-text)]">
-                        <CheckCircle2 size={11} />
-                        <span>{t("timeline.inlineSubtasksMergedBadge")}</span>
-                      </span>
-                    }
-                  >
-                    <button
-                      type="button"
-                      disabled={merging()}
-                      onClick={() => void mergeIntoSession()}
-                      class="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-surface)]/60 px-2 py-1 text-[11.5px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-surface)] disabled:opacity-40 cursor-pointer"
-                    >
-                      <Show when={!merging()} fallback={<LoaderCircle size={11} class="animate-spin" />}>
-                        <GitMerge size={11} />
-                      </Show>
-                      <span>{t("timeline.inlineSubtasksMergeBtn")}</span>
-                    </button>
-                  </Show>
-                </Show>
-                <Show when={isTerminal(plan()?.status ?? "queued") && plan()?.finalizeStatus !== "pending" && targetSessionID()}>
-                  <button
-                    type="button"
-                    disabled={summarizing()}
-                    onClick={() => void summarizeInChat()}
-                    class={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium disabled:opacity-40 cursor-pointer ${
-                      plan()?.finalizeStatus === "dispatched"
-                        ? "border border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                        : "bg-[var(--accent-primary)] text-[var(--accent-foreground)] hover:opacity-90"
-                    }`}
-                  >
-                    <Show when={!summarizing()} fallback={<LoaderCircle size={11} class="animate-spin" />}>
-                      <MessageSquareShare size={11} />
-                    </Show>
-                    <span>{t("timeline.inlineSubtasksSummarizeBtn")}</span>
-                  </button>
-                </Show>
-                <Show when={isTerminal(plan()?.status ?? "queued")}>
-                  <button
-                    type="button"
-                    onClick={reset}
-                    class="rounded-lg border border-[var(--border-strong)] px-2 py-1 text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    {t("timeline.convoyNewPlan")}
-                  </button>
-                </Show>
-                <button
-                  type="button"
-                  onClick={props.onClose}
-                  class="rounded-lg bg-[var(--bg-inset)] px-2 py-1 text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  {t("timeline.convoyClose")}
-                </button>
-              </div>
-            </div>
+            {(livePlan) => (
+              <ConvoyModalLiveSection
+                plan={livePlan()}
+                liveCounts={liveCounts()}
+                sortedLiveTaskIDs={sortedLiveTaskIDs()}
+                resolveTask={(taskID) => liveTaskByID().get(taskID)}
+                nowMs={nowMs()}
+                targetSessionID={targetSessionID()}
+                canRetry={canRetry()}
+                retrying={retrying()}
+                merging={merging()}
+                summarizing={summarizing()}
+                onOpenSession={openSession}
+                onCancel={() => void cancel()}
+                onRetry={() => void retry()}
+                onMerge={() => void mergeIntoSession()}
+                onSummarizeInChat={() => void summarizeInChat()}
+                onReset={reset}
+                onClose={props.onClose}
+              />
+            )}
           </Show>
         </div>
       </div>

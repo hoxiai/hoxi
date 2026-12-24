@@ -1,7 +1,8 @@
 // web/src/components/timeline/inline-subtask-footer.tsx
-import { Show } from "solid-js";
+import { For, Show } from "solid-js";
 import {
   CheckCircle2,
+  Edit3,
   GitMerge,
   History,
   LoaderCircle,
@@ -10,12 +11,134 @@ import {
   Plus,
   RotateCcw,
   Square,
+  Workflow,
 } from "lucide-solid";
 import { t } from "../../i18n";
-import { isConvoyPlanTerminal, type ConvoyPlan } from "../../store/workspace";
-import { ConvoyFinalizeBadge } from "./inline-subtask-rows";
+import { isConvoyPlanTerminal, type ConvoyPlan, type ConvoyPlanCounts } from "../../store/workspace";
+import { ConvoyFinalizeBadge, convoyStatusColor, convoyStatusLabel } from "./inline-subtask-rows";
 
 export type InlinePlanRestoreState = "unbound" | "checking" | "awaiting-history" | "failed";
+
+export function DraftSubtaskMetaBar(props: {
+  title: string;
+  concurrency: number;
+  onTitleInput: (nextTitle: string) => void;
+  onConcurrencyChange: (nextConcurrency: number) => void;
+}) {
+  return (
+    <div class="flex flex-wrap items-center gap-2 pb-0.5">
+      <input
+        value={props.title}
+        onInput={(e) => props.onTitleInput(e.currentTarget.value)}
+        placeholder={t("timeline.convoyTitlePlaceholder")}
+        class="min-w-[180px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2.5 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+      />
+      <label class="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+        {t("timeline.convoyConcurrency")}
+        <select
+          value={props.concurrency}
+          onChange={(e) => props.onConcurrencyChange(Number(e.currentTarget.value))}
+          class="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-1.5 py-1 text-[12px] text-[var(--text-primary)] outline-none cursor-pointer"
+        >
+          <For each={[1, 2, 3, 4, 5, 6, 8]}>
+            {(val) => <option value={val}>{val}</option>}
+          </For>
+        </select>
+      </label>
+    </div>
+  );
+}
+
+export function InlineSubtaskHeader(props: {
+  title: string;
+  plan: ConvoyPlan | null;
+  taskCount: number;
+  editing: boolean;
+  starting: boolean;
+  allDraftExpanded: boolean;
+  liveCounts: ConvoyPlanCounts;
+  onToggleExpandAll: () => void;
+  onToggleEditing: () => void;
+}) {
+  return (
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/75 px-3.5 py-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <Workflow size={14} class="shrink-0 text-[var(--accent-primary)]" />
+        <span class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+          {props.plan?.title || props.title || t("timeline.convoyTitle")}
+        </span>
+        <span class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+          {t("timeline.inlineSubtasksBadge")}
+        </span>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0 text-[11px] text-[var(--text-muted)]">
+        <Show
+          when={props.plan}
+          fallback={
+            <>
+              <span>{t("timeline.inlineSubtasksCount", { count: props.taskCount })}</span>
+              <Show when={!props.editing && props.taskCount > 0}>
+                <button
+                  type="button"
+                  onClick={props.onToggleExpandAll}
+                  class="rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {props.allDraftExpanded
+                    ? t("timeline.inlineSubtasksCollapseAll")
+                    : t("timeline.inlineSubtasksExpandAll")}
+                </button>
+              </Show>
+              <button
+                type="button"
+                disabled={props.starting}
+                onClick={props.onToggleEditing}
+                class="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40 cursor-pointer"
+              >
+                <Edit3 size={11} />
+                <span>
+                  {props.editing
+                    ? t("timeline.inlineSubtasksDoneEditBtn")
+                    : t("timeline.inlineSubtasksEditBtn")}
+                </span>
+              </button>
+            </>
+          }
+        >
+          {(livePlan) => (
+            <div class="flex items-center gap-2">
+              <Show when={props.liveCounts.running > 0}>
+                <span class="inline-flex items-center gap-1 rounded-full bg-[var(--accent-surface)]/70 px-2 py-0.5 font-medium text-[var(--accent-primary)]">
+                  {t("timeline.inlineSubtasksStatusRunning", { count: props.liveCounts.running })}
+                </span>
+              </Show>
+              <Show when={props.liveCounts.attention > 0}>
+                <span class="inline-flex items-center gap-1 rounded-full bg-[var(--danger-surface)]/75 px-2 py-0.5 font-medium text-[var(--danger-text)]">
+                  {t("timeline.inlineSubtasksStatusAttention", {
+                    count: props.liveCounts.attention,
+                  })}
+                </span>
+              </Show>
+              <Show when={props.liveCounts.queued > 0}>
+                <span>
+                  {t("timeline.inlineSubtasksStatusQueued", { count: props.liveCounts.queued })}
+                </span>
+              </Show>
+              <span class="font-mono tabular-nums text-[var(--text-secondary)]">
+                {props.liveCounts.succeeded}/{props.liveCounts.total}
+              </span>
+              <Show when={isConvoyPlanTerminal(livePlan().status)}>
+                <span class={`font-medium ${convoyStatusColor[livePlan().status]}`}>
+                  {convoyStatusLabel(livePlan().status)}
+                </span>
+              </Show>
+            </div>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
 
 export function DraftSubtaskFooter(props: {
   editing: boolean;

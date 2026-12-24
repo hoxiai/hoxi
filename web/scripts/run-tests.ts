@@ -129,6 +129,7 @@ import "../src/__tests__/custom-endpoint-autosave.test";
 import "../src/__tests__/session-steer.test";
 import "../src/__tests__/session-stream.test";
 import "../src/__tests__/orchestration-scope.test";
+import "../src/__tests__/orchestration-scope-check.test";
 import "../src/__tests__/orchestration-inline-guards.test";
 import "../src/__tests__/orchestration-sync-guards.test";
 import "../src/__tests__/delegations.test";

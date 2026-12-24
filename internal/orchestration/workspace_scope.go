@@ -156,6 +156,87 @@ func normalizeTargetListAgainstRoot(taskID, root string, rawTargets []string) ([
 	return normTargets, nil
 }
 
+func inspectExternalTaskPath(
+	inspector WorkspaceScopeInspector,
+	planDir, parentSessionID, rawPath string,
+	isTargetPath bool,
+) ExternalPathEvaluation {
+	// A path that looks lexically inside planDir yet failed NormalizeRelScopePath
+	// escaped planDir via an internal symlink; always fail closed as forbidden.
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed != "" && filepath.IsAbs(trimmed) && planDir != "" && filepath.IsAbs(planDir) {
+		clean := filepath.Clean(trimmed)
+		cleanPlan := filepath.Clean(planDir)
+		if sameWorkspaceRoot(cleanPlan, clean) || isSubpath(cleanPlan, clean) {
+			return ExternalPathEvaluation{Code: ScopeErrorForbiddenPath, CanonicalPath: clean}
+		}
+	}
+	var eval ExternalPathEvaluation
+	if inspector != nil {
+		eval = inspector.InspectExternalPath(rawPath, planDir, isTargetPath)
+	} else {
+		eval = DefaultInspectExternalPath(rawPath, planDir, isTargetPath)
+	}
+	if eval.Code == ScopeErrorOutsideWorkspace && inspector != nil {
+		if access := inspector.ScopeAccess(planDir, parentSessionID); access.BlockedCode != "" {
+			eval.Code = access.BlockedCode
+			eval.SuggestedRoot = ""
+		}
+	}
+	return eval
+}
+
+func classifyBoundRootTargetIssue(taskID, root string, rawTargets []string, targetErr error) ScopeIssue {
+	if len(rawTargets) > 64 {
+		return ScopeIssue{
+			Code:    ScopeErrorInvalidPath,
+			TaskID:  taskID,
+			Message: targetErr.Error(),
+		}
+	}
+	for _, rawTarget := range rawTargets {
+		trimmed := strings.TrimSpace(rawTarget)
+		if trimmed == "" {
+			return ScopeIssue{
+				Code:    ScopeErrorInvalidPath,
+				TaskID:  taskID,
+				Message: targetErr.Error(),
+			}
+		}
+		norm, err := normalizeTaskScopePath(root, rawTarget)
+		if err != nil {
+			code := ScopeErrorInvalidPath
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "escape") ||
+				strings.Contains(msg, "symlink") ||
+				strings.Contains(msg, "nul") ||
+				strings.Contains(msg, "too long") ||
+				strings.Contains(msg, "drive prefix") {
+				code = ScopeErrorForbiddenPath
+			}
+			issue := ScopeIssue{
+				Code:   code,
+				TaskID: taskID,
+				Path:   trimmed,
+			}
+			issue.Message = formatScopeIssueMessage(issue)
+			return issue
+		}
+		if norm == "" {
+			return ScopeIssue{
+				Code:    ScopeErrorInvalidPath,
+				TaskID:  taskID,
+				Message: targetErr.Error(),
+			}
+		}
+	}
+	return ScopeIssue{
+		Code:    ScopeErrorInvalidPath,
+		TaskID:  taskID,
+		Message: targetErr.Error(),
+	}
+}
+
 // resolveTaskScopeWithRoots validates and normalizes a task's directory and
 // targetPaths against planDir and any additional configured workspace roots.
 // Tasks targeting planDir keep workspaceDir="" and relative directory/targets.
@@ -167,48 +248,189 @@ func resolveTaskScopeWithRoots(
 	taskID, rawDir string,
 	rawTargets []string,
 ) (workspaceDir string, normDir string, normTargets []string, err error) {
+	ws, dir, targets, issue, rawErr := resolveTaskScopeDetailed(
+		planDir, "", additionalRoots, nil, taskID, rawDir, rawTargets,
+	)
+	if issue != nil {
+		return "", "", nil, buildScopeError([]ScopeIssue{*issue}, rawErr)
+	}
+	return ws, dir, targets, rawErr
+}
+
+func resolveTaskScopeDetailed(
+	planDir, parentSessionID string,
+	additionalRoots []string,
+	inspector WorkspaceScopeInspector,
+	taskID, rawDir string,
+	rawTargets []string,
+) (workspaceDir string, normDir string, normTargets []string, issue *ScopeIssue, err error) {
 	trimmedDir := strings.TrimSpace(rawDir)
 	if trimmedDir != "" {
 		dir, dirErr := normalizeTaskScopePath(planDir, trimmedDir)
 		if dirErr == nil {
 			targets, targetErr := normalizeTargetListAgainstRoot(taskID, planDir, rawTargets)
 			if targetErr != nil {
-				return "", "", nil, targetErr
+				iss := classifyBoundRootTargetIssue(taskID, planDir, rawTargets, targetErr)
+				return "", "", nil, &iss, targetErr
 			}
-			return "", dir, targets, nil
+			return "", dir, targets, nil, nil
 		}
 		if root, rel, ok := matchAdditionalRoot(additionalRoots, trimmedDir); ok {
 			targets, targetErr := normalizeTargetListAgainstRoot(taskID, root, rawTargets)
 			if targetErr != nil {
-				return "", "", nil, targetErr
+				iss := classifyBoundRootTargetIssue(taskID, root, rawTargets, targetErr)
+				return "", "", nil, &iss, targetErr
 			}
-			return root, joinAdditionalRootPath(root, rel), targets, nil
+			return root, joinAdditionalRootPath(root, rel), targets, nil, nil
 		}
-		return "", "", nil, fmt.Errorf("task %q has invalid directory: %w", taskID, dirErr)
+		wrappedErr := fmt.Errorf("task %q has invalid directory: %w", taskID, dirErr)
+		if !filepath.IsAbs(trimmedDir) {
+			iss := ScopeIssue{
+				Code:   ScopeErrorForbiddenPath,
+				TaskID: taskID,
+				Path:   trimmedDir,
+			}
+			iss.Message = formatScopeIssueMessage(iss)
+			return "", "", nil, &iss, wrappedErr
+		}
+		eval := inspectExternalTaskPath(inspector, planDir, parentSessionID, trimmedDir, false)
+		if eval.Code == ScopeErrorOutsideWorkspace && eval.SuggestedRoot != "" && len(rawTargets) > 0 {
+			if _, tErr := normalizeTargetListAgainstRoot(taskID, eval.SuggestedRoot, rawTargets); tErr != nil {
+				iss := classifyBoundRootTargetIssue(taskID, eval.SuggestedRoot, rawTargets, tErr)
+				return "", "", nil, &iss, tErr
+			}
+		}
+		pathVal := strings.TrimSpace(eval.CanonicalPath)
+		if pathVal == "" {
+			pathVal = trimmedDir
+		}
+		iss := ScopeIssue{
+			Code:          eval.Code,
+			TaskID:        taskID,
+			Path:          pathVal,
+			SuggestedRoot: eval.SuggestedRoot,
+		}
+		iss.Message = formatScopeIssueMessage(iss)
+		return "", "", nil, &iss, wrappedErr
 	}
 
 	if len(rawTargets) == 0 {
-		return "", "", nil, nil
+		return "", "", nil, nil, nil
 	}
 	targets, targetErr := normalizeTargetListAgainstRoot(taskID, planDir, rawTargets)
 	if targetErr == nil {
-		return "", "", targets, nil
+		return "", "", targets, nil, nil
 	}
-	if len(additionalRoots) == 0 || len(rawTargets) > 64 {
-		return "", "", nil, targetErr
+	if len(rawTargets) > 64 {
+		iss := ScopeIssue{Code: ScopeErrorInvalidPath, TaskID: taskID, Message: targetErr.Error()}
+		return "", "", nil, &iss, targetErr
 	}
 
-	// Only infer an additional root when directory is omitted and EVERY target
-	// path is an absolute path inside the same additional root.
-	inferredRoot := inferAdditionalRootForTargets(planDir, additionalRoots, rawTargets)
-	if inferredRoot == "" {
-		return "", "", nil, targetErr
+	if len(additionalRoots) > 0 {
+		// Only infer an additional root when directory is omitted and EVERY target
+		// path is an absolute path inside the same additional root.
+		if inferredRoot := inferAdditionalRootForTargets(planDir, additionalRoots, rawTargets); inferredRoot != "" {
+			normTargets, err = normalizeTargetListAgainstRoot(taskID, inferredRoot, rawTargets)
+			if err == nil {
+				return inferredRoot, inferredRoot, normTargets, nil, nil
+			}
+		}
 	}
-	normTargets, err = normalizeTargetListAgainstRoot(taskID, inferredRoot, rawTargets)
-	if err != nil {
-		return "", "", nil, err
+
+	iss := classifyTargetOnlyScopeIssue(planDir, parentSessionID, inspector, taskID, rawTargets, targetErr)
+	return "", "", nil, &iss, targetErr
+}
+
+func classifyTargetOnlyScopeIssue(
+	planDir, parentSessionID string,
+	inspector WorkspaceScopeInspector,
+	taskID string,
+	rawTargets []string,
+	targetErr error,
+) ScopeIssue {
+	var (
+		hasPlanTarget     bool
+		mixedRoots        bool
+		commonRoot        string
+		firstExternalPath string
+		blockedEval       ExternalPathEvaluation
+		firstBadPath      string
+	)
+	for _, rawTarget := range rawTargets {
+		trimmed := strings.TrimSpace(rawTarget)
+		if trimmed == "" {
+			return ScopeIssue{Code: ScopeErrorInvalidPath, TaskID: taskID, Message: targetErr.Error()}
+		}
+		if !filepath.IsAbs(trimmed) {
+			if _, err := normalizeTaskScopePath(planDir, trimmed); err != nil {
+				iss := ScopeIssue{Code: ScopeErrorForbiddenPath, TaskID: taskID, Path: trimmed}
+				iss.Message = formatScopeIssueMessage(iss)
+				return iss
+			}
+			hasPlanTarget = true
+			continue
+		}
+		if _, err := normalizeTaskScopePath(planDir, trimmed); err == nil {
+			hasPlanTarget = true
+			continue
+		}
+		if firstBadPath == "" {
+			firstBadPath = trimmed
+		}
+		eval := inspectExternalTaskPath(inspector, planDir, parentSessionID, trimmed, true)
+		switch eval.Code {
+		case ScopeErrorForbiddenPath, ScopeErrorPathNotFound, ScopeErrorInvalidPath:
+			pathVal := strings.TrimSpace(eval.CanonicalPath)
+			if pathVal == "" {
+				pathVal = trimmed
+			}
+			iss := ScopeIssue{Code: eval.Code, TaskID: taskID, Path: pathVal}
+			iss.Message = formatScopeIssueMessage(iss)
+			return iss
+		case ScopeErrorUnattendedCrossRoot, ScopeErrorRestrictedSession:
+			if blockedEval.Code == "" {
+				blockedEval = eval
+			}
+		case ScopeErrorOutsideWorkspace:
+			if firstExternalPath == "" {
+				firstExternalPath = strings.TrimSpace(eval.CanonicalPath)
+				if firstExternalPath == "" {
+					firstExternalPath = trimmed
+				}
+			}
+			if eval.SuggestedRoot == "" {
+				mixedRoots = true
+			} else if commonRoot == "" {
+				commonRoot = eval.SuggestedRoot
+			} else if !sameWorkspaceRoot(commonRoot, eval.SuggestedRoot) {
+				mixedRoots = true
+			}
+		}
 	}
-	return inferredRoot, inferredRoot, normTargets, nil
+	if blockedEval.Code != "" && !hasPlanTarget {
+		pathVal := strings.TrimSpace(blockedEval.CanonicalPath)
+		if pathVal == "" {
+			pathVal = firstBadPath
+		}
+		iss := ScopeIssue{Code: blockedEval.Code, TaskID: taskID, Path: pathVal}
+		iss.Message = formatScopeIssueMessage(iss)
+		return iss
+	}
+	if !hasPlanTarget && !mixedRoots && commonRoot != "" {
+		if _, err := normalizeTargetListAgainstRoot(taskID, commonRoot, rawTargets); err == nil {
+			iss := ScopeIssue{
+				Code:          ScopeErrorOutsideWorkspace,
+				TaskID:        taskID,
+				Path:          firstExternalPath,
+				SuggestedRoot: commonRoot,
+			}
+			iss.Message = formatScopeIssueMessage(iss)
+			return iss
+		}
+	}
+	iss := ScopeIssue{Code: ScopeErrorInvalidPath, TaskID: taskID, Path: firstBadPath}
+	iss.Message = formatScopeIssueMessage(iss)
+	return iss
 }
 
 // EffectiveWorkspaceDir returns the canonical workspace root folder in which

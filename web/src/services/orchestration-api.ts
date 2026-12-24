@@ -139,7 +139,33 @@ export async function mergeConvoyPlan(planID: string, sessionID?: string): Promi
   );
 }
 
+export type ConvoyScopeErrorCode =
+  | "outside_workspace"
+  | "unattended_cross_root"
+  | "restricted_session"
+  | "path_not_found"
+  | "forbidden_path"
+  | "invalid_path";
+
+export interface ConvoyScopeIssue {
+  code: ConvoyScopeErrorCode;
+  taskID?: string;
+  path?: string;
+  suggestedRoot?: string;
+  message?: string;
+}
+
+export interface ConvoyScopeErrorPayload {
+  error: string;
+  code: ConvoyScopeErrorCode;
+  taskID?: string;
+  path?: string;
+  suggestedRoot?: string;
+  issues: ConvoyScopeIssue[];
+}
+
 export interface ConvoyScopeNormalizeTaskInput {
+  id?: string;
   directory?: string;
   targetPaths?: string[];
 }
@@ -155,6 +181,9 @@ export interface ConvoyScopeNormalizeTaskOutput {
   directory?: string;
   targetPaths?: string[];
   valid: boolean;
+  errorCode?: ConvoyScopeErrorCode;
+  errorPath?: string;
+  suggestedRoot?: string;
 }
 
 export interface ConvoyScopeNormalizeResponse {

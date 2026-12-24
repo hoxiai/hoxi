@@ -3,7 +3,11 @@
 // confirmed session directory lookup, and unified turn-end auto-start orchestration.
 import { createSignal } from "solid-js";
 import { errorMessageOf, httpErrorStatus } from "../services/http";
-import type { ConvoyPlan, ConvoyPlanRequest } from "../services/orchestration-api";
+import type {
+  ConvoyPlan,
+  ConvoyPlanRequest,
+  ConvoyScopeErrorPayload,
+} from "../services/orchestration-api";
 import { extractVisibleAssistantText } from "./assistant-text";
 import { isAnyPortalMode } from "./portal-mode";
 import { parseMarkdownBlocks, parseNestedBlockquote } from "./markdown-blocks";
@@ -39,6 +43,7 @@ import {
   normalizeComparablePlansForRecovery,
   type SubtaskPlanComparable,
 } from "./orchestration-scope";
+import { hasTasksOutsideWorkspace, parseConvoyScopeError } from "./orchestration-scope-check";
 import { hasOlderSessionHistory } from "./session-history";
 import { indexedSession, registerSessionIndexListener } from "./session-index";
 import {
@@ -136,10 +141,15 @@ interface InFlightInlineCreate {
   promise: Promise<ConvoyPlan>;
 }
 
+interface InlineCreateErrorEntry {
+  message: string;
+  scopeError?: ConvoyScopeErrorPayload;
+}
+
 let inlineBindingTokenSeq = 0;
 const latestInlineBindingTokenByKey = new Map<string, number>();
 const inFlightInlineCreates = new Map<string, InFlightInlineCreate>();
-const inlineCreateErrorByKey = new Map<string, string>();
+const inlineCreateErrorByKey = new Map<string, InlineCreateErrorEntry>();
 const [inlineCreateRev, setInlineCreateRev] = createSignal(0);
 
 function setBoundedMapEntry<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
@@ -278,7 +288,13 @@ export function isInlineConvoyCreating(cardKey: string): boolean {
 export function getInlineConvoyCreateError(cardKey: string): string | null {
   void inlineCreateRev();
   const clean = cardKey.trim();
-  return clean ? (inlineCreateErrorByKey.get(clean) ?? null) : null;
+  return clean ? (inlineCreateErrorByKey.get(clean)?.message ?? null) : null;
+}
+
+export function getInlineConvoyCreateScopeError(cardKey: string): ConvoyScopeErrorPayload | null {
+  void inlineCreateRev();
+  const clean = cardKey.trim();
+  return clean ? (inlineCreateErrorByKey.get(clean)?.scopeError ?? null) : null;
 }
 
 export function clearInlineConvoyCreateError(cardKey: string): void {
@@ -479,10 +495,11 @@ export function startInlineConvoyPlan(
     .catch((err) => {
       const parentGone = Boolean(parentSid && isSessionDeleted(parentSid));
       if (cleanKey && !parentGone && latestInlineBindingTokenByKey.get(cleanKey) === token) {
+        const scopeError = parseConvoyScopeError(err) ?? undefined;
         setBoundedMapEntry(
           inlineCreateErrorByKey,
           cleanKey,
-          errorMessageOf(err, "Error"),
+          { message: errorMessageOf(err, "Error"), ...(scopeError ? { scopeError } : {}) },
           MAX_STORED_INLINE_CONVOYS
         );
       }
@@ -707,6 +724,11 @@ export function autoStartLiveTurnConvoyPlans(
           continue;
         }
         clearInlineConvoyValidationError(key);
+        if (hasTasksOutsideWorkspace(prepared.request.tasks, dir)) {
+          // Pause autoStart when tasks target paths outside the active workspace
+          // so the card can prompt the user to review or add the folder explicitly.
+          continue;
+        }
         rememberAutoStartedInlineKey(key);
         void startInlineConvoyPlan(key, prepared.request).catch(() => {});
       }

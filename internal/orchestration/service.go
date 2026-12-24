@@ -165,7 +165,7 @@ func (s *Service) Create(request PlanRequest) (Plan, error) {
 	}
 	request.Directory = directory
 	additionalRoots := s.allowedWorkspaceRoots(directory, request.ParentSessionID)
-	request, err = normalizePlanWithRoots(request, additionalRoots)
+	request, err = normalizePlanWithScope(request, additionalRoots, s.scopeInspector())
 	if err != nil {
 		return Plan{}, err
 	}

@@ -197,10 +197,14 @@ func resolveAutoFinalize(req PlanRequest, isolated bool) (autoFinalize, autoMerg
 }
 
 func normalizePlan(req PlanRequest) (PlanRequest, error) {
-	return normalizePlanWithRoots(req, nil)
+	return normalizePlanWithScope(req, nil, nil)
 }
 
 func normalizePlanWithRoots(req PlanRequest, additionalRoots []string) (PlanRequest, error) {
+	return normalizePlanWithScope(req, additionalRoots, nil)
+}
+
+func normalizePlanWithScope(req PlanRequest, additionalRoots []string, inspector WorkspaceScopeInspector) (PlanRequest, error) {
 	req.ParentSessionID = strings.TrimSpace(req.ParentSessionID)
 	req.Title = strings.TrimSpace(req.Title)
 	req.Provider = strings.TrimSpace(req.Provider)
@@ -229,6 +233,8 @@ func normalizePlanWithRoots(req PlanRequest, additionalRoots []string) (PlanRequ
 	}
 	seen := make(map[string]bool, len(req.Tasks))
 	prompts := 0
+	var scopeIssues []ScopeIssue
+	var firstScopeErr error
 	for i := range req.Tasks {
 		task := &req.Tasks[i]
 		task.ID = strings.TrimSpace(task.ID)
@@ -238,19 +244,6 @@ func normalizePlanWithRoots(req PlanRequest, additionalRoots []string) (PlanRequ
 		// Never trust caller-supplied WorkspaceDir; always derive it from validated
 		// planDir + server-authorized additional workspace roots.
 		task.WorkspaceDir = ""
-		wsDir, normDir, normTargets, err := resolveTaskScopeWithRoots(
-			req.Directory,
-			additionalRoots,
-			task.ID,
-			task.Directory,
-			task.TargetPaths,
-		)
-		if err != nil {
-			return req, err
-		}
-		task.WorkspaceDir = wsDir
-		task.Directory = normDir
-		task.TargetPaths = normTargets
 		if task.ID == "" {
 			return req, fmt.Errorf("task %d requires an id", i+1)
 		}
@@ -269,8 +262,34 @@ func normalizePlanWithRoots(req PlanRequest, additionalRoots []string) (PlanRequ
 		if len(task.Prompt) > 20000 {
 			return req, fmt.Errorf("task %q prompt is too long", task.ID)
 		}
+		wsDir, normDir, normTargets, issue, err := resolveTaskScopeDetailed(
+			req.Directory,
+			req.ParentSessionID,
+			additionalRoots,
+			inspector,
+			task.ID,
+			task.Directory,
+			task.TargetPaths,
+		)
+		if err != nil {
+			if issue != nil {
+				scopeIssues = append(scopeIssues, *issue)
+				if firstScopeErr == nil {
+					firstScopeErr = err
+				}
+			} else {
+				return req, err
+			}
+		} else {
+			task.WorkspaceDir = wsDir
+			task.Directory = normDir
+			task.TargetPaths = normTargets
+		}
 		prompts += len(task.Prompt)
 		seen[task.ID] = true
+	}
+	if len(scopeIssues) > 0 {
+		return req, buildScopeError(scopeIssues, firstScopeErr)
 	}
 	if prompts > 120000 {
 		return req, errors.New("plan prompts exceed the total size limit")

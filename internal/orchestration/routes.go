@@ -25,6 +25,18 @@ func (s *Service) handlePlans(w http.ResponseWriter, r *http.Request) {
 		}
 		plan, err := s.Create(request)
 		if err != nil {
+			var scopeErr *ScopeError
+			if errors.As(err, &scopeErr) {
+				writeOrchestrationJSON(w, http.StatusBadRequest, map[string]any{
+					"error":         scopeErr.Error(),
+					"code":          scopeErr.Code,
+					"taskID":        scopeErr.TaskID,
+					"path":          scopeErr.Path,
+					"suggestedRoot": scopeErr.SuggestedRoot,
+					"issues":        scopeErr.Issues,
+				})
+				return
+			}
 			writeOrchestrationError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -113,6 +125,7 @@ func writeOrchestrationError(w http.ResponseWriter, status int, message string) 
 }
 
 type scopeNormalizeTaskInput struct {
+	ID          string   `json:"id,omitempty"`
 	Directory   string   `json:"directory,omitempty"`
 	TargetPaths []string `json:"targetPaths,omitempty"`
 }
@@ -124,10 +137,13 @@ type scopeNormalizeRequest struct {
 }
 
 type scopeNormalizeTaskOutput struct {
-	WorkspaceDir string   `json:"workspaceDir,omitempty"`
-	Directory    string   `json:"directory,omitempty"`
-	TargetPaths  []string `json:"targetPaths,omitempty"`
-	Valid        bool     `json:"valid"`
+	WorkspaceDir  string   `json:"workspaceDir,omitempty"`
+	Directory     string   `json:"directory,omitempty"`
+	TargetPaths   []string `json:"targetPaths,omitempty"`
+	Valid         bool     `json:"valid"`
+	ErrorCode     string   `json:"errorCode,omitempty"`
+	ErrorPath     string   `json:"errorPath,omitempty"`
+	SuggestedRoot string   `json:"suggestedRoot,omitempty"`
 }
 
 type scopeNormalizeResponse struct {
@@ -160,52 +176,36 @@ func (s *Service) handleNormalizeScope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	additionalRoots := s.allowedWorkspaceRoots(planDir, req.ParentSessionID)
+	inspector := s.scopeInspector()
 	out := make([]scopeNormalizeTaskOutput, len(req.Tasks))
 	for i, task := range req.Tasks {
-		entry := scopeNormalizeTaskOutput{Valid: true}
-		taskRoot := planDir
-		if dir := strings.TrimSpace(task.Directory); dir != "" {
-			if normDir, err := normalizeTaskScopePath(planDir, dir); err == nil {
-				entry.Directory = normDir
-			} else if root, rel, ok := matchAdditionalRoot(additionalRoots, dir); ok {
-				taskRoot = root
-				entry.WorkspaceDir = root
-				entry.Directory = joinAdditionalRootPath(root, rel)
-			} else {
-				entry.Directory = dir
-				entry.Valid = false
+		wsDir, normDir, normTargets, issue, err := resolveTaskScopeDetailed(
+			planDir,
+			req.ParentSessionID,
+			additionalRoots,
+			inspector,
+			strings.TrimSpace(task.ID),
+			task.Directory,
+			task.TargetPaths,
+		)
+		if err == nil {
+			out[i] = scopeNormalizeTaskOutput{
+				WorkspaceDir: wsDir,
+				Directory:    normDir,
+				TargetPaths:  normTargets,
+				Valid:        true,
 			}
+			continue
 		}
-		if len(task.TargetPaths) > 64 {
-			entry.TargetPaths = append([]string(nil), task.TargetPaths...)
-			entry.Valid = false
-		} else if len(task.TargetPaths) > 0 {
-			if strings.TrimSpace(task.Directory) == "" {
-				if inferred := inferAdditionalRootForTargets(planDir, additionalRoots, task.TargetPaths); inferred != "" {
-					taskRoot = inferred
-					entry.WorkspaceDir = inferred
-					entry.Directory = inferred
-				}
-			}
-			normTargets := make([]string, 0, len(task.TargetPaths))
-			seen := make(map[string]bool, len(task.TargetPaths))
-			for _, rawTarget := range task.TargetPaths {
-				trimmed := strings.TrimSpace(rawTarget)
-				if trimmed == "" {
-					entry.Valid = false
-					continue
-				}
-				normTarget, err := normalizeTaskScopePath(taskRoot, trimmed)
-				if err != nil {
-					entry.Valid = false
-					normTarget = trimmed
-				}
-				if !seen[normTarget] {
-					seen[normTarget] = true
-					normTargets = append(normTargets, normTarget)
-				}
-			}
-			entry.TargetPaths = normTargets
+		entry := scopeNormalizeTaskOutput{
+			Directory:   strings.TrimSpace(task.Directory),
+			TargetPaths: append([]string(nil), task.TargetPaths...),
+			Valid:       false,
+		}
+		if issue != nil {
+			entry.ErrorCode = issue.Code
+			entry.ErrorPath = issue.Path
+			entry.SuggestedRoot = issue.SuggestedRoot
 		}
 		out[i] = entry
 	}

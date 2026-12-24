@@ -145,7 +145,7 @@ Rules:
 3. Use dependsOn only when a task truly needs an earlier task's output. Independent work must stay parallel.
 4. Task ids may only contain lowercase letters, digits, dashes, and underscores.
 5. Write the plan title, each task title (concise scannable label without repository paths or boilerplate), and every task prompt in %s.
-6. When a task explicitly edits a nested repository or specific file/directory paths, include optional "directory" and/or "targetPaths" (relative to the workspace root) for the paths that task modifies; for an additional workspace folder, set "directory" to that folder's absolute path and keep "targetPaths" relative to it. Omit paths only mentioned in documentation or read-only references.
+6. When a task explicitly edits a nested repository or specific file/directory paths, include optional "directory" and/or "targetPaths" (relative to the workspace root) for the paths that task modifies; only target the primary folder or an additional workspace folder listed below (for an additional workspace folder, set "directory" to that folder's absolute path and keep "targetPaths" relative to it). Omit paths only mentioned in documentation or read-only references.
 7. Return ONLY one JSON object with this exact shape, with no markdown fences and no commentary:
 {"title":"short plan title","tasks":[{"id":"task-1","title":"short task label","prompt":"self-contained instructions","directory":"","targetPaths":[],"dependsOn":[]}]}
 %s

@@ -10,7 +10,7 @@ import (
 
 const (
 	subtaskPlanSchemaExample = `{"title":"plan title","autoStart":false,"concurrency":3,"tasks":[{"id":"task-1","title":"short scannable label","prompt":"self-contained instructions and verification","directory":"","targetPaths":[],"dependsOn":[]}]}`
-	subtaskPlanScopeGuidance = `When a task modifies a nested Git repository or specific files/directories, set optional "directory" and/or "targetPaths" (relative to the workspace root) to the paths it edits; when a task modifies an additional workspace folder, set "directory" to that folder's path and keep "targetPaths" relative to it; omit paths only read or mentioned in documentation.`
+	subtaskPlanScopeGuidance = `When a task modifies a nested Git repository or specific files/directories, set optional "directory" and/or "targetPaths" (relative to the workspace root) to the paths it edits; when a task modifies an additional workspace folder already listed in Workspace context, set "directory" to that folder's path and keep "targetPaths" relative to it; if a task needs a directory outside the listed workspace folders, keep "autoStart":false and note that the user can add it from the subtask card; omit paths only read or mentioned in documentation.`
 )
 
 // Stable identity and execution guidance shared by desktop, mobile, CLI and

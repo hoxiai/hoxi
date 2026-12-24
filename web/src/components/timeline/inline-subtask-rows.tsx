@@ -66,13 +66,17 @@ export function ConvoyTaskScopeInputs(props: {
   directory: string;
   targetPaths: string;
   compact?: boolean;
+  taskIndex?: number;
+  directoryExternal?: boolean;
   onDirectoryInput: (value: string) => void;
   onTargetPathsInput: (value: string) => void;
 }) {
-  const inputClass = () =>
+  const baseClass = () =>
     props.compact
-      ? "rounded border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-      : "rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]";
+      ? "rounded border bg-[var(--bg-inset)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+      : "rounded-lg border bg-[var(--bg-inset)] px-2 py-1 font-mono text-[11.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]";
+  const dirBorderClass = () =>
+    props.directoryExternal ? "border-amber-500/60" : "border-[var(--border-strong)]";
   return (
     <div class="flex flex-wrap items-center gap-1.5">
       <input
@@ -81,7 +85,8 @@ export function ConvoyTaskScopeInputs(props: {
         placeholder={t("timeline.convoyTaskDirectoryPlaceholder")}
         aria-label={t("timeline.convoyTaskDirectoryLabel")}
         data-convoy-field="directory"
-        class={`w-48 ${inputClass()}`}
+        data-convoy-task-index={props.taskIndex}
+        class={`w-48 ${baseClass()} ${dirBorderClass()}`}
       />
       <input
         value={props.targetPaths}
@@ -89,7 +94,8 @@ export function ConvoyTaskScopeInputs(props: {
         placeholder={t("timeline.convoyTaskTargetPathsPlaceholder")}
         aria-label={t("timeline.convoyTaskTargetPathsLabel")}
         data-convoy-field="targetPaths"
-        class={`min-w-[180px] flex-1 ${inputClass()}`}
+        data-convoy-task-index={props.taskIndex}
+        class={`min-w-[180px] flex-1 ${baseClass()} border-[var(--border-strong)]`}
       />
     </div>
   );
@@ -195,6 +201,7 @@ export function DraftSubtaskList(props: {
   cardKey: string;
   tasks: EditableSubtask[];
   editing: boolean;
+  externalTaskIndices?: ReadonlySet<number>;
   showAgentControls?: boolean;
   agentOptions?: readonly SubagentEntry[];
   defaultMode?: string;
@@ -211,6 +218,7 @@ export function DraftSubtaskList(props: {
             {(task, idx) => {
               const rowKey = () => `draft:${props.cardKey || "draft"}:${idx()}:${task.id || ""}`;
               const expanded = () => isSubtaskRowExpanded(rowKey());
+              const isExternal = () => Boolean(props.externalTaskIndices?.has(idx()));
               const scopeSummary = () =>
                 formatConvoyScopeSummary(task.directory, resolveEditableTargetPaths(task).paths);
               return (
@@ -236,9 +244,19 @@ export function DraftSubtaskList(props: {
                       {(scope) => (
                         <span
                           title={t("timeline.convoyTaskScopeLabel", { scope: scope() })}
-                          class="shrink-0 rounded bg-[var(--bg-inset)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] max-w-[180px] truncate"
+                          data-convoy-scope-external={isExternal() ? "true" : undefined}
+                          class={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] max-w-[220px] ${
+                            isExternal()
+                              ? "border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              : "bg-[var(--bg-inset)] text-[var(--text-muted)]"
+                          }`}
                         >
-                          {scope()}
+                          <span class="truncate">{scope()}</span>
+                          <Show when={isExternal()}>
+                            <span class="shrink-0 rounded bg-amber-500/15 px-1 py-px font-sans text-[9.5px] font-medium text-amber-700 dark:text-amber-300">
+                              {t("timeline.folderChipExternal")}
+                            </span>
+                          </Show>
                         </span>
                       )}
                     </Show>
@@ -331,6 +349,8 @@ export function DraftSubtaskList(props: {
               </div>
               <ConvoyTaskScopeInputs
                 compact
+                taskIndex={idx}
+                directoryExternal={Boolean(props.externalTaskIndices?.has(idx))}
                 directory={task().directory}
                 targetPaths={formatEditableTargetPathsInput(task())}
                 onDirectoryInput={(directory) => props.onUpdateTask(idx, { directory })}
