@@ -1,7 +1,9 @@
 import { batch } from "solid-js";
 import { render } from "solid-js/web";
 import { produce, unwrap } from "solid-js/store";
+import CommandPalette from "../components/layout/CommandPalette";
 import Composer from "../components/timeline/Composer";
+import { AssistantTurnFooter } from "../components/timeline/AssistantTurnFooter";
 import MessageStream from "../components/timeline/MessageStream";
 import MarkdownView from "../components/timeline/MarkdownView";
 import { createSignal } from "solid-js";
@@ -79,6 +81,51 @@ function fixture() {
   hoxiAPI.listQuestions = async () => [];
   hoxiAPI.getMessages = async (id) => structuredClone(unwrap(workspace.messagesBySession[id] ?? []));
   return { sid, other, directory, diff };
+}
+
+async function testPaletteCancellation() {
+  fixture();
+  const root = host();
+  const previousFetch = window.fetch;
+  const [open, setOpen] = createSignal(true);
+  const signals: AbortSignal[] = [];
+  window.fetch = (url, init) => {
+    if (!String(url).includes("/recall/search")) return previousFetch(url, init);
+    const signal = init?.signal!;
+    signals.push(signal);
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  };
+  const dispose = render(() => <CommandPalette mode={open() ? "actions" : null} onClose={() => setOpen(false)} />, root);
+  try {
+    const field = root.querySelector("input")!;
+    input(field, "first");
+    await wait(260);
+    assertEqual(signals.length, 1);
+    input(field, "second");
+    assertTrue(signals[0].aborted, "typing must abort the old recall immediately");
+    await wait(260);
+    assertEqual(signals.length, 2);
+    assertEqual(signals[1].aborted, false);
+    setOpen(false);
+    assertTrue(signals[1].aborted, "closing must abort the in-flight recall");
+  } finally { dispose(); root.remove(); window.fetch = previousFetch; }
+}
+
+async function testHistoricalDiffSubscriptions() {
+  const { sid, diff } = fixture();
+  const root = host();
+  const old = turn("msg_old", sid, "done");
+  const later = turn("msg_later", sid, "continue");
+  later.info.role = "user";
+  let reads = 0;
+  const dispose = render(() => <AssistantTurnFooter info={old.info} parts={old.parts}
+    turns={[old, later]} turnIndex={0} latestUserIndex={1} />, root);
+  try {
+    assertTrue(!!root.querySelector("[data-turn-hover-actions]"), "historical footer must remain mounted");
+    setWorkspace("worktreeDiffsBySession", sid, [{ ...diff, get stamp() { reads++; return "updated"; } }]);
+    await frame();
+    assertEqual(reads, 0, "historical footer must not fingerprint live worktree diffs");
+  } finally { dispose(); root.remove(); }
 }
 
 async function testCommitInput() {
@@ -514,7 +561,15 @@ async function testKeyboardScrollWithoutMouse() {
     // 4. Focus in Composer textarea: ArrowUp must NOT scroll transcript; idle Escape blurs so ArrowUp works.
     textarea.focus();
     const lockedTop = scroller.scrollTop;
-    press(textarea, "ArrowUp");
+    let layoutReads = 0;
+    const height = scroller.clientHeight;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => { layoutReads++; return height; } });
+    try {
+      for (const key of ["a", " ", "ArrowUp", "PageDown"]) press(textarea, key);
+      assertEqual(layoutReads, 0, "composer keys must not force transcript layout");
+    } finally {
+      Reflect.deleteProperty(scroller, "clientHeight");
+    }
     await frame();
     assertEqual(scroller.scrollTop, lockedTop, "ArrowUp inside Composer textarea must not hijack scroll");
     press(textarea, "Escape");
@@ -589,6 +644,8 @@ export async function runBrowserTest(): Promise<string[]> {
   hoxiAPI.pushWorktree = async () => { throw new Error("Unexpected real push"); };
   const results: string[] = [];
   for (const [name, run] of [
+    ["changing or closing Cmd+K cancels pending recall", testPaletteCancellation],
+    ["historical footers ignore worktree changes", testHistoricalDiffSubscriptions],
     ["commit input survives late and superseded AI results", testCommitInput],
     ["enhancement stays bound to the session and unchanged draft", testEnhancement],
     ["export errors never save partial files; retry saves full JSON and Markdown", testExport],

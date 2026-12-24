@@ -9,6 +9,7 @@ import {
   startWorktreeVerify,
   stopWorktreeVerifyRun,
   submitSessionPrompt,
+  watchWorktreeVerify,
   workspace,
   worktreeVerifyState,
 } from "../../store/workspace";
@@ -21,9 +22,9 @@ export default function DiffVerifyGateBar(props: {
   visible: boolean;
 }) {
   const [verifyBusy, setVerifyBusy] = createSignal(false);
-  const verifyState = createMemo(() => worktreeVerifyState(props.sessionKey));
+  const verifyState = createMemo(() => worktreeVerifyState(props.sessionKey, props.directory));
   const diffSignature = createMemo(() =>
-    computeDiffReviewFingerprint(workspace.worktreeDiffsBySession[props.sessionKey] ?? [])
+    props.visible ? computeDiffReviewFingerprint(workspace.worktreeDiffsBySession[props.sessionKey] ?? []) : ""
   );
 
   createEffect(
@@ -40,14 +41,14 @@ export default function DiffVerifyGateBar(props: {
     on(
       () => [props.sessionKey, props.directory, props.visible, diffSignature()] as const,
       ([key, dir, visible, sig], prev) => {
-        if (!visible || !dir || !prev || prev[0] !== key || prev[3] === sig) return;
+        if (!visible || !dir || !prev?.[2] || prev[0] !== key || prev[1] !== dir || prev[3] === sig) return;
         const st = verifyState();
         if (
           st &&
           (st.lastTestStatus === "succeeded" || st.lastTestStatus === "failed") &&
           !st.testStale
         ) {
-          void fetchWorktreeVerifyState(key, dir).catch(() => {});
+          void fetchWorktreeVerifyState(key, dir, { diffSignature: sig }).catch(() => {});
         }
       }
     )
@@ -57,12 +58,7 @@ export default function DiffVerifyGateBar(props: {
     const st = verifyState();
     const running = st?.runStatus === "running" || st?.setupStatus === "running";
     if (!props.visible || !running) return;
-    const key = props.sessionKey;
-    const dir = props.directory;
-    const timer = setInterval(() => {
-      void fetchWorktreeVerifyState(key, dir).catch(() => {});
-    }, 1500);
-    onCleanup(() => clearInterval(timer));
+    onCleanup(watchWorktreeVerify(props.sessionKey, props.directory));
   });
 
   const onRunVerifyTests = async () => {

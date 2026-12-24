@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 
 	"github.com/hoxiai/hoxi/internal/runner/sessionstore"
 )
@@ -16,10 +17,14 @@ type fakeSource struct {
 	byDir    map[string][]Session
 	calls    int
 	err      error
+	onRead   func()
 }
 
 func (f *fakeSource) Sessions(_ context.Context, directory string) ([]Session, error) {
 	f.calls++
+	if f.onRead != nil {
+		f.onRead()
+	}
 	if f.byDir != nil {
 		return f.byDir[directory], f.err
 	}
@@ -40,6 +45,74 @@ func fixtureSource() *fakeSource {
 			Turns: []Turn{{Role: "assistant", Text: "Refactored the settings panel", Created: 5}},
 		},
 	}}
+}
+
+func TestCanceledSearchStopsBeforeNextWorkspaceAndDiscardsPartialIndex(t *testing.T) {
+	source := fixtureSource()
+	svc := NewService(source)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	source.onRead = cancel // A disk read may complete just after the palette closes.
+	_, err := svc.SearchDirectories(ctx, []string{"/repo-a", "/repo-b"}, "token", 8)
+	if !errors.Is(err, context.Canceled) || source.calls != 1 || len(svc.cache) != 0 || len(svc.inflight) != 0 {
+		t.Fatalf("canceled search: err=%v reads=%d cache=%d inflight=%d", err, source.calls, len(svc.cache), len(svc.inflight))
+	}
+	if _, err := svc.Search(ctx, "/repo-a", "token", 8); !errors.Is(err, context.Canceled) || source.calls != 1 {
+		t.Fatalf("already canceled request read history: %v, calls=%d", err, source.calls)
+	}
+}
+
+func TestLiveSearchTakesOverCanceledIndex(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := fixtureSource()
+		svc := NewService(source)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		source.onRead = func() {
+			if source.calls == 1 {
+				<-ctx.Done()
+			}
+		}
+		first := make(chan error, 1)
+		go func() {
+			_, err := svc.Search(ctx, "/repo", "old", 8)
+			first <- err
+		}()
+		synctest.Wait()
+		second := make(chan error, 1)
+		go func() {
+			resp, err := svc.Search(context.Background(), "/repo", "token", 8)
+			if err == nil && len(resp.Results) != 1 {
+				err = errors.New("live query lost its match")
+			}
+			second <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if a, b := <-first, <-second; !errors.Is(a, context.Canceled) || b != nil || source.calls != 2 {
+			t.Fatalf("first=%v second=%v reads=%d", a, b, source.calls)
+		}
+	})
+}
+
+func TestLiveSearchRetriesExpiredOwnerOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := fixtureSource()
+		svc := NewService(source)
+		owner := &recallFlight{done: make(chan struct{}), err: context.DeadlineExceeded}
+		svc.inflight["dir"] = owner
+		result := make(chan error, 1)
+		go func() {
+			_, err := svc.index(context.Background(), "dir")
+			result <- err
+		}()
+		synctest.Wait()
+		delete(svc.inflight, "dir")
+		close(owner.done)
+		if err := <-result; err != nil || source.calls != 1 {
+			t.Fatalf("live query inherited expired owner's failure: %v, calls=%d", err, source.calls)
+		}
+	})
 }
 
 func TestSearchReturnsBestTurnPerSession(t *testing.T) {

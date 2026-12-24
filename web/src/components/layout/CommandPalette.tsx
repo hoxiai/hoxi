@@ -551,8 +551,9 @@ export default function CommandPalette(props: CommandPaletteProps) {
       return;
     }
     setSearching(true);
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      void searchSessionRecall(dirs, q, 8)
+      void searchSessionRecall(dirs, q, 8, controller.signal)
         .then((resp) => {
           if (generation === recallGeneration) {
             setRecallResults(resp.results ?? []);
@@ -565,7 +566,11 @@ export default function CommandPalette(props: CommandPaletteProps) {
           if (generation === recallGeneration) setSearching(false);
         });
     }, 200);
-    onCleanup(() => clearTimeout(timer));
+    onCleanup(() => {
+      clearTimeout(timer);
+      if (generation === recallGeneration) recallGeneration++;
+      controller.abort();
+    });
   });
 
   createEffect(() => {

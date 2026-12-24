@@ -245,7 +245,9 @@ func TestSanitizeLSPEnvStripsSecretsAndExecHijackVars(t *testing.T) {
 }
 
 func TestWorkspaceSymbolsRanksExactMatchesAndFiltersSecretsAndOutsidePaths(t *testing.T) {
+	var starts atomic.Int32
 	mgr, ws := mockManagerWithConfiner(t, func(_ context.Context, spec LaunchSpec) (ConfinedLaunch, error) {
+		starts.Add(1)
 		return ConfinedLaunch{
 			BinaryPath: spec.BinaryPath,
 			Args:       spec.Args,
@@ -262,9 +264,20 @@ func TestWorkspaceSymbolsRanksExactMatchesAndFiltersSecretsAndOutsidePaths(t *te
 		t.Fatal("expected unscoped WorkspaceSymbols to fail closed")
 	}
 
-	// Cold workspace/symbol lazily starts the detected language server,
-	// filters .env and out-of-worktree matches, and ranks exact "Compute" first.
 	ctx := WithSessionScope(context.Background(), "ses_ws_sym")
+	if _, err := mgr.ActiveWorkspaceSymbols(context.Background(), ws, "Compute", 10); err == nil {
+		t.Fatal("warm-only enrichment requires session scope too")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := mgr.WorkspaceSymbols(canceled, ws, "Compute", 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled query to stop before launch, got %v", err)
+	}
+	if got, err := mgr.ActiveWorkspaceSymbols(ctx, ws, "Compute", 10); err != nil || len(got) != 0 || starts.Load() != 0 {
+		t.Fatalf("enrichment cold-started a server: starts=%d matches=%v err=%v", starts.Load(), got, err)
+	}
+
+	// Explicit workspace/symbol still starts the detected language server.
 	matches, err := mgr.WorkspaceSymbols(ctx, ws, "Compute", 10)
 	if err != nil {
 		t.Fatalf("WorkspaceSymbols failed: %v", err)
@@ -277,6 +290,13 @@ func TestWorkspaceSymbolsRanksExactMatchesAndFiltersSecretsAndOutsidePaths(t *te
 	}
 	if matches[1].Name != "ComputeHelper" {
 		t.Fatalf("expected ComputeHelper second, got %+v", matches[1])
+	}
+	if got, err := mgr.ActiveWorkspaceSymbols(ctx, ws, "Compute", 1); err != nil || len(got) != 1 || got[0].Name != "Compute" {
+		t.Fatalf("warm search failed: %v, %v", got, err)
+	}
+	other := WithSessionScope(ctx, "ses_other")
+	if got, err := mgr.ActiveWorkspaceSymbols(other, ws, "Compute", 10); err != nil || len(got) != 0 || starts.Load() != 1 {
+		t.Fatalf("another session must not borrow or start a server: %v, %v, starts=%d", got, err, starts.Load())
 	}
 
 	// LSP 3.17 WorkspaceSymbol without location.range resolves the real declaration line and preview.

@@ -24,7 +24,8 @@ export interface RecallSearchResponse {
 export async function searchSessionRecall(
   directories: string | string[],
   query: string,
-  limit = 8
+  limit = 8,
+  signal?: AbortSignal
 ): Promise<RecallSearchResponse> {
   const list = (Array.isArray(directories) ? directories : [directories])
     .map((d) => d.trim())
@@ -35,5 +36,5 @@ export async function searchSessionRecall(
   }
   params.set("q", query);
   params.set("limit", String(limit));
-  return requestJSON<RecallSearchResponse>(`/api/hoxi/recall/search?${params.toString()}`);
+  return requestJSON<RecallSearchResponse>(`/api/hoxi/recall/search?${params.toString()}`, { signal });
 }

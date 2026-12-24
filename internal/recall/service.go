@@ -175,6 +175,9 @@ func (s *Service) Search(ctx context.Context, directory, query string, limit int
 	lowerQuery := strings.ToLower(strings.TrimSpace(query))
 	best := make(map[string]Result)
 	for _, doc := range c.docs {
+		if err := ctx.Err(); err != nil {
+			return Response{}, err
+		}
 		score := textindex.Score(queryTokens, doc.tokens, c.df, len(c.docs), doc.length, c.avgLen)
 		if score <= 0 {
 			continue
@@ -234,6 +237,9 @@ func (s *Service) SearchDirectories(ctx context.Context, directories []string, q
 	dirs := make([]string, 0, len(directories))
 	var firstDirErr error
 	for _, raw := range directories {
+		if err := ctx.Err(); err != nil {
+			return Response{}, err
+		}
 		d, err := canonicalRecallDir(raw)
 		if err != nil {
 			if firstDirErr == nil {
@@ -275,6 +281,9 @@ func (s *Service) SearchDirectories(ctx context.Context, directories []string, q
 
 	for _, dir := range dirs {
 		resp, err := s.Search(ctx, dir, query, limit)
+		if canceled := ctx.Err(); canceled != nil {
+			return Response{}, canceled
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -325,43 +334,63 @@ func (s *Service) SearchDirectories(ctx context.Context, directories []string, q
 }
 
 func (s *Service) index(ctx context.Context, directory string) (*cached, error) {
-	now := time.Now().UnixMilli()
-	s.mu.Lock()
-	if c := s.cache[directory]; c != nil && now-c.indexedAt < cacheTTL {
-		s.clock++
-		c.access = s.clock
-		s.mu.Unlock()
-		return c, nil
-	}
-	if s.inflight == nil {
-		s.inflight = make(map[string]*recallFlight)
-	}
-	if flight := s.inflight[directory]; flight != nil {
-		s.mu.Unlock()
-		if ctx != nil {
-			select {
-			case <-flight.done:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		} else {
-			<-flight.done
+	var flight *recallFlight
+	retriedTimeout := false
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		return flight.cached, flight.err
+		s.mu.Lock()
+		if c := s.cache[directory]; c != nil && time.Now().UnixMilli()-c.indexedAt < cacheTTL {
+			s.clock++
+			c.access = s.clock
+			s.mu.Unlock()
+			return c, nil
+		}
+		if s.inflight == nil {
+			s.inflight = make(map[string]*recallFlight)
+		}
+		flight = s.inflight[directory]
+		if flight == nil {
+			flight = &recallFlight{done: make(chan struct{})}
+			s.inflight[directory] = flight
+			s.mu.Unlock()
+			break
+		}
+		s.mu.Unlock()
+		select {
+		case <-flight.done:
+			// A superseded query owned the read. A live waiter can take over
+			// instead of treating its predecessor's cancellation as a miss.
+			if errors.Is(flight.err, context.Canceled) {
+				continue
+			}
+			if !retriedTimeout && errors.Is(flight.err, context.DeadlineExceeded) {
+				retriedTimeout = true
+				continue
+			}
+			return flight.cached, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	flight := &recallFlight{done: make(chan struct{})}
-	s.inflight[directory] = flight
-	s.mu.Unlock()
 
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	sessions, err := s.source.Sessions(reqCtx, directory)
 	var result *cached
 	if err == nil {
+		err = reqCtx.Err()
+	}
+	if err == nil {
 		builtAt := time.Now().UnixMilli()
 		result = &cached{df: make(map[string]int), sessions: len(sessions), indexedAt: builtAt}
 		total := 0
+	build:
 		for _, session := range sessions {
+			if err = reqCtx.Err(); err != nil {
+				break
+			}
 			meta := sessionMeta{
 				ID:        session.ID,
 				Title:     session.Title,
@@ -381,6 +410,9 @@ func (s *Service) index(ctx context.Context, directory string) (*cached, error) 
 				}
 			}
 			for i := range session.Turns {
+				if err = reqCtx.Err(); err != nil {
+					break build
+				}
 				turn := session.Turns[i]
 				if strings.TrimSpace(turn.Text) == "" {
 					continue
@@ -405,7 +437,12 @@ func (s *Service) index(ctx context.Context, directory string) (*cached, error) 
 
 	s.mu.Lock()
 	delete(s.inflight, directory)
-	if err == nil && result != nil {
+	if err == nil {
+		err = reqCtx.Err()
+	}
+	if err != nil {
+		result = nil // Never cache or publish a partial index.
+	} else {
 		s.clock++
 		result.access = s.clock
 		s.cache[directory] = result

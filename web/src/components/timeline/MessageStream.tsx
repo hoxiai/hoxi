@@ -404,8 +404,9 @@ export default function MessageStream(props: { hidden?: boolean }) {
       return false;
     }
     const action = resolveTimelineKeyboardScroll(ev, scroller, {
-      hasOlderTurns:
-        turnWindow.hiddenCount() > 0 || hasOlderSessionHistory(renderedSessionID()),
+      get hasOlderTurns() {
+        return turnWindow.hiddenCount() > 0 || hasOlderSessionHistory(renderedSessionID());
+      },
     });
     if (!action) return false;
     ev.preventDefault();

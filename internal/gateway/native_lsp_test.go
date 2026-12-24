@@ -358,6 +358,13 @@ func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 		t.Skip("gopls not installed; skipping live gopls gateway enrichment checks")
 	}
 
+	// Plain search works without starting a session's compiler in the background.
+	searchRaw, _ := json.Marshal(map[string]any{"action": "search", "query": "Multiply"})
+	cold, err := g.invokeNativeCodeIndexTool(context.Background(), tc, searchRaw)
+	if err != nil || !strings.Contains(cold.Output, "Multiply") || g.lspStatusForDir(ws)[0].Active {
+		t.Fatalf("cold search must use the ordinary index only, got: out=%q err=%v", cold.Output, err)
+	}
+
 	// 3. Direct LSP hover & definition via hoxi_code_index
 	hoverRaw, _ := json.Marshal(map[string]any{
 		"action":    "hover",
@@ -411,10 +418,6 @@ func TestNativeLSPHostActionsAndCodeIndexEnrichment(t *testing.T) {
 		t.Fatalf("expected path-less hover output, got: out=%q err=%v", pathlessHoverRes.Output, err)
 	}
 
-	searchRaw, _ := json.Marshal(map[string]any{
-		"action": "search",
-		"query":  "Multiply",
-	})
 	searchRes, err := g.invokeNativeCodeIndexTool(context.Background(), tc, searchRaw)
 	if err != nil || !strings.Contains(searchRes.Output, "LSP workspace symbols (") || !strings.Contains(searchRes.Output, "pkg/calc/calc.go:4:") {
 		t.Fatalf("expected LSP-enriched search output, got: out=%q err=%v", searchRes.Output, err)

@@ -30,9 +30,15 @@ type gatewayRecallSource struct {
 // Sessions merges Hoxi-managed runner sessions with upstream OpenCode sessions
 // in the same workspace.
 func (s *gatewayRecallSource) Sessions(ctx context.Context, directory string) ([]recall.Session, error) {
-	sessions := s.runnerSessions(directory)
+	sessions := s.runnerSessions(ctx, directory)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if s.g != nil {
 		sessions = append(sessions, s.openCodeSessions(ctx, directory)...)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].UpdatedAt > sessions[j].UpdatedAt })
 	if len(sessions) > recallMaxSessions {
@@ -41,8 +47,8 @@ func (s *gatewayRecallSource) Sessions(ctx context.Context, directory string) ([
 	return sessions, nil
 }
 
-func (s *gatewayRecallSource) runnerSessions(directory string) []recall.Session {
-	if s.g == nil || s.g.runner == nil {
+func (s *gatewayRecallSource) runnerSessions(ctx context.Context, directory string) []recall.Session {
+	if ctx.Err() != nil || s.g == nil || s.g.runner == nil {
 		return nil
 	}
 	projectID := ""
@@ -52,7 +58,7 @@ func (s *gatewayRecallSource) runnerSessions(directory string) []recall.Session 
 	infos := s.g.runner.Store().ListProject(projectID, directory)
 	sessions := make([]recall.Session, 0, recallMaxSessions)
 	for _, info := range infos {
-		if len(sessions) >= recallMaxSessions {
+		if ctx.Err() != nil || len(sessions) >= recallMaxSessions {
 			break
 		}
 		if info.ParentID != "" || info.Time.Archived > 0 {
@@ -76,6 +82,9 @@ func (s *gatewayRecallSource) runnerSessions(directory string) []recall.Session 
 				UpdatedAt: rec.UpdatedAt,
 			}
 			for _, turn := range rec.Turns {
+				if ctx.Err() != nil {
+					return
+				}
 				if text := turnText(turn); text != "" {
 					session.Turns = append(session.Turns, recall.Turn{
 						Role:    turn.Info.Role,
@@ -178,6 +187,9 @@ func (s *gatewayRecallSource) openCodeSessions(ctx context.Context, directory st
 		requestedProject, _ = s.g.workspaces.ProjectIDForDirectory(directory)
 	}
 	for _, item := range listed {
+		if ctx.Err() != nil {
+			break
+		}
 		if item.ID == "" || item.ParentID != "" || item.Time.Archived > 0 {
 			continue
 		}
@@ -201,7 +213,11 @@ func (s *gatewayRecallSource) openCodeSessions(ctx context.Context, directory st
 		wg.Add(1)
 		go func(item upstreamSession) {
 			defer wg.Done()
-			permits <- struct{}{}
+			select {
+			case permits <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
 			defer func() { <-permits }()
 			var turns []upstreamTurn
 			if err := s.getJSON(ctx, "/session/"+url.PathEscape(item.ID)+"/message", directory, &turns); err != nil {
@@ -218,6 +234,9 @@ func (s *gatewayRecallSource) openCodeSessions(ctx context.Context, directory st
 				UpdatedAt: item.Time.Updated,
 			}
 			for _, turn := range turns {
+				if ctx.Err() != nil {
+					return
+				}
 				if runner.IsInternalRecoveryMessageID(turn.Info.ID) {
 					continue
 				}

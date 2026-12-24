@@ -313,6 +313,23 @@ describe("Timeline layout following", () => {
     }
   });
 
+  it("skips layout, overlay scans and history lookups for non-scroll keys and IME", () => {
+    const unexpected = (): never => { throw new Error("unexpected keyboard scroll work"); };
+    const scroller = {
+      get clientHeight() { return unexpected(); },
+      get scrollHeight() { return unexpected(); },
+      get scrollTop() { return unexpected(); },
+    };
+    for (const event of [
+      { key: "a" }, { key: "Escape" }, { key: "Process" }, { key: " ", isComposing: true },
+      { key: "ArrowUp", keyCode: 229 }, { key: "End", ctrlKey: true }, { key: "Home", defaultPrevented: true },
+    ]) {
+      assertEqual(resolveTimelineKeyboardScroll(event, scroller, {
+        hasBlockingOverlay: unexpected, get hasOlderTurns() { return unexpected(); },
+      }), null);
+    }
+  });
+
   it("resolves keyboard scroll actions and guards modifiers, overlays, and boundaries", () => {
     const scroller = { scrollTop: 600, scrollHeight: 1600, clientHeight: 500 };
 

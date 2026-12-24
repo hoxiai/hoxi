@@ -18,7 +18,7 @@ import {
   resolveInternalLLMModel,
   type ConnectedProviderGroup,
 } from "./provider-catalog";
-import { activeDirectory, sessionDirectory } from "./session-query";
+import { activeDirectory, isSessionDeleted, sessionDirectory } from "./session-query";
 import { activeWorkspaceFolders } from "./workspace-folders";
 import {
   ORCHESTRATOR_PROVIDER_ID,
@@ -66,7 +66,7 @@ const [reviewStore, setReviewStore] = createStore<{
 });
 
 const [verifyStore, setVerifyStore] = createStore<{
-  bySession: Record<string, WorktreeVerifyState | undefined>;
+  bySession: Record<string, { directory?: string; state: WorktreeVerifyState } | undefined>;
 }>({
   bySession: {},
 });
@@ -78,10 +78,13 @@ const reviewOrder: string[] = [];
 const verifyOrder: string[] = [];
 const fileSelectionOrder: string[] = [];
 const reviewGenerationBySession = new Map<string, number>();
-const verifyGenerationBySession = new Map<string, number>();
-const verifyMutationGenBySession = new Map<string, number>();
-const verifyMutationAtReadStart = new Map<string, number>();
-const verifyActiveMutationsBySession = new Map<string, number>();
+interface VerifyScope {
+  directory?: string;
+  mutations: number;
+  latestMutation: number;
+  read?: { diffSignature?: string; promise: Promise<WorktreeVerifyState> };
+}
+const verifyScopes = new Map<string, VerifyScope>();
 let openRequestNonce = 0;
 
 function touchBoundedKey(order: string[], key: string, max: number, evict: (staleKey: string) => void) {
@@ -99,91 +102,90 @@ function removeKeyFromOrder(order: string[], key: string) {
   if (idx >= 0) order.splice(idx, 1);
 }
 
-export function worktreeVerifyState(sessionKey?: string | null): WorktreeVerifyState | undefined {
+export function worktreeVerifyState(sessionKey?: string | null, directory?: string): WorktreeVerifyState | undefined {
   const key = (sessionKey || "__root__").trim() || "__root__";
-  return verifyStore.bySession[key];
+  const snapshot = verifyStore.bySession[key];
+  const dir = directory ?? (key === "__root__" ? workspace.rootDir : undefined);
+  return dir && snapshot?.directory !== dir ? undefined : snapshot?.state;
 }
 
-export function beginWorktreeVerifyRequest(sessionKey: string): number {
-  const key = (sessionKey || "__root__").trim() || "__root__";
-  // A passive poll started while a mutation is already in flight can only carry
-  // pre-mutation or raced state; return 0 so it can never overwrite the result.
-  if ((verifyActiveMutationsBySession.get(key) ?? 0) > 0) {
-    return 0;
+// A relink or __root__ switch starts a new lifetime. A late completion must
+// neither publish into it nor decrement a new directory's mutation count.
+function verifyScope(key: string, directory?: string): VerifyScope {
+  const current = verifyScopes.get(key);
+  if (current && current.directory === directory) return current;
+  const scope = { directory, mutations: 0, latestMutation: 0 };
+  verifyScopes.set(key, scope);
+  return scope;
+}
+
+function releaseVerifyScope(key: string, scope: VerifyScope): void {
+  if (!scope.read && !scope.mutations && verifyScopes.get(key) === scope) verifyScopes.delete(key);
+}
+
+// Passive readers share one snapshot. A changed diff or a mutation must not join
+// a poll from before that change, even when the directory is unchanged.
+export function fetchWorktreeVerifyState(
+  sessionKey: string,
+  directory?: string,
+  options?: { refresh?: boolean; diffSignature?: string }
+): Promise<WorktreeVerifyState> {
+  const key = sessionKey.trim() || "__root__";
+  const scope = verifyScope(key, directory);
+  const pending = scope.read;
+  if (!options?.refresh && pending &&
+      (options?.diffSignature === undefined || pending.diffSignature === options.diffSignature)) return pending.promise;
+
+  const promise = hoxiAPI.getWorktreeVerifyStatus(key, directory).then((state) => {
+    if (verifyScopes.get(key) === scope && scope.read?.promise === promise && !scope.mutations &&
+        (key === "__root__" || !isSessionDeleted(key))) {
+      setWorktreeVerifyState(key, state, directory);
+    }
+    return state;
+  }).finally(() => {
+    if (scope.read?.promise === promise) scope.read = undefined;
+    releaseVerifyScope(key, scope);
+  });
+  scope.read = { diffSignature: options?.diffSignature, promise };
+  return promise;
+}
+
+export async function runWorktreeVerifyMutation(
+  sessionKey: string, directory: string | undefined, request: () => Promise<WorktreeVerifyState>
+): Promise<WorktreeVerifyState> {
+  const key = sessionKey.trim() || "__root__";
+  const scope = verifyScope(key, directory);
+  const generation = ++scope.latestMutation;
+  scope.mutations++;
+  scope.read = undefined;
+  try {
+    const state = await request();
+    if (verifyScopes.get(key) === scope && generation === scope.latestMutation &&
+        (key === "__root__" || !isSessionDeleted(key))) {
+      setWorktreeVerifyState(key, state, directory);
+    }
+    return state;
+  } finally {
+    scope.mutations--;
+    scope.read = undefined; // Discard polls that raced this change, even on failure.
+    releaseVerifyScope(key, scope);
   }
-  const next = (verifyGenerationBySession.get(key) ?? 0) + 1;
-  verifyGenerationBySession.set(key, next);
-  verifyMutationAtReadStart.set(key, verifyMutationGenBySession.get(key) ?? 0);
-  return next;
 }
 
-export function beginWorktreeVerifyMutation(sessionKey: string): number {
+export function setWorktreeVerifyState(sessionKey: string, state: WorktreeVerifyState, directory = state.directory): void {
   const key = (sessionKey || "__root__").trim() || "__root__";
-  const nextMut = (verifyMutationGenBySession.get(key) ?? 0) + 1;
-  verifyMutationGenBySession.set(key, nextMut);
-  verifyGenerationBySession.set(key, (verifyGenerationBySession.get(key) ?? 0) + 1);
-  verifyActiveMutationsBySession.set(key, (verifyActiveMutationsBySession.get(key) ?? 0) + 1);
-  return nextMut;
-}
-
-export function endWorktreeVerifyMutation(sessionKey: string): void {
-  const key = (sessionKey || "__root__").trim() || "__root__";
-  const cur = verifyActiveMutationsBySession.get(key) ?? 0;
-  if (cur <= 1) {
-    verifyActiveMutationsBySession.delete(key);
-  } else {
-    verifyActiveMutationsBySession.set(key, cur - 1);
-  }
-  // Invalidate any passive read that was still in flight when this mutation ended.
-  verifyGenerationBySession.set(key, (verifyGenerationBySession.get(key) ?? 0) + 1);
-}
-
-export function setWorktreeVerifyState(sessionKey: string, state: WorktreeVerifyState): void {
-  const key = (sessionKey || "__root__").trim() || "__root__";
-  setVerifyStore("bySession", key, state);
+  // Replace the whole nested snapshot: omitted JSON fields clear old commands,
+  // output and test flags rather than being merged into the previous response.
+  setVerifyStore("bySession", key, { directory, state });
   touchBoundedKey(verifyOrder, key, MAX_VERIFY_SESSIONS, (oldKey) => {
     setVerifyStore("bySession", oldKey, undefined);
-    verifyGenerationBySession.delete(oldKey);
-    verifyMutationGenBySession.delete(oldKey);
-    verifyMutationAtReadStart.delete(oldKey);
-    verifyActiveMutationsBySession.delete(oldKey);
   });
-}
-
-export function setWorktreeVerifyStateIfCurrent(
-  sessionKey: string,
-  gen: number,
-  state: WorktreeVerifyState
-): boolean {
-  if (gen <= 0) return false;
-  const key = (sessionKey || "__root__").trim() || "__root__";
-  if ((verifyActiveMutationsBySession.get(key) ?? 0) > 0) return false;
-  if (verifyGenerationBySession.get(key) !== gen) return false;
-  const startedMut = verifyMutationAtReadStart.get(key) ?? 0;
-  if ((verifyMutationGenBySession.get(key) ?? 0) !== startedMut) return false;
-  setWorktreeVerifyState(key, state);
-  return true;
-}
-
-export function applyWorktreeVerifyMutation(
-  sessionKey: string,
-  mutGen: number,
-  state: WorktreeVerifyState
-): boolean {
-  const key = (sessionKey || "__root__").trim() || "__root__";
-  if (verifyMutationGenBySession.get(key) !== mutGen) return false;
-  verifyGenerationBySession.set(key, (verifyGenerationBySession.get(key) ?? 0) + 1);
-  setWorktreeVerifyState(key, state);
-  return true;
 }
 
 export function forgetWorktreeVerifyState(sessionID?: string | null): void {
   const key = (sessionID || "").trim();
   if (!key) return;
-  verifyGenerationBySession.delete(key);
-  verifyMutationGenBySession.delete(key);
-  verifyMutationAtReadStart.delete(key);
-  verifyActiveMutationsBySession.delete(key);
+  verifyScopes.delete(key);
   removeKeyFromOrder(verifyOrder, key);
   setVerifyStore("bySession", key, undefined);
 }

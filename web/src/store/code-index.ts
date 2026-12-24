@@ -50,9 +50,10 @@ export function searchCodeIndex(
 export function searchSessionRecall(
   directories: string | string[],
   query: string,
-  limit = 8
+  limit = 8,
+  signal?: AbortSignal
 ): Promise<RecallSearchResponse> {
-  return apiSearchSessionRecall(directories, query, limit);
+  return apiSearchSessionRecall(directories, query, limit, signal);
 }
 
 /**

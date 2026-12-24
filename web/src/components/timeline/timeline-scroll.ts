@@ -74,6 +74,7 @@ export function isNestedScrollableWheelTarget(
 
 const KEYBOARD_LINE_STEP_PX = 40;
 const KEYBOARD_PAGE_RATIO = 0.85;
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 const BLOCKING_OVERLAY_SELECTOR = [
   '[role="dialog"]:not([data-state="closed"])',
@@ -212,64 +213,23 @@ export function resolveTimelineKeyboardScroll(
     document?: Document | null;
   },
 ): TimelineKeyboardScrollAction | null {
-  if (!scroller || scroller.clientHeight <= 0) return null;
+  // This runs on window.keydown, including while typing into the composer.
+  // Reject unrelated keys and editable targets before any layout read or document scan.
   if (
+    !scroller ||
     event.defaultPrevented ||
     event.isComposing ||
     event.keyCode === 229 ||
-    event.key === "Process"
+    !SCROLL_KEYS.has(event.key)
   ) {
     return null;
   }
   if (event.metaKey || event.ctrlKey || event.altKey) return null;
   if (event.shiftKey && event.key !== " ") return null;
 
-  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  const pageStep = Math.max(
-    KEYBOARD_LINE_STEP_PX,
-    Math.round(scroller.clientHeight * KEYBOARD_PAGE_RATIO),
-  );
-  let upward = false;
-  let rawTop = scroller.scrollTop;
-  switch (event.key) {
-    case "ArrowUp":
-      upward = true;
-      rawTop = scroller.scrollTop - KEYBOARD_LINE_STEP_PX;
-      break;
-    case "ArrowDown":
-      upward = false;
-      rawTop = scroller.scrollTop + KEYBOARD_LINE_STEP_PX;
-      break;
-    case "PageUp":
-      upward = true;
-      rawTop = scroller.scrollTop - pageStep;
-      break;
-    case "PageDown":
-      upward = false;
-      rawTop = scroller.scrollTop + pageStep;
-      break;
-    case "Home":
-      upward = true;
-      rawTop = 0;
-      break;
-    case "End":
-      upward = false;
-      rawTop = maxTop;
-      break;
-    case " ":
-      upward = Boolean(event.shiftKey);
-      rawTop = scroller.scrollTop + (upward ? -pageStep : pageStep);
-      break;
-    default:
-      return null;
-  }
-
+  const upward = event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home" ||
+    (event.key === " " && Boolean(event.shiftKey));
   const doc = options?.document ?? (typeof document !== "undefined" ? document : null);
-  const blocked = options?.hasBlockingOverlay
-    ? options.hasBlockingOverlay()
-    : hasVisibleBlockingOverlay(doc);
-  if (blocked) return null;
-
   const targetEl =
     typeof Element !== "undefined" && event.target instanceof Element ? event.target : null;
   const activeEl =
@@ -302,8 +262,17 @@ export function resolveTimelineKeyboardScroll(
     }
   }
 
+  if (options?.hasBlockingOverlay ? options.hasBlockingOverlay() : hasVisibleBlockingOverlay(doc)) return null;
+  const height = scroller.clientHeight;
+  if (height <= 0) return null;
+  const maxTop = Math.max(0, scroller.scrollHeight - height);
+  const current = scroller.scrollTop;
+  const step = event.key === "ArrowUp" || event.key === "ArrowDown"
+    ? KEYBOARD_LINE_STEP_PX
+    : Math.max(KEYBOARD_LINE_STEP_PX, Math.round(height * KEYBOARD_PAGE_RATIO));
+  const rawTop = event.key === "Home" ? 0 : event.key === "End" ? maxTop : current + (upward ? -step : step);
   const nextTop = Math.max(0, Math.min(maxTop, rawTop));
-  const moved = Math.abs(nextTop - scroller.scrollTop) >= 0.5;
+  const moved = Math.abs(nextTop - current) >= 0.5;
   const loadOlder = upward && Boolean(options?.hasOlderTurns);
   if (!moved && !loadOlder) return null;
 

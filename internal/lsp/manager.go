@@ -367,6 +367,10 @@ func (m *Manager) getOrStartClientForSpec(ctx context.Context, worktreeDir, proj
 
 	for {
 		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 		if m.closed {
 			m.mu.Unlock()
 			return nil, fmt.Errorf("lsp manager closed")

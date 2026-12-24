@@ -545,7 +545,7 @@ func (g *Gateway) enrichCodeIndexWithLSP(
 			queryLimit = 50
 		}
 		wCtx, cancel := context.WithTimeout(scopedCtx, lspEnrichHoverTimeout)
-		matches, err := mgr.WorkspaceSymbols(wCtx, worktreeDir, symbol, queryLimit)
+		matches, err := mgr.ActiveWorkspaceSymbols(wCtx, worktreeDir, symbol, queryLimit)
 		cancel()
 		if err != nil || len(matches) == 0 {
 			return baseOutput

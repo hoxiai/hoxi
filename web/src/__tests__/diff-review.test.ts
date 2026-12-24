@@ -28,6 +28,7 @@ import {
   toggleDiffFileSelected,
   toggleDiffFilesBatch,
   toggleDiffReviewFinding,
+  watchWorktreeVerify,
   worktreeVerifyState,
   workspace,
 } from "../store/workspace";
@@ -248,6 +249,94 @@ describe("independent diff review and verify gate state", () => {
       forgetSessionDiffReview(sid);
       forgetWorktreeVerifyState(sid);
       setWorkspace(reconcile(saved));
+    }
+  });
+
+  it("shares verification only within the current directory, diff revision and lifetime", async () => {
+    const original = hoxiAPI.getWorktreeVerifyStatus;
+    const sid = `ses_verify_reads_${++nextID}`;
+    const requests: Array<() => void> = [];
+    try {
+      hoxiAPI.getWorktreeVerifyStatus = (sessionID, directory) => new Promise((resolve) => {
+        const runStatus = `result-${requests.length}`;
+        requests.push(() => resolve({ sessionID, directory: directory!, runStatus, setupStatus: "none" }));
+      });
+      const first = fetchWorktreeVerifyState(sid, "/one");
+      assertEqual(fetchWorktreeVerifyState(sid, "/one"), first);
+      const second = fetchWorktreeVerifyState(sid, "/two");
+      const changed = fetchWorktreeVerifyState(sid, "/two", { diffSignature: "new" });
+      assertEqual(fetchWorktreeVerifyState(sid, "/two", { diffSignature: "new" }), changed);
+      assertEqual(requests.length, 3);
+      requests[1]();
+      await second;
+      assertEqual(fetchWorktreeVerifyState(sid, "/two"), changed);
+      forgetWorktreeVerifyState(sid);
+      const fresh = fetchWorktreeVerifyState(sid, "/two");
+      assertEqual(requests.length, 4);
+      requests[3]();
+      await fresh;
+      requests[0](); requests[2]();
+      await Promise.all([first, changed]);
+      assertEqual(worktreeVerifyState(sid)?.runStatus, "result-3");
+      hoxiAPI.getWorktreeVerifyStatus = async () => { throw new Error("offline"); };
+      const failure = fetchWorktreeVerifyState(sid, "/two");
+      await failure.catch(() => {});
+      const retry = fetchWorktreeVerifyState(sid, "/two");
+      await retry.catch(() => {});
+      assertEqual(failure === retry, false);
+    } finally {
+      hoxiAPI.getWorktreeVerifyStatus = original;
+      forgetWorktreeVerifyState(sid);
+    }
+  });
+
+  it("replaces omitted fields and isolates late __root__ mutations after switching workspaces", async () => {
+    const saved = { ...hoxiAPI };
+    const sid = "__root__";
+    const previous = worktreeVerifyState(sid);
+    const snapshot = { sessionID: sid, setupStatus: "none", runStatus: "idle", directory: "/one" };
+    let finish!: () => void;
+    try {
+      setWorktreeVerifyState(sid, { ...snapshot, runCommand: "run-one", testStale: true });
+      assertEqual(worktreeVerifyState(sid, "/two"), undefined);
+      hoxiAPI.runWorktreeVerify = () => new Promise((resolve) => {
+        finish = () => resolve({ ...snapshot, runStatus: "running", runCommand: "run-one" });
+      });
+      const mutation = startWorktreeVerify({ sessionID: sid, directory: "/one", kind: "run" });
+      hoxiAPI.getWorktreeVerifyStatus = async () => ({ ...snapshot, directory: "/two" });
+      await fetchWorktreeVerifyState(sid, "/two");
+      finish();
+      await mutation;
+      const state = worktreeVerifyState(sid, "/two");
+      assertEqual(state?.runStatus, "idle");
+      assertEqual(state?.runCommand, undefined);
+      assertEqual(state?.testStale, undefined);
+    } finally {
+      Object.assign(hoxiAPI, saved);
+      forgetWorktreeVerifyState(sid);
+      if (previous) setWorktreeVerifyState(sid, previous);
+    }
+  });
+
+  it("uses a single poll timer per live verification scope and releases the last subscription", () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = [g.setInterval, g.clearInterval];
+    const active = new Set<number>();
+    let id = 0;
+    g.setInterval = () => { active.add(++id); return id; };
+    g.clearInterval = (timer: number) => active.delete(timer);
+    const stopA = watchWorktreeVerify("__root__", "/one");
+    const stopB = watchWorktreeVerify("__root__", "/one");
+    const stopC = watchWorktreeVerify("__root__", "/two");
+    try {
+      assertEqual(active.size, 2);
+      stopA(); stopA();
+      assertEqual(active.size, 2);
+      stopB(); stopC();
+      assertEqual(active.size, 0);
+    } finally {
+      stopA(); stopB(); stopC();
+      [g.setInterval, g.clearInterval] = saved;
     }
   });
 

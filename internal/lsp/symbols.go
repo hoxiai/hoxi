@@ -164,8 +164,21 @@ func (c *lspClient) queryWorkspaceSymbols(ctx context.Context, worktreeRoot, que
 // WorkspaceSymbols searches compiler-indexed symbols across active or detected
 // language servers for worktreeDir without requiring a file path up front.
 func (m *Manager) WorkspaceSymbols(ctx context.Context, worktreeDir, query string, limit int) ([]SymbolMatch, error) {
+	return m.workspaceSymbols(ctx, worktreeDir, query, limit, true)
+}
+
+// ActiveWorkspaceSymbols is for optional search enrichment. A plain text query
+// should neither launch compilers nor wait for another caller's cold start.
+func (m *Manager) ActiveWorkspaceSymbols(ctx context.Context, worktreeDir, query string, limit int) ([]SymbolMatch, error) {
+	return m.workspaceSymbols(ctx, worktreeDir, query, limit, false)
+}
+
+func (m *Manager) workspaceSymbols(ctx context.Context, worktreeDir, query string, limit int, allowStart bool) ([]SymbolMatch, error) {
 	if m == nil {
 		return nil, errors.New("lsp manager unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	cleanDir := filepath.Clean(strings.TrimSpace(worktreeDir))
 	trimmedQuery := strings.TrimSpace(query)
@@ -183,7 +196,7 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, worktreeDir, query strin
 		return nil, errors.New("lsp session scope is required")
 	}
 
-	clients, err := m.clientsForWorkspace(ctx, cleanDir, sessionID)
+	clients, err := m.clientsForWorkspace(ctx, cleanDir, sessionID, allowStart)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +254,7 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, worktreeDir, query strin
 	return merged, nil
 }
 
-func (m *Manager) clientsForWorkspace(ctx context.Context, cleanDir, sessionID string) ([]*lspClient, error) {
+func (m *Manager) clientsForWorkspace(ctx context.Context, cleanDir, sessionID string, allowStart bool) ([]*lspClient, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -256,6 +269,10 @@ func (m *Manager) clientsForWorkspace(ctx context.Context, cleanDir, sessionID s
 			activeIDs[k.serverID] = true
 		}
 	}
+	if !allowStart {
+		m.mu.Unlock()
+		return active, nil
+	}
 	specs := append([]serverSpec(nil), m.specs...)
 	m.mu.Unlock()
 
@@ -266,6 +283,9 @@ func (m *Manager) clientsForWorkspace(ctx context.Context, cleanDir, sessionID s
 	result := active
 	var firstErr error
 	for _, spec := range specs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if len(result) >= maxColdWorkspaceServers {
 			break
 		}

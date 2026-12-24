@@ -401,6 +401,32 @@ dialog[open]::backdrop {
   animation: hoxi-stream-cursor-pulse 1.1s ease-in-out infinite;
 }
 
+/* WebKit charges offscreen backdrop surfaces to the renderer. Keep readable
+   panels and live progress, but release the large blur layers under pressure. */
+:root[data-renderer-memory-high] :is(
+  .pane-island, #workspace-left-nav, .hoxi-header-bar, .hoxi-screen,
+  .chat-composer-glass, .hoxi-popover, .hoxi-companion-glass, .hoxi-modal-backdrop,
+  .session-action-glass, .session-action-danger-glass, [class*="backdrop-blur"]
+) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-renderer-memory-high][data-wallpaper-active="true"] :is(
+  .pane-island, #workspace-left-nav, .chat-composer-glass, .hoxi-header-bar
+) {
+  background: var(--bg-panel) !important;
+  text-shadow: none;
+}
+
+:root[data-renderer-memory-high] :is(.hoxi-stream-chunk, .hoxi-stream-cursor) {
+  animation: none;
+}
+
+:root[data-renderer-memory-high] .hoxi-turn-hover-actions {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hoxi-stream-chunk {
     animation: none;

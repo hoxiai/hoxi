@@ -6,6 +6,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
+import { isRendererMemoryHigh } from "../../store/renderer-memory";
 import { REVEAL_BLOCK_MS, REVEAL_CHUNK_MS } from "./markdown/reveal";
 
 /**
@@ -47,6 +48,9 @@ const BLOCK_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 let reducedMotionQuery: MediaQueryList | undefined;
 
 export function prefersReducedMotion(): boolean {
+  // Do not subscribe every historical inline text node to memory changes.
+  // Active streams recheck on the next frame, before revealing another slice.
+  if (untrack(isRendererMemoryHigh)) return true;
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   reducedMotionQuery ??= window.matchMedia("(prefers-reduced-motion: reduce)");
   return reducedMotionQuery.matches;

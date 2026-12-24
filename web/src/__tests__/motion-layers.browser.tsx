@@ -6,18 +6,48 @@ import "../motion-icons.css";
 import "../transitions.css";
 import { CompanionAvatar } from "../components/companion/companion-art";
 import { AssistantTurnFooter } from "../components/timeline/AssistantTurnFooter";
+import MarkdownView from "../components/timeline/MarkdownView";
 import MermaidBlockCard from "../components/timeline/MermaidBlockCard";
 import ThoughtBox from "../components/timeline/ThoughtBox";
 import ToolCard from "../components/timeline/ToolCard";
 import { UserTurnItem } from "../components/timeline/UserTurnItem";
 import { locale, setLocaleState, t } from "../i18n";
 import type { MessageInfo, MessagePart, ToolPart, ToolState } from "../services/sse-types";
-import { setWorkspace, workspace, type MessageTurn } from "../store/workspace";
+import { setWorkspace, watchRendererMemory, workspace, type MessageTurn } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const nextFrames = () =>
   new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+async function testGraphicsPressure(): Promise<string> {
+  const host = document.createElement("div");
+  host.className = "chat-composer-glass";
+  document.body.append(host);
+  const stop = watchRendererMemory();
+  const notify = (detail: number) => window.dispatchEvent(new CustomEvent("hoxi:renderer-memory", { detail }));
+  const [text, setText] = createSignal("starting");
+  const dispose = render(() => <MarkdownView content={text()} streaming />, host);
+  try {
+    const normal = getComputedStyle(host).backdropFilter;
+    assertTrue(normal.includes("blur"), "baseline composer blur missing");
+    notify(2);
+    setText("starting the live stream under pressure");
+    await nextFrames();
+    assertEqual(getComputedStyle(host).backdropFilter, "none");
+    assertEqual(host.textContent, text(), "switching modes must not drop pending text");
+    assertEqual(host.querySelector(".hoxi-stream-chunk"), null);
+    const cursor = host.querySelector<HTMLElement>(".hoxi-stream-cursor")!;
+    assertEqual(getComputedStyle(cursor).animationName, "none");
+    notify(1);
+    assertEqual(getComputedStyle(host).backdropFilter, normal);
+    assertTrue(getComputedStyle(cursor).animationName !== "none");
+    notify(2);
+    stop();
+    assertEqual(getComputedStyle(host).backdropFilter, normal, "cleanup must restore normal styles");
+    return "high renderer memory suspends blur and stream animations without losing live text";
+  } finally { dispose(); stop(); host.remove(); }
+}
 
 async function testEntranceLayers(): Promise<string> {
   const host = document.createElement("div");
@@ -543,6 +573,7 @@ async function testTurnFooterHoverVisibilityAndWallpaperIsolation(): Promise<str
 
 export async function runBrowserTest(): Promise<string[]> {
   return [
+    await testGraphicsPressure(),
     await testEntranceLayers(),
     await testCollapsedThoughtAndToolReleaseDom(),
     await testSkillReadIsNotExpandable(),

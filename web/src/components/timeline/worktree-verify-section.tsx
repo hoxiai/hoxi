@@ -13,7 +13,6 @@ import {
   Square,
   Terminal,
 } from "lucide-solid";
-import type { WorktreeVerifyState } from "../../services/api";
 import {
   buildWorktreeVerifyFailurePrompt,
   errorMessageOf,
@@ -24,6 +23,8 @@ import {
   startWorktreeVerify,
   stopWorktreeVerifyRun,
   submitSessionPrompt,
+  watchWorktreeVerify,
+  worktreeVerifyState,
 } from "../../store/workspace";
 import { t } from "../../i18n";
 import { processCarriageReturns } from "./tool-card-helpers";
@@ -33,7 +34,6 @@ export function WorktreeVerifySection(props: {
   directory?: string;
   onCloseMenu: () => void;
 }) {
-  const [state, setState] = createSignal<WorktreeVerifyState | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [actionBusy, setActionBusy] = createSignal(false);
   const [configOpen, setConfigOpen] = createSignal(false);
@@ -48,6 +48,7 @@ export function WorktreeVerifySection(props: {
   });
 
   const effectiveSessionID = () => props.sessionID || "__root__";
+  const state = () => worktreeVerifyState(effectiveSessionID(), props.directory);
 
   const fetchVerifyState = async (populateInputs = false) => {
     const sid = effectiveSessionID();
@@ -55,15 +56,11 @@ export function WorktreeVerifySection(props: {
     const gen = ++requestGen;
     if (populateInputs) setLoading(true);
     try {
-      const res = await fetchWorktreeVerifyState(sid, dir);
+      const res = await fetchWorktreeVerifyState(sid, dir, { refresh: !populateInputs });
       if (gen !== requestGen) return;
-      setState(res);
       if (populateInputs) {
         setRunCmd(res.runCommand || "");
         setTestCmd(res.testCommand || "");
-      }
-      if (res.output && (res.runStatus === "running" || res.runStatus === "failed")) {
-        setShowOutput(true);
       }
     } catch {
       /* ignore */
@@ -75,19 +72,24 @@ export function WorktreeVerifySection(props: {
   };
 
   createEffect(() => {
-    void props.sessionID;
-    void props.directory;
+    setRunCmd("");
+    setTestCmd("");
+    setConfigOpen(false);
+    setShowOutput(false);
+    setErrMsg(null);
     void fetchVerifyState(true);
+  });
+
+  createEffect(() => {
+    const st = state();
+    if (st?.output && (st.runStatus === "running" || st.runStatus === "failed")) setShowOutput(true);
   });
 
   createEffect(() => {
     const st = state();
     const isRunning = st?.runStatus === "running" || st?.setupStatus === "running";
     if (!isRunning) return;
-    const timer = setInterval(() => {
-      void fetchVerifyState(false);
-    }, 1200);
-    onCleanup(() => clearInterval(timer));
+    onCleanup(watchWorktreeVerify(effectiveSessionID(), props.directory));
   });
 
   const handleRetrySetup = async () => {
@@ -95,7 +97,7 @@ export function WorktreeVerifySection(props: {
     setActionBusy(true);
     setErrMsg(null);
     try {
-      setState(await retryWorktreeSetupScript(effectiveSessionID(), props.directory, props.sessionID));
+      await retryWorktreeSetupScript(effectiveSessionID(), props.directory, props.sessionID);
     } catch (err: any) {
       setErrMsg(errorMessageOf(err, t("common.error")));
     } finally {
@@ -105,6 +107,7 @@ export function WorktreeVerifySection(props: {
 
   const handleSaveConfig = async () => {
     if (actionBusy()) return;
+    const gen = requestGen;
     setActionBusy(true);
     setErrMsg(null);
     try {
@@ -113,12 +116,13 @@ export function WorktreeVerifySection(props: {
         runCommand: runCmd().trim(),
         testCommand: testCmd().trim(),
       });
+      if (gen !== requestGen) return;
       setRunCmd(cfg.runCommand || "");
       setTestCmd(cfg.testCommand || "");
       setConfigOpen(false);
       await fetchVerifyState(false);
     } catch (err: any) {
-      setErrMsg(errorMessageOf(err, t("common.error")));
+      if (gen === requestGen) setErrMsg(errorMessageOf(err, t("common.error")));
     } finally {
       setActionBusy(false);
     }
@@ -136,13 +140,12 @@ export function WorktreeVerifySection(props: {
     setErrMsg(null);
     setShowOutput(true);
     try {
-      const res = await startWorktreeVerify({
+      await startWorktreeVerify({
         sessionID: effectiveSessionID(),
         directory: props.directory,
         kind,
         command: cmd,
       });
-      setState(res);
     } catch (err: any) {
       setErrMsg(errorMessageOf(err, t("common.error")));
     } finally {
@@ -155,8 +158,7 @@ export function WorktreeVerifySection(props: {
     setActionBusy(true);
     setErrMsg(null);
     try {
-      const res = await stopWorktreeVerifyRun(effectiveSessionID(), props.directory);
-      setState(res);
+      await stopWorktreeVerifyRun(effectiveSessionID(), props.directory);
     } catch (err: any) {
       setErrMsg(errorMessageOf(err, t("common.error")));
     } finally {
