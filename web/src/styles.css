@@ -507,9 +507,68 @@ textarea::-webkit-resizer {
     transform: scale(1.25, 1.08);
     transition-delay: 0ms;
   }
+
+  /* Atomic hover-reveal row for turn footers (icons + timestamp).
+     Uses visibility: hidden after fade-out plus a constant isolated stacking
+     context so WKWebView under frosted-glass backdrop-filter never leaves stale
+     text timestamps painted while SVG action buttons are hidden (or vice versa),
+     while keeping idle/pinned footers below sticky z-10 scroll fades/headers. */
+  .hoxi-turn-hover-actions {
+    position: relative;
+    isolation: isolate;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity 150ms var(--ease-exit),
+      visibility 0s linear 150ms;
+  }
+  .hoxi-turn-hover-actions .group\/icon-btn > [role="tooltip"] {
+    visibility: hidden;
+  }
+  .hoxi-turn-hover-actions .group\/icon-btn:hover > [role="tooltip"],
+  .hoxi-turn-hover-actions .group\/icon-btn:focus-visible > [role="tooltip"] {
+    visibility: visible;
+  }
+  @media (hover: hover) {
+    .group\/turn:hover .hoxi-turn-hover-actions,
+    [data-turn-role="assistant"]:hover + [data-empty-cycle-end="true"] .hoxi-turn-hover-actions {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition:
+        opacity 150ms var(--ease-enter),
+        visibility 0s linear 0s;
+    }
+  }
+  .group\/turn:has(:focus-visible) .hoxi-turn-hover-actions,
+  .hoxi-turn-hover-actions:focus-within,
+  .hoxi-turn-hover-actions:has([aria-expanded="true"]),
+  .hoxi-turn-hover-actions[data-visible="true"] {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition:
+      opacity 150ms var(--ease-enter),
+      visibility 0s linear 0s;
+  }
+  .hoxi-turn-hover-actions:hover,
+  .hoxi-turn-hover-actions:focus-within,
+  .hoxi-turn-hover-actions:has([aria-expanded="true"]) {
+    z-index: 30;
+  }
+  @media (hover: none) {
+    .hoxi-turn-hover-actions {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: none;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hoxi-thread-grip::before {
+  .hoxi-thread-grip::before,
+  .hoxi-turn-hover-actions {
     transition: none;
   }
 }

@@ -366,11 +366,13 @@ export function UserTurnItem(props: {
 
       {/* User Message Pending Steer Bar / Hover Actions & Metadata */}
       <div
-        class={`mt-1 flex flex-wrap items-center justify-end gap-1.5 px-1 text-[12px] text-[var(--text-faint)] transition-opacity ${
+        data-turn-hover-actions="true"
+        data-visible={
           isPendingSteer() || recallFeedback() || props.turn.info.steerDelivery === "not_delivered"
-            ? "opacity-100"
-            : "opacity-0 group-hover/turn:opacity-100"
-        }`}
+            ? "true"
+            : undefined
+        }
+        class="hoxi-turn-hover-actions mt-1 flex flex-wrap items-center justify-end gap-1.5 px-1 text-[12px] text-[var(--text-faint)]"
       >
         <Show when={isPendingSteer()}>
           <span

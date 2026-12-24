@@ -5,12 +5,14 @@ import "../themes-acg.css";
 import "../motion-icons.css";
 import "../transitions.css";
 import { CompanionAvatar } from "../components/companion/companion-art";
+import { AssistantTurnFooter } from "../components/timeline/AssistantTurnFooter";
 import MermaidBlockCard from "../components/timeline/MermaidBlockCard";
 import ThoughtBox from "../components/timeline/ThoughtBox";
 import ToolCard from "../components/timeline/ToolCard";
+import { UserTurnItem } from "../components/timeline/UserTurnItem";
 import { locale, setLocaleState, t } from "../i18n";
-import type { MessagePart, ToolPart, ToolState } from "../services/sse-types";
-import { setWorkspace, workspace } from "../store/workspace";
+import type { MessageInfo, MessagePart, ToolPart, ToolState } from "../services/sse-types";
+import { setWorkspace, workspace, type MessageTurn } from "../store/workspace";
 import { assertEqual, assertTrue } from "./test-harness";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -369,6 +371,176 @@ async function testTimelineStepScannability(): Promise<string> {
   }
 }
 
+async function testTurnFooterHoverVisibilityAndWallpaperIsolation(): Promise<string> {
+  const root = document.documentElement;
+  const prevWallpaperActive = root.dataset.wallpaperActive;
+  const prevWallpaperBlur = root.dataset.wallpaperBlur;
+  root.dataset.wallpaperActive = "true";
+  root.dataset.wallpaperBlur = "true";
+
+  const sid = "ses_footer_visibility_test";
+  const prevStatus = workspace.statusBySession[sid];
+  setWorkspace("statusBySession", sid, { type: "idle" });
+
+  const now = Date.now();
+  const assistantInfo: MessageInfo = {
+    id: "msg_asst_footer_vis",
+    sessionID: sid,
+    role: "assistant",
+    providerID: "openai",
+    modelID: "gpt-5",
+    tokens: { input: 240, output: 80, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: now - 3_200, completed: now },
+  };
+  const assistantParts: MessagePart[] = [
+    {
+      type: "text",
+      id: "prt_asst_footer_vis",
+      sessionID: sid,
+      messageID: assistantInfo.id,
+      text: "Completed summary.",
+    },
+  ];
+  const idleUserTurn: MessageTurn = {
+    info: {
+      id: "msg_user_idle_vis",
+      sessionID: sid,
+      role: "user",
+      time: { created: now - 4_000 },
+    },
+    parts: [
+      {
+        type: "text",
+        id: "prt_user_idle_vis",
+        sessionID: sid,
+        messageID: "msg_user_idle_vis",
+        text: "Run checks",
+      },
+    ],
+  };
+  const undeliveredUserTurn: MessageTurn = {
+    info: {
+      id: "msg_user_undelivered_vis",
+      sessionID: sid,
+      role: "user",
+      steerDelivery: "not_delivered",
+      time: { created: now - 1_000 },
+    },
+    parts: [
+      {
+        type: "text",
+        id: "prt_user_undelivered_vis",
+        sessionID: sid,
+        messageID: "msg_user_undelivered_vis",
+        text: "Steer note",
+      },
+    ],
+  };
+  const allTurns: MessageTurn[] = [
+    idleUserTurn,
+    { info: assistantInfo, parts: assistantParts },
+    undeliveredUserTurn,
+  ];
+
+  const host = document.createElement("div");
+  host.className = "pane-island";
+  host.style.cssText = "width:760px;padding:16px";
+  document.body.append(host);
+
+  const dispose = render(
+    () => (
+      <div>
+        <div data-test="assistant-turn" class="group/turn">
+          <AssistantTurnFooter
+            info={assistantInfo}
+            parts={assistantParts}
+            turns={allTurns.slice(0, 2)}
+            turnIndex={1}
+            isSessionBusy={false}
+          />
+        </div>
+        <div data-test="user-idle">
+          <UserTurnItem
+            turn={idleUserTurn}
+            index={0}
+            globalIndex={0}
+            allTurns={allTurns}
+            enterClass=""
+            isSessionBusy={false}
+            isTaskActive={false}
+            isHighlighted={false}
+          />
+        </div>
+        <div data-test="user-undelivered">
+          <UserTurnItem
+            turn={undeliveredUserTurn}
+            index={2}
+            globalIndex={2}
+            allTurns={allTurns}
+            enterClass=""
+            isSessionBusy={false}
+            isTaskActive={false}
+            isHighlighted={false}
+          />
+        </div>
+      </div>
+    ),
+    host
+  );
+
+  try {
+    await nextFrames();
+    const asstBar = host.querySelector<HTMLElement>(
+      '[data-test="assistant-turn"] [data-turn-hover-actions="true"]'
+    )!;
+    assertTrue(Boolean(asstBar), "assistant footer hover bar must mount");
+    const idleStyle = getComputedStyle(asstBar);
+    assertEqual(idleStyle.visibility, "hidden", "unhovered assistant footer must be visibility:hidden so timestamps cannot leak");
+    assertEqual(idleStyle.opacity, "0", "unhovered assistant footer must stay opacity:0");
+    assertEqual(idleStyle.pointerEvents, "none", "unhovered assistant footer must ignore pointer events");
+    assertEqual(idleStyle.textShadow, "none", "assistant footer must drop inherited wallpaper text-shadow");
+    assertEqual(idleStyle.isolation, "isolate", "assistant footer must keep a constant isolated stacking context");
+    assertEqual(idleStyle.zIndex, "auto", "idle assistant footer must stay below sticky z-10 scroll fades/headers");
+    assertEqual(idleStyle.transform, "none", "assistant footer must not hold a persistent 3D transform layer");
+
+    const telemetryBtn = asstBar.querySelector<HTMLButtonElement>("[data-turn-telemetry-trigger]")!;
+    telemetryBtn.click();
+    await nextFrames();
+    const expandedStyle = getComputedStyle(asstBar);
+    assertEqual(telemetryBtn.getAttribute("aria-expanded"), "true");
+    assertEqual(expandedStyle.visibility, "visible", "expanded telemetry popover must keep footer atomically visible");
+    assertEqual(expandedStyle.pointerEvents, "auto");
+    assertEqual(expandedStyle.zIndex, "30", "expanded telemetry popover must elevate above sibling footers");
+
+    telemetryBtn.click();
+    await wait(220);
+    assertEqual(getComputedStyle(asstBar).visibility, "hidden", "closing telemetry popover must restore visibility:hidden");
+
+    const idleUserBar = host.querySelector<HTMLElement>(
+      '[data-test="user-idle"] [data-turn-hover-actions="true"]'
+    )!;
+    assertEqual(getComputedStyle(idleUserBar).visibility, "hidden", "unhovered idle user footer must stay visibility:hidden");
+    assertEqual(getComputedStyle(idleUserBar).textShadow, "none");
+
+    const undeliveredBar = host.querySelector<HTMLElement>(
+      '[data-test="user-undelivered"] [data-turn-hover-actions="true"]'
+    )!;
+    assertEqual(undeliveredBar.getAttribute("data-visible"), "true");
+    assertEqual(getComputedStyle(undeliveredBar).visibility, "visible", "undelivered steer footer must remain visible");
+    assertEqual(getComputedStyle(undeliveredBar).opacity, "1");
+
+    return "turn hover footers stay visibility:hidden with isolated wallpaper text-shadow when idle and reveal atomically on open/pinned state";
+  } finally {
+    dispose();
+    host.remove();
+    setWorkspace("statusBySession", sid, prevStatus);
+    if (prevWallpaperActive === undefined) delete root.dataset.wallpaperActive;
+    else root.dataset.wallpaperActive = prevWallpaperActive;
+    if (prevWallpaperBlur === undefined) delete root.dataset.wallpaperBlur;
+    else root.dataset.wallpaperBlur = prevWallpaperBlur;
+  }
+}
+
 export async function runBrowserTest(): Promise<string[]> {
   return [
     await testEntranceLayers(),
@@ -376,5 +548,6 @@ export async function runBrowserTest(): Promise<string[]> {
     await testSkillReadIsNotExpandable(),
     await testMermaidErrorCleansBody(),
     await testTimelineStepScannability(),
+    await testTurnFooterHoverVisibilityAndWallpaperIsolation(),
   ];
 }

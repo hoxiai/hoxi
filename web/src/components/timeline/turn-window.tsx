@@ -694,6 +694,12 @@ export function AssistantTurnItem(props: {
     >
       <div
         data-turn-id={props.turn.info.id}
+        data-turn-role="assistant"
+        data-empty-cycle-end={
+          merged().isVisuallyEmpty && merged().isCycleEnd && !props.turn.info.error
+            ? "true"
+            : undefined
+        }
         class={`group/turn flex flex-col gap-y-4 px-1 rounded-xl transition-colors ${
           merged().isVisuallyEmpty && !props.turn.info.error
             ? "mt-0"

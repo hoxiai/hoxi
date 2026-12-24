@@ -395,6 +395,7 @@
 :root[data-wallpaper-active="true"] .pane-island pre,
 :root[data-wallpaper-active="true"] .pane-island code,
 :root[data-wallpaper-active="true"] .pane-island .shiki,
+:root[data-wallpaper-active="true"] .pane-island .hoxi-turn-hover-actions,
 :root[data-wallpaper-active="true"] input,
 :root[data-wallpaper-active="true"] textarea {
   text-shadow: none;
