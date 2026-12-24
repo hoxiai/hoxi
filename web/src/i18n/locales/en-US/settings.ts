@@ -346,7 +346,7 @@ export const settings = {
   keepAwakeDesc: "Prevent idle sleep while AI tasks run",
   keepAwakeActiveBadge: "Preventing Sleep",
   browserDefaultModeLabel: "Default Built-in Browser Mode",
-  browserDefaultModeDesc: "Choose how new conversations launch Chrome when agents use the browser (Background runs silently without stealing window focus while persisting sign-ins)",
+  browserDefaultModeDesc: "Choose how new conversations launch the automation browser. Background runs silently and keeps sign-ins.",
   browserDefaultModeWindow: "Desktop Window (Default)",
   browserDefaultModeBackground: "Background (Silent & Persistent)",
   browserDefaultModeHeadless: "Temporary (Headless, Cleared on Close)",

@@ -38,6 +38,7 @@ import { confirmAction } from "./confirm-dialog";
 import { CliCommandSection } from "./CliCommandSection";
 import { CliRecoverySection } from "./CliRecoverySection";
 import { StorageCleanupSection } from "./StorageCleanupSection";
+import BrowserEnginePicker from "../inspector/BrowserEnginePicker";
 
 export function SystemRuntimeSettingsTab() {
   const [sysInfo, setSysInfo] = createSignal<SystemRuntimeInfo | null>(null);
@@ -510,6 +511,10 @@ export function SystemRuntimeSettingsTab() {
               setTimeout(() => void fetchInfo(), 150);
             }}
           />
+        </SettingRow>
+
+        <SettingRow label={t("inspector.browser.engineLabel")} tip={t("inspector.browser.engineDesc")}>
+          <BrowserEnginePicker />
         </SettingRow>
 
         <SettingRow

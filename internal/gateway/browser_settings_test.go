@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -102,5 +104,52 @@ func TestBrowserSettingsRoutePersistsAndSyncsSystemInfo(t *testing.T) {
 	g2.serveTunnelRequest(remoteRec, localRequest(http.MethodPut, "/api/hoxi/browser/settings", strings.NewReader(`{"idleMinutes":30}`)))
 	if remoteRec.Code != http.StatusForbidden {
 		t.Fatalf("tunnel PUT /api/hoxi/browser/settings = %d, want 403", remoteRec.Code)
+	}
+}
+
+func TestAutomationEnginePickerLocalOnlyAndPinned(t *testing.T) {
+	t.Setenv("HOXI_HOME", t.TempDir())
+	g := New(0, "test", t.TempDir(), nil, nil)
+	defer g.CloseBrowser()
+	const endpoint = "/api/hoxi/browser/settings"
+	put := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRecorder()
+		g.ServeHTTP(r, localRequest(http.MethodPut, endpoint, strings.NewReader(body)))
+		return r
+	}
+	if rec := put(`{"engine":"edge"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"engine":"edge"`) {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	calls := 0
+	picked := ""
+	g.SetOpenFileDialog(func(opts OpenFileOptions) (string, error) {
+		calls++
+		return picked, nil
+	})
+	for _, body := range []string{`{"engine":"chrome.exe"}`, `{"engine":"custom","customExecutable":"/tmp/chrome"}`, `{"engine":"custom","idleMinutes":12}`, `{"engine":"custom","customSHA256":"x"}`} {
+		if rec := put(body); rec.Code != 400 {
+			t.Fatalf("accepted %s", body)
+		}
+	}
+	remote := httptest.NewRecorder()
+	g.serveTunnelRequest(remote, localRequest(http.MethodPut, endpoint, strings.NewReader(`{"engine":"custom"}`)))
+	if remote.Code != 403 || calls != 0 {
+		t.Fatal("remote or arbitrary-path request reached native picker")
+	}
+	if rec := put(`{"engine":"custom"}`); rec.Code != 200 || calls != 1 || g.browser.EngineStatus().Engine != "edge" {
+		t.Fatal("cancelling a native picker changed settings")
+	}
+	picked = filepath.Join(t.TempDir(), "shell.sh")
+	if err := os.WriteFile(picked, []byte("exit 1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rec := put(`{"engine":"custom"}`); rec.Code != 400 || strings.Contains(rec.Body.String(), picked) {
+		t.Fatal("untrusted program accepted or path leaked")
+	}
+	if rec := put(`{"idleMinutes":17}`); rec.Code != 200 || browser.LoadSettings(browser.SettingsPath()).Engine != "edge" {
+		t.Fatal("partial update lost the selected browser")
+	}
+	if rec := put(`{"engine":"auto"}`); rec.Code != 200 || g.browser.EngineStatus().Engine != "auto" {
+		t.Fatal("failed to return to auto detection")
 	}
 }

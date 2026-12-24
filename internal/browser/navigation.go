@@ -228,6 +228,9 @@ func (sc *scope) trackNavigation(tab context.Context, id string) {
 	}
 	sc.navigations[id] = n
 	chromedp.ListenTarget(tab, n.receive)
+	if sc.window {
+		chromedp.ListenTarget(tab, func(ev any) { sc.observeActivityDialog(id, ev) })
+	}
 	sc.trackWorkflows(tab, id)
 	sc.trackDiagnostics(tab, id)
 }

@@ -132,11 +132,16 @@ export interface KeepAwakeStatusResponse {
 
 export type BrowserDefaultMode = "window" | "background" | "headless";
 export type BrowserBackgroundScope = "session" | "project";
+export type BrowserEngine = "auto" | "chrome" | "edge" | "chromium" | "custom";
 
 export interface BrowserSettingsResponse {
   idleMinutes: number;
   defaultMode?: BrowserDefaultMode;
   backgroundProfileScope?: BrowserBackgroundScope;
+  engine?: BrowserEngine;
+  detected?: BrowserEngine[];
+  effective?: BrowserEngine | "";
+  customName?: string;
 }
 
 export interface SessionArchiveSettingsResponse {

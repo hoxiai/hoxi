@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -201,8 +200,8 @@ func (sc *scope) allocatorOptionsWithDebugPort(profile string, debugPort int) []
 	if tz := strings.TrimSpace(sc.env.Timezone); tz != "" {
 		opts = append(opts, chromedp.Env("TZ="+tz))
 	}
-	if execPath := resolveBrowserExecPath(); execPath != "" {
-		opts = append(opts, chromedp.ExecPath(execPath))
+	if sc.engine.path != "" {
+		opts = append(opts, chromedp.ExecPath(sc.engine.path))
 	}
 	return opts
 }
@@ -211,11 +210,15 @@ func (s *Service) desiredProfileRoot(sc *scope) string {
 	s.mu.Lock()
 	root := s.profileRoot
 	resolveProfile := s.resolveProfile
+	ns := sc.engine.namespace()
 	s.mu.Unlock()
 	if root == "" {
 		return ""
 	}
 	root = filepath.Clean(root)
+	if ns != "" {
+		root += "-" + ns
+	}
 	if resolveProfile != nil {
 		if subKey := sanitizeProfileSubKey(resolveProfile(sc.sessionID, sc.directory)); subKey != "" && subKey != "default" {
 			root = filepath.Join(root+"-stores", subKey)
@@ -411,6 +414,8 @@ func (sc *scope) closeBrowserGracefully() {
 // mode and manual control settings intact. Persistent profile directories are
 // preserved on disk.
 func (sc *scope) resetBrowser() {
+	sc.clearActivity("")
+	sc.clearOutline()
 	if sc.stream != nil {
 		sc.stream.cancel()
 		sc.stream = nil
@@ -436,6 +441,7 @@ func (sc *scope) resetBrowser() {
 	sc.tabMu.Lock()
 	clear(sc.sessionTabs)
 	clear(sc.tabOwners)
+	clear(sc.retiredTabs)
 	clear(sc.recentPopups)
 	sc.workflowTabID = ""
 	sc.tabMu.Unlock()
@@ -548,40 +554,4 @@ func focusOSProcess(pid int) {
 		script := fmt.Sprintf(`(New-Object -ComObject WScript.Shell).AppActivate(%d) | Out-Null`, pid)
 		_ = subproc.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script).Run()
 	}
-}
-
-func resolveBrowserExecPath() string {
-	switch runtime.GOOS {
-	case "darwin":
-		const macChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-		if st, err := os.Stat(macChrome); err == nil && !st.IsDir() {
-			return macChrome
-		}
-	case "windows":
-		var roots []string
-		for _, k := range []string{"ProgramFiles", "ProgramFiles(x86)", "LocalAppData"} {
-			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-				roots = append(roots, v)
-			}
-		}
-		for _, r := range roots {
-			p := filepath.Join(r, "Google", "Chrome", "Application", "chrome.exe")
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
-		}
-		if p, err := exec.LookPath("chrome"); err == nil {
-			return p
-		}
-		for _, r := range roots {
-			p := filepath.Join(r, "Microsoft", "Edge", "Application", "msedge.exe")
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
-		}
-		if p, err := exec.LookPath("msedge"); err == nil {
-			return p
-		}
-	}
-	return ""
 }

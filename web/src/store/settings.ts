@@ -2,6 +2,7 @@
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { hoxiAPI, type SystemRuntimeInfo } from "../services/api";
+import { updateBrowserEngine } from "./browser-engine";
 import {
   deliverDesktopNotification,
   fetchDesktopNotificationPermission,
@@ -624,11 +625,11 @@ export function resetAllAppSettings() {
   void resetAllWallpaperSettings();
   void resetAllCompanionSettings();
   void hoxiAPI.setKeepAwake(DEFAULT_SETTINGS.keepAwakeWhileRunning).catch(() => {});
-  void hoxiAPI.setBrowserSettings({
+  void updateBrowserEngine("auto", {
     idleMinutes: DEFAULT_SETTINGS.browserIdleMinutes,
     defaultMode: DEFAULT_SETTINGS.browserDefaultMode,
     backgroundProfileScope: DEFAULT_SETTINGS.browserBackgroundScope,
-  }).catch(() => {});
+  });
   void hoxiAPI
     .setSessionArchiveSettings(DEFAULT_SETTINGS.sidebarAutoArchiveDays, workspace.activeSessionID)
     .then((res) => {

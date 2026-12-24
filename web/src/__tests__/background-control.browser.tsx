@@ -17,6 +17,7 @@ export async function runBrowserTest(): Promise<string[]> {
   document.body.append(root);
   const previous = window.fetch;
   let background = false, manual = false, locked = false;
+  let installed = false, selectedEngine = "auto";
   const actions: string[] = [];
   const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   const wait = async (test: () => boolean, label: string) => {
@@ -31,6 +32,11 @@ export async function runBrowserTest(): Promise<string[]> {
   window.fetch = async (url, init) => {
     const path = new URL(String(url), location.origin).pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (path.endsWith("/browser/settings")) {
+      if (body.engine === "custom") return Response.json({ error: "browser picker unavailable" }, { status: 409 });
+      if (body.engine) selectedEngine = body.engine;
+      return Response.json({ engine: selectedEngine, detected: installed ? ["edge"] : [], effective: installed ? "edge" : "" });
+    }
     if (path.endsWith("/computer/permissions")) return Response.json({
       supported: true, accessibility: true, screenRecording: true, backgroundOnly: locked,
     });
@@ -66,6 +72,22 @@ export async function runBrowserTest(): Promise<string[]> {
   try {
     upsertMessagePart(part);
     if (workspace.inspectorOpen || workspace.inspectorTab !== "diffs") throw new Error("Browser activity changed the layout");
+    dispose();
+    const failed: ToolPart = { ...part, state: { status: "error", input: {}, time: { start: 1, end: 2 },
+      error: "HTTP 502: automation browser unavailable: install Chrome, Edge or Chromium, or choose a browser in Settings" } };
+    dispose = render(() => <ToolCard part={failed} />, root);
+    const engine = () => root.querySelector<HTMLSelectElement>(`select[aria-label="${t("inspector.browser.engineLabel")}"]`)!;
+    await wait(() => !!button(t("inspector.browser.engineInstall")) && !engine().disabled, "install guidance");
+    button(t("inspector.browser.enginePick"))!.click();
+    await wait(() => root.textContent!.includes(t("inspector.browser.pickerUnavailable")), "picker error");
+    installed = true;
+    button(t("inspector.browser.engineRetry"))!.click();
+    await wait(() => root.textContent!.includes(t("inspector.browser.engineRetryTask")), "Edge fallback detected");
+    if (button(t("inspector.browser.engineInstall")) || engine().value !== "auto") throw new Error("wrong recovery state");
+    engine().value = "edge";
+    engine().dispatchEvent(new Event("change", { bubbles: true }));
+    await wait(() => selectedEngine === "edge" && engine().value === "edge", "pin Edge");
+    if (workspace.inspectorOpen || actions.length) throw new Error("engine selection reopened or replayed a browser action");
     root.querySelector<HTMLButtonElement>(`button[aria-label="${t("toolCard.openBrowser")}"]`)!.click();
     await wait(() => workspace.inspectorOpen && workspace.inspectorTab === "browser", "preview from tool card");
     dispose();
@@ -92,7 +114,7 @@ export async function runBrowserTest(): Promise<string[]> {
     toggle.click();
     await wait(() => locked && toggle.checked && !!foreground()?.disabled &&
       button(t("computer.modeBackground"))?.getAttribute("aria-checked") === "true", "restriction applied to existing grant");
-    return ["Browser preview opens on tool card click only", "Browser mode selection, passive resize, takeover and teardown", "Computer policy restricts the active grant"];
+    return ["Missing browser recovery, local picker and Edge fallback", "Browser preview opens on tool card click only", "Browser mode selection, passive resize, takeover and teardown", "Computer policy restricts the active grant"];
   } finally {
     dispose();
     root.remove();

@@ -100,6 +100,7 @@ export * from "./task-history";
 export * from "./command-sandbox";
 export * from "./code-index";
 export * from "./browser";
+export * from "./browser-engine";
 export * from "./computer";
 export * from "./computer-grounding";
 export * from "./computer-virtual-desktop";

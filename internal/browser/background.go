@@ -126,7 +126,11 @@ func (s *Service) backgroundProfileWithAccount(sc *scope, env StoreEnvConfig) (s
 	if resolve != nil {
 		account = resolve(key.session, key.directory)
 	}
-	name := profileHash(key.directory + "\x00" + account + "\x00" + env.StoreID)
+	identity := key.directory + "\x00" + account + "\x00" + env.StoreID
+	if ns := sc.engine.namespace(); ns != "" {
+		identity += "\x00" + ns
+	}
+	name := profileHash(identity)
 	if bgScope == BackgroundScopeProject {
 		return filepath.Join(root+"-background", "projects", name), account, nil
 	}

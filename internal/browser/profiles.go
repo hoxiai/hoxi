@@ -46,6 +46,17 @@ func (s *Service) currentProfileRoot() string {
 
 // profileParents returns every profile root: the shared root and each store.
 func profileParents(root string) []string {
+	var parents []string
+	for _, base := range []string{root, root + "-edge", root + "-chromium"} {
+		parents = append(parents, engineProfileParents(base)...)
+	}
+	for _, dir := range hashedDirectories(root + "-custom") {
+		parents = append(parents, engineProfileParents(filepath.Join(dir, "profile"))...)
+	}
+	return parents
+}
+
+func engineProfileParents(root string) []string {
 	parents := []string{root}
 	entries, err := os.ReadDir(root + "-stores")
 	if err != nil {
@@ -112,6 +123,13 @@ func (s *Service) ForgetSession(sessionID string) int64 {
 		return 0
 	}
 	s.forgetting[sessionID] = true
+	var draining []<-chan struct{}
+	for req := range s.activeCallers {
+		if req.session == sessionID {
+			req.cancel()
+			draining = append(draining, req.done)
+		}
+	}
 	defer func() {
 		s.mu.Lock()
 		delete(s.forgetting, sessionID)
@@ -133,6 +151,9 @@ func (s *Service) ForgetSession(sessionID string) int64 {
 		}
 	}
 	s.mu.Unlock()
+	for _, done := range draining {
+		<-done
+	}
 	for _, sc := range shared {
 		sc.forgetCallerSession(sessionID)
 	}

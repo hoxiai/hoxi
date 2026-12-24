@@ -236,10 +236,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, err)
 			return
 		}
-		if action.Window != nil && !*action.Window && callerSession != "" && key.session != callerSession {
-			if rawKey, rawErr := requestScope(r); rawErr == nil {
-				key = scopeKey{directory: rawKey.directory, session: callerSession}
-			}
+		if action.Action == "pair" || (action.Window != nil && !*action.Window) {
+			// A user's daily Chrome tab must never become the shared store browser.
+			key = scopeKey{directory: callerDir, session: callerSession}
 		}
 	}
 	reqTimeout := 30 * time.Second
@@ -250,6 +249,16 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	stopSvc := context.AfterFunc(s.ctx, cancel)
 	defer stopSvc()
 	defer cancel()
+	if agent {
+		// A shared store scope may outlive the conversation which queued this
+		// action. Track the original caller before waiting on the scope gate.
+		release, ok := s.trackCaller(callerSession, cancel)
+		if !ok {
+			fail(w, 409, errSessionDeleting)
+			return
+		}
+		defer release()
+	}
 	// Pointer input only reaches a page the inspector already shows; read-only
 	// probes (snapshot/screenshot) only inspect an already-open browser. Neither
 	// reserves a scope nor cold-starts Chrome at about:blank.
@@ -280,11 +289,23 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		sc.lastUsed = s.now()
 		<-sc.gate
 	}()
-	if agent && sc.manual {
+	if ctx.Err() != nil {
+		fail(w, 409, ctx.Err())
+		return
+	}
+	if agent && (sc.manual || sc.controlPending()) {
 		fail(w, 403, errors.New("manual control is active"))
 		return
 	}
+	if action.Action == "control" && !sc.handOff(callerSession, callerDir, *action.Manual) {
+		fail(w, 409, errors.New("another conversation controls this browser"))
+		return
+	}
 	if path == "action" && action.Action == "close" {
+		if agent && !sc.canCloseForAgent(callerSession) {
+			fail(w, 409, errors.New("cannot close a browser with other conversations' tabs"))
+			return
+		}
 		s.remove(key, sc)
 		writeJSON(w, 200, s.idleState(key))
 		return
@@ -298,19 +319,21 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sc.extension != nil && !(path == "action" && action.Action == "mode") {
-		if path == "action" && action.Action == "control" {
-			sc.manual = *action.Manual
+		if agent && path == "action" {
+			defer sc.beginActivity(callerSession, callerDir, action, cancel)()
+			if ctx.Err() != nil {
+				fail(w, 409, ctx.Err())
+				return
+			}
 		}
-		s.serveExtensionAction(w, ctx, sc, callerDir, path, action)
+		s.serveExtensionAction(w, ctx, sc, callerDir, path, action, agent)
 		return
 	}
 	if sc.browser != nil && sc.browser.Err() != nil {
 		sc.resetBrowser()
 	}
 	var coldStarted bool
-	if path == "action" && action.Action == "control" {
-		sc.manual = *action.Manual
-	} else if path == "action" && action.Action == "mode" {
+	if path == "action" && action.Action == "mode" {
 		background := action.Background != nil && *action.Background
 		if background != sc.background {
 			if err := s.saveBackground(key, background); err != nil {
@@ -319,10 +342,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if sc.extension != nil {
+			sc.clearActivity("")
 			sc.extension.close()
 			sc.extension = nil
 		}
-		if *action.Window && !sc.window && callerSession != "" && key.session == callerSession && s.hasUnifiedWindowScope(callerSession, key.directory) {
+		if *action.Window && (!sc.window || sc.linkOnly) && callerSession != "" && key.session == callerSession && s.hasUnifiedWindowScope(callerSession, key.directory) {
 			s.remove(key, sc)
 			state := emptyState()
 			state.Mode = "window"
@@ -336,6 +360,9 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			sc.setMode(*action.Window, background)
 		}
 		sc.pairToken = ""
+		s.mu.Lock()
+		sc.linkOnly = false
+		s.mu.Unlock()
 	} else if path == "action" && action.Action == "resize" {
 		scale := 1.0
 		if action.DeviceScaleFactor != nil {
@@ -350,7 +377,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		sc.fullPage = fullPage
 		sc.width, sc.height = *action.Width, *action.Height
 		sc.scale = scale
-	} else if path == "action" && !liveInput && !readOnlyProbe {
+	} else if path == "action" && action.Action != "control" && !liveInput && !readOnlyProbe {
 		if sc.browser == nil && !canColdStart {
 			fail(w, 409, errors.New("browser not started; navigate to a URL first"))
 			return
@@ -405,7 +432,18 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(ctx, opcancel)
 	defer stop()
 	defer opcancel()
-	if path != "action" && callerSession != "" {
+	if path != "action" && agent {
+		if _, ok := sc.resolveCallerAction(opctx, callerSession, Action{Action: "snapshot"}, true); !ok {
+			if path == "frame" {
+				fail(w, 404, errors.New("browser not started"))
+			} else {
+				idle := emptyState()
+				idle.Mode = sc.mode()
+				writeJSON(w, 200, idle)
+			}
+			return
+		}
+	} else if path != "action" && callerSession != "" {
 		sc.prepareCallerTab(opctx, callerSession, Action{})
 	}
 	if path == "frame" {
@@ -416,7 +454,7 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		image, err := sc.capture(opctx)
-		if err != nil {
+		if err != nil && !agent {
 			if _, stateErr := sc.state(opctx); stateErr == nil && sc.tabID != "" {
 				image, err = sc.capture(opctx)
 			}
@@ -463,13 +501,21 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		prevTab := sc.tabID
-		extra, err = sc.performInDir(opctx, callerDir, action)
-		if err != nil && !liveInput && action.Action != "tab_new" && action.Action != "tab_select" && action.Action != "tab_close" {
-			if _, stateErr := sc.state(opctx); stateErr == nil && sc.tabID != "" && sc.tabID != prevTab {
-				extra, err = sc.performInDir(opctx, callerDir, action)
+		if agent && sc.window {
+			defer sc.beginActivity(callerSession, callerDir, action, opcancel)()
+			if opctx.Err() != nil {
+				fail(w, 409, opctx.Err())
+				return
 			}
 		}
+		extra, err = sc.performInDir(opctx, callerDir, action)
+		// Never replay an action on state()'s fallback tab. It may belong to
+		// another conversation, and the first action may already have executed.
 		if err != nil {
+			if agent && action.Action == "tab_new" && sc.tabID != prevTab && sc.controlPending() {
+				// Desktop takeover keeps the new tab, including its caller binding.
+				sc.bindCallerTab(callerSession, sc.tabID)
+			}
 			var conflictErr actionConflictError
 			if errors.As(err, &conflictErr) {
 				fail(w, 409, err)
@@ -495,6 +541,12 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fail(w, 502, err)
 		return
+	}
+	if agent {
+		sc.filterAgentTabs(&state, callerSession)
+	}
+	if agent && sc.window && action.Action != "tab_close" {
+		sc.updateActivityTarget(state.TabID, state.URL)
 	}
 	result := map[string]any{"url": state.URL, "title": state.Title, "tabs": state.Tabs, "tabID": state.TabID, "manual": state.Manual}
 	if sc.workflows != nil && state.TabID != "" {

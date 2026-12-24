@@ -16,6 +16,7 @@ func (g *Gateway) SetDesktopOverlayManager(mgr *overlay.Manager) {
 	g.overlayMgr = mgr
 	g.overlayMu.Unlock()
 	g.setComputerOverlayHost(mgr)
+	g.setBrowserOverlayHost(mgr)
 }
 
 // OverlayManager returns the attached desktop floating overlay manager, or nil when unavailable.

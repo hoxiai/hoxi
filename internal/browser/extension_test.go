@@ -104,6 +104,13 @@ func TestExtensionPairingOwnershipAndDisconnect(t *testing.T) {
 	if w := request(t, s, dir, "b", "state", "", true); strings.Contains(w.Body.String(), `"42"`) {
 		t.Fatal("scope leaked", w.Body.String())
 	}
+	if len(s.ControlActivities()) != 0 {
+		t.Fatal("Chrome Link state polling must not start control feedback")
+	}
+	decodeState(t, request(t, s, dir, "a", "action", `{"action":"snapshot"}`, true))
+	if a := onlyActivity(t, s); a.Engine != "link" || a.Host != "example.com" || a.TabID != "42" {
+		t.Fatalf("incorrect link indicator: %+v", a)
+	}
 	request(t, s, dir, "a", "action", `{"action":"control","manual":true}`, false)
 	if w := request(t, s, dir, "a", "action", `{"action":"snapshot"}`, true); w.Code != 403 {
 		t.Fatal("manual ownership bypassed", w.Code)
@@ -267,8 +274,11 @@ func TestExtensionExpiredCodeAndStream(t *testing.T) {
 }
 
 func TestExtensionPersistentLinkTokenReconnect(t *testing.T) {
+	t.Setenv("HOXI_BROWSER_HEADLESS", "")
 	s := New()
 	defer s.Close()
+	s.SetDefaultWindowMode(true)
+	s.SetProfileResolver(func(_, _ string) string { return "shared" })
 	profileDir := filepath.Join(t.TempDir(), "browser-profile")
 	s.SetProfileRoot(profileDir)
 	s.SetBridgeURL("ws://127.0.0.1:5420")
@@ -325,9 +335,37 @@ func TestExtensionPersistentLinkTokenReconnect(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// A more recent, unstarted background scope is not a reconnect target.
+	decodeState(t, request(t, s, dir, "b", "action", `{"action":"mode","window":false,"background":true}`, false))
 	conn2, hello2 := dial(linkToken)
 	defer conn2.Close()
 	if hello2["connected"] != true {
 		t.Fatalf("expected persistent linkToken reconnect to succeed, got %v", hello2)
+	}
+	owner := liveScope(s, canonicalKey(t, dir, "a"))
+	if owner == nil {
+		t.Fatal("Chrome Link incorrectly shared a store scope")
+	}
+	withGate(owner, func(sc *scope) {
+		if sc.extension == nil || sc.extension.isDisconnected() {
+			t.Error("quick reconnect did not return to the paired conversation")
+		}
+	})
+	if state := decodeState(t, request(t, s, dir, "b", "state", "", false)); state["mode"] != "background" {
+		t.Fatal("reconnect replaced the background browser")
+	}
+	decodeState(t, request(t, s, dir, "a", "action", `{"action":"close"}`, false))
+	// With no authorized scope, even the valid persistent token must fail.
+	other, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {"chrome-extension://" + strings.Repeat("a", 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	_ = other.SetReadDeadline(time.Now().Add(time.Second))
+	if err := other.WriteJSON(map[string]string{"token": linkToken}); err != nil {
+		t.Fatal(err)
+	}
+	if other.ReadJSON(&hello2) == nil {
+		t.Fatal("persistent token attached to an unpaired background scope")
 	}
 }

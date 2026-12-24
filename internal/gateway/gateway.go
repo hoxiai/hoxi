@@ -371,6 +371,7 @@ func (g *Gateway) CloseBrowser() {
 		g.scheduler.Stop()
 	}
 	g.closeExtensions()
+	g.setBrowserOverlayHost(nil)
 	g.browser.Close()
 	g.closeMCPAuth()
 	g.closeNativeHost()

@@ -38,6 +38,9 @@ type Settings struct {
 	IdleMinutes            int    `json:"idleMinutes"`
 	DefaultMode            string `json:"defaultMode,omitempty"`
 	BackgroundProfileScope string `json:"backgroundProfileScope,omitempty"`
+	Engine                 string `json:"engine,omitempty"`
+	CustomExecutable       string `json:"customExecutable,omitempty"`
+	CustomSHA256           string `json:"customSHA256,omitempty"`
 }
 
 // ValidateDefaultMode validates the default browser launch mode.
@@ -104,6 +107,9 @@ func LoadSettings(path string) Settings {
 		IdleMinutes            *int   `json:"idleMinutes"`
 		DefaultMode            string `json:"defaultMode"`
 		BackgroundProfileScope string `json:"backgroundProfileScope"`
+		Engine                 string `json:"engine"`
+		CustomExecutable       string `json:"customExecutable"`
+		CustomSHA256           string `json:"customSHA256"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil {
 		return fallback
@@ -120,11 +126,17 @@ func LoadSettings(path string) Settings {
 	if bgScope != "" && ValidateBackgroundScope(bgScope) == nil {
 		out.BackgroundProfileScope = bgScope
 	}
+	out.Engine, out.CustomExecutable = parsed.Engine, parsed.CustomExecutable
+	out.CustomSHA256 = parsed.CustomSHA256
 	return out
 }
 
 // SaveFullSettings atomically persists all browser settings to path.
 func SaveFullSettings(path string, cfg Settings) error {
+	if !ValidEngine(cfg.Engine) || (cfg.Engine != "custom" && (cfg.CustomExecutable != "" || cfg.CustomSHA256 != "")) ||
+		(cfg.Engine == "custom" && (cfg.CustomExecutable == "" || len(cfg.CustomSHA256) != 64)) {
+		return fmt.Errorf("invalid browser engine")
+	}
 	if err := ValidateIdleMinutes(cfg.IdleMinutes); err != nil {
 		return err
 	}
@@ -138,6 +150,17 @@ func SaveFullSettings(path string, cfg Settings) error {
 	}
 	if strings.TrimSpace(path) == "" {
 		return nil
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		var previous Settings
+		if json.Unmarshal(raw, &previous) != nil {
+			backup := path + ".corrupt-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			if err := hoxipaths.WriteFileAtomic(backup, raw, 0o600); err != nil {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	return hoxipaths.WriteJSONAtomic(path, cfg, 0o600)
 }

@@ -409,6 +409,15 @@ func (sc *scope) resolveActionable(ctx context.Context, rawSel string, opts acti
 }
 
 func (sc *scope) handleBrowserTargetEvent(raw any) {
+	if ev, ok := raw.(*target.EventTargetDestroyed); ok && ev != nil {
+		id := string(ev.TargetID)
+		sc.forgetActivityTab(id)
+		// A popup can close without ever having an attached tab context.
+		sc.tabMu.Lock()
+		delete(sc.retiredTabs, id)
+		delete(sc.tabOwners, id)
+		sc.tabMu.Unlock()
+	}
 	sc.handleBrowserTargetEventFor("", raw)
 }
 
@@ -430,7 +439,15 @@ func (sc *scope) handleBrowserTargetEventFor(expectedBCID cdp.BrowserContextID, 
 	if sc.recentPopups == nil {
 		sc.recentPopups = make(map[string]string)
 	}
-	sc.recentPopups[string(ev.TargetInfo.OpenerID)] = string(ev.TargetInfo.TargetID)
+	opener, child := string(ev.TargetInfo.OpenerID), string(ev.TargetInfo.TargetID)
+	sc.recentPopups[opener] = child
+	// Not every popup is followed by performClick (for example, a delayed
+	// window.open). Don't let a private opener create a shared target.
+	if sc.retiredTabs[opener] {
+		sc.retiredTabs[child] = true
+	} else if owner := sc.tabOwners[opener]; owner != "" && sc.tabOwners[child] == "" {
+		sc.tabOwners[child] = owner
+	}
 	sc.tabMu.Unlock()
 }
 

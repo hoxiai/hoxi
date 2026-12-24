@@ -52,6 +52,7 @@ type scope struct {
 	ctx                    context.Context
 	cancel                 context.CancelFunc
 	allocatorCancel        context.CancelFunc
+	engine                 executable
 	browser                context.Context
 	pooled                 bool
 	browserContextID       cdp.BrowserContextID
@@ -59,6 +60,7 @@ type scope struct {
 	tabMu                  sync.Mutex
 	sessionTabs            map[string]string
 	tabOwners              map[string]string
+	retiredTabs            map[string]bool // still open for the user, no implicit agent access
 	recentPopups           map[string]string
 	workflowTabID          string
 	navigations            map[string]*navigationTracker
@@ -75,6 +77,8 @@ type scope struct {
 	ledger                 *reclaim.Ledger
 	ledgerID               string
 	manual                 bool
+	activity               controlActivity
+	outline                tabOutline
 	width                  int
 	height                 int
 	scale                  float64
@@ -84,6 +88,7 @@ type scope struct {
 	stream                 *screencast
 	closed                 bool
 	extension              *extensionBridge
+	linkOnly               bool // explicit Chrome Link scope, protected by gate and service.mu
 	pairToken              string
 	pairExpires            time.Time
 	lastUsed               time.Time
@@ -107,11 +112,13 @@ type Service struct {
 	cancel                    context.CancelFunc
 	scopes                    map[scopeKey]*scope
 	forgetting                map[string]bool
+	activeCallers             map[*callerRequest]struct{}
 	token                     string
 	linkToken                 string
 	profileRoot               string
 	defaultWindow             bool
 	defaultMode               string
+	engine                    enginePreference
 	backgroundScope           string
 	uiOrigins                 map[string]bool
 	closed                    bool
@@ -128,6 +135,7 @@ type Service struct {
 	idleClosed                map[scopeKey]idleNotice
 	reaperDone                chan struct{}
 	headlessPool              *headlessPool
+	controlChanged            chan struct{}
 	// How long a held UI mouse button survives without pointer input.
 	pointerHold    time.Duration
 	saveFileDialog func(name, title string) (string, error)
@@ -184,20 +192,21 @@ func newService(now func() time.Time, interval time.Duration) *Service {
 		panic(err)
 	}
 	s := &Service{
-		ctx:          ctx,
-		cancel:       cancel,
-		scopes:       make(map[scopeKey]*scope),
-		forgetting:   make(map[string]bool),
-		token:        hex.EncodeToString(secret),
-		linkToken:    hex.EncodeToString(linkSecret),
-		uiOrigins:    make(map[string]bool),
-		closeDone:    make(chan struct{}),
-		now:          now,
-		idleTimeout:  defaultIdleTimeoutFromEnv(),
-		idleClosed:   make(map[scopeKey]idleNotice),
-		reaperDone:   make(chan struct{}),
-		headlessPool: newHeadlessPool(),
-		pointerHold:  defaultPointerHold,
+		ctx:            ctx,
+		cancel:         cancel,
+		scopes:         make(map[scopeKey]*scope),
+		forgetting:     make(map[string]bool),
+		token:          hex.EncodeToString(secret),
+		linkToken:      hex.EncodeToString(linkSecret),
+		uiOrigins:      make(map[string]bool),
+		closeDone:      make(chan struct{}),
+		now:            now,
+		idleTimeout:    defaultIdleTimeoutFromEnv(),
+		idleClosed:     make(map[scopeKey]idleNotice),
+		reaperDone:     make(chan struct{}),
+		headlessPool:   newHeadlessPool(),
+		controlChanged: make(chan struct{}, 1),
+		pointerHold:    defaultPointerHold,
 	}
 	go s.reapIdle(interval)
 	return s
@@ -354,7 +363,7 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 		s.mu.Unlock()
 		return scopeKey{}, "", errSessionDeleting
 	}
-	if existing := s.scopes[key]; existing != nil && (!existing.window || effMode != DefaultModeWindow) {
+	if existing := s.scopes[key]; existing != nil && (existing.linkOnly || !existing.window || effMode != DefaultModeWindow) {
 		s.mu.Unlock()
 		return key, callerSession, nil
 	}
@@ -373,6 +382,10 @@ func (s *Service) requestScopeWithCaller(r *http.Request) (scopeKey, string, err
 				s.mu.Lock()
 				for existingKey, existingScope := range s.scopes {
 					if existingKey.session == unified && existingScope != nil {
+						if existingScope.linkOnly {
+							s.mu.Unlock()
+							return scopeKey{}, "", errors.New("another conversation controls this browser")
+						}
 						key.directory = existingKey.directory
 						break
 					}
@@ -521,7 +534,7 @@ func (sc *scope) start(ctx context.Context) error {
 	fp := desiredEnv.fingerprint()
 	var backgroundDir string
 	var backgroundAccount string
-	if sc.background {
+	if sc.browser != nil && sc.background {
 		var err error
 		backgroundDir, backgroundAccount, err = sc.service.backgroundProfileWithAccount(sc, desiredEnv)
 		if err != nil {
@@ -541,6 +554,25 @@ func (sc *scope) start(ctx context.Context) error {
 	}
 	if sc.browser != nil {
 		return nil
+	}
+	if sc.service != nil {
+		selected := sc.service.enginePreference().resolve()
+		// Other scopes compare profile roots without acquiring this gate.
+		sc.service.mu.Lock()
+		sc.engine = selected
+		sc.service.mu.Unlock()
+	} else {
+		sc.engine = enginePreference{}.resolve()
+	}
+	if sc.engine.path == "" {
+		return ErrEngineMissing
+	}
+	if sc.background {
+		var err error
+		backgroundDir, backgroundAccount, err = sc.service.backgroundProfileWithAccount(sc, desiredEnv)
+		if err != nil {
+			return err
+		}
 	}
 	if strings.HasPrefix(strings.TrimSpace(sc.sessionID), previewScopePrefix) {
 		if strings.TrimSpace(sc.previewOrigin) == "" {
@@ -562,7 +594,9 @@ func (sc *scope) start(ctx context.Context) error {
 	sc.env = desiredEnv
 	sc.envFingerprint = fp
 	if sc.canUseHeadlessPool() {
-		return sc.startPooled(ctx)
+		if err := sc.startPooled(ctx); !errors.Is(err, errPoolEngineChanged) {
+			return err
+		}
 	}
 	var (
 		profile  string
@@ -653,6 +687,9 @@ func (sc *scope) start(ctx context.Context) error {
 }
 
 func (sc *scope) setTabID(id string) {
+	if id != sc.tabID {
+		sc.clearOutline()
+	}
 	sc.tabID = id
 	sc.tabMu.Lock()
 	sc.workflowTabID = id
@@ -673,12 +710,17 @@ func (sc *scope) forgetCallerSession(sessionID string) {
 	if sessionID == "" {
 		return
 	}
+	sc.clearActivity(sessionID)
 	sc.tabMu.Lock()
 	bound := sc.sessionTabs[sessionID] != ""
 	delete(sc.sessionTabs, sessionID)
 	for tabID, owner := range sc.tabOwners {
 		if owner == sessionID {
 			delete(sc.tabOwners, tabID)
+			if sc.retiredTabs == nil {
+				sc.retiredTabs = make(map[string]bool)
+			}
+			sc.retiredTabs[tabID] = true
 		}
 	}
 	sc.tabMu.Unlock()

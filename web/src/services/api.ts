@@ -189,8 +189,10 @@ export const hoxiAPI = {
     idleMinutes?: number;
     defaultMode?: import("./api-types").BrowserDefaultMode;
     backgroundProfileScope?: import("./api-types").BrowserBackgroundScope;
-  }): Promise<import("./api-types").BrowserSettingsResponse> {
-    return requestJSON("/api/hoxi/browser/settings", { method: "PUT", body: JSON.stringify(patch) });
+    engine?: import("./api-types").BrowserEngine;
+  }, locale?: string): Promise<import("./api-types").BrowserSettingsResponse> {
+    const suffix = locale ? `?locale=${encodeURIComponent(locale)}` : "";
+    return requestJSON(`/api/hoxi/browser/settings${suffix}`, { method: "PUT", body: JSON.stringify(patch) });
   },
   setBrowserIdleMinutes(idleMinutes: number) { return this.setBrowserSettings({ idleMinutes }); },
   setBrowserDefaultMode(defaultMode: import("./api-types").BrowserDefaultMode) { return this.setBrowserSettings({ defaultMode }); },

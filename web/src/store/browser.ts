@@ -147,6 +147,7 @@ const BROWSER_ERROR_KEYS: Record<string, TxKey> = {
   "browser not running": "inspector.browser.errorBrowserNotStarted",
   "no browser tab open for this session; navigate to a URL first": "inspector.browser.errorNoTabOpen",
   "manual control is active": "inspector.browser.errorManualControlActive",
+  "another conversation controls this browser": "inspector.browser.errorOtherOwner",
   "use the native Chrome file dialog": "inspector.browser.errorUseNativeChromeDialog",
   "use Chrome's native upload and download dialogs for Chrome Link": "inspector.browser.errorUseNativeChromeDialog",
   "reload Hoxi Browser Link to reset page zoom": "inspector.browser.errorReloadChromeExtension",

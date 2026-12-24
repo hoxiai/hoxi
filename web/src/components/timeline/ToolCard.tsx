@@ -4,6 +4,7 @@ import {
   extractChildSubagentSessionId,
   canRevertSession,
   isSessionBusy,
+  isBrowserEngineMissing,
   isSubagentToolAlive,
   isSubagentToolInterrupted,
   openFileInInspector,
@@ -42,6 +43,7 @@ import { FileTargetHeader, SkillReadRow } from "./tool-card-headers";
 import { isSkillTool } from "./tool-taxonomy";
 import { extractToolErrorText, firstShellDiagnostic, resolveCollapsedToolErrorBadge } from "./ToolOutputView";
 import ToolMissingMediaCard from "./ToolMissingMediaCard";
+import BrowserEnginePicker from "../inspector/BrowserEnginePicker";
 import {
   extractTargetFiles, resolveLoadedContextFiles, resolveReadLineRange, resolveTaskSubagentType, resolveToolArgPills,
   resolveToolFileDiagnostics, resolveToolFileDiffs,
@@ -702,6 +704,9 @@ function ExpandableToolCard(props: { part: ToolPart; defaultExpanded?: boolean }
         </div>
 
         <ToolMissingMediaCard part={props.part} />
+        <Show when={isBrowserTool(props.part.tool) && props.part.state.status === "error" && isBrowserEngineMissing(props.part.state.error)}>
+          <BrowserEnginePicker recovery />
+        </Show>
 
         {/* Inline nested step list for Subagent `task` tool calls */}
         <Show when={bodyPresence.mounted() && isTask() && childSessionID()}>

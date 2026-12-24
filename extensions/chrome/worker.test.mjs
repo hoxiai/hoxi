@@ -224,6 +224,7 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
   const oldChrome = globalThis.chrome, oldSocket = globalThis.WebSocket;
   let onMessage, onCreated, onDetach, onEvent;
   const attached = new Set(), removed = [], activated = [], sockets = [];
+  const badges = new Map();
   const store = {};
   const tabMeta = new Map([
     [10, { id: 10, title: "Main Tab", url: "https://example.com", frame: "frame-10" }],
@@ -231,6 +232,10 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
     [12, { id: 12, title: "New Tab", url: "https://example.com/new", frame: "frame-12" }],
   ]);
   globalThis.chrome = {
+    action: {
+      setBadgeText: async ({ tabId, text }) => { if (text) badges.set(tabId, text); else badges.delete(tabId); },
+      setBadgeBackgroundColor: async () => {},
+    },
     runtime: { id: "hoxi-test", getURL: path => `chrome-extension://hoxi-test/${path}`,
       onMessage: { addListener: fn => { onMessage = fn; } } },
     storage: {
@@ -273,6 +278,7 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
     static OPEN = 1;
     readyState = 1;
     sent = [];
+    events = [];
     lastToken = "";
     constructor(url) {
       this.url = url;
@@ -284,6 +290,8 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
       if (data.token) {
         this.lastToken = data.token;
         queueMicrotask(() => this.onmessage({ data: JSON.stringify({ connected: true, linkToken: persistentToken }) }));
+      } else if (data.heartbeat) {
+        this.events.push(data);
       } else {
         this.sent.push(data);
       }
@@ -328,19 +336,27 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
     // Tab 11 must not inherit tab 10's loading status or diagnostics.
     assert.equal(afterPopup.result.navigation.status, "ready");
     assert.deepEqual((await action({ action: "diagnostics" })).result.diagnostics, []);
+    assert.equal(badges.size, 0, "inspector polling must not indicate AI activity");
+    await action({ action: "diagnostics", agentActivity: true });
+    assert.deepEqual([...badges], [[11, "AI"]]);
+    assert.equal(socket.events.at(-1).activeTab, "11");
+    assert.ok((await action({ action: "tab_select", tabID: "999", agentActivity: true })).error);
+    assert.equal(badges.size, 0, "failed selection must not highlight the fallback tab");
 
     // Record tab 11 diagnostics while tab 10 still keeps its own diagnostics.
     onEvent({ tabId: 11 }, "Runtime.consoleAPICalled", { type: "error", args: [{ type: "string", value: "tab11-only-error" }] });
     assert.equal((await action({ action: "diagnostics" })).result.diagnostics[0].message, "tab11-only-error");
 
     // Create a new tab via tab_new, then close the active tab 12 -> must activate fallback tab 10 and refresh mainFrame.
-    const created = await action({ action: "tab_new", url: "https://example.com/new" });
+    const created = await action({ action: "tab_new", url: "https://example.com/new", agentActivity: true });
+    assert.deepEqual([...badges], [[12, "AI"]]);
     assert.equal(created.result.tabID, "12");
     assert.equal(created.result.tabs.length, 3);
     assert.deepEqual((await action({ action: "diagnostics" })).result.diagnostics, []);
 
     tabMeta.get(10).frame = "frame-10-refreshed";
     const closedActive = await action({ action: "tab_close", tabID: "12" });
+    assert.equal(badges.size, 0);
     assert.equal(closedActive.result.tabID, "10");
     assert.equal(closedActive.result.tabs.length, 2);
     assert.deepEqual(removed, [12]);
@@ -352,11 +368,24 @@ test("worker supports persistent linkToken reconnect, per-tab state isolation, t
     // Switch to tab 11, then simulate debugger onDetach on active tab 11 -> must fall back & activate tab 10 and refresh mainFrame without disconnecting!
     await action({ action: "tab_select", tabID: "11" });
     tabMeta.get(10).frame = "frame-10-after-detach";
-    onDetach({ tabId: 11 });
+    const original = chrome.debugger.sendCommand;
+    const input = [];
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (method.startsWith("Input.")) {
+        input.push(target.tabId);
+        if (input.length === 1) onDetach({ tabId: 11 });
+      }
+      return original(target, method, params);
+    };
+    const interrupted = await action({ action: "click", x: 50, y: 50, agentActivity: true });
+    assert.match(interrupted.error, /tab disconnected/);
+    assert.deepEqual(input, [11], "detaching the target must not click the root tab");
+    assert.equal(badges.size, 0);
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(socket.readyState, 1);
     assert.equal(activated.at(-1), 10);
     const afterDetach = await action({ action: "state" });
+    assert.equal(socket.events.at(-1).detachedTab, "11");
     assert.equal(afterDetach.result.tabID, "10");
     assert.equal(afterDetach.result.tabs.length, 1);
     // Refreshed mainFrame works for subsequent navigation events on tab 10.

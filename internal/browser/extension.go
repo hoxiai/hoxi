@@ -37,9 +37,11 @@ type extensionBridge struct {
 }
 
 type extensionReply struct {
-	Result    map[string]any `json:"result"`
-	Error     string         `json:"error"`
-	Heartbeat bool           `json:"heartbeat"`
+	Result      map[string]any `json:"result"`
+	Error       string         `json:"error"`
+	Heartbeat   bool           `json:"heartbeat"`
+	ActiveTab   string         `json:"activeTab,omitempty"`
+	DetachedTab string         `json:"detachedTab,omitempty"`
 }
 
 func (s *Service) SetBridgeURL(base string) {
@@ -51,7 +53,7 @@ func (s *Service) SetBridgeURL(base string) {
 }
 
 func (s *Service) servePair(w http.ResponseWriter, sc *scope) {
-	if sc.browser != nil || sc.extension != nil {
+	if sc.browser != nil || sc.extension != nil || sc.isPreviewScope() {
 		fail(w, 409, errors.New("disconnect the current browser before pairing Chrome"))
 		return
 	}
@@ -69,6 +71,9 @@ func (s *Service) servePair(w http.ResponseWriter, sc *scope) {
 	}
 	sc.pairToken = hex.EncodeToString(secret)
 	sc.pairExpires = time.Now().Add(2 * time.Minute)
+	s.mu.Lock()
+	sc.linkOnly = true
+	s.mu.Unlock()
 	// This one-use capability is scoped to the UI session, never the service's
 	// agent credential, and never returned to an agent request.
 	code := base64.RawURLEncoding.EncodeToString([]byte(base + "#" + sc.pairToken))
@@ -108,10 +113,17 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 	linkToken := s.linkToken
 	candidates := make([]*scope, 0, len(s.scopes))
 	for _, sc := range s.scopes {
-		candidates = append(candidates, sc)
+		if sc.linkOnly {
+			candidates = append(candidates, sc)
+		}
 	}
 	s.mu.Unlock()
 	isLinkToken := len(linkToken) == 64 && subtle.ConstantTimeCompare([]byte(hello.Token), []byte(linkToken)) == 1
+	// A saved token is not a session selector. Require one unambiguous
+	// explicit pairing or disconnected link; never guess by last-used time.
+	if isLinkToken && len(candidates) != 1 {
+		return
+	}
 	var owner *scope
 	for _, sc := range candidates {
 		select {
@@ -119,37 +131,20 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 		default:
 			continue
 		}
-		if !sc.closed && sc.browser == nil && sc.extension == nil && time.Now().Before(sc.pairExpires) &&
-			(subtle.ConstantTimeCompare([]byte(hello.Token), []byte(sc.pairToken)) == 1 || (isLinkToken && sc.pairToken != "")) {
+		pairing := sc.extension == nil && sc.pairToken != "" && time.Now().Before(sc.pairExpires) &&
+			(isLinkToken || subtle.ConstantTimeCompare([]byte(hello.Token), []byte(sc.pairToken)) == 1)
+		reconnecting := isLinkToken && sc.extension != nil && sc.extension.isDisconnected()
+		if sc.linkOnly && !sc.closed && sc.ctx.Err() == nil && sc.browser == nil && (pairing || reconnecting) {
 			owner = sc
 			break
 		}
 		<-sc.gate
 	}
-	if owner == nil && isLinkToken {
-		var best *scope
-		for _, sc := range candidates {
-			select {
-			case sc.gate <- struct{}{}:
-			default:
-				continue
-			}
-			canAttach := !sc.closed && sc.browser == nil && (sc.extension == nil || sc.extension.isDisconnected())
-			if canAttach && (best == nil || sc.lastUsed.After(best.lastUsed)) {
-				if best != nil {
-					<-best.gate
-				}
-				best = sc
-				continue
-			}
-			<-sc.gate
-		}
-		owner = best
-	}
 	if owner == nil {
 		return
 	}
 	if owner.extension != nil {
+		owner.clearActivity("")
 		owner.extension.close()
 	}
 	b := &extensionBridge{conn: conn, done: make(chan struct{}), responses: make(chan extensionReply, 1),
@@ -174,6 +169,7 @@ func (s *Service) ServeExtension(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if reply.Heartbeat {
+			owner.observeLinkActivity(b, reply)
 			continue
 		}
 		select {
@@ -236,7 +232,7 @@ func (b *extensionBridge) call(ctx context.Context, action any) (map[string]any,
 	}
 }
 
-func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Context, sc *scope, callerDir, path string, a Action) {
+func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Context, sc *scope, callerDir, path string, a Action, agent bool) {
 	if a.Action == "upload_cancel" {
 		fail(w, 409, errors.New("use the native Chrome file dialog"))
 		return
@@ -298,7 +294,10 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 		a = Action{Action: "screenshot"}
 	}
 	if err == nil && result == nil {
-		result, err = sc.extension.call(ctx, a)
+		result, err = sc.extension.call(ctx, struct {
+			Action
+			Activity bool `json:"agentActivity,omitempty"`
+		}{a, agent && path == "action"})
 	}
 	if err != nil {
 		fail(w, 502, err)
@@ -306,6 +305,13 @@ func (s *Service) serveExtensionAction(w http.ResponseWriter, ctx context.Contex
 	}
 	if len(uploadedRelNames) > 0 {
 		result["uploadedFiles"] = uploadedRelNames
+	}
+	if a.Action == "tab_close" {
+		sc.forgetActivityTab(a.TabID)
+	} else if agent {
+		tabID, _ := result["tabID"].(string)
+		url, _ := result["url"].(string)
+		sc.updateActivityTarget(tabID, url)
 	}
 	result["manual"], result["mode"], result["connected"] = sc.manual, "chrome", true
 	result["navigationControls"] = sc.extension.navigation

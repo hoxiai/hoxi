@@ -1,6 +1,6 @@
 import { createEffect, For, onCleanup, Show } from "solid-js";
 import { AppWindow, ArrowLeft, ArrowRight, ExternalLink, Eye, EyeOff, Globe, Plus, Power, RefreshCw, Scan, SlidersHorizontal, X } from "lucide-solid";
-import { createBrowserController, openExternalURL, normalizeBrowserAddress, type BrowserPreviewScale } from "../../store/workspace";
+import { createBrowserController, openExternalURL, normalizeBrowserAddress, isBrowserEngineMissing, type BrowserPreviewScale } from "../../store/workspace";
 import { t } from "../../i18n";
 import BrowserPreview from "./BrowserPreview";
 import BrowserStatusBar, { browserPhaseLabel } from "./BrowserStatusBar";
@@ -8,6 +8,7 @@ import BrowserContextMenu from "./BrowserContextMenu";
 import BrowserWorkflows from "./BrowserWorkflows";
 import BrowserDeveloper from "./BrowserDeveloper";
 import BrowserWindowCard from "./BrowserWindowCard";
+import BrowserEnginePicker from "./BrowserEnginePicker";
 
 export default function BrowserInspector() {
   const browser = createBrowserController();
@@ -223,7 +224,11 @@ export default function BrowserInspector() {
             </Show>
           </div>
         </Show>
-        <Show when={error() || pollError()}><p role="alert" class="px-2 py-1 text-[11px] text-red-500 break-words border-b border-[var(--border-subtle)]">{t("inspector.browser.error", { error: error() || pollError() })}</p></Show>
+        <Show when={error() || pollError()}>
+          <Show when={isBrowserEngineMissing(error() || pollError())} fallback={<p role="alert" class="px-2 py-1 text-[11px] text-red-500 break-words border-b border-[var(--border-subtle)]">{t("inspector.browser.error", { error: error() || pollError() })}</p>}>
+            <BrowserEnginePicker recovery />
+          </Show>
+        </Show>
         <BrowserWorkflows workflows={browser.workflows} url={state()?.url || ""} />
         <Show when={running()}>
           <BrowserDeveloper developer={browser.developer} chrome={chromeLinked()} window={browser.windowMode()}

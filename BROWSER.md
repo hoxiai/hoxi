@@ -2,12 +2,51 @@
 
 Hoxi provides four browser modes in the right-hand Browser inspector and for the built-in `hoxi_browser` tool (available in both the default Go Native Agent and the OpenCode plugin):
 
-1. **Desktop Window (`window`, default)**: Opens a real, visible desktop Chrome window backed by a persistent profile at `~/.hoxi/browser-profile` (`hoxipaths.BrowserProfileDir()`). Sign-ins, cookies, and extensions persist across sessions and restarts. Native file pickers/downloads and full Chrome DevTools work out of the box. The inspector shows a live preview by default without resizing the window. Use the eye button to hide or show it.
+1. **Desktop Window (`window`, default)**: Opens a visible browser with a persistent Hoxi profile. Sign-ins, cookies, and extensions persist across sessions and restarts. Native file pickers/downloads and DevTools are available. Opening the inspector shows a live preview by default without resizing the window. Use the eye button to hide or show it.
 2. **Daily Chrome (`chrome`, Chrome Link extension)**: Connects to tabs in your already-open daily Chrome via the unpacked `extensions/chrome` MV3 extension. After the first 2-minute pairing code handshake, a persistent `linkToken` is saved in `chrome.storage.local` and `~/.hoxi/browser-profile/.hoxi-extension-token`, allowing one-click reconnect without entering a new code. Supports opening/switching/closing secondary tabs and automatically follows newly opened child/popup tabs (`openerTabId`).
-3. **Background (`background`)**: Runs Chrome without a desktop window. The selection and persistent profile survive closing the browser, idle cleanup and Hoxi restarts. By default each conversation has its own isolated profile (`backgroundProfileScope: "session"`); you can opt into project-shared logins (`"project"`) in Settings › System & Runtime so conversations in the same project reuse one background profile. Sign in separately; Hoxi does not copy your daily Chrome or desktop profile.
+3. **Background (`background`)**: Runs the selected browser without a desktop window. The selection and persistent profile survive closing the browser, idle cleanup and Hoxi restarts. By default each conversation has its own isolated profile (`backgroundProfileScope: "session"`); you can opt into project-shared logins (`"project"`) in Settings › System & Runtime so conversations in the same project reuse one background profile. Sign in separately; Hoxi does not copy your daily Chrome or desktop profile.
 4. **Temporary (`headless`, also the default with `HOXI_BROWSER_HEADLESS=1` for scopes without an explicit background selection)**: Runs isolated ephemeral headless contexts with temporary profiles deleted on close or idle cleanup. Standard temporary scopes share a pooled headless Chrome host via isolated CDP `BrowserContext`s (`Target.createBrowserContext`) so multi-session automation uses a fraction of the RAM while keeping tabs, cookies, storage, and downloads completely isolated.
 
-### Work in another app while Chrome runs
+### Choose an automation browser
+
+**Settings › System & Runtime › Automation browser** defaults to **Auto-detect**:
+Google Chrome, then Microsoft Edge, then Chromium. Pin a detected browser or
+choose a trusted local application with the desktop file picker. This applies to
+new browser processes; close a running browser first to switch it. Ordinary
+external links still use your system default. Chrome Link is a separate opt-in.
+
+Hoxi won't silently substitute another browser if a pinned one goes missing.
+If a manually picked executable changes, select it again. The inspector and
+failed tool card offer the same recovery controls: install Chrome or download
+and extract Chrome for Testing from the official site, then **Detect again** or
+**Choose installed browser…**. Retry the original action explicitly. Hoxi does
+not install software or replay failed actions for you.
+
+Chrome keeps its original `~/.hoxi/browser-profile` directory. Edge, Chromium
+and manually selected installations use separate profiles, including in
+Background mode. Switching may require signing in again.
+
+### See and take over an active browser
+
+AI browser activity does not open the inspector. Open it from the tool card
+when you want a preview. On supported macOS and Windows desktops, a floating
+control bar shows the conversation, browser, host and short tab ID when known.
+Use its counter to switch between browsers. The active page in a managed window
+gets a brief blue DevTools outline. In daily Chrome, reload Chrome Link 0.3.2
+and pin its toolbar icon to see the per-tab **AI** badge. Background and
+Temporary mode show neither a desktop window nor a floating bar.
+
+- **Take over** interrupts a managed browser action and blocks further AI use,
+  including screenshots. Chrome Link finishes its current command first. Wait
+  for **You have control** before entering credentials.
+- **Return to AI** releases the lock. For a shared browser, the lock covers the
+  entire browser, but only the originating conversation or the bar can return it.
+- **Stop** blocks automation and dismisses the bar without closing the pages or
+  stopping unrelated tasks. Use the original conversation's preview to return
+  control. Interrupting an in-flight Chrome Link command can disconnect the link;
+  reconnect it before continuing. Stopping cannot undo actions already sent.
+
+### Work in another app while the browser runs
 
 In the target conversation, select **Background** before opening a URL. Use **Take over** in the inspector to interact with the page, then **Return to AI**. While AI has control the preview is read-only: hovering, scrolling and resizing the panel do not send input or change the page viewport. You can switch conversations or close the **panel** while a turn runs. The browser power button closes Chrome; changing modes may close open tabs, so save unfinished work first.
 
@@ -15,7 +54,7 @@ Background data lives under `~/.hoxi/browser-profile-background/`, separated by 
 
 ## Usage
 
-1. Install Google Chrome (the standard macOS application location is detected).
+1. Use a detected or manually selected automation browser, or pair Chrome Link.
 2. Restart Hoxi after building these changes so its OpenCode child loads the plugin.
 3. Select a session and open the Browser inspector, or ask the agent to open a URL.
 4. Approve agent browser interactions through the existing permission cards.
@@ -105,6 +144,10 @@ cookies and login state. No Chrome restart or remote-debugging port is needed.
 6. Disconnect from either Hoxi or the extension. This detaches automation without
    closing the Chrome tab or deleting its profile/login state
 
+Quick reconnect requires a single disconnected link or an explicit pairing in
+the inspector. If several conversations are pairing, use the code for the one
+you intend to connect. Hoxi never picks the most recently used browser instead.
+
 The extension attaches to the user-selected tab plus any tabs opened from it via
 `tab_new` or child/popup navigation (`openerTabId`), without enumerating unrelated
 tabs. The extension allows one active Hoxi connection at a time and is manually
@@ -123,14 +166,14 @@ than 0.3.1 lack the `viewport` capability and keep the real viewport.
 `hoxi_browser` supports SPA-resilient navigation (`navigate` with optional `waitUntil`: `domcontentloaded`/`load`/`networkidle`, `back`, `forward`, `reload`), pointer & form actions (`click` with actionability/occlusion checks, optional `button`/`clickCount`, and automatic `target="_blank"` tab following; `hover`; `drag`; `type` with `clear` including `contenteditable` support and trailing `key`; `select` for `<select>` dropdowns; `key`; `scroll` by coordinates or container `selector`; `dialog` to accept/dismiss JS alerts/confirms/prompts; `upload` to attach 1..10 non-secret workspace-relative files to a file input or active file chooser), bounded observation (`snapshot` traversing Open Shadow DOM, Closed Shadow DOM via CDP `Accessibility.getFullAXTree`, and visible iframes, prioritizing viewport controls, returning viewport bounds, visible text, and controls with live WeakRef/BackendNodeID-backed `@e1..@e200` refs plus role/state/context/select options/non-sensitive values; `screenshot` with optional `annotate: true` Set-of-Marks `@eN` markers; `diagnostics` returning sanitized console/network errors; `wait` supporting `selector`, `text`, `url`, `state: visible|hidden|networkidle`, and up to 30s timeout), sync/async JavaScript `evaluate`, and tab lifecycle (`tab_new`, `tab_select`, `tab_close`, `close`).
 Both the Native Agent host bridge and the OpenCode plugin derive scope from Hoxi's execution context, never model-supplied session IDs. The gateway resolves session handles to their owning Hoxi session ID, so agent tools and the inspector share the same browser and manual ownership. Requests with a mismatched worktree are rejected.
 
-By default, Hoxi launches a visible **Desktop Window (`window`)** backed by the
+For Chrome, Hoxi launches a visible **Desktop Window (`window`)** backed by the
 persistent profile at `~/.hoxi/browser-profile` (or `~/.hoxi/browser-profile-stores/<store>`
 when bound to a Work store account). Conversations sharing a persistent window
 profile reuse the running Chrome instance and its signed-in cookies while opening
 and tracking a dedicated tab per conversation so sessions never overwrite each
 other's active page. When running in **Temporary (`headless`)** mode, each
-session/directory pair receives a separate headless Chrome process and temporary
-profile. Up to eight browser scopes can coexist. Closing an isolated headless
+session/directory pair receives an isolated context, not necessarily its own
+process. Up to eight browser scopes can coexist. Closing an isolated headless
 browser frees its slot and deletes its temporary profile; app shutdown closes all
 browsers.
 

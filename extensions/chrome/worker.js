@@ -17,7 +17,15 @@ import {
 
 let current = null;
 let savedEndpoint = null;
-const send = (link, method, params = {}) => chrome.debugger.sendCommand({ tabId: link.tabID }, method, params);
+function requireAttachment(link, tabId) {
+  if (current !== link || link.closed || !link.attachedTabs.has(tabId)) throw new Error("Chrome tab disconnected");
+}
+async function send(link, method, params = {}, tabId = link.tabID) {
+  requireAttachment(link, tabId);
+  const result = await chrome.debugger.sendCommand({ tabId }, method, params);
+  requireAttachment(link, tabId);
+  return result;
+}
 
 const MAX_VIEWPORT_DIM = 4096;
 const MAX_VIEWPORT_PIXELS = 8388608;
@@ -66,7 +74,50 @@ async function persistEndpoint(url, token) {
   try { await chrome.storage?.local?.set?.({ hoxiEndpoint: savedEndpoint }); } catch { /* ignore */ }
 }
 
+// Per-tab extension UI, not a page script. Preview polling and ordinary
+// navigation never light up an unrelated tab in the user's daily browser.
+function clearActivity(link) {
+  clearTimeout(link.badgeTimer);
+  if (link.badgeTab != null) {
+    void chrome.action?.setBadgeText({ tabId: link.badgeTab, text: "" }).catch(() => {});
+    link.badgeTab = null;
+  }
+}
+
+function markActivity(link, tabId, finished = false) {
+  if (link !== current || link.closed || !link.attachedTabs.has(tabId)) return;
+  if (!finished && link.socket?.readyState === WebSocket.OPEN) {
+    link.socket.send(JSON.stringify({ heartbeat: true, activeTab: String(tabId) }));
+  }
+  if (link.badgeTab !== tabId) clearActivity(link);
+  clearTimeout(link.badgeTimer);
+  link.badgeTab = tabId;
+  void chrome.action?.setBadgeBackgroundColor({ tabId, color: "#175CD3" }).catch(() => {});
+  void chrome.action?.setBadgeText({ tabId, text: "AI" }).catch(() => {});
+  if (finished) link.badgeTimer = setTimeout(() => clearActivity(link), 1200);
+}
+
+async function executeWithIndicator(link, action) {
+  if (!action.agentActivity) return execute(link, action);
+  const targeted = action.action === "tab_select" || action.action === "tab_close";
+  if (action.action === "tab_new") clearActivity(link);
+  else markActivity(link, targeted ? Number(action.tabID) : link.tabID);
+  try {
+    const result = await execute(link, action);
+    if (action.action === "tab_close" || !link.attachedTabs.has(link.tabID)) clearActivity(link);
+    else markActivity(link, link.tabID, true);
+    return result;
+  } catch (error) {
+    clearActivity(link);
+    throw error;
+  }
+}
+
 function cleanupTabState(link, tabID) {
+  if (link.badgeTab === tabID) clearActivity(link);
+  if (link === current && !link.closed && link.tabs.has(tabID) && link.socket?.readyState === WebSocket.OPEN) {
+    link.socket.send(JSON.stringify({ heartbeat: true, detachedTab: String(tabID) }));
+  }
   link.tabs.delete(tabID);
   link.snapshotRefs?.delete(tabID);
   link.dialogs?.delete(tabID);
@@ -178,6 +229,7 @@ async function setViewport(link, viewport) {
 async function disconnect(link = current) {
   if (!link || link.closed) return;
   link.closed = true;
+  clearActivity(link);
   clearInterval(link.heartbeat);
   link.socket?.close();
   // Revoke ownership before detach so a late setup failure cannot detach a
@@ -194,12 +246,13 @@ async function handleDebuggerDetach(link, tabID) {
   }
   cleanupTabState(link, tabID);
   if (link.tabID === tabID) {
-    const nextID = fallbackTabID(link);
-    if (nextID === undefined) {
-      await disconnect(link);
-      return;
-    }
-    await activateTab(link, nextID);
+    // Never retarget the remaining steps of an in-flight click/type/drag.
+    link.queue = link.queue.then(async () => {
+      if (current !== link || link.closed || link.tabID !== tabID) return;
+      const nextID = fallbackTabID(link);
+      if (nextID === undefined) return disconnect(link);
+      await activateTab(link, nextID);
+    });
   }
 }
 
@@ -215,6 +268,7 @@ async function evaluate(link, expression, awaitPromise = false) {
 
 async function state(link) {
   const tab = await chrome.tabs.get(link.tabID);
+  requireAttachment(link, tab.id);
   const activeDialog = link.dialogs?.get(link.tabID);
   const existing = link.tabs.get(link.tabID) || {};
   // When a modal JS dialog is open, Runtime.evaluate blocks; return cached metadata + activeDialog immediately.
@@ -259,7 +313,7 @@ async function resolveActionableTarget(link, raw, opts = {}) {
 async function navigate(link, a) {
   if (a.action === "navigate" && !allowedURL(a.url)) throw new Error("Only HTTP(S) navigation is supported");
   const tabID = link.tabID;
-  const sendTab = (method, params = {}) => chrome.debugger.sendCommand({ tabId: tabID }, method, params);
+  const sendTab = (method, params = {}) => send(link, method, params, tabID);
   link.snapshotRefs?.delete(tabID);
   const currentURL = link.tabs.get(tabID)?.url || (link.lastState?.tabID === String(tabID) ? link.lastState.url : "") || "";
   const generation = beginNavigation(link, a.url || currentURL, tabID);
@@ -663,7 +717,7 @@ async function connect(code, tabID) {
           resolve(); return;
         }
         link.queue = link.queue.then(async () => {
-          try { const result = await execute(link, JSON.parse(event.data)); if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ result })); }
+          try { const result = await executeWithIndicator(link, JSON.parse(event.data)); if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ result })); }
           catch (error) { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ error: error.message })); }
         });
       };

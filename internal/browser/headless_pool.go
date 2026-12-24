@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type headlessPool struct {
 	browser         context.Context
 	browserCancel   context.CancelFunc
 	profile         string
+	executable      string
 	ledger          *reclaim.Ledger
 	ledgerID        string
 	refs            int
@@ -100,8 +102,15 @@ func (p *headlessPool) registerDownloadListener(bcID cdp.BrowserContextID, fn fu
 	p.listenersMu.Unlock()
 }
 
-func (p *headlessPool) ensureHostLocked(ctx context.Context, ledger *reclaim.Ledger) error {
+var errPoolEngineChanged = errors.New("temporary browser pool is running a different engine")
+
+func (p *headlessPool) ensureHostLocked(ctx context.Context, ledger *reclaim.Ledger, path string) error {
 	if p.browser != nil && p.browser.Err() == nil {
+		// Keep existing conversations alive. New ones use a dedicated temporary
+		// process until the old pool drains, never the wrong executable.
+		if p.executable != path {
+			return errPoolEngineChanged
+		}
 		return nil
 	}
 	p.shutdownHostLocked()
@@ -120,9 +129,7 @@ func (p *headlessPool) ensureHostLocked(ctx context.Context, ledger *reclaim.Led
 		chromedp.Flag("disable-renderer-backgrounding", true),
 		chromedp.Flag("disk-cache-size", strconv.Itoa(diskCacheBytes)),
 	)
-	if execPath := resolveBrowserExecPath(); execPath != "" {
-		opts = append(opts, chromedp.ExecPath(execPath))
-	}
+	opts = append(opts, chromedp.ExecPath(path))
 	alloc, allocCancel := chromedp.NewExecAllocator(context.Background(), opts...)
 	browserCtx, browserCancel := chromedp.NewContext(alloc)
 
@@ -157,16 +164,17 @@ func (p *headlessPool) ensureHostLocked(ctx context.Context, ledger *reclaim.Led
 	p.browser = browserCtx
 	p.browserCancel = browserCancel
 	p.profile = profile
+	p.executable = path
 	p.ledger = ledger
 	p.ledgerID = ledgerID
 	return nil
 }
 
-func (p *headlessPool) acquire(ctx context.Context, ledger *reclaim.Ledger) (context.Context, cdp.BrowserContextID, target.ID, string, error) {
+func (p *headlessPool) acquire(ctx context.Context, ledger *reclaim.Ledger, path string) (context.Context, cdp.BrowserContextID, target.ID, string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if err := p.ensureHostLocked(ctx, ledger); err != nil {
+	if err := p.ensureHostLocked(ctx, ledger, path); err != nil {
 		return nil, "", "", "", err
 	}
 	opCtx, cancel := context.WithTimeout(p.browser, 15*time.Second)
@@ -180,7 +188,7 @@ func (p *headlessPool) acquire(ctx context.Context, ledger *reclaim.Ledger) (con
 		// Host may have died unexpectedly; restart once if no other scopes rely on it.
 		if p.refs == 0 {
 			p.shutdownHostLocked()
-			if err2 := p.ensureHostLocked(ctx, ledger); err2 != nil {
+			if err2 := p.ensureHostLocked(ctx, ledger, path); err2 != nil {
 				return nil, "", "", "", err2
 			}
 			opCtx2, cancel2 := context.WithTimeout(p.browser, 15*time.Second)
@@ -273,7 +281,7 @@ func (p *headlessPool) close() {
 
 func (sc *scope) startPooled(ctx context.Context) error {
 	pool := sc.service.headlessPool
-	browserCtx, bcID, tabID, profile, err := pool.acquire(ctx, sc.ledger)
+	browserCtx, bcID, tabID, profile, err := pool.acquire(ctx, sc.ledger, sc.engine.path)
 	if err != nil {
 		return err
 	}

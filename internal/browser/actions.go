@@ -135,6 +135,7 @@ func (sc *scope) withTab(ctx context.Context, tasks ...chromedp.Action) error {
 }
 
 func (sc *scope) capture(ctx context.Context) ([]byte, error) {
+	sc.clearOutline()
 	var image []byte
 	err := sc.withTab(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
 		var err error
@@ -195,6 +196,39 @@ func (sc *scope) tabOwnedByOtherSession(tabID, callerSession string) bool {
 	return false
 }
 
+// Store portal tabs are deliberately shared, but ordinary conversation tabs
+// stay private even when the user keeps them open after deleting the caller.
+func (sc *scope) agentTabAllowed(id, caller string) bool {
+	sc.tabMu.Lock()
+	defer sc.tabMu.Unlock()
+	owner := sc.tabOwners[id]
+	return id != "" && !sc.retiredTabs[id] && (owner == "" || owner == caller || owner == sc.sessionID)
+}
+
+func (sc *scope) filterAgentTabs(state *State, caller string) {
+	visible := state.Tabs[:0]
+	for _, tab := range state.Tabs {
+		if sc.agentTabAllowed(tab.ID, caller) {
+			visible = append(visible, tab)
+		}
+	}
+	state.Tabs = visible
+	if !sc.agentTabAllowed(state.TabID, caller) {
+		state.TabID, state.Title, state.URL, state.Navigation = "", "", "", nil
+	}
+}
+
+func (sc *scope) canCloseForAgent(caller string) bool {
+	sc.tabMu.Lock()
+	defer sc.tabMu.Unlock()
+	for _, owner := range sc.tabOwners {
+		if owner != caller {
+			return false
+		}
+	}
+	return len(sc.retiredTabs) == 0
+}
+
 func (sc *scope) bindCallerTab(callerSession, tabID string) {
 	callerSession = strings.TrimSpace(callerSession)
 	if callerSession == "" || tabID == "" {
@@ -210,6 +244,7 @@ func (sc *scope) bindCallerTab(callerSession, tabID string) {
 	}
 	sc.sessionTabs[callerSession] = tabID
 	if sc.tabOwners[tabID] == "" || sc.tabOwners[tabID] == callerSession {
+		delete(sc.retiredTabs, tabID)
 		sc.tabOwners[tabID] = callerSession
 	}
 }
@@ -231,13 +266,13 @@ func isBlankTabURL(raw string) bool {
 func (sc *scope) unownedBlankTab(state State, callerSession string) string {
 	if state.TabID != "" {
 		for _, tab := range state.Tabs {
-			if tab.ID == state.TabID && isBlankTabURL(tab.URL) && !sc.tabOwnedByOtherSession(tab.ID, callerSession) {
+			if tab.ID == state.TabID && isBlankTabURL(tab.URL) && sc.agentTabAllowed(tab.ID, callerSession) && !sc.tabOwnedByOtherSession(tab.ID, callerSession) {
 				return tab.ID
 			}
 		}
 	}
 	for _, tab := range state.Tabs {
-		if isBlankTabURL(tab.URL) && !sc.tabOwnedByOtherSession(tab.ID, callerSession) {
+		if isBlankTabURL(tab.URL) && sc.agentTabAllowed(tab.ID, callerSession) && !sc.tabOwnedByOtherSession(tab.ID, callerSession) {
 			return tab.ID
 		}
 	}
@@ -248,7 +283,7 @@ func (sc *scope) sharedWindowTab(state State) string {
 	sc.tabMu.Lock()
 	defer sc.tabMu.Unlock()
 	isShared := func(tabID string) bool {
-		if tabID == "" {
+		if tabID == "" || sc.retiredTabs[tabID] {
 			return false
 		}
 		if owner := sc.tabOwners[tabID]; owner != "" && owner != sc.sessionID {
@@ -299,7 +334,11 @@ func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, 
 	}
 	state, err := sc.state(ctx)
 	if err != nil || len(state.Tabs) == 0 {
-		return a, true
+		return a, !agent || (err == nil && a.Action == "tab_new")
+	}
+	if agent && (a.Action == "tab_select" || a.Action == "tab_close") &&
+		(!sc.agentTabAllowed(a.TabID, callerSession) || sc.tabOwnedByOtherSession(a.TabID, callerSession)) {
+		return a, false
 	}
 	sc.tabMu.Lock()
 	if sc.sessionTabs == nil {
@@ -329,6 +368,9 @@ func (sc *scope) resolveCallerAction(ctx context.Context, callerSession string, 
 		}
 	}
 	sc.tabMu.Unlock()
+	if agent && boundTab != "" && !sc.agentTabAllowed(boundTab, callerSession) {
+		return a, false
+	}
 	if boundTab != "" {
 		if a.Action != "tab_select" && sc.tabID != boundTab {
 			sc.stopStream()
@@ -484,25 +526,22 @@ func (sc *scope) performInDir(ctx context.Context, callerDir string, a Action) (
 		if err == nil {
 			sc.stopStream()
 			sc.setTabID(string(id))
+			controlled := sc.noteNewActivityTab(sc.tabID)
 			activate := chromedp.ActionFunc(func(ctx context.Context) error {
 				return target.ActivateTarget(id).Do(ctx)
 			})
-			if u != "" && u != "about:blank" {
-				if a.Async {
-					err = sc.withTab(ctx, activate)
-					if err == nil {
-						err = sc.startNavigation(ctx, Action{Action: "navigate", URL: u})
-					}
-				} else {
-					err = sc.withTab(ctx, activate)
-					if err == nil {
-						err = sc.performNavigate(ctx, Action{Action: "navigate", URL: u, WaitUntil: a.WaitUntil})
-					}
-				}
-			} else {
-				err = sc.withTab(ctx, activate)
+			err = sc.withTab(ctx, activate)
+			if err == nil && controlled {
+				sc.showOutline()
 			}
-			if err != nil && prevTab != "" && prevTab != string(id) {
+			if err == nil && u != "" && u != "about:blank" {
+				if a.Async {
+					err = sc.startNavigation(ctx, Action{Action: "navigate", URL: u})
+				} else {
+					err = sc.performNavigate(ctx, Action{Action: "navigate", URL: u, WaitUntil: a.WaitUntil})
+				}
+			}
+			if err != nil && prevTab != "" && prevTab != string(id) && !sc.controlPending() {
 				sc.cleanupFailedNewTab(id, prevTab)
 			}
 		}
@@ -610,6 +649,7 @@ func (sc *scope) cleanupFailedNewTab(id target.ID, prevTab string) {
 }
 
 func (sc *scope) releaseTab(id string) {
+	sc.forgetActivityTab(id)
 	if n := sc.navigations[id]; n != nil {
 		n.stop()
 		delete(sc.navigations, id)
@@ -626,6 +666,7 @@ func (sc *scope) releaseTab(id string) {
 	delete(sc.tabs, id)
 	sc.tabMu.Lock()
 	delete(sc.tabOwners, id)
+	delete(sc.retiredTabs, id)
 	delete(sc.recentPopups, id)
 	for opener, child := range sc.recentPopups {
 		if child == id {

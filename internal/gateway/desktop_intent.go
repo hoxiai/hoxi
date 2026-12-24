@@ -70,6 +70,7 @@ type desktopBridgeState struct {
 	overlayMu   sync.RWMutex
 	overlayMgr  *overlay.Manager
 	computerHUD *computerHUDController
+	browserHUD  *browserHUD
 }
 
 const (
