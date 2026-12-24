@@ -47,6 +47,9 @@ func ValidateWorktreeDir(worktreePath, projectRoot string) error {
 func BuildAgyArgs(mode, modelID, effort, externalConversationID string) []string {
 	return turnstream.BuildAgyArgs(mode, modelID, effort, externalConversationID)
 }
+func BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID string, sandbox bool) []string {
+	return turnstream.BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID, sandbox)
+}
 func BuildClaudeArgs(mode, modelID, effort, externalSessionID string) []string {
 	return turnstream.BuildClaudeArgs(mode, modelID, effort, externalSessionID)
 }

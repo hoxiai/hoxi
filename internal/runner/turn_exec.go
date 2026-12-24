@@ -112,6 +112,7 @@ func (s *Service) startTurnProcessWithMode(
 		s.ensureAgyHookInstalled()
 		hookEnv, rawRevokeHook = s.issueHookEnv(rec.ID, asstMsgID)
 	}
+	agyHookActive := usesAgy && len(hookEnv) > 0
 	if len(mcpEnv) > 0 {
 		hookEnv = append(hookEnv, mcpEnv...)
 	}
@@ -123,11 +124,15 @@ func (s *Service) startTurnProcessWithMode(
 		})
 	}
 
-	args := mergeRuntimeMCPArgs(
-		rec.Runtime,
-		geminiUsesAgy,
-		buildTurnCLIArgsWithFast(rec.Runtime, mode, rec.ProviderID, modelID, effort, rec.ExternalID, geminiUsesAgy, fastMode, claudeHookArgs),
-		mcpArgs,
+	agySandbox := true
+	if usesAgy {
+		agySandbox = s.shouldEnableAgySandbox(rec, mode, agyHookActive)
+	}
+	extraWorkspaceDirs := s.sessionExtraWorkspaceDirs(rec)
+	codexAllowWrite := s.codexAllowsExtraWorkspaceDirWrites()
+	args := buildTurnCLIArgsForSession(
+		rec.Runtime, mode, rec.ProviderID, modelID, effort, rec.ExternalID,
+		geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 	)
 	if base := strings.TrimSpace(s.hookBaseURL()); base != "" {
 		hookEnv = append(hookEnv, "HOXI_GATEWAY_URL="+base, "HOXI_BRIDGE_URL="+base)
@@ -445,11 +450,9 @@ func (s *Service) startTurnProcessWithMode(
 					if len(resetEvts) > 0 {
 						s.broadcastRouted(rec.ID, resetEvts)
 					}
-					retryArgs = mergeRuntimeMCPArgs(
-						rec.Runtime,
-						geminiUsesAgy,
-						buildTurnCLIArgsWithFast(rec.Runtime, mode, rec.ProviderID, modelID, effort, initialExternalID, geminiUsesAgy, fastMode, claudeHookArgs),
-						mcpArgs,
+					retryArgs = buildTurnCLIArgsForSession(
+						rec.Runtime, mode, rec.ProviderID, modelID, effort, initialExternalID,
+						geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 					)
 					retryInput = inputBytes
 				} else {
@@ -461,11 +464,9 @@ func (s *Service) startTurnProcessWithMode(
 					if len(settleEvts) > 0 {
 						s.broadcastRouted(rec.ID, settleEvts)
 					}
-					retryArgs = mergeRuntimeMCPArgs(
-						rec.Runtime,
-						geminiUsesAgy,
-						buildTurnCLIArgsWithFast(rec.Runtime, mode, rec.ProviderID, modelID, effort, resumeExtID, geminiUsesAgy, fastMode, claudeHookArgs),
-						mcpArgs,
+					retryArgs = buildTurnCLIArgsForSession(
+						rec.Runtime, mode, rec.ProviderID, modelID, effort, resumeExtID,
+						geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 					)
 					retryInput, _ = EncodeStreamInputTurnWithParts(inputRuntime, turnResumePrompt, nil)
 				}
@@ -529,11 +530,9 @@ func (s *Service) startTurnProcessWithMode(
 					retryPrompt = sysPrefix + promptText
 				}
 				retryInput, _ := EncodeStreamInputTurnWithParts(inputRuntime, retryPrompt, deliveryParts)
-				retryArgs := mergeRuntimeMCPArgs(
-					rec.Runtime,
-					geminiUsesAgy,
-					buildTurnCLIArgsWithFast(rec.Runtime, mode, rec.ProviderID, modelID, effort, "", geminiUsesAgy, fastMode, claudeHookArgs),
-					mcpArgs,
+				retryArgs := buildTurnCLIArgsForSession(
+					rec.Runtime, mode, rec.ProviderID, modelID, effort, "",
+					geminiUsesAgy, fastMode, agySandbox, codexAllowWrite, claudeHookArgs, extraWorkspaceDirs, mcpArgs,
 				)
 				started, retryWaitErr := retryProcess(retryArgs, retryInput, false, feedStdout)
 				waitErr = retryWaitErr
@@ -721,33 +720,6 @@ func fastServiceTierValue(enabled bool) string {
 		return "fast"
 	}
 	return ""
-}
-
-func buildTurnCLIArgs(runtime, mode, providerID, modelID, effort, externalID string, geminiUsesAgy bool, claudeHookArgs []string) []string {
-	return buildTurnCLIArgsWithFast(runtime, mode, providerID, modelID, effort, externalID, geminiUsesAgy, false, claudeHookArgs)
-}
-
-func buildTurnCLIArgsWithFast(runtime, mode, providerID, modelID, effort, externalID string, geminiUsesAgy, fastMode bool, claudeHookArgs []string) []string {
-	switch runtime {
-	case string(RuntimeClaudeCode):
-		return append(BuildClaudeArgs(mode, modelID, effort, externalID), claudeHookArgs...)
-	case string(RuntimeGeminiCLI):
-		if geminiUsesAgy {
-			agyModel, agyEffort := ResolveGeminiAgyModelAndEffort(modelID, effort)
-			return BuildAgyArgs(mode, agyModel, agyEffort, externalID)
-		}
-		return BuildGeminiArgs(mode, modelID, effort, externalID)
-	case string(RuntimeCodeBuddy):
-		return BuildCodeBuddyArgs(mode, modelID, effort, externalID)
-	case string(RuntimeQoder):
-		return BuildQoderArgs(mode, modelID, effort, externalID)
-	case string(RuntimeCodex):
-		return BuildCodexArgsWithFast(mode, modelID, effort, externalID, fastMode)
-	case string(RuntimeOpenCode):
-		return BuildOpenCodeCLIArgs(mode, providerID, modelID, effort, externalID)
-	default:
-		return BuildAgyArgs(mode, modelID, effort, externalID)
-	}
 }
 
 func (s *Service) runRetrySubprocess(

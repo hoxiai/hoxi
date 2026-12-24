@@ -108,7 +108,7 @@ agy 发起 run_command
 
 ### 3.4 Runner 后端（`internal/runner/`，按职责拆文件，每个不超过 500 行）
 
-- `agy_process.go`：`cmd.Env = append(os.Environ(), HOXI_RUNNER_SESSION_ID=…, HOXI_HOOK_URL=…, HOXI_HOOK_TOKEN=<每个进程随机生成 32 字节 hex>)`。保持 `--sandbox --mode accept-edits`，**禁止** `--dangerously-skip-permissions`。
+- `agy_process.go` / `cli_turn_args.go`：`cmd.Env = append(os.Environ(), HOXI_RUNNER_SESSION_ID=…, HOXI_HOOK_URL=…, HOXI_HOOK_TOKEN=<每个进程随机生成 32 字节 hex>)`。**禁止** `--dangerously-skip-permissions`；默认保持 `--sandbox --mode accept-edits`（含 `auto`/`smart`/`manual`/`unattended`、隔离 worktree、`CommandSandbox`、`WorktreeWritesOnly`、`PathScope`、`plan`/`ask`、`bash != allow`、Side Chat 以及 `hooks.json` 未就绪的任意场景），仅在**本地非隔离 `build` 会话 + `trusted` 模式（`bash=allow`）+ `CommandSandbox` 关闭 + 当前 `PreToolUse` Hook 已安装生效**时省略 `--sandbox`（全部工具调用仍经 Hoxi `PreToolUse` 门控与硬底线审查），避免 `agy --sandbox` 反复对技能脚本与 SSH 触发「先沙箱失败再 `BypassSandbox` 重试」循环。同时在非受限会话中将已授权的可写附加工作区目录通过 `--add-dir` 传给 `agy`（及新建非只读 `codex exec`），使多目录工作区在沙箱内可正常检索与执行命令。
 - `hook_gate.go`：
   - 路由 `POST /api/hoxi/runner/hook/pretool`，只接受来自 127.0.0.1 的请求，用 `subtle.ConstantTimeCompare` 校验 token 与会话的对应关系。
   - 校验 `conversationId` 与会话记录的 externalID 一致（首次 `init` 之前允许为空），`toolCall.args.Cwd` / `workspacePaths` 必须落在会话目录内（`pathWithin` 同时解析多层符号链接与悬空符号链接，防止经符号链接越界）。

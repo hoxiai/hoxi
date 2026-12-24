@@ -52,6 +52,10 @@ func ValidateWorktreeDir(worktreePath, projectRoot string) error {
 }
 
 func BuildAgyArgs(mode, modelID, effort, externalConversationID string) []string {
+	return BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID, true)
+}
+
+func BuildAgyArgsWithOptions(mode, modelID, effort, externalConversationID string, sandbox bool) []string {
 	agyMode := "accept-edits"
 	if IsReadOnlyMode(mode) {
 		agyMode = "plan"
@@ -59,9 +63,11 @@ func BuildAgyArgs(mode, modelID, effort, externalConversationID string) []string
 	args := []string{
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
-		"--sandbox",
-		"--mode", agyMode,
 	}
+	if sandbox {
+		args = append(args, "--sandbox")
+	}
+	args = append(args, "--mode", agyMode)
 	resolvedModel, resolvedEffort := ResolveAgyModelAndEffort(modelID, effort)
 	if resolvedModel != "" && !strings.EqualFold(resolvedModel, "auto") {
 		args = append(args, "--model", resolvedModel)
