@@ -89,6 +89,8 @@ type approvalGate struct {
 	onDemandTickets    map[string][]nativeOnDemandTicket   // session -> approved one-shot native on-demand profiles
 	sessionCreated     map[string]map[string]bool          // session -> canonical paths newly created by this session
 	checkpointPaths    map[string]map[string][]string      // session -> callID -> turn-snapshot revert relPaths
+	activeBrowserMCP   map[string]int
+	browserMCPTickets  map[string][]browserMCPTicket
 	waitLimit          time.Duration
 	subagentWait       time.Duration // see agySubagentHookWait
 }
@@ -234,6 +236,7 @@ func (s *Service) cancelApprovals(sessionID, reason string, clearTickets, includ
 	if clearTickets {
 		delete(s.gate.onDemandTickets, sessionID)
 		delete(s.gate.checkpointPaths, sessionID)
+		delete(s.gate.browserMCPTickets, sessionID)
 	}
 	for _, p := range s.gate.pending {
 		if p.sid == sessionID && (includeDesktop || !p.desktopOnce) {
@@ -333,6 +336,12 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	if reason, denied := sessionToolWriteViolation(rec, rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args); denied {
 		return hookDecisionDeny, reason
 	}
+	if handled, approved, reason := s.gateExternalBrowserMCPHookCall(r, cred, rec, p.ToolCall.Name, p.ToolCall.Args, callID, guardKey); handled {
+		if approved {
+			return hookDecisionApprove, ""
+		}
+		return hookDecisionDeny, reason
+	}
 	_, _, destructive, _ := s.inspectHookToolRisk(cred.sessionID, p.ToolCall.Name, p.ToolCall.Args)
 	if !destructive &&
 		s.ApprovalPolicy().Mode != ApprovalModeUnattended &&
@@ -364,7 +373,8 @@ func (s *Service) decideHookCall(r *http.Request, cred hookCredential, p hookPay
 	case hookActionRead:
 		readRoots, _ := s.sessionWorkspaceRoots(rec)
 		if isReadToolAllowedInRoots(rec.WorktreePath, readRoots, p.ToolCall.Name, p.ToolCall.Args) ||
-			(!destructive && isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) {
+			(!destructive && isReadToolAllowedInAgyOwnBrain(rec.WorktreePath, activeConvID, p.ToolCall.Name, p.ToolCall.Args)) ||
+			(!destructive && s.hasActiveBrowserMCP(cred.sessionID) && isReadToolAllowedInAgyOwnMCPCache(rec.WorktreePath, p.ToolCall.Name, p.ToolCall.Args)) {
 			return hookDecisionApprove, ""
 		}
 		approved, reason := s.gateToolCall(r, cred, p.ToolCall.Name, p.ToolCall.Args, callID)
@@ -732,6 +742,8 @@ func (g *approvalGate) forgetSessionLocked(sessionID string) {
 	delete(g.onDemandTickets, sessionID)
 	delete(g.sessionCreated, sessionID)
 	delete(g.checkpointPaths, sessionID)
+	delete(g.activeBrowserMCP, sessionID)
+	delete(g.browserMCPTickets, sessionID)
 	prefix := sessionID + "\x00"
 	for k := range g.resolvedQuestions {
 		if strings.HasPrefix(k, prefix) {

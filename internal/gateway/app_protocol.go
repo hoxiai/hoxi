@@ -48,6 +48,10 @@ func denyRemoteAppProtocol(w http.ResponseWriter, requestPath string) bool {
 // host listener, which intentionally rewrites remote Host to loopback.
 func GuardAppProtocolFromRemote(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Clean(r.URL.Path) == browserMCPPath || r.URL.Path == browserMCPPath {
+			writeJSONError(w, http.StatusForbidden, "browser MCP is desktop-only")
+			return
+		}
 		if !denyRemoteAppProtocol(w, r.URL.Path) {
 			next.ServeHTTP(w, r)
 		}

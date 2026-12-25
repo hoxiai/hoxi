@@ -44,15 +44,63 @@ func isMutatingHoxiSchedule(item map[string]interface{}) bool {
 	return act != "list" && act != "get"
 }
 
+func isHoxiBrowserToolAlias(name string) bool {
+	switch name {
+	case "hoxi_browser", "mcp__hoxi-browser__hoxi_browser", "mcp_hoxi-browser_hoxi_browser", "hoxi-browser__hoxi_browser":
+		return true
+	default:
+		return false
+	}
+}
+
+func foldedRawArg(args map[string]interface{}, key string) (val interface{}, found bool, conflict bool) {
+	if len(args) == 0 {
+		return nil, false, false
+	}
+	matches := 0
+	for k, raw := range args {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		matches++
+		if matches > 1 {
+			return nil, true, true
+		}
+		val = raw
+		found = true
+	}
+	return val, found, false
+}
+
 func isHoxiBrowserUpload(item map[string]interface{}) bool {
 	perm := permissionName(item)
 	meta := itemMetadata(item)
 	toolObj, _ := item["tool"].(map[string]interface{})
 	toolName := strings.ToLower(strings.TrimSpace(firstString(meta["tool"], toolObj["name"], firstPattern(item))))
-	if perm != "hoxi_browser" && toolName != "hoxi_browser" {
+	args := parseToolArgs(meta["args"])
+	isBrowser := isHoxiBrowserToolAlias(perm) || isHoxiBrowserToolAlias(toolName)
+	if !isBrowser && toolName == "call_mcp_tool" {
+		srv, srvConflict := foldedArgsString(args, "ServerName")
+		tn, tnConflict := foldedArgsString(args, "ToolName")
+		if srvConflict || tnConflict {
+			return true
+		}
+		if strings.EqualFold(strings.TrimSpace(srv), "hoxi-browser") && strings.EqualFold(strings.TrimSpace(tn), "hoxi_browser") {
+			isBrowser = true
+			rawInner, hasInner, innerConflict := foldedRawArg(args, "Arguments")
+			if innerConflict || !hasInner {
+				return true
+			}
+			inner := parseToolArgs(rawInner)
+			if inner == nil {
+				return true
+			}
+			args = inner
+		}
+	}
+	if !isBrowser {
 		return false
 	}
-	args := parseToolArgs(meta["args"])
 	argAct, actConflict := foldedArgsString(args, "action")
 	if actConflict {
 		return true

@@ -73,12 +73,7 @@ func (s *Service) nativePermissionHook(rec SessionRecord, asstMsgID string) func
 			return nil
 		}
 		if lowerTool == "hoxi_browser" {
-			act := strings.ToLower(strings.TrimSpace(foldedStringArg(args, "action")))
-			if !req.ForceAsk && (act == "snapshot" || act == "screenshot" || act == "diagnostics" || act == "wait" ||
-				((act == "scroll" || act == "hover" || act == "tab_select") && s.ApprovalPolicy().Mode != ApprovalModeManual)) {
-				return nil
-			}
-			approved, reason := s.gateToolOrExplicitAsk(fakeHTTP, cred, req.ToolName, args, req.CallID, req.ForceAsk || act == "upload")
+			approved, reason := s.gateHoxiBrowserToolCall(fakeHTTP, cred, args, req.CallID, req.ForceAsk)
 			if !approved {
 				return fmt.Errorf("%s", reason)
 			}

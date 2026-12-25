@@ -653,12 +653,40 @@ function isMutatingHoxiSchedule(input) {
   return act !== "list" && act !== "get";
 }
 
+const HOXI_BROWSER_TOOL_ALIASES = new Set([
+  "hoxi_browser", "mcp__hoxi-browser__hoxi_browser", "mcp_hoxi-browser_hoxi_browser", "hoxi-browser__hoxi_browser",
+]);
+
+function foldedRawArg(argsObj, key) {
+  if (!argsObj || typeof argsObj !== "object") return { value: undefined, found: false, conflict: false };
+  const target = key.toLowerCase();
+  let found = 0, value;
+  for (const [k, v] of Object.entries(argsObj)) {
+    if (k.toLowerCase() !== target) continue;
+    if (++found > 1) return { value: undefined, found: true, conflict: true };
+    value = v;
+  }
+  return { value, found: found === 1, conflict: false };
+}
+
 function isHoxiBrowserUpload(input) {
   const permission = String(input?.permission || input?.type || "").trim().toLowerCase();
   const meta = input?.metadata || {};
   const toolName = String(meta.tool || input?.tool?.name || (Array.isArray(input?.patterns) ? input.patterns[0] : "") || "").trim().toLowerCase();
-  if (permission !== "hoxi_browser" && toolName !== "hoxi_browser") return false;
-  const argsObj = parseMetaArgsObj(meta.args);
+  let argsObj = parseMetaArgsObj(meta.args);
+  let isBrowser = HOXI_BROWSER_TOOL_ALIASES.has(permission) || HOXI_BROWSER_TOOL_ALIASES.has(toolName);
+  if (!isBrowser && toolName === "call_mcp_tool") {
+    const srv = foldedArgString(argsObj, "ServerName"), tn = foldedArgString(argsObj, "ToolName");
+    if (srv.conflict || tn.conflict) return true;
+    if (srv.value.trim().toLowerCase() === "hoxi-browser" && tn.value.trim().toLowerCase() === "hoxi_browser") {
+      isBrowser = true;
+      const inner = foldedRawArg(argsObj, "Arguments");
+      if (inner.conflict || !inner.found) return true;
+      argsObj = parseMetaArgsObj(inner.value);
+      if (!argsObj) return true;
+    }
+  }
+  if (!isBrowser) return false;
   const argAct = foldedArgString(argsObj, "action");
   if (argAct.conflict) return true;
   const act = String(meta.action || argAct.value || "").trim().toLowerCase();

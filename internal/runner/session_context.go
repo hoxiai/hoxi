@@ -13,10 +13,11 @@ import (
 // (and thus the Service); a global resolver table would keep that cycle alive.
 // Snapshot under mu, then call into extensions without holding a runner lock.
 type sessionHooks struct {
-	mu     sync.RWMutex
-	policy SessionContextPolicy
-	bundle SessionBundleResolver
-	mcp    SessionMCPResolver
+	mu         sync.RWMutex
+	policy     SessionContextPolicy
+	bundle     SessionBundleResolver
+	mcp        SessionMCPResolver
+	browserMCP BrowserMCPProvider
 }
 
 // SessionContextPolicy supplies optional context without receiving the user's

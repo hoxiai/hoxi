@@ -34,6 +34,7 @@ type nativeHostState struct {
 	dataProfileMgr *dataprofiles.Service
 	mcpGuard       *mcpguard.Service
 	lspMgr         *lsp.Manager
+	browserMCP     browserMCPState
 	remoteHostMgr  interface {
 		RegisterRoutes(mux *http.ServeMux, isRemote func(*http.Request) bool)
 	}
@@ -85,6 +86,7 @@ func (g *Gateway) SetTerminalService(ts TerminalHandler) {
 }
 
 func (g *Gateway) closeNativeHost() {
+	g.closeBrowserMCP()
 	g.closeNativeLSP()
 	g.originMu.RLock()
 	ts := g.termSvc
@@ -558,6 +560,7 @@ func (g *Gateway) registerNativeHostRoutes() {
 	if g.dataProfileMgr != nil {
 		g.dataProfileMgr.RegisterRoutes(g.mux, isRemoteRequest)
 	}
+	g.mux.HandleFunc(browserMCPPath, g.handleBrowserMCP)
 	g.registerMCPGuardRoutes()
 	registerRemoteHostRoutes(g)
 }

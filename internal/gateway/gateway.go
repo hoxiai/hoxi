@@ -201,6 +201,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	g.initComputerHUD()
 	// A deleted conversation's own Chrome profile (often 100-200 MB), computer grant, and sandbox state go too.
 	runnerSvc.SetSessionDeletedHook(func(sessionID string) {
+		g.revokeBrowserMCPForSession(sessionID)
 		g.browser.ForgetSession(sessionID)
 		g.forgetExtensionSession(sessionID)
 		if g.computer != nil {
@@ -263,6 +264,7 @@ func New(openCodePort int, password, rootDir string, distFS fs.FS, status *statu
 	nativeEngine.sessionMCP = g.extensionSessionMCPServers
 	runnerSvc.SetNativeEngine(nativeEngine)
 	runnerSvc.SetSessionMCPResolver(g.extensionSessionMCPServers)
+	runnerSvc.SetBrowserMCPProvider(g.issueBrowserMCPEntry)
 	runnerSvc.SetSkillResolver(func(ctx context.Context, directory, sessionID string, sel runner.SkillSelection) (runner.ResolvedSkill, error) {
 		detail, err := g.skills.ResolveSelection(ctx, directory, sessionID, skills.SkillSelection{
 			Key:     sel.Key,

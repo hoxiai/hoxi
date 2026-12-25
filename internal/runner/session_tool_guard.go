@@ -107,7 +107,16 @@ func sessionDeniedToolReason(rec SessionRecord, toolName string, args map[string
 			matchTool = lowerTool[idx+2:]
 		}
 	}
-	act := strings.ToLower(strings.TrimSpace(firstString(args["action"], args["Action"])))
+	effectiveArgs := args
+	if browserArgs, matched, valid := unwrapHoxiBrowserMCPCall(toolName, args); matched {
+		matchTool = BuiltInBrowserMCPToolName
+		if valid {
+			effectiveArgs = browserArgs
+		} else {
+			effectiveArgs = map[string]interface{}{}
+		}
+	}
+	act := strings.ToLower(strings.TrimSpace(firstString(effectiveArgs["action"], effectiveArgs["Action"])))
 	mcpTarget := strings.ToLower(strings.TrimSpace(firstString(args["tool"], args["toolName"], args["ToolName"], args["name"], args["Name"])))
 
 	for _, rule := range rec.DeniedTools {

@@ -96,7 +96,7 @@ func (s *Service) startTurnProcessWithMode(
 	initialExternalID := strings.TrimSpace(rec.ExternalID)
 
 	fastMode := userInfo.ServiceTier == "fast"
-	mcpArgs, mcpEnv, geminiMCPServers, cleanupMCP := s.prepareSessionMCPForTurn(rec, asstMsgID, geminiUsesAgy)
+	mcpArgs, mcpEnv, geminiMCPServers, cleanupMCP := s.prepareSessionMCPForTurnWithMode(rec, mode, asstMsgID, geminiUsesAgy)
 	var claudeHookArgs []string
 	var hookEnv []string
 	rawRevokeHook := func() {}

@@ -279,11 +279,41 @@ func (s *Service) prepareSessionMCPForTurn(
 	asstMsgID string,
 	geminiUsesAgy bool,
 ) ([]string, []string, map[string]any, func()) {
+	return s.prepareSessionMCPForTurnWithMode(rec, rec.Mode, asstMsgID, geminiUsesAgy)
+}
+
+func (s *Service) prepareSessionMCPForTurnWithMode(
+	rec SessionRecord,
+	mode, asstMsgID string,
+	geminiUsesAgy bool,
+) ([]string, []string, map[string]any, func()) {
 	noop := func() {}
-	raw := s.resolveSessionMCPServers(rec.ID, rec.WorktreePath)
+	extRaw := s.resolveSessionMCPServers(rec.ID, rec.WorktreePath)
+	browserEntry, cleanupBrowser := s.resolveBrowserMCPEntry(rec, mode, asstMsgID)
+
+	var raw map[string]any
+	if len(extRaw) > 0 || len(browserEntry) > 0 {
+		raw = make(map[string]any, len(extRaw)+1)
+		for k, v := range extRaw {
+			raw[k] = v
+		}
+		if len(browserEntry) > 0 {
+			raw[BuiltInBrowserMCPServerName] = browserEntry
+		}
+	}
+
 	servers, suppressed := parseSessionMCPDirectives(raw)
 	if len(servers) == 0 && len(suppressed) == 0 {
+		cleanupBrowser()
 		return nil, nil, nil, noop
+	}
+	chainCleanup := func(inner func()) func() {
+		return func() {
+			if inner != nil {
+				inner()
+			}
+			cleanupBrowser()
+		}
 	}
 
 	var extraEnv []string
@@ -294,43 +324,49 @@ func (s *Service) prepareSessionMCPForTurn(
 	switch {
 	case rec.Runtime == string(RuntimeAntigravity) || (rec.Runtime == string(RuntimeGeminiCLI) && geminiUsesAgy):
 		if len(servers) == 0 {
+			cleanupBrowser()
 			return nil, nil, nil, noop
 		}
 		args, cleanup, err := writeAgySessionMCPConfig(rec.ID, asstMsgID, servers)
 		if err != nil {
+			cleanupBrowser()
 			return nil, nil, nil, noop
 		}
-		return args, extraEnv, nil, cleanup
+		return args, extraEnv, nil, chainCleanup(cleanup)
 
 	case rec.Runtime == string(RuntimeClaudeCode),
 		rec.Runtime == string(RuntimeCodeBuddy),
 		rec.Runtime == string(RuntimeQoder):
 		if len(servers) == 0 {
+			cleanupBrowser()
 			return nil, nil, nil, noop
 		}
 		args, cleanup, err := writeClaudeSessionMCPConfig(rec.ID, asstMsgID, servers)
 		if err != nil {
+			cleanupBrowser()
 			return nil, nil, nil, noop
 		}
-		return args, extraEnv, nil, cleanup
+		return args, extraEnv, nil, chainCleanup(cleanup)
 
 	case rec.Runtime == string(RuntimeGeminiCLI):
-		return nil, extraEnv, buildGeminiSessionMCPMapWithSuppressions(servers, suppressed), noop
+		return nil, extraEnv, buildGeminiSessionMCPMapWithSuppressions(servers, suppressed), chainCleanup(nil)
 
 	case rec.Runtime == string(RuntimeCodex):
 		args, env := buildCodexSessionMCPArgsAndEnvWithSuppressions(servers, suppressed)
 		extraEnv = append(extraEnv, env...)
-		return args, extraEnv, nil, noop
+		return args, extraEnv, nil, chainCleanup(nil)
 
 	case rec.Runtime == string(RuntimeOpenCode):
 		ocEnv, err := buildOpenCodeSessionMCPEnv(os.Getenv("OPENCODE_CONFIG_CONTENT"), servers, suppressed)
 		if err != nil || len(ocEnv) == 0 {
+			cleanupBrowser()
 			return nil, nil, nil, noop
 		}
 		extraEnv = append(extraEnv, ocEnv...)
-		return nil, extraEnv, nil, noop
+		return nil, extraEnv, nil, chainCleanup(nil)
 
 	default:
+		cleanupBrowser()
 		return nil, nil, nil, noop
 	}
 }

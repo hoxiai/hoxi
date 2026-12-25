@@ -15,6 +15,8 @@ func TestBuildTurnSystemPromptIncludesHoxiIdentityAndExecutionGuidance(t *testin
 		"https://github.com/hoxiai/hoxi",
 		"Apache-2.0 open-core",
 		"Hoxi command execution:",
+		"hoxi_browser",
+		"hoxi-browser",
 		"Caller instruction",
 	} {
 		if !strings.Contains(got, want) {

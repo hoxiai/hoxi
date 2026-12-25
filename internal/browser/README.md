@@ -1,6 +1,6 @@
 # Browser Service (`internal/browser`)
 
-Package `browser` implements Hoxi's Chromium-based workspace (`window` persistent desktop window, `chrome` Chrome Link MV3 extension bridge, `background` persistent headless, and `headless` isolated temporary contexts). The inspector, native agent and OpenCode plugin use `/api/hoxi/browser/*`.
+Package `browser` implements Hoxi's Chromium-based workspace (`window` persistent desktop window, `chrome` Chrome Link MV3 extension bridge, `background` persistent headless, and `headless` isolated temporary contexts). The inspector, native agent and OpenCode plugin use `/api/hoxi/browser/*`; external CLI runtimes (Antigravity, Claude Code, Gemini CLI, Codex, CodeBuddy, Qoder) access `hoxi_browser` over the desktop-only per-turn loopback MCP endpoint `/api/hoxi/browser/mcp` authenticated by a short-lived single-session bearer token.
 
 Only the desktop UI may opt in via `{"action":"mode","window":false,"background":true}`. The state returns `mode: "background"` even after an idle close. The existing `{"action":"mode","window":false}` selects Temporary, and `window:true` selects Desktop. Neither action deletes saved login data. Preview scopes are never eligible for persistent background storage.
 
@@ -33,6 +33,7 @@ All session-scoped endpoints under `/api/hoxi/browser/` (except the extension ha
 | `/api/hoxi/browser/stream` | `GET` (WS) | UI only | Continuous JPEG frame stream (`{image, width, height, tabID}`) with client `"ack"` backpressure. Quality is **92** for CDP screencast (`window` / `headless`) and **80** for Chrome Link periodic capture (`~750ms`) and standalone `capture`/`screenshot` actions |
 | `/api/hoxi/browser/action` | `POST` | UI & Agent | Executes browser actions (`navigate`, `back`, `forward`, `reload`, `stop_loading`, `click`, `hover`, `drag`, `type`, `select`, `key`, `scroll`, `wait`, `dialog`, `upload`, `pointer`, `wheel`, `zoom`, `context`, `copy`, `paste`, `snapshot`, `screenshot`, `evaluate`, `tab_new`, `tab_select`, `tab_close`, `control`, `pair`, `resize`, `viewport_reset`, `upload_cancel`, `close`) |
 | `/api/hoxi/browser/workflows` | `GET` / `POST` | UI only | `GET` returns `{upload?, dialog?, downloads:[], error?}`; `POST` accepts/dismisses active JS dialogs (`{requestID, accept, text?}`) |
+| `/api/hoxi/browser/mcp` | `POST` / `DELETE` | External CLI MCP | Desktop-only Streamable HTTP JSON-RPC 2.0 MCP server (`hoxi-browser`) exposing `hoxi_browser` to non-read-only external CLI turns via a per-turn scoped bearer token (revoked on turn end and session delete; never exposed on tunnels or remote listeners) |
 | `/api/hoxi/browser/upload` | `POST` | UI only | Multipart file upload for an intercepted file chooser (up to 50 MiB per request, 1 GiB per-scope transfer cap) |
 | `/api/hoxi/browser/download-{save,open,reveal,cancel}` | `POST` | UI only | Saves, opens, reveals in Finder/Explorer, or cancels a tracked browser download (`{requestID}`) |
 | `/api/hoxi/browser/diagnostics` | `GET` / `POST` | UI only | Returns (and on `POST`, clears) up to 100 console error/warning, uncaught exception, and failed network request diagnostics for the active tab |
