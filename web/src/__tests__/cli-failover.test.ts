@@ -60,6 +60,37 @@ describe("CLI channel fallback", () => {
         hasSelectedModel: true, hasFallbackModel: true, selectedIsFallback: true });
       assertDeepEqual(selected.actions, [{ id: "retryModel", primary: true }, { id: "diagnostics", primary: false }]);
     }
+
+    assertDeepEqual(decideAutoFailover(failed("a", "modelCatalogUnavailable"), 121_000), {
+      failover: true, penalize: true, reason: "server",
+    });
+    const catalogView = resolveErrorCardViewState({
+      kind: "api",
+      faultKind: "modelCatalogUnavailable",
+      superseded: false,
+      hasSelectedModel: true,
+      hasFallbackModel: true,
+      rawErrorMessage: 'invalid model selection (--model "gemini-4-neon-xhigh" --effort ""): model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings',
+    });
+    assertEqual(catalogView.tone, "notice");
+    assertEqual(
+      catalogView.rawDetails,
+      'invalid model selection (--model "gemini-4-neon-xhigh" --effort ""): model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings'
+    );
+    assertDeepEqual(catalogView.actions, [
+      { id: "retryModel", primary: true },
+      { id: "reloadCatalog", primary: false },
+      { id: "fallback", primary: false },
+      { id: "diagnostics", primary: false },
+    ]);
+    const catalogSuperseded = resolveErrorCardViewState({
+      kind: "api",
+      faultKind: "modelCatalogUnavailable",
+      superseded: true,
+      hasSelectedModel: true,
+      hasFallbackModel: true,
+    });
+    assertDeepEqual(catalogSuperseded.actions, [{ id: "diagnostics", primary: false }]);
   });
 
   it("requires live consent, terminal proof, exact request and directory; ignores retry countdowns", () => {
@@ -82,6 +113,8 @@ describe("CLI channel fallback", () => {
       rememberTurnDispatch(sid, { ...state, poolID: "free" });
       assertEqual(handleSessionRetryStatus(sid, { type: "retry", message: "429", attempt: 2, next: Date.now() + 1000 }), false);
       assertEqual(selectNextDispatchTarget(sid, failed("current", "rateLimit", false), getTurnDispatchState(sid)!), null);
+      assertEqual(selectNextDispatchTarget(sid, failed("current", "modelCatalogUnavailable", true), state)?.cliBackup, true);
+      assertEqual(selectNextDispatchTarget(sid, failed("current", "modelCatalogUnavailable", false), state), null);
       setWorkspace("sessions", 0, "directory", "/different");
       assertEqual(selectNextDispatchTarget(sid, failed("current"), state), null);
       setWorkspace("sessions", 0, "directory", dir);

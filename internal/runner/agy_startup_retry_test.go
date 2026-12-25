@@ -394,3 +394,191 @@ exit 0
 		t.Fatalf("expected ExternalID preserved as conv-keep-1, got %q", rec.ExternalID)
 	}
 }
+
+func TestRunnerAgyModelCatalogTimeoutRetriesKnownModelOncePreservingHandle(t *testing.T) {
+	svc, mux, created, agyDir := setupAgyStartupRetrySession(t, []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond})
+	svc.knownAgyModelCheck = func(slug string) bool { return slug == "gemini-4-neon-high" }
+	_, _, _ = svc.store.Update(created.ID, func(r *SessionRecord) {
+		r.ExternalID = "conv-catalog-1"
+	})
+
+	logFile := filepath.Join(created.Directory, ".agy_catalog_recover_invocations")
+	countFile := filepath.Join(created.Directory, ".agy_catalog_recover_count")
+	t.Setenv("TEST_LOG_FILE", logFile)
+	t.Setenv("TEST_COUNT_FILE", countFile)
+
+	script := `#!/bin/sh
+cat >/dev/null
+printf '%s\n' "$*" >> "$TEST_LOG_FILE"
+count=0
+if [ -f "$TEST_COUNT_FILE" ]; then
+  read -r count < "$TEST_COUNT_FILE"
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > "$TEST_COUNT_FILE"
+if [ "$count" -eq 1 ]; then
+  printf '%s\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"invalid model selection (--model \"gemini-4-neon-high\" --effort \"\"): model gemini-4-neon-high is not recognized as a known model or custom model in settings"}}'
+  exit 0
+fi
+printf '%s\n' '{"conversation_id":"conv-catalog-1","event":"init","init":{"model":"gemini-4-neon-high","permission_mode":"accept-edits"}}'
+printf '%s\n' '{"conversation_id":"conv-catalog-1","event":"step_update","step_update":{"conversation_id":"conv-catalog-1","state":"ACTIVE","step_index":2,"step_type":"agent_response","text_delta":"CATALOG_RECOVERED"}}'
+printf '%s\n' '{"conversation_id":"conv-catalog-1","event":"result","result":{"conversation_id":"conv-catalog-1","response":"CATALOG_RECOVERED","status":"SUCCESS"}}'
+`
+	execstub.Write(t, agyDir, "agy", script)
+
+	ch, unsub := svc.Subscribe(created.ID)
+	defer unsub()
+
+	recPrompt := httptest.NewRecorder()
+	mux.ServeHTTP(recPrompt, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+created.ID+"/prompt", strings.NewReader(`{"text":"Retry catalog"}`)))
+	if recPrompt.Code != http.StatusOK {
+		t.Fatalf("prompt failed (%d): %s", recPrompt.Code, recPrompt.Body.String())
+	}
+	sawRetry, sessionErr := waitForTurnTerminalEvents(t, ch)
+	if !sawRetry || sessionErr != nil {
+		t.Fatalf("expected 1 retry recovery without error, sawRetry=%v err=%+v", sawRetry, sessionErr)
+	}
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 invocations, got %d:\n%s", len(lines), string(rawLog))
+	}
+	if !strings.Contains(lines[1], "--conversation conv-catalog-1") {
+		t.Fatalf("expected retry to preserve --conversation conv-catalog-1, got: %s", lines[1])
+	}
+	time.Sleep(30 * time.Millisecond)
+	rec, _ := svc.store.Get(created.ID)
+	if rec.ExternalID != "conv-catalog-1" {
+		t.Fatalf("expected ExternalID preserved as conv-catalog-1, got %q", rec.ExternalID)
+	}
+}
+
+func TestRunnerAgyModelCatalogPersistentFailureCapsAtOneRetryAndAllowsCLIFallback(t *testing.T) {
+	svc, mux, created, agyDir := setupAgyStartupRetrySession(t, []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 5 * time.Millisecond})
+	svc.knownAgyModelCheck = func(slug string) bool { return slug == "gemini-4-neon-high" }
+	_, _, _ = svc.store.Update(created.ID, func(r *SessionRecord) {
+		r.ExternalID = "conv-catalog-keep"
+	})
+
+	logFile := filepath.Join(created.Directory, ".agy_catalog_persistent_invocations")
+	t.Setenv("TEST_LOG_FILE", logFile)
+
+	script := `#!/bin/sh
+cat >/dev/null
+printf '%s\n' "$*" >> "$TEST_LOG_FILE"
+printf '%s\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"invalid model selection (--model \"gemini-4-neon-high\" --effort \"\"): model gemini-4-neon-high is not recognized as a known model or custom model in settings"}}'
+exit 0
+`
+	execstub.Write(t, agyDir, "agy", script)
+
+	ch, unsub := svc.Subscribe(created.ID)
+	defer unsub()
+
+	recPrompt := httptest.NewRecorder()
+	mux.ServeHTTP(recPrompt, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+created.ID+"/prompt", strings.NewReader(`{"text":"Persistent catalog failure","clientRequestId":"prompt_catalog_fail_1"}`)))
+	if recPrompt.Code != http.StatusOK {
+		t.Fatalf("prompt failed (%d): %s", recPrompt.Code, recPrompt.Body.String())
+	}
+	sawRetry, sessionErr := waitForTurnTerminalEvents(t, ch)
+	if !sawRetry {
+		t.Fatal("expected single retry before terminal failure")
+	}
+	if sessionErr == nil || sessionErr.Data == nil {
+		t.Fatalf("expected terminal RunnerError, got %+v", sessionErr)
+	}
+	if sessionErr.Data.Kind != "modelCatalogUnavailable" || !sessionErr.Data.IsRetryable || !sessionErr.Data.CLICanFallback {
+		t.Fatalf("expected retryable modelCatalogUnavailable with CLICanFallback=true, got %+v", sessionErr.Data)
+	}
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected exactly 2 invocations (1 initial + 1 retry, no fresh fallback), got %d:\n%s", len(lines), string(rawLog))
+	}
+	for i, line := range lines {
+		if !strings.Contains(line, "--conversation conv-catalog-keep") {
+			t.Fatalf("attempt %d unexpectedly dropped --conversation conv-catalog-keep: %s", i+1, line)
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	rec, _ := svc.store.Get(created.ID)
+	if rec.ExternalID != "conv-catalog-keep" {
+		t.Fatalf("expected ExternalID preserved as conv-catalog-keep, got %q", rec.ExternalID)
+	}
+}
+
+func TestRunnerAgyUnknownModelFastFailureSkipsRetryWhileSlowCatalogTimeoutRetries(t *testing.T) {
+	// 1. Unknown model failing fast (< slow threshold) must NOT auto-retry.
+	svcFast, muxFast, createdFast, agyDirFast := setupAgyStartupRetrySession(t, []time.Duration{5 * time.Millisecond})
+	svcFast.knownAgyModelCheck = func(string) bool { return false }
+	svcFast.agyModelCatalogSlowThreshold = time.Hour
+	logFast := filepath.Join(createdFast.Directory, ".agy_fast_unknown")
+	t.Setenv("TEST_LOG_FILE", logFast)
+	execstub.Write(t, agyDirFast, "agy", `#!/bin/sh
+cat >/dev/null
+printf '%s\n' "$*" >> "$TEST_LOG_FILE"
+printf '%s\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"invalid model selection (--model \"gemini-4-neon-high\" --effort \"\"): model gemini-4-neon-high is not recognized as a known model or custom model in settings"}}'
+exit 0
+`)
+	chFast, unsubFast := svcFast.Subscribe(createdFast.ID)
+	defer unsubFast()
+	wFast := httptest.NewRecorder()
+	muxFast.ServeHTTP(wFast, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+createdFast.ID+"/prompt", strings.NewReader(`{"text":"Fast unknown"}`)))
+	if wFast.Code != http.StatusOK {
+		t.Fatalf("fast prompt failed (%d): %s", wFast.Code, wFast.Body.String())
+	}
+	sawRetryFast, errFast := waitForTurnTerminalEvents(t, chFast)
+	if sawRetryFast {
+		t.Fatal("did not expect retry for fast unrecognized-model rejection")
+	}
+	if errFast == nil || errFast.Data == nil || errFast.Data.Kind != "modelCatalogUnavailable" {
+		t.Fatalf("expected modelCatalogUnavailable error, got %+v", errFast)
+	}
+	rawFast, err := os.ReadFile(logFast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(strings.Split(strings.TrimSpace(string(rawFast)), "\n")); got != 1 {
+		t.Fatalf("expected 1 invocation for fast unknown model, got %d", got)
+	}
+
+	// 2. Uncached model failing slowly (>= slow threshold) retries once and recovers.
+	svcSlow, muxSlow, createdSlow, agyDirSlow := setupAgyStartupRetrySession(t, []time.Duration{5 * time.Millisecond})
+	svcSlow.knownAgyModelCheck = func(string) bool { return false }
+	svcSlow.agyModelCatalogSlowThreshold = 20 * time.Millisecond
+	countSlow := filepath.Join(createdSlow.Directory, ".agy_slow_count")
+	t.Setenv("TEST_COUNT_FILE", countSlow)
+	execstub.Write(t, agyDirSlow, "agy", `#!/bin/sh
+cat >/dev/null
+count=0
+if [ -f "$TEST_COUNT_FILE" ]; then
+  read -r count < "$TEST_COUNT_FILE"
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > "$TEST_COUNT_FILE"
+if [ "$count" -eq 1 ]; then
+  sleep 0.05
+  printf '%s\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"invalid model selection (--model \"gemini-4-neon-high\" --effort \"\"): model gemini-4-neon-high is not recognized as a known model or custom model in settings"}}'
+  exit 0
+fi
+printf '%s\n' '{"conversation_id":"conv-slow-ok","event":"init","init":{"model":"gemini-4-neon-high","permission_mode":"accept-edits"}}'
+printf '%s\n' '{"conversation_id":"conv-slow-ok","event":"step_update","step_update":{"conversation_id":"conv-slow-ok","state":"ACTIVE","step_index":1,"step_type":"agent_response","text_delta":"SLOW_RECOVERED"}}'
+printf '%s\n' '{"conversation_id":"conv-slow-ok","event":"result","result":{"conversation_id":"conv-slow-ok","response":"SLOW_RECOVERED","status":"SUCCESS"}}'
+`)
+	chSlow, unsubSlow := svcSlow.Subscribe(createdSlow.ID)
+	defer unsubSlow()
+	wSlow := httptest.NewRecorder()
+	muxSlow.ServeHTTP(wSlow, httptest.NewRequest(http.MethodPost, "/api/hoxi/runner/sessions/"+createdSlow.ID+"/prompt", strings.NewReader(`{"text":"Slow catalog timeout"}`)))
+	if wSlow.Code != http.StatusOK {
+		t.Fatalf("slow prompt failed (%d): %s", wSlow.Code, wSlow.Body.String())
+	}
+	sawRetrySlow, errSlow := waitForTurnTerminalEvents(t, chSlow)
+	if !sawRetrySlow || errSlow != nil {
+		t.Fatalf("expected retry recovery after slow catalog timeout, sawRetry=%v err=%+v", sawRetrySlow, errSlow)
+	}
+}

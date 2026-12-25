@@ -12,6 +12,8 @@ export const timeline: TimelineI18n = {
   agyProxyDetail: "请检查 HTTPS 代理后再试，Hoxi 未在缺少可用代理时启动 CLI",
   agyEffortTitle: "Antigravity 不支持当前推理强度参数",
   agyEffortDetail: "请刷新模型列表并选择支持的推理强度后重试",
+  agyModelCatalogTitle: "Antigravity 未能解析当前模型",
+  agyModelCatalogDetail: "Antigravity 启动时未能从远端目录解析该模型（常见于远端拉取超时或模型目录更新），可直接重试、刷新模型列表或改用其他模型",
   pendingRequestsUnreadable: "无法读取待核对请求记录，请先恢复记录再发送",
   requestAwaitingConfirmation: "有请求尚待确认，请恢复连接并核对结果后再发送",
   previousRequestRecovered: "已确认主机收到上一条请求，请先查看会话再发送新消息",

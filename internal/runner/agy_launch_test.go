@@ -28,6 +28,7 @@ func TestAgyRegionClassification(t *testing.T) {
 		"RESOURCE_EXHAUSTED: too many requests":         "rateLimit",
 		"RESOURCE_EXHAUSTED: insufficient_quota":        "quota",
 		"--effort is not supported for model x":         "unsupportedEffort",
+		`invalid model selection (--model "gemini-4-neon-xhigh" --effort ""): model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings`: "modelCatalogUnavailable",
 	} {
 		if got := turnstream.NewAgyMessageError("RunnerError", msg).Data.Kind; got != want {
 			t.Errorf("%s => %s, want %s", msg, got, want)
@@ -35,6 +36,23 @@ func TestAgyRegionClassification(t *testing.T) {
 	}
 	if turnstream.IsAgyRegionError("NOT_LOCATION_NOT_ELIGIBLE_TEST") {
 		t.Fatal("imprecise match")
+	}
+	if got := turnstream.ExtractAgyUnrecognizedModel(`invalid model selection (--model "gemini-4-neon-xhigh" --effort ""): model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings`); got != "gemini-4-neon-xhigh" {
+		t.Fatalf("ExtractAgyUnrecognizedModel = %q, want gemini-4-neon-xhigh", got)
+	}
+	if got := turnstream.ExtractAgyUnrecognizedModel(`invalid model selection (--model "gemini-4-neon-xhigh" --effort ""): model is not recognized as a known model or custom model in settings`); got != "gemini-4-neon-xhigh" {
+		t.Fatalf("ExtractAgyUnrecognizedModel fallback = %q, want gemini-4-neon-xhigh", got)
+	}
+	for _, neg := range []string{
+		"",
+		"--effort is not supported for model gemini-4-neon-xhigh",
+		"LOCATION_NOT_ELIGIBLE: model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings",
+		"HTTP 401: Unauthorized: model gemini-4-neon-xhigh is not recognized as a known model or custom model in settings",
+		"model_not_found: gemini-4-neon-xhigh",
+	} {
+		if turnstream.IsAgyModelNotRecognizedError(neg) {
+			t.Fatalf("did not expect %q to match IsAgyModelNotRecognizedError", neg)
+		}
 	}
 }
 

@@ -109,20 +109,36 @@ export function formatErrorCardCopyText(input: ErrorCardCopyInput): string {
  */
 export function resolveErrorCardViewState(input: ErrorCardViewInput): ErrorCardViewState {
   const fault = input.faultKind;
-  if (fault === "regionUnavailable" || fault === "regionCooldown" || fault === "proxyUnavailable" || fault === "unsupportedEffort") {
+  if (
+    fault === "regionUnavailable" ||
+    fault === "regionCooldown" ||
+    fault === "proxyUnavailable" ||
+    fault === "unsupportedEffort" ||
+    fault === "modelCatalogUnavailable"
+  ) {
     const region = fault === "regionUnavailable" || fault === "regionCooldown";
+    const modelCatalog = fault === "modelCatalogUnavailable";
     const actions: ErrorCardActionItem[] = [];
     if (!input.superseded) {
       const useSelectedFallback = region && input.hasSelectedModel && input.selectedIsFallback;
       if (region && !useSelectedFallback) actions.push({ id: input.hasFallbackModel ? "fallback" : "configure", primary: true });
       if (fault === "unsupportedEffort") actions.push({ id: "reloadCatalog", primary: true });
-      if (input.hasSelectedModel) actions.push({ id: "retryModel", primary: fault === "proxyUnavailable" || !!useSelectedFallback });
+      if (input.hasSelectedModel) {
+        actions.push({ id: "retryModel", primary: fault === "proxyUnavailable" || modelCatalog || !!useSelectedFallback });
+      }
+      if (modelCatalog) {
+        actions.push({ id: "reloadCatalog", primary: !input.hasSelectedModel });
+        if (input.hasFallbackModel && !input.selectedIsFallback) {
+          actions.push({ id: "fallback", primary: false });
+        }
+      }
     }
     actions.push({ id: "diagnostics", primary: false });
     // Older transcripts include locally blocked turns that never reached Google.
     const [title, message] = fault === "regionCooldown" ? [t("timeline.agyNotSentTitle"), t("timeline.agyNotSentDetail")]
       : fault === "proxyUnavailable" ? [t("timeline.agyProxyTitle"), t("timeline.agyProxyDetail")]
       : fault === "unsupportedEffort" ? [t("timeline.agyEffortTitle"), t("timeline.agyEffortDetail")]
+      : modelCatalog ? [t("timeline.agyModelCatalogTitle"), t("timeline.agyModelCatalogDetail")]
       : [t("timeline.agyRegionTitle"), t("timeline.agyRegionDetail")];
     return { tone: "notice", title, message, rawDetails: input.rawErrorMessage, monoMessage: false, showStatusCode: true, showHealthBadge: false, actions };
   }

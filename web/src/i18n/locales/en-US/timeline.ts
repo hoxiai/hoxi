@@ -11,6 +11,8 @@ export const timeline = {
   agyProxyDetail: "Check your HTTPS proxy and try again. Hoxi did not start the CLI without a proxy.",
   agyEffortTitle: "Antigravity rejected the reasoning effort",
   agyEffortDetail: "Refresh the model list and choose a supported effort level before retrying.",
+  agyModelCatalogTitle: "Antigravity could not resolve this model",
+  agyModelCatalogDetail: "Antigravity could not load this model from its remote catalog at startup (often due to a catalog timeout or model list update). Retry, refresh the model list, or switch to another model.",
   pendingRequestsUnreadable: "Pending request records could not be read; restore them before sending again",
   requestAwaitingConfirmation: "A request is awaiting confirmation; reconnect and check its outcome before sending again",
   previousRequestRecovered: "The previous request was received by the host; review the conversation before sending another message",

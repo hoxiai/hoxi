@@ -41,6 +41,7 @@ export type AutoFailoverFaultKind =
   | "regionCooldown" // Legacy local rejection, not a cooldown to apply.
   | "proxyUnavailable"
   | "unsupportedEffort"
+  | "modelCatalogUnavailable"
   | "badRequest";
 
 export interface AutoFailoverError {
@@ -154,6 +155,8 @@ export function decideAutoFailover(
         return { failover: true, penalize: false, reason: "other" };
       }
       return notEndpoint;
+    case "modelCatalogUnavailable":
+      return yes("server");
     case "model":
     case "quota":
     case "rateLimit":

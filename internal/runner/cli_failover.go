@@ -32,7 +32,7 @@ func annotateCLIError(events []SSEEvent, requestID string, safe bool) {
 		copyMsg, data := *msg, *msg.Data
 		data.CLIRequestID = requestID
 		switch data.Kind {
-		case "regionUnavailable", "quota", "rateLimit", "server", "network", "model":
+		case "regionUnavailable", "modelCatalogUnavailable", "quota", "rateLimit", "server", "network", "model":
 			data.CLICanFallback = safe
 		}
 		copyMsg.Data = &data

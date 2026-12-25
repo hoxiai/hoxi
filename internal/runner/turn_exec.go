@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hoxiai/hoxi/internal/agentcli"
@@ -162,6 +163,13 @@ func (s *Service) startTurnProcessWithMode(
 	}
 	s.markContextDelivered(rec.ID)
 
+	resolvedAgyModel := ""
+	if usesAgy {
+		resolvedAgyModel = resolveAgyTargetModel(rec.Runtime, modelID, effort, geminiUsesAgy)
+	}
+	var attemptStartedAt atomic.Int64
+	attemptStartedAt.Store(time.Now().UnixNano())
+
 	ap.stall.touch(time.Now())
 	s.beginSessionFileTurn(rec.ID)
 
@@ -280,6 +288,7 @@ func (s *Service) startTurnProcessWithMode(
 		}()
 
 		retryProcess := func(args []string, input []byte, busy bool, feed func(*os.File) <-chan struct{}) (bool, error) {
+			attemptStartedAt.Store(time.Now().UnixNano())
 			if usesAgy {
 				fresh, proxyErr := cliTurnEnv(rec, true, parentEnv, hookEnv)
 				if proxyErr != nil {
@@ -302,10 +311,19 @@ func (s *Service) startTurnProcessWithMode(
 		isStartupRetryable := func(errText string) bool {
 			return usesAgy && !freshFallbackDone && !tr.HasParts() && !permanentAgy(errText) && isAgyConversationStartError(errText)
 		}
+		isModelCatalogRetryable := func(errText string) bool {
+			if tr.HasParts() || hasToolActivity() || permanentAgy(errText) {
+				return false
+			}
+			return s.isAgyModelCatalogRetryable(usesAgy, resolvedAgyModel, errText, time.Since(time.Unix(0, attemptStartedAt.Load())))
+		}
 		maxAttemptsFor := func(errText string) int {
 			limit := len(retryDelays)
 			if permanentAgy(errText) {
 				return 0
+			}
+			if isModelCatalogRetryable(errText) && limit > maxAgyModelCatalogRetries {
+				limit = maxAgyModelCatalogRetries
 			}
 			if canRetryAgyWithoutResume && isStartupRetryable(errText) && limit > maxAgyResumeStartupRetries {
 				limit = maxAgyResumeStartupRetries
@@ -333,7 +351,7 @@ func (s *Service) startTurnProcessWithMode(
 					if isFailedStreamResultLine(line) && !tr.IsStaleAgyResultError(line) && !ap.wasAborted() && ap.stall.abortError() == nil {
 						resErr := extractFailedStreamResultError(line, tr.LastErrorText())
 						canResume := !hasToolActivity() || strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID)) != ""
-						isTransient := isRetryableTurnError(resErr) || isStartupRetryable(resErr)
+						isTransient := isRetryableTurnError(resErr) || isStartupRetryable(resErr) || isModelCatalogRetryable(resErr)
 						if (retryAttempt < maxAttemptsFor(resErr) && isTransient && canResume) ||
 							canFreshRetryFor(resErr) {
 							heldFailedResultLine = line
@@ -395,23 +413,20 @@ func (s *Service) startTurnProcessWithMode(
 			hasTools := hasToolActivity()
 			resumeExtID := strings.TrimSpace(firstNonEmptyStr(tr.ExternalID(), rec.ExternalID))
 			startupRetry := isStartupRetryable(transientErrText)
+			modelCatalogRetry := isModelCatalogRetryable(transientErrText)
 
-			if retryAttempt < maxAttemptsFor(transientErrText) && (isRetryableTurnError(transientErrText) || startupRetry) && (!hasTools || resumeExtID != "") {
+			if retryAttempt < maxAttemptsFor(transientErrText) && (isRetryableTurnError(transientErrText) || startupRetry || modelCatalogRetry) && (!hasTools || resumeExtID != "") {
 				retryAttempt++
 				delay := retryDelays[retryAttempt-1]
 				if hinted := parseTurnRetryDelay(transientErrText); hinted > delay {
 					delay = hinted
 				}
-				if startupRetry {
+				if startupRetry || modelCatalogRetry {
 					delay = agyStartupRetryDelay(delay)
-					slog.Warn("retrying antigravity turn after empty conversation id",
-						"source", "runner",
-						"sessionID", rec.ID,
-						"providerID", rec.ProviderID,
-						"modelID", modelID,
-						"attempt", retryAttempt,
-						"hadExternalID", initialExternalID != "",
-						"commandSandbox", rec.CommandSandbox,
+					slog.Warn("retrying antigravity turn after startup error",
+						"source", "runner", "sessionID", rec.ID, "providerID", rec.ProviderID, "modelID", modelID,
+						"attempt", retryAttempt, "hadExternalID", initialExternalID != "",
+						"commandSandbox", rec.CommandSandbox, "modelCatalog", modelCatalogRetry,
 					)
 				}
 				heldFailedResultLine = ""

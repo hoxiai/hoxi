@@ -43,17 +43,19 @@ type openCodeBridgeState struct {
 // turnLedgerState holds bounded per-session / per-turn ephemera cleaned up on
 // turn completion or session deletion.
 type turnLedgerState struct {
-	ledger             *taskLedgerStore
-	pendingResumes     syncMap[string, InflightTurnEntry] // sessionID -> graceful-restart entry awaiting boot resume
-	resumingFlights    syncMap[string, *resumeFlight]     // sessionID -> active singleflight boot-resume coordinator
-	userSkillByMsg     syncMap[string, userSkillOverride]
-	userSubagentByMsg  syncMap[string, userSubagentOverride]
-	stoppedTools       syncMap[string, bool] // sessionID\x00(part|call):id -> bool
-	turnStats          syncMap[string, *turnCounts]
-	promptReceipts     syncMap[string, cachedPromptReceipt] // sessionID\x00clientRequestID -> cachedPromptReceipt
-	cliSystemDelivered syncMap[string, string]              // sessionID\x00runtime -> last delivered caller system prompt
-	cliSystemDigests   syncMap[string, []string]            // sessionID\x00runtime -> delivered system block digests
-	turnRetryDelays    []time.Duration
+	ledger                       *taskLedgerStore
+	pendingResumes               syncMap[string, InflightTurnEntry] // sessionID -> graceful-restart entry awaiting boot resume
+	resumingFlights              syncMap[string, *resumeFlight]     // sessionID -> active singleflight boot-resume coordinator
+	userSkillByMsg               syncMap[string, userSkillOverride]
+	userSubagentByMsg            syncMap[string, userSubagentOverride]
+	stoppedTools                 syncMap[string, bool] // sessionID\x00(part|call):id -> bool
+	turnStats                    syncMap[string, *turnCounts]
+	promptReceipts               syncMap[string, cachedPromptReceipt] // sessionID\x00clientRequestID -> cachedPromptReceipt
+	cliSystemDelivered           syncMap[string, string]              // sessionID\x00runtime -> last delivered caller system prompt
+	cliSystemDigests             syncMap[string, []string]            // sessionID\x00runtime -> delivered system block digests
+	turnRetryDelays              []time.Duration
+	knownAgyModelCheck           func(string) bool
+	agyModelCatalogSlowThreshold time.Duration
 }
 
 type Service struct {
